@@ -1,6 +1,7 @@
 // GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
 #include "gx_state.h"
 #include "fifo_record.h"
+#include "gfx.h"
 #include "../hw/hw.h"
 #include "../kernel/memory.h"
 #include "../log.h"
@@ -962,6 +963,7 @@ static void GpuThread()
         if (w == r)
         {
             if (s_cpuWaiting.load()) s_cpuWake->Set();
+            Gfx_ThreadDone(true);   // (idle: OpenGL's context to a thread that waits for it)
             // brief spin before sleeping: commands usually arrive in quick bursts
             for (int i = 0; i < 2000 && s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load(); i++)
                 YieldProcessor();
@@ -1262,6 +1264,7 @@ void GX_StartThread()
     s_gpuWake = new PlatformEvent();
     s_cpuWake = new PlatformEvent();
     s_threadStarted = true;
+    Gfx_ThreadDone(false);   // (the renderer started on this thread; OpenGL's context goes to the GPU thread)
     std::thread(GpuThread).detach();
     LOG_INFO("GX: running on a separate thread");
 }

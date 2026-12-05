@@ -1,0 +1,1155 @@
+// The OpenGL backend of gfx.h (RECOMP_GFX=opengl: Linux, for machines without Vulkan), with
+// the context (video.h's Video_Init) and presentation. As Dolphin's VideoBackends/OGL, the
+// renderer's draws go straight to an OpenGL 4.5 core context; unlike Dolphin's, which writes
+// its own GLSL, the shaders are the same HLSL as every other backend:
+//   - HLSL -> DXBC with vkd3d-shader (the shader cache's files are D3D11's and Vulkan's), then
+//     DXBC -> SPIR-V for OpenGL (vkd3d-shader's OpenGL 4.5 environment), loaded with
+//     glShaderBinary + glSpecializeShader (GL 4.6, or ARB_gl_spirv on 4.5: Mesa's drivers,
+//     NVIDIA's and AMD's have it). Each shader is a separable program; a program pipeline
+//     puts the vertex and pixel shader of a draw together, so no pairs are linked.
+//   - OpenGL has no separate samplers in shaders: every texture a shader reads is a combined
+//     texture + sampler (vkd3d-shader's combined samplers), each on a texture unit of its own
+//     (pixel shaders' from 0, the vertex shaders' XF memory buffer at 16); a sampler object
+//     on that unit gives the draw's GfxSampler.
+//   - D3D's conventions kept with glClipControl(GL_UPPER_LEFT, GL_ZERO_TO_ONE): depth 0..1 and
+//     the first row of a texture at the top, so viewports, scissors, texture coordinates and
+//     read backs are D3D's as they are; only the window's own framebuffer has its first row at
+//     the bottom, so presenting flips the picture (glBlitFramebuffer). Depth is clamped
+//     instead of clipped (GL_DEPTH_CLAMP), as D3D11 with DepthClipEnable = FALSE.
+//   - One context, current on one thread at a time: the GPU thread draws, but the renderer
+//     starts on the game thread and a few things (Render_PresentRamXFB) use the device from the
+//     CPU thread while the GPU thread waits. A thread that wants it asks, and the thread that
+//     has it lets it go when it is idle (Gfx_ThreadDone). Shader worker threads never touch
+//     OpenGL: their shaders are made into programs on the first draw.
+//   - Vertices, indices and constants go into one streaming buffer, written at increasing
+//     offsets and orphaned (glNamedBufferData) when full, so the driver never waits for it.
+// Bindings: uniform blocks 0 (vertex b0) and 1 (pixel b0); texture units as above.
+#include "gfx.h"
+#include "shadergen.h"
+#include "vertex_loader.h"
+#include "video.h"
+#include "vkd3d_util.h"
+#include "../log.h"
+#include "../platform/platform.h"
+#include "../platform/window.h"
+
+#define GL_GLEXT_PROTOTYPES 1   // (the prototypes give each function's type to decltype; none is linked)
+#include <SDL3/SDL_opengl.h>
+#include <vkd3d_shader.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <strings.h>
+#include <map>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+extern std::string g_gpuDescription;   // for crash reports (crash_report.cpp)
+
+namespace glb
+{
+// ------------------------------------------------------------ OpenGL functions (loaded at run time)
+// Pointers named glb_<function>, and every function's name defined to its pointer, so the code
+// here calls them as usual; the prototypes of SDL_opengl.h only give their types (decltype),
+// nothing links them.
+#define GLB_FUNCS(X)                                                                                                     \
+    X(glGetError) X(glGetIntegerv) X(glGetString) X(glGetStringi) X(glEnable) X(glDisable) X(glFlush) X(glFinish)       \
+    X(glViewportIndexedf) X(glScissor) X(glDepthRangef) X(glClipControl) X(glFrontFace) X(glCullFace) X(glDepthFunc)    \
+    X(glDepthMask) X(glColorMask) X(glBlendFuncSeparate) X(glBlendEquationSeparate) X(glLogicOp) X(glPixelStorei)      \
+    X(glClearColor) X(glClear) X(glCreateTextures) X(glTextureStorage2D) X(glTextureSubImage2D)                        \
+    X(glCompressedTextureSubImage2D) X(glGenerateTextureMipmap) X(glTextureParameteri) X(glBindTextureUnit)            \
+    X(glDeleteTextures) X(glTextureBuffer) X(glCreateSamplers) X(glSamplerParameteri) X(glSamplerParameterf)           \
+    X(glBindSampler) X(glCreateBuffers) X(glNamedBufferData) X(glNamedBufferSubData) X(glMapNamedBufferRange)           \
+    X(glUnmapNamedBuffer) X(glDeleteBuffers) X(glBindBuffer) X(glBindBufferRange) X(glCreateFramebuffers)              \
+    X(glNamedFramebufferTexture) X(glNamedFramebufferDrawBuffer) X(glNamedFramebufferReadBuffer)                       \
+    X(glCheckNamedFramebufferStatus) X(glBindFramebuffer) X(glBlitNamedFramebuffer) X(glDeleteFramebuffers)            \
+    X(glCreateVertexArrays) X(glBindVertexArray) X(glEnableVertexArrayAttrib) X(glDisableVertexArrayAttrib)            \
+    X(glVertexArrayAttribFormat) X(glVertexArrayAttribIFormat) X(glVertexArrayAttribBinding)                           \
+    X(glVertexArrayVertexBuffer) X(glVertexArrayElementBuffer) X(glCreateShader) X(glShaderBinary) X(glGetShaderiv)    \
+    X(glGetShaderInfoLog) X(glDeleteShader) X(glCreateProgram) X(glProgramParameteri) X(glAttachShader)                \
+    X(glDetachShader) X(glLinkProgram) X(glGetProgramiv) X(glGetProgramInfoLog) X(glDeleteProgram)                     \
+    X(glCreateProgramPipelines) X(glBindProgramPipeline) X(glUseProgramStages) X(glDrawElements) X(glDrawArrays)       \
+    X(glGetTextureImage) X(glGetTextureSubImage) X(glCopyImageSubData) X(glClearTexImage) X(glFenceSync)               \
+    X(glClientWaitSync) X(glDeleteSync) X(glDebugMessageCallback)
+#define GLB_DECLARE(f) decltype(&::f) glb_##f = nullptr;
+GLB_FUNCS(GLB_DECLARE)
+#undef GLB_DECLARE
+// GL 4.6's glSpecializeShader, or ARB_gl_spirv's glSpecializeShaderARB (the same function)
+decltype(&::glSpecializeShader) glb_glSpecializeShader = nullptr;
+// from here on each name is our pointer (glb_<name>; a #define per function, made from the list)
+#define glGetError glb_glGetError
+#define glGetIntegerv glb_glGetIntegerv
+#define glGetString glb_glGetString
+#define glGetStringi glb_glGetStringi
+#define glEnable glb_glEnable
+#define glDisable glb_glDisable
+#define glFlush glb_glFlush
+#define glFinish glb_glFinish
+#define glViewportIndexedf glb_glViewportIndexedf
+#define glScissor glb_glScissor
+#define glDepthRangef glb_glDepthRangef
+#define glClipControl glb_glClipControl
+#define glFrontFace glb_glFrontFace
+#define glCullFace glb_glCullFace
+#define glDepthFunc glb_glDepthFunc
+#define glDepthMask glb_glDepthMask
+#define glColorMask glb_glColorMask
+#define glBlendFuncSeparate glb_glBlendFuncSeparate
+#define glBlendEquationSeparate glb_glBlendEquationSeparate
+#define glLogicOp glb_glLogicOp
+#define glPixelStorei glb_glPixelStorei
+#define glClearColor glb_glClearColor
+#define glClear glb_glClear
+#define glCreateTextures glb_glCreateTextures
+#define glTextureStorage2D glb_glTextureStorage2D
+#define glTextureSubImage2D glb_glTextureSubImage2D
+#define glCompressedTextureSubImage2D glb_glCompressedTextureSubImage2D
+#define glGenerateTextureMipmap glb_glGenerateTextureMipmap
+#define glTextureParameteri glb_glTextureParameteri
+#define glBindTextureUnit glb_glBindTextureUnit
+#define glDeleteTextures glb_glDeleteTextures
+#define glTextureBuffer glb_glTextureBuffer
+#define glCreateSamplers glb_glCreateSamplers
+#define glSamplerParameteri glb_glSamplerParameteri
+#define glSamplerParameterf glb_glSamplerParameterf
+#define glBindSampler glb_glBindSampler
+#define glCreateBuffers glb_glCreateBuffers
+#define glNamedBufferData glb_glNamedBufferData
+#define glNamedBufferSubData glb_glNamedBufferSubData
+#define glMapNamedBufferRange glb_glMapNamedBufferRange
+#define glUnmapNamedBuffer glb_glUnmapNamedBuffer
+#define glDeleteBuffers glb_glDeleteBuffers
+#define glBindBuffer glb_glBindBuffer
+#define glBindBufferRange glb_glBindBufferRange
+#define glCreateFramebuffers glb_glCreateFramebuffers
+#define glNamedFramebufferTexture glb_glNamedFramebufferTexture
+#define glNamedFramebufferDrawBuffer glb_glNamedFramebufferDrawBuffer
+#define glNamedFramebufferReadBuffer glb_glNamedFramebufferReadBuffer
+#define glCheckNamedFramebufferStatus glb_glCheckNamedFramebufferStatus
+#define glBindFramebuffer glb_glBindFramebuffer
+#define glBlitNamedFramebuffer glb_glBlitNamedFramebuffer
+#define glDeleteFramebuffers glb_glDeleteFramebuffers
+#define glCreateVertexArrays glb_glCreateVertexArrays
+#define glBindVertexArray glb_glBindVertexArray
+#define glEnableVertexArrayAttrib glb_glEnableVertexArrayAttrib
+#define glDisableVertexArrayAttrib glb_glDisableVertexArrayAttrib
+#define glVertexArrayAttribFormat glb_glVertexArrayAttribFormat
+#define glVertexArrayAttribIFormat glb_glVertexArrayAttribIFormat
+#define glVertexArrayAttribBinding glb_glVertexArrayAttribBinding
+#define glVertexArrayVertexBuffer glb_glVertexArrayVertexBuffer
+#define glVertexArrayElementBuffer glb_glVertexArrayElementBuffer
+#define glCreateShader glb_glCreateShader
+#define glShaderBinary glb_glShaderBinary
+#define glGetShaderiv glb_glGetShaderiv
+#define glGetShaderInfoLog glb_glGetShaderInfoLog
+#define glDeleteShader glb_glDeleteShader
+#define glCreateProgram glb_glCreateProgram
+#define glProgramParameteri glb_glProgramParameteri
+#define glAttachShader glb_glAttachShader
+#define glDetachShader glb_glDetachShader
+#define glLinkProgram glb_glLinkProgram
+#define glGetProgramiv glb_glGetProgramiv
+#define glGetProgramInfoLog glb_glGetProgramInfoLog
+#define glDeleteProgram glb_glDeleteProgram
+#define glCreateProgramPipelines glb_glCreateProgramPipelines
+#define glBindProgramPipeline glb_glBindProgramPipeline
+#define glUseProgramStages glb_glUseProgramStages
+#define glDrawElements glb_glDrawElements
+#define glDrawArrays glb_glDrawArrays
+#define glGetTextureImage glb_glGetTextureImage
+#define glGetTextureSubImage glb_glGetTextureSubImage
+#define glCopyImageSubData glb_glCopyImageSubData
+#define glClearTexImage glb_glClearTexImage
+#define glFenceSync glb_glFenceSync
+#define glClientWaitSync glb_glClientWaitSync
+#define glDeleteSync glb_glDeleteSync
+#define glDebugMessageCallback glb_glDebugMessageCallback
+#define glSpecializeShader glb_glSpecializeShader
+
+constexpr GLuint kVertexUnitBase = 16;      // vertex shaders' texture units (the XF memory)
+constexpr GLsizeiptr kStreamSize = 32u << 20;
+
+GfxCaps s_caps;
+void* s_context = nullptr;
+GLint s_uboAlign = 256;
+bool s_debug = false;   // RECOMP_GL_DEBUG: driver messages in the log
+
+// ------------------------------------------------------------ who has the context
+// (one thread at a time: see the top of the file)
+std::mutex s_ctxLock;
+std::thread::id s_owner;                  // the thread it is current on (none: id())
+std::atomic<bool> s_wanted{ false };      // another thread waits for it
+thread_local bool t_current = false;
+
+void Release()
+{
+    glFlush();   // (what this thread drew reaches the GPU before another thread's commands)
+    Window_GLMakeCurrent(nullptr);
+    std::lock_guard lk(s_ctxLock);
+    s_owner = std::thread::id();
+    t_current = false;
+    s_wanted = false;
+}
+
+// Makes the context current on this thread, waiting for the thread that has it to let go
+void Acquire()
+{
+    for (;;)
+    {
+        {
+            std::lock_guard lk(s_ctxLock);
+            if (s_owner == std::thread::id())
+            {
+                s_owner = std::this_thread::get_id();
+                break;
+            }
+            s_wanted = true;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    Window_GLMakeCurrent(s_context);
+    t_current = true;
+}
+
+inline void Current()
+{
+    if (!t_current) Acquire();
+}
+
+// ------------------------------------------------------------ objects to delete
+// (a texture's last reference can go on any thread: its names are deleted on the next call
+// that has the context)
+std::mutex s_deadLock;
+std::vector<GLuint> s_deadTextures, s_deadBuffers;
+void DeleteFramebuffersOf(GLuint tex);
+
+void DeleteDead()
+{
+    std::vector<GLuint> tex, buf;
+    {
+        std::lock_guard lk(s_deadLock);
+        tex.swap(s_deadTextures);
+        buf.swap(s_deadBuffers);
+    }
+    for (GLuint t : tex) DeleteFramebuffersOf(t);
+    if (!tex.empty()) glDeleteTextures((GLsizei)tex.size(), tex.data());
+    if (!buf.empty()) glDeleteBuffers((GLsizei)buf.size(), buf.data());
+}
+
+// ------------------------------------------------------------ textures
+struct GLTex : GfxTexture
+{
+    GLuint name = 0;
+    ~GLTex() override
+    {
+        std::lock_guard lk(s_deadLock);
+        if (name) s_deadTextures.push_back(name);
+    }
+};
+inline GLTex* G(GfxTexture* t) { return static_cast<GLTex*>(t); }
+
+bool IsBC(GfxFormat f) { return f >= GfxFormat::BC1; }
+
+GLenum InternalFormat(GfxFormat f)
+{
+    switch (f)
+    {
+    case GfxFormat::RGBA8: return GL_RGBA8;
+    case GfxFormat::Depth32: return GL_DEPTH_COMPONENT32F;
+    case GfxFormat::R32F: return GL_R32F;
+    case GfxFormat::BC1: return GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
+    case GfxFormat::BC2: return GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
+    case GfxFormat::BC3: return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+    case GfxFormat::BC7: return GL_COMPRESSED_RGBA_BPTC_UNORM;
+    }
+    return GL_RGBA8;
+}
+
+// the format and type of a level's pixels as we give or take them (uncompressed formats)
+void PixelFormat(GfxFormat f, GLenum& format, GLenum& type)
+{
+    format = f == GfxFormat::Depth32 ? GL_DEPTH_COMPONENT : f == GfxFormat::R32F ? GL_RED : GL_RGBA;
+    type = f == GfxFormat::RGBA8 ? GL_UNSIGNED_BYTE : GL_FLOAT;
+}
+
+// a level's size in bytes (BC: whole 4x4 blocks)
+size_t LevelBytes(GfxFormat f, uint32_t w, uint32_t h)
+{
+    if (IsBC(f)) return (size_t)((w + 3) / 4) * ((h + 3) / 4) * (f == GfxFormat::BC1 ? 8 : 16);
+    return (size_t)w * h * 4;
+}
+
+void UploadLevel(GLTex* t, uint32_t level, const void* data, uint32_t rowPixels)
+{
+    uint32_t w = std::max(1u, t->w >> level), h = std::max(1u, t->h >> level);
+    if (IsBC(t->format))
+    {
+        glCompressedTextureSubImage2D(t->name, (GLint)level, 0, 0, (GLsizei)w, (GLsizei)h, InternalFormat(t->format),
+                                      (GLsizei)LevelBytes(t->format, w, h), data);
+        return;
+    }
+    GLenum format, type;
+    PixelFormat(t->format, format, type);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)rowPixels);
+    glTextureSubImage2D(t->name, (GLint)level, 0, 0, (GLsizei)w, (GLsizei)h, format, type, data);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
+// ------------------------------------------------------------ framebuffers (one per target pair)
+std::map<std::pair<GLuint, GLuint>, GLuint> s_fbos;
+
+GLuint Framebuffer(GLuint color, GLuint depth)
+{
+    auto key = std::make_pair(color, depth);
+    if (auto it = s_fbos.find(key); it != s_fbos.end()) return it->second;
+    GLuint fbo = 0;
+    glCreateFramebuffers(1, &fbo);
+    if (color) glNamedFramebufferTexture(fbo, GL_COLOR_ATTACHMENT0, color, 0);
+    if (depth) glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depth, 0);
+    glNamedFramebufferDrawBuffer(fbo, color ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+    glNamedFramebufferReadBuffer(fbo, color ? GL_COLOR_ATTACHMENT0 : GL_NONE);
+    GLenum status = glCheckNamedFramebufferStatus(fbo, GL_DRAW_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) LOG_ERROR("OpenGL: framebuffer incomplete ({:x})", status);
+    s_fbos[key] = fbo;
+    return fbo;
+}
+
+void DeleteFramebuffersOf(GLuint tex)
+{
+    for (auto it = s_fbos.begin(); it != s_fbos.end();)
+    {
+        if (it->first.first == tex || it->first.second == tex)
+        {
+            glDeleteFramebuffers(1, &it->second);
+            it = s_fbos.erase(it);
+        }
+        else
+            ++it;
+    }
+}
+
+// ------------------------------------------------------------ shaders
+// One texture a shader reads, as vkd3d-shader combined it with a sampler
+struct Combined
+{
+    uint32_t resource, sampler;   // registers (sampler: VKD3D_SHADER_DUMMY_SAMPLER_INDEX for loads)
+    GLuint unit;
+};
+
+struct VertexAttr
+{
+    GLuint location;
+    GLint size;
+    GLenum type;
+    GLboolean normalized, integer;
+    GLuint offset;
+};
+
+struct GLShader
+{
+    GfxStage stage;
+    std::vector<uint8_t> spirv;       // until made into a program (on the GPU thread)
+    GLuint program = 0;
+    bool failed = false;
+    std::vector<Combined> textures;
+    std::vector<VertexAttr> attrs;    // vertex shaders: what they read of HostVertex
+};
+
+// Where each input semantic is in HostVertex (vertex_loader.h)
+bool HostVertexElement(const char* name, unsigned index, VertexAttr& a)
+{
+    auto is = [&](const char* s) { return strcasecmp(name, s) == 0; };
+    auto f3 = [&](size_t off) { a = { 0, 3, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)off }; };
+    if (is("POSITION") && index == 0) f3(offsetof(HostVertex, pos));
+    else if (is("NORMAL") && index == 0) f3(offsetof(HostVertex, nrm));
+    else if (is("BINORMAL") && index == 0) f3(offsetof(HostVertex, bin));
+    else if (is("TANGENT") && index == 0) f3(offsetof(HostVertex, tan));
+    else if (is("COLOR") && index < 2)
+        a = { 0, 4, GL_UNSIGNED_BYTE, GL_TRUE, GL_FALSE, (GLuint)(offsetof(HostVertex, col) + index * 4) };
+    else if (is("TEXCOORD") && index < 8)
+        a = { 0, 2, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)(offsetof(HostVertex, tex) + index * 8) };
+    else if (is("BLENDINDICES") && index == 0) a = { 0, 3, GL_UNSIGNED_INT, GL_FALSE, GL_TRUE, (GLuint)offsetof(HostVertex, mtx) };
+    else return false;
+    return true;
+}
+
+// Makes the program on the thread with the context (the first draw with the shader)
+bool BuildProgram(GLShader* sh)
+{
+    if (sh->program) return true;
+    if (sh->failed) return false;
+    GLuint s = glCreateShader(sh->stage == GfxStage::Vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+    glShaderBinary(1, &s, GL_SHADER_BINARY_FORMAT_SPIR_V, sh->spirv.data(), (GLsizei)sh->spirv.size());
+    glSpecializeShader(s, "main", 0, nullptr, nullptr);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok)
+    {
+        char log[1024] = {};
+        glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+        static int n = 0;
+        if (n++ < 20) LOG_ERROR("OpenGL: a SPIR-V shader was refused: {}", log);
+        glDeleteShader(s);
+        sh->failed = true;
+        return false;
+    }
+    GLuint p = glCreateProgram();
+    glProgramParameteri(p, GL_PROGRAM_SEPARABLE, GL_TRUE);
+    glAttachShader(p, s);
+    glLinkProgram(p);
+    glDetachShader(p, s);
+    glDeleteShader(s);
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok)
+    {
+        char log[1024] = {};
+        glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+        static int n = 0;
+        if (n++ < 20) LOG_ERROR("OpenGL: a shader program didn't link: {}", log);
+        glDeleteProgram(p);
+        sh->failed = true;
+        return false;
+    }
+    sh->program = p;
+    sh->spirv.clear();
+    sh->spirv.shrink_to_fit();
+    return true;
+}
+
+// ------------------------------------------------------------ drawing state
+GLuint s_vao = 0, s_pipeline = 0;
+GLuint s_stream = 0;              // vertices, indices, constants
+GLintptr s_streamPos = 0;
+GLuint s_xfBuf = 0, s_xfTex = 0;  // the XF memory (a texture buffer)
+float s_xf[0x680];
+bool s_xfDirty = true;
+GLTex* s_dummy = nullptr;         // white 1x1, for unbound texture slots
+std::unordered_map<uint64_t, GLuint> s_samplers;
+
+GLTex* s_color = nullptr;
+GLTex* s_depth = nullptr;
+bool s_targetDirty = true;
+float s_viewport[4] = { 0, 0, 1, 1 };
+int s_scissor[4] = { 0, 0, 1, 1 };
+bool s_viewportDirty = true, s_scissorDirty = true;
+
+// what is set in OpenGL (to skip calls that change nothing)
+struct Applied
+{
+    GLShader* vs = nullptr;
+    GLShader* ps = nullptr;
+    GfxBlend blend;
+    GfxDepth depth;
+    GfxCull cull = GfxCull::None;
+    bool valid = false;   // (nothing known: everything is set again)
+};
+Applied s_applied;
+
+template <typename T>
+uint64_t HashOf(const T& v, uint64_t h = 0xcbf29ce484222325ull)
+{
+    const uint8_t* p = (const uint8_t*)&v;
+    for (size_t i = 0; i < sizeof(T); i++) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
+}
+
+GLuint GetSampler(const GfxSampler& g)
+{
+    uint64_t key = HashOf(g);
+    if (auto it = s_samplers.find(key); it != s_samplers.end()) return it->second;
+    static const GLenum addr[3] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT };
+    GLuint s = 0;
+    glCreateSamplers(1, &s);
+    glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, g.magLinear ? GL_LINEAR : GL_NEAREST);
+    glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, g.minLinear ? (g.mipLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
+                                                              : (g.mipLinear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST));
+    glSamplerParameteri(s, GL_TEXTURE_WRAP_S, addr[(int)g.u]);
+    glSamplerParameteri(s, GL_TEXTURE_WRAP_T, addr[(int)g.v]);
+    glSamplerParameterf(s, GL_TEXTURE_LOD_BIAS, g.lodBias);
+    glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, g.minLod);
+    glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, g.maxLod);
+    if (g.anisotropy > 1 && g.minLinear && g.magLinear)
+        glSamplerParameterf(s, GL_TEXTURE_MAX_ANISOTROPY, (float)std::min<int>(16, g.anisotropy));   // (GL 4.6 / ARB_texture_filter_anisotropic)
+    while (glGetError() != GL_NO_ERROR) {}   // (a driver without anisotropic filtering: ignored)
+    s_samplers[key] = s;
+    return s;
+}
+
+GLenum ToGL(GfxBlendFactor f)
+{
+    switch (f)
+    {
+    case GfxBlendFactor::Zero: return GL_ZERO;
+    case GfxBlendFactor::One: return GL_ONE;
+    case GfxBlendFactor::SrcColor: return GL_SRC_COLOR;
+    case GfxBlendFactor::InvSrcColor: return GL_ONE_MINUS_SRC_COLOR;
+    case GfxBlendFactor::SrcAlpha: return GL_SRC_ALPHA;
+    case GfxBlendFactor::InvSrcAlpha: return GL_ONE_MINUS_SRC_ALPHA;
+    case GfxBlendFactor::DstColor: return GL_DST_COLOR;
+    case GfxBlendFactor::InvDstColor: return GL_ONE_MINUS_DST_COLOR;
+    case GfxBlendFactor::DstAlpha: return GL_DST_ALPHA;
+    case GfxBlendFactor::InvDstAlpha: return GL_ONE_MINUS_DST_ALPHA;
+    case GfxBlendFactor::Src1Alpha: return GL_SRC1_ALPHA;   // (dual-source blending: core since 3.3)
+    case GfxBlendFactor::InvSrc1Alpha: return GL_ONE_MINUS_SRC1_ALPHA;
+    }
+    return GL_ONE;
+}
+
+// Room for n bytes in the streaming buffer, made before a draw puts anything there: a full
+// buffer is orphaned (glNamedBufferData gives it new storage; draws already sent keep the old)
+// first, never in the middle of a draw, whose earlier pieces are bound by offset
+void Reserve(GLsizeiptr n)
+{
+    n += 4 * 256;   // (alignment of each piece)
+    if (s_streamPos + n <= kStreamSize) return;
+    glNamedBufferData(s_stream, kStreamSize, nullptr, GL_STREAM_DRAW);
+    s_streamPos = 0;
+}
+
+// n bytes into the streaming buffer (room made by Reserve); returns their offset
+GLintptr Stream(const void* data, GLsizeiptr n, GLintptr align)
+{
+    GLintptr at = (s_streamPos + align - 1) / align * align;
+    glNamedBufferSubData(s_stream, at, n, data);
+    s_streamPos = at + n;
+    return at;
+}
+
+// A constant block's size in the streaming buffer: at least 256 bytes (a block may be
+// declared larger than what is given; reads past the bound range are undefined)
+uint32_t ConstantBytes(uint32_t size) { return std::max<uint32_t>(256, (size + 15) & ~15u); }
+
+void BindConstants(GLuint binding, const void* data, uint32_t size)
+{
+    static std::vector<uint8_t> buf;
+    uint32_t n = ConstantBytes(size);
+    buf.assign(n, 0);
+    if (data && size) memcpy(buf.data(), data, size);
+    GLintptr at = Stream(buf.data(), n, s_uboAlign);
+    glBindBufferRange(GL_UNIFORM_BUFFER, binding, s_stream, at, n);
+}
+
+void ApplyTarget()
+{
+    if (!s_targetDirty) return;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, Framebuffer(s_color ? s_color->name : 0, s_depth ? s_depth->name : 0));
+    s_targetDirty = false;
+}
+
+// Everything a draw needs but its vertices; false: it can't be drawn (no program)
+bool BindDrawState(const GfxDraw& d, bool quad)
+{
+    auto* vs = (GLShader*)d.vs;
+    auto* ps = (GLShader*)d.ps;
+    if (!BuildProgram(vs) || !BuildProgram(ps)) return false;
+    ApplyTarget();
+    if (s_viewportDirty)
+    {
+        glViewportIndexedf(0, s_viewport[0], s_viewport[1], s_viewport[2], s_viewport[3]);
+        s_viewportDirty = false;
+    }
+    if (s_scissorDirty)
+    {
+        glScissor(s_scissor[0], s_scissor[1], std::max(0, s_scissor[2] - s_scissor[0]), std::max(0, s_scissor[3] - s_scissor[1]));
+        s_scissorDirty = false;
+    }
+    Applied& a = s_applied;
+    if (!a.valid || a.vs != vs)
+    {
+        glUseProgramStages(s_pipeline, GL_VERTEX_SHADER_BIT, vs->program);
+        // the vertex inputs it reads (none for the utility quad: SV_VertexID)
+        static std::vector<GLuint> enabled;
+        for (GLuint loc : enabled) glDisableVertexArrayAttrib(s_vao, loc);
+        enabled.clear();
+        for (const VertexAttr& at : vs->attrs)
+        {
+            if (at.integer) glVertexArrayAttribIFormat(s_vao, at.location, at.size, at.type, at.offset);
+            else glVertexArrayAttribFormat(s_vao, at.location, at.size, at.type, at.normalized, at.offset);
+            glVertexArrayAttribBinding(s_vao, at.location, 0);
+            glEnableVertexArrayAttrib(s_vao, at.location);
+            enabled.push_back(at.location);
+        }
+        a.vs = vs;
+    }
+    if (!a.valid || a.ps != ps)
+    {
+        glUseProgramStages(s_pipeline, GL_FRAGMENT_SHADER_BIT, ps->program);
+        a.ps = ps;
+    }
+    const GfxBlend& b = d.blend;
+    bool logic = b.logicEnable && s_caps.logicOp;
+    if (!a.valid || memcmp(&a.blend, &b, sizeof(b)) != 0)
+    {
+        if (logic)
+        {
+            glDisable(GL_BLEND);
+            glEnable(GL_COLOR_LOGIC_OP);
+            glLogicOp(GL_CLEAR + (b.logicOp & 15));   // (GX's order is OpenGL's: clear .. set)
+        }
+        else
+        {
+            glDisable(GL_COLOR_LOGIC_OP);
+            if (b.enable)
+            {
+                glEnable(GL_BLEND);
+                glBlendFuncSeparate(ToGL(b.srcColor), ToGL(b.dstColor), ToGL(b.srcAlpha), ToGL(b.dstAlpha));
+                glBlendEquationSeparate(b.colorOp == GfxBlendOp::RevSubtract ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD,
+                                        b.alphaOp == GfxBlendOp::RevSubtract ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD);
+            }
+            else
+                glDisable(GL_BLEND);
+        }
+        glColorMask((b.writeMask & GfxWrite_R) != 0, (b.writeMask & GfxWrite_G) != 0, (b.writeMask & GfxWrite_B) != 0,
+                    (b.writeMask & GfxWrite_A) != 0);
+        a.blend = b;
+    }
+    if (!a.valid || memcmp(&a.depth, &d.depth, sizeof(d.depth)) != 0)
+    {
+        // (a depth test with writes off is how GX's "no depth" draws come; without a depth
+        // target the test is off, as Vulkan's pipeline makes it)
+        if (d.depth.test) glEnable(GL_DEPTH_TEST);
+        else glDisable(GL_DEPTH_TEST);
+        glDepthFunc(GL_NEVER + (d.depth.func & 7));   // (GX's order is OpenGL's: never .. always)
+        glDepthMask(d.depth.write ? GL_TRUE : GL_FALSE);
+        a.depth = d.depth;
+    }
+    if (!a.valid || a.cull != d.cull)
+    {
+        if (d.cull == GfxCull::None) glDisable(GL_CULL_FACE);
+        else
+        {
+            glEnable(GL_CULL_FACE);
+            glCullFace(d.cull == GfxCull::Back ? GL_BACK : GL_FRONT);
+        }
+        a.cull = d.cull;
+    }
+    a.valid = true;
+    // constants (the utility quad's go to both stages)
+    BindConstants(0, d.vsConstants, d.vsConstantsSize);
+    if (quad) BindConstants(1, d.vsConstants, d.vsConstantsSize);
+    else BindConstants(1, d.psConstants, d.psConstantsSize);
+    // the XF memory
+    if (s_xfDirty)
+    {
+        glNamedBufferData(s_xfBuf, sizeof(s_xf), s_xf, GL_STREAM_DRAW);
+        s_xfDirty = false;
+    }
+    for (const Combined& c : vs->textures)
+    {
+        glBindTextureUnit(c.unit, s_xfTex);
+        glBindSampler(c.unit, 0);
+    }
+    // the pixel shader's textures, each with its sampler
+    for (const Combined& c : ps->textures)
+    {
+        GfxTexture* t = c.resource < d.numTextures && c.resource < 8 ? d.textures[c.resource] : nullptr;
+        glBindTextureUnit(c.unit, t ? G(t)->name : s_dummy->name);
+        glBindSampler(c.unit, c.sampler < 8 ? GetSampler(d.samplers[c.sampler]) : 0);
+    }
+    return true;
+}
+
+void APIENTRY DebugMessage(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* message, const void*)
+{
+    static std::atomic<int> n{ 0 };
+    if (severity == GL_DEBUG_SEVERITY_NOTIFICATION || n++ > 200) return;
+    if (type == GL_DEBUG_TYPE_ERROR) LOG_ERROR("OpenGL: {}", message);
+    else LOG_INFO("OpenGL: {}", message);
+}
+
+bool HasExtension(const char* name)
+{
+    GLint n = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (GLint i = 0; i < n; i++)
+        if (!strcmp((const char*)glGetStringi(GL_EXTENSIONS, (GLuint)i), name)) return true;
+    return false;
+}
+
+bool CreateContext()
+{
+    s_context = Window_GLCreateContext();
+    if (!s_context) return false;
+    t_current = true;
+    s_owner = std::this_thread::get_id();
+    bool missing = false;
+#define GLB_LOAD(f)                                                                                                      \
+    glb_##f = (decltype(glb_##f))Window_GLGetProcAddress(#f);                                                           \
+    if (!glb_##f && strcmp(#f, "glDebugMessageCallback") != 0)                                                                \
+    {                                                                                                                   \
+        LOG_ERROR("OpenGL: the driver has no {}", #f);                                                                  \
+        missing = true;                                                                                                 \
+    }
+    GLB_FUNCS(GLB_LOAD)
+#undef GLB_LOAD
+    glb_glSpecializeShader = (decltype(glb_glSpecializeShader))Window_GLGetProcAddress("glSpecializeShader");
+    if (!glb_glSpecializeShader)
+        glb_glSpecializeShader = (decltype(glb_glSpecializeShader))Window_GLGetProcAddress("glSpecializeShaderARB");
+    const char* renderer = (const char*)glGetString(GL_RENDERER);
+    const char* version = (const char*)glGetString(GL_VERSION);
+    LOG_INFO("OpenGL: {} ({}), version {}", renderer ? renderer : "?", (const char*)glGetString(GL_VENDOR), version ? version : "?");
+    g_gpuDescription = std::string(renderer ? renderer : "?") + " (OpenGL " + (version ? version : "?") + ")";
+    GLint major = 0, minor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    bool spirv = major > 4 || (major == 4 && minor >= 6) || HasExtension("GL_ARB_gl_spirv");
+    if (missing || major < 4 || (major == 4 && minor < 5) || !spirv || !glSpecializeShader)
+    {
+        LOG_ERROR("OpenGL: this renderer needs OpenGL 4.5 with SPIR-V shaders (4.6, or ARB_gl_spirv); the driver has {}.{}{}",
+                  major, minor, spirv ? "" : " without SPIR-V");
+        return false;
+    }
+    s_caps.logicOp = true;
+    s_caps.bcTextures = HasExtension("GL_EXT_texture_compression_s3tc");
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &s_uboAlign);
+    s_uboAlign = std::max<GLint>(16, s_uboAlign);
+    s_debug = getenv("RECOMP_GL_DEBUG") != nullptr;
+    if (s_debug && glDebugMessageCallback)
+    {
+        glEnable(GL_DEBUG_OUTPUT);
+        glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+        glDebugMessageCallback(DebugMessage, nullptr);
+    }
+    // D3D's conventions (the top of the file)
+    glClipControl(GL_UPPER_LEFT, GL_ZERO_TO_ONE);
+    glEnable(GL_DEPTH_CLAMP);
+    glEnable(GL_SCISSOR_TEST);
+    glDepthRangef(0.0f, 1.0f);
+    // GX front faces are clockwise on screen, and so are OpenGL's here: glClipControl's
+    // UPPER_LEFT origin puts window y down the screen as D3D11's and Vulkan's, and OpenGL works
+    // out a triangle's facing from those window coordinates, so it is GL_CW as D3D11's
+    // FrontCounterClockwise = FALSE and Vulkan's VK_FRONT_FACE_CLOCKWISE. (With OpenGL's default
+    // GL_CCW, every culled draw lost its front faces: Melee's menus came out black but for a
+    // few unculled text draws. Checked frame by frame against D3D11 on a FIFO recording.)
+    glFrontFace(GL_CW);
+    Window_GLSetSwapInterval(g_videoConfig.vsync ? 1 : 0);
+    return true;
+}
+
+// ------------------------------------------------------------ the window
+bool s_swapVsync = false;
+}   // namespace glb
+
+// ------------------------------------------------------------ gfx.h
+const GfxCaps& Gfx_Caps() { return glb::s_caps; }
+
+void Gfx_ThreadDone(bool onlyIfWanted)
+{
+    using namespace glb;
+    if (!t_current || (onlyIfWanted && !s_wanted.load())) return;
+    Release();
+}
+
+void Gfx_Release(GfxTexture* t)
+{
+    if (t && t->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete t;
+}
+
+GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags, const void* const* levelData)
+{
+    using namespace glb;
+    Current();
+    DeleteDead();
+    if (IsBC(format) && !s_caps.bcTextures) return nullptr;
+    auto* t = new GLTex();
+    t->w = w;
+    t->h = h;
+    t->format = format;
+    t->flags = flags;
+    bool genMips = flags & GfxTex_GenerateMips;
+    if (genMips)
+    {
+        levels = 1;
+        for (uint32_t m = std::max(w, h); m > 1; m /= 2) levels++;
+    }
+    t->levels = levels;
+    glCreateTextures(GL_TEXTURE_2D, 1, &t->name);
+    glTextureStorage2D(t->name, (GLsizei)levels, InternalFormat(format), (GLsizei)w, (GLsizei)h);
+    glTextureParameteri(t->name, GL_TEXTURE_MAX_LEVEL, (GLint)levels - 1);
+    if (levelData)
+    {
+        uint32_t n = genMips ? 1 : levels;
+        for (uint32_t l = 0; l < n; l++)
+            if (levelData[l]) UploadLevel(t, l, levelData[l], std::max(1u, w >> l));
+        if (genMips) glGenerateTextureMipmap(t->name);
+    }
+    return t;
+}
+
+void Gfx_UpdateTexture(GfxTexture* tex, const void* data, uint32_t pitch)
+{
+    using namespace glb;
+    Current();
+    GLTex* t = G(tex);
+    UploadLevel(t, 0, data, IsBC(t->format) ? t->w : pitch / 4);
+}
+
+void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h)
+{
+    using namespace glb;
+    Current();
+    glCopyImageSubData(G(src)->name, GL_TEXTURE_2D, 0, (GLint)sx, (GLint)sy, 0, G(dst)->name, GL_TEXTURE_2D, 0, (GLint)dx,
+                       (GLint)dy, 0, (GLsizei)w, (GLsizei)h, 1);
+}
+
+void Gfx_ClearColor(GfxTexture* t, const float rgba[4])
+{
+    using namespace glb;
+    Current();
+    glClearTexImage(G(t)->name, 0, GL_RGBA, GL_FLOAT, rgba);
+}
+
+void Gfx_ClearDepth(GfxTexture* t, float depth)
+{
+    using namespace glb;
+    Current();
+    glClearTexImage(G(t)->name, 0, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+}
+
+bool Gfx_ReadTexture(GfxTexture* tex, std::vector<uint8_t>& out, uint32_t& pitch)
+{
+    using namespace glb;
+    Current();
+    GLTex* t = G(tex);
+    if (IsBC(t->format)) return false;
+    pitch = t->w * 4;
+    out.resize((size_t)pitch * t->h);
+    GLenum format, type;
+    PixelFormat(t->format, format, type);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glGetTextureImage(t->name, 0, format, type, (GLsizei)out.size(), out.data());
+    return true;
+}
+
+// An asynchronous read back: into a pixel buffer, with a fence to know when it is there
+struct GfxReadback
+{
+    GLuint buf = 0;
+    uint32_t w = 0, h = 0;
+    GLsync fence = nullptr;
+    bool mapped = false;
+};
+
+GfxReadback* Gfx_CreateReadback(GfxFormat, uint32_t w, uint32_t h)
+{
+    using namespace glb;
+    Current();
+    auto* r = new GfxReadback();
+    r->w = w;
+    r->h = h;
+    glCreateBuffers(1, &r->buf);
+    glNamedBufferData(r->buf, (GLsizeiptr)w * h * 4, nullptr, GL_STREAM_READ);
+    return r;
+}
+
+void Gfx_StartReadback(GfxReadback* r, GfxTexture* src)
+{
+    using namespace glb;
+    Current();
+    GLTex* t = G(src);
+    GLenum format, type;
+    PixelFormat(t->format, format, type);
+    if (r->fence) glDeleteSync(r->fence);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, r->buf);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glPixelStorei(GL_PACK_ROW_LENGTH, (GLint)r->w);
+    glGetTextureSubImage(t->name, 0, 0, 0, 0, (GLsizei)std::min(r->w, t->w), (GLsizei)std::min(r->h, t->h), 1, format, type,
+                         (GLsizei)(r->w * r->h * 4), nullptr);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    r->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    glFlush();   // (so the fence is reached without waiting for more commands)
+}
+
+bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch)
+{
+    using namespace glb;
+    Current();
+    if (!r->fence) return false;
+    GLenum st = glClientWaitSync(r->fence, 0, 0);
+    if (st != GL_ALREADY_SIGNALED && st != GL_CONDITION_SATISFIED) return false;
+    data = (const uint8_t*)glMapNamedBufferRange(r->buf, 0, (GLsizeiptr)r->w * r->h * 4, GL_MAP_READ_BIT);
+    if (!data) return false;
+    r->mapped = true;
+    pitch = r->w * 4;
+    return true;
+}
+
+void Gfx_UnmapReadback(GfxReadback* r)
+{
+    using namespace glb;
+    Current();
+    if (r->mapped) glUnmapNamedBuffer(r->buf);
+    r->mapped = false;
+}
+
+// ------------------------------------------------------------ shaders: HLSL -> DXBC -> SPIR-V
+// The same DXBC as D3D11 and Vulkan: the shader cache's files are shared between them
+const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0"; }
+
+bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
+{
+    return Vkd3d_CompileHLSL(stage, hlsl, entry, code, error);
+}
+
+bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code) { return Vkd3d_DXBCValid(code); }
+
+// DXBC -> SPIR-V for OpenGL (no OpenGL calls: worker threads make shaders too)
+GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
+{
+    using namespace glb;
+    auto* sh = new GLShader();
+    sh->stage = stage;
+    vkd3d_shader_code dxbc{ code.data(), code.size() };
+    vkd3d_shader_visibility vis = stage == GfxStage::Vertex ? VKD3D_SHADER_VISIBILITY_VERTEX : VKD3D_SHADER_VISIBILITY_PIXEL;
+    vkd3d_shader_compile_option options[] = { { VKD3D_SHADER_COMPILE_OPTION_API_VERSION, VKD3D_SHADER_API_VERSION_1_19 } };
+    // which textures it reads with which samplers (each pair a combined sampler of its own)
+    {
+        vkd3d_shader_scan_combined_resource_sampler_info combined{};
+        combined.type = VKD3D_SHADER_STRUCTURE_TYPE_SCAN_COMBINED_RESOURCE_SAMPLER_INFO;
+        vkd3d_shader_compile_info info{};
+        info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
+        info.next = &combined;
+        info.source = dxbc;
+        info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
+        info.options = options;
+        info.option_count = 1;
+        info.log_level = VKD3D_SHADER_LOG_NONE;
+        char* messages = nullptr;
+        int ret = vkd3d_shader_scan(&info, &messages);
+        vkd3d_shader_free_messages(messages);
+        if (ret < 0)
+        {
+            LOG_ERROR("OpenGL: cannot read the shader's textures ({})", ret);
+            delete sh;
+            return nullptr;
+        }
+        GLuint unit = stage == GfxStage::Vertex ? kVertexUnitBase : 0;
+        for (unsigned i = 0; i < combined.combined_sampler_count; i++)
+        {
+            const auto& c = combined.combined_samplers[i];
+            sh->textures.push_back({ c.resource_index, c.sampler_index, unit++ });
+        }
+        vkd3d_shader_free_scan_combined_resource_sampler_info(&combined);
+    }
+    // vertex shaders: which HostVertex element each input register (= SPIR-V location) reads
+    if (stage == GfxStage::Vertex)
+    {
+        vkd3d_shader_signature sig{};
+        char* messages = nullptr;
+        if (vkd3d_shader_parse_input_signature(&dxbc, &sig, &messages) >= 0)
+        {
+            for (unsigned i = 0; i < sig.element_count; i++)
+            {
+                const vkd3d_shader_signature_element& e = sig.elements[i];
+                if (e.sysval_semantic != VKD3D_SHADER_SV_NONE) continue;   // SV_VertexID
+                VertexAttr a;
+                if (!HostVertexElement(e.semantic_name, e.semantic_index, a))
+                {
+                    LOG_ERROR("OpenGL: vertex input {}{} isn't in HostVertex", e.semantic_name, e.semantic_index);
+                    continue;
+                }
+                a.location = e.register_index;
+                sh->attrs.push_back(a);
+            }
+            vkd3d_shader_free_shader_signature(&sig);
+        }
+        vkd3d_shader_free_messages(messages);
+    }
+    // the bindings: b0 on uniform block 0 (vertex) or 1 (pixel), the textures on their units
+    vkd3d_shader_resource_binding cbv{};
+    cbv.type = VKD3D_SHADER_DESCRIPTOR_TYPE_CBV;
+    cbv.register_index = 0;
+    cbv.shader_visibility = vis;
+    cbv.flags = VKD3D_SHADER_BINDING_FLAG_BUFFER;
+    cbv.binding = { 0, stage == GfxStage::Vertex ? 0u : 1u, 1 };
+    std::vector<vkd3d_shader_combined_resource_sampler> samplers;
+    for (const Combined& c : sh->textures)
+    {
+        vkd3d_shader_combined_resource_sampler s{};
+        s.resource_index = c.resource;
+        s.sampler_index = c.sampler;
+        s.shader_visibility = vis;
+        // (the vertex shaders' texture is the XF memory, a buffer; the pixel shaders' are images)
+        s.flags = stage == GfxStage::Vertex ? VKD3D_SHADER_BINDING_FLAG_BUFFER : VKD3D_SHADER_BINDING_FLAG_IMAGE;
+        s.binding = { 0, c.unit, 1 };
+        samplers.push_back(s);
+    }
+    vkd3d_shader_spirv_target_info target{};
+    target.type = VKD3D_SHADER_STRUCTURE_TYPE_SPIRV_TARGET_INFO;
+    target.environment = VKD3D_SHADER_SPIRV_ENVIRONMENT_OPENGL_4_5;
+    target.dual_source_blending = stage == GfxStage::Pixel;   // SV_Target1: the second blend source
+    vkd3d_shader_interface_info iface{};
+    iface.type = VKD3D_SHADER_STRUCTURE_TYPE_INTERFACE_INFO;
+    iface.next = &target;
+    iface.bindings = &cbv;
+    iface.binding_count = 1;
+    iface.combined_samplers = samplers.data();
+    iface.combined_sampler_count = (unsigned)samplers.size();
+    vkd3d_shader_compile_info info{};
+    info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
+    info.next = &iface;
+    info.source = dxbc;
+    info.source_type = VKD3D_SHADER_SOURCE_DXBC_TPF;
+    info.target_type = VKD3D_SHADER_TARGET_SPIRV_BINARY;
+    info.options = options;
+    info.option_count = 1;
+    info.log_level = VKD3D_SHADER_LOG_WARNING;
+    vkd3d_shader_code spirv{};
+    char* messages = nullptr;
+    int ret = vkd3d_shader_compile(&info, &spirv, &messages);
+    if (ret < 0)
+    {
+        static std::atomic<int> n{ 0 };
+        if (n++ < 20) LOG_ERROR("OpenGL: DXBC -> SPIR-V failed ({}): {}", ret, messages ? messages : "");
+        vkd3d_shader_free_messages(messages);
+        delete sh;
+        return nullptr;
+    }
+    vkd3d_shader_free_messages(messages);
+    sh->spirv.assign((const uint8_t*)spirv.code, (const uint8_t*)spirv.code + spirv.size);
+    vkd3d_shader_free_shader_code(&spirv);
+    return (GfxShader*)sh;
+}
+
+// ------------------------------------------------------------ drawing
+void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth)
+{
+    using namespace glb;
+    GLTex* c = color ? G(color) : nullptr;
+    GLTex* z = depth ? G(depth) : nullptr;
+    if (c == s_color && z == s_depth) return;
+    s_color = c;
+    s_depth = z;
+    s_targetDirty = true;
+}
+
+void Gfx_SetViewport(float x, float y, float w, float h)
+{
+    using namespace glb;
+    float v[4] = { x, y, w, h };
+    if (memcmp(v, s_viewport, sizeof(v)) == 0) return;
+    memcpy(s_viewport, v, sizeof(v));
+    s_viewportDirty = true;
+}
+
+void Gfx_SetScissor(int x0, int y0, int x1, int y1)
+{
+    using namespace glb;
+    int r[4] = { std::max(0, x0), std::max(0, y0), x1, y1 };
+    if (memcmp(r, s_scissor, sizeof(r)) == 0) return;
+    memcpy(s_scissor, r, sizeof(r));
+    s_scissorDirty = true;
+}
+
+void Gfx_SetXFMemory(const void* xf, uint32_t bytes)
+{
+    using namespace glb;
+    memcpy(s_xf, xf, std::min<size_t>(bytes, sizeof(s_xf)));
+    s_xfDirty = true;
+}
+
+void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, uint32_t stride, const uint32_t* indices, uint32_t count)
+{
+    using namespace glb;
+    if (!d.vs || !d.ps || (!s_color && !s_depth) || !count) return;
+    Current();
+    Reserve((GLsizeiptr)vbytes + (GLsizeiptr)count * 4 + ConstantBytes(d.vsConstantsSize) + ConstantBytes(d.psConstantsSize));
+    if (!BindDrawState(d, false)) return;
+    GLintptr vat = Stream(vertices, vbytes, 16);
+    GLintptr iat = Stream(indices, (GLsizeiptr)count * 4, 4);
+    glVertexArrayVertexBuffer(s_vao, 0, s_stream, vat, (GLsizei)stride);
+    glDrawElements(d.topology == GfxTopology::Lines ? GL_LINES : d.topology == GfxTopology::Points ? GL_POINTS : GL_TRIANGLES,
+                   (GLsizei)count, GL_UNSIGNED_INT, (const void*)iat);
+}
+
+void Gfx_DrawQuad(const GfxDraw& d)
+{
+    using namespace glb;
+    if (!d.vs || !d.ps || (!s_color && !s_depth)) return;
+    Current();
+    Reserve(2 * (GLsizeiptr)ConstantBytes(d.vsConstantsSize));
+    if (!BindDrawState(d, true)) return;
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int scale)
+{
+    using namespace glb;
+    Current();
+    DeleteDead();
+    int winW = 0, winH = 0;
+    Window_ClientSize(winW, winH);
+    if (s_swapVsync != g_videoConfig.vsync)
+    {
+        s_swapVsync = g_videoConfig.vsync;
+        Window_GLSetSwapInterval(s_swapVsync ? 1 : 0);
+    }
+    // the window's framebuffer: black, then the picture in its place (flipped: its first row
+    // is at the bottom)
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (tex && winW > 0 && winH > 0)
+    {
+        GLTex* t = G(tex);
+        int texW = (int)(t->w * (u1 - u0)), texH = (int)(t->h * (v1 - v0));
+        VideoRect place = Video_PlacePicture(texW, texH, scale, u0, v0, u1, v1, (float)winW, (float)winH);
+        GLint dx0 = (GLint)std::lround(place.x), dx1 = (GLint)std::lround(place.x + place.w);
+        GLint dyTop = winH - (GLint)std::lround(place.y), dyBottom = winH - (GLint)std::lround(place.y + place.h);
+        if (dx1 > dx0 && dyTop > dyBottom)
+            glBlitNamedFramebuffer(Framebuffer(t->name, 0), 0, (GLint)std::lround(u0 * t->w), (GLint)std::lround(v0 * t->h),
+                                   (GLint)std::lround(u1 * t->w), (GLint)std::lround(v1 * t->h), dx0, dyTop, dx1, dyBottom,
+                                   GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
+    Window_GLSwap();
+    glEnable(GL_SCISSOR_TEST);
+    // (the next draws set their target and state again, as after the other backends' present)
+    s_color = s_depth = nullptr;
+    s_targetDirty = true;
+    s_applied.valid = false;
+}
+
+bool Video_Init()
+{
+    using namespace glb;
+    Platform_LogHost();
+    Window_UseOpenGL();
+    if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
+    return CreateContext();
+}
+
+bool Gfx_Init()
+{
+    using namespace glb;
+    Current();
+    glCreateVertexArrays(1, &s_vao);
+    glBindVertexArray(s_vao);
+    glCreateBuffers(1, &s_stream);
+    glNamedBufferData(s_stream, kStreamSize, nullptr, GL_STREAM_DRAW);
+    glVertexArrayElementBuffer(s_vao, s_stream);
+    glCreateProgramPipelines(1, &s_pipeline);
+    glBindProgramPipeline(s_pipeline);
+    // XF memory: zeros until the game sets it
+    memset(s_xf, 0, sizeof(s_xf));
+    glCreateBuffers(1, &s_xfBuf);
+    glNamedBufferData(s_xfBuf, sizeof(s_xf), s_xf, GL_STREAM_DRAW);
+    glCreateTextures(GL_TEXTURE_BUFFER, 1, &s_xfTex);
+    glTextureBuffer(s_xfTex, GL_R32F, s_xfBuf);
+    s_xfDirty = false;
+    // a white 1x1 texture for unused slots
+    uint32_t white = 0xFFFFFFFF;
+    const void* lv[1] = { &white };
+    s_dummy = G(Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, lv));
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) LOG_WARN("OpenGL: error {:x} while starting", err);
+    return s_dummy != nullptr;
+}

@@ -1835,6 +1835,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
 {
     if (!w || !h || w > 1024 || h > 1024) return;
     auto lk = GX_SyncGPU();   // the GPU thread is idle while we use the device
+    struct Done { ~Done() { Gfx_ThreadDone(false); } } done;   // (then let the device go: OpenGL's context back to the GPU thread)
     static std::vector<uint32_t> rgba;
     rgba.resize((size_t)w * h);
     const uint8_t* p = PhysPtr(addr);

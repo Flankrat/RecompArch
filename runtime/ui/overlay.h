@@ -4,9 +4,9 @@
 // and the rest are in the hub's window, which stays open while the game plays (ui/hub_game.h),
 // as Dolphin's main window does; nothing here takes input.
 //
-// Drawn with ImGui's Direct3D 11 backend (overlay.cpp). The Vulkan renderer (gfx_vulkan.cpp,
-// RECOMP_GFX_VULKAN) has none yet: there the notices are only logged.
-#ifdef RECOMP_GFX_VULKAN
+// Drawn with ImGui's Direct3D 11 backend (overlay.cpp). The Vulkan and OpenGL renderers
+// (gfx_vulkan.cpp, gfx_opengl.cpp) have none yet: there the notices are only logged.
+#if defined(RECOMP_GFX_VULKAN) || defined(RECOMP_GFX_OPENGL)
 inline bool Overlay_Ready() { return false; }
 inline void Overlay_Render(float, float) {}
 #else

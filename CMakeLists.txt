@@ -677,18 +677,29 @@ else()
 endif()
 list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")   # in bkr_installer
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
-# The game's renderer (gx/gfx.h): d3d11 (Windows; Linux through dxvk-native) or vulkan
-# (gx/gfx_vulkan.cpp: Linux now, Android next; no in-game overlay yet). The hub's own window
-# draws with Direct3D 11 either way.
-set(RECOMP_GFX "d3d11" CACHE STRING "The game's renderer: d3d11 or vulkan")
-set_property(CACHE RECOMP_GFX PROPERTY STRINGS d3d11 vulkan)
-if(RECOMP_GFX STREQUAL "vulkan")
+# The game's renderer (gx/gfx.h): d3d11 (Windows; Linux through dxvk-native), vulkan
+# (gx/gfx_vulkan.cpp: Linux and Android) or opengl (gx/gfx_opengl.cpp: Linux; OpenGL 4.5 with
+# SPIR-V shaders, for machines without Vulkan). Vulkan and OpenGL have no in-game overlay yet.
+# The hub's own window draws with Direct3D 11 either way.
+set(RECOMP_GFX "d3d11" CACHE STRING "The game's renderer: d3d11, vulkan or opengl")
+set_property(CACHE RECOMP_GFX PROPERTY STRINGS d3d11 vulkan opengl)
+if(RECOMP_GFX STREQUAL "vulkan" OR RECOMP_GFX STREQUAL "opengl")
     if(WIN32)
-        message(FATAL_ERROR "RECOMP_GFX=vulkan: Linux (and Android) only for now")
+        message(FATAL_ERROR "RECOMP_GFX=${RECOMP_GFX}: Linux (and Android for vulkan) only for now")
+    endif()
+    if(ANDROID AND RECOMP_GFX STREQUAL "opengl")
+        message(FATAL_ERROR "RECOMP_GFX=opengl: Linux only (Android draws with Vulkan)")
     endif()
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/(gfx_d3d11|video_d3d11)[.]cpp$|/runtime/ui/overlay[.]cpp$")
-else()
+endif()
+if(NOT RECOMP_GFX STREQUAL "vulkan")
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/gfx_vulkan[.]cpp$")
+endif()
+if(NOT RECOMP_GFX STREQUAL "opengl")
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/gfx_opengl[.]cpp$")
+endif()
+if(WIN32)   # (vkd3d-shader: Linux and Android only)
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/vkd3d_util[.]cpp$")
 endif()
 message(STATUS "Game renderer: ${RECOMP_GFX}")
 if(ANDROID)
@@ -699,6 +710,8 @@ endif()
 if(RECOMP_GFX STREQUAL "vulkan")
     target_compile_definitions(RecompArch PRIVATE RECOMP_GFX_VULKAN)
     target_include_directories(RecompArch SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+elseif(RECOMP_GFX STREQUAL "opengl")
+    target_compile_definitions(RecompArch PRIVATE RECOMP_GFX_OPENGL)
 endif()
 target_include_directories(RecompArch PRIVATE runtime runtime/cpu)
 # A development build also builds the library of each game whose code is in generated/,

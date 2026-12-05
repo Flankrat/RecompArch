@@ -20,6 +20,17 @@ void* Window_Handle();
 void* Window_VulkanGetInstanceProcAddr();
 std::vector<const char*> Window_VulkanInstanceExtensions();
 bool Window_VulkanCreateSurface(void* instance, uint64_t* surface);
+// OpenGL (gx/gfx_opengl.cpp; Linux, SDL's). Window_UseOpenGL before Window_Create makes an
+// OpenGL window (an OpenGL 4.5 core context, double-buffered, no depth buffer of its own)
+// instead of a Vulkan one. After it: a context for the window, current on the calling thread
+// (nullptr: none could be made); making one current on the calling thread (nullptr: none);
+// a function's address; showing the back buffer; and the swap interval (1: VSync).
+void Window_UseOpenGL();
+void* Window_GLCreateContext();
+bool Window_GLMakeCurrent(void* context);
+void* Window_GLGetProcAddress(const char* name);
+void Window_GLSwap();
+void Window_GLSetSwapInterval(int interval);
 // Which surface the window has: -1 while it has none (Android: the app in the background);
 // another number than last time: the surface was made again, and the Vulkan surface and swap
 // chain with it (Android). Elsewhere always 0.

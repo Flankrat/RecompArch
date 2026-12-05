@@ -13,6 +13,7 @@
 #include <atomic>
 
 static SDL_Window* s_window = nullptr;
+static bool s_openGL = false;   // an OpenGL window (Window_UseOpenGL), else a Vulkan one
 static std::atomic<bool> s_resized{ false };
 static std::atomic<bool> s_focused{ false };
 static std::atomic<int> s_pixelW{ 0 }, s_pixelH{ 0 };
@@ -42,9 +43,19 @@ static void CreateOnMain(void* userdata)
     }
     // the game's title once a release is selected (it is before the game window opens)
     const std::string title = Game_Current() ? std::string(Game_Current()->title) + " - Recompiled" : AppInfo::kTitle;
+    if (s_openGL)
+    {
+        // (before the window: its pixel format comes from these)
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    }
     s_window = SDL_CreateWindow(title.c_str(), p->width, p->height,
-                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
-                                    (p->fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+                                SDL_WINDOW_RESIZABLE | (s_openGL ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN) |
+                                    SDL_WINDOW_HIGH_PIXEL_DENSITY | (p->fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
     if (!s_window)
     {
         LOG_ERROR("SDL_CreateWindow failed ({})", SDL_GetError());
@@ -92,6 +103,27 @@ bool Window_VulkanCreateSurface(void* instance, uint64_t* surface)
     *surface = (uint64_t)s;
     return true;
 }
+
+// OpenGL through SDL (gx/gfx_opengl.cpp)
+void Window_UseOpenGL() { s_openGL = true; }
+
+void* Window_GLCreateContext()
+{
+    SDL_GLContext c = SDL_GL_CreateContext(s_window);
+    if (!c) LOG_ERROR("OpenGL: cannot make a 4.5 core context ({})", SDL_GetError());
+    return c;
+}
+
+bool Window_GLMakeCurrent(void* context)
+{
+    if (SDL_GL_MakeCurrent(s_window, (SDL_GLContext)context)) return true;
+    LOG_ERROR("OpenGL: SDL_GL_MakeCurrent failed ({})", SDL_GetError());
+    return false;
+}
+
+void* Window_GLGetProcAddress(const char* name) { return (void*)SDL_GL_GetProcAddress(name); }
+void Window_GLSwap() { SDL_GL_SwapWindow(s_window); }
+void Window_GLSetSwapInterval(int interval) { SDL_GL_SetSwapInterval(interval); }
 
 void Window_ClientSize(int& width, int& height)
 {

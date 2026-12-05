@@ -3,15 +3,17 @@
 // renderer runs on several backends, as Dolphin's VideoCommon runs on its D3D11, Vulkan and
 // OpenGL backends through AbstractGfx/AbstractTexture/AbstractPipeline
 // (Source/Core/VideoCommon/AbstractGfx.h, AbstractTexture.h, AbstractPipeline.h in Dolphin).
-// Backends: gfx_d3d11.cpp (Windows, and Linux through dxvk-native) and, next, Vulkan
-// (Android, and Linux/Steam Deck without DXVK).
+// Backends: gfx_d3d11.cpp (Windows, and Linux through dxvk-native), gfx_vulkan.cpp (Android,
+// and Linux/Steam Deck without DXVK) and gfx_opengl.cpp (Linux without Vulkan).
 //
-// Shaders stay HLSL everywhere (shadergen.cpp): D3D11 compiles them to DXBC, Vulkan to
-// SPIR-V with vkd3d-shader. Their resource slots are the ones every backend binds:
+// Shaders stay HLSL everywhere (shadergen.cpp): D3D11 compiles them to DXBC, Vulkan and
+// OpenGL to SPIR-V with vkd3d-shader. Their resource slots are the ones every backend binds:
 //   vertex shader:  b0 constants, t0 the XF memory (0x680 floats)
 //   pixel shader:   b0 constants, t0-t7 textures, s0-s7 samplers (t1 the depth copy for EFB copies)
 // Everything here is called on the GPU (GX) thread, except Gfx_CompileShader and
-// Gfx_CreateShader, which shader worker threads call too.
+// Gfx_CreateShader, which shader worker threads call too (and the renderer's start on the
+// game thread, and Render_PresentRamXFB on the CPU thread while the GPU thread waits: see
+// Gfx_ThreadDone).
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -133,6 +135,14 @@ const GfxCaps& Gfx_Caps();
 
 // After the window and device exist (Video_Init): the backend's own objects
 bool Gfx_Init();
+
+// The calling thread is done with the device for now. OpenGL lets its context go, so another
+// thread can make it current (one thread at a time has it); D3D11 and Vulkan do nothing.
+// onlyIfWanted: only when another thread waits for it (the GPU thread, whenever it waits
+// for commands). Called by the game thread once the renderer has started (before the GPU
+// thread), and by the CPU thread after it used the device while the GPU thread waited
+// (Render_PresentRamXFB).
+void Gfx_ThreadDone(bool onlyIfWanted);
 
 // ---------------------------------------------------------------- drawing
 enum class GfxTopology : uint8_t { Triangles, Lines, Points, QuadStrip /* 4 vertices, no vertex buffer */ };
