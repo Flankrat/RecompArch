@@ -142,12 +142,16 @@ GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h) { retu
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src) { s_gfx->startReadback(r, src); }
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch) { return s_gfx->mapReadback(r, data, pitch); }
 void Gfx_UnmapReadback(GfxReadback* r) { s_gfx->unmapReadback(r); }
-const char* Gfx_ShaderTag(GfxStage stage) { return s_gfx->shaderTag(stage); }
+// Compiling shaders needs no device: before Video_Init (--precompile-shaders, which the
+// release packaging runs to fill the shipped shader cache, has no window) the platform's usual
+// backend's compiler does it, as when it was the only one
+static const GfxBackend* Compiler() { return s_gfx ? s_gfx : Gfx_Backends().front(); }
+const char* Gfx_ShaderTag(GfxStage stage) { return Compiler()->shaderTag(stage); }
 bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
 {
-    return s_gfx->compileShader(stage, hlsl, entry, code, error);
+    return Compiler()->compileShader(stage, hlsl, entry, code, error);
 }
-bool Gfx_ShaderCodeValid(GfxStage stage, const std::vector<uint8_t>& code) { return s_gfx->shaderCodeValid(stage, code); }
+bool Gfx_ShaderCodeValid(GfxStage stage, const std::vector<uint8_t>& code) { return Compiler()->shaderCodeValid(stage, code); }
 GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code) { return s_gfx->createShader(stage, code); }
 void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth) { s_gfx->setRenderTarget(color, depth); }
 void Gfx_SetViewport(float x, float y, float w, float h) { s_gfx->setViewport(x, y, w, h); }
