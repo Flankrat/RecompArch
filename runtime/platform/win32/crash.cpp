@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <dbghelp.h>
 #include <timeapi.h>
 #pragma comment(lib, "dbghelp.lib")
@@ -534,6 +535,40 @@ static void LogStuckStack(HANDLE thread, const char* who, std::string& top)
     }
 }
 
+// Every thread of this process that has windows, and which of its windows Windows calls hung:
+// a window of another thread that shares the hub's input queue (an owner or parent in
+// another thread joins their input) and stops taking its messages makes the hub's window
+// "Not responding" too
+static void LogWindowThreads()
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te{ sizeof(te) };
+    DWORD pid = GetCurrentProcessId();
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+    {
+        if (te.th32OwnerProcessID != pid) continue;
+        struct Ctx
+        {
+            DWORD tid;
+            int n = 0;
+        } ctx{ te.th32ThreadID };
+        EnumThreadWindows(
+            te.th32ThreadID,
+            [](HWND w, LPARAM lp) -> BOOL {
+                Ctx& c = *(Ctx*)lp;
+                char cls[64] = "?";
+                GetClassNameA(w, cls, sizeof(cls));
+                if (c.n++ < 8)
+                    LOG_WARN("  thread {}: window {:x} \"{}\"{}{}", c.tid, (uintptr_t)w, cls, IsWindowVisible(w) ? " visible" : "",
+                             IsHungAppWindow(w) ? " HUNG" : "");
+                return TRUE;
+            },
+            (LPARAM)&ctx);
+    }
+    CloseHandle(snap);
+}
+
 void Crash_WatchWindowThread(void* window, const char* who)
 {
     HANDLE self = nullptr;
@@ -553,7 +588,7 @@ void Crash_WatchWindowThread(void* window, const char* who)
                 // seconds ago means stuck, a fraction of a second means Windows calls it hung
                 // although it keeps looking)
                 extern std::atomic<uint64_t> g_uiPumpMs;
-                if (!strcmp(who, "hub") && samples < 4)
+                if (!strcmp(who, "hub") && (!hung || samples < 3))
                     LOG_WARN("the hub last looked at its window messages {} ms ago", GetTickCount64() - g_uiPumpMs.load());
             }
             // a later sample of a hang that goes on: whether the thread is stuck in one place
@@ -567,6 +602,8 @@ void Crash_WatchWindowThread(void* window, const char* who)
             {
                 std::string top;
                 LogStuckStack(self, who, top);
+                LOG_WARN("windows of this process's threads (this thread: {}):", GetThreadId(self));
+                LogWindowThreads();
                 samples = 1;
                 if (!reported)
                 {

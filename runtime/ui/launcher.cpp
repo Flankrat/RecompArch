@@ -111,6 +111,24 @@ ID3D11RenderTargetView* s_rtv = nullptr;
 bool s_quit = false;
 bool s_quitAtStart = false;   // (test aid: BKR_UI_UPDATE=install, after the update)
 
+// Waits up to ms for the handle (or just the time, with none), and on Windows also wakes for
+// the window's messages: Windows calls a window "Not responding" when its thread stays in
+// waits that ignore its message queue while no input comes (tabbed away from it, nothing
+// arrives for 5 s), even if the thread looks at the queue between them. A wait that watches
+// the queue (MsgWaitForMultipleObjectsEx, QS_ALLINPUT) is the thread "waiting for input",
+// which Windows never counts as hung. True: the handle was signalled.
+bool UiWait(HANDLE handle, uint32_t ms)
+{
+#ifdef _WIN32
+    DWORD r = MsgWaitForMultipleObjectsEx(handle ? 1 : 0, handle ? &handle : nullptr, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    return handle && r == WAIT_OBJECT_0;
+#else
+    (void)handle;
+    Platform_SleepMs(ms);
+    return false;
+#endif
+}
+
 void CreateRTV()
 {
     ID3D11Texture2D* bb = nullptr;
@@ -1925,7 +1943,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // a hub in the background draws a few times a second, not 60
         bool gameOn = HubGame_Running();
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
-        if (gameOn && io.AppFocusLost) Platform_SleepMs(100);
+        if (gameOn && io.AppFocusLost) UiWait(nullptr, 100);
         uint32_t resizeW, resizeH;
         if (!UiWindow_Pump(resizeW, resizeH)) s_quit = true;
         if (s_quit) break;
@@ -1952,7 +1970,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             if (s_swap->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
             {
-                Platform_SleepMs(50);
+                UiWait(nullptr, 50);
                 continue;
             }
             occluded = false;
@@ -1961,9 +1979,15 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (s_frameWait)
         {
             // (logged once a second while none comes: the desktop isn't taking the frames)
+            // (woken by a message instead: back to them first, then wait again; the buffer, if
+            // it came at the same time, is still there)
             static int noBuffer = 0;
-            if (WaitForSingleObjectEx(s_frameWait, 100, TRUE) == WAIT_TIMEOUT)
+            static uint64_t waitStart = 0;
+            if (!waitStart) waitStart = Platform_TickMs();
+            if (!UiWait(s_frameWait, 100))
             {
+                if (Platform_TickMs() - waitStart < 100) continue;
+                waitStart = 0;
                 if (++noBuffer % 10 == 0)
                     LOG_WARN("launcher: no frame buffer free for {} s (the desktop isn't taking the hub's frames; window {}{}{})", noBuffer / 10,
                              IsIconic((HWND)hwnd) ? "minimized" : "not minimized",
@@ -1973,6 +1997,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
             if (noBuffer >= 10) LOG_INFO("launcher: frame buffers free again after {} s", noBuffer / 10);
             noBuffer = 0;
+            waitStart = 0;
         }
 #endif
         // test aid: BKR_UI_TEST_HANG=<seconds> stops this thread that long once (the "Not
