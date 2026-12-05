@@ -25,8 +25,40 @@ struct Shown
 {
     Notice notice;
     uint64_t until;
+    ID3D11ShaderResourceView* picture = nullptr;   // the notice's picture, made on its first draw
 };
 std::vector<Shown> s_shown;
+ID3D11Device* s_device = nullptr;
+
+// (a shown notice going: its picture's texture with it)
+void Forget(Shown& x)
+{
+    if (x.picture) x.picture->Release();
+    x.picture = nullptr;
+}
+
+// The notice's picture as a texture ImGui can draw (RGBA8), once; null without one
+ID3D11ShaderResourceView* Picture(Shown& x)
+{
+    const Notice& n = x.notice;
+    if (x.picture || n.image.empty() || !s_device) return x.picture;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = n.imageW;
+    td.Height = n.imageH;
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd{ n.image.data(), n.imageW * 4, 0 };
+    ID3D11Texture2D* tex = nullptr;
+    if (SUCCEEDED(s_device->CreateTexture2D(&td, &sd, &tex)))
+    {
+        s_device->CreateShaderResourceView(tex, nullptr, &x.picture);
+        tex->Release();
+    }
+    return x.picture;
+}
 }   // namespace
 
 void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
@@ -42,6 +74,7 @@ void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
     SettingsUI_ApplyStyle();
     UiBackend_Init(window);
     ImGui_ImplDX11_Init(device, ctx);
+    s_device = device;
     s_ready = true;
 }
 
@@ -56,8 +89,16 @@ void Overlay_Render(float w, float h)
     std::string interp;
     if (Discovered_TakeNotice(interp)) s_shown.push_back({ { NoticeKind::Warning, "Interpreter fallback", interp }, now + kNoticeMs });
     for (Notice n; Notice_Take(n);) s_shown.push_back({ std::move(n), now + kNoticeMs });
-    std::erase_if(s_shown, [&](const Shown& x) { return x.until <= now; });
-    while (s_shown.size() > 4) s_shown.erase(s_shown.begin());
+    std::erase_if(s_shown, [&](Shown& x) {
+        if (x.until > now) return false;
+        Forget(x);
+        return true;
+    });
+    while (s_shown.size() > 4)
+    {
+        Forget(s_shown.front());
+        s_shown.erase(s_shown.begin());
+    }
     // Display > Show frame rate (Dolphin's "Show FPS"): the frames the player saw over the last
     // second (gx/renderer.cpp g_framesShown: one per VI field at most, what the screen shows)
     extern uint32_t g_framesShown;
@@ -103,7 +144,7 @@ void Overlay_Render(float w, float h)
     }
     // top left, below each other, take no input or focus; the last second of each fades out
     int id = 0;
-    for (const Shown& x : s_shown)
+    for (Shown& x : s_shown)
     {
         float alpha = std::min(1.0f, (x.until - now) / 1000.0f);
         ImVec4 border = x.notice.kind == NoticeKind::Achievement ? ImVec4(1.0f, 0.82f, 0.2f, 0.95f)   // gold
@@ -117,10 +158,19 @@ void Overlay_Render(float w, float h)
         std::string name = "###notice" + std::to_string(id++);
         if (ImGui::Begin(name.c_str(), nullptr, quiet))
         {
+            // the picture (an achievement's badge, the game's icon) on the left, the text beside it
+            if (ID3D11ShaderResourceView* pic = Picture(x))
+            {
+                float side = 64 * scale;
+                ImGui::Image((ImTextureID)(intptr_t)pic, ImVec2(side, side * x.notice.imageH / std::max(1u, x.notice.imageW)));
+                ImGui::SameLine();
+            }
+            ImGui::BeginGroup();
             ImGui::TextColored(ImVec4(border.x, border.y, border.z, 1.0f), "%s", x.notice.title.c_str());
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 30.0f);
             ImGui::TextUnformatted(x.notice.text.c_str());
             ImGui::PopTextWrapPos();
+            ImGui::EndGroup();
             top += ImGui::GetWindowHeight() + 6 * scale;
         }
         ImGui::End();

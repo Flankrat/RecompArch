@@ -218,6 +218,19 @@ void ServerCallAsync(const rc_api_request_t* request, rc_client_server_callback_
 
 void OnLog(const char* message, const rc_client_t*) { LOG_INFO("RetroAchievements: {}", message); }
 
+// The badge of an achievement (unlocked look) and the game's icon, as RetroAchievements'
+// image addresses: the notices show them beside the text (Notice_PostImage downloads them)
+std::string BadgeUrl(const rc_client_achievement_t* a)
+{
+    char url[512] = {};
+    return rc_client_achievement_get_image_url(a, RC_CLIENT_ACHIEVEMENT_STATE_UNLOCKED, url, sizeof(url)) == RC_OK ? url : "";
+}
+std::string GameIconUrl(const rc_client_game_t* g)
+{
+    char url[512] = {};
+    return g && rc_client_game_get_image_url(g, url, sizeof(url)) == RC_OK ? url : "";
+}
+
 void OnEvent(const rc_client_event_t* e, rc_client_t* client)
 {
     switch (e->type)
@@ -225,8 +238,8 @@ void OnEvent(const rc_client_event_t* e, rc_client_t* client)
     case RC_CLIENT_EVENT_ACHIEVEMENT_TRIGGERED:
         if (const rc_client_achievement_t* a = e->achievement)
         {
-            Notice_Post(NoticeKind::Achievement, std::format("Achievement unlocked: {} ({} points)", a->title, a->points),
-                        a->description ? a->description : "");
+            Notice_PostImage(NoticeKind::Achievement, std::format("Achievement unlocked: {} ({} points)", a->title, a->points),
+                             a->description ? a->description : "", BadgeUrl(a));
             rc_client_user_game_summary_t sum{};
             rc_client_get_user_game_summary(client, &sum);
             const rc_client_game_t* g = rc_client_get_game_info(client);
@@ -237,7 +250,8 @@ void OnEvent(const rc_client_event_t* e, rc_client_t* client)
     case RC_CLIENT_EVENT_GAME_COMPLETED:
     {
         const rc_client_game_t* g = rc_client_get_game_info(client);
-        Notice_Post(NoticeKind::Achievement, "Game completed", std::format("Every achievement of {} is unlocked.", g && g->title ? g->title : "the game"));
+        Notice_PostImage(NoticeKind::Achievement, "Game completed",
+                         std::format("Every achievement of {} is unlocked.", g && g->title ? g->title : "the game"), GameIconUrl(g));
         break;
     }
     case RC_CLIENT_EVENT_SERVER_ERROR:
@@ -381,9 +395,10 @@ void OnGameLoaded(int result, const char* message, rc_client_t* client, void*)
         return;
     }
     SetStatus(std::format("{}: {} of {} unlocked", title, sum.num_unlocked_achievements, sum.num_core_achievements));
-    Notice_Post(NoticeKind::Info, "RetroAchievements",
-                std::format("{}: {} of {} achievements unlocked ({} of {} points). Softcore mode.", title,
-                            sum.num_unlocked_achievements, sum.num_core_achievements, sum.points_unlocked, sum.points_core));
+    Notice_PostImage(NoticeKind::Info, "RetroAchievements",
+                     std::format("{}: {} of {} achievements unlocked ({} of {} points). Softcore mode.", title,
+                                 sum.num_unlocked_achievements, sum.num_core_achievements, sum.points_unlocked, sum.points_core),
+                     GameIconUrl(g));
     s_loaded = true;
 }
 
