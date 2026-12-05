@@ -542,14 +542,32 @@ void Crash_WatchWindowThread(void* window, const char* who)
     std::thread([hwnd, self, who] {
         Thread_SetPriority(ThreadPriority::BelowNormal);
         bool reported = false, hung = false;
+        int samples = 0;   // stacks logged in this hang
         while (IsWindow(hwnd))
         {
             Sleep(1000);
             bool now = IsHungAppWindow(hwnd) != FALSE;
+            if (now)
+            {
+                // (the hub's: when it last looked at its messages, UiWindow_Pump; a few
+                // seconds ago means stuck, a fraction of a second means Windows calls it hung
+                // although it keeps looking)
+                extern std::atomic<uint64_t> g_uiPumpMs;
+                if (!strcmp(who, "hub") && samples < 4)
+                    LOG_WARN("the hub last looked at its window messages {} ms ago", GetTickCount64() - g_uiPumpMs.load());
+            }
+            // a later sample of a hang that goes on: whether the thread is stuck in one place
+            if (now && hung && samples > 0 && samples < 3)
+            {
+                std::string unused;
+                LogStuckStack(self, who, unused);
+                samples++;
+            }
             if (now && !hung)
             {
                 std::string top;
                 LogStuckStack(self, who, top);
+                samples = 1;
                 if (!reported)
                 {
                     reported = true;

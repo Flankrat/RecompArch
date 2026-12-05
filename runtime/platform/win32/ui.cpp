@@ -7,6 +7,7 @@
 #include "../../install/releases.h"
 
 #include <algorithm>
+#include <atomic>
 #include <imgui.h>
 #include <imgui_impl_win32.h>
 
@@ -93,8 +94,14 @@ void UiWindow_Show()
     UpdateWindow(s_launcher);
 }
 
+// GetTickCount64 of the hub thread's last look at its messages: the "Not responding" watch
+// (crash.cpp) logs how long ago that was, to tell a thread stuck somewhere from one that keeps
+// looking but that Windows still calls hung
+std::atomic<uint64_t> g_uiPumpMs{ 0 };
+
 bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
 {
+    g_uiPumpMs = GetTickCount64();
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
     {
@@ -110,6 +117,7 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
 void UiWindow_KeepResponding()
 {
     // (LauncherProc only stores a resize or a close for UiWindow_Pump to take)
+    g_uiPumpMs = GetTickCount64();
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
     {

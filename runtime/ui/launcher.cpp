@@ -1958,7 +1958,22 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             occluded = false;
         }
 #ifdef _WIN32
-        if (s_frameWait && WaitForSingleObjectEx(s_frameWait, 100, TRUE) == WAIT_TIMEOUT) continue;
+        if (s_frameWait)
+        {
+            // (logged once a second while none comes: the desktop isn't taking the frames)
+            static int noBuffer = 0;
+            if (WaitForSingleObjectEx(s_frameWait, 100, TRUE) == WAIT_TIMEOUT)
+            {
+                if (++noBuffer % 10 == 0)
+                    LOG_WARN("launcher: no frame buffer free for {} s (the desktop isn't taking the hub's frames; window {}{}{})", noBuffer / 10,
+                             IsIconic((HWND)hwnd) ? "minimized" : "not minimized",
+                             IsWindowVisible((HWND)hwnd) ? ", visible" : ", hidden",
+                             GetForegroundWindow() == (HWND)hwnd ? ", in front" : "");
+                continue;
+            }
+            if (noBuffer >= 10) LOG_INFO("launcher: frame buffers free again after {} s", noBuffer / 10);
+            noBuffer = 0;
+        }
 #endif
         // test aid: BKR_UI_TEST_HANG=<seconds> stops this thread that long once (the "Not
         // responding" watch, Crash_WatchWindowThread)
@@ -2122,7 +2137,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             UI_SaveBoundTarget(s_dev, s_ctx, shot);
             s_quit = true;
         }
-        occluded = s_swap->Present(1, 0) == DXGI_STATUS_OCCLUDED;   // (above)
+        HRESULT presented = s_swap->Present(1, 0);
+        occluded = presented == DXGI_STATUS_OCCLUDED;   // (above)
+        // (each other answer than S_OK, once: what Present said when the hub stalls)
+        if (static std::vector<HRESULT> seen; presented != S_OK && std::find(seen.begin(), seen.end(), presented) == seen.end())
+        {
+            seen.push_back(presented);
+            LOG_INFO("launcher: Present answered {:08x}", (uint32_t)presented);
+        }
         // Play: the chosen game in its own window (the hub stays)
         if (play)
         {
