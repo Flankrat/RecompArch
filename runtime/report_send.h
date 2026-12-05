@@ -5,9 +5,13 @@
 // the launcher opens, it shows the newest one not yet sent or declined, what is in it, and
 // Send / Don't send. The launcher's "Report this game" makes a report of the game picked
 // (its log, settings and, for an experimental game, its recipe) with what the player writes,
-// and sends it the same way. Sending goes to the project's Sentry (sentry-native, started
-// only for that one send and closed again: nothing else is ever sent). Every file of the
-// folder is attached except minidump.dmp, which stays on the PC.
+// and sends it the same way; so do a failed build of a game's code ("build": its log and,
+// for another version of the disc, where that version's code is) and "Send the details of my
+// version" for a disc that isn't supported ("version"). Sending goes to the project's Sentry
+// (sentry-native, started only for that one send and closed again: nothing else is ever
+// sent), with every file of the folder attached. A Windows crash's minidump.dmp goes as
+// Sentry's minidump, which it turns into a stack trace with the program's debug files
+// (uploaded for each release, tools/sentry_symbols.py); elsewhere stack.txt becomes one.
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -19,7 +23,7 @@ struct GameRelease;
 struct PendingReport
 {
     std::filesystem::path dir;
-    std::string kind;    // crash, fatal, hang, unclean (crash_report.h)
+    std::string kind;    // crash, fatal, hang, unclean, build, version, report (crash_report.h)
     std::string what;    // report.txt's "What happened"
     std::string game;    // report.txt's "Game"
     std::string when;    // report.txt's "When"
@@ -41,3 +45,13 @@ void ReportSend_Decline(const std::filesystem::path& dir);
 // "Report this game": a new report folder (kind "report") for this installed release, with
 // the log, settings and an experimental game's recipe; empty if it couldn't be written
 std::filesystem::path ReportSend_MakeGameReport(const GameRelease& release, const std::string& dataDir);
+// Building this release's code failed (message: why, the build's status): a "build" report
+// with the build's log, which version of the disc is installed and, when the build noted it,
+// where that version's code is (tools/layout_report.py); empty if it couldn't be written
+std::filesystem::path ReportSend_MakeBuildReport(const GameRelease& release, const std::string& dataDir,
+                                                 const std::string& message);
+// The installed disc is a version that isn't supported (problem: install/verify.h's words): a
+// "version" report with which version it is and where its code is (GameBuild_StartLayout
+// notes that first)
+std::filesystem::path ReportSend_MakeVersionReport(const GameRelease& release, const std::string& dataDir,
+                                                   const std::string& problem);

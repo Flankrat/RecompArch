@@ -892,6 +892,10 @@ endif()
 if(LINUX)
     # the C++ runtime inside the exe: it runs on distributions with an older libstdc++
     target_link_options(RecompArch PRIVATE -static-libstdc++ -static-libgcc)
+    # a GNU build ID in the exe (Android's toolchain adds one by itself): crash reports name the
+    # build by it, and Sentry finds the debug file uploaded for that build with it
+    # (runtime/platform/modules.h, tools/sentry_symbols.py)
+    target_link_options(RecompArch PRIVATE -Wl,--build-id=sha1)
     # finds libSDL3 and dxvk next to itself (out/ and the AppImage)
     set_target_properties(RecompArch PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
     add_custom_command(TARGET RecompArch POST_BUILD

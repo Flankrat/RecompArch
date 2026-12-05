@@ -166,7 +166,8 @@ static LONG CrashReport(EXCEPTION_POINTERS* ep)
         LOG_ERROR("  saved the game's memory to {}", dir.string());
     }
     fflush(stdout);
-    // the crash report with a minidump (crash_report.h)
+    // the crash report with a minidump (crash_report.h), and the call chain (stack.txt)
+    CrashReport_SetHostFrames(rip, frames, n);
     std::filesystem::path report = CrashReport_Write(
         "crash", std::format("host exception {:08x} {} (fault address {:x})", (uint32_t)code, where, addr), ep);
     CrashReport_SessionEnd();
@@ -198,6 +199,7 @@ static void StoppedReport(const std::string& what)
         LOG_ERROR("  host frame {:2}: {} ({}+{:x})", i, frames[i], base, hm ? (uintptr_t)frames[i] - (uintptr_t)hm : 0);
     }
     fflush(stdout);
+    if (n > 1) CrashReport_SetHostFrames((uintptr_t)frames[1], frames + 2, n - 2);   // (from the caller of this)
     std::filesystem::path report = CrashReport_Write("crash", "the program stopped: " + what);
     CrashReport_SessionEnd();
     extern bool g_noMessageBox;

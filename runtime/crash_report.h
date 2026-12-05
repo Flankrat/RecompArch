@@ -13,8 +13,18 @@
 //   hang      no new frame for a few seconds (the watchdog); the game keeps running
 //   unclean   the previous session ended without the program noticing (killed, power
 //             loss, closed from the task manager): found at the next start, from its log
+//   build     building a game's code failed (the hub, report_send.h): with the build's log
+//   version   the player sent which version of an unsupported disc they have (the hub)
+//   report    the player's own report about a game ("Report a problem with this game...")
+//
+// With a game, a report also says which version of its disc is installed (disc.txt:
+// install/verify.h Install_Fingerprint) and, when a build has noted it (tools/layout_report.py),
+// where that version's code is (layout.txt: addresses, sizes and checksums, no code). After a
+// crash: the call chain with each frame's file and, in the game's code, the game function
+// (stack.txt), which Sentry turns into a stack trace (report_send.cpp).
 #include "install/releases.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -29,6 +39,10 @@ void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir)
 // A clean exit: called by Platform_ExitProcess / Platform_Terminate, and after a report
 // was written for a crash or fatal error.
 void CrashReport_SessionEnd();
+// The call chain at a crash, from the platform's crash handler (before CrashReport_Write):
+// pc is where it happened, frames the return addresses its stack walk found (frames before
+// pc, the handler's own, are left out when pc is among them).
+void CrashReport_SetHostFrames(uintptr_t pc, void* const* frames, int count);
 // Writes a report and returns its folder (empty if it could not be written). what: one
 // line (the error); exceptionInfo: the platform's exception record for a minidump
 // (Windows EXCEPTION_POINTERS*), or null.

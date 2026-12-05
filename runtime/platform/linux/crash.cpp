@@ -83,6 +83,7 @@ static void CrashHandler(int sig, siginfo_t* si, void* uc)
     fflush(stdout);
     // the crash report (crash_report.h; not async-signal-safe, like the logging above: the
     // process is going down either way)
+    CrashReport_SetHostFrames(rip, frames, n);   // (stack.txt: Sentry's stack trace)
     std::filesystem::path report = CrashReport_Write(
         "crash", std::format("host exception {} {} (fault address {:x})", SignalName(sig), where, addr));
     CrashReport_SessionEnd();

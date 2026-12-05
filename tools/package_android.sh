@@ -62,6 +62,9 @@ fi
 libs=$root/android/app/src/main/jniLibs/arm64-v8a
 mkdir -p "$libs"
 "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-debug -o "$libs/librecomparch.so" "$build/out/librecomparch.so"
+# the unstripped library's debug info to Sentry, for the crash reports players send of this
+# build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
+python3 "$root/tools/sentry_symbols.py" "$build/out/librecomparch.so" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
 
 # 3. the build kit (when clang/lld for Android are there)
 assets=$root/android/app/src/main/assets

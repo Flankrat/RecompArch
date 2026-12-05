@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -26,7 +27,7 @@ namespace
 constexpr const char* kSent = "sent.txt";            // the report was sent (its Sentry event ID)
 constexpr const char* kDeclined = "declined.txt";    // the player chose not to send it
 constexpr const char* kNote = "note.txt";            // what the player wrote with it
-constexpr const char* kMinidump = "minidump.dmp";    // never sent
+constexpr const char* kMinidump = "minidump.dmp";    // a Windows crash's: sent as Sentry's minidump
 
 std::string ReadText(const fs::path& p)
 {
@@ -66,7 +67,7 @@ std::string Field(const std::string& text, const std::string& label)
 std::string KindOf(const fs::path& dir)
 {
     std::string n = Utf8(dir.filename());
-    for (const char* k : { "crash", "fatal", "hang", "unclean", "report" })
+    for (const char* k : { "crash", "fatal", "hang", "unclean", "build", "version", "report" })
         if (n.find(std::string("_") + k) != std::string::npos) return k;
     return "report";
 }
@@ -86,6 +87,124 @@ std::string GameIdOf(const std::string& game)
     size_t open = game.rfind('(');
     if (open == std::string::npos || game.size() < open + 7) return {};
     return game.substr(open + 1, 6);
+}
+
+// ---------------------------------------------------------------- the stack trace
+// stack.txt (crash_report.cpp StackText) as Sentry's exception with a stack trace and the
+// debug_meta that says which file each address is in: Sentry looks up the program's frames in
+// the debug files uploaded for its release (tools/sentry_symbols.py). Frames in the game's
+// code (a library built on the player's PC, whose symbols are nowhere else) carry the game
+// function the report already named. https://develop.sentry.dev/sdk/data-model/event-payloads/stacktrace/
+struct StackInfo
+{
+    sentry_value_t images = sentry_value_new_null();   // debug_meta.images
+    sentry_value_t frames = sentry_value_new_null();   // outermost first, as Sentry wants them
+    sentry_value_t game = sentry_value_new_null();     // context: frame -> game function
+};
+
+std::string Hex0x(const std::string& h) { return "0x" + h; }
+
+StackInfo ReadStack(const std::string& text)
+{
+    StackInfo si;
+    std::vector<sentry_value_t> frames;
+    std::istringstream in(text);
+    std::string line;
+    int n = 0;
+    while (std::getline(in, line))
+    {
+        std::istringstream ls(line);
+        std::string kind;
+        ls >> kind;
+        if (kind == "image")
+        {
+            std::string type, base, size, codeId, debugId, debugFile, name;
+            if (!(ls >> type >> base >> size >> codeId >> debugId >> debugFile >> name)) continue;
+            if (sentry_value_is_null(si.images)) si.images = sentry_value_new_list();
+            sentry_value_t img = sentry_value_new_object();
+            sentry_value_set_by_key(img, "type", sentry_value_new_string(type.c_str()));
+            sentry_value_set_by_key(img, "image_addr", sentry_value_new_string(Hex0x(base).c_str()));
+            sentry_value_set_by_key(img, "image_size", sentry_value_new_int64((int64_t)std::stoull(size, nullptr, 16)));
+            sentry_value_set_by_key(img, "code_file", sentry_value_new_string(name.c_str()));
+            if (codeId != "-") sentry_value_set_by_key(img, "code_id", sentry_value_new_string(codeId.c_str()));
+            if (debugId != "-") sentry_value_set_by_key(img, "debug_id", sentry_value_new_string(debugId.c_str()));
+            if (debugFile != "-") sentry_value_set_by_key(img, "debug_file", sentry_value_new_string(debugFile.c_str()));
+            sentry_value_append(si.images, img);
+        }
+        else if (kind == "frame")
+        {
+            std::string addr, where, rest;
+            if (!(ls >> addr >> where)) continue;
+            std::getline(ls, rest);
+            sentry_value_t f = sentry_value_new_object();
+            sentry_value_set_by_key(f, "instruction_addr", sentry_value_new_string(Hex0x(addr).c_str()));
+            if (size_t plus = where.find('+'); plus != std::string::npos && where != "?")
+                sentry_value_set_by_key(f, "package", sentry_value_new_string(where.substr(0, plus).c_str()));
+            if (size_t eq = rest.find("= "); eq != std::string::npos)
+            {
+                std::string label = rest.substr(eq + 2);
+                sentry_value_set_by_key(f, "function", sentry_value_new_string(("game: " + label).c_str()));
+                if (sentry_value_is_null(si.game)) si.game = sentry_value_new_object();
+                sentry_value_set_by_key(si.game, std::format("frame {:02}", n).c_str(), sentry_value_new_string(label.c_str()));
+            }
+            frames.push_back(f);
+            n++;
+        }
+    }
+    if (!frames.empty())
+    {
+        si.frames = sentry_value_new_list();
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) sentry_value_append(si.frames, *it);
+    }
+    return si;
+}
+
+// What before_send puts into the event (sentry-native fills in the debug_meta of the process
+// sending it, the hub, whose files and addresses aren't the crashed program's: replaced with
+// stack.txt's, or removed when a minidump carries its own)
+struct SendExtras
+{
+    StackInfo stack;
+    bool minidump = false;
+    std::string kind, what;
+};
+
+sentry_value_t BeforeSend(sentry_value_t event, sentry_hint_t*, void* data)
+{
+    auto& x = *(SendExtras*)data;
+    sentry_value_remove_by_key(event, "debug_meta");
+    if (!x.minidump && !sentry_value_is_null(x.stack.frames))
+    {
+        sentry_value_t exc = sentry_value_new_exception(x.kind.c_str(), x.what.c_str());
+        sentry_value_t st = sentry_value_new_object();
+        sentry_value_set_by_key(st, "frames", x.stack.frames);
+        x.stack.frames = sentry_value_new_null();   // (owned by the event now)
+        sentry_value_set_by_key(exc, "stacktrace", st);
+        sentry_value_t mech = sentry_value_new_object();
+        sentry_value_set_by_key(mech, "type", sentry_value_new_string("crash_report"));
+        sentry_value_set_by_key(mech, "handled", sentry_value_new_bool(0));
+        sentry_value_set_by_key(exc, "mechanism", mech);
+        sentry_event_add_exception(event, exc);
+        if (!sentry_value_is_null(x.stack.images))
+        {
+            sentry_value_t dm = sentry_value_new_object();
+            sentry_value_set_by_key(dm, "images", x.stack.images);
+            x.stack.images = sentry_value_new_null();
+            sentry_value_set_by_key(event, "debug_meta", dm);
+        }
+    }
+    if (!sentry_value_is_null(x.stack.game))
+    {
+        sentry_value_t contexts = sentry_value_get_by_key(event, "contexts");
+        if (sentry_value_is_null(contexts))
+        {
+            contexts = sentry_value_new_object();
+            sentry_value_set_by_key(event, "contexts", contexts);
+        }
+        sentry_value_set_by_key(contexts, "game code frames", x.stack.game);
+        x.stack.game = sentry_value_new_null();
+    }
+    return event;
 }
 
 #ifndef _WIN32
@@ -164,7 +283,7 @@ PendingReport ReportSend_Read(const fs::path& dir)
         if (!it->is_regular_file(ec)) continue;
         std::string rel = Utf8(fs::relative(it->path(), dir, ec));
         std::replace(rel.begin(), rel.end(), '\\', '/');
-        if (rel == kMinidump || rel == kSent || rel == kDeclined) continue;
+        if (rel == kSent || rel == kDeclined) continue;
         r.files.push_back(rel);
     }
     std::sort(r.files.begin(), r.files.end());
@@ -202,6 +321,19 @@ fs::path ReportSend_MakeGameReport(const GameRelease& release, const std::string
                                            (release.gameInfo && release.gameInfo->experimental ? " (experimental)" : ""));
 }
 
+fs::path ReportSend_MakeBuildReport(const GameRelease& release, const std::string& dataDir, const std::string& message)
+{
+    // (crash_report.cpp adds the build's log, disc.txt and layout.txt for a "build" report)
+    CrashReport_SetGame(release, dataDir);
+    return CrashReport_Write("build", "building the game's code failed: " + message);
+}
+
+fs::path ReportSend_MakeVersionReport(const GameRelease& release, const std::string& dataDir, const std::string& problem)
+{
+    CrashReport_SetGame(release, dataDir);
+    return CrashReport_Write("version", "a version of the game that isn't supported yet: " + problem);
+}
+
 bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& result)
 {
     if (std::string why; !ReportSend_Available(why))
@@ -221,13 +353,22 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
                                                                                                     : "production");
     sentry_options_set_auto_session_tracking(o, 0);
     sentry_options_set_shutdown_timeout(o, 15000);
+    // the stack trace and the rest of what before_send adds
+    std::string text = ReadText(dir / "report.txt");
+    SendExtras extras;
+    extras.minidump = std::find(r.files.begin(), r.files.end(), kMinidump) != r.files.end();
+    extras.kind = r.kind;
+    extras.what = r.what;
+    extras.stack = ReadStack(ReadText(dir / "stack.txt"));
+    sentry_options_set_before_send(o, BeforeSend, &extras);
 #ifdef _WIN32
     sentry_options_set_database_pathw(o, (Platform_UserDir() / "crash_reports" / ".sentry").c_str());
     for (const std::string& f : r.files)
-        sentry_options_add_attachmentw(o, (dir / fs::path(std::u8string((const char8_t*)f.c_str()))).c_str());
+        if (f != kMinidump) sentry_options_add_attachmentw(o, (dir / fs::path(std::u8string((const char8_t*)f.c_str()))).c_str());
 #else
     sentry_options_set_database_path(o, (Platform_UserDir() / "crash_reports" / ".sentry").string().c_str());
-    for (const std::string& f : r.files) sentry_options_add_attachment(o, (dir / f).string().c_str());
+    for (const std::string& f : r.files)
+        if (f != kMinidump) sentry_options_add_attachment(o, (dir / f).string().c_str());
     // the program's own transport (above); it sends while sentry_capture_event runs
     EnvelopeTarget target;
     if (!ParseDsn(Dsn(), target))
@@ -246,14 +387,27 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
         return false;
     }
 
+    // a Windows crash's minidump as Sentry's own kind of attachment: Sentry reads the crashed
+    // thread's stack from it and looks the program's frames up in its debug files
+    if (extras.minidump)
+    {
+#ifdef _WIN32
+        sentry_value_t md = sentry_attachment_from_filew((dir / kMinidump).c_str());
+#else
+        sentry_value_t md = sentry_attachment_from_file((dir / kMinidump).string().c_str());
+#endif
+        sentry_attachment_set_type(md, SENTRY_ATTACHMENT_TYPE_MINIDUMP);
+        sentry_add_attachment(md);
+    }
+
     // what happened, as the issue's title; grouped by kind, game and where in its code
     std::string gameId = GameIdOf(r.game);
-    std::string text = ReadText(dir / "report.txt");
     std::string where = Field(text, "  lr");
     bool crashKind = r.kind == "crash" || r.kind == "fatal";
-    sentry_value_t ev = sentry_value_new_message_event(crashKind ? SENTRY_LEVEL_FATAL
-                                                       : r.kind == "report" ? SENTRY_LEVEL_INFO
-                                                                            : SENTRY_LEVEL_WARNING,
+    sentry_value_t ev = sentry_value_new_message_event(crashKind                                    ? SENTRY_LEVEL_FATAL
+                                                       : r.kind == "build"                          ? SENTRY_LEVEL_ERROR
+                                                       : r.kind == "report" || r.kind == "version" ? SENTRY_LEVEL_INFO
+                                                                                                    : SENTRY_LEVEL_WARNING,
                                                        "report", (r.kind + ": " + r.what).c_str());
     sentry_value_t tags = sentry_value_new_object();
     sentry_value_set_by_key(tags, "kind", sentry_value_new_string(r.kind.c_str()));
@@ -263,6 +417,15 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
                                                             r.game.find("recipe x") != std::string::npos
                                                         ? "yes"
                                                         : "no"));
+    // which version of the game's disc (disc.txt, install/verify.h Install_Fingerprint)
+    std::string disc = ReadText(dir / "disc.txt");
+    if (!disc.empty())
+    {
+        std::string supported = Field(disc, "Supported");
+        sentry_value_set_by_key(tags, "disc_revision", sentry_value_new_string(Field(disc, "Revision").c_str()));
+        sentry_value_set_by_key(tags, "disc_supported", sentry_value_new_string(supported.substr(0, supported.find_first_of(" ,(")).c_str()));
+    }
+    sentry_value_set_by_key(tags, "has_layout", sentry_value_new_string(fs::exists(dir / "layout.txt") ? "yes" : "no"));
     sentry_value_set_by_key(ev, "tags", tags);
     sentry_value_t extra = sentry_value_new_object();
     sentry_value_set_by_key(extra, "game", sentry_value_new_string(r.game.c_str()));
@@ -271,12 +434,19 @@ bool ReportSend_Send(const fs::path& dir, const std::string& note, std::string& 
     sentry_value_t fp = sentry_value_new_list();
     sentry_value_append(fp, sentry_value_new_string(r.kind.c_str()));
     sentry_value_append(fp, sentry_value_new_string(gameId.c_str()));
-    sentry_value_append(fp, sentry_value_new_string(r.kind == "report" ? "" : where.c_str()));
+    // (where in the game's code it happened; a build's or version's: which disc revision, so
+    // each version of a disc is one issue)
+    std::string third = r.kind == "report" ? ""
+                        : r.kind == "build" || r.kind == "version" ? "revision " + Field(disc, "Revision")
+                                                                   : where;
+    sentry_value_append(fp, sentry_value_new_string(third.c_str()));
     sentry_value_set_by_key(ev, "fingerprint", fp);
     sentry_uuid_t id = sentry_capture_event(ev);
     char idText[37] = {};
     sentry_uuid_as_string(&id, idText);
     sentry_close();   // sends it (waits up to the shutdown timeout)
+    for (sentry_value_t v : { extras.stack.images, extras.stack.frames, extras.stack.game })
+        sentry_value_decref(v);   // (what before_send didn't hand to the event)
 
     if (sentry_uuid_is_nil(&id))
     {

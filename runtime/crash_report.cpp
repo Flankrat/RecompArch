@@ -5,11 +5,16 @@
 #include "log.h"
 #include "version.h"
 #include "cpu/cpu.h"
+#include "cpu/game_build.h"
 #include "install/local_games.h"
+#include "install/verify.h"
+#include "kernel/crash.h"
 #include "kernel/memory.h"
 #include "kernel/threads.h"
+#include "platform/modules.h"
 #include "platform/platform.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -36,6 +41,9 @@ static std::string s_started;       // start time, for the marker and the report
 static std::string s_game = "(none yet: launcher)";
 static std::string s_dataDir;
 static fs::path s_recipeDir;        // an experimental game's recipe (CrashReport_SetGame)
+static fs::path s_buildLog;         // the game's build log (cpu/game_build.h), for "build" reports
+static fs::path s_layout;           // <game>-layout.txt next to it (tools/build_game_code.py)
+static std::vector<uintptr_t> s_frames;   // CrashReport_SetHostFrames: pc first
 static std::mutex s_mutex;
 
 // ---------------------------------------------------------------- helpers
@@ -154,7 +162,8 @@ static std::string ReportText(const char* kind, const std::string& what, const s
     r += "\nFiles in this folder:\n  report.txt   this summary\n";
     r += std::format("  {}.log  the program's log{}\n", AppInfo::kName, log.empty() ? " (none)" : "");
     r += "  config.ini   the settings\n" + extraFiles;
-    r += "Nothing here contains game data; paths under your user folder are shown as ~.\n";
+    r += "Nothing here contains game data; paths under your user folder are shown as ~ (except in\n"
+         "minidump.dmp, which lists the program's files where they are).\n";
     if (fs::exists(s_userDir / "hang_dump"))
         r += "Not included: hang_dump/ next to the program holds the game's memory (game data, keep it\n"
              "private: only for the person debugging this on their own copy of the game).\n";
@@ -193,6 +202,45 @@ static void WriteMarker()
     if (s_marker.empty()) return;
     WriteFile(s_marker, std::format("started={}\nversion={}\ngame={}\ndata={}\nlog={}\n", s_started, (const char*)g_version,
                                     s_game, s_dataDir, LogPath().string()));
+}
+
+// stack.txt: the call chain of a crash, innermost first, with the file each address is in and,
+// in the game's code (a library built on the player's PC, without symbols anywhere else), the
+// game function it is (named from the recipe where known). Sentry gets it as a stack trace
+// (report_send.cpp); the "image" lines are its debug_meta, which match the program's frames
+// to the debug files uploaded for its release (tools/sentry_symbols.py).
+//   image <type> <base> <size> <code id> <debug id> <debug file> <name>   ("-" when empty)
+//   frame <address> <name>+<offset>[ = <game function>]
+static std::string StackText()
+{
+    if (s_frames.empty()) return {};
+    std::string images, frames;
+    std::vector<uintptr_t> seen;
+    uintptr_t first = Crash_FirstHostFunction(), last = Crash_LastHostFunction();
+    auto dash = [](const std::string& v) { return v.empty() ? std::string("-") : v; };
+    for (uintptr_t a : s_frames)
+    {
+        PlatformModule m;
+        bool known = Platform_ModuleOf(a, m);
+        if (known && std::find(seen.begin(), seen.end(), m.base) == seen.end())
+        {
+            seen.push_back(m.base);
+            images += std::format("image {} {:x} {:x} {} {} {} {}\n", m.type, m.base, m.size, dash(m.codeId), dash(m.debugId),
+                                  dash(m.debugFile), dash(m.name));
+        }
+        std::string guest = first && a >= first && a <= last + 0x100000 ? " = " + Crash_GuestLabelForHost(a) : "";
+        frames += known ? std::format("frame {:x} {}+{:x}{}\n", a, m.name, a - m.base, guest) : std::format("frame {:x} ?{}\n", a, guest);
+    }
+    return "# the call chain at the crash, innermost first (crash_report.cpp StackText)\n" + images + frames;
+}
+
+void CrashReport_SetHostFrames(uintptr_t pc, void* const* frames, int count)
+{
+    s_frames.assign(1, pc);
+    int from = 0;
+    for (int i = 0; i < count; i++)
+        if ((uintptr_t)frames[i] == pc) { from = i + 1; break; }
+    for (int i = from; i < count; i++) s_frames.push_back((uintptr_t)frames[i]);
 }
 
 // ---------------------------------------------------------------- the API
@@ -255,6 +303,8 @@ void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir)
     // an experimental game: its recipe, made on this PC, goes into its reports (it is what we
     // need to add the game properly; install/local_games.h)
     s_recipeDir = release.gameInfo && release.gameInfo->experimental ? LocalGames_RecipeDir(*release.gameInfo) : fs::path();
+    s_buildLog = release.gameInfo ? GameBuild_Log(*release.gameInfo) : fs::path();
+    s_layout = release.gameInfo ? s_buildLog.parent_path() / (std::string(release.gameInfo->id) + "-layout.txt") : fs::path();
     WriteMarker();
 }
 
@@ -291,6 +341,32 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
         extra += "  game.log     the last game session's log (the game's own: what it did)\n";
     }
     CopyPrivate(s_userDir / "config.ini", dir / "config.ini");
+    // which version of the game's disc is installed (its code files' sizes and checksums)
+    if (!s_dataDir.empty())
+        if (std::string disc = Install_Fingerprint(s_dataDir); !disc.empty())
+        {
+            WriteFile(dir / "disc.txt", disc);
+            extra += "  disc.txt     which version of the game disc is installed: its revision, and the sizes\n"
+                     "               and SHA-1 checksums of its code files (no game data)\n";
+        }
+    // the layout of its code, when a build that failed noted it (tools/layout_report.py)
+    if (std::error_code ec; !s_layout.empty() && fs::exists(s_layout, ec))
+    {
+        CopyPrivate(s_layout, dir / "layout.txt");
+        extra += "  layout.txt   where this version of the game keeps its code: addresses, sizes and\n"
+                 "               checksums of its functions, so it can be added (no game code)\n";
+    }
+    // a build that failed: its log
+    if (std::error_code ec; std::string(kind) == "build" && !s_buildLog.empty() && fs::exists(s_buildLog, ec))
+    {
+        CopyPrivate(s_buildLog, dir / "build.log");
+        extra += "  build.log    what building the game's code printed\n";
+    }
+    if (std::string stack = StackText(); !stack.empty())
+    {
+        WriteFile(dir / "stack.txt", stack);
+        extra += "  stack.txt    the call chain at the crash: the program's and the game code's functions\n";
+    }
     if (!s_recipeDir.empty())
     {
         // the recipe's own text files (names and addresses worked out from the disc; no game data)

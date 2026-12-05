@@ -29,3 +29,11 @@ struct VerifyProgress
 DataStatus Install_QuickCheck(const std::filesystem::path& data, std::string& problem);
 // SHA-1 of every file (reads the whole 3.3 GB). Returns Ok if canceled before a problem.
 DataStatus Install_FullCheck(const std::filesystem::path& data, VerifyProgress& progress, std::string& problem);
+
+// Which version of a game disc is installed in data, as text for a report (crash_report.cpp
+// disc.txt): its game ID, disc number, revision and title (sys/boot.bin), whether it is the
+// supported release, the size and SHA-1 of its code files (sys/, .dol/.rel/.rso/.sel/.elf,
+// files in a rel/ folder; up to 64 MB each) next to the supported release's when they differ,
+// and how its other files compare with the release's file list by size. Facts about the
+// files, none of their contents; "" if nothing is installed there.
+std::string Install_Fingerprint(const std::filesystem::path& data);

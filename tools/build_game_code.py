@@ -10,12 +10,17 @@ Progress goes to --progress as one line, replaced as it changes:
   "<step> <steps> <done> <total> <what it is doing>"     (done/total 0 0: no count yet)
 and the outcome to --status: "ok <message>" or "failed <message>" (written last; the
 launcher reads it once the process has ended). Everything the steps print goes to this
-program's output (the launcher sends it to a log). Exit code 0 when it worked.
+program's output (the launcher sends it to a log). Exit code 0 when it worked. When reading the
+game's code fails, the layout of the installed disc's code (tools/layout_report.py) is written
+next to the library as <game>-layout.txt, for the report the hub offers to send; --layout-only
+writes only that (the hub's "Send the details of my version" for a disc that isn't supported).
 
 Usage:
   python tools/build_game_code.py --game <recipe folder> --out <library path>
       [--progress <file>] [--status <file>] [--mod <mod folder>]... [--jobs N] [--work <folder>]
       [--new-game <install> [--probe-exe <program>]]
+  python tools/build_game_code.py --game <recipe folder> --out <library path> --layout-only
+      [--progress <file>] [--status <file>] [--work <folder>]
 
 --work: where the build's own files go (out/, generated/, objs/); the hub passes each game's
 games/<game>/build/ so they stay in the game's folder. Default: next to the scripts.
@@ -92,11 +97,17 @@ def main():
     ap.add_argument('--new-game', metavar='INSTALL',
                     help="an experimental game's install, games/<folder>/game/<ID>: makes its recipe first "
                          '(tools/new_game.py --local) if it has none yet')
+    ap.add_argument('--layout-only', action='store_true',
+                    help="only note the layout of the installed disc's code (tools/layout_report.py) into "
+                         "<game>-layout.txt next to --out, for a report about a version that isn't supported")
     ap.add_argument('--probe-exe', metavar='PROGRAM',
                     help="with --new-game: the program to try the game with once it is built (its first build "
                          "only), to find the code it loads while running")
     a = ap.parse_args()
     t0 = time.time()
+    # a layout report from an earlier failed build is about that build only
+    if os.path.exists(layout_path(a)):
+        os.remove(layout_path(a))
     # the steps below find the work folder through RECOMP_WORK (tools/recipes.py WORK)
     env = dict(os.environ)
     if a.work:
@@ -118,6 +129,14 @@ def main():
 
     # the steps, in order; the progress shows "step n of steps" (more when the probe finds code)
     b = Build(a, env)
+    if a.layout_only:
+        b.steps = b.step = 1
+        b.layout({**env, 'RECOMP_GAME': a.game})
+        if not os.path.exists(layout_path(a)):
+            b.fail('noting the layout of the game\'s code failed (see the log)')
+            return 1
+        replace_text(a.status, "ok Noted the details of this version of the game\n")
+        return 0
     b.steps = (1 if make_recipe else 0) + 2 + (1 if do_probe else 0)
     if make_recipe and not b.make_recipe(install):
         return 1
@@ -137,6 +156,11 @@ def main():
     replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s\n")
     print(f'build_game_code: done in {time.time() - t0:.0f} s', flush=True)
     return 0
+
+
+def layout_path(a):
+    """<library folder>/<game>-layout.txt: next to <game>-build.log (runtime/cpu/game_build.cpp)."""
+    return os.path.join(os.path.dirname(os.path.abspath(a.out)), f'{a.game}-layout.txt')
 
 
 class Build:
@@ -176,7 +200,24 @@ class Build:
         args = [sys.executable, os.path.join(TOOLS, 'build_generated.py')]
         for m in self.a.mod:
             args += ['--mod', m]
-        return self.run(args, "reading the game's code", {**self.env, 'RECOMP_GAME': self.a.game})
+        env = {**self.env, 'RECOMP_GAME': self.a.game}
+        if self.run(args, "reading the game's code", env):
+            return True
+        self.layout(env)
+        return False
+
+    def layout(self, env):
+        """After reading the game's code failed (most often: another version of the disc, whose
+        code isn't where the recipe says): the layout of the installed disc's code, next to the
+        build log as <game>-layout.txt (tools/layout_report.py: addresses, sizes and checksums,
+        no code). The hub puts it into the report it offers to send, so the version can be
+        added without the player having to send the game's files. Its own failure is only
+        logged: the build has failed either way and the status says why."""
+        self.progress(0, 0, 'Noting the details of this version of the game for the report')
+        args = [sys.executable, os.path.join(TOOLS, 'layout_report.py'), '--all', '--out', layout_path(self.a)]
+        print('== ' + ' '.join(os.path.basename(x) if i == 1 else x for i, x in enumerate(args)), flush=True)
+        if subprocess.run(args, cwd=ROOT, env=env).returncode:
+            print('build_game_code: the layout report failed (the build log says why above)', flush=True)
 
     def compile(self):
         """Compiles the C++ into the library (--out), passing its progress on."""

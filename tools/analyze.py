@@ -281,6 +281,30 @@ def data_code_pointers(an, jt_targets):
     return out
 
 
+def find_functions(dol, seeds=(), log=None):
+    """The whole analysis, as the recompiler runs it: an Analyzer from seeds (known function
+    starts) plus every bl target, then the starts found in data (pointers to code) and the
+    split points between functions, until nothing new turns up. dol: a Dol, or an Image of a
+    linked module (tools/rso.py). log: prints what each pass found, or None. Returns
+    (analyzer, functions); tools/modules.py and tools/layout_report.py use it too."""
+    an = Analyzer(dol, seeds)
+    funcs = an.run()
+    jt_targets = {t for f in funcs for ts in f.jumptables.values() for t in ts}
+    dp = data_code_pointers(an, jt_targets) - an.starts
+    if log:
+        log(f'{len(dp)} new function starts from data pointers')
+    an.starts |= dp
+    while True:
+        funcs = an.run()
+        extra = cross_targets(an, funcs) - an.starts
+        if log:
+            log(f'pass: {len(funcs)} functions, {len(extra)} new split points')
+        if not extra:
+            break
+        an.starts |= extra
+    return an, funcs
+
+
 if __name__ == '__main__':
     dol = Dol(sys.argv[1])
     # argv[2]: the disc's symbol table, or '-' for a game without one (names then come
@@ -292,19 +316,7 @@ if __name__ == '__main__':
     seeds = set(known.keys())
     if len(sys.argv) > 4 and os.path.exists(sys.argv[4]):
         seeds |= {a for a in json.load(open(sys.argv[4])) if any(s.addr <= a < s.addr + s.size for s in dol.text)}
-    an = Analyzer(dol, seeds)
-    funcs = an.run()
-    jt_targets = {t for f in funcs for ts in f.jumptables.values() for t in ts}
-    dp = data_code_pointers(an, jt_targets) - an.starts
-    print(f'{len(dp)} new function starts from data pointers', file=sys.stderr)
-    an.starts |= dp
-    while True:
-        funcs = an.run()
-        extra = cross_targets(an, funcs) - an.starts
-        print(f'pass: {len(funcs)} functions, {len(extra)} new split points', file=sys.stderr)
-        if not extra:
-            break
-        an.starts |= extra
+    an, funcs = find_functions(dol, seeds, lambda m: print(m, file=sys.stderr))
     for f in funcs:
         if f.start in known:
             f.name = known[f.start]

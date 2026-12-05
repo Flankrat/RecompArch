@@ -337,6 +337,18 @@ void RememberChosen(const fs::path& data)
 // the game's code is being built (nothing else may change the install meanwhile)
 bool Building(const State& st) { return st.build.running; }
 
+// A report the hub just wrote (a failed build, a version's details): first in the Reports
+// section, with Send, and the hub's Reports window opens on it (one click to send)
+void OfferReport(State& st, const fs::path& dir)
+{
+    if (dir.empty()) return;
+    if (!st.reportsRead) st.reports = ReportSend_Pending();   // (it is among them already)
+    else st.reports.insert(st.reports.begin(), ReportSend_Read(dir));
+    st.reportsRead = true;
+    st.sendResult.clear();
+    st.reportsOpen = true;
+}
+
 // The running build, every frame whichever tab is showing. When it has worked the launcher
 // starts again, which loads the new code.
 void PollBuild(State& st)
@@ -376,6 +388,12 @@ void PollBuild(State& st)
             }
         Rescan(st);
     }
+    else if (b.finished && b.kind == GameBuildState::Kind::Layout)
+    {
+        // "Send the details of my version" noted its layout (or tried): the report, with Send
+        if (const GameRelease* rel = Release_Find(Release_InstalledId(st.data)))
+            OfferReport(st, ReportSend_MakeVersionReport(*rel, st.data.string(), st.problem));
+    }
     else if (b.finished)
     {
         if (b.ok)
@@ -385,6 +403,11 @@ void PollBuild(State& st)
             Platform_Restart(false, false);
         }
         st.buildResult = b.message;
+        // a build that failed (not one the player canceled): a report about it, offered with
+        // Send under Reports, so nobody has to find the build's log to tell us
+        if (!b.ok && b.message != "Canceled.")
+            if (const GameRelease* rel = Release_Find(Release_InstalledId(st.data)))
+                OfferReport(st, ReportSend_MakeBuildReport(*rel, st.data.string(), b.message));
     }
     st.build = b;
 }
@@ -658,19 +681,25 @@ void DrawReports(State& st)
     if (!st.reports.empty())
     {
         const PendingReport& r = st.reports.front();
-        const char* what = r.kind == "crash"   ? "The program crashed"
-                           : r.kind == "fatal" ? "The game stopped with an error"
-                           : r.kind == "hang"  ? "The game stopped responding"
-                           : r.kind == "report" ? "Your report is ready"
-                                                : "The last session didn't end normally";
+        const char* what = r.kind == "crash"     ? "The program crashed"
+                           : r.kind == "fatal"   ? "The game stopped with an error"
+                           : r.kind == "hang"    ? "The game stopped responding"
+                           : r.kind == "build"   ? "Building the game's code didn't work"
+                           : r.kind == "version" ? "The details of your version of the game are ready"
+                           : r.kind == "report"  ? "Your report is ready"
+                                                 : "The last session didn't end normally";
         ImGui::TextColored(amber, "%s%s%s.", what, r.when.empty() ? "" : " on ", r.when.c_str());
         if (!r.game.empty()) ImGui::TextDisabled("Game: %s", r.game.c_str());
         if (!r.what.empty() && r.kind != "report") ImGui::TextDisabled("%s", r.what.c_str());
-        ImGui::TextWrapped("Sending this report to the developers helps them fix it%s. It contains:",
-                           r.game.find("recipe x") != std::string::npos ? " and add the game properly" : "");
+        ImGui::TextWrapped("Sending this report to the developers helps them %s. Just press Send; it contains:",
+                           r.kind == "version" ? "add your version of the game"
+                           : r.game.find("recipe x") != std::string::npos ? "fix it and add the game properly"
+                                                                          : "fix it");
         for (const std::string& f : r.files) ImGui::BulletText("%s", f.c_str());
-        ImGui::TextDisabled("No game data, and paths under your user folder are shown as ~. The minidump (if any) "
-                            "stays on this PC. It goes to the project's crash reporting service (Sentry).");
+        ImGui::TextDisabled("No game data: the game's files themselves are never sent, only facts about them (sizes, "
+                            "checksums, addresses). Paths under your user folder are shown as ~, except in a "
+                            "minidump's list of the program's files. It goes to the project's crash reporting "
+                            "service (Sentry).");
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
         ImGui::InputTextWithHint("##reportnote", "What were you doing? (optional)", st.reportNote, sizeof(st.reportNote));
         ImGui::BeginDisabled(st.sending || !canSend);
@@ -792,8 +821,28 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     case DataStatus::OtherVersion:
         // (a different revision of a supported disc: its code isn't the recipe's; reinstalling won't help)
         ImGui::TextColored(red, "Unsupported version: %s.", st.problem.c_str());
-        ImGui::TextWrapped("Its code differs from the version RecompArch was made for, so it can't be built yet. Tell us "
-                           "which version you have on the issue tracker (Help > Project page) so it can be added.");
+        ImGui::TextWrapped("Its code differs from the version RecompArch was made for, so it can't be built yet. "
+                           "Sending us its details helps add it: where this version keeps its code, worked out "
+                           "on this PC (addresses and checksums; the game's files themselves are never sent).");
+        if (st.build.running && st.build.kind == GameBuildState::Kind::Layout)
+        {
+            ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), ImVec2(ImGui::GetFontSize() * 24, 0), "");
+            ImGui::TextDisabled("%s (about a minute)...", st.build.text.c_str());
+        }
+        else if (const GameRelease* vr = Release_Find(Release_InstalledId(st.data)); vr && vr->gameInfo)
+        {
+            std::string why;
+            ImGui::BeginDisabled(st.build.running || st.sending || !GameBuild_Available(why));
+            if (ImGui::Button("Send the details of my version..."))
+            {
+                std::string error;
+                if (!GameBuild_StartLayout(*vr->gameInfo, error))
+                    OfferReport(st, ReportSend_MakeVersionReport(*vr, st.data.string(), st.problem));   // (without the layout)
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextDisabled("(shows what it contains before anything is sent)");
+        }
         break;
     }
     if (st.canBuild || st.outdated || st.moduleDump) DrawBuild(st);
@@ -1763,7 +1812,9 @@ void DrawStatusBar(State& st)
     if (kGameCount > 1 && st.reportsRead && !st.reports.empty() && st.reports.front().kind != "report")
     {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "  |  The last session had a problem:");
+        const std::string& k = st.reports.front().kind;
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s", k == "build" || k == "version" ? "  |  A report is ready to send:"
+                                                                                               : "  |  The last session had a problem:");
         ImGui::SameLine();
         if (ImGui::SmallButton("Reports")) st.reportsOpen = true;
     }

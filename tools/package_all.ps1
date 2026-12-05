@@ -46,6 +46,9 @@ build\pkg-<game>\package.log. Exit code 1 if any game failed.
             hub's updater takes the changed files from) and RecompArch-<version>-windows-x64-files.json
             (the list of files with their SHA-256), with tools\make_update_files.py, which
             also writes the list into the folder as update_files.json. Upload both to the release.
+            With -Publish -Hub, the program's debug files (RecompArch.exe and .pdb) are uploaded
+            to the project's Sentry (tools\sentry_symbols.py), so crash reports of that build
+            show its functions; skipped, with a note, without sentry-cli and an auth token.
 #>
 param([string[]]$Games = @(), [switch]$Help, [switch]$Publish, [string]$OutDir = '', [switch]$Hub, [string]$Release = '')
 if ($Help) { Get-Help $MyInvocation.MyCommand.Path -Detailed; exit 0 }
@@ -127,7 +130,12 @@ if ($Publish -and $Hub) {
     else {
         & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'package.ps1') -App RecompArch -From (Join-Path $bin 'out') -Kit -DistDir $publishDir
         if ($LASTEXITCODE -ne 0) { "   packaging FAILED"; $failed += 'hub' }
-        elseif ($Release) {
+        else {
+            # the program's debug files to Sentry, for the crash reports players send of this build
+            # (tools\sentry_symbols.py; skipped without sentry-cli and a token, not an error)
+            & py -3 (Join-Path $PSScriptRoot 'sentry_symbols.py') (Join-Path $bin 'out\RecompArch.exe') (Join-Path $bin 'out\RecompArch.pdb')
+        }
+        if ($Release -and $failed -notcontains 'hub') {
             # the release's files: the zip players download (each file stored on its own, so the
             # updater can take single files out of it) and the list of files
             $base = Join-Path $publishDir "RecompArch-$Release-windows-x64"

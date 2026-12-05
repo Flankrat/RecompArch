@@ -1,7 +1,10 @@
 // What crash reports (crash_report.cpp) need from Windows: the computer in a few lines,
 // process ids and a small minidump.
 #include "../../log.h"
+#include "../modules.h"
 
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <windows.h>
@@ -69,4 +72,46 @@ bool Platform_WriteMiniDump(const std::filesystem::path& path, void* exceptionIn
                                 exceptionInfo ? &mei : nullptr, nullptr, nullptr);
     CloseHandle(f);
     return ok;
+}
+
+// ---------------------------------------------------------------- modules, for stack traces
+// (platform/modules.h) A PE image, from its headers in memory: code_id is its TimeDateStamp
+// and SizeOfImage (as symbol servers name it), debug_id the GUID and age of its CodeView
+// record (RSDS), which is what its .pdb carries too.
+bool Platform_ModuleOf(uintptr_t addr, PlatformModule& out)
+{
+    HMODULE hm = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)addr, &hm))
+        return false;
+    const uint8_t* base = (const uint8_t*)hm;
+    auto* dos = (const IMAGE_DOS_HEADER*)base;
+    auto* nt = (const IMAGE_NT_HEADERS64*)(base + dos->e_lfanew);
+    out.base = (uintptr_t)base;
+    out.size = nt->OptionalHeader.SizeOfImage;
+    out.type = "pe";
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(hm, path, MAX_PATH);
+    out.name = std::filesystem::path(path).filename().string();
+    char id[32];
+    snprintf(id, sizeof(id), "%08X%x", (unsigned)nt->FileHeader.TimeDateStamp, (unsigned)nt->OptionalHeader.SizeOfImage);
+    out.codeId = id;
+    const IMAGE_DATA_DIRECTORY& dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    auto* dbg = (const IMAGE_DEBUG_DIRECTORY*)(base + dd.VirtualAddress);
+    for (size_t i = 0; dd.VirtualAddress && i < dd.Size / sizeof(IMAGE_DEBUG_DIRECTORY); i++)
+    {
+        if (dbg[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || !dbg[i].AddressOfRawData) continue;
+        const uint8_t* cv = base + dbg[i].AddressOfRawData;
+        if (memcmp(cv, "RSDS", 4) != 0) continue;
+        GUID g;
+        uint32_t age;
+        memcpy(&g, cv + 4, sizeof(g));
+        memcpy(&age, cv + 20, 4);
+        char d[64];
+        snprintf(d, sizeof(d), "%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x-%x", (unsigned)g.Data1, g.Data2, g.Data3,
+                 g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7], age);
+        out.debugId = d;
+        out.debugFile = std::filesystem::path((const char*)cv + 24).filename().string();
+        break;
+    }
+    return true;
 }

@@ -12,8 +12,9 @@
 
 struct GameBuildState
 {
-    // what runs: building the game's code, or setting up a mod release (GameBuild_SetUpMod)
-    enum class Kind { Code, ModSetup } kind = Kind::Code;
+    // what runs: building the game's code, setting up a mod release (GameBuild_SetUpMod), or
+    // noting the layout of an unsupported version's code for a report (GameBuild_StartLayout)
+    enum class Kind { Code, ModSetup, Layout } kind = Kind::Code;
     std::filesystem::path installed;  // ModSetup: the release's folder it made
     bool running = false;
     int step = 0, steps = 2;          // 1: reading the game's code, 2: compiling it
@@ -32,6 +33,11 @@ bool GameBuild_Available(std::string& why);
 // folders in load order (the Mods tab's "Rebuild with code mods"; none for the plain game).
 bool GameBuild_Start(const GameInfo& game, std::string& error,
                      const std::vector<std::filesystem::path>& mods = {});
+// Notes where the installed disc's code is, for a report about a version of the game that
+// isn't supported yet (tools/build_game_code.py --layout-only, which runs tools/
+// layout_report.py: addresses, sizes and checksums, no code) into <game>-layout.txt next to
+// the build log, where crash reports take it from. Runs like a build (one at a time).
+bool GameBuild_StartLayout(const GameInfo& game, std::string& error);
 struct ModRelease;
 // Sets up a mod release like Project+ (tools/mod_release.py, with the same Python and the
 // same progress and status as a build): its folder (GameFolder_InstallDir) gets the hard-linked
