@@ -12,6 +12,10 @@ enum class DataStatus
     Ok,
     Missing,   // nothing installed (no sys/main.dol, or for an Xbox game no release marker)
     Corrupt,   // files missing, truncated, or with the wrong content
+    // another version (revision) of a supported game's disc: same game ID, but its sys/boot.bin
+    // isn't the supported release's (the release's file manifest), so its code isn't the one
+    // the recipe was made for and can't be built yet. Reinstalling doesn't help.
+    OtherVersion,
 };
 
 struct VerifyProgress

@@ -252,12 +252,16 @@ void Check(State& st)
         if (e.data == st.data)
         {
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
+            else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
             else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.releaseError.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
         }
     LOG_INFO("launcher: game data {} {}", st.data.string(),
-             st.status == DataStatus::Ok ? "ok" : st.status == DataStatus::Missing ? "not installed" : "damaged: " + st.problem);
+             st.status == DataStatus::Ok        ? "ok"
+             : st.status == DataStatus::Missing ? "not installed"
+             : st.status == DataStatus::OtherVersion ? "another version: " + st.problem
+                                                     : "damaged: " + st.problem);
 }
 
 // Re-reads the installed games; keeps the chosen one if it is still there.
@@ -307,7 +311,7 @@ void StartVerify(State& st)
         else if (r == DataStatus::Ok) st.verifyResult = "All game files are intact.";
         else
         {
-            st.verifyResult = "Damaged: " + problem;
+            st.verifyResult = (r == DataStatus::OtherVersion ? "Another version: " : "Damaged: ") + problem;
             st.status = r;
             st.problem = problem;
         }
@@ -785,6 +789,12 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     case DataStatus::Ok: ImGui::TextColored(green, "Game data installed: %s", st.release.c_str()); break;
     case DataStatus::Missing: ImGui::TextColored(red, "Game data not installed"); break;
     case DataStatus::Corrupt: ImGui::TextColored(red, "Game data damaged: %s", st.problem.c_str()); break;
+    case DataStatus::OtherVersion:
+        // (a different revision of a supported disc: its code isn't the recipe's; reinstalling won't help)
+        ImGui::TextColored(red, "Unsupported version: %s.", st.problem.c_str());
+        ImGui::TextWrapped("Its code differs from the version RecompArch was made for, so it can't be built yet. Tell us "
+                           "which version you have on the issue tracker (Help > Project page) so it can be added.");
+        break;
     }
     if (st.canBuild || st.outdated || st.moduleDump) DrawBuild(st);
     else if (!st.releaseError.empty()) ImGui::TextColored(red, "%s", st.releaseError.c_str());
@@ -1901,7 +1911,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     bool firstHubStart = kGameCount > 1 && st.installs.empty() && Library_Folders().empty();
     // (test aid: BKR_UI_WELCOME=1 shows it in a screenshot run too)
     st.welcomeOpen = firstHubStart && (!shot || getenv("BKR_UI_WELCOME"));
-    st.promptInstall = st.status != DataStatus::Ok && !shot && !(kGameCount > 1 && st.installs.empty());
+    st.promptInstall = st.status != DataStatus::Ok && st.status != DataStatus::OtherVersion && !shot && !(kGameCount > 1 && st.installs.empty());
 
     // the hub plays games in their own process and stays open (hub_game.h): settings and
     // controller mappings it saves go to the playing game, and it holds the real Wii Remotes

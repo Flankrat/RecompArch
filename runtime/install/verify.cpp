@@ -81,6 +81,25 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
     }
     const GameRelease* rel = Installed(data, problem);
     if (!rel) return DataStatus::Corrupt;
+    // another revision of the disc: the same game ID, a different sys/boot.bin (it holds the
+    // revision, byte 7). Told apart first, so its other file sizes don't read as damage.
+    if (const KnownFile* boot = Find(*rel, "sys/boot.bin"))
+    {
+        std::string hex;
+        if (HashFile(data / "sys" / "boot.bin", hex, nullptr) && hex != boot->sha1)
+        {
+            int revision = -1;
+            if (FILE* f = _wfopen((data / "sys" / "boot.bin").c_str(), L"rb"))
+            {
+                uint8_t b[8] = {};
+                if (fread(b, 1, 8, f) == 8) revision = b[7];
+                fclose(f);
+            }
+            problem = "this is " + (revision >= 0 ? "revision " + std::to_string(revision) : std::string("another version")) +
+                      " of the " + rel->name + " disc (" + rel->gameId + "); RecompArch supports another revision of it so far";
+            return DataStatus::OtherVersion;
+        }
+    }
     int bad = 0;
     for (auto& k : std::span(rel->files, rel->fileCount))
     {
