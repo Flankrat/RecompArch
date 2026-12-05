@@ -21,6 +21,11 @@ InstallResult Install_Run(const std::filesystem::path&, const std::filesystem::p
     return InstallResult::OpenFailed;
 }
 std::filesystem::path Install_SourceImage(const std::filesystem::path&) { return {}; }
+bool Install_RaHash(const std::filesystem::path&, std::string&, std::string& error)
+{
+    error = kNoDisc;
+    return false;
+}
 bool Install_SetSourceImage(const std::filesystem::path&, const std::filesystem::path&) { return false; }
 bool Install_ReadIso(const std::filesystem::path&, std::vector<uint8_t>&, std::string& error, std::atomic<bool>*)
 {

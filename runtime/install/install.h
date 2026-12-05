@@ -64,6 +64,10 @@ extern const wchar_t* const kInstallImageFilter;
 // <install>/disc/source_image.txt; the Mods tab can set it), or empty when unknown or gone.
 // Mods made as patches for the whole disc image are applied to it (runtime/mods/image_patch.h).
 std::filesystem::path Install_SourceImage(const std::filesystem::path& installDir);
+// RetroAchievements' hash of a disc image (rcheevos' rc_hash, GameCube or Wii by the disc), as
+// RA identifies the game. An install keeps its disc's in disc/ra_hash.txt (achievements/
+// achievements.cpp reads it); this makes it again from the image.
+bool Install_RaHash(const std::filesystem::path& image, std::string& hash, std::string& error);
 bool Install_SetSourceImage(const std::filesystem::path& installDir, const std::filesystem::path& image);
 
 // A GameCube/Wii image (any format nod reads: ISO, RVZ, WBFS, ...) as the plain ISO a patch

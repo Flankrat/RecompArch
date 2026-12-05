@@ -4,6 +4,7 @@
 #include "../../log.h"
 #include "../../version.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <format>
 #include <functional>
@@ -121,6 +122,93 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
             return false;
         }
         if (progress) progress->done += got;
+    }
+    return true;
+}
+
+bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body,
+                  HttpAnswer& answer, std::string& error, size_t maxBytes)
+{
+    answer = {};
+    std::wstring wurl = Wide(url);
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256], path[4096];
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path;
+    uc.dwUrlPathLength = 4096;
+    uc.dwSchemeLength = (DWORD)-1;
+    uc.dwExtraInfoLength = (DWORD)-1;
+    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS)
+    {
+        error = "not an https address: " + url;
+        return false;
+    }
+    std::wstring target = std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) +
+                          (uc.lpszExtraInfo ? std::wstring(uc.lpszExtraInfo, uc.dwExtraInfoLength) : L"");
+    // the User-Agent is the session's (a header line given for it replaces the program's)
+    std::wstring agent = std::wstring(AppInfo::kNameW) + L"/" + Wide(g_version);
+    std::wstring extra;
+    for (const std::string& line : headers)
+    {
+        if (_strnicmp(line.c_str(), "User-Agent:", 11) == 0)
+            agent = Wide(line.substr(std::min(line.size(), line.find_first_not_of(' ', 11))));
+        else
+            extra += Wide(line) + L"\r\n";
+    }
+    Handle session{ WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                WINHTTP_NO_PROXY_BYPASS, 0) };
+    if (!session.h)
+        session.h = WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session.h)
+    {
+        error = "cannot use the network (WinHTTP)";
+        return false;
+    }
+    WinHttpSetTimeouts(session.h, 10000, 10000, 30000, 60000);
+    Handle conn{ WinHttpConnect(session.h, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0) };
+    bool post = !body.empty();
+    Handle req{ conn.h ? WinHttpOpenRequest(conn.h, post ? L"POST" : L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                            WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                       : nullptr };
+    if (req.h)
+    {
+        // a GET follows redirects (never to plain http); a POST isn't repeated somewhere else
+        DWORD policy = post ? WINHTTP_OPTION_REDIRECT_POLICY_NEVER : WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+        WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+    }
+    if (!req.h ||
+        !WinHttpSendRequest(req.h, extra.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : extra.c_str(), extra.empty() ? 0 : (DWORD)-1L,
+                            post ? (LPVOID)body.data() : WINHTTP_NO_REQUEST_DATA, (DWORD)body.size(), (DWORD)body.size(), 0) ||
+        !WinHttpReceiveResponse(req.h, nullptr))
+    {
+        error = std::format("cannot reach {} (error {})", std::string(url.substr(0, url.find('/', 8))), GetLastError());
+        return false;
+    }
+    DWORD status = 0, len = sizeof(status);
+    WinHttpQueryHeaders(req.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                        &status, &len, WINHTTP_NO_HEADER_INDEX);
+    answer.status = (long)status;
+    std::vector<uint8_t> chunk(1 << 16);
+    for (;;)
+    {
+        DWORD got = 0;
+        if (!WinHttpReadData(req.h, chunk.data(), (DWORD)chunk.size(), &got))
+        {
+            error = std::format("the answer from {} was cut off (error {})", std::string(url.substr(0, url.find('/', 8))),
+                                GetLastError());
+            return false;
+        }
+        if (got == 0) break;
+        if (answer.body.size() + got > maxBytes)
+        {
+            error = std::format("the answer from {} is larger than {} KB", std::string(url.substr(0, url.find('/', 8))),
+                                maxBytes >> 10);
+            return false;
+        }
+        answer.body.append((const char*)chunk.data(), got);
     }
     return true;
 }

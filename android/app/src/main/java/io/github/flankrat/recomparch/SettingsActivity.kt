@@ -205,6 +205,8 @@ class SettingsActivity : AppCompatActivity() {
                 it.summaryProvider = androidx.preference.EditTextPreference.SimpleSummaryProvider.getInstance()
             })
 
+            if (release == null) achievements(screen)
+
             val binds = category(screen, R.string.cat_buttons)
             val buttons = arrayOf("A", "B", "X", "Y", "LB", "RB", "LT", "RT", "START", "BACK", "LS", "RS", "UP", "DOWN", "LEFT", "RIGHT", "NONE")
             for (row in NativeLibrary.bindActions(release ?: "")) {
@@ -217,6 +219,77 @@ class SettingsActivity : AppCompatActivity() {
                 isIconSpaceReserved = false
             })
             markOwn()
+        }
+
+        // ---- RetroAchievements: the account games log in with (not config.ini: the core keeps it,
+        // runtime/achievements/achievements.h)
+
+        private fun achievements(screen: PreferenceScreen) {
+            val ctx = preferenceManager.context
+            val cat = category(screen, R.string.cat_achievements)
+            val account = NativeLibrary.raAccount()
+            val enabled = account[0] == "true"
+            val loggedIn = account[2] == "true"
+            cat.addPreference(SwitchPreferenceCompat(ctx).apply {
+                isPersistent = false
+                title = getString(R.string.ra_enable)
+                summary = getString(R.string.ra_about)
+                isChecked = enabled
+                isIconSpaceReserved = false
+                setOnPreferenceChangeListener { _, v -> NativeLibrary.raSetEnabled(v as Boolean); build(); true }
+            })
+            cat.addPreference(Preference(ctx).apply {
+                isIconSpaceReserved = false
+                isEnabled = enabled
+                title = if (loggedIn) getString(R.string.ra_logged_in, account[1]) else getString(R.string.ra_login)
+                summary = getString(if (loggedIn) R.string.ra_logout_hint else R.string.ra_login_hint)
+                setOnPreferenceClickListener {
+                    if (loggedIn) {
+                        NativeLibrary.raLogout()
+                        build()
+                    } else loginDialog()
+                    true
+                }
+            })
+            cat.addPreference(Preference(ctx).apply {
+                summary = getString(R.string.ra_softcore_note)
+                isSelectable = false
+                isIconSpaceReserved = false
+            })
+        }
+
+        private fun loginDialog() {
+            val ctx = requireContext()
+            val pad = (16 * resources.displayMetrics.density).toInt()
+            val user = android.widget.EditText(ctx).apply { hint = getString(R.string.ra_username); isSingleLine = true }
+            val password = android.widget.EditText(ctx).apply {
+                hint = getString(R.string.ra_password)
+                isSingleLine = true
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad / 2, pad, 0)
+                addView(user)
+                addView(password)
+            }
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle(R.string.ra_login)
+                .setView(box)
+                .setPositiveButton(R.string.ra_login) { _, _ ->
+                    val u = user.text.toString().trim()
+                    val p = password.text.toString()
+                    Thread {
+                        val error = NativeLibrary.raLogin(u, p)
+                        activity?.runOnUiThread {
+                            val msg = if (error.isEmpty()) getString(R.string.ra_login_ok) else getString(R.string.ra_login_failed, error)
+                            android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                            if (isAdded) build()
+                        }
+                    }.start()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
 
         // ---- a game's version and options (switched through the core: config.ini [Options])

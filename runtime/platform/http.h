@@ -18,8 +18,23 @@
 bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*, size_t)>& sink, std::string& error,
                 HttpProgress* progress, uint64_t maxBytes, const std::string& range = {});
 
-#ifndef _WIN32
 #include <vector>
+
+// One request with its whole answer (RetroAchievements' server calls: achievements/
+// achievements.cpp). A POST of body when it isn't empty, else a GET, to an https address with
+// these header lines ("Name: value"); the program's User-Agent unless one is among them. No
+// redirects for a POST. The answer's status (0 when none came) and body (at most maxBytes).
+// False with a message only when no answer came (or a bigger one); a non-2xx status is an
+// answer like any other, for the caller to read.
+struct HttpAnswer
+{
+    long status = 0;
+    std::string body;
+};
+bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body,
+                  HttpAnswer& answer, std::string& error, size_t maxBytes = 4u << 20);
+
+#ifndef _WIN32
 // POST body (size bytes) to an https url with the given header lines ("Name: value");
 // status is the server's HTTP status (0 if none came). True for a 2xx answer; false with a
 // message otherwise. The answer's body is ignored.

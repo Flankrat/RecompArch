@@ -3,6 +3,7 @@
 // Wii common key, and a game's code library. The same functions the desktop hub uses, on the
 // app's folder (android.h Android_AppDir).
 #include "android.h"
+#include "../../achievements/achievements.h"
 #include "../../config.h"
 #include "../../cpu/build_queue.h"
 #include "../../cpu/game_build.h"
@@ -540,4 +541,32 @@ NATIVE(jstring, touchLayout)(JNIEnv* env, jclass, jstring releaseId)
         if (!gc) out = profile == "sideways" ? "wii-sideways" : profile == "sword" ? "wii-sword" : "wii";
     }
     return env->NewStringUTF(out.c_str());
+}
+
+// ---- RetroAchievements (achievements/achievements.h): the Settings screen's account
+
+// [enabled ("true"/"false"), the user name, "true" if logged in]
+NATIVE(jobjectArray, raAccount)(JNIEnv* env, jclass)
+{
+    RaAccount a = Achievements_Account();
+    jobjectArray r = env->NewObjectArray(3, env->FindClass("java/lang/String"), nullptr);
+    const std::string v[3] = { a.enabled ? "true" : "false", a.user, a.token.empty() ? "false" : "true" };
+    for (int i = 0; i < 3; i++)
+    {
+        jstring s = env->NewStringUTF(v[i].c_str());
+        env->SetObjectArrayElement(r, i, s);
+        env->DeleteLocalRef(s);
+    }
+    return r;
+}
+
+NATIVE(void, raSetEnabled)(JNIEnv*, jclass, jboolean on) { Achievements_SetEnabled(on); }
+NATIVE(void, raLogout)(JNIEnv*, jclass) { Achievements_Logout(); }
+
+// Logs in (blocking: call it off the UI thread); "" when it worked, else why not
+NATIVE(jstring, raLogin)(JNIEnv* env, jclass, jstring user, jstring password)
+{
+    std::string error;
+    bool ok = Achievements_Login(Str(env, user), Str(env, password), error);
+    return env->NewStringUTF(ok ? "" : error.c_str());
 }

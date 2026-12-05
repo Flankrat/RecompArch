@@ -173,6 +173,10 @@ static void OnEvent(uint64_t absHl, int64_t)
     {
         g_viFieldCount++;
         SI_Poll();   // controllers answer their poll command once a field (hw/si.cpp)
+        // RetroAchievements check once a field, as Dolphin's AchievementManager::DoFrame
+        // (Core::Callback_NewField, at each field's start in VideoInterface::Update): the
+        // sets are written for Dolphin, so their frame counts (hits, deltas) are fields
+        { extern void Achievements_OnFrame(); Achievements_OnFrame(); }   // (achievements/achievements.h)
     }
     if (hl == 0)
     {

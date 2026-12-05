@@ -55,6 +55,7 @@ next to the exe when it is built.
 | [zlib](https://zlib.net) | compression (libarchive) | zlib |
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
+| [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
 | [sentry-native](https://github.com/getsentry/sentry-native) | sending crash reports the player chose to send (no crash backend, no automatic sessions) | MIT |
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
@@ -109,6 +110,9 @@ These projects inspired parts of RecompArch's design or plans. No code from the 
 projects is used; features inspired by them are written from scratch from public format
 documentation.
 
+- Dolphin's RetroAchievements support (`Source/Core/Core/AchievementManager.cpp`): the model for
+  how achievements fit a GameCube/Wii program (softcore login, per-frame checks, notices).
+  RecompArch's own code (runtime/achievements) is written from rcheevos' integration guide.
 - [UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp) (GPL-3.0): the idea of a
   native PC program built from the user's own copy of a game.
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) and

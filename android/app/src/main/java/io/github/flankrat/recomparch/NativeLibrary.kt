@@ -19,6 +19,12 @@ object NativeLibrary {
     // ---- both processes
     /** The app's own folder (filesDir): games, settings, saves and game code live under it. */
     @JvmStatic external fun setAppDir(dir: String)
+    // RetroAchievements (runtime/achievements): [enabled, user, logged in] as "true"/"false" strings
+    @JvmStatic external fun raAccount(): Array<String>
+    @JvmStatic external fun raSetEnabled(on: Boolean)
+    @JvmStatic external fun raLogout()
+    /** Blocking (a worker thread): "" when logged in, else why not. The password isn't kept. */
+    @JvmStatic external fun raLogin(user: String, password: String): String
 
     // ---- the game's process
     /** Runs the game on the calling thread until it ends (arguments as on the desktop). */
@@ -188,7 +194,7 @@ object NativeLibrary {
                     if (out.size() > maxBytes) return arrayOf(status, null, "the answer is too big")
                 }
             }
-            arrayOf(status, if (method == "GET") out.toByteArray() else null, null)
+            arrayOf(status, out.toByteArray(), null)   // (a POST's answer too: RetroAchievements' server calls read it)
         } catch (e: Exception) {
             arrayOf(0, null, "cannot reach ${url.substringAfter("://").substringBefore('/')} (${e.message ?: e.javaClass.simpleName})")
         } finally {
@@ -243,6 +249,18 @@ object NativeLibrary {
         (messageActivity ?: return).runOnUiThread {
             android.widget.Toast.makeText(context, if (ok) R.string.screenshot_saved else R.string.screenshot_failed,
                 android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * A notice from the game (runtime/notices.h: RetroAchievements unlocks, why achievements
+     * are off, ...), shown as a toast over the game. Called on the game's threads.
+     */
+    @JvmStatic
+    fun notice(title: String, text: String) {
+        val activity = messageActivity ?: return
+        activity.runOnUiThread {
+            android.widget.Toast.makeText(activity, "$title\n$text", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 

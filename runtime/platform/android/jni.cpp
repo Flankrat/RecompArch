@@ -24,6 +24,7 @@ JavaVM* s_vm = nullptr;
 jclass s_native = nullptr;          // NativeLibrary (a global reference: found once, on the app's thread)
 jmethodID s_showMessage = nullptr;  // static int showMessage(String title, String text, int buttons, int icon)
 jmethodID s_screenshot = nullptr;   // static void screenshotSaved(String path)
+jmethodID s_notice = nullptr;       // static void notice(String title, String text)
 std::mutex s_dirLock;
 std::filesystem::path s_appDir;
 
@@ -90,6 +91,18 @@ void Android_ScreenshotSaved(const std::string& path)
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
+// A notice over the game (notices.h): the app shows it as a toast
+void Android_Notice(const std::string& title, const std::string& text)
+{
+    JNIEnv* env = Env();
+    if (!env || !s_native || !s_notice) return;
+    jstring t = env->NewStringUTF(title.c_str()), m = env->NewStringUTF(text.c_str());
+    env->CallStaticVoidMethod(s_native, s_notice, t, m);
+    env->DeleteLocalRef(t);
+    env->DeleteLocalRef(m);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*)
 {
     s_vm = vm;
@@ -102,6 +115,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*)
         s_showMessage = env->GetStaticMethodID(c, "showMessage", "(Ljava/lang/String;Ljava/lang/String;II)I");
         if (env->ExceptionCheck()) env->ExceptionClear();
         s_screenshot = env->GetStaticMethodID(c, "screenshotSaved", "(Ljava/lang/String;)V");
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        s_notice = env->GetStaticMethodID(c, "notice", "(Ljava/lang/String;Ljava/lang/String;)V");
         if (env->ExceptionCheck()) env->ExceptionClear();
     }
     else

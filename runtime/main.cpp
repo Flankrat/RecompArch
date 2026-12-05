@@ -5,6 +5,7 @@
 #include "config.h"
 #include "crash_report.h"
 #include "dolphin_flags.h"
+#include "achievements/achievements.h"
 #include "gx/video.h"
 #include "gx/fifo_record.h"
 #include "cpu/cpu.h"
@@ -79,6 +80,9 @@ static void RunGame()
     NAND_InitSystemFiles();
 
     uint32_t entry = Boot_Setup(s_dataDir);
+    // RetroAchievements: logs in and loads the game's set in the background (or says why
+    // achievements are off: mods, codes); needs the game's memory, mods and codes ready
+    if (entry) Achievements_StartGame(Region_Selected() ? Region_Current().gameId : "", s_dataDir);
     if (s_watchAddr) { extern void Crash_SetWatch(uint32_t); Crash_SetWatch(s_watchAddr); }
     if (!entry) FATAL("boot failed");
     Crash_StartWatchdog();

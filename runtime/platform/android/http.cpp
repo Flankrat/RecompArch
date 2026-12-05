@@ -9,7 +9,9 @@
 
 #include <jni.h>
 
+#include <algorithm>
 #include <format>
+#include <strings.h>
 
 namespace
 {
@@ -32,7 +34,9 @@ bool Request(const std::string& method, const std::string& url, const std::vecto
         return false;
     }
     std::vector<std::string> all = headers;
-    all.push_back(std::string("User-Agent: ") + AppInfo::kName + "/" + g_version);
+    // the program's User-Agent, unless the caller gives one (RetroAchievements' own format)
+    bool agent = std::any_of(headers.begin(), headers.end(), [](const std::string& h) { return strncasecmp(h.c_str(), "User-Agent:", 11) == 0; });
+    if (!agent) all.push_back(std::string("User-Agent: ") + AppInfo::kName + "/" + g_version);
     jobjectArray h = env->NewObjectArray((jsize)all.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)all.size(); i++)
     {
@@ -116,6 +120,22 @@ bool Http_Post(const std::string& url, const std::vector<std::string>& headers, 
     if (status < 200 || status >= 300)
     {
         error = std::format("the server answered {}", status);
+        return false;
+    }
+    return true;
+}
+
+bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body,
+                  HttpAnswer& answer, std::string& error, size_t maxBytes)
+{
+    answer = {};
+    // (Request: false with a message when no answer came; an error status is an answer here)
+    std::string why;
+    bool ok = Request(body.empty() ? "GET" : "POST", url, headers, body.empty() ? nullptr : body.data(), body.size(), maxBytes,
+                      "", answer.status, answer.body, why);
+    if (!ok && answer.status == 0)
+    {
+        error = why;
         return false;
     }
     return true;

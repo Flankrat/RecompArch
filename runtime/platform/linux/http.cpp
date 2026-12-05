@@ -8,7 +8,9 @@
 #include "../../version.h"
 
 #include <dlfcn.h>
+#include <strings.h>
 
+#include <algorithm>
 #include <format>
 #include <functional>
 #include <mutex>
@@ -260,6 +262,103 @@ bool Http_Post(const std::string& url, const std::vector<std::string>& headers, 
     if (status < 200 || status >= 300)
     {
         error = std::format("{} answered with status {}", url.substr(0, url.find('/', 8)), status);
+        return false;
+    }
+    return true;
+}
+
+namespace
+{
+// a whole answer, up to a limit (Http_Request)
+struct Collect
+{
+    std::string* body;
+    size_t maxBytes;
+    bool tooLarge = false;
+};
+
+size_t OnCollect(char* p, size_t size, size_t n, void* user)
+{
+    auto& c = *(Collect*)user;
+    if (c.body->size() + size * n > c.maxBytes)
+    {
+        c.tooLarge = true;
+        return 0;
+    }
+    c.body->append(p, size * n);
+    return size * n;
+}
+}   // namespace
+
+bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body,
+                  HttpAnswer& answer, std::string& error, size_t maxBytes)
+{
+    answer = {};
+    const Curl* c = Load();
+    if (!c)
+    {
+        error = "cannot use the network (libcurl is not installed)";
+        return false;
+    }
+    CURL* h = c->easy_init();
+    if (!h)
+    {
+        error = "cannot use the network (libcurl)";
+        return false;
+    }
+    // the header lines, but a User-Agent among them goes through libcurl's own option
+    void* list = nullptr;
+    std::string agent = std::string(AppInfo::kName) + "/" + g_version;
+    for (const std::string& line : headers)
+    {
+        if (strncasecmp(line.c_str(), "User-Agent:", 11) == 0)
+            agent = line.substr(std::min(line.size(), line.find_first_not_of(' ', 11)));
+        else if (void* grown = c->slist_append(list, line.c_str()))
+            list = grown;
+    }
+    char message[kErrorSize] = {};
+    c->easy_setopt(h, kOptUrl, url.c_str());
+    c->easy_setopt(h, kOptUserAgent, agent.c_str());
+    // https only, as Http_Fetch; a GET follows redirects (to https), a POST doesn't
+    if (c->easy_setopt(h, kOptProtocolsStr, "https") != 0 || c->easy_setopt(h, kOptRedirProtocolsStr, "https") != 0)
+    {
+        c->easy_setopt(h, kOptProtocols, kProtoHttps);
+        c->easy_setopt(h, kOptRedirProtocols, kProtoHttps);
+    }
+    c->easy_setopt(h, kOptSslVerifyPeer, 1L);
+    c->easy_setopt(h, kOptSslVerifyHost, 2L);
+    c->easy_setopt(h, kOptNoSignal, 1L);
+    c->easy_setopt(h, kOptConnectTimeout, 10L);
+    c->easy_setopt(h, kOptTimeout, 60L);
+    if (!body.empty())
+    {
+        c->easy_setopt(h, kOptPost, 1L);
+        c->easy_setopt(h, kOptPostFieldSizeLarge, (CurlOffT)body.size());
+        c->easy_setopt(h, kOptPostFields, body.data());
+    }
+    else
+    {
+        c->easy_setopt(h, kOptFollowLocation, 1L);
+        c->easy_setopt(h, kOptMaxRedirs, 10L);
+    }
+    if (list) c->easy_setopt(h, kOptHttpHeader, list);
+    Collect col{ &answer.body, maxBytes };
+    c->easy_setopt(h, kOptErrorBuffer, message);
+    c->easy_setopt(h, kOptWriteFunction, (WriteFn)OnCollect);
+    c->easy_setopt(h, kOptWriteData, &col);
+    CurlCode rc = c->easy_perform(h);
+    c->easy_getinfo(h, kInfoResponseCode, &answer.status);
+    c->easy_cleanup(h);
+    if (list) c->slist_free_all(list);
+    if (col.tooLarge)
+    {
+        error = std::format("the answer from {} is larger than {} KB", url.substr(0, url.find('/', 8)), maxBytes >> 10);
+        return false;
+    }
+    if (rc != 0)
+    {
+        error = std::format("cannot reach {} ({})", url.substr(0, url.find('/', 8)),
+                            message[0] ? message : c->easy_strerror(rc));
         return false;
     }
     return true;

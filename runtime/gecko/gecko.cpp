@@ -276,6 +276,10 @@ int GameOptions_CurrentPreset()
     return -1;
 }
 
+// what Gecko_Init found running (GeckoActive; RetroAchievements is off while any is)
+static GeckoActive s_activeCodes;
+GeckoActive Gecko_Active() { return s_activeCodes; }
+
 void Gecko_Init(const std::string& gameId, const std::string& dataDir)
 {
     s_engine.reset();
@@ -291,6 +295,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
             s_optionWanted[i].store(GameOptions_IsOn(i), std::memory_order_relaxed);
         LOG_INFO("game options: {} (Game options tab)", GameOptions_Count());
     }
+    s_activeCodes = {};
     std::filesystem::path dir = GameFolder_Current() / "gecko";   // the game's own folder in the hub
     std::vector<GeckoCode> codes;
     std::string from;
@@ -342,6 +347,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
             builtin = true;
         }
     }
+    s_activeCodes.discList = builtin;
     for (const char* ext : { ".ini", ".txt", ".gct" })
     {
         std::filesystem::path p = dir / (gameId + ext);
@@ -351,6 +357,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
         std::vector<GeckoCode> c = std::string(ext) == ".gct" ? Gecko_ParseGct(d, p.filename().string())
                                                               : Gecko_ParseText(std::string(d.begin(), d.end()));
         LOG_INFO("Gecko: {} enabled code(s) in {}", c.size(), p.string());
+        s_activeCodes.player += (int)c.size();
         for (auto& x : c) codes.push_back(std::move(x));
     }
     // the Gecko codes of the enabled mods (their gecko/ files; code_mods.h), in load order.
@@ -373,6 +380,7 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
             if (c.empty()) c = Gecko_ParseText(std::string(d.begin(), d.end()));
             for (auto& x : c) x.name = m.title + ": " + x.name;
             LOG_INFO("Gecko: {} enabled code(s) from the mod {} ({})", c.size(), m.title, rel);
+            s_activeCodes.fromMods += (int)c.size();
             for (auto& x : c) codes.push_back(std::move(x));
         }
     }

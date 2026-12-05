@@ -1,3 +1,4 @@
+#include "achievements_ui.h"
 #include "mods_ui.h"
 #include "gecko_ui.h"
 #include "../install/releases.h"
@@ -959,6 +960,7 @@ bool ModsUI_Draw(SettingsHost host, const char*& help)
         }
     }
 
+    AchievementsUI_ModsNote();
     if (ImGui::BeginTabBar("modsView"))
     {
         static int selected = 0;

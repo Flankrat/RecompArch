@@ -6,6 +6,8 @@
 #include "wii_key.h"
 
 #include <nod.h>
+#include <rc_consoles.h>
+#include <rc_hash.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -100,6 +102,42 @@ bool ReadExact(NodHandle* h, uint8_t* out, size_t len)
         len -= (size_t)n;
     }
     return true;
+}
+
+// RetroAchievements' hash of the disc (rcheevos' rc_hash, the way RA identifies GameCube and
+// Wii games): read from the plain image as nod gives it (encrypted Wii partitions as on the
+// disc, whatever the file's format), through rc_hash's file reader callbacks. Its own open
+// callback has no user data, so the disc being hashed is this thread's.
+thread_local NodHandle* t_hashDisc = nullptr;
+
+uint32_t BE32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+
+bool RaHashDisc(NodHandle* disc, bool wii, std::string& hash)
+{
+    rc_hash_iterator_t it;
+    memset(&it, 0, sizeof(it));
+    it.path = "disc";
+    it.callbacks.filereader.open = [](const char*) -> void* { return t_hashDisc; };
+    it.callbacks.filereader.seek = [](void* h, int64_t off, int origin) { nod_seek((NodHandle*)h, off, origin); };
+    it.callbacks.filereader.tell = [](void* h) -> int64_t { return nod_seek((NodHandle*)h, 0, SEEK_CUR); };
+    it.callbacks.filereader.read = [](void* h, void* buf, size_t n) -> size_t {
+        size_t got = 0;
+        while (got < n)
+        {
+            int64_t r = nod_read((NodHandle*)h, (uint8_t*)buf + got, n - got);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        return got;
+    };
+    it.callbacks.filereader.close = [](void*) {};   // (the caller's handle)
+    t_hashDisc = disc;
+    char out[33] = {};
+    bool ok = rc_hash_generate(out, wii ? RC_CONSOLE_WII : RC_CONSOLE_GAMECUBE, &it) != 0;
+    t_hashDisc = nullptr;
+    nod_seek(disc, 0, SEEK_SET);
+    if (ok) hash = out;
+    return ok;
 }
 
 bool WriteFile(const fs::path& p, const void* data, size_t len)
@@ -390,6 +428,13 @@ InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallPr
     // where the image is, for mods made as patches for the whole image (Install_SourceImage)
     std::u8string imagePath = fs::absolute(image, ec).u8string();
     ok &= WriteFile(tmp / "disc/source_image.txt", imagePath.data(), imagePath.size());
+    // RetroAchievements' hash of the disc, kept for the game (Install_RaHash): a Wii disc can't
+    // be hashed from the installed files, only from the image, which may be gone by then
+    {
+        std::string ra;
+        bool wii = BE32(header.wii_magic) == 0x5D1C9EA3;
+        if (RaHashDisc(disc.get(), wii, ra)) ok &= WriteFile(tmp / "disc/ra_hash.txt", ra.data(), ra.size());
+    }
     if (!ok)
     {
         error = "cannot write to " + tmp.string();
@@ -458,6 +503,22 @@ InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallPr
 }
 
 // ---------------------------------------------------------------- patches for the whole image
+
+bool Install_RaHash(const fs::path& image, std::string& hash, std::string& error)
+{
+    NodPtr disc = OpenDisc(image, error);
+    if (!disc) return false;
+    NodDiscHeader header{};
+    if (nod_disc_header(disc.get(), &header) != NOD_RESULT_OK)
+    {
+        error = NodError();
+        return false;
+    }
+    bool wii = BE32(header.wii_magic) == 0x5D1C9EA3;
+    if (RaHashDisc(disc.get(), wii, hash)) return true;
+    error = "the disc couldn't be read for its RetroAchievements hash";
+    return false;
+}
 
 fs::path Install_SourceImage(const fs::path& installDir)
 {

@@ -1,3 +1,4 @@
+#include "achievements_ui.h"
 #include "settings_ui.h"
 #include "../platform/platform.h"
 #include "../config.h"
@@ -676,6 +677,7 @@ void OptionsTab(SettingsHost host)
 {
     (void)host;   // options switch at the next frame in game, and apply from the start otherwise
     SettingsUI_DrawVersionPicker();
+    AchievementsUI_ModsNote();
     static std::string help;   // the hovered option's text (s_help points here)
     const char* lastGroup = nullptr;
     for (uint32_t i = 0; i < GameOptions_Count(); i++)

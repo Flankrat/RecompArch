@@ -6,6 +6,15 @@
 // Loads the codes for the installed release (dataDir: its install, for main.dol's code
 // sections). Without code files nothing runs.
 void Gecko_Init(const std::string& gameId, const std::string& dataDir);
+// The codes that run (after Gecko_Init): the player's (gecko/<game ID> files), the enabled
+// mods' and a modded disc's own list. RetroAchievements is off while any runs
+// (achievements/achievements.h).
+struct GeckoActive
+{
+    int player = 0, fromMods = 0;
+    bool discList = false;
+};
+GeckoActive Gecko_Active();
 // Runs every enabled code once; called by the VI at the start of each frame.
 void Gecko_RunFrame();
 // Where a Gecko code handler's entry is (loaded at 80001800, entry at +0xA8). Codes that

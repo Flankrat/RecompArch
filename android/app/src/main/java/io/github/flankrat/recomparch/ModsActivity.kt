@@ -99,6 +99,12 @@ class ModsActivity : AppCompatActivity() {
             })
         }
         root.addView(tabs)
+        // RetroAchievements on: mods, codes and game options keep achievements off (runtime/achievements)
+        val ra = NativeLibrary.raAccount()
+        if (ra[0] == "true" && ra[2] == "true") root.addView(android.widget.TextView(this).apply {
+            text = getString(R.string.ra_mods_note)
+            setPadding(dp(16), dp(8), dp(16), 0)
+        })
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(16)) }
         root.addView(ScrollView(this).apply { addView(content) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->

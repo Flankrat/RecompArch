@@ -1,6 +1,7 @@
 // Launcher shown on every start: game data status (install / repair from the disc image,
 // full file check), settings, and Play. Its own small window and D3D11 device; both are
 // gone before the game creates its window.
+#include "achievements_ui.h"
 #include "settings_ui.h"
 #include "app_info.h"
 #include "game.h"
@@ -128,6 +129,7 @@ struct State
     // Tools > Build all games (cpu/build_queue.h): the games that need building, found on a
     // worker thread, each with a checkbox until the queue starts
     bool buildAllOpen = false;
+    bool achievementsOpen = false;   // Tools > RetroAchievements (achievements_ui.h)
     std::thread buildAllFind;
     std::atomic<bool> buildAllFinding{ false };
     std::vector<BuildQueueItem> buildAllFound;
@@ -938,6 +940,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     if (hub && ImGui::BeginMenu("Tools"))
     {
         if (ImGui::MenuItem("Build all games...", nullptr, false, !st.verifying)) OpenBuildAll(st);
+        if (ImGui::MenuItem("RetroAchievements...")) st.achievementsOpen = true;
         // the game being played: its command stream and RAM saved for playback without it
         // (gx/fifo_record.h; RecompArch --fifo-play <file> plays one)
         if (ImGui::MenuItem("Start/Stop FIFO Recording", nullptr, false, HubGame_Running())) HubGame_Send("fifo-record");
@@ -2045,6 +2048,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             DrawProperties(st, play, isoPath, shotTab, frames);
             DrawReportsWindow(st);
             DrawBuildAll(st);
+            AchievementsUI_Draw(st.achievementsOpen);
             DrawConfiguration(st);
             ControllersUI_Draw(&st.controllersOpen);
         }

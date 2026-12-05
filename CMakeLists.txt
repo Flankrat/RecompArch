@@ -249,6 +249,7 @@ endif()
 # without the Wii common keys built in: the player supplies the key (runtime/install/wii_key.h)
 # and RecompArch ships no console keys.
 include(FetchContent)
+include(cmake/rcheevos.cmake)   # RetroAchievements (the installer hashes discs with it too)
 set(NOD_VERSION v2.0.0-alpha.12.userkeys.1)
 if(WIN32)
     FetchContent_Declare(nod_prebuilt
@@ -269,7 +270,7 @@ if(WIN32 OR LINUX)
                               runtime/install/local_games.cpp runtime/install/xbox_disc.cpp
                               runtime/install/wii_key.cpp ${GAME_REGISTRY})
     target_include_directories(bkr_installer PUBLIC runtime)
-    target_link_libraries(bkr_installer PUBLIC nod::nod_static)
+    target_link_libraries(bkr_installer PUBLIC nod::nod_static bkr_rcheevos)
     if(WIN32)
         target_compile_definitions(bkr_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
         target_sources(bkr_installer PRIVATE runtime/platform/win32/sha1.cpp)
@@ -399,7 +400,7 @@ if(WIN32 OR LINUX)
                                  ${BKR_PLATFORM_DIR}/http.cpp ${BKR_PLATFORM_DIR}/image_decode.cpp
                                  ${BKR_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
-    target_link_libraries(recomparch_mods_test PRIVATE bkr_archive bkr_json bkr_xdelta nod::nod_static)
+    target_link_libraries(recomparch_mods_test PRIVATE bkr_archive bkr_json bkr_xdelta nod::nod_static bkr_rcheevos)
     target_include_directories(recomparch_mods_test PRIVATE runtime)
     target_compile_definitions(recomparch_mods_test PRIVATE BKR_MODS_TEST_DATA="${CMAKE_SOURCE_DIR}/tools/mods_test/data")
     if(WIN32)
@@ -434,6 +435,7 @@ elseif(ANDROID)
         message(STATUS "Android: no disc installer (RECOMP_NOD_ANDROID not set)")
     endif()
     target_include_directories(bkr_installer PUBLIC runtime)
+    target_link_libraries(bkr_installer PUBLIC bkr_rcheevos)
     target_compile_options(bkr_installer PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
     include(cmake/mod_deps.cmake)
 endif()
@@ -827,6 +829,7 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/hw/rom_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/rom-font-DejaVu-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${BKR_DEPS_PREFIX}/libarchive/src/bkr_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${BKR_DEPS_PREFIX}/zlib/src/bkr_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${BKR_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${BKR_DEPS_PREFIX}/xz/src/bkr_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${xdelta_SOURCE_DIR}/xdelta3/COPYING ${RECOMP_OUT_DIR}/licenses/xdelta3-COPYING.txt
     # (the Apache-2.0 xdelta3's licence from older builds: that version isn't in the program any more)
