@@ -279,6 +279,17 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
                 "               loaded modules with their paths (no other memory: no game data)\n";
     std::string log = ReadFile(LogPath());
     WriteFile(dir / (std::string(AppInfo::kName) + ".log"), Private(log));
+    // Written by the hub (its log is <name>-hub.log): the last game session's own log too.
+    // A player's report about a game ("Report a problem with this game...") is sent from the
+    // hub after the game has closed, and the hub's log only says the game was started; what
+    // the game did is in the game's <name>.log next to it (an Excite Truck report that said
+    // "stuck on first screen" arrived with only the hub's log).
+    fs::path gameLog = LogPath().parent_path() / (std::string(AppInfo::kName) + ".log");
+    if (std::error_code ec; gameLog.filename() != LogPath().filename() && fs::exists(gameLog, ec))
+    {
+        CopyPrivate(gameLog, dir / "game.log");
+        extra += "  game.log     the last game session's log (the game's own: what it did)\n";
+    }
     CopyPrivate(s_userDir / "config.ini", dir / "config.ini");
     if (!s_recipeDir.empty())
     {
