@@ -17,6 +17,9 @@
 #include <mutex>
 #include <unordered_map>
 
+namespace gfx_d3d11
+{
+
 namespace
 {
 struct D3DTexture : GfxTexture
@@ -494,7 +497,7 @@ bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch)
     return ok;
 }
 
-struct GfxReadback
+struct Readback : ::GfxReadback
 {
     ID3D11Texture2D* stage = nullptr;
     bool mapped = false;
@@ -502,7 +505,7 @@ struct GfxReadback
 
 GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h)
 {
-    auto* r = new GfxReadback();
+    auto* r = new Readback();
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
@@ -516,13 +519,15 @@ GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h)
     return r;
 }
 
-void Gfx_StartReadback(GfxReadback* r, GfxTexture* src)
+void Gfx_StartReadback(GfxReadback* rb, GfxTexture* src)
 {
+    auto* r = static_cast<Readback*>(rb);
     if (r->stage) g_ctx->CopyResource(r->stage, D3D(src)->tex);
 }
 
-bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch)
+bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
 {
+    auto* r = static_cast<Readback*>(rb);
     D3D11_MAPPED_SUBRESOURCE m;
     if (!r->stage || g_ctx->Map(r->stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) return false;
     data = (const uint8_t*)m.pData;
@@ -531,8 +536,9 @@ bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch)
     return true;
 }
 
-void Gfx_UnmapReadback(GfxReadback* r)
+void Gfx_UnmapReadback(GfxReadback* rb)
 {
+    auto* r = static_cast<Readback*>(rb);
     if (r->mapped) g_ctx->Unmap(r->stage, 0);
     r->mapped = false;
 }
@@ -544,7 +550,7 @@ bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entr
 {
     ID3DBlob* blob = nullptr;
     ID3DBlob* err = nullptr;
-    HRESULT hr = D3DCompile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, entry, Gfx_ShaderTag(stage),
+    HRESULT hr = D3DCompile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, entry, gfx_d3d11::Gfx_ShaderTag(stage),
                             D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_IEEE_STRICTNESS, 0, &blob, &err);
     if (FAILED(hr))
     {
@@ -672,3 +678,7 @@ void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scal
     s_curRTV = nullptr;
     s_curDSV = nullptr;
 }
+
+}   // namespace gfx_d3d11
+
+GFX_BACKEND_TABLE(gfx_d3d11, "d3d11", "Direct3D 11", gfx_d3d11::Probe);

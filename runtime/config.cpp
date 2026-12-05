@@ -118,6 +118,9 @@ std::string Config_Text(const Config& c)
     s += "; isn't drawn meanwhile), hybrid (made in the background, drawn with ubershaders meanwhile),\n";
     s += "; ubershaders (always the ubershaders: no compiling while playing, slower on the GPU)\n";
     s += std::format("shader_mode = {}\n", kShaderModes[std::clamp(c.shaderMode, 0, 3)]);
+    s += "; graphics backend for GameCube / Wii games: auto (the first one this computer can use), d3d11,\n";
+    s += "; vulkan, opengl (Linux has all three, Windows d3d11, Android vulkan)\n";
+    s += std::format("backend = {}\n", c.gfxBackend.empty() ? "auto" : c.gfxBackend);
     s += "; Dolphin-format HD texture packs: <dir>/<game ID>/**/tex1_*.png|dds. Empty dir searches\n";
     s += "; textures/ next to the exe, game/textures and Documents/Dolphin Emulator/Load/Textures\n";
     s += std::format("texture_pack = {}\ntexture_pack_dir = {}\n\n", Bool(c.texturePack), c.texturePackDir);
@@ -389,6 +392,7 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "async_shaders") { if (!ParseBool(val)) c.shaderMode = 0; }
             else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
             else if (key == "texture_pack_dir") c.texturePackDir = val;
+            else if (key == "backend") c.gfxBackend = val.empty() ? "auto" : Lower(val);
         }
         else if (section == "system")
         {

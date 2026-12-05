@@ -40,6 +40,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <dlfcn.h>
+
 // ------------------------------------------------------------ Vulkan functions (loaded at run time)
 #define VK_GLOBAL_FUNCS(X) X(vkCreateInstance) X(vkEnumerateInstanceExtensionProperties) X(vkEnumerateInstanceVersion)
 #define VK_INSTANCE_FUNCS(X)                                                                                            \
@@ -72,6 +74,9 @@ VK_DEVICE_FUNCS(VK_DECLARE)
 #undef VK_DECLARE
 
 extern std::string g_gpuDescription;   // for crash reports (crash_report.cpp)
+
+namespace gfx_vk
+{
 
 namespace
 {
@@ -731,7 +736,7 @@ bool Gfx_ReadTexture(GfxTexture* tex, std::vector<uint8_t>& out, uint32_t& pitch
     return true;
 }
 
-struct GfxReadback
+struct Readback : ::GfxReadback
 {
     Buffer buf;
     uint32_t w = 0, h = 0;
@@ -741,7 +746,7 @@ struct GfxReadback
 
 GfxReadback* Gfx_CreateReadback(GfxFormat, uint32_t w, uint32_t h)
 {
-    auto* r = new GfxReadback();
+    auto* r = new Readback();
     r->w = w;
     r->h = h;
     CreateBuffer((VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -750,8 +755,9 @@ GfxReadback* Gfx_CreateReadback(GfxFormat, uint32_t w, uint32_t h)
     return r;
 }
 
-void Gfx_StartReadback(GfxReadback* r, GfxTexture* src)
+void Gfx_StartReadback(GfxReadback* rb, GfxTexture* src)
 {
+    auto* r = static_cast<Readback*>(rb);
     if (!r->buf.buffer) return;
     EndRendering();
     VkTex* t = V(src);
@@ -766,8 +772,9 @@ void Gfx_StartReadback(GfxReadback* r, GfxTexture* src)
     r->d24 = t->vkFormat == VK_FORMAT_D24_UNORM_S8_UINT;
 }
 
-bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch)
+bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
 {
+    auto* r = static_cast<Readback*>(rb);
     if (!r->serial) return false;
     if (r->serial > s_completedSerial) PollFrames();
     if (r->serial > s_completedSerial) return false;
@@ -1827,10 +1834,94 @@ bool Gfx_Init()
     // a white 1x1 texture for unused slots
     uint32_t white = 0xFFFFFFFF;
     const void* lv[1] = { &white };
-    s_dummy = V(Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, lv));
+    s_dummy = V(gfx_vk::Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, lv));
     if (!s_dummy) return false;
     // XF memory: zeros until the game sets it (a view so the binding is never empty)
     memset(s_xf, 0, sizeof(s_xf));
     s_xfDirty = true;
     return true;
 }
+
+// Whether this computer can draw with Vulkan (gfx.h's GfxBackend::probe), without a window:
+// the loader, an instance, and a GPU with what CreateDevice asks for (Vulkan 1.3, swap chains,
+// push descriptors, a queue that draws). Whether that queue can present to the game's window
+// is only known with the window; every desktop and Android driver's drawing queue can.
+// Its own function pointers: a running device's stay as they are.
+bool Probe(std::string& why)
+{
+#ifdef __ANDROID__
+    static void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#else
+    static void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
+    auto gipa = lib ? (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr") : nullptr;
+    if (!gipa)
+    {
+        why = "no Vulkan driver (libvulkan)";
+        return false;
+    }
+    auto enumVersion = (PFN_vkEnumerateInstanceVersion)gipa(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+    auto createInstance = (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance");
+    uint32_t version = VK_API_VERSION_1_0;
+    if (enumVersion) enumVersion(&version);
+    if (!createInstance || version < VK_API_VERSION_1_3)
+    {
+        why = std::format("Vulkan {}.{}, 1.3 is needed", VK_API_VERSION_MAJOR(version), VK_API_VERSION_MINOR(version));
+        return false;
+    }
+    VkApplicationInfo app{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
+    app.pApplicationName = "RecompArch";
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo ici{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+    ici.pApplicationInfo = &app;
+    VkInstance inst = VK_NULL_HANDLE;
+    if (createInstance(&ici, nullptr, &inst) != VK_SUCCESS)
+    {
+        why = "vkCreateInstance failed";
+        return false;
+    }
+    auto destroy = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+    auto enumGpus = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+    auto props = (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties");
+    auto enumExts = (PFN_vkEnumerateDeviceExtensionProperties)gipa(inst, "vkEnumerateDeviceExtensionProperties");
+    auto queues = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties");
+    uint32_t n = 0;
+    if (enumGpus) enumGpus(inst, &n, nullptr);
+    std::vector<VkPhysicalDevice> gpus(n);
+    if (n) enumGpus(inst, &n, gpus.data());
+    std::string found, unsuitable;
+    for (VkPhysicalDevice g : gpus)
+    {
+        VkPhysicalDeviceProperties p;
+        props(g, &p);
+        uint32_t en = 0;
+        enumExts(g, nullptr, &en, nullptr);
+        std::vector<VkExtensionProperties> exts(en);
+        enumExts(g, nullptr, &en, exts.data());
+        uint32_t qn = 0;
+        queues(g, &qn, nullptr);
+        std::vector<VkQueueFamilyProperties> qs(qn);
+        queues(g, &qn, qs.data());
+        bool draws = std::any_of(qs.begin(), qs.end(), [](const VkQueueFamilyProperties& q) { return (q.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0; });
+        if (p.apiVersion >= VK_API_VERSION_1_3 && draws && HasExtension(exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME) &&
+            HasExtension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
+        {
+            // (a discrete GPU named first, as CreateDevice picks it)
+            if (found.empty() || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) found = p.deviceName;
+        }
+        else if (unsuitable.empty())
+            unsuitable = std::string(p.deviceName) + " lacks Vulkan 1.3, swap chains or push descriptors";
+    }
+    if (destroy) destroy(inst, nullptr);
+    if (!found.empty())
+    {
+        why = found;
+        return true;
+    }
+    why = unsuitable.empty() ? "no Vulkan GPU" : unsuitable;
+    return false;
+}
+
+}   // namespace gfx_vk
+
+GFX_BACKEND_TABLE(gfx_vk, "vulkan", "Vulkan", gfx_vk::Probe);

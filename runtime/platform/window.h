@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // The game window. The renderer draws into it with Direct3D 11 (gx/video_d3d11.cpp) or
 // Vulkan (gx/gfx_vulkan.cpp); the platform owns the window itself, its events and its thread
 // (Windows: a window thread; Linux: the main thread, see Platform_RunGame).
@@ -31,6 +32,17 @@ bool Window_GLMakeCurrent(void* context);
 void* Window_GLGetProcAddress(const char* name);
 void Window_GLSwap();
 void Window_GLSetSwapInterval(int interval);
+// Whether OpenGL can be used, without the game's window: a hidden window with a 4.5 core
+// context, asked for its version, whether it takes SPIR-V shaders (4.6, or ARB_gl_spirv) and
+// its renderer's name; all of it gone again after (gx/gfx_opengl.cpp's probe)
+struct GLProbe
+{
+    bool context = false;   // a 4.5 core context could be made
+    int major = 0, minor = 0;
+    bool spirv = false;
+    std::string renderer;
+};
+GLProbe Window_GLProbe();
 // Which surface the window has: -1 while it has none (Android: the app in the background);
 // another number than last time: the surface was made again, and the Vulkan surface and swap
 // chain with it (Android). Elsewhere always 0.

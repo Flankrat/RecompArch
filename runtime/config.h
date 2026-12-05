@@ -48,6 +48,11 @@ struct Config
     // 2 hybrid ubershaders (compiled in the background; drawn with the ubershaders meanwhile),
     // 3 exclusive ubershaders (always them: no compiling while playing, slower on the GPU)
     int shaderMode = 2;
+    // which graphics backend draws GameCube / Wii games (gx/gfx.h; Dolphin's Graphics > Backend):
+    // "auto" (the first one this computer can use: Direct3D 11 where there is one), "d3d11",
+    // "vulkan", "opengl" (the ones the build has: gx/gfx_backend.cpp). One this computer can't
+    // use falls back to the next one that it can.
+    std::string gfxBackend = "auto";
     bool gpuThread = true;       // GX processing/rendering on its own thread
     bool texturePack = true;     // load Dolphin-format custom textures if present
     std::string texturePackDir;  // empty: <exe>/textures, game/textures, Dolphin's Load/Textures

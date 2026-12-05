@@ -5,6 +5,7 @@
 #include "../game_addrs.h"
 #include "../cpu/ppc_context.h"
 #include "../gecko/gecko.h"
+#include "../gx/gfx.h"
 #include "../gx/video.h"
 #include "../input/gamepad.h"
 #include "../input/wiimote_real.h"
@@ -21,10 +22,12 @@
 #include <type_traits>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <format>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 
@@ -211,9 +214,77 @@ bool IntInput(SettingsHost host, const char* label, int& v, int lo, int hi, cons
 }
 
 // GameCube and Wii games (this program draws them: GX translated to Direct3D 11)
+// Display > GameCube / Wii > Backend (Dolphin's Graphics > General > Backend): the backends this
+// build has (gx/gfx.h), each one this computer can't use greyed out with why. Whether each can
+// be used is asked once, in the background (each check makes a device or a hidden window).
+void BackendCombo(SettingsHost host)
+{
+    Config& c = g_config;
+    static std::atomic<bool> asked{ false };
+    if (!asked.exchange(true))
+        std::thread([] {
+            for (const GfxBackend* b : Gfx_Backends()) Gfx_BackendUsable(b);
+        }).detach();
+    const std::vector<const GfxBackend*>& list = Gfx_Backends();
+    // Auto's pick: the first one that can be used (as Video_Init picks it)
+    std::string autoName = "Auto";
+    for (const GfxBackend* b : list)
+    {
+        bool ok = false;
+        if (!Gfx_BackendKnown(b, ok))
+        {
+            autoName = "Auto (checking...)";
+            break;
+        }
+        if (ok)
+        {
+            autoName = std::string("Auto (") + b->name + ")";
+            break;
+        }
+    }
+    const GfxBackend* cur = Gfx_FindBackend(c.gfxBackend);
+    std::string curName = cur ? cur->name : autoName;
+    if (bool ok; cur && Gfx_BackendKnown(cur, ok) && !ok) curName += " (can't be used here)";
+    std::string l = std::string("Backend") + RestartTag(host, true);
+    bool changed = false;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (ImGui::BeginCombo(l.c_str(), curName.c_str()))
+    {
+        if (ImGui::Selectable(autoName.c_str(), !cur) && cur)
+        {
+            c.gfxBackend = "auto";
+            changed = true;
+        }
+        for (const GfxBackend* b : list)
+        {
+            bool ok = true;
+            std::string why;
+            bool known = Gfx_BackendKnown(b, ok, &why);
+            std::string name = std::string(b->name) + (!known ? " (checking...)" : ok ? "" : " (can't be used here)");
+            ImGui::PushID(b->id);
+            if (ImGui::Selectable(name.c_str(), b == cur, known && !ok ? ImGuiSelectableFlags_Disabled : 0) && b != cur)
+            {
+                c.gfxBackend = b->id;
+                changed = true;
+            }
+            // (the GPU it would draw with, or what's missing)
+            if (known && !why.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", why.c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    Help("The graphics API that draws the game, as Dolphin's Backend. Auto takes the first one this computer can "
+         "use (Direct3D 11 where there is one). Another one can help when a game draws wrongly or slowly with "
+         "the first. Ones this computer can't use are greyed out (hover one for why).");
+    if (changed) Changed(host, true);
+    else GameMarkStr(host, &c.gfxBackend);
+}
+
 void DisplayGcWii(SettingsHost host)
 {
     Config& c = g_config;
+    ImGui::SeparatorText("Backend");
+    BackendCombo(host);
     ImGui::SeparatorText("Picture");
     Check(host, "Widescreen (16:9)", c.widescreen, true,
           UiWii() && !UiGameCube() ? "16:9 like the Wii's widescreen setting. Off: 4:3." : "16:9 widescreen. Off: 4:3 like the original.");

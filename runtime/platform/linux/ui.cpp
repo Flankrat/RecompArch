@@ -61,6 +61,12 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
     SDL_Event e;
     while (SDL_PollEvent(&e))
     {
+        // another window's events aren't the hub's: SDL sends every window's to this one queue,
+        // and the OpenGL check (Graphics > Backend, Window_GLProbe) makes a hidden 16x16 window,
+        // whose size the hub took for its own (its picture drawn 16x16 and stretched)
+        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && s_launcher &&
+            e.window.windowID != SDL_GetWindowID(s_launcher))
+            continue;
         Input_HandleEvent(e);
         if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) open = false;
@@ -248,6 +254,12 @@ bool ProgressDialog::Update(uint64_t done, uint64_t total)
     SDL_Event e;
     while (SDL_PollEvent(&e))
     {
+        // another window's events aren't the hub's: SDL sends every window's to this one queue,
+        // and the OpenGL check (Graphics > Backend, Window_GLProbe) makes a hidden 16x16 window,
+        // whose size the hub took for its own (its picture drawn 16x16 and stretched)
+        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && s_launcher &&
+            e.window.windowID != SDL_GetWindowID(s_launcher))
+            continue;
         Input_HandleEvent(e);
         if (!p->window || SDL_GetWindowFromEvent(&e) != p->window) continue;
         if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) p->cancel = true;

@@ -11,6 +11,7 @@
 #include "../../log.h"
 
 #include <atomic>
+#include <cstring>
 
 static SDL_Window* s_window = nullptr;
 static bool s_openGL = false;   // an OpenGL window (Window_UseOpenGL), else a Vulkan one
@@ -125,6 +126,54 @@ void* Window_GLGetProcAddress(const char* name) { return (void*)SDL_GL_GetProcAd
 void Window_GLSwap() { SDL_GL_SwapWindow(s_window); }
 void Window_GLSetSwapInterval(int interval) { SDL_GL_SetSwapInterval(interval); }
 
+static void GLProbeOnMain(void* userdata)
+{
+    GLProbe& r = *(GLProbe*)userdata;
+    if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 5);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_Window* w = SDL_CreateWindow("OpenGL check", 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!w) return;
+    // (the context current on this thread before, if any, is current again after)
+    SDL_Window* oldWindow = SDL_GL_GetCurrentWindow();
+    SDL_GLContext oldContext = SDL_GL_GetCurrentContext();
+    if (SDL_GLContext c = SDL_GL_CreateContext(w))
+    {
+        r.context = true;
+        using GetString = const unsigned char* (*)(unsigned);
+        using GetStringi = const unsigned char* (*)(unsigned, unsigned);
+        using GetIntegerv = void (*)(unsigned, int*);
+        auto getString = (GetString)SDL_GL_GetProcAddress("glGetString");
+        auto getStringi = (GetStringi)SDL_GL_GetProcAddress("glGetStringi");
+        auto getIntegerv = (GetIntegerv)SDL_GL_GetProcAddress("glGetIntegerv");
+        if (getString && getIntegerv)
+        {
+            const unsigned GL_RENDERER_ = 0x1F01, GL_MAJOR_VERSION_ = 0x821B, GL_MINOR_VERSION_ = 0x821C,
+                           GL_NUM_EXTENSIONS_ = 0x821D, GL_EXTENSIONS_ = 0x1F03;
+            if (const unsigned char* name = getString(GL_RENDERER_)) r.renderer = (const char*)name;
+            getIntegerv(GL_MAJOR_VERSION_, &r.major);
+            getIntegerv(GL_MINOR_VERSION_, &r.minor);
+            r.spirv = r.major > 4 || (r.major == 4 && r.minor >= 6);
+            int n = 0;
+            getIntegerv(GL_NUM_EXTENSIONS_, &n);
+            for (int i = 0; i < n && !r.spirv && getStringi; i++)
+                if (const unsigned char* e = getStringi(GL_EXTENSIONS_, (unsigned)i); e && !strcmp((const char*)e, "GL_ARB_gl_spirv"))
+                    r.spirv = true;
+        }
+        SDL_GL_MakeCurrent(oldWindow, oldContext);
+        SDL_GL_DestroyContext(c);
+    }
+    SDL_DestroyWindow(w);
+}
+
+GLProbe Window_GLProbe()
+{
+    GLProbe r;
+    SDL_RunOnMainThread(GLProbeOnMain, &r, true);   // (SDL's windows are made on the main thread)
+    return r;
+}
+
 void Window_ClientSize(int& width, int& height)
 {
     width = s_pixelW;
@@ -185,6 +234,10 @@ bool Window_CursorInClient(int x, int y, float& u, float& v)
 // ---------------------------------------------------------------- main thread
 static void HandleEvent(const SDL_Event& e)
 {
+    // only the game window's own window events (the OpenGL check's hidden window, Window_GLProbe,
+    // sends its own: its close or size isn't the game's)
+    if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && (!s_window || e.window.windowID != SDL_GetWindowID(s_window)))
+        return;
     Input_HandleEvent(e);   // controllers coming and going
     switch (e.type)
     {

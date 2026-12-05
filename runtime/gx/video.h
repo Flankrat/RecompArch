@@ -1,7 +1,8 @@
 #pragma once
 // The game's picture in its window: the Display settings it follows and where in the window it
 // goes (video.cpp), and the backend's device and swap chain (video_d3d11.cpp for Direct3D 11,
-// gfx_vulkan.cpp for Vulkan; gfx.h's Gfx_Present shows a frame through it).
+// gfx_vulkan.cpp for Vulkan, gfx_opengl.cpp for OpenGL; gfx.h's Gfx_Present shows a frame
+// through it).
 #include <cstdint>
 
 struct VideoConfig
@@ -26,7 +27,9 @@ void Video_TakeDisplaySettings(const Config& c);
 
 extern VideoConfig g_videoConfig;
 
-// The window and the backend's device (once, from the GPU thread)
+// The window and the backend's device (once, from the GPU thread): the backend chosen in the
+// settings (Config::gfxBackend) when this computer can use it, else the next usable one
+// (gfx_backend.cpp)
 bool Video_Init();
 
 // Where the picture goes in a winW x winH window, in window pixels (letterboxed to the

@@ -51,6 +51,9 @@
 
 extern std::string g_gpuDescription;   // for crash reports (crash_report.cpp)
 
+namespace gfx_gl
+{
+
 namespace glb
 {
 // ------------------------------------------------------------ OpenGL functions (loaded at run time)
@@ -828,7 +831,7 @@ bool Gfx_ReadTexture(GfxTexture* tex, std::vector<uint8_t>& out, uint32_t& pitch
 }
 
 // An asynchronous read back: into a pixel buffer, with a fence to know when it is there
-struct GfxReadback
+struct Readback : ::GfxReadback
 {
     GLuint buf = 0;
     uint32_t w = 0, h = 0;
@@ -840,7 +843,7 @@ GfxReadback* Gfx_CreateReadback(GfxFormat, uint32_t w, uint32_t h)
 {
     using namespace glb;
     Current();
-    auto* r = new GfxReadback();
+    auto* r = new Readback();
     r->w = w;
     r->h = h;
     glCreateBuffers(1, &r->buf);
@@ -848,8 +851,9 @@ GfxReadback* Gfx_CreateReadback(GfxFormat, uint32_t w, uint32_t h)
     return r;
 }
 
-void Gfx_StartReadback(GfxReadback* r, GfxTexture* src)
+void Gfx_StartReadback(GfxReadback* rb, GfxTexture* src)
 {
+    auto* r = static_cast<Readback*>(rb);
     using namespace glb;
     Current();
     GLTex* t = G(src);
@@ -867,8 +871,9 @@ void Gfx_StartReadback(GfxReadback* r, GfxTexture* src)
     glFlush();   // (so the fence is reached without waiting for more commands)
 }
 
-bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch)
+bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
 {
+    auto* r = static_cast<Readback*>(rb);
     using namespace glb;
     Current();
     if (!r->fence) return false;
@@ -881,8 +886,9 @@ bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch)
     return true;
 }
 
-void Gfx_UnmapReadback(GfxReadback* r)
+void Gfx_UnmapReadback(GfxReadback* rb)
 {
+    auto* r = static_cast<Readback*>(rb);
     using namespace glb;
     Current();
     if (r->mapped) glUnmapNamedBuffer(r->buf);
@@ -1148,8 +1154,29 @@ bool Gfx_Init()
     // a white 1x1 texture for unused slots
     uint32_t white = 0xFFFFFFFF;
     const void* lv[1] = { &white };
-    s_dummy = G(Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, lv));
+    s_dummy = G(gfx_gl::Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, lv));
     GLenum err = glGetError();
     if (err != GL_NO_ERROR) LOG_WARN("OpenGL: error {:x} while starting", err);
     return s_dummy != nullptr;
 }
+
+// Whether this computer can draw with OpenGL (gfx.h's GfxBackend::probe): the version and
+// SPIR-V shaders CreateContext asks for, from a context of its own (Window_GLProbe)
+bool Probe(std::string& why)
+{
+    GLProbe p = Window_GLProbe();
+    std::string version = std::to_string(p.major) + "." + std::to_string(p.minor);
+    if (!p.context) why = "no OpenGL 4.5 core context";
+    else if (p.major < 4 || (p.major == 4 && p.minor < 5)) why = p.renderer + ": OpenGL " + version + ", 4.5 is needed";
+    else if (!p.spirv) why = p.renderer + ": OpenGL " + version + " without SPIR-V shaders (4.6 or ARB_gl_spirv)";
+    else
+    {
+        why = p.renderer + ", OpenGL " + version;
+        return true;
+    }
+    return false;
+}
+
+}   // namespace gfx_gl
+
+GFX_BACKEND_TABLE(gfx_gl, "opengl", "OpenGL", gfx_gl::Probe);

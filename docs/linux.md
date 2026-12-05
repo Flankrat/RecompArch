@@ -15,7 +15,7 @@ The runtime is the same as on Windows except for `runtime/platform/linux`:
 | Area | Windows | Linux |
 |---|---|---|
 | Window, events | Win32 window thread | SDL3 window on the main thread (the game runs on a second thread with a 256 MiB stack) |
-| Graphics | Direct3D 11 | the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 on Vulkan); or, built with `-DRECOMP_GFX=vulkan`, the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, the one Android will use; no in-game overlay yet) |
+| Graphics | Direct3D 11 | chosen in Graphics > GameCube / Wii > Backend: the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 on Vulkan; Auto's pick), the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, Android's too) or OpenGL 4.5 (`runtime/gx/gfx_opengl.cpp`); only D3D11 has the in-game overlay yet |
 | HLSL compiler | `d3dcompiler_47` | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Wine's and Proton's compiler), linked in |
 | Input | XInput, `GetAsyncKeyState` | SDL3 gamepads (Steam Input's too), keyboard and mouse; the same bindings and key names |
 | Audio | XAudio2 | SDL3 audio streams (PipeWire, PulseAudio or ALSA) |
@@ -97,10 +97,11 @@ cmake --build --preset linux-clang
 ```
 
 `out/` then has the program with `libSDL3.so.0` and the two dxvk libraries next to it
-(found through `$ORIGIN`). To try the Vulkan backend instead of D3D11 on dxvk, configure a
-second build folder with `cmake --preset linux-clang -B build/linux-vk -DRECOMP_GFX=vulkan
--DRECOMP_OUT_DIR=$PWD/out-vk` (it needs Vulkan 1.3 with push descriptors;
-`RECOMP_VK_VALIDATION=1` turns on Khronos's validation layer when it is installed). The release folder of the hub is made by
+(found through `$ORIGIN`). The program has all three game renderers; pick one in Graphics
+settings, or for one run with `RECOMP_GFX_BACKEND=d3d11|vulkan|opengl` (Vulkan needs 1.3 with
+push descriptors, `RECOMP_VK_VALIDATION=1` turns on Khronos's validation layer when it is
+installed; OpenGL needs 4.6 or 4.5 with ARB_gl_spirv, `RECOMP_GL_DEBUG=1` logs the driver's
+messages). One this computer can't use is skipped for the next one that it can. The release folder of the hub is made by
 `tools/package_linux_hub.sh` (`-h` for its options): it builds the hub with every
 GameCube/Wii recipe and no game code, adds the build kit
 (`tools/stage_build_kit.py --platform linux`: LLVM's Linux release and

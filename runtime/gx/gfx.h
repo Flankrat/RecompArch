@@ -67,7 +67,7 @@ bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch);
 
 // An asynchronous read back (the EFB peeks): Start copies the texture into it; Map gives
 // the data without waiting once the GPU has done that, else false (try again later).
-struct GfxReadback;
+struct GfxReadback {};   // (each backend's own derives from it)
 GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h);
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src);
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch);
@@ -184,3 +184,67 @@ void Gfx_DrawQuad(const GfxDraw& d);
 // Shows the region (u0, v0)-(u1, v1) of the texture in the window. scale: texture pixels per
 // game pixel (the internal resolution; 1 for an XFB the CPU wrote). Backend: video.cpp.
 void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scale);
+
+// ---------------------------------------------------------------- the backends
+// Which backend draws is chosen when the game starts (Display > GameCube / Wii > Backend, as
+// Dolphin's Graphics > General > Backend), among the ones this build has: Windows D3D11;
+// Linux D3D11 (dxvk-native), Vulkan and OpenGL; Android Vulkan. Each backend's functions are
+// in a namespace of their own (gfx_d3d11::Gfx_..., gfx_vk::..., gfx_gl::...) and reach the
+// rest of the renderer through this table: the Gfx_ functions above call the chosen one's
+// (gfx_backend.cpp).
+struct GfxBackend
+{
+    const char* id;     // config.ini's backend = <id>: "d3d11", "vulkan", "opengl"
+    const char* name;   // for people: "Direct3D 11", "Vulkan", "OpenGL"
+    // Whether this computer can draw with it, tried without a window or device left behind
+    // (the hub's Backend list, and before the game picks it); why: what's missing, or the GPU
+    bool (*probe)(std::string& why);
+    bool (*videoInit)();   // video.h's Video_Init: its window and device
+    bool (*init)();
+    const GfxCaps& (*caps)();
+    void (*threadDone)(bool);
+    void (*release)(GfxTexture*);
+    GfxTexture* (*createTexture)(uint32_t, uint32_t, uint32_t, GfxFormat, uint32_t, const void* const*);
+    void (*updateTexture)(GfxTexture*, const void*, uint32_t);
+    void (*copyTexture)(GfxTexture*, uint32_t, uint32_t, GfxTexture*, uint32_t, uint32_t, uint32_t, uint32_t);
+    void (*clearColor)(GfxTexture*, const float*);
+    void (*clearDepth)(GfxTexture*, float);
+    bool (*readTexture)(GfxTexture*, std::vector<uint8_t>&, uint32_t&);
+    GfxReadback* (*createReadback)(GfxFormat, uint32_t, uint32_t);
+    void (*startReadback)(GfxReadback*, GfxTexture*);
+    bool (*mapReadback)(GfxReadback*, const uint8_t*&, uint32_t&);
+    void (*unmapReadback)(GfxReadback*);
+    const char* (*shaderTag)(GfxStage);
+    bool (*compileShader)(GfxStage, const std::string&, const char*, std::vector<uint8_t>&, std::string&);
+    bool (*shaderCodeValid)(GfxStage, const std::vector<uint8_t>&);
+    GfxShader* (*createShader)(GfxStage, std::vector<uint8_t>&);
+    void (*setRenderTarget)(GfxTexture*, GfxTexture*);
+    void (*setViewport)(float, float, float, float);
+    void (*setScissor)(int, int, int, int);
+    void (*setXFMemory)(const void*, uint32_t);
+    void (*drawIndexed)(const GfxDraw&, const void*, uint32_t, uint32_t, const uint32_t*, uint32_t);
+    void (*drawQuad)(const GfxDraw&);
+    void (*present)(GfxTexture*, float, float, float, float, int);
+};
+
+// A backend's table, from its own namespace's functions (at the end of each backend's file;
+// extern: a const at namespace scope would be the file's own)
+#define GFX_BACKEND_TABLE(ns, id, name, probe)                                                                              \
+    extern const GfxBackend g_gfx_##ns;                                                                                     \
+    const GfxBackend g_gfx_##ns = { id, name, probe, ns::Video_Init, ns::Gfx_Init, ns::Gfx_Caps, ns::Gfx_ThreadDone,         \
+                                    ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_CopyTexture,     \
+                                    ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
+                                    ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ShaderTag,   \
+                                    ns::Gfx_CompileShader, ns::Gfx_ShaderCodeValid, ns::Gfx_CreateShader,                    \
+                                    ns::Gfx_SetRenderTarget, ns::Gfx_SetViewport, ns::Gfx_SetScissor, ns::Gfx_SetXFMemory,  \
+                                    ns::Gfx_DrawIndexed, ns::Gfx_DrawQuad, ns::Gfx_Present }
+
+// The backends this build has, in the order Auto tries them (the platform's usual one first)
+const std::vector<const GfxBackend*>& Gfx_Backends();
+const GfxBackend* Gfx_FindBackend(const std::string& id);   // nullptr: not in this build
+// probe's answer, asked once per backend and remembered (why: as probe's)
+bool Gfx_BackendUsable(const GfxBackend* b, std::string* why = nullptr);
+// The same answer only if it is known already (false: not asked yet), without waiting
+bool Gfx_BackendKnown(const GfxBackend* b, bool& ok, std::string* why = nullptr);
+// The one drawing (after Video_Init; nullptr before)
+const GfxBackend* Gfx_Active();

@@ -13,6 +13,11 @@
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 
+extern std::string g_gpuDescription;   // for crash reports (crash_report.cpp)
+
+namespace gfx_d3d11
+{
+
 ID3D11Device* g_device = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 
@@ -99,7 +104,6 @@ bool Video_Init()
     LOG_INFO("D3D11 adapter: {} (feature level {:x})", Platform_Utf8(ad.Description), (uint32_t)g_device->GetFeatureLevel());
     {
         // for crash reports (crash_report.cpp): the card, its memory and the driver version
-        extern std::string g_gpuDescription;
         LARGE_INTEGER umd{};
         std::string driver = SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))
                                  ? std::format(", driver {}.{}.{}.{}", (umd.HighPart >> 16) & 0xFFFF, umd.HighPart & 0xFFFF,
@@ -236,3 +240,30 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
     }
 }
 
+// Whether this computer can draw with Direct3D 11 (gfx.h's GfxBackend::probe): a device as
+// Video_Init makes it (feature level 11_0), without a window, then let go. On Linux this is
+// dxvk-native, so it also tells whether the Vulkan it runs on is enough for it.
+bool Probe(std::string& why)
+{
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    ID3D11Device* dev = nullptr;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl, 1, D3D11_SDK_VERSION, &dev, nullptr, nullptr);
+    if (FAILED(hr) || !dev)
+    {
+        why = std::format("no Direct3D 11 device (feature level 11_0; {:08x})", (uint32_t)hr);
+        return false;
+    }
+    why = "Direct3D 11";
+    IDXGIDevice* dxgiDev = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    DXGI_ADAPTER_DESC ad;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) && SUCCEEDED(dxgiDev->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->GetDesc(&ad)))
+        why = Platform_Utf8(ad.Description);
+    if (adapter) adapter->Release();
+    if (dxgiDev) dxgiDev->Release();
+    dev->Release();
+    return true;
+}
+
+}   // namespace gfx_d3d11
