@@ -1,6 +1,7 @@
 // Experimental games: installed GameCube/Wii discs without a built-in recipe (local_games.h).
 #include "local_games.h"
 #include "releases.h"
+#include "verify.h"
 #include "../game.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <format>
 #include <fstream>
 #include <vector>
 
@@ -47,6 +49,8 @@ struct LocalGame
     std::string id, title, folder, console, gameId;
     GameInfo info{};
     GameRelease release{};
+    const GameRelease* base = nullptr;   // a variant: the supported release it is another revision of
+    int revision = 0;
 };
 // a deque: adding entries never moves the ones there (pointers to them are kept elsewhere)
 std::deque<LocalGame> s_games;
@@ -70,11 +74,75 @@ std::string HeaderTitle(const char* p, size_t n, bool japanese)
     return s;
 }
 
-bool BuiltIn(const std::string& gameId)
+const GameRelease* BuiltInRelease(const std::string& gameId)
 {
     for (size_t i = 0; i < kReleaseCount; i++)
-        if (gameId == kReleases[i]->gameId) return true;
-    return false;
+        if (gameId == kReleases[i]->gameId) return kReleases[i];
+    return nullptr;
+}
+bool BuiltIn(const std::string& gameId) { return BuiltInRelease(gameId) != nullptr; }
+
+// The first line of an install's recomparch_release.txt, or ""
+std::string MarkerId(const fs::path& data)
+{
+    std::ifstream f(data / kReleaseMarker);
+    std::string line;
+    if (f) std::getline(f, line);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    return line;
+}
+
+// The disc's revision (sys/boot.bin byte 7), or -1
+int RevisionOf(const fs::path& data)
+{
+    std::ifstream f(data / "sys" / "boot.bin", std::ios::binary);
+    char h[8] = {};
+    return f && f.read(h, 8) ? (unsigned char)h[7] : -1;
+}
+
+// An install of another revision of a built-in game's disc, in that game's own folder (put
+// there by an older version's installer, or copied there by hand): moved to the variant's
+// folder (LocalGames_VariantDir) and marked, so it plays as a game of its own. Not when that
+// folder is taken (another install of the same revision) or the move fails: it stays as it
+// is, and the launcher says it is an unsupported version.
+void MoveVariant(const fs::path& data, const DiscHeader& disc)
+{
+    const GameRelease* base = BuiltInRelease(disc.gameId);
+    std::string problem;
+    if (!base || Install_QuickCheck(data, problem) != DataStatus::OtherVersion) return;
+    int revision = RevisionOf(data);
+    fs::path to = LocalGames_VariantDir(*base, revision);
+    std::error_code ec;
+    if (to.empty() || fs::exists(to, ec)) return;
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(data, to, ec);
+    if (ec)
+    {
+        fprintf(stderr, "variant: can't move %s to %s (%s)\n", data.string().c_str(), to.string().c_str(), ec.message().c_str());
+        return;
+    }
+    LocalGames_MarkVariant(to, disc.gameId, revision);
+    fprintf(stderr, "variant: revision %d of %s moved to %s\n", revision, disc.gameId.c_str(), to.string().c_str());
+}
+
+std::vector<fs::path> GameFolders()
+{
+    std::error_code ec;
+    std::vector<fs::path> folders;
+    for (auto& e : fs::directory_iterator(s_hubDir / "games", ec))
+        if (e.is_directory(ec)) folders.push_back(e.path());
+    std::sort(folders.begin(), folders.end());
+    return folders;
+}
+
+std::vector<fs::path> InstallsIn(const fs::path& folder)
+{
+    std::error_code ec;
+    std::vector<fs::path> installs;
+    for (auto& e : fs::directory_iterator(folder / "game", ec))
+        if (e.is_directory(ec)) installs.push_back(e.path());
+    std::sort(installs.begin(), installs.end());
+    return installs;
 }
 
 // Adds the experimental games installed under games/*/game/<ID>/ that aren't known yet
@@ -84,35 +152,72 @@ void Scan()
     // only the hub has game folders (a one-game program plays its own game only)
     if (kGameCount < 2 || s_hubDir.empty()) return;
     std::error_code ec;
-    std::vector<fs::path> folders;
-    for (auto& e : fs::directory_iterator(s_hubDir / "games", ec))
-        if (e.is_directory(ec)) folders.push_back(e.path());
-    std::sort(folders.begin(), folders.end());
-    for (const fs::path& folder : folders)
-    {
-        std::vector<fs::path> installs;
-        for (auto& e : fs::directory_iterator(folder / "game", ec))
-            if (e.is_directory(ec)) installs.push_back(e.path());
-        std::sort(installs.begin(), installs.end());
-        for (const fs::path& data : installs)
+    // another revision of a built-in game in its folder: to a folder of its own first
+    for (const fs::path& folder : GameFolders())
+        for (const fs::path& data : InstallsIn(folder))
         {
             DiscHeader disc;
-            if (!LocalGames_ReadHeader(data, disc) || BuiltIn(disc.gameId)) continue;
-            // a mod release's folder (recomparch_release.txt) isn't a disc of its own
-            if (fs::exists(data / kReleaseMarker, ec)) continue;
+            if (LocalGames_ReadHeader(data, disc) && BuiltIn(disc.gameId) && !fs::exists(data / kReleaseMarker, ec))
+                MoveVariant(data, disc);
+        }
+    for (const fs::path& folder : GameFolders())
+    {
+        for (const fs::path& data : InstallsIn(folder))
+        {
+            DiscHeader disc;
+            if (!LocalGames_ReadHeader(data, disc)) continue;
+            // a marker names the release: a mod release's folder (Project+ on the USA Brawl disc:
+            // a built-in release, not a disc of its own), or a variant (another revision of a
+            // built-in game's disc: R8PEV1 on an R8PE01 disc)
+            std::string marker = MarkerId(data);
+            const GameRelease* base = nullptr;
+            if (!marker.empty())
+            {
+                base = BuiltInRelease(disc.gameId);
+                bool variant = base && marker.size() == 6 && marker.compare(0, 4, disc.gameId, 0, 4) == 0 &&
+                               marker[4] == 'V' && !BuiltIn(marker);
+                if (!variant) continue;
+            }
+            else if (BuiltIn(disc.gameId))
+                continue;
+            std::string gameId = base ? marker : disc.gameId;
             bool known = false;
-            for (const LocalGame& g : s_games) known |= g.gameId == disc.gameId;
+            for (const LocalGame& g : s_games) known |= g.gameId == gameId;
             if (known) continue;
-            const RegionSettings& reg = RegionOf(disc.gameId);
+            const RegionSettings& reg = RegionOf(gameId);
             LocalGame& g = s_games.emplace_back();
-            g.id = LocalGames_RecipeName(disc.gameId);
-            g.title = disc.title.empty() ? disc.gameId : disc.title;
+            g.base = base;
+            g.revision = base ? RevisionOf(data) : 0;
+            if (base)
+            {
+                // its recipe's name has the whole variant ID: another revision of the same
+                // game may be installed too (tools/new_game.py --local names it the same way)
+                g.id = "x";
+                for (char c : gameId) g.id += (char)std::tolower((unsigned char)c);
+                g.title = std::format("{} (revision {})", base->gameInfo->title, g.revision);
+            }
+            else
+            {
+                g.id = LocalGames_RecipeName(disc.gameId);
+                g.title = disc.title.empty() ? disc.gameId : disc.title;
+            }
             auto u = folder.filename().u8string();
             g.folder.assign(u.begin(), u.end());
             g.console = disc.console;
-            g.gameId = disc.gameId;
+            g.gameId = gameId;
             g.info = GameInfo{ g.id.c_str(), g.title.c_str(), reg.name, 0, "", nullptr, 0, nullptr, "core_gc_wii", "",
                                g.console.c_str(), g.folder.c_str(), true };
+            if (base && base->gameInfo)
+            {
+                // the supported game's controls and mod regions: the same game
+                const GameInfo& b = *base->gameInfo;
+                g.info.gameBananaId = b.gameBananaId;
+                g.info.motionProfile = b.motionProfile;
+                g.info.modRegions = b.modRegions;
+                g.info.modRegionCount = b.modRegionCount;
+                g.info.inputActions = b.inputActions;
+                g.info.gameCubeController = b.gameCubeController;
+            }
             uint64_t titleId = 0x0001000000000000ull;
             for (int k = 0; k < 4; k++) titleId |= (uint64_t)(unsigned char)g.gameId[k] << (24 - 8 * k);
             // no file list: nobody has listed this disc's files, so a check of the install
@@ -217,4 +322,41 @@ void LocalGames_SetHubDir(const fs::path& dir)
 fs::path LocalGames_RecipeDir(const GameInfo& game)
 {
     return s_hubDir / "games" / std::u8string((const char8_t*)game.folder) / "recipe";
+}
+
+std::string LocalGames_VariantId(const std::string& gameId, int revision)
+{
+    if (gameId.size() < 4 || revision < 0 || revision > 35) return {};
+    return gameId.substr(0, 4) + "V" + (char)(revision < 10 ? '0' + revision : 'A' + revision - 10);
+}
+
+fs::path LocalGames_VariantDir(const GameRelease& base, int revision)
+{
+    std::string id = LocalGames_VariantId(base.gameId, revision);
+    if (s_hubDir.empty() || kGameCount < 2 || id.empty() || !base.gameInfo || !base.gameInfo->folder) return {};
+    return s_hubDir / "games" / std::u8string((const char8_t*)(std::string(base.gameInfo->folder) + "Rev" +
+                                                              std::to_string(revision)).c_str()) /
+           "game" / id;
+}
+
+bool LocalGames_MarkVariant(const fs::path& data, const std::string& gameId, int revision)
+{
+    std::ofstream f(data / kReleaseMarker, std::ios::binary);
+    f << LocalGames_VariantId(gameId, revision) << "\n"
+      << "revision " << revision << " of " << gameId
+      << ", another version of a disc RecompArch has a recipe for: played as an experimental game of its own "
+         "(install/local_games.h)\n";
+    return (bool)f;
+}
+
+const GameRelease* LocalGames_VariantBase(const GameInfo& game, int* revision)
+{
+    EnsureScanned();
+    for (const LocalGame& g : s_games)
+        if (&g.info == &game)
+        {
+            if (revision) *revision = g.revision;
+            return g.base;
+        }
+    return nullptr;
 }

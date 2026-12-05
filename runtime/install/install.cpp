@@ -1,6 +1,7 @@
 #include "install.h"
 #include "game.h"
 #include "releases.h"
+#include "local_games.h"
 #include "xbox_disc.h"
 #include "../platform/sha1.h"
 #include "wii_key.h"
@@ -320,9 +321,11 @@ bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::v
     return false;
 }
 
-InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallProgress& progress, std::string& error,
-                          bool anyGame)
+InstallResult Install_Run(const fs::path& image, const fs::path& destIn, InstallProgress& progress, std::string& error,
+                          bool anyGame, fs::path* installedTo)
 {
+    fs::path dest = destIn;   // (another revision of a supported disc goes elsewhere, below)
+    if (installedTo) *installedTo = dest;
     if (XboxDisc_Is(image)) return InstallXbox(image, dest, progress, error);
     NodPtr disc = OpenDisc(image, error);
     if (!disc) return InstallResult::OpenFailed;
@@ -366,6 +369,8 @@ InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallPr
     uint8_t sha[20];
     char hex[41] = {};
     const KnownFile* dol = nullptr;
+    std::string variantOf;     // another revision of this supported release's disc
+    int variantRevision = 0;
     if (rel)
         for (auto& k : std::span(rel->files, rel->fileCount))
             if (strcmp(k.path, "sys/main.dol") == 0) dol = &k;
@@ -379,9 +384,23 @@ InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallPr
                 rel->name, hex);
     else if (!dol || strcmp(hex, dol->sha1) != 0)
     {
-        error = std::string("this version of the game is not supported (main.dol differs from the ") + rel->name +
-                " release this build is made for)";
-        return InstallResult::WrongVersion;
+        // another revision of the disc (the same game ID, other code): in the hub it is
+        // installed as a game of its own, played like an experimental game (install/
+        // local_games.h "variant"); a one-game program can't play it
+        int revision = raw[7];
+        fs::path variant = anyGame ? LocalGames_VariantDir(*rel, revision) : fs::path();
+        if (variant.empty())
+        {
+            error = std::string("this version of the game is not supported (main.dol differs from the ") + rel->name +
+                    " release this build is made for)";
+            return InstallResult::WrongVersion;
+        }
+        fprintf(stderr, "note: %s revision %d isn't the supported %s release: installed as another version, to %s\n",
+                rel->gameId, revision, rel->name, variant.string().c_str());
+        dest = variant;
+        variantOf = rel->gameId;
+        variantRevision = revision;
+        if (installedTo) *installedTo = dest;
     }
 
     std::vector<FstEntry> fst;
@@ -499,6 +518,14 @@ InstallResult Install_Run(const fs::path& image, const fs::path& dest, InstallPr
         }
     }
 
+    // (marked as that game's other version before it is in place: LocalGames finds it so)
+    if (!variantOf.empty() && !LocalGames_MarkVariant(tmp, variantOf, variantRevision))
+    {
+        error = "cannot write " + (tmp / kReleaseMarker).string();
+        return InstallResult::WriteFailed;
+    }
+    std::error_code dirEc;
+    fs::create_directories(dest.parent_path(), dirEc);
     return CommitInstall(tmp, dest, error) ? InstallResult::Ok : InstallResult::WriteFailed;
 }
 

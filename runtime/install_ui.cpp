@@ -27,7 +27,7 @@ std::string Utf8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
-InstallResult RunWithProgress(const fs::path& image, const fs::path& dest, std::string& error)
+InstallResult RunWithProgress(const fs::path& image, const fs::path& dest, std::string& error, fs::path& installedTo)
 {
     InstallProgress progress;
     InstallResult result = InstallResult::Canceled;
@@ -36,7 +36,8 @@ InstallResult RunWithProgress(const fs::path& image, const fs::path& dest, std::
     std::thread worker([&] {
         // the hub installs any GameCube or Wii disc: one without a recipe here becomes an
         // experimental game (install/local_games.h)
-        result = Install_Run(image, dest, progress, error, GameFolder_PerGame());
+        // (another revision of a supported disc goes to a folder of its own: installedTo)
+        result = Install_Run(image, dest, progress, error, GameFolder_PerGame(), &installedTo);
         finished = true;
     });
     for (;;)
@@ -112,10 +113,12 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const 
         fs::path to = newInstall && !id.empty() ? GameFolder_InstallDir(id, dest, Install_GameTitle(image)) : dest;
         LOG_INFO("installing game data from {} to {}", image.string(), to.string());
         std::string error;
-        InstallResult r = RunWithProgress(image, to, error);
+        fs::path wentTo = to;
+        InstallResult r = RunWithProgress(image, to, error, wentTo);
+        to = wentTo;
         if (r == InstallResult::Ok)
         {
-            LOG_INFO("game data installed");
+            LOG_INFO("game data installed to {}", to.string());
             LocalGames_Rescan();   // an experimental game is found from its install
             installed = true;
             installedTo = to;

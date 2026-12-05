@@ -58,7 +58,9 @@ for, installed in the hub's games/<folder>/game/<ID>/. The recipe goes to games/
 name <folder>Recomp. Nothing is downloaded (the signature database is the build kit's,
 tools/data/totaldb.dsy, if it has one); the player's other games built in the hub are the
 references; what isn't found is left out instead of stopping the build; no releases.inc or
-file list (the program makes the release from the disc).
+file list (the program makes the release from the disc). Another revision of a disc that has
+a recipe (its install's recomparch_release.txt names a variant ID, R8PEV1) gets the recipe
+"x" + that ID, and that recipe's addresses and controls where they fit (tools/variant_recipe.py).
 """
 import json
 import os
@@ -291,10 +293,20 @@ def make_recipe(args):
     # like the program names it ("x" + the game ID's first four characters), and its program
     # name is the folder's, so the tools find the install there (tools/regions.py)
     local = '--local' in args
+    variant = None
     if local:
         folder_dir = os.path.dirname(os.path.dirname(data))
         short = 'x' + gid[:4].lower()
         app = os.path.basename(folder_dir) + 'Recomp'
+        # another revision of a disc that has a recipe (runtime/install/local_games.h): its
+        # release is the variant ID its install's recomparch_release.txt names (R8PEV1), and
+        # its recipe has the whole ID in its name ("xr8pev1": another revision may be there too)
+        import variant_recipe
+        variant = variant_recipe.marker(data)
+        if variant:
+            gid, short = variant[0], 'x' + variant[0].lower()
+            print(f'{gid}: revision {variant[2]} of {variant[1]}, a disc with a recipe: made like an experimental '
+                  f'game\'s, with what that recipe knows carried over')
     print(f'{gid}: {title} ({"Wii" if console == "wii" else "GameCube"}), recipe "{short}", program {app}')
 
     # one recipe per game: a release of a game that has one is added to it instead
@@ -337,6 +349,12 @@ def make_recipe(args):
         text = ''.join('# ' + ln if '????????' in ln and not ln.startswith('#') else ln
                        for ln in text.splitlines(keepends=True))
     write(os.path.join(rdir, 'game_addrs.txt'), text)
+    # another revision of a disc with a recipe: that recipe's addresses where the code is the
+    # same, its controls (tools/variant_recipe.py)
+    extra = {}
+    if variant:
+        import variant_recipe
+        extra = variant_recipe.carry_over(data, rdir)
     # (an experimental game's release and file list are made by the program itself, from the
     # disc: runtime/install/local_games.cpp)
     if not local:
@@ -344,6 +362,8 @@ def make_recipe(args):
         write(os.path.join(rdir, 'mod_regions.inc'), mod_regions_inc(gid))
     # recipe.json last: tools/recipes.py finds a local recipe by it, so it only appears complete
     rjson = recipe_json(title, console, app, gid, sel, short if local else None)
+    if extra:
+        rjson = json.dumps({**json.loads(rjson), **extra}, indent=4, ensure_ascii=False) + '\n'
     old_json = os.path.join(rdir, 'recipe.json')
     if local and os.path.exists(old_json):
         # made again after a newer search (tools/build_game_code.py): what was added to the

@@ -54,8 +54,13 @@ bool Install_ReadDiscFile(const std::filesystem::path& image, const std::string&
 // anyGame: also a GameCube/Wii disc that is none of the supported games, unchecked (adding a
 // new game: recomparch_install --new-game, before tools/new_game.py makes its recipe; the
 // hub's installer: an experimental game, install/local_games.h)
+// Another revision of a supported game's disc (same game ID, main.dol not the supported
+// one) is refused (WrongVersion), except with anyGame in the hub: it is installed as a game of
+// its own instead of dest, in LocalGames_VariantDir (install/local_games.h). installedTo:
+// where it was installed (dest, or that).
 InstallResult Install_Run(const std::filesystem::path& image, const std::filesystem::path& dest,
-                          InstallProgress& progress, std::string& error, bool anyGame = false);
+                          InstallProgress& progress, std::string& error, bool anyGame = false,
+                          std::filesystem::path* installedTo = nullptr);
 
 // File dialog filter description of the supported image types
 extern const wchar_t* const kInstallImageFilter;

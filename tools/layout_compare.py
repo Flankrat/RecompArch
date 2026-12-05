@@ -34,9 +34,14 @@ FORMAT = 1
 def parse(path, game_id=None):
     """{'disc': {...}, 'files': {path: {...}}, 'dol': {...}, 'dol_sections': [...],
     'functions': {file: [(start, size, sum)]}} for one release of a layout report."""
+    return parse_lines(open(path, encoding='utf-8', errors='replace'), path, game_id)
+
+
+def parse_lines(lines, where='the layout', game_id=None):
+    """parse() of the report's lines (an iterable of strings)."""
     rel = {'disc': {}, 'files': {}, 'dol': {}, 'dol_sections': [], 'functions': {}, 'unpacked': {}}
     current, cur_file, chosen, fmt = None, None, None, None
-    for line in open(path, encoding='utf-8', errors='replace'):
+    for line in lines:
         line = line.strip()
         if not line or line.startswith('#'):
             continue
@@ -71,9 +76,9 @@ def parse(path, game_id=None):
             start = int(at[1:], 16) if at.startswith('+') else int(at, 16)
             rel['functions'][cur_file].append((start, int(kv['size'], 16), kv['sum']))
     if fmt != FORMAT:
-        sys.exit(f'{path}: layout format {fmt}, this compares format {FORMAT}')
+        raise ValueError(f'{where}: layout format {fmt}, this compares format {FORMAT}')
     if chosen is None:
-        sys.exit(f'{path}: no release{" " + game_id if game_id else ""} in it')
+        raise ValueError(f'{where}: no release{" " + game_id if game_id else ""} in it')
     return rel
 
 
@@ -166,19 +171,17 @@ def compare_file(name, ours, theirs, relative, details):
     return pairs
 
 
-def translate_addrs(path, ours_rel, theirs_rel, dol_pairs):
-    """game_addrs.txt lines with the other version's address (main.dol addresses only)."""
+def translate(entries, ours_rel, theirs_rel, dol_pairs):
+    """entries [(name, kind, address)] of our version (main.dol addresses) at their version's
+    addresses: [(name, kind, address, new or None, note)]; note "" when sure (func/code inside
+    a function that was paired; data in a section that kept its address and size)."""
     ours, theirs = ours_rel['functions'].get('sys/main.dol', []), theirs_rel['functions'].get('sys/main.dol', [])
     starts = [f[0] for f in ours]
     by_ours = dict(dol_pairs)
     secs_o = {s['name']: s for s in ours_rel['dol_sections']}
     secs_t = {s['name']: s for s in theirs_rel['dol_sections']}
-    print(f'\n{path} for the other version:')
-    for line in open(path, encoding='utf-8'):
-        parts = line.split()
-        if not parts or parts[0].startswith('#') or len(parts) < 3:
-            continue
-        name, kind, addr = parts[0], parts[1], int(parts[2], 16)
+    out = []
+    for name, kind, addr in entries:
         new, note = None, ''
         if kind in ('func', 'code'):
             i = bisect.bisect_right(starts, addr) - 1
@@ -195,10 +198,29 @@ def translate_addrs(path, ours_rel, theirs_rel, dol_pairs):
                 if lo <= addr < lo + int(s['size'], 16) and sname in secs_t:
                     t = secs_t[sname]
                     new = int(t['addr'], 16) + (addr - lo)
-                    note = 'check (same offset in its section)' + ('' if t['size'] == s['size'] else
-                                                                   '; the section changed size')
+                    if t['size'] != s['size'] or t['addr'] != s['addr']:
+                        note = 'check (same offset in its section, which ' + \
+                               ('changed size' if t['size'] != s['size'] else 'moved') + ')'
             if new is None and not note:
                 note = 'in no section (.bss or memory the game allocates): find it by hand'
+        out.append((name, kind, addr, new, note))
+    return out
+
+
+def read_addrs(path):
+    """game_addrs.txt's entries: [(name, kind, address)] (the recipe's reference release)."""
+    out = []
+    for line in open(path, encoding='utf-8'):
+        parts = line.split('#', 1)[0].split()
+        if len(parts) >= 3 and not parts[2].startswith('?'):
+            out.append((parts[0], parts[1], int(parts[2], 16)))
+    return out
+
+
+def translate_addrs(path, ours_rel, theirs_rel, dol_pairs):
+    """Prints game_addrs.txt with the other version's address (main.dol addresses only)."""
+    print(f'\n{path} for the other version:')
+    for name, kind, addr, new, note in translate(read_addrs(path), ours_rel, theirs_rel, dol_pairs):
         print(f'  {name:32} {kind:5} {addr:08x} -> ' + (f'{new:08x}' if new is not None else '?       ') +
               (f'   ({note})' if note else ''))
 
@@ -211,7 +233,10 @@ def main():
     ap.add_argument('--addrs', help="the recipe's game_addrs.txt, to translate")
     ap.add_argument('--details', action='store_true', help='list every unpaired function')
     a = ap.parse_args()
-    o, t = parse(a.ours, a.game_id), parse(a.theirs, a.game_id)
+    try:
+        o, t = parse(a.ours, a.game_id), parse(a.theirs, a.game_id)
+    except ValueError as e:
+        sys.exit(str(e))
     print(f'ours:   {o["disc"].get("id")} revision {o["disc"].get("revision")}')
     print(f'theirs: {t["disc"].get("id")} revision {t["disc"].get("revision")}')
     for path in sorted(set(o['files']) | set(t['files'])):

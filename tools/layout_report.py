@@ -31,6 +31,11 @@ The build writes one automatically when reading a disc's code fails (tools/build
 next to the build log; the hub puts it into the report it offers to send (runtime/
 crash_report.cpp). --all: every release of the game installed here.
 
+Each recipe also keeps one of its releases' own, layout_<game id>.txt (made from the
+supported disc with this script): when a player has another revision of that disc, the
+experimental recipe made on their PC carries over the supported recipe's addresses wherever
+the code is the same (tools/variant_recipe.py).
+
 Format: one fact per line, "kind key=value ..." (values without spaces), "#" comments.
 """
 import argparse
@@ -114,14 +119,14 @@ def rel_header_lines(raw):
     return out
 
 
-def module_lines(region, spec):
+def module_lines(data_dir, spec):
     """A module the recipe names: its file, header, and functions as offsets from its code
     start, linked at the supported release's addresses (the analysis needs code with its
     branches resolved; where this disc's game really puts it doesn't change the checksums,
-    which mask addresses out)."""
+    which mask addresses out). data_dir: the install."""
     name = spec['file']
     path, _, inner = name.partition(':')
-    full = os.path.join(region.data_dir(), *path.split('/'))
+    full = os.path.join(data_dir, *path.split('/'))
     if not os.path.exists(full):
         return [f'missing path={name}']
     raw = cvm.read(full, inner) if inner else open(full, 'rb').read()
@@ -153,12 +158,12 @@ def module_lines(region, spec):
     return out + function_lines(an, funcs, begin, end, relative=True)
 
 
-def report(region):
-    """Every line for one installed release."""
-    data_dir = region.data_dir()
-    out = [f'# {region.game_id} ({region.name})'] + disc_lines(data_dir)
-    dol_path = region.base_dol()
-    raw = open(dol_path, 'rb').read()
+def disc_layout(data_dir, label, module_specs):
+    """Every line for one install: its disc, main.dol and the modules module_specs name
+    (recipe "module"/"modules" entries: file, compression, base, bss). label: the comment
+    line's name for it."""
+    out = [f'# {label}'] + disc_lines(data_dir)
+    raw = open(os.path.join(data_dir, 'sys', 'main.dol'), 'rb').read()
     out.append(file_line('sys/main.dol', raw))
     dol = Dol(raw)
     out += dol_lines(dol)
@@ -168,9 +173,20 @@ def report(region):
         lines += function_lines(an, funcs, s.addr, s.end, relative=False)
     out.append(f'functions of=sys/main.dol count={len(lines)}')
     out += lines
-    for spec in ([region.module()] if region.module() else []) + list(region.recipe_modules()):
-        out += module_lines(region, spec)
+    for spec in module_specs:
+        out += module_lines(data_dir, spec)
     return out
+
+
+def report(region):
+    """Every line for one installed release."""
+    specs = ([region.module()] if region.module() else []) + list(region.recipe_modules())
+    return disc_layout(region.data_dir(), f'{region.game_id} ({region.name})', specs)
+
+
+def header_lines():
+    return ['# RecompArch layout report (tools/layout_report.py): addresses, sizes and checksums, no code',
+            f'layout format={FORMAT}']
 
 
 def main():
@@ -187,8 +203,7 @@ def main():
     else:
         ap.error('give a game ID or --all')
     t0 = time.time()
-    lines = ['# RecompArch layout report (tools/layout_report.py): addresses, sizes and checksums, no code',
-             f'layout format={FORMAT}']
+    lines = header_lines()
     for r in regions:
         if not r.data_dir():
             lines.append(f'# {r.game_id}: not installed')

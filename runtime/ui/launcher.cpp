@@ -12,6 +12,7 @@
 #include "../external.h"
 #include "../gecko/gecko.h"
 #include "../install/install.h"
+#include "../install/local_games.h"
 #include "../install/verify.h"
 #include "../install/wii_key.h"
 #include "../log.h"
@@ -466,6 +467,19 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
                            "minutes; nothing is downloaded). If anything goes wrong while you play, the crash "
                            "report it makes helps us fix it.");
+        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+    }
+    else if (int revision = 0; rel && rel->gameInfo->experimental && LocalGames_VariantBase(*rel->gameInfo, &revision))
+    {
+        // another revision of a supported game's disc (install/local_games.h "variant"): built
+        // like an experimental game, with what the supported release's recipe knows carried over
+        const GameRelease* base = LocalGames_VariantBase(*rel->gameInfo);
+        ImGui::TextColored(amber, "Another version of %s: revision %d of the disc.", base->gameInfo->title, revision);
+        ImGui::TextWrapped("RecompArch was made for another revision of this game, so this one is built like a game "
+                           "that isn't supported yet: its code is worked out from your disc on this PC, and what we "
+                           "know about the supported version is used wherever the code is the same (several minutes; "
+                           "nothing is downloaded). It may not build or may not run right; if so, the report it makes "
+                           "helps us add this version properly.");
         ImGui::TextDisabled("(%s)", st.releaseError.c_str());
     }
     else if (rel && rel->gameInfo->experimental)

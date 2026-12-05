@@ -10,6 +10,18 @@
 // --local), then builds it like any game's. Nobody has checked such a recipe, so the game
 // may not run or may crash: the launcher calls it experimental, and its crash reports carry
 // the recipe so the player can send it to us ("Report this game").
+//
+// Another revision of a built-in game's disc (the same game ID, different code: install/
+// verify.h DataStatus::OtherVersion) plays the same way, as a game of its own: a "variant".
+// It is installed in games/<the game's folder>Rev<N>/game/<variant ID>/ (the installer puts
+// it there; one installed in the game's own folder by an older version is moved there when
+// the games are scanned), whose recomparch_release.txt names its variant ID: the game ID's
+// first four characters, "V" and the revision (R8PEV1), so it is told apart from the
+// supported release everywhere a release is looked up by its ID (Release_InstalledId). Its
+// recipe is made on the player's PC like any experimental game's, and tools/new_game.py
+// carries over what the supported release's recipe knows where the code is the same
+// (tools/variant_recipe.py, from the recipe's code layout). The controls (motion profile,
+// button names) and mod regions are the supported game's.
 #include <cstddef>
 #include <filesystem>
 #include <string>
@@ -50,3 +62,18 @@ void LocalGames_Rescan();
 void LocalGames_SetHubDir(const std::filesystem::path& dir);
 // Its recipe, made on this PC: games/<folder>/recipe/ (may not exist yet)
 std::filesystem::path LocalGames_RecipeDir(const GameInfo& game);
+
+// ---------------------------------------------------------------- other revisions
+// The variant ID of revision `revision` of a disc: the game ID's first four characters, "V"
+// and the revision (0-9, then A-Z): R8PE01 revision 1 -> R8PEV1
+std::string LocalGames_VariantId(const std::string& gameId, int revision);
+// Where another revision of a built-in release's disc is installed in the hub:
+// games/<the game's folder>Rev<N>/game/<variant ID>/; empty without a hub (a one-game
+// program can't play another revision)
+std::filesystem::path LocalGames_VariantDir(const GameRelease& base, int revision);
+// Marks an install (or the installer's unfinished one) as that variant: writes its
+// recomparch_release.txt
+bool LocalGames_MarkVariant(const std::filesystem::path& data, const std::string& gameId, int revision);
+// The supported release an experimental game is another revision of, and which revision;
+// null for any other game
+const GameRelease* LocalGames_VariantBase(const GameInfo& game, int* revision = nullptr);

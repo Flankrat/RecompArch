@@ -15,7 +15,8 @@ std::string Install_GameId(const std::filesystem::path&) { return {}; }
 std::string Install_GameTitle(const std::filesystem::path&) { return {}; }
 std::string Install_OpenError(const std::filesystem::path&) { return "this build has no disc reader"; }
 bool Install_ReadDiscFile(const std::filesystem::path&, const std::string&, std::vector<uint8_t>&, size_t) { return false; }
-InstallResult Install_Run(const std::filesystem::path&, const std::filesystem::path&, InstallProgress&, std::string& error, bool)
+InstallResult Install_Run(const std::filesystem::path&, const std::filesystem::path&, InstallProgress&, std::string& error, bool,
+                          std::filesystem::path*)
 {
     error = kNoDisc;
     return InstallResult::OpenFailed;

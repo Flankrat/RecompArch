@@ -51,6 +51,7 @@ There is no default single game. Details:
 | `releases.inc` | The releases' console settings and file manifests (`Releases[]`, in the game's namespace) | `game_registry.cpp` |
 | `files_<id>.inc` | Generated: path, size and SHA-1 of every installed file of one release | `releases.inc` (`tools/gen_file_manifest.py` writes them) |
 | `mod_regions.inc` | Region names a mod may give instead of a game ID | `game_registry.cpp` -> `runtime/mods/mods.cpp` |
+| `layout_<id>.txt` | Generated from the supported disc: where its code is (addresses, sizes and Dolphin-signature checksums of its functions, no code). For another revision of that disc, the experimental recipe made on a player's PC carries this recipe's addresses over wherever the code is the same | `tools/variant_recipe.py` (`tools/layout_report.py <ID> --out recipes/<console>/<game>/layout_<id>.txt` writes it) |
 
 ## Other programs on the disc
 

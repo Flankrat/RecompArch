@@ -372,7 +372,8 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
         // the recipe's own text files (names and addresses worked out from the disc; no game data)
         std::error_code ec;
         fs::create_directories(dir / "recipe", ec);
-        for (const char* f : { "recipe.json", "game_addrs.txt", "sdk_names.txt", "hooks.json" })
+        // (another revision of a supported disc: what was carried over, and its code's layout)
+        for (const char* f : { "recipe.json", "game_addrs.txt", "sdk_names.txt", "hooks.json", "variant.txt", "layout.txt" })
             CopyPrivate(s_recipeDir / f, dir / "recipe" / f);
         extra += "  recipe/      the game's recipe, made on this PC (it isn't supported yet: this is what\n"
                  "               we need to add it)\n";

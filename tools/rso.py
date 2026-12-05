@@ -25,7 +25,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dol import Section          # noqa: E402
 from analyze import Analyzer, cross_targets, data_code_pointers   # noqa: E402
-from regions import by_id                                         # noqa: E402
 
 DUMP_BASE = 0x90000000
 
@@ -111,6 +110,9 @@ def print_recipe_entry(region, rso, mem, load_base, img):
 
 
 def main():
+    # (here, not at the top: Image and fnv1a64 are used by tools that run without RECOMP_GAME,
+    # tools/layout_report.py from tools/new_game.py --local)
+    from regions import by_id
     region = by_id(sys.argv[1])
     if not region.rso():
         # code in MEM2 from a release with no known .rso module (Metroid Prime 3, Super Mario

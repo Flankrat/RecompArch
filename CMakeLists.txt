@@ -392,7 +392,8 @@ if(WIN32 OR LINUX)
         set(BKR_PLATFORM_DIR runtime/platform/linux)
     endif()
     add_executable(recomparch_mods_test tools/mods_test/main.cpp runtime/ios/disc.cpp runtime/mods/mods.cpp
-                                 runtime/install/releases.cpp runtime/install/local_games.cpp ${GAME_REGISTRY}
+                                 runtime/install/releases.cpp runtime/install/local_games.cpp runtime/install/verify.cpp
+                                 ${GAME_REGISTRY}
                                  runtime/game_folder.cpp runtime/config.cpp
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
