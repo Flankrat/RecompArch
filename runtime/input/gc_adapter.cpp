@@ -4,6 +4,7 @@
 // a status byte (bit 4 wired controller, bit 5 wireless), two button bytes, then stick X, Y,
 // C-stick X, Y, L, R. Rumble is report 0x11 with one byte per port (1 on, 0 off).
 #include "gc_adapter.h"
+#include "../notices.h"
 #include "pad_status.h"
 #include "../log.h"
 #include "../platform/hid.h"
@@ -86,6 +87,9 @@ void DisconnectAll()
 
 void Thread()
 {
+    // what the search found last, so the log says it once rather than every two seconds:
+    // 0 nothing yet, 1 no adapter plugged in, 2 an adapter it can't open
+    int said = 0;
     for (;;)
     {
         // look for an adapter every two seconds while there's none
@@ -95,9 +99,26 @@ void Thread()
             if ((dev = Hid_Open(d.path))) break;
         if (!dev)
         {
+            if (found.empty() && said != 1)
+            {
+                said = 1;
+                LOG_INFO("GC adapter: none plugged in (looked for 057e:0337; looking again every 2 s)");
+            }
+            else if (!found.empty() && said != 2)
+            {
+                // plugged in, but the system won't let this program open it: another one holds
+                // it (Steam's GameCube controller support, Dolphin while it runs)
+                said = 2;
+                LOG_WARN("GC adapter: plugged in, but it can't be opened: another program is using it (Steam with GameCube "
+                         "controller support on, or Dolphin?)");
+                Notice_Post(NoticeKind::Warning, "GameCube adapter in use",
+                            "The GameCube Controller Adapter is plugged in, but another program is using it (Steam's GameCube "
+                            "controller support, or Dolphin). Close it, or turn that support off, and the adapter is used here.");
+            }
             Platform_SleepMs(2000);
             continue;
         }
+        said = 0;
         // start the reports (Dolphin sends the same one byte)
         const uint8_t init[1] = { 0x13 };
         if (!Hid_Write(dev, init, sizeof(init)))
