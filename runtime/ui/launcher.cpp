@@ -40,6 +40,9 @@
 #include <atomic>
 #include <d3d11.h>
 #include <dxgi.h>
+#ifdef _WIN32
+#include <dxgi1_3.h>   // (IDXGISwapChain2: the frame latency wait)
+#endif
 // the swap chains of ImGui's windows of their own: its DX11 backend defines this but leaves
 // it out of the header for now (its comment asks for the declaration to be copied)
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
@@ -99,6 +102,11 @@ void ShotKeys()
 ID3D11Device* s_dev = nullptr;
 ID3D11DeviceContext* s_ctx = nullptr;
 IDXGISwapChain* s_swap = nullptr;
+// Windows: signalled when the swap chain can take another frame (a frame latency waitable swap
+// chain, as Dolphin's D3D11 one): the hub waits on it with a limit before drawing, instead of
+// Present blocking with nobody answering the window (below)
+HANDLE s_frameWait = nullptr;
+UINT s_swapFlags = 0;
 ID3D11RenderTargetView* s_rtv = nullptr;
 bool s_quit = false;
 bool s_quitAtStart = false;   // (test aid: BKR_UI_UPDATE=install, after the update)
@@ -1766,6 +1774,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+#ifdef _WIN32
+    sd.Flags = s_swapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+#endif
     if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd,
                                              &s_swap, &s_dev, nullptr, &s_ctx)))
     {
@@ -1774,6 +1785,16 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         return true;
     }
     CreateRTV();
+#ifdef _WIN32
+    // one frame queued at most, and its waitable object (the flag above)
+    IDXGISwapChain2* swap2 = nullptr;
+    if (SUCCEEDED(s_swap->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&swap2)))
+    {
+        swap2->SetMaximumFrameLatency(1);
+        s_frameWait = swap2->GetFrameLatencyWaitableObject();
+        swap2->Release();
+    }
+#endif
     UiWindow_Show();
 
     IMGUI_CHECKVERSION();
@@ -1911,9 +1932,34 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (resizeW)
         {
             if (s_rtv) { s_rtv->Release(); s_rtv = nullptr; }
-            s_swap->ResizeBuffers(0, resizeW, resizeH, DXGI_FORMAT_UNKNOWN, 0);
+            s_swap->ResizeBuffers(0, resizeW, resizeH, DXGI_FORMAT_UNKNOWN, s_swapFlags);   // (the same flags)
             CreateRTV();
         }
+        // Never wait long to show a frame: a hub stuck in Present stops answering its window
+        // ("Not responding"). That happened with a menu open and the player tabbing away: the
+        // desktop stopped taking the hub's frames, so Present waited for a buffer to come back
+        // and nothing else ran. So:
+        // - while Windows says the window can't be seen (minimized, covered: Present answered
+        //   DXGI_STATUS_OCCLUDED), it isn't drawn; only asked a few times a second whether it
+        //   can be again (DXGI_PRESENT_TEST shows nothing), as Dear ImGui's DX11 example does;
+        // - otherwise it draws only when the swap chain can take the frame (s_frameWait, at most
+        //   a tenth of a second here), so Present has a buffer and returns at once. If none comes,
+        //   this frame is skipped and the window's messages are answered again first.
+        //   (Not while a game plays inside this window: its window covers this one's picture,
+        //   but the hub's dialogs, windows of their own then, still have to be drawn.)
+        static bool occluded = false;
+        if (occluded && !HubGame_Embedded())
+        {
+            if (s_swap->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
+            {
+                Platform_SleepMs(50);
+                continue;
+            }
+            occluded = false;
+        }
+#ifdef _WIN32
+        if (s_frameWait && WaitForSingleObjectEx(s_frameWait, 100, TRUE) == WAIT_TIMEOUT) continue;
+#endif
         // test aid: BKR_UI_TEST_HANG=<seconds> stops this thread that long once (the "Not
         // responding" watch, Crash_WatchWindowThread)
         if (static const char* th = getenv("BKR_UI_TEST_HANG"); th && *th)
@@ -2076,7 +2122,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             UI_SaveBoundTarget(s_dev, s_ctx, shot);
             s_quit = true;
         }
-        s_swap->Present(1, 0);
+        occluded = s_swap->Present(1, 0) == DXGI_STATUS_OCCLUDED;   // (above)
         // Play: the chosen game in its own window (the hub stays)
         if (play)
         {
@@ -2126,6 +2172,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     UiBackend_Shutdown();
     ImGui::DestroyContext(imgui);
     if (s_rtv) s_rtv->Release();
+#ifdef _WIN32
+    if (s_frameWait) CloseHandle(s_frameWait);
+#endif
     s_swap->Release();
     s_ctx->Release();
     s_dev->Release();
