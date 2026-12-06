@@ -68,6 +68,8 @@ struct alignas(16) VSConstants
     float cachedNormal[4];     // the last normal, tangent and binormal loaded, for vertices
     float cachedTangent[4];    // without them (Dolphin: VertexLoaderManager's normal_cache)
     float cachedBinormal[4];
+    float linePt[4];           // lines and points: viewport width (2 wd), height (-2 ht), line width, point size (pixels)
+    int32_t linePtTex[4];      // texcoords offset on lines (bit i), on points, line and point offset divisors (0: none)
 };
 
 struct alignas(16) PSConstants

@@ -21,8 +21,33 @@ cbuffer VSConst : register(b0)
     float4 cachedNormal;
     float4 cachedTangent;
     float4 cachedBinormal;
+    float4 linePt;
+    int4 linePtTex;
 };
 float4 xrow(uint r) { uint b = r * 4; return float4(xf[b], xf[b + 1], xf[b + 2], xf[b + 3]); }
+// Lines and points are drawn as quads (renderer.cpp ExpandLinesPoints): each corner moved out
+// by half the line width / point size, as Dolphin's VS expansion (ShaderGenCommon.cpp
+// GenerateLineOffset, GenerateVSLineExpansion, GenerateVSPointExpansion). mtx.z bits 8-12:
+// right corner, bottom corner, line, point, the line is taller than wide (caps left and right).
+float2 LinePtOffset(uint ex)
+{
+    float sx = (ex & 1u) != 0 ? 1.0 : -1.0;
+    if ((ex & 4u) != 0)
+        return (ex & 16u) != 0 ? float2(sx * linePt.z / linePt.x, 0.0) : float2(0.0, sx * -linePt.z / linePt.y);
+    float2 sgn = float2(sx, (ex & 2u) != 0 ? -1.0 : 1.0);
+    return sgn * linePt.ww / linePt.xy;
+}
+float3 LinePtTex(uint ex, uint i, float3 t)
+{
+    if ((ex & 4u) != 0 && (ex & 1u) != 0 && linePtTex.z != 0 && ((uint(linePtTex.x) >> i) & 1u) != 0)
+        t.x += 1.0 / float(linePtTex.z);
+    if ((ex & 8u) != 0 && linePtTex.w != 0 && ((uint(linePtTex.y) >> i) & 1u) != 0)
+    {
+        float m = 1.0 / float(linePtTex.w);
+        t.xy += float2((ex & 1u) != 0 ? m : 0.0, (ex & 2u) != 0 ? m : 0.0);
+    }
+    return t;
+}
 float3 nrow(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 float3 xf3(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 uint xfu(uint b) { return asuint(xf[b]); }
@@ -221,6 +246,9 @@ std::string GenerateVertexShader(const VSKey& k)
     }
 
     W(s, "\to.pos = mul(proj, pos);\n");
+    W(s, "\tuint ex = v.mtx.z >> 8;\n\tif ((ex & 12u) != 0)\n\t{\n\t\to.pos.xy += LinePtOffset(ex) * o.pos.w;\n");
+    for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\t\to.tex{0} = LinePtTex(ex, {0}u, o.tex{0});\n", i));
+    W(s, "\t}\n");
     W(s, "\to.clipPos = o.pos;\n");
     // GX depth: farZ + zRange * z/w (z/w in [-1, 0]); host depth = gx / 2^24
     W(s, "\to.pos.z = o.pos.z * (1.0 - 1e-7);\n");

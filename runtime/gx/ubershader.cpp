@@ -62,12 +62,37 @@ cbuffer VSConst : register(b0)
     float4 cachedNormal;
     float4 cachedTangent;
     float4 cachedBinormal;
+    float4 linePt;
+    int4 linePtTex;
     uint4 u_misc;          // components, numTexGens, dualTex, numColorChans
     uint4 u_texMtx[2];
     uint4 u_postMtx[2];
     uint4 u_chan;          // color0, color1, alpha0, alpha1
 };
 float4 xrow(uint r) { uint b = r * 4; return float4(xf[b], xf[b + 1], xf[b + 2], xf[b + 3]); }
+// Lines and points are drawn as quads (renderer.cpp ExpandLinesPoints): each corner moved out
+// by half the line width / point size, as Dolphin's VS expansion (ShaderGenCommon.cpp
+// GenerateLineOffset, GenerateVSLineExpansion, GenerateVSPointExpansion). mtx.z bits 8-12:
+// right corner, bottom corner, line, point, the line is taller than wide (caps left and right).
+float2 LinePtOffset(uint ex)
+{
+    float sx = (ex & 1u) != 0 ? 1.0 : -1.0;
+    if ((ex & 4u) != 0)
+        return (ex & 16u) != 0 ? float2(sx * linePt.z / linePt.x, 0.0) : float2(0.0, sx * -linePt.z / linePt.y);
+    float2 sgn = float2(sx, (ex & 2u) != 0 ? -1.0 : 1.0);
+    return sgn * linePt.ww / linePt.xy;
+}
+float3 LinePtTex(uint ex, uint i, float3 t)
+{
+    if ((ex & 4u) != 0 && (ex & 1u) != 0 && linePtTex.z != 0 && ((uint(linePtTex.x) >> i) & 1u) != 0)
+        t.x += 1.0 / float(linePtTex.z);
+    if ((ex & 8u) != 0 && linePtTex.w != 0 && ((uint(linePtTex.y) >> i) & 1u) != 0)
+    {
+        float m = 1.0 / float(linePtTex.w);
+        t.xy += float2((ex & 1u) != 0 ? m : 0.0, (ex & 2u) != 0 ? m : 0.0);
+    }
+    return t;
+}
 float3 nrow(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 float3 xf3(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 uint xfu(uint b) { return asuint(xf[b]); }
@@ -250,6 +275,14 @@ VSOut main(VSIn v)
     }
 
     o.pos = mul(proj, pos);
+    uint ex = v.mtx.z >> 8;
+    if ((ex & 12u) != 0)
+    {
+        o.pos.xy += LinePtOffset(ex) * o.pos.w;
+        o.tex0 = LinePtTex(ex, 0u, o.tex0); o.tex1 = LinePtTex(ex, 1u, o.tex1); o.tex2 = LinePtTex(ex, 2u, o.tex2);
+        o.tex3 = LinePtTex(ex, 3u, o.tex3); o.tex4 = LinePtTex(ex, 4u, o.tex4); o.tex5 = LinePtTex(ex, 5u, o.tex5);
+        o.tex6 = LinePtTex(ex, 6u, o.tex6); o.tex7 = LinePtTex(ex, 7u, o.tex7);
+    }
     o.clipPos = o.pos;
     o.pos.z = o.pos.z * (1.0 - 1e-7);
     o.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;

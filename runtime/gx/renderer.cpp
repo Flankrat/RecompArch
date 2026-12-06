@@ -1302,6 +1302,22 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
     c.missingColor[1] = (float)((mc >> 16) & 0xFF) / 255.0f;
     c.missingColor[2] = (float)((mc >> 8) & 0xFF) / 255.0f;
     c.missingColor[3] = (float)(mc & 0xFF) / 255.0f;
+    // lines and points (ExpandLinesPoints): Dolphin's GeometryShaderManager lineptparams /
+    // texoffset. BP 0x22: line width and point size in 1/6 pixels, then the texture offsets'
+    // sizes (Dolphin's LINE_PT_TEX_OFFSETS); BP 0x30 + 2i bits 18 / 19: texcoord i gets them
+    static const int kLinePtTexOffsets[8] = { 0, 16, 8, 4, 2, 1, 1, 1 };
+    uint32_t lp = BP(0x22);
+    c.linePt[0] = 2.0f * wd;
+    c.linePt[1] = -2.0f * ht;
+    c.linePt[2] = (float)(lp & 0xFF) / 6.0f;
+    c.linePt[3] = (float)((lp >> 8) & 0xFF) / 6.0f;
+    for (int i = 0; i < 8; i++)
+    {
+        c.linePtTex[0] |= (int32_t)((BP(0x30 + 2 * i) >> 18) & 1) << i;
+        c.linePtTex[1] |= (int32_t)((BP(0x30 + 2 * i) >> 19) & 1) << i;
+    }
+    c.linePtTex[2] = kLinePtTexOffsets[(lp >> 16) & 7];
+    c.linePtTex[3] = kLinePtTexOffsets[(lp >> 19) & 7];
     for (int i = 0; i < 3; i++)
     {
         c.cachedNormal[i] = s_cachedNormal[i];
@@ -1510,6 +1526,18 @@ void Render_Flush();
 // without it, and later triangles take their depth from that plane. As Dolphin's
 // VertexManagerBase::CalculateZSlope: the last three vertices loaded, moved to screen space
 // on the CPU, give the plane z = f0 + dfdx * x + dfdy * y (in EFB pixels).
+// A vertex's position in clip space, as the vertex shader makes it (its position matrix, then
+// the projection), on the CPU (Dolphin: VertexShaderManager::TransformToClipSpace)
+static void ToClipSpace(const HostVertex& v, const VSConstants& vc, float clip[4])
+{
+    uint32_t row = (v.mtx[0] & 0x3F) * 4;   // its position matrix (12 floats from row * 4)
+    float t[3];
+    for (int r = 0; r < 3; r++)
+        t[r] = v.pos[0] * XFFloat(row + r * 4 + 0) + v.pos[1] * XFFloat(row + r * 4 + 1) + v.pos[2] * XFFloat(row + r * 4 + 2) + XFFloat(row + r * 4 + 3);
+    for (int r = 0; r < 4; r++)
+        clip[r] = t[0] * vc.proj[r][0] + t[1] * vc.proj[r][1] + t[2] * vc.proj[r][2] + vc.proj[r][3];
+}
+
 static void CalculateZSlope(const VSConstants& vc)
 {
     if (s_verts.size() < 3) return;
@@ -1522,14 +1550,8 @@ static void CalculateZSlope(const VSConstants& vc)
     float out[3][3];
     for (int i = 0; i < 3; i++)
     {
-        const HostVertex& v = s_verts[s_verts.size() - 3 + i];
-        uint32_t row = (v.mtx[0] & 0x3F) * 4;   // its position matrix (12 floats from row * 4)
-        float t[3];
-        for (int r = 0; r < 3; r++)
-            t[r] = v.pos[0] * XFFloat(row + r * 4 + 0) + v.pos[1] * XFFloat(row + r * 4 + 1) + v.pos[2] * XFFloat(row + r * 4 + 2) + XFFloat(row + r * 4 + 3);
         float clip[4];
-        for (int r = 0; r < 4; r++)
-            clip[r] = t[0] * vc.proj[r][0] + t[1] * vc.proj[r][1] + t[2] * vc.proj[r][2] + vc.proj[r][3];
+        ToClipSpace(s_verts[s_verts.size() - 3 + i], vc, clip);
         float invW = 1.0f / clip[3];
         out[i][0] = clip[0] * invW * wd + offX;
         out[i][1] = clip[1] * invW * ht + offY;
@@ -1745,7 +1767,7 @@ static void Flush()
 
     draw.vs = vs;
     draw.ps = ps;
-    draw.topology = s_topo == Topo::Tri ? GfxTopology::Triangles : s_topo == Topo::Line ? GfxTopology::Lines : GfxTopology::Points;
+    draw.topology = GfxTopology::Triangles;   // (lines and points are quads: ExpandLinesPoints)
     draw.blend = BuildBlend();
     draw.depth = BuildDepth();
     // GX clips to its depth range (-w <= z <= 0). Where that range fits the host's, the
@@ -1930,6 +1952,56 @@ static void Flush()
 }
 
 // ------------------------------------------------------------------ GX callbacks
+// Lines and points as quads, the GX way (Dolphin's VS expansion: IndexGenerator
+// AddLines_VSExpand / AddPoints_VSExpand and ShaderGenCommon.cpp's line and point offsets):
+// each line becomes four vertices, its first vertex at the top two corners and its second at
+// the bottom two, and the vertex shader moves them out by half the line width (BP 0x22, in
+// 1/6 pixels; the LinePtOffset helper). GX's line caps aren't square: a line more tall than
+// wide on screen grows left and right, any other up and down, so that is worked out here
+// from the two ends in clip space (as Dolphin's GenerateLineOffset does in the shader with the
+// other end's position, which our vertices don't carry). A point becomes four corners around
+// it, the point size across. The corner and kind go in the vertex's mtx[2] bits 8-12, unused
+// otherwise (only bits 0-7 hold texture matrix 7's index). Before this, lines and points were
+// drawn one pixel wide whatever the game set.
+static void ExpandLinesPoints(int prim, uint32_t base, uint32_t count)
+{
+    std::vector<BatchVertex> src(s_verts.begin() + base, s_verts.begin() + base + count);
+    s_verts.resize(base);
+    VSConstants vc;
+    float fx = 1.0f, fy = 1.0f;
+    FillVSConstants(vc, &fx, &fy);   // (its projection and viewport size)
+    auto ndc = [&](const HostVertex& v, float n[2]) {
+        float c[4];
+        ToClipSpace(v, vc, c);
+        n[0] = c[0] / c[3];
+        n[1] = c[1] / c[3];
+    };
+    auto quad = [&](const BatchVertex& top, const BatchVertex& bottom, uint32_t kind) {
+        uint32_t q = (uint32_t)s_verts.size();
+        for (uint32_t corner = 0; corner < 4; corner++)   // bit 0: right, bit 1: bottom
+        {
+            s_verts.push_back(corner < 2 ? top : bottom);
+            s_verts.back().mtx[2] = (s_verts.back().mtx[2] & 0xFF) | ((corner | kind) << 8);
+        }
+        const uint32_t idx[6] = { q, q + 1, q + 2, q + 1, q + 2, q + 3 };
+        s_indices.insert(s_indices.end(), idx, idx + 6);
+    };
+    if (prim == 7)   // points
+    {
+        for (uint32_t i = 0; i < count; i++) quad(src[i], src[i], 8);
+        return;
+    }
+    // lines (5) take vertices two by two, line strips (6) each one with the next
+    for (uint32_t i = 0; i + 1 < count; i += prim == 5 ? 2 : 1)
+    {
+        float a[2], b[2];
+        ndc(src[i], a);
+        ndc(src[i + 1], b);
+        bool tall = vc.linePt[1] * std::fabs(a[1] - b[1]) > vc.linePt[0] * std::fabs(a[0] - b[0]);
+        quad(src[i], src[i + 1], 4 | (tall ? 16 : 0));
+    }
+}
+
 void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout)
 {
     if (!s_ready) return;
@@ -1966,6 +2038,13 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             memcpy(s_cachedBinormal, last.bin, sizeof(s_cachedBinormal));
         }
     }
+    if (topo != Topo::Tri)
+    {
+        ExpandLinesPoints(prim, base, count);
+        if (s_verts.size() > 60000)
+            Flush();
+        return;
+    }
     // reserve the worst case and write indices through a pointer
     size_t start = s_indices.size();
     s_indices.resize(start + (size_t)count * 3 + 3);   // strips/fans: 3 * (count - 2) at most
@@ -1997,15 +2076,6 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
         break;
     case 4:   // fan
         for (uint32_t i = 1; i + 1 < count; i++) tri(0, i, i + 1);
-        break;
-    case 5:   // lines
-        for (uint32_t i = 0; i + 1 < count; i += 2) { *out++ = base + i; *out++ = base + i + 1; }
-        break;
-    case 6:   // line strip
-        for (uint32_t i = 0; i + 1 < count; i++) { *out++ = base + i; *out++ = base + i + 1; }
-        break;
-    case 7:   // points
-        for (uint32_t i = 0; i < count; i++) *out++ = base + i;
         break;
     }
     s_indices.resize(out - s_indices.data());
