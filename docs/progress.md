@@ -79,6 +79,15 @@ later; each is a real issue, just unlikely to hit players yet.
 - [ ] Android updater holds a whole download in memory instead of streaming it to a file.
 - [ ] Toggling fullscreen can race the render thread resizing the swap chain.
 
+From the Dolphin renderer parity work (Dec 5 2026, batches A-C), still to do:
+
+- [ ] GX depth clipping (-w <= z <= 0) with two clip distances, as Dolphin does when the
+      backend clamps depth (ours always clamps, so nothing clips depth now). Blocked on
+      vkd3d-shader: 1.19's HLSL compiler rejects SV_ClipDistance (E5013). Try again with a
+      newer vkd3d.
+- [ ] Wide lines and big points (GX line width / point size, Dolphin's geometry shader or
+      vertex expansion); ours draws them one pixel wide.
+
 Kept on purpose (don't "fix" without rethinking why):
 
 - Windows crash handler treats every first-chance access violation as fatal
@@ -88,6 +97,12 @@ Kept on purpose (don't "fix" without rethinking why):
 - The external-program command reader (runtime/external.cpp) isn't changed: the scan said
   commands between polls get dropped, but a reader thread buffers every line and each poll
   takes all of them.
+- EFB depth copies keep the hardware's channel layout (Z16 as an IA8 texel: A the high
+  byte, I the middle one), not Dolphin's GPU copy (high byte in both). Change it only if a
+  game shows Dolphin's is right.
+- The GX "fast depth" path: Dolphin's default (depth from the rasterizer unless a z texture
+  or z freeze needs it per pixel) is what we do; Dolphin's "fast depth off" option isn't
+  copied.
 
 ## Releases
 

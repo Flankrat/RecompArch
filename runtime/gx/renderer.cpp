@@ -1067,7 +1067,10 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         s_efbCopies.erase(ec);
     }
 
-    uint32_t maxLod = ((mode1 >> 8) & 0xFF) >> 4;
+    // the mip levels: max LOD (4.4 fixed point) rounded up, as Dolphin's TextureInfo
+    // ((max_lod + 0xF) / 0x10; this rounded down, so a max LOD of 1.5 lost a level), no more
+    // than down to 1x1
+    uint32_t maxLod = (((mode1 >> 8) & 0xFF) + 15) >> 4;
     uint32_t levels = 1;
     uint32_t mode0 = TexReg(map, 0x80, 0xA0);
     if (((mode0 >> 5) & 3) != 0 && maxLod > 0)
@@ -1091,12 +1094,50 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
             lh = std::max(1u, lh / 2);
         }
     }
-    // a texture outside RAM (a corrupt address) has nothing to read: no texture
-    if (!PhysRangeOk(addr, total)) return nullptr;
-    const uint8_t* src = PhysPtr(addr);
+    // A texture the game preloaded into TMEM itself (GXPreLoadEntireTexture: image 1 bit 21,
+    // "cache manually managed") is read from there, not from RAM, as Dolphin's TextureInfo:
+    // the even LODs one after another from the even bank's line (image 1), the odd ones from
+    // the odd bank's (image 2). RGBA8's top level keeps its AR halves in the even bank and its
+    // GB halves in the odd one (Render_OnBP 0x63); it is put back together as in RAM.
+    const uint8_t* src;
+    static std::vector<uint8_t> tmemTex;
+    const bool fromTmem = (TexReg(map, 0x8C, 0xAC) >> 21) & 1;
+    if (fromTmem)
+    {
+        uint32_t even = (TexReg(map, 0x8C, 0xAC) & 0x7FFF) * 32, odd = (TexReg(map, 0x90, 0xB0) & 0x7FFF) * 32;
+        tmemTex.assign(total, 0);
+        auto bank = [](uint32_t a, uint8_t* dst, uint32_t n) {
+            if (a < sizeof(s_tmem)) memcpy(dst, s_tmem + a, std::min<uint32_t>(n, (uint32_t)sizeof(s_tmem) - a));
+        };
+        uint32_t lw = w, lh = h, off = 0, pos[2] = { even, odd };
+        for (uint32_t i = 0; i < levels; i++)
+        {
+            uint32_t n = GXTex_Size(fmt, lw, lh);
+            if (i == 0 && fmt == TF_RGBA8)
+                for (uint32_t b = 0; b * 64 < n; b++)
+                {
+                    bank(even + b * 32, tmemTex.data() + b * 64, 32);
+                    bank(odd + b * 32, tmemTex.data() + b * 64 + 32, 32);
+                }
+            else
+                bank(pos[i & 1], tmemTex.data() + off, n);
+            pos[i & 1] += n;   // (RGBA8's top level too, as Dolphin: by the level's whole size)
+            off += n;
+            lw = std::max(1u, lw / 2);
+            lh = std::max(1u, lh / 2);
+        }
+        src = tmemTex.data();
+        addr = 0xF0000000u | even;   // (its cache key: not a RAM address)
+    }
+    else
+    {
+        // a texture outside RAM (a corrupt address) has nothing to read: no texture
+        if (!PhysRangeOk(addr, total)) return nullptr;
+        src = PhysPtr(addr);
+    }
     bool isCI = fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2;
     uint64_t key0 = (uint64_t)addr | ((uint64_t)fmt << 32) | ((uint64_t)w << 36) | ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)isCI << 59);
-    if (!isCI && !Capturing())
+    if (!isCI && !fromTmem && !Capturing())   // (TMEM can be reloaded within a frame)
     {
         auto fast = s_texCache.find(key0);
         if (fast != s_texCache.end() && fast->second.tex && fast->second.hashedFrame == s_frame)
@@ -1448,10 +1489,15 @@ void Render_Flush();
 // without it, and later triangles take their depth from that plane. As Dolphin's
 // VertexManagerBase::CalculateZSlope: the last three vertices loaded, moved to screen space
 // on the CPU, give the plane z = f0 + dfdx * x + dfdy * y (in EFB pixels).
-static void CalculateZSlope(const VSConstants& vc, float offX, float offY, float wd, float ht)
+static void CalculateZSlope(const VSConstants& vc)
 {
     if (s_verts.size() < 3) return;
     float zRange = XFFloat(0x1000 + XF_VIEWPORT + 2), farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
+    float wd = XFFloat(0x1000 + XF_VIEWPORT + 0), ht = XFFloat(0x1000 + XF_VIEWPORT + 1);
+    // (the scissor offset as set, not the one ScissorBest picks: as Dolphin)
+    uint32_t so = BP(0x59);
+    float offX = XFFloat(0x1000 + XF_VIEWPORT + 3) - (float)((so & 0x3FF) * 2);
+    float offY = XFFloat(0x1000 + XF_VIEWPORT + 4) - (float)(((so >> 10) & 0x3FF) * 2);
     float out[3][3];
     for (int i = 0; i < 3; i++)
     {
@@ -1541,6 +1587,15 @@ static void Flush()
     uint32_t cull = (BP(0x00) >> 14) & 3;
     if (cull == 3 && s_topo == Topo::Tri)
     {
+        // nothing is drawn, but the triangles still set the depth plane for z freeze (Dolphin
+        // loads cull-all geometry for this alone)
+        if (!((BP(0x00) >> 19) & 1))
+        {
+            VSConstants vc;
+            float fx = 1.0f, fy = 1.0f;
+            FillVSConstants(vc, &fx, &fy);
+            CalculateZSlope(vc);
+        }
         s_verts.clear();
         s_indices.clear();
         return;
@@ -1618,7 +1673,7 @@ static void Flush()
     FillVSConstants(vc, &flipX, &flipY);
     // the depth slope of this batch's last triangle, for a later draw with z freeze on
     if (!((BP(0x00) >> 19) & 1) && s_topo == Topo::Tri)
-        CalculateZSlope(vc, xOrig - xoff, yOrig - yoff, wd, ht);
+        CalculateZSlope(vc);
 
     // textures
     uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
@@ -1856,6 +1911,17 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
     uint32_t base = (uint32_t)s_verts.size();
     s_verts.resize(base + count);
     VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+    // A vertex whose position index is all ones (0xFF / 0xFFFF) is dropped from the stream, and
+    // the primitive is made from the vertices that are left, as Dolphin's vertex loader
+    // (SkipVertex; this used to drop only the triangles that touched it)
+    if (!s_skip.empty())
+    {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < count; i++)
+            if (!s_skip[i]) s_verts[base + kept++] = s_verts[base + i];
+        count = kept;
+        s_verts.resize(base + count);
+    }
     // A later draw whose vertices have no normal (or binormal / tangent) uses the last one
     // loaded (Dolphin: VertexLoaderManager's normal_cache / tangent_cache / binormal_cache)
     if (count)
@@ -1868,13 +1934,11 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
             memcpy(s_cachedBinormal, last.bin, sizeof(s_cachedBinormal));
         }
     }
-    const bool checkSkip = !s_skip.empty();
     // reserve the worst case and write indices through a pointer
     size_t start = s_indices.size();
     s_indices.resize(start + (size_t)count * 3 + 3);   // strips/fans: 3 * (count - 2) at most
     uint32_t* out = s_indices.data() + start;
     auto tri = [&](uint32_t a, uint32_t b, uint32_t c) {
-        if (checkSkip && (s_skip[a] || s_skip[b] || s_skip[c])) return;
         out[0] = base + a;
         out[1] = base + b;
         out[2] = base + c;
@@ -1950,6 +2014,33 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
     if (reg == 0x55 || reg == 0x56)   // bounding box reset (GXClearBoundingBox)
     {
         BBoxReset(reg, newValue);
+        return;
+    }
+    if (reg == 0x63 && newValue != 0)
+    {
+        // TMEM preload (GXPreLoadEntireTexture), as Dolphin's BPMEM_PRELOAD_MODE: `count`
+        // 32-byte lines from RAM (BP 0x60) to the even bank's line (0x61); RGBA8 tiles (type 3)
+        // go 32 bytes to the even bank (AR) and the next 32 to the odd one (GB, line 0x62)
+        uint32_t ramAddr = GxRamAddr(BP(0x60));
+        uint32_t even = BP(0x61) * 32, odd = BP(0x62) * 32;
+        uint32_t count = newValue & 0x7FFF, type = (newValue >> 15) & 3;
+        if (type != 3)
+        {
+            if (even < sizeof(s_tmem))
+            {
+                uint32_t n = std::min<uint32_t>(count * 32, (uint32_t)sizeof(s_tmem) - even);
+                if (PhysRangeOk(ramAddr, n)) memcpy(s_tmem + even, PhysPtr(ramAddr), n);
+            }
+        }
+        else
+            for (uint32_t i = 0; i < count && even + 32 <= sizeof(s_tmem) && odd + 32 <= sizeof(s_tmem); i++)
+            {
+                if (!PhysRangeOk(ramAddr + i * 64, 64)) break;
+                memcpy(s_tmem + even, PhysPtr(ramAddr + i * 64), 32);
+                memcpy(s_tmem + odd, PhysPtr(ramAddr + i * 64 + 32), 32);
+                even += 32;
+                odd += 32;
+            }
         return;
     }
     if (reg == 0x65)   // TLUT load

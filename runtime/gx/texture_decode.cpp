@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "texture_decode.h"
 #include <cstring>
+#include <numeric>
 
 static inline uint16_t BE16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static inline uint32_t RGBA(uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return r | (g << 8) | (b << 16) | (a << 24); }
@@ -174,8 +175,12 @@ void GXTex_Decode(uint32_t* dst, const uint8_t* src, uint32_t w, uint32_t h, uin
                     }
                     else
                     {
-                        pal[2] = RGBA((r0 + r1) >> 1, (g0 + g1) >> 1, (b0 + b1) >> 1, 255);
-                        pal[3] = RGBA((r0 + r1) >> 1, (g0 + g1) >> 1, (b0 + b1) >> 1, 0);
+                        // the average, rounded toward the first colour (std::midpoint, as
+                        // Dolphin's DecodeDXTBlock); the fourth entry is that colour, transparent
+                        auto mid = [](uint32_t a, uint32_t b) { return (uint32_t)std::midpoint((int)a, (int)b); };
+                        uint32_t r = mid(r0, r1), g = mid(g0, g1), b = mid(b0, b1);
+                        pal[2] = RGBA(r, g, b, 255);
+                        pal[3] = RGBA(r, g, b, 0);
                     }
                     for (uint32_t y = 0; y < 4; y++)
                     {
