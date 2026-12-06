@@ -43,6 +43,7 @@
 #include <functional>
 #include <map>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -1240,7 +1241,12 @@ VkPipeline CreatePipeline(const PipelineKey& k)
         // on the graphics thread only)
         GxTimer t(GxStep::Pipeline);
         gxstats::Count(GxCount::Pipelines);
+        auto t0 = std::chrono::steady_clock::now();
         r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
+        // (into the log: the driver's part of a new effect's hitch, when it is the graphics thread's)
+        double msTaken = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        static std::atomic<int> logged{ 0 };
+        if (gxstats::t_gx && logged++ < 400) LOG_INFO("Vulkan: new pipeline made in {:.1f} ms (the game waiting)", msTaken);
     }
     if (r != VK_SUCCESS) LOG_ERROR("Vulkan: vkCreateGraphicsPipelines failed ({})", (int)r);
     s_pipeCacheDirty = true;

@@ -14,6 +14,7 @@
 #include "../platform/image.h"
 #include <algorithm>
 #include <type_traits>
+#include <chrono>
 #include <thread>
 #include <unordered_set>
 #include <deque>
@@ -109,11 +110,18 @@ static std::filesystem::path ShaderCacheDir()
 }
 
 // The cache that ships with the game, when it is somewhere else (read-only, next to the
-// executable in the Linux AppImage); empty when it is the one above.
+// executable in the Linux AppImage); empty when it is the one above. On Android: the
+// app's shipped-shadercache folder, unpacked from the APK with its build kit
+// (tools/package_android.sh, BuildKit.kt). Its compiled code saves the phone the HLSL compile of
+// every shader it has (~17 ms each on a OnePlus 13, while the game waits for a new effect).
 static const std::filesystem::path& ShippedShaderCacheDir()
 {
     static std::filesystem::path dir = [] {
+#ifdef __ANDROID__
+        std::filesystem::path d = Platform_ExeDir() / "shipped-shadercache";
+#else
         std::filesystem::path d = Platform_ExeDir() / "shadercache";
+#endif
         std::error_code ec;
         bool same = !s_shaderCacheDir.empty() || std::filesystem::equivalent(d, ShaderCacheDir(), ec) || !std::filesystem::is_directory(d, ec);
         return same ? std::filesystem::path() : d;
@@ -121,12 +129,15 @@ static const std::filesystem::path& ShippedShaderCacheDir()
     return dir;
 }
 
-// Opens a cache file for reading: the user's cache, else the shipped one.
-static FILE* OpenCacheFile(const std::filesystem::path& path)
+// Opens a cache file for reading: the user's cache, else the shipped one (*shipped: which)
+static FILE* OpenCacheFile(const std::filesystem::path& path, bool* shipped = nullptr)
 {
+    if (shipped) *shipped = false;
     if (FILE* f = _wfopen(path.c_str(), L"rb")) return f;
     if (ShippedShaderCacheDir().empty()) return nullptr;
-    return _wfopen((ShippedShaderCacheDir() / path.filename()).c_str(), L"rb");
+    FILE* f = _wfopen((ShippedShaderCacheDir() / path.filename()).c_str(), L"rb");
+    if (f && shipped) *shipped = true;
+    return f;
 }
 
 static std::filesystem::path ShaderCachePath(const std::string& src, const char* target)
@@ -165,10 +176,10 @@ static void WriteCacheFile(const std::filesystem::path& path, const std::vector<
 }
 
 // A shader's code from the cache (the user's, else the shipped one), if it is there and whole
-static bool LoadCachedCode(const std::string& src, GfxStage stage, std::vector<uint8_t>& code)
+static bool LoadCachedCode(const std::string& src, GfxStage stage, std::vector<uint8_t>& code, bool* shipped = nullptr)
 {
     code.clear();
-    if (FILE* f = OpenCacheFile(ShaderCachePath(src, Gfx_ShaderTag(stage))))
+    if (FILE* f = OpenCacheFile(ShaderCachePath(src, Gfx_ShaderTag(stage)), shipped))
     {
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
@@ -1040,14 +1051,45 @@ static GfxShader* GetShader(const K& k, std::unordered_map<K, GfxShader*, KeyHas
 {
     auto it = cache.find(k);
     if (it != cache.end()) return it->second;   // nullptr while compiling (or failed)
+    // (each step of making a new shader timed into the log: where the hitch of a new effect goes)
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    Clock::time_point t0 = Clock::now();
     std::string src = gen(k);
     RememberKey(kind, k);
     std::vector<uint8_t> code;
     gxstats::Count(GxCount::ShadersCreated);
-    if (LoadCachedCode(src, stage, code))
-        return cache[k] = Gfx_CreateShader(stage, code);
+    Clock::time_point t1 = Clock::now();
+    bool shipped = false;
+    bool cached = LoadCachedCode(src, stage, code, &shipped);
+    Clock::time_point t2 = Clock::now();
+    static int logged = 0;
+    auto logTimes = [&](const char* how, Clock::time_point t3, Clock::time_point t4) {
+        if (logged++ < 400)
+            LOG_INFO("shader: new {} {}: source {:.1f} ms, cache {:.1f} ms, HLSL compile {:.1f} ms, made (DXBC to the backend) {:.1f} ms",
+                     Gfx_ShaderTag(stage), how, ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4));
+    };
+    if (cached)
+    {
+        GfxShader* sh = Gfx_CreateShader(stage, code);
+        logTimes(shipped ? "(code shipped with the app)" : "(cached code)", t2, Clock::now());
+        return cache[k] = sh;
+    }
     if (!g_asyncShaders)
-        return cache[k] = CompileHLSL(src, stage, code) ? Gfx_CreateShader(stage, code) : nullptr;
+    {
+        std::string error;
+        bool ok = Gfx_CompileShader(stage, src, "main", code, error);
+        Clock::time_point t3 = Clock::now();
+        if (!ok)
+        {
+            LogShaderFailure(Gfx_ShaderTag(stage), error, src);
+            return cache[k] = nullptr;
+        }
+        WriteCacheFile(ShaderCachePath(src, Gfx_ShaderTag(stage)), code);
+        GfxShader* sh = Gfx_CreateShader(stage, code);
+        logTimes("(compiled, the game waiting)", t3, Clock::now());
+        return cache[k] = sh;
+    }
     cache[k] = nullptr;   // pending
     QueueCompile(stage, std::move(src), k);
     return nullptr;

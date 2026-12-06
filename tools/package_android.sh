@@ -101,6 +101,25 @@ if [ -x "$toolchain/llvm" ]; then
     (cd "$kit/python/lib/python$pymm" && rm -rf test idlelib tkinter turtledemo ensurepip pydoc_data lib2to3 \
         site-packages config-$pymm-* && find . -name __pycache__ -prune -exec rm -rf {} +)
     cp -r "$toolchain/include" "$kit/llvm/include"
+    # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
+    # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
+    # The code is DXBC, the same on every device; compiled here by a Linux build of the program
+    # (the newest of build/pub-hub-linux, the release build, and out/, the development build; with
+    # neither, the app ships without it)
+    host=""
+    for c in "$root/build/pub-hub-linux/out/RecompArch" "$root/out/RecompArch"; do
+        [ -x "$c" ] && { [ -z "$host" ] || [ "$c" -nt "$host" ]; } && host=$c
+    done
+    if [ -n "$host" ]; then
+        mkdir -p "$kit/shipped-shadercache"
+        cp "$root"/data/shadercache/*_keys.bin "$kit/shipped-shadercache/"
+        "$host" --precompile-shaders "$kit/shipped-shadercache" > "$build/precompile.log" 2>&1 ||
+            echo "Warning: some shaders didn't compile ($build/precompile.log)" >&2
+        rm -f "$kit/shipped-shadercache"/*_keys.bin   # (only the code is read on the phone)
+        echo "shipped shader cache: $(ls "$kit/shipped-shadercache" | wc -l) compiled shaders (with $host)"
+    else
+        echo "Warning: no Linux build to compile the shipped shader cache with: none in the APK" >&2
+    fi
     echo "$version $(date -u +%Y%m%d%H%M%S)" > "$kit/kit_version.txt"
     mkdir -p "$assets"
     python3 -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" "$assets/kit" "$kit"

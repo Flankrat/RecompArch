@@ -11,7 +11,8 @@ import java.util.zip.ZipInputStream
  * clang/lld themselves are programs in the native library folder (Android runs nothing else).
  */
 object BuildKit {
-    private val parts = listOf("tools", "runtime", "recipes", "python", "llvm")
+    // (shipped-shadercache: compiled shaders the renderer reads, renderer.cpp ShippedShaderCacheDir)
+    private val parts = listOf("tools", "runtime", "recipes", "python", "llvm", "shipped-shadercache")
     private const val STAMP = "kit_version.txt"
 
     /** Whether the APK has a kit at all (one built without clang/lld for Android has none). */
