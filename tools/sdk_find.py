@@ -66,7 +66,9 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # older one is made again on its next build (tools/new_game.py writes it as "finder_version",
 # tools/build_game_code.py compares). 2: KPADReadCore from what it calls (find_kpad_read).
 # 3: a signature on a much smaller function than the references' is only a hint (find_func)
-VERSION = 3
+# 4: functions that print their own name, the old SDK's sample-ring functions, one name per
+# function (Twilight Princess's controls)
+VERSION = 4
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
