@@ -311,11 +311,18 @@ int main(int argc, char** argv)
     { extern bool g_gpuThread; g_gpuThread = g_config.gpuThread && !singleCore; }
     // what Dolphin's settings say this game needs (dolphin_flags.h): logged, so a crash
     // report shows it; single-core is acted on (Dolphin runs those games with the GPU on
-    // the CPU thread because they depend on the two staying in step)
+    // the CPU thread because they depend on the two staying in step), and so are EFB copies
+    // to RAM
     if (uint32_t df = DolphinFlags_For(gameId))
     {
         LOG_INFO("Dolphin's settings for {}: needs {}", gameId, DolphinFlags_Describe(df));
         g_mmuGame = g_mmuDolphin = (df & DF_MMU) != 0;   // its code translates addresses (cpu/cpu.cpp ppc_mmu_translate)
+        // its EFB copies go into RAM too (gx/renderer.cpp EFBCopyToRam): games such as Super
+        // Mario Sunshine read them with the CPU
+        g_videoConfig.efbCopiesToRam = (df & DF_EFB_COPY_TO_RAM) != 0;
+        // (test aid: RECOMP_EFB_COPIES=gpu keeps them on the GPU only, =ram puts any game's in RAM)
+        if (const char* e = getenv("RECOMP_EFB_COPIES")) g_videoConfig.efbCopiesToRam = std::string(e) == "ram";
+        if (g_videoConfig.efbCopiesToRam) LOG_INFO("GX: EFB copies written to RAM (as Dolphin runs this game)");
         extern bool g_gpuThread;
         if ((df & DF_SINGLE_CORE) && g_gpuThread)
         {

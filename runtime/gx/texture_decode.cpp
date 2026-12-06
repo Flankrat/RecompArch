@@ -197,3 +197,105 @@ void GXTex_Decode(uint32_t* dst, const uint8_t* src, uint32_t w, uint32_t h, uin
         }
     }
 }
+
+// ------------------------------------------------------------------ EFB copies into RAM
+// The copy formats (BP 0x52 bits 3-6, renderer.cpp's order) and the texture each one leaves in
+// RAM, as Dolphin's TextureConversionShader / TextureEncoder lay them out: R4 -> I4; R8, A8,
+// R8, G8, B8 -> I8; RA4 -> IA4; RA8, RG8, GB8 -> IA8; and the three colour formats as they are.
+uint32_t GXTex_CopyTexFormat(uint32_t copyFmt)
+{
+    switch (copyFmt)
+    {
+    case 0: return TF_I4;
+    case 1: case 7: case 8: case 9: case 10: return TF_I8;
+    case 2: return TF_IA4;
+    case 3: case 11: case 12: return TF_IA8;
+    case 4: return TF_RGB565;
+    case 5: return TF_RGB5A3;
+    case 6: return TF_RGBA8;
+    default: return ~0u;
+    }
+}
+
+void GXTex_EncodeCopy(uint8_t* dst, uint32_t dstSize, uint32_t stride, const uint8_t* rgba, uint32_t pitch, uint32_t w,
+                      uint32_t h, uint32_t copyFmt)
+{
+    uint32_t fmt = GXTex_CopyTexFormat(copyFmt);
+    if (fmt == ~0u) return;
+    uint32_t bw = GXTex_BlockW(fmt), bh = GXTex_BlockH(fmt), bytes = BytesPerBlock(fmt);
+    uint32_t cols = (w + bw - 1) / bw, rows = (h + bh - 1) / bh;
+    // a texel of the copy (zero past its edge: a block the copy only partly covers)
+    static const uint8_t kZero[4] = {};
+    auto px = [&](uint32_t x, uint32_t y) -> const uint8_t* { return x < w && y < h ? rgba + y * pitch + x * 4 : kZero; };
+    for (uint32_t by = 0; by < rows; by++)
+        for (uint32_t bx = 0; bx < cols; bx++)
+        {
+            uint64_t off = (uint64_t)by * stride + (uint64_t)bx * bytes;
+            if (off + bytes > dstSize) continue;   // (past the end the caller checked)
+            uint8_t* p = dst + off;
+            uint32_t x0 = bx * bw, y0 = by * bh;
+            switch (fmt)
+            {
+            case TF_I4:   // two texels a byte, the left one in the high nibble
+                for (uint32_t y = 0; y < 8; y++)
+                    for (uint32_t x = 0; x < 8; x += 2)
+                        *p++ = (uint8_t)((px(x0 + x, y0 + y)[0] & 0xF0) | (px(x0 + x + 1, y0 + y)[0] >> 4));
+                break;
+            case TF_I8:
+                for (uint32_t y = 0; y < 4; y++)
+                    for (uint32_t x = 0; x < 8; x++) *p++ = px(x0 + x, y0 + y)[0];
+                break;
+            case TF_IA4:   // alpha in the high nibble
+                for (uint32_t y = 0; y < 4; y++)
+                    for (uint32_t x = 0; x < 8; x++)
+                    {
+                        const uint8_t* c = px(x0 + x, y0 + y);
+                        *p++ = (uint8_t)((c[3] & 0xF0) | (c[0] >> 4));
+                    }
+                break;
+            case TF_IA8:   // alpha byte, then intensity
+                for (uint32_t y = 0; y < 4; y++)
+                    for (uint32_t x = 0; x < 4; x++)
+                    {
+                        const uint8_t* c = px(x0 + x, y0 + y);
+                        *p++ = c[3];
+                        *p++ = c[0];
+                    }
+                break;
+            case TF_RGB565:
+                for (uint32_t y = 0; y < 4; y++)
+                    for (uint32_t x = 0; x < 4; x++)
+                    {
+                        const uint8_t* c = px(x0 + x, y0 + y);
+                        uint16_t v = (uint16_t)(((c[0] >> 3) << 11) | ((c[1] >> 2) << 5) | (c[2] >> 3));
+                        *p++ = (uint8_t)(v >> 8);
+                        *p++ = (uint8_t)v;
+                    }
+                break;
+            case TF_RGB5A3:   // opaque texels as 1RGB555, the rest as 0A3RGB444
+                for (uint32_t y = 0; y < 4; y++)
+                    for (uint32_t x = 0; x < 4; x++)
+                    {
+                        const uint8_t* c = px(x0 + x, y0 + y);
+                        uint16_t v = (c[3] >> 5) == 7
+                                         ? (uint16_t)(0x8000 | ((c[0] >> 3) << 10) | ((c[1] >> 3) << 5) | (c[2] >> 3))
+                                         : (uint16_t)(((c[3] >> 5) << 12) | ((c[0] >> 4) << 8) | ((c[1] >> 4) << 4) | (c[2] >> 4));
+                        *p++ = (uint8_t)(v >> 8);
+                        *p++ = (uint8_t)v;
+                    }
+                break;
+            case TF_RGBA8:   // 32 bytes of AR pairs, then 32 of GB pairs
+                for (uint32_t y = 0; y < 4; y++)
+                    for (uint32_t x = 0; x < 4; x++)
+                    {
+                        const uint8_t* c = px(x0 + x, y0 + y);
+                        uint32_t k = (y * 4 + x) * 2;
+                        p[k] = c[3];
+                        p[k + 1] = c[0];
+                        p[32 + k] = c[1];
+                        p[32 + k + 1] = c[2];
+                    }
+                break;
+            }
+        }
+}

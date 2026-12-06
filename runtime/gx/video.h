@@ -20,6 +20,10 @@ struct VideoConfig
     bool cropCustom = false;         // Config::crop: native pixels off left, right, top, bottom
     int crop[4] = { 0, 0, 0, 0 };
     bool fullscreen = false;
+    // EFB copies are also written into the game's RAM, as on the console (renderer.cpp
+    // EFBCopyToRam): for games Dolphin runs with "Store EFB Copies to Texture Only" off
+    // (dolphin_flags.h DF_EFB_COPY_TO_RAM), set at start (main.cpp)
+    bool efbCopiesToRam = false;
 };
 struct Config;
 // The Display settings the picture uses, from the settings (at start, and on the render thread

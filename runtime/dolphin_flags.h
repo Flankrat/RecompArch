@@ -3,7 +3,8 @@
 // What a game needs beyond the defaults, as the Dolphin emulator's per-game settings say
 // (runtime/dolphin_game_flags.inc, made by tools/dolphin_flags.py). Logged at start-up, so a
 // crash report shows which of these hardware corners the game is known to use; single-core
-// is acted on (graphics on the CPU thread).
+// (graphics on the CPU thread) and EFB copies to RAM (gx/renderer.cpp EFBCopyToRam) are
+// acted on.
 #include <cstdint>
 #include <string>
 

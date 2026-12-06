@@ -1931,6 +1931,65 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     ApplyLiveSettings();
 }
 
+// EFB copies into RAM, as on the console, for the games Dolphin runs with "Store EFB Copies to
+// Texture Only" off (dolphin_flags.h DF_EFB_COPY_TO_RAM, g_videoConfig.efbCopiesToRam).
+// Otherwise a copy lives only on the GPU and is found again by its exact address, which is
+// enough for most games. Some read their copies with the CPU (Super Mario Sunshine: Dolphin's
+// testers found parts of its gameplay depend on it), or build one texture out of several
+// copies. Here the copy is drawn at the game's own resolution with the copy shader, read back
+// (waiting for the GPU, as Dolphin's undeferred copies do) and encoded into RAM in the copy
+// format's texture format; textures over it then decode from RAM. It costs a wait for the GPU
+// per copy, and the copies are at the game's resolution (as in Dolphin with this setting).
+static std::unordered_map<uint32_t, GfxTexture*> s_ramCopyTargets;   // native-size targets, key w << 16 | h
+
+static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, bool depthSrc, uint32_t tw, uint32_t th)
+{
+    uint32_t texFmt = GXTex_CopyTexFormat(fmt);
+    if (texFmt == ~0u || tw > EFB_W || th > EFB_H) return;
+    GfxTexture*& target = s_ramCopyTargets[(tw << 16) | th];
+    if (!target) target = Gfx_CreateTexture(tw, th, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+    if (!target) return;
+    Gfx_SetRenderTarget(target, nullptr);
+    Gfx_SetViewport(0, 0, (float)tw, (float)th);
+    Gfx_SetScissor(0, 0, (int)tw, (int)th);
+    DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+    std::vector<uint8_t> data;
+    uint32_t pitch = 0;
+    if (!Gfx_ReadTexture(target, data, pitch)) return;
+    // an EFB without alpha (RGB8, RGB565) reads as opaque; the shader passed its alpha
+    // channel through, so it is set here for the formats that keep alpha
+    if (!depthSrc && PixelFormat() != 1)
+        for (uint32_t y = 0; y < th; y++)
+            for (uint32_t x = 0; x < tw; x++)
+            {
+                uint8_t* c = &data[y * pitch + x * 4];
+                if (fmt == 7) c[0] = 255;                                    // A8 keeps alpha in R
+                else if (fmt == 2 || fmt == 3 || fmt == 5 || fmt == 6) c[3] = 255;
+            }
+    // where it goes: rows of blocks `stride` bytes apart (BP 0x4D, in 32-byte units)
+    uint32_t stride = (BP(0x4D) & 0x3FF) * 32;
+    uint32_t bh = GXTex_BlockH(texFmt);
+    uint32_t rows = (th + bh - 1) / bh, rowBytes = GXTex_Size(texFmt, tw, bh);
+    uint64_t bytes = (uint64_t)(rows - 1) * stride + rowBytes;
+    if (!PhysRangeOk(destAddr, (uint32_t)std::min<uint64_t>(bytes, 0xFFFFFFFFu))) return;
+    GXTex_EncodeCopy(PhysPtr(destAddr), (uint32_t)bytes, stride, data.data(), pitch, tw, th, fmt);
+    // the GPU-only copy at that address is stale now, and textures over the range decode
+    // again from RAM, even ones already checked this frame
+    auto ec = s_efbCopies.find(destAddr);
+    if (ec != s_efbCopies.end())
+    {
+        ReleaseTex(ec->second);
+        s_efbCopies.erase(ec);
+    }
+    uint64_t end = (uint64_t)destAddr + bytes;
+    for (auto& [key, e] : s_texCache)
+    {
+        uint32_t a = (uint32_t)key, f = (uint32_t)(key >> 32) & 15;
+        uint32_t w = (uint32_t)(key >> 36) & 0x7FF, h = (uint32_t)(key >> 47) & 0x7FF;
+        if (a < end && (uint64_t)a + GXTex_Size(f, w, h) > destAddr) e.hashedFrame = e.dataHashFrame = ~0u;
+    }
+}
+
 static void DoEFBCopy()
 {
     uint32_t ctl = BP(0x52);
@@ -2006,15 +2065,6 @@ static void DoEFBCopy()
         uint32_t th = half ? std::max(1, sh / 2) : sh;
         uint32_t rw = tw * s_scale, rh = th * s_scale;
 
-        TexEntry& e = s_efbCopies[destAddr];
-        if (!e.tex || e.w != rw || e.h != rh)
-        {
-            ReleaseTex(e);
-            CreateTexture(e, rw, rh, 1, nullptr, true);
-        }
-        Gfx_SetRenderTarget(e.tex, nullptr);
-        Gfx_SetViewport(0, 0, (float)rw, (float)rh);
-        Gfx_SetScissor(0, 0, (int)rw, (int)rh);
         UtilCB cb{};
         cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
         cb.uv[0] = u0; cb.uv[1] = v0; cb.uv[2] = u1; cb.uv[3] = v1;
@@ -2024,6 +2074,24 @@ static void DoEFBCopy()
         cb.iparams[1] = intensity && fmt < 4 ? 1 : 0;
         cb.iparams[2] = depthSrc ? 1 : 0;
         cb.iparams[3] = half ? 1 : 0;
+        if (g_videoConfig.efbCopiesToRam)
+        {
+            // into RAM (EFBCopyToRam); the texture the game reads is made from there
+            EFBCopyToRam(destAddr, cb, fmt, depthSrc, tw, th);
+            if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);
+            SetEFBTarget();
+            return;
+        }
+
+        TexEntry& e = s_efbCopies[destAddr];
+        if (!e.tex || e.w != rw || e.h != rh)
+        {
+            ReleaseTex(e);
+            CreateTexture(e, rw, rh, 1, nullptr, true);
+        }
+        Gfx_SetRenderTarget(e.tex, nullptr);
+        Gfx_SetViewport(0, 0, (float)rw, (float)rh);
+        Gfx_SetScissor(0, 0, (int)rw, (int)rh);
         DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
         // remember the RAM content so later CPU-side uploads invalidate the copy
         static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };

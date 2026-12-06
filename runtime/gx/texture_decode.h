@@ -14,3 +14,14 @@ uint32_t GXTex_BlockW(uint32_t fmt);
 uint32_t GXTex_BlockH(uint32_t fmt);
 // Decode to RGBA8 (R in byte 0). `tlut` points at big-endian palette entries for CI formats.
 void GXTex_Decode(uint32_t* dst, const uint8_t* src, uint32_t w, uint32_t h, uint32_t fmt, const uint8_t* tlut, uint32_t tlutFmt);
+
+// The texture format an EFB copy format (0-12, BP 0x52's) writes into RAM: I4, I8, IA4, IA8,
+// RGB565, RGB5A3 or RGBA8; ~0u for the formats that don't exist
+uint32_t GXTex_CopyTexFormat(uint32_t copyFmt);
+// Encodes an EFB copy into RAM the way the console's copy does: the texture format
+// GXTex_CopyTexFormat gives, in its blocks, `stride` bytes from one row of blocks to the next
+// (BP 0x4D x 32: a copy can fill part of a bigger texture). `rgba`: the w x h copy (R in byte
+// 0, `pitch` bytes per row) as the copy shader made it: an intensity format's value in R, its
+// alpha in A. Writes nothing past dst + dstSize.
+void GXTex_EncodeCopy(uint8_t* dst, uint32_t dstSize, uint32_t stride, const uint8_t* rgba, uint32_t pitch, uint32_t w,
+                      uint32_t h, uint32_t copyFmt);
