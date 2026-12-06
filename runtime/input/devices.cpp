@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Input devices for the controller mappings (devices.h).
 #include "devices.h"
 #include "dsu_client.h"

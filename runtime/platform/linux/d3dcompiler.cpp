@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // D3DCompile and D3DCreateBlob for dxvk-native, on vkd3d-shader (HLSL -> DXBC, the
 // compiler Wine and Proton use). The renderer's generated shaders, its utility shaders and
 // ImGui's compile through this unless the shader cache has them.

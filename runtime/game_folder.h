@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Where each game's own things live. The hub (a program with several games, RecompArch.exe)
 // keeps everything of one game in a folder of its own:

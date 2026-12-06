@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Expansion Interface: the IPL device (RTC / SRAM / UART) on channel 0, and for a GameCube
 // game a memory card in slot A (channel 0, device 0), whose saves are kept as .gci files
 // (gci_folder.h). The memory card follows Dolphin's CEXIMemoryCard (GPL-2.0-or-later).

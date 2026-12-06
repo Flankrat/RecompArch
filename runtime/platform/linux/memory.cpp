@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "../../kernel/memory.h"
 #include "../../log.h"
 
@@ -29,10 +30,10 @@ bool Memory_Init()
         }
         return fd;
     };
-    int mem1 = makeFile("bkr-mem1", MEM1_SIZE);
-    int mem2 = makeFile("bkr-mem2", MEM2_SIZE);
-    int lc = makeFile("bkr-lockedcache", 0x10000);
-    int vmem = makeFile("bkr-fakevmem", FAKE_VMEM_SIZE);
+    int mem1 = makeFile("recomp-mem1", MEM1_SIZE);
+    int mem2 = makeFile("recomp-mem2", MEM2_SIZE);
+    int lc = makeFile("recomp-lockedcache", 0x10000);
+    int vmem = makeFile("recomp-fakevmem", FAKE_VMEM_SIZE);
     if (mem1 < 0 || mem2 < 0 || lc < 0 || vmem < 0)
     {
         LOG_ERROR("cannot create guest memory ({})", strerror(errno));

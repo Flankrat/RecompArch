@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // What a game needs beyond the defaults, as the Dolphin emulator's per-game settings say
 // (runtime/dolphin_game_flags.inc, made by tools/dolphin_flags.py). Logged at start-up, so a

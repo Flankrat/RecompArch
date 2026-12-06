@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Game addresses by name: the union of every game's names (generated/game_addr_names.inc,
 // from recipes/<console>/<game>/game_addrs.txt), with the values of the installed release. A name the

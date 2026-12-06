@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "achievements_ui.h"
 #include "mods_ui.h"
 #include "gecko_ui.h"
@@ -129,9 +130,9 @@ std::string Date(int64_t t)
 
 // removed files go to the Recycle Bin on Windows and are deleted on Linux (mod_install.cpp)
 #ifdef _WIN32
-#define BKR_TRASH(windows, other) windows
+#define RECOMP_TRASH(windows, other) windows
 #else
-#define BKR_TRASH(windows, other) other
+#define RECOMP_TRASH(windows, other) other
 #endif
 
 std::string Size(uint64_t b)
@@ -470,7 +471,7 @@ bool InstalledTab(SettingsHost host)
                 ImGui::BeginDisabled(s_job != nullptr);
                 if (ImGui::Button(up.c_str())) StartInstall(*gb, *f);
                 ImGui::EndDisabled();
-                Hover(std::format("{} has a new file on GameBanana ({}, {}). " BKR_TRASH("The old files go to the Recycle Bin.", "The old files are deleted."),
+                Hover(std::format("{} has a new file on GameBanana ({}, {}). " RECOMP_TRASH("The old files go to the Recycle Bin.", "The old files are deleted."),
                                   gb->name, f->name, Date(f->added)));
             }
             else
@@ -492,7 +493,7 @@ bool InstalledTab(SettingsHost host)
             ImGui::BeginDisabled(s_job != nullptr);
             if (ImGui::Button("Remove")) AskRemove(m.folder, 0, m.title);
             ImGui::EndDisabled();
-            Hover(BKR_TRASH("Remove this mod (its folder goes to the Recycle Bin).", "Remove this mod (deletes its folder)."));
+            Hover(RECOMP_TRASH("Remove this mod (its folder goes to the Recycle Bin).", "Remove this mod (deletes its folder)."));
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -629,7 +630,7 @@ bool InstalledTab(SettingsHost host)
         ImGui::BeginDisabled(s_job != nullptr);
         if (ImGui::Button("Remove")) AskRemove("", r.modId, r.name);
         ImGui::EndDisabled();
-        Hover(BKR_TRASH("Remove this texture pack (to the Recycle Bin).", "Remove this texture pack (deletes it)."));
+        Hover(RECOMP_TRASH("Remove this texture pack (to the Recycle Bin).", "Remove this texture pack (deletes it)."));
         ImGui::PopID();
     }
     if (changed) g_config.mods = Mods_Settings(s_mods);
@@ -774,7 +775,7 @@ void DrawDetails(Catalog& c, SettingsHost host)
                 ImGui::SameLine();
                 ImGui::BeginDisabled(s_job != nullptr);
                 if (ImGui::Button("Remove")) AskRemove("", rec->modId, m->name);
-                Hover(BKR_TRASH("Remove everything this mod installed (to the Recycle Bin).", "Remove everything this mod installed (deletes it)."));
+                Hover(RECOMP_TRASH("Remove everything this mod installed (to the Recycle Bin).", "Remove everything this mod installed (deletes it)."));
                 ImGui::EndDisabled();
             }
             if (!f.clean) ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.3f, 1), "GameBanana's file check flagged this file.");
@@ -894,14 +895,14 @@ void BrowseTab(SettingsHost host)
     }
 }
 
-// test aids (UI screenshots, scripted install checks): BKR_UI_SHOT_MODS=browse opens the
-// GameBanana tab (=gecko the Gecko codes tab), BKR_UI_SHOT_MODS_SELECT=<id> selects that mod,
-// BKR_MODS_AUTOINSTALL=<id> installs its newest file once its details are loaded
+// test aids (UI screenshots, scripted install checks): RECOMP_UI_SHOT_MODS=browse opens the
+// GameBanana tab (=gecko the Gecko codes tab), RECOMP_UI_SHOT_MODS_SELECT=<id> selects that mod,
+// RECOMP_MODS_AUTOINSTALL=<id> installs its newest file once its details are loaded
 void TestAids(bool& openBrowse, bool& openGecko)
 {
-    static const char* view = getenv("BKR_UI_SHOT_MODS");
-    static const char* select = getenv("BKR_UI_SHOT_MODS_SELECT");
-    static const char* install = getenv("BKR_MODS_AUTOINSTALL");
+    static const char* view = getenv("RECOMP_UI_SHOT_MODS");
+    static const char* select = getenv("RECOMP_UI_SHOT_MODS_SELECT");
+    static const char* install = getenv("RECOMP_MODS_AUTOINSTALL");
     static int frames = 0;
     bool early = frames++ < 2;
     openBrowse = view && !_stricmp(view, "browse") && early;
@@ -996,7 +997,7 @@ bool ModsUI_Draw(SettingsHost host, const char*& help)
     if (ImGui::BeginPopupModal("Remove mod?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
         ImGui::Text("Remove %s?", s_removeName.c_str());
-        ImGui::TextDisabled(BKR_TRASH("Its files go to the Recycle Bin.", "Its files are deleted."));
+        ImGui::TextDisabled(RECOMP_TRASH("Its files go to the Recycle Bin.", "Its files are deleted."));
         if (ImGui::Button("Remove"))
         {
             std::string msg;

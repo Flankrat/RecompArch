@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Mods made as a patch for the whole disc image (an .xdelta/.bps/.ups/.ips of the .iso, the
 // way many GameCube/Wii mods are shared) become ordinary mods: the patch is applied to the

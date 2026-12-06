@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // /dev/es : ticket/title services (only what a disc title needs)
 #include "ios.h"
 #include "disc.h"

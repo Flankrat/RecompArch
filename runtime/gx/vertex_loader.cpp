@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // GX vertex stream -> HostVertex
 //
 // Hot path: per draw, attribute formats are fixed, so all per-format decisions are

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "ui_image.h"
 #include "../log.h"
 #include "../net/http.h"

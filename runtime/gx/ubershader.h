@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Ubershaders, as Dolphin's (VideoCommon/UberShaderVertex.cpp, UberShaderPixel.cpp): one vertex
 // and one pixel shader that read the whole GX state from constants and work out at run time

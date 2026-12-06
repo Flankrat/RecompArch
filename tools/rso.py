@@ -3,7 +3,7 @@
 The game links the module at boot with OSLink, so its relocated code sits at a fixed
 MEM2 address. hbm_part.rso is the same file in every release, but where it is loaded
 and the main.dol addresses it is linked against are not, so each release needs its own
-MEM2 dump taken after linking: BKR_DUMPMEM2=1 writes mem2_dump.bin next to the exe on
+MEM2 dump taken after linking: RECOMP_DUMPMEM2=1 writes mem2_dump.bin next to the exe on
 the first call into MEM2 code; copy it to out/<game ID>/mem2_dump.bin. This finds the
 module in it, runs the normal function analysis over its text and writes, to out/<id>/:
 

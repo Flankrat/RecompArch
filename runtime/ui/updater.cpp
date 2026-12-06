@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Updates from GitHub releases (updater.h).
 #include "updater.h"
 #include "../log.h"
@@ -96,11 +97,11 @@ std::string U8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
-// the version this build is (test aid: BKR_UPDATE_AS=<version> pretends another, to try an
+// the version this build is (test aid: RECOMP_UPDATE_AS=<version> pretends another, to try an
 // update in a development build)
 std::string OurVersion()
 {
-    const char* as = getenv("BKR_UPDATE_AS");
+    const char* as = getenv("RECOMP_UPDATE_AS");
     return as && *as ? as : g_version;
 }
 
@@ -186,7 +187,7 @@ bool FileSha256(const fs::path& file, std::string& hex)
 }
 
 // ---- downloads (test aid: "file:<path>" addresses read a local file instead, for a release
-// list given with BKR_UPDATE_RELEASES=<file>, so an update can be tried without publishing one)
+// list given with RECOMP_UPDATE_RELEASES=<file>, so an update can be tried without publishing one)
 bool IsLocal(const std::string& url) { return url.starts_with("file:"); }
 fs::path LocalPath(const std::string& url)
 {
@@ -233,7 +234,7 @@ bool FetchFile(const std::string& url, const fs::path& file, std::string& error,
 void CheckWorker(bool manual)
 {
     std::string body, error;
-    const char* localList = getenv("BKR_UPDATE_RELEASES");   // (test aid, above)
+    const char* localList = getenv("RECOMP_UPDATE_RELEASES");   // (test aid, above)
     if (!Fetch(localList && *localList ? "file:" + std::string(localList) : std::string(kReleasesApi), body, error))
     {
         LOG_WARN("update check: {}", error);
@@ -628,8 +629,8 @@ void InstallWorker(UpdateInfo info)
             else ranges.push_back({ p.begin, p.end });
         }
         for (const Range& r : ranges) bytes += r.end - r.begin;
-        // (test aid: BKR_UPDATE_WHOLE=1 always takes the whole zip)
-        bool whole = ranges.size() > 200 || bytes > info.zipSize / 10 * 6 || getenv("BKR_UPDATE_WHOLE");
+        // (test aid: RECOMP_UPDATE_WHOLE=1 always takes the whole zip)
+        bool whole = ranges.size() > 200 || bytes > info.zipSize / 10 * 6 || getenv("RECOMP_UPDATE_WHOLE");
         {
             std::lock_guard lk(s_mutex);
             s_info.changedFiles = (int)need.size();

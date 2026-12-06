@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // What the launcher, settings and Mods tab show depends on the chosen game's console: Wii
 // Remotes, the HOME button and the speaker only for Wii games, GameCube controllers for

@@ -29,7 +29,7 @@ releases generated here; --require-all stops unless that is all of them (release
 SDK function names only matter for tools/xref.py, reports and tools/sdk_find.py (which
 compares a new game with the analysed ones); the generated code is the same without them. They come from recipes/<console>/<game>/sdk_names.txt (recorded from a match
 against Dolphin's signature database), or, to rematch, from a totaldb.dsy given with
---dsy, the BKR_TOTALDB environment variable or out/totaldb.dsy (tools/new_game.py downloads it); the other releases get the USA names of
+--dsy, the RECOMP_TOTALDB environment variable or out/totaldb.dsy (tools/new_game.py downloads it); the other releases get the USA names of
 the matching functions. Dolphin is not needed.
 """
 import hashlib
@@ -73,7 +73,7 @@ def run(*args):
 def find_dsy():
     if '--dsy' in sys.argv:
         return sys.argv[sys.argv.index('--dsy') + 1]
-    dsy = os.environ.get('BKR_TOTALDB')
+    dsy = os.environ.get('RECOMP_TOTALDB')
     if dsy and os.path.exists(dsy):
         return dsy
     # downloaded by tools/new_game.py (the copy in tools/data/ isn't used here: a recipe's

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // A game the hub plays, talking to it (the game's side). The hub (ui/hub_game.h) starts this
 // program for the game with --hub-child and a pipe on each side, as Dolphin keeps its main
 // window while the game plays in its own: the hub sends a command per line on our input, we

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The mod browser's web images (GameBanana previews: untrusted input) through the system's
 // libpng16 and libjpeg-turbo, loaded with dlopen at first use like libcurl: the build needs
 // no headers, and without the libraries there are no previews. PNG and JPEG only.

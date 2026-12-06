@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // PNG files for texture packs and texture dumps (Windows: WIC; Linux: SDL3), and the mod
 // browser's web images (Windows: WIC; Linux: the system's libpng and libjpeg).

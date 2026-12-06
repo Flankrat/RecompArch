@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // HTTPS through WinHTTP (automatic proxy where Windows has it).
 #include "../http.h"
 #include "app_info.h"

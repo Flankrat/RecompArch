@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Options > Controllers and the controller mapping windows (controllers_ui.h). One window
 // draws any kind of controller (input/mapping.h): its groups in the kind's columns, a row per
 // control, a stick view for groups that are sticks and the kind's settings in their groups.
@@ -605,14 +606,14 @@ void ControllersUI_OpenHotkeys()
 
 void ControllersUI_Draw(bool* open)
 {
-    // test aids: BKR_UI_GCMAP / BKR_UI_WIIMAP / BKR_UI_CLASSICMAP=<1-4> open that port's mapping window
+    // test aids: RECOMP_UI_GCMAP / RECOMP_UI_WIIMAP / RECOMP_UI_CLASSICMAP=<1-4> open that port's mapping window
     static bool once = [] {
-        if (const char* v = getenv("BKR_UI_GCMAP")) { s_mapKind = &GcPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
-        if (const char* v = getenv("BKR_UI_WIIMAP")) { s_mapKind = &Wiimote_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
-        if (getenv("BKR_UI_HOTKEYS")) ControllersUI_OpenHotkeys();
-        if (const char* v = getenv("BKR_UI_CLASSICMAP")) { s_mapKind = &Classic_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
-        // BKR_UI_WIISCAN=refresh / pairup presses that button once
-        if (const char* v = getenv("BKR_UI_WIISCAN")) WiimoteReal_Scan(!strcmp(v, "pairup"));
+        if (const char* v = getenv("RECOMP_UI_GCMAP")) { s_mapKind = &GcPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
+        if (const char* v = getenv("RECOMP_UI_WIIMAP")) { s_mapKind = &Wiimote_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
+        if (getenv("RECOMP_UI_HOTKEYS")) ControllersUI_OpenHotkeys();
+        if (const char* v = getenv("RECOMP_UI_CLASSICMAP")) { s_mapKind = &Classic_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
+        // RECOMP_UI_WIISCAN=refresh / pairup presses that button once
+        if (const char* v = getenv("RECOMP_UI_WIISCAN")) WiimoteReal_Scan(!strcmp(v, "pairup"));
         return true;
     }();
     (void)once;

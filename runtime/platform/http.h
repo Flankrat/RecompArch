@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // HTTPS GET for the mod browser (Windows: WinHTTP; Linux: the system's libcurl, loaded when
 // first needed). runtime/net/http.h builds its downloads on it. On Linux also a POST, which

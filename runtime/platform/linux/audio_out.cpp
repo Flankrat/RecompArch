@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Audio output through SDL3 audio streams (PipeWire, PulseAudio or ALSA). Same batching
 // and latency limits as the XAudio2 version: 10 ms batches, a 30 ms cushion after
 // running dry, batches dropped beyond 80 ms of queued audio.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Short notices shown over the game for a few seconds, as Dolphin's on-screen messages:
 // RetroAchievements (an achievement unlocked, the game's set loaded, why achievements are off)

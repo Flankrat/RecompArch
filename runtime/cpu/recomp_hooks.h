@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // C++ hooks for code mods: a mod's hooks/*.cpp files are compiled into the game's program
 // when it is built with the mod (tools/build_generated.py --mod <folder>), and run when the

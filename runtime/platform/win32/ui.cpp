@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Launcher window and installer dialogs on Windows (Win32, COM dialogs and
 // ImGui's Win32 backend).
 #include "../ui.h"

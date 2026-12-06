@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // A game the hub plays, talking to it (hub_link.h).
 #include "hub_link.h"
 #include "config.h"

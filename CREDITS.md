@@ -2,7 +2,9 @@
 
 RecompArch is licensed under GPL-2.0-only (see [LICENSE](LICENSE)). It builds on the work
 below; the licence texts of everything linked into the program are copied to `licenses/`
-next to the exe when it is built.
+next to the exe when it is built. Source files say their licence in an SPDX line
+(`SPDX-License-Identifier: GPL-2.0-only`); files ported from Dolphin keep Dolphin's copyright
+and licence header instead.
 
 ## Foundation
 

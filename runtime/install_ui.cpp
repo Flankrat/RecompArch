@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // First-run installer: asks for the disc image and installs the game data from it
 #include "install/install.h"
 #include "app_info.h"

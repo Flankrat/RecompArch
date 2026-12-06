@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Guest threads on host fibers + exception (interrupt) delivery.
 #include "threads.h"
 #include "memory.h"
@@ -461,7 +462,7 @@ static void GameSetjmpImpl(PPCContext& ctx, uint8_t* base, GA original)
     void** host = ctx.r[0] == 0x534A4D50u ? (void**)(uintptr_t)ctx.f[0].u64 : nullptr;
     GameJmpBuf rec{ g_curThread->fiber, g_curThread, host, ctx };
     g_ppcOriginals[(uint32_t)original](ctx, base);
-    static int logLeft = getenv("BKR_GAME_JMP_LOG") ? 200 : 0;
+    static int logLeft = getenv("RECOMP_GAME_JMP_LOG") ? 200 : 0;
     if (logLeft > 0 && logLeft--)
         LOG_INFO("game setjmp {:08x} (lr {:08x}) on fiber {}: host {} [{} {} {}]", buf, ctx.lr, rec.fiber, (void*)host,
                  host ? host[0] : nullptr, host ? host[1] : nullptr, host ? host[2] : nullptr);
@@ -504,7 +505,7 @@ static void GameLongjmpImpl(PPCContext& ctx)
     if (rec.thread != g_curThread) FATAL("game longjmp to {:08x}: set by another thread", buf);
     PPCContext regs = rec.regs;
     regs.r[3] = val;
-    static int logLeft = getenv("BKR_GAME_JMP_LOG") ? 200 : 0;
+    static int logLeft = getenv("RECOMP_GAME_JMP_LOG") ? 200 : 0;
     if (logLeft > 0 && logLeft--)
         LOG_INFO("game longjmp {:08x} (lr {:08x}): to fiber {} from {}, host {} [{} {} {}], resumes at lr {:08x} sp {:08x}", buf, ctx.lr,
                  rec.fiber, g_curThread->fiber, (void*)rec.host, rec.host[0], rec.host[1], rec.host[2], regs.lr, regs.r[1]);
@@ -641,7 +642,7 @@ PPC_OVERRIDE(GameStackSwitch)
     PPCStackSwitch* sw = (PPCStackSwitch*)(uintptr_t)ctx.f[0].u64;
     ctx.r[0] = sw->r0;   // (the registers the call borrowed)
     ctx.f[0].u64 = sw->f0;
-    static int logs = getenv("BKR_GAME_JMP_LOG") ? 200 : 1;
+    static int logs = getenv("RECOMP_GAME_JMP_LOG") ? 200 : 1;
     if (logs > 0 && logs--)
         LOG_INFO("game task switch to {:08x} (sp {:08x}): its tasks run on host fibers", sw->target, ctx.r[1]);
     GuestThread* self = g_curThread;
@@ -912,7 +913,7 @@ void Threads_TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc) { TakeE
 
 void Cpu_PauseIfRequested();
 void WPAD_PollConnections(PPCContext& ctx, uint8_t* base);   // input/wpad_hle.cpp
-std::atomic<uint64_t> g_lastIrqCheckTb{ 0 };   // last interrupt poll (BKR_IRQ_STALLS diagnostics)
+std::atomic<uint64_t> g_lastIrqCheckTb{ 0 };   // last interrupt poll (RECOMP_IRQ_STALLS diagnostics)
 bool g_irqDeferred = false;   // an interrupt arrived while MSR[EE] was off
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
 {

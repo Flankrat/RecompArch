@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The Direct3D 11 device and swap chain (video_d3d11.cpp), for the D3D11 backend of gfx.h
 // (gfx_d3d11.cpp) and the in-game overlay.

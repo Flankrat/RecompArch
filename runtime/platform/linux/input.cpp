@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Controllers (SDL3 gamepads, Steam Input's virtual pads included), keyboard and mouse
 // on Linux, translated to XInput's layout and Windows key codes.
 #include "../input.h"

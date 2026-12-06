@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // A file mapped into memory, for whole disc images on PCs with little RAM
 // (runtime/mods/image_patch.cpp): the image and the patched copy are read and written

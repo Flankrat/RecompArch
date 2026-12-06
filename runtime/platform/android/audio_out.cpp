@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Audio output on Android through AAudio (audio/audio_out.h). One 48 kHz stereo output
 // stream; each source (the DSP's output, the disc's streamed audio, the Wii Remote speakers)
 // is converted to 48 kHz (linear interpolation) into a queue of its own, and AAudio's callback

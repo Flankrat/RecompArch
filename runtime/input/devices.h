@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The input devices that controller mappings read, as Dolphin's ControllerInterface: each PC
 // controller in a player slot ("Pad 1" .. "Pad 4", platform/input.h), and the keyboard with
 // the mouse buttons ("Keyboard"), and each controller a DSU server sends ("DSU 1".., with its

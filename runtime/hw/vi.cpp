@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Video Interface: beam timing and display interrupts (DI0-DI3).
 #include "hw.h"
 #include "../cpu/cpu.h"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "region.h"
 #include "game.h"
 #include "game_addrs.h"

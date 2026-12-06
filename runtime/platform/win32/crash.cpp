@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Crash reports and sampling profilers on Windows: vectored exception handler, dbghelp
 // symbols and RtlVirtualUnwind stack walks.
 #include "../../kernel/crash.h"
@@ -154,9 +155,9 @@ static LONG CrashReport(EXCEPTION_POINTERS* ep)
     }
     if (g_curThread)
         Crash_DumpContext(g_curThread->ctx);
-    // BKR_CRASH_DUMPMEM=1: the game's memory too (crash_dump/ next to the exe; game data, for
+    // RECOMP_CRASH_DUMPMEM=1: the game's memory too (crash_dump/ next to the exe; game data, for
     // debugging on one's own copy: what the crashing code was reading)
-    if (getenv("BKR_CRASH_DUMPMEM") && g_base)
+    if (getenv("RECOMP_CRASH_DUMPMEM") && g_base)
     {
         std::filesystem::path dir = Platform_UserDir() / "crash_dump";
         std::error_code ec;
@@ -313,7 +314,7 @@ static void IrqStallSampler()
     }
 }
 
-// BKR_SLOW_SAMPLE=1: the scheduler's timer thread calls this when the game thread has
+// RECOMP_SLOW_SAMPLE=1: the scheduler's timer thread calls this when the game thread has
 // not reacted to a due event for >3 ms (it is awake anyway, so timing is unchanged).
 // Records where the game thread is; logged every 30 s.
 static std::mutex s_slowMutex;
@@ -360,9 +361,9 @@ static void LogSlowGuest()
 
 void Crash_StartSamplers()
 {
-    if (getenv("BKR_SLOW_SAMPLE"))
+    if (getenv("RECOMP_SLOW_SAMPLE"))
         std::thread([] { for (;;) { Sleep(30000); LogSlowGuest(); } }).detach();
-    if (getenv("BKR_IRQ_STALLS")) std::thread(IrqStallSampler).detach();
+    if (getenv("RECOMP_IRQ_STALLS")) std::thread(IrqStallSampler).detach();
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_guestThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
 }
 

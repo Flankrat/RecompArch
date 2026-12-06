@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Ubershaders (ubershader.h): shadergen.cpp's vertex and pixel shaders with the GX state read
 // from constants instead of built in, as Dolphin's UberShaderVertex.cpp / UberShaderPixel.cpp
 // do for its own shader generators (VideoCommon/UberShaderCommon.cpp for the shared parts). The

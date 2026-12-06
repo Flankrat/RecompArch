@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Controllers (platform/input.h) with a keyboard fallback for player 1.
 #include "gamepad.h"
 #include "../config.h"

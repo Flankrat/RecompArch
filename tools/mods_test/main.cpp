@@ -330,7 +330,7 @@ static std::string ReadText(const fs::path& p)
 
 static void InstallTests()
 {
-    fs::path tmp = fs::temp_directory_path() / "bkr_mods_install_test";
+    fs::path tmp = fs::temp_directory_path() / "recomp_mods_install_test";
     std::error_code ec;
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "archives");
@@ -567,7 +567,7 @@ static void InstallTests()
 // --- what a hostile archive, API answer or edited install record can do
 static void HardeningTests()
 {
-    fs::path tmp = fs::temp_directory_path() / "bkr_mods_hardening_test";
+    fs::path tmp = fs::temp_directory_path() / "recomp_mods_hardening_test";
     std::error_code ec;
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp / "archives");
@@ -706,7 +706,7 @@ static void HardeningTests()
     CHECK(!r.ok && !fs::exists(t.modsDir / "Steal"));
 
     // RAR4 (stored) and RAR5 (compressed): libarchive's own test archives (it cannot write RAR)
-    fs::path data = BKR_MODS_TEST_DATA;
+    fs::path data = RECOMP_MODS_TEST_DATA;
     r = ModInstall_Archive(data / "rar4.rar", src(60, "Rar Four"), t);
     printf("  -> %s\n", r.message.c_str());
     CHECK(r.ok && r.modFolders.size() == 1 && ReadText(t.modsDir / "Rar Four" / "test.txt") == "test text document\r\n" &&
@@ -772,7 +772,7 @@ static bool Decode(const std::string& data, uint32_t& w, uint32_t& h, std::vecto
 
 static void ImageTests()
 {
-    fs::path dir = BKR_MODS_TEST_DATA;
+    fs::path dir = RECOMP_MODS_TEST_DATA;
     std::string png = ReadText(dir / "preview.png"), jpg = ReadText(dir / "preview.jpg");
     CHECK(png.size() > 100 && jpg.size() > 100);
     uint32_t w, h;

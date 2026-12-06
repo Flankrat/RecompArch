@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Raw HID access, for devices the engine talks to directly (real Wii Remotes,
 // runtime/input/wiimote_real.cpp). Windows: the Win32 HID API (platform/win32/hid.cpp);

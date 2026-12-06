@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // SHA-1 for checking installed game files (Windows: CNG; Linux: portable code).
 #include <cstddef>

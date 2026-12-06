@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // In-game notices (notices.h).
 #include "notices.h"
 #include "log.h"

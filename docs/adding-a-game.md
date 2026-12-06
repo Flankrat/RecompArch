@@ -229,7 +229,7 @@ Hooks also do things ordinary code doesn't, which the recompiled code follows:
 Code lists may also keep data in a module's code (Project+ stores pointers in unused parts of
 `sora_melee`). If that happens before the program first compares the module, the module
 counts as different and runs interpreted, without its compiled-in Gecko codes. Run with
-`BKR_DUMP_MISMATCH=1` to save the module as it was then, compare it with
+`RECOMP_DUMP_MISMATCH=1` to save the module as it was then, compare it with
 `out/<id>/relmods/<module>/image.bin`, and list the words in the recipe's `"module_data"`
 (`<module>:<stand-in address>`): they are left out of the comparison.
 
@@ -459,7 +459,7 @@ Where the picture comes from:
      (`files_<id>.inc`, `tools/gen_file_manifest.py`);
    - `sdk_names.txt`: the analysis (`tools/analyze.py`) and Dolphin's signature database
      (`tools/sigdb.py`; `out/totaldb.dsy`, downloaded from Dolphin's repository the first
-     time; `--dsy <file>` or `BKR_TOTALDB` to use another copy);
+     time; `--dsy <file>` or `RECOMP_TOTALDB` to use another copy);
    - optional, by hand: a decompilation's symbols. If the game has a decomp-toolkit project
      (`config/<ID>/symbols.txt` and `splits.txt`, e.g. doldecomp/brawl), check its licence
      allows copying addresses (CC0 does), then
@@ -587,7 +587,7 @@ The rest of this section is for modules inside archives (`.cvm`), compressed mod
 places such a module depends on its memory use, so it is found once per release, then every
 build links it from the install by itself:
 
-1. Run the game once with `BKR_DUMPMEM1=1` (MEM1 is written to `mem1_dump.bin` next to the
+1. Run the game once with `RECOMP_DUMPMEM1=1` (MEM1 is written to `mem1_dump.bin` next to the
    exe on the first call into code that isn't recompiled) and copy that to
    `out/<game ID>/mem1_dump.bin`.
 2. `RECOMP_GAME=<game> python tools/rel_dump.py <game ID>` prints the release's `"module"`
@@ -602,7 +602,7 @@ build-time link with the dump section by section.
 
 `.rso` modules (Black Knight's HOME menu, `files/hbm_part.rso`) link by symbol name against
 the disc's symbol table (`symbol_file`, a `.sel`), and live in MEM2: take the dump with
-`BKR_DUMPMEM2=1` (written to `mem2_dump.bin`), copy it to `out/<game ID>/mem2_dump.bin` and
+`RECOMP_DUMPMEM2=1` (written to `mem2_dump.bin`), copy it to `out/<game ID>/mem2_dump.bin` and
 run `tools/rso.py <game ID>`, which prints the entry. It has one more value, `stubs`: calls
 from MEM2 can't reach `main.dol` directly, so the game writes a 24-byte jump stub per
 exported symbol into a block below the module (`tools/rso_link.py` explains the layout).
@@ -744,6 +744,5 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
   report no controllers, so a game that talks to SI directly would see none.
 - `tools/tas/missions/`: the TAS mission scripts are Black Knight's (other games' TAS
   scripts live outside the repository).
-- The `BKR_*` environment variables and CMake options keep their names (debugging aids).
 - The README's detailed sections still describe Black Knight first. (The release
   workflow, which needed the upstream's private build-input repository, was removed.)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Which parts of a mod change the game's code, and whether the running program was built
 // with the mod as it is now. The rules are tools/code_mods.py's (the build's): a

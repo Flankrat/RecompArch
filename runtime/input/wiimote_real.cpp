@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Real Wii Remotes over HID. See wiimote_real.h; report layouts in wiimote_report.cpp.
 //
 // A manager thread (started the first time a player is set to Real Wii Remote) looks for

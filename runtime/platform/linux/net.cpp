@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // UDP sockets on Linux: BSD sockets (platform/net.h).
 #include "../net.h"
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game's window on Android (platform/window.h): the app's SurfaceView surface (an
 // ANativeWindow, NativeLibrary.surfaceChanged / surfaceDestroyed), drawn into with Vulkan
 // (VK_KHR_android_surface; the loader is the system's libvulkan.so).

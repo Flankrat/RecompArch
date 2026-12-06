@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The list of a game's Gecko codes the player can turn on and off: gecko/<game ID>.ini next
 // to the program, in Dolphin's game INI format ([Gecko] holds the codes, [Gecko_Enabled]

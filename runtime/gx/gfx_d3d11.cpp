@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The Direct3D 11 backend of gfx.h (Windows; Linux through dxvk-native). What used to be
 // written straight into renderer.cpp: textures, state objects, buffers, shader compilation
 // with D3DCompile (vkd3d-shader's reimplementation under Wine/dxvk-native), drawing.

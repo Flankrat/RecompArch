@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Custom texture packs in Dolphin's format (see hires.h).
 #include "hires.h"
 #include "gfx.h"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // MD5 of a file, to check mod downloads against GameBanana's checksums (Windows: CNG;
 // Linux: portable code).

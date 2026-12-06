@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Games of other cores (Xbox 360: cores/x360, Xbox: cores/xbox). Each is its own program,
 // built by that core's project, kept in cores/<console>/ next to this exe. The launcher

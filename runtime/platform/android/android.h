@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The Android platform (RECOMP_GFX=vulkan, NDK, arm64-v8a): the game runs inside the Kotlin
 // app (android/ in the repo), which owns the window, the input and the dialogs, as Dolphin's

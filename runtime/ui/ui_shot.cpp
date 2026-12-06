@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "ui_shot.h"
 
 #include <cstdio>

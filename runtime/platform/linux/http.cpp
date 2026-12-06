@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // HTTPS through the system's libcurl (every desktop distribution and SteamOS have it), loaded
 // with dlopen when the mod browser first needs it: the build needs no curl headers, and the
 // game runs without it (the mod browser then reports that it cannot use the network). The few

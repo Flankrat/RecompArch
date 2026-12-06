@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // SHA-1 (FIPS 180-4), plain C++.
 #include "../sha1.h"
 

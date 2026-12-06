@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // HLSL generation for the GX transform/lighting unit and the TEV pixel pipeline.
 // Semantics follow the hardware as documented by Dolphin's shader generators.
 #include "shadergen.h"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game's code as its own library (PPC_GAME_DLL): what the library needs besides the
 // recompiled code. It is built on the player's PC with only the bundled clang and lld
 // (tools/build_game_dll.py), with no C library: the variables the recompiled code shares
@@ -38,7 +39,7 @@ extern const char g_ppcCodeStamp[];
 // the C library would define this when floating point is used (MSVC's convention)
 int _fltused = 0;
 #endif
-#ifdef BKR_CALL_COUNTS
+#ifdef RECOMP_CALL_COUNTS
 // calls to every main.dol function (built with tools/build_game_dll.py --call-counts)
 uint32_t g_callCounts[PPC_CALL_COUNTS] = {};
 #endif
@@ -85,7 +86,7 @@ PPC_EXPORT const PPCGameModule* RecompGame_Init(const PPCHostApi* host)
 #define PPC_GUEST_ADDR(t, n, c) m.vars.n = (t*)&n;
     PPC_GUEST_VARS(PPC_GUEST_ADDR)
 #undef PPC_GUEST_ADDR
-#ifdef BKR_CALL_COUNTS
+#ifdef RECOMP_CALL_COUNTS
     m.callCounts = g_callCounts;
 #else
     m.callCounts = nullptr;

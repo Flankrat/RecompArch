@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Keyboard keys and mouse buttons are identified by Windows virtual-key codes everywhere
 // (config.ini names map to them in input/gamepad.cpp); other platforms translate.

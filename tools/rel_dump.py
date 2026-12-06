@@ -13,7 +13,7 @@ adds a release: it prints the recipe's "module" entry (base, bss, code_hash), af
 every build links the module from the disc itself (tools/modules.py, no dump needed). It
 also still writes the recompiler's input from the dump, for trying a module out:
 
-  1. run the game once with BKR_DUMPMEM1=1: on the first call into code that isn't
+  1. run the game once with RECOMP_DUMPMEM1=1: on the first call into code that isn't
      recompiled, the runtime writes MEM1 (24 MiB) to mem1_dump.bin next to the exe;
   2. copy it to out/<game ID>/mem1_dump.bin and run tools/build_generated.py.
 

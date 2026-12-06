@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // FIFO recordings, as Dolphin's FIFO Player: the GP's command stream of a few frames, with
 // the RAM it reads (display lists, vertex arrays, textures, palettes) and the GP's state when
 // the recording started, saved to a file and played back later without the game. A graphics

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Gecko code engine: reads Gecko code files and runs the codes once per frame, the way the
 // Gecko code handler on a real console does (it runs every enabled code again on every

@@ -11,7 +11,7 @@
 # AppImage is read-only.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-build=$root/build/linux-clang cache="" version="${BKR_VERSION:-}" stageOnly=0 appdir=""
+build=$root/build/linux-clang cache="" version="${RECOMP_VERSION:-}" stageOnly=0 appdir=""
 while getopts "b:c:v:SA:" o; do
     case $o in b) build=$OPTARG ;; c) cache=$OPTARG ;; v) version=$OPTARG ;; S) stageOnly=1 ;; A) appdir=$OPTARG ;; *) exit 2 ;; esac
 done
@@ -41,9 +41,9 @@ stage() {   # stage <AppDir>: everything except the shader cache
     cp "$build/vkd3d_build-prefix/src/vkd3d_build/LICENSE" "$lic/vkd3d-shader.txt"
     cp "$root/data/linux/licenses/dxvk.txt" "$lic/dxvk.txt"
     cp "$root/data/linux/licenses/nod.txt" "$lic/nod.txt"
-    cp "$build/deps/libarchive/src/bkr_libarchive/COPYING" "$lic/libarchive.txt"
-    cp "$build/deps/zlib/src/bkr_zlib/LICENSE" "$lic/zlib.txt"
-    cp "$build/deps/xz/src/bkr_lzma/COPYING.0BSD" "$lic/liblzma.txt"
+    cp "$build/deps/libarchive/src/recomp_libarchive/COPYING" "$lic/libarchive.txt"
+    cp "$build/deps/zlib/src/recomp_zlib/LICENSE" "$lic/zlib.txt"
+    cp "$build/deps/xz/src/recomp_lzma/COPYING.0BSD" "$lic/liblzma.txt"
     cp "$build/licenses/nlohmann-json-LICENSE.MIT.txt" "$lic/nlohmann-json.txt"
 }
 

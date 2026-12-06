@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Launcher shown on every start: game data status (install / repair from the disc image,
 // full file check), settings, and Play. Its own small window and D3D11 device; both are
 // gone before the game creates its window.
@@ -61,9 +62,9 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const 
 
 namespace
 {
-// test aid: BKR_UI_SHOT_KEYS=<ImGui key names, comma-separated> (e.g. "DownArrow,Space" or
+// test aid: RECOMP_UI_SHOT_KEYS=<ImGui key names, comma-separated> (e.g. "DownArrow,Space" or
 // "GamepadDpadDown,GamepadFaceDown") presses those keys one after the other before the
-// screenshot (from BKR_UI_SHOT_KEYS_DELAY seconds, default 1), to check keyboard and
+// screenshot (from RECOMP_UI_SHOT_KEYS_DELAY seconds, default 1), to check keyboard and
 // controller navigation
 void ShotKeys()
 {
@@ -71,9 +72,9 @@ void ShotKeys()
     static uint64_t start = 0;
     if (!start)
     {
-        const char* delay = getenv("BKR_UI_SHOT_KEYS_DELAY");
+        const char* delay = getenv("RECOMP_UI_SHOT_KEYS_DELAY");
         start = Platform_TickMs() + (delay ? atoi(delay) : 1) * 1000ull;
-        if (const char* list = getenv("BKR_UI_SHOT_KEYS"))
+        if (const char* list = getenv("RECOMP_UI_SHOT_KEYS"))
         {
             std::string name;
             for (const char* c = list;; c++)
@@ -111,7 +112,7 @@ HANDLE s_frameWait = nullptr;
 UINT s_swapFlags = 0;
 ID3D11RenderTargetView* s_rtv = nullptr;
 bool s_quit = false;
-bool s_quitAtStart = false;   // (test aid: BKR_UI_UPDATE=install, after the update)
+bool s_quitAtStart = false;   // (test aid: RECOMP_UI_UPDATE=install, after the update)
 
 // Waits up to ms for the handle (or just the time, with none), and on Windows also wakes for
 // the window's messages: Windows calls a window "Not responding" when its thread stays in
@@ -527,8 +528,8 @@ void DrawBuild(State& st)
         std::string why;
         bool can = rel && GameBuild_Available(why);
         ImGui::BeginDisabled(!can || st.verifying || b.running);
-        // test aid: BKR_UI_BUILD=1 starts the build as if the button was clicked (once)
-        static bool autoBuild = getenv("BKR_UI_BUILD") != nullptr;
+        // test aid: RECOMP_UI_BUILD=1 starts the build as if the button was clicked (once)
+        static bool autoBuild = getenv("RECOMP_UI_BUILD") != nullptr;
         bool start = can && autoBuild && !b.running;
         if (start) autoBuild = false;
         const char* label = st.outdated || st.moduleDump               ? "Build it again"
@@ -592,9 +593,9 @@ void DrawModSetup(State& st)
         else
             ImGui::TextDisabled("To update %s, download its newer Wii version (a .zip) and choose it here; your "
                                 "saves stay.", mod.name);
-        // test aid: BKR_UI_SETUP_ZIP=<zip> sets it up as if that file was chosen (once, from
+        // test aid: RECOMP_UI_SETUP_ZIP=<zip> sets it up as if that file was chosen (once, from
         // the base install while the mod isn't set up)
-        static const char* autoZip = getenv("BKR_UI_SETUP_ZIP");
+        static const char* autoZip = getenv("RECOMP_UI_SETUP_ZIP");
         fs::path zip;
         bool start = autoZip && onBase && !installed && !b.running;
         if (start)
@@ -1922,7 +1923,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // hub's dialogs, menus and pop-ups open as windows of their own over it (as Dolphin's
     // dialogs); otherwise they stay inside it as before. Not for the screenshot test aid,
     // which captures this window alone.
-    if (!getenv("BKR_UI_SHOT")) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    if (!getenv("RECOMP_UI_SHOT")) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.ConfigViewportsNoTaskBarIcon = true;
     std::string font = Platform_UiFont();
     if (!font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
@@ -1956,9 +1957,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // what an update did last time (a failed one: its window says so), its folder removed;
     // then a newer release, looked for in the background (a release build, unless Help >
     // "Check for updates at start" is off; the status bar says when there is one).
-    // Test aid: BKR_UI_UPDATE=check checks in any build; =install also downloads what it finds
+    // Test aid: RECOMP_UI_UPDATE=check checks in any build; =install also downloads what it finds
     // and restarts through RecompArch-Updater, and the program it starts quits.
-    static const char* updateTest = getenv("BKR_UI_UPDATE");
+    static const char* updateTest = getenv("RECOMP_UI_UPDATE");
     if (kGameCount > 1)
     {
         std::string failed = Updater_CleanUp();
@@ -1969,7 +1970,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
         else if (!failed.empty())
             st.updateOpen = true;
-        else if (updateTest || (g_config.checkUpdates && Updater_IsReleaseBuild() && !getenv("BKR_UI_SHOT")))
+        else if (updateTest || (g_config.checkUpdates && Updater_IsReleaseBuild() && !getenv("RECOMP_UI_SHOT")))
             Updater_StartCheck(updateTest != nullptr);
         if (updateTest) st.updateOpen = true;
     }
@@ -1977,28 +1978,28 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // crash reports waiting for an answer: the hub's status bar says so (Help > Reports)
     st.reports = ReportSend_Pending();
     st.reportsRead = true;
-    // test aid: BKR_UI_SHOT=<file.bmp> saves the launcher (BKR_UI_SHOT_TAB=settings or mods:
-    // that tab) and quits, without asking for a disc image; BKR_UI_SHOT_WAIT=<seconds>
+    // test aid: RECOMP_UI_SHOT=<file.bmp> saves the launcher (RECOMP_UI_SHOT_TAB=settings or mods:
+    // that tab) and quits, without asking for a disc image; RECOMP_UI_SHOT_WAIT=<seconds>
     // waits that long first (downloads in the Mods tab)
-    const char* shot = getenv("BKR_UI_SHOT");
-    const char* shotWait = getenv("BKR_UI_SHOT_WAIT");
+    const char* shot = getenv("RECOMP_UI_SHOT");
+    const char* shotWait = getenv("RECOMP_UI_SHOT_WAIT");
     ULONGLONG shotAt = Platform_TickMs() + (shotWait ? atoi(shotWait) : 0) * 1000ull;
-    const char* shotTab = getenv("BKR_UI_SHOT_TAB");
-    // test aid: BKR_UI_VIEW=grid starts the hub's game list as a grid
-    if (const char* v = getenv("BKR_UI_VIEW"); v && !strcmp(v, "grid")) st.view = GameListView::Grid;
-    // test aid: BKR_UI_PROPS=1 opens the chosen game's Properties window
-    if (getenv("BKR_UI_PROPS")) st.propsOpen = true;
-    // test aid: BKR_UI_CONFIG=1 opens Options > Configuration
-    if (getenv("BKR_UI_CONFIG")) OpenConfiguration(st);
-    // test aid: BKR_UI_CONTROLLERS=1 opens Options > Controllers
-    if (getenv("BKR_UI_CONTROLLERS")) st.controllersOpen = true;
+    const char* shotTab = getenv("RECOMP_UI_SHOT_TAB");
+    // test aid: RECOMP_UI_VIEW=grid starts the hub's game list as a grid
+    if (const char* v = getenv("RECOMP_UI_VIEW"); v && !strcmp(v, "grid")) st.view = GameListView::Grid;
+    // test aid: RECOMP_UI_PROPS=1 opens the chosen game's Properties window
+    if (getenv("RECOMP_UI_PROPS")) st.propsOpen = true;
+    // test aid: RECOMP_UI_CONFIG=1 opens Options > Configuration
+    if (getenv("RECOMP_UI_CONFIG")) OpenConfiguration(st);
+    // test aid: RECOMP_UI_CONTROLLERS=1 opens Options > Controllers
+    if (getenv("RECOMP_UI_CONTROLLERS")) st.controllersOpen = true;
     // The hub's first start (nothing installed, no game folders): a welcome window that says
     // how it works and offers a whole folder of disc images first, rather than a file dialog
     // for one image with no explanation. A one-game program, or a damaged install, still asks
     // for the image straight away.
     bool firstHubStart = kGameCount > 1 && st.installs.empty() && Library_Folders().empty();
-    // (test aid: BKR_UI_WELCOME=1 shows it in a screenshot run too)
-    st.welcomeOpen = firstHubStart && (!shot || getenv("BKR_UI_WELCOME"));
+    // (test aid: RECOMP_UI_WELCOME=1 shows it in a screenshot run too)
+    st.welcomeOpen = firstHubStart && (!shot || getenv("RECOMP_UI_WELCOME"));
     st.promptInstall = st.status != DataStatus::Ok && st.status != DataStatus::OtherVersion && !shot && !(kGameCount > 1 && st.installs.empty());
 
     // the hub plays games in their own process and stays open (hub_game.h): settings and
@@ -2008,13 +2009,13 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     SettingsUI_SetLiveHook(HubGame_SettingsChanged);
     Mapping_SetSavedHook(HubGame_ControllersChanged);
     const ImGuiConfigFlags navFlags = io.ConfigFlags;
-    // test aid: BKR_UI_HUBTEST="<seconds>:<action>,..." drives the hub's game from the
+    // test aid: RECOMP_UI_HUBTEST="<seconds>:<action>,..." drives the hub's game from the
     // launcher: play, pause, resume, screenshot (the game's), fullscreen, reset, stop, quit,
     // config / controllers / close-dialogs (the hub's windows), and shot (the hub's window to
-    // BKR_UI_HUBTEST_SHOT<n>.bmp); seconds from the start
+    // RECOMP_UI_HUBTEST_SHOT<n>.bmp); seconds from the start
     struct HubStep { uint64_t at; std::string what; };
     std::vector<HubStep> hubSteps;
-    if (const char* v = getenv("BKR_UI_HUBTEST"))
+    if (const char* v = getenv("RECOMP_UI_HUBTEST"))
     {
         std::string all = v;
         uint64_t t0 = Platform_TickMs();
@@ -2103,9 +2104,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             waitStart = 0;
         }
 #endif
-        // test aid: BKR_UI_TEST_HANG=<seconds> stops this thread that long once (the "Not
+        // test aid: RECOMP_UI_TEST_HANG=<seconds> stops this thread that long once (the "Not
         // responding" watch, Crash_WatchWindowThread)
-        if (static const char* th = getenv("BKR_UI_TEST_HANG"); th && *th)
+        if (static const char* th = getenv("RECOMP_UI_TEST_HANG"); th && *th)
         {
             static int testFrames = 0;
             if (++testFrames == 60) Platform_SleepMs(atoi(th) * 1000);
@@ -2152,7 +2153,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
         // the game inside this window: everything the hub opens is a window of its own (else
         // the game's window, a child of this one, would cover it); its fullscreen requests
-        static const bool forceOwnWindows = getenv("BKR_UI_OWN_WINDOWS") != nullptr;   // test aid
+        static const bool forceOwnWindows = getenv("RECOMP_UI_OWN_WINDOWS") != nullptr;   // test aid
         io.ConfigViewportsNoAutoMerge = HubGame_Embedded() || forceOwnWindows;
         if (int fs = HubGame_TakeFullscreenRequest(); fs >= 0) UiWindow_SetFullscreen(fs == 1);
         if (!HubGame_Embedded() && UiWindow_Fullscreen()) UiWindow_SetFullscreen(false);   // (its game ended)
@@ -2257,7 +2258,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (hubShotNow)
         {
             hubShotNow = false;
-            const char* base = getenv("BKR_UI_HUBTEST_SHOT");
+            const char* base = getenv("RECOMP_UI_HUBTEST_SHOT");
             if (base) UI_SaveBoundTarget(s_dev, s_ctx, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
         }
         if (shot && ++frames > 5 && Platform_TickMs() >= shotAt)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The hub's game list (launcher.cpp): every installed game in a sortable table or a grid of
 // tiles, like Dolphin's game list, instead of one drop-down. Picking a game shows its details
 // (status, build, Play, its settings and mods) next to the list.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Pictures for the hub's game list of games whose code isn't built yet (a built game has the
 // icon tools/game_icon.py made next to its code). GameCube discs carry a 96x32 banner in
 // opening.bnr (the picture the GameCube's memory card screen shows); it is read from the

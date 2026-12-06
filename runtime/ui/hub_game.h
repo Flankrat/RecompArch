@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game the hub plays, as Dolphin's main window keeps running beside its render window:
 // Play starts this program again for the game (--hub-child), in its own window, and the hub
 // stays open to pause, stop or reset it, take a screenshot, toggle fullscreen, and change its

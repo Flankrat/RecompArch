@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Experimental games: installed GameCube/Wii discs without a built-in recipe (local_games.h).
 #include "local_games.h"
 #include "releases.h"

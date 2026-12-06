@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Wii Remote connections on Linux through BlueZ's kernel sockets (platform/bluetooth.h), as
 // Dolphin's Source/Core/Core/HW/WiimoteReal/IONix.cpp: an HCI inquiry finds devices in
 // pairing mode, the ones that are Wii Remotes (their class of device, or their name) get

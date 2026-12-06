@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The Classic Controller, as Dolphin's "Classic" extension of an emulated Wii Remote: which
 // extension a remote has (Wii Remote mapping window: Extension), the Classic Controller's
 // controls and mapping (mapping.h), and what it does each moment. A remote whose Classic

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // PNG through SDL3's built-in loader and writer (web images: image_decode.cpp).
 #include "../image.h"
 

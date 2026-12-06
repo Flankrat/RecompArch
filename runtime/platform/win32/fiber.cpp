@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Guest thread fibers: Windows fibers.
 #include "../fiber.h"
 

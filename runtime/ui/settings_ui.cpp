@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "achievements_ui.h"
 #include "settings_ui.h"
 #include "../platform/platform.h"
@@ -376,8 +377,8 @@ void VideoTab(SettingsHost host)
     // chosen game's
     bool gcWii = (AppInfo::kHasGameCube || AppInfo::kHasWii) && (g_uiAllConsoles || (UiGcWii() && !ExternalGame()));
     bool x360 = AppInfo::kHasXbox360 && (g_uiAllConsoles || UiXbox360());
-    // test aid: BKR_UI_SHOT_DISPLAYTAB=<tab name> opens that Display tab first (UI screenshots)
-    static const char* shotTab = getenv("BKR_UI_SHOT_DISPLAYTAB");
+    // test aid: RECOMP_UI_SHOT_DISPLAYTAB=<tab name> opens that Display tab first (UI screenshots)
+    static const char* shotTab = getenv("RECOMP_UI_SHOT_DISPLAYTAB");
     static int shotFrames = 0;
     bool shot = shotTab && shotFrames++ < 2;
     auto pick = [&](const char* name) { return shot && !_stricmp(shotTab, name) ? ImGuiTabItemFlags_SetSelected : 0; };
@@ -743,7 +744,7 @@ void Page(SettingsHost host, void (*draw)(SettingsHost), float helpH)
     // flattened: Down from the tabs goes straight to the first setting
     ImGui::BeginChild("page", ImVec2(0, -helpH), ImGuiChildFlags_NavFlattened);
     draw(host);
-    static const bool shotBottom = getenv("BKR_UI_SHOT_BOTTOM") != nullptr;   // test aid
+    static const bool shotBottom = getenv("RECOMP_UI_SHOT_BOTTOM") != nullptr;   // test aid
     if (shotBottom) ImGui::SetScrollY(ImGui::GetScrollMaxY());
     ImGui::EndChild();
 }
@@ -800,8 +801,8 @@ void SettingsUI_Draw(SettingsHost host)
             // (a game's own options: not in the global settings)
             if (!g_uiAllConsoles && GameOptions_Count()) tabs.push_back({ "Game options", OptionsTab });
         }
-        // test aid: BKR_UI_SHOT_SUBTAB=<tab name> opens that tab first (UI screenshots)
-        static const char* shotTab = getenv("BKR_UI_SHOT_SUBTAB");
+        // test aid: RECOMP_UI_SHOT_SUBTAB=<tab name> opens that tab first (UI screenshots)
+        static const char* shotTab = getenv("RECOMP_UI_SHOT_SUBTAB");
         static int shotFrames = 0;
         bool shot = shotTab && shotFrames++ < 2;
         static int selected = 0;

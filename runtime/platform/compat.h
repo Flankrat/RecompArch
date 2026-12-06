@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The MSVC runtime names the shared code uses (byte swaps, *_s functions, _wfopen), for
 // other platforms. On Windows this is <intrin.h> and <share.h>; elsewhere it is force-included

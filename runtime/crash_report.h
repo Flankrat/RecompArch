@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Crash reports: one folder per time the program ended abnormally, with everything that
 // helps to find out why and that can be shared: what happened, the program and game

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Guest CPU state and the primitives used by recompiled code.
 
@@ -401,7 +402,7 @@ struct PPCHostOverride
 // address. The library owns them (game_dll_support.cpp); the TAS "calls" command reads them
 // through PPCGameModule::callCounts.
 #define PPC_CALL_COUNTS 0x200000
-#if defined(PPC_GAME_DLL) && defined(BKR_CALL_COUNTS)
+#if defined(PPC_GAME_DLL) && defined(RECOMP_CALL_COUNTS)
 extern "C" uint32_t g_callCounts[PPC_CALL_COUNTS];
 #define PPC_COUNT_CALL(a) do { if ((a) - 0x80000000u < 0x00800000u) g_callCounts[((a) - 0x80000000u) >> 2]++; } while (0)
 #else

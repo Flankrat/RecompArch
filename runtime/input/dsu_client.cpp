@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // DSU client (dsu_client.h). The protocol is cemuhook's, as Dolphin speaks it
 // (DualShockUDPClient/DualShockUDPProto.h): every message starts with a 16-byte header
 // ("DSUC" from a client, "DSUS" from a server; protocol version 1001; the message's length

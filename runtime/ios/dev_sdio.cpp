@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The SD card slot, /dev/sdio/slot0: a card image (sd.raw in the game's data folder, made by
 // tools/sd_image.py from its sd/ folder) the game's own FAT driver reads and writes a block
 // at a time, through the SD commands IOS passes on. Without an image the slot is there but

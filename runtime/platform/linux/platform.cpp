@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Process, paths, time, threads and dialogs on Linux (POSIX; SDL3 for message boxes), and on
 // Android (the same POSIX code; the app's folder, its dialogs and its threads come from the
 // Kotlin app instead of SDL: platform/android/android.h).

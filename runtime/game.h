@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The games this exe can play. Every recipe (recipes/<console>/<game>/recipe.json) is built in
 // (CMake generates the table, game_registry.cpp); the installed disc's game ID picks the

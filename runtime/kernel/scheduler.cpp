@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "scheduler.h"
 #include "threads.h"
 #include "../cpu/cpu.h"
@@ -160,8 +161,8 @@ static void TimerThread()
         uint64_t left = Timebase_HostTicksUntil(next);
         if (next <= now)
         {
-            // BKR_SLOW_SAMPLE diagnostics: the game thread has not taken a due event for >3 ms
-            static const bool sample = getenv("BKR_SLOW_SAMPLE") != nullptr;
+            // RECOMP_SLOW_SAMPLE diagnostics: the game thread has not taken a due event for >3 ms
+            static const bool sample = getenv("RECOMP_SLOW_SAMPLE") != nullptr;
             if (sample)
             {
                 static uint64_t sampledFor = 0;

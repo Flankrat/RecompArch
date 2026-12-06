@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // DXBC container fixups for bytecode from Wine's d3dcompiler (see dxbc_fixup.h).
 #include "dxbc_fixup.h"
 

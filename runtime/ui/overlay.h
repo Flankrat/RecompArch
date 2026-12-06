@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // In-game notices (Dear ImGui) drawn over the game: the interpreter-fallback notice
 // (cpu/discovered.h) that tells the player to rebuild the game's code. Settings, controllers

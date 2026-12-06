@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Operating system services used by the runtime. Each platform implements them once:
 // platform/win32 (Win32 API) and platform/linux (POSIX and SDL3).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "releases.h"
 #include "local_games.h"
 #include "game.h"

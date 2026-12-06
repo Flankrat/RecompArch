@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The window icon on Linux: the game's picture, made from its banner when its code was
 // built and put next to its library as game_code/<game>.png (tools/game_icon.py,
 // tools/build_game_dll.py); without one RecompArch's own, recomparch.png next to the

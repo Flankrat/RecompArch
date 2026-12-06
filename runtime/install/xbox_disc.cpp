@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Xbox / Xbox 360 game discs for the installer (xbox_disc.h). Format notes:
 //   XDVDFS (the game partition): sectors of 2048 bytes. Sector 32 of the partition is the
 //   volume descriptor: "MICROSOFT*XBOX*MEDIA" (20 bytes), the root directory's sector and

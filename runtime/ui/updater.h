@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Updates from the project's GitHub releases (the hub; Help > Check for updates), the way
 // Dolphin's updater works: the release lists every program file with its SHA-256; the hub

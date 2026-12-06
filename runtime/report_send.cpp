@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Sending a report the player chose to send (report_send.h).
 #include "report_send.h"
 #include "app_info.h"
@@ -96,7 +97,7 @@ std::string Dsn()
 {
     // SENTRY_DSN: another project, for a test; else the one the program was built with
     if (const char* env = std::getenv("SENTRY_DSN"); env && *env) return env;
-    return BKR_SENTRY_DSN;
+    return RECOMP_SENTRY_DSN;
 }
 
 // The game ID inside report.txt's "Game: Title (GGTE01 USA, recipe xggte)"

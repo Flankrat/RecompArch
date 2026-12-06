@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Dolphin's per-game needs (dolphin_flags.h): a table made from its GameSettings files.
 #include "dolphin_flags.h"
 

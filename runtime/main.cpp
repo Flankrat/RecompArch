@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // RecompArch (based on BlackKnightRecomp): statically recompiled Sonic and the Black Knight (USA RENE8P,
 // Europe RENP8P, Japan RENJ8P; the installed disc picks the recompiled code)
 #include "log.h"

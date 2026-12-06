@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game's picture in its window, the same for every backend (video.h).
 #include "video.h"
 #include "../config.h"

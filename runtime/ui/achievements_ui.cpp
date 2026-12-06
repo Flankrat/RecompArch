@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The hub's Tools > RetroAchievements window (achievements_ui.h): turning achievements on,
 // logging in and out. As Dolphin's Tools > Achievements settings tab, without hardcore.
 #include "achievements_ui.h"

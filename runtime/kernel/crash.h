@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Crash reports, the watchdog and the sampling profilers (kernel/crash.cpp, and the
 // platform parts in platform/*/crash.cpp).
@@ -19,7 +20,7 @@ void Crash_DumpThreads();
 void Crash_StartWatchdog();
 
 // platform
-void Crash_StartSamplers();             // BKR_SLOW_SAMPLE/BKR_IRQ_STALLS; remembers the guest thread
+void Crash_StartSamplers();             // RECOMP_SLOW_SAMPLE/RECOMP_IRQ_STALLS; remembers the guest thread
 bool Crash_GuestThreadKnown();
 uintptr_t Crash_SampleGuestPC();        // where the guest thread is right now
 void Crash_SetGxThread();               // called on the GX thread (--profile-gx)

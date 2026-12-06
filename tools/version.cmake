@@ -1,8 +1,8 @@
-# Writes VERSION_OUT, the build's version string: BKR_VERSION from the environment (whoever
+# Writes VERSION_OUT, the build's version string: RECOMP_VERSION from the environment (whoever
 # packages a release sets it to the tag, e.g. v0.1.5), else `git describe`, else "dev". Runs on every
 # build but only rewrites the file when the version changed.
-if(NOT "$ENV{BKR_VERSION}" STREQUAL "")
-    set(version "$ENV{BKR_VERSION}")
+if(NOT "$ENV{RECOMP_VERSION}" STREQUAL "")
+    set(version "$ENV{RECOMP_VERSION}")
 else()
     execute_process(COMMAND git describe --tags --always --dirty
                     WORKING_DIRECTORY "${SOURCE_DIR}"

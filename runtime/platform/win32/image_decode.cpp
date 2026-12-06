@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The mod browser's web images through the Windows Imaging Component.
 #include "../image.h"
 

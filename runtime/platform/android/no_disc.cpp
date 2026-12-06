@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Disc images on Android: not yet. The installer (install/install.cpp, wii_key.cpp) reads them
 // with nod, a Rust library built for Windows and Linux x86-64 only so far; until it is built for
 // Android (arm64), games are installed elsewhere and copied over, and these answer "no".

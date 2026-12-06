@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // In-game notices (overlay.h).
 #include "overlay.h"
 #include "settings_ui.h"

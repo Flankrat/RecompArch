@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // High-level replacement for the GameCube controller library (PAD), for games that read
 // GameCube controllers (Sonic Riders: Zero Gravity). When the recipe lists these functions,
 // they are replaced: a controller is reported for every connected host gamepad, with its

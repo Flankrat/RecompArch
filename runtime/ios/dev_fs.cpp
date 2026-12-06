@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // /dev/fs and NAND file access, backed by a host directory.
 #include "../config.h"
 #include "ios.h"

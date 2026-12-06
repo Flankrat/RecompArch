@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game's side of the Kotlin app (android.h): io.github.flankrat.recomparch.NativeLibrary's
 // native methods, and the app's methods the game calls back (message boxes). The game runs in
 // a process of its own (the app's ":game" process, GameActivity), so ending it (exit) never

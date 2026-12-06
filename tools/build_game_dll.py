@@ -197,7 +197,7 @@ def main():
     if os.environ.get('RECOMP_CLANG_RESOURCE_DIR'):
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
     if a.call_counts:   # (part of the flags signature: switching it compiles everything again)
-        flags.append('-DBKR_CALL_COUNTS')
+        flags.append('-DRECOMP_CALL_COUNTS')
     srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), write_stamp(gen, a.runtime, objs)]
 
     # flags changed (another compiler, another runtime folder): everything again

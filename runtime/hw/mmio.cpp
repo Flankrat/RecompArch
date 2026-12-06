@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Memory-mapped I/O dispatch for 0xC8000000-0xCDFFFFFF.
 #include <atomic>
 #include "hw.h"
@@ -117,8 +118,8 @@ static void UnmappedRead(uint32_t ea, int bits)
     extern volatile uint32_t g_interpPC;
     LOG_WARN("MMIO read{} from unmapped {:08x} (lr={:08x}; {}; interpreter last at {:08x})", bits, ea,
              g_curThread ? g_curThread->ctx.lr : 0, where.empty() ? "no recompiled caller" : where, (uint32_t)g_interpPC);
-    // BKR_MMIO_CONTEXT=1: the guest registers too, the first time (which one held the pointer)
-    static const bool ctxDump = getenv("BKR_MMIO_CONTEXT") != nullptr;
+    // RECOMP_MMIO_CONTEXT=1: the guest registers too, the first time (which one held the pointer)
+    static const bool ctxDump = getenv("RECOMP_MMIO_CONTEXT") != nullptr;
     if (ctxDump && n == 1 && g_curThread) Crash_DumpContext(g_curThread->ctx);
 }
 

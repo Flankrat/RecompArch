@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "mod_install.h"
 #include "mods.h"
 #include "patch_apply.h"

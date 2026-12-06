@@ -266,30 +266,30 @@ if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(nod_prebuilt)
     find_package(nod REQUIRED CONFIG PATHS ${nod_prebuilt_SOURCE_DIR} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
-    add_library(bkr_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
+    add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/xbox_disc.cpp
                               runtime/install/wii_key.cpp ${GAME_REGISTRY})
-    target_include_directories(bkr_installer PUBLIC runtime)
-    target_link_libraries(bkr_installer PUBLIC nod::nod_static bkr_rcheevos)
+    target_include_directories(recomp_installer PUBLIC runtime)
+    target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
     if(WIN32)
-        target_compile_definitions(bkr_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
-        target_sources(bkr_installer PRIVATE runtime/platform/win32/sha1.cpp)
+        target_compile_definitions(recomp_installer PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_sources(recomp_installer PRIVATE runtime/platform/win32/sha1.cpp)
         # (the Rust standard library nod is built with waits on addresses: WaitOnAddress)
-        target_link_libraries(bkr_installer PUBLIC synchronization)
+        target_link_libraries(recomp_installer PUBLIC synchronization)
     else()
-        target_compile_options(bkr_installer PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
-        target_sources(bkr_installer PRIVATE runtime/platform/linux/sha1.cpp)
-        target_link_libraries(bkr_installer PUBLIC pthread dl m)
+        target_compile_options(recomp_installer PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_sources(recomp_installer PRIVATE runtime/platform/linux/sha1.cpp)
+        target_link_libraries(recomp_installer PUBLIC pthread dl m)
     endif()
     if(MSVC_FRONTEND)
-        target_compile_options(bkr_installer PRIVATE /EHsc /utf-8)
+        target_compile_options(recomp_installer PRIVATE /EHsc /utf-8)
         # nod's C dependencies are built against the DLL runtime; we link the static one
-        target_link_options(bkr_installer INTERFACE /NODEFAULTLIB:msvcrt /IGNORE:4217)
+        target_link_options(recomp_installer INTERFACE /NODEFAULTLIB:msvcrt /IGNORE:4217)
     endif()
 
     # recomparch_install <image>: installs game/extracted/DATA before the first build_generated.py
     add_executable(recomparch_install tools/recomparch_install/main.cpp)
-    target_link_libraries(recomparch_install PRIVATE bkr_installer)
+    target_link_libraries(recomparch_install PRIVATE recomp_installer)
     if(WIN32)
         target_sources(recomparch_install PRIVATE data/icons/recomparch.rc)   # RecompArch's icon
     endif()
@@ -373,7 +373,7 @@ if(WIN32 OR LINUX)
             add_executable(${t} tools/patch_test/main.cpp runtime/mods/patch_apply.cpp runtime/mods/file_map.cpp)
         endif()
         target_include_directories(${t} PRIVATE runtime)
-        target_link_libraries(${t} PRIVATE bkr_xdelta)
+        target_link_libraries(${t} PRIVATE recomp_xdelta)
         if(MSVC_FRONTEND)
             target_compile_options(${t} PRIVATE /EHsc /utf-8 /std:c++latest)
             target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -387,9 +387,9 @@ if(WIN32 OR LINUX)
 
     # recomparch_mods_test: checks the mod overlay of the disc layer on a synthetic disc (tools/mods_test)
     if(WIN32)
-        set(BKR_PLATFORM_DIR runtime/platform/win32)
+        set(RECOMP_PLATFORM_DIR runtime/platform/win32)
     else()
-        set(BKR_PLATFORM_DIR runtime/platform/linux)
+        set(RECOMP_PLATFORM_DIR runtime/platform/linux)
     endif()
     add_executable(recomparch_mods_test tools/mods_test/main.cpp runtime/ios/disc.cpp runtime/mods/mods.cpp
                                  runtime/install/releases.cpp runtime/install/local_games.cpp runtime/install/verify.cpp
@@ -398,17 +398,17 @@ if(WIN32 OR LINUX)
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
-                                 ${BKR_PLATFORM_DIR}/http.cpp ${BKR_PLATFORM_DIR}/image_decode.cpp
-                                 ${BKR_PLATFORM_DIR}/sha1.cpp)
+                                 ${RECOMP_PLATFORM_DIR}/http.cpp ${RECOMP_PLATFORM_DIR}/image_decode.cpp
+                                 ${RECOMP_PLATFORM_DIR}/sha1.cpp)
     # nod: --install --image applies a whole-image patch for real
-    target_link_libraries(recomparch_mods_test PRIVATE bkr_archive bkr_json bkr_xdelta nod::nod_static bkr_rcheevos)
+    target_link_libraries(recomparch_mods_test PRIVATE recomp_archive recomp_json recomp_xdelta nod::nod_static recomp_rcheevos)
     target_include_directories(recomparch_mods_test PRIVATE runtime)
-    target_compile_definitions(recomparch_mods_test PRIVATE BKR_MODS_TEST_DATA="${CMAKE_SOURCE_DIR}/tools/mods_test/data")
+    target_compile_definitions(recomparch_mods_test PRIVATE RECOMP_MODS_TEST_DATA="${CMAKE_SOURCE_DIR}/tools/mods_test/data")
     if(WIN32)
         target_link_libraries(recomparch_mods_test PRIVATE winhttp bcrypt shell32 windowscodecs ole32 synchronization)
         target_compile_definitions(recomparch_mods_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     else()
-        target_link_libraries(recomparch_mods_test PRIVATE dl pthread m)   # as bkr_installer: nod needs them
+        target_link_libraries(recomparch_mods_test PRIVATE dl pthread m)   # as recomp_installer: nod needs them
         target_link_options(recomparch_mods_test PRIVATE -static-libstdc++ -static-libgcc)   # as the game: runs on older systems
         target_compile_options(recomparch_mods_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
     endif()
@@ -424,20 +424,20 @@ elseif(ANDROID)
     # folder, as the fork's release workflow does for Windows/Linux). Without it: the game list
     # and checks only (platform/android/no_disc.cpp answers "no disc images").
     set(RECOMP_NOD_ANDROID "" CACHE PATH "libnod for Android arm64: its install folder (with lib/cmake/nod); empty: no installer")
-    set(BKR_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
+    set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
                            runtime/install/xbox_disc.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
-        add_library(bkr_installer STATIC ${BKR_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)
-        target_link_libraries(bkr_installer PUBLIC nod::nod_static log dl m)
+        add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/install/install.cpp runtime/install/wii_key.cpp)
+        target_link_libraries(recomp_installer PUBLIC nod::nod_static log dl m)
         message(STATUS "Android: disc installer with nod from ${RECOMP_NOD_ANDROID}")
     else()
-        add_library(bkr_installer STATIC ${BKR_INSTALL_COMMON} runtime/platform/android/no_disc.cpp)
+        add_library(recomp_installer STATIC ${RECOMP_INSTALL_COMMON} runtime/platform/android/no_disc.cpp)
         message(STATUS "Android: no disc installer (RECOMP_NOD_ANDROID not set)")
     endif()
-    target_include_directories(bkr_installer PUBLIC runtime)
-    target_link_libraries(bkr_installer PUBLIC bkr_rcheevos)
-    target_compile_options(bkr_installer PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+    target_include_directories(recomp_installer PUBLIC runtime)
+    target_link_libraries(recomp_installer PUBLIC recomp_rcheevos)
+    target_compile_options(recomp_installer PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
     include(cmake/mod_deps.cmake)
 endif()
 
@@ -666,7 +666,7 @@ if(WIN32)
 elseif(ANDROID)
     # Android: the POSIX files of platform/linux, and platform/android for what SDL does there
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/android/*.cpp)
-    list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/no_disc[.]cpp$")   # (in bkr_installer)
+    list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/no_disc[.]cpp$")   # (in recomp_installer)
     foreach(f platform fiber memory net md5 host_info crash image_decode)   # (http: platform/android's)
         list(APPEND PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/runtime/platform/linux/${f}.cpp)
     endforeach()
@@ -677,7 +677,7 @@ elseif(ANDROID)
 else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()
-list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")   # in bkr_installer
+list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")   # in recomp_installer
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 # The game's renderers (gx/gfx.h's backends), all in the one program and chosen when the game
 # starts (Display > GameCube / Wii > Backend, as Dolphin's; Auto takes the first one this
@@ -752,46 +752,46 @@ if(GENERATED_GAMES AND RECOMP_BUILD_GAME_CODE)
     endif()
 endif()
 # version shown in the launcher and the overlay, refreshed on every build
-set(BKR_VERSION_CPP ${CMAKE_BINARY_DIR}/bkr_version.cpp)
-add_custom_target(bkr_version
-    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DVERSION_OUT=${BKR_VERSION_CPP}
+set(RECOMP_VERSION_CPP ${CMAKE_BINARY_DIR}/recomp_version.cpp)
+add_custom_target(recomp_version
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DVERSION_OUT=${RECOMP_VERSION_CPP}
             -P ${CMAKE_SOURCE_DIR}/tools/version.cmake
-    BYPRODUCTS ${BKR_VERSION_CPP} VERBATIM)
-target_sources(RecompArch PRIVATE ${BKR_VERSION_CPP})
-add_dependencies(RecompArch bkr_version)
+    BYPRODUCTS ${RECOMP_VERSION_CPP} VERBATIM)
+target_sources(RecompArch PRIVATE ${RECOMP_VERSION_CPP})
+add_dependencies(RecompArch recomp_version)
 # the stamp a game code library made from these sources has (tools/code_stamp.py), so the
 # launcher can tell an older one and offer to build it again; checked on every build, the
 # file is only rewritten when a stamp changed. Without Python: an empty table (no check).
-set(BKR_CODE_STAMPS_CPP ${CMAKE_BINARY_DIR}/code_stamps.cpp)
+set(RECOMP_CODE_STAMPS_CPP ${CMAKE_BINARY_DIR}/code_stamps.cpp)
 if(Python3_FOUND)
-    add_custom_target(bkr_code_stamps
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/code_stamp.py --cpp ${BKR_CODE_STAMPS_CPP}
-        BYPRODUCTS ${BKR_CODE_STAMPS_CPP} VERBATIM)
-    add_dependencies(RecompArch bkr_code_stamps)
-    if(NOT EXISTS ${BKR_CODE_STAMPS_CPP})   # (a source must exist when the build is generated)
-        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/code_stamp.py --cpp ${BKR_CODE_STAMPS_CPP})
+    add_custom_target(recomp_code_stamps
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/code_stamp.py --cpp ${RECOMP_CODE_STAMPS_CPP}
+        BYPRODUCTS ${RECOMP_CODE_STAMPS_CPP} VERBATIM)
+    add_dependencies(RecompArch recomp_code_stamps)
+    if(NOT EXISTS ${RECOMP_CODE_STAMPS_CPP})   # (a source must exist when the build is generated)
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/code_stamp.py --cpp ${RECOMP_CODE_STAMPS_CPP})
     endif()
 else()
-    file(WRITE ${BKR_CODE_STAMPS_CPP} "struct CodeStamp { const char* game; const char* stamp; };\n"
+    file(WRITE ${RECOMP_CODE_STAMPS_CPP} "struct CodeStamp { const char* game; const char* stamp; };\n"
                                       "extern const CodeStamp g_codeStamps[] = { { nullptr, nullptr } };\n")
 endif()
-target_sources(RecompArch PRIVATE ${BKR_CODE_STAMPS_CPP})
+target_sources(RecompArch PRIVATE ${RECOMP_CODE_STAMPS_CPP})
 if(WIN32)
     # hid + setupapi: real Wii Remotes (runtime/platform/win32/hid.cpp); bthprops: connecting them
     # (runtime/platform/win32/bluetooth.cpp); SDL3: non-XInput controllers; ws2_32: the DSU
     # motion client's UDP socket (runtime/platform/win32/net.cpp)
-    target_link_libraries(RecompArch PRIVATE bkr_installer imgui bkr_archive bkr_json bkr_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32)
+    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32)
 elseif(ANDROID)
     # log: logcat; android: the app's surface; aaudio: sound (Vulkan is loaded at run time)
-    target_link_libraries(RecompArch PRIVATE bkr_installer bkr_archive bkr_json bkr_xdelta vkd3d_shader log android aaudio dl m)
+    target_link_libraries(RecompArch PRIVATE recomp_installer recomp_archive recomp_json recomp_xdelta vkd3d_shader log android aaudio dl m)
     # every symbol defined (a shared library otherwise links with missing ones)
     target_link_options(RecompArch PRIVATE -Wl,--no-undefined)
 else()
-    target_link_libraries(RecompArch PRIVATE bkr_installer imgui bkr_archive bkr_json bkr_xdelta SDL3::SDL3 dxvk vkd3d_shader pthread dl)
+    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta SDL3::SDL3 dxvk vkd3d_shader pthread dl)
 endif()
 # sending reports the player chooses to send (runtime/report_send.cpp)
 target_link_libraries(RecompArch PRIVATE sentry::sentry)
-target_compile_definitions(RecompArch PRIVATE BKR_SENTRY_DSN="${RECOMPARCH_SENTRY_DSN}")
+target_compile_definitions(RecompArch PRIVATE RECOMP_SENTRY_DSN="${RECOMPARCH_SENTRY_DSN}")
 # the scripts in tools/ and the shader cache expect the game in out/
 if(ANDROID)
     set(APP_NAME recomparch)   # (librecomparch.so; the app's log and files keep RecompArch's names)
@@ -817,21 +817,21 @@ set_target_properties(RecompArch-Updater PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${R
 add_dependencies(RecompArch RecompArch-Updater)
 endif()
 # licences of the libraries in the exe, shipped with it (tools/package.ps1 copies out/licenses)
-set(BKR_LICENSES ${CMAKE_BINARY_DIR}/licenses)
-file(DOWNLOAD https://raw.githubusercontent.com/encounter/nod/v2.0.0-alpha.12/LICENSE-MIT ${BKR_LICENSES}/nod-LICENSE-MIT.txt
+set(RECOMP_LICENSES ${CMAKE_BINARY_DIR}/licenses)
+file(DOWNLOAD https://raw.githubusercontent.com/encounter/nod/v2.0.0-alpha.12/LICENSE-MIT ${RECOMP_LICENSES}/nod-LICENSE-MIT.txt
      EXPECTED_HASH SHA256=544ffe9befaefa6b59ab1fdde58789069ba7c1b65432bdea273a16b2117909b7)
-file(DOWNLOAD https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT ${BKR_LICENSES}/nlohmann-json-LICENSE.MIT.txt
+file(DOWNLOAD https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT ${RECOMP_LICENSES}/nlohmann-json-LICENSE.MIT.txt
      EXPECTED_HASH SHA256=46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603)
 add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
-    COMMAND ${CMAKE_COMMAND} -E copy ${BKR_LICENSES}/nod-LICENSE-MIT.txt ${BKR_LICENSES}/nlohmann-json-LICENSE.MIT.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_LICENSES}/nod-LICENSE-MIT.txt ${RECOMP_LICENSES}/nlohmann-json-LICENSE.MIT.txt
             ${RECOMP_OUT_DIR}/licenses/
     # the boot ROM font the runtime gives GameCube games is drawn from DejaVu Sans (runtime/hw/exi.cpp)
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/runtime/hw/rom_font_LICENSE.txt ${RECOMP_OUT_DIR}/licenses/rom-font-DejaVu-LICENSE.txt
-    COMMAND ${CMAKE_COMMAND} -E copy ${BKR_DEPS_PREFIX}/libarchive/src/bkr_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
-    COMMAND ${CMAKE_COMMAND} -E copy ${BKR_DEPS_PREFIX}/zlib/src/bkr_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
-    COMMAND ${CMAKE_COMMAND} -E copy ${BKR_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
-    COMMAND ${CMAKE_COMMAND} -E copy ${BKR_DEPS_PREFIX}/xz/src/bkr_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/libarchive/src/recomp_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/xz/src/recomp_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${xdelta_SOURCE_DIR}/xdelta3/COPYING ${RECOMP_OUT_DIR}/licenses/xdelta3-COPYING.txt
     # (the Apache-2.0 xdelta3's licence from older builds: that version isn't in the program any more)
     COMMAND ${CMAKE_COMMAND} -E rm -f ${RECOMP_OUT_DIR}/licenses/xdelta3-LICENSE.txt

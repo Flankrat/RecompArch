@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The OpenGL backend of gfx.h (RECOMP_GFX=opengl: Linux, for machines without Vulkan), with
 // the context (video.h's Video_Init) and presentation. As Dolphin's VideoBackends/OGL, the
 // renderer's draws go straight to an OpenGL 4.5 core context; unlike Dolphin's, which writes

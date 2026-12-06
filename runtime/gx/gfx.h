@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The graphics API the GX renderer draws through (renderer.cpp, hires.cpp), so the same
 // renderer runs on several backends, as Dolphin's VideoCommon runs on its D3D11, Vulkan and

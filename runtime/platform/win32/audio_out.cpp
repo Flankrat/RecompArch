@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Audio output through XAudio2.
 #include "../../audio/audio_out.h"
 #include "../../log.h"

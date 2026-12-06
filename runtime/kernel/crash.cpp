@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Crash reporting: maps host faults back to guest functions and dumps guest state. The
 // fault handler, host stack walks and the sampling profilers are in platform/*/crash.cpp.
 #include "crash.h"
@@ -161,8 +162,8 @@ static void WatchdogThread()
             // where the interpreter last was says which guest code that is)
             extern volatile uint32_t g_interpPC;
             LOG_INFO("watchdog: no new frames; guest at: {}; interpreter last at {:08x}", s, (uint32_t)g_interpPC);
-            // BKR_PEEK=<address>[,<address>...]: those guest words too (what a hung game waits on)
-            if (const char* peek = getenv("BKR_PEEK"))
+            // RECOMP_PEEK=<address>[,<address>...]: those guest words too (what a hung game waits on)
+            if (const char* peek = getenv("RECOMP_PEEK"))
             {
                 std::string words;
                 for (const char* p = peek; *p;)
@@ -240,15 +241,15 @@ static void WatchdogThread()
     }
 }
 
-// BKR_IRQ_STALLS=1: sample where the guest thread is when it has not polled interrupts
+// RECOMP_IRQ_STALLS=1: sample where the guest thread is when it has not polled interrupts
 
 void Crash_StartWatchdog()
 {
     Crash_StartSamplers();
     std::thread(WatchdogThread).detach();
-    // BKR_TEST_PAUSE=start,end (seconds): exercises the focus-loss pause without
+    // RECOMP_TEST_PAUSE=start,end (seconds): exercises the focus-loss pause without
     // touching window focus
-    if (const char* tp = getenv("BKR_TEST_PAUSE"))
+    if (const char* tp = getenv("RECOMP_TEST_PAUSE"))
     {
         int a = 0, b = 0;
         if (sscanf(tp, "%d,%d", &a, &b) == 2 && b > a)

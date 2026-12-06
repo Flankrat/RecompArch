@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // CPU-level runtime support for recompiled code: indirect calls, SPRs, timebase,
 // decrementer, MSR and assorted rarely used instructions.
 #include "ppc_context.h"
@@ -200,11 +201,11 @@ static size_t NoteModuleHooks(const RelModule& m, uint32_t lo)
     return hooks.size();
 }
 
-// BKR_INTERPRET_MODULES=name,name (or *): run those modules in the interpreter even though
+// RECOMP_INTERPRET_MODULES=name,name (or *): run those modules in the interpreter even though
 // they are recompiled. For finding which module's recompiled code misbehaves.
 static bool RelInterpretAnyway(const char* name)
 {
-    static const std::string list = [] { const char* e = getenv("BKR_INTERPRET_MODULES"); return e ? "," + std::string(e) + "," : std::string(); }();
+    static const std::string list = [] { const char* e = getenv("RECOMP_INTERPRET_MODULES"); return e ? "," + std::string(e) + "," : std::string(); }();
     return !list.empty() && (list == ",*," || list.find("," + std::string(name) + ",") != std::string::npos);
 }
 
@@ -257,9 +258,9 @@ static void RelRefresh()
             for (auto it = range.first; it != range.second; ++it)
                 if (it->second->code->textEnd - it->second->code->textBegin == hi - lo)
                     NoteModuleHooks(*it->second, lo);
-            // BKR_DUMP_MISMATCH=1: save its code as it is in memory, to compare with the
+            // RECOMP_DUMP_MISMATCH=1: save its code as it is in memory, to compare with the
             // recompiled module (which words differ: a code list's write, a different file)
-            if (getenv("BKR_DUMP_MISMATCH"))
+            if (getenv("RECOMP_DUMP_MISMATCH"))
                 if (FILE* f = fopen(std::format("mismatch_{}_{:08x}.bin", id, lo).c_str(), "wb"))
                 {
                     fwrite(g_base + lo, 1, hi - lo, f);
@@ -638,10 +639,10 @@ static bool RelRecheck(RelActive& a)
 // function to ret (a hook that replaces the rest of it: Project+'s AsyncRSP does that)
 extern "C" bool ppc_patch_site(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret)
 {
-    // BKR_PATCH_LOG=1: each patch run (where, how it ended), for debugging a plugin's hooks
-    static const bool log = getenv("BKR_PATCH_LOG") != nullptr;
-    // BKR_WATCH=<address>: with it, the word there each time (when a game's data goes wrong)
-    static const uint32_t watch = getenv("BKR_WATCH") ? (uint32_t)strtoul(getenv("BKR_WATCH"), nullptr, 16) : 0;
+    // RECOMP_PATCH_LOG=1: each patch run (where, how it ended), for debugging a plugin's hooks
+    static const bool log = getenv("RECOMP_PATCH_LOG") != nullptr;
+    // RECOMP_WATCH=<address>: with it, the word there each time (when a game's data goes wrong)
+    static const uint32_t watch = getenv("RECOMP_WATCH") ? (uint32_t)strtoul(getenv("RECOMP_WATCH"), nullptr, 16) : 0;
     if (log) LOG_INFO("patch {:08x} (word {:08x}, lr {:08x}, ret {:08x}, r1 {:08x}, r3 {:08x}){}", addr, Read32(addr), ctx.lr, ret,
                       ctx.r[1], ctx.r[3], watch ? std::format(" [{:08x}] = {:08x}", watch, Read32(watch)) : std::string());
     bool returned = !Interp_RunPatch(ctx, base, addr, ret);
@@ -1037,8 +1038,8 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
             if (Threads_TakeISI(ctx, base, addr)) return;
             FATAL("indirect call to invalid address {:08x} (lr={:08x})", addr, ctx.lr);
         }
-        // BKR_DUMPMEM2=1: dump MEM2 on the first call into it (input for tools/rso.py)
-        static const bool dumpMem2 = getenv("BKR_DUMPMEM2") != nullptr;
+        // RECOMP_DUMPMEM2=1: dump MEM2 on the first call into it (input for tools/rso.py)
+        static const bool dumpMem2 = getenv("RECOMP_DUMPMEM2") != nullptr;
         if (dumpMem2)
         {
             static bool dumped = false;
@@ -1064,9 +1065,9 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
                 return;
             }
         }
-        // BKR_DUMPMEM1=1: dump MEM1 (24 MiB) on the first call into MEM1 code that isn't
+        // RECOMP_DUMPMEM1=1: dump MEM1 (24 MiB) on the first call into MEM1 code that isn't
         // recompiled, i.e. once the game has linked a .rel module (input for tools/rel_dump.py)
-        static const bool dumpMem1 = getenv("BKR_DUMPMEM1") != nullptr;
+        static const bool dumpMem1 = getenv("RECOMP_DUMPMEM1") != nullptr;
         if (dumpMem1 && addr < 0x90000000)
         {
             static bool dumped = false;

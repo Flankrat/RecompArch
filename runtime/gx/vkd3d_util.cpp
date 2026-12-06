@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // vkd3d-shader helpers of the Vulkan and OpenGL backends (vkd3d_util.h).
 #include "vkd3d_util.h"
 

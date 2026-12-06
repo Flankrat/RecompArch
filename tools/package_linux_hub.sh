@@ -14,7 +14,7 @@
 #
 # Usage:
 #   tools/package_linux_hub.sh [-v version] [-c shader cache dir] [-p python3.14+] [-o out dir] [-s]
-#     -v  version string (default: $BKR_VERSION, else git describe)
+#     -v  version string (default: $RECOMP_VERSION, else git describe)
 #     -c  a shader cache to ship (*.cso + *_keys.bin), normally the Windows package's
 #         shadercache/ (DXBC from Microsoft's compiler, used by DXVK the same way); without
 #         it the recorded keys in data/shadercache are compiled here with vkd3d-shader
@@ -26,7 +26,7 @@
 # Needs the packages of docs/linux.md (Building).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-version="${BKR_VERSION:-}" cache="" python=python3 outdir=$root/dist/publish-linux skipBuild=0
+version="${RECOMP_VERSION:-}" cache="" python=python3 outdir=$root/dist/publish-linux skipBuild=0
 while getopts "v:c:p:o:sh" o; do
     case $o in
         v) version=$OPTARG ;; c) cache=$OPTARG ;; p) python=$OPTARG ;; o) outdir=$OPTARG ;; s) skipBuild=1 ;;
@@ -35,7 +35,7 @@ while getopts "v:c:p:o:sh" o; do
     esac
 done
 [ -n "$version" ] || version=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)
-export BKR_VERSION=$version
+export RECOMP_VERSION=$version
 
 # the hub: every GameCube / Wii recipe in one program, no game code (as package_all.ps1 -Hub)
 bin=$root/build/pub-hub-linux

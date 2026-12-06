@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // GX -> GPU renderer, drawing through gfx.h (the D3D11 backend, gfx_d3d11.cpp; Vulkan next).
 #include "gx_state.h"
 #include "gfx.h"

@@ -12,16 +12,19 @@
 # into jniLibs as lib*.so (Android runs programs only from an app's native library folder); the
 # rest is one zip in the assets (kit.zip), which the app unpacks into its folder when it changes.
 #
-# The APK is signed with a debug-style key (installable by hand, not on a store).
+# The APK is signed with the project's release key (-k; installable by hand, not on a store yet).
 #
 # Usage:
 #   tools/package_android.sh [-v version] [-n nod dir] [-k keystore] [-t toolchain] [-o out dir] [-s]
-#     -v  version string (default: $BKR_VERSION, else git describe)
+#     -v  version string (default: $RECOMP_VERSION, else git describe)
 #     -n  libnod built for Android arm64 (its install folder, with lib/cmake/nod): the disc
 #         installer (default $RECOMP_NOD_ANDROID; without it the app can't install games)
-#     -k  the key to sign with (a debug-style keystore, password "android"), the same on every
-#         machine so a newer APK installs over the old one (default $RECOMP_KEYSTORE; without
-#         it the SDK's debug key of this machine)
+#     -k  the keystore to sign with, the same on every machine so a newer APK installs over
+#         the old one (default $RECOMP_KEYSTORE; without it the SDK's debug key of this
+#         machine). A release key has a file next to it, <keystore>.properties, with
+#         keyAlias=<alias> and storePassword=<password> (and keyPassword= if the key's own
+#         differs), kept with the key and never in the repository; without that file the
+#         keystore is the old test key (debug-style, password "android")
 #     -t  clang/lld for Android (tools/build_android_toolchain.sh's output; default
 #         dist/android-toolchain): without it the APK has no build kit
 #     -o  where the APK goes (default dist/publish-android)
@@ -31,7 +34,7 @@
 # 17+; cmake, ninja and curl. Gradle comes from the wrapper (android/gradlew).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-version="${BKR_VERSION:-}" nod="${RECOMP_NOD_ANDROID:-}" key="${RECOMP_KEYSTORE:-}" toolchain=$root/dist/android-toolchain outdir=$root/dist/publish-android skipBuild=0
+version="${RECOMP_VERSION:-}" nod="${RECOMP_NOD_ANDROID:-}" key="${RECOMP_KEYSTORE:-}" toolchain=$root/dist/android-toolchain outdir=$root/dist/publish-android skipBuild=0
 while getopts "v:n:k:t:o:sh" o; do
     case $o in
         v) version=$OPTARG ;;
@@ -40,7 +43,7 @@ while getopts "v:n:k:t:o:sh" o; do
         t) toolchain=$OPTARG ;;
         o) outdir=$OPTARG ;;
         s) skipBuild=1 ;;
-        *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     esac
 done
 [ -n "$version" ] || version=$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//' || echo dev)
@@ -55,7 +58,7 @@ if [ $skipBuild = 0 ]; then
     cmake -S "$root" -B "$build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DRECOMP_OUT_DIR="$build/out" -DRECOMP_NOD_ANDROID="$nod"
-    BKR_VERSION="$version" cmake --build "$build" --target RecompArch
+    RECOMP_VERSION="$version" cmake --build "$build" --target RecompArch
 fi
 
 # 2. into the app, without its debug info (stripped here, so Gradle needn't find the NDK)
@@ -108,7 +111,18 @@ fi
 
 # 4. the APK
 export ANDROID_HOME=$sdk
-(cd "$root/android" && ./gradlew --no-daemon -q assembleRelease -PrecompVersion="$version" -PrecompCommit="$(git -C "$root" rev-parse HEAD)" ${key:+-PrecompKeystore="$key"})
+# the release key's alias and passwords (from <keystore>.properties: to Gradle through the
+# environment, not its command line, which other programs can see)
+alias=""
+if [ -n "$key" ] && [ -f "$key.properties" ]; then
+    prop() { sed -n "s/^$1=//p" "$key.properties" | tr -d '\r'; }
+    alias=$(prop keyAlias)
+    RECOMP_KEYSTORE_PASSWORD=$(prop storePassword); export RECOMP_KEYSTORE_PASSWORD
+    kp=$(prop keyPassword); [ -n "$kp" ] && { RECOMP_KEY_PASSWORD=$kp; export RECOMP_KEY_PASSWORD; }
+    [ -n "$alias" ] && [ -n "$RECOMP_KEYSTORE_PASSWORD" ] || { echo "$key.properties needs keyAlias= and storePassword=" >&2; exit 1; }
+    echo "signing with the release key ($alias)"
+fi
+(cd "$root/android" && ./gradlew --no-daemon -q assembleRelease -PrecompVersion="$version" -PrecompCommit="$(git -C "$root" rev-parse HEAD)" ${key:+-PrecompKeystore="$key"} ${alias:+-PrecompKeyAlias="$alias"})
 mkdir -p "$outdir"
 apk=$outdir/RecompArch-$version-android-arm64.apk
 cp "$root/android/app/build/outputs/apk/release/app-release.apk" "$apk"

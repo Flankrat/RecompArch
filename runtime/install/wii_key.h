@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The Wii common key, which the player supplies. RecompArch ships no console keys: Wii discs
 // are encrypted with title keys that are themselves encrypted with the Wii's common key, so

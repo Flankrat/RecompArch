@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // A UDP socket, for the DSU motion client (input/dsu_client.cpp). Windows: Winsock
 // (platform/win32/net.cpp); Linux: BSD sockets (platform/linux/net.cpp).

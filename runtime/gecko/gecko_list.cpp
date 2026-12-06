@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The player's Gecko code list: Dolphin game INI reading/writing, the code database download
 // format, merging (see gecko_list.h).
 #include "gecko_list.h"

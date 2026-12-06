@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Raw HID on Android (platform/hid.h): USB devices through the app's USB host access
 // (UsbHid.kt, called through NativeLibrary.usb*), as Dolphin's Android app reaches them
 // (WiimoteAdapter.java): a DolphinBar's Wii Remotes (each of its four interfaces is one remote)

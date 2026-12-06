@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Crash reports on Linux: SIGSEGV/SIGBUS/SIGILL/SIGFPE handler with a host backtrace,
 // and the watchdog's guest thread sampling (a signal that reads the interrupted pc).
-// The Windows-only debugging aids (--watch, --profile, BKR_SLOW_SAMPLE, BKR_IRQ_STALLS)
+// The Windows-only debugging aids (--watch, --profile, RECOMP_SLOW_SAMPLE, RECOMP_IRQ_STALLS)
 // are not available here.
 #include "../../kernel/crash.h"
 #include "../../crash_report.h"
@@ -130,7 +131,7 @@ void Crash_Init()
 
 void Crash_StartSamplers()
 {
-    if (getenv("BKR_SLOW_SAMPLE") || getenv("BKR_IRQ_STALLS")) LOG_WARN("BKR_SLOW_SAMPLE / BKR_IRQ_STALLS are not available on Linux");
+    if (getenv("RECOMP_SLOW_SAMPLE") || getenv("RECOMP_IRQ_STALLS")) LOG_WARN("RECOMP_SLOW_SAMPLE / RECOMP_IRQ_STALLS are not available on Linux");
     s_guestThread = pthread_self();
     s_guestKnown = true;
 }

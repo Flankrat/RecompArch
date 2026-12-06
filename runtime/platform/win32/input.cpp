@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Controllers, keyboard and mouse on Windows. Xbox controllers are read with XInput;
 // PlayStation, Switch Pro and other controllers through SDL3's gamepad API (HIDAPI
 // drivers for USB and Bluetooth, DirectInput for the rest). SDL's own XInput driver stays
@@ -53,7 +54,7 @@ bool Init()
     if (s_failed) return false;
     // scripted and screenshot runs use no real controller (and must not touch it: SDL
     // sets the light bar and player LEDs when it opens a PlayStation controller)
-    if (Gamepad_Scripted() || getenv("BKR_UI_SHOT"))
+    if (Gamepad_Scripted() || getenv("RECOMP_UI_SHOT"))
     {
         s_failed = true;
         return false;

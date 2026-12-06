@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // An SDL3 gamepad read in XInput's layout (platform/input.h), shared by the platforms
 // that use SDL for controllers: Linux for all of them, Windows for the non-XInput ones.

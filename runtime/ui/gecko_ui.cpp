@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The Mods > Gecko codes tab: the game's codes from gecko/<game ID>.ini next to the program
 // (runtime/gecko/gecko_list.h), a checkbox per code, and a button that downloads every code
 // the Gecko code database has for the game, like Dolphin's "Download Codes".
@@ -149,8 +150,8 @@ void GeckoUI_Draw(SettingsHost host, const std::string& gameId, std::string& hel
         s_message.clear();
         Load();
     }
-    // test aid: BKR_GECKO_AUTODOWNLOAD=1 presses "Download codes" once
-    static bool autoDownload = getenv("BKR_GECKO_AUTODOWNLOAD") != nullptr;
+    // test aid: RECOMP_GECKO_AUTODOWNLOAD=1 presses "Download codes" once
+    static bool autoDownload = getenv("RECOMP_GECKO_AUTODOWNLOAD") != nullptr;
     if (autoDownload && !s_download)
     {
         autoDownload = false;

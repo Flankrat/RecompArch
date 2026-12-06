@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // PNG through the Windows Imaging Component.
 #include "../image.h"
 

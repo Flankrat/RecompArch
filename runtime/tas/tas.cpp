@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "tas.h"
 #include "../cpu/cpu.h"
 #include "../cpu/game_dll.h"

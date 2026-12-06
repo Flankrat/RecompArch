@@ -19,22 +19,35 @@ android {
         buildConfigField("String", "RECOMP_COMMIT", "\"${(project.findProperty("recompCommit") as String?) ?: ""}\"")
     }
 
-    // Test builds are signed with a debug-style key (installable by hand, not on a store). Pass
-    // -PrecompKeystore=<file> to sign with the same key on every machine, so a newer APK installs
-    // over the old one and keeps its games and saves; without it, this machine's debug key.
+    // Signing: -PrecompKeystore=<file> signs with that key on every machine, so a newer APK
+    // installs over the old one and keeps its games and saves (Android installs an update only
+    // when it is signed with the same key as the installed app). Releases use the project's own
+    // key: its alias in -PrecompKeyAlias, its password in the environment
+    // (RECOMP_KEYSTORE_PASSWORD, and RECOMP_KEY_PASSWORD if the key's own differs), never in a
+    // file in the repository (tools/package_android.sh reads them from a file next to the
+    // keystore). Without an alias: the old test key (debug-style, password "android"), up to
+    // 0.1.5. Without a keystore: this machine's debug key.
     val keystore = project.findProperty("recompKeystore") as String?
+    val keyAliasName = project.findProperty("recompKeyAlias") as String?
     signingConfigs {
-        if (keystore != null) create("test") {
+        if (keystore != null) create("release") {
             storeFile = file(keystore)
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            if (keyAliasName != null) {
+                storePassword = System.getenv("RECOMP_KEYSTORE_PASSWORD")
+                    ?: error("RECOMP_KEYSTORE_PASSWORD isn't set (the release key's password)")
+                keyAlias = keyAliasName
+                keyPassword = System.getenv("RECOMP_KEY_PASSWORD") ?: storePassword
+            } else {
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("test") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     buildFeatures { buildConfig = true }

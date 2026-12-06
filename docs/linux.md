@@ -26,8 +26,8 @@ The runtime is the same as on Windows except for `runtime/platform/linux`:
 | Crash reports | vectored exception handler, dbghelp | `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE` handler with `backtrace()` |
 | Writable data | next to the exe | next to the exe for a plain build; `$XDG_DATA_HOME/BlackKnightRecomp` (default `~/.local/share/BlackKnightRecomp`) for the AppImage or a read-only directory |
 
-The Windows-only debugging aids `--watch`, `--profile`, `BKR_SLOW_SAMPLE` and
-`BKR_IRQ_STALLS` are not available on Linux.
+The Windows-only debugging aids `--watch`, `--profile`, `RECOMP_SLOW_SAMPLE` and
+`RECOMP_IRQ_STALLS` are not available on Linux.
 
 ## Playing
 

@@ -6,8 +6,8 @@ from ppc import decode, disasm
 
 from regions import REFERENCE, by_id
 
-# BKR_REGION=RENP8P|RENJ8P for another release (default: USA)
-_R = by_id(os.environ['BKR_REGION']) if os.environ.get('BKR_REGION') else REFERENCE
+# RECOMP_REGION=RENP8P|RENJ8P for another release (default: USA)
+_R = by_id(os.environ['RECOMP_REGION']) if os.environ.get('RECOMP_REGION') else REFERENCE
 D = Dol(_R.dol())
 F = json.load(open(_R.out('functions.json')))
 STARTS = [f['start'] for f in F]

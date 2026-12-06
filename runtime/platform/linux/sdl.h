@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Shared by the Linux platform files (SDL3).
 #include <SDL3/SDL.h>

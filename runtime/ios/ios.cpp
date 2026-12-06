@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // IOS kernel HLE: IPC request queue and device dispatch.
 #include "ios.h"
 #include "../hw/hw.h"

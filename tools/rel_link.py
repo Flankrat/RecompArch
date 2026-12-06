@@ -14,7 +14,7 @@ runs).
 
 As a script: links the module and prints its sections and the FNV-1a 64 hash of the linked
 executable range (what the runtime checks, runtime/cpu/cpu.cpp). --verify compares the
-result with a MEM1 dump taken after the game linked it (BKR_DUMPMEM1, tools/rel_dump.py).
+result with a MEM1 dump taken after the game linked it (RECOMP_DUMPMEM1, tools/rel_dump.py).
 """
 import struct
 import sys

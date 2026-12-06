@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // GameCube controller mappings, as Dolphin's "Standard Controller" configuration (mapping.h):
 // for each of the four ports, which device inputs drive each GameCube button, stick and
 // trigger. A port without its own mapping keeps the built-in controls (input/pad_status.cpp

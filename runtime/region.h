@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The release being played (USA, Europe or Japan), picked from the installed disc's game
 // ID before the game starts: its recompiled code, its game addresses (game_addrs.h) and

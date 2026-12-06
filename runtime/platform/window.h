@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include <string>
 // The game window. The renderer draws into it with Direct3D 11 (gx/video_d3d11.cpp) or

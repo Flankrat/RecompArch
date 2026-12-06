@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Raw HID on Linux through SDL3's built-in hidapi (hidraw). See platform/hid.h.
 // Wii Remotes the program connected itself over L2CAP (bluetooth.cpp) are devices here too:
 // "l2cap:<address>", talked to over their data channel with the Bluetooth HID header byte

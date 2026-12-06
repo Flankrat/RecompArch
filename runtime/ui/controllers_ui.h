@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Options > Controllers (the hub), as Dolphin's Controller Settings: the four GameCube
 // controller ports and the four Wii Remotes with their mappings, and a mapping window per
 // port where each button, stick direction, trigger and motion is bound by pressing it

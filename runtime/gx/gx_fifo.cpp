@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
 #include "gx_state.h"
 #include "fifo_record.h"

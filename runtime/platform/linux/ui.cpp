@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Launcher window and installer dialogs on Linux: SDL3 windows, ImGui's
 // SDL3 backend, SDL's file dialog (desktop portal or zenity) and a small progress window.
 #include "../ui.h"

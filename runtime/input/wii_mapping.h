@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Wii Remote mappings, as Dolphin's "Emulated Wii Remote" configuration (mapping.h): buttons,
 // D-pad, pointer, tilt, swing and shake of the remote, and the Nunchuk's stick, C, Z and
 // shake. A remote without its own mapping keeps the built-in controls (motion.cpp with the

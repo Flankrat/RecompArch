@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // RetroAchievements (https://retroachievements.org) with rcheevos, RA's own library, as
 // Dolphin has it (Source/Core/Core/AchievementManager.cpp): the player logs in once (the hub,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The app's Mods screen (ModsActivity, the app's main process): a game's mods and Gecko codes,
 // as the desktop hub's Mods tab (ui/mods_ui.cpp) and its Gecko codes tab (ui/gecko_ui.cpp):
 // the installed mods with their switches, load order and removal; installing a mod archive the

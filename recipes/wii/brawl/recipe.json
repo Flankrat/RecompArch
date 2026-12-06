@@ -29,7 +29,7 @@
                        "sora_melee:8104e620", "sora_melee:81072c2c", "sora_melee:8107ab74",
                        "sd_Project+_pf_module_sora_menu_title_sunset:810039a4", "sora_menu_rule:81004994",
                        "AsyncRSP:81000834"],
-    "_module_data": "words of modules' code Project+'s code lists keep data in (pointers they store there): left out of the modules' comparison, so a module they wrote before the program first looked at it still runs recompiled (found with BKR_DUMP_MISMATCH=1; tools/patch_sites.py)",
+    "_module_data": "words of modules' code Project+'s code lists keep data in (pointers they store there): left out of the modules' comparison, so a module they wrote before the program first looked at it still runs recompiled (found with RECOMP_DUMP_MISMATCH=1; tools/patch_sites.py)",
     "module_data": ["sora_melee:81057d6c", "sora_melee:81066d50", "sora_melee:8122bf50",
                     "sora_scene:81006048",
                     "sora_menu_sel_char:81019638", "sora_menu_sel_char:8101d67c",

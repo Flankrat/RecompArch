@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // DSP interface (mailboxes, control, ARAM/AI DMA) with HLE microcodes.
 #include "hw.h"
 #include "dsp.h"

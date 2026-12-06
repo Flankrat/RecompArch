@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Hotkeys, as Dolphin's Hotkey Settings: program actions (fullscreen, stop, pause, a
 // screenshot) bound to keys, buttons or combinations ("Pad 1:Back & Pad 1:Start") in
 // the same mapping window as the controllers (Options > Hotkey Settings, mapping.h). Read by a

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "log.h"
 #include "app_info.h"
 #include "crash_report.h"

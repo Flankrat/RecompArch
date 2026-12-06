@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The backend the game draws with (gfx.h's backends): chosen at Video_Init from the settings,
 // and the Gfx_ functions, which call the chosen one's. As Dolphin's VideoBackendBase
 // (VideoCommon/VideoBackendBase.cpp: the list of backends this build has, the configured one,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // What Android leaves to the Kotlin app (android.h), or doesn't have: the desktop hub's windows
 // and dialogs (the app has its own screens), PNG files are written by the app. (USB HID devices:
 // hid.cpp.) Each answers "not here" so the game's code that

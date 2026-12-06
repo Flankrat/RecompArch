@@ -23,7 +23,7 @@ then writes recipes/<console>/<SHORT>/:
   hooks.json, mod_regions.inc   empty / the release's region names
 
 It analyses main.dol first (tools/analyze.py -> out/<id>/functions.json) and names the SDK
-functions with Dolphin's signature database: --dsy, BKR_TOTALDB or out/totaldb.dsy, which is
+functions with Dolphin's signature database: --dsy, RECOMP_TOTALDB or out/totaldb.dsy, which is
 downloaded from Dolphin's repository the first time (--no-download: skip the names; the
 comparison then has less to go on). SHORT is the recipe folder name (default: from the
 title); it names generated/<SHORT>/ and RECOMP_GAME.
@@ -143,7 +143,7 @@ def region_of(gid):
 def find_dsy(args):
     if '--dsy' in args:
         return args[args.index('--dsy') + 1]
-    env = os.environ.get('BKR_TOTALDB')
+    env = os.environ.get('RECOMP_TOTALDB')
     if env and os.path.exists(env):
         return env
     # the build kit's copy (shipped next to the scripts, tools/data/), then a downloaded one

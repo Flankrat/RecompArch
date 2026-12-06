@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // What the backends that take their shaders from vkd3d-shader share (Vulkan: gfx_vulkan.cpp,
 // OpenGL: gfx_opengl.cpp; Linux and Android, where vkd3d-shader is linked): the generated

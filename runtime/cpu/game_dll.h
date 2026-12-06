@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The game's recompiled code as a library of its own: built on the player's PC from their
 // own disc (tools/build_game_dll.py; the launcher runs it, game_build.h), so the program

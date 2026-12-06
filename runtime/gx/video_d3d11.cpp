@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The Direct3D 11 device and presentation (video_d3d11.h; the window itself is the platform's,
 // platform/window.h; where the picture goes in it: video.cpp).
 #include "video_d3d11.h"
@@ -79,12 +80,12 @@ bool Video_Init()
 #ifdef _DEBUG
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
-    // BKR_D3D_NO_DRIVER_THREADS=1: the driver does its work on the calling thread, so a fault
+    // RECOMP_D3D_NO_DRIVER_THREADS=1: the driver does its work on the calling thread, so a fault
     // in it shows which of our calls caused it (it is otherwise in a driver worker thread)
-    if (const char* v = getenv("BKR_D3D_NO_DRIVER_THREADS"); v && *v == '1')
+    if (const char* v = getenv("RECOMP_D3D_NO_DRIVER_THREADS"); v && *v == '1')
     {
         flags |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
-        LOG_INFO("D3D11: driver threading optimizations off (BKR_D3D_NO_DRIVER_THREADS)");
+        LOG_INFO("D3D11: driver threading optimizations off (RECOMP_D3D_NO_DRIVER_THREADS)");
     }
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &fl, 1, D3D11_SDK_VERSION, &g_device, nullptr, &g_ctx);

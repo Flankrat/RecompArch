@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Fallback PowerPC interpreter for code that was not statically recompiled
 // (dynamically loaded modules such as hbm_part.rso, or stray indirect jumps).
 // Semantics mirror tools/recomp.py. Calls into addresses that have recompiled

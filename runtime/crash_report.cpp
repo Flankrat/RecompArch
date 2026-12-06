@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Crash reports (crash_report.h): a folder per abnormal end with what helps to find out why.
 #include "crash_report.h"
 #include "app_info.h"

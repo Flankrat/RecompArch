@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game the hub plays (hub_game.h).
 #include "hub_game.h"
 #include "../input/wiimote_real.h"

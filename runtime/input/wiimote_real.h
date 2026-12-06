@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Real Wii Remotes, for players whose controller type is "Real Wii Remote" (config.ini
 // controllerN = realwiiremote). Connected from Options > Controllers (Pair Up / Refresh /

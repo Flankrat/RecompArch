@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // The loaded file (program or library) a code address is in, for the stack trace of a crash
 // report (crash_report.cpp stack.txt) and Sentry's debug_meta, which matches each image to the

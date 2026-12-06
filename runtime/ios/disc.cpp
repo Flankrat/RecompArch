@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include "disc.h"
 #include "../log.h"
 #include "../mods/mods.h"

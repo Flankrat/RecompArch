@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Hollywood (Wii-specific) registers at 0xCD000000: IPC, IRQ routing, GPIO, misc.
 #include "hw.h"
 #include "../cpu/cpu.h"

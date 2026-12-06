@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Wii Remotes connected straight over L2CAP by Bt_ScanWiimotes (bluetooth.cpp), handed to the
 // HID layer (hid.cpp): they show up in Hid_Enumerate as "l2cap:<address>" and open there.

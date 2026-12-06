@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game window on Windows: its own thread runs the message loop.
 #include "../../kernel/crash.h"
 #include "../window.h"

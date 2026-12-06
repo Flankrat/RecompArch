@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The game window on Linux: an SDL3 window, created and serviced on the main thread
 // (Platform_RunGame runs the game elsewhere). dxvk-native presents into it.
 #include "../window.h"

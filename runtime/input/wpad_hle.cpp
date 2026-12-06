@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // High-level replacement for the WPAD library (Wii Remote over Bluetooth).
 //
 // The Bluetooth stack is never started. Instead the WPAD API functions that KPAD
@@ -432,10 +433,10 @@ PPC_OVERRIDE(WPADGetRadioSensitivity) { ctx.r[3] = 100; }
 PPC_OVERRIDE(KPADReadCore)
 {
     WPAD_Pump(ctx, base);
-    // BKR_LOGKPAD=1: log what KPAD hands the game (sample count and the held buttons, the
+    // RECOMP_LOGKPAD=1: log what KPAD hands the game (sample count and the held buttons, the
     // first word of each KPADStatus), whenever it changes. For checking a game's KPAD
     // version against the emulated samples.
-    static const bool logKpad = getenv("BKR_LOGKPAD") != nullptr;
+    static const bool logKpad = getenv("RECOMP_LOGKPAD") != nullptr;
     uint32_t chan = ctx.r[3], buf = ctx.r[4];
     PPC_ORIGINAL(KPADReadCore);
     if (logKpad && chan < 4)

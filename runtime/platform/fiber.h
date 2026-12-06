@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Cooperative host fibers for guest threads (kernel/threads.cpp). A fiber saves the
 // callee-saved registers and the floating point control state when it switches away.

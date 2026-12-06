@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The program's own file and folder picker on Linux, for when the desktop has no file dialog
 // SDL can use (neither the xdg-desktop-portal service nor zenity: a minimal desktop, a
 // window manager on its own, WSL). A small SDL window like the progress window

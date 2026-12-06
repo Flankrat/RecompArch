@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Process, paths, time, threads and dialogs on Windows.
 #include "../platform.h"
 #include "../../log.h"

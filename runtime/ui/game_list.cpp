@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The hub's game list: a sortable table or a grid of tiles (game_list.h).
 #include "game_list.h"
 #include "game.h"
@@ -181,8 +182,8 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         }
         // its picture: the disc banner / channel icon / title image tools/game_icon.py made
         // when its code or program was built (next to the library, as the window icon uses)
-        // (test aid: BKR_UI_DISC_ART=1 shows every game's disc picture, game_art.h, instead)
-        static const bool discArt = getenv("BKR_UI_DISC_ART") != nullptr;
+        // (test aid: RECOMP_UI_DISC_ART=1 shows every game's disc picture, game_art.h, instead)
+        static const bool discArt = getenv("RECOMP_UI_DISC_ART") != nullptr;
         if (g && !discArt)
         {
             fs::path pic = Game_IsExternal(g) ? External_ProgramPath(*g).parent_path() / "icon.png"

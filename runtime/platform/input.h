@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Controllers, keyboard and mouse. Controllers are reported in XInput's layout and
 // ranges whatever the platform uses (Windows: XInput, and SDL3 gamepads for the other

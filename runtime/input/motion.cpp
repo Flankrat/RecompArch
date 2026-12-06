@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // Gamepad -> Wii Remote/Nunchuk sample synthesis.
 //
 // Accelerometer convention (raw WPAD axes, counts): at rest, Wii Remote pointing at

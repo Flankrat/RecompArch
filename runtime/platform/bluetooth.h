@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Wii Remote connections over the PC's Bluetooth from inside the program, as Dolphin's
 // "Pair Up", "Refresh" and "Continuous Scanning" (Options > Controllers,

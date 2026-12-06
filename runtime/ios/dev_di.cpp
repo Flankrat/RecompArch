@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // /dev/di : disc drive interface
 #include "ios.h"
 #include "disc.h"

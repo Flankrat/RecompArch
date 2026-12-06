@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // HLE of the boot path (IOS memory setup + BS2 + apploader effects): Wii, or GameCube.
 #include "boot.h"
 #include "memory.h"

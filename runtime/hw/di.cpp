@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // DVD Interface (DI) registers. A GameCube game's DVD library drives the disc drive through
 // these directly: it writes a command into DICMDBUF0-2, the memory address and length of a
 // DMA, then starts the transfer through DICR, and waits for the transfer-complete

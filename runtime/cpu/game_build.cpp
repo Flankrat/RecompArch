@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The launcher's "Build the game's code" (game_build.h).
 #include "game_build.h"
 #include "game_dll.h"

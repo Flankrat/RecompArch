@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // What the launcher, the in-game notices and the installer need from the platform: the
 // ImGui platform backend (Win32 or SDL3; rendering is ImGui's D3D11 backend everywhere),

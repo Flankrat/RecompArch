@@ -24,7 +24,7 @@ runtime uses the recompiled module only once the code in memory has that hash
 (runtime/cpu/cpu.cpp), so the build never depends on guessing right.
 
 base/bss/code_hash come from one memory dump per release, taken by whoever adds the game:
-BKR_DUMPMEM1=1, then tools/rel_dump.py prints them (docs/adding-a-game.md).
+RECOMP_DUMPMEM1=1, then tools/rel_dump.py prints them (docs/adding-a-game.md).
 
 A game that links one of many modules at the same place (Thousand-Year Door: one .rel per
 area, all at one address) lists them as "modules" instead, entries like "module"'s with a

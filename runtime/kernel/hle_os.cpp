@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // High-level replacements for a few SDK functions that only exist for debugging output.
 #include "memory.h"
 #include "../log.h"

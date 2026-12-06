@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // GameCube Controller Adapter for Wii U (gc_adapter.h). The protocol is Dolphin's
 // (Source/Core/InputCommon/GCAdapter.cpp): after the init command (0x13) the adapter sends a
 // 37-byte input report (ID 0x21) about every 8 ms: per port 9 bytes, starting at 1 + 9 * port:

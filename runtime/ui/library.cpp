@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"

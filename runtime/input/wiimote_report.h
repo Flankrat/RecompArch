@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Wii Remote HID reports: decoding what a real remote sends and building what it is sent.
 // No device access here (that is input/wiimote_real.cpp), so tools/wiimote_test can check
