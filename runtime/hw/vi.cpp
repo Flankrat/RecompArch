@@ -161,7 +161,17 @@ static void CheckRamXFB()
         return;
     }
     if (hash == lastHash || (slot >= 0 && hash == copyHash[slot])) return;
+    // The first look is only where to start from too: before a game's first frame, the XFB
+    // the VI points at holds whatever was in RAM (zero here, which is green in YUV), and
+    // Super Mario Sunshine turns the picture on a moment before its first EFB copy, so that
+    // flashed up green for a frame. A frame the CPU writes changes it after this. And an XFB
+    // of zeros is never a picture (black is Y 16, U and V 128): it's RAM nothing wrote.
+    bool first = lastHash == 0;
     lastHash = hash;
+    if (first) return;
+    bool zero = true;
+    for (uint32_t i = 0; i < w * h / 2 && zero; i += 64) zero = p[i] == 0;
+    if (zero) return;
     if (slot >= 0) copyAddr[slot] = 0;   // the CPU wrote it: from now on it's shown as it changes
     uint32_t before = g_framesPresented;
     Render_PresentRamXFB(addr, w, h);
