@@ -573,3 +573,11 @@ bool Interp_RunPatch(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret
 {
     return Interp_RunTo(ctx, base, addr, addr + 4, ret, ctx.r[1]);
 }
+
+// The rest of a recompiled function from addr, whose code the game has written over since it
+// was built (cpu.cpp ppc_illegal): runs until the function returns (to ret, or with its stack
+// frame gone, as a patch's)
+void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret)
+{
+    Interp_RunTo(ctx, base, addr, 0, ret, ctx.r[1]);
+}

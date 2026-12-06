@@ -627,9 +627,10 @@ class FuncGen:
         self.switches = self.find_switches()
         if self.switches:
             entries[0] += '\n\tconst uint32_t sw_lr_ = ctx.lr, sw_sp_ = ctx.r[1]; uint32_t sw_old_ = sw_sp_;'
-        if self.ps:
-            # where the function returns to: a hook at a patch site may return for it
-            entries[0] += '\n\tconst uint32_t entry_lr_ = ctx.lr;'
+        # where the function returns to: a hook at a patch site may return for it, and code
+        # the game wrote over an instruction this function can't run (ppc_illegal) runs in
+        # the interpreter until the function returns (unused, it costs nothing)
+        entries[0] += '\n\tconst uint32_t entry_lr_ = ctx.lr;'
         last_term = False
         for a in range(self.start, self.end, 4):
             self.out = []
@@ -1207,7 +1208,7 @@ class FuncGen:
         if p == 4:
             return self.paired(a, i)
 
-        e(f'ppc_illegal(ctx, base, {h(a)}, {h(i.w)});')
+        e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
         return False
 
     def ldst(self, op, upd, d, A, ea, idx_base=None):
@@ -1321,7 +1322,7 @@ class FuncGen:
             e(f'{{ uint32_t v_ = (ctx.fpscr >> {sh}) & 0xF; ctx.cr[{4 * df}] = (v_ >> 3) & 1; ctx.cr[{4 * df + 1}] = (v_ >> 2) & 1; ctx.cr[{4 * df + 2}] = (v_ >> 1) & 1; ctx.cr[{4 * df + 3}] = v_ & 1; }}')
             return False
         else:
-            e(f'ppc_illegal(ctx, base, {h(a)}, {h(i.w)});')
+            e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
             return False
         if i.rc:
             e('PPC_CR1();')
@@ -1407,7 +1408,7 @@ class FuncGen:
             e(f'ppc_dcbz(base, {self.ra0(A)} + ctx.r[{B}]);')
             return False
         else:
-            e(f'ppc_illegal(ctx, base, {h(a)}, {h(i.w)});')
+            e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
             return False
         if i.rc:
             e('PPC_CR1();')

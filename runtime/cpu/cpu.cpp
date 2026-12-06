@@ -1564,9 +1564,30 @@ extern "C" void ppc_trap(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t
         LOG_ERROR("trap at {:08x} (lr={:08x})", addr, ctx.lr);
 }
 
-extern "C" void ppc_illegal(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t insn)
+void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
+
+// Recompiled code reached a word that isn't an instruction it can run (insn: the word on the
+// disc when it was built). If the game has written something else there since (code it copies
+// in or patches while starting: a function that is data on the disc and code in memory, as in
+// a development build of Skate whose code called one at 8044a660), the console runs what is in
+// memory: so does the interpreter, from here until the function returns (ret: where it
+// returns to); the recompiled function then returns too. The same word as on the disc: the
+// code went somewhere it never should (a wrong branch earlier), so the game stops with the
+// error, as before.
+extern "C" bool ppc_illegal(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t insn, uint32_t ret)
 {
-    FATAL("illegal instruction {:08x} at {:08x}", insn, addr);
+    uint32_t now = Read32(addr);
+    if (now == insn)
+        FATAL("illegal instruction {:08x} at {:08x} (the same word as on the disc: the code went somewhere it "
+              "shouldn't; lr={:08x})",
+              insn, addr, ctx.lr);
+    static std::unordered_set<uint32_t> seen;
+    if (seen.insert(addr).second)
+        LOG_INFO("code at {:08x} was written while playing ({:08x} on the disc, {:08x} now): interpreting the rest "
+                 "of its function (lr={:08x})",
+                 addr, insn, now, ctx.lr);
+    Interp_RunRest(ctx, base, addr, ret);
+    return true;
 }
 
 extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb)

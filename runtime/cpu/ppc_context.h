@@ -442,7 +442,7 @@ extern "C" uint32_t g_callCounts[PPC_CALL_COUNTS];
     X(void, ppc_sc, (PPCContext& ctx, uint8_t* base, uint32_t addr), (ctx, base, addr)) \
     X(void, ppc_rfi, (PPCContext& ctx, uint8_t* base), (ctx, base)) \
     X(void, ppc_trap, (PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t to, uint32_t a, uint32_t b), (ctx, base, addr, to, a, b)) \
-    X(void, ppc_illegal, (PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t insn), (ctx, base, addr, insn)) \
+    X(bool, ppc_illegal, (PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t insn, uint32_t ret), (ctx, base, addr, insn, ret)) \
     X(void, ppc_lswi, (PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb), (ctx, base, ea, rd, nb)) \
     X(void, ppc_stswi, (PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs, uint32_t nb), (ctx, base, ea, rs, nb)) \
     X(void, ppc_lswx, (PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd), (ctx, base, ea, rd)) \
