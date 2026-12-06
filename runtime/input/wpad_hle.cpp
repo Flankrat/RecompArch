@@ -195,6 +195,18 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
     }
 }
 
+// Another program took main.dol's place (cpu.cpp; e.g. Wii Sports + Wii Sports Resort's menu
+// starting the game picked): on a console it boots afresh, its WPAD library with no callbacks.
+// The HLE keeps the callbacks outside the game's memory, so they are dropped here: else the new
+// program's WPADSetConnectCallback got the old program's callback back as "the previous one",
+// and its KPAD called it (an address in the old program's code: Wii Sports crashed at start).
+void WPAD_ProgramSwitched()
+{
+    for (Chan& c : s_chan) c = Chan{};
+    s_pending.clear();
+    s_wpadInit = false;
+}
+
 // ------------------------------------------------------------------ overrides
 // WPADInit
 PPC_OVERRIDE(WPADInit)

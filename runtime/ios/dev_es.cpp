@@ -6,14 +6,34 @@
 #include "../log.h"
 #include "../region.h"
 #include "../platform/platform.h"
+#include "../kernel/threads.h"
 
 #include <vector>
 
 // The console is leaving the game: "Wii Menu" from the HOME menu (ES_LaunchTitle)
 // or power off simply quit; "Reset" (STM hot reset) restarts the executable.
-[[noreturn]] static void LeaveGame(bool restart)
+[[noreturn]] static void LeaveGame(bool restart, uint64_t titleId = 0)
 {
     LOG_INFO("{}", restart ? "game requested reset: restarting" : "game requested exit");
+    if (!restart)
+    {
+        // which title it asked for, and from where in the game (its call chain): a game that
+        // leaves by itself early usually tells why by what it launches (the Wii Menu, a channel)
+        std::string bt;
+        if (g_curThread)
+        {
+            uint32_t fp = g_curThread->ctx.r[1];
+            for (int i = 0; i < 12 && fp >= 0x80000000 && fp < 0x93600000; i++)
+            {
+                uint32_t nx = Read32(fp);
+                if (nx < 0x80000000 || nx >= 0x93600000) break;
+                bt += std::format("{:08x} ", Read32(nx + 4));
+                fp = nx;
+            }
+        }
+        LOG_INFO("{} lr {:08x}, chain: {}", titleId ? std::format("ES: LaunchTitle {:016x};", titleId) : std::string("power off;"),
+                 g_curThread ? g_curThread->ctx.lr : 0, bt);
+    }
     if (restart) Platform_Restart(false, false);
     { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
     Platform_ExitProcess(0);
@@ -46,8 +66,13 @@ public:
         auto out64 = [&](size_t i, uint64_t v) { if (r.io.size() > i && r.io[i].size >= 8) Write64(0x80000000 | r.io[i].addr, v); };
         switch (r.ioctl)
         {
-        case 0x08:   // LaunchTitle (return to the Wii Menu)
-            LeaveGame(false);
+        case 0x08:   // LaunchTitle: an IOS (a reload: the game goes on), else the Wii Menu or a channel (leaving)
+        {
+            uint64_t tid = r.in.empty() || r.in[0].size < 8 ? 0 : Read64(0x80000000 | r.in[0].addr);
+            if (IOS_Reload(tid))
+                return { 0, true };   // (no reply: IOS restarts; IOS_Reload sends the second ack)
+            LeaveGame(false, tid);
+        }
         case 0x07:   // GetDeviceID
             out32(0, 0x0403AC68);
             return { IPC_SUCCESS };

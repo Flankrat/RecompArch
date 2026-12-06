@@ -516,6 +516,7 @@ static void CheckMainReplaced()
             UseCodeTable(*im.code);
             s_patchNoted.clear();
             Threads_ProgramSwitched();
+            void WPAD_ProgramSwitched(); WPAD_ProgramSwitched();   // (input/wpad_hle.cpp: the old program's callbacks)
             LOG_INFO("program in main.dol's place: {} ({} of {} sampled words differ); its recompiled code runs",
                      im.code->gameId, d, n);
             if (s_mainReplaced) LOG_INFO("(no longer interpreted)");

@@ -15,6 +15,8 @@ static std::deque<uint32_t> s_requestQueue;
 static std::deque<uint32_t> s_replyQueue;
 static int s_evtEnqueue = -1;
 static int s_evtReply = -1;
+static int s_evtReloadDone = -1;
+static bool s_reloading = false;   // (IOS_Reload: no requests taken until the new IOS is up)
 
 bool IPC_IsReady();
 void IPC_ClearX1();
@@ -179,6 +181,18 @@ static void ExecuteRequest(uint32_t addr)
         reply.value = IPC_EINVAL;
         break;
     }
+    // RECOMP_IOS_TRACE=1: every request and its answer (which call of a game's save code fails)
+    static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+    if (trace && r.cmd != IPC_CMD_OPEN)
+    {
+        static const char* kCmd[] = { "?", "open", "close", "read", "write", "seek", "ioctl", "ioctlv" };
+        LOG_INFO("IOS trace: {} {} ({}) {:x} -> {}{}", r.cmd < 8 ? kCmd[r.cmd] : "?", r.fd, dev ? dev->Name() : std::string("-"),
+                 r.cmd == IPC_CMD_IOCTL || r.cmd == IPC_CMD_IOCTLV ? r.ioctl : (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE ? Read32(a + 0x10) : 0),
+                 reply.value, reply.pending ? " (later)" : "");
+        if (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE)   // (the buffer: where, and how it starts)
+            LOG_INFO("IOS trace:   buffer {:08x}: {:08x} {:08x}", Read32(a + 0x0C), Read32(0x80000000 | Read32(a + 0x0C)),
+                     Read32(0x80000000 | (Read32(a + 0x0C) + 4)));
+    }
     if (!reply.pending)
         IOS_SendDelayedReply(addr, reply.value, reply.delayTicks);
 }
@@ -212,7 +226,7 @@ void IOS_EnqueueRequest(uint32_t addr)
 
 void IOS_UpdateIPC()
 {
-    if (!IPC_IsReady())
+    if (s_reloading || !IPC_IsReady())
         return;
     if (!s_requestQueue.empty())
     {
@@ -231,9 +245,53 @@ void IOS_UpdateIPC()
     }
 }
 
+// IOS reload, as Dolphin (IOS/ES/ES.cpp ESDevice::Launch -> LaunchIOS, IOS/IOS.cpp BootIOS and
+// FinishIOSBoot): the request that asked for it gets no reply (IOS restarts), only the
+// acknowledgement it already had and, once the new IOS is up (2.6 million timebase ticks for
+// IOS28 and newer, GetIOSBootTicks), a second one; the new IOS writes its version to 0x3140
+// (SetupMemory, MemorySetupType::IOSReload; the memory ranges of IOS30 and newer are the same as
+// the IOS55 ones boot.cpp writes). Versions from Dolphin's IOS/VersionInfo.cpp.
+static uint32_t IOSVersionWord(uint16_t ios)
+{
+    static const std::pair<uint16_t, uint32_t> kVersions[] = {
+        { 30, 0x1e0a10 }, { 31, 0x1f0e18 }, { 33, 0x210e18 }, { 34, 0x220e18 }, { 35, 0x230e18 },
+        { 36, 0x240e18 }, { 37, 0x25161f }, { 38, 0x26101c }, { 40, 0x280911 }, { 41, 0x290e17 },
+        { 43, 0x2b0e17 }, { 45, 0x2d0e17 }, { 46, 0x2e0e17 }, { 48, 0x30101c }, { 50, 0x321319 },
+        { 51, 0x331219 }, { 52, 0x34161d }, { 53, 0x35161f }, { 55, 0x37161f }, { 56, 0x38161e },
+        { 57, 0x39171f }, { 58, 0x3a1820 }, { 59, 0x3b2421 }, { 60, 0x3c181e }, { 61, 0x3d161e },
+        { 62, 0x3e191e }, { 70, 0x461a1f }, { 80, 0x501b20 },
+    };
+    for (auto& [n, v] : kVersions)
+        if (n == ios) return v;
+    return 0;
+}
+
+static void OnReloadDone(uint64_t titleId, int64_t)
+{
+    Write32(0x80003140, IOSVersionWord((uint16_t)titleId));
+    s_reloading = false;
+    LOG_INFO("IOS: IOS{} is up", (uint32_t)titleId & 0xFFFF);
+    IPC_GenerateAck();
+    IOS_UpdateIPC();
+}
+
+bool IOS_Reload(uint64_t iosTitleId)
+{
+    uint16_t ios = (uint16_t)iosTitleId;
+    if ((iosTitleId >> 32) != 1 || !IOSVersionWord(ios))
+        return false;
+    LOG_INFO("IOS: reloading to IOS{} (the game asked for it)", ios);
+    for (auto& f : s_fds) f.reset();   // (the new IOS has none of the old one's files open)
+    s_requestQueue.clear();
+    s_reloading = true;
+    Sched_ScheduleIn(s_evtReloadDone, 2'600'000, iosTitleId);
+    return true;
+}
+
 void IOS_Init(const std::string& nandRoot)
 {
     s_nandRoot = nandRoot;
     s_evtEnqueue = Sched_RegisterEvent("IOSEnqueue", OnEnqueue);
     s_evtReply = Sched_RegisterEvent("IOSReply", OnReply);
+    s_evtReloadDone = Sched_RegisterEvent("IOSReloadDone", OnReloadDone);
 }

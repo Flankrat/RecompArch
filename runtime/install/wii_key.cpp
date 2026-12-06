@@ -138,12 +138,11 @@ static fs::path ExeDir()
 
 fs::path WiiKey_Path() { return ExeDir() / "keys" / "wii_common.key"; }
 
+// (WiiKey_Save writes the 16 bytes; a key file put there by hand may be the hex as text, as the
+// key is often written down: both are read, as when picking a key file)
 static bool LoadStored(uint8_t out[16])
 {
-    std::vector<uint8_t> b;
-    if (!ReadFileBytes(WiiKey_Path(), b) || b.size() != 16) return false;
-    memcpy(out, b.data(), 16);
-    return WiiKey_Check(out);
+    return WiiKey_ParseFile(WiiKey_Path(), out) && WiiKey_Check(out);
 }
 
 bool WiiKey_Have()

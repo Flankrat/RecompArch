@@ -85,6 +85,35 @@ def map_region(m, rows):
     return out, errors
 
 
+# (sdk_addrs.json's version: a new one makes every other program's list again; 2: same code as
+# the disc's own main program, same_code_as_main)
+EXEC_SDK_VERSION = 2
+
+
+def same_code_as_main(tgt, rows, found):
+    """{name: address} for the SDK functions the other program's search left open (not found
+    for sure) that are the same code as in the disc's own main program, where the recipe has
+    them: one function in the other program with exactly the same code (sdk_find's key: branch
+    targets and addresses masked). The disc's programs are usually built with the same SDK, and
+    the references may know a function only by position: Wii Sports + Wii Sports Resort's
+    Wii Sports program had WPADControlDpd only as "one of two", the menu (main.dol) had it for
+    sure, with the same code; left out, the real one ran on the WPAD state the HLE never makes,
+    and the game crashed when its first remote connected."""
+    import sdk_find
+    if not REFERENCE.data_dir() or not os.path.exists(REFERENCE.out('functions.json')):
+        return {}
+    main = sdk_find.Game(REFERENCE.game_id, REFERENCE.dol(), REFERENCE.out('functions.json'))
+    out = {}
+    for name, kind, addr, _ in rows:
+        if kind != 'func' or not addr or name in found or addr not in main.index:
+            continue
+        same = tgt.by_key.get(main.key(addr), [])
+        if len(same) == 1:
+            out[name] = same[0]
+            print(f'{tgt.label}: {name} {same[0]:08X}, the same code as main.dol\'s {addr:08X}')
+    return out
+
+
 def exec_column(r, rows):
     """A release's other program (tools/regions.py Executable): the SDK functions and the
     exception table found in its DOL by tools/sdk_find.py (by comparing with the games that
@@ -99,17 +128,19 @@ def exec_column(r, rows):
     found = None
     if os.path.exists(cache):
         saved = json.load(open(cache))
-        if saved.get('dol_sha1') == sha:
+        if saved.get('dol_sha1') == sha and saved.get('version') == EXEC_SDK_VERSION:
             found = {k: int(v, 16) for k, v in saved['addrs'].items()}
     if found is None:
         print(f'{r.game_id}: finding its SDK functions (tools/sdk_find.py)', flush=True)
         refs = sdk_find.load_references()
-        rows_found = sdk_find.find_all(sdk_find.Game(r.game_id, dol, r.out('functions.json')), refs,
-                                       CONFIG.get('console', 'gc'))
+        tgt = sdk_find.Game(r.game_id, dol, r.out('functions.json'))
+        rows_found = sdk_find.find_all(tgt, refs, CONFIG.get('console', 'gc'))
         # (only what it is sure of, or must have and found: "active" in its result)
         found = {name: addr for name, _, addr, _, active in rows_found if addr and active}
+        found.update(same_code_as_main(tgt, rows, found))
         with open(cache, 'w') as fp:
-            json.dump({'dol_sha1': sha, 'addrs': {k: f'{v:08X}' for k, v in found.items()}}, fp, indent=1)
+            json.dump({'dol_sha1': sha, 'version': EXEC_SDK_VERSION,
+                       'addrs': {k: f'{v:08X}' for k, v in found.items()}}, fp, indent=1)
     print(f'{r.game_id}: {sum(1 for n, *_ in rows if found.get(n))} of {len(rows)} addresses (SDK functions)')
     return {name: found.get(name, 0) for name, *_ in rows}
 

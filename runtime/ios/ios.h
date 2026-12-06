@@ -80,6 +80,10 @@ void IOS_Init(const std::string& nandRoot);
 void IOS_EnqueueRequest(uint32_t addr);
 void IOS_SendDelayedReply(uint32_t requestAddr, int32_t value, uint64_t delayTicks = 0);
 void IOS_UpdateIPC();
+// ES_LaunchTitle with an IOS (a game reloading IOS, e.g. Wii Sports + Wii Sports Resort before
+// starting the game picked): every open file closed, IPC paused while the new IOS "boots", then
+// the second acknowledgement and IPC as before. False: not an IOS we can stand in for.
+bool IOS_Reload(uint64_t iosTitleId);
 const std::string& IOS_NandRoot();
 
 // Device factories
