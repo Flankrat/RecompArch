@@ -32,7 +32,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <memory>
+#include <thread>
 #include <strings.h>
 #include <format>
 #include <functional>
@@ -62,6 +66,7 @@
     X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkDestroyImageView)                     \
     X(vkCreateBufferView) X(vkDestroyBufferView) X(vkCreateSampler) X(vkCreateShaderModule)                             \
     X(vkCreateDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) X(vkCreatePipelineCache)      \
+    X(vkGetPipelineCacheData)                                                                                     \
     X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage)     \
     X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdBeginRendering) X(vkCmdEndRendering)                  \
     X(vkCmdBindPipeline) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer)       \
@@ -976,6 +981,87 @@ namespace
 VkDescriptorSetLayout s_setLayout = VK_NULL_HANDLE;
 VkPipelineLayout s_pipeLayout = VK_NULL_HANDLE;
 VkPipelineCache s_pipeCache = VK_NULL_HANDLE;
+
+// The pipeline cache on disk (Dolphin's Vulkan ObjectCache: LoadPipelineCache / SavePipelineCache).
+// Without it the driver compiled every pipeline again in every session, the first time each
+// effect showed: a hitch each time, worst on phones. Loaded at start if it was made by this
+// GPU and driver; saved once new pipelines stop coming for 2 s (a new area's effects are made),
+// or every 15 s while they keep coming (the writing on a thread of its own): an app on Android
+// may be ended without shutting down, so it isn't left to the end.
+std::filesystem::path PipelineCachePath() { return Platform_UserDir() / "shadercache" / "vulkan-pipeline-cache.bin"; }
+bool s_pipeCacheDirty = false;
+uint64_t s_pipeCacheSavedAt = 0;   // (Platform_TickMs)
+uint64_t s_lastPipelineAt = 0;     // the last new pipeline
+
+// the data was made by this device (Dolphin's ValidatePipelineCache)
+bool PipelineCacheValid(const std::vector<uint8_t>& d)
+{
+    // VkPipelineCacheHeaderVersionOne: length, version, vendor, device, UUID
+    if (d.size() < 16 + VK_UUID_SIZE) return false;
+    uint32_t h[4];
+    memcpy(h, d.data(), sizeof(h));
+    return h[0] >= 16 + VK_UUID_SIZE && h[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && h[2] == s_props.vendorID &&
+           h[3] == s_props.deviceID && memcmp(d.data() + 16, s_props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+}
+
+void CreatePipelineCache()
+{
+    std::vector<uint8_t> data;
+    if (FILE* f = fopen(PipelineCachePath().c_str(), "rb"))
+    {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (n > 0) data.resize((size_t)n);
+        if (data.empty() || fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+        fclose(f);
+        if (!data.empty() && !PipelineCacheValid(data))
+        {
+            LOG_INFO("Vulkan: the pipeline cache on disk is for another GPU or driver: starting a new one");
+            data.clear();
+        }
+    }
+    VkPipelineCacheCreateInfo pc{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+    pc.initialDataSize = data.size();
+    pc.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(s_dev, &pc, nullptr, &s_pipeCache) != VK_SUCCESS && !data.empty())
+    {
+        pc.initialDataSize = 0;   // (the driver refused the data: an empty one)
+        pc.pInitialData = nullptr;
+        vkCreatePipelineCache(s_dev, &pc, nullptr, &s_pipeCache);
+        data.clear();
+    }
+    if (!data.empty()) LOG_INFO("Vulkan: pipeline cache loaded ({} KB)", data.size() / 1024);
+}
+
+// (the thread that records draws, after a present: the cache isn't in use by another call then)
+void SavePipelineCacheIfDue()
+{
+    if (!s_pipeCacheDirty || !s_pipeCache) return;
+    uint64_t now = Platform_TickMs();
+    if (!s_pipeCacheSavedAt) s_pipeCacheSavedAt = s_lastPipelineAt;   // (the first: 15 s from the first pipeline)
+    if (now - s_lastPipelineAt < 2000 && now - s_pipeCacheSavedAt < 15000) return;
+    size_t n = 0;
+    if (vkGetPipelineCacheData(s_dev, s_pipeCache, &n, nullptr) != VK_SUCCESS || !n) return;
+    auto data = std::make_shared<std::vector<uint8_t>>(n);
+    if (vkGetPipelineCacheData(s_dev, s_pipeCache, &n, data->data()) != VK_SUCCESS) return;
+    data->resize(n);
+    s_pipeCacheDirty = false;
+    s_pipeCacheSavedAt = now;
+    std::thread([data] {
+        // write-then-rename: a crash never leaves half a file
+        std::filesystem::path path = PipelineCachePath(), tmp = path;
+        tmp += ".tmp";
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (FILE* f = fopen(tmp.c_str(), "wb"))
+        {
+            bool ok = fwrite(data->data(), 1, data->size(), f) == data->size();
+            ok = fclose(f) == 0 && ok;
+            if (ok) std::filesystem::rename(tmp, path, ec);
+        }
+    }).detach();
+}
 VkTex* s_dummy = nullptr;                 // white 1x1, for unbound texture slots
 std::unordered_map<uint64_t, VkSampler> s_samplers;
 std::unordered_map<uint64_t, VkPipeline> s_pipelines;
@@ -1142,6 +1228,8 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
     VkPipeline p = VK_NULL_HANDLE;
     VkResult r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
     if (r != VK_SUCCESS) LOG_ERROR("Vulkan: vkCreateGraphicsPipelines failed ({})", (int)r);
+    s_pipeCacheDirty = true;
+    s_lastPipelineAt = Platform_TickMs();
     s_pipelines[key] = p;
     return p;
 }
@@ -1508,6 +1596,7 @@ void SwapImageBarrier(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkI
 void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int scale)
 {
     EndRendering();
+    SavePipelineCacheIfDue();   // (new pipelines since the last save: to disk, now and then)
     // Android: no surface while the app is in the background (the frame's work still goes to
     // the GPU), and a new one when it comes back (a new Vulkan surface and swap chain)
     int generation = Window_SurfaceGeneration();
@@ -1861,8 +1950,7 @@ bool Gfx_Init()
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &s_setLayout;
     if (vkCreatePipelineLayout(s_dev, &pl, nullptr, &s_pipeLayout) != VK_SUCCESS) return false;
-    VkPipelineCacheCreateInfo pc{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-    vkCreatePipelineCache(s_dev, &pc, nullptr, &s_pipeCache);
+    CreatePipelineCache();
     // a white 1x1 texture for unused slots
     uint32_t white = 0xFFFFFFFF;
     const void* lv[1] = { &white };

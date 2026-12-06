@@ -723,9 +723,10 @@ static int PreloadKind(const char* file, std::unordered_map<K, GfxShader*, KeyHa
 
 static void PreloadShaders()
 {
+    uint64_t t0 = Platform_TickMs();
     int nv = PreloadKind("vs_keys.bin", s_vsCache, &GenerateVertexShader, GfxStage::Vertex);
     int np = PreloadKind("ps_keys.bin", s_psCache, &GeneratePixelShader, GfxStage::Pixel);
-    if (nv || np) LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders", nv, np);
+    if (nv || np) LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders in {} ms", nv, np, Platform_TickMs() - t0);
 }
 
 // --precompile-shaders <dir>: compiles every key in <dir>/*_keys.bin that has no code yet,

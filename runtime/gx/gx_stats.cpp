@@ -6,6 +6,7 @@
 
 #include <format>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <cstdio>
@@ -110,10 +111,22 @@ void Tick()
     {
         // for the screen: the thread's time per frame (waits for the GPU's EFB copies included, the
         // part after "of it"), and the load the game sends
+        // and the four steps that took longest (what to make faster)
+        int order[(int)GxStep::Count];
+        for (int i = 0; i < (int)GxStep::Count; i++) order[i] = i;
+        std::sort(order, order + (int)GxStep::Count, [](int a, int b) { return s_ms[a] > s_ms[b]; });
+        std::string top;
+        for (int i = 0, n = 0; i < (int)GxStep::Count && n < 4; i++)
+        {
+            int k = order[i];
+            if (k == (int)GxStep::Sleep || k == (int)GxStep::Lock || k == (int)GxStep::RamWait) continue;
+            top += std::format("{}{} {:.1f}", n ? ", " : "", kNames[k], s_ms[k] / s_frames);
+            n++;
+        }
         std::lock_guard lk(s_summaryLock);
-        s_summary = std::format("Graphics thread: {:.1f} ms/frame ({:.1f} of it waiting for the GPU)\n{} draws, {}k vertices",
+        s_summary = std::format("Graphics thread: {:.1f} ms/frame ({:.1f} of it waiting for the GPU)\n{} draws, {}k vertices\n{}",
                                 busy / s_frames, s_ms[(int)GxStep::RamWait] / s_frames, s_counts[0] / s_frames,
-                                (s_counts[2] / s_frames + 500) / 1000);
+                                (s_counts[2] / s_frames + 500) / 1000, top);
     }
     // RECOMP_GX_STATS=<file>: there too, flushed (a killed program loses the log's last lines)
     static FILE* f = [] {
