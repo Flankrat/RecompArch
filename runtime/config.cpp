@@ -116,8 +116,7 @@ std::string Config_Text(const Config& c)
     s += std::format("anisotropy = {}\n", c.anisotropy);
     s += "; process graphics on a second CPU core (like Dolphin's dual core)\n";
     s += std::format("gpu_thread = {}\n", Bool(c.gpuThread));
-    s += "; compile new shaders in the background: no hitches, objects may appear a frame late\n";
-    s += "; new shaders: specialized (the game waits for each), skip (made in the background, what needs one\n";
+    s += "; new shaders: specialized (the default, as Dolphin: the game waits for each), skip (made in the background, what needs one\n";
     s += "; isn't drawn meanwhile), hybrid (made in the background, drawn with ubershaders meanwhile),\n";
     s += "; ubershaders (always the ubershaders: no compiling while playing, slower on the GPU)\n";
     s += std::format("shader_mode = {}\n", kShaderModes[std::clamp(c.shaderMode, 0, 3)]);
@@ -136,7 +135,9 @@ std::string Config_Text(const Config& c)
     s += "; freeze the game while its window is in the background\n";
     s += std::format("pause_on_focus_loss = {}\n", Bool(c.pauseOnFocusLoss));
     s += "; the hub looks for a newer RecompArch on GitHub when it starts (Help > Check for updates)\n";
-    s += std::format("check_updates = {}\n\n", Bool(c.checkUpdates));
+    s += std::format("check_updates = {}\n", Bool(c.checkUpdates));
+    s += "; (the program's own: which settings changes this file has had)\n";
+    s += std::format("settings_version = {}\n\n", c.settingsVersion);
     s += "[Input]\n";
     s += std::format("rumble = {}\n", Bool(c.rumble));
     s += "; play sounds the game sends to the Wii Remote speaker\n";
@@ -304,6 +305,23 @@ static int ParseLanguage(const std::string& v)
 // Reads a settings file's lines into c (only the settings it has)
 static void ParseFile(const std::string& path, Config& c);
 
+// Changes to settings older files hold. Version 2 (Dec 2026): the shader compilation default
+// went from hybrid ubershaders to specialized (Dolphin's default; config.h shaderMode). A file
+// from before saved the old default like any value, so hybrid there becomes specialized once;
+// someone who wants hybrid sets it again and it stays. A game's own settings file (only what
+// differs from the global ones) is left alone: a hybrid there was chosen for that game.
+static bool MigrateSettings(Config& c, bool gameOnly)
+{
+    if (c.settingsVersion >= 2) return false;
+    if (!gameOnly && c.shaderMode == 2)
+    {
+        c.shaderMode = 0;
+        LOG_INFO("settings: shader compilation is now specialized, Dolphin's default (was hybrid ubershaders)");
+    }
+    c.settingsVersion = 2;
+    return !gameOnly;
+}
+
 void Config_Load(const std::string& path)
 {
     s_path = path;
@@ -313,8 +331,16 @@ void Config_Load(const std::string& path)
         Config_Save();   // first run: write the defaults
         return;
     }
+    std::string first;
+    std::getline(f, first);
+    bool gameOnly = first.rfind(kLayeredMark, 0) == 0;
     f.close();
+    // (a game's own file has no version line of its own: it has the global file's)
+    int version = g_config.settingsVersion;
+    g_config.settingsVersion = 0;
     ParseFile(path, g_config);
+    if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = version;
+    if (MigrateSettings(g_config, gameOnly)) Config_Save();
 }
 
 bool Config_ReadInUse(Config& out)
@@ -407,6 +433,7 @@ static void ParseStream(std::istream& f, Config& c)
             if (key == "language") c.language = ParseLanguage(val);
             else if (key == "pause_on_focus_loss") c.pauseOnFocusLoss = ParseBool(val);
             else if (key == "check_updates") c.checkUpdates = ParseBool(val);
+            else if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
         }
         else if (section == "input")
         {

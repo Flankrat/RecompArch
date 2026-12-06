@@ -347,13 +347,14 @@ void DisplayGcWii(SettingsHost host)
     {
         // (Dolphin's Shader Compilation)
         const int modes[] = { 0, 1, 2, 3 };
-        const char* modeNames[] = { "Specialized (wait)", "Skip drawing", "Hybrid ubershaders", "Exclusive ubershaders" };
+        const char* modeNames[] = { "Specialized (default)", "Skip drawing", "Hybrid ubershaders", "Exclusive ubershaders" };
         if (Combo(host, "Shader compilation", c.shaderMode, modes, modeNames, 4, false,
-                  "How new effects are made ready. Specialized: the game waits for each new shader (hitches). "
+                  "How new effects are made ready. Specialized (default, as in Dolphin): the game waits the "
+                  "first time an effect needs a new shader, a short hitch once; the cheapest while playing. "
                   "Skip drawing: made in the background, an object may show up a frame or two late. "
-                  "Hybrid ubershaders (recommended): made in the background and drawn with ubershaders meanwhile, "
-                  "so nothing is missing or hitches. Exclusive ubershaders: always them, no compiling while "
-                  "playing, but slower on the graphics card."))
+                  "Hybrid ubershaders: made in the background and drawn with ubershaders meanwhile, so nothing "
+                  "is missing or hitches, but those draws are slow on phones and weaker graphics cards. "
+                  "Exclusive ubershaders: always them, no compiling while playing, slower on the graphics card."))
             Changed(host, false);
     }
     {

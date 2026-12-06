@@ -48,7 +48,10 @@ struct Config
     // each), 1 skip drawing (compiled in the background; what needs it is skipped meanwhile),
     // 2 hybrid ubershaders (compiled in the background; drawn with the ubershaders meanwhile),
     // 3 exclusive ubershaders (always them: no compiling while playing, slower on the GPU)
-    int shaderMode = 2;
+    // Specialized by default, as Dolphin (GFX_SHADER_COMPILATION_MODE: Synchronous): the
+    // packages ship compiled shaders for the states we know, and the ubershaders are slow on
+    // phone and weaker GPUs
+    int shaderMode = 0;
     // which graphics backend draws GameCube / Wii games (gx/gfx.h; Dolphin's Graphics > Backend):
     // "auto" (the first one this computer can use: Direct3D 11 where there is one), "d3d11",
     // "vulkan", "opengl" (the ones the build has: gx/gfx_backend.cpp). One this computer can't
@@ -63,6 +66,9 @@ struct Config
     // [System]
     int language = 1;                // Wii IPL.LNG: 0 ja, 1 en, 2 de, 3 fr, 4 es, 5 it, 6 nl
     bool pauseOnFocusLoss = false;   // freeze the game while the window is in the background
+    // which of the settings changes the file has had (Config_Load's MigrateSettings); not a
+    // setting. Files from before it have none (0).
+    int settingsVersion = 2;
     bool checkUpdates = true;        // the hub looks for a newer release on GitHub when it starts (ui/updater.h)
     // [Input]
     bool rumble = true;

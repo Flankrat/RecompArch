@@ -176,6 +176,38 @@ int main()
         Config_Switch((hub / "config.ini").string());
     }
 
+    // settings_version 2: a file from before it (no version line) that saved the old shader
+    // default, hybrid, gets specialized once; a game's own hybrid stays; saved files keep it
+    {
+        fs::path hub = tmp / "MigrateHub", game = hub / "games" / "Sunshine";
+        fs::create_directories(game);
+        std::ofstream(hub / "config.ini") << "[Video]\nshader_mode = hybrid\nvsync = true\n";
+        Config_Switch((hub / "config.ini").string());
+        CHECK(g_config.shaderMode == 0 && g_config.vsync && g_config.settingsVersion == 2);
+        std::ifstream f(hub / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        f.close();
+        CHECK(text.find("shader_mode = specialized") != std::string::npos);
+        CHECK(text.find("settings_version = 2") != std::string::npos);
+        // chosen again after the change: it stays
+        g_config.shaderMode = 2;
+        CHECK(Config_Save());
+        g_config = Config{};
+        Config_Switch((game / "x.ini").string());   // (switch away and back: loads the file again)
+        Config_Switch((hub / "config.ini").string());
+        CHECK(g_config.shaderMode == 2);
+        g_config.shaderMode = 0;
+        CHECK(Config_Save());
+        // a game's own settings file asking for hybrid keeps it
+        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[Video]\nshader_mode = hybrid\n";
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        CHECK(g_config.shaderMode == 2 && Config_Global().shaderMode == 0);
+        Config_Switch((hub / "config.ini").string());
+        // a new file starts with the new default
+        g_config = Config{};
+        CHECK(g_config.shaderMode == 0);
+    }
+
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);
     return s_failed ? 1 : 0;
