@@ -18,6 +18,7 @@
 //   0 vertex b0 (uniform buffer)   1 pixel b0 (uniform buffer)   2 vertex t0: the XF memory (texel buffer)
 //   3-10 pixel t0-t7 (sampled images)   11-18 pixel s0-s7 (samplers), each a binding of its own
 #include "gfx.h"
+#include "gx_stats.h"
 #include "shadergen.h"
 #include "vertex_loader.h"
 #include "video.h"
@@ -312,7 +313,11 @@ void BeginCommandBuffers(Frame& f)
 void Retire(Frame& f)
 {
     if (!f.pending) return;
-    vkWaitForFences(s_dev, 1, &f.fence, VK_TRUE, UINT64_MAX);
+    {
+        // (Show graphics statistics: a submission slot the GPU hasn't finished with yet)
+        GxTimer t(GxStep::GpuWait);
+        vkWaitForFences(s_dev, 1, &f.fence, VK_TRUE, UINT64_MAX);
+    }
     vkResetFences(s_dev, 1, &f.fence);
     f.pending = false;
     s_completedSerial = std::max(s_completedSerial, f.serial);
@@ -1226,7 +1231,13 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
     pi.pDynamicState = &dy;
     pi.layout = s_pipeLayout;
     VkPipeline p = VK_NULL_HANDLE;
-    VkResult r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
+    VkResult r;
+    {
+        // (Show graphics statistics: the driver compiling a pipeline the cache doesn't have)
+        GxTimer t(GxStep::Pipeline);
+        gxstats::Count(10, 1);
+        r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
+    }
     if (r != VK_SUCCESS) LOG_ERROR("Vulkan: vkCreateGraphicsPipelines failed ({})", (int)r);
     s_pipeCacheDirty = true;
     s_lastPipelineAt = Platform_TickMs();

@@ -26,7 +26,9 @@ enum class GxStep : int
     XFUpload,    // transform memory to the GPU
     Textures,    // a batch's textures: lookup, decode, upload
     State,       // a batch's constants, blend / depth / sampler state, viewport, scissor
-    Submit,      // the draw handed to the graphics API (Gfx_DrawIndexed)
+    Submit,      // the draw handed to the graphics API (Gfx_DrawIndexed; not the two below)
+    Pipeline,    // Vulkan: the driver making a graphics pipeline (vkCreateGraphicsPipelines)
+    GpuWait,     // Vulkan: waiting for the GPU to finish with a submission slot
     BP,          // BP register writes (clears, format changes; not the steps below, or flushes)
     EfbCopy,     // an EFB copy on the GPU (to a texture, and the RAM copy's draw)
     RamWait,     // a copy into RAM: waiting for the GPU to have drawn it (Gfx_MapReadback)
@@ -48,7 +50,7 @@ void Tick();                                 // the GX thread, each loop: logs e
 void Count(int what, uint32_t n);            // 0 draws, 1 batches, 2 vertices, 3 XF uploads,
                                              // 4 command bytes run, 5 FIFO runs, 6 times idle,
                                              // 7 copies into RAM written, 8 waits for them,
-                                             // 9 GPU kicks (Gfx_Kick)
+                                             // 9 GPU kicks (Gfx_Kick), 10 pipelines made
 }
 
 // Times its scope as `step` (and pauses the step it interrupted)
