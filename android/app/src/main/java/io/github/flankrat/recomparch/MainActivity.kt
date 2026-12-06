@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
             menu.add(R.string.wii_key).setOnMenuItemClickListener { wiiKeyDialog(); true }
             menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
+            menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
             menu.add(R.string.update_check).setOnMenuItemClickListener { Updater.checkNow(this@MainActivity); true }
             menu.add(R.string.about).setOnMenuItemClickListener { about(); true }
         }
@@ -533,13 +534,25 @@ class MainActivity : AppCompatActivity() {
         share(files)
     }
 
-    private fun share(files: List<File>) {
+    // ---- Share FIFO recording: the newest recording made with the game menu's "Start/stop FIFO
+    // recording" (games/<game>/fifo/<id>_<time>.rafifo, runtime/input/hotkeys.cpp). The app's
+    // files are private, so this is the only way to get one off the phone for --fifo-play.
+
+    private fun shareFifo() {
+        val newest = File(filesDir, "games").listFiles()
+            ?.flatMap { File(it, "fifo").listFiles()?.toList() ?: emptyList() }
+            ?.filter { it.isFile && it.name.endsWith(".rafifo") }?.maxByOrNull { it.lastModified() }
+        if (newest == null) { message(getString(R.string.share_fifo), getString(R.string.no_fifo)); return }
+        share(listOf(newest), "application/octet-stream", R.string.share_fifo)
+    }
+
+    private fun share(files: List<File>, type: String = "text/plain", title: Int = R.string.share_log) {
         if (files.isEmpty()) { message(getString(R.string.share_log), getString(R.string.no_log)); return }
         val uris = ArrayList<Uri>(files.map { FileProvider.getUriForFile(this, "$packageName.files", it) })
-        val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/plain")
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).setType(type)
             .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(send, getString(R.string.share_log)))
+        startActivity(Intent.createChooser(send, getString(title)))
     }
 
     private fun about() = message(getString(R.string.about), getString(R.string.credits))

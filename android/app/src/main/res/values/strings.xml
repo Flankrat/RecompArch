@@ -24,6 +24,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="code_imported">%1$s\'s game code is in place.</string>
     <string name="share_log">Share log</string>
     <string name="no_log">There is no log yet: it is written when a game is played.</string>
+    <string name="share_fifo">Share FIFO recording</string>
+    <string name="no_fifo">There is no FIFO recording yet. While a game plays, open its menu and choose \"Start/stop FIFO recording\", play the part that looks wrong for a few seconds, then choose it again.</string>
     <string name="settings">Settings</string>
     <string name="game_settings_note">This game\'s settings (the global ones unless changed here)</string>
     <string name="use_global">Use the global settings</string>
