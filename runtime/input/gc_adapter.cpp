@@ -4,14 +4,21 @@
 // 37-byte input report (ID 0x21) about every 8 ms: per port 9 bytes, starting at 1 + 9 * port:
 // a status byte (bit 4 wired controller, bit 5 wireless), two button bytes, then stick X, Y,
 // C-stick X, Y, L, R. Rumble is report 0x11 with one byte per port (1 on, 0 off).
+//
+// Two ways to reach it on Windows, the same bytes either way: through the system's own HID
+// driver (platform/hid.h: nothing to install), or through WinUSB (platform/usb.h) when the
+// player gave it that driver with Zadig, as Dolphin's guide says to. Then it is no longer a
+// HID device, so the HID route can't see it.
 #include "gc_adapter.h"
 #include "../notices.h"
 #include "pad_status.h"
 #include "../log.h"
 #include "../platform/hid.h"
 #include "../platform/platform.h"
+#include "../platform/usb.h"
 
 #include <atomic>
+#include <cctype>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -80,6 +87,32 @@ void Process(const uint8_t* data)
     }
 }
 
+// The open adapter, through whichever driver it has
+struct Io
+{
+    HidDevice* hid = nullptr;
+    UsbDevice* usb = nullptr;
+    // (HID reports and WinUSB transfers carry the same bytes: the report ID is the first byte)
+    bool Write(const uint8_t* d, size_t n) { return hid ? Hid_Write(hid, d, n) : Usb_Write(usb, d, n); }
+    int Read(uint8_t* d, size_t n, int ms) { return hid ? Hid_Read(hid, d, n, ms) : Usb_Read(usb, d, n, ms); }
+    void Close()
+    {
+        if (hid) Hid_Close(hid);
+        if (usb) Usb_Close(usb);
+        hid = nullptr;
+        usb = nullptr;
+    }
+    explicit operator bool() const { return hid || usb; }
+};
+
+// Whether a driver lets RecompArch read the adapter: the system's HID one, or WinUSB
+bool UsableDriver(const std::string& service)
+{
+    std::string u;
+    for (char c : service) u += (char)toupper((unsigned char)c);
+    return u == "HIDUSB" || u == "WINUSB";
+}
+
 void DisconnectAll()
 {
     std::lock_guard g(s_lock);
@@ -89,23 +122,48 @@ void DisconnectAll()
 void Thread()
 {
     // what the search found last, so the log says it once rather than every two seconds:
-    // 0 nothing yet, 1 no adapter plugged in, 2 an adapter it can't open
+    // 0 nothing yet, 1 no adapter plugged in, 2 an adapter it can't open, 3 one with a driver
+    // it can't read
     int said = 0;
     for (;;)
     {
-        // look for an adapter every two seconds while there's none
+        // look for an adapter every two seconds while there's none: as a HID device (the
+        // system's driver), else as a WinUSB one (Zadig)
         std::vector<HidDeviceInfo> found = Hid_Enumerate(kVendor, kProduct);
-        HidDevice* dev = nullptr;
+        Io dev;
         for (const HidDeviceInfo& d : found)
-            if ((dev = Hid_Open(d.path))) break;
+            if ((dev.hid = Hid_Open(d.path))) break;
+        std::vector<UsbDeviceInfo> usb;
+        std::string otherDriver;   // a driver neither route reads (Zadig's libusbK or libusb-win32)
         if (!dev)
         {
-            if (found.empty() && said != 1)
+            usb = Usb_Enumerate(kVendor, kProduct);
+            for (const UsbDeviceInfo& u : usb)
+            {
+                if (!UsableDriver(u.service)) otherDriver = u.service.empty() ? "none" : u.service;
+                else if (!u.path.empty() && (dev.usb = Usb_Open(u.path))) break;
+            }
+        }
+        bool plugged = !found.empty() || !usb.empty();
+        if (!dev)
+        {
+            if (!plugged && said != 1)
             {
                 said = 1;
                 LOG_INFO("GC adapter: none plugged in (looked for 057e:0337; looking again every 2 s)");
             }
-            else if (!found.empty() && said != 2)
+            else if (!otherDriver.empty() && found.empty() && said != 3)
+            {
+                // Zadig offers several drivers; Dolphin's guide (and this) need WinUSB
+                said = 3;
+                LOG_WARN("GC adapter: plugged in, but it has the {} driver, which can't be read here (WinUSB or Windows' "
+                         "own driver can)", otherDriver);
+                Notice_Post(NoticeKind::Warning, "GameCube adapter driver",
+                            "The GameCube Controller Adapter has the " + otherDriver +
+                                " driver. RecompArch reads it with WinUSB (pick WinUSB in Zadig, as Dolphin's guide "
+                                "says) or with Windows' own driver.");
+            }
+            else if (plugged && otherDriver.empty() && said != 2)
             {
                 // plugged in, but the system won't let this program open it: another one holds
                 // it (Steam's GameCube controller support, Dolphin while it runs)
@@ -122,21 +180,21 @@ void Thread()
         said = 0;
         // start the reports (Dolphin sends the same one byte)
         const uint8_t init[1] = { 0x13 };
-        if (!Hid_Write(dev, init, sizeof(init)))
+        if (!dev.Write(init, sizeof(init)))
         {
             LOG_WARN("GC adapter: found, but it takes no commands (is another program using it?)");
-            Hid_Close(dev);
+            dev.Close();
             Platform_SleepMs(5000);
             continue;
         }
-        LOG_INFO("GC adapter: connected");
+        LOG_INFO("GC adapter: connected ({})", dev.hid ? "Windows' HID driver" : "WinUSB driver");
         s_open = true;
         uint32_t rumbleSent = ~0u;
         int quiet = 0;
         for (;;)
         {
             uint8_t buf[64];
-            int n = Hid_Read(dev, buf, sizeof(buf), 100);
+            int n = dev.Read(buf, sizeof(buf), 100);
             if (n < 0) break;   // unplugged
             if (n >= kReportSize && buf[0] == 0x21)
             {
@@ -147,7 +205,7 @@ void Thread()
             {
                 // two seconds without a report: ask again (an adapter switched to PC mode
                 // sends nothing in this format)
-                Hid_Write(dev, init, sizeof(init));
+                dev.Write(init, sizeof(init));
             }
             // rumble, when the game changed it
             uint32_t want = s_rumbleWanted;
@@ -155,13 +213,13 @@ void Thread()
             {
                 uint8_t cmd[5] = { 0x11 };
                 for (int p = 0; p < 4; p++) cmd[1 + p] = (want >> p) & 1;
-                if (Hid_Write(dev, cmd, sizeof(cmd))) rumbleSent = want;
+                if (dev.Write(cmd, sizeof(cmd))) rumbleSent = want;
             }
         }
         LOG_INFO("GC adapter: disconnected");
         s_open = false;
         DisconnectAll();
-        Hid_Close(dev);
+        dev.Close();
         Platform_SleepMs(1000);
     }
 }
@@ -200,4 +258,5 @@ void GcAdapter_SetRumble(int port, bool on)
     else s_rumbleWanted &= ~(1u << port);
 }
 
-bool GcAdapter_Plugged() { return !Hid_Enumerate(kVendor, kProduct).empty(); }
+// (any driver: one RecompArch can't read is still plugged in, and the game's log says why)
+bool GcAdapter_Plugged() { return !Hid_Enumerate(kVendor, kProduct).empty() || !Usb_Enumerate(kVendor, kProduct).empty(); }

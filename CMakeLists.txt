@@ -779,8 +779,9 @@ target_sources(RecompArch PRIVATE ${RECOMP_CODE_STAMPS_CPP})
 if(WIN32)
     # hid + setupapi: real Wii Remotes (runtime/platform/win32/hid.cpp); bthprops: connecting them
     # (runtime/platform/win32/bluetooth.cpp); SDL3: non-XInput controllers; ws2_32: the DSU
-    # motion client's UDP socket (runtime/platform/win32/net.cpp)
-    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32)
+    # motion client's UDP socket (runtime/platform/win32/net.cpp); winusb: a GameCube adapter
+    # given the WinUSB driver with Zadig (runtime/platform/win32/usb.cpp)
+    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32 winusb)
 elseif(ANDROID)
     # log: logcat; android: the app's surface; aaudio: sound (Vulkan is loaded at run time)
     target_link_libraries(RecompArch PRIVATE recomp_installer recomp_archive recomp_json recomp_xdelta vkd3d_shader log android aaudio dl m)

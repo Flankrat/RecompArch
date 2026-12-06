@@ -630,3 +630,12 @@ void Platform_ErrorBox(const std::string& title, const std::string& text)
 
 bool Platform_ChildInFront(PlatformChild*) { return false; }
 void Platform_ChildClose(PlatformChild* child) { kill(-child->pid, SIGTERM); }
+
+// WinUSB devices (platform/usb.h): a Windows driver; on Linux the GameCube adapter is read
+// through hidraw (platform/hid.h), so there is nothing to find here
+#include "../usb.h"
+std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t, uint16_t) { return {}; }
+UsbDevice* Usb_Open(const std::string&) { return nullptr; }
+void Usb_Close(UsbDevice*) {}
+bool Usb_Write(UsbDevice*, const uint8_t*, size_t) { return false; }
+int Usb_Read(UsbDevice*, uint8_t*, size_t, int) { return -1; }

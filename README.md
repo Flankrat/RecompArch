@@ -183,6 +183,12 @@ controllers work over USB or Bluetooth and can be plugged in while the game runs
 count by position. The keyboard and mouse work too. Bindings are in the settings (launcher
 or in game) and in `config.ini`.
 
+Real GameCube controllers work through Nintendo's GameCube Controller Adapter for Wii U (or
+Mayflash's, in Wii U mode): Options > Controllers, a port on Auto or "GameCube Adapter for
+Wii U". It needs no driver: Windows' own works. An adapter already set up for Dolphin with
+Zadig's WinUSB driver works as it is. Steam's GameCube controller support and a running
+Dolphin hold the adapter for themselves, so turn that off or close Dolphin first.
+
 In GameCube and Wii games:
 
 * **View (Back) or F1** opens the settings over the running game; **View + Start** (or H)

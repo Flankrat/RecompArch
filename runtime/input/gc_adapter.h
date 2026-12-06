@@ -4,8 +4,9 @@
 // as Dolphin's "GameCube Adapter for Wii U" port device (Source/Core/InputCommon/GCAdapter.cpp):
 // the real controllers plugged into it reach the game as they are, port for port, with their
 // own analog values, origin and rumble. Read straight through the system's HID driver
-// (platform/hid.h), so no driver swap (Zadig) is needed. Only the game's process opens it;
-// the hub only looks whether one is plugged in.
+// (platform/hid.h), so no driver swap (Zadig) is needed; an adapter that was given WinUSB with
+// Zadig for Dolphin is read through that (platform/usb.h, Windows). Only the game's process
+// opens it; the hub only looks whether one is plugged in.
 #include <cstdint>
 
 // The adapter's state for one of its ports: the buttons as PADStatus bits (pad_status.h
