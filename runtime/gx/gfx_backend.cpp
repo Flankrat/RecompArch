@@ -141,7 +141,7 @@ void Gfx_ClearDepth(GfxTexture* t, float depth) { s_gfx->clearDepth(t, depth); }
 bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch) { return s_gfx->readTexture(t, out, pitch); }
 GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h) { return s_gfx->createReadback(format, w, h); }
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src) { s_gfx->startReadback(r, src); }
-bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch) { return s_gfx->mapReadback(r, data, pitch); }
+bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch, bool wait) { return s_gfx->mapReadback(r, data, pitch, wait); }
 void Gfx_UnmapReadback(GfxReadback* r) { s_gfx->unmapReadback(r); }
 void Gfx_ReleaseReadback(GfxReadback* r) { if (r) s_gfx->releaseReadback(r); }
 // Compiling shaders needs no device: before Video_Init (--precompile-shaders, which the

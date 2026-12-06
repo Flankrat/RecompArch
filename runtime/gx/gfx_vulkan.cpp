@@ -773,11 +773,22 @@ void Gfx_StartReadback(GfxReadback* rb, GfxTexture* src)
     r->d24 = t->vkFormat == VK_FORMAT_D24_UNORM_S8_UINT;
 }
 
-bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
+bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch, bool wait)
 {
     auto* r = static_cast<Readback*>(rb);
     if (!r->serial) return false;
     if (r->serial > s_completedSerial) PollFrames();
+    if (wait && r->serial > s_completedSerial)
+    {
+        if (r->serial == s_serial) FlushAndWait();   // (the copy is in what is being recorded)
+        else
+            for (Frame& f : s_frames)   // (or in a submission the GPU is still on)
+                if (f.pending && f.serial <= r->serial)
+                {
+                    vkWaitForFences(s_dev, 1, &f.fence, VK_TRUE, UINT64_MAX);
+                    Retire(f);
+                }
+    }
     if (r->serial > s_completedSerial) return false;
     VkMappedMemoryRange mr{ VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, r->buf.mem.memory, 0, VK_WHOLE_SIZE };
     vkInvalidateMappedMemoryRanges(s_dev, 1, &mr);

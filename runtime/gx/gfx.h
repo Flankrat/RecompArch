@@ -66,12 +66,13 @@ void Gfx_ClearDepth(GfxTexture* t, float depth);
 // screenshots, not per frame.
 bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch);
 
-// An asynchronous read back (the EFB peeks): Start copies the texture into it; Map gives
-// the data without waiting once the GPU has done that, else false (try again later).
+// An asynchronous read back (the EFB peeks, EFB copies to RAM): Start copies the texture into
+// it; Map gives the data without waiting once the GPU has done that, else false (try again
+// later). With wait, Map waits for the GPU instead (submitting what is recorded if it must).
 struct GfxReadback {};   // (each backend's own derives from it)
 GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h);
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src);
-bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch);
+bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch, bool wait = false);
 void Gfx_UnmapReadback(GfxReadback* r);
 // frees it (waits for a copy into it the GPU hasn't finished); nullptr: nothing
 void Gfx_ReleaseReadback(GfxReadback* r);
@@ -217,7 +218,7 @@ struct GfxBackend
     bool (*readTexture)(GfxTexture*, std::vector<uint8_t>&, uint32_t&);
     GfxReadback* (*createReadback)(GfxFormat, uint32_t, uint32_t);
     void (*startReadback)(GfxReadback*, GfxTexture*);
-    bool (*mapReadback)(GfxReadback*, const uint8_t*&, uint32_t&);
+    bool (*mapReadback)(GfxReadback*, const uint8_t*&, uint32_t&, bool);
     void (*unmapReadback)(GfxReadback*);
     void (*releaseReadback)(GfxReadback*);
     const char* (*shaderTag)(GfxStage);

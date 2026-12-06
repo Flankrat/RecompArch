@@ -51,6 +51,28 @@ static int s_profStart = -1, s_profDur = 0;
 static bool s_testCrash = false;
 static int s_testCrashAfter = 0;
 
+// What Dolphin's settings say about a game's graphics (dolphin_flags.h), for the game and
+// for a FIFO recording of it (gx/fifo_record.cpp FifoPlay_Run: as Dolphin's FIFO player
+// takes the recorded game's settings; before, recordings played with none of them).
+void Video_ApplyGameSettings(const std::string& gameId)
+{
+    // the colour a vertex without one gets, where Dolphin's settings give the game one (it is
+    // white otherwise: Super Mario Sunshine wants black)
+    uint32_t mc;
+    if (DolphinValue_For(gameId, DV_MISSING_COLOR, mc)) g_videoConfig.missingColor = mc;
+    uint32_t df = DolphinFlags_For(gameId);
+    // its EFB copies go into RAM too (gx/renderer.cpp EFBCopyToRam): games such as Super
+    // Mario Sunshine read them with the CPU
+    g_videoConfig.efbCopiesToRam = (df & DF_EFB_COPY_TO_RAM) != 0;
+    // (test aid: RECOMP_EFB_COPIES=gpu keeps them on the GPU only, =ram puts any game's in RAM)
+    if (const char* e = getenv("RECOMP_EFB_COPIES")) g_videoConfig.efbCopiesToRam = std::string(e) == "ram";
+    if (g_videoConfig.efbCopiesToRam) LOG_INFO("GX: EFB copies written to RAM (as Dolphin runs this game)");
+    // its EFB pixel format changes reinterpret the EFB (gx/renderer.cpp ReinterpretEFB)
+    g_videoConfig.efbFormatChanges = (df & DF_EFB_FORMAT_CHANGES) != 0;
+    // copies to RAM written at once (Dolphin's DeferEFBCopies off for the game)
+    g_videoConfig.efbCopiesNoDefer = (df & DF_NO_DEFER_EFB_COPIES) != 0;
+}
+
 // --fifo-play: a FIFO recording played back in place of the game (gx/fifo_record.h)
 static std::string s_fifoPlay;
 static int s_fifoLoops = 0;
@@ -313,24 +335,11 @@ int main(int argc, char** argv)
     // report shows it; single-core is acted on (Dolphin runs those games with the GPU on
     // the CPU thread because they depend on the two staying in step), and so are EFB copies
     // to RAM and EFB format changes
-    // the colour a vertex without one gets, where Dolphin's settings give the game one (it is
-    // white otherwise: Super Mario Sunshine wants black)
-    {
-        uint32_t mc;
-        if (DolphinValue_For(gameId, DV_MISSING_COLOR, mc)) g_videoConfig.missingColor = mc;
-    }
+    Video_ApplyGameSettings(gameId);
     if (uint32_t df = DolphinFlags_For(gameId))
     {
         LOG_INFO("Dolphin's settings for {}: needs {}", gameId, DolphinFlags_Describe(df));
         g_mmuGame = g_mmuDolphin = (df & DF_MMU) != 0;   // its code translates addresses (cpu/cpu.cpp ppc_mmu_translate)
-        // its EFB copies go into RAM too (gx/renderer.cpp EFBCopyToRam): games such as Super
-        // Mario Sunshine read them with the CPU
-        g_videoConfig.efbCopiesToRam = (df & DF_EFB_COPY_TO_RAM) != 0;
-        // (test aid: RECOMP_EFB_COPIES=gpu keeps them on the GPU only, =ram puts any game's in RAM)
-        if (const char* e = getenv("RECOMP_EFB_COPIES")) g_videoConfig.efbCopiesToRam = std::string(e) == "ram";
-        if (g_videoConfig.efbCopiesToRam) LOG_INFO("GX: EFB copies written to RAM (as Dolphin runs this game)");
-        // its EFB pixel format changes reinterpret the EFB (gx/renderer.cpp ReinterpretEFB)
-        g_videoConfig.efbFormatChanges = (df & DF_EFB_FORMAT_CHANGES) != 0;
         extern bool g_gpuThread;
         if ((df & DF_SINGLE_CORE) && g_gpuThread)
         {

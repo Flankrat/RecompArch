@@ -322,6 +322,7 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
     }
     fclose(f);
     LOG_INFO("FIFO playback: {} ({}), {} frames", file.string(), id, frames);
+    { void Video_ApplyGameSettings(const std::string&); Video_ApplyGameSettings(id); }   // (main.cpp: the game's graphics settings)
     if (!frames) FATAL("{} has no complete frame", file.string());
     std::vector<uint8_t> data;
     auto next = std::chrono::steady_clock::now();

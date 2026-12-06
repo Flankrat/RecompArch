@@ -609,6 +609,7 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
 }
 
 void Render_Flush();
+void Render_FlushRamCopies();
 
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
@@ -675,6 +676,9 @@ static void LoadBP(uint32_t word)
     if (nv != old || reg == 0x52 || reg == 0x55 || reg == 0x56 || reg == 0x65 || (reg >= 0xE0 && reg <= 0xE7))
         Render_Flush();
     g_gx.bp[reg] = nv;
+    // the game waits on these before it reads what the GPU made: EFB copies queued for RAM
+    // are written first (gx/renderer.cpp FlushRamCopies, as Dolphin's FlushEFBCopies here)
+    if ((reg == 0x45 && (nv & 2)) || reg == 0x47 || reg == 0x48) Render_FlushRamCopies();
     switch (reg)
     {
     case 0x45:   // PE_DONE (draw done)

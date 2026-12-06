@@ -535,11 +535,11 @@ void Gfx_StartReadback(GfxReadback* rb, GfxTexture* src)
     if (r->stage) g_ctx->CopyResource(r->stage, D3D(src)->tex);
 }
 
-bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
+bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch, bool wait)
 {
     auto* r = static_cast<Readback*>(rb);
     D3D11_MAPPED_SUBRESOURCE m;
-    if (!r->stage || g_ctx->Map(r->stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) return false;
+    if (!r->stage || g_ctx->Map(r->stage, 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) return false;
     data = (const uint8_t*)m.pData;
     pitch = m.RowPitch;
     r->mapped = true;

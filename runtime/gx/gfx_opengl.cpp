@@ -887,13 +887,13 @@ void Gfx_StartReadback(GfxReadback* rb, GfxTexture* src)
     glFlush();   // (so the fence is reached without waiting for more commands)
 }
 
-bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
+bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch, bool wait)
 {
     auto* r = static_cast<Readback*>(rb);
     using namespace glb;
     Current();
     if (!r->fence) return false;
-    GLenum st = glClientWaitSync(r->fence, 0, 0);
+    GLenum st = glClientWaitSync(r->fence, wait ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, wait ? 1000000000ull : 0);   // (wait: up to 1 s)
     if (st != GL_ALREADY_SIGNALED && st != GL_CONDITION_SATISFIED) return false;
     data = (const uint8_t*)glMapNamedBufferRange(r->buf, 0, (GLsizeiptr)r->w * r->h * 4, GL_MAP_READ_BIT);
     if (!data) return false;
