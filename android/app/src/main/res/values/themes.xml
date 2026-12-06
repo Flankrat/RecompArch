@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.RecompArch" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar" />
+    <style name="Theme.RecompArch" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
+        <!-- every progress bar in the app: without Material 3's end-of-track dot -->
+        <item name="linearProgressIndicatorStyle">@style/Widget.RecompArch.LinearProgressIndicator</item>
+    </style>
+    <!-- Material 3 draws a "stop indicator" dot at the right end of the track (where the bar
+         finishes); it read as part of the progress, so it is off (size 0) -->
+    <style name="Widget.RecompArch.LinearProgressIndicator" parent="Widget.Material3.LinearProgressIndicator">
+        <item name="trackStopIndicatorSize">0dp</item>
+    </style>
     <!-- the game: black, full screen, no window animation -->
     <style name="Theme.RecompArch.Game" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
