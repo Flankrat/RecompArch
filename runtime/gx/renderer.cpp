@@ -213,6 +213,7 @@ static GfxTexture* s_efbDepthCopy = nullptr;
 static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static GfxShader* s_copyPS = nullptr;
+static GfxShader* s_reinterpPS = nullptr;
 static int s_scale = 3;
 // settings that change while the game plays, applied between frames (end of this file)
 static void ApplyLiveSettings();
@@ -328,7 +329,7 @@ static GfxTexture* PaddedCopy(TexEntry& e, uint32_t w, uint32_t h)
 
 // ------------------------------------------------------------------ init
 static const char* kQuadHLSL = R"(
-cbuffer U : register(b0) { float4 rect; float4 uv; float4 color; float4 params; int4 iparams; };
+cbuffer U : register(b0) { float4 rect; float4 uv; float4 color; float4 params; int4 iparams; uint4 filt; float4 copyp; };
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 V vsmain(uint id : SV_VertexID)
 {
@@ -342,9 +343,46 @@ float4 psclear(V i) : SV_Target { return color; }
 Texture2D src : register(t0);
 Texture2D<float> srcDepth : register(t1);
 SamplerState smp : register(s0);
+// One row of the copy's source, as 8-bit values: the EFB colour at uv moved by yOff rows, the
+// row kept inside copyp.xy (the copy's clamp_top / clamp_bottom, else the EFB's edges).
+// iparams.w: the half-size box filter (the average of the 2x2 pixels the texel covers).
+uint4 SampleEFB(float2 tc, float yOff)
+{
+    tc.y = clamp(tc.y + yOff * copyp.z, copyp.x, copyp.y);
+    float4 c = src.SampleLevel(smp, tc, 0);
+    if (iparams.w != 0)
+    {
+        float2 d = params.zw * 0.25;
+        c = (src.SampleLevel(smp, tc + float2(-d.x, -d.y), 0) + src.SampleLevel(smp, tc + float2(d.x, -d.y), 0) +
+             src.SampleLevel(smp, tc + float2(-d.x, d.y), 0) + src.SampleLevel(smp, tc + float2(d.x, d.y), 0)) * 0.25;
+    }
+    return uint4(c * 255.0 + 0.5);
+}
+// The EFB's pixels read as another format when the game changes it (Dolphin's
+// FramebufferShaderGen::GenerateFormatConversionShader). RGBA6 is kept as x / 63 per channel,
+// so RGB8 <-> RGBA6 move the same 24 bits between the two layouts; the 565 cases need nothing.
+float4 psreinterp(V i) : SV_Target
+{
+    float4 v = src.Load(int3(i.pos.xy, 0));
+    if (iparams.x == 0)   // RGB8 -> RGBA6
+    {
+        int4 s8 = int4(round(v * 255.0));
+        int4 d6 = int4(s8.r >> 2, ((s8.r & 3) << 4) | (s8.g >> 4), ((s8.g & 15) << 2) | (s8.b >> 6), s8.b & 63);
+        return float4(d6) / 63.0;
+    }
+    if (iparams.x == 1)   // RGBA6 -> RGB8
+    {
+        int4 s6 = int4(round(v * 63.0));
+        int4 d8 = int4((s6.r << 2) | (s6.g >> 4), ((s6.g & 15) << 4) | (s6.b >> 2), ((s6.b & 3) << 6) | s6.a, 255);
+        return float4(d8) / 255.0;
+    }
+    return v;
+}
 float4 pscopy(V i) : SV_Target
 {
-    // iparams.x: format, iparams.y: intensity, iparams.z: depth source, iparams.w: half-scale box filter
+    // iparams.x: format (16: the XFB), iparams.y: intensity (YUV), iparams.z: depth source,
+    // filt.xyz: the copy filter's rows (above, this, below; 64 = unchanged), filt.w: 1 when the
+    // EFB has alpha, copyp.w: 1 / gamma. As Dolphin's TextureConverterShaderGen.
     float4 c;
     if (iparams.z != 0)
     {
@@ -363,33 +401,42 @@ float4 pscopy(V i) : SV_Target
         }
         return c;
     }
-    c = src.Sample(smp, i.uv);
-    if (iparams.w != 0)
-    {
-        float2 d = params.zw * 0.25;
-        c = (src.Sample(smp, i.uv + float2(-d.x, -d.y)) + src.Sample(smp, i.uv + float2(d.x, -d.y)) +
-             src.Sample(smp, i.uv + float2(-d.x, d.y)) + src.Sample(smp, i.uv + float2(d.x, d.y))) * 0.25;
-    }
+    uint4 cur = SampleEFB(i.uv, 0.0);
+    uint3 rows = cur.rgb * filt.y;
+    if (filt.x != 0 || filt.z != 0)
+        rows += SampleEFB(i.uv, -1.0).rgb * filt.x + SampleEFB(i.uv, 1.0).rgb * filt.z;
+    // the coefficients sum to 64 for no change in brightness
+    uint4 t = uint4(rows >> 6, filt.w != 0 ? cur.a : 255u);
+    if (filt.x + filt.y + filt.z >= 128) t &= 0x1FFu;   // (the hardware's clamp wraps past 511)
+    t = min(t, uint4(255, 255, 255, 255));
+    if (copyp.w != 1.0)
+        t = uint4(round(pow(abs(float4(t) / 255.0), float4(copyp.w, copyp.w, copyp.w, 1.0)) * 255.0));
     if (iparams.y != 0)
     {
-        // RGB -> Y (BT.601, studio range as on hardware)
-        float y = dot(c.rgb, float3(0.257, 0.504, 0.098)) + 16.0 / 255.0;
-        c.rgb = float3(y, y, y);
+        // RGB -> YUV, the hardware's constants (Dolphin's hardware tests); rounded from x/256
+        const float4 yk = float4(66, 129, 25, 16), uk = float4(-38, -74, 112, 128), vk = float4(112, -94, -18, 128);
+        float4 f = float4(t.rgb, 256);
+        uint3 yuv = uint3(int3(dot(yk, f), dot(uk, f), dot(vk, f)));
+        t.rgb = (yuv >> 8) + ((yuv >> 7) & 1u);
     }
+    float4 o = float4(t) / 255.0;
     switch (iparams.x)
     {
-    case 0: case 1: c = iparams.y ? float4(c.r, c.r, c.r, c.r) : float4(c.r, c.r, c.r, c.r); break;   // R4/R8 (I4/I8)
-    case 2: case 3: c = float4(c.r, c.r, c.r, c.a); break;   // RA4 / RA8 (IA4/IA8)
-    case 4: c.a = 1.0; break;                                 // RGB565
-    case 7: c = float4(c.a, c.a, c.a, c.a); break;           // A8
-    case 8: c = float4(c.r, c.r, c.r, c.r); break;           // R8
-    case 9: c = float4(c.g, c.g, c.g, c.g); break;           // G8
-    case 10: c = float4(c.b, c.b, c.b, c.b); break;          // B8
-    case 11: c = float4(c.r, c.r, c.r, c.g); break;          // RG8
-    case 12: c = float4(c.g, c.g, c.g, c.b); break;          // GB8
-    default: break;
+    case 0: { float r = (float)(t.r & 0xF0u) / 240.0; o = float4(r, r, r, r); break; }                 // R4
+    case 1: case 8: o = o.rrrr; break;                                                                // R8
+    case 2: { float2 ra = float2(t.ra & 0xF0u) / 240.0; o = ra.xxxy; break; }                         // RA4
+    case 3: o = o.rrra; break;                                                                        // RA8
+    case 4: o = float4(float2(t.rb & 0xF8u) / 248.0, (float)(t.g & 0xFCu) / 252.0, 1.0).xzyw; break;  // RGB565
+    case 5: o = float4(float3(t.rgb & 0xF8u) / 248.0, (float)(t.a & 0xE0u) / 224.0); break;           // RGB5A3
+    case 7: o = o.aaaa; break;                                                                        // A8
+    case 9: o = o.gggg; break;                                                                        // G8
+    case 10: o = o.bbbb; break;                                                                       // B8
+    case 11: o = o.rrrg; break;                                                                       // RG8
+    case 12: o = o.gggb; break;                                                                       // GB8
+    case 16: o.a = 1.0; break;                                                                        // the XFB
+    default: break;                                                                                   // RGBA8
     }
-    return c;
+    return o;
 }
 )";
 
@@ -421,6 +468,7 @@ static bool InitDevice()
     s_quadVS = QuadShader(GfxStage::Vertex, "vsmain");
     s_clearPS = QuadShader(GfxStage::Pixel, "psclear");
     s_copyPS = QuadShader(GfxStage::Pixel, "pscopy");
+    s_reinterpPS = QuadShader(GfxStage::Pixel, "psreinterp");
     if (!s_quadVS || !s_clearPS || !s_copyPS) return false;
 
     float clear[4] = { 0, 0, 0, 0 };
@@ -1432,6 +1480,56 @@ static void CalculateZSlope(const VSConstants& vc, float offX, float offY, float
     s_zSlope[2] = out[0][2] - (out[0][0] * s_zSlope[0] + out[0][1] * s_zSlope[1]);
 }
 
+// The scissor box and the offset that goes with it, as Dolphin's BPFunctions::ScissorResult:
+// the box (BP 0x20/0x21, inclusive) and the offset (BP 0x59, in units of 2) are both 11-bit
+// counters on the hardware, so the box can reach the EFB through the offset as it is or
+// wrapped by a multiple of 1024. Each candidate offset gives a box cut to the EFB; the one that
+// covers most of the viewport wins (then the biggest). The viewport moves with the offset
+// chosen. A box with left > right or top > bottom draws nothing (returns false).
+struct ScissorBox { int x0, y0, x1, y1, xoff, yoff; };
+static bool ScissorBest(float vpX0, float vpX1, float vpY0, float vpY1, ScissorBox& best)
+{
+    uint32_t tl = BP(0x20), br = BP(0x21), so = BP(0x59);
+    int left = (int)((tl >> 12) & 0x7FF), top = (int)(tl & 0x7FF);
+    int right = (int)((br >> 12) & 0x7FF), bottom = (int)(br & 0x7FF);
+    if (left > right || top > bottom) return false;
+    int xo = (int)(so & 0x3FF) * 2, yo = (int)((so >> 10) & 0x3FF) * 2;
+    struct Range { int off, a, b; };
+    auto ranges = [](int start, int end, int offset, int dim, Range* out) {
+        int n = 0;
+        for (int extra = -4096; extra <= 4096; extra += 1024)
+        {
+            int off = offset + extra;
+            int a = std::clamp(start - off, 0, dim), b = std::clamp(end - off + 1, 0, dim);
+            if (a < b) out[n++] = { off, a, b };
+        }
+        return n;
+    };
+    Range xr[9], yr[9];
+    int nx = ranges(left, right, xo, EFB_W, xr), ny = ranges(top, bottom, yo, EFB_H, yr);
+    if (!nx || !ny) return false;
+    if (vpX0 > vpX1) std::swap(vpX0, vpX1);
+    if (vpY0 > vpY1) std::swap(vpY0, vpY1);
+    auto vpArea = [&](const Range& x, const Range& y) {
+        int a = std::clamp<int>(x.a + x.off, (int)vpX0, (int)vpX1), b = std::clamp<int>(x.b + x.off, (int)vpX0, (int)vpX1);
+        int c = std::clamp<int>(y.a + y.off, (int)vpY0, (int)vpY1), d = std::clamp<int>(y.b + y.off, (int)vpY0, (int)vpY1);
+        return (b - a) * (d - c);
+    };
+    int bestVp = -1, bestArea = -1;
+    for (int i = 0; i < nx; i++)
+        for (int j = 0; j < ny; j++)
+        {
+            int v = vpArea(xr[i], yr[j]), area = (xr[i].b - xr[i].a) * (yr[j].b - yr[j].a);
+            if (v > bestVp || (v == bestVp && area >= bestArea))
+            {
+                bestVp = v;
+                bestArea = area;
+                best = { xr[i].a, yr[j].a, xr[i].b, yr[j].b, xr[i].off, yr[j].off };
+            }
+        }
+    return true;
+}
+
 static void Flush()
 {
     if (s_indices.empty() || !s_ready)
@@ -1482,9 +1580,16 @@ static void Flush()
     float ht = XFFloat(0x1000 + XF_VIEWPORT + 1);
     float xOrig = XFFloat(0x1000 + XF_VIEWPORT + 3);
     float yOrig = XFFloat(0x1000 + XF_VIEWPORT + 4);
-    uint32_t so = BP(0x59);
-    float xoff = (float)((so & 0x3FF) * 2);
-    float yoff = (float)(((so >> 10) & 0x3FF) * 2);
+    // the scissor box first: the offset it picks moves the viewport too
+    ScissorBox sc;
+    if (!ScissorBest(xOrig - wd, xOrig + wd, yOrig - ht, yOrig + ht, sc))
+    {
+        s_verts.clear();
+        s_indices.clear();
+        return;
+    }
+    float xoff = (float)sc.xoff;
+    float yoff = (float)sc.yoff;
     float vx = xOrig - wd - xoff;
     float vy = yOrig + ht - yoff;
     float vw = 2.0f * wd;
@@ -1498,20 +1603,16 @@ static void Flush()
         {
             logged++;
             const uint32_t* pp = &g_gx.xfregs[XF_PROJECTION];
-            LOG_DEBUG("GX vp: wd={} ht={} xo={} yo={} so={:x} -> ({},{},{},{}) proj type={} p={} {} {} {} {} {}", wd, ht, xOrig, yOrig, so, vx, vy, vw, vh, pp[6],
+            LOG_DEBUG("GX vp: wd={} ht={} xo={} yo={} off=({},{}) -> ({},{},{},{}) proj type={} p={} {} {} {} {} {}", wd, ht, xOrig, yOrig, xoff, yoff, vx, vy, vw, vh, pp[6],
                      AsFloat(pp[0]), AsFloat(pp[1]), AsFloat(pp[2]), AsFloat(pp[3]), AsFloat(pp[4]), AsFloat(pp[5]));
         }
     }
     Gfx_SetViewport(vx * s_scale, vy * s_scale, vw * s_scale, vh * s_scale);
 
-    // scissor
-    uint32_t tl = BP(0x20), br = BP(0x21);
-    int sx0 = (int)((tl >> 12) & 0x7FF) - (int)xoff, sy0 = (int)(tl & 0x7FF) - (int)yoff;
-    int sx1 = (int)((br >> 12) & 0x7FF) - (int)xoff + 1, sy1 = (int)(br & 0x7FF) - (int)yoff + 1;
-    Gfx_SetScissor(std::max(0, sx0) * s_scale, std::max(0, sy0) * s_scale, std::min(EFB_W, sx1) * s_scale,
-                   std::min(EFB_H, sy1) * s_scale);
+    // scissor (ScissorBest: already cut to the EFB)
+    Gfx_SetScissor(sc.x0 * s_scale, sc.y0 * s_scale, sc.x1 * s_scale, sc.y1 * s_scale);
     if (s_bboxActive)   // the game is measuring what it draws (GXClearBoundingBox)
-        BBoxAddBatch(xOrig, yOrig, wd, ht, xoff, yoff, std::max(0, sx0), std::max(0, sy0), std::min(EFB_W, sx1), std::min(EFB_H, sy1));
+        BBoxAddBatch(xOrig, yOrig, wd, ht, xoff, yoff, sc.x0, sc.y0, sc.x1, sc.y1);
 
     VSConstants vc;
     FillVSConstants(vc, &flipX, &flipY);
@@ -1832,8 +1933,15 @@ void Render_OnCP(uint32_t reg)
 static void DoEFBCopy();
 static void EFBPeek_FrameEnd();
 
+static void ReinterpretEFB(uint32_t pixelFormat);
+
 void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
 {
+    if (reg == 0x43 && g_videoConfig.efbFormatChanges)
+    {
+        ReinterpretEFB(newValue & 7);
+        return;
+    }
     if (reg == 0x52)
     {
         DoEFBCopy();
@@ -1878,7 +1986,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
 }
 
 // ------------------------------------------------------------------ EFB copy / clear / present
-struct UtilCB { float rect[4]; float uv[4]; float color[4]; float params[4]; int32_t iparams[4]; };
+struct UtilCB { float rect[4]; float uv[4]; float color[4]; float params[4]; int32_t iparams[4]; uint32_t filt[4]; float copyp[4]; };
 
 // The utility quad (clears, EFB copies) with these constants, color writes and depth
 // writes; srcs: the textures it samples (t0, t1) with a linear sampler
@@ -1905,19 +2013,61 @@ static void DrawQuad(GfxShader* ps, const UtilCB& cb, uint8_t writeMask, bool de
     Gfx_DrawQuad(d);
 }
 
+// A change of the EFB's pixel format leaves its bits as they are, so they read as the new
+// format: games that depend on it (Dolphin's EFBEmulateFormatChanges setting: what we follow,
+// VideoConfig::efbFormatChanges) get the EFB converted, as Dolphin's OnPixelFormatChange. Our
+// EFB keeps RGB8 as x / 255 and RGBA6 as x / 63 per channel, Dolphin's layout, so only RGB8 /
+// Z24 <-> RGBA6 move bits; RGB565 is stored as 8 bits a channel and needs nothing.
+static int s_lastPixelFormat = -1;
+static void ReinterpretEFB(uint32_t pf)
+{
+    int old = s_lastPixelFormat;
+    s_lastPixelFormat = (int)pf;
+    if (old < 0 || old == (int)pf || !s_reinterpPS) return;
+    auto rgb8 = [](int f) { return f == 0 || f == 3; };   // RGB8_Z24 and Z24 read alike
+    int type;
+    if (rgb8(old) && pf == 1) type = 0;
+    else if (old == 1 && rgb8((int)pf)) type = 1;
+    else return;
+    Gfx_SetRenderTarget(nullptr, nullptr);
+    Gfx_CopyTexture(s_efbColorCopy, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
+    UtilCB cb{};
+    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+    cb.iparams[0] = type;
+    SetEFBTarget();
+    Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
+    Gfx_SetScissor(0, 0, EFB_W * s_scale, EFB_H * s_scale);
+    DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+}
+
 static void ClearEFB(int x0, int y0, int x1, int y1)
 {
     bool colorUpd = (BP(0x41) >> 3) & 1;
     bool alphaUpd = ((BP(0x41) >> 4) & 1) && PixelFormat() == 1;
     bool zUpd = (BP(0x40) >> 4) & 1;
     uint32_t ar = BP(0x4F), gb = BP(0x50);
+    // ARGB; the EFB keeps only what its format holds, so the clear value loses the rest, as
+    // Dolphin's ClearScreen: RGBA6 keeps 6 bits a channel, RGB565 5/6/5 bits and a 16-bit depth
+    uint32_t col = ((ar & 0xFFFF) << 16) | (gb & 0xFFFF), z = BP(0x51) & 0xFFFFFF;
+    if (PixelFormat() == 1)
+    {
+        col &= 0xFCFCFCFC;
+        col |= (col >> 6) & 0x03030303;
+    }
+    else if (PixelFormat() == 2)
+    {
+        col &= 0xF8FCF8;
+        col |= (col >> 5) & 0x070007;
+        col |= (col >> 6) & 0x000300;
+        z = (z & 0xFFFF00) | (z >> 16);
+    }
     UtilCB cb{};
-    cb.color[0] = (ar & 0xFF) / 255.0f;
-    cb.color[3] = ((ar >> 8) & 0xFF) / 255.0f;
-    cb.color[1] = ((gb >> 8) & 0xFF) / 255.0f;
-    cb.color[2] = (gb & 0xFF) / 255.0f;
-    if (PixelFormat() != 1) cb.color[3] = 1.0f;
-    cb.params[0] = (float)(BP(0x51) & 0xFFFFFF) / 16777216.0f;
+    cb.color[0] = ((col >> 16) & 0xFF) / 255.0f;
+    cb.color[1] = ((col >> 8) & 0xFF) / 255.0f;
+    cb.color[2] = (col & 0xFF) / 255.0f;
+    cb.color[3] = (col >> 24) / 255.0f;
+    if (PixelFormat() != 1) cb.color[3] = 1.0f;   // (no alpha: it reads as opaque)
+    cb.params[0] = (float)z / 16777216.0f;
     cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
     SetEFBTarget();
     Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
@@ -2067,6 +2217,38 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
 // per copy, and the copies are at the game's resolution (as in Dolphin with this setting).
 static std::unordered_map<uint32_t, GfxTexture*> s_ramCopyTargets;   // native-size targets, key w << 16 | h
 
+// The copy shader's filter, gamma and clamp (Dolphin's TextureCacheBase::CopyEFBToCacheEntry).
+// The copy filter (BP 0x53/0x54, seven 6-bit weights: two for the row above, three for this row,
+// two for the row below; 64 in all = unchanged) is the hardware's deflicker filter. A copy kept
+// on the GPU (forRam false) gets all of it on its own row, as Dolphin's default "disable copy
+// filter": the blur is gone but the sum still sets the brightness, which some games use. A copy
+// into RAM gets the filter itself (Dolphin's RAM coefficients), as the CPU may read it.
+static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
+{
+    uint32_t f0 = BP(0x53), f1 = BP(0x54);
+    uint32_t w[7] = { f0 & 63, (f0 >> 6) & 63, (f0 >> 12) & 63, (f0 >> 18) & 63, f1 & 63, (f1 >> 6) & 63, (f1 >> 12) & 63 };
+    uint32_t above = w[0] + w[1], mid = w[2] + w[3] + w[4], below = w[5] + w[6];
+    if (!forRam)
+    {
+        mid += above + below;
+        above = below = 0;
+    }
+    cb.filt[0] = above;
+    cb.filt[1] = mid;
+    cb.filt[2] = below;
+    cb.filt[3] = PixelFormat() == 1 ? 1 : 0;   // the EFB has alpha (RGBA6); else it reads as 255
+    // the rows the filter may read: the copy's own top and bottom when it clamps there (copy
+    // control bits 0, 1), else the EFB's (the hardware reads the bus past them)
+    float rows = (float)(EFB_H * s_scale);
+    int top = (ctl & 1) ? sy : 0, bottom = (ctl & 2) ? sy + sh : EFB_H;
+    cb.copyp[0] = ((float)(top * s_scale) + 0.5f) / rows;
+    cb.copyp[1] = ((float)(bottom * s_scale - 1) + 0.5f) / rows;
+    cb.copyp[2] = forRam ? 1.0f / EFB_H : 1.0f / rows;   // one row
+    // gamma (copy control bits 7-8): 1.0, 1.7, 2.2 (and 2.2 for the reserved value)
+    static const float kGamma[4] = { 1.0f, 1.7f, 2.2f, 2.2f };
+    cb.copyp[3] = 1.0f / kGamma[(ctl >> 7) & 3];
+}
+
 static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, bool depthSrc, uint32_t tw, uint32_t th)
 {
     uint32_t texFmt = GXTex_CopyTexFormat(fmt);
@@ -2081,16 +2263,7 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, bool
     std::vector<uint8_t> data;
     uint32_t pitch = 0;
     if (!Gfx_ReadTexture(target, data, pitch)) return;
-    // an EFB without alpha (RGB8, RGB565) reads as opaque; the shader passed its alpha
-    // channel through, so it is set here for the formats that keep alpha
-    if (!depthSrc && PixelFormat() != 1)
-        for (uint32_t y = 0; y < th; y++)
-            for (uint32_t x = 0; x < tw; x++)
-            {
-                uint8_t* c = &data[y * pitch + x * 4];
-                if (fmt == 7) c[0] = 255;                                    // A8 keeps alpha in R
-                else if (fmt == 2 || fmt == 3 || fmt == 5 || fmt == 6) c[3] = 255;
-            }
+    // (an EFB without alpha reads as opaque: the copy shader sees to it, SetCopyParams)
     // where it goes: rows of blocks `stride` bytes apart (BP 0x4D, in 32-byte units)
     uint32_t stride = (BP(0x4D) & 0x3FF) * 32;
     uint32_t bh = GXTex_BlockH(texFmt);
@@ -2125,6 +2298,18 @@ static void DoEFBCopy()
     bool clear = (ctl >> 11) & 1;
     bool half = (ctl >> 9) & 1;
     uint32_t destAddr = GxRamAddr(BP(0x4B));
+    // A copy past the EFB's edge (the sizes are 10 bits): the hardware reads junk past it.
+    // As Dolphin (BPStructs, BPMEM_TRIGGER_EFB_COPY): a copy that starts outside the EFB does
+    // nothing at all (not even its clear), and one that runs past the edge is cut there. The
+    // arcade Virtual Console games make these; Mario Kart Wii online a 4x4 one at (328,1020).
+    if (sx + sw > EFB_W || sy + sh > EFB_H)
+    {
+        if (sx >= EFB_W || sy >= EFB_H) return;
+        sw = std::min(sw, EFB_W - sx);
+        sh = std::min(sh, EFB_H - sy);
+    }
+    // a copy with no destination stride (BP 0x4D) writes nothing (its clear still happens)
+    const bool copies = (BP(0x4D) & 0x3FF) != 0;
 
     // snapshot EFB for sampling
     Gfx_SetRenderTarget(nullptr, nullptr);
@@ -2135,15 +2320,30 @@ static void DoEFBCopy()
 
     if (Capturing())
         CaptureLog(std::format("efbcopy ctl={:06x} src=({},{} {}x{}) dest={:08x} xfb={} clear={} pf={}", ctl, sx, sy, sw, sh, destAddr, toXFB, clear, PixelFormat()));
-    if (toXFB)
+    if (copies && toXFB)
     {
-        uint32_t w = sw * s_scale, h = sh * s_scale;
+        // The display copy: through the copy shader (its filter, gamma, alpha made opaque),
+        // scaled vertically by the copy's y scale (BP 0x4E; control bit 10 inverts it): lines =
+        // 1 + (source height - 1) * scale, as Dolphin. Games rendering at half height (field
+        // rendering, 3x MSAA) stretch it back here.
+        uint32_t ys = BP(0x4E) & 0x1FF;
+        float yScale = ys == 0 ? 1.0f : (ctl >> 10) & 1 ? 256.0f / (float)ys : (float)ys / 256.0f;
+        uint32_t lines = std::clamp<uint32_t>((uint32_t)(1.0f + (float)(sh - 1) * yScale), 1, 1024);
+        uint32_t w = sw * s_scale, h = lines * s_scale;
         if (!s_xfbTex || s_xfbTex->w != w || s_xfbTex->h != h)
         {
             Gfx_Release(s_xfbTex);
             s_xfbTex = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
         }
-        Gfx_CopyTexture(s_xfbTex, 0, 0, s_efbColor, sx * s_scale, sy * s_scale, w, h);
+        UtilCB xcb{};
+        xcb.rect[0] = -1; xcb.rect[1] = 1; xcb.rect[2] = 1; xcb.rect[3] = -1;
+        xcb.uv[0] = u0; xcb.uv[1] = v0; xcb.uv[2] = u1; xcb.uv[3] = v1;
+        xcb.iparams[0] = 16;   // the XFB
+        SetCopyParams(xcb, ctl, sy, sh, false);
+        Gfx_SetRenderTarget(s_xfbTex, nullptr);
+        Gfx_SetViewport(0, 0, (float)w, (float)h);
+        Gfx_SetScissor(0, 0, (int)w, (int)h);
+        DrawQuad(s_copyPS, xcb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
         EFBPeek_FrameEnd();
         Gfx_Present(s_xfbTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
         g_framesPresented++;
@@ -2178,11 +2378,11 @@ static void DoEFBCopy()
             LOG_INFO("GX: {} frames, {} shaders (vs {} / ps {}), {} textures", g_framesPresented, s_vsCache.size() + s_psCache.size(),
                      s_vsCache.size(), s_psCache.size(), s_texCache.size());
     }
-    else
+    else if (copies)
     {
-        // copy to texture
-        uint32_t fmt = ((ctl >> 4) & 7) * 2 + ((ctl >> 3) & 1) * 0;   // placeholder, replaced below
+        // copy to texture: the format is control bits 3-6 with its lowest bit moved to the top
         uint32_t tp = (ctl >> 3) & 0xF;
+        uint32_t fmt;
         fmt = (tp >> 1) | ((tp & 1) << 3);
         bool intensity = (ctl >> 15) & 1;
         bool depthSrc = PixelFormat() == 3;
@@ -2196,9 +2396,12 @@ static void DoEFBCopy()
         cb.params[2] = 1.0f / EFB_W;
         cb.params[3] = 1.0f / EFB_H;
         cb.iparams[0] = fmt;
-        cb.iparams[1] = intensity && fmt < 4 ? 1 : 0;
+        // the YUV conversion: intensity formats with automatic conversion (control bit 16), as
+        // Dolphin (is_intensity_format = intensity_fmt && auto_conv)
+        cb.iparams[1] = intensity && ((ctl >> 16) & 1) ? 1 : 0;
         cb.iparams[2] = depthSrc ? 1 : 0;
         cb.iparams[3] = half ? 1 : 0;
+        SetCopyParams(cb, ctl, sy, sh, g_videoConfig.efbCopiesToRam);
         if (g_videoConfig.efbCopiesToRam)
         {
             // into RAM (EFBCopyToRam); the texture the game reads is made from there

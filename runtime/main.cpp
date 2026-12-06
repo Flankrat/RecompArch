@@ -312,7 +312,7 @@ int main(int argc, char** argv)
     // what Dolphin's settings say this game needs (dolphin_flags.h): logged, so a crash
     // report shows it; single-core is acted on (Dolphin runs those games with the GPU on
     // the CPU thread because they depend on the two staying in step), and so are EFB copies
-    // to RAM
+    // to RAM and EFB format changes
     // the colour a vertex without one gets, where Dolphin's settings give the game one (it is
     // white otherwise: Super Mario Sunshine wants black)
     {
@@ -329,6 +329,8 @@ int main(int argc, char** argv)
         // (test aid: RECOMP_EFB_COPIES=gpu keeps them on the GPU only, =ram puts any game's in RAM)
         if (const char* e = getenv("RECOMP_EFB_COPIES")) g_videoConfig.efbCopiesToRam = std::string(e) == "ram";
         if (g_videoConfig.efbCopiesToRam) LOG_INFO("GX: EFB copies written to RAM (as Dolphin runs this game)");
+        // its EFB pixel format changes reinterpret the EFB (gx/renderer.cpp ReinterpretEFB)
+        g_videoConfig.efbFormatChanges = (df & DF_EFB_FORMAT_CHANGES) != 0;
         extern bool g_gpuThread;
         if ((df & DF_SINGLE_CORE) && g_gpuThread)
         {
