@@ -60,6 +60,35 @@
       cores/bridge/recomparch_pad_bridge.h), Windows
 - [x] One exe for the USA (RENE8P), Europe (RENP8P) and Japan (RENJ8P) discs (see "Releases")
 
+## To revisit
+
+From the Dec 5 2026 bug scan (fixes in 15ec5ab). These were judged low risk and left for
+later; each is a real issue, just unlikely to hit players yet.
+
+- [ ] Linux crash handler isn't async-signal-safe (it allocates and writes files inside the
+      signal handler; platform/linux crash code). A crash while the heap lock is held could
+      hang instead of writing the report.
+- [ ] The GPU watchdog reads the FIFO (GPU command buffer) state without taking its lock, so
+      a hang report could show a torn read pointer.
+- [ ] Threads (audio, input, hub link, graphics) are still running while the program exits;
+      exit should stop and join them first.
+- [ ] Real Wii Remotes (wiimote_real) join their reader thread while holding a lock the
+      thread may also need: can deadlock on disconnect.
+- [ ] Android: the http JNI code doesn't free its local references in loops, and passes text
+      that may not be valid UTF-8 to NewStringUTF (which aborts on it).
+- [ ] Android updater holds a whole download in memory instead of streaming it to a file.
+- [ ] Toggling fullscreen can race the render thread resizing the swap chain.
+
+Kept on purpose (don't "fix" without rethinking why):
+
+- Windows crash handler treats every first-chance access violation as fatal
+  (platform/win32/crash.cpp). It has to run before anything else to catch stack overflows
+  and faults in recompiled code, which has no exception handlers of its own. Revisit only
+  if some library we use relies on catching its own access violations.
+- The external-program command reader (runtime/external.cpp) isn't changed: the scan said
+  commands between polls get dropped, but a reader thread buffers every line and each poll
+  takes all of them.
+
 ## Releases
 
 The three releases are built from nearly the same code. Compared with USA, the Europe
