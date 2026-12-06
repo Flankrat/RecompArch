@@ -27,6 +27,7 @@ namespace
 constexpr const char* kSent = "sent.txt";            // the report was sent (its Sentry event ID)
 constexpr const char* kDeclined = "declined.txt";    // the player chose not to send it
 constexpr const char* kNote = "note.txt";            // what the player wrote with it
+constexpr const char* kOutdated = "outdated.txt";    // written by an older version: not offered
 constexpr const char* kMinidump = "minidump.dmp";    // a Windows crash's: sent as Sentry's minidump
 
 std::string ReadText(const fs::path& p)
@@ -73,6 +74,23 @@ std::string KindOf(const fs::path& dir)
 }
 
 fs::path ReportsDir() { return Platform_UserDir() / "crash_reports"; }
+
+// The program version that wrote a report: report.txt's "Program: RecompArch v0.1.4 (...)",
+// or for a session that ended without a clean exit, its marker's "version=" line; "" if it
+// doesn't say
+std::string ReportVersion(const std::string& text)
+{
+    std::string program = Field(text, "Program");
+    if (size_t sp = program.find(' '); sp != std::string::npos)
+    {
+        std::string v = program.substr(sp + 1);   // "v0.1.4 (RecompArch)"
+        return v.substr(0, v.find(' '));
+    }
+    size_t at = text.find("\nversion=");
+    if (at == std::string::npos) return {};
+    size_t end = text.find_first_of("\r\n", at + 9);
+    return text.substr(at + 9, end == std::string::npos ? std::string::npos : end - at - 9);
+}
 
 std::string Dsn()
 {
@@ -298,8 +316,23 @@ std::vector<PendingReport> ReportSend_Pending()
     for (auto& e : fs::directory_iterator(ReportsDir(), ec))
     {
         if (!e.is_directory(ec) || KindOf(e.path()) == "report") continue;
-        if (fs::exists(e.path() / kSent, ec) || fs::exists(e.path() / kDeclined, ec)) continue;
+        if (fs::exists(e.path() / kSent, ec) || fs::exists(e.path() / kDeclined, ec) || fs::exists(e.path() / kOutdated, ec))
+            continue;
         if (!fs::exists(e.path() / "report.txt", ec) || fs::last_write_time(e.path() / "report.txt", ec) < oldest) continue;
+        // written by an older version of the program (before an update): not offered, since
+        // what it reports may be fixed by now (a report of a problem fixed since came in from a
+        // morning's session, sent after the update); if the problem is still there, this
+        // version writes a report of its own. Marked, so it isn't looked at again; its folder
+        // stays (Open the folder, crash_reports/).
+        std::string version = ReportVersion(ReadText(e.path() / "report.txt"));
+        if (!version.empty() && version != g_version)
+        {
+            WriteText(e.path() / kOutdated, "Written by " + version + "; not offered by " + g_version +
+                                                " (problems may be fixed since).\n");
+            LOG_INFO("report {}: written by {}, not offered (this is {})", Utf8(e.path().filename()), version,
+                     (const char*)g_version);
+            continue;
+        }
         out.push_back(ReportSend_Read(e.path()));
     }
     // newest first (the folder names start with the program and the date and time)

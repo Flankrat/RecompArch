@@ -33,7 +33,8 @@ struct PendingReport
 // Whether this program can send reports; why not when it can't (Linux for now, a build
 // without a project to send to)
 bool ReportSend_Available(std::string& why);
-// The crash reports from the last two weeks not sent or declined yet, newest first
+// The crash reports from the last two weeks not sent or declined yet, newest first; reports
+// an older version of the program wrote (before an update) aren't among them (outdated.txt)
 std::vector<PendingReport> ReportSend_Pending();
 // Reads one report folder (its kind, what happened, game, the files sending attaches)
 PendingReport ReportSend_Read(const std::filesystem::path& dir);
