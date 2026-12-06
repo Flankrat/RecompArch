@@ -9,6 +9,8 @@
 #include "../config.h"
 #include "../log.h"
 
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -165,4 +167,23 @@ void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vertexByte
     s_gfx->drawIndexed(d, vertices, vertexBytes, stride, indices, indexCount);
 }
 void Gfx_DrawQuad(const GfxDraw& d) { s_gfx->drawQuad(d); }
-void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scale) { s_gfx->present(t, u0, v0, u1, v1, scale); }
+// RECOMP_FRAMETIMES=<file>: the time between shown frames in ms, one line each, as Dolphin's
+// "Log Render Time to File" writes them (VideoCommon/PerformanceTracker.cpp, render_times.txt),
+// so the two can be compared frame by frame. Measured after each present returns.
+static void LogFrameTime()
+{
+    static FILE* f = [] { const char* p = getenv("RECOMP_FRAMETIMES"); return p && *p ? fopen(p, "w") : nullptr; }();
+    if (!f) return;
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last;
+    Clock::time_point now = Clock::now();
+    if (last != Clock::time_point{})
+        fprintf(f, "%.8f\n", std::chrono::duration<double, std::milli>(now - last).count());
+    last = now;
+    fflush(f);
+}
+void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scale)
+{
+    s_gfx->present(t, u0, v0, u1, v1, scale);
+    LogFrameTime();
+}
