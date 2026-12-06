@@ -1,0 +1,171 @@
+# Contributing to RecompArch
+
+Thanks for wanting to help. Bug reports, game test results, fixes and features are all
+welcome. This page says how to build, what to run before sending a pull request, and the
+few rules the project keeps without exception.
+
+## How this project is developed
+
+Most of RecompArch's code is written with an AI assistant (Claude), directed and tested by
+the maintainer; commits made that way say so. Hand-written pull requests are just as
+welcome, and the comments and layout of the code are meant to make them practical: files
+start by saying what they do, and comments explain why, not only what.
+
+Because of that, review leans on tests more than on reading alone. A pull request that
+comes with a test for what it fixes or adds is far easier to accept than one that asks to
+be trusted.
+
+## Ways to help
+
+* **Report a crash or a broken game.** The launcher offers to send the crash report
+  (README, "Crash reports"); that is the most useful report there is. For anything else,
+  open an issue with the program version, the game and its ID (e.g. `RSBE01`), your
+  system, and what you did.
+* **Try a game.** Any GameCube or Wii disc can be tried as *experimental*. Say whether it
+  built, started and played, and send the report if it didn't.
+* **Fix or add something.** See the rest of this page.
+
+Never attach game files, disc images, memory dumps (`hang_dump/`) or console keys to an
+issue or pull request. Crash report folders are safe to attach: they hold nothing from the
+game.
+
+## Rules
+
+These apply to every change.
+
+1. **No game code, game data or console keys in the repository**, ever, in any form:
+   no disc files, no recompiled output (`generated/`), no assets, no keys. Recipes hold
+   names, addresses and hashes only. The player supplies the game and the Wii common key.
+2. **Only code you may contribute.** Don't copy from leaked SDKs or other proprietary
+   sources, and don't copy from projects whose licence doesn't fit (see
+   [Licence](#licence-of-contributions)). Decompilation projects' symbol names are used
+   only where their licence allows it, and are credited.
+3. **Credit Dolphin, and everyone else.**
+   * A file ported or heavily adapted from Dolphin keeps Dolphin's copyright and SPDX
+     header, with a "Modified for RecompArch" note beneath saying which Dolphin file it
+     comes from (see `runtime/audio/ax.cpp` for the form).
+   * Code that relies on a hardware or game quirk Dolphin found names the Dolphin file,
+     commit or pull request in a comment.
+   * Anything new that is derived from Dolphin gets a row in `CREDITS.md`'s table, and
+     every new library gets a row in "Libraries in the program", with its licence text
+     copied to `licenses/` by the build.
+4. **Generic fixes before per-game ones.** If a game misbehaves, fix the runtime or the
+   tools so every game benefits. A change in one game's recipe is for what really is
+   specific to that game (a 60 fps patch, button names, a game's own bug).
+5. **Clang only.** RecompArch builds with clang (clang-cl on Windows). Microsoft's `cl`
+   and GCC are not supported, so don't add workarounds for them.
+6. **The Xbox cores stay separate.** `cores/x360/`, `recipes/x360/` and `cores/xbox/` are
+   MIT-licensed programs of their own that the launcher only starts. They never share
+   code with the GPL parts, in either direction (README, "Licence").
+
+## Building
+
+The full steps are in the README's [Building](README.md#building) section and, for Linux,
+in [docs/linux.md](docs/linux.md). In short:
+
+```
+cmake --preset windows-clang        # or linux-clang
+cmake --build --preset windows-clang
+```
+
+On Windows, `tools/dev_build.ps1` sets up the Visual Studio environment and builds from
+any PowerShell window. The first configure downloads the libraries (each pinned by hash).
+
+The program builds without any game. To run one, install your own disc and build its
+code, either with the launcher's buttons or with `out/recomparch_install` and
+`python tools/build_generated.py` (README, "GameCube and Wii games").
+
+## Before you send a pull request
+
+Run what CI runs; none of it needs a game:
+
+```
+python -m unittest discover -s tools/tests
+out/recomparch_mods_test
+out/recomparch_pad_test
+out/recomparch_config_test
+out/recomparch_gecko_test
+out/recomparch_wiimote_test
+out/recomparch_gci_test
+out/recomparch_patch_test
+```
+
+CI builds on Windows and Linux, and on Linux also builds every game's standalone program,
+so shared runtime code must not depend on one game's recipe.
+
+If your change touches how a game runs (CPU, graphics, audio, input, a recipe), also say
+in the pull request which games you ran and how far. The scripted-input tests in
+[docs/tas.md](docs/tas.md) (`tools/smoke_test.ps1`, `tools/tas_run.ps1`) are the way to
+show a game still boots and plays.
+
+Add or extend a test when you can:
+
+* Python tools: a `tools/tests/test_*.py` file (plain `unittest`, with made-up inputs,
+  never game data).
+* Runtime code that needs no game: the matching `tools/*_test/main.cpp` program.
+
+## Code style
+
+Follow the code around you. The main points:
+
+* **C++20**, four spaces, braces on their own line, lines up to about 130 columns.
+* **Comments say why.** Each file opens with a short description of what it is for;
+  non-obvious code gets a comment explaining the reason, the hardware behaviour or the
+  game that needs it. Keep them plain and short.
+* **Licence line first.** New files start with `// SPDX-License-Identifier: GPL-2.0-only`
+  (`MIT` inside the Xbox core folders; Dolphin's own header for files ported from it).
+* **Platform code goes in `runtime/platform/`**, one implementation per platform, behind
+  the shared headers there. No `#ifdef _WIN32` blocks scattered through the runtime where
+  a platform function would do.
+* **Python tools** have a docstring with their usage at the top and support `--help`.
+* **Names**: build options and environment variables use the `RECOMP_` / `RECOMPARCH_`
+  prefixes.
+* Don't add a dependency without a reason that is worth its size; if you do, pin it by
+  hash like the others (`CMakeLists.txt`, `cmake/mod_deps.cmake`) and credit it.
+
+## Adding a game
+
+`python tools/new_game.py game/<game ID>` writes a recipe from your installed disc.
+[docs/adding-a-game.md](docs/adding-a-game.md) explains every file of a recipe, code
+modules, game options and code mods. A new recipe's pull request should say what was
+tested (boots, menus, gameplay, how long) so the game gets the right status in the hub.
+
+## Pull requests
+
+* One topic per pull request, branched from `main`.
+* Describe what changed and why, fully: what was wrong, what the fix does, and how you
+  tested it. Commit messages do the same; a reader shouldn't need the diff to understand
+  the change.
+* Update the docs your change makes wrong (README, `docs/`, `CREDITS.md`).
+* If an AI tool wrote part of it, say so. That is no mark against it here.
+* Say in the description that your work in it is under GPL-2.0-or-later (see
+  [Licence of contributions](#licence-of-contributions)), and name anything in it that
+  comes from another project.
+* A pull request that fails CI won't be merged; ask in the pull request if you can't tell
+  why it fails.
+
+## Licence of contributions
+
+RecompArch is GPL-2.0-only, except the Xbox core folders (MIT) and
+`recipes/gc/melee/options/` (GPL-3.0); see the README's "Licence" and `CREDITS.md`.
+
+**Your own work in the GPL parts is contributed under GPL-2.0-or-later**: version 2 of the
+GNU General Public License or, at the project's option, any later version. By sending a
+pull request you agree to that for everything in it that you wrote.
+
+Why "or later" when the project is "only": RecompArch is GPL-2.0-only today because the
+code it started from is. The project wants to move to GPL-2.0-or-later, as Dolphin is, and
+that takes the agreement of everyone who holds copyright in it. Contributions that are
+"or later" from the start can be used under GPL-2.0-only now and need no second round of
+asking then. Nothing changes for users in the meantime: the program as a whole is still
+distributed under GPL-2.0-only, and file headers keep the SPDX line of the folder they
+are in.
+
+Contributions to the Xbox core folders are under MIT, and to
+`recipes/gc/melee/options/` under GPL-3.0, like the rest of those folders.
+
+Code you bring from elsewhere must be compatible with GPL-2.0-only, and keeps its own
+licence and copyright notice: GPL-2.0-or-later, MIT, BSD, zlib and similar are fine for the
+GPL parts. GPL-2.0-only code from another project can be used but stays "only", so say
+where it comes from; it is one more piece to replace or get permission for later.
+GPL-3.0-only and Apache-2.0 code can't be accepted there, however good it is.
