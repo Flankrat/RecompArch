@@ -34,10 +34,25 @@ struct PSKey
     uint32_t fogType;          // fsel | proj << 3 | range << 4
     uint32_t pixelFormat;
     uint32_t dstAlphaEnable;
-    uint32_t perPixelDepth;    // ztexture or late z
-    uint32_t texIsDepth;       // bit per texmap: sample from depth copy (unused for now)
+    uint32_t perPixelDepth;    // the shader writes the depth: a z texture (late z) or z freeze
+    uint32_t flags;            // PSF_* below (0 in keys recorded before them: none of these)
     bool operator==(const PSKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
 };
+
+// PSKey::flags. (The field used to be an unused, always-zero one, so the key lists recorded in
+// shadercache/ and data/shadercache/ before these existed stay valid: their states had none.)
+enum : uint32_t
+{
+    PSF_DITHER = 1u << 0,        // RGBA6 EFB with dithering on (BP 0x41 bit 2): the 2x2 Bayer dither
+    PSF_EARLY_Z = 1u << 1,       // depth test before texturing (PE z compare location): early tests
+    PSF_ZFREEZE = 1u << 2,       // z freeze (GenMode bit 19): depth from the last triangle's slope
+    PSF_LOGIC_HELP = 1u << 3,    // a logic op blending can only approximate: the shader's part of it
+    PSF_LOGIC_SHIFT = 4,         // ... with the logic op in bits 4-7
+};
+
+// The alpha test's result from its functions alone (PSKey::alphaFunc): 1 always passes, 0
+// always fails, -1 depends on the alpha (Dolphin's AlphaTest::TestResult)
+int AlphaTestPretest(uint32_t alphaFunc);
 
 std::string GenerateVertexShader(const VSKey& key);
 std::string GeneratePixelShader(const PSKey& key);
@@ -48,7 +63,11 @@ struct alignas(16) VSConstants
     float proj[4][4];
     float depth[4];            // x = farZ/2^24, y = zRange/2^24, z = flip x sign, w = flip y sign
     int32_t materials[4][4];   // amb0, amb1, mat0, mat1 (0..255)
-    float pixelOffset[4];      // xy: subpixel correction in clip units
+    float pixelOffset[4];      // xy: the pixel centre correction (7/12 on the console), in clip units
+    float missingColor[4];     // the colour of a vertex without one (Dolphin's MissingColorValue)
+    float cachedNormal[4];     // the last normal, tangent and binormal loaded, for vertices
+    float cachedTangent[4];    // without them (Dolphin: VertexLoaderManager's normal_cache)
+    float cachedBinormal[4];
 };
 
 struct alignas(16) PSConstants
@@ -66,4 +85,6 @@ struct alignas(16) PSConstants
     float fogRange[3][4];
     float depthParams[4];      // x = farZ, y = zRange (24-bit units)
     int32_t zero[4];           // always 0: a uniform zero for the Adreno workaround (shadergen.cpp)
+    float zSlope[4];           // z freeze: depth = z + x * dx + y * dy (x dx, y dy, z, 0), EFB pixels
+    float efbScale[4];         // 1 / internal resolution (EFB pixels per render target pixel)
 };

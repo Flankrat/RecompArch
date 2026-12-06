@@ -17,6 +17,10 @@ cbuffer VSConst : register(b0)
     float4 depthp;
     int4 materials[4];
     float4 pixelOffset;
+    float4 missingColor;
+    float4 cachedNormal;
+    float4 cachedTangent;
+    float4 cachedBinormal;
 };
 float4 xrow(uint r) { uint b = r * 4; return float4(xf[b], xf[b + 1], xf[b + 2], xf[b + 3]); }
 float3 nrow(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
@@ -127,22 +131,27 @@ std::string GenerateVertexShader(const VSKey& k)
     W(s, "\tuint pidx = mtx[0];\n");
     W(s, "\tfloat4 pos = float4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1), rawpos), dot(xrow(pidx + 2), rawpos), 1.0);\n");
     W(s, "\tuint nb = 0x400 + (pidx & 31) * 3;\n");
+    // A vertex without a normal (or tangent and binormal) uses the last one loaded, as on the
+    // console (Dolphin: VertexShaderGen's I_CACHED_NORMAL / _TANGENT / _BINORMAL). Before any
+    // was loaded the cache is zero, and the normal is then (0, 0, 1) instead of a NaN.
     bool hasN = k.components & VC_NRM;
-    if (hasN)
-    {
-        W(s, "\tfloat3 n = normalize(float3(dot(nrow(nb), v.nrm), dot(nrow(nb + 3), v.nrm), dot(nrow(nb + 6), v.nrm)));\n");
-        W(s, "\tfloat3 _t = float3(dot(nrow(nb), v.tan), dot(nrow(nb + 3), v.tan), dot(nrow(nb + 6), v.tan));\n");
-        W(s, "\tfloat3 _b = float3(dot(nrow(nb), v.bin), dot(nrow(nb + 3), v.bin), dot(nrow(nb + 6), v.bin));\n");
-    }
-    else
-        W(s, "\tfloat3 n = float3(0, 0, 1);\n\tfloat3 _t = float3(0, 0, 0);\n\tfloat3 _b = float3(0, 0, 0);\n");
+    bool hasNBT = k.components & VC_NBT;
+    W(s, std::format("\tfloat3 rn = {};\n", hasN ? "v.nrm" : "(any(cachedNormal.xyz != 0.0) ? cachedNormal.xyz : float3(0, 0, 1))"));
+    W(s, std::format("\tfloat3 rt = {};\n\tfloat3 rb = {};\n", hasNBT ? "v.tan" : "cachedTangent.xyz", hasNBT ? "v.bin" : "cachedBinormal.xyz"));
+    W(s, "\tfloat3 n = normalize(float3(dot(nrow(nb), rn), dot(nrow(nb + 3), rn), dot(nrow(nb + 6), rn)));\n");
+    W(s, "\tfloat3 _t = float3(dot(nrow(nb), rt), dot(nrow(nb + 3), rt), dot(nrow(nb + 6), rt));\n");
+    W(s, "\tfloat3 _b = float3(dot(nrow(nb), rb), dot(nrow(nb + 3), rb), dot(nrow(nb + 6), rb));\n");
 
     // vertex colors: color1 only used for channel 1 if both present
     bool c0 = k.components & VC_COL0, c1 = k.components & VC_COL1;
-    W(s, std::format("\tfloat4 vc0 = {};\n", c0 ? "v.col0" : (c1 ? "v.col1" : "float4(1,1,1,1)")));
-    W(s, std::format("\tfloat4 vc1 = {};\n", (c0 && c1) ? "v.col1" : "float4(1,1,1,1)"));
-    W(s, "\to.col0 = lighting0(vc0, pos.xyz, n);\n");
-    W(s, "\to.col1 = lighting1(vc1, pos.xyz, n);\n");
+    // (a missing colour is the game's MissingColorValue in Dolphin's settings, white by default)
+    W(s, std::format("\tfloat4 vc0 = {};\n", c0 ? "v.col0" : (c1 ? "v.col1" : "missingColor")));
+    W(s, std::format("\tfloat4 vc1 = {};\n", (c0 && c1) ? "v.col1" : "missingColor"));
+    // both channels are lit even when fewer are in use: the colour texgens read them (Dolphin:
+    // vertex_lighting_0/1; Cel Damage)
+    W(s, "\tfloat4 lit0 = lighting0(vc0, pos.xyz, n);\n");
+    W(s, "\tfloat4 lit1 = lighting1(vc1, pos.xyz, n);\n");
+    W(s, "\to.col0 = lit0;\n\to.col1 = lit1;\n");
     if (k.numColorChans == 0) W(s, "\to.col0 = float4(0,0,0,0);\n");
     if (k.numColorChans < 2) W(s, "\to.col1 = float4(0,0,0,0);\n");
 
@@ -162,8 +171,8 @@ std::string GenerateVertexShader(const VSKey& k)
         case 0: W(s, "\t\tcoord.xyz = rawpos.xyz;\n"); break;
         case 1: if (hasN) W(s, "\t\tcoord.xyz = v.nrm;\n"); break;
         case 2: break;
-        case 3: if (k.components & VC_NBT) W(s, "\t\tcoord.xyz = v.tan;\n"); break;
-        case 4: if (k.components & VC_NBT) W(s, "\t\tcoord.xyz = v.bin;\n"); break;
+        case 3: if (hasNBT) W(s, "\t\tcoord.xyz = v.tan;\n"); break;
+        case 4: if (hasNBT) W(s, "\t\tcoord.xyz = v.bin;\n"); break;
         default:
         {
             uint32_t t = srcRow - 5;
@@ -190,19 +199,21 @@ std::string GenerateVertexShader(const VSKey& k)
             W(s, std::format("\t\tr = o.tex{} + float3(dot(ldir, _t), dot(ldir, _b), 0.0);\n", embossSrc < i ? embossSrc : 0));
         }
         else if (type == 2)
-            W(s, "\t\tr = float3(o.col0.x, o.col0.y, 1.0);\n");
+            W(s, "\t\tr = float3(lit0.x, lit0.y, 1.0);\n");
         else
-            W(s, "\t\tr = float3(o.col1.x, o.col1.y, 1.0);\n");
+            W(s, "\t\tr = float3(lit1.x, lit1.y, 1.0);\n");
 
         if (k.dualTex && type == 0)
         {
+            // the post-transform matrix's three rows (row numbers wrap at 64, as Dolphin's
+            // VertexShaderGen reads them)
             uint32_t post = k.postMtxInfo[i];
-            uint32_t base = (post & 0x3F) * 4;
+            uint32_t r0 = (post & 0x3F) * 4, r1 = ((post + 1) & 0x3F) * 4, r2 = ((post + 2) & 0x3F) * 4;
             if ((post >> 8) & 1) W(s, "\t\tr = normalize(r);\n");
             W(s, std::format("\t\tfloat4 rp = float4(r, 1.0);\n"
                              "\t\tr = float3(dot(float4(xf[0x500+{0}],xf[0x501+{0}],xf[0x502+{0}],xf[0x503+{0}]), rp), "
-                             "dot(float4(xf[0x504+{0}],xf[0x505+{0}],xf[0x506+{0}],xf[0x507+{0}]), rp), "
-                             "dot(float4(xf[0x508+{0}],xf[0x509+{0}],xf[0x50A+{0}],xf[0x50B+{0}]), rp));\n", base));
+                             "dot(float4(xf[0x500+{1}],xf[0x501+{1}],xf[0x502+{1}],xf[0x503+{1}]), rp), "
+                             "dot(float4(xf[0x500+{2}],xf[0x501+{2}],xf[0x502+{2}],xf[0x503+{2}]), rp));\n", r0, r1, r2));
         }
         // hardware special case when q is 0 (Dolphin: neheGX lesson 8, Rogue Squadron 3)
         if (type == 0) W(s, "\t\tif (r.z == 0.0) r.xy = clamp(r.xy / 2.0, float2(-1.0, -1.0), float2(1.0, 1.0));\n");
@@ -260,6 +271,33 @@ static std::string TevRegular(const char* comp, uint32_t bias, uint32_t op, uint
                        comp, biasT[bias], scaleL[scale], op ? '-' : '+', scale != 3 ? lerpBias[op] : "", scaleR[scale]);
 }
 
+int AlphaTestPretest(uint32_t alphaFunc)
+{
+    // Dolphin BPMemory.h AlphaTest::TestResult: 1 always passes, 0 always fails, -1 depends
+    uint32_t c0 = alphaFunc & 7, c1 = (alphaFunc >> 3) & 7, logic = (alphaFunc >> 6) & 3;
+    const uint32_t never = 0, always = 7;
+    switch (logic)
+    {
+    case 0:   // and
+        if (c0 == always && c1 == always) return 1;
+        if (c0 == never || c1 == never) return 0;
+        break;
+    case 1:   // or
+        if (c0 == always || c1 == always) return 1;
+        if (c0 == never && c1 == never) return 0;
+        break;
+    case 2:   // xor
+        if ((c0 == always && c1 == never) || (c0 == never && c1 == always)) return 1;
+        if ((c0 == always && c1 == always) || (c0 == never && c1 == never)) return 0;
+        break;
+    default:  // xnor
+        if ((c0 == always && c1 == never) || (c0 == never && c1 == always)) return 0;
+        if ((c0 == always && c1 == always) || (c0 == never && c1 == never)) return 1;
+        break;
+    }
+    return -1;
+}
+
 std::string GeneratePixelShader(const PSKey& k)
 {
     std::string s;
@@ -278,13 +316,10 @@ cbuffer PSConst : register(b0)
     int4 fogColor;
     float4 fogRange[3];
     float4 depthParams;
-)"
-#ifdef __ANDROID__
-    // always 0 (PSConstants::zero): the Adreno workaround below. Only in the Android core's
-    // shaders: the desktop's (and their shipped shader cache, keyed by the source) stay as they are
-    "    int4 zero;\n"
-#endif
-    R"(};
+    int4 zero;
+    float4 zSlope;
+    float4 efbScale;
+};
 Texture2D tex[8] : register(t0);
 SamplerState samp[8] : register(s0);
 int idot(int3 a, int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -314,9 +349,16 @@ int4 sampleTex(uint m, int2 uv)
     if (k.perPixelDepth) W(s, "\tfloat depth : SV_Depth;\n");
     W(s, "};\n");
 
+    // Depth test before texturing (PE z compare location, "zcomploc"): the depth is tested and
+    // written before the shader runs, so a pixel the alpha test throws away still writes its
+    // depth, as on the console (Dolphin: EmulatedZ::ForcedEarly, FORCE_EARLY_Z). Not with a
+    // shader-written depth, which the hardware can't test first.
+    bool earlyZ = (k.flags & PSF_EARLY_Z) && !k.perPixelDepth;
+    if (earlyZ) W(s, "[earlydepthstencil]\n");
     W(s, "PSOut main(PSIn i)\n{\n\tPSOut o;\n");
     W(s, "\tint4 c0 = colors[1], c1 = colors[2], c2 = colors[3], prev = colors[0];\n");
-    W(s, "\tint4 rastemp = int4(0,0,0,0), textemp = int4(0,0,0,0), konsttemp = int4(0,0,0,0);\n");
+    // (rawtextemp: the last texture sampled, before its swap table: the z texture reads it)
+    W(s, "\tint4 rastemp = int4(0,0,0,0), textemp = int4(0,0,0,0), rawtextemp = int4(0,0,0,0), konsttemp = int4(0,0,0,0);\n");
     W(s, "\tint alphabump = 0;\n\tint3 tevcoord = int3(0,0,0);\n\tint2 wrappedcoord = int2(0,0);\n");
     W(s, "\tint4 tevin_a, tevin_b, tevin_c, tevin_d;\n");
 
@@ -413,7 +455,10 @@ int4 sampleTex(uint m, int2 uv)
         if (usesRas)
             W(s, std::format("\trastemp = {}.{};\n", kRas[chan], swapStr(rswap)));
         if (texEnable && k.numTexGens > 0)
-            W(s, std::format("\ttextemp = sampleTex({}, tevcoord.xy).{};\n", texmap, swapStr(tswap)));
+        {
+            W(s, std::format("\trawtextemp = sampleTex({}, tevcoord.xy);\n", texmap));
+            W(s, std::format("\ttextemp = rawtextemp.{};\n", swapStr(tswap)));
+        }
         else if (k.numTexGens == 0)
             W(s, "\ttextemp = int4(0,0,0,0);\n");
         else
@@ -488,8 +533,10 @@ int4 sampleTex(uint m, int2 uv)
         uint32_t comp0 = k.alphaFunc & 7, comp1 = (k.alphaFunc >> 3) & 7, logic = (k.alphaFunc >> 6) & 3;
         static const char* f[8] = { "(false)", "(prev.a < {})", "(prev.a == {})", "(prev.a <= {})", "(prev.a > {})", "(prev.a != {})", "(prev.a >= {})", "(true)" };
         static const char* lg[4] = { " && ", " || ", " != ", " == " };
-        bool always = (logic == 0 && comp0 == 7 && comp1 == 7) || (logic == 1 && (comp0 == 7 || comp1 == 7));
-        if (!always)
+        int pretest = AlphaTestPretest(k.alphaFunc);
+        // (always passes: nothing to test; always fails after an early depth test: the pixel
+        // keeps its depth, and the blend state writes no colour, as Dolphin does)
+        if (pretest != 1 && !(pretest == 0 && earlyZ))
         {
             std::string a0 = std::vformat(f[comp0], std::make_format_args("alphaRef.x"));
             std::string a1 = std::vformat(f[comp1], std::make_format_args("alphaRef.y"));
@@ -498,16 +545,26 @@ int4 sampleTex(uint m, int2 uv)
     }
     W(s, "\tif (prev.a == 1) prev.a = 0;\n");
 
-    // depth
-    W(s, "\tint zCoord = int(depthParams.x) + int((i.clipPos.z / i.clipPos.w) * depthParams.y);\n");
+    // depth: with z freeze, the plane of the last triangle drawn without it (Dolphin:
+    // VertexManagerBase::CalculateZSlope; rawpos in EFB pixels)
+    if (k.flags & PSF_ZFREEZE)
+        W(s, "\tfloat2 screenpos = i.pos.xy * efbScale.xy;\n"
+             "\tint zCoord = int(zSlope.z + zSlope.x * screenpos.x + zSlope.y * screenpos.y);\n");
+    else
+        W(s, "\tint zCoord = int(depthParams.x) + int((i.clipPos.z / i.clipPos.w) * depthParams.y);\n");
     W(s, "\tzCoord = clamp(zCoord, 0, 16777215);\n");   // decimal: a hex literal makes HLSL pick the unsigned clamp
     uint32_t zop = (k.zTexType >> 2) & 3;
     if (zop != 0 && k.numTevStages > 0)
     {
-        W(s, std::format("\tzCoord = idot(zBias[0], textemp) + zBias[1].w {};\n", zop == 1 ? "+ zCoord" : ""));
+        W(s, std::format("\tzCoord = idot(zBias[0], rawtextemp) + zBias[1].w {};\n", zop == 1 ? "+ zCoord" : ""));
         W(s, "\tzCoord = zCoord & 0xFFFFFF;\n");
     }
     if (k.perPixelDepth) W(s, "\to.depth = float(zCoord) / 16777216.0;\n");
+
+    // dithering of an RGBA6 EFB: Flipper's 2x2 Bayer matrix (Dolphin PixelShaderGen)
+    if (k.flags & PSF_DITHER)
+        W(s, "\tint2 dither = int2(i.pos.xy) & 1;\n"
+             "\tprev.rgb = (prev.rgb - (prev.rgb >> 6)) + (dither.x ^ dither.y) * 2 + dither.y;\n");
 
     // fog
     uint32_t fsel = k.fogType & 7, fproj = (k.fogType >> 3) & 1, frange = (k.fogType >> 4) & 1;
@@ -537,6 +594,19 @@ int4 sampleTex(uint m, int2 uv)
         }
         W(s, "\tint ifog = int(round(fog * 256.0));\n");
         W(s, "\tprev.rgb = (prev.rgb * (256 - ifog) + fogColor.rgb * ifog) >> 8;\n");
+    }
+
+    // a logic op the blend state can only approximate: the shader's part (Dolphin
+    // WriteLogicOpBlend; BlendingState::ApproximateLogicOpWithBlending for the blend's)
+    if (k.flags & PSF_LOGIC_HELP)
+    {
+        switch ((k.flags >> PSF_LOGIC_SHIFT) & 15)
+        {
+        case 0: case 5: W(s, "\tprev = int4(0, 0, 0, 0);\n"); break;          // clear, no-op
+        case 12: W(s, "\tprev ^= 255;\n"); break;                           // copy inverted
+        case 15: case 10: W(s, "\tprev = int4(255, 255, 255, 255);\n"); break;   // set, invert
+        default: break;
+        }
     }
 
     bool rgba6 = k.pixelFormat == 1;

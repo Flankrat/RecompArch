@@ -16,6 +16,35 @@ struct Entry
 const Entry kEntries[] = {
 #include "dolphin_game_flags.inc"
 };
+
+struct ValueEntry
+{
+    const char* stem;
+    uint32_t which;     // DV_*
+    uint32_t value;
+};
+
+const ValueEntry kValues[] = {
+#include "dolphin_game_values.inc"
+};
+}
+
+bool DolphinValue_For(const std::string& gameId, uint32_t which, uint32_t& value)
+{
+    bool found = false;
+    // the same order as the flags: first letter, first three characters, whole ID
+    for (size_t len : { (size_t)1, (size_t)3, (size_t)6 })
+    {
+        if (gameId.size() < len) break;
+        std::string stem = gameId.substr(0, len);
+        for (const ValueEntry& e : kValues)
+            if (stem == e.stem && e.which == which)
+            {
+                value = e.value;
+                found = true;
+            }
+    }
+    return found;
 }
 
 uint32_t DolphinFlags_For(const std::string& gameId)

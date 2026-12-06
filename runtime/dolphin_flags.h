@@ -27,6 +27,15 @@ enum : uint32_t
     DF_PERF_QUERIES = 1u << 14,          // PE performance counters
 };
 
+// Settings with a value (runtime/dolphin_game_values.inc)
+enum : uint32_t
+{
+    DV_MISSING_COLOR = 0,   // the colour of a vertex without one, RGBA (Dolphin's MissingColorValue;
+                            // its default is white)
+};
+// A value Dolphin's settings give the game ID, layered like the flags; false: none (the default)
+bool DolphinValue_For(const std::string& gameId, uint32_t which, uint32_t& value);
+
 // The needs for a game ID (RENE8P): Dolphin's files for its first letter, first three
 // characters and whole ID, later ones overriding earlier ones.
 uint32_t DolphinFlags_For(const std::string& gameId);

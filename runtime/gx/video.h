@@ -24,6 +24,7 @@ struct VideoConfig
     // EFBCopyToRam): for games Dolphin runs with "Store EFB Copies to Texture Only" off
     // (dolphin_flags.h DF_EFB_COPY_TO_RAM), set at start (main.cpp)
     bool efbCopiesToRam = false;
+    uint32_t missingColor = 0xFFFFFFFF;   // RGBA a vertex without a colour gets (Dolphin's MissingColorValue)
 };
 struct Config;
 // The Display settings the picture uses, from the settings (at start, and on the render thread

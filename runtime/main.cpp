@@ -313,6 +313,12 @@ int main(int argc, char** argv)
     // report shows it; single-core is acted on (Dolphin runs those games with the GPU on
     // the CPU thread because they depend on the two staying in step), and so are EFB copies
     // to RAM
+    // the colour a vertex without one gets, where Dolphin's settings give the game one (it is
+    // white otherwise: Super Mario Sunshine wants black)
+    {
+        uint32_t mc;
+        if (DolphinValue_For(gameId, DV_MISSING_COLOR, mc)) g_videoConfig.missingColor = mc;
+    }
     if (uint32_t df = DolphinFlags_For(gameId))
     {
         LOG_INFO("Dolphin's settings for {}: needs {}", gameId, DolphinFlags_Describe(df));

@@ -40,6 +40,7 @@ void Uber_FillPS(UberPSParams& u, const PSKey& k)
     u.misc1[3] = k.pixelFormat;
     u.misc2[0] = k.dstAlphaEnable;
     u.misc2[1] = k.perPixelDepth;
+    u.misc2[2] = k.flags;
     memcpy(u.colorComb, k.colorComb, sizeof(u.colorComb));
     memcpy(u.alphaComb, k.alphaComb, sizeof(u.alphaComb));
     memcpy(u.tevInd, k.tevInd, sizeof(u.tevInd));
@@ -57,6 +58,10 @@ cbuffer VSConst : register(b0)
     float4 depthp;
     int4 materials[4];
     float4 pixelOffset;
+    float4 missingColor;
+    float4 cachedNormal;
+    float4 cachedTangent;
+    float4 cachedBinormal;
     uint4 u_misc;          // components, numTexGens, dualTex, numColorChans
     uint4 u_texMtx[2];
     uint4 u_postMtx[2];
@@ -177,19 +182,20 @@ VSOut main(VSIn v)
     uint pidx = mtx[0];
     float4 pos = float4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1), rawpos), dot(xrow(pidx + 2), rawpos), 1.0);
     uint nb = 0x400 + (pidx & 31) * 3;
-    bool hasN = (comps & VC_NRM) != 0;
-    float3 n = float3(0, 0, 1), _t = float3(0, 0, 0), _b = float3(0, 0, 0);
-    if (hasN)
-    {
-        n = normalize(float3(dot(nrow(nb), v.nrm), dot(nrow(nb + 3), v.nrm), dot(nrow(nb + 6), v.nrm)));
-        _t = float3(dot(nrow(nb), v.tan), dot(nrow(nb + 3), v.tan), dot(nrow(nb + 6), v.tan));
-        _b = float3(dot(nrow(nb), v.bin), dot(nrow(nb + 3), v.bin), dot(nrow(nb + 6), v.bin));
-    }
+    bool hasN = (comps & VC_NRM) != 0, hasNBT = (comps & VC_NBT) != 0;
+    // (the last normal / tangent / binormal loaded when the vertex has none: shadergen.cpp)
+    float3 rn = hasN ? v.nrm : (any(cachedNormal.xyz != 0.0) ? cachedNormal.xyz : float3(0, 0, 1));
+    float3 rt = hasNBT ? v.tan : cachedTangent.xyz, rb = hasNBT ? v.bin : cachedBinormal.xyz;
+    float3 n = normalize(float3(dot(nrow(nb), rn), dot(nrow(nb + 3), rn), dot(nrow(nb + 6), rn)));
+    float3 _t = float3(dot(nrow(nb), rt), dot(nrow(nb + 3), rt), dot(nrow(nb + 6), rt));
+    float3 _b = float3(dot(nrow(nb), rb), dot(nrow(nb + 3), rb), dot(nrow(nb + 6), rb));
     bool c0 = (comps & VC_COL0) != 0, c1 = (comps & VC_COL1) != 0;
-    float4 vc0 = c0 ? v.col0 : (c1 ? v.col1 : float4(1, 1, 1, 1));
-    float4 vc1 = (c0 && c1) ? v.col1 : float4(1, 1, 1, 1);
-    o.col0 = lighting(u_chan.x, u_chan.z, materials[2], materials[0], vc0, pos.xyz, n);
-    o.col1 = lighting(u_chan.y, u_chan.w, materials[3], materials[1], vc1, pos.xyz, n);
+    float4 vc0 = c0 ? v.col0 : (c1 ? v.col1 : missingColor);
+    float4 vc1 = (c0 && c1) ? v.col1 : missingColor;
+    float4 lit0 = lighting(u_chan.x, u_chan.z, materials[2], materials[0], vc0, pos.xyz, n);
+    float4 lit1 = lighting(u_chan.y, u_chan.w, materials[3], materials[1], vc1, pos.xyz, n);
+    o.col0 = lit0;
+    o.col1 = lit1;
     if (nchan == 0) o.col0 = float4(0, 0, 0, 0);
     if (nchan < 2) o.col1 = float4(0, 0, 0, 0);
 
@@ -204,8 +210,8 @@ VSOut main(VSIn v)
             float4 coord = float4(0.0, 0.0, 1.0, 1.0);
             if (srcRow == 0) coord.xyz = rawpos.xyz;
             else if (srcRow == 1) { if (hasN) coord.xyz = v.nrm; }
-            else if (srcRow == 3) { if (comps & VC_NBT) coord.xyz = v.tan; }
-            else if (srcRow == 4) { if (comps & VC_NBT) coord.xyz = v.bin; }
+            else if (srcRow == 3) { if (hasNBT) coord.xyz = v.tan; }
+            else if (srcRow == 4) { if (hasNBT) coord.xyz = v.bin; }
             else if (srcRow >= 5)
             {
                 uint t = srcRow - 5;
@@ -225,17 +231,17 @@ VSOut main(VSIn v)
                 float3 ldir = normalize(xf3(0x600 + embossLight * 16 + 10) - pos.xyz);
                 r = texOut(o, embossSrc < i ? embossSrc : 0) + float3(dot(ldir, _t), dot(ldir, _b), 0.0);
             }
-            else if (type == 2) r = float3(o.col0.x, o.col0.y, 1.0);
-            else r = float3(o.col1.x, o.col1.y, 1.0);
+            else if (type == 2) r = float3(lit0.x, lit0.y, 1.0);
+            else r = float3(lit1.x, lit1.y, 1.0);
             if (dualTex && type == 0)
             {
                 uint post = postMtxInfo(i);
-                uint base = (post & 0x3F) * 4;
+                uint r0 = (post & 0x3F) * 4, r1 = ((post + 1) & 0x3F) * 4, r2 = ((post + 2) & 0x3F) * 4;
                 if ((post >> 8) & 1) r = normalize(r);
                 float4 rp = float4(r, 1.0);
-                r = float3(dot(float4(xf[0x500 + base], xf[0x501 + base], xf[0x502 + base], xf[0x503 + base]), rp),
-                           dot(float4(xf[0x504 + base], xf[0x505 + base], xf[0x506 + base], xf[0x507 + base]), rp),
-                           dot(float4(xf[0x508 + base], xf[0x509 + base], xf[0x50A + base], xf[0x50B + base]), rp));
+                r = float3(dot(float4(xf[0x500 + r0], xf[0x501 + r0], xf[0x502 + r0], xf[0x503 + r0]), rp),
+                           dot(float4(xf[0x500 + r1], xf[0x501 + r1], xf[0x502 + r1], xf[0x503 + r1]), rp),
+                           dot(float4(xf[0x500 + r2], xf[0x501 + r2], xf[0x502 + r2], xf[0x503 + r2]), rp));
             }
             if (type == 0 && r.z == 0.0) r.xy = clamp(r.xy / 2.0, float2(-1.0, -1.0), float2(1.0, 1.0));
             if (i == 0) o.tex0 = r; else if (i == 1) o.tex1 = r; else if (i == 2) o.tex2 = r; else if (i == 3) o.tex3 = r;
@@ -270,9 +276,11 @@ cbuffer PSConst : register(b0)
     float4 fogRange[3];
     float4 depthParams;
     int4 zero;
+    float4 zSlope;
+    float4 efbScale;
     uint4 u_misc0;         // numTevStages, numTexGens, numIndStages, indOrder
     uint4 u_misc1;         // alphaFunc, zTexType, fogType, pixelFormat
-    uint4 u_misc2;         // dstAlphaEnable, perPixelDepth
+    uint4 u_misc2;         // dstAlphaEnable, perPixelDepth, flags (PSF_*)
     uint4 u_cc[4];
     uint4 u_ac[4];
     uint4 u_ind[4];
@@ -416,6 +424,7 @@ PSOut main(PSIn i)
     Regs g;
     g.prev = colors[0]; g.c0 = colors[1]; g.c1 = colors[2]; g.c2 = colors[3];
     g.rastemp = int4(0, 0, 0, 0); g.textemp = int4(0, 0, 0, 0); g.konsttemp = int4(0, 0, 0, 0);
+    int4 rawtextemp = int4(0, 0, 0, 0);   // the last texture sampled, before its swap (the z texture's)
     int alphabump = 0;
     int3 tevcoord = int3(0, 0, 0);
     int2 wrappedcoord = int2(0, 0);
@@ -486,7 +495,7 @@ PSOut main(PSIn i)
             int4 ras = chan == 0 ? int4(round(i.col0 * 255.0)) : chan == 1 ? int4(round(i.col1 * 255.0)) :
                        chan == 5 ? int4(1, 1, 1, 1) * alphabump : chan == 6 ? int4(1, 1, 1, 1) * (alphabump | (alphabump >> 5)) : int4(0, 0, 0, 0);
             g.rastemp = swapped(ras, rswap);
-            if (texEnable && ntex > 0) g.textemp = swapped(sampleTex(texmap, tevcoord.xy), tswap);
+            if (texEnable && ntex > 0) { rawtextemp = sampleTex(texmap, tevcoord.xy); g.textemp = swapped(rawtextemp, tswap); }
             else if (ntex == 0) g.textemp = int4(0, 0, 0, 0);
             else g.textemp = int4(255, 255, 255, 255);
             uint ks = pick4(u_ksel[(n / 2) >> 2], (n / 2) & 3);
@@ -528,17 +537,27 @@ PSOut main(PSIn i)
     if (!alphaPass) discard;
     if (prev.a == 1) prev.a = 0;
 
-    // depth
-    int zCoord = int(depthParams.x) + int((i.clipPos.z / i.clipPos.w) * depthParams.y);
+    // depth (z freeze: the last triangle's plane, shadergen.cpp)
+    uint flags = u_misc2.z;
+    float2 screenpos = i.pos.xy * efbScale.xy;
+    int zCoord = (flags & 4u) ? int(zSlope.z + zSlope.x * screenpos.x + zSlope.y * screenpos.y)
+                              : int(depthParams.x) + int((i.clipPos.z / i.clipPos.w) * depthParams.y);
     zCoord = clamp(zCoord, 0, 16777215);
     uint zop = (u_misc1.y >> 2) & 3;
     if (zop != 0 && nstages > 0)
     {
-        zCoord = idot(zBias[0], g.textemp) + zBias[1].w + (zop == 1 ? zCoord : 0);
+        zCoord = idot(zBias[0], rawtextemp) + zBias[1].w + (zop == 1 ? zCoord : 0);
         zCoord = zCoord & 0xFFFFFF;
     }
     // (the specialized shader writes the depth only for a z texture; the rasterized one otherwise)
     o.depth = u_misc2.y ? float(zCoord) / 16777216.0 : i.pos.z;
+
+    // RGBA6 dithering (shadergen.cpp)
+    if (flags & 1u)
+    {
+        int2 dither = int2(i.pos.xy) & 1;
+        prev.rgb = (prev.rgb - (prev.rgb >> 6)) + (dither.x ^ dither.y) * 2 + dither.y;
+    }
 
     // fog
     uint ftype = u_misc1.z;
@@ -563,6 +582,15 @@ PSOut main(PSIn i)
         else if (fsel == 7) { fog = 1.0 - fog; fog = exp2(-8.0 * fog * fog); }
         int ifog = int(round(fog * 256.0));
         prev.rgb = (prev.rgb * (256 - ifog) + fogColor.rgb * ifog) >> 8;
+    }
+
+    // a logic op approximated by blending: the shader's part (shadergen.cpp)
+    if (flags & 8u)
+    {
+        uint lop = (flags >> 4) & 15u;
+        if (lop == 0u || lop == 5u) prev = int4(0, 0, 0, 0);
+        else if (lop == 12u) prev ^= 255;
+        else if (lop == 15u || lop == 10u) prev = int4(255, 255, 255, 255);
     }
 
     bool rgba6 = u_misc1.w == 1;

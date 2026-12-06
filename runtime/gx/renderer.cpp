@@ -247,6 +247,13 @@ static VertexLayout s_batchLayout;
 static uint32_t s_batchComponents = 0;
 static bool s_xfDirty = true;
 static std::vector<uint8_t> s_skip;
+// The last normal, tangent and binormal loaded (zero before the first), for vertices without
+// them: the hardware keeps them (Dolphin: VertexLoaderManager normal_cache / tangent_cache /
+// binormal_cache, VertexShaderManager cached_normal ...)
+static float s_cachedNormal[3], s_cachedTangent[3], s_cachedBinormal[3];
+// z freeze (GenMode bit 19): the depth plane of the last triangle drawn without it, in EFB
+// pixels (Dolphin: VertexManagerBase::CalculateZSlope); the frozen draws take their depth from it
+static float s_zSlope[3] = { 0, 0, 0 };
 
 // ------------------------------------------------------------------ textures
 struct TexEntry
@@ -496,8 +503,12 @@ static void BuildPSKey(PSKey& k)
     k.fogType = fsel | (((fogc >> 20) & 1) << 3) | (((BP(0xE8) >> 10) & 1) << 4);
     if (fsel < 2) k.fogType = 0;
     k.pixelFormat = PixelFormat();
-    k.dstAlphaEnable = (BP(0x42) >> 8) & 1;
+    // constant alpha only where alpha is written (Dolphin: pixel_shader_uid_data::useDstAlpha)
+    k.dstAlphaEnable = ((BP(0x42) >> 8) & 1) && ((BP(0x41) >> 4) & 1) && k.pixelFormat == 1;
     bool zEnable = BP(0x40) & 1;
+    bool zfreeze = (gen >> 19) & 1;
+    // dithering: RGBA6 only (Dolphin: uid_data->dither)
+    if (((BP(0x41) >> 2) & 1) && k.pixelFormat == 1) k.flags |= PSF_DITHER;
     // A z texture changes the depth only when the depth test comes after texturing (PE
     // control bit 6, "z compare before texture", off). With the early test the hardware has
     // already tested and written the polygon's own depth (Dolphin: UseLateDepthTest). Thousand-
@@ -506,7 +517,17 @@ static void BuildPSKey(PSKey& k)
     // and everything drawn afterwards with a depth test (its curtains) disappeared.
     bool lateZ = !((BP(0x43) >> 6) & 1) || !zEnable;
     if (!lateZ) k.zTexType &= 3;   // z texture off for this draw
-    k.perPixelDepth = ((k.zTexType >> 2) & 3) != 0 && zEnable ? 1 : 0;
+    // the early test itself: Dolphin's EmulatedZ::ForcedEarly (it has no fast-depth-off mode
+    // here: the depth comes from the rasterizer, as Dolphin's default "fast depth")
+    if (!lateZ && !zfreeze) k.flags |= PSF_EARLY_Z;
+    if (zfreeze) k.flags |= PSF_ZFREEZE;
+    k.perPixelDepth = (((k.zTexType >> 2) & 3) != 0 && zEnable) || (zfreeze && zEnable) ? 1 : 0;
+    // a logic op the backend can't do itself, approximated by blending with the shader's help
+    // (BuildBlend; Dolphin LogicOpApproximationWantsShaderHelp)
+    uint32_t bm = BP(0x41);
+    uint32_t lop = (bm >> 12) & 15;
+    if (!(bm & 1) && ((bm >> 1) & 1) && lop != 5 && !Gfx_Caps().logicOp && (lop == 0 || lop == 15 || lop == 10 || lop == 12))
+        k.flags |= PSF_LOGIC_HELP | (lop << PSF_LOGIC_SHIFT);
 }
 
 // ------------------------------------------------------------------ shader cache
@@ -781,9 +802,15 @@ static GfxBlend BuildBlend()
     uint32_t dstF = (bm >> 5) & 7, srcF = (bm >> 8) & 7;
     bool sub = (bm >> 11) & 1;
     uint32_t logicMode = (bm >> 12) & 15;
+    // An alpha test that can never pass writes no colour or alpha (only the depth, when the depth
+    // test comes first): Dolphin's BlendingState::Generate (alpha_test_may_succeed)
+    bool alphaMaySucceed = AlphaTestPretest(((BP(0xF3) >> 16) & 7) | (((BP(0xF3) >> 19) & 7) << 3) | (((BP(0xF3) >> 22) & 3) << 6)) != 0;
+    bool colorUpd = ((bm >> 3) & 1) && alphaMaySucceed;
+    bool alphaUpd = ((bm >> 4) & 1) && hasAlpha && alphaMaySucceed;
+    bool dstAlpha = ((BP(0x42) >> 8) & 1) && alphaUpd;
     b.writeMask = 0;
-    if ((bm >> 3) & 1) b.writeMask |= GfxWrite_RGB;
-    if (((bm >> 4) & 1) && hasAlpha) b.writeMask |= GfxWrite_A;
+    if (colorUpd) b.writeMask |= GfxWrite_RGB;
+    if (alphaUpd) b.writeMask |= GfxWrite_A;
     auto srcColor = [&](uint32_t f) -> F {
         switch (f)
         {
@@ -838,6 +865,13 @@ static GfxBlend BuildBlend()
         b.dstAlpha = toAlpha(b.dstColor);
         b.alphaOp = b.colorOp;
     }
+    else if (logic && logicMode == 5)
+    {
+        // no-op: nothing but the constant alpha, when it is on (Dolphin's fast path, for Kirby's
+        // Return to Dreamland)
+        b.writeMask = dstAlpha ? GfxWrite_A : 0;
+        return b;
+    }
     else if (logic && b.writeMask)
     {
         // (only when color or alpha is written: with both updates off there is nothing to
@@ -887,7 +921,7 @@ static GfxBlend BuildBlend()
     // it left the EFB's old alpha where the constant was 0 (ONE x 0 + ONE x old), and Super
     // Mario Sunshine clears its alpha that way before drawing shadows and Mario's silhouette
     // with it: the scene's alpha stayed and darkened everything outside a box around Mario.
-    if (b.enable && (b.writeMask & GfxWrite_A) && ((BP(0x42) >> 8) & 1))
+    if (b.enable && dstAlpha)
     {
         b.srcAlpha = F::One;
         b.dstAlpha = F::Zero;
@@ -919,7 +953,8 @@ void Renderer_ResetSamplers() {}
 
 static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips)
 {
-    static const GfxAddress wrap[4] = { GfxAddress::Clamp, GfxAddress::Wrap, GfxAddress::Mirror, GfxAddress::Wrap };
+    // (wrap mode 3 behaves as clamp on hardware: Dolphin SamplerState::Generate)
+    static const GfxAddress wrap[4] = { GfxAddress::Clamp, GfxAddress::Wrap, GfxAddress::Mirror, GfxAddress::Clamp };
     GfxSampler d;
     d.u = wrap[mode0 & 3];
     d.v = wrap[(mode0 >> 2) & 3];
@@ -928,12 +963,17 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips)
     d.minLinear = minF >= 4;
     d.mipLinear = (minF & 3) == 2;
     bool useMips = hasMips && (minF & 3) != 0;
-    uint32_t aniso = 1u << ((mode0 >> 19) & 3);
+    // the game's own anisotropy: 1, 2 or 4 (the fourth setting is none, as Dolphin reads it)
+    uint32_t gameAniso = (mode0 >> 19) & 3;
+    uint32_t aniso = gameAniso == 1 ? 2 : gameAniso == 2 ? 4 : 1;
     aniso = std::max<uint32_t>(aniso, (uint32_t)g_config.anisotropy);   // user override
     d.anisotropy = (uint8_t)std::min(16u, aniso);
     d.lodBias = (float)(int8_t)((mode0 >> 9) & 0xFF) / 32.0f;
-    d.minLod = useMips ? (float)(mode1 & 0xFF) / 16.0f : 0.0f;
-    d.maxLod = useMips ? (float)((mode1 >> 8) & 0xFF) / 16.0f : 0.0f;
+    // (the maximum is checked first: a minimum above it is the maximum, as Dolphin reads them)
+    float maxLod = (float)((mode1 >> 8) & 0xFF) / 16.0f;
+    d.minLod = useMips ? std::min((float)(mode1 & 0xFF) / 16.0f, maxLod) : 0.0f;
+    d.maxLod = useMips ? maxLod : 0.0f;
+    if (!useMips) d.lodBias = 0.0f;
     return d;
 }
 
@@ -1139,6 +1179,25 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
     col(g_gx.xfregs[XF_AMBIENT1], c.materials[1]);
     col(g_gx.xfregs[XF_MATERIAL0], c.materials[2]);
     col(g_gx.xfregs[XF_MATERIAL1], c.materials[3]);
+    // The console samples a pixel at 7/12 of it, the host at 1/2: the geometry moves by the
+    // difference, 1/12 of a render target pixel (Dolphin: VertexShaderManager's
+    // pixelcentercorrection, subtracted in VertexShaderGen; its signs follow the viewport's)
+    float wd = XFFloat(0x1000 + XF_VIEWPORT + 0), ht = XFFloat(0x1000 + XF_VIEWPORT + 1);
+    const float correction = 7.0f / 12.0f - 0.5f;
+    c.pixelOffset[0] = wd != 0.0f ? -correction / (wd * (float)s_scale) : 0.0f;
+    c.pixelOffset[1] = ht != 0.0f ? -correction / (ht * (float)s_scale) : 0.0f;
+    // a vertex without a colour: the game's MissingColorValue (RGBA) in Dolphin's settings
+    uint32_t mc = g_videoConfig.missingColor;
+    c.missingColor[0] = (float)(mc >> 24) / 255.0f;
+    c.missingColor[1] = (float)((mc >> 16) & 0xFF) / 255.0f;
+    c.missingColor[2] = (float)((mc >> 8) & 0xFF) / 255.0f;
+    c.missingColor[3] = (float)(mc & 0xFF) / 255.0f;
+    for (int i = 0; i < 3; i++)
+    {
+        c.cachedNormal[i] = s_cachedNormal[i];
+        c.cachedTangent[i] = s_cachedTangent[i];
+        c.cachedBinormal[i] = s_cachedBinormal[i];
+    }
 }
 
 static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t* texH)
@@ -1192,8 +1251,11 @@ static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t
     uint32_t ztype = BP(0xF5) & 3;
     static const int32_t zw[3][4] = { { 0, 0, 0, 1 }, { 1, 256, 0, 0 }, { 1, 256, 65536, 0 } };
     // component weights on (r,g,b,a) of the texture: u8 uses alpha? (hardware uses specific channels)
+    // The weights of the texture's (unswapped) R, G, B, A: as Dolphin's
+    // PixelShaderManager::SetZTextureTypeChanged. U16 is R + A * 256: an IA8 texel decodes to
+    // (low byte, ..., high byte) (this had R * 256 + A, the bytes the wrong way round).
     if (ztype == 0) { c.zBias[0][0] = 0; c.zBias[0][1] = 0; c.zBias[0][2] = 0; c.zBias[0][3] = 1; }
-    else if (ztype == 1) { c.zBias[0][0] = 256; c.zBias[0][1] = 0; c.zBias[0][2] = 0; c.zBias[0][3] = 1; }
+    else if (ztype == 1) { c.zBias[0][0] = 1; c.zBias[0][1] = 0; c.zBias[0][2] = 0; c.zBias[0][3] = 256; }
     else { c.zBias[0][0] = 65536; c.zBias[0][1] = 256; c.zBias[0][2] = 1; c.zBias[0][3] = 0; }
     (void)zw;
     c.zBias[1][3] = BP(0xF4) & 0xFFFFFF;
@@ -1209,6 +1271,14 @@ static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t
     };
     c.fogF[0] = fogFloat(fa);
     c.fogF[1] = fogFloat(fc);
+    // A and C both infinite or NaN: the hardware fogs fully or not at all (Dolphin
+    // FogParams::IsNaNCase / GetA / GetC), without handing the GPU a NaN
+    if (((fa >> 11) & 0xFF) == 255 && ((fc >> 11) & 0xFF) == 255)
+    {
+        bool aNeg = (fa >> 19) & 1, cNeg = (fc >> 19) & 1;
+        c.fogF[0] = 0.0f;
+        c.fogF[1] = !aNeg && !cNeg ? -INFINITY : INFINITY;
+    }
     c.fogI[1] = fbm & 0xFFFFFF;
     c.fogI[3] = fbs & 31;
     uint32_t fcol = BP(0xF2);
@@ -1237,6 +1307,10 @@ static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t
     }
     c.depthParams[0] = XFFloat(0x1000 + XF_VIEWPORT + 5);
     c.depthParams[1] = XFFloat(0x1000 + XF_VIEWPORT + 2);
+    c.zSlope[0] = s_zSlope[0];
+    c.zSlope[1] = s_zSlope[1];
+    c.zSlope[2] = s_zSlope[2];
+    c.efbScale[0] = c.efbScale[1] = 1.0f / (float)s_scale;
 }
 
 int32_t g_tevKonst[4][4];
@@ -1322,6 +1396,42 @@ uint16_t Render_ReadBBox(uint32_t peOffset)
 }
 
 void Render_Flush();
+// Z freeze (gen mode bit 19): the hardware keeps the depth plane of the last triangle drawn
+// without it, and later triangles take their depth from that plane. As Dolphin's
+// VertexManagerBase::CalculateZSlope: the last three vertices loaded, moved to screen space
+// on the CPU, give the plane z = f0 + dfdx * x + dfdy * y (in EFB pixels).
+static void CalculateZSlope(const VSConstants& vc, float offX, float offY, float wd, float ht)
+{
+    if (s_verts.size() < 3) return;
+    float zRange = XFFloat(0x1000 + XF_VIEWPORT + 2), farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
+    float out[3][3];
+    for (int i = 0; i < 3; i++)
+    {
+        const HostVertex& v = s_verts[s_verts.size() - 3 + i];
+        uint32_t row = (v.mtx[0] & 0x3F) * 4;   // its position matrix (12 floats from row * 4)
+        float t[3];
+        for (int r = 0; r < 3; r++)
+            t[r] = v.pos[0] * XFFloat(row + r * 4 + 0) + v.pos[1] * XFFloat(row + r * 4 + 1) + v.pos[2] * XFFloat(row + r * 4 + 2) + XFFloat(row + r * 4 + 3);
+        float clip[4];
+        for (int r = 0; r < 4; r++)
+            clip[r] = t[0] * vc.proj[r][0] + t[1] * vc.proj[r][1] + t[2] * vc.proj[r][2] + vc.proj[r][3];
+        float invW = 1.0f / clip[3];
+        out[i][0] = clip[0] * invW * wd + offX;
+        out[i][1] = clip[1] * invW * ht + offY;
+        out[i][2] = clip[2] * invW * zRange + farZ;
+    }
+    float dx31 = out[2][0] - out[0][0], dx12 = out[0][0] - out[1][0];
+    float dy12 = out[0][1] - out[1][1], dy31 = out[2][1] - out[0][1];
+    float DF31 = out[2][2] - out[0][2], DF21 = out[1][2] - out[0][2];
+    float a = DF31 * -dy12 - DF21 * dy31;
+    float b = dx31 * DF21 + dx12 * DF31;
+    float c = -dx12 * dy31 - dx31 * -dy12;
+    if (c == 0 || !std::isfinite(c)) return;   // a degenerate triangle: keep the last plane
+    s_zSlope[0] = -a / c;
+    s_zSlope[1] = -b / c;
+    s_zSlope[2] = out[0][2] - (out[0][0] * s_zSlope[0] + out[0][1] * s_zSlope[1]);
+}
+
 static void Flush()
 {
     if (s_indices.empty() || !s_ready)
@@ -1405,6 +1515,9 @@ static void Flush()
 
     VSConstants vc;
     FillVSConstants(vc, &flipX, &flipY);
+    // the depth slope of this batch's last triangle, for a later draw with z freeze on
+    if (!((BP(0x00) >> 19) & 1) && s_topo == Topo::Tri)
+        CalculateZSlope(vc, xOrig - xoff, yOrig - yoff, wd, ht);
 
     // textures
     uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
@@ -1642,6 +1755,18 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
     uint32_t base = (uint32_t)s_verts.size();
     s_verts.resize(base + count);
     VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+    // A later draw whose vertices have no normal (or binormal / tangent) uses the last one
+    // loaded (Dolphin: VertexLoaderManager's normal_cache / tangent_cache / binormal_cache)
+    if (count)
+    {
+        const HostVertex& last = s_verts[base + count - 1];
+        if (comps & VC_NRM) memcpy(s_cachedNormal, last.nrm, sizeof(s_cachedNormal));
+        if (comps & VC_NBT)
+        {
+            memcpy(s_cachedTangent, last.tan, sizeof(s_cachedTangent));
+            memcpy(s_cachedBinormal, last.bin, sizeof(s_cachedBinormal));
+        }
+    }
     const bool checkSkip = !s_skip.empty();
     // reserve the worst case and write indices through a pointer
     size_t start = s_indices.size();
