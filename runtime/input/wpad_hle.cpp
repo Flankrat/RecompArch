@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 
 namespace
@@ -45,6 +46,7 @@ struct Chan
     uint32_t reportedExt = 0;   // extension last reported to the game (WPAD_DEV_CORE: none)
     uint32_t dataFormat = 5;   // WPAD_FMT_FREESTYLE_ACC_DPD
     bool motor = false;
+    bool dpd = true;            // the pointer camera (WPADControlDpd); on until a game turns it off
     bool speaker = false;       // WPADControlSpeaker ON .. OFF
     int32_t adpcmPred = 0, adpcmStep = 127;
     uint64_t lastSampleTb = 0;
@@ -53,6 +55,17 @@ struct Chan
 
 Chan s_chan[4];
 bool s_wpadInit = false;
+
+// An older SDK's sample ring (WPADSetAutoSamplingBuf): WPAD writes each new sample into the
+// next entry of the game's buffer, its KPAD asks for the newest one (WPADGetLatestIndexInBuf)
+// and reads back from there. Twilight Princess reads its remotes this way only.
+struct AutoBuf
+{
+    uint32_t buf = 0, count = 0;   // the game's ring and its number of entries (0: none)
+    int32_t latest = -1;           // the newest entry written
+    uint64_t lastTb = 0;           // the time of the newest sample (200 a second, as a real remote)
+};
+AutoBuf s_auto[4];
 
 struct PendingCb
 {
@@ -139,6 +152,18 @@ void PumpConnections(PPCContext& ctx, uint8_t* base)
 }
 }   // namespace
 
+// The callbacks of finished requests, in order
+static void RunPending(PPCContext& ctx, uint8_t* base)
+{
+    while (!s_pending.empty())
+    {
+        PendingCb p = s_pending.front();
+        s_pending.pop_front();
+        if (p.speakerChan >= 0 && p.speakerOn >= 0) s_chan[p.speakerChan].speaker = p.speakerOn != 0;
+        if (p.func) CallGuest(ctx, base, p.func, p.r3, p.r4);
+    }
+}
+
 // The connection callbacks at an interrupt point (ppc_check_irq, interrupts enabled), about
 // every 10 ms. A real remote's connection reaches the game from the Bluetooth stack's own
 // alarm, whether or not the game reads KPAD. WPAD_Pump only runs when the game reads KPAD,
@@ -153,12 +178,18 @@ void WPAD_PollConnections(PPCContext& ctx, uint8_t* base)
     uint64_t now = Timebase_Now();
     if (now < next) return;
     next = now + TB_FREQ / 100;
-    if (!std::any_of(std::begin(s_chan), std::end(s_chan), [](const Chan& ch) { return ch.connectCb || ch.extensionCb; }))
+    if (s_pending.empty() &&
+        !std::any_of(std::begin(s_chan), std::end(s_chan), [](const Chan& ch) { return ch.connectCb || ch.extensionCb; }))
         return;
     busy = true;
     uint32_t msr = ctx.msr;
     ctx.msr &= ~0x8000u;   // MSR[EE]
     PumpConnections(ctx, base);
+    // and the callbacks of finished requests (WPADControlDpd, WPADGetInfoAsync, ...): a real
+    // remote's answer reaches them from the Bluetooth stack too, read or not. Twilight
+    // Princess's older KPAD waits for its WPADControlDpd callback before it reads any sample,
+    // and it has no KPADReadCore, the only other place they ran (WPAD_Pump).
+    RunPending(ctx, base);
     ctx.msr = msr;
     busy = false;
 }
@@ -169,13 +200,7 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
 {
     WPAD_CheckRumble();
     PumpConnections(ctx, base);
-    while (!s_pending.empty())
-    {
-        PendingCb p = s_pending.front();
-        s_pending.pop_front();
-        if (p.speakerChan >= 0 && p.speakerOn >= 0) s_chan[p.speakerChan].speaker = p.speakerOn != 0;
-        if (p.func) CallGuest(ctx, base, p.func, p.r3, p.r4);
-    }
+    RunPending(ctx, base);
     // Real Wii Remotes report at ~200 Hz; deliver the samples that are due.
     uint64_t now = Timebase_Now();
     uint64_t period = TB_FREQ / 200;
@@ -195,6 +220,65 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
     }
 }
 
+// One sample's size in the ring for a data format (as the SDK's WPADSetAutoSamplingBuf works it
+// out, Twilight Princess 8036914C): the remote alone, with a Nunchuk, with a Classic Controller,
+// or the bigger "full" format
+static uint32_t SampleSize(uint32_t fmt)
+{
+    return fmt <= 2 ? 0x2A : fmt <= 5 ? 0x32 : fmt <= 8 ? 0x5A : 0x36;
+}
+
+// Writes the samples due since the last one into a channel's ring (WPADGetLatestIndexInBuf asks)
+static void FillAutoBuf(int c)
+{
+    AutoBuf& a = s_auto[c];
+    if (!a.buf || !a.count) return;
+    uint64_t now = Timebase_Now();
+    uint64_t period = TB_FREQ / 200;
+    if (a.lastTb == 0 || now - a.lastTb > period * 16) a.lastTb = now - period;
+    uint32_t size = SampleSize(s_chan[c].dataFormat);
+    for (int n = 0; a.lastTb + period <= now && n < 16; n++)
+    {
+        a.lastTb += period;
+        int32_t idx = (a.latest + 1) % (int32_t)a.count;
+        uint32_t st = a.buf + (uint32_t)idx * size;
+        // the status writers fill up to 0x36 bytes: what lies past this entry (the start of the
+        // next, older one, which the game may still read) is put back afterwards
+        uint8_t keep[0x36];
+        uint32_t extra = size < 0x36 ? 0x36 - size : 0;
+        if (extra) memcpy(keep, GuestPtr(st + size), extra);
+        if (Gamepad_Type(c) == PadType::RealWiiRemote)
+            WiimoteReal_FillStatus(c, st, Motion_GravityUnit(0));
+        else
+        {
+            Motion_Step(c, 1.0f / 200.0f);   // emulated motion
+            Motion_FillStatus(c, st, Connected(c));
+        }
+        if (extra) memcpy(GuestPtr(st + size), keep, extra);
+        a.latest = idx;
+    }
+}
+
+// void WPADSetAutoSamplingBuf(s32 chan, void* buf, u32 count)
+PPC_OVERRIDE(WPADSetAutoSamplingBuf)
+{
+    int c = (int)ctx.r[3] & 3;
+    s_auto[c] = AutoBuf{};
+    s_auto[c].buf = ctx.r[4];
+    s_auto[c].count = ctx.r[4] ? ctx.r[5] : 0;
+    LOG_INFO("WPAD: channel {} samples into a ring of {} at {:08x}", c, s_auto[c].count, ctx.r[4]);
+}
+
+// s32 WPADGetLatestIndexInBuf(s32 chan): the samples due are written first
+PPC_OVERRIDE(WPADGetLatestIndexInBuf)
+{
+    int c = (int)ctx.r[3] & 3;
+    static bool logged = false;
+    if (!logged) { logged = true; LOG_INFO("WPAD: the game reads its sample ring (channel {})", c); }
+    FillAutoBuf(c);
+    ctx.r[3] = (uint32_t)std::max(s_auto[c].latest, 0);
+}
+
 // Another program took main.dol's place (cpu.cpp; e.g. Wii Sports + Wii Sports Resort's menu
 // starting the game picked): on a console it boots afresh, its WPAD library with no callbacks.
 // The HLE keeps the callbacks outside the game's memory, so they are dropped here: else the new
@@ -203,6 +287,7 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
 void WPAD_ProgramSwitched()
 {
     for (Chan& c : s_chan) c = Chan{};
+    for (AutoBuf& a : s_auto) a = AutoBuf{};
     s_pending.clear();
     s_wpadInit = false;
 }
@@ -340,8 +425,8 @@ PPC_OVERRIDE(WPADGetInfoAsync)
     if (info)
     {
         // dpd, speaker, attach, lowBat, nearempty, battery, led, protocol, firmware
-        Write32(info + 0, 1);
-        Write32(info + 4, 0);
+        Write32(info + 0, s_chan[chan].dpd ? 1 : 0);
+        Write32(info + 4, s_chan[chan].speaker ? 1 : 0);
         Write32(info + 8, 1);
         Write32(info + 12, 0);
         Write32(info + 16, 0);
@@ -359,8 +444,11 @@ PPC_OVERRIDE(WPADGetDataFormat)
 {
     ctx.r[3] = s_chan[ctx.r[3] & 3].dataFormat;
 }
-// BOOL WPADIsDpdEnabled(s32 chan)
-PPC_OVERRIDE(WPADIsDpdEnabled) { ctx.r[3] = 1; }
+// BOOL WPADIsDpdEnabled(s32 chan): what the game last asked of WPADControlDpd. Twilight
+// Princess's KPAD compares this with whether it wants the pointer and sets the remote up
+// again when they differ; an answer of always 1 made it redo that on every read (its
+// sample ring was handed back and forth and the game never saw a button).
+PPC_OVERRIDE(WPADIsDpdEnabled) { ctx.r[3] = s_chan[ctx.r[3] & 3].dpd ? 1 : 0; }
 
 // s32 WPADDisconnect(s32 chan)
 PPC_OVERRIDE(WPADDisconnect)
@@ -481,6 +569,10 @@ PPC_OVERRIDE(WPADSetDataFormat)
 PPC_OVERRIDE(WPADControlDpd)
 {
     uint32_t chan = ctx.r[3], cb = ctx.r[5];
+    bool on = ctx.r[4] != 0;   // WPAD_DPD_OFF is 0; the others pick a report size
+    if (s_chan[chan & 3].dpd != on)
+        LOG_INFO("WPAD: channel {} pointer {}", chan, on ? "on" : "off");
+    s_chan[chan & 3].dpd = on;
     if (cb) s_pending.push_back({ cb, chan, (uint32_t)WPAD_ERR_NONE });
     ctx.r[3] = WPAD_ERR_NONE;
 }

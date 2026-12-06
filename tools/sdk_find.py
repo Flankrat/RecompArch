@@ -51,6 +51,14 @@ SDK_PREFIXES = ('OS', 'VI', 'PAD', 'WPAD', 'KPAD')
 # OSPanic/OSFatal, an older WPAD library lacks some functions)
 REQUIRED = ('OSSaveContext', 'OSLoadContext', 'OSInitContext', 'OSEnableInterrupts', 'OSReport',
             'VIGetRetraceCount', 'OSExceptionTable')
+# Old SDK functions no reference game has (their KPAD reads samples WPAD wrote into a buffer:
+# Twilight Princess), found without references: WPADSetAutoSamplingBuf prints its own name
+# (Game.self_named), WPADGetLatestIndexInBuf is the small function right after it in WPAD.c
+# (AFTER_AUTO_EV). runtime/input/wpad_hle.cpp overrides them; recipes/runtime_names.txt has
+# the names.
+OLD_SDK_NAMES = ('WPADSetAutoSamplingBuf', 'WPADGetLatestIndexInBuf')
+AFTER_AUTO_EV = '+the small function right after WPADSetAutoSamplingBuf'
+
 # libraries a game may not link at all: (group prefix, the console that has it)
 GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 
@@ -107,6 +115,34 @@ class Game:
         for f in self.funcs:
             self.by_key.setdefault(self.key(f['start']), []).append(f['start'])
         self.r13 = self._find_r13()
+        self._self_named = None
+
+    def self_named(self):
+        """{name: [function starts]} of the functions that load a string starting with a C name
+        and "(" (lis/addi of one address in their first 24 instructions): older SDKs' WPAD
+        functions print their own name ("WPADSetConnectCallback()\n", Twilight Princess)."""
+        if self._self_named is None:
+            import re
+            self._self_named = {}
+            for f in self.funcs:
+                hi = {}
+                for a in range(f['start'], min(f['end'], f['start'] + 96), 4):
+                    w = self.dol.read32(a)
+                    if w is None:
+                        break
+                    op, rd, ra, imm = w >> 26, (w >> 21) & 31, (w >> 16) & 31, w & 0xFFFF
+                    if op == 15 and ra == 0:   # lis rd, hi
+                        hi[rd] = imm << 16
+                    elif op == 14 and ra in hi:   # addi rd, ra, lo
+                        addr = (hi[ra] + (imm - 0x10000 if imm & 0x8000 else imm)) & 0xFFFFFFFF
+                        sec = self.dol.section_at(addr)
+                        if sec is None or sec.kind != 'data':
+                            continue
+                        text = sec.data[addr - sec.addr:addr - sec.addr + 64].split(b'\0')[0]
+                        m = re.match(rb'([A-Za-z_][A-Za-z0-9_]*)\(', text)
+                        if m:
+                            self._self_named.setdefault(m.group(1).decode(), []).append(f['start'])
+        return self._self_named
 
     def words(self, start):
         f = self.funcs[self.index[start]]
@@ -368,6 +404,10 @@ def find_func(name, tgt, refs, known=None):
     def vote(a, why):
         votes.setdefault(a, []).append(why)
 
+    # the function prints its own name (an older SDK's WPAD): as sure as a signature
+    named = tgt.self_named().get(name, []) if hasattr(tgt, 'self_named') else []
+    if len(named) == 1:
+        vote(named[0], NAMES_ITSELF_EV)
     sig = tgt.by_sig.get(name, ())
     for a in sig:
         # functions with the same code all get the same name from the database (the three
@@ -461,6 +501,14 @@ def find_func(name, tgt, refs, known=None):
         if other and other != name and len(tgt.by_sig.get(other, ())) == 1 \
                 and not any('same code' in e for e in votes[a]):
             del votes[a]
+    # a newer SDK's function can print its name from a helper it calls (Brawl's WPADInit at
+    # 80218D00 calls the 80218AF0 that prints "WPADInit()\n"): when another candidate calls
+    # the function that names itself, that one only does part of the work, so the vote goes
+    for a in [a for a, ev in votes.items() if NAMES_ITSELF_EV in ev]:
+        if any(b != a and b in tgt.index and a in tgt.calls(b) for b in votes):
+            votes[a] = [e for e in votes[a] if e != NAMES_ITSELF_EV]
+            if not votes[a]:
+                del votes[a]
     return votes
 
 
@@ -515,6 +563,12 @@ def find_kpad_read(tgt, probe, sampling):
     return max(before) if before else None
 
 
+# the function loads a string that starts with its own name (Game.self_named): it outweighs
+# every other kind of evidence (Twilight Princess: three references' "same code" pointed at the
+# setter of another callback, whose field offsets other SDK versions use for this one)
+NAMES_ITSELF_EV = '+names itself'
+
+
 def decide(votes):
     """(address, evidence, conflict) of the best-supported address, or (None, [], False).
     A unique signature name counts 5, other strong evidence 3, a hint 1. conflict: another address has strong evidence too and
@@ -522,7 +576,7 @@ def decide(votes):
     if not votes:
         return None, [], False
     # what a function calls (KPAD_READ_EV) is as sure as a signature
-    score = {a: sum((5 if e in ('+signature', KPAD_READ_EV) else 3) if e.startswith('+') else 1 for e in ev)
+    score = {a: sum((50 if e == NAMES_ITSELF_EV else 5 if e in ('+signature', KPAD_READ_EV) else 3) if e.startswith('+') else 1 for e in ev)
              for a, ev in votes.items()}
     best = max(votes, key=lambda a: (score[a], -a))
     conflict = any(a != best and any(e.startswith('+') for e in v) and 2 * score[a] >= score[best]
@@ -537,6 +591,10 @@ def summarize(ev):
         return ''
     game = lambda e: e.rsplit(' as ', 1)[1].replace('in ', '', 1).split(' ')[0]
     parts = []
+    if NAMES_ITSELF_EV in ev:
+        parts.append('prints its own name')
+    if AFTER_AUTO_EV in ev:
+        parts.append(AFTER_AUTO_EV[1:])
     if '+signature' in ev:
         parts.append('signature')
     if KPAD_READ_EV in ev:
@@ -567,7 +625,7 @@ def is_sure(name, addr, votes, required):
     if addr is None:
         return False
     ev = votes[addr]
-    if any(e in ('+signature', KPAD_READ_EV) or 'same code' in e for e in ev if e.startswith('+')):
+    if any(e in ('+signature', KPAD_READ_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV) or 'same code' in e for e in ev if e.startswith('+')):
         return True
     games = lambda es: {e.rsplit(' as in ', 1)[1].split(' ')[0] for e in es if ' as in ' in e}
     strong_pos = games(e for e in ev if e.startswith('+'))
@@ -576,6 +634,36 @@ def is_sure(name, addr, votes, required):
     hints = games(e for e in ev if not e.startswith('+'))
     elsewhere = any(' as in ' in e for a, v in votes.items() if a != addr for e in v)
     return len(hints | strong_pos) >= 2 and not elsewhere
+
+
+def one_name_per_function(rows):
+    """Two names on one function can't both be right (the runtime would replace it with two
+    different things: Twilight Princess got WPADSetConnectCallback and WPADGetDataFormat on one).
+    The name with a unique signature or its own name printed there keeps it; each other one
+    takes its next best place, or none. Without such an owner every name there is marked as a
+    disagreement (then written only if the runtime requires it). rows: {name: ((address,
+    evidence, conflict), votes)}, changed in place."""
+    for _ in range(4):   # (a name that moved may land on another taken function)
+        by_addr = {}
+        for name, ((addr, _, _), _) in rows.items():
+            if addr is not None and name != 'OSExceptionTable':
+                by_addr.setdefault(addr, []).append(name)
+        clashes = {a: ns for a, ns in by_addr.items() if len(ns) > 1}
+        moved = False
+        for addr, names in clashes.items():
+            owners = [n for n in names if {'+signature', NAMES_ITSELF_EV} & set(rows[n][1].get(addr, []))]
+            for n in names:
+                (a, ev, conflict), votes = rows[n]
+                if len(owners) == 1 and n == owners[0]:
+                    continue
+                if len(owners) == 1:
+                    rest = {x: v for x, v in votes.items() if x != addr}
+                    rows[n] = (decide(rest), rest)
+                    moved = True
+                elif not conflict:
+                    rows[n] = ((a, ev, True), votes)
+        if not moved:
+            return
 
 
 def find_all(tgt, refs, console):
@@ -587,7 +675,7 @@ def find_all(tgt, refs, console):
     GameCube or without any WPAD function. active: the line is written as an address (found
     for sure, or required: the runtime can't do without it, so even a "check" result goes in
     to be confirmed); else it is written as a comment to look at."""
-    names = sdk_names(refs)
+    names = sdk_names(refs) + [n for n in OLD_SDK_NAMES if n not in sdk_names(refs)]
     known = {}
     rows = {}
     for pass_no in (1, 2):
@@ -604,6 +692,15 @@ def find_all(tgt, refs, console):
             for game, _, addrs in refs:
                 if addrs.get(name, ('', None))[0] == 'func':
                     known.setdefault(game, {})[addrs[name][1]] = addr
+    # WPADGetLatestIndexInBuf: the function after WPADSetAutoSamplingBuf, when it is small (it
+    # reads one field of the channel's control block; 0x58 bytes in Twilight Princess)
+    auto = rows.get('WPADSetAutoSamplingBuf', ((None, [], False), {}))[0]
+    if auto[0] is not None and NAMES_ITSELF_EV in auto[1] and 'WPADGetLatestIndexInBuf' in rows:
+        i = tgt.index.get(auto[0])
+        if i is not None and i + 1 < len(tgt.funcs) and tgt.size(tgt.funcs[i + 1]['start']) <= 0x80:
+            votes = {tgt.funcs[i + 1]['start']: [AFTER_AUTO_EV]}
+            rows['WPADGetLatestIndexInBuf'] = (decide(votes), votes)
+    one_name_per_function(rows)
     found = lambda n: n in rows and rows[n][0][0] is not None
     sure = lambda n: found(n) and is_sure(n, rows[n][0][0], rows[n][1], ())
     # KPADReadCore from what it calls, once the two WPAD functions it is found by are sure

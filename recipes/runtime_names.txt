@@ -13,3 +13,5 @@ GameSetjmp2       a second setjmp, for a game with two (the C library's and its 
 GameLongjmp2      its longjmp
 GameStackSwitch   not a game function: tools/recomp.py calls it at a task switch it finds by its code (r1 loaded from memory through another register, then blr/bctr: PPC_STACK_SWITCH, runtime/cpu/ppc_context.h)
 GameStackJump     not a game function: tools/recomp.py calls it at a hooks.json "stack_jumps" blr (a new task's stack and entry just loaded)
+WPADSetAutoSamplingBuf   an older SDK's WPAD: (chan, buf, count) gives WPAD a ring of samples to fill; its KPAD reads them (runtime/input/wpad_hle.cpp). Found by tools/sdk_find.py (it prints its own name). Twilight Princess (RZDE01) 8036914C
+WPADGetLatestIndexInBuf  its partner: (chan) the index of the newest sample in that ring. The small function right after WPADSetAutoSamplingBuf. Twilight Princess 803692C8
