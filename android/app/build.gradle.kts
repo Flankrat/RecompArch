@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.flankrat.recomparch"
         minSdk = 33
         targetSdk = 36
-        versionCode = 10
-        versionName = (project.findProperty("recompVersion") as String?) ?: "0.1.9"
+        versionCode = 11
+        versionName = (project.findProperty("recompVersion") as String?) ?: "0.1.10"
         ndk { abiFilters += "arm64-v8a" }
         // the commit it was built from: a rebuild under the same version is an update too (Updater.kt)
         buildConfigField("String", "RECOMP_COMMIT", "\"${(project.findProperty("recompCommit") as String?) ?: ""}\"")
