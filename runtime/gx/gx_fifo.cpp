@@ -169,6 +169,7 @@ static uint16_t s_cpRegs[0x40];
 static uint32_t s_cpFifoBase, s_cpFifoEnd, s_cpHiWM, s_cpLoWM, s_cpRWDist, s_cpWptr, s_cpRptr, s_cpBreak;
 
 std::unique_lock<std::mutex> GX_SyncGPU();
+std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why);   // (the same; the game thread's wait counted as `why`)
 
 // ---- FIFO breakpoint (CP control bit 1 = breakpoint on, bit 5 = its interrupt on; status
 // bit 4 = hit). The GP stops at the FIFO address in 0x3C/0x3E and raises the CP interrupt.
@@ -441,10 +442,62 @@ static void CP_ArmBreakpoint()
     CP_CheckBreakpoint();   // already executed past it
 }
 
+// How far the GP (our graphics thread) is behind the CPU in the FIFO the CPU writes: bytes it
+// has been sent and not read yet, not counting what it is held back from by a breakpoint
+// (HeldDistance, which the status bits report as before). -1: can't tell (the GP reads a FIFO
+// the CPU filled in RAM, or the CPU's writes go elsewhere): the caller waits for it instead.
+static bool GpThreadRunning();   // (the GPU thread section below)
+static void PublishToGp();
+static int64_t GpLag()
+{
+    if (!GpThreadRunning()) return 0;
+    if ((s_cpFifoBase & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return -1;
+    PublishToGp();   // (what the CPU wrote is the GP's to read: a game polling these reads must see it move)
+    int64_t behind = s_streamW.load() - (int64_t)s_gatherCount - s_streamDone.load();
+    return std::max<int64_t>(0, behind - HeldDistance());
+}
+
+// The read pointer `lag` bytes back from the write pointer, wrapped inside the FIFO
+static uint32_t GpReadPointer(int64_t lag)
+{
+    if (!lag) return s_cpWptr;
+    int64_t base = s_cpFifoBase & 0x1FFFFFE0, end = s_cpFifoEnd & 0x1FFFFFE0;
+    int64_t size = end - base + 32;   // (the end address is the FIFO's last 32-byte line)
+    int64_t r = (int64_t)(s_cpWptr & 0x1FFFFFE0) - lag;
+    if (size > 0) while (r < base) r += size;
+    return (uint32_t)r | (s_cpWptr & 0xE0000000);
+}
+
 uint16_t CP_Read16(uint32_t off)
 {
-    // status and FIFO pointers describe GPU progress: let it catch up first
-    if (off == 0x00 || (off >= 0x30 && off <= 0x3A)) GX_SyncGPU();
+    // The status and the FIFO pointers describe the GP's progress. Dolphin's dual core answers
+    // them from where its GPU thread has got to, without waiting for it (Fifo.cpp: SyncGPU does
+    // nothing outside its deterministic mode, and SyncGPUForRegisterAccess waits only when the
+    // CPU is too far ahead, with "Sync GPU thread" on). Ours waited for the graphics thread to
+    // finish everything sent so far on every such read, which took the two threads' overlap
+    // away: Super Mario Sunshine reads them some 30 times a frame (the read pointer and the
+    // read/write distance, through its graphics FIFO checks), and in gameplay its game thread
+    // waited 13 ms a frame there on a desktop PC; on a phone, where the graphics thread takes
+    // 18-24 ms a frame, the game thread waited for most of it. Now they report where the
+    // graphics thread is (GpLag): read pointer = write pointer - lag, distance = lag, and
+    // "read idle" / "commands idle" only once it has caught up, so a game that waits for the
+    // GP still waits for it, by polling, as on the hardware. Where the lag can't be told, the
+    // read waits as before. (RECOMP_SYNC_GPU_READS=1: always wait, as before; a test aid.)
+    static const bool alwaysSync = getenv("RECOMP_SYNC_GPU_READS") != nullptr;
+    int64_t lag = 0;
+    if (off == 0x00 || (off >= 0x30 && off <= 0x3A))
+    {
+        lag = alwaysSync ? -1 : GpLag();
+        if (lag < 0)
+        {
+            GX_SyncGPUFor(GameWait::GfxStatus);
+            lag = 0;
+        }
+        // (a game polling these until the graphics thread catches up spins on them: let the
+        // core go meanwhile, which on a phone may be the one the graphics thread needs)
+        else if (lag > 0)
+            std::this_thread::yield();
+    }
     switch (off)
     {
     case 0x00:
@@ -470,8 +523,9 @@ uint16_t CP_Read16(uint32_t off)
         // Bits 0 and 1: over the high / under the low watermark (CP_OverHighWatermark).
         {
             bool held = HeldDistance() > 32;
+            // (read idle and commands idle: not while the graphics thread is still behind, GpLag)
             return (CP_OverHighWatermark() ? 0x0001 : 0) | (CP_UnderLowWatermark() ? 0x0002 : 0) |
-                   (held ? 0 : 0x0004) | 0x0008 | (s_breakHit.load() ? 0x0010 : 0);
+                   (held || lag ? 0 : 0x0004) | (lag ? 0 : 0x0008) | (s_breakHit.load() ? 0x0010 : 0);
         }
     case 0x02: return s_cpRegs[1];
     case 0x20: return (uint16_t)s_cpFifoBase;
@@ -482,12 +536,12 @@ uint16_t CP_Read16(uint32_t off)
     case 0x2A: return (uint16_t)(s_cpHiWM >> 16);
     case 0x2C: return (uint16_t)s_cpLoWM;
     case 0x2E: return (uint16_t)(s_cpLoWM >> 16);
-    case 0x30: return 0;   // RW distance (we process synchronously)
-    case 0x32: return 0;
+    case 0x30: return (uint16_t)lag;   // RW distance: what the graphics thread hasn't read yet
+    case 0x32: return (uint16_t)(lag >> 16);
     case 0x34: return (uint16_t)s_cpWptr;
     case 0x36: return (uint16_t)(s_cpWptr >> 16);
-    case 0x38: return (uint16_t)s_cpWptr;   // read pointer == write pointer
-    case 0x3A: return (uint16_t)(s_cpWptr >> 16);
+    case 0x38: return (uint16_t)GpReadPointer(lag);   // where the graphics thread has read to
+    case 0x3A: return (uint16_t)(GpReadPointer(lag) >> 16);
     case 0x3C: return (uint16_t)s_cpBreak;
     case 0x3E: return (uint16_t)(s_cpBreak >> 16);
     default:
@@ -1034,14 +1088,16 @@ static inline void Publish()
     s_ringW.store(s_localW, std::memory_order_release);
     if (s_gpuSleeping.load()) s_gpuWake->Set();
 }
+static bool GpThreadRunning() { return s_threadStarted; }
+static void PublishToGp() { Publish(); }
 
 // Blocks until the GPU thread has executed everything written so far. The returned
 // lock keeps it idle, so the caller may touch renderer state (EFB peeks).
-std::unique_lock<std::mutex> GX_SyncGPU()
+std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why)
 {
     if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
     Publish();
-    GameWaitTimer waiting(GameWait::Graphics);
+    GameWaitTimer waiting(why);   // (Show graphics statistics: the game thread's wait, by reason)
     s_cpuWaiting++;
     while (s_ringR.load(std::memory_order_acquire) != s_localW)
     {
@@ -1051,6 +1107,7 @@ std::unique_lock<std::mutex> GX_SyncGPU()
     s_cpuWaiting--;
     return std::unique_lock<std::mutex>(s_gpuLock);
 }
+std::unique_lock<std::mutex> GX_SyncGPU() { return GX_SyncGPUFor(GameWait::Graphics); }
 
 // FIFO recordings (fifo_record.h). The commands the GPU thread has and hasn't run yet: the
 // rest of a command still being sent, or commands held at the FIFO breakpoint. Called with
@@ -1101,7 +1158,7 @@ static void ToStream(const uint8_t* b, size_t n)
             size_t part = std::min<size_t>(n, RING_SIZE / 2);
             while (s_localW + part - s_ringR.load(std::memory_order_acquire) > RING_SIZE)
             {
-                GameWaitTimer waiting(GameWait::Graphics);
+                GameWaitTimer waiting(GameWait::GfxRing);
                 Publish();
                 s_gpuWake->Set();
                 s_cpuWaiting++;

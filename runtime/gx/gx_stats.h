@@ -78,7 +78,10 @@ enum class GxCount : int
 enum class GameWait : int
 {
     Idle,       // nothing to do until its next event (Sched_IdleWait: keeping to real time)
-    Graphics,   // for the graphics thread (GX_SyncGPU, the command ring full)
+    Graphics,   // for the graphics thread to finish (GX_SyncGPU: EFB peeks, recordings...)
+    GfxStatus,  // the same, to read the command processor's status or FIFO pointers (CP_Read16)
+    GfxXfb,     // the same, to show a frame the game wrote into RAM (Render_PresentRamXFB)
+    GfxRing,    // for room in the command ring (the graphics thread behind)
     Count
 };
 

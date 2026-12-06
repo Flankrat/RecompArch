@@ -168,7 +168,8 @@ void Tick()
     double work = wallMs - wait[(int)GameWait::Idle];
     double maxSpeed = work > 0 ? emuMs / work * 100 : 0;
     // the game thread: what of the frame it ran the game (and its hardware), and its waits
-    double gameIdle = wait[(int)GameWait::Idle] / n, gameGfx = wait[(int)GameWait::Graphics] / n;
+    double gfxStatus = wait[(int)GameWait::GfxStatus] / n, gfxXfb = wait[(int)GameWait::GfxXfb] / n, gfxRing = wait[(int)GameWait::GfxRing] / n;
+    double gameIdle = wait[(int)GameWait::Idle] / n, gameGfx = wait[(int)GameWait::Graphics] / n + gfxStatus + gfxXfb + gfxRing;
     double gameRun = std::max(0.0, wallMs / n - gameIdle - gameGfx);
     // the graphics thread: on the core (sleeping and the lock left out), the GPU waits in it
     double busy = 0;
@@ -190,7 +191,7 @@ void Tick()
 
     std::string screen = std::format(
         "Frame time {:.1f} ms +/-{:.1f} (max {:.0f}) | VPS {:.0f} | Speed {:.0f}% (max {:.0f}%)\n"
-        "Game thread: running {:.1f} ms/frame, idle {:.1f}, waiting for graphics {:.1f}\n"
+        "Game thread: running {:.1f} ms/frame, idle {:.1f}, waiting for graphics {:.1f} (status reads {:.1f}, RAM frames {:.1f}, full queue {:.1f})\n"
         "Graphics thread: {:.1f} ms/frame ({:.1f} of it waiting for the GPU)\n"
         "  {}\n"
         "Draws {} in {} batches | {}k vertices ({} KB) | indices {} KB\n"
@@ -198,7 +199,7 @@ void Tick()
         "EFB: copies {} ({} into RAM, {} waits) | peeks {} pokes {} | draw dones {} tokens {}\n"
         "Textures created {} reused {} uploaded {} | new shaders {} pipelines {} ({} ahead)",
         dtAvg, dtDev, dtMax, fields * 1000.0 / wallMs, speed, maxSpeed,
-        gameRun, gameIdle, gameGfx,
+        gameRun, gameIdle, gameGfx, gfxStatus, gfxXfb, gfxRing,
         busy / n, gpuWait / n, top,
         per(GxCount::Draws), per(GxCount::Batches), (per(GxCount::Vertices) + 500) / 1000, per(GxCount::VertexBytes) / 1024,
         per(GxCount::IndexBytes) / 1024,

@@ -351,7 +351,8 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
                 {
                     next += std::chrono::microseconds(16667);
                     auto now = std::chrono::steady_clock::now();
-                    if (next > now) std::this_thread::sleep_until(next);
+                    // (Show graphics statistics: the pacing wait is sleep, not graphics work)
+                    if (next > now) { GxTimer t(GxStep::Sleep); std::this_thread::sleep_until(next); }
                     else if (now - next > std::chrono::milliseconds(17)) next = now;
                 }
                 break;
