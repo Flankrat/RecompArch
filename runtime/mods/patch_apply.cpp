@@ -3,10 +3,12 @@
 #include "patch_apply.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <new>
+#include <stdexcept>
 
 // xdelta3 3.1.0 (https://github.com/jmacd/xdelta-gpl, GPL-2.0-or-later), built by cmake/mod_deps.cmake with
 // a 64-bit window size type, so its usize_t is 64 bits on every platform we build for
@@ -250,7 +252,12 @@ bool ApplyIps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
         pos += 5;
         if (size)
         {
-            if (pos + size > patch.size()) break;
+            if (pos + size > patch.size())
+            {
+                // (it used to stop here and report the patch as applied, half done)
+                error = "the IPS patch ends inside a record";
+                return false;
+            }
             if (!grow((uint64_t)off + size))
             {
                 error = kPatchNoRoom;
@@ -261,7 +268,11 @@ bool ApplyIps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
         }
         else   // a run: 2-byte count, 1 byte value
         {
-            if (pos + 3 > patch.size()) break;
+            if (pos + 3 > patch.size())
+            {
+                error = "the IPS patch ends inside a record";
+                return false;
+            }
             uint32_t count = (patch[pos] << 8) | patch[pos + 1];
             if (!grow((uint64_t)off + count))
             {
@@ -322,18 +333,18 @@ bool ApplyVcdiff(const std::vector<uint8_t>& patch, const uint8_t* source, uint6
 
 uint32_t Patch_Crc32(const uint8_t* data, uint64_t size)
 {
-    static uint32_t table[256];
-    static bool init = false;
-    if (!init)
-    {
+    // (made once, thread-safely: a function-local static is initialised under a lock; a
+    // plain flag let two threads patching at once read a half-made table)
+    static const std::array<uint32_t, 256> table = [] {
+        std::array<uint32_t, 256> t{};
         for (uint32_t i = 0; i < 256; i++)
         {
             uint32_t c = i;
             for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
+            t[i] = c;
         }
-        init = true;
-    }
+        return t;
+    }();
     uint32_t c = 0xFFFFFFFFu;
     for (uint64_t i = 0; i < size; i++) c = table[(c ^ data[i]) & 0xFF] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
@@ -360,11 +371,15 @@ const char* const kPatchNoRoom = "not enough memory or disk space for the patche
 
 uint8_t* PatchVectorOutput::Resize(uint64_t n)
 {
+    // (a patch's header says how big its output is: a huge size is length_error, not
+    // bad_alloc, and an uncaught one ended the game at every start while the mod was on)
+    if (n > v_.max_size()) n = UINT64_MAX;
     try
     {
+        if (n == UINT64_MAX) throw std::length_error("patch output too big");
         v_.resize((size_t)n);
     }
-    catch (const std::bad_alloc&)
+    catch (const std::exception&)   // (bad_alloc, length_error)
     {
         v_.clear();
         v_.shrink_to_fit();

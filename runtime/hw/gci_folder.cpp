@@ -192,7 +192,7 @@ bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vec
         memcpy(f.entry.data(), e, kEntrySize);
         uint16_t count = f.BlockCount();
         uint16_t block = BE16(e + 0x36);
-        bool ok = count > 0;
+        bool ok = count > 0 && count <= blocks;   // (a save can't have more blocks than the card)
         for (uint16_t n = 0; ok && n < count; n++)
         {
             if (block < kFirstDataBlock || block >= blocks) { ok = false; break; }

@@ -5,6 +5,7 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../region.h"
+#include "../install/file_names.h"
 
 #include <filesystem>
 #include <fstream>
@@ -19,9 +20,46 @@ static fs::path HostPath(const std::string& nandPath)
     return fs::path(IOS_NandRoot()) / fs::path(std::u8string(p.begin(), p.end()));
 }
 
+// Whether s is well-formed UTF-8 (a path the game made: std::filesystem throws on anything
+// else when it converts it to the system's path type)
+static bool Utf8Valid(const std::string& s)
+{
+    for (size_t i = 0; i < s.size();)
+    {
+        unsigned char c = (unsigned char)s[i];
+        size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+        if (!n || i + n > s.size()) return false;
+        for (size_t k = 1; k < n; k++)
+            if (((unsigned char)s[i + k] >> 6) != 2) return false;
+        i += n;
+    }
+    return true;
+}
+
+// A NAND path the game gave: absolute ("/title/..."), and every part of it one plain name
+// (install/file_names.h). Rejecting only ".." let a game's path leave the NAND folder on
+// Windows: "/C:/x" loses its leading '/' in HostPath and becomes a drive path, and '\'
+// separators or "//server" don't count as NAND folders at all. "/" alone is the NAND root.
 static bool ValidPath(const std::string& p)
 {
-    return !p.empty() && p[0] == '/' && p.find("..") == std::string::npos;
+    if (p.empty() || p[0] != '/' || !Utf8Valid(p)) return false;
+    if (p == "/") return true;
+    for (size_t start = 1; start <= p.size();)
+    {
+        size_t end = p.find('/', start);
+        if (end == std::string::npos) end = p.size();
+        if (!FileName_IsPlain(p.substr(start, end - start))) return false;   // (also "a//b", "a/")
+        start = end + 1;
+    }
+    return true;
+}
+
+// A path Delete and Rename may change: below a top-level folder ("/title/x", "/tmp/y"), as a
+// real Wii, whose file system doesn't let games remove or rename "/", "/title" or "/sys"
+// (deleting "/" here would have wiped every save)
+static bool ChangeablePath(const std::string& p)
+{
+    return ValidPath(p) && p != "/" && p.find('/', 1) != std::string::npos;
 }
 
 // ------------------------------------------------------------------ file handle
@@ -196,7 +234,7 @@ public:
         case 0x07:   // Delete
         {
             std::string path = ReadGuestString(r.inAddr);
-            if (!ValidPath(path)) return { FS_EINVAL };
+            if (!ChangeablePath(path)) return { FS_EINVAL };
             std::error_code ec;
             fs::path hp = HostPath(path);
             if (!fs::exists(hp, ec)) return { FS_ENOENT };
@@ -208,7 +246,7 @@ public:
         {
             std::string from = ReadGuestString(r.inAddr);
             std::string to = ReadGuestString(r.inAddr + 64);
-            if (!ValidPath(from) || !ValidPath(to)) return { FS_EINVAL };
+            if (!ChangeablePath(from) || !ChangeablePath(to)) return { FS_EINVAL };
             std::error_code ec;
             fs::path a = HostPath(from), b = HostPath(to);
             if (!fs::exists(a, ec)) return { FS_ENOENT };
@@ -232,7 +270,8 @@ public:
         {
         case 0x04:   // ReadDir
         {
-            if (r.in.empty()) return { FS_EINVAL };
+            // (the counts and buffers are the game's: check them before using them)
+            if (r.in.empty() || r.io.empty()) return { FS_EINVAL };
             std::string path = ReadGuestString(r.in[0].addr);
             if (!ValidPath(path)) return { FS_EINVAL };
             fs::path hp = HostPath(path);
@@ -243,9 +282,13 @@ public:
                 names.push_back(e.path().filename().string());
             if (r.in.size() == 1 && r.io.size() == 1)
             {
+                if (!PhysRangeOk(r.io[0].addr, 4)) return { FS_EINVAL };
                 Write32(0x80000000 | r.io[0].addr, (uint32_t)names.size());
                 return { IPC_SUCCESS };
             }
+            if (r.in.size() < 2 || r.io.size() < 2 || !PhysRangeOk(r.in[1].addr, 4) || !PhysRangeOk(r.io[1].addr, 4) ||
+                !PhysRangeOk(r.io[0].addr, r.io[0].size))
+                return { FS_EINVAL };
             uint32_t maxEntries = Read32(0x80000000 | r.in[1].addr);
             uint8_t* o = PhysPtr(r.io[0].addr);
             memset(o, 0, r.io[0].size);

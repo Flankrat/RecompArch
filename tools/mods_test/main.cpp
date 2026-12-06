@@ -25,6 +25,7 @@
 #include "mods/image_patch.h"
 #include "mods/mod_install.h"
 #include "mods/mods.h"
+#include "install/file_names.h"
 #include "net/http.h"
 #include "platform/image.h"
 
@@ -930,6 +931,22 @@ static int InstallCommand(int argc, char** argv)
     return r.ok ? 0 : 1;
 }
 
+// Names from a disc, an archive or a game that become one file or folder name
+// (install/file_names.h): each must stay a single plain name
+static void FileNameTests()
+{
+    CHECK(FileName_IsPlain("main.dol") && FileName_IsPlain("Brawl Stage.pac") && FileName_IsPlain("\xE3\x81\x82.bin"));
+    CHECK(!FileName_IsPlain("") && !FileName_IsPlain(".") && !FileName_IsPlain(".."));
+    CHECK(!FileName_IsPlain("a/b") && !FileName_IsPlain("a\\b") && !FileName_IsPlain("C:") && !FileName_IsPlain("x:stream"));
+    CHECK(!FileName_IsPlain("bad\x01name") && !FileName_IsPlain(std::string("nul\0x", 5)));
+    CHECK(FileName_IsDevice("CON") && FileName_IsDevice("nul.txt") && FileName_IsDevice("com1") && !FileName_IsDevice("console"));
+#ifdef _WIN32
+    CHECK(!FileName_IsPlain("aux.szs"));   // (a device on Windows only)
+#else
+    CHECK(FileName_IsPlain("aux.szs"));
+#endif
+}
+
 int main(int argc, char** argv)
 {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -941,6 +958,8 @@ int main(int argc, char** argv)
     s_exeDir = fs::absolute(argv[0]).parent_path();
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--install")) return InstallCommand(argc, argv);
+    printf("== file names\n");
+    FileNameTests();
     printf("== disc overlay\n");
     OverlayTests();
     printf("== install\n");

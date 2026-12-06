@@ -10,6 +10,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -80,7 +81,8 @@ bool EvalTerm(const std::string& s, size_t& i, uint32_t& out)
     {
         size_t j = i + 1;
         int n = 0;
-        while (j < s.size() && isdigit((unsigned char)s[j])) n = n * 10 + (s[j++] - '0');
+        // (stops growing past 16: a long number overflowed int and came out negative)
+        while (j < s.size() && isdigit((unsigned char)s[j])) n = std::min(n * 10 + (s[j++] - '0'), 100);
         if (j == i + 1 || n >= 16) return false;
         i = j;
         out = g_tasProbe[n];

@@ -114,6 +114,10 @@ GfxTexture* LoadDDS(const fs::path& path)
     if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return nullptr;
     auto u32 = [&](size_t o) { return Rd32(d.data() + o); };
     uint32_t h = u32(12), w = u32(16), mips = std::max(1u, u32(28));
+    // (sizes a GPU takes: the file's own could make the level sizes below wrap around in
+    // 32 bits, and a size that wrapped small passes the check against the file)
+    if (w == 0 || h == 0 || w > 16384 || h > 16384) return nullptr;
+    mips = std::min(mips, 15u);
     uint32_t pfFlags = u32(80), fourcc = u32(84), bpp = u32(88);
     size_t off = 128;
     uint32_t dxgi = 0;

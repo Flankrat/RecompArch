@@ -80,10 +80,8 @@ void ReloadConfig()
     for (int i = 0; i < 21; i++) binds |= c.keys[i] != n.keys[i];
     if (binds)
     {
-        // (as the settings window did: the input thread reads them again once told)
-        for (int i = 0; i < 12; i++) c.bind[i] = n.bind[i];
-        for (int i = 0; i < 21; i++) c.keys[i] = n.keys[i];
-        Gamepad_ReloadBindings();
+        // (under the input thread's lock, which then reads them again)
+        Gamepad_SetBindings(n.bind, n.keys);
     }
     if (frame)
     {

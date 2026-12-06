@@ -140,6 +140,20 @@ int main()
     for (uint8_t c : { 0, 0, 4 }) cut.push_back(c);
     CHECK(Apply(PatchFormat::Ips, cut, src, out, err) && out == B("ABCD"));
     CHECK(!Apply(PatchFormat::Ips, B("PATCH\x00\x00"), src, out, err));
+    // a record cut off inside its data (5 bytes said, 2 there): an error, not "applied"
+    Bytes torn = B("PATCH");
+    for (uint8_t c : { 0, 0, 1, 0, 5 }) torn.push_back(c);
+    torn.push_back('x'); torn.push_back('y');
+    CHECK(!Apply(PatchFormat::Ips, torn, src, out, err) && err.find("inside a record") != std::string::npos);
+
+    // BPS with a target size no file can have (2^62 bytes): "no room", not an exception
+    // (std::length_error ended the game at every start while such a mod was on)
+    Bytes huge = B("BPS1");
+    Enc(huge, src.size());
+    Enc(huge, 1ull << 62);
+    Enc(huge, 0);
+    Footer(huge, src, B(""));
+    CHECK(!Apply(PatchFormat::Bps, huge, src, out, err) && err == kPatchNoRoom);
 
     // UPS: growing and shrinking files, and the checks
     Bytes ups = Ups(src, dst);

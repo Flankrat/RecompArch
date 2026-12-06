@@ -161,7 +161,9 @@ void ProcessVoice(AXPB& pb, const Buffers& b, uint32_t mctrl, const int16_t* coe
     acc.SetYn2(pb.adpcm.yn2);
     acc.gain = (int16_t)pb.adpcm.gain;
     acc.SetPred(pb.adpcm.pred_scale);
-    const int16_t* c = coeffs ? coeffs + pb.coef_select * 0x200 : nullptr;
+    // (the game's value picks one of the 4 coefficient tables: masked, so a bad one can't
+    // read past them)
+    const int16_t* c = coeffs ? coeffs + (pb.coef_select & 3) * 0x200 : nullptr;
     uint32_t pos = Resample([&](uint32_t) { return (int16_t)acc.ReadSample(pb.adpcm.coefs); }, samples, kSpms,
                             pb.src.last_samples, pb.src.cur_addr_frac, HILO(pb.src.ratio_hi, pb.src.ratio_lo), pb.src_type, c);
     pb.src.cur_addr_frac = (uint16_t)(pos & 0xFFFF);

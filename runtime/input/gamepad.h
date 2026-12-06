@@ -42,6 +42,9 @@ bool Gamepad_FromAdapter(int index);
 bool Gamepad_RumbleAllowed();   // a person is playing: no input script, window focused
 void Gamepad_StopRumble();      // all motors off
 void Gamepad_ReloadBindings();  // config.ini bindings changed (settings UI)
+// The hub's new bindings into g_config.bind / keys, under the lock the input thread reads
+// them with, then a reload (hub_link.cpp: it runs on another thread than the game's input)
+void Gamepad_SetBindings(const std::string (&bind)[12], const std::string (&keys)[21]);
 bool Gamepad_Scripted();        // automated input (TAS, input script, --autopress): real controllers unused
 
 // Keyboard and mouse binding names (config.ini [Keyboard])

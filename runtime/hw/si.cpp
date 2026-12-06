@@ -186,7 +186,7 @@ void SI_Poll()
 
 uint32_t SI_Read32(uint32_t off)
 {
-    off &= 0xFF;
+    off &= 0xFC;   // (word registers: an unaligned offset near 0xFF would read past s_buf)
     if (off >= 0x80)
     {
         const uint8_t* p = s_buf + (off - 0x80);
@@ -212,7 +212,7 @@ uint32_t SI_Read32(uint32_t off)
 
 void SI_Write32(uint32_t off, uint32_t v)
 {
-    off &= 0xFF;
+    off &= 0xFC;   // (as SI_Read32)
     if (off >= 0x80)
     {
         uint8_t* p = s_buf + (off - 0x80);

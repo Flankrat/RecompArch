@@ -208,6 +208,13 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
         uint32_t size = BE32(&dol[0x90 + i * 4]);
         if (size)
         {
+            // (a section must lie in the file and in RAM: a damaged main.dol would otherwise
+            // read past it or write outside the game's memory)
+            if ((uint64_t)off + size > dol.size() || !PhysRangeOk(addr, size))
+            {
+                LOG_ERROR("main.dol: section {} ({:08x}, {} bytes at {:x}) is outside the file or RAM; skipped", i, addr, size, off);
+                continue;
+            }
             memcpy(GuestPtr(addr), dol.data() + off, size);
             // its code as the program was built from it (patches made while playing: cpu.cpp)
             if (i < 7 && !HoldsProgram(dol.data() + off, size)) Cpu_SetOriginalCode(addr, dol.data() + off, size);
@@ -216,16 +223,23 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
     uint32_t bss = BE32(&dol[0xD8]);
     uint32_t bssSize = BE32(&dol[0xDC]);
     uint32_t entry = BE32(&dol[0xE0]);
-    // BSS overlaps sbss/sdata sections in DOLs: only clear ranges not covered by data sections
-    for (uint32_t a = bss; a < bss + bssSize; a += 4)
+    // BSS overlaps sbss/sdata sections in DOLs: only clear ranges not covered by data sections.
+    // (counted in 64 bits and only within RAM: bss + bssSize could wrap past 0xFFFFFFFF, and
+    // the loop then never ends)
+    if (!PhysRangeOk(bss, bssSize))
+    {
+        LOG_ERROR("main.dol: its BSS ({:08x}, {} bytes) is outside RAM; not cleared", bss, bssSize);
+        bssSize = 0;
+    }
+    for (uint64_t a = bss; a < (uint64_t)bss + bssSize; a += 4)
     {
         bool covered = false;
         for (int i = 0; i < 18 && !covered; i++)
         {
             uint32_t sa = BE32(&dol[0x48 + i * 4]), ss = BE32(&dol[0x90 + i * 4]);
-            covered = ss && a >= sa && a < sa + ss;
+            covered = ss && a >= sa && a < (uint64_t)sa + ss;
         }
-        if (!covered) Write32(a, 0);
+        if (!covered) Write32((uint32_t)a, 0);
     }
 
     // --- FST and BI2 placed at the top of MEM1
@@ -234,6 +248,8 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
     const uint8_t* hdr = Disc_Header();
     uint32_t fstMax = BE32(hdr + 0x42C) << (g_isGameCube ? 0 : 2);   // a byte count on GameCube
     if (fstMax < fst.size()) fstMax = (uint32_t)fst.size();
+    // (the FST goes below fstTop: one bigger than the memory below it would wrap around)
+    if (fstMax > 0x01000000) FATAL("the disc's file table is too big ({} bytes)", fstMax);
     uint32_t fstAddr = (fstTop - fstMax) & ~0x1Fu;
     memcpy(GuestPtr(fstAddr), fst.data(), fst.size());
     Write32(L | 0x0038, fstAddr);

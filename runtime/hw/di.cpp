@@ -153,7 +153,7 @@ uint64_t RunCommand()
         uint64_t off = (s_cmd[0] & 0xC0) == 0x40 ? 0 : (uint64_t)s_cmd[1] << 2;
         uint32_t len = (s_cmd[0] & 0xC0) == 0x40 ? 0x20 : s_cmd[2];
         if (len > s_len) len = s_len;
-        if ((s_cr & CR_DMA) && s_mar + len > MEM1_SIZE)
+        if ((s_cr & CR_DMA) && (uint64_t)(s_mar & 0x1FFFFFFF) + len > MEM1_SIZE)   // (64-bit: no wrapping sum)
         {
             // past the end of memory: the data goes nowhere on a console
             LOG_WARN("DI: read of {:x} bytes to {:08x}, past the end of memory (dropped)", len, s_mar);
@@ -172,7 +172,7 @@ uint64_t RunCommand()
         break;
     }
     case 0x12:   // inquiry: drive information (revision, device code, release date)
-        if (s_cr & CR_DMA)
+        if ((s_cr & CR_DMA) && PhysRangeOk(s_mar, std::min<uint32_t>(0x20, s_len)))
         {
             static const uint8_t info[0x20] = { 0x00, 0x00, 0x00, 0x02, 0x20, 0x06, 0x04, 0x02, 0x61 };
             memcpy(PhysPtr(s_mar), info, std::min<uint32_t>(0x20, s_len));

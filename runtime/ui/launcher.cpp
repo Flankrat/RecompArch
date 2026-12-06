@@ -185,6 +185,12 @@ struct State
     VerifyProgress verify;
     std::atomic<bool> verifying{ false };
     std::string verifyResult;
+    // the check's answer for status/problem, which only the UI thread changes: the thread
+    // fills these, then clears verifying; DrawHome takes them over (two threads writing one
+    // std::string at once can corrupt the heap)
+    bool verifyApply = false;
+    DataStatus verifyStatus = DataStatus::Ok;
+    std::string verifyProblem;
     // the program holds no game code: it builds the game's code from the installed disc
     // (runtime/cpu/game_build.cpp) when it is missing, outdated or lacks this release
     bool canBuild = false;
@@ -205,7 +211,13 @@ struct State
     std::thread sendThread;
     std::atomic<bool> sending{ false };
     bool sentOk = false;
-    std::string sendResult;
+    std::string sendResult;   // (the UI thread's only)
+    // the send thread's answer: it fills these, then clears sending; DrawReports takes them
+    // over and removes the report it sent by its folder (another may have been put first
+    // meanwhile: a game that just stopped, OfferGameReport)
+    bool sendDone = false;
+    std::string sendOutcome;
+    fs::path sentDir;
 };
 
 void Check(State& st)
@@ -315,10 +327,11 @@ void StartVerify(State& st)
         else
         {
             st.verifyResult = (r == DataStatus::OtherVersion ? "Another version: " : "Damaged: ") + problem;
-            st.status = r;
-            st.problem = problem;
+            st.verifyStatus = r;
+            st.verifyProblem = problem;
+            st.verifyApply = true;
         }
-        st.verifying = false;
+        st.verifying = false;   // (after the fields: the UI thread reads them once it sees this)
     });
 }
 
@@ -711,6 +724,18 @@ void DrawReports(State& st)
         st.reportsRead = true;
     }
     if (!st.sending && st.sendThread.joinable()) st.sendThread.join();
+    if (!st.sending && st.sendDone)
+    {
+        st.sendDone = false;
+        st.sendResult = st.sendOutcome;
+        if (st.sentOk)
+        {
+            st.sentOk = false;
+            std::erase_if(st.reports, [&](const PendingReport& r) { return r.dir == st.sentDir; });
+            st.reportNote[0] = 0;
+            st.sendResult = "Sent. Thank you!";
+        }
+    }
     ImGui::Spacing();
     ImGui::SeparatorText("Reports");
     ImGui::PushTextWrapPos(0);
@@ -747,11 +772,13 @@ void DrawReports(State& st)
             st.sendResult.clear();
             fs::path dir = r.dir;
             std::string note = st.reportNote;
+            st.sentDir = dir;
             st.sendThread = std::thread([&st, dir, note] {
                 std::string result;
                 st.sentOk = ReportSend_Send(dir, note, result);
-                st.sendResult = result;
-                st.sending = false;
+                st.sendOutcome = result;
+                st.sendDone = true;
+                st.sending = false;   // (after the fields: DrawReports reads them once it sees this)
             });
         }
         ImGui::SameLine();
@@ -768,16 +795,9 @@ void DrawReports(State& st)
         if (!canSend) ImGui::TextColored(red, "It can't be sent from here: %s.", why.c_str());
         if (st.reports.size() > 1)
             ImGui::TextDisabled("(%d more older reports; they are in crash_reports/)", (int)st.reports.size() - 1);
-        // sent: the next one, if any (the result line stays until then)
-        if (!st.sending && st.sentOk && !st.sendResult.empty())
-        {
-            st.reports.erase(st.reports.begin());
-            st.reportNote[0] = 0;
-            st.sentOk = false;
-            st.sendResult = "Sent. Thank you!";
-        }
+        // (sent: taken off the list at the top of this function, by its folder)
     }
-    if (!st.sending && !st.sendResult.empty())   // (the sending thread writes it before it is done)
+    if (!st.sending && !st.sendResult.empty())
         ImGui::TextColored(st.sendResult.rfind("Sent", 0) == 0 ? green : red, "%s", st.sendResult.c_str());
     // the game picked: a report about it, with the player's note (an experimental game's
     // includes its recipe)
@@ -845,6 +865,13 @@ void DrawGameFacts(State& st)
 
 void DrawHome(State& st, bool& play, const std::string& isoPath)
 {
+    // a finished file check's answer (StartVerify's thread left it for this thread)
+    if (!st.verifying && st.verifyApply)
+    {
+        st.verifyApply = false;
+        st.status = st.verifyStatus;
+        st.problem = st.verifyProblem;
+    }
     ImGui::Spacing();
     if (kGameCount > 1) DrawGameFacts(st);
     // a crash report waiting for the player's answer (DrawReports, further down)
@@ -1589,7 +1616,8 @@ void DrawUpdate(State& st)
     }
     if (!u.pageUrl.empty() && us != UpdateState::UpToDate && us != UpdateState::Checking)
     {
-        if (ImGui::Button("Release page")) Shell_OpenUrl(u.pageUrl);
+        // (a web page only: the address comes from GitHub's answer, as mods_ui.cpp OpenUrl)
+        if (ImGui::Button("Release page") && u.pageUrl.rfind("https://", 0) == 0) Shell_OpenUrl(u.pageUrl);
         ImGui::SameLine();
     }
     if (us == UpdateState::Failed && !u.version.empty())

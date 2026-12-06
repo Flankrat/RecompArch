@@ -248,6 +248,8 @@ private:
         {
             uint64_t a = Address(arg);
             uint32_t size = bsize * blocks;
+            // (the game's block size and count: their product must fit and lie in RAM)
+            if ((uint64_t)bsize * blocks > 0xFFFFFFFFull || !PhysRangeOk(addr, size)) { Write32(out, 0x900); return { -1 }; }
             if (!m_card || _fseeki64(m_card, (int64_t)a, SEEK_SET) != 0 ||
                 fread(GuestPtr(0x80000000 | addr), 1, size, m_card) != size)
             {
@@ -263,6 +265,7 @@ private:
         {
             uint64_t a = Address(arg);
             uint32_t size = bsize * blocks;
+            if ((uint64_t)bsize * blocks > 0xFFFFFFFFull || !PhysRangeOk(addr, size)) { Write32(out, 0x900); return { -1 }; }
             if (!m_card || _fseeki64(m_card, (int64_t)a, SEEK_SET) != 0 ||
                 fwrite(GuestPtr(0x80000000 | addr), 1, size, m_card) != size)
             {

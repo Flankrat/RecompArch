@@ -13,6 +13,7 @@
 //   XBE (Xbox executables): "XBEH", the image's load address at 0x104 and the certificate's
 //   address at 0x118 (little-endian); the title ID is at certificate + 0x08.
 #include "xbox_disc.h"
+#include "file_names.h"
 #include "install.h"
 
 #include <algorithm>
@@ -121,7 +122,7 @@ bool ListDir(Volume& v, uint32_t sector, uint32_t size, const std::string& prefi
             return false;
         }
         std::string name((const char*)e + 14, nameLen);
-        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos)
+        if (!FileName_IsPlain(name))   // (one plain name: file_names.h)
         {
             error = "the disc has an invalid file name";
             return false;

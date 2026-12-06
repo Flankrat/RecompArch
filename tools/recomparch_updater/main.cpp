@@ -57,6 +57,25 @@ fs::path FromU8(const std::string& s) { return fs::path(std::u8string(s.begin(),
 
 void Sleep100() { std::this_thread::sleep_for(std::chrono::milliseconds(100)); }
 
+// A plan path that stays inside the program's folder: relative ("a/b.dll"), '/' separated,
+// every part a plain name. (Not only no ".." and no leading '/': "C:/x" and "\\x" are
+// absolute on Windows and would replace the folder when joined to it.)
+bool RelativeInside(const std::string& p)
+{
+    if (p.empty()) return false;
+    for (size_t start = 0; start <= p.size();)
+    {
+        size_t end = p.find('/', start);
+        if (end == std::string::npos) end = p.size();
+        std::string part = p.substr(start, end - start);
+        if (part.empty() || part == "." || part == ".." || part.find_first_of(":\\") != std::string::npos) return false;
+        for (unsigned char c : part)
+            if (c < 32) return false;
+        start = end + 1;
+    }
+    return true;
+}
+
 // Renames from -> to, retrying for 5 s (a virus scanner may hold a new file for a moment)
 bool Move(const fs::path& from, const fs::path& to, std::string& error)
 {
@@ -177,8 +196,8 @@ int Run(long pid)
         if (line == "recomparch-update 1") header = true;
         if (tab == std::string::npos) continue;
         std::string key = line.substr(0, tab), value = line.substr(tab + 1);
-        // (paths stay inside the folder: the hub wrote them, checked)
-        if ((key == "put" || key == "append" || key == "remove") && value.find("..") == std::string::npos && value[0] != '/')
+        // (paths stay inside the folder: the hub wrote them, checked; checked again here)
+        if ((key == "put" || key == "append" || key == "remove") && RelativeInside(value))
             steps.push_back({ key, value });
         else if (key == "version")
             version = value;

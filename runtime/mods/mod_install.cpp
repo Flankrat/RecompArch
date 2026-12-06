@@ -3,6 +3,7 @@
 #include "mods.h"
 #include "patch_apply.h"
 #include "../game_folder.h"
+#include "../install/file_names.h"
 #include "../log.h"
 #include "../platform/platform.h"
 
@@ -98,23 +99,8 @@ std::string Join(const std::vector<std::string>& parts, size_t from, size_t to)
     return s;
 }
 
-// Windows device names (CON, NUL, COM1, ...), alone or with an extension: under \\?\ paths
-// they become real files that Explorer cannot delete
-bool IsDeviceName(const std::string& name)
-{
-    std::string stem = Lower(name.substr(0, name.find('.')));
-    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
-    static const std::set<std::string> devices = [] {
-        std::set<std::string> d = { "con", "prn", "aux", "nul", "conin$", "conout$" };
-        for (const char* digit : { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3" })
-        {
-            d.insert(std::string("com") + digit);
-            d.insert(std::string("lpt") + digit);
-        }
-        return d;
-    }();
-    return devices.count(stem) != 0;
-}
+// Windows device names (CON, NUL, COM1, ...): install/file_names.h, shared with the disc installer
+bool IsDeviceName(const std::string& name) { return FileName_IsDevice(name); }
 
 // a name that is safe as one folder name
 std::string SafeName(const std::string& name)
@@ -125,7 +111,14 @@ std::string SafeName(const std::string& name)
     s = Trim(s);
     while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
     if (s.empty() || s[0] == '.') s = "mod" + s;
-    s = s.substr(0, 100);
+    // (at most 100 bytes, cut at a character's start: a UTF-8 character split in two isn't
+    // a valid name, and the install failed)
+    if (s.size() > 100)
+    {
+        size_t cut = 100;
+        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) cut--;
+        s = s.substr(0, cut);
+    }
     if (IsDeviceName(s)) s.insert(std::min(s.find('.'), s.size()), "_");
     return s;
 }

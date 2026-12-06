@@ -4,6 +4,7 @@
 #include "../mods/mods.h"
 #include "../tas/tas.h"
 #include "../hw/hw.h"
+#include "../install/file_names.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -125,7 +126,7 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         return false;
     }
     memcpy(s_header, boot.data(), 0x440);
-    if (!ReadWhole(sys + "fst.bin", fst))
+    if (!ReadWhole(sys + "fst.bin", fst) || fst.size() < 12)
     {
         LOG_ERROR("cannot read fst.bin");
         return false;
@@ -154,7 +155,15 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
     struct FstFile { uint32_t entry; std::string rel; uint64_t offset; uint32_t size; };
     std::vector<FstFile> files;
     uint32_t numEntries = BE32(&fst[8]);
+    // (the entries and their name table must lie in the file: a damaged fst.bin would read
+    // past it, or a huge count wrap the multiplication)
+    if (numEntries == 0 || (uint64_t)numEntries * 12 > fst.size())
+    {
+        LOG_ERROR("fst.bin is damaged ({} entries in {} bytes)", numEntries, fst.size());
+        return false;
+    }
     const uint8_t* strings = fst.data() + numEntries * 12;
+    size_t stringsSize = fst.size() - (size_t)numEntries * 12;
     std::vector<std::pair<uint32_t, std::string>> dirStack;   // (end index, path relative to files/)
     dirStack.push_back({ numEntries, "" });
     for (uint32_t i = 1; i < numEntries; i++)
@@ -164,7 +173,19 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         const uint8_t* e = fst.data() + i * 12;
         bool isDir = e[0] != 0;
         uint32_t nameOff = BE32(e) & 0xFFFFFF;
-        std::string name((const char*)strings + nameOff);
+        if (dirStack.empty() || nameOff >= stringsSize)
+        {
+            LOG_ERROR("fst.bin is damaged (entry {})", i);
+            return false;
+        }
+        std::string name((const char*)strings + nameOff, strnlen((const char*)strings + nameOff, stringsSize - nameOff));
+        // (a name is a file below files/, read from the PC: one plain name, as the installer
+        // checks: install/file_names.h)
+        if (!FileName_IsPlain(name))
+        {
+            LOG_ERROR("fst.bin has a file name that can't be a file: \"{}\"", name);
+            return false;
+        }
         std::string rel = dirStack.back().second.empty() ? name : dirStack.back().second + "/" + name;
         if (isDir)
             dirStack.push_back({ BE32(e + 8), rel });
@@ -221,14 +242,16 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         s_partitionOffset = 0;   // the whole disc is the game's data
     else if (!fopen_s(&iso, s_rawPath.c_str(), "rb") && iso)
     {
-        uint8_t pt[0x20];
+        uint8_t pt[0x20] = {};   // (zeros when the read comes up short)
         _fseeki64(iso, 0x40000, SEEK_SET);
         fread(pt, 1, sizeof(pt), iso);
-        uint32_t count = BE32(pt);
+        // (the first partition group's count: a disc has a handful; a damaged one could
+        // claim billions and wrap count * 8)
+        uint32_t count = std::min<uint32_t>(BE32(pt), 64);
         uint64_t tableOff = (uint64_t)BE32(pt + 4) << 2;
-        std::vector<uint8_t> tab(count * 8);
+        std::vector<uint8_t> tab((size_t)count * 8);
         _fseeki64(iso, tableOff, SEEK_SET);
-        fread(tab.data(), 1, tab.size(), iso);
+        count = (uint32_t)(fread(tab.data(), 1, tab.size(), iso) / 8);   // (only what was read)
         for (uint32_t i = 0; i < count; i++)
         {
             if (BE32(&tab[i * 8 + 4]) == 0)

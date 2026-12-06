@@ -6,6 +6,7 @@
 #include "xbox_disc.h"
 #include "../platform/sha1.h"
 #include "wii_key.h"
+#include "file_names.h"
 
 #include <nod.h>
 #include <rc_consoles.h>
@@ -167,6 +168,22 @@ uint32_t CollectFst(uint32_t index, NodNodeKind kind, const char* name, uint32_t
 {
     ((std::vector<FstEntry>*)user)->push_back({ index, kind == NOD_NODE_KIND_DIRECTORY, size, name });
     return index + 1;
+}
+
+// The disc's file names become files below the install folder (Install_Run, Install_DiffIso):
+// each must be one plain name (file_names.h). A disc image from the internet, or a mod's
+// whole-disc patch, could otherwise name "..", a separator or a drive and write files
+// anywhere. Real discs never do. Every entry but the root (index 0, no name); false with
+// error naming the first bad one.
+bool FstNamesOk(const std::vector<FstEntry>& fst, std::string& error)
+{
+    for (const FstEntry& e : fst)
+        if (e.index != 0 && !FileName_IsPlain(e.name))
+        {
+            error = "the disc image has a file name that can't be a file on this computer: \"" + e.name + "\"";
+            return false;
+        }
+    return true;
 }
 
 // Moves the finished install from tmp to dest, replacing an earlier install there only once the
@@ -406,6 +423,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
 
     std::vector<FstEntry> fst;
     nod_partition_iterate_fst(part.get(), CollectFst, &fst);
+    if (!FstNamesOk(fst, error)) return InstallResult::OpenFailed;
     uint64_t total = 0;
     for (auto& e : fst)
         if (!e.dir) total += e.size;
@@ -722,6 +740,7 @@ bool Install_DiffIso(const uint8_t* iso, uint64_t isoSize, const fs::path& insta
     // the data partition's files, compared with the install's (the same walk as Install_Run)
     std::vector<FstEntry> fst;
     nod_partition_iterate_fst(part.get(), CollectFst, &fst);
+    if (!FstNamesOk(fst, error)) return false;
     std::vector<std::pair<uint32_t, std::string>> dirs = { { UINT32_MAX, "" } };
     std::vector<uint8_t> buf;
     for (auto& e : fst)

@@ -32,6 +32,7 @@ static HANDLE s_guestThread = nullptr;
 static LONG CrashReport(EXCEPTION_POINTERS* ep);
 struct CrashJob { EXCEPTION_POINTERS* ep; void* frames[62]; USHORT n; };
 static CrashJob s_job;
+static volatile DWORD s_reportThreadId = 0;   // the thread writing the report (CrashHandler)
 static DWORD WINAPI CrashThread(void*) { CrashReport(s_job.ep); return 0; }
 
 // ---------------------------------------------------------------- debug write watch
@@ -97,11 +98,20 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
     if (c != EXCEPTION_ACCESS_VIOLATION && c != EXCEPTION_ILLEGAL_INSTRUCTION && c != EXCEPTION_INT_DIVIDE_BY_ZERO &&
         c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_PRIV_INSTRUCTION)
         return EXCEPTION_CONTINUE_SEARCH;
+    // One report per process: a second thread crashing meanwhile (two at once, or one in
+    // the report itself) waits here for the end the first one brings, rather than writing
+    // its own fault into the same shared record (s_job) half way through
+    static std::atomic_flag s_taken = ATOMIC_FLAG_INIT;
+    if (s_taken.test_and_set())
+    {
+        if (GetCurrentThreadId() == s_reportThreadId) return EXCEPTION_CONTINUE_SEARCH;   // (the report itself crashed)
+        Sleep(INFINITE);
+    }
     // Capture the faulting stack here (cheap), report from a fresh thread (safe even on stack overflow)
     { extern DWORD g_crashThreadId; g_crashThreadId = GetCurrentThreadId(); }   // for the minidump
     s_job.ep = ep;
     s_job.n = RtlCaptureStackBackTrace(0, 62, s_job.frames, nullptr);
-    HANDLE h = CreateThread(nullptr, 4 << 20, CrashThread, nullptr, 0, nullptr);
+    HANDLE h = CreateThread(nullptr, 4 << 20, CrashThread, nullptr, 0, (LPDWORD)&s_reportThreadId);   // (if it crashes, the 60 s wait ends it)
     WaitForSingleObject(h, 60000);
     { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
     TerminateProcess(GetCurrentProcess(), 2);
@@ -114,9 +124,8 @@ static LONG CrashReport(EXCEPTION_POINTERS* ep)
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
         code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_PRIV_INSTRUCTION)
         return EXCEPTION_CONTINUE_SEARCH;
-    static bool inHandler = false;
-    if (inHandler) return EXCEPTION_CONTINUE_SEARCH;
-    inHandler = true;
+    static std::atomic<bool> inHandler{ false };
+    if (inHandler.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
     uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
     uintptr_t addr = code == EXCEPTION_ACCESS_VIOLATION ? (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1] : 0;
     LOG_ERROR("=== host exception {:08x} at rip={:x} (fault addr {:x}) ===", (uint32_t)code, rip, addr);

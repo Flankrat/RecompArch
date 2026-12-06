@@ -43,9 +43,11 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
     uc.dwUrlPathLength = 4096;
     uc.dwSchemeLength = (DWORD)-1;
     uc.dwExtraInfoLength = (DWORD)-1;
-    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc))
+    // https only, as on Linux and Android (and Http_Download below): nothing this program
+    // fetches is served over plain http, and an http answer could be changed on the way
+    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS)
     {
-        error = "bad address " + url;
+        error = "not an https address: " + url;
         return false;
     }
     std::wstring target = std::wstring(uc.lpszUrlPath, uc.dwUrlPathLength) +

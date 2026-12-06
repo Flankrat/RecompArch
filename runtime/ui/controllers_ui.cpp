@@ -22,6 +22,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <thread>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -356,14 +358,18 @@ void GameCubeSection()
     const ControllerKind& k = GcPad_Kind();
     ImGui::SeparatorText("GameCube Controllers");
     ImGui::PushID("gc");
-    // the adapter: whether one is plugged in (looked up every few seconds: it walks the
-    // system's device list); while a game plays it has it open and says which ports are in use
+    // the adapter: whether one is plugged in (looked up every few seconds, on a thread of its
+    // own: it walks the system's device lists, which can take long enough to stutter this
+    // window); while a game plays it has it open and says which ports are in use
     static uint64_t nextLook = 0;
-    static bool plugged = false;
-    if (Platform_TickMs() >= nextLook)
+    static std::atomic<bool> plugged{ false }, looking{ false };
+    if (Platform_TickMs() >= nextLook && !looking.exchange(true))
     {
         nextLook = Platform_TickMs() + 3000;
-        plugged = GcAdapter_Plugged();
+        std::thread([] {
+            plugged = GcAdapter_Plugged();
+            looking = false;
+        }).detach();
     }
     int adapterPorts = HubGame_Running() ? HubGame_AdapterPorts() : -1;
     for (int i = 0; i < 4; i++)

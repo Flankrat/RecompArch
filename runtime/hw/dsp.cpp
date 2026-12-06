@@ -176,7 +176,8 @@ static void HandleMail(uint32_t mail)
                 // Ector CRC of the uploaded IRAM image identifies the AX version
                 const uint8_t* p = PhysPtr(s_romRamAddr);
                 uint32_t crc = 0;
-                for (uint32_t i = 0; i < s_romLength; i++)
+                // (the game's address and length: only a range in RAM is read)
+                for (uint32_t i = 0; PhysRangeOk(s_romRamAddr, s_romLength) && i < s_romLength; i++)
                 {
                     crc ^= p[i];
                     crc = (crc << 3) | (crc >> 29);
@@ -289,6 +290,8 @@ static void AIDmaEvent(uint64_t, int64_t)
     // while one plays. Dolphin, HW/DSP.cpp: the registers are only "autoloaded" when the
     // current transfer ends)
     uint32_t len = s_aiDmaBlocksLeft * 32;
+    // (the game's buffer: outside RAM there is nothing to play)
+    if (!PhysRangeOk(s_aiCurAddr, len)) len = 0;
     {
         // diagnostics: a block identical to the previous one means the DSP did not
         // render new audio in time (the hardware would replay stale samples)
@@ -435,6 +438,12 @@ void DSP_Write16(uint32_t off, uint16_t v)
             uint32_t len = s_aramCount & 0x7FFFFFFF;
             bool toMain = s_aramCount >> 31;
             bool mode4 = (s_aramSize & 0xF) == 4;   // the size check's first mode
+            // (main memory's side is the game's address: a range outside RAM moves nothing)
+            if (!PhysRangeOk(s_aramMM, len))
+            {
+                LOG_WARN("DSP: ARAM transfer of {} bytes at {:08x} is outside RAM; dropped", len, s_aramMM);
+                len = 0;
+            }
             for (uint32_t i = 0; i < len; i++)
             {
                 uint32_t ar = (s_aramAR + i) & 0x03FFFFFF;   // repeats every 64 MiB

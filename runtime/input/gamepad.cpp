@@ -7,6 +7,7 @@
 #include "../platform/platform.h"
 #include "../platform/window.h"
 
+#include <mutex>
 #include <atomic>
 #include <string>
 #include <vector>
@@ -62,6 +63,20 @@ static uint32_t PhysicalBit(const std::string& name)
 static std::atomic<bool> s_bindingsChanged{ true };
 static std::atomic<bool> s_keysChanged{ true };
 void Gamepad_ReloadBindings() { s_bindingsChanged = true; s_keysChanged = true; }
+
+// g_config.bind / keys change on the hub's thread while the input thread reads them when told
+// to (two threads on one std::string at once can corrupt it): both sides take this lock
+static std::mutex s_bindLock;
+
+void Gamepad_SetBindings(const std::string (&bind)[12], const std::string (&keys)[21])
+{
+    {
+        std::lock_guard g(s_bindLock);
+        for (int i = 0; i < 12; i++) g_config.bind[i] = bind[i];
+        for (int i = 0; i < 21; i++) g_config.keys[i] = keys[i];
+    }
+    Gamepad_ReloadBindings();
+}
 
 // Keyboard and mouse names used in config.ini [Keyboard] and by the mappings (devices.h).
 // Escape is reserved; F11 is the default fullscreen hotkey (input/hotkeys.h), bindable like
@@ -126,7 +141,10 @@ static void ApplyBindings(GamepadState& out, uint32_t phys, float lt, float rt)
 {
     static uint32_t mask[12];
     if (s_bindingsChanged.exchange(false))
+    {
+        std::lock_guard g(s_bindLock);
         for (int i = 0; i < 12; i++) mask[i] = PhysicalBit(g_config.bind[i]);
+    }
     static const uint16_t logical[10] = { PAD_A, PAD_X, PAD_B, PAD_Y, PAD_RB, PAD_LB, PAD_START, PAD_BACK, PAD_LTHUMB, PAD_RTHUMB };
     uint16_t b = (uint16_t)(phys & (PAD_DPAD_UP | PAD_DPAD_DOWN | PAD_DPAD_LEFT | PAD_DPAD_RIGHT));
     for (int i = 0; i < 10; i++)
@@ -255,7 +273,10 @@ void Gamepad_Poll(int index, GamepadState& out)
         return;
     static std::vector<int> keys[21];
     if (s_keysChanged.exchange(false))
+    {
+        std::lock_guard g(s_bindLock);
         for (int i = 0; i < 21; i++) keys[i] = Gamepad_ParseKeys(g_config.keys[i]);
+    }
     auto down = [&](int i) {
         for (int vk : keys[i])
             if (Key(vk)) return true;

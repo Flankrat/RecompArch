@@ -19,7 +19,7 @@ struct UsbDevice
     HANDLE file = INVALID_HANDLE_VALUE;
     WINUSB_INTERFACE_HANDLE usb = nullptr;
     UCHAR in = 0, out = 0;     // the interrupt endpoints' addresses (0x81, 0x02 on the adapter)
-    ULONG readTimeout = 0;     // the IN pipe's timeout policy as last set
+    ULONG readTimeout = 0;     // the IN pipe's timeout policy as last set (Usb_Open sets one)
 };
 
 namespace
@@ -143,11 +143,19 @@ UsbDevice* Usb_Open(const std::string& path)
         Usb_Close(d);
         return nullptr;
     }
-    // a stalled IN pipe clears itself; writes give up after a second
+    // a stalled IN pipe clears itself; reads and writes time out (WinUSB's default, 0, waits
+    // for ever: a silent adapter would then block its thread for good, so a device whose
+    // timeouts can't be set isn't used)
     UCHAR on = TRUE;
     WinUsb_SetPipePolicy(usb, d->in, AUTO_CLEAR_STALL, sizeof(on), &on);
     ULONG writeTimeout = 1000;
-    WinUsb_SetPipePolicy(usb, d->out, PIPE_TRANSFER_TIMEOUT, sizeof(writeTimeout), &writeTimeout);
+    d->readTimeout = 100;
+    if (!WinUsb_SetPipePolicy(usb, d->out, PIPE_TRANSFER_TIMEOUT, sizeof(writeTimeout), &writeTimeout) ||
+        !WinUsb_SetPipePolicy(usb, d->in, PIPE_TRANSFER_TIMEOUT, sizeof(d->readTimeout), &d->readTimeout))
+    {
+        Usb_Close(d);
+        return nullptr;
+    }
     return d;
 }
 

@@ -82,7 +82,8 @@ static inline uint32_t ReadColor(const uint8_t* p, uint32_t fmt)
     case 3: { uint16_t v = BE16(p); r = ((v >> 12) & 15) * 17; g = ((v >> 8) & 15) * 17; b = ((v >> 4) & 15) * 17; a = (v & 15) * 17; break; }
     case 4: { uint32_t v = ((uint32_t)p[0] << 16) | (p[1] << 8) | p[2]; r = (v >> 18) & 63; g = (v >> 12) & 63; b = (v >> 6) & 63; a = v & 63;
               r = (r << 2) | (r >> 4); g = (g << 2) | (g >> 4); b = (b << 2) | (b >> 4); a = (a << 2) | (a >> 4); break; }
-    default: { uint32_t v; memcpy(&v, p, 4); return v; }   // RGBA8 bytes are already in R,G,B,A order
+    case 5: { uint32_t v; memcpy(&v, p, 4); return v; }   // RGBA8 bytes are already in R,G,B,A order
+    default: return 0xFFFFFFFF;   // (formats 6, 7 don't exist: they take no bytes, so nothing to read)
     }
     return r | (g << 8) | (b << 16) | (a << 24);
 }

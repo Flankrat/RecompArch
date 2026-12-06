@@ -79,7 +79,13 @@ bool ParseVersion(const std::string& v, int out[3], bool prefix = false)
     static const std::regex re(R"(^v(\d+)\.(\d+)\.(\d+))");
     std::smatch m;
     if (!std::regex_search(v, m, re) || (!prefix && (size_t)m.length(0) != v.size())) return false;
-    for (int i = 0; i < 3; i++) out[i] = std::stoi(m[i + 1]);
+    // (at most 6 digits each: std::stoi throws on a number too big for an int, and this runs
+    // on the update check's thread, where an exception would end the program)
+    for (int i = 0; i < 3; i++)
+    {
+        if (m.length(i + 1) > 6) return false;
+        out[i] = std::stoi(m[i + 1]);
+    }
     return true;
 }
 
@@ -230,6 +236,25 @@ bool FetchFile(const std::string& url, const fs::path& file, std::string& error,
     return !ec;
 }
 
+// GitHub's answers, read by type. json::value() throws when the key is there but holds
+// another type (GitHub sends null for a release without a name or notes), and these run on
+// the updater's threads: anything unexpected counts as missing.
+std::string JStr(const nlohmann::json& o, const char* key, const std::string& def = "")
+{
+    auto it = o.find(key);
+    return it != o.end() && it->is_string() ? it->get<std::string>() : def;
+}
+uint64_t JU64(const nlohmann::json& o, const char* key)
+{
+    auto it = o.find(key);
+    return it != o.end() && it->is_number_unsigned() ? it->get<uint64_t>() : 0;
+}
+bool JBool(const nlohmann::json& o, const char* key)
+{
+    auto it = o.find(key);
+    return it != o.end() && it->is_boolean() && it->get<bool>();
+}
+
 // ------------------------------------------------------------ check
 void CheckWorker(bool manual)
 {
@@ -258,8 +283,8 @@ void CheckWorker(bool manual)
     bool found = false;
     for (const auto& r : list)
     {
-        if (!r.is_object() || r.value("draft", false)) continue;
-        std::string tag = r.value("tag_name", "");
+        if (!r.is_object() || JBool(r, "draft")) continue;
+        std::string tag = JStr(r, "tag_name");
         int v[3];
         if (!ParseVersion(tag, v)) continue;
         // its update files; a release without them is still told about (its page has it)
@@ -267,12 +292,12 @@ void CheckWorker(bool manual)
         if (r.contains("assets") && r.at("assets").is_array())
             for (const auto& a : r.at("assets"))
             {
-                std::string name = a.is_object() ? a.value("name", "") : "";
+                std::string name = a.is_object() ? JStr(a, "name") : "";
                 if (name.ends_with(kZipSuffix)) zip = &a;
                 if (name.ends_with(kFilesSuffix)) files = &a;
             }
         int cmp = Compare(v, ours);
-        std::string commit = r.value("target_commitish", "");
+        std::string commit = JStr(r, "target_commitish");
         bool newer = cmp > 0;
         bool rebuilt = release && cmp == 0 && IsCommit(commit) && IsCommit(g_versionCommit) && commit != g_versionCommit;
         if (!(newer || rebuilt)) continue;
@@ -281,21 +306,22 @@ void CheckWorker(bool manual)
         memcpy(bestV, v, sizeof(v));
         best = {};
         best.version = tag;
-        best.title = r.value("name", tag);
-        best.notes = r.value("body", "");
-        best.pageUrl = r.value("html_url", "");
-        best.published = r.value("published_at", "").substr(0, 10);
+        best.title = JStr(r, "name", tag);
+        if (best.title.empty()) best.title = tag;
+        best.notes = JStr(r, "body");
+        best.pageUrl = JStr(r, "html_url");
+        best.published = JStr(r, "published_at").substr(0, 10);
         auto digest = [](const nlohmann::json& a) {
-            std::string d = a.value("digest", "");
+            std::string d = JStr(a, "digest");
             return d.rfind("sha256:", 0) == 0 ? d.substr(7) : std::string();
         };
         if (zip && files)
         {
-            best.zipName = zip->value("name", "");
-            best.zipUrl = zip->value("browser_download_url", "");
-            best.zipSize = zip->value("size", (uint64_t)0);
+            best.zipName = JStr(*zip, "name");
+            best.zipUrl = JStr(*zip, "browser_download_url");
+            best.zipSize = JU64(*zip, "size");
             best.zipSha256 = digest(*zip);
-            best.filesUrl = files->value("browser_download_url", "");
+            best.filesUrl = JStr(*files, "browser_download_url");
             best.filesSha256 = digest(*files);
         }
         best.sameVersion = cmp == 0;
@@ -369,9 +395,9 @@ bool ParseList(const std::string& text, std::map<std::string, FileEntry>& out)
     for (const auto& f : j.at("files"))
     {
         if (!f.is_object()) return false;
-        std::string path = SafeRelative(f.value("path", ""));
+        std::string path = SafeRelative(JStr(f, "path"));
         if (path.empty()) return false;
-        out[path] = { f.value("size", (uint64_t)0), f.value("sha256", ""), f.value("exec", false) };
+        out[path] = { JU64(f, "size"), JStr(f, "sha256"), JBool(f, "exec") };
     }
     return !out.empty();
 }
@@ -417,7 +443,9 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         uint64_t rec = U64(t + at - 20 + 8);
         uint64_t base = zipSize - tailLen;
         std::string r;
-        if (rec >= base && rec + 56 <= zipSize)
+        // (compared without adding to rec: a huge value would wrap and pass, and substr would
+        // then throw on the updater's thread)
+        if (rec >= base && zipSize >= 56 && rec <= zipSize - 56)
             r = tail.substr((size_t)(rec - base), 56);
         else if (!FetchRange(url, rec, rec + 55, r, error))
             return false;
@@ -430,7 +458,7 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         dirSize = U64(z + 40);
         dirOffset = U64(z + 48);
     }
-    if (dirOffset + dirSize > zipSize || dirSize == 0)
+    if (dirSize == 0 || dirOffset > zipSize || dirSize > zipSize - dirOffset)   // (no wrapping sum)
     {
         error = "the release's zip has a damaged directory";
         return false;
@@ -449,9 +477,11 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
         {
             // zip64 extra field (id 1): the sizes first when they are 0xFFFFFFFF, then the offset
             uint64_t usize = U32(d + p + 24), csize = U32(d + p + 20);
-            for (size_t e = p + 46 + nameLen; e + 4 <= p + 46 + nameLen + extraLen;)
+            size_t extraEnd = p + 46 + nameLen + extraLen;   // (inside dir: checked above)
+            for (size_t e = p + 46 + nameLen; e + 4 <= extraEnd;)
             {
                 uint16_t id = U16(d + e), len = U16(d + e + 2);
+                if (e + 4 + len > extraEnd) break;   // (a field longer than the extra block: damaged)
                 if (id == 1)
                 {
                     size_t f = e + 4;
@@ -712,7 +742,9 @@ void Updater_StartCheck(bool manual)
     if (s_busy.exchange(true)) return;
     Set(UpdateState::Checking);
     std::thread([manual] {
-        CheckWorker(manual);
+        // (a last resort: anything unexpected in an answer fails the check, not the program)
+        try { CheckWorker(manual); }
+        catch (const std::exception& e) { Set(UpdateState::Failed, std::string("the update check failed: ") + e.what()); }
         s_busy = false;
     }).detach();
 }
@@ -746,7 +778,8 @@ void Updater_StartInstall()
     if (Updater_State() != UpdateState::Available || Updater_Info().filesUrl.empty() || s_busy.exchange(true)) return;
     UpdateInfo info = Updater_Info();
     std::thread([info] {
-        InstallWorker(info);
+        try { InstallWorker(info); }
+        catch (const std::exception& e) { Set(UpdateState::Failed, std::string("the update failed: ") + e.what()); }
         s_busy = false;
     }).detach();
 }

@@ -804,6 +804,13 @@ void RunPendingCommands()
     if (RenderingInProgress() || !z.canExecute) return;
     while (z.pending)
     {
+        // (no words left although commands are counted: the game sent fewer than it said.
+        // A non-command word below doesn't count down, so this looped for ever)
+        if (z.readOff == z.writeOff)
+        {
+            z.pending = 0;
+            break;
+        }
         uint32_t m = Read32();
         if (!(m & 0x80000000)) continue;
         uint32_t command = (m >> 24) & 0x7F;

@@ -15,12 +15,18 @@
 #include "platform/modules.h"
 #include "platform/platform.h"
 
+#ifdef _WIN32
+#include <windows.h>   // (GetShortPathNameW)
+#endif
+
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <mutex>
+#include <regex>
 #include <sstream>
 #include <vector>
 
@@ -63,17 +69,59 @@ static std::string Now(const char* fmt)
 }
 
 // The user's home folder in paths becomes "~", so a report can be shared without the
-// account name (C:\Users\<name>\..., /home/<name>/...)
+// account name (C:\Users\<name>\..., /home/<name>/...). Every spelling of it the logs can
+// hold: the Unicode one (getenv's ANSI copy differs for a name with accents or another
+// script), with either separator, its 8.3 short form (C:\Users\JOHNDO~1), and in any
+// letter case (Windows paths are case-insensitive, so logs mix them). Whatever still names a
+// folder under Users after that is hidden too.
+static const std::vector<std::string>& HomeSpellings()
+{
+    static const std::vector<std::string> homes = [] {
+        std::vector<std::string> v;
+        auto add = [&](const fs::path& p) {
+            std::u8string a = p.u8string(), b = p.generic_u8string();
+            for (const std::u8string& u : { a, b })
+                if (u.size() >= 4) v.emplace_back(u.begin(), u.end());
+        };
+#ifdef _WIN32
+        if (const wchar_t* w = _wgetenv(L"USERPROFILE"))
+        {
+            add(fs::path(w));
+            wchar_t shortPath[MAX_PATH];
+            DWORD n = GetShortPathNameW(w, shortPath, MAX_PATH);
+            if (n && n < MAX_PATH) add(fs::path(shortPath));
+        }
+#endif
+        if (const char* h = std::getenv("HOME")) add(fs::path(h));
+        // (longest first: a short form can be the start of the long one's other spelling)
+        std::sort(v.begin(), v.end(), [](const std::string& x, const std::string& y) { return x.size() > y.size(); });
+        return v;
+    }();
+    return homes;
+}
+
 static std::string Private(std::string s)
 {
-    for (const char* var : { "USERPROFILE", "HOME" })
+    auto lower = [](std::string t) {
+        for (char& c : t) c = (char)std::tolower((unsigned char)c);   // (ASCII letters; the rest as they are)
+        return t;
+    };
+    for (const std::string& h : HomeSpellings())
     {
-        const char* home = std::getenv(var);
-        if (!home || std::string(home).size() < 4) continue;
-        for (std::string h : { std::string(home), fs::path(home).generic_string() })
-            for (size_t p; (p = s.find(h)) != std::string::npos;)
-                s.replace(p, h.size(), "~");
+        std::string lh = lower(h);
+        std::string ls = lower(s);
+        for (size_t p = 0; (p = ls.find(lh, p)) != std::string::npos;)
+        {
+            s.replace(p, h.size(), "~");
+            ls.replace(p, h.size(), "~");
+            p += 1;
+        }
     }
+    // any other "<drive>:\Users\<name>" or "/home/<name>": the name hidden
+    static const std::regex users(R"((\b[A-Za-z]:[\\/]+[Uu]sers[\\/]+)([^\\/\r\n"']+))", std::regex::icase);
+    static const std::regex home(R"((/home/)([^/\r\n"']+))");
+    s = std::regex_replace(s, users, "$1<user>");
+    s = std::regex_replace(s, home, "$1<user>");
     return s;
 }
 

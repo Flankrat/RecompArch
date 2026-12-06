@@ -123,7 +123,7 @@ void Thread()
 {
     // what the search found last, so the log says it once rather than every two seconds:
     // 0 nothing yet, 1 no adapter plugged in, 2 an adapter it can't open, 3 one with a driver
-    // it can't read
+    // it can't read, 4 WinUSB without an interface to open
     int said = 0;
     for (;;)
     {
@@ -135,12 +135,14 @@ void Thread()
             if ((dev.hid = Hid_Open(d.path))) break;
         std::vector<UsbDeviceInfo> usb;
         std::string otherDriver;   // a driver neither route reads (Zadig's libusbK or libusb-win32)
+        bool winusbNoPath = false;  // WinUSB, but its driver package registered no interface to open
         if (!dev)
         {
             usb = Usb_Enumerate(kVendor, kProduct);
             for (const UsbDeviceInfo& u : usb)
             {
                 if (!UsableDriver(u.service)) otherDriver = u.service.empty() ? "none" : u.service;
+                else if (u.path.empty() && found.empty()) winusbNoPath = true;   // (HidUsb ones have no path here)
                 else if (!u.path.empty() && (dev.usb = Usb_Open(u.path))) break;
             }
         }
@@ -163,7 +165,18 @@ void Thread()
                                 " driver. RecompArch reads it with WinUSB (pick WinUSB in Zadig, as Dolphin's guide "
                                 "says) or with Windows' own driver.");
             }
-            else if (plugged && otherDriver.empty() && said != 2)
+            else if (winusbNoPath && otherDriver.empty() && said != 4)
+            {
+                // the WinUSB driver, but no interface its package registered (installed without
+                // one, or half removed): nothing to open, and no other program is involved
+                said = 4;
+                LOG_WARN("GC adapter: plugged in with the WinUSB driver, but its driver registered no interface to open "
+                         "(reinstall WinUSB with Zadig, or go back to Windows' own driver)");
+                Notice_Post(NoticeKind::Warning, "GameCube adapter driver",
+                            "The GameCube Controller Adapter has the WinUSB driver, but it isn't set up completely. "
+                            "Install WinUSB for it again with Zadig, or uninstall that driver so Windows uses its own.");
+            }
+            else if (plugged && otherDriver.empty() && !winusbNoPath && said != 2)
             {
                 // plugged in, but the system won't let this program open it: another one holds
                 // it (Steam's GameCube controller support, Dolphin while it runs)

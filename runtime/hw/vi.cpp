@@ -26,8 +26,10 @@ static uint32_t HalfLinesEven() { return 3 * EQU() + PRB_EVEN() + 2 * ACV() + PS
 
 static uint32_t TotalHalfLines()
 {
+    // (from the game's timing registers: before it sets them, or with odd values, fewer
+    // than 2 would make total / 2 zero, and the schedulers divide by it)
     uint32_t t = HalfLinesOdd() + HalfLinesEven();
-    return t ? t : 1050;
+    return t >= 2 ? t : 1050;
 }
 
 // A half-line lasts HLW video samples. Samples run at 13.5 MHz with the 27 MHz video clock

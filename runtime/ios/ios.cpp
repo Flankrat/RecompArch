@@ -85,8 +85,19 @@ static std::shared_ptr<IOSDevice> OpenDevice(const std::string& path, uint32_t m
 }
 
 // ------------------------------------------------------------------ request handling
+// A buffer the game hands a device: in RAM, or empty. The devices copy to and from it with
+// the game's address and size as they are; one outside RAM would read or write past the
+// game's memory on the PC (a crash, or worse). Checked here once for every device.
+static bool BufferOk(uint32_t addr, uint32_t size) { return size == 0 || PhysRangeOk(addr, size); }
+
 static void ExecuteRequest(uint32_t addr)
 {
+    // (the request block itself: in RAM, or there is nothing to read or answer)
+    if (!PhysRangeOk(addr, 0x40))
+    {
+        LOG_ERROR("IOS: request at {:08x} is outside RAM; ignored", addr);
+        return;
+    }
     IOSRequest r{};
     r.addr = addr;
     r.cmd = Read32(0x80000000 | addr);
@@ -121,11 +132,11 @@ static void ExecuteRequest(uint32_t addr)
         s_fds[r.fd].reset();
         break;
     case IPC_CMD_READ:
-        if (!dev) { reply.value = IPC_EINVAL; break; }
+        if (!dev || !BufferOk(Read32(a + 0x0C), Read32(a + 0x10))) { reply.value = IPC_EINVAL; break; }
         reply = dev->Read(Read32(a + 0x0C), Read32(a + 0x10));
         break;
     case IPC_CMD_WRITE:
-        if (!dev) { reply.value = IPC_EINVAL; break; }
+        if (!dev || !BufferOk(Read32(a + 0x0C), Read32(a + 0x10))) { reply.value = IPC_EINVAL; break; }
         reply = dev->Write(Read32(a + 0x0C), Read32(a + 0x10));
         break;
     case IPC_CMD_SEEK:
@@ -139,6 +150,7 @@ static void ExecuteRequest(uint32_t addr)
         r.inSize = Read32(a + 0x14);
         r.outAddr = Read32(a + 0x18);
         r.outSize = Read32(a + 0x1C);
+        if (!BufferOk(r.inAddr, r.inSize) || !BufferOk(r.outAddr, r.outSize)) { reply.value = IPC_EINVAL; break; }
         reply = dev->Ioctl(r);
         break;
     case IPC_CMD_IOCTLV:
@@ -148,11 +160,17 @@ static void ExecuteRequest(uint32_t addr)
         uint32_t nIn = Read32(a + 0x10);
         uint32_t nIo = Read32(a + 0x14);
         uint32_t vec = Read32(a + 0x18);
+        // (the game's counts: real requests have a few vectors; billions would run out of
+        // memory building the list)
+        if ((uint64_t)nIn + nIo > 64 || !BufferOk(vec, 8 * (nIn + nIo))) { reply.value = IPC_EINVAL; break; }
+        bool ok = true;
         for (uint32_t i = 0; i < nIn + nIo; i++)
         {
             IOVec v{ Read32(0x80000000 | (vec + 8 * i)), Read32(0x80000000 | (vec + 8 * i + 4)) };
+            ok &= BufferOk(v.addr, v.size);
             (i < nIn ? r.in : r.io).push_back(v);
         }
+        if (!ok) { reply.value = IPC_EINVAL; break; }
         reply = dev->Ioctlv(r);
         break;
     }

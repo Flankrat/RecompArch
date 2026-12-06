@@ -10,10 +10,12 @@ import androidx.core.content.FileProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * App updates, as the desktop hub's (ui/updater.h) but the Android way: the app looks at the
@@ -43,7 +45,7 @@ object Updater {
         Thread {
             if (!wanted()) return@Thread
             val r = try { newest() } catch (_: Exception) { null } ?: return@Thread
-            if (isNewer(activity, r)) Handler(Looper.getMainLooper()).post { if (!activity.isFinishing) offer(activity, r) }
+            if (isNewer(activity, r)) Handler(Looper.getMainLooper()).post { if (alive(activity)) offer(activity, r) }
         }.start()
     }
 
@@ -53,6 +55,7 @@ object Updater {
             val (r, error) = try { newest() to null } catch (e: Exception) { null to (e.message ?: e.toString()) }
             val newer = r != null && isNewer(activity, r)
             Handler(Looper.getMainLooper()).post {
+                if (!alive(activity)) return@post
                 when {
                     error != null -> message(activity, activity.getString(R.string.update_check_failed, error))
                     newer -> offer(activity, r!!)
@@ -76,15 +79,23 @@ object Updater {
             val assets = r.optJSONArray("assets") ?: continue
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
-                val name = a.optString("name")
+                val name = a.text("name")
                 if (!name.endsWith("-android-arm64.apk")) continue
-                return Release(r.optString("tag_name").removePrefix("v"), r.optString("name"), r.optString("body"),
-                    r.optString("target_commitish"), a.optString("browser_download_url"), a.optLong("size"),
-                    a.optString("digest").removePrefix("sha256:"))
+                return Release(r.text("tag_name").removePrefix("v"), r.text("name"), r.text("body"),
+                    r.text("target_commitish"), a.text("browser_download_url"), a.optLong("size"),
+                    a.text("digest").removePrefix("sha256:"))
             }
         }
         return null
     }
+
+    /** A text field of GitHub's answer, "" when it is missing or null (optString gives the
+     *  word "null" for a JSON null: release notes showed it) */
+    private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key)
+
+    /** Whether a dialog may still be shown in this activity (a check or download can end after
+     *  the player left it; showing one then crashes the app) */
+    private fun alive(activity: Activity) = !activity.isFinishing && !activity.isDestroyed
 
     /** Newer than this app: a higher version, or the same version with a different APK (a
      *  redone release: GitHub's SHA-256 of its APK against this installed APK's own). */
@@ -129,9 +140,10 @@ object Updater {
     /** Downloads the APK into the cache (checked against GitHub's size and SHA-256), then installs it. */
     private fun download(activity: Activity, r: Release) {
         val bar = LinearProgressIndicator(activity).apply { max = 1000; setPadding(60, 40, 60, 0) }
-        var cancel = false
+        // (set on the UI thread, read by the download's: an AtomicBoolean so the download sees it)
+        val cancel = AtomicBoolean(false)
         val dialog = MaterialAlertDialogBuilder(activity).setTitle(activity.getString(R.string.update_downloading, r.version))
-            .setView(bar).setCancelable(false).setNegativeButton(R.string.cancel) { _, _ -> cancel = true }.show()
+            .setView(bar).setCancelable(false).setNegativeButton(R.string.cancel) { _, _ -> cancel.set(true) }.show()
         val ui = Handler(Looper.getMainLooper())
         Thread {
             val dir = File(activity.cacheDir, "updates").apply { mkdirs() }
@@ -145,7 +157,7 @@ object Updater {
                 c.inputStream.use { input ->
                     apk.outputStream().use { out ->
                         val buf = ByteArray(1 shl 16)
-                        while (!cancel) {
+                        while (!cancel.get()) {
                             val n = input.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n); sha.update(buf, 0, n); done += n
@@ -156,7 +168,7 @@ object Updater {
                 c.disconnect()
                 val hex = sha.digest().joinToString("") { "%02x".format(it) }
                 when {
-                    cancel -> ""
+                    cancel.get() -> ""
                     r.apkSize > 0 && done != r.apkSize -> activity.getString(R.string.update_incomplete)
                     // no checksum from GitHub: nothing to check the APK against, so it isn't installed
                     r.sha256.length != 64 -> activity.getString(R.string.update_unchecked)
@@ -165,6 +177,7 @@ object Updater {
                 }
             } catch (e: Exception) { e.message ?: e.toString() }
             ui.post {
+                if (!alive(activity)) return@post
                 dialog.dismiss()
                 when {
                     error == null -> install(activity, apk)
