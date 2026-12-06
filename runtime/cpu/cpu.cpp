@@ -288,8 +288,10 @@ static std::unordered_set<uint32_t> s_patchNoted;
 // main.dol's word at a as built (0 outside its code)
 static uint32_t OriginalAt(uint32_t a)
 {
+    // (the end is checked as a distance: a + 4 would wrap around at the top of the 32-bit
+    // space, as for lr - 4 with lr = 0, and read far outside the copy: Angry Birds Trilogy)
     for (auto& [s, d] : s_origText)
-        if (a >= s && a + 4 <= s + d.size())
+        if (a >= s && (uint64_t)(a - s) + 4 <= d.size())
         {
             const uint8_t* p = d.data() + (a - s);
             return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
@@ -551,8 +553,10 @@ static bool CompiledPatchSite(const std::string& key)
 
 static const uint8_t* OriginalWord(uint32_t a)
 {
+    // (the end is checked as a distance: a + 4 would wrap around at the top of the 32-bit
+    // space, as for lr - 4 with lr = 0, and read far outside the copy: Angry Birds Trilogy)
     for (auto& [s, d] : s_origText)
-        if (a >= s && a + 4 <= s + d.size()) return d.data() + (a - s);
+        if (a >= s && (uint64_t)(a - s) + 4 <= d.size()) return d.data() + (a - s);
     return nullptr;
 }
 
