@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "../gx/gx_stats.h"
 #include "scheduler.h"
 #include "threads.h"
 #include "../cpu/cpu.h"
@@ -139,6 +140,7 @@ void Sched_IdleWait()
             }
             Timebase_Repay();   // waiting for real: the time skipped is paid back first
         }
+        GameWaitTimer idle(GameWait::Idle);   // (Show graphics statistics: the game thread's idle time)
         s_idleWake->Wait(2);
     }
 }

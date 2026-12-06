@@ -2,6 +2,7 @@
 // FIFO recordings (fifo_record.h).
 #include "fifo_record.h"
 #include "gx_state.h"
+#include "gx_stats.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../region.h"
@@ -324,6 +325,9 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
     LOG_INFO("FIFO playback: {} ({}), {} frames", file.string(), id, frames);
     { void Video_ApplyGameSettings(const std::string&); Video_ApplyGameSettings(id); }   // (main.cpp: the game's graphics settings)
     if (!frames) FATAL("{} has no complete frame", file.string());
+    // this thread does the graphics thread's work here: its steps are timed as that thread's
+    // (RECOMP_GX_STATS / Show graphics statistics on a recording)
+    gxstats::t_gx = true;
     std::vector<uint8_t> data;
     auto next = std::chrono::steady_clock::now();
     for (int loop = 0; !loops || loop < loops; loop++)
@@ -341,6 +345,7 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
             case 'M': ApplyPages(data); break;
             case 'C': GX_PlayCommands(data.data(), data.size()); break;
             case 'F':
+                gxstats::Tick();
                 // the next frame at 60 Hz (behind by more than a frame: from now)
                 if (!fast)
                 {

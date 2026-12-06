@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// RECOMP_GX_STATS=1 (or =<file>: also written there, flushed each line): where the GX (graphics) thread's time goes, per step, logged every 300
-// shown frames as ms per frame. Each step's time is its own (exclusive): a step that runs
-// inside another (a BP write that flushes a batch) is taken out of the outer one, so the
-// steps add up to the thread's time. Off (the default), each timer is one check of a bool.
-// For comparing the thread's cost with Dolphin's video thread, on the PC and on a phone (the
-// log is the same on Android).
+// Show graphics statistics (Config::showGxStats; RECOMP_GX_STATS=1, or =<file> to also write
+// them there, flushed per line): what the game and graphics threads do each frame, for finding
+// out why a game is slow. As Dolphin's on-screen statistics (VideoCommon/Statistics.cpp "Show
+// Statistics": draw calls, primitives, XF/CP/BP loads, display lists, streamed bytes, textures,
+// shaders, EFB peeks / pokes, draw dones, tokens; PerformanceMetrics.cpp: frame time and its
+// deviation, VPS, speed and max speed), plus where the time goes:
+// - the graphics (GX) thread, step by step (GxStep): each step's time is its own (exclusive):
+//   a step inside another (a BP write that flushes a batch) is taken out of the outer one, so the
+//   steps add up to the thread's time;
+// - the game thread: running the game's code, idle until its next event (how it keeps to real
+//   time, Dolphin's throttle), waiting for the graphics thread (GameWait).
+// Shown under the frame rate every 60 frames (about 2 s), logged every 300 with RECOMP_GX_STATS.
+// Off, each timer and counter is one check of a bool.
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <string>
 
+// the graphics thread's steps
 enum class GxStep : int
 {
-    Other,       // command parsing, CP / XF register loads, anything not below
+    Other,       // command parsing, anything not below
     Spin,        // waiting for commands, spinning (uses the core)
     Sleep,       // waiting for commands, asleep (doesn't)
     Lock,        // waiting for the CPU thread to let go of the GP (GX_SyncGPU's lock)
@@ -37,23 +46,60 @@ enum class GxStep : int
     Count
 };
 
+// what is counted (any thread), per frame unless noted
+enum class GxCount : int
+{
+    Draws,          // the game's draw commands (Dolphin's "Primitives")
+    Batches,        // draws handed to the GPU after joining them (Dolphin's "Draw calls")
+    Vertices,
+    VertexBytes,    // streamed to the GPU (Dolphin's "Vertex streamed")
+    IndexBytes,     // (Dolphin's "Index streamed")
+    XFUploads,      // the transform memory sent to the GPU
+    CommandBytes,   // FIFO bytes run (not display lists)
+    FifoRuns,
+    Idles,          // times the graphics thread ran out of commands
+    XFLoads, CPLoads, BPLoads,
+    DisplayLists,   // (Dolphin's "dlists called")
+    EfbCopies,      // to textures and into RAM
+    RamCopies,      // the copies into RAM written
+    RamWaits,       // the times those waited for the GPU
+    Kicks,          // work handed to the GPU early (Gfx_Kick)
+    EfbPeeks, EfbPokes,
+    DrawDones, Tokens,
+    TexturesCreated, TexturesUploaded,
+    ShadersCreated, // (not per frame: in the 60 frames)
+    Pipelines,      // Vulkan pipelines made (not per frame: in the 60 frames)
+    PipelinesAhead, // of those, made ahead of time on another thread (not per frame)
+    Count
+};
+
+// the game thread's waits
+enum class GameWait : int
+{
+    Idle,       // nothing to do until its next event (Sched_IdleWait: keeping to real time)
+    Graphics,   // for the graphics thread (GX_SyncGPU, the command ring full)
+    Count
+};
+
 namespace gxstats
 {
 extern bool g_on;
-extern thread_local bool t_gx;   // this is the GX thread (only it is timed)
+extern thread_local bool t_gx;   // this is the GX thread (only it is timed step by step)
+void SetShown(bool on);          // Show graphics statistics (timing on while it is)
+std::string Summary();           // the last numbers, for the screen ("" while off)
 void Switch(GxStep to, GxStep& previous);   // charges the time so far to the running step
 void Restore(GxStep previous);
-void SetShown(bool on);                      // Show graphics statistics (timing on while it is)
-std::string Summary();                       // the last numbers, for the screen ("" while off)
-void FrameShown();                           // counts a shown frame (any thread)
-void Tick();                                 // the GX thread, each loop: logs every 300 frames shown
-void Count(int what, uint32_t n);            // 0 draws, 1 batches, 2 vertices, 3 XF uploads,
-                                             // 4 command bytes run, 5 FIFO runs, 6 times idle,
-                                             // 7 copies into RAM written, 8 waits for them,
-                                             // 9 GPU kicks (Gfx_Kick), 10 pipelines made
+void FrameShown();                           // a frame was shown (any thread)
+void Tick();                                 // the GX thread, each loop: the numbers every 60 frames
+void AddWait(GameWait w, double ms);         // the game thread waited
+extern std::atomic<uint64_t> g_counts[(int)GxCount::Count];
+inline void Count(GxCount c, uint64_t n = 1)
+{
+    if (g_on) g_counts[(int)c].fetch_add(n, std::memory_order_relaxed);
+}
 }
 
-// Times its scope as `step` (and pauses the step it interrupted)
+// Times its scope as `step` on the GX thread (and pauses the step it interrupted)
 struct GxTimer
 {
     GxStep prev;
@@ -68,4 +114,22 @@ struct GxTimer
     }
     GxTimer(const GxTimer&) = delete;
     GxTimer& operator=(const GxTimer&) = delete;
+};
+
+// Times a wait of the game thread
+struct GameWaitTimer
+{
+    GameWait what;
+    bool on;
+    std::chrono::steady_clock::time_point t0;
+    explicit GameWaitTimer(GameWait w) : what(w), on(gxstats::g_on)
+    {
+        if (on) t0 = std::chrono::steady_clock::now();
+    }
+    ~GameWaitTimer()
+    {
+        if (on) gxstats::AddWait(what, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    GameWaitTimer(const GameWaitTimer&) = delete;
+    GameWaitTimer& operator=(const GameWaitTimer&) = delete;
 };

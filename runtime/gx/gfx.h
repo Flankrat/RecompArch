@@ -183,6 +183,25 @@ void Gfx_SetViewport(float x, float y, float w, float h);
 void Gfx_SetScissor(int x0, int y0, int x1, int y1);
 // the XF memory the vertex shaders read (t0), 0x680 floats; only when it changed
 void Gfx_SetXFMemory(const void* xf, uint32_t bytes);
+// A draw's fixed state, without the draw: the pipeline Gfx_DrawIndexed would make for it
+// (into a target of these formats; GfxFormat + 1, 0: no such target)
+struct GfxPipelineDesc
+{
+    GfxShader* vs = nullptr;
+    GfxShader* ps = nullptr;
+    GfxTopology topology = GfxTopology::Triangles;
+    GfxBlend blend;
+    GfxDepth depth;
+    GfxCull cull = GfxCull::None;
+    uint8_t colorFormat = 0, depthFormat = 0;
+    uint32_t stride = 0;   // bytes per vertex
+};
+// Makes that pipeline now, so the first draw with it doesn't wait for the driver to compile it
+// (Dolphin's ShaderCache::CompileMissingPipelines, from the pipelines a game used before). Any
+// thread, any time after Video_Init; nothing on backends without pipeline objects (Direct3D 11,
+// OpenGL: their drivers do this themselves). true: made, or it was there already
+bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d);
+
 // A batch of GX vertices (HostVertex, vertex_loader.h) and 32-bit indices
 void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vertexBytes, uint32_t stride, const uint32_t* indices,
                      uint32_t indexCount);
@@ -226,6 +245,7 @@ struct GfxBackend
     void (*unmapReadback)(GfxReadback*);
     void (*releaseReadback)(GfxReadback*);
     void (*kick)();
+    bool (*precompilePipeline)(const GfxPipelineDesc&);
     const char* (*shaderTag)(GfxStage);
     bool (*compileShader)(GfxStage, const std::string&, const char*, std::vector<uint8_t>&, std::string&);
     bool (*shaderCodeValid)(GfxStage, const std::vector<uint8_t>&);
@@ -247,7 +267,7 @@ struct GfxBackend
                                     ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_CopyTexture,     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
-                                    ns::Gfx_Kick, ns::Gfx_ShaderTag,                                                                     \
+                                    ns::Gfx_Kick, ns::Gfx_PrecompilePipeline, ns::Gfx_ShaderTag,                                                                   \
                                     ns::Gfx_CompileShader, ns::Gfx_ShaderCodeValid, ns::Gfx_CreateShader,                    \
                                     ns::Gfx_SetRenderTarget, ns::Gfx_SetViewport, ns::Gfx_SetScissor, ns::Gfx_SetXFMemory,  \
                                     ns::Gfx_DrawIndexed, ns::Gfx_DrawQuad, ns::Gfx_Present }

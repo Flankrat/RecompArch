@@ -319,6 +319,8 @@ void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 
 // (the driver sends what the context holds to the GPU; Dolphin's D3D backend: ExecuteCommandBuffer)
 void Gfx_Kick() { g_ctx->Flush(); }
+// (no pipeline objects: the driver builds its state when it is first used, cached by state object)
+bool Gfx_PrecompilePipeline(const GfxPipelineDesc&) { return false; }
 
 bool Gfx_Init()
 {

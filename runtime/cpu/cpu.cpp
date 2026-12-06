@@ -1120,6 +1120,7 @@ void Timebase_Init()
 
 static uint64_t HostTicks()
 {
+    if (!s_qpcFreq) return 0;   // (not started: FIFO playback has no game; the graphics statistics ask anyway)
     uint64_t d = Platform_PerfCounter() - s_qpcStart;
     uint64_t hi = d / s_qpcFreq;
     uint64_t lo = d % s_qpcFreq;

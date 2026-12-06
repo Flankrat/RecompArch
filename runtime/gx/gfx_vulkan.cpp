@@ -42,6 +42,7 @@
 #include <format>
 #include <functional>
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -994,9 +995,9 @@ VkPipelineCache s_pipeCache = VK_NULL_HANDLE;
 // or every 15 s while they keep coming (the writing on a thread of its own): an app on Android
 // may be ended without shutting down, so it isn't left to the end.
 std::filesystem::path PipelineCachePath() { return Platform_UserDir() / "shadercache" / "vulkan-pipeline-cache.bin"; }
-bool s_pipeCacheDirty = false;
+std::atomic<bool> s_pipeCacheDirty = false;   // (atomic: pipelines are also made on other threads)
 uint64_t s_pipeCacheSavedAt = 0;   // (Platform_TickMs)
-uint64_t s_lastPipelineAt = 0;     // the last new pipeline
+std::atomic<uint64_t> s_lastPipelineAt = 0;     // the last new pipeline
 
 // the data was made by this device (Dolphin's ValidatePipelineCache)
 bool PipelineCacheValid(const std::vector<uint8_t>& d)
@@ -1142,28 +1143,19 @@ struct PipelineKey
     uint32_t stride;
 };
 
-VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
-{
-    PipelineKey k;
-    memset(&k, 0, sizeof(k));
-    k.vs = d.vs;
-    k.ps = d.ps;
-    k.blend = d.blend;
-    k.depth = d.depth;
-    k.topology = quad ? (uint8_t)GfxTopology::QuadStrip : (uint8_t)d.topology;
-    k.cull = (uint8_t)d.cull;
-    k.colorFormat = s_color ? (uint8_t)s_color->format + 1 : 0;
-    k.depthFormat = s_depth ? (uint8_t)s_depth->format + 1 : 0;
-    k.stride = quad ? 0 : stride;
-    uint64_t key = HashOf(k);
-    if (auto it = s_pipelines.find(key); it != s_pipelines.end()) return it->second;
+std::mutex s_pipelineLock;   // s_pipelines: the recording thread, and pipelines made ahead (Gfx_PrecompilePipeline)
 
-    auto* vs = (VkShader*)d.vs;
-    auto* ps = (VkShader*)d.ps;
+// Makes the pipeline a key describes (any thread: the pipeline cache is internally synchronized)
+VkPipeline CreatePipeline(const PipelineKey& k)
+{
+    auto* vs = (VkShader*)k.vs;
+    auto* ps = (VkShader*)k.ps;
+    const bool quad = k.topology == (uint8_t)GfxTopology::QuadStrip;
+    const bool hasColor = k.colorFormat != 0, hasDepth = k.depthFormat != 0;
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs->module, "main" };
     stages[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, ps->module, "main" };
-    VkVertexInputBindingDescription bind{ 0, stride, VK_VERTEX_INPUT_RATE_VERTEX };
+    VkVertexInputBindingDescription bind{ 0, k.stride, VK_VERTEX_INPUT_RATE_VERTEX };
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     if (!quad)
     {
@@ -1174,49 +1166,49 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
     }
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = quad ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
-                  : d.topology == GfxTopology::Lines  ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-                  : d.topology == GfxTopology::Points ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
-                                                      : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+                  : k.topology == (uint8_t)GfxTopology::Lines  ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                  : k.topology == (uint8_t)GfxTopology::Points ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                                               : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
-    rs.depthClampEnable = s_depthClamp && !d.depth.clip;   // D3D11 DepthClipEnable = FALSE, unless the draw clips
+    rs.depthClampEnable = s_depthClamp && !k.depth.clip;   // D3D11 DepthClipEnable = FALSE, unless the draw clips
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = d.cull == GfxCull::Back ? VK_CULL_MODE_BACK_BIT : d.cull == GfxCull::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+    rs.cullMode = k.cull == (uint8_t)GfxCull::Back ? VK_CULL_MODE_BACK_BIT : k.cull == (uint8_t)GfxCull::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;   // GX front faces are clockwise on screen (Y down, as the viewport)
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-    ds.depthTestEnable = d.depth.test && s_depth;
-    ds.depthWriteEnable = d.depth.write && s_depth;
-    ds.depthCompareOp = (VkCompareOp)(d.depth.func & 7);   // GX's order is Vulkan's
+    ds.depthTestEnable = k.depth.test && hasDepth;
+    ds.depthWriteEnable = k.depth.write && hasDepth;
+    ds.depthCompareOp = (VkCompareOp)(k.depth.func & 7);   // GX's order is Vulkan's
     VkPipelineColorBlendAttachmentState att{};
-    att.colorWriteMask = d.blend.writeMask;   // (R, G, B, A bits as Vulkan's)
-    if (d.blend.enable && !(d.blend.logicEnable && s_caps.logicOp))
+    att.colorWriteMask = k.blend.writeMask;   // (R, G, B, A bits as Vulkan's)
+    if (k.blend.enable && !(k.blend.logicEnable && s_caps.logicOp))
     {
         att.blendEnable = VK_TRUE;
-        att.srcColorBlendFactor = ToVk(d.blend.srcColor);
-        att.dstColorBlendFactor = ToVk(d.blend.dstColor);
-        att.colorBlendOp = d.blend.colorOp == GfxBlendOp::RevSubtract ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
-        att.srcAlphaBlendFactor = ToVk(d.blend.srcAlpha);
-        att.dstAlphaBlendFactor = ToVk(d.blend.dstAlpha);
-        att.alphaBlendOp = d.blend.alphaOp == GfxBlendOp::RevSubtract ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
+        att.srcColorBlendFactor = ToVk(k.blend.srcColor);
+        att.dstColorBlendFactor = ToVk(k.blend.dstColor);
+        att.colorBlendOp = k.blend.colorOp == GfxBlendOp::RevSubtract ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
+        att.srcAlphaBlendFactor = ToVk(k.blend.srcAlpha);
+        att.dstAlphaBlendFactor = ToVk(k.blend.dstAlpha);
+        att.alphaBlendOp = k.blend.alphaOp == GfxBlendOp::RevSubtract ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
     }
     VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-    cb.logicOpEnable = d.blend.logicEnable && s_caps.logicOp;
-    cb.logicOp = (VkLogicOp)(d.blend.logicOp & 15);   // GX's order is Vulkan's
-    cb.attachmentCount = s_color ? 1 : 0;
+    cb.logicOpEnable = k.blend.logicEnable && s_caps.logicOp;
+    cb.logicOp = (VkLogicOp)(k.blend.logicOp & 15);   // GX's order is Vulkan's
+    cb.attachmentCount = hasColor ? 1 : 0;
     cb.pAttachments = &att;
     VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dy{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
     dy.dynamicStateCount = 2;
     dy.pDynamicStates = dyn;
-    VkFormat colorFormat = s_color ? s_color->vkFormat : VK_FORMAT_UNDEFINED;
+    VkFormat colorFormat = hasColor ? ToVk((GfxFormat)(k.colorFormat - 1)) : VK_FORMAT_UNDEFINED;
     VkPipelineRenderingCreateInfo ri{ VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
-    ri.colorAttachmentCount = s_color ? 1 : 0;
+    ri.colorAttachmentCount = hasColor ? 1 : 0;
     ri.pColorAttachmentFormats = &colorFormat;
-    ri.depthAttachmentFormat = s_depth ? s_depth->vkFormat : VK_FORMAT_UNDEFINED;
+    ri.depthAttachmentFormat = hasDepth ? ToVk((GfxFormat)(k.depthFormat - 1)) : VK_FORMAT_UNDEFINED;
     VkGraphicsPipelineCreateInfo pi{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     pi.pNext = &ri;
     pi.stageCount = 2;
@@ -1233,16 +1225,55 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
     VkPipeline p = VK_NULL_HANDLE;
     VkResult r;
     {
-        // (Show graphics statistics: the driver compiling a pipeline the cache doesn't have)
+        // (Show graphics statistics: the driver compiling a pipeline the cache doesn't have; timed
+        // on the graphics thread only)
         GxTimer t(GxStep::Pipeline);
-        gxstats::Count(10, 1);
+        gxstats::Count(GxCount::Pipelines);
         r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
     }
     if (r != VK_SUCCESS) LOG_ERROR("Vulkan: vkCreateGraphicsPipelines failed ({})", (int)r);
     s_pipeCacheDirty = true;
     s_lastPipelineAt = Platform_TickMs();
-    s_pipelines[key] = p;
     return p;
+}
+
+// The pipeline for a key, made now if there is none yet (made ahead on another thread meanwhile:
+// that one is used)
+VkPipeline FindOrCreatePipeline(const PipelineKey& k)
+{
+    uint64_t key = HashOf(k);
+    {
+        std::lock_guard lk(s_pipelineLock);
+        if (auto it = s_pipelines.find(key); it != s_pipelines.end()) return it->second;
+    }
+    VkPipeline p = CreatePipeline(k);
+    std::lock_guard lk(s_pipelineLock);
+    auto [it, added] = s_pipelines.emplace(key, p);
+    return it->second;   // (if another thread made it meanwhile, its pipeline; ours stays unused)
+}
+
+PipelineKey MakePipelineKey(GfxShader* vs, GfxShader* ps, const GfxBlend& blend, const GfxDepth& depth, GfxTopology topology, GfxCull cull,
+                            uint8_t colorFormat, uint8_t depthFormat, uint32_t stride)
+{
+    PipelineKey k;
+    memset(&k, 0, sizeof(k));   // (padding too: the key is hashed as bytes)
+    k.vs = vs;
+    k.ps = ps;
+    k.blend = blend;
+    k.depth = depth;
+    k.topology = (uint8_t)topology;
+    k.cull = (uint8_t)cull;
+    k.colorFormat = colorFormat;
+    k.depthFormat = depthFormat;
+    k.stride = topology == GfxTopology::QuadStrip ? 0 : stride;
+    return k;
+}
+
+VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
+{
+    return FindOrCreatePipeline(MakePipelineKey(d.vs, d.ps, d.blend, d.depth, quad ? GfxTopology::QuadStrip : d.topology, d.cull,
+                                                s_color ? (uint8_t)s_color->format + 1 : 0, s_depth ? (uint8_t)s_depth->format + 1 : 0,
+                                                stride));
 }
 
 void BeginRendering()
@@ -1404,6 +1435,18 @@ void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 // Submits the command buffers recorded so far and goes on in the next frame's (no wait), as
 // Dolphin's Vulkan backend's ExecuteCommandBuffer(submit_off_thread, wait_for_completion=false)
 void Gfx_Kick() { SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE); }
+
+bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d)
+{
+    if (!d.vs || !d.ps || !s_dev) return false;
+    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride);
+    {
+        std::lock_guard lk(s_pipelineLock);
+        if (s_pipelines.count(HashOf(k))) return true;
+    }
+    gxstats::Count(GxCount::PipelinesAhead);
+    return FindOrCreatePipeline(k) != VK_NULL_HANDLE;
+}
 
 void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth)
 {

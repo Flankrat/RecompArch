@@ -606,6 +606,7 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
     if (group >= 0x30 && group <= 0x60) reg = group;
     else if (group >= 0x70 && group <= 0x90) reg = group | (reg & 7);
     GxTimer t(GxStep::CPLoad);
+    gxstats::Count(GxCount::CPLoads);
     g_gx.cp[reg] = v;
     Render_OnCP(reg);
 }
@@ -616,6 +617,7 @@ void Render_FlushRamCopies();
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
     GxTimer t(GxStep::XFLoad);
+    gxstats::Count(GxCount::XFLoads);
     Render_Flush();
     for (uint32_t i = 0; i < count; i++)
     {
@@ -637,6 +639,7 @@ static void LoadIndexedXF(int array, uint32_t word)
     if (!PhysRangeOk(base + index * stride, 4 * size)) return;   // outside RAM: nothing to load
     const uint8_t* src = PhysPtr(base + index * stride);
     GxTimer t(GxStep::XFLoad);
+    gxstats::Count(GxCount::XFLoads);
     // only a change ends the batch: games load an object's matrices before each of its draws,
     // often the same ones again (Dolphin, XFStructs.cpp LoadIndexedXF: compared word by word,
     // XFMemWritten and the copy only if one differs)
@@ -652,6 +655,7 @@ static void LoadIndexedXF(int array, uint32_t word)
 
 void GX_PE_Finish()
 {
+    gxstats::Count(GxCount::DrawDones);
     std::lock_guard lk(s_peMutex);
     s_peFinishCount++;
     s_peFinishInt = true;
@@ -660,6 +664,7 @@ void GX_PE_Finish()
 
 void GX_PE_Token(uint16_t token, bool interrupt)
 {
+    gxstats::Count(GxCount::Tokens);
     std::lock_guard lk(s_peMutex);
     s_peToken = token;
     if (interrupt)
@@ -672,6 +677,7 @@ void GX_PE_Token(uint16_t token, bool interrupt)
 static void LoadBP(uint32_t word)
 {
     GxTimer t(GxStep::BP);
+    gxstats::Count(GxCount::BPLoads);
     uint32_t reg = word >> 24;
     uint32_t val = word & 0xFFFFFF;
     uint32_t mask = g_gx.bpMaskValue;
@@ -713,6 +719,7 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList);
 static uint32_t s_curDL = 0, s_curDLSize = 0;   // for diagnostics
 static void CallDisplayList(uint32_t addr, uint32_t size)
 {
+    gxstats::Count(GxCount::DisplayLists);
     s_curDL = addr;
     s_curDLSize = size;
     // a display list outside RAM (a corrupt command stream: NFS Hot Pursuit 2 called one at
@@ -899,8 +906,8 @@ static void ProcessFifo()
     s_runBase = s_fifoAppended - (int64_t)(s_fifo.size() - s_fifoPos);
     size_t used = RunCommands(s_fifo.data() + s_fifoPos, avail, false);
     s_fifoPos += used;
-    gxstats::Count(4, (uint32_t)used);
-    gxstats::Count(5, 1);
+    gxstats::Count(GxCount::CommandBytes, used);
+    gxstats::Count(GxCount::FifoRuns);
     GxTimer t(GxStep::FifoEnd);
     // everything appended has been read: executed, or waiting for the rest of a command
     s_streamDone.store(s_fifoAppended);
@@ -992,7 +999,7 @@ static void GpuThread()
         if (w == r)
         {
             GxTimer idle(GxStep::Spin);
-            gxstats::Count(6, 1);
+            gxstats::Count(GxCount::Idles);
             if (s_cpuWaiting.load()) s_cpuWake->Set();
             Gfx_ThreadDone(true);   // (idle: OpenGL's context to a thread that waits for it)
             // brief spin before sleeping: commands usually arrive in quick bursts
@@ -1034,6 +1041,7 @@ std::unique_lock<std::mutex> GX_SyncGPU()
 {
     if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
     Publish();
+    GameWaitTimer waiting(GameWait::Graphics);
     s_cpuWaiting++;
     while (s_ringR.load(std::memory_order_acquire) != s_localW)
     {
@@ -1093,6 +1101,7 @@ static void ToStream(const uint8_t* b, size_t n)
             size_t part = std::min<size_t>(n, RING_SIZE / 2);
             while (s_localW + part - s_ringR.load(std::memory_order_acquire) > RING_SIZE)
             {
+                GameWaitTimer waiting(GameWait::Graphics);
                 Publish();
                 s_gpuWake->Set();
                 s_cpuWaiting++;

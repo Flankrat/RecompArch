@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <type_traits>
 #include <thread>
+#include <unordered_set>
 #include <deque>
 #include <condition_variable>
 #include <atomic>
@@ -228,6 +229,7 @@ extern int g_shaderMode;
 static void StartShaderWorkers();
 static void StartUbershaders();
 static void PreloadShaders();
+static void StartPipelinesAhead();
 
 // ------------------------------------------------------------------ TMEM (palettes)
 static uint8_t s_tmem[1024 * 1024];
@@ -291,6 +293,7 @@ static void ReleaseTex(TexEntry& e)
 
 static void CreateTexture(TexEntry& e, uint32_t w, uint32_t h, uint32_t levels, const uint32_t* const* data, bool renderTarget)
 {
+    gxstats::Count(GxCount::TexturesCreated);
     e.tex = Gfx_CreateTexture(w, h, levels, GfxFormat::RGBA8, renderTarget ? GfxTex_RenderTarget : 0, (const void* const*)data);
     e.w = w;
     e.h = h;
@@ -495,6 +498,7 @@ void Renderer_Init()
     StartUbershaders();
     PreloadShaders();
     s_ready = true;
+    StartPipelinesAhead();   // (when the game is known already: Renderer_SetGame)
 }
 
 // ------------------------------------------------------------------ state -> keys
@@ -729,6 +733,126 @@ static void PreloadShaders()
     if (nv || np) LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders in {} ms", nv, np, Platform_TickMs() - t0);
 }
 
+// ------------------------------------------------------------------ pipelines made ahead
+// Dolphin's ShaderCache keeps a file per game of every pipeline the game drew with (its
+// "<game id>.uidcache": AppendGXPipelineUID), and at start makes them all on worker threads
+// (CompileMissingPipelines) before the game needs them. Shaders alone aren't enough on Vulkan:
+// the driver compiles the shaders again into each pipeline (a combination of shaders, blending,
+// depth and culling), and that compile was the hitch the first time an effect showed. The
+// pipeline cache on disk (gfx_vulkan.cpp) makes a pipeline made before quick to make again,
+// but only when asked for; this asks for them at start instead of mid-game.
+// shadercache/pipelines_<game id>.bin: a header, then a PipelineRecord per pipeline, in the order
+// the game first drew with them (so the first scenes' are made first)
+struct PipelineRecord
+{
+    VSKey vk;
+    PSKey pk;
+    GfxBlend blend;
+    GfxDepth depth;
+    uint8_t cull;
+    uint8_t pad[3];
+};
+struct PipelineFileHeader { char magic[4]; uint32_t version, vsKey, psKey, record; };
+static const PipelineFileHeader kPipelineHeader = { { 'R', 'P', 'I', 'P' }, 1, sizeof(VSKey), sizeof(PSKey), sizeof(PipelineRecord) };
+static std::string s_gameId;                    // Renderer_SetGame
+static std::unordered_set<uint64_t> s_pipelinesSeen;   // (the recording thread's) records in the file
+static std::filesystem::path s_pipelineFile;
+static bool s_pipelinesStarted = false;
+
+static uint64_t HashBytes(const void* p, size_t n)
+{
+    uint64_t h = 1469598103934665603ull;   // FNV-1a
+    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)p)[i]) * 1099511628211ull;
+    return h;
+}
+
+// Reads the game's file, keeps what it has (so it isn't appended twice), and makes those
+// pipelines on worker threads. On the thread that starts the game, before the graphics thread
+// runs (the shader maps are read here, and that thread changes them)
+static void StartPipelinesAhead()
+{
+    if (s_pipelinesStarted || s_gameId.empty() || !s_ready) return;
+    s_pipelinesStarted = true;
+    s_pipelineFile = ShaderCacheDir() / std::format("pipelines_{}.bin", s_gameId);
+    std::vector<PipelineRecord> records;
+    if (FILE* f = _wfopen(s_pipelineFile.c_str(), L"rb"))
+    {
+        PipelineFileHeader h;
+        if (fread(&h, sizeof(h), 1, f) == 1 && !memcmp(&h, &kPipelineHeader, sizeof(h)))
+        {
+            PipelineRecord r;
+            while (fread(&r, sizeof(r), 1, f) == 1)
+                if (s_pipelinesSeen.insert(HashBytes(&r, sizeof(r))).second) records.push_back(r);
+        }
+        fclose(f);
+        // (another version's layout: started again; its pipelines are made as the game draws them)
+        if (records.empty()) std::filesystem::remove(s_pipelineFile);
+    }
+    // the shaders were made by PreloadShaders; a record whose shader isn't made yet (compiling
+    // in the background, or not cached) is left to be made when it's drawn
+    std::vector<GfxPipelineDesc> descs;
+    for (const PipelineRecord& r : records)
+    {
+        auto v = s_vsCache.find(r.vk);
+        auto p = s_psCache.find(r.pk);
+        if (v == s_vsCache.end() || p == s_psCache.end() || !v->second || !p->second) continue;
+        GfxPipelineDesc d;
+        d.vs = v->second;
+        d.ps = p->second;
+        d.blend = r.blend;
+        d.depth = r.depth;
+        d.cull = (GfxCull)r.cull;
+        d.topology = GfxTopology::Triangles;                   // (as Flush draws)
+        d.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;         // the EFB's (InitDevice)
+        d.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
+        d.stride = sizeof(HostVertex);
+        descs.push_back(d);
+    }
+    if (descs.empty()) return;
+    LOG_INFO("pipelines: making {} of {}'s pipelines ahead ({} recorded)", descs.size(), s_gameId, records.size());
+    // two threads below normal priority: the game starts meanwhile, and a pipeline it needs
+    // before they get to it is made on the spot as before
+    auto list = std::make_shared<std::vector<GfxPipelineDesc>>(std::move(descs));
+    auto next = std::make_shared<std::atomic<size_t>>(0);
+    auto left = std::make_shared<std::atomic<int>>(2);
+    uint64_t t0 = Platform_TickMs();
+    for (int t = 0; t < 2; t++)
+        std::thread([list, next, left, t0] {
+            Thread_SetPriority(ThreadPriority::BelowNormal);
+            for (size_t i; (i = next->fetch_add(1)) < list->size();) Gfx_PrecompilePipeline((*list)[i]);
+            if (left->fetch_sub(1) == 1) LOG_INFO("pipelines: {} made ahead in {} ms", list->size(), Platform_TickMs() - t0);
+        }).detach();
+}
+
+// The game whose pipelines to remember (main.cpp Video_ApplyGameSettings: the game, or a FIFO
+// recording's); made ahead now if the renderer is up, else at the end of Renderer_Init
+void Renderer_SetGame(const std::string& gameId)
+{
+    s_gameId = gameId;
+    StartPipelinesAhead();
+}
+
+// A draw's pipeline, appended to the game's file if it's new (Dolphin's AppendGXPipelineUID)
+static void RememberPipeline(const VSKey& vk, const PSKey& pk, const GfxDraw& draw)
+{
+    if (s_pipelineFile.empty()) return;
+    PipelineRecord r;
+    memset(&r, 0, sizeof(r));
+    r.vk = vk;
+    r.pk = pk;
+    r.blend = draw.blend;
+    r.depth = draw.depth;
+    r.cull = (uint8_t)draw.cull;
+    if (!s_pipelinesSeen.insert(HashBytes(&r, sizeof(r))).second) return;
+    bool fresh = !std::filesystem::exists(s_pipelineFile);
+    if (FILE* f = _wfopen(s_pipelineFile.c_str(), L"ab"))
+    {
+        if (fresh) fwrite(&kPipelineHeader, sizeof(kPipelineHeader), 1, f);
+        fwrite(&r, sizeof(r), 1, f);
+        fclose(f);
+    }
+}
+
 // --precompile-shaders <dir>: compiles every key in <dir>/*_keys.bin that has no code yet,
 // with no window or device. Packages ship this cache, so players never depend on the
 // system's HLSL compiler for the shaders it covers (Wine's differs from Microsoft's).
@@ -802,6 +926,7 @@ static GfxShader* GetShader(const K& k, std::unordered_map<K, GfxShader*, KeyHas
     std::string src = gen(k);
     RememberKey(keyFile, k);
     std::vector<uint8_t> code;
+    gxstats::Count(GxCount::ShadersCreated);
     if (LoadCachedCode(src, stage, code))
         return cache[k] = Gfx_CreateShader(stage, code);
     if (!g_asyncShaders)
@@ -1205,6 +1330,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         lh = std::max(1u, lh / 2);
     }
     CreateTexture(e, w, h, levels, ptrs.data(), false);
+    gxstats::Count(GxCount::TexturesUploaded);
     if (g_dumpTextures)
     {
         uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
@@ -1679,7 +1805,7 @@ static void Flush()
     if (s_xfDirty)
     {
         GxTimer t(GxStep::XFUpload);
-        gxstats::Count(3, 1);
+        gxstats::Count(GxCount::XFUploads);
         Gfx_SetXFMemory(g_gx.xfmem, 0x680 * 4);
         s_xfDirty = false;
     }
@@ -1900,10 +2026,13 @@ static void Flush()
     }
     {
         GxTimer t(GxStep::Submit);
-        gxstats::Count(1, 1);
+        gxstats::Count(GxCount::Batches);
+        gxstats::Count(GxCount::VertexBytes, s_verts.size() * sizeof(HostVertex));
+        gxstats::Count(GxCount::IndexBytes, s_indices.size() * 4);
         Gfx_DrawIndexed(draw, s_verts.data(), (uint32_t)(s_verts.size() * sizeof(HostVertex)), sizeof(HostVertex), s_indices.data(),
                         (uint32_t)s_indices.size());
     }
+    if (!uber) RememberPipeline(vk, pk, draw);
     s_drawCalls++;
     OnBatchDrawn();
     if (Capturing())
@@ -2023,8 +2152,8 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
 {
     if (!s_ready) return;
     GxTimer drawTimer(GxStep::Indices);
-    gxstats::Count(0, 1);
-    gxstats::Count(2, count);
+    gxstats::Count(GxCount::Draws);
+    gxstats::Count(GxCount::Vertices, count);
     uint32_t comps = VertexLoader_Components(layout);
     Topo topo = prim == 5 || prim == 6 ? Topo::Line : prim == 7 ? Topo::Point : Topo::Tri;
     if (!s_indices.empty() && (topo != s_topo || comps != s_batchComponents))
@@ -2413,6 +2542,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     }
     if (!s_ramXfbTex) return;
     Gfx_UpdateTexture(s_ramXfbTex, rgba.data(), w * 4);
+    gxstats::Count(GxCount::TexturesUploaded);
     Gfx_Present(s_ramXfbTex, 0, 0, 1, 1, 1);
     g_framesPresented++;
     CountShown();
@@ -2463,7 +2593,7 @@ static const bool s_copyKicks = [] {
 
 static void Kick()
 {
-    gxstats::Count(9, 1);
+    gxstats::Count(GxCount::Kicks);
     Gfx_Kick();
 }
 
@@ -2493,7 +2623,7 @@ static void OnBatchDrawn()
 static void WriteRamCopy(PendingRamCopy& pc)
 {
     GxTimer writeTimer(GxStep::RamWrite);
-    gxstats::Count(7, 1);
+    gxstats::Count(GxCount::RamCopies);
     const uint8_t* data = nullptr;
     uint32_t pitch = 0;
     uint32_t texFmt = GXTex_CopyTexFormat(pc.fmt);
@@ -2535,7 +2665,7 @@ static void WriteRamCopy(PendingRamCopy& pc)
 static void FlushRamCopies()
 {
     if (s_pendingRamCopies.empty()) return;
-    gxstats::Count(8, 1);
+    gxstats::Count(GxCount::RamWaits);
     for (PendingRamCopy& pc : s_pendingRamCopies) WriteRamCopy(pc);
     s_pendingRamCopies.clear();
 }
@@ -2603,6 +2733,7 @@ static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
 static void DoEFBCopy()
 {
     GxTimer copyTimer(GxStep::EfbCopy);
+    gxstats::Count(GxCount::EfbCopies);
     uint32_t ctl = BP(0x52);
     uint32_t src = BP(0x49), size = BP(0x4A);
     int sx = src & 0x3FF, sy = (src >> 10) & 0x3FF;
@@ -2828,6 +2959,7 @@ static void EFBPeek_FrameEnd()
 // Game thread (MMIO); no GPU access.
 uint32_t EFB_Read32(uint32_t ea)
 {
+    gxstats::Count(GxCount::EfbPeeks);
     s_peekIdleFrames = 0;
     uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
     if (x >= EFB_W || y >= EFB_H) return 0;
@@ -2841,7 +2973,7 @@ uint32_t EFB_Read32(uint32_t ea)
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
-void EFB_Write32(uint32_t, uint32_t) {}
+void EFB_Write32(uint32_t, uint32_t) { gxstats::Count(GxCount::EfbPokes); }
 
 // ------------------------------------------------------------------ live settings
 // Internal resolution and texture packs change while the game plays, as in Dolphin (they

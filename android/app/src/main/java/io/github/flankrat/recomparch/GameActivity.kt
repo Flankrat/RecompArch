@@ -361,6 +361,11 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
             // the frame rate, and the graphics statistics under it (Show graphics statistics)
             val text = listOf(fpsLine, stats).filter { it.isNotEmpty() }.joinToString("\n")
+            // (the statistics are 8 lines: smaller and monospaced, so they fit a phone's height
+            // over the game and their numbers line up from one update to the next)
+            val small = stats.isNotEmpty()
+            fpsView.textSize = if (small) 11f else 14f
+            fpsView.typeface = if (small) android.graphics.Typeface.MONOSPACE else android.graphics.Typeface.DEFAULT
             fpsView.text = text
             fpsView.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
             fpsView.postDelayed(this, 500)

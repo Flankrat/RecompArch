@@ -147,6 +147,7 @@ void Gfx_StartReadback(GfxReadback* r, GfxTexture* src) { s_gfx->startReadback(r
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch, bool wait) { return s_gfx->mapReadback(r, data, pitch, wait); }
 void Gfx_UnmapReadback(GfxReadback* r) { s_gfx->unmapReadback(r); }
 void Gfx_Kick() { s_gfx->kick(); }
+bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d) { return s_gfx && s_gfx->precompilePipeline(d); }
 void Gfx_ReleaseReadback(GfxReadback* r) { if (r) s_gfx->releaseReadback(r); }
 // Compiling shaders needs no device: before Video_Init (--precompile-shaders, which the
 // release packaging runs to fill the shipped shader cache, has no window) the platform's usual

@@ -56,6 +56,8 @@ static int s_testCrashAfter = 0;
 // takes the recorded game's settings; before, recordings played with none of them).
 void Video_ApplyGameSettings(const std::string& gameId)
 {
+    // the pipelines it drew with before are made ahead (gx/renderer.cpp StartPipelinesAhead)
+    { void Renderer_SetGame(const std::string&); Renderer_SetGame(gameId); }
     // the colour a vertex without one gets, where Dolphin's settings give the game one (it is
     // white otherwise: Super Mario Sunshine wants black)
     uint32_t mc;
