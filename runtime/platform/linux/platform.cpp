@@ -176,6 +176,20 @@ bool Platform_ExecProgram(const fs::path& exe, const std::vector<std::string>& a
     return false;
 }
 
+// Not on Linux yet: the Xbox games' programs are Windows programs (runtime/external.cpp starts
+// them with Platform_ExecProgram there)
+PlatformChild* Platform_StartProgram(const fs::path& exe, const std::vector<std::string>&, const fs::path&,
+                                     const std::string&, const std::string&, bool, std::string& error)
+{
+    error = "cannot start " + exe.string() + " next to this program on this system";
+    return nullptr;
+}
+void* Platform_SharedMemoryCreate(size_t, std::string&, std::string& error)
+{
+    error = "no shared memory on this system";
+    return nullptr;
+}
+
 struct PlatformChild
 {
     pid_t pid;   // also its process group (setsid): stopping the group stops what it started
@@ -613,3 +627,6 @@ void Platform_ErrorBox(const std::string& title, const std::string& text)
         fprintf(stderr, "%s: %s\n", title.c_str(), text.c_str());
 #endif
 }
+
+bool Platform_ChildInFront(PlatformChild*) { return false; }
+void Platform_ChildClose(PlatformChild* child) { kill(-child->pid, SIGTERM); }

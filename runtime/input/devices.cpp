@@ -140,7 +140,10 @@ float PadValue(const PadState& p, const std::string& input)
     return 0.0f;
 }
 
-bool KeyboardActive() { return Window_Focused() || s_launcherFocused; }
+// (s_otherFocused: an Xbox game's own window, in front while this process bridges its
+// controllers: runtime/external.cpp)
+std::atomic<bool> s_otherFocused{ false };
+bool KeyboardActive() { return Window_Focused() || s_launcherFocused || s_otherFocused; }
 
 // the keyboard's inputs: letters, digits and the named keys of config.ini [Keyboard]
 const std::vector<std::string>& KeyNames()
@@ -277,6 +280,7 @@ std::string Devices_Describe(const std::string& device)
 }
 
 void Devices_SetLauncherFocused(bool focused) { s_launcherFocused = focused; }
+void Devices_SetOtherProgramFocused(bool focused) { s_otherFocused = focused; }
 
 void Devices_DetectStart(const std::vector<std::string>& devices)
 {

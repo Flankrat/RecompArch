@@ -335,7 +335,7 @@ int main(int argc, char** argv)
     {
         std::string error;
         CrashReport_SessionEnd();   // this program's part ends here (the other one has its own log)
-        External_Run(*rel, dataDir, error);
+        External_Run(*rel, dataDir, hubChild, error);
         FATAL("Cannot start the game: {}", error);
     }
     {

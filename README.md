@@ -126,7 +126,10 @@ them.
 GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs in a program of
 its own in the folder's `cores/` (see [Licence](#licence)): Play starts it with the
 installed game and the launcher's settings. Its own settings overlay (F4 in an Xbox 360
-game) has everything else.
+game) has everything else. On Windows the hub keeps reading the controllers for it: each
+player's PC controller is that player's Xbox controller, and Options > Controllers > Xbox
+Controllers maps a port to any controller or the keyboard, with profiles per game; the
+hotkeys for fullscreen and stop work too.
 
 (Developers: a build from source puts the same hub in `out/` and builds games' code next to
 it, see [Building](#building).)
@@ -543,8 +546,10 @@ GPL-2.0-only). Parts of the GameCube/Wii runtime are ported from or closely foll
 AX audio HLE, the TEV/lighting/fog shader formulas, VI timing and DSP/IOS behaviour.
 Thanks to the Dolphin team.
 
-**Exception: `cores/x360/`, `recipes/x360/` and `cores/xbox/` are under the MIT licence**
-(their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT template). The Xbox 360 runtime contains Apache-2.0 code, which can't be
+**Exception: `cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the
+MIT licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
+template; `cores/bridge/` is the layout of the shared memory through which the hub hands those
+programs their controllers: plain data, no code of either side). The Xbox 360 runtime contains Apache-2.0 code, which can't be
 combined with GPL-2.0-only code in one program, so Xbox and Xbox 360 games are separate
 programs that the launcher only starts, and their files never take code from the rest of
 RecompArch.

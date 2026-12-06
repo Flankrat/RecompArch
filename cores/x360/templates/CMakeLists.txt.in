@@ -17,6 +17,8 @@ else()
     add_executable(@RX_NAME@ src/main.cpp)
 endif()
 rexglue_setup_target(@RX_NAME@)
+# RecompArch's pad bridge driver (cores/x360/host) and the bridge's layout (cores/bridge)
+target_include_directories(@RX_NAME@ PRIVATE "@RX_HOST_DIR@" "@RX_BRIDGE_DIR@")
 # into the folder RecompArch's launcher starts it from (RECOMP_X360_OUT_DIR); $<0:> keeps a
 # multi-config generator from adding a Release/ or Debug/ folder. The SDK copies its runtime
 # libraries next to the program (TARGET_FILE_DIR), so they follow it there.

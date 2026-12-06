@@ -28,6 +28,9 @@ void Devices_Update();
 // The keyboard counts only while one of our windows is in front: the game's
 // (Window_Focused), or the launcher's while it shows the mapping window (set by the launcher)
 void Devices_SetLauncherFocused(bool focused);
+// ... or another program's window that this one reads controllers for (an Xbox game's program,
+// runtime/external.cpp: this process has no window of its own then)
+void Devices_SetOtherProgramFocused(bool focused);
 
 // Detecting inputs for a binding (the mapping window's "press a button"), as Dolphin's
 // ControllerInterface::InputDetector: Start with the devices to listen to (the controller's

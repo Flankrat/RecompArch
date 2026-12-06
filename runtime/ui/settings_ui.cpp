@@ -14,6 +14,7 @@
 #include "../input/motion.h"
 #include "../input/mapping.h"
 #include "../input/gc_mapping.h"
+#include "../input/xbox_mapping.h"
 #include "../input/wii_mapping.h"
 #include "mods_ui.h"
 #include "ui_console.h"
@@ -475,9 +476,21 @@ void InputTab(SettingsHost host)
     Check(host, "Rumble", c.rumble, false, "Vibrate the controller when the game rumbles.");
     if (ExternalGame())
     {
+        // (its own program gets four Xbox controllers from this one: runtime/external.h)
         ImGui::Spacing();
-        ImGui::TextDisabled("Controllers work like an Xbox 360 controller. Keyboard keys are set in the game's own");
-        ImGui::TextDisabled("settings (F4 in game).");
+        ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
+        ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        if (Config_Layered() || host == SettingsHost::InGame)
+        {
+            ImGui::SeparatorText("Controller profiles for this game");
+            ImGui::TextDisabled("A profile saved in Options > Controllers that this game uses instead of the port's own mapping.");
+            for (int i = 0; i < 4; i++)
+            {
+                ImGui::PushID(300 + i);
+                ProfileCombo(host, std::format("Player {} Xbox controller", i + 1).c_str(), XboxPad_Kind(), i, c.xboxProfile[i]);
+                ImGui::PopID();
+            }
+        }
         return;
     }
     bool ps = Pad_PlayStation(0);   // PlayStation button names for a DualSense / DualShock

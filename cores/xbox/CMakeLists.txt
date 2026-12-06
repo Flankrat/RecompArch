@@ -49,8 +49,11 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/lic
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
 # No game needed: the toolkit's libraries build and link with this project
-add_executable(recomparch_xbox_check selftest/main.c)
-target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel)
+add_executable(recomparch_xbox_check selftest/main.c host/pad_bridge.c)
+# (xboxrecomp's input layer too: the self-test reads the pad bridge through it, as a game does)
+target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
+target_include_directories(recomparch_xbox_check PRIVATE "${RECOMPARCH_ROOT}/cores/bridge"
+                           "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 
 include(game.cmake)
 # the programs' icons from their games (RecompArch's cmake/game_icon.cmake); the resource

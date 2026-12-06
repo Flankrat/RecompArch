@@ -4,11 +4,22 @@
 #include "config.h"
 #include "game.h"
 #include "log.h"
+#include "input/devices.h"
+#include "input/gamepad.h"
+#include "input/hotkeys.h"
+#include "input/mapping.h"
+#include "input/xbox_mapping.h"
 #include "install/releases.h"
 #include "platform/platform.h"
+#define RA_BRIDGE_DATA_ONLY   // (only the block's layout: this side writes it)
+#include "../cores/bridge/recomparch_pad_bridge.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -27,7 +38,7 @@ bool External_ProgramBuilt(const GameInfo& game)
     return Game_IsExternal(&game) && fs::is_regular_file(External_ProgramPath(game), ec);
 }
 
-std::vector<std::string> External_Args(const GameInfo& game, const fs::path& data)
+std::vector<std::string> External_Args(const GameInfo& game, const fs::path& data, bool bridged)
 {
     std::vector<std::string> a;
     auto b = [](bool v) { return v ? "true" : "false"; };
@@ -48,6 +59,9 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         a.push_back("--gpu.resolution_scale_x=" + std::to_string(scale));
         a.push_back("--gpu.resolution_scale_y=" + std::to_string(scale));
         a.push_back(std::string("--hid.vibration=") + b(c.rumble));
+        // controllers from this program's pad bridge (cores/x360/host/pad_bridge_driver.h)
+        // instead of ReXGlue's own SDL3 driver, which would see the same controllers twice
+        if (bridged) a.push_back("--hid.drivers=recomparch");
         // saves, logs and its config next to this program's own files when those aren't next
         // to the exe (Linux AppImage: the exe's folder is read-only)
         fs::path user = Platform_UserDir(), exeDir = Platform_ExeDir();
@@ -67,21 +81,199 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
     return a;
 }
 
-bool External_Run(const GameRelease& release, const fs::path& data, std::string& error)
+namespace
+{
+// RECOMP_BRIDGE_TEST="<buttons hex>:<lx>:<ly>:<lt>": port 1 holds this instead of what the
+// controllers do, the other ports are empty, and the rumble the game sends back is logged
+// (tools: the cores' self-tests read it back). Not for players.
+bool TestPad(int port, XboxPadState& s)
+{
+    const char* t = getenv("RECOMP_BRIDGE_TEST");
+    if (!t) return false;
+    s = XboxPadState{};
+    if (port == 0)
+    {
+        unsigned buttons = 0;
+        int lx = 0, ly = 0, lt = 0;
+        sscanf(t, "%x:%d:%d:%d", &buttons, &lx, &ly, &lt);
+        s.connected = true;
+        s.buttons = (uint16_t)buttons;
+        s.lx = (int16_t)lx;
+        s.ly = (int16_t)ly;
+        s.lt = (uint8_t)lt;
+    }
+    return true;
+}
+
+// The pad bridge (cores/bridge/recomparch_pad_bridge.h): starts the game's program next to this
+// process and, while it runs, writes its four Xbox controllers from the controller mappings
+// (input/xbox_mapping.h) about every 3 ms, passes its rumble to the controllers, and acts on the
+// hotkeys and the hub's commands that apply to it. Ends this process with the program's exit
+// code when it ends. Returns only when the program couldn't be started (error says why).
+bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std::string>& args, const fs::path& work,
+                bool hubChild, std::string& error)
+{
+    std::string name;
+    auto* b = (RaBridge*)Platform_SharedMemoryCreate(sizeof(RaBridge), name, error);
+    if (!b) return false;
+    b->magic = RA_BRIDGE_MAGIC;
+    b->version = RA_BRIDGE_VERSION;
+    bool test = getenv("RECOMP_BRIDGE_TEST") != nullptr;
+    PlatformChild* child = Platform_StartProgram(exe, args, work, RA_BRIDGE_ENV, name, test, error);
+    if (!child) return false;
+    LOG_INFO("{}: reading its controllers for it (Options > Controllers > Xbox Controllers){}", game.title,
+             test ? " [test pad]" : "");
+    if (hubChild) Platform_ParentSend("@@hub state running");
+
+    const ControllerKind& hk = Hotkeys_Kind();
+    bool held[8] = {};
+    std::set<std::string> told;   // hotkeys that don't apply here, said once each
+    XboxPadState last[RA_BRIDGE_PORTS];
+    uint32_t packet[RA_BRIDGE_PORTS] = {};
+    uint16_t rumble[RA_BRIDGE_PORTS][2] = {};
+    std::chrono::steady_clock::time_point closeAsked{};
+    auto command = [&](uint32_t cmd) {
+        b->command = cmd;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        b->command_seq = b->command_seq + 1;
+    };
+    auto close = [&] {
+        LOG_INFO("{}: asking it to close", game.title);
+        Platform_ChildClose(child);
+        if (closeAsked == std::chrono::steady_clock::time_point{}) closeAsked = std::chrono::steady_clock::now();
+    };
+
+    PlatformEvent wake;
+    Platform_TimerThreadSetup();   // (waits of a few ms that are kept, also while minimized)
+    for (;;)
+    {
+        int code = 0;
+        if (Platform_ChildDone(child, code))
+        {
+            Gamepad_StopRumble();
+            LOG_INFO("{} ended (exit code {})", game.title, code);
+            Platform_ExitProcess(code);
+        }
+        // the keyboard counts while the game's window is in front (this process has none)
+        Devices_SetOtherProgramFocused(Platform_ChildInFront(child));
+
+        for (int port = 0; port < RA_BRIDGE_PORTS; port++)
+        {
+            XboxPadState s;
+            if (!TestPad(port, s)) s = XboxMapping_Read(port);
+            const XboxPadState& o = last[port];
+            if (s.connected != o.connected || s.buttons != o.buttons || s.lt != o.lt || s.rt != o.rt || s.lx != o.lx ||
+                s.ly != o.ly || s.rx != o.rx || s.ry != o.ry)
+                packet[port]++;
+            last[port] = s;
+            // the seqlock write: odd while the state changes, so a reader retries
+            RaBridgePad& p = b->pad[port];
+            p.seq = p.seq + 1;
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            p.state.connected = s.connected;
+            p.state.packet = packet[port];
+            p.state.buttons = s.buttons;
+            p.state.lt = s.lt;
+            p.state.rt = s.rt;
+            p.state.lx = s.lx;
+            p.state.ly = s.ly;
+            p.state.rx = s.rx;
+            p.state.ry = s.ry;
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            p.seq = p.seq + 1;
+            // the game's rumble, when it changed
+            uint16_t lo = p.rumble_low, hi = p.rumble_high;
+            if (lo != rumble[port][0] || hi != rumble[port][1])
+            {
+                rumble[port][0] = lo;
+                rumble[port][1] = hi;
+                if (test) LOG_INFO("bridge test: port {} rumble {} {}", port + 1, lo, hi);
+                else XboxMapping_Rumble(port, lo, hi);
+            }
+        }
+        b->heartbeat = b->heartbeat + 1;
+
+        // the hotkeys that apply to these games (as hotkeys.cpp's, which needs our renderer)
+        if (!test && !Gamepad_Scripted())
+        {
+            const Mapping m = Mapping_InUse(hk, 0);
+            for (size_t i = 0; i < hk.controls.size() && i < 8; i++)
+            {
+                bool on = Mapping_Value(m, (int)i) > 0.5f;
+                bool pressed = on && !held[i];
+                held[i] = on;
+                if (!pressed) continue;
+                std::string key = hk.controls[i].key;
+                if (key == "fullscreen") command(RA_CMD_FULLSCREEN);
+                else if (key == "stop") close();
+                else if (told.insert(key).second)
+                    LOG_INFO("hotkey {}: not available in {} (its own program)", key, game.title);
+            }
+        }
+        // the hub's commands (hub_link.h) that apply to these games
+        if (hubChild)
+            for (const std::string& cmd : Platform_ParentLines())
+            {
+                LOG_INFO("hub: {}", cmd);
+                if (cmd == "stop") close();
+                else if (cmd == "fullscreen") command(RA_CMD_FULLSCREEN);
+                else if (cmd == "reload-controllers") Mapping_ReloadAll();
+                else if (cmd == "reload-config")
+                {
+                    Config n;
+                    if (Config_ReadInUse(n))
+                    {
+                        g_config.rumble = n.rumble;
+                        for (int i = 0; i < 4; i++)
+                        {
+                            g_config.controllerType[i] = n.controllerType[i];
+                            Mapping_SetGameProfile(XboxPad_Kind(), i, n.xboxProfile[i]);
+                        }
+                    }
+                }
+            }
+        // a game that doesn't close when asked is stopped after 5 s (as the hub stops ours)
+        if (closeAsked != std::chrono::steady_clock::time_point{} &&
+            std::chrono::steady_clock::now() - closeAsked > std::chrono::seconds(5))
+        {
+            LOG_INFO("{}: didn't close, stopping it", game.title);
+            Platform_ChildStop(child);
+            closeAsked = std::chrono::steady_clock::now() + std::chrono::hours(24);   // (once)
+        }
+        Platform_TimerWait(wake, 30000);   // 3 ms (100 ns units)
+    }
+}
+}   // namespace
+
+bool External_Run(const GameRelease& release, const fs::path& data, bool hubChild, std::string& error)
 {
     const GameInfo& game = *release.gameInfo;
     fs::path exe = External_ProgramPath(game);
-    if (!External_ProgramBuilt(game))
+    if (const char* t = getenv("RECOMP_BRIDGE_TEST_PROGRAM")) exe = t;   // (tests: another program in its place)
+    else if (!External_ProgramBuilt(game))
     {
         error = std::string(game.title) + " runs in its own program, which is not built: " + exe.string() +
                 " is missing (see docs/adding-a-game.md, " + (strcmp(game.core, "core_x360") == 0 ? "cores/x360" : "cores/xbox") +
                 ").";
         return false;
     }
-    std::vector<std::string> args = External_Args(game, data);
+    // the pad bridge where it exists (Windows: the Xbox programs are Windows programs);
+    // RECOMP_NO_PAD_BRIDGE=1: the program reads the controllers itself, as before
+#ifdef _WIN32
+    bool bridged = !getenv("RECOMP_NO_PAD_BRIDGE");
+#else
+    bool bridged = false;
+#endif
+    std::vector<std::string> args = External_Args(game, data, bridged);
     std::string line;
     for (auto& s : args) line += " " + s;
     LOG_INFO("starting {} ({} {}):{}", exe.string(), game.title, release.name, line);
     fs::path work = strcmp(game.core, "core_xbox") == 0 ? data : exe.parent_path();
+    if (bridged)
+    {
+        if (RunBridged(game, exe, args, work, hubChild, error)) return true;   // (never: it ends the process)
+        LOG_WARN("{}: no pad bridge ({}); the game reads its controllers itself", game.title, error);
+        args = External_Args(game, data, false);
+    }
     return Platform_ExecProgram(exe, args, work, error);
 }

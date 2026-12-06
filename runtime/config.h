@@ -82,8 +82,9 @@ struct Config
     int controllerType[4] = { 0, 0, 0, 0 };
     // a mapping profile (Options > Controllers, profiles/<kind>/<name>.ini) each player's
     // GameCube controller / Wii Remote uses in a game instead of the port's own mapping, as
-    // Dolphin's per-game controller profiles; set in a game's Properties (empty: none)
-    std::string padProfile[4], wiimoteProfile[4];
+    // Dolphin's per-game controller profiles; set in a game's Properties (empty: none).
+    // xboxProfile: the same for the Xbox controllers of Xbox 360 and Xbox games.
+    std::string padProfile[4], wiimoteProfile[4], xboxProfile[4];
     // button bindings, action -> controller button name (A, B, X, Y, LB, RB, LT, RT,
     // START, BACK, LS, RS, UP, DOWN, LEFT, RIGHT or NONE); see config.cpp for actions.
     // Wii "-" is the View (Back) button (it opened the settings overlay before the hub took

@@ -4,10 +4,17 @@
 #include <rex/app/title_app.h>
 
 #include "generated/default/@RX_NAME@_init.h"
+#include "pad_bridge_driver.h"   // (cores/x360/host: controllers from RecompArch's pad bridge)
 
 class RecompArchTitle : public rex::app::TitleApp {
  public:
   RecompArchTitle() : TitleApp("@RX_NAME@", kPPCImageConfig) {}
+
+  // the "recomparch" input driver's module, which --hid.drivers=recomparch selects
+  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
+    TitleApp::OnRegisterModules(modules);
+    modules.push_back(&recomparch::RecompArchPadModule());
+  }
 };
 
 REX_TITLE_APP(RecompArchTitle)

@@ -348,6 +348,96 @@ void Platform_ChildStop(PlatformChild* child)
     else TerminateProcess(child->process, 1);
 }
 
+PlatformChild* Platform_StartProgram(const fs::path& exe, const std::vector<std::string>& args, const fs::path& workDir,
+                                     const std::string& envName, const std::string& envValue, bool inheritOutput,
+                                     std::string& error)
+{
+    std::wstring cmd = QuoteArg(exe.wstring());
+    for (auto& a : args) cmd += L" " + QuoteArg(Wide(a));
+    // the variable goes into this process's environment, which the program gets a copy of
+    SetEnvironmentVariableW(Wide(envName).c_str(), Wide(envValue).c_str());
+    STARTUPINFOW own{ sizeof(own) };
+    GetStartupInfoW(&own);
+    STARTUPINFOW si{ sizeof(si) };
+    si.dwFlags = own.dwFlags & STARTF_USESHOWWINDOW;   // (started minimized: so is it)
+    si.wShowWindow = own.wShowWindow;
+    BOOL inherit = FALSE;
+    if (inheritOutput)
+    {
+        // our output and error output, when they are inheritable (a test redirected them)
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD f = 0;
+        if (out && out != INVALID_HANDLE_VALUE && GetHandleInformation(out, &f) && (f & HANDLE_FLAG_INHERIT))
+        {
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdOutput = out;
+            si.hStdError = err && err != INVALID_HANDLE_VALUE ? err : out;
+            inherit = TRUE;
+        }
+    }
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, inherit, 0, nullptr, workDir.c_str(), &si, &pi))
+    {
+        error = "cannot start " + exe.string() + " (error " + std::to_string(GetLastError()) + ")";
+        return nullptr;
+    }
+    CloseHandle(pi.hThread);
+    auto* c = new PlatformChild;
+    c->process = pi.hProcess;
+    c->job = nullptr;
+    return c;
+}
+
+namespace
+{
+// EnumWindows: the visible top-level windows of one process
+struct ProcessWindows { DWORD pid; std::vector<HWND> found; };
+BOOL CALLBACK CollectWindow(HWND w, LPARAM p)
+{
+    auto* pw = (ProcessWindows*)p;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid == pw->pid && IsWindowVisible(w)) pw->found.push_back(w);
+    return TRUE;
+}
+}   // namespace
+
+bool Platform_ChildInFront(PlatformChild* child)
+{
+    HWND front = GetForegroundWindow();
+    DWORD pid = 0;
+    if (front) GetWindowThreadProcessId(front, &pid);
+    return pid != 0 && pid == GetProcessId(child->process);
+}
+
+void Platform_ChildClose(PlatformChild* child)
+{
+    ProcessWindows pw{ GetProcessId(child->process), {} };
+    EnumWindows(CollectWindow, (LPARAM)&pw);
+    for (HWND w : pw.found) PostMessageW(w, WM_CLOSE, 0, 0);
+}
+
+void* Platform_SharedMemoryCreate(size_t size, std::string& name, std::string& error)
+{
+    // a name only this process uses; "Local\": this sign-in session's own
+    name = "Local\\RecompArch-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64());
+    HANDLE h = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, (DWORD)size, Wide(name).c_str());
+    if (!h)
+    {
+        error = "cannot make shared memory (error " + std::to_string(GetLastError()) + ")";
+        return nullptr;
+    }
+    void* p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size);
+    if (!p)
+    {
+        error = "cannot map shared memory (error " + std::to_string(GetLastError()) + ")";
+        CloseHandle(h);
+        return nullptr;
+    }
+    // (h stays open: the block lives as long as this program; a new mapping is zeroed)
+    return p;
+}
+
 fs::path Platform_FindProgram(const std::string& name)
 {
     std::wstring w = Wide(name);

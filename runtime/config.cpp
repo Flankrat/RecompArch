@@ -150,6 +150,7 @@ std::string Config_Text(const Config& c)
     s += "; port's own mapping (set in the game's Properties; empty: the port's mapping)\n";
     for (int i = 0; i < 4; i++) s += std::format("gcpad_profile{} = {}\n", i + 1, c.padProfile[i]);
     for (int i = 0; i < 4; i++) s += std::format("wiimote_profile{} = {}\n", i + 1, c.wiimoteProfile[i]);
+    for (int i = 0; i < 4; i++) s += std::format("xbox_profile{} = {}\n", i + 1, c.xboxProfile[i]);
     s += "; controller bindings: A B X Y LB RB LT RT START BACK LS RS UP DOWN LEFT RIGHT NONE\n";
     s += "; (Back+Start together is HOME;\n";
     s += ";  the right stick also flicks slashes)\n";
@@ -416,6 +417,7 @@ static void ParseStream(std::istream& f, Config& c)
             {
                 if (key == std::format("gcpad_profile{}", i + 1)) c.padProfile[i] = val;
                 if (key == std::format("wiimote_profile{}", i + 1)) c.wiimoteProfile[i] = val;
+                if (key == std::format("xbox_profile{}", i + 1)) c.xboxProfile[i] = val;
             }
             for (int i = 0; i < 12; i++)
                 if (key == kBindActions[i]) c.bind[i] = val;

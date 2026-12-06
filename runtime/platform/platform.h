@@ -62,6 +62,23 @@ bool Platform_ChildSend(PlatformChild* child, const std::string& line);
 // full pipe)
 std::vector<std::string> Platform_ChildLines(PlatformChild* child);
 
+// A program run next to this one with its window shown (an Xbox game's program while this one
+// reads its controllers: runtime/external.cpp), with one environment variable set for it.
+// inheritOutput: it writes to this program's output (tests); else it gets none of our handles.
+// It is not put in a job of its own: whatever stops this program's job (the hub's Stop) stops
+// it too. Windows only for now (nullptr with error elsewhere). Watched with
+// Platform_ChildDone / Platform_ChildStop.
+PlatformChild* Platform_StartProgram(const std::filesystem::path& exe, const std::vector<std::string>& args,
+                                     const std::filesystem::path& workDir, const std::string& envName,
+                                     const std::string& envValue, bool inheritOutput, std::string& error);
+// Whether one of its windows is the one in front (it has the keyboard)
+bool Platform_ChildInFront(PlatformChild* child);
+// Asks it to close, as its windows' close button does (Windows: WM_CLOSE to each of them)
+void Platform_ChildClose(PlatformChild* child);
+// A block of memory another program can open by name (zeroed); nullptr with error when it
+// can't be made. Kept until this program ends. Windows only for now.
+void* Platform_SharedMemoryCreate(size_t size, std::string& name, std::string& error);
+
 // The other end, in the game: the lines the hub sent (a thread reads them; first call starts
 // it), and a line written back (on its output, as the log is)
 std::vector<std::string> Platform_ParentLines();

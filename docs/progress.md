@@ -55,6 +55,8 @@
         the title, menus, world map, mission select, gameplay or pause menu; "+" pauses) but
         stays assignable; the HOME Menu stays on View+Start / H and is in the overlay
 - [ ] Live internal resolution and texture pack changes (they restart the game for now)
+- [x] Xbox 360 / Xbox games' controllers through the hub's mappings (the pad bridge,
+      cores/bridge/recomparch_pad_bridge.h), Windows
 - [x] One exe for the USA (RENE8P), Europe (RENP8P) and Japan (RENJ8P) discs (see "Releases")
 
 ## Releases

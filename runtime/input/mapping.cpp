@@ -168,6 +168,7 @@ std::string* GameProfileSetting(const ControllerKind& k, int port)
 {
     if (!strcmp(k.id, "GCPad")) return &g_config.padProfile[port & 3];
     if (!strcmp(k.id, "Wiimote") || !strcmp(k.id, "Classic")) return &g_config.wiimoteProfile[port & 3];
+    if (!strcmp(k.id, "XboxPad")) return &g_config.xboxProfile[port & 3];
     return nullptr;
 }
 }   // namespace

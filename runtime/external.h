@@ -18,7 +18,13 @@ struct GameRelease;
 // Where the game's program is (it may not be built: External_ProgramBuilt)
 std::filesystem::path External_ProgramPath(const GameInfo& game);
 bool External_ProgramBuilt(const GameInfo& game);
-// The program's command line for installed data (title.game_root and the settings)
-std::vector<std::string> External_Args(const GameInfo& game, const std::filesystem::path& data);
-// Starts the game's program and ends this process. Returns only on failure, with error set.
-bool External_Run(const GameRelease& release, const std::filesystem::path& data, std::string& error);
+// The program's command line for installed data (title.game_root and the settings); bridged:
+// it gets its controllers from this program's pad bridge (below)
+std::vector<std::string> External_Args(const GameInfo& game, const std::filesystem::path& data, bool bridged);
+// Starts the game's program. On Windows this process stays while it runs, as its pad bridge
+// (cores/bridge/recomparch_pad_bridge.h): it reads the controllers with the Xbox controller
+// mappings (Options > Controllers) and hands the game four finished Xbox controllers, and the
+// hotkeys and (hubChild) the hub's Stop / Fullscreen reach the game; it ends with the program.
+// Elsewhere (or RECOMP_NO_PAD_BRIDGE=1) the program takes this process's place and reads the
+// controllers itself. Returns only on failure, with error set.
+bool External_Run(const GameRelease& release, const std::filesystem::path& data, bool hubChild, std::string& error);

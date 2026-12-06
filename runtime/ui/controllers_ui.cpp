@@ -9,6 +9,8 @@
 #include "../input/wii_mapping.h"
 #include "../input/classic_mapping.h"
 #include "../input/hotkeys.h"
+#include "../input/xbox_mapping.h"
+#include "../game.h"
 #include "hub_game.h"
 #include "../input/wiimote_real.h"
 #include "../input/gc_adapter.h"
@@ -243,7 +245,8 @@ void MappingWindow()
             }
             ImGui::SameLine();
             ImGui::TextDisabled(custom ? "(the game reads this controller through the mapping below)"
-                                       : "(off: the built-in controls from the settings' Input tab)");
+                                : &k == &XboxPad_Kind() ? "(off: the player's PC controller, as it is)"
+                                                        : "(off: the built-in controls from the settings' Input tab)");
             ImGui::SameLine();
         }
         else
@@ -428,6 +431,47 @@ void GameCubeSection()
     ImGui::PopID();
 }
 
+// The Xbox controllers of Xbox 360 and Xbox games (their own programs get them from this one:
+// runtime/external.h). Each port: the PC controller in that player slot as it is, until it gets
+// its own mapping (Configure). Shown when the build has such games.
+void XboxSection()
+{
+    static const bool any = [] {
+        for (size_t i = 0; i < kGameCount; i++)
+            if (Game_IsExternal(kGames[i])) return true;
+        return false;
+    }();
+    if (!any) return;
+    const ControllerKind& k = XboxPad_Kind();
+    ImGui::Spacing();
+    ImGui::SeparatorText("Xbox Controllers (Xbox 360 and Xbox games)");
+    ImGui::PushID("xbox");
+    for (int i = 0; i < 4; i++)
+    {
+        ImGui::PushID(i);
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("Port %d", i + 1);
+        ImGui::SameLine(ImGui::GetFontSize() * 6);
+        bool own = Mapping_Port(k, i).custom;
+        if (own)
+            ImGui::TextDisabled("Own mapping (%s)", Devices_Describe(Mapping_Port(k, i).device).c_str());
+        else if (g_config.controllerType[i] == 4)
+            ImGui::TextDisabled("None (player %d's controller is set to None)", i + 1);
+        else
+            ImGui::TextDisabled("Player %d's PC controller, as it is", i + 1);
+        ImGui::SameLine(ImGui::GetFontSize() * 29);
+        if (ImGui::Button("Configure"))
+        {
+            CloseMapping();
+            s_mapKind = &k;
+            s_mapPort = i;
+        }
+        ImGui::PopID();
+    }
+    ImGui::TextDisabled("The original Xbox's Black and White buttons are LB and RB.");
+    ImGui::PopID();
+}
+
 // The Wii Remotes, as Dolphin's: each one's source (emulated from a PC controller, a real
 // remote, or none; config.ini controllerN, shared with the settings' Input tab), and the
 // real remotes' Bluetooth buttons: Pair Up, Refresh, Continuous Scanning
@@ -606,10 +650,11 @@ void ControllersUI_OpenHotkeys()
 
 void ControllersUI_Draw(bool* open)
 {
-    // test aids: RECOMP_UI_GCMAP / RECOMP_UI_WIIMAP / RECOMP_UI_CLASSICMAP=<1-4> open that port's mapping window
+    // test aids: RECOMP_UI_GCMAP / RECOMP_UI_WIIMAP / RECOMP_UI_CLASSICMAP / RECOMP_UI_XBOXMAP=<1-4> open that port's mapping window
     static bool once = [] {
         if (const char* v = getenv("RECOMP_UI_GCMAP")) { s_mapKind = &GcPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (const char* v = getenv("RECOMP_UI_WIIMAP")) { s_mapKind = &Wiimote_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
+        if (const char* v = getenv("RECOMP_UI_XBOXMAP")) { s_mapKind = &XboxPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (getenv("RECOMP_UI_HOTKEYS")) ControllersUI_OpenHotkeys();
         if (const char* v = getenv("RECOMP_UI_CLASSICMAP")) { s_mapKind = &Classic_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         // RECOMP_UI_WIISCAN=refresh / pairup presses that button once
@@ -633,6 +678,7 @@ void ControllersUI_Draw(bool* open)
             GameCubeSection();
             ImGui::Spacing();
             WiiSection();
+            XboxSection();
             ImGui::Spacing();
             DsuSection();
         }
