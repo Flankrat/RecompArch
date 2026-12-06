@@ -56,7 +56,10 @@ These apply to every change.
    and GCC are not supported, so don't add workarounds for them.
 6. **The Xbox cores stay separate.** `cores/x360/`, `recipes/x360/` and `cores/xbox/` are
    MIT-licensed programs of their own that the launcher only starts. They never share
-   code with the GPL parts, in either direction (README, "Licence").
+   code with the GPL parts, in either direction (README, "Licence"). The one thing both
+   sides include is `cores/bridge/recomparch_pad_bridge.h` (MIT): the layout of the shared
+   memory through which the launcher hands those programs their controllers. Keep it plain
+   data and small inline readers; mapping logic belongs on the GPL side.
 
 ## Building
 
