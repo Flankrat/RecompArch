@@ -212,7 +212,44 @@ ID3D11SamplerState* GetSampler(const GfxSampler& g)
 }
 
 // ------------------------------------------------------------ buffers
-ID3D11InputLayout* s_layout = nullptr;
+ID3D11InputLayout* s_layout = nullptr;   // (made at start as a check that the layout works)
+// The input layout of each vertex shader for each vertex mask its draws have (the vertices are
+// packed: only the parts a draw has, gfx.h GfxVtx_*). D3D11 makes a layout against a shader's
+// bytecode, so that is kept for each vertex shader (shaders are made on worker threads: locked)
+std::mutex s_vsCodeLock;
+std::unordered_map<ID3D11VertexShader*, std::vector<uint8_t>> s_vsCode;
+std::unordered_map<uint64_t, ID3D11InputLayout*> s_layouts;   // key: shader pointer ^ mask << 48
+
+D3D11_INPUT_ELEMENT_DESC VertexElementDesc(uint32_t e, uint32_t mask)
+{
+    static const char* names[] = { "POSITION", "NORMAL", "BINORMAL", "TANGENT" };
+    DXGI_FORMAT f = e < 4 ? DXGI_FORMAT_R32G32B32_FLOAT : e < 6 ? DXGI_FORMAT_R8G8B8A8_UNORM : e < 14 ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32G32B32_UINT;
+    const char* name = e < 4 ? names[e] : e < 6 ? "COLOR" : e < 14 ? "TEXCOORD" : "BLENDINDICES";
+    UINT index = e < 4 ? 0 : e < 6 ? e - 4 : e < 14 ? e - 6 : 0;
+    return { name, index, f, 0, Gfx_VertexOffset(mask, e), D3D11_INPUT_PER_VERTEX_DATA, 0 };
+}
+
+ID3D11InputLayout* LayoutFor(ID3D11VertexShader* vs, uint32_t mask)
+{
+    uint64_t key = (uint64_t)(uintptr_t)vs ^ ((uint64_t)mask << 48);
+    if (auto it = s_layouts.find(key); it != s_layouts.end()) return it->second;
+    std::vector<D3D11_INPUT_ELEMENT_DESC> ie;
+    for (uint32_t e = 0; e < GfxVtx_Elements; e++)
+        if (mask & (1u << e)) ie.push_back(VertexElementDesc(e, mask));
+    ID3D11InputLayout* layout = nullptr;
+    {
+        std::lock_guard lk(s_vsCodeLock);
+        auto c = s_vsCode.find(vs);
+        if (c == s_vsCode.end() ||
+            FAILED(g_device->CreateInputLayout(ie.data(), (UINT)ie.size(), c->second.data(), c->second.size(), &layout)))
+        {
+            static int n = 0;
+            if (n++ < 10) LOG_ERROR("CreateInputLayout failed for vertex mask {:x}", mask);
+            layout = nullptr;
+        }
+    }
+    return s_layouts[key] = layout;
+}
 ID3D11Buffer* s_vb = nullptr;
 ID3D11Buffer* s_ib = nullptr;
 UINT s_vbCap = 0, s_ibCap = 0, s_vbPos = 0, s_ibPos = 0;
@@ -463,6 +500,16 @@ void Gfx_UpdateTexture(GfxTexture* t, const void* data, uint32_t pitch)
     g_ctx->UpdateSubresource(D3D(t)->tex, 0, nullptr, data, pitch, 0);
 }
 
+void Gfx_UploadLevels(GfxTexture* t, const void* const* levelData, uint32_t levels)
+{
+    uint32_t lw = t->w;
+    for (uint32_t i = 0; i < std::min(levels, t->levels); i++)
+    {
+        g_ctx->UpdateSubresource(D3D(t)->tex, i, nullptr, levelData[i], RowPitch(t->format, lw), 0);
+        lw = std::max(1u, lw / 2);
+    }
+}
+
 void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h)
 {
     // (a texture bound as the target can't be read: unbind first, as the old code did)
@@ -611,7 +658,14 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
     HRESULT hr;
     ID3D11DeviceChild* sh = nullptr;
     if (stage == GfxStage::Vertex)
+    {
         hr = g_device->CreateVertexShader(code.data(), code.size(), nullptr, (ID3D11VertexShader**)&sh);
+        if (SUCCEEDED(hr))
+        {
+            std::lock_guard lk(s_vsCodeLock);
+            s_vsCode[(ID3D11VertexShader*)sh] = code;   // (its input layouts are made from it: LayoutFor)
+        }
+    }
     else
         hr = g_device->CreatePixelShader(code.data(), code.size(), nullptr, (ID3D11PixelShader**)&sh);
     if (FAILED(hr))
@@ -673,7 +727,7 @@ void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, ui
     s_ibPos = ibOffset + ibytes;
 
     UINT offset = vbOffset;
-    g_ctx->IASetInputLayout(s_layout);
+    g_ctx->IASetInputLayout(LayoutFor((ID3D11VertexShader*)d.vs, d.vertexMask));
     g_ctx->IASetVertexBuffers(0, 1, &s_vb, &stride, &offset);
     g_ctx->IASetIndexBuffer(s_ib, DXGI_FORMAT_R32_UINT, ibOffset);
     g_ctx->IASetPrimitiveTopology(d.topology == GfxTopology::Triangles ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST

@@ -203,9 +203,10 @@ void DisplayGeneral(SettingsHost host)
     ImGui::SeparatorText("On-screen display");
     Check(host, "Show frame rate", c.showFps, false, "The frames per second the game shows, in the picture's top left corner.");
     Check(host, "Show graphics statistics", c.showGxStats, false,
-          "Below the frame rate: how long the graphics thread works each frame, how much of that it waits for the "
-          "graphics card, and how many draws and vertices the game sends (as Dolphin's Show Statistics). For finding "
-          "out why a game runs slowly.");
+          "Below the frame rate, as Dolphin's Show Statistics: frame times and their variation, the game's speed, "
+          "how long the game's own thread and the graphics thread take each frame (and what they wait for), and "
+          "what the game sends: draws, vertices, register loads, EFB copies, new textures, shaders and pipelines. "
+          "For finding out why a game runs slowly.");
 }
 
 // A whole number setting typed in (with - and + buttons), kept within lo..hi

@@ -196,7 +196,7 @@ void Tick()
         "Draws {} in {} batches | {}k vertices ({} KB) | indices {} KB\n"
         "Loads: XF {} CP {} BP {} | display lists {} | XF uploads {}\n"
         "EFB: copies {} ({} into RAM, {} waits) | peeks {} pokes {} | draw dones {} tokens {}\n"
-        "Textures created {} uploaded {} | new shaders {} pipelines {} ({} ahead)",
+        "Textures created {} reused {} uploaded {} | new shaders {} pipelines {} ({} ahead)",
         dtAvg, dtDev, dtMax, fields * 1000.0 / wallMs, speed, maxSpeed,
         gameRun, gameIdle, gameGfx,
         busy / n, gpuWait / n, top,
@@ -205,7 +205,7 @@ void Tick()
         per(GxCount::XFLoads), per(GxCount::CPLoads), per(GxCount::BPLoads), per(GxCount::DisplayLists), per(GxCount::XFUploads),
         per(GxCount::EfbCopies), per(GxCount::RamCopies), per(GxCount::RamWaits), per(GxCount::EfbPeeks), per(GxCount::EfbPokes),
         per(GxCount::DrawDones), per(GxCount::Tokens),
-        per(GxCount::TexturesCreated), per(GxCount::TexturesUploaded), c[(int)GxCount::ShadersCreated], c[(int)GxCount::Pipelines],
+        per(GxCount::TexturesCreated), per(GxCount::TexturesReused), per(GxCount::TexturesUploaded), c[(int)GxCount::ShadersCreated], c[(int)GxCount::Pipelines],
         c[(int)GxCount::PipelinesAhead]);
     {
         std::lock_guard lk(s_summaryLock);

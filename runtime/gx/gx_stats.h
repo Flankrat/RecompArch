@@ -66,7 +66,8 @@ enum class GxCount : int
     Kicks,          // work handed to the GPU early (Gfx_Kick)
     EfbPeeks, EfbPokes,
     DrawDones, Tokens,
-    TexturesCreated, TexturesUploaded,
+    TexturesCreated, TexturesReused,   // new GPU textures, and ones filled again from the pool
+    TexturesUploaded,
     ShadersCreated, // (not per frame: in the 60 frames)
     Pipelines,      // Vulkan pipelines made (not per frame: in the 60 frames)
     PipelinesAhead, // of those, made ahead of time on another thread (not per frame)

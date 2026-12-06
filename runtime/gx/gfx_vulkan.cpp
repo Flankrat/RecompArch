@@ -620,6 +620,14 @@ void Gfx_UpdateTexture(GfxTexture* tex, const void* data, uint32_t pitch)
     UploadLevels(ContentsCommands(t), t, lv, 1);
 }
 
+void Gfx_UploadLevels(GfxTexture* tex, const void* const* levelData, uint32_t levels)
+{
+    VkTex* t = V(tex);
+    // (the frame's upload commands, unless this frame already drew with it: then in order after
+    // those draws, ContentsCommands)
+    UploadLevels(ContentsCommands(t), t, levelData, std::min(levels, t->levels));
+}
+
 void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h)
 {
     EndRendering();
@@ -839,24 +847,15 @@ struct VkShader
 {
     GfxStage stage;
     VkShaderModule module = VK_NULL_HANDLE;
-    std::vector<VkVertexInputAttributeDescription> attrs;   // vertex shaders: what they read of HostVertex
+    // vertex shaders: each input's location and the vertex element it reads (gfx.h GfxVtx_*;
+    // where it is in the vertex depends on the draw's vertex mask: CreatePipeline)
+    struct Input { uint32_t location, element; };
+    std::vector<Input> inputs;
 };
 
-// Where each input semantic is in HostVertex (vertex_loader.h)
-bool HostVertexElement(const char* name, unsigned index, VkVertexInputAttributeDescription& a)
+VkFormat VertexElementFormat(uint32_t e)
 {
-    auto is = [&](const char* s) { return strcasecmp(name, s) == 0; };
-    if (is("POSITION") && index == 0) a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, pos) };
-    else if (is("NORMAL") && index == 0) a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, nrm) };
-    else if (is("BINORMAL") && index == 0) a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, bin) };
-    else if (is("TANGENT") && index == 0) a = { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(HostVertex, tan) };
-    else if (is("COLOR") && index < 2)
-        a = { 0, 0, VK_FORMAT_R8G8B8A8_UNORM, (uint32_t)(offsetof(HostVertex, col) + index * 4) };
-    else if (is("TEXCOORD") && index < 8)
-        a = { 0, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)(offsetof(HostVertex, tex) + index * 8) };
-    else if (is("BLENDINDICES") && index == 0) a = { 0, 0, VK_FORMAT_R32G32B32_UINT, (uint32_t)offsetof(HostVertex, mtx) };
-    else return false;
-    return true;
+    return e < 4 ? VK_FORMAT_R32G32B32_SFLOAT : e < 6 ? VK_FORMAT_R8G8B8A8_UNORM : e < 14 ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R32G32B32_UINT;
 }
 
 // D3D registers -> the bindings of the descriptor set (see the top of the file)
@@ -912,14 +911,13 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
             {
                 const vkd3d_shader_signature_element& e = sig.elements[i];
                 if (e.sysval_semantic != VKD3D_SHADER_SV_NONE) continue;   // SV_VertexID
-                VkVertexInputAttributeDescription a;
-                if (!HostVertexElement(e.semantic_name, e.semantic_index, a))
+                int el = Gfx_VertexElement(e.semantic_name, e.semantic_index);
+                if (el < 0)
                 {
                     LOG_ERROR("Vulkan: vertex input {}{} isn't in HostVertex", e.semantic_name, e.semantic_index);
                     continue;
                 }
-                a.location = e.register_index;
-                sh->attrs.push_back(a);
+                sh->inputs.push_back({ e.register_index, (uint32_t)el });
             }
             vkd3d_shader_free_shader_signature(&sig);
         }
@@ -1141,6 +1139,7 @@ struct PipelineKey
     GfxDepth depth;
     uint8_t topology, cull, colorFormat, depthFormat;   // formats: GfxFormat + 1, 0 none
     uint32_t stride;
+    uint32_t vertexMask;   // the parts of a vertex in the buffer (GfxVtx_*): where each input is
 };
 
 std::mutex s_pipelineLock;   // s_pipelines: the recording thread, and pipelines made ahead (Gfx_PrecompilePipeline)
@@ -1157,12 +1156,24 @@ VkPipeline CreatePipeline(const PipelineKey& k)
     stages[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, ps->module, "main" };
     VkVertexInputBindingDescription bind{ 0, k.stride, VK_VERTEX_INPUT_RATE_VERTEX };
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    // each input where the vertex has its element (packed: only the parts the draw has)
+    std::vector<VkVertexInputAttributeDescription> attrs;
+    for (const VkShader::Input& in : vs->inputs)
+    {
+        if (!(k.vertexMask & (1u << in.element)))
+        {
+            static std::atomic<int> n{ 0 };
+            if (n++ < 10) LOG_ERROR("Vulkan: the vertex shader reads vertex element {}, which the draw's vertices (mask {:x}) don't have", in.element, k.vertexMask);
+            continue;
+        }
+        attrs.push_back({ in.location, 0, VertexElementFormat(in.element), Gfx_VertexOffset(k.vertexMask, in.element) });
+    }
     if (!quad)
     {
         vi.vertexBindingDescriptionCount = 1;
         vi.pVertexBindingDescriptions = &bind;
-        vi.vertexAttributeDescriptionCount = (uint32_t)vs->attrs.size();
-        vi.pVertexAttributeDescriptions = vs->attrs.data();
+        vi.vertexAttributeDescriptionCount = (uint32_t)attrs.size();
+        vi.pVertexAttributeDescriptions = attrs.data();
     }
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = quad ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
@@ -1253,7 +1264,7 @@ VkPipeline FindOrCreatePipeline(const PipelineKey& k)
 }
 
 PipelineKey MakePipelineKey(GfxShader* vs, GfxShader* ps, const GfxBlend& blend, const GfxDepth& depth, GfxTopology topology, GfxCull cull,
-                            uint8_t colorFormat, uint8_t depthFormat, uint32_t stride)
+                            uint8_t colorFormat, uint8_t depthFormat, uint32_t stride, uint32_t vertexMask)
 {
     PipelineKey k;
     memset(&k, 0, sizeof(k));   // (padding too: the key is hashed as bytes)
@@ -1266,6 +1277,7 @@ PipelineKey MakePipelineKey(GfxShader* vs, GfxShader* ps, const GfxBlend& blend,
     k.colorFormat = colorFormat;
     k.depthFormat = depthFormat;
     k.stride = topology == GfxTopology::QuadStrip ? 0 : stride;
+    k.vertexMask = topology == GfxTopology::QuadStrip ? 0 : vertexMask;
     return k;
 }
 
@@ -1273,7 +1285,7 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
 {
     return FindOrCreatePipeline(MakePipelineKey(d.vs, d.ps, d.blend, d.depth, quad ? GfxTopology::QuadStrip : d.topology, d.cull,
                                                 s_color ? (uint8_t)s_color->format + 1 : 0, s_depth ? (uint8_t)s_depth->format + 1 : 0,
-                                                stride));
+                                                stride, d.vertexMask));
 }
 
 void BeginRendering()
@@ -1439,7 +1451,7 @@ void Gfx_Kick() { SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE); }
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d)
 {
     if (!d.vs || !d.ps || !s_dev) return false;
-    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride);
+    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride, d.vertexMask);
     {
         std::lock_guard lk(s_pipelineLock);
         if (s_pipelines.count(HashOf(k))) return true;

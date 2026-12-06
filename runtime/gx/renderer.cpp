@@ -210,8 +210,8 @@ static inline float AsFloat(uint32_t u)
 static bool s_ready = false;
 static GfxTexture* s_efbColor = nullptr;       // the EFB (internal resolution)
 static GfxTexture* s_efbDepth = nullptr;
-static GfxTexture* s_efbColorCopy = nullptr;   // snapshots for sampling the EFB during copies
-static GfxTexture* s_efbDepthCopy = nullptr;
+static GfxTexture* s_efbColorCopy = nullptr;   // a snapshot of the EFB, for redrawing the EFB from itself (format changes)
+static GfxTexture* s_efbDepthCopy = nullptr;   // (the second texture those draws pass; not read)
 static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static GfxShader* s_copyPS = nullptr;
@@ -222,6 +222,8 @@ static void ApplyLiveSettings();
 static bool s_packOn = false;     // the texture pack setting the renderer has applied
 static std::string s_packDir;
 
+// The game being played (Renderer_SetGame); its shader keys and pipelines are kept per game
+static std::string s_gameId;
 static std::unordered_map<VSKey, GfxShader*, KeyHash<VSKey>> s_vsCache;
 static std::unordered_map<PSKey, GfxShader*, KeyHash<PSKey>> s_psCache;
 extern bool g_asyncShaders;
@@ -244,6 +246,7 @@ uint8_t* Render_TMEM(size_t& size)
 enum class Topo { Tri, Line, Point };
 // default constructor leaves the vertex uninitialised so resize() does not zero it
 struct BatchVertex : HostVertex { BatchVertex() {} };
+static_assert(sizeof(BatchVertex) == sizeof(HostVertex));   // (PackVertices steps by HostVertex)
 static std::vector<BatchVertex> s_verts;
 static std::vector<uint32_t> s_indices;
 static Topo s_topo = Topo::Tri;
@@ -276,16 +279,75 @@ struct TexEntry
     uint32_t copySeq = 0;                 // which EFB copy wrote this entry last
     GfxTexture* padTex = nullptr;         // the copy in the top-left corner of the bigger size
     uint32_t padW = 0, padH = 0, padSeq = 0;
+    bool pooled = false;                  // tex was made by CreateTexture: back to the pool when done
 };
 static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h
 static std::unordered_map<uint32_t, TexEntry> s_efbCopies;   // key: dest address
 static uint32_t s_frame = 0;
 static std::vector<uint32_t> s_decodeBuf;
 
+// The texture pool (Dolphin: TextureCacheBase's m_texture_pool, AllocateTexture /
+// FindMatchingTextureFromPool / ReleaseToPool, TEXTURE_POOL_KILL_THRESHOLD). A texture the cache
+// is done with (its contents changed, or it went unused) is kept instead of destroyed, and the
+// next texture of the same size, levels and kind is filled into it (Gfx_UploadLevels) instead of
+// a new one made: every animated or changed texture used to make a new GPU texture, and on phone
+// drivers making one (memory, image, view) costs much more than filling one. As Dolphin's:
+// - one let go this frame isn't handed out again until the next, so a texture isn't used with two
+//   contents in one frame (draws recorded earlier this frame still read it)
+// - one unused for 3 frames is destroyed, so the pool doesn't hold memory for long
+struct PooledTex
+{
+    GfxTexture* tex;
+    uint32_t freedFrame;   // s_frame when let go
+};
+static std::unordered_multimap<uint64_t, PooledTex> s_texPool;   // key: PoolKey
+
+static uint64_t PoolKey(uint32_t w, uint32_t h, uint32_t levels, uint32_t flags)
+{
+    return (uint64_t)w | ((uint64_t)h << 16) | ((uint64_t)levels << 32) | ((uint64_t)flags << 40);
+}
+
+static GfxTexture* PoolTake(uint32_t w, uint32_t h, uint32_t levels, uint32_t flags)
+{
+    auto [b, e] = s_texPool.equal_range(PoolKey(w, h, levels, flags));
+    for (auto it = b; it != e; ++it)
+        if (it->second.freedFrame != s_frame)
+        {
+            GfxTexture* t = it->second.tex;
+            s_texPool.erase(it);
+            return t;
+        }
+    return nullptr;
+}
+
+static void PoolPut(GfxTexture* t)
+{
+    if (!t) return;
+    // (still held elsewhere, e.g. by a batch being drawn: not reusable; let go as before)
+    if (t->refs.load() != 1) { Gfx_Release(t); return; }
+    s_texPool.emplace(PoolKey(t->w, t->h, t->levels, t->flags), PooledTex{ t, s_frame });
+}
+
+// once a frame: destroys what went unused for 3 frames
+static void PoolCleanup()
+{
+    for (auto it = s_texPool.begin(); it != s_texPool.end();)
+        if (s_frame - it->second.freedFrame > 3) { Gfx_Release(it->second.tex); it = s_texPool.erase(it); }
+        else ++it;
+}
+
+static void PoolClear()
+{
+    for (auto& [k, p] : s_texPool) Gfx_Release(p.tex);
+    s_texPool.clear();
+}
+
 static void ReleaseTex(TexEntry& e)
 {
-    Gfx_Release(e.tex);
+    if (e.pooled) PoolPut(e.tex);
+    else Gfx_Release(e.tex);
     e.tex = nullptr;
+    e.pooled = false;
     Gfx_Release(e.padTex);
     e.padTex = nullptr;
     e.padW = e.padH = 0;
@@ -293,8 +355,20 @@ static void ReleaseTex(TexEntry& e)
 
 static void CreateTexture(TexEntry& e, uint32_t w, uint32_t h, uint32_t levels, const uint32_t* const* data, bool renderTarget)
 {
-    gxstats::Count(GxCount::TexturesCreated);
-    e.tex = Gfx_CreateTexture(w, h, levels, GfxFormat::RGBA8, renderTarget ? GfxTex_RenderTarget : 0, (const void* const*)data);
+    uint32_t flags = renderTarget ? GfxTex_RenderTarget : 0;
+    // one from the pool, filled (a render target's contents are drawn over whole by its EFB copy)
+    e.tex = PoolTake(w, h, levels, flags);
+    if (e.tex)
+    {
+        gxstats::Count(GxCount::TexturesReused);
+        if (data) Gfx_UploadLevels(e.tex, (const void* const*)data, levels);
+    }
+    else
+    {
+        gxstats::Count(GxCount::TexturesCreated);
+        e.tex = Gfx_CreateTexture(w, h, levels, GfxFormat::RGBA8, flags, (const void* const*)data);
+    }
+    e.pooled = e.tex != nullptr;
     e.w = w;
     e.h = h;
 }
@@ -462,11 +536,12 @@ static bool InitDevice()
     if (!Gfx_Init()) return false;
     s_scale = g_videoConfig.internalScale;
     uint32_t w = EFB_W * s_scale, h = EFB_H * s_scale;
-    // the EFB, and the snapshots EFB copies sample (a depth copy is sampled as one float)
+    // the EFB, and the snapshot a format change redraws it from (EFB copies read the EFB itself:
+    // the depth snapshot is a 1x1 stand-in for the reinterpret shader's unused second texture)
     s_efbColor = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
     s_efbColorCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
     s_efbDepth = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, GfxTex_DepthTarget);
-    s_efbDepthCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, 0);
+    s_efbDepthCopy = Gfx_CreateTexture(1, 1, 1, GfxFormat::Depth32, 0);
     if (!s_efbColor || !s_efbColorCopy || !s_efbDepth || !s_efbDepthCopy) return false;
 
     s_quadVS = QuadShader(GfxStage::Vertex, "vsmain");
@@ -496,9 +571,8 @@ void Renderer_Init()
     g_asyncShaders = g_shaderMode != 0;
     StartShaderWorkers();
     StartUbershaders();
-    PreloadShaders();
     s_ready = true;
-    StartPipelinesAhead();   // (when the game is known already: Renderer_SetGame)
+    StartPipelinesAhead();   // the game's shaders and pipelines (when the game is known already: Renderer_SetGame)
 }
 
 // ------------------------------------------------------------------ state -> keys
@@ -587,12 +661,23 @@ static void BuildPSKey(PSKey& k)
 // New shaders compile on worker threads; until one is ready, draws that need it are
 // skipped (as Dolphin's asynchronous mode does) instead of stalling the GX thread for
 // tens of milliseconds per shader, which hitched the game and its audio when entering
-// new areas. Shaders already on disk load synchronously (fast), and every key ever
-// seen is remembered so the whole set is created at startup.
-template <typename K>
-static void RememberKey(const char* file, const K& k)
+// new areas. Shaders already on disk load synchronously (fast), and every key a game has
+// used is remembered so its whole set is created when it starts.
+// The key lists are per game, as Dolphin's UID caches ("<game id>.uidcache"):
+// shadercache/vs_keys_<game id>.bin and ps_keys_<game id>.bin. One list for every game made each
+// game create every other game's shaders at start too (on Android all games share the folder,
+// and the shipped list has the shaders of the games it was made with): over 3,500 shaders,
+// most of them never drawn. Without a game (--precompile-shaders): vs_keys.bin, ps_keys.bin.
+// (The compiled code stays shared, named by the shader source's hash.)
+static std::string KeyFile(const char* kind)
 {
-    std::filesystem::path p = ShaderCacheDir() / file;
+    return s_gameId.empty() ? std::format("{}_keys.bin", kind) : std::format("{}_keys_{}.bin", kind, s_gameId);
+}
+
+template <typename K>
+static void RememberKey(const char* kind, const K& k)
+{
+    std::filesystem::path p = ShaderCacheDir() / KeyFile(kind);
     if (FILE* f = _wfopen(p.c_str(), L"ab")) { fwrite(&k, sizeof(K), 1, f); fclose(f); }
 }
 
@@ -682,26 +767,24 @@ static void QueueCompile(GfxStage stage, std::string src, const K& k)
     s_compileCv.notify_one();
 }
 
-// Creates every shader recorded in shadercache/*_keys.bin. Keys whose code is missing
+// Creates every shader the game's list has (KeyFile). Keys whose code is missing
 // (the generator changed, or a fresh key list) are compiled in the background.
 template <typename K>
-static int PreloadKind(const char* file, std::unordered_map<K, GfxShader*, KeyHash<K>>& cache, std::string (*gen)(const K&),
+static int PreloadKind(const char* kind, std::unordered_map<K, GfxShader*, KeyHash<K>>& cache, std::string (*gen)(const K&),
                        GfxStage stage)
 {
-    std::filesystem::path p = ShaderCacheDir() / file;
+    // the game's own list (the shipped one and other games' aren't created ahead: a shader of
+    // theirs this game draws is made when drawn, from its compiled code on disk if it's there)
+    std::filesystem::path p = ShaderCacheDir() / KeyFile(kind);
     std::vector<K> keys;
-    bool any = false;
-    for (const std::filesystem::path& dir : { ShaderCacheDir(), ShippedShaderCacheDir() })
+    FILE* f = _wfopen(p.c_str(), L"rb");
+    if (!f) return 0;
     {
-        FILE* f = dir.empty() ? nullptr : _wfopen((dir / file).c_str(), L"rb");
-        if (!f) continue;
-        any = true;
         K k;
         while (fread(&k, sizeof(K), 1, f) == 1)
             if (!cache.count(k)) { cache[k] = nullptr; keys.push_back(k); }
         fclose(f);
     }
-    if (!any) return 0;
     int n = 0, queued = 0;
     std::vector<uint8_t> code;
     for (auto& key : keys)
@@ -728,9 +811,9 @@ static int PreloadKind(const char* file, std::unordered_map<K, GfxShader*, KeyHa
 static void PreloadShaders()
 {
     uint64_t t0 = Platform_TickMs();
-    int nv = PreloadKind("vs_keys.bin", s_vsCache, &GenerateVertexShader, GfxStage::Vertex);
-    int np = PreloadKind("ps_keys.bin", s_psCache, &GeneratePixelShader, GfxStage::Pixel);
-    if (nv || np) LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders in {} ms", nv, np, Platform_TickMs() - t0);
+    int nv = PreloadKind("vs", s_vsCache, &GenerateVertexShader, GfxStage::Vertex);
+    int np = PreloadKind("ps", s_psCache, &GeneratePixelShader, GfxStage::Pixel);
+    if (nv || np) LOG_INFO("shader cache: preloaded {} vertex and {} pixel shaders of {} in {} ms", nv, np, s_gameId, Platform_TickMs() - t0);
 }
 
 // ------------------------------------------------------------------ pipelines made ahead
@@ -754,7 +837,6 @@ struct PipelineRecord
 };
 struct PipelineFileHeader { char magic[4]; uint32_t version, vsKey, psKey, record; };
 static const PipelineFileHeader kPipelineHeader = { { 'R', 'P', 'I', 'P' }, 1, sizeof(VSKey), sizeof(PSKey), sizeof(PipelineRecord) };
-static std::string s_gameId;                    // Renderer_SetGame
 static std::unordered_set<uint64_t> s_pipelinesSeen;   // (the recording thread's) records in the file
 static std::filesystem::path s_pipelineFile;
 static bool s_pipelinesStarted = false;
@@ -766,13 +848,14 @@ static uint64_t HashBytes(const void* p, size_t n)
     return h;
 }
 
-// Reads the game's file, keeps what it has (so it isn't appended twice), and makes those
-// pipelines on worker threads. On the thread that starts the game, before the graphics thread
+// The game's shaders (PreloadShaders), then its pipelines: reads the game's file, keeps what
+// it has (so it isn't appended twice), and makes those pipelines on worker threads. On the thread that starts the game, before the graphics thread
 // runs (the shader maps are read here, and that thread changes them)
 static void StartPipelinesAhead()
 {
     if (s_pipelinesStarted || s_gameId.empty() || !s_ready) return;
     s_pipelinesStarted = true;
+    PreloadShaders();   // the game's shaders first: its pipelines are made from them
     s_pipelineFile = ShaderCacheDir() / std::format("pipelines_{}.bin", s_gameId);
     std::vector<PipelineRecord> records;
     if (FILE* f = _wfopen(s_pipelineFile.c_str(), L"rb"))
@@ -805,7 +888,8 @@ static void StartPipelinesAhead()
         d.topology = GfxTopology::Triangles;                   // (as Flush draws)
         d.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;         // the EFB's (InitDevice)
         d.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
-        d.stride = sizeof(HostVertex);
+        d.vertexMask = VertexMaskOf(r.vk.components);   // (as Flush sends them)
+        d.stride = Gfx_VertexStride(d.vertexMask);
         descs.push_back(d);
     }
     if (descs.empty()) return;
@@ -830,6 +914,39 @@ void Renderer_SetGame(const std::string& gameId)
 {
     s_gameId = gameId;
     StartPipelinesAhead();
+}
+
+// The batch's vertices with only the parts in `mask` (gfx.h GfxVtx_*), packed: the vertex loader
+// fills whole HostVertex structs (132 bytes), and most formats have a position, a normal, a
+// colour and a texture coordinate or two (some 50 bytes). Sending only those, as Dolphin sends
+// each format as itself, cuts the bytes copied to the GPU and read by its vertex fetch by more
+// than half; on phones that bandwidth is shared with everything else. Every part is a whole
+// number of 4-byte words, so a vertex is packed as a list of words gathered from HostVertex (one
+// small memcpy per part per vertex cost more than the bytes it saved).
+static const uint8_t* PackVertices(uint32_t mask, uint32_t& stride)
+{
+    stride = Gfx_VertexStride(mask);
+    if (mask == GfxVtx_All) return (const uint8_t*)s_verts.data();
+    static_assert(sizeof(HostVertex) % 4 == 0);
+    static uint32_t wordsFor = ~0u;
+    static uint8_t words[sizeof(HostVertex) / 4];   // for each word of the packed vertex: its word in HostVertex
+    static uint32_t numWords = 0;
+    if (wordsFor != mask)
+    {
+        numWords = 0;
+        for (uint32_t e = 0; e < GfxVtx_Elements; e++)
+            if (mask & (1u << e))
+                for (uint32_t w = 0; w < Gfx_VertexElementSize(e) / 4; w++) words[numWords++] = (uint8_t)(Gfx_VertexOffset(GfxVtx_All, e) / 4 + w);
+        wordsFor = mask;
+    }
+    static std::vector<uint32_t> packed;
+    size_t n = s_verts.size();
+    packed.resize(n * numWords);
+    const uint32_t* src = (const uint32_t*)s_verts.data();
+    uint32_t* dst = packed.data();
+    for (size_t i = 0; i < n; i++, src += sizeof(HostVertex) / 4, dst += numWords)
+        for (uint32_t k = 0; k < numWords; k++) dst[k] = src[words[k]];
+    return (const uint8_t*)packed.data();
 }
 
 // A draw's pipeline, appended to the game's file if it's new (Dolphin's AppendGXPipelineUID)
@@ -919,12 +1036,12 @@ int Renderer_PrecompileShaders(const std::string& dir)
 
 template <typename K>
 static GfxShader* GetShader(const K& k, std::unordered_map<K, GfxShader*, KeyHash<K>>& cache, std::string (*gen)(const K&),
-                            GfxStage stage, const char* keyFile)
+                            GfxStage stage, const char* kind)
 {
     auto it = cache.find(k);
     if (it != cache.end()) return it->second;   // nullptr while compiling (or failed)
     std::string src = gen(k);
-    RememberKey(keyFile, k);
+    RememberKey(kind, k);
     std::vector<uint8_t> code;
     gxstats::Count(GxCount::ShadersCreated);
     if (LoadCachedCode(src, stage, code))
@@ -943,7 +1060,7 @@ static GfxShader* GetVS(const VSKey& k)
     static GfxShader* lastVS = nullptr;
     if (lastVS && memcmp(&k, &lastKey, sizeof(k)) == 0) return lastVS;
     CollectCompiledShaders();
-    GfxShader* vs = GetShader(k, s_vsCache, &GenerateVertexShader, GfxStage::Vertex, "vs_keys.bin");
+    GfxShader* vs = GetShader(k, s_vsCache, &GenerateVertexShader, GfxStage::Vertex, "vs");
     if (vs) { lastKey = k; lastVS = vs; }
     return vs;
 }
@@ -954,7 +1071,7 @@ static GfxShader* GetPS(const PSKey& k)
     static GfxShader* lastPS = nullptr;
     if (lastPS && memcmp(&k, &lastKey, sizeof(k)) == 0) return lastPS;
     CollectCompiledShaders();
-    GfxShader* ps = GetShader(k, s_psCache, &GeneratePixelShader, GfxStage::Pixel, "ps_keys.bin");
+    GfxShader* ps = GetShader(k, s_psCache, &GeneratePixelShader, GfxStage::Pixel, "ps");
     if (ps) { lastKey = k; lastPS = ps; }
     return ps;
 }
@@ -1919,6 +2036,9 @@ static void Flush()
         draw.depthMax = XFFloat(0x1000 + XF_VIEWPORT + 5) / 16777216.0f;
     }
     draw.cull = ToCull(s_topo == Topo::Tri && !g_dbgNoCull ? cull : 0);
+    // the parts of a vertex sent: the ones this vertex format has, which its vertex shader declares
+    // (shadergen.cpp); the ubershader reads all of them
+    draw.vertexMask = uber ? GfxVtx_All : VertexMaskOf(vk.components);
     draw.vsConstants = &vc;
     draw.vsConstantsSize = sizeof(vc);
     draw.psConstants = &pc;
@@ -2026,11 +2146,13 @@ static void Flush()
     }
     {
         GxTimer t(GxStep::Submit);
+        uint32_t stride;
+        const uint8_t* vdata = PackVertices(draw.vertexMask, stride);
+        uint32_t vbytes = (uint32_t)(s_verts.size() * stride);
         gxstats::Count(GxCount::Batches);
-        gxstats::Count(GxCount::VertexBytes, s_verts.size() * sizeof(HostVertex));
+        gxstats::Count(GxCount::VertexBytes, vbytes);
         gxstats::Count(GxCount::IndexBytes, s_indices.size() * 4);
-        Gfx_DrawIndexed(draw, s_verts.data(), (uint32_t)(s_verts.size() * sizeof(HostVertex)), sizeof(HostVertex), s_indices.data(),
-                        (uint32_t)s_indices.size());
+        Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
     }
     if (!uber) RememberPipeline(vk, pk, draw);
     s_drawCalls++;
@@ -2691,7 +2813,7 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint
     Gfx_SetRenderTarget(t.tex, nullptr);
     Gfx_SetViewport(0, 0, (float)tw, (float)th);
     Gfx_SetScissor(0, 0, (int)tw, (int)th);
-    DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+    DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColor, s_efbDepth);   // (the EFB itself, as DoEFBCopy's)
     Gfx_StartReadback(t.rb, t.tex);
     s_pendingRamCopies.push_back({ t, destAddr, tw, th, fmt, (BP(0x4D) & 0x3FF) * 32 });
     if (g_videoConfig.efbCopiesNoDefer) FlushRamCopies();
@@ -2755,10 +2877,13 @@ static void DoEFBCopy()
     // a copy with no destination stride (BP 0x4D) writes nothing (its clear still happens)
     const bool copies = (BP(0x4D) & 0x3FF) != 0;
 
-    // snapshot EFB for sampling
+    // The copies below read the EFB itself (Dolphin: TextureCacheBase::CopyRenderTargetToTexture
+    // samples the EFB framebuffer's own textures): they draw into other textures, so the EFB is
+    // only unbound as the target first. Before, every copy first copied the whole EFB, colour and
+    // depth at the internal resolution, into snapshot textures and read those: two full-screen
+    // copies per EFB copy, whatever its size (at 3x some 24 MB of copying each; Super Mario
+    // Sunshine makes about three a frame).
     Gfx_SetRenderTarget(nullptr, nullptr);
-    Gfx_CopyTexture(s_efbColorCopy, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
-    Gfx_CopyTexture(s_efbDepthCopy, 0, 0, s_efbDepth, 0, 0, s_efbDepth->w, s_efbDepth->h);
 
     float u0 = (float)sx / EFB_W, v0 = (float)sy / EFB_H, u1 = (float)(sx + sw) / EFB_W, v1 = (float)(sy + sh) / EFB_H;
 
@@ -2787,7 +2912,7 @@ static void DoEFBCopy()
         Gfx_SetRenderTarget(s_xfbTex, nullptr);
         Gfx_SetViewport(0, 0, (float)w, (float)h);
         Gfx_SetScissor(0, 0, (int)w, (int)h);
-        DrawQuad(s_copyPS, xcb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+        DrawQuad(s_copyPS, xcb, GfxWrite_All, false, s_efbColor, s_efbDepth);
         EFBPeek_FrameEnd();
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
         Gfx_Present(s_xfbTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
@@ -2804,6 +2929,7 @@ static void DoEFBCopy()
         HubLink_OnFrame();
         ApplyLiveSettings();
         s_frame++;
+        PoolCleanup();
         // evict textures and EFB copies unused for ~600 frames so VRAM stays bounded
         if ((s_frame % 300) == 0)
         {
@@ -2864,7 +2990,7 @@ static void DoEFBCopy()
         Gfx_SetRenderTarget(e.tex, nullptr);
         Gfx_SetViewport(0, 0, (float)rw, (float)rh);
         Gfx_SetScissor(0, 0, (int)rw, (int)rh);
-        DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+        DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColor, s_efbDepth);
         // remember the RAM content so later CPU-side uploads invalidate the copy
         static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
         e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
@@ -2992,7 +3118,7 @@ static void ResizeEFB(int scale)
     GfxTexture* color = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
     GfxTexture* colorCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
     GfxTexture* depth = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, GfxTex_DepthTarget);
-    GfxTexture* depthCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, 0);
+    GfxTexture* depthCopy = Gfx_CreateTexture(1, 1, 1, GfxFormat::Depth32, 0);   // (InitDevice: a stand-in)
     if (!color || !colorCopy || !depth || !depthCopy)
     {
         // (out of video memory at that size, say: keep playing at the old one)
@@ -3012,6 +3138,7 @@ static void ResizeEFB(int scale)
     s_efbDepthCopy = depthCopy;
     for (auto& [addr, e] : s_efbCopies) ReleaseTex(e);
     s_efbCopies.clear();
+    PoolClear();   // (the EFB copies' textures were at the old resolution)
     for (auto& [key, e] : s_texCache)
     {
         // (a texture-size view of an EFB copy is at the old size too)

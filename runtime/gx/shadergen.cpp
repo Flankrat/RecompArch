@@ -54,24 +54,6 @@ uint xfu(uint b) { return asuint(xf[b]); }
 // bit test instead of isnan(): Wine's d3dcompiler (vkd3d-shader, used by Proton) has no isnan
 bool isNaN(float x) { return (asuint(x) & 0x7FFFFFFF) > 0x7F800000; }
 int4 lightColor(uint i) { uint c = xfu(0x600 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
-struct VSIn
-{
-    float3 pos : POSITION;
-    float3 nrm : NORMAL;
-    float3 bin : BINORMAL;
-    float3 tan : TANGENT;
-    float4 col0 : COLOR0;
-    float4 col1 : COLOR1;
-    float2 tex0 : TEXCOORD0;
-    float2 tex1 : TEXCOORD1;
-    float2 tex2 : TEXCOORD2;
-    float2 tex3 : TEXCOORD3;
-    float2 tex4 : TEXCOORD4;
-    float2 tex5 : TEXCOORD5;
-    float2 tex6 : TEXCOORD6;
-    float2 tex7 : TEXCOORD7;
-    uint3 mtx : BLENDINDICES;
-};
 )";
 
 static void GenLight(std::string& s, uint32_t chanReg, int light, bool alpha)
@@ -150,6 +132,20 @@ std::string GenerateVertexShader(const VSKey& k)
     GenLightingChannel(s, k, 0);
     GenLightingChannel(s, k, 1);
 
+    // the vertex's inputs: only the parts this vertex format has (VertexMaskOf: the renderer sends
+    // those, packed), so a vertex isn't sent with all of HostVertex's 132 bytes
+    {
+        uint32_t m = VertexMaskOf(k.components);
+        W(s, "struct VSIn\n{\n\tfloat3 pos : POSITION;\n");
+        if (m & GfxVtx_Nrm) W(s, "\tfloat3 nrm : NORMAL;\n");
+        if (m & GfxVtx_Bin) W(s, "\tfloat3 bin : BINORMAL;\n");
+        if (m & GfxVtx_Tan) W(s, "\tfloat3 tan : TANGENT;\n");
+        for (int c = 0; c < 2; c++)
+            if (m & (GfxVtx_Col0 << c)) W(s, std::format("\tfloat4 col{0} : COLOR{0};\n", c));
+        for (int t = 0; t < 8; t++)
+            if (m & (GfxVtx_Tex0 << t)) W(s, std::format("\tfloat2 tex{0} : TEXCOORD{0};\n", t));
+        W(s, "\tuint3 mtx : BLENDINDICES;\n};\n");
+    }
     W(s, "VSOut main(VSIn v)\n{\n\tVSOut o;\n");
     W(s, "\tuint mtx[9] = { v.mtx.x & 0xFF, (v.mtx.x >> 8) & 0xFF, (v.mtx.x >> 16) & 0xFF, v.mtx.x >> 24, v.mtx.y & 0xFF, (v.mtx.y >> 8) & 0xFF, (v.mtx.y >> 16) & 0xFF, v.mtx.y >> 24, v.mtx.z & 0xFF };\n");
     W(s, "\tfloat4 rawpos = float4(v.pos, 1.0);\n");

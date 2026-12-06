@@ -352,7 +352,7 @@ struct VertexAttr
     GLint size;
     GLenum type;
     GLboolean normalized, integer;
-    GLuint offset;
+    GLuint element;   // the vertex element it reads (gfx.h GfxVtx_*): where depends on the draw's mask
 };
 
 struct GLShader
@@ -365,21 +365,15 @@ struct GLShader
     std::vector<VertexAttr> attrs;    // vertex shaders: what they read of HostVertex
 };
 
-// Where each input semantic is in HostVertex (vertex_loader.h)
+// The vertex element an input semantic reads, and its format
 bool HostVertexElement(const char* name, unsigned index, VertexAttr& a)
 {
-    auto is = [&](const char* s) { return strcasecmp(name, s) == 0; };
-    auto f3 = [&](size_t off) { a = { 0, 3, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)off }; };
-    if (is("POSITION") && index == 0) f3(offsetof(HostVertex, pos));
-    else if (is("NORMAL") && index == 0) f3(offsetof(HostVertex, nrm));
-    else if (is("BINORMAL") && index == 0) f3(offsetof(HostVertex, bin));
-    else if (is("TANGENT") && index == 0) f3(offsetof(HostVertex, tan));
-    else if (is("COLOR") && index < 2)
-        a = { 0, 4, GL_UNSIGNED_BYTE, GL_TRUE, GL_FALSE, (GLuint)(offsetof(HostVertex, col) + index * 4) };
-    else if (is("TEXCOORD") && index < 8)
-        a = { 0, 2, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)(offsetof(HostVertex, tex) + index * 8) };
-    else if (is("BLENDINDICES") && index == 0) a = { 0, 3, GL_UNSIGNED_INT, GL_FALSE, GL_TRUE, (GLuint)offsetof(HostVertex, mtx) };
-    else return false;
+    int e = Gfx_VertexElement(name, index);
+    if (e < 0) return false;
+    if (e < 4) a = { 0, 3, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)e };
+    else if (e < 6) a = { 0, 4, GL_UNSIGNED_BYTE, GL_TRUE, GL_FALSE, (GLuint)e };
+    else if (e < 14) a = { 0, 2, GL_FLOAT, GL_FALSE, GL_FALSE, (GLuint)e };
+    else a = { 0, 3, GL_UNSIGNED_INT, GL_FALSE, GL_TRUE, (GLuint)e };
     return true;
 }
 
@@ -451,6 +445,7 @@ struct Applied
     GfxBlend blend;
     GfxDepth depth;
     GfxCull cull = GfxCull::None;
+    uint32_t vertexMask = 0;
     bool valid = false;   // (nothing known: everything is set again)
 };
 Applied s_applied;
@@ -579,7 +574,7 @@ bool BindDrawState(const GfxDraw& d, bool quad)
         s_scissorDirty = false;
     }
     Applied& a = s_applied;
-    if (!a.valid || a.vs != vs)
+    if (!a.valid || a.vs != vs || a.vertexMask != d.vertexMask)
     {
         glUseProgramStages(s_pipeline, GL_VERTEX_SHADER_BIT, vs->program);
         // the vertex inputs it reads (none for the utility quad: SV_VertexID)
@@ -588,13 +583,16 @@ bool BindDrawState(const GfxDraw& d, bool quad)
         enabled.clear();
         for (const VertexAttr& at : vs->attrs)
         {
-            if (at.integer) glVertexArrayAttribIFormat(s_vao, at.location, at.size, at.type, at.offset);
-            else glVertexArrayAttribFormat(s_vao, at.location, at.size, at.type, at.normalized, at.offset);
+            if (!(d.vertexMask & (1u << at.element))) continue;   // (not in the vertex: Vulkan's CreatePipeline logs it)
+            GLuint offset = Gfx_VertexOffset(d.vertexMask, at.element);
+            if (at.integer) glVertexArrayAttribIFormat(s_vao, at.location, at.size, at.type, offset);
+            else glVertexArrayAttribFormat(s_vao, at.location, at.size, at.type, at.normalized, offset);
             glVertexArrayAttribBinding(s_vao, at.location, 0);
             glEnableVertexArrayAttrib(s_vao, at.location);
             enabled.push_back(at.location);
         }
         a.vs = vs;
+        a.vertexMask = d.vertexMask;
     }
     if (!a.valid || a.ps != ps)
     {
@@ -816,6 +814,15 @@ void Gfx_UpdateTexture(GfxTexture* tex, const void* data, uint32_t pitch)
     Current();
     GLTex* t = G(tex);
     UploadLevel(t, 0, data, IsBC(t->format) ? t->w : pitch / 4);
+}
+
+void Gfx_UploadLevels(GfxTexture* tex, const void* const* levelData, uint32_t levels)
+{
+    using namespace glb;
+    Current();
+    GLTex* t = G(tex);
+    for (uint32_t l = 0; l < std::min(levels, t->levels); l++)
+        if (levelData[l]) UploadLevel(t, l, levelData[l], std::max(1u, t->w >> l));
 }
 
 void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h)

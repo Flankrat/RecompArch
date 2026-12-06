@@ -58,6 +58,10 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
                               const void* const* levelData = nullptr);
 // replaces level 0 (rows `pitch` bytes apart)
 void Gfx_UpdateTexture(GfxTexture* t, const void* data, uint32_t pitch);
+// New contents for every level of a texture made with levelData (tightly packed rows, as
+// Gfx_CreateTexture's): a texture made before is filled again instead of a new one made
+// (renderer.cpp's texture pool). Draws recorded before it still see the old contents
+void Gfx_UploadLevels(GfxTexture* t, const void* const* levelData, uint32_t levels);
 // copies a w x h rectangle of src's level 0 to dst's level 0 at (dx, dy); same format
 void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h);
 void Gfx_ClearColor(GfxTexture* t, const float rgba[4]);
@@ -158,6 +162,53 @@ enum class GfxTopology : uint8_t { Triangles, Lines, Points, QuadStrip /* 4 vert
 
 // Everything one draw uses besides its vertices. Textures and constants are bound by the
 // call (the backend keeps the textures alive until the GPU has drawn).
+// The parts of a vertex in a draw's vertex buffer: HostVertex's members (vertex_loader.h) in its
+// order, only the ones the draw's vertices have, one after another (Dolphin: each vertex format
+// is sent as itself, VertexLoaderBase / NativeVertexFormat, not as one vertex with every part).
+// Elements: 0 position, 1 normal, 2 binormal, 3 tangent (3 floats each), 4-5 colours (RGBA8),
+// 6-13 texture coordinates (2 floats), 14 matrix indices (3 uints)
+enum : uint32_t
+{
+    GfxVtx_Pos = 1u << 0,
+    GfxVtx_Nrm = 1u << 1,
+    GfxVtx_Bin = 1u << 2,
+    GfxVtx_Tan = 1u << 3,
+    GfxVtx_Col0 = 1u << 4,   // and Col1 = 1 << 5
+    GfxVtx_Tex0 = 1u << 6,   // 8 bits: texture coordinates i
+    GfxVtx_Mtx = 1u << 14,
+    GfxVtx_All = (1u << 15) - 1,   // the whole HostVertex
+    GfxVtx_Elements = 15,
+};
+constexpr uint32_t Gfx_VertexElementSize(uint32_t e) { return e < 4 ? 12 : e < 6 ? 4 : e < 14 ? 8 : 12; }
+// where element e is in a vertex of these elements; its stride
+constexpr uint32_t Gfx_VertexOffset(uint32_t mask, uint32_t e)
+{
+    uint32_t o = 0;
+    for (uint32_t i = 0; i < e; i++)
+        if (mask & (1u << i)) o += Gfx_VertexElementSize(i);
+    return o;
+}
+constexpr uint32_t Gfx_VertexStride(uint32_t mask) { return Gfx_VertexOffset(mask, GfxVtx_Elements); }
+// The element a vertex shader input semantic reads (POSITION, NORMAL, BINORMAL, TANGENT, COLOR0-1,
+// TEXCOORD0-7, BLENDINDICES); -1: none of them
+inline int Gfx_VertexElement(const char* name, unsigned index)
+{
+    auto is = [&](const char* s) {
+        const char* a = name;
+        for (; *a && *s; a++, s++)
+            if ((*a | 0x20) != (*s | 0x20)) return false;
+        return !*a && !*s;
+    };
+    if (is("POSITION") && index == 0) return 0;
+    if (is("NORMAL") && index == 0) return 1;
+    if (is("BINORMAL") && index == 0) return 2;
+    if (is("TANGENT") && index == 0) return 3;
+    if (is("COLOR") && index < 2) return 4 + (int)index;
+    if (is("TEXCOORD") && index < 8) return 6 + (int)index;
+    if (is("BLENDINDICES") && index == 0) return 14;
+    return -1;
+}
+
 struct GfxDraw
 {
     GfxShader* vs = nullptr;
@@ -167,6 +218,7 @@ struct GfxDraw
     GfxDepth depth;
     float depthMin = 0.0f, depthMax = 1.0f;   // the viewport's depth range (0..1 maps onto it)
     GfxCull cull = GfxCull::None;
+    uint32_t vertexMask = GfxVtx_All;    // what its vertices have (GfxVtx_*): its vertex shader reads those
     const void* vsConstants = nullptr;   // b0 of the vertex shader
     uint32_t vsConstantsSize = 0;
     const void* psConstants = nullptr;   // b0 of the pixel shader
@@ -194,7 +246,8 @@ struct GfxPipelineDesc
     GfxDepth depth;
     GfxCull cull = GfxCull::None;
     uint8_t colorFormat = 0, depthFormat = 0;
-    uint32_t stride = 0;   // bytes per vertex
+    uint32_t vertexMask = GfxVtx_All;   // as GfxDraw's
+    uint32_t stride = 0;   // bytes per vertex (Gfx_VertexStride(vertexMask))
 };
 // Makes that pipeline now, so the first draw with it doesn't wait for the driver to compile it
 // (Dolphin's ShaderCache::CompileMissingPipelines, from the pipelines a game used before). Any
@@ -235,6 +288,7 @@ struct GfxBackend
     void (*release)(GfxTexture*);
     GfxTexture* (*createTexture)(uint32_t, uint32_t, uint32_t, GfxFormat, uint32_t, const void* const*);
     void (*updateTexture)(GfxTexture*, const void*, uint32_t);
+    void (*uploadLevels)(GfxTexture*, const void* const*, uint32_t);
     void (*copyTexture)(GfxTexture*, uint32_t, uint32_t, GfxTexture*, uint32_t, uint32_t, uint32_t, uint32_t);
     void (*clearColor)(GfxTexture*, const float*);
     void (*clearDepth)(GfxTexture*, float);
@@ -264,7 +318,7 @@ struct GfxBackend
 #define GFX_BACKEND_TABLE(ns, id, name, probe)                                                                              \
     extern const GfxBackend g_gfx_##ns;                                                                                     \
     const GfxBackend g_gfx_##ns = { id, name, probe, ns::Video_Init, ns::Gfx_Init, ns::Gfx_Caps, ns::Gfx_ThreadDone,         \
-                                    ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_CopyTexture,     \
+                                    ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_UploadLevels, ns::Gfx_CopyTexture,     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
                                     ns::Gfx_Kick, ns::Gfx_PrecompilePipeline, ns::Gfx_ShaderTag,                                                                   \

@@ -109,9 +109,14 @@ if ($CopySaves -and -not ($recipe -and $recipe.core -in @("core_x360", "core_xbo
 $dstCache = Join-Path $dist "shadercache"
 New-Item -ItemType Directory -Force $dstCache | Out-Null
 Get-ChildItem $dstCache -Filter *.cso | Remove-Item   # blobs of an earlier package; rebuilt below
-foreach ($k in "vs_keys.bin", "ps_keys.bin") {
+foreach ($kind in "vs", "ps") {
+    $k = "$($kind)_keys.bin"
     $bytes = [byte[]]@()
-    foreach ($src in (Join-Path $root "data\shadercache\$k"), (Join-Path $root "out\shadercache\$k"), (Join-Path $dstCache $k)) {
+    # (the development build keeps a list per game, <kind>_keys_<game id>.bin: all of them)
+    $srcs = @((Join-Path $root "data\shadercache\$k"), (Join-Path $root "out\shadercache\$k"))
+    $srcs += @(Get-ChildItem (Join-Path $root "out\shadercache") -Filter "$($kind)_keys_*.bin" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $srcs += (Join-Path $dstCache $k)
+    foreach ($src in $srcs) {
         if (Test-Path $src) { $bytes += [IO.File]::ReadAllBytes($src) }
     }
     [IO.File]::WriteAllBytes((Join-Path $dstCache $k), $bytes)   # de-duplicated by the precompile step

@@ -135,6 +135,7 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
     return s_gfx->createTexture(w, h, levels, format, flags, levelData);
 }
 void Gfx_UpdateTexture(GfxTexture* t, const void* data, uint32_t pitch) { s_gfx->updateTexture(t, data, pitch); }
+void Gfx_UploadLevels(GfxTexture* t, const void* const* levelData, uint32_t levels) { s_gfx->uploadLevels(t, levelData, levels); }
 void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h)
 {
     s_gfx->copyTexture(dst, dx, dy, src, sx, sy, w, h);
