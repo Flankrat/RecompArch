@@ -318,4 +318,10 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="shader_skip">Skip drawing (an object may show up late)</string>
     <string name="shader_hybrid">Hybrid ubershaders (recommended)</string>
     <string name="shader_uber">Exclusive ubershaders (no compiling, slower)</string>
+
+    <!-- EFB copies to RAM (config.ini efb_copies) -->
+    <string name="efb_copies">EFB copies to RAM</string>
+    <string name="efb_copies_auto">Auto (as Dolphin runs the game)</string>
+    <string name="efb_copies_ram">Always (for an effect that looks wrong; slower)</string>
+    <string name="efb_copies_gpu">Never (GPU only, fastest; some effects can break)</string>
 </resources>

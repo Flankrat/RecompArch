@@ -64,9 +64,12 @@ void Video_ApplyGameSettings(const std::string& gameId)
     // its EFB copies go into RAM too (gx/renderer.cpp EFBCopyToRam): games such as Super
     // Mario Sunshine read them with the CPU
     g_videoConfig.efbCopiesToRam = (df & DF_EFB_COPY_TO_RAM) != 0;
+    // the player's choice (Settings > Graphics > Advanced, global or the game's own) over that
+    if (g_config.efbCopies == 1) g_videoConfig.efbCopiesToRam = true;
+    else if (g_config.efbCopies == 2) g_videoConfig.efbCopiesToRam = false;
     // (test aid: RECOMP_EFB_COPIES=gpu keeps them on the GPU only, =ram puts any game's in RAM)
     if (const char* e = getenv("RECOMP_EFB_COPIES")) g_videoConfig.efbCopiesToRam = std::string(e) == "ram";
-    if (g_videoConfig.efbCopiesToRam) LOG_INFO("GX: EFB copies written to RAM (as Dolphin runs this game)");
+    if (g_videoConfig.efbCopiesToRam) LOG_INFO("GX: EFB copies written to RAM ({})", g_config.efbCopies == 1 ? "set in the settings" : "as Dolphin runs this game");
     // its EFB pixel format changes reinterpret the EFB (gx/renderer.cpp ReinterpretEFB)
     g_videoConfig.efbFormatChanges = (df & DF_EFB_FORMAT_CHANGES) != 0;
     // copies to RAM written at once (Dolphin's DeferEFBCopies off for the game)

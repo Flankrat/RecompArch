@@ -356,6 +356,17 @@ void DisplayGcWii(SettingsHost host)
                   "playing, but slower on the graphics card."))
             Changed(host, false);
     }
+    {
+        // (Dolphin's Store EFB Copies to Texture Only, the other way round)
+        const int modes[] = { 0, 1, 2 };
+        const char* modeNames[] = { "Auto (as Dolphin runs the game)", "Always (slower)", "Never (GPU only, fastest)" };
+        if (Combo(host, "EFB copies to RAM", c.efbCopies, modes, modeNames, 3, true,
+              "Copies the game makes of its picture (reflections, blur, screen wipes) stay on the graphics card. "
+              "Some games read them with the CPU too, so they also have to be written to RAM, which is slower. "
+              "Auto does that for the games Dolphin's settings mark (e.g. Super Mario Sunshine). "
+              "Always: for an effect that looks wrong in a game not marked. Never: fastest, but such effects can break."))
+            Changed(host, true);
+    }
     Check(host, "Graphics on a second CPU core", c.gpuThread, true,
           "Translates the game's graphics commands on their own thread. Leave on unless debugging.");
 }

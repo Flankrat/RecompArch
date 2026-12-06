@@ -55,6 +55,9 @@ struct Config
     // use falls back to the next one that it can.
     std::string gfxBackend = "auto";
     bool gpuThread = true;       // GX processing/rendering on its own thread
+    // EFB copies also written to RAM (Dolphin's "Store EFB Copies to Texture Only" unticked):
+    // 0 auto (as Dolphin's settings run the game), 1 always, 2 never (GPU only)
+    int efbCopies = 0;
     bool texturePack = true;     // load Dolphin-format custom textures if present
     std::string texturePackDir;  // empty: <exe>/textures, game/textures, Dolphin's Load/Textures
     // [System]
@@ -112,6 +115,7 @@ extern Config g_config;
 extern const char* const kControllerTypes[6];   // config.ini names of Config::controllerType
 extern const char* const kBindActions[12];
 extern const char* const kShaderModes[4];   // config.ini shader_mode values
+extern const char* const kEfbCopyModes[3];  // config.ini efb_copies values
 extern const char* const kKeyActions[21];   // config.ini names of Config::keys
 
 // Loads config.ini (writing the defaults if it does not exist) and remembers its path.

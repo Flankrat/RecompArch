@@ -51,6 +51,8 @@ static std::string FromStored(const std::string& v)
 }
 
 const char* const kShaderModes[4] = { "specialized", "skip", "hybrid", "ubershaders" };
+// order matches Config::efbCopies
+const char* const kEfbCopyModes[3] = { "auto", "ram", "gpu" };
 
 // order matches Config::bind
 const char* const kControllerTypes[6] = { "auto", "gamecube", "wiiremote", "realwiiremote", "none", "gc_adapter" };
@@ -119,6 +121,9 @@ std::string Config_Text(const Config& c)
     s += "; isn't drawn meanwhile), hybrid (made in the background, drawn with ubershaders meanwhile),\n";
     s += "; ubershaders (always the ubershaders: no compiling while playing, slower on the GPU)\n";
     s += std::format("shader_mode = {}\n", kShaderModes[std::clamp(c.shaderMode, 0, 3)]);
+    s += "; EFB copies also written to RAM, for games whose CPU reads them: auto (the games Dolphin's\n";
+    s += "; settings mark), ram (every game: slower, most accurate), gpu (never: fastest, can break effects)\n";
+    s += std::format("efb_copies = {}\n", kEfbCopyModes[std::clamp(c.efbCopies, 0, 2)]);
     s += "; graphics backend for GameCube / Wii games: auto (the first one this computer can use), d3d11,\n";
     s += "; vulkan, opengl (Linux has all three, Windows d3d11, Android vulkan)\n";
     s += std::format("backend = {}\n", c.gfxBackend.empty() ? "auto" : c.gfxBackend);
@@ -392,6 +397,7 @@ static void ParseStream(std::istream& f, Config& c)
             }
             // (before shader_mode: off = specialized; on stays the new default, hybrid)
             else if (key == "async_shaders") { if (!ParseBool(val)) c.shaderMode = 0; }
+            else if (key == "efb_copies") c.efbCopies = ParseName(val, kEfbCopyModes, 3, 0);
             else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
             else if (key == "texture_pack_dir") c.texturePackDir = val;
             else if (key == "backend") c.gfxBackend = val.empty() ? "auto" : Lower(val);

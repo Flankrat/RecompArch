@@ -151,6 +151,10 @@ class SettingsActivity : AppCompatActivity() {
                 arrayOf(getString(R.string.shader_specialized), getString(R.string.shader_skip), getString(R.string.shader_hybrid),
                     getString(R.string.shader_uber)),
                 arrayOf("specialized", "skip", "hybrid", "ubershaders"))
+            // EFB copies also written to RAM (config.ini efb_copies; Dolphin's Store EFB Copies to Texture Only)
+            list(video, "video/efb_copies", R.string.efb_copies,
+                arrayOf(getString(R.string.efb_copies_auto), getString(R.string.efb_copies_ram), getString(R.string.efb_copies_gpu)),
+                arrayOf("auto", "ram", "gpu"))
             switch(video, "video/texture_pack", R.string.texture_pack, R.string.texture_pack_about)
 
             val system = category(screen, R.string.cat_system)
