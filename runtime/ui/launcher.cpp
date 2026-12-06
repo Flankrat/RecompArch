@@ -48,6 +48,7 @@
 // it out of the header for now (its comment asks for the declaration to be copied)
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -348,6 +349,28 @@ void OfferReport(State& st, const fs::path& dir)
     st.reportsRead = true;
     st.sendResult.clear();
     st.reportsOpen = true;
+}
+
+// A game the hub played (a process of its own, ui/hub_game.h) has ended. If it crashed, hung
+// or stopped with an error, the report it wrote is in crash_reports/ now, but the hub had read
+// the waiting reports when it started, so it was only offered at the next start (a player
+// whose game stopped with an error found nothing to send). The list is read again, and the
+// Reports window opens on a report written while this game ran.
+void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
+{
+    st.reports = ReportSend_Pending();
+    st.reportsRead = true;
+    if (st.reports.empty()) return;
+    std::error_code ec;
+    auto written = fs::last_write_time(st.reports.front().dir / "report.txt", ec);
+    if (ec) return;
+    auto when = std::chrono::clock_cast<std::chrono::system_clock>(written);
+    if (when + std::chrono::seconds(2) >= started)
+    {
+        LOG_INFO("hub: the game wrote a report ({}): offered", st.reports.front().dir.filename().string());
+        st.sendResult.clear();
+        st.reportsOpen = true;
+    }
 }
 
 // The running build, every frame whichever tab is showing. When it has worked the launcher
@@ -2011,12 +2034,17 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     bool play = false;
     s_quit = s_quitAtStart;
     int frames = 0;
+    bool gameWasOn = false;                  // (a game the hub plays just ended: its report)
+    auto gameStarted = std::chrono::system_clock::now();
     while (!s_quit)
     {
         HubGame_Poll();
         // while a game plays, its controller is the game's: the hub doesn't move with it; and
         // a hub in the background draws a few times a second, not 60
         bool gameOn = HubGame_Running();
+        if (gameOn && !gameWasOn) gameStarted = std::chrono::system_clock::now();
+        if (!gameOn && gameWasOn) OfferGameReport(st, gameStarted);
+        gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
         if (gameOn && io.AppFocusLost) UiWait(nullptr, 100);
         uint32_t resizeW, resizeH;

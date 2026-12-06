@@ -198,7 +198,11 @@ int main(int argc, char** argv)
         else if (a == "--single-core") singleCore = true;
         else if (a == "--skip-launcher") skipLauncher = true;
         // played for the hub, which stays open beside it and talks to it (hub_link.h)
-        else if (a == "--hub-child") { hubChild = true; skipLauncher = true; }
+        // (no error boxes there: a crash or fatal error ends the game process at once and the
+        // hub, which saw it end, offers the report it wrote. A box from the game process could
+        // sit unseen behind the hub's window, the game frozen until it was answered, and
+        // nothing offered to send)
+        else if (a == "--hub-child") { hubChild = true; skipLauncher = true; g_noMessageBox = true; }
         // render inside the hub's window (its handle; platform/window.h Window_SetParent)
         else if (a == "--parent" && i + 1 < argc) Window_SetParent((void*)(uintptr_t)strtoull(argv[++i], nullptr, 10));
         else if (a == "--dump-textures") { extern bool g_dumpTextures; g_dumpTextures = true; }
