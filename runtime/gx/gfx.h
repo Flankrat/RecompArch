@@ -116,6 +116,7 @@ struct GfxBlend
 struct GfxDepth
 {
     uint8_t test = 0, write = 0, func = 7;
+    uint8_t clip = 0;   // 1: clipped to the near and far planes; 0: clamped (renderer.cpp DepthRangeInViewport)
 };
 
 enum class GfxCull : uint8_t { None, Back, Front };   // GX front faces are clockwise on screen
@@ -159,6 +160,7 @@ struct GfxDraw
     GfxTopology topology = GfxTopology::Triangles;
     GfxBlend blend;
     GfxDepth depth;
+    float depthMin = 0.0f, depthMax = 1.0f;   // the viewport's depth range (0..1 maps onto it)
     GfxCull cull = GfxCull::None;
     const void* vsConstants = nullptr;   // b0 of the vertex shader
     uint32_t vsConstantsSize = 0;

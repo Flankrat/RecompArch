@@ -166,16 +166,18 @@ ID3D11DepthStencilState* GetDepth(const GfxDepth& z)
     return s;
 }
 
-ID3D11RasterizerState* GetRaster(GfxCull cull)
+D3D11_VIEWPORT s_vp{ 0, 0, 1, 1, 0.0f, 1.0f };   // the current viewport (its depth range is per draw)
+
+ID3D11RasterizerState* GetRaster(GfxCull cull, bool clip)
 {
-    uint64_t key = (uint64_t)cull;
+    uint64_t key = (uint64_t)cull | ((uint64_t)clip << 8);
     if (auto it = s_rasters.find(key); it != s_rasters.end()) return it->second;
     D3D11_RASTERIZER_DESC d{};
     d.FillMode = D3D11_FILL_SOLID;
     d.CullMode = cull == GfxCull::Back ? D3D11_CULL_BACK : cull == GfxCull::Front ? D3D11_CULL_FRONT : D3D11_CULL_NONE;
     d.FrontCounterClockwise = FALSE;   // GX front faces are clockwise in screen space
     d.ScissorEnable = TRUE;
-    d.DepthClipEnable = FALSE;
+    d.DepthClipEnable = clip ? TRUE : FALSE;   // (clamped otherwise: GfxDepth::clip)
     ID3D11RasterizerState* s = nullptr;
     g_device->CreateRasterizerState(&d, &s);
     s_rasters[key] = s;
@@ -296,7 +298,14 @@ void BindDrawState(const GfxDraw& d, bool quad)
     UINT n = std::max<UINT>(d.numTextures, quad ? 2 : 8);
     g_ctx->PSSetShaderResources(0, n, srvs);
     g_ctx->PSSetSamplers(0, n, samps);
-    g_ctx->RSSetState(GetRaster(d.cull));
+    g_ctx->RSSetState(GetRaster(d.cull, d.depth.clip != 0));
+    // the viewport's depth range (GfxDraw::depthMin / depthMax)
+    if (s_vp.MinDepth != d.depthMin || s_vp.MaxDepth != d.depthMax)
+    {
+        s_vp.MinDepth = d.depthMin;
+        s_vp.MaxDepth = d.depthMax;
+        g_ctx->RSSetViewports(1, &s_vp);
+    }
     g_ctx->OMSetBlendState(GetBlend(d.blend), nullptr, 0xFFFFFFFF);
     g_ctx->OMSetDepthStencilState(GetDepth(d.depth), 0);
     g_ctx->OMSetRenderTargets(1, &s_curRTV, s_curDSV);
@@ -621,8 +630,8 @@ void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth)
 
 void Gfx_SetViewport(float x, float y, float w, float h)
 {
-    D3D11_VIEWPORT vp{ x, y, w, h, 0.0f, 1.0f };
-    g_ctx->RSSetViewports(1, &vp);
+    s_vp = D3D11_VIEWPORT{ x, y, w, h, s_vp.MinDepth, s_vp.MaxDepth };
+    g_ctx->RSSetViewports(1, &s_vp);
 }
 
 void Gfx_SetScissor(int x0, int y0, int x1, int y1)

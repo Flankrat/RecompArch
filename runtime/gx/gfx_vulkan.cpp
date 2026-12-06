@@ -1078,7 +1078,7 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
     VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
-    rs.depthClampEnable = s_depthClamp;   // D3D11 DepthClipEnable = FALSE
+    rs.depthClampEnable = s_depthClamp && !d.depth.clip;   // D3D11 DepthClipEnable = FALSE, unless the draw clips
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = d.cull == GfxCull::Back ? VK_CULL_MODE_BACK_BIT : d.cull == GfxCull::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;   // GX front faces are clockwise on screen (Y down, as the viewport)
@@ -1236,6 +1236,12 @@ void BindDrawState(const GfxDraw& d, uint32_t stride, bool quad)
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
         s_boundPipeline = p;
     }
+    if (s_viewport.minDepth != d.depthMin || s_viewport.maxDepth != d.depthMax)
+    {
+        s_viewport.minDepth = d.depthMin;
+        s_viewport.maxDepth = d.depthMax;
+        s_dynamicDirty = true;
+    }
     if (s_dynamicDirty)
     {
         vkCmdSetViewport(cb, 0, 1, &s_viewport);
@@ -1298,7 +1304,7 @@ void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth)
 void Gfx_SetViewport(float x, float y, float w, float h)
 {
     // D3D's Y-down viewport: a negative height (Vulkan 1.1)
-    VkViewport v{ x, y + h, w, -h, 0.0f, 1.0f };
+    VkViewport v{ x, y + h, w, -h, s_viewport.minDepth, s_viewport.maxDepth };
     if (memcmp(&v, &s_viewport, sizeof(v)) == 0) return;
     s_viewport = v;
     s_dynamicDirty = true;

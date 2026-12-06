@@ -81,10 +81,11 @@ later; each is a real issue, just unlikely to hit players yet.
 
 From the Dolphin renderer parity work (Dec 5 2026, batches A-C), still to do:
 
-- [ ] GX depth clipping (-w <= z <= 0) with two clip distances, as Dolphin does when the
-      backend clamps depth (ours always clamps, so nothing clips depth now). Blocked on
+- [ ] GX depth clipping for the cases the viewport can't take (a depth range bigger than
+      the depth buffer or inverted, or a pixel shader that writes the depth: z textures, z
+      freeze): Dolphin clips those with two clip distances; ours clamps them. Blocked on
       vkd3d-shader: 1.19's HLSL compiler rejects SV_ClipDistance (E5013). Try again with a
-      newer vkd3d.
+      newer vkd3d. (Every other draw clips as GX does since the GX depth clipping commit.)
 - [ ] Wide lines and big points (GX line width / point size, Dolphin's geometry shader or
       vertex expansion); ours draws them one pixel wide.
 

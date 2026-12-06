@@ -1242,6 +1242,20 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
 }
 
 // ------------------------------------------------------------------ constants
+// Whether GX's depth range can be the viewport's (the host then clips to it, as GX does), as
+// Dolphin's VertexShaderManager::UseVertexDepthRange in reverse: not when it is bigger than the
+// depth buffer, inverted (zRange < 0, or above farZ: the backends here don't all take a
+// reversed viewport range), or when the pixel shader writes the depth itself (a z texture or
+// z freeze: its value must not be squeezed into the viewport's range). Dolphin clips the other
+// cases too, with clip distances; vkd3d-shader's HLSL compiler (1.19) has no SV_ClipDistance,
+// so those stay clamped here (docs/progress.md, To revisit).
+static bool s_depthInViewport = false;   // the current batch's (Flush; read by FillVSConstants)
+static bool DepthRangeInViewport(const PSKey& pk)
+{
+    float zRange = XFFloat(0x1000 + XF_VIEWPORT + 2), farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
+    return !pk.perPixelDepth && zRange >= 0.0f && zRange <= farZ && farZ <= 16777215.0f;
+}
+
 static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
 {
     memset(&c, 0, sizeof(c));
@@ -1261,6 +1275,13 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
     float farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
     c.depth[0] = farZ / 16777216.0f;
     c.depth[1] = zRange / 16777216.0f;
+    if (s_depthInViewport)
+    {
+        // z / w from -1..0 to the host's 0..1 (o.pos.z = w * depth.x + z * depth.y); the
+        // viewport's depth range then gives GX's depth (Flush, DepthRangeInViewport)
+        c.depth[0] = 1.0f;
+        c.depth[1] = 1.0f;
+    }
     c.depth[2] = *flipX;
     c.depth[3] = *flipY;
     auto col = [](uint32_t v, int32_t* o) { o[0] = v >> 24; o[1] = (v >> 16) & 0xFF; o[2] = (v >> 8) & 0xFF; o[3] = v & 0xFF; };
@@ -1670,6 +1691,7 @@ static void Flush()
         BBoxAddBatch(xOrig, yOrig, wd, ht, xoff, yoff, sc.x0, sc.y0, sc.x1, sc.y1);
 
     VSConstants vc;
+    s_depthInViewport = DepthRangeInViewport(pk);
     FillVSConstants(vc, &flipX, &flipY);
     // the depth slope of this batch's last triangle, for a later draw with z freeze on
     if (!((BP(0x00) >> 19) & 1) && s_topo == Topo::Tri)
@@ -1726,6 +1748,16 @@ static void Flush()
     draw.topology = s_topo == Topo::Tri ? GfxTopology::Triangles : s_topo == Topo::Line ? GfxTopology::Lines : GfxTopology::Points;
     draw.blend = BuildBlend();
     draw.depth = BuildDepth();
+    // GX clips to its depth range (-w <= z <= 0). Where that range fits the host's, the
+    // viewport's depth range does the GX depth mapping and the host clips as GX does; else
+    // (DepthRangeInViewport false) the vertex shader maps it and the depth is clamped, not
+    // clipped (Dolphin's VertexShaderManager::UseVertexDepthRange cases)
+    if (s_depthInViewport)
+    {
+        draw.depth.clip = 1;
+        draw.depthMin = (XFFloat(0x1000 + XF_VIEWPORT + 5) - XFFloat(0x1000 + XF_VIEWPORT + 2)) / 16777216.0f;
+        draw.depthMax = XFFloat(0x1000 + XF_VIEWPORT + 5) / 16777216.0f;
+    }
     draw.cull = ToCull(s_topo == Topo::Tri && !g_dbgNoCull ? cull : 0);
     draw.vsConstants = &vc;
     draw.vsConstantsSize = sizeof(vc);

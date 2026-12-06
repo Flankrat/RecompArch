@@ -558,6 +558,21 @@ bool BindDrawState(const GfxDraw& d, bool quad)
         glViewportIndexedf(0, s_viewport[0], s_viewport[1], s_viewport[2], s_viewport[3]);
         s_viewportDirty = false;
     }
+    // the depth range and clamping (GfxDraw::depthMin / depthMax, GfxDepth::clip)
+    static float range[2] = { 0.0f, 1.0f };
+    if (range[0] != d.depthMin || range[1] != d.depthMax)
+    {
+        range[0] = d.depthMin;
+        range[1] = d.depthMax;
+        glDepthRangef(d.depthMin, d.depthMax);
+    }
+    static int clamped = 1;
+    if (clamped != (d.depth.clip ? 0 : 1))
+    {
+        clamped = d.depth.clip ? 0 : 1;
+        if (clamped) glEnable(GL_DEPTH_CLAMP);
+        else glDisable(GL_DEPTH_CLAMP);
+    }
     if (s_scissorDirty)
     {
         glScissor(s_scissor[0], s_scissor[1], std::max(0, s_scissor[2] - s_scissor[0]), std::max(0, s_scissor[3] - s_scissor[1]));
