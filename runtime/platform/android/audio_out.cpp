@@ -4,17 +4,24 @@
 // is converted to 48 kHz (linear interpolation) into a queue of its own, and AAudio's callback
 // mixes the queues. The same latency limits as the other platforms: a 30 ms cushion after a
 // queue runs dry, and audio dropped beyond 80 ms queued.
+// Android can disconnect the stream (the app leaving the screen, headphones or Bluetooth coming
+// or going, another app taking the output): it is then dead for good, and AAudio's docs say to
+// close it and open a new one, from another thread than its error callback. That is done here
+// (Reopen), so the sound comes back instead of the game staying silent.
 #include "../../audio/audio_out.h"
 #include "../../log.h"
 
 #include <aaudio/AAudio.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <thread>
 
 float g_audioVolume = 1.0f;
 int g_audioPeak = 0;                           // max |sample| since last status line
@@ -42,7 +49,10 @@ struct Source
 
 std::mutex s_lock;
 Source s_sources[6];   // 0 DSP, 1 disc stream, 2-5 Wii Remote speakers
-AAudioStream* s_stream = nullptr;
+std::atomic<AAudioStream*> s_stream{ nullptr };   // null while it is being reopened
+bool s_enabled = false;                           // the first open worked: sources are queued
+std::mutex s_openLock;                            // opening / closing the stream
+std::atomic<bool> s_reopening{ false };
 
 // Adds frames (channels 1 or 2, at rate) to a source at kRate
 void Push(Source& src, const int16_t* pcm, uint32_t frames, int channels, uint32_t rate, float gain)
@@ -106,20 +116,20 @@ aaudio_data_callback_result_t OnAudio(AAudioStream*, void*, void* data, int32_t 
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
+void StartReopen();
+
 void OnError(AAudioStream*, void*, aaudio_result_t error)
 {
-    LOG_WARN("AAudio: the stream stopped ({})", AAudio_convertResultToText(error));
+    LOG_WARN("AAudio: the stream stopped ({}); opening a new one", AAudio_convertResultToText(error));
+    StartReopen();   // (not here: AAudio forbids closing a stream from its own callback)
 }
-}   // namespace
 
-void AudioOut_Init()
+// Opens and starts the output stream; null if Android refuses
+AAudioStream* OpenStream(aaudio_result_t& r)
 {
     AAudioStreamBuilder* b = nullptr;
-    if (AAudio_createStreamBuilder(&b) != AAUDIO_OK)
-    {
-        LOG_ERROR("AAudio: cannot make a stream; audio disabled");
-        return;
-    }
+    r = AAudio_createStreamBuilder(&b);
+    if (r != AAUDIO_OK) return nullptr;
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setChannelCount(b, 2);
     AAudioStreamBuilder_setSampleRate(b, kRate);   // (AAudio converts to the device's rate)
@@ -127,21 +137,98 @@ void AudioOut_Init()
     AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setDataCallback(b, OnAudio, nullptr);
     AAudioStreamBuilder_setErrorCallback(b, OnError, nullptr);
-    aaudio_result_t r = AAudioStreamBuilder_openStream(b, &s_stream);
+    AAudioStream* st = nullptr;
+    r = AAudioStreamBuilder_openStream(b, &st);
     AAudioStreamBuilder_delete(b);
-    if (r != AAUDIO_OK || AAudioStream_requestStart(s_stream) != AAUDIO_OK)
+    if (r != AAUDIO_OK) return nullptr;
+    r = AAudioStream_requestStart(st);
+    if (r != AAUDIO_OK)
+    {
+        AAudioStream_close(st);
+        return nullptr;
+    }
+    return st;
+}
+
+// Closes the dead stream and opens a new one, on a thread of its own. Android may need a moment
+// (the output is changing, or the app is still off screen): it tries for about ten seconds.
+// The sources keep their queues meanwhile; each builds its cushion again before playing.
+void Reopen()
+{
+    {
+        std::lock_guard lk(s_openLock);
+        if (AAudioStream* old = s_stream.exchange(nullptr))
+        {
+            AAudioStream_requestStop(old);
+            AAudioStream_close(old);
+        }
+        {
+            std::lock_guard q(s_lock);
+            for (Source& src : s_sources) src.primed = false;
+        }
+        aaudio_result_t r = AAUDIO_OK;
+        for (int i = 0; i < 50; i++)
+        {
+            if (AAudioStream* st = OpenStream(r))
+            {
+                s_stream = st;
+                LOG_INFO("AAudio: output open again ({} Hz)", AAudioStream_getSampleRate(st));
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+        if (!s_stream) LOG_ERROR("AAudio: cannot open the output again ({})", AAudio_convertResultToText(r));
+    }
+    s_reopening = false;
+}
+
+void StartReopen()
+{
+    if (s_reopening.exchange(true)) return;   // (one at a time)
+    std::thread(Reopen).detach();
+}
+
+// The game's audio thread, now and then: a stream that is no longer playing (disconnected
+// without its error callback, or stopped by the system) is reopened too. And a failed reopen
+// is tried again.
+void CheckStream()
+{
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point next;
+    Clock::time_point now = Clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(1);
+    if (s_reopening) return;
+    std::unique_lock lk(s_openLock, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    AAudioStream* st = s_stream;
+    aaudio_stream_state_t state = st ? AAudioStream_getState(st) : AAUDIO_STREAM_STATE_DISCONNECTED;
+    if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) return;
+    lk.unlock();
+    LOG_WARN("AAudio: the output is no longer playing ({}); opening a new one", AAudio_convertStreamStateToText(state));
+    StartReopen();
+}
+}   // namespace
+
+void AudioOut_Init()
+{
+    std::lock_guard lk(s_openLock);
+    aaudio_result_t r;
+    AAudioStream* st = OpenStream(r);
+    if (!st)
     {
         LOG_ERROR("AAudio: cannot start the output ({}); audio disabled", AAudio_convertResultToText(r));
-        s_stream = nullptr;
         return;
     }
-    LOG_INFO("AAudio: {} Hz output, {} frames per burst{}", AAudioStream_getSampleRate(s_stream),
-             AAudioStream_getFramesPerBurst(s_stream), g_audioMute ? " (muted)" : "");
+    s_stream = st;
+    s_enabled = true;
+    LOG_INFO("AAudio: {} Hz output, {} frames per burst{}", AAudioStream_getSampleRate(st),
+             AAudioStream_getFramesPerBurst(st), g_audioMute ? " (muted)" : "");
 }
 
 void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 {
-    if (!s_stream) return;
+    if (!s_enabled) return;
     uint32_t frames = bytes / 4;
     g_audioFrames += frames;
     // DMA data is big-endian, right channel first
@@ -155,19 +242,20 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
         lr[2 * i + 1] = r;
     }
     if (g_audioDump) fwrite(lr.data(), 2, lr.size(), g_audioDump);
+    CheckStream();
     Push(s_sources[0], lr.data(), frames, 2, sampleRate, g_audioVolume);
 }
 
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_stream) return;
+    if (!s_enabled) return;
     for (uint32_t i = 0; i < frames * 2; i++) g_audioPeak = std::max(g_audioPeak, std::abs((int)lr[i]));
     Push(s_sources[1], lr, frames, 2, sampleRate, g_audioVolume);
 }
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {
-    if (!s_stream || chan < 0 || chan > 3) return;
+    if (!s_enabled || chan < 0 || chan > 3) return;
     // (the SDK sets the speaker to 4-bit ADPCM at 6000 Hz)
     Push(s_sources[2 + chan], pcm, samples, 1, 6000, g_speakerVolume * g_audioVolume);
 }
