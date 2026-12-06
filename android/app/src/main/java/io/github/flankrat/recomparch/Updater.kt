@@ -158,7 +158,9 @@ object Updater {
                 when {
                     cancel -> ""
                     r.apkSize > 0 && done != r.apkSize -> activity.getString(R.string.update_incomplete)
-                    r.sha256.length == 64 && !hex.equals(r.sha256, ignoreCase = true) -> activity.getString(R.string.update_damaged)
+                    // no checksum from GitHub: nothing to check the APK against, so it isn't installed
+                    r.sha256.length != 64 -> activity.getString(R.string.update_unchecked)
+                    !hex.equals(r.sha256, ignoreCase = true) -> activity.getString(R.string.update_damaged)
                     else -> null
                 }
             } catch (e: Exception) { e.message ?: e.toString() }

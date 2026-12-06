@@ -60,7 +60,15 @@ next to the exe when it is built.
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
 | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux) | shader compilation | LGPL-2.1-or-later |
+| [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later, used here under GPL-2.0-only |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (Linux build) | headers | MIT option of their dual licence |
+
+The Android app (`android/`) also has these, from Google's Maven repository:
+
+| Library | Used for | Licence |
+|---|---|---|
+| [AndroidX](https://developer.android.com/jetpack/androidx) Core KTX, AppCompat and Preference | the app's screens and settings | Apache-2.0 |
+| [Material Components for Android](https://github.com/material-components/material-components-android) | the app's look (buttons, dialogs, cards) | Apache-2.0 |
 
 ## Other cores (their own builds)
 

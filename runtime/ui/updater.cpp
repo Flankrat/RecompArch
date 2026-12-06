@@ -556,7 +556,12 @@ void InstallWorker(UpdateInfo info)
     // the release's list of files (checked against GitHub's SHA-256 of it)
     std::string listText, error;
     if (!Fetch(info.filesUrl, listText, error)) return fail(error);
-    if (!info.filesSha256.empty() && Sha256Of(listText) != info.filesSha256)
+    // Without GitHub's checksum nothing vouches for the list, and the list's own SHA-256s are
+    // what every file is checked against: no update then (a missing checksum used to skip the
+    // check, so it protected only when GitHub happened to give one)
+    if (info.filesSha256.empty())
+        return fail("GitHub gave no checksum for the release's list of files, so it can't be checked: try again later");
+    if (Sha256Of(listText) != info.filesSha256)
         return fail("the release's list of files doesn't match GitHub's checksum: try again");
     std::map<std::string, FileEntry> newList, oldList;
     if (!ParseList(listText, newList)) return fail("the release's list of files couldn't be read");
@@ -637,7 +642,9 @@ void InstallWorker(UpdateInfo info)
             fs::path zip = work / "package.zip";
             if (!FetchFile(info.zipUrl, zip, error, &s_progress)) return fail(error);
             std::string hex;
-            if (!info.zipSha256.empty() && (!FileSha256(zip, hex) || hex != info.zipSha256))
+            // (no checksum from GitHub: refused, as the list above)
+            if (info.zipSha256.empty()) return fail("GitHub gave no checksum for the release's zip, so it can't be checked");
+            if (!FileSha256(zip, hex) || hex != info.zipSha256)
                 return fail("the download doesn't match the release (it may be damaged): try again");
             archive* a = archive_read_new();
             archive_read_support_format_zip(a);

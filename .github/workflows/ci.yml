@@ -9,6 +9,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# read-only: the build check only checks out and builds (no releases, comments or pushes)
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

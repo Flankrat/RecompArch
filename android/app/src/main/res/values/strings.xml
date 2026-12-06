@@ -117,6 +117,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="update_downloading">Downloading RecompArch %1$s…</string>
     <string name="update_incomplete">the download was cut off</string>
     <string name="update_damaged">the download is damaged (its checksum doesn\'t match)</string>
+    <string name="update_unchecked">GitHub gave no checksum for it, so it can\'t be checked: try again later</string>
     <string name="update_failed">The update couldn\'t be downloaded: %1$s</string>
     <string name="update_allow">To install the update, allow RecompArch to install apps (Android asks this once for apps not from the Play Store), then come back.</string>
     <string name="update_open_settings">Open settings</string>

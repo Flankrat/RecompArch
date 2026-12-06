@@ -61,6 +61,14 @@ rather than *Experimental*.
 
 ## Playing
 
+**Download** the newest release from the
+[Releases page](https://github.com/Flankrat/RecompArch/releases) (pre-releases for now):
+`RecompArch-<version>-windows-x64.zip` for Windows 10/11, `RecompArch-<version>-linux-x86_64.tar.xz`
+for Linux and the Steam Deck, or `RecompArch-<version>-android-arm64.apk` for Android
+(experimental, see [Android](#android-experimental)). Extract the zip or tar.xz anywhere: the
+folder is the whole program. Later versions come through the hub itself (**Help > Check for
+updates**).
+
 Players get **one program, RecompArch**, for every GameCube and Wii game (made by
 `tools/package_all.ps1 -Publish -Hub`, see [Building](#building)). Each game you install gets
 a folder of its own inside it:
@@ -120,8 +128,8 @@ its own in the folder's `cores/` (see [Licence](#licence)): Play starts it with 
 installed game and the launcher's settings. Its own settings overlay (F4 in an Xbox 360
 game) has everything else.
 
-There is also `RecompArch.exe`, the development build in `out/`, which plays every
-GameCube/Wii game whose code was built and lists all games in one launcher.
+(Developers: a build from source puts the same hub in `out/` and builds games' code next to
+it, see [Building](#building).)
 
 ### Project+ (Brawl)
 
@@ -148,14 +156,22 @@ python\python.exe tools\mod_release.py RSBEPP <the Project+ Wii .zip you downloa
 
 ### Linux and Steam Deck
 
-The GameCube/Wii games build natively for Linux (SDL3, Direct3D 11 through dxvk-native on
-Vulkan); data, saves and settings go next to the program, or to
-`~/.local/share/<program>` when it runs from an AppImage. The Windows build also runs
-under Proton or Wine; keep its `shadercache/` folder next to the exe. Requirements, the
-Steam Deck setup and troubleshooting are in [docs/linux.md](docs/linux.md). The Xbox and
-Xbox 360 cores are Windows-only in RecompArch so far. Building the game's code (`.so`
-libraries) on Linux is written but not tested yet, and the launcher's build button needs a
-Linux build kit that isn't made yet; for now play the Windows build under Proton.
+The Linux release (`RecompArch-<version>-linux-x86_64.tar.xz`) is the same hub as a native
+Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with its own build
+kit: **Build the game's code** makes the game's `.so` library on Linux itself. Installed
+games, saves and settings stay in its folder, as on Windows. The Windows build also runs
+under Proton or Wine. Requirements, the Steam Deck setup and troubleshooting are in
+[docs/linux.md](docs/linux.md). The Xbox and Xbox 360 cores are Windows-only so far.
+
+### Android (experimental)
+
+The same hub as an Android app (64-bit ARM, Android 13+, Vulkan; tested on a Snapdragon
+phone so far): install `RecompArch-<version>-android-arm64.apk` (Android asks to allow
+installing an app from outside the Play Store), install a game from your disc image, then
+**Build game code**: the phone makes the game's code itself, with the Python and compiler
+inside the app (a few minutes). It plays with a gamepad or the on-screen controls, and has
+the game list, per-game settings, mods, controller mapping, RetroAchievements and crash
+reports. A newer APK installs over the old one; the app checks the Releases page for one.
 
 ## Controls
 

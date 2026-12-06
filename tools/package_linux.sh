@@ -1,7 +1,7 @@
 #!/bin/bash
 # Packs a Linux build into dist/RecompArch-<version>-linux-x86_64.AppImage (no game data).
 #   tools/package_linux.sh [-b build dir] [-c shader cache dir] [-v version]
-# In two steps (the release workflow builds Linux and Windows on different machines):
+# In two steps (for packaging Linux and Windows on different machines):
 #   tools/package_linux.sh -S                      collect dist/AppDir from the build only
 #   tools/package_linux.sh -A dist/AppDir -c DIR   add the shader cache and make the AppImage
 # The shader cache to ship is normally the one the Windows package made (DXBC from

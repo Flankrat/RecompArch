@@ -4,7 +4,7 @@
   "system": ["GameCube", "Wii", "Xbox 360", "Xbox"],
   "type": "recomp",
   "status": "in-progress",
-  "targets": ["Windows", "Linux"],
+  "targets": ["Windows", "Linux", "Android"],
   "toolchain": ["clang", "CMake"],
   "original": [
     {"region": "USA", "serial": "GALE01"},
@@ -16,5 +16,5 @@
     {"region": "USA", "serial": "R8PE01"},
     {"region": "USA", "serial": "RS9E8P"}
   ],
-  "notes": "One static recompiler and runtime for several games, each built as its own program; the player installs their own disc and, for the GameCube/Wii games, the program builds the game's code on their PC, so nothing from any game is distributed. GameCube/Wii: Super Smash Bros. Melee, Paper Mario: The Thousand-Year Door, Sonic and the Black Knight (USA, Europe, Japan), Super Smash Bros. Brawl (with Project+ 3.x on the USA disc), Super Paper Mario, Sonic Riders: Zero Gravity. Xbox 360 / Xbox (separate core programs): Sonic Free Riders, Sonic Riders. Started as a fork of BlackKnightRecomp (Sonic and the Black Knight). Nothing released yet."
+  "notes": "One static recompiler and runtime for several games, played from one hub program (Windows, Linux, and an experimental Android app); the player installs their own disc and, for the GameCube/Wii games, the hub builds the game's code on their PC, so nothing from any game is distributed. Any other GameCube/Wii disc can be tried as an experimental game, its recipe made on the player's PC. GameCube/Wii: Super Smash Bros. Melee, Paper Mario: The Thousand-Year Door, Sonic and the Black Knight (USA, Europe, Japan), Super Smash Bros. Brawl (with Project+ 3.x on the USA disc), Super Paper Mario, Sonic Riders: Zero Gravity. Xbox 360 / Xbox (separate core programs): Sonic Free Riders, Sonic Riders. Started as a fork of BlackKnightRecomp (Sonic and the Black Knight). Pre-releases: https://github.com/Flankrat/RecompArch/releases"
 }
