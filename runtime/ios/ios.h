@@ -84,6 +84,9 @@ void IOS_UpdateIPC();
 // starting the game picked): every open file closed, IPC paused while the new IOS "boots", then
 // the second acknowledgement and IPC as before. False: not an IOS we can stand in for.
 bool IOS_Reload(uint64_t iosTitleId);
+// The current guest thread's call chain (return addresses from its stack frames, newest first):
+// where in the game a request came from, for the logs
+std::string IOS_GuestCallChain(int depth = 12);
 const std::string& IOS_NandRoot();
 
 // Device factories

@@ -5,8 +5,10 @@
 #include "../kernel/memory.h"
 #include "../kernel/scheduler.h"
 #include "../log.h"
+#include "../kernel/threads.h"
 
 #include <deque>
+#include <format>
 #include <map>
 
 static std::string s_nandRoot;
@@ -190,11 +192,26 @@ static void ExecuteRequest(uint32_t addr)
                  r.cmd == IPC_CMD_IOCTL || r.cmd == IPC_CMD_IOCTLV ? r.ioctl : (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE ? Read32(a + 0x10) : 0),
                  reply.value, reply.pending ? " (later)" : "");
         if (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE)   // (the buffer: where, and how it starts)
-            LOG_INFO("IOS trace:   buffer {:08x}: {:08x} {:08x}", Read32(a + 0x0C), Read32(0x80000000 | Read32(a + 0x0C)),
-                     Read32(0x80000000 | (Read32(a + 0x0C) + 4)));
+            LOG_INFO("IOS trace:   buffer {:08x}: {:08x} {:08x}; lr {:08x}, chain: {}", Read32(a + 0x0C), Read32(0x80000000 | Read32(a + 0x0C)),
+                     Read32(0x80000000 | (Read32(a + 0x0C) + 4)), g_curThread ? g_curThread->ctx.lr : 0, IOS_GuestCallChain());
     }
     if (!reply.pending)
         IOS_SendDelayedReply(addr, reply.value, reply.delayTicks);
+}
+
+std::string IOS_GuestCallChain(int depth)
+{
+    std::string bt;
+    if (!g_curThread) return bt;
+    uint32_t fp = g_curThread->ctx.r[1];
+    for (int i = 0; i < depth && fp >= 0x80000000 && fp < 0x93600000; i++)
+    {
+        uint32_t nx = Read32(fp);   // the back chain: the caller's frame
+        if (nx < 0x80000000 || nx >= 0x93600000) break;
+        bt += std::format("{:08x} ", Read32(nx + 4));   // its saved LR: where the call returns to
+        fp = nx;
+    }
+    return bt;
 }
 
 void IOS_SendDelayedReply(uint32_t addr, int32_t value, uint64_t delayTicks)

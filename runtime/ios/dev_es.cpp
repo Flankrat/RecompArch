@@ -19,18 +19,7 @@
     {
         // which title it asked for, and from where in the game (its call chain): a game that
         // leaves by itself early usually tells why by what it launches (the Wii Menu, a channel)
-        std::string bt;
-        if (g_curThread)
-        {
-            uint32_t fp = g_curThread->ctx.r[1];
-            for (int i = 0; i < 12 && fp >= 0x80000000 && fp < 0x93600000; i++)
-            {
-                uint32_t nx = Read32(fp);
-                if (nx < 0x80000000 || nx >= 0x93600000) break;
-                bt += std::format("{:08x} ", Read32(nx + 4));
-                fp = nx;
-            }
-        }
+        std::string bt = IOS_GuestCallChain();
         LOG_INFO("{} lr {:08x}, chain: {}", titleId ? std::format("ES: LaunchTitle {:016x};", titleId) : std::string("power off;"),
                  g_curThread ? g_curThread->ctx.lr : 0, bt);
     }
