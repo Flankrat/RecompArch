@@ -11,6 +11,7 @@
 
 #include <android/log.h>
 #include <android/native_window_jni.h>
+#include <sys/system_properties.h>
 #include <jni.h>
 
 #include <atomic>
@@ -136,6 +137,28 @@ NATIVE(void, setAppDir)(JNIEnv* env, jclass, jstring dir) { Android_SetAppDir(St
 // process ends with it
 NATIVE(jint, runGame)(JNIEnv* env, jclass, jobjectArray args)
 {
+    // Testing aid: the system property debug.recomparch.env sets environment variables for the
+    // game, as RECOMP_... variables are set on a PC ("RECOMP_SHADER_MODE=2;RECOMP_COLD_SHADERS=1";
+    // set over adb with "adb shell setprop debug.recomparch.env '...'", cleared with an empty value).
+    // Only the RECOMP_ ones: the app's own (PYTHONHOME, HOME, ...) stay as the app set them.
+    char prop[PROP_VALUE_MAX] = {};
+    if (__system_property_get("debug.recomparch.env", prop) > 0)
+    {
+        std::string all = prop;
+        for (size_t at = 0; at < all.size();)
+        {
+            size_t end = all.find(';', at);
+            if (end == std::string::npos) end = all.size();
+            std::string kv = all.substr(at, end - at);
+            size_t eq = kv.find('=');
+            if (eq != std::string::npos && kv.rfind("RECOMP_", 0) == 0)
+            {
+                setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
+                __android_log_print(ANDROID_LOG_INFO, "RecompArch", "test setting from debug.recomparch.env: %s", kv.c_str());
+            }
+            at = end + 1;
+        }
+    }
     std::vector<std::string> a = { "recomparch" };
     jsize n = args ? env->GetArrayLength(args) : 0;
     for (jsize i = 0; i < n; i++)

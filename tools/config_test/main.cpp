@@ -177,18 +177,20 @@ int main()
     }
 
     // settings_version 2: a file from before it (no version line) that saved the old shader
-    // default, hybrid, gets specialized once; a game's own hybrid stays; saved files keep it
+    // default, hybrid, gets specialized once; a game's own hybrid stays; saved files keep it.
+    // (Version 3, specialized becoming hybrid once, is Android's only: on this PC build the file
+    // just gets the new version number.)
     {
         fs::path hub = tmp / "MigrateHub", game = hub / "games" / "Sunshine";
         fs::create_directories(game);
         std::ofstream(hub / "config.ini") << "[Video]\nshader_mode = hybrid\nvsync = true\n";
         Config_Switch((hub / "config.ini").string());
-        CHECK(g_config.shaderMode == 0 && g_config.vsync && g_config.settingsVersion == 2);
+        CHECK(g_config.shaderMode == 0 && g_config.vsync && g_config.settingsVersion == 3);
         std::ifstream f(hub / "config.ini");
         std::string text((std::istreambuf_iterator<char>(f)), {});
         f.close();
         CHECK(text.find("shader_mode = specialized") != std::string::npos);
-        CHECK(text.find("settings_version = 2") != std::string::npos);
+        CHECK(text.find("settings_version = 3") != std::string::npos);
         // chosen again after the change: it stays
         g_config.shaderMode = 2;
         CHECK(Config_Save());

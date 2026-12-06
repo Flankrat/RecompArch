@@ -38,6 +38,9 @@
 #include <filesystem>
 #include <memory>
 #include <thread>
+#include <condition_variable>
+#include <deque>
+#include <unordered_set>
 #include <strings.h>
 #include <format>
 #include <functional>
@@ -1009,10 +1012,15 @@ bool PipelineCacheValid(const std::vector<uint8_t>& d)
            h[3] == s_props.deviceID && memcmp(d.data() + 16, s_props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
 }
 
+// Test aid RECOMP_COLD_SHADERS=1: as a first start on a new device (renderer.cpp ColdShaders): no
+// pipeline cache read from disk, and none written back (the one there stays as it was)
+static bool ColdShaders() { const char* c = getenv("RECOMP_COLD_SHADERS"); return c && *c == '1'; }
+
 void CreatePipelineCache()
 {
     std::vector<uint8_t> data;
-    if (FILE* f = fopen(PipelineCachePath().c_str(), "rb"))
+    if (ColdShaders()) LOG_INFO("Vulkan: RECOMP_COLD_SHADERS: the pipeline cache on disk is left out");
+    else if (FILE* f = fopen(PipelineCachePath().c_str(), "rb"))
     {
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
@@ -1042,7 +1050,7 @@ void CreatePipelineCache()
 // (the thread that records draws, after a present: the cache isn't in use by another call then)
 void SavePipelineCacheIfDue()
 {
-    if (!s_pipeCacheDirty || !s_pipeCache) return;
+    if (!s_pipeCacheDirty || !s_pipeCache || ColdShaders()) return;
     uint64_t now = Platform_TickMs();
     if (!s_pipeCacheSavedAt) s_pipeCacheSavedAt = s_lastPipelineAt;   // (the first: 15 s from the first pipeline)
     if (now - s_lastPipelineAt < 2000 && now - s_pipeCacheSavedAt < 15000) return;
@@ -1139,13 +1147,22 @@ struct PipelineKey
     GfxBlend blend;
     GfxDepth depth;
     uint8_t topology, cull, colorFormat, depthFormat;   // formats: GfxFormat + 1, 0 none
+    uint8_t pad0[2];       // (the padding as members: the key is hashed as bytes, and a copy of a
+                           // struct needn't keep its padding bytes; a key copied into the background
+                           // queue then hashed differently, and its pipeline was never found)
     uint32_t stride;
     uint32_t vertexMask;   // the parts of a vertex in the buffer (GfxVtx_*): where each input is
+    uint32_t pad1;
 };
+static_assert(sizeof(PipelineKey) == 2 * sizeof(void*) + sizeof(GfxBlend) + sizeof(GfxDepth) + 6 + 12, "PipelineKey has hidden padding");
 
 std::mutex s_pipelineLock;   // s_pipelines: the recording thread, and pipelines made ahead (Gfx_PrecompilePipeline)
 
 // Makes the pipeline a key describes (any thread: the pipeline cache is internally synchronized)
+// (set on the threads that make a pipeline a draw is waiting for in the background:
+// PipelineWorker; the pipelines made ahead at start aren't logged one by one)
+static thread_local bool t_forDraw = false;
+
 VkPipeline CreatePipeline(const PipelineKey& k)
 {
     auto* vs = (VkShader*)k.vs;
@@ -1245,8 +1262,12 @@ VkPipeline CreatePipeline(const PipelineKey& k)
         r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
         // (into the log: the driver's part of a new effect's hitch, when it is the graphics thread's)
         double msTaken = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        // (each one the game waited for or a draw is waiting on in the background; not the ones
+        // made ahead at start: a few hundred lines at once got Android's log to drop lines, the
+        // summaries after them too)
         static std::atomic<int> logged{ 0 };
-        if (gxstats::t_gx && logged++ < 400) LOG_INFO("Vulkan: new pipeline made in {:.1f} ms (the game waiting)", msTaken);
+        if ((gxstats::t_gx || t_forDraw) && logged++ < 400)
+            LOG_INFO("Vulkan: new pipeline made in {:.1f} ms ({})", msTaken, gxstats::t_gx ? "the game waiting" : "in the background for a draw");
     }
     if (r != VK_SUCCESS) LOG_ERROR("Vulkan: vkCreateGraphicsPipelines failed ({})", (int)r);
     s_pipeCacheDirty = true;
@@ -1453,6 +1474,56 @@ void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 // Submits the command buffers recorded so far and goes on in the next frame's (no wait), as
 // Dolphin's Vulkan backend's ExecuteCommandBuffer(submit_off_thread, wait_for_completion=false)
 void Gfx_Kick() { SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE); }
+
+// Pipelines made in the background for Gfx_PipelineReady: queued keys, two below-normal worker
+// threads (started with the first), and the keys queued or being made (under s_pipelineLock), so
+// each is queued once
+std::mutex s_asyncLock;
+std::condition_variable s_asyncCv;
+std::deque<PipelineKey> s_asyncQueue, s_asyncLater;   // (Make, then GfxReady::Later: only when the first is empty)
+std::unordered_set<uint64_t> s_pipelinesPending;
+
+// (later: this worker also makes the GfxReady::Later ones, when no draw's own is queued; only one
+// of the two does, so a long stand-in never holds up both while a draw's own waits)
+void PipelineWorker(bool later)
+{
+    Thread_SetPriority(ThreadPriority::BelowNormal);
+    t_forDraw = true;
+    for (;;)
+    {
+        PipelineKey k;
+        {
+            std::unique_lock lk(s_asyncLock);
+            s_asyncCv.wait(lk, [later] { return !s_asyncQueue.empty() || (later && !s_asyncLater.empty()); });
+            std::deque<PipelineKey>& q = !s_asyncQueue.empty() ? s_asyncQueue : s_asyncLater;
+            k = q.front();
+            q.pop_front();
+        }
+        FindOrCreatePipeline(k);
+        std::lock_guard lk(s_pipelineLock);
+        s_pipelinesPending.erase(HashOf(k));
+    }
+}
+
+bool Gfx_PipelineReady(const GfxPipelineDesc& d, GfxReady how)
+{
+    if (!d.vs || !d.ps || !s_dev) return false;
+    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride, d.vertexMask);
+    uint64_t h = HashOf(k);
+    std::lock_guard lk(s_pipelineLock);
+    if (s_pipelines.count(h)) return true;
+    if (how != GfxReady::Peek && s_pipelinesPending.insert(h).second)
+    {
+        static std::once_flag started;
+        std::call_once(started, [] {
+            for (int i = 0; i < 2; i++) std::thread(PipelineWorker, i == 0).detach();
+        });
+        std::lock_guard qk(s_asyncLock);
+        (how == GfxReady::Later ? s_asyncLater : s_asyncQueue).push_back(k);
+        s_asyncCv.notify_all();   // (all: notify_one could wake the worker that doesn't take Later ones)
+    }
+    return false;
+}
 
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d)
 {

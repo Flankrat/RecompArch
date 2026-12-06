@@ -316,9 +316,9 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
 
     <!-- shader compilation (ubershaders) -->
     <string name="shader_mode">Shader compilation</string>
-    <string name="shader_specialized">Specialized (default: a short hitch for each new effect)</string>
+    <string name="shader_specialized">Specialized (a short hitch for each new effect)</string>
     <string name="shader_skip">Skip drawing (an object may show up late)</string>
-    <string name="shader_hybrid">Hybrid ubershaders (no hitches, slower on phones)</string>
+    <string name="shader_hybrid">Hybrid ubershaders (default: no hitches)</string>
     <string name="shader_uber">Exclusive ubershaders (no compiling, slower)</string>
 
     <!-- the frame rate counter over the game (Show frame rate) -->

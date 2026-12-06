@@ -358,6 +358,7 @@ void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 void Gfx_Kick() { g_ctx->Flush(); }
 // (no pipeline objects: the driver builds its state when it is first used, cached by state object)
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc&) { return false; }
+bool Gfx_PipelineReady(const GfxPipelineDesc&, GfxReady) { return true; }
 
 bool Gfx_Init()
 {

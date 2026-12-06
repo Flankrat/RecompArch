@@ -176,9 +176,16 @@ static void WriteCacheFile(const std::filesystem::path& path, const std::vector<
 }
 
 // A shader's code from the cache (the user's, else the shipped one), if it is there and whole
+// Test aid RECOMP_COLD_SHADERS=1: a first start on a new device, to test what the shader modes do
+// then (every shader and pipeline new): no compiled shaders read from the caches, no shaders or
+// pipelines made ahead (the ubershaders' pipelines still are, as on a first start), no Vulkan
+// pipeline cache read or written (gfx_vulkan.cpp). Shaders compiled meanwhile are still cached.
+static bool ColdShaders() { static const bool c = [] { const char* e = getenv("RECOMP_COLD_SHADERS"); return e && *e == '1'; }(); return c; }
+
 static bool LoadCachedCode(const std::string& src, GfxStage stage, std::vector<uint8_t>& code, bool* shipped = nullptr)
 {
     code.clear();
+    if (ColdShaders()) return false;
     if (FILE* f = OpenCacheFile(ShaderCachePath(src, Gfx_ShaderTag(stage)), shipped))
     {
         fseek(f, 0, SEEK_END);
@@ -866,27 +873,77 @@ static void StartPipelinesAhead()
 {
     if (s_pipelinesStarted || s_gameId.empty() || !s_ready) return;
     s_pipelinesStarted = true;
-    PreloadShaders();   // the game's shaders first: its pipelines are made from them
+    if (ColdShaders()) LOG_INFO("shader cache: RECOMP_COLD_SHADERS: no shaders or pipelines made ahead");
+    else PreloadShaders();   // the game's shaders first: its pipelines are made from them
     s_pipelineFile = ShaderCacheDir() / std::format("pipelines_{}.bin", s_gameId);
     std::vector<PipelineRecord> records;
-    if (FILE* f = _wfopen(s_pipelineFile.c_str(), L"rb"))
-    {
+    std::unordered_set<uint64_t> listed;
+    // a pipelines file's records (false: none, or another version's layout)
+    auto read = [&](const std::filesystem::path& path, bool own) {
+        FILE* f = _wfopen(path.c_str(), L"rb");
+        if (!f) return false;
         PipelineFileHeader h;
-        if (fread(&h, sizeof(h), 1, f) == 1 && !memcmp(&h, &kPipelineHeader, sizeof(h)))
+        bool ok = fread(&h, sizeof(h), 1, f) == 1 && !memcmp(&h, &kPipelineHeader, sizeof(h));
+        PipelineRecord r;
+        while (ok && fread(&r, sizeof(r), 1, f) == 1)
         {
-            PipelineRecord r;
-            while (fread(&r, sizeof(r), 1, f) == 1)
-                if (s_pipelinesSeen.insert(HashBytes(&r, sizeof(r))).second) records.push_back(r);
+            uint64_t key = HashBytes(&r, sizeof(r));
+            if (own) s_pipelinesSeen.insert(key);
+            if (listed.insert(key).second) records.push_back(r);
         }
         fclose(f);
-        // (another version's layout: started again; its pipelines are made as the game draws them)
-        if (records.empty()) std::filesystem::remove(s_pipelineFile);
+        return ok;
+    };
+    // (another version's layout: started again; its pipelines are made as the game draws them)
+    if (!read(s_pipelineFile, true)) std::filesystem::remove(s_pipelineFile);
+    // and the ones shipped with the program for this game (data/shadercache, gathered in testing),
+    // so even a game's first start has its known pipelines made ahead
+    size_t own = records.size();
+    if (!ShippedShaderCacheDir().empty()) read(ShippedShaderCacheDir() / std::format("pipelines_{}.bin", s_gameId), false);
+    // their shaders: made by PreloadShaders when the game drew them here before; the others (the
+    // shipped records' on a first start) made now from their compiled code, if there is any
+    // (shipped with the program, or cached); without code, a record is left to be made when drawn
+    int made = 0;
+    std::vector<uint8_t> code;
+    for (const PipelineRecord& r : records)
+    {
+        if (ColdShaders()) break;
+        if (!s_vsCache.count(r.vk))
+            if (LoadCachedCode(GenerateVertexShader(r.vk), GfxStage::Vertex, code)) { s_vsCache[r.vk] = Gfx_CreateShader(GfxStage::Vertex, code); made++; }
+        if (!s_psCache.count(r.pk))
+            if (LoadCachedCode(GeneratePixelShader(r.pk), GfxStage::Pixel, code)) { s_psCache[r.pk] = Gfx_CreateShader(GfxStage::Pixel, code); made++; }
     }
-    // the shaders were made by PreloadShaders; a record whose shader isn't made yet (compiling
-    // in the background, or not cached) is left to be made when it's drawn
+    if (records.size() > own) LOG_INFO("pipelines: {} more of {}'s shipped with the program ({} shaders made for them)", records.size() - own, s_gameId, made);
+    // Hybrid (and exclusive) ubershaders: also the ubershaders' pipeline for each state the game
+    // draws with (blending, depth, culling), so a draw whose own pipeline is still being made can
+    // use it at once (Flush). As Dolphin, which makes its ubershader pipelines at start
+    // (ShaderCache::CompileMissingPipelines with ubershaders). From every record, those without
+    // compiled shaders too; made after the game's own, once the ubershaders are there
+    // (StartUbershaders, a worker thread too).
+    auto ubers = std::make_shared<std::vector<GfxPipelineDesc>>();
+    if (g_shaderMode >= 2)
+    {
+        std::unordered_set<uint64_t> states;
+        for (const PipelineRecord& r : records)
+        {
+            GfxPipelineDesc u;
+            u.vs = u.ps = nullptr;   // (filled in once the ubershaders are made)
+            u.blend = r.blend;
+            u.depth = r.depth;
+            u.cull = (GfxCull)r.cull;
+            u.topology = GfxTopology::Triangles;
+            u.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;
+            u.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
+            u.vertexMask = GfxVtx_All;
+            u.stride = Gfx_VertexStride(GfxVtx_All);
+            if (states.insert(HashBytes(&u.blend, sizeof(u.blend)) ^ HashBytes(&u.depth, sizeof(u.depth)) * 31 ^ (uint64_t)u.cull << 56).second)
+                ubers->push_back(u);
+        }
+    }
     std::vector<GfxPipelineDesc> descs;
     for (const PipelineRecord& r : records)
     {
+        if (ColdShaders()) break;
         auto v = s_vsCache.find(r.vk);
         auto p = s_psCache.find(r.pk);
         if (v == s_vsCache.end() || p == s_psCache.end() || !v->second || !p->second) continue;
@@ -903,7 +960,7 @@ static void StartPipelinesAhead()
         d.stride = Gfx_VertexStride(d.vertexMask);
         descs.push_back(d);
     }
-    if (descs.empty()) return;
+    if (descs.empty() && ubers->empty()) return;
     LOG_INFO("pipelines: making {} of {}'s pipelines ahead ({} recorded)", descs.size(), s_gameId, records.size());
     // two threads below normal priority: the game starts meanwhile, and a pipeline it needs
     // before they get to it is made on the spot as before
@@ -912,10 +969,25 @@ static void StartPipelinesAhead()
     auto left = std::make_shared<std::atomic<int>>(2);
     uint64_t t0 = Platform_TickMs();
     for (int t = 0; t < 2; t++)
-        std::thread([list, next, left, t0] {
+        std::thread([list, next, left, t0, ubers] {
             Thread_SetPriority(ThreadPriority::BelowNormal);
             for (size_t i; (i = next->fetch_add(1)) < list->size();) Gfx_PrecompilePipeline((*list)[i]);
-            if (left->fetch_sub(1) == 1) LOG_INFO("pipelines: {} made ahead in {} ms", list->size(), Platform_TickMs() - t0);
+            if (left->fetch_sub(1) != 1) return;
+            LOG_INFO("pipelines: {} made ahead in {} ms", list->size(), Platform_TickMs() - t0);
+            if (ubers->empty()) return;
+            // the ubershaders' (waits for them to be made, up to a minute)
+            for (int w = 0; w < 600 && !(s_uberVS.load() && s_uberPS.load()); w++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            GfxShader* uvs = s_uberVS.load();
+            GfxShader* ups = s_uberPS.load();
+            if (!uvs || !ups) return;
+            uint64_t t1 = Platform_TickMs();
+            for (GfxPipelineDesc& u : *ubers)
+            {
+                u.vs = uvs;
+                u.ps = ups;
+                Gfx_PrecompilePipeline(u);
+            }
+            LOG_INFO("pipelines: {} ubershader pipelines made ahead in {} ms", ubers->size(), Platform_TickMs() - t1);
         }).detach();
 }
 
@@ -925,6 +997,23 @@ void Renderer_SetGame(const std::string& gameId)
 {
     s_gameId = gameId;
     StartPipelinesAhead();
+}
+
+// The pipeline a draw into the EFB needs (as Flush draws: triangles, the EFB's formats)
+static GfxPipelineDesc PipelineDescOf(const GfxDraw& draw, uint32_t vertexMask)
+{
+    GfxPipelineDesc d;
+    d.vs = draw.vs;
+    d.ps = draw.ps;
+    d.blend = draw.blend;
+    d.depth = draw.depth;
+    d.cull = draw.cull;
+    d.topology = draw.topology;
+    d.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;   // the EFB's (InitDevice)
+    d.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
+    d.vertexMask = vertexMask;
+    d.stride = Gfx_VertexStride(vertexMask);
+    return d;
 }
 
 // The batch's vertices with only the parts in `mask` (gfx.h GfxVtx_*), packed: the vertex loader
@@ -2078,6 +2167,54 @@ static void Flush()
         draw.depthMax = XFFloat(0x1000 + XF_VIEWPORT + 5) / 16777216.0f;
     }
     draw.cull = ToCull(s_topo == Topo::Tri && !g_dbgNoCull ? cull : 0);
+    // A specialized draw whose Vulkan pipeline isn't made yet (the driver's compile, 23-40 ms on
+    // a phone, was the main part of a new effect's hitch) doesn't wait for it: it is made on a
+    // worker thread (Gfx_PipelineReady) and meanwhile, as Dolphin's hybrid ubershaders, the draw
+    // uses the ubershaders' pipeline for the same state (made ahead at start for every state the
+    // game used before: StartPipelinesAhead); "skip drawing" skips it. If the ubershaders'
+    // pipeline isn't made either, the draw is skipped while its own is made; only before the
+    // ubershaders themselves are there does it wait for its own, as before.
+    bool waitedOut = false;   // (drawn with the ubershaders while its own pipeline is made)
+    if (!uber && (g_shaderMode == 1 || g_shaderMode == 2))
+    {
+        GfxPipelineDesc pd = PipelineDescOf(draw, VertexMaskOf(vk.components));
+        if (!Gfx_PipelineReady(pd))
+        {
+            if (g_shaderMode == 1)
+            {
+                s_verts.clear();
+                s_indices.clear();
+                return;
+            }
+            GfxShader* uvs = s_uberVS.load();
+            GfxShader* ups = s_uberPS.load();
+            GfxDraw ud = draw;
+            ud.vs = uvs;
+            ud.ps = ups;
+            if (uvs && ups && Gfx_PipelineReady(PipelineDescOf(ud, GfxVtx_All), GfxReady::Later))
+            {
+                uber = waitedOut = true;
+                draw.vs = vs = uvs;
+                draw.ps = ps = ups;
+                gxstats::Count(GxCount::UberDraws);
+            }
+            else if (uvs && ups)
+            {
+                // no ubershader pipeline for this state (one this game hasn't drawn with before: they
+                // are made ahead at start): its own is being made, and the draw is left out for
+                // those frames (a few: 23-40 ms on a phone), as "skip drawing", instead of the game
+                // stopping for the driver. (Dolphin makes a missing ubershader pipeline on the spot,
+                // ShaderCache::GetUberPipelineForUid; on a phone that is as long a wait as the draw's
+                // own.) The ubershaders' pipeline for the state is queued too, behind the draws'
+                // own (GfxReady::Later), so the state's next new effect can use it.
+                gxstats::Count(GxCount::SkippedDraws);
+                s_verts.clear();
+                s_indices.clear();
+                RememberPipeline(vk, pk, draw);
+                return;
+            }
+        }
+    }
     // the parts of a vertex sent: the ones this vertex format has, which its vertex shader declares
     // (shadergen.cpp); the ubershader reads all of them
     draw.vertexMask = uber ? GfxVtx_All : VertexMaskOf(vk.components);
@@ -2196,7 +2333,7 @@ static void Flush()
         gxstats::Count(GxCount::IndexBytes, s_indices.size() * 4);
         Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
     }
-    if (!uber) RememberPipeline(vk, pk, draw);
+    if (!uber || waitedOut) RememberPipeline(vk, pk, draw);   // (its own pipeline, for next time)
     s_drawCalls++;
     OnBatchDrawn();
     if (Capturing())

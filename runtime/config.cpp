@@ -312,15 +312,26 @@ static void ParseFile(const std::string& path, Config& c);
 // from before saved the old default like any value, so hybrid there becomes specialized once;
 // someone who wants hybrid sets it again and it stays. A game's own settings file (only what
 // differs from the global ones) is left alone: a hybrid there was chosen for that game.
+// Version 3 (Dec 2026): on Android the default went back to hybrid ubershaders (config.h
+// shaderMode: the ubershaders run at full speed on phones since they loop over the TEV stages
+// instead of being unrolled 16 times), so a phone's specialized (the old default) becomes hybrid
+// once, the same way. PCs keep what they have.
 static bool MigrateSettings(Config& c, bool gameOnly)
 {
-    if (c.settingsVersion >= 2) return false;
-    if (!gameOnly && c.shaderMode == 2)
+    if (c.settingsVersion >= 3) return false;
+    if (c.settingsVersion < 2 && !gameOnly && c.shaderMode == 2)
     {
         c.shaderMode = 0;
         LOG_INFO("settings: shader compilation is now specialized, Dolphin's default (was hybrid ubershaders)");
     }
-    c.settingsVersion = 2;
+#ifdef __ANDROID__
+    if (!gameOnly && c.shaderMode == 0)
+    {
+        c.shaderMode = 2;
+        LOG_INFO("settings: shader compilation is now hybrid ubershaders, the default on Android (was specialized)");
+    }
+#endif
+    c.settingsVersion = 3;
     return !gameOnly;
 }
 

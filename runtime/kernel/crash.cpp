@@ -117,6 +117,15 @@ static void WatchdogThread()
     {
         Platform_SleepMs(3000);
         if (!Crash_GuestThreadKnown()) continue;
+        // paused (the menu, its Settings, the window losing focus: cpu.cpp Cpu_PauseIfRequested):
+        // no frames is expected then, not a hang; count from the start once the game runs again
+        extern std::atomic<bool> g_pauseRequested;
+        if (g_pauseRequested.load(std::memory_order_relaxed))
+        {
+            hangReports = 0;
+            lastFrames = g_framesPresented;
+            continue;
+        }
         // sample a few times where the game thread is: the functions, most frequent first
         // ("fn_8001A2C0 OSWaitForInterrupt x12, ...")
         std::vector<std::pair<std::string, int>> where;

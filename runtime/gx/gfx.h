@@ -254,6 +254,17 @@ struct GfxPipelineDesc
 // thread, any time after Video_Init; nothing on backends without pipeline objects (Direct3D 11,
 // OpenGL: their drivers do this themselves). true: made, or it was there already
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d);
+// Whether that pipeline is made already. If it isn't, it is started on a worker thread (once) and
+// false comes back at once, so the caller can draw something else meanwhile (Dolphin's hybrid
+// ubershaders: the ubershader's pipeline for the same state) instead of the graphics thread
+// waiting for the driver (23-40 ms a pipeline on a OnePlus 13). Backends without pipeline
+// objects: true (their drivers make what a draw needs themselves).
+// How: Make (queued as above), Later (queued behind every Make: for a pipeline that is only a
+// stand-in, such as the ubershaders' for a state the game hasn't drawn with before, made ahead at
+// start otherwise; one takes the driver about as long as the draw's own on a phone, ~0.8 s on
+// lavapipe, so it mustn't hold up the pipelines draws are waiting for), Peek (nothing started)
+enum class GfxReady { Make, Later, Peek };
+bool Gfx_PipelineReady(const GfxPipelineDesc& d, GfxReady how = GfxReady::Make);
 
 // A batch of GX vertices (HostVertex, vertex_loader.h) and 32-bit indices
 void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vertexBytes, uint32_t stride, const uint32_t* indices,
@@ -300,6 +311,7 @@ struct GfxBackend
     void (*releaseReadback)(GfxReadback*);
     void (*kick)();
     bool (*precompilePipeline)(const GfxPipelineDesc&);
+    bool (*pipelineReady)(const GfxPipelineDesc&, GfxReady);
     const char* (*shaderTag)(GfxStage);
     bool (*compileShader)(GfxStage, const std::string&, const char*, std::vector<uint8_t>&, std::string&);
     bool (*shaderCodeValid)(GfxStage, const std::vector<uint8_t>&);
@@ -321,7 +333,7 @@ struct GfxBackend
                                     ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_UploadLevels, ns::Gfx_CopyTexture,     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
-                                    ns::Gfx_Kick, ns::Gfx_PrecompilePipeline, ns::Gfx_ShaderTag,                                                                   \
+                                    ns::Gfx_Kick, ns::Gfx_PrecompilePipeline, ns::Gfx_PipelineReady, ns::Gfx_ShaderTag,                                                                   \
                                     ns::Gfx_CompileShader, ns::Gfx_ShaderCodeValid, ns::Gfx_CreateShader,                    \
                                     ns::Gfx_SetRenderTarget, ns::Gfx_SetViewport, ns::Gfx_SetScissor, ns::Gfx_SetXFMemory,  \
                                     ns::Gfx_DrawIndexed, ns::Gfx_DrawQuad, ns::Gfx_Present }

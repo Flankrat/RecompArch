@@ -62,6 +62,8 @@ else
     cp "$root"/data/shadercache/*_keys.bin "$bin/shadercache/"
     "$bin/RecompArch" --precompile-shaders "$bin/shadercache"
 fi
+# each game's pipelines seen in testing: made ahead at a game's first start (renderer.cpp StartPipelinesAhead)
+cp "$root"/data/shadercache/pipelines_*.bin "$bin/shadercache/" 2>/dev/null || true
 
 # appimagetool and its runtime, pinned (https://github.com/AppImage)
 tools=$build/appimage-tools

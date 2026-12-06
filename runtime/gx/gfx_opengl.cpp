@@ -759,6 +759,7 @@ const GfxCaps& Gfx_Caps() { return glb::s_caps; }
 // (glFlush: the commands so far go to the GPU without waiting; Dolphin's OGL backend does the same)
 // (no pipeline objects: the driver links programs when first used)
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc&) { return false; }
+bool Gfx_PipelineReady(const GfxPipelineDesc&, GfxReady) { return true; }
 void Gfx_Kick()
 {
     using namespace glb;

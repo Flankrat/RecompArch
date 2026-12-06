@@ -71,6 +71,8 @@ enum class GxCount : int
     ShadersCreated, // (not per frame: in the 60 frames)
     Pipelines,      // Vulkan pipelines made (not per frame: in the 60 frames)
     PipelinesAhead, // of those, made ahead of time on another thread (not per frame)
+    UberDraws,      // drawn with the ubershaders while their own pipeline was being made (not per frame)
+    SkippedDraws,   // left out while both pipelines were being made (not per frame)
     Count
 };
 

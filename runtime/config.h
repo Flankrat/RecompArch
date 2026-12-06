@@ -51,10 +51,17 @@ struct Config
     // each), 1 skip drawing (compiled in the background; what needs it is skipped meanwhile),
     // 2 hybrid ubershaders (compiled in the background; drawn with the ubershaders meanwhile),
     // 3 exclusive ubershaders (always them: no compiling while playing, slower on the GPU)
-    // Specialized by default, as Dolphin (GFX_SHADER_COMPILATION_MODE: Synchronous): the
-    // packages ship compiled shaders for the states we know, and the ubershaders are slow on
-    // phone and weaker GPUs
+    // Specialized by default on PCs, as Dolphin (GFX_SHADER_COMPILATION_MODE: Synchronous): the
+    // packages ship compiled shaders for the states we know, and a PC driver makes a new pipeline
+    // quickly. Hybrid on Android (settings version 3): a phone's driver takes 20-110 ms per new
+    // pipeline (OnePlus 13), a hitch the player sees, while the ubershaders now run there at full
+    // speed for the few frames they stand in (Dec 2026: a first start of Super Mario Sunshine
+    // made 146 pipelines, 4.7 s of driver time, all in the background, at 30 FPS)
+#ifdef __ANDROID__
+    int shaderMode = 2;
+#else
     int shaderMode = 0;
+#endif
     // which graphics backend draws GameCube / Wii games (gx/gfx.h; Dolphin's Graphics > Backend):
     // "auto" (the first one this computer can use: Direct3D 11 where there is one), "d3d11",
     // "vulkan", "opengl" (the ones the build has: gx/gfx_backend.cpp). One this computer can't
@@ -71,7 +78,7 @@ struct Config
     bool pauseOnFocusLoss = false;   // freeze the game while the window is in the background
     // which of the settings changes the file has had (Config_Load's MigrateSettings); not a
     // setting. Files from before it have none (0).
-    int settingsVersion = 2;
+    int settingsVersion = 3;
     bool checkUpdates = true;        // the hub looks for a newer release on GitHub when it starts (ui/updater.h)
     // [Input]
     bool rumble = true;

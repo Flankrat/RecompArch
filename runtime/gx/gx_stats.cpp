@@ -197,7 +197,7 @@ void Tick()
         "Draws {} in {} batches | {}k vertices ({} KB) | indices {} KB\n"
         "Loads: XF {} CP {} BP {} | display lists {} | XF uploads {}\n"
         "EFB: copies {} ({} into RAM, {} waits) | peeks {} pokes {} | draw dones {} tokens {}\n"
-        "Textures created {} reused {} uploaded {} | new shaders {} pipelines {} ({} ahead)",
+        "Textures created {} reused {} uploaded {} | new shaders {} pipelines {} ({} ahead) | ubershader draws {} skipped {}",
         dtAvg, dtDev, dtMax, fields * 1000.0 / wallMs, speed, maxSpeed,
         gameRun, gameIdle, gameGfx, gfxStatus, gfxXfb, gfxRing,
         busy / n, gpuWait / n, top,
@@ -207,7 +207,7 @@ void Tick()
         per(GxCount::EfbCopies), per(GxCount::RamCopies), per(GxCount::RamWaits), per(GxCount::EfbPeeks), per(GxCount::EfbPokes),
         per(GxCount::DrawDones), per(GxCount::Tokens),
         per(GxCount::TexturesCreated), per(GxCount::TexturesReused), per(GxCount::TexturesUploaded), c[(int)GxCount::ShadersCreated], c[(int)GxCount::Pipelines],
-        c[(int)GxCount::PipelinesAhead]);
+        c[(int)GxCount::PipelinesAhead], c[(int)GxCount::UberDraws], c[(int)GxCount::SkippedDraws]);
     {
         std::lock_guard lk(s_summaryLock);
         s_summary = screen;

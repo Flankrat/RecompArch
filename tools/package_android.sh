@@ -116,6 +116,8 @@ if [ -x "$toolchain/llvm" ]; then
         "$host" --precompile-shaders "$kit/shipped-shadercache" > "$build/precompile.log" 2>&1 ||
             echo "Warning: some shaders didn't compile ($build/precompile.log)" >&2
         rm -f "$kit/shipped-shadercache"/*_keys.bin   # (only the code is read on the phone)
+        # each game's pipelines seen in testing: made ahead at a game's first start
+        cp "$root"/data/shadercache/pipelines_*.bin "$kit/shipped-shadercache/" 2>/dev/null || true
         echo "shipped shader cache: $(ls "$kit/shipped-shadercache" | wc -l) compiled shaders (with $host)"
     else
         echo "Warning: no Linux build to compile the shipped shader cache with: none in the APK" >&2

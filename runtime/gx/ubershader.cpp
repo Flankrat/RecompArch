@@ -6,10 +6,15 @@
 // choice shadergen.cpp makes while generating is an "if" on a constant here.
 //
 // Written for every HLSL compiler the backends use (Microsoft's for D3D11, vkd3d-shader's for
-// Vulkan and under Wine/Proton): the loops are unrolled ([unroll]) and the state's choices are
-// plain branches on constants, so texture sampling never sits in a loop with a varying count
-// (which needs derivatives the compilers can't promise there), and values picked by a state
-// field go through small if-chains instead of indexing arrays or vectors at run time.
+// Vulkan and under Wine/Proton). The pixel shader's TEV stages and indirect stages run in real
+// loops ([loop]) up to the counts in the constants, as Dolphin's UberShaderPixel.cpp does
+// ("for(uint stage = 0u; stage <= num_stages; stage++)"): the counts come from a constant
+// buffer, so every pixel of a draw takes the same trip count and texture sampling inside keeps
+// its derivatives. (Unrolled 16 times over, with eight texture cases per sample, the shader was
+// so big that the Adreno 830's driver lost the GPU device on its first frames.) The vertex
+// shader's short loops stay unrolled. The state's choices are plain branches on constants, and
+// values picked by a state field go through small if-chains instead of indexing arrays or
+// vectors at run time.
 #include "ubershader.h"
 #include "vertex_loader.h"
 
@@ -464,9 +469,8 @@ PSOut main(PSIn i)
 
     // the indirect stages' texture values
     int3 iindtex0 = int3(0, 0, 0), iindtex1 = int3(0, 0, 0), iindtex2 = int3(0, 0, 0), iindtex3 = int3(0, 0, 0);
-    [unroll] for (uint is = 0; is < 4; is++)
+    [loop] for (uint is = 0; is < min(nind, 4u); is++)
     {
-        if (is < nind)
         {
             uint map = (indOrder >> (6 * is)) & 7, coord = (indOrder >> (6 * is + 3)) & 7;
             int3 v = int3(0, 0, 0);
@@ -475,9 +479,8 @@ PSOut main(PSIn i)
         }
     }
 
-    [unroll] for (uint n = 0; n < 16; n++)
+    [loop] for (uint n = 0; n < min(nstages, 16u); n++)
     {
-        if (n < nstages)
         {
             uint ordReg = pick4(u_order[(n / 2) >> 2], (n / 2) & 3);
             uint ord = (ordReg >> ((n & 1) * 12)) & 0xFFF;
