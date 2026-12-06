@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
 #include "gx_state.h"
+#include "gx_stats.h"
 #include "fifo_record.h"
 #include "gfx.h"
 #include "../hw/hw.h"
@@ -604,6 +605,7 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
     uint8_t group = reg & 0xF0;
     if (group >= 0x30 && group <= 0x60) reg = group;
     else if (group >= 0x70 && group <= 0x90) reg = group | (reg & 7);
+    GxTimer t(GxStep::CPLoad);
     g_gx.cp[reg] = v;
     Render_OnCP(reg);
 }
@@ -613,6 +615,7 @@ void Render_FlushRamCopies();
 
 static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
+    GxTimer t(GxStep::XFLoad);
     Render_Flush();
     for (uint32_t i = 0; i < count; i++)
     {
@@ -633,6 +636,7 @@ static void LoadIndexedXF(int array, uint32_t word)
     uint32_t stride = g_gx.cp[CP_ARRAY_STRIDE + array];
     if (!PhysRangeOk(base + index * stride, 4 * size)) return;   // outside RAM: nothing to load
     const uint8_t* src = PhysPtr(base + index * stride);
+    GxTimer t(GxStep::XFLoad);
     Render_Flush();
     for (uint32_t i = 0; i < size; i++)
         g_gx.xfmem[(addr + i) & 0xFFF] = BE32(src + 4 * i);
@@ -660,6 +664,7 @@ void GX_PE_Token(uint16_t token, bool interrupt)
 
 static void LoadBP(uint32_t word)
 {
+    GxTimer t(GxStep::BP);
     uint32_t reg = word >> 24;
     uint32_t val = word & 0xFFFFFF;
     uint32_t mask = g_gx.bpMaskValue;
@@ -887,6 +892,9 @@ static void ProcessFifo()
     s_runBase = s_fifoAppended - (int64_t)(s_fifo.size() - s_fifoPos);
     size_t used = RunCommands(s_fifo.data() + s_fifoPos, avail, false);
     s_fifoPos += used;
+    gxstats::Count(4, (uint32_t)used);
+    gxstats::Count(5, 1);
+    GxTimer t(GxStep::FifoEnd);
     // everything appended has been read: executed, or waiting for the rest of a command
     s_streamDone.store(s_fifoAppended);
     CP_CheckBreakpoint();
@@ -951,22 +959,33 @@ static void GX_KickGPU()
     s_gpuWake->Set();
 }
 
+// the GP for the GX thread (timed: the CPU thread holds it while it reads GP state)
+static std::unique_lock<std::mutex> LockGP()
+{
+    GxTimer t(GxStep::Lock);
+    return std::unique_lock<std::mutex>(s_gpuLock);
+}
+
 static void GpuThread()
 {
     Thread_SetName("GX");
+    gxstats::t_gx = true;   // (RECOMP_GX_STATS times this thread's steps)
     { void Crash_SetGxThread(); Crash_SetGxThread(); }
     for (;;)
     {
+        gxstats::Tick();
         if (s_gpKick.exchange(false))
         {
             // bytes it already holds that were past the breakpoint
-            std::lock_guard lk(s_gpuLock);
+            auto lk = LockGP();
             ProcessFifo();
         }
         size_t r = s_ringR.load(std::memory_order_relaxed);
         size_t w = s_ringW.load(std::memory_order_acquire);
         if (w == r)
         {
+            GxTimer idle(GxStep::Spin);
+            gxstats::Count(6, 1);
             if (s_cpuWaiting.load()) s_cpuWake->Set();
             Gfx_ThreadDone(true);   // (idle: OpenGL's context to a thread that waits for it)
             // brief spin before sleeping: commands usually arrive in quick bursts
@@ -974,18 +993,22 @@ static void GpuThread()
                 YieldProcessor();
             if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load())
             {
+                GxTimer asleep(GxStep::Sleep);
                 s_gpuSleeping.store(true);
                 if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load()) s_gpuWake->Wait(2);
                 s_gpuSleeping.store(false);
             }
             continue;
         }
-        std::lock_guard lk(s_gpuLock);
+        auto lk = LockGP();
         size_t n = w - r;
         size_t off = r % RING_SIZE;
         size_t first = std::min(n, RING_SIZE - off);
-        s_fifo.insert(s_fifo.end(), s_ring + off, s_ring + off + first);
-        if (first < n) s_fifo.insert(s_fifo.end(), s_ring, s_ring + (n - first));
+        {
+            GxTimer copy(GxStep::Copy);
+            s_fifo.insert(s_fifo.end(), s_ring + off, s_ring + off + first);
+            if (first < n) s_fifo.insert(s_fifo.end(), s_ring, s_ring + (n - first));
+        }
         s_fifoAppended += (int64_t)n;
         s_ringR.store(w, std::memory_order_release);
         ProcessFifo();

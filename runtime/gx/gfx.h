@@ -76,6 +76,10 @@ bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch, bool
 void Gfx_UnmapReadback(GfxReadback* r);
 // frees it (waits for a copy into it the GPU hasn't finished); nullptr: nothing
 void Gfx_ReleaseReadback(GfxReadback* r);
+// Hands what is recorded so far to the GPU without waiting for it, so it starts on it now
+// (Dolphin's command buffer kick, VertexManagerBase::OnEFBCopyToRAM): a read back waited for
+// later then finds it done or nearly, instead of the GPU starting on everything at the wait.
+void Gfx_Kick();
 
 // ---------------------------------------------------------------- shaders
 enum class GfxStage : uint8_t { Vertex, Pixel };
@@ -221,6 +225,7 @@ struct GfxBackend
     bool (*mapReadback)(GfxReadback*, const uint8_t*&, uint32_t&, bool);
     void (*unmapReadback)(GfxReadback*);
     void (*releaseReadback)(GfxReadback*);
+    void (*kick)();
     const char* (*shaderTag)(GfxStage);
     bool (*compileShader)(GfxStage, const std::string&, const char*, std::vector<uint8_t>&, std::string&);
     bool (*shaderCodeValid)(GfxStage, const std::vector<uint8_t>&);
@@ -242,7 +247,7 @@ struct GfxBackend
                                     ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_CopyTexture,     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
-                                    ns::Gfx_ShaderTag,                                                                     \
+                                    ns::Gfx_Kick, ns::Gfx_ShaderTag,                                                                     \
                                     ns::Gfx_CompileShader, ns::Gfx_ShaderCodeValid, ns::Gfx_CreateShader,                    \
                                     ns::Gfx_SetRenderTarget, ns::Gfx_SetViewport, ns::Gfx_SetScissor, ns::Gfx_SetXFMemory,  \
                                     ns::Gfx_DrawIndexed, ns::Gfx_DrawQuad, ns::Gfx_Present }

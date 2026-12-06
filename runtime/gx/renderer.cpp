@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // GX -> GPU renderer, drawing through gfx.h (the D3D11 backend, gfx_d3d11.cpp; Vulkan next).
 #include "gx_state.h"
+#include "gx_stats.h"
 #include "gfx.h"
 #include "shadergen.h"
 #include "ubershader.h"
@@ -1619,8 +1620,10 @@ static bool ScissorBest(float vpX0, float vpX1, float vpY0, float vpY1, ScissorB
     return true;
 }
 
+static void OnBatchDrawn();
 static void Flush()
 {
+    GxTimer stateTimer(GxStep::State);   // (the parts below with their own step are taken out)
     if (s_indices.empty() || !s_ready)
     {
         s_verts.clear();
@@ -1645,14 +1648,19 @@ static void Flush()
     }
 
     VSKey vk;
-    BuildVSKey(vk);
     PSKey pk;
-    BuildPSKey(pk);
     // the shaders: the specialized ones for this state, or the ubershaders (hybrid: while those
     // are compiling; exclusive: always), as Dolphin's ShaderCache / Hybrid Ubershaders
     bool uber = g_shaderMode == 3 && s_uberPS.load();
-    GfxShader* vs = uber ? nullptr : GetVS(vk);
-    GfxShader* ps = uber ? nullptr : GetPS(pk);
+    GfxShader* vs;
+    GfxShader* ps;
+    {
+        GxTimer t(GxStep::Shaders);
+        BuildVSKey(vk);
+        BuildPSKey(pk);
+        vs = uber ? nullptr : GetVS(vk);
+        ps = uber ? nullptr : GetPS(pk);
+    }
     if ((!vs || !ps) && g_shaderMode >= 2 && s_uberPS.load())
     {
         uber = true;
@@ -1669,6 +1677,8 @@ static void Flush()
     // XF memory
     if (s_xfDirty)
     {
+        GxTimer t(GxStep::XFUpload);
+        gxstats::Count(3, 1);
         Gfx_SetXFMemory(g_gx.xfmem, 0x680 * 4);
         s_xfDirty = false;
     }
@@ -1747,6 +1757,7 @@ static void Flush()
     for (int m = 0; m < 8; m++)
     {
         if (!(usedMaps & (1 << m))) continue;   // (unbound: the backend's white texture)
+        GxTimer t(GxStep::Textures);
         bool mips;
         draw.textures[m] = GetTexture(m, &texW[m], &texH[m], &mips);
         texHold.Keep(m, draw.textures[m]);
@@ -1886,9 +1897,14 @@ static void Flush()
             g_gx.xfregs[XF_PROJECTION + 6], vk.chan[0], vk.chan[2], g_gx.xfregs[XF_MATERIAL0], g_gx.xfregs[XF_AMBIENT0],
             g_gx.xfregs[XF_COLOR0CNTRL], g_gx.xfregs[XF_ALPHA0CNTRL], t));
     }
-    Gfx_DrawIndexed(draw, s_verts.data(), (uint32_t)(s_verts.size() * sizeof(HostVertex)), sizeof(HostVertex), s_indices.data(),
-                    (uint32_t)s_indices.size());
+    {
+        GxTimer t(GxStep::Submit);
+        gxstats::Count(1, 1);
+        Gfx_DrawIndexed(draw, s_verts.data(), (uint32_t)(s_verts.size() * sizeof(HostVertex)), sizeof(HostVertex), s_indices.data(),
+                        (uint32_t)s_indices.size());
+    }
     s_drawCalls++;
+    OnBatchDrawn();
     if (Capturing())
     {
         // the depth at the EFB's center after the draw (0 near .. 1 far), to see what a
@@ -2005,6 +2021,9 @@ static void ExpandLinesPoints(int prim, uint32_t base, uint32_t count)
 void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout)
 {
     if (!s_ready) return;
+    GxTimer drawTimer(GxStep::Indices);
+    gxstats::Count(0, 1);
+    gxstats::Count(2, count);
     uint32_t comps = VertexLoader_Components(layout);
     Topo topo = prim == 5 || prim == 6 ? Topo::Line : prim == 7 ? Topo::Point : Topo::Tri;
     if (!s_indices.empty() && (topo != s_topo || comps != s_batchComponents))
@@ -2014,7 +2033,10 @@ void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const V
 
     uint32_t base = (uint32_t)s_verts.size();
     s_verts.resize(base + count);
-    VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+    {
+        GxTimer t(GxStep::Decode);
+        VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+    }
     // A vertex whose position index is all ones (0xFF / 0xFFFF) is dropped from the stream, and
     // the primitive is made from the vertices that are left, as Dolphin's vertex loader
     // (SkipVertex; this used to drop only the triangles that touched it)
@@ -2422,12 +2444,64 @@ struct PendingRamCopy { RamCopyTarget t; uint32_t destAddr, tw, th, fmt, stride;
 static std::unordered_map<uint32_t, std::vector<RamCopyTarget>> s_ramCopyFree;   // by w << 16 | h
 static std::vector<PendingRamCopy> s_pendingRamCopies;
 
+// Kicking the GPU for copies into RAM, as Dolphin (VertexManagerBase::OnEFBCopyToRAM / OnDraw):
+// once a copy is drawn, what is recorded goes to the GPU at once, so when the game syncs
+// (draw done, a token: FlushRamCopies) the GPU has done it or nearly, instead of starting on
+// the whole frame then while this thread waits. Not with fewer than 10 batches since the last
+// copy (Dolphin's MINIMUM_DRAW_CALLS_PER_COMMAND_BUFFER_FOR_READBACK): those wait for 10 more.
+static constexpr uint32_t kMinDrawsPerKick = 10;
+static uint32_t s_batchCounter = 0;      // batches drawn (Flush)
+static uint32_t s_lastCopyBatch = 0;     // the counter at the last copy into RAM
+static bool s_copyKickPending = false;   // a copy waits for enough batches to be kicked
+
+// (test aid: RECOMP_COPY_KICK=0 turns the kicks off, to compare)
+static const bool s_copyKicks = [] {
+    const char* e = getenv("RECOMP_COPY_KICK");
+    return !e || *e != '0';
+}();
+
+static void Kick()
+{
+    gxstats::Count(9, 1);
+    Gfx_Kick();
+}
+
+static void OnCopyToRam()
+{
+    if (g_videoConfig.efbCopiesNoDefer || !s_copyKicks) return;   // (no defer: written at once, the wait is right there)
+    if (s_batchCounter - s_lastCopyBatch < kMinDrawsPerKick)
+        s_copyKickPending = true;
+    else
+    {
+        Kick();
+        s_copyKickPending = false;
+    }
+    s_lastCopyBatch = s_batchCounter;
+}
+
+static void OnBatchDrawn()
+{
+    s_batchCounter++;
+    if (s_copyKickPending && s_batchCounter - s_lastCopyBatch >= kMinDrawsPerKick)
+    {
+        Kick();
+        s_copyKickPending = false;
+    }
+}
+
 static void WriteRamCopy(PendingRamCopy& pc)
 {
+    GxTimer writeTimer(GxStep::RamWrite);
+    gxstats::Count(7, 1);
     const uint8_t* data = nullptr;
     uint32_t pitch = 0;
     uint32_t texFmt = GXTex_CopyTexFormat(pc.fmt);
-    if (Gfx_MapReadback(pc.t.rb, data, pitch, true))
+    bool mapped;
+    {
+        GxTimer t(GxStep::RamWait);
+        mapped = Gfx_MapReadback(pc.t.rb, data, pitch, true);
+    }
+    if (mapped)
     {
         // (an EFB without alpha reads as opaque: the copy shader sees to it, SetCopyParams)
         // where it goes: rows of blocks `stride` bytes apart (BP 0x4D, in 32-byte units)
@@ -2460,6 +2534,7 @@ static void WriteRamCopy(PendingRamCopy& pc)
 static void FlushRamCopies()
 {
     if (s_pendingRamCopies.empty()) return;
+    gxstats::Count(8, 1);
     for (PendingRamCopy& pc : s_pendingRamCopies) WriteRamCopy(pc);
     s_pendingRamCopies.clear();
 }
@@ -2489,6 +2564,7 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint
     Gfx_StartReadback(t.rb, t.tex);
     s_pendingRamCopies.push_back({ t, destAddr, tw, th, fmt, (BP(0x4D) & 0x3FF) * 32 });
     if (g_videoConfig.efbCopiesNoDefer) FlushRamCopies();
+    else OnCopyToRam();
 }
 
 // The copy shader's filter, gamma and clamp (Dolphin's TextureCacheBase::CopyEFBToCacheEntry).
@@ -2525,6 +2601,7 @@ static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
 
 static void DoEFBCopy()
 {
+    GxTimer copyTimer(GxStep::EfbCopy);
     uint32_t ctl = BP(0x52);
     uint32_t src = BP(0x49), size = BP(0x4A);
     int sx = src & 0x3FF, sy = (src >> 10) & 0x3FF;

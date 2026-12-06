@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The GX thread's time per step (gx_stats.h). Only the GX thread times steps (with the GPU
+// thread off, the CPU thread runs GX and its time is counted the same way).
+#include "gx_stats.h"
+#include "../log.h"
+
+#include <format>
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+namespace gxstats
+{
+bool g_on = [] {
+    const char* e = getenv("RECOMP_GX_STATS");
+    return e && *e && *e != '0';
+}();
+
+thread_local bool t_gx = false;
+
+namespace
+{
+using Clock = std::chrono::steady_clock;
+GxStep s_cur = GxStep::Other;
+Clock::time_point s_since = Clock::now();
+double s_ms[(int)GxStep::Count] = {};
+uint64_t s_counts[10] = {};
+std::atomic<uint32_t> s_shown{ 0 };   // frames shown (by whichever thread shows them)
+uint32_t s_shownAtLog = 0;
+const char* const kNames[] = { "other", "spin", "sleep", "lock", "copy", "xfload", "cpload", "fifoend", "decode", "indices", "shaders", "xf", "textures",
+                               "state", "submit", "bp", "efbcopy", "ramwait", "ramwrite", "present" };
+
+void Charge()
+{
+    Clock::time_point now = Clock::now();
+    s_ms[(int)s_cur] += std::chrono::duration<double, std::milli>(now - s_since).count();
+    s_since = now;
+}
+}   // namespace
+
+void Switch(GxStep to, GxStep& previous)
+{
+    Charge();
+    previous = s_cur;
+    s_cur = to;
+}
+
+void Restore(GxStep previous)
+{
+    Charge();
+    s_cur = previous;
+}
+
+void Count(int what, uint32_t n)
+{
+    if (g_on && t_gx) s_counts[what] += n;
+}
+
+void FrameShown()
+{
+    if (g_on) s_shown++;
+}
+
+void Tick()
+{
+    if (!g_on) return;
+    uint32_t shown = s_shown.load(std::memory_order_relaxed);
+    int s_frames = (int)(shown - s_shownAtLog);
+    if (s_frames < 300) return;
+    s_shownAtLog = shown;
+    Charge();
+    double busy = 0;
+    for (int i = 0; i < (int)GxStep::Count; i++)
+        if (i != (int)GxStep::Sleep && i != (int)GxStep::Lock) busy += s_ms[i];
+    std::string line;
+    for (int i = 0; i < (int)GxStep::Count; i++)
+        line += std::string(" ") + kNames[i] + " " + std::to_string(s_ms[i] / s_frames).substr(0, 5);
+    std::string text = std::format("GX stats per frame (ms): on the core {:.2f} |{} | draws {} batches {} vertices {} xf uploads {}"
+                                   " | bytes {} fifo runs {} idle {} | ram copies {} in {} waits, kicks {}",
+                                   busy / s_frames, line, s_counts[0] / s_frames, s_counts[1] / s_frames, s_counts[2] / s_frames,
+                                   s_counts[3] / s_frames, s_counts[4] / s_frames, s_counts[5] / s_frames, s_counts[6] / s_frames,
+                                   s_counts[7] / s_frames, s_counts[8] / s_frames, s_counts[9] / s_frames);
+    LOG_INFO("{}", text);
+    // RECOMP_GX_STATS=<file>: there too, flushed (a killed program loses the log's last lines)
+    static FILE* f = [] {
+        const char* e = getenv("RECOMP_GX_STATS");
+        return e && std::string(e).size() > 1 ? fopen(e, "w") : nullptr;
+    }();
+    if (f)
+    {
+        fprintf(f, "%s\n", text.c_str());
+        fflush(f);
+    }
+    for (double& v : s_ms) v = 0;
+    for (uint64_t& v : s_counts) v = 0;
+}
+}   // namespace gxstats

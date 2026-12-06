@@ -1302,6 +1302,10 @@ const GfxCaps& Gfx_Caps() { return s_caps; }
 
 void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 
+// Submits the command buffers recorded so far and goes on in the next frame's (no wait), as
+// Dolphin's Vulkan backend's ExecuteCommandBuffer(submit_off_thread, wait_for_completion=false)
+void Gfx_Kick() { SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE); }
+
 void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth)
 {
     VkTex* c = color ? V(color) : nullptr;

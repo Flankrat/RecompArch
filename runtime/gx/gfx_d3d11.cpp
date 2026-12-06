@@ -317,6 +317,9 @@ const GfxCaps& Gfx_Caps() { return s_caps; }
 
 void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 
+// (the driver sends what the context holds to the GPU; Dolphin's D3D backend: ExecuteCommandBuffer)
+void Gfx_Kick() { g_ctx->Flush(); }
+
 bool Gfx_Init()
 {
     // logic ops: D3D11.1 with OutputMergerLogicOp (else the renderer approximates them)

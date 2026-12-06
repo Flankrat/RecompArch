@@ -758,6 +758,13 @@ bool s_swapVsync = false;
 // ------------------------------------------------------------ gfx.h
 const GfxCaps& Gfx_Caps() { return glb::s_caps; }
 
+// (glFlush: the commands so far go to the GPU without waiting; Dolphin's OGL backend does the same)
+void Gfx_Kick()
+{
+    using namespace glb;
+    if (t_current) glFlush();
+}
+
 void Gfx_ThreadDone(bool onlyIfWanted)
 {
     using namespace glb;

@@ -5,6 +5,7 @@
 // else the default), with a probe first so a backend this computer can't use is skipped
 // instead of failing the start.
 #include "gfx.h"
+#include "gx_stats.h"
 #include "video.h"
 #include "../config.h"
 #include "../log.h"
@@ -145,6 +146,7 @@ GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h) { retu
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src) { s_gfx->startReadback(r, src); }
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch, bool wait) { return s_gfx->mapReadback(r, data, pitch, wait); }
 void Gfx_UnmapReadback(GfxReadback* r) { s_gfx->unmapReadback(r); }
+void Gfx_Kick() { s_gfx->kick(); }
 void Gfx_ReleaseReadback(GfxReadback* r) { if (r) s_gfx->releaseReadback(r); }
 // Compiling shaders needs no device: before Video_Init (--precompile-shaders, which the
 // release packaging runs to fill the shipped shader cache, has no window) the platform's usual
@@ -184,6 +186,10 @@ static void LogFrameTime()
 }
 void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scale)
 {
-    s_gfx->present(t, u0, v0, u1, v1, scale);
+    {
+        GxTimer timer(GxStep::Present);
+        s_gfx->present(t, u0, v0, u1, v1, scale);
+    }
     LogFrameTime();
+    gxstats::FrameShown();
 }
