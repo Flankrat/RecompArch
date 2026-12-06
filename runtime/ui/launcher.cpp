@@ -2075,6 +2075,12 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (!gameOn && gameWasOn) OfferGameReport(st, gameStarted);
         gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
+        // A game drawing inside this window is a child window over it, so anything ImGui draws
+        // in this window's own area is underneath the game: the menus dropped down behind the
+        // picture. ImGui folds a menu, pop-up or dialog that fits inside this window into it
+        // ("auto-merge"); while a game is embedded every one gets a window of its own instead,
+        // which sits above the game's (as Dolphin's Qt menus do)
+        io.ConfigViewportsNoAutoMerge = gameOn && HubGame_Embedded();
         if (gameOn && io.AppFocusLost) UiWait(nullptr, 100);
         uint32_t resizeW, resizeH;
         if (!UiWindow_Pump(resizeW, resizeH)) s_quit = true;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // WinUSB devices on Windows (platform/usb.h): SetupAPI finds the device and its driver, the
 // device's registry key gives the interface GUID its driver package registered (Zadig writes
-// DeviceInterfaceGUIDs), and Windows' WinUSB API reads and writes its interrupt endpoints.
+// DeviceInterfaceGUIDs; without one, the generic USB device interface, as libusb), and
+// Windows' WinUSB API reads and writes its interrupt endpoints.
 #include "../usb.h"
 
 #include <windows.h>
@@ -66,6 +67,9 @@ bool InterfaceGuid(HDEVINFO set, SP_DEVINFO_DATA& dev, GUID& guid)
     return ok && IIDFromString(buf, &guid) == S_OK;
 }
 
+// GUID_DEVINTERFACE_USB_DEVICE (usbiodef.h), the interface every USB device has
+constexpr GUID kUsbDeviceInterface = { 0xA5DCBF10, 0x6530, 0x11D2, { 0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED } };
+
 // The path of the device's interface with that GUID (the one CreateFile opens)
 std::string InterfacePath(const GUID& guid, DWORD devInst)
 {
@@ -104,8 +108,17 @@ std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t vendor, uint16_t product)
         if (Upper(Property(set, dev, SPDRP_HARDWAREID)).find(want) == std::string::npos) continue;
         UsbDeviceInfo info;
         info.service = Property(set, dev, SPDRP_SERVICE);
-        GUID guid;
-        if (Upper(info.service) == "WINUSB" && InterfaceGuid(set, dev, guid)) info.path = InterfacePath(guid, dev.DevInst);
+        if (Upper(info.service) == "WINUSB")
+        {
+            // the interface its driver package registered, else the generic USB device
+            // interface the USB hub driver registers for every device. That second one is the
+            // one libusb opens for a WinUSB device (and so Dolphin, which reads the adapter
+            // through libusb): an adapter Zadig set up without DeviceInterfaceGUIDs worked in
+            // Dolphin while RecompArch said "isn't set up completely"
+            GUID guid;
+            if (InterfaceGuid(set, dev, guid)) info.path = InterfacePath(guid, dev.DevInst);
+            if (info.path.empty()) info.path = InterfacePath(kUsbDeviceInterface, dev.DevInst);
+        }
         out.push_back(info);
     }
     SetupDiDestroyDeviceInfoList(set);
