@@ -208,14 +208,32 @@ class GamepadInput(private val onUsed: () -> Unit = {}) {
         return true
     }
 
-    /** The core's rumble for controller [index] (0: off): the controller's own vibrator, if it has one. */
+    /**
+     * The core's rumble for controller [index] (0: off): the controller's own vibrator, if it has
+     * one. Player 1 without a controller plays on the touch controls, so its rumble goes to the
+     * phone's own vibrator, as Dolphin's Android app can map rumble to the phone ("Device
+     * Sensors" motor: ControllerInterface.getSystemVibratorManager). Like Dolphin's, it
+     * vibrates as media (VibrationAttributes USAGE_MEDIA), so the phone's media vibration
+     * setting applies rather than touch feedback's. (Settings > Rumble turns all of it off: the
+     * core then sends none.)
+     */
     fun rumble(index: Int, strength: Int) {
-        val id = pads.keys.elementAtOrNull(index) ?: return
-        val vib = InputDevice.getDevice(id)?.vibratorManager?.defaultVibrator ?: return
+        val id = pads.keys.elementAtOrNull(index)
+        val vib = when {
+            id != null -> InputDevice.getDevice(id)?.vibratorManager?.defaultVibrator
+            index == 0 -> NativeLibrary.gameContext?.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+            else -> null
+        } ?: return
         if (!vib.hasVibrator()) return
         if (strength <= 0) vib.cancel()
         else vib.vibrate(android.os.VibrationEffect.createOneShot(10_000,
-            (strength * 255 / 65535).coerceIn(1, 255).takeIf { vib.hasAmplitudeControl() } ?: android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+            (strength * 255 / 65535).coerceIn(1, 255).takeIf { vib.hasAmplitudeControl() } ?: android.os.VibrationEffect.DEFAULT_AMPLITUDE),
+            android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_MEDIA))
+    }
+
+    /** Every vibrator the game's rumble may be using stopped (the screen left). */
+    fun stopRumble() {
+        for (i in 0 until maxOf(1, pads.size)) rumble(i, 0)
     }
 
     /** Every controller let go (the screen left). */

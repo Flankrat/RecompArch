@@ -342,6 +342,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         motion.stop()
         touch.releaseAll()
         pads.releaseAll()
+        pads.stopRumble()   // (a 10 s buzz the game started shouldn't go on while the app is away)
         super.onPause()
     }
 
