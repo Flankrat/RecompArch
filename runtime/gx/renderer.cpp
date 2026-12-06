@@ -881,6 +881,18 @@ static GfxBlend BuildBlend()
             b.alphaOp = b.colorOp;
         }
     }
+    // Constant alpha (BP 0x42 "dst alpha": the pixel shader writes its value as the EFB's
+    // alpha) is written as it is, not blended: alpha takes ONE / ZERO whatever the colour
+    // does, as Dolphin's BlendingState::Generate does (VideoCommon/RenderState.cpp). Blending
+    // it left the EFB's old alpha where the constant was 0 (ONE x 0 + ONE x old), and Super
+    // Mario Sunshine clears its alpha that way before drawing shadows and Mario's silhouette
+    // with it: the scene's alpha stayed and darkened everything outside a box around Mario.
+    if (b.enable && (b.writeMask & GfxWrite_A) && ((BP(0x42) >> 8) & 1))
+    {
+        b.srcAlpha = F::One;
+        b.dstAlpha = F::Zero;
+        b.alphaOp = GfxBlendOp::Add;
+    }
     return b;
 }
 
@@ -1543,10 +1555,13 @@ static void Flush()
         }
         if (!s_verts.empty()) t += std::format(" v0col={:08x} v0uv=({:.3f},{:.3f}) v0pos=({:.1f},{:.1f},{:.1f})", s_verts[0].col[0], s_verts[0].tex[0][0], s_verts[0].tex[0][1],
                                                s_verts[0].pos[0], s_verts[0].pos[1], s_verts[0].pos[2]);
-        CaptureLog(std::format("draw idx={} topo={} vc={:x} tev={} gens={} ind={} blend={:06x} z={:02x} cull={} fog={:x} af={:x} pf={} cc0={:06x} ac0={:06x} cc1={:06x} ac1={:06x} vp=({},{},{},{}) proj={} chan={:x}/{:x}{}",
+        // (mat0/amb0: channel 0's material and ambient colours, RGBA; ctl: its colour/alpha
+        // control registers, which say whether they or the vertex colour are used)
+        CaptureLog(std::format("draw idx={} topo={} vc={:x} tev={} gens={} ind={} blend={:06x} z={:02x} cull={} fog={:x} af={:x} pf={} cc0={:06x} ac0={:06x} cc1={:06x} ac1={:06x} vp=({},{},{},{}) proj={} chan={:x}/{:x} mat0={:08x} amb0={:08x} ctl={:x}/{:x}{}",
             s_indices.size(), (int)s_topo, s_batchComponents, pk.numTevStages, pk.numTexGens, pk.numIndStages, BP(0x41) & 0xFFFF, BP(0x40) & 0x1F, cull,
             pk.fogType, pk.alphaFunc, pk.pixelFormat, pk.colorComb[0], pk.alphaComb[0], pk.colorComb[1], pk.alphaComb[1], vx, vy, vw, vh,
-            g_gx.xfregs[XF_PROJECTION + 6], vk.chan[0], vk.chan[2], t));
+            g_gx.xfregs[XF_PROJECTION + 6], vk.chan[0], vk.chan[2], g_gx.xfregs[XF_MATERIAL0], g_gx.xfregs[XF_AMBIENT0],
+            g_gx.xfregs[XF_COLOR0CNTRL], g_gx.xfregs[XF_ALPHA0CNTRL], t));
     }
     Gfx_DrawIndexed(draw, s_verts.data(), (uint32_t)(s_verts.size() * sizeof(HostVertex)), sizeof(HostVertex), s_indices.data(),
                     (uint32_t)s_indices.size());
@@ -1571,6 +1586,42 @@ static void Flush()
             snprintf(path, sizeof(path), "efbstep_%02d.bmp", step++);
             SaveTextureBMP(s_efbColor, path);
         }
+        // (test aid: RECOMP_CAPTURE_EFB=<first>-<last> saves the EFB's colour and, as grey, its
+        // alpha after those draws of the captured frame, counted from 0: efbdraw_<n>_rgb/_a.bmp;
+        // the draw's number is in capture.txt as "#<n>")
+        static int drawNo = 0;
+        static int dumpLo = -1, dumpHi = -2;
+        if (drawNo == 0)
+            if (const char* r = getenv("RECOMP_CAPTURE_EFB")) sscanf(r, "%d-%d", &dumpLo, &dumpHi);
+        CaptureLog(std::format("  #{}", drawNo));
+        if (drawNo >= dumpLo && drawNo <= dumpHi)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "efbdraw_%04d_rgb.bmp", drawNo);
+            SaveTextureBMP(s_efbColor, path);
+            std::vector<uint8_t> c;
+            uint32_t cp = 0;
+            if (Gfx_ReadTexture(s_efbColor, c, cp))
+            {
+                uint32_t w = s_efbColor->w, h = s_efbColor->h;
+                for (uint32_t y = 0; y < h; y++)
+                    for (uint32_t x = 0; x < w; x++)
+                    {
+                        uint8_t* p = &c[y * cp + x * 4];
+                        p[0] = p[1] = p[2] = p[3];
+                        p[3] = 255;
+                    }
+                GfxTexture* t = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
+                if (t)
+                {
+                    Gfx_UpdateTexture(t, c.data(), cp);
+                    snprintf(path, sizeof(path), "efbdraw_%04d_a.bmp", drawNo);
+                    SaveTextureBMP(t, path);
+                    Gfx_Release(t);
+                }
+            }
+        }
+        drawNo++;
     }
 
     s_verts.clear();
