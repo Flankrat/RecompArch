@@ -73,6 +73,8 @@ GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h);
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src);
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch);
 void Gfx_UnmapReadback(GfxReadback* r);
+// frees it (waits for a copy into it the GPU hasn't finished); nullptr: nothing
+void Gfx_ReleaseReadback(GfxReadback* r);
 
 // ---------------------------------------------------------------- shaders
 enum class GfxStage : uint8_t { Vertex, Pixel };
@@ -215,6 +217,7 @@ struct GfxBackend
     void (*startReadback)(GfxReadback*, GfxTexture*);
     bool (*mapReadback)(GfxReadback*, const uint8_t*&, uint32_t&);
     void (*unmapReadback)(GfxReadback*);
+    void (*releaseReadback)(GfxReadback*);
     const char* (*shaderTag)(GfxStage);
     bool (*compileShader)(GfxStage, const std::string&, const char*, std::vector<uint8_t>&, std::string&);
     bool (*shaderCodeValid)(GfxStage, const std::vector<uint8_t>&);
@@ -235,7 +238,8 @@ struct GfxBackend
     const GfxBackend g_gfx_##ns = { id, name, probe, ns::Video_Init, ns::Gfx_Init, ns::Gfx_Caps, ns::Gfx_ThreadDone,         \
                                     ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_CopyTexture,     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
-                                    ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ShaderTag,   \
+                                    ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
+                                    ns::Gfx_ShaderTag,                                                                     \
                                     ns::Gfx_CompileShader, ns::Gfx_ShaderCodeValid, ns::Gfx_CreateShader,                    \
                                     ns::Gfx_SetRenderTarget, ns::Gfx_SetViewport, ns::Gfx_SetScissor, ns::Gfx_SetXFMemory,  \
                                     ns::Gfx_DrawIndexed, ns::Gfx_DrawQuad, ns::Gfx_Present }

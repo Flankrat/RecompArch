@@ -544,6 +544,14 @@ void Gfx_UnmapReadback(GfxReadback* rb)
     r->mapped = false;
 }
 
+void Gfx_ReleaseReadback(GfxReadback* rb)
+{
+    auto* r = static_cast<Readback*>(rb);
+    if (r->mapped) g_ctx->Unmap(r->stage, 0);
+    if (r->stage) r->stage->Release();   // (D3D11 keeps it until a pending copy is done)
+    delete r;
+}
+
 // ------------------------------------------------------------ shaders
 const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0"; }
 

@@ -231,9 +231,9 @@ program has the game's own picture as its icon (the disc banner, the Wii Menu ic
 Xbox title picture; made at build time from your installed game by `tools/game_icon.py`).
 
 The settings show only what applies to the chosen game and controller. Changes save to
-`config.ini` next to the exe at once; most apply immediately, and the rest (frame rate,
-internal resolution, widescreen, language, texture packs, mods, the graphics thread) ask to
-restart the game. For Xbox 360 games the launcher has fullscreen, VSync, window size,
+`config.ini` next to the exe at once; most apply immediately (internal resolution and
+texture packs too, between two frames), and the rest (frame rate, widescreen, language,
+mods, the graphics thread) ask to restart the game. For Xbox 360 games the launcher has fullscreen, VSync, window size,
 internal resolution and rumble; it passes them to the game's program on every start.
 
 `config.ini` keys (it can be edited by hand):

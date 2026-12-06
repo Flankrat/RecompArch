@@ -800,6 +800,16 @@ bool Gfx_MapReadback(GfxReadback* rb, const uint8_t*& data, uint32_t& pitch)
 
 void Gfx_UnmapReadback(GfxReadback*) {}
 
+void Gfx_ReleaseReadback(GfxReadback* rb)
+{
+    auto* r = static_cast<Readback*>(rb);
+    // a copy into it still on the GPU: wait for it (only when the EFB's size changes)
+    if (r->serial > s_completedSerial) vkDeviceWaitIdle(s_dev);
+    PollFrames();
+    DestroyBuffer(r->buf);
+    delete r;
+}
+
 // ------------------------------------------------------------ shaders: HLSL -> DXBC -> SPIR-V
 namespace
 {

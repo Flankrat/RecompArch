@@ -896,6 +896,17 @@ void Gfx_UnmapReadback(GfxReadback* rb)
     r->mapped = false;
 }
 
+void Gfx_ReleaseReadback(GfxReadback* rb)
+{
+    auto* r = static_cast<Readback*>(rb);
+    using namespace glb;
+    Current();
+    if (r->mapped) glUnmapNamedBuffer(r->buf);
+    if (r->fence) glDeleteSync(r->fence);
+    glDeleteBuffers(1, &r->buf);   // (the driver keeps it until a pending copy is done)
+    delete r;
+}
+
 // ------------------------------------------------------------ shaders: HLSL -> DXBC -> SPIR-V
 // The same DXBC as D3D11 and Vulkan: the shader cache's files are shared between them
 const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "vs_5_0" : "ps_5_0"; }

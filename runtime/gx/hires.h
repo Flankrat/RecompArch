@@ -10,6 +10,9 @@ struct GfxTexture;
 // anywhere under <pack dir>/<game ID> (the layout of Dolphin's Load/Textures), e.g. RENE8P.
 void HiRes_Init(const std::string& configuredDir);
 bool HiRes_Enabled();
+// Drops the pack (its file list and the textures loaded from it): the renderer's thread, when
+// the player turns packs off or picks another folder while playing (then HiRes_Init again)
+void HiRes_Shutdown();
 
 // Looks up a replacement for a texture about to be decoded. `data` covers the base
 // level, `tlut` the 512-byte-aligned TMEM palette (CI formats). Returns a texture with

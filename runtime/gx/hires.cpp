@@ -180,6 +180,8 @@ void HiRes_Init(const std::string& configuredDir)
     // the installed release's pack (Dolphin's folder names: game ID, its first four or three
     // characters); else another release's of the same game: the textures are the same
     std::error_code ec;
+    // (no game: a FIFO recording playing, gx/fifo_record.h; packs are a game's)
+    if (!Region_Selected()) return;
     std::string id = Region_Current().gameId;
     std::vector<std::string> ids = { id, id.substr(0, 4), id.substr(0, 3) };
     for (size_t k = 0; k < kReleaseCount; k++)
@@ -194,6 +196,13 @@ void HiRes_Init(const std::string& configuredDir)
 }
 
 bool HiRes_Enabled() { return !s_files.empty(); }
+
+void HiRes_Shutdown()
+{
+    for (auto& [name, tex] : s_loaded) Gfx_Release(tex);   // (textures still in use keep their own reference)
+    s_loaded.clear();
+    s_files.clear();
+}
 
 // Dolphin's texture names for this texture: [0] exact, [1] palette wildcard (CI only).
 static void MakeNames(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,

@@ -55,7 +55,8 @@ void ReloadConfig()
     }
     if (n.vsync != o.vsync || n.anisotropy != o.anisotropy || n.shaderMode != o.shaderMode || n.aspectRatio != o.aspectRatio ||
         n.customAspectW != o.customAspectW || n.customAspectH != o.customAspectH || n.autoAdjustWindow != o.autoAdjustWindow ||
-        n.showFps != o.showFps || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)))
+        n.showFps != o.showFps || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)) ||
+        n.internalScale != o.internalScale || n.texturePack != o.texturePack || n.texturePackDir != o.texturePackDir)
         frame = true;
     if (n.keepOnTop != o.keepOnTop || n.mouseCursor != o.mouseCursor)
     {
@@ -200,5 +201,11 @@ void HubLink_OnFrame()
     g_videoConfig.widescreen = wide;
     g_shaderMode = n.shaderMode;
     g_asyncShaders = n.shaderMode != 0;
+    // internal resolution and texture packs: the renderer applies them right after this
+    // (gx/renderer.cpp ApplyLiveSettings), between two frames
+    g_config.internalScale = n.internalScale;
+    g_videoConfig.internalScale = n.internalScale;
+    g_config.texturePack = n.texturePack;
+    g_config.texturePackDir = n.texturePackDir;
     Renderer_ResetSamplers();
 }

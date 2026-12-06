@@ -27,6 +27,8 @@
 #include "../log.h"
 #include "../platform/platform.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <unordered_map>
@@ -212,6 +214,10 @@ static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static GfxShader* s_copyPS = nullptr;
 static int s_scale = 3;
+// settings that change while the game plays, applied between frames (end of this file)
+static void ApplyLiveSettings();
+static bool s_packOn = false;     // the texture pack setting the renderer has applied
+static std::string s_packDir;
 
 static std::unordered_map<VSKey, GfxShader*, KeyHash<VSKey>> s_vsCache;
 static std::unordered_map<PSKey, GfxShader*, KeyHash<PSKey>> s_psCache;
@@ -421,6 +427,8 @@ void Renderer_Init()
     if (!Video_Init()) FATAL("video init failed");
     if (!InitDevice()) FATAL("renderer init failed");
     if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
+    s_packOn = g_config.texturePack;
+    s_packDir = g_config.texturePackDir;
     g_shaderMode = g_config.shaderMode;
     // (test aid: RECOMP_SHADER_MODE=0..3 instead of the setting, e.g. exclusive ubershaders
     // against specialized shaders on the same TAS: tools/linux/wsl_uber_compare.sh)
@@ -1869,6 +1877,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     Tas_OnPresent([](const char* path) { SaveTextureBMP(s_ramXfbTex, path); });
     ScreenshotIfAsked(s_ramXfbTex);
     HubLink_OnFrame();
+    ApplyLiveSettings();
 }
 
 static void DoEFBCopy()
@@ -1913,6 +1922,7 @@ static void DoEFBCopy()
         Tas_OnPresent([](const char* path) { SaveTextureBMP(s_xfbTex, path); });
         ScreenshotIfAsked(s_xfbTex);
         HubLink_OnFrame();
+        ApplyLiveSettings();
         s_frame++;
         // evict textures and EFB copies unused for ~600 frames so VRAM stays bounded
         if ((s_frame % 300) == 0)
@@ -2072,3 +2082,105 @@ uint32_t EFB_Read32(uint32_t ea)
 }
 
 void EFB_Write32(uint32_t, uint32_t) {}
+
+// ------------------------------------------------------------------ live settings
+// Internal resolution and texture packs change while the game plays, as in Dolphin (they
+// needed a restart before). Called on this thread after each presented frame, so nothing is
+// half drawn: the hub's settings reach g_videoConfig / g_config there first (HubLink_OnFrame).
+
+// The EFB at another internal resolution: new render targets of the new size (cleared: the
+// game draws its next frame over them anyway), the EFB copies the game made dropped (they were
+// at the old size; the game makes them again, most every frame), and the peeks' read backs
+// made again at the next frame end. Old textures are freed once the GPU is done with them.
+static void ResizeEFB(int scale)
+{
+    Flush();
+    Gfx_SetRenderTarget(nullptr, nullptr);
+    uint32_t w = EFB_W * scale, h = EFB_H * scale;
+    GfxTexture* color = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+    GfxTexture* colorCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
+    GfxTexture* depth = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, GfxTex_DepthTarget);
+    GfxTexture* depthCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, 0);
+    if (!color || !colorCopy || !depth || !depthCopy)
+    {
+        // (out of video memory at that size, say: keep playing at the old one)
+        for (GfxTexture* t : { color, colorCopy, depth, depthCopy }) Gfx_Release(t);
+        LOG_WARN("GX: cannot render at {}x ({}x{}); staying at {}x", scale, w, h, s_scale);
+        g_videoConfig.internalScale = s_scale;
+        SetEFBTarget();
+        return;
+    }
+    float clear[4] = { 0, 0, 0, 0 };
+    Gfx_ClearColor(color, clear);
+    Gfx_ClearDepth(depth, 1.0f);
+    for (GfxTexture* t : { s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy }) Gfx_Release(t);
+    s_efbColor = color;
+    s_efbColorCopy = colorCopy;
+    s_efbDepth = depth;
+    s_efbDepthCopy = depthCopy;
+    for (auto& [addr, e] : s_efbCopies) ReleaseTex(e);
+    s_efbCopies.clear();
+    for (auto& [key, e] : s_texCache)
+    {
+        // (a texture-size view of an EFB copy is at the old size too)
+        Gfx_Release(e.padTex);
+        e.padTex = nullptr;
+        e.padW = e.padH = 0;
+    }
+    {
+        std::lock_guard lk(s_peekMutex);
+        for (auto& slot : s_peekStage)
+            for (GfxReadback*& r : slot)
+            {
+                Gfx_ReleaseReadback(r);
+                r = nullptr;
+            }
+        s_peekPending[0] = s_peekPending[1] = false;
+    }
+    LOG_INFO("GX: internal resolution {}x -> {}x ({}x{})", s_scale, scale, w, h);
+    s_scale = scale;
+    SetEFBTarget();
+}
+
+// Test aid: RECOMP_LIVE_TEST="<frame>:scale=<n>,<frame>:pack=on|off,..." changes the settings
+// at those presented frames, as the hub would (tools: wsl_live_settings_test.sh plays a FIFO
+// recording with it and checks the screenshots' sizes)
+static void LiveTestSteps()
+{
+    static const char* steps = getenv("RECOMP_LIVE_TEST");
+    if (!steps) return;
+    for (const char* p = steps; *p;)
+    {
+        unsigned frame = 0;
+        char what[16] = {}, value[16] = {};
+        if (sscanf(p, "%u:%15[a-z]=%15[a-z0-9]", &frame, what, value) == 3 && frame == g_framesPresented)
+        {
+            if (!strcmp(what, "scale")) g_videoConfig.internalScale = atoi(value);
+            else if (!strcmp(what, "pack")) g_config.texturePack = !strcmp(value, "on");
+            LOG_INFO("live test: frame {}: {} = {}", frame, what, value);
+        }
+        const char* comma = strchr(p, ',');
+        if (!comma) break;
+        p = comma + 1;
+    }
+}
+
+static void ApplyLiveSettings()
+{
+    LiveTestSteps();
+    int scale = std::clamp(g_videoConfig.internalScale, 1, 8);
+    if (scale != s_scale) ResizeEFB(scale);
+    if (g_config.texturePack != s_packOn || g_config.texturePackDir != s_packDir)
+    {
+        // the pack again from its folder (or none), and every texture decoded again, so each
+        // is looked up in the new pack (EFB copies aren't the pack's: they stay)
+        Flush();
+        HiRes_Shutdown();
+        s_packOn = g_config.texturePack;
+        s_packDir = g_config.texturePackDir;
+        if (s_packOn) HiRes_Init(s_packDir);
+        for (auto& [key, e] : s_texCache) ReleaseTex(e);
+        s_texCache.clear();
+        LOG_INFO("texture pack: {}", s_packOn ? (HiRes_Enabled() ? "on" : "on, none found for this game") : "off");
+    }
+}

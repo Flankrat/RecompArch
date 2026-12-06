@@ -143,6 +143,7 @@ GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h) { retu
 void Gfx_StartReadback(GfxReadback* r, GfxTexture* src) { s_gfx->startReadback(r, src); }
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch) { return s_gfx->mapReadback(r, data, pitch); }
 void Gfx_UnmapReadback(GfxReadback* r) { s_gfx->unmapReadback(r); }
+void Gfx_ReleaseReadback(GfxReadback* r) { if (r) s_gfx->releaseReadback(r); }
 // Compiling shaders needs no device: before Video_Init (--precompile-shaders, which the
 // release packaging runs to fill the shipped shader cache, has no window) the platform's usual
 // backend's compiler does it, as when it was the only one

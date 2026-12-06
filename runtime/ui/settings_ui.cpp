@@ -332,13 +332,14 @@ void DisplayGcWii(SettingsHost host)
     ImGui::SeparatorText("Enhancements");
     const int scales[] = { 1, 2, 3, 4, 5, 6 };
     const char* scaleNames[] = { "1x (640 x 528)", "2x (1280 x 1056)", "3x (1920 x 1584)", "4x (2560 x 2112)", "5x (3200 x 2640)", "6x (3840 x 3168)" };
-    if (Combo(host, "Internal resolution", c.internalScale, scales, scaleNames, 6, true, "Resolution the game is rendered at."))
-        Changed(host, true);
+    // (both change while the game plays: gx/renderer.cpp ApplyLiveSettings)
+    if (Combo(host, "Internal resolution", c.internalScale, scales, scaleNames, 6, false, "Resolution the game is rendered at."))
+        Changed(host, false);
     const int anis[] = { 1, 2, 4, 8, 16 };
     const char* anisNames[] = { "Off (as the game sets it)", "2x", "4x", "8x", "16x" };
     if (Combo(host, "Anisotropic filtering", c.anisotropy, anis, anisNames, 5, false, "Sharper textures at grazing angles."))
         Changed(host, false);
-    Check(host, "HD texture packs", c.texturePack, true,
+    Check(host, "HD texture packs", c.texturePack, false,
           "Dolphin-format packs in textures/<game ID> (e.g. RENE8P) next to the game, game/textures or Dolphin's Load/Textures.");
     // engine internals: the game's graphics are still GPU commands translated as the game
     // runs, so these exist, but nobody needs to change them to play
