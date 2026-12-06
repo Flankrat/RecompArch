@@ -319,6 +319,9 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="shader_hybrid">Hybrid ubershaders (no hitches, slower on phones)</string>
     <string name="shader_uber">Exclusive ubershaders (no compiling, slower)</string>
 
+    <!-- the frame rate counter over the game (Show frame rate) -->
+    <string name="fps_counter">FPS: %1$d</string>
+
     <!-- EFB copies to RAM (config.ini efb_copies) -->
     <string name="efb_copies">EFB copies to RAM</string>
     <string name="efb_copies_auto">Auto (as Dolphin runs the game)</string>

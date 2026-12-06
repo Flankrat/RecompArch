@@ -40,6 +40,8 @@ object NativeLibrary {
     /** One of the desktop hub's commands to its game (hub_link.h): pause, resume, screenshot, reload-config, reload-controllers. */
     @JvmStatic external fun gameCommand(cmd: String)
     @JvmStatic external fun gamePaused(): Boolean
+    /** Frames the game has shown so far, or -1 while Show frame rate is off (the FPS counter). */
+    @JvmStatic external fun gameFrames(): Int
     /** A keyboard key or mouse button (a Windows virtual-key code) down or up (Keyboard). */
     @JvmStatic external fun setKey(vk: Int, down: Boolean)
     /** The on-screen controls that fit the game's player 1: gc, wii, wii-sword, wii-sideways. */

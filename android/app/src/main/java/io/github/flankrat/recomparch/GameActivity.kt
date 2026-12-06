@@ -48,6 +48,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
     private var menuOpen = false
     private var pausedForBackground = false   // paused because the app left the screen (resumed when it's back)
+    private lateinit var fpsView: TextView        // "FPS: n" at the top left while Show frame rate is on
+    private var fpsFrames = -1                    // the frame count at the last update
+    private var fpsAt = 0L                        // and when (ms)
 
 
     // the menu's Settings and Controllers: the game takes over what changed when they close
@@ -107,6 +110,22 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         touch.setLayout(currentLayout())
         root.addView(view)
         root.addView(touch)
+        // the frame rate counter, top left like the desktop's and Dolphin's (above the controls,
+        // and takes no touches)
+        fpsView = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0x80000000.toInt())
+            textSize = 14f
+            val p = (6 * resources.displayMetrics.density).toInt()
+            setPadding(p * 2, p, p * 2, p)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        root.addView(fpsView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+            val m = (12 * resources.displayMetrics.density).toInt()
+            setMargins(m, m, 0, 0)
+        })
         surface = view
         setContentView(root)
         showTouch(touchMode != "off")
@@ -324,8 +343,32 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             android.widget.Toast.LENGTH_LONG).show()
     }
 
+    /** The frame rate counter: frames shown over the last half second, while the setting is on. */
+    private val fpsTick = object : Runnable {
+        override fun run() {
+            val frames = if (started) NativeLibrary.gameFrames() else -1
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (frames < 0) {
+                fpsView.visibility = View.GONE
+                fpsFrames = -1
+            } else {
+                if (fpsFrames >= 0 && now > fpsAt) {
+                    val fps = (frames - fpsFrames) * 1000.0 / (now - fpsAt)
+                    fpsView.text = getString(R.string.fps_counter, Math.round(fps).toInt())
+                    fpsView.visibility = View.VISIBLE
+                }
+                fpsFrames = frames
+                fpsAt = now
+            }
+            fpsView.postDelayed(this, 500)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        fpsFrames = -1
+        fpsView.removeCallbacks(fpsTick)
+        fpsView.post(fpsTick)
         motion.start()
         if (pausedForBackground) {
             pausedForBackground = false
@@ -340,6 +383,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             pausedForBackground = true
         }
         motion.stop()
+        fpsView.removeCallbacks(fpsTick)
         touch.releaseAll()
         pads.releaseAll()
         pads.stopRumble()   // (a 10 s buzz the game started shouldn't go on while the app is away)

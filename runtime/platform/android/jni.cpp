@@ -5,6 +5,7 @@
 // takes the app's other screens with it.
 #include "android.h"
 #include "../../hub_link.h"
+#include "../../gx/video.h"
 #include "../../log.h"
 
 #include <android/log.h>
@@ -185,6 +186,15 @@ NATIVE(void, gameCommand)(JNIEnv* env, jclass, jstring cmd)
 NATIVE(jboolean, gamePaused)(JNIEnv*, jclass)
 {
     return g_pauseRequested.load();
+}
+
+// For the frame rate counter (Settings, Show frame rate): the frames the game has shown so far,
+// or -1 while the setting is off. The desktop draws its counter in the picture (ui/overlay.cpp,
+// not in the app); the app shows the same "FPS: n" over the game (GameActivity.updateFps).
+NATIVE(jint, gameFrames)(JNIEnv*, jclass)
+{
+    extern uint32_t g_framesShown;
+    return g_videoConfig.showFps ? (jint)(g_framesShown & 0x7FFFFFFF) : -1;
 }
 
 // A keyboard key or mouse button (a Windows virtual-key code) down or up
