@@ -637,6 +637,13 @@ static void LoadIndexedXF(int array, uint32_t word)
     if (!PhysRangeOk(base + index * stride, 4 * size)) return;   // outside RAM: nothing to load
     const uint8_t* src = PhysPtr(base + index * stride);
     GxTimer t(GxStep::XFLoad);
+    // only a change ends the batch: games load an object's matrices before each of its draws,
+    // often the same ones again (Dolphin, XFStructs.cpp LoadIndexedXF: compared word by word,
+    // XFMemWritten and the copy only if one differs)
+    bool changed = false;
+    for (uint32_t i = 0; i < size && !changed; i++)
+        changed = g_gx.xfmem[(addr + i) & 0xFFF] != BE32(src + 4 * i);
+    if (!changed) return;
     Render_Flush();
     for (uint32_t i = 0; i < size; i++)
         g_gx.xfmem[(addr + i) & 0xFFF] = BE32(src + 4 * i);
