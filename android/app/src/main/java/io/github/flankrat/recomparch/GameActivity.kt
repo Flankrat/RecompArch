@@ -51,6 +51,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var fpsView: TextView        // "FPS: n" at the top left while Show frame rate is on
     private var fpsFrames = -1                    // the frame count at the last update
     private var fpsAt = 0L                        // and when (ms)
+    private var fpsLine = ""                      // the last "FPS: n" ("" before the first, or while off)
 
 
     // the menu's Settings and Controllers: the game takes over what changed when they close
@@ -347,19 +348,21 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val fpsTick = object : Runnable {
         override fun run() {
             val frames = if (started) NativeLibrary.gameFrames() else -1
+            val stats = if (started) NativeLibrary.gameStats() else ""
             val now = android.os.SystemClock.elapsedRealtime()
             if (frames < 0) {
-                fpsView.visibility = View.GONE
                 fpsFrames = -1
+                fpsLine = ""
             } else {
-                if (fpsFrames >= 0 && now > fpsAt) {
-                    val fps = (frames - fpsFrames) * 1000.0 / (now - fpsAt)
-                    fpsView.text = getString(R.string.fps_counter, Math.round(fps).toInt())
-                    fpsView.visibility = View.VISIBLE
-                }
+                if (fpsFrames >= 0 && now > fpsAt)
+                    fpsLine = getString(R.string.fps_counter, Math.round((frames - fpsFrames) * 1000.0 / (now - fpsAt)).toInt())
                 fpsFrames = frames
                 fpsAt = now
             }
+            // the frame rate, and the graphics statistics under it (Show graphics statistics)
+            val text = listOf(fpsLine, stats).filter { it.isNotEmpty() }.joinToString("\n")
+            fpsView.text = text
+            fpsView.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
             fpsView.postDelayed(this, 500)
         }
     }

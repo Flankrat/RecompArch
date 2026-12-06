@@ -7,16 +7,39 @@
 #include <format>
 
 #include <atomic>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
 namespace gxstats
 {
-bool g_on = [] {
+static const bool s_env = [] {
     const char* e = getenv("RECOMP_GX_STATS");
     return e && *e && *e != '0';
 }();
+bool g_on = s_env;
+static bool s_shown = false;
+static std::mutex s_summaryLock;
+static std::string s_summary;
+
+void SetShown(bool on)
+{
+    s_shown = on;
+    g_on = s_env || on;
+    if (!on)
+    {
+        std::lock_guard lk(s_summaryLock);
+        s_summary.clear();
+    }
+}
+
+std::string Summary()
+{
+    if (!s_shown) return "";
+    std::lock_guard lk(s_summaryLock);
+    return s_summary;
+}
 
 thread_local bool t_gx = false;
 
@@ -27,7 +50,7 @@ GxStep s_cur = GxStep::Other;
 Clock::time_point s_since = Clock::now();
 double s_ms[(int)GxStep::Count] = {};
 uint64_t s_counts[10] = {};
-std::atomic<uint32_t> s_shown{ 0 };   // frames shown (by whichever thread shows them)
+std::atomic<uint32_t> s_framesShown{ 0 };   // frames shown (by whichever thread shows them)
 uint32_t s_shownAtLog = 0;
 const char* const kNames[] = { "other", "spin", "sleep", "lock", "copy", "xfload", "cpload", "fifoend", "decode", "indices", "shaders", "xf", "textures",
                                "state", "submit", "bp", "efbcopy", "ramwait", "ramwrite", "present" };
@@ -60,15 +83,16 @@ void Count(int what, uint32_t n)
 
 void FrameShown()
 {
-    if (g_on) s_shown++;
+    if (g_on) s_framesShown++;
 }
 
 void Tick()
 {
     if (!g_on) return;
-    uint32_t shown = s_shown.load(std::memory_order_relaxed);
+    uint32_t shown = s_framesShown.load(std::memory_order_relaxed);
     int s_frames = (int)(shown - s_shownAtLog);
-    if (s_frames < 300) return;
+    // every 300 frames in the log; every 60 while shown on screen (about two seconds)
+    if (s_frames < (s_shown ? 60 : 300)) return;
     s_shownAtLog = shown;
     Charge();
     double busy = 0;
@@ -82,7 +106,15 @@ void Tick()
                                    busy / s_frames, line, s_counts[0] / s_frames, s_counts[1] / s_frames, s_counts[2] / s_frames,
                                    s_counts[3] / s_frames, s_counts[4] / s_frames, s_counts[5] / s_frames, s_counts[6] / s_frames,
                                    s_counts[7] / s_frames, s_counts[8] / s_frames, s_counts[9] / s_frames);
-    LOG_INFO("{}", text);
+    if (s_env) LOG_INFO("{}", text);
+    {
+        // for the screen: the thread's time per frame (waits for the GPU's EFB copies included, the
+        // part after "of it"), and the load the game sends
+        std::lock_guard lk(s_summaryLock);
+        s_summary = std::format("Graphics thread: {:.1f} ms/frame ({:.1f} of it waiting for the GPU)\n{} draws, {}k vertices",
+                                busy / s_frames, s_ms[(int)GxStep::RamWait] / s_frames, s_counts[0] / s_frames,
+                                (s_counts[2] / s_frames + 500) / 1000);
+    }
     // RECOMP_GX_STATS=<file>: there too, flushed (a killed program loses the log's last lines)
     static FILE* f = [] {
         const char* e = getenv("RECOMP_GX_STATS");

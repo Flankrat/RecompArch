@@ -5,6 +5,7 @@
 #include "../cpu/discovered.h"
 #include "../notices.h"
 #include "../gx/video.h"
+#include "../gx/gx_stats.h"
 #include "../platform/platform.h"
 #include "../platform/ui.h"
 #include "../tas/tas.h"
@@ -114,7 +115,9 @@ void Overlay_Render(float w, float h)
     }
     bool showFps = g_videoConfig.showFps;
     bool showNotice = !s_shown.empty();
-    if (!showFps && !showNotice) return;
+    // Show graphics statistics: its lines under the frame rate (gx/gx_stats.h)
+    std::string stats = g_videoConfig.showGxStats ? gxstats::Summary() : std::string();
+    if (!showFps && !showNotice && stats.empty()) return;
 
     ImGui_ImplDX11_NewFrame();
     UiBackend_NewFrame();
@@ -134,6 +137,14 @@ void Overlay_Render(float w, float h)
         ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 12 * scale, top), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.5f);
         if (ImGui::Begin("###fps", nullptr, quiet)) ImGui::Text("FPS: %.0f", fps);
+        top += ImGui::GetWindowHeight() + 6 * scale;
+        ImGui::End();
+    }
+    if (!stats.empty())
+    {
+        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 12 * scale, top), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.5f);
+        if (ImGui::Begin("###gxstats", nullptr, quiet)) ImGui::TextUnformatted(stats.c_str());
         top += ImGui::GetWindowHeight() + 6 * scale;
         ImGui::End();
     }

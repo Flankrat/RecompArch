@@ -6,6 +6,7 @@
 #include "android.h"
 #include "../../hub_link.h"
 #include "../../gx/video.h"
+#include "../../gx/gx_stats.h"
 #include "../../log.h"
 
 #include <android/log.h>
@@ -195,6 +196,14 @@ NATIVE(jint, gameFrames)(JNIEnv*, jclass)
 {
     extern uint32_t g_framesShown;
     return g_videoConfig.showFps ? (jint)(g_framesShown & 0x7FFFFFFF) : -1;
+}
+
+// Show graphics statistics: the lines to show under the frame rate ("" while it's off or
+// before the first numbers; gx/gx_stats.h Summary)
+NATIVE(jstring, gameStats)(JNIEnv* env, jclass)
+{
+    std::string s = g_videoConfig.showGxStats ? gxstats::Summary() : std::string();
+    return env->NewStringUTF(s.c_str());
 }
 
 // A keyboard key or mouse button (a Windows virtual-key code) down or up

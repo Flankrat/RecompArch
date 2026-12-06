@@ -55,7 +55,7 @@ void ReloadConfig()
     }
     if (n.vsync != o.vsync || n.anisotropy != o.anisotropy || n.shaderMode != o.shaderMode || n.aspectRatio != o.aspectRatio ||
         n.customAspectW != o.customAspectW || n.customAspectH != o.customAspectH || n.autoAdjustWindow != o.autoAdjustWindow ||
-        n.showFps != o.showFps || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)) ||
+        n.showFps != o.showFps || n.showGxStats != o.showGxStats || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)) ||
         n.internalScale != o.internalScale || n.texturePack != o.texturePack || n.texturePackDir != o.texturePackDir)
         frame = true;
     if (n.keepOnTop != o.keepOnTop || n.mouseCursor != o.mouseCursor)
@@ -189,6 +189,7 @@ void HubLink_OnFrame()
     g_config.customAspectH = n.customAspectH;
     g_config.autoAdjustWindow = n.autoAdjustWindow;
     g_config.showFps = n.showFps;
+    g_config.showGxStats = n.showGxStats;
     g_config.cropCustom = n.cropCustom;
     memcpy(g_config.crop, n.crop, sizeof(n.crop));
     g_videoConfig.vsync = n.vsync;

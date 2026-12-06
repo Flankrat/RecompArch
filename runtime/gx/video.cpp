@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The game's picture in its window, the same for every backend (video.h).
+#include "gx_stats.h"
 #include "video.h"
 #include "../config.h"
 #include "../platform/window.h"
@@ -18,6 +19,8 @@ void Video_TakeDisplaySettings(const Config& c)
     v.customAspectH = std::max(1, c.customAspectH);
     v.autoAdjustWindow = c.autoAdjustWindow;
     v.showFps = c.showFps;
+    v.showGxStats = c.showGxStats;
+    gxstats::SetShown(c.showGxStats);   // (timing on while it is shown)
     v.cropCustom = c.cropCustom;
     for (int i = 0; i < 4; i++) v.crop[i] = c.crop[i];
 }

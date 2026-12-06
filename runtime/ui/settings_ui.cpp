@@ -202,6 +202,10 @@ void DisplayGeneral(SettingsHost host)
     Check(host, "VSync", c.vsync, false, "Wait for the monitor's refresh. The game paces itself, so this is only needed against tearing.");
     ImGui::SeparatorText("On-screen display");
     Check(host, "Show frame rate", c.showFps, false, "The frames per second the game shows, in the picture's top left corner.");
+    Check(host, "Show graphics statistics", c.showGxStats, false,
+          "Below the frame rate: how long the graphics thread works each frame, how much of that it waits for the "
+          "graphics card, and how many draws and vertices the game sends (as Dolphin's Show Statistics). For finding "
+          "out why a game runs slowly.");
 }
 
 // A whole number setting typed in (with - and + buttons), kept within lo..hi

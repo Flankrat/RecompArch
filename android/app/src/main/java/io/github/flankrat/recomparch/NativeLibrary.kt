@@ -42,6 +42,8 @@ object NativeLibrary {
     @JvmStatic external fun gamePaused(): Boolean
     /** Frames the game has shown so far, or -1 while Show frame rate is off (the FPS counter). */
     @JvmStatic external fun gameFrames(): Int
+    /** Show graphics statistics: the lines under the frame rate ("" while off). */
+    @JvmStatic external fun gameStats(): String
     /** A keyboard key or mouse button (a Windows virtual-key code) down or up (Keyboard). */
     @JvmStatic external fun setKey(vk: Int, down: Boolean)
     /** The on-screen controls that fit the game's player 1: gc, wii, wii-sword, wii-sideways. */

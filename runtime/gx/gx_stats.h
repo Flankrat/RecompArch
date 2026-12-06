@@ -8,6 +8,7 @@
 // log is the same on Android).
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 enum class GxStep : int
 {
@@ -40,6 +41,8 @@ extern bool g_on;
 extern thread_local bool t_gx;   // this is the GX thread (only it is timed)
 void Switch(GxStep to, GxStep& previous);   // charges the time so far to the running step
 void Restore(GxStep previous);
+void SetShown(bool on);                      // Show graphics statistics (timing on while it is)
+std::string Summary();                       // the last numbers, for the screen ("" while off)
 void FrameShown();                           // counts a shown frame (any thread)
 void Tick();                                 // the GX thread, each loop: logs every 300 frames shown
 void Count(int what, uint32_t n);            // 0 draws, 1 batches, 2 vertices, 3 XF uploads,

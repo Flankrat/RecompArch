@@ -38,6 +38,9 @@ struct Config
     bool autoAdjustWindow = false;
     // the frame rate in the picture's top left corner (Dolphin's "Show FPS")
     bool showFps = false;
+    // the graphics thread's time and the GPU waits under the frame rate (gx/gx_stats.h; Dolphin's
+    // Graphics > Advanced > Show Statistics)
+    bool showGxStats = false;
     // GameCube / Wii: cut these many of the game's own pixels off each edge of the picture
     // (overscan borders; Dolphin's Custom Crop: left, right, top, bottom)
     bool cropCustom = false;

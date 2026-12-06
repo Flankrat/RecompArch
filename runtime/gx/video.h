@@ -17,6 +17,7 @@ struct VideoConfig
     int customAspectW = 21, customAspectH = 9;
     bool autoAdjustWindow = false;   // the window takes the picture's size (Config::autoAdjustWindow)
     bool showFps = false;
+    bool showGxStats = false;        // Config::showGxStats (gx/gx_stats.h Summary)
     bool cropCustom = false;         // Config::crop: native pixels off left, right, top, bottom
     int crop[4] = { 0, 0, 0, 0 };
     bool fullscreen = false;

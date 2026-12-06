@@ -146,6 +146,7 @@ class SettingsActivity : AppCompatActivity() {
                 arrayOf(getString(R.string.anisotropy_game), "2×", "4×", "8×", "16×"), arrayOf("1", "2", "4", "8", "16"))
             switch(video, "video/vsync", R.string.vsync, R.string.vsync_about)
             switch(video, "video/show_fps", R.string.show_fps, 0)
+            switch(video, "video/show_graphics_stats", R.string.show_graphics_stats, R.string.show_graphics_stats_about)
             switch(video, "video/gpu_thread", R.string.gpu_thread, R.string.gpu_thread_about)
             list(video, "video/shader_mode", R.string.shader_mode,
                 arrayOf(getString(R.string.shader_specialized), getString(R.string.shader_skip), getString(R.string.shader_hybrid),

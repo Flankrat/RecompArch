@@ -110,6 +110,8 @@ std::string Config_Text(const Config& c)
     s += std::format("auto_adjust_window_size = {}\n", Bool(c.autoAdjustWindow));
     s += "; the frame rate in the picture's top left corner\n";
     s += std::format("show_fps = {}\n", Bool(c.showFps));
+    s += "; under it: how long the graphics thread works per frame and waits for the graphics card\n";
+    s += std::format("show_graphics_stats = {}\n", Bool(c.showGxStats));
     s += "; GameCube / Wii: cut the game's own pixels off the picture's edges (left, right, top, bottom)\n";
     s += std::format("crop = {}\ncrop_pixels = {}, {}, {}, {}\n", Bool(c.cropCustom), c.crop[0], c.crop[1], c.crop[2], c.crop[3]);
     s += "; force anisotropic texture filtering: 1 (off), 2, 4, 8, 16\n";
@@ -406,6 +408,7 @@ static void ParseStream(std::istream& f, Config& c)
             }
             else if (key == "auto_adjust_window_size") c.autoAdjustWindow = ParseBool(val);
             else if (key == "show_fps") c.showFps = ParseBool(val);
+            else if (key == "show_graphics_stats") c.showGxStats = ParseBool(val);
             else if (key == "crop") c.cropCustom = ParseBool(val);
             else if (key == "crop_pixels")
             {

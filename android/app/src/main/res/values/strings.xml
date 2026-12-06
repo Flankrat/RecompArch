@@ -52,6 +52,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="vsync">V-Sync</string>
     <string name="vsync_about">No tearing; may add a frame of delay</string>
     <string name="show_fps">Show the frame rate</string>
+    <string name="show_graphics_stats">Show graphics statistics</string>
+    <string name="show_graphics_stats_about">Under the frame rate: how long the graphics thread works each frame and waits for the GPU, and how much the game draws (for finding out why a game is slow)</string>
     <string name="gpu_thread">Graphics on a second core</string>
     <string name="gpu_thread_about">Like Dolphin\'s dual core: faster on most phones</string>
     <string name="texture_pack">HD texture packs</string>
