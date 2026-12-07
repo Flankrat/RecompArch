@@ -58,6 +58,23 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="gpu_thread_about">Like Dolphin\'s dual core: faster on most phones</string>
     <string name="texture_pack">HD texture packs</string>
     <string name="texture_pack_about">Dolphin-format texture packs in the app\'s textures folder</string>
+    <!-- Texture filtering (config.ini texture_filtering; Dolphin's Texture Filtering) -->
+    <string name="texture_filtering">Texture filtering</string>
+    <string name="texture_filtering_default">Default (as the game sets it)</string>
+    <string name="texture_filtering_nearest">Force nearest (sharp pixels)</string>
+    <string name="texture_filtering_linear">Force linear (smooth)</string>
+    <!-- Disable fog (config.ini disable_fog; Dolphin's Disable Fog) -->
+    <string name="disable_fog">Disable fog</string>
+    <string name="disable_fog_about">Distant things stay clear. Effects some games build on fog can break.</string>
+    <!-- Auto / On / Off choices (config.ini arbitrary_mipmap_detection, scaled_efb_copies) -->
+    <string name="auto_dolphin">Auto (as Dolphin runs the game)</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
+    <!-- Arbitrary mipmap detection (Dolphin's) -->
+    <string name="arbitrary_mipmaps">Arbitrary mipmap detection</string>
+    <!-- Scaled EFB copies (Dolphin's Scaled EFB Copy) -->
+    <string name="scaled_efb_copies">Scaled EFB copies</string>
+    <string name="scaled_efb_copies_off">Off (the console\'s resolution)</string>
     <string name="language">Language</string>
     <string name="rumble">Rumble</string>
     <string name="player_n">Player %1$d</string>

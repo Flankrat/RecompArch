@@ -24,6 +24,7 @@
 #include <mutex>
 #include <filesystem>
 #include "../config.h"
+#include "../dolphin_flags.h"
 #include "video.h"
 #include "../kernel/memory.h"
 #include "../hw/hw.h"
@@ -298,11 +299,78 @@ struct TexEntry
     GfxTexture* padTex = nullptr;         // the copy in the top-left corner of the bigger size
     uint32_t padW = 0, padH = 0, padSeq = 0;
     bool pooled = false;                  // tex was made by CreateTexture: back to the pool when done
+    bool arbitraryMips = false;           // its mip levels aren't shrunk copies of the top (ArbitraryMipmaps)
+    uint32_t copyScale = 1;               // an EFB copy: the scale it was made at (its size is native x this)
 };
 static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h
 static std::unordered_map<uint32_t, TexEntry> s_efbCopies;   // key: dest address
 static uint32_t s_frame = 0;
 static std::vector<uint32_t> s_decodeBuf;
+
+// Settings with an "auto" choice that follows Dolphin's settings for the game
+// (g_videoConfig.dolphinFlags), worked out on each use so a change applies at once.
+// EFB copies at the internal resolution (Graphics > Scaled EFB copies; Dolphin's EFBScaledCopy)
+static bool ScaledEfbCopies()
+{
+    int c = g_config.scaledEfbCopies;
+    return c == 1 || (c == 0 && !(g_videoConfig.dolphinFlags & DF_NO_SCALED_EFB_COPY));
+}
+// Hand-drawn mipmaps keep their 1x distance (Graphics > Arbitrary mipmap detection)
+static bool ArbitraryMipmapsOn()
+{
+    int c = g_config.arbitraryMipmaps;
+    return c == 1 || (c == 0 && (g_videoConfig.dolphinFlags & DF_ARBITRARY_MIPMAPS));
+}
+
+// Whether a texture's mip levels were drawn by hand rather than shrunk from the top level: games
+// use such levels for effects that switch on at a distance (fog, water, the sky; Mario Galaxy's
+// Observatory clouds). As Dolphin's ArbitraryMipmapDetector (TextureCacheBase.cpp): each level is
+// shrunk with a 2x2 box filter (from the previous shrunk one, so the shrinking adds up) and
+// compared with the next level, as the root mean square difference per channel scaled to 0..100;
+// the average over the levels above 14 (Dolphin's ArbitraryMipmapDetectionThreshold default)
+// means hand-drawn. levels: the decoded levels (32 bits a texel), level i of size w >> i, h >> i.
+static bool DetectArbitraryMips(const std::vector<std::vector<uint32_t>>& lv, uint32_t w, uint32_t h)
+{
+    if (lv.size() < 2) return false;
+    std::vector<uint32_t> prev, down;
+    float total = 0.0f;
+    uint32_t pw = w, ph = h;
+    for (size_t i = 0; i + 1 < lv.size(); i++)
+    {
+        const uint32_t* src = i ? prev.data() : lv[i].data();
+        uint32_t mw = std::max(1u, pw / 2), mh = std::max(1u, ph / 2);
+        down.assign((size_t)mw * mh, 0);
+        for (uint32_t y = 0; y < mh; y++)
+            for (uint32_t x = 0; x < mw; x++)
+            {
+                // the 2x2 texels this one covers (kept inside the level at its edges)
+                uint32_t x0 = std::min(x * 2, pw - 1), x1 = std::min(x * 2 + 1, pw - 1);
+                uint32_t y0 = std::min(y * 2, ph - 1), y1 = std::min(y * 2 + 1, ph - 1);
+                uint32_t s[4] = { src[y0 * pw + x0], src[y0 * pw + x1], src[y1 * pw + x0], src[y1 * pw + x1] };
+                uint32_t out = 0;
+                for (int c = 0; c < 32; c += 8)
+                {
+                    uint32_t sum = ((s[0] >> c) & 255) + ((s[1] >> c) & 255) + ((s[2] >> c) & 255) + ((s[3] >> c) & 255);
+                    out |= ((sum + 2) / 4) << c;
+                }
+                down[y * mw + x] = out;
+            }
+        // the root mean square difference from the real next level, per channel, as 0..100
+        uint64_t sum = 0;
+        const std::vector<uint32_t>& next = lv[i + 1];
+        for (size_t p = 0; p < down.size() && p < next.size(); p++)
+            for (int c = 0; c < 32; c += 8)
+            {
+                int d = (int)((down[p] >> c) & 255) - (int)((next[p] >> c) & 255);
+                sum += (uint64_t)(d * d);
+            }
+        total += std::sqrt((float)sum / (float)(down.size() * 4)) / 2.56f;
+        prev.swap(down);
+        pw = mw;
+        ph = mh;
+    }
+    return total / (float)(lv.size() - 1) > 14.0f;
+}
 
 // The texture pool (Dolphin: TextureCacheBase's m_texture_pool, AllocateTexture /
 // FindMatchingTextureFromPool / ReleaseToPool, TEXTURE_POOL_KILL_THRESHOLD). A texture the cache
@@ -402,7 +470,7 @@ static uint32_t s_copySeq = 0;   // counts EFB copies to textures
 // refreshed whenever the copy is redone.
 static GfxTexture* PaddedCopy(TexEntry& e, uint32_t w, uint32_t h)
 {
-    uint32_t pw = w * s_scale, ph = h * s_scale;
+    uint32_t pw = w * e.copyScale, ph = h * e.copyScale;   // (the scale the copy was made at)
     if (!e.padTex || e.padW != pw || e.padH != ph)
     {
         Gfx_Release(e.padTex);
@@ -647,7 +715,8 @@ static void BuildPSKey(PSKey& k)
     uint32_t fogc = BP(0xF1);
     uint32_t fsel = (fogc >> 21) & 7;
     k.fogType = fsel | (((fogc >> 20) & 1) << 3) | (((BP(0xE8) >> 10) & 1) << 4);
-    if (fsel < 2) k.fogType = 0;
+    // (Graphics > Disable fog: as fog off, Dolphin's bDisableFog in PixelShaderManager)
+    if (fsel < 2 || g_config.disableFog) k.fogType = 0;
     k.pixelFormat = PixelFormat();
     // constant alpha only where alpha is written (Dolphin: pixel_shader_uid_data::useDstAlpha)
     k.dstAlphaEnable = ((BP(0x42) >> 8) & 1) && ((BP(0x41) >> 4) & 1) && k.pixelFormat == 1;
@@ -1386,7 +1455,8 @@ static GfxCull ToCull(uint32_t cull) { return cull == 1 ? GfxCull::Back : cull =
 // Settings changed (anisotropy): samplers pick it up on their next use. Render thread only.
 void Renderer_ResetSamplers() {}
 
-static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips)
+// (arbitraryMips: the texture's mip levels were drawn by hand, DetectArbitraryMips)
+static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, bool arbitraryMips)
 {
     // (wrap mode 3 behaves as clamp on hardware: Dolphin SamplerState::Generate)
     static const GfxAddress wrap[4] = { GfxAddress::Clamp, GfxAddress::Wrap, GfxAddress::Mirror, GfxAddress::Clamp };
@@ -1398,6 +1468,16 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips)
     d.minLinear = minF >= 4;
     d.mipLinear = (minF & 3) == 2;
     bool useMips = hasMips && (minF & 3) != 0;
+    // Graphics > Texture filtering, as Dolphin's TextureCacheBase::GetSamplerState: force nearest
+    // (min, mag and between mip levels), or force linear (between mip levels only where the game
+    // uses mipmaps at all)
+    if (g_config.textureFilter == 1)
+        d.minLinear = d.magLinear = d.mipLinear = 0;
+    else if (g_config.textureFilter == 2)
+    {
+        d.minLinear = d.magLinear = 1;
+        d.mipLinear = (minF & 3) != 0;
+    }
     // the game's own anisotropy: 1, 2 or 4 (the fourth setting is none, as Dolphin reads it)
     uint32_t gameAniso = (mode0 >> 19) & 3;
     uint32_t aniso = gameAniso == 1 ? 2 : gameAniso == 2 ? 4 : 1;
@@ -1409,6 +1489,16 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips)
     d.minLod = useMips ? std::min((float)(mode1 & 0xFF) / 16.0f, maxLod) : 0.0f;
     d.maxLod = useMips ? maxLod : 0.0f;
     if (!useMips) d.lodBias = 0.0f;
+    // Hand-drawn mip levels switch at the distance they do at 1x (Graphics > Arbitrary mipmap
+    // detection; Dolphin's GetSamplerState): at a higher internal resolution the GPU would pick
+    // finer levels (more pixels per texel), pushing such an effect (fog, water, sky) farther
+    // away, so the bias adds log2 of the scale back; anisotropic filtering would push them away
+    // too, so it is off for these textures
+    if (useMips && arbitraryMips && ArbitraryMipmapsOn())
+    {
+        d.lodBias += std::log2((float)s_scale);
+        d.anisotropy = 1;
+    }
     return d;
 }
 
@@ -1422,8 +1512,10 @@ static bool Capturing();
 static void SaveTextureBMP(GfxTexture* tex, const char* path);
 static void ScreenshotIfAsked(GfxTexture* tex);
 // The texture a map reads (no reference for the caller: the cache keeps it)
-static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* hasMips)
+// (*arbitraryMips: its mip levels were drawn by hand, DetectArbitraryMips)
+static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* hasMips, bool* arbitraryMips)
 {
+    *arbitraryMips = false;
     uint32_t img0 = TexReg(map, 0x88, 0xA8);
     uint32_t img3 = TexReg(map, 0x94, 0xB4);
     uint32_t mode1 = TexReg(map, 0x84, 0xA4);
@@ -1446,7 +1538,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
             e.lastFrame = s_frame;
             e.hashedFrame = s_frame;
             // read as the size it was copied at, or as part of a bigger texture
-            if (w * s_scale == e.w && h * s_scale == e.h)
+            if (w * e.copyScale == e.w && h * e.copyScale == e.h)
                 return e.tex;
             return PaddedCopy(e, w, h);
         }
@@ -1530,6 +1622,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         if (fast != s_texCache.end() && fast->second.tex && fast->second.hashedFrame == s_frame)
         {
             *hasMips = levels > 1;
+            *arbitraryMips = fast->second.arbitraryMips;
             return fast->second.tex;
         }
     }
@@ -1559,9 +1652,11 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     {
         e.lastFrame = s_frame;
         e.hashedFrame = s_frame;
+        *arbitraryMips = e.arbitraryMips;
         return e.tex;
     }
     ReleaseTex(e);
+    e.arbitraryMips = false;   // (an HD texture's own levels are taken as they are)
     if (HiRes_Enabled() && !Capturing())
     {
         uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
@@ -1591,6 +1686,14 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     }
     CreateTexture(e, w, h, levels, ptrs.data(), false);
     gxstats::Count(GxCount::TexturesUploaded);
+    // hand-drawn mip levels (worked out whatever the setting, so turning it on applies at once)
+    e.arbitraryMips = DetectArbitraryMips(lv, w, h);
+    *arbitraryMips = e.arbitraryMips;
+    if (e.arbitraryMips)
+    {
+        static int logged = 0;
+        if (logged++ < 8) LOG_INFO("GX: texture {:08x} ({}x{}, {} levels) has hand-drawn mipmaps", addr, w, h, levels);
+    }
     if (g_dumpTextures)
     {
         uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
@@ -2145,10 +2248,10 @@ static void Flush()
     {
         if (!(usedMaps & (1 << m))) continue;   // (unbound: the backend's white texture)
         GxTimer t(GxStep::Textures);
-        bool mips;
-        draw.textures[m] = GetTexture(m, &texW[m], &texH[m], &mips);
+        bool mips = false, arbitrary = false;
+        draw.textures[m] = GetTexture(m, &texW[m], &texH[m], &mips, &arbitrary);
         texHold.Keep(m, draw.textures[m]);
-        draw.samplers[m] = BuildSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips);
+        draw.samplers[m] = BuildSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips, arbitrary);
     }
 
     PSConstants pc;
@@ -3161,7 +3264,10 @@ static void DoEFBCopy()
         bool depthSrc = PixelFormat() == 3;
         uint32_t tw = half ? std::max(1, sw / 2) : sw;
         uint32_t th = half ? std::max(1, sh / 2) : sh;
-        uint32_t rw = tw * s_scale, rh = th * s_scale;
+        // at the internal resolution, or the console's own (Graphics > Scaled EFB copies: off, each
+        // copy texel is read from the middle of the EFB pixels it covers, as Dolphin's copy at 1x)
+        const uint32_t copyScale = ScaledEfbCopies() ? (uint32_t)s_scale : 1u;
+        uint32_t rw = tw * copyScale, rh = th * copyScale;
 
         UtilCB cb{};
         cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
@@ -3212,6 +3318,7 @@ static void DoEFBCopy()
         // also report actual texel dimensions (unscaled) through w/h used for texDim
         e.w = rw;
         e.h = rh;
+        e.copyScale = copyScale;
     }
 
     if (clear)

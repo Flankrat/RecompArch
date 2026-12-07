@@ -64,6 +64,7 @@ void Video_ApplyGameSettings(const std::string& gameId)
     uint32_t mc;
     if (DolphinValue_For(gameId, DV_MISSING_COLOR, mc)) g_videoConfig.missingColor = mc;
     uint32_t df = DolphinFlags_For(gameId);
+    g_videoConfig.dolphinFlags = df;   // (the settings with an "auto" choice follow it: gx/renderer.cpp)
     // its EFB copies go into RAM too (gx/renderer.cpp EFBCopyToRam): games such as Super
     // Mario Sunshine read them with the CPU
     g_videoConfig.efbCopiesToRam = (df & DF_EFB_COPY_TO_RAM) != 0;

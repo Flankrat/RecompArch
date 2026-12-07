@@ -71,6 +71,8 @@ static const char* Bool(bool b) { return b ? "true" : "false"; }
 // config.ini names of Config::mouseCursor and Config::aspectRatio
 static const char* const kMouseCursors[] = { "movement", "always", "never" };
 static const char* const kAspectRatios[] = { "auto", "16:9", "4:3", "stretch", "custom" };
+static const char* const kTextureFilters[] = { "default", "nearest", "linear" };   // Config::textureFilter
+static const char* const kAutoOnOff[] = { "auto", "on", "off" };   // Config::arbitraryMipmaps, scaledEfbCopies
 static int ParseName(const std::string& val, const char* const* names, int count, int fallback)
 {
     std::string v = val;
@@ -116,6 +118,16 @@ std::string Config_Text(const Config& c)
     s += std::format("crop = {}\ncrop_pixels = {}, {}, {}, {}\n", Bool(c.cropCustom), c.crop[0], c.crop[1], c.crop[2], c.crop[3]);
     s += "; force anisotropic texture filtering: 1 (off), 2, 4, 8, 16\n";
     s += std::format("anisotropy = {}\n", c.anisotropy);
+    s += "; texture filtering: default (as the game sets it), nearest (sharp pixels), linear (smooth)\n";
+    s += std::format("texture_filtering = {}\n", kTextureFilters[std::clamp(c.textureFilter, 0, 2)]);
+    s += "; no fog (can break effects some games build on fog)\n";
+    s += std::format("disable_fog = {}\n", Bool(c.disableFog));
+    s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
+    s += "; auto (the games Dolphin's settings turn it on for), on, off\n";
+    s += std::format("arbitrary_mipmap_detection = {}\n", kAutoOnOff[std::clamp(c.arbitraryMipmaps, 0, 2)]);
+    s += "; EFB copies (reflections, blur, bloom) at the internal resolution: auto (yes, but for the games\n";
+    s += "; Dolphin's settings say no), on, off (the console's own resolution)\n";
+    s += std::format("scaled_efb_copies = {}\n", kAutoOnOff[std::clamp(c.scaledEfbCopies, 0, 2)]);
     s += "; process graphics on a second CPU core (like Dolphin's dual core)\n";
     s += std::format("gpu_thread = {}\n", Bool(c.gpuThread));
     s += "; new shaders: specialized (the default, as Dolphin: the game waits for each), skip (made in the background, what needs one\n";
@@ -439,6 +451,10 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "async_shaders") { if (!ParseBool(val)) c.shaderMode = 0; }
             else if (key == "efb_copies") c.efbCopies = ParseName(val, kEfbCopyModes, 3, 0);
             else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
+            else if (key == "texture_filtering") c.textureFilter = ParseName(val, kTextureFilters, 3, 0);
+            else if (key == "disable_fog") c.disableFog = ParseBool(val);
+            else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);
+            else if (key == "scaled_efb_copies") c.scaledEfbCopies = ParseName(val, kAutoOnOff, 3, 0);
             else if (key == "texture_pack_dir") c.texturePackDir = val;
             else if (key == "backend") c.gfxBackend = val.empty() ? "auto" : Lower(val);
         }

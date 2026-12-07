@@ -25,6 +25,8 @@ enum : uint32_t
     DF_EFB_FORMAT_CHANGES = 1u << 12,    // EFB pixel format changes matter
     DF_BBOX = 1u << 13,                  // bounding box registers
     DF_PERF_QUERIES = 1u << 14,          // PE performance counters
+    DF_ARBITRARY_MIPMAPS = 1u << 15,     // mipmaps drawn by hand: detect them (Enhancements ArbitraryMipmapDetection)
+    DF_NO_SCALED_EFB_COPY = 1u << 16,    // EFB copies at native resolution (Hacks EFBScaledCopy = False)
 };
 
 // Settings with a value (runtime/dolphin_game_values.inc)

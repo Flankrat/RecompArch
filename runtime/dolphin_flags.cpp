@@ -80,6 +80,8 @@ std::string DolphinFlags_Describe(uint32_t flags)
         { DF_EFB_FORMAT_CHANGES, "EFB pixel format changes" },
         { DF_BBOX, "bounding box" },
         { DF_PERF_QUERIES, "PE performance counters" },
+        { DF_ARBITRARY_MIPMAPS, "hand-drawn mipmaps detected" },
+        { DF_NO_SCALED_EFB_COPY, "EFB copies at native resolution" },
     };
     std::string s;
     for (const auto& n : kNames)

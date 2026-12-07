@@ -47,6 +47,22 @@ struct Config
     int crop[4] = { 0, 0, 0, 0 };
     bool widescreen = true;
     int anisotropy = 1;          // forced anisotropic filtering (1 = as the game sets it)
+    // texture filtering: 0 as the game sets it, 1 force nearest (sharp pixels), 2 force linear
+    // (smooth) (Dolphin's Texture Filtering: Default / Force Nearest / Force Linear)
+    int textureFilter = 0;
+    // no fog at all, the game's distance fog and its effects built on fog (Dolphin's Disable Fog;
+    // can break effects that use fog for something else, e.g. Mario Kart Wii's depth blur)
+    bool disableFog = false;
+    // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
+    // switch on at a distance) keep switching at the distance they do at 1x, at any internal
+    // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings
+    // turn it on for), 1 on, 2 off
+    int arbitraryMipmaps = 0;
+    // EFB copies (the game's copies of its picture: reflections, blur, bloom) at the internal
+    // resolution, or at the console's own (Dolphin's Scaled EFB Copy, off for a few games where
+    // scaled copies look wrong): 0 auto (on, but for the games Dolphin's settings turn it off for),
+    // 1 on, 2 off
+    int scaledEfbCopies = 0;
     // how new shaders are made (Dolphin's Shader Compilation): 0 specialized (the game waits for
     // each), 1 skip drawing (compiled in the background; what needs it is skipped meanwhile),
     // 2 hybrid ubershaders (compiled in the background; drawn with the ubershaders meanwhile),

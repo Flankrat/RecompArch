@@ -55,6 +55,8 @@ FLAGS = [
     ('DF_EFB_FORMAT_CHANGES', 'Video_Hacks', 'EFBEmulateFormatChanges', 'true', 'EFB pixel format changes'),
     ('DF_BBOX', 'Video_Hacks', 'BBoxEnable', 'true', 'bounding box'),
     ('DF_PERF_QUERIES', 'Video', 'PerfQueriesEnable', 'true', 'PE performance counters'),
+    ('DF_ARBITRARY_MIPMAPS', 'Video_Enhancements', 'ArbitraryMipmapDetection', 'true', 'mipmaps drawn by hand (detected)'),
+    ('DF_NO_SCALED_EFB_COPY', 'Video_Hacks', 'EFBScaledCopy', 'false', 'EFB copies at native resolution'),
 ]
 
 

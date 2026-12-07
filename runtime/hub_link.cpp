@@ -56,7 +56,9 @@ void ReloadConfig()
     if (n.vsync != o.vsync || n.anisotropy != o.anisotropy || n.shaderMode != o.shaderMode || n.aspectRatio != o.aspectRatio ||
         n.customAspectW != o.customAspectW || n.customAspectH != o.customAspectH || n.autoAdjustWindow != o.autoAdjustWindow ||
         n.showFps != o.showFps || n.showGxStats != o.showGxStats || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)) ||
-        n.internalScale != o.internalScale || n.texturePack != o.texturePack || n.texturePackDir != o.texturePackDir)
+        n.internalScale != o.internalScale || n.texturePack != o.texturePack || n.texturePackDir != o.texturePackDir ||
+        n.textureFilter != o.textureFilter || n.disableFog != o.disableFog || n.arbitraryMipmaps != o.arbitraryMipmaps ||
+        n.scaledEfbCopies != o.scaledEfbCopies)
         frame = true;
     if (n.keepOnTop != o.keepOnTop || n.mouseCursor != o.mouseCursor)
     {
@@ -176,6 +178,10 @@ void HubLink_OnFrame()
     // (as the settings window applied them, on this thread: the samplers are the renderer's)
     g_config.vsync = n.vsync;
     g_config.anisotropy = n.anisotropy;
+    g_config.textureFilter = n.textureFilter;   // (read by every draw's samplers and shader key)
+    g_config.disableFog = n.disableFog;
+    g_config.arbitraryMipmaps = n.arbitraryMipmaps;   // (samplers: the next draw)
+    g_config.scaledEfbCopies = n.scaledEfbCopies;     // (the next EFB copy)
     g_config.shaderMode = n.shaderMode;
     g_config.aspectRatio = n.aspectRatio;
     g_config.customAspectW = n.customAspectW;

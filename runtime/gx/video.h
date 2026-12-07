@@ -28,6 +28,10 @@ struct VideoConfig
     bool efbCopiesNoDefer = false;   // EFB copies to RAM written at once, not at the next draw-done / token / frame end
     bool efbFormatChanges = false;   // convert the EFB when its pixel format changes (Dolphin's EFBEmulateFormatChanges)
     uint32_t missingColor = 0xFFFFFFFF;   // RGBA a vertex without a colour gets (Dolphin's MissingColorValue)
+    // what Dolphin's settings give the game (dolphin_flags.h DF_*), set at start (main.cpp): the
+    // "auto" choice of the settings that follow them (Config::arbitraryMipmaps, scaledEfbCopies)
+    // is worked out from these whenever it is read, so changing the setting applies at once
+    uint32_t dolphinFlags = 0;
 };
 struct Config;
 // The Display settings the picture uses, from the settings (at start, and on the render thread

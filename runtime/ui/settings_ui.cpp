@@ -344,6 +344,31 @@ void DisplayGcWii(SettingsHost host)
     const char* anisNames[] = { "Off (as the game sets it)", "2x", "4x", "8x", "16x" };
     if (Combo(host, "Anisotropic filtering", c.anisotropy, anis, anisNames, 5, false, "Sharper textures at grazing angles."))
         Changed(host, false);
+    {
+        // (Dolphin's Texture Filtering)
+        const int modes[] = { 0, 1, 2 };
+        const char* modeNames[] = { "Default (as the game sets it)", "Force nearest", "Force linear" };
+        if (Combo(host, "Texture filtering", c.textureFilter, modes, modeNames, 3, false,
+                  "Default: each texture is filtered the way the game asks. Force nearest: sharp, blocky pixels "
+                  "everywhere (a pixel-art look). Force linear: smooth everywhere, which can blur text and UI "
+                  "the game meant to be sharp."))
+            Changed(host, false);
+    }
+    // (Dolphin's Disable Fog)
+    Check(host, "Disable fog", c.disableFog, false,
+          "Removes the game's fog, so distant things are clear. Some games use fog for other effects "
+          "(Mario Kart Wii's depth blur, darkening in some scenes): those break with it.");
+    {
+        // (Dolphin's Arbitrary Mipmap Detection, with Dolphin's per-game choice as Auto)
+        const int modes[] = { 0, 1, 2 };
+        const char* modeNames[] = { "Auto (as Dolphin runs the game)", "On", "Off" };
+        if (Combo(host, "Arbitrary mipmap detection", c.arbitraryMipmaps, modes, modeNames, 3, false,
+                  "Some games draw their smaller texture versions by hand for effects that switch on at a "
+                  "distance (fog, water, the sky in Mario Galaxy). At a higher internal resolution those "
+                  "effects would move farther away; this keeps them where they are at 1x. Auto: for the games "
+                  "Dolphin's settings turn it on for."))
+            Changed(host, false);
+    }
     Check(host, "HD texture packs", c.texturePack, false,
           "Dolphin-format packs in textures/<game ID> (e.g. RENE8P) next to the game, game/textures or Dolphin's Load/Textures.");
     // engine internals: the game's graphics are still GPU commands translated as the game
@@ -372,6 +397,16 @@ void DisplayGcWii(SettingsHost host)
               "Auto does that for the games Dolphin's settings mark (e.g. Super Mario Sunshine). "
               "Always: for an effect that looks wrong in a game not marked. Never: fastest, but such effects can break."))
             Changed(host, true);
+    }
+    {
+        // (Dolphin's Hacks > Scaled EFB Copy, with Dolphin's per-game choice as Auto)
+        const int modes[] = { 0, 1, 2 };
+        const char* modeNames[] = { "Auto (on; off where Dolphin turns it off)", "On", "Off (the console's resolution)" };
+        if (Combo(host, "Scaled EFB copies", c.scaledEfbCopies, modes, modeNames, 3, false,
+                  "The game's copies of its picture (reflections, blur, bloom) at the internal resolution, or at "
+                  "the console's own. Off makes those effects blockier, and fixes the few games whose effects "
+                  "look wrong at a higher resolution."))
+            Changed(host, false);
     }
     Check(host, "Graphics on a second CPU core", c.gpuThread, true,
           "Translates the game's graphics commands on their own thread. Leave on unless debugging.");

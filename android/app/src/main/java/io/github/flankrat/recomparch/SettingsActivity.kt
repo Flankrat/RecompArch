@@ -144,6 +144,19 @@ class SettingsActivity : AppCompatActivity() {
             switch(video, "video/widescreen", R.string.widescreen, R.string.widescreen_about)
             list(video, "video/anisotropy", R.string.anisotropy,
                 arrayOf(getString(R.string.anisotropy_game), "2×", "4×", "8×", "16×"), arrayOf("1", "2", "4", "8", "16"))
+            list(video, "video/texture_filtering", R.string.texture_filtering,
+                arrayOf(getString(R.string.texture_filtering_default), getString(R.string.texture_filtering_nearest),
+                    getString(R.string.texture_filtering_linear)),
+                arrayOf("default", "nearest", "linear"))
+            switch(video, "video/disable_fog", R.string.disable_fog, R.string.disable_fog_about)
+            // hand-drawn mipmaps keep their 1x distance (Dolphin's Arbitrary Mipmap Detection)
+            list(video, "video/arbitrary_mipmap_detection", R.string.arbitrary_mipmaps,
+                arrayOf(getString(R.string.auto_dolphin), getString(R.string.on), getString(R.string.off)),
+                arrayOf("auto", "on", "off"))
+            // EFB copies at the internal resolution or the console's (Dolphin's Scaled EFB Copy)
+            list(video, "video/scaled_efb_copies", R.string.scaled_efb_copies,
+                arrayOf(getString(R.string.auto_dolphin), getString(R.string.on), getString(R.string.scaled_efb_copies_off)),
+                arrayOf("auto", "on", "off"))
             switch(video, "video/vsync", R.string.vsync, R.string.vsync_about)
             switch(video, "video/show_fps", R.string.show_fps, 0)
             switch(video, "video/show_graphics_stats", R.string.show_graphics_stats, R.string.show_graphics_stats_about)
