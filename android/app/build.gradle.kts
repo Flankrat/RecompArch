@@ -4,6 +4,16 @@ plugins {
     id("com.android.application")
 }
 
+// The app's version: the release's version name (tools/package_android.sh passes it), and a
+// version code made from it, so every release's code is higher than the one before and Android
+// sees each release as newer: major * 1000000 + minor * 1000 + patch (0.1.20 -> 1020). Anything
+// after the numbers ("0.1.20-test") is left out of the code.
+val recompVersion = (project.findProperty("recompVersion") as String?) ?: "0.1.20"
+val recompVersionCode = recompVersion.removePrefix("v").split('.', '-', '+').take(3)
+    .map { part -> part.takeWhile { it.isDigit() }.ifEmpty { "0" }.toInt() }
+    .let { (it + listOf(0, 0, 0)).take(3) }
+    .let { (major, minor, patch) -> major * 1000000 + minor * 1000 + patch }
+
 android {
     namespace = "io.github.flankrat.recomparch"
     compileSdk = 36
@@ -12,8 +22,8 @@ android {
         applicationId = "io.github.flankrat.recomparch"
         minSdk = 33
         targetSdk = 36
-        versionCode = 15
-        versionName = (project.findProperty("recompVersion") as String?) ?: "0.1.14"
+        versionCode = recompVersionCode
+        versionName = recompVersion
         ndk { abiFilters += "arm64-v8a" }
         // the commit it was built from: a rebuild under the same version is an update too (Updater.kt)
         buildConfigField("String", "RECOMP_COMMIT", "\"${(project.findProperty("recompCommit") as String?) ?: ""}\"")
