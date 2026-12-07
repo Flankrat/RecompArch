@@ -1,12 +1,17 @@
-"""Nintendo LZ77 decompression (the "LZ10" format: header byte 0x10, 24-bit unpacked size).
+"""Nintendo LZ77 decompression: the "LZ10" format (header byte 0x10) and "LZ11" (0x11), each
+followed by the unpacked size in 3 bytes little-endian (0: in the next 4 bytes, LZ11).
 
   python tools/lz.py <file> [<out>]      unpacks a file (prints the size; writes <out> if given)
   python tools/lz.py --help
 
 Used by tools/modules.py for code modules stored compressed on the disc (Super Paper Mario:
-files/rel/rel.bin). Format: after the 4-byte header, a flag byte precedes each group of 8
-blocks, high bit first; a 0 bit is one literal byte, a 1 bit a back-reference of 2 bytes
-(length - 3 in the top 4 bits, distance - 1 in the other 12).
+files/rel/rel.bin, LZ10), tools/rel_modules.py (New Super Mario Bros. Wii: rels/*.rel.LZ,
+LZ11), Brawl's .pac archives and game icons. After the header, a flag byte precedes each group
+of 8 blocks, high bit first; a 0 bit is one literal byte, a 1 bit a back-reference (it may
+overlap what it copies):
+  LZ10: 2 bytes "NR RR": N + 3 bytes from R + 1 back
+  LZ11: by the first nibble: 0 -> 3 bytes "0N NR RR", N + 0x11 bytes; 1 -> 4 bytes
+        "1N NN NR RR", N + 0x111 bytes; else 2 bytes "NR RR", N + 1 bytes (R + 1 back)
 """
 import sys
 
@@ -16,30 +21,60 @@ def is_lz10(data):
     return len(data) > 4 and data[0] == 0x10 and 0 < int.from_bytes(data[1:4], 'little') < 64 << 20
 
 
-def decompress(data, limit=None):
-    """Unpacks data; with limit, only its first `limit` bytes (enough to read a header)."""
+def is_lz(data):
+    """Whether data looks like an LZ10 or LZ11 stream (header 0x10/0x11 and a plausible size)."""
+    if len(data) <= 4 or data[0] not in (0x10, 0x11):
+        return False
     size = int.from_bytes(data[1:4], 'little')
+    if size == 0 and data[0] == 0x11 and len(data) > 8:
+        size = int.from_bytes(data[4:8], 'little')
+    return 0 < size < 256 << 20
+
+
+def decompress(data, limit=None):
+    """Unpacks LZ10 or LZ11 data; with limit, only its first `limit` bytes (enough to read a
+    header)."""
+    kind = data[0]
+    size = int.from_bytes(data[1:4], 'little')
+    p = 4
+    if kind == 0x11 and size == 0:
+        size = int.from_bytes(data[4:8], 'little')
+        p = 8
     if limit is not None:
         size = min(size, limit)
     out = bytearray()
-    p = 4
     while len(out) < size:
         flags = data[p]
         p += 1
         for bit in range(7, -1, -1):
             if len(out) >= size:
                 break
-            if flags >> bit & 1:
-                b1, b2 = data[p], data[p + 1]
-                p += 2
-                length = (b1 >> 4) + 3
-                dist = ((b1 & 15) << 8 | b2) + 1
-                start = len(out) - dist
-                for k in range(length):   # may overlap what it copies
-                    out.append(out[start + k])
-            else:
+            if not flags >> bit & 1:
                 out.append(data[p])
                 p += 1
+                continue
+            b1 = data[p]
+            if kind != 0x11:
+                length = (b1 >> 4) + 3
+                dist = ((b1 & 15) << 8 | data[p + 1]) + 1
+                p += 2
+            elif b1 >> 4 == 0:
+                length = ((b1 & 15) << 4 | data[p + 1] >> 4) + 0x11
+                dist = ((data[p + 1] & 15) << 8 | data[p + 2]) + 1
+                p += 3
+            elif b1 >> 4 == 1:
+                length = ((b1 & 15) << 12 | data[p + 1] << 4 | data[p + 2] >> 4) + 0x111
+                dist = ((data[p + 2] & 15) << 8 | data[p + 3]) + 1
+                p += 4
+            else:
+                length = (b1 >> 4) + 1
+                dist = ((b1 & 15) << 8 | data[p + 1]) + 1
+                p += 2
+            start = len(out) - dist
+            if start < 0:
+                raise ValueError('a back-reference reaches before the start')
+            for k in range(length):   # may overlap what it copies
+                out.append(out[start + k])
     return bytes(out[:size])
 
 

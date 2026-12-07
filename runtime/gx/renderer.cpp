@@ -438,7 +438,7 @@ struct TexEntry
 static std::string s_texName[8];
 // ... and, for an EFB copy made in stereo, its right eye's (nullptr: the same for both eyes)
 static GfxTexture* s_texRight[8];
-static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h
+static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h (| palette slot for CI)
 static std::unordered_map<uint32_t, TexEntry> s_efbCopies;   // key: dest address
 static uint32_t s_frame = 0;
 static std::vector<uint32_t> s_decodeBuf;
@@ -1909,22 +1909,50 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     uint32_t tlutFmt = (tlutReg >> 10) & 3;
     uint32_t palSize = fmt == TF_C4 ? 32 : fmt == TF_C8 ? 512 : 0x8000;
     const uint8_t* pal = s_tmem + (tlutOff & (sizeof(s_tmem) - 1));
-    TexEntry& e = s_texCache[key0];
+    TexEntry& first = s_texCache[key0];
     // the index data is verified once per frame; the palette (small) on every use
     uint64_t dataHash;
-    if (isCI && e.dataHashFrame == s_frame && !Capturing())
-        dataHash = e.dataHash;
+    if (isCI && first.dataHashFrame == s_frame && !Capturing())
+        dataHash = first.dataHash;
     else
     {
         dataHash = Hash64(src, total);
         if (isCI)
         {
-            e.dataHash = dataHash;
-            e.dataHashFrame = s_frame;
+            first.dataHash = dataHash;
+            first.dataHashFrame = s_frame;
         }
     }
     uint64_t hash = dataHash;
     if (isCI) hash = Hash64(pal, std::min<uint32_t>(palSize, (uint32_t)sizeof(s_tmem) - (tlutOff & (sizeof(s_tmem) - 1))), hash) ^ tlutFmt;
+    // A palette texture drawn with more than one palette gets an entry per palette, as in
+    // Dolphin's texture cache (TextureCacheBase::GetTexture keeps every entry at an address and
+    // takes the one whose palette hash matches). With one entry per address, Excite Truck's
+    // menu (one 512x512 C4 picture drawn with two palettes, again and again) decoded and
+    // uploaded it at every draw: ~130 ms a frame, 6 fps. Up to kPalSlots palettes per address
+    // (key bits 60-62; the address, format and size bits stay as they are for the EFB copy
+    // invalidation); past that the one used longest ago is replaced.
+    TexEntry* ep = &first;
+    if (isCI)
+    {
+        constexpr uint64_t kPalSlots = 8;
+        TexEntry* oldest = nullptr;
+        TexEntry* empty = nullptr;
+        ep = nullptr;
+        for (uint64_t slot = 0; slot < kPalSlots && !ep; slot++)
+        {
+            auto it = s_texCache.find(key0 | (slot << 60));
+            if (it == s_texCache.end() || !it->second.tex)
+            {
+                if (!empty) empty = it == s_texCache.end() ? &s_texCache[key0 | (slot << 60)] : &it->second;
+                continue;
+            }
+            if (it->second.hash == hash) ep = &it->second;
+            else if (!oldest || it->second.lastFrame < oldest->lastFrame) oldest = &it->second;
+        }
+        if (!ep) ep = empty ? empty : oldest;
+    }
+    TexEntry& e = *ep;
 
     *hasMips = levels > 1;
     if (e.tex && e.hash == hash && !Capturing())

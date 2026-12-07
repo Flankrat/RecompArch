@@ -22,7 +22,8 @@ with no memory dump and nothing to write down per game:
    ("masked"): it is the same before and after linking, at any address.
 
 Which files: for another program on the disc (a .tgc, tools/regions.py Executable), the .rel
-files on that .tgc's own disc and in its uncompressed RARC archives (tools/rarc.py). Otherwise recipe.json "relocatable_modules": a list of install folders (every .rel in
+files on that .tgc's own disc and in its uncompressed RARC archives (tools/rarc.py). A module
+file may be .rel or .rel.LZ (Nintendo LZ77, tools/lz.py; New Super Mario Bros. Wii). Otherwise recipe.json "relocatable_modules": a list of install folders (every .rel in
 them), or false for none. Without it, every .rel file of the install that no "module" or
 "modules" entry names (those load at one place: tools/modules.py). Also the modules inside
 the archives recipe.json "module_archives" lists (Brawl .pac files, tools/brawl_arc.py), as
@@ -47,6 +48,7 @@ import rarc                                                       # noqa: E402
 import rel_link                                                   # noqa: E402
 import tgc                                                        # noqa: E402
 import yaz0                                                       # noqa: E402
+import lz                                                         # noqa: E402
 from pool import process_pool   # noqa: E402  (threads on Android, tools/pool.py)
 from rel_link import (R_PPC_ADDR16, R_PPC_ADDR16_HA, R_PPC_ADDR16_HI, R_PPC_ADDR16_LO,   # noqa: E402
                       R_PPC_REL24, R_DOLPHIN_END, R_DOLPHIN_NOP, R_DOLPHIN_SECTION)
@@ -171,6 +173,8 @@ def read_file(root, path):
         name, _, inner = path.partition(':')
         data = open(os.path.join(root, *name.split('/')), 'rb').read()
         data = brawl_arc.read(data, int(inner)) if inner else data
+    if path.lower().endswith('.lz') and lz.is_lz(data):
+        return lz.decompress(data)   # (New Super Mario Bros. Wii's rels/*.rel.LZ: tools/lz.py)
     return yaz0.decompress(data) if yaz0.is_yaz0(data) else data
 
 
@@ -255,7 +259,7 @@ def loose_files(region):
     if isinstance(setting, list):
         for folder in setting:
             full = os.path.join(root, *folder.split('/'))
-            found += [f'{folder}/{n}' for n in sorted(os.listdir(full)) if n.lower().endswith('.rel')]
+            found += [f'{folder}/{n}' for n in sorted(os.listdir(full)) if is_rel_name(n)]
         return found
     # default: every .rel file no "module"/"modules" entry names
     named = set()
@@ -264,11 +268,17 @@ def loose_files(region):
             named.add(e['file'].split(':')[0].lower())
     for folder, _, names in os.walk(root):
         for n in sorted(names):
-            if n.lower().endswith('.rel'):
+            if is_rel_name(n):
                 p = os.path.relpath(os.path.join(folder, n), root).replace(os.sep, '/')
                 if p.lower() not in named:
                     found.append(p)
     return sorted(found)
+
+
+def is_rel_name(name):
+    """A code module's file name: .rel, or .rel.LZ (Nintendo LZ77-compressed, tools/lz.py)."""
+    n = name.lower()
+    return n.endswith('.rel') or n.endswith('.rel.lz')
 
 
 def cname(path):
@@ -277,7 +287,7 @@ def cname(path):
     if '>' in path:   # on a .tgc's own disc (in an archive there): its own name
         return os.path.splitext(os.path.basename(path.split('>', 1)[1].split(':')[-1]))[0]
     name, _, inner = path.partition(':')
-    stem = os.path.splitext(os.path.basename(name))[0]
+    stem = os.path.splitext(os.path.basename(name[:-3] if name.lower().endswith('.lz') else name))[0]
     return f'{stem}_{inner}' if inner else stem
 
 

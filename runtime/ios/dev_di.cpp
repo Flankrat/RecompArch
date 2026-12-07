@@ -177,8 +177,20 @@ public:
             return { DI_DRIVE_ERROR };
         case 0xAB:   // seek
             return { DI_SUCCESS };
-        case 0xD0: case 0xD1: case 0xDA:
+        case 0xD0: case 0xD1:   // read DVD / DVD config: not a Wii disc command (Dolphin: invalid command)
+            s_lastError = 0x00052000;
             return { DI_DRIVE_ERROR };
+        case 0xDA:   // read the disc's BCA (DVDLowReadDiskBca)
+            // Dolphin's answer (HW/DVD/DVDInterface.cpp, DICommand::ReadBCA): 0x33 zero bytes,
+            // then a 1. New Super Mario Bros. Wii checks exactly that (most other discs have
+            // 0x34 zeros and never read it); a drive error here was its "An error has
+            // occurred" screen at boot.
+            if (r.outSize)
+            {
+                memset(PhysPtr(r.outAddr), 0, std::min<uint32_t>(r.outSize, 0x40));
+                if (r.outSize > 0x33) Write8(0x80000000 | (r.outAddr + 0x33), 1);
+            }
+            return { DI_SUCCESS };
         case 0xDB:   // request disc status
         case 0xDC:   // request retry number
             if (r.outSize >= 4) Write32(0x80000000 | r.outAddr, 0);

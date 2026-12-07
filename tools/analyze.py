@@ -60,12 +60,19 @@ class Analyzer:
         for a in known_starts:
             if a in self.words:
                 self.starts.add(a)
+        # "bl over inline data" (a.k.a. get-PC): bl to a nearby "mflr rD" (not r0) that only that
+        # bl reaches, with data words in between, gives the code the data's address in rD. It
+        # is a jump within the function, not a call: Shaun White Skateboarding's protected code
+        # (8044A610: "bl 8044A638; <8 bytes>; mflr r25; ...") does it again and again. Taken
+        # for a call, each mflr target became a function of its own, and its return ran into
+        # the data after the bl (an illegal instruction). {bl address: target}.
+        self.getpc = find_getpc(self.words)
         # every bl target
         for a, w in self.words.items():
             if (w >> 26) == 18 and (w & 1):
                 ins = decode(w)
                 t = branch_target(a, ins)
-                if t in self.words and t != a + 4:
+                if t in self.words and t != a + 4 and a not in self.getpc:
                     self.starts.add(t)
 
     def word(self, a):
@@ -195,6 +202,10 @@ class Analyzer:
             w = self.words[a]
             ins = decode(w)
             term = False
+            t = self.getpc.get(a)
+            if t is not None and t < limit:
+                a = t   # over the inline data (find_getpc): the code goes on at the mflr
+                continue
             if ins.op == 'b' and not ins.lk:
                 t = branch_target(a, ins)
                 if f.start <= t < limit and t > a:
@@ -228,6 +239,33 @@ class Analyzer:
         return a
 
 
+# Bumped when the analysis finds different function bounds than before, so existing builds
+# analyse again (tools/build_generated.py): 2 = the get-PC idiom (find_getpc)
+VERSION = 2
+
+GETPC_MAX = 0x400   # how far a get-PC bl may jump over its inline data
+
+
+def find_getpc(words):
+    """The "bl over inline data" idiom (Analyzer.getpc): {bl address: target} for each bl at a
+    whose target t is a little after it (a + 8 .. a + GETPC_MAX), holds "mflr rD" with D not 0
+    (an ordinary function's prologue saves LR in r0), and is reached by no other bl or branch."""
+    refs = {}   # branch target -> how many branches reach it
+    cands = {}
+    for a, w in words.items():
+        op = w >> 26
+        if op not in (16, 18):
+            continue
+        ins = decode(w)
+        t = branch_target(a, ins)
+        refs[t] = refs.get(t, 0) + 1
+        if op == 18 and (w & 1) and a + 8 <= t <= a + GETPC_MAX:
+            tw = words.get(t)
+            if tw is not None and (tw & 0xFC1FFFFF) == 0x7C0802A6 and (tw >> 21) & 31:
+                cands[a] = t
+    return {a: t for a, t in cands.items() if refs.get(t) == 1}
+
+
 def load_known(sel_path):
     from sel import parse_sel
     _, syms = parse_sel(sel_path)
@@ -249,7 +287,7 @@ def cross_targets(an, funcs):
             ts = []
             if ins.op in ('b', 'bc'):
                 t = branch_target(a, ins)
-                if ins.op == 'b' and ins.lk and t == a + 4:
+                if ins.op == 'b' and ins.lk and (t == a + 4 or a in an.getpc):
                     continue
                 ts.append(t)
             ts.extend(f.jumptables.get(a, ()))

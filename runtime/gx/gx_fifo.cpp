@@ -184,6 +184,8 @@ static std::atomic<int64_t> s_streamW{ 0 };       // CPU: bytes sent to the GP (
 // frame-end breakpoint can land in the middle of one whose end is still in the gather pipe)
 static std::atomic<int64_t> s_streamDone{ 0 };
 static int s_breakLogs = 0;                       // first few arm/hit lines go to the log
+// RECOMP_GX_BREAK_LOG=<n>: that many breakpoint lines instead of 6 (debugging a game's frame sync)
+static const int s_breakLogMax = [] { const char* e = getenv("RECOMP_GX_BREAK_LOG"); return e ? atoi(e) : 6; }();
 static std::atomic<int64_t> s_breakAt{ -1 };      // stream position of the breakpoint, -1 = off
 static std::atomic<bool> s_breakHit{ false };
 // Where the GP stops reading: the breakpoint's position from the moment it is armed until the
@@ -284,7 +286,7 @@ static void CP_CheckBreakpoint()
     if (s_breakAt.load() != at) return;   // re-armed meanwhile
     s_breakAt.store(-1);
     s_breakHit.store(true);
-    if (s_breakLogs < 6) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint hit at stream byte {}", at); }
+    if (s_breakLogs < s_breakLogMax) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint hit at stream byte {}", at); }
     CP_UpdateInterrupts();
 }
 
@@ -396,7 +398,7 @@ static void CP_ArmBreakpoint()
             s_breakAt.store(-1);
             s_gpStopAt.store(at);
             s_breakHit.store(true);
-            if (s_breakLogs < 6) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint armed again at stream byte {}, the read pointer put back before it: hit again", at); }
+            if (s_breakLogs < s_breakLogMax) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint armed again at stream byte {}, the read pointer put back before it: hit again", at); }
             CP_UpdateInterrupts();
             return;
         }
@@ -418,7 +420,7 @@ static void CP_ArmBreakpoint()
             s_breakHit.store(false);
             s_breakAt.store(-1);
             if (s_gpStopAt.exchange(-1) >= 0) GX_KickGPU();   // it was stopped: it reads on
-            if (s_breakLogs < 6)
+            if (s_breakLogs < s_breakLogMax)
             {
                 s_breakLogs++;
                 if (outside) LOG_INFO("GX: FIFO breakpoint at {:08x}, outside the FIFO {:08x}-{:08x}: not stopping", brk, base, end);
@@ -431,7 +433,7 @@ static void CP_ArmBreakpoint()
         s_breakAt.store(at < 0 ? 0 : at);
         int64_t oldStop = s_gpStopAt.exchange(at < 0 ? 0 : at);
         if (oldStop >= 0 && at > oldStop) GX_KickGPU();   // moved on: read up to the new one
-        if (s_breakLogs < 6)
+        if (s_breakLogs < s_breakLogMax)
         {
             s_breakLogs++;
             LOG_INFO("GX: FIFO breakpoint at {:08x} (write pointer {:08x}, {} bytes behind): stream byte {}, "
@@ -578,6 +580,13 @@ void CP_Write16(uint32_t off, uint16_t v)
         // interrupt handler turns it off before calling the game's callback)
         uint16_t old = s_cpRegs[1];
         s_cpRegs[1] = v;
+        // (RECOMP_GX_BREAK_LOG: reads / breakpoint / its interrupt switched, with where the GP is)
+        if (s_breakLogMax > 6 && ((v ^ old) & 0x23) && s_breakLogs < s_breakLogMax)
+        {
+            s_breakLogs++;
+            LOG_INFO("GX: CP control {:04x} -> {:04x} (stop {}, hit {}, sent {}, read {})", old, v, s_gpStopAt.load(),
+                     s_breakHit.load(), s_streamW.load() - (int64_t)s_gatherCount, s_streamDone.load());
+        }
         // GP reads switched on (GXSetGPFifo ends with it)
         if ((v & 1) && !(old & 1))
         {
@@ -591,7 +600,7 @@ void CP_Write16(uint32_t off, uint16_t v)
                 std::lock_guard lk(s_breakMutex);
                 s_breakAt.store(-1);
                 if (s_gpStopAt.exchange(-1) >= 0) GX_KickGPU();
-                if (s_breakLogs < 6) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint {:08x} is outside the GP's FIFO {:08x}-{:08x} now: it reads on", brk, base, end); }
+                if (s_breakLogs < s_breakLogMax) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint {:08x} is outside the GP's FIFO {:08x}-{:08x} now: it reads on", brk, base, end); }
             }
             FeedGPFifo();   // a FIFO the CPU (or the game itself) filled in RAM
             // A breakpoint already on is in this FIFO now, perhaps: the hardware compares the

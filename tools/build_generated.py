@@ -245,6 +245,11 @@ def main():
         # that program's code was found
         if any(sec.embedded for sec in Dol(dol_bytes).sections):
             want += ' embedded-programs'
+        # and by a build from before an analysis change that moves function bounds
+        # (tools/analyze.py VERSION; 2: the get-PC idiom, find_getpc)
+        import analyze
+        if analyze.VERSION > 1:
+            want += f' analysis{analyze.VERSION}'
         stamp_path = r.out('functions.dol.sha1')
         stamp = open(stamp_path).read().strip() if os.path.exists(stamp_path) else staged['base_sha1']
         if reanalyze or not os.path.exists(r.out('functions.json')) or stamp != want:

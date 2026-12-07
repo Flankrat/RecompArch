@@ -36,6 +36,8 @@ and licence header instead.
   | `runtime/audio/stream_adpcm.cpp`, `.h` | `Core/HW/StreamADPCM.cpp`, `StreamADPCM.h` | ported (the disc-streamed audio's ADPCM decoder) |
   | `runtime/hw/di.cpp` (streamed audio) | `Core/HW/DVD/DVDInterface.cpp` (`AudioStream`, `RequestAudioStatus`, `AdvanceDTK`, `DTKStreamingCallback`) | follows: track queueing, status replies, block pacing |
   | `runtime/hw/dsp.cpp` (AI) | `Core/HW/AudioInterface.cpp` | follows: the AI interrupt at AIIT, the streaming volume |
+  | `runtime/ios/dev_di.cpp` (BCA read, invalid commands) | `Core/HW/DVD/DVDInterface.cpp` (`DICommand::ReadBCA`, `ReadDVD`/`ReadDVDConfig` `DriveError::InvalidCommand`) | follows: the BCA answer New Super Mario Bros. Wii checks (0x33 zero bytes, then 1) |
+  | `runtime/gx/renderer.cpp` (palette textures) | `VideoCommon/TextureCacheBase.cpp` (`GetTexture`: entries per address, matched by palette hash) | follows: a cache entry per palette for a palette texture |
   | `runtime/ios/dev_fs.cpp` | `Core/IOS/FS/FileSystemProxy.cpp` | follows: `/dev/fs` requests and replies (e.g. GetUsage) |
   | `runtime/ios/dev_fs.cpp` (WiiConnect24 files) | `Core/WiiRoot.cpp` (`CopySysmenuFilesToFS`) | follows: the Wii Menu's files put into the NAND when missing, never over existing ones |
   | `runtime/ios/wc24_seed.inc` | `Data/Sys/Wii/shared2/wc24` | Dolphin's WiiConnect24 seed files (settings, download and friend lists, mailboxes), stored as their non-zero runs; restored bit for bit |
