@@ -6,6 +6,15 @@
 
 // Guest physical memory layout (Wii)
 constexpr uint32_t MEM1_SIZE = 0x01800000;   // 24 MiB
+// What is mapped for MEM1: 32 MiB, the next power of two, as Dolphin allocates it, and then
+// again every 32 MiB up to 128 MiB (MEM1_MIRRORS): Dolphin masks a physical address below
+// 0x08000000 with its RAM mask (32 MiB - 1), so 0x81800000-0x81FFFFFF is memory nothing else
+// uses and 0x82000000-0x87FFFFFF are copies of MEM1 (the Wii's BAT maps 256 MiB there).
+// Shaun White Skateboarding's protection code reads through 0x81800000 and on past
+// 0x82000000 (RECOMPARCH-C); before, that was a host fault. Everything else (DMA bounds,
+// address canonicalising) keeps MEM1_SIZE.
+constexpr uint32_t MEM1_MAP_SIZE = 0x02000000;
+constexpr uint32_t MEM1_MIRRORS = 4;   // 0x?0000000-0x?7FFFFFF, at 0x00, 0x80 and 0xC0
 constexpr uint32_t MEM2_SIZE = 0x04000000;   // 64 MiB
 constexpr uint32_t LOCKED_CACHE_ADDR = 0xE0000000;
 constexpr uint32_t LOCKED_CACHE_SIZE = 0x4000;

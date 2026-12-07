@@ -30,7 +30,7 @@ bool Memory_Init()
         }
         return fd;
     };
-    int mem1 = makeFile("recomp-mem1", MEM1_SIZE);
+    int mem1 = makeFile("recomp-mem1", MEM1_MAP_SIZE);
     int mem2 = makeFile("recomp-mem2", MEM2_SIZE);
     int lc = makeFile("recomp-lockedcache", 0x10000);
     int vmem = makeFile("recomp-fakevmem", FAKE_VMEM_SIZE);
@@ -42,13 +42,17 @@ bool Memory_Init()
     struct Region { uint32_t addr; uint32_t size; int fd; };
     Region regions[] = {
         { FAKE_VMEM_ADDR, FAKE_VMEM_SIZE, vmem },   // games that page with the MMU (memory.h)
-        { 0x00000000, MEM1_SIZE, mem1 },   // physical (translation off) aliases
+        { 0x00000000, MEM1_MAP_SIZE, mem1 },   // physical (translation off) aliases
         { 0x10000000, MEM2_SIZE, mem2 },
-        { 0x80000000, MEM1_SIZE, mem1 },
+        { 0x80000000, MEM1_MAP_SIZE, mem1 },
         { 0x90000000, MEM2_SIZE, mem2 },
-        { 0xC0000000, MEM1_SIZE, mem1 },
+        { 0xC0000000, MEM1_MAP_SIZE, mem1 },
         { 0xD0000000, MEM2_SIZE, mem2 },
         { LOCKED_CACHE_ADDR, 0x10000, lc },
+        // MEM1's copies above its first 32 MiB (memory.h MEM1_MIRRORS)
+        { 0x02000000, MEM1_MAP_SIZE, mem1 }, { 0x04000000, MEM1_MAP_SIZE, mem1 }, { 0x06000000, MEM1_MAP_SIZE, mem1 },
+        { 0x82000000, MEM1_MAP_SIZE, mem1 }, { 0x84000000, MEM1_MAP_SIZE, mem1 }, { 0x86000000, MEM1_MAP_SIZE, mem1 },
+        { 0xC2000000, MEM1_MAP_SIZE, mem1 }, { 0xC4000000, MEM1_MAP_SIZE, mem1 }, { 0xC6000000, MEM1_MAP_SIZE, mem1 },
     };
     for (auto& r : regions)
     {

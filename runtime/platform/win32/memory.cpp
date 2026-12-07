@@ -31,19 +31,23 @@ bool Memory_Init()
     }
 
     struct Region { uint32_t addr; uint32_t size; HANDLE section; };
-    HANDLE mem1 = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, MEM1_SIZE, nullptr);
+    HANDLE mem1 = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, MEM1_MAP_SIZE, nullptr);
     HANDLE mem2 = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, MEM2_SIZE, nullptr);
     HANDLE lc = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 0x10000, nullptr);
     HANDLE vmem = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, FAKE_VMEM_SIZE, nullptr);
     Region regions[] = {
         { FAKE_VMEM_ADDR, FAKE_VMEM_SIZE, vmem },   // games that page with the MMU (memory.h)
-        { 0x00000000, MEM1_SIZE, mem1 },   // physical (translation off) aliases
+        { 0x00000000, MEM1_MAP_SIZE, mem1 },   // physical (translation off) aliases
         { 0x10000000, MEM2_SIZE, mem2 },
-        { 0x80000000, MEM1_SIZE, mem1 },
+        { 0x80000000, MEM1_MAP_SIZE, mem1 },
         { 0x90000000, MEM2_SIZE, mem2 },
-        { 0xC0000000, MEM1_SIZE, mem1 },
+        { 0xC0000000, MEM1_MAP_SIZE, mem1 },
         { 0xD0000000, MEM2_SIZE, mem2 },
         { LOCKED_CACHE_ADDR, 0x10000, lc },
+        // MEM1's copies above its first 32 MiB (memory.h MEM1_MIRRORS)
+        { 0x02000000, MEM1_MAP_SIZE, mem1 }, { 0x04000000, MEM1_MAP_SIZE, mem1 }, { 0x06000000, MEM1_MAP_SIZE, mem1 },
+        { 0x82000000, MEM1_MAP_SIZE, mem1 }, { 0x84000000, MEM1_MAP_SIZE, mem1 }, { 0x86000000, MEM1_MAP_SIZE, mem1 },
+        { 0xC2000000, MEM1_MAP_SIZE, mem1 }, { 0xC4000000, MEM1_MAP_SIZE, mem1 }, { 0xC6000000, MEM1_MAP_SIZE, mem1 },
     };
 
     // Split the placeholder so each region is its own placeholder.

@@ -595,17 +595,22 @@ static void StackSwitchFiberProc(void* param)
     FreeLeftFibers(self->fiber);
     c.lr = lr;
     ppc_call_indirect(c, g_base, entry);
-    // returned: to its LR on its stack (0: a task started by a blr, which never returns).
-    // A task parked there is resumed; else the code there runs on this stack, as the return
-    // would go on (Pokemon Colosseum: a finished coroutine returns into its exit routine,
-    // which switches back to the scheduler)
+    // returned: to its LR on its stack, as on the console. A task parked there is resumed;
+    // else the code there runs on this stack, as the return would go on (Pokemon Colosseum: a
+    // finished coroutine returns into its exit routine, which switches back to the
+    // scheduler). That code is entered with the same LR, as the blr leaves it, so code that
+    // returns again goes there again: a task started by a blr (its LR is its own entry: the
+    // switch jumped through LR) starts over when it returns, as on the console. Angry Birds
+    // Trilogy's tasks do (RECOMPARCH-N: before, a task started by a blr was given LR 0 and its
+    // return stopped the game with "returned to 00000000").
     void* me = self->fiber;
-    void* to = lr ? SwitchTarget(c, lr, 0, false) : nullptr;
-    if (!to && lr)
+    void* to = nullptr;
+    for (;;)
     {
-        c.lr = 0;   // (that code switches away; it has nothing to return to)
+        to = lr ? SwitchTarget(c, lr, 0, false) : nullptr;
+        if (to || !lr) break;
+        c.lr = lr;
         ppc_call_indirect(c, g_base, lr);
-        FATAL("game task's exit code at {:08x} returned (sp {:08x})", lr, c.r[1]);
     }
     if (!to) FATAL("game task (entry {:08x}) returned to {:08x} (sp {:08x}), where nothing waits", entry, lr, c.r[1]);
     s_leftFibers.push_back(me);   // (finished: freed by the next switch)
@@ -647,9 +652,9 @@ PPC_OVERRIDE(GameStackSwitch)
         LOG_INFO("game task switch to {:08x} (sp {:08x}): its tasks run on host fibers", sw->target, ctx.r[1]);
     GuestThread* self = g_curThread;
     void* me = self->fiber;
-    // a bctr's target keeps the LR the game set (where that task returns to); a blr's target
-    // is the LR itself (a task started that way doesn't return: as GameStackJump)
-    void* to = SwitchTarget(ctx, sw->target, sw->nextPc ? ctx.lr : 0, true);
+    // a new task keeps the LR the game set: where it returns to (a bctr's), or for a blr's
+    // the LR itself, its own entry (StackSwitchFiberProc)
+    void* to = SwitchTarget(ctx, sw->target, ctx.lr, true);
     s_switchParks.push_back({ me, self, sw->oldSp, sw->nextPc, sw->entrySp, sw->entryLr, sw });
     if (s_switchParks.size() > 4096)
     {

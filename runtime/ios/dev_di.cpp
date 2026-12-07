@@ -7,6 +7,7 @@
 #include "../kernel/scheduler.h"
 #include "../cpu/ppc_context.h"
 #include "../cpu/cpu.h"
+#include <algorithm>
 #include <thread>
 #include <mutex>
 #include <deque>
@@ -76,6 +77,36 @@ void ReadWorker()
     }
 }
 
+// Replies in the order the commands came, as /dev/di answers them: IOS runs one DI command
+// at a time and queues the next until it is done (Dolphin's IOS DI m_commands_to_execute).
+// Before, a command answered at once overtook a disc read still on its way, and the old SDK's
+// DVD layer (dvd_broadway: its contexts are handed out and freed in order) took the early reply
+// for the read's context: "(doTransactionCallback) Error - context mangled!", then
+// "(newContext) ERROR: freeDvdContext.inUse (#0) is true", spinning in DVDLowClearCoverInterrupt
+// (LEGO Indiana Jones, RECOMPARCH-K/M). Game thread only (Ioctl and the poll hook).
+struct OrderedReply { uint32_t addr; int32_t value; bool done; uint64_t readyTb; };
+std::deque<OrderedReply> s_ordered;
+uint64_t s_lastReplyTb = 0;   // when the last reply sent is due
+
+void SendInOrder(uint32_t addr, int32_t value, uint64_t readyTb)
+{
+    uint64_t now = Timebase_Now();
+    uint64_t tb = std::max(readyTb, s_lastReplyTb + 1);
+    s_lastReplyTb = tb;
+    IOS_SendDelayedReply(addr, value, tb > now ? tb - now : 1);
+}
+
+// sends the replies at the front of the queue that are ready (everything before them is sent)
+void FlushOrdered()
+{
+    while (!s_ordered.empty() && s_ordered.front().done)
+    {
+        OrderedReply o = s_ordered.front();
+        s_ordered.pop_front();
+        SendInOrder(o.addr, o.value, o.readyTb);
+    }
+}
+
 // game thread (scheduler poll hook)
 void DeliverReadCompletions()
 {
@@ -85,8 +116,35 @@ void DeliverReadCompletions()
         std::lock_guard lk(s_doneMutex);
         done.swap(s_done);
     }
-    uint64_t now = Timebase_Now();
-    for (auto& d : done) IOS_SendDelayedReply(d.replyAddr, DI_SUCCESS, d.readyTb > now ? d.readyTb - now : 1);
+    for (auto& d : done)
+        for (OrderedReply& o : s_ordered)
+            if (o.addr == d.replyAddr && !o.done)
+            {
+                o.done = true;
+                o.value = DI_SUCCESS;
+                o.readyTb = d.readyTb;
+                break;
+            }
+    FlushOrdered();
+}
+
+// A reply the handler gave at once (not a read): in order after any still on their way
+IOSReply Ordered(const IOSRequest& r, IOSReply rep)
+{
+    if (rep.pending) return rep;   // (a read: QueueRead put it in the queue)
+    uint64_t readyTb = Timebase_Now() + rep.delayTicks;
+    if (!s_ordered.empty())
+    {
+        s_ordered.push_back({ r.addr, rep.value, true, readyTb });
+        IOSReply later;
+        later.pending = true;
+        return later;
+    }
+    // nothing waiting: the IOS layer sends it, no earlier than the last reply
+    uint64_t tb = std::max(readyTb, s_lastReplyTb + 1);
+    s_lastReplyTb = tb;
+    rep.delayTicks = tb - Timebase_Now();
+    return rep;
 }
 
 IOSReply QueueRead(const IOSRequest& r, uint64_t pos, uint32_t len, bool raw)
@@ -101,6 +159,7 @@ IOSReply QueueRead(const IOSRequest& r, uint64_t pos, uint32_t len, bool raw)
         std::lock_guard lk(s_jobMutex);
         s_jobs.push_back({ r.addr, pos, len, r.outAddr, raw, Timebase_Now() + ReadTicks(len) });
     }
+    s_ordered.push_back({ r.addr, DI_SUCCESS, false, 0 });
     s_jobCv.notify_one();
     IOSReply rep;
     rep.pending = true;
@@ -113,7 +172,10 @@ class DIDevice : public IOSDevice
 public:
     DIDevice() : IOSDevice("/dev/di") {}
 
-    IOSReply Ioctl(const IOSRequest& r) override
+    IOSReply Ioctl(const IOSRequest& r) override { return Ordered(r, IoctlNow(r)); }
+    IOSReply Ioctlv(const IOSRequest& r) override { return Ordered(r, IoctlvNow(r)); }
+
+    IOSReply IoctlNow(const IOSRequest& r)
     {
         uint32_t cmd = Read32(0x80000000 | r.inAddr) >> 24;
         uint32_t in = 0x80000000 | r.inAddr;
@@ -245,7 +307,7 @@ public:
         }
     }
 
-    IOSReply Ioctlv(const IOSRequest& r) override
+    IOSReply IoctlvNow(const IOSRequest& r)
     {
         uint32_t cmd = r.in.empty() ? 0 : Read32(0x80000000 | r.in[0].addr) >> 24;
         LOG_INFO("DI ioctlv {:02x}", cmd);
