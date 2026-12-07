@@ -4,6 +4,7 @@
 #include "config.h"
 #include "log.h"
 #include "cpu/cpu.h"
+#include "gx/postprocess.h"
 #include "gx/video.h"
 #include "input/gamepad.h"
 #include "input/dsu_client.h"
@@ -59,8 +60,13 @@ void ReloadConfig()
         n.showFps != o.showFps || n.showGxStats != o.showGxStats || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)) ||
         n.internalScale != o.internalScale || n.texturePack != o.texturePack || n.texturePackDir != o.texturePackDir ||
         n.textureFilter != o.textureFilter || n.disableFog != o.disableFog || n.arbitraryMipmaps != o.arbitraryMipmaps ||
-        n.scaledEfbCopies != o.scaledEfbCopies || n.widescreenHack != o.widescreenHack)
+        n.scaledEfbCopies != o.scaledEfbCopies || n.widescreenHack != o.widescreenHack ||
+        n.postProcessingShader != o.postProcessingShader || n.correctColorSpace != o.correctColorSpace ||
+        n.gameColorSpace != o.gameColorSpace || n.correctGamma != o.correctGamma || n.gameGamma != o.gameGamma ||
+        n.sdrDisplayGammaSRGB != o.sdrDisplayGammaSRGB || n.sdrDisplayCustomGamma != o.sdrDisplayCustomGamma)
         frame = true;
+    // (the hub may have saved a shader's options too: postprocess.ini, read again next frame)
+    PostProcess_OptionsChanged();
     if (n.keepOnTop != o.keepOnTop || n.mouseCursor != o.mouseCursor)
     {
         c.keepOnTop = n.keepOnTop;
@@ -192,6 +198,14 @@ void HubLink_OnFrame()
     g_config.arbitraryMipmaps = n.arbitraryMipmaps;   // (samplers: the next draw)
     g_config.scaledEfbCopies = n.scaledEfbCopies;     // (the next EFB copy)
     g_config.widescreenHack = n.widescreenHack;       // (Video_TakeDisplaySettings below)
+    // (the post-processing: gx/postprocess.cpp reads them as each frame is shown, on this thread)
+    g_config.postProcessingShader = n.postProcessingShader;
+    g_config.correctColorSpace = n.correctColorSpace;
+    g_config.gameColorSpace = n.gameColorSpace;
+    g_config.correctGamma = n.correctGamma;
+    g_config.gameGamma = n.gameGamma;
+    g_config.sdrDisplayGammaSRGB = n.sdrDisplayGammaSRGB;
+    g_config.sdrDisplayCustomGamma = n.sdrDisplayCustomGamma;
     g_config.shaderMode = n.shaderMode;
     g_config.aspectRatio = n.aspectRatio;
     g_config.customAspectW = n.customAspectW;

@@ -28,6 +28,7 @@
 #include "video.h"
 #include "../kernel/memory.h"
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
+#include "postprocess.h"
 #include "../hw/hw.h"
 #include <optional>
 #include "../log.h"
@@ -3188,6 +3189,8 @@ static void SaveTextureBMP(GfxTexture* tex, const char* path)
 // EFB-copy frame has come for a few frames and the RAM changed, so games that draw with the
 // GPU never come here.
 static GfxTexture* s_ramXfbTex = nullptr;
+// the frame shown last, with its post-processing (postprocess.h): what screenshots save
+static GfxTexture* s_shownTex = nullptr;
 std::unique_lock<std::mutex> GX_SyncGPU();
 
 void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
@@ -3223,11 +3226,12 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     if (!s_ramXfbTex) return;
     Gfx_UpdateTexture(s_ramXfbTex, rgba.data(), w * 4);
     gxstats::Count(GxCount::TexturesUploaded);
-    Gfx_Present(s_ramXfbTex, 0, 0, 1, 1, 1);
+    s_shownTex = PostProcess_Apply(s_ramXfbTex);   // (as a frame the GPU drew: the XFB copy below)
+    Gfx_Present(s_shownTex, 0, 0, 1, 1, 1);
     g_framesPresented++;
     CountShown();
-    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_ramXfbTex, path); });
-    ScreenshotIfAsked(s_ramXfbTex);
+    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
+    ScreenshotIfAsked(s_shownTex);
     HubLink_OnFrame();
     ApplyLiveSettings();
 }
@@ -3482,17 +3486,20 @@ static void DoEFBCopy()
         DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
         EFBPeek_FrameEnd();
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
-        Gfx_Present(s_xfbTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
+        // the post-processing shader and colour correction (postprocess.h): on what is shown and
+        // in every kind of screenshot, as Dolphin's
+        s_shownTex = PostProcess_Apply(s_xfbTex);
+        Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
         g_framesPresented++;
         CountShown();
         if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
         {
             char path[64];
             snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / g_screenshotEvery);
-            SaveTextureBMP(s_xfbTex, path);
+            SaveTextureBMP(s_shownTex, path);
         }
-        Tas_OnPresent([](const char* path) { SaveTextureBMP(s_xfbTex, path); });
-        ScreenshotIfAsked(s_xfbTex);
+        Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
+        ScreenshotIfAsked(s_shownTex);
         HubLink_OnFrame();
         ApplyLiveSettings();
         s_frame++;

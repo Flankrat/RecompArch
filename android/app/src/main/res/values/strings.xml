@@ -79,6 +79,21 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <!-- Per-pixel lighting (config.ini per_pixel_lighting; Dolphin's Per-Pixel Lighting) -->
     <string name="per_pixel_lighting">Per-pixel lighting</string>
     <string name="per_pixel_lighting_about">Smoother lights and shine on 3D models. Slower on the GPU; applies when a game starts.</string>
+    <!-- Post-processing and colour correction (config.ini post_processing_shader, correct_color_space ...;
+         Dolphin's Post-Processing Effect and Color Correction) -->
+    <string name="post_processing">Post-processing effect</string>
+    <string name="correct_color_space">Correct color space</string>
+    <string name="correct_color_space_about">The game\'s colours converted from the TV standard it was made for to your screen\'s</string>
+    <string name="game_color_space">Game color space</string>
+    <string name="color_space_ntscm">NTSC-M (America)</string>
+    <string name="color_space_ntscj">NTSC-J (Japan)</string>
+    <string name="color_space_pal">PAL (Europe)</string>
+    <string name="correct_gamma">Correct SDR gamma</string>
+    <string name="correct_gamma_about">The game\'s gamma (a CRT TV\'s) converted to your screen\'s, so dark scenes look as they did</string>
+    <string name="game_gamma">Game gamma</string>
+    <string name="sdr_gamma_srgb">sRGB display gamma</string>
+    <string name="sdr_gamma_srgb_about">Your screen uses sRGB\'s gamma (most do). Off: the custom display gamma below</string>
+    <string name="sdr_custom_gamma">Custom display gamma</string>
     <!-- Widescreen hack (config.ini widescreen_hack; Dolphin's Widescreen Hack) -->
     <string name="widescreen_hack">Widescreen hack</string>
     <string name="widescreen_hack_about">With a 16:9 or stretched picture, a 4:3 game\'s 3D shows more at the sides instead of stretching</string>

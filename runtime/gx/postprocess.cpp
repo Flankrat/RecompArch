@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Post-processing (postprocess.h), following Dolphin's VideoCommon/PostProcessing.cpp: the same
+// shader header, uniform block, built-in values, option format and passes (the colour
+// correction pass into an intermediate texture, then the user's shader), so Dolphin's shaders
+// and any written for Dolphin run unchanged. Differences, and why:
+// - The pictures are drawn at the XFB's size (the internal resolution), and the backend scales
+//   the result into the window as before (Gfx_Present); Dolphin draws straight into the window.
+//   So a shader's target and window resolution are its source's here.
+// - Textures are sampler2D, not sampler2DArray (no stereoscopic 3D layers yet): texture() and
+//   friends get wrappers taking Dolphin's float3 coordinates (the layer is dropped).
+// - The intermediate texture is RGBA8, not RGBA16F (the backends have no float targets); the
+//   colour correction pass writes gamma-space colours there, as Dolphin's does for SDR.
+// - HDR output isn't there, so hdr_output and linear_space_output are 0.
+#include "postprocess.h"
+#include "gfx.h"
+#include "glsl_hlsl.h"
+#include "../config.h"
+#include "../log.h"
+#include "../cpu/cpu.h"   // (GuestTimeFreeze)
+#include "../platform/platform.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <unordered_map>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+// ------------------------------------------------------------------ the shaders' text
+struct BuiltInShader
+{
+    const char* name;
+    const unsigned char* data;
+    size_t size;
+};
+#include "postprocess_shaders.inc"   // (kBuiltInShaders: cmake/postprocess_shaders.cmake)
+
+// (Dolphin's s_default_pixel_shader_name. With no shader picked only this pass runs, as in
+// Dolphin, which then never draws its s_empty_pixel_shader.)
+const char kColorCorrection[] = "default_pre_post_process";
+
+fs::path UserShaderDir() { return Platform_UserDir() / "shaders"; }
+fs::path IniPath() { return Platform_UserDir() / "postprocess.ini"; }
+// paths to and from UTF-8 text (names in config.ini and the log)
+std::string Utf8(const fs::path& p)
+{
+    std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+// A shader's text: the user's .glsl of that name, else the built-in one (Dolphin's
+// LoadShaderFromFile: the user's Shaders folder, then Sys). false: neither has it.
+bool LoadCode(const std::string& name, std::string& code)
+{
+    std::error_code ec;
+    fs::path user = UserShaderDir() / FromUtf8(name + ".glsl");
+    if (fs::is_regular_file(user, ec))
+    {
+        std::ifstream f(user, std::ios::binary);
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        code = ss.str();
+        return true;
+    }
+    for (const BuiltInShader& s : kBuiltInShaders)
+        if (name == s.name)
+        {
+            code.assign((const char*)s.data, s.size);
+            return true;
+        }
+    return false;
+}
+
+std::string Trim(std::string_view s)
+{
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string_view::npos ? std::string() : std::string(s.substr(a, b - a + 1));
+}
+std::string Lower(std::string s)
+{
+    for (char& ch : s) ch = (char)tolower((unsigned char)ch);
+    return s;
+}
+// Dolphin's TryParse for bools: true / false / 1 / 0 (any case)
+bool ParseBool(const std::string& v, bool& out)
+{
+    std::string l = Lower(Trim(v));
+    if (l == "true" || l == "1") out = true;
+    else if (l == "false" || l == "0") out = false;
+    else return false;
+    return true;
+}
+// Dolphin's TryParseVector: comma-separated values; false (and nothing changed) if one isn't a number
+template <typename T>
+bool ParseVector(const std::string& v, std::vector<T>& out)
+{
+    std::vector<T> r;
+    std::stringstream ss(v);
+    std::string item;
+    while (std::getline(ss, item, ','))
+    {
+        item = Trim(item);
+        char* end = nullptr;
+        T x;
+        if constexpr (std::is_same_v<T, float>) x = strtof(item.c_str(), &end);
+        else x = (T)strtol(item.c_str(), &end, 0);
+        if (item.empty() || *end) return false;
+        r.push_back(x);
+    }
+    out = std::move(r);
+    return true;
+}
+
+// ------------------------------------------------------------------ options
+// The [configuration] block of a shader (Dolphin's PostProcessingConfiguration::LoadOptions):
+// sections [OptionBool], [OptionRangeFloat], [OptionRangeInteger] of key = value lines. Kept
+// by option name, as Dolphin's std::map: the uniform block lists them in that order.
+std::map<std::string, PPOption> ParseOptions(const std::string& code)
+{
+    std::map<std::string, PPOption> options;
+    const std::string start = "[configuration]", end = "[/configuration]";
+    size_t a = code.find(start), b = code.find(end);
+    if (a == std::string::npos || b == std::string::npos) return options;
+    std::istringstream in(code.substr(a + start.size(), b - a - start.size()));
+    struct Section
+    {
+        std::string type;
+        std::vector<std::pair<std::string, std::string>> lines;
+    };
+    std::vector<Section> sections;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (line[0] == '[')
+        {
+            size_t e = line.find(']');
+            if (e != std::string::npos) sections.push_back({ line.substr(1, e - 1), {} });
+        }
+        else if (!sections.empty())
+        {
+            // (Dolphin's IniFile::ParseLine: key = value, trimmed, quotes around the value dropped)
+            size_t eq = line.find('=');
+            std::string key = Trim(line.substr(0, eq)), value = eq == std::string::npos ? "" : Trim(line.substr(eq + 1));
+            if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
+            if (!(key.empty() && value.empty())) sections.back().lines.emplace_back(key, value);
+        }
+    }
+    for (const Section& s : sections)
+    {
+        PPOption o;
+        if (s.type == "OptionBool") o.type = PPOption::Type::Bool;
+        else if (s.type == "OptionRangeFloat") o.type = PPOption::Type::Float;
+        else if (s.type == "OptionRangeInteger") o.type = PPOption::Type::Integer;
+        for (const auto& [key, value] : s.lines)
+        {
+            if (key == "GUIName") o.guiName = value;
+            else if (key == "OptionName") o.name = value;
+            else if (key == "DependentOption") o.dependent = value;
+            else if (key == "MinValue" || key == "MaxValue" || key == "DefaultValue" || key == "StepAmount")
+            {
+                std::vector<float>* f = key == "MinValue" ? &o.floatMin : key == "MaxValue" ? &o.floatMax
+                                      : key == "DefaultValue" ? &o.floatValues : &o.floatStep;
+                std::vector<int>* i = key == "MinValue" ? &o.intMin : key == "MaxValue" ? &o.intMax
+                                    : key == "DefaultValue" ? &o.intValues : &o.intStep;
+                if (o.type == PPOption::Type::Bool) ParseBool(value, o.boolValue);
+                else if (o.type == PPOption::Type::Integer)
+                {
+                    ParseVector(value, *i);
+                    if (i->size() > 4) i->resize(4);
+                }
+                else
+                {
+                    ParseVector(value, *f);
+                    if (f->size() > 4) f->resize(4);
+                }
+            }
+        }
+        options[o.name] = o;
+    }
+    return options;
+}
+
+// postprocess.ini: [<shader>-options] sections of name = value lines (Dolphin keeps them in
+// Dolphin.ini the same way). Read whole, as sections of lines in file order.
+using Ini = std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>>;
+std::mutex s_iniLock;
+Ini ReadIni()
+{
+    Ini ini;
+    std::ifstream f(IniPath());
+    std::string line;
+    while (std::getline(f, line))
+    {
+        line = Trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line[0] == '[' && line.back() == ']') ini.push_back({ line.substr(1, line.size() - 2), {} });
+        else if (size_t eq = line.find('='); eq != std::string::npos && !ini.empty())
+            ini.back().second.emplace_back(Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)));
+    }
+    return ini;
+}
+
+// The saved values over the shader's defaults (Dolphin's LoadOptionsConfiguration)
+void ApplySaved(const std::string& shader, std::map<std::string, PPOption>& options)
+{
+    Ini ini;
+    {
+        std::lock_guard g(s_iniLock);
+        ini = ReadIni();
+    }
+    const std::string section = shader + "-options";
+    for (const auto& [name, lines] : ini)
+        if (name == section)
+            for (const auto& [key, value] : lines)
+            {
+                auto it = options.find(key);
+                if (it == options.end()) continue;
+                PPOption& o = it->second;
+                // (a list of another length than the shader's is taken as it is, as Dolphin)
+                if (o.type == PPOption::Type::Bool) ParseBool(value, o.boolValue);
+                else if (o.type == PPOption::Type::Integer) ParseVector(value, o.intValues);
+                else ParseVector(value, o.floatValues);
+            }
+}
+
+std::atomic<uint32_t> s_optionsGen{ 1 };   // bumped when postprocess.ini changes
+
+// ------------------------------------------------------------------ the shaders' GLSL
+// What Dolphin's Vulkan backend puts before every shader (VideoBackends/Vulkan/ShaderCompiler.cpp
+// SHADER_HEADER), for D3D: resources by binding (the uniform block b0, samplers t0/s0 and t1/s1).
+const char kShaderHeader[] = R"(#version 450 core
+#extension GL_ARB_shading_language_include : enable
+#define ATTRIBUTE_LOCATION(x) layout(location = x)
+#define FRAGMENT_OUTPUT_LOCATION(x) layout(location = x)
+#define FRAGMENT_OUTPUT_LOCATION_INDEXED(x, y) layout(location = x, index = y)
+#define UBO_BINDING(packing, x) layout(packing, set = 0, binding = (x - 1))
+#define SAMPLER_BINDING(x) layout(set = 1, binding = x)
+#define VARYING_LOCATION(x) layout(location = x)
+#define API_D3D 1
+#define float2 vec2
+#define float3 vec3
+#define float4 vec4
+#define uint2 uvec2
+#define uint3 uvec3
+#define uint4 uvec4
+#define int2 ivec2
+#define int3 ivec3
+#define int4 ivec4
+#define frac fract
+#define lerp mix
+#define gl_VertexID gl_VertexIndex
+#define gl_InstanceID gl_InstanceIndex
+)";
+
+// A std140 uniform block's layout as members are added (the offsets SPIR-V and so the HLSL
+// cbuffer get): scalars on 4 bytes, two-component vectors on 8, three and four on 16
+struct Std140
+{
+    uint32_t size = 0;
+    uint32_t Add(uint32_t components)
+    {
+        uint32_t align = components == 1 ? 4 : components == 2 ? 8 : 16;
+        size = (size + align - 1) & ~(align - 1);
+        uint32_t at = size;
+        size += components * 4;
+        return at;
+    }
+};
+
+// Where each built-in value is in the block (Dolphin's BuiltinUniforms)
+struct Builtins
+{
+    uint32_t resolution, targetResolution, windowResolution, stereoViews, srcRect, srcLayer, time, graphicsApi,
+        intermediary, resampling, correctColorSpace, gameColorSpace, correctGamma, gameGamma, sdrGammaSRGB,
+        sdrCustomGamma, linearOutput, hdrOutput, hdrPaperWhite, hdrSdrWhite;
+};
+
+// The uniform block (Dolphin's GetUniformBufferHeader) and where its members are; options:
+// the user shader's (nullptr: the colour correction pass's block, which has none)
+std::string UniformBlock(const std::map<std::string, PPOption>* options, Builtins& b, std::vector<uint32_t>& optionAt,
+                         uint32_t& size)
+{
+    Std140 l;
+    std::string s = "UBO_BINDING(std140, 1) uniform PSBlock {\n";
+    auto add = [&](const char* decl, uint32_t components) {
+        s += std::format("  {};\n", decl);
+        return l.Add(components);
+    };
+    b.resolution = add("float4 resolution", 4);
+    b.targetResolution = add("float4 target_resolution", 4);
+    b.windowResolution = add("float4 window_resolution", 4);
+    b.stereoViews = add("int2 stereo_views", 2);
+    b.srcRect = add("float4 src_rect", 4);
+    b.srcLayer = add("int src_layer", 1);
+    b.time = add("uint time", 1);
+    b.graphicsApi = add("int graphics_api", 1);
+    b.intermediary = add("int intermediary_buffer", 1);
+    b.resampling = add("int resampling_method", 1);
+    b.correctColorSpace = add("int correct_color_space", 1);
+    b.gameColorSpace = add("int game_color_space", 1);
+    b.correctGamma = add("int correct_gamma", 1);
+    b.gameGamma = add("float game_gamma", 1);
+    b.sdrGammaSRGB = add("int sdr_display_gamma_sRGB", 1);
+    b.sdrCustomGamma = add("float sdr_display_custom_gamma", 1);
+    b.linearOutput = add("int linear_space_output", 1);
+    b.hdrOutput = add("int hdr_output", 1);
+    b.hdrPaperWhite = add("float hdr_paper_white_nits", 1);
+    b.hdrSdrWhite = add("float hdr_sdr_white_nits", 1);
+    optionAt.clear();
+    if (options)
+    {
+        s += "\n";
+        // each option padded out to four components, as Dolphin does
+        uint32_t unused = 1;
+        for (const auto& [name, o] : *options)
+        {
+            uint32_t count = o.type == PPOption::Type::Bool ? 1
+                           : o.type == PPOption::Type::Integer ? (uint32_t)std::max<size_t>(1, o.intValues.size())
+                                                               : (uint32_t)std::max<size_t>(1, o.floatValues.size());
+            const char* base = o.type == PPOption::Type::Float ? "float" : "int";
+            optionAt.push_back(add(count == 1 ? std::format("{} {}", base, name).c_str()
+                                              : std::format("{}{} {}", base, count, name).c_str(),
+                                   count));
+            for (uint32_t i = count; i < 4; i++) add(std::format("{} ubo_align_{}_", base, unused++).c_str(), 1);
+        }
+    }
+    s += "};\n\n";
+    size = (l.size + 15) & ~15u;
+    return s;
+}
+
+// The pixel shader's header after the uniform block (Dolphin's GetHeader), with sampler2D
+// instead of sampler2DArray: Dolphin's shaders sample with float3 coordinates (x, y, layer),
+// so texture(), textureLod(), textureOffset(), texelFetch() and textureSize() take those and
+// drop the layer (the wrappers are defined before the macros that send the calls to them)
+const char kPixelHeader[] = R"(SAMPLER_BINDING(0) uniform sampler2D samp0;
+SAMPLER_BINDING(1) uniform sampler2D samp1;
+VARYING_LOCATION(0) in float3 v_tex0;
+FRAGMENT_OUTPUT_LOCATION(0) out float4 ocol0;
+
+float4 _pp_texture(sampler2D s, float3 c) { return texture(s, c.xy); }
+float4 _pp_texture(sampler2D s, float2 c) { return texture(s, c); }
+float4 _pp_textureLod(sampler2D s, float3 c, float l) { return textureLod(s, c.xy, l); }
+float4 _pp_textureLod(sampler2D s, float2 c, float l) { return textureLod(s, c, l); }
+float4 _pp_texelFetch(sampler2D s, int3 c, int l) { return texelFetch(s, c.xy, l); }
+float4 _pp_texelFetch(sampler2D s, int2 c, int l) { return texelFetch(s, c, l); }
+int3 _pp_textureSize(sampler2D s, int l) { return int3(textureSize(s, l), 1); }
+#define texture(s, c) _pp_texture(s, c)
+#define textureLod(s, c, l) _pp_textureLod(s, c, l)
+#define texelFetch(s, c, l) _pp_texelFetch(s, c, l)
+#define textureSize(s, l) _pp_textureSize(s, l)
+#define textureOffset(s, c, o) textureOffset(s, (c).xy, o)
+
+float4 Sample() { return texture(samp0, v_tex0); }
+float4 SampleLocation(float2 location) { return texture(samp0, float3(location, float(v_tex0.z))); }
+float4 SampleLayer(int layer) { return texture(samp0, float3(v_tex0.xy, float(layer))); }
+#define SampleOffset(offset) textureOffset(samp0, v_tex0, offset)
+
+float2 GetTargetResolution() { return target_resolution.xy; }
+float2 GetInvTargetResolution() { return target_resolution.zw; }
+float2 GetWindowResolution() { return window_resolution.xy; }
+float2 GetInvWindowResolution() { return window_resolution.zw; }
+float2 GetResolution() { return resolution.xy; }
+float2 GetInvResolution() { return resolution.zw; }
+float2 GetCoordinates() { return v_tex0.xy; }
+float GetLayer() { return v_tex0.z; }
+uint GetTime() { return time; }
+void SetOutput(float4 color) { ocol0 = color; }
+
+#define GetOption(x) (x)
+#define OptionEnabled(x) ((x) != 0)
+#define OptionDisabled(x) ((x) == 0)
+
+)";
+
+// Dolphin's GetVertexShaderBody (no geometry shader, D3D: nothing flipped): the full-screen
+// triangle of vertices 0-2 (the fourth of our quad strip is off screen)
+const char kVertexBody[] = R"(VARYING_LOCATION(0) out float3 v_tex0;
+#define id gl_VertexID
+#define opos gl_Position
+void main() {
+  v_tex0 = float3(float((id << 1) & 2), float(id & 2), 0.0f);
+  opos = float4(v_tex0.xy * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
+  v_tex0 = float3(src_rect.xy + (src_rect.zw * v_tex0.xy), float(src_layer));
+}
+)";
+
+// ------------------------------------------------------------------ compiled passes (GPU thread)
+struct Pass
+{
+    bool ok = false;
+    GfxShader* vs = nullptr;
+    GfxShader* ps = nullptr;
+    Builtins at{};
+    std::vector<uint32_t> optionAt;              // (in the options' order)
+    std::map<std::string, PPOption> options;     // the shader's, with their defaults
+    uint32_t size = 0;
+};
+std::unordered_map<std::string, Pass> s_passes;   // by shader name (kColorCorrection: that pass)
+
+GfxShader* Compile(GfxStage stage, const std::string& glsl, const std::string& what)
+{
+    std::string hlsl, error;
+    std::vector<uint8_t> code;
+    if (!Glsl_ToHlsl(stage, glsl, UserShaderDir(), hlsl, error))
+    {
+        LOG_ERROR("post-processing: {} doesn't compile:\n{}", what, error);
+        return nullptr;
+    }
+    if (!Gfx_CompileShader(stage, hlsl, "main", code, error))
+    {
+        LOG_ERROR("post-processing: {} doesn't compile for this backend:\n{}\n--- the HLSL:\n{}", what, error, hlsl);
+        return nullptr;
+    }
+    return Gfx_CreateShader(stage, code);
+}
+
+// The pass for a shader, compiled the first time it's asked for (Dolphin's CompilePixelShader /
+// CompileVertexShader: the vertex shader gets the same uniform block). nullptr: it doesn't
+// exist or doesn't compile (said once in the log).
+const Pass* GetPass(const std::string& name)
+{
+    auto it = s_passes.find(name);
+    if (it != s_passes.end()) return it->second.ok ? &it->second : nullptr;
+    Pass& p = s_passes[name];
+    const bool user = name != kColorCorrection;
+    std::string code;
+    if (!LoadCode(name, code))
+    {
+        LOG_ERROR("post-processing: no shader named {} (built in, or {}.glsl in {})", name, name, Utf8(UserShaderDir()));
+        return nullptr;
+    }
+    // (the game's time stands still while this compiles, as for its own shaders: renderer.cpp)
+    GuestTimeFreeze freeze;
+    auto t0 = std::chrono::steady_clock::now();
+    if (user) p.options = ParseOptions(code);
+    std::string block = UniformBlock(user ? &p.options : nullptr, p.at, p.optionAt, p.size);
+    p.ps = Compile(GfxStage::Pixel, kShaderHeader + block + kPixelHeader + code, name);
+    p.vs = p.ps ? Compile(GfxStage::Vertex, kShaderHeader + block + kVertexBody, name + " (vertex shader)") : nullptr;
+    p.ok = p.vs && p.ps;
+    if (p.ok)
+        LOG_INFO("post-processing: {} ready ({} options, {} ms)", name, p.options.size(),
+                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+    return p.ok ? &p : nullptr;
+}
+
+// The constants of a pass (Dolphin's FillUniformBuffer), into buf
+void FillConstants(const Pass& p, const std::map<std::string, PPOption>* values, GfxTexture* src, GfxTexture* dst,
+                   bool intermediary, std::vector<uint8_t>& buf)
+{
+    static const auto start = std::chrono::steady_clock::now();
+    const Config& c = g_config;
+    buf.assign(p.size, 0);
+    auto f = [&](uint32_t at, std::initializer_list<float> v) { memcpy(buf.data() + at, v.begin(), v.size() * 4); };
+    auto i = [&](uint32_t at, std::initializer_list<int32_t> v) { memcpy(buf.data() + at, v.begin(), v.size() * 4); };
+    const float sw = (float)src->w, sh = (float)src->h, dw = (float)dst->w, dh = (float)dst->h;
+    f(p.at.resolution, { sw, sh, 1.0f / sw, 1.0f / sh });
+    f(p.at.targetResolution, { dw, dh, 1.0f / dw, 1.0f / dh });
+    f(p.at.windowResolution, { dw, dh, 1.0f / dw, 1.0f / dh });   // (drawn at the picture's size: see the top)
+    i(p.at.stereoViews, { 1, 1 });
+    f(p.at.srcRect, { 0.0f, 0.0f, 1.0f, 1.0f });
+    i(p.at.srcLayer, { 0 });
+    uint32_t ms = (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    memcpy(buf.data() + p.at.time, &ms, 4);
+    // (Dolphin's APIType: OpenGL 0, D3D 1, Vulkan 2)
+    const GfxBackend* b = Gfx_Active();
+    const std::string api = b ? b->id : "";
+    i(p.at.graphicsApi, { api == "opengl" ? 0 : api == "vulkan" ? 2 : 1 });
+    i(p.at.intermediary, { intermediary ? 1 : 0 });
+    i(p.at.resampling, { 0 });   // (Dolphin's Output Resampling: Default)
+    i(p.at.correctColorSpace, { c.correctColorSpace ? 1 : 0 });
+    i(p.at.gameColorSpace, { std::clamp(c.gameColorSpace, 0, 2) });
+    i(p.at.correctGamma, { c.correctGamma ? 1 : 0 });
+    f(p.at.gameGamma, { c.gameGamma });
+    i(p.at.sdrGammaSRGB, { c.sdrDisplayGammaSRGB ? 1 : 0 });
+    f(p.at.sdrCustomGamma, { c.sdrDisplayCustomGamma });
+    i(p.at.linearOutput, { 0 });
+    i(p.at.hdrOutput, { 0 });
+    f(p.at.hdrPaperWhite, { 200.0f });   // (Dolphin's default paper white; no HDR here)
+    f(p.at.hdrSdrWhite, { 80.0f });
+    if (!values) return;
+    size_t k = 0;
+    for (const auto& [name, o] : *values)
+    {
+        if (k >= p.optionAt.size()) break;
+        uint8_t* at = buf.data() + p.optionAt[k++];
+        if (o.type == PPOption::Type::Bool)
+        {
+            int32_t v = o.boolValue ? 1 : 0;
+            memcpy(at, &v, 4);
+        }
+        else if (o.type == PPOption::Type::Integer)
+            memcpy(at, o.intValues.data(), std::min<size_t>(o.intValues.size(), 4) * 4);
+        else
+            memcpy(at, o.floatValues.data(), std::min<size_t>(o.floatValues.size(), 4) * 4);
+    }
+}
+
+// One pass: src (t0 linear, t1 point, as Dolphin's samplers) into dst, filling it
+void Draw(const Pass& p, const std::vector<uint8_t>& constants, GfxTexture* src, GfxTexture* dst)
+{
+    Gfx_SetRenderTarget(dst, nullptr);
+    Gfx_SetViewport(0, 0, (float)dst->w, (float)dst->h);
+    Gfx_SetScissor(0, 0, (int)dst->w, (int)dst->h);
+    GfxDraw d;
+    d.vs = p.vs;
+    d.ps = p.ps;
+    d.topology = GfxTopology::QuadStrip;
+    d.depth.func = 7;
+    d.vsConstants = constants.data();
+    d.vsConstantsSize = (uint32_t)constants.size();
+    d.numTextures = 2;
+    d.textures[0] = d.textures[1] = src;
+    d.samplers[0].minLinear = d.samplers[0].magLinear = d.samplers[0].mipLinear = 1;
+    Gfx_DrawQuad(d);
+}
+
+GfxTexture* Target(GfxTexture*& t, uint32_t w, uint32_t h)
+{
+    if (!t || t->w != w || t->h != h)
+    {
+        Gfx_Release(t);
+        t = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+    }
+    return t;
+}
+
+GfxTexture* s_out = nullptr;            // what's shown
+GfxTexture* s_intermediary = nullptr;   // the colour correction's result, before the user's shader
+std::string s_valuesShader;             // the shader s_values are for
+uint32_t s_valuesGen = 0;
+std::map<std::string, PPOption> s_values;   // its options with their values
+std::vector<uint8_t> s_constants;
+}   // namespace
+
+std::vector<std::string> PostProcess_ShaderList()
+{
+    std::vector<std::string> names;
+    for (const BuiltInShader& s : kBuiltInShaders) names.push_back(s.name);
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(UserShaderDir(), ec))
+        if (e.path().extension() == ".glsl") names.push_back(Utf8(e.path().stem()));
+    names.erase(std::remove(names.begin(), names.end(), kColorCorrection), names.end());
+    std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) { return Lower(a) < Lower(b); });
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+std::vector<PPOption> PostProcess_LoadOptions(const std::string& shader)
+{
+    std::string code;
+    if (shader.empty() || !LoadCode(shader, code)) return {};
+    std::map<std::string, PPOption> options = ParseOptions(code);
+    ApplySaved(shader, options);
+    std::vector<PPOption> list;
+    for (auto& [name, o] : options) list.push_back(std::move(o));
+    return list;
+}
+
+// (Dolphin's SaveOptionsConfiguration: bools True / False, lists comma-separated)
+void PostProcess_SaveOptions(const std::string& shader, const std::vector<PPOption>& options)
+{
+    std::lock_guard g(s_iniLock);
+    Ini ini = ReadIni();
+    const std::string section = shader + "-options";
+    auto it = std::find_if(ini.begin(), ini.end(), [&](const auto& s) { return s.first == section; });
+    if (it == ini.end()) it = ini.insert(ini.end(), { section, {} });
+    it->second.clear();
+    for (const PPOption& o : options)
+    {
+        std::string v;
+        if (o.type == PPOption::Type::Bool) v = o.boolValue ? "True" : "False";
+        else if (o.type == PPOption::Type::Integer)
+            for (size_t i = 0; i < o.intValues.size(); i++) v += std::format("{}{}", i ? ", " : "", o.intValues[i]);
+        else
+            for (size_t i = 0; i < o.floatValues.size(); i++) v += std::format("{}{}", i ? ", " : "", o.floatValues[i]);
+        it->second.emplace_back(o.name, v);
+    }
+    std::string text = "; post-processing shader options (Dolphin's <shader>-options sections)\n";
+    for (const auto& [name, lines] : ini)
+    {
+        text += std::format("\n[{}]\n", name);
+        for (const auto& [k, v] : lines) text += std::format("{} = {}\n", k, v);
+    }
+    fs::path path = IniPath(), tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << text;
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) LOG_WARN("post-processing: couldn't save {}: {}", Utf8(path), ec.message());
+    s_optionsGen++;
+}
+
+void PostProcess_OptionsChanged() { s_optionsGen++; }
+
+// (Dolphin's PostProcessing::BlitFromTexture: the colour correction pass when it's on, into an
+// intermediate texture if the user's shader follows; then the user's shader)
+GfxTexture* PostProcess_Apply(GfxTexture* src)
+{
+    // test aids, over the settings at the first frame: RECOMP_PP_SHADER=<name>,
+    // RECOMP_COLOR_CORRECTION=<color space 0-2> (both corrections on, with that colour space)
+    static const bool testAids = [] {
+        if (const char* s = getenv("RECOMP_PP_SHADER")) g_config.postProcessingShader = s;
+        if (const char* s = getenv("RECOMP_COLOR_CORRECTION"))
+        {
+            g_config.correctColorSpace = g_config.correctGamma = true;
+            g_config.gameColorSpace = std::clamp(atoi(s), 0, 2);
+        }
+        // RECOMP_PP_TEST_ALL=1: compile every shader there is now, and log which don't
+        if (getenv("RECOMP_PP_TEST_ALL"))
+        {
+            std::vector<std::string> all = PostProcess_ShaderList(), failed;
+            all.push_back(kColorCorrection);
+            for (const std::string& n : all)
+                if (!GetPass(n)) failed.push_back(n);
+            LOG_INFO("post-processing test: {} of {} shaders compile{}", all.size() - failed.size(), all.size(),
+                     failed.empty() ? "" : "; not: " + [&] {
+                         std::string s;
+                         for (const std::string& n : failed) s += (s.empty() ? "" : ", ") + n;
+                         return s;
+                     }());
+        }
+        return true;
+    }();
+    (void)testAids;
+    const Config& c = g_config;
+    const std::string& name = c.postProcessingShader;
+    const Pass* user = name.empty() ? nullptr : GetPass(name);
+    const Pass* correct = c.correctColorSpace || c.correctGamma ? GetPass(kColorCorrection) : nullptr;
+    if (!user && !correct) return src;
+    if (user && (name != s_valuesShader || s_valuesGen != s_optionsGen))
+    {
+        // the shader's options with what postprocess.ini says now
+        s_values = user->options;
+        ApplySaved(name, s_values);
+        s_valuesShader = name;
+        s_valuesGen = s_optionsGen;
+    }
+    GfxTexture* out = Target(s_out, src->w, src->h);
+    if (!out) return src;
+    GfxTexture* from = src;
+    if (correct)
+    {
+        GfxTexture* to = user ? Target(s_intermediary, src->w, src->h) : out;
+        if (!to) return src;
+        FillConstants(*correct, nullptr, from, to, user != nullptr, s_constants);
+        Draw(*correct, s_constants, from, to);
+        from = to;
+    }
+    if (user)
+    {
+        FillConstants(*user, &s_values, from, out, false, s_constants);
+        Draw(*user, s_constants, from, out);
+    }
+    return out;
+}

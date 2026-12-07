@@ -73,6 +73,7 @@ static const char* const kMouseCursors[] = { "movement", "always", "never" };
 static const char* const kAspectRatios[] = { "auto", "16:9", "4:3", "stretch", "custom" };
 static const char* const kTextureFilters[] = { "default", "nearest", "linear" };   // Config::textureFilter
 static const char* const kAutoOnOff[] = { "auto", "on", "off" };   // Config::arbitraryMipmaps, scaledEfbCopies
+static const char* const kColorSpaces[] = { "ntsc-m", "ntsc-j", "pal" };   // Config::gameColorSpace
 static int ParseName(const std::string& val, const char* const* names, int count, int fallback)
 {
     std::string v = val;
@@ -126,6 +127,16 @@ std::string Config_Text(const Config& c)
     s += std::format("per_pixel_lighting = {}\n", Bool(c.perPixelLighting));
     s += "; anti-aliasing: samples per pixel 1 (off), 2, 4, 8; ssaa: shaded per sample too (smoother, slower) (needs a restart)\n";
     s += std::format("msaa = {}\nssaa = {}\n", c.msaa, Bool(c.ssaa));
+    s += "; post-processing shader over the picture: the name of one of Dolphin's (e.g. FXAA, crt_lottes_fast) or of a\n";
+    s += "; Dolphin-format .glsl in the shaders folder; empty: none (its options: postprocess.ini)\n";
+    s += std::format("post_processing_shader = {}\n", c.postProcessingShader);
+    s += "; colour correction: the game's colour space (ntsc-m, ntsc-j, pal) converted to the screen's, and the game's\n";
+    s += "; gamma (2.35, a CRT TV's) to the screen's (sRGB, or sdr_display_custom_gamma with sdr_display_gamma_srgb = false)\n";
+    s += std::format("correct_color_space = {}\ngame_color_space = {}\n", Bool(c.correctColorSpace),
+                     kColorSpaces[std::clamp(c.gameColorSpace, 0, 2)]);
+    s += std::format("correct_gamma = {}\ngame_gamma = {}\n", Bool(c.correctGamma), c.gameGamma);
+    s += std::format("sdr_display_gamma_srgb = {}\nsdr_display_custom_gamma = {}\n", Bool(c.sdrDisplayGammaSRGB),
+                     c.sdrDisplayCustomGamma);
     s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
     s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
     s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
@@ -472,6 +483,14 @@ static void ParseStream(std::istream& f, Config& c)
                 c.msaa = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
             }
             else if (key == "ssaa") c.ssaa = ParseBool(val);
+            else if (key == "post_processing_shader") c.postProcessingShader = val;
+            else if (key == "correct_color_space") c.correctColorSpace = ParseBool(val);
+            else if (key == "game_color_space") c.gameColorSpace = ParseName(val, kColorSpaces, 3, 0);
+            else if (key == "correct_gamma") c.correctGamma = ParseBool(val);
+            // (the settings' sliders go 2.2-2.8; a hand-edited value only has to be sane)
+            else if (key == "game_gamma") c.gameGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
+            else if (key == "sdr_display_gamma_srgb") c.sdrDisplayGammaSRGB = ParseBool(val);
+            else if (key == "sdr_display_custom_gamma") c.sdrDisplayCustomGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
             else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
             else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);
             else if (key == "scaled_efb_copies") c.scaledEfbCopies = ParseName(val, kAutoOnOff, 3, 0);

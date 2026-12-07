@@ -69,6 +69,8 @@ object NativeLibrary {
     @JvmStatic external fun settingsSet(section: String, key: String, value: String)
     /** A game's setting back to the global one. */
     @JvmStatic external fun settingsReset(section: String, key: String)
+    /** The post-processing shaders to pick from (Dolphin's, built in, and the app's shaders folder's). */
+    @JvmStatic external fun postProcessShaders(): Array<String>
     /** "<config.ini key>\t<the game's name for it>" for the 12 button bindings. */
     @JvmStatic external fun bindActions(releaseId: String): Array<String>
 

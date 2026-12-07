@@ -65,6 +65,20 @@ struct Config
     // (smoother textures and shading as well as edges, slower). Applies at the next start.
     int msaa = 1;
     bool ssaa = false;
+    // a post-processing shader run over the picture before it's shown (Dolphin's Post-Processing
+    // Effect: one of Dolphin's shaders, built in, or a Dolphin-format .glsl in the shaders folder;
+    // gx/postprocess.h); empty: none. Its options are kept in postprocess.ini.
+    std::string postProcessingShader;
+    // colour correction (Dolphin's Graphics > Advanced > Color Correction, its
+    // default_pre_post_process.glsl pass): the game's colours converted from the colour space it
+    // was made for (0 NTSC-M, 1 NTSC-J, 2 PAL) to the screen's sRGB / Rec.709, and its gamma
+    // (2.35, a CRT TV's) to the screen's: sRGB, or a custom gamma
+    bool correctColorSpace = false;
+    int gameColorSpace = 0;
+    bool correctGamma = false;
+    float gameGamma = 2.35f;
+    bool sdrDisplayGammaSRGB = true;
+    float sdrDisplayCustomGamma = 2.2f;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

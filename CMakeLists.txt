@@ -250,6 +250,7 @@ endif()
 # and RecompArch ships no console keys.
 include(FetchContent)
 include(cmake/rcheevos.cmake)   # RetroAchievements (the installer hashes discs with it too)
+include(cmake/shadercross.cmake)   # glslang + SPIRV-Cross: Dolphin's post-processing shaders
 set(NOD_VERSION v2.0.0-alpha.12.userkeys.1)
 if(WIN32)
     FetchContent_Declare(nod_prebuilt
@@ -717,6 +718,9 @@ if(NOT WIN32)
     target_include_directories(RecompArch SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
 endif()
 target_include_directories(RecompArch PRIVATE runtime runtime/cpu)
+# Dolphin's post-processing shaders, built in (postprocess_shaders.inc, for gx/postprocess.cpp)
+include(cmake/postprocess_shaders.cmake)
+target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # A development build also builds the library of each game whose code is in generated/,
 # into <out>/game_code/ where the program looks for it, with the same script the launcher
 # uses on a player's PC (tools/build_game_dll.py: Visual Studio's or the PATH's clang).
@@ -792,6 +796,8 @@ else()
 endif()
 # sending reports the player chooses to send (runtime/report_send.cpp)
 target_link_libraries(RecompArch PRIVATE sentry::sentry)
+# post-processing shaders, GLSL to HLSL (runtime/gx/glsl_hlsl.cpp)
+target_link_libraries(RecompArch PRIVATE recomp_shadercross)
 target_compile_definitions(RecompArch PRIVATE RECOMP_SENTRY_DSN="${RECOMPARCH_SENTRY_DSN}")
 # the scripts in tools/ and the shader cache expect the game in out/
 if(ANDROID)
@@ -832,6 +838,8 @@ add_custom_command(TARGET RecompArch POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/libarchive/src/recomp_libarchive/COPYING ${RECOMP_OUT_DIR}/licenses/libarchive-COPYING.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/zlib/src/recomp_zlib/LICENSE ${RECOMP_OUT_DIR}/licenses/zlib-LICENSE.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_RCHEEVOS_LICENSE} ${RECOMP_OUT_DIR}/licenses/rcheevos-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_GLSLANG_LICENSE} ${RECOMP_OUT_DIR}/licenses/glslang-LICENSE.txt
+    COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_SPIRV_CROSS_LICENSE} ${RECOMP_OUT_DIR}/licenses/SPIRV-Cross-LICENSE-MIT.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_DEPS_PREFIX}/xz/src/recomp_lzma/COPYING.0BSD ${RECOMP_OUT_DIR}/licenses/liblzma-COPYING.0BSD.txt
     COMMAND ${CMAKE_COMMAND} -E copy ${xdelta_SOURCE_DIR}/xdelta3/COPYING ${RECOMP_OUT_DIR}/licenses/xdelta3-COPYING.txt
     # (the Apache-2.0 xdelta3's licence from older builds: that version isn't in the program any more)

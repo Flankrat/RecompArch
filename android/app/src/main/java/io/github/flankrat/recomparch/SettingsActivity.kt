@@ -176,6 +176,22 @@ class SettingsActivity : AppCompatActivity() {
             list(video, "video/efb_copies", R.string.efb_copies,
                 arrayOf(getString(R.string.efb_copies_auto), getString(R.string.efb_copies_ram), getString(R.string.efb_copies_gpu)),
                 arrayOf("auto", "ram", "gpu"))
+            // a post-processing shader over the picture (Dolphin's Post-Processing Effect: its shaders,
+            // built in, and any in the app's shaders folder; their options come from postprocess.ini)
+            val shaders = NativeLibrary.postProcessShaders()
+            list(video, "video/post_processing_shader", R.string.post_processing,
+                arrayOf(getString(R.string.off)) + shaders, arrayOf("") + shaders)
+            // colour correction (Dolphin's Color Correction): the game's TV colours and gamma to the screen's
+            switch(video, "video/correct_color_space", R.string.correct_color_space, R.string.correct_color_space_about)
+            list(video, "video/game_color_space", R.string.game_color_space,
+                arrayOf(getString(R.string.color_space_ntscm), getString(R.string.color_space_ntscj), getString(R.string.color_space_pal)),
+                arrayOf("ntsc-m", "ntsc-j", "pal"))
+            switch(video, "video/correct_gamma", R.string.correct_gamma, R.string.correct_gamma_about)
+            // (written as config.ini writes them, so the one in use is found)
+            val gammas = arrayOf("2.2", "2.25", "2.3", "2.35", "2.4", "2.45", "2.5", "2.55", "2.6", "2.65", "2.7", "2.75", "2.8")
+            list(video, "video/game_gamma", R.string.game_gamma, gammas, gammas)
+            switch(video, "video/sdr_display_gamma_srgb", R.string.sdr_gamma_srgb, R.string.sdr_gamma_srgb_about)
+            list(video, "video/sdr_display_custom_gamma", R.string.sdr_custom_gamma, gammas, gammas)
             switch(video, "video/texture_pack", R.string.texture_pack, R.string.texture_pack_about)
             // every texture written as a PNG, as texture packs name them (Dolphin's Dump Textures)
             switch(video, "system/dump_textures", R.string.dump_textures, R.string.dump_textures_about)

@@ -8,6 +8,7 @@
 #include "../cpu/ppc_context.h"
 #include "../gecko/gecko.h"
 #include "../gx/gfx.h"
+#include "../gx/postprocess.h"
 #include "../gx/video.h"
 #include "../input/gamepad.h"
 #include "../input/hotkeys.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <span>
@@ -224,6 +226,153 @@ bool IntInput(SettingsHost host, const char* label, int& v, int lo, int hi, cons
     return changed;
 }
 
+// A setting with a fractional value on a slider, kept within lo..hi
+bool FloatSlider(SettingsHost host, const char* label, float& v, float lo, float hi, const char* format, const char* help)
+{
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    bool changed = ImGui::SliderFloat(label, &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp);
+    Help(help);
+    if (changed) Changed(host, false);
+    changed |= GameMark(host, &v, sizeof(v), false);
+    return changed;
+}
+
+// The post-processing effect (Dolphin's Enhancements > Post-Processing Effect and its
+// configuration window) and colour correction (Dolphin's Color Correction window): both
+// change the picture while the game plays (gx/postprocess.h)
+void PostProcessing(SettingsHost host)
+{
+    Config& c = g_config;
+    // the shaders to pick from, looked up once per settings window
+    static std::vector<std::string> s_names;
+    static bool s_listed = false;
+    if (!s_listed || ImGui::IsWindowAppearing())
+    {
+        s_names = PostProcess_ShaderList();
+        s_listed = true;
+    }
+    std::vector<std::string> values = { "" };
+    std::vector<const char*> names = { "Off" };
+    bool known = c.postProcessingShader.empty();
+    for (const std::string& n : s_names)
+    {
+        values.push_back(n);
+        known |= n == c.postProcessingShader;
+    }
+    if (!known) values.push_back(c.postProcessingShader);   // (set by hand, not found: still shown)
+    for (size_t i = 1; i < values.size(); i++) names.push_back(values[i].c_str());
+    if (Combo(host, "Post-processing effect", c.postProcessingShader, values.data(), names.data(), (int)values.size(), false,
+              "A shader run over the whole picture: Dolphin's post-processing effects (FXAA smooths edges, "
+              "crt_lottes_fast and crt_pi look like a CRT TV, others change the colours), or your own "
+              "Dolphin-format .glsl files in the shaders folder next to config.ini."))
+        Changed(host, false);
+
+    // the shader's options (its [configuration]), saved in postprocess.ini as they change
+    static std::string s_optionsFor = "\x01";
+    static std::vector<PPOption> s_options;
+    if (s_optionsFor != c.postProcessingShader || ImGui::IsWindowAppearing())
+    {
+        s_options = PostProcess_LoadOptions(c.postProcessingShader);
+        s_optionsFor = c.postProcessingShader;
+    }
+    if (!s_options.empty())
+    {
+        ImGui::Indent();
+        bool edited = false;
+        for (PPOption& o : s_options)
+        {
+            // an option that only matters while another (a bool) is on: under it, greyed out while off
+            const PPOption* parent = nullptr;
+            for (const PPOption& p : s_options)
+                if (!o.dependent.empty() && p.name == o.dependent) parent = &p;
+            if (parent) ImGui::Indent();
+            ImGui::BeginDisabled(parent && parent->type == PPOption::Type::Bool && !parent->boolValue);
+            ImGui::PushID(o.name.c_str());
+            const char* label = o.guiName.empty() ? o.name.c_str() : o.guiName.c_str();
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+            if (o.type == PPOption::Type::Bool) edited |= ImGui::Checkbox(label, &o.boolValue);
+            else
+            {
+                // one slider per value, each kept to its range and step (Dolphin's sliders)
+                bool isFloat = o.type == PPOption::Type::Float;
+                size_t count = isFloat ? o.floatValues.size() : o.intValues.size();
+                for (size_t i = 0; i < count; i++)
+                {
+                    std::string l = count == 1 ? std::string(label) : std::format("{} ({})", label, "xyzw"[i]);
+                    ImGui::PushID((int)i);
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                    if (isFloat)
+                    {
+                        auto at = [&](const std::vector<float>& v, float d) { return i < v.size() ? v[i] : d; };
+                        float lo = at(o.floatMin, 0.0f), hi = at(o.floatMax, 1.0f), step = at(o.floatStep, 0.0f);
+                        if (ImGui::SliderFloat(l.c_str(), &o.floatValues[i], lo, hi, "%.3f", ImGuiSliderFlags_AlwaysClamp))
+                        {
+                            if (step > 0) o.floatValues[i] = std::clamp(lo + std::round((o.floatValues[i] - lo) / step) * step, lo, hi);
+                            edited = true;
+                        }
+                    }
+                    else
+                    {
+                        auto at = [&](const std::vector<int>& v, int d) { return i < v.size() ? v[i] : d; };
+                        int lo = at(o.intMin, 0), hi = at(o.intMax, 100), step = at(o.intStep, 1);
+                        if (ImGui::SliderInt(l.c_str(), &o.intValues[i], lo, hi, "%d", ImGuiSliderFlags_AlwaysClamp))
+                        {
+                            if (step > 1) o.intValues[i] = std::clamp(lo + (o.intValues[i] - lo + step / 2) / step * step, lo, hi);
+                            edited = true;
+                        }
+                    }
+                    ImGui::PopID();
+                }
+            }
+            Help("An option of this effect (its own setting, kept for it in postprocess.ini).");
+            ImGui::PopID();
+            ImGui::EndDisabled();
+            if (parent) ImGui::Unindent();
+        }
+        if (ImGui::SmallButton("Default options"))
+        {
+            // (the shader's own defaults: its options without the saved values)
+            PostProcess_SaveOptions(c.postProcessingShader, {});
+            s_options = PostProcess_LoadOptions(c.postProcessingShader);
+            edited = true;
+        }
+        if (edited)
+        {
+            PostProcess_SaveOptions(c.postProcessingShader, s_options);
+            Changed(host, false);   // (a game the hub plays reads them again)
+        }
+        ImGui::Unindent();
+    }
+
+    // Dolphin's Color Correction window
+    if (ImGui::TreeNode("Color correction"))
+    {
+        Check(host, "Correct color space", c.correctColorSpace, false,
+              "Converts the game's colours from the TV standard it was made for to your screen's (sRGB), "
+              "so they look as they did on a TV of the time.");
+        const int spaces[] = { 0, 1, 2 };
+        const char* spaceNames[] = { "NTSC-M (America)", "NTSC-J (Japan)", "PAL (Europe)" };
+        if (Combo(host, "Game color space", c.gameColorSpace, spaces, spaceNames, 3, false,
+                  "The TV standard the game was made for: NTSC-M for American games, NTSC-J for Japanese ones "
+                  "(bluer whites), PAL for European ones."))
+            Changed(host, false);
+        FloatSlider(host, "Game gamma", c.gameGamma, 2.2f, 2.8f, "%.2f",
+                    "The gamma of the TVs the game was made on (2.35: a CRT TV's). Used by Correct SDR gamma, and "
+                    "when the picture is sampled in linear light.");
+        Check(host, "Correct SDR gamma", c.correctGamma, false,
+              "Converts the game's gamma (above) to your screen's, so dark scenes are as dark as on a TV of the time.");
+        ImGui::BeginDisabled(!c.correctGamma);
+        Check(host, "sRGB display gamma", c.sdrDisplayGammaSRGB, false,
+              "Your screen uses sRGB's gamma (most PC monitors). Off: the custom gamma below (TVs are often 2.2-2.4).");
+        ImGui::BeginDisabled(c.sdrDisplayGammaSRGB);
+        FloatSlider(host, "Custom display gamma", c.sdrDisplayCustomGamma, 2.2f, 2.8f, "%.2f",
+                    "Your screen's gamma, when it isn't sRGB.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+    }
+}
+
 // GameCube and Wii games (this program draws them: GX translated to Direct3D 11)
 // Display > GameCube / Wii > Backend (Dolphin's Graphics > General > Backend): the backends this
 // build has (gx/gfx.h), each one this computer can't use greyed out with why. Whether each can
@@ -402,6 +551,8 @@ void DisplayGcWii(SettingsHost host)
     Check(host, "Dump textures", c.dumpTextures, false,
           "Writes every texture the game uses as a PNG in dump/textures/<game ID>, named as texture packs "
           "name them, to make a pack from. Slows the game while new textures appear.");
+    // (Dolphin's Post-Processing Effect and Color Correction)
+    PostProcessing(host);
     // engine internals: the game's graphics are still GPU commands translated as the game
     // runs, so these exist, but nobody needs to change them to play
     ImGui::SeparatorText("Advanced");
@@ -859,8 +1010,9 @@ void Page(SettingsHost host, void (*draw)(SettingsHost), float helpH)
     // flattened: Down from the tabs goes straight to the first setting
     ImGui::BeginChild("page", ImVec2(0, -helpH), ImGuiChildFlags_NavFlattened);
     draw(host);
-    static const bool shotBottom = getenv("RECOMP_UI_SHOT_BOTTOM") != nullptr;   // test aid
-    if (shotBottom) ImGui::SetScrollY(ImGui::GetScrollMaxY());
+    // test aid: RECOMP_UI_SHOT_BOTTOM=<pixels> scrolls the page to that far above its bottom (1: the bottom)
+    static const char* shotBottom = getenv("RECOMP_UI_SHOT_BOTTOM");
+    if (shotBottom) ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollMaxY() - (float)atof(shotBottom)));
     ImGui::EndChild();
 }
 

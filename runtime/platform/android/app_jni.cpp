@@ -13,6 +13,7 @@
 #include "../../game.h"
 #include "../../game_folder.h"
 #include "../../gecko/gecko.h"
+#include "../../gx/postprocess.h"
 #include "../../install/install.h"
 #include "../../install/local_games.h"
 #include "../../install/releases.h"
@@ -246,6 +247,10 @@ NATIVE(void, settingsReset)(JNIEnv* env, jclass, jstring section, jstring key)
     Config_ParseText(std::format("[{}]\n{} = {}\n", s, k, it->second), g_config);
     Config_Save();
 }
+
+// The post-processing shaders to pick from (gx/postprocess.h: Dolphin's, built in, and the
+// .glsl files in the app's shaders folder), for config.ini's post_processing_shader
+NATIVE(jobjectArray, postProcessShaders)(JNIEnv* env, jclass) { return Strings(env, PostProcess_ShaderList()); }
 
 // The names the game gives the 12 button bindings (config.ini [Input] jump ... pull_back), in
 // their order: "<config.ini key>\t<the game's name for it>"
