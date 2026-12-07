@@ -23,6 +23,7 @@
 #include "vertex_loader.h"
 #include "video.h"
 #include "vkd3d_util.h"
+#include "../cpu/cpu.h"   // (Timebase_Freeze)
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../platform/window.h"
@@ -1261,7 +1262,11 @@ VkPipeline CreatePipeline(const PipelineKey& k)
         GxTimer t(GxStep::Pipeline);
         gxstats::Count(GxCount::Pipelines);
         auto t0 = std::chrono::steady_clock::now();
+        // (on the graphics thread the game waits for it: game time stands still meanwhile, as
+        // for a shader compile, cpu.h Timebase_Freeze)
+        if (gxstats::t_gx) Timebase_Freeze();
         r = vkCreateGraphicsPipelines(s_dev, s_pipeCache, 1, &pi, nullptr, &p);
+        if (gxstats::t_gx) Timebase_Thaw();
         // (into the log: the driver's part of a new effect's hitch, when it is the graphics thread's)
         double msTaken = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         // (each one the game waited for or a draw is waiting on in the background; not the ones

@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <format>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1128,8 +1129,14 @@ static uint64_t HostTicks()
     return hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
 }
 
+// Frozen (Timebase_Freeze): guest time stays at s_tbFrozenAt until the last Timebase_Thaw
+static std::mutex s_tbFreezeLock;
+static std::atomic<int> s_tbFreeze{ 0 };
+static std::atomic<uint64_t> s_tbFrozenAt{ 0 };
+
 uint64_t Timebase_Now()
 {
+    if (s_tbFreeze.load(std::memory_order_acquire)) return s_tbFrozenAt.load(std::memory_order_relaxed);
     uint64_t v = HostTicks() + s_tbOffset.load(std::memory_order_relaxed);
     // monotonic across threads: a value read once is never followed by a smaller one
     uint64_t last = s_tbLast.load(std::memory_order_relaxed);
@@ -1139,6 +1146,7 @@ uint64_t Timebase_Now()
 
 void Timebase_Skip(uint64_t ticks)
 {
+    if (Timebase_Frozen()) return;   // (frozen time doesn't move, skipped or not)
     s_tbOffset.fetch_add(ticks, std::memory_order_relaxed);
     s_tbAhead += ticks;
 }
@@ -1149,13 +1157,53 @@ uint64_t Timebase_Ahead() { return s_tbAhead; }
 // skipped time is paid back counts: a timer waits this long, not tb - Timebase_Now().
 uint64_t Timebase_HostTicksUntil(uint64_t tb)
 {
+    if (s_tbFreeze.load(std::memory_order_acquire))
+    {
+        // frozen: not due before the thaw (the timer thread is woken then); a while to wait
+        // meanwhile, at least 1 ms so it doesn't spin
+        uint64_t f = s_tbFrozenAt.load(std::memory_order_relaxed);
+        return (int64_t)(tb - f) > 0 ? std::max<uint64_t>(tb - f, TB_FREQ / 1000) : 0;
+    }
     uint64_t at = HostTicks() + s_tbOffset.load(std::memory_order_relaxed);
     return (int64_t)(tb - at) > 0 ? tb - at : 0;
 }
 
+void Sched_TimeResumed();   // (kernel/scheduler.cpp: the timer thread looks at its deadline again)
+
+// (test aid: RECOMP_NO_TIME_FREEZE=1, time goes on as before Timebase_Freeze existed)
+static const bool s_noFreeze = getenv("RECOMP_NO_TIME_FREEZE") != nullptr;
+
+void Timebase_Freeze()
+{
+    if (s_noFreeze) return;
+    std::lock_guard<std::mutex> lk(s_tbFreezeLock);
+    if (s_tbFreeze.load() == 0) s_tbFrozenAt.store(Timebase_Now());
+    s_tbFreeze.fetch_add(1, std::memory_order_release);
+}
+
+void Timebase_Thaw()
+{
+    if (s_noFreeze) return;
+    {
+        std::lock_guard<std::mutex> lk(s_tbFreezeLock);
+        if (s_tbFreeze.load() == 1)
+        {
+            // continue from the frozen value: host time from now on (any time skipped ahead,
+            // s_tbAhead, is inside the frozen value and still paid back later)
+            uint64_t f = s_tbFrozenAt.load();
+            s_tbOffset.store(f - HostTicks());
+            s_tbLast.store(f);
+        }
+        s_tbFreeze.fetch_sub(1, std::memory_order_release);
+    }
+    Sched_TimeResumed();
+}
+
+bool Timebase_Frozen() { return s_tbFreeze.load(std::memory_order_acquire) != 0; }
+
 void Timebase_Repay()
 {
-    if (!s_tbAhead) return;
+    if (!s_tbAhead || Timebase_Frozen()) return;   // (frozen: paid back after the thaw)
     s_tbOffset.fetch_sub(s_tbAhead, std::memory_order_relaxed);
     s_tbAhead = 0;
 }
@@ -1176,6 +1224,10 @@ void Cpu_PauseIfRequested()
 void Timebase_Set(uint64_t v)
 {
     // (may go back: the game setting its time base, a pause ending)
+    {
+        std::lock_guard<std::mutex> lk(s_tbFreezeLock);
+        if (s_tbFreeze.load()) s_tbFrozenAt.store(v);   // (frozen: from v once thawed)
+    }
     s_tbOffset.store(v - HostTicks());
     s_tbLast.store(v);
     s_tbAhead = 0;

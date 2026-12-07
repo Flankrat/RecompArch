@@ -27,7 +27,9 @@
 #include "../dolphin_flags.h"
 #include "video.h"
 #include "../kernel/memory.h"
+#include "../cpu/cpu.h"   // (GuestTimeFreeze)
 #include "../hw/hw.h"
+#include <optional>
 #include "../log.h"
 #include "../platform/platform.h"
 
@@ -1260,6 +1262,18 @@ static GfxShader* GetShader(const K& k, std::unordered_map<K, GfxShader*, KeyHas
             LOG_INFO("shader: new {} {}: source {:.1f} ms, cache {:.1f} ms, HLSL compile {:.1f} ms, made (DXBC to the backend) {:.1f} ms",
                      Gfx_ShaderTag(stage), how, ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4));
     };
+    // Made here, with the game waiting (its code on disk, or compiled now: specialized shaders):
+    // game time stands still meanwhile (cpu.h Timebase_Freeze: a console's GPU never stalls
+    // like this, and Dolphin's emulated time doesn't move during it either)
+    std::optional<GuestTimeFreeze> freeze;
+    if (cached || !g_asyncShaders)
+    {
+        freeze.emplace();
+        // (test aid: RECOMP_SHADER_STALL_MS=n makes each such shader n ms slower, as a slow PC's
+        // compiler would)
+        static const int stallMs = getenv("RECOMP_SHADER_STALL_MS") ? atoi(getenv("RECOMP_SHADER_STALL_MS")) : 0;
+        if (stallMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(stallMs));
+    }
     if (cached)
     {
         GfxShader* sh = Gfx_CreateShader(stage, code);

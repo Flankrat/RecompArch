@@ -66,6 +66,21 @@ void Timebase_Skip(uint64_t ticks);
 uint64_t Timebase_Ahead();
 void Timebase_Repay();
 uint64_t Timebase_HostTicksUntil(uint64_t tb);
+// Guest time stopped while the graphics thread stalls on host work the console's GPU never does
+// (a shader compiled with the game waiting): Dolphin's emulated time doesn't move then either
+// (CoreTiming::Idle waits for the GPU thread, Fifo::FlushGpu, before time goes on). Nested
+// calls are fine; any thread. Without it a 1 s compile is 1 s of game time with the GPU
+// silent, and Twilight Princess's draw-done watchdog (JFWDrawDoneAlarm) gave the frame up and hung.
+void Timebase_Freeze();
+void Timebase_Thaw();
+bool Timebase_Frozen();
+struct GuestTimeFreeze
+{
+    GuestTimeFreeze() { Timebase_Freeze(); }
+    ~GuestTimeFreeze() { Timebase_Thaw(); }
+    GuestTimeFreeze(const GuestTimeFreeze&) = delete;
+    GuestTimeFreeze& operator=(const GuestTimeFreeze&) = delete;
+};
 
 uint32_t Dec_Read();
 extern uint32_t g_lastDecWrite, g_lastDecWriteLr;   // the last mtdec and where it came from

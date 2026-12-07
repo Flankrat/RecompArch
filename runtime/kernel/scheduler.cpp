@@ -103,6 +103,13 @@ void Sched_Kick()
     Recompute();
 }
 
+// Guest time moves again after Timebase_Freeze: the timer thread may be waiting for a deadline
+// it worked out while time stood still, so it looks again
+void Sched_TimeResumed()
+{
+    if (s_timerWake) s_timerWake->Set();
+}
+
 void Sched_WakeIdle()
 {
     if (s_idleWake)

@@ -165,7 +165,15 @@ static void WatchdogThread()
             lastShown = g_framesShown;
             g_audioPeak = 0;
         }
-        if (g_framesPresented == lastFrames)
+        // how far game time went since the last look: it stands still while the game waits for a
+        // shader (cpu.h Timebase_Freeze), and no frames then is no hang
+        static uint64_t lastTb = 0;
+        uint64_t tbNow = Timebase_Now();
+        bool timeStill = lastTb && tbNow - lastTb < TB_FREQ / 10;
+        lastTb = tbNow;
+        if (g_framesPresented == lastFrames && timeStill)
+            LOG_INFO("watchdog: no new frames, but game time stood still (the game waiting for new shaders)");
+        else if (g_framesPresented == lastFrames)
         {
             // (code run by the interpreter shows as the function nearest it in the program:
             // where the interpreter last was says which guest code that is)
