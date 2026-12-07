@@ -106,6 +106,7 @@ void ReloadConfig()
     for (int i = 0; i < 4; i++)
     {
         c.controllerType[i] = n.controllerType[i];
+        c.wiimoteType[i] = n.wiimoteType[i];
         Mapping_SetGameProfile(GcPad_Kind(), i, n.padProfile[i]);
         Mapping_SetGameProfile(Wiimote_Kind(), i, n.wiimoteProfile[i]);
     }

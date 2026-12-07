@@ -193,7 +193,16 @@ struct Config
     // 7 the integrated GBA: a GBA emulated in the program (hw/gba_core.h, Dolphin's "GBA
     // (Integrated)"), played with this player's PC controller (input/gba_mapping.h).
     // One device each, so a controller never counts as two players.
+    // This is the GameCube port (as Dolphin's GameCube controller settings); the Wii Remote
+    // is wiimoteType below. 2 and 3 are from before the two were apart: read as the Wii
+    // Remote's (ParseStream moves them there).
     int controllerType[4] = { 0, 0, 0, 0 };
+    // each player's Wii Remote in Wii games (Dolphin's Wii Remote settings, apart from the
+    // GameCube ports as there): 0 auto (an emulated Wii Remote + Nunchuk, unless the game is
+    // played with a GameCube controller or the player's GameCube port is None), 2 emulated
+    // from this player's PC controller, 3 a real Wii Remote, 4 none. GameCube games have no
+    // Wii Remotes: a Wii Remote setting never takes a GameCube game's controller away.
+    int wiimoteType[4] = { 0, 0, 0, 0 };
     // a mapping profile (Options > Controllers, profiles/<kind>/<name>.ini) each player's
     // GameCube controller / Wii Remote uses in a game instead of the port's own mapping, as
     // Dolphin's per-game controller profiles; set in a game's Properties (empty: none).

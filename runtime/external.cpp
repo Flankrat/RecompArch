@@ -227,6 +227,7 @@ bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std
                         for (int i = 0; i < 4; i++)
                         {
                             g_config.controllerType[i] = n.controllerType[i];
+                            g_config.wiimoteType[i] = n.wiimoteType[i];
                             Mapping_SetGameProfile(XboxPad_Kind(), i, n.xboxProfile[i]);
                         }
                     }

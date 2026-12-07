@@ -216,12 +216,16 @@ std::string Config_Text(const Config& c)
     s += std::format("wiimote_scan = {}\n", Bool(c.wiimoteScan));
     s += "; DSU (cemuhook) motion: listen to these servers, host:port with ; between\n";
     s += std::format("dsu_enabled = {}\ndsu_servers = {}\n", Bool(c.dsuEnabled), c.dsuServers);
-    s += "; what each controller is to the game: auto (GameCube controller where the game\n";
-    s += "; supports one, else Wii Remote), gamecube, wiiremote (Wii Remote + Nunchuk emulated\n";
-    s += "; from this controller), realwiiremote (a real Wii Remote: Bluetooth or DolphinBar), none,\n";
-    s += "; or gc_adapter (the real controller in this port of a GameCube Controller Adapter for Wii U)\n";
+    s += "; each player's GameCube controller port: auto (the game decides), gamecube (made from\n";
+    s += "; this player's PC controller), gc_adapter (the real controller in this port of a\n";
+    s += "; GameCube Controller Adapter for Wii U), gba, gba_emu, or none\n";
     for (int i = 0; i < 4; i++)
         s += std::format("controller{} = {}\n", i + 1, kControllerTypes[std::clamp(c.controllerType[i], 0, 7)]);
+    s += "; each player's Wii Remote in Wii games: auto (the game decides), wiiremote (a Wii Remote\n";
+    s += "; + Nunchuk emulated from this player's PC controller), realwiiremote (a real one:\n";
+    s += "; Bluetooth or DolphinBar), or none\n";
+    for (int i = 0; i < 4; i++)
+        s += std::format("wiimote{} = {}\n", i + 1, kControllerTypes[std::clamp(c.wiimoteType[i], 0, 7)]);
     s += "; a controller profile (Options > Controllers) each player uses in a game instead of the\n";
     s += "; port's own mapping (set in the game's Properties; empty: the port's mapping)\n";
     for (int i = 0; i < 4; i++) s += std::format("gcpad_profile{} = {}\n", i + 1, c.padProfile[i]);
@@ -576,9 +580,22 @@ static void ParseStream(std::istream& f, Config& c)
             if (key == "dsu_enabled") c.dsuEnabled = ParseBool(val);
             if (key == "dsu_servers") c.dsuServers = val;
             for (int i = 0; i < 4; i++)
+            {
                 if (key == std::format("controller{}", i + 1))
                     for (int t = 0; t < 8; t++)
-                        if (val == kControllerTypes[t]) c.controllerType[i] = t;
+                        if (val == kControllerTypes[t])
+                        {
+                            // a Wii Remote here is from before the GameCube ports and the Wii
+                            // Remotes were apart: it's the player's Wii Remote, and the port
+                            // goes back to auto (a GameCube game had no controller there)
+                            if (t == 2 || t == 3) c.wiimoteType[i] = t, c.controllerType[i] = 0;
+                            else c.controllerType[i] = t;
+                        }
+                // (only the Wii Remote kinds: auto, wiiremote, realwiiremote, none)
+                if (key == std::format("wiimote{}", i + 1))
+                    for (int t : { 0, 2, 3, 4 })
+                        if (val == kControllerTypes[t]) c.wiimoteType[i] = t;
+            }
             for (int i = 0; i < 4; i++)
             {
                 if (key == std::format("gcpad_profile{}", i + 1)) c.padProfile[i] = val;

@@ -364,7 +364,8 @@ std::string PathU8(const std::filesystem::path& p)
 
 // The GameCube ports, as Dolphin's: each one's device (a controller made from this player's PC
 // controller, the real one in that port of a GameCube Controller Adapter for Wii U, or none;
-// config.ini controllerN, shared with the Wii Remotes below and the settings' Input tab)
+// config.ini controllerN, shared with the settings' Input tab; the Wii Remotes below are a
+// setting of their own, wiimoteN, as in Dolphin: GameCube games have no Wii Remotes)
 void GameCubeSection()
 {
     const ControllerKind& k = GcPad_Kind();
@@ -398,9 +399,7 @@ void GameCubeSection()
                                         { 7, "GBA (Integrated)" },
 #endif
                                         { 4, "None" } };
-        // a player set to a Wii Remote keeps that choice listed
-        if (type == 2) choices.push_back({ 2, "Wii Remote (emulated)" });
-        if (type == 3) choices.push_back({ 3, "Real Wii Remote" });
+        // (no Wii Remotes here: GameCube games have none; they are set below, apart, as in Dolphin)
         const char* current = "?";
         for (const Choice& c : choices)
             if (c.value == type) current = c.name;
@@ -417,8 +416,9 @@ void GameCubeSection()
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Auto: the game decides (a GameCube controller in GameCube games and Wii games played with "
-                              "one, else a Wii Remote); a controller on the GameCube adapter's port %d is used first.\n"
+            ImGui::SetTooltip("Auto: a GameCube controller in GameCube games and in Wii games played with one (a Wii "
+                              "Remote set below comes first in Wii games); a controller on the GameCube adapter's "
+                              "port %d is used first.\n"
                               "Standard Controller: made from this player's PC controller (Configure).\n"
                               "GameCube Adapter for Wii U: the real controller in port %d of the adapter, as it is.\n"
                               "GBA (TCP): a Game Boy Advance on a link cable, played in another emulator that connects "
@@ -442,12 +442,10 @@ void GameCubeSection()
         else if (type == 7)
             ImGui::TextDisabled("(%s)", g_config.gbaRom[i].empty() ? "no cartridge"
                                                                    : PathU8(std::filesystem::u8path(g_config.gbaRom[i]).filename()).c_str());
-        else if (type == 2 || type == 3)
-            ImGui::TextDisabled("(a Wii Remote: below)");
         else
             ImGui::TextDisabled("(%s)", Mapping_Port(k, i).custom ? "own mapping" : "built-in mapping");
         ImGui::SameLine(ImGui::GetFontSize() * 29);
-        ImGui::BeginDisabled(type >= 2 && type != 7);
+        ImGui::BeginDisabled(type >= 4 && type != 7);
         if (ImGui::Button("Configure"))
         {
             CloseMapping();
@@ -555,7 +553,7 @@ void XboxSection()
 }
 
 // The Wii Remotes, as Dolphin's: each one's source (emulated from a PC controller, a real
-// remote, or none; config.ini controllerN, shared with the settings' Input tab), and the
+// remote, or none; config.ini wiimoteN, apart from the GameCube ports), and the
 // real remotes' Bluetooth buttons: Pair Up, Refresh, Continuous Scanning
 void WiiSection()
 {
@@ -565,18 +563,14 @@ void WiiSection()
     for (int i = 0; i < 4; i++)
     {
         ImGui::PushID(i);
-        int& type = g_config.controllerType[i];
+        // the player's Wii Remote, a setting of its own (Config::wiimoteType), apart from the
+        // GameCube port above as in Dolphin
+        int& type = g_config.wiimoteType[i];
         ImGui::AlignTextToFramePadding();
         ImGui::Text("Wii Remote %d", i + 1);
         ImGui::SameLine(ImGui::GetFontSize() * 6);
-        // the choices (config values); a player set to GameCube controller in the Input tab
-        // keeps that choice listed
         struct Choice { int value; const char* name; };
         std::vector<Choice> choices = { { 0, "Auto (by game)" }, { 2, "Emulated Wii Remote" }, { 3, "Real Wii Remote" }, { 4, "None" } };
-        if (type == 1) choices.insert(choices.begin() + 1, { 1, "GameCube controller" });
-        if (type == 5) choices.insert(choices.begin() + 1, { 5, "GameCube Adapter" });
-        if (type == 6) choices.insert(choices.begin() + 1, { 6, "GBA (TCP)" });
-        if (type == 7) choices.insert(choices.begin() + 1, { 7, "GBA (Integrated)" });
         const char* current = "?";
         for (const Choice& c : choices)
             if (c.value == type) current = c.name;
@@ -593,10 +587,10 @@ void WiiSection()
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Auto: the game decides (a Wii Remote + Nunchuk, or a GameCube controller in games played "
-                              "with one).\nEmulated: made from this player's PC controller (Configure).\nReal: an actual "
-                              "Wii Remote over Bluetooth or a DolphinBar.\nNone: the game sees no controller for this "
-                              "player.\nThe same setting as the player's controller in the settings' Input tab.");
+            ImGui::SetTooltip("Wii games only (GameCube games use the GameCube controllers above).\n"
+                              "Auto: the game decides (a Wii Remote + Nunchuk, or the GameCube controller in games "
+                              "played with one).\nEmulated: made from this player's PC controller (Configure).\nReal: an "
+                              "actual Wii Remote over Bluetooth or a DolphinBar.\nNone: no Wii Remote for this player.");
         ImGui::SameLine();
         if (type == 3)
         {
@@ -619,7 +613,7 @@ void WiiSection()
                                 kExt[(int)WiiExt_Choice(i)]);
         }
         ImGui::SameLine(ImGui::GetFontSize() * 29);
-        ImGui::BeginDisabled(type == 3 || type == 4 || type == 1 || type == 5);
+        ImGui::BeginDisabled(type == 3 || type == 4);
         if (ImGui::Button("Configure"))
         {
             CloseMapping();

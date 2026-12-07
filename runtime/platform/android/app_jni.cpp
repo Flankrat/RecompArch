@@ -655,8 +655,9 @@ NATIVE(jstring, touchLayout)(JNIEnv* env, jclass, jstring releaseId)
     if (game && Game_Is(game, "wii"))
     {
         GameFolder_UseSettings(*game);
-        int t = g_config.controllerType[0];
-        bool gc = t == 1 || t == 5 || (t == 0 && game->gameCubeController);
+        // (as Gamepad_Type for a Wii game: player 1's Wii Remote first, then the GameCube port)
+        int t = g_config.controllerType[0], w = g_config.wiimoteType[0];
+        bool gc = w != 2 && w != 3 && (t == 1 || t == 5 || (t == 0 && game->gameCubeController));
         std::string profile = game->motionProfile ? game->motionProfile : "";
         if (!gc) out = profile == "sideways" ? "wii-sideways" : profile == "sword" ? "wii-sword" : "wii";
     }

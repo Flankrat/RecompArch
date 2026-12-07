@@ -159,6 +159,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="language">Language</string>
     <string name="rumble">Rumble</string>
     <string name="player_n">Player %1$d</string>
+    <string name="player_n_gc">Player %1$d GameCube controller</string>
+    <string name="player_n_wiimote">Player %1$d Wii Remote</string>
     <string name="ctl_auto">Auto (GameCube controller where the game uses one, else Wii Remote)</string>
     <string name="ctl_gamecube">GameCube controller</string>
     <string name="ctl_wiiremote">Wii Remote + Nunchuk</string>

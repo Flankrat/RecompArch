@@ -318,10 +318,16 @@ class SettingsActivity : AppCompatActivity() {
             })
             switch(input, "input/rumble", R.string.rumble, 0)
             switch(input, "input/remote_speaker", R.string.remote_speaker, R.string.remote_speaker_about)
-            val types = arrayOf(getString(R.string.ctl_auto), getString(R.string.ctl_gamecube), getString(R.string.ctl_wiiremote),
-                getString(R.string.ctl_realwiiremote), getString(R.string.ctl_gc_adapter), getString(R.string.ctl_gba), getString(R.string.ctl_gba_emu), getString(R.string.ctl_none))
-            for (i in 1..4) list(input, "input/controller$i", getString(R.string.player_n, i), types,
-                arrayOf("auto", "gamecube", "wiiremote", "realwiiremote", "gc_adapter", "gba", "gba_emu", "none"))
+            // each player's GameCube port and, apart as in Dolphin, Wii Remote (config.ini
+            // controllerN / wiimoteN): GameCube games have no Wii Remotes
+            val types = arrayOf(getString(R.string.ctl_auto), getString(R.string.ctl_gamecube),
+                getString(R.string.ctl_gc_adapter), getString(R.string.ctl_gba), getString(R.string.ctl_gba_emu), getString(R.string.ctl_none))
+            for (i in 1..4) list(input, "input/controller$i", getString(R.string.player_n_gc, i), types,
+                arrayOf("auto", "gamecube", "gc_adapter", "gba", "gba_emu", "none"))
+            val remotes = arrayOf(getString(R.string.ctl_auto), getString(R.string.ctl_wiiremote),
+                getString(R.string.ctl_realwiiremote), getString(R.string.ctl_none))
+            for (i in 1..4) list(input, "input/wiimote$i", getString(R.string.player_n_wiimote, i), remotes,
+                arrayOf("auto", "wiiremote", "realwiiremote", "none"))
             // GBA (Integrated), Dolphin's: the BIOS (needed; it's the player's own, the app ships
             // none) and each port's cartridge (none: the GBA boots to its BIOS). Its buttons are
             // mapped under Controllers.

@@ -25,20 +25,31 @@ bool s_motor[4] = {};   // rumble state per port, as the game set it
 
 PadType Gamepad_Type(int index)
 {
+    // The player's GameCube port (controllerType) and Wii Remote (wiimoteType) are set apart,
+    // as in Dolphin; one device each, so this says which of the two the game gets.
     int t = g_config.controllerType[index & 3];
-    if (t == 1) return PadType::GameCube;
-    if (t == 2) return PadType::WiiRemote;
-    if (t == 3) return PadType::RealWiiRemote;
-    if (t == 4) return PadType::None;
-    if (t == 5) return PadType::GameCube;   // a real one, on the adapter (Gamepad_FromAdapter)
-    if (t == 6 || t == 7) return PadType::None;   // a GBA on the link cable (hw/si.cpp): no controller
-    // auto: a GameCube game's controller (through the PAD stand-ins below, or the serial
-    // interface, hw/si.cpp); on a Wii game a Wii Remote, which every Wii game takes, unless
-    // its recipe says players use a GameCube controller (GameInfo::gameCubeController, Brawl).
+    int w = g_config.wiimoteType[index & 3];
+    if (t == 2 || t == 3) w = t, t = 0;   // (set before the two were apart: the Wii Remote's)
+    // a GameCube game: its port only (it has no Wii Remotes)
+    if (g_isGameCube)
+    {
+        if (t == 4 || t == 6 || t == 7) return PadType::None;   // none, or a GBA on the link cable (hw/si.cpp)
+        return PadType::GameCube;   // auto, made from the PC controller, or a real one on the adapter
+    }
+    // a Wii game: a Wii Remote chosen for the player wins; then a GameCube controller chosen
+    // for the port; then auto. Auto: a Wii Remote, which every Wii game takes, unless its
+    // recipe says players use a GameCube controller (GameInfo::gameCubeController, Brawl).
     // Linking PADRead says nothing: Metroid Prime 3 calls it but plays only with the remote,
     // and showed "Communications with the Wii Remote have been interrupted" when Auto went by it.
+    if (w == 3) return PadType::RealWiiRemote;
+    if (w == 2) return PadType::WiiRemote;
+    if (t == 1 || t == 5) return PadType::GameCube;   // (5: a real one, on the adapter: Gamepad_FromAdapter)
     const GameInfo* game = Game_Current();
-    return (g_isGameCube || (game && game->gameCubeController)) ? PadType::GameCube : PadType::WiiRemote;
+    bool gcGame = game && game->gameCubeController;
+    if (w == 4) return gcGame && t == 0 ? PadType::GameCube : PadType::None;
+    // (auto with the port set to None or a GBA: no controller, as before the two were apart)
+    if (t == 4 || t == 6 || t == 7) return PadType::None;
+    return gcGame ? PadType::GameCube : PadType::WiiRemote;
 }
 
 bool Gamepad_FromAdapter(int index)
