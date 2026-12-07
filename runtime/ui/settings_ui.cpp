@@ -23,6 +23,7 @@
 #include "ui_console.h"
 #include "../version.h"
 #include "../platform/input.h"
+#include "../ios/usb/usb_utils.h"
 
 #include <imgui.h>
 #include <type_traits>
@@ -32,6 +33,9 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <map>
+#include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -980,6 +984,117 @@ void AudioTab(SettingsHost host)
         ImGui::TextDisabled("Nothing to set: no player uses an emulated Wii Remote with a speaker.");
 }
 
+#ifdef __LIBUSB__
+// Dolphin's Whitelisted USB Passthrough Devices (WiiPane) and its device picker
+// (USBDevicePicker): real USB devices handed to Wii games, kept in config.h
+// usbPassthroughDevices; the game takes up the list while playing (ios/usb/usb_scanner.h)
+static void UsbPassthroughSettings(SettingsHost host, Config& c)
+{
+    ImGui::SeparatorText("USB passthrough");
+    ImGui::TextWrapped("Real USB devices given to Wii games (guitars, drums, microphones, cameras...): while a game "
+                       "runs, the computer can't use them.");
+    // device names, looked up once each (finding one can open the device)
+    static std::map<USBUtils::DeviceInfo, std::string> names;
+    auto name = [&](const USBUtils::DeviceInfo& d) -> const std::string& {
+        auto it = names.find(d);
+        if (it == names.end()) it = names.emplace(d, d.ToDisplayString()).first;
+        return it->second;
+    };
+    auto whitelist = DolphinConfig::LoadUSBWhitelistFromString(c.usbPassthroughDevices);
+    auto save = [&] {
+        c.usbPassthroughDevices = DolphinConfig::SaveUSBWhitelistToString(whitelist);
+        Changed(host, false);
+    };
+    if (whitelist.empty()) ImGui::TextDisabled("No devices.");
+    for (const USBUtils::DeviceInfo& d : whitelist)
+    {
+        ImGui::PushID(d.ToString().c_str());
+        if (ImGui::SmallButton("Remove"))
+        {
+            whitelist.erase(d);
+            save();
+            ImGui::PopID();
+            break;
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(name(d).c_str());
+        ImGui::PopID();
+    }
+
+    // the devices plugged in now and their names, found on a thread (it can take a moment)
+    static std::mutex lock;
+    static std::vector<std::pair<USBUtils::DeviceInfo, std::string>> plugged;
+    static std::atomic<bool> listing{false};
+    auto refresh = [] {
+        if (listing.exchange(true)) return;
+        std::thread([] {
+            std::vector<std::pair<USBUtils::DeviceInfo, std::string>> found;
+            for (const auto& d : USBUtils::ListDevices([](const USBUtils::DeviceInfo&) { return true; }))
+                found.emplace_back(d, d.ToDisplayString());
+            std::lock_guard g(lock);
+            plugged = std::move(found);
+            listing = false;
+        }).detach();
+    };
+    // test aid: RECOMP_UI_USBPICK=1 opens the device picker once (UI screenshots)
+    static bool testPick = getenv("RECOMP_UI_USBPICK") != nullptr;
+    if (ImGui::Button("Add a device...") || testPick)
+    {
+        testPick = false;
+        refresh();
+        ImGui::OpenPopup("Add New USB Device");
+    }
+    if (ImGui::BeginPopup("Add New USB Device"))
+    {
+        std::vector<std::pair<USBUtils::DeviceInfo, std::string>> list;
+        {
+            std::lock_guard g(lock);
+            list = plugged;
+        }
+        ImGui::TextDisabled(listing ? "Looking for devices..." : "Devices plugged in:");
+        bool any = false;
+        for (const auto& [d, label] : list)
+        {
+            names.emplace(d, label);
+            if (whitelist.contains(d)) continue;   // (Dolphin's picker leaves out the ones added)
+            any = true;
+            if (ImGui::Selectable(label.c_str()))
+            {
+                whitelist.insert(d);
+                save();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (!any && !listing) ImGui::TextDisabled("(none to add)");
+        if (ImGui::Button("Refresh")) refresh();
+        // one that isn't plugged in yet, by its IDs (Dolphin's "Device VID" / "Device PID")
+        ImGui::Separator();
+        static char vid[5], pid[5];
+        const ImGuiInputTextFlags hex = ImGuiInputTextFlags_CharsHexadecimal;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+        ImGui::InputTextWithHint("##vid", "VID", vid, sizeof(vid), hex);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+        ImGui::InputTextWithHint("##pid", "PID", pid, sizeof(pid), hex);
+        ImGui::SameLine();
+        const auto typed = USBUtils::DeviceInfo::FromString(std::string(vid) + ":" + pid);
+        ImGui::BeginDisabled(!vid[0] || !pid[0] || !typed);
+        if (ImGui::Button("Add") && typed)
+        {
+            whitelist.insert(*typed);
+            save();
+            vid[0] = pid[0] = 0;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+    }
+    Check(host, "Disguise PlayStation instruments as Wii", c.usbDisguisePlayStation, false,
+          "PlayStation 3 Rock Band guitars, drums and keyboards are shown to the game as their Wii versions, so Wii "
+          "games take them. Takes effect when the device is plugged in again.");
+}
+#endif
+
 void SystemTab(SettingsHost host)
 {
     Config& c = g_config;
@@ -1054,6 +1169,9 @@ void SystemTab(SettingsHost host)
                 c.logitechMicVolume[i],
                 "A Logitech USB Microphone plugged in (SingStar, Rock Band, Guitar Hero...): it records from this computer's "
                 "microphone.");
+#ifdef __LIBUSB__
+        UsbPassthroughSettings(host, c);
+#endif
     }
     ImGui::Spacing();
     ImGui::TextDisabled("Settings file: %s", Config_Path().c_str());

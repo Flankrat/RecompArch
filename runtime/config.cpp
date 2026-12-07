@@ -195,6 +195,11 @@ std::string Config_Text(const Config& c)
     for (int i = 0; i < 4; i++)
         s += std::format("emulate_logitech_mic{} = {}\nlogitech_mic{}_muted = {}\nlogitech_mic{}_volume = {}\n", i + 1,
                          Bool(c.usbLogitechMic[i]), i + 1, Bool(c.logitechMicMuted[i]), i + 1, c.logitechMicVolume[i]);
+    s += "; real USB devices given to Wii games (Windows and Linux), \"vid:pid\" in hex, comma-separated; a device given\n";
+    s += "; to a game is taken from the computer while the game runs. Disguise: PlayStation 3 Rock Band instruments are\n";
+    s += "; shown to the game as the Wii versions\n";
+    s += std::format("usb_passthrough_devices = {}\nusb_passthrough_disguise_playstation = {}\n", c.usbPassthroughDevices,
+                     Bool(c.usbDisguisePlayStation));
     s += "; sound volume, 0-100\n";
     s += std::format("volume = {}\n", c.volume);
     s += "; write every texture the game uses as a PNG (dump/textures/<game ID>/), named as texture packs name them\n";
@@ -551,6 +556,8 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "emulate_skylander_portal") c.usbSkylanderPortal = ParseBool(val);
             else if (key == "emulate_infinity_base") c.usbInfinityBase = ParseBool(val);
             else if (key == "emulate_wii_speak") c.usbWiiSpeak = ParseBool(val);
+            else if (key == "usb_passthrough_devices") c.usbPassthroughDevices = val;
+            else if (key == "usb_passthrough_disguise_playstation") c.usbDisguisePlayStation = ParseBool(val);
             else if (key == "wii_speak_muted") c.wiiSpeakMuted = ParseBool(val);
             else if (key == "wii_speak_volume") c.wiiSpeakVolume = std::clamp(atoi(val.c_str()), -50, 50);
             for (int i = 0; i < 4; i++)

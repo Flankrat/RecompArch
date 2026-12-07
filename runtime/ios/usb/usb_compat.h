@@ -37,6 +37,7 @@ using s64 = int64_t;
 #define ERROR_LOG_FMT(cat, ...) LOG_WARN(__VA_ARGS__)
 #define DEBUG_LOG_FMT(cat, ...) do {} while (0)
 #define ASSERT_MSG(cat, cond, ...) do { if (!(cond)) LOG_WARN(__VA_ARGS__); } while (0)
+#define ASSERT(cond) do { if (!(cond)) LOG_WARN("ASSERT failed: {}", #cond); } while (0)
 #define PanicAlertFmt(...) LOG_WARN(__VA_ARGS__)
 #define PanicAlertFmtT(...) LOG_WARN(__VA_ARGS__)
 
@@ -93,6 +94,7 @@ constexpr size_t EMULATED_LOGITECH_MIC_COUNT = 4;
 extern const std::array<Info<std::string>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MICROPHONE;
 extern const std::array<Info<bool>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MUTED;
 extern const std::array<Info<s16>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_VOLUME_MODIFIER;
+extern const Info<bool> MAIN_USB_PASSTHROUGH_DISGUISE_PLAYSTATION_AS_WII;
 }   // namespace DolphinConfig
 
 namespace CoreTiming

@@ -84,6 +84,9 @@ void ReloadConfig()
     c.usbWiiSpeak = n.usbWiiSpeak;
     c.wiiSpeakMuted = n.wiiSpeakMuted;
     c.wiiSpeakVolume = n.wiiSpeakVolume;
+    // the passthrough devices: the scan thread picks the list up at its next look
+    c.usbPassthroughDevices = n.usbPassthroughDevices;
+    c.usbDisguisePlayStation = n.usbDisguisePlayStation;
     for (int i = 0; i < 4; i++)
     {
         c.usbLogitechMic[i] = n.usbLogitechMic[i];

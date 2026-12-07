@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The USB devices plugged into the emulated Wii (Dolphin's USBScanner, Core/IOS/USB/USBScanner,
 // GPL-2.0-or-later): the emulated ones the settings turn on (config.h usbSkylanderPortal /
-// usbInfinityBase), each made once and kept. Dolphin also scans the PC's own USB devices on a
-// thread every 50 ms (passthrough); here the list is looked at again by the game's thread a few
-// times a second (Poll), and the hosts (/dev/usb/hid, /dev/usb/ven, /dev/usb/oh0) told of changes.
+// usbInfinityBase), each made once and kept, and the PC's own USB devices the settings hand to the
+// game (passthrough, config.h usbPassthroughDevices: libusb_device.h; Windows and Linux), which a
+// thread looks for every 50 ms as Dolphin's does. The game's thread puts the two together a few
+// times a second (Poll) and tells the hosts (/dev/usb/hid, /dev/usb/ven, /dev/usb/oh0) of changes.
 #pragma once
 
 #include "usb_common.h"
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
+#include <thread>
 
 namespace IOS::HLE
 {
@@ -31,6 +35,19 @@ public:
 private:
     bool UpdateDevices();
     void AddEmulatedDevices(DeviceMap* new_devices);
+    // passthrough (Dolphin's AddNewDevices' libusb part): the whitelisted devices plugged in now,
+    // into m_real (the scan thread, and once from WaitForFirstScan)
+    void ScanRealDevices();
+    void StartScanning();
+
+    // the passthrough devices found, kept while they're plugged in (an open device keeps its
+    // handle); the whitelist the game's thread last read from the settings, for the scan thread
+    DeviceMap m_real;
+    std::mutex m_real_mutex;
+    std::mutex m_scan_mutex;
+    std::string m_whitelist;
+    std::thread m_thread;
+    std::atomic<bool> m_thread_running{false};
 
     DeviceMap m_devices;
     bool m_scanned = false;

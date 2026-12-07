@@ -115,6 +115,11 @@ struct Config
     bool usbLogitechMic[4] = {};
     bool logitechMicMuted[4] = {};
     int logitechMicVolume[4] = {};
+    // real USB devices handed to Wii games (Dolphin's Whitelisted USB Passthrough Devices,
+    // ios/usb/libusb_device.cpp; Windows and Linux): "vid:pid" in hex, comma-separated, and
+    // whether PlayStation 3 Rock Band instruments are shown to the game as their Wii versions
+    std::string usbPassthroughDevices;
+    bool usbDisguisePlayStation = true;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

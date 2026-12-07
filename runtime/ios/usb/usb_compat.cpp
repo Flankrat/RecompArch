@@ -13,12 +13,20 @@
 #include "emulated/infinity.h"
 #include "emulated/wii_speak.h"
 #include "emulated/logitech_mic.h"
+#include "libusb_device.h"
+#ifdef __LIBUSB__
+#include <libusb.h>
+#endif
+#include "libusb_utils.h"
+#include "usb_utils.h"
 #include "../../config.h"
 #include "../../cpu/cpu.h"
 #include "../../kernel/scheduler.h"
 #include "../../platform/platform.h"
 #include "../../platform/sha1.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <deque>
 #include <filesystem>
@@ -74,6 +82,10 @@ const std::array<Info<std::string>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_M
 const std::array<Info<bool>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MUTED = RA_MIC4(MicMuted);
 const std::array<Info<s16>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_VOLUME_MODIFIER = RA_MIC4(MicVolume);
 #undef RA_MIC4
+// (read by a new passthrough device on the scan thread: the game's thread copies the setting
+// here, USBScanner::Poll)
+static std::atomic<bool> s_disguisePlayStation{true};
+const Info<bool> MAIN_USB_PASSTHROUGH_DISGUISE_PLAYSTATION_AS_WII{ [](int) { return s_disguisePlayStation.load(); }, 0 };
 }   // namespace DolphinConfig
 
 namespace IOS::HLE
@@ -299,12 +311,141 @@ IOSReply UsbIosDevice::Ioctlv(const IOSRequest& r)
 
 // ---------------------------------------------------------------- the device list
 
-bool USBScanner::AddClient(USBHost* client) { return m_clients.insert(client).second; }
-bool USBScanner::RemoveClient(USBHost* client) { return m_clients.erase(client) != 0; }
+// (Dolphin's: the scan thread runs while a host is there to tell)
+bool USBScanner::AddClient(USBHost* client)
+{
+    const bool first = m_clients.empty();
+    const bool added = m_clients.insert(client).second;
+    if (first && added) StartScanning();
+    return added;
+}
+
+bool USBScanner::RemoveClient(USBHost* client)
+{
+    const bool removed = m_clients.erase(client) != 0;
+    if (removed && m_clients.empty() && m_thread_running.exchange(false))
+    {
+        m_thread.join();
+        std::lock_guard g(m_real_mutex);
+        m_real.clear();
+    }
+    return removed;
+}
+
+// the settings the scan thread needs, read on the game's thread (they change there: hub_link.cpp)
+static void CopyPassthroughSettings(std::mutex& lock, std::string& whitelist)
+{
+    DolphinConfig::s_disguisePlayStation = g_config.usbDisguisePlayStation;
+    std::lock_guard g(lock);
+    whitelist = g_config.usbPassthroughDevices;
+    // test aid: RECOMP_USB_PASSTHROUGH=vid:pid,... adds devices to the list for this run
+    if (const char* test = getenv("RECOMP_USB_PASSTHROUGH"))
+        whitelist += std::string(whitelist.empty() ? "" : ",") + test;
+}
 
 void USBScanner::WaitForFirstScan()
 {
-    if (!m_scanned) UpdateDevices();
+    if (m_scanned) return;
+    // (Dolphin waits for its scan thread's first look; here the first look is made now, so the
+    // passthrough devices are there when the game first asks)
+    CopyPassthroughSettings(m_real_mutex, m_whitelist);
+    ScanRealDevices();
+    UpdateDevices();
+}
+
+void USBScanner::StartScanning()
+{
+#ifdef __LIBUSB__
+    if (m_thread_running.exchange(true)) return;
+    m_thread = std::thread([this] {
+        while (m_thread_running)
+        {
+            ScanRealDevices();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+#endif
+}
+
+#ifdef __LIBUSB__
+// Santroller devices emulate various instruments for multiple consoles. On an actual console,
+// santroller detects the console based on how it communicates with usb devices. Since the
+// underlying operating system is doing that here, the check doesn't work, so we need to send a
+// special command to make the device jump to wii emulation mode. (Dolphin's
+// WakeupSantrollerDevice)
+static void WakeupSantrollerDevice(libusb_device* device)
+{
+    libusb_device_handle* lusb_handle;
+    if (libusb_open(device, &lusb_handle) == LIBUSB_SUCCESS)
+    {
+#ifdef __linux__
+        libusb_set_auto_detach_kernel_driver(lusb_handle, true);
+        libusb_claim_interface(lusb_handle, 2);
+#endif
+        libusb_control_transfer(lusb_handle,
+                                +LIBUSB_ENDPOINT_IN | +LIBUSB_REQUEST_TYPE_CLASS | +LIBUSB_RECIPIENT_INTERFACE, 0x01,
+                                0x03f2, 2, nullptr, 0x11, 5000);
+        libusb_close(lusb_handle);
+    }
+}
+#endif
+
+void USBScanner::ScanRealDevices()
+{
+#ifdef __LIBUSB__
+    std::lock_guard scan(m_scan_mutex);
+    std::string list;
+    DeviceMap old;
+    {
+        std::lock_guard g(m_real_mutex);
+        list = m_whitelist;
+        old = m_real;
+    }
+    const auto whitelist = DolphinConfig::LoadUSBWhitelistFromString(list);
+    DeviceMap found;
+    if (!whitelist.empty())
+    {
+        // (made the first time a device is whitelisted, not at start as Dolphin's is: libusb only
+        // runs for people who use passthrough. Kept for the program's life: its event thread
+        // runs the transfers' callbacks)
+        static LibusbUtils::Context* context = new LibusbUtils::Context;
+        // (Dolphin wakes a Santroller at each scan; here the first time it's seen, so the
+        // device isn't opened 20 times a second)
+        static std::set<u64> woken;
+        if (context->IsValid())
+        {
+            const int ret = context->GetDeviceList([&](libusb_device* device) {
+                libusb_device_descriptor descriptor;
+                libusb_get_device_descriptor(device, &descriptor);
+                // (LibusbDevice's id: the same device on the same port keeps it)
+                const u64 id = (u64)descriptor.idVendor << 32 | (u64)descriptor.idProduct << 16 |
+                               (u64)libusb_get_bus_number(device) << 8 | libusb_get_device_address(device);
+                if (descriptor.idVendor == 0x1209 && descriptor.idProduct == 0x2882 && woken.insert(id).second)
+                    WakeupSantrollerDevice(device);
+                const USBUtils::DeviceInfo device_info{ descriptor.idVendor, descriptor.idProduct };
+                if (!whitelist.contains(device_info)) return true;
+                // a device already found is kept (it may be open, with transfers going)
+                if (const auto it = old.find(id); it != old.end())
+                    found[id] = it->second;
+                else
+                {
+                    auto usb_device = std::make_shared<USB::LibusbDevice>(device, descriptor);
+                    LOG_INFO("USB passthrough: {:04x}:{:04x} plugged in (bus {}, address {})", descriptor.idVendor,
+                             descriptor.idProduct, libusb_get_bus_number(device), libusb_get_device_address(device));
+                    found[usb_device->GetId()] = std::move(usb_device);
+                }
+                return true;
+            });
+            if (ret != LIBUSB_SUCCESS)
+            {
+                WARN_LOG_FMT(IOS_USB, "GetDeviceList failed: {}", LibusbUtils::ErrorWrap(ret));
+                return;   // (the devices found before stay)
+            }
+        }
+    }
+    std::lock_guard g(m_real_mutex);
+    m_real = std::move(found);
+#endif
 }
 
 USBScanner::DeviceMap USBScanner::GetDevices()
@@ -348,6 +489,10 @@ bool USBScanner::UpdateDevices()
 {
     DeviceMap new_devices;
     AddEmulatedDevices(&new_devices);
+    {
+        std::lock_guard g(m_real_mutex);
+        for (const auto& [id, device] : m_real) new_devices[id] = device;
+    }
     m_scanned = true;
     std::lock_guard g(m_devices_mutex);
     bool same = new_devices.size() == m_devices.size();
@@ -359,6 +504,7 @@ bool USBScanner::UpdateDevices()
 
 void USBScanner::Poll()
 {
+    CopyPassthroughSettings(m_real_mutex, m_whitelist);
     if (!UpdateDevices()) return;
     const DeviceMap devices = GetDevices();
     for (USBHost* client : m_clients) client->OnDevicesChanged(devices);

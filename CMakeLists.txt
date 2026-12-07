@@ -732,6 +732,14 @@ if(NOT ANDROID)
     include(cmake/mgba.cmake)
     target_link_libraries(RecompArch PRIVATE mgba)
     target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
+    # libusb, for Wii USB passthrough (ios/usb/libusb_device.cpp, cmake/libusb.cmake); __LIBUSB__
+    # turns the passthrough code on, as Dolphin's CMake does
+    include(cmake/libusb.cmake)
+    target_link_libraries(RecompArch PRIVATE usb)
+    target_compile_definitions(RecompArch PRIVATE __LIBUSB__)
+    if(WIN32)
+        target_link_libraries(RecompArch PRIVATE cfgmgr32)   # (USB device names: usb_utils.cpp)
+    endif()
 endif()
 # A development build also builds the library of each game whose code is in generated/,
 # into <out>/game_code/ where the program looks for it, with the same script the launcher
@@ -861,6 +869,12 @@ add_custom_command(TARGET RecompArch POST_BUILD
 if(RECOMP_MGBA_LICENSE)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MGBA_LICENSE} ${RECOMP_OUT_DIR}/licenses/mGBA-LICENSE.txt
+        VERBATIM)
+endif()
+# libusb's licence (LGPL-2.1), likewise (cmake/libusb.cmake)
+if(RECOMP_LIBUSB_LICENSE)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_LIBUSB_LICENSE} ${RECOMP_OUT_DIR}/licenses/libusb-COPYING.txt
         VERBATIM)
 endif()
 if(NOT ANDROID)   # (not in the Android library)
