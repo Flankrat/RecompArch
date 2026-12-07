@@ -1754,6 +1754,15 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
     float p0 = AsFloat(p[0]), p1 = AsFloat(p[1]), p2 = AsFloat(p[2]), p3 = AsFloat(p[3]), p4 = AsFloat(p[4]), p5 = AsFloat(p[5]);
     if (p[6] == 0)   // perspective
     {
+        // Graphics > Widescreen hack: the 3D scene widened to the shape the picture is shown at
+        // (as Dolphin's VertexShaderManager::LoadProjectionMatrix with fAspectRatioHackW/H; 2D,
+        // drawn with orthographic projections, is left alone)
+        float hx, hy;
+        Video_WidescreenHack(hx, hy);
+        p0 *= hx;
+        p1 *= hx;
+        p2 *= hy;
+        p3 *= hy;
         float m[4][4] = { { p0, 0, p1, 0 }, { 0, p2, p3, 0 }, { 0, 0, p4, p5 }, { 0, 0, -1, 0 } };
         memcpy(c.proj, m, sizeof(m));
     }

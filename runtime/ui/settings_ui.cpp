@@ -311,6 +311,11 @@ void DisplayGcWii(SettingsHost host)
         IntInput(host, "Height##aspect", c.customAspectH, 1, 1000, h);
         ImGui::Unindent();
     }
+    // (Dolphin's Widescreen Hack)
+    Check(host, "Widescreen hack", c.widescreenHack, false,
+          "With Aspect ratio Force 16:9, Stretch or Custom, a 4:3 game's 3D scenes are widened to fill "
+          "the picture, showing more at the sides, instead of being stretched. The HUD and menus still "
+          "stretch, and some games hide things at the edges they never expected to show.");
     // Dolphin's Custom Crop: the game's own pixels off each edge (overscan borders, black bars
     // some games draw), the picture keeping its pixel shape
     Check(host, "Crop", c.cropCustom, false,

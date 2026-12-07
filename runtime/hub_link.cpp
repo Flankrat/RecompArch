@@ -58,7 +58,7 @@ void ReloadConfig()
         n.showFps != o.showFps || n.showGxStats != o.showGxStats || n.cropCustom != o.cropCustom || memcmp(n.crop, o.crop, sizeof(n.crop)) ||
         n.internalScale != o.internalScale || n.texturePack != o.texturePack || n.texturePackDir != o.texturePackDir ||
         n.textureFilter != o.textureFilter || n.disableFog != o.disableFog || n.arbitraryMipmaps != o.arbitraryMipmaps ||
-        n.scaledEfbCopies != o.scaledEfbCopies)
+        n.scaledEfbCopies != o.scaledEfbCopies || n.widescreenHack != o.widescreenHack)
         frame = true;
     if (n.keepOnTop != o.keepOnTop || n.mouseCursor != o.mouseCursor)
     {
@@ -182,6 +182,7 @@ void HubLink_OnFrame()
     g_config.disableFog = n.disableFog;
     g_config.arbitraryMipmaps = n.arbitraryMipmaps;   // (samplers: the next draw)
     g_config.scaledEfbCopies = n.scaledEfbCopies;     // (the next EFB copy)
+    g_config.widescreenHack = n.widescreenHack;       // (Video_TakeDisplaySettings below)
     g_config.shaderMode = n.shaderMode;
     g_config.aspectRatio = n.aspectRatio;
     g_config.customAspectW = n.customAspectW;

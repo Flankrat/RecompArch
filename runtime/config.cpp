@@ -122,6 +122,8 @@ std::string Config_Text(const Config& c)
     s += std::format("texture_filtering = {}\n", kTextureFilters[std::clamp(c.textureFilter, 0, 2)]);
     s += "; no fog (can break effects some games build on fog)\n";
     s += std::format("disable_fog = {}\n", Bool(c.disableFog));
+    s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
+    s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
     s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
     s += "; auto (the games Dolphin's settings turn it on for), on, off\n";
     s += std::format("arbitrary_mipmap_detection = {}\n", kAutoOnOff[std::clamp(c.arbitraryMipmaps, 0, 2)]);
@@ -453,6 +455,7 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
             else if (key == "texture_filtering") c.textureFilter = ParseName(val, kTextureFilters, 3, 0);
             else if (key == "disable_fog") c.disableFog = ParseBool(val);
+            else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
             else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);
             else if (key == "scaled_efb_copies") c.scaledEfbCopies = ParseName(val, kAutoOnOff, 3, 0);
             else if (key == "texture_pack_dir") c.texturePackDir = val;

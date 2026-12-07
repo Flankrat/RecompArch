@@ -142,6 +142,7 @@ class SettingsActivity : AppCompatActivity() {
                 arrayOf(getString(R.string.aspect_auto), "16:9", "4:3", getString(R.string.aspect_stretch)),
                 arrayOf("auto", "16:9", "4:3", "stretch"))
             switch(video, "video/widescreen", R.string.widescreen, R.string.widescreen_about)
+            switch(video, "video/widescreen_hack", R.string.widescreen_hack, R.string.widescreen_hack_about)
             list(video, "video/anisotropy", R.string.anisotropy,
                 arrayOf(getString(R.string.anisotropy_game), "2×", "4×", "8×", "16×"), arrayOf("1", "2", "4", "8", "16"))
             list(video, "video/texture_filtering", R.string.texture_filtering,

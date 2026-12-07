@@ -46,6 +46,10 @@ struct Config
     bool cropCustom = false;
     int crop[4] = { 0, 0, 0, 0 };
     bool widescreen = true;
+    // 3D scenes widened to the picture's shape instead of stretched: a 4:3 game shown at 16:9
+    // (Aspect ratio: Force 16:9, Stretch or Custom) shows more of its world at the sides (Dolphin's
+    // Widescreen Hack; 2D, the HUD, is left as it is, so it stretches)
+    bool widescreenHack = false;
     int anisotropy = 1;          // forced anisotropic filtering (1 = as the game sets it)
     // texture filtering: 0 as the game sets it, 1 force nearest (sharp pixels), 2 force linear
     // (smooth) (Dolphin's Texture Filtering: Default / Force Nearest / Force Linear)

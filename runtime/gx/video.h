@@ -32,6 +32,7 @@ struct VideoConfig
     // "auto" choice of the settings that follow them (Config::arbitraryMipmaps, scaledEfbCopies)
     // is worked out from these whenever it is read, so changing the setting applies at once
     uint32_t dolphinFlags = 0;
+    bool widescreenHack = false;   // Config::widescreenHack (Video_WidescreenHack)
 };
 struct Config;
 // The Display settings the picture uses, from the settings (at start, and on the render thread
@@ -56,6 +57,13 @@ struct VideoRect
 };
 VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0, float& u1, float& v1, float winW,
                              float winH);
+
+// The widescreen hack's factors for a perspective projection's x and y (both 1 when it is off or
+// the picture keeps the game's own shape): as Dolphin's Presenter::UpdateDrawRectangle, the game's
+// shape (4:3, or 16:9 when it is in widescreen) over the shape the picture is shown at (Aspect
+// ratio; with Stretch, the window's as of the last frame shown). Wider: x shrinks ("Hor+"), the
+// scene shows more at the sides; narrower: y shrinks instead. (gx/renderer.cpp FillVSConstants)
+void Video_WidescreenHack(float& xScale, float& yScale);
 
 // Applied on the window thread (settings changed while the game runs)
 void Video_SetFullscreen(bool on);

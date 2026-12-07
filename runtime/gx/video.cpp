@@ -6,6 +6,7 @@
 #include "../platform/window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 VideoConfig g_videoConfig;
@@ -23,6 +24,26 @@ void Video_TakeDisplaySettings(const Config& c)
     gxstats::SetShown(c.showGxStats);   // (timing on while it is shown)
     v.cropCustom = c.cropCustom;
     for (int i = 0; i < 4; i++) v.crop[i] = c.crop[i];
+    v.widescreenHack = c.widescreenHack;
+}
+
+// the window's shape as of the last frame shown (Video_WidescreenHack with Stretch)
+static std::atomic<float> s_windowAspect{ 16.0f / 9.0f };
+
+void Video_WidescreenHack(float& xScale, float& yScale)
+{
+    xScale = yScale = 1.0f;
+    const VideoConfig& vc = g_videoConfig;
+    if (!vc.widescreenHack) return;
+    // the game's own shape, and the one it is shown at (as PictureShape, without the crop)
+    float source = vc.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    int mode = vc.aspectRatio;
+    float shown = mode == 3 ? s_windowAspect.load()
+                : mode == 4 ? (float)vc.customAspectW / vc.customAspectH
+                : (mode == 1 || (mode == 0 && vc.widescreen)) ? 16.0f / 9.0f : 4.0f / 3.0f;
+    float adjust = source / shown;
+    if (adjust > 1.0f) yScale = 1.0f / adjust;   // a narrower picture: more above and below (Vert+)
+    else xScale = adjust;                        // a wider one: more at the sides (Hor+)
 }
 
 // The shape and part of the picture to show (Display > GameCube / Wii: Aspect ratio, Crop),
@@ -61,6 +82,7 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
     // AspectMode, VideoCommon/VideoConfig.h: Auto follows the game's widescreen setting, Force
     // 16:9 / 4:3, Custom, or Stretch fills the window), cropped if asked
     scale = std::max(1, scale);
+    if (w > 0 && h > 0) s_windowAspect = w / h;   // (the widescreen hack with Stretch)
     float aspect = PictureShape(texW, texH, scale, u0, v0, u1, v1);
     float dw = w, dh = h;
     if (aspect > 0)
