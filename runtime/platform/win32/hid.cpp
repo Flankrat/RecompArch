@@ -2,6 +2,7 @@
 // Raw HID on Windows: SetupAPI finds the devices, overlapped ReadFile/WriteFile talk to
 // them (as Dolphin's real Wii Remote code does). See platform/hid.h.
 #include "../hid.h"
+#include "../../log.h"
 
 #include <windows.h>
 #include <setupapi.h>
@@ -9,6 +10,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
+#include <string>
 #include <vector>
 
 struct HidDevice
@@ -68,7 +71,14 @@ std::vector<HidDeviceInfo> Hid_Enumerate(uint16_t vendor, uint16_t product)
 HidDevice* Hid_Open(const std::string& path)
 {
     HANDLE h = OpenPath(path);
-    if (h == INVALID_HANDLE_VALUE) return nullptr;
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        // (why, once per device: another program holding it, e.g. one that opened it for itself)
+        DWORD e = GetLastError();
+        static std::set<std::string> logged;
+        if (logged.insert(path).second) LOG_WARN("HID: can't open {} (error {})", path, e);
+        return nullptr;
+    }
     auto* d = new HidDevice;
     d->h = h;
     d->readOv.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);

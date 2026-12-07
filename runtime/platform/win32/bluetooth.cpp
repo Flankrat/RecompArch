@@ -26,9 +26,39 @@ bool IsWiimote(const WCHAR* name) { return wcsncmp(name, L"Nintendo RVL-CNT-01",
 
 // Calls fn(radio, radioInfo, device) for each Wii Remote that every adapter knows of or (inquiry)
 // finds in pairing mode now. false: no Bluetooth adapter.
+// What a scan saw, for the log when it changes: every Bluetooth device each adapter knows of
+// or found, with its state (c connected, r remembered, a paired for good). A remote that never
+// shows up while another device is connected (a DualSense over Bluetooth on the same adapter)
+// is then visible in a report: was it seen at all, and in what state.
+std::string DeviceState(const BLUETOOTH_DEVICE_INFO& di)
+{
+    // (only game controllers by name: other devices' names can be personal, "Alex's earbuds",
+    // and this goes into reports; they show as their kind from the device class)
+    char n[256] = {};
+    WideCharToMultiByte(CP_UTF8, 0, di.szName, -1, n, sizeof(n) - 1, nullptr, nullptr);
+    std::string name = n;
+    const bool controller = IsWiimote(di.szName) || name.find("Controller") != std::string::npos ||
+                            name.find("DualSense") != std::string::npos || name.find("Joy-Con") != std::string::npos;
+    if (!controller)
+    {
+        static const char* kMajor[] = { "misc", "computer", "phone", "network", "audio", "peripheral", "imaging", "wearable", "toy" };
+        uint32_t major = (di.ulClassofDevice >> 8) & 0x1F;
+        name = std::string(major < 9 ? kMajor[major] : "other") + " device";
+    }
+    return std::format("{} ({}{}{})", name, di.fConnected ? "c" : "", di.fRemembered ? "r" : "", di.fAuthenticated ? "a" : "");
+}
+void LogSeen(bool inquiry, const std::string& seen)
+{
+    static std::string last[2];
+    if (seen == last[inquiry ? 1 : 0]) return;
+    last[inquiry ? 1 : 0] = seen;
+    LOG_INFO("Bluetooth: {} {}", inquiry ? "found looking now:" : "known to Windows:", seen.empty() ? "nothing" : seen);
+}
+
 template <typename Fn>
 bool ForEachWiimote(bool inquiry, Fn fn)
 {
+    std::string seen;
     BLUETOOTH_FIND_RADIO_PARAMS rp{ sizeof(rp) };
     HANDLE radio = nullptr;
     HBLUETOOTH_RADIO_FIND rf = BluetoothFindFirstRadio(&rp, &radio);
@@ -48,15 +78,19 @@ bool ForEachWiimote(bool inquiry, Fn fn)
             {
                 do
                 {
+                    seen += (seen.empty() ? "" : ", ") + DeviceState(di);
                     if (IsWiimote(di.szName)) fn(radio, ri, di);
                     di.dwSize = sizeof(di);
                 } while (BluetoothFindNextDevice(df, &di));
                 BluetoothFindDeviceClose(df);
             }
+            else if (DWORD e = GetLastError(); e != ERROR_NO_MORE_ITEMS)
+                seen += std::format("(the search failed: error {})", e);
         }
         CloseHandle(radio);
     } while (BluetoothFindNextRadio(rf, &radio));
     BluetoothFindRadioClose(rf);
+    LogSeen(inquiry, seen);
     return true;
 }
 }   // namespace
