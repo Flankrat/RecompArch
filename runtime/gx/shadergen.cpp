@@ -294,6 +294,9 @@ std::string GenerateVertexShader(const VSKey& k)
     W(s, "\to.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;\n");
     W(s, "\to.pos.xy *= depthp.zw;\n");
     W(s, "\to.pos.xy += pixelOffset.xy * o.pos.w;\n");
+    // stereoscopic 3D (renderer.cpp; Dolphin's geometry shader): the eye's horizontal offset,
+    // in proportion to the depth (w) less the convergence (0 when off, or for 2D)
+    W(s, "\to.pos.x += pixelOffset.z * (o.pos.w - pixelOffset.w);\n");
     W(s, "\treturn o;\n}\n");
     return s;
 }

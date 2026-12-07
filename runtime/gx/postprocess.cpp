@@ -346,6 +346,7 @@ std::string UniformBlock(const std::map<std::string, PPOption>* options, Builtin
 // drop the layer (the wrappers are defined before the macros that send the calls to them)
 const char kPixelHeader[] = R"(SAMPLER_BINDING(0) uniform sampler2D samp0;
 SAMPLER_BINDING(1) uniform sampler2D samp1;
+SAMPLER_BINDING(2) uniform sampler2D samp2;
 VARYING_LOCATION(0) in float3 v_tex0;
 FRAGMENT_OUTPUT_LOCATION(0) out float4 ocol0;
 
@@ -364,7 +365,8 @@ int3 _pp_textureSize(sampler2D s, int l) { return int3(textureSize(s, l), 1); }
 
 float4 Sample() { return texture(samp0, v_tex0); }
 float4 SampleLocation(float2 location) { return texture(samp0, float3(location, float(v_tex0.z))); }
-float4 SampleLayer(int layer) { return texture(samp0, float3(v_tex0.xy, float(layer))); }
+// (stereoscopic 3D: layer 1, the right eye, is samp2; without stereo it's the same picture)
+float4 SampleLayer(int layer) { return layer == 0 ? texture(samp0, v_tex0.xy) : texture(samp2, v_tex0.xy); }
 #define SampleOffset(offset) textureOffset(samp0, v_tex0, offset)
 
 float2 GetTargetResolution() { return target_resolution.xy; }
@@ -507,8 +509,9 @@ void FillConstants(const Pass& p, const std::map<std::string, PPOption>* values,
     }
 }
 
-// One pass: src (t0 linear, t1 point, as Dolphin's samplers) into dst, filling it
-void Draw(const Pass& p, const std::vector<uint8_t>& constants, GfxTexture* src, GfxTexture* dst)
+// One pass: src (t0 linear, t1 point, as Dolphin's samplers) into dst, filling it; right: the
+// right eye's picture for SampleLayer(1) (t2; stereoscopic 3D), else src again
+void Draw(const Pass& p, const std::vector<uint8_t>& constants, GfxTexture* src, GfxTexture* dst, GfxTexture* right = nullptr)
 {
     Gfx_SetRenderTarget(dst, nullptr);
     Gfx_SetViewport(0, 0, (float)dst->w, (float)dst->h);
@@ -520,9 +523,11 @@ void Draw(const Pass& p, const std::vector<uint8_t>& constants, GfxTexture* src,
     d.depth.func = 7;
     d.vsConstants = constants.data();
     d.vsConstantsSize = (uint32_t)constants.size();
-    d.numTextures = 2;
+    d.numTextures = 3;
     d.textures[0] = d.textures[1] = src;
+    d.textures[2] = right ? right : src;
     d.samplers[0].minLinear = d.samplers[0].magLinear = d.samplers[0].mipLinear = 1;
+    d.samplers[2] = d.samplers[0];
     Gfx_DrawQuad(d);
 }
 
@@ -538,18 +543,31 @@ GfxTexture* Target(GfxTexture*& t, uint32_t w, uint32_t h)
 
 GfxTexture* s_out = nullptr;            // what's shown
 GfxTexture* s_intermediary = nullptr;   // the colour correction's result, before the user's shader
+GfxTexture* s_intermediaryR = nullptr;  // ... of the right eye (stereoscopic 3D: Anaglyph / Passive)
+
+// The folder of the stereo mode's shaders (Dolphin's PostProcessing::LoadShader sub_dir:
+// Anaglyph or Passive), "" for the others; and its shader when none is picked (Dolphin's
+// default when the mode is chosen)
+std::string StereoDir(int mode) { return mode == 3 ? "Anaglyph/" : mode == 4 ? "Passive/" : ""; }
+std::string StereoDefault(int mode) { return mode == 3 ? "dubois" : mode == 4 ? "horizontal" : ""; }
 std::string s_valuesShader;             // the shader s_values are for
 uint32_t s_valuesGen = 0;
 std::map<std::string, PPOption> s_values;   // its options with their values
 std::vector<uint8_t> s_constants;
 }   // namespace
 
-std::vector<std::string> PostProcess_ShaderList()
+std::vector<std::string> PostProcess_ShaderList(int stereoMode)
 {
+    // (the stereo mode's folder of shaders, or the shaders outside those folders)
+    const std::string dir = StereoDir(stereoMode);
     std::vector<std::string> names;
-    for (const BuiltInShader& s : kBuiltInShaders) names.push_back(s.name);
+    for (const BuiltInShader& s : kBuiltInShaders)
+    {
+        std::string n = s.name;
+        if (dir.empty() ? n.find('/') == std::string::npos : n.rfind(dir, 0) == 0) names.push_back(n.substr(dir.size()));
+    }
     std::error_code ec;
-    for (const auto& e : fs::directory_iterator(UserShaderDir(), ec))
+    for (const auto& e : fs::directory_iterator(UserShaderDir() / dir, ec))
         if (e.path().extension() == ".glsl") names.push_back(Utf8(e.path().stem()));
     names.erase(std::remove(names.begin(), names.end(), kColorCorrection), names.end());
     std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) { return Lower(a) < Lower(b); });
@@ -609,7 +627,7 @@ void PostProcess_OptionsChanged() { s_optionsGen++; }
 
 // (Dolphin's PostProcessing::BlitFromTexture: the colour correction pass when it's on, into an
 // intermediate texture if the user's shader follows; then the user's shader)
-GfxTexture* PostProcess_Apply(GfxTexture* src)
+GfxTexture* PostProcess_Apply(GfxTexture* src, GfxTexture* right)
 {
     // test aids, over the settings at the first frame: RECOMP_PP_SHADER=<name>,
     // RECOMP_COLOR_CORRECTION=<color space 0-2> (both corrections on, with that colour space)
@@ -638,7 +656,14 @@ GfxTexture* PostProcess_Apply(GfxTexture* src)
     }();
     (void)testAids;
     const Config& c = g_config;
-    const std::string& name = c.postProcessingShader;
+    // in the Anaglyph / Passive stereo modes the effect is one of that folder's shaders (Dolphin's
+    // default for the mode when none is picked), and it gets both eyes' pictures
+    const int stereo = right ? std::clamp(c.stereoMode, 0, 4) : 0;
+    const std::string dir = StereoDir(stereo);
+    std::string name = c.postProcessingShader;
+    if (!dir.empty()) name = dir + (name.empty() ? StereoDefault(stereo) : name);
+    // (an effect that isn't one of the mode's: its default, so both eyes are still put together)
+    if (!dir.empty() && !GetPass(name)) name = dir + StereoDefault(stereo);
     const Pass* user = name.empty() ? nullptr : GetPass(name);
     const Pass* correct = c.correctColorSpace || c.correctGamma ? GetPass(kColorCorrection) : nullptr;
     if (!user && !correct) return src;
@@ -653,6 +678,7 @@ GfxTexture* PostProcess_Apply(GfxTexture* src)
     GfxTexture* out = Target(s_out, src->w, src->h);
     if (!out) return src;
     GfxTexture* from = src;
+    GfxTexture* fromR = right;
     if (correct)
     {
         GfxTexture* to = user ? Target(s_intermediary, src->w, src->h) : out;
@@ -660,11 +686,18 @@ GfxTexture* PostProcess_Apply(GfxTexture* src)
         FillConstants(*correct, nullptr, from, to, user != nullptr, s_constants);
         Draw(*correct, s_constants, from, to);
         from = to;
+        // (the right eye's too, for the stereo shader that follows: each corrected on its own)
+        if (right && user)
+            if (GfxTexture* toR = Target(s_intermediaryR, right->w, right->h))
+            {
+                Draw(*correct, s_constants, right, toR);
+                fromR = toR;
+            }
     }
     if (user)
     {
         FillConstants(*user, &s_values, from, out, false, s_constants);
-        Draw(*user, s_constants, from, out);
+        Draw(*user, s_constants, from, out, fromR);
     }
     return out;
 }

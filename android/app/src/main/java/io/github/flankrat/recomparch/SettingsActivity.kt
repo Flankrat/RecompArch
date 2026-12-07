@@ -182,6 +182,16 @@ class SettingsActivity : AppCompatActivity() {
             list(video, "video/post_processing_shader", R.string.post_processing,
                 arrayOf(getString(R.string.off)) + shaders, arrayOf("") + shaders)
             // colour correction (Dolphin's Color Correction): the game's TV colours and gamma to the screen's
+            // stereoscopic 3D (Dolphin's Stereoscopy; anaglyph / passive use Dolphin's shaders of that kind)
+            list(video, "video/stereo_mode", R.string.stereo_mode,
+                arrayOf(getString(R.string.off), getString(R.string.stereo_sbs), getString(R.string.stereo_tab),
+                    getString(R.string.stereo_anaglyph), getString(R.string.stereo_passive)),
+                arrayOf("off", "side-by-side", "top-and-bottom", "anaglyph", "passive"))
+            val depths = arrayOf("5", "10", "15", "20", "25", "30", "40", "50", "60", "80", "100")
+            list(video, "video/stereo_depth", R.string.stereo_depth, depths.map { "$it%" }.toTypedArray(), depths)
+            val convergences = arrayOf("0", "5", "10", "20", "30", "50", "75", "100", "150", "200", "300", "500", "1000")
+            list(video, "video/stereo_convergence", R.string.stereo_convergence, convergences, convergences)
+            switch(video, "video/stereo_swap_eyes", R.string.stereo_swap_eyes, R.string.stereo_swap_eyes_about)
             switch(video, "video/correct_color_space", R.string.correct_color_space, R.string.correct_color_space_about)
             list(video, "video/game_color_space", R.string.game_color_space,
                 arrayOf(getString(R.string.color_space_ntscm), getString(R.string.color_space_ntscj), getString(R.string.color_space_pal)),

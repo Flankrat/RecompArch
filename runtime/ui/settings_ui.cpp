@@ -238,6 +238,51 @@ bool FloatSlider(SettingsHost host, const char* label, float& v, float lo, float
     return changed;
 }
 
+// A whole number setting on a slider, kept within lo..hi
+bool IntSlider(SettingsHost host, const char* label, int& v, int lo, int hi, const char* format, const char* help)
+{
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    bool changed = ImGui::SliderInt(label, &v, lo, hi, format, ImGuiSliderFlags_AlwaysClamp);
+    Help(help);
+    if (changed) Changed(host, false);
+    changed |= GameMark(host, &v, sizeof(v), false);
+    return changed;
+}
+
+// Stereoscopic 3D (Dolphin's Graphics > Enhancements > Stereoscopy: mode, depth, convergence,
+// swap eyes). Changes while the game plays (gx/renderer.cpp ApplyStereo).
+void Stereoscopy(SettingsHost host)
+{
+    Config& c = g_config;
+    ImGui::SeparatorText("Stereoscopic 3D");
+    const int modes[] = { 0, 1, 2, 3, 4 };
+    const char* modeNames[] = { "Off", "Side-by-side", "Top-and-bottom", "Anaglyph", "Passive" };
+    const int before = c.stereoMode;
+    if (Combo(host, "Stereoscopic 3D mode", c.stereoMode, modes, modeNames, 5, false,
+              "3D for 3D TVs and glasses: each eye gets its own picture. Side-by-side and top-and-bottom are "
+              "for 3D TVs and VR viewers (set the TV to the same mode); anaglyph is for red/cyan glasses; passive "
+              "is for passive 3D screens (alternate rows). Anaglyph and passive use the post-processing effect "
+              "below, picked from Dolphin's anaglyph or passive shaders. Every scene is drawn twice, so it costs "
+              "about twice the graphics work."))
+    {
+        // (as Dolphin: the effect follows the mode, its anaglyph / passive default or none)
+        if (c.stereoMode == 3) c.postProcessingShader = "dubois";
+        else if (c.stereoMode == 4) c.postProcessingShader = "horizontal";
+        else if (before == 3 || before == 4) c.postProcessingShader = "";
+        Changed(host, false);
+    }
+    if (c.stereoMode == 0) return;
+    ImGui::Indent();
+    IntSlider(host, "Depth", c.stereoDepth, 0, 100, "%d%%",
+              "How far apart the eyes' pictures are: more depth, a stronger 3D effect.");
+    IntSlider(host, "Convergence", c.stereoConvergence, 0, 1000, "%d",
+              "The distance that appears at the screen's surface: what is nearer comes out of the screen, what "
+              "is farther goes into it. Lower values bring the scene out.");
+    Check(host, "Swap eyes", c.stereoSwapEyes, false,
+          "Each eye gets the other's picture: for a TV or glasses that expect them the other way round.");
+    ImGui::Unindent();
+}
+
 // The post-processing effect (Dolphin's Enhancements > Post-Processing Effect and its
 // configuration window) and colour correction (Dolphin's Color Correction window): both
 // change the picture while the game plays (gx/postprocess.h)
@@ -245,12 +290,13 @@ void PostProcessing(SettingsHost host)
 {
     Config& c = g_config;
     // the shaders to pick from, looked up once per settings window
+    // (in the Anaglyph / Passive stereo modes, Dolphin's shaders of that kind: Stereoscopy)
     static std::vector<std::string> s_names;
-    static bool s_listed = false;
-    if (!s_listed || ImGui::IsWindowAppearing())
+    static int s_listedMode = -1;
+    if (s_listedMode != c.stereoMode || ImGui::IsWindowAppearing())
     {
-        s_names = PostProcess_ShaderList();
-        s_listed = true;
+        s_names = PostProcess_ShaderList(c.stereoMode);
+        s_listedMode = c.stereoMode;
     }
     std::vector<std::string> values = { "" };
     std::vector<const char*> names = { "Off" };
@@ -557,8 +603,9 @@ void DisplayGcWii(SettingsHost host)
           "Dolphin's graphics mods: small fixes and changes to what a game draws (removing or fixing bloom, "
           "depth of field or the HUD, effects at their original resolution). Which ones are on is picked in "
           "each game's Properties > Graphics Mods; off here, none of them is used.");
-    // (Dolphin's Post-Processing Effect and Color Correction)
+    // (Dolphin's Post-Processing Effect and Color Correction, then its Stereoscopy)
     PostProcessing(host);
+    Stereoscopy(host);
     // (Dolphin's Free Look Settings: Enable, Camera Control, Configure Controller)
     ImGui::SeparatorText("Free Look");
     Check(host, "Free Look", c.freeLook, false,

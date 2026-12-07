@@ -75,6 +75,7 @@ static const char* const kTextureFilters[] = { "default", "nearest", "linear" };
 static const char* const kAutoOnOff[] = { "auto", "on", "off" };   // Config::arbitraryMipmaps, scaledEfbCopies
 static const char* const kColorSpaces[] = { "ntsc-m", "ntsc-j", "pal" };   // Config::gameColorSpace
 static const char* const kFreeLookControls[] = { "six-axis", "first-person", "orbital" };   // Config::freeLookControl
+static const char* const kStereoModes[] = { "off", "side-by-side", "top-and-bottom", "anaglyph", "passive" };   // Config::stereoMode
 static int ParseName(const std::string& val, const char* const* names, int count, int fallback)
 {
     std::string v = val;
@@ -144,6 +145,10 @@ std::string Config_Text(const Config& c)
                      kFreeLookControls[std::clamp(c.freeLookControl, 0, 2)]);
     s += "; graphics mods (Dolphin's): the ones turned on in the game's Properties > Graphics Mods act (graphic_mods.json)\n";
     s += std::format("graphics_mods = {}\n", Bool(c.graphicsMods));
+    s += "; stereoscopic 3D: off, side-by-side, top-and-bottom, anaglyph (red/cyan glasses), passive (alternate rows);\n";
+    s += "; depth 0-100, convergence 0-1000 (as Dolphin's), swap eyes\n";
+    s += std::format("stereo_mode = {}\nstereo_depth = {}\nstereo_convergence = {}\nstereo_swap_eyes = {}\n",
+                     kStereoModes[std::clamp(c.stereoMode, 0, 4)], c.stereoDepth, c.stereoConvergence, Bool(c.stereoSwapEyes));
     s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
     s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
     s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
@@ -500,6 +505,10 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "sdr_display_custom_gamma") c.sdrDisplayCustomGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
             else if (key == "free_look") c.freeLook = ParseBool(val);
             else if (key == "graphics_mods") c.graphicsMods = ParseBool(val);
+            else if (key == "stereo_mode") c.stereoMode = ParseName(val, kStereoModes, 5, 0);
+            else if (key == "stereo_depth") c.stereoDepth = std::clamp(atoi(val.c_str()), 0, 100);
+            else if (key == "stereo_convergence") c.stereoConvergence = std::clamp(atoi(val.c_str()), 0, 1000);
+            else if (key == "stereo_swap_eyes") c.stereoSwapEyes = ParseBool(val);
             else if (key == "free_look_control") c.freeLookControl = ParseName(val, kFreeLookControls, 3, 0);
             else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
             else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);

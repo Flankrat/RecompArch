@@ -7,6 +7,15 @@
     <!-- a GameCube save (.gci, .gcs, .sav) or memory card file into the game's saves (runtime/save_import.h) -->
     <string name="save_manager">Save Manager</string>
     <string name="graphics_mods">Graphics mods</string>
+    <string name="stereo_mode">Stereoscopic 3D</string>
+    <string name="stereo_sbs">Side-by-side</string>
+    <string name="stereo_tab">Top-and-bottom</string>
+    <string name="stereo_anaglyph">Anaglyph (red/cyan glasses)</string>
+    <string name="stereo_passive">Passive (alternate rows)</string>
+    <string name="stereo_depth">3D depth</string>
+    <string name="stereo_convergence">3D convergence</string>
+    <string name="stereo_swap_eyes">Swap eyes</string>
+    <string name="stereo_swap_eyes_about">Each eye gets the other\'s picture</string>
     <string name="graphics_mods_about">Dolphin\'s graphics mods: fixes and changes to what a game draws (bloom, depth of field, the HUD, effects at their original resolution). Which ones are on is picked in each game\'s settings.</string>
     <string name="graphics_mods_pick">This game\'s graphics mods</string>
     <string name="graphics_mods_pick_about">Turn Dolphin\'s graphics mods for this game on or off</string>

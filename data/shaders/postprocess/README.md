@@ -13,5 +13,7 @@ for Dolphin works too. More shaders can go in the `shaders` folder next to `conf
 (the app's files folder on Android); one there with the same name as one here is used instead.
 
 `default_pre_post_process.glsl` is the colour correction pass (Graphics > Advanced > Color
-Correction in Dolphin), not a shader to pick. Dolphin's `Anaglyph` and `Passive` shaders are
-not here: they need stereoscopic 3D, which RecompArch doesn't have yet.
+Correction in Dolphin), not a shader to pick. `Anaglyph/` and `Passive/` are Dolphin's
+stereoscopic 3D shaders: in those stereo modes the post-processing effect is picked from them
+(as Dolphin's), and they read both eyes' pictures (`SampleLayer(0)` / `SampleLayer(1)`). Your
+own go in `shaders/Anaglyph` or `shaders/Passive`.

@@ -34,8 +34,9 @@ struct PPOption
 };
 
 // The shaders to pick from (built-in and the user's, by name, sorted; not the colour
-// correction pass). Any thread.
-std::vector<std::string> PostProcess_ShaderList();
+// correction pass). Any thread. stereoMode (config.h stereoMode): in the Anaglyph (3) and
+// Passive (4) stereo modes, the shaders of that folder instead (Dolphin's Anaglyph / Passive)
+std::vector<std::string> PostProcess_ShaderList(int stereoMode = 0);
 // A shader's options with their values from postprocess.ini (else the shader's defaults),
 // in Dolphin's order (by name). Any thread.
 std::vector<PPOption> PostProcess_LoadOptions(const std::string& shader);
@@ -47,5 +48,7 @@ void PostProcess_OptionsChanged();
 
 // GPU thread, each frame before it is shown: the picture with the post-processing done (a
 // texture of the same size that this module owns), or src itself when there's nothing to do
-// (no shader, no colour correction, or the shader doesn't compile).
-GfxTexture* PostProcess_Apply(GfxTexture* src);
+// (no shader, no colour correction, or the shader doesn't compile). right: stereoscopic 3D in
+// the Anaglyph / Passive modes, the right eye's picture (src the left's): the effect is then
+// that mode's shader (Dolphin's dubois / horizontal when none is picked), reading both.
+GfxTexture* PostProcess_Apply(GfxTexture* src, GfxTexture* right = nullptr);

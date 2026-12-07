@@ -1,13 +1,16 @@
 # Dolphin's post-processing shaders (data/shaders/postprocess/*.glsl), built into the program:
 # postprocess_shaders.inc holds each one's name and text as bytes, for runtime/gx/postprocess.cpp
 # ({ "name", bytes, size }, ...). Made at configure time, and again when a shader changes.
-file(GLOB RECOMP_PP_SHADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/data/shaders/postprocess/*.glsl)
+# (and Dolphin's stereoscopic 3D ones in Anaglyph/ and Passive/, named "Anaglyph/dubois" ...)
+file(GLOB RECOMP_PP_SHADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/data/shaders/postprocess/*.glsl
+     ${CMAKE_SOURCE_DIR}/data/shaders/postprocess/Anaglyph/*.glsl ${CMAKE_SOURCE_DIR}/data/shaders/postprocess/Passive/*.glsl)
 list(SORT RECOMP_PP_SHADERS)
 set(RECOMP_PP_INC "")
 set(RECOMP_PP_TABLE "")
 set(i 0)
 foreach(f ${RECOMP_PP_SHADERS})
-    get_filename_component(name ${f} NAME_WE)
+    file(RELATIVE_PATH name ${CMAKE_SOURCE_DIR}/data/shaders/postprocess ${f})
+    string(REGEX REPLACE "\\.glsl$" "" name "${name}")
     file(READ ${f} hex HEX)
     string(LENGTH "${hex}" n)
     math(EXPR size "${n} / 2")

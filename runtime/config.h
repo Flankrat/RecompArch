@@ -87,6 +87,15 @@ struct Config
     // graphics mods (Dolphin's Enable Graphics Mods; gx/graphics_mods.h): the game's mods that are
     // turned on in its Properties > Graphics Mods act (off: none does, whatever is turned on)
     bool graphicsMods = false;
+    // stereoscopic 3D (Dolphin's Stereoscopy): 0 off, 1 side-by-side, 2 top-and-bottom, 3 anaglyph
+    // (red/cyan glasses: the post-processing effect is then one of Dolphin's Anaglyph shaders),
+    // 4 passive (alternate rows, for passive 3D screens: Dolphin's Passive shaders). Depth (0-100)
+    // and convergence (0-1000, the distance at the screen's plane) as Dolphin's, which multiplies
+    // them by its per-game percentages (100 here); swap eyes for a picture made the other way round
+    int stereoMode = 0;
+    int stereoDepth = 20;
+    int stereoConvergence = 20;
+    bool stereoSwapEyes = false;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

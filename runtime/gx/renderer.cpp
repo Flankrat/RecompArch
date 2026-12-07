@@ -300,13 +300,67 @@ static void UseEFB(const EfbTargets& t)
 static GfxTexture* EFBColorForReading();
 static GfxTexture* EFBDepthForReading();
 
+// ------------------------------------------------------------------ stereoscopic 3D
+// Dolphin's Stereoscopy (Graphics > Stereoscopy). Dolphin's EFB has two layers, one per eye, and
+// a geometry shader draws every triangle into both with a horizontal offset proportional to its
+// depth (GeometryShaderGen: pos.x += stereoparams[eye] * (pos.w - convergence), the offset only
+// for perspective projections, GeometryShaderManager). The backends here have no layered
+// targets or geometry shaders, so the same is done with two EFBs: each batch is drawn twice,
+// once into each eye's EFB with that eye's offset in the vertex shader (VSConstants pixelOffset
+// z / w); clears and format changes go to both; EFB copies and the XFB copy are made from both
+// (an EFB copy read as a texture then gives each eye its own copy, as Dolphin's layered copies);
+// what the CPU reads (peeks, copies into RAM, the bounding box) is the left eye's. The two XFB
+// pictures are put side by side, one above the other, or through Dolphin's Anaglyph / Passive
+// post-processing shaders when the frame is shown (StereoPresent).
+// The globals above (s_efbColor ...) are the selected eye's EFB; the other eye's waits in
+// s_otherEFB, and SelectEye swaps them.
+static int s_stereoMode = 0;            // what the renderer runs (config.h stereoMode when it last applied it)
+static int s_eye = 0;                   // the eye whose EFB the globals are
+static EfbTargets s_otherEFB;           // the other eye's EFB (none while off)
+static bool s_otherStale[2] = { true, true };
+static void SelectEye(int eye)
+{
+    if (eye == s_eye || !s_otherEFB.color) return;
+    EfbTargets cur{ s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy, s_efbColorResolved, s_efbDepthResolved };
+    bool stale[2] = { s_efbColorStale, s_efbDepthStale };
+    UseEFB(s_otherEFB);
+    s_efbColorStale = s_otherStale[0];
+    s_efbDepthStale = s_otherStale[1];
+    s_otherEFB = cur;
+    s_otherStale[0] = stale[0];
+    s_otherStale[1] = stale[1];
+    s_eye = eye;
+}
+// Runs f(eye) with each eye's EFB selected (only the left while off), then the left's again
+template <class F> static void ForEachEye(F f)
+{
+    const int eyes = s_otherEFB.color ? 2 : 1;
+    for (int e = 0; e < eyes; e++)
+    {
+        SelectEye(e);
+        f(e);
+    }
+    SelectEye(0);
+}
+// The eye's horizontal offset and the convergence for the vertex shader (Dolphin's
+// GeometryShaderManager::SetConstants: offsets only for perspective projections; its
+// stereo_depth = depth x 100% x 0.00001, stereo_convergence = convergence x 100% x 0.01)
+static void StereoParams(int eye, bool perspective, float& offset, float& convergence)
+{
+    const float depth = (float)g_config.stereoDepth * 100.0f * 0.00001f;
+    offset = perspective ? ((eye == 0) != g_config.stereoSwapEyes ? -depth : depth) : 0.0f;
+    convergence = (float)g_config.stereoConvergence * 100.0f * 0.01f;
+}
+
 static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static GfxShader* s_copyPS = nullptr;
+static GfxShader* s_blitPS = nullptr;
 static GfxShader* s_reinterpPS = nullptr;
 static int s_scale = 3;
 // settings that change while the game plays, applied between frames (end of this file)
 static void ApplyLiveSettings();
+static void ApplyStereo(bool remake = false);
 static bool s_packOn = false;     // the texture pack setting the renderer has applied
 static std::string s_packDir;
 
@@ -373,10 +427,16 @@ struct TexEntry
     // internal resolution's, 1, or a graphics mod's (graphics_mods.h scale)
     float copySX = 1.0f, copySY = 1.0f;
     std::string modName;                  // its name for graphics mods (only while one wants names)
+    // stereoscopic 3D: an EFB copy's right-eye copy (left: tex), and its texture-size view
+    GfxTexture* texR = nullptr;
+    GfxTexture* padTexR = nullptr;
+    uint32_t padSeqR = 0;
 };
 // The names of the textures the draw being set up uses, by map (GetTexture; empty: none or not
 // worked out), for graphics mods' texture targets (graphics_mods.h)
 static std::string s_texName[8];
+// ... and, for an EFB copy made in stereo, its right eye's (nullptr: the same for both eyes)
+static GfxTexture* s_texRight[8];
 static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h
 static std::unordered_map<uint32_t, TexEntry> s_efbCopies;   // key: dest address
 static uint32_t s_frame = 0;
@@ -512,6 +572,9 @@ static void ReleaseTex(TexEntry& e)
     Gfx_Release(e.padTex);
     e.padTex = nullptr;
     e.padW = e.padH = 0;
+    Gfx_Release(e.texR);
+    Gfx_Release(e.padTexR);
+    e.texR = e.padTexR = nullptr;
 }
 
 static void CreateTexture(TexEntry& e, uint32_t w, uint32_t h, uint32_t levels, const uint32_t* const* data, bool renderTarget)
@@ -543,27 +606,36 @@ static uint32_t s_copySeq = 0;   // counts EFB copies to textures
 // Handing out the bare copy stretched it over the whole texture (a 1.6x bigger ghost
 // image), so this keeps the copy in the top-left corner of a texture of the size read,
 // refreshed whenever the copy is redone.
-static GfxTexture* PaddedCopy(TexEntry& e, uint32_t w, uint32_t h)
+static GfxTexture* PaddedCopy(TexEntry& e, uint32_t w, uint32_t h, bool right = false)
 {
     uint32_t pw = (uint32_t)((float)w * e.copySX), ph = (uint32_t)((float)h * e.copySY);   // (the scale the copy was made at)
-    if (!e.padTex || e.padW != pw || e.padH != ph)
+    // (stereoscopic 3D: the right eye's copy has a view of its own, the same size)
+    GfxTexture*& pad = right ? e.padTexR : e.padTex;
+    uint32_t& padSeq = right ? e.padSeqR : e.padSeq;
+    if (!pad || e.padW != pw || e.padH != ph)
     {
-        Gfx_Release(e.padTex);
-        e.padTex = Gfx_CreateTexture(pw, ph, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+        Gfx_Release(pad);
+        pad = Gfx_CreateTexture(pw, ph, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
         // the part outside the copy is whatever was in RAM; black is the usual case
         const float zero[4] = { 0, 0, 0, 0 };
-        Gfx_ClearColor(e.padTex, zero);
-        e.padW = pw;
-        e.padH = ph;
-        e.padSeq = 0;
+        Gfx_ClearColor(pad, zero);
+        if (!right)
+        {
+            e.padW = pw;
+            e.padH = ph;
+            Gfx_Release(e.padTexR);   // (the right eye's view is remade at the new size)
+            e.padTexR = nullptr;
+        }
+        padSeq = 0;
     }
-    if (e.padSeq != e.copySeq)
+    if (padSeq != e.copySeq)
     {
         // copy the (scaled) EFB copy into the top-left corner, cut to the size read
-        Gfx_CopyTexture(e.padTex, 0, 0, e.tex, 0, 0, std::min(e.w, pw), std::min(e.h, ph));
-        e.padSeq = e.copySeq;
+        GfxTexture* src = right ? e.texR : e.tex;
+        Gfx_CopyTexture(pad, 0, 0, src, 0, 0, std::min(e.w, pw), std::min(e.h, ph));
+        padSeq = e.copySeq;
     }
-    return e.padTex;
+    return pad;
 }
 
 // ------------------------------------------------------------------ init
@@ -621,6 +693,8 @@ float4 ReinterpColor(float4 v)
 }
 )";
 static const char* kQuadHLSL2 = R"(
+// a texture drawn as it is, filtered (stereoscopic 3D: an eye's picture into its half)
+float4 psblit(V i) : SV_Target { return src.Sample(smp, i.uv); }
 float4 psreinterp(V i) : SV_Target { return ReinterpColor(src.Load(int3(i.pos.xy, 0))); }
 float4 pscopy(V i) : SV_Target
 {
@@ -760,6 +834,7 @@ static bool InitDevice()
     s_quadVS = QuadShader(GfxStage::Vertex, "vsmain");
     s_clearPS = QuadShader(GfxStage::Pixel, "psclear");
     s_copyPS = QuadShader(GfxStage::Pixel, "pscopy");
+    s_blitPS = QuadShader(GfxStage::Pixel, "psblit");
     s_reinterpPS = QuadShader(GfxStage::Pixel, "psreinterp");
     if (s_efbSamples > 1)
     {
@@ -779,6 +854,7 @@ void Renderer_Init()
     // (test aid: RECOMP_GRAPHICS_MODS=1 turns the setting on for this run)
     if (getenv("RECOMP_GRAPHICS_MODS")) g_config.graphicsMods = true;
     GraphicsMods_Load(g_config.graphicsMods);   // (graphics_mods.h; again when they change: ApplyLiveSettings)
+    ApplyStereo();   // (stereoscopic 3D from the first frame; again when it changes: ApplyLiveSettings)
     s_packOn = g_config.texturePack;
     s_packDir = g_config.texturePackDir;
     g_shaderMode = g_config.shaderMode;
@@ -1725,6 +1801,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     *outH = h;
     *hasMips = false;
     s_texName[map].clear();
+    s_texRight[map] = nullptr;
 
     // EFB copy at this address?
     auto ec = s_efbCopies.find(addr);
@@ -1735,10 +1812,12 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         {
             e.lastFrame = s_frame;
             e.hashedFrame = s_frame;
-            // read as the size it was copied at, or as part of a bigger texture
-            if ((uint32_t)((float)w * e.copySX) == e.w && (uint32_t)((float)h * e.copySY) == e.h)
-                return e.tex;
-            return PaddedCopy(e, w, h);
+            // read as the size it was copied at, or as part of a bigger texture (stereoscopic 3D:
+            // the right eye's copy too, for the right eye's draw)
+            const bool whole = (uint32_t)((float)w * e.copySX) == e.w && (uint32_t)((float)h * e.copySY) == e.h;
+            GfxTexture* left = whole ? e.tex : PaddedCopy(e, w, h);   // (first: it sets the view's size)
+            if (e.texR) s_texRight[map] = whole ? e.texR : PaddedCopy(e, w, h, true);
+            return left;
         }
         ReleaseTex(e);
         s_efbCopies.erase(ec);
@@ -2720,8 +2799,29 @@ static void Flush()
         gxstats::Count(GxCount::Batches);
         gxstats::Count(GxCount::VertexBytes, vbytes);
         gxstats::Count(GxCount::IndexBytes, s_indices.size() * 4);
-        DrawingIntoEFB();
-        Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
+        if (s_otherEFB.color)
+        {
+            // stereoscopic 3D (above: SelectEye): the batch into each eye's EFB, with that eye's
+            // offset (perspective projections only) and that eye's EFB copies as textures
+            const bool perspective = g_gx.xfregs[XF_PROJECTION + 6] == 0;
+            VSConstants& eyeVC = uber ? uvc.base : vc;
+            GfxTexture* leftTex[8];
+            memcpy(leftTex, draw.textures, sizeof(leftTex));
+            ForEachEye([&](int eye) {
+                StereoParams(eye, perspective, eyeVC.pixelOffset[2], eyeVC.pixelOffset[3]);
+                for (int m = 0; m < 8; m++) draw.textures[m] = eye && s_texRight[m] ? s_texRight[m] : leftTex[m];
+                SetEFBTarget();
+                DrawingIntoEFB();
+                Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
+            });
+            memcpy(draw.textures, leftTex, sizeof(leftTex));
+            SetEFBTarget();
+        }
+        else
+        {
+            DrawingIntoEFB();
+            Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
+        }
     }
     if (!uber || waitedOut) RememberPipeline(vk, pk, draw);   // (its own pipeline, for next time)
     s_drawCalls++;
@@ -3102,17 +3202,21 @@ static void ReinterpretEFB(uint32_t pf)
     if (rgb8(old) && pf == 1) type = 0;
     else if (old == 1 && rgb8((int)pf)) type = 1;
     else return;
-    SetTarget(nullptr, nullptr);
-    Gfx_CopyTexture(s_efbColorCopy, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
     UtilCB cb{};
     cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
     cb.iparams[0] = type;
+    // (stereoscopic 3D: each eye's EFB)
+    ForEachEye([&](int) {
+        SetTarget(nullptr, nullptr);
+        Gfx_CopyTexture(s_efbColorCopy, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
+        SetEFBTarget();
+        Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
+        Gfx_SetScissor(0, 0, EFB_W * s_scale, EFB_H * s_scale);
+        // (anti-aliasing: once per sample, from the multisampled snapshot)
+        if (s_efbSamples > 1) DrawQuad(s_reinterpMSPS, cb, GfxWrite_All, false, s_efbColorCopy, nullptr);
+        else DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+    });
     SetEFBTarget();
-    Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
-    Gfx_SetScissor(0, 0, EFB_W * s_scale, EFB_H * s_scale);
-    // (anti-aliasing: once per sample, from the multisampled snapshot)
-    if (s_efbSamples > 1) DrawQuad(s_reinterpMSPS, cb, GfxWrite_All, false, s_efbColorCopy, nullptr);
-    else DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
 }
 
 static void ClearEFB(int x0, int y0, int x1, int y1)
@@ -3144,12 +3248,16 @@ static void ClearEFB(int x0, int y0, int x1, int y1)
     if (PixelFormat() != 1) cb.color[3] = 1.0f;   // (no alpha: it reads as opaque)
     cb.params[0] = (float)z / 16777216.0f;
     cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-    SetEFBTarget();
-    Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
-    Gfx_SetScissor(x0 * s_scale, y0 * s_scale, x1 * s_scale, y1 * s_scale);
     uint8_t mask = (colorUpd ? GfxWrite_RGB : 0) | (alphaUpd ? GfxWrite_A : 0);
     if (PixelFormat() != 1 && colorUpd) mask |= GfxWrite_A;   // keep alpha at 1 in formats without alpha
-    DrawQuad(s_clearPS, cb, mask, zUpd);
+    // (stereoscopic 3D: each eye's EFB)
+    ForEachEye([&](int) {
+        SetEFBTarget();
+        Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
+        Gfx_SetScissor(x0 * s_scale, y0 * s_scale, x1 * s_scale, y1 * s_scale);
+        DrawQuad(s_clearPS, cb, mask, zUpd);
+    });
+    SetEFBTarget();
 }
 
 // Frames the player sees: a new display copy (or an XFB the CPU wrote) counts once per VI
@@ -3175,6 +3283,8 @@ static void CountShown()
 }
 
 static GfxTexture* s_xfbTex = nullptr;
+static GfxTexture* s_xfbTexR = nullptr;   // stereoscopic 3D: the right eye's
+static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right);
 int g_screenshotEvery = 0;   // frames between automatic screenshots (0 = off)
 uint32_t g_screenshotStart = 0;
 
@@ -3280,7 +3390,8 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     if (!s_ramXfbTex) return;
     Gfx_UpdateTexture(s_ramXfbTex, rgba.data(), w * 4);
     gxstats::Count(GxCount::TexturesUploaded);
-    s_shownTex = PostProcess_Apply(s_ramXfbTex);   // (as a frame the GPU drew: the XFB copy below)
+    // (as a frame the GPU drew: the XFB copy below; in stereo the same picture for both eyes)
+    s_shownTex = StereoPresent(s_ramXfbTex, s_otherEFB.color ? s_ramXfbTex : nullptr);
     Gfx_Present(s_shownTex, 0, 0, 1, 1, 1);
     g_framesPresented++;
     CountShown();
@@ -3539,11 +3650,29 @@ static void DoEFBCopy()
         Gfx_SetViewport(0, 0, (float)w, (float)h);
         Gfx_SetScissor(0, 0, (int)w, (int)h);
         DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+        // stereoscopic 3D: the right eye's picture from its EFB too
+        if (s_otherEFB.color)
+        {
+            if (!s_xfbTexR || s_xfbTexR->w != w || s_xfbTexR->h != h)
+            {
+                Gfx_Release(s_xfbTexR);
+                s_xfbTexR = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+            }
+            SelectEye(1);
+            SetTarget(nullptr, nullptr);
+            if (s_efbSamples > 1) EFBColorForReading();
+            SetTarget(s_xfbTexR, nullptr);
+            Gfx_SetViewport(0, 0, (float)w, (float)h);
+            Gfx_SetScissor(0, 0, (int)w, (int)h);
+            DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+            SelectEye(0);
+        }
         EFBPeek_FrameEnd();
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
         // the post-processing shader and colour correction (postprocess.h): on what is shown and
-        // in every kind of screenshot, as Dolphin's
-        s_shownTex = PostProcess_Apply(s_xfbTex);
+        // in every kind of screenshot, as Dolphin's; in stereo the two eyes' pictures put together
+        // first (StereoPresent)
+        s_shownTex = StereoPresent(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
         Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
         g_framesPresented++;
         CountShown();
@@ -3637,6 +3766,32 @@ static void DoEFBCopy()
             Gfx_SetViewport(0, 0, (float)rw, (float)rh);
             Gfx_SetScissor(0, 0, (int)rw, (int)rh);
             DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+            // stereoscopic 3D: the right eye's copy from its EFB too (as Dolphin's layered copy)
+            if (s_otherEFB.color)
+            {
+                if (!e.texR || e.texR->w != rw || e.texR->h != rh)
+                {
+                    Gfx_Release(e.texR);
+                    e.texR = Gfx_CreateTexture(rw, rh, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+                }
+                SelectEye(1);
+                SetTarget(nullptr, nullptr);
+                if (s_efbSamples > 1)
+                {
+                    if (depthSrc) EFBDepthForReading();
+                    else EFBColorForReading();
+                }
+                SetTarget(e.texR, nullptr);
+                Gfx_SetViewport(0, 0, (float)rw, (float)rh);
+                Gfx_SetScissor(0, 0, (int)rw, (int)rh);
+                DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+                SelectEye(0);
+            }
+            else if (e.texR)
+            {
+                Gfx_Release(e.texR);
+                e.texR = nullptr;
+            }
             // remember the RAM content so later CPU-side uploads invalidate the copy
             static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
             e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
@@ -3753,6 +3908,68 @@ uint32_t EFB_Read32(uint32_t ea)
 
 void EFB_Write32(uint32_t, uint32_t) { gxstats::Count(GxCount::EfbPokes); }
 
+// The picture shown (and saved in screenshots): the post-processing of the XFB, or in stereo
+// (right non-null) the two eyes' pictures put together as Dolphin's Presenter does:
+//   side-by-side / top-and-bottom: each eye squeezed into its half (Dolphin's
+//     ConvertStereoRectangle), then the post-processing over the whole (Dolphin runs it per eye
+//     into each half: the same for effects that work pixel by pixel)
+//   anaglyph / passive: the post-processing effect is one of Dolphin's Anaglyph / Passive
+//     shaders, which read both eyes (SampleLayer: postprocess.h)
+static GfxTexture* s_stereoOut = nullptr;
+static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right)
+{
+    if (!right || !s_blitPS) return PostProcess_Apply(left);
+    if (s_stereoMode == 3 || s_stereoMode == 4) return PostProcess_Apply(left, right);
+    if (!s_stereoOut || s_stereoOut->w != left->w || s_stereoOut->h != left->h)
+    {
+        Gfx_Release(s_stereoOut);
+        s_stereoOut = Gfx_CreateTexture(left->w, left->h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+        if (!s_stereoOut) return PostProcess_Apply(left);
+    }
+    SetTarget(s_stereoOut, nullptr);
+    const float w = (float)left->w, h = (float)left->h;
+    Gfx_SetScissor(0, 0, (int)w, (int)h);
+    for (int eye = 0; eye < 2; eye++)
+    {
+        UtilCB cb{};
+        cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+        cb.uv[0] = 0; cb.uv[1] = 0; cb.uv[2] = 1; cb.uv[3] = 1;
+        if (s_stereoMode == 2) Gfx_SetViewport(0, eye * h / 2, w, h / 2);   // (top-and-bottom: left on top)
+        else Gfx_SetViewport(eye * w / 2, 0, w / 2, h);
+        DrawQuad(s_blitPS, cb, GfxWrite_All, false, eye ? right : left, nullptr);
+    }
+    return PostProcess_Apply(s_stereoOut);
+}
+
+// Stereoscopic 3D turned on, off or to another mode (or the EFB made again: ResizeEFB): the
+// right eye's EFB made or dropped, at the EFB's size and samples. EFB copies made before keep a
+// single copy (both eyes) until the game makes them again.
+static void ApplyStereo(bool remake)
+{
+    int mode = std::clamp(g_config.stereoMode, 0, 4);
+    // (test aid: RECOMP_STEREO=1..4 for this run)
+    static const char* test = getenv("RECOMP_STEREO");
+    if (test) mode = g_config.stereoMode = std::clamp(atoi(test), 0, 4);   // (the setting too: postprocess.cpp reads it)
+    if (mode == s_stereoMode && !remake) return;
+    SelectEye(0);
+    if ((mode == 0) != (s_stereoMode == 0) || remake)
+    {
+        for (GfxTexture* o : { s_otherEFB.color, s_otherEFB.colorCopy, s_otherEFB.depth, s_otherEFB.depthCopy,
+                               s_otherEFB.colorResolved, s_otherEFB.depthResolved })
+            Gfx_Release(o);
+        s_otherEFB = {};
+        s_otherStale[0] = s_otherStale[1] = true;
+        if (mode != 0 && s_efbColor && !MakeEFB(s_efbColor->w, s_efbColor->h, s_efbSamples, s_otherEFB))
+        {
+            LOG_WARN("GX: no second EFB for stereoscopic 3D (out of video memory?): off");
+            mode = 0;
+        }
+    }
+    static const char* const kNames[] = { "off", "side-by-side", "top-and-bottom", "anaglyph", "passive" };
+    if (mode != s_stereoMode) LOG_INFO("GX: stereoscopic 3D {}", kNames[mode]);
+    s_stereoMode = mode;
+}
+
 // ------------------------------------------------------------------ live settings
 // Internal resolution and texture packs change while the game plays, as in Dolphin (they
 // needed a restart before). Called on this thread after each presented frame, so nothing is
@@ -3776,8 +3993,10 @@ static void ResizeEFB(int scale)
         SetEFBTarget();
         return;
     }
+    SelectEye(0);
     for (GfxTexture* o : { s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy, s_efbColorResolved, s_efbDepthResolved }) Gfx_Release(o);
     UseEFB(t);
+    if (s_stereoMode) ApplyStereo(true);   // (the right eye's EFB at the new size too)
     for (auto& [addr, e] : s_efbCopies) ReleaseTex(e);
     s_efbCopies.clear();
     PoolClear();   // (the EFB copies' textures were at the old resolution)
@@ -3829,6 +4048,7 @@ static void LiveTestSteps()
 static void ApplyLiveSettings()
 {
     LiveTestSteps();
+    ApplyStereo();
     // graphics mods turned on or off (the setting, or the game's graphic_mods.json: looked at
     // twice a second): loaded again, and every texture decoded again, so each gets its name if a
     // mod now wants names (EFB copies have none: they stay)

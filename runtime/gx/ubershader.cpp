@@ -317,6 +317,7 @@ VSOut main(VSIn v)
     o.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;
     o.pos.xy *= depthp.zw;
     o.pos.xy += pixelOffset.xy * o.pos.w;
+    o.pos.x += pixelOffset.z * (o.pos.w - pixelOffset.w);   // (stereoscopic 3D: shadergen.cpp)
     return o;
 }
 )";
