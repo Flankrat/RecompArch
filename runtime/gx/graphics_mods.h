@@ -2,7 +2,8 @@
 // Graphics mods, as Dolphin's (VideoCommon/GraphicsModSystem): small JSON mods that pick out
 // things the game draws (a texture drawn with, an EFB copy of a size and format, 2D or 3D
 // projections) and do something to them: skip drawing them, move or scale them, make an EFB
-// copy at another resolution, or log them. Dolphin ships mods that remove or fix bloom,
+// copy at another resolution, run shaders of their own over an EFB copy (custom_pipeline), or
+// log them. Dolphin ships mods that remove or fix bloom,
 // depth of field and HUDs for many games (data/graphic_mods, built in); players can add their
 // own in Dolphin's format.
 //
@@ -20,6 +21,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -31,7 +33,7 @@ struct GraphicsModInfo
     std::string path;          // its metadata.json, relative to its root (with "/")
     std::string title, author, description;
     bool enabled = false;
-    // what it does that RecompArch doesn't do yet (Dolphin's custom_pipeline action): "" none
+    // what it does that RecompArch doesn't do yet (an action it doesn't know): "" none
     std::string unsupported;
     // none of the groups it acts on is named by this game's mods (Dolphin's "All Games" mods act
     // on the groups a game's own mod names): it has nothing to do in this game
@@ -68,3 +70,21 @@ void GraphicsMods_Projection(bool orthographic, const std::string* const* names,
 // it; scaledW / scaledH come in as the size it would be made at and may be changed (scale)
 bool GraphicsMods_BeforeEFB(uint32_t width, uint32_t height, uint32_t format, uint32_t& scaledW, uint32_t& scaledH);
 // (XFB targets are read, as Dolphin's, but none of Dolphin's actions does anything with them)
+
+// A material of Dolphin's custom_pipeline action (its MaterialResource for a post-EFB material,
+// Assets/MaterialAsset + ShaderAsset): a shader in Dolphin's custom shader format run over an
+// EFB copy, the copy as samp0, writing the new copy. Its properties are uniforms after Dolphin's
+// built-in ones (source_resolution ... efb_scale), 16 bytes each; then the next material in the
+// chain, run over this one's result (Dolphin's next_material_asset: a blur's second direction).
+struct GraphicsModMaterial
+{
+    std::string key;             // which mod and material: the compiled shaders are kept under it
+    std::string uniforms;        // the properties' declarations, inside the uniform block
+    std::vector<uint8_t> values; // their values, packed as the block has them
+    std::string pixel;           // the shader's process_fragment (Dolphin's pixel_shader file)
+    std::string vertex;          // its process_vertex ("": Dolphin's default, the copy as it is)
+    std::shared_ptr<const GraphicsModMaterial> next;
+};
+// The materials to run, in order, over the EFB copy of this size and format just made (Dolphin's
+// AfterEFB, TextureCacheBase::ApplyMaterialToCacheEntry), each with its chain: none for most copies
+const std::vector<const GraphicsModMaterial*>& GraphicsMods_AfterEFB(uint32_t width, uint32_t height, uint32_t format);

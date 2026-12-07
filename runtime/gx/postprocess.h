@@ -18,6 +18,7 @@
 #include <vector>
 
 struct GfxTexture;
+struct GraphicsModMaterial;
 
 // One option of a shader, as its [configuration] declares it (Dolphin's
 // PostProcessingConfiguration::ConfigurationOption)
@@ -52,3 +53,9 @@ void PostProcess_OptionsChanged();
 // the Anaglyph / Passive modes, the right eye's picture (src the left's): the effect is then
 // that mode's shader (Dolphin's dubois / horizontal when none is picked), reading both.
 GfxTexture* PostProcess_Apply(GfxTexture* src, GfxTexture* right = nullptr);
+
+// GPU thread: draws src into dst (same size) with a graphics mod's material (graphics_mods.h,
+// Dolphin's custom_pipeline; TextureCacheBase::ApplyMaterialToCacheEntry), its shaders made
+// from Dolphin's custom shader format as the post-processing shaders are. efbScale: the internal
+// resolution's multiple (Dolphin's efb_scale). false: its shaders don't compile (in the log once).
+bool PostProcess_DrawMaterial(const GraphicsModMaterial& m, GfxTexture* src, GfxTexture* dst, uint32_t efbScale);

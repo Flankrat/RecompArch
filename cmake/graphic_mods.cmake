@@ -1,9 +1,12 @@
-# Dolphin's graphics mods (data/graphic_mods: each mod's metadata.json and <game ID>.txt files),
+# Dolphin's graphics mods (data/graphic_mods: each mod's metadata.json and <game ID>.txt files,
+# and the custom_pipeline mods' assets: .rastershader / .rastermaterial JSON and .glsl shaders),
 # built into the program: graphic_mods.inc holds each file's path (relative to data/graphic_mods,
 # with "/") and bytes, for runtime/gx/graphics_mods.cpp ({ "path", bytes, size }, ...). Made at
 # configure time, and again when a file changes.
 file(GLOB_RECURSE RECOMP_GM_FILES CONFIGURE_DEPENDS
-     ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.json ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.txt)
+     ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.json ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.txt
+     ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.glsl ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.rastershader
+     ${CMAKE_SOURCE_DIR}/data/graphic_mods/*.rastermaterial)
 list(SORT RECOMP_GM_FILES)
 set(RECOMP_GM_INC "")
 set(RECOMP_GM_TABLE "")

@@ -14,6 +14,7 @@
 #include "postprocess.h"
 #include "gfx.h"
 #include "glsl_hlsl.h"
+#include "graphics_mods.h"
 #include "../config.h"
 #include "../log.h"
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
@@ -700,4 +701,137 @@ GfxTexture* PostProcess_Apply(GfxTexture* src, GfxTexture* right)
         Draw(*user, s_constants, from, out, fromR);
     }
     return out;
+}
+
+// ------------------------------------------------------------------ graphics mods' materials
+
+namespace
+{
+// Dolphin's GeneratePostProcessUniformOutput: the built-in values, then the material's properties
+std::string MaterialBlock(const GraphicsModMaterial& m)
+{
+    return "UBO_BINDING(std140, 1) uniform PSBlock {\n"
+           "\tvec4 source_resolution;\n\tvec4 target_resolution;\n\tvec4 window_resolution;\n\tvec4 source_region;\n"
+           "\tint source_layer;\n\tint source_layer_pad1;\n\tint source_layer_pad2;\n\tint source_layer_pad3;\n"
+           "\tuint time;\n\tuint time_pad1;\n\tuint time_pad2;\n\tuint time_pad3;\n"
+           "\tint graphics_api;\n\tint graphics_api_pad1;\n\tint graphics_api_pad2;\n\tint graphics_api_pad3;\n"
+           "\tuint efb_scale;\n\tuint efb_scale_pad1;\n\tuint efb_scale_pad2;\n\tuint efb_scale_pad3;\n" +
+           m.uniforms + "};\n";
+}
+
+// Dolphin's GeneratePostProcessingVertexShader (no geometry shader; the backends flip what Vulkan
+// needs themselves, as for the other utility quads)
+std::string MaterialVertexShader(const GraphicsModMaterial& m)
+{
+    std::string s = kShaderHeader + MaterialBlock(m);
+    s += "#define HAS_COLOR_0 0\n#define HAS_COLOR_1 0\n#define HAS_NORMAL 0\n#define HAS_BINORMAL 0\n#define HAS_TANGENT 0\n"
+         "#define HAS_TEXTURE_COORD_0 1\n";
+    for (int i = 1; i < 8; i++) s += std::format("#define HAS_TEXTURE_COORD_{} 0\n", i);
+    s += "struct DolphinVertexInput\n{\n\tvec4 position;\n\tvec3 texture_coord_0;\n};\n\n"
+         "struct DolphinVertexOutput\n{\n\tvec4 position;\n\tvec3 texture_coord_0;\n};\n\n"
+         "void dolphin_process_emulated_vertex(in DolphinVertexInput vertex_input, out DolphinVertexOutput vertex_output)\n{\n"
+         "\tvertex_output.position = vertex_input.position;\n\tvertex_output.texture_coord_0 = vertex_input.texture_coord_0;\n}\n";
+    if (m.vertex.empty())
+        s += "void process_vertex(in DolphinVertexInput vertex_input, out DolphinVertexOutput vertex_output)\n{\n"
+             "\tdolphin_process_emulated_vertex(vertex_input, vertex_output);\n}\n";
+    else
+        s += m.vertex + "\n";
+    s += "VARYING_LOCATION(0) out vec3 v_tex0;\n"
+         "void main()\n{\n\tDolphinVertexInput vertex_input;\n"
+         "\tvec3 vert = vec3(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2), 0.0f);\n"
+         "\tvertex_input.position = vec4(vert.xy * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);\n"
+         "\tvertex_input.texture_coord_0 = vec3(source_region.xy + (source_region.zw * vert.xy), 0.0f);\n"
+         "\tDolphinVertexOutput vertex_output;\n\tprocess_vertex(vertex_input, vertex_output);\n"
+         "\tgl_Position = vertex_output.position;\n\tv_tex0 = vertex_output.texture_coord_0;\n}\n";
+    return s;
+}
+
+// Dolphin's GeneratePostProcessingPixelShader, with samp0 a sampler2D: Dolphin's is a
+// sampler2DArray read with (x, y, layer) coordinates, so the calls take those and drop the layer,
+// as the post-processing shaders' header does (kPixelHeader)
+std::string MaterialPixelShader(const GraphicsModMaterial& m)
+{
+    std::string s = kShaderHeader + MaterialBlock(m);
+    s += "SAMPLER_BINDING(0) uniform sampler2D samp0;\n"
+         "VARYING_LOCATION(0) in float3 v_tex0;\n"
+         "FRAGMENT_OUTPUT_LOCATION(0) out vec4 ocol0;\n"
+         "float4 _pp_texture(sampler2D s, float3 c) { return texture(s, c.xy); }\n"
+         "float4 _pp_texture(sampler2D s, float2 c) { return texture(s, c); }\n"
+         "float4 _pp_textureLod(sampler2D s, float3 c, float l) { return textureLod(s, c.xy, l); }\n"
+         "float4 _pp_textureLod(sampler2D s, float2 c, float l) { return textureLod(s, c, l); }\n"
+         "float4 _pp_texelFetch(sampler2D s, int3 c, int l) { return texelFetch(s, c.xy, l); }\n"
+         "float4 _pp_texelFetch(sampler2D s, int2 c, int l) { return texelFetch(s, c, l); }\n"
+         "int3 _pp_textureSize(sampler2D s, int l) { return int3(textureSize(s, l), 1); }\n"
+         "#define texture(s, c) _pp_texture(s, c)\n"
+         "#define textureLod(s, c, l) _pp_textureLod(s, c, l)\n"
+         "#define texelFetch(s, c, l) _pp_texelFetch(s, c, l)\n"
+         "#define textureSize(s, l) _pp_textureSize(s, l)\n"
+         "struct DolphinFragmentInput\n{\n\tvec3 tex0;\n\n};\n\n"
+         "struct DolphinFragmentOutput\n{\n\tvec4 main;\n};\n\n"
+         "void dolphin_process_emulated_fragment(in DolphinFragmentInput frag_input, out DolphinFragmentOutput frag_output)\n{\n"
+         "\tfrag_output.main = texture(samp0, frag_input.tex0);\n}\n";
+    s += m.pixel + "\n";
+    s += "void main()\n{\n\tDolphinFragmentInput frag_input;\n\tfrag_input.tex0 = v_tex0;\n"
+         "\tDolphinFragmentOutput frag_output;\n\tprocess_fragment(frag_input, frag_output);\n\tocol0 = frag_output.main;\n}\n";
+    return s;
+}
+
+struct MaterialShaders
+{
+    GfxShader* vs = nullptr;
+    GfxShader* ps = nullptr;
+};
+std::unordered_map<std::string, MaterialShaders> s_materials;   // by GraphicsModMaterial::key (null: doesn't compile)
+std::vector<uint8_t> s_materialConstants;
+}   // namespace
+
+bool PostProcess_DrawMaterial(const GraphicsModMaterial& m, GfxTexture* src, GfxTexture* dst, uint32_t efbScale)
+{
+    auto it = s_materials.find(m.key);
+    if (it == s_materials.end())
+    {
+        // (compiled the first time; the game's time stands still meanwhile, as for its own shaders)
+        GuestTimeFreeze freeze;
+        MaterialShaders sh;
+        sh.ps = Compile(GfxStage::Pixel, MaterialPixelShader(m), "graphics mod material " + m.key);
+        sh.vs = sh.ps ? Compile(GfxStage::Vertex, MaterialVertexShader(m), "graphics mod material " + m.key + " (vertex shader)") : nullptr;
+        if (!sh.vs) sh.ps = nullptr;   // (both or neither; shaders are kept for the program's life)
+        if (sh.ps) LOG_INFO("graphics mods: material {} ready", m.key);
+        it = s_materials.emplace(m.key, sh).first;
+    }
+    if (!it->second.ps) return false;
+    // the uniforms as Dolphin's ApplyMaterialToCacheEntry fills them: the source and the target
+    // are the copy's size (it's drawn over in place), the whole of it, layer 0, no time
+    struct
+    {
+        float sourceRes[4], targetRes[4], windowRes[4], sourceRect[4];
+        int32_t layer[4];
+        uint32_t time[4];
+        int32_t api[4];
+        uint32_t efbScale[4];
+    } u{};
+    const float w = (float)src->w, h = (float)src->h;
+    const float res[4] = { w, h, 1.0f / w, 1.0f / h };
+    memcpy(u.sourceRes, res, sizeof(res));
+    memcpy(u.targetRes, res, sizeof(res));
+    memcpy(u.windowRes, res, sizeof(res));
+    u.sourceRect[2] = u.sourceRect[3] = 1.0f;
+    u.efbScale[0] = efbScale;
+    s_materialConstants.resize(sizeof(u) + m.values.size());
+    memcpy(s_materialConstants.data(), &u, sizeof(u));
+    if (!m.values.empty()) memcpy(s_materialConstants.data() + sizeof(u), m.values.data(), m.values.size());
+    Gfx_SetRenderTarget(dst, nullptr);
+    Gfx_SetViewport(0, 0, (float)dst->w, (float)dst->h);
+    Gfx_SetScissor(0, 0, (int)dst->w, (int)dst->h);
+    GfxDraw d;
+    d.vs = it->second.vs;
+    d.ps = it->second.ps;
+    d.topology = GfxTopology::QuadStrip;
+    d.depth.func = 7;
+    d.vsConstants = s_materialConstants.data();
+    d.vsConstantsSize = (uint32_t)s_materialConstants.size();
+    d.numTextures = 1;
+    d.textures[0] = src;   // (a point sampler, as Dolphin's)
+    Gfx_DrawQuad(d);
+    return true;
 }

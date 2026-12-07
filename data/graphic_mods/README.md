@@ -13,10 +13,11 @@ names). They are built into the program (`cmake/graphic_mods.cmake` makes
 - The "All Games" mods have no groups of their own: they act on the groups (Bloom, DOF, HUD)
   that the game's own mods name.
 
-Left out: the four mods made only of Dolphin's `custom_pipeline` action (All Games Blurred
-Bloom, All Games Blurred DOF, De Blob / De Blob 2 Bloom Blurred), which need Dolphin's custom
-shader materials; RecompArch doesn't have those yet. Only each mod's `metadata.json` and
-`.txt` files are here.
+The four mods made of Dolphin's `custom_pipeline` action (All Games Blurred Bloom, All Games
+Blurred DOF, De Blob / De Blob 2 Bloom Blurred) also have their assets here: the
+`.rastershader` / `.rastermaterial` JSON files and the `.glsl` shaders, which run over the EFB
+copies the mod picks (Dolphin's post-EFB materials). Everything else is each mod's
+`metadata.json` and `.txt` files.
 
 Players' own mods go in the game's folder, `graphic_mods/` (laid out as Dolphin's
 `Load/GraphicMods`), and Dolphin's own user folder `Load/GraphicMods` is read too. Which ones

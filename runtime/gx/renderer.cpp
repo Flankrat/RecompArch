@@ -3794,6 +3794,33 @@ static void DoEFBCopy()
                 Gfx_Release(e.texR);
                 e.texR = nullptr;
             }
+            // graphics mods' custom_pipeline (Dolphin's AfterEFB and ApplyMaterialToCacheEntry): each
+            // material of the copy's mods drawn over it, then the next of its chain over that. The
+            // result goes to another texture (one can't be read and drawn into at once), which then
+            // takes the copy's place; the old one goes back to the pool for the next pass.
+            for (const GraphicsModMaterial* first : GraphicsMods_AfterEFB(tw, th, GXTex_CopyTexFormat(fmt)))
+                for (const GraphicsModMaterial* m = first; m; m = m->next.get())
+                {
+                    GfxTexture* out = PoolTake(rw, rh, 1, GfxTex_RenderTarget);
+                    if (!out) out = Gfx_CreateTexture(rw, rh, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+                    if (!out) break;
+                    if (!PostProcess_DrawMaterial(*m, e.tex, out, (uint32_t)s_scale))
+                    {
+                        PoolPut(out);
+                        break;   // (its shaders don't compile: the copy stays as it was)
+                    }
+                    std::swap(e.tex, out);
+                    if (e.pooled) PoolPut(out);
+                    else Gfx_Release(out);
+                    e.pooled = true;
+                    // (stereoscopic 3D: the right eye's copy the same way)
+                    if (e.texR)
+                        if (GfxTexture* outR = Gfx_CreateTexture(rw, rh, 1, GfxFormat::RGBA8, GfxTex_RenderTarget))
+                        {
+                            if (PostProcess_DrawMaterial(*m, e.texR, outR, (uint32_t)s_scale)) std::swap(e.texR, outR);
+                            Gfx_Release(outR);
+                        }
+                }
             // remember the RAM content so later CPU-side uploads invalidate the copy
             static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
             e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);

@@ -2,7 +2,8 @@
 // Graphics mods (graphics_mods.h), following Dolphin's VideoCommon/GraphicsModSystem: its mod
 // and group files (Config/GraphicsMod.cpp, GraphicsModGroup.cpp, GraphicsTarget.cpp), its
 // manager that ties each feature's action to its group's targets (Runtime/GraphicsModManager.cpp)
-// and its actions (Runtime/Actions: skip, move, scale, print).
+// and its actions (Runtime/Actions: skip, move, scale, print, custom_pipeline; the last one's
+// materials from the mod's assets as Assets/MaterialAsset.cpp and ShaderAsset.cpp read them).
 #include "graphics_mods.h"
 #include "../config.h"
 #include "../game_folder.h"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <format>
 #include <fstream>
 #include <map>
@@ -143,6 +145,8 @@ struct Feature
 struct Mod
 {
     std::string source, path;
+    json assets;                                     // its "assets" (custom_pipeline's materials and shaders)
+    std::function<std::string(const std::string&)> read;   // a file of its root, by path relative to it
     std::string title, author, description;
     std::vector<std::pair<std::string, std::vector<Target>>> groups;
     std::vector<Feature> features;
@@ -249,6 +253,7 @@ bool ParseMod(const std::string& text, Mod& m)
                 return false;
             m.features.push_back({ f["group"], f["action"], f.contains("action_data") ? f["action_data"] : json() });
         }
+    if (j.contains("assets") && j["assets"].is_array()) m.assets = j["assets"];
     return true;
 }
 
@@ -281,6 +286,7 @@ std::vector<Mod> LoadMods(const std::string& gameId, const fs::path& gameFolder)
             }
             m.source = root.source;
             m.path = path;
+            m.read = [root](const std::string& rel) { return root.Read(rel); };
             if (m.title.empty()) m.title = path.substr(0, path.find('/'));
             if (profile.contains("mods") && profile["mods"].is_array())
                 for (const json& p : profile["mods"])
@@ -299,22 +305,147 @@ std::vector<Mod> LoadMods(const std::string& gameId, const fs::path& gameFolder)
 
 struct Action
 {
-    enum Kind { Skip, Move, Scale, Print } kind;
+    enum Kind { Skip, Move, Scale, Print, CustomPipeline } kind;
     float x = 0, y = 0, z = 0;   // move: the offset; scale: the factors (missing: 0, as Dolphin's)
     std::string mod;             // (for the print action's lines)
+    std::shared_ptr<const GraphicsModMaterial> material;   // custom_pipeline: its first material
 };
 
 const char* Unsupported(const std::string& action)
 {
-    if (action == "skip" || action == "move" || action == "scale" || action == "print") return nullptr;
-    if (action == "custom_pipeline") return "custom shaders (Dolphin's custom_pipeline), not in RecompArch yet";
+    if (action == "skip" || action == "move" || action == "scale" || action == "print" || action == "custom_pipeline")
+        return nullptr;
     return "an action RecompArch doesn't know";
 }
 
-std::unique_ptr<Action> MakeAction(const Feature& f, const std::string& mod)
+// ---- custom_pipeline's materials (Dolphin's MaterialAsset / RasterSurfaceShaderAsset) ----
+
+// An asset of the mod by name: its "data" (file names relative to the mod's folder), or null
+const json* Asset(const Mod& m, const std::string& name)
+{
+    for (const json& a : m.assets)
+        if (a.is_object() && a.value("name", "") == name && a.contains("data") && a["data"].is_object()) return &a["data"];
+    return nullptr;
+}
+
+// A file an asset names, relative to the mod's folder ("../../All Games Blurred Bloom/...": the
+// De Blob mods share the All Games ones'), read from the mod's root
+std::string AssetFile(const Mod& m, const json& data, const char* key)
+{
+    if (!data.contains(key) || !data[key].is_string()) return {};
+    const std::string dir = m.path.substr(0, m.path.rfind('/') + 1);
+    const std::string rel = fs::path(dir + data[key].get<std::string>()).lexically_normal().generic_string();
+    return m.read(rel);
+}
+
+// How many 4-byte parts a property type has, and the GLSL type of each (Dolphin's ShaderProperty:
+// int, int2-4, float, float2-4, rgb, rgba, bool); 0: not a type Dolphin has
+uint32_t PropertyParts(const std::string& type, const char*& glsl)
+{
+    if (type == "bool") { glsl = "bool"; return 1; }
+    if (type == "int") { glsl = "int"; return 1; }
+    if (type == "float") { glsl = "float"; return 1; }
+    if (type == "rgb") { glsl = "float"; return 3; }
+    if (type == "rgba") { glsl = "float"; return 4; }
+    if (type.size() == 4 && type.starts_with("int") && type[3] >= '2' && type[3] <= '4') { glsl = "int"; return type[3] - '0'; }
+    if (type.size() == 6 && type.starts_with("float") && type[5] >= '2' && type[5] <= '4') { glsl = "float"; return type[5] - '0'; }
+    return 0;
+}
+
+// One material and the chain after it (depth: how far down the chain, against loops)
+std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::string& name, int depth, std::string& why)
+{
+    if (depth > 8)
+    {
+        why = "its materials go round in a loop";
+        return nullptr;
+    }
+    const json* data = Asset(m, name);
+    if (!data)
+    {
+        why = "it has no asset named '" + name + "'";
+        return nullptr;
+    }
+    json mat = json::parse(AssetFile(m, *data, "metadata"), nullptr, false, true);
+    if (!mat.is_object() || !mat.contains("shader_asset") || !mat["shader_asset"].is_string())
+    {
+        why = "its material '" + name + "' couldn't be read";
+        return nullptr;
+    }
+    if (mat.contains("textures") && mat["textures"].is_array() && !mat["textures"].empty())
+    {
+        why = "its material '" + name + "' uses textures of its own, which RecompArch doesn't load yet";
+        return nullptr;
+    }
+    const std::string shaderName = mat["shader_asset"];
+    const json* sdata = Asset(m, shaderName);
+    if (!sdata)
+    {
+        why = "it has no shader asset named '" + shaderName + "'";
+        return nullptr;
+    }
+    json shader = json::parse(AssetFile(m, *sdata, "metadata"), nullptr, false, true);
+    auto out = std::make_shared<GraphicsModMaterial>();
+    out->key = m.source + ":" + m.path + ":" + name;
+    out->pixel = AssetFile(m, *sdata, "pixel_shader");
+    out->vertex = AssetFile(m, *sdata, "vertex_shader");
+    if (!shader.is_object() || out->pixel.empty())
+    {
+        why = "its shader '" + shaderName + "' couldn't be read";
+        return nullptr;
+    }
+    // the shader's properties declare the uniforms (Dolphin's WriteAsShaderCode: each padded to
+    // four parts); the material's, in the same order, give their values (WriteToMemory: 16 bytes)
+    const json props = shader.contains("properties") && shader["properties"].is_array() ? shader["properties"] : json::array();
+    const json values = mat.contains("properties") && mat["properties"].is_array() ? mat["properties"] : json::array();
+    for (size_t i = 0; i < props.size(); i++)
+    {
+        const json& p = props[i];
+        const char* glsl = nullptr;
+        const std::string type = p.is_object() ? p.value("type", "") : "";
+        const uint32_t parts = PropertyParts(type, glsl);
+        const std::string code = p.is_object() ? p.value("code_name", "") : "";
+        if (!parts || code.empty())
+        {
+            why = "its shader '" + shaderName + "' has a property RecompArch doesn't know (" + type + ")";
+            return nullptr;
+        }
+        out->uniforms += parts == 1 ? std::format("{} {};\n", glsl, code) : std::format("{}{} {};\n", glsl, parts, code);
+        for (uint32_t k = parts; k < 4; k++) out->uniforms += std::format("{} {}_padding_{};\n", glsl, code, k + 1);
+        // the value: the material's, else the shader's default
+        const json* v = i < values.size() && values[i].is_object() && values[i].contains("value") ? &values[i]["value"]
+                        : p.contains("default") ? &p["default"] : nullptr;
+        uint8_t bytes[16] = {};
+        for (uint32_t k = 0; k < parts; k++)
+        {
+            const json* e = v && v->is_array() ? (k < v->size() ? &(*v)[k] : nullptr) : v;
+            if (!e) continue;
+            if (!strcmp(glsl, "float"))
+            {
+                const float f = e->is_number() ? e->get<float>() : 0.0f;
+                memcpy(bytes + 4 * k, &f, 4);
+            }
+            else
+            {
+                const int32_t n = e->is_boolean() ? (e->get<bool>() ? 1 : 0) : e->is_number() ? e->get<int32_t>() : 0;
+                memcpy(bytes + 4 * k, &n, 4);
+            }
+        }
+        out->values.insert(out->values.end(), bytes, bytes + 16);
+    }
+    const std::string next = mat.contains("next_material_asset") && mat["next_material_asset"].is_string() ? mat["next_material_asset"].get<std::string>() : "";
+    if (!next.empty())
+    {
+        out->next = LoadMaterial(m, next, depth + 1, why);
+        if (!out->next) return nullptr;
+    }
+    return out;
+}
+
+std::unique_ptr<Action> MakeAction(const Feature& f, const Mod& m)
 {
     auto a = std::make_unique<Action>();
-    a->mod = mod;
+    a->mod = m.title;
     if (f.action == "skip") a->kind = Action::Skip;
     else if (f.action == "print") a->kind = Action::Print;
     else if (f.action == "move" || f.action == "scale")
@@ -324,6 +455,19 @@ std::unique_ptr<Action> MakeAction(const Feature& f, const std::string& mod)
         a->x = num("X");
         a->y = num("Y");
         a->z = num("Z");
+    }
+    else if (f.action == "custom_pipeline")
+    {
+        // (Dolphin's CustomPipelineAction: its material runs after the EFB copies of the group)
+        a->kind = Action::CustomPipeline;
+        const std::string name = f.data.is_object() ? f.data.value("material_asset", "") : "";
+        std::string why;
+        a->material = name.empty() ? nullptr : LoadMaterial(m, name, 0, why);
+        if (!a->material)
+        {
+            LOG_WARN("graphics mod '{}': its custom_pipeline can't run: {}", m.title, name.empty() ? "no material_asset" : why);
+            return nullptr;
+        }
     }
     else return nullptr;
     return a;
@@ -460,7 +604,7 @@ void GraphicsMods_Load(bool on)
                 LOG_WARN("graphics mod '{}': its group '{}' isn't in any of this game's mods", m.title, f.group);
                 continue;
             }
-            std::unique_ptr<Action> a = MakeAction(f, m.title);
+            std::unique_ptr<Action> a = MakeAction(f, m);
             if (!a)
             {
                 LOG_WARN("graphics mod '{}': action '{}' left out ({})", m.title, f.action, Unsupported(f.action));
@@ -546,7 +690,7 @@ void GraphicsMods_Projection(bool orthographic, const std::string* const* names,
                 proj[1][1] *= a->y;
                 break;
             case Action::Print: Print(*a, orthographic ? "2d projection" : "3d projection"); break;
-            case Action::Skip: break;
+            case Action::Skip: case Action::CustomPipeline: break;
         }
 }
 
@@ -569,7 +713,19 @@ bool GraphicsMods_BeforeEFB(uint32_t width, uint32_t height, uint32_t format, ui
             case Action::Print:
                 Print(*a, std::format("EFB copy {}x{} format {}, made at {}x{}", width, height, format, scaledW, scaledH));
                 break;
-            case Action::Move: break;
+            case Action::Move: case Action::CustomPipeline: break;
         }
     return skip;
+}
+
+const std::vector<const GraphicsModMaterial*>& GraphicsMods_AfterEFB(uint32_t width, uint32_t height, uint32_t format)
+{
+    static std::vector<const GraphicsModMaterial*> out;
+    out.clear();
+    if (s_efb.empty()) return out;
+    auto it = s_efb.find({ width, height, format });
+    if (it == s_efb.end()) return out;
+    for (Action* a : it->second)
+        if (a->kind == Action::CustomPipeline && a->material) out.push_back(a->material.get());
+    return out;
 }
