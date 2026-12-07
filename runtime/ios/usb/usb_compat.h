@@ -11,12 +11,14 @@
 #include "../../log.h"
 
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 using u8 = uint8_t;
@@ -65,6 +67,8 @@ public:
 private:
     u8* m_p;
 };
+// (C++23's Common::ToUnderlying; the program is C++20 on Linux and Android)
+template <typename E> constexpr std::underlying_type_t<E> ToUnderlying(E e) { return static_cast<std::underlying_type_t<E>>(e); }
 inline bool IsPrintableCharacter(char c) { return c >= 0x20 && c < 0x7F; }
 namespace Log
 {
@@ -72,6 +76,24 @@ enum class LogType { IOS, IOS_USB };
 enum class LogLevel { LERROR, LWARNING, LINFO, LDEBUG };
 }   // namespace Log
 }   // namespace Common
+
+// ---- the settings the USB code reads (Dolphin's Config::Get of MainSettings), from config.h
+namespace DolphinConfig
+{
+template <typename T> struct Info
+{
+    T (*get)(int);
+    int index;
+};
+template <typename T> T Get(const Info<T>& i) { return i.get(i.index); }
+extern const Info<std::string> MAIN_WII_SPEAK_MICROPHONE;
+extern const Info<bool> MAIN_WII_SPEAK_MUTED;
+extern const Info<s16> MAIN_WII_SPEAK_VOLUME_MODIFIER;
+constexpr size_t EMULATED_LOGITECH_MIC_COUNT = 4;
+extern const std::array<Info<std::string>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MICROPHONE;
+extern const std::array<Info<bool>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MUTED;
+extern const std::array<Info<s16>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_VOLUME_MODIFIER;
+}   // namespace DolphinConfig
 
 namespace CoreTiming
 {

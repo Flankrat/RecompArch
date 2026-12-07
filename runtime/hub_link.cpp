@@ -81,6 +81,15 @@ void ReloadConfig()
     // the emulated USB devices: plugged in or out at once (ios/usb/usb_scanner.h polls these)
     c.usbSkylanderPortal = n.usbSkylanderPortal;
     c.usbInfinityBase = n.usbInfinityBase;
+    c.usbWiiSpeak = n.usbWiiSpeak;
+    c.wiiSpeakMuted = n.wiiSpeakMuted;
+    c.wiiSpeakVolume = n.wiiSpeakVolume;
+    for (int i = 0; i < 4; i++)
+    {
+        c.usbLogitechMic[i] = n.usbLogitechMic[i];
+        c.logitechMicMuted[i] = n.logitechMicMuted[i];
+        c.logitechMicVolume[i] = n.logitechMicVolume[i];
+    }
     // speed, volume, texture dumping: at once (Hotkeys_ApplySettings; its VSync too)
     c.emulationSpeed = n.emulationSpeed;
     c.fastForwardSpeed = n.fastForwardSpeed;

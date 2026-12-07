@@ -106,6 +106,15 @@ struct Config
     // Infinity Base
     bool usbSkylanderPortal = false;
     bool usbInfinityBase = false;
+    // emulated USB microphones (Dolphin's Wii Speak and Logitech USB Microphone, up to 4), which
+    // record from the computer's default microphone (audio/mic_in.h): each one's mute and volume
+    // (dB added, -50..50, Dolphin's volume modifier)
+    bool usbWiiSpeak = false;
+    bool wiiSpeakMuted = false;
+    int wiiSpeakVolume = 0;
+    bool usbLogitechMic[4] = {};
+    bool logitechMicMuted[4] = {};
+    int logitechMicVolume[4] = {};
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

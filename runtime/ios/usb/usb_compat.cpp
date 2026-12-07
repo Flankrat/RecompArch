@@ -11,6 +11,8 @@
 #include "oh0_device.h"
 #include "emulated/skylander.h"
 #include "emulated/infinity.h"
+#include "emulated/wii_speak.h"
+#include "emulated/logitech_mic.h"
 #include "../../config.h"
 #include "../../cpu/cpu.h"
 #include "../../kernel/scheduler.h"
@@ -55,6 +57,24 @@ IOS::HLE::USB::InfinityBase& Core::System::GetInfinityBase()
 }
 
 void Core::DisplayMessage(const std::string& message, int) { LOG_INFO("USB: {}", message); }
+
+// ---------------------------------------------------------------- the settings
+
+namespace DolphinConfig
+{
+// (the microphone to record from: the computer's default, so no ID)
+const Info<std::string> MAIN_WII_SPEAK_MICROPHONE{ [](int) { return std::string(); }, 0 };
+const Info<bool> MAIN_WII_SPEAK_MUTED{ [](int) { return g_config.wiiSpeakMuted; }, 0 };
+const Info<s16> MAIN_WII_SPEAK_VOLUME_MODIFIER{ [](int) { return (s16)g_config.wiiSpeakVolume; }, 0 };
+#define RA_MIC4(f) { Info<decltype(f(0))>{ f, 0 }, Info<decltype(f(0))>{ f, 1 }, Info<decltype(f(0))>{ f, 2 }, Info<decltype(f(0))>{ f, 3 } }
+static std::string MicId(int) { return {}; }
+static bool MicMuted(int i) { return g_config.logitechMicMuted[i & 3]; }
+static s16 MicVolume(int i) { return (s16)g_config.logitechMicVolume[i & 3]; }
+const std::array<Info<std::string>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MICROPHONE = RA_MIC4(MicId);
+const std::array<Info<bool>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_MUTED = RA_MIC4(MicMuted);
+const std::array<Info<s16>, EMULATED_LOGITECH_MIC_COUNT> MAIN_LOGITECH_MIC_VOLUME_MODIFIER = RA_MIC4(MicVolume);
+#undef RA_MIC4
+}   // namespace DolphinConfig
 
 namespace IOS::HLE
 {
@@ -309,6 +329,18 @@ void USBScanner::AddEmulatedDevices(DeviceMap* new_devices)
     {
         if (!m_infinity) m_infinity = std::make_shared<USB::InfinityUSB>();
         (*new_devices)[m_infinity->GetId()] = m_infinity;
+    }
+    if (test && strstr(test, "wiispeak")) g_config.usbWiiSpeak = true;
+    if (g_config.usbWiiSpeak)
+    {
+        if (!m_wiiSpeak) m_wiiSpeak = std::make_shared<USB::WiiSpeak>();
+        (*new_devices)[m_wiiSpeak->GetId()] = m_wiiSpeak;
+    }
+    for (u8 i = 0; i < DolphinConfig::EMULATED_LOGITECH_MIC_COUNT; i++)
+    {
+        if (!g_config.usbLogitechMic[i]) continue;
+        if (!m_logitech[i]) m_logitech[i] = std::make_shared<USB::LogitechMic>(i);
+        (*new_devices)[m_logitech[i]->GetId()] = m_logitech[i];
     }
 }
 

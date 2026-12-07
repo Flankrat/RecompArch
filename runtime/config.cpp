@@ -188,6 +188,13 @@ std::string Config_Text(const Config& c)
     s += "; emulated USB devices for Wii games: a Skylanders portal of power, a Disney Infinity base\n";
     s += std::format("emulate_skylander_portal = {}\nemulate_infinity_base = {}\n", Bool(c.usbSkylanderPortal),
                      Bool(c.usbInfinityBase));
+    s += "; emulated USB microphones for Wii games (they record from the computer's microphone): Wii Speak, and up to\n";
+    s += "; four Logitech USB Microphones (SingStar, Rock Band...); each with mute and volume (dB added, -50 to 50)\n";
+    s += std::format("emulate_wii_speak = {}\nwii_speak_muted = {}\nwii_speak_volume = {}\n", Bool(c.usbWiiSpeak),
+                     Bool(c.wiiSpeakMuted), c.wiiSpeakVolume);
+    for (int i = 0; i < 4; i++)
+        s += std::format("emulate_logitech_mic{} = {}\nlogitech_mic{}_muted = {}\nlogitech_mic{}_volume = {}\n", i + 1,
+                         Bool(c.usbLogitechMic[i]), i + 1, Bool(c.logitechMicMuted[i]), i + 1, c.logitechMicVolume[i]);
     s += "; sound volume, 0-100\n";
     s += std::format("volume = {}\n", c.volume);
     s += "; write every texture the game uses as a PNG (dump/textures/<game ID>/), named as texture packs name them\n";
@@ -543,7 +550,16 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "gc_slot_b") c.gcSlotB = ParseName(val, kSlotDevices, 3, 0);
             else if (key == "emulate_skylander_portal") c.usbSkylanderPortal = ParseBool(val);
             else if (key == "emulate_infinity_base") c.usbInfinityBase = ParseBool(val);
-            else if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
+            else if (key == "emulate_wii_speak") c.usbWiiSpeak = ParseBool(val);
+            else if (key == "wii_speak_muted") c.wiiSpeakMuted = ParseBool(val);
+            else if (key == "wii_speak_volume") c.wiiSpeakVolume = std::clamp(atoi(val.c_str()), -50, 50);
+            for (int i = 0; i < 4; i++)
+            {
+                if (key == std::format("emulate_logitech_mic{}", i + 1)) c.usbLogitechMic[i] = ParseBool(val);
+                else if (key == std::format("logitech_mic{}_muted", i + 1)) c.logitechMicMuted[i] = ParseBool(val);
+                else if (key == std::format("logitech_mic{}_volume", i + 1)) c.logitechMicVolume[i] = std::clamp(atoi(val.c_str()), -50, 50);
+            }
+            if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
         }
         else if (section == "input")
         {

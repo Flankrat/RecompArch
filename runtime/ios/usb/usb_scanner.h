@@ -37,6 +37,6 @@ private:
     std::mutex m_devices_mutex;
     std::set<USBHost*> m_clients;
     // the emulated devices, made once (their state lives on while they're plugged in)
-    std::shared_ptr<USB::Device> m_skylander, m_infinity;
+    std::shared_ptr<USB::Device> m_skylander, m_infinity, m_wiiSpeak, m_logitech[4];
 };
 }   // namespace IOS::HLE

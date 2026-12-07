@@ -1028,6 +1028,33 @@ void SystemTab(SettingsHost host)
                   "controller's Microphone button (Controllers > the controller of this slot's number)."))
             Changed(host, true);
     }
+    if (UiWii())
+    {
+        // (Dolphin's Emulated USB Devices: Wii Speak and Logitech USB Microphones, ios/usb/; at once
+        // while playing)
+        ImGui::SeparatorText("USB microphones");
+        auto mic = [&](const char* name, bool& on, bool& muted, int& volume, const char* help) {
+            ImGui::PushID(name);
+            Check(host, name, on, false, help);
+            if (on)
+            {
+                ImGui::SameLine();
+                Check(host, "Muted", muted, false, "The game hears silence.");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+                if (ImGui::SliderInt("Volume", &volume, -50, 50, "%+d dB")) Changed(host, false);
+            }
+            ImGui::PopID();
+        };
+        mic("Emulate Wii Speak", c.usbWiiSpeak, c.wiiSpeakMuted, c.wiiSpeakVolume,
+            "A Wii Speak plugged in (Animal Crossing: City Folk, Monster Hunter Tri...): it records from this computer's "
+            "microphone.");
+        for (int i = 0; i < 4; i++)
+            mic(std::format("Emulate Logitech USB Microphone {}", i + 1).c_str(), c.usbLogitechMic[i], c.logitechMicMuted[i],
+                c.logitechMicVolume[i],
+                "A Logitech USB Microphone plugged in (SingStar, Rock Band, Guitar Hero...): it records from this computer's "
+                "microphone.");
+    }
     ImGui::Spacing();
     ImGui::TextDisabled("Settings file: %s", Config_Path().c_str());
 }
