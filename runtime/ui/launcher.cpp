@@ -1940,7 +1940,9 @@ void DrawConfiguration(State& st)
     if (!open)
     {
         st.configOpen = false;
-        Check(st);   // back to the chosen game's settings (its own on top of the global ones)
+        // back to the chosen game's settings (its own on top of the global ones); not while
+        // Options > Controllers, which edits the global ones too, is still open
+        if (!st.controllersOpen) Check(st);
     }
 }
 
@@ -1953,6 +1955,11 @@ void DrawProperties(State& st, bool& play, const std::string& isoPath, const cha
     {
         // (one set of settings at a time: the game's again)
         st.configOpen = false;
+        Check(st);
+    }
+    if (st.controllersOpen)
+    {
+        st.controllersOpen = false;   // (the same: Options > Controllers edits the global ones)
         Check(st);
     }
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -2729,7 +2736,21 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
             DrawConfiguration(st);
+            // Options > Controllers sets every game's controllers, so it edits the global
+            // settings, as Options > Configuration does (and as Dolphin's controller settings
+            // are global). Before, it edited the settings in use, which in the hub are the
+            // chosen game's own: a port set there was saved in that game's config.ini only, and
+            // every other game (and that one, once the setting was cleared) was back on Auto.
+            static bool controllersWereOpen = false;
+            if (st.controllersOpen && !controllersWereOpen)
+            {
+                st.propsOpen = false;   // (one set of settings is edited at a time)
+                Config_Switch((Platform_UserDir() / "config.ini").string());
+            }
             ControllersUI_Draw(&st.controllersOpen);
+            if (!st.controllersOpen && controllersWereOpen && !st.configOpen)
+                Check(st);   // back to the chosen game's settings (its own on top of the global ones)
+            controllersWereOpen = st.controllersOpen;
             FiguresUI_Draw(&st.skylandersOpen, &st.infinityOpen);
         }
 
