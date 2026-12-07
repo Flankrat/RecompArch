@@ -67,6 +67,14 @@ def dolphin_needs(game_id, flag):
     return need
 
 
+def low_dcbz_hack(game_id):
+    """dcbz into the first 32 KiB of MEM1 (0x80000000-0x80007FFF) is skipped (Dolphin's
+    LowDCBZHack, for Cars 2 and Disney Infinity): those games clear cache lines there that the
+    console's data cache never wrote back, which on an emulator without a data cache zeroes the
+    OS globals for real."""
+    return dolphin_needs(game_id, 'DF_LOW_DCBZ')
+
+
 def needs_fprf(game_id):
     """The game reads the FPSCR FPRF flags its floating-point results set (F-Zero GX, Star
     Fox Assault). Setting them costs a little on every float operation, so only those games
@@ -190,6 +198,8 @@ class FuncGen:
         self.fprf = rc.fprf if hasattr(rc, 'fprf') else rc.rel.fprf
         # translate data addresses through the game's page table (Release.mmu, needs_mmu)
         self.mmu = rc.mmu if hasattr(rc, 'mmu') else rc.rel.mmu
+        # skip dcbz into low MEM1 (Release.low_dcbz, low_dcbz_hack)
+        self.low_dcbz = rc.low_dcbz if hasattr(rc, 'low_dcbz') else getattr(rc.rel, 'low_dcbz', False)
         self.f = f
         self.start = f['start']
         self.end = f['end']
@@ -1113,7 +1123,12 @@ class FuncGen:
             e(f'ppc_dcbi(base, {self.ra0(A)} + {R(B)});')
             return False
         if op in ('dcbz', 'dcbz_l'):
-            e(f'ppc_dcbz(base, {self.xa(f"{self.ra0(A)} + {R(B)}", True)});')
+            if self.low_dcbz:
+                # (low_dcbz_hack: not into 0x80000000-0x80007FFF, as Dolphin's interpreter)
+                e(f'{{ uint32_t dz = {self.ra0(A)} + {R(B)}; '
+                  f'if (dz - 0x80000000u >= 0x8000u) ppc_dcbz(base, {self.xa("dz", True)}); }}')
+            else:
+                e(f'ppc_dcbz(base, {self.xa(f"{self.ra0(A)} + {R(B)}", True)});')
             return False
 
         # ------------------------------------------------------ SPR / MSR / CR
@@ -1488,6 +1503,7 @@ class Release:
         self.region = region
         self.index = REGIONS.index(region)   # its g_ppcRelease value
         self.fprf = needs_fprf(region.game_id)
+        self.low_dcbz = low_dcbz_hack(region.game_id)
         self.dol = Dol(region.dol())
         self.mmu = needs_mmu(region.game_id) or sets_page_table(region)
         self.funcs = json.load(open(region.out('functions.json')))

@@ -57,12 +57,22 @@ FLAGS = [
     ('DF_PERF_QUERIES', 'Video', 'PerfQueriesEnable', 'true', 'PE performance counters'),
     ('DF_ARBITRARY_MIPMAPS', 'Video_Enhancements', 'ArbitraryMipmapDetection', 'true', 'mipmaps drawn by hand (detected)'),
     ('DF_NO_SCALED_EFB_COPY', 'Video_Hacks', 'EFBScaledCopy', 'false', 'EFB copies at native resolution'),
+    ('DF_VERTEX_ROUNDING', 'Video_Hacks', 'VertexRounding', 'true', '2D vertices on whole native pixels'),
+    ('DF_NO_FORCED_FILTERING', 'Video_Enhancements', 'ForceTextureFiltering', '0', 'no forced texture filtering'),
+    ('DF_LOW_DCBZ', 'Core', 'LowDCBZHack', 'true', 'no dcbz into low MEM1'),
+    ('DF_PAL60', 'Core', 'PAL60', 'true', 'PAL60 (60 Hz) on a PAL Wii'),
+    ('DF_NO_PROGRESSIVE', 'Core', 'ProgressiveScan', 'false', 'no progressive scan'),
+    ('DF_NO_FAST_DEPTH', 'Video_Settings', 'FastDepthCalc', 'false', 'exact depth per pixel'),
+    ('DF_NO_FAST_TEXTURE_SAMPLING', 'Video_Hacks', 'FastTextureSampling', 'false', 'exact texture sampling'),
 ]
 
 
 # (value name, section, key, what it is) - keep in step with runtime/dolphin_flags.h DV_*
 VALUES = [
     ('DV_MISSING_COLOR', 'Video_Hacks', 'MissingColorValue', 'colour of a vertex without one (RGBA)'),
+    ('DV_MEMCARD_SIZE', 'Core', 'MemoryCardSize', 'memory card size: 4 Mbit << value'),
+    ('DV_SUGGESTED_ASPECT', 'Video_Settings', 'SuggestedAspectRatio', 'the shape the game is made for (2: 4:3)'),
+    ('DV_STEREO_CONVERGENCE', 'Video_Stereoscopy', 'StereoConvergence', 'stereoscopic 3D convergence for the game'),
 ]
 
 

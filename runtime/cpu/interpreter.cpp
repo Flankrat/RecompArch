@@ -34,7 +34,8 @@ static inline uint32_t Xl(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t 
 #define st32(b, ea, v) (g_mmuGame ? ppc_mmu_st32(ctx, b, ea, v) : st32(b, ea, v))
 #define st64(b, ea, v) (g_mmuGame ? ppc_mmu_st64(ctx, b, ea, v) : st64(b, ea, v))
 #define stf32(b, ea, v) (g_mmuGame ? ppc_mmu_stf32(ctx, b, ea, v) : stf32(b, ea, v))
-#define ppc_dcbz(b, ea) ppc_dcbz(b, Xl(ctx, b, ea, 1))
+#define ppc_dcbz(b, ea) \
+    do { uint32_t dz_ = (ea); if (!g_lowDcbz || dz_ - 0x80000000u >= 0x8000u) ppc_dcbz(b, Xl(ctx, b, dz_, 1)); } while (0)
 #define ppc_psq_load(c, b, ea, w, i, d) (g_mmuGame ? ppc_mmu_psq_load(c, b, ea, w, i, d) : ppc_psq_load(c, b, ea, w, i, d))
 #define ppc_psq_store(c, b, ea, w, i, d) (g_mmuGame ? ppc_mmu_psq_store(c, b, ea, w, i, d) : ppc_psq_store(c, b, ea, w, i, d))
 
@@ -407,7 +408,13 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
             case 597: ppc_lswi(ctx, base, RA0(), rd, rb); break;
             case 725: ppc_stswi(ctx, base, RA0(), rd, rb); break;
             case 982: ppc_icbi(base, X()); break;   // a code patch is being made live (cpu.cpp)
-            case 54: case 86: case 246: case 278: case 470: case 598: case 854: case 566: break;
+            // dcbf also drops the line from this cache, as Dolphin's dcbf drops its compiled
+            // blocks there: games by Artificial Mind and Movement (Monster House, Scooby-Doo!
+            // Mystery Mayhem and Unmasked) load code and run it after only a dcbf, no icbi,
+            // and crashed on the old code after loading an area. (The console's 32 KiB cache
+            // has long dropped the line by then; this one is 256 KiB.)
+            case 86: Interp_ICacheInvalidate(X()); break;
+            case 54: case 246: case 278: case 470: case 598: case 854: case 566: break;
             case 306: case 370: ppc_tlbie(ctx); break;   // tlbie / tlbia: the translation cache
             case 595: ctx.r[rd] = ctx.sr[(w >> 16) & 15]; break;
             case 659: ctx.r[rd] = ctx.sr[ctx.r[rb] >> 28]; break;   // mfsrin

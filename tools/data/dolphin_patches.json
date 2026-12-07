@@ -1,5 +1,5 @@
 {
- "source": "Dolphin's Data/Sys/GameSettings, commit 44f6a703cbf2c49cbb31264126afc28a0debd827 (GPL-2.0-or-later, used under GPL-2.0)",
+ "source": "Dolphin's Data/Sys/GameSettings, commit 44f6a70 (GPL-2.0-or-later, used under GPL-2.0)",
  "patches": {
   "GAHEGG": [
    {

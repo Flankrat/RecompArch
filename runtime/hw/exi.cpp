@@ -8,6 +8,7 @@
 #include "gci_folder.h"
 #include "../audio/mic_in.h"
 #include "../config.h"
+#include "../dolphin_flags.h"
 #include "../input/mapping.h"
 #include "../input/gc_mapping.h"
 #include "../ios/disc.h"
@@ -149,13 +150,16 @@ struct IPLDevice : EXIDevice
 
 IPLDevice s_ipl;
 
-// A Nintendo memory card (16 Mbit, 251 blocks). The card is built in memory from the game's
+// A Nintendo memory card (16 Mbit, 251 blocks, unless the game needs another size). The card is built in memory from the game's
 // .gci files at start (formatted, so the game never asks to format it), and its saves are
 // written back to .gci files after the game writes to it.
 struct MemoryCard : EXIDevice
 {
-    static constexpr uint32_t kSizeMbit = 16;
-    static constexpr uint32_t kSize = kSizeMbit * 1024 * 8 * 16;   // 2 MiB
+    // 16 Mbit (2 MiB), unless Dolphin's settings give the game another size (MemoryCardSize:
+    // Pokemon Box Ruby & Sapphire (Japan) wants the 4 Mbit Memory Card 59 it came with); set in
+    // Open, a power of two (the address masks below)
+    uint32_t sizeMbit = 16;
+    uint32_t size = 16 * 1024 * 8 * 16;
     enum : uint8_t { ST_BUSY = 0x80, ST_UNLOCKED = 0x40, ST_ERASE_ERR = 0x10, ST_PROGRAM_ERR = 0x08, ST_READY = 0x01 };
     enum : uint8_t
     {
@@ -185,6 +189,14 @@ struct MemoryCard : EXIDevice
               const uint8_t* flashId = nullptr)
     {
         namespace fs = std::filesystem;
+        // the card's size (Dolphin's EXI.cpp: the 4 Mbit card shifted left by MemoryCardSize, 0-4)
+        uint32_t sizeOverride;
+        if (DolphinValue_For(gameId, DV_MEMCARD_SIZE, sizeOverride) && sizeOverride <= 4)
+        {
+            sizeMbit = 4u << sizeOverride;
+            LOG_INFO("memory card: {} Mbit ({} blocks), as Dolphin's settings give this game", sizeMbit, sizeMbit * 16 - 5);
+        }
+        size = sizeMbit * 1024 * 8 * 16;
         folder.dir = memcardDir / gci::RegionFolder(gameId) / cardFolder;
         folder.gameCode = gameId.substr(0, 4);
         std::vector<std::string> notes;
@@ -197,15 +209,15 @@ struct MemoryCard : EXIDevice
         std::error_code ec;
         if (fs::exists(raw, ec))
         {
-            old.assign(kSize, 0xFF);
+            old.assign(size, 0xFF);
             FILE* f = nullptr;
             if (!_wfopen_s(&f, raw.c_str(), L"rb") && f)
             {
-                fread(old.data(), 1, kSize, f);
+                fread(old.data(), 1, size, f);
                 fclose(f);
             }
             std::vector<gci::File> rawFiles;
-            if (gci::ReadCard(old.data(), kSize, rawFiles, notes))
+            if (gci::ReadCard(old.data(), size, rawFiles, notes))
             {
                 convert = true;
                 std::set<std::string> have;
@@ -217,12 +229,12 @@ struct MemoryCard : EXIDevice
                 notes.push_back(raw.filename().string() + " is not a formatted card; left as it is");
         }
 
-        data.assign(kSize, 0xFF);   // erased flash
+        data.assign(size, 0xFF);   // erased flash
         Format(flashId ? flashId : &s_ipl.sram[4 + 0x14]);
-        gci::WriteCard(data.data(), kSize, files, notes);
+        gci::WriteCard(data.data(), size, files, notes);
         if (convert)
         {
-            folder.Sync(data.data(), kSize, notes);   // writes the card file's saves as .gci files
+            folder.Sync(data.data(), size, notes);   // writes the card file's saves as .gci files
             fs::path done = raw;
             done += ".converted";
             fs::rename(raw, done, ec);
@@ -242,7 +254,7 @@ struct MemoryCard : EXIDevice
     // Card is corrupted and must be formatted" question on first use.
     void Format(const uint8_t* flashId)
     {
-        gci::FormatCard(data.data(), kSize, (uint16_t)kSizeMbit, flashId);   // (gci_folder.h; also the Save Manager's exports)
+        gci::FormatCard(data.data(), size, (uint16_t)sizeMbit, flashId);   // (gci_folder.h; also the Save Manager's exports)
     }
 
     // The game wrote to [off, off+len) of the card. The .gci files are written once the
@@ -261,7 +273,7 @@ struct MemoryCard : EXIDevice
         {
             lastWrite = 0;
             std::vector<std::string> notes;
-            folder.Sync(data.data(), kSize, notes);
+            folder.Sync(data.data(), size, notes);
             LogNotes(notes);
         }
     }
@@ -275,7 +287,7 @@ struct MemoryCard : EXIDevice
         case CMD_SECTOR_ERASE:
             if (position > 2)
             {
-                uint32_t block = address & (kSize - 1) & ~0x1FFFu;
+                uint32_t block = address & (size - 1) & ~0x1FFFu;
                 memset(data.data() + block, 0xFF, 0x2000);
                 Save(block, 0x2000);
                 CmdDone();
@@ -285,16 +297,16 @@ struct MemoryCard : EXIDevice
             if (position > 2)
             {
                 std::fill(data.begin(), data.end(), 0xFF);
-                Save(0, kSize);
+                Save(0, size);
             }
             break;
         case CMD_PAGE_PROGRAM:
             if (position >= 5)
             {
-                uint32_t page = address & (kSize - 1) & ~0x1FFu;
+                uint32_t page = address & (size - 1) & ~0x1FFu;
                 for (uint32_t n = 0, i = 0; n < position - 5; n++)
                 {
-                    data[address & (kSize - 1)] = program[i++ & 127];
+                    data[address & (size - 1)] = program[i++ & 127];
                     address = (address & ~0x1FFu) | ((address + 1) & 0x1FF);
                 }
                 Save(page, 0x200);
@@ -333,7 +345,7 @@ struct MemoryCard : EXIDevice
             switch (command)
             {
             case CMD_ID:   // EXI ID: 0x80 (dummy), then the size in Mbit, big-endian
-                b = position == 1 ? 0x80 : (uint8_t)(kSizeMbit >> (24 - ((position - 2) & 3) * 8));
+                b = position == 1 ? 0x80 : (uint8_t)(sizeMbit >> (24 - ((position - 2) & 3) * 8));
                 break;
             case CMD_READ_ARRAY:
                 switch (position)
@@ -345,7 +357,7 @@ struct MemoryCard : EXIDevice
                 }
                 if (position > 1)
                 {
-                    b = data[address & (kSize - 1)];
+                    b = data[address & (size - 1)];
                     // past the address bytes the offset inside the 512-byte page advances
                     if (position >= 9) address = (address & ~0x1FFu) | ((address + 1) & 0x1FF);
                 }
@@ -382,13 +394,13 @@ struct MemoryCard : EXIDevice
     void DMARead(uint32_t phys, uint32_t len) override
     {
         uint8_t* p = PhysPtr(phys);
-        for (uint32_t i = 0; i < len; i++) p[i] = data[(address + i) & (kSize - 1)];
+        for (uint32_t i = 0; i < len; i++) p[i] = data[(address + i) & (size - 1)];
     }
     void DMAWrite(uint32_t phys, uint32_t len) override
     {
         const uint8_t* p = PhysPtr(phys);
-        for (uint32_t i = 0; i < len; i++) data[(address + i) & (kSize - 1)] = p[i];
-        Save(address & (kSize - 1), len);
+        for (uint32_t i = 0; i < len; i++) data[(address + i) & (size - 1)] = p[i];
+        Save(address & (size - 1), len);
     }
 };
 

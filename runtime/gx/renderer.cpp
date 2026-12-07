@@ -350,7 +350,10 @@ static void StereoParams(int eye, bool perspective, float& offset, float& conver
 {
     const float depth = (float)g_config.stereoDepth * 100.0f * 0.00001f;
     offset = perspective ? ((eye == 0) != g_config.stereoSwapEyes ? -depth : depth) : 0.0f;
-    convergence = (float)g_config.stereoConvergence * 100.0f * 0.01f;
+    // (the game's own convergence from Dolphin's settings while the setting is at its default, 20)
+    const int conv = g_config.stereoConvergence == 20 && g_videoConfig.stereoConvergence >= 0 ? g_videoConfig.stereoConvergence
+                                                                                              : g_config.stereoConvergence;
+    convergence = (float)conv * 100.0f * 0.01f;
 }
 
 static GfxShader* s_quadVS = nullptr;
@@ -359,6 +362,13 @@ static GfxShader* s_copyPS = nullptr;
 static GfxShader* s_blitPS = nullptr;
 static GfxShader* s_reinterpPS = nullptr;
 static int s_scale = 3;
+// Vertex rounding (Dolphin's VertexRounding, which its settings turn on for 25 games whose 2D
+// pictures are pieced together and show seams or lines at a higher internal resolution): only
+// above the native resolution, where it is needed (Dolphin's VideoConfig::UseVertexRounding)
+static bool UseVertexRounding()
+{
+    return g_videoConfig.vertexRounding && s_scale != 1;
+}
 // settings that change while the game plays, applied between frames (end of this file)
 static void ApplyLiveSettings();
 static void ApplyStereo(bool remake = false);
@@ -975,11 +985,16 @@ static void BuildPSKey(PSKey& k)
     // and everything drawn afterwards with a depth test (its curtains) disappeared.
     bool lateZ = !((BP(0x43) >> 6) & 1) || !zEnable;
     if (!lateZ) k.zTexType &= 3;   // z texture off for this draw
-    // the early test itself: Dolphin's EmulatedZ::ForcedEarly (it has no fast-depth-off mode
-    // here: the depth comes from the rasterizer, as Dolphin's default "fast depth")
+    // the early test itself: Dolphin's EmulatedZ::ForcedEarly (the depth comes from the
+    // rasterizer then, as Dolphin's default "fast depth")
     if (!lateZ && !zfreeze) k.flags |= PSF_EARLY_Z;
     if (zfreeze) k.flags |= PSF_ZFREEZE;
     k.perPixelDepth = (((k.zTexType >> 2) & 3) != 0 && zEnable) || (zfreeze && zEnable) ? 1 : 0;
+    // games Dolphin runs with fast depth off (FastDepthCalc = False: Def Jam: Fight for NY's menu
+    // text): the depth worked out again per pixel from the clip position, as the console does,
+    // not the rasterizer's interpolated one (Dolphin's PixelShaderGen, where an early depth test
+    // keeps the rasterizer's)
+    if ((g_videoConfig.dolphinFlags & DF_NO_FAST_DEPTH) && zEnable && !(k.flags & PSF_EARLY_Z)) k.perPixelDepth = 1;
     // a logic op the backend can't do itself, approximated by blending with the shader's help
     // (BuildBlend; Dolphin LogicOpApproximationWantsShaderHelp)
     uint32_t bm = BP(0x41);
@@ -992,6 +1007,9 @@ static void BuildPSKey(PSKey& k)
     if (Gfx_Caps().logicOpUintTarget && ((bm >> 1) & 1) && BuildBlend().logicEnable) k.flags |= PSF_UINT_OUT;
     // per-pixel lighting: every pixel shader then reads the vertex shaders' extra outputs
     if (g_pixelLighting) k.flags |= PSF_PIXEL_LIGHTING;
+    // the console's own texture filtering for the games Dolphin runs with FastTextureSampling
+    // off (shadergen.cpp kManualSampling; FillPSConstants texMode)
+    if ((g_videoConfig.dolphinFlags & DF_NO_FAST_TEXTURE_SAMPLING) && k.numTexGens) k.flags |= PSF_MANUAL_SAMPLING;
 }
 
 // ------------------------------------------------------------------ shader cache
@@ -1745,9 +1763,12 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, boo
     // Graphics > Texture filtering, as Dolphin's TextureCacheBase::GetSamplerState: force nearest
     // (min, mag and between mip levels), or force linear (between mip levels only where the game
     // uses mipmaps at all)
-    if (g_config.textureFilter == 1)
+    // (Dolphin's settings take the forced filtering off for 74 games, whose pictures break with
+    // it, such as text drawn from a font texture: ForceTextureFiltering = 0 in their files)
+    const int filter = g_videoConfig.noForcedFiltering ? 0 : g_config.textureFilter;
+    if (filter == 1)
         d.minLinear = d.magLinear = d.mipLinear = 0;
-    else if (g_config.textureFilter == 2)
+    else if (filter == 2)
     {
         d.minLinear = d.magLinear = 1;
         d.mipLinear = (minF & 3) != 0;
@@ -1774,6 +1795,20 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, boo
         d.anisotropy = 1;
     }
     return d;
+}
+
+// Manual texture sampling's description of a texture map's sampler (PSConstants::texMode), from
+// the sampler made for it (BuildSampler: the game's filters, after the Texture filtering
+// setting, and its LODs): what Dolphin's PixelShaderGen reads from its SamplerState
+static int32_t s_texMode[8][4];
+static void ManualSamplerMode(int m, const GfxSampler& d, uint32_t mode0)
+{
+    auto wrap = [](GfxAddress a) { return a == GfxAddress::Wrap ? 1 : a == GfxAddress::Mirror ? 2 : 0; };
+    s_texMode[m][0] = wrap(d.u) | wrap(d.v) << 2 | d.magLinear << 4 | d.mipLinear << 5 | d.minLinear << 6 |
+                      (int)((mode0 >> 8) & 1) << 7;
+    s_texMode[m][1] = (int)std::lround(d.lodBias * 16.0f);
+    s_texMode[m][2] = (int)std::lround(d.minLod * 16.0f);
+    s_texMode[m][3] = (int)std::lround(d.maxLod * 16.0f);
 }
 
 // ------------------------------------------------------------------ texture lookup
@@ -2127,8 +2162,17 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
     // pixelcentercorrection, subtracted in VertexShaderGen; its signs follow the viewport's)
     float wd = XFFloat(0x1000 + XF_VIEWPORT + 0), ht = XFFloat(0x1000 + XF_VIEWPORT + 1);
     const float correction = 7.0f / 12.0f - 0.5f;
-    c.pixelOffset[0] = wd != 0.0f ? -correction / (wd * (float)s_scale) : 0.0f;
-    c.pixelOffset[1] = ht != 0.0f ? -correction / (ht * (float)s_scale) : 0.0f;
+    // (with vertex rounding, a native pixel's: Dolphin's VertexShaderManager does the same)
+    const float pixScale = UseVertexRounding() ? 1.0f : (float)s_scale;
+    c.pixelOffset[0] = wd != 0.0f ? -correction / (wd * pixScale) : 0.0f;
+    c.pixelOffset[1] = ht != 0.0f ? -correction / (ht * pixScale) : 0.0f;
+    // vertex rounding (shadergen.cpp VertexRound): on, and the viewport's size in native pixels
+    if (UseVertexRounding() && wd != 0.0f && ht != 0.0f)
+    {
+        c.vertexRound[0] = 1.0f;
+        c.vertexRound[1] = std::fabs(2.0f * wd);
+        c.vertexRound[2] = std::fabs(2.0f * ht);
+    }
     // a vertex without a colour: the game's MissingColorValue (RGBA) in Dolphin's settings
     uint32_t mc = g_videoConfig.missingColor;
     c.missingColor[0] = (float)(mc >> 24) / 255.0f;
@@ -2187,6 +2231,7 @@ static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t
         c.texDim[i][2] = (int)(BP(0x30 + 2 * i) & 0xFFFF) + 1;
         c.texDim[i][3] = (int)(BP(0x31 + 2 * i) & 0xFFFF) + 1;
     }
+    memcpy(c.texMode, s_texMode, sizeof(c.texMode));   // (manual texture sampling's samplers)
     for (int i = 0; i < 4; i++)
     {
         uint32_t ss = BP(0x25 + (i >> 1));
@@ -2546,6 +2591,15 @@ static void Flush()
     float vy = yOrig + ht - yoff;
     float vw = 2.0f * wd;
     float vh = -2.0f * ht;
+    if (UseVertexRounding())
+    {
+        // the viewport on whole native pixels too (Dolphin's BPFunctions SetViewport: this
+        // takes a line out of Wii Sports Resort's archery at 3x and higher)
+        vx = std::round(vx);
+        vy = std::round(vy);
+        vw = std::round(vw);
+        vh = std::round(vh);
+    }
     float flipX = 1.0f, flipY = 1.0f;
     if (vw < 0) { vx += vw; vw = -vw; flipX = -1.0f; }
     if (vh < 0) { vy += vh; vh = -vh; flipY = -1.0f; }
@@ -2600,6 +2654,7 @@ static void Flush()
         draw.textures[m] = GetTexture(m, &texW[m], &texH[m], &mips, &arbitrary);
         texHold.Keep(m, draw.textures[m]);
         draw.samplers[m] = BuildSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips, arbitrary);
+        if (pk.flags & PSF_MANUAL_SAMPLING) ManualSamplerMode(m, draw.samplers[m], TexReg(m, 0x80, 0xA0));
     }
 
     VSConstants vc;

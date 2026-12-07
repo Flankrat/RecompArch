@@ -16,6 +16,8 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+#elif !defined(__ANDROID__)
+#include <iconv.h>
 #endif
 
 struct Extent
@@ -91,6 +93,73 @@ static void AddExtent(uint64_t off, uint64_t size, const std::filesystem::path& 
 static void AddExtent(uint64_t off, uint64_t size, const std::string& path)
 {
     AddExtent(off, size, std::filesystem::path(path), path);
+}
+
+// A file name from fst.bin as UTF-8, the way the installer named the file (nod decodes the
+// disc's names as Shift JIS): Japanese discs have names such as Sonic Heroes'
+// "\x82\x93\x82\x94\x82\x87" ("stg" in full-width letters). ASCII names are the same either way.
+// Before, the raw bytes became a host path through the system's code page, which threw on them
+// ("No mapping for the Unicode character exists") and stopped the game at start. Android has
+// no Shift JIS decoder: there only full-width letters and digits are decoded, and other bytes
+// become "_" (that file then can't be found: a failed read, not a crash).
+static std::string FstNameUtf8(const std::string& raw)
+{
+    bool ascii = true;
+    for (unsigned char c : raw) if (c >= 0x80) ascii = false;
+    if (ascii) return raw;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(932, MB_ERR_INVALID_CHARS, raw.data(), (int)raw.size(), nullptr, 0);
+    if (n > 0)
+    {
+        std::wstring w(n, L'\0');
+        MultiByteToWideChar(932, MB_ERR_INVALID_CHARS, raw.data(), (int)raw.size(), w.data(), n);
+        int m = WideCharToMultiByte(CP_UTF8, 0, w.data(), n, nullptr, 0, nullptr, nullptr);
+        std::string out(m, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), n, out.data(), m, nullptr, nullptr);
+        return out;
+    }
+#elif !defined(__ANDROID__)
+    iconv_t cd = iconv_open("UTF-8", "CP932");
+    if (cd != (iconv_t)-1)
+    {
+        std::string out(raw.size() * 3 + 4, '\0');
+        char* in = const_cast<char*>(raw.data());
+        char* o = out.data();
+        size_t inLeft = raw.size(), outLeft = out.size();
+        size_t r = iconv(cd, &in, &inLeft, &o, &outLeft);
+        iconv_close(cd);
+        if (r != (size_t)-1 && inLeft == 0)
+        {
+            out.resize(out.size() - outLeft);
+            return out;
+        }
+    }
+#endif
+    // full-width digits and letters (Shift JIS 0x82 0x4F-0x58, 0x60-0x79, 0x81-0x9A: U+FF10-FF19,
+    // FF21-FF3A, FF41-FF5A); any other byte becomes "_"
+    std::string out;
+    for (size_t i = 0; i < raw.size(); i++)
+    {
+        unsigned char c = (unsigned char)raw[i];
+        if (c < 0x80) { out += (char)c; continue; }
+        unsigned char d = i + 1 < raw.size() ? (unsigned char)raw[i + 1] : 0;
+        uint32_t u = 0;
+        if (c == 0x82 && d >= 0x4F && d <= 0x58) u = 0xFF10 + (d - 0x4F);
+        else if (c == 0x82 && d >= 0x60 && d <= 0x79) u = 0xFF21 + (d - 0x60);
+        else if (c == 0x82 && d >= 0x81 && d <= 0x9A) u = 0xFF41 + (d - 0x81);
+        if (!u) { out += '_'; continue; }   // (always valid UTF-8: a path is made from it)
+        out += (char)(0xE0 | (u >> 12));
+        out += (char)(0x80 | ((u >> 6) & 0x3F));
+        out += (char)(0x80 | (u & 0x3F));
+        i++;
+    }
+    return out;
+}
+
+// A path below the install folder from UTF-8 text (never through the system's code page)
+static std::filesystem::path Utf8Path(const std::string& s)
+{
+    return std::filesystem::path(std::u8string(s.begin(), s.end()));
 }
 
 static std::string Lower(std::string s)
@@ -178,7 +247,8 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
             LOG_ERROR("fst.bin is damaged (entry {})", i);
             return false;
         }
-        std::string name((const char*)strings + nameOff, strnlen((const char*)strings + nameOff, stringsSize - nameOff));
+        std::string name = FstNameUtf8(
+            std::string((const char*)strings + nameOff, strnlen((const char*)strings + nameOff, stringsSize - nameOff)));
         // (a name is a file below files/, read from the PC: one plain name, as the installer
         // checks: install/file_names.h)
         if (!FileName_IsPlain(name))
@@ -210,7 +280,7 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         auto o = overlay.find(f.rel);
         if (o == overlay.end())
         {
-            AddExtent(f.offset, f.size, dataDir + "/files/" + f.rel);
+            AddExtent(f.offset, f.size, std::filesystem::path(dataDir) / "files" / Utf8Path(f.rel), dataDir + "/files/" + f.rel);
             continue;
         }
         uint32_t size = (uint32_t)o->second.size;
@@ -223,7 +293,7 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         if ((off >> shift) > 0xFFFFFFFFull)
         {
             LOG_WARN("mods: no room for {} on the disc, using the original", f.rel);
-            AddExtent(f.offset, f.size, dataDir + "/files/" + f.rel);
+            AddExtent(f.offset, f.size, std::filesystem::path(dataDir) / "files" / Utf8Path(f.rel), dataDir + "/files/" + f.rel);
             continue;
         }
         auto u8 = o->second.host.u8string();
@@ -337,7 +407,7 @@ bool Disc_ReadFileByPath(const std::string& discPath, std::string& out)
 {
     std::vector<uint8_t> v;
     auto mod = s_modFiles.find(Lower(discPath));
-    if (!ReadWhole(mod != s_modFiles.end() ? mod->second : std::filesystem::path(s_dataDir + "/files/" + discPath), v))
+    if (!ReadWhole(mod != s_modFiles.end() ? mod->second : std::filesystem::path(s_dataDir) / "files" / Utf8Path(discPath), v))
         return false;
     out.assign((const char*)v.data(), v.size());
     return true;

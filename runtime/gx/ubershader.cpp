@@ -69,12 +69,23 @@ cbuffer VSConst : register(b0)
     float4 cachedBinormal;
     float4 linePt;
     int4 linePtTex;
+    float4 vertexRound;
     uint4 u_misc;          // components, numTexGens, dualTex, numColorChans
     uint4 u_texMtx[2];
     uint4 u_postMtx[2];
     uint4 u_chan;          // color0, color1, alpha0, alpha1
 };
 float4 xrow(uint r) { uint b = r * 4; return float4(xf[b], xf[b + 1], xf[b + 2], xf[b + 3]); }
+// Vertex rounding (Dolphin's VertexShaderGen, games its settings give VertexRounding): a vertex
+// of 2D geometry (w = 1) moved to the nearest whole pixel of the console's screen, not the
+// host's, so pieces of a 2D picture drawn side by side meet at a higher internal resolution
+float2 VertexRound(float4 p)
+{
+    if (vertexRound.x == 0.0 || p.w != 1.0) return p.xy;
+    float2 half_ = vertexRound.yz * 0.5;
+    float2 ss = round((p.xy + 1.0) * half_);
+    return ss / half_ - 1.0;
+}
 // Lines and points are drawn as quads (renderer.cpp ExpandLinesPoints): each corner moved out
 // by half the line width / point size, as Dolphin's VS expansion (ShaderGenCommon.cpp
 // GenerateLineOffset, GenerateVSLineExpansion, GenerateVSPointExpansion). mtx.z bits 8-12:
@@ -317,6 +328,7 @@ VSOut main(VSIn v)
     o.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;
     o.pos.xy *= depthp.zw;
     o.pos.xy += pixelOffset.xy * o.pos.w;
+    o.pos.xy = VertexRound(o.pos);   // (vertex rounding: shadergen.cpp)
     o.pos.x += pixelOffset.z * (o.pos.w - pixelOffset.w);   // (stereoscopic 3D: shadergen.cpp)
     return o;
 }

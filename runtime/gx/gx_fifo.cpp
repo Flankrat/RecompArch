@@ -927,6 +927,17 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
                 s_lastDraw = { op, count, layout.size, (uint32_t)pos };
                 continue;
             }
+            if (op <= 0x07 || op == 0x3F)
+            {
+                // opcodes hardware tests show do nothing (Dolphin's HandleUnknownOpcode): Datel's
+                // discs send 0x01, Mario Party 5's Wiggler capsule 0x01-0x03 (four vertices too
+                // many), Prince of Persia: Rival Swords 0x3F (the float 1.0 read as an opcode, if
+                // the HOME menu opens in its intro). One byte, then on, as Dolphin
+                static int noted = 0;
+                if (noted < 5) { noted++; LOG_WARN("GX: opcode {:02x} skipped (does nothing on the console)", op); }
+                pos += 1;
+                continue;
+            }
             {
                 static int logged = 0;
                 if (logged < 20)

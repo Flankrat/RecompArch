@@ -41,6 +41,7 @@ struct State
     Pulse remote;
     Pulse nunchuk;
     int lastSlashDir = 1;
+    int nunSlashDir = 1;     // the Nunchuk shake's, the same way (Motion_Step)
     bool rstickArmed = true;
     float rtPrev = 0.0f;
     float xHeld = 0.0f;     // seconds X has been held (auto-repeat slashes)
@@ -104,7 +105,15 @@ void Motion_Step(int chan, float dt)
             s.lastSlashDir = -s.lastSlashDir;
             StartPulse(s.remote, 3.0f * s.lastSlashDir, 0.0f, 1.5f, 0.2f);
         }
-        if (w.nunShake && s.nunchuk.t < 0.0f) StartPulse(s.nunchuk, 3.0f, 0.0f, 3.0f, 0.2f);
+        // the Nunchuk's shake goes the opposite way to the remote's (Dolphin's Nunchuk: its Shake
+        // has a negative intensity "so shake is opposite that of wiimote", which Donkey Kong
+        // Country Returns needs to see a shake of both as one); alternating like the remote's,
+        // in step with it while both are shaken
+        if (w.nunShake && s.nunchuk.t < 0.0f)
+        {
+            s.nunSlashDir = w.shake ? s.lastSlashDir : -s.nunSlashDir;
+            StartPulse(s.nunchuk, -3.0f * s.nunSlashDir, 0.0f, -3.0f, 0.2f);
+        }
         // tilt towards what is held, eased as the built-in tilt
         float maxTilt = w.tiltMax * 3.14159265f / 180.0f;
         float ease = 1.0f - std::exp(-dt / 0.05f);

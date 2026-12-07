@@ -27,6 +27,13 @@ enum : uint32_t
     DF_PERF_QUERIES = 1u << 14,          // PE performance counters
     DF_ARBITRARY_MIPMAPS = 1u << 15,     // mipmaps drawn by hand: detect them (Enhancements ArbitraryMipmapDetection)
     DF_NO_SCALED_EFB_COPY = 1u << 16,    // EFB copies at native resolution (Hacks EFBScaledCopy = False)
+    DF_VERTEX_ROUNDING = 1u << 17,       // 2D vertices on whole native pixels (Hacks VertexRounding: gx/renderer.cpp)
+    DF_NO_FORCED_FILTERING = 1u << 18,   // the forced texture filtering setting is off for it (ForceTextureFiltering = 0)
+    DF_LOW_DCBZ = 1u << 19,              // dcbz into 0x80000000-0x80007FFF skipped (Core LowDCBZHack: cpu/cpu.h g_lowDcbz)
+    DF_PAL60 = 1u << 20,                 // a PAL Wii set to PAL60 (60 Hz) for it (Core PAL60)
+    DF_NO_PROGRESSIVE = 1u << 21,        // progressive scan off for it (Core ProgressiveScan = False)
+    DF_NO_FAST_DEPTH = 1u << 22,         // exact per-pixel depth (Settings FastDepthCalc = False)
+    DF_NO_FAST_TEXTURE_SAMPLING = 1u << 23,   // exact texture sampling (Hacks FastTextureSampling = False)
 };
 
 // Settings with a value (runtime/dolphin_game_values.inc)
@@ -34,6 +41,9 @@ enum : uint32_t
 {
     DV_MISSING_COLOR = 0,   // the colour of a vertex without one, RGBA (Dolphin's MissingColorValue;
                             // its default is white)
+    DV_MEMCARD_SIZE = 1,    // the memory card's size: 4 Mbit << this (Dolphin's MemoryCardSize; hw/exi.cpp)
+    DV_SUGGESTED_ASPECT = 2,   // the shape the game is made for (SuggestedAspectRatio: 2 = 4:3 only; gx/video.cpp)
+    DV_STEREO_CONVERGENCE = 3, // stereoscopic 3D convergence that suits the game (StereoConvergence; gx/renderer.cpp)
 };
 // A value Dolphin's settings give the game ID, layered like the flags; false: none (the default)
 bool DolphinValue_For(const std::string& gameId, uint32_t which, uint32_t& value);

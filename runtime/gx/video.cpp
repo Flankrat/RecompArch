@@ -3,11 +3,14 @@
 #include "gx_stats.h"
 #include "video.h"
 #include "../config.h"
+#include "../gecko/gecko.h"
+#include "../cpu/ppc_context.h"
 #include "../platform/window.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 
 VideoConfig g_videoConfig;
 
@@ -27,6 +30,19 @@ void Video_TakeDisplaySettings(const Config& c)
     v.widescreenHack = c.widescreenHack;
 }
 
+// Whether the game draws 16:9: the Widescreen setting, unless Dolphin's settings say the game
+// is 4:3 only (SuggestedAspectRatio = 2, for 570 games) and it has no widescreen code to turn
+// on. As Dolphin's WidescreenManager::GetWidescreenOverride, where that suggestion overrides
+// the console's widescreen setting; before, a 4:3-only game with Widescreen on was stretched.
+static bool GameWide(const VideoConfig& vc)
+{
+    if (!vc.widescreen) return false;
+    if (vc.suggestedAspect != 2) return true;
+    for (uint32_t i = 0; i < GameOptions_Count(); i++)
+        if (!strcmp(GameOptions_Get(i).setting, "widescreen")) return true;   // a widescreen code
+    return false;
+}
+
 // the window's shape as of the last frame shown (Video_WidescreenHack with Stretch)
 static std::atomic<float> s_windowAspect{ 16.0f / 9.0f };
 
@@ -36,11 +52,11 @@ void Video_WidescreenHack(float& xScale, float& yScale)
     const VideoConfig& vc = g_videoConfig;
     if (!vc.widescreenHack) return;
     // the game's own shape, and the one it is shown at (as PictureShape, without the crop)
-    float source = vc.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    float source = GameWide(vc) ? 16.0f / 9.0f : 4.0f / 3.0f;
     int mode = vc.aspectRatio;
     float shown = mode == 3 ? s_windowAspect.load()
                 : mode == 4 ? (float)vc.customAspectW / vc.customAspectH
-                : (mode == 1 || (mode == 0 && vc.widescreen)) ? 16.0f / 9.0f : 4.0f / 3.0f;
+                : (mode == 1 || (mode == 0 && GameWide(vc))) ? 16.0f / 9.0f : 4.0f / 3.0f;
     float adjust = source / shown;
     if (adjust > 1.0f) yScale = 1.0f / adjust;   // a narrower picture: more above and below (Vert+)
     else xScale = adjust;                        // a wider one: more at the sides (Hor+)
@@ -55,7 +71,7 @@ static float PictureShape(int texW, int texH, int scale, float& u0, float& v0, f
     const VideoConfig& vc = g_videoConfig;
     int mode = vc.aspectRatio;
     float aspect = mode == 4 ? (float)vc.customAspectW / vc.customAspectH
-                             : (mode == 1 || (mode == 0 && vc.widescreen)) ? 16.0f / 9.0f : 4.0f / 3.0f;
+                             : (mode == 1 || (mode == 0 && GameWide(vc))) ? 16.0f / 9.0f : 4.0f / 3.0f;
     if (vc.cropCustom && texW > 0 && texH > 0)
     {
         // the crop is in the game's own pixels (640-ish wide): each side at most what's left
@@ -74,6 +90,9 @@ static float PictureShape(int texW, int texH, int scale, float& u0, float& v0, f
     }
     return mode == 3 ? 0.0f : aspect;
 }
+
+// where the last frame's picture went (Video_LastPicture), for the overlay drawn on it
+static VideoRect s_lastPicture = { 0, 0, 0, 0 };
 
 VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0, float& u1, float& v1, float w,
                              float h)
@@ -104,7 +123,7 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
             pw *= std::max(0.0f, gw - vc.crop[0] - vc.crop[1]) / gw;
             ph *= std::max(0.0f, gh - vc.crop[2] - vc.crop[3]) / gh;
         }
-        float shape = aspect > 0 ? aspect : (vc.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f);
+        float shape = aspect > 0 ? aspect : (GameWide(vc) ? 16.0f / 9.0f : 4.0f / 3.0f);
         if (ph >= 1 && pw >= 1)
         {
             if (pw / ph >= shape) ph = pw / shape;
@@ -119,8 +138,12 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
             Window_SetSize(ww, wh);
         }
     }
-    return { (w - dw) / 2, (h - dh) / 2, dw, dh };
+    VideoRect r = { (w - dw) / 2, (h - dh) / 2, dw, dh };
+    s_lastPicture = r;
+    return r;
 }
+
+VideoRect Video_LastPicture() { return s_lastPicture; }
 
 void Video_SetFullscreen(bool on) { Window_SetFullscreen(on); }
 void Video_ToggleFullscreen() { Window_ToggleFullscreen(); }

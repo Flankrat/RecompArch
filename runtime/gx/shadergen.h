@@ -55,6 +55,10 @@ enum : uint32_t
     // per-pixel lighting (Dolphin's EnablePixelLighting, g_pixelLighting): the pixel shader lights
     // each pixel from the interpolated normal and position instead of the vertex colours being lit
     PSF_PIXEL_LIGHTING = 1u << 9,
+    // manual texture sampling (Dolphin's FastTextureSampling off, for the games its settings
+    // give it: the Just Dance series' videos): the shader reads the texels and filters them the
+    // console's way (PSConstants::texMode), not with the host GPU's sampler
+    PSF_MANUAL_SAMPLING = 1u << 10,
 };
 
 // Per-pixel lighting on (config.h perPixelLighting), set once before any shader is made: the
@@ -97,6 +101,9 @@ struct alignas(16) VSConstants
     float cachedBinormal[4];
     float linePt[4];           // lines and points: viewport width (2 wd), height (-2 ht), line width, point size (pixels)
     int32_t linePtTex[4];      // texcoords offset on lines (bit i), on points, line and point offset divisors (0: none)
+    // vertex rounding (Dolphin's VertexRounding, for the games its settings give it): x 1 when on,
+    // yz the viewport's size in native pixels (2 wd, 2 ht)
+    float vertexRound[4];
 };
 
 struct alignas(16) PSConstants
@@ -121,4 +128,8 @@ struct alignas(16) PSConstants
     uint32_t lightChan[4];     // color0, color1, alpha0, alpha1 control registers
     int32_t lightMat[4][4];    // amb0, amb1, mat0, mat1 (0..255)
     uint32_t lightMisc[4];     // numColorChans, 0, 0, 0
+    // manual texture sampling (PSF_MANUAL_SAMPLING), per texture map: x wrap s | wrap t << 2 |
+    // mag linear << 4 | mip linear << 5 | min linear << 6 | diagonal LOD << 7, y the LOD bias,
+    // z the least LOD, w the greatest (LODs in 1/16 levels; renderer.cpp ManualSamplerMode)
+    int32_t texMode[8][4];
 };

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // /dev/fs and NAND file access, backed by a host directory.
 #include "../config.h"
+#include "../dolphin_flags.h"
+#include "../gx/video.h"
 #include "ios.h"
 #include "../kernel/memory.h"
 #include "../log.h"
@@ -372,8 +374,9 @@ static std::vector<uint8_t> BuildSysconf()
     e.push_back({ 7, "IPL.CD2", { 0 } });
     e.push_back({ 7, "IPL.EULA", { 1 } });
     e.push_back({ 3, "IPL.UPT", { 2 } });
-    e.push_back({ 3, "IPL.PGS", { 1 } });   // progressive scan
-    e.push_back({ 3, "IPL.E60", { 1 } });   // EuRGB60
+    // progressive scan (off for a game Dolphin's settings say breaks with it: ProgressiveScan = False)
+    e.push_back({ 3, "IPL.PGS", { (uint8_t)((g_videoConfig.dolphinFlags & DF_NO_PROGRESSIVE) ? 0 : 1) } });
+    e.push_back({ 3, "IPL.E60", { 1 } });   // EuRGB60 (PAL60: what Dolphin's PAL60 = True gives its 60 Hz-only games too)
     e.push_back({ 3, "IPL.DH", { 0 } });
     e.push_back({ 5, "IPL.INC", { 0, 0, 0, 8 } });
     e.push_back({ 5, "IPL.FRC", { 0, 0, 0, 0x28 } });

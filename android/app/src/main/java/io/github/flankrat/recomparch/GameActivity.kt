@@ -114,8 +114,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         // the frame rate counter, top left like the desktop's and Dolphin's (above the controls,
         // and takes no touches)
         fpsView = TextView(this).apply {
-            setTextColor(0xFFFFFFFF.toInt())
-            setBackgroundColor(0x80000000.toInt())
+            // green with a dark outline and no box, as Dolphin's "Show FPS": it stands out on
+            // any scene and hides little of the game
+            setTextColor(0xFF00FF00.toInt())
+            setShadowLayer(3f * resources.displayMetrics.density, 0f, 0f, 0xE0000000.toInt())
             textSize = 14f
             val p = (6 * resources.displayMetrics.density).toInt()
             setPadding(p * 2, p, p * 2, p)

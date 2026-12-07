@@ -25,6 +25,9 @@ enum DIResult : int32_t
 };
 
 static bool s_partitionOpen = true;
+// what DVDLowGetLength answers (Dolphin's IOS DI m_last_length): the last DMA command's length,
+// or after a decrypting read its offset ("an actual mistake in IOS")
+static uint32_t s_lastLength = 0;
 static uint32_t s_lastError = 0;   // the system menu opened it before launching us
 
 static uint64_t ReadTicks(uint32_t len)
@@ -130,6 +133,7 @@ public:
             uint64_t pos = (uint64_t)Read32(in + 8) << 2;
             if (!s_partitionOpen) return { DI_SECURITY_ERROR };
             if (r.outSize < len) return { DI_SECURITY_ERROR };
+            s_lastLength = (uint32_t)pos;
             LOG_DEBUG("DI read disc {:x} len {:x} -> {:08x}", pos, len, r.outAddr);
             return QueueRead(r, pos, len, false);
         }
@@ -140,7 +144,12 @@ public:
             return { DI_SUCCESS };
         case 0x7E:   // notify reset
             return { DI_SUCCESS };
-        case 0x83: case 0x84:
+        case 0x7F:   // set spin-up flag: not a valid command (Dolphin rejects it)
+            return { DI_BAD_ARGUMENT };
+        case 0x83:   // get length
+            if (r.outSize >= 4) Write32(0x80000000 | r.outAddr, s_lastLength);
+            return { DI_SUCCESS };
+        case 0x84:   // get the immediate buffer
             if (r.outSize >= 4) Write32(0x80000000 | r.outAddr, 0);
             return { DI_SUCCESS };
         case 0x85: case 0x86: case 0x87: case 0x89:
@@ -157,18 +166,34 @@ public:
         {
             uint32_t len = Read32(in + 4);
             uint32_t pos32 = Read32(in + 8);
+            // IOS allows the system area and two small ranges past the end of a single-layer and
+            // a dual-layer disc, which games read to check how the drive answers ("error #001",
+            // an anti-modchip check); anything else is refused (Dolphin's DVDLowUnencryptedRead)
+            uint32_t end = pos32 + (len >> 2);
+            auto within = [&](uint32_t a, uint32_t b) { return a <= pos32 && pos32 <= b && a <= end && end <= b; };
+            if (!within(0, 0x14000) && !within(0x460A0000, 0x460A0008) && !within(0x7ED40000, 0x7ED40008))
+            {
+                LOG_WARN("DI: unencrypted read of {:08x} outside what IOS allows: security error", pos32);
+                return { DI_SECURITY_ERROR };
+            }
             if (pos32 >= 0x14000)
             {
-                // Out-of-bounds probes (anti-modchip "error #001" check): a single layer
-                // disc must fail with "logical block address out of range".
+                // the probes past the end: the drive fails them with "logical block address
+                // out of range", as it does on a single-layer disc
                 s_lastError = 0x00052100;
                 return { DI_DRIVE_ERROR, false, 20000 };
             }
             uint64_t pos = (uint64_t)pos32 << 2;
+            s_lastLength = len;
             return QueueRead(r, pos, len, true);
         }
-        case 0x8E:   // enable DVD video
-            return { DI_SUCCESS };
+        case 0x8E:   // enable DVD video: rejected (as Dolphin)
+            return { DI_SECURITY_ERROR };
+        case 0x8B: case 0x90: case 0x91: case 0x92: case 0x93: case 0x94:
+            // the partition commands as an ioctl, not an ioctlv: rejected, as Dolphin does
+            // (its GameQuirk UsesDifferentPartitionCommand)
+            LOG_WARN("DI: partition command {:02x} as an ioctl: rejected", cmd);
+            return { DI_SECURITY_ERROR };
         case 0x95: case 0x96:   // status / control register
             if (r.outSize >= 4) Write32(0x80000000 | r.outAddr, 0);
             return { DI_SUCCESS };
@@ -185,16 +210,26 @@ public:
             // then a 1. New Super Mario Bros. Wii checks exactly that (most other discs have
             // 0x34 zeros and never read it); a drive error here was its "An error has
             // occurred" screen at boot.
+            s_lastLength = 0x40;
             if (r.outSize)
             {
                 memset(PhysPtr(r.outAddr), 0, std::min<uint32_t>(r.outSize, 0x40));
                 if (r.outSize > 0x33) Write8(0x80000000 | (r.outAddr + 0x33), 1);
             }
             return { DI_SUCCESS };
+        case 0xD2:   // stop laser
+        case 0xD9:   // offset
         case 0xDB:   // request disc status
         case 0xDC:   // request retry number
-            if (r.outSize >= 4) Write32(0x80000000 | r.outAddr, 0);
-            return { DI_SUCCESS };
+        case 0xDD:   // set maximum rotation
+        case 0xDF:   // ser meas control
+            // drive commands a retail Wii drive answers as invalid: a drive error with "invalid
+            // command" for DVDLowRequestError (Dolphin's DVDInterface ExecuteCommand; its
+            // GameQuirks UsesDVDLowStopLaser, Offset, RequestDiscStatus, RequestRetryNumber,
+            // SerMeasControl, which it logs as errors)
+            LOG_INFO("DI: drive command {:02x}: invalid command (as a retail drive)", cmd);
+            s_lastError = 0x00052000;
+            return { DI_DRIVE_ERROR };
         case 0xE0:   // request error
             if (r.outSize >= 4) Write32(0x80000000 | r.outAddr, s_lastError);
             s_lastError = 0;
@@ -204,8 +239,9 @@ public:
         case 0xE4:   // audio buffer config
             return { DI_SUCCESS };
         default:
-            LOG_WARN("DI: unhandled ioctl command {:02x}", cmd);
-            return { DI_SUCCESS };
+            // (Dolphin: "Unknown ioctl", a security error)
+            LOG_WARN("DI: unknown ioctl command {:02x}: security error", cmd);
+            return { DI_SECURITY_ERROR };
         }
     }
 

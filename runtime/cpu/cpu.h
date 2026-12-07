@@ -16,6 +16,10 @@ inline uint64_t g_tbBootValue = 0;
 // The game pages memory with the MMU (Dolphin's MMU = True, main.cpp): the interpreter
 // translates its accesses like the game's recompiled code does (ppc_mmu_ea)
 inline bool g_mmuGame = false;
+// dcbz into 0x80000000-0x80007FFF is skipped (Dolphin's LowDCBZHack: Cars 2, Disney Infinity;
+// main.cpp). The recompiled code has it built in (tools/recomp.py low_dcbz_hack); this is the
+// interpreter's.
+inline bool g_lowDcbz = false;
 inline bool g_mmuDolphin = false;   // Dolphin's settings say MMU (main.cpp); g_mmuGame can also come from SDR1
 
 void Cpu_Init();

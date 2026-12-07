@@ -28,6 +28,10 @@ struct VideoConfig
     bool efbCopiesNoDefer = false;   // EFB copies to RAM written at once, not at the next draw-done / token / frame end
     bool efbFormatChanges = false;   // convert the EFB when its pixel format changes (Dolphin's EFBEmulateFormatChanges)
     uint32_t missingColor = 0xFFFFFFFF;   // RGBA a vertex without a colour gets (Dolphin's MissingColorValue)
+    bool vertexRounding = false;     // 2D vertices on whole native pixels (Dolphin's VertexRounding, renderer.cpp)
+    bool noForcedFiltering = false;  // the forced texture filtering setting doesn't apply (Dolphin's ForceTextureFiltering = 0)
+    int stereoConvergence = -1;      // the game's stereoscopic 3D convergence in Dolphin's settings (-1: none)
+    int suggestedAspect = 0;         // Dolphin's SuggestedAspectRatio: 0 none, 2 the game is 4:3 only (video.cpp)
     // what Dolphin's settings give the game (dolphin_flags.h DF_*), set at start (main.cpp): the
     // "auto" choice of the settings that follow them (Config::arbitraryMipmaps, scaledEfbCopies)
     // is worked out from these whenever it is read, so changing the setting applies at once
@@ -55,6 +59,9 @@ struct VideoRect
 {
     float x, y, w, h;
 };
+// Where the last frame's picture went in its window (Video_PlacePicture's answer; 0 x 0 before
+// the first): the overlay (ui/overlay.cpp) draws the frame rate and notices on the picture
+VideoRect Video_LastPicture();
 VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0, float& u1, float& v1, float winW,
                              float winH);
 

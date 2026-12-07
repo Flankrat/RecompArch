@@ -78,6 +78,18 @@ void Video_ApplyGameSettings(const std::string& gameId)
     g_videoConfig.efbFormatChanges = (df & DF_EFB_FORMAT_CHANGES) != 0;
     // copies to RAM written at once (Dolphin's DeferEFBCopies off for the game)
     g_videoConfig.efbCopiesNoDefer = (df & DF_NO_DEFER_EFB_COPIES) != 0;
+    // 2D vertices on whole native pixels above the native resolution (gx/renderer.cpp
+    // UseVertexRounding), and the forced texture filtering setting left off where it breaks
+    // the game's picture (gx/renderer.cpp BuildSampler)
+    g_videoConfig.vertexRounding = (df & DF_VERTEX_ROUNDING) != 0;
+    g_videoConfig.noForcedFiltering = (df & DF_NO_FORCED_FILTERING) != 0;
+    // a 4:3-only game isn't stretched to 16:9 by the Widescreen setting (gx/video.cpp GameWide)
+    uint32_t sa = 0;
+    g_videoConfig.suggestedAspect = DolphinValue_For(gameId, DV_SUGGESTED_ASPECT, sa) ? (int)sa : 0;
+    // the stereoscopic 3D convergence that suits the game, while the setting is at its default
+    // (as Dolphin's game settings override its global one; gx/renderer.cpp StereoParams)
+    uint32_t sc = 0;
+    g_videoConfig.stereoConvergence = DolphinValue_For(gameId, DV_STEREO_CONVERGENCE, sc) ? (int)sc : -1;
 }
 
 // --fifo-play: a FIFO recording played back in place of the game (gx/fifo_record.h)
@@ -357,7 +369,8 @@ int main(int argc, char** argv)
     if (uint32_t df = DolphinFlags_For(gameId))
     {
         LOG_INFO("Dolphin's settings for {}: needs {}", gameId, DolphinFlags_Describe(df));
-        g_mmuGame = g_mmuDolphin = (df & DF_MMU) != 0;   // its code translates addresses (cpu/cpu.cpp ppc_mmu_translate)
+        g_mmuGame = g_mmuDolphin = (df & DF_MMU) != 0;
+        g_lowDcbz = (df & DF_LOW_DCBZ) != 0;   // (the interpreter's; the recompiled code has it built in)   // its code translates addresses (cpu/cpu.cpp ppc_mmu_translate)
         extern bool g_gpuThread;
         if ((df & DF_SINGLE_CORE) && g_gpuThread)
         {

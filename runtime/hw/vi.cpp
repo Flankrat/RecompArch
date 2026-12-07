@@ -6,6 +6,8 @@
 #include "../gecko/gecko.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../dolphin_flags.h"
+#include "../gx/video.h"
 
 static uint16_t s_regs[0x80];   // 0x100 bytes of 16-bit registers
 static uint64_t s_t0;           // timebase at half-line 0 of the current timing config
@@ -293,7 +295,10 @@ void VI_Init()
     R(0x30) = 0x1000 | 263; R(0x32) = 430;         // DI0: retrace, enabled
     R(0x34) = 0x1000 | 1;   R(0x36) = 1;           // DI1: enabled
     R(0x6C) = 0;                                   // 27 MHz clock (PAL)
-    R(0x6E) = 1;                                   // component cable plugged (progressive capable)
+    // component cable plugged (progressive capable), except for games Dolphin runs with
+    // progressive scan off because they break with it (ProgressiveScan = False: BMX XXX), as
+    // Dolphin's VideoInterface takes it from its progressive scan setting
+    R(0x6E) = (g_videoConfig.dolphinFlags & DF_NO_PROGRESSIVE) ? 0 : 1;
     s_t0 = Timebase_Now();
     s_evt = Sched_RegisterEvent("VI", OnEvent);
     ScheduleNext();

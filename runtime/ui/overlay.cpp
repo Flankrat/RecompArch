@@ -130,19 +130,39 @@ void Overlay_Render(float w, float h)
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImGuiWindowFlags quiet = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
                                    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
-    float top = vp->Pos.y + 12 * scale;
+    // The frame rate, statistics and notices sit on the game's picture, in its top left
+    // corner, as Dolphin's: not in the black bars beside it (the picture's place from the last
+    // frame shown, gx/video.h Video_LastPicture; the window's corner before the first)
+    VideoRect pic = Video_LastPicture();
+    const bool onPicture = pic.w >= 64 && pic.h >= 64 && pic.x + pic.w <= w + 1 && pic.y + pic.h <= h + 1;
+    const float left = vp->Pos.x + (onPicture ? pic.x : 0) + 12 * scale;
+    float top = vp->Pos.y + (onPicture ? pic.y : 0) + 12 * scale;
     if (showFps)
     {
-        // top left, as Dolphin's (the notice goes below it)
-        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 12 * scale, top), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.5f);
-        if (ImGui::Begin("###fps", nullptr, quiet)) ImGui::Text("FPS: %.0f", fps);
+        // green text with a dark outline and no box, as Dolphin's "Show FPS": it stands out on
+        // any scene and hides little of it (the notice goes below it)
+        ImGui::SetNextWindowPos(ImVec2(left, top), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        if (ImGui::Begin("###fps", nullptr, quiet))
+        {
+            char text[32];
+            snprintf(text, sizeof(text), "FPS: %.0f", fps);
+            ImVec2 at = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const float o = std::max(1.0f, scale);
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (dx || dy) dl->AddText(ImVec2(at.x + dx * o, at.y + dy * o), IM_COL32(0, 0, 0, 220), text);
+            ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "%s", text);
+        }
         top += ImGui::GetWindowHeight() + 6 * scale;
         ImGui::End();
+        ImGui::PopStyleVar();
     }
     if (!stats.empty())
     {
-        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 12 * scale, top), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ImVec2(left, top), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.5f);
         if (ImGui::Begin("###gxstats", nullptr, quiet)) ImGui::TextUnformatted(stats.c_str());
         top += ImGui::GetWindowHeight() + 6 * scale;
@@ -162,7 +182,7 @@ void Overlay_Render(float w, float h)
         ImVec4 border = x.notice.kind == NoticeKind::Achievement ? ImVec4(1.0f, 0.82f, 0.2f, 0.95f)   // gold
                         : x.notice.kind == NoticeKind::Warning   ? ImVec4(1.0f, 0.7f, 0.2f, 0.9f)    // amber
                                                                  : ImVec4(0.35f, 0.6f, 1.0f, 0.9f);  // blue
-        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 12 * scale, top), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(ImVec2(left, top), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.8f * alpha);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
         ImGui::PushStyleColor(ImGuiCol_Border, border);

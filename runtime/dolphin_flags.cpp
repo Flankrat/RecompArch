@@ -82,6 +82,13 @@ std::string DolphinFlags_Describe(uint32_t flags)
         { DF_PERF_QUERIES, "PE performance counters" },
         { DF_ARBITRARY_MIPMAPS, "hand-drawn mipmaps detected" },
         { DF_NO_SCALED_EFB_COPY, "EFB copies at native resolution" },
+        { DF_VERTEX_ROUNDING, "vertex rounding" },
+        { DF_NO_FORCED_FILTERING, "no forced texture filtering" },
+        { DF_LOW_DCBZ, "no dcbz into low MEM1" },
+        { DF_PAL60, "PAL60" },
+        { DF_NO_PROGRESSIVE, "no progressive scan" },
+        { DF_NO_FAST_DEPTH, "exact per-pixel depth" },
+        { DF_NO_FAST_TEXTURE_SAMPLING, "exact texture sampling" },
     };
     std::string s;
     for (const auto& n : kNames)

@@ -59,8 +59,19 @@ cbuffer VSConst : register(b0)
     float4 cachedBinormal;
     float4 linePt;
     int4 linePtTex;
+    float4 vertexRound;
 };
 float4 xrow(uint r) { uint b = r * 4; return float4(xf[b], xf[b + 1], xf[b + 2], xf[b + 3]); }
+// Vertex rounding (Dolphin's VertexShaderGen, games its settings give VertexRounding): a vertex
+// of 2D geometry (w = 1) moved to the nearest whole pixel of the console's screen, not the
+// host's, so pieces of a 2D picture drawn side by side meet at a higher internal resolution
+float2 VertexRound(float4 p)
+{
+    if (vertexRound.x == 0.0 || p.w != 1.0) return p.xy;
+    float2 half_ = vertexRound.yz * 0.5;
+    float2 ss = round((p.xy + 1.0) * half_);
+    return ss / half_ - 1.0;
+}
 // Lines and points are drawn as quads (renderer.cpp ExpandLinesPoints): each corner moved out
 // by half the line width / point size, as Dolphin's VS expansion (ShaderGenCommon.cpp
 // GenerateLineOffset, GenerateVSLineExpansion, GenerateVSPointExpansion). mtx.z bits 8-12:
@@ -294,6 +305,10 @@ std::string GenerateVertexShader(const VSKey& k)
     W(s, "\to.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;\n");
     W(s, "\to.pos.xy *= depthp.zw;\n");
     W(s, "\to.pos.xy += pixelOffset.xy * o.pos.w;\n");
+    // vertex rounding (renderer.cpp FillVSConstants; Dolphin's VertexShaderGen): 2D geometry
+    // (w = 1) snapped to whole native pixels, so a higher internal resolution doesn't leave
+    // seams between its pieces
+    W(s, "\to.pos.xy = VertexRound(o.pos);\n");
     // stereoscopic 3D (renderer.cpp; Dolphin's geometry shader): the eye's horizontal offset,
     // in proportion to the depth (w) less the convergence (0 when off, or for 2D)
     W(s, "\to.pos.x += pixelOffset.z * (o.pos.w - pixelOffset.w);\n");
@@ -368,6 +383,129 @@ int AlphaTestPretest(uint32_t alphaFunc)
     return -1;
 }
 
+// Manual texture sampling (PSF_MANUAL_SAMPLING), Dolphin's PixelShaderGen with
+// FastTextureSampling off and custom texture sizes: the texture's own size (an EFB copy at a
+// higher resolution, a texture pack's) stands for the console's, and its texels are read and
+// filtered as the console does: the LOD from the coarse derivatives in 1/16 levels, nearest or
+// bilinear with 7-bit weights, mip levels blended in sixteenths, wrapping in texels.
+static const char* kManualSampling = R"(
+int4 readTex(uint m, int2 p, int lod)
+{
+    float4 r;
+    int3 q = int3(p, lod);
+    switch (m)
+    {
+    case 0: r = tex[0].Load(q); break;
+    case 1: r = tex[1].Load(q); break;
+    case 2: r = tex[2].Load(q); break;
+    case 3: r = tex[3].Load(q); break;
+    case 4: r = tex[4].Load(q); break;
+    case 5: r = tex[5].Load(q); break;
+    case 6: r = tex[6].Load(q); break;
+    default: r = tex[7].Load(q); break;
+    }
+    return int4(round(r * 255.0));
+}
+// the texture's width, height and number of levels
+int3 texSizeOf(uint m)
+{
+    uint w = 1, h = 1, n = 1;
+    switch (m)
+    {
+    case 0: tex[0].GetDimensions(0, w, h, n); break;
+    case 1: tex[1].GetDimensions(0, w, h, n); break;
+    case 2: tex[2].GetDimensions(0, w, h, n); break;
+    case 3: tex[3].GetDimensions(0, w, h, n); break;
+    case 4: tex[4].GetDimensions(0, w, h, n); break;
+    case 5: tex[5].GetDimensions(0, w, h, n); break;
+    case 6: tex[6].GetDimensions(0, w, h, n); break;
+    default: tex[7].GetDimensions(0, w, h, n); break;
+    }
+    return int3(w, h, n);
+}
+int4 readTexLinear(uint m, uint2 a, uint2 b, int lod, int2 f)
+{
+    int4 r = readTex(m, int2(a.x, a.y), lod) * (128 - f.x) * (128 - f.y) +
+             readTex(m, int2(b.x, a.y), lod) * f.x * (128 - f.y) +
+             readTex(m, int2(a.x, b.y), lod) * (128 - f.x) * f.y +
+             readTex(m, int2(b.x, b.y), lod) * f.x * f.y;
+    return r >> 14;
+}
+// a % d that is never negative (% of a negative number is undefined in HLSL and GLSL)
+int SafeModulo(int a, int d)
+{
+    return a >= 0 ? a % d : (d - 1) - (~a % d);
+}
+// 0 clamp (and the invalid 3, which clamps on the console), 1 repeat, 2 mirror
+uint WrapCoord(int c, uint wrap, int size)
+{
+    size = max(size, 1);
+    if (wrap == 1u) return uint(SafeModulo(c, size));
+    if (wrap == 2u)
+    {
+        if (SafeModulo(c, 2 * size) >= size) c = ~c;
+        return uint(SafeModulo(c, size));
+    }
+    return uint(clamp(c, 0, size - 1));
+}
+int4 sampleTex(uint m, int2 uv)
+{
+    uint mode = uint(texMode[m].x);
+    uint wrapS = mode & 3u, wrapT = (mode >> 2) & 3u;
+    bool magLinear = (mode & 16u) != 0u, mipLinear = (mode & 32u) != 0u;
+    bool minLinear = (mode & 64u) != 0u, diagLod = (mode & 128u) != 0u;
+    int lodBias = texMode[m].y, minLod = texMode[m].z, maxLod = texMode[m].w;
+    int3 size = texSizeOf(m);
+    int sizeS = size.x, sizeT = size.y;
+    // (no LOD past the texture's last level; uv scaled to its size)
+    maxLod = min(maxLod, (size.z - 1) << 4);
+    uv.x = (uv.x * sizeS) / max(texDim[m].x, 1);
+    uv.y = (uv.y * sizeT) / max(texDim[m].y, 1);
+    float2 dx = abs(ddx_coarse(float2(uv)));
+    float2 dy = abs(ddy_coarse(float2(uv)));
+    float2 d = diagLod ? dx + dy : max(dx, dy);
+    float maxDelta = max(d.x / 128.0, d.y / 128.0);
+    // (no change at all: the least LOD, as hardware tests show)
+    int lod = maxDelta == 0.0 ? minLod : int(floor(log2(maxDelta) * 16.0)) + lodBias;
+    bool linear = lod > 0 ? minLinear : magLinear;
+    lod = clamp(lod, minLod, maxLod);
+    int baseLod = lod >> 4;
+    int fracLod = lod & 15;
+    if (!mipLinear && fracLod >= 8) baseLod++;   // the nearest level when not blending them
+    int4 result;
+    if (linear)
+    {
+        uint2 a = uint2(WrapCoord(((uv.x >> baseLod) - 64) >> 7, wrapS, sizeS >> baseLod),
+                        WrapCoord(((uv.y >> baseLod) - 64) >> 7, wrapT, sizeT >> baseLod));
+        uint2 b = uint2(WrapCoord(((uv.x >> baseLod) + 64) >> 7, wrapS, sizeS >> baseLod),
+                        WrapCoord(((uv.y >> baseLod) + 64) >> 7, wrapT, sizeT >> baseLod));
+        int2 f = int2(((uv.x >> baseLod) - 64) & 0x7f, ((uv.y >> baseLod) - 64) & 0x7f);
+        result = readTexLinear(m, a, b, baseLod, f);
+        if (fracLod != 0 && mipLinear)
+        {
+            int l = baseLod + 1;
+            a = uint2(WrapCoord(((uv.x >> l) - 64) >> 7, wrapS, sizeS >> l), WrapCoord(((uv.y >> l) - 64) >> 7, wrapT, sizeT >> l));
+            b = uint2(WrapCoord(((uv.x >> l) + 64) >> 7, wrapS, sizeS >> l), WrapCoord(((uv.y >> l) + 64) >> 7, wrapT, sizeT >> l));
+            f = int2(((uv.x >> l) - 64) & 0x7f, ((uv.y >> l) - 64) & 0x7f);
+            result = (result * (16 - fracLod) + readTexLinear(m, a, b, l, f) * fracLod) >> 4;
+        }
+    }
+    else
+    {
+        uint2 t = uint2(WrapCoord(uv.x >> (7 + baseLod), wrapS, sizeS >> baseLod),
+                        WrapCoord(uv.y >> (7 + baseLod), wrapT, sizeT >> baseLod));
+        result = readTex(m, int2(t), baseLod);
+        if (fracLod != 0 && mipLinear)
+        {
+            int l = baseLod + 1;
+            t = uint2(WrapCoord(uv.x >> (7 + l), wrapS, sizeS >> l), WrapCoord(uv.y >> (7 + l), wrapT, sizeT >> l));
+            result = (result * (16 - fracLod) + readTex(m, int2(t), l) * fracLod) >> 4;
+        }
+    }
+    return result;
+}
+)";
+
 std::string GeneratePixelShader(const PSKey& k)
 {
     std::string s;
@@ -392,13 +530,18 @@ cbuffer PSConst : register(b0)
 )");
     // (per-pixel lighting's constants: only declared when used, so the other shaders' code,
     // named by its hash in the shader cache, is what it was)
-    if (k.flags & PSF_PIXEL_LIGHTING) W(s, "\tuint4 lightChan;\n\tint4 lightMat[4];\n\tuint4 lightMisc;\n");
+    // (manual sampling's come after them, so they are declared then too)
+    const bool manual = (k.flags & PSF_MANUAL_SAMPLING) != 0;
+    if ((k.flags & PSF_PIXEL_LIGHTING) || manual) W(s, "\tuint4 lightChan;\n\tint4 lightMat[4];\n\tuint4 lightMisc;\n");
+    if (manual) W(s, "\tint4 texMode[8];\n");
     W(s, R"(};
 Texture2D tex[8] : register(t0);
 SamplerState samp[8] : register(s0);
 int idot(int3 a, int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 int idot(int4 a, int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-int4 sampleTex(uint m, int2 uv)
+)");
+    if (manual) W(s, kManualSampling);
+    else W(s, R"(int4 sampleTex(uint m, int2 uv)
 {
     float2 c = float2(uv) / (128.0 * float2(texDim[m].xy));
     float4 r;
@@ -463,6 +606,9 @@ int4 sampleTex(uint m, int2 uv)
     {
         uint32_t map = (k.indOrder >> (6 * is)) & 7;
         uint32_t coord = (k.indOrder >> (6 * is + 3)) & 7;
+        // a coordinate past the number of texgens reads texgen 0, as on the console (Dolphin's
+        // PixelShaderGen: the Mario portrait in Luigi's Mansion, which forgets to set two texgens)
+        if (coord >= k.numTexGens) coord = 0;
         if (coord < k.numTexGens)
         {
             W(s, std::format("\tint2 indcoord{0} = fixpoint_uv{1} >> indScale[{0}].xy;\n", is, coord));
