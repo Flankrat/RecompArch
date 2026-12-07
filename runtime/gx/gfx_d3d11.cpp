@@ -28,10 +28,16 @@ struct D3DTexture : GfxTexture
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;   // GfxTex_RenderTarget
+    // the same pixels as 8-bit integers (RGBA8 render targets, with D3D11.1 logic ops): D3D11.1
+    // does logic ops only on UINT targets (on a UNORM one the result is up to the driver), so a
+    // draw with a logic op renders through this view and its shader writes integers (as
+    // Dolphin's DXFramebuffer integer RTV and uint_output)
+    ID3D11RenderTargetView* rtvUint = nullptr;
     ID3D11DepthStencilView* dsv = nullptr;   // GfxTex_DepthTarget
     ~D3DTexture() override
     {
         if (dsv) dsv->Release();
+        if (rtvUint) rtvUint->Release();
         if (rtv) rtv->Release();
         if (srv) srv->Release();
         if (tex) tex->Release();
@@ -115,11 +121,21 @@ ID3D11BlendState* GetBlend(const GfxBlend& b)
     ID3D11BlendState* s = nullptr;
     if (b.logicEnable && s_dev1)
     {
-        // native logic ops (D3D11.1, UNORM targets); GX's order is D3D11's
+        // native logic ops (D3D11.1; drawn through the target's UINT view, GfxDraw::uintTarget).
+        // D3D11's enum has its own order (clear, set, copy, ...), not GX's (clear, and, and
+        // reverse, ...: Vulkan's and OpenGL's), so GX's op is looked up, as Dolphin's D3DState
+        // logic_ops table. (Cast straight across, GX's OR was D3D11's NAND: Mario Kart Wii's fog
+        // mask came out all ones, a bright quarter of the screen.)
+        static constexpr D3D11_LOGIC_OP kLogicOps[16] = {
+            D3D11_LOGIC_OP_CLEAR,        D3D11_LOGIC_OP_AND,      D3D11_LOGIC_OP_AND_REVERSE, D3D11_LOGIC_OP_COPY,
+            D3D11_LOGIC_OP_AND_INVERTED, D3D11_LOGIC_OP_NOOP,     D3D11_LOGIC_OP_XOR,         D3D11_LOGIC_OP_OR,
+            D3D11_LOGIC_OP_NOR,          D3D11_LOGIC_OP_EQUIV,    D3D11_LOGIC_OP_INVERT,      D3D11_LOGIC_OP_OR_REVERSE,
+            D3D11_LOGIC_OP_COPY_INVERTED, D3D11_LOGIC_OP_OR_INVERTED, D3D11_LOGIC_OP_NAND,    D3D11_LOGIC_OP_SET,
+        };
         D3D11_BLEND_DESC1 d1{};
         auto& r1 = d1.RenderTarget[0];
         r1.LogicOpEnable = TRUE;
-        r1.LogicOp = (D3D11_LOGIC_OP)(b.logicOp & 15);
+        r1.LogicOp = kLogicOps[b.logicOp & 15];
         r1.SrcBlend = r1.SrcBlendAlpha = D3D11_BLEND_ONE;
         r1.DestBlend = r1.DestBlendAlpha = D3D11_BLEND_ZERO;
         r1.BlendOp = r1.BlendOpAlpha = D3D11_BLEND_OP_ADD;
@@ -260,6 +276,7 @@ ID3D11Buffer* s_xfBuf = nullptr;
 ID3D11ShaderResourceView* s_xfSRV = nullptr;
 ID3D11ShaderResourceView* s_dummySRV = nullptr;   // unbound texture slots read white
 ID3D11RenderTargetView* s_curRTV = nullptr;
+ID3D11RenderTargetView* s_curRTVUint = nullptr;   // the target's UINT view, if it has one (D3DTexture::rtvUint)
 ID3D11DepthStencilView* s_curDSV = nullptr;
 
 void EnsureCB(ID3D11Buffer*& cb, UINT& cap, UINT bytes)
@@ -345,7 +362,9 @@ void BindDrawState(const GfxDraw& d, bool quad)
     }
     g_ctx->OMSetBlendState(GetBlend(d.blend), nullptr, 0xFFFFFFFF);
     g_ctx->OMSetDepthStencilState(GetDepth(d.depth), 0);
-    g_ctx->OMSetRenderTargets(1, &s_curRTV, s_curDSV);
+    // a draw whose shader writes integers for a logic op goes through the target's UINT view
+    ID3D11RenderTargetView* rtv = d.uintTarget && s_curRTVUint ? s_curRTVUint : s_curRTV;
+    g_ctx->OMSetRenderTargets(1, &rtv, s_curDSV);
 }
 }   // namespace
 
@@ -367,6 +386,8 @@ bool Gfx_Init()
     if (SUCCEEDED(g_device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opt, sizeof(opt))) && opt.OutputMergerLogicOp)
         g_device->QueryInterface(__uuidof(ID3D11Device1), (void**)&s_dev1);
     s_caps.logicOp = s_dev1 != nullptr;
+    // ...on UINT targets only: a logic-op draw's shader writes integers (GfxDraw::uintTarget)
+    s_caps.logicOpUintTarget = s_caps.logicOp;
     s_caps.bcTextures = true;
 
     // The input layout of HostVertex, checked against a representative vertex shader (every
@@ -453,6 +474,10 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
     if (flags & (GfxTex_RenderTarget | GfxTex_GenerateMips)) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
     if (flags & GfxTex_DepthTarget) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
     td.MiscFlags = genMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+    // an RGBA8 render target that may take logic ops: typeless, so it can have a UNORM view
+    // (sampling, ordinary drawing) and a UINT one (logic ops) of the same pixels
+    const bool uintView = s_dev1 && format == GfxFormat::RGBA8 && (flags & GfxTex_RenderTarget) && !genMips;
+    if (uintView) td.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
     std::vector<D3D11_SUBRESOURCE_DATA> init;
     bool haveData = levelData && !genMips;
     if (haveData)
@@ -482,6 +507,20 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
         srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         srvd.Texture2D.MipLevels = 1;
         g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv);
+    }
+    else if (uintView)
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+        srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvd.Texture2D.MipLevels = levels;
+        g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv);
+        D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+        rtvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtv);
+        rtvd.Format = DXGI_FORMAT_R8G8B8A8_UINT;
+        g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtvUint);
     }
     else
     {
@@ -684,6 +723,7 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
 void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth)
 {
     s_curRTV = color ? D3D(color)->rtv : nullptr;
+    s_curRTVUint = color ? D3D(color)->rtvUint : nullptr;
     s_curDSV = depth ? D3D(depth)->dsv : nullptr;
     g_ctx->OMSetRenderTargets(s_curRTV ? 1 : 0, &s_curRTV, s_curDSV);
 }
@@ -754,6 +794,7 @@ void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scal
     Video_Present(D3D(t)->srv, u0, v0, u1, v1, scale);
     // (Video_Present binds the back buffer: the next draws set their target again)
     s_curRTV = nullptr;
+    s_curRTVUint = nullptr;
     s_curDSV = nullptr;
 }
 

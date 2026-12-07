@@ -48,6 +48,10 @@ enum : uint32_t
     PSF_ZFREEZE = 1u << 2,       // z freeze (GenMode bit 19): depth from the last triangle's slope
     PSF_LOGIC_HELP = 1u << 3,    // a logic op blending can only approximate: the shader's part of it
     PSF_LOGIC_SHIFT = 4,         // ... with the logic op in bits 4-7
+    // a native logic op through an integer target (GfxCaps::logicOpUintTarget, D3D11.1): the
+    // colour is written as the EFB's bytes, 0-255, so the logic op works on its bits (Dolphin's
+    // uint_output)
+    PSF_UINT_OUT = 1u << 8,
 };
 
 // The alpha test's result from its functions alone (PSKey::alphaFunc): 1 always passes, 0

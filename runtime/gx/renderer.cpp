@@ -621,6 +621,7 @@ static void BuildVSKey(VSKey& k)
 
 static uint32_t PixelFormat() { return BP(0x43) & 7; }
 
+static GfxBlend BuildBlend();   // (below: the draw's blend state, which BuildPSKey asks about a logic op)
 static void BuildPSKey(PSKey& k)
 {
     memset(&k, 0, sizeof(k));
@@ -673,6 +674,10 @@ static void BuildPSKey(PSKey& k)
     uint32_t lop = (bm >> 12) & 15;
     if (!(bm & 1) && ((bm >> 1) & 1) && lop != 5 && !Gfx_Caps().logicOp && (lop == 0 || lop == 15 || lop == 10 || lop == 12))
         k.flags |= PSF_LOGIC_HELP | (lop << PSF_LOGIC_SHIFT);
+    // a native logic op that works only on an integer target (D3D11.1): the shader writes the
+    // EFB's bytes as integers (draw.uintTarget). Asked of BuildBlend itself, so the shader and
+    // the blend state always agree on when the logic op is used.
+    if (Gfx_Caps().logicOpUintTarget && ((bm >> 1) & 1) && BuildBlend().logicEnable) k.flags |= PSF_UINT_OUT;
 }
 
 // ------------------------------------------------------------------ shader cache
@@ -785,6 +790,13 @@ static void QueueCompile(GfxStage stage, std::string src, const K& k)
     s_compileCv.notify_one();
 }
 
+// A key recorded on another backend that this one can't use: a pixel shader writing integers
+// for a logic op (PSF_UINT_OUT) is D3D11's alone; elsewhere that draw's key never has the flag,
+// so it is never looked up and isn't made ahead (a Vulkan or OpenGL pipeline with an integer
+// output into a normalized target is invalid)
+static bool KeyUsableHere(const VSKey&) { return true; }
+static bool KeyUsableHere(const PSKey& k) { return !(k.flags & PSF_UINT_OUT) || Gfx_Caps().logicOpUintTarget; }
+
 // Creates every shader the game's list has (KeyFile). Keys whose code is missing
 // (the generator changed, or a fresh key list) are compiled in the background.
 template <typename K>
@@ -800,7 +812,7 @@ static int PreloadKind(const char* kind, std::unordered_map<K, GfxShader*, KeyHa
     {
         K k;
         while (fread(&k, sizeof(K), 1, f) == 1)
-            if (!cache.count(k)) { cache[k] = nullptr; keys.push_back(k); }
+            if (KeyUsableHere(k) && !cache.count(k)) { cache[k] = nullptr; keys.push_back(k); }
         fclose(f);
     }
     int n = 0, queued = 0;
@@ -889,7 +901,7 @@ static void StartPipelinesAhead()
         {
             uint64_t key = HashBytes(&r, sizeof(r));
             if (own) s_pipelinesSeen.insert(key);
-            if (listed.insert(key).second) records.push_back(r);
+            if (KeyUsableHere(r.pk) && listed.insert(key).second) records.push_back(r);
         }
         fclose(f);
         return ok;
@@ -1083,7 +1095,7 @@ static int PrecompileKind(const char* file, std::string (*gen)(const K&), GfxSta
         std::unordered_map<K, int, KeyHash<K>> seen;
         K k;
         while (fread(&k, sizeof(K), 1, f) == 1)
-            if (seen.emplace(k, 0).second) keys.push_back(k);
+            if (KeyUsableHere(k) && seen.emplace(k, 0).second) keys.push_back(k);
         fclose(f);
     }
     // many keys generate the same source (fields the generator ignores)
@@ -2218,6 +2230,10 @@ static void Flush()
     // the parts of a vertex sent: the ones this vertex format has, which its vertex shader declares
     // (shadergen.cpp); the ubershader reads all of them
     draw.vertexMask = uber ? GfxVtx_All : VertexMaskOf(vk.components);
+    // a logic op through the target's integer view (D3D11.1): its own shader writes integers
+    // (PSF_UINT_OUT); the ubershader writes floats, so a draw it stands in for keeps the usual
+    // view (the logic op is then the driver's guess there, as before, until its own is ready)
+    draw.uintTarget = !uber && (pk.flags & PSF_UINT_OUT) ? 1 : 0;
     draw.vsConstants = &vc;
     draw.vsConstantsSize = sizeof(vc);
     draw.psConstants = &pc;
@@ -2315,6 +2331,9 @@ static void Flush()
         }
         if (!s_verts.empty()) t += std::format(" v0col={:08x} v0uv=({:.3f},{:.3f}) v0pos=({:.1f},{:.1f},{:.1f})", s_verts[0].col[0], s_verts[0].tex[0][0], s_verts[0].tex[0][1],
                                                s_verts[0].pos[0], s_verts[0].pos[1], s_verts[0].pos[2]);
+        // (psflags: the pixel shader key's PSF_* flags; uint: drawn through the target's integer
+        // view; logic: a native logic op; uber: drawn with the ubershaders)
+        t += std::format(" psflags={:x} uint={} logic={} uber={}", pk.flags, draw.uintTarget, draw.blend.logicEnable, uber);
         // (mat0/amb0: channel 0's material and ambient colours, RGBA; ctl: its colour/alpha
         // control registers, which say whether they or the vertex colour are used)
         CaptureLog(std::format("draw idx={} topo={} vc={:x} tev={} gens={} ind={} blend={:06x} z={:02x} cull={} fog={:x} af={:x} pf={} cc0={:06x} ac0={:06x} cc1={:06x} ac1={:06x} vp=({},{},{},{}) proj={} chan={:x}/{:x} mat0={:08x} amb0={:08x} ctl={:x}/{:x}{}",
@@ -3068,7 +3087,10 @@ static void DoEFBCopy()
     float u0 = (float)sx / EFB_W, v0 = (float)sy / EFB_H, u1 = (float)(sx + sw) / EFB_W, v1 = (float)(sy + sh) / EFB_H;
 
     if (Capturing())
-        CaptureLog(std::format("efbcopy ctl={:06x} src=({},{} {}x{}) dest={:08x} xfb={} clear={} pf={}", ctl, sx, sy, sw, sh, destAddr, toXFB, clear, PixelFormat()));
+        CaptureLog(std::format("efbcopy ctl={:06x} src=({},{} {}x{}) dest={:08x} xfb={} clear={} pf={} blend={:06x} zmode={:06x} "
+                               "clearcol={:04x}{:04x} clearz={:06x}",
+                               ctl, sx, sy, sw, sh, destAddr, toXFB, clear, PixelFormat(), BP(0x41), BP(0x40), BP(0x4F) & 0xFFFF,
+                               BP(0x50) & 0xFFFF, BP(0x51) & 0xFFFFFF));
     if (copies && toXFB)
     {
         // The display copy: through the copy shader (its filter, gamma, alpha made opaque),
@@ -3181,8 +3203,10 @@ static void DoEFBCopy()
         e.lastFrame = s_frame;
         if (Capturing())
         {
+            // (numbered in copy order: a game can copy to the same address twice in a frame)
+            static unsigned copyNo = 0;
             char path[64];
-            snprintf(path, sizeof(path), "efb_%08x_f%u.bmp", destAddr, fmt);
+            snprintf(path, sizeof(path), "efb_%02u_%08x_f%u.bmp", copyNo++, destAddr, fmt);
             SaveTextureBMP(e.tex, path);
         }
         // also report actual texel dimensions (unscaled) through w/h used for texDim

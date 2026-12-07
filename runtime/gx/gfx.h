@@ -114,7 +114,7 @@ struct GfxBlend
 {
     uint8_t enable = 0;
     uint8_t logicEnable = 0;   // only where Gfx_Caps().logicOp
-    uint8_t logicOp = 3;       // GX order: clear, and, and reverse, copy, ... set (D3D11.1 / Vulkan order)
+    uint8_t logicOp = 3;       // GX order: clear, and, and reverse, copy, ... set (Vulkan's and OpenGL's; D3D11 maps it)
     GfxBlendFactor srcColor = GfxBlendFactor::One, dstColor = GfxBlendFactor::Zero;
     GfxBlendFactor srcAlpha = GfxBlendFactor::One, dstAlpha = GfxBlendFactor::Zero;
     GfxBlendOp colorOp = GfxBlendOp::Add, alphaOp = GfxBlendOp::Add;
@@ -142,6 +142,10 @@ struct GfxSampler
 struct GfxCaps
 {
     bool logicOp = false;      // GfxBlend::logicEnable works
+    // ...only through an integer view of the target (D3D11.1: logic ops are defined on UINT
+    // targets only): a logic-op draw's pixel shader writes integers 0-255 and sets
+    // GfxDraw::uintTarget. Vulkan and OpenGL do logic ops on normalized targets themselves.
+    bool logicOpUintTarget = false;
     bool bcTextures = false;   // GfxFormat::BC* can be created
 };
 const GfxCaps& Gfx_Caps();
@@ -218,6 +222,9 @@ struct GfxDraw
     GfxDepth depth;
     float depthMin = 0.0f, depthMax = 1.0f;   // the viewport's depth range (0..1 maps onto it)
     GfxCull cull = GfxCull::None;
+    // its pixel shader writes integers 0-255 for a logic op (GfxCaps::logicOpUintTarget): drawn
+    // through the target's integer view
+    uint8_t uintTarget = 0;
     uint32_t vertexMask = GfxVtx_All;    // what its vertices have (GfxVtx_*): its vertex shader reads those
     const void* vsConstants = nullptr;   // b0 of the vertex shader
     uint32_t vsConstantsSize = 0;

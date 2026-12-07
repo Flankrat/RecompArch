@@ -369,7 +369,9 @@ int4 sampleTex(uint m, int2 uv)
     W(s, "struct PSIn\n{\n\tfloat4 pos : SV_Position;\n\tfloat4 col0 : COLOR0;\n\tfloat4 col1 : COLOR1;\n\tfloat4 clipPos : TEXCOORD8;\n");
     for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\tfloat3 tex{0} : TEXCOORD{0};\n", i));
     W(s, "};\n");
-    W(s, "struct PSOut\n{\n\tfloat4 col : SV_Target0;\n\tfloat4 col1 : SV_Target1;\n");
+    // (PSF_UINT_OUT: the colour as integers, for a logic op on an integer target)
+    W(s, std::format("struct PSOut\n{{\n\t{} col : SV_Target0;\n\tfloat4 col1 : SV_Target1;\n",
+                     (k.flags & PSF_UINT_OUT) ? "uint4" : "float4"));
     if (k.perPixelDepth) W(s, "\tfloat depth : SV_Depth;\n");
     W(s, "};\n");
 
@@ -634,6 +636,22 @@ int4 sampleTex(uint m, int2 uv)
     }
 
     bool rgba6 = k.pixelFormat == 1;
+    if (k.flags & PSF_UINT_OUT)
+    {
+        // A logic op works on the bits the target holds, so the colour is written as the bytes
+        // the EFB keeps (Dolphin WriteColor with uint_output). RGB8: the 8-bit values. RGBA6: our
+        // EFB keeps each 6-bit value v as v / 63, in 8 bits v's bits with its top two repeated
+        // below them, (v << 2) | (v >> 4) (the GPU's rounding of v / 63 differs in the lowest bit
+        // for 10 of the 64 values; both read back as v). Every bitwise op keeps that pattern, so
+        // AND, OR, XOR... of these bytes read back as the 6-bit result (checked for all pairs).
+        // (Mario Kart Wii ORs its fog into the blue of an RGB8 EFB that then becomes RGBA6 alpha.)
+        W(s, std::format("\tint4 outv = int4(prev.rgb, {});\n", k.dstAlphaEnable ? "alphaRef.z" : "prev.a"));
+        if (rgba6) W(s, "\toutv = (outv & 0xFC) | (outv >> 6);\n");
+        W(s, "\to.col = uint4(outv & 255);\n");
+        W(s, "\to.col1 = float4(0.0, 0.0, 0.0, float(prev.a) / 255.0);\n");
+        W(s, "\treturn o;\n}\n");
+        return s;
+    }
     if (rgba6) W(s, "\to.col.rgb = float3(prev.rgb >> 2) / 63.0;\n");
     else W(s, "\to.col.rgb = float3(prev.rgb) / 255.0;\n");
     if (k.dstAlphaEnable)
