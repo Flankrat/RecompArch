@@ -506,10 +506,10 @@ NATIVE(jobjectArray, buildPoll)(JNIEnv* env, jclass, jstring releaseId)
     {
         GameBuildState s;
         BuildQueueState q = BuildQueue_Poll(&s);
-        std::string title = q.current >= 0 ? q.items[q.current].game->title : "";
+        std::string title = q.current >= 0 ? q.items[q.current].title : "";
         std::string failed;
         for (auto& it : q.items)
-            if (it.state == BuildQueueItem::State::Failed) failed += std::string(failed.empty() ? "" : ", ") + it.game->title;
+            if (it.state == BuildQueueItem::State::Failed) failed += std::string(failed.empty() ? "" : ", ") + it.title;
         std::string message = std::format("{} built, {} failed{}", q.built, q.failed, failed.empty() ? "" : " (" + failed + ")");
         return Strings(env, { q.active ? "1" : "0", std::to_string(s.step), std::to_string(s.steps), std::to_string(s.done),
                               std::to_string(s.total), s.text, q.finished ? "1" : "0", q.failed == 0 ? "1" : "0", message, "",
@@ -537,7 +537,7 @@ NATIVE(jobjectArray, buildAllFind)(JNIEnv* env, jclass)
     std::vector<BuildQueueItem> items = BuildQueue_Find(GameFolder_FindInstalls(Android_AppDir() / "game"));
     BuildQueue_CheckStamps(items);
     std::vector<std::string> rows;
-    for (auto& it : items) rows.push_back(std::format("{}\t{}\t{}", it.releaseId, it.game->title, it.reason));
+    for (auto& it : items) rows.push_back(std::format("{}\t{}\t{}", it.releaseId, it.title, it.reason));
     return Strings(env, rows);
 }
 

@@ -4,13 +4,17 @@
 #include "game_build.h"
 #include "game_dll.h"
 #include "../game_folder.h"
+#include "../install/install.h"
+#include "../install/local_games.h"
 #include "../install/releases.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
 
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -22,6 +26,16 @@ namespace
 std::mutex s_lock;
 BuildQueueState s_state;
 bool s_cancelling = false;   // Cancel: the build under way ends as cancelled, not failed
+
+// The install under way (a game in a game folder that wasn't installed): on a thread of its
+// own (it takes a minute or more); BuildQueue_Poll takes its end on the polling thread, which
+// owns the game list (LocalGames_Rescan) the new game is found in
+std::thread s_installThread;
+std::atomic<bool> s_installEnded{ false };
+InstallProgress s_installProgress;
+InstallResult s_installResult = InstallResult::Ok;
+std::string s_installError;
+fs::path s_installedTo;
 
 // The stamp this program expects in the game's library, or null when it has none for it
 const char* ExpectedStamp(const GameInfo& game)
@@ -76,6 +90,36 @@ bool StartNext()
     {
         BuildQueueItem& it = s_state.items[i];
         if (it.state != BuildQueueItem::State::Waiting) continue;
+        if (!it.image.empty())
+        {
+            // not installed yet: installed first (the build follows when it ends: Poll)
+            it.state = BuildQueueItem::State::Installing;
+            s_state.current = i;
+            s_installEnded = false;
+            s_installProgress.done = 0;
+            s_installProgress.total = 0;
+            s_installProgress.cancel = false;
+            s_installError.clear();
+            s_installedTo = it.installTo;
+            LOG_INFO("build all: installing {} from {} ({} of {})", it.title, it.image.string(), i + 1, s_state.items.size());
+            if (s_installThread.joinable()) s_installThread.join();
+            s_installThread = std::thread([image = it.image, to = it.installTo] {
+                // (any GameCube or Wii disc, as the hub installs it: one without a recipe here
+                // becomes an experimental game; another revision goes to a folder of its own)
+                s_installResult = Install_Run(image, to, s_installProgress, s_installError, GameFolder_PerGame(), &s_installedTo);
+                s_installEnded = true;
+            });
+            return true;
+        }
+        // (by its release: a pointer from before an install's LocalGames_Rescan may be gone)
+        if (const GameRelease* r = Release_Find(it.releaseId); r && r->gameInfo) it.game = r->gameInfo;
+        if (!it.game)
+        {
+            it.state = BuildQueueItem::State::Failed;
+            it.message = "its game wasn't found";
+            s_state.failed++;
+            continue;
+        }
         std::string error;
         bool started;
         {
@@ -86,13 +130,13 @@ bool StartNext()
         {
             it.state = BuildQueueItem::State::Building;
             s_state.current = i;
-            LOG_INFO("build all: {} ({} of {})", it.game->title, i + 1, s_state.items.size());
+            LOG_INFO("build all: {} ({} of {})", it.title, i + 1, s_state.items.size());
             return true;
         }
         it.state = BuildQueueItem::State::Failed;
         it.message = error;
         s_state.failed++;
-        LOG_WARN("build all: {} didn't start: {}", it.game->title, error);
+        LOG_WARN("build all: {} didn't start: {}", it.title, error);
     }
     return false;
 }
@@ -121,6 +165,7 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         BuildQueueItem item;
         item.game = &game;
         item.releaseId = id;
+        item.title = game.title;
         item.data = data;
         if (!fs::exists(plain, ec) && !fs::exists(lib, ec)) item.reason = "Not built yet";
         else if (!mods.empty() && !fs::exists(lib, ec)) item.reason = "Not built with its code mods";
@@ -145,6 +190,18 @@ void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items)
     });
 }
 
+BuildQueueItem BuildQueue_NotInstalled(const fs::path& image, const std::string& releaseId, const std::string& title,
+                                       const fs::path& installTo)
+{
+    BuildQueueItem item;
+    item.releaseId = releaseId;
+    item.title = title;
+    item.image = image;
+    item.installTo = installTo;
+    item.reason = "Not installed: installed from its disc image first";
+    return item;
+}
+
 bool BuildQueue_Start(std::vector<BuildQueueItem> items, std::string& error)
 {
     std::lock_guard lk(s_lock);
@@ -167,6 +224,50 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
     GameBuildState b = GameBuild_Poll();
     if (build) *build = b;
     std::lock_guard lk(s_lock);
+    // an install that ended: its game is found (an experimental one from its install) and
+    // built next; a failed or cancelled one is passed over
+    if (s_state.active && s_state.current >= 0 && s_state.items[s_state.current].state == BuildQueueItem::State::Installing)
+    {
+        BuildQueueItem& it = s_state.items[s_state.current];
+        s_state.installDone = s_installProgress.done;
+        s_state.installTotal = s_installProgress.total;
+        if (s_installEnded)
+        {
+            if (s_installThread.joinable()) s_installThread.join();
+            const GameRelease* r = nullptr;
+            if (s_installResult == InstallResult::Ok)
+            {
+                LocalGames_Rescan();   // (an experimental game is found from its install)
+                std::string id = Release_InstalledId(s_installedTo);
+                r = Release_Find(id);
+                if (r && r->gameInfo && !Game_IsExternal(r->gameInfo))
+                {
+                    it.releaseId = id;
+                    it.data = s_installedTo;
+                }
+                else r = nullptr;
+            }
+            it.image.clear();
+            if (r)
+            {
+                LOG_INFO("build all: {} installed to {}", it.title, s_installedTo.string());
+                s_state.installed++;
+                it.game = r->gameInfo;
+                it.state = BuildQueueItem::State::Waiting;   // (built next: StartNext below)
+            }
+            else if (s_installResult == InstallResult::Canceled)
+                it.state = BuildQueueItem::State::Cancelled;
+            else
+            {
+                it.state = BuildQueueItem::State::Failed;
+                it.message = "installing it didn't work: " + (s_installError.empty() ? std::string("the installed game wasn't found")
+                                                                                       : s_installError);
+                s_state.failed++;
+                LOG_WARN("build all: {}: {}", it.title, it.message);
+            }
+            s_state.current = -1;
+        }
+    }
     if (s_state.active && b.finished && s_state.current >= 0)
     {
         BuildQueueItem& it = s_state.items[s_state.current];
@@ -177,7 +278,7 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
             it.message = b.message;
             if (b.ok) s_state.built++;
             else if (!s_cancelling) s_state.failed++;
-            LOG_INFO("build all: {}: {}", it.game->title, b.ok ? "built" : "failed: " + b.message);
+            LOG_INFO("build all: {}: {}", it.title, b.ok ? "built" : "failed: " + b.message);
         }
         s_state.current = -1;
     }
@@ -219,5 +320,9 @@ void BuildQueue_Cancel()
         if (it.state == BuildQueueItem::State::Waiting) it.state = BuildQueueItem::State::Cancelled;
     s_state.paused = false;
     s_cancelling = true;
+    s_installProgress.cancel = true;   // (an install under way stops; Poll takes its end)
+    // (waited for: it stops within a moment, and a thread left running when the program ends
+    // would end it with an error)
+    if (s_installThread.joinable()) s_installThread.join();
     GameBuild_Cancel();   // (the current one ends as failed: its finish is taken by the next poll)
 }

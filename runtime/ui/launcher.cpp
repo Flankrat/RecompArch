@@ -175,6 +175,7 @@ struct State
     std::atomic<bool> buildAllFinding{ false };
     std::vector<BuildQueueItem> buildAllFound;
     std::vector<char> buildAllPick;
+    bool buildAllAuto = false;   // opened by itself after an update: closes again if no game needs building
     std::string buildAllError;
     bool configOpen = false;               // Options > Configuration (the global settings) is open
     bool controllersOpen = false;          // Options > Controllers is open
@@ -423,8 +424,25 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
     }
 }
 
-// The running build, every frame whichever tab is showing. When it has worked the launcher
-// starts again, which loads the new code.
+// After games were built (or installed and built): the hub reads its games again and goes on;
+// it plays each game in a program of its own (hub_game.h), which loads the new code itself, so
+// it needn't start again (it did, after every build: the user). A one-game program plays in
+// its own process, which loads the code at its start: that one starts again.
+void AfterBuilds(State& st)
+{
+    if (kGameCount > 1)
+    {
+        LOG_INFO("launcher: games built; reading the games again");
+        LocalGames_Rescan();   // (an experimental game's recipe and icon come with its build)
+        Rescan(st);
+        return;
+    }
+    RememberChosen(st.data);
+    Platform_Restart(false, false);
+}
+
+// The running build, every frame whichever tab is showing. When it has worked the new code is
+// there for the next start of the game (AfterBuilds).
 void PollBuild(State& st)
 {
     // Build all: the queue takes each build's end and starts the next game; when it is over the
@@ -436,11 +454,12 @@ void PollBuild(State& st)
         st.build = b;
         if (q.finished)
         {
-            if (q.built > 0 && q.failed == 0)
+            if (kGameCount > 1 && (q.built > 0 || q.installed > 0))
+                AfterBuilds(st);   // (the hub: at once, failures or not; the window still shows them)
+            else if (q.built > 0 && q.failed == 0)
             {
                 LOG_INFO("launcher: build all done ({} built); starting again to load them", q.built);
-                RememberChosen(st.data);
-                Platform_Restart(false, false);
+                AfterBuilds(st);
             }
             Check(st);
         }
@@ -472,9 +491,8 @@ void PollBuild(State& st)
     {
         if (b.ok)
         {
-            LOG_INFO("launcher: {}; starting again to load it", b.message);
-            RememberChosen(st.data);
-            Platform_Restart(false, false);
+            LOG_INFO("launcher: {}", b.message);
+            AfterBuilds(st);
         }
         st.buildResult = b.message;
         // a build that failed (not one the player canceled): a report about it, offered with
@@ -2179,6 +2197,30 @@ void DrawBuildAll(State& st)
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     BuildQueueState q = BuildQueue_Peek();
+    // opened after an update: stays only if an installed game needs building
+    if (st.buildAllAuto && !st.buildAllFinding)
+    {
+        st.buildAllAuto = false;
+        bool need = std::any_of(st.buildAllFound.begin(), st.buildAllFound.end(), [](const BuildQueueItem& it) { return it.image.empty(); });
+        LOG_INFO("launcher: after the update, {} installed games need building", need ? "some" : "no");
+        if (!need)
+        {
+            st.buildAllOpen = false;
+            return;
+        }
+    }
+    // test aid: RECOMP_UI_BUILDALL=<release ID> ticks only that game and starts
+    static const char* startTest = getenv("RECOMP_UI_BUILDALL");
+    if (startTest && strlen(startTest) == 6 && !st.buildAllFinding && !q.active && q.items.empty())
+    {
+        std::vector<BuildQueueItem> items;
+        for (const BuildQueueItem& it : st.buildAllFound)
+            if (it.releaseId == startTest) items.push_back(it);
+        LOG_INFO("launcher: build all test: {} ({} found)", startTest, items.size());
+        if (!items.empty()) BuildQueue_Start(items, st.buildAllError);
+        startTest = nullptr;
+        q = BuildQueue_Peek();
+    }
     bool open = true;
     if (ImGui::Begin("Build all games", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
@@ -2190,19 +2232,45 @@ void DrawBuildAll(State& st)
             if (st.buildAllFinding)
                 ImGui::TextUnformatted("Looking at the installed games...");
             else if (st.buildAllFound.empty())
-                ImGui::TextUnformatted("Every installed game's code is built and up to date.");
+                ImGui::TextUnformatted("Every installed game's code is built and up to date, and no game in your game "
+                                       "folders is left to install.");
             else
             {
+                if (!Updater_JustInstalled().empty())
+                    ImGui::TextColored(green, "Updated to %s: games built by the older version are built again for it.",
+                                       Updater_JustInstalled().c_str());
                 ImGui::TextWrapped("These games' code needs building on this PC. They are built one after another from "
                                    "your installed discs (a few minutes each, longer for big games; nothing is "
                                    "downloaded). One that fails doesn't stop the others.");
-                for (size_t i = 0; i < st.buildAllFound.size(); i++)
+                // the installed games first, then the ones in the game folders not installed yet
+                size_t notInstalled = 0;
+                for (const BuildQueueItem& it : st.buildAllFound) notInstalled += !it.image.empty();
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    bool pick = st.buildAllPick[i];
-                    std::string label = std::format("{}##ba{}", st.buildAllFound[i].game->title, i);
-                    if (ImGui::Checkbox(label.c_str(), &pick)) st.buildAllPick[i] = pick;
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("(%s)", st.buildAllFound[i].reason.c_str());
+                    if (pass == 1 && notInstalled)
+                    {
+                        ImGui::SeparatorText("Not installed yet");
+                        ImGui::TextWrapped("In your game folders: ticked ones are installed from their disc images first "
+                                           "(as Install does), then built.");
+                        if (ImGui::SmallButton("Tick all"))
+                            for (size_t i = 0; i < st.buildAllFound.size(); i++)
+                                if (!st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 1;
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Tick none"))
+                            for (size_t i = 0; i < st.buildAllFound.size(); i++)
+                                if (!st.buildAllFound[i].image.empty()) st.buildAllPick[i] = 0;
+                    }
+                    for (size_t i = 0; i < st.buildAllFound.size(); i++)
+                    {
+                        const BuildQueueItem& it = st.buildAllFound[i];
+                        if (it.image.empty() != (pass == 0)) continue;
+                        bool pick = st.buildAllPick[i];
+                        std::string label = std::format("{}##ba{}", it.title, i);
+                        if (ImGui::Checkbox(label.c_str(), &pick)) st.buildAllPick[i] = pick;
+                        ImGui::SameLine();
+                        std::u8string file = it.image.filename().u8string();   // (UTF-8 for ImGui)
+                        ImGui::TextDisabled("(%s)", pass == 0 ? it.reason.c_str() : std::string(file.begin(), file.end()).c_str());
+                    }
                 }
                 std::string why;
                 bool can = GameBuild_Available(why) && !Building(st) && !st.verifying;
@@ -2224,9 +2292,14 @@ void DrawBuildAll(State& st)
             int left = 0;
             for (auto& it : q.items) left += it.state == BuildQueueItem::State::Waiting;
             if (q.active)
-                ImGui::Text("Building %d of %zu%s", q.built + q.failed + 1, q.items.size(), q.paused ? " (pausing after this one)" : "");
+                ImGui::Text("%s %d of %zu%s",
+                            q.current >= 0 && q.items[q.current].state == BuildQueueItem::State::Installing ? "Installing" : "Building",
+                            q.built + q.failed + 1, q.items.size(), q.paused ? " (pausing after this one)" : "");
             else
-                ImGui::Text("Done: %d built, %d failed.", q.built, q.failed);
+            {
+                if (q.installed) ImGui::Text("Done: %d installed, %d built, %d failed.", q.installed, q.built, q.failed);
+                else ImGui::Text("Done: %d built, %d failed.", q.built, q.failed);
+            }
             if (ImGui::BeginTable("buildall", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
             {
                 for (size_t i = 0; i < q.items.size(); i++)
@@ -2234,17 +2307,25 @@ void DrawBuildAll(State& st)
                     const BuildQueueItem& it = q.items[i];
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(it.game->title);
+                    ImGui::TextUnformatted(it.title.c_str());
                     ImGui::TableNextColumn();
                     switch (it.state)
                     {
-                    case BuildQueueItem::State::Waiting: ImGui::TextDisabled("waiting"); break;
+                    case BuildQueueItem::State::Waiting: ImGui::TextDisabled(it.image.empty() ? "waiting" : "waiting (to install)"); break;
+                    case BuildQueueItem::State::Installing:
+                    {
+                        ImGui::TextColored(amber, "installing from its disc image");
+                        float frac = q.installTotal ? (float)q.installDone / q.installTotal : -1.0f * (float)ImGui::GetTime();
+                        ImGui::ProgressBar(frac, ImVec2(-1, 0), q.installTotal ? nullptr : "");
+                        break;
+                    }
                     case BuildQueueItem::State::Cancelled: ImGui::TextDisabled("cancelled"); break;
                     case BuildQueueItem::State::Built: ImGui::TextColored(green, "built"); break;
                     case BuildQueueItem::State::Failed:
                         ImGui::TextColored(red, "failed");
                         if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("%s\nIts log: %s", it.message.c_str(), GameBuild_Log(*it.game).string().c_str());
+                            ImGui::SetTooltip("%s%s%s", it.message.c_str(), it.game ? "\nIts log: " : "",
+                                              it.game ? GameBuild_Log(*it.game).string().c_str() : "");
                         break;
                     case BuildQueueItem::State::Building:
                     {
@@ -2268,7 +2349,8 @@ void DrawBuildAll(State& st)
             }
             else
             {
-                if (q.built > 0) ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
+                if (q.built > 0 && kGameCount <= 1)
+                    ImGui::TextWrapped("The program starts again to load the new builds when this window closes.");
                 if (ImGui::Button("Close")) open = false;
             }
         }
@@ -2278,11 +2360,7 @@ void DrawBuildAll(State& st)
     {
         st.buildAllOpen = false;
         BuildQueueState done = BuildQueue_Peek();
-        if (done.built > 0)
-        {
-            RememberChosen(st.data);
-            Platform_Restart(false, false);
-        }
+        if (done.built > 0 && kGameCount <= 1) AfterBuilds(st);   // (the hub read its games when the queue ended)
     }
     else if (!open)
         st.buildAllOpen = false;   // (it goes on: Tools > Build all games shows it again)
@@ -2297,9 +2375,15 @@ void OpenBuildAll(State& st)
     st.buildAllFinding = true;
     // (the settings part here, on the thread that owns them; reading the libraries' stamps on a worker)
     std::vector<BuildQueueItem> found = BuildQueue_Find(st.installs);
+    // and the GameCube and Wii games in the game folders that aren't installed: installed from
+    // their disc images first, then built (offered unticked: each takes room and time)
+    for (const GameListEntry& e : st.list)
+        if (e.data.empty() && !e.image.empty() && !e.id.empty() && (e.console == "GameCube" || e.console == "Wii"))
+            found.push_back(BuildQueue_NotInstalled(e.image, e.id, e.title, GameFolder_InstallDir(e.id, st.gameDir, e.title)));
     st.buildAllFind = std::thread([&st, found]() mutable {
         BuildQueue_CheckStamps(found);
-        st.buildAllPick.assign(found.size(), 1);
+        st.buildAllPick.clear();
+        for (const BuildQueueItem& it : found) st.buildAllPick.push_back(it.image.empty() ? 1 : 0);
         st.buildAllFound = found;
         st.buildAllFinding = false;
     });
@@ -2545,6 +2629,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         else if (updateTest || (g_config.checkUpdates && Updater_IsReleaseBuild() && !getenv("RECOMP_UI_SHOT")))
             Updater_StartCheck(updateTest != nullptr);
         if (updateTest) st.updateOpen = true;
+        // just updated: the games whose code the update made outdated are offered at once in
+        // Build all games (it closes by itself if none), rather than each game asking on its
+        // own page to be built again (test aid: RECOMP_UI_JUST_UPDATED=1 acts as if it was)
+        if (failed.empty() && !s_quitAtStart && (!Updater_JustInstalled().empty() || getenv("RECOMP_UI_JUST_UPDATED")))
+        {
+            st.buildAllAuto = true;
+            OpenBuildAll(st);
+        }
     }
 #endif
     // crash reports waiting for an answer: the hub's status bar says so (Help > Reports)
@@ -2740,6 +2832,15 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             if (!Library_Crashed().empty()) st.reports = ReportSend_Pending();
             st.list = GameList_Build(st.installs, st.images);
             Check(st);   // (the chosen game's line: what loading it found)
+            // test aid: RECOMP_UI_BUILDALL=1 opens Tools > Build all games once the game folders
+            // are read (it lists their games that aren't installed too)
+            // (=<release ID>: also ticks only that game and starts, DrawBuildAll)
+            static bool buildAllTest = getenv("RECOMP_UI_BUILDALL") != nullptr;
+            if (buildAllTest && !Library_Scanning())
+            {
+                buildAllTest = false;
+                OpenBuildAll(st);
+            }
         }
         // the game inside this window: its fullscreen requests (the game is part of this window's
         // own picture, under its menus, so nothing the hub opens needs a window of its own)

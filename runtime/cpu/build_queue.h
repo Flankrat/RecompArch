@@ -16,11 +16,15 @@
 
 struct BuildQueueItem
 {
-    const GameInfo* game = nullptr;
+    const GameInfo* game = nullptr;       // (null until a game from a disc image is installed)
     std::string releaseId;
+    std::string title;                    // what the window shows (the game's, or the disc's)
     std::filesystem::path data;           // its installed files
     std::string reason;                   // why it needs building ("Not built yet", ...)
-    enum class State { Waiting, Building, Built, Failed, Cancelled } state = State::Waiting;
+    // a game in the player's game folders that isn't installed yet: installed from this disc
+    // image into installTo first, then built (BuildQueue_NotInstalled)
+    std::filesystem::path image, installTo;
+    enum class State { Waiting, Installing, Building, Built, Failed, Cancelled } state = State::Waiting;
     std::string message;                  // how its build went
     // BuildQueue_Find: a library to look for this program's stamp in (BuildQueue_CheckStamps)
     std::filesystem::path stampFile;
@@ -36,6 +40,10 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<std::filesystem::p
 // scripts is dropped, the others are "Built by an older version". Blocking (a few seconds for
 // big libraries; files only): a worker thread.
 void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items);
+// A game in a game folder that isn't installed: an item that installs it from its disc image
+// (into installTo, as the hub's own install would) and then builds it
+BuildQueueItem BuildQueue_NotInstalled(const std::filesystem::path& image, const std::string& releaseId,
+                                       const std::string& title, const std::filesystem::path& installTo);
 
 // Starts building these, in order (the first one at once). false when a build already runs.
 bool BuildQueue_Start(std::vector<BuildQueueItem> items, std::string& error);
@@ -45,8 +53,9 @@ struct BuildQueueState
     bool active = false;                  // started and not over yet
     bool paused = false;                  // no next build will start (the current one finishes)
     std::vector<BuildQueueItem> items;
-    int current = -1;                     // the item being built
-    int built = 0, failed = 0;
+    int current = -1;                     // the item being built (or installed)
+    int built = 0, failed = 0, installed = 0;
+    uint64_t installDone = 0, installTotal = 0;   // the install under way: bytes written of
     bool finished = false;                // it just ended (once, to the one polling)
 };
 
