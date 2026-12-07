@@ -185,6 +185,9 @@ std::string Config_Text(const Config& c)
     s += "; using Card A's saves; with cards in both, slot B's are in Card B; the microphone records from the computer's)\n";
     s += std::format("gc_slot_a = {}\ngc_slot_b = {}\n", kSlotDevices[std::clamp(c.gcSlotA, 0, 2)],
                      kSlotDevices[std::clamp(c.gcSlotB, 0, 2)]);
+    s += "; emulated USB devices for Wii games: a Skylanders portal of power, a Disney Infinity base\n";
+    s += std::format("emulate_skylander_portal = {}\nemulate_infinity_base = {}\n", Bool(c.usbSkylanderPortal),
+                     Bool(c.usbInfinityBase));
     s += "; sound volume, 0-100\n";
     s += std::format("volume = {}\n", c.volume);
     s += "; write every texture the game uses as a PNG (dump/textures/<game ID>/), named as texture packs name them\n";
@@ -538,6 +541,8 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "dump_textures") c.dumpTextures = ParseBool(val);
             else if (key == "gc_slot_a") c.gcSlotA = ParseName(val, kSlotDevices, 3, 1);
             else if (key == "gc_slot_b") c.gcSlotB = ParseName(val, kSlotDevices, 3, 0);
+            else if (key == "emulate_skylander_portal") c.usbSkylanderPortal = ParseBool(val);
+            else if (key == "emulate_infinity_base") c.usbInfinityBase = ParseBool(val);
             else if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
         }
         else if (section == "input")

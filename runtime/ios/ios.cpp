@@ -6,6 +6,7 @@
 #include "../kernel/scheduler.h"
 #include "../log.h"
 #include "../kernel/threads.h"
+#include "usb/usb_compat.h"
 
 #include <deque>
 #include <format>
@@ -79,9 +80,17 @@ static std::shared_ptr<IOSDevice> OpenDevice(const std::string& path, uint32_t m
         std::shared_ptr<IOSDevice> MakeSDIODevice();
         return MakeSDIODevice();
     }
+    if (path.rfind("/dev/usb/", 0) == 0)
+    {
+        // USB (ios/usb/: Dolphin's /dev/usb/hid, /dev/usb/ven, /dev/usb/oh0 and the emulated
+        // devices plugged into them); absent when this IOS hasn't the module
+        if (auto d = IOS::HLE::OpenUsbDevice(path, err)) return d;
+        LOG_INFO("IOS: open {} -> ENOENT", path);
+        return nullptr;
+    }
     if (path.rfind("/dev/", 0) == 0)
     {
-        // Devices we do not provide (Bluetooth, the rest of the network, USB...): report absent.
+        // Devices we do not provide (Bluetooth, the rest of the network...): report absent.
         LOG_INFO("IOS: open {} -> ENOENT", path);
         *err = IPC_ENOENT;
         return nullptr;

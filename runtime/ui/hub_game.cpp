@@ -2,6 +2,7 @@
 // The game the hub plays (hub_game.h).
 #include "hub_game.h"
 #include "../input/wiimote_real.h"
+#include "figures_ui.h"
 #include "../log.h"
 #include "../platform/platform.h"
 
@@ -39,6 +40,7 @@ void Handle(const std::string& line)
             int open = 0, mask = 0;
             if (sscanf(rest.c_str() + 10, "%d %d", &open, &mask) == 2) s_adapterPorts = open ? mask : -1;
         }
+        else if (rest.rfind("figure ", 0) == 0) FiguresUI_Reported(rest.substr(7));   // (Tools > Skylanders Portal / Infinity Base)
         else if (rest.rfind("wiimote ", 0) == 0)
         {
             int c = 0, battery = -1, ext = 0;
@@ -103,6 +105,7 @@ void HubGame_Poll()
     {
         s_child = nullptr;
         s_lastEnd = s_stopping || code == 0 ? "stopped" : std::format("ended with code {}", code);
+        FiguresUI_GameEnded();   // (the portal and base went with the game)
         LOG_INFO("hub: the game {}", s_lastEnd);
         for (int c = 0; c < 4; c++) WiimoteReal_SetReported(c, -1, 0);
         WiimoteReal_HubRelease(false);   // (the hub holds the remotes again)

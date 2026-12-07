@@ -228,6 +228,13 @@ bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bo
     return PickFile(out, bios ? biosFiles : roms, 2, title.c_str(), "Type its path into config.ini's [GBA] section instead.");
 }
 
+bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title, bool infinity)
+{
+    static const SDL_DialogFileFilter sky[] = { { "Skylander files", "sky;bin;dmp;dump" }, { "All files", "*" } };
+    static const SDL_DialogFileFilter inf[] = { { "Infinity figure files", "bin" }, { "All files", "*" } };
+    return PickFile(out, infinity ? inf : sky, 2, title.c_str(), "Copy the figure file into the skylanders / infinity folder instead.");
+}
+
 // A small window with two lines of text, a progress bar and a Cancel button.
 namespace
 {

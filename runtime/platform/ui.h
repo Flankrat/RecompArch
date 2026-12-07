@@ -50,6 +50,9 @@ bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title);
 bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title);
 // Asks for a GBA ROM or BIOS file (the integrated GBA: hw/gba_core.h), with this title
 bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bool bios);
+// Asks for a Skylanders figure file (.sky / .bin / .dmp) or a Disney Infinity one (.bin), with
+// this title, starting in this folder (ios/usb/figures.h)
+bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title, bool infinity);
 
 // Progress of a long operation, with a way to cancel it.
 class ProgressDialog

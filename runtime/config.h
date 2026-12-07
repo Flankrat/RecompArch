@@ -101,6 +101,11 @@ struct Config
     // A, with the memory card moved to slot B)
     int gcSlotA = 1;
     int gcSlotB = 0;
+    // emulated USB devices plugged into the Wii (Dolphin's Emulate Skylander Portal / Emulate
+    // Infinity Base; ios/usb/): the figures are put on them in Tools > Skylanders Portal /
+    // Infinity Base
+    bool usbSkylanderPortal = false;
+    bool usbInfinityBase = false;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

@@ -163,15 +163,16 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     st.clear();
 }
 
-// ---------------------------------------------------------------- integrated GBAs
+// ---------------------------------------------------------------- integrated GBAs and the Skylanders portal
 // A stream of their own each (hw/gba_core.cpp), batched like the disc stream's.
-static SDL_AudioStream* s_gbaStream[4];
-static uint32_t s_gbaRate[4];
-static std::vector<int16_t> s_gbaStaging[4];
+static SDL_AudioStream* s_gbaStream[5];
+static uint32_t s_gbaRate[5];
+static std::vector<int16_t> s_gbaStaging[5];
 
-void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+// (stream 0-3: the integrated GBAs, 4: the Skylanders portal's speaker)
+static void PushExtra(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_device || port < 0 || port > 3 || sampleRate == 0) return;
+    if (!s_device || port < 0 || port > 4 || sampleRate == 0) return;
     if (!s_gbaStream[port] || s_gbaRate[port] != sampleRate)
     {
         if (s_gbaStream[port]) SDL_DestroyAudioStream(s_gbaStream[port]);
@@ -191,3 +192,10 @@ void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sam
     SDL_PutAudioStreamData(s_gbaStream[port], st.data(), (int)(st.size() * sizeof(int16_t)));
     st.clear();
 }
+
+void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+{
+    if (port >= 0 && port <= 3) PushExtra(port, lr, frames, sampleRate);
+}
+
+void AudioOut_PushPortal(const int16_t* lr, uint32_t frames, uint32_t sampleRate) { PushExtra(4, lr, frames, sampleRate); }

@@ -32,6 +32,7 @@
 #include "library.h"
 #include "../kernel/crash.h"
 #include "controllers_ui.h"
+#include "figures_ui.h"
 #include "hub_game.h"
 #include "embed_view.h"
 #include "updater.h"
@@ -167,6 +168,8 @@ struct State
     // worker thread, each with a checkbox until the queue starts
     bool buildAllOpen = false;
     bool achievementsOpen = false;   // Tools > RetroAchievements (achievements_ui.h)
+    bool skylandersOpen = false;     // Tools > Skylanders Portal (figures_ui.h)
+    bool infinityOpen = false;       // Tools > Infinity Base (figures_ui.h)
     std::thread buildAllFind;
     std::atomic<bool> buildAllFinding{ false };
     std::vector<BuildQueueItem> buildAllFound;
@@ -1397,6 +1400,9 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         // every installed game's saves, a tab per console, and importing them (Dolphin's
         // Tools > Import Wii Save and Memory Card Manager in one place)
         if (ImGui::MenuItem("Save Manager...")) OpenSaveManager(st);
+        // the emulated USB toys of Wii games (Dolphin's Tools > Emulated USB Devices)
+        if (ImGui::MenuItem("Skylanders Portal...")) st.skylandersOpen = true;
+        if (ImGui::MenuItem("Infinity Base...")) st.infinityOpen = true;
         // the game being played: its command stream and RAM saved for playback without it
         // (gx/fifo_record.h; RecompArch --fifo-play <file> plays one)
         if (ImGui::MenuItem("Start/Stop FIFO Recording", nullptr, false, HubGame_Running())) HubGame_Send("fifo-record");
@@ -2424,6 +2430,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (getenv("RECOMP_UI_SAVEMGR")) OpenSaveManager(st);
     // test aid: RECOMP_UI_CONTROLLERS=1 opens Options > Controllers
     if (getenv("RECOMP_UI_CONTROLLERS")) st.controllersOpen = true;
+    // test aids: RECOMP_UI_SKYLANDERS=1 / RECOMP_UI_INFINITY=1 open Tools > Skylanders Portal / Infinity Base
+    if (getenv("RECOMP_UI_SKYLANDERS")) st.skylandersOpen = true;
+    if (getenv("RECOMP_UI_INFINITY")) st.infinityOpen = true;
     // The hub's first start (nothing installed, no game folders): a welcome window that says
     // how it works and offers a whole folder of disc images first, rather than a file dialog
     // for one image with no explanation. A one-game program, or a damaged install, still asks
@@ -2672,6 +2681,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             AchievementsUI_Draw(st.achievementsOpen);
             DrawConfiguration(st);
             ControllersUI_Draw(&st.controllersOpen);
+            FiguresUI_Draw(&st.skylandersOpen, &st.infinityOpen);
         }
 
         ImGui::Render();

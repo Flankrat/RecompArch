@@ -216,16 +216,17 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     s_spkVoice[chan]->SubmitSourceBuffer(&xb);
 }
 
-// ---------------------------------------------------------------- integrated GBAs
+// ---------------------------------------------------------------- integrated GBAs and the Skylanders portal
 // A voice of their own each (hw/gba_core.cpp), batched like the disc stream's.
-static IXAudio2SourceVoice* s_gbaVoice[4];
-static uint32_t s_gbaRate[4];
-static std::vector<int16_t> s_gbaStaging[4];
-static std::deque<std::vector<int16_t>> s_gbaInFlight[4];
+static IXAudio2SourceVoice* s_gbaVoice[5];
+static uint32_t s_gbaRate[5];
+static std::vector<int16_t> s_gbaStaging[5];
+static std::deque<std::vector<int16_t>> s_gbaInFlight[5];
 
-void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+// (stream 0-3: the integrated GBAs, 4: the Skylanders portal's speaker)
+static void PushExtra(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_xa || port < 0 || port > 3 || sampleRate == 0) return;
+    if (!s_xa || port < 0 || port > 4 || sampleRate == 0) return;
     IXAudio2SourceVoice*& v = s_gbaVoice[port];
     if (!v || s_gbaRate[port] != sampleRate)
     {
@@ -263,3 +264,10 @@ void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sam
     xb.pAudioData = (const BYTE*)fl.back().data();
     v->SubmitSourceBuffer(&xb);
 }
+
+void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+{
+    if (port >= 0 && port <= 3) PushExtra(port, lr, frames, sampleRate);
+}
+
+void AudioOut_PushPortal(const int16_t* lr, uint32_t frames, uint32_t sampleRate) { PushExtra(4, lr, frames, sampleRate); }

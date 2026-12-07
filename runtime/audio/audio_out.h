@@ -13,3 +13,5 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples);
 // Stereo s16 (left, right; host order) from the integrated GBA in a port (hw/gba_core.cpp) at
 // `sampleRate`, mixed with the game's. Called from that GBA's own thread.
 void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate);
+// Stereo s16 from the emulated Skylanders portal's speaker (ios/usb/emulated/skylander.cpp)
+void AudioOut_PushPortal(const int16_t* lr, uint32_t frames, uint32_t sampleRate);

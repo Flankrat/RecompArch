@@ -14,6 +14,7 @@
 #include "input/gc_mapping.h"
 #include "input/wii_mapping.h"
 #include "input/wiimote_real.h"
+#include "ios/usb/figures.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 
@@ -77,6 +78,9 @@ void ReloadConfig()
     c.remoteSpeaker = n.remoteSpeaker;
     c.pauseOnFocusLoss = n.pauseOnFocusLoss;
     c.wiimoteScan = n.wiimoteScan;
+    // the emulated USB devices: plugged in or out at once (ios/usb/usb_scanner.h polls these)
+    c.usbSkylanderPortal = n.usbSkylanderPortal;
+    c.usbInfinityBase = n.usbInfinityBase;
     // speed, volume, texture dumping: at once (Hotkeys_ApplySettings; its VSync too)
     c.emulationSpeed = n.emulationSpeed;
     c.fastForwardSpeed = n.fastForwardSpeed;
@@ -133,6 +137,7 @@ void Command(const std::string& cmd)
     else if (cmd == "reload-controllers") Mapping_ReloadAll();
     else if (cmd.rfind("wiimote-scan ", 0) == 0) WiimoteReal_Scan(cmd.back() == '1');
     else if (cmd.rfind("fullscreen-is ", 0) == 0) g_config.fullscreen = cmd.back() == '1';
+    else Figures_Command(cmd);   // (figures put on the emulated portal / base: ios/usb/figures.h)
 }
 
 void Thread()

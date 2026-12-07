@@ -267,6 +267,13 @@ bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bo
     return PickFile(out, bios ? biosFiles : roms, 2, Widen(title));
 }
 
+bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title, bool infinity)
+{
+    COMDLG_FILTERSPEC sky[] = { { L"Skylander files", L"*.sky;*.bin;*.dmp;*.dump" }, { L"All files", L"*.*" } };
+    COMDLG_FILTERSPEC inf[] = { { L"Infinity figure files", L"*.bin" }, { L"All files", L"*.*" } };
+    return PickFile(out, infinity ? inf : sky, 2, Widen(title));
+}
+
 struct ProgressImpl
 {
     ComScope com;
