@@ -61,6 +61,12 @@ object NativeLibrary {
     @JvmStatic external fun setWiiKey(path: String): String
     /** Copies a game's code library built elsewhere to where the game loads it from (testing). */
     @JvmStatic external fun importGameCode(source: String, codePath: String): String
+    // ---- graphics mods (GraphicsModsActivity; runtime/gx/graphics_mods.h)
+    /** A release's game's graphics mods: "<source>\t<path>\t<title>\t<author>\t<description>\t<1 on>\t<unsupported>\t<1 nothing to do>" each. */
+    @JvmStatic external fun graphicsMods(release: String): Array<String>
+    /** Turns one on or off: false when it couldn't be saved. */
+    @JvmStatic external fun setGraphicsMod(release: String, source: String, path: String, enabled: Boolean): Boolean
+
     // ---- the Save Manager (SaveManagerActivity)
     /** The installed GameCube/Wii games: "<game ID>\t<1 Wii, 0 GameCube>\t<title>\t<saves>" each. */
     @JvmStatic external fun saveGames(): Array<String>

@@ -552,6 +552,11 @@ void DisplayGcWii(SettingsHost host)
     Check(host, "Dump textures", c.dumpTextures, false,
           "Writes every texture the game uses as a PNG in dump/textures/<game ID>, named as texture packs "
           "name them, to make a pack from. Slows the game while new textures appear.");
+    // (Dolphin's Graphics > Advanced > Enable Graphics Mods)
+    Check(host, "Graphics mods", c.graphicsMods, false,
+          "Dolphin's graphics mods: small fixes and changes to what a game draws (removing or fixing bloom, "
+          "depth of field or the HUD, effects at their original resolution). Which ones are on is picked in "
+          "each game's Properties > Graphics Mods; off here, none of them is used.");
     // (Dolphin's Post-Processing Effect and Color Correction)
     PostProcessing(host);
     // (Dolphin's Free Look Settings: Enable, Camera Control, Configure Controller)

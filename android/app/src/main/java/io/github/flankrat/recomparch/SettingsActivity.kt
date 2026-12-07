@@ -193,6 +193,16 @@ class SettingsActivity : AppCompatActivity() {
             switch(video, "video/sdr_display_gamma_srgb", R.string.sdr_gamma_srgb, R.string.sdr_gamma_srgb_about)
             list(video, "video/sdr_display_custom_gamma", R.string.sdr_custom_gamma, gammas, gammas)
             switch(video, "video/texture_pack", R.string.texture_pack, R.string.texture_pack_about)
+            // Dolphin's graphics mods: on or off here, which ones in the game's own list (GraphicsModsActivity)
+            switch(video, "video/graphics_mods", R.string.graphics_mods, R.string.graphics_mods_about)
+            release?.let { rel ->
+                video.addPreference(Preference(ctx).apply {
+                    title = getString(R.string.graphics_mods_pick)
+                    summary = getString(R.string.graphics_mods_pick_about)
+                    isIconSpaceReserved = false
+                    setOnPreferenceClickListener { startActivity(GraphicsModsActivity.intent(requireContext(), rel)); true }
+                })
+            }
             // every texture written as a PNG, as texture packs name them (Dolphin's Dump Textures)
             switch(video, "system/dump_textures", R.string.dump_textures, R.string.dump_textures_about)
 

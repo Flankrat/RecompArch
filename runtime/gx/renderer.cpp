@@ -30,6 +30,7 @@
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
 #include "postprocess.h"
 #include "freelook.h"
+#include "graphics_mods.h"
 #include "../hw/hw.h"
 #include <optional>
 #include "../log.h"
@@ -368,8 +369,14 @@ struct TexEntry
     uint32_t padW = 0, padH = 0, padSeq = 0;
     bool pooled = false;                  // tex was made by CreateTexture: back to the pool when done
     bool arbitraryMips = false;           // its mip levels aren't shrunk copies of the top (ArbitraryMipmaps)
-    uint32_t copyScale = 1;               // an EFB copy: the scale it was made at (its size is native x this)
+    // an EFB copy: the scale it was made at, across and down (its size is native x these): the
+    // internal resolution's, 1, or a graphics mod's (graphics_mods.h scale)
+    float copySX = 1.0f, copySY = 1.0f;
+    std::string modName;                  // its name for graphics mods (only while one wants names)
 };
+// The names of the textures the draw being set up uses, by map (GetTexture; empty: none or not
+// worked out), for graphics mods' texture targets (graphics_mods.h)
+static std::string s_texName[8];
 static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h
 static std::unordered_map<uint32_t, TexEntry> s_efbCopies;   // key: dest address
 static uint32_t s_frame = 0;
@@ -538,7 +545,7 @@ static uint32_t s_copySeq = 0;   // counts EFB copies to textures
 // refreshed whenever the copy is redone.
 static GfxTexture* PaddedCopy(TexEntry& e, uint32_t w, uint32_t h)
 {
-    uint32_t pw = w * e.copyScale, ph = h * e.copyScale;   // (the scale the copy was made at)
+    uint32_t pw = (uint32_t)((float)w * e.copySX), ph = (uint32_t)((float)h * e.copySY);   // (the scale the copy was made at)
     if (!e.padTex || e.padW != pw || e.padH != ph)
     {
         Gfx_Release(e.padTex);
@@ -769,6 +776,9 @@ void Renderer_Init()
     if (!Video_Init()) FATAL("video init failed");
     if (!InitDevice()) FATAL("renderer init failed");
     if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
+    // (test aid: RECOMP_GRAPHICS_MODS=1 turns the setting on for this run)
+    if (getenv("RECOMP_GRAPHICS_MODS")) g_config.graphicsMods = true;
+    GraphicsMods_Load(g_config.graphicsMods);   // (graphics_mods.h; again when they change: ApplyLiveSettings)
     s_packOn = g_config.texturePack;
     s_packDir = g_config.texturePackDir;
     g_shaderMode = g_config.shaderMode;
@@ -1714,6 +1724,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     *outW = w;
     *outH = h;
     *hasMips = false;
+    s_texName[map].clear();
 
     // EFB copy at this address?
     auto ec = s_efbCopies.find(addr);
@@ -1725,7 +1736,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
             e.lastFrame = s_frame;
             e.hashedFrame = s_frame;
             // read as the size it was copied at, or as part of a bigger texture
-            if (w * e.copyScale == e.w && h * e.copyScale == e.h)
+            if ((uint32_t)((float)w * e.copySX) == e.w && (uint32_t)((float)h * e.copySY) == e.h)
                 return e.tex;
             return PaddedCopy(e, w, h);
         }
@@ -1810,6 +1821,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         {
             *hasMips = levels > 1;
             *arbitraryMips = fast->second.arbitraryMips;
+            s_texName[map] = fast->second.modName;
             return fast->second.tex;
         }
     }
@@ -1840,10 +1852,22 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         e.lastFrame = s_frame;
         e.hashedFrame = s_frame;
         *arbitraryMips = e.arbitraryMips;
+        s_texName[map] = e.modName;
         return e.tex;
     }
     ReleaseTex(e);
     e.arbitraryMips = false;   // (an HD texture's own levels are taken as they are)
+    // its name, as Dolphin's texture cache works it out for graphics mods (TextureCacheBase::Load:
+    // texture_info_name, and their OnTextureLoad), only while a mod acts on textures by name
+    e.modName.clear();
+    if (GraphicsMods_WantTextureNames())
+    {
+        uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
+        e.modName = HiRes_TextureName(src, GXTex_Size(fmt, w, h), s_tmem + tOff, (uint32_t)sizeof(s_tmem) - tOff, fmt, w, h,
+                                      ((mode0 >> 5) & 3) != 0);
+        GraphicsMods_TextureLoaded(e.modName);
+    }
+    s_texName[map] = e.modName;
     if (HiRes_Enabled() && !Capturing())
     {
         uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
@@ -1934,7 +1958,9 @@ static bool DepthRangeInViewport(const PSKey& pk)
     return !pk.perPixelDepth && zRange >= 0.0f && zRange <= farZ && farZ <= 16777215.0f;
 }
 
-static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
+// withTextures: for a draw whose textures GetTexture has just looked up (s_texName), which
+// graphics mods' projection targets may name
+static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool withTextures = false)
 {
     memset(&c, 0, sizeof(c));
     const uint32_t* p = &g_gx.xfregs[XF_PROJECTION];
@@ -1962,6 +1988,13 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
     {
         float m[4][4] = { { p0, 0, 0, p1 }, { 0, p2, 0, p3 }, { 0, 0, p4, p5 }, { 0, 0, 0, 1 } };
         memcpy(c.proj, m, sizeof(m));
+    }
+    // graphics mods' move and scale (graphics_mods.h), on the projection as it is now (Dolphin:
+    // after LoadProjectionMatrix, so after Free Look too)
+    {
+        const std::string* names[8];
+        for (int i = 0; i < 8; i++) names[i] = withTextures ? &s_texName[i] : nullptr;
+        GraphicsMods_Projection(p[6] != 0, names, 8, c.proj);
     }
     float zRange = XFFloat(0x1000 + XF_VIEWPORT + 2);
     float farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
@@ -2425,15 +2458,9 @@ static void Flush()
     if (s_bboxActive)   // the game is measuring what it draws (GXClearBoundingBox)
         BBoxAddBatch(xOrig, yOrig, wd, ht, xoff, yoff, sc.x0, sc.y0, sc.x1, sc.y1);
 
-    VSConstants vc;
-    s_depthInViewport = DepthRangeInViewport(pk);
-    FillVSConstants(vc, &flipX, &flipY);
-    // the depth slope of this batch's last triangle, for a later draw with z freeze on
-    if (!((BP(0x00) >> 19) & 1) && s_topo == Topo::Tri)
-        CalculateZSlope(vc);
-
-    // textures
+    // textures (looked up before the constants: graphics mods' projection targets name them)
     uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    for (std::string& n : s_texName) n.clear();   // (a map this draw doesn't use has no name)
     GfxDraw draw;
     // Holds a reference on each texture until the draw has bound them (the backend then keeps
     // its own). A later map's GetTexture can release one an earlier map got: the same address
@@ -2466,6 +2493,27 @@ static void Flush()
         texHold.Keep(m, draw.textures[m]);
         draw.samplers[m] = BuildSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips, arbitrary);
     }
+
+    VSConstants vc;
+    s_depthInViewport = DepthRangeInViewport(pk);
+    FillVSConstants(vc, &flipX, &flipY, true);
+    // the depth slope of this batch's last triangle, for a later draw with z freeze on
+    if (!((BP(0x00) >> 19) & 1) && s_topo == Topo::Tri)
+        CalculateZSlope(vc);
+    // graphics mods (graphics_mods.h; Dolphin's OnDrawStarted): a draw with a texture a mod
+    // skips isn't drawn (what it did to the state above, the depth slope and the bounding box,
+    // still happens, as Dolphin's "emulated state should still be impacted")
+    {
+        const std::string* names[8];
+        for (int i = 0; i < 8; i++) names[i] = &s_texName[i];
+        if (GraphicsMods_SkipDraw(names, (usedMaps ? 8 : 0)))
+        {
+            s_verts.clear();
+            s_indices.clear();
+            return;
+        }
+    }
+
 
     PSConstants pc;
     FillPSConstants(pc, texW, texH);
@@ -3545,57 +3593,72 @@ static void DoEFBCopy()
         // copy texel is read from the middle of the EFB pixels it covers, as Dolphin's copy at 1x)
         const uint32_t copyScale = ScaledEfbCopies() ? (uint32_t)s_scale : 1u;
         uint32_t rw = tw * copyScale, rh = th * copyScale;
+        // graphics mods (graphics_mods.h; Dolphin's BeforeEFB, before the copy into RAM too): this
+        // copy left out, or made at another size (scale: 1 = the console's resolution, as
+        // Dolphin's native-resolution bloom mods). Left out, the game reads what RAM holds there.
+        if (GraphicsMods_BeforeEFB(tw, th, GXTex_CopyTexFormat(fmt), rw, rh))
+        {
+            auto old = s_efbCopies.find(destAddr);
+            if (old != s_efbCopies.end())
+            {
+                ReleaseTex(old->second);
+                s_efbCopies.erase(old);
+            }
+        }
+        else if (rw > 0 && rh > 0)
+        {
+            UtilCB cb{};
+            cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+            cb.uv[0] = u0; cb.uv[1] = v0; cb.uv[2] = u1; cb.uv[3] = v1;
+            cb.params[2] = 1.0f / EFB_W;
+            cb.params[3] = 1.0f / EFB_H;
+            cb.iparams[0] = fmt;
+            // the YUV conversion: intensity formats with automatic conversion (control bit 16), as
+            // Dolphin (is_intensity_format = intensity_fmt && auto_conv)
+            cb.iparams[1] = intensity && ((ctl >> 16) & 1) ? 1 : 0;
+            cb.iparams[2] = depthSrc ? 1 : 0;
+            cb.iparams[3] = half ? 1 : 0;
+            if (g_videoConfig.efbCopiesToRam)
+            {
+                // into RAM as well (EFBCopyToRam: queued, with the RAM copy filter)
+                UtilCB rcb = cb;
+                SetCopyParams(rcb, ctl, sy, sh, true);
+                EFBCopyToRam(destAddr, rcb, fmt, tw, th);
+            }
+            SetCopyParams(cb, ctl, sy, sh, false);
 
-        UtilCB cb{};
-        cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-        cb.uv[0] = u0; cb.uv[1] = v0; cb.uv[2] = u1; cb.uv[3] = v1;
-        cb.params[2] = 1.0f / EFB_W;
-        cb.params[3] = 1.0f / EFB_H;
-        cb.iparams[0] = fmt;
-        // the YUV conversion: intensity formats with automatic conversion (control bit 16), as
-        // Dolphin (is_intensity_format = intensity_fmt && auto_conv)
-        cb.iparams[1] = intensity && ((ctl >> 16) & 1) ? 1 : 0;
-        cb.iparams[2] = depthSrc ? 1 : 0;
-        cb.iparams[3] = half ? 1 : 0;
-        if (g_videoConfig.efbCopiesToRam)
-        {
-            // into RAM as well (EFBCopyToRam: queued, with the RAM copy filter)
-            UtilCB rcb = cb;
-            SetCopyParams(rcb, ctl, sy, sh, true);
-            EFBCopyToRam(destAddr, rcb, fmt, tw, th);
+            TexEntry& e = s_efbCopies[destAddr];
+            if (!e.tex || e.w != rw || e.h != rh)
+            {
+                ReleaseTex(e);
+                CreateTexture(e, rw, rh, 1, nullptr, true);
+            }
+            SetTarget(e.tex, nullptr);
+            Gfx_SetViewport(0, 0, (float)rw, (float)rh);
+            Gfx_SetScissor(0, 0, (int)rw, (int)rh);
+            DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+            // remember the RAM content so later CPU-side uploads invalidate the copy
+            static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
+            e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
+            e.ramHash = PhysRangeOk(destAddr, e.ramSize) ? Hash64(PhysPtr(destAddr), e.ramSize) : 0;
+            e.hashedFrame = s_frame;
+            e.efbCopy = true;
+            e.copySeq = ++s_copySeq;   // a texture-size view of it (PaddedCopy) needs refreshing
+            e.lastFrame = s_frame;
+            if (Capturing())
+            {
+                // (numbered in copy order: a game can copy to the same address twice in a frame)
+                static unsigned copyNo = 0;
+                char path[64];
+                snprintf(path, sizeof(path), "efb_%02u_%08x_f%u.bmp", copyNo++, destAddr, fmt);
+                SaveTextureBMP(e.tex, path);
+            }
+            // also report actual texel dimensions (unscaled) through w/h used for texDim
+            e.w = rw;
+            e.h = rh;
+            e.copySX = (float)rw / (float)tw;
+            e.copySY = (float)rh / (float)th;
         }
-        SetCopyParams(cb, ctl, sy, sh, false);
-
-        TexEntry& e = s_efbCopies[destAddr];
-        if (!e.tex || e.w != rw || e.h != rh)
-        {
-            ReleaseTex(e);
-            CreateTexture(e, rw, rh, 1, nullptr, true);
-        }
-        SetTarget(e.tex, nullptr);
-        Gfx_SetViewport(0, 0, (float)rw, (float)rh);
-        Gfx_SetScissor(0, 0, (int)rw, (int)rh);
-        DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
-        // remember the RAM content so later CPU-side uploads invalidate the copy
-        static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
-        e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
-        e.ramHash = PhysRangeOk(destAddr, e.ramSize) ? Hash64(PhysPtr(destAddr), e.ramSize) : 0;
-        e.hashedFrame = s_frame;
-        e.efbCopy = true;
-        e.copySeq = ++s_copySeq;   // a texture-size view of it (PaddedCopy) needs refreshing
-        e.lastFrame = s_frame;
-        if (Capturing())
-        {
-            // (numbered in copy order: a game can copy to the same address twice in a frame)
-            static unsigned copyNo = 0;
-            char path[64];
-            snprintf(path, sizeof(path), "efb_%02u_%08x_f%u.bmp", copyNo++, destAddr, fmt);
-            SaveTextureBMP(e.tex, path);
-        }
-        // also report actual texel dimensions (unscaled) through w/h used for texDim
-        e.w = rw;
-        e.h = rh;
-        e.copyScale = copyScale;
     }
 
     if (clear)
@@ -3766,6 +3829,21 @@ static void LiveTestSteps()
 static void ApplyLiveSettings()
 {
     LiveTestSteps();
+    // graphics mods turned on or off (the setting, or the game's graphic_mods.json: looked at
+    // twice a second): loaded again, and every texture decoded again, so each gets its name if a
+    // mod now wants names (EFB copies have none: they stay)
+    static uint32_t modsChecked = 0;
+    if (g_framesPresented - modsChecked >= 30)
+    {
+        modsChecked = g_framesPresented;
+        if (GraphicsMods_Changed(g_config.graphicsMods))
+        {
+            Flush();
+            GraphicsMods_Load(g_config.graphicsMods);
+            for (auto& [key, e] : s_texCache) ReleaseTex(e);
+            s_texCache.clear();
+        }
+    }
     int scale = std::clamp(g_videoConfig.internalScale, 1, 8);
     if (scale != s_scale) ResizeEFB(scale);
     if (g_config.texturePack != s_packOn || g_config.texturePackDir != s_packDir)

@@ -142,6 +142,8 @@ std::string Config_Text(const Config& c)
     s += "; its type: six-axis (moves and turns relative to itself), first-person, orbital (turns the world round its centre)\n";
     s += std::format("free_look = {}\nfree_look_control = {}\n", Bool(c.freeLook),
                      kFreeLookControls[std::clamp(c.freeLookControl, 0, 2)]);
+    s += "; graphics mods (Dolphin's): the ones turned on in the game's Properties > Graphics Mods act (graphic_mods.json)\n";
+    s += std::format("graphics_mods = {}\n", Bool(c.graphicsMods));
     s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
     s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
     s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
@@ -497,6 +499,7 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "sdr_display_gamma_srgb") c.sdrDisplayGammaSRGB = ParseBool(val);
             else if (key == "sdr_display_custom_gamma") c.sdrDisplayCustomGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
             else if (key == "free_look") c.freeLook = ParseBool(val);
+            else if (key == "graphics_mods") c.graphicsMods = ParseBool(val);
             else if (key == "free_look_control") c.freeLookControl = ParseName(val, kFreeLookControls, 3, 0);
             else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
             else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);

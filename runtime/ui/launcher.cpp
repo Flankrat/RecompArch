@@ -26,6 +26,7 @@
 #include "../game_folder.h"
 #include "../report_send.h"
 #include "../save_import.h"
+#include "../gx/graphics_mods.h"
 #include "mods_ui.h"
 #include "game_list.h"
 #include "library.h"
@@ -1702,6 +1703,84 @@ SettingsHost HostFor(const State& st, bool global)
     return global || st.data == HubGame_Data() ? SettingsHost::InGame : SettingsHost::Launcher;
 }
 
+// Properties > Graphics Mods (Dolphin's game Properties tab): the game's graphics mods
+// (gx/graphics_mods.h: Dolphin's built-in ones for it, the player's own in the game's
+// graphic_mods folder and Dolphin's Load/GraphicMods), each turned on or off for this game
+void DrawGraphicsMods(State& st)
+{
+    // the game's ID and folder, from its install
+    const GameRelease* r = Release_Find(Release_InstalledId(st.data));
+    if (!r || !r->gameInfo)
+    {
+        ImGui::TextDisabled("Install the game first.");
+        return;
+    }
+    const std::string gameId = r->gameId;
+    const fs::path folder = GameFolder_Of(*r->gameInfo);
+    // (the list read again when the tab opens, for another game, or after a change)
+    static std::vector<GraphicsModInfo> s_list;
+    static std::string s_listedFor;
+    static bool s_dirty = true;
+    if (s_dirty || s_listedFor != gameId || ImGui::IsWindowAppearing())
+    {
+        s_list = GraphicsMods_List(gameId, folder);
+        s_listedFor = gameId;
+        s_dirty = false;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Dolphin's graphics mods for this game: fixes and changes to what it draws. A change applies "
+                       "while the game plays.");
+    ImGui::PopStyleColor();
+    if (!g_config.graphicsMods)
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1),
+                           "Graphics mods are off (Settings > Display > Graphics mods): none of these is used until "
+                           "that's on.");
+    if (ImGui::Button("Open the mods folder"))
+    {
+        std::error_code ec;
+        fs::create_directories(GraphicsMods_UserDir(folder), ec);
+        Shell_OpenFolder(GraphicsMods_UserDir(folder));
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Refresh")) s_dirty = true;
+    ImGui::SameLine();
+    ImGui::TextDisabled("(your own, in Dolphin's format)");
+    ImGui::Separator();
+    if (s_list.empty()) ImGui::TextDisabled("No graphics mods for this game (%s).", gameId.c_str());
+    for (size_t i = 0; i < s_list.size(); i++)
+    {
+        GraphicsModInfo& m = s_list[i];
+        ImGui::PushID((int)i);
+        bool on = m.enabled;
+        ImGui::BeginDisabled(!m.unsupported.empty() && !on);
+        if (ImGui::Checkbox("##on", &on))
+        {
+            if (GraphicsMods_SetEnabled(gameId, folder, m.source, m.path, on)) m.enabled = on;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(m.title.c_str());
+        ImGui::SameLine();
+        // (where it's from: built in, the player's own, Dolphin's user folder)
+        ImGui::TextDisabled("%s%s", m.author.empty() ? "" : ("by " + m.author + "  ").c_str(),
+                            m.source == "system" ? "built in" : m.source == "user" ? "your own" : "from Dolphin");
+        ImGui::Indent(ImGui::GetFrameHeightWithSpacing());
+        if (!m.description.empty()) ImGui::TextWrapped("%s", m.description.c_str());
+        if (!m.unsupported.empty()) ImGui::TextColored(ImVec4(0.90f, 0.40f, 0.30f, 1), "Needs %s.", m.unsupported.c_str());
+        else if (m.nothingToDo)
+        {
+            // (wrapped: TextDisabled doesn't wrap)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("Nothing to do in this game: it acts on what a game's own mod marks (bloom, depth of field, "
+                               "the HUD), and no mod here marks any for this game.");
+            ImGui::PopStyleColor();
+        }
+        ImGui::Unindent(ImGui::GetFrameHeightWithSpacing());
+        ImGui::Spacing();
+        ImGui::PopID();
+    }
+}
+
 // The chosen game: its title, then the Play / Settings / Mods tabs
 void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* shotTab, int frames)
 {
@@ -1727,8 +1806,8 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
         static int selected = 0;
         // mods: GameCube and Wii games only (another core's program has no mods yet)
         bool mods = UiGcWii() && !UiExternal();
-        if (!mods && selected == 2) selected = 0;
-        int pick = SettingsUI_PadTab(selected, mods ? 3 : 2, true);
+        if (!mods && selected >= 2) selected = 0;
+        int pick = SettingsUI_PadTab(selected, mods ? 4 : 2, true);
         // a tab asked for from the menu or the list (st.showTab)
         if (st.showTab >= 0 && (st.showTab < 2 || mods)) pick = st.showTab;
         st.showTab = -1;
@@ -1756,6 +1835,13 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
         {
             selected = 2;
             SettingsUI_DrawMods(HostFor(st, false));
+            ImGui::EndTabItem();
+        }
+        // (Dolphin's game Properties > Graphics Mods)
+        if (mods && SettingsUI_TabItem("Graphics Mods", 3, pick, frames < 2 && shotTab && !strcmp(shotTab, "graphicsmods")))
+        {
+            selected = 3;
+            DrawGraphicsMods(st);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

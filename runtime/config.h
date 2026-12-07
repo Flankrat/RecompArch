@@ -84,6 +84,9 @@ struct Config
     // is Dolphin's camera type: 0 Six Axis, 1 First Person, 2 Orbital
     bool freeLook = false;
     int freeLookControl = 0;
+    // graphics mods (Dolphin's Enable Graphics Mods; gx/graphics_mods.h): the game's mods that are
+    // turned on in its Properties > Graphics Mods act (off: none does, whatever is turned on)
+    bool graphicsMods = false;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

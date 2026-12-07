@@ -239,6 +239,14 @@ static void MakeNames(const uint8_t* data, uint32_t dataSize, const uint8_t* tlu
         names[0] = std::format("{}_{}", base, fmt);
 }
 
+std::string HiRes_TextureName(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt,
+                              uint32_t w, uint32_t h, bool mipmapped)
+{
+    std::string names[2];
+    MakeNames(data, dataSize, tlut, tlutSize, fmt, w, h, mipmapped, names);
+    return names[0];
+}
+
 GfxTexture* HiRes_Find(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w,
                        uint32_t h, bool mipmapped)
 {

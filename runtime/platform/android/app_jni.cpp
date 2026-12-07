@@ -13,6 +13,7 @@
 #include "../../game.h"
 #include "../../game_folder.h"
 #include "../../gecko/gecko.h"
+#include "../../gx/graphics_mods.h"
 #include "../../gx/postprocess.h"
 #include "../../install/install.h"
 #include "../../install/local_games.h"
@@ -164,6 +165,47 @@ NATIVE(jstring, importGameCode)(JNIEnv* env, jclass, jstring source, jstring cod
     fs::create_directories(to.parent_path(), ec);
     fs::copy_file(P(Str(env, source)), to, fs::copy_options::overwrite_existing, ec);
     return env->NewStringUTF(ec ? ("Couldn't copy it: " + ec.message()).c_str() : "");
+}
+
+// ---- graphics mods (GraphicsModsActivity; gx/graphics_mods.h), of a release's game
+
+namespace
+{
+// The release's game ID and its folder ("" when it isn't known)
+bool ModGame(JNIEnv* env, jstring release, std::string& id, fs::path& folder)
+{
+    const GameRelease* r = Release_Find(Str(env, release));
+    if (!r || !r->gameInfo) return false;
+    id = r->gameId;
+    folder = GameFolder_Of(*r->gameInfo);
+    return true;
+}
+}   // namespace
+
+NATIVE(jobjectArray, graphicsMods)(JNIEnv* env, jclass, jstring release)
+{
+    std::vector<std::string> rows;
+    std::string id;
+    fs::path folder;
+    if (ModGame(env, release, id, folder))
+        for (const GraphicsModInfo& m : GraphicsMods_List(id, folder))
+        {
+            // (no tabs or line breaks inside a field: they separate fields and rows)
+            auto clean = [](std::string v) { for (char& c : v) if (c == '\t' || c == '\n' || c == '\r') c = ' '; return v; };
+            rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", m.source, m.path, clean(m.title), clean(m.author),
+                                       clean(m.description), m.enabled ? 1 : 0, clean(m.unsupported), m.nothingToDo ? 1 : 0));
+        }
+    jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
+    for (jsize i = 0; i < (jsize)rows.size(); i++) env->SetObjectArrayElement(out, i, env->NewStringUTF(rows[i].c_str()));
+    return out;
+}
+
+NATIVE(jboolean, setGraphicsMod)(JNIEnv* env, jclass, jstring release, jstring source, jstring path, jboolean enabled)
+{
+    std::string id;
+    fs::path folder;
+    if (!ModGame(env, release, id, folder)) return false;
+    return GraphicsMods_SetEnabled(id, folder, Str(env, source), Str(env, path), enabled);
 }
 
 // ---- the Save Manager (SaveManagerActivity, as the desktop hub's Tools > Save Manager)

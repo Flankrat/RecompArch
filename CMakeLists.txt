@@ -720,6 +720,8 @@ endif()
 target_include_directories(RecompArch PRIVATE runtime runtime/cpu)
 # Dolphin's post-processing shaders, built in (postprocess_shaders.inc, for gx/postprocess.cpp)
 include(cmake/postprocess_shaders.cmake)
+# Dolphin's graphics mods, built in (graphic_mods.inc, for gx/graphics_mods.cpp)
+include(cmake/graphic_mods.cmake)
 target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
 # A development build also builds the library of each game whose code is in generated/,
 # into <out>/game_code/ where the program looks for it, with the same script the launcher

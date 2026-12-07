@@ -20,6 +20,12 @@ void HiRes_Shutdown();
 GfxTexture* HiRes_Find(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w,
                        uint32_t h, bool mipmapped);
 
+// A texture's exact name as Dolphin names it (its dumps and packs; graphics mods' targets,
+// graphics_mods.h): tex1_<w>x<h>[_m]_<data hash>[_<palette hash>]_<fmt>; "" for a palette
+// texture whose palette isn't all in TMEM
+std::string HiRes_TextureName(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt,
+                              uint32_t w, uint32_t h, bool mipmapped);
+
 // --dump-textures: writes every decoded texture as <exe>/dump/textures/<game ID>/<name>.png
 extern bool g_dumpTextures;
 void HiRes_Dump(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,

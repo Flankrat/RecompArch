@@ -6,6 +6,19 @@
     <string name="import_code">Import game code…</string>
     <!-- a GameCube save (.gci, .gcs, .sav) or memory card file into the game's saves (runtime/save_import.h) -->
     <string name="save_manager">Save Manager</string>
+    <string name="graphics_mods">Graphics mods</string>
+    <string name="graphics_mods_about">Dolphin\'s graphics mods: fixes and changes to what a game draws (bloom, depth of field, the HUD, effects at their original resolution). Which ones are on is picked in each game\'s settings.</string>
+    <string name="graphics_mods_pick">This game\'s graphics mods</string>
+    <string name="graphics_mods_pick_about">Turn Dolphin\'s graphics mods for this game on or off</string>
+    <string name="gm_off_note">These are used only while Graphics mods is on in the settings (Graphics).</string>
+    <string name="gm_none">No graphics mods for this game.</string>
+    <string name="gm_by">by %1$s · %2$s</string>
+    <string name="gm_built_in">built in</string>
+    <string name="gm_own">your own</string>
+    <string name="gm_dolphin">from Dolphin</string>
+    <string name="gm_needs">Needs %1$s.</string>
+    <string name="gm_nothing">Nothing to do in this game: it acts on what a game\'s own mod marks (bloom, depth of field, the HUD), and no mod here marks any for this game.</string>
+    <string name="gm_own_where">Your own mods, in Dolphin\'s format, go in the app\'s folder: games/&lt;game&gt;/graphic_mods.</string>
     <string name="sm_installed">Installed games</string>
     <string name="sm_none_installed">No %1$s game is installed.</string>
     <string name="sm_saves">%1$s · %2$d saves</string>
