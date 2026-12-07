@@ -39,8 +39,8 @@
     <string name="sm_files">%1$s · %2$d files saved</string>
     <string name="sm_no_saves">%1$s · no saves</string>
     <string name="sm_import">Import</string>
-    <string name="sm_gc_about">.gci, .gcs (GameShark, Action Replay) or .sav (MaxDrive) files, a folder of them, or a memory card file (.raw, .gcp, .mci). Each save goes to the installed game it\'s of; a save with the same name as one there replaces it, the old one is kept aside.</string>
-    <string name="sm_wii_about">Wii saves from Dolphin: a game\'s folder (Wii/title/00010000/&lt;the game\'s ID in hex&gt; in Dolphin\'s user folder, the one with its data folder inside), or a folder above it with the saves of several games. Each goes to the installed game it\'s of; the save a game had is kept aside. (A data.bin from a Wii\'s SD card can\'t be read: it\'s encrypted with a key of the console.)</string>
+    <string name="sm_gc_about">.gci, .gcs (GameShark, Action Replay) or .sav (MaxDrive) files, a folder of them, or a memory card file (.raw, .gcp, .mci). Each save goes to the installed game it\'s of (one of a game that isn\'t installed is kept and goes into its saves when it is installed and first started); a save with the same name as one there replaces it, the old one is kept aside.</string>
+    <string name="sm_wii_about">Wii saves from Dolphin: a game\'s folder (Wii/title/00010000/&lt;the game\'s ID in hex&gt; in Dolphin\'s user folder, the one with its data folder inside), or a folder above it with the saves of several games. Each goes to the installed game it\'s of (one of a game that isn\'t installed is kept until it is installed and first started); the save a game had is kept aside. (A data.bin from a Wii\'s SD card can\'t be read: it\'s encrypted with a key of the console.)</string>
     <string name="sm_dolphin_note">Dolphin on Android keeps its saves in its own app folder, which other apps can\'t open: copy them out first (from a PC, or Dolphin\'s own export).</string>
     <string name="sm_pick_file">Choose a save or memory card file</string>
     <string name="sm_pick_folder">Choose a folder of saves</string>

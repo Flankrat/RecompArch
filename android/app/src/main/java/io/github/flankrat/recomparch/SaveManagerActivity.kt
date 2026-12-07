@@ -135,7 +135,7 @@ class SaveManagerActivity : AppCompatActivity() {
         if (running) note(getString(R.string.sm_stop_game))
         fun button(label: Int, click: () -> Unit) = list.addView(MaterialButton(this).apply {
             text = getString(label)
-            isEnabled = !running && games.isNotEmpty()
+            isEnabled = !running   // (also with no game installed: its saves wait for it, save_import.h)
             setOnClickListener { click() }
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(16), dp(4), dp(16), 0) })
         if (wii) button(R.string.sm_pick_wii) { pickFolder.launch(null) }

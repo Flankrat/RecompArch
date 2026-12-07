@@ -248,7 +248,7 @@ NATIVE(jobjectArray, saveGames)(JNIEnv* env, jclass)
 // happened, one line each
 NATIVE(jstring, importSave)(JNIEnv* env, jclass, jstring source, jboolean wii)
 {
-    SaveImportResult res = SaveImport_All(P(Str(env, source)), SaveGames(), wii);
+    SaveImportResult res = SaveImport_All(P(Str(env, source)), SaveGames(), wii, SaveImport_WaitingDir());
     std::string out = res.error;
     for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
     return Android_NewString(env, out.c_str());

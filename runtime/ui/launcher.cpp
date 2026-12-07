@@ -880,24 +880,37 @@ void SaveManagerConsole(State& st, bool wii)
         ImGui::TextWrapped(".gci, .gcs (GameShark, Action Replay) or .sav (MaxDrive) files, a folder of them, or a memory "
                            "card file (.raw, .gcp, .mci). A save with the same name as one there replaces it; the old one "
                            "is kept aside.");
-    ImGui::TextDisabled("Each save goes to the installed game it's of; saves of other games are left out.");
+    ImGui::TextDisabled("Each save goes to the installed game it's of; one of a game that isn't installed is kept and "
+                        "goes into its saves when it is installed and first started.");
     if (running) ImGui::TextColored(red, "Stop the game first.");
-    ImGui::BeginDisabled(running || !any);
+    // (also with no game of this console installed: the saves wait for their games)
+    ImGui::BeginDisabled(running);
     fs::path picked;
     if (wii)
     {
         if (ImGui::Button("Choose a save folder...") && Dialog_PickFolder(picked, "Select a save folder from Dolphin"))
-            show(SaveImport_All(picked, st.saveMgrGames, true));
+            show(SaveImport_All(picked, st.saveMgrGames, true, SaveImport_WaitingDir()));
     }
     else
     {
         if (ImGui::Button("Choose a save or memory card file...") &&
             Dialog_PickSaveFile(picked, "Select a GameCube save or memory card file"))
-            show(SaveImport_All(picked, st.saveMgrGames, false));
+            show(SaveImport_All(picked, st.saveMgrGames, false, SaveImport_WaitingDir()));
         ImGui::SameLine();
         if (ImGui::Button("Choose a folder of saves...") && Dialog_PickFolder(picked, "Select a folder of .gci files"))
-            show(SaveImport_All(picked, st.saveMgrGames, false));
+            show(SaveImport_All(picked, st.saveMgrGames, false, SaveImport_WaitingDir()));
     }
+    // a whole Dolphin user folder (any copy of one: a portable Dolphin, another PC's, a backup):
+    // every save of this console in it, each to its game (save_import.cpp DolphinGameCubeSources,
+    // WiiDataFolder)
+    ImGui::SameLine();
+    if (ImGui::Button("Choose a Dolphin folder...") &&
+        Dialog_PickFolder(picked, "Select Dolphin's user folder (the one with GC and Wii folders inside)"))
+        show(SaveImport_All(picked, st.saveMgrGames, wii, SaveImport_WaitingDir()));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Dolphin's whole user folder (e.g. Documents\\Dolphin Emulator, or a portable Dolphin's User "
+                          "folder): all of its %s saves are imported, each into its game.",
+                          wii ? "Wii" : "GameCube");
     ImGui::SeparatorText("Export");
     ImGui::TextWrapped(wii ? "Every Wii game's saves into a folder laid out as Dolphin's user folder "
                              "(Wii/title/00010000/<the game's ID in hex>/data): copy its Wii folder into Dolphin's. A file "

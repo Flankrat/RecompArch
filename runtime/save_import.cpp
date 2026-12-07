@@ -218,7 +218,7 @@ SaveImportResult SaveImport_GameCube(const fs::path& source, const std::string& 
         for (const auto& e : fs::directory_iterator(source, ec))
         {
             std::string ext = Lower(U8(e.path().extension()));
-            if (e.is_regular_file(ec) && (ext == ".gci" || ext == ".gcs" || ext == ".sav")) takeFile(e.path(), false);
+            if (!e.is_directory(ec) && (ext == ".gci" || ext == ".gcs" || ext == ".sav")) takeFile(e.path(), false);
         }
     }
     else
@@ -250,29 +250,61 @@ SaveImportResult SaveImport_Wii(const fs::path& source, const std::string& gameI
         return r;
     }
     fs::path target = nandDir / "title" / "00010000" / hex / "data";
+    // what the save has: its files, relative to its data folder. Anything that isn't a folder
+    // counts as a file: a save in a cloud-synced Documents folder (OneDrive) has files that are
+    // reparse points, which the standard library doesn't call regular files, and before this
+    // such a save "imported 0 files" (after the save that was here had been put aside, so the
+    // game was left with none).
+    std::vector<fs::path> dirs, files;
+    std::string listError;
+    {
+        fs::recursive_directory_iterator it(data, ec), end;
+        if (ec) listError = ec.message();
+        for (; !ec && it != end; it.increment(ec))
+        {
+            std::error_code e2;
+            fs::path rel = it->path().lexically_relative(data);
+            if (it->is_directory(e2)) dirs.push_back(rel);
+            else files.push_back(rel);
+        }
+        if (ec && listError.empty()) listError = ec.message();
+    }
+    if (files.empty())
+    {
+        r.error = listError.empty() ? std::format("Dolphin's save of this game has no files ({}); nothing imported", U8(data))
+                                    : std::format("Couldn't read {} ({}); nothing imported", U8(data), listError);
+        return r;
+    }
+    fs::path keep;
     if (fs::is_directory(target, ec) && !fs::is_empty(target, ec))
     {
-        fs::path keep = KeepName(target);
+        keep = KeepName(target);
         fs::rename(target, keep, ec);
         if (ec)
         {
             r.error = std::format("Couldn't keep the save that's here aside ({}); nothing imported", ec.message());
             return r;
         }
-        r.lines.push_back(std::format("the save that was here was kept as {}", U8(keep.filename())));
     }
     fs::create_directories(target, ec);
-    for (const auto& e : fs::recursive_directory_iterator(data, ec))
+    for (const fs::path& d : dirs) fs::create_directories(target / d, ec);
+    for (const fs::path& f : files)
     {
-        fs::path to = target / fs::relative(e.path(), data, ec);
-        if (e.is_directory(ec)) fs::create_directories(to, ec);
-        else if (e.is_regular_file(ec))
-        {
-            fs::copy_file(e.path(), to, fs::copy_options::overwrite_existing, ec);
-            if (ec) r.lines.push_back(std::format("{}: couldn't be copied ({})", U8(e.path().filename()), ec.message()));
-            else r.imported++;
-        }
+        fs::copy_file(data / f, target / f, fs::copy_options::overwrite_existing, ec);
+        if (ec) r.lines.push_back(std::format("{}: couldn't be copied ({})", U8(f), ec.message()));
+        else r.imported++;
     }
+    if (r.imported == 0)
+    {
+        // nothing came over: the save that was here goes back as it was (the empty folder this
+        // made is all that's removed)
+        fs::remove_all(target, ec);
+        if (!keep.empty()) fs::rename(keep, target, ec);
+        r.error = std::format("None of the {} files of {} could be copied; the save that was here is as it was", files.size(),
+                              U8(data));
+        return r;
+    }
+    if (!keep.empty()) r.lines.insert(r.lines.begin(), std::format("the save that was here was kept as {}", U8(keep.filename())));
     r.lines.insert(r.lines.begin(), std::format("imported {} files of the save from {}", r.imported, U8(data)));
     LOG_INFO("save import: Wii save of {} ({} files) from {}", gameId, r.imported, U8(data));
     return r;
@@ -305,7 +337,7 @@ std::vector<fs::path> SaveImport_DolphinSources(const std::string& gameId, bool 
     {
         fs::path card = user / "GC" / std::format("MemoryCard{}.{}.raw", slot, region);
         std::vector<gci::File> saves;
-        if (fs::is_regular_file(card, ec) && CardSaves(ReadFile(card), saves, notes) &&
+        if (fs::exists(card, ec) && !fs::is_directory(card, ec) && CardSaves(ReadFile(card), saves, notes) &&
             std::any_of(saves.begin(), saves.end(), [&](const gci::File& s) { return s.GameCode() == code; }))
             out.push_back(card);
     }
@@ -342,7 +374,7 @@ std::vector<std::string> GameCubeSaveCodes(const fs::path& source, std::string& 
         for (const auto& e : fs::directory_iterator(source, ec))
         {
             std::string ext = Lower(U8(e.path().extension()));
-            if (e.is_regular_file(ec) && (ext == ".gci" || ext == ".gcs" || ext == ".sav")) takeFile(e.path(), false);
+            if (!e.is_directory(ec) && (ext == ".gci" || ext == ".gcs" || ext == ".sav")) takeFile(e.path(), false);
         }
     }
     else
@@ -368,8 +400,54 @@ std::vector<SaveImportGame> SaveImport_Games(const std::vector<fs::path>& instal
     return games;
 }
 
-SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveImportGame>& games, bool wii)
+// Dolphin's whole user folder (or its GC folder) picked for GameCube saves: its GCI folders
+// (GC/<region>/Card A, Card B) and its memory card files (GC/MemoryCard*.raw), each a source
+// SaveImport_All reads. Empty: source isn't one.
+static std::vector<fs::path> DolphinGameCubeSources(const fs::path& source)
 {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    fs::path gc = source / "GC";
+    if (!fs::is_directory(gc, ec))
+    {
+        if (Lower(U8(source.filename())) != "gc") return out;
+        gc = source;
+    }
+    for (const auto& e : fs::directory_iterator(gc, ec))
+    {
+        std::string name = U8(e.path().filename());
+        if (e.is_directory(ec))
+        {
+            for (const char* slot : { "Card A", "Card B" })
+                if (fs::is_directory(e.path() / slot, ec)) out.push_back(e.path() / slot);
+        }
+        else if (Lower(name).starts_with("memorycard") && IsCardImageExt(Lower(U8(e.path().extension()))))
+            out.push_back(e.path());
+    }
+    return out;
+}
+
+SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveImportGame>& games, bool wii,
+                                const fs::path& waitingDir)
+{
+    // Dolphin's whole folder for GameCube saves: each of its GCI folders and memory cards in turn
+    // (its Wii saves are found inside it already: WiiDataFolder)
+    if (!wii)
+        if (std::vector<fs::path> parts = DolphinGameCubeSources(source); !parts.empty())
+        {
+            SaveImportResult all;
+            for (const fs::path& part : parts)
+            {
+                SaveImportResult one = SaveImport_All(part, games, false, waitingDir);
+                if (one.imported == 0 && !one.error.empty()) continue;   // (an empty card or folder)
+                all.imported += one.imported;
+                all.lines.push_back(std::format("From {}:", U8(part.lexically_relative(source))));
+                for (const std::string& l : one.lines) all.lines.push_back("  " + l);
+            }
+            if (all.imported == 0 && all.lines.empty())
+                all.error = std::format("Dolphin's folder {} has no GameCube saves", U8(source));
+            return all;
+        }
     SaveImportResult r;
     std::vector<std::string> codes = wii ? WiiSaveCodes(source) : GameCubeSaveCodes(source, r.error);
     if (!r.error.empty()) return r;
@@ -397,6 +475,22 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
         }
         if (!found) notInstalled.push_back(code);
     }
+    if (!notInstalled.empty() && !waitingDir.empty())
+    {
+        // games not installed (yet): their saves wait in a folder of their own, the way the
+        // game's own saves are laid out, until it is installed and started (TakeWaiting)
+        for (const std::string& code : notInstalled)
+        {
+            fs::path nand = waitingDir / code / "nand";
+            SaveImportResult one = wii ? SaveImport_Wii(source, code, nand) : SaveImport_GameCube(source, code, nand);
+            r.imported += one.imported;
+            r.lines.push_back(std::format("{} (not installed: kept until it is installed and started):", code));
+            if (!one.error.empty()) r.lines.push_back("  " + one.error);
+            for (const std::string& l : one.lines)
+                if (l.rfind("(", 0) != 0) r.lines.push_back("  " + l);
+        }
+        notInstalled.clear();
+    }
     if (!notInstalled.empty())
     {
         std::string list;
@@ -406,6 +500,38 @@ SaveImportResult SaveImport_All(const fs::path& source, const std::vector<SaveIm
     if (r.imported == 0 && notInstalled.size() == codes.size())
         r.error = "None of these saves is of a game installed here.";
     return r;
+}
+
+fs::path SaveImport_WaitingDir() { return Platform_UserDir() / "saves_waiting"; }
+
+int SaveImport_TakeWaiting(const std::string& gameId, const fs::path& nandDir)
+{
+    if (gameId.size() < 4) return 0;
+    const std::string code = gameId.substr(0, 4);
+    fs::path dir = SaveImport_WaitingDir() / code;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return 0;
+    fs::path nand = dir / "nand";
+    SaveImportResult gc, wii;
+    fs::path card = nand / "memcard" / gci::RegionFolder(gameId) / "Card A";
+    if (fs::is_directory(card, ec)) gc = SaveImport_GameCube(card, gameId, nandDir);
+    fs::path title = nand / "title" / "00010000" / TitleHex(gameId);
+    if (fs::is_directory(title, ec)) wii = SaveImport_Wii(title, gameId, nandDir);
+    for (const SaveImportResult* one : { &gc, &wii })
+    {
+        if (!one->error.empty()) LOG_WARN("save import: waiting saves of {}: {}", code, one->error);
+        for (const std::string& l : one->lines) LOG_INFO("save import: {}", l);
+    }
+    int n = gc.imported + wii.imported;
+    // done with them: the folder is renamed, not deleted (a second copy of what was imported)
+    if (n > 0)
+    {
+        fs::path done = SaveImport_WaitingDir() / (code + ".imported");
+        for (int i = 2; fs::exists(done, ec); i++) done = SaveImport_WaitingDir() / std::format("{}.imported{}", code, i);
+        fs::rename(dir, done, ec);
+        LOG_INFO("save import: {} saves of {} imported before it was installed are in its saves now", n, gameId);
+    }
+    return n;
 }
 
 std::vector<std::pair<size_t, fs::path>> SaveImport_DolphinFound(const std::vector<SaveImportGame>& games, bool wii)

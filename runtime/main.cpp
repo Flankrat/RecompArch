@@ -6,6 +6,7 @@
 #include "config.h"
 #include "crash_report.h"
 #include "dolphin_flags.h"
+#include "save_import.h"
 #include "achievements/achievements.h"
 #include "gx/video.h"
 #include "gx/fifo_record.h"
@@ -109,6 +110,14 @@ static void RunGame()
 {
     if (!Memory_Init()) FATAL("memory init failed");
     Crash_Init();
+    // saves imported for this game before it was installed (Save Manager, save_import.h): into
+    // its own saves now, before its memory card and NAND are opened
+    {
+        std::string discId;
+        bool wii = false;
+        if (!s_nand.empty() && SaveImport_DiscId(s_dataDir, discId, wii))
+            SaveImport_TakeWaiting(discId, s_nand);
+    }
     Cpu_Init();
     Sched_Init();
     Threads_Init();
