@@ -66,6 +66,10 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <!-- Disable fog (config.ini disable_fog; Dolphin's Disable Fog) -->
     <string name="disable_fog">Disable fog</string>
     <string name="disable_fog_about">Distant things stay clear. Effects some games build on fog can break.</string>
+    <!-- Anti-aliasing (config.ini msaa / ssaa; Dolphin's Anti-Aliasing) -->
+    <string name="anti_aliasing">Anti-aliasing</string>
+    <string name="ssaa">Supersampling (SSAA)</string>
+    <string name="ssaa_about">With anti-aliasing on, textures are smoothed too. Much slower; applies when a game starts.</string>
     <!-- Per-pixel lighting (config.ini per_pixel_lighting; Dolphin's Per-Pixel Lighting) -->
     <string name="per_pixel_lighting">Per-pixel lighting</string>
     <string name="per_pixel_lighting_about">Smoother lights and shine on 3D models. Slower on the GPU; applies when a game starts.</string>

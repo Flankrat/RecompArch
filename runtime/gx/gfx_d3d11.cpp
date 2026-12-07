@@ -391,6 +391,16 @@ bool Gfx_Init()
     // ...on UINT targets only: a logic-op draw's shader writes integers (GfxDraw::uintTarget)
     s_caps.logicOpUintTarget = s_caps.logicOp;
     s_caps.bcTextures = true;
+    // MSAA: the most samples both the EFB's colour (RGBA8) and depth (D32) can have; per-sample
+    // shading is in every feature level 10.1+ device
+    for (UINT n = 2; n <= 8; n *= 2)
+    {
+        UINT qc = 0, qd = 0;
+        g_device->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, n, &qc);
+        g_device->CheckMultisampleQualityLevels(DXGI_FORMAT_D32_FLOAT, n, &qd);
+        if (qc && qd) s_caps.maxSamples = n;
+    }
+    s_caps.sampleShading = g_device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_10_1;
 
     // The input layout of HostVertex, checked against a representative vertex shader (every
     // generated vertex shader reads a subset of these elements)
@@ -563,6 +573,65 @@ void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src,
         D3D11_BOX box{ sx, sy, 0, sx + w, sy + h, 1 };
         g_ctx->CopySubresourceRegion(D3D(dst)->tex, 0, dx, dy, 0, D3D(src)->tex, 0, &box);
     }
+}
+
+GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uint32_t flags, uint32_t samples)
+{
+    auto* t = new D3DTexture();
+    t->w = w;
+    t->h = h;
+    t->format = format;
+    t->flags = flags;
+    t->samples = samples;
+    const bool depth = format == GfxFormat::Depth32;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    // (typeless: the depth has a D32 view to draw and an R32 one to read; the colour a UNORM and,
+    // with D3D11.1 logic ops, a UINT view, as Gfx_CreateTexture's)
+    td.Format = depth ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    td.SampleDesc.Count = samples;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (depth ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET);
+    if (FAILED(g_device->CreateTexture2D(&td, nullptr, &t->tex)))
+    {
+        LOG_ERROR("D3D11: a {}x{} texture with {} samples could not be made", w, h, samples);
+        delete t;
+        return nullptr;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+    srvd.Format = depth ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+    g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv);
+    if (depth)
+    {
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+        dsv.Format = DXGI_FORMAT_D32_FLOAT;
+        dsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+        g_device->CreateDepthStencilView(t->tex, &dsv, &t->dsv);
+    }
+    else
+    {
+        D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+        rtvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+        g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtv);
+        if (s_dev1)
+        {
+            rtvd.Format = DXGI_FORMAT_R8G8B8A8_UINT;
+            g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtvUint);
+        }
+    }
+    return t;
+}
+
+void Gfx_ResolveTexture(GfxTexture* dst, GfxTexture* src)
+{
+    // (the hardware's resolve: the samples averaged, as Dolphin's D3D backend ResolveFromTexture)
+    if (D3D(src)->rtv == s_curRTV) g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    g_ctx->ResolveSubresource(D3D(dst)->tex, 0, D3D(src)->tex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
 }
 
 void Gfx_ClearColor(GfxTexture* t, const float rgba[4])

@@ -62,6 +62,11 @@ enum : uint32_t
 // shaders (which have PSF_PIXEL_LIGHTING), as Dolphin's VertexShaderGen does with
 // bEnablePixelLighting. A restart applies a change (the ubershaders are made once, at start).
 extern bool g_pixelLighting;
+// Anti-aliasing's interpolation of the pixel shaders' inputs, as Dolphin's
+// GetInterpolationQualifier: "" without it, "centroid " with MSAA (the values from inside the
+// triangle, not a sample point outside it at its edge), "sample " with SSAA (the pixel shader
+// runs once per sample). Set once at start, before any shader is made (renderer.cpp).
+extern const char* g_interpModifier;
 
 // The GX lighting functions in HLSL (lightColor, lightFactor, lighting), shared by the
 // ubershaders and the per-pixel lighting pixel shaders. They read the XF memory through xf,

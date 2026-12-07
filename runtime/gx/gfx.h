@@ -44,6 +44,7 @@ struct GfxTexture
     uint32_t w = 0, h = 0, levels = 1;
     GfxFormat format = GfxFormat::RGBA8;
     uint32_t flags = 0;
+    uint32_t samples = 1;   // > 1: multisampled (Gfx_CreateMultisampled)
     virtual ~GfxTexture() = default;
 };
 inline void Gfx_AddRef(GfxTexture* t)
@@ -56,6 +57,15 @@ void Gfx_Release(GfxTexture* t);   // nullptr: nothing
 // (pitch = the level's width * 4 for RGBA8; whole 4x4 blocks for BC)
 GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags,
                               const void* const* levelData = nullptr);
+// A multisampled render target (MSAA: the EFB, Dolphin's FramebufferManager with
+// g_ActiveConfig.iMultisamples > 1): RGBA8 with GfxTex_RenderTarget or Depth32 with
+// GfxTex_DepthTarget, `samples` (2, 4, 8; at most Gfx_Caps().maxSamples) per pixel. Drawn into,
+// cleared, copied whole to another of the same size and samples (Gfx_CopyTexture), and read
+// by pixel shaders as Texture2DMS (Load with a sample index); other reads go through a resolved
+// copy (Gfx_ResolveTexture, or a shader for depth).
+GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uint32_t flags, uint32_t samples);
+// A multisampled RGBA8 texture's samples averaged into dst (same size, one sample, RGBA8)
+void Gfx_ResolveTexture(GfxTexture* dst, GfxTexture* src);
 // replaces level 0 (rows `pitch` bytes apart)
 void Gfx_UpdateTexture(GfxTexture* t, const void* data, uint32_t pitch);
 // New contents for every level of a texture made with levelData (tightly packed rows, as
@@ -147,8 +157,19 @@ struct GfxCaps
     // GfxDraw::uintTarget. Vulkan and OpenGL do logic ops on normalized targets themselves.
     bool logicOpUintTarget = false;
     bool bcTextures = false;   // GfxFormat::BC* can be created
+    // the most samples per pixel a multisampled EFB can have (colour and depth both; 1: none)
+    uint32_t maxSamples = 1;
+    // pixel shaders can run once per sample (SSAA)...
+    bool sampleShading = false;
+    // ...by the pipeline (Vulkan's sampleShadingEnable, OpenGL's GL_SAMPLE_SHADING: every input
+    // evaluated at each sample's position), with g_gfxSampleShading; else through the shaders'
+    // own "sample" inputs, where their HLSL compiler has that modifier (vkd3d-shader's hasn't)
+    bool pipelineSampleShading = false;
 };
 const GfxCaps& Gfx_Caps();
+// SSAA through the pipeline (GfxCaps::pipelineSampleShading): draws into multisampled targets
+// shade every sample. Set once at start, before the first draw (renderer.cpp).
+extern bool g_gfxSampleShading;
 
 // After the window and device exist (Video_Init): the backend's own objects
 bool Gfx_Init();
@@ -253,6 +274,7 @@ struct GfxPipelineDesc
     GfxDepth depth;
     GfxCull cull = GfxCull::None;
     uint8_t colorFormat = 0, depthFormat = 0;
+    uint8_t samples = 1;   // the targets' samples per pixel (GfxTexture::samples)
     uint32_t vertexMask = GfxVtx_All;   // as GfxDraw's
     uint32_t stride = 0;   // bytes per vertex (Gfx_VertexStride(vertexMask))
 };
@@ -308,6 +330,8 @@ struct GfxBackend
     void (*updateTexture)(GfxTexture*, const void*, uint32_t);
     void (*uploadLevels)(GfxTexture*, const void* const*, uint32_t);
     void (*copyTexture)(GfxTexture*, uint32_t, uint32_t, GfxTexture*, uint32_t, uint32_t, uint32_t, uint32_t);
+    GfxTexture* (*createMultisampled)(uint32_t, uint32_t, GfxFormat, uint32_t, uint32_t);
+    void (*resolveTexture)(GfxTexture*, GfxTexture*);
     void (*clearColor)(GfxTexture*, const float*);
     void (*clearDepth)(GfxTexture*, float);
     bool (*readTexture)(GfxTexture*, std::vector<uint8_t>&, uint32_t&);
@@ -338,6 +362,7 @@ struct GfxBackend
     extern const GfxBackend g_gfx_##ns;                                                                                     \
     const GfxBackend g_gfx_##ns = { id, name, probe, ns::Video_Init, ns::Gfx_Init, ns::Gfx_Caps, ns::Gfx_ThreadDone,         \
                                     ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_UploadLevels, ns::Gfx_CopyTexture,     \
+                                    ns::Gfx_CreateMultisampled, ns::Gfx_ResolveTexture,                                     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
                                     ns::Gfx_Kick, ns::Gfx_PrecompilePipeline, ns::Gfx_PipelineReady, ns::Gfx_ShaderTag,                                                                   \

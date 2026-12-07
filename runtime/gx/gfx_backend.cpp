@@ -140,6 +140,12 @@ void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src,
 {
     s_gfx->copyTexture(dst, dx, dy, src, sx, sy, w, h);
 }
+bool g_gfxSampleShading = false;
+GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uint32_t flags, uint32_t samples)
+{
+    return s_gfx->createMultisampled(w, h, format, flags, samples);
+}
+void Gfx_ResolveTexture(GfxTexture* dst, GfxTexture* src) { s_gfx->resolveTexture(dst, src); }
 void Gfx_ClearColor(GfxTexture* t, const float rgba[4]) { s_gfx->clearColor(t, rgba); }
 void Gfx_ClearDepth(GfxTexture* t, float depth) { s_gfx->clearDepth(t, depth); }
 bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch) { return s_gfx->readTexture(t, out, pitch); }

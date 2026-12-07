@@ -233,6 +233,70 @@ static GfxTexture* s_efbColor = nullptr;       // the EFB (internal resolution)
 static GfxTexture* s_efbDepth = nullptr;
 static GfxTexture* s_efbColorCopy = nullptr;   // a snapshot of the EFB, for redrawing the EFB from itself (format changes)
 static GfxTexture* s_efbDepthCopy = nullptr;   // (the second texture those draws pass; not read)
+// Anti-aliasing (Dolphin's FramebufferManager with MSAA / SSAA): the EFB's colour and depth
+// have s_efbSamples samples per pixel. What reads the EFB as one value per pixel (EFB copies,
+// peeks, captures) reads these resolved copies instead, made again when the EFB was drawn
+// into since (Dolphin's ResolveEFBColorTexture / ResolveEFBDepthTexture).
+static uint32_t s_efbSamples = 1;
+static GfxTexture* s_efbColorResolved = nullptr;   // RGBA8, the samples averaged
+static GfxTexture* s_efbDepthResolved = nullptr;   // R32F, the farthest sample
+static bool s_efbColorStale = true, s_efbDepthStale = true;   // drawn into since they were made
+static GfxShader* s_reinterpMSPS = nullptr;     // the format change, once per sample
+static GfxShader* s_resolveDepthPS = nullptr;
+
+// The EFB's textures at one size and sample count
+struct EfbTargets
+{
+    GfxTexture *color = nullptr, *colorCopy = nullptr, *depth = nullptr, *depthCopy = nullptr;
+    GfxTexture *colorResolved = nullptr, *depthResolved = nullptr;   // (multisampled only)
+};
+static bool MakeEFB(uint32_t w, uint32_t h, uint32_t samples, EfbTargets& t)
+{
+    t = {};
+    // the EFB, and the snapshot a format change redraws it from (EFB copies read the EFB itself:
+    // the depth snapshot is a 1x1 stand-in for the reinterpret shader's unused second texture)
+    if (samples > 1)
+    {
+        // (the snapshot multisampled too: the format change works sample by sample)
+        t.color = Gfx_CreateMultisampled(w, h, GfxFormat::RGBA8, GfxTex_RenderTarget, samples);
+        t.colorCopy = Gfx_CreateMultisampled(w, h, GfxFormat::RGBA8, GfxTex_RenderTarget, samples);
+        t.depth = Gfx_CreateMultisampled(w, h, GfxFormat::Depth32, GfxTex_DepthTarget, samples);
+        t.colorResolved = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+        t.depthResolved = Gfx_CreateTexture(w, h, 1, GfxFormat::R32F, GfxTex_RenderTarget);
+    }
+    else
+    {
+        t.color = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+        t.colorCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
+        t.depth = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, GfxTex_DepthTarget);
+    }
+    t.depthCopy = Gfx_CreateTexture(1, 1, 1, GfxFormat::Depth32, 0);
+    bool ok = t.color && t.colorCopy && t.depth && t.depthCopy && (samples == 1 || (t.colorResolved && t.depthResolved));
+    if (!ok)
+    {
+        for (GfxTexture* x : { t.color, t.colorCopy, t.depth, t.depthCopy, t.colorResolved, t.depthResolved }) Gfx_Release(x);
+        t = {};
+        return false;
+    }
+    float clear[4] = { 0, 0, 0, 0 };
+    Gfx_ClearColor(t.color, clear);
+    Gfx_ClearDepth(t.depth, 1.0f);
+    return true;
+}
+static void UseEFB(const EfbTargets& t)
+{
+    s_efbColor = t.color;
+    s_efbColorCopy = t.colorCopy;
+    s_efbDepth = t.depth;
+    s_efbDepthCopy = t.depthCopy;
+    s_efbColorResolved = t.colorResolved;
+    s_efbDepthResolved = t.depthResolved;
+    s_efbColorStale = s_efbDepthStale = true;
+}
+// The EFB as one value per pixel (below: resolved when multisampled)
+static GfxTexture* EFBColorForReading();
+static GfxTexture* EFBDepthForReading();
+
 static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static GfxShader* s_copyPS = nullptr;
@@ -524,12 +588,14 @@ uint4 SampleEFB(float2 tc, float yOff)
     }
     return uint4(c * 255.0 + 0.5);
 }
+)";
 // The EFB's pixels read as another format when the game changes it (Dolphin's
 // FramebufferShaderGen::GenerateFormatConversionShader). RGBA6 is kept as x / 63 per channel,
 // so RGB8 <-> RGBA6 move the same 24 bits between the two layouts; the 565 cases need nothing.
-float4 psreinterp(V i) : SV_Target
+// (Also in the multisampled EFB's shaders, kQuadMSHLSL.)
+static const char* kReinterpHLSL = R"(
+float4 ReinterpColor(float4 v)
 {
-    float4 v = src.Load(int3(i.pos.xy, 0));
     if (iparams.x == 0)   // RGB8 -> RGBA6
     {
         int4 s8 = int4(round(v * 255.0));
@@ -544,6 +610,9 @@ float4 psreinterp(V i) : SV_Target
     }
     return v;
 }
+)";
+static const char* kQuadHLSL2 = R"(
+float4 psreinterp(V i) : SV_Target { return ReinterpColor(src.Load(int3(i.pos.xy, 0))); }
 float4 pscopy(V i) : SV_Target
 {
     // iparams.x: format (16: the XFB), iparams.y: intensity (YUV), iparams.z: depth source,
@@ -606,12 +675,50 @@ float4 pscopy(V i) : SV_Target
 }
 )";
 
-// One of kQuadHLSL's entry points as a shader (the utility shaders aren't cached: tiny)
-static GfxShader* QuadShader(GfxStage stage, const char* entry)
+// The multisampled EFB's own (MSAA, Dolphin's FramebufferShaderGen with samples > 1), with
+// SAMPLES defined before it. One entry each (their t0 are different kinds of texture).
+// psreinterpms: the format change once per sample (SV_SampleIndex runs the shader per sample:
+// Dolphin's GenerateFormatConversionShader with "sample" input), so the bits a game stores in
+// the EFB stay exact at triangle edges too.
+// psresolvedepth: the EFB depth with one value per pixel, for copies and peeks: the farthest of
+// its samples (Dolphin's GenerateResolveDepthPixelShader takes the minimum, on its reversed
+// depth, where far is small; here far is 1).
+static const char* kQuadMSHLSL = R"(
+cbuffer U : register(b0) { float4 rect; float4 uv; float4 color; float4 params; int4 iparams; uint4 filt; float4 copyp; };
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+#ifdef REINTERP
+Texture2DMS<float4> srcMS : register(t0);
+float4 psreinterpms(V i, uint s : SV_SampleIndex) : SV_Target { return ReinterpColor(srcMS.Load(int2(i.pos.xy), s)); }
+#else
+Texture2DMS<float> depthMS : register(t0);
+float psresolvedepth(V i) : SV_Target
+{
+    float d = depthMS.Load(int2(i.pos.xy), 0);
+    [unroll] for (int s = 1; s < SAMPLES; s++) d = max(d, depthMS.Load(int2(i.pos.xy), s));
+    return d;
+}
+#endif
+)";
+
+// One of kQuadHLSL's entry points as a shader (the utility shaders aren't cached: tiny), or
+// with samples > 1 one of kQuadMSHLSL's for that many samples
+static GfxShader* QuadShader(GfxStage stage, const char* entry, uint32_t samples = 1)
 {
     std::vector<uint8_t> code;
     std::string error;
-    if (!Gfx_CompileShader(stage, kQuadHLSL, entry, code, error))
+    std::string src;
+    if (samples > 1)
+    {
+        bool reinterp = strcmp(entry, "psreinterpms") == 0;
+        src = std::format("#define SAMPLES {}\n{}", samples, reinterp ? "#define REINTERP 1\n" : "");
+        // (the format change's ReinterpColor reads the cbuffer: after it)
+        std::string ms = kQuadMSHLSL;
+        size_t at = ms.find("#ifdef REINTERP");
+        src += ms.substr(0, at) + (reinterp ? kReinterpHLSL : "") + ms.substr(at);
+    }
+    else
+        src = std::string(kQuadHLSL) + kReinterpHLSL + kQuadHLSL2;
+    if (!Gfx_CompileShader(stage, src, entry, code, error))
     {
         LOG_ERROR("util shader {}: {}", entry, error);
         return nullptr;
@@ -624,23 +731,34 @@ static bool InitDevice()
     if (!Gfx_Init()) return false;
     s_scale = g_videoConfig.internalScale;
     uint32_t w = EFB_W * s_scale, h = EFB_H * s_scale;
-    // the EFB, and the snapshot a format change redraws it from (EFB copies read the EFB itself:
-    // the depth snapshot is a 1x1 stand-in for the reinterpret shader's unused second texture)
-    s_efbColor = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
-    s_efbColorCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
-    s_efbDepth = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, GfxTex_DepthTarget);
-    s_efbDepthCopy = Gfx_CreateTexture(1, 1, 1, GfxFormat::Depth32, 0);
-    if (!s_efbColor || !s_efbColorCopy || !s_efbDepth || !s_efbDepthCopy) return false;
+    // anti-aliasing (Graphics > Anti-aliasing; Dolphin's MSAA / SSAA): the EFB with this many
+    // samples per pixel, as many as the backend can (test aid: RECOMP_MSAA=n)
+    s_efbSamples = 1;
+    uint32_t want = (uint32_t)std::clamp(g_config.msaa, 1, 8);
+    if (const char* m = getenv("RECOMP_MSAA")) want = (uint32_t)std::clamp(atoi(m), 1, 8);
+    while (s_efbSamples * 2 <= want && s_efbSamples * 2 <= Gfx_Caps().maxSamples) s_efbSamples *= 2;
+    if (want > 1 && s_efbSamples < want) LOG_WARN("GX: {}x anti-aliasing asked for, {}x is the most this GPU can do", want, s_efbSamples);
+    EfbTargets t;
+    if (!MakeEFB(w, h, s_efbSamples, t) && s_efbSamples > 1)
+    {
+        LOG_WARN("GX: no multisampled EFB ({} samples): without anti-aliasing", s_efbSamples);
+        s_efbSamples = 1;
+        if (!MakeEFB(w, h, 1, t)) return false;
+    }
+    else if (!t.color) return false;
+    UseEFB(t);
 
     s_quadVS = QuadShader(GfxStage::Vertex, "vsmain");
     s_clearPS = QuadShader(GfxStage::Pixel, "psclear");
     s_copyPS = QuadShader(GfxStage::Pixel, "pscopy");
     s_reinterpPS = QuadShader(GfxStage::Pixel, "psreinterp");
+    if (s_efbSamples > 1)
+    {
+        s_reinterpMSPS = QuadShader(GfxStage::Pixel, "psreinterpms", s_efbSamples);
+        s_resolveDepthPS = QuadShader(GfxStage::Pixel, "psresolvedepth", s_efbSamples);
+        if (!s_reinterpMSPS || !s_resolveDepthPS) return false;
+    }
     if (!s_quadVS || !s_clearPS || !s_copyPS) return false;
-
-    float clear[4] = { 0, 0, 0, 0 };
-    Gfx_ClearColor(s_efbColor, clear);
-    Gfx_ClearDepth(s_efbDepth, 1.0f);
     return true;
 }
 
@@ -662,6 +780,35 @@ void Renderer_Init()
     g_pixelLighting = g_config.perPixelLighting;
     if (const char* p = getenv("RECOMP_PIXEL_LIGHTING")) g_pixelLighting = atoi(p) != 0;
     if (g_pixelLighting) LOG_INFO("per-pixel lighting on");
+    // anti-aliasing (InitDevice made the EFB with s_efbSamples): MSAA interpolates the pixel
+    // shaders' inputs at the centroid, SSAA runs them once per sample (test aid: RECOMP_SSAA=0/1)
+    bool ssaa = g_config.ssaa;
+    if (const char* a = getenv("RECOMP_SSAA")) ssaa = atoi(a) != 0;
+    ssaa = ssaa && s_efbSamples > 1 && Gfx_Caps().sampleShading;
+    g_interpModifier = s_efbSamples == 1 ? "" : "centroid ";
+    if (ssaa && Gfx_Caps().pipelineSampleShading)
+    {
+        // the pipeline shades each sample (Vulkan, OpenGL): every input is evaluated at the
+        // sample's position then, with no modifier (centroid would move it)
+        g_gfxSampleShading = true;
+        g_interpModifier = "";
+    }
+    else if (ssaa)
+    {
+        // the shaders' own "sample" inputs (Microsoft's HLSL compiler; vkd3d-shader's, D3D11 on
+        // Linux, doesn't know the modifier: MSAA there)
+        std::vector<uint8_t> code;
+        std::string error;
+        const char* probe = "struct I { float4 p : SV_Position; sample float2 t : TEXCOORD0; };\n"
+                            "float4 main(I i) : SV_Target { return float4(i.t, 0, 1); }\n";
+        if (Gfx_CompileShader(GfxStage::Pixel, probe, "main", code, error)) g_interpModifier = "sample ";
+        else
+        {
+            LOG_WARN("GX: SSAA isn't possible with this HLSL compiler: MSAA instead");
+            ssaa = false;
+        }
+    }
+    if (s_efbSamples > 1) LOG_INFO("GX: {}x {}", s_efbSamples, ssaa ? "SSAA" : "MSAA");
     StartShaderWorkers();
     StartUbershaders();
     s_ready = true;
@@ -1038,6 +1185,7 @@ static void StartPipelinesAhead()
             u.topology = GfxTopology::Triangles;
             u.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;
             u.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
+            u.samples = (uint8_t)s_efbSamples;
             u.vertexMask = GfxVtx_All;
             u.stride = Gfx_VertexStride(GfxVtx_All);
             if (states.insert(HashBytes(&u.blend, sizeof(u.blend)) ^ HashBytes(&u.depth, sizeof(u.depth)) * 31 ^ (uint64_t)u.cull << 56).second)
@@ -1060,6 +1208,7 @@ static void StartPipelinesAhead()
         d.topology = GfxTopology::Triangles;                   // (as Flush draws)
         d.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;         // the EFB's (InitDevice)
         d.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
+        d.samples = (uint8_t)s_efbSamples;
         d.vertexMask = VertexMaskOf(r.vk.components);   // (as Flush sends them)
         d.stride = Gfx_VertexStride(d.vertexMask);
         descs.push_back(d);
@@ -1115,6 +1264,7 @@ static GfxPipelineDesc PipelineDescOf(const GfxDraw& draw, uint32_t vertexMask)
     d.topology = draw.topology;
     d.colorFormat = (uint8_t)GfxFormat::RGBA8 + 1;   // the EFB's (InitDevice)
     d.depthFormat = (uint8_t)GfxFormat::Depth32 + 1;
+    d.samples = (uint8_t)s_efbSamples;
     d.vertexMask = vertexMask;
     d.stride = Gfx_VertexStride(vertexMask);
     return d;
@@ -1985,9 +2135,21 @@ static void CaptureLog(const std::string& line)
     if (s_capture) { fputs(line.c_str(), s_capture); fputc(10, s_capture); fflush(s_capture); }
 }
 
+static bool s_targetIsEFB = false;   // draws go into the EFB (its resolved copies then go stale)
 static void SetEFBTarget()
 {
     Gfx_SetRenderTarget(s_efbColor, s_efbDepth);
+    s_targetIsEFB = true;
+}
+// any other target (EFB copies, the XFB, the resolved EFB)
+static void SetTarget(GfxTexture* color, GfxTexture* depth)
+{
+    Gfx_SetRenderTarget(color, depth);
+    s_targetIsEFB = false;
+}
+static inline void DrawingIntoEFB()
+{
+    if (s_targetIsEFB) s_efbColorStale = s_efbDepthStale = true;
 }
 
 // ------------------------------------------------------------------ flush
@@ -2503,6 +2665,7 @@ static void Flush()
         gxstats::Count(GxCount::Batches);
         gxstats::Count(GxCount::VertexBytes, vbytes);
         gxstats::Count(GxCount::IndexBytes, s_indices.size() * 4);
+        DrawingIntoEFB();
         Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
     }
     if (!uber || waitedOut) RememberPipeline(vk, pk, draw);   // (its own pipeline, for next time)
@@ -2514,7 +2677,7 @@ static void Flush()
         // draw left in the depth buffer
         std::vector<uint8_t> px;
         uint32_t pitch = 0;
-        if (Gfx_ReadTexture(s_efbDepth, px, pitch))
+        if (Gfx_ReadTexture(EFBDepthForReading(), px, pitch))
         {
             size_t cx = EFB_W / 2 * s_scale, cy = EFB_H / 2 * s_scale;
             float d;
@@ -2526,7 +2689,7 @@ static void Flush()
         {
             char path[64];
             snprintf(path, sizeof(path), "efbstep_%02d.bmp", step++);
-            SaveTextureBMP(s_efbColor, path);
+            SaveTextureBMP(EFBColorForReading(), path);
         }
         // (test aid: RECOMP_CAPTURE_EFB=<first>-<last> saves the EFB's colour and, as grey, its
         // alpha after those draws of the captured frame, counted from 0: efbdraw_<n>_rgb/_a.bmp;
@@ -2540,10 +2703,10 @@ static void Flush()
         {
             char path[64];
             snprintf(path, sizeof(path), "efbdraw_%04d_rgb.bmp", drawNo);
-            SaveTextureBMP(s_efbColor, path);
+            SaveTextureBMP(EFBColorForReading(), path);
             std::vector<uint8_t> c;
             uint32_t cp = 0;
-            if (Gfx_ReadTexture(s_efbColor, c, cp))
+            if (Gfx_ReadTexture(EFBColorForReading(), c, cp))
             {
                 uint32_t w = s_efbColor->w, h = s_efbColor->h;
                 for (uint32_t y = 0; y < h; y++)
@@ -2828,8 +2991,45 @@ static void DrawQuad(GfxShader* ps, const UtilCB& cb, uint8_t writeMask, bool de
         d.textures[1] = src1;
         for (int i = 0; i < 2; i++) d.samplers[i].minLinear = d.samplers[i].magLinear = d.samplers[i].mipLinear = 1;
     }
+    DrawingIntoEFB();
     Gfx_DrawQuad(d);
 }
+
+// The EFB as one value per pixel for what reads it so (copies, peeks, captures): itself, or with
+// anti-aliasing its samples resolved, again only if it was drawn into since (Dolphin's
+// FramebufferManager::ResolveEFBColorTexture: the hardware's average; ResolveEFBDepthTexture:
+// a shader, depth can't be averaged)
+static GfxTexture* EFBColorForReading()
+{
+    if (s_efbSamples == 1) return s_efbColor;
+    if (s_efbColorStale)
+    {
+        Gfx_ResolveTexture(s_efbColorResolved, s_efbColor);
+        s_efbColorStale = false;
+    }
+    return s_efbColorResolved;
+}
+static GfxTexture* EFBDepthForReading()
+{
+    if (s_efbSamples == 1) return s_efbDepth;
+    if (s_efbDepthStale)
+    {
+        bool wasEFB = s_targetIsEFB;
+        UtilCB cb{};
+        cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+        SetTarget(s_efbDepthResolved, nullptr);
+        Gfx_SetViewport(0, 0, (float)s_efbDepthResolved->w, (float)s_efbDepthResolved->h);
+        Gfx_SetScissor(0, 0, (int)s_efbDepthResolved->w, (int)s_efbDepthResolved->h);
+        DrawQuad(s_resolveDepthPS, cb, GfxWrite_All, false, s_efbDepth, nullptr);
+        s_efbDepthStale = false;
+        if (wasEFB) SetEFBTarget();   // (the caller's target back; its viewport and scissor are set per draw)
+    }
+    return s_efbDepthResolved;
+}
+// The same textures as they are (resolved already by the caller when it reads them): what the
+// copy shader binds as t0 / t1, single-sampled whichever of them it reads
+static GfxTexture* EFBColorTex() { return s_efbSamples > 1 ? s_efbColorResolved : s_efbColor; }
+static GfxTexture* EFBDepthTex() { return s_efbSamples > 1 ? s_efbDepthResolved : s_efbDepth; }
 
 // A change of the EFB's pixel format leaves its bits as they are, so they read as the new
 // format: games that depend on it (Dolphin's EFBEmulateFormatChanges setting: what we follow,
@@ -2847,7 +3047,7 @@ static void ReinterpretEFB(uint32_t pf)
     if (rgb8(old) && pf == 1) type = 0;
     else if (old == 1 && rgb8((int)pf)) type = 1;
     else return;
-    Gfx_SetRenderTarget(nullptr, nullptr);
+    SetTarget(nullptr, nullptr);
     Gfx_CopyTexture(s_efbColorCopy, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
     UtilCB cb{};
     cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
@@ -2855,7 +3055,9 @@ static void ReinterpretEFB(uint32_t pf)
     SetEFBTarget();
     Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
     Gfx_SetScissor(0, 0, EFB_W * s_scale, EFB_H * s_scale);
-    DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+    // (anti-aliasing: once per sample, from the multisampled snapshot)
+    if (s_efbSamples > 1) DrawQuad(s_reinterpMSPS, cb, GfxWrite_All, false, s_efbColorCopy, nullptr);
+    else DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
 }
 
 static void ClearEFB(int x0, int y0, int x1, int y1)
@@ -3162,10 +3364,10 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint
         t.rb = Gfx_CreateReadback(GfxFormat::RGBA8, tw, th);
         if (!t.tex || !t.rb) return;
     }
-    Gfx_SetRenderTarget(t.tex, nullptr);
+    SetTarget(t.tex, nullptr);
     Gfx_SetViewport(0, 0, (float)tw, (float)th);
     Gfx_SetScissor(0, 0, (int)tw, (int)th);
-    DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColor, s_efbDepth);   // (the EFB itself, as DoEFBCopy's)
+    DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());   // (the EFB itself, as DoEFBCopy's)
     Gfx_StartReadback(t.rb, t.tex);
     s_pendingRamCopies.push_back({ t, destAddr, tw, th, fmt, (BP(0x4D) & 0x3FF) * 32 });
     if (g_videoConfig.efbCopiesNoDefer) FlushRamCopies();
@@ -3235,7 +3437,13 @@ static void DoEFBCopy()
     // depth at the internal resolution, into snapshot textures and read those: two full-screen
     // copies per EFB copy, whatever its size (at 3x some 24 MB of copying each; Super Mario
     // Sunshine makes about three a frame).
-    Gfx_SetRenderTarget(nullptr, nullptr);
+    SetTarget(nullptr, nullptr);
+    // (with anti-aliasing they read the EFB resolved: the part this copy needs, made now)
+    if (copies && s_efbSamples > 1)
+    {
+        if (!toXFB && PixelFormat() == 3) EFBDepthForReading();
+        else EFBColorForReading();
+    }
 
     float u0 = (float)sx / EFB_W, v0 = (float)sy / EFB_H, u1 = (float)(sx + sw) / EFB_W, v1 = (float)(sy + sh) / EFB_H;
 
@@ -3264,10 +3472,10 @@ static void DoEFBCopy()
         xcb.uv[0] = u0; xcb.uv[1] = v0; xcb.uv[2] = u1; xcb.uv[3] = v1;
         xcb.iparams[0] = 16;   // the XFB
         SetCopyParams(xcb, ctl, sy, sh, false);
-        Gfx_SetRenderTarget(s_xfbTex, nullptr);
+        SetTarget(s_xfbTex, nullptr);
         Gfx_SetViewport(0, 0, (float)w, (float)h);
         Gfx_SetScissor(0, 0, (int)w, (int)h);
-        DrawQuad(s_copyPS, xcb, GfxWrite_All, false, s_efbColor, s_efbDepth);
+        DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
         EFBPeek_FrameEnd();
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
         Gfx_Present(s_xfbTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
@@ -3345,10 +3553,10 @@ static void DoEFBCopy()
             ReleaseTex(e);
             CreateTexture(e, rw, rh, 1, nullptr, true);
         }
-        Gfx_SetRenderTarget(e.tex, nullptr);
+        SetTarget(e.tex, nullptr);
         Gfx_SetViewport(0, 0, (float)rw, (float)rh);
         Gfx_SetScissor(0, 0, (int)rw, (int)rh);
-        DrawQuad(s_copyPS, cb, GfxWrite_All, false, s_efbColor, s_efbDepth);
+        DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
         // remember the RAM content so later CPU-side uploads invalidate the copy
         static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
         e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
@@ -3429,15 +3637,16 @@ static void EFBPeek_FrameEnd()
         for (int i = 0; i < 2; i++)
         {
             s_peekStage[i][0] = Gfx_CreateReadback(GfxFormat::RGBA8, EFB_W * s_scale, EFB_H * s_scale);
-            s_peekStage[i][1] = Gfx_CreateReadback(GfxFormat::Depth32, EFB_W * s_scale, EFB_H * s_scale);
+            // (with anti-aliasing from the resolved depth, an R32F texture: the same float per pixel)
+            s_peekStage[i][1] = Gfx_CreateReadback(s_efbSamples > 1 ? GfxFormat::R32F : GfxFormat::Depth32, EFB_W * s_scale, EFB_H * s_scale);
         }
     Flush();
     int prev = s_peekSlot ^ 1;
     if (s_peekPending[prev] && PeekReadback(prev)) s_peekPending[prev] = false;
     if (!s_peekPending[s_peekSlot])
     {
-        Gfx_StartReadback(s_peekStage[s_peekSlot][0], s_efbColor);
-        Gfx_StartReadback(s_peekStage[s_peekSlot][1], s_efbDepth);
+        Gfx_StartReadback(s_peekStage[s_peekSlot][0], EFBColorForReading());
+        Gfx_StartReadback(s_peekStage[s_peekSlot][1], EFBDepthForReading());
         s_peekPending[s_peekSlot] = true;
     }
     s_peekSlot ^= 1;
@@ -3474,29 +3683,19 @@ void EFB_Write32(uint32_t, uint32_t) { gxstats::Count(GxCount::EfbPokes); }
 static void ResizeEFB(int scale)
 {
     Flush();
-    Gfx_SetRenderTarget(nullptr, nullptr);
+    SetTarget(nullptr, nullptr);
     uint32_t w = EFB_W * scale, h = EFB_H * scale;
-    GfxTexture* color = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
-    GfxTexture* colorCopy = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
-    GfxTexture* depth = Gfx_CreateTexture(w, h, 1, GfxFormat::Depth32, GfxTex_DepthTarget);
-    GfxTexture* depthCopy = Gfx_CreateTexture(1, 1, 1, GfxFormat::Depth32, 0);   // (InitDevice: a stand-in)
-    if (!color || !colorCopy || !depth || !depthCopy)
+    EfbTargets t;
+    if (!MakeEFB(w, h, s_efbSamples, t))
     {
         // (out of video memory at that size, say: keep playing at the old one)
-        for (GfxTexture* t : { color, colorCopy, depth, depthCopy }) Gfx_Release(t);
         LOG_WARN("GX: cannot render at {}x ({}x{}); staying at {}x", scale, w, h, s_scale);
         g_videoConfig.internalScale = s_scale;
         SetEFBTarget();
         return;
     }
-    float clear[4] = { 0, 0, 0, 0 };
-    Gfx_ClearColor(color, clear);
-    Gfx_ClearDepth(depth, 1.0f);
-    for (GfxTexture* t : { s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy }) Gfx_Release(t);
-    s_efbColor = color;
-    s_efbColorCopy = colorCopy;
-    s_efbDepth = depth;
-    s_efbDepthCopy = depthCopy;
+    for (GfxTexture* o : { s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy, s_efbColorResolved, s_efbDepthResolved }) Gfx_Release(o);
+    UseEFB(t);
     for (auto& [addr, e] : s_efbCopies) ReleaseTex(e);
     s_efbCopies.clear();
     PoolClear();   // (the EFB copies' textures were at the old resolution)

@@ -9,6 +9,7 @@
 static void W(std::string& s, const std::string& t) { s += t; }
 
 bool g_pixelLighting = false;
+const char* g_interpModifier = "";
 
 // Per-pixel lighting, as Dolphin's (PixelShaderGen.cpp WriteFragmentBody with
 // per_pixel_lighting): the vertex colours reach the pixel shader unlit, and it lights them with
@@ -414,9 +415,11 @@ int4 sampleTex(uint m, int2 uv)
 )");
     bool pixelLighting = k.flags & PSF_PIXEL_LIGHTING;
     if (pixelLighting) W(s, PixelLightingHLSL());
-    W(s, "struct PSIn\n{\n\tfloat4 pos : SV_Position;\n\tfloat4 col0 : COLOR0;\n\tfloat4 col1 : COLOR1;\n\tfloat4 clipPos : TEXCOORD8;\n");
-    if (pixelLighting) W(s, "\tfloat3 normal : TEXCOORD9;\n\tfloat3 viewPos : TEXCOORD10;\n");   // (as VSOut)
-    for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\tfloat3 tex{0} : TEXCOORD{0};\n", i));
+    // (anti-aliasing: each input centroid or per sample, g_interpModifier)
+    const char* q = g_interpModifier;
+    W(s, std::format("struct PSIn\n{{\n\tfloat4 pos : SV_Position;\n\t{0}float4 col0 : COLOR0;\n\t{0}float4 col1 : COLOR1;\n\t{0}float4 clipPos : TEXCOORD8;\n", q));
+    if (pixelLighting) W(s, std::format("\t{0}float3 normal : TEXCOORD9;\n\t{0}float3 viewPos : TEXCOORD10;\n", q));   // (as VSOut)
+    for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\t{1}float3 tex{0} : TEXCOORD{0};\n", i, q));
     W(s, "};\n");
     // (PSF_UINT_OUT: the colour as integers, for a logic op on an integer target)
     W(s, std::format("struct PSOut\n{{\n\t{} col : SV_Target0;\n\tfloat4 col1 : SV_Target1;\n",

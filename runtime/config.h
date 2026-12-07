@@ -60,6 +60,11 @@ struct Config
     // lighting worked out for each pixel instead of each vertex, so lights and highlights on
     // low-polygon models are smooth (Dolphin's Per-Pixel Lighting); applies at the next start
     bool perPixelLighting = false;
+    // anti-aliasing (Dolphin's Anti-Aliasing: None / 2x / 4x / 8x MSAA or SSAA): the EFB with this
+    // many samples per pixel (1: none); with ssaa the pixel shaders run once per sample too
+    // (smoother textures and shading as well as edges, slower). Applies at the next start.
+    int msaa = 1;
+    bool ssaa = false;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

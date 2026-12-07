@@ -124,6 +124,8 @@ std::string Config_Text(const Config& c)
     s += std::format("disable_fog = {}\n", Bool(c.disableFog));
     s += "; lighting for each pixel instead of each vertex: smoother lights on low-polygon models (needs a restart)\n";
     s += std::format("per_pixel_lighting = {}\n", Bool(c.perPixelLighting));
+    s += "; anti-aliasing: samples per pixel 1 (off), 2, 4, 8; ssaa: shaded per sample too (smoother, slower) (needs a restart)\n";
+    s += std::format("msaa = {}\nssaa = {}\n", c.msaa, Bool(c.ssaa));
     s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
     s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
     s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
@@ -458,6 +460,12 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "texture_filtering") c.textureFilter = ParseName(val, kTextureFilters, 3, 0);
             else if (key == "disable_fog") c.disableFog = ParseBool(val);
             else if (key == "per_pixel_lighting") c.perPixelLighting = ParseBool(val);
+            else if (key == "msaa")
+            {
+                int n = atoi(val.c_str());
+                c.msaa = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
+            }
+            else if (key == "ssaa") c.ssaa = ParseBool(val);
             else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
             else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);
             else if (key == "scaled_efb_copies") c.scaledEfbCopies = ParseName(val, kAutoOnOff, 3, 0);

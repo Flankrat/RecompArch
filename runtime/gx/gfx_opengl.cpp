@@ -66,6 +66,7 @@ namespace glb
     X(glViewportIndexedf) X(glScissor) X(glDepthRangef) X(glClipControl) X(glFrontFace) X(glCullFace) X(glDepthFunc)    \
     X(glDepthMask) X(glColorMask) X(glBlendFuncSeparate) X(glBlendEquationSeparate) X(glLogicOp) X(glPixelStorei)      \
     X(glClearColor) X(glClear) X(glCreateTextures) X(glTextureStorage2D) X(glTextureSubImage2D)                        \
+    X(glTextureStorage2DMultisample) X(glMinSampleShading)                                                             \
     X(glCompressedTextureSubImage2D) X(glGenerateTextureMipmap) X(glTextureParameteri) X(glBindTextureUnit)            \
     X(glDeleteTextures) X(glTextureBuffer) X(glCreateSamplers) X(glSamplerParameteri) X(glSamplerParameterf)           \
     X(glBindSampler) X(glCreateBuffers) X(glNamedBufferData) X(glNamedBufferSubData) X(glMapNamedBufferRange)           \
@@ -111,6 +112,8 @@ decltype(&::glSpecializeShader) glb_glSpecializeShader = nullptr;
 #define glClear glb_glClear
 #define glCreateTextures glb_glCreateTextures
 #define glTextureStorage2D glb_glTextureStorage2D
+#define glTextureStorage2DMultisample glb_glTextureStorage2DMultisample
+#define glMinSampleShading glb_glMinSampleShading
 #define glTextureSubImage2D glb_glTextureSubImage2D
 #define glCompressedTextureSubImage2D glb_glCompressedTextureSubImage2D
 #define glGenerateTextureMipmap glb_glGenerateTextureMipmap
@@ -538,6 +541,19 @@ void ApplyTarget()
 {
     if (!s_targetDirty) return;
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, Framebuffer(s_color ? s_color->name : 0, s_depth ? s_depth->name : 0));
+    // SSAA: each sample shaded, its inputs at its position (gfx.h g_gfxSampleShading)
+    static bool sampleShading = false;
+    bool want = g_gfxSampleShading && ((s_color && s_color->samples > 1) || (s_depth && s_depth->samples > 1));
+    if (want != sampleShading)
+    {
+        if (want)
+        {
+            glEnable(GL_SAMPLE_SHADING);
+            glMinSampleShading(1.0f);
+        }
+        else glDisable(GL_SAMPLE_SHADING);
+        sampleShading = want;
+    }
     s_targetDirty = false;
 }
 
@@ -730,6 +746,15 @@ bool CreateContext()
     }
     s_caps.logicOp = true;
     s_caps.bcTextures = HasExtension("GL_EXT_texture_compression_s3tc");
+    // anti-aliasing: multisampled colour and depth textures (and per-sample shading, core since 4.0)
+    {
+        GLint mc = 1, md = 1;
+        glGetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &mc);
+        glGetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &md);
+        GLint n = std::min(mc, md);
+        s_caps.maxSamples = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
+        s_caps.sampleShading = s_caps.pipelineSampleShading = true;
+    }
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &s_uboAlign);
     s_uboAlign = std::max<GLint>(16, s_uboAlign);
     s_debug = getenv("RECOMP_GL_DEBUG") != nullptr;
@@ -836,8 +861,37 @@ void Gfx_CopyTexture(GfxTexture* dst, uint32_t dx, uint32_t dy, GfxTexture* src,
 {
     using namespace glb;
     Current();
-    glCopyImageSubData(G(src)->name, GL_TEXTURE_2D, 0, (GLint)sx, (GLint)sy, 0, G(dst)->name, GL_TEXTURE_2D, 0, (GLint)dx,
+    GLenum st = src->samples > 1 ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D;
+    GLenum dt = dst->samples > 1 ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D;
+    glCopyImageSubData(G(src)->name, st, 0, (GLint)sx, (GLint)sy, 0, G(dst)->name, dt, 0, (GLint)dx,
                        (GLint)dy, 0, (GLsizei)w, (GLsizei)h, 1);
+}
+
+GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uint32_t flags, uint32_t samples)
+{
+    using namespace glb;
+    Current();
+    DeleteDead();
+    auto* t = new GLTex();
+    t->w = w;
+    t->h = h;
+    t->format = format;
+    t->flags = flags;
+    t->samples = samples;
+    glCreateTextures(GL_TEXTURE_2D_MULTISAMPLE, 1, &t->name);
+    // (fixed sample locations: the same pattern in every pixel, as Dolphin's)
+    glTextureStorage2DMultisample(t->name, (GLsizei)samples, InternalFormat(format), (GLsizei)w, (GLsizei)h, GL_TRUE);
+    return t;
+}
+
+void Gfx_ResolveTexture(GfxTexture* dst, GfxTexture* src)
+{
+    // (the samples averaged by a blit between the two textures' framebuffers, as Dolphin's
+    // OGLTexture::ResolveFromTexture)
+    using namespace glb;
+    Current();
+    glBlitNamedFramebuffer(Framebuffer(G(src)->name, 0), Framebuffer(G(dst)->name, 0), 0, 0, (GLint)src->w, (GLint)src->h, 0, 0,
+                           (GLint)dst->w, (GLint)dst->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 }
 
 void Gfx_ClearColor(GfxTexture* t, const float rgba[4])

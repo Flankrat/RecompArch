@@ -363,6 +363,20 @@ void DisplayGcWii(SettingsHost host)
     Check(host, "Disable fog", c.disableFog, false,
           "Removes the game's fog, so distant things are clear. Some games use fog for other effects "
           "(Mario Kart Wii's depth blur, darkening in some scenes): those break with it.");
+    {
+        // (Dolphin's Anti-Aliasing: MSAA, or SSAA with the box below; the EFB is made with it at start)
+        const int counts[] = { 1, 2, 4, 8 };
+        const char* countNames[] = { "None", "2x", "4x", "8x" };
+        if (Combo(host, "Anti-aliasing", c.msaa, counts, countNames, 4, true,
+                  "Smooths the jagged edges of 3D models by taking several samples per pixel (MSAA). 4x is a "
+                  "good start; more costs the graphics card more, at a high internal resolution most of all. "
+                  "Takes effect when the game starts again."))
+            Changed(host, true);
+        Check(host, "Supersampling (SSAA)", c.ssaa, true,
+              "With anti-aliasing on: shades every sample, not only each pixel's edges, so textures and "
+              "shimmering lights are smoothed too. Much slower than MSAA alone. Takes effect when the game "
+              "starts again.");
+    }
     // (Dolphin's Per-Pixel Lighting; the shaders are made for it at start)
     Check(host, "Per-pixel lighting", c.perPixelLighting, true,
           "Works out the lighting for each pixel instead of each corner of the 3D models, so lights, "

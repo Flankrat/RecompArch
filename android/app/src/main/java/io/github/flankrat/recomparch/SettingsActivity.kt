@@ -150,6 +150,10 @@ class SettingsActivity : AppCompatActivity() {
                     getString(R.string.texture_filtering_linear)),
                 arrayOf("default", "nearest", "linear"))
             switch(video, "video/disable_fog", R.string.disable_fog, R.string.disable_fog_about)
+            // anti-aliasing (Dolphin's MSAA / SSAA; read when the game starts)
+            list(video, "video/msaa", R.string.anti_aliasing,
+                arrayOf(getString(R.string.off), "2×", "4×", "8×"), arrayOf("1", "2", "4", "8"))
+            switch(video, "video/ssaa", R.string.ssaa, R.string.ssaa_about)
             // lighting per pixel (Dolphin's Per-Pixel Lighting; read when the game starts)
             switch(video, "video/per_pixel_lighting", R.string.per_pixel_lighting, R.string.per_pixel_lighting_about)
             // hand-drawn mipmaps keep their 1x distance (Dolphin's Arbitrary Mipmap Detection)

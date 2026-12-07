@@ -74,7 +74,7 @@
     X(vkCreateBufferView) X(vkDestroyBufferView) X(vkCreateSampler) X(vkCreateShaderModule)                             \
     X(vkCreateDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) X(vkCreatePipelineCache)      \
     X(vkGetPipelineCacheData)                                                                                     \
-    X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage)     \
+    X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage)     \
     X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdBeginRendering) X(vkCmdEndRendering)                  \
     X(vkCmdBindPipeline) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer)       \
     X(vkCmdDrawIndexed) X(vkCmdDraw) X(vkCmdPushDescriptorSetKHR)
@@ -539,13 +539,16 @@ void Gfx_Release(GfxTexture* t)
     if (t && t->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete t;
 }
 
-GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags, const void* const* levelData)
+// Gfx_CreateTexture, and with samples > 1 Gfx_CreateMultisampled
+GfxTexture* MakeTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags, const void* const* levelData,
+                        uint32_t samples)
 {
     auto* t = new VkTex();
     t->w = w;
     t->h = h;
     t->format = format;
     t->flags = flags;
+    t->samples = samples;
     bool genMips = flags & GfxTex_GenerateMips;
     if (genMips)
     {
@@ -561,7 +564,7 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
     ci.extent = { w, h, 1 };
     ci.mipLevels = levels;
     ci.arrayLayers = 1;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.samples = (VkSampleCountFlagBits)samples;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (flags & GfxTex_RenderTarget) ci.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -605,6 +608,31 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
         if (genMips) GenerateMips(cb, t);
     }
     return t;
+}
+
+GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags, const void* const* levelData)
+{
+    return MakeTexture(w, h, levels, format, flags, levelData, 1);
+}
+
+GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uint32_t flags, uint32_t samples)
+{
+    return MakeTexture(w, h, 1, format, flags, nullptr, samples);
+}
+
+void Gfx_ResolveTexture(GfxTexture* dst, GfxTexture* src)
+{
+    // (the samples averaged by the hardware, as Dolphin's VKTexture::ResolveFromTexture)
+    EndRendering();
+    VkTex *d = V(dst), *s = V(src);
+    VkImageResolve r{};
+    r.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    r.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    r.extent = { std::min(d->w, s->w), std::min(d->h, s->h), 1 };
+    VkCommandBuffer cb = Cur().draw;
+    vkCmdResolveImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    FullBarrier(cb);
+    s->lastUse = d->lastUse = s_serial;
 }
 
 void Gfx_UpdateTexture(GfxTexture* tex, const void* data, uint32_t pitch)
@@ -1150,7 +1178,8 @@ struct PipelineKey
     GfxBlend blend;
     GfxDepth depth;
     uint8_t topology, cull, colorFormat, depthFormat;   // formats: GfxFormat + 1, 0 none
-    uint8_t pad0[2];       // (the padding as members: the key is hashed as bytes, and a copy of a
+    uint8_t samples;       // the targets' samples per pixel (multisampled EFB: rasterizationSamples)
+    uint8_t pad0[1];       // (the padding as members: the key is hashed as bytes, and a copy of a
                            // struct needn't keep its padding bytes; a key copied into the background
                            // queue then hashed differently, and its pipeline was never found)
     uint32_t stride;
@@ -1210,7 +1239,13 @@ VkPipeline CreatePipeline(const PipelineKey& k)
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;   // GX front faces are clockwise on screen (Y down, as the viewport)
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples = (VkSampleCountFlagBits)k.samples;
+    // SSAA: every sample shaded, its inputs at its own position (gfx.h g_gfxSampleShading)
+    if (g_gfxSampleShading && k.samples > 1)
+    {
+        ms.sampleShadingEnable = VK_TRUE;
+        ms.minSampleShading = 1.0f;
+    }
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable = k.depth.test && hasDepth;
     ds.depthWriteEnable = k.depth.write && hasDepth;
@@ -1298,7 +1333,7 @@ VkPipeline FindOrCreatePipeline(const PipelineKey& k)
 }
 
 PipelineKey MakePipelineKey(GfxShader* vs, GfxShader* ps, const GfxBlend& blend, const GfxDepth& depth, GfxTopology topology, GfxCull cull,
-                            uint8_t colorFormat, uint8_t depthFormat, uint32_t stride, uint32_t vertexMask)
+                            uint8_t colorFormat, uint8_t depthFormat, uint32_t stride, uint32_t vertexMask, uint8_t samples)
 {
     PipelineKey k;
     memset(&k, 0, sizeof(k));   // (padding too: the key is hashed as bytes)
@@ -1310,6 +1345,7 @@ PipelineKey MakePipelineKey(GfxShader* vs, GfxShader* ps, const GfxBlend& blend,
     k.cull = (uint8_t)cull;
     k.colorFormat = colorFormat;
     k.depthFormat = depthFormat;
+    k.samples = samples ? samples : 1;
     k.stride = topology == GfxTopology::QuadStrip ? 0 : stride;
     k.vertexMask = topology == GfxTopology::QuadStrip ? 0 : vertexMask;
     return k;
@@ -1319,7 +1355,7 @@ VkPipeline GetPipeline(const GfxDraw& d, uint32_t stride, bool quad)
 {
     return FindOrCreatePipeline(MakePipelineKey(d.vs, d.ps, d.blend, d.depth, quad ? GfxTopology::QuadStrip : d.topology, d.cull,
                                                 s_color ? (uint8_t)s_color->format + 1 : 0, s_depth ? (uint8_t)s_depth->format + 1 : 0,
-                                                stride, d.vertexMask));
+                                                stride, d.vertexMask, s_color ? (uint8_t)s_color->samples : s_depth ? (uint8_t)s_depth->samples : 1));
 }
 
 void BeginRendering()
@@ -1515,7 +1551,7 @@ void PipelineWorker(bool later)
 bool Gfx_PipelineReady(const GfxPipelineDesc& d, GfxReady how)
 {
     if (!d.vs || !d.ps || !s_dev) return false;
-    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride, d.vertexMask);
+    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride, d.vertexMask, d.samples);
     uint64_t h = HashOf(k);
     std::lock_guard lk(s_pipelineLock);
     if (s_pipelines.count(h)) return true;
@@ -1535,7 +1571,7 @@ bool Gfx_PipelineReady(const GfxPipelineDesc& d, GfxReady how)
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d)
 {
     if (!d.vs || !d.ps || !s_dev) return false;
-    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride, d.vertexMask);
+    PipelineKey k = MakePipelineKey(d.vs, d.ps, d.blend, d.depth, d.topology, d.cull, d.colorFormat, d.depthFormat, d.stride, d.vertexMask, d.samples);
     {
         std::lock_guard lk(s_pipelineLock);
         if (s_pipelines.count(HashOf(k))) return true;
@@ -1992,6 +2028,18 @@ bool CreateDevice()
     s_caps.logicOp = want.logicOp;
     s_caps.bcTextures = want.textureCompressionBC;
     s_dualSource = want.dualSrcBlend;
+    // anti-aliasing: the most samples the EFB's colour and depth can be drawn and read with, and
+    // per-sample shading (SSAA: the pixel shaders' "sample" inputs need sampleRateShading)
+    want.sampleRateShading = f2.features.sampleRateShading;
+    s_caps.sampleShading = s_caps.pipelineSampleShading = want.sampleRateShading;
+    {
+        const VkPhysicalDeviceLimits& l = s_props.limits;
+        VkSampleCountFlags n = l.framebufferColorSampleCounts & l.framebufferDepthSampleCounts & l.sampledImageColorSampleCounts &
+                               l.sampledImageDepthSampleCounts;
+        s_caps.maxSamples = 1;
+        for (uint32_t c = 2; c <= 8; c *= 2)
+            if (n & c) s_caps.maxSamples = c;
+    }
     VkPhysicalDeviceVulkan13Features use13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     use13.dynamicRendering = VK_TRUE;
     // (vkd3d-shader's SPIR-V reads SV_VertexID through the draw parameters)

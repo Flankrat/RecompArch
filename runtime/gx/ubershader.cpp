@@ -453,21 +453,21 @@ int tevCompare(int4 a, int4 b, int4 c, uint op, uint scale, uint k, bool alpha)
 struct PSIn
 {
     float4 pos : SV_Position;
-    float4 col0 : COLOR0;
-    float4 col1 : COLOR1;
-    float4 clipPos : TEXCOORD8;
+    INTERP float4 col0 : COLOR0;
+    INTERP float4 col1 : COLOR1;
+    INTERP float4 clipPos : TEXCOORD8;
 #if PIXEL_LIGHTING
-    float3 normal : TEXCOORD9;
-    float3 viewPos : TEXCOORD10;
+    INTERP float3 normal : TEXCOORD9;
+    INTERP float3 viewPos : TEXCOORD10;
 #endif
-    float3 tex0 : TEXCOORD0;
-    float3 tex1 : TEXCOORD1;
-    float3 tex2 : TEXCOORD2;
-    float3 tex3 : TEXCOORD3;
-    float3 tex4 : TEXCOORD4;
-    float3 tex5 : TEXCOORD5;
-    float3 tex6 : TEXCOORD6;
-    float3 tex7 : TEXCOORD7;
+    INTERP float3 tex0 : TEXCOORD0;
+    INTERP float3 tex1 : TEXCOORD1;
+    INTERP float3 tex2 : TEXCOORD2;
+    INTERP float3 tex3 : TEXCOORD3;
+    INTERP float3 tex4 : TEXCOORD4;
+    INTERP float3 tex5 : TEXCOORD5;
+    INTERP float3 tex6 : TEXCOORD6;
+    INTERP float3 tex7 : TEXCOORD7;
 };
 struct PSOut
 {
@@ -679,7 +679,8 @@ static std::string WithDefines(const char* body)
     return "#define VC_NRM " + std::to_string((unsigned)VC_NRM) + "u\n#define VC_NBT " + std::to_string((unsigned)VC_NBT) +
            "u\n#define VC_COL0 " + std::to_string((unsigned)VC_COL0) + "u\n#define VC_COL1 " + std::to_string((unsigned)VC_COL1) +
            "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" +
-           (g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") + body;   // (#if of an undefined name: 0)
+           (g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") +   // (#if of an undefined name: 0)
+           "#define INTERP " + g_interpModifier + "\n" + body;   // (anti-aliasing's interpolation: shadergen.h)
 }
 
 std::string GenerateUberVertexShader() { return WithDefines((std::string(kUberVS) + kGxLightingHLSL + kUberVSMain).c_str()); }
