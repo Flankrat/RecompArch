@@ -1002,6 +1002,24 @@ void SystemTab(SettingsHost host)
                   "The game's sound volume (the Volume Up / Down / Mute hotkeys change it too)."))
             Changed(host, false);
     }
+    if (UiGameCube())
+    {
+        // (Dolphin's Config > GameCube > Device Settings, Slot A / Slot B, with the devices
+        // RecompArch has: hw/exi.cpp)
+        ImGui::SeparatorText("GameCube slots");
+        const int devs[] = { 0, 1, 2 };
+        const char* devNames[] = { "Nothing", "Memory Card", "Microphone" };
+        if (Combo(host, "Slot A", c.gcSlotA, devs, devNames, 3, true,
+                  "What is plugged into the GameCube's first memory card slot. Games that use the GameCube "
+                  "Microphone (Mario Party 6 and 7) want it in slot A, with the memory card in slot B."))
+            Changed(host, true);
+        if (Combo(host, "Slot B", c.gcSlotB, devs, devNames, 3, true,
+                  "What is plugged into the second slot. A memory card here on its own keeps using the saves of "
+                  "the card in slot A (Card A); with cards in both slots, this one's saves are kept in Card B. "
+                  "The microphone records from the computer's default microphone; its button is the GameCube "
+                  "controller's Microphone button (Controllers > the controller of this slot's number)."))
+            Changed(host, true);
+    }
     ImGui::Spacing();
     ImGui::TextDisabled("Settings file: %s", Config_Path().c_str());
 }

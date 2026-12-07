@@ -1,12 +1,15 @@
 package io.github.flankrat.recomparch
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.Bundle
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -227,6 +230,18 @@ class SettingsActivity : AppCompatActivity() {
                 arrayOf(getString(R.string.off), "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"),
                 arrayOf("0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"))
             if (release == null) switch(system, "system/check_updates", R.string.check_updates, R.string.check_updates_about)
+            // a GameCube game's memory card slots (Dolphin's Slot A / Slot B; hw/exi.cpp): picking the
+            // microphone asks for the app's permission to record, which it needs to hear the phone's
+            val slotNames = arrayOf(getString(R.string.slot_nothing), getString(R.string.slot_memory_card), getString(R.string.slot_microphone))
+            val slotValues = arrayOf("nothing", "memory-card", "microphone")
+            for ((key, title) in listOf("system/gc_slot_a" to R.string.gc_slot_a, "system/gc_slot_b" to R.string.gc_slot_b)) {
+                list(system, key, title, slotNames, slotValues).setOnPreferenceChangeListener { _, value ->
+                    if (value == "microphone" && ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                    true
+                }
+            }
 
             val input = category(screen, R.string.cat_controls)
             if (release == null) input.addPreference(ListPreference(ctx).also {
@@ -434,8 +449,8 @@ class SettingsActivity : AppCompatActivity() {
         private fun list(cat: PreferenceCategory, key: String, title: Int, entries: Array<String>, values: Array<String>) =
             list(cat, key, getString(title), entries, values)
 
-        private fun list(cat: PreferenceCategory, key: String, title: String, entries: Array<String>, values: Array<String>) {
-            cat.addPreference(ListPreference(preferenceManager.context).also {
+        private fun list(cat: PreferenceCategory, key: String, title: String, entries: Array<String>, values: Array<String>): ListPreference =
+            ListPreference(preferenceManager.context).also {
                 it.key = key
                 it.title = title
                 it.entries = entries
@@ -443,8 +458,8 @@ class SettingsActivity : AppCompatActivity() {
                 it.dialogTitle = title
                 it.isIconSpaceReserved = false
                 it.summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
-            })
-        }
+                cat.addPreference(it)
+            }
 
         private fun switch(cat: PreferenceCategory, key: String, title: Int, about: Int) {
             cat.addPreference(SwitchPreferenceCompat(preferenceManager.context).also {

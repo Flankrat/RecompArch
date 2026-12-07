@@ -75,6 +75,7 @@ static const char* const kTextureFilters[] = { "default", "nearest", "linear" };
 static const char* const kAutoOnOff[] = { "auto", "on", "off" };   // Config::arbitraryMipmaps, scaledEfbCopies
 static const char* const kColorSpaces[] = { "ntsc-m", "ntsc-j", "pal" };   // Config::gameColorSpace
 static const char* const kFreeLookControls[] = { "six-axis", "first-person", "orbital" };   // Config::freeLookControl
+static const char* const kSlotDevices[] = { "nothing", "memory-card", "microphone" };   // Config::gcSlotA/B
 static const char* const kStereoModes[] = { "off", "side-by-side", "top-and-bottom", "anaglyph", "passive" };   // Config::stereoMode
 static int ParseName(const std::string& val, const char* const* names, int count, int fallback)
 {
@@ -179,6 +180,10 @@ std::string Config_Text(const Config& c)
     s += std::format("pause_on_focus_loss = {}\n", Bool(c.pauseOnFocusLoss));
     s += "; game speed in percent of the console's (10-1000; VSync only at 100), and the speed the Fast Forward hotkey switches to\n";
     s += std::format("emulation_speed = {}\nfast_forward_speed = {}\n", c.emulationSpeed, c.fastForwardSpeed);
+    s += "; a GameCube game's memory card slots: nothing, memory-card, microphone (a card alone in slot B keeps\n";
+    s += "; using Card A's saves; with cards in both, slot B's are in Card B; the microphone records from the computer's)\n";
+    s += std::format("gc_slot_a = {}\ngc_slot_b = {}\n", kSlotDevices[std::clamp(c.gcSlotA, 0, 2)],
+                     kSlotDevices[std::clamp(c.gcSlotB, 0, 2)]);
     s += "; sound volume, 0-100\n";
     s += std::format("volume = {}\n", c.volume);
     s += "; write every texture the game uses as a PNG (dump/textures/<game ID>/), named as texture packs name them\n";
@@ -525,6 +530,8 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "fast_forward_speed") c.fastForwardSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
             else if (key == "volume") c.volume = std::clamp(atoi(val.c_str()), 0, 100);
             else if (key == "dump_textures") c.dumpTextures = ParseBool(val);
+            else if (key == "gc_slot_a") c.gcSlotA = ParseName(val, kSlotDevices, 3, 1);
+            else if (key == "gc_slot_b") c.gcSlotB = ParseName(val, kSlotDevices, 3, 0);
             else if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
         }
         else if (section == "input")

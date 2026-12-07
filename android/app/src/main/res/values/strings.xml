@@ -8,6 +8,11 @@
     <string name="save_manager">Save Manager</string>
     <string name="graphics_mods">Graphics mods</string>
     <string name="stereo_mode">Stereoscopic 3D</string>
+    <string name="gc_slot_a">GameCube slot A</string>
+    <string name="gc_slot_b">GameCube slot B</string>
+    <string name="slot_nothing">Nothing</string>
+    <string name="slot_memory_card">Memory Card</string>
+    <string name="slot_microphone">Microphone</string>
     <string name="stereo_sbs">Side-by-side</string>
     <string name="stereo_tab">Top-and-bottom</string>
     <string name="stereo_anaglyph">Anaglyph (red/cyan glasses)</string>

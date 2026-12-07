@@ -83,13 +83,16 @@ const ControllerKind& GcPad_Kind()
             { "Right", "c_right", "C-Stick" },
             { "L", "l", "Triggers" }, { "R", "r", "Triggers" }, { "L-Analog", "l_analog", "Triggers" },
             { "R-Analog", "r_analog", "Triggers" },
+            // the GameCube Microphone's button, for the microphone in the slot with this port's
+            // number (Dolphin's GCPad "Microphone" group; hw/exi.cpp)
+            { "Button", "mic", "Microphone" },
         },
         {
             { "main_dead_zone", "Dead zone", 15, 0, 50, "Main Stick", "%d%%" },
             { "c_dead_zone", "Dead zone", 15, 0, 50, "C-Stick", "%d%%" },
             { "trigger_click", "L/R click at", 90, 50, 100, "Triggers", "%d%%" },
         },
-        { { "Buttons", "D-Pad", "Triggers" }, { "Main Stick", "C-Stick" } },
+        { { "Buttons", "D-Pad", "Triggers" }, { "Main Stick", "C-Stick", "Microphone" } },
         Defaults,
     };
     return k;

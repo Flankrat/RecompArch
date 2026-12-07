@@ -444,15 +444,19 @@ endif()
 
 # ---------------------------------------------------------------- SDL3
 # https://libsdl.org (zlib), downloaded at configure time. Linux: a shared library for the
-# window, input, audio and dialogs. Windows: linked statically, only its gamepad support,
-# for PlayStation, Switch and other non-XInput controllers (HIDAPI and DirectInput
-# drivers; Xbox controllers stay on XInput, platform/win32/input.cpp).
+# window, input, audio and dialogs. Windows: linked statically, only its gamepad support, for
+# PlayStation, Switch and other non-XInput controllers (HIDAPI and DirectInput drivers; Xbox
+# controllers stay on XInput, platform/win32/input.cpp), and its audio recording (the GameCube
+# Microphone, audio/mic_in.cpp).
 if(WIN32 OR LINUX)
     if(WIN32)
         enable_language(C)
         set(SDL_SHARED OFF CACHE BOOL "" FORCE)
         set(SDL_STATIC ON CACHE BOOL "" FORCE)
-        foreach(sub AUDIO VIDEO RENDER GPU CAMERA DIALOG POWER SENSOR HAPTIC TRAY)
+        # (audio stays on for recording: the GameCube Microphone, audio/mic_in.cpp; the game's
+        # sound still goes out through XAudio2)
+        set(SDL_AUDIO ON CACHE BOOL "" FORCE)
+        foreach(sub VIDEO RENDER GPU CAMERA DIALOG POWER SENSOR HAPTIC TRAY)
             set(SDL_${sub} OFF CACHE BOOL "" FORCE)
         endforeach()
     else()

@@ -96,6 +96,11 @@ struct Config
     int stereoDepth = 20;
     int stereoConvergence = 20;
     bool stereoSwapEyes = false;
+    // what a GameCube game has in its memory card slots (Dolphin's Slot A / Slot B): 0 nothing,
+    // 1 a memory card, 2 a GameCube Microphone (Mario Party 6 / 7 and the like want it in slot
+    // A, with the memory card moved to slot B)
+    int gcSlotA = 1;
+    int gcSlotB = 0;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

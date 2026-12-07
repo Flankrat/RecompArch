@@ -6,6 +6,8 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- the GameCube Microphone (Settings > GameCube slots) records from the phone's microphone -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- sending a report when the player presses Send, and looking for app updates -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- handing a downloaded update to Android's installer (the player confirms it) -->

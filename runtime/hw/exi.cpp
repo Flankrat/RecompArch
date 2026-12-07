@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Expansion Interface: the IPL device (RTC / SRAM / UART) on channel 0, and for a GameCube
-// game a memory card in slot A (channel 0, device 0), whose saves are kept as .gci files
-// (gci_folder.h). The memory card follows Dolphin's CEXIMemoryCard (GPL-2.0-or-later).
+// game what is plugged into its two slots (config.h gcSlotA / gcSlotB, Dolphin's SlotA /
+// SlotB): a memory card, whose saves are kept as .gci files (gci_folder.h), or a GameCube
+// Microphone, or nothing. Slot A is channel 0 device 0, slot B channel 1 device 0. The memory
+// card follows Dolphin's CEXIMemoryCard, the microphone its CEXIMic (GPL-2.0-or-later).
 #include "hw.h"
 #include "gci_folder.h"
+#include "../audio/mic_in.h"
+#include "../config.h"
+#include "../input/mapping.h"
+#include "../input/gc_mapping.h"
 #include "../ios/disc.h"
 #include "../ios/ios.h"
 #include "../cpu/cpu.h"
@@ -17,6 +23,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -169,13 +176,16 @@ struct MemoryCard : EXIDevice
         for (const std::string& n : notes) LOG_INFO("memory card: {}", n);
     }
 
-    // Builds the card from the game's .gci files in memcard/<region>/Card A/. A card file from
-    // before saves were kept this way (memcard/<ID>_A.raw) has its saves moved into the folder
-    // once, and is then renamed to <ID>_A.raw.converted (kept, not deleted).
-    void Open(const std::string& gameId, const std::filesystem::path& memcardDir)
+    // Builds the card from the game's .gci files in memcard/<region>/<cardFolder>/ ("Card A",
+    // or "Card B" for a second card in slot B). A card file from before saves were kept this way
+    // (memcard/<ID>_A.raw) has its saves moved into the folder once, and is then renamed to
+    // <ID>_A.raw.converted (kept, not deleted). flashId: the slot's flash ID in SRAM.
+    const char* slotName = "A";
+    void Open(const std::string& gameId, const std::filesystem::path& memcardDir, const char* cardFolder = "Card A",
+              const uint8_t* flashId = nullptr)
     {
         namespace fs = std::filesystem;
-        folder.dir = memcardDir / gci::RegionFolder(gameId) / "Card A";
+        folder.dir = memcardDir / gci::RegionFolder(gameId) / cardFolder;
         folder.gameCode = gameId.substr(0, 4);
         std::vector<std::string> notes;
         std::vector<gci::File> files = folder.Load(notes);
@@ -208,7 +218,7 @@ struct MemoryCard : EXIDevice
         }
 
         data.assign(kSize, 0xFF);   // erased flash
-        Format(&s_ipl.sram[4 + 0x14]);
+        Format(flashId ? flashId : &s_ipl.sram[4 + 0x14]);
         gci::WriteCard(data.data(), kSize, files, notes);
         if (convert)
         {
@@ -220,7 +230,7 @@ struct MemoryCard : EXIDevice
                             done.filename().string());
         }
         LogNotes(notes);
-        LOG_INFO("memory card: slot A holds {} saves ({} from .gci files) in {}", files.size(), fromFolder,
+        LOG_INFO("memory card: slot {} holds {} saves ({} from .gci files) in {}", slotName, files.size(), fromFolder,
                  folder.dir.string());
     }
 
@@ -395,8 +405,189 @@ struct MemoryCard : EXIDevice
     }
 };
 
-MemoryCard s_cardA;
+MemoryCard s_cardA, s_cardB;
 bool s_cardOpened = false;
+
+void UpdateInterrupts();
+int s_evtMic = -1;   // the microphone's next interrupt (scheduler event)
+
+// The GameCube Microphone (Dolphin's CEXIMic and its AudioCommon::Microphone, without cubeb):
+// the game turns sampling on with its status (rate 11025, 22050 or 44100 Hz; a ring of 32, 64
+// or 128 bytes), and is then interrupted each time a ring's worth of samples has been recorded
+// (the time those samples take, from when sampling started); it reads the ring with GetBuffer.
+// The samples are recorded from the computer's microphone (audio/mic_in.h) into a stream
+// buffer 500 rings long, big-endian as the console's; one that fills up before the game reads
+// it sets the overflow bit. The microphone's button is the GameCube controller's "Microphone"
+// button of the port with the slot's number (Dolphin's Pad::GetMicButton).
+struct Microphone : EXIDevice
+{
+    static constexpr uint32_t kDefaultRate = 11025, kRingBase = 32;
+    enum : uint8_t { CMD_ID = 0x00, CMD_GET_STATUS = 0x40, CMD_SET_STATUS = 0x80, CMD_GET_BUFFER = 0x20, CMD_RESET = 0xFF };
+    int slot = 0;
+    uint16_t status = 0;   // Dolphin's Status: bit 14 sample rate (2 bits at 11), buff size at 13 ...
+    uint32_t position = 0;
+    uint8_t command = 0;
+    uint32_t rate = kDefaultRate, ringBytes = kRingBase, ringSamples = kRingBase / 2;
+    uint8_t ring[128] = {};
+    uint32_t ringPos = 0;
+    uint64_t nextInt = 0;   // the timebase of the next interrupt (0: none)
+    // the stream from the host microphone (its thread writes, the game's reads)
+    std::mutex lock;
+    MicIn* in = nullptr;
+    std::vector<int16_t> stream;
+    uint32_t rpos = 0, wpos = 0, avail = 0;
+    bool overflow = false;
+
+    // Dolphin's Status bitfield (little-endian u16): out 0-3, id 4, button_unk 5-7, button 8,
+    // buff_ovrflw 9, gain 10, sample_rate 11-12, buff_size 13-14, is_active 15
+    bool Active() const { return (status >> 15) & 1; }
+    uint32_t StatusRate() const { return kDefaultRate << ((status >> 11) & 3); }
+    uint32_t StatusRingBytes() const { return kRingBase << ((status >> 13) & 3); }
+
+    static void Recorded(void* user, const int16_t* s, size_t n)
+    {
+        Microphone* m = (Microphone*)user;
+        std::lock_guard g(m->lock);
+        if (!m->Active() || m->stream.empty()) return;
+        const uint32_t size = (uint32_t)m->stream.size();
+        for (size_t i = 0; i < n; i++)
+        {
+            uint16_t v = (uint16_t)s[i];
+            m->stream[m->wpos] = (int16_t)(uint16_t)((v >> 8) | (v << 8));   // (big-endian, as the console's)
+            m->wpos = (m->wpos + 1) % size;
+        }
+        m->avail += (uint32_t)n;
+        if (m->avail > size)
+        {
+            // (Dolphin's MicrophoneGameCube::OnOverflow: what's there is dropped, the game told)
+            m->avail = 0;
+            m->overflow = true;
+        }
+    }
+
+    // Dolphin's Microphone::ReadIntoBuffer: whole rings while there are enough samples
+    void ReadIntoRing()
+    {
+        std::lock_guard g(lock);
+        if (stream.empty() || avail < ringSamples) return;
+        const uint32_t size = (uint32_t)stream.size();
+        for (uint32_t i = 0; i < ringSamples; i++)
+            memcpy(ring + i * 2, &stream[(rpos + i) % size], 2);
+        avail -= ringSamples;
+        rpos = (rpos + ringSamples) % size;
+    }
+
+    void ScheduleInterrupt()
+    {
+        const uint64_t ticks = (uint64_t)(TB_FREQ / rate) * ringSamples;
+        nextInt = Timebase_Now() + ticks;
+        Sched_ScheduleIn(s_evtMic, ticks);
+    }
+
+    void SetCS(bool selected) override
+    {
+        if (selected) position = 0;
+    }
+
+    bool InterruptSet() override
+    {
+        if (!nextInt || Timebase_Now() < nextInt) return false;
+        if (Active()) ScheduleInterrupt();
+        else nextInt = 0;
+        return true;
+    }
+
+    void Start()
+    {
+        rate = StatusRate();
+        ringBytes = StatusRingBytes();
+        ringSamples = ringBytes / 2;
+        {
+            std::lock_guard g(lock);
+            stream.assign((size_t)ringSamples * 500, 0);
+            rpos = wpos = avail = 0;
+        }
+        ScheduleInterrupt();
+        LOG_INFO("microphone (slot {}): sampling on ({} Hz, {} samples a ring)", "AB"[slot], rate, ringSamples);
+        in = MicIn_Open(rate, Recorded, this);
+    }
+    void Stop()
+    {
+        MicIn_Close(in);
+        in = nullptr;
+    }
+
+    void TransferByte(uint8_t& b) override
+    {
+        if (position == 0)
+        {
+            command = b;   // the first byte is the command
+            b = 0xFF;
+            position++;
+            return;
+        }
+        const uint32_t pos = position - 1;
+        switch (command)
+        {
+        case CMD_ID:
+        {
+            static const uint8_t kId[5] = { 0, 0x0A, 0, 0, 0 };
+            if (pos < 5) b = kId[pos];
+            break;
+        }
+        case CMD_GET_STATUS:
+            if (pos >= 2) break;
+            if (pos == 0)
+            {
+                // the button, and an overflow since the last status read
+                bool button = false;
+                if (Mapping_InputActive())
+                {
+                    const Mapping m = Mapping_InUse(GcPad_Kind(), slot);
+                    button = m.custom && Mapping_Value(GcPad_Kind(), m, "mic") > 0.5f;
+                }
+                status = (uint16_t)((status & ~0x100u) | (button ? 0x100u : 0u));
+                std::lock_guard g(lock);
+                if (overflow) status |= 0x200;
+                overflow = false;
+            }
+            b = (uint8_t)(status >> ((pos ^ 1) * 8));   // (Dolphin: the u16's bytes, high first)
+            if (pos == 1) status &= ~0x200;
+            break;
+        case CMD_SET_STATUS:
+        {
+            if (pos >= 2) break;
+            const bool was = Active();
+            const int shift = (pos ^ 1) * 8;
+            status = (uint16_t)((status & ~(0xFFu << shift)) | ((uint32_t)b << shift));
+            if (!was && Active()) Start();
+            else if (was && !Active()) Stop();
+            break;
+        }
+        case CMD_GET_BUFFER:
+            if (ringPos == 0) ReadIntoRing();
+            b = ring[ringPos];
+            ringPos = (ringPos + 1) % ringBytes;
+            break;
+        default:
+            LOG_WARN("microphone: unknown command {:02x}", command);
+            break;
+        }
+        position++;
+    }
+};
+
+Microphone s_mic[2];
+
+// What is plugged into slot 0 (A) or 1 (B): config.h gcSlotA / gcSlotB (0 nothing, 1 memory
+// card, 2 microphone), for GameCube games (a Wii game has no slots). A card alone in slot B
+// keeps its saves in "Card A", as one in slot A does: moving the card to slot B to make room
+// for a microphone in A keeps the saves; with cards in both, slot B's are in "Card B".
+int SlotDevice(int slot)
+{
+    if (!g_isGameCube) return 0;
+    return std::clamp(slot == 0 ? g_config.gcSlotA : g_config.gcSlotB, 0, 2);
+}
 
 struct Channel
 {
@@ -409,27 +600,53 @@ struct Channel
 
 Channel s_ch[3];
 
-// slot A's card, opened on first use (the disc, and with it the game ID, is known by then)
-MemoryCard* CardA()
+// the slots' cards, opened on first use (the disc, and with it the game ID, is known by then)
+void OpenCardsNow()
 {
-    if (!g_isGameCube) return nullptr;
-    if (!s_cardOpened)
+    if (s_cardOpened || !g_isGameCube) return;
+    s_cardOpened = true;
+    std::string id((const char*)Disc_Header(), 6);
+    const std::filesystem::path dir = std::filesystem::path(IOS_NandRoot()) / "memcard";
+    const bool cardA = SlotDevice(0) == 1, cardB = SlotDevice(1) == 1;
+    if (cardA) s_cardA.Open(id, dir);
+    if (cardB)
     {
-        s_cardOpened = true;
-        std::string id((const char*)Disc_Header(), 6);
-        s_cardA.Open(id, std::filesystem::path(IOS_NandRoot()) / "memcard");
-        Sched_AddPollHook([] { s_cardA.FlushSoon(); });
+        s_cardB.slotName = "B";
+        s_cardB.Open(id, dir, cardA ? "Card B" : "Card A", &s_ipl.sram[4 + 0x14 + 12]);
     }
-    return &s_cardA;
+    if (cardA || cardB)
+        Sched_AddPollHook([] {
+            s_cardA.FlushSoon();
+            s_cardB.FlushSoon();
+        });
+    for (int slot = 0; slot < 2; slot++)
+        if (SlotDevice(slot) == 2)
+        {
+            s_mic[slot].slot = slot;
+            LOG_INFO("EXI: a GameCube Microphone in slot {}", "AB"[slot]);
+        }
+    if (s_evtMic < 0) s_evtMic = Sched_RegisterEvent("EXI microphone", [](uint64_t, int64_t) { UpdateInterrupts(); });
 }
 
-void OpenCards() { CardA(); }
+// The device plugged into a slot (nullptr: nothing)
+EXIDevice* SlotDev(int slot)
+{
+    OpenCardsNow();
+    switch (SlotDevice(slot))
+    {
+    case 1: return slot == 0 ? &s_cardA : &s_cardB;
+    case 2: return &s_mic[slot];
+    default: return nullptr;
+    }
+}
+
+void OpenCards() { OpenCardsNow(); }
 
 EXIDevice* SelectedDevice(int ch)
 {
     uint32_t cs = (s_ch[ch].csr >> 7) & 7;
     if (ch == 0 && cs == 2) return &s_ipl;
-    if (ch == 0 && cs == 1) return CardA();
+    if (ch < 2 && cs == 1) return SlotDev(ch);
     return nullptr;
 }
 
@@ -439,9 +656,10 @@ void UpdateInterrupts()
     for (int i = 0; i < 3; i++)
     {
         Channel& c = s_ch[i];
-        // EXIINT: the device on channel 0 asks for attention (a memory card that finished
-        // an erase or write)
-        if (i == 0 && g_isGameCube && CardA()->InterruptSet()) c.csr |= 2;
+        // EXIINT: the device in the slot asks for attention (a memory card that finished an
+        // erase or write, a microphone with a ring of samples)
+        if (i < 2)
+            if (EXIDevice* d = SlotDev(i); d && d->InterruptSet()) c.csr |= 2;
         if (((c.csr & 2) && (c.csr & 1)) || ((c.csr & 8) && (c.csr & 4)) || ((c.csr & 0x800) && (c.csr & 0x400)))
             any = true;
     }
@@ -460,8 +678,8 @@ uint32_t EXI_Read32(uint32_t off)
     case 0x00:
     {
         uint32_t v = c.csr & ~0x1000u;
-        // EXT: a device is plugged into the slot (a GameCube game's memory card in slot A)
-        if (ch == 0 && g_isGameCube) v |= 0x1000;
+        // EXT: a device is plugged into the slot
+        if (ch < 2 && SlotDevice(ch) != 0) v |= 0x1000;
         return v;
     }
     case 0x04: return c.mar;
@@ -486,7 +704,8 @@ void EXI_Write32(uint32_t off, uint32_t v)
         // interrupt status bits are write-1-to-clear
         uint32_t clear = v & (2 | 8 | 0x800);
         c.csr = (c.csr & ~clear & (2 | 8 | 0x800)) | (v & ~(2u | 8u | 0x800u));
-        if (ch == 0 && (clear & 2) && g_isGameCube) CardA()->interrupt = false;
+        // (a card's interrupt is over once the game clears it)
+        if (ch < 2 && (clear & 2) && SlotDevice(ch) == 1) (ch == 0 ? s_cardA : s_cardB).interrupt = false;
         EXIDevice* newDev = SelectedDevice(ch);
         if (oldDev != newDev)
         {
