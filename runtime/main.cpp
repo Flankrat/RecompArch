@@ -318,9 +318,13 @@ int main(int argc, char** argv)
         if (!Launcher_Run(dataDir, isoPath, installDest))
         {
             // the hub was closed: a clean exit (without this its session marker stayed, and the
-            // next start reported every normal close as "ended without a clean exit")
+            // next start reported every normal close as "ended without a clean exit"). Through
+            // Platform_ExitProcess, as the game ends, not a return from main: that ran the
+            // program's global destructors (mutexes, lists, the log) while its own threads
+            // (the Wii Remote manager, the adapter, DSU, hotkeys, the hub link) still used them,
+            // a crash at exit (Dec 5 bug scan). ExitProcess / _exit end the other threads first.
             CrashReport_SessionEnd();
-            return 0;
+            Platform_ExitProcess(0);
         }
     }
 
@@ -335,7 +339,7 @@ int main(int argc, char** argv)
         extern bool InstallUI_Run(const std::filesystem::path&, const std::string&, const std::string&, std::filesystem::path&,
                                   bool);
         std::filesystem::path installed;
-        if (!InstallUI_Run(installDest, isoPath, "", installed, true)) return 1;
+        if (!InstallUI_Run(installDest, isoPath, "", installed, true)) Platform_ExitProcess(1);   // (as above)
         dataDir = installed.string();
     }
 

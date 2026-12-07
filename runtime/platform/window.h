@@ -50,6 +50,10 @@ void Window_ClientSize(int& width, int& height);
 bool Window_TakeResized();
 // Settings changed while the game runs; safe from any thread.
 void Window_SetFullscreen(bool on);
+// Fullscreen on or off, from any thread (the hotkey, the hub's Fullscreen): decided on the
+// window's own thread, which keeps g_config.fullscreen in step. Toggling g_config.fullscreen
+// from the caller's thread lost a toggle when two came at once (Dec 5 bug scan).
+void Window_ToggleFullscreen();
 void Window_SetSize(int width, int height);
 // Display > Keep window on top and Mouse cursor (g_config.keepOnTop / mouseCursor) taken over
 // by the window (inside the hub's window: the hub is asked to keep its window on top)

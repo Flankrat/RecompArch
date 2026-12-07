@@ -54,6 +54,47 @@ std::string Str(JNIEnv* env, jstring s)
 JNIEnv* Android_Env() { return Env(); }
 jclass Android_NativeClass() { return s_native; }
 
+jstring Android_NewString(JNIEnv* env, std::string_view utf8)
+{
+    // UTF-8 to UTF-16 by hand (std has no non-deprecated converter): a lead byte gives the
+    // length; continuation bytes must be 10xxxxxx; overlong forms, surrogates and values past
+    // U+10FFFF are invalid. An invalid byte becomes U+FFFD and decoding goes on after it.
+    std::u16string out;
+    out.reserve(utf8.size());
+    const auto* p = reinterpret_cast<const unsigned char*>(utf8.data());
+    const size_t n = utf8.size();
+    for (size_t i = 0; i < n;)
+    {
+        const unsigned c = p[i];
+        int len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+        char32_t cp = len == 1 ? c : len == 2 ? (c & 0x1F) : len == 3 ? (c & 0x0F) : (c & 0x07);
+        bool ok = len > 0 && i + len <= n;
+        for (int k = 1; ok && k < len; k++)
+        {
+            ok = (p[i + k] & 0xC0) == 0x80;
+            cp = (cp << 6) | (p[i + k] & 0x3F);
+        }
+        static constexpr char32_t kMin[5] = { 0, 0, 0x80, 0x800, 0x10000 };   // (overlong below these)
+        ok = ok && cp >= kMin[len] && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+        if (!ok)
+        {
+            out.push_back(u'\uFFFD');
+            i += 1;
+            continue;
+        }
+        if (cp >= 0x10000)
+        {
+            cp -= 0x10000;   // (a surrogate pair)
+            out.push_back((char16_t)(0xD800 | (cp >> 10)));
+            out.push_back((char16_t)(0xDC00 | (cp & 0x3FF)));
+        }
+        else
+            out.push_back((char16_t)cp);
+        i += len;
+    }
+    return env->NewString(reinterpret_cast<const jchar*>(out.data()), (jsize)out.size());
+}
+
 std::filesystem::path Android_AppDir()
 {
     std::lock_guard lk(s_dirLock);
@@ -73,7 +114,7 @@ MsgResult Android_MessageBox(const std::string& title, const std::string& text, 
     MsgResult fallback = buttons == MsgButtons::Ok ? MsgResult::Ok : MsgResult::Cancel;
     JNIEnv* env = Env();
     if (!env || !s_native || !s_showMessage) return fallback;
-    jstring t = env->NewStringUTF(title.c_str()), m = env->NewStringUTF(text.c_str());
+    jstring t = Android_NewString(env, title.c_str()), m = Android_NewString(env, text.c_str());
     jint r = env->CallStaticIntMethod(s_native, s_showMessage, t, m, (jint)buttons, (jint)icon);
     env->DeleteLocalRef(t);
     env->DeleteLocalRef(m);
@@ -89,7 +130,7 @@ void Android_ScreenshotSaved(const std::string& path)
 {
     JNIEnv* env = Env();
     if (!env || !s_native || !s_screenshot) return;
-    jstring p = env->NewStringUTF(path.c_str());
+    jstring p = Android_NewString(env, path.c_str());
     env->CallStaticVoidMethod(s_native, s_screenshot, p);
     env->DeleteLocalRef(p);
     if (env->ExceptionCheck()) env->ExceptionClear();
@@ -100,7 +141,7 @@ void Android_Notice(const std::string& title, const std::string& text)
 {
     JNIEnv* env = Env();
     if (!env || !s_native || !s_notice) return;
-    jstring t = env->NewStringUTF(title.c_str()), m = env->NewStringUTF(text.c_str());
+    jstring t = Android_NewString(env, title.c_str()), m = Android_NewString(env, text.c_str());
     env->CallStaticVoidMethod(s_native, s_notice, t, m);
     env->DeleteLocalRef(t);
     env->DeleteLocalRef(m);
@@ -226,7 +267,7 @@ NATIVE(jint, gameFrames)(JNIEnv*, jclass)
 NATIVE(jstring, gameStats)(JNIEnv* env, jclass)
 {
     std::string s = g_videoConfig.showGxStats ? gxstats::Summary() : std::string();
-    return env->NewStringUTF(s.c_str());
+    return Android_NewString(env, s.c_str());
 }
 
 // A keyboard key or mouse button (a Windows virtual-key code) down or up

@@ -39,7 +39,7 @@ jobjectArray Array(JNIEnv* env, const std::vector<std::string>& rows)
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)
     {
-        jstring s = env->NewStringUTF(rows[i].c_str());
+        jstring s = Android_NewString(env, rows[i].c_str());
         env->SetObjectArrayElement(out, i, s);
         env->DeleteLocalRef(s);
     }
@@ -111,7 +111,7 @@ NATIVE(jstring, figureFolder)(JNIEnv* env, jclass, jboolean skylander)
 {
     std::error_code ec;
     fs::create_directories(Folder(skylander), ec);
-    return env->NewStringUTF(U8(Folder(skylander)).c_str());
+    return Android_NewString(env, U8(Folder(skylander)).c_str());
 }
 
 // Makes a new, empty figure file of the list's figure `index` in the app's folder, named after
@@ -125,7 +125,7 @@ NATIVE(jstring, figureCreate)(JNIEnv* env, jclass, jboolean skylander, jint inde
     else if (!skylander && index >= 0 && index < (jint)Figures_Infinity().size())
         name = Figures_Infinity()[index].name;
     else
-        return env->NewStringUTF("!no such figure");
+        return Android_NewString(env, "!no such figure");
     // (characters a file name can't have become '_')
     for (char& c : name)
         if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
@@ -137,5 +137,5 @@ NATIVE(jstring, figureCreate)(JNIEnv* env, jclass, jboolean skylander, jint inde
     const bool ok = skylander
         ? Figures_CreateSkylander(file, Figures_Skylanders()[index].id, Figures_Skylanders()[index].var, why)
         : Figures_CreateInfinity(file, Figures_Infinity()[index].number, why);
-    return env->NewStringUTF(ok ? U8(file).c_str() : ("!" + why).c_str());
+    return Android_NewString(env, ok ? U8(file).c_str() : ("!" + why).c_str());
 }

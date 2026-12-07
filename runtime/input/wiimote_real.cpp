@@ -330,20 +330,29 @@ void ManagerThread()
         int playerOf[4] = { -1, -1, -1, -1 };
         // (the hub while a game plays: the game drives the remotes, the hub opens none)
         int wanted = HubReleased() ? 0 : WantedRemotes(playerOf);
+        // drop remotes that stopped answering: taken off the list under the lock, their threads
+        // joined and devices closed after it. The game's input reads the list every frame
+        // (RemoteFor), and a remote thread can still be in a write to a remote that went away
+        // (HidD_SetOutputReport on Windows blocks for seconds), so joining under the lock froze
+        // the game's controls meanwhile (Dec 5 bug scan).
+        std::vector<std::shared_ptr<Remote>> gone;
         {
             std::lock_guard<std::mutex> g(s_lock);
-            // drop remotes that stopped answering
             for (auto it = s_remotes.begin(); it != s_remotes.end();)
             {
                 if ((*it)->dead)
                 {
-                    if ((*it)->thread.joinable()) (*it)->thread.join();
-                    Hid_Close((*it)->dev);
+                    gone.push_back(*it);
                     it = s_remotes.erase(it);
                 }
                 else ++it;
             }
             for (size_t i = 0; i < s_remotes.size(); i++) s_remotes[i]->player = i < 4 ? playerOf[i] : -1;
+        }
+        for (auto& r : gone)
+        {
+            if (r->thread.joinable()) r->thread.join();
+            Hid_Close(r->dev);
         }
         if (++tick % 10 == 0) failed.clear();
         size_t open;

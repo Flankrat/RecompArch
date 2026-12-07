@@ -93,7 +93,7 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)
     {
-        jstring s = env->NewStringUTF(rows[i].c_str());
+        jstring s = Android_NewString(env, rows[i].c_str());
         env->SetObjectArrayElement(out, i, s);
         env->DeleteLocalRef(s);
     }
@@ -131,7 +131,7 @@ NATIVE(jstring, installDisc)(JNIEnv* env, jclass, jstring imagePath)
         if (!error.empty() && WiiKey_IsMissingError(error)) error = "wii-key: " + error;
     }
     if (!error.empty()) LOG_WARN("Android: install: {}", error);
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // [bytes written, bytes in all (0 while unknown)]
@@ -154,7 +154,7 @@ NATIVE(jstring, setWiiKey)(JNIEnv* env, jclass, jstring path)
     if (!WiiKey_ParseFile(P(Str(env, path)), key)) error = "That file doesn't hold a Wii common key.";
     else if (!WiiKey_Check(key)) error = "That isn't the Wii common key.";
     else if (WiiKey_Save(key, error)) error.clear();
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // A game's code library built elsewhere (for testing until the app builds it itself), copied to
@@ -165,7 +165,7 @@ NATIVE(jstring, importGameCode)(JNIEnv* env, jclass, jstring source, jstring cod
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
     fs::copy_file(P(Str(env, source)), to, fs::copy_options::overwrite_existing, ec);
-    return env->NewStringUTF(ec ? ("Couldn't copy it: " + ec.message()).c_str() : "");
+    return Android_NewString(env, ec ? ("Couldn't copy it: " + ec.message()).c_str() : "");
 }
 
 // ---- graphics mods (GraphicsModsActivity; gx/graphics_mods.h), of a release's game
@@ -197,7 +197,7 @@ NATIVE(jobjectArray, graphicsMods)(JNIEnv* env, jclass, jstring release)
                                        clean(m.description), m.enabled ? 1 : 0, clean(m.unsupported), m.nothingToDo ? 1 : 0));
         }
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
-    for (jsize i = 0; i < (jsize)rows.size(); i++) env->SetObjectArrayElement(out, i, env->NewStringUTF(rows[i].c_str()));
+    for (jsize i = 0; i < (jsize)rows.size(); i++) env->SetObjectArrayElement(out, i, Android_NewString(env, rows[i].c_str()));
     return out;
 }
 
@@ -238,7 +238,7 @@ NATIVE(jobjectArray, saveGames)(JNIEnv* env, jclass)
     for (const SaveImportGame& g : SaveGames())
         rows.push_back(std::format("{}\t{}\t{}\t{}", g.id, g.wii ? 1 : 0, g.title, SaveImport_SaveCount(g)));
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
-    for (jsize i = 0; i < (jsize)rows.size(); i++) env->SetObjectArrayElement(out, i, env->NewStringUTF(rows[i].c_str()));
+    for (jsize i = 0; i < (jsize)rows.size(); i++) env->SetObjectArrayElement(out, i, Android_NewString(env, rows[i].c_str()));
     return out;
 }
 
@@ -251,7 +251,7 @@ NATIVE(jstring, importSave)(JNIEnv* env, jclass, jstring source, jboolean wii)
     SaveImportResult res = SaveImport_All(P(Str(env, source)), SaveGames(), wii);
     std::string out = res.error;
     for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
-    return env->NewStringUTF(out.c_str());
+    return Android_NewString(env, out.c_str());
 }
 
 // Saves out for other programs (save_export.h, Dolphin's user folder layout) into dest, a folder
@@ -276,7 +276,7 @@ NATIVE(jstring, exportSaves)(JNIEnv* env, jclass, jstring gameId, jboolean wii, 
     }
     std::string out = res.error.empty() ? "" : "!" + res.error;
     for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
-    return env->NewStringUTF(out.c_str());
+    return Android_NewString(env, out.c_str());
 }
 
 // ---- the settings screens: config.ini as the desktop hub keeps it, the global settings in the
@@ -289,7 +289,7 @@ jobjectArray Strings(JNIEnv* env, const std::vector<std::string>& rows)
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)
     {
-        jstring s = env->NewStringUTF(rows[i].c_str());
+        jstring s = Android_NewString(env, rows[i].c_str());
         env->SetObjectArrayElement(out, i, s);
         env->DeleteLocalRef(s);
     }
@@ -391,7 +391,7 @@ NATIVE(jstring, gameSelect)(JNIEnv* env, jclass, jstring releaseId)
         GameFolder_UseSettings(*game);
         if (!Region_Selected() || Region_Current().gameId != id) Region_Select(id, error);
     }
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // "<index>\t<group>\t<name>\t<about>\t<credit>\t<1 if on>" for each option with a switch of its
@@ -430,7 +430,7 @@ NATIVE(jstring, setWiiKeyText)(JNIEnv* env, jclass, jstring text)
     if (!WiiKey_Parse(Str(env, text), key)) error = "That isn't a key: it needs 32 hexadecimal digits (0-9, A-F).";
     else if (!WiiKey_Check(key)) error = "That isn't the Wii common key.";
     else if (WiiKey_Save(key, error)) error.clear();
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // Whether the Wii common key is saved
@@ -477,7 +477,7 @@ NATIVE(jstring, buildAvailable)(JNIEnv* env, jclass)
 {
     std::string why;
     if (GameBuild_Available(why)) why.clear();
-    return env->NewStringUTF(why.c_str());
+    return Android_NewString(env, why.c_str());
 }
 
 // Starts building the release's game's code (the library the game loads): "" or why not
@@ -493,7 +493,7 @@ NATIVE(jstring, buildStart)(JNIEnv* env, jclass, jstring releaseId)
         GameFolder_UseSettings(*game);
         if (GameBuild_Start(*game, error, CodeMods_EnabledDirs(Str(env, releaseId)))) error.clear();
     }
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // The build's state: [running 0/1, step, steps, done, total, what it is doing, finished 0/1
@@ -557,7 +557,7 @@ NATIVE(jstring, buildAllStart)(JNIEnv* env, jclass, jobjectArray releaseIds)
     std::string error;
     if (items.empty()) error = "Nothing to build.";
     else if (BuildQueue_Start(items, error)) error.clear();
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // ---- reports to the developers (report_send.h): the app shows a crash report and asks before
@@ -596,7 +596,7 @@ NATIVE(jstring, reportMakeGame)(JNIEnv* env, jclass, jstring releaseId, jstring 
 {
     const GameRelease* r = Release_Find(Str(env, releaseId));
     fs::path dir = r ? ReportSend_MakeGameReport(*r, Str(env, dataDir)) : fs::path();
-    return env->NewStringUTF(U8(dir).c_str());
+    return Android_NewString(env, U8(dir).c_str());
 }
 
 // ---- the game list's pictures and the player's game folders (MainActivity)
@@ -619,7 +619,7 @@ NATIVE(jstring, gameArt)(JNIEnv* env, jclass, jstring releaseId, jstring dataDir
         std::string url = GameArt_Url(id);
         if (url.rfind("file:", 0) == 0) out = "rgba:" + url.substr(5);
     }
-    return env->NewStringUTF(out.c_str());
+    return Android_NewString(env, out.c_str());
 }
 
 // A disc image in one of the player's game folders (a path the app can open: /proc/self/fd/<n>):
@@ -629,7 +629,7 @@ NATIVE(jstring, discInfo)(JNIEnv* env, jclass, jstring imagePath)
 {
     fs::path image = P(Str(env, imagePath));
     std::string id = Install_GameId(image);
-    if (id.empty()) return env->NewStringUTF("");
+    if (id.empty()) return Android_NewString(env, "");
     const GameRelease* r = Release_Find(id);
     std::string title = r && r->gameInfo ? r->gameInfo->title : Install_GameTitle(image);
     for (char& c : title)
@@ -640,7 +640,7 @@ NATIVE(jstring, discInfo)(JNIEnv* env, jclass, jstring imagePath)
         std::string url = GameArt_Url(id);
         if (url.rfind("file:", 0) == 0) art = "rgba:" + url.substr(5);
     }
-    return env->NewStringUTF(std::format("{}\t{}\t{}\t{}", id, title, r ? 1 : 0, art).c_str());
+    return Android_NewString(env, std::format("{}\t{}\t{}\t{}", id, title, r ? 1 : 0, art).c_str());
 }
 
 // Which on-screen controls fit the game, for player 1 as its settings make them: "gc" (a
@@ -660,7 +660,7 @@ NATIVE(jstring, touchLayout)(JNIEnv* env, jclass, jstring releaseId)
         std::string profile = game->motionProfile ? game->motionProfile : "";
         if (!gc) out = profile == "sideways" ? "wii-sideways" : profile == "sword" ? "wii-sword" : "wii";
     }
-    return env->NewStringUTF(out.c_str());
+    return Android_NewString(env, out.c_str());
 }
 
 // ---- RetroAchievements (achievements/achievements.h): the Settings screen's account
@@ -673,7 +673,7 @@ NATIVE(jobjectArray, raAccount)(JNIEnv* env, jclass)
     const std::string v[3] = { a.enabled ? "true" : "false", a.user, a.token.empty() ? "false" : "true" };
     for (int i = 0; i < 3; i++)
     {
-        jstring s = env->NewStringUTF(v[i].c_str());
+        jstring s = Android_NewString(env, v[i].c_str());
         env->SetObjectArrayElement(r, i, s);
         env->DeleteLocalRef(s);
     }
@@ -688,5 +688,5 @@ NATIVE(jstring, raLogin)(JNIEnv* env, jclass, jstring user, jstring password)
 {
     std::string error;
     bool ok = Achievements_Login(Str(env, user), Str(env, password), error);
-    return env->NewStringUTF(ok ? "" : error.c_str());
+    return Android_NewString(env, ok ? "" : error.c_str());
 }

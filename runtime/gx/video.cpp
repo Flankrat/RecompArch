@@ -123,4 +123,5 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
 }
 
 void Video_SetFullscreen(bool on) { Window_SetFullscreen(on); }
+void Video_ToggleFullscreen() { Window_ToggleFullscreen(); }
 void Video_SetWindowSize(int w, int h) { Window_SetSize(w, h); }

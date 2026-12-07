@@ -30,6 +30,10 @@ extern std::atomic<bool> g_pauseRequested;   // cpu/cpu.cpp
 extern int g_shaderMode;                     // gx: how new shaders are made (config.h shaderMode)
 extern bool g_asyncShaders;                  // gx: compile shaders in the background
 void Renderer_ResetSamplers();
+namespace IOS::HLE
+{
+void USB_SetPassthroughSettings(const std::string& devices, bool disguisePlayStation);   // ios/usb/usb_compat.cpp
+}
 
 namespace
 {
@@ -85,8 +89,7 @@ void ReloadConfig()
     c.wiiSpeakMuted = n.wiiSpeakMuted;
     c.wiiSpeakVolume = n.wiiSpeakVolume;
     // the passthrough devices: the scan thread picks the list up at its next look
-    c.usbPassthroughDevices = n.usbPassthroughDevices;
-    c.usbDisguisePlayStation = n.usbDisguisePlayStation;
+    IOS::HLE::USB_SetPassthroughSettings(n.usbPassthroughDevices, n.usbDisguisePlayStation);   // (under the USB code's lock)
     for (int i = 0; i < 4; i++)
     {
         c.usbLogitechMic[i] = n.usbLogitechMic[i];
@@ -138,8 +141,7 @@ void Command(const std::string& cmd)
     }
     else if (cmd == "fullscreen")
     {
-        g_config.fullscreen = !g_config.fullscreen;
-        Video_SetFullscreen(g_config.fullscreen);
+        Video_ToggleFullscreen();   // (decided on the window's thread)
     }
     else if (cmd == "screenshot") Hotkeys_RequestScreenshot();
     else if (cmd == "fifo-record") Hotkeys_ToggleFifoRecording();

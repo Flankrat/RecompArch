@@ -91,6 +91,15 @@ static void SetFullscreen(HWND hwnd, bool on)
     }
 }
 
+// Fullscreen on/off, on the window's thread (Window_ToggleFullscreen, Alt+Enter): inside the
+// hub the hub's window goes (g_config.fullscreen is its state, kept in step by the hub), else
+// this window, and g_config.fullscreen follows it
+static void ToggleFullscreen(HWND hwnd)
+{
+    SetFullscreen(hwnd, Embed_Active() ? !g_config.fullscreen : !s_fullscreen);
+    if (!Embed_Active()) g_config.fullscreen = s_fullscreen;
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
@@ -154,7 +163,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (CursorOverClient(hwnd)) ShowCursorNow(CursorWanted());
         return 0;
     case WM_APP_FULLSCREEN:
-        SetFullscreen(hwnd, wp != 0);
+        if (wp == 2) ToggleFullscreen(hwnd);   // (Window_ToggleFullscreen)
+        else SetFullscreen(hwnd, wp != 0);
         return 0;
     case WM_APP_WINDOWSIZE:
         if (!s_fullscreen && !Embed_Active())   // (inside the hub, the hub sizes it)
@@ -169,8 +179,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // so they can be bound to other keys or buttons; Alt+Enter stays)
         if (wp == VK_RETURN && (GetKeyState(VK_MENU) & 0x8000))
         {
-            SetFullscreen(hwnd, Embed_Active() ? !g_config.fullscreen : !s_fullscreen);
-            if (!Embed_Active()) g_config.fullscreen = s_fullscreen;
+            ToggleFullscreen(hwnd);
         }
         else if (wp == VK_F9 && (GetKeyState(VK_CONTROL) & 0x8000))
         {
@@ -298,6 +307,7 @@ bool Window_TakeResized()
 }
 
 void Window_SetFullscreen(bool on) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0); }
+void Window_ToggleFullscreen() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, 2, 0); }
 void Window_SetSize(int w, int h) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_WINDOWSIZE, (WPARAM)w, (LPARAM)h); }
 
 void Window_ApplyDisplay() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_DISPLAY, 0, 0); }

@@ -71,11 +71,11 @@ NATIVE(jboolean, gbaHasBios)(JNIEnv*, jclass)
 NATIVE(jstring, gbaImportBios)(JNIEnv* env, jclass, jstring source)
 {
     std::vector<char> data;
-    if (!ReadAll(Str(env, source), data)) return env->NewStringUTF("The file couldn't be read.");
+    if (!ReadAll(Str(env, source), data)) return Android_NewString(env, "The file couldn't be read.");
     if (data.size() != 16384)
-        return env->NewStringUTF(std::format("That isn't a GBA BIOS: a GBA BIOS is 16 KB (16384 bytes), this file is {} bytes.", data.size()).c_str());
-    if (!WriteAll(GbaDir() / "gba_bios.bin", data)) return env->NewStringUTF("The BIOS couldn't be saved in the app's folder.");
-    return env->NewStringUTF("");
+        return Android_NewString(env, std::format("That isn't a GBA BIOS: a GBA BIOS is 16 KB (16384 bytes), this file is {} bytes.", data.size()).c_str());
+    if (!WriteAll(GbaDir() / "gba_bios.bin", data)) return Android_NewString(env, "The BIOS couldn't be saved in the app's folder.");
+    return Android_NewString(env, "");
 }
 
 // Copies a picked GBA ROM into the app's gba/roms folder under its own name (a file of that
@@ -88,10 +88,10 @@ NATIVE(jstring, gbaImportRom)(JNIEnv* env, jclass, jstring source, jstring name)
         if (c == '/' || c == '\\') c = '_';   // (a name, never a path)
     if (n.empty() || n == "." || n == "..") n = "cartridge.gba";
     std::vector<char> data;
-    if (!ReadAll(Str(env, source), data)) return env->NewStringUTF("!The file couldn't be read.");
+    if (!ReadAll(Str(env, source), data)) return Android_NewString(env, "!The file couldn't be read.");
     // (GBA ROMs are at most 32 MiB; a much bigger file is a disc image or the like)
-    if (data.size() < 192 || data.size() > 32 * 1024 * 1024) return env->NewStringUTF("!That doesn't look like a GBA ROM (.gba).");
+    if (data.size() < 192 || data.size() > 32 * 1024 * 1024) return Android_NewString(env, "!That doesn't look like a GBA ROM (.gba).");
     const fs::path file = GbaDir() / "roms" / fs::u8path(n);
-    if (!WriteAll(file, data)) return env->NewStringUTF("!The ROM couldn't be saved in the app's folder.");
-    return env->NewStringUTF(U8(file).c_str());
+    if (!WriteAll(file, data)) return Android_NewString(env, "!The ROM couldn't be saved in the app's folder.");
+    return Android_NewString(env, U8(file).c_str());
 }

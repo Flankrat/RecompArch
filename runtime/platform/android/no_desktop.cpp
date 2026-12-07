@@ -44,7 +44,7 @@ bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t h
     jintArray a = env->NewIntArray((jsize)n);
     env->SetIntArrayRegion(a, 0, (jsize)n, argb.data());
     std::u8string u = path.u8string();
-    jstring p = env->NewStringUTF(std::string(u.begin(), u.end()).c_str());
+    jstring p = Android_NewString(env, std::string(u.begin(), u.end()).c_str());
     jboolean ok = env->CallStaticBooleanMethod(cls, m, p, (jint)width, (jint)height, a);
     env->DeleteLocalRef(a);
     env->DeleteLocalRef(p);

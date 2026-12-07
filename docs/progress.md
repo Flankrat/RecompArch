@@ -65,19 +65,33 @@
 From the Dec 5 2026 bug scan (fixes in 15ec5ab). These were judged low risk and left for
 later; each is a real issue, just unlikely to hit players yet.
 
-- [ ] Linux crash handler isn't async-signal-safe (it allocates and writes files inside the
+- [x] Linux crash handler isn't async-signal-safe (it allocates and writes files inside the
       signal handler; platform/linux crash code). A crash while the heap lock is held could
-      hang instead of writing the report.
-- [ ] The GPU watchdog reads the FIFO (GPU command buffer) state without taking its lock, so
-      a hang report could show a torn read pointer.
-- [ ] Threads (audio, input, hub link, graphics) are still running while the program exits;
-      exit should stop and join them first.
-- [ ] Real Wii Remotes (wiimote_real) join their reader thread while holding a lock the
-      thread may also need: can deadlock on disconnect.
-- [ ] Android: the http JNI code doesn't free its local references in loops, and passes text
-      that may not be valid UTF-8 to NewStringUTF (which aborts on it).
-- [ ] Android updater holds a whole download in memory instead of streaming it to a file.
-- [ ] Toggling fullscreen can race the render thread resizing the swap chain.
+      hang instead of writing the report. Now it writes the signal's name with write() first
+      and arms alarm() (SIGALRM's default action): a report that hangs ends the process after
+      10 s instead; backtrace() is primed at start.
+- [x] The GPU watchdog reads the FIFO (GPU command buffer) state without taking its lock, so
+      a hang report could show a torn read pointer. (Worse: s_fifo is a vector the GPU thread
+      reallocates.) Read under the GPU's lock, tried for 100 ms, only with the GPU thread.
+- [x] Threads (audio, input, hub link, graphics) are still running while the program exits;
+      exit should stop and join them first. The hub's close and the installer's cancel now end
+      through Platform_ExitProcess, as the game does (ExitProcess / _exit end the other threads
+      before anything is torn down), not a return from main that ran the global destructors
+      under them.
+- [x] Real Wii Remotes (wiimote_real) join their reader thread while holding a lock the
+      thread may also need: can deadlock on disconnect. Dead remotes are taken off the list
+      under the lock and joined after it (the game's input reads the list every frame).
+- [x] Android: the http JNI code doesn't free its local references in loops, and passes text
+      that may not be valid UTF-8 to NewStringUTF (which aborts on it). Requests run in a JNI
+      local frame; every NewStringUTF went to Android_NewString (UTF-8 to UTF-16 by hand,
+      invalid bytes as U+FFFD).
+- [x] Android updater holds a whole download in memory instead of streaming it to a file.
+      (The core's downloads: Http_Fetch.) They stream to a file now (NativeLibrary.httpToFile,
+      64 KB at a time, with progress and cancel through httpProgress).
+- [x] Toggling fullscreen can race the render thread resizing the swap chain. (The scan's
+      finding: g_config.fullscreen toggled from three threads, a toggle could be lost.) Toggles
+      go to the window's thread (Window_ToggleFullscreen), which keeps g_config in step; the
+      USB passthrough list the hub link reassigns is under the USB code's lock.
 
 From the Dolphin renderer parity work (Dec 5 2026, batches A-C), still to do:
 

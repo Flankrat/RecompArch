@@ -67,4 +67,5 @@ void Video_WidescreenHack(float& xScale, float& yScale);
 
 // Applied on the window thread (settings changed while the game runs)
 void Video_SetFullscreen(bool on);
+void Video_ToggleFullscreen();   // (platform/window.h Window_ToggleFullscreen)
 void Video_SetWindowSize(int width, int height);

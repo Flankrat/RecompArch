@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <csignal>
+#include <cstring>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -49,10 +50,29 @@ static const char* SignalName(int sig)
     }
 }
 
+// how long the crash handler may take to write its report before the process is ended anyway
+static constexpr unsigned kCrashSeconds = 10;
+
 static void CrashHandler(int sig, siginfo_t* si, void* uc)
 {
     static std::atomic<bool> inHandler{ false };
     if (inHandler.exchange(true)) _exit(2);
+    // What follows (the log, the report's files) isn't async-signal-safe: a crash while this
+    // thread held the heap's lock (inside malloc) would wait on it forever, and the game would
+    // hang instead of reporting. So a time limit first, with what is safe in a signal handler:
+    // the signal's name on stderr (write), and alarm() with SIGALRM's default action, which ends
+    // the process if the report isn't done in kCrashSeconds (Dec 5 bug scan).
+    {
+        const char* name = SignalName(sig);
+        const char head[] = "\n=== crash: ";
+        (void)!write(STDERR_FILENO, head, sizeof(head) - 1);
+        (void)!write(STDERR_FILENO, name, strlen(name));
+        (void)!write(STDERR_FILENO, " ===\n", 5);
+        struct sigaction dfl{};
+        dfl.sa_handler = SIG_DFL;
+        sigaction(SIGALRM, &dfl, nullptr);
+        alarm(kCrashSeconds);
+    }
     uintptr_t rip = ContextPC(uc);
     uintptr_t addr = (sig == SIGSEGV || sig == SIGBUS) ? (uintptr_t)si->si_addr : 0;
     LOG_ERROR("=== host exception {} (code {}) at rip={:x} (fault addr {:x}) ===", SignalName(sig), si->si_code, rip, addr);
@@ -88,6 +108,7 @@ static void CrashHandler(int sig, siginfo_t* si, void* uc)
     std::filesystem::path report = CrashReport_Write(
         "crash", std::format("host exception {} {} (fault address {:x})", SignalName(sig), where, addr));
     CrashReport_SessionEnd();
+    alarm(0);   // (the report is written: the message box below may stay open as long as the player reads it)
     Gamepad_StopRumble();
     if (!g_noMessageBox)
         Platform_ErrorBox(AppInfo::kName, report.empty() ? std::string("The game crashed. See ") + AppInfo::kName + ".log for details."
@@ -115,6 +136,10 @@ void Crash_Init()
 {
     Crash_BuildMap();
     AddSignalStack();
+    // (backtrace's first call loads libgcc's unwinder, which allocates: done here, not first in
+    // the crash handler)
+    void* prime[1];
+    backtrace(prime, 1);
     struct sigaction sa{};
     sa.sa_sigaction = CrashHandler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;

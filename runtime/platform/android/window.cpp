@@ -111,6 +111,7 @@ bool Window_TakeResized() { return s_resized.exchange(false); }
 
 // (the app's activity is always fullscreen; its size is the screen's)
 void Window_SetFullscreen(bool) {}
+void Window_ToggleFullscreen() {}
 void Window_SetSize(int, int) {}
 void Window_ApplyDisplay() {}
 

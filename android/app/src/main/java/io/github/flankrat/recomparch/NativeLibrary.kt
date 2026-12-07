@@ -244,6 +244,56 @@ object NativeLibrary {
         }
     }
 
+    /**
+     * A GET for the core whose answer goes into a file instead of memory (platform/android/http.cpp
+     * Http_Fetch: downloads of mods, texture packs and game lists, which can be hundreds of MB),
+     * 64 KB at a time, on the caller's thread: [status (Int, 0 if none), why it failed or null].
+     * After each piece it tells the core how far it got (httpProgress, with the core's progress
+     * pointer, 0 for none), which answers false when the player cancelled. range "first-last" or
+     * "", maxBytes: the most it keeps.
+     */
+    @JvmStatic
+    fun httpToFile(url: String, headers: Array<String>, maxBytes: Long, range: String, path: String,
+                   progress: Long): Array<Any?> {
+        if (!url.startsWith("https://")) return arrayOf(0, "only https addresses")
+        var c: java.net.HttpURLConnection? = null
+        return try {
+            c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 10_000
+            c.readTimeout = 60_000
+            for (h in headers) {
+                val i = h.indexOf(':')
+                if (i > 0) c.setRequestProperty(h.substring(0, i).trim(), h.substring(i + 1).trim())
+            }
+            if (range.isNotEmpty()) c.setRequestProperty("Range", "bytes=$range")
+            val status = c.responseCode
+            if (c.url.protocol != "https") return arrayOf(status, "redirected away from https")
+            if (status !in 200..299) return arrayOf(status, null)   // (the core says what the status means)
+            val total = c.contentLengthLong   // (-1: the server didn't say)
+            var done = 0L
+            c.inputStream.use { input ->
+                java.io.File(path).outputStream().use { out ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        if (done > maxBytes) return arrayOf(status, "the answer is too big")
+                        if (!httpProgress(progress, done, total)) return arrayOf(status, "cancelled")
+                    }
+                }
+            }
+            arrayOf(status, null)
+        } catch (e: Exception) {
+            arrayOf(0, "cannot reach ${url.substringAfter("://").substringBefore('/')} (${e.message ?: e.javaClass.simpleName})")
+        } finally {
+            c?.disconnect()
+        }
+    }
+    /** How far httpToFile got (the core's HttpProgress; 0: none): false when it was cancelled. */
+    @JvmStatic external fun httpProgress(progress: Long, done: Long, total: Long): Boolean
+
     // ---- USB HID devices for the core (platform/android/hid.cpp; UsbHid): DolphinBar, GameCube adapter
     @JvmStatic fun usbList(vendor: Int, product: Int): Array<String> = UsbHid.list(vendor, product)
     @JvmStatic fun usbOpen(path: String): Int = UsbHid.open(path)

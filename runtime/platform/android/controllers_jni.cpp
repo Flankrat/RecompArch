@@ -39,7 +39,7 @@ jobjectArray Strings(JNIEnv* env, const std::vector<std::string>& rows)
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)
     {
-        jstring s = env->NewStringUTF(rows[i].c_str());
+        jstring s = Android_NewString(env, rows[i].c_str());
         env->SetObjectArrayElement(out, i, s);
         env->DeleteLocalRef(s);
     }
@@ -251,15 +251,15 @@ NATIVE(void, mapDetectStart)(JNIEnv* env, jclass, jstring kind, jint port, jint 
 NATIVE(jstring, mapDetectPoll)(JNIEnv* env, jclass, jstring kind, jint port)
 {
     const ControllerKind* k = Kind(Str(env, kind));
-    if (!k || s_detectControl < 0) return env->NewStringUTF("-");
+    if (!k || s_detectControl < 0) return Android_NewString(env, "-");
     if (std::chrono::steady_clock::now() > s_detectUntil)
     {
         s_detectControl = -1;
-        return env->NewStringUTF("-");
+        return Android_NewString(env, "-");
     }
     Devices_Update();
     std::vector<DetectedInput> found;
-    if (!Devices_DetectPoll(found)) return env->NewStringUTF("");
+    if (!Devices_DetectPoll(found)) return Android_NewString(env, "");
     Mapping& m = Mapping_Port(*k, port);
     std::string alt;
     for (const DetectedInput& x : found)
@@ -270,7 +270,7 @@ NATIVE(jstring, mapDetectPoll)(JNIEnv* env, jclass, jstring kind, jint port)
     m.custom = true;
     Mapping_Save(*k, port);
     s_detectControl = -1;
-    return env->NewStringUTF(alt.c_str());
+    return Android_NewString(env, alt.c_str());
 }
 
 // What each control of the port reads now, 0..1 (the screen's live bars), in control order

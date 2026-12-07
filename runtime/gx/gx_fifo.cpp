@@ -1341,10 +1341,26 @@ std::string GX_DebugState()
                      s_streamW.load(), s_streamDone.load());
     // the GP's FIFO registers as the game set them (base-end, read and write pointers)
     s += std::format(" | gp fifo: {:08x}-{:08x} r={:08x} w={:08x}", s_cpFifoBase, s_cpFifoEnd, s_cpRptr, s_cpWptr);
-    // unparsed bytes (read without the lock: a snapshot for a stuck thread is good enough)
-    size_t left = s_fifo.size() > s_fifoPos ? s_fifo.size() - s_fifoPos : 0;
-    s += std::format(" | unparsed={}:", left);
-    for (size_t i = 0; i < std::min<size_t>(left, 24); i++) s += std::format(" {:02x}", s_fifo[s_fifoPos + i]);
+    // unparsed bytes, under the GPU's lock: the GPU thread grows and trims s_fifo while it
+    // works, and reading it meanwhile read freed memory (it could crash the hang report itself;
+    // Dec 5 bug scan). Not waited for: the thread holding it may be the one that's stuck, so
+    // tried for up to 100 ms, else left out. Only with the GPU thread: without it (single core,
+    // FIFO playback) the game's own thread appends to s_fifo without that lock, so nothing
+    // here makes reading it safe.
+    std::unique_lock<std::mutex> gp(s_gpuLock, std::defer_lock);
+    for (int i = 0; s_threadStarted && i < 100 && !gp.try_lock(); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (!s_threadStarted)
+        s += " | unparsed: not read (single core: the game's thread writes it)";
+    else if (gp.owns_lock())
+    {
+        size_t left = s_fifo.size() > s_fifoPos ? s_fifo.size() - s_fifoPos : 0;
+        s += std::format(" | unparsed={}:", left);
+        for (size_t i = 0; i < std::min<size_t>(left, 24); i++) s += std::format(" {:02x}", s_fifo[s_fifoPos + i]);
+        gp.unlock();
+    }
+    else
+        s += " | unparsed: not read (the GPU thread holds its lock)";
     // written by the CPU but not handed over yet (a partial 32-byte burst), with the 32 bytes
     // before them
     if (s_threadStarted)

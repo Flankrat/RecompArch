@@ -10,15 +10,24 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 struct ANativeWindow;
 struct _JNIEnv;
 class _jclass;
+class _jstring;
 
 // The Java side, for calls into the app from any thread (attached to the VM when needed):
 // this thread's JNI environment and the NativeLibrary class (http.cpp); null without the app
 _JNIEnv* Android_Env();
 _jclass* Android_NativeClass();
+
+// A Java String from the program's text (UTF-8, as everything in the program is): use this, not
+// JNI's NewStringUTF. That one takes only valid "modified UTF-8" and aborts the app on anything
+// else (a byte that isn't UTF-8, or a 4-byte character on some Android versions), and the
+// program passes on text from discs (a Japanese title is Shift-JIS), file names and servers.
+// Bytes that aren't UTF-8 become U+FFFD; the string is made from UTF-16 (NewString).
+_jstring* Android_NewString(_JNIEnv* env, std::string_view utf8);
 
 // The app's folder (Context.getFilesDir(), or the folder the player chose): settings, games,
 // saves, the shader cache and the log; set before the game starts (NativeLibrary.setAppDir)

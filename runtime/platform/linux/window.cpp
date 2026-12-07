@@ -190,6 +190,17 @@ static void SetFullscreenOnMain(void* on)
 
 void Window_SetFullscreen(bool on) { SDL_RunOnMainThread(SetFullscreenOnMain, on ? (void*)1 : nullptr, false); }
 
+// Fullscreen on/off, on SDL's main thread (Window_ToggleFullscreen, Alt+Enter); g_config follows
+static void ToggleFullscreenOnMain(void*)
+{
+    if (!s_window) return;
+    bool on = !(SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN);
+    SDL_SetWindowFullscreen(s_window, on);
+    g_config.fullscreen = on;
+}
+
+void Window_ToggleFullscreen() { SDL_RunOnMainThread(ToggleFullscreenOnMain, nullptr, false); }
+
 // Display > Keep window on top (the mouse cursor setting is read by the event loop)
 static void ApplyDisplayOnMain(void*)
 {
@@ -278,9 +289,7 @@ static void HandleEvent(const SDL_Event& e)
         // so they can be bound to other keys or buttons; Alt+Enter stays)
         if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))
         {
-            bool on = !(SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN);
-            SDL_SetWindowFullscreen(s_window, on);
-            g_config.fullscreen = on;
+            ToggleFullscreenOnMain(nullptr);
         }
         else if (e.key.key == SDLK_F9 && (e.key.mod & SDL_KMOD_CTRL))
         {

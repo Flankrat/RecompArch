@@ -94,7 +94,7 @@ HidDevice* Hid_Open(const std::string& path)
     JNIEnv* env = Android_Env();
     const Methods* m = M(env);
     if (!m) return nullptr;
-    jstring p = env->NewStringUTF(path.c_str());
+    jstring p = Android_NewString(env, path.c_str());
     jint h = env->CallStaticIntMethod(Android_NativeClass(), m->open, p);
     env->DeleteLocalRef(p);
     if (Failed(env) || h < 0) return nullptr;

@@ -81,8 +81,7 @@ void Thread()
             std::string key = k.controls[i].key;
             if (key == "fullscreen")
             {
-                g_config.fullscreen = !g_config.fullscreen;
-                Video_SetFullscreen(g_config.fullscreen);
+                Video_ToggleFullscreen();   // (decided on the window's thread)
             }
             else if (key == "stop")
             {

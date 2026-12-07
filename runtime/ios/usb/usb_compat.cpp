@@ -332,12 +332,29 @@ bool USBScanner::RemoveClient(USBHost* client)
     return removed;
 }
 
-// the settings the scan thread needs, read on the game's thread (they change there: hub_link.cpp)
+// The passthrough settings change on the hub link's thread (hub_link.cpp, a reload while
+// playing) and are read here on others: both under this lock. The list is a std::string, and
+// reassigning it while it was copied was a data race (Dec 5 bug scan).
+static std::mutex s_settingsLock;
+
+void USB_SetPassthroughSettings(const std::string& devices, bool disguisePlayStation)
+{
+    std::lock_guard g(s_settingsLock);
+    g_config.usbPassthroughDevices = devices;
+    g_config.usbDisguisePlayStation = disguisePlayStation;
+}
+
+// the settings the scan thread needs
 static void CopyPassthroughSettings(std::mutex& lock, std::string& whitelist)
 {
-    DolphinConfig::s_disguisePlayStation = g_config.usbDisguisePlayStation;
+    std::string devices;
+    {
+        std::lock_guard s(s_settingsLock);
+        devices = g_config.usbPassthroughDevices;
+        DolphinConfig::s_disguisePlayStation = g_config.usbDisguisePlayStation;
+    }
     std::lock_guard g(lock);
-    whitelist = g_config.usbPassthroughDevices;
+    whitelist = devices;
     // test aid: RECOMP_USB_PASSTHROUGH=vid:pid,... adds devices to the list for this run
     if (const char* test = getenv("RECOMP_USB_PASSTHROUGH"))
         whitelist += std::string(whitelist.empty() ? "" : ",") + test;

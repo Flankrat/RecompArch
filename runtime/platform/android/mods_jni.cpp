@@ -55,7 +55,7 @@ jobjectArray Strings(JNIEnv* env, const std::vector<std::string>& rows)
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)
     {
-        jstring s = env->NewStringUTF(rows[i].c_str());
+        jstring s = Android_NewString(env, rows[i].c_str());
         env->SetObjectArrayElement(out, i, s);
         env->DeleteLocalRef(s);
     }
@@ -286,7 +286,7 @@ NATIVE(jstring, modsRemove)(JNIEnv* env, jclass, jstring folder)
     bool ok = ModInstall_RemoveFolder(Targets(), Str(env, folder), message);
     Scan();
     SaveOrder();
-    return env->NewStringUTF(ok ? "" : message.c_str());
+    return Android_NewString(env, ok ? "" : message.c_str());
 }
 
 // Installs a mod archive the player picked (zip, 7z, RAR; the app's copy of it, removed after;
@@ -498,7 +498,7 @@ NATIVE(jstring, geckoSet)(JNIEnv* env, jclass, jint index, jboolean on)
         codes[index].enabled = on;
         WriteGecko(original, codes, error);
     }
-    return env->NewStringUTF(error.c_str());
+    return Android_NewString(env, error.c_str());
 }
 
 // Downloads the game's codes from the code database, as Dolphin's "Download Codes" (blocks):
