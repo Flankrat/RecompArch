@@ -169,6 +169,8 @@ struct Config
     // 5 the real GameCube controller in this port of a GameCube Controller Adapter for Wii U
     // (input/gc_adapter.h; Auto also uses one plugged into the adapter in games played with a
     // GameCube controller).
+    // 6 a Game Boy Advance on a link cable: another emulator connected over TCP (hw/si.cpp;
+    // Dolphin's "GBA (TCP)"); the player's PC controller then drives nothing in this port.
     // One device each, so a controller never counts as two players.
     int controllerType[4] = { 0, 0, 0, 0 };
     // a mapping profile (Options > Controllers, profiles/<kind>/<name>.ini) each player's
@@ -200,7 +202,7 @@ struct Config
 
 extern Config g_config;
 
-extern const char* const kControllerTypes[6];   // config.ini names of Config::controllerType
+extern const char* const kControllerTypes[7];   // config.ini names of Config::controllerType
 extern const char* const kBindActions[12];
 extern const char* const kShaderModes[4];   // config.ini shader_mode values
 extern const char* const kEfbCopyModes[3];  // config.ini efb_copies values

@@ -265,9 +265,9 @@ class SettingsActivity : AppCompatActivity() {
             switch(input, "input/rumble", R.string.rumble, 0)
             switch(input, "input/remote_speaker", R.string.remote_speaker, R.string.remote_speaker_about)
             val types = arrayOf(getString(R.string.ctl_auto), getString(R.string.ctl_gamecube), getString(R.string.ctl_wiiremote),
-                getString(R.string.ctl_realwiiremote), getString(R.string.ctl_gc_adapter), getString(R.string.ctl_none))
+                getString(R.string.ctl_realwiiremote), getString(R.string.ctl_gc_adapter), getString(R.string.ctl_gba), getString(R.string.ctl_none))
             for (i in 1..4) list(input, "input/controller$i", getString(R.string.player_n, i), types,
-                arrayOf("auto", "gamecube", "wiiremote", "realwiiremote", "gc_adapter", "none"))
+                arrayOf("auto", "gamecube", "wiiremote", "realwiiremote", "gc_adapter", "gba", "none"))
             // a game's own controller profiles (Controllers: saved profiles), as the desktop
             // game Properties' profile boxes
             if (release != null) {

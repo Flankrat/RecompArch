@@ -382,7 +382,7 @@ void GameCubeSection()
         ImGui::SameLine(ImGui::GetFontSize() * 6);
         struct Choice { int value; const char* name; };
         std::vector<Choice> choices = { { 0, "Auto (by game)" }, { 1, "Standard Controller" },
-                                        { 5, "GameCube Adapter for Wii U" }, { 4, "None" } };
+                                        { 5, "GameCube Adapter for Wii U" }, { 6, "GBA (TCP)" }, { 4, "None" } };
         // a player set to a Wii Remote keeps that choice listed
         if (type == 2) choices.push_back({ 2, "Wii Remote (emulated)" });
         if (type == 3) choices.push_back({ 3, "Real Wii Remote" });
@@ -406,6 +406,8 @@ void GameCubeSection()
                               "one, else a Wii Remote); a controller on the GameCube adapter's port %d is used first.\n"
                               "Standard Controller: made from this player's PC controller (Configure).\n"
                               "GameCube Adapter for Wii U: the real controller in port %d of the adapter, as it is.\n"
+                              "GBA (TCP): a Game Boy Advance on a link cable, played in another emulator that connects "
+                              "to this computer (mGBA: File > Connect to Dolphin; VBA-M: link type GameCube).\n"
                               "None: the game sees no controller in this port.",
                               i + 1, i + 1);
         ImGui::SameLine();
@@ -418,6 +420,8 @@ void GameCubeSection()
         }
         else if (type == 4)
             ImGui::TextDisabled("(no controller)");
+        else if (type == 6)
+            ImGui::TextDisabled("(waits on TCP ports 54970 / 49420)");
         else if (type == 2 || type == 3)
             ImGui::TextDisabled("(a Wii Remote: below)");
         else
@@ -500,6 +504,7 @@ void WiiSection()
         std::vector<Choice> choices = { { 0, "Auto (by game)" }, { 2, "Emulated Wii Remote" }, { 3, "Real Wii Remote" }, { 4, "None" } };
         if (type == 1) choices.insert(choices.begin() + 1, { 1, "GameCube controller" });
         if (type == 5) choices.insert(choices.begin() + 1, { 5, "GameCube Adapter" });
+        if (type == 6) choices.insert(choices.begin() + 1, { 6, "GBA (TCP)" });
         const char* current = "?";
         for (const Choice& c : choices)
             if (c.value == type) current = c.name;

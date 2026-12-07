@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// UDP sockets on Windows: Winsock (platform/net.h).
+// UDP and TCP sockets on Windows: Winsock (platform/net.h).
 #include "../net.h"
 
 #include <winsock2.h>
@@ -14,14 +14,19 @@ struct UdpSocket
     std::map<std::string, sockaddr_in> resolved;   // "host:port" -> address, looked up once
 };
 
-UdpSocket* Udp_Open()
+// Winsock is started once for the program (WSAStartup counts; it is never stopped)
+static bool StartWinsock()
 {
-    // Winsock is started once for the program (WSAStartup counts; it is never stopped)
     static const bool started = [] {
         WSADATA w;
         return WSAStartup(MAKEWORD(2, 2), &w) == 0;
     }();
-    if (!started) return nullptr;
+    return started;
+}
+
+UdpSocket* Udp_Open()
+{
+    if (!StartWinsock()) return nullptr;
     SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s == INVALID_SOCKET) return nullptr;
     sockaddr_in any{};
@@ -84,4 +89,81 @@ int Udp_Recv(UdpSocket* u, void* buf, size_t size, int timeoutMs, std::string* f
         *from = std::string(ip) + ":" + std::to_string(ntohs(src.sin_port));
     }
     return n;
+}
+
+// ---- TCP
+
+struct TcpListener { SOCKET s = INVALID_SOCKET; };
+struct TcpSocket { SOCKET s = INVALID_SOCKET; };
+
+static void NonBlocking(SOCKET s)
+{
+    u_long on = 1;
+    ioctlsocket(s, FIONBIO, &on);
+}
+
+TcpListener* Tcp_Listen(uint16_t port)
+{
+    if (!StartWinsock()) return nullptr;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return nullptr;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port = htons(port);
+    if (bind(s, (sockaddr*)&a, sizeof(a)) != 0 || listen(s, 4) != 0)
+    {
+        closesocket(s);
+        return nullptr;
+    }
+    NonBlocking(s);
+    return new TcpListener{ s };
+}
+
+void Tcp_CloseListener(TcpListener* l)
+{
+    if (!l) return;
+    closesocket(l->s);
+    delete l;
+}
+
+TcpSocket* Tcp_Accept(TcpListener* l)
+{
+    if (!l) return nullptr;
+    SOCKET c = accept(l->s, nullptr, nullptr);
+    if (c == INVALID_SOCKET) return nullptr;
+    NonBlocking(c);
+    BOOL one = TRUE;
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));   // (small messages go at once)
+    return new TcpSocket{ c };
+}
+
+void Tcp_Close(TcpSocket* s)
+{
+    if (!s) return;
+    closesocket(s->s);
+    delete s;
+}
+
+int Tcp_Send(TcpSocket* s, const void* data, size_t len)
+{
+    int n = send(s->s, (const char*)data, (int)len, 0);
+    if (n >= 0) return n;
+    return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+}
+
+int Tcp_Recv(TcpSocket* s, void* buf, size_t size, int timeoutMs)
+{
+    if (timeoutMs > 0)
+    {
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(s->s, &set);
+        timeval tv{ timeoutMs / 1000, (timeoutMs % 1000) * 1000 };
+        select(0, &set, nullptr, nullptr, &tv);
+    }
+    int n = recv(s->s, (char*)buf, (int)size, 0);
+    if (n > 0) return n;
+    if (n == 0) return -1;   // (the other side closed it)
+    return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
 }

@@ -31,6 +31,7 @@ PadType Gamepad_Type(int index)
     if (t == 3) return PadType::RealWiiRemote;
     if (t == 4) return PadType::None;
     if (t == 5) return PadType::GameCube;   // a real one, on the adapter (Gamepad_FromAdapter)
+    if (t == 6) return PadType::None;       // a GBA on the link cable (hw/si.cpp): no controller
     // auto: a GameCube game's controller (through the PAD stand-ins below, or the serial
     // interface, hw/si.cpp); on a Wii game a Wii Remote, which every Wii game takes, unless
     // its recipe says players use a GameCube controller (GameInfo::gameCubeController, Brawl).

@@ -55,7 +55,7 @@ const char* const kShaderModes[4] = { "specialized", "skip", "hybrid", "ubershad
 const char* const kEfbCopyModes[3] = { "auto", "ram", "gpu" };
 
 // order matches Config::bind
-const char* const kControllerTypes[6] = { "auto", "gamecube", "wiiremote", "realwiiremote", "none", "gc_adapter" };
+const char* const kControllerTypes[7] = { "auto", "gamecube", "wiiremote", "realwiiremote", "none", "gc_adapter", "gba" };
 const char* const kBindActions[12] = { "jump", "slash", "wii_b", "shake_nunchuk", "guard", "nunchuk_c",
                                        "plus", "minus", "button_1", "button_2", "thrust", "pull_back" };
 
@@ -205,7 +205,7 @@ std::string Config_Text(const Config& c)
     s += "; from this controller), realwiiremote (a real Wii Remote: Bluetooth or DolphinBar), none,\n";
     s += "; or gc_adapter (the real controller in this port of a GameCube Controller Adapter for Wii U)\n";
     for (int i = 0; i < 4; i++)
-        s += std::format("controller{} = {}\n", i + 1, kControllerTypes[std::clamp(c.controllerType[i], 0, 5)]);
+        s += std::format("controller{} = {}\n", i + 1, kControllerTypes[std::clamp(c.controllerType[i], 0, 6)]);
     s += "; a controller profile (Options > Controllers) each player uses in a game instead of the\n";
     s += "; port's own mapping (set in the game's Properties; empty: the port's mapping)\n";
     for (int i = 0; i < 4; i++) s += std::format("gcpad_profile{} = {}\n", i + 1, c.padProfile[i]);
@@ -543,7 +543,7 @@ static void ParseStream(std::istream& f, Config& c)
             if (key == "dsu_servers") c.dsuServers = val;
             for (int i = 0; i < 4; i++)
                 if (key == std::format("controller{}", i + 1))
-                    for (int t = 0; t < 6; t++)
+                    for (int t = 0; t < 7; t++)
                         if (val == kControllerTypes[t]) c.controllerType[i] = t;
             for (int i = 0; i < 4; i++)
             {

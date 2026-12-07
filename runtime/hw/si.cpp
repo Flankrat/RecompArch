@@ -10,6 +10,14 @@
 // Before this, every port answered "no response", so a GameCube game whose recipe has no
 // PADRead (any made on the player's PC) saw no controllers at all; the PAD stand-ins in
 // input/pad_hle.cpp still take over when the recipe does have them.
+//
+// A port can also hold a Game Boy Advance on a link cable (controller type "GBA (TCP)"):
+// Dolphin's CSIDevice_GBA (SI_DeviceGBA.cpp, GPL-2.0-or-later). The GBA is another emulator
+// (mGBA's "Connect to Dolphin", VBA-M's GameCube link) connected over TCP to port 0xd6ba
+// ("dolphin gba", the link's bytes) and 0xc10c ("clock", how much console time passed, so
+// it keeps pace). Each command goes to it, and its answer is taken once the time the real
+// cable would take has passed: the transfer stays started (TSTART) until then, as Dolphin's
+// "SITransferPending".
 #include "hw.h"
 #include "../config.h"
 #include "../input/pad_status.h"
@@ -17,8 +25,16 @@
 #include "../input/gc_mapping.h"
 #include "../log.h"
 #include "../platform/input.h"
+#include "../platform/net.h"
+#include "../cpu/cpu.h"
+#include "../kernel/scheduler.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 namespace
 {
@@ -41,6 +57,191 @@ enum : uint32_t
 // per channel, in SISR: channel 0 is the top byte
 uint32_t SrBit(int ch, int bit) { return 1u << (24 - 8 * ch + bit); }
 enum { SR_UNRUN = 0, SR_OVRUN = 1, SR_COLL = 2, SR_NOREP = 3, SR_WRST = 4, SR_RDST = 5 };
+
+// ---- the GBA link cable (Dolphin's GBASockServer / CSIDevice_GBA)
+
+enum : uint8_t { CMD_STATUS = 0x00, CMD_READ_GBA = 0x14, CMD_WRITE_GBA = 0x15, CMD_RESET = 0xFF };
+
+// Connections the waiter took, for the GBA ports to pick up in turn (Dolphin's
+// GBAConnectionWaiter: a thread accepting on both ports)
+std::mutex s_gbaLock;
+std::deque<TcpSocket*> s_waitingSocks, s_waitingClocks;
+std::atomic<bool> s_gbaWaiting{ false };
+
+void StartGbaWaiter()
+{
+    if (s_gbaWaiting.exchange(true)) return;   // (once)
+    std::thread([] {
+        TcpListener* server = Tcp_Listen(0xd6ba);
+        TcpListener* clock = Tcp_Listen(0xc10c);
+        if (!server || !clock)
+        {
+            LOG_WARN("GBA link: can't listen on TCP ports {} and {} (in use?)", 0xd6ba, 0xc10c);
+            Tcp_CloseListener(server);
+            Tcp_CloseListener(clock);
+            return;
+        }
+        LOG_INFO("GBA link: waiting for GBAs on TCP ports {} and {}", 0xd6ba, 0xc10c);
+        for (;;)   // (for the program's life, as Dolphin's while a GBA port is in use)
+        {
+            if (TcpSocket* c = Tcp_Accept(server))
+            {
+                std::lock_guard g(s_gbaLock);
+                s_waitingSocks.push_back(c);
+                LOG_INFO("GBA link: a GBA connected");
+            }
+            if (TcpSocket* c = Tcp_Accept(clock))
+            {
+                std::lock_guard g(s_gbaLock);
+                s_waitingClocks.push_back(c);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }).detach();
+}
+
+TcpSocket* NextFrom(std::deque<TcpSocket*>& q)
+{
+    std::lock_guard g(s_gbaLock);
+    if (q.empty()) return nullptr;
+    TcpSocket* s = q.front();
+    q.pop_front();
+    return s;
+}
+
+// The time the real cable takes for a command and its answer, in timebase ticks (Dolphin's
+// SIDevice_GetGBATransferTime: the GameCube sends at 250 kbit/s, the GBA at 115.2 kbit/s,
+// plus the stop bits)
+uint64_t GbaTransferTime(uint8_t cmd)
+{
+    uint64_t gcBytes = 1, gbaBytes = 1;
+    switch (cmd)
+    {
+    case CMD_RESET: case CMD_STATUS: gbaBytes = 3; break;
+    case CMD_READ_GBA: gbaBytes = 5; break;
+    case CMD_WRITE_GBA: gcBytes = 5; break;
+    default: gbaBytes = 0; break;
+    }
+    const uint64_t stopBitsNs = 4000 + 14000;   // (Dolphin's GC_STOP_BIT_NS + GBA_STOP_BIT_NS)
+    return gbaBytes * 8 * TB_FREQ / 115200 + gcBytes * 8 * TB_FREQ / 250000 + stopBitsNs * TB_FREQ / 1000000000ull;
+}
+
+struct GbaLink
+{
+    TcpSocket* client = nullptr;
+    TcpSocket* clock = nullptr;
+    uint64_t lastSlice = 0;
+    bool booted = false;
+    enum { SendCommand, WaitTransferTime, ReceiveResponse } next = SendCommand;
+    uint8_t lastCmd = 0;
+    uint64_t sent = 0;
+
+    void Disconnect()
+    {
+        if (client) LOG_INFO("GBA link: a GBA disconnected");
+        Tcp_Close(client);
+        Tcp_Close(clock);
+        client = clock = nullptr;
+        lastSlice = 0;
+        booted = false;
+    }
+
+    // tells the GBA how much console time passed since the last command, in GBA cycles
+    // (16.78 MHz), so the two run at the same pace (the first time: a 60th of a second)
+    void ClockSync()
+    {
+        if (!clock && !(clock = NextFrom(s_waitingClocks))) return;
+        const uint64_t now = Timebase_Now();
+        uint64_t slice = lastSlice == 0 ? TB_FREQ / 60 : now - lastSlice;
+        lastSlice = now;
+        const uint32_t t = (uint32_t)(slice * 16777216 / TB_FREQ);
+        const uint8_t b[4] = { (uint8_t)(t >> 24), (uint8_t)(t >> 16), (uint8_t)(t >> 8), (uint8_t)t };
+        if (Tcp_Send(clock, b, 4) < 0)
+        {
+            Tcp_Close(clock);
+            clock = nullptr;
+        }
+    }
+
+    bool Connect()
+    {
+        if (!client) client = NextFrom(s_waitingSocks);
+        return client != nullptr;
+    }
+
+    // the command goes out: all 5 bytes of a write, else just the command byte
+    void Send(const uint8_t* buf)
+    {
+        if (!Connect()) return;
+        if (Tcp_Send(client, buf, buf[0] == CMD_WRITE_GBA ? 5 : 1) < 0) Disconnect();
+    }
+
+    // its answer (0: none). Once the GBA has answered (it booted), wait up to a second for
+    // each answer, as Dolphin does, so a GBA running a little behind isn't taken for absent.
+    int Receive(uint8_t* buf, int bytes)
+    {
+        if (!client) return 0;
+        uint8_t got[5] = {};
+        int n = Tcp_Recv(client, got, (size_t)bytes, booted ? 1000 : 0);
+        if (n < 0)
+        {
+            Disconnect();
+            return 0;
+        }
+        if (n == 0)
+        {
+            booted = false;
+            return 0;
+        }
+        booted = true;
+        memcpy(buf, got, 5);
+        return n;
+    }
+
+    // drops answers that came too late for the command they were for
+    void Flush()
+    {
+        if (!client) return;
+        uint8_t b;
+        while (Tcp_Recv(client, &b, 1, 0) > 0) {}
+    }
+
+    // Dolphin's CSIDevice_GBA::RunBuffer: >0 the answer's length, 0 not yet (ask again after
+    // the transfer time), -1 no answer
+    int Run(uint8_t* buf)
+    {
+        switch (next)
+        {
+        case SendCommand:
+            ClockSync();
+            if (!Connect()) return -1;
+            Flush();
+            Send(buf);
+            lastCmd = buf[0];
+            sent = Timebase_Now();
+            next = WaitTransferTime;
+            return 0;
+        case WaitTransferTime:
+            if (Timebase_Now() - sent < GbaTransferTime(lastCmd)) return 0;
+            next = ReceiveResponse;
+            [[fallthrough]];
+        case ReceiveResponse:
+        {
+            int bytes = 1;
+            if (lastCmd == CMD_RESET || lastCmd == CMD_STATUS) bytes = 3;
+            else if (lastCmd == CMD_READ_GBA) bytes = 5;
+            const int n = Receive(buf, bytes);
+            next = SendCommand;
+            return n == 0 ? -1 : n;
+        }
+        }
+        return -1;
+    }
+};
+GbaLink s_gba[4];
+int s_evtTransfer = -1;   // "SI transfer pending": a GBA transfer asks again
+
+bool IsGba(int ch) { return g_config.controllerType[ch & 3] == 6; }
 
 bool Connected(int ch)
 {
@@ -141,6 +342,44 @@ int RunBuffer(int ch, int len)
     }
 }
 
+void FinishTransfer(int ch, int got)
+{
+    s_comcsr &= ~(CSR_TSTART | CSR_COMERR);
+    if (got < 0)
+    {
+        s_comcsr |= CSR_COMERR;
+        s_sr |= SrBit(ch, SR_NOREP);
+    }
+    s_comcsr |= CSR_TCINT;
+}
+
+// The transfer of SICOMCSR TSTART (Dolphin's RunSIBuffer): a controller answers at once; a
+// GBA when its answer can have come over the cable, the transfer staying started until then
+void RunTransfer()
+{
+    if (!(s_comcsr & CSR_TSTART)) return;
+    int ch = (s_comcsr >> 1) & 3;
+    if (IsGba(ch))
+    {
+        StartGbaWaiter();
+        int got = s_gba[ch].Run(s_buf);
+        if (got == 0)
+        {
+            if (s_evtTransfer < 0)
+                s_evtTransfer = Sched_RegisterEvent("SI transfer pending", [](uint64_t, int64_t) {
+                    RunTransfer();
+                    UpdateInterrupts();
+                });
+            Sched_ScheduleIn(s_evtTransfer, std::max<uint64_t>(GbaTransferTime(s_gba[ch].lastCmd), 1));
+            return;
+        }
+        FinishTransfer(ch, got);
+        return;
+    }
+    int outLen = (int)((((s_comcsr >> 16) & 0x7F) - 1) & 0x7F) + 1;   // 0 means 128
+    FinishTransfer(ch, RunBuffer(ch, outLen));   // (the transfer completes at once)
+}
+
 // SISR WR: each channel's output register goes to its controller (rumble, analog mode).
 void SendCommands()
 {
@@ -167,6 +406,13 @@ void SI_Poll()
 {
     for (int ch = 0; ch < 4; ch++)
     {
+        if (IsGba(ch))
+        {
+            // a GBA has no answer to polling (Dolphin's DataResponse::NoData): error
+            // status, but nobody missing
+            s_ch[ch].inHi |= 0xC0000000;
+            continue;
+        }
         if (Connected(ch))
         {
             uint32_t hi, lo;
@@ -237,18 +483,11 @@ void SI_Write32(uint32_t off, uint32_t v)
         s_comcsr = (s_comcsr & ~keep) | (v & keep);
         if (v & CSR_TCINT) s_comcsr &= ~CSR_TCINT;
         if (v & CSR_RDSTINT) s_comcsr &= ~CSR_RDSTINT;
-        if (v & CSR_TSTART)
+        // (a start while one is still going is ignored, as Dolphin's)
+        if ((v & CSR_TSTART) && !(s_comcsr & CSR_TSTART))
         {
-            int ch = (s_comcsr >> 1) & 3;
-            int outLen = (int)((((s_comcsr >> 16) & 0x7F) - 1) & 0x7F) + 1;   // 0 means 128
-            int got = RunBuffer(ch, outLen);
-            s_comcsr &= ~(CSR_TSTART | CSR_COMERR);
-            if (got < 0)
-            {
-                s_comcsr |= CSR_COMERR;
-                s_sr |= SrBit(ch, SR_NOREP);
-            }
-            s_comcsr |= CSR_TCINT;   // the transfer completes at once
+            s_comcsr |= CSR_TSTART;
+            RunTransfer();
         }
         UpdateInterrupts();
         break;
@@ -270,6 +509,12 @@ void SI_Write32(uint32_t off, uint32_t v)
     }
 }
 
-void SI_Init() {}
+void SI_Init()
+{
+    // a GBA port: the link waits for GBAs from the start, as Dolphin's (the game asks what is in
+    // each port once as it starts, and only a GBA connected by then is seen then)
+    for (int ch = 0; ch < 4; ch++)
+        if (IsGba(ch)) StartGbaWaiter();
+}
 
 // the DI registers are in hw/di.cpp

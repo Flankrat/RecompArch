@@ -369,6 +369,8 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="touch_kind_wii_sideways">Wii Remote held sideways</string>
     <string name="ctl_realwiiremote">Real Wii Remote (DolphinBar)</string>
     <string name="ctl_gc_adapter">GameCube controller adapter</string>
+    <!-- a GBA on a link cable: another emulator (mGBA, VBA-M) connecting over the network (hw/si.cpp) -->
+    <string name="ctl_gba">GBA (TCP)</string>
     <string name="ctl_usb">USB</string>
     <string name="usb_none">No DolphinBar or GameCube controller adapter is plugged in.</string>
     <string name="usb_dolphinbar">DolphinBar (real Wii Remotes)</string>
