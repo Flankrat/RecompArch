@@ -7,8 +7,10 @@
 #include "../region.h"
 #include "../install/file_names.h"
 
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -428,6 +430,32 @@ std::vector<uint8_t> BuildSettingTxt()
     return out;
 }
 
+// WiiConnect24's files as the Wii Menu leaves them (/shared2/wc24: its settings nwc24msg.cfg and
+// their backup .cbk, the download and friend lists, the mailboxes), from Dolphin's Data/Sys/Wii
+namespace
+{
+#include "wc24_seed.inc"
+}
+
+// Puts each WiiConnect24 file into the NAND that isn't there yet (never over one the game changed),
+// as Dolphin's CopySysmenuFilesToFS does: games like Mario Kart Wii expect them, because on a
+// Wii the Wii Menu makes them before any game runs, and the SDK's NWC24 library reads them as
+// soon as a game opens it
+static void CopyWc24Files()
+{
+    std::error_code ec;
+    for (const Wc24File& f : kWc24Files)
+    {
+        fs::path p = HostPath(f.path);
+        if (fs::exists(p, ec)) continue;
+        fs::create_directories(p.parent_path(), ec);
+        std::vector<uint8_t> data(f.size, 0);   // (stored without its zeros: the runs go back in)
+        for (size_t i = 0; i < f.count; i++)
+            memcpy(&data[f.runs[i].offset], &kWc24Bytes[f.runs[i].at], f.runs[i].length);
+        std::ofstream(p, std::ios::binary).write((const char*)data.data(), data.size());
+    }
+}
+
 void NAND_InitSystemFiles()
 {
     std::error_code ec;
@@ -449,4 +477,5 @@ void NAND_InitSystemFiles()
         auto b = BuildSettingTxt();
         std::ofstream(st, std::ios::binary).write((const char*)b.data(), b.size());
     }
+    CopyWc24Files();
 }

@@ -96,6 +96,8 @@ std::shared_ptr<IOSDevice> MakeFSDevice();
 std::shared_ptr<IOSDevice> MakeNandFile(const std::string& path, uint32_t mode, int32_t* error);
 std::shared_ptr<IOSDevice> MakeSTMImmediate();
 std::shared_ptr<IOSDevice> MakeSTMEventHook();
+std::shared_ptr<IOSDevice> MakeKDRequest();   // WiiConnect24, offline (dev_kd.cpp)
+std::shared_ptr<IOSDevice> MakeKDTime();
 std::shared_ptr<IOSDevice> MakeStubDevice(const std::string& name);
 
 // Helpers
