@@ -49,7 +49,7 @@ if os.environ.get('RECOMP_GAME'):
     import dtk_symbols                           # noqa: E402  (a decompilation's symbols)
     import symbol_maps                           # noqa: E402  (.map files: recipe, disc, out/<id>/maps)
     # one game: the per-game modules need RECOMP_GAME to load
-    from game_addrs import load_inc                  # noqa: E402
+    from game_addrs import all_addr_names, load_inc, release_addrs   # noqa: E402
     from regions import REFERENCE, REGIONS, Executable   # noqa: E402
     from game_config import CONFIG, game_file        # noqa: E402
     from stage import stage, report as stage_report  # noqa: E402
@@ -95,20 +95,6 @@ def translate_names(region):
             f['sig'] = names[f['start']]
     json.dump(funcs, open(path, 'w'))
     print(f'{region.game_id}: {len(names)} SDK names from {REFERENCE.game_id}')
-
-
-def all_addr_names():
-    """Every name in every game's game_addrs.txt and in recipes/runtime_names.txt (the runtime's
-    GA enum is their union, CMakeLists.txt; runtime_names.txt holds names only local recipes have)."""
-    names = []
-    files = [os.path.join(recipe_dir(g), 'game_addrs.txt') for g in all_games()]
-    files.append(os.path.join(ROOT, 'recipes', 'runtime_names.txt'))
-    for path in files:
-        for ln in open(path, encoding='utf-8'):
-            ln = ln.split('#', 1)[0].split()
-            if ln:
-                names.append(ln[0])
-    return names
 
 
 def discovered_main(r, dol_bytes):
@@ -320,7 +306,10 @@ def main():
     unknown = [n for n in ovr_all if n not in names_everywhere]
     if unknown:
         sys.exit('PPC_OVERRIDE of names that no recipes/<console>/<game>/game_addrs.txt lists: ' + ', '.join(unknown))
+    # (with what each release's own SDK search fills in, game_addrs.release_addrs)
     known = {name for name, kind, _ in load_inc() if kind == 'func'}
+    for r in present:
+        known |= {name for name, kind, a in release_addrs(r) if kind == 'func' and a}
     ovr = [n for n in ovr_all if n in known]
     print(f'{len(ovr)} runtime overrides')
     for r in present:

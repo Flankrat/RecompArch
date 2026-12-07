@@ -684,7 +684,7 @@ def one_name_per_function(rows):
             return
 
 
-def find_all(tgt, refs, console):
+def find_all(tgt, refs, console, with_strength=False):
     """[(name, kind, address or None, how, active)] for every SDK name the references list.
 
     Two passes: the second also uses the names the first found for sure as neighbours (Super
@@ -692,7 +692,11 @@ def find_all(tgt, refs, console):
     finds). Groups the game doesn't link are left out: PAD without PADRead, WPAD/KPAD on a
     GameCube or without any WPAD function. active: the line is written as an address (found
     for sure, or required: the runtime can't do without it, so even a "check" result goes in
-    to be confirmed); else it is written as a comment to look at."""
+    to be confirmed); else it is written as a comment to look at. with_strength: each tuple also
+    ends with strong, whether its address has evidence of its own (a signature, the same code, a
+    position as in a reference, an anchor), not only position hints that agree: what the build's
+    own fill of a written-down recipe takes (tools/game_addrs.py finder_fill; Super Paper Mario's
+    "OSPanic" of three agreeing hints returns where OSPanic never does)."""
     # (plus the names found without references: the old SDK's, WPADControlLed by its place)
     names = sdk_names(refs) + [n for n in OLD_SDK_NAMES + ('WPADControlLed',) if n not in sdk_names(refs)]
     known = {}
@@ -766,7 +770,11 @@ def find_all(tgt, refs, console):
         if addr is not None and not strong and '(check)' not in how:
             how += ' (check)'
         active = addr is None and name in required or (addr is not None and (strong and not conflict or name in required))
-        out.append((name, kind, addr, how, active))
+        if with_strength:
+            ev_strong = addr is not None and any(e.startswith('+') for e in votes.get(addr, []))
+            out.append((name, kind, addr, how, active, ev_strong))
+        else:
+            out.append((name, kind, addr, how, active))
     return out
 
 

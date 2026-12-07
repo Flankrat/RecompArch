@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import region_map                               # noqa: E402
 from regions import REFERENCE, REGIONS, ROOT, Executable   # noqa: E402
 from game_config import CONFIG, GAME, game_file            # noqa: E402
-from recipes import display_path               # noqa: E402
+from recipes import all_games, display_path, recipe_dir   # noqa: E402
 
 SRC = game_file('game_addrs.txt')   # written-down addresses of the selected game
 OUT = game_file('game_addrs.inc')   # generated, included by runtime/game_addrs.h and region.cpp
@@ -58,6 +58,89 @@ def load_inc():
 def read_previous():
     # a release added to the recipe since the file was written has no column yet: 0
     return {name: [cols.get(r.game_id, 0) for r in REGIONS] for name, _, cols in load_inc()}
+
+
+def all_addr_names():
+    """Every name in every game's game_addrs.txt and in recipes/runtime_names.txt (the runtime's
+    GA enum is their union, CMakeLists.txt; runtime_names.txt holds names only local recipes have)."""
+    names = []
+    files = [os.path.join(recipe_dir(g), 'game_addrs.txt') for g in all_games()]
+    files.append(os.path.join(ROOT, 'recipes', 'runtime_names.txt'))
+    for path in files:
+        for ln in open(path, encoding='utf-8'):
+            ln = ln.split('#', 1)[0].split()
+            if ln:
+                names.append(ln[0])
+    return names
+
+
+# ---------------------------------------------------------------- the build's own SDK search
+# A recipe names the SDK functions the runtime replaces for the releases whose files were here
+# when its game_addrs.inc was made; another release's column (a PAL disc of a game written down
+# from its US one, made on a player's PC) can be 0 for a name, and a name added to the runtime
+# later (WPADControlLed, the old SDK's WPADSetAutoSamplingBuf) isn't in an older recipe at all.
+# Then the game's own function ran on the controller state the runtime never sets up (it
+# replaces WPADInit): Angry Birds Trilogy waited for an LED callback forever. So every build
+# also looks for them in the disc it builds (tools/sdk_find.py, what it is sure of only) and
+# fills in what the release's column lacks. What the recipe says always wins.
+
+# raised when the fill's rules change (its cache is made again); sdk_find.VERSION counts too
+FILL_VERSION = 2   # 2: evidence of its own, not agreeing hints only
+_FILL_SHOWN = set()   # the releases whose fill was printed (release_addrs)
+
+
+def finder_fill(r, column):
+    """{name: address}: the SDK functions (and OSExceptionTable) tools/sdk_find.py finds for sure
+    in release r's DOL ("active", what it would write as an address, and with evidence of its own:
+    a signature, the same code, a confirmed position or an anchor) that r's column (column:
+    {name: address}) has as 0 or doesn't list, on a function no other name of the column has,
+    with a name the program knows (all_addr_names). {} without r's DOL and analysis. Saved in
+    out/<id>/sdk_fill.json with the DOL's SHA-1, sdk_find's and the fill's versions."""
+    import hashlib
+    import json
+    if not r.data_dir():
+        return {}
+    dol, funcs = r.dol(), r.out('functions.json')
+    if not os.path.exists(dol) or not os.path.exists(funcs):
+        return {}
+    import sdk_find
+    key = f'{hashlib.sha1(open(dol, "rb").read()).hexdigest()}:sdk{sdk_find.VERSION}:fill{FILL_VERSION}'
+    cache = r.out('sdk_fill.json')
+    found = None
+    if os.path.exists(cache):
+        saved = json.load(open(cache))
+        if saved.get('key') == key:
+            found = {k: int(v, 16) for k, v in saved['found'].items()}
+    if found is None:
+        print(f'{r.game_id}: looking for the SDK functions in its own code (tools/sdk_find.py)', flush=True)
+        tgt = sdk_find.Game(r.game_id, dol, funcs)
+        rows = sdk_find.find_all(tgt, sdk_find.load_references(), CONFIG.get('console', 'gc'), with_strength=True)
+        # (sure, and with evidence of its own: agreeing position hints alone don't replace a
+        # game function a recipe left out on purpose)
+        found = {name: addr for name, _, addr, _, active, strong in rows if addr and active and strong}
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache, 'w') as fp:
+            json.dump({'key': key, 'found': {k: f'{v:08X}' for k, v in found.items()}}, fp, indent=1)
+    known = set(all_addr_names())
+    taken = {a for a in column.values() if a}
+    return {name: a for name, a in found.items()
+            if not column.get(name) and a not in taken and name in known}
+
+
+def release_addrs(r):
+    """[(name, kind, address)] of release r for the recompiler: its game_addrs.inc column, with
+    what the build's own SDK search finds that the column lacks (finder_fill) filled in, a name
+    the recipe doesn't list added after its names. 0: a name this release doesn't have."""
+    rows = [(name, kind, cols.get(r.game_id, 0)) for name, kind, cols in load_inc()]
+    fill = finder_fill(r, {name: a for name, _, a in rows})
+    if fill and r.game_id not in _FILL_SHOWN:   # (once per release, however often it is asked)
+        _FILL_SHOWN.add(r.game_id)
+        print(f'{r.game_id}: filled in from its own code: ' + ', '.join(f'{n} {a:08X}' for n, a in sorted(fill.items())))
+    listed = {name for name, *_ in rows}
+    rows = [(name, kind, a or fill.get(name, 0)) for name, kind, a in rows]
+    rows += [(name, 'data' if name == 'OSExceptionTable' else 'func', a) for name, a in sorted(fill.items())
+             if name not in listed]
+    return rows
 
 
 def same_insn(m, a, b):

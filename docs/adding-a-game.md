@@ -558,6 +558,20 @@ recipe.json records the search that made it (`"finder_version"`, `tools/sdk_find
 game makes its recipe again (`tools/build_game_code.py` `recipe_outdated`), keeping what was
 added to recipe.json since (the probe's `"modules"`). Recipes not marked experimental are never
 remade.
+The hub shows such a game as "Update available" (`runtime/cpu/game_build.cpp`
+`GameBuild_RecipeOutdated`, whose `kSdkFinderVersion` is kept equal to `VERSION`).
+
+Every build, of any game, also runs the search on the disc it builds and fills in what that
+release's column of `game_addrs.inc` lacks (`tools/game_addrs.py` `release_addrs`): a release
+whose files weren't here when the `.inc` was made (its column has 0), or a name the runtime
+gained after the recipe was written. Only what the search is sure of and has evidence of its
+own counts (a signature, the same code, a confirmed position, an anchor such as
+WPADControlLed's place between WPADIsMotorEnabled and WPADSaveConfig), never agreeing position
+hints alone, and what the recipe says always wins. The build log says what was filled in
+("filled in from its own code"); the result is kept in `out/<id>/sdk_fill.json`. A name the
+recipe leaves out stays out unless the search finds it on that evidence (Super Paper Mario's
+OSPanic, which only agreeing hints point at, isn't filled in); if it ever fills one in wrongly,
+write that name with its right address in `game_addrs.txt`.
 
 Its crash reports carry `recipe/`, and the player can send them (README, crash reports). To
 make such a game a real one, start from that recipe: put it in `recipes/<console>/<name>/`,

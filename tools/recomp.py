@@ -21,7 +21,7 @@ from collections import namedtuple
 
 import region_map
 from dol import Dol, Section
-from game_addrs import load_inc
+from game_addrs import release_addrs
 from regions import REGIONS, ROOT, WORK, Executable, by_id
 from game_config import CONFIG, GAME, load_hooks, load_stack_jumps
 from ppc import decode
@@ -1494,7 +1494,8 @@ class Release:
         self.main_funcs = [(f['start'], f['end']) for f in self.funcs]
         ovr_path = region.out('overrides.txt')
         overrides = open(ovr_path).read().split() if os.path.exists(ovr_path) else []
-        self.addrs = [(name, kind, cols[region.game_id]) for name, kind, cols in load_inc()]
+        # (the recipe's column, with what this release's own SDK search found that it lacks)
+        self.addrs = release_addrs(region)
         # (0: a name this release doesn't have; a release's other program has only the SDK's)
         at = {name: a for name, _, a in self.addrs if a}
         self.overrides = {at[n]: n for n in overrides if n in at}
