@@ -66,6 +66,10 @@ void Timebase_Skip(uint64_t ticks);
 uint64_t Timebase_Ahead();
 void Timebase_Repay();
 uint64_t Timebase_HostTicksUntil(uint64_t tb);
+// Emulation speed in percent of real time (10-1000; Dolphin's Emulation Speed): game time,
+// and so the game, runs that much faster or slower, with no jump when it changes
+void Timebase_SetSpeed(uint32_t percent);
+uint32_t Timebase_Speed();
 // Guest time stopped while the graphics thread stalls on host work the console's GPU never does
 // (a shader compiled with the game waiting): Dolphin's emulated time doesn't move then either
 // (CoreTiming::Idle waits for the GPU thread, Fifo::FlushGpu, before time goes on). Nested

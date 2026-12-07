@@ -1120,7 +1120,8 @@ void Timebase_Init()
     s_qpcStart = Platform_PerfCounter();
 }
 
-static uint64_t HostTicks()
+// real time since the start, in time base ticks
+static uint64_t RealTicks()
 {
     if (!s_qpcFreq) return 0;   // (not started: FIFO playback has no game; the graphics statistics ask anyway)
     uint64_t d = Platform_PerfCounter() - s_qpcStart;
@@ -1128,6 +1129,36 @@ static uint64_t HostTicks()
     uint64_t lo = d % s_qpcFreq;
     return hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
 }
+
+// Emulation speed (Dolphin's Emulation Speed and its fast-forward hotkey, Timebase_SetSpeed):
+// game time runs s_speedPct / 100 times as fast as real time, from the point the speed last
+// changed (real s_speedBaseReal = scaled s_speedBaseScaled), so a change makes no jump.
+static std::atomic<uint32_t> s_speedPct{ 100 };
+static std::atomic<uint64_t> s_speedBaseReal{ 0 }, s_speedBaseScaled{ 0 };
+static uint64_t HostTicks()
+{
+    uint64_t r = RealTicks();
+    uint32_t pct = s_speedPct.load(std::memory_order_relaxed);
+    if (pct == 100 && s_speedBaseReal.load(std::memory_order_relaxed) == s_speedBaseScaled.load(std::memory_order_relaxed))
+        return r;
+    uint64_t br = s_speedBaseReal.load(std::memory_order_relaxed);
+    return s_speedBaseScaled.load(std::memory_order_relaxed) + (r - br) * pct / 100;
+}
+
+void Timebase_SetSpeed(uint32_t percent)
+{
+    percent = std::clamp<uint32_t>(percent, 10, 1000);
+    if (percent == s_speedPct.load()) return;
+    // (the scaled time now carries on at the new rate)
+    uint64_t r = RealTicks();
+    uint64_t now = HostTicks();
+    s_speedBaseReal.store(r);
+    s_speedBaseScaled.store(now);
+    s_speedPct.store(percent);
+    LOG_INFO("emulation speed {}%", percent);
+}
+
+uint32_t Timebase_Speed() { return s_speedPct.load(); }
 
 // Frozen (Timebase_Freeze): guest time stays at s_tbFrozenAt until the last Timebase_Thaw
 static std::mutex s_tbFreezeLock;
@@ -1165,7 +1196,8 @@ uint64_t Timebase_HostTicksUntil(uint64_t tb)
         return (int64_t)(tb - f) > 0 ? std::max<uint64_t>(tb - f, TB_FREQ / 1000) : 0;
     }
     uint64_t at = HostTicks() + s_tbOffset.load(std::memory_order_relaxed);
-    return (int64_t)(tb - at) > 0 ? tb - at : 0;
+    // (game ticks to real ones at the emulation speed)
+    return (int64_t)(tb - at) > 0 ? (tb - at) * 100 / s_speedPct.load(std::memory_order_relaxed) : 0;
 }
 
 void Sched_TimeResumed();   // (kernel/scheduler.cpp: the timer thread looks at its deadline again)

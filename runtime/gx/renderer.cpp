@@ -3112,6 +3112,10 @@ static void CountShown()
     {
         lastField = f;
         g_framesShown++;
+        // Frame Advance (input/hotkeys.cpp): the frame it let run is shown, so pause again
+        extern std::atomic<int> g_frameAdvance;
+        extern std::atomic<bool> g_pauseRequested;
+        if (g_frameAdvance.exchange(0)) g_pauseRequested = true;
     }
 }
 

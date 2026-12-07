@@ -177,11 +177,19 @@ class SettingsActivity : AppCompatActivity() {
                 arrayOf(getString(R.string.efb_copies_auto), getString(R.string.efb_copies_ram), getString(R.string.efb_copies_gpu)),
                 arrayOf("auto", "ram", "gpu"))
             switch(video, "video/texture_pack", R.string.texture_pack, R.string.texture_pack_about)
+            // every texture written as a PNG, as texture packs name them (Dolphin's Dump Textures)
+            switch(video, "system/dump_textures", R.string.dump_textures, R.string.dump_textures_about)
 
             val system = category(screen, R.string.cat_system)
             list(system, "system/language", R.string.language,
                 resources.getStringArray(R.array.languages),
                 arrayOf("english", "german", "french", "spanish", "italian", "dutch", "japanese"))
+            // Dolphin's Emulation Speed and Volume
+            val speeds = arrayOf("25", "50", "75", "100", "150", "200", "300", "500", "1000")
+            list(system, "system/emulation_speed", R.string.emulation_speed, speeds.map { "$it%" }.toTypedArray(), speeds)
+            list(system, "system/volume", R.string.volume,
+                arrayOf(getString(R.string.off), "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"),
+                arrayOf("0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"))
             if (release == null) switch(system, "system/check_updates", R.string.check_updates, R.string.check_updates_about)
 
             val input = category(screen, R.string.cat_controls)

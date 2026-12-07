@@ -154,6 +154,12 @@ std::string Config_Text(const Config& c)
     s += std::format("language = {}\n", kLanguages[std::clamp(c.language, 0, 6)]);
     s += "; freeze the game while its window is in the background\n";
     s += std::format("pause_on_focus_loss = {}\n", Bool(c.pauseOnFocusLoss));
+    s += "; game speed in percent of the console's (10-1000; VSync only at 100), and the speed the Fast Forward hotkey switches to\n";
+    s += std::format("emulation_speed = {}\nfast_forward_speed = {}\n", c.emulationSpeed, c.fastForwardSpeed);
+    s += "; sound volume, 0-100\n";
+    s += std::format("volume = {}\n", c.volume);
+    s += "; write every texture the game uses as a PNG (dump/textures/<game ID>/), named as texture packs name them\n";
+    s += std::format("dump_textures = {}\n", Bool(c.dumpTextures));
     s += "; the hub looks for a newer RecompArch on GitHub when it starts (Help > Check for updates)\n";
     s += std::format("check_updates = {}\n", Bool(c.checkUpdates));
     s += "; (the program's own: which settings changes this file has had)\n";
@@ -477,6 +483,10 @@ static void ParseStream(std::istream& f, Config& c)
             if (key == "language") c.language = ParseLanguage(val);
             else if (key == "pause_on_focus_loss") c.pauseOnFocusLoss = ParseBool(val);
             else if (key == "check_updates") c.checkUpdates = ParseBool(val);
+            else if (key == "emulation_speed") c.emulationSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
+            else if (key == "fast_forward_speed") c.fastForwardSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
+            else if (key == "volume") c.volume = std::clamp(atoi(val.c_str()), 0, 100);
+            else if (key == "dump_textures") c.dumpTextures = ParseBool(val);
             else if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
         }
         else if (section == "input")

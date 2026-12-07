@@ -66,6 +66,12 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <!-- Disable fog (config.ini disable_fog; Dolphin's Disable Fog) -->
     <string name="disable_fog">Disable fog</string>
     <string name="disable_fog_about">Distant things stay clear. Effects some games build on fog can break.</string>
+    <!-- Dump textures, emulation speed, volume (config.ini [System]; Dolphin's) -->
+    <string name="dump_textures">Dump textures</string>
+    <string name="dump_textures_about">Every texture the game uses saved as a PNG (dump/textures), to make a texture pack from</string>
+    <string name="emulation_speed">Emulation speed</string>
+    <string name="fast_forward">Fast forward on / off</string>
+    <string name="volume">Volume</string>
     <!-- Anti-aliasing (config.ini msaa / ssaa; Dolphin's Anti-Aliasing) -->
     <string name="anti_aliasing">Anti-aliasing</string>
     <string name="ssaa">Supersampling (SSAA)</string>

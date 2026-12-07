@@ -104,6 +104,14 @@ struct Config
     // [System]
     int language = 1;                // Wii IPL.LNG: 0 ja, 1 en, 2 de, 3 fr, 4 es, 5 it, 6 nl
     bool pauseOnFocusLoss = false;   // freeze the game while the window is in the background
+    // Dolphin's Emulation Speed (percent of the console's speed; VSync only at 100%), the speed
+    // the Fast Forward hotkey switches to (Dolphin's alternate speed), and its Volume (0-100)
+    int emulationSpeed = 100;
+    int fastForwardSpeed = 300;
+    int volume = 100;
+    // every texture the game decodes written as a PNG named as texture packs name them (Dolphin's
+    // Dump Textures): <user dir>/dump/textures/<game ID>/
+    bool dumpTextures = false;
     // which of the settings changes the file has had (Config_Load's MigrateSettings); not a
     // setting. Files from before it have none (0).
     int settingsVersion = 3;

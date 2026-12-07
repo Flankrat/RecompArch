@@ -3,6 +3,7 @@
 #include "hub_link.h"
 #include "config.h"
 #include "log.h"
+#include "cpu/cpu.h"
 #include "gx/video.h"
 #include "input/gamepad.h"
 #include "input/dsu_client.h"
@@ -70,6 +71,12 @@ void ReloadConfig()
     c.remoteSpeaker = n.remoteSpeaker;
     c.pauseOnFocusLoss = n.pauseOnFocusLoss;
     c.wiimoteScan = n.wiimoteScan;
+    // speed, volume, texture dumping: at once (Hotkeys_ApplySettings; its VSync too)
+    c.emulationSpeed = n.emulationSpeed;
+    c.fastForwardSpeed = n.fastForwardSpeed;
+    c.volume = n.volume;
+    c.dumpTextures = n.dumpTextures;
+    Hotkeys_ApplySettings();
     DsuClient_Configure(n.dsuEnabled, n.dsuServers);   // (it keeps its own copy)
     for (int i = 0; i < 4; i++)
     {
@@ -114,6 +121,8 @@ void Command(const std::string& cmd)
     }
     else if (cmd == "screenshot") Hotkeys_RequestScreenshot();
     else if (cmd == "fifo-record") Hotkeys_ToggleFifoRecording();
+    else if (cmd == "toggle-fast-forward") Hotkeys_ToggleFastForward();
+    else if (cmd == "frame-advance") Hotkeys_FrameAdvance();
     else if (cmd == "reload-config") ReloadConfig();
     else if (cmd == "reload-controllers") Mapping_ReloadAll();
     else if (cmd.rfind("wiimote-scan ", 0) == 0) WiimoteReal_Scan(cmd.back() == '1');
@@ -192,7 +201,7 @@ void HubLink_OnFrame()
     g_config.showGxStats = n.showGxStats;
     g_config.cropCustom = n.cropCustom;
     memcpy(g_config.crop, n.crop, sizeof(n.crop));
-    g_videoConfig.vsync = n.vsync;
+    g_videoConfig.vsync = n.vsync && Timebase_Speed() == 100;   // (VSync at 100% speed only: Hotkeys_ApplySettings)
     // (the picture's shape, crop, window size and frame rate: Video_Present reads them on
     // this thread; the widescreen setting stays as the game started, it needs a restart)
     bool wide = g_videoConfig.widescreen;

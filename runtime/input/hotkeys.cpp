@@ -6,8 +6,11 @@
 #include "gamepad.h"
 #include "../config.h"
 #include "../game_folder.h"
+#include "../cpu/cpu.h"
 #include "../gx/fifo_record.h"
+#include "../gx/hires.h"
 #include "../gx/video.h"
+#include <algorithm>
 #include "../log.h"
 #include "../platform/platform.h"
 
@@ -19,6 +22,7 @@
 #include <thread>
 
 extern std::atomic<bool> g_pauseRequested;   // cpu/cpu.cpp: the game thread waits while set
+extern std::atomic<int> g_frameAdvance;      // (below; the renderer pauses at the next frame shown)
 
 namespace
 {
@@ -52,18 +56,22 @@ void Defaults(Mapping& m, int)
     set("fullscreen", "F11");
     set("pause", "F10");
     set("screenshot", "F9");
+    set("fastforward", "TAB");   // (Dolphin's Toggle Frame Limit key)
 }
+
+std::atomic<bool> s_fastForward{ false };
+std::atomic<bool> s_muted{ false };
 
 void Thread()
 {
     const ControllerKind& k = Hotkeys_Kind();
-    bool was[8] = {};
+    bool was[16] = {};
     for (;;)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         Devices_Update();
         const Mapping m = Mapping_InUse(k, 0);   // (a copy: the hub may have it reloaded)
-        for (size_t i = 0; i < k.controls.size() && i < 8; i++)
+        for (size_t i = 0; i < k.controls.size() && i < 16; i++)
         {
             bool on = Mapping_Value(m, (int)i) > 0.5f;
             bool pressed = on && !was[i];   // (an action once per press)
@@ -93,6 +101,23 @@ void Thread()
                 s_shot = true;
             else if (key == "fiforecord")
                 Hotkeys_ToggleFifoRecording();
+            else if (key == "fastforward")
+                Hotkeys_ToggleFastForward();
+            else if (key == "frameadvance")
+                Hotkeys_FrameAdvance();
+            else if (key == "volumeup" || key == "volumedown")
+            {
+                // (as Dolphin's Volume Up / Down: steps of 5)
+                g_config.volume = std::clamp(g_config.volume + (key == "volumeup" ? 5 : -5), 0, 100);
+                s_muted = false;
+                Hotkeys_ApplySettings();
+                LOG_INFO("hotkey: volume {}", g_config.volume);
+            }
+            else if (key == "mute")
+            {
+                s_muted = !s_muted.load();
+                Hotkeys_ApplySettings();
+            }
         }
     }
 }
@@ -111,9 +136,15 @@ const ControllerKind& Hotkeys_Kind()
                 { "Take Screenshot", "screenshot", "General" },
                 // (no key by default, as Dolphin's FIFO Player has none)
                 { "Start/Stop FIFO Recording", "fiforecord", "General" },
+                // (Dolphin's Emulation Speed and Frame Advance hotkeys; Tab as Dolphin's)
+                { "Toggle Fast Forward", "fastforward", "Emulation Speed" },
+                { "Frame Advance", "frameadvance", "Emulation Speed" },
+                { "Volume Up", "volumeup", "Volume" },
+                { "Volume Down", "volumedown", "Volume" },
+                { "Toggle Mute", "mute", "Volume" },
             },
             {},
-            { { "General" } },
+            { { "General" }, { "Emulation Speed" }, { "Volume" } },
             Defaults,
         };
         c.alwaysUsed = true;
@@ -124,9 +155,47 @@ const ControllerKind& Hotkeys_Kind()
     return k;
 }
 
+std::atomic<int> g_frameAdvance{ 0 };
+
+void Hotkeys_ApplySettings()
+{
+    // the speed: the setting's, or fast forward's (Timebase_SetSpeed). VSync only at 100%, as
+    // Dolphin's (a faster game would wait for the screen; a slower one would stutter)
+    uint32_t pct = (uint32_t)(s_fastForward ? g_config.fastForwardSpeed : g_config.emulationSpeed);
+    if (const char* s = getenv("RECOMP_SPEED")) pct = (uint32_t)atoi(s);   // (test aid: the speed in percent)
+    Timebase_SetSpeed(pct);
+    g_videoConfig.vsync = g_config.vsync && Timebase_Speed() == 100;
+    // the volume (the audio output scales every sample by it), or none while muted
+    extern float g_audioVolume;
+    g_audioVolume = s_muted ? 0.0f : std::clamp(g_config.volume, 0, 100) / 100.0f;
+    // texture dumping (Dolphin's Dump Textures), or --dump-textures
+    static const bool dumpArg = g_dumpTextures;
+    g_dumpTextures = dumpArg || g_config.dumpTextures;
+}
+
+void Hotkeys_ToggleFastForward()
+{
+    // the other speed, and back (Dolphin's Toggle Frame Limit / alternate speed)
+    s_fastForward = !s_fastForward.load();
+    Hotkeys_ApplySettings();
+}
+
+void Hotkeys_FrameAdvance()
+{
+    // Dolphin's Frame Advance: paused, it runs one frame and pauses again (the renderer pauses
+    // at the next frame shown); running, it pauses
+    if (g_pauseRequested.load())
+    {
+        g_frameAdvance = 1;
+        g_pauseRequested = false;
+    }
+    else g_pauseRequested = true;
+}
+
 void Hotkeys_Start(const std::string& gameId)
 {
     s_gameId = gameId;   // (FIFO recordings' names too, also in scripted runs)
+    Hotkeys_ApplySettings();
     if (Gamepad_Scripted()) return;
     static std::once_flag once;
     std::call_once(once, [] { std::thread(Thread).detach(); });

@@ -10,6 +10,7 @@
 #include "../gx/gfx.h"
 #include "../gx/video.h"
 #include "../input/gamepad.h"
+#include "../input/hotkeys.h"
 #include "../input/wiimote_real.h"
 #include "../input/motion.h"
 #include "../input/mapping.h"
@@ -53,6 +54,8 @@ void Changed(SettingsHost host, bool needsRestart)
 {
     Config_Save();
     if (s_liveHook) s_liveHook();
+    // (in the game's own window: its speed, volume and texture dumping at once)
+    if (host == SettingsHost::InGame) Hotkeys_ApplySettings();
     if (host == SettingsHost::InGame && needsRestart) s_askRestart = true;
 }
 
@@ -395,6 +398,10 @@ void DisplayGcWii(SettingsHost host)
     }
     Check(host, "HD texture packs", c.texturePack, false,
           "Dolphin-format packs in textures/<game ID> (e.g. RENE8P) next to the game, game/textures or Dolphin's Load/Textures.");
+    // (Dolphin's Dump Textures: the start of a texture pack)
+    Check(host, "Dump textures", c.dumpTextures, false,
+          "Writes every texture the game uses as a PNG in dump/textures/<game ID>, named as texture packs "
+          "name them, to make a pack from. Slows the game while new textures appear.");
     // engine internals: the game's graphics are still GPU commands translated as the game
     // runs, so these exist, but nobody needs to change them to play
     ImGui::SeparatorText("Advanced");
@@ -757,6 +764,24 @@ void SystemTab(SettingsHost host)
         Changed(host, true);
     Check(host, "Pause when the window is in the background", c.pauseOnFocusLoss, false,
           "Freeze the game while another window has focus.");
+    {
+        // (Dolphin's Emulation Speed, its alternate speed for the fast-forward hotkey, and Volume;
+        // all at once while playing: Hotkeys_ApplySettings)
+        const int speeds[] = { 25, 50, 75, 100, 150, 200, 300, 500, 1000 };
+        const char* speedNames[] = { "25%", "50%", "75%", "100% (normal)", "150%", "200%", "300%", "500%", "1000%" };
+        if (Combo(host, "Emulation speed", c.emulationSpeed, speeds, speedNames, 9, false,
+                  "How fast the game runs compared with the console. VSync is only used at 100%. A faster "
+                  "speed needs a computer fast enough for it; the sound skips when the game runs faster."))
+            Changed(host, false);
+        if (Combo(host, "Fast forward speed", c.fastForwardSpeed, speeds, speedNames, 9, false,
+                  "The speed the Toggle Fast Forward hotkey (Tab by default) switches to, and back."))
+            Changed(host, false);
+        const int vols[] = { 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+        const char* volNames[] = { "Muted", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
+        if (Combo(host, "Volume", c.volume, vols, volNames, 11, false,
+                  "The game's sound volume (the Volume Up / Down / Mute hotkeys change it too)."))
+            Changed(host, false);
+    }
     ImGui::Spacing();
     ImGui::TextDisabled("Settings file: %s", Config_Path().c_str());
 }

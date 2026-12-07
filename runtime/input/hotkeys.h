@@ -19,6 +19,14 @@ void Hotkeys_Start(const std::string& gameId);
 
 // A screenshot of the next frame (the hub's Emulation > Take Screenshot)
 void Hotkeys_RequestScreenshot();
+// The settings the hotkeys change too, from g_config: emulation speed (or fast forward's),
+// VSync at 100% only, volume (or muted), texture dumping. At the start and when the hub's
+// settings change (hub_link.cpp).
+void Hotkeys_ApplySettings();
+// The fast forward speed on or off (the hotkey; the hub's / app's "toggle-fast-forward")
+void Hotkeys_ToggleFastForward();
+// One frame on and paused again, or paused (the hotkey; "frame-advance")
+void Hotkeys_FrameAdvance();
 
 // A FIFO recording (gx/fifo_record.h) from the next frame, or the one being made stopped
 // (the hotkey; the hub's Tools > Start/Stop FIFO Recording). Saved as
