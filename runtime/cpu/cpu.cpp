@@ -446,6 +446,7 @@ static std::pair<uint32_t, uint32_t> TextDiffers(const CodeText& text)
 }
 
 static void UseCodeTable(const PPCRegionCode& code);
+static void UseModules(const PPCRegionCode& code);
 
 // A program none of the builds matches is in main.dol's place: find which disc file it came
 // from (one of the files read last whose code is what memory holds) and note it in the
@@ -515,6 +516,7 @@ static void CheckMainReplaced()
             s_activeImage = i;
             Region_UseCode(*im.code);
             UseCodeTable(*im.code);
+            UseModules(*im.code);
             s_patchNoted.clear();
             Threads_ProgramSwitched();
             void WPAD_ProgramSwitched(); WPAD_ProgramSwitched();   // (input/wpad_hle.cpp: the old program's callbacks)
@@ -813,16 +815,19 @@ static void UseCodeTable(const PPCRegionCode& code)
         LOG_INFO("recompiled code in the game's virtual memory: {:08x}-{:08x}", s_virtBegin, s_virtEnd);
 }
 
-void Cpu_Init()
+// The code modules of the program in main.dol's place (PPCRegionCode::modules, relModules):
+// at boot main.dol's, and another program's own when it takes over (a .tgc's modules: the Wind
+// Waker demo on Zelda: Collector's Edition), so its modules run recompiled too. What was
+// worked out about the modules in memory is the old program's: dropped (the module list is
+// looked at again on the next call into module memory).
+static void UseModules(const PPCRegionCode& code)
 {
-    const PPCRegionCode& code = Region_Code();
-    UseCodeTable(code);
-    // the programs that can be in main.dol's place: main.dol's own (its text is s_origText,
-    // from boot) and the release's other recompiled programs (their text read when needed)
-    s_images.clear();
-    s_activeImage = 0;
-    s_images.push_back({ &code, {}, true });
-    for (const PPCRegionCode* e : Region_Executables()) s_images.push_back({ e, {}, false });
+    s_relActive.clear();
+    s_relChecked.clear();
+    s_relListSig = 1;
+    s_relPending = false;
+    s_modsListSig = 0;
+    s_modsLo = s_modsHi = 0;
     s_mods.clear();
     for (uint32_t i = 0; code.modules && i < code.moduleCount; i++)
     {
@@ -852,6 +857,19 @@ void Cpu_Init()
     }
     for (RelModule& rm : s_rel) s_relById.emplace(rm.code->moduleId, &rm);
     if (!s_rel.empty()) LOG_INFO("{} modules recompiled for any load address", s_rel.size());
+}
+
+void Cpu_Init()
+{
+    const PPCRegionCode& code = Region_Code();
+    UseCodeTable(code);
+    // the programs that can be in main.dol's place: main.dol's own (its text is s_origText,
+    // from boot) and the release's other recompiled programs (their text read when needed)
+    s_images.clear();
+    s_activeImage = 0;
+    s_images.push_back({ &code, {}, true });
+    for (const PPCRegionCode* e : Region_Executables()) s_images.push_back({ e, {}, false });
+    UseModules(code);
     Timebase_Init();
 }
 

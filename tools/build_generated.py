@@ -185,8 +185,9 @@ def main():
     for r in present:
         os.makedirs(r.out(), exist_ok=True)
         # another program on a release's disc (recipe "executables", tools/regions.py
-        # Executable): its DOL (out of its .tgc) is staged and analysed like main.dol; the
-        # release's modules, SD card and interpreter notes are the release's own
+        # Executable): its DOL (out of its .tgc) is staged and analysed like main.dol, with the
+        # modules on its .tgc's own disc; the release's SD card and interpreter notes are the
+        # release's own
         sub = isinstance(r, Executable)
         # a release with SD card files (Project+, sd/): the card image the program reads
         # (tools/sd_image.py; remade only when sd/ changed)
@@ -202,9 +203,10 @@ def main():
         # any load address (the game puts them wherever its memory allows):
         # tools/rel_modules.py, which skips the ones already done. With them there is no
         # memory dump to take. First, because the main.dol addresses they call are function
-        # starts for the analysis below (relmods/dol_calls.json).
-        if not sub:
-            run(os.path.join(TOOLS, 'rel_modules.py'), r.game_id)
+        # starts for the analysis below (relmods/dol_calls.json). Another program's own
+        # modules too: those on its .tgc's own disc (the Wind Waker demo's on Zelda:
+        # Collector's Edition), which used to be interpreted.
+        run(os.path.join(TOOLS, 'rel_modules.py'), r.game_id)
         relocatable = os.path.exists(r.out('relmods', 'index.json')) and json.load(open(r.out('relmods', 'index.json')))
         # More function starts for the analysis: the main.dol addresses the modules call
         # (relmods/dol_calls.json), and a decompilation's symbols (recipe "symbols",

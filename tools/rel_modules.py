@@ -21,7 +21,8 @@ with no memory dump and nothing to write down per game:
 4. The hash the runtime checks the module in memory against leaves those words out
    ("masked"): it is the same before and after linking, at any address.
 
-Which files: recipe.json "relocatable_modules": a list of install folders (every .rel in
+Which files: for another program on the disc (a .tgc, tools/regions.py Executable), the .rel
+files on that .tgc's own disc and in its uncompressed RARC archives (tools/rarc.py). Otherwise recipe.json "relocatable_modules": a list of install folders (every .rel in
 them), or false for none. Without it, every .rel file of the install that no "module" or
 "modules" entry names (those load at one place: tools/modules.py). Also the modules inside
 the archives recipe.json "module_archives" lists (Brawl .pac files, tools/brawl_arc.py), as
@@ -30,6 +31,7 @@ the archives recipe.json "module_archives" lists (Brawl .pac files, tools/brawl_
 Writes out/<id>/relmods/<name>/image.bin, functions.json, info.json per module (skipped when
 the file and this tool's version are unchanged) and out/<id>/relmods/index.json.
 """
+import functools
 import hashlib
 import json
 import os
@@ -41,7 +43,10 @@ if __name__ == '__main__' and ('-h' in sys.argv or '--help' in sys.argv):
     sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import brawl_arc                                                  # noqa: E402
+import rarc                                                       # noqa: E402
 import rel_link                                                   # noqa: E402
+import tgc                                                        # noqa: E402
+import yaz0                                                       # noqa: E402
 from pool import process_pool   # noqa: E402  (threads on Android, tools/pool.py)
 from rel_link import (R_PPC_ADDR16, R_PPC_ADDR16_HA, R_PPC_ADDR16_HI, R_PPC_ADDR16_LO,   # noqa: E402
                       R_PPC_REL24, R_DOLPHIN_END, R_DOLPHIN_NOP, R_DOLPHIN_SECTION)
@@ -151,11 +156,22 @@ def masked_hash(img, begin, masked):
 
 
 def read_file(root, path):
-    """A module's bytes: an install-relative path, or "<archive>.pac:<index>" for one inside a
-    Brawl archive (tools/brawl_arc.py)."""
-    name, _, inner = path.partition(':')
-    data = open(os.path.join(root, *name.split('/')), 'rb').read()
-    return brawl_arc.read(data, int(inner)) if inner else data
+    """A module's bytes: an install-relative path, "<archive>.pac:<index>" for one inside a
+    Brawl archive (tools/brawl_arc.py), or "<program>.tgc><path>" for one on a .tgc's own disc
+    (tools/tgc.py: the Wind Waker demo's on Zelda: Collector's Edition). Yaz0-compressed
+    files (those demo modules) are decompressed: the game decompresses them before it links
+    them, so the module in memory is the decompressed one."""
+    if '>' in path:
+        container, inner = path.split('>', 1)
+        inner, _, member = inner.partition(':')
+        data = _tgc_file(os.path.join(root, *container.split('/')), inner)
+        if member:   # in a RARC archive there (tools/rarc.py)
+            data = rarc.files(data)[member]
+    else:
+        name, _, inner = path.partition(':')
+        data = open(os.path.join(root, *name.split('/')), 'rb').read()
+        data = brawl_arc.read(data, int(inner)) if inner else data
+    return yaz0.decompress(data) if yaz0.is_yaz0(data) else data
 
 
 def archived_files(root, have):
@@ -178,9 +194,54 @@ def archived_files(root, have):
 
 def wanted_files(region):
     """Install-relative paths of the .rel files to recompile this way (see the module doc),
-    then the modules inside the recipe's "module_archives"."""
+    then the modules inside the recipe's "module_archives". For another program on the disc
+    (tools/regions.py Executable): the .rel files on its .tgc's own disc (the recipe's
+    settings are the release's main program's)."""
+    from regions import Executable
+    if isinstance(region, Executable):
+        return program_files(region)
     found = loose_files(region)
     return found + archived_files(region.data_dir(), found) if found is not None else []
+
+
+@functools.lru_cache(maxsize=4)
+def _tgc_file(path, inner):
+    """A file of a .tgc's own disc (kept: RELS.arc is read once for all the modules in it)."""
+    return tgc.read_file(path, inner)
+
+
+def _rarc_rels(path, inner, off, size):
+    """The .rel files in an archive on a .tgc's own disc, if it is an uncompressed RARC
+    archive whose names include ".rel" (looked at from its header and names alone: the many
+    model and stage archives are passed over without being read whole), else []."""
+    with open(path, 'rb') as fp:
+        fp.seek(off)
+        head = fp.read(0x40)
+        if size < 0x40 or not rarc.is_rarc(head):
+            return []
+        str_size, str_off = struct.unpack_from('>2I', head, 0x30)
+        fp.seek(off + 0x20 + str_off)
+        if b'.rel\0' not in fp.read(min(str_size, size)):
+            return []
+    return sorted(p for p in rarc.files(_tgc_file(path, inner)) if p.lower().endswith('.rel'))
+
+
+def program_files(region):
+    """The .rel files on the own disc of another program's .tgc, as "<.tgc path>><path>"
+    (install-relative), and those in its RARC archives, as "<.tgc path>><archive>:<path>": the
+    modules that program links while it runs (the Wind Waker demo on Zelda: Collector's Edition
+    has 234 in rels/ and 180 in RELS.arc, all Yaz0-compressed). A program in a .dol or .elf
+    shares the release's disc and has none of its own."""
+    src = region.source_file()
+    if not src:
+        return []
+    container = os.path.relpath(src, region.data_dir()).replace(os.sep, '/')
+    own = tgc.files(src)
+    out = [f'{container}>{p}' for p in sorted(own) if p.lower().endswith('.rel')]
+    for p, (off, size) in sorted(own.items()):
+        if p.lower().endswith('.arc'):
+            out += [f'{container}>{p}:{m}' for m in _rarc_rels(src, p, off, size)]
+    return out
 
 
 def loose_files(region):
@@ -213,6 +274,8 @@ def loose_files(region):
 def cname(path):
     """A module's name: its file name without .rel (made unique with its folder if needed);
     one inside an archive: the archive's name and its index (common2_18)."""
+    if '>' in path:   # on a .tgc's own disc (in an archive there): its own name
+        return os.path.splitext(os.path.basename(path.split('>', 1)[1].split(':')[-1]))[0]
     name, _, inner = path.partition(':')
     stem = os.path.splitext(os.path.basename(name))[0]
     return f'{stem}_{inner}' if inner else stem
@@ -220,6 +283,8 @@ def cname(path):
 
 def long_name(path):
     """The name with the folders in it, for two modules whose cname is the same."""
+    if '>' in path:
+        return path.split('>', 1)[1].rsplit('.', 1)[0].replace('/', '_').replace(':', '_').replace('.', '_')
     name, _, inner = path.partition(':')
     stem = name.rsplit('.', 1)[0].replace('/', '_')
     return f'{stem}_{inner}' if inner else stem

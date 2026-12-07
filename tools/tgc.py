@@ -6,7 +6,10 @@ table and main program), or an .elf turned into a DOL (its loadable segments).
   python tools/tgc.py <file.tgc|file.dol|file.elf> [<out.dol>]
   python tools/tgc.py --help
 
-Prints the program's sections and entry point; with <out.dol>, writes the DOL there.
+  python tools/tgc.py --files <file.tgc>
+
+Prints the program's sections and entry point; with <out.dol>, writes the DOL there. --files
+lists the files of the .tgc's own disc (its file table), with their sizes.
 tools/regions.py (Executable) uses program_of() for a release's other programs (every
 .dol/.tgc/.elf on the disc that is a program, recipe "executables", and the ones the runtime
 noted), which are recompiled like releases of their own; text_hash() tells copies apart.
@@ -48,6 +51,50 @@ def dol_of(path):
         data = fp.read(size)
     if len(data) != size:
         raise ValueError(f'{path}: the DOL at {dol_off:#x} is cut off ({len(data)} of {size} bytes)')
+    return data
+
+
+def files(path):
+    """The files of a .tgc's own disc, as {path: (offset in the .tgc file, size)} ('/' between
+    folders, as the file table has them); {} for a file that isn't a .tgc. The file table gives
+    "virtual" offsets (where the file would be on a disc of its own); the file is at
+    offset - virtual file area offset (0x34) + file area offset (0x24), as Dolphin's
+    DiscIO/TGCBlob.cpp works it out."""
+    with open(path, 'rb') as fp:
+        head = fp.read(0x38)
+        if len(head) < 0x38 or struct.unpack_from('>I', head, 0)[0] != TGC_MAGIC:
+            return {}
+        fst_off, fst_size = struct.unpack_from('>2I', head, 0x10)
+        area, virt = struct.unpack_from('>I', head, 0x24)[0], struct.unpack_from('>I', head, 0x34)[0]
+        fp.seek(fst_off)
+        fst = fp.read(fst_size)
+    # the usual GameCube file table: 12-byte entries (entry 0: the root, its "size" is the
+    # count), then the names; a folder entry's size is the index after its last entry
+    count = struct.unpack_from('>I', fst, 8)[0]
+    names = count * 12
+    out, folders = {}, []   # folders: (path, index after its last entry)
+    for i in range(1, count):
+        word, off, size = struct.unpack_from('>3I', fst, i * 12)
+        while folders and i >= folders[-1][1]:
+            folders.pop()
+        start = names + (word & 0xFFFFFF)
+        name = fst[start:fst.index(b'\0', start)].decode('latin-1')
+        full = '/'.join([f for f, _ in folders] + [name])
+        if word >> 24:
+            folders.append((name, size))
+        else:
+            out[full] = (off - virt + area, size)
+    return out
+
+
+def read_file(path, inner):
+    """The bytes of file `inner` (a path from files()) of a .tgc's own disc."""
+    off, size = files(path)[inner]
+    with open(path, 'rb') as fp:
+        fp.seek(off)
+        data = fp.read(size)
+    if len(data) != size:
+        raise ValueError(f'{path}: {inner} is cut off ({len(data)} of {size} bytes)')
     return data
 
 
@@ -187,6 +234,10 @@ def describe(dol):
 def main(argv):
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
+        return 0
+    if argv[0] == '--files':
+        for name, (off, size) in sorted(files(argv[1]).items()):
+            print(f'{off:#010x} {size:9,} {name}')
         return 0
     dol = program_of(argv[0])
     if dol is None:

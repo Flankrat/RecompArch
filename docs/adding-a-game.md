@@ -80,6 +80,14 @@ that program's functions and game addresses (`Region_UseCode`) and retires the o
 program's threads (`Threads_ProgramSwitched`). A program none of the builds matches is
 interpreted.
 
+A program in a `.tgc` has a disc of its own inside the file (its own file table): the `.rel`
+modules on it are recompiled for any load address with the program (`tools/rel_modules.py`
+`program_files`), Yaz0-compressed ones decompressed (`tools/yaz0.py`), and those in its
+uncompressed RARC archives too (`tools/rarc.py`; The Wind Waker keeps most of its modules in
+`RELS.arc`). The demo of The Wind Waker on Zelda: Collector's Edition has 415. When the runtime
+switches to a program it also switches to that program's modules (`runtime/cpu/cpu.cpp`
+`UseModules`).
+
 ## The install, the staged main.dol and Gecko codes
 
 The installed disc (`game/<game ID>/`) is never changed by the tools; the runtime reads the

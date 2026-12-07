@@ -59,6 +59,9 @@
 - [x] Xbox 360 / Xbox games' controllers through the hub's mappings (the pad bridge,
       cores/bridge/recomparch_pad_bridge.h), Windows
 - [x] One exe for the USA (RENE8P), Europe (RENP8P) and Japan (RENJ8P) discs (see "Releases")
+- [x] Other programs on a disc recompiled with their own modules: the Wind Waker demo on Zelda:
+      Collector's Edition runs its 415 modules (rels/ and RELS.arc on its .tgc, Yaz0) recompiled
+      (was interpreted)
 
 ## To revisit
 
