@@ -18,11 +18,18 @@
 // it keeps pace). Each command goes to it, and its answer is taken once the time the real
 // cable would take has passed: the transfer stays started (TSTART) until then, as Dolphin's
 // "SITransferPending".
+//
+// Or the integrated GBA (controller type "gba_emu"): Dolphin's CSIDevice_GBAEmu
+// (SI_DeviceGBAEmu.cpp), a GBA emulated in the program with mGBA (hw/gba_core.h), driven the same
+// way: each command goes to it with the console's time, and its answer is taken after the
+// transfer time; between commands it is kept in step about every millisecond.
 #include "hw.h"
 #include "../config.h"
 #include "../input/pad_status.h"
 #include "../input/gc_adapter.h"
 #include "../input/gc_mapping.h"
+#include "../input/gba_mapping.h"
+#include "gba_core.h"
 #include "../log.h"
 #include "../platform/input.h"
 #include "../platform/net.h"
@@ -153,6 +160,7 @@ struct GbaLink
         if (!clock && !(clock = NextFrom(s_waitingClocks))) return;
         const uint64_t now = Timebase_Now();
         uint64_t slice = lastSlice == 0 ? TB_FREQ / 60 : now - lastSlice;
+        if (slice > TB_FREQ) slice = TB_FREQ / 60;   // (the game set its time base: a jump, not time passed)
         lastSlice = now;
         const uint32_t t = (uint32_t)(slice * 16777216 / TB_FREQ);
         const uint8_t b[4] = { (uint8_t)(t >> 24), (uint8_t)(t >> 16), (uint8_t)(t >> 8), (uint8_t)t };
@@ -242,6 +250,97 @@ GbaLink s_gba[4];
 int s_evtTransfer = -1;   // "SI transfer pending": a GBA transfer asks again
 
 bool IsGba(int ch) { return g_config.controllerType[ch & 3] == 6; }
+bool IsGbaEmu(int ch) { return g_config.controllerType[ch & 3] == 7; }
+
+// ---- the integrated GBA (Dolphin's CSIDevice_GBAEmu)
+
+// how often a GBA is brought up to the console's time between commands: a millisecond
+uint64_t GbaSyncInterval() { return TB_FREQ / 1000; }
+int s_evtGbaSync[4] = { -1, -1, -1, -1 };
+
+struct GbaEmuLink
+{
+    int port = 0;
+    GbaCore* core = nullptr;
+    enum { SendCommand, WaitTransferTime, ReceiveResponse } next = SendCommand;
+    uint8_t lastCmd = 0;
+    uint64_t sent = 0;
+    uint16_t keys = 0;   // the GBA's buttons, as the last poll found them
+
+    // the port's GBA, started the first time (Dolphin starts it with the device), and its
+    // millisecond sync scheduled
+    bool Ensure()
+    {
+        if (core) return true;
+        core = GbaCores::Get(port, Timebase_Now());
+        if (!core) return false;
+        Sched_ScheduleIn(s_evtGbaSync[port], GbaSyncInterval());
+        return true;
+    }
+
+    // Dolphin's OnEvent: the GBA runs up to now (+ ahead: the transfer time of another GBA's
+    // command), and the next sync is scheduled
+    void OnSync(uint64_t ahead)
+    {
+        if (!core) return;
+        core->SyncJoybus(Timebase_Now() + ahead, keys);
+        Sched_ScheduleIn(s_evtGbaSync[port], ahead + GbaSyncInterval());
+    }
+
+    // Dolphin's CSIDevice_GBAEmu::RunBuffer: >0 the answer's length, 0 not yet, -1 no answer
+    int Run(uint8_t* buf);
+};
+GbaEmuLink s_gbaEmu[4];
+
+template <int P> void GbaSyncEvent(uint64_t userdata, int64_t) { s_gbaEmu[P].OnSync(userdata); }
+
+void RegisterGbaSync()
+{
+    if (s_evtGbaSync[0] >= 0) return;
+    s_evtGbaSync[0] = Sched_RegisterEvent("GBA1 sync", GbaSyncEvent<0>);
+    s_evtGbaSync[1] = Sched_RegisterEvent("GBA2 sync", GbaSyncEvent<1>);
+    s_evtGbaSync[2] = Sched_RegisterEvent("GBA3 sync", GbaSyncEvent<2>);
+    s_evtGbaSync[3] = Sched_RegisterEvent("GBA4 sync", GbaSyncEvent<3>);
+    for (int i = 0; i < 4; i++) s_gbaEmu[i].port = i;
+}
+
+int GbaEmuLink::Run(uint8_t* buf)
+{
+    if (!Ensure()) return -1;
+    switch (next)
+    {
+    case SendCommand:
+    {
+        lastCmd = buf[0];
+        sent = Timebase_Now();
+        const uint64_t transfer = GbaTransferTime(lastCmd);
+        core->SendJoybusCommand(sent, transfer, buf, keys);
+        // this GBA's next sync after the transfer; the other integrated GBAs brought up to the
+        // end of the transfer at once, so all stay in step (as Dolphin)
+        Sched_Cancel(s_evtGbaSync[port]);
+        Sched_ScheduleIn(s_evtGbaSync[port], transfer + GbaSyncInterval());
+        for (int i = 0; i < 4; i++)
+        {
+            if (i == port || !IsGbaEmu(i) || !s_gbaEmu[i].core) continue;
+            Sched_Cancel(s_evtGbaSync[i]);
+            Sched_ScheduleIn(s_evtGbaSync[i], 0, transfer);
+        }
+        next = WaitTransferTime;
+        [[fallthrough]];
+    }
+    case WaitTransferTime:
+        if (Timebase_Now() - sent < GbaTransferTime(lastCmd)) return 0;
+        next = ReceiveResponse;
+        [[fallthrough]];
+    case ReceiveResponse:
+    {
+        next = SendCommand;
+        const int n = core->GetJoybusResponse(buf);
+        return n == 0 ? -1 : n;
+    }
+    }
+    return -1;
+}
 
 bool Connected(int ch)
 {
@@ -359,10 +458,19 @@ void RunTransfer()
 {
     if (!(s_comcsr & CSR_TSTART)) return;
     int ch = (s_comcsr >> 1) & 3;
-    if (IsGba(ch))
+    if (IsGba(ch) || IsGbaEmu(ch))
     {
-        StartGbaWaiter();
-        int got = s_gba[ch].Run(s_buf);
+        int got;
+        if (IsGbaEmu(ch))
+        {
+            RegisterGbaSync();
+            got = s_gbaEmu[ch].Run(s_buf);
+        }
+        else
+        {
+            StartGbaWaiter();
+            got = s_gba[ch].Run(s_buf);
+        }
         if (got == 0)
         {
             if (s_evtTransfer < 0)
@@ -370,8 +478,16 @@ void RunTransfer()
                     RunTransfer();
                     UpdateInterrupts();
                 });
-            Sched_ScheduleIn(s_evtTransfer, std::max<uint64_t>(GbaTransferTime(s_gba[ch].lastCmd), 1));
+            const uint8_t cmd = IsGbaEmu(ch) ? s_gbaEmu[ch].lastCmd : s_gba[ch].lastCmd;
+            Sched_ScheduleIn(s_evtTransfer, std::max<uint64_t>(GbaTransferTime(cmd), 1));
             return;
+        }
+        // (the log: the first time each port's GBA answers, with its ID)
+        static bool told[4] = {};
+        if (got >= 3 && !told[ch] && (s_buf[0] == 0x00 || s_buf[0] == 0x04))
+        {
+            told[ch] = true;
+            LOG_INFO("GBA link: the GBA in port {} answers (ID {:02x}{:02x}, status {:02x})", ch + 1, s_buf[0], s_buf[1], s_buf[2]);
         }
         FinishTransfer(ch, got);
         return;
@@ -406,10 +522,12 @@ void SI_Poll()
 {
     for (int ch = 0; ch < 4; ch++)
     {
-        if (IsGba(ch))
+        if (IsGba(ch) || IsGbaEmu(ch))
         {
             // a GBA has no answer to polling (Dolphin's DataResponse::NoData): error
-            // status, but nobody missing
+            // status, but nobody missing. The integrated GBA's buttons are read now (Dolphin's
+            // CSIDevice_GBAEmu::GetData).
+            if (IsGbaEmu(ch)) s_gbaEmu[ch].keys = GbaPad_Keys(ch);
             s_ch[ch].inHi |= 0xC0000000;
             continue;
         }
@@ -514,7 +632,16 @@ void SI_Init()
     // a GBA port: the link waits for GBAs from the start, as Dolphin's (the game asks what is in
     // each port once as it starts, and only a GBA connected by then is seen then)
     for (int ch = 0; ch < 4; ch++)
+    {
         if (IsGba(ch)) StartGbaWaiter();
+        // an integrated GBA starts with the game (Dolphin's device does), so it has booted by
+        // the time the game looks for it
+        if (IsGbaEmu(ch))
+        {
+            RegisterGbaSync();
+            s_gbaEmu[ch].Ensure();
+        }
+    }
 }
 
 // the DI registers are in hw/di.cpp

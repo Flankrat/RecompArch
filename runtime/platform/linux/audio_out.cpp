@@ -162,3 +162,32 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     SDL_PutAudioStreamData(s_spkStream[chan], st.data(), (int)(st.size() * sizeof(int16_t)));
     st.clear();
 }
+
+// ---------------------------------------------------------------- integrated GBAs
+// A stream of their own each (hw/gba_core.cpp), batched like the disc stream's.
+static SDL_AudioStream* s_gbaStream[4];
+static uint32_t s_gbaRate[4];
+static std::vector<int16_t> s_gbaStaging[4];
+
+void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+{
+    if (!s_device || port < 0 || port > 3 || sampleRate == 0) return;
+    if (!s_gbaStream[port] || s_gbaRate[port] != sampleRate)
+    {
+        if (s_gbaStream[port]) SDL_DestroyAudioStream(s_gbaStream[port]);
+        s_gbaStream[port] = MakeStream(2, (int)sampleRate);
+        s_gbaRate[port] = sampleRate;
+    }
+    if (!s_gbaStream[port]) return;
+    auto& st = s_gbaStaging[port];
+    for (uint32_t i = 0; i < frames * 2; i++) st.push_back((int16_t)(lr[i] * g_audioVolume));
+    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
+    if (st.size() / 2 < batch) return;
+    if (Batches(s_gbaStream[port], batch * 4) > 8)
+    {
+        st.clear();   // too much latency: drop this batch
+        return;
+    }
+    SDL_PutAudioStreamData(s_gbaStream[port], st.data(), (int)(st.size() * sizeof(int16_t)));
+    st.clear();
+}

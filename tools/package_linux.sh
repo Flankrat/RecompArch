@@ -45,6 +45,7 @@ stage() {   # stage <AppDir>: everything except the shader cache
     cp "$build/deps/zlib/src/recomp_zlib/LICENSE" "$lic/zlib.txt"
     cp "$build/deps/xz/src/recomp_lzma/COPYING.0BSD" "$lic/liblzma.txt"
     cp "$build/licenses/nlohmann-json-LICENSE.MIT.txt" "$lic/nlohmann-json.txt"
+    cp "$build/_deps/mgba-src/LICENSE" "$lic/mGBA.txt"   # (the integrated GBA's core: cmake/mgba.cmake)
 }
 
 if [ -z "$appdir" ]; then

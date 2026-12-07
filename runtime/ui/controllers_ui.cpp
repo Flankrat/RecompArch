@@ -5,6 +5,8 @@
 #include "controllers_ui.h"
 #include "../input/devices.h"
 #include "../input/gc_mapping.h"
+#include "../input/gba_mapping.h"
+#include "../platform/ui.h"
 #include "../input/mapping.h"
 #include "../input/wii_mapping.h"
 #include "../input/classic_mapping.h"
@@ -351,6 +353,15 @@ void MappingWindow()
     if (!open) CloseMapping();
 }
 
+void GbaSettings();   // (below)
+
+// a path as UTF-8 text
+std::string PathU8(const std::filesystem::path& p)
+{
+    const std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
 // The GameCube ports, as Dolphin's: each one's device (a controller made from this player's PC
 // controller, the real one in that port of a GameCube Controller Adapter for Wii U, or none;
 // config.ini controllerN, shared with the Wii Remotes below and the settings' Input tab)
@@ -382,7 +393,11 @@ void GameCubeSection()
         ImGui::SameLine(ImGui::GetFontSize() * 6);
         struct Choice { int value; const char* name; };
         std::vector<Choice> choices = { { 0, "Auto (by game)" }, { 1, "Standard Controller" },
-                                        { 5, "GameCube Adapter for Wii U" }, { 6, "GBA (TCP)" }, { 4, "None" } };
+                                        { 5, "GameCube Adapter for Wii U" }, { 6, "GBA (TCP)" },
+#ifdef RECOMP_HAS_MGBA
+                                        { 7, "GBA (Integrated)" },
+#endif
+                                        { 4, "None" } };
         // a player set to a Wii Remote keeps that choice listed
         if (type == 2) choices.push_back({ 2, "Wii Remote (emulated)" });
         if (type == 3) choices.push_back({ 3, "Real Wii Remote" });
@@ -408,6 +423,8 @@ void GameCubeSection()
                               "GameCube Adapter for Wii U: the real controller in port %d of the adapter, as it is.\n"
                               "GBA (TCP): a Game Boy Advance on a link cable, played in another emulator that connects "
                               "to this computer (mGBA: File > Connect to Dolphin; VBA-M: link type GameCube).\n"
+                              "GBA (Integrated): a Game Boy Advance emulated here (mGBA), shown under the game and "
+                              "played with this player's PC controller (Configure). It needs the GBA BIOS (below).\n"
                               "None: the game sees no controller in this port.",
                               i + 1, i + 1);
         ImGui::SameLine();
@@ -422,23 +439,77 @@ void GameCubeSection()
             ImGui::TextDisabled("(no controller)");
         else if (type == 6)
             ImGui::TextDisabled("(waits on TCP ports 54970 / 49420)");
+        else if (type == 7)
+            ImGui::TextDisabled("(%s)", g_config.gbaRom[i].empty() ? "no cartridge"
+                                                                   : PathU8(std::filesystem::u8path(g_config.gbaRom[i]).filename()).c_str());
         else if (type == 2 || type == 3)
             ImGui::TextDisabled("(a Wii Remote: below)");
         else
             ImGui::TextDisabled("(%s)", Mapping_Port(k, i).custom ? "own mapping" : "built-in mapping");
         ImGui::SameLine(ImGui::GetFontSize() * 29);
-        ImGui::BeginDisabled(type >= 2);
+        ImGui::BeginDisabled(type >= 2 && type != 7);
         if (ImGui::Button("Configure"))
         {
             CloseMapping();
-            s_mapKind = &k;
+            s_mapKind = type == 7 ? &GbaPad_Kind() : &k;   // (an integrated GBA: its own buttons)
             s_mapPort = i;
         }
         ImGui::EndDisabled();
         ImGui::PopID();
     }
+    GbaSettings();
     if (plugged)
         ImGui::TextDisabled("Adapter: switch it to Wii U mode; plug in both USB plugs for rumble.");
+    ImGui::PopID();
+}
+
+// The integrated GBAs' files (Dolphin's Config > GameCube > GBA): the BIOS they all boot, and the
+// cartridge in each port set to GBA (Integrated). Shown when a port is; a change takes effect
+// when the game next starts.
+void GbaSettings()
+{
+    bool any = false;
+    for (int i = 0; i < 4; i++) any |= g_config.controllerType[i] == 7;
+    if (!any) return;
+    ImGui::PushID("gba");
+    ImGui::Spacing();
+    ImGui::TextDisabled("Integrated GBA (Dolphin's, with mGBA): changes take effect when the game starts.");
+    auto row = [&](const char* label, std::string& value, const char* empty, bool bios) {
+        ImGui::PushID(label);
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%s", label);
+        ImGui::SameLine(ImGui::GetFontSize() * 6);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+        std::string shown = value.empty() ? empty : value;
+        ImGui::BeginDisabled();
+        ImGui::InputText("##path", shown.data(), shown.size() + 1, ImGuiInputTextFlags_ReadOnly);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Browse..."))
+        {
+            std::filesystem::path picked;
+            if (Dialog_PickGbaFile(picked, bios ? "Choose the GBA BIOS" : std::string(label) + ": choose a GBA ROM", bios))
+            {
+                value = PathU8(picked);
+                Config_Save();
+                HubGame_SettingsChanged();
+            }
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(value.empty());
+        if (ImGui::Button("Clear"))
+        {
+            value.clear();
+            Config_Save();
+            HubGame_SettingsChanged();
+        }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    };
+    row("BIOS", g_config.gbaBios, "gba/gba_bios.bin (next to the settings)", true);
+    for (int i = 0; i < 4; i++)
+        if (g_config.controllerType[i] == 7)
+            row(std::format("GBA {} ROM", i + 1).c_str(), g_config.gbaRom[i], "(no cartridge: boots to the BIOS)", false);
     ImGui::PopID();
 }
 
@@ -505,6 +576,7 @@ void WiiSection()
         if (type == 1) choices.insert(choices.begin() + 1, { 1, "GameCube controller" });
         if (type == 5) choices.insert(choices.begin() + 1, { 5, "GameCube Adapter" });
         if (type == 6) choices.insert(choices.begin() + 1, { 6, "GBA (TCP)" });
+        if (type == 7) choices.insert(choices.begin() + 1, { 7, "GBA (Integrated)" });
         const char* current = "?";
         for (const Choice& c : choices)
             if (c.value == type) current = c.name;
@@ -669,11 +741,13 @@ void ControllersUI_OpenFreeLook()
 
 void ControllersUI_Draw(bool* open)
 {
-    // test aids: RECOMP_UI_GCMAP / RECOMP_UI_WIIMAP / RECOMP_UI_CLASSICMAP / RECOMP_UI_XBOXMAP=<1-4> open that port's mapping window
+    // test aids: RECOMP_UI_GCMAP / RECOMP_UI_WIIMAP / RECOMP_UI_CLASSICMAP / RECOMP_UI_XBOXMAP / RECOMP_UI_GBAMAP=<1-4>
+    // open that port's mapping window
     static bool once = [] {
         if (const char* v = getenv("RECOMP_UI_GCMAP")) { s_mapKind = &GcPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (const char* v = getenv("RECOMP_UI_WIIMAP")) { s_mapKind = &Wiimote_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (const char* v = getenv("RECOMP_UI_XBOXMAP")) { s_mapKind = &XboxPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
+        if (const char* v = getenv("RECOMP_UI_GBAMAP")) { s_mapKind = &GbaPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (getenv("RECOMP_UI_HOTKEYS")) ControllersUI_OpenHotkeys();
         if (getenv("RECOMP_UI_FREELOOKMAP")) ControllersUI_OpenFreeLook();
         if (const char* v = getenv("RECOMP_UI_CLASSICMAP")) { s_mapKind = &Classic_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }

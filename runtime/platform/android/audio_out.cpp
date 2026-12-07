@@ -48,7 +48,7 @@ struct Source
 };
 
 std::mutex s_lock;
-Source s_sources[6];   // 0 DSP, 1 disc stream, 2-5 Wii Remote speakers
+Source s_sources[10];   // 0 DSP, 1 disc stream, 2-5 Wii Remote speakers, 6-9 integrated GBAs
 std::atomic<AAudioStream*> s_stream{ nullptr };   // null while it is being reopened
 bool s_enabled = false;                           // the first open worked: sources are queued
 std::mutex s_openLock;                            // opening / closing the stream
@@ -258,4 +258,10 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     if (!s_enabled || chan < 0 || chan > 3) return;
     // (the SDK sets the speaker to 4-bit ADPCM at 6000 Hz)
     Push(s_sources[2 + chan], pcm, samples, 1, 6000, g_speakerVolume * g_audioVolume);
+}
+
+void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+{
+    if (!s_enabled || port < 0 || port > 3 || sampleRate == 0) return;
+    Push(s_sources[6 + port], lr, frames, 2, sampleRate, g_audioVolume);
 }

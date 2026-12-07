@@ -10,3 +10,6 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate);
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate);
 // Mono s16 PCM decoded from a Wii Remote speaker stream (one voice per remote).
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples);
+// Stereo s16 (left, right; host order) from the integrated GBA in a port (hw/gba_core.cpp) at
+// `sampleRate`, mixed with the game's. Called from that GBA's own thread.
+void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate);

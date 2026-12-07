@@ -727,6 +727,12 @@ include(cmake/postprocess_shaders.cmake)
 # Dolphin's graphics mods, built in (graphic_mods.inc, for gx/graphics_mods.cpp)
 include(cmake/graphic_mods.cmake)
 target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
+# mGBA, for the integrated GBA (hw/gba_core.cpp); not in the Android app yet (cmake/mgba.cmake)
+if(NOT ANDROID)
+    include(cmake/mgba.cmake)
+    target_link_libraries(RecompArch PRIVATE mgba)
+    target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
+endif()
 # A development build also builds the library of each game whose code is in generated/,
 # into <out>/game_code/ where the program looks for it, with the same script the launcher
 # uses on a player's PC (tools/build_game_dll.py: Visual Studio's or the PATH's clang).
@@ -851,6 +857,12 @@ add_custom_command(TARGET RecompArch POST_BUILD
     # (the Apache-2.0 xdelta3's licence from older builds: that version isn't in the program any more)
     COMMAND ${CMAKE_COMMAND} -E rm -f ${RECOMP_OUT_DIR}/licenses/xdelta3-LICENSE.txt
     VERBATIM)
+# mGBA's licence (MPL-2.0), with the program that has it in (cmake/mgba.cmake)
+if(RECOMP_MGBA_LICENSE)
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_MGBA_LICENSE} ${RECOMP_OUT_DIR}/licenses/mGBA-LICENSE.txt
+        VERBATIM)
+endif()
 if(NOT ANDROID)   # (not in the Android library)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${sdl3_SOURCE_DIR}/LICENSE.txt ${RECOMP_OUT_DIR}/licenses/SDL3-LICENSE.txt

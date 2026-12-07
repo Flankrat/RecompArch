@@ -804,8 +804,8 @@ void InputTab(SettingsHost host)
     bool readsPad = g_gameAddrs ? GameAddr(GA::PADRead) != 0 : true;
     bool gcPad = UiGameCube() || (UiWii() && readsPad);
     bool wiiRemote = UiWii();
-    int types[7], n = 0;
-    const char* typeNames[7];
+    int types[8], n = 0;
+    const char* typeNames[8];
     auto offer = [&](int id, const char* name) { types[n] = id; typeNames[n++] = name; };
     // Auto: as Gamepad_Type (input/pad_hle.cpp): a Wii game's is a Wii Remote unless its
     // recipe says players use a GameCube controller
@@ -816,6 +816,9 @@ void InputTab(SettingsHost host)
         offer(1, "GameCube controller");
         offer(5, "GameCube Adapter for Wii U");
         if (UiGameCube()) offer(6, "GBA (TCP)");
+#ifdef RECOMP_HAS_MGBA
+        if (UiGameCube()) offer(7, "GBA (Integrated)");
+#endif
     }
     if (wiiRemote)
     {
@@ -829,7 +832,8 @@ void InputTab(SettingsHost host)
                 "controller in this port of the adapter, as it is (Auto uses it too when one is plugged in).";
     if (UiGameCube())
         help += " GBA (TCP): a Game Boy Advance on a link cable, played in another emulator that connects to this "
-                "computer (mGBA: File > Connect to Dolphin; VBA-M: link type GameCube).";
+                "computer (mGBA: File > Connect to Dolphin; VBA-M: link type GameCube). GBA (Integrated): a GBA emulated "
+                "here (mGBA), shown under the game; its BIOS and cartridge are set in Options > Controllers.";
     if (wiiRemote)
         help += " Wii Remote (emulated): a Wii Remote with Nunchuk made from this controller, motion from the sticks. "
                 "Real Wii Remote: an actual remote, connected in Options > Controllers, paired in the system's Bluetooth "

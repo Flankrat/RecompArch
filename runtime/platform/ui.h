@@ -48,6 +48,8 @@ bool Dialog_PickKeyFile(std::filesystem::path& out, const std::string& title);
 bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title);
 // Asks for a GameCube save or memory card file to import (save_import.h), with this title
 bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title);
+// Asks for a GBA ROM or BIOS file (the integrated GBA: hw/gba_core.h), with this title
+bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bool bios);
 
 // Progress of a long operation, with a way to cancel it.
 class ProgressDialog

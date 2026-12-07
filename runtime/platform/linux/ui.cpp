@@ -221,6 +221,13 @@ bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title)
     return PickFile(out, filters, 2, title.c_str(), "Copy the .gci files into the game's nand/memcard folder instead.");
 }
 
+bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bool bios)
+{
+    static const SDL_DialogFileFilter roms[] = { { "Game Boy Advance ROMs", "gba;gbc;gb;agb;cgb;sgb;mb" }, { "All files", "*" } };
+    static const SDL_DialogFileFilter biosFiles[] = { { "GBA BIOS", "bin;rom" }, { "All files", "*" } };
+    return PickFile(out, bios ? biosFiles : roms, 2, title.c_str(), "Type its path into config.ini's [GBA] section instead.");
+}
+
 // A small window with two lines of text, a progress bar and a Cancel button.
 namespace
 {

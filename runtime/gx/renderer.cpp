@@ -32,6 +32,7 @@
 #include "freelook.h"
 #include "graphics_mods.h"
 #include "../hw/hw.h"
+#include "../hw/gba_core.h"
 #include <optional>
 #include "../log.h"
 #include "../platform/platform.h"
@@ -3285,6 +3286,7 @@ static void CountShown()
 static GfxTexture* s_xfbTex = nullptr;
 static GfxTexture* s_xfbTexR = nullptr;   // stereoscopic 3D: the right eye's
 static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right);
+static GfxTexture* GbaOverlay(GfxTexture* shown);
 int g_screenshotEvery = 0;   // frames between automatic screenshots (0 = off)
 uint32_t g_screenshotStart = 0;
 
@@ -3391,7 +3393,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     Gfx_UpdateTexture(s_ramXfbTex, rgba.data(), w * 4);
     gxstats::Count(GxCount::TexturesUploaded);
     // (as a frame the GPU drew: the XFB copy below; in stereo the same picture for both eyes)
-    s_shownTex = StereoPresent(s_ramXfbTex, s_otherEFB.color ? s_ramXfbTex : nullptr);
+    s_shownTex = GbaOverlay(StereoPresent(s_ramXfbTex, s_otherEFB.color ? s_ramXfbTex : nullptr));
     Gfx_Present(s_shownTex, 0, 0, 1, 1, 1);
     g_framesPresented++;
     CountShown();
@@ -3672,7 +3674,7 @@ static void DoEFBCopy()
         // the post-processing shader and colour correction (postprocess.h): on what is shown and
         // in every kind of screenshot, as Dolphin's; in stereo the two eyes' pictures put together
         // first (StereoPresent)
-        s_shownTex = StereoPresent(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
+        s_shownTex = GbaOverlay(StereoPresent(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr));
         Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
         g_framesPresented++;
         CountShown();
@@ -3939,6 +3941,66 @@ static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right)
         DrawQuad(s_blitPS, cb, GfxWrite_All, false, eye ? right : left, nullptr);
     }
     return PostProcess_Apply(s_stereoOut);
+}
+
+// The integrated GBAs' screens (hw/gba_core.h), drawn over the picture along its bottom edge,
+// left to right by port, each a third of the picture's height (smaller when they wouldn't fit
+// side by side). Dolphin shows each in a window of its own; here they share the game's, which
+// also puts them in screenshots and TAS shots. With no integrated GBA running: the picture as it is.
+static GfxTexture* s_gbaOut = nullptr;
+static GfxTexture* s_gbaTex[4] = {};
+static uint64_t s_gbaSerial[4] = {};
+static GfxTexture* GbaOverlay(GfxTexture* shown)
+{
+    static std::vector<GbaCores::Frame> frames;
+    if (!shown || !s_blitPS || !GbaCores::Frames(frames)) return shown;
+    if (!s_gbaOut || s_gbaOut->w != shown->w || s_gbaOut->h != shown->h)
+    {
+        Gfx_Release(s_gbaOut);
+        s_gbaOut = Gfx_CreateTexture(shown->w, shown->h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+        if (!s_gbaOut) return shown;
+    }
+    const float w = (float)shown->w, h = (float)shown->h;
+    UtilCB cb{};
+    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+    cb.uv[0] = 0; cb.uv[1] = 0; cb.uv[2] = 1; cb.uv[3] = 1;
+    // (the picture first: the GBAs go over a copy of it, so the XFB itself is left alone)
+    SetTarget(s_gbaOut, nullptr);
+    Gfx_SetViewport(0, 0, w, h);
+    Gfx_SetScissor(0, 0, (int)w, (int)h);
+    DrawQuad(s_blitPS, cb, GfxWrite_All, false, shown, nullptr);
+    const float margin = std::max(4.0f, h / 100);
+    const int n = (int)frames.size();
+    for (int i = 0; i < n; i++)
+    {
+        const GbaCores::Frame& f = frames[i];
+        if (!f.width || !f.height) continue;
+        GfxTexture*& t = s_gbaTex[f.port & 3];
+        if (!t || t->w != f.width || t->h != f.height)
+        {
+            Gfx_Release(t);
+            t = Gfx_CreateTexture(f.width, f.height, 1, GfxFormat::RGBA8, 0);
+            s_gbaSerial[f.port & 3] = ~0ull;
+            if (!t) continue;
+        }
+        if (s_gbaSerial[f.port & 3] != f.serial)
+        {
+            Gfx_UpdateTexture(t, f.rgba.data(), f.width * 4);
+            s_gbaSerial[f.port & 3] = f.serial;
+        }
+        const float aspect = (float)f.width / (float)f.height;
+        float gh = h / 3;
+        float gw = gh * aspect;
+        const float fit = (w - margin * (n + 1)) / n;   // (side by side, all of them)
+        if (gw > fit)
+        {
+            gw = fit;
+            gh = gw / aspect;
+        }
+        Gfx_SetViewport(margin + i * (gw + margin), h - margin - gh, gw, gh);
+        DrawQuad(s_blitPS, cb, GfxWrite_All, false, t, nullptr);
+    }
+    return s_gbaOut;
 }
 
 // Stereoscopic 3D turned on, off or to another mode (or the EFB made again: ResizeEFB): the

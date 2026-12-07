@@ -260,6 +260,13 @@ bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title)
     return PickFile(out, filters, 2, Widen(title));
 }
 
+bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bool bios)
+{
+    COMDLG_FILTERSPEC roms[] = { { L"Game Boy Advance ROMs", L"*.gba;*.gbc;*.gb;*.agb;*.cgb;*.sgb;*.mb" }, { L"All files", L"*.*" } };
+    COMDLG_FILTERSPEC biosFiles[] = { { L"GBA BIOS", L"*.bin;*.rom" }, { L"All files", L"*.*" } };
+    return PickFile(out, bios ? biosFiles : roms, 2, Widen(title));
+}
+
 struct ProgressImpl
 {
     ComScope com;

@@ -215,3 +215,51 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
     xb.pAudioData = (const BYTE*)fl.back().data();
     s_spkVoice[chan]->SubmitSourceBuffer(&xb);
 }
+
+// ---------------------------------------------------------------- integrated GBAs
+// A voice of their own each (hw/gba_core.cpp), batched like the disc stream's.
+static IXAudio2SourceVoice* s_gbaVoice[4];
+static uint32_t s_gbaRate[4];
+static std::vector<int16_t> s_gbaStaging[4];
+static std::deque<std::vector<int16_t>> s_gbaInFlight[4];
+
+void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+{
+    if (!s_xa || port < 0 || port > 3 || sampleRate == 0) return;
+    IXAudio2SourceVoice*& v = s_gbaVoice[port];
+    if (!v || s_gbaRate[port] != sampleRate)
+    {
+        if (v) v->DestroyVoice();
+        v = nullptr;
+        s_gbaInFlight[port].clear();
+        WAVEFORMATEX wf{};
+        wf.wFormatTag = WAVE_FORMAT_PCM;
+        wf.nChannels = 2;
+        wf.nSamplesPerSec = sampleRate;
+        wf.wBitsPerSample = 16;
+        wf.nBlockAlign = 4;
+        wf.nAvgBytesPerSec = sampleRate * 4;
+        if (FAILED(s_xa->CreateSourceVoice(&v, &wf))) { v = nullptr; return; }
+        v->Start();
+        s_gbaRate[port] = sampleRate;
+    }
+    auto& st = s_gbaStaging[port];
+    for (uint32_t i = 0; i < frames * 2; i++) st.push_back((int16_t)(lr[i] * g_audioVolume));
+    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
+    if (st.size() / 2 < batch) return;
+    XAUDIO2_VOICE_STATE vs;
+    v->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+    auto& fl = s_gbaInFlight[port];
+    while (fl.size() > vs.BuffersQueued) fl.pop_front();
+    if (vs.BuffersQueued > 8)
+    {
+        st.clear();   // too much latency: drop this batch
+        return;
+    }
+    fl.push_back(std::move(st));
+    st.clear();
+    XAUDIO2_BUFFER xb{};
+    xb.AudioBytes = (UINT32)(fl.back().size() * sizeof(int16_t));
+    xb.pAudioData = (const BYTE*)fl.back().data();
+    v->SubmitSourceBuffer(&xb);
+}

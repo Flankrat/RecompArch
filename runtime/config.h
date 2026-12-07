@@ -171,6 +171,8 @@ struct Config
     // GameCube controller).
     // 6 a Game Boy Advance on a link cable: another emulator connected over TCP (hw/si.cpp;
     // Dolphin's "GBA (TCP)"); the player's PC controller then drives nothing in this port.
+    // 7 the integrated GBA: a GBA emulated in the program (hw/gba_core.h, Dolphin's "GBA
+    // (Integrated)"), played with this player's PC controller (input/gba_mapping.h).
     // One device each, so a controller never counts as two players.
     int controllerType[4] = { 0, 0, 0, 0 };
     // a mapping profile (Options > Controllers, profiles/<kind>/<name>.ini) each player's
@@ -198,11 +200,16 @@ struct Config
     std::string dataDir;
     std::string isoPath;
     std::string modsDir;   // empty: mods/ next to the exe or game/mods
+    // [GBA]: the integrated GBA (controller type 7; hw/gba_core.h, Dolphin's [GBA] settings): the GBA
+    // BIOS (empty: <user>/gba/gba_bios.bin) and the cartridge ROM in each port's GBA (empty: none,
+    // the GBA boots to its BIOS and waits for the program the game sends it)
+    std::string gbaBios;
+    std::string gbaRom[4];
 };
 
 extern Config g_config;
 
-extern const char* const kControllerTypes[7];   // config.ini names of Config::controllerType
+extern const char* const kControllerTypes[8];   // config.ini names of Config::controllerType
 extern const char* const kBindActions[12];
 extern const char* const kShaderModes[4];   // config.ini shader_mode values
 extern const char* const kEfbCopyModes[3];  // config.ini efb_copies values
