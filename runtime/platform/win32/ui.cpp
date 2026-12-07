@@ -127,20 +127,6 @@ void UiWindow_KeepResponding()
     }
 }
 
-void UiWindow_PlaceChild(void* child, int x, int y, int w, int h)
-{
-    // (another process's window: SetWindowPos works across processes for a child window;
-    // no activation, so the keyboard stays where it is. ASYNCWINDOWPOS: posted to the game's
-    // window thread instead of waiting for it, so a game window that is busy for a moment
-    // can't stop the hub's window from answering too)
-    if (!child || !IsWindow((HWND)child)) return;
-    if (w <= 0 || h <= 0)
-        SetWindowPos((HWND)child, nullptr, 0, 0, 0, 0,
-                     SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-    else
-        SetWindowPos((HWND)child, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-}
-
 namespace
 {
 bool s_launcherFullscreen = false;

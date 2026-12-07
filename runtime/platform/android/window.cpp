@@ -46,8 +46,6 @@ void Android_SetSurface(ANativeWindow* window)
     LOG_INFO("Android: game surface {}", window ? "ready" : "gone");
 }
 
-void Window_SetParent(void*) {}
-
 // Waits for the app's surface (the game's activity makes it as it opens)
 bool Window_Create(int, int, bool)
 {

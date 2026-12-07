@@ -232,11 +232,9 @@ int main(int argc, char** argv)
         // sit unseen behind the hub's window, the game frozen until it was answered, and
         // nothing offered to send)
         else if (a == "--hub-child") { hubChild = true; skipLauncher = true; g_noMessageBox = true; }
-        // render inside the hub's window (its handle; platform/window.h Window_SetParent)
-        else if (a == "--parent" && i + 1 < argc) Window_SetParent((void*)(uintptr_t)strtoull(argv[++i], nullptr, 10));
-        // ...through textures shared with the hub instead of a window inside it (platform/embed.h;
-        // with --parent too, which then only routes fullscreen and keep-on-top to the hub). If
-        // the hub's block isn't there, the game's window goes inside the hub's as before.
+        // render inside the hub's window, through textures shared with it (platform/embed.h); our
+        // fullscreen and keep-on-top requests go to the hub. If the hub's block isn't there, the
+        // game plays in a window of its own.
         else if (a == "--embed" && i + 1 < argc)
         {
             EmbedShared* block = nullptr;

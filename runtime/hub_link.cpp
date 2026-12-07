@@ -123,16 +123,9 @@ void Thread()
     using namespace std::chrono;
     auto nextState = steady_clock::now(), nextRemotes = steady_clock::now();
     std::string lastScan;
-    bool windowSent = false;
     for (;;)
     {
         for (const std::string& cmd : Platform_ParentLines()) Command(cmd);
-        // our window, once it exists: inside the hub's window the hub places it
-        if (!windowSent && Window_Handle())
-        {
-            windowSent = true;
-            Platform_ParentSend(std::format("@@hub window {}", (uintptr_t)Window_Handle()));
-        }
         auto now = steady_clock::now();
         if (now >= nextState)
         {

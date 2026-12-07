@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The game window on Windows: its own thread runs the message loop.
-#include "../../kernel/crash.h"
 #include "../window.h"
 #include "../embed.h"
 #include "app_info.h"
@@ -17,10 +16,6 @@
 
 
 static HWND s_hwnd = nullptr;
-// rendering inside the hub's window (Window_SetParent): the hub's window, and whether ours has
-// the keyboard focus (a child window is never the foreground window itself)
-static HWND s_parent = nullptr;
-static std::atomic<bool> s_childFocus{ false };
 static std::atomic<bool> s_resized{ false };
 static bool s_fullscreen = false;   // window thread only
 constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 fullscreen, 0 windowed
@@ -61,7 +56,7 @@ static bool CursorOverClient(HWND hwnd)
 static void ApplyOnTop(HWND hwnd)
 {
     bool on = g_config.keepOnTop;
-    if (s_parent) Platform_ParentSend(on ? "@@hub ontop 1" : "@@hub ontop 0");
+    if (Embed_Active()) Platform_ParentSend(on ? "@@hub ontop 1" : "@@hub ontop 0");
     else SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
@@ -69,7 +64,7 @@ static void ApplyOnTop(HWND hwnd)
 static void SetFullscreen(HWND hwnd, bool on)
 {
     static RECT saved;
-    if (s_parent)
+    if (Embed_Active())
     {
         // inside the hub: the hub's whole window goes fullscreen with the game in it (the hub
         // keeps g_config.fullscreen in step: hub_link.cpp "fullscreen-is")
@@ -111,25 +106,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE:
         s_resized = true;
         return 0;
-    case WM_SETFOCUS:
-    case WM_KILLFOCUS:
-        if (s_parent)
-        {
-            // inside the hub the game's window gets no WM_ACTIVATEAPP: keyboard focus it is
-            s_childFocus = msg == WM_SETFOCUS;
-            if (g_config.pauseOnFocusLoss)
-            {
-                extern std::atomic<bool> g_pauseRequested;
-                g_pauseRequested = msg == WM_KILLFOCUS;
-            }
-        }
-        break;
-    case WM_MOUSEACTIVATE:
-        // a click on the game inside the hub gives it the keyboard
-        if (s_parent) SetFocus(hwnd);
-        break;
     case WM_ACTIVATEAPP:
-        if (g_config.pauseOnFocusLoss)
+        // (inside the hub the hidden window is never active: its focus flag decides, WM_TIMER)
+        if (g_config.pauseOnFocusLoss && !Embed_Active())
         {
             extern std::atomic<bool> g_pauseRequested;
             g_pauseRequested = (wp == FALSE);
@@ -178,7 +157,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetFullscreen(hwnd, wp != 0);
         return 0;
     case WM_APP_WINDOWSIZE:
-        if (!s_fullscreen && !s_parent)   // (inside the hub, the hub sizes it)
+        if (!s_fullscreen && !Embed_Active())   // (inside the hub, the hub sizes it)
         {
             RECT r{ 0, 0, (LONG)wp, (LONG)lp };
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -190,8 +169,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // so they can be bound to other keys or buttons; Alt+Enter stays)
         if (wp == VK_RETURN && (GetKeyState(VK_MENU) & 0x8000))
         {
-            SetFullscreen(hwnd, s_parent ? !g_config.fullscreen : !s_fullscreen);
-            if (!s_parent) g_config.fullscreen = s_fullscreen;
+            SetFullscreen(hwnd, Embed_Active() ? !g_config.fullscreen : !s_fullscreen);
+            if (!Embed_Active()) g_config.fullscreen = s_fullscreen;
         }
         else if (wp == VK_F9 && (GetKeyState(VK_CONTROL) & 0x8000))
         {
@@ -242,20 +221,7 @@ static void WindowThread(WindowParams* p)
         // the picture in its own window and tells us its size, focus and cursor
         s_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, AppInfo::kNameW, title.c_str(), WS_POPUP, 0, 0, p->width,
                                  p->height, nullptr, nullptr, wc.hInstance, nullptr);
-        if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);   // (asks the hub: --parent)
-    }
-    else if (s_parent)
-    {
-        // a child of the hub's window, filling it until the hub places it (where its game list
-        // is); our input queue is joined with the hub's, as for any child window
-        RECT pr{};
-        GetClientRect(s_parent, &pr);
-        s_hwnd = CreateWindowW(AppInfo::kNameW, title.c_str(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, pr.right, pr.bottom,
-                               s_parent, nullptr, wc.hInstance, nullptr);
-        if (s_hwnd) SetFocus(s_hwnd);
         if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);   // (asks the hub)
-        // (inside the hub our input queue is the hub's: a stop here freezes its window too)
-        if (s_hwnd) Crash_WatchWindowThread(s_hwnd, "game window");
     }
     else
     {
@@ -334,14 +300,11 @@ bool Window_TakeResized()
 void Window_SetFullscreen(bool on) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0); }
 void Window_SetSize(int w, int h) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_WINDOWSIZE, (WPARAM)w, (LPARAM)h); }
 
-void Window_SetParent(void* parent) { s_parent = (HWND)parent; }
-
 void Window_ApplyDisplay() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_DISPLAY, 0, 0); }
 
 bool Window_Focused()
 {
     if (EmbedShared* b = Embed_Block()) return b->focused != 0;   // (the hub decides: its window and game area)
-    if (s_parent) return s_childFocus && GetForegroundWindow() == GetAncestor(s_hwnd, GA_ROOT);
     return GetForegroundWindow() == s_hwnd;
 }
 

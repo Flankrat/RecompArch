@@ -11,7 +11,7 @@ struct ID3D11DeviceContext;
 struct ID3D11ShaderResourceView;
 
 // Before starting the game: the block's name for its --embed ("" when it can't be made: the game
-// then goes inside the hub's window as a child window, as before)
+// then plays in a window of its own)
 std::string EmbedView_Begin(ID3D11Device* device, ID3D11DeviceContext* ctx);
 // The game ended (or never started): everything let go
 void EmbedView_End();

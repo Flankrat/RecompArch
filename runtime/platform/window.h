@@ -7,10 +7,6 @@
 #include <cstdint>
 #include <vector>
 
-// Render to the hub's main window (ui/hub_game.h): before Window_Create, the hub's window to
-// open the game's inside of, as a child window it places (Windows; elsewhere the game keeps a
-// window of its own). Fullscreen then asks the hub (its whole window goes fullscreen).
-void Window_SetParent(void* parent);
 // Creates and shows the window (client area width x height, or fullscreen on the
 // desktop's resolution). Called once, from the game thread.
 bool Window_Create(int width, int height, bool fullscreen);

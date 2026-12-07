@@ -2187,7 +2187,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
         // (a game drawn here with the keyboard: its keys aren't the hub's, DrawSharedGame)
-        if (HubGame_Shared() && s_gameHadKeys) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+        if (HubGame_Embedded() && s_gameHadKeys) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
         if (gameOn && io.AppFocusLost) UiWait(nullptr, 100);
         uint32_t resizeW, resizeH;
         if (!UiWindow_Pump(resizeW, resizeH)) s_quit = true;
@@ -2224,7 +2224,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // a game drawn here through shared textures: draw when its next frame is ready (so it
         // is presented at once, not up to a refresh later), or after a frame's time without one
         // (paused, loading: the hub's own menus still move)
-        if (HubGame_Shared()) EmbedView_WaitFrame(17);
+        if (HubGame_Embedded()) EmbedView_WaitFrame(17);
         if (s_frameWait)
         {
             // (logged once a second while none comes: the desktop isn't taking the frames)
@@ -2296,12 +2296,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             st.list = GameList_Build(st.installs, st.images);
             Check(st);   // (the chosen game's line: what loading it found)
         }
-        // the game inside this window: everything the hub opens is a window of its own (else
-        // the game's window, a child of this one, would cover it); its fullscreen requests
-        static const bool forceOwnWindows = getenv("RECOMP_UI_OWN_WINDOWS") != nullptr;   // test aid
-        // (drawn through shared textures, the game is part of this window's own picture, under its
-        // menus: nothing needs a window of its own)
-        io.ConfigViewportsNoAutoMerge = (HubGame_Embedded() && !HubGame_Shared()) || forceOwnWindows;
+        // the game inside this window: its fullscreen requests (the game is part of this window's
+        // own picture, under its menus, so nothing the hub opens needs a window of its own)
         if (int fs = HubGame_TakeFullscreenRequest(); fs >= 0) UiWindow_SetFullscreen(fs == 1);
         if (!HubGame_Embedded() && UiWindow_Fullscreen()) UiWindow_SetFullscreen(false);   // (its game ended)
         // the game inside has Keep window on top: this window is, while it plays
@@ -2334,24 +2330,12 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         float bottom = gameFull ? 0.0f : ImGui::GetFrameHeightWithSpacing();   // the status bar
         if (hub && HubGame_Embedded())
         {
-            // Render to the main window: where the toolbar and game list are, the game's
-            // window (another process's, a child of this one) is placed
+            // Render to the main window: where the toolbar and game list are, the game's picture
+            // (drawn through shared textures, DrawSharedGame)
             if (!gameFull) DrawToolbar(st, play, isoPath);
             ImVec2 at = ImGui::GetCursorScreenPos();
             ImVec2 size(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - bottom);
-            if (HubGame_Shared()) DrawSharedGame(at, size, hwnd);
-            else ImGui::Dummy(size);
-            // (ImGui's coordinates are the desktop's with multi-viewports: the window's client
-            // area starts at the main viewport's position)
-            static void* placed = nullptr;
-            static int placedAt[4] = {};
-            int r[4] = { (int)(at.x - vp->Pos.x), (int)(at.y - vp->Pos.y), (int)size.x, (int)size.y };
-            if (!HubGame_Shared() && (HubGame_Window() != placed || memcmp(r, placedAt, sizeof(r))))
-            {
-                placed = HubGame_Window();
-                memcpy(placedAt, r, sizeof(r));
-                UiWindow_PlaceChild(placed, r[0], r[1], r[2], r[3]);
-            }
+            DrawSharedGame(at, size, hwnd);
         }
         else if (hub)
         {
@@ -2415,9 +2399,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             s_quit = true;
         }
         // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
-        int vsync = HubGame_Shared() ? EmbedView_VSync() : 1;
+        int vsync = HubGame_Embedded() ? EmbedView_VSync() : 1;
         HRESULT presented = s_swap->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
-        if (HubGame_Shared()) EmbedView_Presented();
+        if (HubGame_Embedded()) EmbedView_Presented();
         occluded = presented == DXGI_STATUS_OCCLUDED;   // (above)
         // (each other answer than S_OK, once: what Present said when the hub stalls)
         if (static std::vector<HRESULT> seen; presented != S_OK && std::find(seen.begin(), seen.end(), presented) == seen.end())
@@ -2433,18 +2417,19 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             {
                 RememberChosen(st.data);
                 std::string error;
-                // Display > Render to the main window (the chosen game's setting): its window goes
-                // inside this one (Windows; elsewhere it keeps its own)
-                void* parent = nullptr;
+                // Display > Render to the main window (the chosen game's setting): the game draws
+                // inside this one through shared textures (ui/embed_view.h; Windows). Elsewhere, or
+                // when the shared block can't be made, it plays in a window of its own.
+                std::string embed;
 #ifdef _WIN32
-                if (hub && g_config.renderToMain) parent = (void*)hwnd;
+                if (hub && g_config.renderToMain)
+                {
+                    embed = EmbedView_Begin(s_dev, s_ctx);
+                    if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
+                }
 #endif
-                // drawn through shared textures (ui/embed_view.h); RECOMP_EMBED_CHILD=1: its window
-                // inside this one as a child window, the old way (to compare them)
-                static const bool childWindow = getenv("RECOMP_EMBED_CHILD") != nullptr;
-                std::string embed = parent && !childWindow ? EmbedView_Begin(s_dev, s_ctx) : std::string();
                 s_gameKeys = true;
-                if (!HubGame_Start(st.data, parent, error, embed))
+                if (!HubGame_Start(st.data, error, embed))
                 {
                     EmbedView_End();
                     Platform_ErrorBox(AppInfo::kTitle, "Cannot start the game: " + error);

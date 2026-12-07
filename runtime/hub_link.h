@@ -8,7 +8,6 @@
 //                reload-config | reload-controllers | wiimote-scan <0|1 pair for good>
 //                fullscreen-is <0|1> (the hub's window went fullscreen or back, the game in it)
 //   game -> hub: @@hub state running|paused
-//                @@hub window <handle> (rendering inside the hub's window: --parent)
 //                @@hub fullscreen <0|1> (inside the hub: F11 / Alt+Enter / the setting asks the hub)
 //                @@hub wiimote <player 0-3> <battery %, -1 none> <extension 0 none 1 Nunchuk 2 Classic 3 other>
 //                @@hub scan <what a Bluetooth scan did>

@@ -80,9 +80,6 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
     return open;
 }
 
-// (render to the main window: not on Linux yet, the game keeps its own window)
-void UiWindow_PlaceChild(void*, int, int, int, int) {}
-
 void UiWindow_SetFullscreen(bool on)
 {
     if (s_launcher) SDL_SetWindowFullscreen(s_launcher, on);

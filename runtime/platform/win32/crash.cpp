@@ -502,10 +502,8 @@ void Crash_StartProfiler(int startSec, int durationSec)
 
 // ---------------------------------------------------------------- window thread hangs
 // Windows says "Not responding" when a window's thread hasn't taken its messages for 5
-// seconds (IsHungAppWindow). The hub's window and the game's window inside it share one
-// input queue (a child window of another process joins its thread's input with the
-// parent's), so either one stopping can freeze both. This finds out which, and where: the
-// stuck thread's stack, walked with its unwind data while it is suspended.
+// seconds (IsHungAppWindow). This finds out where: the stuck thread's stack, walked with its
+// unwind data while it is suspended.
 static void LogStuckStack(HANDLE thread, const char* who, std::string& top)
 {
     CONTEXT c{};
