@@ -45,6 +45,12 @@ object NativeLibrary {
     // figures_jni.cpp): plugged in or not, what each slot holds, Dolphin's figure list, the figure
     // files in the app's folder, and a new figure file (its path, or "!why"). Figures go on and
     // off with gameCommand("skylander-load <slot> <path>") and the like.
+    // GBA (Integrated)'s files (gba_jni.cpp): the BIOS copied to the app's gba/gba_bios.bin
+    // ("" done, else why not), a ROM copied to gba/roms (its path, or "!why")
+    @JvmStatic external fun gbaHasBios(): Boolean
+    @JvmStatic external fun gbaImportBios(source: String): String
+    @JvmStatic external fun gbaImportRom(source: String, name: String): String
+
     @JvmStatic external fun gameIsWii(): Boolean
     @JvmStatic external fun figureEmulated(skylander: Boolean): Boolean
     @JvmStatic external fun figureSetEmulated(skylander: Boolean, on: Boolean)

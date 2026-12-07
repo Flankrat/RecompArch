@@ -8,6 +8,7 @@
 #include "android.h"
 #include "../../input/classic_mapping.h"
 #include "../../input/devices.h"
+#include "../../input/gba_mapping.h"
 #include "../../input/gc_mapping.h"
 #include "../../input/hotkeys.h"
 #include "../../input/mapping.h"
@@ -48,7 +49,7 @@ jobjectArray Strings(JNIEnv* env, const std::vector<std::string>& rows)
 // the kinds the screen offers, by their file id
 const ControllerKind* Kind(const std::string& id)
 {
-    for (const ControllerKind* k : { &GcPad_Kind(), &Wiimote_Kind(), &Classic_Kind(), &Hotkeys_Kind() })
+    for (const ControllerKind* k : { &GcPad_Kind(), &Wiimote_Kind(), &Classic_Kind(), &GbaPad_Kind(), &Hotkeys_Kind() })
         if (id == k->id) return k;
     return nullptr;
 }
@@ -73,7 +74,7 @@ std::chrono::steady_clock::time_point s_detectUntil;
 NATIVE(jobjectArray, mapKinds)(JNIEnv* env, jclass)
 {
     std::vector<std::string> rows;
-    for (const ControllerKind* k : { &GcPad_Kind(), &Wiimote_Kind(), &Classic_Kind(), &Hotkeys_Kind() })
+    for (const ControllerKind* k : { &GcPad_Kind(), &Wiimote_Kind(), &Classic_Kind(), &GbaPad_Kind(), &Hotkeys_Kind() })
         rows.push_back(std::format("{}\t{}\t{}", k->id, k->title, k->ports));
     return Strings(env, rows);
 }

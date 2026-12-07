@@ -101,6 +101,10 @@ if [ -x "$toolchain/llvm" ]; then
     (cd "$kit/python/lib/python$pymm" && rm -rf test idlelib tkinter turtledemo ensurepip pydoc_data lib2to3 \
         site-packages config-$pymm-* && find . -name __pycache__ -prune -exec rm -rf {} +)
     cp -r "$toolchain/include" "$kit/llvm/include"
+    # the licences of the libraries in the app's core (mGBA, nod, zlib... : the build's out/licenses,
+    # as the PC programs ship them), next to the tools' own in the app's licenses folder
+    mkdir -p "$kit/licenses"
+    [ -d "$build/out/licenses" ] && cp "$build/out/licenses/"* "$kit/licenses/"
     # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
     # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
     # The code is DXBC, the same on every device; compiled here by a Linux build of the program

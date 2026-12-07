@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.result.contract.ActivityResultContracts
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -77,6 +79,33 @@ class SettingsActivity : AppCompatActivity() {
 
     class SettingsFragment : PreferenceFragmentCompat() {
         private var release: String? = null
+
+        // GBA (Integrated): the file being picked (0 the BIOS, 1-4 that port's cartridge). Android
+        // hands over a descriptor, so the core copies the file into the app's gba folder
+        // (gba_jni.cpp); a cartridge's copy is then saved as config.ini [GBA] romN.
+        private var gbaPick = -1
+        private val pickGba = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            val which = gbaPick
+            if (uri == null || which < 0) return@registerForActivityResult
+            val ctx = requireContext()
+            var name = "cartridge.gba"
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst() && !it.isNull(0)) name = it.getString(0)
+            }
+            val result = ctx.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val fd = "/proc/self/fd/${pfd.fd}"
+                if (which == 0) NativeLibrary.gbaImportBios(fd)
+                else NativeLibrary.gbaImportRom(fd, name).let { path ->
+                    if (path.startsWith("!")) path.substring(1)
+                    else { NativeLibrary.settingsSet("gba", "rom$which", path); "" }
+                }
+            } ?: getString(R.string.gba_read_failed)
+            if (result.isNotEmpty())
+                MaterialAlertDialogBuilder(ctx).setTitle(R.string.gba_integrated).setMessage(result)
+                    .setPositiveButton(android.R.string.ok, null).show()
+            load()
+            build()
+        }
         private val values = HashMap<String, String>()   // "section/key" -> config.ini value
         private val own = HashSet<String>()              // set for this game only
         private val plainSummary = HashMap<String, CharSequence?>()
@@ -290,9 +319,35 @@ class SettingsActivity : AppCompatActivity() {
             switch(input, "input/rumble", R.string.rumble, 0)
             switch(input, "input/remote_speaker", R.string.remote_speaker, R.string.remote_speaker_about)
             val types = arrayOf(getString(R.string.ctl_auto), getString(R.string.ctl_gamecube), getString(R.string.ctl_wiiremote),
-                getString(R.string.ctl_realwiiremote), getString(R.string.ctl_gc_adapter), getString(R.string.ctl_gba), getString(R.string.ctl_none))
+                getString(R.string.ctl_realwiiremote), getString(R.string.ctl_gc_adapter), getString(R.string.ctl_gba), getString(R.string.ctl_gba_emu), getString(R.string.ctl_none))
             for (i in 1..4) list(input, "input/controller$i", getString(R.string.player_n, i), types,
-                arrayOf("auto", "gamecube", "wiiremote", "realwiiremote", "gc_adapter", "gba", "none"))
+                arrayOf("auto", "gamecube", "wiiremote", "realwiiremote", "gc_adapter", "gba", "gba_emu", "none"))
+            // GBA (Integrated), Dolphin's: the BIOS (needed; it's the player's own, the app ships
+            // none) and each port's cartridge (none: the GBA boots to its BIOS). Its buttons are
+            // mapped under Controllers.
+            input.addPreference(Preference(ctx).apply {
+                title = getString(R.string.gba_bios)
+                summary = getString(if (NativeLibrary.gbaHasBios()) R.string.gba_bios_set else R.string.gba_bios_missing)
+                isIconSpaceReserved = false
+                setOnPreferenceClickListener { gbaPick = 0; pickGba.launch(arrayOf("*/*")); true }
+            })
+            for (i in 1..4) {
+                val rom = values["gba/rom$i"] ?: ""
+                input.addPreference(Preference(ctx).apply {
+                    title = getString(R.string.gba_rom_n, i)
+                    summary = if (rom.isEmpty()) getString(R.string.gba_no_cartridge) else rom.substringAfterLast('/')
+                    isIconSpaceReserved = false
+                    setOnPreferenceClickListener {
+                        if (rom.isEmpty()) { gbaPick = i; pickGba.launch(arrayOf("*/*")) }
+                        else MaterialAlertDialogBuilder(ctx).setTitle(title)
+                            .setItems(arrayOf(getString(R.string.gba_choose), getString(R.string.gba_remove))) { _, which ->
+                                if (which == 0) { gbaPick = i; pickGba.launch(arrayOf("*/*")) }
+                                else { NativeLibrary.settingsSet("gba", "rom$i", ""); load(); build() }
+                            }.show()
+                        true
+                    }
+                })
+            }
             // a game's own controller profiles (Controllers: saved profiles), as the desktop
             // game Properties' profile boxes
             if (release != null) {

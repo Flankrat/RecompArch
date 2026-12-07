@@ -727,11 +727,12 @@ include(cmake/postprocess_shaders.cmake)
 # Dolphin's graphics mods, built in (graphic_mods.inc, for gx/graphics_mods.cpp)
 include(cmake/graphic_mods.cmake)
 target_include_directories(RecompArch PRIVATE ${CMAKE_BINARY_DIR}/gx)
-# mGBA, for the integrated GBA (hw/gba_core.cpp); not in the Android app yet (cmake/mgba.cmake)
+# mGBA, for the integrated GBA (hw/gba_core.cpp; cmake/mgba.cmake): every platform, as in
+# Dolphin (its USE_MGBA is on for Android too)
+include(cmake/mgba.cmake)
+target_link_libraries(RecompArch PRIVATE mgba)
+target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
 if(NOT ANDROID)
-    include(cmake/mgba.cmake)
-    target_link_libraries(RecompArch PRIVATE mgba)
-    target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_MGBA)
     # libusb, for Wii USB passthrough (ios/usb/libusb_device.cpp, cmake/libusb.cmake); __LIBUSB__
     # turns the passthrough code on, as Dolphin's CMake does
     include(cmake/libusb.cmake)

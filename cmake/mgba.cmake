@@ -2,8 +2,8 @@
 # https://mgba.io (MPL-2.0), downloaded at configure time: the Game Boy Advance core of the
 # integrated GBA (runtime/hw/gba_core.cpp), Dolphin's "GBA (Integrated)" controller port device.
 # Built as Dolphin's Externals/mGBA does: the library only (LIBMGBA_ONLY: no frontends, no
-# outside dependencies), at the commit Dolphin's submodule pins. Windows and Linux; the Android
-# app has no GBA window yet, so it goes without (as RECOMP_HAS_MGBA tells the code).
+# outside dependencies), at the commit Dolphin's submodule pins. Windows, Linux and Android (the
+# app's GBA settings: SettingsActivity; its picture is drawn into the game's, as on the PC).
 include(FetchContent)
 set(LIBMGBA_ONLY ON)
 FetchContent_Declare(mgba

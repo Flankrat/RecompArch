@@ -84,6 +84,9 @@ class ControllersActivity : AppCompatActivity() {
         for (i in 0 until 4) portRow("GCPad", i, getString(R.string.port_n, title("GCPad"), i + 1))
         header(getString(R.string.ctl_wii_remotes))
         for (i in 0 until 4) portRow("Wiimote", i, getString(R.string.port_n, title("Wiimote"), i + 1))
+        // GBA (Integrated)'s buttons, for the ports set to it (Settings > Controls)
+        header(title("GBA"))
+        for (i in 0 until 4) portRow("GBA", i, getString(R.string.port_n, title("GBA"), i + 1))
         header(getString(R.string.ctl_other))
         portRow("Hotkeys", 0, title("Hotkeys"))
 

@@ -371,6 +371,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="ctl_gc_adapter">GameCube controller adapter</string>
     <!-- a GBA on a link cable: another emulator (mGBA, VBA-M) connecting over the network (hw/si.cpp) -->
     <string name="ctl_gba">GBA (TCP)</string>
+    <string name="ctl_gba_emu">GBA (Integrated)</string>
     <string name="ctl_usb">USB</string>
     <string name="usb_none">No DolphinBar or GameCube controller adapter is plugged in.</string>
     <string name="usb_dolphinbar">DolphinBar (real Wii Remotes)</string>
@@ -457,4 +458,14 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
         <item>P2 Ability One</item>
         <item>P2 Ability Two</item>
     </string-array>
+    <!-- GBA (Integrated) (Settings > Controls) -->
+    <string name="gba_integrated">GBA (Integrated)</string>
+    <string name="gba_bios">GBA BIOS</string>
+    <string name="gba_bios_set">In the app\'s folder. A port set to GBA (Integrated) boots it.</string>
+    <string name="gba_bios_missing">Not chosen: GBA (Integrated) needs your own GBA BIOS (16 KB, often gba_bios.bin).</string>
+    <string name="gba_rom_n">GBA %1$d cartridge</string>
+    <string name="gba_no_cartridge">No cartridge (the GBA boots to its BIOS)</string>
+    <string name="gba_choose">Choose another...</string>
+    <string name="gba_remove">Remove</string>
+    <string name="gba_read_failed">The file couldn\'t be opened.</string>
 </resources>
