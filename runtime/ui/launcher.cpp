@@ -31,6 +31,7 @@
 #include "../kernel/crash.h"
 #include "controllers_ui.h"
 #include "hub_game.h"
+#include "embed_view.h"
 #include "updater.h"
 #include "../version.h"
 #include "../input/mapping.h"
@@ -44,11 +45,13 @@
 #include <dxgi.h>
 #ifdef _WIN32
 #include <dxgi1_3.h>   // (IDXGISwapChain2: the frame latency wait)
+#include <dxgi1_5.h>   // (IDXGIFactory5: whether presenting without VSync may tear)
 #endif
 // the swap chains of ImGui's windows of their own: its DX11 backend defines this but leaves
 // it out of the header for now (its comment asks for the declaration to be copied)
 void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates, int desc_templates_count);
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -110,6 +113,9 @@ IDXGISwapChain* s_swap = nullptr;
 // Present blocking with nobody answering the window (below)
 HANDLE s_frameWait = nullptr;
 UINT s_swapFlags = 0;
+// presenting without VSync may tear (DXGI_PRESENT_ALLOW_TEARING): a game drawn in this window
+// with VSync off is shown at once (ui/embed_view.h), as its own swap chain did
+bool s_tearing = false;
 ID3D11RenderTargetView* s_rtv = nullptr;
 bool s_quit = false;
 bool s_quitAtStart = false;   // (test aid: RECOMP_UI_UPDATE=install, after the update)
@@ -1033,12 +1039,101 @@ void ToggleGameFullscreen()
         HubGame_Send("fullscreen");
 }
 
+// A game drawn in this window through shared textures (ui/embed_view.h): whether it has the
+// keyboard (a click on its picture gives it, a click anywhere else in the hub takes it; it has
+// it when it starts), and whether it had it last frame (the hub's keyboard navigation is off
+// then: this window has the keyboard focus, and Space or Enter would press its buttons)
+bool s_gameKeys = true;
+bool s_gameHadKeys = false;
+ImVec2 s_gameAt, s_gameSize;   // where the game's picture is (screen pixels; the hub test's "cursor:" step)
+
+// The game's newest frame where the game area is, and what the game needs to know about it: its
+// size (the game renders at exactly that size, letterboxed and cropped itself), the keyboard
+// focus and the cursor over it; Display > Mouse cursor and Alt+Enter, which its own window did
+void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    s_gameAt = at;
+    s_gameSize = size;
+    int w = 0, h = 0;
+    ID3D11ShaderResourceView* frame = EmbedView_Frame(w, h);
+    ImGui::SetCursorScreenPos(at);
+    if (frame) ImGui::Image((ImTextureID)(intptr_t)frame, size);
+    else
+    {
+        // (the game starting: no frame yet)
+        ImGui::InvisibleButton("##gamestarting", ImVec2(std::max(1.0f, size.x), std::max(1.0f, size.y)));
+        ImGui::GetWindowDrawList()->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), IM_COL32(0, 0, 0, 255));
+        const char* text = "Starting the game...";
+        ImVec2 ts = ImGui::CalcTextSize(text);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + (size.x - ts.x) / 2, at.y + (size.y - ts.y) / 2), IM_COL32(200, 200, 200, 255), text);
+    }
+    bool hovered = ImGui::IsItemHovered();
+    // no new frame for a while and not paused: say so over the last one (the game is busy or
+    // stuck; the hub itself goes on, and Stop ends it)
+    if (frame && !HubGame_Paused() && EmbedView_SecondsSinceFrame() > 3)
+    {
+        const char* text = "The game hasn't drawn anything for a while (busy or stuck). Stop ends it.";
+        ImVec2 ts = ImGui::CalcTextSize(text);
+        ImVec2 p0(at.x + (size.x - ts.x) / 2 - 12, at.y + 16), p1(p0.x + ts.x + 24, p0.y + ts.y + 12);
+        ImGui::GetWindowDrawList()->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 200), 6);
+        ImGui::GetWindowDrawList()->AddText(ImVec2(p0.x + 12, p0.y + 6), IM_COL32(240, 200, 80, 255), text);
+    }
+    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
+        s_gameKeys = true;
+    else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        s_gameKeys = false;
+    bool foreground = true;
+#ifdef _WIN32
+    foreground = GetForegroundWindow() == hwnd;
+#else
+    (void)hwnd;
+#endif
+    // (not while a menu, pop-up or text field of the hub's is open)
+    bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    bool focused = s_gameKeys && foreground && !popup && !io.WantTextInput;
+    s_gameHadKeys = focused;
+    ImVec2 m = io.MousePos;
+    float u = size.x > 0 ? (m.x - at.x) / size.x : 0, v = size.y > 0 ? (m.y - at.y) / size.y : 0;
+    EmbedView_Update((int)size.x, (int)size.y, focused, hovered, u, v, (int)m.x, (int)m.y);
+    // Display > Mouse cursor over the picture (on movement: hidden after 3 s still; always;
+    // never), as the game's own window does, as Dolphin's render widget
+    if (hovered)
+    {
+        static ImVec2 last(-1, -1);
+        static uint64_t moved = 0;
+        if (m.x != last.x || m.y != last.y)
+        {
+            last = m;
+            moved = Platform_TickMs();
+        }
+        int mode = g_config.mouseCursor;
+        bool show = mode == 1 || (mode == 0 && Platform_TickMs() - moved < 3000);
+        if (!show) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    }
+    // Alt+Enter: fullscreen, as in the game's own window (its F11 is the game's hotkey: it reads
+    // the keyboard itself while it has it, and asks the hub)
+    if (focused && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) ToggleGameFullscreen();
+}
+
 // The menu bar (File, Game, Options, View, Help), as in Dolphin's main window
+// Where each menu of the menu bar is, on the screen (the hub test's "menu:<name>" step clicks it)
+std::map<std::string, ImVec2> s_menuAt;
+
+// ImGui::BeginMenu, remembering where the menu's title is
+bool Menu(const char* name)
+{
+    bool open = ImGui::BeginMenu(name);
+    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    s_menuAt[name] = ImVec2((a.x + b.x) / 2, (a.y + b.y) / 2);
+    return open;
+}
+
 void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 {
     if (!ImGui::BeginMenuBar()) return;
     bool busy = st.verifying || Building(st);
-    if (ImGui::BeginMenu("File"))
+    if (Menu("File"))
     {
         if (ImGui::MenuItem(hub ? "Install a game..." : "Install from disc image...", nullptr, false, !busy))
             RunInstall(st, isoPath, hub || st.status == DataStatus::Missing);
@@ -1053,7 +1148,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Quit")) s_quit = true;
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Game"))
+    if (Menu("Game"))
     {
         // the chosen game's Properties window (the hub), at one of its tabs
         bool chosen = st.status != DataStatus::Missing || !st.chosenImage.empty();
@@ -1079,7 +1174,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     // (no Emulation menu: the toolbar's Play / Pause / Stop / Reset / Fullscreen / Screenshot
     // buttons and the hotkeys do all of it)
     (void)play;
-    if (hub && ImGui::BeginMenu("Options"))
+    if (hub && Menu("Options"))
     {
         // the global settings (a game's Properties > Settings changes it alone)
         if (ImGui::MenuItem("Configuration...")) OpenConfiguration(st);
@@ -1087,7 +1182,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Hotkey Settings...")) ControllersUI_OpenHotkeys();
         ImGui::EndMenu();
     }
-    if (hub && ImGui::BeginMenu("Tools"))
+    if (hub && Menu("Tools"))
     {
         if (ImGui::MenuItem("Build all games...", nullptr, false, !st.verifying)) OpenBuildAll(st);
         if (ImGui::MenuItem("RetroAchievements...")) st.achievementsOpen = true;
@@ -1096,13 +1191,13 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Start/Stop FIFO Recording", nullptr, false, HubGame_Running())) HubGame_Send("fifo-record");
         ImGui::EndMenu();
     }
-    if (hub && ImGui::BeginMenu("View"))
+    if (hub && Menu("View"))
     {
         if (ImGui::MenuItem("List", nullptr, st.view == GameListView::List)) st.view = GameListView::List;
         if (ImGui::MenuItem("Grid", nullptr, st.view == GameListView::Grid)) st.view = GameListView::Grid;
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Help"))
+    if (Menu("Help"))
     {
         if (ImGui::MenuItem("Project page")) Shell_OpenUrl("https://github.com/Flankrat/RecompArch");
         if (hub && ImGui::MenuItem("Reports...")) st.reportsOpen = true;
@@ -1920,7 +2015,17 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 #ifdef _WIN32
-    sd.Flags = s_swapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    {
+        // (a flip-model swap chain shows a frame before the next vblank only with this flag,
+        // where the card, driver and Windows allow it)
+        IDXGIFactory5* f5 = nullptr;
+        BOOL allow = FALSE;
+        if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory5), (void**)&f5)) &&
+            SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow))))
+            s_tearing = allow != FALSE;
+        if (f5) f5->Release();
+    }
+    sd.Flags = s_swapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
 #endif
     if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd,
                                              &s_swap, &s_dev, nullptr, &s_ctx)))
@@ -2039,7 +2144,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     const ImGuiConfigFlags navFlags = io.ConfigFlags;
     // test aid: RECOMP_UI_HUBTEST="<seconds>:<action>,..." drives the hub's game from the
     // launcher: play, pause, resume, screenshot (the game's), fullscreen, reset, stop, quit,
-    // config / controllers / close-dialogs (the hub's windows), and shot (the hub's window to
+    // config / controllers / close-dialogs (the hub's windows), menu:<name> (a click on that
+    // menu's title in the menu bar: menu:Options), cursor:<u>,<v> (the mouse to that point of
+    // a game drawn here, 0..1 across its picture: cursor:0.25;0.5), and shot (the hub's window to
     // RECOMP_UI_HUBTEST_SHOT<n>.bmp); seconds from the start
     struct HubStep { uint64_t at; std::string what; };
     std::vector<HubStep> hubSteps;
@@ -2072,15 +2179,15 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // a hub in the background draws a few times a second, not 60
         bool gameOn = HubGame_Running();
         if (gameOn && !gameWasOn) gameStarted = std::chrono::system_clock::now();
-        if (!gameOn && gameWasOn) OfferGameReport(st, gameStarted);
+        if (!gameOn && gameWasOn)
+        {
+            EmbedView_End();   // (its shared textures and block)
+            OfferGameReport(st, gameStarted);
+        }
         gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
-        // A game drawing inside this window is a child window over it, so anything ImGui draws
-        // in this window's own area is underneath the game: the menus dropped down behind the
-        // picture. ImGui folds a menu, pop-up or dialog that fits inside this window into it
-        // ("auto-merge"); while a game is embedded every one gets a window of its own instead,
-        // which sits above the game's (as Dolphin's Qt menus do)
-        io.ConfigViewportsNoAutoMerge = gameOn && HubGame_Embedded();
+        // (a game drawn here with the keyboard: its keys aren't the hub's, DrawSharedGame)
+        if (HubGame_Shared() && s_gameHadKeys) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
         if (gameOn && io.AppFocusLost) UiWait(nullptr, 100);
         uint32_t resizeW, resizeH;
         if (!UiWindow_Pump(resizeW, resizeH)) s_quit = true;
@@ -2114,6 +2221,10 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             occluded = false;
         }
 #ifdef _WIN32
+        // a game drawn here through shared textures: draw when its next frame is ready (so it
+        // is presented at once, not up to a refresh later), or after a frame's time without one
+        // (paused, loading: the hub's own menus still move)
+        if (HubGame_Shared()) EmbedView_WaitFrame(17);
         if (s_frameWait)
         {
             // (logged once a second while none comes: the desktop isn't taking the frames)
@@ -2188,7 +2299,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // the game inside this window: everything the hub opens is a window of its own (else
         // the game's window, a child of this one, would cover it); its fullscreen requests
         static const bool forceOwnWindows = getenv("RECOMP_UI_OWN_WINDOWS") != nullptr;   // test aid
-        io.ConfigViewportsNoAutoMerge = HubGame_Embedded() || forceOwnWindows;
+        // (drawn through shared textures, the game is part of this window's own picture, under its
+        // menus: nothing needs a window of its own)
+        io.ConfigViewportsNoAutoMerge = (HubGame_Embedded() && !HubGame_Shared()) || forceOwnWindows;
         if (int fs = HubGame_TakeFullscreenRequest(); fs >= 0) UiWindow_SetFullscreen(fs == 1);
         if (!HubGame_Embedded() && UiWindow_Fullscreen()) UiWindow_SetFullscreen(false);   // (its game ended)
         // the game inside has Keep window on top: this window is, while it plays
@@ -2226,13 +2339,14 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             if (!gameFull) DrawToolbar(st, play, isoPath);
             ImVec2 at = ImGui::GetCursorScreenPos();
             ImVec2 size(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - bottom);
-            ImGui::Dummy(size);
+            if (HubGame_Shared()) DrawSharedGame(at, size, hwnd);
+            else ImGui::Dummy(size);
             // (ImGui's coordinates are the desktop's with multi-viewports: the window's client
             // area starts at the main viewport's position)
             static void* placed = nullptr;
             static int placedAt[4] = {};
             int r[4] = { (int)(at.x - vp->Pos.x), (int)(at.y - vp->Pos.y), (int)size.x, (int)size.y };
-            if (HubGame_Window() != placed || memcmp(r, placedAt, sizeof(r)))
+            if (!HubGame_Shared() && (HubGame_Window() != placed || memcmp(r, placedAt, sizeof(r))))
             {
                 placed = HubGame_Window();
                 memcpy(placedAt, r, sizeof(r));
@@ -2300,7 +2414,10 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             UI_SaveBoundTarget(s_dev, s_ctx, shot);
             s_quit = true;
         }
-        HRESULT presented = s_swap->Present(1, 0);
+        // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
+        int vsync = HubGame_Shared() ? EmbedView_VSync() : 1;
+        HRESULT presented = s_swap->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        if (HubGame_Shared()) EmbedView_Presented();
         occluded = presented == DXGI_STATUS_OCCLUDED;   // (above)
         // (each other answer than S_OK, once: what Present said when the hub stalls)
         if (static std::vector<HRESULT> seen; presented != S_OK && std::find(seen.begin(), seen.end(), presented) == seen.end())
@@ -2322,7 +2439,16 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
 #ifdef _WIN32
                 if (hub && g_config.renderToMain) parent = (void*)hwnd;
 #endif
-                if (!HubGame_Start(st.data, parent, error)) Platform_ErrorBox(AppInfo::kTitle, "Cannot start the game: " + error);
+                // drawn through shared textures (ui/embed_view.h); RECOMP_EMBED_CHILD=1: its window
+                // inside this one as a child window, the old way (to compare them)
+                static const bool childWindow = getenv("RECOMP_EMBED_CHILD") != nullptr;
+                std::string embed = parent && !childWindow ? EmbedView_Begin(s_dev, s_ctx) : std::string();
+                s_gameKeys = true;
+                if (!HubGame_Start(st.data, parent, error, embed))
+                {
+                    EmbedView_End();
+                    Platform_ErrorBox(AppInfo::kTitle, "Cannot start the game: " + error);
+                }
             }
         }
         // a setting that needs the game restarted, and the player said so
@@ -2341,6 +2467,27 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             else if (w == "config") OpenConfiguration(st);
             else if (w == "controllers") st.controllersOpen = true;
             else if (w == "close-dialogs") { st.configOpen = false; st.controllersOpen = false; }
+#ifdef _WIN32
+            else if (w.rfind("cursor:", 0) == 0)
+            {
+                // the mouse to that point of the game's picture (u,v: 0..1 across it)
+                float u = 0.5f, v = 0.5f;
+                sscanf(w.c_str() + 7, "%f;%f", &u, &v);   // (";": the steps are separated by commas)
+                SetCursorPos((int)(s_gameAt.x + u * s_gameSize.x), (int)(s_gameAt.y + v * s_gameSize.y));
+            }
+            else if (w.rfind("menu:", 0) == 0 && s_menuAt.count(w.substr(5)))
+            {
+                // a real click on that menu's title (the cursor moved there; the input as the
+                // mouse gives it, so the menu opens as for a player)
+                ImVec2 at = s_menuAt[w.substr(5)];
+                SetCursorPos((int)at.x, (int)at.y);
+                INPUT in[2] = {};
+                in[0].type = in[1].type = INPUT_MOUSE;
+                in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+                in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                SendInput(2, in, sizeof(INPUT));
+            }
+#endif
             else HubGame_Send(w);
         }
     }

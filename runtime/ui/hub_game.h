@@ -9,8 +9,11 @@
 #include <string>
 
 // Starts the game in this install folder (false with error when it can't). parentWindow: render
-// inside that window (Display > Render to the main window; Windows), else in its own.
-bool HubGame_Start(const std::filesystem::path& data, void* parentWindow, std::string& error);
+// inside that window (Display > Render to the main window; Windows), else in its own. embed: the
+// shared block's name (ui/embed_view.h): the game then draws through shared textures the hub
+// shows in its layout, and parentWindow only takes its fullscreen and keep-on-top requests;
+// "" with a parentWindow: its window goes inside the hub's as a child window (the old way)
+bool HubGame_Start(const std::filesystem::path& data, void* parentWindow, std::string& error, const std::string& embed = {});
 bool HubGame_Running();
 // Once per hub frame: reads what the game said, notices when it has ended
 void HubGame_Poll();
@@ -32,6 +35,8 @@ const std::string& HubGame_LastEnd();
 // it has a window of its own); the hub places it (UiWindow_PlaceChild)
 bool HubGame_Embedded();
 void* HubGame_Window();
+// Inside the hub's window through shared textures (not a child window)
+bool HubGame_Shared();
 // The game asked for fullscreen on (1) or off (0) since the last call (-1: no), when inside
 // the hub's window (its F11 / Alt+Enter / the setting: the hub's window goes fullscreen)
 int HubGame_TakeFullscreenRequest();

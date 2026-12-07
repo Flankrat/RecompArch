@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 
 namespace
@@ -17,6 +18,7 @@ std::filesystem::path s_data;
 bool s_paused = false, s_stopping = false;
 void* s_parent = nullptr;     // the window it renders in (nullptr: its own)
 void* s_window = nullptr;     // its window, inside s_parent
+std::string s_embed;          // the shared block's name (drawn through shared textures; "" not)
 int s_fullscreenRequest = -1;
 bool s_onTop = false;         // the game's Keep window on top (inside the hub: the hub's window)
 int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller (-1: no adapter open)
@@ -56,14 +58,25 @@ void Handle(const std::string& line)
 }
 }   // namespace
 
-bool HubGame_Start(const std::filesystem::path& data, void* parentWindow, std::string& error)
+bool HubGame_Start(const std::filesystem::path& data, void* parentWindow, std::string& error, const std::string& embed)
 {
     if (s_child) return false;
     // this program again, straight into the game, for the hub (its saves, settings, mods are
     // the game's folder's, as when it was started on its own)
     std::vector<std::string> args = { "--hub-child", "--data", data.string() };
     if (parentWindow) args.insert(args.end(), { "--parent", std::to_string((uintptr_t)parentWindow) });
+    if (parentWindow && !embed.empty()) args.insert(args.end(), { "--embed", embed });
+    // test aid: RECOMP_HUBCHILD_ARGS="--tas <script> ..." (space-separated) goes to the game too,
+    // so a hub test can drive the game with a script while it drives the hub
+    if (const char* extra = getenv("RECOMP_HUBCHILD_ARGS"))
+        for (const char *a = extra, *e; *a; a = *e ? e + 1 : e)
+        {
+            e = strchr(a, ' ');
+            if (!e) e = a + strlen(a);
+            if (e > a) args.emplace_back(a, e);
+        }
     s_parent = parentWindow;
+    s_embed = parentWindow ? embed : std::string();
     s_window = nullptr;
     s_fullscreenRequest = -1;
     s_onTop = false;
@@ -135,9 +148,10 @@ void HubGame_Reset()
     if (!s_child) return;
     std::filesystem::path data = s_data;
     void* parent = s_parent;
+    std::string embed = s_embed;   // (the same shared block: the hub keeps it, the new game opens it)
     HubGame_Stop();
     std::string error;
-    if (!HubGame_Start(data, parent, error)) LOG_WARN("hub: cannot start the game again: {}", error);
+    if (!HubGame_Start(data, parent, error, embed)) LOG_WARN("hub: cannot start the game again: {}", error);
 }
 
 bool HubGame_Paused() { return s_paused; }
@@ -147,6 +161,7 @@ const std::string& HubGame_ScanMessage() { return s_scan; }
 const std::string& HubGame_LastEnd() { return s_lastEnd; }
 
 bool HubGame_Embedded() { return s_child && s_parent; }
+bool HubGame_Shared() { return HubGame_Embedded() && !s_embed.empty(); }
 bool HubGame_OnTop() { return HubGame_Embedded() && s_onTop; }
 int HubGame_AdapterPorts() { return s_child ? s_adapterPorts : -1; }
 void* HubGame_Window() { return s_child ? s_window : nullptr; }

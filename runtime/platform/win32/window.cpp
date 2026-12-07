@@ -2,6 +2,7 @@
 // The game window on Windows: its own thread runs the message loop.
 #include "../../kernel/crash.h"
 #include "../window.h"
+#include "../embed.h"
 #include "app_info.h"
 #include "game.h"
 #include "../../config.h"
@@ -9,6 +10,7 @@
 #include "../../log.h"
 #include "../platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <windows.h>
@@ -151,6 +153,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_TIMER:
+        if (wp == kCursorTimer && Embed_Active())
+        {
+            // drawn through the hub (platform/embed.h): the hub has the keyboard focus and the
+            // cursor; Display > Pause on focus loss follows its focus flag
+            static bool was = true;
+            bool now = Embed_Block()->focused != 0;
+            if (now != was && g_config.pauseOnFocusLoss)
+            {
+                extern std::atomic<bool> g_pauseRequested;
+                g_pauseRequested = !now;
+            }
+            was = now;
+            return 0;
+        }
         // the mouse stood still for 3 s: hide the arrow (no message comes by itself for that)
         if (wp == kCursorTimer && s_cursorShown && !CursorWanted() && CursorOverClient(hwnd)) ShowCursorNow(false);
         return 0;
@@ -219,7 +235,16 @@ static void WindowThread(WindowParams* p)
         title.assign(MultiByteToWideChar(CP_UTF8, 0, t.data(), (int)t.size(), nullptr, 0), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, t.data(), (int)t.size(), title.data(), (int)title.size());
     }
-    if (s_parent)
+    if (Embed_Active())
+    {
+        // drawn through textures shared with the hub (platform/embed.h, gx/video_d3d11.cpp): a
+        // window that is never shown, for this thread's messages and the overlay; the hub draws
+        // the picture in its own window and tells us its size, focus and cursor
+        s_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, AppInfo::kNameW, title.c_str(), WS_POPUP, 0, 0, p->width,
+                                 p->height, nullptr, nullptr, wc.hInstance, nullptr);
+        if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);   // (asks the hub: --parent)
+    }
+    else if (s_parent)
     {
         // a child of the hub's window, filling it until the hub places it (where its game list
         // is); our input queue is joined with the hub's, as for any child window
@@ -278,13 +303,33 @@ bool Window_VulkanCreateSurface(void*, uint64_t*) { return false; }
 
 void Window_ClientSize(int& width, int& height)
 {
+    if (EmbedShared* b = Embed_Block())
+    {
+        // the game area in the hub's window: the shared textures' size
+        width = std::max<int>(1, (int)b->areaW.load());
+        height = std::max<int>(1, (int)b->areaH.load());
+        return;
+    }
     RECT rc;
     GetClientRect(s_hwnd, &rc);
     width = rc.right - rc.left;
     height = rc.bottom - rc.top;
 }
 
-bool Window_TakeResized() { return s_resized.exchange(false); }
+bool Window_TakeResized()
+{
+    if (EmbedShared* b = Embed_Block())
+    {
+        // (the hub resized its game area since the last call)
+        static uint32_t lastW = 0, lastH = 0;
+        uint32_t w = b->areaW, h = b->areaH;
+        bool changed = w != lastW || h != lastH;
+        lastW = w;
+        lastH = h;
+        return changed;
+    }
+    return s_resized.exchange(false);
+}
 
 void Window_SetFullscreen(bool on) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0); }
 void Window_SetSize(int w, int h) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_WINDOWSIZE, (WPARAM)w, (LPARAM)h); }
@@ -295,12 +340,19 @@ void Window_ApplyDisplay() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_DISPLAY, 0,
 
 bool Window_Focused()
 {
+    if (EmbedShared* b = Embed_Block()) return b->focused != 0;   // (the hub decides: its window and game area)
     if (s_parent) return s_childFocus && GetForegroundWindow() == GetAncestor(s_hwnd, GA_ROOT);
     return GetForegroundWindow() == s_hwnd;
 }
 
 bool Window_Cursor(int& x, int& y)
 {
+    if (EmbedShared* b = Embed_Block())
+    {
+        x = b->cursorX;
+        y = b->cursorY;
+        return true;
+    }
     POINT pt;
     if (!GetCursorPos(&pt)) return false;
     x = pt.x;
@@ -310,6 +362,21 @@ bool Window_Cursor(int& x, int& y)
 
 bool Window_CursorInClient(int x, int y, float& u, float& v)
 {
+    if (EmbedShared* b = Embed_Block())
+    {
+        // (where the hub saw it over the game area; x, y are what Window_Cursor gave)
+        if (!b->cursorIn) return false;
+        u = b->cursorU;
+        v = b->cursorV;
+        // (the first few, in the log: the hub's cursor reaches the Wii Remote pointer)
+        static int logged = 0;
+        if (logged < 4)
+        {
+            logged++;
+            LOG_INFO("embed: pointer from the hub's cursor at {:.2f}, {:.2f}", u, v);
+        }
+        return true;
+    }
     POINT pt{ x, y };
     RECT rc;
     if (ScreenToClient(s_hwnd, &pt) && GetClientRect(s_hwnd, &rc) && rc.right > 0 && rc.bottom > 0 && pt.x >= 0 && pt.y >= 0 &&

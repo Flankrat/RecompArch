@@ -27,6 +27,7 @@
 #include "install/releases.h"
 #include "platform/platform.h"
 #include "platform/window.h"
+#include "platform/embed.h"
 #include "report_send.h"
 
 #include <algorithm>
@@ -233,6 +234,15 @@ int main(int argc, char** argv)
         else if (a == "--hub-child") { hubChild = true; skipLauncher = true; g_noMessageBox = true; }
         // render inside the hub's window (its handle; platform/window.h Window_SetParent)
         else if (a == "--parent" && i + 1 < argc) Window_SetParent((void*)(uintptr_t)strtoull(argv[++i], nullptr, 10));
+        // ...through textures shared with the hub instead of a window inside it (platform/embed.h;
+        // with --parent too, which then only routes fullscreen and keep-on-top to the hub). If
+        // the hub's block isn't there, the game's window goes inside the hub's as before.
+        else if (a == "--embed" && i + 1 < argc)
+        {
+            EmbedShared* block = nullptr;
+            std::string name = argv[++i];
+            if (Embed_Open(name, &block)) LOG_INFO("hub: drawing into the hub's window through shared textures ({})", name);
+        }
         else if (a == "--dump-textures") { extern bool g_dumpTextures; g_dumpTextures = true; }
         else if (a == "--autopress") { extern bool g_autoPress; g_autoPress = true; }
         else if (a == "--input-script" && i + 1 < argc) { extern void Gamepad_LoadScript(const char*); Gamepad_LoadScript(argv[++i]); }

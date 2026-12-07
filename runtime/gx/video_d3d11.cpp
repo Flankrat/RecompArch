@@ -6,6 +6,7 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../platform/window.h"
+#include "../platform/embed.h"
 #include "../ui/overlay.h"
 
 #include <algorithm>
@@ -13,6 +14,9 @@
 #include <cmath>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
+#ifdef _WIN32
+#include <d3d11_1.h>
+#endif
 
 extern std::string g_gpuDescription;   // for crash reports (crash_report.cpp)
 
@@ -31,6 +35,101 @@ static ID3D11Buffer* s_blitCB = nullptr;
 static ID3D11RasterizerState* s_blitRS = nullptr;
 static ID3D11BlendState* s_blitBS = nullptr;
 static ID3D11DepthStencilState* s_blitDS = nullptr;
+
+#ifdef _WIN32
+// Drawn inside the hub's window through shared textures (platform/embed.h): no swap chain; each
+// frame goes into the texture the hub isn't reading, guarded by its keyed mutex (both processes
+// take key 0: it is a lock between them), then the hub is told it's ready
+struct SharedTarget
+{
+    ID3D11Texture2D* tex = nullptr;
+    IDXGIKeyedMutex* mutex = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    HANDLE handle = nullptr;   // the named shared handle (open while the texture lives)
+};
+static SharedTarget s_shared[kEmbedBuffers];
+static uint32_t s_sharedW = 0, s_sharedH = 0, s_sharedGen = 0;
+
+static void ReleaseShared()
+{
+    for (SharedTarget& t : s_shared)
+    {
+        if (t.rtv) t.rtv->Release();
+        if (t.mutex) t.mutex->Release();
+        if (t.tex) t.tex->Release();
+        if (t.handle) CloseHandle(t.handle);
+        t = SharedTarget{};
+    }
+}
+
+// (Re)makes the shared textures at the hub's game area size, under a new generation's names
+static bool MakeShared(uint32_t w, uint32_t h)
+{
+    ReleaseShared();
+    EmbedShared* b = Embed_Block();
+    uint32_t gen = b->generation + 1;
+    for (int i = 0; i < kEmbedBuffers; i++)
+    {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        SharedTarget& t = s_shared[i];
+        HRESULT hr = g_device->CreateTexture2D(&td, nullptr, &t.tex);
+        IDXGIResource1* res = nullptr;
+        if (SUCCEEDED(hr)) hr = t.tex->QueryInterface(__uuidof(IDXGIResource1), (void**)&res);
+        std::string name = Embed_TextureName(Embed_Name(), gen, i);
+        std::wstring wname(name.begin(), name.end());
+        if (SUCCEEDED(hr)) hr = res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, wname.c_str(), &t.handle);
+        if (res) res->Release();
+        if (SUCCEEDED(hr)) hr = t.tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&t.mutex);
+        if (SUCCEEDED(hr)) hr = g_device->CreateRenderTargetView(t.tex, nullptr, &t.rtv);
+        if (FAILED(hr))
+        {
+            LOG_ERROR("embed: cannot make the shared texture {} ({}x{}): {:08x}", name, w, h, (uint32_t)hr);
+            ReleaseShared();
+            return false;
+        }
+    }
+    s_sharedW = w;
+    s_sharedH = h;
+    s_sharedGen = gen;
+    b->texW = w;
+    b->texH = h;
+    b->latest = 0;
+    b->generation = gen;   // (last: the hub opens them once it sees the new generation)
+    LOG_INFO("embed: shared textures {}x{} (generation {})", w, h, gen);
+    return true;
+}
+
+// The hub's graphics card, as the block names it (nullptr: any)
+static IDXGIAdapter* HubAdapter()
+{
+    EmbedShared* b = Embed_Block();
+    if (!b || (!b->adapterLow && !b->adapterHigh)) return nullptr;
+    IDXGIFactory1* f = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f))) return nullptr;
+    IDXGIAdapter1* a = nullptr;
+    IDXGIAdapter* found = nullptr;
+    for (UINT i = 0; f->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; i++)
+    {
+        DXGI_ADAPTER_DESC1 d;
+        if (SUCCEEDED(a->GetDesc1(&d)) && d.AdapterLuid.LowPart == b->adapterLow && d.AdapterLuid.HighPart == b->adapterHigh)
+        {
+            found = a;
+            break;
+        }
+        a->Release();
+    }
+    f->Release();
+    if (!found) LOG_WARN("embed: the hub's graphics card isn't among this process's; using the default one");
+    return found;
+}
+#endif
 static ID3DBlob* Compile(const char* src, const char* entry, const char* target)
 {
     ID3DBlob* blob = nullptr;
@@ -88,7 +187,13 @@ bool Video_Init()
         LOG_INFO("D3D11: driver threading optimizations off (RECOMP_D3D_NO_DRIVER_THREADS)");
     }
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &fl, 1, D3D11_SDK_VERSION, &g_device, nullptr, &g_ctx);
+    IDXGIAdapter* onCard = nullptr;
+#ifdef _WIN32
+    if (Embed_Active()) onCard = HubAdapter();   // (shared textures open only on the card that made them)
+#endif
+    HRESULT hr = D3D11CreateDevice(onCard, onCard ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, &fl, 1,
+                                   D3D11_SDK_VERSION, &g_device, nullptr, &g_ctx);
+    if (onCard) onCard->Release();
     if (FAILED(hr))
     {
         LOG_ERROR("D3D11CreateDevice failed {:08x}", (uint32_t)hr);
@@ -114,6 +219,18 @@ bool Video_Init()
                                        ad.DedicatedVideoMemory >> 20, driver, (uint32_t)g_device->GetFeatureLevel());
     }
 
+#ifdef _WIN32
+    if (Embed_Active())
+    {
+        // no swap chain: the frames go to the hub (Video_Present), at its game area's size
+        int cw, ch;
+        Window_ClientSize(cw, ch);
+        Window_TakeResized();   // (this size is the one made now)
+        if (!MakeShared((uint32_t)cw, (uint32_t)ch)) return false;
+    }
+    else
+#endif
+    {
     DXGI_SWAP_CHAIN_DESC1 sd{};
     sd.Width = 0;
     sd.Height = 0;
@@ -129,10 +246,11 @@ bool Video_Init()
         return false;
     }
     factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    CreateBackbufferRTV();
+    }
     factory->Release();
     adapter->Release();
     dxgiDev->Release();
-    CreateBackbufferRTV();
 
     ID3DBlob* vs = Compile(kBlitHLSL, "vs", "vs_5_0");
     ID3DBlob* ps = Compile(kBlitHLSL, "ps", "ps_5_0");
@@ -171,6 +289,42 @@ bool Video_Init()
 
 void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float v1, int scale)
 {
+#ifdef _WIN32
+    EmbedShared* embed = Embed_Block();
+    int sharedIndex = -1;
+    if (embed)
+    {
+        // the hub's game area changed size: textures of the new size (the hub reopens them)
+        if (Window_TakeResized())
+        {
+            int cw, ch;
+            Window_ClientSize(cw, ch);
+            g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+            MakeShared((uint32_t)cw, (uint32_t)ch);
+        }
+        if (!s_shared[0].tex) return;
+        // the texture the hub isn't reading: not the newest one (a short wait at most, while
+        // the hub copies; the hub holds it only for that copy)
+        sharedIndex = (int)(embed->latest + 1) % kEmbedBuffers;
+        HRESULT ar = s_shared[sharedIndex].mutex->AcquireSync(0, 100);
+        if (ar != S_OK)
+        {
+            // (WAIT_TIMEOUT: the hub is stuck; WAIT_ABANDONED: it ended while holding it. Not
+            // drawn this time; Present goes on, the game doesn't wait for the hub)
+            static int skipped = 0;
+            if (skipped++ < 5) LOG_WARN("embed: shared texture {} not free ({:08x}); frame skipped", sharedIndex, (uint32_t)ar);
+            if (ar == (HRESULT)WAIT_ABANDONED) s_shared[sharedIndex].mutex->ReleaseSync(0);
+            return;
+        }
+    }
+    ID3D11RenderTargetView* target = embed ? s_shared[sharedIndex].rtv : s_backbufferRTV;
+    float w = embed ? (float)s_sharedW : 0, h = embed ? (float)s_sharedH : 0;
+    if (!embed)
+#else
+    ID3D11RenderTargetView* target = s_backbufferRTV;
+    float w = 0, h = 0;
+#endif
+    {
     if (Window_TakeResized())
     {
         g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
@@ -180,9 +334,10 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
     }
     int cw, ch;
     Window_ClientSize(cw, ch);
-    float w = (float)std::max(1, cw);
-    float h = (float)std::max(1, ch);
-    ID3D11RenderTargetView* target = s_backbufferRTV;
+    w = (float)std::max(1, cw);
+    h = (float)std::max(1, ch);
+    target = s_backbufferRTV;
+    }
     D3D11_VIEWPORT vp{ 0, 0, w, h, 0, 1 };
     g_ctx->RSSetViewports(1, &vp);
     float black[4] = { 0, 0, 0, 1 };
@@ -232,6 +387,25 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
         g_ctx->PSSetShaderResources(0, 1, &nullSrv);
     }
     Overlay_Render(w, h);   // in-game notices (interpreter fallback), drawn over the game
+#ifdef _WIN32
+    if (embed)
+    {
+        // handed to the hub: sent to the card first (the hub's copy waits for it there), then
+        // the lock let go, then this one is the newest and the hub woken. VSync is the hub's
+        // present now: it follows this setting (platform/embed.h)
+        g_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        g_ctx->Flush();
+        s_shared[sharedIndex].mutex->ReleaseSync(0);
+        embed->vsync = g_videoConfig.vsync ? 1 : 0;
+        LARGE_INTEGER qpc;
+        QueryPerformanceCounter(&qpc);
+        embed->frameQpc = (uint64_t)qpc.QuadPart;
+        embed->latest = (uint32_t)sharedIndex;
+        embed->frames.fetch_add(1);
+        Embed_SignalFrame();
+        return;
+    }
+#endif
     HRESULT hr = s_swapchain->Present(g_videoConfig.vsync ? 1 : 0, 0);
     if (FAILED(hr))
     {
