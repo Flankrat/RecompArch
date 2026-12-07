@@ -8,6 +8,41 @@
 
 static void W(std::string& s, const std::string& t) { s += t; }
 
+bool g_pixelLighting = false;
+
+// Per-pixel lighting, as Dolphin's (PixelShaderGen.cpp WriteFragmentBody with
+// per_pixel_lighting): the vertex colours reach the pixel shader unlit, and it lights them with
+// the same lighting as the vertex shader's, from the interpolated normal (normalized again, as
+// Dolphin's "frag_input.normal = normalize(Normal)") and view-space position. Dolphin builds
+// the channels' setup into the pixel shader (its uid has the lighting uid); here it's in the
+// constants (PSConstants lightChan / lightMat / lightMisc) and the lighting is the ubershaders'
+// (Dolphin's ubershaders light per pixel the same way), so the pixel shader keys stay the size
+// the shader key lists on disk were written with, and one shader serves every lighting setup.
+// The lights are read from the XF memory, bound at t8 for the pixel shaders.
+std::string PixelLightingHLSL()
+{
+    std::string s = R"(
+#define LIGHT_LOOP [loop]
+Buffer<float> xf : register(t8);
+float3 xf3(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
+uint xfu(uint b) { return asuint(xf[b]); }
+)";
+    s += kGxLightingHLSL;
+    s += R"(
+void PixelLighting(inout float4 col0, inout float4 col1, float3 normal, float3 viewPos)
+{
+    float3 n = normalize(normal);
+    uint nchan = lightMisc.x;
+    // (as the vertex shader: a channel the TEV doesn't have is 0)
+    if (nchan > 0) col0 = lighting(lightChan.x, lightChan.z, lightMat[2], lightMat[0], col0, viewPos, n);
+    else col0 = float4(0, 0, 0, 0);
+    if (nchan >= 2) col1 = lighting(lightChan.y, lightChan.w, lightMat[3], lightMat[1], col1, viewPos, n);
+    else col1 = float4(0, 0, 0, 0);
+}
+)";
+    return s;
+}
+
 // ---------------------------------------------------------------------- vertex shader
 static const char* kVSCommon = R"(
 Buffer<float> xf : register(t0);
@@ -127,6 +162,9 @@ std::string GenerateVertexShader(const VSKey& k)
     // clipPos precedes the texcoords so its register does not depend on the texgen
     // count (the XF and BP texgen counts can disagree between the two stages)
     W(s, "struct VSOut\n{\n\tfloat4 pos : SV_Position;\n\tfloat4 col0 : COLOR0;\n\tfloat4 col1 : COLOR1;\n\tfloat4 clipPos : TEXCOORD8;\n");
+    // per-pixel lighting: the normal and the view-space position (Dolphin's Normal and WorldPos
+    // varyings), also before the texcoords
+    if (g_pixelLighting) W(s, "\tfloat3 normal : TEXCOORD9;\n\tfloat3 viewPos : TEXCOORD10;\n");
     for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\tfloat3 tex{0} : TEXCOORD{0};\n", i));
     W(s, "};\n");
     GenLightingChannel(s, k, 0);
@@ -175,6 +213,10 @@ std::string GenerateVertexShader(const VSKey& k)
     W(s, "\to.col0 = lit0;\n\to.col1 = lit1;\n");
     if (k.numColorChans == 0) W(s, "\to.col0 = float4(0,0,0,0);\n");
     if (k.numColorChans < 2) W(s, "\to.col1 = float4(0,0,0,0);\n");
+    // per-pixel lighting: the colours unlit, for the pixel shader to light (Dolphin's
+    // VertexShaderGen: "the vertex colors are passed through unmodified so we can evaluate the
+    // lighting in the pixel shader"); the colour texgens below still read the vertex's lighting
+    if (g_pixelLighting) W(s, "\to.col0 = vc0;\n\to.col1 = vc1;\n\to.normal = n;\n\to.viewPos = pos.xyz;\n");
 
     // texgen
     for (uint32_t i = 0; i < k.numTexGens; i++)
@@ -343,7 +385,11 @@ cbuffer PSConst : register(b0)
     int4 zero;
     float4 zSlope;
     float4 efbScale;
-};
+)");
+    // (per-pixel lighting's constants: only declared when used, so the other shaders' code,
+    // named by its hash in the shader cache, is what it was)
+    if (k.flags & PSF_PIXEL_LIGHTING) W(s, "\tuint4 lightChan;\n\tint4 lightMat[4];\n\tuint4 lightMisc;\n");
+    W(s, R"(};
 Texture2D tex[8] : register(t0);
 SamplerState samp[8] : register(s0);
 int idot(int3 a, int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
@@ -366,7 +412,10 @@ int4 sampleTex(uint m, int2 uv)
     return int4(round(r * 255.0));
 }
 )");
+    bool pixelLighting = k.flags & PSF_PIXEL_LIGHTING;
+    if (pixelLighting) W(s, PixelLightingHLSL());
     W(s, "struct PSIn\n{\n\tfloat4 pos : SV_Position;\n\tfloat4 col0 : COLOR0;\n\tfloat4 col1 : COLOR1;\n\tfloat4 clipPos : TEXCOORD8;\n");
+    if (pixelLighting) W(s, "\tfloat3 normal : TEXCOORD9;\n\tfloat3 viewPos : TEXCOORD10;\n");   // (as VSOut)
     for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\tfloat3 tex{0} : TEXCOORD{0};\n", i));
     W(s, "};\n");
     // (PSF_UINT_OUT: the colour as integers, for a logic op on an integer target)
@@ -382,6 +431,8 @@ int4 sampleTex(uint m, int2 uv)
     bool earlyZ = (k.flags & PSF_EARLY_Z) && !k.perPixelDepth;
     if (earlyZ) W(s, "[earlydepthstencil]\n");
     W(s, "PSOut main(PSIn i)\n{\n\tPSOut o;\n");
+    // the rasterized colours lit here (Dolphin: dolphin_calculate_lighting_chn0/1 on col0/col1)
+    if (pixelLighting) W(s, "\tPixelLighting(i.col0, i.col1, i.normal, i.viewPos);\n");
     W(s, "\tint4 c0 = colors[1], c1 = colors[2], c2 = colors[3], prev = colors[0];\n");
     // (rawtextemp: the last texture sampled, before its swap table: the z texture reads it)
     W(s, "\tint4 rastemp = int4(0,0,0,0), textemp = int4(0,0,0,0), rawtextemp = int4(0,0,0,0), konsttemp = int4(0,0,0,0);\n");

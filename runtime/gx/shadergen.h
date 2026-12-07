@@ -52,7 +52,25 @@ enum : uint32_t
     // colour is written as the EFB's bytes, 0-255, so the logic op works on its bits (Dolphin's
     // uint_output)
     PSF_UINT_OUT = 1u << 8,
+    // per-pixel lighting (Dolphin's EnablePixelLighting, g_pixelLighting): the pixel shader lights
+    // each pixel from the interpolated normal and position instead of the vertex colours being lit
+    PSF_PIXEL_LIGHTING = 1u << 9,
 };
+
+// Per-pixel lighting on (config.h perPixelLighting), set once before any shader is made: the
+// vertex shaders then pass the unlit vertex colours, the normal and the position to the pixel
+// shaders (which have PSF_PIXEL_LIGHTING), as Dolphin's VertexShaderGen does with
+// bEnablePixelLighting. A restart applies a change (the ubershaders are made once, at start).
+extern bool g_pixelLighting;
+
+// The GX lighting functions in HLSL (lightColor, lightFactor, lighting), shared by the
+// ubershaders and the per-pixel lighting pixel shaders. They read the XF memory through xf,
+// xf3() and xfu(), which the shader declares before them.
+extern const char* const kGxLightingHLSL;
+// A pixel shader's per-pixel lighting: the XF memory (t8), kGxLightingHLSL and
+// PixelLighting(col0, col1, normal, viewPos), which lights the colours. The shader's PSConst
+// has PSConstants' lightChan, lightMat and lightMisc.
+std::string PixelLightingHLSL();
 
 // The alpha test's result from its functions alone (PSKey::alphaFunc): 1 always passes, 0
 // always fails, -1 depends on the alpha (Dolphin's AlphaTest::TestResult)
@@ -93,4 +111,9 @@ struct alignas(16) PSConstants
     int32_t zero[4];           // always 0: a uniform zero for the Adreno workaround (shadergen.cpp)
     float zSlope[4];           // z freeze: depth = z + x * dx + y * dy (x dx, y dy, z, 0), EFB pixels
     float efbScale[4];         // 1 / internal resolution (EFB pixels per render target pixel)
+    // per-pixel lighting (PSF_PIXEL_LIGHTING): what the vertex shader's lighting has built in or
+    // in its constants (VSKey::chan, VSConstants::materials), for the pixel shader's
+    uint32_t lightChan[4];     // color0, color1, alpha0, alpha1 control registers
+    int32_t lightMat[4][4];    // amb0, amb1, mat0, mat1 (0..255)
+    uint32_t lightMisc[4];     // numColorChans, 0, 0, 0
 };

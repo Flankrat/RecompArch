@@ -655,6 +655,11 @@ void Renderer_Init()
     if (const char* m = getenv("RECOMP_SHADER_MODE")) g_shaderMode = std::clamp(atoi(m), 0, 3);
     // (specialized: compiled on the spot; the other modes compile in the background)
     g_asyncShaders = g_shaderMode != 0;
+    // per-pixel lighting: decided before any shader is made (the generators read it), so a
+    // change applies at the next start (test aid: RECOMP_PIXEL_LIGHTING=0/1)
+    g_pixelLighting = g_config.perPixelLighting;
+    if (const char* p = getenv("RECOMP_PIXEL_LIGHTING")) g_pixelLighting = atoi(p) != 0;
+    if (g_pixelLighting) LOG_INFO("per-pixel lighting on");
     StartShaderWorkers();
     StartUbershaders();
     s_ready = true;
@@ -747,6 +752,8 @@ static void BuildPSKey(PSKey& k)
     // EFB's bytes as integers (draw.uintTarget). Asked of BuildBlend itself, so the shader and
     // the blend state always agree on when the logic op is used.
     if (Gfx_Caps().logicOpUintTarget && ((bm >> 1) & 1) && BuildBlend().logicEnable) k.flags |= PSF_UINT_OUT;
+    // per-pixel lighting: every pixel shader then reads the vertex shaders' extra outputs
+    if (g_pixelLighting) k.flags |= PSF_PIXEL_LIGHTING;
 }
 
 // ------------------------------------------------------------------ shader cache
@@ -864,7 +871,12 @@ static void QueueCompile(GfxStage stage, std::string src, const K& k)
 // so it is never looked up and isn't made ahead (a Vulkan or OpenGL pipeline with an integer
 // output into a normalized target is invalid)
 static bool KeyUsableHere(const VSKey&) { return true; }
-static bool KeyUsableHere(const PSKey& k) { return !(k.flags & PSF_UINT_OUT) || Gfx_Caps().logicOpUintTarget; }
+static bool KeyUsableHere(const PSKey& k)
+{
+    // (and one recorded with per-pixel lighting on or off when now it's the other way: its
+    // inputs aren't what this run's vertex shaders give)
+    return (!(k.flags & PSF_UINT_OUT) || Gfx_Caps().logicOpUintTarget) && ((k.flags & PSF_PIXEL_LIGHTING) != 0) == g_pixelLighting;
+}
 
 // Creates every shader the game's list has (KeyFile). Keys whose code is missing
 // (the generator changed, or a fresh key list) are compiled in the background.
@@ -875,13 +887,21 @@ static int PreloadKind(const char* kind, std::unordered_map<K, GfxShader*, KeyHa
     // the game's own list (the shipped one and other games' aren't created ahead: a shader of
     // theirs this game draws is made when drawn, from its compiled code on disk if it's there)
     std::filesystem::path p = ShaderCacheDir() / KeyFile(kind);
-    std::vector<K> keys;
+    std::vector<K> keys, unusable;
     FILE* f = _wfopen(p.c_str(), L"rb");
     if (!f) return 0;
     {
         K k;
         while (fread(&k, sizeof(K), 1, f) == 1)
-            if (KeyUsableHere(k) && !cache.count(k)) { cache[k] = nullptr; keys.push_back(k); }
+        {
+            if (!KeyUsableHere(k))
+            {
+                // kept in the list for a run that can use them (another backend, the other
+                // per-pixel lighting setting)
+                if (std::find(unusable.begin(), unusable.end(), k) == unusable.end()) unusable.push_back(k);
+            }
+            else if (!cache.count(k)) { cache[k] = nullptr; keys.push_back(k); }
+        }
         fclose(f);
     }
     int n = 0, queued = 0;
@@ -902,6 +922,7 @@ static int PreloadKind(const char* kind, std::unordered_map<K, GfxShader*, KeyHa
     if (FILE* o = _wfopen(p.c_str(), L"wb"))   // rewrite without duplicates
     {
         for (auto& kv : cache) fwrite(&kv.first, sizeof(K), 1, o);
+        for (auto& k : unusable) fwrite(&k, sizeof(K), 1, o);
         fclose(o);
     }
     return n;
@@ -2346,6 +2367,12 @@ static void Flush()
     // (PSF_UINT_OUT); the ubershader writes floats, so a draw it stands in for keeps the usual
     // view (the logic op is then the driver's guess there, as before, until its own is ready)
     draw.uintTarget = !uber && (pk.flags & PSF_UINT_OUT) ? 1 : 0;
+    // per-pixel lighting's constants: what the vertex shader's lighting has (its key's channel
+    // registers, its constants' material and ambient colours)
+    memcpy(pc.lightChan, vk.chan, sizeof(pc.lightChan));
+    memcpy(pc.lightMat, vc.materials, sizeof(pc.lightMat));
+    pc.lightMisc[0] = vk.numColorChans;
+    pc.lightMisc[1] = pc.lightMisc[2] = pc.lightMisc[3] = 0;
     draw.vsConstants = &vc;
     draw.vsConstantsSize = sizeof(vc);
     draw.psConstants = &pc;

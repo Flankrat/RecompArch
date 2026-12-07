@@ -150,6 +150,8 @@ class SettingsActivity : AppCompatActivity() {
                     getString(R.string.texture_filtering_linear)),
                 arrayOf("default", "nearest", "linear"))
             switch(video, "video/disable_fog", R.string.disable_fog, R.string.disable_fog_about)
+            // lighting per pixel (Dolphin's Per-Pixel Lighting; read when the game starts)
+            switch(video, "video/per_pixel_lighting", R.string.per_pixel_lighting, R.string.per_pixel_lighting_about)
             // hand-drawn mipmaps keep their 1x distance (Dolphin's Arbitrary Mipmap Detection)
             list(video, "video/arbitrary_mipmap_detection", R.string.arbitrary_mipmaps,
                 arrayOf(getString(R.string.auto_dolphin), getString(R.string.on), getString(R.string.off)),

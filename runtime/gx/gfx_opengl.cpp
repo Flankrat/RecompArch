@@ -665,6 +665,12 @@ bool BindDrawState(const GfxDraw& d, bool quad)
     // the pixel shader's textures, each with its sampler
     for (const Combined& c : ps->textures)
     {
+        if (c.resource == 8)   // t8: the XF memory (per-pixel lighting)
+        {
+            glBindTextureUnit(c.unit, s_xfTex);
+            glBindSampler(c.unit, 0);
+            continue;
+        }
         GfxTexture* t = c.resource < d.numTextures && c.resource < 8 ? d.textures[c.resource] : nullptr;
         glBindTextureUnit(c.unit, t ? G(t)->name : s_dummy->name);
         glBindSampler(c.unit, c.sampler < 8 ? GetSampler(d.samplers[c.sampler]) : 0);
@@ -1026,8 +1032,9 @@ GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
         s.resource_index = c.resource;
         s.sampler_index = c.sampler;
         s.shader_visibility = vis;
-        // (the vertex shaders' texture is the XF memory, a buffer; the pixel shaders' are images)
-        s.flags = stage == GfxStage::Vertex ? VKD3D_SHADER_BINDING_FLAG_BUFFER : VKD3D_SHADER_BINDING_FLAG_IMAGE;
+        // (the vertex shaders' texture is the XF memory, a buffer; the pixel shaders' are images,
+        // but for t8, the XF memory for per-pixel lighting)
+        s.flags = stage == GfxStage::Vertex || c.resource == 8 ? VKD3D_SHADER_BINDING_FLAG_BUFFER : VKD3D_SHADER_BINDING_FLAG_IMAGE;
         s.binding = { 0, c.unit, 1 };
         samplers.push_back(s);
     }

@@ -348,6 +348,8 @@ void BindDrawState(const GfxDraw& d, bool quad)
         g_ctx->VSSetConstantBuffers(0, 1, &s_vsCB);
         g_ctx->VSSetShaderResources(0, 1, &s_xfSRV);
         g_ctx->PSSetConstantBuffers(0, 1, &s_psCB);
+        // the XF memory for the pixel shaders too (t8: per-pixel lighting reads the lights)
+        g_ctx->PSSetShaderResources(8, 1, &s_xfSRV);
     }
     UINT n = std::max<UINT>(d.numTextures, quad ? 2 : 8);
     g_ctx->PSSetShaderResources(0, n, srvs);

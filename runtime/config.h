@@ -57,6 +57,9 @@ struct Config
     // no fog at all, the game's distance fog and its effects built on fog (Dolphin's Disable Fog;
     // can break effects that use fog for something else, e.g. Mario Kart Wii's depth blur)
     bool disableFog = false;
+    // lighting worked out for each pixel instead of each vertex, so lights and highlights on
+    // low-polygon models are smooth (Dolphin's Per-Pixel Lighting); applies at the next start
+    bool perPixelLighting = false;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

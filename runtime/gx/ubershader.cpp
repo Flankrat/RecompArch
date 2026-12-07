@@ -102,7 +102,6 @@ float3 nrow(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 float3 xf3(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 uint xfu(uint b) { return asuint(xf[b]); }
 bool isNaN(float x) { return (asuint(x) & 0x7FFFFFFF) > 0x7F800000; }
-int4 lightColor(uint i) { uint c = xfu(0x600 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
 uint pick4(uint4 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
 uint texMtxInfo(uint i) { return pick4(u_texMtx[i >> 2], i & 3); }
 uint postMtxInfo(uint i) { return pick4(u_postMtx[i >> 2], i & 3); }
@@ -130,6 +129,10 @@ struct VSOut
     float4 col0 : COLOR0;
     float4 col1 : COLOR1;
     float4 clipPos : TEXCOORD8;
+#if PIXEL_LIGHTING
+    float3 normal : TEXCOORD9;
+    float3 viewPos : TEXCOORD10;
+#endif
     float3 tex0 : TEXCOORD0;
     float3 tex1 : TEXCOORD1;
     float3 tex2 : TEXCOORD2;
@@ -147,7 +150,19 @@ float3 texOut(VSOut o, uint t)
 {
     return t == 0 ? o.tex0 : t == 1 ? o.tex1 : t == 2 ? o.tex2 : t == 3 ? o.tex3 : t == 4 ? o.tex4 : t == 5 ? o.tex5 : t == 6 ? o.tex6 : o.tex7;
 }
+)";
 
+// The GX lighting (shadergen.h kGxLightingHLSL): the vertex ubershader's, and with per-pixel
+// lighting the pixel shaders' too (Dolphin's GenerateLightingShaderHeader goes into both its
+// vertex and its pixel shaders the same way). xf, xf3() and xfu() come before it.
+const char* const kGxLightingHLSL = R"(
+// (the lights' loops: unrolled in the vertex ubershader; the pixel shaders run them as real loops,
+// as Dolphin's ubershaders do, since eight inlined copies of lightFactor per loop made each pixel
+// shader take a second to compile)
+#ifndef LIGHT_LOOP
+#define LIGHT_LOOP [unroll]
+#endif
+int4 lightColor(uint i) { uint c = xfu(0x600 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
 // one light's factor (shadergen.cpp GenLight: XF AttenuationFunc and DiffuseFunc of the
 // channel's control register), times its color by the caller
 float lightFactor(uint reg, uint light, float3 pos, float3 n)
@@ -193,16 +208,18 @@ float4 lighting(uint c, uint a, int4 matU, int4 ambU, float4 base, float3 pos, f
     if (a & 2) lacc.w = (a & 0x40) ? int(round(base.w * 255.0)) : ambU.w;
     uint cmask = ((c >> 2) & 0xF) | (((c >> 11) & 0xF) << 4);
     uint amask = ((a >> 2) & 0xF) | (((a >> 11) & 0xF) << 4);
-    [unroll] for (uint i = 0; i < 8; i++)
+    LIGHT_LOOP for (uint i = 0; i < 8; i++)
         if ((c & 2) && ((cmask >> i) & 1))
             lacc.rgb += int3(round(lightFactor(c, i, pos, n) * float3(lightColor(i).rgb)));
-    [unroll] for (uint j = 0; j < 8; j++)
+    LIGHT_LOOP for (uint j = 0; j < 8; j++)
         if ((a & 2) && ((amask >> j) & 1))
             lacc.a += int(round(lightFactor(a, j, pos, n) * float(lightColor(j).a)));
     lacc = clamp(lacc, 0, 255);
     return float4((mat * (lacc + (lacc >> 7))) >> 8) / 255.0;
 }
+)";
 
+static const char* kUberVSMain = R"(
 VSOut main(VSIn v)
 {
     VSOut o;
@@ -228,6 +245,13 @@ VSOut main(VSIn v)
     o.col1 = lit1;
     if (nchan == 0) o.col0 = float4(0, 0, 0, 0);
     if (nchan < 2) o.col1 = float4(0, 0, 0, 0);
+#if PIXEL_LIGHTING
+    // per-pixel lighting: the pixel shader lights the unlit colours (shadergen.cpp)
+    o.col0 = vc0;
+    o.col1 = vc1;
+    o.normal = n;
+    o.viewPos = pos.xyz;
+#endif
 
     o.tex0 = o.tex1 = o.tex2 = o.tex3 = o.tex4 = o.tex5 = o.tex6 = o.tex7 = float3(0, 0, 0);
     [unroll] for (uint i = 0; i < 8; i++)
@@ -316,6 +340,9 @@ cbuffer PSConst : register(b0)
     int4 zero;
     float4 zSlope;
     float4 efbScale;
+    uint4 lightChan;       // per-pixel lighting (shadergen.h PSConstants)
+    int4 lightMat[4];
+    uint4 lightMisc;
     uint4 u_misc0;         // numTevStages, numTexGens, numIndStages, indOrder
     uint4 u_misc1;         // alphaFunc, zTexType, fogType, pixelFormat
     uint4 u_misc2;         // dstAlphaEnable, perPixelDepth, flags (PSF_*)
@@ -327,6 +354,7 @@ cbuffer PSConst : register(b0)
 };
 Texture2D tex[8] : register(t0);
 SamplerState samp[8] : register(s0);
+//@@PIXEL_LIGHTING@@
 int idot(int3 a, int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 int idot(int4 a, int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
 uint pick4(uint4 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
@@ -428,6 +456,10 @@ struct PSIn
     float4 col0 : COLOR0;
     float4 col1 : COLOR1;
     float4 clipPos : TEXCOORD8;
+#if PIXEL_LIGHTING
+    float3 normal : TEXCOORD9;
+    float3 viewPos : TEXCOORD10;
+#endif
     float3 tex0 : TEXCOORD0;
     float3 tex1 : TEXCOORD1;
     float3 tex2 : TEXCOORD2;
@@ -458,6 +490,9 @@ int2 fixUV(PSIn i, uint t, uint ntex)
 PSOut main(PSIn i)
 {
     PSOut o;
+#if PIXEL_LIGHTING
+    PixelLighting(i.col0, i.col1, i.normal, i.viewPos);
+#endif
     uint nstages = u_misc0.x, ntex = u_misc0.y, nind = u_misc0.z, indOrder = u_misc0.w;
     Regs g;
     g.prev = colors[0]; g.c0 = colors[1]; g.c1 = colors[2]; g.c2 = colors[3];
@@ -643,8 +678,16 @@ static std::string WithDefines(const char* body)
     // the vertex component bits (vertex_loader.h), as the specialized shaders test them
     return "#define VC_NRM " + std::to_string((unsigned)VC_NRM) + "u\n#define VC_NBT " + std::to_string((unsigned)VC_NBT) +
            "u\n#define VC_COL0 " + std::to_string((unsigned)VC_COL0) + "u\n#define VC_COL1 " + std::to_string((unsigned)VC_COL1) +
-           "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" + body;
+           "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" +
+           (g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") + body;   // (#if of an undefined name: 0)
 }
 
-std::string GenerateUberVertexShader() { return WithDefines(kUberVS); }
-std::string GenerateUberPixelShader() { return WithDefines(kUberPS); }
+std::string GenerateUberVertexShader() { return WithDefines((std::string(kUberVS) + kGxLightingHLSL + kUberVSMain).c_str()); }
+std::string GenerateUberPixelShader()
+{
+    // per-pixel lighting's functions where the marker is (after the textures, before main)
+    std::string ps = kUberPS;
+    size_t at = ps.find("//@@PIXEL_LIGHTING@@");
+    ps.replace(at, strlen("//@@PIXEL_LIGHTING@@"), g_pixelLighting ? PixelLightingHLSL() : std::string());
+    return WithDefines(ps.c_str());
+}

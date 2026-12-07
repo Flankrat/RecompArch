@@ -363,6 +363,11 @@ void DisplayGcWii(SettingsHost host)
     Check(host, "Disable fog", c.disableFog, false,
           "Removes the game's fog, so distant things are clear. Some games use fog for other effects "
           "(Mario Kart Wii's depth blur, darkening in some scenes): those break with it.");
+    // (Dolphin's Per-Pixel Lighting; the shaders are made for it at start)
+    Check(host, "Per-pixel lighting", c.perPixelLighting, true,
+          "Works out the lighting for each pixel instead of each corner of the 3D models, so lights, "
+          "spotlights and shine on low-polygon models are smooth instead of blotchy. A little slower on "
+          "the graphics card. Takes effect when the game starts again.");
     {
         // (Dolphin's Arbitrary Mipmap Detection, with Dolphin's per-game choice as Auto)
         const int modes[] = { 0, 1, 2 };

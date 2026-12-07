@@ -66,6 +66,9 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <!-- Disable fog (config.ini disable_fog; Dolphin's Disable Fog) -->
     <string name="disable_fog">Disable fog</string>
     <string name="disable_fog_about">Distant things stay clear. Effects some games build on fog can break.</string>
+    <!-- Per-pixel lighting (config.ini per_pixel_lighting; Dolphin's Per-Pixel Lighting) -->
+    <string name="per_pixel_lighting">Per-pixel lighting</string>
+    <string name="per_pixel_lighting_about">Smoother lights and shine on 3D models. Slower on the GPU; applies when a game starts.</string>
     <!-- Widescreen hack (config.ini widescreen_hack; Dolphin's Widescreen Hack) -->
     <string name="widescreen_hack">Widescreen hack</string>
     <string name="widescreen_hack_about">With a 16:9 or stretched picture, a 4:3 game\'s 3D shows more at the sides instead of stretching</string>

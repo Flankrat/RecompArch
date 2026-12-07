@@ -15,7 +15,7 @@
 //   - D3D's conventions kept: a negative-height viewport (Y down, as D3D), clockwise front faces,
 //     depth clamping instead of clipping (D3D11 DepthClipEnable = FALSE).
 // Bindings (one descriptor set, pushed per draw):
-//   0 vertex b0 (uniform buffer)   1 pixel b0 (uniform buffer)   2 vertex t0: the XF memory (texel buffer)
+//   0 vertex b0 (uniform buffer)   1 pixel b0 (uniform buffer)   2 vertex t0 and pixel t8: the XF memory (texel buffer)
 //   3-10 pixel t0-t7 (sampled images)   11-18 pixel s0-s7 (samplers), each a binding of its own
 #include "gfx.h"
 #include "gx_stats.h"
@@ -879,6 +879,8 @@ std::vector<vkd3d_shader_resource_binding> ShaderBindings()
     add(VKD3D_SHADER_DESCRIPTOR_TYPE_CBV, 0, VKD3D_SHADER_VISIBILITY_VERTEX, VKD3D_SHADER_BINDING_FLAG_BUFFER, 0);
     add(VKD3D_SHADER_DESCRIPTOR_TYPE_CBV, 0, VKD3D_SHADER_VISIBILITY_PIXEL, VKD3D_SHADER_BINDING_FLAG_BUFFER, 1);
     add(VKD3D_SHADER_DESCRIPTOR_TYPE_SRV, 0, VKD3D_SHADER_VISIBILITY_VERTEX, VKD3D_SHADER_BINDING_FLAG_BUFFER, 2);
+    // the same XF memory as pixel t8 (per-pixel lighting reads the lights)
+    add(VKD3D_SHADER_DESCRIPTOR_TYPE_SRV, 8, VKD3D_SHADER_VISIBILITY_PIXEL, VKD3D_SHADER_BINDING_FLAG_BUFFER, 2);
     for (unsigned i = 0; i < 8; i++)
     {
         add(VKD3D_SHADER_DESCRIPTOR_TYPE_SRV, i, VKD3D_SHADER_VISIBILITY_PIXEL, VKD3D_SHADER_BINDING_FLAG_IMAGE, 3 + i);
@@ -2078,7 +2080,8 @@ bool Gfx_Init()
     VkDescriptorSetLayoutBinding b[19]{};
     b[0] = { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr };
     b[1] = { 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
-    b[2] = { 2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr };
+    // (the XF memory: vertex t0, and pixel t8 for per-pixel lighting)
+    b[2] = { 2, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
     for (uint32_t i = 0; i < 8; i++)
     {
         b[3 + i] = { 3 + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
