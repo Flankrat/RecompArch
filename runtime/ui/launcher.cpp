@@ -271,7 +271,10 @@ void Check(State& st)
             // a known release this program can't play yet: building the game's code fixes it
             st.canBuild = r && !st.releaseError.empty();
             // it plays, but this program was made from newer scripts, recipes or headers
-            st.outdated = r && st.releaseError.empty() && GameDll_Outdated(*r->gameInfo);
+            // (an experimental game: its recipe was made by an older SDK search, which a build
+            // remakes, GameBuild_RecipeOutdated)
+            st.outdated = r && st.releaseError.empty() &&
+                          (GameDll_Outdated(*r->gameInfo) || GameBuild_RecipeOutdated(*r->gameInfo));
             // it played code it loads while running that isn't built in yet: the program kept
             // what a build needs (cpu.cpp SaveModuleDump); building again includes it
             std::error_code ec;

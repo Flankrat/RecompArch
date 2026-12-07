@@ -11,6 +11,8 @@
 #include "../platform/android/android.h"
 #endif
 
+#include <nlohmann/json.hpp>
+
 #include <cstdio>
 #include <format>
 #include <fstream>
@@ -355,4 +357,21 @@ void GameBuild_Cancel()
     if (!s_child) return;
     s_canceled = true;
     Platform_ChildStop(s_child);
+}
+
+// tools/sdk_find.py's VERSION: raised there when the SDK search finds more or finds it differently
+// (5: WPADControlLed, Angry Birds Trilogy's Wii Remote stopped at profile creation). Keep the two
+// equal: tools/build_game_code.py remakes an experimental recipe older than sdk_find.VERSION.
+static constexpr int kSdkFinderVersion = 5;
+
+bool GameBuild_RecipeOutdated(const GameInfo& game)
+{
+    if (!game.experimental) return false;   // (a built-in game's recipe ships with the program)
+    std::ifstream in(GameFolder_Of(game) / "recipe" / "recipe.json");
+    if (!in) return false;   // not built yet: the build makes it
+    nlohmann::json j = nlohmann::json::parse(in, nullptr, false, true);
+    if (!j.is_object()) return false;
+    // (a recipe from before the field was written: 1, as build_game_code.py reads it)
+    const int made = j.value("finder_version", 1);
+    return made < kSdkFinderVersion;
 }

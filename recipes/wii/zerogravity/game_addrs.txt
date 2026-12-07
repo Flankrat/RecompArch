@@ -74,6 +74,7 @@ WPADGetDataFormat        func 800A5A5C
 WPADSetDataFormat        func 800A5AA4
 WPADGetInfoAsync         func 800A5BA8
 WPADControlMotor         func 800A5DC8
+WPADControlLed           func 800A5EFC   the function between WPADIsMotorEnabled and WPADSaveConfig (as in Brawl's symbols; tools/sdk_find.py)
 WPADEnableMotor          func 800A5E94
 WPADIsMotorEnabled       func 800A5EC8
 WPADRead                 func 800A6190

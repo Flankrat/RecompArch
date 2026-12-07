@@ -58,6 +58,14 @@ REQUIRED = ('OSSaveContext', 'OSLoadContext', 'OSInitContext', 'OSEnableInterrup
 # the names.
 OLD_SDK_NAMES = ('WPADSetAutoSamplingBuf', 'WPADGetLatestIndexInBuf')
 AFTER_AUTO_EV = '+the small function right after WPADSetAutoSamplingBuf'
+# WPADControlLed (the player LEDs) is WPAD.c's function between WPADIsMotorEnabled and
+# WPADSaveConfig: Brawl's symbols (recipes/wii/brawl/symbols/main.txt), and an unnamed 0x1E8-byte
+# function in that one place in the reference pack's other Wii games of that SDK (an older WPAD,
+# Super Paper Mario's, has nothing between them). Only Brawl's recipe names it, so a position
+# alone stayed a "check" comment, and the game's own WPADControlLed ran on the WPAD state the
+# runtime never sets up (it replaces WPADInit): its callback never came, Angry Birds Trilogy
+# waited for it at profile creation with the Wii Remote ignored (Sentry RECOMPARCH-H).
+BETWEEN_MOTOR_EV = '+the function between WPADIsMotorEnabled and WPADSaveConfig'
 
 # libraries a game may not link at all: (group prefix, the console that has it)
 GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
@@ -68,7 +76,10 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # 3: a signature on a much smaller function than the references' is only a hint (find_func)
 # 4: functions that print their own name, the old SDK's sample-ring functions, one name per
 # function (Twilight Princess's controls)
-VERSION = 4
+# 5: WPADControlLed from its place between WPADIsMotorEnabled and WPADSaveConfig
+# (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
+# experimental game again when its recipe is older; raise both together)
+VERSION = 5
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -577,8 +588,10 @@ def decide(votes):
     at least half the winner's score."""
     if not votes:
         return None, [], False
-    # what a function calls (KPAD_READ_EV) is as sure as a signature
-    score = {a: sum((50 if e == NAMES_ITSELF_EV else 5 if e in ('+signature', KPAD_READ_EV) else 3) if e.startswith('+') else 1 for e in ev)
+    # what a function calls (KPAD_READ_EV) and WPADControlLed's place (BETWEEN_MOTOR_EV) are as
+    # sure as a signature
+    score = {a: sum((50 if e == NAMES_ITSELF_EV else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV) else 3)
+                    if e.startswith('+') else 1 for e in ev)
              for a, ev in votes.items()}
     best = max(votes, key=lambda a: (score[a], -a))
     conflict = any(a != best and any(e.startswith('+') for e in v) and 2 * score[a] >= score[best]
@@ -597,6 +610,8 @@ def summarize(ev):
         parts.append('prints its own name')
     if AFTER_AUTO_EV in ev:
         parts.append(AFTER_AUTO_EV[1:])
+    if BETWEEN_MOTOR_EV in ev:
+        parts.append(BETWEEN_MOTOR_EV[1:])
     if '+signature' in ev:
         parts.append('signature')
     if KPAD_READ_EV in ev:
@@ -627,7 +642,8 @@ def is_sure(name, addr, votes, required):
     if addr is None:
         return False
     ev = votes[addr]
-    if any(e in ('+signature', KPAD_READ_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV) or 'same code' in e for e in ev if e.startswith('+')):
+    if any(e in ('+signature', KPAD_READ_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV) or 'same code' in e
+           for e in ev if e.startswith('+')):
         return True
     games = lambda es: {e.rsplit(' as in ', 1)[1].split(' ')[0] for e in es if ' as in ' in e}
     strong_pos = games(e for e in ev if e.startswith('+'))
@@ -677,7 +693,8 @@ def find_all(tgt, refs, console):
     GameCube or without any WPAD function. active: the line is written as an address (found
     for sure, or required: the runtime can't do without it, so even a "check" result goes in
     to be confirmed); else it is written as a comment to look at."""
-    names = sdk_names(refs) + [n for n in OLD_SDK_NAMES if n not in sdk_names(refs)]
+    # (plus the names found without references: the old SDK's, WPADControlLed by its place)
+    names = sdk_names(refs) + [n for n in OLD_SDK_NAMES + ('WPADControlLed',) if n not in sdk_names(refs)]
     known = {}
     rows = {}
     for pass_no in (1, 2):
@@ -705,6 +722,16 @@ def find_all(tgt, refs, console):
     one_name_per_function(rows)
     found = lambda n: n in rows and rows[n][0][0] is not None
     sure = lambda n: found(n) and is_sure(n, rows[n][0][0], rows[n][1], ())
+    # WPADControlLed: the one function between WPADIsMotorEnabled (found for sure) and
+    # WPADSaveConfig (its signature, on one function only), when there is exactly one
+    if 'WPADControlLed' in rows and sure('WPADIsMotorEnabled') and not rows['WPADIsMotorEnabled'][0][2]:
+        saves = tgt.by_sig.get('WPADSaveConfig', [])
+        i = tgt.index.get(rows['WPADIsMotorEnabled'][0][0])
+        if len(saves) == 1 and i is not None and i + 2 < len(tgt.funcs) and tgt.funcs[i + 2]['start'] == saves[0]:
+            led = tgt.funcs[i + 1]['start']
+            votes = rows['WPADControlLed'][1]
+            votes.setdefault(led, []).append(BETWEEN_MOTOR_EV)
+            rows['WPADControlLed'] = (decide(votes), votes)
     # KPADReadCore from what it calls, once the two WPAD functions it is found by are sure
     if 'KPADReadCore' in rows and sure('WPADProbe') and sure('WPADSetSamplingCallback') \
             and not any(c for (_, _, c), _ in [rows['WPADProbe'], rows['WPADSetSamplingCallback']]):

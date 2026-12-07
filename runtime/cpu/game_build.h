@@ -61,5 +61,10 @@ std::filesystem::path GameBuild_Log(const GameInfo& game);
 // a published program's own (its build kit's) folders: 0 for a development build, whose are
 // its source folder's.
 uint64_t GameBuild_CacheSize(const GameInfo& game);
+// An experimental game whose recipe (games/<game>/recipe/recipe.json) was made by an older SDK
+// search than this program's (its "finder_version" below kSdkFinderVersion): building it again
+// remakes the recipe (tools/build_game_code.py does when it sees the same), with what the newer
+// search finds; the hub offers that as an update
+bool GameBuild_RecipeOutdated(const GameInfo& game);
 // Removes them (the library stays; the next build starts from scratch). Not while building.
 bool GameBuild_ClearCache(const GameInfo& game, std::string& error);

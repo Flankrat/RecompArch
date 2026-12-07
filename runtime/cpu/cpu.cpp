@@ -1669,9 +1669,17 @@ extern "C" bool ppc_illegal(PPCContext& ctx, uint8_t* base, uint32_t addr, uint3
 {
     uint32_t now = Read32(addr);
     if (now == insn)
+    {
+        // what got there: the instruction before lr (a bl straight to it, or a bctrl through a
+        // pointer in ctr) and ctr; a report then tells a wrong pointer from a call the game makes
+        // to code it hasn't put there yet (Skate, Sentry RECOMPARCH-C)
+        const uint32_t lr = ctx.lr;
+        const bool lrInRam = (lr & 0xE0000000) == 0x80000000 && PhysRangeOk(lr - 4, 4);   // (MEM1 or MEM2)
+        const std::string caller = lrInRam ? std::format("{:08x} at {:08x}", Read32(lr - 4), lr - 4) : "none";
         FATAL("illegal instruction {:08x} at {:08x} (the same word as on the disc: the code went somewhere it "
-              "shouldn't; lr={:08x})",
-              insn, addr, ctx.lr);
+              "shouldn't; lr={:08x}, the instruction before it {}, ctr={:08x})",
+              insn, addr, lr, caller, ctx.ctr);
+    }
     static std::unordered_set<uint32_t> seen;
     if (seen.insert(addr).second)
         LOG_INFO("code at {:08x} was written while playing ({:08x} on the disc, {:08x} now): interpreting the rest "
