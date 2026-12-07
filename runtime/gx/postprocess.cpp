@@ -15,6 +15,7 @@
 #include "gfx.h"
 #include "glsl_hlsl.h"
 #include "graphics_mods.h"
+#include "hires.h"
 #include "../config.h"
 #include "../log.h"
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
@@ -719,11 +720,29 @@ std::string MaterialBlock(const GraphicsModMaterial& m)
            m.uniforms + "};\n";
 }
 
+// Which of the shader's samplers the material gives a texture (Dolphin's MaterialResource
+// preprocessor settings, HAS_SAMPLER_<n>), and HAS_<name> for those (ShaderResource.cpp
+// CompilePixelShader); with `declare`, the samplers too: samp_<name>, a sampler2D at binding
+// 1 + n (Dolphin's are at 8 + n, after the game's 8; here the copy is 0 and the rest are free)
+std::string MaterialSamplers(const GraphicsModMaterial& m, bool declare)
+{
+    std::string s;
+    for (size_t i = 0; i < m.samplers.size(); i++)
+    {
+        const GraphicsModMaterial::Sampler& smp = m.samplers[i];
+        s += std::format("#define HAS_SAMPLER_{} {}\n", i, smp.file.empty() ? 0 : 1);
+        if (declare) s += std::format("SAMPLER_BINDING({}) uniform sampler2D samp_{};\n", i + 1, smp.name);
+        s += std::format("#if HAS_SAMPLER_{} == 1\n#define HAS_{} 1\n#endif\n", i, smp.name);
+    }
+    return s;
+}
+
 // Dolphin's GeneratePostProcessingVertexShader (no geometry shader; the backends flip what Vulkan
-// needs themselves, as for the other utility quads)
+// needs themselves, as for the other utility quads). The samplers' HAS_ defines are there too;
+// the samplers themselves only in the pixel shader (no utility vertex shader here reads textures)
 std::string MaterialVertexShader(const GraphicsModMaterial& m)
 {
-    std::string s = kShaderHeader + MaterialBlock(m);
+    std::string s = kShaderHeader + MaterialBlock(m) + MaterialSamplers(m, false);
     s += "#define HAS_COLOR_0 0\n#define HAS_COLOR_1 0\n#define HAS_NORMAL 0\n#define HAS_BINORMAL 0\n#define HAS_TANGENT 0\n"
          "#define HAS_TEXTURE_COORD_0 1\n";
     for (int i = 1; i < 8; i++) s += std::format("#define HAS_TEXTURE_COORD_{} 0\n", i);
@@ -770,6 +789,7 @@ std::string MaterialPixelShader(const GraphicsModMaterial& m)
          "struct DolphinFragmentOutput\n{\n\tvec4 main;\n};\n\n"
          "void dolphin_process_emulated_fragment(in DolphinFragmentInput frag_input, out DolphinFragmentOutput frag_output)\n{\n"
          "\tfrag_output.main = texture(samp0, frag_input.tex0);\n}\n";
+    s += MaterialSamplers(m, true) + "\n";
     s += m.pixel + "\n";
     s += "void main()\n{\n\tDolphinFragmentInput frag_input;\n\tfrag_input.tex0 = v_tex0;\n"
          "\tDolphinFragmentOutput frag_output;\n\tprocess_fragment(frag_input, frag_output);\n\tocol0 = frag_output.main;\n}\n";
@@ -780,7 +800,21 @@ struct MaterialShaders
 {
     GfxShader* vs = nullptr;
     GfxShader* ps = nullptr;
+    std::vector<GfxTexture*> textures;   // the material's samplers' (GraphicsModMaterial::samplers)
 };
+GfxTexture* s_invalidTexture = nullptr;   // 1x1 magenta: a sampler with no texture or one that can't be read
+
+// Dolphin's CreateInvalidColorTexture (Resources/InvalidTextures.cpp)
+GfxTexture* InvalidTexture()
+{
+    if (!s_invalidTexture)
+    {
+        const uint8_t magenta[4] = { 255, 0, 255, 255 };
+        const void* level = magenta;
+        s_invalidTexture = Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, &level);
+    }
+    return s_invalidTexture;
+}
 std::unordered_map<std::string, MaterialShaders> s_materials;   // by GraphicsModMaterial::key (null: doesn't compile)
 std::vector<uint8_t> s_materialConstants;
 }   // namespace
@@ -797,6 +831,15 @@ bool PostProcess_DrawMaterial(const GraphicsModMaterial& m, GfxTexture* src, Gfx
         sh.vs = sh.ps ? Compile(GfxStage::Vertex, MaterialVertexShader(m), "graphics mod material " + m.key + " (vertex shader)") : nullptr;
         if (!sh.vs) sh.ps = nullptr;   // (both or neither; shaders are kept for the program's life)
         if (sh.ps) LOG_INFO("graphics mods: material {} ready", m.key);
+        // its textures (Dolphin loads them with the material: TextureAndSamplerResource)
+        for (const GraphicsModMaterial::Sampler& smp : m.samplers)
+        {
+            GfxTexture* t = smp.file.empty() ? nullptr : HiRes_TextureFromBytes(smp.file);
+            if (!smp.file.empty() && !t)
+                LOG_WARN("graphics mods: material {}: the texture for samp_{} couldn't be read (not a .png or .dds "
+                         "RecompArch reads); it samples magenta", m.key, smp.name);
+            sh.textures.push_back(t ? t : InvalidTexture());
+        }
         it = s_materials.emplace(m.key, sh).first;
     }
     if (!it->second.ps) return false;
@@ -832,6 +875,21 @@ bool PostProcess_DrawMaterial(const GraphicsModMaterial& m, GfxTexture* src, Gfx
     d.vsConstantsSize = (uint32_t)s_materialConstants.size();
     d.numTextures = 1;
     d.textures[0] = src;   // (a point sampler, as Dolphin's)
+    // the material's textures with their samplers, after it (Dolphin's ApplyMaterialToCacheEntry
+    // binds each at its sampler_index); all levels a texture has
+    for (size_t i = 0; i < m.samplers.size() && i < it->second.textures.size(); i++)
+    {
+        const GraphicsModMaterial::Sampler& smp = m.samplers[i];
+        GfxSampler& g = d.samplers[1 + i];
+        g.u = (GfxAddress)smp.wrapU;
+        g.v = (GfxAddress)smp.wrapV;
+        g.minLinear = smp.minLinear;
+        g.magLinear = smp.magLinear;
+        g.mipLinear = smp.mipLinear;
+        g.maxLod = 15.0f;
+        d.textures[1 + i] = it->second.textures[i];
+        d.numTextures = (uint32_t)(2 + i);
+    }
     Gfx_DrawQuad(d);
     return true;
 }

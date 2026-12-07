@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <functional>
 #include <format>
@@ -372,11 +373,6 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
         why = "its material '" + name + "' couldn't be read";
         return nullptr;
     }
-    if (mat.contains("textures") && mat["textures"].is_array() && !mat["textures"].empty())
-    {
-        why = "its material '" + name + "' uses textures of its own, which RecompArch doesn't load yet";
-        return nullptr;
-    }
     const std::string shaderName = mat["shader_asset"];
     const json* sdata = Asset(m, shaderName);
     if (!sdata)
@@ -432,6 +428,84 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
             }
         }
         out->values.insert(out->values.end(), bytes, bytes + 16);
+    }
+    // the shader's samplers and the material's textures for them (Dolphin's ShaderAsset
+    // "samplers", MaterialAsset "textures"; Resources/MaterialResource.cpp pairs them by index)
+    const json samplers = shader.contains("samplers") && shader["samplers"].is_array() ? shader["samplers"] : json::array();
+    const json textures = mat.contains("textures") && mat["textures"].is_array() ? mat["textures"] : json::array();
+    if (samplers.size() > GraphicsModMaterial::kMaxSamplers)
+    {
+        why = std::format("its shader '{}' has {} samplers (RecompArch takes {})", shaderName, samplers.size(),
+                          GraphicsModMaterial::kMaxSamplers);
+        return nullptr;
+    }
+    for (size_t i = 0; i < samplers.size(); i++)
+    {
+        const json& sj = samplers[i];
+        GraphicsModMaterial::Sampler smp;
+        smp.name = sj.is_object() ? sj.value("name", "") : "";
+        // its type: Dolphin's AbstractTextureType (0 2D array, 1 2D, 2 cube map)
+        const int type = sj.is_object() && sj.contains("type") && sj["type"].is_number() ? sj["type"].get<int>() : -1;
+        if (smp.name.empty() || type != 1)
+        {
+            why = "its shader '" + shaderName + "' has a sampler that isn't a plain 2D texture ('" + smp.name +
+                  "'), which RecompArch doesn't load yet";
+            return nullptr;
+        }
+        const std::string texName = i < textures.size() && textures[i].is_object() ? textures[i].value("asset", "") : "";
+        if (!texName.empty())
+        {
+            const json* tdata = Asset(m, texName);
+            smp.file = tdata ? AssetFile(m, *tdata, "texture") : std::string();
+            if (smp.file.empty())
+            {
+                why = "its texture '" + texName + "' couldn't be read";
+                return nullptr;
+            }
+            // the texture's metadata (optional; DirectFilesystemAssetLibrary::LoadTexture): its
+            // type and sampler (TextureAsset.cpp ParseSampler); without it linear and clamped
+            const std::string meta = AssetFile(m, *tdata, "metadata");
+            if (!meta.empty())
+            {
+                const json tm = json::parse(meta, nullptr, false, true);
+                std::string ttype = tm.is_object() ? tm.value("type", "") : "";
+                std::transform(ttype.begin(), ttype.end(), ttype.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                if (ttype != "texture2d")
+                {
+                    why = "its texture '" + texName + "' isn't a 2D texture (" + ttype + "), which RecompArch doesn't load yet";
+                    return nullptr;
+                }
+                auto wrap = [](const json& o, const char* k, uint8_t& out) {
+                    std::string v = o.is_object() ? o.value(k, "") : "";
+                    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                    if (v == "clamp") out = 0;
+                    else if (v == "repeat") out = 1;
+                    else if (v == "mirror") out = 2;
+                    else return false;
+                    return true;
+                };
+                auto filter = [](const json& o, const char* k, bool& linear) {
+                    std::string v = o.is_object() ? o.value(k, "") : "";
+                    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+                    if (v != "linear" && v != "near") return false;
+                    linear = v == "linear";
+                    return true;
+                };
+                // (Dolphin fails the asset on a value it doesn't know)
+                bool ok = true;
+                if (tm.contains("wrap_mode"))
+                    ok = wrap(tm["wrap_mode"], "u", smp.wrapU) && wrap(tm["wrap_mode"], "v", smp.wrapV);
+                if (ok && tm.contains("filter_mode"))
+                    ok = filter(tm["filter_mode"], "min", smp.minLinear) && filter(tm["filter_mode"], "mag", smp.magLinear) &&
+                         filter(tm["filter_mode"], "mipmap", smp.mipLinear);
+                if (!ok)
+                {
+                    why = "its texture '" + texName + "' has a sampler setting RecompArch doesn't know";
+                    return nullptr;
+                }
+            }
+        }
+        out->samplers.push_back(std::move(smp));
     }
     const std::string next = mat.contains("next_material_asset") && mat["next_material_asset"].is_string() ? mat["next_material_asset"].get<std::string>() : "";
     if (!next.empty())

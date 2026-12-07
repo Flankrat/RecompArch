@@ -104,13 +104,11 @@ GfxTexture* LoadPNG(const fs::path& path, bool mipmapped)
 }
 
 // Minimal DDS reader: BC1/BC2/BC3/BC7 (FourCC or DX10 header) and RGBA8, with mips.
-GfxTexture* LoadDDS(const fs::path& path)
+GfxTexture* DDSFromBytes(const std::vector<uint8_t>& d)
 {
     // DXGI format numbers (a DDS file's DX10 header names its format by them)
     enum : uint32_t { RGBA8 = 28, RGBA8_SRGB = 29, BC1 = 71, BC1_SRGB = 72, BC2 = 74, BC2_SRGB = 75, BC3 = 77, BC3_SRGB = 78,
                       BGRA8 = 87, BC7 = 98, BC7_SRGB = 99 };
-    std::ifstream f(path, std::ios::binary);
-    std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return nullptr;
     auto u32 = [&](size_t o) { return Rd32(d.data() + o); };
     uint32_t h = u32(12), w = u32(16), mips = std::max(1u, u32(28));
@@ -165,7 +163,23 @@ GfxTexture* LoadDDS(const fs::path& path)
     if (lv.empty()) return nullptr;
     return MakeTexture(w, h, fmt, lv, false);
 }
+
+GfxTexture* LoadDDS(const fs::path& path)
+{
+    std::ifstream f(path, std::ios::binary);
+    return DDSFromBytes(std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()));
+}
 }   // namespace
+
+GfxTexture* HiRes_TextureFromBytes(const std::string& bytes)
+{
+    if (bytes.size() >= 4 && !memcmp(bytes.data(), "DDS ", 4))
+        return DDSFromBytes(std::vector<uint8_t>(bytes.begin(), bytes.end()));
+    uint32_t w = 0, h = 0;
+    std::vector<std::vector<uint8_t>> lv(1);
+    if (!Image_Decode(bytes.data(), bytes.size(), w, h, lv[0])) return nullptr;
+    return MakeTexture(w, h, GfxFormat::RGBA8, lv, false);
+}
 
 void HiRes_Init(const std::string& configuredDir)
 {

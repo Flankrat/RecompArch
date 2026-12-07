@@ -26,6 +26,12 @@ GfxTexture* HiRes_Find(const uint8_t* data, uint32_t dataSize, const uint8_t* tl
 std::string HiRes_TextureName(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt,
                               uint32_t w, uint32_t h, bool mipmapped);
 
+// A texture made of a whole .png or .dds file's bytes (its own mip levels, none made), with a
+// reference owned by the caller; nullptr if it can't be read. Graphics mods' material
+// textures (graphics_mods.h), as Dolphin's texture assets (Assets/CustomTextureData.cpp).
+// The renderer's thread.
+GfxTexture* HiRes_TextureFromBytes(const std::string& bytes);
+
 // --dump-textures: writes every decoded texture as <exe>/dump/textures/<game ID>/<name>.png
 extern bool g_dumpTextures;
 void HiRes_Dump(const uint8_t* data, uint32_t dataSize, const uint8_t* tlut, uint32_t tlutSize, uint32_t fmt, uint32_t w, uint32_t h,

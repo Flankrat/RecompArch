@@ -76,14 +76,29 @@ bool GraphicsMods_BeforeEFB(uint32_t width, uint32_t height, uint32_t format, ui
 // EFB copy, the copy as samp0, writing the new copy. Its properties are uniforms after Dolphin's
 // built-in ones (source_resolution ... efb_scale), 16 bytes each; then the next material in the
 // chain, run over this one's result (Dolphin's next_material_asset: a blur's second direction).
+// Its shader's samplers are textures of the mod's own (Dolphin's texture assets), samp_<name>.
 struct GraphicsModMaterial
 {
+    // One of the shader's samplers (Dolphin's RasterSurfaceShaderData::SamplerData) and the
+    // texture the material gives it (its "textures", same order: TextureSamplerValue's asset):
+    // a 2D texture's .png or .dds file and its sampler (Dolphin's TextureAndSamplerData; the
+    // texture asset's metadata, else linear and clamped). file "": the material gives none
+    // (HAS_SAMPLER_<n> 0; a 1x1 magenta texture is bound, Dolphin's invalid color texture)
+    struct Sampler
+    {
+        std::string name;              // the shader's samp_<name>
+        std::string file;              // the texture file's bytes
+        uint8_t wrapU = 0, wrapV = 0;  // 0 clamp, 1 repeat, 2 mirror (GfxAddress)
+        bool minLinear = true, magLinear = true, mipLinear = true;
+    };
     std::string key;             // which mod and material: the compiled shaders are kept under it
     std::string uniforms;        // the properties' declarations, inside the uniform block
     std::vector<uint8_t> values; // their values, packed as the block has them
     std::string pixel;           // the shader's process_fragment (Dolphin's pixel_shader file)
     std::string vertex;          // its process_vertex ("": Dolphin's default, the copy as it is)
+    std::vector<Sampler> samplers;   // at most kMaxSamplers (the copy itself is sampler 0)
     std::shared_ptr<const GraphicsModMaterial> next;
+    static constexpr size_t kMaxSamplers = 7;
 };
 // The materials to run, in order, over the EFB copy of this size and format just made (Dolphin's
 // AfterEFB, TextureCacheBase::ApplyMaterialToCacheEntry), each with its chain: none for most copies

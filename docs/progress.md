@@ -62,6 +62,8 @@
 - [x] Other programs on a disc recompiled with their own modules: the Wind Waker demo on Zelda:
       Collector's Edition runs its 415 modules (rels/ and RELS.arc on its .tgc, Yaz0) recompiled
       (was interpreted)
+- [x] Graphics mods' custom_pipeline materials with textures of their own (2D, .png/.dds, the
+      texture asset's sampler), as Dolphin's texture assets
 
 ## To revisit
 
