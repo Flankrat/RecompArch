@@ -79,6 +79,11 @@ struct Config
     float gameGamma = 2.35f;
     bool sdrDisplayGammaSRGB = true;
     float sdrDisplayCustomGamma = 2.2f;
+    // Free Look (Dolphin's Free Look settings; gx/freelook.h): a camera of the player's own that
+    // its controls (Controllers > Free Look) move around the game's 3D scenes. freeLookControl
+    // is Dolphin's camera type: 0 Six Axis, 1 First Person, 2 Orbital
+    bool freeLook = false;
+    int freeLookControl = 0;
     // mipmaps a game drew by hand (not shrunk copies: distance fog, water and sky effects that
     // switch on at a distance) keep switching at the distance they do at 1x, at any internal
     // resolution (Dolphin's Arbitrary Mipmap Detection): 0 auto (the games Dolphin's settings

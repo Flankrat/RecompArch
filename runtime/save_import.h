@@ -35,3 +35,36 @@ SaveImportResult SaveImport_Wii(const std::filesystem::path& source, const std::
 // GCI folders and memory card files that hold saves of the game, or its Wii save folder.
 // Each one can be passed to SaveImport_GameCube / SaveImport_Wii.
 std::vector<std::filesystem::path> SaveImport_DolphinSources(const std::string& gameId, bool wii);
+
+// ---- importing for every installed game at once, as Dolphin's Tools > Import Wii Save and
+// Memory Card Manager do: whose saves they are comes from the saves themselves ----
+
+// An installed GameCube or Wii game a save can go to
+struct SaveImportGame
+{
+    std::string id;                   // the disc's game ID (GALE01)
+    bool wii = false;
+    std::string title;                // for the player ("Super Smash Bros. Melee")
+    std::filesystem::path nand;       // its saves (<game folder>/nand)
+};
+
+// The installed games (one per game ID) of these installs (game/<ID> folders); titleOf names
+// one by its game ID, nandOf gives its saves folder
+std::vector<SaveImportGame> SaveImport_Games(const std::vector<std::filesystem::path>& installs,
+                                             std::string (*titleOf)(const std::string& gameId),
+                                             std::filesystem::path (*nandOf)(const std::filesystem::path& install));
+
+// The saves of a file or folder (as SaveImport_GameCube / SaveImport_Wii take them), each into
+// the installed game it belongs to; saves of games that aren't installed are named and left
+// out. wii: Wii saves, else GameCube ones.
+SaveImportResult SaveImport_All(const std::filesystem::path& source, const std::vector<SaveImportGame>& games, bool wii);
+
+// What Dolphin has on this computer of the installed games: for each game with a save there,
+// its index in games and where (SaveImport_DolphinSources), for SaveImport_GameCube / _Wii
+std::vector<std::pair<size_t, std::filesystem::path>> SaveImport_DolphinFound(const std::vector<SaveImportGame>& games,
+                                                                             bool wii);
+
+// The folder the game's saves are kept in, for Dolphin's "Open GameCube / Wii Save Folder":
+// nand/memcard/<region>/Card A, or nand/title/00010000/<id in hex>/data (the nand folder
+// while the game has none yet)
+std::filesystem::path SaveImport_SaveFolder(const SaveImportGame& game);

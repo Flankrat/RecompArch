@@ -74,6 +74,7 @@ static const char* const kAspectRatios[] = { "auto", "16:9", "4:3", "stretch", "
 static const char* const kTextureFilters[] = { "default", "nearest", "linear" };   // Config::textureFilter
 static const char* const kAutoOnOff[] = { "auto", "on", "off" };   // Config::arbitraryMipmaps, scaledEfbCopies
 static const char* const kColorSpaces[] = { "ntsc-m", "ntsc-j", "pal" };   // Config::gameColorSpace
+static const char* const kFreeLookControls[] = { "six-axis", "first-person", "orbital" };   // Config::freeLookControl
 static int ParseName(const std::string& val, const char* const* names, int count, int fallback)
 {
     std::string v = val;
@@ -137,6 +138,10 @@ std::string Config_Text(const Config& c)
     s += std::format("correct_gamma = {}\ngame_gamma = {}\n", Bool(c.correctGamma), c.gameGamma);
     s += std::format("sdr_display_gamma_srgb = {}\nsdr_display_custom_gamma = {}\n", Bool(c.sdrDisplayGammaSRGB),
                      c.sdrDisplayCustomGamma);
+    s += "; free look: a camera of your own moved with the Free Look controls (Shift + W/A/S/D/Q/E, right mouse drag);\n";
+    s += "; its type: six-axis (moves and turns relative to itself), first-person, orbital (turns the world round its centre)\n";
+    s += std::format("free_look = {}\nfree_look_control = {}\n", Bool(c.freeLook),
+                     kFreeLookControls[std::clamp(c.freeLookControl, 0, 2)]);
     s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
     s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
     s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
@@ -491,6 +496,8 @@ static void ParseStream(std::istream& f, Config& c)
             else if (key == "game_gamma") c.gameGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
             else if (key == "sdr_display_gamma_srgb") c.sdrDisplayGammaSRGB = ParseBool(val);
             else if (key == "sdr_display_custom_gamma") c.sdrDisplayCustomGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
+            else if (key == "free_look") c.freeLook = ParseBool(val);
+            else if (key == "free_look_control") c.freeLookControl = ParseName(val, kFreeLookControls, 3, 0);
             else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
             else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);
             else if (key == "scaled_efb_copies") c.scaledEfbCopies = ParseName(val, kAutoOnOff, 3, 0);

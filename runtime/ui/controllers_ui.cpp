@@ -9,6 +9,7 @@
 #include "../input/wii_mapping.h"
 #include "../input/classic_mapping.h"
 #include "../input/hotkeys.h"
+#include "../gx/freelook.h"
 #include "../input/xbox_mapping.h"
 #include "../game.h"
 #include "hub_game.h"
@@ -654,6 +655,13 @@ void ControllersUI_OpenHotkeys()
     s_mapPort = 0;
 }
 
+void ControllersUI_OpenFreeLook()
+{
+    CloseMapping();
+    s_mapKind = &FreeLook_Kind();
+    s_mapPort = 0;
+}
+
 void ControllersUI_Draw(bool* open)
 {
     // test aids: RECOMP_UI_GCMAP / RECOMP_UI_WIIMAP / RECOMP_UI_CLASSICMAP / RECOMP_UI_XBOXMAP=<1-4> open that port's mapping window
@@ -662,6 +670,7 @@ void ControllersUI_Draw(bool* open)
         if (const char* v = getenv("RECOMP_UI_WIIMAP")) { s_mapKind = &Wiimote_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (const char* v = getenv("RECOMP_UI_XBOXMAP")) { s_mapKind = &XboxPad_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         if (getenv("RECOMP_UI_HOTKEYS")) ControllersUI_OpenHotkeys();
+        if (getenv("RECOMP_UI_FREELOOKMAP")) ControllersUI_OpenFreeLook();
         if (const char* v = getenv("RECOMP_UI_CLASSICMAP")) { s_mapKind = &Classic_Kind(); s_mapPort = std::clamp(atoi(v), 1, 4) - 1; }
         // RECOMP_UI_WIISCAN=refresh / pairup presses that button once
         if (const char* v = getenv("RECOMP_UI_WIISCAN")) WiimoteReal_Scan(!strcmp(v, "pairup"));

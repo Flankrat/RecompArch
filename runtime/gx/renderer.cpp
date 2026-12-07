@@ -29,6 +29,7 @@
 #include "../kernel/memory.h"
 #include "../cpu/cpu.h"   // (GuestTimeFreeze)
 #include "postprocess.h"
+#include "freelook.h"
 #include "../hw/hw.h"
 #include <optional>
 #include "../log.h"
@@ -1945,11 +1946,16 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY)
         // drawn with orthographic projections, is left alone)
         float hx, hy;
         Video_WidescreenHack(hx, hy);
-        p0 *= hx;
-        p1 *= hx;
-        p2 *= hy;
-        p3 *= hy;
+        // Free Look (freelook.h): its field of view scales the same terms, and its camera's
+        // view goes in after the projection (proj * view), as Dolphin's LoadProjectionMatrix
+        float fx, fy;
+        FreeLook_FovMultiplier(fx, fy);
+        p0 *= hx * fx;
+        p1 *= hx * fx;
+        p2 *= hy * fy;
+        p3 *= hy * fy;
         float m[4][4] = { { p0, 0, p1, 0 }, { 0, p2, p3, 0 }, { 0, 0, p4, p5 }, { 0, 0, -1, 0 } };
+        FreeLook_ApplyView(m);
         memcpy(c.proj, m, sizeof(m));
     }
     else
@@ -3230,6 +3236,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     Gfx_Present(s_shownTex, 0, 0, 1, 1, 1);
     g_framesPresented++;
     CountShown();
+    FreeLook_Update();   // (the Free Look camera's controls: once per frame shown)
     Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
     ScreenshotIfAsked(s_shownTex);
     HubLink_OnFrame();
@@ -3492,6 +3499,7 @@ static void DoEFBCopy()
         Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
         g_framesPresented++;
         CountShown();
+        FreeLook_Update();   // (the Free Look camera's controls: once per frame shown)
         if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
         {
             char path[64];

@@ -8,6 +8,7 @@
 #include "../game_folder.h"
 #include "../cpu/cpu.h"
 #include "../gx/fifo_record.h"
+#include "../gx/freelook.h"
 #include "../gx/hires.h"
 #include "../gx/video.h"
 #include <algorithm>
@@ -118,6 +119,8 @@ void Thread()
                 s_muted = !s_muted.load();
                 Hotkeys_ApplySettings();
             }
+            else if (key == "freelook")
+                FreeLook_Toggle();
         }
     }
 }
@@ -142,9 +145,11 @@ const ControllerKind& Hotkeys_Kind()
                 { "Volume Up", "volumeup", "Volume" },
                 { "Volume Down", "volumedown", "Volume" },
                 { "Toggle Mute", "mute", "Volume" },
+                // (Dolphin's Freelook > Toggle Freelook; no key by default, as Dolphin's)
+                { "Toggle Free Look", "freelook", "Free Look" },
             },
             {},
-            { { "General" }, { "Emulation Speed" }, { "Volume" } },
+            { { "General" }, { "Emulation Speed" }, { "Volume", "Free Look" } },
             Defaults,
         };
         c.alwaysUsed = true;

@@ -19,6 +19,7 @@
 #include "../input/xbox_mapping.h"
 #include "../input/wii_mapping.h"
 #include "mods_ui.h"
+#include "controllers_ui.h"
 #include "ui_console.h"
 #include "../version.h"
 #include "../platform/input.h"
@@ -553,6 +554,22 @@ void DisplayGcWii(SettingsHost host)
           "name them, to make a pack from. Slows the game while new textures appear.");
     // (Dolphin's Post-Processing Effect and Color Correction)
     PostProcessing(host);
+    // (Dolphin's Free Look Settings: Enable, Camera Control, Configure Controller)
+    ImGui::SeparatorText("Free Look");
+    Check(host, "Free Look", c.freeLook, false,
+          "A camera of your own, moved around the game's 3D scenes with the Free Look controls (by default "
+          "Shift + W/A/S/D to move, Shift + Q/E down and up, Shift + R back to the game's view, and dragging "
+          "with the right mouse button to look around). The HUD stays where it is. Also the Toggle Free Look hotkey.");
+    {
+        const int types[] = { 0, 1, 2 };
+        const char* typeNames[] = { "Six Axis", "First Person", "Orbital" };
+        if (Combo(host, "Camera control", c.freeLookControl, types, typeNames, 3, false,
+                  "Six Axis: every move and turn is relative to the camera, as in a fly-through. First Person: "
+                  "turns are only up/down and left/right, moves go where the camera looks. Orbital: the scene "
+                  "turns around its centre, forward and backward zoom in and out."))
+            Changed(host, false);
+    }
+    if (ImGui::Button("Free Look controls...")) ControllersUI_OpenFreeLook();
     // engine internals: the game's graphics are still GPU commands translated as the game
     // runs, so these exist, but nobody needs to change them to play
     ImGui::SeparatorText("Advanced");

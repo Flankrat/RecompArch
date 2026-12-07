@@ -10,3 +10,5 @@
 void ControllersUI_Draw(bool* open);
 // Options > Hotkey Settings: the hotkeys' mapping window (input/hotkeys.h)
 void ControllersUI_OpenHotkeys();
+// Options > Free Look Settings: the Free Look camera's mapping window (gx/freelook.h)
+void ControllersUI_OpenFreeLook();
