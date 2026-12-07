@@ -77,9 +77,11 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # 4: functions that print their own name, the old SDK's sample-ring functions, one name per
 # function (Twilight Princess's controls)
 # 5: WPADControlLed from its place between WPADIsMotorEnabled and WPADSaveConfig
+# 6: WPADGetStatus from what KPADReadCore calls (Super Mario Galaxy 1 and 2 had the stub next
+# to it: KPAD never saw WPAD ready, so the remote did nothing)
 # (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
 # experimental game again when its recipe is older; raise both together)
-VERSION = 5
+VERSION = 6
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -551,6 +553,28 @@ def find_exception_table(tgt, refs):
 
 
 KPAD_READ_EV = '+calls WPADProbe at or before KPAD\'s WPADSetSamplingCallback caller'
+# WPADGetStatus is a one-instruction stub (a branch to the stack's own function), and the WPAD
+# code has more stubs just like it: Super Mario Galaxy 2's two at 805EA170 and 805EA180 are the
+# "same code" as the references', so the finder took the wrong one and SMG2's KPAD read never
+# saw WPAD ready (KPADReadCore gave no samples: its title ignored A and B). KPAD's read calls
+# WPADGetStatus and compares the answer with 3 (WPAD_STATE_SETUP) right after.
+KPAD_STATUS_EV = '+what KPADReadCore calls and compares with 3 (WPAD_STATE_SETUP)'
+
+
+def find_wpad_status(tgt, kpad):
+    """WPADGetStatus from KPADReadCore: the target of its first bl that is followed by
+    cmpwi r3,3 (within the next two instructions). None if there is no such call."""
+    ws = tgt.words(kpad)
+    for i, w in enumerate(ws):
+        if w >> 26 != 18 or not w & 1 or w & 2:   # a relative bl
+            continue
+        for nxt in ws[i + 1:i + 3]:
+            if nxt == 0x2C030003:   # cmpwi cr0,r3,3
+                li = w & 0x03FFFFFC
+                if li & 0x02000000:
+                    li -= 0x04000000
+                return (kpad + 4 * i + li) & 0xFFFFFFFF
+    return None
 
 
 def find_kpad_read(tgt, probe, sampling):
@@ -589,8 +613,9 @@ def decide(votes):
     if not votes:
         return None, [], False
     # what a function calls (KPAD_READ_EV) and WPADControlLed's place (BETWEEN_MOTOR_EV) are as
-    # sure as a signature
-    score = {a: sum((50 if e == NAMES_ITSELF_EV else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV) else 3)
+    # sure as a signature; KPAD_STATUS_EV outweighs "same code" (a one-branch stub's code is
+    # the same as every other stub's)
+    score = {a: sum((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV) else 3)
                     if e.startswith('+') else 1 for e in ev)
              for a, ev in votes.items()}
     best = max(votes, key=lambda a: (score[a], -a))
@@ -616,6 +641,8 @@ def summarize(ev):
         parts.append('signature')
     if KPAD_READ_EV in ev:
         parts.append('calls WPADProbe, before KPAD\'s WPADSetSamplingCallback caller')
+    if KPAD_STATUS_EV in ev:
+        parts.append('KPADReadCore calls it and compares with 3')
     shared = [e for e in ev if e.startswith('signature shared')]
     if shared:
         parts.append(shared[0])
@@ -642,7 +669,7 @@ def is_sure(name, addr, votes, required):
     if addr is None:
         return False
     ev = votes[addr]
-    if any(e in ('+signature', KPAD_READ_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV) or 'same code' in e
+    if any(e in ('+signature', KPAD_READ_EV, KPAD_STATUS_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV) or 'same code' in e
            for e in ev if e.startswith('+')):
         return True
     games = lambda es: {e.rsplit(' as in ', 1)[1].split(' ')[0] for e in es if ' as in ' in e}
@@ -744,6 +771,13 @@ def find_all(tgt, refs, console, with_strength=False):
             votes = rows['KPADReadCore'][1]
             votes.setdefault(a, []).append(KPAD_READ_EV)
             rows['KPADReadCore'] = (decide(votes), votes)
+    # WPADGetStatus from what KPADReadCore calls (KPAD_STATUS_EV), once KPADReadCore is sure
+    if 'WPADGetStatus' in rows and sure('KPADReadCore') and not rows['KPADReadCore'][0][2]:
+        a = find_wpad_status(tgt, rows['KPADReadCore'][0][0])
+        if a is not None:
+            votes = rows['WPADGetStatus'][1]
+            votes.setdefault(a, []).append(KPAD_STATUS_EV)
+            rows['WPADGetStatus'] = (decide(votes), votes)
     drop = set()
     if not sure('PADRead'):   # Super Paper Mario has the PAD code but doesn't use it
         drop.add('PAD')

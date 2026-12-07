@@ -935,10 +935,15 @@ void SaveManagerConsole(State& st, bool wii)
     for (const auto& [gi, p] : found)
     {
         const SaveImportGame& g = st.saveMgrGames[gi];
+        // (by game and path: several GameCube games can find their saves in the same Dolphin
+        // memory card or GCI folder, and three "Import" buttons with one ID made Dear ImGui
+        // show its "conflicting ID" error box)
+        ImGui::PushID((int)gi);
         ImGui::PushID(u8(p).c_str());
         if (ImGui::Button("Import")) show(wii ? SaveImport_Wii(p, g.id, g.nand) : SaveImport_GameCube(p, g.id, g.nand));
         ImGui::SameLine();
         ImGui::Text("%s: %s", g.title.c_str(), u8(p).c_str());
+        ImGui::PopID();
         ImGui::PopID();
     }
     ImGui::EndDisabled();
@@ -1010,7 +1015,31 @@ void PollReportSend(State& st)
     }
 }
 
-void DrawReports(State& st)
+// Whether a waiting report is about this game: its report.txt's "Game: Title (ID region,
+// ...)" names the release ID
+bool ReportIsFor(const PendingReport& r, const std::string& id)
+{
+    return !id.empty() && r.game.find("(" + id) != std::string::npos;
+}
+
+// The report the hub's game details offer: the newest one about the picked game (the reports
+// are newest first). An Angry Birds crash report was shown in Mad World's details as if Mad
+// World had the problem. -1: none. The one-game program's reports are all its game's.
+int ReportForPicked(const State& st)
+{
+    if (kGameCount <= 1) return st.reports.empty() ? -1 : 0;
+    // the picked game's release ID: st.release is "Name (ID)" (Check, no file read per frame)
+    size_t open = st.release.rfind('(');
+    if (st.status != DataStatus::Ok || open == std::string::npos || !st.release.ends_with(")")) return -1;
+    std::string id = st.release.substr(open + 1, st.release.size() - open - 2);
+    for (size_t i = 0; i < st.reports.size(); i++)
+        if (ReportIsFor(st.reports[i], id)) return (int)i;
+    return -1;
+}
+
+// The reports: in Help > Reports (all) every waiting report, newest first; in a game's details
+// (picked) only the reports about that game
+void DrawReports(State& st, bool picked)
 {
     const ImVec4 amber(0.95f, 0.75f, 0.30f, 1), green(0.45f, 0.80f, 0.40f, 1), red(0.90f, 0.40f, 0.30f, 1);
     if (!st.reportsRead)
@@ -1024,9 +1053,10 @@ void DrawReports(State& st)
     ImGui::PushTextWrapPos(0);
     std::string why;
     bool canSend = ReportSend_Available(why);
-    if (!st.reports.empty())
+    int shown = picked ? ReportForPicked(st) : st.reports.empty() ? -1 : 0;
+    if (shown >= 0)
     {
-        const PendingReport& r = st.reports.front();
+        const PendingReport& r = st.reports[shown];
         const char* what = r.kind == "crash"     ? "The program crashed"
                            : r.kind == "fatal"   ? "The game stopped with an error"
                            : r.kind == "hang"    ? "The game stopped responding"
@@ -1068,7 +1098,7 @@ void DrawReports(State& st)
         if (ImGui::Button("Don't send"))
         {
             ReportSend_Decline(r.dir);
-            st.reports.erase(st.reports.begin());
+            st.reports.erase(st.reports.begin() + shown);
             st.reportNote[0] = 0;
             st.sendResult.clear();
         }
@@ -1076,7 +1106,7 @@ void DrawReports(State& st)
         ImGui::SameLine();
         if (ImGui::Button("Open the folder")) Shell_OpenFolder(r.dir);
         if (!canSend) ImGui::TextColored(red, "It can't be sent from here: %s.", why.c_str());
-        if (st.reports.size() > 1)
+        if (!picked && st.reports.size() > 1)
             ImGui::TextDisabled("(%d more older reports; they are in crash_reports/)", (int)st.reports.size() - 1);
         // (sent: taken off the list at the top of this function, by its folder)
     }
@@ -1085,7 +1115,8 @@ void DrawReports(State& st)
     // the game picked: a report about it, with the player's note (an experimental game's
     // includes its recipe)
     const GameRelease* rel = st.status == DataStatus::Ok ? Release_Find(Release_InstalledId(st.data)) : nullptr;
-    if (rel && !Game_IsExternal(rel->gameInfo) && (st.reports.empty() || st.reports.front().kind != "report"))
+    shown = picked ? ReportForPicked(st) : st.reports.empty() ? -1 : 0;   // (one may have gone)
+    if (rel && !Game_IsExternal(rel->gameInfo) && (shown < 0 || st.reports[shown].kind != "report"))
     {
         ImGui::BeginDisabled(st.sending || Building(st));
         if (ImGui::Button("Report a problem with this game..."))
@@ -1158,8 +1189,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::Spacing();
     if (kGameCount > 1) DrawGameFacts(st);
     // a crash report waiting for the player's answer (DrawReports, further down)
-    if (st.reportsRead && !st.reports.empty() && st.reports.front().kind != "report")
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "The last session had a problem: see Reports below.");
+    if (int r = st.reportsRead ? ReportForPicked(st) : -1; r >= 0 && st.reports[r].kind != "report")
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "This game had a problem: see Reports below.");
     const ImVec4 green(0.45f, 0.80f, 0.40f, 1), red(0.90f, 0.40f, 0.30f, 1);
     switch (st.status)
     {
@@ -1287,7 +1318,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     if constexpr (AppInfo::kHasWii)
         if (kGameCount <= 1) DrawWiiKeyPrompt(st, isoPath);   // (the hub draws it in its main window)
 
-    DrawReports(st);
+    DrawReports(st, true);
 
     ImGui::Spacing();
     ImGui::SeparatorText("Controls");
@@ -2133,7 +2164,7 @@ void DrawReportsWindow(State& st)
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     if (ImGui::Begin("Reports", &st.reportsOpen, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
-        DrawReports(st);
+        DrawReports(st, false);
     ImGui::End();
 }
 
@@ -2375,8 +2406,15 @@ void DrawStatusBar(State& st)
     {
         ImGui::SameLine();
         const std::string& k = st.reports.front().kind;
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s", k == "build" || k == "version" ? "  |  A report is ready to send:"
-                                                                                               : "  |  The last session had a problem:");
+        // which game it is about (report.txt's "Title (ID ...)"), so it isn't read as the picked game's
+        const std::string& g = st.reports.front().game;
+        size_t open = g.rfind(" (");
+        std::string title = open == std::string::npos || g.starts_with("(") ? std::string() : g.substr(0, open);
+        std::string text = k == "build" || k == "version" ? "  |  A report is ready to send"
+                           : title.empty()               ? "  |  The last session had a problem"
+                                                         : "  |  " + title + " had a problem";
+        if (!title.empty() && (k == "build" || k == "version")) text += " (" + title + ")";
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "%s:", text.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("Reports")) st.reportsOpen = true;
     }

@@ -81,12 +81,37 @@ object Updater {
                 val a = assets.getJSONObject(j)
                 val name = a.text("name")
                 if (!name.endsWith("-android-arm64.apk")) continue
-                return Release(r.text("tag_name").removePrefix("v"), r.text("name"), r.text("body"),
+                val version = r.text("tag_name").removePrefix("v")
+                return Release(version, r.text("name"), changesSince(list, version),
                     r.text("target_commitish"), a.text("browser_download_url"), a.optLong("size"),
                     a.text("digest").removePrefix("sha256:"))
             }
         }
         return null
+    }
+
+    /** What changed since this app's version, up to the offered one: each newer release's own
+     *  "## New in <version>" section, newest first (a player who skipped versions sees them
+     *  all). Releases up to 0.1.27 also described the program and repeated every earlier
+     *  version's changes in their notes; notes with no such section are taken whole. A rebuilt
+     *  release of this same version shows its own section. */
+    private fun changesSince(list: JSONArray, offered: String): String {
+        val parts = mutableListOf<Pair<String, String>>()
+        for (i in 0 until list.length()) {
+            val r = list.getJSONObject(i)
+            if (r.optBoolean("draft")) continue
+            val v = r.text("tag_name").removePrefix("v")
+            val mine = compare(v, BuildConfig.VERSION_NAME)
+            if (compare(v, offered) > 0 || mine < 0 || (mine == 0 && compare(offered, v) != 0)) continue
+            val body = r.text("body")
+            val at = body.indexOf("## New in $v")
+            val own = if (at < 0) body else body.substring(at).let { s ->
+                val end = s.indexOf("\n## ", 1)
+                if (end < 0) s else s.substring(0, end)
+            }
+            if (own.isNotBlank()) parts += v to own.trim()
+        }
+        return parts.sortedWith { a, b -> compare(b.first, a.first) }.joinToString("\n\n") { it.second }
     }
 
     /** A text field of GitHub's answer, "" when it is missing or null (optString gives the

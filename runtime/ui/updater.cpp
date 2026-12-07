@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -255,6 +256,21 @@ bool JBool(const nlohmann::json& o, const char* key)
     return it != o.end() && it->is_boolean() && it->get<bool>();
 }
 
+// What changed in one release, from its notes: the "## New in <version>" section. Releases up
+// to 0.1.27 put a description of the program and every earlier version's changes in their
+// notes too; only that release's own section is a changelog. Notes without one (later
+// releases hold only it) are taken whole.
+std::string OwnChanges(const std::string& notes, const std::string& tag)
+{
+    std::string ver = tag.starts_with("v") ? tag.substr(1) : tag;
+    size_t at = notes.find("## New in " + ver);
+    if (at == std::string::npos) return notes;
+    size_t end = notes.find("\n## ", at + 1);   // the next section
+    std::string s = notes.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    return s;
+}
+
 // ------------------------------------------------------------ check
 void CheckWorker(bool manual)
 {
@@ -281,6 +297,9 @@ void CheckWorker(bool manual)
     UpdateInfo best;
     int bestV[3] = { -1, -1, -1 };
     bool found = false;
+    // what changed in each release since ours (newest first), shown together: a player who
+    // skipped versions sees all of their changes
+    std::vector<std::pair<std::array<int, 3>, std::string>> changes;
     for (const auto& r : list)
     {
         if (!r.is_object() || JBool(r, "draft")) continue;
@@ -301,6 +320,7 @@ void CheckWorker(bool manual)
         bool newer = cmp > 0;
         bool rebuilt = release && cmp == 0 && IsCommit(commit) && IsCommit(g_versionCommit) && commit != g_versionCommit;
         if (!(newer || rebuilt)) continue;
+        changes.push_back({ { v[0], v[1], v[2] }, OwnChanges(JStr(r, "body"), tag) });
         if (found && Compare(v, bestV) <= 0) continue;
         found = true;
         memcpy(bestV, v, sizeof(v));
@@ -308,7 +328,6 @@ void CheckWorker(bool manual)
         best.version = tag;
         best.title = JStr(r, "name", tag);
         if (best.title.empty()) best.title = tag;
-        best.notes = JStr(r, "body");
         best.pageUrl = JStr(r, "html_url");
         best.published = JStr(r, "published_at").substr(0, 10);
         auto digest = [](const nlohmann::json& a) {
@@ -327,6 +346,9 @@ void CheckWorker(bool manual)
         best.sameVersion = cmp == 0;
     }
     (void)manual;
+    std::sort(changes.begin(), changes.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [v, text] : changes)
+        if (!text.empty()) best.notes += (best.notes.empty() ? "" : "\n\n") + text;
     std::lock_guard lk(s_mutex);
     if (found)
     {

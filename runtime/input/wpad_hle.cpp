@@ -208,6 +208,8 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
     {
         Chan& ch = s_chan[c];
         if (!ch.samplingCb || !Connected(c)) continue;
+        static bool fed[4] = {};
+        if (!fed[c]) { fed[c] = true; LOG_INFO("WPAD: feeding samples to channel {}", c); }
         if (ch.lastSampleTb == 0 || now - ch.lastSampleTb > period * 16) ch.lastSampleTb = now - period;
         int n = 0;
         while (ch.lastSampleTb + period <= now && n < 16)
@@ -327,6 +329,7 @@ PPC_OVERRIDE(WPADSetSamplingCallback)
     int chan = (int)ctx.r[3] & 3;
     uint32_t old = s_chan[chan].samplingCb;
     s_chan[chan].samplingCb = ctx.r[4];
+    if (ctx.r[4] && !old) LOG_INFO("WPAD: channel {} sampling callback {:08x}", chan, ctx.r[4]);
     ctx.r[3] = old;
 }
 
@@ -357,6 +360,8 @@ PPC_OVERRIDE(WPADRead)
     int chan = (int)ctx.r[3];
     uint32_t st = ctx.r[4];
     if (chan < 0 || chan > 3 || !st) return;
+    static bool logged[4] = {};
+    if (!logged[chan]) { logged[chan] = true; LOG_INFO("WPAD: the game reads samples of channel {}", chan); }
     // a real remote's latest sample, else the one synthesised from the PC controller
     if (Gamepad_Type(chan) == PadType::RealWiiRemote)
         WiimoteReal_FillStatus(chan, st, Motion_GravityUnit(0));

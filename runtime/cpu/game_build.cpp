@@ -360,9 +360,10 @@ void GameBuild_Cancel()
 }
 
 // tools/sdk_find.py's VERSION: raised there when the SDK search finds more or finds it differently
-// (5: WPADControlLed, Angry Birds Trilogy's Wii Remote stopped at profile creation). Keep the two
+// (5: WPADControlLed, Angry Birds Trilogy's Wii Remote stopped at profile creation; 6:
+// WPADGetStatus from KPAD's read, Super Mario Galaxy 2's title ignored the remote). Keep the two
 // equal: tools/build_game_code.py remakes an experimental recipe older than sdk_find.VERSION.
-static constexpr int kSdkFinderVersion = 5;
+static constexpr int kSdkFinderVersion = 6;
 
 bool GameBuild_RecipeOutdated(const GameInfo& game)
 {
