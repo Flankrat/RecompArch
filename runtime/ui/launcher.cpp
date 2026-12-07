@@ -188,13 +188,14 @@ struct State
     bool wiiKeyOpen = false;        // the prompt is to be opened
     char wiiKeyText[96] = {};       // the key as typed
     std::string wiiKeyMsg;          // why the last key given wasn't taken
-    // Tools > Import Wii Save / Import GameCube Saves (DrawSaveImport, save_import.h): which
-    // console's, the installed games, Dolphin's saves of them, and what the last import did
-    bool saveImportOpen = false;
-    bool saveImportWii = false;
-    std::vector<SaveImportGame> saveImportGames;
-    std::vector<std::pair<size_t, fs::path>> saveImportDolphin;
-    std::string saveImportResult;
+    // Tools > Save Manager (DrawSaveManager, save_import.h): whether it's open, the installed
+    // games with how many saves each has, Dolphin's saves of them (GameCube, Wii), and what
+    // the last import did. Looked up as it opens and after each import.
+    bool saveMgrOpen = false;
+    std::vector<SaveImportGame> saveMgrGames;
+    std::vector<int> saveMgrCounts;
+    std::vector<std::pair<size_t, fs::path>> saveMgrDolphin[2];
+    std::string saveMgrResult;
     std::thread verifyThread;
     VerifyProgress verify;
     std::atomic<bool> verifying{ false };
@@ -742,99 +743,166 @@ std::vector<SaveImportGame> InstalledSaveGames(State& st)
         });
 }
 
-// Tools > Import Wii Save / Import GameCube Saves (save_import.h), as Dolphin's Tools menu
-// has them: not for one game, the saves say whose they are. The installed games and Dolphin's
-// saves of them on this computer are looked up as the window opens.
-void OpenSaveImport(State& st, bool wii)
+// Tools > Save Manager: the installed games' saves and Dolphin's on this computer, looked
+// up again (after an import, the counts change)
+void RefreshSaveManager(State& st)
 {
-    st.saveImportWii = wii;
-    st.saveImportResult.clear();
-    st.saveImportGames = InstalledSaveGames(st);
-    st.saveImportDolphin = SaveImport_DolphinFound(st.saveImportGames, wii);
-    st.saveImportOpen = true;
+    st.saveMgrGames = InstalledSaveGames(st);
+    st.saveMgrCounts.clear();
+    for (const SaveImportGame& g : st.saveMgrGames) st.saveMgrCounts.push_back(SaveImport_SaveCount(g));
+    st.saveMgrDolphin[0] = SaveImport_DolphinFound(st.saveMgrGames, false);
+    st.saveMgrDolphin[1] = SaveImport_DolphinFound(st.saveMgrGames, true);
 }
 
-void DrawSaveImport(State& st)
+void OpenSaveManager(State& st)
 {
-    // (one window for both; its title says which, the ### part keeps it the same popup)
-    const char* id = st.saveImportWii ? "Import Wii Save###saveimport" : "Import GameCube Saves###saveimport";
-    if (st.saveImportOpen)
-    {
-        ImGui::OpenPopup(id);
-        st.saveImportOpen = false;
-    }
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 36, 0));
-    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35);
+    st.saveMgrResult.clear();
+    RefreshSaveManager(st);
+    st.saveMgrOpen = true;
+}
+
+// One console's tab of the Save Manager. Importing is as Dolphin's Tools > Import Wii Save and
+// Memory Card Manager: not for one game, every save goes to the installed game it's of.
+// (A console added later gets a tab of its own, with what its saves are and where they come
+// from.)
+void SaveManagerConsole(State& st, bool wii)
+{
     const ImVec4 red(0.90f, 0.40f, 0.30f, 1);
     auto u8 = [](const fs::path& p) {   // (paths as UTF-8 for ImGui: string() throws on some names on Windows)
         std::u8string s = p.u8string();
         return std::string(s.begin(), s.end());
     };
-    // what an import did, shown below the buttons
+    // what an import did, shown at the bottom; the counts read again
     auto show = [&](const SaveImportResult& r) {
-        st.saveImportResult = r.error;
-        for (const std::string& l : r.lines) st.saveImportResult += (st.saveImportResult.empty() ? "" : "\n") + l;
+        st.saveMgrResult = r.error;
+        for (const std::string& l : r.lines) st.saveMgrResult += (st.saveMgrResult.empty() ? "" : "\n") + l;
+        RefreshSaveManager(st);
     };
-    const bool wii = st.saveImportWii;
-    bool any = std::any_of(st.saveImportGames.begin(), st.saveImportGames.end(),
-                           [&](const SaveImportGame& g) { return g.wii == wii; });
-    if (wii)
-        ImGui::TextWrapped("Brings in Wii saves from Dolphin: a game's save folder (Wii/title/00010000/<the game's ID in "
-                           "hex>/data in Dolphin's user folder), or a folder above it with the saves of several games. "
-                           "Each goes to its game, if it's installed here; the save a game had is kept aside, not "
-                           "deleted. (A data.bin copied off a Wii's SD card can't be read: it's encrypted with a key of "
-                           "the console that this program doesn't ship.)");
-    else
-        ImGui::TextWrapped("Brings in GameCube saves: .gci, .gcs (GameShark, Action Replay) or .sav (MaxDrive) files, a "
-                           "folder of them, or a memory card file (.raw, .gcp, .mci). Each save goes to its game, if "
-                           "it's installed here. A save with the same name as one there replaces it; the old one is kept "
-                           "aside.");
-    if (!any) ImGui::TextColored(red, "No %s game is installed here yet.", wii ? "Wii" : "GameCube");
+    // the installed games of this console and their saves
+    ImGui::SeparatorText("Installed games");
+    bool any = false;
+    if (ImGui::BeginTable("games", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit))
+    {
+        ImGui::TableSetupColumn("Game", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("ID");
+        ImGui::TableSetupColumn("Saves");
+        ImGui::TableSetupColumn("");
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < st.saveMgrGames.size(); i++)
+        {
+            const SaveImportGame& g = st.saveMgrGames[i];
+            if (g.wii != wii) continue;
+            any = true;
+            ImGui::PushID((int)i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(g.title.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(g.id.c_str());
+            ImGui::TableNextColumn();
+            int n = i < st.saveMgrCounts.size() ? st.saveMgrCounts[i] : 0;
+            // (GameCube: memory card saves; Wii: the files of the game's save)
+            if (n == 0) ImGui::TextDisabled("none");
+            else if (wii) ImGui::Text("%d %s", n, n == 1 ? "file" : "files");
+            else ImGui::Text("%d", n);
+            ImGui::TableNextColumn();
+            // (Dolphin's "Open GameCube / Wii Save Folder")
+            if (ImGui::SmallButton("Open folder"))
+            {
+                std::error_code ec;
+                fs::path dir = SaveImport_SaveFolder(g);
+                fs::create_directories(dir, ec);
+                Shell_OpenFolder(dir);
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!any) ImGui::TextDisabled("No %s game is installed.", wii ? "Wii" : "GameCube");
     // a running game writes its own saves back over imported ones (gci_folder.h Sync)
     bool running = HubGame_Running();
+    ImGui::SeparatorText("Import");
+    if (wii)
+        ImGui::TextWrapped("Wii saves from Dolphin: a game's save folder (Wii/title/00010000/<the game's ID in hex>/data "
+                           "in Dolphin's user folder), or a folder above it with the saves of several games. The save a "
+                           "game had is kept aside, not deleted. (A data.bin copied off a Wii's SD card can't be read: "
+                           "it's encrypted with a key of the console that this program doesn't ship.)");
+    else
+        ImGui::TextWrapped(".gci, .gcs (GameShark, Action Replay) or .sav (MaxDrive) files, a folder of them, or a memory "
+                           "card file (.raw, .gcp, .mci). A save with the same name as one there replaces it; the old one "
+                           "is kept aside.");
+    ImGui::TextDisabled("Each save goes to the installed game it's of; saves of other games are left out.");
     if (running) ImGui::TextColored(red, "Stop the game first.");
     ImGui::BeginDisabled(running || !any);
-    ImGui::SeparatorText("From Dolphin");
-    if (st.saveImportDolphin.empty())
-        ImGui::TextDisabled("Dolphin has no saves of the games installed here (its user folder: %s).",
-                            u8(Platform_DolphinUserDir()).c_str());
-    for (const auto& [gi, p] : st.saveImportDolphin)
-    {
-        const SaveImportGame& g = st.saveImportGames[gi];
-        ImGui::PushID(u8(p).c_str());
-        if (ImGui::Button("Import"))
-            show(wii ? SaveImport_Wii(p, g.id, g.nand) : SaveImport_GameCube(p, g.id, g.nand));
-        ImGui::SameLine();
-        ImGui::Text("%s: %s", g.title.c_str(), u8(p).c_str());
-        ImGui::PopID();
-    }
-    ImGui::SeparatorText("From a file or folder");
     fs::path picked;
     if (wii)
     {
         if (ImGui::Button("Choose a save folder...") && Dialog_PickFolder(picked, "Select a save folder from Dolphin"))
-            show(SaveImport_All(picked, st.saveImportGames, true));
+            show(SaveImport_All(picked, st.saveMgrGames, true));
     }
     else
     {
         if (ImGui::Button("Choose a save or memory card file...") &&
             Dialog_PickSaveFile(picked, "Select a GameCube save or memory card file"))
-            show(SaveImport_All(picked, st.saveImportGames, false));
+            show(SaveImport_All(picked, st.saveMgrGames, false));
         ImGui::SameLine();
         if (ImGui::Button("Choose a folder of saves...") && Dialog_PickFolder(picked, "Select a folder of .gci files"))
-            show(SaveImport_All(picked, st.saveImportGames, false));
+            show(SaveImport_All(picked, st.saveMgrGames, false));
+    }
+    ImGui::SeparatorText("From Dolphin on this computer");
+    const auto& found = st.saveMgrDolphin[wii ? 1 : 0];
+    if (found.empty())
+        ImGui::TextDisabled("Dolphin has no saves of these games (its user folder: %s).", u8(Platform_DolphinUserDir()).c_str());
+    for (const auto& [gi, p] : found)
+    {
+        const SaveImportGame& g = st.saveMgrGames[gi];
+        ImGui::PushID(u8(p).c_str());
+        if (ImGui::Button("Import")) show(wii ? SaveImport_Wii(p, g.id, g.nand) : SaveImport_GameCube(p, g.id, g.nand));
+        ImGui::SameLine();
+        ImGui::Text("%s: %s", g.title.c_str(), u8(p).c_str());
+        ImGui::PopID();
     }
     ImGui::EndDisabled();
-    if (!st.saveImportResult.empty())
+}
+
+void DrawSaveManager(State& st)
+{
+    if (!st.saveMgrOpen) return;
+    const float em = ImGui::GetFontSize();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(em * 40, em * 30), ImGuiCond_Appearing);
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (ImGui::Begin("Save Manager", &st.saveMgrOpen, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
     {
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", st.saveImportResult.c_str());
+        // a tab per console with saves here (test aid RECOMP_UI_SAVEMGR=wii selects the Wii's)
+        static const char* pick = getenv("RECOMP_UI_SAVEMGR");
+        if (ImGui::BeginTabBar("consoles"))
+        {
+            struct Console { const char* name; bool wii; };
+            for (const Console& c : { Console{ "GameCube", false }, Console{ "Wii", true } })
+            {
+                bool select = pick && !strcmp(pick, c.wii ? "wii" : "gc");
+                if (ImGui::BeginTabItem(c.name, nullptr, select ? ImGuiTabItemFlags_SetSelected : 0))
+                {
+                    if (ImGui::IsItemActivated()) st.saveMgrResult.clear();
+                    // (TextWrapped wraps at the window's edge; a wrap position pushed here would
+                    // also squeeze the table's fixed columns to a letter per line)
+                    SaveManagerConsole(st, c.wii);
+                    if (!st.saveMgrResult.empty())
+                    {
+                        ImGui::Separator();
+                        ImGui::TextWrapped("%s", st.saveMgrResult.c_str());
+                    }
+                    ImGui::EndTabItem();
+                }
+            }
+            pick = nullptr;
+            ImGui::EndTabBar();
+        }
     }
-    ImGui::Spacing();
-    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
-    ImGui::PopTextWrapPos();
-    ImGui::EndPopup();
+    ImGui::End();
 }
 
 // Reports for the developers (report_send.h): the newest crash report not sent or declined
@@ -1288,8 +1356,8 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             RunInstall(st, isoPath, false);
         if (ImGui::MenuItem("Check all game files", nullptr, false, !busy && st.status != DataStatus::Missing)) StartVerify(st);
         if (ImGui::MenuItem("Open game folder", nullptr, false, st.status != DataStatus::Missing)) Shell_OpenFolder(st.data);
-        // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; saves are
-        // imported from Tools, as Dolphin's)
+        // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; every
+        // game's saves and importing are in Tools > Save Manager)
         if (hub && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii() && !UiExternal()))
         {
             std::vector<SaveImportGame> games = SaveImport_Games(
@@ -1325,12 +1393,9 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("Build all games...", nullptr, false, !st.verifying)) OpenBuildAll(st);
         if (ImGui::MenuItem("RetroAchievements...")) st.achievementsOpen = true;
-        // (Dolphin's Tools > Import Wii Save and its Memory Card Manager's import: for every
-        // installed game, each save goes to its own)
-        ImGui::Separator();
-        if (ImGui::MenuItem("Import Wii Save...")) OpenSaveImport(st, true);
-        if (ImGui::MenuItem("Import GameCube Saves...")) OpenSaveImport(st, false);
-        ImGui::Separator();
+        // every installed game's saves, a tab per console, and importing them (Dolphin's
+        // Tools > Import Wii Save and Memory Card Manager in one place)
+        if (ImGui::MenuItem("Save Manager...")) OpenSaveManager(st);
         // the game being played: its command stream and RAM saved for playback without it
         // (gx/fifo_record.h; RecompArch --fifo-play <file> plays one)
         if (ImGui::MenuItem("Start/Stop FIFO Recording", nullptr, false, HubGame_Running())) HubGame_Send("fifo-record");
@@ -2269,8 +2334,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (getenv("RECOMP_UI_PROPS")) st.propsOpen = true;
     // test aid: RECOMP_UI_CONFIG=1 opens Options > Configuration
     if (getenv("RECOMP_UI_CONFIG")) OpenConfiguration(st);
-    // test aid: RECOMP_UI_SAVEIMPORT=gc|wii opens Tools > Import GameCube Saves / Import Wii Save
-    if (const char* v = getenv("RECOMP_UI_SAVEIMPORT")) OpenSaveImport(st, !strcmp(v, "wii"));
+    // test aid: RECOMP_UI_SAVEMGR=gc|wii opens Tools > Save Manager at that console's tab
+    if (getenv("RECOMP_UI_SAVEMGR")) OpenSaveManager(st);
     // test aid: RECOMP_UI_CONTROLLERS=1 opens Options > Controllers
     if (getenv("RECOMP_UI_CONTROLLERS")) st.controllersOpen = true;
     // The hub's first start (nothing installed, no game folders): a welcome window that says
@@ -2508,7 +2573,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
 #ifndef __ANDROID__
             DrawUpdate(st);
 #endif
-            DrawSaveImport(st);
+            DrawSaveManager(st);
             // (in a one-game program these are on its Play tab: DrawHome)
             if constexpr (AppInfo::kHasWii) DrawWiiKeyPrompt(st, isoPath);
         }

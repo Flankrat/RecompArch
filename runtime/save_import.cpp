@@ -424,3 +424,20 @@ fs::path SaveImport_SaveFolder(const SaveImportGame& game)
     std::error_code ec;
     return fs::is_directory(p, ec) ? p : game.nand;
 }
+
+int SaveImport_SaveCount(const SaveImportGame& game)
+{
+    fs::path dir = SaveImport_SaveFolder(game);
+    if (dir == game.nand) return 0;   // (no save folder yet)
+    int n = 0;
+    std::error_code ec;
+    if (game.wii)
+    {
+        for (const auto& e : fs::recursive_directory_iterator(dir, ec))
+            if (e.is_regular_file(ec)) n++;
+    }
+    else
+        for (const auto& e : fs::directory_iterator(dir, ec))
+            if (e.is_regular_file(ec) && Lower(U8(e.path().extension())) == ".gci") n++;
+    return n;
+}

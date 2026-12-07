@@ -68,3 +68,7 @@ std::vector<std::pair<size_t, std::filesystem::path>> SaveImport_DolphinFound(co
 // nand/memcard/<region>/Card A, or nand/title/00010000/<id in hex>/data (the nand folder
 // while the game has none yet)
 std::filesystem::path SaveImport_SaveFolder(const SaveImportGame& game);
+
+// What the game has saved here, for the Save Manager's list: GameCube, its memory card saves
+// (.gci files in Card A); Wii, the files in its data folder. 0: none.
+int SaveImport_SaveCount(const SaveImportGame& game);
