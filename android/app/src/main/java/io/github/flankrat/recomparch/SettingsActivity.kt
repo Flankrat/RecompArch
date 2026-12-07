@@ -243,6 +243,31 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
 
+            // Wii USB devices (Dolphin's Emulated USB Devices; runtime/ios/usb/): the Skylanders
+            // portal and Infinity base (their figures are put on from the game menu), and the
+            // USB microphones, which record from the phone's microphone (each with mute and volume)
+            val usb = category(screen, R.string.cat_usb)
+            switch(usb, "system/emulate_skylander_portal", R.string.emulate_skylander_portal, R.string.emulate_skylander_portal_about)
+            switch(usb, "system/emulate_infinity_base", R.string.emulate_infinity_base, R.string.emulate_infinity_base_about)
+            val volumes = (-50..50 step 5).map { it.toString() }.toTypedArray()
+            val volumeNames = volumes.map { if (it.startsWith("-") || it == "0") "$it dB" else "+$it dB" }.toTypedArray()
+            val mics = listOf(Triple("wii_speak", getString(R.string.emulate_wii_speak), getString(R.string.emulate_wii_speak_about))) +
+                (1..4).map { Triple("logitech_mic$it", getString(R.string.emulate_logitech_mic_n, it), getString(R.string.emulate_logitech_mic_about)) }
+            for ((name, title, about) in mics) {
+                // (the config.ini keys: emulate_wii_speak / wii_speak_muted / wii_speak_volume, and
+                // emulate_logitech_micN / logitech_micN_muted / logitech_micN_volume)
+                val on = switch(usb, "system/emulate_$name", title, about)
+                on.setOnPreferenceChangeListener { _, value ->
+                    // (it records from the phone's microphone, which needs the app's permission)
+                    if (value == true && ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED)
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                    true
+                }
+                switch(usb, "system/${name}_muted", getString(R.string.mic_muted, title), null).dependency = on.key
+                list(usb, "system/${name}_volume", getString(R.string.mic_volume, title), volumeNames, volumes).dependency = on.key
+            }
+
             val input = category(screen, R.string.cat_controls)
             if (release == null) input.addPreference(ListPreference(ctx).also {
                 // (the app's own setting, not config.ini's)
@@ -461,15 +486,18 @@ class SettingsActivity : AppCompatActivity() {
                 cat.addPreference(it)
             }
 
-        private fun switch(cat: PreferenceCategory, key: String, title: Int, about: Int) {
-            cat.addPreference(SwitchPreferenceCompat(preferenceManager.context).also {
+        private fun switch(cat: PreferenceCategory, key: String, title: Int, about: Int) =
+            switch(cat, key, getString(title), if (about != 0) getString(about) else null)
+
+        private fun switch(cat: PreferenceCategory, key: String, title: String, about: String?): SwitchPreferenceCompat =
+            SwitchPreferenceCompat(preferenceManager.context).also {
                 it.key = key
-                it.title = getString(title)
-                if (about != 0) it.summary = getString(about)
+                it.title = title
+                if (about != null) it.summary = about
                 plainSummary[key] = it.summary
                 it.isIconSpaceReserved = false
-            })
-        }
+                cat.addPreference(it)
+            }
 
         /** The preferences in the order the list shows them (categories are rows too). */
         private fun shown(): List<Preference> {

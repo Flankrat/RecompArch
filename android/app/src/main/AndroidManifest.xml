@@ -58,6 +58,13 @@
             android:name=".GraphicsModsActivity"
             android:exported="false" />
 
+        <!-- The Skylanders portal / Infinity base screen, opened from the game menu: in the game's
+             process, so it reaches the running game directly -->
+        <activity
+            android:name=".FiguresActivity"
+            android:process=":game"
+            android:exported="false" />
+
         <!-- The game, in a process of its own: when it ends (or crashes) the app's screens stay -->
         <activity
             android:name=".GameActivity"

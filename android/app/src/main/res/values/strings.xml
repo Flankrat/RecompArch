@@ -423,4 +423,38 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="efb_copies_auto">Auto (as Dolphin runs the game)</string>
     <string name="efb_copies_ram">Always (for an effect that looks wrong; slower)</string>
     <string name="efb_copies_gpu">Never (GPU only, fastest; some effects can break)</string>
+    <!-- Wii USB devices (Settings > System, the game menu's Skylanders Portal / Infinity Base) -->
+    <string name="cat_usb">Wii USB devices</string>
+    <string name="skylanders_portal">Skylanders Portal</string>
+    <string name="infinity_base">Infinity Base</string>
+    <string name="emulate_skylander_portal">Emulate the Skylanders portal</string>
+    <string name="emulate_skylander_portal_about">A Skylanders portal of power plugged in. Put figures on it from the game menu (Skylanders Portal).</string>
+    <string name="emulate_infinity_base">Emulate the Infinity base</string>
+    <string name="emulate_infinity_base_about">A Disney Infinity base plugged in. Put figures and power discs on it from the game menu (Infinity Base).</string>
+    <string name="emulate_wii_speak">Emulate Wii Speak</string>
+    <string name="emulate_wii_speak_about">A Wii Speak plugged in (Animal Crossing: City Folk, Monster Hunter Tri...): it records from the phone\'s microphone.</string>
+    <string name="emulate_logitech_mic_n">Emulate Logitech USB Microphone %1$d</string>
+    <string name="emulate_logitech_mic_about">A Logitech USB Microphone plugged in (SingStar, Rock Band, Guitar Hero...): it records from the phone\'s microphone.</string>
+    <string name="mic_muted">%1$s: muted</string>
+    <string name="mic_volume">%1$s: volume</string>
+    <string name="figure_slot_n">Slot %1$d</string>
+    <string name="figure_empty">Empty</string>
+    <string name="figure_load">Load</string>
+    <string name="figure_clear">Clear</string>
+    <string name="figure_new">New figure...</string>
+    <string name="figure_other">Other file...</string>
+    <string name="figure_search">Search</string>
+    <string name="figures_off_note">Turn this on to plug it into the game; then load figures onto its slots. It stays on for this game.</string>
+    <string name="figures_where">Figure files are kept in %1$s. A file picked from elsewhere is copied there, because the game writes the figure\'s progress back into it.</string>
+    <string-array name="infinity_positions">
+        <item>Play Set / Power Disc</item>
+        <item>Power Disc Two</item>
+        <item>Power Disc Three</item>
+        <item>Player One</item>
+        <item>P1 Ability One</item>
+        <item>P1 Ability Two</item>
+        <item>Player Two</item>
+        <item>P2 Ability One</item>
+        <item>P2 Ability Two</item>
+    </string-array>
 </resources>

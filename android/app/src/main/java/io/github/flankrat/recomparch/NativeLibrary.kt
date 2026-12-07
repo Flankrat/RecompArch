@@ -40,6 +40,19 @@ object NativeLibrary {
     /** One of the desktop hub's commands to its game (hub_link.h): pause, resume, screenshot, reload-config, reload-controllers. */
     @JvmStatic external fun gameCommand(cmd: String)
     @JvmStatic external fun gamePaused(): Boolean
+
+    // The emulated Skylanders portal / Infinity base (FiguresActivity, in the game's process;
+    // figures_jni.cpp): plugged in or not, what each slot holds, Dolphin's figure list, the figure
+    // files in the app's folder, and a new figure file (its path, or "!why"). Figures go on and
+    // off with gameCommand("skylander-load <slot> <path>") and the like.
+    @JvmStatic external fun gameIsWii(): Boolean
+    @JvmStatic external fun figureEmulated(skylander: Boolean): Boolean
+    @JvmStatic external fun figureSetEmulated(skylander: Boolean, on: Boolean)
+    @JvmStatic external fun figureSlots(skylander: Boolean): Array<String>
+    @JvmStatic external fun figureNames(skylander: Boolean): Array<String>
+    @JvmStatic external fun figureFiles(skylander: Boolean): Array<String>
+    @JvmStatic external fun figureFolder(skylander: Boolean): String
+    @JvmStatic external fun figureCreate(skylander: Boolean, index: Int): String
     /** Frames the game has shown so far, or -1 while Show frame rate is off (the FPS counter). */
     @JvmStatic external fun gameFrames(): Int
     /** Show graphics statistics: the lines under the frame rate ("" while off). */

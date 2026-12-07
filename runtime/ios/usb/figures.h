@@ -10,7 +10,10 @@
 //   game -> hub: @@hub figure skylander|infinity <slot> <name>   (put on; "-": taken off)
 //                @@hub figure skylander|infinity <slot> !<why it failed>
 //
-// The figure lists and making new figure files work in any process (the hub makes them).
+// The figure lists and making new figure files work in any process (the hub makes them). The
+// Android app has no pipe: its Skylanders / Infinity screen (FiguresActivity) runs in the
+// game's process, sends the same commands (NativeLibrary.gameCommand) and reads what each slot
+// holds from Figures_Shown.
 #pragma once
 
 #include <cstdint>
@@ -20,6 +23,10 @@
 
 // The game's side: a hub command above, if it is one (true: it was)
 bool Figures_Command(const std::string& cmd);
+
+// What the game last said each slot holds (the "@@hub figure" text: "" nothing yet, "-" taken
+// off, a name, or "!why it failed"): the portal's 16 slots, or the base's 9 positions
+std::vector<std::string> Figures_Shown(bool skylander);
 
 // Every Skylander Dolphin knows, by name (with its figure ID and variant)
 struct SkylanderInfo

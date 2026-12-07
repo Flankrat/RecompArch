@@ -30,8 +30,17 @@ std::string U8(const fs::path& p)
 std::mutex s_lock;
 std::array<std::optional<uint8_t>, MAX_SKYLANDERS> s_skySlots;
 
+// what each slot was last said to hold (Figures_Shown; the Android app reads it)
+std::array<std::string, MAX_SKYLANDERS> s_skyShown;
+std::array<std::string, 9> s_infShown;
+
 void Report(const char* kind, int slot, const std::string& text)
 {
+    {
+        std::lock_guard g(s_lock);
+        if (kind[0] == 's' && slot >= 0 && slot < (int)s_skyShown.size()) s_skyShown[slot] = text;
+        if (kind[0] == 'i' && slot >= 0 && slot < (int)s_infShown.size()) s_infShown[slot] = text;
+    }
     Platform_ParentSend(std::format("@@hub figure {} {} {}", kind, slot, text));
 }
 
@@ -172,6 +181,13 @@ const std::vector<InfinityInfo>& Figures_Infinity()
         return v;
     }();
     return list;
+}
+
+std::vector<std::string> Figures_Shown(bool skylander)
+{
+    std::lock_guard g(s_lock);
+    if (skylander) return { s_skyShown.begin(), s_skyShown.end() };
+    return { s_infShown.begin(), s_infShown.end() };
 }
 
 fs::path Figures_SkylanderFolder() { return Platform_UserDir() / "skylanders"; }

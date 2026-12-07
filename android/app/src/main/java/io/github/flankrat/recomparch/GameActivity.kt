@@ -181,7 +181,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         var stayPaused = wasPaused
         val shown = touch.visibility == View.VISIBLE
         val motion = AppSettings.motion(this)
-        val items = listOf<Pair<String, () -> Unit>>(
+        val items = mutableListOf<Pair<String, () -> Unit>>(
             getString(if (wasPaused) R.string.resume else R.string.pause) to { stayPaused = !wasPaused },
             getString(R.string.screenshot) to { ui { NativeLibrary.gameCommand("screenshot") } },
             // the fast forward speed on or off (Settings > System; Dolphin's Toggle Frame Limit)
@@ -199,6 +199,13 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             getString(R.string.reset) to { askReset() },
             getString(R.string.quit) to { askQuit() },
         )
+        // the emulated USB toys' figures (Dolphin's Tools > Emulated USB Devices windows), for Wii
+        // games, after Mods
+        if (NativeLibrary.gameIsWii()) {
+            val at = items.indexOfFirst { it.first == getString(R.string.mods) } + 1
+            items.add(at, getString(R.string.skylanders_portal) to { openFigures(true) })
+            items.add(at + 1, getString(R.string.infinity_base) to { openFigures(false) })
+        }
         MaterialAlertDialogBuilder(this)
             .setTitle(intent.getStringExtra(EXTRA_TITLE) ?: getString(R.string.app_name))
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
@@ -237,6 +244,11 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun openMods() {
         openModsScreen.launch(ModsActivity.intent(this, intent.getStringExtra(EXTRA_RELEASE) ?: "", intent.getStringExtra(EXTRA_DATA) ?: "",
             intent.getStringExtra(EXTRA_TITLE) ?: ""))
+    }
+
+    /** The Skylanders portal or Infinity base screen (FiguresActivity, this process). */
+    private fun openFigures(skylander: Boolean) {
+        startActivity(FiguresActivity.intent(this, skylander, intent.getStringExtra(EXTRA_TITLE) ?: ""))
     }
 
     private fun openControllers() {
