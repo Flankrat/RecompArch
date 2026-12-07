@@ -294,6 +294,17 @@ void Check(State& st)
             else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
             else if (!st.releaseError.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
+            else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
+                     !Game_IsExternal(Release_Find(Release_InstalledId(st.data))->gameInfo))
+            {
+                // none of those (any more): the list's usual line again (game_list.cpp). Before,
+                // a game rebuilt after "Update available" or "Rebuild needed" kept that line
+                // (and stayed marked not ready) until the list was scanned again.
+                const GameRelease* rel = Release_Find(Release_InstalledId(st.data));
+                bool own = rel && rel->gameInfo && rel->gameInfo->id && !strcmp(rel->gameInfo->id, "blackknight");
+                e.ready = true;
+                e.status = own ? "Playable" : e.experimental ? "Experimental" : "Functional";
+            }
         }
     LOG_INFO("launcher: game data {} {}", st.data.string(),
              st.status == DataStatus::Ok        ? "ok"
