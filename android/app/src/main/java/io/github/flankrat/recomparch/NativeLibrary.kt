@@ -61,8 +61,11 @@ object NativeLibrary {
     @JvmStatic external fun setWiiKey(path: String): String
     /** Copies a game's code library built elsewhere to where the game loads it from (testing). */
     @JvmStatic external fun importGameCode(source: String, codePath: String): String
-    /** A GameCube save (.gci/.gcs/.sav) or memory card file into the installed game's saves: what happened. */
-    @JvmStatic external fun importSave(source: String): String
+    // ---- the Save Manager (SaveManagerActivity)
+    /** The installed GameCube/Wii games: "<game ID>\t<1 Wii, 0 GameCube>\t<title>\t<saves>" each. */
+    @JvmStatic external fun saveGames(): Array<String>
+    /** Saves (a GameCube save or memory card file, or a folder of saves) each into the installed game it's of: what happened. */
+    @JvmStatic external fun importSave(source: String, wii: Boolean): String
 
     // ---- the settings screens (config.ini: the global settings, and a game's own on top)
     /** Makes the global ("") or a release's game's settings the ones in use: [config.ini text, "section/key"s the game sets itself]. */

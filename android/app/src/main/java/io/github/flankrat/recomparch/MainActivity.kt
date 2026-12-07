@@ -56,8 +56,6 @@ class MainActivity : AppCompatActivity() {
     // is read through its descriptor, /proc/self/fd/<n>, which the core opens like any path.
     private val pickDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { install(it) } }
     private val pickKey = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { setKey(it) } }
-    // a GameCube save or memory card file (the menu's Import GameCube saves)
-    private val pickSave = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { importSave(it) } }
     private val pickCode = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val game = importFor
         if (uri != null && game != null) importCode(uri, game)
@@ -77,8 +75,8 @@ class MainActivity : AppCompatActivity() {
             menu.add(R.string.game_folders).setOnMenuItemClickListener { foldersDialog(); true }
             menu.add(R.string.build_all).setOnMenuItemClickListener { buildAll(); true }
             menu.add(R.string.controllers).setOnMenuItemClickListener { startActivity(ControllersActivity.intent(this@MainActivity)); true }
-            // (as Dolphin's Tools menu: for every installed game, each save goes to its own)
-            menu.add(R.string.import_save).setOnMenuItemClickListener { pickSave.launch(arrayOf("*/*")); true }
+            // (as the desktop hub's Tools > Save Manager: every installed game's saves, importing them)
+            menu.add(R.string.save_manager).setOnMenuItemClickListener { startActivity(SaveManagerActivity.intent(this@MainActivity)); true }
             menu.add(R.string.wii_key).setOnMenuItemClickListener { wiiKeyDialog(); true }
             menu.add(R.string.share_log).setOnMenuItemClickListener { shareLog(); true }
             menu.add(R.string.share_fifo).setOnMenuItemClickListener { shareFifo(); true }
@@ -521,16 +519,6 @@ class MainActivity : AppCompatActivity() {
         } ?: getString(R.string.cant_open)
         message(getString(R.string.import_code), error.ifEmpty { getString(R.string.code_imported, g.title) })
         refresh()
-    }
-
-    // ---- GameCube saves from elsewhere (Dolphin's export, GameShark/MaxDrive files, a memory
-    // card file): runtime/save_import.h puts each among the saves of the installed game it's of
-
-    private fun importSave(uri: Uri) {
-        val result = contentResolver.openFileDescriptor(uri, "r")?.use {
-            NativeLibrary.importSave("/proc/self/fd/${it.fd}")
-        } ?: getString(R.string.cant_open)
-        message(getString(R.string.import_save), result)
     }
 
     // ---- Share log: the game's log (RecompArch.log, from the last game played) and the newest

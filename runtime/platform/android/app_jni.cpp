@@ -166,24 +166,46 @@ NATIVE(jstring, importGameCode)(JNIEnv* env, jclass, jstring source, jstring cod
     return env->NewStringUTF(ec ? ("Couldn't copy it: " + ec.message()).c_str() : "");
 }
 
-// GameCube saves or a memory card file (read through its descriptor, /proc/self/fd/<n>), each
-// save into the installed game it's of (save_import.h SaveImport_All, as Dolphin's Memory Card
-// Manager): what happened, one line each. Wii saves come from Dolphin's save folder, which
-// Android keeps private to Dolphin, so they can't be picked.
-NATIVE(jstring, importSave)(JNIEnv* env, jclass, jstring source)
+// ---- the Save Manager (SaveManagerActivity, as the desktop hub's Tools > Save Manager)
+
+namespace
 {
-    std::vector<SaveImportGame> games = SaveImport_Games(
+// The installed GameCube and Wii games (save_import.h), with their saves folders: <game
+// folder>/nand, as the games themselves use
+std::vector<SaveImportGame> SaveGames()
+{
+    return SaveImport_Games(
         GameFolder_FindInstalls(Android_AppDir() / "game"),
         [](const std::string& id) -> std::string {
             const GameRelease* r = Release_Find(id);
             return r && r->gameInfo ? r->gameInfo->title : "";
         },
         [](const fs::path& install) -> fs::path {
-            // (the game's saves: <its folder>/nand, as the game itself uses)
             const GameRelease* r = Release_Find(Release_InstalledId(install));
             return (r && r->gameInfo ? GameFolder_Of(*r->gameInfo) : install.parent_path().parent_path()) / "nand";
         });
-    SaveImportResult res = SaveImport_All(P(Str(env, source)), games, false);
+}
+}   // namespace
+
+// The installed games, a row each: "<game ID>\t<1 Wii, 0 GameCube>\t<title>\t<saves>" (saves:
+// GameCube memory card saves, or the files of a Wii save; SaveImport_SaveCount)
+NATIVE(jobjectArray, saveGames)(JNIEnv* env, jclass)
+{
+    std::vector<std::string> rows;
+    for (const SaveImportGame& g : SaveGames())
+        rows.push_back(std::format("{}\t{}\t{}\t{}", g.id, g.wii ? 1 : 0, g.title, SaveImport_SaveCount(g)));
+    jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
+    for (jsize i = 0; i < (jsize)rows.size(); i++) env->SetObjectArrayElement(out, i, env->NewStringUTF(rows[i].c_str()));
+    return out;
+}
+
+// Saves from a picked file (read through its descriptor, /proc/self/fd/<n>) or a folder the app
+// copied the picked folder's saves into, each save into the installed game it's of
+// (save_import.h SaveImport_All, as Dolphin's Memory Card Manager and Import Wii Save): what
+// happened, one line each
+NATIVE(jstring, importSave)(JNIEnv* env, jclass, jstring source, jboolean wii)
+{
+    SaveImportResult res = SaveImport_All(P(Str(env, source)), SaveGames(), wii);
     std::string out = res.error;
     for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
     return env->NewStringUTF(out.c_str());
