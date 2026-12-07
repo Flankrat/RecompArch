@@ -236,6 +236,8 @@ struct State
     // over and removes the report it sent by its folder (another may have been put first
     // meanwhile: a game that just stopped, OfferGameReport)
     bool sendDone = false;
+    // when a sent report's "Report sent" leaves the status bar (PollReportSend)
+    std::chrono::steady_clock::time_point sentNoticeUntil{};
     std::string sendOutcome;
     fs::path sentDir;
 };
@@ -985,6 +987,29 @@ void DrawSaveManager(State& st)
 // Reports for the developers (report_send.h): the newest crash report not sent or declined
 // yet, with what is in it and Send / Don't send; and "Report this game" for the game picked.
 // Nothing is sent unless the player presses Send.
+// A report's sending, every frame whichever window is open: once it has been sent it is
+// dismissed by itself, taken off the list (and so off the status bar's "A report is ready to
+// send"), and the Reports window closes when no other report waits; the status bar says
+// "Report sent" for a few seconds. One that couldn't be sent stays, with why.
+void PollReportSend(State& st)
+{
+    if (!st.sending && st.sendThread.joinable()) st.sendThread.join();
+    if (st.sending || !st.sendDone) return;
+    st.sendDone = false;
+    st.sendResult = st.sendOutcome;
+    if (!st.sentOk) return;
+    st.sentOk = false;
+    std::erase_if(st.reports, [&](const PendingReport& r) { return r.dir == st.sentDir; });
+    st.reportNote[0] = 0;
+    st.sendResult = "Sent. Thank you!";
+    st.sentNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    if (st.reports.empty())
+    {
+        st.reportsOpen = false;
+        st.sendResult.clear();   // (shown in the status bar instead)
+    }
+}
+
 void DrawReports(State& st)
 {
     const ImVec4 amber(0.95f, 0.75f, 0.30f, 1), green(0.45f, 0.80f, 0.40f, 1), red(0.90f, 0.40f, 0.30f, 1);
@@ -993,19 +1018,7 @@ void DrawReports(State& st)
         st.reports = ReportSend_Pending();
         st.reportsRead = true;
     }
-    if (!st.sending && st.sendThread.joinable()) st.sendThread.join();
-    if (!st.sending && st.sendDone)
-    {
-        st.sendDone = false;
-        st.sendResult = st.sendOutcome;
-        if (st.sentOk)
-        {
-            st.sentOk = false;
-            std::erase_if(st.reports, [&](const PendingReport& r) { return r.dir == st.sentDir; });
-            st.reportNote[0] = 0;
-            st.sendResult = "Sent. Thank you!";
-        }
-    }
+    PollReportSend(st);
     ImGui::Spacing();
     ImGui::SeparatorText("Reports");
     ImGui::PushTextWrapPos(0);
@@ -2351,6 +2364,12 @@ void DrawStatusBar(State& st)
             if (ImGui::SmallButton(us == UpdateState::Ready ? "Restart" : "Update...")) st.updateOpen = true;
         }
     }
+    // a report just sent (PollReportSend: dismissed by itself)
+    if (kGameCount > 1 && std::chrono::steady_clock::now() < st.sentNoticeUntil)
+    {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "  |  Report sent. Thank you!");
+    }
     // a crash report waiting for the player's answer (the one-game program says so on Play)
     if (kGameCount > 1 && st.reportsRead && !st.reports.empty() && st.reports.front().kind != "report")
     {
@@ -2651,6 +2670,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         }
 
         PollBuild(st);
+        PollReportSend(st);
 #ifndef __ANDROID__
         if (updateTest && !strcmp(updateTest, "install"))
         {

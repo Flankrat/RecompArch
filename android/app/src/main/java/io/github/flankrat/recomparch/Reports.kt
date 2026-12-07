@@ -79,7 +79,10 @@ object Reports {
             val r = NativeLibrary.reportSend(dir, note)
             Handler(Looper.getMainLooper()).post {
                 wait.dismiss()
-                MaterialAlertDialogBuilder(activity).setMessage(r[1]).setPositiveButton(android.R.string.ok, null).show()
+                // sent: dismissed by itself, a short note instead of a dialog to close (as the
+                // desktop hub's status bar); one that couldn't be sent says why in a dialog
+                if (r[0] == "1") android.widget.Toast.makeText(activity, r[1], android.widget.Toast.LENGTH_SHORT).show()
+                else MaterialAlertDialogBuilder(activity).setMessage(r[1]).setPositiveButton(android.R.string.ok, null).show()
             }
         }.start()
     }
