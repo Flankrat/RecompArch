@@ -26,6 +26,7 @@ and licence header instead.
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
   | `runtime/audio/dsp_coef.cpp` | `docs/DSP/free_dsp_rom/generate_coefs.py` | the same formula; makes Dolphin's free DSP ROM resampling table bit for bit |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |
+  | `runtime/save_export.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp` (`ImportFile`, `Format`), `Core/HW/EXI/EXI_DeviceMemoryCard.cpp`, `Core/Config/MainSettings.cpp` (card paths), `Common/NandPaths.cpp` (`GetTitleDataPath`) | follows: writes Dolphin's own files (GCI folder, its default 2043-block `MemoryCardA.<region>.raw`, NAND title folders) the way Dolphin lays them out |
   | `runtime/hw/dsp.cpp` | `Core/HW/DSPHLE/MailHandler.cpp`, `DSPHLE.cpp` | follows: mailbox and control-register behaviour |
   | `runtime/gx/shadergen.cpp` | `VideoCommon/PixelShaderGen.cpp`, `VertexShaderGen.cpp`, `LightingShaderGen.cpp` | follows: TEV, lighting and fog formulas |
   | `runtime/gx/ubershader.cpp` | `VideoCommon/UberShaderPixel.cpp`, `UberShaderVertex.cpp`, `UberShaderCommon.cpp`; `ShaderCache.cpp` (hybrid mode) | follows: ubershaders reading the GX state from constants, and drawing with them while specialized shaders compile (Dolphin's Hybrid / Exclusive Ubershaders) |

@@ -91,6 +91,12 @@ object NativeLibrary {
     @JvmStatic external fun saveGames(): Array<String>
     /** Saves (a GameCube save or memory card file, or a folder of saves) each into the installed game it's of: what happened. */
     @JvmStatic external fun importSave(source: String, wii: Boolean): String
+    /**
+     * Saves out for other programs, laid out as Dolphin's user folder, into dest (a folder in the
+     * cache): one game's (gameId), or every game of the console with "" (and a memory card file
+     * per region for GameCube). What happened; it starts with "!" when nothing was exported.
+     */
+    @JvmStatic external fun exportSaves(gameId: String, wii: Boolean, dest: String): String
 
     // ---- the settings screens (config.ini: the global settings, and a game's own on top)
     /** Makes the global ("") or a release's game's settings the ones in use: [config.ini text, "section/key"s the game sets itself]. */

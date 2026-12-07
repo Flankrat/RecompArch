@@ -29,6 +29,10 @@ import java.io.File
  * it's of (runtime/save_import.h SaveImport_All, as Dolphin's Memory Card Manager and Import
  * Wii Save). A picked file is read through its descriptor; a picked folder's saves are copied
  * into the app's cache first (the core opens paths, not content:// documents).
+ * And exporting (runtime/save_export.h, the other way round): one game's saves or every game's,
+ * laid out as Dolphin's user folder, written into the cache by the core and then copied into the
+ * folder the player picks. ("To Dolphin" of the desktop hub has no counterpart here: Dolphin on
+ * Android keeps its user folder in its own app storage, which other apps can't write to.)
  */
 class SaveManagerActivity : AppCompatActivity() {
     private lateinit var list: LinearLayout
@@ -40,6 +44,10 @@ class SaveManagerActivity : AppCompatActivity() {
     }
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { importFolder(it) }
+    }
+    private var exportId = ""      // the game being exported ("" every game of the tab)
+    private val pickExport = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { exportTo(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,6 +120,11 @@ class SaveManagerActivity : AppCompatActivity() {
                 }
                 setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
             })
+            // this game's saves out to a folder (none: nothing to export)
+            if (n > 0) row.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = getString(R.string.sm_export_game)
+                setOnClickListener { exportId = g[0]; pickExport.launch(null) }
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             list.addView(row)
         }
         // importing: each save to the installed game it's of
@@ -130,6 +143,14 @@ class SaveManagerActivity : AppCompatActivity() {
             button(R.string.sm_pick_file) { pickFile.launch(arrayOf("*/*")) }
             button(R.string.sm_pick_folder) { pickFolder.launch(null) }
         }
+        // exporting: for Dolphin and programs that read its files
+        header(getString(R.string.sm_export))
+        note(getString(R.string.sm_export_about))
+        list.addView(MaterialButton(this).apply {
+            text = getString(R.string.sm_export_all)
+            isEnabled = games.any { (it[3].toIntOrNull() ?: 0) > 0 }
+            setOnClickListener { exportId = ""; pickExport.launch(null) }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(16), dp(4), dp(16), 0) })
         if (result.isNotEmpty()) {
             list.addView(MaterialDivider(this).apply { setPadding(0, dp(12), 0, 0) })
             note(result)
@@ -220,6 +241,61 @@ class SaveManagerActivity : AppCompatActivity() {
         try { copy(rootId, dest, emptyList()) } catch (_: Exception) {}
         result = if (tooBig) getString(R.string.sm_too_big) else NativeLibrary.importSave(dest.absolutePath, wii)
         work.deleteRecursively()
+        build()
+    }
+
+    /**
+     * The export: the core writes it into the cache (it writes paths), then it's copied into the
+     * picked folder, folders made as needed. A file there already is left alone when it's the
+     * same, otherwise renamed to <name>.before-export first, as the core does on the desktop:
+     * nothing in the player's folder is overwritten.
+     */
+    private fun exportTo(tree: Uri) {
+        val work = File(cacheDir, "save_export")
+        work.deleteRecursively()
+        work.mkdirs()
+        val out = NativeLibrary.exportSaves(exportId, wii, work.absolutePath)
+        if (out.startsWith("!")) { result = out.substring(1); work.deleteRecursively(); build(); return }
+        val rootId = try { DocumentsContract.getTreeDocumentId(tree) } catch (_: Exception) { null }
+        var failed = false
+        fun child(parentId: String, n: String): Pair<String, String>? {   // (its document ID and MIME type)
+            val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                               DocumentsContract.Document.COLUMN_MIME_TYPE)
+            contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId), cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) if (c.getString(1) == n) return c.getString(0) to (c.getString(2) ?: "")
+            }
+            return null
+        }
+        fun put(from: File, parentId: String) {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, parentId)
+            for (f in from.listFiles()?.sortedBy { it.name } ?: emptyList()) {
+                val there = child(parentId, f.name)
+                if (f.isDirectory) {
+                    val id = there?.takeIf { it.second == DocumentsContract.Document.MIME_TYPE_DIR }?.first
+                        ?: DocumentsContract.createDocument(contentResolver, parent, DocumentsContract.Document.MIME_TYPE_DIR, f.name)
+                            ?.let { DocumentsContract.getDocumentId(it) }
+                    if (id == null) { failed = true; continue }
+                    put(f, id)
+                    continue
+                }
+                val bytes = f.readBytes()
+                if (there != null) {
+                    val old = DocumentsContract.buildDocumentUriUsingTree(tree, there.first)
+                    val same = try { contentResolver.openInputStream(old)?.use { it.readBytes() }?.contentEquals(bytes) == true } catch (_: Exception) { false }
+                    if (same) continue
+                    // (a provider that can't rename: the new file gets a name of its own instead)
+                    try { DocumentsContract.renameDocument(contentResolver, old, f.name + ".before-export") } catch (_: Exception) {}
+                }
+                val doc = DocumentsContract.createDocument(contentResolver, parent, "application/octet-stream", f.name)
+                if (doc == null) { failed = true; continue }
+                contentResolver.openOutputStream(doc, "w")?.use { it.write(bytes) } ?: run { failed = true }
+            }
+        }
+        if (rootId == null) failed = true
+        else try { put(work, rootId) } catch (_: Exception) { failed = true }
+        work.deleteRecursively()
+        result = if (failed) getString(R.string.sm_export_failed)
+                 else getString(R.string.sm_exported_to, name(tree, rootId!!) ?: "") + "\n" + out
         build()
     }
 

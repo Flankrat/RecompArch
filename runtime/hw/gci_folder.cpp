@@ -118,6 +118,24 @@ void FormatTables(uint8_t* card, size_t size)
     }
 }
 
+void FormatCard(uint8_t* card, size_t size, uint16_t sizeMbit, const uint8_t* flashId)
+{
+    memset(card, 0xFF, size);
+    uint8_t* h = card;
+    uint64_t rand = 0;   // format time 0
+    for (int i = 0; i < 12; i++)
+    {
+        rand = ((rand * 0x41C64E6Dull) + 0x3039ull) >> 16;
+        h[i] = (uint8_t)(flashId[i] + (uint32_t)rand);
+        rand = ((rand * 0x41C64E6Dull) + 0x3039ull) >> 16;
+        rand &= 0x7FFF;
+    }
+    memset(h + 0x0C, 0, 0x1A);   // format time, SRAM bias, language, ...
+    PutBE16(h + 0x22, sizeMbit);  // size in Mbit; encoding 0 (ANSI)
+    Checksum(h, 0x1FC, h + 0x1FC);
+    FormatTables(card, size);    // empty directories and allocation tables
+}
+
 std::string File::GameCode() const { return std::string((const char*)entry.data(), 4); }
 
 std::string File::Key() const

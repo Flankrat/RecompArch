@@ -26,6 +26,7 @@
 #include "../game_folder.h"
 #include "../report_send.h"
 #include "../save_import.h"
+#include "../save_export.h"
 #include "../gx/graphics_mods.h"
 #include "mods_ui.h"
 #include "game_list.h"
@@ -782,6 +783,18 @@ void SaveManagerConsole(State& st, bool wii)
         for (const std::string& l : r.lines) st.saveMgrResult += (st.saveMgrResult.empty() ? "" : "\n") + l;
         RefreshSaveManager(st);
     };
+    // what an export did (save_export.h), likewise
+    auto showExport = [&](const SaveExportResult& r, const std::string& where) {
+        st.saveMgrResult = r.error.empty() ? std::format("Exported {} {} to {}", r.exported,
+                                                         wii ? (r.exported == 1 ? "file" : "files") : (r.exported == 1 ? "save" : "saves"),
+                                                         where)
+                                           : r.error;
+        for (const std::string& l : r.lines) st.saveMgrResult += "\n" + l;
+        RefreshSaveManager(st);
+    };
+    const fs::path dolphinUser = Platform_DolphinUserDir();
+    std::error_code dolphinEc;
+    const bool haveDolphin = !dolphinUser.empty() && fs::is_directory(dolphinUser, dolphinEc);
     // the installed games of this console and their saves
     ImGui::SeparatorText("Installed games");
     bool any = false;
@@ -818,6 +831,24 @@ void SaveManagerConsole(State& st, bool wii)
                 fs::create_directories(dir, ec);
                 Shell_OpenFolder(dir);
             }
+            // export (save_export.h): to a folder laid out as Dolphin's user folder, or straight
+            // into Dolphin's on this computer
+            ImGui::SameLine();
+            ImGui::BeginDisabled(n == 0);
+            fs::path to;
+            if (ImGui::SmallButton("Export...") && Dialog_PickFolder(to, "Export the saves to a folder"))
+                showExport(SaveExport_Game(g, to), u8(to));
+            if (haveDolphin)
+            {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("To Dolphin"))
+                    showExport(SaveExport_ToDolphin(g), "Dolphin (" + u8(dolphinUser) + ")");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip(wii ? "Into Dolphin's Wii save folder for this game. Close Dolphin first."
+                                          : "Onto Dolphin's memory card file (MemoryCardA), and its GCI folder if it has one. "
+                                            "The saves already on the card stay. Close Dolphin first.");
+            }
+            ImGui::EndDisabled();
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -852,6 +883,21 @@ void SaveManagerConsole(State& st, bool wii)
         ImGui::SameLine();
         if (ImGui::Button("Choose a folder of saves...") && Dialog_PickFolder(picked, "Select a folder of .gci files"))
             show(SaveImport_All(picked, st.saveMgrGames, false));
+    }
+    ImGui::SeparatorText("Export");
+    ImGui::TextWrapped(wii ? "Every Wii game's saves into a folder laid out as Dolphin's user folder "
+                             "(Wii/title/00010000/<the game's ID in hex>/data): copy its Wii folder into Dolphin's. A file "
+                             "already there is kept aside, not overwritten."
+                           : "Every GameCube game's saves into a folder laid out as Dolphin's user folder: .gci files in "
+                             "GC/<region>/Card A (for Dolphin's GCI folder, or to import with its Memory Card Manager), and a "
+                             "memory card file holding them all, GC/MemoryCardA.<region>.raw (Dolphin's slot A card). A file "
+                             "already there is kept aside, not overwritten.");
+    {
+        fs::path to;
+        ImGui::BeginDisabled(!any);
+        if (ImGui::Button("Export all to a folder...") && Dialog_PickFolder(to, "Export every game's saves to a folder"))
+            showExport(SaveExport_All(st.saveMgrGames, wii, to), u8(to));
+        ImGui::EndDisabled();
     }
     ImGui::SeparatorText("From Dolphin on this computer");
     const auto& found = st.saveMgrDolphin[wii ? 1 : 0];

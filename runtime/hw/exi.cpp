@@ -242,20 +242,7 @@ struct MemoryCard : EXIDevice
     // Card is corrupted and must be formatted" question on first use.
     void Format(const uint8_t* flashId)
     {
-        std::fill(data.begin(), data.end(), 0xFF);
-        uint8_t* h = data.data();
-        uint64_t rand = 0;   // format time 0
-        for (int i = 0; i < 12; i++)
-        {
-            rand = ((rand * 0x41C64E6Dull) + 0x3039ull) >> 16;
-            h[i] = (uint8_t)(flashId[i] + (uint32_t)rand);
-            rand = ((rand * 0x41C64E6Dull) + 0x3039ull) >> 16;
-            rand &= 0x7FFF;
-        }
-        memset(h + 0x0C, 0, 0x1A);                            // format time, SRAM bias, language, ...
-        h[0x22] = 0; h[0x23] = (uint8_t)kSizeMbit;             // size in Mbit; encoding 0 (ANSI)
-        Checksum(h, 0x1FC, h + 0x1FC);
-        gci::FormatTables(data.data(), kSize);   // empty directories and allocation tables
+        gci::FormatCard(data.data(), kSize, (uint16_t)kSizeMbit, flashId);   // (gci_folder.h; also the Save Manager's exports)
     }
 
     // The game wrote to [off, off+len) of the card. The .gci files are written once the

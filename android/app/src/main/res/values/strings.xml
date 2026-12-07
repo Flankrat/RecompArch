@@ -47,6 +47,12 @@
     <string name="sm_pick_wii">Choose a save folder</string>
     <string name="sm_stop_game">Close the game first: a running game writes its own saves back over imported ones.</string>
     <string name="sm_pick_above">Choose the folder above this data folder (the one named with the game\'s ID in hex, e.g. 52534245): the data folder alone doesn\'t say which game\'s save it is.</string>
+    <string name="sm_export">Export</string>
+    <string name="sm_export_game">Export…</string>
+    <string name="sm_export_all">Export all to a folder</string>
+    <string name="sm_export_about">Saves out for Dolphin and programs that read its files, laid out as Dolphin\'s user folder: GameCube saves as .gci files in GC/&lt;region&gt;/Card A (Dolphin\'s GCI folder; its Memory Card Manager imports them too), and with every game at once a memory card file per region (GC/MemoryCardA.&lt;region&gt;.raw); Wii saves in Wii/title/00010000/&lt;the game\'s ID in hex&gt;/data. Copy the picked folder\'s contents over Dolphin\'s user folder. A file already there is kept aside (.before-export).</string>
+    <string name="sm_export_failed">Couldn\'t write into that folder (some of the saves may not have been written).</string>
+    <string name="sm_exported_to">Exported to %1$s:</string>
     <string name="sm_too_big">That folder has too much in it to be a save folder (over 64 MB of saves).</string>
     <string name="no_games">No games installed yet.
 

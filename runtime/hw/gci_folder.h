@@ -33,6 +33,12 @@ void Checksum(const uint8_t* area, size_t size, uint8_t* out);
 // card library's CARDFormat does. The header (block 0) is the caller's.
 void FormatTables(uint8_t* card, size_t size);
 
+// A whole empty, formatted card of size bytes (sizeMbit: its size in megabits, 16 for 251 blocks,
+// 128 for Dolphin's default 2043): erased (0xFF), the header with the serial worked out from
+// flashId (12 bytes; the slot's flash ID) and format time 0, then FormatTables. As the memory
+// card library's CARDFormat makes one (Dolphin's GCMemcard::Format).
+void FormatCard(uint8_t* card, size_t size, uint16_t sizeMbit, const uint8_t* flashId);
+
 // One save: its directory entry (as on the card) and its data, block after block.
 struct File
 {

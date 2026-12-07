@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Saves out to Dolphin's layouts (save_export.h). The memory card file is written as Dolphin's
+// Memory Card Manager writes a card after an import (GCMemcard: the saves read from the card's
+// directory and allocation table, put back one after another on a freshly formatted card with
+// the same header), with this program's card code (hw/gci_folder.h).
+#include "save_export.h"
+#include "hw/gci_folder.h"
+#include "platform/platform.h"
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <map>
+#include <set>
+
+namespace fs = std::filesystem;
+
+namespace
+{
+std::string U8(const fs::path& p)
+{
+    std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+std::vector<uint8_t> ReadFile(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+}
+
+// written to a temporary file, then renamed over the target (a crash never leaves half a save)
+bool WriteFile(const fs::path& p, const std::vector<uint8_t>& bytes)
+{
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    fs::path tmp = p;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f.write((const char*)bytes.data(), (std::streamsize)bytes.size())) return false;
+    }
+    fs::rename(tmp, p, ec);
+    return !ec;
+}
+
+// A name next to p that isn't taken: "<p>.before-export", then "<p>.before-export-2", ...
+fs::path KeepName(const fs::path& p)
+{
+    std::error_code ec;
+    for (int n = 1;; n++)
+    {
+        fs::path k = p;
+        k += n == 1 ? ".before-export" : std::format(".before-export-{}", n);
+        if (!fs::exists(k, ec)) return k;
+    }
+}
+
+// One file out: the same file already there is left alone; a different one is kept aside first
+// (true: it's there now)
+bool PutFile(const fs::path& path, const std::vector<uint8_t>& bytes, SaveExportResult& r)
+{
+    std::error_code ec;
+    if (fs::exists(path, ec))
+    {
+        if (ReadFile(path) == bytes)
+        {
+            r.lines.push_back(std::format("{}: already there, the same", U8(path.filename())));
+            return true;
+        }
+        fs::path keep = KeepName(path);
+        fs::rename(path, keep, ec);
+        if (ec)
+        {
+            r.lines.push_back(std::format("{}: the file there couldn't be kept aside ({}); not replaced", U8(path.filename()),
+                                          ec.message()));
+            return false;
+        }
+        r.lines.push_back(std::format("{}: the file there was kept as {}", U8(path.filename()), U8(keep.filename())));
+    }
+    if (!WriteFile(path, bytes))
+    {
+        r.lines.push_back(std::format("{}: couldn't be written", U8(path)));
+        return false;
+    }
+    return true;
+}
+
+// the 8 hex digits of a Wii title's second half: the game ID's first 4 characters ("RSBE" -> 52534245)
+std::string TitleHex(const std::string& gameId)
+{
+    std::string h;
+    for (size_t i = 0; i < 4 && i < gameId.size(); i++) h += std::format("{:02x}", (unsigned char)gameId[i]);
+    return h;
+}
+
+// A GameCube game's saves: the .gci files of its card folder
+std::vector<gci::File> GameCubeSaves(const SaveImportGame& game, std::vector<std::string>& notes)
+{
+    gci::Folder f;
+    f.dir = game.nand / "memcard" / gci::RegionFolder(game.id) / "Card A";
+    f.gameCode = game.id.substr(0, 4);
+    std::error_code ec;
+    if (!fs::is_directory(f.dir, ec)) return {};
+    return f.Load(notes);
+}
+
+// The GameCube saves as .gci files into a GCI folder (Dolphin's GC/<region>/Card A)
+void PutGcis(const std::vector<gci::File>& saves, const fs::path& dir, SaveExportResult& r)
+{
+    for (const gci::File& s : saves)
+        if (PutFile(dir / s.DolphinName(), s.Bytes(), r))
+        {
+            r.exported++;
+            r.lines.push_back(std::format("{} ({} blocks)", U8(dir.filename() / s.DolphinName()), s.BlockCount()));
+        }
+}
+
+// Dolphin's default memory card: 2043 blocks (128 Mbit, 16 MiB)
+constexpr uint16_t kNewCardMbit = 128;
+constexpr size_t kNewCardSize = (size_t)kNewCardMbit * 1024 * 1024 / 8;
+
+// Puts saves on a memory card file (Dolphin's MemoryCardA.<region>.raw), made as Dolphin's
+// default card when it isn't there. The saves already on it stay; one of the same game, maker
+// and file name is replaced. The card is written again whole with its own header (its serial
+// number: some games tie their saves to it), and the old file kept aside.
+bool PutOnCard(const fs::path& card, const std::vector<gci::File>& saves, SaveExportResult& r)
+{
+    std::error_code ec;
+    std::vector<uint8_t> old;
+    std::vector<gci::File> on;
+    std::vector<std::string> notes;
+    const bool existed = fs::is_regular_file(card, ec);
+    if (existed)
+    {
+        old = ReadFile(card);
+        if (old.size() < gci::kBlockSize * gci::kFirstDataBlock || old.size() % gci::kBlockSize ||
+            !gci::ReadCard(old.data(), old.size(), on, notes))
+        {
+            r.lines.push_back(std::format("{}: not a formatted memory card; left as it is", U8(card.filename())));
+            return false;
+        }
+    }
+    else
+    {
+        old.assign(kNewCardSize, 0xFF);
+        const uint8_t flashId[12] = {};
+        gci::FormatCard(old.data(), old.size(), kNewCardMbit, flashId);
+    }
+    // the saves on the card, with this game's replacing the same ones
+    std::map<std::string, size_t> at;
+    for (size_t i = 0; i < on.size(); i++) at[on[i].Key()] = i;
+    int changed = 0;
+    for (const gci::File& s : saves)
+    {
+        auto it = at.find(s.Key());
+        if (it == at.end())
+        {
+            at[s.Key()] = on.size();
+            on.push_back(s);
+            changed++;
+        }
+        else if (on[it->second].Bytes() != s.Bytes())
+        {
+            on[it->second] = s;
+            changed++;
+        }
+    }
+    if (!changed && existed)
+    {
+        r.lines.push_back(std::format("{}: has these saves already", U8(card.filename())));
+        return true;
+    }
+    // (they must all fit: 127 entries, and the card's data blocks)
+    uint32_t blocks = 0;
+    for (const gci::File& s : on) blocks += s.BlockCount();
+    const uint32_t room = (uint32_t)(old.size() / gci::kBlockSize) - gci::kFirstDataBlock;
+    if (on.size() > (size_t)gci::kMaxEntries || blocks > room)
+    {
+        r.lines.push_back(std::format("{}: not enough room ({} saves, {} blocks of {}); left as it is", U8(card.filename()),
+                                      on.size(), blocks, room));
+        return false;
+    }
+    std::vector<uint8_t> out(old.size(), 0xFF);
+    memcpy(out.data(), old.data(), gci::kBlockSize);   // the card's header, as it was
+    gci::FormatTables(out.data(), out.size());
+    gci::WriteCard(out.data(), out.size(), on, notes);
+    for (const std::string& n : notes) r.lines.push_back(std::format("{}: {}", U8(card.filename()), n));
+    if (!PutFile(card, out, r)) return false;
+    r.lines.push_back(std::format("{}: {} of its {} saves written ({} blocks used)", U8(card.filename()), changed, on.size(),
+                                  blocks));
+    return true;
+}
+
+// A Wii game's save folder into a Dolphin NAND (its title/00010000/<hex>/data)
+void PutWii(const SaveImportGame& game, const fs::path& root, SaveExportResult& r)
+{
+    const std::string hex = TitleHex(game.id);
+    const fs::path from = game.nand / "title" / "00010000" / hex / "data";
+    const fs::path to = root / "Wii" / "title" / "00010000" / hex / "data";
+    std::error_code ec;
+    if (!fs::is_directory(from, ec)) return;
+    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    {
+        if (!it->is_regular_file(ec)) continue;
+        const fs::path rel = fs::relative(it->path(), from, ec);
+        if (PutFile(to / rel, ReadFile(it->path()), r))
+        {
+            r.exported++;
+            r.lines.push_back(std::format("{} ({}): {}", game.id, game.title, U8(rel.generic_u8string())));
+        }
+    }
+}
+}   // namespace
+
+SaveExportResult SaveExport_Game(const SaveImportGame& game, const fs::path& dest)
+{
+    SaveExportResult r;
+    if (game.wii) PutWii(game, dest, r);
+    else
+    {
+        std::vector<std::string> notes;
+        std::vector<gci::File> saves = GameCubeSaves(game, notes);
+        PutGcis(saves, dest / "GC" / gci::RegionFolder(game.id) / "Card A", r);
+        for (const std::string& n : notes) r.lines.push_back(n);
+    }
+    if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
+    return r;
+}
+
+SaveExportResult SaveExport_All(const std::vector<SaveImportGame>& games, bool wii, const fs::path& dest)
+{
+    SaveExportResult r;
+    std::map<std::string, std::vector<gci::File>> byRegion;   // GameCube: every save, for each region's card
+    for (const SaveImportGame& g : games)
+    {
+        if (g.wii != wii) continue;
+        if (wii)
+        {
+            PutWii(g, dest, r);
+            continue;
+        }
+        std::vector<std::string> notes;
+        std::vector<gci::File> saves = GameCubeSaves(g, notes);
+        PutGcis(saves, dest / "GC" / gci::RegionFolder(g.id) / "Card A", r);
+        for (const std::string& n : notes) r.lines.push_back(n);
+        auto& all = byRegion[gci::RegionFolder(g.id)];
+        all.insert(all.end(), saves.begin(), saves.end());
+    }
+    for (const auto& [region, saves] : byRegion)
+        if (!saves.empty()) PutOnCard(dest / "GC" / std::format("MemoryCardA.{}.raw", region), saves, r);
+    if (!r.exported && r.lines.empty()) r.error = "No saves to export yet.";
+    return r;
+}
+
+SaveExportResult SaveExport_ToDolphin(const SaveImportGame& game)
+{
+    SaveExportResult r;
+    const fs::path user = Platform_DolphinUserDir();
+    std::error_code ec;
+    if (user.empty() || !fs::is_directory(user, ec))
+    {
+        r.error = "Dolphin's user folder wasn't found on this computer.";
+        return r;
+    }
+    if (game.wii)
+    {
+        PutWii(game, user, r);
+        if (!r.exported && r.lines.empty()) r.error = game.title + " has no saves here yet.";
+        return r;
+    }
+    std::vector<std::string> notes;
+    std::vector<gci::File> saves = GameCubeSaves(game, notes);
+    for (const std::string& n : notes) r.lines.push_back(n);
+    if (saves.empty())
+    {
+        r.error = game.title + " has no saves here yet.";
+        return r;
+    }
+    const std::string region = gci::RegionFolder(game.id);
+    // Dolphin's memory card file (its default for slot A), and its GCI folder when it uses one
+    if (PutOnCard(user / "GC" / std::format("MemoryCardA.{}.raw", region), saves, r)) r.exported = (int)saves.size();
+    const fs::path gciDir = user / "GC" / region / "Card A";
+    if (fs::is_directory(gciDir, ec))
+    {
+        SaveExportResult g;
+        PutGcis(saves, gciDir, g);
+        r.lines.insert(r.lines.end(), g.lines.begin(), g.lines.end());
+        r.exported = std::max(r.exported, g.exported);
+    }
+    return r;
+}

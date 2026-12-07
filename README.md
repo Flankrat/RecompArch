@@ -94,7 +94,15 @@ things directly next to its exe; the Xbox and Xbox 360 games are such programs f
 GameCube saves are kept the way Dolphin's "GCI Folder" memory card keeps them: one `.gci`
 file per save in `nand/memcard/USA/Card A/` (`EUR` or `JAP` for those releases). Copy a
 save from Dolphin's `GC/USA/Card A/` folder (or one exported from its Memory Card Manager)
-into it to continue there, and copy ours to Dolphin the same way. A memory card file from an
+into it to continue there, and copy ours to Dolphin the same way, or let **Tools > Save
+Manager** do it: **Export...** writes a game's saves laid out as Dolphin's user folder (`.gci`
+files in `GC/<region>/Card A/`, Wii saves in `Wii/title/00010000/<ID in hex>/data`), **Export
+all to a folder...** adds a memory card file per region holding every game's saves
+(`GC/MemoryCardA.<region>.raw`, Dolphin's default 2043-block card), and **To Dolphin** puts a
+game's saves straight into Dolphin's user folder on this computer (onto its memory card file
+and into its GCI folder if it has one; close Dolphin first). A file that would be replaced is
+kept next to it as `.before-export`. On Android, Dolphin's folder belongs to Dolphin, so the
+Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
 next start and is renamed to `<game ID>_A.raw.converted`.
 

@@ -24,6 +24,7 @@
 #include "../../platform/platform.h"
 #include "../../region.h"
 #include "../../report_send.h"
+#include "../../save_export.h"
 #include "../../save_import.h"
 #include "../../ui/game_art.h"
 
@@ -249,6 +250,31 @@ NATIVE(jstring, importSave)(JNIEnv* env, jclass, jstring source, jboolean wii)
 {
     SaveImportResult res = SaveImport_All(P(Str(env, source)), SaveGames(), wii);
     std::string out = res.error;
+    for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
+    return env->NewStringUTF(out.c_str());
+}
+
+// Saves out for other programs (save_export.h, Dolphin's user folder layout) into dest, a folder
+// in the app's cache that SaveManagerActivity then copies to the folder the player picked (the
+// core writes paths, not content:// documents): one game's (gameId), or with an empty gameId
+// every game of the console wii says, with a memory card file per region for GameCube. What
+// happened, one line each; it starts with "!" when nothing was exported.
+NATIVE(jstring, exportSaves)(JNIEnv* env, jclass, jstring gameId, jboolean wii, jstring dest)
+{
+    const std::string id = Str(env, gameId);
+    const std::vector<SaveImportGame> games = SaveGames();
+    SaveExportResult res;
+    if (id.empty())
+        res = SaveExport_All(games, wii, P(Str(env, dest)));
+    else
+    {
+        auto it = std::find_if(games.begin(), games.end(), [&](const SaveImportGame& g) { return g.id == id; });
+        if (it == games.end())
+            res.error = "That game isn't installed.";
+        else
+            res = SaveExport_Game(*it, P(Str(env, dest)));
+    }
+    std::string out = res.error.empty() ? "" : "!" + res.error;
     for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
     return env->NewStringUTF(out.c_str());
 }
