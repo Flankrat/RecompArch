@@ -46,6 +46,8 @@ bool Dialog_PickZip(std::filesystem::path& out, const std::string& title);
 bool Dialog_PickKeyFile(std::filesystem::path& out, const std::string& title);
 // Asks for a folder (the hub's game folders: ui/library.h), with this title (false: canceled).
 bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title);
+// Asks for a GameCube save or memory card file to import (save_import.h), with this title
+bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title);
 
 // Progress of a long operation, with a way to cancel it.
 class ProgressDialog

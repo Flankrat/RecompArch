@@ -253,6 +253,13 @@ bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title)
     return PickFile(out, nullptr, 0, Widen(title), true);
 }
 
+bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title)
+{
+    COMDLG_FILTERSPEC filters[] = { { L"GameCube saves and memory cards", L"*.gci;*.gcs;*.sav;*.raw;*.gcp;*.mci" },
+                                    { L"All files", L"*.*" } };
+    return PickFile(out, filters, 2, Widen(title));
+}
+
 struct ProgressImpl
 {
     ComScope com;

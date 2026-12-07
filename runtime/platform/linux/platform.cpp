@@ -415,19 +415,24 @@ fs::path Platform_UserDir()
     return dir;
 }
 
-fs::path Platform_DolphinTextureDir()
+// The first that exists of Dolphin's data folder ($XDG_DATA_HOME/dolphin-emu), its old one
+// (~/.dolphin-emu) and the Flatpak's; else the first (Android: Dolphin's folder is its app's own,
+// which no other app can read)
+fs::path Platform_DolphinUserDir()
 {
     const char* home = getenv("HOME");
     fs::path candidates[] = {
-        XdgDir("XDG_DATA_HOME", ".local/share") / "dolphin-emu" / "Load" / "Textures",
-        fs::path(home ? home : "") / ".dolphin-emu" / "Load" / "Textures",
-        fs::path(home ? home : "") / ".var" / "app" / "org.DolphinEmu.dolphin-emu" / "data" / "dolphin-emu" / "Load" / "Textures",
+        XdgDir("XDG_DATA_HOME", ".local/share") / "dolphin-emu",
+        fs::path(home ? home : "") / ".dolphin-emu",
+        fs::path(home ? home : "") / ".var" / "app" / "org.DolphinEmu.dolphin-emu" / "data" / "dolphin-emu",
     };
     std::error_code ec;
     for (auto& c : candidates)
         if (fs::is_directory(c, ec)) return c;
     return candidates[0];
 }
+
+fs::path Platform_DolphinTextureDir() { return Platform_DolphinUserDir() / "Load" / "Textures"; }
 
 bool Platform_ReplaceFile(const std::string& from, const std::string& to) { return rename(from.c_str(), to.c_str()) == 0; }
 

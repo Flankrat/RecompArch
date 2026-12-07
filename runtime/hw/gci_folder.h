@@ -52,6 +52,12 @@ struct File
 // Parses a .gci file's bytes. Fails (returns false, with why) when its size does not match
 // the block count in its entry.
 bool ParseGci(const std::vector<uint8_t>& bytes, File& out, std::string& why);
+// Parses one save in any of the formats Dolphin imports (GCMemcardUtils ReadSavefile), told
+// apart, as Dolphin does, by the size of their header (the file's size modulo a block): .gci
+// (0x40, the directory entry alone), .gcs (GameShark / Action Replay: "GCSAVE", 0x150 bytes,
+// the entry at 0x110, the block count taken from the file's size) and .sav (MaxDrive:
+// "DATELGC_SAVE", 0xC0 bytes, the entry at 0x80 with some of its bytes swapped).
+bool ParseSaveFile(const std::vector<uint8_t>& bytes, File& out, std::string& why);
 
 // Reads every save on a card image from its current directory and block allocation table
 // (the copy of each with the higher update counter and a good checksum). Returns false when

@@ -74,6 +74,7 @@ bool Dialog_PickDiscImage(std::filesystem::path&) { return false; }
 bool Dialog_PickZip(std::filesystem::path&, const std::string&) { return false; }
 bool Dialog_PickKeyFile(std::filesystem::path&, const std::string&) { return false; }
 bool Dialog_PickFolder(std::filesystem::path&, const std::string&) { return false; }
+bool Dialog_PickSaveFile(std::filesystem::path&, const std::string&) { return false; }
 ProgressDialog::ProgressDialog(const std::string&, const std::string&, const std::string&) : impl(nullptr) {}
 ProgressDialog::~ProgressDialog() {}
 bool ProgressDialog::Update(uint64_t, uint64_t) { return true; }

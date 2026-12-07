@@ -214,6 +214,13 @@ bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title)
     return PickFile(out, nullptr, 0, title.c_str(), "Install your games one by one with \"Install a game...\" instead.", true);
 }
 
+bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title)
+{
+    static const SDL_DialogFileFilter filters[] = { { "GameCube saves and memory cards", "gci;gcs;sav;raw;gcp;mci" },
+                                                    { "All files", "*" } };
+    return PickFile(out, filters, 2, title.c_str(), "Copy the .gci files into the game's nand/memcard folder instead.");
+}
+
 // A small window with two lines of text, a progress bar and a Cancel button.
 namespace
 {

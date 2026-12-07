@@ -463,10 +463,28 @@ fs::path Platform_ExePath()
 
 fs::path Platform_UserDir() { return Platform_ExeDir(); }
 
+// Dolphin's own order (UICommon::SetUserDirectory): the folder set in the registry
+// (HKCU\Software\Dolphin Emulator, UserConfigPath), else Documents\Dolphin Emulator if it exists
+// (the old default), else %APPDATA%\Dolphin Emulator (the default for new installs). A portable
+// Dolphin (portable.txt next to its exe) can't be found from here.
+fs::path Platform_DolphinUserDir()
+{
+    wchar_t buf[MAX_PATH * 2];
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Dolphin Emulator", L"UserConfigPath", RRF_RT_REG_SZ, nullptr, buf,
+                     &size) == ERROR_SUCCESS && buf[0])
+        return fs::path(buf);
+    std::error_code ec;
+    if (const char* up = getenv("USERPROFILE"))
+        if (fs::path docs = fs::path(up) / "Documents" / "Dolphin Emulator"; fs::is_directory(docs, ec)) return docs;
+    if (const char* app = getenv("APPDATA")) return fs::path(app) / "Dolphin Emulator";
+    return {};
+}
+
 fs::path Platform_DolphinTextureDir()
 {
-    const char* up = getenv("USERPROFILE");
-    return up ? fs::path(up) / "Documents" / "Dolphin Emulator" / "Load" / "Textures" : fs::path();
+    fs::path user = Platform_DolphinUserDir();
+    return user.empty() ? user : user / "Load" / "Textures";
 }
 
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)

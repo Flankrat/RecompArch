@@ -23,6 +23,7 @@
 #include "../../platform/platform.h"
 #include "../../region.h"
 #include "../../report_send.h"
+#include "../../save_import.h"
 #include "../../ui/game_art.h"
 
 #include <jni.h>
@@ -163,6 +164,29 @@ NATIVE(jstring, importGameCode)(JNIEnv* env, jclass, jstring source, jstring cod
     fs::create_directories(to.parent_path(), ec);
     fs::copy_file(P(Str(env, source)), to, fs::copy_options::overwrite_existing, ec);
     return env->NewStringUTF(ec ? ("Couldn't copy it: " + ec.message()).c_str() : "");
+}
+
+// A GameCube save or memory card file (read through its descriptor, /proc/self/fd/<n>) into
+// the installed game's saves (save_import.h): what happened, one line each. Wii saves come
+// from Dolphin's save folder, which Android keeps private to Dolphin, so they can't be picked.
+NATIVE(jstring, importSave)(JNIEnv* env, jclass, jstring dataDir, jstring source)
+{
+    fs::path data = P(Str(env, dataDir));
+    std::string id;
+    bool wii = false;
+    std::string out;
+    if (!SaveImport_DiscId(data, id, wii)) out = "The installed disc's header couldn't be read.";
+    else if (wii) out = "Wii saves are imported from Dolphin's save folder, which only the desktop program can reach.";
+    else
+    {
+        // (the game's saves: <its folder>/nand, as the game itself uses)
+        const GameRelease* r = Release_Find(Release_InstalledId(data));
+        fs::path nand = (r && r->gameInfo ? GameFolder_Of(*r->gameInfo) : data.parent_path().parent_path()) / "nand";
+        SaveImportResult res = SaveImport_GameCube(P(Str(env, source)), id, nand);
+        out = res.error;
+        for (const std::string& l : res.lines) out += (out.empty() ? "" : "\n") + l;
+    }
+    return env->NewStringUTF(out.c_str());
 }
 
 // ---- the settings screens: config.ini as the desktop hub keeps it, the global settings in the

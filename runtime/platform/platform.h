@@ -94,6 +94,9 @@ std::filesystem::path Platform_ExePath();
 // plain build, but $XDG_DATA_HOME/<RECOMP_APP_NAME> when it runs from an AppImage or its
 // directory is read-only.
 std::filesystem::path Platform_UserDir();
+// Dolphin's user folder for this user (its GC/, Wii/, Load/ ...), where Dolphin keeps it by
+// default or was told to; empty when there's no telling
+std::filesystem::path Platform_DolphinUserDir();
 // Dolphin's custom texture folder (Load/Textures) for this user.
 std::filesystem::path Platform_DolphinTextureDir();
 // Replaces `to` with `from` in one step (config.ini is written to a temporary file first).

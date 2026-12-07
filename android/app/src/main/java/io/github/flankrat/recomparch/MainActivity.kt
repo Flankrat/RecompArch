@@ -56,6 +56,11 @@ class MainActivity : AppCompatActivity() {
     // is read through its descriptor, /proc/self/fd/<n>, which the core opens like any path.
     private val pickDisc = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { install(it) } }
     private val pickKey = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { setKey(it) } }
+    // a GameCube save or memory card file for the game in importFor (Import save)
+    private val pickSave = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val game = importFor
+        if (uri != null && game != null) importSave(uri, game)
+    }
     private val pickCode = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val game = importFor
         if (uri != null && game != null) importCode(uri, game)
@@ -401,8 +406,9 @@ class MainActivity : AppCompatActivity() {
             }
         fun mainButton(label: Int, click: () -> Unit) =
             MaterialButton(this).apply { text = getString(label); setOnClickListener { click() } }
-        // Mods and Settings
-        row(textButton(R.string.mods) { startActivity(ModsActivity.intent(this@MainActivity, g.id, g.data, "${g.title} (${g.release})")) },
+        // Import save, Mods and Settings
+        row(textButton(R.string.import_save) { importFor = g; pickSave.launch(arrayOf("*/*")) },
+            textButton(R.string.mods) { startActivity(ModsActivity.intent(this@MainActivity, g.id, g.data, "${g.title} (${g.release})")) },
             textButton(R.string.settings) {
                 startActivity(SettingsActivity.intent(this@MainActivity, g.id, "${g.title} (${g.release})").putExtra(SettingsActivity.EXTRA_DATA, g.data))
             })
@@ -517,6 +523,16 @@ class MainActivity : AppCompatActivity() {
         } ?: getString(R.string.cant_open)
         message(getString(R.string.import_code), error.ifEmpty { getString(R.string.code_imported, g.title) })
         refresh()
+    }
+
+    // ---- a GameCube save from elsewhere (Dolphin's export, GameShark/MaxDrive files, a memory
+    // card file): runtime/save_import.h puts it among the game's saves
+
+    private fun importSave(uri: Uri, g: Game) {
+        val result = contentResolver.openFileDescriptor(uri, "r")?.use {
+            NativeLibrary.importSave(g.data, "/proc/self/fd/${it.fd}")
+        } ?: getString(R.string.cant_open)
+        message(getString(R.string.import_save), result)
     }
 
     // ---- Share log: the game's log (RecompArch.log, from the last game played) and the newest

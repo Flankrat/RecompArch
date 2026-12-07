@@ -165,11 +165,49 @@ bool ParseGci(const std::vector<uint8_t>& bytes, File& out, std::string& why)
     if (out.BlockCount() == 0 || bytes.size() != want)
     {
         why = "size " + std::to_string(bytes.size()) + " does not match its " + std::to_string(out.BlockCount()) +
-              " blocks (not a .gci file, or a .gcs/.sav that needs converting in Dolphin first)";
+              " blocks (not a .gci file; a .gcs or .sav goes in with Game > Import save)";
         return false;
     }
     out.data.assign(bytes.begin() + kEntrySize, bytes.end());
     return true;
+}
+
+bool ParseSaveFile(const std::vector<uint8_t>& bytes, File& out, std::string& why)
+{
+    constexpr size_t kGcsHeader = 0x150, kGcsEntryAt = 0x110, kSavHeader = 0xC0, kSavEntryAt = 0x80;
+    const size_t header = bytes.size() % kBlockSize;
+    auto blocksAfter = [&](size_t at) {
+        out.data.assign(bytes.begin() + at, bytes.end());
+        return true;
+    };
+    if (header == kEntrySize) return ParseGci(bytes, out, why);
+    if (header == kGcsHeader)
+    {
+        if (memcmp(bytes.data(), "GCSAVE", 6) != 0) { why = "not a .gcs file (no GCSAVE)"; return false; }
+        memcpy(out.entry.data(), bytes.data() + kGcsEntryAt, kEntrySize);
+        // (the block count in a .gcs entry is often 1 whatever the save's size: GameShark's
+        // own software kept it in the .gsv file; Dolphin works it out from the size)
+        size_t blocks = (bytes.size() - kGcsHeader) / kBlockSize;
+        if (blocks == 0) { why = "a .gcs file with no blocks"; return false; }
+        PutBE16(out.entry.data() + 0x38, (uint16_t)blocks);
+        return blocksAfter(kGcsHeader);
+    }
+    if (header == kSavHeader)
+    {
+        if (memcmp(bytes.data(), "DATELGC_SAVE", 12) != 0) { why = "not a .sav file (no DATELGC_SAVE)"; return false; }
+        memcpy(out.entry.data(), bytes.data() + kSavEntryAt, kEntrySize);
+        // MaxDrive stores these 16-bit fields with their bytes swapped (Dolphin's ByteswapDEntrySavHeader)
+        for (size_t p : { 0x06, 0x2C, 0x2E, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3A, 0x3C, 0x3E })
+            std::swap(out.entry[p], out.entry[p + 1]);
+        if (bytes.size() != kSavHeader + (size_t)out.BlockCount() * kBlockSize || out.BlockCount() == 0)
+        {
+            why = "a .sav file whose size does not match its block count";
+            return false;
+        }
+        return blocksAfter(kSavHeader);
+    }
+    why = "not a GameCube save (.gci, .gcs or .sav)";
+    return false;
 }
 
 bool ReadCard(const uint8_t* card, size_t size, std::vector<File>& out, std::vector<std::string>& notes)
