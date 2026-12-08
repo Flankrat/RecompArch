@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // GX -> GPU renderer, drawing through gfx.h (the D3D11 backend, gfx_d3d11.cpp; Vulkan next).
+#include "../notices.h"
 #include "gx_state.h"
 #include "gx_stats.h"
 #include "gfx.h"
@@ -3393,12 +3394,21 @@ static void ScreenshotIfAsked(GfxTexture* tex)
     if (Image_SavePNG(path, tex->w, tex->h, px.data()))
     {
         LOG_INFO("screenshot: {}", path.string());
-#ifdef __ANDROID__
+#ifndef __ANDROID__
+        // on screen too, with where it went (the user: the screenshot hotkey said nothing).
+        // (Android: the app's own toast below says it, and where it went in the phone's pictures)
+        std::u8string u = path.u8string();
+        Notice_Post(NoticeKind::Info, "Screenshot saved", std::string(u.begin(), u.end()));
+#else
         { void Android_ScreenshotSaved(const std::string&); Android_ScreenshotSaved(path.string()); }   // (into the phone's pictures)
 #endif
     }
     else
+    {
         LOG_WARN("screenshot: cannot write {}", path.string());
+        std::u8string u = path.u8string();
+        Notice_Post(NoticeKind::Warning, "Screenshot not saved", "Couldn't write " + std::string(u.begin(), u.end()));
+    }
 }
 
 static void SaveTextureBMP(GfxTexture* tex, const char* path)
