@@ -114,6 +114,7 @@ void Window_SetFullscreen(bool) {}
 void Window_ToggleFullscreen() {}
 void Window_SetSize(int, int) {}
 void Window_ApplyDisplay() {}
+void Window_StandAlone() {}
 
 bool Window_Focused()
 {

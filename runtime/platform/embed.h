@@ -69,12 +69,52 @@ void Embed_SignalFrame();
 bool Embed_WaitFrame(uint32_t ms);
 // both: lets go of the block and the event
 void Embed_Close();
-// game: stops drawing for the hub, before its window is made, and tells the hub (which then
-// lets go of its side, ui/hub_game.h): a backend other than Direct3D 11 (Vulkan, OpenGL) plays
-// in a window of its own, as the shared textures are Direct3D 11's. The block stays mapped
-// (other threads may still be reading it) but is no longer used: Embed_Active is false after.
+// game: stops drawing for the hub and tells the hub (which then lets go of its side,
+// ui/hub_game.h): a backend that can't use the shared textures on this computer (Vulkan or
+// OpenGL without the import extensions, or on another card than the hub's) plays in a window
+// of its own; the game window, made hidden for the hub, is shown as one (Window_StandAlone).
+// The block stays mapped (other threads may still be reading it) but is no longer used:
+// Embed_Active is false after.
 void Embed_Leave();
 // game: whether it draws for the hub this way (--embed), and the base name
 bool Embed_Active();
 const std::string& Embed_Name();
 EmbedShared* Embed_Block();
+
+#ifdef _WIN32
+// ---------------------------------------------------------------- game: the shared textures
+// (platform/win32/embed_textures.cpp) Direct3D 11 textures with an NT handle and a keyed mutex,
+// named for the hub to open (Embed_TextureName), kEmbedBuffers of them at the hub's game area
+// size. Direct3D 11 draws into them itself (gx/video_d3d11.cpp); Vulkan and OpenGL import them
+// (VK_KHR_external_memory_win32 / GL_EXT_memory_object_win32) and take the keyed mutex through
+// their own API (VK_KHR_win32_keyed_mutex / GL_EXT_win32_keyed_mutex), as Dolphin-style
+// interop and browsers do. Both processes take key 0: it is a lock between them.
+struct ID3D11Device;
+struct ID3D11Texture2D;
+struct IDXGIKeyedMutex;
+struct IDXGIAdapter;
+struct EmbedTexture
+{
+    ID3D11Texture2D* tex = nullptr;
+    IDXGIKeyedMutex* mutex = nullptr;
+    void* handle = nullptr;   // the named NT handle (open while the texture lives)
+};
+// The hub's graphics card (its LUID in the block): the adapter (nullptr: any; Release it), and
+// its LUID's 8 bytes as Vulkan and OpenGL report a device's (false: the hub gave none)
+IDXGIAdapter* Embed_HubAdapter();
+bool Embed_HubLuid(uint8_t luid[8]);
+// (Re)makes the textures at w x h under a new generation's names and tells the hub: on device,
+// or with nullptr on a Direct3D 11 device of this module's own on the hub's card (Vulkan,
+// OpenGL: they only import them). false: they couldn't be made (logged).
+bool Embed_MakeTextures(ID3D11Device* device, uint32_t w, uint32_t h);
+void Embed_ReleaseTextures();
+const EmbedTexture& Embed_Texture(int index);
+uint32_t Embed_TexturesWidth();
+uint32_t Embed_TexturesHeight();
+uint32_t Embed_TexturesGeneration();   // 0: none made yet
+// The texture to draw the next frame into: not the newest, which the hub may be copying
+int Embed_NextTexture();
+// That frame is done and its lock let go: it is the newest now, the hub is woken. vsync: the
+// game's VSync setting (the hub presents with it)
+void Embed_Publish(int index, bool vsync);
+#endif

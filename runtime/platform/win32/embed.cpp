@@ -3,6 +3,7 @@
 // a named file mapping and a named auto-reset event in this session's namespace ("Local\").
 #include "../embed.h"
 #include "../platform.h"
+#include "../window.h"
 #include "../../log.h"
 
 #include <format>
@@ -98,8 +99,9 @@ void Embed_Close()
 void Embed_Leave()
 {
     if (!s_block) return;
-    LOG_INFO("hub: this backend can't draw into the hub's window; the game plays in a window of its own");
+    LOG_INFO("hub: the game plays in a window of its own (this backend can't draw into the hub's window here)");
     s_block = nullptr;   // (unmapped when the process ends)
+    Window_StandAlone();
     Platform_ParentSend("@@hub embed 0");
 }
 

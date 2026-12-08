@@ -27,6 +27,7 @@ static bool s_openGL = false;       // Window_UseOpenGL: a window OpenGL can dra
 constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 fullscreen, 0 windowed
 constexpr UINT WM_APP_WINDOWSIZE = WM_APP + 2;   // wParam: width, lParam: height
 constexpr UINT WM_APP_DISPLAY = WM_APP + 3;      // Window_ApplyDisplay
+constexpr UINT WM_APP_STANDALONE = WM_APP + 4;   // Window_StandAlone
 constexpr UINT_PTR kCursorTimer = 1;
 
 // Display > Mouse cursor (Config::mouseCursor), as Dolphin's "Show Mouse Cursor" (On Movement /
@@ -164,6 +165,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // the mouse stood still for 3 s: hide the arrow (no message comes by itself for that)
         if (wp == kCursorTimer && s_cursorShown && !CursorWanted() && CursorOverClient(hwnd)) ShowCursorNow(false);
         return 0;
+    case WM_APP_STANDALONE:
+    {
+        // made hidden for the hub (a tool window that is never shown): now a window of its own,
+        // framed, at the size asked for, in the middle of the screen, and fullscreen if set
+        extern int g_windowCreateW, g_windowCreateH;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, 0);
+        SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW);
+        RECT r{ 0, 0, g_windowCreateW, g_windowCreateH };
+        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+        int w = r.right - r.left, h = r.bottom - r.top;
+        int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - w) / 2), y = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
+        SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_FRAMECHANGED);
+        if (!g_hiddenRun) ShowWindow(hwnd, SW_SHOW);
+        if (g_config.fullscreen) SetFullscreen(hwnd, true);
+        ApplyOnTop(hwnd);
+        s_resized = true;
+        return 0;
+    }
     case WM_APP_DISPLAY:
         ApplyOnTop(hwnd);
         if (CursorOverClient(hwnd)) ShowCursorNow(CursorWanted());
@@ -262,8 +281,12 @@ static void WindowThread(WindowParams* p)
     }
 }
 
+int g_windowCreateW = 0, g_windowCreateH = 0;   // (the size asked for: Window_StandAlone)
+
 bool Window_Create(int width, int height, bool fullscreen)
 {
+    g_windowCreateW = width;
+    g_windowCreateH = height;
     static WindowParams p;
     p.width = width;
     p.height = height;
@@ -504,6 +527,9 @@ void Window_ToggleFullscreen() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCR
 void Window_SetSize(int w, int h) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_WINDOWSIZE, (WPARAM)w, (LPARAM)h); }
 
 void Window_ApplyDisplay() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_DISPLAY, 0, 0); }
+// (sent, not posted: the window is a normal one when this returns, so the swap chain or
+// context made next is for the window as it is shown)
+void Window_StandAlone() { if (s_hwnd) SendMessageW(s_hwnd, WM_APP_STANDALONE, 0, 0); }
 
 bool Window_Focused()
 {

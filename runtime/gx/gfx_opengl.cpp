@@ -32,6 +32,7 @@
 #include "vkd3d_util.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/embed.h"
 #include "../platform/window.h"
 
 #define GL_GLEXT_PROTOTYPES 1   // (the prototypes give each function's type to decltype; none is linked)
@@ -780,6 +781,173 @@ bool CreateContext()
 
 // ------------------------------------------------------------ the window
 bool s_swapVsync = false;
+
+#ifdef _WIN32
+// ------------------------------------------------------------ drawing inside the hub's window
+// The hub's shared Direct3D 11 textures (platform/embed.h) imported as OpenGL textures
+// (GL_EXT_memory_object_win32, handle type D3D11_IMAGE), each frame's picture blitted into the
+// one the hub isn't reading between taking and letting go of its keyed mutex
+// (GL_EXT_win32_keyed_mutex), as a D3D11 device would. No buffer swaps while this is on.
+// The extensions' functions and constants, loaded here (not in every SDL_opengl.h)
+using PFN_CreateMemoryObjects = void(APIENTRY*)(GLsizei, GLuint*);
+using PFN_DeleteMemoryObjects = void(APIENTRY*)(GLsizei, const GLuint*);
+using PFN_MemoryObjectParameteriv = void(APIENTRY*)(GLuint, GLenum, const GLint*);
+using PFN_ImportMemoryWin32Handle = void(APIENTRY*)(GLuint, GLuint64, GLenum, void*);
+using PFN_TextureStorageMem2D = void(APIENTRY*)(GLuint, GLsizei, GLenum, GLsizei, GLsizei, GLuint, GLuint64);
+using PFN_AcquireKeyedMutex = GLboolean(APIENTRY*)(GLuint, GLuint64, GLuint);
+using PFN_ReleaseKeyedMutex = GLboolean(APIENTRY*)(GLuint, GLuint64);
+using PFN_GetUnsignedBytev = void(APIENTRY*)(GLenum, GLubyte*);
+constexpr GLenum kDedicatedMemoryObject = 0x9581, kHandleTypeD3D11Image = 0x958B, kDeviceLuid = 0x9599;
+PFN_CreateMemoryObjects glCreateMemoryObjectsEXT_ = nullptr;
+PFN_DeleteMemoryObjects glDeleteMemoryObjectsEXT_ = nullptr;
+PFN_MemoryObjectParameteriv glMemoryObjectParameterivEXT_ = nullptr;
+PFN_ImportMemoryWin32Handle glImportMemoryWin32HandleEXT_ = nullptr;
+PFN_TextureStorageMem2D glTextureStorageMem2DEXT_ = nullptr;
+PFN_AcquireKeyedMutex glAcquireKeyedMutexWin32EXT_ = nullptr;
+PFN_ReleaseKeyedMutex glReleaseKeyedMutexWin32EXT_ = nullptr;
+bool s_hub = false;   // the frames go to the hub's shared textures (PresentToHub)
+struct HubTexture
+{
+    GLuint memory = 0, tex = 0, fbo = 0;
+};
+HubTexture s_hubTex[kEmbedBuffers];
+uint32_t s_hubGeneration = 0;   // the textures' generation imported (0: none)
+
+// Whether this context can take the hub's textures: the three extensions, on the hub's GPU
+// (GL_DEVICE_LUID_EXT against the hub's adapter; OpenGL can't choose its GPU, so a laptop
+// whose OpenGL runs elsewhere than the hub plays in its own window). After CreateContext.
+bool HubUsable()
+{
+    if (!HasExtension("GL_EXT_memory_object") || !HasExtension("GL_EXT_memory_object_win32") ||
+        !HasExtension("GL_EXT_win32_keyed_mutex"))
+        return false;
+#define GLB_HUB(f, t) f##_ = (t)Window_GLGetProcAddress(#f);
+    GLB_HUB(glCreateMemoryObjectsEXT, PFN_CreateMemoryObjects)
+    GLB_HUB(glDeleteMemoryObjectsEXT, PFN_DeleteMemoryObjects)
+    GLB_HUB(glMemoryObjectParameterivEXT, PFN_MemoryObjectParameteriv)
+    GLB_HUB(glImportMemoryWin32HandleEXT, PFN_ImportMemoryWin32Handle)
+    GLB_HUB(glTextureStorageMem2DEXT, PFN_TextureStorageMem2D)
+    GLB_HUB(glAcquireKeyedMutexWin32EXT, PFN_AcquireKeyedMutex)
+    GLB_HUB(glReleaseKeyedMutexWin32EXT, PFN_ReleaseKeyedMutex)
+#undef GLB_HUB
+    auto getUnsignedBytev = (PFN_GetUnsignedBytev)Window_GLGetProcAddress("glGetUnsignedBytevEXT");
+    if (!glCreateMemoryObjectsEXT_ || !glDeleteMemoryObjectsEXT_ || !glMemoryObjectParameterivEXT_ ||
+        !glImportMemoryWin32HandleEXT_ || !glTextureStorageMem2DEXT_ || !glAcquireKeyedMutexWin32EXT_ ||
+        !glReleaseKeyedMutexWin32EXT_ || !getUnsignedBytev)
+        return false;
+    uint8_t hub[8], mine[8] = {};
+    if (!Embed_HubLuid(hub)) return true;
+    getUnsignedBytev(kDeviceLuid, mine);
+    return memcmp(hub, mine, 8) == 0;
+}
+
+void DestroyHubTextures()
+{
+    for (HubTexture& h : s_hubTex)
+    {
+        if (h.fbo) glDeleteFramebuffers(1, &h.fbo);
+        if (h.tex) glDeleteTextures(1, &h.tex);
+        if (h.memory) glDeleteMemoryObjectsEXT_(1, &h.memory);
+        h = HubTexture{};
+    }
+    s_hubGeneration = 0;
+}
+
+bool ImportHubTextures()
+{
+    DestroyHubTextures();
+    while (glGetError() != GL_NO_ERROR) {}
+    GLsizei w = (GLsizei)Embed_TexturesWidth(), h = (GLsizei)Embed_TexturesHeight();
+    for (int i = 0; i < kEmbedBuffers; i++)
+    {
+        HubTexture& t = s_hubTex[i];
+        // The size: the extension wants the texture's allocation size, which Direct3D 11 doesn't
+        // tell (padded rows and tiling make it larger than width x height x 4: NVIDIA says
+        // "memory object too small" for that). The tightly packed size rounded up to 64 KiB,
+        // then twice and four times that, until the texture's storage takes it.
+        const GLuint64 packed = ((GLuint64)w * h * 4 + 0xFFFF) & ~(GLuint64)0xFFFF;
+        for (GLuint64 size : { packed, packed * 2, packed * 4 })
+        {
+            if (t.memory) glDeleteMemoryObjectsEXT_(1, &t.memory);
+            if (t.tex) glDeleteTextures(1, &t.tex);
+            t.memory = t.tex = 0;
+            glCreateMemoryObjectsEXT_(1, &t.memory);
+            const GLint dedicated = GL_TRUE;   // (a Direct3D 11 texture is a dedicated allocation)
+            glMemoryObjectParameterivEXT_(t.memory, kDedicatedMemoryObject, &dedicated);
+            glImportMemoryWin32HandleEXT_(t.memory, size, kHandleTypeD3D11Image, Embed_Texture(i).handle);
+            glCreateTextures(GL_TEXTURE_2D, 1, &t.tex);
+            glTextureStorageMem2DEXT_(t.tex, 1, GL_RGBA8, w, h, t.memory, 0);
+            if (glGetError() == GL_NO_ERROR) break;
+        }
+        glCreateFramebuffers(1, &t.fbo);
+        glNamedFramebufferTexture(t.fbo, GL_COLOR_ATTACHMENT0, t.tex, 0);
+        GLenum err = glGetError();
+        if (err != GL_NO_ERROR || glCheckNamedFramebufferStatus(t.fbo, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            LOG_WARN("OpenGL: cannot import the hub's shared texture {} (error {:x})", i, err);
+            DestroyHubTextures();
+            return false;
+        }
+    }
+    s_hubGeneration = Embed_TexturesGeneration();
+    LOG_INFO("OpenGL: drawing into the hub's window ({}x{} shared textures)", w, h);
+    return true;
+}
+
+// The picture into the texture the hub isn't reading (true), or false: the textures couldn't
+// be made or imported, and the game now plays in a window of its own
+bool PresentToHub(GfxTexture* tex, float u0, float v0, float u1, float v1, int scale)
+{
+    if (Window_TakeResized() || !s_hubGeneration)
+    {
+        int cw, ch;
+        Window_ClientSize(cw, ch);
+        glFinish();   // (the old ones aren't drawn into any more)
+        DestroyHubTextures();
+        if (!Embed_MakeTextures(nullptr, (uint32_t)std::max(1, cw), (uint32_t)std::max(1, ch)) || !ImportHubTextures())
+        {
+            Embed_ReleaseTextures();
+            s_hub = false;
+            Embed_Leave();
+            return false;
+        }
+    }
+    int index = Embed_NextTexture();
+    HubTexture& h = s_hubTex[index];
+    // (a short wait at most, while the hub copies; it holds a texture only for that copy. Not
+    // drawn this time if it doesn't come: the game doesn't wait for a stuck hub)
+    if (!glAcquireKeyedMutexWin32EXT_(h.memory, 0, 100))
+    {
+        static int skipped = 0;
+        if (skipped++ < 5) LOG_WARN("embed: shared texture {} not free; frame skipped", index);
+        return true;
+    }
+    GLint w = (GLint)Embed_TexturesWidth(), hgt = (GLint)Embed_TexturesHeight();
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, h.fbo);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (tex)
+    {
+        // (not flipped: the texture's first row is its top, as Direct3D's)
+        GLTex* t = G(tex);
+        int texW = (int)(t->w * (u1 - u0)), texH = (int)(t->h * (v1 - v0));
+        VideoRect place = Video_PlacePicture(texW, texH, scale, u0, v0, u1, v1, (float)w, (float)hgt);
+        GLint dx0 = (GLint)std::lround(place.x), dx1 = (GLint)std::lround(place.x + place.w);
+        GLint dy0 = (GLint)std::lround(place.y), dy1 = (GLint)std::lround(place.y + place.h);
+        if (dx1 > dx0 && dy1 > dy0)
+            glBlitNamedFramebuffer(Framebuffer(t->name, 0), h.fbo, (GLint)std::lround(u0 * t->w), (GLint)std::lround(v0 * t->h),
+                                   (GLint)std::lround(u1 * t->w), (GLint)std::lround(v1 * t->h), dx0, dy0, dx1, dy1,
+                                   GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glReleaseKeyedMutexWin32EXT_(h.memory, 0);
+    glFlush();   // (to the GPU now: the hub's copy waits for it there)
+    Embed_Publish(index, g_videoConfig.vsync);
+    return true;
+}
+#endif
 }   // namespace glb
 
 // ------------------------------------------------------------ gfx.h
@@ -1193,6 +1361,16 @@ void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int sc
     using namespace glb;
     Current();
     DeleteDead();
+#ifdef _WIN32
+    if (s_hub && PresentToHub(tex, u0, v0, u1, v1, scale))
+    {
+        glEnable(GL_SCISSOR_TEST);
+        s_color = s_depth = nullptr;
+        s_targetDirty = true;
+        s_applied.valid = false;
+        return;
+    }
+#endif
     int winW = 0, winH = 0;
     Window_ClientSize(winW, winH);
     if (s_swapVsync != g_videoConfig.vsync)
@@ -1233,7 +1411,23 @@ bool Video_Init()
     Platform_LogHost();
     Window_UseOpenGL();
     if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
-    return CreateContext();
+    if (!CreateContext()) return false;
+#ifdef _WIN32
+    // inside the hub's window: its shared textures, no buffer swaps (PresentToHub); a driver
+    // that can't take them plays in a window of its own
+    if (Embed_Active())
+    {
+        // (test aid RECOMP_EMBED_OWN_WINDOW=1: as a driver that can't, the game's own window instead)
+        const char* own = getenv("RECOMP_EMBED_OWN_WINDOW");
+        s_hub = !(own && *own == '1') && HubUsable();
+        if (!s_hub)
+        {
+            LOG_INFO("OpenGL: this driver can't take the hub's shared textures (GL_EXT_memory_object_win32 and GL_EXT_win32_keyed_mutex on the hub's GPU)");
+            Embed_Leave();
+        }
+    }
+#endif
+    return true;
 }
 
 bool Gfx_Init()

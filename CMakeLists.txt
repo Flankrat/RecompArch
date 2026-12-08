@@ -712,8 +712,7 @@ list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 # The game's renderers (gx/gfx.h's backends), all in the one program and chosen when the game
 # starts (Display > GameCube / Wii > Backend, as Dolphin's; Auto takes the first one this
 # computer can use): Windows and Linux Direct3D 11 (Linux: on dxvk-native), Vulkan and
-# OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Only D3D11 has the in-game overlay so far, and
-# only D3D11 draws inside the hub's window (Vulkan and OpenGL play in a window of their own).
+# OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Only D3D11 has the in-game overlay so far.
 # The hub's own window draws with Direct3D 11 on Windows and Linux either way.
 if(ANDROID)
     set(RECOMP_GFX_BACKENDS vulkan)

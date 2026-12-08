@@ -527,7 +527,8 @@ in [docs/adding-a-game.md](docs/adding-a-game.md).
 * **Graphics** (`runtime/gx`): the GX command stream is decoded on its own thread and drawn
   with Direct3D 11 (on Linux through dxvk-native, on Vulkan), Vulkan or OpenGL 4.5, chosen
   as in Dolphin (Graphics > Backend; Vulkan and OpenGL compile the shaders to SPIR-V with
-  vkd3d-shader and, on Windows, play in a window of their own rather than inside the hub's), with shaders generated per
+  vkd3d-shader; inside the hub's window all three draw into the same shared Direct3D 11
+  textures, Vulkan and OpenGL by importing them), with shaders generated per
   GX state (lighting, texgen, the TEV combiner, indirect textures, fog, z textures), EFB
   copies as render targets, the pixel engine's bounding box (games measure what they drew,
   e.g. Thousand-Year Door's paper effects), a disk shader cache and HD texture packs.

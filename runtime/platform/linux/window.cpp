@@ -210,6 +210,7 @@ static void ApplyDisplayOnMain(void*)
 }
 
 void Window_ApplyDisplay() { SDL_RunOnMainThread(ApplyDisplayOnMain, nullptr, false); }
+void Window_StandAlone() {}   // (no hub embedding on Linux)
 
 static int s_requestW, s_requestH;
 static void SetSizeOnMain(void*)

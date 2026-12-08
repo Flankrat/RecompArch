@@ -59,6 +59,10 @@ void Window_SetSize(int width, int height);
 // Display > Keep window on top and Mouse cursor (g_config.keepOnTop / mouseCursor) taken over
 // by the window (inside the hub's window: the hub is asked to keep its window on top)
 void Window_ApplyDisplay();
+// The window was made for drawing inside the hub (platform/embed.h, never shown) and becomes a
+// window of its own: shown, framed, at the size Window_Create was given (Embed_Leave, when the
+// backend can't draw for the hub). Windows; no-op elsewhere.
+void Window_StandAlone();
 // The window has the keyboard focus (keyboard/mouse input and rumble are only used then).
 bool Window_Focused();
 // Mouse cursor in some fixed coordinate space (it changes only when the mouse moves).

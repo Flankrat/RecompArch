@@ -26,8 +26,14 @@
 #include "../cpu/cpu.h"   // (Timebase_Freeze)
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/embed.h"
 #include "../platform/window.h"
 
+#ifdef _WIN32
+// (Windows: VK_KHR_external_memory_win32's types, for the hub's shared textures)
+#include <windows.h>
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -103,6 +109,10 @@ VkDevice s_dev = VK_NULL_HANDLE;
 VkQueue s_queue = VK_NULL_HANDLE;
 uint32_t s_queueFamily = 0;
 VkSurfaceKHR s_surface = VK_NULL_HANDLE;
+#ifdef _WIN32
+bool s_hub = false;   // the frames go to the hub's shared textures (PresentToHub)
+PFN_vkGetMemoryWin32HandlePropertiesKHR s_getHandleProps = nullptr;
+#endif
 VkPhysicalDeviceProperties s_props{};
 VkPhysicalDeviceMemoryProperties s_memProps{};
 GfxCaps s_caps;
@@ -714,7 +724,8 @@ void NewCommandBufferState()
 }
 
 // Submits the frame being recorded (uploads, then draws) and starts the next one
-void SubmitAndAdvance(VkSemaphore wait, VkSemaphore signal)
+// next: chained to the submit (the hub's keyed mutexes, PresentToHub)
+void SubmitAndAdvance(VkSemaphore wait, VkSemaphore signal, const void* next = nullptr)
 {
     EndRendering();
     Frame& f = Cur();
@@ -723,7 +734,7 @@ void SubmitAndAdvance(VkSemaphore wait, VkSemaphore signal)
     vkEndCommandBuffer(f.draw);
     VkCommandBuffer cbs[2] = { f.upload, f.draw };
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO, next };
     si.waitSemaphoreCount = wait ? 1 : 0;
     si.pWaitSemaphores = &wait;
     si.pWaitDstStageMask = &waitStage;
@@ -1787,12 +1798,192 @@ void SwapImageBarrier(VkCommandBuffer cb, VkImage image, VkImageLayout from, VkI
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &ib);
 }
+// The shown picture: image (w x h, in TRANSFER_DST_OPTIMAL) cleared to black, then the
+// texture's region scaled into its place with linear filtering (vkCmdBlitImage)
+void DrawPicture(VkCommandBuffer cb, VkImage image, float w, float h, GfxTexture* tex, float u0, float v0, float u1, float v1,
+                 int scale)
+{
+    VkClearColorValue black{};
+    black.float32[3] = 1.0f;
+    VkImageSubresourceRange all{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdClearColorImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+    if (!tex) return;
+    VkTex* t = V(tex);
+    int texW = (int)(t->w * (u1 - u0)), texH = (int)(t->h * (v1 - v0));
+    VideoRect place = Video_PlacePicture(texW, texH, scale, u0, v0, u1, v1, w, h);
+    SwapImageBarrier(cb, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit b{};
+    b.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    b.srcOffsets[0] = { (int32_t)std::lround(u0 * t->w), (int32_t)std::lround(v0 * t->h), 0 };
+    b.srcOffsets[1] = { (int32_t)std::lround(u1 * t->w), (int32_t)std::lround(v1 * t->h), 1 };
+    b.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    b.dstOffsets[0] = { (int32_t)std::lround(place.x), (int32_t)std::lround(place.y), 0 };
+    b.dstOffsets[1] = { (int32_t)std::lround(place.x + place.w), (int32_t)std::lround(place.y + place.h), 1 };
+    if (b.dstOffsets[1].x > b.dstOffsets[0].x && b.dstOffsets[1].y > b.dstOffsets[0].y)
+        vkCmdBlitImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    t->lastUse = s_serial;
+}
+
+#ifdef _WIN32
+// ------------------------------------------------------------ drawing inside the hub's window
+// The hub's shared Direct3D 11 textures (platform/embed.h), imported as Vulkan images
+// (VK_KHR_external_memory_win32, handle type D3D11_TEXTURE), each frame's picture blitted into
+// the one the hub isn't reading, its keyed mutex taken and let go by the frame's own submit
+// (VK_KHR_win32_keyed_mutex), as a D3D11 device would. No swap chain while this is on.
+struct HubImage
+{
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+HubImage s_hubImages[kEmbedBuffers];
+uint32_t s_hubGeneration = 0;   // the textures' generation imported (0: none)
+
+void DestroyHubImages()
+{
+    for (HubImage& h : s_hubImages)
+    {
+        if (h.image) vkDestroyImage(s_dev, h.image, nullptr);
+        if (h.memory) vkFreeMemory(s_dev, h.memory, nullptr);
+        h = HubImage{};
+    }
+    s_hubGeneration = 0;
+}
+
+bool ImportHubImages()
+{
+    DestroyHubImages();
+    const VkExternalMemoryHandleTypeFlagBits type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+    for (int i = 0; i < kEmbedBuffers; i++)
+    {
+        HubImage& h = s_hubImages[i];
+        HANDLE handle = (HANDLE)Embed_Texture(i).handle;
+        VkExternalMemoryImageCreateInfo ext{ VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO };
+        ext.handleTypes = type;
+        VkImageCreateInfo ci{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &ext };
+        ci.imageType = VK_IMAGE_TYPE_2D;
+        ci.format = VK_FORMAT_R8G8B8A8_UNORM;   // (the textures' DXGI_FORMAT_R8G8B8A8_UNORM)
+        ci.extent = { Embed_TexturesWidth(), Embed_TexturesHeight(), 1 };
+        ci.mipLevels = ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkResult r = vkCreateImage(s_dev, &ci, nullptr, &h.image);
+        VkMemoryWin32HandlePropertiesKHR hp{ VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR };
+        if (r == VK_SUCCESS) r = s_getHandleProps(s_dev, type, handle, &hp);
+        if (r != VK_SUCCESS)
+        {
+            LOG_WARN("Vulkan: cannot import the hub's shared texture {} ({})", i, (int)r);
+            DestroyHubImages();
+            return false;
+        }
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(s_dev, h.image, &req);
+        uint32_t bits = req.memoryTypeBits & hp.memoryTypeBits;
+        if (!bits) bits = hp.memoryTypeBits;
+        uint32_t typeIndex = 0;
+        while (typeIndex < 32 && !(bits & (1u << typeIndex))) typeIndex++;
+        // (a Direct3D 11 texture is imported as a dedicated allocation of its own)
+        VkMemoryDedicatedAllocateInfo dedicated{ VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
+        dedicated.image = h.image;
+        VkImportMemoryWin32HandleInfoKHR import{ VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR, &dedicated };
+        import.handleType = type;
+        import.handle = handle;   // (importing doesn't take the handle: it stays the texture's)
+        VkMemoryAllocateInfo ai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &import };
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = typeIndex;
+        r = typeIndex < 32 ? vkAllocateMemory(s_dev, &ai, nullptr, &h.memory) : VK_ERROR_FEATURE_NOT_PRESENT;
+        if (r == VK_SUCCESS) r = vkBindImageMemory(s_dev, h.image, h.memory, 0);
+        if (r != VK_SUCCESS)
+        {
+            LOG_WARN("Vulkan: cannot import the hub's shared texture {} ({})", i, (int)r);
+            DestroyHubImages();
+            return false;
+        }
+    }
+    s_hubGeneration = Embed_TexturesGeneration();
+    LOG_INFO("Vulkan: drawing into the hub's window ({}x{} shared textures)", Embed_TexturesWidth(), Embed_TexturesHeight());
+    return true;
+}
+
+// Gives up drawing for the hub: the game window becomes one of its own and gets a swap chain
+void LeaveHub()
+{
+    vkDeviceWaitIdle(s_dev);
+    DestroyHubImages();
+    Embed_ReleaseTextures();
+    s_hub = false;
+    Embed_Leave();
+    s_swapDirty = true;
+}
+
+void PresentToHub(GfxTexture* tex, float u0, float v0, float u1, float v1, int scale)
+{
+    // (first frame, the hub's game area resized, or the textures lost: made and imported again)
+    if (Window_TakeResized() || !s_hubGeneration)
+    {
+        int cw, ch;
+        Window_ClientSize(cw, ch);
+        vkDeviceWaitIdle(s_dev);
+        DestroyHubImages();
+        if (!Embed_MakeTextures(nullptr, (uint32_t)std::max(1, cw), (uint32_t)std::max(1, ch)) || !ImportHubImages())
+        {
+            LeaveHub();
+            SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE);
+            return;
+        }
+    }
+    int index = Embed_NextTexture();
+    VkImage image = s_hubImages[index].image;
+    VkCommandBuffer cb = Cur().draw;
+    // taken over from Direct3D 11 (its contents don't matter: cleared), drawn, given back
+    VkImageMemoryBarrier ib{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    ib.srcAccessMask = 0;
+    ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    ib.dstQueueFamilyIndex = s_queueFamily;
+    ib.image = image;
+    ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    DrawPicture(cb, image, (float)Embed_TexturesWidth(), (float)Embed_TexturesHeight(), tex, u0, v0, u1, v1, scale);
+    ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ib.dstAccessMask = 0;
+    ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcQueueFamilyIndex = s_queueFamily;
+    ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    // the keyed mutex: key 0 taken before this submit's work, let go after it (the hub holds it
+    // only while it copies the newest frame, never this one for long)
+    VkDeviceMemory memory = s_hubImages[index].memory;
+    const uint64_t key = 0;
+    const uint32_t timeout = INFINITE;
+    VkWin32KeyedMutexAcquireReleaseInfoKHR km{ VK_STRUCTURE_TYPE_WIN32_KEYED_MUTEX_ACQUIRE_RELEASE_INFO_KHR };
+    km.acquireCount = km.releaseCount = 1;
+    km.pAcquireSyncs = km.pReleaseSyncs = &memory;
+    km.pAcquireKeys = km.pReleaseKeys = &key;
+    km.pAcquireTimeouts = &timeout;
+    SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE, &km);
+    Embed_Publish(index, g_videoConfig.vsync);
+    s_color = s_depth = nullptr;
+}
+#endif
 }   // namespace
 
 void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int scale)
 {
     EndRendering();
     SavePipelineCacheIfDue();   // (new pipelines since the last save: to disk, now and then)
+#ifdef _WIN32
+    if (s_hub)
+    {
+        PresentToHub(tex, u0, v0, u1, v1, scale);
+        return;
+    }
+#endif
     // Android: no surface while the app is in the background (the frame's work still goes to
     // the GPU), and a new one when it comes back (a new Vulkan surface and swap chain)
     int generation = Window_SurfaceGeneration();
@@ -1842,29 +2033,7 @@ void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int sc
     VkCommandBuffer cb = f.draw;
     VkImage image = s_swapImages[index];
     SwapImageBarrier(cb, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkClearColorValue black{};
-    black.float32[3] = 1.0f;
-    VkImageSubresourceRange all{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    vkCmdClearColorImage(cb, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
-    if (tex)
-    {
-        VkTex* t = V(tex);
-        int texW = (int)(t->w * (u1 - u0)), texH = (int)(t->h * (v1 - v0));
-        float w = (float)s_swapExtent.width, h = (float)s_swapExtent.height;
-        VideoRect place = Video_PlacePicture(texW, texH, scale, u0, v0, u1, v1, w, h);
-        // the region, scaled into its place with linear filtering (vkCmdBlitImage)
-        SwapImageBarrier(cb, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        VkImageBlit b{};
-        b.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        b.srcOffsets[0] = { (int32_t)std::lround(u0 * t->w), (int32_t)std::lround(v0 * t->h), 0 };
-        b.srcOffsets[1] = { (int32_t)std::lround(u1 * t->w), (int32_t)std::lround(v1 * t->h), 1 };
-        b.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-        b.dstOffsets[0] = { (int32_t)std::lround(place.x), (int32_t)std::lround(place.y), 0 };
-        b.dstOffsets[1] = { (int32_t)std::lround(place.x + place.w), (int32_t)std::lround(place.y + place.h), 1 };
-        if (b.dstOffsets[1].x > b.dstOffsets[0].x && b.dstOffsets[1].y > b.dstOffsets[0].y)
-            vkCmdBlitImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
-        t->lastUse = s_serial;
-    }
+    DrawPicture(cb, image, (float)s_swapExtent.width, (float)s_swapExtent.height, tex, u0, v0, u1, v1, scale);
     SwapImageBarrier(cb, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     VkSemaphore rendered = s_rendered[index];
     SubmitAndAdvance(f.acquired, rendered);
@@ -1956,6 +2125,13 @@ bool CreateDevice()
     std::vector<VkPhysicalDevice> gpus(n);
     vkEnumeratePhysicalDevices(s_instance, &n, gpus.data());
     int bestScore = -1;
+#ifdef _WIN32
+    // drawing inside the hub's window (platform/embed.h): the GPU the hub draws with, able to
+    // import its Direct3D 11 textures and take their keyed mutexes, comes first
+    bool bestHub = false;
+    uint8_t hubLuid[8];
+    bool hubLuidKnown = Embed_Active() && Embed_HubLuid(hubLuid);
+#endif
     for (VkPhysicalDevice g : gpus)
     {
         VkPhysicalDeviceProperties p;
@@ -1980,11 +2156,26 @@ bool CreateDevice()
             vkGetPhysicalDeviceSurfaceSupportKHR(g, q, s_surface, &present);
             if (!(qs[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !present) continue;
             int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
+#ifdef _WIN32
+            bool hub = false;
+            if (Embed_Active() && HasExtension(exts, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) &&
+                HasExtension(exts, VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME))
+            {
+                VkPhysicalDeviceIDProperties id{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+                VkPhysicalDeviceProperties2 p2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id };
+                vkGetPhysicalDeviceProperties2(g, &p2);
+                hub = !hubLuidKnown || (id.deviceLUIDValid && memcmp(id.deviceLUID, hubLuid, 8) == 0);
+            }
+            if (hub) score += 10;
+#endif
             if (score > bestScore)
             {
                 bestScore = score;
                 s_gpu = g;
                 s_queueFamily = q;
+#ifdef _WIN32
+                bestHub = hub;
+#endif
             }
             break;
         }
@@ -2062,12 +2253,19 @@ bool CreateDevice()
     qi.queueFamilyIndex = s_queueFamily;
     qi.queueCount = 1;
     qi.pQueuePriorities = &priority;
-    const char* devExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+    std::vector<const char*> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
+#ifdef _WIN32
+    // (test aid RECOMP_EMBED_OWN_WINDOW=1: as a GPU that can't, the game's own window instead)
+    const char* own = getenv("RECOMP_EMBED_OWN_WINDOW");
+    s_hub = bestHub && !(own && *own == '1');
+    if (s_hub) devExts.insert(devExts.end(), { VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_WIN32_KEYED_MUTEX_EXTENSION_NAME });
+    else if (Embed_Active()) LOG_INFO("Vulkan: {} can't take the hub's shared textures (VK_KHR_external_memory_win32 and VK_KHR_win32_keyed_mutex on the hub's GPU)", s_props.deviceName);
+#endif
     VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &use };
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qi;
-    dci.enabledExtensionCount = 2;
-    dci.ppEnabledExtensionNames = devExts;
+    dci.enabledExtensionCount = (uint32_t)devExts.size();
+    dci.ppEnabledExtensionNames = devExts.data();
     r = vkCreateDevice(s_gpu, &dci, nullptr, &s_dev);
     if (r != VK_SUCCESS)
     {
@@ -2078,6 +2276,13 @@ bool CreateDevice()
     VK_DEVICE_FUNCS(VK_LOAD_DEVICE)
 #undef VK_LOAD_DEVICE
     vkGetDeviceQueue(s_dev, s_queueFamily, 0, &s_queue);
+#ifdef _WIN32
+    if (s_hub)
+    {
+        s_getHandleProps = (PFN_vkGetMemoryWin32HandlePropertiesKHR)vkGetDeviceProcAddr(s_dev, "vkGetMemoryWin32HandlePropertiesKHR");
+        if (!s_getHandleProps) s_hub = false;
+    }
+#endif
 
     // for the log and crash reports (crash_report.cpp): the GPU, Vulkan and driver versions
     VkPhysicalDeviceDriverProperties driver{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
@@ -2131,6 +2336,12 @@ bool Video_Init()
     Platform_LogHost();
     if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
     if (!CreateDevice()) return false;
+#ifdef _WIN32
+    // inside the hub's window: its shared textures, no swap chain (PresentToHub); a GPU that
+    // can't take them plays in a window of its own
+    if (s_hub) return true;
+    if (Embed_Active()) Embed_Leave();
+#endif
     CreateSwapchain();   // (minimized: made at the first frame shown)
     return true;
 }
