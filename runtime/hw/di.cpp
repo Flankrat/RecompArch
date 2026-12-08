@@ -159,6 +159,10 @@ uint64_t RunCommand()
             LOG_WARN("DI: read of {:x} bytes to {:08x}, past the end of memory (dropped)", len, s_mar);
             break;
         }
+        // RECOMP_DI_LOG=1: every read (disc offset, length, where in memory), for a game whose
+        // loaded data looks wrong (tools/gc_fst_find.py says which file an offset is in)
+        static const bool logReads = getenv("RECOMP_DI_LOG") != nullptr;
+        if (logReads) LOG_INFO("DI: read {:x} bytes at disc {:x} to {:08x}{}", len, off, s_mar, (s_cr & CR_DMA) ? "" : " (no DMA)");
         if (s_cr & CR_DMA)
         {
             std::vector<uint8_t> buf(len);

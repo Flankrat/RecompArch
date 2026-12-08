@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <unordered_map>
 #include <vector>
 
@@ -502,9 +503,59 @@ static void GameSetjmpImpl(PPCContext& ctx, uint8_t* base, GA original)
 PPC_OVERRIDE(GameSetjmp) { GameSetjmpImpl(ctx, base, GA::GameSetjmp); }
 PPC_OVERRIDE(GameSetjmp2) { GameSetjmpImpl(ctx, base, GA::GameSetjmp2); }
 
+// A new task's fiber: runs its entry (the LR GameStackJump was reached with, or a longjmp
+// to a buffer made into a task's start) on its stack
+static void StackJumpFiberProc(void* param)
+{
+    PPCContext* start = (PPCContext*)param;
+    GuestThread* self = g_curThread;
+    PPCContext& c = self->ctx;
+    c = *start;
+    delete start;
+    FreeLeftFibers(self->fiber);
+    uint32_t entry = c.lr;
+    c.lr = 0;   // a task never returns: it longjmps away
+    ppc_call_indirect(c, g_base, entry);
+    FATAL("game task (entry {:08x}) returned", entry);
+}
+
+// What the game's own longjmp (its code at `fn`) loads from the buffer at `jb` (r3) now, into
+// regs: it is read the way the code reads it (lwz/lmw/lfd from r3, mtlr/mtcrf of a register it
+// loaded), so any game's buffer layout works. False: code it doesn't understand (no LR or r1
+// loaded from the buffer).
+static bool LoadGameJmpBuf(uint32_t fn, uint32_t jb, PPCContext& regs)
+{
+    int gprOff[32], fprOff[32];
+    std::fill(std::begin(gprOff), std::end(gprOff), -1);
+    std::fill(std::begin(fprOff), std::end(fprOff), -1);
+    int lrOff = -1, crOff = -1;
+    for (uint32_t pc = fn; pc < fn + 4 * 120; pc += 4)
+    {
+        uint32_t w = Read32(pc);
+        uint32_t op = w >> 26, rd = (w >> 21) & 31, ra = (w >> 16) & 31;
+        int d = (int16_t)(w & 0xFFFF);
+        if (w == 0x4E800020) break;                                     // blr
+        if (op == 32 && ra == 3) gprOff[rd] = d;                        // lwz rD,d(r3)
+        else if (op == 46 && ra == 3)                                   // lmw rD,d(r3)
+            for (uint32_t r = rd; r < 32; r++) gprOff[r] = d + 4 * (int)(r - rd);
+        else if (op == 50 && ra == 3) fprOff[rd] = d;                   // lfd fD,d(r3)
+        else if ((w & 0xFC1FFFFF) == 0x7C0803A6) lrOff = gprOff[rd];    // mtlr rS
+        else if (op == 31 && ((w >> 1) & 0x3FF) == 144) crOff = gprOff[rd];   // mtcrf
+    }
+    // (r3 itself is the buffer address while the code runs: a load into it comes last)
+    if (lrOff < 0 || gprOff[1] < 0) return false;
+    for (int r = 0; r < 32; r++)
+        if (gprOff[r] >= 0 && r != 3) regs.r[r] = Read32(jb + gprOff[r]);
+    for (int f = 0; f < 32; f++)
+        if (fprOff[f] >= 0) regs.f[f].u64 = Read64(jb + fprOff[f]);
+    regs.lr = Read32(jb + lrOff);
+    if (crOff >= 0) ppc_set_cr(regs, Read32(jb + crOff));
+    return true;
+}
+
 // longjmp(buf, val): setjmp(buf) returns again with val (1 for 0); either pair's longjmp
 // (the buffer says which setjmp set it)
-static void GameLongjmpImpl(PPCContext& ctx)
+static void GameLongjmpImpl(PPCContext& ctx, GA which)
 {
     uint32_t buf = (ctx.r[3] + 7) & ~7u;
     uint32_t val = ctx.r[4] ? ctx.r[4] : 1;
@@ -513,6 +564,31 @@ static void GameLongjmpImpl(PPCContext& ctx)
         FATAL("game longjmp to {:08x}: no setjmp of the recompiled code set it", buf);
     const GameJmpBuf& rec = it->second;
     if (rec.thread != g_curThread) FATAL("game longjmp to {:08x}: set by another thread", buf);
+    // A task system that starts a task by setjmp(its buffer) and then writes a new stack and
+    // entry into the buffer (One Piece: Pirates' Carnival: setjmp at 800747AC, then the buffer's
+    // r1 = the task's stack top and LR = 80074980, its entry): the longjmp to it goes to that
+    // entry on that stack, not back to the setjmp, whose host frame is long gone by then (it
+    // jumped to a host address of 0). Such a task starts on a fiber of its own, as a stack
+    // jump does (GameStackJump); the buffer isn't this setjmp's any more.
+    PPCContext now = ctx;
+    if (LoadGameJmpBuf(GameAddr(which), ctx.r[3], now) && (now.lr != rec.regs.lr || now.r[1] != rec.regs.r[1]))
+    {
+        static int logged = 0;
+        if (logged++ < 3)
+            LOG_INFO("game longjmp {:08x}: the buffer now starts a task (entry {:08x}, sp {:08x}; setjmp left {:08x}, {:08x}): "
+                     "it runs on a host fiber of its own", buf, now.lr, now.r[1], rec.regs.lr, rec.regs.r[1]);
+        now.r[3] = val;
+        void* holder = rec.fiber;
+        s_gameJmpBufs.erase(it);
+        if (--s_fiberJmpBufs[holder] <= 0)
+        {
+            s_fiberJmpBufs.erase(holder);
+            if (holder != g_curThread->fiber) s_leftFibers.push_back(holder);   // (nothing can resume it now)
+        }
+        void* f = Fiber_Create(FIBER_STACK, StackJumpFiberProc, new PPCContext(now));
+        if (!f) FATAL("cannot create a fiber for a game task (entry {:08x})", now.lr);
+        LeaveGameFiber(ctx, f);
+    }
     PPCContext regs = rec.regs;
     regs.r[3] = val;
     static int logLeft = getenv("RECOMP_GAME_JMP_LOG") ? 200 : 0;
@@ -528,23 +604,8 @@ static void GameLongjmpImpl(PPCContext& ctx)
     LeaveGameFiber(ctx, rec.fiber);
 }
 
-PPC_OVERRIDE(GameLongjmp) { GameLongjmpImpl(ctx); }
-PPC_OVERRIDE(GameLongjmp2) { GameLongjmpImpl(ctx); }
-
-// A new task's fiber: runs its entry (the LR GameStackJump was reached with) on its stack
-static void StackJumpFiberProc(void* param)
-{
-    PPCContext* start = (PPCContext*)param;
-    GuestThread* self = g_curThread;
-    PPCContext& c = self->ctx;
-    c = *start;
-    delete start;
-    FreeLeftFibers(self->fiber);
-    uint32_t entry = c.lr;
-    c.lr = 0;   // a task never returns: it longjmps away
-    ppc_call_indirect(c, g_base, entry);
-    FATAL("game task (entry {:08x}) returned", entry);
-}
+PPC_OVERRIDE(GameLongjmp) { GameLongjmpImpl(ctx, GA::GameLongjmp); }
+PPC_OVERRIDE(GameLongjmp2) { GameLongjmpImpl(ctx, GA::GameLongjmp2); }
 
 // A "blr" (hooks.json "stack_jumps") with r1 and LR just loaded with a new task's stack and
 // entry: the task starts on a new fiber; this one is left (a longjmp may resume it).

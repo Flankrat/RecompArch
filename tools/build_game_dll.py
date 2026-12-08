@@ -203,6 +203,18 @@ def write_stamp(gen, runtime, objs):
     return path
 
 
+
+def compiler_crashed(returncode, stderr):
+    """Whether a compile failed because the compiler itself crashed, rather than because of an
+    error in the code: clang's crash banner, or the exit codes a crash gives (a signal on Linux:
+    negative; an exception on Windows, e.g. 0xC0000005 access violation, 0xC00000FD stack
+    overflow). An ordinary compile error exits 1."""
+    if returncode == 0:
+        return False
+    if 'PLEASE submit a bug report' in (stderr or ''):
+        return True
+    return returncode < 0 or (returncode & 0xFFFFFFFF) >= 0xC0000000
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--game', required=True, help='recipe name, e.g. brawl')
@@ -271,8 +283,15 @@ def main():
         obj = obj_of(src)
         # the support file's own memcpy/memset must stay loops, not calls to themselves
         extra = ['-fno-builtin'] if src.endswith('game_dll_support.cpp') else []
-        r = subprocess.run([*clang_cmd, *flags, *extra, '-MD', '-MF', obj + '.d', '-c', src, '-o', obj],
-                           executable=clang, capture_output=True, text=True)
+        # A compiler that crashed (not an error in the code) is tried again, up to twice: on Dec 8
+        # 2026 clang 22 died with an access violation in one of The Wind Waker's files during a
+        # busy all-games build, and the same file compiled fine on its own afterwards
+        for attempt in range(3):
+            r = subprocess.run([*clang_cmd, *flags, *extra, '-MD', '-MF', obj + '.d', '-c', src, '-o', obj],
+                               executable=clang, capture_output=True, text=True)
+            if not compiler_crashed(r.returncode, r.stderr) or attempt == 2:
+                break
+            print(f'{os.path.basename(src)}: the compiler crashed (exit {r.returncode:#x}); trying again', flush=True)
         return src, r.returncode, r.stderr
 
     total, done, failed = len(todo), 0, []

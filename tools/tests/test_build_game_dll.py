@@ -163,5 +163,17 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.tmp.name)), ['brawl.dll'])
 
 
+
+class CompilerCrashedTest(unittest.TestCase):
+    """A crashed compiler is tried again; an error in the code is not (compiler_crashed)."""
+
+    def test_crash_or_error(self):
+        self.assertFalse(b.compiler_crashed(0, ''))
+        self.assertFalse(b.compiler_crashed(1, 'x.cpp:3:1: error: expected ;'))   # the code's error
+        self.assertTrue(b.compiler_crashed(1, 'PLEASE submit a bug report to https://github.com/llvm/llvm-project/issues/'))
+        self.assertTrue(b.compiler_crashed(0xC0000005, ''))      # Windows access violation
+        self.assertTrue(b.compiler_crashed(-1073741819, ''))     # the same, as a signed exit code
+        self.assertTrue(b.compiler_crashed(-11, ''))             # Linux: SIGSEGV
+
 if __name__ == '__main__':
     unittest.main()

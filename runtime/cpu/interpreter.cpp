@@ -412,8 +412,21 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
             // blocks there: games by Artificial Mind and Movement (Monster House, Scooby-Doo!
             // Mystery Mayhem and Unmasked) load code and run it after only a dcbf, no icbi,
             // and crashed on the old code after loading an area. (The console's 32 KiB cache
-            // has long dropped the line by then; this one is 256 KiB.)
-            case 86: Interp_ICacheInvalidate(X()); break;
+            // has long dropped the line by then; this one is 256 KiB.) Except a line whose
+            // memory is now all zero: Zelda: Collector's Edition's exec loader (and the
+            // Ocarina of Time / Master Quest disc's) clears memory up through its own code with
+            // dcbz + dcbf and goes on running from the cache, as on the console; dropping the
+            // line made it fetch the zeros ("illegal instruction 00000000 at 81300688", since
+            // the dcbf rule). A zero word is no instruction, so a cleared line is never code
+            // a game meant to run.
+            case 86:
+            {
+                uint32_t line = X() & ~31u;
+                bool cleared = true;
+                for (int i = 0; i < 8 && cleared; i++) cleared = ld32n(base, line + 4 * i) == 0;
+                if (!cleared) Interp_ICacheInvalidate(line);
+                break;
+            }
             case 54: case 246: case 278: case 470: case 598: case 854: case 566: break;
             case 306: case 370: ppc_tlbie(ctx); break;   // tlbie / tlbia: the translation cache
             case 595: ctx.r[rd] = ctx.sr[(w >> 16) & 15]; break;
