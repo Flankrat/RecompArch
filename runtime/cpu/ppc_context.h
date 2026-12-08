@@ -410,21 +410,30 @@ extern "C" uint32_t g_callCounts[PPC_CALL_COUNTS];
 // RECOMP_DIFF names are handed to the runtime's check (runtime/cpu/diff_check.cpp), which runs
 // them recompiled and in the interpreter and logs what differs. The function's address goes in
 // ctx.ear for the call (EAR only matters to eciwx/ecowx, which no game function here uses;
-// the game's value is put back after). g_ppcDiffBusy: the check's own calls run the code.
+// the game's value is put back after). g_ppcDiffBusy: the guest thread (OS current thread, at
+// 800000E4) whose check is running; that thread's calls inside the check run the code, other
+// threads' calls are checked as usual (a checked function that waits for another thread would
+// otherwise keep every other function from being checked meanwhile). A call the check passes
+// back (ctx.ear 0: that function has been checked enough) runs here, outside any check.
 extern "C" uint32_t g_ppcDiffLo, g_ppcDiffLen;
-extern "C" uint8_t g_ppcDiffBusy;
+extern "C" uint32_t g_ppcDiffBusy;
 extern "C" PPCFunc g_ppcDiffCheck;
 #define PPC_COUNT_CALL(a)                                                                          \
     do {                                                                                           \
-        if ((uint32_t)((a) - g_ppcDiffLo) < g_ppcDiffLen && !g_ppcDiffBusy && g_ppcDiffCheck)      \
+        if ((uint32_t)((a) - g_ppcDiffLo) < g_ppcDiffLen && g_ppcDiffCheck)                        \
         {                                                                                          \
-            uint32_t ear_ = ctx.ear;                                                               \
-            ctx.ear = (a);                                                                         \
-            g_ppcDiffBusy = 1;                                                                     \
-            g_ppcDiffCheck(ctx, base);                                                             \
-            g_ppcDiffBusy = 0;                                                                     \
-            ctx.ear = ear_;                                                                        \
-            return;                                                                                \
+            uint32_t thread_ = __builtin_bswap32(*(uint32_t*)(base + 0x800000E4u)) | 1u;           \
+            if (g_ppcDiffBusy != thread_)                                                          \
+            {                                                                                      \
+                uint32_t ear_ = ctx.ear, busy_ = g_ppcDiffBusy;                                    \
+                ctx.ear = (a);                                                                     \
+                g_ppcDiffBusy = thread_;                                                           \
+                g_ppcDiffCheck(ctx, base);                                                         \
+                g_ppcDiffBusy = busy_;                                                             \
+                bool declined_ = ctx.ear == 0; /* the check passed it back: run it here */         \
+                ctx.ear = ear_;                                                                    \
+                if (!declined_) return;                                                            \
+            }                                                                                      \
         }                                                                                          \
     } while (0)
 #else

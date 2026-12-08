@@ -46,7 +46,7 @@ uint32_t g_callCounts[PPC_CALL_COUNTS] = {};
 #ifdef RECOMP_DIFF_CHECK
 // the functions the runtime compares with the interpreter (--diff-check; runtime/cpu/diff_check.cpp)
 uint32_t g_ppcDiffLo = 0, g_ppcDiffLen = 0;
-uint8_t g_ppcDiffBusy = 0;
+uint32_t g_ppcDiffBusy = 0;
 PPCFunc g_ppcDiffCheck = nullptr;
 #endif
 }

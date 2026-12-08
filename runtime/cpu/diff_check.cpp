@@ -12,11 +12,12 @@
 // The interpreter's result is the one that stays (it follows the instruction set as written,
 // as tools/recomp.py means to).
 //
-// A call in which the guest switched threads or took an interrupt (kernel/threads.cpp
-// g_guestEvents) isn't compared: the other thread's work would be in one run and not the
-// other. It is logged as "not compared" and the function gets another try (at most 4 per check
-// owed). Interrupts aren't held back meanwhile: a function that waits for one (a thread
-// sleeping until the next frame) would wait forever. Calls with side effects outside RAM (IOS,
+// Interrupts wait while the checked thread runs (g_diffThread; kernel/threads.cpp
+// ppc_check_irq), so both runs see the same. A call in which the guest still switched threads
+// or took an exception (kernel/threads.cpp g_guestEvents: a function that waits for another
+// thread) isn't compared: the other thread's work would be in one run and not the other. It is
+// logged as "not compared" and the function gets another try (at most 4 per check owed). The
+// other thread takes interrupts as usual, so a wait for one still ends. Calls with side effects outside RAM (IOS,
 // hardware registers) happen twice; check functions that compute (a decoder, a checksum), not
 // ones that talk to the hardware. Each check copies MEM1 and MEM2 three times: a few hundred
 // checks a run is fine.
@@ -41,6 +42,9 @@
 extern "C" PPCFunc ppc_lookup(uint32_t addr);
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
 extern uint64_t g_guestEvents;   // thread switches + exceptions so far (kernel/threads.cpp)
+// The guest thread (OS current thread, 800000E4) whose check is running: interrupts wait while
+// it runs (kernel/threads.cpp ppc_check_irq), not while another thread does.
+uint32_t g_diffThread = 0;
 
 namespace
 {
@@ -160,13 +164,22 @@ void DiffCheck(PPCContext& __restrict ctx, uint8_t* __restrict base)
     // (a function that keeps switching threads gets a few tries per check it owes, no more)
     if (s.calls >= s_count || s.tries >= s_count * 4 || !fn)
     {
-        if (fn) fn(ctx, base);
+        // checked enough: back to the library, which runs it as usual (ctx.ear 0), so the
+        // functions it calls are still checked (they wouldn't be inside a call made from here)
+        ctx.ear = 0;
         return;
     }
     s.tries++;
     PPCContext start = ctx;
     Ram before, recompiled;
     before.Take();
+    // interrupts wait while this thread runs the check (restored on every way out below)
+    struct HoldIrq
+    {
+        uint32_t prev = g_diffThread;
+        HoldIrq() { g_diffThread = Read32(0x800000E4); }
+        ~HoldIrq() { g_diffThread = prev; }
+    } hold;
     uint64_t events = g_guestEvents;
     fn(ctx, base);                       // 1: the recompiled code
     if (g_guestEvents != events)
