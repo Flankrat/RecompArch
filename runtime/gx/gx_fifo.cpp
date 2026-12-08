@@ -197,12 +197,34 @@ static std::atomic<bool> s_breakHit{ false };
 static std::atomic<int64_t> s_gpStopAt{ -1 };
 static int64_t s_releasedAt = -1;   // where the GP last stopped, once let go (CPU thread)
 static int64_t s_releasedMax = -1;  // the furthest such point so far (CP_ArmBreakpoint)
+// Where in the stream the CPU's write pointer was when the game last gave the GP its FIFO
+// empty (the read pointer set equal to the write pointer: GXInit, GXSetGPFifo of a fresh
+// FIFO), -1 if never: the hardware GP's read pointer starts there, so it can't stop at any
+// point before it (CP_ArmBreakpoint)
+static int64_t s_gpFreshFloor = -1;
 static bool s_cpRptrSet = false;    // the game wrote the GP's read pointer since the last arm
 static bool s_cpRptrWritten = false;   // ... since the GP was last handed a FIFO (FeedGPFifo)
 static void GX_KickGPU();   // the GP may read on: process what it holds (GPU thread section)
 static bool FeedGPFifo();   // the GP's FIFO is one the CPU filled in RAM: hand its commands over (true if any)
 static std::recursive_mutex s_breakMutex;
 static uint32_t s_gatherCount = 0;                // bytes in the current 32-byte burst
+
+// The last FIFO breakpoint events, for the hang watchdog's report (GX_DebugState): kept in
+// memory, so a game's frame sync can be seen where it stopped without RECOMP_GX_BREAK_LOG,
+// whose thousands of log lines change the timing enough that a hang seldom happens with it
+// (Call of Duty 2's front end). kind: 'C' control write (a: old, b: new), 'A' armed (a:
+// address, b: what was decided: 'S' stop there, 'L' left already / outside, 'R' read again),
+// 'H' hit, 'F' the GP's FIFO set empty, 'X' FIFO reset (a: bytes dropped); pos: the stream
+// position it is about (the stop, or the write pointer), sent / read: the stream then.
+struct BreakEvent { char kind; uint32_t a, b; int64_t pos, sent, read; };
+static BreakEvent s_breakEvents[32];
+static unsigned s_breakEventCount = 0;
+static void BreakEventAdd(char kind, uint32_t a, uint32_t b, int64_t pos)
+{
+    std::lock_guard lk(s_breakMutex);   // (the GPU thread adds hits)
+    s_breakEvents[s_breakEventCount++ % std::size(s_breakEvents)] =
+        { kind, a, b, pos, s_streamW.load() - (int64_t)s_gatherCount, s_streamDone.load() };
+}
 // Bytes the GP was sent that never reached the FIFO in RAM: the start of a burst still in the
 // gather pipe when the CPU redirected it (GXRedirectWriteGatherPipe, a display list). Ours
 // sends bytes on as they come; the hardware's pipe holds them until 32 are there, and then
@@ -287,6 +309,7 @@ static void CP_CheckBreakpoint()
     if (s_breakAt.load() != at) return;   // re-armed meanwhile
     s_breakAt.store(-1);
     s_breakHit.store(true);
+    BreakEventAdd('H', 0, 0, at);
     if (s_breakLogs < s_breakLogMax) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint hit at stream byte {}", at); }
     CP_UpdateInterrupts();
 }
@@ -370,7 +393,15 @@ static void CP_ArmBreakpoint()
         // ring behind the write pointer, and taken for a lap ahead, the GP's stops were a
         // frame late until the game's frame queue waited for a frame end that never came.
         bool sinceLetGo = !gp && s_releasedMax >= 0 && at >= 0 && at + 32 >= s_releasedMax;
-        if (size && (at < 0 || (behind > size / 2 && !sinceLetGo))) at += size;
+        // Nor can it be before the point where the game last gave the GP this FIFO empty
+        // (s_gpFreshFloor): the hardware GP's read pointer started there, so the address is
+        // where the CPU writes next lap. Call of Duty 2 re-initialises GX after each of its
+        // front end's movies (GXInit: both pointers back at the FIFO's start) and then arms
+        // the breakpoint at the last frame end's address from before, now ahead of the write
+        // pointer; taken as 145 KB behind it, the GP stopped there for good and the front end
+        // froze about half the time
+        bool beforeFresh = !gp && s_gpFreshFloor >= 0 && at < s_gpFreshFloor;
+        if (size && (at < 0 || beforeFresh || (behind > size / 2 && !sinceLetGo))) at += size;
         // Armed again at the address the GP was just let go from: the hardware GP has read
         // on past it by then (it runs on the moment the breakpoint goes off), so it doesn't
         // stop there again. Ours stood still until its thread got to run, and a breakpoint
@@ -399,6 +430,7 @@ static void CP_ArmBreakpoint()
             s_breakAt.store(-1);
             s_gpStopAt.store(at);
             s_breakHit.store(true);
+            BreakEventAdd('A', brk, 'R', at);
             if (s_breakLogs < s_breakLogMax) { s_breakLogs++; LOG_INFO("GX: FIFO breakpoint armed again at stream byte {}, the read pointer put back before it: hit again", at); }
             CP_UpdateInterrupts();
             return;
@@ -421,6 +453,7 @@ static void CP_ArmBreakpoint()
             s_breakHit.store(false);
             s_breakAt.store(-1);
             if (s_gpStopAt.exchange(-1) >= 0) GX_KickGPU();   // it was stopped: it reads on
+            BreakEventAdd('A', brk, 'L', at);
             if (s_breakLogs < s_breakLogMax)
             {
                 s_breakLogs++;
@@ -434,6 +467,7 @@ static void CP_ArmBreakpoint()
         s_breakAt.store(at < 0 ? 0 : at);
         int64_t oldStop = s_gpStopAt.exchange(at < 0 ? 0 : at);
         if (oldStop >= 0 && at > oldStop) GX_KickGPU();   // moved on: read up to the new one
+        BreakEventAdd('A', brk, 'S', at < 0 ? 0 : at);
         if (s_breakLogs < s_breakLogMax)
         {
             s_breakLogs++;
@@ -571,7 +605,17 @@ void CP_Write16(uint32_t off, uint16_t v)
     case 0x34: lo(s_cpWptr); break;
     case 0x36: hi(s_cpWptr); break;
     case 0x38: lo(s_cpRptr); break;
-    case 0x3A: hi(s_cpRptr); s_cpRptrSet = s_cpRptrWritten = true; break;   // (GXSetGPFifo: CP_ArmBreakpoint, FeedGPFifo)
+    case 0x3A:
+        hi(s_cpRptr);
+        s_cpRptrSet = s_cpRptrWritten = true;   // (GXSetGPFifo: CP_ArmBreakpoint, FeedGPFifo)
+        // the GP's FIFO set empty (read = write pointer; GXSetGPFifo writes the read pointer
+        // last): from here on it has read nothing older (s_gpFreshFloor)
+        if ((s_cpRptr & 0x1FFFFFE0) == (s_cpWptr & 0x1FFFFFE0))
+        {
+            s_gpFreshFloor = s_streamW.load() - (int64_t)s_gatherCount;
+            BreakEventAdd('F', s_cpFifoBase, s_cpWptr, s_gpFreshFloor);
+        }
+        break;
     // the SDK writes the low half, then the high half: re-arm once the address is whole
     case 0x3C: lo(s_cpBreak); break;
     case 0x3E: hi(s_cpBreak); if (s_cpRegs[1] & 2) CP_ArmBreakpoint(); break;
@@ -581,6 +625,7 @@ void CP_Write16(uint32_t off, uint16_t v)
         // interrupt handler turns it off before calling the game's callback)
         uint16_t old = s_cpRegs[1];
         s_cpRegs[1] = v;
+        if ((v ^ old) & 0x23) BreakEventAdd('C', old, v, s_gpStopAt.load());   // (reads / breakpoint / its interrupt)
         // (RECOMP_GX_BREAK_LOG: reads / breakpoint / its interrupt switched, with where the GP is)
         if (s_breakLogMax > 6 && ((v ^ old) & 0x23) && s_breakLogs < s_breakLogMax)
         {
@@ -1366,6 +1411,8 @@ void GX_ResetFifo()
     s_fifo.clear();
     s_fifoPos = 0;
     s_gatherCount = 0;
+    lk.unlock();   // (the breakpoint's lock is taken before the GPU's elsewhere: never the other way)
+    BreakEventAdd('X', (uint32_t)dropped, 0, -1);
     static int logs = 0;
     if (dropped && logs < 4) { logs++; LOG_INFO("GX: FIFO reset: {} unread command bytes dropped", dropped); }
 }
@@ -1396,6 +1443,18 @@ std::string GX_DebugState()
                      s_streamW.load(), s_streamDone.load());
     // the GP's FIFO registers as the game set them (base-end, read and write pointers)
     s += std::format(" | gp fifo: {:08x}-{:08x} r={:08x} w={:08x}", s_cpFifoBase, s_cpFifoEnd, s_cpRptr, s_cpWptr);
+    // the last breakpoint events, oldest first (BreakEvent): kind a b pos sent read
+    // (only if its lock is free: the stuck thread may hold it, and the report must not hang too)
+    if (std::unique_lock lk(s_breakMutex, std::try_to_lock); lk.owns_lock())
+    {
+        unsigned n = std::min<unsigned>(s_breakEventCount, (unsigned)std::size(s_breakEvents));
+        s += std::format(" | break events (fresh floor {}, released max {}):", s_gpFreshFloor, s_releasedMax);
+        for (unsigned i = s_breakEventCount - n; i < s_breakEventCount; i++)
+        {
+            const BreakEvent& e = s_breakEvents[i % std::size(s_breakEvents)];
+            s += std::format(" [{} {:x} {:x} {} {} {}]", e.kind, e.a, e.b, e.pos, e.sent, e.read);
+        }
+    }
     // unparsed bytes, under the GPU's lock: the GPU thread grows and trims s_fifo while it
     // works, and reading it meanwhile read freed memory (it could crash the hang report itself;
     // Dec 5 bug scan). Not waited for: the thread holding it may be the one that's stuck, so
