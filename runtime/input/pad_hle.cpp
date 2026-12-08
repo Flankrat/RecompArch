@@ -98,6 +98,24 @@ PPC_OVERRIDE(PADInit)
 PPC_OVERRIDE(PADRead)
 {
     uint32_t st = ctx.r[3];
+    // PADStatus[4] has to be in RAM (cached 0x8, uncached 0xC). Anything else means the
+    // recipe's "PADRead" is another PAD function called without a pointer: Midway Arcade
+    // Treasures' experimental recipe named PADInit (80031498) PADRead, and its PADInit call
+    // left r3 = f5fff3e0: the writes below crashed the program at start (RECOMPARCH-Q).
+    // Nothing is written then; the game's real PADRead runs its own code (hw/si.cpp answers).
+    if (st && ((st & 0xB0000000u) != 0x80000000u || !PhysRangeOk(st & 0x3FFFFFFF, 4 * PADST_SIZE)))
+    {
+        static bool logged = false;
+        if (!logged)
+        {
+            logged = true;
+            LOG_WARN("PAD: \"PADRead\" was called with {:08x}, not a place in RAM: the recipe's PADRead is likely "
+                     "another function (game_addrs.txt); its call is left alone",
+                     st);
+        }
+        ctx.r[3] = 0;
+        return;
+    }
     uint32_t answered = 0;
     for (int chan = 0; chan < 4; chan++)
     {
