@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // A debugging aid for code the recompiler got wrong: RECOMP_DIFF=<address>[-<end>][,<count>]
-// with a game library built by tools/build_game_dll.py --diff-check. Each function that starts
+// with a game library built by tools/build_game_dll.py --diff-check. (",interp" after the
+// count: the watched functions run in the interpreter every time instead, nothing compared, for
+// a function whose recompiled code crashes before a comparison could be made.) Each function that starts
 // at <address> (or anywhere from <address> up to <end>) is checked the first <count> times the
 // game calls it (default 3): it runs twice from the same start, first its recompiled code, then
 // the interpreter (runtime/cpu/interpreter.cpp) from the same registers and the same RAM. The
@@ -10,11 +12,14 @@
 // The interpreter's result is the one that stays (it follows the instruction set as written,
 // as tools/recomp.py means to).
 //
-// Interrupts wait while a check runs (ppc_check_irq, kernel/threads.cpp): a thread switch in
-// the middle of one run would make the two runs differ for no fault of the code. Calls with
-// side effects outside RAM (IOS, hardware registers) happen twice; check functions that compute
-// (a decoder, a checksum), not ones that talk to the hardware. Each check copies MEM1 and MEM2
-// three times: a few hundred checks a run is fine.
+// A call in which the guest switched threads or took an interrupt (kernel/threads.cpp
+// g_guestEvents) isn't compared: the other thread's work would be in one run and not the
+// other. It is logged as "not compared" and the function gets another try (at most 4 per check
+// owed). Interrupts aren't held back meanwhile: a function that waits for one (a thread
+// sleeping until the next frame) would wait forever. Calls with side effects outside RAM (IOS,
+// hardware registers) happen twice; check functions that compute (a decoder, a checksum), not
+// ones that talk to the hardware. Each check copies MEM1 and MEM2 three times: a few hundred
+// checks a run is fine.
 //
 // The library reaches the two functions below by name (ovr__RecompDiffCheck and
 // ovr__RecompDiffTarget, as it reaches the runtime's overrides: game_dll.cpp FindOverride), so
@@ -35,12 +40,12 @@
 
 extern "C" PPCFunc ppc_lookup(uint32_t addr);
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
-
-bool g_diffBusy = false;   // a check is running: interrupts wait (kernel/threads.cpp)
+extern uint64_t g_guestEvents;   // thread switches + exceptions so far (kernel/threads.cpp)
 
 namespace
 {
 uint32_t s_lo = 0, s_end = 0, s_count = 3;
+bool s_interpOnly = false;   // ",interp": the watched functions only run in the interpreter
 
 void ReadTarget()
 {
@@ -53,8 +58,10 @@ void ReadTarget()
     s_lo = (uint32_t)strtoul(e, &p, 16);
     s_end = s_lo + 4;
     if (p && *p == '-') s_end = (uint32_t)strtoul(p + 1, &p, 16);
-    if (p && *p == ',') s_count = (uint32_t)strtoul(p + 1, nullptr, 10);
-    LOG_INFO("diff check: watching the functions from {:08x} to {:08x}, {} calls each", s_lo, s_end, s_count);
+    if (p && *p == ',') s_count = (uint32_t)strtoul(p + 1, &p, 10);
+    if (p && !strcmp(p, ",interp")) s_interpOnly = true;
+    LOG_INFO("diff check: watching the functions from {:08x} to {:08x}, {}", s_lo, s_end,
+             s_interpOnly ? "run in the interpreter every time" : std::format("{} calls each", s_count));
 }
 
 // one snapshot of the guest: MEM1 and MEM2
@@ -130,7 +137,7 @@ bool Compare(const PPCContext& c, const PPCContext& i, const Ram& rc, uint32_t a
     return true;
 }
 
-struct Seen { uint32_t calls = 0; bool differed = false; };
+struct Seen { uint32_t calls = 0, tries = 0; bool differed = false; };
 std::unordered_map<uint32_t, Seen> s_seen;
 
 // ovr__RecompDiffCheck: a watched function was called (the library calls this in its place,
@@ -141,26 +148,50 @@ void DiffCheck(PPCContext& __restrict ctx, uint8_t* __restrict base)
     uint32_t addr = ctx.ear;
     PPCFunc fn = ppc_lookup(addr);
     Seen& s = s_seen[addr];
-    if (s.calls >= s_count || !fn)
+    if (s_interpOnly)
+    {
+        // the function's own code from the interpreter, every call (its callees stay
+        // recompiled): the game going on where the recompiled code fails puts the fault in
+        // this function's recompiled code
+        if (!s.calls++) LOG_INFO("diff check: {:08x} runs in the interpreter from now on", addr);
+        Interp_RunRest(ctx, base, addr, ctx.lr);
+        return;
+    }
+    // (a function that keeps switching threads gets a few tries per check it owes, no more)
+    if (s.calls >= s_count || s.tries >= s_count * 4 || !fn)
     {
         if (fn) fn(ctx, base);
         return;
     }
-    s.calls++;
-    g_diffBusy = true;
+    s.tries++;
     PPCContext start = ctx;
     Ram before, recompiled;
     before.Take();
+    uint64_t events = g_guestEvents;
     fn(ctx, base);                       // 1: the recompiled code
+    if (g_guestEvents != events)
+    {
+        // another thread ran (or an interrupt) in the middle: its work is in RAM now and the
+        // interpreter's run would see none of it, so the runs can't be compared. This
+        // call's result stays, as without the check.
+        LOG_INFO("diff check: {:08x}: a call switched threads or took an interrupt; not compared", addr);
+        return;
+    }
     PPCContext afterRecompiled = ctx;
     recompiled.Take();
     before.Put();                        // 2: the interpreter, from the same start
     ctx = start;
+    events = g_guestEvents;
     Interp_RunRest(ctx, base, addr, start.lr);
+    if (g_guestEvents != events)
+    {
+        LOG_INFO("diff check: {:08x}: the interpreter's run switched threads or took an interrupt; not compared", addr);
+        return;
+    }
+    s.calls++;
     if (Compare(afterRecompiled, ctx, recompiled, addr, s.calls)) s.differed = true;
     else if (s.calls == s_count && !s.differed)
         LOG_INFO("diff check: {:08x} ran the same in all {} checks", addr, s.calls);
-    g_diffBusy = false;
 }
 const PPCOverrideReg s_diffCheckReg("ovr__RecompDiffCheck", DiffCheck);
 

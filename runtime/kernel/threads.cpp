@@ -21,6 +21,16 @@ static std::vector<GuestThread*> s_graveyard;
 
 // OS globals in low memory (the same in every release)
 static constexpr uint32_t ADDR_OS_CURRENT_THREAD = 0x800000E4;
+
+// Guest thread switches and exceptions taken so far. cpu/diff_check.cpp compares a function's
+// two runs only when neither switched threads or took an exception (the other threads' work
+// in between would differ between the runs for no fault of the code).
+uint64_t g_guestEvents = 0;
+static void SwitchFiber(void* to)
+{
+    g_guestEvents++;
+    Fiber_Switch(to);
+}
 static constexpr uint32_t ADDR_OS_CURRENT_CONTEXT = 0x800000D4;
 
 static constexpr size_t FIBER_STACK = 256 * 1024 * 1024;
@@ -65,7 +75,7 @@ static void SwitchTo(GuestThread* t)
     if (g_irqDeferred) g_ppcIrqPending = 1;
     GuestThread* self = g_curThread;
     g_curThread = t;
-    Fiber_Switch(t->fiber);
+    SwitchFiber(t->fiber);
     // resumed: whoever switched to us set g_curThread = self
     g_curThread = self;
     for (GuestThread* d : s_graveyard)
@@ -358,7 +368,7 @@ static void GoToGameFiber(PPCContext& ctx, uint32_t to)
     }
     void* me = self->fiber;
     self->fiber = target;   // a thread switch back to this guest thread resumes the task
-    Fiber_Switch(target);
+    SwitchFiber(target);
     // resumed (we were parked): the resumer put our registers back and self->fiber = us
     FreeAbandonedFibers(me);
 }
@@ -441,7 +451,7 @@ static void LeaveGameFiber(PPCContext& ctx, void* target)
     void* me = self->fiber;
     if (!s_fiberJmpBufs.count(me)) s_leftFibers.push_back(me);   // nothing can resume it
     self->fiber = target;   // a thread switch back to this guest thread resumes the task
-    Fiber_Switch(target);
+    SwitchFiber(target);
     // resumed: a longjmp to one of our buffers
     FreeLeftFibers(me);
     auto it = s_pendingLongjmps.find(me);
@@ -615,7 +625,7 @@ static void StackSwitchFiberProc(void* param)
     if (!to) FATAL("game task (entry {:08x}) returned to {:08x} (sp {:08x}), where nothing waits", entry, lr, c.r[1]);
     s_leftFibers.push_back(me);   // (finished: freed by the next switch)
     self->fiber = to;
-    Fiber_Switch(to);
+    SwitchFiber(to);
     FATAL("finished game task fiber resumed");
 }
 
@@ -662,7 +672,7 @@ PPC_OVERRIDE(GameStackSwitch)
         s_switchParks.erase(s_switchParks.begin());
     }
     self->fiber = to;
-    Fiber_Switch(to);
+    SwitchFiber(to);
     // resumed: by a switch back here (SwitchTarget set sw->how), or a longjmp to a buffer
     // this fiber set (as LeaveGameFiber)
     FreeLeftFibers(me);
@@ -833,6 +843,7 @@ bool Threads_TakeISI(PPCContext& ctx, uint8_t* base, uint32_t addr)
 
 static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
 {
+    g_guestEvents++;
     g_excCount[exc & 15]++;
     GuestThread* t = g_curThread;
     if (TakeGameVector(ctx, base, exc, 0, 0)) return;
@@ -920,10 +931,8 @@ void Cpu_PauseIfRequested();
 void WPAD_PollConnections(PPCContext& ctx, uint8_t* base);   // input/wpad_hle.cpp
 std::atomic<uint64_t> g_lastIrqCheckTb{ 0 };   // last interrupt poll (RECOMP_IRQ_STALLS diagnostics)
 bool g_irqDeferred = false;   // an interrupt arrived while MSR[EE] was off
-extern bool g_diffBusy;   // cpu/diff_check.cpp: a function runs twice to compare the runs
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
 {
-    if (g_diffBusy) return;   // (the interrupt waits for the check: both runs must see the same)
     g_lastIrqCheckTb.store(Timebase_Now(), std::memory_order_relaxed);
     Cpu_PauseIfRequested();
     uint32_t taken = 0;   // interrupts delivered in this call: a stuck one shows as a storm
