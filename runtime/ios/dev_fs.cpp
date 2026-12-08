@@ -9,6 +9,7 @@
 #include "../region.h"
 #include "../install/file_names.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -177,7 +178,26 @@ class FSDevice : public IOSDevice
 public:
     FSDevice() : IOSDevice("/dev/fs") {}
 
+    // With RECOMP_IOS_TRACE: each request with the path it names and its result ("FS trace:
+    // GetAttr /title/.../GPR_NFSN -> -106"), which the generic IOS trace can't show
     IOSReply Ioctl(const IOSRequest& r) override
+    {
+        IOSReply rep = IoctlImpl(r);
+        static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+        if (trace && r.ioctl != 0x02 && r.ioctl != 0x0D && r.inAddr)
+            LOG_INFO("FS trace: ioctl {:x} {} -> {}", r.ioctl, ReadGuestString(r.inAddr + (r.ioctl == 0x03 || r.ioctl == 0x09 ? 6 : 0)), rep.value);
+        return rep;
+    }
+    IOSReply Ioctlv(const IOSRequest& r) override
+    {
+        IOSReply rep = IoctlvImpl(r);
+        static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+        if (trace && !r.in.empty())
+            LOG_INFO("FS trace: ioctlv {:x} {} -> {}", r.ioctl, ReadGuestString(r.in[0].addr), rep.value);
+        return rep;
+    }
+
+    IOSReply IoctlImpl(const IOSRequest& r)
     {
         uint32_t in = 0x80000000 | r.inAddr;
         uint32_t out = 0x80000000 | r.outAddr;
@@ -268,7 +288,7 @@ public:
         }
     }
 
-    IOSReply Ioctlv(const IOSRequest& r) override
+    IOSReply IoctlvImpl(const IOSRequest& r)
     {
         switch (r.ioctl)
         {
@@ -280,6 +300,12 @@ public:
             if (!ValidPath(path)) return { FS_EINVAL };
             fs::path hp = HostPath(path);
             std::error_code ec;
+            // A file: "invalid", not "not found", as IOS (and Dolphin's FS) answer. The SDK's
+            // NANDGetType lists a path to learn what it is: -101 means a file, -106 nothing.
+            // Need for Speed: Nitro checks its save files that way; told "not found" about the
+            // ones it had just made, it called the save corrupted (and, with a save there, it
+            // took the files for missing and wanted the whole save's 121 blocks again).
+            if (fs::is_regular_file(hp, ec)) return { FS_EINVAL };
             if (!fs::is_directory(hp, ec)) return { FS_ENOENT };
             std::vector<std::string> names;
             for (auto& e : fs::directory_iterator(hp, ec))
