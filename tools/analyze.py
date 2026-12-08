@@ -57,9 +57,6 @@ class Analyzer:
                 self.words[s.addr + i * 4] = w
         self.starts = set()
         self.starts.add(dol.entry)
-        for a in known_starts:
-            if a in self.words:
-                self.starts.add(a)
         # "bl over inline data" (a.k.a. get-PC): bl to a nearby "mflr rD" (not r0) that only that
         # bl reaches, with data words in between, gives the code the data's address in rD. It
         # is a jump within the function, not a call: Shaun White Skateboarding's protected code
@@ -67,6 +64,14 @@ class Analyzer:
         # for a call, each mflr target became a function of its own, and its return ran into
         # the data after the bl (an illegal instruction). {bl address: target}.
         self.getpc = find_getpc(self.words)
+        # Known starts, except a get-PC target: the interpreter takes such a bl for a call and
+        # notes its target as a function it ran (recomp_discovered.txt, read back as a known
+        # start). Kirby's Return to Dream Land (Dec 8 2026): 806FB050 and 806FB0BC, noted that
+        # way, split 806FB014 on the next build and its "bl 806FB050" ran into the data after it.
+        getpc_targets = set(self.getpc.values())
+        for a in known_starts:
+            if a in self.words and a not in getpc_targets:
+                self.starts.add(a)
         # (its inline data isn't code: a data word there that reads as a bl names no function)
         gap = set()
         for b, t in self.getpc.items():
@@ -245,8 +250,9 @@ class Analyzer:
 
 # Bumped when the analysis finds different function bounds than before, so existing builds
 # analyse again (tools/build_generated.py): 2 = the get-PC idiom (find_getpc); 3 = its inline
-# data isn't read for branch targets (cross_targets)
-VERSION = 3
+# data isn't read for branch targets (cross_targets); 4 = a known start (recomp_discovered.txt)
+# that is a get-PC target doesn't split its function
+VERSION = 4
 
 GETPC_MAX = 0x400   # how far a get-PC bl may jump over its inline data
 

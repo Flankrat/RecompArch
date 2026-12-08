@@ -24,8 +24,9 @@ without one, MissingColorValue).
 
 It also writes tools/data/dolphin_patches.json (--patches): the memory patches Dolphin turns
 on by default for a game ([OnFrame] patches named in [OnFrame_Enabled]), per file like the
-flags. Most are fixes for the game itself (The Hulk's frame-rate limiter, without which it
-runs uncapped). tools/stage.py applies them before recompiling (as Gecko writes, so writes
+flags, plus the few Dolphin leaves off that RecompArch turns on (ALSO_ON below). Most are
+fixes for the game itself (The Hulk's frame-rate limiter, without which it runs uncapped).
+tools/stage.py applies them before recompiling (as Gecko writes, so writes
 into the code are baked in).
 
 Dolphin is GPL-2.0-or-later; the table is used here under GPL-2.0, this project's licence.
@@ -93,6 +94,19 @@ def read_settings(path):
 
 PATCH_SIZES = {'byte': 1, 'word': 2, 'dword': 4}
 
+# Patches Dolphin offers but leaves off that RecompArch turns on too: {file stem: [patch name]}.
+# Kirby's Return to Dream Land (SUKE01/SUKJ01/SUKP01) carries MetaFortress, an anti-tamper
+# layer of self-checking code. Recompiled, one of its checks fails even though the game's
+# code in memory is byte for byte the disc's (checked Dec 8 2026: its first checksum, over
+# 8026B9EC-8027F640, matches): it then jumps to an address it computes (80176978) and the
+# game crashes in fn_806FAFC0 after the title screen. Dolphin's bypass turns its checks off
+# (8017682C is the branch to that jump, for one).
+ALSO_ON = {
+    'SUKE01': ['Bypass Metafortress'],
+    'SUKJ01': ['Bypass MetaFortress'],
+    'SUKP01': ['Bypass Metafortress'],
+}
+
 
 def read_patches(path):
     """The patches the file turns on by default: [{"name", "writes": [[addr, size, value,
@@ -120,6 +134,13 @@ def read_patches(path):
                                                   int(p[3], 16) if len(p) == 4 else None])
                     except ValueError:
                         print(f'{os.path.basename(path)}: skipped patch line {line!r}', file=sys.stderr)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    for want in ALSO_ON.get(stem, []):   # (the ones RecompArch turns on too: ALSO_ON)
+        # (by the start of the name: Dolphin's names end with their authors, "[crediar]")
+        names = [n for n in defined if n.lower().startswith(want.lower()) and defined[n]]
+        if not names:
+            print(f'{os.path.basename(path)}: no patch {want!r} to turn on (ALSO_ON)', file=sys.stderr)
+        enabled += [n for n in names if n not in enabled]
     return [{'name': n, 'writes': defined[n]} for n in enabled if defined.get(n)]
 
 
