@@ -1248,7 +1248,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         }
         break;
     }
-    if (st.canBuild || st.outdated || st.moduleDump) DrawBuild(st);
+    // (and while a build started from "Build its code again" below runs: its progress)
+    if (st.canBuild || st.outdated || st.moduleDump || (st.build.running && st.build.kind == GameBuildState::Kind::Code))
+        DrawBuild(st);
     else if (!st.releaseError.empty()) ImGui::TextColored(red, "%s", st.releaseError.c_str());
     // the files the last build kept (about 1 GB for Brawl): a rebuild (code mods, an update)
     // takes seconds with them, a few minutes without; the player may want the space back
@@ -1318,7 +1320,31 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::BeginDisabled(st.status == DataStatus::Missing);
     if (ImGui::Button("Check all game files")) StartVerify(st);
     ImGui::EndDisabled();
+    // building the game's code again whenever it is installed, not only when the program
+    // says the build is outdated: the "Build it again" button above shows only then, so a
+    // game whose build the program took for up to date (an experimental one, whose stamp it
+    // couldn't check before) had no way to be built again here (the user)
+    if (const GameRelease* rel = st.status == DataStatus::Ok ? Release_Find(Release_InstalledId(st.data)) : nullptr;
+        rel && rel->gameInfo && !Game_IsExternal(rel->gameInfo) && !(st.canBuild || st.outdated || st.moduleDump))
+    {
+        ImGui::SameLine();
+        std::string why;
+        bool can = GameBuild_Available(why) && !BuildQueue_Active();
+        ImGui::BeginDisabled(!can);
+        if (ImGui::Button("Build its code again"))
+        {
+            std::string error;
+            if (GameBuild_Start(*rel->gameInfo, error, ModsUI_CodeMods())) st.buildResult.clear();
+            else st.buildResult = error;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(can ? "Builds the game's code from your installed disc again (a few minutes; nothing is downloaded)."
+                                  : BuildQueue_Active() ? "Build all games is running." : why.c_str());
+    }
     ImGui::EndDisabled();
+    if (!st.buildResult.empty() && !(st.canBuild || st.outdated || st.moduleDump))
+        ImGui::TextColored(ImVec4(0.90f, 0.40f, 0.30f, 1), "The build didn't work: %s", st.buildResult.c_str());
     if (st.verifying)
     {
         uint64_t total = st.verify.total ? st.verify.total.load() : 1;
