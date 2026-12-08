@@ -228,8 +228,11 @@ void USBV5ResourceManager::OnDeviceChange(const ChangeEvent event,
       if (interface.bAlternateSetting != 0)
         continue;
 
-      auto it = std::ranges::find_if(m_usbv5_devices | std::views::reverse,
-                                     [](const USBV5Device& entry) { return !entry.in_use; });
+      // (the last free entry, searched from the end; plain reverse iterators rather than
+      // "| std::views::reverse", which clang can't compile against GCC 13's libstdc++: the CI's
+      // Ubuntu 22.04 build failed on this line from Dec 7 2026)
+      auto it = std::find_if(m_usbv5_devices.rbegin(), m_usbv5_devices.rend(),
+                             [](const USBV5Device& entry) { return !entry.in_use; });
       if (it == m_usbv5_devices.rend())
         return;
 
