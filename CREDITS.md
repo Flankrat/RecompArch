@@ -66,7 +66,10 @@ and licence header instead.
 
 - **[GameTDB](https://www.gametdb.com)**: the hub's box art (View > Box art) is the cover scans
   from art.gametdb.com, downloaded by the hub as Dolphin's "Download Game Covers from
-  GameTDB.com" does (the same address scheme; nothing is shipped with the program). Thank you
+  GameTDB.com" does (the same address scheme, the disc's own game ID and Dolphin's choice of
+  cover region from the disc's region and the language setting; a custom cover next to the disc
+  image, `<image name>.cover.png` or `cover.png`, is used first, as in Dolphin's game list;
+  nothing is shipped with the program). Thank you
   to GameTDB and the people who scan and upload the covers.
 
 ## Sponsors

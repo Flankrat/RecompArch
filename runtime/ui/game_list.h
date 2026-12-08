@@ -27,6 +27,11 @@ struct GameListEntry
     bool ready = false;             // its code (or program) is built: Play should work
     bool unplayable = false;        // not installed: an Xbox disc no recipe knows, which can't be installed or tried
     std::string icon;               // "file:<path>" of its picture (made from the disc when its code was built), or ""
+    // box art, as Dolphin finds it (covers.h): the disc's own game ID from its header (GameTDB's
+    // ID: R8PE01 for a revision we call R8PEV1, RSBE01 for Project+), and a custom cover next to
+    // the disc image (Dolphin's "<image name>.cover.png" or "cover.png"), "" if none
+    std::string coverId;
+    std::filesystem::path customCover;
 };
 
 enum class GameListView { List, Grid };

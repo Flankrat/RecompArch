@@ -5,7 +5,7 @@
 #include "../cpu/game_dll.h"
 #include "../external.h"
 #include "../install/releases.h"
-#include "../install/local_games.h"
+#include "../install/install.h"
 #include "ui_image.h"
 #include "library.h"
 #include "game_art.h"
@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <fstream>
 
 // a file name as UTF-8 for the list (path::string() can throw on Windows for a name the
 // system's code page can't hold)
@@ -33,14 +34,39 @@ static std::string PictureOf(const GameListEntry& e)
 {
     if (g_config.gameCovers && (e.console == "GameCube" || e.console == "Wii"))
     {
-        // another revision of a supported disc has an ID of our own (R8PEV1, local_games.h)
-        // that GameTDB doesn't know: its cover is the disc's, under the supported release's ID
-        std::string id = e.id;
-        if (e.release && e.release->gameInfo)
-            if (const GameRelease* base = LocalGames_VariantBase(*e.release->gameInfo)) id = base->gameId;
-        if (std::string c = Covers_Url(id); !c.empty()) return c;
+        // as Dolphin's game list: a custom cover first, then GameTDB's under the disc's own ID
+        if (!e.customCover.empty()) return "file:" + Utf8Name(e.customCover);
+        if (std::string c = Covers_Url(e.coverId); !c.empty()) return c;
     }
     return e.icon;
+}
+
+// The disc's own game ID (Dolphin's GetGameTDBID: the header's first six characters), from the
+// header the installer keeps (install.cpp: disc/header.bin), else sys/boot.bin (the same
+// header's start, in every GameCube and Wii install); "" if neither is there
+static std::string DiscIdOf(const std::filesystem::path& install)
+{
+    for (const char* file : { "disc/header.bin", "sys/boot.bin" })
+    {
+        char id[6] = {};
+        std::ifstream f(install / file, std::ios::binary);
+        if (!f.read(id, 6)) continue;
+        if (std::all_of(id, id + 6, [](char c) { return std::isalnum((unsigned char)c) != 0; })) return std::string(id, 6);
+    }
+    return {};
+}
+
+// A cover the player put next to the disc image, as Dolphin's GameFile::CustomCoverChanged:
+// "<image name without its extension>.cover.png", else "cover.png" in the image's folder
+static std::filesystem::path CustomCoverOf(const std::filesystem::path& image)
+{
+    if (image.empty()) return {};
+    std::error_code ec;
+    std::filesystem::path own = image.parent_path() / (image.stem().native() + std::filesystem::path(".cover.png").native());
+    if (std::filesystem::is_regular_file(own, ec)) return own;
+    std::filesystem::path folder = image.parent_path() / "cover.png";
+    if (std::filesystem::is_regular_file(folder, ec)) return folder;
+    return {};
 }
 
 namespace fs = std::filesystem;
@@ -212,6 +238,10 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         }
         // not built yet: the disc's own banner (GameCube), made once from the installed files
         if (e.icon.empty() && GameArt_FromInstall(e.id, p)) e.icon = GameArt_Url(e.id);
+        // box art: the disc's ID, and a custom cover next to the image it was installed from
+        e.coverId = DiscIdOf(p);
+        if (e.coverId.empty()) e.coverId = e.id;
+        e.customCover = CustomCoverOf(Install_SourceImage(p));
         out.push_back(std::move(e));
     }
     // the game folders' images of games not installed (one line per game ID: the first image)
@@ -236,6 +266,8 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.experimental = !g && !e.unplayable && !TestedFunctional(e.id);
         e.status = e.unplayable ? "Not supported" : "Not installed";
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
+        e.coverId = e.id;             // (read from the image's header: Install_GameId)
+        e.customCover = CustomCoverOf(img.path);
         out.push_back(std::move(e));
     }
     return out;

@@ -37,24 +37,34 @@ std::string Utf8(const fs::path& p)
     return std::string(u.begin(), u.end());
 }
 
-// GameTDB's cover folders by language/region, as Dolphin picks them from the disc ID's region
-// letter (the 4th): the release's own first, then English and US (most scans are there)
+// GameTDB's cover folder, as Dolphin's SConfig::GetGameTDBImageRegionCode picks it from the
+// disc's region (here from its country letter, the ID's 4th, as Dolphin's
+// CountryCodeToRegion does): NTSC-J "JA" ("ZH" for a Taiwanese disc, 'W'), NTSC-U "US",
+// NTSC-K "KO", and PAL by the language setting (Options > Configuration: German "DE", French
+// "FR", Spanish "ES", Italian "IT", Dutch "NL", anything else "EN"). Then, unlike Dolphin,
+// English and US too, where most scans are, rather than no cover at all.
 std::vector<std::string> Regions(const std::string& id)
 {
     std::vector<std::string> out;
     char r = id.size() > 3 ? id[3] : 'E';
+    bool wii = !id.empty() && (id[0] == 'R' || id[0] == 'S');
     switch (r)
     {
-    case 'E': out = { "US" }; break;
     case 'J': out = { "JA" }; break;
-    case 'K': out = { "KO" }; break;
     case 'W': out = { "ZH" }; break;
-    case 'D': out = { "DE" }; break;
-    case 'F': out = { "FR" }; break;
-    case 'S': out = { "ES" }; break;
-    case 'I': out = { "IT" }; break;
-    case 'H': out = { "NL" }; break;
-    default: break;   // P, X, Y, Z, U: PAL, English first
+    case 'E': case 'N': case 'B': out = { "US" }; break;
+    // (no NTSC-K on GameCube: Dolphin counts these GameCube discs as NTSC-J)
+    case 'K': case 'Q': case 'T': out = { wii ? "KO" : "JA" }; break;
+    case 'D': case 'F': case 'H': case 'I': case 'L': case 'M': case 'P': case 'R': case 'S': case 'U': case 'V':
+    case 'X': case 'Y': case 'Z':
+    {
+        // PAL: the language the game is set to (config.h language, Wii IPL.LNG numbering)
+        static const char* const kPal[] = { "EN", "EN", "DE", "FR", "ES", "IT", "NL" };
+        int lang = g_config.language;
+        out = { lang >= 0 && lang < 7 ? kPal[lang] : "EN" };
+        break;
+    }
+    default: break;   // an unknown region: "EN", as Dolphin's
     }
     for (const char* f : { "EN", "US" })
         if (std::find(out.begin(), out.end(), f) == out.end()) out.push_back(f);
