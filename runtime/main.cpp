@@ -154,6 +154,10 @@ static void RunGame()
     Threads_RunMain(entry);
 }
 
+// --play: the hub plays the game --data names at once and closes with it (ui/launcher.cpp, which
+// reads it; defined here because the Android app builds no launcher)
+bool g_hubPlay = false;
+
 #ifdef __ANDROID__
 // (Android: the app calls this on its game thread, platform/android/jni.cpp NativeLibrary.runGame)
 int RecompArch_Main(int argc, char** argv)
@@ -265,7 +269,7 @@ int main(int argc, char** argv)
         else if (a == "--single-core") singleCore = true;
         else if (a == "--skip-launcher") skipLauncher = true;
         // the hub plays the game --data names at once and closes with it (ui/launcher.cpp)
-        else if (a == "--play") { extern bool g_hubPlay; g_hubPlay = true; }
+        else if (a == "--play") g_hubPlay = true;
         // played for the hub, which stays open beside it and talks to it (hub_link.h)
         // (no error boxes there: a crash or fatal error ends the game process at once and the
         // hub, which saw it end, offers the report it wrote. A box from the game process could

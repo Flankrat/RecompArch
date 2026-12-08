@@ -2742,7 +2742,8 @@ void DrawStatusBar(State& st)
 // the game ends, so a shortcut to it plays one game (Add to Steam, Game > Add to Steam; a
 // desktop shortcut), as Dolphin's `-b -e <game>` does. A game that can't play yet (not built,
 // built by another version, damaged) leaves the hub open at it, where it says why.
-bool g_hubPlay = false;
+// (defined in main.cpp, which every platform builds; the Android app has no launcher)
+extern bool g_hubPlay;
 static bool s_quitWhenGameEnds = false;
 
 bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::path& installDest)
