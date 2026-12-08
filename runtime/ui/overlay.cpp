@@ -89,7 +89,20 @@ void Overlay_Render(float w, float h)
     // while, then fades; the oldest go when more than four are up
     uint64_t now = Platform_TickMs();
     std::string interp;
-    if (Discovered_TakeNotice(interp)) s_shown.push_back({ { NoticeKind::Warning, "Interpreter fallback", interp }, now + kNoticeMs });
+    // one interpreter notice at most: a newer fallback refreshes the one shown (its text, its
+    // time) instead of stacking another. A game that keeps falling back filled all four places
+    // with them (the user)
+    if (Discovered_TakeNotice(interp))
+    {
+        auto it = std::find_if(s_shown.begin(), s_shown.end(), [](const Shown& x) { return x.notice.title == "Interpreter fallback"; });
+        if (it != s_shown.end())
+        {
+            it->notice.text = interp;
+            it->until = now + kNoticeMs;
+        }
+        else
+            s_shown.push_back({ { NoticeKind::Warning, "Interpreter fallback", interp }, now + kNoticeMs });
+    }
     for (Notice n; Notice_Take(n);) s_shown.push_back({ std::move(n), now + kNoticeMs });
     std::erase_if(s_shown, [&](Shown& x) {
         if (x.until > now) return false;
