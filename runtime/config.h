@@ -237,6 +237,11 @@ struct Config
 };
 
 extern Config g_config;
+// A hidden run (--hidden: the probe after a game's first build, tools/new_game.py): no window
+// shown, no sound, nothing but its script's input (no real controllers, Wii Remotes, GameCube
+// adapter, GBA links or DSU), and the settings are never written (Config_Load applies this
+// over every file it reads)
+extern bool g_hiddenRun;
 
 extern const char* const kControllerTypes[8];   // config.ini names of Config::controllerType
 extern const char* const kBindActions[12];

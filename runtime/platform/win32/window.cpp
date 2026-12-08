@@ -234,7 +234,9 @@ static void WindowThread(WindowParams* p)
     }
     else
     {
-        s_hwnd = CreateWindowW(AppInfo::kNameW, title.c_str(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
+        // (a hidden run, config.h g_hiddenRun: never shown; the game still draws into it)
+        s_hwnd = CreateWindowW(AppInfo::kNameW, title.c_str(), WS_OVERLAPPEDWINDOW | (g_hiddenRun ? 0 : WS_VISIBLE),
+                               CW_USEDEFAULT, CW_USEDEFAULT,
                                r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
         if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);
     }

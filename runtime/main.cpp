@@ -166,6 +166,17 @@ int main(int argc, char** argv)
     // prompt; developers who want to watch it live ask for one)
     for (int i = 1; i < argc; i++)
         if (std::string(argv[i]) == "--console") Platform_OpenConsole();
+    // --hidden: a run nobody should see or hear (the probe after a game's first build,
+    // tools/new_game.py): set before the settings are read, which it changes for itself
+    // (config.h g_hiddenRun); no sound (the window: platform/*/window.cpp)
+    for (int i = 1; i < argc; i++)
+        if (std::string(argv[i]) == "--hidden")
+        {
+            g_hiddenRun = true;
+            g_noMessageBox = true;
+            extern bool g_audioMute;
+            g_audioMute = true;
+        }
     // packaging: fill the shader cache that ships with the exe (no window, no game data)
     if (argc == 3 && std::string(argv[1]) == "--precompile-shaders")
     {
@@ -245,6 +256,7 @@ int main(int argc, char** argv)
         else if (a == "--watch" && i + 1 < argc) watchAddr = (uint32_t)strtoul(argv[++i], nullptr, 16);
         else if (a == "--capture" && i + 1 < argc) { extern uint32_t g_captureFrame; g_captureFrame = (uint32_t)atoi(argv[++i]); }
         else if (a == "--nobox") g_noMessageBox = true;
+        else if (a == "--hidden") {}   // (read above, before the settings)
         else if (a == "--test-crash") s_testCrash = true;   // crashes after boot: tests the crash reports
         // crashes N seconds into the game (from another thread): a report with the game's
         // call chain in it, to check the reports' function names
@@ -423,13 +435,15 @@ int main(int argc, char** argv)
     s_watchAddr = watchAddr;
     s_profStart = profStart;
     s_profDur = profDur;
-    { extern void Hotkeys_Start(const std::string&); Hotkeys_Start(gameId); }   // input/hotkeys.h
+    // (a hidden run takes no hotkeys: nobody is playing it)
+    if (!g_hiddenRun) { extern void Hotkeys_Start(const std::string&); Hotkeys_Start(gameId); }   // input/hotkeys.h
     if (hubChild) { extern void HubLink_Start(); HubLink_Start(); }
 #ifdef __ANDROID__
     { extern void HubLink_Init(); HubLink_Init(); }   // (the app's game menu changes settings: hub_link.h)
 #endif
     // the GameCube Controller Adapter for Wii U, if one is (or gets) plugged in (input/gc_adapter.h)
-    { extern void GcAdapter_Start(); GcAdapter_Start(); }
+    // (not in a hidden run: the adapter stays the hub's / the player's)
+    if (!g_hiddenRun) { extern void GcAdapter_Start(); GcAdapter_Start(); }
     // DSU motion servers, if on (input/dsu_client.h)
     { void DsuClient_Configure(bool, const std::string&); DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers); }
     Platform_RunGame(RunGame);

@@ -57,7 +57,9 @@ static void CreateOnMain(void* userdata)
     }
     s_window = SDL_CreateWindow(title.c_str(), p->width, p->height,
                                 SDL_WINDOW_RESIZABLE | (s_openGL ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN) |
-                                    SDL_WINDOW_HIGH_PIXEL_DENSITY | (p->fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
+                                    SDL_WINDOW_HIGH_PIXEL_DENSITY | (p->fullscreen ? SDL_WINDOW_FULLSCREEN : 0) |
+                                    // (a hidden run, config.h g_hiddenRun: never shown)
+                                    (g_hiddenRun ? SDL_WINDOW_HIDDEN : 0));
     if (!s_window)
     {
         LOG_ERROR("SDL_CreateWindow failed ({})", SDL_GetError());

@@ -14,6 +14,7 @@
 #include <vector>
 
 Config g_config;
+bool g_hiddenRun = false;
 static std::string s_path;
 // layered settings (Config_UseLayered): the global settings and their file
 static bool s_layered = false;
@@ -339,7 +340,8 @@ static std::string LayeredText(const Config& game, const Config& global)
 
 bool Config_Save()
 {
-    if (s_path.empty()) return false;
+    // (a hidden run changed settings for itself only: Config_Load)
+    if (s_path.empty() || g_hiddenRun) return false;
     // write-then-rename so a crash never leaves a truncated file
     std::string tmp = s_path + ".tmp";
     FILE* f = fopen(tmp.c_str(), "wb");
@@ -433,6 +435,17 @@ void Config_Load(const std::string& path)
     ParseFile(path, g_config);
     if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = version;
     if (MigrateSettings(g_config, gameOnly)) Config_Save();
+    if (g_hiddenRun)
+    {
+        // a hidden run: every port left to the game (its script plays it), nothing real
+        // connected or looked for, no window above others, not fullscreen (never written back:
+        // Config_Save)
+        for (int i = 0; i < 4; i++) g_config.controllerType[i] = g_config.wiimoteType[i] = 0;
+        g_config.wiimoteScan = false;
+        g_config.dsuEnabled = false;
+        g_config.fullscreen = false;
+        g_config.keepOnTop = false;
+    }
 }
 
 bool Config_ReadInUse(Config& out)

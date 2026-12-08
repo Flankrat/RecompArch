@@ -33,8 +33,8 @@ without the same code), "????????" (a required one not found: tools/game_addrs.p
 until it is filled in) and commented "possible" ones. Then:
   RECOMP_GAME=<SHORT> python tools/build_generated.py, and build -DRECOMP_GAMES=<SHORT>.
 
---probe: after the first build, runs the program for 20 seconds (--seconds), minimized and
-muted, with an empty save folder, pressing A now and then, and reads its log: code modules
+--probe: after the first build, runs the program for 20 seconds (--seconds), hidden (no
+window, no sound, no real controllers: the program's --hidden), with an empty save folder, pressing A now and then, and reads its log: code modules
 the game links soon after it starts are added to the recipe (many at one place as with
 --modules; one through the memory dump the program saves by itself), interpreted code and
 crash reports are listed, and tools/build_generated.py is run when something changed (then
@@ -503,9 +503,12 @@ def probe(args):
         os.remove(log)   # (this run's own log, made again)
     reports_dir = os.path.join(exe_dir, 'crash_reports')
     before = set(os.listdir(reports_dir)) if os.path.isdir(reports_dir) else set()
-    cmd = [exe, '--nobox', '--skip-launcher', '--mute', '--scale', '1', '--nand', nand, '--data', data, '--tas', tas,
-           '--log', log]
-    print(f'running {exe} for {seconds} s (minimized, muted, its own empty save folder)', flush=True)
+    # --hidden: no window shown, no sound, only the script's input (no real controllers or Wii
+    # Remotes taken from the player), settings never written: a player who builds a game from
+    # the launcher shouldn't see, hear or play this run (runtime/config.h g_hiddenRun)
+    cmd = [exe, '--hidden', '--nobox', '--skip-launcher', '--mute', '--scale', '1', '--nand', nand, '--data', data,
+           '--tas', tas, '--log', log]
+    print(f'running {exe} for {seconds} s (hidden, muted, its own empty save folder)', flush=True)
     kw = {}
     if os.name == 'nt':
         si = subprocess.STARTUPINFO()
