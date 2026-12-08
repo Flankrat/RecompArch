@@ -137,9 +137,27 @@ PPC_OVERRIDE(PADRead)
         PadStatus_Fill(pad, connected, raw);
         // a port the player mapped (Options > Controllers) reads through its mapping
         if (connected) GcMapping_Override(chan, raw);
+        // no analog A/B, as the SDK's PADRead hands them over in the controller's standard
+        // mode (PAD_MODE_3, which games keep): it sends the triggers and C-stick in full and no
+        // A/B pressure, and the PAD library's status-making for that mode writes 0 for both. A
+        // standard controller has no pressure-sensitive A/B anyway. Dolphin's GCPad sets them
+        // to 0xFF, but its SI device drops them in mode 3 (hw/si.cpp GetData does the same for
+        // a game that reads the hardware). Teen Titans ignored B while analog B was 0xFF.
+        raw[PADST_ANALOG_A] = raw[PADST_ANALOG_B] = 0;
         if (st)
             for (uint32_t i = 0; i < PADST_SIZE; i++) Write8(st + chan * PADST_SIZE + i, raw[i]);
         if (connected) answered |= 0x80000000u >> chan;
+        // test aid: RECOMP_LOGPAD=1 logs each port's buttons whenever they change (what the
+        // game is given; compare with what it does)
+        static const bool logPad = getenv("RECOMP_LOGPAD") != nullptr;
+        static uint16_t last[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+        uint16_t buttons = (uint16_t)(raw[PADST_BUTTON] << 8 | raw[PADST_BUTTON + 1]);
+        if (logPad && connected && buttons != last[chan])
+        {
+            last[chan] = buttons;
+            LOG_INFO("PAD {}: buttons {:04x}, analog A {} B {} (status at {:08x}, lr {:08x})", chan + 1, buttons,
+                     raw[PADST_ANALOG_A], raw[PADST_ANALOG_B], st, (uint32_t)ctx.lr);
+        }
     }
     ctx.r[3] = answered;
 }
