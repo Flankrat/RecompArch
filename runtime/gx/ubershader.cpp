@@ -375,7 +375,8 @@ int ipick4(int4 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z :
 int ipick3(int3 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
 int4 sampleTex(uint m, int2 uv)
 {
-    float2 c = float2(uv) / (128.0 * float2(texDim[m].xy));
+    // (+0.5: a coordinate on a texel's edge stays in that texel; shadergen.cpp sampleTex)
+    float2 c = (float2(uv) + 0.5) / (128.0 * float2(texDim[m].xy));
     float4 r;
     switch (m)
     {

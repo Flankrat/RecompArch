@@ -543,7 +543,13 @@ int idot(int4 a, int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
     if (manual) W(s, kManualSampling);
     else W(s, R"(int4 sampleTex(uint m, int2 uv)
 {
-    float2 c = float2(uv) / (128.0 * float2(texDim[m].xy));
+    // (+0.5: half of the hardware's 1/128 texel step, so a coordinate on a texel's left or
+    // top edge (a whole texel, uv = 128k) stays inside texel k. Hardware takes texel uv >> 7
+    // exactly; the host divides in floats and may land a hair short of k, then snaps it down
+    // to texel k - 1. Movies that remap linear planes into tiled textures through indirect
+    // tables (Need for Speed: Nitro) sample every texel at its edge, and the miss there is the
+    // last column of the tile before: a stripe at column 0 of every 8-texel tile.)
+    float2 c = (float2(uv) + 0.5) / (128.0 * float2(texDim[m].xy));
     float4 r;
     switch (m)
     {
