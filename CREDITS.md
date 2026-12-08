@@ -31,6 +31,7 @@ and licence header instead.
   | `runtime/gx/shadergen.cpp` | `VideoCommon/PixelShaderGen.cpp`, `VertexShaderGen.cpp`, `LightingShaderGen.cpp` | follows: TEV, lighting and fog formulas |
   | `runtime/gx/ubershader.cpp` | `VideoCommon/UberShaderPixel.cpp`, `UberShaderVertex.cpp`, `UberShaderCommon.cpp`; `ShaderCache.cpp` (hybrid mode) | follows: ubershaders reading the GX state from constants, and drawing with them while specialized shaders compile (Dolphin's Hybrid / Exclusive Ubershaders) |
   | `runtime/gx/fifo_record.cpp` | `Core/FifoPlayer/FifoRecorder.cpp`, `FifoPlayer.cpp` (`LoadRegisters`) | follows: recording the command stream with the GP state and the RAM it reads, and putting the registers back through the GP (but the ones that start something) before playing it; the file format is RecompArch's own |
+  | `tools/regress.py` | [FifoCI](https://github.com/dolphin-emu/fifoci) | idea only: replaying recordings with each build and showing the frames that changed (run locally here; no code from it) |
   | `runtime/gx/renderer.cpp` (texture coordinate scale) | `VideoCommon/PixelShaderManager.cpp` (`SetTexCoordChanged`), `BPMemory.h` (`TCInfo`) | follows: the SU_SSIZE/SU_TSIZE scale per texture coordinate |
   | `runtime/hw/vi.cpp` | `Core/HW/VideoInterface.cpp` | follows: beam timing and display interrupts |
   | `runtime/audio/stream_adpcm.cpp`, `.h` | `Core/HW/StreamADPCM.cpp`, `StreamADPCM.h` | ported (the disc-streamed audio's ADPCM decoder) |

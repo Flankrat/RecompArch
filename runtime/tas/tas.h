@@ -11,6 +11,8 @@ struct GamepadState;
 // never changed. See docs/tas.md for the script language.
 void Tas_Load(const char* path);
 void Tas_SetTelemetry(const char* csvPath);
+// --tas-out <dir>: where `shot` and `dump` write (<dir>/shots, <dir>/dumps); default the exe's folder
+void Tas_SetOutDir(const char* dir);
 bool Tas_Active();
 // Fills a player's input while a script runs (guest thread). Returns false when no
 // script is loaded.

@@ -67,6 +67,9 @@
 - [x] ...and cube map / 2D array textures (samplerCube / sampler2DArray samplers, from .dds
       files with their faces or layers; magenta placeholders of each kind), on D3D11, Vulkan and
       OpenGL
+- [x] Local regression runner (tools/regress.py): TAS scripts and FIFO recordings played
+      with a build, their pictures compared with a baseline (report with the changed pixels),
+      suites of tests; `--tas-out` for per-run shot folders
 
 ## To revisit
 

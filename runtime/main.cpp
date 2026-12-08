@@ -284,6 +284,7 @@ int main(int argc, char** argv)
         else if (a == "--input-script" && i + 1 < argc) { extern void Gamepad_LoadScript(const char*); Gamepad_LoadScript(argv[++i]); }
         else if (a == "--tas" && i + 1 < argc) { extern void Tas_Load(const char*); Tas_Load(argv[++i]); }
         else if (a == "--telemetry" && i + 1 < argc) { extern void Tas_SetTelemetry(const char*); Tas_SetTelemetry(argv[++i]); }
+        else if (a == "--tas-out" && i + 1 < argc) { extern void Tas_SetOutDir(const char*); Tas_SetOutDir(argv[++i]); }
         else if (a == "--nand" && i + 1 < argc) nandDir = argv[++i];
         else if (a == "--log" && i + 1 < argc) i++;   // (read before the log was opened)
         else if (a == "--mods" && i + 1 < argc) Mods_SetDirOverride(argv[++i]);

@@ -581,11 +581,21 @@ void Tas_Load(const char* path)
         FATAL("TAS: cannot load {}: {}", p.string(), e.what());
     }
     s_active = true;
-    s_outDir = Platform_UserDir();   // the exe directory on Windows
+    // the exe directory on Windows, unless --tas-out named another (Tas_SetOutDir)
+    if (s_outDir.empty()) s_outDir = Platform_UserDir();
     LOG_INFO("TAS: loaded {} ({} commands, {} watches)", p.string(), s_cmds.size(), s_watches.size());
 }
 
 void Tas_SetTelemetry(const char* csvPath) { s_csvPath = csvPath; }
+
+// --tas-out: shots and dumps go to <dir>/shots and <dir>/dumps instead of the exe's folder
+// (tools/regress.py gives each run a folder of its own, so runs never see each other's shots)
+void Tas_SetOutDir(const char* dir)
+{
+    std::error_code ec;
+    s_outDir = std::filesystem::absolute(dir, ec);   // (as Tas_Load takes its script's path)
+    if (ec) s_outDir = dir;
+}
 
 bool Tas_Active() { return s_active; }
 

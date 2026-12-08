@@ -30,6 +30,10 @@ as the renderer can, and `--shots <n>` saves every nth frame as `shot_*.bmp`. Th
 settings (backend, internal resolution, shader compilation mode) are the program's own, so a
 recording made with one setting can be played with another.
 
+To check a renderer change against recordings automatically, `tools/regress.py fifo --exe
+<program> --rec <file or folder>` plays each one and compares every 30th frame with the
+pictures the last good build made (see [tas.md](tas.md#regression-runs)).
+
 ## What a recording holds
 
 The graphics chip's state when the recording started (its registers and palette memory),

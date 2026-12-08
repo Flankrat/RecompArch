@@ -21,10 +21,33 @@ own `nand/` is never used), starts the game minimized and collects `out/tas/<tag
 and `<tag>.csv`. By default runs are low impact: muted, 1x internal resolution,
 below-normal priority (`-Full` uses the real settings). Game options for scripted runs:
 `--tas <script> --telemetry <csv> --nand <dir> --mute --scale <n>` (and `--mods <dir>` to load mods
-from another folder).
+from another folder, `--tas-out <dir>` to write `shot` and `dump` files to `<dir>/shots` and
+`<dir>/dumps` instead of the program's folder).
 
 Test saves: `out/tasnand/base` (early progress) and `out/tasnand/full` (community PAL
 99% save, every mission unlocked).
+
+## Regression runs
+
+`tools/regress.py` plays TAS scripts (and FIFO recordings, see [fifo.md](fifo.md)) with a build
+and compares their `shot` pictures with the ones a known-good build made, like Dolphin's FifoCI
+but on your own computer (the pictures never leave it):
+
+```
+python tools/regress.py tas --exe build/dev-hub/out/RecompArch.exe \
+    --data build/dev-hub/out/games/Melee/game/GALE01 --script my_menus.tas
+python tools/regress.py suite my_suite.json        # several tests at once, after a rebuild
+```
+
+The first run of a test makes its baseline (`--update` makes a new one); later runs report,
+per picture, how many pixels changed and where (`<work>/<test>/report.html`, with the
+baseline, the new picture and the changed pixels in red side by side). Exit code 0: all
+passed, 1: something changed beyond `--tolerance` (percent of pixels; default 0.5 for TAS
+scripts, 0 for FIFO recordings), 2: a test couldn't run. A FIFO recording plays exactly the
+same every time, so it is the better test of the renderer; a game played by a script isn't
+frame-exact from run to run, so take its pictures where the screen holds still (a still menu,
+a paused game: Melee's title screen background moves, and its attract-mode demo picks a
+random stage), and put `wait 1` between the last `shot` and `quit`. `python tools/regress.py -h` has the suite file's format and every option.
 
 ## Script language
 
@@ -44,7 +67,7 @@ guest time.
 | `check COND [msg TEXT]` | log PASS/FAIL without waiting |
 | `repeat N` ... `end` | loop |
 | `log TEXT` | log line and telemetry marker |
-| `shot NAME` | screenshot to `out/shots/NAME.bmp` |
+| `shot NAME` | screenshot to `shots/NAME.bmp` (next to the program, or in `--tas-out`'s folder) |
 | `dump NAME` | MEM1/MEM2 to `out/dumps/NAME.mem1/.mem2` |
 | `calls NAME` / `calls -` | write call counts since the last `calls` to `out/dumps/NAME.calls` / reset (call-counting build only) |
 | `watch NAME TYPE EXPR` | telemetry column (sampled once per presented frame) |
