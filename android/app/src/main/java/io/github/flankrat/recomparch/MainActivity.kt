@@ -46,7 +46,9 @@ class MainActivity : AppCompatActivity() {
     /** One installed release (NativeLibrary.listGames' row). */
     private data class Game(val data: String, val folder: String, val id: String, val title: String,
                             val release: String, val codePath: String, val hasCode: Boolean, val experimental: Boolean,
-                            val modsUnbuilt: Boolean)
+                            val modsUnbuilt: Boolean,
+                            /** An experimental game we have tried: plays / runs / problem, else "" (and that in words) */
+                            val tested: String = "", val testedText: String = "")
 
     private lateinit var list: LinearLayout
     private val ui = Handler(Looper.getMainLooper())
@@ -268,7 +270,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun games(): List<Game> = NativeLibrary.listGames().mapNotNull { row ->
         val f = row.split('\t')
-        if (f.size < 7) null else Game(f[0], f[1], f[2], f[3], f[4], f[5], f[6] == "1", f.getOrNull(7) == "1", f.getOrNull(8) == "1")
+        if (f.size < 7) null else Game(f[0], f[1], f[2], f[3], f[4], f[5], f[6] == "1", f.getOrNull(7) == "1", f.getOrNull(8) == "1",
+                                  f.getOrNull(9) ?: "", f.getOrNull(10) ?: "")
     }
 
     private var discs: List<Library.Disc> = emptyList()   // the game folders, as last searched
@@ -381,10 +384,17 @@ class MainActivity : AppCompatActivity() {
         })
         box.addView(TextView(this).apply {
             // the status the desktop hub's game list shows (ui/game_list.cpp): Not built yet,
-            // Experimental (a game nobody has tested yet), or Functional
-            val status = getString(when { !g.hasCode -> R.string.status_not_built; g.experimental -> R.string.experimental
+            // Experimental (a game nobody has played yet), or Functional (also an experimental
+            // game we have played: the tested-games list, install/tested_games.h)
+            val status = getString(when { !g.hasCode -> R.string.status_not_built
+                                          g.experimental && g.tested != "plays" -> R.string.experimental
                                           else -> R.string.status_functional })
             text = "${g.release} · ${g.id} · $status"
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+        })
+        // an experimental game we have tried: what we saw, before it is built (as the hub shows it)
+        if (g.experimental && g.testedText.isNotEmpty() && !g.hasCode) box.addView(TextView(this).apply {
+            text = g.testedText
             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
         })
         // The buttons go under the picture and title, across the whole card, a few to a row,

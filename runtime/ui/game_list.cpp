@@ -96,27 +96,8 @@ bool TestedFunctional(const std::string& id)
 
 bool GameList_TestedFunctional(const std::string& id)
 {
-    static const char* const kIds[] = {
-        "GSWE64", "GLRE64",   // Star Wars Rogue Squadron II: Rogue Leader, III: Rebel Strike
-        "GXXE01",             // Pokemon XD: Gale of Darkness
-        "GFZE01",             // F-Zero GX
-        "GF7E01",             // Star Fox Assault
-        "G9SE8P",             // Sonic Heroes
-        "GS8E7D",             // Spyro: Enter the Dragonfly
-        "GK2E52",             // Spider-Man 2
-        "GOWE69",             // Need for Speed: Most Wanted
-        "G3FE69",             // TimeSplitters: Future Perfect
-        "GSXE64",             // Star Wars: The Clone Wars
-        "GMXE70",             // Enter the Matrix
-        "GD6EB2",             // Digimon Rumble Arena 2
-        "GZEE70",             // Dragon Ball Z: Sagas
-        "GBME7F",             // Batman: Dark Tomorrow
-        "GQCE52",             // Call of Duty 2: Big Red One
-        "GSAE01",             // Star Fox Adventures
-    };
-    for (const char* k : kIds)
-        if (id == k) return true;
-    return false;
+    const TestedGame* t = TestedGames_Find(id);
+    return t && t->status == TestedStatus::Plays;
 }
 
 namespace
@@ -222,6 +203,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
             e.ready = fs::exists(GameDll_Path(*g), ec);
             // built: Functional (every recipe game, and the experimental ones we tested), else
             // Experimental (a disc nobody has tried yet)
+            if (g->experimental) e.tested = TestedGames_Find(e.id);
             if (e.experimental && TestedFunctional(e.id)) e.experimental = false;
             e.status = !e.ready ? "Not built yet" : e.experimental ? "Experimental" : "Functional";
             // played through from start to end: Sonic and the Black Knight, which this project
@@ -271,6 +253,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         // ID, Install_GameId) can't: only the Xbox games with a recipe have a program
         e.unplayable = !g && e.id.size() == 8;
         e.experimental = !g && !e.unplayable && !TestedFunctional(e.id);
+        if (!g) e.tested = TestedGames_Find(e.id);
         e.status = e.unplayable ? "Not supported" : "Not installed";
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         e.coverId = e.id;             // (read from the image's header: Install_GameId)
@@ -382,6 +365,8 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             midText([&] { ImGui::TextDisabled("%s", e.id.c_str()); });
             ImGui::TableNextColumn();
             midText([&] { ImGui::TextColored(StatusColor(e), "%s", e.status.c_str()); });
+            // a disc we have tried: what we saw, on hovering its status (docs/tested-games.md)
+            if (e.tested && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TestedGames_Text(*e.tested).c_str());
             ImGui::PopID();
         }
         ImGui::EndTable();

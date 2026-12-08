@@ -3,6 +3,7 @@
 // ":game" process, jni.cpp): the installed games, installing one from a disc image with nod, the
 // Wii common key, and a game's code library. The same functions the desktop hub uses, on the
 // app's folder (android.h Android_AppDir).
+#include "../../install/tested_games.h"
 #include "android.h"
 #include "../../achievements/achievements.h"
 #include "../../config.h"
@@ -65,7 +66,9 @@ fs::path P(const std::string& s) { return fs::path(std::u8string(s.begin(), s.en
 
 // Every installed game: "data folder \t game folder name \t release ID \t title \t release name
 // \t code library path \t 1 if the code library is there \t 1 if experimental \t 1 if code mods
-// are on whose build isn't there yet (the plain game still plays)"
+// are on whose build isn't there yet (the plain game still plays) \t for an experimental game
+// we have tried, what we saw: plays / runs / problem, else "" \t that in a sentence or two
+// (install/tested_games.h)"
 NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
 {
     LocalGames_SetHubDir(Android_AppDir());   // (experimental games: games/ in the app's folder)
@@ -86,9 +89,16 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
         bool modsUnbuilt = !codeMods.empty() && !modsBuilt;
         // (playable with either build: the game loads the one with its code mods when it's there)
         bool built = fs::exists(code, ec) || modsBuilt;
-        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data), r->gameInfo->folder ? r->gameInfo->folder : "", id,
-                                   r->gameInfo->title, r->name, U8(code), built ? 1 : 0,
-                                   r->gameInfo->experimental ? 1 : 0, modsUnbuilt ? 1 : 0));
+        // a disc without a recipe that we have tried: what we saw (the tested-games list)
+        const TestedGame* tested = r->gameInfo->experimental ? TestedGames_Find(id) : nullptr;
+        const char* testedStatus = !tested ? ""
+                                   : tested->status == TestedStatus::Plays ? "plays"
+                                   : tested->status == TestedStatus::Runs  ? "runs"
+                                                                           : "problem";
+        rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
+                                   r->gameInfo->folder ? r->gameInfo->folder : "", id, r->gameInfo->title, r->name,
+                                   U8(code), built ? 1 : 0, r->gameInfo->experimental ? 1 : 0, modsUnbuilt ? 1 : 0,
+                                   testedStatus, tested ? TestedGames_Text(*tested) : std::string()));
     }
     jobjectArray out = env->NewObjectArray((jsize)rows.size(), env->FindClass("java/lang/String"), nullptr);
     for (jsize i = 0; i < (jsize)rows.size(); i++)

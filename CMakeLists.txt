@@ -272,7 +272,7 @@ if(WIN32 OR LINUX)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
                               runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
-                              runtime/install/wii_key.cpp ${GAME_REGISTRY})
+                              runtime/install/wii_key.cpp runtime/install/tested_games.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
     if(WIN32)
@@ -444,7 +444,7 @@ elseif(ANDROID)
     # and checks only (platform/android/no_disc.cpp answers "no disc images").
     set(RECOMP_NOD_ANDROID "" CACHE PATH "libnod for Android arm64: its install folder (with lib/cmake/nod); empty: no installer")
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
-                           runtime/install/title_db.cpp
+                           runtime/install/title_db.cpp runtime/install/tested_games.cpp
                            runtime/install/xbox_disc.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)

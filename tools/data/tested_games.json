@@ -1,0 +1,27 @@
+{
+    "_comment": "What an all-games pass can't tell (tools/tested_games.py): games played further than its 20-second test (plays), games fixed since the last pass (runs, with a note), problems found by hand. Wins over the pass results. status: plays / runs / problem; note: one sentence players read in the hub.",
+    "games": {
+        "GSWE64": { "status": "plays", "title": "Star Wars Rogue Squadron II: Rogue Leader", "console": "gc", "note": "" },
+        "GLRE64": { "status": "plays", "title": "Star Wars Rogue Squadron III: Rebel Strike", "console": "gc", "note": "" },
+        "GXXE01": { "status": "plays", "title": "Pokemon XD: Gale of Darkness", "console": "gc", "note": "" },
+        "GFZE01": { "status": "plays", "title": "F-Zero GX", "console": "gc", "note": "" },
+        "GF7E01": { "status": "plays", "title": "Star Fox Assault", "console": "gc", "note": "" },
+        "G9SE8P": { "status": "plays", "title": "Sonic Heroes", "console": "gc", "note": "" },
+        "GS8E7D": { "status": "plays", "title": "Spyro: Enter the Dragonfly", "console": "gc", "note": "" },
+        "GK2E52": { "status": "plays", "title": "Spider-Man 2", "console": "gc", "note": "" },
+        "GOWE69": { "status": "plays", "title": "Need for Speed: Most Wanted", "console": "gc", "note": "" },
+        "G3FE69": { "status": "problem", "title": "TimeSplitters: Future Perfect", "console": "gc", "note": "We played it before, but in our latest test it stopped with a memory error when the story's first scene began." },
+        "GSXE64": { "status": "plays", "title": "Star Wars: The Clone Wars", "console": "gc", "note": "" },
+        "GMXE70": { "status": "plays", "title": "Enter the Matrix", "console": "gc", "note": "" },
+        "GD6EB2": { "status": "plays", "title": "Digimon Rumble Arena 2", "console": "gc", "note": "" },
+        "GZEE70": { "status": "plays", "title": "Dragon Ball Z: Sagas", "console": "gc", "note": "" },
+        "GBME7F": { "status": "plays", "title": "Batman: Dark Tomorrow", "console": "gc", "note": "" },
+        "GQCE52": { "status": "plays", "title": "Call of Duty 2: Big Red One", "console": "gc", "note": "" },
+        "GSAE01": { "status": "plays", "title": "Star Fox Adventures", "console": "gc", "note": "" },
+        "GNDE69": { "status": "runs", "title": "Need for Speed: Underground", "console": "gc", "note": "" },
+        "GZLE01": { "status": "runs", "title": "The Legend of Zelda: The Wind Waker", "console": "gc", "note": "" },
+        "PZLE01": { "status": "runs", "title": "The Legend of Zelda: Collector's Edition", "console": "gc", "note": "Its menu starts the games on the disc." },
+        "D43E01": { "status": "runs", "title": "The Legend of Zelda: Ocarina of Time / Master Quest", "console": "gc", "note": "Its menu starts Ocarina of Time." },
+        "GIPEAF": { "status": "runs", "title": "One Piece: Pirates' Carnival", "console": "gc", "note": "Making and loading its save data works." }
+    }
+}

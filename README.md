@@ -56,8 +56,10 @@ recipe, so the game may not build, may not start, or may crash. If it does, the 
 offers to send the [crash report](#crash-reports), with the recipe in it, so the game can be
 added properly. Your other games built in the hub help it find what it needs.
 
-Games we have tried this way and found working are listed as *Functional* in the hub
-rather than *Experimental*.
+Games we have tried this way and played are listed as *Functional* in the hub rather than
+*Experimental*. For every disc we have tried, the hub (and the Android app) shows what we saw
+next to it before you build it: played, started in our test, or the problem it had.
+[docs/tested-games.md](docs/tested-games.md) has the whole list.
 
 ## Playing
 

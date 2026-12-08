@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "../install/tested_games.h"
+
 struct LibraryImage;
 
 struct GameInfo;
@@ -33,12 +35,14 @@ struct GameListEntry
     // the disc image (Dolphin's "<image name>.cover.png" or "cover.png"), "" if none
     std::string coverId;
     std::filesystem::path customCover;
+    // a disc without a recipe that we have tried: what we saw (the tested-games list), else null
+    const TestedGame* tested = nullptr;
 };
 
 enum class GameListView { List, Grid };
 
-// A disc without a recipe (an experimental game) that we have built and run in our test runs:
-// listed as Functional (README.md, Games)
+// A disc without a recipe that we have played (TestedStatus::Plays, install/tested_games.h):
+// listed as Functional rather than Experimental (README.md, Games)
 bool GameList_TestedFunctional(const std::string& gameId);
 
 // Reads what the list shows about each install (cheap: no file checks, see Install_QuickCheck

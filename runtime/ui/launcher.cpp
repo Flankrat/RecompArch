@@ -656,6 +656,7 @@ void DrawBuild(State& st)
     {
         // a disc without a recipe here that we have tested (functional): the build makes one first
         ImGui::TextColored(ImVec4(0.45f, 0.80f, 0.40f, 1), "Functional: this game works in our tests.");
+        if (const TestedGame* t = TestedGames_Find(rel->gameId); t && *t->note) ImGui::TextWrapped("%s", t->note);
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
                            "minutes; nothing is downloaded). If anything goes wrong while you play, the crash "
                            "report it makes helps us fix it.");
@@ -672,6 +673,19 @@ void DrawBuild(State& st)
                            "know about the supported version is used wherever the code is the same (several minutes; "
                            "nothing is downloaded). It may not build or may not run right; if so, the report it makes "
                            "helps us add this version properly.");
+        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+    }
+    else if (const TestedGame* tested = rel && rel->gameInfo->experimental ? TestedGames_Find(rel->gameId) : nullptr)
+    {
+        // a disc without a recipe that we tried and haven't played further, or found a problem
+        // with (the tested-games list, install/tested_games.h): what we saw, before the player builds it
+        bool problem = tested->status == TestedStatus::Problem;
+        ImGui::TextColored(amber, problem ? "This game isn't supported yet, and it had a problem in our tests."
+                                          : "This game isn't supported yet, but it started in our tests.");
+        ImGui::TextWrapped("%s", TestedGames_Text(*tested).c_str());
+        ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
+                           "minutes; nothing is downloaded). If anything goes wrong, the crash report it makes "
+                           "helps us fix it.");
         ImGui::TextDisabled("(%s)", st.releaseError.c_str());
     }
     else if (rel && rel->gameInfo->experimental)
