@@ -65,7 +65,20 @@ FLAGS = [
     ('DF_NO_PROGRESSIVE', 'Core', 'ProgressiveScan', 'false', 'no progressive scan'),
     ('DF_NO_FAST_DEPTH', 'Video_Settings', 'FastDepthCalc', 'false', 'exact depth per pixel'),
     ('DF_NO_FAST_TEXTURE_SAMPLING', 'Video_Hacks', 'FastTextureSampling', 'false', 'exact texture sampling'),
+    ('DF_NO_IMMEDIATE_XFB', 'Video_Hacks', 'ImmediateXFBEnable', 'false', 'frames shown as the VI scans them out'),
 ]
+
+# Settings RecompArch has nothing to do with (Dolphin's own JIT, its user interface, input
+# devices it emulates differently, enhancements a player picks): the report of settings left
+# out (--unused) doesn't list them. Everything else Dolphin's files set that isn't in FLAGS or
+# VALUES is listed there, so a setting that matters can't be dropped without anyone noticing
+# (Star Wars Rogue Squadron II's "ImmediateXFBEnable = False" was, until Dec 8 2026).
+IGNORED = {
+    ('Core', 'EnableJIT'), ('Core', 'JITFollowBranch'), ('Core', 'CPUCore'),
+    ('Video_Stereoscopy', 'StereoConvergenceMinimum'), ('Controls', 'PadType0'), ('Controls', 'PadType1'),
+    ('Controls', 'PadType2'), ('Controls', 'PadType3'), ('Controls', 'WiimoteSource0'), ('Controls', 'WiimoteSource1'),
+    ('Controls', 'WiimoteSource2'), ('Controls', 'WiimoteSource3'), ('Controls', 'WiimoteSourceBB'),
+}
 
 
 # (value name, section, key, what it is) - keep in step with runtime/dolphin_flags.h DV_*
@@ -204,6 +217,23 @@ def main():
                    'patches': patches}, f, indent=1)
         f.write('\n')
     print(f'{len(patches)} files with default patches -> {os.path.normpath(a.patches)}')
+    # what the files set that the tables leave out (FLAGS, VALUES, IGNORED), with how many
+    # files set each value: settings that may matter to a game, to look at (and to map)
+    used = {(sec, key) for _, sec, key, _, _ in FLAGS} | {(sec, key) for _, sec, key, _ in VALUES} | IGNORED
+    unused = {}
+    for name in sorted(os.listdir(a.settings)):
+        if name.lower().endswith('.ini'):
+            for (sec, key), v in read_settings(os.path.join(a.settings, name)).items():
+                if (sec, key) not in used and not sec.startswith(('OnFrame', 'ActionReplay', 'Gecko', 'Patches')):
+                    unused.setdefault(f'[{sec}] {key} = {v}', []).append(os.path.splitext(name)[0])
+    report = os.path.join(os.path.dirname(a.patches), 'dolphin_unused.txt')
+    with open(report, 'w', newline='\n') as f:
+        f.write(f"# Dolphin game settings tools/dolphin_flags.py doesn't take (commit {a.commit}):\n"
+                '# setting = value, how many files set it, the first of them. Map one in FLAGS/VALUES when\n'
+                '# the runtime can act on it, or add it to IGNORED when it has nothing to do with RecompArch.\n')
+        for k, files in sorted(unused.items(), key=lambda kv: -len(kv[1])):
+            f.write(f'{k}    {len(files)}: {" ".join(files[:6])}{" ..." if len(files) > 6 else ""}\n')
+    print(f'{len(unused)} settings not taken -> {os.path.normpath(report)}')
 
 
 if __name__ == '__main__':

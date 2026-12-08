@@ -34,6 +34,10 @@ enum : uint32_t
     DF_NO_PROGRESSIVE = 1u << 21,        // progressive scan off for it (Core ProgressiveScan = False)
     DF_NO_FAST_DEPTH = 1u << 22,         // exact per-pixel depth (Settings FastDepthCalc = False)
     DF_NO_FAST_TEXTURE_SAMPLING = 1u << 23,   // exact texture sampling (Hacks FastTextureSampling = False)
+    // frames shown as the VI scans them out, made from every display copy into the XFB the VI
+    // shows, not each copy the moment it is made (Hacks ImmediateXFBEnable = False:
+    // gx/renderer.cpp Render_PresentVIXFB)
+    DF_NO_IMMEDIATE_XFB = 1u << 24,
 };
 
 // Settings with a value (runtime/dolphin_game_values.inc)

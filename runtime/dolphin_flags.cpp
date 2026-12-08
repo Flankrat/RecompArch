@@ -89,6 +89,7 @@ std::string DolphinFlags_Describe(uint32_t flags)
         { DF_NO_PROGRESSIVE, "no progressive scan" },
         { DF_NO_FAST_DEPTH, "exact per-pixel depth" },
         { DF_NO_FAST_TEXTURE_SAMPLING, "exact texture sampling" },
+        { DF_NO_IMMEDIATE_XFB, "frames shown as the VI scans them out" },
     };
     std::string s;
     for (const auto& n : kNames)

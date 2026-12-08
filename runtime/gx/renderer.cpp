@@ -1839,6 +1839,25 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     *hasMips = false;
     s_texName[map].clear();
     s_texRight[map] = nullptr;
+    // RECOMP_TEX_LOG=<frame>,<n>: the first n textures drawn with from that frame shown on (where
+    // in RAM, size, format, and whether an EFB copy is there), for a picture that comes out wrong
+    {
+        extern uint32_t g_framesPresented;   // (the frames shown: defined further down)
+        static uint32_t logFrom = 0;
+        static int logLeft = [] {
+            const char* e = getenv("RECOMP_TEX_LOG");
+            if (!e) return 0;
+            int n = 0;
+            if (sscanf(e, "%u,%d", &logFrom, &n) != 2) return 0;
+            return n;
+        }();
+        if (logLeft > 0 && g_framesPresented >= logFrom)
+        {
+            logLeft--;
+            LOG_INFO("GX: frame {} texture {:08x} {}x{} format {}{}", g_framesPresented, addr, w, h, fmt,
+                     s_efbCopies.count(addr) ? " (an EFB copy)" : "");
+        }
+    }
 
     // EFB copy at this address?
     auto ec = s_efbCopies.find(addr);
@@ -3452,6 +3471,171 @@ static GfxTexture* s_ramXfbTex = nullptr;
 static GfxTexture* s_shownTex = nullptr;
 std::unique_lock<std::mutex> GX_SyncGPU();
 
+// A frame to the screen: the post-processing shader and colour correction (postprocess.h) on
+// what is shown and in every kind of screenshot, as Dolphin's; in stereo the two eyes'
+// pictures put together first (StereoPresent). Then what happens once per frame shown: the
+// counts, Free Look, the screenshots (automatic, TAS, the hotkey), the hub link and the live
+// settings. The display copy (shown at once) and the VI (Render_PresentVIXFB) come here.
+static void ShowFrame(GfxTexture* left, GfxTexture* right)
+{
+    s_shownTex = GbaOverlay(StereoPresent(left, right));
+    Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
+    g_framesPresented++;
+    CountShown();
+    FreeLook_Update();   // (the Free Look camera's controls: once per frame shown)
+    if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
+    {
+        char path[64];
+        snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / g_screenshotEvery);
+        SaveTextureBMP(s_shownTex, path);
+    }
+    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
+    ScreenshotIfAsked(s_shownTex);
+    HubLink_OnFrame();
+    ApplyLiveSettings();
+    if ((g_framesPresented % 300) == 0)
+        LOG_INFO("GX: {} frames, {} shaders (vs {} / ps {}), {} textures", g_framesPresented, s_vsCache.size() + s_psCache.size(),
+                 s_vsCache.size(), s_psCache.size(), s_texCache.size());
+}
+
+// ---- Frames shown as the VI scans them out (Dolphin's default: "Immediate XFB" off)
+// Normally each display copy goes to the screen the moment it is made. That is Dolphin's
+// "Immediate XFB", which its settings turn off for 275 games (Hacks ImmediateXFBEnable =
+// False: DF_NO_IMMEDIATE_XFB), because they make one picture out of several copies. Star Wars
+// Rogue Squadron II renders each frame in two halves of 226 lines and copies each into its
+// place in the XFB (plus two small copies to a scratch area): shown as they came, the menus
+// were half pictures stretched to the full screen, flickering between the halves. For those
+// games each display copy is kept by its RAM address (XfbCopySlot), and once a field the VI
+// says which XFB it shows (hw/vi.cpp OutputField): the copies that land in it are put
+// together at their lines, newest last, as Dolphin's texture cache stitches XFB copies
+// (TextureCacheBase::GetXFBTexture), and that is shown. RECOMP_VI_XFB=1 / 0 turns it on / off
+// for any game (to try it).
+struct XfbCopy
+{
+    uint32_t addr = 0, stride = 0, w = 0, lines = 0;   // where in RAM, bytes per line, size (native)
+    uint64_t seq = 0;                                   // when it was made (newer covers older)
+    uint64_t ramHash = 0;                               // what its RAM held then (XfbRamHash)
+    GfxTexture* tex = nullptr;                          // the copy (at the internal resolution)
+};
+// A look at the RAM a display copy went to (every 64th word): our copies stay on the GPU, so
+// that RAM keeps what was in it before. When it changes after the copy, the CPU wrote a
+// picture there itself and the copy is no longer what the XFB holds, as Dolphin's texture
+// cache drops an XFB copy whose RAM hash changed. Batman: Dark Tomorrow plays its logos and
+// movies by decoding them into XFBs its menus' copies had gone to: shown from the copies,
+// they were black.
+static uint64_t XfbRamHash(uint32_t addr, uint32_t bytes)
+{
+    if (!PhysRangeOk(addr, bytes)) return 0;
+    const uint32_t* p = (const uint32_t*)PhysPtr(addr);
+    uint64_t hash = 1469598103934665603ull;
+    for (uint32_t i = 0; i < bytes / 4; i += 64) hash = (hash ^ p[i]) * 1099511628211ull;
+    return hash;
+}
+static XfbCopy s_xfbCopies[16];
+static uint64_t s_xfbSeq = 0;
+static std::atomic<uint64_t> s_xfbSeqMade{ 0 };   // s_xfbSeq for the CPU thread (no copy since: nothing to do)
+static uint64_t s_xfbShownSeq = 0;    // the newest copy in the frame last shown
+static uint32_t s_xfbShownAddr = 0;   // the XFB last shown
+static GfxTexture* s_viXfbTex = nullptr;
+
+bool Render_PresentsAtVI()
+{
+    static const int force = [] { const char* e = getenv("RECOMP_VI_XFB"); return e ? atoi(e) : -1; }();
+    if (force >= 0) return force != 0;
+    return (g_videoConfig.dolphinFlags & DF_NO_IMMEDIATE_XFB) != 0;
+}
+
+// The texture a display copy to addr goes into: the one already there for the same place and
+// size (made again), else the oldest kept
+static GfxTexture*& XfbCopySlot(uint32_t addr, uint32_t stride, uint32_t w, uint32_t lines)
+{
+    XfbCopy* slot = nullptr;
+    for (XfbCopy& c : s_xfbCopies)
+        if (c.tex && c.addr == addr && c.stride == stride && c.w == w && c.lines == lines) slot = &c;
+    if (!slot)
+    {
+        slot = &s_xfbCopies[0];
+        for (XfbCopy& c : s_xfbCopies)
+            if (c.seq < slot->seq) slot = &c;
+    }
+    slot->addr = addr;
+    slot->stride = stride;
+    slot->w = w;
+    slot->lines = lines;
+    slot->seq = ++s_xfbSeq;
+    slot->ramHash = XfbRamHash(addr, lines * stride);   // (the RAM as it is at the copy)
+    s_xfbSeqMade.store(s_xfbSeq);
+    return slot->tex;
+}
+
+// The VI shows the XFB at addr this field (w x h, stride bytes a line): the display copies
+// in it put together and shown, when one of them is newer than the frame last shown or it's
+// another XFB. CPU thread (hw/vi.cpp), with the GPU thread idle, as Render_PresentRamXFB.
+std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why);
+// screen: the lines of the whole picture (the TV's: 480 or 574), the XFB's h of them in its
+// middle, black above and below (a VI made to scan fewer lines letterboxes, as on a TV).
+void Render_PresentVIXFB(uint32_t addr, uint32_t w, uint32_t stride, uint32_t h, uint32_t screen)
+{
+    if (!w || !h || !stride || w > 1024 || h > 1024) return;
+    // the same XFB and no display copy made since it was shown: nothing new, and no wait for
+    // the GPU thread (this comes every field)
+    static uint64_t seenSeq = 0;
+    uint64_t made = s_xfbSeqMade.load();
+    if (addr == s_xfbShownAddr && made == seenSeq) return;
+    seenSeq = made;
+    auto lk = GX_SyncGPUFor(GameWait::GfxXfb);   // (the copies made so far are all in)
+    struct Done { ~Done() { Gfx_ThreadDone(false); } } done;
+    const uint64_t end = (uint64_t)addr + (uint64_t)h * stride;
+    std::vector<const XfbCopy*> in;
+    uint64_t newest = 0;
+    for (const XfbCopy& c : s_xfbCopies)
+        if (c.tex && c.stride == stride && c.addr < end && (uint64_t)c.addr + (uint64_t)c.lines * stride > addr &&
+            c.ramHash == XfbRamHash(c.addr, c.lines * c.stride))   // (not overwritten by the CPU since)
+        {
+            in.push_back(&c);
+            newest = std::max(newest, c.seq);
+        }
+    // nothing drawn into it (a CPU-written XFB: hw/vi.cpp CheckRamXFB shows those), or
+    // nothing new since it was last shown
+    static int missLogs = 0;
+    if (in.empty() && missLogs < 12)
+    {
+        // (once in a while, with the copies there are: a game whose copies never meet the VI's XFB)
+        missLogs++;
+        std::string kept;
+        for (const XfbCopy& c : s_xfbCopies)
+            if (c.tex) kept += std::format(" {:08x}/{}x{}/{}", c.addr, c.w, c.lines, c.stride);
+        LOG_INFO("GX: the VI shows the XFB at {:08x} ({}x{}, {} bytes a line), no display copy is in it; kept:{}", addr, w, h,
+                 stride, kept);
+    }
+    if (in.empty() || (addr == s_xfbShownAddr && newest <= s_xfbShownSeq)) return;
+    s_xfbShownAddr = addr;
+    s_xfbShownSeq = newest;
+    if (screen < h || screen > 1024) screen = h;
+    const uint32_t top = (screen - h) / 2;   // (the XFB's first line on the screen)
+    const uint32_t W = w * s_scale, H = screen * s_scale;
+    if (!s_viXfbTex || s_viXfbTex->w != W || s_viXfbTex->h != H)
+    {
+        Gfx_Release(s_viXfbTex);
+        s_viXfbTex = Gfx_CreateTexture(W, H, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+        if (!s_viXfbTex) return;
+    }
+    static const float black[4] = { 0, 0, 0, 1 };
+    Gfx_ClearColor(s_viXfbTex, black);   // (lines no copy covers: black, as the game's cleared XFB)
+    std::sort(in.begin(), in.end(), [](const XfbCopy* a, const XfbCopy* b) { return a->seq < b->seq; });
+    for (const XfbCopy* c : in)
+    {
+        // its first line in this XFB (before the XFB's start: its top cut off)
+        int64_t line = ((int64_t)c->addr - (int64_t)addr) / (int64_t)stride;
+        int64_t from = std::max<int64_t>(0, -line), to = std::min<int64_t>(c->lines, (int64_t)h - line);
+        if (to <= from) continue;
+        uint32_t cw = std::min(c->tex->w, W);
+        Gfx_CopyTexture(s_viXfbTex, 0, (uint32_t)((top + line + from) * s_scale), c->tex, 0, (uint32_t)(from * s_scale), cw,
+                        (uint32_t)((to - from) * s_scale));
+    }
+    ShowFrame(s_viXfbTex, nullptr);
+}
+
 void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
 {
     if (!w || !h || w > 1024 || h > 1024) return;
@@ -3731,22 +3915,33 @@ static void DoEFBCopy()
         float yScale = ys == 0 ? 1.0f : (ctl >> 10) & 1 ? 256.0f / (float)ys : (float)ys / 256.0f;
         uint32_t lines = std::clamp<uint32_t>((uint32_t)(1.0f + (float)(sh - 1) * yScale), 1, 1024);
         uint32_t w = sw * s_scale, h = lines * s_scale;
-        if (!s_xfbTex || s_xfbTex->w != w || s_xfbTex->h != h)
+        // RECOMP_XFB_LOG=<n>: the first n display copies (where from, where to, the lines and
+        // stride), for a game whose picture is made of several copies
+        static int xfbLogLeft = [] { const char* e = getenv("RECOMP_XFB_LOG"); return e ? atoi(e) : 0; }();
+        if (xfbLogLeft > 0 && xfbLogLeft--)
+            LOG_INFO("GX: display copy src=({},{} {}x{}) -> {:08x}, {} lines, stride {} bytes, y scale {:03x}, ctl {:06x}",
+                     sx, sy, sw, sh, destAddr, lines, (BP(0x4D) & 0x3FF) * 32, ys, ctl);
+        // shown at once (s_xfbTex), or kept by its address until the VI shows that XFB
+        // (Render_PresentsAtVI: XfbCopySlot)
+        const bool atVI = Render_PresentsAtVI();
+        GfxTexture*& xfb = atVI ? XfbCopySlot(destAddr, (BP(0x4D) & 0x3FF) * 32, sw, lines) : s_xfbTex;
+        if (!xfb || xfb->w != w || xfb->h != h)
         {
-            Gfx_Release(s_xfbTex);
-            s_xfbTex = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
+            Gfx_Release(xfb);
+            xfb = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, GfxTex_RenderTarget);
         }
         UtilCB xcb{};
         xcb.rect[0] = -1; xcb.rect[1] = 1; xcb.rect[2] = 1; xcb.rect[3] = -1;
         xcb.uv[0] = u0; xcb.uv[1] = v0; xcb.uv[2] = u1; xcb.uv[3] = v1;
         xcb.iparams[0] = 16;   // the XFB
         SetCopyParams(xcb, ctl, sy, sh, false);
-        SetTarget(s_xfbTex, nullptr);
+        SetTarget(xfb, nullptr);
         Gfx_SetViewport(0, 0, (float)w, (float)h);
         Gfx_SetScissor(0, 0, (int)w, (int)h);
         DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
-        // stereoscopic 3D: the right eye's picture from its EFB too
-        if (s_otherEFB.color)
+        // stereoscopic 3D: the right eye's picture from its EFB too (shown at once only: the
+        // frames the VI shows are made of one eye's copies)
+        if (s_otherEFB.color && !atVI)
         {
             if (!s_xfbTexR || s_xfbTexR->w != w || s_xfbTexR->h != h)
             {
@@ -3764,24 +3959,7 @@ static void DoEFBCopy()
         }
         EFBPeek_FrameEnd();
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
-        // the post-processing shader and colour correction (postprocess.h): on what is shown and
-        // in every kind of screenshot, as Dolphin's; in stereo the two eyes' pictures put together
-        // first (StereoPresent)
-        s_shownTex = GbaOverlay(StereoPresent(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr));
-        Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
-        g_framesPresented++;
-        CountShown();
-        FreeLook_Update();   // (the Free Look camera's controls: once per frame shown)
-        if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
-        {
-            char path[64];
-            snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / g_screenshotEvery);
-            SaveTextureBMP(s_shownTex, path);
-        }
-        Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
-        ScreenshotIfAsked(s_shownTex);
-        HubLink_OnFrame();
-        ApplyLiveSettings();
+        if (!atVI) ShowFrame(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
         s_frame++;
         PoolCleanup();
         // evict textures and EFB copies unused for ~600 frames so VRAM stays bounded
@@ -3799,9 +3977,6 @@ static void DoEFBCopy()
                 else ++it;
             }
         }
-        if ((g_framesPresented % 300) == 0)
-            LOG_INFO("GX: {} frames, {} shaders (vs {} / ps {}), {} textures", g_framesPresented, s_vsCache.size() + s_psCache.size(),
-                     s_vsCache.size(), s_psCache.size(), s_texCache.size());
     }
     else if (copies)
     {

@@ -184,6 +184,40 @@ static void CheckRamXFB()
     ramFrames += g_framesPresented - before;
 }
 
+// Frames shown as the VI scans them out (gx/renderer.cpp Render_PresentVIXFB), for the games
+// Dolphin runs with "Immediate XFB" off: the XFB the VI shows this field, with Dolphin's sizes
+// (VideoInterface.cpp OutputField, with its default "force progressive"): width from PICCONF's
+// WPL and line stride from its STD (both in 16-byte units; a line is STD * 32 bytes, two of
+// them per field when the XFB holds both fields), the active lines ACV (twice them when both
+// fields are in one XFB), the top field's address for the odd field and the bottom's for the
+// even one, moved back a line for the field whose PRB is one more.
+void Render_PresentVIXFB(uint32_t addr, uint32_t w, uint32_t stride, uint32_t h, uint32_t screen);
+bool Render_PresentsAtVI();
+static void OutputField(bool odd)
+{
+    if (!Render_PresentsAtVI()) return;
+    uint32_t std = R(0x48) & 0xFF, wpl = (R(0x48) >> 8) & 0x7F;
+    bool interlacedXfb = wpl != 0 && std / wpl == 2;
+    bool interlacedVideo = (HalfLinesEven() & 1) == 1;
+    uint32_t stride = std * 32, w = wpl * 16, h = ACV();
+    uint32_t bfbb = ((uint32_t)(R(0x24) & 0xFF) << 16) | R(0x26);
+    uint32_t bottom = (R(0x24) & 0x1000) ? (bfbb << 5) & 0x1FFFFFFF : bfbb;
+    uint32_t addr = odd ? VI_GetXFBAddrTop() : bottom;
+    if (interlacedXfb && interlacedVideo)
+    {
+        stride /= 2;
+        h *= 2;
+        if (addr && odd && PRB_ODD() == PRB_EVEN() + 1) addr -= stride;
+        if (addr && !odd && PRB_ODD() + 1 == PRB_EVEN()) addr -= stride;
+    }
+    // The lines a TV shows (480 NTSC, 574 PAL): a game that makes the VI scan fewer, Rogue
+    // Squadron II's opening crawl in 304, letterboxes the picture, as the TV shows black
+    // above and below them; shown as tall as the screen it was stretched
+    uint32_t total = TotalHalfLines();
+    uint32_t screen = std::max<uint32_t>(h, total >= 1200 && total < 1300 ? 574 : 480);
+    if (addr) Render_PresentVIXFB(addr, w, stride, h, screen);
+}
+
 static void OnEvent(uint64_t absHl, int64_t)
 {
     uint32_t total = TotalHalfLines();
@@ -217,6 +251,7 @@ static void OnEvent(uint64_t absHl, int64_t)
         // (Core::Callback_NewField, at each field's start in VideoInterface::Update): the
         // sets are written for Dolphin, so their frame counts (hits, deltas) are fields
         { extern void Achievements_OnFrame(); Achievements_OnFrame(); }   // (achievements/achievements.h)
+        OutputField(hl == 0);   // (the odd field starts the frame)
     }
     if (hl == 0)
     {
