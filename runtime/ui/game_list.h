@@ -20,6 +20,7 @@ struct GameListEntry
     std::string id;                 // its release ID, e.g. "RSBE01"
     const GameRelease* release = nullptr;   // null: an install this program doesn't know
     std::string title;              // the game's title (the folder name when unknown)
+    std::string internalName;       // the name in the disc's header ("AnimalCrossing"), for the details
     std::string region;             // the release's name, e.g. "USA"
     std::string console;            // "GameCube", "Wii", "Xbox 360", "Xbox"
     std::string status;             // "Functional", "Experimental", "Not built yet", "Not installed", ...

@@ -30,6 +30,7 @@
 #include "platform/window.h"
 #include "platform/embed.h"
 #include "report_send.h"
+#include "install/title_db.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -204,6 +205,9 @@ int main(int argc, char** argv)
         Platform_ExitProcess(ok ? 0 : 1);
     }
     Config_Load(root + "/config.ini");
+    // game titles from GameTDB's lists, in the language set (install/title_db.h; before the
+    // experimental games are named from them)
+    TitleDb_Setup(g_config.language, Platform_UserDir());
     std::string dataDir = g_config.dataDir, isoPath = g_config.isoPath;
     // the game folder remembered in config.ini may be gone (folder moved or copied with an
     // older config.ini that stored an absolute path, game removed): forget it, so the

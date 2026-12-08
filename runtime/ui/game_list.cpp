@@ -6,6 +6,8 @@
 #include "../external.h"
 #include "../install/releases.h"
 #include "../install/install.h"
+#include "../install/local_games.h"
+#include "../install/title_db.h"
 #include "ui_image.h"
 #include "library.h"
 #include "game_art.h"
@@ -241,6 +243,7 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         // box art: the disc's ID, and a custom cover next to the image it was installed from
         e.coverId = DiscIdOf(p);
         if (e.coverId.empty()) e.coverId = e.id;
+        if (DiscHeader h; LocalGames_ReadHeader(p, h)) e.internalName = h.title;
         e.customCover = CustomCoverOf(Install_SourceImage(p));
         out.push_back(std::move(e));
     }
@@ -254,7 +257,11 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.id = img.id;
         e.release = Release_Find(e.id);
         const GameInfo* g = e.release ? e.release->gameInfo : nullptr;
-        e.title = g ? g->title : !img.title.empty() ? img.title : Utf8Name(img.path.stem());
+        // (a disc without a recipe: its name from GameTDB's lists, as Dolphin's game list, else
+        // the header's internal name, else the file's)
+        e.internalName = img.title;
+        e.title = g ? g->title : TitleDb_Name(e.id);
+        if (e.title.empty()) e.title = !img.title.empty() ? img.title : Utf8Name(img.path.stem());
         e.region = e.release ? e.release->name : RegionOf(e.id);
         e.console = g ? ConsoleName(g)
                       : e.id.size() == 6 ? (e.id[0] == 'R' || e.id[0] == 'S' ? "Wii" : "GameCube")

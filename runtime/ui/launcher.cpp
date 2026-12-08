@@ -1189,6 +1189,8 @@ void DrawGameFacts(State& st)
         ImGui::TextWrapped("%s", value.c_str());
     };
     row("Name", e->title);
+    // (the disc header's own name, when it differs: "AnimalCrossing" for Animal Crossing)
+    if (!e->internalName.empty() && e->internalName != e->title) row("Internal name", e->internalName);
     row("Game ID", e->id);
     row("Region", e->region.empty() ? "?" : e->region);
     row("Console", e->console);
@@ -1863,6 +1865,7 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", e->title.c_str());
     ImGui::PopFont();
     ImGui::TextDisabled("%s  |  %s  |  %s", e->console.c_str(), e->region.empty() ? "?" : e->region.c_str(), e->id.c_str());
+    if (!e->internalName.empty() && e->internalName != e->title) ImGui::TextDisabled("Internal name: %s", e->internalName.c_str());
     ImGui::Spacing();
     ImGui::TextWrapped("Not installed. Found in your game folders: %s", e->image.string().c_str());
     if (e->unplayable)

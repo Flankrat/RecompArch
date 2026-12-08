@@ -3,6 +3,7 @@
 #include "local_games.h"
 #include "releases.h"
 #include "verify.h"
+#include "title_db.h"
 #include "../game.h"
 
 #include <algorithm>
@@ -200,7 +201,10 @@ void Scan()
             else
             {
                 g.id = LocalGames_RecipeName(disc.gameId);
-                g.title = disc.title.empty() ? disc.gameId : disc.title;
+                // the name players know, from GameTDB's lists as in Dolphin's game list (the
+                // header's own name is often an internal one: "AnimalCrossing"), else that
+                g.title = TitleDb_Name(disc.gameId);
+                if (g.title.empty()) g.title = disc.title.empty() ? disc.gameId : disc.title;
             }
             auto u = folder.filename().u8string();
             g.folder.assign(u.begin(), u.end());

@@ -61,6 +61,8 @@ and licence header instead.
   | `runtime/hw/exi.cpp` (microphone, slots) | `Core/HW/EXI/EXI_DeviceMic.cpp` | follows: the GameCube Microphone's commands and status |
   | `runtime/hw/si.cpp` (GBA), `runtime/hw/gba_core.cpp` | `Core/HW/SI/SI_DeviceGBA.cpp`, `SI_DeviceGBAEmu.cpp`, `Core/HW/GBACore.cpp` | follows: the GBA link over TCP and the integrated GBA (mGBA) |
   | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows | ported (kept close to Dolphin's through `usb_compat.h`) |
+  | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
+  | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
 
 ## Online services
 
@@ -69,8 +71,11 @@ and licence header instead.
   GameTDB.com" does (the same address scheme, the disc's own game ID and Dolphin's choice of
   cover region from the disc's region and the language setting; a custom cover next to the disc
   image, `<image name>.cover.png` or `cover.png`, is used first, as in Dolphin's game list;
-  nothing is shipped with the program). Thank you
-  to GameTDB and the people who scan and upload the covers.
+  nothing is shipped with the program). The game titles the hub shows for games without a
+  recipe come from GameTDB's title lists, `data/titles/wiitdb-<language>.txt`, the files
+  Dolphin ships in `Data/Sys` (copied as they are, line endings aside), looked up as Dolphin's
+  title database does. Thank you to GameTDB and the people who scan and upload the covers and
+  keep the titles.
 
 ## Sponsors
 

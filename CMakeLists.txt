@@ -263,12 +263,15 @@ elseif(LINUX)
         URL_HASH SHA256=8243b6f7e17917cc6087c9f8571ca7da22f2509050c7e21837467100e2f5c6c0
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 endif()
+# GameTDB's game titles, built in (titles.inc, for install/title_db.cpp; cmake/titles.cmake)
+include(cmake/titles.cmake)
+set_source_files_properties(runtime/install/title_db.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/install)
 if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(nod_prebuilt)
     find_package(nod REQUIRED CONFIG PATHS ${nod_prebuilt_SOURCE_DIR} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
     add_library(recomp_installer STATIC runtime/install/install.cpp runtime/install/verify.cpp runtime/install/releases.cpp
-                              runtime/install/local_games.cpp runtime/install/xbox_disc.cpp
+                              runtime/install/local_games.cpp runtime/install/title_db.cpp runtime/install/xbox_disc.cpp
                               runtime/install/wii_key.cpp ${GAME_REGISTRY})
     target_include_directories(recomp_installer PUBLIC runtime)
     target_link_libraries(recomp_installer PUBLIC nod::nod_static recomp_rcheevos)
@@ -393,7 +396,8 @@ if(WIN32 OR LINUX)
         set(RECOMP_PLATFORM_DIR runtime/platform/linux)
     endif()
     add_executable(recomparch_mods_test tools/mods_test/main.cpp runtime/ios/disc.cpp runtime/mods/mods.cpp
-                                 runtime/install/releases.cpp runtime/install/local_games.cpp runtime/install/verify.cpp
+                                 runtime/install/releases.cpp runtime/install/local_games.cpp runtime/install/title_db.cpp
+                                 runtime/install/verify.cpp
                                  ${GAME_REGISTRY}
                                  runtime/game_folder.cpp runtime/config.cpp
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
@@ -426,6 +430,7 @@ elseif(ANDROID)
     # and checks only (platform/android/no_disc.cpp answers "no disc images").
     set(RECOMP_NOD_ANDROID "" CACHE PATH "libnod for Android arm64: its install folder (with lib/cmake/nod); empty: no installer")
     set(RECOMP_INSTALL_COMMON runtime/install/verify.cpp runtime/install/releases.cpp runtime/install/local_games.cpp
+                           runtime/install/title_db.cpp
                            runtime/install/xbox_disc.cpp ${GAME_REGISTRY} runtime/platform/linux/sha1.cpp)
     if(RECOMP_NOD_ANDROID)
         find_package(nod REQUIRED CONFIG PATHS ${RECOMP_NOD_ANDROID} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
