@@ -67,6 +67,82 @@ AFTER_AUTO_EV = '+the small function right after WPADSetAutoSamplingBuf'
 # waited for it at profile creation with the Wii Remote ignored (Sentry RECOMPARCH-H).
 BETWEEN_MOTOR_EV = '+the function between WPADIsMotorEnabled and WPADSaveConfig'
 
+# Code shapes a function has in every SDK version, whatever other functions sit around it: a
+# candidate without its shape isn't it, however many references place it there. The references
+# are newer SDKs (2004-2010) than the oldest GameCube games, whose libraries are laid out
+# otherwise: Melee (2001) has VISetBlack where they have VIGetRetraceCount, and PADSetSpec where
+# they have PADControlMotor, and both went in by position (checked against the Melee
+# decompilation's symbols). Star Wars Rogue Squadron II got a VI register reader as
+# VIGetRetraceCount the same way: the runtime's replacement answered the game's question about
+# the video mode with a frame count.
+BLR = 0x4E800020
+
+
+def retrace_getter_off(tgt, a):
+    """d of a function that is exactly "lwz r3,d(r13); blr" (VIGetRetraceCount: return
+    retraceCount), else None."""
+    ws = tgt.words(a)
+    if len(ws) < 2 or ws[1] != BLR or any(w not in (0, 0x60000000) for w in ws[2:]):
+        return None
+    w = ws[0]
+    if w >> 26 != 32 or (w >> 21) & 31 != 3 or (w >> 16) & 31 != 13:
+        return None
+    return struct.unpack('>h', struct.pack('>H', w & 0xFFFF))[0]
+
+
+def counted_offsets(tgt):
+    """The r13 offsets a function that touches the hardware registers adds 1 to (lwz
+    rX,d(r13); addi rY,rX,1; stw rY,d(r13) within a few instructions, in a function with "lis
+    rN,0xCC00"): the VI retrace interrupt handler's count (__VIRetraceHandler reads and writes
+    the VI registers at CC002000). Games count their own frames the same way, so only such a
+    function's counts: Sonic Heroes has two "lwz r3,d(r13); blr" getters of counted values,
+    one of them its own."""
+    if getattr(tgt, '_counted', None) is None:
+        out = set()
+        for f in tgt.funcs:
+            ws = tgt.words(f['start'])
+            if not any(w >> 26 == 15 and (w >> 16) & 31 == 0 and w & 0xFFFF == 0xCC00 for w in ws):
+                continue
+            for i, w in enumerate(ws):
+                if w >> 26 != 32 or (w >> 16) & 31 != 13:
+                    continue
+                d, rx = w & 0xFFFF, (w >> 21) & 31
+                for j in range(i + 1, min(i + 4, len(ws))):
+                    a = ws[j]
+                    if a >> 26 == 14 and (a >> 16) & 31 == rx and a & 0xFFFF == 1:   # addi ry,rx,1
+                        ry = (a >> 21) & 31
+                        if any(s >> 26 == 36 and (s >> 21) & 31 == ry and (s >> 16) & 31 == 13 and s & 0xFFFF == d
+                               for s in ws[j + 1:j + 4]):   # stw ry,d(r13)
+                            out.add(struct.unpack('>h', struct.pack('>H', d))[0])
+                        break
+        tgt._counted = out
+    return tgt._counted
+
+
+def shifts_by_first_arg(tgt, a):
+    """Whether the function shifts by its first argument early on (srw with r3, or a copy of it
+    made by "mr" / "addi rD,r3,0", as the shift amount): PADControlMotor's PAD_CHAN0_BIT >> chan.
+    PADSetSpec, at its place in older SDKs, compares its argument with 11 instead."""
+    copies = {3}
+    for w in tgt.words(a)[:24]:
+        op, rd, ra, rb = w >> 26, (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31
+        if op == 14 and ra in copies and w & 0xFFFF == 0:   # addi rd,ra,0
+            copies.add(rd)
+        elif op == 31 and (w >> 1) & 0x3FF == 444 and rd == rb and rd in copies:   # or ra,rs,rs (mr)
+            copies.add(ra)
+        elif op == 31 and (w >> 1) & 0x3FF == 536 and rb in copies:   # srw ra,rs,rb
+            return True
+    return False
+
+
+SHAPES = {
+    'VIGetRetraceCount': lambda tgt, a: retrace_getter_off(tgt, a) is not None,
+    'PADControlMotor': shifts_by_first_arg,
+}
+# the one "lwz r3,d(r13); blr" whose d the game adds 1 to: as sure as a signature
+RETRACE_EV = '+returns the count the retrace interrupt adds 1 to'
+
+
 # libraries a game may not link at all: (group prefix, the console that has it)
 GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 
@@ -80,9 +156,12 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # 6: WPADGetStatus from what KPADReadCore calls (Super Mario Galaxy 1 and 2 had the stub next
 # to it: KPAD never saw WPAD ready, so the remote did nothing)
 # 7: PADInit no longer required (a guess at it went in: LEGO Indiana Jones 2's IPC allocator)
+# 8: code shapes (SHAPES): VIGetRetraceCount is "lwz r3,d(r13); blr" and the getter of the count
+# the retrace interrupt adds 1 to, PADControlMotor shifts the channel bit by its first argument
+# (Melee's and Rogue Leader's places differ from the newer SDKs' the references have)
 # (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
 # experimental game again when its recipe is older; raise both together)
-VERSION = 7
+VERSION = 8
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -517,6 +596,17 @@ def find_func(name, tgt, refs, known=None):
         if other and other != name and len(tgt.by_sig.get(other, ())) == 1 \
                 and not any('same code' in e for e in votes[a]):
             del votes[a]
+    # the function's own shape (SHAPES): a candidate without it is another function
+    shape = SHAPES.get(name)
+    if shape:
+        for a in list(votes):
+            if a in tgt.index and not shape(tgt, a):
+                del votes[a]
+    if name == 'VIGetRetraceCount':
+        counted = counted_offsets(tgt)
+        getters = [f['start'] for f in tgt.funcs if retrace_getter_off(tgt, f['start']) in counted]
+        if len(getters) == 1:
+            vote(getters[0], RETRACE_EV)
     # a newer SDK's function can print its name from a helper it calls (Brawl's WPADInit at
     # 80218D00 calls the 80218AF0 that prints "WPADInit()\n"): when another candidate calls
     # the function that names itself, that one only does part of the work, so the vote goes
@@ -616,7 +706,7 @@ def decide(votes):
     # what a function calls (KPAD_READ_EV) and WPADControlLed's place (BETWEEN_MOTOR_EV) are as
     # sure as a signature; KPAD_STATUS_EV outweighs "same code" (a one-branch stub's code is
     # the same as every other stub's)
-    score = {a: sum((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV) else 3)
+    score = {a: sum((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV, RETRACE_EV) else 3)
                     if e.startswith('+') else 1 for e in ev)
              for a, ev in votes.items()}
     best = max(votes, key=lambda a: (score[a], -a))
@@ -638,6 +728,8 @@ def summarize(ev):
         parts.append(AFTER_AUTO_EV[1:])
     if BETWEEN_MOTOR_EV in ev:
         parts.append(BETWEEN_MOTOR_EV[1:])
+    if RETRACE_EV in ev:
+        parts.append(RETRACE_EV[1:])
     if '+signature' in ev:
         parts.append('signature')
     if KPAD_READ_EV in ev:
@@ -670,7 +762,7 @@ def is_sure(name, addr, votes, required):
     if addr is None:
         return False
     ev = votes[addr]
-    if any(e in ('+signature', KPAD_READ_EV, KPAD_STATUS_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV) or 'same code' in e
+    if any(e in ('+signature', KPAD_READ_EV, KPAD_STATUS_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV, RETRACE_EV) or 'same code' in e
            for e in ev if e.startswith('+')):
         return True
     games = lambda es: {e.rsplit(' as in ', 1)[1].split(' ')[0] for e in es if ' as in ' in e}

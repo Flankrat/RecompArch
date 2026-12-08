@@ -387,9 +387,11 @@ void GameBuild_Cancel()
 // tools/sdk_find.py's VERSION: raised there when the SDK search finds more or finds it differently
 // (5: WPADControlLed, Angry Birds Trilogy's Wii Remote stopped at profile creation; 6:
 // WPADGetStatus from KPAD's read, Super Mario Galaxy 2's title ignored the remote; 7: no guessed
-// PADInit, LEGO Indiana Jones 2's IPC allocator had the name). Keep the two
+// PADInit, LEGO Indiana Jones 2's IPC allocator had the name; 8: code shapes for
+// VIGetRetraceCount and PADControlMotor, Star Wars Rogue Squadron II froze at mission start
+// with a VI register reader under the frame-count hook). Keep the two
 // equal: tools/build_game_code.py remakes an experimental recipe older than sdk_find.VERSION.
-static constexpr int kSdkFinderVersion = 7;
+static constexpr int kSdkFinderVersion = 8;
 
 bool GameBuild_RecipeOutdated(const GameInfo& game)
 {
