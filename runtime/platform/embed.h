@@ -86,9 +86,11 @@ EmbedShared* Embed_Block();
 // (platform/win32/embed_textures.cpp) Direct3D 11 textures with an NT handle and a keyed mutex,
 // named for the hub to open (Embed_TextureName), kEmbedBuffers of them at the hub's game area
 // size. Direct3D 11 draws into them itself (gx/video_d3d11.cpp); Vulkan and OpenGL import them
-// (VK_KHR_external_memory_win32 / GL_EXT_memory_object_win32) and take the keyed mutex through
-// their own API (VK_KHR_win32_keyed_mutex / GL_EXT_win32_keyed_mutex), as Dolphin-style
-// interop and browsers do. Both processes take key 0: it is a lock between them.
+// (Vulkan: VK_KHR_external_memory_win32, taking the keyed mutex in its submits with
+// VK_KHR_win32_keyed_mutex) or, OpenGL, draw into a plain texture of this module's own D3D11
+// device registered through WGL_NV_DX_interop2 (which refuses shared, keyed-mutex textures),
+// copied on that device into the shared one under its keyed mutex (Embed_CopyInterop). Both
+// processes take key 0: it is a lock between them.
 struct ID3D11Device;
 struct ID3D11Texture2D;
 struct IDXGIKeyedMutex;
@@ -108,6 +110,14 @@ bool Embed_HubLuid(uint8_t luid[8]);
 // OpenGL: they only import them). false: they couldn't be made (logged).
 bool Embed_MakeTextures(ID3D11Device* device, uint32_t w, uint32_t h);
 void Embed_ReleaseTextures();
+// OpenGL (WGL_NV_DX_interop2): the D3D11 device Embed_MakeTextures(nullptr, ...) made them on
+// (ID3D11Device*), and a plain texture of that device at their size (ID3D11Texture2D*, made
+// with them; nullptr before), which OpenGL registers and draws into
+void* Embed_OwnDevice();
+void* Embed_InteropTexture();
+// That texture copied into shared texture index under its keyed mutex, on the own device
+// (false: the hub didn't let go of it within ms; nothing copied)
+bool Embed_CopyInterop(int index, uint32_t ms);
 const EmbedTexture& Embed_Texture(int index);
 uint32_t Embed_TexturesWidth();
 uint32_t Embed_TexturesHeight();

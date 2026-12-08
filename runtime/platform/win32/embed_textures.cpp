@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The textures a game draws into for the hub (platform/embed.h "the shared textures"): made by
 // whichever backend draws, Direct3D 11 on its own device, Vulkan and OpenGL through a small
-// Direct3D 11 device of this module's own on the hub's card (they import the textures; this
-// device never draws).
+// Direct3D 11 device of this module's own on the hub's card (Vulkan imports the textures;
+// OpenGL draws into a plain texture of this device through WGL_NV_DX_interop2, which the
+// device then copies into the shared one: Embed_CopyInterop).
 #include "../embed.h"
 #include "../../log.h"
 
@@ -15,6 +16,8 @@ namespace
 EmbedTexture s_tex[kEmbedBuffers];
 uint32_t s_w = 0, s_h = 0, s_gen = 0;
 ID3D11Device* s_ownDevice = nullptr;   // (Vulkan, OpenGL: made once, kept)
+ID3D11DeviceContext* s_ownContext = nullptr;
+ID3D11Texture2D* s_interop = nullptr;  // (OpenGL: what it draws into, on the own device)
 }   // namespace
 
 IDXGIAdapter* Embed_HubAdapter()
@@ -55,6 +58,8 @@ bool Embed_HubLuid(uint8_t luid[8])
 
 void Embed_ReleaseTextures()
 {
+    if (s_interop) s_interop->Release();
+    s_interop = nullptr;
     for (EmbedTexture& t : s_tex)
     {
         if (t.mutex) t.mutex->Release();
@@ -85,8 +90,18 @@ bool Embed_MakeTextures(ID3D11Device* device, uint32_t w, uint32_t h)
                 LOG_ERROR("embed: no Direct3D 11 device to make the shared textures ({:08x})", (uint32_t)hr);
                 return false;
             }
+            s_ownDevice->GetImmediateContext(&s_ownContext);
         }
         device = s_ownDevice;
+        // (OpenGL's: a plain texture, the same size and format, not shared)
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device->CreateTexture2D(&td, nullptr, &s_interop))) s_interop = nullptr;
     }
     uint32_t gen = b->generation + 1;
     for (int i = 0; i < kEmbedBuffers; i++)
@@ -125,6 +140,27 @@ bool Embed_MakeTextures(ID3D11Device* device, uint32_t w, uint32_t h)
     b->latest = 0;
     b->generation = gen;   // (last: the hub opens them once it sees the new generation)
     LOG_INFO("embed: shared textures {}x{} (generation {})", w, h, gen);
+    return true;
+}
+
+void* Embed_OwnDevice() { return s_ownDevice; }
+void* Embed_InteropTexture() { return s_interop; }
+
+bool Embed_CopyInterop(int index, uint32_t ms)
+{
+    IDXGIKeyedMutex* m = s_tex[index].mutex;
+    if (!m || !s_interop || !s_ownContext) return false;
+    HRESULT r = m->AcquireSync(0, ms);
+    if (r != S_OK)
+    {
+        // (WAIT_ABANDONED: the hub ended while holding it; let go, not copied this time)
+        if (r == (HRESULT)WAIT_ABANDONED) m->ReleaseSync(0);
+        return false;
+    }
+    // (after OpenGL's unlock: the device's copy waits for OpenGL's drawing on the GPU)
+    s_ownContext->CopyResource(s_tex[index].tex, s_interop);
+    m->ReleaseSync(0);
+    s_ownContext->Flush();   // (to the GPU now: the hub's copy waits for it there)
     return true;
 }
 
