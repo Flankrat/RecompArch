@@ -405,6 +405,28 @@ struct PPCHostOverride
 #if defined(PPC_GAME_DLL) && defined(RECOMP_CALL_COUNTS)
 extern "C" uint32_t g_callCounts[PPC_CALL_COUNTS];
 #define PPC_COUNT_CALL(a) do { if ((a) - 0x80000000u < 0x00800000u) g_callCounts[((a) - 0x80000000u) >> 2]++; } while (0)
+#elif defined(PPC_GAME_DLL) && defined(RECOMP_DIFF_CHECK)
+// A library built with tools/build_game_dll.py --diff-check: the functions in the range
+// RECOMP_DIFF names are handed to the runtime's check (runtime/cpu/diff_check.cpp), which runs
+// them recompiled and in the interpreter and logs what differs. The function's address goes in
+// ctx.ear for the call (EAR only matters to eciwx/ecowx, which no game function here uses;
+// the game's value is put back after). g_ppcDiffBusy: the check's own calls run the code.
+extern "C" uint32_t g_ppcDiffLo, g_ppcDiffLen;
+extern "C" uint8_t g_ppcDiffBusy;
+extern "C" PPCFunc g_ppcDiffCheck;
+#define PPC_COUNT_CALL(a)                                                                          \
+    do {                                                                                           \
+        if ((uint32_t)((a) - g_ppcDiffLo) < g_ppcDiffLen && !g_ppcDiffBusy && g_ppcDiffCheck)      \
+        {                                                                                          \
+            uint32_t ear_ = ctx.ear;                                                               \
+            ctx.ear = (a);                                                                         \
+            g_ppcDiffBusy = 1;                                                                     \
+            g_ppcDiffCheck(ctx, base);                                                             \
+            g_ppcDiffBusy = 0;                                                                     \
+            ctx.ear = ear_;                                                                        \
+            return;                                                                                \
+        }                                                                                          \
+    } while (0)
 #else
 #define PPC_COUNT_CALL(a) ((void)0)
 #endif

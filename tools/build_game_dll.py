@@ -19,6 +19,8 @@ Usage:
       [--generated generated/brawl] [--runtime runtime] [--objs <folder>]
       [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android]
       [--call-counts]   (counts calls to every function, for the TAS "calls" command)
+      [--diff-check]    (RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled
+                         and in the interpreter and logs what differs: runtime/cpu/diff_check.cpp)
 """
 import argparse
 import hashlib
@@ -178,7 +180,12 @@ def main():
                     default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
     ap.add_argument('--call-counts', action='store_true',
                     help='count calls to every main.dol function, for the TAS "calls" command (docs/tas.md)')
+    ap.add_argument('--diff-check', action='store_true',
+                    help='debugging: RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled and in '
+                         'the interpreter from the same start and logs what differs (runtime/cpu/diff_check.cpp)')
     a = ap.parse_args()
+    if a.call_counts and a.diff_check:
+        ap.error('--call-counts and --diff-check use the same hook: pick one')
 
     t0 = time.time()
     # the generated code: --generated, else <work>/generated/<game> (RECOMP_WORK: a hub game's
@@ -198,6 +205,8 @@ def main():
         flags += ['-resource-dir', os.environ['RECOMP_CLANG_RESOURCE_DIR']]
     if a.call_counts:   # (part of the flags signature: switching it compiles everything again)
         flags.append('-DRECOMP_CALL_COUNTS')
+    if a.diff_check:
+        flags.append('-DRECOMP_DIFF_CHECK')
     srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), write_stamp(gen, a.runtime, objs)]
 
     # flags changed (another compiler, another runtime folder): everything again

@@ -920,8 +920,10 @@ void Cpu_PauseIfRequested();
 void WPAD_PollConnections(PPCContext& ctx, uint8_t* base);   // input/wpad_hle.cpp
 std::atomic<uint64_t> g_lastIrqCheckTb{ 0 };   // last interrupt poll (RECOMP_IRQ_STALLS diagnostics)
 bool g_irqDeferred = false;   // an interrupt arrived while MSR[EE] was off
+extern bool g_diffBusy;   // cpu/diff_check.cpp: a function runs twice to compare the runs
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
 {
+    if (g_diffBusy) return;   // (the interrupt waits for the check: both runs must see the same)
     g_lastIrqCheckTb.store(Timebase_Now(), std::memory_order_relaxed);
     Cpu_PauseIfRequested();
     uint32_t taken = 0;   // interrupts delivered in this call: a stuck one shows as a storm
