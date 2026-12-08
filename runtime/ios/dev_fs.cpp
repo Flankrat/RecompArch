@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // /dev/fs and NAND file access, backed by a host directory.
 #include "../config.h"
+#include "../save_backup.h"
 #include "../dolphin_flags.h"
 #include "../gx/video.h"
 #include "ios.h"
@@ -27,6 +28,17 @@ static fs::path HostPath(const std::string& nandPath)
 
 // Whether s is well-formed UTF-8 (a path the game made: std::filesystem throws on anything
 // else when it converts it to the system's path type)
+// A change under a title's save data (/title/<hi>/<lo>/data/...): the session's first one
+// backs that data folder up first (save_backup.h). A game writes its save to /tmp and renames
+// it into data/, so renames are checked on both names.
+static void BeforeSaveChange(const std::string& nandPath)
+{
+    if (nandPath.rfind("/title/", 0) != 0) return;
+    // /title/<hi 8>/<lo 8>/data
+    if (nandPath.size() < 7 + 8 + 1 + 8 + 5 || nandPath.compare(7 + 8 + 1 + 8, 5, "/data") != 0) return;
+    SaveBackup_Before(HostPath(nandPath.substr(0, 7 + 8 + 1 + 8 + 5)));
+}
+
 static bool Utf8Valid(const std::string& s)
 {
     for (size_t i = 0; i < s.size();)
@@ -142,6 +154,7 @@ private:
     void Flush()
     {
         if (!m_dirty) return;
+        BeforeSaveChange(m_name);
         // write-then-rename so an interrupted save never leaves a truncated file
         fs::path hp = HostPath(m_name);
         fs::path tmp = hp;
@@ -227,6 +240,7 @@ public:
             std::error_code ec;
             if (fs::exists(hp, ec)) return { FS_EEXIST };
             if (!fs::exists(hp.parent_path(), ec)) return { FS_ENOENT };
+            BeforeSaveChange(path);
             if (r.ioctl == 0x03)
                 fs::create_directory(hp, ec);
             else
@@ -262,6 +276,7 @@ public:
             std::error_code ec;
             fs::path hp = HostPath(path);
             if (!fs::exists(hp, ec)) return { FS_ENOENT };
+            BeforeSaveChange(path);
             fs::remove_all(hp, ec);
             LOG_INFO("FS: delete {}", path);
             return { IPC_SUCCESS };
@@ -274,6 +289,8 @@ public:
             std::error_code ec;
             fs::path a = HostPath(from), b = HostPath(to);
             if (!fs::exists(a, ec)) return { FS_ENOENT };
+            BeforeSaveChange(from);
+            BeforeSaveChange(to);
             if (fs::exists(b, ec)) fs::remove_all(b, ec);
             fs::rename(a, b, ec);
             LOG_INFO("FS: rename {} -> {}", from, to);

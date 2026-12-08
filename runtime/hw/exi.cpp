@@ -6,6 +6,7 @@
 // card follows Dolphin's CEXIMemoryCard, the microphone its CEXIMic (GPL-2.0-or-later).
 #include "hw.h"
 #include "gci_folder.h"
+#include "../save_backup.h"
 #include "../audio/mic_in.h"
 #include "../config.h"
 #include "../dolphin_flags.h"
@@ -198,6 +199,8 @@ struct MemoryCard : EXIDevice
         }
         size = sizeMbit * 1024 * 8 * 16;
         folder.dir = memcardDir / gci::RegionFolder(gameId) / cardFolder;
+        // before the session's first change to its saves: the folder as it was (save_backup.h)
+        folder.beforeChange = [dir = folder.dir] { SaveBackup_Before(dir); };
         folder.gameCode = gameId.substr(0, 4);
         std::vector<std::string> notes;
         std::vector<gci::File> files = folder.Load(notes);

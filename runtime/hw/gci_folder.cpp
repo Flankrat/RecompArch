@@ -354,6 +354,7 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
         std::vector<uint8_t> bytes = f.Bytes();
         auto old = contents.find(key);
         if (old != contents.end() && SameSave(old->second, bytes)) continue;   // unchanged
+        if (beforeChange) beforeChange();
         auto p = paths.find(key);
         fs::path path = p != paths.end() ? p->second : dir / f.DolphinName();
         if (!WriteAll(path, bytes))
@@ -369,6 +370,7 @@ void Folder::Sync(const uint8_t* card, size_t size, std::vector<std::string>& no
     for (auto it = paths.begin(); it != paths.end();)
     {
         if (present.count(it->first)) { ++it; continue; }
+        if (beforeChange) beforeChange();
         fs::remove(it->second, ec);
         notes.push_back("removed " + it->second.filename().string() + " (the game deleted that save)");
         contents.erase(it->first);

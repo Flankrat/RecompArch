@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -91,6 +92,10 @@ struct Folder
     // leaves half a save), and the files of saves the game deleted are removed. Does nothing
     // when the card's directory is not valid at the moment.
     void Sync(const uint8_t* card, size_t size, std::vector<std::string>& notes);
+
+    // Called right before Sync changes a file in the folder (writes or removes one): the
+    // game's memory card backs the folder up there (save_backup.h)
+    std::function<void()> beforeChange;
 
     std::map<std::string, std::filesystem::path> paths;      // save key -> its file
     std::map<std::string, std::vector<uint8_t>> contents;    // save key -> bytes last written/read

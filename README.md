@@ -106,6 +106,13 @@ Save Manager exports to a folder you pick. A memory card file from an
 earlier version (`nand/memcard/<game ID>_A.raw`) has its saves moved into the folder on the
 next start and is renamed to `<game ID>_A.raw.converted`.
 
+Before a play session first changes a game's saves, they are backed up: the memory card
+folder (or a Wii game's `data` folder) is copied to the game's `save_backups/` folder, one
+copy per session, named by date and time, and the newest five are kept. If a save gets
+corrupted or a crash cuts one off, close the game and copy a backup back over the folder it
+came from (`save_backups/memcard_USA_Card A/<date>/` holds what `nand/memcard/USA/Card A/`
+held).
+
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
    wherever it is, nothing needs copying (to add another game later: **Install from disc
    image...**):
