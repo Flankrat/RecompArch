@@ -40,6 +40,15 @@ Once done (out/<ID>/probe/result.txt), later builds skip it.
 
 After any build, a memory dump the program saved while the game was played (module_dump/<ID>/
 pending.txt) that the build turned into a module is marked included (included.txt).
+
+--check: whether this program's scripts change the game's code, without compiling it (the hub
+runs it for each game an update made "outdated", before offering to build them): the recipe is
+made again if it needs to be and the C++ made, then tools/build_game_dll.py --plan says which
+files a build would compile. None, with the library there built from these files: the code is
+the same, so <library>.verified notes that this library stands for the new sources (its stamp,
+then the stamp they give: runtime/cpu/game_dll.cpp GameDll_Verified) and the status is
+"ok unchanged <message>"; else "ok changed <files to compile> <message>". --if-changed: the
+same, but a changed game is then compiled as usual (only the files that changed).
 """
 import argparse
 import os
@@ -100,6 +109,10 @@ def main():
     ap.add_argument('--layout-only', action='store_true',
                     help="only note the layout of the installed disc's code (tools/layout_report.py) into "
                          "<game>-layout.txt next to --out, for a report about a version that isn't supported")
+    ap.add_argument('--check', action='store_true',
+                    help="only find out whether the game's code changed (no compiling): see the top")
+    ap.add_argument('--if-changed', action='store_true',
+                    help="build only if the game's code changed; else note the library as up to date")
     ap.add_argument('--probe-exe', metavar='PROGRAM',
                     help="with --new-game: the program to try the game with once it is built (its first build "
                          "only), to find the code it loads while running")
@@ -125,7 +138,7 @@ def main():
     # (--probe-exe), once; its result file says it was done (out/<ID>/probe/, tools/new_game.py)
     work_root = os.path.abspath(a.work) if a.work else ROOT
     probe_result = os.path.join(work_root, 'out', os.path.basename(install), 'probe', 'result.txt') if a.new_game else None
-    do_probe = bool(a.new_game and a.probe_exe and not os.path.exists(probe_result))
+    do_probe = bool(a.new_game and a.probe_exe and not os.path.exists(probe_result)) and not a.check
 
     # the steps, in order; the progress shows "step n of steps" (more when the probe finds code)
     b = Build(a, env)
@@ -137,10 +150,29 @@ def main():
             return 1
         replace_text(a.status, "ok Noted the details of this version of the game\n")
         return 0
-    b.steps = (1 if make_recipe else 0) + 2 + (1 if do_probe else 0)
+    # (recipe, reading the code, comparing it with the current build, compiling, probe)
+    b.steps = ((1 if make_recipe else 0) + 1 + (1 if a.check or a.if_changed else 0) + (0 if a.check else 1)
+               + (1 if do_probe else 0))
     if make_recipe and not b.make_recipe(install):
         return 1
-    if not b.generate() or not b.compile():
+    if not b.generate():
+        return 1
+    if a.check or a.if_changed:
+        plan = b.plan()
+        if plan is None:
+            return 1
+        if unchanged(plan):
+            write_verified(a.out, plan)
+            replace_text(a.status, "ok unchanged The game's code is the same as in its current build: nothing to compile\n")
+            print(f'build_game_code: the code is the same ({plan["files"]} files): {a.out} stands for these sources '
+                  f'({time.time() - t0:.0f} s)', flush=True)
+            return 0
+        n = len(plan['compile'])
+        if a.check:
+            replace_text(a.status, f"ok changed {n} {n} of the game's {plan['files']} code files changed\n")
+            print(f'build_game_code: {n} of {plan["files"]} files would be compiled ({time.time() - t0:.0f} s)', flush=True)
+            return 0
+    if not b.compile():
         return 1
     if do_probe:
         changed = b.probe(install, probe_result)
@@ -156,6 +188,19 @@ def main():
     replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s\n")
     print(f'build_game_code: done in {time.time() - t0:.0f} s', flush=True)
     return 0
+
+
+def unchanged(plan):
+    """Whether a build would make the library that is there (tools/build_game_dll.py
+    --plan): nothing to compile, the same flags, and a library built from these objects."""
+    return not plan['compile'] and not plan['flags_changed'] and bool(plan['library_stamp'])
+
+
+def write_verified(out, plan):
+    """<library>.verified: the library with this stamp stands for sources with that one
+    (runtime/cpu/game_dll.cpp GameDll_Verified reads it; tools/build_game_dll.py removes it
+    when it links a new library)."""
+    replace_text(out + '.verified', f'{plan["library_stamp"]}\n{plan["stamp"]}\n')
 
 
 def layout_path(a):
@@ -241,6 +286,23 @@ class Build:
         if p.wait():
             return self.fail("compiling the game's code failed (see the log)")
         return True
+
+    def plan(self):
+        """Which files a build would compile (tools/build_game_dll.py --plan), or None if
+        that failed."""
+        self.step += 1
+        self.progress(0, 0, "Comparing the game's code with its current build")
+        a = self.a
+        path = a.out + '.plan.json'
+        args = [sys.executable, os.path.join(TOOLS, 'build_game_dll.py'), '--game', a.game, '--out', a.out,
+                '--plan', path]
+        if a.work:
+            args += ['--objs', os.path.join(os.path.abspath(a.work), 'objs')]
+        if not self.run(args, "comparing the game's code"):
+            return None
+        import json
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
 
     def probe(self, install, result):
         """Runs the game for a few seconds with the program, unseen and muted (tools/new_game.py

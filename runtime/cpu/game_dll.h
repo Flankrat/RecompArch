@@ -38,8 +38,17 @@ bool GameDll_Outdated(const GameInfo& game);
 // of them: one whole stamp for a built-in game, the scripts' and the library's part for an
 // experimental one); empty when the program doesn't know (tools/code_stamp.py)
 std::vector<std::string> GameDll_ExpectedStamp(const GameInfo& game);
-// Whether a library with this stamp was made from other sources than this program
-bool GameDll_StampOutdated(const GameInfo& game, const char* stamp);
+// Whether a library with this stamp was made from other sources than this program. lib: that
+// library's file, for its note that newer sources make the same code (GameDll_StandsFor)
+bool GameDll_StampOutdated(const GameInfo& game, const char* stamp, const std::filesystem::path& lib = {});
+// <library>.verified (tools/build_game_code.py --check): the sources this program was built
+// from make exactly the code this library was built from, so it stands for them and needs no
+// building. Its first line is the library's stamp (built: checked against the library's own),
+// the second the stamp it stands for, which must hold every part of want (GameDll_ExpectedStamp).
+// A build that links a new library removes the note (tools/build_game_dll.py).
+bool GameDll_StandsFor(const std::filesystem::path& lib, const std::string& built, const std::vector<std::string>& want);
+// The note's first line (the stamp of the library it is about), or empty without a note
+std::string GameDll_VerifiedFor(const std::filesystem::path& lib);
 // The hub after a build: the libraries it loaded to look at the games are forgotten, so the
 // next look loads the new build (its code stamp), not the one from before the build. Nothing
 // may be running from them (the hub plays games in programs of their own).

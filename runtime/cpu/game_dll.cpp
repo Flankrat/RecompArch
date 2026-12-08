@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <map>
 
 #ifdef _WIN32
@@ -264,15 +265,49 @@ std::vector<std::string> GameDll_ExpectedStamp(const GameInfo& game)
     return {};
 }
 
-bool GameDll_StampOutdated(const GameInfo& game, const char* stamp)
+namespace
+{
+// <library>.verified's two lines (GameDll_StandsFor), false without the file
+bool ReadVerified(const std::filesystem::path& lib, std::string& built, std::string& standsFor)
+{
+    std::filesystem::path note = lib;
+    note += ".verified";
+    std::ifstream f(note);
+    if (!f || !std::getline(f, built) || !std::getline(f, standsFor)) return false;
+    for (std::string* s : { &built, &standsFor })
+        while (!s->empty() && (s->back() == '\r' || s->back() == ' ')) s->pop_back();
+    return !built.empty() && !standsFor.empty();
+}
+}   // namespace
+
+std::string GameDll_VerifiedFor(const std::filesystem::path& lib)
+{
+    std::string built, standsFor;
+    return ReadVerified(lib, built, standsFor) ? built : std::string();
+}
+
+bool GameDll_StandsFor(const std::filesystem::path& lib, const std::string& built, const std::vector<std::string>& want)
+{
+    std::string noteBuilt, standsFor;
+    if (want.empty() || !ReadVerified(lib, noteBuilt, standsFor) || noteBuilt != built) return false;
+    for (const std::string& part : want)
+        if (standsFor.find(part) == std::string::npos) return false;
+    return true;
+}
+
+bool GameDll_StampOutdated(const GameInfo& game, const char* stamp, const std::filesystem::path& lib)
 {
     std::vector<std::string> want = GameDll_ExpectedStamp(game);
     if (want.empty()) return false;   // this program has no stamp for it
     if (!stamp) return true;
     std::string have = stamp;
+    bool outdated = false;
     for (const std::string& part : want)
-        if (have.find(part) == std::string::npos) return true;
-    return false;
+        if (have.find(part) == std::string::npos) outdated = true;
+    // an update's newer scripts were found to make this library's code unchanged: it stands for
+    // them (tools/build_game_code.py --check), so it isn't built again for nothing
+    if (outdated && !lib.empty() && GameDll_StandsFor(lib, have, want)) return false;
+    return outdated;
 }
 
 bool GameDll_Outdated(const GameInfo& game)
@@ -280,7 +315,7 @@ bool GameDll_Outdated(const GameInfo& game)
     // the library in use, if it is this game's
     auto it = s_loaded.find(s_currentPath);
     if (it == s_loaded.end() || s_currentGame != &game) return false;
-    return GameDll_StampOutdated(game, it->second->codeStamp);
+    return GameDll_StampOutdated(game, it->second->codeStamp, s_currentPath);
 }
 
 uint32_t* GameDll_CallCounts() { return s_current ? s_current->callCounts : nullptr; }

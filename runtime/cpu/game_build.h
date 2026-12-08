@@ -11,6 +11,14 @@
 #include <string>
 #include <vector>
 
+// How a build goes: in full; or first finding out whether this program's scripts change the
+// game's code at all (tools/build_game_code.py --check / --if-changed). When they don't, the
+// library already there is noted as standing for them (game_dll.h GameDll_StandsFor) instead of
+// being built again: an update that changed only how other games' code is made, or nothing that
+// reaches the code, asks for no build. Check stops there either way; IfChanged then builds a
+// game whose code changed (compiling only the files that did).
+enum class GameBuildMode { Build, Check, IfChanged };
+
 struct GameBuildState
 {
     // what runs: building the game's code, setting up a mod release (GameBuild_SetUpMod), or
@@ -24,6 +32,11 @@ struct GameBuildState
     bool finished = false;            // it just ended (once; then ok and message say how)
     bool ok = false;
     std::string message;
+    GameBuildMode mode = GameBuildMode::Build;
+    // a Check or IfChanged that ended well: the code was the same (unchanged, nothing was
+    // built), or how many of its files changed (Check: to compile; -1 when not known)
+    bool unchanged = false;
+    int changedFiles = -1;
 };
 
 // Whether this program can build the game's code here: its kit (Python and the scripts) is
@@ -31,9 +44,10 @@ struct GameBuildState
 // on the PATH. why says what's missing.
 bool GameBuild_Available(std::string& why);
 // Starts building the game's code (the library GameDll_Path names), with these code mod
-// folders in load order (the Mods tab's "Rebuild with code mods"; none for the plain game).
+// folders in load order (the Mods tab's "Rebuild with code mods"; none for the plain game);
+// mode: GameBuildMode (a check whether the code changed first, or only that)
 bool GameBuild_Start(const GameInfo& game, std::string& error,
-                     const std::vector<std::filesystem::path>& mods = {});
+                     const std::vector<std::filesystem::path>& mods = {}, GameBuildMode mode = GameBuildMode::Build);
 // Notes where the installed disc's code is, for a report about a version of the game that
 // isn't supported yet (tools/build_game_code.py --layout-only, which runs tools/
 // layout_report.py: addresses, sizes and checksums, no code) into <game>-layout.txt next to

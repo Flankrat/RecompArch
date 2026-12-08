@@ -21,9 +21,18 @@ Usage:
       [--call-counts]   (counts calls to every function, for the TAS "calls" command)
       [--diff-check]    (RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled
                          and in the interpreter and logs what differs: runtime/cpu/diff_check.cpp)
+      [--plan <file.json>]  (compiles nothing: writes which files a build would compile, the stamp
+                         it would have and the stamp of the library there now; tools/
+                         build_game_code.py --check uses it to tell whether the code changed)
+
+<library>.verified: written by tools/build_game_code.py --check when newer scripts make exactly
+the code the library was built from (the library's stamp, then the stamp it stands for). The
+program takes such a library as up to date (runtime/cpu/game_dll.cpp GameDll_Verified); a build
+that links a new library removes it.
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -144,15 +153,45 @@ def stale(src, obj, depfile):
     return False
 
 
-def write_stamp(gen, runtime, objs):
-    """objs/code_stamp.cpp: what this library is made from (tools/code_stamp.py: the
-    generator's part from generated/<game>/stamp.txt, plus the runtime files it is compiled
-    against), which the program compares with its own. Rewritten only when it changes, so it
-    doesn't make itself compile again."""
+VERIFIED = '.verified'   # <library>.verified (see the top)
+
+
+def new_stamp(gen, runtime):
+    """The stamp a library built now has (tools/code_stamp.py: the generator's part from
+    generated/<game>/stamp.txt, plus the runtime files it is compiled against)."""
     root = os.path.dirname(os.path.abspath(runtime))
-    stamp = code_stamp.combine(code_stamp.read_gen(gen), code_stamp.lib_part(root))
+    return code_stamp.combine(code_stamp.read_gen(gen), code_stamp.lib_part(root))
+
+
+def stamp_source(stamp):
+    return f'extern "C" const char g_ppcCodeStamp[] = "{stamp}";\n'
+
+
+def built_stamp(objs):
+    """The stamp the last build compiled in (objs/code_stamp.cpp), or None."""
+    try:
+        with open(os.path.join(objs, 'code_stamp.cpp'), encoding='utf-8') as f:
+            m = re.search(r'g_ppcCodeStamp\[\] = "([^"]*)"', f.read())   # (not extern "C")
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def file_has(path, text):
+    """Whether a file (a library: its stamp is a string in it) holds text."""
+    try:
+        with open(path, 'rb') as f:
+            return text.encode() in f.read()
+    except OSError:
+        return False
+
+
+def write_stamp(gen, runtime, objs):
+    """objs/code_stamp.cpp: what this library is made from (new_stamp), which the program
+    compares with its own. Rewritten only when it changes, so it doesn't make itself compile
+    again."""
     path = os.path.join(objs, 'code_stamp.cpp')
-    text = f'extern "C" const char g_ppcCodeStamp[] = "{stamp}";\n'
+    text = stamp_source(new_stamp(gen, runtime))
     try:
         with open(path, encoding='utf-8') as f:
             if f.read() == text:
@@ -180,6 +219,9 @@ def main():
                     default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
     ap.add_argument('--call-counts', action='store_true',
                     help='count calls to every main.dol function, for the TAS "calls" command (docs/tas.md)')
+    ap.add_argument('--plan', metavar='FILE',
+                    help='compile nothing: write to FILE (JSON) which files a build would compile, the stamp it '
+                         'would have and the stamp of the library there now')
     ap.add_argument('--diff-check', action='store_true',
                     help='debugging: RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled and in '
                          'the interpreter from the same start and logs what differs (runtime/cpu/diff_check.cpp)')
@@ -207,7 +249,9 @@ def main():
         flags.append('-DRECOMP_CALL_COUNTS')
     if a.diff_check:
         flags.append('-DRECOMP_DIFF_CHECK')
-    srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), write_stamp(gen, a.runtime, objs)]
+    # (--plan: the stamp file isn't written, it would make itself look changed)
+    stamp_path = os.path.join(objs, 'code_stamp.cpp') if a.plan else write_stamp(gen, a.runtime, objs)
+    srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), stamp_path]
 
     # flags changed (another compiler, another runtime folder): everything again
     sig = hashlib.sha1(('\n'.join([clang] + flags)).encode()).hexdigest()
@@ -219,6 +263,9 @@ def main():
         return os.path.join(objs, rel.replace(os.sep, '_').replace('/', '_') + '.o')
 
     todo = [s for s in srcs if not same_flags or stale(s, obj_of(s), obj_of(s) + '.d')]
+    if a.plan:
+        write_plan(a.plan, a.out, gen, objs, srcs, todo, stamp_path, same_flags, new_stamp(gen, a.runtime))
+        return
 
     def compile_one(src):
         obj = obj_of(src)
@@ -261,6 +308,9 @@ def main():
     if r.returncode:
         sys.exit(f'build_game_dll: link failed:\n{(r.stdout + r.stderr)[:4000]}')
     install(tmp, a.out)
+    # (a note that the old library stands for newer sources is about that library only)
+    if os.path.exists(a.out + VERIFIED):
+        os.remove(a.out + VERIFIED)
     # the game's own icon (tools/game_icon.py made it from the installed disc, in
     # generated/<game>/icon/) next to the library as <game>.ico/.png: the program's windows
     # show it (runtime GameDll_IconPath); the program itself holds no picture from the game
@@ -269,6 +319,32 @@ def main():
         if os.path.exists(icon):
             shutil.copyfile(icon, os.path.splitext(a.out)[0] + '.' + ext)
     print(f'built {a.out} in {time.time() - t0:.0f} s', flush=True)
+
+
+def write_plan(path, out, gen, objs, srcs, todo, stamp_path, same_flags, stamp):
+    """--plan: what a build would do, as JSON:
+      compile          the sources it would compile, besides the stamp file (relative to the
+                       generated code; the runtime's support file by its name)
+      files            how many sources the library has, besides the stamp file
+      flags_changed    the compile flags differ from the last build's (everything compiles)
+      stamp            the stamp the library would have
+      library_stamp    the stamp of the library there now, if it holds the one its last build
+                       compiled in (objs/code_stamp.cpp); else null
+    Nothing to compile and a library_stamp: the library is what a build would make, apart
+    from its stamp."""
+    others = [s for s in srcs if s != stamp_path]
+    old = built_stamp(objs)
+    plan = {
+        'compile': [os.path.relpath(s, gen).replace(os.sep, '/') if s.startswith(gen) else os.path.basename(s)
+                    for s in todo if s != stamp_path],
+        'files': len(others),
+        'flags_changed': not same_flags,
+        'stamp': stamp,
+        'library_stamp': old if old and file_has(out, old) else None,
+    }
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(plan, f, indent=1)
+    print(f'plan: {len(plan["compile"])} of {plan["files"]} files would be compiled', flush=True)
 
 
 def install(new, out):

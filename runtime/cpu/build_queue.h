@@ -9,6 +9,7 @@
 // The hub (ui/launcher.cpp) and the Android app (app_jni.cpp) drive it from the place that
 // polls the build, since a build's "finished" is reported once.
 #include "../game.h"
+#include "game_build.h"   // (GameBuildMode)
 
 #include <filesystem>
 #include <string>
@@ -29,6 +30,12 @@ struct BuildQueueItem
     // BuildQueue_Find: a library to look for this program's stamp in (BuildQueue_CheckStamps)
     std::filesystem::path stampFile;
     std::string stamp;
+    // how it is built (game_build.h): a game whose library is there but was made by an older
+    // version is first checked for whether its code changed at all (IfChanged), so one this
+    // program's scripts don't change isn't built again; Check only finds out
+    GameBuildMode mode = GameBuildMode::Build;
+    bool unchanged = false;               // its check found the code the same (nothing built)
+    int changedFiles = -1;                // a Check: how many of its code files changed
 };
 
 // The installed games (these install folders) whose code may need building, with why. Reads
@@ -47,6 +54,8 @@ BuildQueueItem BuildQueue_NotInstalled(const std::filesystem::path& image, const
 
 // Starts building these, in order (the first one at once). false when a build already runs.
 bool BuildQueue_Start(std::vector<BuildQueueItem> items, std::string& error);
+// Forgets a queue that has ended (its items and counts), so a new list can be shown
+void BuildQueue_Clear();
 
 struct BuildQueueState
 {
@@ -55,6 +64,7 @@ struct BuildQueueState
     std::vector<BuildQueueItem> items;
     int current = -1;                     // the item being built (or installed)
     int built = 0, failed = 0, installed = 0;
+    int unchanged = 0;                    // checked and found the same (counted in built too)
     uint64_t installDone = 0, installTotal = 0;   // the install under way: bytes written of
     bool finished = false;                // it just ended (once, to the one polling)
 };

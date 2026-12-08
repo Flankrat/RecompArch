@@ -59,5 +59,25 @@ class MarkDumpsTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.dump, 'included.txt')))
 
 
+class CheckTest(unittest.TestCase):
+    """--check / --if-changed: a library is noted as up to date only when a build would make it
+    again unchanged (tools/build_game_dll.py --plan)."""
+
+    def test_unchanged(self):
+        plan = {'compile': [], 'files': 3, 'flags_changed': False, 'stamp': 'gen:n lib:l', 'library_stamp': 'gen:o lib:l'}
+        self.assertTrue(build_game_code.unchanged(plan))
+        self.assertFalse(build_game_code.unchanged({**plan, 'compile': ['ppc_recomp.80003100.cpp']}))
+        self.assertFalse(build_game_code.unchanged({**plan, 'flags_changed': True}))
+        self.assertFalse(build_game_code.unchanged({**plan, 'library_stamp': None}))
+
+    def test_verified_file(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        out = os.path.join(d, 'melee.dll')
+        build_game_code.write_verified(out, {'library_stamp': 'gen:o lib:l', 'stamp': 'gen:n lib:l'})
+        with open(out + '.verified', encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'gen:o lib:l\ngen:n lib:l\n')
+
+
 if __name__ == '__main__':
     unittest.main()

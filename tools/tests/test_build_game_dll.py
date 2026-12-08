@@ -60,6 +60,63 @@ class BuildGameDllTest(unittest.TestCase):
         self.assertTrue(b.stale(src, obj, obj + '.d'))           # a header went away
 
 
+class PlanTest(unittest.TestCase):
+    """--plan: what a build would compile, and whether the library there is what it would make
+    (tools/build_game_code.py --check notes such a library as up to date)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.gen = os.path.join(self.dir, 'generated', 'melee')
+        self.objs = os.path.join(self.dir, 'objs')
+        os.makedirs(self.gen)
+        os.makedirs(self.objs)
+        self.out = os.path.join(self.dir, 'melee.dll')
+        self.plan = os.path.join(self.dir, 'plan.json')
+        self.srcs = [os.path.join(self.gen, 'ppc_recomp.80003100.cpp'), os.path.join(self.dir, 'game_dll_support.cpp')]
+        self.stamp_path = os.path.join(self.objs, 'code_stamp.cpp')
+        with open(self.stamp_path, 'w') as f:
+            f.write(b.stamp_source('gen:aaaa lib:bbbb'))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_plan(self, todo, same_flags=True):
+        b.write_plan(self.plan, self.out, self.gen, self.objs, self.srcs + [self.stamp_path], todo, self.stamp_path,
+                     same_flags, 'gen:cccc lib:bbbb')
+        import json
+        with open(self.plan) as f:
+            return json.load(f)
+
+    def test_nothing_to_compile_with_its_library(self):
+        with open(self.out, 'wb') as f:
+            f.write(b'\0code\0gen:aaaa lib:bbbb\0')   # the library holds the stamp its build compiled in
+        p = self.run_plan([self.stamp_path])                 # (the stamp file alone doesn't count)
+        self.assertEqual(p, {'compile': [], 'files': 2, 'flags_changed': False, 'stamp': 'gen:cccc lib:bbbb',
+                             'library_stamp': 'gen:aaaa lib:bbbb'})
+
+    def test_changed_files_listed(self):
+        with open(self.out, 'wb') as f:
+            f.write(b'gen:aaaa lib:bbbb')
+        p = self.run_plan([self.srcs[0], self.srcs[1], self.stamp_path])
+        self.assertEqual(p['compile'], ['ppc_recomp.80003100.cpp', 'game_dll_support.cpp'])
+
+    def test_library_from_another_build_isnt_vouched_for(self):
+        # a build that failed after writing the new stamp file: the library is an older one
+        with open(self.out, 'wb') as f:
+            f.write(b'gen:0000 lib:bbbb')
+        self.assertIsNone(self.run_plan([])['library_stamp'])
+        os.remove(self.out)
+        self.assertIsNone(self.run_plan([])['library_stamp'])   # no library at all
+
+    def test_flags_changed(self):
+        self.assertTrue(self.run_plan(self.srcs, same_flags=False)['flags_changed'])
+
+    def test_built_stamp(self):
+        self.assertEqual(b.built_stamp(self.objs), 'gen:aaaa lib:bbbb')
+        self.assertIsNone(b.built_stamp(os.path.join(self.dir, 'none')))
+
+
 class InstallTest(unittest.TestCase):
     """Putting a new library in place while the program has the old one loaded (Windows
     refuses to overwrite it, but lets it be renamed)."""

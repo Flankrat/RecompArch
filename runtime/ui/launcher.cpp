@@ -191,6 +191,10 @@ struct State
     std::vector<BuildQueueItem> buildAllFound;
     std::vector<char> buildAllPick;
     bool buildAllAuto = false;   // opened by itself after an update: closes again if no game needs building
+    // after an update, the games built by the older version are first checked for whether
+    // their code changed at all (GameBuildMode::Check): checking now, and done for this window
+    bool buildAllChecking = false, buildAllChecked = false;
+    std::map<std::string, int> buildAllChangedFiles;   // their checks: release ID -> code files that changed
     std::string buildAllError;
     bool configOpen = false;               // Options > Configuration (the global settings) is open
     bool controllersOpen = false;          // Options > Controllers is open
@@ -631,8 +635,12 @@ void DrawBuild(State& st)
         if (ImGui::Button(label, ImVec2(width * 0.6f, ImGui::GetFontSize() * 2.0f)) || start)
         {
             std::string error;
-            // with the code mods that are on, so a build never drops them
-            if (GameBuild_Start(*rel->gameInfo, error, ModsUI_CodeMods())) st.buildResult.clear();
+            // with the code mods that are on, so a build never drops them; built by an older
+            // version: first whether its code changed at all (a game this version's scripts
+            // make the same code for is then up to date as it is, nothing compiled)
+            if (GameBuild_Start(*rel->gameInfo, error, ModsUI_CodeMods(),
+                                st.outdated ? GameBuildMode::IfChanged : GameBuildMode::Build))
+                st.buildResult.clear();
             else st.buildResult = error;
         }
         ImGui::EndDisabled();
@@ -2281,8 +2289,42 @@ void DrawBuildAll(State& st)
                             ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowBgAlpha(1.0f);
     BuildQueueState q = BuildQueue_Peek();
-    // opened after an update: stays only if an installed game needs building
-    if (st.buildAllAuto && !st.buildAllFinding)
+    // opened after an update: the games the older version built are checked first, one after
+    // another, for whether this version changes their code (each regenerates its code and
+    // compares, compiling nothing). The ones whose code is the same are noted as up to date as
+    // they are (game_build.h GameBuildMode); only the others are then offered for building.
+    // Before, every game was offered after any update that touched the scripts, though most
+    // came out exactly the same.
+    if (st.buildAllAuto && !st.buildAllFinding && !st.buildAllChecked && !q.active)
+    {
+        std::vector<BuildQueueItem> checks;
+        for (const BuildQueueItem& it : st.buildAllFound)
+            if (it.image.empty() && it.mode == GameBuildMode::IfChanged)
+            {
+                BuildQueueItem c = it;
+                c.mode = GameBuildMode::Check;
+                checks.push_back(c);
+            }
+        st.buildAllChecked = true;
+        if (!checks.empty() && BuildQueue_Start(checks, st.buildAllError))
+        {
+            st.buildAllChecking = true;
+            LOG_INFO("launcher: after the update, checking whether {} games' code changed", checks.size());
+            q = BuildQueue_Peek();
+        }
+    }
+    // the checks are over: the list again, now without the games that need nothing
+    if (st.buildAllChecking && !q.active)
+    {
+        st.buildAllChecking = false;
+        LOG_INFO("launcher: after the update, {} of {} games' code is the same", q.unchanged, q.items.size());
+        for (const BuildQueueItem& it : q.items)
+            if (it.changedFiles >= 0) st.buildAllChangedFiles[it.releaseId] = it.changedFiles;
+        BuildQueue_Clear();
+        OpenBuildAll(st);   // (finds them again: still buildAllAuto, so it closes if none is left)
+        return;
+    }
+    if (st.buildAllAuto && !st.buildAllFinding && !st.buildAllChecking)
     {
         st.buildAllAuto = false;
         bool need = std::any_of(st.buildAllFound.begin(), st.buildAllFound.end(), [](const BuildQueueItem& it) { return it.image.empty(); });
@@ -2353,7 +2395,12 @@ void DrawBuildAll(State& st)
                         if (ImGui::Checkbox(label.c_str(), &pick)) st.buildAllPick[i] = pick;
                         ImGui::SameLine();
                         std::u8string file = it.image.filename().u8string();   // (UTF-8 for ImGui)
-                        ImGui::TextDisabled("(%s)", pass == 0 ? it.reason.c_str() : std::string(file.begin(), file.end()).c_str());
+                        // (checked after an update: how much of its code changed)
+                        auto ch = st.buildAllChangedFiles.find(it.releaseId);
+                        std::string reason = pass == 0 && ch != st.buildAllChangedFiles.end()
+                                                 ? std::format("its code changed: {} files to compile", ch->second)
+                                                 : it.reason;
+                        ImGui::TextDisabled("(%s)", pass == 0 ? reason.c_str() : std::string(file.begin(), file.end()).c_str());
                     }
                 }
                 std::string why;
@@ -2375,13 +2422,24 @@ void DrawBuildAll(State& st)
             // the queue: each game's state, the one building with its progress
             int left = 0;
             for (auto& it : q.items) left += it.state == BuildQueueItem::State::Waiting;
-            if (q.active)
+            if (st.buildAllChecking)
+            {
+                ImGui::TextWrapped("%s%sChecking which games' code this version changes (each game's code is made "
+                                   "again and compared, nothing is compiled); the others stay as they are.",
+                                   Updater_JustInstalled().empty() ? "" : "Updated to ",
+                                   Updater_JustInstalled().empty() ? "" : (Updater_JustInstalled() + ". ").c_str());
+                ImGui::Text("Checking %d of %zu", q.built + q.failed + 1, q.items.size());
+            }
+            else if (q.active)
                 ImGui::Text("%s %d of %zu%s",
                             q.current >= 0 && q.items[q.current].state == BuildQueueItem::State::Installing ? "Installing" : "Building",
                             q.built + q.failed + 1, q.items.size(), q.paused ? " (pausing after this one)" : "");
             else
             {
                 if (q.installed) ImGui::Text("Done: %d installed, %d built, %d failed.", q.installed, q.built, q.failed);
+                else if (q.unchanged)
+                    ImGui::Text("Done: %d built, %d already up to date (code unchanged), %d failed.", q.built - q.unchanged,
+                                q.unchanged, q.failed);
                 else ImGui::Text("Done: %d built, %d failed.", q.built, q.failed);
             }
             if (ImGui::BeginTable("buildall", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
@@ -2404,7 +2462,12 @@ void DrawBuildAll(State& st)
                         break;
                     }
                     case BuildQueueItem::State::Cancelled: ImGui::TextDisabled("cancelled"); break;
-                    case BuildQueueItem::State::Built: ImGui::TextColored(green, "built"); break;
+                    case BuildQueueItem::State::Built:
+                        if (it.unchanged) ImGui::TextColored(green, "up to date: its code didn't change");
+                        else if (it.mode == GameBuildMode::Check)
+                            ImGui::TextColored(amber, "%d code files changed", it.changedFiles);
+                        else ImGui::TextColored(green, "built");
+                        break;
                     case BuildQueueItem::State::Failed:
                         ImGui::TextColored(red, "failed");
                         if (ImGui::IsItemHovered())

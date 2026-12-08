@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <mutex>
 #include <thread>
@@ -114,7 +115,7 @@ bool StartNext()
         bool started;
         {
             UseGame use(*it.game);
-            started = GameBuild_Start(*it.game, error, CodeMods_EnabledDirs(it.releaseId));
+            started = GameBuild_Start(*it.game, error, CodeMods_EnabledDirs(it.releaseId), it.mode);
         }
         if (started)
         {
@@ -160,14 +161,20 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         if (!fs::exists(plain, ec) && !fs::exists(lib, ec)) item.reason = "Not built yet";
         else if (!mods.empty() && !fs::exists(lib, ec)) item.reason = "Not built with its code mods";
         // an experimental game whose recipe an older SDK search made (game_build.h): its
-        // build makes the recipe again first
-        else if (GameBuild_RecipeOutdated(game)) item.reason = "Built by an older version";
+        // build makes the recipe again first (and then sees whether the code changed)
+        else if (GameBuild_RecipeOutdated(game))
+        {
+            item.reason = "Built by an older version";
+            item.mode = GameBuildMode::IfChanged;
+        }
         else if (std::vector<std::string> want = GameDll_ExpectedStamp(game); !want.empty())
         {
             // (an experimental game: the scripts' and the library's part of its stamp, '\n'
             // between them; FileHas looks for each)
             item.stampFile = fs::exists(lib, ec) ? lib : plain;
             for (const std::string& part : want) item.stamp += (item.stamp.empty() ? "" : "\n") + part;
+            // (built, by an older version: its code may well be the same with this one's)
+            item.mode = GameBuildMode::IfChanged;
         }
         else continue;
         out.push_back(item);
@@ -190,6 +197,22 @@ void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items)
             from = nl + 1;
         }
         if (all) return true;
+        // its code was checked and found the same with this program's scripts: the note next
+        // to the library says it stands for them (game_dll.h GameDll_StandsFor)
+        std::string built = GameDll_VerifiedFor(it.stampFile);
+        if (!built.empty() && FileHas(it.stampFile, built))
+        {
+            std::vector<std::string> want;
+            size_t from = 0;
+            while (from <= it.stamp.size())
+            {
+                size_t nl = it.stamp.find('\n', from);
+                if (nl == std::string::npos) nl = it.stamp.size();
+                want.push_back(it.stamp.substr(from, nl - from));
+                from = nl + 1;
+            }
+            if (GameDll_StandsFor(it.stampFile, built, want)) return true;
+        }
         it.reason = "Built by an older version";
         return false;
     });
@@ -281,9 +304,16 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
             it.state = b.ok ? BuildQueueItem::State::Built : s_cancelling ? BuildQueueItem::State::Cancelled
                                                                           : BuildQueueItem::State::Failed;
             it.message = b.message;
+            it.unchanged = b.ok && b.unchanged;
+            it.changedFiles = b.changedFiles;
             if (b.ok) s_state.built++;
             else if (!s_cancelling) s_state.failed++;
-            LOG_INFO("build all: {}: {}", it.title, b.ok ? "built" : "failed: " + b.message);
+            s_state.unchanged += it.unchanged;
+            LOG_INFO("build all: {}: {}", it.title,
+                     !b.ok           ? "failed: " + b.message
+                     : it.unchanged  ? std::string("its code is the same: nothing built")
+                     : it.mode == GameBuildMode::Check ? std::format("{} code files changed", it.changedFiles)
+                                                       : std::string("built"));
         }
         s_state.current = -1;
     }
@@ -297,6 +327,12 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
     BuildQueueState out = s_state;
     s_state.finished = false;
     return out;
+}
+
+void BuildQueue_Clear()
+{
+    std::lock_guard lk(s_lock);
+    if (!s_state.active) s_state = BuildQueueState{};
 }
 
 BuildQueueState BuildQueue_Peek()

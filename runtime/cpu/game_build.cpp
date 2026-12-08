@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -139,7 +140,7 @@ bool GameBuild_Available(std::string& why)
     return false;
 }
 
-bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector<fs::path>& mods)
+bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector<fs::path>& mods, GameBuildMode mode)
 {
     if (s_child)
     {
@@ -166,6 +167,8 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     args.insert(args.end(), { Utf8(root / "tools" / "build_game_code.py"), "--game", game.id, "--out", Utf8(out),
                               "--progress", Utf8(s_progress), "--status", Utf8(s_status) });
     for (const fs::path& m : mods) args.insert(args.end(), { "--mod", Utf8(m) });
+    if (mode == GameBuildMode::Check) args.push_back("--check");
+    else if (mode == GameBuildMode::IfChanged) args.push_back("--if-changed");
     // the hub: the build's own files go into the game's folder, games/<game>/build/
     if (GameFolder_PerGame()) args.insert(args.end(), { "--work", Utf8(WorkDir(game)) });
     // an experimental game: its recipe is made first, from its installed disc, into
@@ -190,10 +193,13 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     }
     s_child = Platform_StartChild(python, args, root, log, error);
     if (!s_child) return false;
-    LOG_INFO("game code: building {} with {} code mod(s), with {} (log {})", game.id, mods.size(),
-             python.string(), log.string());
+    LOG_INFO("game code: {} {} with {} code mod(s), with {} (log {})",
+             mode == GameBuildMode::Check ? "checking" : mode == GameBuildMode::IfChanged ? "checking, then building if changed,"
+                                                                                           : "building",
+             game.id, mods.size(), python.string(), log.string());
     s_canceled = false;
     s_state = GameBuildState{};
+    s_state.mode = mode;
     s_state.running = true;
     s_state.step = 1;
     s_state.text = "Starting";
@@ -305,9 +311,28 @@ GameBuildState GameBuild_Poll()
     if (s_canceled) s_state.message = "Canceled.";
     else if (status.find(' ') != std::string::npos) s_state.message = status.substr(status.find(' ') + 1);
     else s_state.message = "the build stopped (exit code " + std::to_string(code) + "; see the log)";
+    // a check's outcome: "ok unchanged <message>" or "ok changed <files> <message>"
+    // (tools/build_game_code.py --check / --if-changed; --if-changed builds a changed game and
+    // says so the usual way)
+    if (s_state.ok && s_state.mode != GameBuildMode::Build)
+    {
+        if (s_state.message.rfind("unchanged ", 0) == 0)
+        {
+            s_state.unchanged = true;
+            s_state.message = s_state.message.substr(10);
+        }
+        else if (s_state.message.rfind("changed ", 0) == 0)
+        {
+            std::string rest = s_state.message.substr(8);
+            size_t sp = rest.find(' ');
+            s_state.changedFiles = std::atoi(rest.substr(0, sp).c_str());
+            s_state.message = sp == std::string::npos ? std::string() : rest.substr(sp + 1);
+        }
+    }
     LOG_INFO("{} {} ({})",
              s_state.kind == GameBuildState::Kind::ModSetup ? "mod release: setup"
              : s_state.kind == GameBuildState::Kind::Layout ? "game code: layout"
+             : s_state.mode == GameBuildMode::Check         ? "game code: check"
                                                             : "game code: build",
              s_state.ok ? "done" : "failed", s_state.message);
     st = s_state;
