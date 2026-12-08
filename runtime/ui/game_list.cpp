@@ -5,6 +5,7 @@
 #include "../cpu/game_dll.h"
 #include "../external.h"
 #include "../install/releases.h"
+#include "../install/local_games.h"
 #include "ui_image.h"
 #include "library.h"
 #include "game_art.h"
@@ -31,7 +32,14 @@ static std::string Utf8Name(const std::filesystem::path& p)
 static std::string PictureOf(const GameListEntry& e)
 {
     if (g_config.gameCovers && (e.console == "GameCube" || e.console == "Wii"))
-        if (std::string c = Covers_Url(e.id); !c.empty()) return c;
+    {
+        // another revision of a supported disc has an ID of our own (R8PEV1, local_games.h)
+        // that GameTDB doesn't know: its cover is the disc's, under the supported release's ID
+        std::string id = e.id;
+        if (e.release && e.release->gameInfo)
+            if (const GameRelease* base = LocalGames_VariantBase(*e.release->gameInfo)) id = base->gameId;
+        if (std::string c = Covers_Url(id); !c.empty()) return c;
+    }
     return e.icon;
 }
 
