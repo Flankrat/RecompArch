@@ -367,6 +367,20 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_steam_test: checks "Add to Steam" (Steam's shortcuts.vdf) on made-up Steam
+    # folders (tools/steam_test)
+    add_executable(recomparch_steam_test tools/steam_test/main.cpp runtime/steam_shortcuts.cpp)
+    target_include_directories(recomparch_steam_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_steam_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_link_libraries(recomparch_steam_test PRIVATE advapi32)
+    else()
+        target_link_options(recomparch_steam_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_steam_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_patch: applies the patches mods bring (BPS, UPS, IPS, xdelta) with the
     # program's own code; tools/patches.py runs it for xdelta patches (tools/recomparch_patch)
     # recomparch_patch_test: checks that code on made-up data (tools/patch_test)

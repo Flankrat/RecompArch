@@ -60,10 +60,17 @@ SteamOS 3 or later) and a Vulkan driver (Mesa or NVIDIA).
    `~/Games/RecompArch/`).
 2. Start `RecompArch` once in Desktop Mode: choose your disc image folder, install a game
    and let it build the game's code.
-3. In Steam: *Games > Add a Non-Steam Game to My Library*, choose `RecompArch` in that
-   folder. Do not set a Proton version for it (it is a native program).
+3. Either each game on its own: still in Desktop Mode, exit Steam (Steam > Exit; Steam
+   writes its own copy of the library back when it exits, so a change made while it runs is
+   lost), then in the hub choose the game and **Game > Add to Steam**. Each game is then a
+   game in your library with its name and box art (when the hub has its cover), and starting
+   it plays it at once; the hub closes with it.
+   Or the hub as one entry: in Steam, *Games > Add a Non-Steam Game to My Library*, choose
+   `RecompArch` in that folder. Either way, do not set a Proton version for it (it is a
+   native program).
 4. From then on it starts from Game Mode. The Deck's controls act as a controller (View =
-   the button left of the screen, Start = the menu button right of it).
+   the button left of the screen, Start = the menu button right of it). A game that needs
+   building again (after an update) opens the hub at it instead of playing.
 
 ## Building
 

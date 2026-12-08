@@ -38,6 +38,8 @@
 #include "embed_view.h"
 #include "updater.h"
 #include "../version.h"
+#include "../steam_shortcuts.h"
+#include "covers.h"
 #include "../input/mapping.h"
 #include "../input/wiimote_real.h"
 
@@ -446,6 +448,75 @@ void OfferGameReport(State& st, std::chrono::system_clock::time_point started)
         st.sendResult.clear();
         st.reportsOpen = true;
     }
+}
+
+// A path as UTF-8 (Steam's files are UTF-8; path::string() is the ANSI code page on Windows)
+static std::string PathUtf8(const fs::path& p)
+{
+    std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
+// Game > Add to Steam: the chosen game as a non-Steam game in every Steam account's library
+// (steam_shortcuts.h), starting this program with --data <its install> --play: the hub plays it
+// at once and closes with it. Its picture in the list is the icon made with its build, its cover
+// in the library the hub's box art (when there is one).
+// (boxes: off for the hub test's add-to-steam step, which reads the log instead)
+void AddToSteam(const State& st, bool boxes = true)
+{
+    const GameRelease* r = Release_Find(Release_InstalledId(st.data));
+    if (!r || !r->gameInfo) return;
+    const GameInfo& g = *r->gameInfo;
+    if (steam::SteamRunning())
+    {
+        LOG_INFO("hub: Add to Steam: Steam is running; asked to close it first");
+        if (!boxes) return;
+        // (Steam keeps the library in memory and writes its copy back when it exits: a game
+        // added to the file now would be gone again)
+        Platform_MessageBox(AppInfo::kTitle,
+                            "Close Steam first (Steam > Exit), then choose Add to Steam again.\n\n"
+                            "Steam keeps its own copy of your library while it runs and writes it back when it exits, "
+                            "so a game added now would be lost.",
+                            MsgButtons::Ok, MsgIcon::Info);
+        return;
+    }
+    std::vector<fs::path> dirs = steam::UserConfigDirs();
+    steam::Shortcut s;
+    s.name = g.title;
+    // the program Steam starts (an AppImage: the AppImage itself, not where it is mounted now)
+    fs::path exe = Platform_ExePath();
+    if (const char* appimage = getenv("APPIMAGE")) exe = appimage;
+    s.exe = PathUtf8(exe);
+    s.startDir = PathUtf8(exe.parent_path());
+    std::error_code ec;
+    s.launchOptions = "--data \"" + PathUtf8(fs::absolute(st.data, ec)) + "\" --play";
+    fs::path icon = Game_IsExternal(&g) ? External_ProgramPath(g).parent_path() / "icon.png"
+                                        : fs::path(GameDll_Path(g)).replace_extension(".png");
+    if (fs::exists(icon, ec)) s.icon = PathUtf8(icon);
+    // the box art the hub shows for it (a custom cover first, as the list does)
+    fs::path cover;
+    for (const GameListEntry& e : st.list)
+        if (e.data == st.data)
+        {
+            if (!e.customCover.empty() && fs::exists(e.customCover, ec)) cover = e.customCover;
+            else if (std::string url = Covers_Url(e.coverId); url.rfind("file:", 0) == 0)
+                cover = fs::path(std::u8string(url.begin() + 5, url.end()));   // ("file:" + UTF-8)
+        }
+    steam::AddResult res = steam::AddToAll(s, dirs, cover);
+    LOG_INFO("hub: Add to Steam: {} ({} accounts, {} added, {} updated, app id {}){}", s.name, res.users, res.added,
+             res.updated, res.appId, res.error.empty() ? "" : ": " + res.error);
+    if (!boxes) return;
+    if (res.users == 0)
+    {
+        Platform_MessageBox(AppInfo::kTitle, "Couldn't add " + s.name + " to Steam: " + res.error, MsgButtons::Ok, MsgIcon::Error);
+        return;
+    }
+    std::string text = s.name + (res.added ? " is now in your Steam library" : " was already in your Steam library (brought up to date)");
+    if (res.users > 1) text += std::format(" ({} Steam accounts)", res.users);
+    text += ".\n\nIt starts this program, which plays the game and closes with it. Start Steam to see it";
+    text += cover.empty() ? "." : ", with its box art.";
+    if (!res.error.empty()) text += "\n\nNot for every account: " + res.error;
+    Platform_MessageBox(AppInfo::kTitle, text, MsgButtons::Ok, MsgIcon::Info);
 }
 
 // After games were built (or installed and built): the hub reads its games again and goes on;
@@ -1575,6 +1646,9 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
                 Shell_OpenFolder(dir);
             }
         }
+        // (not in Dolphin; Steam ROM Manager and the Heroic and Lutris launchers do the same)
+        if (hub && ImGui::MenuItem("Add to Steam", nullptr, false, st.status == DataStatus::Ok && st.releaseError.empty()))
+            AddToSteam(st);
         ImGui::EndMenu();
     }
     // (no Emulation menu: the toolbar's Play / Pause / Stop / Reset / Fullscreen / Screenshot
@@ -2664,6 +2738,13 @@ void DrawStatusBar(State& st)
 }   // namespace
 
 // Returns true to start the game, with dataDir set to the installed data.
+// --play (with --data <install>): the hub starts that game as soon as it opens and closes when
+// the game ends, so a shortcut to it plays one game (Add to Steam, Game > Add to Steam; a
+// desktop shortcut), as Dolphin's `-b -e <game>` does. A game that can't play yet (not built,
+// built by another version, damaged) leaves the hub open at it, where it says why.
+bool g_hubPlay = false;
+static bool s_quitWhenGameEnds = false;
+
 bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::path& installDest)
 {
     // room for the mod browser (within the screen), and in the hub for the game list beside
@@ -2827,7 +2908,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     const ImGuiConfigFlags navFlags = io.ConfigFlags;
     // test aid: RECOMP_UI_HUBTEST="<seconds>:<action>,..." drives the hub's game from the
     // launcher: play, pause, resume, screenshot (the game's), fullscreen, reset, stop, quit,
-    // config / controllers / close-dialogs (the hub's windows), menu:<name> (a click on that
+    // config / controllers / close-dialogs (the hub's windows), add-to-steam (Game > Add to
+    // Steam for the chosen game, its result in the log only), menu:<name> (a click on that
     // menu's title in the menu bar: menu:Options), cursor:<u>,<v> (the mouse to that point of
     // a game drawn here, 0..1 across its picture: cursor:0.25;0.5), and shot (the hub's window to
     // RECOMP_UI_HUBTEST_SHOT<n>.bmp); seconds from the start
@@ -2867,6 +2949,24 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         {
             EmbedView_End();   // (its shared textures and block)
             OfferGameReport(st, gameStarted);
+            // started by --play: closed with the game, unless it wrote a crash report (the
+            // hub stays open with it, for the player to send or not)
+            if (s_quitWhenGameEnds && !st.reportsOpen) s_quit = true;
+            s_quitWhenGameEnds = false;
+        }
+        // --play: the game chosen by --data, once the hub has read it (Rescan, before the loop)
+        if (g_hubPlay && !gameOn)
+        {
+            g_hubPlay = false;
+            if (st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying && !Building(st))
+            {
+                LOG_INFO("hub: --play: starting {}", st.data.string());
+                play = true;
+                s_quitWhenGameEnds = true;
+            }
+            else
+                LOG_WARN("hub: --play: {} can't be played yet ({}); the hub stays open at it", st.data.string(),
+                         st.releaseError.empty() ? "not installed or damaged" : st.releaseError);
         }
         gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
@@ -3162,6 +3262,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             else if (w == "config") OpenConfiguration(st);
             else if (w == "controllers") st.controllersOpen = true;
             else if (w == "close-dialogs") { st.configOpen = false; st.controllersOpen = false; }
+            else if (w == "add-to-steam") AddToSteam(st, false);   // (Game > Add to Steam, no boxes)
 #ifdef _WIN32
             else if (w.rfind("cursor:", 0) == 0)
             {

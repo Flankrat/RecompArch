@@ -181,6 +181,11 @@ games, saves and settings stay in its folder, as on Windows. The Windows build a
 under Proton or Wine. Requirements, the Steam Deck setup and troubleshooting are in
 [docs/linux.md](docs/linux.md). The Xbox and Xbox 360 cores are Windows-only so far.
 
+**Game > Add to Steam** (Windows and Linux) puts the chosen game in your Steam library as a
+non-Steam game, with its box art: starting it from Steam (Big Picture, the Steam Deck's Game
+Mode) plays it at once, and the hub closes with it. Exit Steam before using it. The same works
+from a shortcut of your own: `RecompArch --data <the game's install folder> --play`.
+
 ### Android (experimental)
 
 The same hub as an Android app (64-bit ARM, Android 13+, Vulkan; tested on a Snapdragon

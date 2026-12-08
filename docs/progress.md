@@ -70,6 +70,9 @@
 - [x] Local regression runner (tools/regress.py): TAS scripts and FIFO recordings played
       with a build, their pictures compared with a baseline (report with the changed pixels),
       suites of tests; `--tas-out` for per-run shot folders
+- [x] Add to Steam (Game menu): the game as a non-Steam game in every Steam account's
+      shortcuts.vdf, with its box art in grid/; `--play` makes the hub play it at once and
+      close with it; Steam Deck notes in docs/linux.md
 
 ## To revisit
 

@@ -126,6 +126,9 @@ jobs:
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
 
+      - name: recomparch_steam_test
+        run: out/recomparch_steam_test
+
       - name: recomparch_patch_test
         run: out/recomparch_patch_test
 
