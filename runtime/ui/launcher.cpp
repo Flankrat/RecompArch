@@ -72,10 +72,11 @@ namespace
 // test aid: RECOMP_UI_SHOT_KEYS=<ImGui key names, comma-separated> (e.g. "DownArrow,Space" or
 // "GamepadDpadDown,GamepadFaceDown") presses those keys one after the other before the
 // screenshot (from RECOMP_UI_SHOT_KEYS_DELAY seconds, default 1), to check keyboard and
-// controller navigation
+// controller navigation; "Click@<x>:<y>" clicks the left mouse button there (window pixels)
 void ShotKeys()
 {
     static std::vector<ImGuiKey> keys;
+    static std::vector<ImVec2> clicks;   // (by index: keys[i] == ImGuiKey_MouseLeft)
     static uint64_t start = 0;
     if (!start)
     {
@@ -87,6 +88,14 @@ void ShotKeys()
             for (const char* c = list;; c++)
             {
                 if (*c && *c != ',') { name += *c; continue; }
+                if (name.rfind("Click@", 0) == 0)
+                {
+                    float x = 0, y = 0;
+                    sscanf(name.c_str() + 6, "%f:%f", &x, &y);
+                    clicks.resize(keys.size() + 1);
+                    clicks[keys.size()] = ImVec2(x, y);
+                    keys.push_back(ImGuiKey_MouseLeft);
+                }
                 for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; k++)
                     if (name == ImGui::GetKeyName((ImGuiKey)k)) keys.push_back((ImGuiKey)k);
                 name.clear();
@@ -103,7 +112,13 @@ void ShotKeys()
     static ULONGLONG at = 0;
     ULONGLONG now = Platform_TickMs();
     if (next >= keys.size() || now < at) return;
-    io.AddKeyEvent(keys[next], !down);
+    if (keys[next] == ImGuiKey_MouseLeft)
+    {
+        io.AddMousePosEvent(clicks[next].x, clicks[next].y);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, !down);
+    }
+    else
+        io.AddKeyEvent(keys[next], !down);
     if (down) next++;
     at = now + (down ? 150 : 50);
     down = !down;
@@ -389,6 +404,11 @@ void RememberChosen(const fs::path& data)
 
 // the game's code is being built (nothing else may change the install meanwhile)
 bool Building(const State& st) { return st.build.running; }
+// Building the game shown in the details (its own Build button), not Build all games, which
+// builds the games one after another in the background: only then must the details stay on
+// that game (picking another, or writing a report, waits). Build all ran with every game but
+// the first one picked locked out of the details, and "Report a problem" greyed out.
+bool BuildingShown(const State& st) { return Building(st) && !BuildQueue_Active(); }
 
 // A report the hub just wrote (a failed build, a version's details): first in the Reports
 // section, with Send, and the hub's Reports window opens on it (one click to send)
@@ -1142,7 +1162,7 @@ void DrawReports(State& st, bool picked)
     shown = picked ? ReportForPicked(st) : st.reports.empty() ? -1 : 0;   // (one may have gone)
     if (rel && !Game_IsExternal(rel->gameInfo) && (shown < 0 || st.reports[shown].kind != "report"))
     {
-        ImGui::BeginDisabled(st.sending || Building(st));
+        ImGui::BeginDisabled(st.sending || BuildingShown(st));
         if (ImGui::Button("Report a problem with this game..."))
         {
             fs::path dir = ReportSend_MakeGameReport(*rel, st.data.string());
@@ -1251,7 +1271,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         break;
     }
     // (and while a build started from "Build its code again" below runs: its progress)
-    if (st.canBuild || st.outdated || st.moduleDump || (st.build.running && st.build.kind == GameBuildState::Kind::Code))
+    // (a build of this game in progress; Build all's builds show in its own window)
+    if (st.canBuild || st.outdated || st.moduleDump || (BuildingShown(st) && st.build.kind == GameBuildState::Kind::Code))
         DrawBuild(st);
     else if (!st.releaseError.empty()) ImGui::TextColored(red, "%s", st.releaseError.c_str());
     // the files the last build kept (about 1 GB for Brawl): a rebuild (code mods, an update)
@@ -1699,7 +1720,7 @@ void DrawLibrary(State& st, bool& play)
         if (st.chosenImage.empty() ? (!st.list[i].data.empty() && st.list[i].data == st.data) : st.list[i].image == st.chosenImage)
             current = i;
     GameListAction act = GameList_Draw(st.list, current, st.view, st.filter, 0, ImGui::GetContentRegionAvail().y);
-    bool busy = st.verifying || Building(st);
+    bool busy = st.verifying || BuildingShown(st);
     // (no switching while a check or build of the chosen game runs)
     int pick = act.selected >= 0 ? act.selected : act.activated >= 0 ? act.activated : act.properties >= 0 ? act.properties : -1;
     if (pick >= 0 && !busy)
@@ -1723,7 +1744,9 @@ void DrawLibrary(State& st, bool& play)
         const GameListEntry& e = st.list[act.openFolder];
         Shell_OpenFolder(e.data.empty() ? e.image.parent_path() : e.data);
     }
-    if (act.activated >= 0 && st.list[act.activated].data.empty() && !st.list[act.activated].unplayable && !busy)
+    // (installing or playing waits for every build, Build all's too)
+    bool building = busy || Building(st);
+    if (act.activated >= 0 && st.list[act.activated].data.empty() && !st.list[act.activated].unplayable && !building)
     {
         // a game folder's image: install it (it plays from the hub afterwards)
         fs::path image = st.list[act.activated].image;
@@ -1738,7 +1761,7 @@ void DrawLibrary(State& st, bool& play)
     if (act.activated >= 0 && st.list[act.activated].data == st.data)
     {
         // plays if it can; otherwise its Properties say why (and offer the build)
-        if (st.status == DataStatus::Ok && st.releaseError.empty() && !busy) play = true;
+        if (st.status == DataStatus::Ok && st.releaseError.empty() && !building) play = true;
         else
         {
             st.propsOpen = true;
