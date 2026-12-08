@@ -208,6 +208,20 @@ void Scan()
             g.gameId = gameId;
             g.info = GameInfo{ g.id.c_str(), g.title.c_str(), reg.name, 0, "", nullptr, 0, nullptr, "core_gc_wii", "",
                                g.console.c_str(), g.folder.c_str(), true };
+            // Wii games played with the Wii Remote alone, held sideways, that don't take a
+            // Nunchuk: their Auto controller is a sideways remote with nothing plugged in
+            // (input/motion.cpp). An experimental game has no recipe saying so, and Auto gave
+            // the emulated remote a Nunchuk: Excite Truck stopped to ask for it to be
+            // unplugged. By the disc's first three ID letters (any region).
+            static const char* const kSidewaysOnly[] = {
+                "REX",   // Excite Truck
+                "RK5",   // Kirby's Epic Yarn
+                "SUK",   // Kirby's Return to Dream Land
+                "RWL",   // Wario Land: Shake It!
+            };
+            if (!base && g.console == "wii")
+                for (const char* p : kSidewaysOnly)
+                    if (gameId.compare(0, 3, p) == 0) g.info.motionProfile = "sideways";
             if (base && base->gameInfo)
             {
                 // the supported game's controls and mod regions: the same game
