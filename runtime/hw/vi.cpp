@@ -89,9 +89,13 @@ static uint32_t TargetHalfLine(int i)
     return (vct - 1) * 2 + (hct > hlw ? 1 : 0);
 }
 
+// A display interrupt held back for a moment (OnEvent): its retry is the next event, and a
+// VI register write meanwhile mustn't move the event past it (that interrupt would be lost)
+static int s_deferred = 0;
+
 static void ScheduleNext()
 {
-    if (s_evt < 0) return;
+    if (s_evt < 0 || s_deferred) return;
     Sched_Cancel(s_evt);
     uint64_t now = Timebase_Now();
     double tphl = TicksPerHalfLine();
@@ -184,6 +188,27 @@ static void OnEvent(uint64_t absHl, int64_t)
 {
     uint32_t total = TotalHalfLines();
     uint32_t hl = (uint32_t)(absHl % total);
+    // A display interrupt is due: a frame the GP is finishing gets its CP interrupt in first
+    // (gx/gx_fifo.cpp GX_CatchUpToBreakpoint says why), and while that one waits for the
+    // CPU, this event comes again a moment later (20 us, up to 64 times: 1.3 ms), so the OS
+    // handles the CP interrupt before the VI's. Both pending together, the OS takes the VI's
+    // first (its priority table), and Need for Speed: Nitro's retrace callback then waited
+    // forever for the breakpoint callback.
+    bool due = false;
+    for (int i = 0; i < 4; i++)
+        if (TargetHalfLine(i) == hl && (R(0x30 + 4 * i) & 0x1000)) due = true;
+    if (due)
+    {
+        void GX_CatchUpToBreakpoint();
+        if (s_deferred == 0) GX_CatchUpToBreakpoint();
+        if ((PI_Read32(0x00) & PI_Read32(0x04) & INT_CAUSE_CP) && s_deferred < 64)
+        {
+            s_deferred++;
+            Sched_ScheduleAt(s_evt, Timebase_Now() + TB_FREQ / 50000, absHl);
+            return;
+        }
+    }
+    s_deferred = 0;
     if (hl == 0 || hl == total / 2)
     {
         g_viFieldCount++;

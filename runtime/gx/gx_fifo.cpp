@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <cstring>
 #include <mutex>
@@ -1128,6 +1129,40 @@ std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why)
     return std::unique_lock<std::mutex>(s_gpuLock);
 }
 std::unique_lock<std::mutex> GX_SyncGPU() { return GX_SyncGPUFor(GameWait::Graphics); }
+
+// Called by the VI (hw/vi.cpp) just before it raises a display interrupt: the GP catches up
+// to a frame-end breakpoint whose commands the CPU has all sent already, so its CP
+// interrupt comes before the VI's, as on the hardware, where the GP is done with a frame
+// like that long before the next retrace. Ours runs on its own thread and can still be at
+// it (a first draw that compiles shaders). Need for Speed: Nitro draws its loading screen
+// from the VI's post-retrace callback and, when its two-frame queue is full, waits right
+// there for the breakpoint callback to free a slot. Inside an interrupt handler nothing
+// else can run (interrupts are off and the OS won't switch threads), so with the CP
+// interrupt still behind the VI one it waited forever: a hang at boot, about 1 run in 6.
+// (Only for the FIFO the CPU writes; at most 50 ms, and a breakpoint that took that long
+// isn't waited for again.)
+void GX_CatchUpToBreakpoint()
+{
+    if (!s_threadStarted) return;   // (GX on the CPU thread: it has run everything already)
+    static int64_t s_gaveUpOn = -1;
+    int64_t at = s_breakAt.load();
+    if (at < 0 || at == s_gaveUpOn) return;
+    if (s_streamW.load() - (int64_t)s_gatherCount < at) return;   // its frame isn't all sent yet
+    int64_t stop = s_gpStopAt.load();
+    if (stop >= 0 && stop != at) return;   // the GP is held at an earlier one
+    if ((s_cpFifoBase & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return;
+    Publish();
+    GameWaitTimer waiting(GameWait::Graphics);
+    s_cpuWaiting++;
+    auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (s_breakAt.load() == at && std::chrono::steady_clock::now() < until)
+    {
+        s_gpuWake->Set();
+        s_cpuWake->Wait(1);
+    }
+    s_cpuWaiting--;
+    if (s_breakAt.load() == at) s_gaveUpOn = at;
+}
 
 // FIFO recordings (fifo_record.h). The commands the GPU thread has and hasn't run yet: the
 // rest of a command still being sent, or commands held at the FIFO breakpoint. Called with
