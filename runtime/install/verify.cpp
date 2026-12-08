@@ -81,8 +81,11 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
                                : "sys/main.dol";
     if (!fs::exists(data / exe, ec))
     {
-        problem = external ? std::string(exe) + " is missing" : "the game data is not installed";
-        return external ? DataStatus::Corrupt : DataStatus::Missing;
+        // (not installed, for every core: an Xbox game's folder without its executable used to
+        // read as damaged, so picking an Xbox game that wasn't installed yet offered a
+        // "reinstall" with the old one-game program's message box first)
+        problem = "the game data is not installed";
+        return DataStatus::Missing;
     }
     const GameRelease* rel = Installed(data, problem);
     if (!rel) return DataStatus::Corrupt;

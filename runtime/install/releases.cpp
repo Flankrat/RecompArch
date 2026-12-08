@@ -36,6 +36,16 @@ std::string Game_SupportedList()
     return s;
 }
 
+std::string Game_XboxList()
+{
+    // (an Xbox disc only installs when a recipe knows it: there are no experimental Xbox games)
+    std::string s;
+    for (size_t i = 0; i < kGameCount; i++)
+        if (Game_IsExternal(kGames[i]))
+            s += std::string(s.empty() ? "" : "; ") + kGames[i]->title + " (" + kGames[i]->releaseNames + ")";
+    return s;
+}
+
 const GameRelease* Release_Find(const std::string& gameId)
 {
     for (size_t i = 0, n = Release_Count(); i < n; i++)

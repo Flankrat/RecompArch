@@ -1627,8 +1627,11 @@ void DrawToolbar(State& st, bool& play, const std::string& isoPath)
     bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !busy;
     if (!st.chosenImage.empty())
     {
-        // a game folder's game that isn't installed yet: the first button installs it
-        ImGui::BeginDisabled(busy);
+        // a game folder's game that isn't installed yet: the first button installs it (not an
+        // Xbox disc no recipe knows: GameListEntry::unplayable)
+        bool unplayable = std::any_of(st.list.begin(), st.list.end(), [&](const GameListEntry& x)
+                                      { return x.data.empty() && x.image == st.chosenImage && x.unplayable; });
+        ImGui::BeginDisabled(busy || unplayable);
         if (ImGui::Button("Install")) RunInstall(st, st.chosenImage.string(), true, st.chosenImage);
         ImGui::EndDisabled();
     }
@@ -1718,7 +1721,7 @@ void DrawLibrary(State& st, bool& play)
         const GameListEntry& e = st.list[act.openFolder];
         Shell_OpenFolder(e.data.empty() ? e.image.parent_path() : e.data);
     }
-    if (act.activated >= 0 && st.list[act.activated].data.empty() && !busy)
+    if (act.activated >= 0 && st.list[act.activated].data.empty() && !st.list[act.activated].unplayable && !busy)
     {
         // a game folder's image: install it (it plays from the hub afterwards)
         fs::path image = st.list[act.activated].image;
@@ -1862,6 +1865,19 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     ImGui::TextDisabled("%s  |  %s  |  %s", e->console.c_str(), e->region.empty() ? "?" : e->region.c_str(), e->id.c_str());
     ImGui::Spacing();
     ImGui::TextWrapped("Not installed. Found in your game folders: %s", e->image.string().c_str());
+    if (e->unplayable)
+    {
+        // an Xbox disc without a recipe: no program plays it, so there is nothing to install
+        // (Install used to fail with "not one of the supported games" and the whole list)
+        std::string xbox = Game_XboxList();
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
+        ImGui::TextWrapped("RecompArch can't play this Xbox game: unlike GameCube and Wii games, an Xbox game can't be "
+                           "tried without being added to RecompArch first.");
+        ImGui::PopStyleColor();
+        if (!xbox.empty()) ImGui::TextDisabled("The Xbox games it plays: %s", xbox.c_str());
+        (void)isoPath;
+        return;
+    }
     if (e->experimental)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));

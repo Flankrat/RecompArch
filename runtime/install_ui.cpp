@@ -82,11 +82,11 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const 
         if (r == MsgResult::Yes) image = foundImage;
         else if (r == MsgResult::Cancel) return false;
     }
-    else if (damage.empty() && GameFolder_PerGame())
+    else if (GameFolder_PerGame())
     {
-        // the hub's "Install a game...": straight to the file dialog, as Dolphin's (any
-        // GameCube or Wii disc installs; the game list says how far each game is, so a list of
-        // games here would only go out of date)
+        // the hub: straight to the file dialog, as Dolphin's, for a new install and a reinstall
+        // alike (any disc installs; the game list and the game's details already say what is
+        // installed and what is damaged, so a box here would only repeat it or go out of date)
     }
     else
     {

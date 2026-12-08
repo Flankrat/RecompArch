@@ -230,8 +230,11 @@ InstallResult InstallXbox(const fs::path& image, const fs::path& dest, InstallPr
     const GameRelease* rel = Release_FindTitle(CoreOf(t.console), t.titleId);
     if (!rel)
     {
+        // (Xbox games can't be tried like GameCube and Wii ones: only these have a program)
+        std::string xbox = Game_XboxList();
         error = std::string("the disc is the ") + ConsoleName(t.console) + " game " + XboxDisc_TitleHex(t.titleId) +
-                ", not one of the supported games: " + Game_SupportedList();
+                ", which RecompArch can't play: " +
+                (xbox.empty() ? std::string("this version has no Xbox games") : "the Xbox games it plays are " + xbox);
         return InstallResult::WrongGame;
     }
     if (rel->titleId == 0)

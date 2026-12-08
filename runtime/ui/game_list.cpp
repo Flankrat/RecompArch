@@ -219,11 +219,14 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
         e.title = g ? g->title : !img.title.empty() ? img.title : Utf8Name(img.path.stem());
         e.region = e.release ? e.release->name : RegionOf(e.id);
         e.console = g ? ConsoleName(g)
-                      : e.id.size() == 6 ? (e.id[0] == 'R' || e.id[0] == 'S' ? "Wii" : "GameCube") : "";
-        // a disc no recipe knows installs as an experimental game (local_games.h), unless we
-        // have tested it
-        e.experimental = !g && !TestedFunctional(e.id);
-        e.status = "Not installed";
+                      : e.id.size() == 6 ? (e.id[0] == 'R' || e.id[0] == 'S' ? "Wii" : "GameCube")
+                      : e.id.size() == 8 ? "Xbox" : "";
+        // a GameCube or Wii disc no recipe knows installs as an experimental game
+        // (local_games.h), unless we have tested it; an Xbox one (its ID is the 8-digit title
+        // ID, Install_GameId) can't: only the Xbox games with a recipe have a program
+        e.unplayable = !g && e.id.size() == 8;
+        e.experimental = !g && !e.unplayable && !TestedFunctional(e.id);
+        e.status = e.unplayable ? "Not supported" : "Not installed";
         e.icon = GameArt_Url(e.id);   // (the scan made it from the image: library.cpp)
         out.push_back(std::move(e));
     }

@@ -25,6 +25,7 @@ struct GameListEntry
     std::string status;             // "Functional", "Experimental", "Not built yet", "Not installed", ...
     bool experimental = false;      // a disc without a recipe (local_games.h) that we haven't tested
     bool ready = false;             // its code (or program) is built: Play should work
+    bool unplayable = false;        // not installed: an Xbox disc no recipe knows, which can't be installed or tried
     std::string icon;               // "file:<path>" of its picture (made from the disc when its code was built), or ""
 };
 

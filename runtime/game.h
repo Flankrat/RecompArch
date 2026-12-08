@@ -65,3 +65,5 @@ const GameInfo* Game_Current();
 void Game_SetCurrent(const GameInfo* game);
 // "Sonic and the Black Knight (USA, Europe or Japan)", one per game, joined with "; "
 std::string Game_SupportedList();
+// The Xbox / Xbox 360 games this build plays (their own programs), the same way; "" without the Xbox cores
+std::string Game_XboxList();
