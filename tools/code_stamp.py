@@ -4,10 +4,13 @@ built from older inputs and the launcher can offer to build it again (runtime/cp
 GameDll_Outdated).
 
 A stamp is "gen:<hash> lib:<hash>":
-  gen  what tools/build_generated.py makes the C++ from, besides the disc: the build scripts
-       (tools/*.py), the game's recipe folder and the names the runtime overrides
-       (PPC_OVERRIDE; the names, not the code: the program calls its own code). It writes
-       this part to generated/<game>/stamp.txt after generating.
+  gen  what tools/build_generated.py makes the C++ from, besides the disc: the scripts it
+       uses (itself and every tools/*.py it imports or runs, followed through their own
+       imports: generator_scripts), the data files they read (GEN_DATA), the game's recipe
+       folder and the names the runtime overrides (PPC_OVERRIDE; the names, not the code: the
+       program calls its own code). It writes this part to generated/<game>/stamp.txt after
+       generating. Scripts the generator never uses (the updater's, packaging, Sentry) don't
+       count, so changing them doesn't ask every player to build every game again.
   lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h and
        game_dll_support.cpp). It adds this part and compiles the whole stamp into the
        library (PPCGameModule::codeStamp).
@@ -21,6 +24,7 @@ read with CRLF as LF: a checkout's line endings don't matter.
                                                        it changed (so nothing recompiles)
 """
 import argparse
+import ast
 import glob
 import hashlib
 import os
@@ -29,6 +33,17 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/game_dll_support.cpp')
+# Files besides the scripts that the generator reads and that change the code it makes:
+#   tools/data/dolphin_patches.json   Dolphin's default-on game patches, put into main.dol
+#                                     (tools/stage.py; Kirby's MetaFortress bypass)
+#   tools/data/sdk_refs.json          the reference pack the build's own SDK search answers from
+#                                     (tools/sdk_find.py, game_addrs.py)
+#   runtime/dolphin_game_flags.inc    Dolphin's per-game settings, some of which change the code
+#                                     (tools/recomp.py dolphin_needs: LowDCBZHack, FPRF ...)
+# Before, only tools/*.py counted: a new Dolphin patch alone left every library "up to date".
+# (tools/tests/test_code_stamp.py checks the scripts that read them still name these paths.)
+GEN_DATA = ('tools/data/dolphin_patches.json', 'tools/data/sdk_refs.json', 'runtime/dolphin_game_flags.inc')
+GENERATOR = 'build_generated'   # the script that makes the C++ (tools/build_generated.py)
 NONE = 'none'   # the gen part of code generated before stamps (or never)
 
 
@@ -91,10 +106,46 @@ def _local_recipe(game):
     return local_recipe_dirs().get(game)
 
 
-def _tools(root):
+def _script_deps(path, names):
+    """The tools/ scripts one script uses: the ones it imports (import x, from x import ...,
+    also inside functions) and the ones it runs by file name ('x.py' anywhere in it, as
+    run(os.path.join(TOOLS, 'game_addrs.py')) does). names: the scripts there are."""
+    with open(path, encoding='utf-8') as f:
+        src = f.read()
+    found = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Import):
+            found.update(a.name.split('.')[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            found.add(node.module.split('.')[0])
+    found.update(re.findall(r'''['"](\w+)\.py['"]''', src))
+    return found & names
+
+
+def generator_scripts(root=ROOT):
+    """The tools/*.py the generator uses ('/' separated, sorted): tools/build_generated.py
+    and everything it imports or runs, and what those use in turn. A tree without the
+    generator (an older kit, a test) counts every script, as before."""
     kit = kit_files(root)
-    return sorted(r for r in ('tools/' + f for f in os.listdir(os.path.join(root, 'tools')) if f.endswith('.py'))
-                  if _listed(root, r, kit))
+    tdir = os.path.join(root, 'tools')
+    names = {f[:-3] for f in os.listdir(tdir) if f.endswith('.py') and _listed(root, 'tools/' + f, kit)}
+    if GENERATOR not in names:
+        return sorted('tools/' + n + '.py' for n in names)
+    seen, todo = set(), [GENERATOR]
+    while todo:
+        n = todo.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        todo.extend(_script_deps(os.path.join(tdir, n + '.py'), names) - seen)
+    return sorted('tools/' + n + '.py' for n in seen)
+
+
+def _tools(root):
+    """The generator's own files: its scripts and the data files they read that exist."""
+    kit = kit_files(root)
+    data = [r for r in GEN_DATA if os.path.exists(os.path.join(root, *r.split('/'))) and _listed(root, r, kit)]
+    return generator_scripts(root) + data
 
 
 def tools_part(root=ROOT):

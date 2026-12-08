@@ -117,5 +117,70 @@ class CodeStampTest(unittest.TestCase):
         self.assertEqual(os.path.getmtime(path), t - 100)
 
 
+class GeneratorInputsTest(CodeStampTest):
+    """The stamp covers what the generator uses (its scripts, followed through their imports and
+    the scripts they run, and the data files they read) and nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        # a generator that imports one script, which imports another inside a function and runs
+        # a third by file name; and scripts the generator never uses
+        self.write('tools/build_generated.py', 'import recomp\nfrom stage import x\n')
+        self.write('tools/stage.py', 'def f():\n    import patches\n    run(os.path.join(T, "game_addrs.py"))\n')
+        self.write('tools/patches.py', 'p\n')
+        self.write('tools/game_addrs.py', 'g\n')
+        self.write('tools/make_update_files.py', 'import recomp\n')   # uses the generator's, not used by it
+        self.write('tools/sentry_symbols.py', 's\n')
+
+    def test_followed_scripts(self):
+        self.assertEqual(cs.generator_scripts(self.root),
+                         ['tools/build_generated.py', 'tools/game_addrs.py', 'tools/patches.py',
+                          'tools/recomp.py', 'tools/stage.py'])
+        for rel in ('tools/patches.py', 'tools/game_addrs.py', 'tools/stage.py'):
+            before = self.stamp()
+            self.write(rel, 'changed\n' + rel)
+            self.assertNotEqual(self.stamp(), before, rel)
+
+    def test_unused_scripts_dont_count(self):
+        before = self.stamp()
+        self.write('tools/make_update_files.py', 'import recomp\nprint(2)\n')
+        self.write('tools/sentry_symbols.py', 's2\n')
+        self.write('tools/new_tool.py', 'n\n')
+        self.assertEqual(self.stamp(), before)
+        self.assertEqual(cs.tools_part(self.root), cs.tools_part(self.root))
+
+    def test_data_files_count(self):
+        for rel in cs.GEN_DATA:
+            before, star = self.stamp(), cs.tools_part(self.root)
+            self.write(rel, '{"new": 1}\n')   # appearing counts too
+            self.assertNotEqual(self.stamp(), before, rel)
+            self.assertNotEqual(cs.tools_part(self.root), star, rel)
+            before = self.stamp()
+            self.write(rel, '{"new": 2}\n')
+            self.assertNotEqual(self.stamp(), before, rel)
+
+    def test_data_paths_are_the_ones_the_scripts_read(self):
+        # the real scripts still read these files (a renamed file would silently stop counting)
+        tools = os.path.join(os.path.dirname(__file__), '..')
+        text = ''
+        for f in os.listdir(tools):
+            if f.endswith('.py') and f != 'code_stamp.py':
+                with open(os.path.join(tools, f), encoding='utf-8') as fp:
+                    text += fp.read()
+        for rel in cs.GEN_DATA:
+            self.assertIn(os.path.basename(rel), text, rel)
+
+    def test_real_generator_closure(self):
+        # in the repository: the generator and its main parts are in, packaging and the updater out
+        repo = os.path.join(os.path.dirname(__file__), '..', '..')
+        got = cs.generator_scripts(repo)
+        for rel in ('tools/build_generated.py', 'tools/recomp.py', 'tools/analyze.py', 'tools/stage.py',
+                    'tools/sdk_find.py', 'tools/code_stamp.py'):
+            self.assertIn(rel, got)
+        for rel in ('tools/make_update_files.py', 'tools/sentry_symbols.py', 'tools/stage_build_kit.py',
+                    'tools/fetch_toolchain.py', 'tools/build_game_dll.py'):
+            self.assertNotIn(rel, got)
+
+
 if __name__ == '__main__':
     unittest.main()

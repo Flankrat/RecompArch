@@ -29,8 +29,10 @@ releases generated here; --require-all stops unless that is all of them (release
 SDK function names only matter for tools/xref.py, reports and tools/sdk_find.py (which
 compares a new game with the analysed ones); the generated code is the same without them. They come from recipes/<console>/<game>/sdk_names.txt (recorded from a match
 against Dolphin's signature database), or, to rematch, from a totaldb.dsy given with
---dsy, the RECOMP_TOTALDB environment variable or out/totaldb.dsy (tools/new_game.py downloads it); the other releases get the USA names of
-the matching functions. Dolphin is not needed.
+--dsy or the RECOMP_TOTALDB environment variable; out/totaldb.dsy (tools/new_game.py downloads it)
+is only used for a recipe without an sdk_names.txt, so whether a copy happens to lie there never
+changes a build. The other releases get the USA names of the matching functions. Dolphin is not
+needed.
 """
 import hashlib
 import json
@@ -71,15 +73,32 @@ def run(*args):
 
 
 def find_dsy():
+    """A signature database to name the SDK functions with, asked for on purpose (--dsy,
+    RECOMP_TOTALDB), else None: the recipe's sdk_names.txt names them (sdk_names_source)."""
     if '--dsy' in sys.argv:
         return sys.argv[sys.argv.index('--dsy') + 1]
     dsy = os.environ.get('RECOMP_TOTALDB')
     if dsy and os.path.exists(dsy):
         return dsy
-    # downloaded by tools/new_game.py (the copy in tools/data/ isn't used here: a recipe's
-    # sdk_names.txt holds the names it gave, so builds stay the same with or without it)
+    return None
+
+
+def sdk_names_source():
+    """Where the SDK names come from: a database asked for (find_dsy), else the recipe's
+    sdk_names.txt (the names its match recorded), else a downloaded out/totaldb.dsy (tools/
+    new_game.py; the copy in tools/data/ isn't used here). The recipe's file comes before a
+    database that merely lies in out/: names are part of the generated code's function names,
+    so a build used to come out different on a PC that had once downloaded one (LEGO Indiana
+    Jones 2 and Pikmin had every function renamed, and so every file changed, between two
+    builds of the same recipe), and the program's check of a build couldn't know."""
+    dsy = find_dsy()
+    if dsy:
+        return dsy
+    names = game_file('sdk_names.txt')
+    if os.path.exists(names):
+        return names
     dsy = os.path.join(ROOT, 'out', 'totaldb.dsy')
-    return dsy if os.path.exists(dsy) else None
+    return dsy if os.path.exists(dsy) else names
 
 
 def translate_names(region):
@@ -296,7 +315,7 @@ def main():
     if REFERENCE in analyzed:
         # SDK names: rematch with a given totaldb.dsy, else the recorded names
         run(os.path.join(TOOLS, 'sigdb.py'), REFERENCE.dol(), REFERENCE.out('functions.json'),
-            find_dsy() or game_file('sdk_names.txt'))
+            sdk_names_source())
     if REFERENCE in present:
         for r in present:
             # (another program shares little code with the reference: tools/game_addrs.py finds
