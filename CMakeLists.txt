@@ -577,8 +577,14 @@ if(WIN32 OR LINUX)
     add_library(imgui STATIC ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
                              ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
                              ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
+    # the in-game overlay's renderers for the Vulkan and OpenGL backends (ui/overlay.h):
+    # ImGui's Vulkan one with its functions loaded through ours (IMGUI_IMPL_VULKAN_NO_PROTOTYPES),
+    # its OpenGL 3 one with its own small loader
+    target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+                                 ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
     target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    target_include_directories(imgui SYSTEM PUBLIC ${vulkan_headers_SOURCE_DIR}/include)
+    target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
     if(WIN32)
         target_sources(imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp)
     else()
@@ -712,7 +718,8 @@ list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 # The game's renderers (gx/gfx.h's backends), all in the one program and chosen when the game
 # starts (Display > GameCube / Wii > Backend, as Dolphin's; Auto takes the first one this
 # computer can use): Windows and Linux Direct3D 11 (Linux: on dxvk-native), Vulkan and
-# OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Only D3D11 has the in-game overlay so far.
+# OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Each draws the in-game overlay (ui/overlay.h) with
+# ImGui's renderer for its API, where ImGui is built (not Android).
 # The hub's own window draws with Direct3D 11 on Windows and Linux either way.
 if(ANDROID)
     set(RECOMP_GFX_BACKENDS vulkan)
@@ -722,13 +729,16 @@ else()
     set(RECOMP_GFX_BACKENDS d3d11 vulkan opengl)
 endif()
 if(NOT "d3d11" IN_LIST RECOMP_GFX_BACKENDS)
-    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/(gfx_d3d11|video_d3d11)[.]cpp$|/runtime/ui/overlay[.]cpp$")
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/(gfx_d3d11|video_d3d11)[.]cpp$")
 endif()
 if(NOT "vulkan" IN_LIST RECOMP_GFX_BACKENDS)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/gfx_vulkan[.]cpp$")
 endif()
 if(NOT "opengl" IN_LIST RECOMP_GFX_BACKENDS)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/gfx_opengl[.]cpp$")
+endif()
+if(ANDROID)   # (no ImGui: no in-game overlay, ui/overlay.h)
+    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/ui/overlay[.]cpp$")
 endif()
 message(STATUS "Game renderers: ${RECOMP_GFX_BACKENDS}")
 if(ANDROID)
@@ -740,6 +750,9 @@ foreach(gfx ${RECOMP_GFX_BACKENDS})
     string(TOUPPER ${gfx} GFX)
     target_compile_definitions(RecompArch PRIVATE RECOMP_GFX_HAS_${GFX})   # (gx/gfx_backend.cpp's list)
 endforeach()
+if(NOT ANDROID)
+    target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_OVERLAY)   # (ui/overlay.h)
+endif()
 target_include_directories(RecompArch SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
 if(WIN32)
     target_include_directories(RecompArch SYSTEM PRIVATE ${vkd3d_src_SOURCE_DIR}/include)

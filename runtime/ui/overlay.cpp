@@ -11,10 +11,12 @@
 #include "../tas/tas.h"
 
 #include <imgui.h>
-#include <imgui_impl_dx11.h>
+#include <imgui_internal.h>   // (ImGui::RegisterUserTexture: the pictures, ImGui-managed textures)
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -27,45 +29,54 @@ struct Shown
 {
     Notice notice;
     uint64_t until;
-    ID3D11ShaderResourceView* picture = nullptr;   // the notice's picture, made on its first draw
+    ImTextureData* picture = nullptr;   // the notice's picture, made on its first draw
 };
 std::vector<Shown> s_shown;
-ID3D11Device* s_device = nullptr;
+// pictures of notices gone: the renderer lets go of each in a later frame (ImGui's texture
+// requests), then they are freed
+std::vector<ImTextureData*> s_dying;
 
 // (a shown notice going: its picture's texture with it)
 void Forget(Shown& x)
 {
-    if (x.picture) x.picture->Release();
+    if (x.picture)
+    {
+        // (a planned destroy: ImGui asks the renderer to let go of it at the next frame)
+        x.picture->WantDestroyNextFrame = true;
+        s_dying.push_back(x.picture);
+    }
     x.picture = nullptr;
 }
 
-// The notice's picture as a texture ImGui can draw (RGBA8), once; null without one
-ID3D11ShaderResourceView* Picture(Shown& x)
+// Pictures the renderer has let go of (or never made), unregistered and freed
+void FreeDying()
+{
+    std::erase_if(s_dying, [](ImTextureData* t) {
+        if (t->Status != ImTextureStatus_Destroyed) return false;
+        ImGui::UnregisterUserTexture(t);
+        IM_DELETE(t);
+        return true;
+    });
+}
+
+// The notice's picture as a texture ImGui can draw (RGBA8), once; null without one. ImGui's
+// own texture, made and uploaded by whichever renderer draws (its texture requests)
+ImTextureData* Picture(Shown& x)
 {
     const Notice& n = x.notice;
-    if (x.picture || n.image.empty() || !s_device) return x.picture;
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = n.imageW;
-    td.Height = n.imageH;
-    td.MipLevels = td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_IMMUTABLE;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA sd{ n.image.data(), n.imageW * 4, 0 };
-    ID3D11Texture2D* tex = nullptr;
-    if (SUCCEEDED(s_device->CreateTexture2D(&td, &sd, &tex)))
-    {
-        s_device->CreateShaderResourceView(tex, nullptr, &x.picture);
-        tex->Release();
-    }
-    return x.picture;
+    if (x.picture || n.image.empty()) return x.picture;
+    ImTextureData* t = IM_NEW(ImTextureData)();
+    t->Create(ImTextureFormat_RGBA32, (int)n.imageW, (int)n.imageH);
+    memcpy(t->Pixels, n.image.data(), (size_t)n.imageW * n.imageH * 4);
+    ImGui::RegisterUserTexture(t);
+    x.picture = t;
+    return t;
 }
 }   // namespace
 
-void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
+bool Overlay_Begin(void* window)
 {
-    if (Tas_Active()) return;   // scripted runs drive the game; no notices over their screenshots
+    if (Tas_Active()) return false;   // scripted runs drive the game; no notices over their screenshots
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -75,16 +86,16 @@ void Overlay_Init(void* window, ID3D11Device* device, ID3D11DeviceContext* ctx)
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(window);
-    ImGui_ImplDX11_Init(device, ctx);
-    s_device = device;
-    s_ready = true;
+    return true;
 }
 
+void Overlay_SetReady() { s_ready = true; }
 bool Overlay_Ready() { return s_ready; }
 
-void Overlay_Render(float w, float h)
+ImDrawData* Overlay_Frame(float w, float h, void (*rendererNewFrame)())
 {
-    if (!s_ready) return;
+    if (!s_ready) return nullptr;
+    FreeDying();
     // new notices (notices.h) and the interpreter notice (cpu/discovered.h): each shown for a
     // while, then fades; the oldest go when more than four are up
     uint64_t now = Platform_TickMs();
@@ -104,6 +115,22 @@ void Overlay_Render(float w, float h)
             s_shown.push_back({ { NoticeKind::Warning, "Interpreter fallback", interp }, now + kNoticeMs });
     }
     for (Notice n; Notice_Take(n);) s_shown.push_back({ std::move(n), now + kNoticeMs });
+    // test aid RECOMP_TEST_NOTICE=1: one notice with a made-up 32x32 picture (a colour ramp), up
+    // for a minute, to check each renderer draws the notices and their pictures
+    static bool tested = false;
+    if (!tested)
+    {
+        tested = true;
+        if (const char* t = getenv("RECOMP_TEST_NOTICE"); t && *t == '1')
+        {
+            Notice n{ NoticeKind::Achievement, "Test notice", "A notice with a picture, drawn by this renderer." };
+            n.imageW = n.imageH = 32;
+            for (uint32_t y = 0; y < 32; y++)
+                for (uint32_t x = 0; x < 32; x++)
+                    n.image.insert(n.image.end(), { (uint8_t)(x * 8), (uint8_t)(y * 8), 160, 255 });
+            s_shown.push_back({ std::move(n), now + 60000 });
+        }
+    }
     std::erase_if(s_shown, [&](Shown& x) {
         if (x.until > now) return false;
         Forget(x);
@@ -130,9 +157,10 @@ void Overlay_Render(float w, float h)
     bool showNotice = !s_shown.empty();
     // Show graphics statistics: its lines under the frame rate (gx/gx_stats.h)
     std::string stats = g_videoConfig.showGxStats ? gxstats::Summary() : std::string();
-    if (!showFps && !showNotice && stats.empty()) return;
+    // (a frame is still made while pictures wait to be let go: their requests go to the renderer)
+    if (!showFps && !showNotice && stats.empty() && s_dying.empty()) return nullptr;
 
-    ImGui_ImplDX11_NewFrame();
+    rendererNewFrame();
     UiBackend_NewFrame();
     ImGui::GetIO().DisplaySize = ImVec2(w, h);   // the bound target
     // scale with the window: designed for 720p
@@ -184,8 +212,7 @@ void Overlay_Render(float w, float h)
     if (!showNotice)
     {
         ImGui::Render();
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-        return;
+        return ImGui::GetDrawData();
     }
     // top left, below each other, take no input or focus; the last second of each fades out
     int id = 0;
@@ -204,10 +231,10 @@ void Overlay_Render(float w, float h)
         if (ImGui::Begin(name.c_str(), nullptr, quiet))
         {
             // the picture (an achievement's badge, the game's icon) on the left, the text beside it
-            if (ID3D11ShaderResourceView* pic = Picture(x))
+            if (ImTextureData* pic = Picture(x))
             {
                 float side = 64 * scale;
-                ImGui::Image((ImTextureID)(intptr_t)pic, ImVec2(side, side * x.notice.imageH / std::max(1u, x.notice.imageW)));
+                ImGui::Image(pic->GetTexRef(), ImVec2(side, side * x.notice.imageH / std::max(1u, x.notice.imageW)));
                 ImGui::SameLine();
             }
             ImGui::BeginGroup();
@@ -223,5 +250,5 @@ void Overlay_Render(float w, float h)
         ImGui::PopStyleColor();
     }
     ImGui::Render();
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    return ImGui::GetDrawData();
 }

@@ -9,6 +9,8 @@
 #include "../platform/embed.h"
 #include "../ui/overlay.h"
 
+#include <imgui_impl_dx11.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -222,7 +224,8 @@ bool Video_Init()
     g_device->CreateBlendState(&bs, &s_blitBS);
     D3D11_DEPTH_STENCIL_DESC ds{};
     g_device->CreateDepthStencilState(&ds, &s_blitDS);
-    Overlay_Init(hwnd, g_device, g_ctx);
+    // in-game notices (ui/overlay.h), drawn with ImGui's Direct3D 11 renderer
+    if (Overlay_Begin(hwnd) && ImGui_ImplDX11_Init(g_device, g_ctx)) Overlay_SetReady();
     return true;
 }
 
@@ -325,7 +328,8 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
         ID3D11ShaderResourceView* nullSrv = nullptr;
         g_ctx->PSSetShaderResources(0, 1, &nullSrv);
     }
-    Overlay_Render(w, h);   // in-game notices (interpreter fallback), drawn over the game
+    // in-game notices, frame rate, statistics (ui/overlay.h), drawn over the game
+    if (ImDrawData* dd = Overlay_Frame(w, h, ImGui_ImplDX11_NewFrame)) ImGui_ImplDX11_RenderDrawData(dd);
 #ifdef _WIN32
     if (embed)
     {

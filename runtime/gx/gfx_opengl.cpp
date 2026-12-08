@@ -34,9 +34,14 @@
 #include "../platform/platform.h"
 #include "../platform/embed.h"
 #include "../platform/window.h"
+#include "../ui/overlay.h"
 
 #define GL_GLEXT_PROTOTYPES 1   // (the prototypes give each function's type to decltype; none is linked)
 #include <SDL3/SDL_opengl.h>
+#ifdef RECOMP_HAS_OVERLAY
+#include <imgui.h>
+#include <imgui_impl_opengl3.h>   // (its own loader: the context's functions, not glb's)
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -782,6 +787,39 @@ bool CreateContext()
 // ------------------------------------------------------------ the window
 bool s_swapVsync = false;
 
+// ------------------------------------------------------------ the in-game overlay (ui/overlay.h)
+// ImGui's OpenGL 3 renderer, drawn into the bound framebuffer after the picture: Dolphin draws
+// its on-screen display with ImGui on its OpenGL backend too. It saves and puts back the GL
+// state it changes. It reads glClipControl's origin (UPPER_LEFT here, the top of the file) and
+// turns its projection so the window shows it upright; into one of the hub's textures, whose
+// first row is the top (Direct3D's), that comes out upside down, so there the draw data is
+// mirrored first (flip).
+#ifdef RECOMP_HAS_OVERLAY
+void DrawOverlay(int w, int h, bool flip)
+{
+    if (!Overlay_Ready() || w <= 0 || h <= 0) return;
+    ImDrawData* dd = Overlay_Frame((float)w, (float)h, ImGui_ImplOpenGL3_NewFrame);
+    if (!dd) return;
+    if (flip)
+    {
+        const float sum = 2 * dd->DisplayPos.y + dd->DisplaySize.y;   // (y -> top + bottom - y)
+        for (ImDrawList* list : dd->CmdLists)
+        {
+            for (ImDrawVert& v : list->VtxBuffer) v.pos.y = sum - v.pos.y;
+            for (ImDrawCmd& c : list->CmdBuffer)
+            {
+                float y0 = c.ClipRect.y, y1 = c.ClipRect.w;
+                c.ClipRect.y = sum - y1;
+                c.ClipRect.w = sum - y0;
+            }
+        }
+    }
+    ImGui_ImplOpenGL3_RenderDrawData(dd);
+}
+#else
+void DrawOverlay(int, int, bool) {}
+#endif
+
 #ifdef _WIN32
 // ------------------------------------------------------------ drawing inside the hub's window
 // The hub's shared Direct3D 11 textures (platform/embed.h), reached through WGL_NV_DX_interop2
@@ -932,6 +970,7 @@ bool PresentToHub(GfxTexture* tex, float u0, float v0, float u1, float v1, int s
                                    (GLint)std::lround(u1 * t->w), (GLint)std::lround(v1 * t->h), dx0, dy0, dx1, dy1,
                                    GL_COLOR_BUFFER_BIT, GL_LINEAR);
     }
+    DrawOverlay(w, hgt, true);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     // (unlocking hands the texture back to D3D11 after OpenGL's work on it)
     wglDXUnlockObjectsNV_(s_dxDevice, 1, &h.object);
@@ -1398,6 +1437,7 @@ void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int sc
                                    (GLint)std::lround(u1 * t->w), (GLint)std::lround(v1 * t->h), dx0, dyTop, dx1, dyBottom,
                                    GL_COLOR_BUFFER_BIT, GL_LINEAR);
     }
+    DrawOverlay(winW, winH, false);
     Window_GLSwap();
     glEnable(GL_SCISSOR_TEST);
     // (the next draws set their target and state again, as after the other backends' present)
@@ -1413,6 +1453,11 @@ bool Video_Init()
     Window_UseOpenGL();
     if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
     if (!CreateContext()) return false;
+#ifdef RECOMP_HAS_OVERLAY
+    // in-game notices (ui/overlay.h): ImGui's OpenGL renderer, GLSL 4.10 core (this context
+    // is current here; its objects are made at the first frame, on the drawing thread)
+    if (Overlay_Begin(Window_Handle()) && ImGui_ImplOpenGL3_Init("#version 410 core")) Overlay_SetReady();
+#endif
 #ifdef _WIN32
     // inside the hub's window: its shared textures, no buffer swaps (PresentToHub); a driver
     // that can't take them plays in a window of its own

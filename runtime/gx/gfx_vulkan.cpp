@@ -28,6 +28,7 @@
 #include "../platform/platform.h"
 #include "../platform/embed.h"
 #include "../platform/window.h"
+#include "../ui/overlay.h"
 
 #ifdef _WIN32
 // (Windows: VK_KHR_external_memory_win32's types, for the hub's shared textures)
@@ -36,6 +37,10 @@
 #endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#ifdef RECOMP_HAS_OVERLAY
+#include <imgui.h>
+#include <imgui_impl_vulkan.h>   // (IMGUI_IMPL_VULKAN_NO_PROTOTYPES: loaded through ours)
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1667,6 +1672,7 @@ namespace
 {
 VkSwapchainKHR s_swapchain = VK_NULL_HANDLE;
 std::vector<VkImage> s_swapImages;
+std::vector<VkImageView> s_swapViews;  // (the overlay draws into them: DrawOverlay)
 std::vector<VkSemaphore> s_rendered;   // per swap chain image: its frame is drawn
 VkFormat s_swapFormat = VK_FORMAT_UNDEFINED;
 VkExtent2D s_swapExtent{};
@@ -1687,8 +1693,111 @@ bool s_swapDirty = false;
 bool s_swapVsync = false;
 int s_surfaceGeneration = 0;   // the window's surface the Vulkan surface was made for (window.h)
 
+// A plain view of a colour image (the overlay draws through it)
+VkImageView CreateColorView(VkImage image, VkFormat format)
+{
+    VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vi.image = image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format;
+    vi.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    VkImageView view = VK_NULL_HANDLE;
+    vkCreateImageView(s_dev, &vi, nullptr, &view);
+    return view;
+}
+
+#ifdef RECOMP_HAS_OVERLAY
+// ------------------------------------------------------------ the in-game overlay (ui/overlay.h)
+// ImGui's Vulkan renderer (imgui_impl_vulkan, dynamic rendering, functions through our loader),
+// drawn into the shown image after the picture: Dolphin draws its on-screen display with ImGui
+// on its Vulkan backend too. Its pipeline is for one colour format: made again when the target's
+// differs (the swap chain's BGRA, the hub's shared RGBA textures).
+VkFormat s_overlayFormat = VK_FORMAT_UNDEFINED;
+
+void StartOverlay()
+{
+    if (!Overlay_Begin(Window_Handle())) return;
+    ImGui_ImplVulkan_LoadFunctions(VK_API_VERSION_1_3, [](const char* name, void*) { return vkGetInstanceProcAddr(s_instance, name); });
+    s_overlayFormat = VK_FORMAT_R8G8B8A8_UNORM;
+    ImGui_ImplVulkan_InitInfo ii{};
+    ii.ApiVersion = VK_API_VERSION_1_3;
+    ii.Instance = s_instance;
+    ii.PhysicalDevice = s_gpu;
+    ii.Device = s_dev;
+    ii.QueueFamily = s_queueFamily;
+    ii.Queue = s_queue;
+    ii.DescriptorPoolSize = 16;   // (its own pool: the font atlas and notices' pictures)
+    ii.MinImageCount = 2;
+    ii.ImageCount = kFrames;
+    ii.UseDynamicRendering = true;
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+    ii.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &s_overlayFormat;
+    if (ImGui_ImplVulkan_Init(&ii)) Overlay_SetReady();
+    else LOG_WARN("Vulkan: the in-game overlay's renderer couldn't start");
+}
+
+// The overlay over image (in TRANSFER_DST_OPTIMAL before and after, w x h, through view)
+void DrawOverlay(VkCommandBuffer cb, VkImage image, VkImageView view, VkFormat format, uint32_t w, uint32_t h)
+{
+    if (!Overlay_Ready() || !view) return;
+    ImDrawData* dd = Overlay_Frame((float)w, (float)h, ImGui_ImplVulkan_NewFrame);
+    if (!dd) return;
+    if (format != s_overlayFormat)
+    {
+        // (rare: the hub's window left, or entered; the old pipeline may still be in flight)
+        vkDeviceWaitIdle(s_dev);
+        s_overlayFormat = format;
+        ImGui_ImplVulkan_PipelineInfo pi{};
+        pi.PipelineRenderingCreateInfo = { VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO };
+        pi.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+        pi.PipelineRenderingCreateInfo.pColorAttachmentFormats = &s_overlayFormat;
+        ImGui_ImplVulkan_CreateMainPipeline(&pi);
+    }
+    VkImageMemoryBarrier ib{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ib.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = image;
+    ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &ib);
+    VkRenderingAttachmentInfo ca{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    ca.imageView = view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;   // (over the picture)
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+    ri.renderArea = { { 0, 0 }, { w, h } };
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    vkCmdBeginRendering(cb, &ri);
+    ImGui_ImplVulkan_RenderDrawData(dd, cb);
+    vkCmdEndRendering(cb);
+    ib.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    ib.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &ib);
+}
+#else
+void StartOverlay() {}
+void DrawOverlay(VkCommandBuffer, VkImage, VkImageView, VkFormat, uint32_t, uint32_t) {}
+#endif
+
+void DestroySwapViews()
+{
+    for (VkImageView v : s_swapViews) vkDestroyImageView(s_dev, v, nullptr);
+    s_swapViews.clear();
+}
+
 void DestroySwapchain()
 {
+    DestroySwapViews();
     if (s_swapchain) vkDestroySwapchainKHR(s_dev, s_swapchain, nullptr);
     for (VkSemaphore sem : s_rendered) vkDestroySemaphore(s_dev, sem, nullptr);
     s_swapchain = VK_NULL_HANDLE;
@@ -1762,6 +1871,7 @@ bool CreateSwapchain()
     ci.oldSwapchain = s_swapchain;
     VkSwapchainKHR sc = VK_NULL_HANDLE;
     VkResult r = vkCreateSwapchainKHR(s_dev, &ci, nullptr, &sc);
+    DestroySwapViews();
     if (s_swapchain) vkDestroySwapchainKHR(s_dev, s_swapchain, nullptr);
     for (VkSemaphore sem : s_rendered) vkDestroySemaphore(s_dev, sem, nullptr);
     s_rendered.clear();
@@ -1774,6 +1884,8 @@ bool CreateSwapchain()
     vkGetSwapchainImagesKHR(s_dev, s_swapchain, &n, nullptr);
     s_swapImages.resize(n);
     vkGetSwapchainImagesKHR(s_dev, s_swapchain, &n, s_swapImages.data());
+    for (VkImage image : s_swapImages)
+        s_swapViews.push_back(CreateColorView(image, format.format));
     s_rendered.resize(n);
     VkSemaphoreCreateInfo si{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
     for (auto& sem : s_rendered) vkCreateSemaphore(s_dev, &si, nullptr, &sem);
@@ -1834,6 +1946,7 @@ struct HubImage
 {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;   // (the overlay draws through it)
 };
 HubImage s_hubImages[kEmbedBuffers];
 uint32_t s_hubGeneration = 0;   // the textures' generation imported (0: none)
@@ -1842,6 +1955,7 @@ void DestroyHubImages()
 {
     for (HubImage& h : s_hubImages)
     {
+        if (h.view) vkDestroyImageView(s_dev, h.view, nullptr);
         if (h.image) vkDestroyImage(s_dev, h.image, nullptr);
         if (h.memory) vkFreeMemory(s_dev, h.memory, nullptr);
         h = HubImage{};
@@ -1901,6 +2015,7 @@ bool ImportHubImages()
             DestroyHubImages();
             return false;
         }
+        h.view = CreateColorView(h.image, VK_FORMAT_R8G8B8A8_UNORM);
     }
     s_hubGeneration = Embed_TexturesGeneration();
     LOG_INFO("Vulkan: drawing into the hub's window ({}x{} shared textures)", Embed_TexturesWidth(), Embed_TexturesHeight());
@@ -1949,6 +2064,7 @@ void PresentToHub(GfxTexture* tex, float u0, float v0, float u1, float v1, int s
     ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
     DrawPicture(cb, image, (float)Embed_TexturesWidth(), (float)Embed_TexturesHeight(), tex, u0, v0, u1, v1, scale);
+    DrawOverlay(cb, image, s_hubImages[index].view, VK_FORMAT_R8G8B8A8_UNORM, Embed_TexturesWidth(), Embed_TexturesHeight());
     ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     ib.dstAccessMask = 0;
     ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -2034,6 +2150,8 @@ void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int sc
     VkImage image = s_swapImages[index];
     SwapImageBarrier(cb, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     DrawPicture(cb, image, (float)s_swapExtent.width, (float)s_swapExtent.height, tex, u0, v0, u1, v1, scale);
+    DrawOverlay(cb, image, index < s_swapViews.size() ? s_swapViews[index] : VK_NULL_HANDLE, s_swapFormat, s_swapExtent.width,
+                s_swapExtent.height);
     SwapImageBarrier(cb, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     VkSemaphore rendered = s_rendered[index];
     SubmitAndAdvance(f.acquired, rendered);
@@ -2336,6 +2454,7 @@ bool Video_Init()
     Platform_LogHost();
     if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
     if (!CreateDevice()) return false;
+    StartOverlay();   // (in-game notices: ui/overlay.h)
 #ifdef _WIN32
     // inside the hub's window: its shared textures, no swap chain (PresentToHub); a GPU that
     // can't take them plays in a window of its own

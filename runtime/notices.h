@@ -3,8 +3,8 @@
 // Short notices shown over the game for a few seconds, as Dolphin's on-screen messages:
 // RetroAchievements (an achievement unlocked, the game's set loaded, why achievements are off)
 // and the interpreter-fallback notice. Posted from any thread; the in-game overlay shows them
-// (ui/overlay.cpp, Direct3D 11), the Android app as a toast; every notice is logged too. A
-// renderer without an overlay yet (Vulkan, OpenGL on the desktop) has them in the log only.
+// (ui/overlay.cpp, with every desktop renderer: Direct3D 11, Vulkan, OpenGL), the Android app
+// as a toast; every notice is logged too.
 #include <cstdint>
 #include <string>
 #include <vector>
