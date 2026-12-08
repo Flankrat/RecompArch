@@ -70,6 +70,7 @@ namespace glb
     X(glViewportIndexedf) X(glScissor) X(glDepthRangef) X(glClipControl) X(glFrontFace) X(glCullFace) X(glDepthFunc)    \
     X(glDepthMask) X(glColorMask) X(glBlendFuncSeparate) X(glBlendEquationSeparate) X(glLogicOp) X(glPixelStorei)      \
     X(glClearColor) X(glClear) X(glCreateTextures) X(glTextureStorage2D) X(glTextureSubImage2D)                        \
+    X(glTextureStorage3D) X(glTextureSubImage3D) X(glCompressedTextureSubImage3D)                                      \
     X(glTextureStorage2DMultisample) X(glMinSampleShading)                                                             \
     X(glCompressedTextureSubImage2D) X(glGenerateTextureMipmap) X(glTextureParameteri) X(glBindTextureUnit)            \
     X(glDeleteTextures) X(glTextureBuffer) X(glCreateSamplers) X(glSamplerParameteri) X(glSamplerParameterf)           \
@@ -119,6 +120,9 @@ decltype(&::glSpecializeShader) glb_glSpecializeShader = nullptr;
 #define glTextureStorage2DMultisample glb_glTextureStorage2DMultisample
 #define glMinSampleShading glb_glMinSampleShading
 #define glTextureSubImage2D glb_glTextureSubImage2D
+#define glTextureStorage3D glb_glTextureStorage3D
+#define glTextureSubImage3D glb_glTextureSubImage3D
+#define glCompressedTextureSubImage3D glb_glCompressedTextureSubImage3D
 #define glCompressedTextureSubImage2D glb_glCompressedTextureSubImage2D
 #define glGenerateTextureMipmap glb_glGenerateTextureMipmap
 #define glTextureParameteri glb_glTextureParameteri
@@ -1043,6 +1047,51 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
             if (levelData[l]) UploadLevel(t, l, levelData[l], std::max(1u, w >> l));
         if (genMips) glGenerateTextureMipmap(t->name);
     }
+    return t;
+}
+
+// A cube map or 2D array (graphics mods' material textures; Dolphin's OGLTexture with
+// Texture_CubeMap / Texture_2DArray). A cube map's storage is 2D (its faces are the layers of
+// glTextureSubImage3D); an array's is 3D. glBindTextureUnit binds either by name, so drawing
+// needs nothing more; the program's samplerCube / sampler2DArray (TextureCube / Texture2DArray
+// in the HLSL vkd3d-shader turned into SPIR-V) is what reads it as that kind.
+GfxTexture* Gfx_CreateLayered(uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, GfxFormat format, uint32_t flags,
+                              const void* const* levelData)
+{
+    using namespace glb;
+    Current();
+    DeleteDead();
+    const bool cube = flags & GfxTex_CubeMap;
+    if ((IsBC(format) && !s_caps.bcTextures) || (cube && layers != 6)) return nullptr;
+    auto* t = new GLTex();
+    t->w = w;
+    t->h = h;
+    t->levels = levels;
+    t->layers = layers;
+    t->format = format;
+    t->flags = flags & (GfxTex_CubeMap | GfxTex_Array);
+    glCreateTextures(cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D_ARRAY, 1, &t->name);
+    if (cube)
+        glTextureStorage2D(t->name, (GLsizei)levels, InternalFormat(format), (GLsizei)w, (GLsizei)h);
+    else
+        glTextureStorage3D(t->name, (GLsizei)levels, InternalFormat(format), (GLsizei)w, (GLsizei)h, (GLsizei)layers);
+    glTextureParameteri(t->name, GL_TEXTURE_MAX_LEVEL, (GLint)levels - 1);
+    GLenum pf, type;
+    PixelFormat(format, pf, type);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    for (uint32_t a = 0; a < layers; a++)
+        for (uint32_t l = 0; l < levels; l++)
+        {
+            const void* data = levelData[a * levels + l];
+            if (!data) continue;
+            uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
+            // (layer a is the z offset: a cube map's face, an array's slice)
+            if (IsBC(format))
+                glCompressedTextureSubImage3D(t->name, (GLint)l, 0, 0, (GLint)a, (GLsizei)lw, (GLsizei)lh, 1, InternalFormat(format),
+                                              (GLsizei)LevelBytes(format, lw, lh), data);
+            else
+                glTextureSubImage3D(t->name, (GLint)l, 0, 0, (GLint)a, (GLsizei)lw, (GLsizei)lh, 1, pf, type, data);
+        }
     return t;
 }
 

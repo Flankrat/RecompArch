@@ -31,6 +31,10 @@ std::string HiRes_TextureName(const uint8_t* data, uint32_t dataSize, const uint
 // textures (graphics_mods.h), as Dolphin's texture assets (Assets/CustomTextureData.cpp).
 // The renderer's thread.
 GfxTexture* HiRes_TextureFromBytes(const std::string& bytes);
+// A cube map (cube: six faces) or 2D texture array (its layers, maybe one) from a .dds file's
+// bytes, for graphics mods' material textures of those types (Dolphin's texture assets of type
+// "texturecube" / "texture2darray", which it reads only from .dds files). nullptr: why says why.
+GfxTexture* HiRes_LayeredFromBytes(const std::string& bytes, bool cube, std::string& why);
 
 // --dump-textures: writes every decoded texture as <exe>/dump/textures/<game ID>/<name>.png
 extern bool g_dumpTextures;

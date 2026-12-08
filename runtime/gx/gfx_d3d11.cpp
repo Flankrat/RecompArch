@@ -547,6 +547,67 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
     return t;
 }
 
+// A cube map or 2D array (graphics mods' material textures): one Texture2D with ArraySize
+// layers, its subresources in D3D11's order (layer by layer, each with its levels: subresource
+// layer * levels + level, which is the order levelData has), and a TextureCube /
+// Texture2DArray view of it, the kind the shader declares (Dolphin's DXTexture with
+// Texture_CubeMap / Texture_2DArray)
+GfxTexture* Gfx_CreateLayered(uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, GfxFormat format, uint32_t flags,
+                              const void* const* levelData)
+{
+    const bool cube = flags & GfxTex_CubeMap;
+    if (cube && layers != 6) return nullptr;
+    auto* t = new D3DTexture();
+    t->w = w;
+    t->h = h;
+    t->levels = levels;
+    t->layers = layers;
+    t->format = format;
+    t->flags = flags & (GfxTex_CubeMap | GfxTex_Array);   // (sampled only)
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = levels;
+    td.ArraySize = layers;
+    td.Format = ToDxgi(format);
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
+    std::vector<D3D11_SUBRESOURCE_DATA> init((size_t)layers * levels);
+    for (uint32_t a = 0; a < layers; a++)
+        for (uint32_t i = 0, lw = w; i < levels; i++, lw = std::max(1u, lw / 2))
+        {
+            init[a * levels + i].pSysMem = levelData[a * levels + i];
+            init[a * levels + i].SysMemPitch = RowPitch(format, lw);
+        }
+    if (FAILED(g_device->CreateTexture2D(&td, init.data(), &t->tex)))
+    {
+        LOG_ERROR("Direct3D 11: cannot make a {}x{} {} of {} layers", w, h, cube ? "cube map" : "texture array", layers);
+        delete t;
+        return nullptr;
+    }
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+    srvd.Format = td.Format;
+    if (cube)
+    {
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+        srvd.TextureCube.MipLevels = levels;
+    }
+    else
+    {
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        srvd.Texture2DArray.MipLevels = levels;
+        srvd.Texture2DArray.ArraySize = layers;
+    }
+    if (FAILED(g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv)))
+    {
+        delete t;
+        return nullptr;
+    }
+    return t;
+}
+
 void Gfx_UpdateTexture(GfxTexture* t, const void* data, uint32_t pitch)
 {
     g_ctx->UpdateSubresource(D3D(t)->tex, 0, nullptr, data, pitch, 0);

@@ -722,8 +722,9 @@ std::string MaterialBlock(const GraphicsModMaterial& m)
 
 // Which of the shader's samplers the material gives a texture (Dolphin's MaterialResource
 // preprocessor settings, HAS_SAMPLER_<n>), and HAS_<name> for those (ShaderResource.cpp
-// CompilePixelShader); with `declare`, the samplers too: samp_<name>, a sampler2D at binding
-// 1 + n (Dolphin's are at 8 + n, after the game's 8; here the copy is 0 and the rest are free)
+// CompilePixelShader); with `declare`, the samplers too: samp_<name>, a sampler2D,
+// sampler2DArray or samplerCube as the shader's sampler type says, at binding 1 + n (Dolphin's
+// are at 8 + n, after the game's 8; here the copy is 0 and the rest are free)
 std::string MaterialSamplers(const GraphicsModMaterial& m, bool declare)
 {
     std::string s;
@@ -731,7 +732,8 @@ std::string MaterialSamplers(const GraphicsModMaterial& m, bool declare)
     {
         const GraphicsModMaterial::Sampler& smp = m.samplers[i];
         s += std::format("#define HAS_SAMPLER_{} {}\n", i, smp.file.empty() ? 0 : 1);
-        if (declare) s += std::format("SAMPLER_BINDING({}) uniform sampler2D samp_{};\n", i + 1, smp.name);
+        const char* type = smp.type == 2 ? "samplerCube" : smp.type == 0 ? "sampler2DArray" : "sampler2D";
+        if (declare) s += std::format("SAMPLER_BINDING({}) uniform {} samp_{};\n", i + 1, type, smp.name);
         s += std::format("#if HAS_SAMPLER_{} == 1\n#define HAS_{} 1\n#endif\n", i, smp.name);
     }
     return s;
@@ -781,6 +783,15 @@ std::string MaterialPixelShader(const GraphicsModMaterial& m)
          "float4 _pp_texelFetch(sampler2D s, int3 c, int l) { return texelFetch(s, c.xy, l); }\n"
          "float4 _pp_texelFetch(sampler2D s, int2 c, int l) { return texelFetch(s, c, l); }\n"
          "int3 _pp_textureSize(sampler2D s, int l) { return int3(textureSize(s, l), 1); }\n"
+         // (a material's cube map and array samplers: the same calls, passed on unchanged, so
+         // the macros below, which every texture() call goes through, have an overload for them)
+         "float4 _pp_texture(samplerCube s, float3 c) { return texture(s, c); }\n"
+         "float4 _pp_texture(sampler2DArray s, float3 c) { return texture(s, c); }\n"
+         "float4 _pp_textureLod(samplerCube s, float3 c, float l) { return textureLod(s, c, l); }\n"
+         "float4 _pp_textureLod(sampler2DArray s, float3 c, float l) { return textureLod(s, c, l); }\n"
+         "float4 _pp_texelFetch(sampler2DArray s, int3 c, int l) { return texelFetch(s, c, l); }\n"
+         "int2 _pp_textureSize(samplerCube s, int l) { return textureSize(s, l); }\n"
+         "int3 _pp_textureSize(sampler2DArray s, int l) { return textureSize(s, l); }\n"
          "#define texture(s, c) _pp_texture(s, c)\n"
          "#define textureLod(s, c, l) _pp_textureLod(s, c, l)\n"
          "#define texelFetch(s, c, l) _pp_texelFetch(s, c, l)\n"
@@ -802,18 +813,24 @@ struct MaterialShaders
     GfxShader* ps = nullptr;
     std::vector<GfxTexture*> textures;   // the material's samplers' (GraphicsModMaterial::samplers)
 };
-GfxTexture* s_invalidTexture = nullptr;   // 1x1 magenta: a sampler with no texture or one that can't be read
+// 1x1 magenta of each sampler type ([type]: 0 2D array, 1 2D, 2 cube map): a sampler with no
+// texture or one that can't be read
+GfxTexture* s_invalidTexture[3] = {};
 
-// Dolphin's CreateInvalidColorTexture (Resources/InvalidTextures.cpp)
-GfxTexture* InvalidTexture()
+// Dolphin's CreateInvalidColorTexture / CreateInvalidArrayTexture / CreateInvalidCubemapTexture
+// (Resources/InvalidTextures.cpp): the shader's sampler type needs a texture of that kind
+GfxTexture* InvalidTexture(uint8_t type)
 {
-    if (!s_invalidTexture)
+    if (type > 2) type = 1;
+    if (!s_invalidTexture[type])
     {
         const uint8_t magenta[4] = { 255, 0, 255, 255 };
-        const void* level = magenta;
-        s_invalidTexture = Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, &level);
+        const void* faces[6] = { magenta, magenta, magenta, magenta, magenta, magenta };
+        s_invalidTexture[type] = type == 1 ? Gfx_CreateTexture(1, 1, 1, GfxFormat::RGBA8, 0, faces)
+                               : type == 2 ? Gfx_CreateLayered(1, 1, 1, 6, GfxFormat::RGBA8, GfxTex_CubeMap, faces)
+                                           : Gfx_CreateLayered(1, 1, 1, 1, GfxFormat::RGBA8, GfxTex_Array, faces);
     }
-    return s_invalidTexture;
+    return s_invalidTexture[type];
 }
 std::unordered_map<std::string, MaterialShaders> s_materials;   // by GraphicsModMaterial::key (null: doesn't compile)
 std::vector<uint8_t> s_materialConstants;
@@ -834,11 +851,24 @@ bool PostProcess_DrawMaterial(const GraphicsModMaterial& m, GfxTexture* src, Gfx
         // its textures (Dolphin loads them with the material: TextureAndSamplerResource)
         for (const GraphicsModMaterial::Sampler& smp : m.samplers)
         {
-            GfxTexture* t = smp.file.empty() ? nullptr : HiRes_TextureFromBytes(smp.file);
-            if (!smp.file.empty() && !t)
-                LOG_WARN("graphics mods: material {}: the texture for samp_{} couldn't be read (not a .png or .dds "
-                         "RecompArch reads); it samples magenta", m.key, smp.name);
-            sh.textures.push_back(t ? t : InvalidTexture());
+            GfxTexture* t = nullptr;
+            if (smp.type == 1)
+            {
+                t = smp.file.empty() ? nullptr : HiRes_TextureFromBytes(smp.file);
+                if (!smp.file.empty() && !t)
+                    LOG_WARN("graphics mods: material {}: the texture for samp_{} couldn't be read (not a .png or .dds "
+                             "RecompArch reads); it samples magenta", m.key, smp.name);
+            }
+            else if (!smp.file.empty())
+            {
+                // a cube map or 2D array: only from a .dds (Dolphin's LoadTextureDataFromFile)
+                std::string why;
+                t = HiRes_LayeredFromBytes(smp.file, smp.type == 2, why);
+                if (!t)
+                    LOG_WARN("graphics mods: material {}: the {} for samp_{} couldn't be read ({}); it samples magenta", m.key,
+                             smp.type == 2 ? "cube map" : "texture array", smp.name, why);
+            }
+            sh.textures.push_back(t ? t : InvalidTexture(smp.type));
         }
         it = s_materials.emplace(m.key, sh).first;
     }

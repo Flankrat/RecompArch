@@ -34,6 +34,11 @@ enum GfxTextureFlags : uint32_t
     GfxTex_RenderTarget = 1,   // drawn into (the EFB, EFB copies, the XFB)
     GfxTex_DepthTarget = 2,    // the EFB depth
     GfxTex_GenerateMips = 4,   // the levels below the first are made from it (texture packs)
+    // (Gfx_CreateLayered only) what shaders see: a cube map (6 layers: +X, -X, +Y, -Y, +Z, -Z,
+    // Direct3D's face order) or a 2D array (any layers, even 1); Dolphin's AbstractTextureType
+    // Texture_CubeMap / Texture_2DArray, for graphics mods' material textures
+    GfxTex_CubeMap = 8,
+    GfxTex_Array = 16,
 };
 
 // A texture: counted references, freed by the backend when the last goes (a backend that
@@ -42,6 +47,7 @@ struct GfxTexture
 {
     std::atomic<int> refs{ 1 };
     uint32_t w = 0, h = 0, levels = 1;
+    uint32_t layers = 1;    // > 1 or GfxTex_Array / GfxTex_CubeMap: made by Gfx_CreateLayered
     GfxFormat format = GfxFormat::RGBA8;
     uint32_t flags = 0;
     uint32_t samples = 1;   // > 1: multisampled (Gfx_CreateMultisampled)
@@ -57,6 +63,13 @@ void Gfx_Release(GfxTexture* t);   // nullptr: nothing
 // (pitch = the level's width * 4 for RGBA8; whole 4x4 blocks for BC)
 GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags,
                               const void* const* levelData = nullptr);
+// A texture of several layers, only sampled (no render target, no generated mips): flags
+// GfxTex_CubeMap (layers 6) or GfxTex_Array. levelData: layers * levels pointers, layer by layer
+// (levelData[layer * levels + level]), packed as Gfx_CreateTexture's; all of them given. A
+// pixel shader samples it as a TextureCube / Texture2DArray (samplerCube / sampler2DArray in a
+// graphics mod's GLSL). nullptr: the backend can't make it (logged)
+GfxTexture* Gfx_CreateLayered(uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, GfxFormat format, uint32_t flags,
+                              const void* const* levelData);
 // A multisampled render target (MSAA: the EFB, Dolphin's FramebufferManager with
 // g_ActiveConfig.iMultisamples > 1): RGBA8 with GfxTex_RenderTarget or Depth32 with
 // GfxTex_DepthTarget, `samples` (2, 4, 8; at most Gfx_Caps().maxSamples) per pixel. Drawn into,
@@ -327,6 +340,7 @@ struct GfxBackend
     void (*threadDone)(bool);
     void (*release)(GfxTexture*);
     GfxTexture* (*createTexture)(uint32_t, uint32_t, uint32_t, GfxFormat, uint32_t, const void* const*);
+    GfxTexture* (*createLayered)(uint32_t, uint32_t, uint32_t, uint32_t, GfxFormat, uint32_t, const void* const*);
     void (*updateTexture)(GfxTexture*, const void*, uint32_t);
     void (*uploadLevels)(GfxTexture*, const void* const*, uint32_t);
     void (*copyTexture)(GfxTexture*, uint32_t, uint32_t, GfxTexture*, uint32_t, uint32_t, uint32_t, uint32_t);
@@ -361,7 +375,7 @@ struct GfxBackend
 #define GFX_BACKEND_TABLE(ns, id, name, probe)                                                                              \
     extern const GfxBackend g_gfx_##ns;                                                                                     \
     const GfxBackend g_gfx_##ns = { id, name, probe, ns::Video_Init, ns::Gfx_Init, ns::Gfx_Caps, ns::Gfx_ThreadDone,         \
-                                    ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_UpdateTexture, ns::Gfx_UploadLevels, ns::Gfx_CopyTexture,     \
+                                    ns::Gfx_Release, ns::Gfx_CreateTexture, ns::Gfx_CreateLayered, ns::Gfx_UpdateTexture, ns::Gfx_UploadLevels, ns::Gfx_CopyTexture,     \
                                     ns::Gfx_CreateMultisampled, ns::Gfx_ResolveTexture,                                     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \

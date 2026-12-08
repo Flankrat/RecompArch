@@ -81,12 +81,14 @@ struct GraphicsModMaterial
 {
     // One of the shader's samplers (Dolphin's RasterSurfaceShaderData::SamplerData) and the
     // texture the material gives it (its "textures", same order: TextureSamplerValue's asset):
-    // a 2D texture's .png or .dds file and its sampler (Dolphin's TextureAndSamplerData; the
-    // texture asset's metadata, else linear and clamped). file "": the material gives none
-    // (HAS_SAMPLER_<n> 0; a 1x1 magenta texture is bound, Dolphin's invalid color texture)
+    // a 2D texture's .png or .dds file, or a cube map's or 2D array's .dds, and its sampler
+    // (Dolphin's TextureAndSamplerData; a 2D texture asset's metadata, else linear and
+    // clamped). file "": the material gives none (HAS_SAMPLER_<n> 0; a 1x1 magenta texture of
+    // the sampler's type is bound, Dolphin's invalid color / array / cube map texture)
     struct Sampler
     {
         std::string name;              // the shader's samp_<name>
+        uint8_t type = 1;              // Dolphin's AbstractTextureType: 0 2D array, 1 2D, 2 cube map
         std::string file;              // the texture file's bytes
         uint8_t wrapU = 0, wrapV = 0;  // 0 clamp, 1 repeat, 2 mirror (GfxAddress)
         bool minLinear = true, magLinear = true, mipLinear = true;

@@ -64,6 +64,9 @@
       (was interpreted)
 - [x] Graphics mods' custom_pipeline materials with textures of their own (2D, .png/.dds, the
       texture asset's sampler), as Dolphin's texture assets
+- [x] ...and cube map / 2D array textures (samplerCube / sampler2DArray samplers, from .dds
+      files with their faces or layers; magenta placeholders of each kind), on D3D11, Vulkan and
+      OpenGL
 
 ## To revisit
 

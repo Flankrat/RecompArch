@@ -103,22 +103,41 @@ GfxTexture* LoadPNG(const fs::path& path, bool mipmapped)
     return MakeTexture(w, h, GfxFormat::RGBA8, lv, mipmapped);
 }
 
-// Minimal DDS reader: BC1/BC2/BC3/BC7 (FourCC or DX10 header) and RGBA8, with mips.
-GfxTexture* DDSFromBytes(const std::vector<uint8_t>& d)
+// A .dds file's pixels: its size, format and levels, for each of its layers (a cube map's six
+// faces or an array's slices; one for a plain texture)
+struct DDSData
+{
+    uint32_t w = 0, h = 0, layers = 1;
+    bool cube = false;                              // a cube map (layers 6 per cube)
+    GfxFormat fmt = GfxFormat::RGBA8;
+    std::vector<std::vector<std::vector<uint8_t>>> layer;   // [layer][level], rows packed
+};
+
+// Minimal DDS reader: BC1/BC2/BC3/BC7 (FourCC or DX10 header) and RGBA8, with mips, and the
+// layers of cube maps (DDSCAPS2_CUBEMAP with all six faces, or a DX10 header's
+// TEXTURECUBE flag) and arrays (a DX10 header's arraySize), as Dolphin's ParseDDSHeader /
+// LoadDDSTexture (Assets/CustomTextureData.cpp) read them: each layer's levels one after
+// the other. (Dolphin takes a DX10 header's arraySize as the layer count even for a cube map;
+// here a DX10 cube's count is arraySize * 6, as Direct3D's own files write them.) A plain
+// texture may have fewer levels in the file than its header says (the rest dropped); a layered
+// one must have all of them
+bool ParseDDS(const std::vector<uint8_t>& d, DDSData& out)
 {
     // DXGI format numbers (a DDS file's DX10 header names its format by them)
     enum : uint32_t { RGBA8 = 28, RGBA8_SRGB = 29, BC1 = 71, BC1_SRGB = 72, BC2 = 74, BC2_SRGB = 75, BC3 = 77, BC3_SRGB = 78,
                       BGRA8 = 87, BC7 = 98, BC7_SRGB = 99 };
-    if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return nullptr;
+    if (d.size() < 128 || memcmp(d.data(), "DDS ", 4) != 0) return false;
     auto u32 = [&](size_t o) { return Rd32(d.data() + o); };
     uint32_t h = u32(12), w = u32(16), mips = std::max(1u, u32(28));
     // (sizes a GPU takes: the file's own could make the level sizes below wrap around in
     // 32 bits, and a size that wrapped small passes the check against the file)
-    if (w == 0 || h == 0 || w > 16384 || h > 16384) return nullptr;
+    if (w == 0 || h == 0 || w > 16384 || h > 16384) return false;
     mips = std::min(mips, 15u);
     uint32_t pfFlags = u32(80), fourcc = u32(84), bpp = u32(88);
+    const uint32_t caps2 = u32(112);
     size_t off = 128;
-    uint32_t dxgi = 0;
+    uint32_t dxgi = 0, layers = 1;
+    bool cube = false;
     if (pfFlags & 4)
     {
         if (fourcc == FOURCC('D', 'X', 'T', '1')) dxgi = BC1;
@@ -127,11 +146,23 @@ GfxTexture* DDSFromBytes(const std::vector<uint8_t>& d)
         else if (fourcc == FOURCC('D', 'X', '1', '0') && d.size() >= 148)
         {
             dxgi = u32(128);
+            // DDS_HEADER_DXT10: dxgiFormat, resourceDimension, miscFlag (4: TEXTURECUBE), arraySize
+            cube = u32(136) & 4;
+            layers = std::max(1u, u32(140)) * (cube ? 6 : 1);
             off = 148;
         }
     }
     else if ((pfFlags & 0x40) && bpp == 32)
         dxgi = u32(92) == 0xFF ? RGBA8 : BGRA8;
+    // a cube map without a DX10 header: DDSCAPS2_CUBEMAP, and all six faces (Dolphin refuses
+    // one with some missing: DDS_CUBEMAP_ALLFACES)
+    if (off == 128 && (caps2 & 0x200))
+    {
+        if ((caps2 & 0xFE00) != 0xFE00) return false;
+        cube = true;
+        layers = 6;
+    }
+    if (layers > 2048) return false;   // (Direct3D 11's most)
     // (sRGB files are read as plain: the GX textures they replace aren't sRGB either)
     GfxFormat fmt;
     uint32_t blockBytes = 0;
@@ -142,26 +173,48 @@ GfxTexture* DDSFromBytes(const std::vector<uint8_t>& d)
     case BC3: case BC3_SRGB: fmt = GfxFormat::BC3; blockBytes = 16; break;
     case BC7: case BC7_SRGB: fmt = GfxFormat::BC7; blockBytes = 16; break;
     case RGBA8: case RGBA8_SRGB: case BGRA8: fmt = GfxFormat::RGBA8; break;
-    default: return nullptr;
+    default: return false;
     }
     bool bc = blockBytes != 0;
-    std::vector<std::vector<uint8_t>> lv;
-    uint32_t lw = w, lh = h;
-    for (uint32_t i = 0; i < mips; i++)
+    out = DDSData{};
+    out.w = w;
+    out.h = h;
+    out.fmt = fmt;
+    out.cube = cube;
+    out.layers = layers;
+    out.layer.resize(layers);
+    for (uint32_t a = 0; a < layers; a++)
     {
-        uint32_t pitch = bc ? std::max(1u, (lw + 3) / 4) * blockBytes : lw * 4;
-        uint32_t rows = bc ? std::max(1u, (lh + 3) / 4) : lh;
-        size_t size = (size_t)pitch * rows;
-        if (off + size > d.size()) break;
-        lv.emplace_back(d.begin() + off, d.begin() + off + size);
-        if (dxgi == BGRA8)   // B, G, R, A -> R, G, B, A
-            for (size_t p = 0; p + 3 < lv.back().size(); p += 4) std::swap(lv.back()[p], lv.back()[p + 2]);
-        off += size;
-        lw = std::max(1u, lw / 2);
-        lh = std::max(1u, lh / 2);
+        std::vector<std::vector<uint8_t>>& lv = out.layer[a];
+        uint32_t lw = w, lh = h;
+        for (uint32_t i = 0; i < mips; i++)
+        {
+            uint32_t pitch = bc ? std::max(1u, (lw + 3) / 4) * blockBytes : lw * 4;
+            uint32_t rows = bc ? std::max(1u, (lh + 3) / 4) : lh;
+            size_t size = (size_t)pitch * rows;
+            if (off + size > d.size())
+            {
+                if (layers > 1) return false;   // (a layer cut short: the next ones would be wrong)
+                break;
+            }
+            lv.emplace_back(d.begin() + off, d.begin() + off + size);
+            if (dxgi == BGRA8)   // B, G, R, A -> R, G, B, A
+                for (size_t p = 0; p + 3 < lv.back().size(); p += 4) std::swap(lv.back()[p], lv.back()[p + 2]);
+            off += size;
+            lw = std::max(1u, lw / 2);
+            lh = std::max(1u, lh / 2);
+        }
+        if (lv.empty()) return false;
     }
-    if (lv.empty()) return nullptr;
-    return MakeTexture(w, h, fmt, lv, false);
+    return true;
+}
+
+// A plain texture from a .dds file (its first layer, for a file that has more)
+GfxTexture* DDSFromBytes(const std::vector<uint8_t>& d)
+{
+    DDSData dds;
+    if (!ParseDDS(d, dds)) return nullptr;
+    return MakeTexture(dds.w, dds.h, dds.fmt, dds.layer[0], false);
 }
 
 GfxTexture* LoadDDS(const fs::path& path)
@@ -179,6 +232,43 @@ GfxTexture* HiRes_TextureFromBytes(const std::string& bytes)
     std::vector<std::vector<uint8_t>> lv(1);
     if (!Image_Decode(bytes.data(), bytes.size(), w, h, lv[0])) return nullptr;
     return MakeTexture(w, h, GfxFormat::RGBA8, lv, false);
+}
+
+GfxTexture* HiRes_LayeredFromBytes(const std::string& bytes, bool cube, std::string& why)
+{
+    DDSData dds;
+    if (bytes.size() < 4 || memcmp(bytes.data(), "DDS ", 4) != 0)
+    {
+        // (Dolphin: "PNG is not supported for texture type" other than 2D)
+        why = "only a .dds file can hold a cube map or a texture array";
+        return nullptr;
+    }
+    if (!ParseDDS(std::vector<uint8_t>(bytes.begin(), bytes.end()), dds))
+    {
+        why = "the .dds file couldn't be read (a format RecompArch reads: BC1/2/3/7 or RGBA8, every layer whole)";
+        return nullptr;
+    }
+    if (cube && (!dds.cube || dds.layers != 6))
+    {
+        why = std::format("the .dds file isn't one cube map ({} layers{})", dds.layers, dds.cube ? "" : ", not marked as a cube map");
+        return nullptr;
+    }
+    if (dds.fmt != GfxFormat::RGBA8 && !Gfx_Caps().bcTextures)
+    {
+        why = "its compressed format isn't supported by this graphics card";
+        return nullptr;
+    }
+    // every layer with the same levels (the fewest any has: a layer's file data is whole, so
+    // they all have the header's count)
+    size_t levels = dds.layer[0].size();
+    for (const auto& l : dds.layer) levels = std::min(levels, l.size());
+    std::vector<const void*> data;
+    for (const auto& l : dds.layer)
+        for (size_t i = 0; i < levels; i++) data.push_back(l[i].data());
+    GfxTexture* t = Gfx_CreateLayered(dds.w, dds.h, (uint32_t)levels, dds.layers, dds.fmt, cube ? GfxTex_CubeMap : GfxTex_Array,
+                                      data.data());
+    if (!t) why = "the graphics backend couldn't make it";
+    return t;
 }
 
 void HiRes_Init(const std::string& configuredDir)

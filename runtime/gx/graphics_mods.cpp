@@ -446,12 +446,15 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
         smp.name = sj.is_object() ? sj.value("name", "") : "";
         // its type: Dolphin's AbstractTextureType (0 2D array, 1 2D, 2 cube map)
         const int type = sj.is_object() && sj.contains("type") && sj["type"].is_number() ? sj["type"].get<int>() : -1;
-        if (smp.name.empty() || type != 1)
+        if (smp.name.empty() || type < 0 || type > 2)
         {
-            why = "its shader '" + shaderName + "' has a sampler that isn't a plain 2D texture ('" + smp.name +
-                  "'), which RecompArch doesn't load yet";
+            why = "its shader '" + shaderName + "' has a sampler without a name or of a type RecompArch doesn't know ('" +
+                  smp.name + "')";
             return nullptr;
         }
+        smp.type = (uint8_t)type;
+        // the texture asset's type name for it (TextureAsset.cpp's "type")
+        const char* wantType = type == 2 ? "texturecube" : type == 0 ? "texture2darray" : "texture2d";
         const std::string texName = i < textures.size() && textures[i].is_object() ? textures[i].value("asset", "") : "";
         if (!texName.empty())
         {
@@ -465,14 +468,25 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
             // the texture's metadata (optional; DirectFilesystemAssetLibrary::LoadTexture): its
             // type and sampler (TextureAsset.cpp ParseSampler); without it linear and clamped
             const std::string meta = AssetFile(m, *tdata, "metadata");
+            // (no metadata: a 2D texture, Dolphin's default; a cube map or array must say so)
+            if (meta.empty() && type != 1)
+            {
+                why = "its texture '" + texName + "' has no metadata saying it is a " + wantType + ", as its shader's samp_" +
+                      smp.name + " needs";
+                return nullptr;
+            }
             if (!meta.empty())
             {
                 const json tm = json::parse(meta, nullptr, false, true);
                 std::string ttype = tm.is_object() ? tm.value("type", "") : "";
                 std::transform(ttype.begin(), ttype.end(), ttype.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-                if (ttype != "texture2d")
+                // (the texture's type and the shader's sampler's must agree: a cube map can't be
+                // read as a 2D texture or the other way round. Dolphin doesn't check and binds it
+                // anyway, which leaves what the shader reads up to the driver)
+                if (ttype != wantType)
                 {
-                    why = "its texture '" + texName + "' isn't a 2D texture (" + ttype + "), which RecompArch doesn't load yet";
+                    why = "its texture '" + texName + "' is a " + (ttype.empty() ? std::string("(no type)") : ttype) +
+                          ", but its shader's samp_" + smp.name + " is a " + wantType;
                     return nullptr;
                 }
                 auto wrap = [](const json& o, const char* k, uint8_t& out) {
@@ -492,10 +506,12 @@ std::shared_ptr<GraphicsModMaterial> LoadMaterial(const Mod& m, const std::strin
                     return true;
                 };
                 // (Dolphin fails the asset on a value it doesn't know)
+                // (only a 2D texture's metadata has a sampler: Dolphin reads none for a cube map or
+                // array, ParseSampler only for "texture2d"; they keep linear and clamped here)
                 bool ok = true;
-                if (tm.contains("wrap_mode"))
+                if (type == 1 && tm.contains("wrap_mode"))
                     ok = wrap(tm["wrap_mode"], "u", smp.wrapU) && wrap(tm["wrap_mode"], "v", smp.wrapV);
-                if (ok && tm.contains("filter_mode"))
+                if (ok && type == 1 && tm.contains("filter_mode"))
                     ok = filter(tm["filter_mode"], "min", smp.minLinear) && filter(tm["filter_mode"], "mag", smp.magLinear) &&
                          filter(tm["filter_mode"], "mipmap", smp.mipLinear);
                 if (!ok)

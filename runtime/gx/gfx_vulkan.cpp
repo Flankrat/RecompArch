@@ -427,7 +427,7 @@ VkDeviceSize LevelBytes(GfxFormat f, uint32_t w, uint32_t h, uint32_t& pitch)
 
 VkImageSubresourceRange Range(VkTex* t, uint32_t levels = VK_REMAINING_MIP_LEVELS)
 {
-    return { t->aspect, 0, levels, 0, 1 };
+    return { t->aspect, 0, levels, 0, t->layers };   // (every layer: cube maps and arrays have more)
 }
 
 // Host memory for an upload of n bytes: in this frame's staging ring, or a buffer of its own
@@ -498,33 +498,38 @@ void ImageToGeneral(VkCommandBuffer cb, VkTex* t)
 }
 
 // Copies level data (rows packed) from host memory into the image
+// levelData: `levels` pointers per layer, layer by layer (levelData[layer * levels + level]; a
+// texture of one layer: just its levels)
 void UploadLevels(VkCommandBuffer cb, VkTex* t, const void* const* levelData, uint32_t levels)
 {
     std::vector<VkBufferImageCopy> regions;
-    // all levels in one staging allocation
+    // all levels of all layers in one staging allocation
     VkDeviceSize total = 0;
     uint32_t pitch;
     for (uint32_t i = 0, w = t->w, h = t->h; i < levels; i++, w = std::max(1u, w / 2), h = std::max(1u, h / 2))
         total += (LevelBytes(t->format, w, h, pitch) + 15) & ~15ull;
+    total *= t->layers;
     VkBuffer buffer;
     VkDeviceSize offset;
     uint8_t* dst = Staging(total, buffer, offset);
     if (!dst) return;
     VkDeviceSize at = 0;
-    for (uint32_t i = 0, w = t->w, h = t->h; i < levels; i++, w = std::max(1u, w / 2), h = std::max(1u, h / 2))
-    {
-        VkDeviceSize n = LevelBytes(t->format, w, h, pitch);
-        if (levelData[i])
+    for (uint32_t a = 0; a < t->layers; a++)
+        for (uint32_t i = 0, w = t->w, h = t->h; i < levels; i++, w = std::max(1u, w / 2), h = std::max(1u, h / 2))
         {
-            memcpy(dst + at, levelData[i], n);
-            VkBufferImageCopy c{};
-            c.bufferOffset = offset + at;
-            c.imageSubresource = { t->aspect, i, 0, 1 };
-            c.imageExtent = { w, h, 1 };
-            regions.push_back(c);
+            VkDeviceSize n = LevelBytes(t->format, w, h, pitch);
+            const void* src = levelData[a * levels + i];
+            if (src)
+            {
+                memcpy(dst + at, src, n);
+                VkBufferImageCopy c{};
+                c.bufferOffset = offset + at;
+                c.imageSubresource = { t->aspect, i, a, 1 };   // (level i of layer a)
+                c.imageExtent = { w, h, 1 };
+                regions.push_back(c);
+            }
+            at += (n + 15) & ~15ull;
         }
-        at += (n + 15) & ~15ull;
-    }
     if (!regions.empty())
         vkCmdCopyBufferToImage(cb, buffer, t->image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)regions.size(), regions.data());
     FullBarrier(cb);
@@ -554,13 +559,15 @@ void Gfx_Release(GfxTexture* t)
     if (t && t->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) delete t;
 }
 
-// Gfx_CreateTexture, and with samples > 1 Gfx_CreateMultisampled
+// Gfx_CreateTexture, with samples > 1 Gfx_CreateMultisampled, and with layers (and
+// GfxTex_CubeMap / GfxTex_Array) Gfx_CreateLayered
 GfxTexture* MakeTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags, const void* const* levelData,
-                        uint32_t samples)
+                        uint32_t samples, uint32_t layers = 1)
 {
     auto* t = new VkTex();
     t->w = w;
     t->h = h;
+    t->layers = layers;
     t->format = format;
     t->flags = flags;
     t->samples = samples;
@@ -578,7 +585,9 @@ GfxTexture* MakeTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat forma
     ci.format = t->vkFormat;
     ci.extent = { w, h, 1 };
     ci.mipLevels = levels;
-    ci.arrayLayers = 1;
+    ci.arrayLayers = layers;
+    // (a cube map's image must say so, or no cube view of it can be made)
+    if (flags & GfxTex_CubeMap) ci.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     ci.samples = (VkSampleCountFlagBits)samples;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -602,7 +611,11 @@ GfxTexture* MakeTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat forma
     vkBindImageMemory(s_dev, t->image, t->mem.memory, t->mem.offset);
     VkImageViewCreateInfo vi{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     vi.image = t->image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    // (the view's type is what the shader's image type must match: vkd3d-shader declares a
+    // TextureCube / Texture2DArray as a Cube / arrayed 2D image)
+    vi.viewType = (flags & GfxTex_CubeMap) ? VK_IMAGE_VIEW_TYPE_CUBE
+                : (flags & GfxTex_Array)   ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                           : VK_IMAGE_VIEW_TYPE_2D;
     vi.format = t->vkFormat;
     vi.subresourceRange = Range(t);
     vkCreateImageView(s_dev, &vi, nullptr, &t->view);
@@ -628,6 +641,15 @@ GfxTexture* MakeTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat forma
 GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat format, uint32_t flags, const void* const* levelData)
 {
     return MakeTexture(w, h, levels, format, flags, levelData, 1);
+}
+
+// A cube map or 2D array (graphics mods' material textures; Dolphin's VKTexture with
+// Texture_CubeMap / Texture_2DArray): only sampled, every level of every layer given
+GfxTexture* Gfx_CreateLayered(uint32_t w, uint32_t h, uint32_t levels, uint32_t layers, GfxFormat format, uint32_t flags,
+                              const void* const* levelData)
+{
+    if ((flags & GfxTex_CubeMap) && layers != 6) return nullptr;
+    return MakeTexture(w, h, levels, format, flags & (GfxTex_CubeMap | GfxTex_Array), levelData, 1, layers);
 }
 
 GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uint32_t flags, uint32_t samples)
