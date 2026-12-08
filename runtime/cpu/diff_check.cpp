@@ -2,7 +2,9 @@
 // A debugging aid for code the recompiler got wrong: RECOMP_DIFF=<address>[-<end>][,<count>]
 // with a game library built by tools/build_game_dll.py --diff-check. (",interp" after the
 // count: the watched functions run in the interpreter every time instead, nothing compared, for
-// a function whose recompiled code crashes before a comparison could be made.) Each function that starts
+// a function whose recompiled code crashes before a comparison could be made. ",args": the
+// registers each of the first <count> calls gets, logged, nothing compared: where its buffers
+// are.) Each function that starts
 // at <address> (or anywhere from <address> up to <end>) is checked the first <count> times the
 // game calls it (default 3): it runs twice from the same start, first its recompiled code, then
 // the interpreter (runtime/cpu/interpreter.cpp) from the same registers and the same RAM. The
@@ -50,6 +52,7 @@ namespace
 {
 uint32_t s_lo = 0, s_end = 0, s_count = 3;
 bool s_interpOnly = false;   // ",interp": the watched functions only run in the interpreter
+bool s_argsOnly = false;     // ",args": log r3-r10 and lr of the first <count> calls, compare nothing
 
 void ReadTarget()
 {
@@ -64,6 +67,7 @@ void ReadTarget()
     if (p && *p == '-') s_end = (uint32_t)strtoul(p + 1, &p, 16);
     if (p && *p == ',') s_count = (uint32_t)strtoul(p + 1, &p, 10);
     if (p && !strcmp(p, ",interp")) s_interpOnly = true;
+    if (p && !strcmp(p, ",args")) s_argsOnly = true;
     LOG_INFO("diff check: watching the functions from {:08x} to {:08x}, {}", s_lo, s_end,
              s_interpOnly ? "run in the interpreter every time" : std::format("{} calls each", s_count));
 }
@@ -152,6 +156,15 @@ void DiffCheck(PPCContext& __restrict ctx, uint8_t* __restrict base)
     uint32_t addr = ctx.ear;
     PPCFunc fn = ppc_lookup(addr);
     Seen& s = s_seen[addr];
+    if (s_argsOnly)
+    {
+        // where a function is called from and with what (its buffers, say), then run as usual
+        if (s.calls++ < s_count)
+            LOG_INFO("diff check: {:08x} call {}: r3 {:08x} r4 {:08x} r5 {:08x} r6 {:08x} r7 {:08x} r8 {:08x} r9 {:08x} r10 {:08x} lr {:08x}",
+                     addr, s.calls, ctx.r[3], ctx.r[4], ctx.r[5], ctx.r[6], ctx.r[7], ctx.r[8], ctx.r[9], ctx.r[10], ctx.lr);
+        ctx.ear = 0;
+        return;
+    }
     if (s_interpOnly)
     {
         // the function's own code from the interpreter, every call (its callees stay
