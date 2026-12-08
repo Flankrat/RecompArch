@@ -11,6 +11,7 @@
 #include "wiimote_real.h"
 #include "wiimote_report.h"
 #include "gamepad.h"
+#include "motion.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../config.h"
@@ -529,9 +530,10 @@ void WiimoteReal_FillStatus(int chan, uint32_t st, int gravityUnit)
     int16_t acc[3];
     ToWpadAcc(s.acc, cal.zero, cal.one, gravityUnit, acc);
     for (int i = 0; i < 3; i++) Write16(st + 0x02 + 2 * i, (uint16_t)acc[i]);
-    // IR dots in camera counts, like WPAD; the ones the camera doesn't see stay zero
+    // IR dots in camera counts, like WPAD; the ones the camera doesn't see stay zero, and all
+    // of them while the game has the camera off (WPADControlDpd), as on a console
     for (int i = 0; i < 4; i++)
-        if (s.ir[i].Valid())
+        if (s.ir[i].Valid() && WPAD_PointerOn(chan))
         {
             uint32_t o = st + 0x08 + i * 8;
             Write16(o + 0, s.ir[i].x);

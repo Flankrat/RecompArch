@@ -359,7 +359,9 @@ void Motion_FillStatus(int chan, uint32_t st, bool connected)
     int cx = (int)(512 + (0.5f - px) * 460.0f);
     int cy = (int)(486 + (0.5f - py) * 452.0f);
     struct Dot { int x, y; } dots[2] = { { cx - 180, cy }, { cx + 180, cy } };
-    for (int i = 0; i < 4; i++)
+    // camera off (the game never asked for the pointer, or turned it off): no dots, so a menu
+    // that follows the pointer (Brawl's) doesn't see one resting mid-screen
+    for (int i = 0; i < 4 && WPAD_PointerOn(chan); i++)
     {
         uint32_t o = st + 0x08 + i * 8;
         if (i < 2)

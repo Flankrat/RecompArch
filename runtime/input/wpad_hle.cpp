@@ -46,7 +46,7 @@ struct Chan
     uint32_t reportedExt = 0;   // extension last reported to the game (WPAD_DEV_CORE: none)
     uint32_t dataFormat = 5;   // WPAD_FMT_FREESTYLE_ACC_DPD
     bool motor = false;
-    bool dpd = true;            // the pointer camera (WPADControlDpd); on until a game turns it off
+    bool dpd = false;           // the pointer camera (WPADControlDpd); off until a game turns it on, as on a console
     bool speaker = false;       // WPADControlSpeaker ON .. OFF
     int32_t adpcmPred = 0, adpcmStep = 127;
     uint64_t lastSampleTb = 0;
@@ -453,7 +453,14 @@ PPC_OVERRIDE(WPADGetDataFormat)
 // Princess's KPAD compares this with whether it wants the pointer and sets the remote up
 // again when they differ; an answer of always 1 made it redo that on every read (its
 // sample ring was handed back and forth and the game never saw a button).
+// It starts off, as a real remote's camera does: Angry Birds Trilogy asks "is it on?" before
+// it calls KPADEnableDPD (8010364C), so an answer of on from the start meant it never asked
+// for the pointer, KPAD kept the format without it (4) and the save-slot screen, which only
+// takes the pointer, never saw where A was pressed.
 PPC_OVERRIDE(WPADIsDpdEnabled) { ctx.r[3] = s_chan[ctx.r[3] & 3].dpd ? 1 : 0; }
+
+// The sample writers (motion.cpp, wiimote_real.cpp) leave the IR dots out while this is off
+bool WPAD_PointerOn(int chan) { return s_chan[chan & 3].dpd; }
 
 // s32 WPADDisconnect(s32 chan)
 PPC_OVERRIDE(WPADDisconnect)
