@@ -385,6 +385,15 @@ void Crash_SetGxThread()
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_gxThreadHandle, 0, FALSE, DUPLICATE_SAME_ACCESS);
 }
 
+// A sample's name when the program's symbols have none: a recompiled game function's guest
+// address and name (fn_<address>: the game's library has no symbols of its own), else the page
+static std::string GameCodeName(uintptr_t rip)
+{
+    // ("fn_<address> <SDK name>" when the game's symbols name it; a module's: "<module>: <name>")
+    if (std::string label = Crash_GuestLabelForHost(rip); label != "(program code)") return label;
+    return std::format("?{:x}", rip >> 12 << 12);
+}
+
 static void ProfilerThread(int startSec, int durationSec)
 {
     Sleep(startSec * 1000);
@@ -431,7 +440,7 @@ static void ProfilerThread(int startSec, int durationSec)
         si->SizeOfStruct = sizeof(SYMBOL_INFO);
         si->MaxNameLen = 255;
         DWORD64 disp = 0;
-        std::string name = SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? si->Name : std::format("?{:x}", rip >> 12 << 12);
+        std::string name = SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? si->Name : GameCodeName(rip);
         byFunc[name] += n;
     }
     std::vector<std::pair<int, std::string>> v;
@@ -450,7 +459,7 @@ static void ProfilerThread(int startSec, int durationSec)
         si->SizeOfStruct = sizeof(SYMBOL_INFO);
         si->MaxNameLen = 255;
         DWORD64 disp = 0;
-        return names[rip] = SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? si->Name : std::format("?{:x}", rip >> 12 << 12);
+        return names[rip] = SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? si->Name : GameCodeName(rip);
     };
     std::map<std::string, int> incl;
     for (auto& st : stackSamples)
@@ -465,6 +474,15 @@ static void ProfilerThread(int startSec, int durationSec)
     LOG_INFO("=== inclusive (host functions) ===");
     for (size_t i = 0; i < vi.size() && i < 50; i++)
         LOG_INFO("  {:5.1f}%  {}", 100.0 * vi[i].first / total, vi[i].second);
+    // the game's own functions (recompiled code in the game's library: named by their guest
+    // address, which the library's symbols don't give), inclusive too: where a game spends its
+    // time, or waits (a loop polling something shows as its function and its callers)
+    std::vector<std::pair<int, std::string>> vg;
+    for (auto& [k, n] : incl) if (k.rfind("fn_", 0) == 0) vg.push_back({ n, k });
+    std::sort(vg.rbegin(), vg.rend());
+    LOG_INFO("=== inclusive (game functions) ===");
+    for (size_t i = 0; i < vg.size() && i < 40; i++)
+        LOG_INFO("  {:5.1f}%  {}", 100.0 * vg[i].first / total, vg[i].second);
     // callers of the wait
     std::map<std::string, int> waitCallers;
     for (auto& st : stackSamples)

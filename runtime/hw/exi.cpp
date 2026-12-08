@@ -268,6 +268,20 @@ struct MemoryCard : EXIDevice
 
     void Save(uint32_t, uint32_t) { lastWrite = Timebase_Now() | 1; }
 
+    // RECOMP_CARD_LOG=1 (or =N for the first N lines; 1 means 400): logs the card's erases,
+    // page writes and reads (their addresses), for a save that never seems to finish. One
+    // count shared by all three, so the log shows them in the order the game issued them.
+    static bool CardLogNext()
+    {
+        static int left = [] {
+            const char* e = getenv("RECOMP_CARD_LOG");
+            if (!e) return 0;
+            int n = atoi(e);
+            return n > 1 ? n : 400;
+        }();
+        return left > 0 && left--;
+    }
+
     // writes the saves out half a second after the game's last write to the card (runs on
     // every scheduler pass, kernel/scheduler.h)
     void FlushSoon()
@@ -291,9 +305,12 @@ struct MemoryCard : EXIDevice
             if (position > 2)
             {
                 uint32_t block = address & (size - 1) & ~0x1FFFu;
+                if (CardLogNext()) LOG_INFO("memory card {}: erase block {:x}", slotName, block);
                 memset(data.data() + block, 0xFF, 0x2000);
                 Save(block, 0x2000);
-                CmdDone();
+                // busy until the erase is done, a little later (Dolphin: the same)
+                status = (status | ST_BUSY) & ~ST_READY;
+                CmdDoneLater();
             }
             break;
         case CMD_CHIP_ERASE:
@@ -307,13 +324,15 @@ struct MemoryCard : EXIDevice
             if (position >= 5)
             {
                 uint32_t page = address & (size - 1) & ~0x1FFu;
+                if (CardLogNext()) LOG_INFO("memory card {}: write {:x}, {} bytes", slotName, address & (size - 1), position - 5);
                 for (uint32_t n = 0, i = 0; n < position - 5; n++)
                 {
                     data[address & (size - 1)] = program[i++ & 127];
                     address = (address & ~0x1FFu) | ((address + 1) & 0x1FF);
                 }
                 Save(page, 0x200);
-                CmdDone();
+                status &= ~ST_BUSY;   // (Dolphin's PageProgram: not busy, done a little later)
+                CmdDoneLater();
             }
             break;
         default: break;
@@ -325,6 +344,22 @@ struct MemoryCard : EXIDevice
     {
         status = (status | ST_READY) & ~ST_BUSY;
         interrupt = true;
+    }
+
+    // An erase or page write finishes (status ready, the interrupt) 5000 CPU cycles after the
+    // game deselected the card, not at once (Dolphin's CmdDoneLater(5000)). The memory card
+    // library starts the next step from that interrupt, so finishing at once ran a whole
+    // CARDWrite (erase, 64 page writes, the directory update) inside CARDWriteAsync before it
+    // even returned: One Piece: Pirates' Carnival's write callback then ran before the game had
+    // stored the size it wrote, so its next write went to the same place forever ("Creating
+    // game data" never ended). doneEvent: this slot's scheduler event (OpenCardsNow).
+    int doneEvent = -1;
+    void CmdDoneLater()
+    {
+        if (doneEvent < 0) { CmdDone(); return; }
+        const uint64_t cpuPerTb = 12;   // the CPU runs at 12 times the timebase (GameCube and Wii)
+        Sched_Cancel(doneEvent);
+        Sched_ScheduleIn(doneEvent, (5000 + cpuPerTb - 1) / cpuPerTb);
     }
 
     bool InterruptSet() override { return interruptSwitch && interrupt; }
@@ -356,7 +391,10 @@ struct MemoryCard : EXIDevice
                 case 1: address = b << 17; b = 0xFF; break;
                 case 2: address |= b << 9; break;
                 case 3: address |= (b & 3) << 7; break;
-                case 4: address |= b & 0x7F; break;
+                case 4:
+                    address |= b & 0x7F;
+                    if (CardLogNext()) LOG_INFO("memory card {}: read {:x}", slotName, address & (size - 1));
+                    break;
                 }
                 if (position > 1)
                 {
@@ -628,6 +666,17 @@ void OpenCardsNow()
             LOG_INFO("EXI: a GameCube Microphone in slot {}", "AB"[slot]);
         }
     if (s_evtMic < 0) s_evtMic = Sched_RegisterEvent("EXI microphone", [](uint64_t, int64_t) { UpdateInterrupts(); });
+    // a card's erase or page write finishing (MemoryCard::CmdDoneLater): ready, and its interrupt
+    if (cardA && s_cardA.doneEvent < 0)
+        s_cardA.doneEvent = Sched_RegisterEvent("memory card A done", [](uint64_t, int64_t) {
+            s_cardA.CmdDone();
+            UpdateInterrupts();
+        });
+    if (cardB && s_cardB.doneEvent < 0)
+        s_cardB.doneEvent = Sched_RegisterEvent("memory card B done", [](uint64_t, int64_t) {
+            s_cardB.CmdDone();
+            UpdateInterrupts();
+        });
 }
 
 // The device plugged into a slot (nullptr: nothing)
