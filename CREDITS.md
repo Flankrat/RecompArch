@@ -62,6 +62,13 @@ and licence header instead.
   | `runtime/hw/si.cpp` (GBA), `runtime/hw/gba_core.cpp` | `Core/HW/SI/SI_DeviceGBA.cpp`, `SI_DeviceGBAEmu.cpp`, `Core/HW/GBACore.cpp` | follows: the GBA link over TCP and the integrated GBA (mGBA) |
   | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows | ported (kept close to Dolphin's through `usb_compat.h`) |
 
+## Online services
+
+- **[GameTDB](https://www.gametdb.com)**: the hub's box art (View > Box art) is the cover scans
+  from art.gametdb.com, downloaded by the hub as Dolphin's "Download Game Covers from
+  GameTDB.com" does (the same address scheme; nothing is shipped with the program). Thank you
+  to GameTDB and the people who scan and upload the covers.
+
 ## Sponsors
 
 - **[Sentry](https://sentry.io)** sponsors RecompArch with a Sponsored Business plan for its

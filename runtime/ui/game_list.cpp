@@ -8,6 +8,8 @@
 #include "ui_image.h"
 #include "library.h"
 #include "game_art.h"
+#include "covers.h"
+#include "../config.h"
 
 #include <imgui.h>
 
@@ -21,6 +23,16 @@ static std::string Utf8Name(const std::filesystem::path& p)
 {
     std::u8string u = p.u8string();
     return std::string(u.begin(), u.end());
+}
+
+
+// The picture a game shows: its case cover (box art, covers.h) when that is on and here, else
+// its banner / icon (game_art.h, or the one made next to its code)
+static std::string PictureOf(const GameListEntry& e)
+{
+    if (g_config.gameCovers && (e.console == "GameCube" || e.console == "Wii"))
+        if (std::string c = Covers_Url(e.id); !c.empty()) return c;
+    return e.icon;
 }
 
 namespace fs = std::filesystem;
@@ -240,8 +252,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         // the title takes what the fixed-width columns leave
         auto fixed = [](const char* widest) { return ImGui::CalcTextSize(widest).x + ImGui::GetStyle().CellPadding.x * 2; };
         // the banner column, as Dolphin's list: 3:1, the GameCube banner's shape
-        const float iconSize = ImGui::GetFontSize() * 2.0f;   // row height
-        const float iconW = iconSize * 3.0f;
+        // (with box art on: taller rows and a cover's portrait cell, about 5:7)
+        const float iconSize = ImGui::GetFontSize() * (g_config.gameCovers ? 3.2f : 2.0f);   // row height
+        const float iconW = g_config.gameCovers ? iconSize * 0.72f : iconSize * 3.0f;
         ImGui::TableSetupColumn("##icon", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, iconW);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Console", ImGuiTableColumnFlags_WidthFixed, fixed("Xbox 360 "));
@@ -293,9 +306,10 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
             ImGui::SameLine(0, 0);
             ImGui::SetCursorPosX(cellX);
             ImVec2 picSize;
-            if (ImTextureID tex = e.icon.empty() ? ImTextureID{} : UiImage_Get(e.icon, &picSize))
+            std::string pic = PictureOf(e);
+            if (ImTextureID tex = pic.empty() ? ImTextureID{} : UiImage_Get(pic, &picSize))
             {
-                // fitted into the 3:1 cell, centred, a little inset
+                // fitted into the cell (3:1, or a cover's shape), centred, a little inset
                 ImVec2 c = ImGui::GetCursorScreenPos();
                 float inset = iconSize * 0.06f, bw = iconW - 2 * inset, bh = iconSize - 2 * inset;
                 float k = std::min(bw / picSize.x, bh / picSize.y);
@@ -335,7 +349,9 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
     int perRow = std::max(1, (int)((avail + spacing) / (minW + spacing)));
     float tileW = std::max(minW, (avail - spacing * (perRow - 1)) / perRow);
     const float pad = fs * 0.35f;
-    const float picH = (tileW - 2 * pad) * 0.5f;   // a 2:1 box: banners (3:1) and channel icons (4:3) both fit
+    // a 2:1 box: banners (3:1) and channel icons (4:3) both fit; with box art on, a cover's
+    // portrait box (about 5:7; a banner shows centred in it)
+    const float picH = (tileW - 2 * pad) * (g_config.gameCovers ? 1.4f : 0.5f);
     const float tileH = pad + picH + pad + fs * 2.3f + fs * 1.1f + pad;   // picture, 2 title lines, status line
     for (int n = 0; n < (int)shown.size(); n++)
     {
@@ -356,7 +372,8 @@ GameListAction GameList_Draw(const std::vector<GameListEntry>& entries, int curr
         // the picture, centred in its box (a dim box when there is none yet)
         ImVec2 box0(pos.x + pad, pos.y + pad), box1(pos.x + tileW - pad, pos.y + pad + picH);
         ImVec2 picSize;
-        if (ImTextureID tex = e.icon.empty() ? ImTextureID{} : UiImage_Get(e.icon, &picSize))
+        std::string pic = PictureOf(e);
+        if (ImTextureID tex = pic.empty() ? ImTextureID{} : UiImage_Get(pic, &picSize))
         {
             float s = std::min((box1.x - box0.x) / picSize.x, (box1.y - box0.y) / picSize.y);
             ImVec2 d(picSize.x * s, picSize.y * s);

@@ -171,6 +171,7 @@ struct Config
     // setting. Files from before it have none (0).
     int settingsVersion = 3;
     bool checkUpdates = true;        // the hub looks for a newer release on GitHub when it starts (ui/updater.h)
+    bool gameCovers = true;          // the hub's game list shows box art from art.gametdb.com (ui/covers.h)
     // [Input]
     bool rumble = true;
     bool remoteSpeaker = true;   // play Wii Remote speaker sounds on the PC

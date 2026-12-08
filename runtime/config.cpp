@@ -206,6 +206,8 @@ std::string Config_Text(const Config& c)
     s += std::format("dump_textures = {}\n", Bool(c.dumpTextures));
     s += "; the hub looks for a newer RecompArch on GitHub when it starts (Help > Check for updates)\n";
     s += std::format("check_updates = {}\n", Bool(c.checkUpdates));
+    s += "; the hub's game list shows box art, downloaded once from art.gametdb.com (View > Box art)\n";
+    s += std::format("game_covers = {}\n", Bool(c.gameCovers));
     s += "; (the program's own: which settings changes this file has had)\n";
     s += std::format("settings_version = {}\n\n", c.settingsVersion);
     s += "[Input]\n";
@@ -551,6 +553,7 @@ static void ParseStream(std::istream& f, Config& c)
             if (key == "language") c.language = ParseLanguage(val);
             else if (key == "pause_on_focus_loss") c.pauseOnFocusLoss = ParseBool(val);
             else if (key == "check_updates") c.checkUpdates = ParseBool(val);
+            else if (key == "game_covers") c.gameCovers = ParseBool(val);
             else if (key == "emulation_speed") c.emulationSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
             else if (key == "fast_forward_speed") c.fastForwardSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
             else if (key == "volume") c.volume = std::clamp(atoi(val.c_str()), 0, 100);

@@ -1579,6 +1579,16 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     {
         if (ImGui::MenuItem("List", nullptr, st.view == GameListView::List)) st.view = GameListView::List;
         if (ImGui::MenuItem("Grid", nullptr, st.view == GameListView::Grid)) st.view = GameListView::Grid;
+        ImGui::Separator();
+        // (Dolphin's "Download Game Covers from GameTDB.com"; ui/covers.h)
+        if (ImGui::MenuItem("Box art", nullptr, g_config.gameCovers))
+        {
+            g_config.gameCovers = !g_config.gameCovers;
+            Config_Save();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Shows each GameCube and Wii game's case cover in the list and grid, downloaded once "
+                              "from art.gametdb.com (as Dolphin does). Off: the disc's own banner.");
         ImGui::EndMenu();
     }
     if (Menu("Help"))
