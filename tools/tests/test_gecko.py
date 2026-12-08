@@ -139,13 +139,21 @@ class GeckoTest(unittest.TestCase):
         self.assertEqual([n for n, *_ in res.inserted], ['b'])
         self.assertIn('replaced', res.unsupported[0][1])
 
-    def test_inserted_assembly_outside_code_or_at_the_pointer_is_unsupported(self):
+    def test_inserted_assembly_outside_code_is_unsupported(self):
         res = gecko.classify([code('data', 'C2004000 00000001', '38600001 00000000'),
-                              code('po', 'D2003104 00000001', '38600001 00000000'),
-                              code('moved', '42000000 80000004', 'C2003104 00000001', '38600001 00000000'),
                               code('short', 'C2003104 00000003', '38600001 00000000')], self.dol)
         self.assertEqual(res.inserted, [])
-        self.assertEqual([n for n, _ in res.unsupported], ['data', 'po', 'moved', 'short'])
+        self.assertEqual([n for n, _ in res.unsupported], ['data', 'short'])
+
+    def test_inserted_assembly_at_a_run_time_address_runs_in_the_program(self):
+        # at the pointer (D2), or after a base address change: the code engine inserts it in
+        # memory while playing (nothing compiled in)
+        res = gecko.classify([code('po', 'D2003104 00000001', '38600001 00000000'),
+                              code('moved', '42000000 80000004', 'C2003104 00000001', '38600001 00000000')],
+                             self.dol)
+        self.assertEqual(res.inserted, [])
+        self.assertFalse(res.unsupported)
+        self.assertEqual([n for n, _, _ in res.runtime], ['po', 'moved', 'moved'])
 
     def test_inserted_assembly_in_an_if_block_is_guarded(self):
         res = gecko.classify([code('if', '20003100 60000000', 'C2003104 00000001', '38600001 00000000',
@@ -254,10 +262,14 @@ class GeckoTest(unittest.TestCase):
         self.assertEqual(res.baked, [])
         self.assertFalse(res.unsupported)
 
-    def test_execute_assembly_is_unsupported_and_skipped_correctly(self):
+    def test_execute_assembly_runs_in_the_program_and_is_skipped_correctly(self):
+        # a code file's C0: the program runs it (from a copy of the list in memory); its
+        # assembly lines are skipped, so the write after it is still baked
         res = gecko.classify([code('c0', 'C0000000 00000001', '4E800020 00000000', '04003108 38600002')],
                              self.dol)
-        self.assertIn('C0', res.unsupported[0][1])
+        self.assertFalse(res.unsupported)
+        self.assertEqual(res.runtime[0][0], 'c0')
+        self.assertEqual(len(res.runtime[0][1]), 2)   # the C0 line and its one assembly line
         self.assertEqual([a for _, a, _ in res.baked], [0x80003108])
 
     def test_unknown_type_stops_baking(self):

@@ -43,11 +43,15 @@ Code types handled (first byte, "po" = pointer variants 0x10 higher):
                                                                           -> runtime
   C6 branch write                                                         -> baked like 04
   C2 insert assembly, F2 the same when a checksum of main.dol's code there matches
+      (into a code module too, where the recipe's "module_addresses" says it is loaded)
       -> inserted when the address is static and in main.dol's code; inside an if-block
          "guarded": compiled with a switch the program's code engine turns on when it runs
          the code with the execution on (so the same code file must be in gecko/ next to
          the program for the if to run)
-  D2/F4 (insert at the pointer), C0 execute assembly                       -> unsupported
+  C0 execute assembly                                                     -> runtime (the
+      list in guest memory, its PowerPC run in the interpreter each frame)
+  D2/F4 (insert at the pointer), C2/F2 after a base address change        -> runtime (done
+      in memory; the code there runs in the interpreter until the next build checks it)
   CC on/off switch, CE/DE address range ifs, F6 memory search (if)        -> runtime
   D6 branch write through the pointer                                     -> runtime
   E0 full terminator (closes if-blocks, may reset the base address), E2 endif, F0 end of list
@@ -294,6 +298,26 @@ class Result:
         # {(code name, address): cave address}
         self.cave_at = {}
 
+    def _cave_end(self):
+        """Where the code handler's area is free after main.dol's inserted codes (caves)."""
+        cave = CAVE_BASE
+        for n, a, words, guard in self.inserted:
+            if not self.cave_at.get((n, a)):
+                cave += 4 * len(words)
+        return cave
+
+    def module_caves(self):
+        """module_inserted with a cave for each: a code from a list built into main.dol where
+        that list puts it; a player's code file's in the code handler's area after main.dol's
+        inserted codes (the program writes their words there too, PPCRegionCode::caveWords)."""
+        out, cave = [], self._cave_end()
+        for n, m, a, ws, g, c, orig in self.module_inserted:
+            if c is None:
+                c = cave
+                cave += 4 * len(ws)
+            out.append((n, m, a, ws, g, c, orig))
+        return out
+
     def caves(self):
         """(code name, address, cave address, words, guard) of each inserted code. The cave
         address is where the inserted PowerPC "is" for the recompiler: its own branch targets
@@ -332,7 +356,7 @@ class Result:
             'module_inserted': [{'code': n, 'module': m, 'addr': f'{a:08X}', 'cave': f'{c:08X}',
                                  'words': [f'{w:08X}' for w in ws],
                                  'guard': f'{hook_key(orig, ws):08X}' if g == 'hook' else None}
-                                for n, m, a, ws, g, c, orig in self.module_inserted],
+                                for n, m, a, ws, g, c, orig in self.module_caves()],
         }
 
 
@@ -572,24 +596,25 @@ def classify(codes, dol, modules=None):
                 words = [w for h, l in body for w in (h, l)]
                 if n == 0 or len(body) < n:
                     res.unsupported.append((code.name, f'{kind:02X} at {addr:08X}: {n} lines announced, {len(body)} there'))
-                elif kind in (0xD2, 0xF4):
-                    res.unsupported.append((code.name, f'{kind:02X} inserts assembly at the pointer (po), an address '
-                                                       'only known at run time'))
-                elif not ba_static:
-                    res.unsupported.append((code.name, f'{kind:02X} at {addr:08X} after a base address change '
-                                                       '(address only known at run time)'))
+                elif kind in (0xD2, 0xF4) or not ba_static:
+                    # at an address only known while playing (the pointer, or a base address a
+                    # code changed): the program's code engine inserts it in memory as the real
+                    # handler does, and the recompiled code there runs in the interpreter until
+                    # the next build checks that instruction (runtime/gecko/gecko_engine.cpp
+                    # InsertInMemory, cpu/discovered.h)
+                    res.runtime.append((code.name, lines[i:i + 1 + n], 'insert assembly at an address known while '
+                                                                       'playing (done in memory)'))
                 elif not _text_target(dol, addr, 4) and _module_at(modules, addr, 4) and code.option is None:
                     # a code module's: compiled into its recompiled code; its PowerPC runs
                     # from where the code list puts it in memory (a list built into main.dol)
                     m = _module_at(modules, addr, 4)
                     cave = getattr(code, 'gct_addr', None)
-                    if cave is None:
-                        res.unsupported.append((code.name, f'{kind:02X} at {addr:08X} in module {m.name}: only codes '
-                                                           'of a list built into main.dol are compiled into modules'))
-                    else:
+                    if cave is not None:
                         cave += 8 + 8 * (i + 1)   # the code's first assembly line, after the header
-                        res.module_inserted.append((code.name, m.name, m.canon(addr), words,
-                                                    'hook' if depth else None, cave, addr))
+                    # (None: a player's code file; given a place in the code handler's area
+                    # after main.dol's inserted codes, as those are: Result.module_caves)
+                    res.module_inserted.append((code.name, m.name, m.canon(addr), words,
+                                                'hook' if depth else None, cave, addr))
                 elif not _text_target(dol, addr, 4):
                     res.unsupported.append((code.name, f'{kind:02X} at {addr:08X}: not in main.dol\'s code '
                                                        '(a module, or data)'))
@@ -625,13 +650,10 @@ def classify(codes, dol, modules=None):
                 res.runtime.append((code.name, lines[i:i + 1 + n], 'memory search (if)'))
                 i += 1 + n
             elif kind == 0xC0:
-                if getattr(code, 'gct_addr', None) is not None:
-                    # a list built into main.dol is in memory: the program's code engine runs
-                    # the assembly from there every frame (in the interpreter)
-                    res.runtime.append((code.name, lines[i:i + 1 + lo], 'execute assembly (run from the list in memory)'))
-                else:
-                    res.unsupported.append((code.name, 'execute assembly every frame (C0) only runs from a code list '
-                                                       'built into the disc'))
+                # the program's code engine runs the assembly every frame (in the interpreter)
+                # from the list in memory: a list built into main.dol is there already, a code
+                # file's is copied into the code handler's area (runtime/gecko/gecko_engine.cpp)
+                res.runtime.append((code.name, lines[i:i + 1 + lo], 'execute assembly (run from the list in memory)'))
                 i += 1 + lo                        # the assembly lines
             elif kind in (0xE0, 0xE2):
                 # E0000000 XXXXYYYY full terminator: closes every if-block;

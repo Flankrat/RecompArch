@@ -111,6 +111,27 @@ class ModulePlaceTest(unittest.TestCase):
         self.assertEqual((mod, addr, guard, orig), ('mod', 0x8100010C, None, 0x8080000C))
         self.assertEqual(cave, GCT + 8 + 8)
 
+    def test_insert_from_a_code_file_goes_into_the_module(self):
+        # a player's code file (no list in memory): the cave is in the code handler's area,
+        # after main.dol's inserted codes (whose words the program writes there too)
+        c = gecko.Code('m', [(0xC280000C, 1), (0x38800002, 0)])
+        res = gecko.classify([c], self.dol, [self.place])
+        (name, mod, addr, words, guard, cave, orig), = res.module_inserted
+        self.assertIsNone(cave)
+        self.assertEqual((mod, addr, orig), ('mod', 0x8100010C, 0x8080000C))
+        (_, _, _, _, _, cave, _), = res.module_caves()
+        self.assertEqual(cave, gecko.CAVE_BASE)
+        self.assertEqual(res.to_json()['module_inserted'][0]['cave'], f'{gecko.CAVE_BASE:08X}')
+
+    def test_module_caves_follow_main_dols(self):
+        # a main.dol insert (2 lines = 4 words) from a code file takes the area first
+        main = gecko.Code('a', [(0xC2000000 | (GAME + 4) & 0x01FFFFFF, 2), (0x38600001, 0x38600002), (0x60000000, 0)])
+        mod = gecko.Code('b', [(0xC280000C, 1), (0x38800002, 0)])
+        res = gecko.classify([main, mod], self.dol, [self.place])
+        self.assertEqual(len(res.inserted), 1)
+        (_, _, _, _, _, cave, _), = res.module_caves()
+        self.assertEqual(cave, gecko.CAVE_BASE + 16)
+
     def test_gecko_register_codes_keep_addresses_static(self):
         # "set gr0" (80) doesn't touch the base address: the write after it is still baked
         res = gecko.classify(self.code((0x80000000, 0x80455458), (0x04800008, 0x38600001)), self.dol, [self.place])

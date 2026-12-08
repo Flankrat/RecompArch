@@ -148,6 +148,40 @@ int main()
     // unsupported code types turn off only that code
     p = Run("$c0\nC0000000 00000001\n4E800020 00000000\n$ok\n04001A00 00000001\n");
     CHECK(Has(p, "C0") && R32(0x80001A00) == 1);
+    // C0 from a code file: the list is copied into the code handler's area (after what the
+    // inserted codes take, freeFrom) and its PowerPC run from there, each frame
+    {
+        std::fill(s_mem.begin(), s_mem.end(), 0);
+        GeckoMemory m = Mem();
+        static std::vector<uint32_t> ran;
+        ran.clear();
+        m.execute = [](uint32_t a) { ran.push_back(a); };
+        m.freeFrom = 0x80002104;   // (8-aligned up: the list goes to 80002108)
+        GeckoEngine e(std::move(m));
+        e.SetCodes(Gecko_ParseText("$c0\nC0000000 00000001\n4E800020 00000000\n"));
+        auto q = e.RunFrame();
+        q = e.RunFrame();
+        CHECK(q.empty() && ran.size() == 2 && ran[0] == 0x80002110);
+        CHECK(R32(0x80002108) == 0xC0000000 && R32(0x80002110) == 0x4E800020 && R32(0x80002118) == 0xF0000000);
+    }
+    // D2 at the pointer into recompiled code (isCode: 80003100-80003200): done in memory as the
+    // real handler does (the list copied into the area), the program told once (codeWritten)
+    {
+        std::fill(s_mem.begin(), s_mem.end(), 0);
+        GeckoMemory m = Mem();
+        static std::vector<uint32_t> told;
+        told.clear();
+        m.codeWritten = [](uint32_t a) { told.push_back(a); };
+        GeckoEngine e(std::move(m));
+        // po = 80003100 (4A: po = XXXXXXXX), D2 at po + 8: li r3,1 ; (last word: branch back)
+        e.SetCodes(Gecko_ParseText("$d2\n4A000000 80003100\nD2000008 00000001\n38600001 00000000\nE0000000 80008000\n"));
+        auto q = e.RunFrame();
+        q = e.RunFrame();
+        // the list at 80002000: line 0 4A, 1 D2, 2 its assembly (cave 80002010, last word 80002014)
+        CHECK(q.empty() && told.size() == 1 && told[0] == 0x80003108);
+        CHECK(R32(0x80003108) == (0x48000000u | ((0x80002010u - 0x80003108u) & 0x03FFFFFCu)));
+        CHECK(R32(0x80002014) == (0x48000000u | ((0x8000310Cu - 0x80002014u) & 0x03FFFFFCu)));
+    }
     p = Run("$unknown\nFA000000 00000000\n$ok\n04001A04 00000001\n");
     CHECK(Has(p, "code type FA") && R32(0x80001A04) == 1);
 

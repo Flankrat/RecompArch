@@ -42,11 +42,13 @@
 //   F0        end of the code list
 //   F60000NN XXXXYYYY  if: search memory once for the next NN lines, po = where found
 // Ifs with address bit 0 set (A0-A6: the address, CE/DE, A8-AE: T) end the previous if first.
-// Insert assembly (C2/D2, F2/F4 with a checksum) can't be done here: the recompiled code
-// doesn't run instructions from memory. tools/gecko.py compiles C2/F2 codes into the game
-// at build time; one inside an if-block is compiled with a switch, which this engine turns
+// Insert assembly at a static address (C2, F2 with a checksum) can't be done here: the
+// recompiled code doesn't run instructions from memory. tools/gecko.py compiles C2/F2 codes
+// into the game at build time; at the pointer (D2, F4), an address only known while playing,
+// it is done in memory and the recompiled code there told (GeckoMemory::codeWritten); one inside an if-block is compiled with a switch, which this engine turns
 // on (GeckoMemory::hookOn) the first time the code is reached with the execution on, like
-// the real handler installing the branch then. Execute assembly (C0) is not supported.
+// the real handler installing the branch then. Execute assembly (C0) runs its PowerPC from
+// the list in guest memory (copied there when needed) in the interpreter (GeckoMemory::execute).
 // Writes into the game's own code (.text) are skipped and reported for the same reason
 // (bake them in at build time); writes outside MEM1/MEM2 are skipped.
 // Codes that use 46/4E (the address of their own lines) get the code list copied into
@@ -73,6 +75,9 @@ struct GeckoCode
 std::vector<GeckoCode> Gecko_ParseText(const std::string& text);
 std::vector<GeckoCode> Gecko_ParseGct(const std::vector<uint8_t>& data, const std::string& name);
 
+constexpr uint32_t kGeckoListBase = 0x80002000;   // where the code list is copied for 46/4E and C0
+constexpr uint32_t kGeckoListEnd = 0x80003000;
+
 struct GeckoMemory
 {
     std::function<uint8_t(uint32_t)> read8;
@@ -92,6 +97,12 @@ struct GeckoMemory
     size_t listLines = 0;
     // runs guest code at an address as a call (execute assembly, C0); empty = not supported
     std::function<void(uint32_t)> execute;
+    // code of the game's (recompiled) changed at an address: the code handler's icbi after
+    // inserting assembly in memory (gecko.cpp: cpu.cpp ppc_icbi). Empty: nothing to tell.
+    std::function<void(uint32_t)> codeWritten;
+    // where the code handler's area (kGeckoListBase..kGeckoListEnd) is free from: after the
+    // inserted codes' words the program puts there (gecko.cpp; PPCRegionCode::caveWords)
+    uint32_t freeFrom = kGeckoListBase;
 };
 
 // True for addresses the engine may touch: MEM1 and MEM2, cached or uncached.
@@ -101,8 +112,6 @@ bool Gecko_ValidAddress(uint32_t a, uint32_t size);
 // (tools/gecko.py hook_key computes the same; the generated code asks Gecko_HookOn(key)).
 uint32_t Gecko_HookKey(uint32_t addr, const uint32_t* words, size_t count);
 
-constexpr uint32_t kGeckoListBase = 0x80002000;   // where the code list is copied for 46/4E
-constexpr uint32_t kGeckoListEnd = 0x80003000;
 
 class GeckoEngine
 {
@@ -129,6 +138,7 @@ private:
     void WriteValue(GeckoCode& c, uint32_t addr, uint32_t size, uint32_t v, std::vector<std::string>& out);
     void Write(GeckoCode& c, uint32_t addr, const uint8_t* data, uint32_t size, std::vector<std::string>& out);
     void Report(GeckoCode& c, const std::string& what, std::vector<std::string>& out);
+    void InsertInMemory(uint32_t addr, size_t i, size_t n, GeckoCode& c, std::vector<std::string>& out);
 
     GeckoMemory m_mem;
     std::vector<GeckoCode> m_codes;

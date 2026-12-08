@@ -504,7 +504,7 @@ def report(region, info):
         print(f'  mod {hk["mod"]}: C++ hooks {os.path.basename(hk["file"])}')
     for line in info.get('module_report', []):
         print(f'  {line}')
-    ins = info.get('inserted', [])
+    ins = info.get('inserted', []) + info.get('module_inserted', [])
     # (codes of a list built into main.dol run from where the list is: not in this area)
     end = max((int(c['cave'], 16) + 4 * len(c['words']) for c in ins if int(c['cave'], 16) < gecko.CAVE_END),
               default=gecko.CAVE_BASE)

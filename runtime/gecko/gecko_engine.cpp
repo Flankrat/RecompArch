@@ -197,8 +197,10 @@ void GeckoEngine::SetCodes(std::vector<GeckoCode> codes)
     m_flat = false;
 }
 
-// The enabled codes as one list. Codes that use 46/4E (the address of their own lines) need
-// the list in guest memory, as on a console; it is copied there once and read from there.
+// The enabled codes as one list. Codes that use 46/4E (the address of their own lines) or run
+// their own PowerPC (C0, execute assembly) need the list in guest memory, as on a console; it
+// is copied there once and read from there (after the inserted codes' words in the same
+// area, GeckoMemory::freeFrom).
 void GeckoEngine::Flatten()
 {
     m_lines.clear();
@@ -212,28 +214,34 @@ void GeckoEngine::Flatten()
             m_owner.push_back(k);
         }
     }
-    bool ownLines = false;   // (a data line that looks like 46/4E only costs the copy)
+    bool ownLines = false;   // (a data line that looks like one of these only costs the copy)
     for (uint64_t l : m_lines)
-        if (((l >> 56) & 0xF6) == 0x46) ownLines = true;   // 46/47/4E/4F
+    {
+        uint32_t t = (uint32_t)(l >> 56);
+        // 46/47/4E/4F (own lines), C0/C1 (execute), D2/D3 and F4/F5 (insert at the pointer:
+        // done in memory, InsertInMemory)
+        if ((t & 0xF6) == 0x46 || (t & 0xFE) == 0xC0 || (t & 0xFE) == 0xD2 || (t & 0xFE) == 0xF4) ownLines = true;
+    }
     m_inGuest = false;
-    m_listBase = kGeckoListBase;
+    // (8-aligned, after what the area holds already: the inserted codes' words)
+    m_listBase = std::max(kGeckoListBase, (m_mem.freeFrom + 7) & ~7u);
     if (m_mem.listInGuest && m_lines.size() == m_mem.listLines)
     {
         // the list is in memory already (loaded with main.dol), where its codes expect it
         m_inGuest = true;
         m_listBase = m_mem.listInGuest;
     }
-    else if (ownLines && kGeckoListBase + 8 * (m_lines.size() + 1) <= kGeckoListEnd)
+    else if (ownLines && m_listBase + 8 * (m_lines.size() + 1) <= kGeckoListEnd)
     {
         m_inGuest = true;
         size_t i = 0;
         for (; i < m_lines.size(); i++)
         {
-            m_mem.write32(kGeckoListBase + 8 * (uint32_t)i, (uint32_t)(m_lines[i] >> 32));
-            m_mem.write32(kGeckoListBase + 8 * (uint32_t)i + 4, (uint32_t)m_lines[i]);
+            m_mem.write32(m_listBase + 8 * (uint32_t)i, (uint32_t)(m_lines[i] >> 32));
+            m_mem.write32(m_listBase + 8 * (uint32_t)i + 4, (uint32_t)m_lines[i]);
         }
-        m_mem.write32(kGeckoListBase + 8 * (uint32_t)i, 0xF0000000);   // end of the list
-        m_mem.write32(kGeckoListBase + 8 * (uint32_t)i + 4, 0);
+        m_mem.write32(m_listBase + 8 * (uint32_t)i, 0xF0000000);   // end of the list
+        m_mem.write32(m_listBase + 8 * (uint32_t)i + 4, 0);
     }
     m_flat = true;
 }
@@ -340,6 +348,30 @@ void GeckoEngine::Write(GeckoCode& c, uint32_t addr, const uint8_t* data, uint32
     else if (size == 2 && !(addr & 1)) m_mem.write16(addr, (uint16_t)(data[0] << 8 | data[1]));
     else
         for (uint32_t k = 0; k < size; k++) m_mem.write8(addr + k, data[k]);
+}
+
+// Insert assembly done in memory, as the real code handler does it: the instruction at addr
+// becomes a branch to the code's PowerPC (its n lines after line i, in the list in guest
+// memory), whose last word becomes a branch back to addr + 4. Into recompiled code (D2/F4 at
+// the pointer: an address only known while playing) the program is then told the code there
+// changed (GeckoMemory::codeWritten, the icbi the real handler does), which runs that code in
+// the interpreter for now and notes the instruction for the next build to check
+// (cpu/discovered.h Discovered_NotePatch), as for a game's own hooks.
+void GeckoEngine::InsertInMemory(uint32_t addr, size_t i, size_t n, GeckoCode& c, std::vector<std::string>& out)
+{
+    if (!Gecko_ValidAddress(addr, 4)) return;
+    if (!m_inGuest)
+    {
+        // (the list didn't fit in the code handler's area next to the inserted codes)
+        Report(c, "insert assembly at the pointer: the enabled codes are too long to put in memory", out);
+        return;
+    }
+    uint32_t cave = m_listBase + 8 * (uint32_t)(i + 1), last = cave + 8 * (uint32_t)n - 4;
+    uint32_t branch = 0x48000000 | ((cave - addr) & 0x03FFFFFC);
+    m_mem.write32(last, 0x48000000 | ((addr + 4 - last) & 0x03FFFFFC));
+    if (m_mem.read32(addr) == branch) return;   // (in already: each frame writes it again otherwise)
+    m_mem.write32(addr, branch);
+    if (m_mem.codeWritten) m_mem.codeWritten(addr);
 }
 
 std::vector<std::string> GeckoEngine::RunFrame()
@@ -676,9 +708,16 @@ std::vector<std::string> GeckoEngine::RunFrame()
                 // the list is in memory: a list built into the disc's main.dol)
                 size_t n = lo;
                 if (i + 1 + n > m_lines.size()) { unsupported("execute assembly runs past the end of the code"); continue; }
-                if (!m_inGuest || !m_mem.execute)
+                if (!m_mem.execute)
                 {
-                    unsupported("execute assembly every frame (C0) only runs from a code list built into the disc");
+                    unsupported("execute assembly every frame (C0) can't run here");
+                    continue;
+                }
+                if (!m_inGuest)
+                {
+                    // (the list didn't fit in the code handler's area next to the inserted codes)
+                    unsupported("execute assembly every frame (C0): the enabled codes are too long to put in memory "
+                                "(at most " + std::to_string((kGeckoListEnd - m_listBase) / 8 - 1) + " lines)");
                     continue;
                 }
                 if (act) m_mem.execute(m_listBase + 8 * (uint32_t)(i + 1));
@@ -694,16 +733,12 @@ std::vector<std::string> GeckoEngine::RunFrame()
                 if (act)
                 {
                     uint32_t addr = ptr + off;
-                    if (m_inGuest && n && m_mem.isCode && !m_mem.isCode(addr) && Gecko_ValidAddress(addr, 4))
-                    {
-                        // not the recompiled code (code the codes put in memory themselves, run by
-                        // the interpreter; Project+ hooks 80585540 that way): what the real
-                        // handler does, a branch to the code in the list and its last word a
-                        // branch back
-                        uint32_t cave = m_listBase + 8 * (uint32_t)(i + 1), last = cave + 8 * (uint32_t)n - 4;
-                        m_mem.write32(addr, 0x48000000 | ((cave - addr) & 0x03FFFFFC));
-                        m_mem.write32(last, 0x48000000 | ((addr + 4 - last) & 0x03FFFFFC));
-                    }
+                    // C2 into code the codes put in memory themselves (run by the interpreter;
+                    // Project+ hooks 80585540 that way), or at an address the build couldn't know
+                    // (D2 at the pointer, C2 after a code changed the base address): in memory,
+                    // as the real handler does it
+                    bool runtimeAddr = (ct & 0x10) || m_ba != 0x80000000;
+                    if (n && m_mem.isCode && (runtimeAddr || !m_mem.isCode(addr))) InsertInMemory(addr, i, n, c, out);
                     std::vector<uint32_t> w(2 * n);
                     for (size_t k = 0; k < 2 * n; k++) w[k] = word(k);
                     if (m_mem.hookOn) m_mem.hookOn(Gecko_HookKey(addr, w.data(), w.size()));
@@ -795,6 +830,8 @@ std::vector<std::string> GeckoEngine::RunFrame()
                     };
                     int count = yy < 0 ? -yy : yy, step = yy < 0 ? -2 : 2;
                     bool ok = xorFrom(addr, step, count) == want || xorFrom((int64_t)addr + step, step, count) == want;
+                    // F4 (at the pointer, an address the build couldn't know): in memory
+                    if (ok && op == 0xF4 && n) InsertInMemory(addr, i, n, c, out);
                     if (ok)
                     {
                         std::vector<uint32_t> w(2 * n);

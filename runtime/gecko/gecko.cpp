@@ -20,6 +20,7 @@
 #include <cstring>
 
 extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);   // cpu/interpreter.cpp
+extern "C" void ppc_icbi(uint8_t* base, uint32_t ea);   // cpu/cpu.cpp
 
 #include <atomic>
 #include <cstring>
@@ -403,6 +404,14 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
     // their own lines (46/4E) expect it
     m.codeCompiledIn = builtin;
     if (builtin) m.listInGuest = builtinAt ? builtinAt : FindListInGuest(dataDir), m.listLines = builtinLines;
+    // a list copied into the code handler's area goes after the inserted codes' words there
+    // (Gecko_RunFrame writes them from the region's caveWords)
+    if (Region_Selected())
+    {
+        const PPCRegionCode& rc = Region_Code();
+        uint32_t end = rc.caveBase + 4 * rc.caveCount;
+        if (rc.caveCount && rc.caveBase < kGeckoListEnd && end > kGeckoListBase) m.freeFrom = end;
+    }
     // execute assembly (C0): run its PowerPC in the interpreter as a call, on a copy of the
     // running thread's registers with the stack moved below its frame (as the real handler
     // runs it from its hook, inside the game's thread)
@@ -417,6 +426,10 @@ void Gecko_Init(const std::string& gameId, const std::string& dataDir)
         c.r[31] = 0x80000000;
         Interp_Run(c, g_base, addr);
     };
+    // insert assembly done in memory into the recompiled code (D2/F4 at the pointer): what the
+    // real handler's icbi does, which here tells the CPU the code there changed (cpu.cpp: that
+    // code runs in the interpreter, and the next build checks the instruction)
+    m.codeWritten = [](uint32_t addr) { ppc_icbi(g_base, addr); };
     // the launcher's further lists: the same, each at its own place
     s_extraEngines.clear();
     for (auto& [at, c] : extra)

@@ -2412,6 +2412,13 @@ class Generator:
         # memory already, where its codes run from)
         cave_words = {c + 4 * k: w for codes in rel.inserts.values() for c, ws, *_ in codes
                       for k, w in enumerate(ws) if c < 0x80003000}
+        # and those compiled into code modules from a player's code file: their caves follow
+        # main.dol's in the same area (tools/gecko.py Result.module_caves)
+        for e in rel.staged_info().get('module_inserted', []):
+            c = int(e['cave'], 16)
+            if c < 0x80003000:
+                for k, w in enumerate(e['words']):
+                    cave_words[c + 4 * k] = int(w, 16)
         if cave_words:
             first, last = min(cave_words), max(cave_words)
             m.append('// the inserted Gecko codes\' words, from their first cave address on\n'

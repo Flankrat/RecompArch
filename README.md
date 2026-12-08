@@ -362,12 +362,14 @@ the command line, for testing.)
   values to fill in (e.g. `XXXX`) stay off until edited. The list is
   `gecko/<game ID>.ini` (a Dolphin game settings file works; the codes under
   `[Gecko_Enabled]` run); `.txt` or `.gct` files there run too. Codes run every frame like on a
-  console; every Gecko code type works except "execute ASM" (C0). Codes that change the
+  console; every Gecko code type works. Codes that change the
   game's instructions are applied when the game is built
   (`tools/build_generated.py --gecko <game ID>=<file>`): writes into its code are baked in,
   and "insert ASM" codes (C2/F2) are recompiled into the function they hook (one inside an
   if-block runs once the program reaches it with the if true, so keep that file next to the
-  program too). The log names every skipped code and why.
+  program too). "Insert ASM" at an address only known while playing (D2/F4 at the pointer)
+  is put in memory like a console does; the code it hooks then runs in the interpreter until
+  the game is built again. The log names every skipped code and why.
 * **Code mods**: mods that change the game's code are built into the game's code library
   (`game_code/<game>.dll`). Put the mod's folder in `mods/` and press **Rebuild with code
   mods** in the launcher's Mods tab, or run `tools/build_game_code.py --game <recipe> --out

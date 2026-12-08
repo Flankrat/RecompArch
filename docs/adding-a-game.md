@@ -105,7 +105,9 @@ command line. Only writes into the game's code (`.text`: `00`/`02`/`04`/`06` wri
 `C6` branch writes outside if-blocks) are baked in. The others are listed in
 `out/<game ID>/staging/staged.json` and printed, not baked in: writes into data memory,
 conditionals and pointer codes have to run every frame, which the program does itself (see
-"Gecko codes at run time" below), and `C0` assembly (run every frame) is not supported yet.
+"Gecko codes at run time" below), as do `C0` (execute assembly every frame) and insert
+assembly at an address only known while playing (`D2`/`F4`, or `C2`/`F2` after a base
+address change).
 
 `C2` codes ("insert ASM") are recompiled with the function they hook. On a console the code
 handler copies the code's PowerPC somewhere free, writes a branch to it over the instruction
@@ -123,10 +125,10 @@ with its condition true. Such a code is compiled with a switch: the generated co
 `tools/gecko.py` and `runtime/gecko`), and runs the inserted code from then on, the game's
 own instruction before. The program's code engine turns the switch on when it reaches the
 code with the execution on, so the same code file must also be in `gecko/<game ID>.ini`
-next to the program, where the if runs. Limits: the address must be in main.dol's code (not
-a module) and known at build time (not `D2`/`F4` at the pointer, not after a base address
-change); a code hooking a function the runtime replaces (`overrides.txt`) only runs when the
-runtime calls the original.
+next to the program, where the if runs. Limits: the address must be in main.dol's code or a
+module's (below) and known at build time (`D2`/`F4` at the pointer and codes after a base
+address change are done at run time, below); a code hooking a function the runtime replaces
+(`overrides.txt`) only runs when the runtime calls the original.
 `python tools/gecko.py <codes> --dol main.dol` shows how a
 code file would be sorted without building anything. Tests:
 `python -m unittest discover -s tools/tests`.
@@ -138,7 +140,7 @@ The program loads `gecko/<game ID>.ini` (Dolphin game INI: only `[Gecko_Enabled]
 (`runtime/gecko/gecko_engine.cpp`, called from the VI), like a console's code handler: the
 enabled codes as one list, with the state a handler keeps between frames (16 Gecko
 registers, 16 branch registers, counters and switches stored in their own lines). It runs
-every Gecko 1.9 code type except execute ASM (`C0`):
+every Gecko 1.9 code type:
 - writes `00`-`08` (base address or pointer), ifs `20`-`3E`, register ifs `A0`-`A6`,
   counter ifs `A8`-`AE`, address range checks `CE`/`DE`, the on/off switch `CC`, endif and
   else `E2`, the full terminator `E0`, the memory search `F6`;
@@ -148,7 +150,16 @@ every Gecko 1.9 code type except execute ASM (`C0`):
 - flow control `60`-`68` (repeat, return, goto, gosub; a loop that never ends turns its
   code off), Gecko registers `80`-`8C` (set, load, store, operations, memory copies);
 - insert ASM `C2`/`F2`: these need the build (above); here they only turn on the
-  compiled-in code when they are reached with the execution on.
+  compiled-in code when they are reached with the execution on;
+- execute ASM `C0`: its PowerPC runs in the interpreter each frame, as a call from the
+  list in guest memory (the list is copied into the code handler's area, after the inserted
+  codes' words, when a code needs it there: `46`/`4E`, `C0`, `D2`/`F4`);
+- insert ASM at an address only known while playing (`D2`/`F4` at the pointer, `C2`/`F2`
+  after a base address change): done in memory as a console's handler does (a branch to
+  the code's PowerPC in the list, its last word a branch back), then the CPU is told the
+  code there changed (the handler's `icbi`, `cpu.cpp ppc_icbi`): that function or module
+  runs in the interpreter, and the instruction is noted in `recomp_discovered.txt` so the
+  next build checks it (a patch site, like a plugin loader's hook).
 Writes into the game's own code are skipped (the recompiled code doesn't read its
 instructions from memory: bake those in at build time); an unknown code type turns off
 only that code. Everything skipped is logged once in the program's log. Tests:
@@ -171,7 +182,10 @@ change `sora_melee`, Brawl's battle code) are compiled into the recompiled
 module when the recipe says where the game's memory layout puts that module:
 `"module_addresses": { "sora_melee": "8070AA14", ... }` (the address of its code, from the
 program's log line "module sora_melee (id 27) is linked at 8070aa14"). The code engine skips
-writes into a module that runs recompiled, like writes into `main.dol`'s code.
+writes into a module that runs recompiled, like writes into `main.dol`'s code. Inserted
+assembly into a module from a player's code file (not a list built into the disc) gets its
+"cave" in the code handler's area after main.dol's inserted codes, whose words the program
+writes there too.
 
 Writes into code inside an if-block (the real handler makes them only once the condition is
 true) are compiled both ways and switched on when the code engine first makes the write;
