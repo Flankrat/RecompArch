@@ -1826,6 +1826,35 @@ def release_bodies(args):
 LIT = re.compile(r'(?<![\w])0x[0-9A-F]+(?:ull|u)?')
 # a recompiled function's name in the generated code (every one starts with fn_)
 FN_NAME = re.compile(r'\bfn_\w+')
+# its base: up to its address, without a "_<name>" (fn_rsbe01_sora_melee_80001234)
+FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
+# a file boundary after about 1 function in CHUNK_SPREAD, once a file is half full
+# (Generator.write); with functions of ~50 lines that closes a file at about per_file
+CHUNK_SPREAD = 64
+
+
+def chunk_boundary(base):
+    """Whether a function ends a generated file (when the file is big enough): from a hash
+    of its base name alone, so the same function decides the same way in every build."""
+    return int(hashlib.sha1(base.encode()).hexdigest()[:8], 16) % CHUNK_SPREAD == 0
+
+
+class Chunker:
+    """Where the generated files end (Generator.write): add() each function in order, with
+    its size in lines; True means the file ends after it. A file ends after a function that
+    is a boundary (chunk_boundary) once it holds per_file // 2 lines, or at 2 * per_file."""
+
+    def __init__(self, per_file):
+        self.per_file, self.count = per_file, 0
+
+    def add(self, base, lines):
+        self.count += lines
+        if self.count >= 2 * self.per_file or (self.count >= self.per_file // 2 and chunk_boundary(base)):
+            self.count = 0
+            return True
+        return False
+
+
 # instructions of a shared function that may differ by more than literals (each becomes
 # an if on g_ppcRelease); a function with more is generated per release
 SELECT_LIMIT = 8
@@ -2096,7 +2125,7 @@ class Generator:
 
         hosts = [{} for _ in self.rels]   # per release: start -> host function
         impls = [{} for _ in self.rels]   # per release: overridden start -> recompiled original
-        decls, files, chunk, count = [], [], [], 0
+        decls, files, chunk = [], [], []
         # function name -> index of the declaration that declares it (decls)
         decl_of = {}
         # (file name, code): written after the loop, once every declaration is known
@@ -2107,16 +2136,33 @@ class Generator:
             for n in re.findall(r'PPC_GEN_FUNC\((\w+)\)', text):
                 decl_of.setdefault(n, len(decls) - 1)
 
+        first = None   # the base name of the chunk's first function (its file's name)
+        cutter = Chunker(per_file)
+
         def flush():
-            nonlocal chunk, count
+            nonlocal chunk, first
             if chunk:
-                name = f'ppc_recomp.{len(files)}.cpp'
+                name = f'ppc_recomp.{first[3:]}.cpp'   # fn_80005780 -> ppc_recomp.80005780.cpp
                 pending.append((name, ''.join(chunk)))
                 files.append(name)
-                chunk, count = [], 0
+                chunk, first = [], None
 
         originals = {}   # REPLACE hook name -> [(release index, the recompiled body it replaces)]
         for name, g in self.groups:
+            # Where one file ends: chosen by the functions themselves, not by counting from
+            # the start (content-defined chunking). A file is closed after a function whose
+            # name hashes to a boundary, once it holds at least half of per_file, or at twice
+            # per_file at the latest. Files were cut by counting lines from the start and
+            # numbered (ppc_recomp.0, .1 ...): an edit that changed how many files came before
+            # it renumbered every later one, and they all compiled again (one edit in ten
+            # changed 37 or more of 135 files in tools/tests/test_chunking.py, up to 130).
+            # Now the files after a change get the same boundaries back, so only the file with
+            # the change (perhaps a neighbour too: at most 8 in that test) is new, and files
+            # are named after their first function, so the others keep their name and their
+            # compiled object.
+            base = FN_BASE.match(name).group(1)
+            if first is None:
+                first = base
             members = sorted(g.items())
             bs = [bodies[k][a] for k, a in members]
             # what wraps the function in each release: runtime override, code mod hooks
@@ -2151,8 +2197,7 @@ class Generator:
                              + '\tdefault: return;\n\t}\n}\n\n')
                 add_decl(f'PPC_GEN_FUNC({name});\n')
                 self.stats['per release'] += 1
-            count += len(bs) * len(bs[0].entries) if merged is None else len(bs[0].entries)
-            if count >= per_file:
+            if cutter.add(base, len(bs) * len(bs[0].entries) if merged is None else len(bs[0].entries)):
                 flush()
         flush()
 
