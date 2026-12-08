@@ -567,7 +567,16 @@ def probe(args):
     if interp:
         print(f'  {len(interp)} log lines about interpreted code, e.g. {interp[0].strip()[:120]}')
     frames = re.findall(r'GX: (\d+) frames', text)
-    print(f'  {frames[-1] if frames else 0} frames shown' + ('' if frames else ' (did it start?)'))
+    if frames:
+        print(f'  {frames[-1]} frames shown')
+    else:
+        # nothing drawn with the graphics chip (the "GX: N frames" lines count only those), but
+        # the screen may still change: a movie or picture the game writes straight into the
+        # frame buffer (Batman: Dark Tomorrow's and Rise of Sin Tzu's intro movies, about 30
+        # fps). The status lines (kernel/crash.cpp, every 3 s) count every frame shown.
+        fps = [float(f) for f in re.findall(r'status: ([\d.]+) fps', text)]
+        shown = round(sum(fps) * 3)
+        print(f'  {shown} frames shown' + (' (written to the screen directly, e.g. a movie)' if shown else ' (did it start?)'))
     if '--result' in args:
         with open(args[args.index('--result') + 1], 'w', encoding='utf-8') as fp:
             fp.write(('changed' if changed else 'same') + '\n')
