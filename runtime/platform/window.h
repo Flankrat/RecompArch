@@ -14,11 +14,12 @@ bool Window_Create(int width, int height, bool fullscreen);
 void* Window_Handle();
 // Vulkan (gx/gfx_vulkan.cpp), after Window_Create: the loader's vkGetInstanceProcAddr
 // (nullptr: no Vulkan), the instance extensions a surface for this window needs, and the
-// surface itself (a VkSurfaceKHR, for the VkInstance given). Linux: SDL's; elsewhere none yet.
+// surface itself (a VkSurfaceKHR, for the VkInstance given). Linux: SDL's; Windows: vulkan-1.dll
+// and VK_KHR_win32_surface; Android: the app's surface.
 void* Window_VulkanGetInstanceProcAddr();
 std::vector<const char*> Window_VulkanInstanceExtensions();
 bool Window_VulkanCreateSurface(void* instance, uint64_t* surface);
-// OpenGL (gx/gfx_opengl.cpp; Linux, SDL's). Window_UseOpenGL before Window_Create makes an
+// OpenGL (gx/gfx_opengl.cpp; Linux: SDL's, Windows: WGL). Window_UseOpenGL before Window_Create makes an
 // OpenGL window (an OpenGL 4.5 core context, double-buffered, no depth buffer of its own)
 // instead of a Vulkan one. After it: a context for the window, current on the calling thread
 // (nullptr: none could be made); making one current on the calling thread (nullptr: none);

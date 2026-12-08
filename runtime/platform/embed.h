@@ -69,6 +69,11 @@ void Embed_SignalFrame();
 bool Embed_WaitFrame(uint32_t ms);
 // both: lets go of the block and the event
 void Embed_Close();
+// game: stops drawing for the hub, before its window is made, and tells the hub (which then
+// lets go of its side, ui/hub_game.h): a backend other than Direct3D 11 (Vulkan, OpenGL) plays
+// in a window of its own, as the shared textures are Direct3D 11's. The block stays mapped
+// (other threads may still be reading it) but is no longer used: Embed_Active is false after.
+void Embed_Leave();
 // game: whether it draws for the hub this way (--embed), and the base name
 bool Embed_Active();
 const std::string& Embed_Name();

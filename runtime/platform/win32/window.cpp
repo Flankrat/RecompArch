@@ -11,13 +11,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <thread>
 #include <windows.h>
+// (Vulkan's types for the window's surface; its functions are loaded, none is linked)
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <vulkan/vulkan.h>
 
 
 static HWND s_hwnd = nullptr;
 static std::atomic<bool> s_resized{ false };
 static bool s_fullscreen = false;   // window thread only
+static bool s_openGL = false;       // Window_UseOpenGL: a window OpenGL can draw into (CS_OWNDC)
 constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 fullscreen, 0 windowed
 constexpr UINT WM_APP_WINDOWSIZE = WM_APP + 2;   // wParam: width, lParam: height
 constexpr UINT WM_APP_DISPLAY = WM_APP + 3;      // Window_ApplyDisplay
@@ -200,6 +206,8 @@ struct WindowParams { int width, height; bool fullscreen; std::atomic<int> ready
 static void WindowThread(WindowParams* p)
 {
     WNDCLASSW wc{};
+    // (OpenGL: a device context of its own that keeps its pixel format, as WGL wants)
+    wc.style = s_openGL ? CS_OWNDC : 0;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
@@ -272,11 +280,194 @@ bool Window_Create(int width, int height, bool fullscreen)
 
 void* Window_Handle() { return s_hwnd; }
 
-// (Windows renders with Direct3D 11: no Vulkan surface yet)
-void* Window_VulkanGetInstanceProcAddr() { return nullptr; }
+// ---------------------------------------------------------------- Vulkan (gx/gfx_vulkan.cpp)
+// The loader the GPU's driver installs (vulkan-1.dll), loaded once; on Windows it needs no
+// window first, so the backend's probe asks here too. A surface for this window, as Dolphin's
+// VulkanContext makes it (VK_KHR_win32_surface).
+void* Window_VulkanGetInstanceProcAddr()
+{
+    static HMODULE lib = LoadLibraryW(L"vulkan-1.dll");
+    return lib ? (void*)GetProcAddress(lib, "vkGetInstanceProcAddr") : nullptr;
+}
+
 int Window_SurfaceGeneration() { return 0; }   // (one window, one surface)
-std::vector<const char*> Window_VulkanInstanceExtensions() { return {}; }
-bool Window_VulkanCreateSurface(void*, uint64_t*) { return false; }
+std::vector<const char*> Window_VulkanInstanceExtensions()
+{
+    return { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME };
+}
+
+bool Window_VulkanCreateSurface(void* instance, uint64_t* surface)
+{
+    auto gipa = (PFN_vkGetInstanceProcAddr)Window_VulkanGetInstanceProcAddr();
+    auto create = gipa ? (PFN_vkCreateWin32SurfaceKHR)gipa((VkInstance)instance, "vkCreateWin32SurfaceKHR") : nullptr;
+    if (!create)
+    {
+        LOG_ERROR("Vulkan: the driver has no vkCreateWin32SurfaceKHR");
+        return false;
+    }
+    VkWin32SurfaceCreateInfoKHR ci{ VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
+    ci.hinstance = GetModuleHandleW(nullptr);
+    ci.hwnd = s_hwnd;
+    VkSurfaceKHR s = VK_NULL_HANDLE;
+    VkResult r = create((VkInstance)instance, &ci, nullptr, &s);
+    if (r != VK_SUCCESS)
+    {
+        LOG_ERROR("Vulkan: cannot make a surface for the window ({})", (int)r);
+        return false;
+    }
+    *surface = (uint64_t)s;
+    return true;
+}
+
+// ---------------------------------------------------------------- OpenGL (gx/gfx_opengl.cpp)
+// WGL, as Dolphin's GLContextWGL: a pixel format on the window's own device context (CS_OWNDC),
+// a plain context first only to get wglCreateContextAttribsARB, then the 4.5 core context made
+// with it. Its constants (WGL_ARB_create_context, WGL_ARB_create_context_profile) are written
+// out here: wglext.h isn't part of the Windows SDK.
+namespace
+{
+constexpr int WGL_CONTEXT_MAJOR_VERSION_ARB = 0x2091, WGL_CONTEXT_MINOR_VERSION_ARB = 0x2092,
+              WGL_CONTEXT_FLAGS_ARB = 0x2094, WGL_CONTEXT_PROFILE_MASK_ARB = 0x9126,
+              WGL_CONTEXT_CORE_PROFILE_BIT_ARB = 0x0001;
+using CreateContextAttribs = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+using SwapIntervalEXT = BOOL(WINAPI*)(int);
+HDC s_dc = nullptr;                 // the game window's device context (CS_OWNDC: always the same)
+SwapIntervalEXT s_swapInterval = nullptr;
+
+// A 32-bit RGBA, double-buffered pixel format without depth or stencil (the backend draws into
+// textures of its own and only blits the picture to the window)
+bool SetPixelFormatFor(HDC dc)
+{
+    PIXELFORMATDESCRIPTOR pfd{ sizeof(pfd), 1 };
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 32;
+    pfd.cAlphaBits = 8;
+    pfd.iLayerType = PFD_MAIN_PLANE;
+    int format = ChoosePixelFormat(dc, &pfd);
+    if (!format) return false;
+    if (GetPixelFormat(dc) == format) return true;   // (set already: a window's format is set once)
+    return SetPixelFormat(dc, format, &pfd) != FALSE;
+}
+
+// A 4.5 core context for dc (its pixel format set), current on this thread afterwards (nullptr:
+// none). The plain context made on the way is gone again.
+HGLRC CreateCoreContext(HDC dc)
+{
+    HGLRC legacy = wglCreateContext(dc);
+    if (!legacy || !wglMakeCurrent(dc, legacy))
+    {
+        if (legacy) wglDeleteContext(legacy);
+        return nullptr;
+    }
+    auto create = (CreateContextAttribs)(void*)wglGetProcAddress("wglCreateContextAttribsARB");
+    if (!s_swapInterval) s_swapInterval = (SwapIntervalEXT)(void*)wglGetProcAddress("wglSwapIntervalEXT");
+    const int attribs[] = { WGL_CONTEXT_MAJOR_VERSION_ARB, 4, WGL_CONTEXT_MINOR_VERSION_ARB, 5,
+                            WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB, 0 };
+    HGLRC core = create ? create(dc, nullptr, attribs) : nullptr;
+    wglMakeCurrent(nullptr, nullptr);
+    wglDeleteContext(legacy);
+    if (core && !wglMakeCurrent(dc, core))
+    {
+        wglDeleteContext(core);
+        core = nullptr;
+    }
+    return core;
+}
+}   // namespace
+
+void Window_UseOpenGL() { s_openGL = true; }
+
+void* Window_GLCreateContext()
+{
+    s_dc = GetDC(s_hwnd);
+    if (!s_dc || !SetPixelFormatFor(s_dc))
+    {
+        LOG_ERROR("OpenGL: no pixel format for the window ({})", GetLastError());
+        return nullptr;
+    }
+    HGLRC c = CreateCoreContext(s_dc);
+    if (!c) LOG_ERROR("OpenGL: cannot make a 4.5 core context ({})", GetLastError());
+    return c;
+}
+
+bool Window_GLMakeCurrent(void* context)
+{
+    // (nullptr: none current on this thread any more, as SDL_GL_MakeCurrent with no context)
+    if (wglMakeCurrent(context ? s_dc : nullptr, (HGLRC)context)) return true;
+    LOG_ERROR("OpenGL: wglMakeCurrent failed ({})", GetLastError());
+    return false;
+}
+
+void* Window_GLGetProcAddress(const char* name)
+{
+    // wglGetProcAddress has what came after OpenGL 1.1; 1.1's own functions are opengl32.dll's
+    // exports (some drivers answer 1, 2, 3 or -1 for those instead of nullptr)
+    void* p = (void*)wglGetProcAddress(name);
+    if (p == nullptr || p == (void*)1 || p == (void*)2 || p == (void*)3 || p == (void*)-1)
+    {
+        static HMODULE gl = LoadLibraryW(L"opengl32.dll");
+        p = gl ? (void*)GetProcAddress(gl, name) : nullptr;
+    }
+    return p;
+}
+
+void Window_GLSwap() { SwapBuffers(s_dc); }
+void Window_GLSetSwapInterval(int interval)
+{
+    if (s_swapInterval) s_swapInterval(interval);
+}
+
+GLProbe Window_GLProbe()
+{
+    GLProbe r;
+    // a hidden window of its own class (CS_OWNDC), its context, and the old current one back
+    static const wchar_t* kClass = L"RecompArchGLProbe";
+    static bool registered = [] {
+        WNDCLASSW wc{};
+        wc.style = CS_OWNDC;
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = kClass;
+        return RegisterClassW(&wc) != 0;
+    }();
+    if (!registered) return r;
+    HWND w = CreateWindowW(kClass, L"OpenGL check", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!w) return r;
+    HDC oldDc = wglGetCurrentDC();
+    HGLRC oldContext = wglGetCurrentContext();
+    HDC dc = GetDC(w);
+    if (dc && SetPixelFormatFor(dc))
+        if (HGLRC c = CreateCoreContext(dc))
+        {
+            r.context = true;
+            using GetString = const unsigned char*(WINAPI*)(unsigned);
+            using GetStringi = const unsigned char*(WINAPI*)(unsigned, unsigned);
+            using GetIntegerv = void(WINAPI*)(unsigned, int*);
+            auto getString = (GetString)Window_GLGetProcAddress("glGetString");
+            auto getStringi = (GetStringi)Window_GLGetProcAddress("glGetStringi");
+            auto getIntegerv = (GetIntegerv)Window_GLGetProcAddress("glGetIntegerv");
+            if (getString && getIntegerv)
+            {
+                const unsigned GL_RENDERER_ = 0x1F01, GL_MAJOR_VERSION_ = 0x821B, GL_MINOR_VERSION_ = 0x821C,
+                               GL_NUM_EXTENSIONS_ = 0x821D, GL_EXTENSIONS_ = 0x1F03;
+                if (const unsigned char* name = getString(GL_RENDERER_)) r.renderer = (const char*)name;
+                getIntegerv(GL_MAJOR_VERSION_, &r.major);
+                getIntegerv(GL_MINOR_VERSION_, &r.minor);
+                r.spirv = r.major > 4 || (r.major == 4 && r.minor >= 6);
+                int n = 0;
+                getIntegerv(GL_NUM_EXTENSIONS_, &n);
+                for (int i = 0; i < n && !r.spirv && getStringi; i++)
+                    if (const unsigned char* e = getStringi(GL_EXTENSIONS_, (unsigned)i); e && !strcmp((const char*)e, "GL_ARB_gl_spirv"))
+                        r.spirv = true;
+            }
+            wglMakeCurrent(oldDc, oldContext);
+            wglDeleteContext(c);
+        }
+    if (dc) ReleaseDC(w, dc);
+    DestroyWindow(w);
+    return r;
+}
 
 void Window_ClientSize(int& width, int& height)
 {

@@ -1,13 +1,52 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // vkd3d-shader helpers of the Vulkan and OpenGL backends (vkd3d_util.h).
 #include "vkd3d_util.h"
-
-#include <vkd3d_shader.h>
+#include "../log.h"
 
 #include <cstring>
+#include <mutex>
+
+#ifdef _WIN32
+#include <windows.h>
+
+#define VKD3D_DEFINE(f) PFN_vkd3d_shader_##f vkd3d_shader_##f = nullptr;
+VKD3D_FUNCS(VKD3D_DEFINE)
+#undef VKD3D_DEFINE
+
+bool Vkd3d_Load(std::string& why)
+{
+    static std::once_flag once;
+    static std::string missing;   // why it can't be used ("": it can)
+    std::call_once(once, [] {
+        // next to the program, not wherever the DLL search would look first
+        wchar_t path[MAX_PATH];
+        DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring dll(path, n);
+        dll = dll.substr(0, dll.find_last_of(L"\\/") + 1) + L"libvkd3d-shader-1.dll";
+        HMODULE lib = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!lib)
+        {
+            missing = "libvkd3d-shader-1.dll is missing next to the program";
+            return;
+        }
+#define VKD3D_LOAD(f)                                                                     \
+    vkd3d_shader_##f = (PFN_vkd3d_shader_##f)(void*)GetProcAddress(lib, "vkd3d_shader_" #f); \
+    if (!vkd3d_shader_##f && missing.empty()) missing = "libvkd3d-shader-1.dll has no vkd3d_shader_" #f;
+        VKD3D_FUNCS(VKD3D_LOAD)
+#undef VKD3D_LOAD
+        if (missing.empty()) LOG_INFO("vkd3d-shader: loaded libvkd3d-shader-1.dll");
+        else LOG_WARN("vkd3d-shader: {}", missing);
+    });
+    why = missing;
+    return missing.empty();
+}
+#else
+bool Vkd3d_Load(std::string&) { return true; }
+#endif
 
 bool Vkd3d_CompileHLSL(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
 {
+    if (!Vkd3d_Load(error)) return false;
     vkd3d_shader_hlsl_source_info src{};
     src.type = VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO;
     src.entry_point = entry;

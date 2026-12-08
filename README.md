@@ -395,6 +395,10 @@ the command line, for testing.)
 * CMake 3.21+ and Ninja (both come with Visual Studio), Python 3.10+.
 * An internet connection for the first configure (it downloads nod, SDL3, ImGui and the
   other libraries).
+* Optional, for the Vulkan and OpenGL backends: `libvkd3d-shader-1.dll`, which MSVC can't
+  build. Make it with MinGW-w64 on Linux or in WSL (`bash tools/build_vkd3d_windows.sh
+  <folder>`) and configure with `-DRECOMP_VKD3D_DLL=<folder>/libvkd3d-shader-1.dll`; the
+  build copies it next to the program. Without it the program draws with Direct3D 11.
 
 Run the commands from a "Developer PowerShell for VS", or use `tools/dev_build.ps1`, which
 sets that up from any PowerShell window.
@@ -521,7 +525,9 @@ in [docs/adding-a-game.md](docs/adding-a-game.md).
 * **IOS** (`runtime/ios`): `/dev/di` served from the installed files, `/dev/fs` (NAND in
   `nand/`), `/dev/es`, `/dev/stm`.
 * **Graphics** (`runtime/gx`): the GX command stream is decoded on its own thread and drawn
-  with Direct3D 11 (on Linux through dxvk-native, on Vulkan), with shaders generated per
+  with Direct3D 11 (on Linux through dxvk-native, on Vulkan), Vulkan or OpenGL 4.5, chosen
+  as in Dolphin (Graphics > Backend; Vulkan and OpenGL compile the shaders to SPIR-V with
+  vkd3d-shader and, on Windows, play in a window of their own rather than inside the hub's), with shaders generated per
   GX state (lighting, texgen, the TEV combiner, indirect textures, fog, z textures), EFB
   copies as render targets, the pixel engine's bounding box (games measure what they drew,
   e.g. Thousand-Year Door's paper effects), a disk shader cache and HD texture packs.

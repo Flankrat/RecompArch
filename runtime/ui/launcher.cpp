@@ -2858,6 +2858,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     while (!s_quit)
     {
         HubGame_Poll();
+        if (HubGame_TakeLeftEmbed()) EmbedView_End();   // (it plays in its own window: Vulkan, OpenGL)
         // while a game plays, its controller is the game's: the hub doesn't move with it; and
         // a hub in the background draws a few times a second, not 60
         bool gameOn = HubGame_Running();

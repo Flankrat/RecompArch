@@ -45,6 +45,12 @@ if (-not (Test-Path $exe)) { throw "out\$App.exe does not exist: build it first 
 "packaging $App"
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item $exe $dist -Force
+# vkd3d-shader for the Vulkan and OpenGL backends (loaded at run time; the build copies it next
+# to the exe when RECOMP_VKD3D_DLL is given: tools/build_vkd3d_windows.sh). Its licence is in
+# out\licenses, copied below. Without it the program draws with Direct3D 11 only.
+$vkd3d = Join-Path $outDir "libvkd3d-shader-1.dll"
+if (Test-Path $vkd3d) { Copy-Item $vkd3d $dist -Force; "  + libvkd3d-shader-1.dll" }
+else { Write-Warning "no out\libvkd3d-shader-1.dll: this package has no Vulkan or OpenGL" }
 # the hub's updater (runtime/ui/updater.h): installs a downloaded update while the hub is closed
 $updater = Join-Path $outDir "RecompArch-Updater.exe"
 if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist -Force }

@@ -36,14 +36,12 @@
 
 #define GL_GLEXT_PROTOTYPES 1   // (the prototypes give each function's type to decltype; none is linked)
 #include <SDL3/SDL_opengl.h>
-#include <vkd3d_shader.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <strings.h>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -1269,6 +1267,8 @@ bool Gfx_Init()
 // SPIR-V shaders CreateContext asks for, from a context of its own (Window_GLProbe)
 bool Probe(std::string& why)
 {
+    // (the shaders go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
+    if (!Vkd3d_Load(why)) return false;
     GLProbe p = Window_GLProbe();
     std::string version = std::to_string(p.major) + "." + std::to_string(p.minor);
     if (!p.context) why = "no OpenGL 4.5 core context";

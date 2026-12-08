@@ -488,6 +488,16 @@ endif()
 #     structure definitions only, see its include/dxvk/README.md)
 #   vkd3d-shader (https://gitlab.winehq.org/wine/vkd3d, LGPL-2.1+): compiles the generated
 #     HLSL to DXBC (the D3DCompile of Wine and Proton), linked statically
+# Vulkan-Headers (Khronos, Apache-2.0/MIT, headers only): the Vulkan backend everywhere, and
+# vkd3d-shader's build on Linux and Android
+if(WIN32 OR LINUX OR ANDROID)
+    FetchContent_Declare(vulkan_headers
+        URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
+        URL_HASH SHA256=d73bc5036b6556b741f6985ff600ca720308c5f2850e4a43ceb498bd3de069e7
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+        SOURCE_SUBDIR none)   # headers only: no add_subdirectory
+    FetchContent_MakeAvailable(vulkan_headers)
+endif()
 if(LINUX OR ANDROID)
   if(LINUX)
     FetchContent_Declare(dxvk_native
@@ -502,18 +512,14 @@ if(LINUX OR ANDROID)
   endif()
 
     # autotools build; needs bison, flex and Perl's JSON module. It wants newer Vulkan and
-    # SPIR-V headers than older distributions have (Khronos, Apache-2.0/MIT, headers only).
-    FetchContent_Declare(vulkan_headers
-        URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
-        URL_HASH SHA256=d73bc5036b6556b741f6985ff600ca720308c5f2850e4a43ceb498bd3de069e7
-        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
-        SOURCE_SUBDIR none)   # headers only: no add_subdirectory
+    # SPIR-V headers than older distributions have (Khronos, Apache-2.0/MIT, headers only;
+    # the Vulkan ones are declared below, for Windows too).
     FetchContent_Declare(spirv_headers
         URL https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
         URL_HASH SHA256=cab0a654c4917e16367483296b44cdb1d614e3120c721beafcd37e3a8580486c
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
         SOURCE_SUBDIR none)
-    FetchContent_MakeAvailable(vulkan_headers spirv_headers)
+    FetchContent_MakeAvailable(spirv_headers)
     include(ExternalProject)
     # (Android: cross-compiled with the NDK's clang for its target)
     if(ANDROID)
@@ -542,6 +548,20 @@ if(LINUX OR ANDROID)
     add_dependencies(vkd3d_shader vkd3d_build)
     target_include_directories(vkd3d_shader SYSTEM INTERFACE ${SOURCE_DIR}/include)
     target_link_libraries(vkd3d_shader INTERFACE ${BINARY_DIR}/.libs/libvkd3d-shader.a m $<$<NOT:$<BOOL:${ANDROID}>>:pthread>)   # (Android's libc has the threads)
+endif()
+# Windows: vkd3d-shader for the Vulkan and OpenGL backends, loaded at run time from
+# libvkd3d-shader-1.dll next to the program (gx/vkd3d_util.h). MSVC can't build it: the DLL is
+# built with MinGW-w64 (tools/build_vkd3d_windows.sh) and given here; the same release's
+# headers come from its source archive. Without the DLL the program builds and runs as before
+# (Direct3D 11), and its Vulkan and OpenGL say the DLL is missing.
+if(WIN32)
+    FetchContent_Declare(vkd3d_src
+        URL https://dl.winehq.org/vkd3d/source/vkd3d-1.19.tar.xz
+        URL_HASH SHA256=034613605baab8ba84674f8d272cf22b5e86bc6bc03fc5728ef9bce07308baa6
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+        SOURCE_SUBDIR none)   # headers only
+    FetchContent_MakeAvailable(vkd3d_src)
+    set(RECOMP_VKD3D_DLL "" CACHE FILEPATH "libvkd3d-shader-1.dll (MinGW-w64 build, tools/build_vkd3d_windows.sh) to copy next to the program: Vulkan and OpenGL on Windows")
 endif()
 
 # ---------------------------------------------------------------- Dear ImGui (launcher / hub, in-game notices)
@@ -691,13 +711,14 @@ list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")   # in recomp_install
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 # The game's renderers (gx/gfx.h's backends), all in the one program and chosen when the game
 # starts (Display > GameCube / Wii > Backend, as Dolphin's; Auto takes the first one this
-# computer can use): Windows Direct3D 11; Linux Direct3D 11 (on dxvk-native), Vulkan and
-# OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Only D3D11 has the in-game overlay so far.
+# computer can use): Windows and Linux Direct3D 11 (Linux: on dxvk-native), Vulkan and
+# OpenGL 4.5 (SPIR-V shaders); Android Vulkan. Only D3D11 has the in-game overlay so far, and
+# only D3D11 draws inside the hub's window (Vulkan and OpenGL play in a window of their own).
 # The hub's own window draws with Direct3D 11 on Windows and Linux either way.
 if(ANDROID)
     set(RECOMP_GFX_BACKENDS vulkan)
 elseif(WIN32)
-    set(RECOMP_GFX_BACKENDS d3d11)
+    set(RECOMP_GFX_BACKENDS d3d11 vulkan opengl)
 else()
     set(RECOMP_GFX_BACKENDS d3d11 vulkan opengl)
 endif()
@@ -710,9 +731,6 @@ endif()
 if(NOT "opengl" IN_LIST RECOMP_GFX_BACKENDS)
     list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/gfx_opengl[.]cpp$")
 endif()
-if(WIN32)   # (vkd3d-shader: Linux and Android only)
-    list(FILTER RUNTIME_SOURCES EXCLUDE REGEX "/runtime/gx/vkd3d_util[.]cpp$")
-endif()
 message(STATUS "Game renderers: ${RECOMP_GFX_BACKENDS}")
 if(ANDROID)
     add_library(RecompArch SHARED ${RUNTIME_SOURCES})   # librecomparch.so, for the app
@@ -723,8 +741,21 @@ foreach(gfx ${RECOMP_GFX_BACKENDS})
     string(TOUPPER ${gfx} GFX)
     target_compile_definitions(RecompArch PRIVATE RECOMP_GFX_HAS_${GFX})   # (gx/gfx_backend.cpp's list)
 endforeach()
-if(NOT WIN32)
-    target_include_directories(RecompArch SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+target_include_directories(RecompArch SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
+if(WIN32)
+    target_include_directories(RecompArch SYSTEM PRIVATE ${vkd3d_src_SOURCE_DIR}/include)
+    # (the backends load the DLL: gx/vkd3d_util.cpp); copied next to the program when given
+    if(RECOMP_VKD3D_DLL)
+        add_custom_command(TARGET RecompArch POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RECOMP_VKD3D_DLL} ${RECOMP_OUT_DIR}/libvkd3d-shader-1.dll
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${vkd3d_src_SOURCE_DIR}/LICENSE ${RECOMP_OUT_DIR}/licenses/vkd3d-shader-LICENSE.txt
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${vkd3d_src_SOURCE_DIR}/COPYING ${RECOMP_OUT_DIR}/licenses/vkd3d-shader-COPYING.txt
+            VERBATIM)
+        message(STATUS "vkd3d-shader for Vulkan/OpenGL: ${RECOMP_VKD3D_DLL}")
+    else()
+        message(STATUS "vkd3d-shader for Vulkan/OpenGL: none given (RECOMP_VKD3D_DLL): those two say it is missing")
+    endif()
 endif()
 target_include_directories(RecompArch PRIVATE runtime runtime/cpu)
 # Dolphin's post-processing shaders, built in (postprocess_shaders.inc, for gx/postprocess.cpp)
@@ -810,8 +841,9 @@ if(WIN32)
     # hid + setupapi: real Wii Remotes (runtime/platform/win32/hid.cpp); bthprops: connecting them
     # (runtime/platform/win32/bluetooth.cpp); SDL3: non-XInput controllers; ws2_32: the DSU
     # motion client's UDP socket (runtime/platform/win32/net.cpp); winusb: a GameCube adapter
-    # given the WinUSB driver with Zadig (runtime/platform/win32/usb.cpp)
-    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32 winusb)
+    # given the WinUSB driver with Zadig (runtime/platform/win32/usb.cpp); opengl32: WGL, the
+    # OpenGL backend's window context (runtime/platform/win32/window.cpp)
+    target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32 winusb opengl32)
 elseif(ANDROID)
     # log: logcat; android: the app's surface; aaudio: sound (Vulkan is loaded at run time)
     target_link_libraries(RecompArch PRIVATE recomp_installer recomp_archive recomp_json recomp_xdelta vkd3d_shader log android aaudio dl m)

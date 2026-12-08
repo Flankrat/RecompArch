@@ -9,10 +9,12 @@
 #include "video.h"
 #include "../config.h"
 #include "../log.h"
+#include "../platform/embed.h"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 
@@ -119,6 +121,9 @@ bool Video_Init()
         }
         s_gfx = b;
         LOG_INFO("graphics: drawing with {}", b->name);
+        // inside the hub's window only Direct3D 11 can draw (the textures shared with the hub
+        // are D3D11's, platform/embed.h): any other plays in its own window for now
+        if (Embed_Active() && strcmp(b->id, "d3d11") != 0) Embed_Leave();
         return b->videoInit();
     }
     LOG_ERROR("graphics: no backend can be used on this computer");

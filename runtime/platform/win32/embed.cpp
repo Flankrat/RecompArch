@@ -2,6 +2,7 @@
 // The shared block and frame event between the hub and the game it draws (platform/embed.h):
 // a named file mapping and a named auto-reset event in this session's namespace ("Local\").
 #include "../embed.h"
+#include "../platform.h"
 #include "../../log.h"
 
 #include <format>
@@ -92,6 +93,14 @@ void Embed_Close()
     s_block = nullptr;
     s_map = s_event = nullptr;
     s_name.clear();
+}
+
+void Embed_Leave()
+{
+    if (!s_block) return;
+    LOG_INFO("hub: this backend can't draw into the hub's window; the game plays in a window of its own");
+    s_block = nullptr;   // (unmapped when the process ends)
+    Platform_ParentSend("@@hub embed 0");
 }
 
 bool Embed_Active() { return s_block != nullptr; }

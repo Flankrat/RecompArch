@@ -9,6 +9,7 @@ bool Embed_Open(const std::string&, EmbedShared**) { return false; }
 void Embed_SignalFrame() {}
 bool Embed_WaitFrame(uint32_t) { return false; }
 void Embed_Close() {}
+void Embed_Leave() {}
 bool Embed_Active() { return false; }
 const std::string& Embed_Name() { static std::string none; return none; }
 EmbedShared* Embed_Block() { return nullptr; }

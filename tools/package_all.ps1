@@ -49,11 +49,21 @@ build\pkg-<game>\package.log. Exit code 1 if any game failed.
             With -Publish -Hub, the program's debug files (RecompArch.exe and .pdb) are uploaded
             to the project's Sentry (tools\sentry_symbols.py), so crash reports of that build
             show its functions; skipped, with a note, without sentry-cli and an auth token.
+  -Vkd3dDll libvkd3d-shader-1.dll for the Vulkan and OpenGL backends (built with MinGW-w64:
+            tools/build_vkd3d_windows.sh); default: $env:RECOMP_VKD3D_DLL. Without it the
+            programs draw with Direct3D 11 only (their Vulkan and OpenGL say the DLL is missing).
 #>
-param([string[]]$Games = @(), [switch]$Help, [switch]$Publish, [string]$OutDir = '', [switch]$Hub, [string]$Release = '')
+param([string[]]$Games = @(), [switch]$Help, [switch]$Publish, [string]$OutDir = '', [switch]$Hub, [string]$Release = '',
+      [string]$Vkd3dDll = $env:RECOMP_VKD3D_DLL)
 if ($Help) { Get-Help $MyInvocation.MyCommand.Path -Detailed; exit 0 }
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# vkd3d-shader for Vulkan/OpenGL (CMakeLists.txt RECOMP_VKD3D_DLL: copied next to each program)
+$vkd3dArg = ''
+if ($Vkd3dDll) {
+    if (-not (Test-Path $Vkd3dDll)) { throw "-Vkd3dDll: $Vkd3dDll does not exist" }
+    $vkd3dArg = "`"-DRECOMP_VKD3D_DLL=$((Resolve-Path $Vkd3dDll).Path)`""
+} else { Write-Warning "no -Vkd3dDll / RECOMP_VKD3D_DLL: the programs get no Vulkan or OpenGL" }
 # "a,b" arrives as one string through powershell -File: split it
 $Games = @($Games | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $publishDir = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $root 'dist\publish' }
@@ -106,7 +116,7 @@ foreach ($json in Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | So
     New-Item -ItemType Directory -Force $bin | Out-Null
     $log = Join-Path $bin 'package.log'
     # cmd does the redirection: the log gets the tools' own bytes, and stderr isn't an error
-    cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler $gameCode -DRECOMP_GAMES=$game -DRECOMP_APP_NAME= -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+    cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler $gameCode -DRECOMP_GAMES=$game -DRECOMP_APP_NAME= -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
     if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += $game; continue }
     $pkg = Join-Path $PSScriptRoot 'package.ps1'
     if ($Publish) {
@@ -125,7 +135,7 @@ if ($Publish -and $Hub) {
     "== hub ($($hubGames -join ', ')) -> $publishDir\RecompArch"
     New-Item -ItemType Directory -Force $bin | Out-Null
     $log = Join-Path $bin 'package.log'
-    cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler -DRECOMP_BUILD_GAME_CODE=OFF `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+    cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler -DRECOMP_BUILD_GAME_CODE=OFF `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
     if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
     else {
         & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'package.ps1') -App RecompArch -From (Join-Path $bin 'out') -Kit -DistDir $publishDir

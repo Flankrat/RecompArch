@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <utility>
 
 namespace
 {
@@ -19,6 +20,7 @@ std::filesystem::path s_data;
 bool s_paused = false, s_stopping = false;
 std::string s_embed;          // the shared block's name (inside the hub's window; "": its own window)
 int s_fullscreenRequest = -1;
+bool s_leftEmbed = false;     // the game said it plays in its own window after all (HubGame_TakeLeftEmbed)
 bool s_onTop = false;         // the game's Keep window on top (inside the hub: the hub's window)
 int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller (-1: no adapter open)
 std::string s_status, s_scan, s_lastEnd;
@@ -35,6 +37,13 @@ void Handle(const std::string& line)
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';
+        // the game draws with a backend that can't draw into this window (platform/embed.h
+        // Embed_Leave): it plays in a window of its own
+        else if (rest == "embed 0" && !s_embed.empty())
+        {
+            s_embed.clear();
+            s_leftEmbed = true;
+        }
         else if (rest.rfind("gcadapter ", 0) == 0)
         {
             int open = 0, mask = 0;
@@ -74,6 +83,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
             if (e > a) args.emplace_back(a, e);
         }
     s_embed = embed;
+    s_leftEmbed = false;
     s_fullscreenRequest = -1;
     s_onTop = false;
     s_adapterPorts = -1;
@@ -156,6 +166,7 @@ const std::string& HubGame_ScanMessage() { return s_scan; }
 const std::string& HubGame_LastEnd() { return s_lastEnd; }
 
 bool HubGame_Embedded() { return s_child && !s_embed.empty(); }
+bool HubGame_TakeLeftEmbed() { return std::exchange(s_leftEmbed, false); }
 bool HubGame_OnTop() { return HubGame_Embedded() && s_onTop; }
 int HubGame_AdapterPorts() { return s_child ? s_adapterPorts : -1; }
 

@@ -99,11 +99,11 @@ and licence header instead.
 | [sentry-native](https://github.com/getsentry/sentry-native) | sending crash reports the player chose to send (no crash backend, no automatic sessions) | MIT |
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
-| [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux) | shader compilation | LGPL-2.1-or-later |
+| [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 1.19 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
 | [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later, used here under GPL-2.0-only |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |
 | [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games | LGPL-2.1-or-later |
-| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (Linux build) | headers | MIT option of their dual licence |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
 
 The Android app (`android/`) also has these, from Google's Maven repository:
 

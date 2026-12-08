@@ -32,6 +32,10 @@ const std::string& HubGame_ScanMessage();
 const std::string& HubGame_LastEnd();
 // A game plays inside the hub's window (drawn through shared textures)
 bool HubGame_Embedded();
+// The game was started inside the hub's window but plays in its own after all (its backend,
+// Vulkan or OpenGL, can't draw there: platform/embed.h Embed_Leave), once: the hub lets go of
+// the shared textures it made for it
+bool HubGame_TakeLeftEmbed();
 // The game asked for fullscreen on (1) or off (0) since the last call (-1: no), when inside
 // the hub's window (its F11 / Alt+Enter / the setting: the hub's window goes fullscreen)
 int HubGame_TakeFullscreenRequest();

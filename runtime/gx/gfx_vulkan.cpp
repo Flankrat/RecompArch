@@ -30,7 +30,6 @@
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
-#include <vkd3d_shader.h>
 
 #include <algorithm>
 #include <cmath>
@@ -42,7 +41,6 @@
 #include <condition_variable>
 #include <deque>
 #include <unordered_set>
-#include <strings.h>
 #include <format>
 #include <functional>
 #include <map>
@@ -52,7 +50,9 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 
 // ------------------------------------------------------------ Vulkan functions (loaded at run time)
 #define VK_GLOBAL_FUNCS(X) X(vkCreateInstance) X(vkEnumerateInstanceExtensionProperties) X(vkEnumerateInstanceVersion)
@@ -1047,11 +1047,21 @@ bool PipelineCacheValid(const std::vector<uint8_t>& d)
 // pipeline cache read from disk, and none written back (the one there stays as it was)
 static bool ColdShaders() { const char* c = getenv("RECOMP_COLD_SHADERS"); return c && *c == '1'; }
 
+// fopen for a path (Windows: its wide name, so folders with any characters work)
+static FILE* OpenPath(const std::filesystem::path& p, const char* mode)
+{
+#ifdef _WIN32
+    return _wfopen(p.c_str(), std::wstring(mode, mode + strlen(mode)).c_str());
+#else
+    return fopen(p.c_str(), mode);
+#endif
+}
+
 void CreatePipelineCache()
 {
     std::vector<uint8_t> data;
     if (ColdShaders()) LOG_INFO("Vulkan: RECOMP_COLD_SHADERS: the pipeline cache on disk is left out");
-    else if (FILE* f = fopen(PipelineCachePath().c_str(), "rb"))
+    else if (FILE* f = OpenPath(PipelineCachePath(), "rb"))
     {
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
@@ -1098,7 +1108,7 @@ void SavePipelineCacheIfDue()
         tmp += ".tmp";
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
-        if (FILE* f = fopen(tmp.c_str(), "wb"))
+        if (FILE* f = OpenPath(tmp, "wb"))
         {
             bool ok = fwrite(data->data(), 1, data->size(), f) == data->size();
             ok = fclose(f) == 0 && ok;
@@ -2168,15 +2178,21 @@ bool Gfx_Init()
 // Its own function pointers: a running device's stay as they are.
 bool Probe(std::string& why)
 {
-#ifdef __ANDROID__
+    // (the shaders go through vkd3d-shader: Windows loads it, gx/vkd3d_util.h)
+    if (!Vkd3d_Load(why)) return false;
+#if defined(_WIN32)
+    // (the window's loader, vulkan-1.dll: on Windows it needs no window to be loaded)
+    auto gipa = (PFN_vkGetInstanceProcAddr)Window_VulkanGetInstanceProcAddr();
+#elif defined(__ANDROID__)
     static void* lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    auto gipa = lib ? (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr") : nullptr;
 #else
     static void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-#endif
     auto gipa = lib ? (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr") : nullptr;
+#endif
     if (!gipa)
     {
-        why = "no Vulkan driver (libvulkan)";
+        why = "no Vulkan driver (the Vulkan loader)";
         return false;
     }
     auto enumVersion = (PFN_vkEnumerateInstanceVersion)gipa(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
