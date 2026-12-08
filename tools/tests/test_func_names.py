@@ -44,5 +44,30 @@ class FuncNamesTest(unittest.TestCase):
         self.assertIn('{ 0x80003100u, 0x80003104u, "f" }', ''.join(m))
 
 
+class NamesStayOutOfCodeTest(unittest.TestCase):
+    """A function's name goes into a comment and the crash-report table, never into its C++
+    name (fn_<address>): a renamed function then changes one file, not every file calling it."""
+
+    def test_display_name_order(self):
+        self.assertEqual(recomp.display_name({'name': 'strcpy', 'sym': 's', 'sig': 'x'}), 'strcpy')
+        self.assertEqual(recomp.display_name({'sym': 'memcpy', 'sig': 'x'}), 'memcpy')
+        self.assertEqual(recomp.display_name({'sig': 'VISetBlack \tvi.a vi.o'}), 'VISetBlack')
+        self.assertIsNone(recomp.display_name({'start': 0x80003100}))
+
+    def test_name_is_a_one_line_comment(self):
+        text = recomp.Generator.func_text('fn_803FA280', 'strcpy', frozenset(), ['', '\tctx.r[3] = 0;'])
+        self.assertTrue(text.startswith('// strcpy\nPPC_GEN_FUNC(fn_803FA280) {'))
+        text = recomp.Generator.func_text('fn_803FA280', 'a\nb', frozenset(), [''])
+        self.assertTrue(text.startswith('// a b\nPPC_GEN_FUNC(fn_803FA280) {'))
+
+    def test_group_names_carry_no_names(self):
+        # the generator's naming code: every group name is fn_[<ns>_[<module>_]]<address>
+        src = open(recomp.__file__, encoding='utf-8').read()
+        names = [ln.strip() for ln in src.splitlines() if 'self.groups.append((f\'fn_' in ln]
+        self.assertEqual(len(names), 3)
+        for ln in names:
+            self.assertRegex(ln, r"""08X\}',""")
+
+
 if __name__ == '__main__':
     unittest.main()

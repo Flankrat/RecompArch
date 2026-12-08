@@ -664,7 +664,7 @@ class FuncGen:
         entries.append('\n'.join(self.out))
         # label positions as entry indices (the label goes before that entry)
         labels = frozenset(1 + (t - self.start) // 4 for t in self.labels)
-        return Body(self.f.get('name'), labels, entries)
+        return Body(display_name(self.f), labels, entries)   # (the name: a comment above the code)
 
     def inserted(self, a):
         """Emit a Gecko C2 code in place of the instruction at a (the real code handler writes
@@ -1465,11 +1465,7 @@ def func_names(m, var, funcs):
     experimental one, still has its SDK functions named), sorted by start, and returns its
     initializer ("var, count", or "nullptr, 0" when none has a name). The program puts these
     names in crash and hang reports (runtime/cpu/cpu.cpp)."""
-    def name(f):
-        sig = (f.get('sig') or '').split()   # 'VISetBlack \tvi.a vi.o' -> 'VISetBlack'
-        return f.get('name') or f.get('sym') or (sig[0] if sig else None)
-
-    named = sorted((f['start'], f.get('end') or f['start'] + 4, name(f)) for f in funcs if name(f))
+    named = sorted((f['start'], f.get('end') or f['start'] + 4, display_name(f)) for f in funcs if display_name(f))
     if not named:
         return 'nullptr, 0'
     m.append(f'static const PPCFuncName {var}[] = {{\n')
@@ -1802,16 +1798,20 @@ class RelModuleUnit(ModuleUnit):
         return t
 
 
-def name_suffix(f):
-    """"_<name>" for a function's generated C++ name when it has one (a decompilation's
-    symbol, tools/dtk_symbols.py; the disc's symbol table; Dolphin's SDK signatures), so crash
-    reports and debuggers show fn_803FA280_strcpy instead of fn_803FA280. Made a C identifier
-    and kept short (CodeWarrior's mangled C++ names can be long)."""
-    n = f.get('name') or f.get('sig')
-    if not n:
-        return ''
-    s = re.sub(r'[^0-9A-Za-z_]+', '_', n).strip('_')
-    return '_' + s[:60] if s else ''
+def display_name(f):
+    """A function's name for people (functions.json entry): a decompilation's or the disc's
+    symbol ("name", tools/dtk_symbols.py, symbol maps), else "sym", else the SDK name Dolphin's
+    signature database gave it ("sig": 'VISetBlack \tvi.a vi.o' -> 'VISetBlack'); None if none.
+
+    It goes into the crash reports' name table (func_names) and into a comment above the
+    function's code, never into its C++ name: that is fn_<address> alone. A name in the C++
+    name (fn_803FA280_strcpy, as before) is written wherever the function is called, so a
+    name that changed (a better symbol map, another signature match) changed every file that
+    calls it, which is nearly all of them, and the whole game compiled again for a name. LEGO
+    Indiana Jones 2 and Pikmin had thousands of functions renamed that way between two builds
+    of the same recipe. Now a new name changes one comment and one table."""
+    sig = (f.get('sig') or '').split()
+    return f.get('name') or f.get('sym') or (sig[0] if sig else None)
 
 
 def release_bodies(args):
@@ -1826,7 +1826,7 @@ def release_bodies(args):
 LIT = re.compile(r'(?<![\w])0x[0-9A-F]+(?:ull|u)?')
 # a recompiled function's name in the generated code (every one starts with fn_)
 FN_NAME = re.compile(r'\bfn_\w+')
-# its base: up to its address, without a "_<name>" (fn_rsbe01_sora_melee_80001234)
+# its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
 FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
 # a file boundary after about 1 function in CHUNK_SPREAD, once a file is half full
 # (Generator.write); with functions of ~50 lines that closes a file at about per_file
@@ -1905,16 +1905,16 @@ class Generator:
                 if f['start'] in p:
                     g[k] = p[f['start']]
                     taken[k].add(g[k])
-            self.groups.append((f'fn_{f["start"]:08X}{name_suffix(f)}', g))
+            self.groups.append((f'fn_{f["start"]:08X}', g))
         for k, rel in enumerate(self.rels[1:], 1):
             for f in rel.funcs:
                 if f['start'] not in taken[k]:
-                    self.groups.append((f'fn_{rel.region.ns}_{f["start"]:08X}{name_suffix(f)}', {k: f['start']}))
+                    self.groups.append((f'fn_{rel.region.ns}_{f["start"]:08X}', {k: f['start']}))
         # modules: one group per function, named after its release and module
         for k, rel in enumerate(self.rels):
             for m in rel.mods:
                 for f in m.funcs:
-                    self.groups.append((f'fn_{rel.region.ns}_{m.cname}_{f["start"]:08X}{name_suffix(f)}',
+                    self.groups.append((f'fn_{rel.region.ns}_{m.cname}_{f["start"]:08X}',
                                         {k: (m.idx, f['start'])}))
         for name, g in self.groups:
             for k, a in g.items():
@@ -2088,6 +2088,7 @@ class Generator:
 
     @staticmethod
     def func_text(name, comment, labels, entries):
+        comment = ' '.join(comment.split()) if comment else ''   # (one line: a symbol can hold anything)
         lines = [(f'// {comment}\n' if comment else '') + f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();']
         for i, e in enumerate(entries):
             if i in labels:

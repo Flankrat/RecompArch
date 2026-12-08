@@ -473,8 +473,9 @@ Where the picture comes from:
      allows copying addresses (CC0 does), then
      `python tools/dtk_symbols.py import <its config/<ID> folder> recipes/<console>/<game>/symbols <install>`
      and set `"symbols": "symbols"` in `recipe.json`. Its function starts become analysis
-     roots (main.dol and every `.rel` module whose file matches) and its names go into the
-     generated code and crash reports (`fn_803FA280_strcpy`). Only addresses and names are
+     roots (main.dol and every `.rel` module whose file matches) and its names go into crash
+     reports and a comment above each function's generated code (`// strcpy` over
+     `fn_803FA280`; the C++ names stay `fn_<address>`, so a renamed function recompiles one file). Only addresses and names are
      kept, never code; a file whose sections or hash don't match is skipped;
    - automatic: symbol maps (`tools/symbol_maps.py`). A `.map` on the disc (`files/**/*.map`;
      many retail discs shipped the linker's map), in the recipe's symbol folder (licence
