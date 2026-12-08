@@ -433,6 +433,9 @@ void AfterBuilds(State& st)
     if (kGameCount > 1)
     {
         LOG_INFO("launcher: games built; reading the games again");
+        // the hub had loaded the old builds to look at them (Region_Select): it kept using
+        // them, so a game just built still said "built by an older version of this program"
+        GameDll_ForgetLoaded();
         LocalGames_Rescan();   // (an experimental game's recipe and icon come with its build)
         Rescan(st);
         return;
@@ -494,7 +497,10 @@ void PollBuild(State& st)
             LOG_INFO("launcher: {}", b.message);
             AfterBuilds(st);
         }
-        st.buildResult = b.message;
+        // (only a failure: "The build didn't work: <why>". It was set after a build that
+        // worked too, which showed "The build didn't work: Built the game's code in 188 s"
+        // once the hub stopped starting again after a build)
+        st.buildResult = b.ok ? std::string() : b.message;
         // a build that failed (not one the player canceled): a report about it, offered with
         // Send under Reports, so nobody has to find the build's log to tell us
         if (!b.ok && b.message != "Canceled.")

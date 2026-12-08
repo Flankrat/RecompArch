@@ -233,15 +233,54 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     return m->codes;
 }
 
+void GameDll_ForgetLoaded()
+{
+    // (the old libraries stay mapped: a pointer into one may still be around somewhere, and
+    // a build renamed their files aside, build_game_dll.py, so the new one loads by the same path)
+    s_loaded.clear();
+    s_current = nullptr;
+    s_currentPath.clear();
+    s_currentGame = nullptr;
+}
+
+std::vector<std::string> GameDll_ExpectedStamp(const GameInfo& game)
+{
+    for (const CodeStamp* s = g_codeStamps; s->game; s++)
+        if (!std::strcmp(s->game, game.id)) return { s->stamp };
+    // an experimental game: its recipe was made on this PC, so only the scripts' part of its
+    // stamp is known here (tools/code_stamp.py tools_part, the "*" row): "gen:<that>." and
+    // the library part. Before, the program had no stamp for these games at all: an update
+    // with new scripts offered only the built-in games for building again (the user's
+    // brother's Build all listed 4 games).
+    if (game.experimental)
+        for (const CodeStamp* s = g_codeStamps; s->game; s++)
+            if (!std::strcmp(s->game, "*"))
+            {
+                std::string st = s->stamp;   // "gen:<tools> lib:<lib>"
+                size_t sp = st.find(' ');
+                if (sp == std::string::npos) return {};
+                return { st.substr(0, sp) + ".", st.substr(sp) };
+            }
+    return {};
+}
+
+bool GameDll_StampOutdated(const GameInfo& game, const char* stamp)
+{
+    std::vector<std::string> want = GameDll_ExpectedStamp(game);
+    if (want.empty()) return false;   // this program has no stamp for it
+    if (!stamp) return true;
+    std::string have = stamp;
+    for (const std::string& part : want)
+        if (have.find(part) == std::string::npos) return true;
+    return false;
+}
+
 bool GameDll_Outdated(const GameInfo& game)
 {
     // the library in use, if it is this game's
     auto it = s_loaded.find(s_currentPath);
     if (it == s_loaded.end() || s_currentGame != &game) return false;
-    for (const CodeStamp* s = g_codeStamps; s->game; s++)
-        if (!std::strcmp(s->game, game.id))
-            return !it->second->codeStamp || std::strcmp(s->stamp, it->second->codeStamp) != 0;
-    return false;   // this program has no stamp for it
+    return GameDll_StampOutdated(game, it->second->codeStamp);
 }
 
 uint32_t* GameDll_CallCounts() { return s_current ? s_current->callCounts : nullptr; }

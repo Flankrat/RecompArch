@@ -18,9 +18,6 @@
 
 namespace fs = std::filesystem;
 
-struct CodeStamp { const char* game; const char* stamp; };
-extern const CodeStamp g_codeStamps[];   // (generated: code_stamps.cpp, tools/code_stamp.py --cpp)
-
 namespace
 {
 std::mutex s_lock;
@@ -37,13 +34,6 @@ InstallResult s_installResult = InstallResult::Ok;
 std::string s_installError;
 fs::path s_installedTo;
 
-// The stamp this program expects in the game's library, or null when it has none for it
-const char* ExpectedStamp(const GameInfo& game)
-{
-    for (const CodeStamp* s = g_codeStamps; s->game; s++)
-        if (!std::strcmp(s->game, game.id)) return s->stamp;
-    return nullptr;
-}
 
 // Whether the library file holds this text (its stamp is a string in it: build_game_dll.py
 // compiles "gen:<hash> lib:<hash>" into it), read in blocks without loading the library
@@ -169,10 +159,15 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         item.data = data;
         if (!fs::exists(plain, ec) && !fs::exists(lib, ec)) item.reason = "Not built yet";
         else if (!mods.empty() && !fs::exists(lib, ec)) item.reason = "Not built with its code mods";
-        else if (const char* stamp = ExpectedStamp(game))
+        // an experimental game whose recipe an older SDK search made (game_build.h): its
+        // build makes the recipe again first
+        else if (GameBuild_RecipeOutdated(game)) item.reason = "Built by an older version";
+        else if (std::vector<std::string> want = GameDll_ExpectedStamp(game); !want.empty())
         {
+            // (an experimental game: the scripts' and the library's part of its stamp, '\n'
+            // between them; FileHas looks for each)
             item.stampFile = fs::exists(lib, ec) ? lib : plain;
-            item.stamp = stamp;
+            for (const std::string& part : want) item.stamp += (item.stamp.empty() ? "" : "\n") + part;
         }
         else continue;
         out.push_back(item);
@@ -184,7 +179,17 @@ void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items)
 {
     std::erase_if(items, [](BuildQueueItem& it) {
         if (it.stampFile.empty()) return false;
-        if (FileHas(it.stampFile, it.stamp)) return true;   // (built from this program's scripts)
+        // (built from this program's scripts: every part of the stamp is in the file)
+        bool all = true;
+        size_t from = 0;
+        while (all && from <= it.stamp.size())
+        {
+            size_t nl = it.stamp.find('\n', from);
+            if (nl == std::string::npos) nl = it.stamp.size();
+            all = FileHas(it.stampFile, it.stamp.substr(from, nl - from));
+            from = nl + 1;
+        }
+        if (all) return true;
         it.reason = "Built by an older version";
         return false;
     });

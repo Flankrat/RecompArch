@@ -34,6 +34,16 @@ bool GameDll_RemoveOtherBuilds(const GameInfo& game, std::string& error);
 // headers than this program (tools/code_stamp.py): it still runs, and the launcher offers to
 // build it again. False when it isn't loaded or this program was built without stamps.
 bool GameDll_Outdated(const GameInfo& game);
+// The parts a library of this game built from this program's sources has in its stamp (all
+// of them: one whole stamp for a built-in game, the scripts' and the library's part for an
+// experimental one); empty when the program doesn't know (tools/code_stamp.py)
+std::vector<std::string> GameDll_ExpectedStamp(const GameInfo& game);
+// Whether a library with this stamp was made from other sources than this program
+bool GameDll_StampOutdated(const GameInfo& game, const char* stamp);
+// The hub after a build: the libraries it loaded to look at the games are forgotten, so the
+// next look loads the new build (its code stamp), not the one from before the build. Nothing
+// may be running from them (the hub plays games in programs of their own).
+void GameDll_ForgetLoaded();
 // The call counters of the library in use (PPC_CALL_COUNTS of them), or nullptr when it
 // wasn't built with tools/build_game_dll.py --call-counts (the TAS "calls" command)
 uint32_t* GameDll_CallCounts();
