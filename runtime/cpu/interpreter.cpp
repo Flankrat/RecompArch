@@ -160,7 +160,7 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
         switch (op)
         {
         case 3: ppc_trap(ctx, base, pc, rd, ctx.r[ra], (uint32_t)SExt16(w)); break;
-        case 7: ctx.r[rd] = (uint32_t)((int32_t)ctx.r[ra] * SExt16(w)); break;
+        case 7: ctx.r[rd] = ctx.r[ra] * (uint32_t)SExt16(w); break;   // (mulli: unsigned, no signed overflow)
         case 8: { uint64_t t = (uint64_t)(uint32_t)~ctx.r[ra] + (uint32_t)SExt16(w) + 1; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
         case 10: PPC_CMPU((w >> 23) & 7, ctx.r[ra], w & 0xFFFF); break;
         case 11: PPC_CMPS((w >> 23) & 7, (int32_t)ctx.r[ra], SExt16(w)); break;
@@ -303,14 +303,14 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
             case 11: ctx.r[rd] = (uint32_t)(((uint64_t)A * B) >> 32); break;
             case 40: ctx.r[rd] = B - A; break;
             case 75: ctx.r[rd] = (uint32_t)(((int64_t)(int32_t)A * (int32_t)B) >> 32); break;
-            case 104: ctx.r[rd] = (uint32_t)-(int32_t)A; break;
+            case 104: ctx.r[rd] = 0u - A; break;   // (neg)
             case 136: { uint64_t t = (uint64_t)(uint32_t)~A + B + ctx.xer_ca; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
             case 138: { uint64_t t = (uint64_t)A + B + ctx.xer_ca; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
             case 200: { uint64_t t = (uint64_t)(uint32_t)~A + ctx.xer_ca; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
             case 202: { uint64_t t = (uint64_t)A + ctx.xer_ca; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
             case 232: { uint64_t t = (uint64_t)(uint32_t)~A + ctx.xer_ca + 0xFFFFFFFFull; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
             case 234: { uint64_t t = (uint64_t)A + ctx.xer_ca + 0xFFFFFFFFull; ctx.r[rd] = (uint32_t)t; ctx.xer_ca = (uint8_t)(t >> 32); break; }
-            case 235: ctx.r[rd] = (uint32_t)((int32_t)A * (int32_t)B); break;
+            case 235: ctx.r[rd] = A * B; break;   // (mullw: low 32 bits, unsigned)
             case 266: ctx.r[rd] = A + B; break;
             case 459: ctx.r[rd] = ppc_divwu(A, B); break;
             case 491: ctx.r[rd] = ppc_divw(A, B); break;

@@ -67,9 +67,13 @@ class Analyzer:
         # for a call, each mflr target became a function of its own, and its return ran into
         # the data after the bl (an illegal instruction). {bl address: target}.
         self.getpc = find_getpc(self.words)
+        # (its inline data isn't code: a data word there that reads as a bl names no function)
+        gap = set()
+        for b, t in self.getpc.items():
+            gap.update(range(b + 4, t, 4))
         # every bl target
         for a, w in self.words.items():
-            if (w >> 26) == 18 and (w & 1):
+            if (w >> 26) == 18 and (w & 1) and a not in gap:
                 ins = decode(w)
                 t = branch_target(a, ins)
                 if t in self.words and t != a + 4 and a not in self.getpc:
@@ -240,8 +244,9 @@ class Analyzer:
 
 
 # Bumped when the analysis finds different function bounds than before, so existing builds
-# analyse again (tools/build_generated.py): 2 = the get-PC idiom (find_getpc)
-VERSION = 2
+# analyse again (tools/build_generated.py): 2 = the get-PC idiom (find_getpc); 3 = its inline
+# data isn't read for branch targets (cross_targets)
+VERSION = 3
 
 GETPC_MAX = 0x400   # how far a get-PC bl may jump over its inline data
 
@@ -281,8 +286,18 @@ def cross_targets(an, funcs):
     """Branch targets that land inside a different function (not at its start)."""
     starts = [f.start for f in funcs]
     new = set()
+    # the inline data a get-PC bl jumps over (find_getpc) isn't code: a data word that reads
+    # as a branch made its "target" a function start. Shaun White's 802B05FC (4229D5E5, after
+    # "bl 802B0604") read as bcl to 802ADBE0, which split fn_802ADB70 in the middle of its own
+    # get-PC data; its "bl 802ADBE8" then went into another function, the interpreter ran it,
+    # and the protection code it guards ended in a jump to fffffff0.
+    data = set()
+    for b, t in an.getpc.items():
+        data.update(range(b + 4, t, 4))
     for f in funcs:
         for a in range(f.start, f.end, 4):
+            if a in data:
+                continue
             ins = decode(an.words[a])
             ts = []
             if ins.op in ('b', 'bc'):

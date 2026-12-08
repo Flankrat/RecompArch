@@ -437,9 +437,17 @@ class FuncGen:
             call = f'PPC_CALL_INDIRECT({self.pc(target)});'
         if self.local_rets:
             # LR may have been set to a return point in this function (find_local_routines:
-            # "mtlr; b" into a routine that is a function of its own): its blr comes back there
-            back = ''.join(f'if (lr_ == {self.pc(r)}) goto {self.lname(r)}; ' for r in sorted(self.local_rets))
-            return f'{{ const uint32_t lr_ = ctx.lr; {call} {back}return; }}'
+            # "mtlr; b" into a routine that is a function of its own): its blr comes back there.
+            # Where it went back to is the LR its blr used, which is still in ctx.lr after the
+            # call (blr leaves LR as it is), not the LR before the call: a routine that sets
+            # its own return (it saved the caller's LR and restores it) goes back to the caller.
+            # Shaun White's protection (fn_80022CE0) branched to its "checksum good" routine
+            # with LR still at a get-PC bl's return point (80022D44); the routine returned to
+            # the real caller, but the LR from before the call sent the code on at 80022D44,
+            # into the data after that bl, and a checksum loop with the caller's r31 as its
+            # length read past the end of RAM (fault at 0x88000000).
+            back = ''.join(f'if (ctx.lr == {self.pc(r)}) goto {self.lname(r)}; ' for r in sorted(self.local_rets))
+            return f'{{ {call} {back}return; }}'
         return f'{{ {call} return; }}'
 
     def pc(self, x):
@@ -913,7 +921,8 @@ class FuncGen:
             e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + {h(i.simm)}u + 1; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
             return False
         if op == 'mulli':
-            e(f'{R(d)} = (uint32_t)((int32_t){R(A)} * {i.simm});')
+            # (unsigned: the low 32 bits are the same, and a signed overflow is undefined in C++)
+            e(f'{R(d)} = (uint32_t)({R(A)} * (uint32_t){i.simm});')
             return False
         if op in ('cmpi', 'cmpli', 'cmp', 'cmpl'):
             f_ = i.crfd
@@ -978,9 +987,9 @@ class FuncGen:
             elif op == 'subfme':
                 e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + ctx.xer_ca + 0xFFFFFFFFull; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
             elif op == 'neg':
-                e(f'{R(d)} = (uint32_t)(-(int32_t){R(A)});')
+                e(f'{R(d)} = (uint32_t)(0u - {R(A)});')   # (0x80000000 stays itself, no signed overflow)
             elif op == 'mullw':
-                e(f'{R(d)} = (uint32_t)((int32_t){R(A)} * (int32_t){R(B)});')
+                e(f'{R(d)} = (uint32_t)({R(A)} * {R(B)});')   # (low 32 bits: unsigned, no signed overflow)
             elif op == 'mulhw':
                 e(f'{R(d)} = (uint32_t)(((int64_t)(int32_t){R(A)} * (int64_t)(int32_t){R(B)}) >> 32);')
             elif op == 'mulhwu':
