@@ -391,7 +391,8 @@ void GameBuild_Cancel()
 // VIGetRetraceCount and PADControlMotor, Star Wars Rogue Squadron II froze at mission start
 // with a VI register reader under the frame-count hook). Keep the two
 // equal: tools/build_game_code.py remakes an experimental recipe older than sdk_find.VERSION.
-static constexpr int kSdkFinderVersion = 8;
+// (9: OSFatal by its shape: Xenoblade Chronicles got a Shift-JIS font converter by position)
+static constexpr int kSdkFinderVersion = 9;
 
 bool GameBuild_RecipeOutdated(const GameInfo& game)
 {

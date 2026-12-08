@@ -135,12 +135,39 @@ def shifts_by_first_arg(tgt, a):
     return False
 
 
+LI_R3 = 0x38600000   # addi r3,r0,0 ("li r3,0"); | n for li r3,n
+
+
+def is_bl(w):
+    """Whether w is a relative bl (branch with link, not absolute)."""
+    return w >> 26 == 18 and w & 1 and not w & 2
+
+
+def stops_the_machine(tgt, a):
+    """Whether the function has OSFatal's start-up of the screen and sound it stops on, in
+    every SDK the references have: __OSUnmaskInterrupts(0x80), VISetBlack(1), VIFlush(),
+    AIRegisterDMACallback(0) twice, one call after the other (li r3,0x80; bl; li r3,1; bl; bl;
+    li r3,0; bl; li r3,0; bl). Xenoblade Chronicles' OSFatal has a reference's code but sits
+    elsewhere, and the position votes named a Shift-JIS font converter OSFatal: the runtime's
+    OSFatal then ran it, saying its arguments weren't colours and a message."""
+    ws = tgt.words(a)
+    for i in range(len(ws) - 8):
+        if ws[i] == LI_R3 | 0x80 and is_bl(ws[i + 1]) and ws[i + 2] == LI_R3 | 1 and is_bl(ws[i + 3]) \
+                and is_bl(ws[i + 4]) and ws[i + 5] == LI_R3 and is_bl(ws[i + 6]) and ws[i + 7] == LI_R3 \
+                and is_bl(ws[i + 8]):
+            return True
+    return False
+
+
 SHAPES = {
     'VIGetRetraceCount': lambda tgt, a: retrace_getter_off(tgt, a) is not None,
     'PADControlMotor': shifts_by_first_arg,
+    'OSFatal': stops_the_machine,
 }
 # the one "lwz r3,d(r13); blr" whose d the game adds 1 to: as sure as a signature
 RETRACE_EV = '+returns the count the retrace interrupt adds 1 to'
+# the one function with OSFatal's shape (stops_the_machine): as sure as a signature
+FATAL_EV = '+the one function that blanks the screen and stops the sound as OSFatal'
 
 
 # libraries a game may not link at all: (group prefix, the console that has it)
@@ -159,9 +186,11 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # 8: code shapes (SHAPES): VIGetRetraceCount is "lwz r3,d(r13); blr" and the getter of the count
 # the retrace interrupt adds 1 to, PADControlMotor shifts the channel bit by its first argument
 # (Melee's and Rogue Leader's places differ from the newer SDKs' the references have)
+# 9: OSFatal's shape (stops_the_machine): the one function that blanks the screen and stops
+# the sound as it does (Xenoblade Chronicles got a Shift-JIS font converter by position)
 # (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
 # experimental game again when its recipe is older; raise both together)
-VERSION = 8
+VERSION = 9
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -607,6 +636,10 @@ def find_func(name, tgt, refs, known=None):
         getters = [f['start'] for f in tgt.funcs if retrace_getter_off(tgt, f['start']) in counted]
         if len(getters) == 1:
             vote(getters[0], RETRACE_EV)
+    if name == 'OSFatal':
+        fatal = [f['start'] for f in tgt.funcs if stops_the_machine(tgt, f['start'])]
+        if len(fatal) == 1:
+            vote(fatal[0], FATAL_EV)
     # a newer SDK's function can print its name from a helper it calls (Brawl's WPADInit at
     # 80218D00 calls the 80218AF0 that prints "WPADInit()\n"): when another candidate calls
     # the function that names itself, that one only does part of the work, so the vote goes
@@ -706,7 +739,7 @@ def decide(votes):
     # what a function calls (KPAD_READ_EV) and WPADControlLed's place (BETWEEN_MOTOR_EV) are as
     # sure as a signature; KPAD_STATUS_EV outweighs "same code" (a one-branch stub's code is
     # the same as every other stub's)
-    score = {a: sum((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV, RETRACE_EV) else 3)
+    score = {a: sum((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV, RETRACE_EV, FATAL_EV) else 3)
                     if e.startswith('+') else 1 for e in ev)
              for a, ev in votes.items()}
     best = max(votes, key=lambda a: (score[a], -a))
@@ -730,6 +763,8 @@ def summarize(ev):
         parts.append(BETWEEN_MOTOR_EV[1:])
     if RETRACE_EV in ev:
         parts.append(RETRACE_EV[1:])
+    if FATAL_EV in ev:
+        parts.append(FATAL_EV[1:])
     if '+signature' in ev:
         parts.append('signature')
     if KPAD_READ_EV in ev:
@@ -762,7 +797,7 @@ def is_sure(name, addr, votes, required):
     if addr is None:
         return False
     ev = votes[addr]
-    if any(e in ('+signature', KPAD_READ_EV, KPAD_STATUS_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV, RETRACE_EV) or 'same code' in e
+    if any(e in ('+signature', KPAD_READ_EV, KPAD_STATUS_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV, RETRACE_EV, FATAL_EV) or 'same code' in e
            for e in ev if e.startswith('+')):
         return True
     games = lambda es: {e.rsplit(' as in ', 1)[1].split(' ')[0] for e in es if ' as in ' in e}
