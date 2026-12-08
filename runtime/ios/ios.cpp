@@ -7,6 +7,7 @@
 #include "../log.h"
 #include "../kernel/threads.h"
 #include "usb/usb_compat.h"
+#include "../cpu/cpu.h"
 
 #include <deque>
 #include <format>
@@ -199,7 +200,7 @@ static void ExecuteRequest(uint32_t addr)
     if (trace && r.cmd != IPC_CMD_OPEN)
     {
         static const char* kCmd[] = { "?", "open", "close", "read", "write", "seek", "ioctl", "ioctlv" };
-        LOG_INFO("IOS trace: {} {} ({}) {:x} -> {}{}", r.cmd < 8 ? kCmd[r.cmd] : "?", r.fd, dev ? dev->Name() : std::string("-"),
+        LOG_INFO("IOS trace: {:08x} {} {} ({}) {:x} -> {}{}", addr, r.cmd < 8 ? kCmd[r.cmd] : "?", r.fd, dev ? dev->Name() : std::string("-"),
                  r.cmd == IPC_CMD_IOCTL || r.cmd == IPC_CMD_IOCTLV ? r.ioctl : (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE ? Read32(a + 0x10) : 0),
                  reply.value, reply.pending ? " (later)" : "");
         if (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE)   // (the buffer: where, and how it starts)
@@ -249,6 +250,8 @@ static void OnReply(uint64_t addr, int64_t)
 
 void IOS_EnqueueRequest(uint32_t addr)
 {
+    static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+    if (trace) LOG_INFO("IOS trace: request {:08x} at tb {}", addr, Timebase_Now());
     Sched_ScheduleIn(s_evtEnqueue, 500, addr);
 }
 
@@ -269,6 +272,8 @@ void IOS_UpdateIPC()
     {
         uint32_t addr = s_replyQueue.front();
         s_replyQueue.pop_front();
+        static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+        if (trace) LOG_INFO("IOS trace: reply to {:08x} ({}) at tb {}", addr, (int32_t)Read32(0x80000000 | (addr + 4)), Timebase_Now());
         IPC_GenerateReply(addr);
     }
 }

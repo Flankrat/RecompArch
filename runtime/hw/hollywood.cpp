@@ -98,7 +98,13 @@ void HLW_Write32(uint32_t off, uint32_t v)
 {
     switch (off)
     {
-    case 0x00: s_ppcMsg = v; break;
+    case 0x00:
+    {
+        static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+        if (trace) LOG_INFO("IPC trace: PPC_MSG = {:08x}", v);
+        s_ppcMsg = v;
+        break;
+    }
     case 0x04:
         s_ctrl.ppc(v);
         if (((v >> 2) & 1 && s_ctrl.IY1) || ((v >> 1) & 1 && s_ctrl.IY2))

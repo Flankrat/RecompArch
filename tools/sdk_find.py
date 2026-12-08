@@ -79,9 +79,10 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # 5: WPADControlLed from its place between WPADIsMotorEnabled and WPADSaveConfig
 # 6: WPADGetStatus from what KPADReadCore calls (Super Mario Galaxy 1 and 2 had the stub next
 # to it: KPAD never saw WPAD ready, so the remote did nothing)
+# 7: PADInit no longer required (a guess at it went in: LEGO Indiana Jones 2's IPC allocator)
 # (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
 # experimental game again when its recipe is older; raise both together)
-VERSION = 6
+VERSION = 7
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -785,7 +786,13 @@ def find_all(tgt, refs, console, with_strength=False):
         drop |= {'WPAD', 'KPAD'}
     required = set(REQUIRED)
     if 'PAD' not in drop:
-        required |= {'PADInit', 'PADRead'}
+        # (not PADInit: the runtime's does nothing, so the game's own may as well run, and a
+        # guess is worse than none. LEGO Indiana Jones 2's position hint put "PADInit" on its
+        # IPC request allocator (800103C8, iosAllocAligned(hid, 64, 32)) next to ISFS: the
+        # runtime's PADInit returned 1, every IOS request was made at 0x80000001 over the OS
+        # globals, the second of two disc reads overwrote the first, and the DVD layer spun in
+        # newContext. Found for sure it still goes in.)
+        required |= {'PADRead'}
     if 'WPAD' not in drop:
         required |= {'WPADInit', 'WPADRead', 'KPADReadCore'}
     out = []

@@ -103,6 +103,8 @@ void FlushOrdered()
     {
         OrderedReply o = s_ordered.front();
         s_ordered.pop_front();
+        static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+        if (trace) LOG_INFO("DI trace: reply to request block {:08x} ({}), due tb {}", (unsigned)o.addr, o.value, o.readyTb);
         SendInOrder(o.addr, o.value, o.readyTb);
     }
 }
@@ -155,11 +157,16 @@ IOSReply QueueRead(const IOSRequest& r, uint64_t pos, uint32_t len, bool raw)
         Sched_AddPollHook(DeliverReadCompletions);
         std::thread(ReadWorker).detach();
     }
+    uint64_t readyTb = Timebase_Now() + ReadTicks(len);
     {
         std::lock_guard lk(s_jobMutex);
-        s_jobs.push_back({ r.addr, pos, len, r.outAddr, raw, Timebase_Now() + ReadTicks(len) });
+        s_jobs.push_back({ r.addr, pos, len, r.outAddr, raw, readyTb });
     }
     s_ordered.push_back({ r.addr, DI_SUCCESS, false, 0 });
+    static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
+    if (trace)
+        LOG_INFO("DI trace: read {} bytes at {:x} to {:x} (request block {:08x}, reply due tb {}, {} waiting)", len, pos,
+                 r.outAddr, (unsigned)r.addr, readyTb, s_ordered.size());
     s_jobCv.notify_one();
     IOSReply rep;
     rep.pending = true;
