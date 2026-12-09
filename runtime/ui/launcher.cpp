@@ -552,6 +552,19 @@ void PollBuild(State& st)
         st.build = b;
         if (q.finished)
         {
+            // games whose build failed: a report each (with its build's log), offered under
+            // Reports as for one game's build (PollBuild below). "Build all" offered none, so a
+            // player whose experimental games all failed after v0.1.36 sent a general report
+            // without the reason (Sentry RECOMPARCH-H). At most 3: one cause usually fails them
+            // all, and the program writes only a few reports per session anyway (crash_report.cpp)
+            int offered = 0;
+            for (const BuildQueueItem& it : q.items)
+                if (it.state == BuildQueueItem::State::Failed && offered < 3)
+                    if (const GameRelease* rel = Release_Find(it.releaseId))
+                    {
+                        OfferReport(st, ReportSend_MakeBuildReport(*rel, it.data.string(), it.message));
+                        offered++;
+                    }
             if (kGameCount > 1 && (q.built > 0 || q.installed > 0))
                 AfterBuilds(st);   // (the hub: at once, failures or not; the window still shows them)
             else if (q.built > 0 && q.failed == 0)

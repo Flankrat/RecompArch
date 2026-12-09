@@ -405,8 +405,12 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
         extra += "  layout.txt   where this version of the game keeps its code: addresses, sizes and\n"
                  "               checksums of its functions, so it can be added (no game code)\n";
     }
-    // a build that failed: its log
-    if (std::error_code ec; std::string(kind) == "build" && !s_buildLog.empty() && fs::exists(s_buildLog, ec))
+    // a build that failed: its log. A player's own report about a game gets it too: "rebuilding
+    // isn't working" sent from the game's menu (Sentry RECOMPARCH-H, after "build all" failed
+    // on it) arrived without the build's log, and the reason was only in that log
+    // (the Android app already sends it, MainActivity.kt)
+    if (std::error_code ec; (std::string(kind) == "build" || std::string(kind) == "report") &&
+                            !s_buildLog.empty() && fs::exists(s_buildLog, ec))
     {
         CopyPrivate(s_buildLog, dir / "build.log");
         extra += "  build.log    what building the game's code printed\n";
