@@ -830,6 +830,13 @@ static bool InitDevice()
     // samples per pixel, as many as the backend can (test aid: RECOMP_MSAA=n)
     s_efbSamples = 1;
     uint32_t want = (uint32_t)std::clamp(g_config.msaa, 1, 8);
+    // no more than Dolphin's settings give the game (MSAA = 0 or 1 for the few whose picture
+    // anti-aliasing breaks; main.cpp Video_ApplyGameSettings)
+    if (g_videoConfig.maxMsaa > 0 && want > (uint32_t)g_videoConfig.maxMsaa)
+    {
+        LOG_INFO("GX: anti-aliasing off for this game (as Dolphin's settings for it)");
+        want = (uint32_t)g_videoConfig.maxMsaa;
+    }
     if (const char* m = getenv("RECOMP_MSAA")) want = (uint32_t)std::clamp(atoi(m), 1, 8);
     while (s_efbSamples * 2 <= want && s_efbSamples * 2 <= Gfx_Caps().maxSamples) s_efbSamples *= 2;
     if (want > 1 && s_efbSamples < want) LOG_WARN("GX: {}x anti-aliasing asked for, {}x is the most this GPU can do", want, s_efbSamples);
@@ -878,6 +885,13 @@ void Renderer_Init()
     // per-pixel lighting: decided before any shader is made (the generators read it), so a
     // change applies at the next start (test aid: RECOMP_PIXEL_LIGHTING=0/1)
     g_pixelLighting = g_config.perPixelLighting;
+    // off where Dolphin's settings turn it off for the game (EnablePixelLighting = False:
+    // Resident Evil CODE: Veronica X)
+    if (g_pixelLighting && (g_videoConfig.dolphinFlags & DF_NO_PIXEL_LIGHTING))
+    {
+        g_pixelLighting = false;
+        LOG_INFO("per-pixel lighting off for this game (as Dolphin's settings for it)");
+    }
     if (const char* p = getenv("RECOMP_PIXEL_LIGHTING")) g_pixelLighting = atoi(p) != 0;
     if (g_pixelLighting) LOG_INFO("per-pixel lighting on");
     // anti-aliasing (InitDevice made the EFB with s_efbSamples): MSAA interpolates the pixel
@@ -1777,7 +1791,9 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, boo
     // the game's own anisotropy: 1, 2 or 4 (the fourth setting is none, as Dolphin reads it)
     uint32_t gameAniso = (mode0 >> 19) & 3;
     uint32_t aniso = gameAniso == 1 ? 2 : gameAniso == 2 ? 4 : 1;
-    aniso = std::max<uint32_t>(aniso, (uint32_t)g_config.anisotropy);   // user override
+    // user override, except for a game Dolphin's settings keep at its own (MaxAnisotropy = -1:
+    // Spider-Man: Shattered Dimensions)
+    if (!g_videoConfig.gameAnisotropy) aniso = std::max<uint32_t>(aniso, (uint32_t)g_config.anisotropy);
     d.anisotropy = (uint8_t)std::min(16u, aniso);
     d.lodBias = (float)(int8_t)((mode0 >> 9) & 0xFF) / 32.0f;
     // (the maximum is checked first: a minimum above it is the maximum, as Dolphin reads them)
@@ -3545,6 +3561,11 @@ bool Render_PresentsAtVI()
     return (g_videoConfig.dolphinFlags & DF_NO_IMMEDIATE_XFB) != 0;
 }
 
+// The VI shows each field at the end of its active lines instead of its start (hw/vi.cpp;
+// dolphin_flags.h DF_LATE_XFB_OUTPUT, Dolphin's EarlyXFBOutput = False); only with
+// Render_PresentsAtVI, as in Dolphin, where it changes nothing while copies show at once
+bool Render_LateXfbOutput() { return (g_videoConfig.dolphinFlags & DF_LATE_XFB_OUTPUT) != 0; }
+
 // The texture a display copy to addr goes into: the one already there for the same place and
 // size (made again), else the oldest kept
 static GfxTexture*& XfbCopySlot(uint32_t addr, uint32_t stride, uint32_t w, uint32_t lines)
@@ -3959,7 +3980,18 @@ static void DoEFBCopy()
         }
         EFBPeek_FrameEnd();
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
-        if (!atVI) ShowFrame(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
+        // shown at once; for a game Dolphin's settings cap (CapImmediateXFB: Lost Kingdoms II,
+        // Xenoblade Chronicles) only the first copy of a VI field, as its Presenter::ImmediateSwap
+        bool capped = false;
+        if (!atVI && (g_videoConfig.dolphinFlags & DF_CAP_IMMEDIATE_XFB))
+        {
+            extern uint32_t g_viFieldCount;
+            static uint32_t shownField = ~0u;
+            const uint32_t field = g_viFieldCount;   // (the CPU thread's: a moment stale is fine)
+            capped = field == shownField;
+            shownField = field;
+        }
+        if (!atVI && !capped) ShowFrame(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
         s_frame++;
         PoolCleanup();
         // evict textures and EFB copies unused for ~600 frames so VRAM stays bounded
@@ -4036,8 +4068,10 @@ static void DoEFBCopy()
             Gfx_SetViewport(0, 0, (float)rw, (float)rh);
             Gfx_SetScissor(0, 0, (int)rw, (int)rh);
             DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
-            // stereoscopic 3D: the right eye's copy from its EFB too (as Dolphin's layered copy)
-            if (s_otherEFB.color)
+            // stereoscopic 3D: the right eye's copy from its EFB too (as Dolphin's layered copy);
+            // a depth copy of a game Dolphin's settings give "mono depth" (StereoEFBMonoDepth:
+            // Luigi's Mansion) is the left eye's for both, as its TextureConverterShaderGen
+            if (s_otherEFB.color && !(depthSrc && (g_videoConfig.dolphinFlags & DF_STEREO_MONO_DEPTH)))
             {
                 if (!e.texR || e.texR->w != rw || e.texR->h != rh)
                 {
@@ -4092,6 +4126,23 @@ static void DoEFBCopy()
             // remember the RAM content so later CPU-side uploads invalidate the copy
             static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
             e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
+            // A game Dolphin's settings give a clear byte (EFBToTextureClearByte) gets its RAM
+            // there filled with it, as Dolphin's UninitializeEFBMemory: Rhythm Heaven Fever fills
+            // that memory with zeros itself, so RAM that was zero already wouldn't change and the
+            // copy would stay in use; Excite Truck reads the RAM, which 255 resembles more
+            // (a row of blocks at a time, with the copy's own stride, BP 0x4D, as Dolphin: blocks
+            // are 8 lines high for 4-bit formats, 4 for the others)
+            if (g_videoConfig.efbClearByte >= 0 && !g_videoConfig.efbCopiesToRam)
+            {
+                const uint32_t blockH = bppTable[fmt & 15] == 4 ? 8 : 4;
+                const uint32_t rows = std::max(1u, (th + blockH - 1) / blockH);
+                const uint32_t rowBytes = e.ramSize / rows, stride = (BP(0x4D) & 0x3FF) * 32;
+                for (uint32_t r = 0; r < rows; r++)
+                {
+                    const uint32_t at = destAddr + r * (stride ? stride : rowBytes);
+                    if (PhysRangeOk(at, rowBytes)) memset(PhysPtr(at), g_videoConfig.efbClearByte, rowBytes);
+                }
+            }
             e.ramHash = PhysRangeOk(destAddr, e.ramSize) ? Hash64(PhysPtr(destAddr), e.ramSize) : 0;
             e.hashedFrame = s_frame;
             e.efbCopy = true;

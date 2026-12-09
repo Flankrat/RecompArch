@@ -66,6 +66,10 @@ FLAGS = [
     ('DF_NO_FAST_DEPTH', 'Video_Settings', 'FastDepthCalc', 'false', 'exact depth per pixel'),
     ('DF_NO_FAST_TEXTURE_SAMPLING', 'Video_Hacks', 'FastTextureSampling', 'false', 'exact texture sampling'),
     ('DF_NO_IMMEDIATE_XFB', 'Video_Hacks', 'ImmediateXFBEnable', 'false', 'frames shown as the VI scans them out'),
+    ('DF_LATE_XFB_OUTPUT', 'Video_Hacks', 'EarlyXFBOutput', 'false', 'each field shown at the end of its lines'),
+    ('DF_CAP_IMMEDIATE_XFB', 'Video_Hacks', 'CapImmediateXFB', 'true', 'no more than one frame a field'),
+    ('DF_NO_PIXEL_LIGHTING', 'Video_Settings', 'EnablePixelLighting', 'false', 'no per-pixel lighting'),
+    ('DF_STEREO_MONO_DEPTH', 'Video_Stereoscopy', 'StereoEFBMonoDepth', 'true', 'depth copies from one eye (3D)'),
 ]
 
 # Settings RecompArch has nothing to do with (Dolphin's own JIT, its user interface, input
@@ -78,6 +82,30 @@ IGNORED = {
     ('Video_Stereoscopy', 'StereoConvergenceMinimum'), ('Controls', 'PadType0'), ('Controls', 'PadType1'),
     ('Controls', 'PadType2'), ('Controls', 'PadType3'), ('Controls', 'WiimoteSource0'), ('Controls', 'WiimoteSource1'),
     ('Controls', 'WiimoteSource2'), ('Controls', 'WiimoteSource3'), ('Controls', 'WiimoteSourceBB'),
+    # (looked at Dec 8 2026, against Dolphin 44f6a70:)
+    # the texture cache always hashes every byte of a texture: Dolphin's safest setting (0)
+    ('Video_Settings', 'SafeTextureCacheColorSamples'),
+    # parts of Dolphin a recompiler doesn't have: its DSP JIT, instruction cache emulation, the
+    # GameCube BIOS boot, its disc read timing
+    ('DSP', 'EnableJIT'), ('Core', 'DisableICache'), ('Core', 'HLE_BS2'), ('Core', 'FastDiscSpeed'),
+    # a faster CPU: the recompiled code already runs as fast as the PC can, in real time
+    ('Core', 'OverclockEnable'), ('Core', 'Overclock'),
+    # culling on the CPU: a speed setting of Dolphin's vertex loader
+    ('Video_Settings', 'CPUCull'),
+    # RGBA6 is always rendered with 6 bits a channel and dithered, as ForceTrueColor = False does
+    ('Video_Enhancements', 'ForceTrueColor'),
+    # the files only set Dolphin's default (no VI skipping)
+    ('Video_Hacks', 'VISkip'),
+    # EFB peeks read the whole EFB once a frame: no tiles, nothing to invalidate per draw
+    ('Video_Hacks', 'EFBAccessTileSize'), ('Video_Hacks', 'EFBAccessDeferInvalidation'),
+    # real Wii Remotes give the game their latest sample at each read (input/wiimote_real.cpp),
+    # not Dolphin's passed-through reports, so there are no reports to repeat up to 200 Hz
+    ('Core', 'RealWiiRemoteRepeatReports'),
+    # Dolphin features RecompArch doesn't have: the Game Boy Player (HSP), the widescreen guess
+    # (the game's own aspect ratio is used), save states
+    ('Core', 'HSPDevice'),
+    ('Video_Settings', 'WidescreenHeuristicStandardRatio'), ('Video_Settings', 'WidescreenHeuristicWidescreenRatio'),
+    ('Video_Settings', 'WidescreenHeuristicAspectRatioSlop'), ('Video_Settings', 'SaveTextureCacheToState'),
 }
 
 
@@ -87,6 +115,9 @@ VALUES = [
     ('DV_MEMCARD_SIZE', 'Core', 'MemoryCardSize', 'memory card size: 4 Mbit << value'),
     ('DV_SUGGESTED_ASPECT', 'Video_Settings', 'SuggestedAspectRatio', 'the shape the game is made for (2: 4:3)'),
     ('DV_STEREO_CONVERGENCE', 'Video_Stereoscopy', 'StereoConvergence', 'stereoscopic 3D convergence for the game'),
+    ('DV_MSAA', 'Video_Settings', 'MSAA', 'anti-aliasing samples at most (0 or 1: none)'),
+    ('DV_EFB_CLEAR_BYTE', 'Video_Hacks', 'EFBToTextureClearByte', 'byte left in RAM by an EFB copy kept on the GPU'),
+    ('DV_MAX_ANISOTROPY', 'Video_Enhancements', 'MaxAnisotropy', 'anisotropic filtering (-1: the game\'s own)'),
 ]
 
 

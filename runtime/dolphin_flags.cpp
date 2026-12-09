@@ -90,6 +90,10 @@ std::string DolphinFlags_Describe(uint32_t flags)
         { DF_NO_FAST_DEPTH, "exact per-pixel depth" },
         { DF_NO_FAST_TEXTURE_SAMPLING, "exact texture sampling" },
         { DF_NO_IMMEDIATE_XFB, "frames shown as the VI scans them out" },
+        { DF_LATE_XFB_OUTPUT, "each field shown at its end" },
+        { DF_CAP_IMMEDIATE_XFB, "no more than one frame a field" },
+        { DF_NO_PIXEL_LIGHTING, "no per-pixel lighting" },
+        { DF_STEREO_MONO_DEPTH, "depth copies from one eye (3D)" },
     };
     std::string s;
     for (const auto& n : kNames)

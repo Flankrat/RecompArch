@@ -89,6 +89,24 @@ static uint32_t TargetHalfLine(int i)
     return (vct - 1) * 2 + (hct > hlw ? 1 : 0);
 }
 
+// Each field's last active half-line, as Dolphin's VideoInterfaceManager::UpdateParameters
+// (the even field moved by the difference of the two PSBs, so both fields are paced alike).
+// For the games whose fields are shown at their end (dolphin_flags.h DF_LATE_XFB_OUTPUT:
+// Dolphin's EarlyXFBOutput = False): false when the VI shows no active lines.
+bool Render_PresentsAtVI();
+bool Render_LateXfbOutput();
+static bool FieldLastHalfLines(uint32_t& oddLast, uint32_t& evenLast)
+{
+    const uint32_t equ = 3 * EQU(), acv = 2 * ACV();
+    if (!acv) return false;
+    const uint32_t oddEnd = equ + PRB_ODD() + acv;
+    oddLast = oddEnd - 1;
+    const int32_t psbDiff = (int32_t)PSB_ODD() - (int32_t)PSB_EVEN();
+    evenLast = (uint32_t)((int32_t)(oddEnd + PSB_ODD() + equ + PRB_EVEN()) - psbDiff) + acv - 1;
+    return true;
+}
+static bool LateOutput() { return Render_PresentsAtVI() && Render_LateXfbOutput(); }
+
 // A display interrupt held back for a moment (OnEvent): its retry is the next event, and a
 // VI register write meanwhile mustn't move the event past it (that interrupt would be lost)
 static int s_deferred = 0;
@@ -115,6 +133,16 @@ static void ScheduleNext()
     // also tick once per field so field counters advance even without DIs
     uint64_t nextField = absHl + (total / 2) - (absHl % (total / 2));
     if (nextField < best) best = nextField;
+    // and at the end of each field's active lines, for a game whose fields are shown there
+    uint32_t oddLast = 0, evenLast = 0;
+    if (LateOutput() && FieldLastHalfLines(oddLast, evenLast))
+        for (uint32_t t : { oddLast, evenLast })
+        {
+            if (t >= total) continue;
+            uint64_t cand = absHl - (absHl % total) + t;
+            if (cand <= absHl) cand += total;
+            if (cand < best) best = cand;
+        }
     Sched_ScheduleAt(s_evt, s_t0 + (uint64_t)((double)best * tphl) + 1, best);
 }
 
@@ -251,8 +279,14 @@ static void OnEvent(uint64_t absHl, int64_t)
         // (Core::Callback_NewField, at each field's start in VideoInterface::Update): the
         // sets are written for Dolphin, so their frame counts (hits, deltas) are fields
         { extern void Achievements_OnFrame(); Achievements_OnFrame(); }   // (achievements/achievements.h)
-        OutputField(hl == 0);   // (the odd field starts the frame)
+        if (!LateOutput()) OutputField(hl == 0);   // (the odd field starts the frame)
     }
+    // or at the end of its active lines, with the VI registers as they are then (Dolphin's
+    // EndField with EarlyXFBOutput off, for games that change them while a field scans out:
+    // Monsters, Inc. Scream Arena, Prince of Persia: The Sands of Time, Tetris Worlds)
+    uint32_t oddLast = 0, evenLast = 0;
+    if (LateOutput() && FieldLastHalfLines(oddLast, evenLast) && (hl == oddLast || hl == evenLast))
+        OutputField(hl == oddLast);
     if (hl == 0)
     {
         Gecko_RunFrame();   // Gecko codes run once per frame, at its start (runtime/gecko)

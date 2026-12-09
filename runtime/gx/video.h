@@ -32,6 +32,9 @@ struct VideoConfig
     bool noForcedFiltering = false;  // the forced texture filtering setting doesn't apply (Dolphin's ForceTextureFiltering = 0)
     int stereoConvergence = -1;      // the game's stereoscopic 3D convergence in Dolphin's settings (-1: none)
     int suggestedAspect = 0;         // Dolphin's SuggestedAspectRatio: 0 none, 2 the game is 4:3 only (video.cpp)
+    int maxMsaa = 0;                 // anti-aliasing samples the game allows (Dolphin's MSAA; 0: any, renderer.cpp)
+    int efbClearByte = -1;           // byte RAM gets under an EFB copy kept on the GPU (EFBToTextureClearByte; -1: left alone)
+    bool gameAnisotropy = false;     // the anisotropy setting doesn't apply: the game's own (Dolphin's MaxAnisotropy = -1)
     // what Dolphin's settings give the game (dolphin_flags.h DF_*), set at start (main.cpp): the
     // "auto" choice of the settings that follow them (Config::arbitraryMipmaps, scaledEfbCopies)
     // is worked out from these whenever it is read, so changing the setting applies at once

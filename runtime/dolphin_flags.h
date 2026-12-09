@@ -38,6 +38,15 @@ enum : uint32_t
     // shows, not each copy the moment it is made (Hacks ImmediateXFBEnable = False:
     // gx/renderer.cpp Render_PresentVIXFB)
     DF_NO_IMMEDIATE_XFB = 1u << 24,
+    // with DF_NO_IMMEDIATE_XFB: each field shown at the end of its active lines, with the VI
+    // registers as they are then, not at its start (Hacks EarlyXFBOutput = False, for games
+    // that change them while a field scans out; hw/vi.cpp)
+    DF_LATE_XFB_OUTPUT = 1u << 25,
+    // each display copy shown at once, but no more than one per field (Hacks CapImmediateXFB)
+    DF_CAP_IMMEDIATE_XFB = 1u << 26,
+    DF_NO_PIXEL_LIGHTING = 1u << 27,     // per-pixel lighting off for it (Settings EnablePixelLighting = False)
+    // stereoscopic 3D: depth copies made from the left eye only (Stereoscopy StereoEFBMonoDepth)
+    DF_STEREO_MONO_DEPTH = 1u << 28,
 };
 
 // Settings with a value (runtime/dolphin_game_values.inc)
@@ -48,6 +57,11 @@ enum : uint32_t
     DV_MEMCARD_SIZE = 1,    // the memory card's size: 4 Mbit << this (Dolphin's MemoryCardSize; hw/exi.cpp)
     DV_SUGGESTED_ASPECT = 2,   // the shape the game is made for (SuggestedAspectRatio: 2 = 4:3 only; gx/video.cpp)
     DV_STEREO_CONVERGENCE = 3, // stereoscopic 3D convergence that suits the game (StereoConvergence; gx/renderer.cpp)
+    DV_MSAA = 4,            // anti-aliasing samples the game is limited to (Settings MSAA; 0 or 1: none; gx/renderer.cpp)
+    // the byte RAM gets where an EFB copy kept on the GPU went, so a game's own fill of that
+    // memory is seen as a change (Hacks EFBToTextureClearByte; gx/renderer.cpp)
+    DV_EFB_CLEAR_BYTE = 5,
+    DV_MAX_ANISOTROPY = 6,  // Enhancements MaxAnisotropy (0xFFFFFFFF, -1: the game's own, no forced anisotropy)
 };
 // A value Dolphin's settings give the game ID, layered like the flags; false: none (the default)
 bool DolphinValue_For(const std::string& gameId, uint32_t which, uint32_t& value);
