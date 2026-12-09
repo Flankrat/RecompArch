@@ -440,12 +440,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *   (RECOMP_AC97_READY). Without it Sonic Riders waits in DirectSoundCreate forever.
      * - D3D: the title's own Direct3D writes NV2A pushbuffers, which only show anything
      *   when the toolkit's pushbuffer executor runs them (RECOMP_PB_EXEC), and its frame
-     *   pacing waits for vertical blanks (RECOMP_VBLANK=paced: the 60 Hz schedule). */
+     *   pacing waits for vertical blanks (RECOMP_VBLANK=paced: the 60 Hz schedule). Its
+     *   BlockUntilVerticalBlank waits on a KEVENT inside the D3D device that the title builds
+     *   itself (no KeInitializeEvent), which the runtime only backs with a real event when
+     *   RECOMP_TITLE_KEVENTS=1; without it every such wait failed at once, and Sonic Riders'
+     *   CRI middleware threads, paced by that wait, spun 20,000 times a second instead of 60. */
     if (xbe_has_section(xbe_data, xbe_size, "DSOUND") && !getenv("RECOMP_AC97_READY"))
         _putenv_s("RECOMP_AC97_READY", "1");
     if (xbe_has_section(xbe_data, xbe_size, "D3D")) {
         if (!getenv("RECOMP_PB_EXEC")) _putenv_s("RECOMP_PB_EXEC", "1");
         if (!getenv("RECOMP_VBLANK")) _putenv_s("RECOMP_VBLANK", "paced");
+        if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
     }
 
     /* Step 2: Initialize Xbox memory layout */
