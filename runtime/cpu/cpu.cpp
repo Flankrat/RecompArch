@@ -1629,11 +1629,24 @@ extern "C" uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t* base, uint32_t e
 
 extern "C" void ppc_tlbie(PPCContext&) { TlbFlush(); }
 
+// The first time the game turns on floating-point exceptions (MSR FE0 0x800 / FE1 0x100): an
+// enabled FPSCR exception (e.g. divide by zero with ZE) then traps to its program handler
+static void NoteFpExceptionsOn(uint32_t msr, uint32_t lr)
+{
+    static bool logged = false;
+    if (!logged && (msr & 0x0900))
+    {
+        logged = true;
+        LOG_INFO("CPU: the game turned on floating-point exceptions (MSR {:08x}, lr {:08x})", msr, lr);
+    }
+}
+
 extern bool g_irqDeferred;   // threads.cpp: interrupt arrived while MSR[EE] was off
 extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v)
 {
     uint32_t old = ctx.msr;
     ctx.msr = v;
+    NoteFpExceptionsOn(v, ctx.lr);
     if ((v & MSR_EE) && !(old & MSR_EE) && (g_ppcIrqPending || g_irqDeferred))
     {
         g_irqDeferred = false;
@@ -1651,6 +1664,7 @@ extern "C" void ppc_sc(PPCContext& ctx, uint8_t* base, uint32_t addr)
 extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base)
 {
     ctx.msr = ctx.srr1;
+    NoteFpExceptionsOn(ctx.msr, ctx.lr);
     uint32_t t = ctx.srr0;
     // a physical address (real mode) is the cached mirror's; code in the game's virtual
     // memory stays where it is (Cpu_CodeAddr)

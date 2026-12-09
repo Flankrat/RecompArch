@@ -59,6 +59,10 @@ def dolphin_needs(game_id, flag):
                 if m:
                     _DOLPHIN_FLAGS[m.group(1)] = (set(re.findall(r'DF_\w+', m.group(2))),
                                                   set(re.findall(r'DF_\w+', m.group(3))))
+    # A test switch: RECOMP_GEN_IGNORE_DOLPHIN=DF_A,DF_B builds as if Dolphin didn't set those
+    # (to compare a game with and without what a flag changes in the generated code)
+    if flag in os.environ.get('RECOMP_GEN_IGNORE_DOLPHIN', '').split(','):
+        return False
     need = False
     for n in (1, 3, 6):
         sets, needs = _DOLPHIN_FLAGS.get(game_id[:n], (set(), set()))
