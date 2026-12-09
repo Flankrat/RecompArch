@@ -18,21 +18,23 @@
 set -e
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 work=${2:-$HOME/.cache/recomparch-vkd3d-win64}
-mkdir -p "$work/dl" "$work/stub" "$work/build"
+mkdir -p "$work/dl" "$work/stub"
 
 # a pinned archive, downloaded once and checked
 fetch() {   # url sha256 file
     [ -f "$work/dl/$3" ] || curl -fsSL -o "$work/dl/$3" "$1"
     echo "$2  $work/dl/$3" | sha256sum -c --quiet - || { echo "$3: wrong checksum"; rm -f "$work/dl/$3"; exit 1; }
 }
-fetch https://dl.winehq.org/vkd3d/source/vkd3d-1.19.tar.xz \
-      034613605baab8ba84674f8d272cf22b5e86bc6bc03fc5728ef9bce07308baa6 vkd3d-1.19.tar.xz
+ver=2.1   # (2.0 added HLSL's SV_ClipDistance: GX's depth clipping, runtime/gx/shadergen.h)
+fetch https://dl.winehq.org/vkd3d/source/vkd3d-$ver.tar.xz \
+      7510146aff2adfb4ae07ab890701a607e5ff7c66e57100cfc9f630ec92eeda6a vkd3d-$ver.tar.xz
 fetch https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz \
       d73bc5036b6556b741f6985ff600ca720308c5f2850e4a43ceb498bd3de069e7 vulkan-headers.tar.gz
 fetch https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz \
       cab0a654c4917e16367483296b44cdb1d614e3120c721beafcd37e3a8580486c spirv-headers.tar.gz
 # unpacked once (vkd3d with the archive's own times: else make reruns autotools)
-for a in vkd3d:vkd3d-1.19.tar.xz vulkan:vulkan-headers.tar.gz spirv:spirv-headers.tar.gz; do
+# (vkd3d's folder by version: a work dir from an older release unpacks the new one beside it)
+for a in vkd3d-$ver:vkd3d-$ver.tar.xz vulkan:vulkan-headers.tar.gz spirv:spirv-headers.tar.gz; do
     d=$work/${a%%:*}
     [ -d "$d" ] || { mkdir -p "$d"; tar -xf "$work/dl/${a#*:}" -C "$d" --strip-components=1; }
 done
@@ -44,9 +46,10 @@ if [ ! -s "$work/stub/libvulkan-1.a" ]; then   # (-s: an empty one from a failed
     printf 'LIBRARY vulkan-1.dll\nEXPORTS\nvkGetInstanceProcAddr\n' > "$work/stub/vulkan-1.def"
     (cd "$work/stub" && x86_64-w64-mingw32-dlltool -d vulkan-1.def -l libvulkan-1.a)   # (temp files in the cwd)
 fi
-cd "$work/build"
+mkdir -p "$work/build-$ver"   # (by version too: an older release's Makefile isn't reused)
+cd "$work/build-$ver"
 if [ ! -f Makefile ]; then
-    ../vkd3d/configure --host=x86_64-w64-mingw32 --disable-tests --disable-demos --disable-doxygen-doc \
+    ../vkd3d-$ver/configure --host=x86_64-w64-mingw32 --disable-tests --disable-demos --disable-doxygen-doc \
         --enable-shared --disable-static --without-ncurses --without-opengl --without-xcb --with-spirv-tools=no \
         "CFLAGS=-O2" "LDFLAGS=-static-libgcc -L$work/stub" \
         "CPPFLAGS=-I$work/vulkan/include -I$work/spirv/include" > configure.log 2>&1 \

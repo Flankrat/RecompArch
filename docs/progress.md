@@ -107,14 +107,6 @@ later; each is a real issue, just unlikely to hit players yet.
       go to the window's thread (Window_ToggleFullscreen), which keeps g_config in step; the
       USB passthrough list the hub link reassigns is under the USB code's lock.
 
-From the Dolphin renderer parity work (Dec 5 2026, batches A-C), still to do:
-
-- [ ] GX depth clipping for the cases the viewport can't take (a depth range bigger than
-      the depth buffer or inverted, or a pixel shader that writes the depth: z textures, z
-      freeze): Dolphin clips those with two clip distances; ours clamps them. Blocked on
-      vkd3d-shader: 1.19's HLSL compiler rejects SV_ClipDistance (E5013). Try again with a
-      newer vkd3d. (Every other draw clips as GX does since the GX depth clipping commit.)
-
 Kept on purpose (don't "fix" without rethinking why):
 
 - Windows crash handler treats every first-chance access violation as fatal

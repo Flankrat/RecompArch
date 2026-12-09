@@ -87,7 +87,7 @@ sudo apt-get install clang ninja-build cmake python3 bison flex libjson-perl lib
 ```
 
 The compiler needs C++20 with `<format>` (clang 15+ with libstdc++ 13+, or libc++ 17+).
-The first configure downloads SDL3 3.4.18, dxvk-native 3.1.1, vkd3d 1.19, the Khronos
+The first configure downloads SDL3 3.4.18, dxvk-native 3.1.1, vkd3d 2.1, the Khronos
 Vulkan and SPIR-V headers and nod, each pinned by URL and SHA-256 in
 `CMakeLists.txt`, and the first build the mod browser's libarchive, zlib and xz
 (`cmake/mod_deps.cmake`, as on Windows); SDL3 and vkd3d-shader are built from source (SDL3 needs the X11/Wayland/audio headers above,

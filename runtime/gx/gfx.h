@@ -189,6 +189,10 @@ struct GfxCaps
     // evaluated at each sample's position), with g_gfxSampleShading; else through the shaders'
     // own "sample" inputs, where their HLSL compiler has that modifier (vkd3d-shader's hasn't)
     bool pipelineSampleShading = false;
+    // vertex shaders can write two clip distances (SV_ClipDistance0): GX's depth clipping where
+    // the depth is clamped (shadergen.h g_gxClipDistance; Vulkan's shaderClipDistance, OpenGL's
+    // GL_CLIP_DISTANCE0/1, always in D3D11)
+    bool clipDistance = false;
 };
 const GfxCaps& Gfx_Caps();
 // SSAA through the pipeline (GfxCaps::pipelineSampleShading): draws into multisampled targets
@@ -270,6 +274,10 @@ struct GfxDraw
     // its pixel shader writes integers 0-255 for a logic op (GfxCaps::logicOpUintTarget): drawn
     // through the target's integer view
     uint8_t uintTarget = 0;
+    // its vertex shader writes SV_ClipDistance0 (a GX draw with shadergen.h g_gxClipDistance):
+    // OpenGL turns GL_CLIP_DISTANCE0/1 on for it only (on for a shader that doesn't write them,
+    // OpenGL's clipping is undefined); D3D11 and Vulkan clip by what the shader writes
+    uint8_t clipDistances = 0;
     uint32_t vertexMask = GfxVtx_All;    // what its vertices have (GfxVtx_*): its vertex shader reads those
     const void* vsConstants = nullptr;   // b0 of the vertex shader
     uint32_t vsConstantsSize = 0;

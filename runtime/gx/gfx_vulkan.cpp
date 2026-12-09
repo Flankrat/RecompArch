@@ -2437,6 +2437,9 @@ bool CreateDevice()
     s_anisotropy = want.samplerAnisotropy;
     s_caps.logicOp = want.logicOp;
     s_caps.bcTextures = want.textureCompressionBC;
+    // GX's depth clipping where the depth is clamped (shadergen.h g_gxClipDistance)
+    want.shaderClipDistance = f2.features.shaderClipDistance;
+    s_caps.clipDistance = want.shaderClipDistance;
     s_dualSource = want.dualSrcBlend;
     // anti-aliasing: the most samples the EFB's colour and depth can be drawn and read with, and
     // per-sample shading (SSAA: the pixel shaders' "sample" inputs need sampleRateShading)
@@ -2507,8 +2510,9 @@ bool CreateDevice()
     g_gpuDescription = std::format("{} (Vulkan {}.{}.{}, {} {})", s_props.deviceName, VK_API_VERSION_MAJOR(s_props.apiVersion),
                                    VK_API_VERSION_MINOR(s_props.apiVersion), VK_API_VERSION_PATCH(s_props.apiVersion),
                                    driver.driverName, driver.driverInfo);
-    LOG_INFO("Vulkan device: {}; depth clamp {}, dual-source blending {}, logic ops {}, BC textures {}", g_gpuDescription,
-             (bool)want.depthClamp, (bool)want.dualSrcBlend, (bool)want.logicOp, (bool)want.textureCompressionBC);
+    LOG_INFO("Vulkan device: {}; depth clamp {}, clip distances {}, dual-source blending {}, logic ops {}, BC textures {}",
+             g_gpuDescription, (bool)want.depthClamp, (bool)want.shaderClipDistance, (bool)want.dualSrcBlend, (bool)want.logicOp,
+             (bool)want.textureCompressionBC);
 
     // the frames in flight
     for (Frame& f : s_frames)

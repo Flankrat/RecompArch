@@ -895,6 +895,11 @@ void Renderer_Init()
     }
     if (const char* p = getenv("RECOMP_PIXEL_LIGHTING")) g_pixelLighting = atoi(p) != 0;
     if (g_pixelLighting) LOG_INFO("per-pixel lighting on");
+    // GX's depth clipping with clip distances where the backend has them (shadergen.h
+    // g_gxClipDistance; test aid: RECOMP_GX_CLIP_DISTANCE=0 to compare without)
+    g_gxClipDistance = Gfx_Caps().clipDistance;
+    if (const char* c = getenv("RECOMP_GX_CLIP_DISTANCE")) g_gxClipDistance = g_gxClipDistance && atoi(c) != 0;
+    if (!g_gxClipDistance) LOG_INFO("GX depth clipping: no clip distances on this backend (depth clamped where GX's range doesn't fit the viewport)");
     // anti-aliasing (InitDevice made the EFB with s_efbSamples): MSAA interpolates the pixel
     // shaders' inputs at the centroid, SSAA runs them once per sample (test aid: RECOMP_SSAA=0/1)
     bool ssaa = g_config.ssaa;
@@ -2128,9 +2133,9 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
 // Dolphin's VertexShaderManager::UseVertexDepthRange in reverse: not when it is bigger than the
 // depth buffer, inverted (zRange < 0, or above farZ: the backends here don't all take a
 // reversed viewport range), or when the pixel shader writes the depth itself (a z texture or
-// z freeze: its value must not be squeezed into the viewport's range). Dolphin clips the other
-// cases too, with clip distances; vkd3d-shader's HLSL compiler (1.19) has no SV_ClipDistance,
-// so those stay clamped here (docs/progress.md, To revisit).
+// z freeze: its value must not be squeezed into the viewport's range). Those are clipped by the
+// vertex shaders' clip distances, as Dolphin's (shadergen.h g_gxClipDistance: vkd3d-shader 2.0+
+// for Vulkan/OpenGL; only clamped on a backend without them).
 static bool s_depthInViewport = false;   // the current batch's (Flush; read by FillVSConstants)
 static bool DepthRangeInViewport(const PSKey& pk)
 {
@@ -2854,8 +2859,10 @@ static void Flush()
     draw.depth = BuildDepth();
     // GX clips to its depth range (-w <= z <= 0). Where that range fits the host's, the
     // viewport's depth range does the GX depth mapping and the host clips as GX does; else
-    // (DepthRangeInViewport false) the vertex shader maps it and the depth is clamped, not
-    // clipped (Dolphin's VertexShaderManager::UseVertexDepthRange cases)
+    // (DepthRangeInViewport false) the vertex shader maps it and the depth is clamped, and the
+    // vertex shader's clip distances clip it as GX does (shadergen.h g_gxClipDistance; Dolphin's
+    // VertexShaderManager::UseVertexDepthRange cases with its clipDist0/1)
+    draw.clipDistances = g_gxClipDistance ? 1 : 0;
     if (s_depthInViewport)
     {
         draw.depth.clip = 1;

@@ -152,6 +152,9 @@ struct VSOut
     float3 tex5 : TEXCOORD5;
     float3 tex6 : TEXCOORD6;
     float3 tex7 : TEXCOORD7;
+#if CLIP_DISTANCE
+    float2 clipDist : SV_ClipDistance0;   // GX's depth clipping (shadergen.h g_gxClipDistance); last
+#endif
 };
 float2 texIn(VSIn v, uint t)
 {
@@ -324,6 +327,9 @@ VSOut main(VSIn v)
         o.tex6 = LinePtTex(ex, 6u, o.tex6); o.tex7 = LinePtTex(ex, 7u, o.tex7);
     }
     o.clipPos = o.pos;
+#if CLIP_DISTANCE
+    o.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);   // GX keeps -w <= z <= 0 (shadergen.cpp)
+#endif
     o.pos.z = o.pos.z * (1.0 - 1e-7);
     o.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;
     o.pos.xy *= depthp.zw;
@@ -694,6 +700,7 @@ static std::string WithDefines(const char* body)
            "u\n#define VC_COL0 " + std::to_string((unsigned)VC_COL0) + "u\n#define VC_COL1 " + std::to_string((unsigned)VC_COL1) +
            "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" +
            (g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") +   // (#if of an undefined name: 0)
+           (g_gxClipDistance ? "#define CLIP_DISTANCE 1\n" : "") +   // (shadergen.h)
            "#define INTERP " + g_interpModifier + "\n" + body;   // (anti-aliasing's interpolation: shadergen.h)
 }
 

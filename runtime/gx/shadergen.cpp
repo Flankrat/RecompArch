@@ -9,6 +9,7 @@
 static void W(std::string& s, const std::string& t) { s += t; }
 
 bool g_pixelLighting = false;
+bool g_gxClipDistance = false;   // (shadergen.h)
 const char* g_interpModifier = "";
 
 // Per-pixel lighting, as Dolphin's (PixelShaderGen.cpp WriteFragmentBody with
@@ -178,6 +179,8 @@ std::string GenerateVertexShader(const VSKey& k)
     // varyings), also before the texcoords
     if (g_pixelLighting) W(s, "\tfloat3 normal : TEXCOORD9;\n\tfloat3 viewPos : TEXCOORD10;\n");
     for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\tfloat3 tex{0} : TEXCOORD{0};\n", i));
+    // GX's depth clipping (g_gxClipDistance): last, so the pixel shader's inputs keep their places
+    if (g_gxClipDistance) W(s, "\tfloat2 clipDist : SV_ClipDistance0;\n");
     W(s, "};\n");
     GenLightingChannel(s, k, 0);
     GenLightingChannel(s, k, 1);
@@ -300,6 +303,9 @@ std::string GenerateVertexShader(const VSKey& k)
     for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\t\to.tex{0} = LinePtTex(ex, {0}u, o.tex{0});\n", i));
     W(s, "\t}\n");
     W(s, "\to.clipPos = o.pos;\n");
+    // GX clips to -w <= z <= 0 (near: z + w >= 0, far: -z >= 0), before z is mapped to the depth
+    // range below (g_gxClipDistance)
+    if (g_gxClipDistance) W(s, "\to.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);\n");
     // GX depth: farZ + zRange * z/w (z/w in [-1, 0]); host depth = gx / 2^24
     W(s, "\to.pos.z = o.pos.z * (1.0 - 1e-7);\n");
     W(s, "\to.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;\n");

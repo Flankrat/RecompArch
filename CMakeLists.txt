@@ -546,8 +546,13 @@ if(LINUX OR ANDROID)
         set(VKD3D_TOOLS "")
     endif()
     ExternalProject_Add(vkd3d_build
-        URL https://dl.winehq.org/vkd3d/source/vkd3d-1.19.tar.xz
-        URL_HASH SHA256=034613605baab8ba84674f8d272cf22b5e86bc6bc03fc5728ef9bce07308baa6
+        # (2.1: 2.0 added HLSL's SV_ClipDistance, which GX's depth clipping needs: shadergen.h)
+        URL https://dl.winehq.org/vkd3d/source/vkd3d-2.1.tar.xz
+        URL_HASH SHA256=7510146aff2adfb4ae07ab890701a607e5ff7c66e57100cfc9f630ec92eeda6a
+        # its own folders per release: with the archive's times below, files an older
+        # release's build generated (hlsl.tab.c from hlsl.y) look newer than the new
+        # sources and make would keep them (1.19 -> 2.1 failed to compile that way)
+        PREFIX vkd3d-2.1
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE   # the archive's times: else make reruns autotools
         CONFIGURE_COMMAND <SOURCE_DIR>/configure ${VKD3D_HOST} --disable-tests --disable-demos --disable-doxygen-doc --enable-static
                           --without-ncurses --without-opengl --without-xcb --with-spirv-tools=no
@@ -570,8 +575,8 @@ endif()
 # (Direct3D 11), and its Vulkan and OpenGL say the DLL is missing.
 if(WIN32)
     FetchContent_Declare(vkd3d_src
-        URL https://dl.winehq.org/vkd3d/source/vkd3d-1.19.tar.xz
-        URL_HASH SHA256=034613605baab8ba84674f8d272cf22b5e86bc6bc03fc5728ef9bce07308baa6
+        URL https://dl.winehq.org/vkd3d/source/vkd3d-2.1.tar.xz   # (the DLL's release: keep equal)
+        URL_HASH SHA256=7510146aff2adfb4ae07ab890701a607e5ff7c66e57100cfc9f630ec92eeda6a
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE
         SOURCE_SUBDIR none)   # headers only
     FetchContent_MakeAvailable(vkd3d_src)

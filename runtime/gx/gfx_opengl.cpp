@@ -662,6 +662,14 @@ bool BindDrawState(const GfxDraw& d, bool quad)
         if (clamped) glEnable(GL_DEPTH_CLAMP);
         else glDisable(GL_DEPTH_CLAMP);
     }
+    // GX's depth clipping: the vertex shader's two clip distances (GfxDraw::clipDistances)
+    static uint8_t clipping = 0;
+    if (clipping != d.clipDistances)
+    {
+        clipping = d.clipDistances;
+        if (clipping) { glEnable(GL_CLIP_DISTANCE0); glEnable(GL_CLIP_DISTANCE1); }
+        else { glDisable(GL_CLIP_DISTANCE0); glDisable(GL_CLIP_DISTANCE1); }
+    }
     if (s_scissorDirty)
     {
         glScissor(s_scissor[0], s_scissor[1], std::max(0, s_scissor[2] - s_scissor[0]), std::max(0, s_scissor[3] - s_scissor[1]));
@@ -824,6 +832,7 @@ bool CreateContext()
     }
     s_caps.logicOp = true;
     s_caps.bcTextures = HasExtension("GL_EXT_texture_compression_s3tc");
+    s_caps.clipDistance = true;   // (gl_ClipDistance: core since 3.0, at least 8 of them)
     // anti-aliasing: multisampled colour and depth textures (and per-sample shading, core since 4.0)
     {
         GLint mc = 1, md = 1;

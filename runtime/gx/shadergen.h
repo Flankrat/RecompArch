@@ -66,6 +66,15 @@ enum : uint32_t
 // shaders (which have PSF_PIXEL_LIGHTING), as Dolphin's VertexShaderGen does with
 // bEnablePixelLighting. A restart applies a change (the ubershaders are made once, at start).
 extern bool g_pixelLighting;
+// GX's depth clipping with clip distances (GfxCaps::clipDistance; set once, before any shader is
+// made, by Renderer_Init): every vertex shader writes SV_ClipDistance0 as (z + w, -z) of GX's
+// clip-space position, so a vertex outside GX's depth range (-w <= z <= 0) is clipped whatever
+// the host does with depth. The host clips by the viewport's depth range only when GX's fits
+// it (renderer.cpp DepthRangeInViewport); otherwise depth is clamped, and without these, geometry
+// GX clips (beyond its near or far plane) was drawn squashed onto the plane. As Dolphin's
+// VertexShaderGen with backend_depth_clamp (o.clipDist0/1). Needs vkd3d-shader 2.0+ for the
+// Vulkan/OpenGL backends (1.19's HLSL compiler rejected the semantic).
+extern bool g_gxClipDistance;
 // Anti-aliasing's interpolation of the pixel shaders' inputs, as Dolphin's
 // GetInterpolationQualifier: "" without it, "centroid " with MSAA (the values from inside the
 // triangle, not a sample point outside it at its edge), "sample " with SSAA (the pixel shader

@@ -429,6 +429,7 @@ bool Gfx_Init()
     // ...on UINT targets only: a logic-op draw's shader writes integers (GfxDraw::uintTarget)
     s_caps.logicOpUintTarget = s_caps.logicOp;
     s_caps.bcTextures = true;
+    s_caps.clipDistance = true;   // (SV_ClipDistance: every Direct3D 10+ feature level)
     // MSAA: the most samples both the EFB's colour (RGBA8) and depth (D32) can have; per-sample
     // shading is in every feature level 10.1+ device
     for (UINT n = 2; n <= 8; n *= 2)
