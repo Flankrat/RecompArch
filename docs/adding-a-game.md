@@ -832,21 +832,27 @@ opt-in, and a value already in the environment wins):
   on the emulated APU (`RECOMP_AC97_READY`); `D3D` turns on the pushbuffer executor
   (`RECOMP_PB_EXEC`), paced vertical blanks (`RECOMP_VBLANK=paced`) and events the title
   builds itself (`RECOMP_TITLE_KEVENTS`, which D3D's vertical-blank wait uses).
-- The USB controller model starts when `RECOMP_USB=1` (opt-in for now: a game whose own XInput
-  is linked in, the `XPP` section, needs it to see a pad; with Sonic Riders it also needs
-  `RECOMP_CONTIG_AVOID_IMAGE=1`, and it is still too slow).
+- `D3D` also gets its GPU semaphore followed: D3D's fence wait spins on the word at
+  `[device+0x30]` until the GPU catches up, and the pushbuffer executor writes that word
+  only once it is named with `nv2a_pb_set_semaphore_target()` (xboxrecomp
+  `docs/technical/d3d8ltcg-device-context.md`). The host finds D3D's global device pointer
+  in the XBE (the absolute address the `D3D` section's code loads most; Sonic Riders:
+  `0x001DCC78`, 134 loads, next 99) and a small thread follows `[device+0x30]`, logging
+  `[D3D] device ... GPU semaphore at ...`. `RECOMP_D3D_DEVICE=<hex>` names the pointer by
+  hand (`=0`: off); check a new game's log for that line.
+- `XPP` (the game's own XInput, which drives the USB controller itself) turns on the USB
+  controller model (`RECOMP_USB`), contiguous memory placed past the XBE image
+  (`RECOMP_CONTIG_AVOID_IMAGE`: inside the image the controller read its descriptors from
+  the image and the pad never enumerated) and the one-CPU dispatch gate
+  (`RECOMP_DISPATCH_GATE`: without it each USB transfer waited out the interrupt hold-off,
+  1/6 of the frame rate; with it the same frame rate as with USB off).
+  `RECOMP_NO_XPP_DEFAULTS=1` leaves all three off.
 - Indirect-call feedback: every run writes `icall_targets.dump` (and `icall_sites.dump`)
   into the game's folder, and the next `generate.py` merges them into
   `out/xbox/<game>/icall_targets.json` / `icall_sites.json` and seeds the function search
   with them, so calls into code the static sweep missed become recompiled functions.
 - `RECOMP_MUTE=1` plays no sound (test runs).
 
-A game that links its own Direct3D also has to tell the pushbuffer executor where D3D's GPU
-semaphore is (D3D's fence wait spins on it otherwise): Sonic Riders'
-`recipes/xbox/sonicriders/hooks/d3d_semaphore.c` follows the D3D device pointer and calls
-`nv2a_pb_set_semaphore_target()` (xboxrecomp `docs/technical/d3d8ltcg-device-context.md`).
-The device pointer's address is per game: the global the D3D code loads (`mov esi, [...]`)
-in the function that spins on `[device+0x30]`.
 
 ## Still Black Knight-specific (not yet per-game)
 

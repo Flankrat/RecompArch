@@ -119,6 +119,84 @@ static BOOL xbe_has_section(const void *xbe, size_t size, const char *want)
     return FALSE;
 }
 
+/* The XDK Direct3D library's global device pointer, found in the XBE: the absolute address
+ * the D3D section's code loads most often (mov eax,[abs32] = A1, mov r32,[abs32] = 8B with
+ * mod 00 rm 101), among addresses inside the image. Every D3D call starts from the device,
+ * so it leads by far (Sonic Riders USA: 0x001DCC78, 134 loads, next 99; toolbox
+ * recomp\xbe_d3d_device.py lists the counts). It sits in the D3D section's own data, past its
+ * code. 0 if there is no D3D section. (Section headers: +4 virtual address, +8 virtual size,
+ * +12 file offset, +16 file size, +20 name address.) */
+static uint32_t xbe_d3d_device_ptr(const void *xbe, size_t size)
+{
+    const uint8_t *d = (const uint8_t *)xbe;
+    uint32_t base, n, hdrs, i, lo = 0xFFFFFFFFu, hi = 0, raw = 0, rawsize = 0;
+    if (size < 0x124) return 0;
+    memcpy(&base, d + 0x104, 4);
+    memcpy(&n, d + 0x11C, 4);
+    memcpy(&hdrs, d + 0x120, 4);
+    for (i = 0; i < n && i < 64; i++) {
+        uint32_t off = hdrs - base + i * 56, h[6];
+        if (off + 24 > size) return 0;
+        memcpy(h, d + off, 24);
+        if (h[1] < lo) lo = h[1];
+        if (h[1] + h[2] > hi) hi = h[1] + h[2];
+        h[5] -= base;
+        if (h[5] < size && strncmp((const char *)d + h[5], "D3D", size - h[5]) == 0) {
+            raw = h[3];
+            rawsize = h[4];
+        }
+    }
+    if (!rawsize || raw + rawsize > size) return 0;
+    {
+        /* (a small open-addressing count table: a D3D section loads a few hundred addresses) */
+        enum { SLOTS = 4096 };
+        static uint32_t key[SLOTS], cnt[SLOTS];
+        uint32_t best = 0, bestn = 0, j;
+        memset(key, 0, sizeof(key));
+        memset(cnt, 0, sizeof(cnt));
+        for (j = raw; j + 6 <= raw + rawsize; j++) {
+            uint32_t a, h;
+            if (d[j] == 0xA1) memcpy(&a, d + j + 1, 4);
+            else if (d[j] == 0x8B && (d[j + 1] & 0xC7) == 0x05) memcpy(&a, d + j + 2, 4);
+            else continue;
+            if (a < lo || a >= hi || !a) continue;
+            for (h = (a * 2654435761u) % SLOTS; key[h] && key[h] != a; h = (h + 1) % SLOTS) {}
+            key[h] = a;
+            if (++cnt[h] > bestn) { bestn = cnt[h]; best = a; }
+        }
+        return best;
+    }
+}
+
+/* Tells xboxrecomp's pushbuffer executor where the title's D3D keeps its GPU semaphore, so
+ * D3D's fence wait sees the GPU make progress. The device keeps, at device+0x30, a pointer to
+ * the word the GPU writes as it finishes work (BACK_END_WRITE_SEMAPHORE_RELEASE, NV2A method
+ * 0x1D70); the fence wait spins until that word catches up. The executor (RECOMP_PB_EXEC)
+ * writes those releases, but only into the word named with nv2a_pb_set_semaphore_target()
+ * (xboxrecomp docs/technical/d3d8ltcg-device-context.md). Without it Sonic Riders stopped
+ * after its first clear. The device is made at run time and a reset moves device+0x30, so a
+ * small thread follows it. (Was Sonic Riders' own hook, recipes/xbox/sonicriders/hooks/
+ * d3d_semaphore.c, before it was made generic.) */
+void nv2a_pb_set_semaphore_target(uint32_t guest_va);   /* xboxrecomp src/kernel/nv2a_backend.h */
+static uint32_t s_d3d_device_ptr;
+static DWORD WINAPI follow_d3d_semaphore(LPVOID unused)
+{
+    uint32_t told = 0;
+    (void)unused;
+    for (;;) {
+        uint32_t dev, sem;
+        Sleep(told ? 100 : 2);   /* often until the device is made; then only a reset moves it */
+        dev = *(volatile uint32_t *)(uintptr_t)((ptrdiff_t)s_d3d_device_ptr + g_xbox_mem_offset);
+        if (!dev || (dev & 3)) continue;
+        sem = *(volatile uint32_t *)(uintptr_t)((ptrdiff_t)dev + 0x30 + g_xbox_mem_offset);
+        if (sem && !(sem & 3) && sem != told) {
+            nv2a_pb_set_semaphore_target(sem);
+            fprintf(stderr, "[D3D] device %08X (global %08X): GPU semaphore at %08X\n", dev, s_d3d_device_ptr, sem);
+            told = sem;
+        }
+    }
+}
+
 static BOOL has_xbe(const char *dir)
 {
     char p[MAX_PATH];
@@ -458,18 +536,40 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         snprintf(core, sizeof(core), "%u", GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) > 2 ? 2u : 0u);
         _putenv_s("RECOMP_GUEST_CPUS", core);
     }
-    /* XPP (not turned on yet): the title's own Xbox Peripheral Port library (XInput) talks
-     * to the USB host controller directly, so the controller model (RECOMP_USB=1, started
-     * below) is what would let such a game see a pad. With Sonic Riders the controller
-     * comes up and reports the pad's port, but the XDK's USB stack never sends a setup
-     * packet (no enumeration), and the trapped register polling cut the frame rate to a
-     * third, so it stays opt-in until enumeration works. */
+    /* XPP: the title's own Xbox Peripheral Port library (XInput) talks to the USB host
+     * controller directly, so the controller model (RECOMP_USB=1, started below) is what
+     * lets such a game see a pad. Three settings make it work (Sonic Riders, Dec 9 2026):
+     *  - RECOMP_CONTIG_AVOID_IMAGE: the toolkit's contiguous memory started at physical
+     *    0x1000, inside the XBE image's range, and ohci.c's bus_resolve read the HCCA and
+     *    endpoint descriptors out of the image instead, so the USB stack never sent a setup
+     *    packet; with the contiguous memory past the image the pad enumerates.
+     *  - RECOMP_DISPATCH_GATE: without it the controller thread held the USB interrupt off
+     *    while any guest thread was at raised IRQL, so each transfer waited out the hold-off
+     *    (~3 transfers in 5 s, 1/6 of the frames). With the one-CPU gate (interrupts run at
+     *    safe points; titles run on one core, above) ~110 transfers a second, and the frame
+     *    rate is the same as with USB off (title screen 13.5 vs 13.2 fps).
+     * With these the pad's Start skips the opening movie and the game shows its first menu.
+     * A setting given by hand wins. To leave all three off for a title, set
+     * RECOMP_NO_XPP_DEFAULTS=1 (RECOMP_USB=0 wouldn't do it: the toolkit and the host only
+     * look whether RECOMP_USB is there). */
+    if (xbe_has_section(xbe_data, xbe_size, "XPP") && !getenv("RECOMP_NO_XPP_DEFAULTS")) {
+        if (!getenv("RECOMP_USB")) _putenv_s("RECOMP_USB", "1");
+        if (!getenv("RECOMP_CONTIG_AVOID_IMAGE")) _putenv_s("RECOMP_CONTIG_AVOID_IMAGE", "1");
+        if (!getenv("RECOMP_DISPATCH_GATE")) _putenv_s("RECOMP_DISPATCH_GATE", "1");
+    }
     if (xbe_has_section(xbe_data, xbe_size, "DSOUND") && !getenv("RECOMP_AC97_READY"))
         _putenv_s("RECOMP_AC97_READY", "1");
     if (xbe_has_section(xbe_data, xbe_size, "D3D")) {
         if (!getenv("RECOMP_PB_EXEC")) _putenv_s("RECOMP_PB_EXEC", "1");
         if (!getenv("RECOMP_VBLANK")) _putenv_s("RECOMP_VBLANK", "paced");
         if (!getenv("RECOMP_TITLE_KEVENTS")) _putenv_s("RECOMP_TITLE_KEVENTS", "1");
+        /* its device pointer, for the GPU semaphore (follow_d3d_semaphore, started below);
+         * RECOMP_D3D_DEVICE=<hex address> names it by hand, =0 turns this off */
+        {
+            const char *e = getenv("RECOMP_D3D_DEVICE");
+            s_d3d_device_ptr = e ? (uint32_t)strtoul(e, NULL, 16) : xbe_d3d_device_ptr(xbe_data, xbe_size);
+            fprintf(stderr, "[BOOT] D3D device pointer: %08X%s\n", s_d3d_device_ptr, e ? " (RECOMP_D3D_DEVICE)" : "");
+        }
     }
 
     /* Step 2: Initialize Xbox memory layout */
@@ -484,6 +584,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     printf("Xbox memory mapped. Offset: 0x%llX\n", (unsigned long long)g_xbox_mem_offset);
+    /* (guest memory is there now: follow the D3D device's GPU semaphore, found above) */
+    if (s_d3d_device_ptr && getenv("RECOMP_PB_EXEC"))
+        CloseHandle(CreateThread(NULL, 0, follow_d3d_semaphore, NULL, 0, NULL));
 
     /* Bring up the emulated APU.
      *
