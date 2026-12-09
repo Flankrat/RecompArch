@@ -345,6 +345,13 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
             case 'M': ApplyPages(data); break;
             case 'C': GX_PlayCommands(data.data(), data.size()); break;
             case 'F':
+            {
+                // A played frame stands in for a VI field: the VI doesn't run in playback, and
+                // the frames counted as shown (gx/renderer.cpp CountShown: once per field at
+                // most) go by the field count, so "Show frame rate" read FPS: 0 and the status
+                // line 0 fps all through a playback
+                extern uint32_t g_viFieldCount;
+                g_viFieldCount++;
                 gxstats::Tick();
                 // the next frame at 60 Hz (behind by more than a frame: from now)
                 if (!fast)
@@ -356,6 +363,7 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
                     else if (now - next > std::chrono::milliseconds(17)) next = now;
                 }
                 break;
+            }
             default: break;
             }
         }
