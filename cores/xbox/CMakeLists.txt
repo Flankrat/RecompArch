@@ -46,6 +46,12 @@ if(EXISTS "${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt")
     configure_file("${XBOXRECOMP_DIR}/LICENSES/LGPL-2.1.txt" "${RECOMP_XBOX_OUT_DIR}/licenses/xemu-apu-LGPL-2.1.txt" COPYONLY)
 endif()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/licenses/RecompArch-xbox-LICENSE.txt" COPYONLY)
+# Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c) in the toolkit's libraries
+# and every game: the program records where the game's indirect calls go (host/main.c writes
+# it into the game's folder) and generate.py feeds it back into the next build, so calls into
+# code the static sweep missed get recompiled functions. Costs an 8 MB table and a compare
+# per indirect call.
+add_compile_definitions(RECOMP_ICALL_FEEDBACK)
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
 # No game needed: the toolkit's libraries build and link with this project

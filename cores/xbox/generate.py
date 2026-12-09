@@ -71,10 +71,25 @@ def main():
     shutil.copyfile(xbe, work_xbe)
     analysis = os.path.join(out, f'{a.game}_analysis.json')
 
+    # Indirect-call feedback (xboxrecomp tools/recomp/icall_feedback.py): the program records
+    # where the game's indirect calls went (host/main.c writes icall_targets.dump and
+    # icall_sites.dump into the game's folder). A target no function was found at is a call
+    # into code the static sweep missed (Sonic Riders: a function in XPP after a data table);
+    # merged into this game's own databases, the targets seed the function detection and the
+    # sites let the recompiler call their few targets directly. Cumulative: every run of the
+    # program and every build adds to them, so a game reaches more of its code each time.
+    targets_db = os.path.join(out, 'icall_targets.json')
+    sites_db = os.path.join(out, 'icall_sites.json')
+    dump = os.path.join(os.path.dirname(xbe), 'icall_targets.dump')
+    if os.path.exists(dump):
+        run(a.toolkit, ['tools.recomp.icall_feedback', '--db', targets_db, 'merge', dump, '--sites-db', sites_db])
+
     run(a.toolkit, ['tools.xbe_parser', work_xbe, '--json', analysis])
     disasm = ['tools.disasm', work_xbe, '--text-only']
     if recipe.get('extra_sections'):
         disasm += ['--extra-sections', ','.join(recipe['extra_sections'])]
+    if os.path.exists(targets_db):
+        disasm += ['--seed-functions', targets_db]
     run(a.toolkit, disasm)
     run(a.toolkit, ['tools.func_id', work_xbe])
     run(a.toolkit, ['tools.abi_analysis', work_xbe])
@@ -85,7 +100,10 @@ def main():
             if f.endswith('.c'):
                 os.remove(os.path.join(gen, f))
     os.makedirs(gen, exist_ok=True)
-    run(a.toolkit, ['tools.recomp', work_xbe, '--all', '--split', '250', '--gen-dir', gen])
+    recomp = ['tools.recomp', work_xbe, '--all', '--split', '250', '--gen-dir', gen]
+    if os.path.exists(sites_db):
+        recomp += ['--icall-sites', sites_db]
+    run(a.toolkit, recomp)
     print(f'recompiled code in {gen}; now build cores/xbox')
 
 

@@ -11,9 +11,13 @@
 //   <program> [--game <folder with default.xbe>]
 // Without --game: the current folder if it holds default.xbe (RecompArch's launcher starts
 // the program there), else game/<release id> next to the program or the repo (RX_RELEASE).
+// Environment: RECOMP_CONSOLE=1 logs to a console instead of <program>.log; RECOMP_MUTE=1
+// plays no sound (test runs).
 
 #include <windows.h>
+#include <mmsystem.h>   /* waveOutSetVolume (RECOMP_MUTE) */
 #include <dbghelp.h>
+#pragma comment(lib, "winmm.lib")
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -67,6 +71,30 @@ extern ptrdiff_t g_xbox_mem_offset;
 /* the game's folder and its executable (find_game_dir) */
 static char s_game_dir[MAX_PATH];
 static char s_xbe_path[MAX_PATH];
+
+#ifdef RECOMP_ICALL_FEEDBACK
+/* Indirect-call feedback (xboxrecomp src/kernel/icall_feedback.c, on for every game by
+ * cores/xbox/CMakeLists.txt): the targets the game's indirect calls reached, written to
+ * icall_targets.dump (and icall_sites.dump) in the game's folder, where
+ * cores/xbox/generate.py picks them up on the next build: a call into code the static sweep
+ * missed becomes a recompiled function. Written at exit, from the crash handler, and every
+ * 10 seconds while the game runs (a game ended from outside, as the launcher's Stop or a
+ * test run does, never reaches atexit). */
+void recomp_icall_feedback_dump(const char *path);
+static char s_icall_dump[MAX_PATH];
+static void icall_dump(void)
+{
+    if (s_icall_dump[0]) recomp_icall_feedback_dump(s_icall_dump);
+}
+static DWORD WINAPI icall_dump_thread(LPVOID unused)
+{
+    (void)unused;
+    for (;;) {
+        Sleep(10000);
+        icall_dump();
+    }
+}
+#endif
 
 static BOOL has_xbe(const char *dir)
 {
@@ -320,6 +348,9 @@ static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
                 }
             }
         }
+#ifdef RECOMP_ICALL_FEEDBACK
+        icall_dump();   /* a game that dies is the one whose targets are wanted */
+#endif
         fflush(stderr);
     }
 
@@ -340,6 +371,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     (void)nCmdShow;
 
     open_log();
+    /* RECOMP_MUTE=1: silent, for test runs. Since Windows Vista, waveOutSetVolume on no
+     * particular device sets this program's audio session volume, which the APU's XAudio2
+     * (or waveOut) output plays through, so the whole program is muted from here on. */
+    if (getenv("RECOMP_MUTE") && getenv("RECOMP_MUTE")[0] == '1') {
+        waveOutSetVolume(NULL, 0);
+        printf("[host] muted (RECOMP_MUTE)\n");   /* (stdout: the log's start; stderr appends) */
+    }
     /* Unbuffered output for immediate visibility during debugging */
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -365,6 +403,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
     printf("Game folder: %s\n", s_game_dir);
     printf("XBE loaded: %zu bytes\n", xbe_size);
+#ifdef RECOMP_ICALL_FEEDBACK
+    /* the indirect-call feedback goes next to the game's default.xbe (icall_dump) */
+    snprintf(s_icall_dump, sizeof(s_icall_dump), "%s\\icall_targets.dump", s_game_dir);
+    atexit(icall_dump);
+    CloseHandle(CreateThread(NULL, 0, icall_dump_thread, NULL, 0, NULL));
+#endif
 
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
