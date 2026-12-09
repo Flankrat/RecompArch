@@ -23,7 +23,8 @@
 //     has it lets it go when it is idle (Gfx_ThreadDone). Shader worker threads never touch
 //     OpenGL: their shaders are made into programs on the first draw.
 //   - Vertices, indices and constants go into one streaming buffer, written at increasing
-//     offsets and orphaned (glNamedBufferData) when full, so the driver never waits for it.
+//     offsets: mapped for good and used as a ring with a fence per part, so the CPU waits only
+//     if it laps the GPU (Reserve), else orphaned (glNamedBufferData) when full.
 // Bindings: uniform blocks 0 (vertex b0) and 1 (pixel b0); texture units as above.
 #include "gfx.h"
 #include "shadergen.h"
@@ -86,7 +87,7 @@ namespace glb
     X(glCreateProgramPipelines) X(glBindProgramPipeline) X(glUseProgramStages) X(glDrawElements) X(glDrawArrays)       \
     X(glGetTextureImage) X(glGetTextureSubImage) X(glCopyImageSubData) X(glClearTexImage) X(glFenceSync)               \
     X(glClientWaitSync) X(glDeleteSync) X(glDebugMessageCallback) X(glCreateQueries) X(glBeginQuery) X(glEndQuery)      \
-    X(glGetQueryObjectui64v) X(glGetQueryObjectuiv) X(glDeleteQueries)
+    X(glGetQueryObjectui64v) X(glGetQueryObjectuiv) X(glDeleteQueries) X(glNamedBufferStorage)
 #define GLB_DECLARE(f) decltype(&::f) glb_##f = nullptr;
 GLB_FUNCS(GLB_DECLARE)
 #undef GLB_DECLARE
@@ -137,6 +138,7 @@ decltype(&::glSpecializeShader) glb_glSpecializeShader = nullptr;
 #define glCreateBuffers glb_glCreateBuffers
 #define glNamedBufferData glb_glNamedBufferData
 #define glNamedBufferSubData glb_glNamedBufferSubData
+#define glNamedBufferStorage glb_glNamedBufferStorage
 #define glMapNamedBufferRange glb_glMapNamedBufferRange
 #define glUnmapNamedBuffer glb_glUnmapNamedBuffer
 #define glDeleteBuffers glb_glDeleteBuffers
@@ -442,6 +444,15 @@ bool BuildProgram(GLShader* sh)
 GLuint s_vao = 0, s_pipeline = 0;
 GLuint s_stream = 0;              // vertices, indices, constants
 GLintptr s_streamPos = 0;
+// The stream buffer mapped for good (persistent and coherent: our writes reach the GPU with no
+// call), or null if the driver wouldn't map it (then it is written with glNamedBufferSubData).
+// It is used as a ring in kStreamSegments parts, each with a fence placed once the draws
+// reading it are all sent; a part is written again only after its fence (Reserve)
+uint8_t* s_streamMap = nullptr;
+constexpr int kStreamSegments = 16;
+GLsync s_segFence[kStreamSegments] = {};
+int s_streamSeg = 0;       // the first part not fenced yet this round
+int s_streamEntered = -1;  // the last part made free to write this round (its fence waited for)
 GLuint s_xfBuf = 0, s_xfTex = 0;  // the XF memory (a texture buffer)
 float s_xf[0x680];
 bool s_xfDirty = true;
@@ -518,22 +529,74 @@ GLenum ToGL(GfxBlendFactor f)
     return GL_ONE;
 }
 
-// Room for n bytes in the streaming buffer, made before a draw puts anything there: a full
-// buffer is orphaned (glNamedBufferData gives it new storage; draws already sent keep the old)
-// first, never in the middle of a draw, whose earlier pieces are bound by offset
+// The ring part a stream buffer offset is in (s_streamMap)
+int StreamSegment(GLintptr at) { return (int)(at / (kStreamSize / kStreamSegments)); }
+
+// Parts written this round before `upTo` get their fences: every draw reading them is sent
+void FenceSegments(int upTo)
+{
+    for (; s_streamSeg < upTo; s_streamSeg++)
+    {
+        // (a part not written this round still has last round's: the new one comes after it)
+        if (s_segFence[s_streamSeg]) glDeleteSync(s_segFence[s_streamSeg]);
+        s_segFence[s_streamSeg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
+}
+
+// Parts up to `to` free to write: the GPU is done with the draws that read them last round
+void EnterSegments(int to)
+{
+    for (; s_streamEntered < to; )
+    {
+        GLsync& f = s_segFence[++s_streamEntered];
+        if (!f) continue;
+        // (1 s at a time; the flush bit sends the fence first, should it still be queued)
+        while (true)
+        {
+            GLenum st = glClientWaitSync(f, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+            if (st != GL_TIMEOUT_EXPIRED) break;
+        }
+        glDeleteSync(f);
+        f = nullptr;
+    }
+}
+
+// Room for n bytes in the streaming buffer, made before a draw puts anything there, never in
+// the middle of a draw, whose earlier pieces are bound by offset.
+// Mapped (s_streamMap): a ring. The parts behind this draw get their fences, and the parts it
+// will write wait for theirs from the last round; at the end, back to the start. Written with
+// glNamedBufferSubData into a buffer the GPU may still be reading, a driver can wait for
+// those draws first: Mesa's llvmpipe did, about half a millisecond for each of a frame's ~180
+// batches (Melee's menu at 7 fps in OpenGL, 76 in Vulkan on the same CPU). Dolphin's OpenGL
+// StreamBuffer (BufferStorage) works the same way: persistent mapping, fences per part.
+// Not mapped: a full buffer is orphaned (glNamedBufferData: new storage; draws sent keep the old)
 void Reserve(GLsizeiptr n)
 {
     n += 4 * 256;   // (alignment of each piece)
-    if (s_streamPos + n <= kStreamSize) return;
-    glNamedBufferData(s_stream, kStreamSize, nullptr, GL_STREAM_DRAW);
-    s_streamPos = 0;
+    if (!s_streamMap)
+    {
+        if (s_streamPos + n <= kStreamSize) return;
+        glNamedBufferData(s_stream, kStreamSize, nullptr, GL_STREAM_DRAW);
+        s_streamPos = 0;
+        return;
+    }
+    if (s_streamPos + n > kStreamSize)
+    {
+        FenceSegments(kStreamSegments);   // (this round's parts, all of them)
+        s_streamPos = 0;
+        s_streamSeg = 0;
+        s_streamEntered = -1;
+    }
+    FenceSegments(StreamSegment(s_streamPos));             // the parts before this draw's first
+    EnterSegments(StreamSegment(s_streamPos + n - 1));     // and the ones it will write: free
 }
 
 // n bytes into the streaming buffer (room made by Reserve); returns their offset
 GLintptr Stream(const void* data, GLsizeiptr n, GLintptr align)
 {
     GLintptr at = (s_streamPos + align - 1) / align * align;
-    glNamedBufferSubData(s_stream, at, n, data);
+    if (s_streamMap) memcpy(s_streamMap + at, data, (size_t)n);   // (coherent: nothing more to do)
+    else glNamedBufferSubData(s_stream, at, n, data);
     s_streamPos = at + n;
     return at;
 }
@@ -1595,7 +1658,19 @@ bool Gfx_Init()
     glCreateVertexArrays(1, &s_vao);
     glBindVertexArray(s_vao);
     glCreateBuffers(1, &s_stream);
-    glNamedBufferData(s_stream, kStreamSize, nullptr, GL_STREAM_DRAW);
+    // the stream buffer mapped once for good (Reserve); if the driver won't, written as before
+    const GLbitfield mapFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+    glNamedBufferStorage(s_stream, kStreamSize, nullptr, mapFlags);
+    if (glGetError() == GL_NO_ERROR)
+        s_streamMap = (uint8_t*)glMapNamedBufferRange(s_stream, 0, kStreamSize, mapFlags);
+    if (!s_streamMap)
+    {
+        LOG_WARN("OpenGL: the stream buffer can't stay mapped: written with glNamedBufferSubData");
+        glDeleteBuffers(1, &s_stream);   // (storage made with glNamedBufferStorage is immutable)
+        glCreateBuffers(1, &s_stream);
+        glNamedBufferData(s_stream, kStreamSize, nullptr, GL_STREAM_DRAW);
+        glGetError();
+    }
     glVertexArrayElementBuffer(s_vao, s_stream);
     glCreateProgramPipelines(1, &s_pipeline);
     glBindProgramPipeline(s_pipeline);
