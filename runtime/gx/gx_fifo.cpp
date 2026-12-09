@@ -246,7 +246,9 @@ static bool GPFifoPending(uint32_t base);         // a FIFO the CPU filled, not 
 // puts a breakpoint in the GP's (Pokemon XD at the end of a frame, then swaps them from its
 // breakpoint callback): the breakpoint's stream position is worked out from the GP's FIFO
 // then, not from the CPU's, which is somewhere else in RAM. (All on the CPU thread.)
-struct FifoStreamPos { uint32_t wptr; int64_t pos; };
+// (linked: the CPU wrote it straight to the GP, so its commands went to the GP only and RAM
+// never had them: FeedGPFifo must not hand them over from RAM again)
+struct FifoStreamPos { uint32_t wptr; int64_t pos; bool linked = false; };
 static std::unordered_map<uint32_t, FifoStreamPos> s_fifoStreamPos;
 static uint32_t s_attachedBase = 0;      // the FIFO the CPU last wrote straight to the GP
 static FifoStreamPos s_attachedPos{};    // its entry, kept here (updated every burst)
@@ -1318,12 +1320,23 @@ static bool FeedGPFifo()
     // (004e1b60-004e1bc0: the frame's end, its copy to the XFB among it); given only the first
     // time, it never showed a frame after its boot screens. (A FIFO the CPU wrote straight to
     // the GP, linked, isn't one: the GP had everything in it as it was written. Call of Duty
-    // 2's FIFO set again with old pointers and no read pointer written isn't either.)
-    bool again = !written && !inRam && had && base != s_attachedBase && s_cpRptrWritten && r != w && had->wptr == w;
+    // 2's FIFO set again with old pointers and no read pointer written isn't either. Nor is
+    // a FIFO the CPU once wrote straight to the GP, even after it moved on to another one:
+    // RAM never had those commands. Rogue Leader saves its FIFO (the read pointer it reads
+    // back can trail the write pointer while our graphics thread is still busy) and makes it
+    // the GP's again later: the 32 bytes "again" were noise from RAM, unknown opcodes and a
+    // moment of colour noise, or a hang with the GP stuck in a made-up command.)
+    bool again = !written && !inRam && had && !had->linked && base != s_attachedBase && s_cpRptrWritten && r != w && had->wptr == w;
     s_cpRptrWritten = false;
     if (!written && !inRam && !again) return false;   // nothing the GP hasn't had already
     static int logs = 0;
-    if (logs < 4) { logs++; LOG_INFO("GX: the GP reads the FIFO at {:08x} the {} filled: {:08x}-{:08x} (end {:08x})", base, written ? "CPU" : "game", r, w, end); }
+    if (logs < 4)
+    {
+        logs++;
+        // (and which FIFO the CPU last wrote straight to the GP, and the CPU's FIFO now)
+        LOG_INFO("GX: the GP reads the FIFO at {:08x} the {} filled: {:08x}-{:08x} (end {:08x}); attached {:08x}, CPU FIFO {:08x}",
+                 base, written ? "CPU" : "game", r, w, end, s_attachedBase, PI_GetFifoBase());
+    }
     auto feed = [](uint32_t from, uint32_t to) {
         if (to > from && PhysRangeOk(from, to - from)) ToStream(PhysPtr(from), to - from);
     };
@@ -1395,7 +1408,7 @@ static inline void Gather(const uint8_t* b, int n)
             if (s_attachedBase) s_fifoStreamPos[s_attachedBase] = s_attachedPos;
             s_attachedBase = piBase;
         }
-        s_attachedPos = { s_cpWptr & 0x1FFFFFE0, s_streamW.load() - s_gatherCount };
+        s_attachedPos = { s_cpWptr & 0x1FFFFFE0, s_streamW.load() - s_gatherCount, true };
         if (s_threadStarted) Publish();
         else ProcessFifo();
     }
