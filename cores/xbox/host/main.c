@@ -445,6 +445,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
      *   itself (no KeInitializeEvent), which the runtime only backs with a real event when
      *   RECOMP_TITLE_KEVENTS=1; without it every such wait failed at once, and Sonic Riders'
      *   CRI middleware threads, paced by that wait, spun 20,000 times a second instead of 60. */
+    /* One CPU, as on the Xbox (a single Pentium III). Titles are written for one processor
+     * and its priority scheduling: Sonic Riders' loader parks its reader and decompressor
+     * threads with NtSuspendThread(-2) and wakes them with NtResumeThread, which only works
+     * when the woken thread has parked first. With the title's threads spread over the
+     * host's cores a resume could come too early and be lost, and loading never finished;
+     * pinned to one core it plays its opening movie and goes on. A host core other than the
+     * first is used when there is one (RECOMP_GUEST_CPUS=all undoes it). */
+    if (!getenv("RECOMP_GUEST_CPUS")) {
+        char core[8];
+        snprintf(core, sizeof(core), "%u", GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) > 2 ? 2u : 0u);
+        _putenv_s("RECOMP_GUEST_CPUS", core);
+    }
     if (xbe_has_section(xbe_data, xbe_size, "DSOUND") && !getenv("RECOMP_AC97_READY"))
         _putenv_s("RECOMP_AC97_READY", "1");
     if (xbe_has_section(xbe_data, xbe_size, "D3D")) {
