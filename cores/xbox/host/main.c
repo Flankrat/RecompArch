@@ -310,6 +310,7 @@ static void print_guest_context(void *rip)
 typedef struct MCPXAPUState MCPXAPUState;
 extern MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 extern MCPXAPUState *g_apu_state;
+void xbox_OhciInit(void);   /* xboxrecomp src/usb/ohci.h: the USB host controller model */
 
 static LONG CALLBACK veh_handler(PEXCEPTION_POINTERS ep)
 {
@@ -457,6 +458,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         snprintf(core, sizeof(core), "%u", GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) > 2 ? 2u : 0u);
         _putenv_s("RECOMP_GUEST_CPUS", core);
     }
+    /* XPP (not turned on yet): the title's own Xbox Peripheral Port library (XInput) talks
+     * to the USB host controller directly, so the controller model (RECOMP_USB=1, started
+     * below) is what would let such a game see a pad. With Sonic Riders the controller
+     * comes up and reports the pad's port, but the XDK's USB stack never sends a setup
+     * packet (no enumeration), and the trapped register polling cut the frame rate to a
+     * third, so it stays opt-in until enumeration works. */
     if (xbe_has_section(xbe_data, xbe_size, "DSOUND") && !getenv("RECOMP_AC97_READY"))
         _putenv_s("RECOMP_AC97_READY", "1");
     if (xbe_has_section(xbe_data, xbe_size, "D3D")) {
@@ -489,6 +496,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         g_apu_state = mcpx_apu_init_standalone((uint8_t *)xbox_GetMemoryBase());
         fprintf(stderr, "[BOOT] emulated APU %s\n",
                 g_apu_state ? "up" : "FAILED to initialise");
+    }
+    /* The emulated USB host controller (xboxrecomp src/usb/ohci.c), for titles whose own
+     * XInput drives it (RECOMP_USB=1, opt-in for now: see XPP above). Nothing in the toolkit
+     * starts it: only its test called xbox_OhciInit, so RECOMP_USB alone changed nothing
+     * and Sonic Riders never saw a pad. The trapped registers reach it through
+     * xbox_VehMmioFault in the crash handler, like the APU's. */
+    if (getenv("RECOMP_USB")) {
+        xbox_OhciInit();
+        fprintf(stderr, "[BOOT] emulated USB controller up\n");
     }
 
     /* Step 3: Initialize Xbox kernel */
