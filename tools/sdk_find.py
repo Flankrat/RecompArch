@@ -518,17 +518,22 @@ def recipe_addrs(d):
 
 def load_references(exclude=(), pack=True, local=True):
     """The reference games, one per SDK build (load_masters): [(label, Game or PackRef,
-    {name: (kind, address)})], the addresses from the master file. A master's game whose
-    release is analysed here (local) is read from its main.dol; the others come from the
+    {name: (kind, address)})], the addresses from the master file. A master of one of the
+    checkout's recipes whose release is analysed here (local) is read from its main.dol
+    (masters made from hub games always from the pack); the others come from the
     reference pack (pack, tools/data/sdk_refs.json), so a player needs none of them installed.
     exclude: labels left out (to test the search on a master's own game, as for a new one)."""
     refs = []
     entries = load_pack() if pack else {}
+    # (read from main.dol only for masters of the checkout's own recipes, as before the masters
+    # from hub games: reading a game hashes all its functions, and a hub with every master's
+    # game built would read 35 for each search; the pack answers the same, ref_pack.py --check)
     for m in load_masters():
         label = m['label']
         if label in exclude:
             continue
-        found = reference_files(m['game_id'], m['folder']) if local else None
+        checkout = os.path.exists(os.path.join(ROOT, 'recipes', m['console'], label, 'recipe.json'))
+        found = reference_files(m['game_id'], m['folder']) if local and checkout else None
         if found:
             refs.append((label, Game(label, *found), m['addrs']))
         elif label in entries:

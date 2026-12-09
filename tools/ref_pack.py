@@ -31,19 +31,24 @@ import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
-from recipes import ROOT, all_games, load_recipe   # noqa: E402
+from recipes import HUB_GAMES, ROOT, all_games, load_recipe   # noqa: E402
 import sdk_find   # noqa: E402
 
 DSY = os.path.join(TOOLS, 'data', 'totaldb.dsy')
 
 
-def analyse(gid, sel):
+def analyse(gid, sel, folder=None):
     """(main.dol, functions.json) of an installed reference release, analysed into
-    out/refpack/<ID>/ (again only when main.dol is newer); None if it isn't installed."""
-    data = os.path.join(ROOT, 'game', gid)
-    dol = os.path.join(data, 'sys', 'main.dol')
-    if not os.path.exists(dol):
+    out/refpack/<ID>/ (again only when main.dol is newer); None if it isn't installed.
+    Installed in the checkout (game/<ID>/) or in a hub's game folder (RECOMP_HUB_GAMES/
+    <folder>/game/<ID>/: a master made from an experimental game, the master's @from)."""
+    places = [os.path.join(ROOT, 'game', gid)]
+    if folder:
+        places.append(os.path.join(HUB_GAMES, folder, 'game', gid))
+    data = next((p for p in places if os.path.exists(os.path.join(p, 'sys', 'main.dol'))), None)
+    if not data:
         return None
+    dol = os.path.join(data, 'sys', 'main.dol')
     out = os.path.join(ROOT, 'out', 'refpack', gid)
     os.makedirs(out, exist_ok=True)
     funcs = os.path.join(out, 'functions.json')
@@ -60,11 +65,14 @@ def check(games, pack):
     when there are none."""
     ok = True
     sdk_find.load_pack = lambda: pack   # (the pack just made, not the file's)
+    # each game read once (a Game hashes all its functions: with 35 masters, making them again
+    # for every game checked took over an hour)
+    read = {g: sdk_find.Game(g, d, f) for g, (d, f, _) in games.items()}
     for game, (dol, funcs, cfg) in games.items():
-        tgt = sdk_find.Game(game, dol, funcs)
+        tgt = read[game]
         console = cfg.get('console', 'wii')
         by_pack = sdk_find.find_all(tgt, sdk_find.load_references([game], pack=True, local=False), console)
-        local = [(g, sdk_find.Game(g, d, f), c['master']['addrs'])
+        local = [(g, read[g], c['master']['addrs'])
                  for g, (d, f, c) in games.items() if g != game]
         by_games = sdk_find.find_all(tgt, local, console)
         diff = [(a, b) for a, b in zip(by_pack, by_games) if a[:3] != b[:3] or a[4] != b[4]]
@@ -82,13 +90,19 @@ def main():
         print(__doc__)
         return 0
     # one entry per SDK master (recipes/sdk_masters/*.txt), from the release its "@from" names
-    games = {}
+    games, kept = {}, {}
     for m in sdk_find.load_masters():
         game, gid = m['label'], m['game_id']
         cfg = load_recipe(game) if game in all_games() else {}
-        found = analyse(gid, cfg.get('symbol_file'))
+        found = analyse(gid, cfg.get('symbol_file'), m['folder'])
         if not found:
-            print(f'{game}: {gid} is not installed in game/{gid}/: left out of the pack')
+            # (left out of the new pack: its old entry, if any, is kept, so a PC without that
+            # game doesn't drop a master everyone else has)
+            old = sdk_find.load_pack().get(game)
+            print(f'{game}: {gid} is not installed (game/{gid}/ or the hub\'s {m["folder"]}): '
+                  + ('its entry in the current pack is kept' if old else 'left out of the pack'))
+            if old:
+                kept[game] = old
             continue
         games[game] = (*found, {'console': m['console'], 'master': m})
     entries = {}
@@ -99,6 +113,7 @@ def main():
         entries[game]['game_id'] = m['game_id']
         entries[game]['build'] = m['build']
         print(f'{game}: {len(entries[game]["funcs"])} functions kept of {ref.count} ({m["build"]})')
+    entries.update(kept)
     pack = {'_comment': 'Reference pack for tools/sdk_find.py, made by tools/ref_pack.py from the SDK masters '
                         '(recipes/sdk_masters: function places, sizes, signature names and hashes of normalized '
                         'code; no game code).',
