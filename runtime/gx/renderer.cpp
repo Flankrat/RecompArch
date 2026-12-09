@@ -4300,10 +4300,17 @@ static void DoEFBCopy()
             // remember the RAM content so later CPU-side uploads invalidate the copy
             static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
             e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
-            // A game Dolphin's settings give a clear byte (EFBToTextureClearByte) gets its RAM
-            // there filled with it, as Dolphin's UninitializeEFBMemory: Rhythm Heaven Fever fills
-            // that memory with zeros itself, so RAM that was zero already wouldn't change and the
-            // copy would stay in use; Excite Truck reads the RAM, which 255 resembles more
+            // The RAM under the copy is filled with the clear byte (EFBToTextureClearByte: 0 unless
+            // Dolphin's settings for the game give another), as Dolphin's UninitializeEFBMemory
+            // does for every copy kept on the GPU. The hardware writes the copy there, so a game
+            // that later puts other data over part of it and reads that (a texture loaded over
+            // only some of the copy's memory) sees what was copied, not RAM from before. Left
+            // alone, Rogue Leader drew a frame of colour noise on the way to mission select: CMPR
+            // textures it reads at 00d85ca0 and 00d9b1e0 lie in a 640x480 copy's memory at
+            // 00d2a7a0 that our RAM still had old data in (zeros decode as black, as Dolphin
+            // shows). Rhythm Heaven Fever fills that memory with zeros itself, so RAM already
+            // zero wouldn't change and the copy would stay in use; Excite Truck reads the RAM,
+            // which 255 resembles more
             // (a row of blocks at a time, with the copy's own stride, BP 0x4D, as Dolphin: blocks
             // are 8 lines high for 4-bit formats, 4 for the others)
             if (g_videoConfig.efbClearByte >= 0 && !g_videoConfig.efbCopiesToRam)

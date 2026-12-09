@@ -102,11 +102,12 @@ void Video_ApplyGameSettings(const std::string& gameId)
     // one sample; gx/renderer.cpp InitDevice)
     uint32_t msaa = 0;
     g_videoConfig.maxMsaa = DolphinValue_For(gameId, DV_MSAA, msaa) ? (int)std::max<uint32_t>(1, msaa) : 0;
-    // the byte left in RAM under an EFB copy kept on the GPU, so the game filling that memory
-    // itself is seen (Rhythm Heaven Fever: 1), or looks more like the copy to a game that
-    // reads it (Excite Truck: 255; gx/renderer.cpp)
+    // the byte left in RAM under an EFB copy kept on the GPU: 0 for every game, as Dolphin's
+    // default (Hacks EFBToTextureClearByte = 0), unless its settings give another, so the game
+    // filling that memory itself is seen (Rhythm Heaven Fever: 1), or it looks more like the
+    // copy to a game that reads it (Excite Truck: 255; gx/renderer.cpp)
     uint32_t cb = 0;
-    g_videoConfig.efbClearByte = DolphinValue_For(gameId, DV_EFB_CLEAR_BYTE, cb) ? (int)(cb & 0xFF) : -1;
+    g_videoConfig.efbClearByte = DolphinValue_For(gameId, DV_EFB_CLEAR_BYTE, cb) ? (int)(cb & 0xFF) : 0;
     // the game's own anisotropic filtering, not the setting's (MaxAnisotropy = -1: gx/renderer.cpp)
     uint32_t an = 0;
     g_videoConfig.gameAnisotropy = DolphinValue_For(gameId, DV_MAX_ANISOTROPY, an) && an == 0xFFFFFFFFu;
