@@ -821,6 +821,33 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    game up is iterative from here: xboxrecomp's `docs/GETTING_STARTED.md` (steps 7 to 9)
    describes reading the log and adding overrides.
 
+What the host sets up by itself (`cores/xbox/host/main.c`; xboxrecomp's switches are all
+opt-in, and a value already in the environment wins):
+
+- One CPU, as on the Xbox: the title's threads run on one host core (`RECOMP_GUEST_CPUS`;
+  core 2 when the PC has more than two). Titles rely on one processor's ordering: Sonic
+  Riders parks worker threads with `NtSuspendThread` and wakes them with `NtResumeThread`,
+  and on several cores a wake could come before the park and be lost.
+- From the XDK libraries the game linked into its XBE (its section names): `DSOUND` turns
+  on the emulated APU (`RECOMP_AC97_READY`); `D3D` turns on the pushbuffer executor
+  (`RECOMP_PB_EXEC`), paced vertical blanks (`RECOMP_VBLANK=paced`) and events the title
+  builds itself (`RECOMP_TITLE_KEVENTS`, which D3D's vertical-blank wait uses).
+- The USB controller model starts when `RECOMP_USB=1` (opt-in for now: a game whose own XInput
+  is linked in, the `XPP` section, needs it to see a pad; with Sonic Riders it also needs
+  `RECOMP_CONTIG_AVOID_IMAGE=1`, and it is still too slow).
+- Indirect-call feedback: every run writes `icall_targets.dump` (and `icall_sites.dump`)
+  into the game's folder, and the next `generate.py` merges them into
+  `out/xbox/<game>/icall_targets.json` / `icall_sites.json` and seeds the function search
+  with them, so calls into code the static sweep missed become recompiled functions.
+- `RECOMP_MUTE=1` plays no sound (test runs).
+
+A game that links its own Direct3D also has to tell the pushbuffer executor where D3D's GPU
+semaphore is (D3D's fence wait spins on it otherwise): Sonic Riders'
+`recipes/xbox/sonicriders/hooks/d3d_semaphore.c` follows the D3D device pointer and calls
+`nv2a_pb_set_semaphore_target()` (xboxrecomp `docs/technical/d3d8ltcg-device-context.md`).
+The device pointer's address is per game: the global the D3D code loads (`mov esi, [...]`)
+in the function that spins on `[device+0x30]`.
+
 ## Still Black Knight-specific (not yet per-game)
 
 - `runtime/input/motion.cpp`: the sword swings only run for games whose `motion_profile` is
