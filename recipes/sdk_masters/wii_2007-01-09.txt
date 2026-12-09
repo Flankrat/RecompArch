@@ -1,0 +1,70 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Moved here from recipes/wii/superpapermario/game_addrs.txt (Dec 9 2026); the evidence text is the recipe's.
+# The reference pack (tools/data/sdk_refs.json, tools/ref_pack.py) is made from these files.
+@console wii
+@build OS Jan 9 2007 01:54:01 (0x4199_60831)
+@from superpapermario R8PE01 SuperPaperMario
+
+OSSaveContext            func 8026DE74
+OSLoadContext            func 8026DEF4
+OSInitContext            func 8026E058
+OSEnableInterrupts       func 802716CC
+OSReport                 func 8026E440
+OSFatal                  func 80270198
+VIGetRetraceCount        func 80281F88
+OSExceptionTable         data 8056DAF8   pointer to the exception handler table (r13 - 29736)
+WPADInit                 func 802CC950
+WPADGetStatus            func 802CCBB4
+WPADGetRadioSensitivity  func 802CCBB8
+WPADGetAccGravityUnit    func 802CE04C
+WPADDisconnect           func 802CE124
+WPADProbe                func 802CE208
+WPADSetSamplingCallback  func 802CE294
+WPADSetConnectCallback   func 802CE2FC
+WPADSetExtensionCallback func 802CE364
+WPADGetDataFormat        func 802CE3CC
+WPADSetDataFormat        func 802CE414
+WPADGetInfoAsync         func 802CE4C4
+WPADControlMotor         func 802CE684
+WPADEnableMotor          func 802CE750
+WPADIsMotorEnabled       func 802CE784
+WPADRead                 func 802CE864
+WPADIsSpeakerEnabled     func 802CEDC4
+WPADControlSpeaker       func 802CEE08
+WPADGetSpeakerVolume     func 802D0424
+WPADCanSendStreamData    func 802D05E0
+WPADSendStreamData       func 802D0664
+WPADIsDpdEnabled         func 802D087C
+WPADControlDpd           func 802D08DC
+KPADReadCore             func 802DE7B4   KPADRead (2007 KPAD)
+
+# ---------------------------------------------------------------- the notes of recipes/wii/superpapermario/game_addrs.txt (moved here with its SDK lines, Dec 9 2026)
+# Super Paper Mario: game addresses for the runtime (tools/game_addrs.py writes
+# game_addrs.inc). Written down for the reference release, R8PE01 (USA).
+# Format: name  func|data|code  address  [comment]
+#
+# How they were found (Dec 1 2026): main.dol has no symbol table; the analysis finds 9321
+# functions and Dolphin's signature database names 2020 of them (tools/build_generated.py
+# --dsy totaldb.dsy). The rest by instruction match with Zero Gravity, whose WPAD/KPAD
+# library is nearly the same 2007 version (toolbox recomp/sdk_crossmatch.py), and by
+# position, as for Zero Gravity:
+# - OS: OSSaveContext/LoadContext/InitContext, OSEnableInterrupts, OSReport, OSFatal match
+#   exactly. OSPanic doesn't (not listed: the runtime doesn't need it).
+# - VIGetRetraceCount: the 2-instruction function right after VISetBlack (80281F10).
+# - OSExceptionTable: Black Knight's three functions that read it (r13 - 5784) are the same
+#   here and read r13 - 29736, with r13 = 80574F20 (toolbox work/find_sda_var.py).
+# - WPADInit: the function before the five one-instruction stubs (it registers the shutdown
+#   function and the WUD callbacks and starts the periodic alarm); the 5th stub is
+#   WPADGetStatus, as in Black Knight and Zero Gravity.
+# - The three Set*Callback functions match all three; in the library's order (as Zero
+#   Gravity's, which print their names): sampling, connect, extension. The sampling one is
+#   called only by KPADRead (802DE7B4), whose callback 802DF144 calls WPADRead.
+# - WPADIsSpeakerEnabled / WPADIsDpdEnabled match both 802CEDC4 and 802D087C: each is the
+#   function just before WPADControlSpeaker / WPADControlDpd. WPADGetSpeakerVolume matches
+#   802CCBFC and 802D0424: the second follows ControlSpeaker, as in Zero Gravity.
+# - WPADGetInfoAsync (no exact match): 802CE4C4, between SetDataFormat and ControlMotor
+#   where both other games have it.
+# - KPADReadCore: KPADRead (2007 KPAD, as Zero Gravity's).
+# No GameCube controller library is used: the game is played with the Wii Remote held sideways.
+# ---------------------------------------------------------------- OS (runtime/kernel)
+# ---------------------------------------------------------------- WPAD/KPAD (runtime/input/wpad_hle.cpp)

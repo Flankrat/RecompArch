@@ -1,0 +1,41 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Moved here from recipes/wii/blackknight/game_addrs.txt (Dec 9 2026); the evidence text is the recipe's.
+# The reference pack (tools/data/sdk_refs.json, tools/ref_pack.py) is made from these files.
+@console wii
+@build OS Oct 2 2008 03:35:15 (0x4199_60831)
+@from blackknight RENE8P BlackKnight
+
+OSSaveContext            func 8053DAB0
+OSLoadContext            func 8053DB30
+OSInitContext            func 8053DC94
+OSEnableInterrupts       func 80541740
+OSReport                 func 8053E07C
+OSPanic                  func 8053E10C
+OSFatal                  func 8054024C
+VIGetRetraceCount        func 80554C58
+OSExceptionTable         data 80805028   pointer to the exception handler table (r13 - 5784)
+WPADInit                 func 803D3750
+WPADGetStatus            func 803D37D0
+WPADGetRadioSensitivity  func 803D37D4
+WPADGetAccGravityUnit    func 803D4910
+WPADDisconnect           func 803D4A0C
+WPADProbe                func 803D4B58
+WPADSetSamplingCallback  func 803D4BE4
+WPADSetConnectCallback   func 803D4C6C
+WPADSetExtensionCallback func 803D4CF4
+WPADGetDataFormat        func 803D4D50
+WPADSetDataFormat        func 803D4D94
+WPADGetInfoAsync         func 803D4EA0
+WPADControlMotor         func 803D50C0
+WPADEnableMotor          func 803D518C
+WPADIsMotorEnabled       func 803D51C0
+WPADRead                 func 803D5488
+WPADIsSpeakerEnabled     func 803D58E0
+WPADControlSpeaker       func 803D5924
+WPADGetSpeakerVolume     func 803D6F40
+WPADCanSendStreamData    func 803D70FC
+WPADSendStreamData       func 803D7180
+WPADIsDpdEnabled         func 803D73C4
+WPADControlDpd           func 803D7498
+WPADControlExtension     func 803D8518   WPAD control with a callback (MotionPlus/BLC)
+KPADReadCore             func 80574558   KPADReadEx-like core read

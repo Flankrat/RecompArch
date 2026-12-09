@@ -1,5 +1,5 @@
 {
- "_comment": "Reference pack for tools/sdk_find.py, made by tools/ref_pack.py from the recipes (function places, sizes, signature names and hashes of normalized code; no game code).",
+ "_comment": "Reference pack for tools/sdk_find.py, made by tools/ref_pack.py from the SDK masters (recipes/sdk_masters: function places, sizes, signature names and hashes of normalized code; no game code).",
  "games": {
   "blackknight": {
    "addrs": {
@@ -140,6 +140,7 @@
      "803D4BE4"
     ]
    },
+   "build": "OS Oct 2 2008 03:35:15 (0x4199_60831)",
    "count": 28819,
    "funcs": {
     "803D1808": [
@@ -1670,6 +1671,10 @@
      "func",
      "8021C9AC"
     ],
+    "WPADControlLed": [
+     "func",
+     "8021A68C"
+    ],
     "WPADControlMotor": [
      "func",
      "8021A558"
@@ -1751,6 +1756,7 @@
      "8021A0B0"
     ]
    },
+   "build": "OS Sep 7 2007 02:14:12 (0x4199_60831)",
    "count": 14535,
    "funcs": {
     "801D6168": [
@@ -3500,6 +3506,7 @@
      "8035017C"
     ]
    },
+   "build": "none (no SDK build strings in its main.dol)",
    "count": 19960,
    "funcs": {
     "8034330C": [
@@ -4504,6 +4511,7 @@
      "802CE294"
     ]
    },
+   "build": "OS Jan 9 2007 01:54:01 (0x4199_60831)",
    "count": 9321,
    "funcs": {
     "8026C3E0": [
@@ -6001,6 +6009,7 @@
      "802A4E40"
     ]
    },
+   "build": "OS May 21 2004 09:28:09 (0x2301)",
    "count": 7031,
    "funcs": {
     "80295844": [
@@ -6959,6 +6968,10 @@
      "func",
      "800A821C"
     ],
+    "WPADControlLed": [
+     "func",
+     "800A5EFC"
+    ],
     "WPADControlMotor": [
      "func",
      "800A5DC8"
@@ -7040,6 +7053,7 @@
      "800A5924"
     ]
    },
+   "build": "OS Apr 24 2007 11:50:47 (0x4199_60831)",
    "count": 11433,
    "funcs": {
     "80051364": [

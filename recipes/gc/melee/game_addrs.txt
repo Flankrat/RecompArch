@@ -2,24 +2,9 @@
 # Written down for the reference release, GALE01.
 # Format: name  func|data|code  address  [how it was found]
 #
-# Found by tools/new_game.py (tools/sdk_find.py) by comparing with blackknight, superpapermario, thousandyeardoor, zerogravity:
-# "signature" = named by Dolphin's signature database, "same code" = the same instructions
-# as in that game, "position" = the same place among neighbours both games have.
-# Checked by hand (Dec 2 2026) against the Melee decompilation's symbol list (doldecomp/melee's
-# GALE01 symbols, as shipped in Melee Unlocked's port/recomp/GALE01_symbols.txt): all agree.
-# Game-specific addresses (frame-rate constant, probes for TAS scripts) are added by hand.
-
-OSSaveContext            func 803450F4   signature; same code as blackknight, superpapermario, thousandyeardoor, zerogravity
-OSLoadContext            func 80345174   position as in blackknight, superpapermario, thousandyeardoor, zerogravity
-OSInitContext            func 80345278   same code as blackknight, superpapermario, thousandyeardoor, zerogravity
-OSEnableInterrupts       func 80347378   signature; same code as blackknight, superpapermario, thousandyeardoor, zerogravity
-OSReport                 func 803456A8   signature; same code as thousandyeardoor; position as in blackknight, thousandyeardoor, zerogravity; position hint from superpapermario
-OSPanic                  func 80345728   position as in thousandyeardoor; the decomp's OSPanic
-# OSFatal: not in Melee (the decomp has no OSFatal)
-VIGetRetraceCount        func 8035017C   the decomp's VIGetRetraceCount (80350100, the position hint, is VISetBlack)
-OSExceptionTable         data 804D7348   read by the same code as blackknight, superpapermario, thousandyeardoor, zerogravity (r13 -17240)
-PADInit                  func 8034D7EC   the decomp's PADInit
-PADRead                  func 8034DA00   the decomp's PADRead
-PADReset                 func 8034D5E8   the decomp's PADReset
-PADRecalibrate           func 8034D6E8   the decomp's PADRecalibrate
-PADControlMotor          func 8034DEBC   the decomp's PADControlMotor
+# Its SDK addresses (the SDK functions the runtime replaces, OSExceptionTable) are not
+# written down here: every build finds them in the game's own code (tools/game_addrs.py
+# finder_fill, tools/sdk_find.py), and recipes/sdk_masters/gc_2001_melee.txt holds them for
+# this game's SDK build, with this file's old notes on how they were found.
+# tools/recipe_guard.py checks that the search finds exactly those, and that nothing here
+# is what the search finds anyway.

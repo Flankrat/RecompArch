@@ -61,15 +61,19 @@ def read_previous():
 
 
 def all_addr_names():
-    """Every name in every game's game_addrs.txt and in recipes/runtime_names.txt (the runtime's
-    GA enum is their union, CMakeLists.txt; runtime_names.txt holds names only local recipes have)."""
+    """Every name in every game's game_addrs.txt, in recipes/runtime_names.txt and in the SDK
+    masters (recipes/sdk_masters/*.txt) (the runtime's GA enum is their union, CMakeLists.txt;
+    runtime_names.txt holds names only local recipes have; the masters the SDK names a recipe
+    leaves to the build's own search)."""
+    import glob
     names = []
     files = [os.path.join(recipe_dir(g), 'game_addrs.txt') for g in all_games()]
     files.append(os.path.join(ROOT, 'recipes', 'runtime_names.txt'))
+    files += sorted(glob.glob(os.path.join(ROOT, 'recipes', 'sdk_masters', '*.txt')))
     for path in files:
         for ln in open(path, encoding='utf-8'):
             ln = ln.split('#', 1)[0].split()
-            if ln:
+            if ln and not ln[0].startswith('@'):   # (a master's "@build"/"@from" lines)
                 names.append(ln[0])
     return names
 
@@ -95,7 +99,8 @@ def finder_fill(r, column):
     a signature, the same code, a confirmed position or an anchor) that r's column (column:
     {name: address}) has as 0 or doesn't list, on a function no other name of the column has,
     with a name the program knows (all_addr_names). {} without r's DOL and analysis. Saved in
-    out/<id>/sdk_fill.json with the DOL's SHA-1, sdk_find's and the fill's versions."""
+    out/<id>/sdk_fill.json with the DOL's SHA-1, sdk_find's and the fill's versions and the
+    references' stamp (sdk_find.references_stamp)."""
     import hashlib
     import json
     if not r.data_dir():
@@ -104,7 +109,9 @@ def finder_fill(r, column):
     if not os.path.exists(dol) or not os.path.exists(funcs):
         return {}
     import sdk_find
-    key = f'{hashlib.sha1(open(dol, "rb").read()).hexdigest()}:sdk{sdk_find.VERSION}:fill{FILL_VERSION}'
+    # (the references' stamp too: a changed SDK master or reference pack finds again)
+    key = (f'{hashlib.sha1(open(dol, "rb").read()).hexdigest()}:sdk{sdk_find.VERSION}:fill{FILL_VERSION}'
+           f':refs{sdk_find.references_stamp()}')
     cache = r.out('sdk_fill.json')
     found = None
     if os.path.exists(cache):
@@ -206,7 +213,8 @@ def exec_column(r, rows):
     import json
     import sdk_find
     dol = r.dol()
-    sha = hashlib.sha1(open(dol, 'rb').read()).hexdigest()
+    # (with the references' stamp: a changed SDK master or reference pack finds again)
+    sha = hashlib.sha1(open(dol, 'rb').read()).hexdigest() + ':refs' + sdk_find.references_stamp()
     cache = r.out('sdk_addrs.json')
     found = None
     if os.path.exists(cache):

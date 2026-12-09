@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Writes the reference pack, tools/data/sdk_refs.json: what tools/sdk_find.py needs of every
-game with a recipe to find the SDK functions in a new game, without the games themselves.
+SDK master (recipes/sdk_masters/*.txt, one game per SDK build with its SDK addresses) to find
+the SDK functions in a new game, without the games themselves.
 
-  python tools/ref_pack.py            analyses each recipe's reference release (installed in
+  python tools/ref_pack.py            analyses each master's release (installed in
                                       game/<ID>/) and writes the pack
   python tools/ref_pack.py --check    also checks that the pack finds, for each game, what
                                       the games themselves find (each game left out of its
@@ -21,7 +22,7 @@ and the recipe's SDK addresses. No code of any game is in it.
 Each reference release is analysed afresh (tools/analyze.py + tools/sigdb.py with
 tools/data/totaldb.dsy, the disc's symbol table if its recipe names one), into
 out/refpack/<ID>/, as tools/new_game.py analyses a new game: both sides match the same way.
-Run it again after a recipe is added or its game_addrs.txt changes.
+Run it again after a master is added or changed.
 """
 import json
 import os
@@ -30,7 +31,7 @@ import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
-from recipes import ROOT, all_games, load_recipe, recipe_dir   # noqa: E402
+from recipes import ROOT, all_games, load_recipe   # noqa: E402
 import sdk_find   # noqa: E402
 
 DSY = os.path.join(TOOLS, 'data', 'totaldb.dsy')
@@ -63,8 +64,8 @@ def check(games, pack):
         tgt = sdk_find.Game(game, dol, funcs)
         console = cfg.get('console', 'wii')
         by_pack = sdk_find.find_all(tgt, sdk_find.load_references([game], pack=True, local=False), console)
-        local = [(g, sdk_find.Game(g, d, f), sdk_find.recipe_addrs(recipe_dir(g)))
-                 for g, (d, f, _) in games.items() if g != game]
+        local = [(g, sdk_find.Game(g, d, f), c['master']['addrs'])
+                 for g, (d, f, c) in games.items() if g != game]
         by_games = sdk_find.find_all(tgt, local, console)
         diff = [(a, b) for a, b in zip(by_pack, by_games) if a[:3] != b[:3] or a[4] != b[4]]
         if len(by_pack) != len(by_games):
@@ -80,25 +81,27 @@ def main():
     if '-h' in sys.argv or '--help' in sys.argv:
         print(__doc__)
         return 0
+    # one entry per SDK master (recipes/sdk_masters/*.txt), from the release its "@from" names
     games = {}
-    for game in all_games():
-        cfg = load_recipe(game)
-        if not cfg.get('releases'):
-            continue
-        gid = cfg['releases'][0]['game_id']
+    for m in sdk_find.load_masters():
+        game, gid = m['label'], m['game_id']
+        cfg = load_recipe(game) if game in all_games() else {}
         found = analyse(gid, cfg.get('symbol_file'))
         if not found:
             print(f'{game}: {gid} is not installed in game/{gid}/: left out of the pack')
             continue
-        games[game] = (*found, cfg)
+        games[game] = (*found, {'console': m['console'], 'master': m})
     entries = {}
     for game, (dol, funcs, cfg) in games.items():
         ref = sdk_find.Game(game, dol, funcs)
-        entries[game] = sdk_find.pack_entry(ref, sdk_find.recipe_addrs(recipe_dir(game)))
-        entries[game]['game_id'] = cfg['releases'][0]['game_id']
-        print(f'{game}: {len(entries[game]["funcs"])} functions kept of {ref.count}')
-    pack = {'_comment': 'Reference pack for tools/sdk_find.py, made by tools/ref_pack.py from the recipes '
-                        '(function places, sizes, signature names and hashes of normalized code; no game code).',
+        m = cfg['master']
+        entries[game] = sdk_find.pack_entry(ref, m['addrs'])
+        entries[game]['game_id'] = m['game_id']
+        entries[game]['build'] = m['build']
+        print(f'{game}: {len(entries[game]["funcs"])} functions kept of {ref.count} ({m["build"]})')
+    pack = {'_comment': 'Reference pack for tools/sdk_find.py, made by tools/ref_pack.py from the SDK masters '
+                        '(recipes/sdk_masters: function places, sizes, signature names and hashes of normalized '
+                        'code; no game code).',
             'games': entries}
     with open(sdk_find.PACK, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(pack, f, indent=1, sort_keys=True)

@@ -2,27 +2,9 @@
 # writes game_addrs.inc). Written down for the reference release, G8ME01 (USA).
 # Format: name  func|data|code  address  [comment]
 #
-# How they were found (Dec 1 2026): main.dol has no symbol table; the analysis finds 7031
-# functions and Dolphin's signature database names 1438 of them (tools/build_generated.py
-# --dsy totaldb.dsy). The rest by instruction match with Zero Gravity (toolbox
-# recomp/sdk_crossmatch.py) and by position:
-# - OSSaveContext, OSEnableInterrupts, OSReport, OSPanic and the PAD functions: signature
-#   names. OSLoadContext / OSInitContext: exact match with Zero Gravity.
-# - VIGetRetraceCount: the 2-instruction function right after VISetBlack (802A4DC4), as in
-#   the other games.
-# - OSExceptionTable: __OSSetExceptionHandler (80295AEC) reads it at r13 + 8500, with
-#   r13 = 8041CF20 (set in __init_registers).
-# - OSFatal: not found yet (the game's own one runs).
-OSSaveContext            func 80297134
-OSLoadContext            func 802971B4
-OSInitContext            func 802972B8
-OSEnableInterrupts       func 80299AE8
-OSReport                 func 80297814
-OSPanic                  func 80297894
-VIGetRetraceCount        func 802A4E40
-OSExceptionTable         data 8041F054   pointer to the exception handler table (r13 + 8500)
-PADInit                  func 802A73A8
-PADRead                  func 802A74F8
-PADReset                 func 802A7184
-PADRecalibrate           func 802A7294
-PADControlMotor          func 802A77F8
+# Its SDK addresses (the SDK functions the runtime replaces, OSExceptionTable) are not
+# written down here: every build finds them in the game's own code (tools/game_addrs.py
+# finder_fill, tools/sdk_find.py), and recipes/sdk_masters/gc_2004-05-21.txt holds them for
+# this game's SDK build, with this file's old notes on how they were found.
+# tools/recipe_guard.py checks that the search finds exactly those, and that nothing here
+# is what the search finds anyway.

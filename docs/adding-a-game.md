@@ -37,14 +37,15 @@ There is no default single game. Details:
   `tools/` scripts work on one game and need `RECOMP_GAME=<game>`.
 - **Addresses**: the runtime's `GA` enum is the union of every recipe's names (also games
   not built in, so shared runtime code that names one game's functions compiles in every
-  standalone build). On
+  standalone build), `recipes/runtime_names.txt` and the SDK masters' names
+  (`recipes/sdk_masters/`). On
   selection, `runtime/region.cpp` lines up the game's own list (carried in its generated
   code) with it; a name the game doesn't have stays 0.
 
 | File | What it holds | Used by |
 |---|---|---|
 | `recipe.json` | Title, console (`gc` or `wii`; the recipe lives in `recipes/<console>/`), core (`core_gc_wii`; recipes for cores this checkout doesn't have are skipped by CMake), standalone program name and title (`app_name`, `app_title`), release names ("USA, Europe or Japan"), GameBanana id, motion profile (`sword` or empty), disc symbol file, HOME menu module, releases (game ID, name, generated-code namespace, and a `module` the release links at run time, or several `modules` that take turns at one place: see "Code modules"; and `executables`, the disc's other programs, see "Other programs on the disc"), optional `input_actions` (the game's names for the 12 Wii Remote button bindings, shown in the settings), optional `gecko` (Gecko code files per game ID, see below), optional `options` (the game options' JSON file, see "Game options") | CMake (the game table, `game_registry.cpp`), `tools/game_config.py`, `tools/regions.py` |
-| `game_addrs.txt` | Game addresses by name, written down for the reference (first) release | `tools/game_addrs.py` |
+| `game_addrs.txt` | Game addresses by name, written down for the reference (first) release: the game's own; its SDK addresses are found by every build and kept once per SDK build in `recipes/sdk_masters/` ("SDK masters" below; `tools/recipe_guard.py`) | `tools/game_addrs.py` |
 | `game_addrs.inc` | Generated: every address in every release | runtime (`game_addrs.h`, `region.cpp`, `tas.cpp`), recompiler |
 | `sdk_names.txt` | SDK function names matched against Dolphin's signature database | `tools/build_generated.py` -> `tools/sigdb.py` |
 | `hooks.json` | Recompiler probes (TAS telemetry), instruction patches (e.g. the 60 FPS option) and `stack_jumps` (names of `blr`s that start a game's own task on a new stack: the runtime's `GameStackJump`, `runtime/kernel/threads.cpp`) | `tools/recomp.py` |
@@ -569,10 +570,10 @@ which `tools/regions.py` reads). The probe reports "changed", and the build read
 again, which turns the dump into the module's entry. After any build, a dump turned into a
 module has its `pending.txt` renamed to `included.txt`. The launcher offers **Build it again**
 while a `pending.txt` is there, for code that only turns up later in play. In `--local` mode nothing is downloaded: the signature
-database is the build kit's `tools/data/totaldb.dsy`. The references are every game with a
-recipe: from the reference pack `tools/data/sdk_refs.json` (`tools/ref_pack.py`; hashes, no
-game code), or from the game itself when the player built it in the hub
-(`games/<game>/build/out/<id>/functions.json`). After adding a recipe, run
+database is the build kit's `tools/data/totaldb.dsy`. The references are the SDK masters
+(below): from the reference pack `tools/data/sdk_refs.json` (`tools/ref_pack.py`; hashes, no
+game code), or from the master's game itself when the player built it in the hub
+(`games/<game>/build/out/<id>/functions.json`). After adding or changing a master, run
 `python tools/ref_pack.py --check` so it becomes a reference for everyone.
 Required addresses it can't find are commented out rather than stopping the build; an
 address name no built-in game uses is left out at run time (`runtime/region.cpp`).
@@ -595,6 +596,33 @@ hints alone, and what the recipe says always wins. The build log says what was f
 recipe leaves out stays out unless the search finds it on that evidence (Super Paper Mario's
 OSPanic, which only agreeing hints point at, isn't filled in); if it ever fills one in wrongly,
 write that name with its right address in `game_addrs.txt`.
+
+### SDK masters: one set of SDK addresses per SDK build
+
+The SDK functions the runtime replaces are the same code in every game linked with the same
+SDK build; only their addresses differ. So their addresses are written down once per SDK
+build, in `recipes/sdk_masters/<build>.txt`, for one game that stands for it: `@build` (the
+OS library's build string in its main.dol, e.g. `OS Sep 7 2007 02:14:12 (0x4199_60831)`;
+the toolbox's `recomp/sdk_builds.py` lists them per game), `@from <recipe> <game ID> <hub
+folder>`, `@console`, then `game_addrs.txt`-style lines with how each was found. These are
+the references `tools/sdk_find.py` compares a game with (`load_masters`), what the reference
+pack is made from, and their names are part of the runtime's address names (CMakeLists.txt).
+
+A recipe's `game_addrs.txt` then holds only what is its own: game-specific addresses
+(Brawl's `Link`, Black Knight's probes) and an SDK address only where the build's own search
+can't be trusted with it. Every build finds the rest in the release itself (above).
+`python tools/recipe_guard.py [game ...] [--hub build/dev-hub/out]` checks each built-in
+recipe against the releases installed here: `LEAVE OUT` for a line the search gives the
+same address for in every release (all of them installed), `WRONG`/`LOST` for an SDK name
+the recipe leaves out that the search fills in differently from the game's master (mapped
+to its other releases like a recipe line) or not at all, `MASTER` where the recipe and its
+master disagree; exit 1 on any of them. A line with a release that isn't installed can't be
+checked and stays (Black Knight's PAL and Japanese discs: all its SDK lines stay). Run it
+after changing `tools/sdk_find.py`, a master or a recipe; a new built-in game: add a master
+if its SDK build has none, run `tools/ref_pack.py --check`, then leave out what the guard
+says. Done Dec 9 2026 for Brawl, Melee, Super Paper Mario, Thousand-Year Door and Zero
+Gravity: their generated code was the same before and after (every function body, and the
+same addresses in each release, only listed in another order).
 
 Its crash reports carry `recipe/`, and the player can send them (README, crash reports). To
 make such a game a real one, start from that recipe: put it in `recipes/<console>/<name>/`,

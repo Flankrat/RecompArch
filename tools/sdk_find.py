@@ -4,8 +4,9 @@
                            [--no-pack | --pack-only]
   python tools/sdk_find.py --help
 
-The references are the games with a recipe whose reference release is analysed on this PC
-(read from their main.dol), and the others from the reference pack, tools/data/sdk_refs.json
+The references are the SDK masters, recipes/sdk_masters/*.txt: one game per SDK build with
+its SDK addresses (load_masters). A master's game whose release is analysed on this PC is read
+from its main.dol, the others from the reference pack, tools/data/sdk_refs.json
 (tools/ref_pack.py: only function places, sizes, names and hashes of their normalized code,
 so a player needs none of those games). --no-pack: the games here only; --pack-only: the pack
 only.
@@ -13,9 +14,8 @@ only.
 The runtime replaces or calls a few Nintendo SDK functions in every game (thread switching,
 logging, the controller libraries) and reads one SDK variable (the exception table). Their
 names are the same in every game; only the addresses differ. This looks them up in a new
-game by comparing it with the games that already have a recipe (their game_addrs.txt says
-where each name is in their reference release, out/<id>/functions.json lists their
-functions):
+game by comparing it with the masters' games (the master file says where each name is in
+that game, out/<id>/functions.json lists its functions):
 
   signature   the function's name from Dolphin's signature database (tools/sigdb.py; the
               "sig" of functions.json)
@@ -43,7 +43,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
 from dol import Dol            # noqa: E402
-from recipes import HUB_GAMES, ROOT, recipe_dirs   # noqa: E402
+from recipes import HUB_GAMES, ROOT   # noqa: E402
 
 # the SDK libraries the runtime uses, by name prefix; data: OSExceptionTable only
 SDK_PREFIXES = ('OS', 'VI', 'PAD', 'WPAD', 'KPAD')
@@ -443,12 +443,60 @@ def load_pack():
         return {}
 
 
-def reference_files(gid, app_name):
+MASTERS = os.path.join(ROOT, 'recipes', 'sdk_masters')   # one file per SDK build
+
+
+def load_masters():
+    """The SDK masters, recipes/sdk_masters/*.txt, sorted by the game that stands for each:
+    [{'label', 'game_id', 'folder', 'console', 'build', 'path', 'addrs': {name: (kind, address)}}].
+
+    The SDK functions the runtime replaces are the same code in every game linked with the
+    same SDK build; only their addresses differ. So the references for finding them are one
+    game per SDK build (its "@build" line: the OS library's build string), with that game's
+    SDK addresses written down in its master file ("@from <label> <game ID> <hub folder>"),
+    not in its recipe: a recipe keeps only what is its own (tools/recipe_guard.py)."""
+    out = []
+    if not os.path.isdir(MASTERS):
+        return out
+    for fn in sorted(os.listdir(MASTERS)):
+        if not fn.endswith('.txt'):
+            continue
+        m = {'path': os.path.join(MASTERS, fn), 'addrs': {}, 'build': '', 'console': 'wii'}
+        for ln in open(m['path'], encoding='utf-8'):
+            p = ln.split('#', 1)[0].split()
+            if not p:
+                continue
+            if p[0] == '@from':      # @from <label> <game ID> <hub folder>
+                m['label'], m['game_id'], m['folder'] = p[1], p[2], p[3]
+            elif p[0] == '@console':
+                m['console'] = p[1]
+            elif p[0] == '@build':
+                m['build'] = ' '.join(p[1:])
+            elif len(p) >= 3 and not p[2].startswith('?'):
+                m['addrs'][p[0]] = (p[1], int(p[2], 16))
+        if 'label' not in m:
+            sys.exit(f'{fn}: no "@from <label> <game ID> <hub folder>" line')
+        out.append(m)
+    return sorted(out, key=lambda m: m['label'])
+
+
+def references_stamp():
+    """A short hash of what the references are made of (the masters and the reference pack):
+    part of the keys of the results tools/game_addrs.py saves (out/<id>/sdk_fill.json,
+    sdk_addrs.json), so a changed master or pack finds again instead of reusing old answers."""
+    h = hashlib.sha1()
+    for path in [m['path'] for m in load_masters()] + [PACK]:
+        if os.path.exists(path):
+            h.update(open(path, 'rb').read())
+    return h.hexdigest()[:12]
+
+
+def reference_files(gid, folder_name):
     """(main.dol, functions.json) of a game's reference release analysed on this PC, or None:
     in the checkout (out/<id>/, game/<id>/), or in the hub where a player built it
     (games/<folder>/build/out/<id>/, games/<folder>/game/<id>/; tools/build_game_code.py
     --work), so a player's own built games are the references for an experimental one."""
-    folder = os.path.join(HUB_GAMES, app_name[:-len('Recomp')] if app_name.endswith('Recomp') else app_name)
+    folder = os.path.join(HUB_GAMES, folder_name)
     for out, game in ((os.path.join(ROOT, 'out'), os.path.join(ROOT, 'game')),
                       (os.path.join(folder, 'build', 'out'), os.path.join(folder, 'game'))):
         fj = os.path.join(out, gid, 'functions.json')
@@ -469,30 +517,27 @@ def recipe_addrs(d):
 
 
 def load_references(exclude=(), pack=True, local=True):
-    """The reference games: [(game, Game or PackRef, {name: (kind, address)})]. Each game with
-    a checked recipe (not an experimental one made on a PC) whose reference release is
-    analysed here (local) is read from its main.dol; the others come from the reference pack
-    (pack, tools/data/sdk_refs.json), so a player needs none of them installed."""
-    from recipes import is_local
+    """The reference games, one per SDK build (load_masters): [(label, Game or PackRef,
+    {name: (kind, address)})], the addresses from the master file. A master's game whose
+    release is analysed here (local) is read from its main.dol; the others come from the
+    reference pack (pack, tools/data/sdk_refs.json), so a player needs none of them installed.
+    exclude: labels left out (to test the search on a master's own game, as for a new one)."""
     refs = []
     entries = load_pack() if pack else {}
-    for game, d in sorted(recipe_dirs().items()):
-        if game in exclude or is_local(game):
+    for m in load_masters():
+        label = m['label']
+        if label in exclude:
             continue
-        cfg = json.load(open(os.path.join(d, 'recipe.json'), encoding='utf-8'))
-        if cfg.get('core') != 'core_gc_wii' or not cfg.get('releases'):
-            continue
-        gid = cfg['releases'][0]['game_id']
-        found = reference_files(gid, cfg.get('app_name', '')) if local else None
+        found = reference_files(m['game_id'], m['folder']) if local else None
         if found:
-            refs.append((game, Game(game, *found), recipe_addrs(d)))
-        elif game in entries:
-            refs.append((game, PackRef(game, entries[game]), pack_addrs(entries[game])))
+            refs.append((label, Game(label, *found), m['addrs']))
+        elif label in entries:
+            refs.append((label, PackRef(label, entries[label]), pack_addrs(entries[label])))
     return refs
 
 
 def sdk_names(refs):
-    """The SDK names the references list, in the order of their game_addrs.txt files."""
+    """The SDK names the references list, in the order of their master files."""
     seen = []
     for _, _, addrs in refs:
         for n, (kind, _) in addrs.items():
