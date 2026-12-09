@@ -1,0 +1,35 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Made Dec 9 2026 from the all-games test hub's TheLegendOfZeldaTwilightPrincess_RZDE (RZDE01, an experimental game):
+# only what tools/sdk_find.py is sure of (the rule tools/game_addrs.py finder_fill trusts)
+# AND finds with the same code as that name in a hand-checked master's game (found
+# against the hand-checked masters only). Signature-only and position-only results are
+# left out. Not checked by hand against symbols.
+# Other hub games of this build: ExciteTruck
+@console wii
+@build OS Sep 21 2006 14:32:13 (0x4200_60422)
+@from xrzde RZDE01 TheLegendOfZeldaTwilightPrincess_RZDE
+
+OSEnableInterrupts       func 80334CC4   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSExceptionTable         data 80521408   read by the same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity (r13 -16792)
+OSFatal                  func 80333790   the one function that blanks the screen and stops the sound as OSFatal; signature; same code as brawl, superpapermario, zerogravity; position as in blackknight
+OSInitContext            func 803315B8   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSLoadContext            func 80331454   signature; same code as blackknight, brawl, superpapermario, thousandyeardoor, zerogravity; position as in melee
+OSSaveContext            func 803313D4   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+VIGetRetraceCount        func 80340E10   returns the count the retrace interrupt adds 1 to; signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in thousandyeardoor
+WPADCanSendStreamData    func 8036AADC   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADControlMotor         func 80368DF8   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADDisconnect           func 803689A0   signature; same code as superpapermario; position as in superpapermario
+WPADEnableMotor          func 80368EC4   signature shared by 2 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADGetAccGravityUnit    func 803688C8   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in brawl, zerogravity
+WPADGetRadioSensitivity  func 80367568   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in blackknight, brawl, superpapermario, zerogravity
+WPADGetSpeakerVolume     func 8036A93C   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADGetStatus            func 80367564   signature; same code as blackknight, superpapermario, zerogravity; position as in brawl
+WPADIsDpdEnabled         func 8036AD48   signature shared by 2 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADIsMotorEnabled       func 80368EF8   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in blackknight, brawl, zerogravity
+WPADIsSpeakerEnabled     func 80369564   same code as brawl, superpapermario, zerogravity; position as in blackknight
+WPADProbe                func 80368A50   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in blackknight, brawl, superpapermario, zerogravity
+WPADSetDataFormat        func 80368BAC   signature; same code as superpapermario, zerogravity; position as in blackknight, brawl, zerogravity
+PADControlMotor          func 80364DE8   signature; same code as brawl, zerogravity; position as in brawl, melee, thousandyeardoor, zerogravity
+PADRead                  func 80364B08   signature; same code as brawl, zerogravity; position as in melee, thousandyeardoor
+PADRecalibrate           func 803648A0   signature; same code as brawl, zerogravity; position as in melee, thousandyeardoor
+PADReset                 func 80364798   signature; same code as brawl, zerogravity; position as in melee, thousandyeardoor

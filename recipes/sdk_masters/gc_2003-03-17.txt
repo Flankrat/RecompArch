@@ -1,0 +1,23 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Made Dec 9 2026 from the all-games test hub's ViewtifulJoe (GVJE08, an experimental game):
+# only what tools/sdk_find.py is sure of (the rule tools/game_addrs.py finder_fill trusts)
+# AND finds with the same code as that name in a hand-checked master's game (found
+# against the hand-checked masters only). Signature-only and position-only results are
+# left out. Not checked by hand against symbols.
+# Other hub games of this build: DigimonRumbleArena2, FZeroGXUSVersion, KirbyAirRide, PokemonChannelMainDisk, PokemonColosseum
+@console gc
+@build OS Mar 17 2003 04:20:41 (0x2301)
+@from xgvje GVJE08 ViewtifulJoe
+
+OSEnableInterrupts       func 801C0D50   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSExceptionTable         data 80338274   read by the same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity (r13 -29676)
+OSInitContext            func 801BF834   same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSLoadContext            func 801BF730   same code as blackknight, brawl, superpapermario, thousandyeardoor, zerogravity; position as in melee
+OSPanic                  func 801BFCE4   signature; same code as thousandyeardoor; position as in blackknight, brawl, melee, zerogravity
+OSReport                 func 801BFC64   signature; same code as melee, thousandyeardoor; position as in blackknight, brawl, superpapermario, thousandyeardoor, zerogravity
+OSSaveContext            func 801BF6B0   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+VIGetRetraceCount        func 801CEF14   returns the count the retrace interrupt adds 1 to; same code as melee, zerogravity; position as in blackknight, brawl, superpapermario, thousandyeardoor
+PADControlMotor          func 801D03F4   same code as melee; position hint from thousandyeardoor
+PADRead                  func 801D0028   same code as melee; position as in melee, thousandyeardoor; position hint from brawl, zerogravity
+PADRecalibrate           func 801CFD0C   same code as melee; position as in brawl, thousandyeardoor, zerogravity
+PADReset                 func 801CFC0C   same code as melee; position as in brawl, thousandyeardoor, zerogravity

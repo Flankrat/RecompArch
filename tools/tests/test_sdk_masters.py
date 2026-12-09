@@ -1,7 +1,9 @@
 """Tests for the SDK masters (recipes/sdk_masters/*.txt: one game per SDK build with its SDK
 addresses, tools/sdk_find.py load_masters) that need no game files, so they run in CI:
 
-- every master names its game, build and console, and its game is a recipe here;
+- every master names its game, build and console, and its game is a recipe here, or (a master
+  made from a hub game, which votes only for games of its own SDK build) has an OS build string
+  and the hub folder its game is in;
 - the reference pack (tools/data/sdk_refs.json, tools/ref_pack.py) has an entry for every
   master with exactly the master's SDK addresses: a master changed without running
   tools/ref_pack.py again fails here (the pack once missed WPADControlLed for Brawl and Zero
@@ -32,7 +34,12 @@ class SdkMasters(unittest.TestCase):
         self.assertEqual(len(labels), len(set(labels)), 'two masters stand for the same game')
         for m in self.masters:
             name = os.path.basename(m['path'])
-            self.assertIn(m['label'], recipes, f'{name}: @from names no recipe')
+            hub = m['label'] not in recipes   # (made from a hub game: votes only for its own build)
+            if hub:
+                # it stands for one SDK build, so it needs that build's string (sdk_find.same_build),
+                # and a hub folder its game is installed in for tools/ref_pack.py
+                self.assertTrue(m['build'].startswith('OS '), f'{name}: a hub master without an OS build string')
+                self.assertTrue(m.get('folder'), f'{name}: no hub folder in @from')
             self.assertTrue(m['build'], f'{name}: no @build line')
             self.assertIn(m['console'], ('gc', 'wii'), f'{name}: @console')
             self.assertIn('OSSaveContext', m['addrs'], f'{name}: no OSSaveContext')
@@ -55,6 +62,8 @@ class SdkMasters(unittest.TestCase):
     def test_recipes_agree_with_masters(self):
         recipes = recipe_dirs()
         for m in self.masters:
+            if m['label'] not in recipes:   # (a hub game's master: its recipe isn't in the checkout)
+                continue
             listed = sdk_find.recipe_addrs(recipes[m['label']])
             for n, (kind, addr) in m['addrs'].items():
                 if n in listed:

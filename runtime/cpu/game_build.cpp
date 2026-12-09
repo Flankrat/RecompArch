@@ -392,7 +392,9 @@ void GameBuild_Cancel()
 // with a VI register reader under the frame-count hook). Keep the two
 // equal: tools/build_game_code.py remakes an experimental recipe older than sdk_find.VERSION.
 // (9: OSFatal by its shape: Xenoblade Chronicles got a Shift-JIS font converter by position)
-static constexpr int kSdkFinderVersion = 9;
+// (10: SDK masters per SDK build from hub games; a same-build position decides: the old
+// GameCube games' PADReset, PADInit/PADRead of Collector's Edition's programs)
+static constexpr int kSdkFinderVersion = 10;
 
 bool GameBuild_RecipeOutdated(const GameInfo& game)
 {

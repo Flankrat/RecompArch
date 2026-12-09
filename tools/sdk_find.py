@@ -37,6 +37,7 @@ game that already has a recipe: it must find what was written down by hand).
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 
@@ -76,6 +77,51 @@ BETWEEN_MOTOR_EV = '+the function between WPADIsMotorEnabled and WPADSaveConfig'
 # VIGetRetraceCount the same way: the runtime's replacement answered the game's question about
 # the video mode with a frame count.
 BLR = 0x4E800020
+
+# ---------------------------------------------------------------- SDK builds and vote weights
+# Every SDK library leaves "<< Dolphin SDK - OS\trelease build: Apr  5 2004 03:56:20 (0x2301) >>"
+# (GameCube) or "<< RVL_SDK - OS \trelease build: ... >>" (Wii) in a game's data: the OS one
+# says which SDK build the game was linked with ("OS Apr 5 2004 03:56:20 (0x2301)", the form of
+# a master's @build line). The oldest GameCube games have none.
+BUILD_RE = re.compile(rb'<< (?:Dolphin SDK|RVL_SDK) - OS\s*\t?(?:release|debug) build: ([^>]*?)\s*>>')
+# How references vote by position (find_func, decide):
+# - a reference of the game's own SDK build (the same @build string) has the same libraries laid
+#   out the same way, so its strong position votes decide on their own (SAME_BUILD_EV,
+#   SAME_BUILD_SCORE);
+# - the hand-checked masters (the checkout's own recipes' games) vote by position for every
+#   game, as before;
+# - a master made from a hub game (not checked by hand) votes only for games of its own SDK
+#   build: elsewhere its same-code votes only repeat the hand-checked masters' (its names are
+#   the ones it shares code with them), and a dozen repeats out-weighed a signature (Midway
+#   Arcade Treasures' PADReset, Super Mario Galaxy 2's VIGetRetraceCount).
+# Tried and dropped (Dec 9 2026): with 34 masters all voting, 22 GameCube masters out-voted the
+# Wii ones on Wii Sports' OSReport; weighing votes by console and build date instead lost
+# results the hand-checked masters agree on (the old GameCube games' PADRecalibrate: the PAD
+# library is the GameCube's on both consoles) and let weighted positions beat the same code
+# (Midway Arcade Treasures' PADRead).
+SAME_BUILD_EV = ' (same SDK build)'
+SAME_BUILD_SCORE = 20   # (at 10 the old GameCube games' PADReset stayed a disagreement)
+
+
+def build_of_dol(data):
+    """'OS <date> (<version>)' from a main.dol's bytes, or None (no OS build string)."""
+    m = BUILD_RE.search(data)
+    return 'OS ' + ' '.join(m.group(1).decode(errors='replace').split()) if m else None
+
+
+def tag_ref(ref, master):
+    """Gives a reference (Game or PackRef) its master's console, SDK build and whether its game
+    is one of the checkout's recipes (checked by hand): how it votes (the note at SAME_BUILD_EV)."""
+    ref.console = master.get('console')
+    ref.build = master.get('build')
+    ref.checked = os.path.exists(os.path.join(ROOT, 'recipes', master.get('console', ''), master['label'], 'recipe.json'))
+    return ref
+
+
+def same_build(ref, tgt_build):
+    """Whether a reference is of the game's own SDK build (both have the same OS build string)."""
+    rb = getattr(ref, 'build', None)
+    return bool(rb and tgt_build and rb.startswith('OS ') and rb == tgt_build)
 
 
 def retrace_getter_off(tgt, a):
@@ -188,9 +234,11 @@ GROUPS = (('PAD', None), ('WPAD', 'wii'), ('KPAD', 'wii'))
 # (Melee's and Rogue Leader's places differ from the newer SDKs' the references have)
 # 9: OSFatal's shape (stops_the_machine): the one function that blanks the screen and stops
 # the sound as it does (Xenoblade Chronicles got a Shift-JIS font converter by position)
+# 10: the SDK masters made from hub games, which vote only for games of their own SDK build,
+# where their position decides (SAME_BUILD_EV); anchors are no conflict for other evidence
 # (runtime/cpu/game_build.cpp kSdkFinderVersion is the same number: the hub offers to build an
 # experimental game again when its recipe is older; raise both together)
-VERSION = 9
+VERSION = 10
 
 ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
 POSITION_REACH = 12   # how many functions away a neighbour may be
@@ -227,6 +275,8 @@ class Game:
     def __init__(self, label, dol_path, funcs_path):
         self.label = label
         self.dol = Dol(dol_path)
+        with open(dol_path, 'rb') as f:
+            self.build = build_of_dol(f.read())   # its SDK build ('OS <date> ...'), or None
         self.funcs = sorted(json.load(open(funcs_path)), key=lambda f: f['start'])
         self.index = {f['start']: i for i, f in enumerate(self.funcs)}
         self.by_sig = {}
@@ -535,9 +585,9 @@ def load_references(exclude=(), pack=True, local=True):
         checkout = os.path.exists(os.path.join(ROOT, 'recipes', m['console'], label, 'recipe.json'))
         found = reference_files(m['game_id'], m['folder']) if local and checkout else None
         if found:
-            refs.append((label, Game(label, *found), m['addrs']))
+            refs.append((label, tag_ref(Game(label, *found), m), m['addrs']))
         elif label in entries:
-            refs.append((label, PackRef(label, entries[label]), pack_addrs(entries[label])))
+            refs.append((label, tag_ref(PackRef(label, entries[label]), m), pack_addrs(entries[label])))
     return refs
 
 
@@ -592,10 +642,19 @@ def find_func(name, tgt, refs, known=None):
         if addrs.get(name, ('', 0))[0] != 'func' or ref.pos(addrs[name][1]) is None:
             continue
         ra = addrs[name][1]
+        # a master made from a hub game votes only for games of its own SDK build (the note at
+        # SAME_BUILD_EV); a position as in a reference of the game's own SDK build is marked so
+        # it decides on its own (SAME_BUILD_EV, decide)
+        sb = same_build(ref, getattr(tgt, 'build', None))
+        if getattr(ref, 'checked', True) is False and not sb:
+            continue
         ref_sizes.append(ref.size(ra))
         same = tgt.by_key.get(ref.key(ra), [])
         if len(same) == 1:
             vote(same[0], f'+same code as {game}')
+
+        def pv(a, why, sb=sb):
+            vote(a, why + (SAME_BUILD_EV if sb and why.startswith('+') else ''))
         # position: neighbours both games have, on each side
         i = ref.pos(ra)
         sides = {}
@@ -643,21 +702,21 @@ def find_func(name, tgt, refs, known=None):
                 nearest = all(2 * near[a] <= near[b] for b in others)
                 farther = any(2 * near[b] <= near[a] for b in others)
                 if nearest and (a in same or diff(a) <= ref.size(ra) // 2):
-                    vote(a, f'+position next to the nearer neighbour as in {game}')
+                    pv(a, f'+position next to the nearer neighbour as in {game}')
                 elif not nearest and not farther and a in same and not any(b in same for b in others):
-                    vote(a, f'+position and same code as {game}')
+                    pv(a, f'+position and same code as {game}')
                 elif not nearest and not farther and diff(a) <= ref.size(ra) // 4 and all(diff(a) < diff(b) for b in others):
-                    vote(a, f'+position and size as in {game}')
+                    pv(a, f'+position and size as in {game}')
                 elif plausible(a):
-                    vote(a, f'position next to a neighbour as in {game} (check)')
+                    pv(a, f'position next to a neighbour as in {game} (check)')
             elif a in same:
-                vote(a, f'+position and same code as {game}')
+                pv(a, f'+position and same code as {game}')
             elif len(sides) == 2 and similar:
                 # between two neighbours and about the same size (another SDK version)
-                vote(a, f'+position between neighbours as in {game}')
+                pv(a, f'+position between neighbours as in {game}')
             elif plausible(a):
                 # one side only, other code: a hint
-                vote(a, f'position next to a neighbour as in {game} (check)')
+                pv(a, f'position next to a neighbour as in {game} (check)')
     # A signature on a function under a quarter the size of every reference's is only a hint:
     # the database matched a few instructions of something else. Sonic Colors' "WPADDisconnect"
     # by signature is 0x20 bytes starting in another function's epilogue, while Black Knight's
@@ -709,6 +768,9 @@ def find_exception_table(tgt, refs):
         return votes
     for game, ref, addrs in refs:
         if 'OSExceptionTable' not in addrs or ref.r13 is None:
+            continue
+        # (a master made from a hub game: only for games of its own SDK build, as in find_func)
+        if getattr(ref, 'checked', True) is False and not same_build(ref, getattr(tgt, 'build', None)):
             continue
         off = addrs['OSExceptionTable'][1] - ref.r13
         if not -0x8000 <= off < 0x8000:
@@ -780,20 +842,33 @@ def find_kpad_read(tgt, probe, sampling):
 NAMES_ITSELF_EV = '+names itself'
 
 
-def decide(votes):
-    """(address, evidence, conflict) of the best-supported address, or (None, [], False).
-    A unique signature name counts 5, other strong evidence 3, a hint 1. conflict: another address has strong evidence too and
-    at least half the winner's score."""
-    if not votes:
-        return None, [], False
+def evidence_score(e):
+    """What one piece of evidence counts in decide: a unique signature 5, other strong evidence
+    3, a hint 1; a position as in a reference of the game's own SDK build SAME_BUILD_SCORE."""
     # what a function calls (KPAD_READ_EV) and WPADControlLed's place (BETWEEN_MOTOR_EV) are as
     # sure as a signature; KPAD_STATUS_EV outweighs "same code" (a one-branch stub's code is
     # the same as every other stub's)
-    score = {a: sum((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV, RETRACE_EV, FATAL_EV) else 3)
-                    if e.startswith('+') else 1 for e in ev)
-             for a, ev in votes.items()}
+    if e.startswith('+') and e.endswith(SAME_BUILD_EV):
+        return SAME_BUILD_SCORE
+    return ((50 if e in (NAMES_ITSELF_EV, KPAD_STATUS_EV) else 5 if e in ('+signature', KPAD_READ_EV, BETWEEN_MOTOR_EV, RETRACE_EV, FATAL_EV) else 3)
+            if e.startswith('+') else 1)
+
+
+def decide(votes):
+    """(address, evidence, conflict) of the best-supported address, or (None, [], False).
+    Scores: evidence_score. conflict: another address has strong evidence too and at least half
+    the winner's score."""
+    if not votes:
+        return None, [], False
+    score = {a: sum(evidence_score(e) for e in ev) for a, ev in votes.items()}
     best = max(votes, key=lambda a: (score[a], -a))
+    # an anchor (the function names itself; what KPADReadCore calls and compares with 3)
+    # outweighs every other kind of evidence: another address without one is no conflict for
+    # it (a same-build position elsewhere made Super Mario Galaxy 2's WPADGetStatus one)
+    anchors = (NAMES_ITSELF_EV, KPAD_STATUS_EV)
+    anchored = lambda v: any(e in anchors for e in v)
     conflict = any(a != best and any(e.startswith('+') for e in v) and 2 * score[a] >= score[best]
+                   and (anchored(v) or not anchored(votes[best]))
                    for a, v in votes.items())
     return best, votes[best], conflict
 
@@ -824,6 +899,9 @@ def summarize(ev):
     shared = [e for e in ev if e.startswith('signature shared')]
     if shared:
         parts.append(shared[0])
+    build = sorted({game(e) for e in ev if e.startswith('+') and e.endswith(SAME_BUILD_EV)})
+    if build:
+        parts.append('position as in the same SDK build\'s ' + ', '.join(build))
     same = sorted({game(e) for e in ev if e.startswith('+') and 'same code' in e and 'read by' not in e})
     pos = sorted({game(e) for e in ev if e.startswith('+') and 'position' in e and 'same code' not in e})
     hint = sorted({game(e) for e in ev if not e.startswith('+') and ' as in ' in e})
@@ -847,8 +925,9 @@ def is_sure(name, addr, votes, required):
     if addr is None:
         return False
     ev = votes[addr]
+    # (a position as in a reference of the game's own SDK build: the same library laid out the same)
     if any(e in ('+signature', KPAD_READ_EV, KPAD_STATUS_EV, NAMES_ITSELF_EV, AFTER_AUTO_EV, BETWEEN_MOTOR_EV, RETRACE_EV, FATAL_EV) or 'same code' in e
-           for e in ev if e.startswith('+')):
+           or e.endswith(SAME_BUILD_EV) for e in ev if e.startswith('+')):
         return True
     games = lambda es: {e.rsplit(' as in ', 1)[1].split(' ')[0] for e in es if ' as in ' in e}
     strong_pos = games(e for e in ev if e.startswith('+'))
@@ -859,7 +938,7 @@ def is_sure(name, addr, votes, required):
     return len(hints | strong_pos) >= 2 and not elsewhere
 
 
-def one_name_per_function(rows):
+def one_name_per_function(rows, dec=decide):
     """Two names on one function can't both be right (the runtime would replace it with two
     different things: Twilight Princess got WPADSetConnectCallback and WPADGetDataFormat on one).
     The name with a unique signature or its own name printed there keeps it; each other one
@@ -881,7 +960,7 @@ def one_name_per_function(rows):
                     continue
                 if len(owners) == 1:
                     rest = {x: v for x, v in votes.items() if x != addr}
-                    rows[n] = (decide(rest), rest)
+                    rows[n] = (dec(rest), rest)
                     moved = True
                 elif not conflict:
                     rows[n] = ((a, ev, True), votes)
@@ -906,13 +985,14 @@ def find_all(tgt, refs, console, with_strength=False):
     names = sdk_names(refs) + [n for n in OLD_SDK_NAMES + ('WPADControlLed',) if n not in sdk_names(refs)]
     known = {}
     rows = {}
+    dec = decide
     for pass_no in (1, 2):
         for name in names:
             if name == 'OSExceptionTable':
                 votes = find_exception_table(tgt, refs)
             else:
                 votes = find_func(name, tgt, refs, known if pass_no == 2 else None)
-            rows[name] = (decide(votes), votes)
+            rows[name] = (dec(votes), votes)
         # names found for sure become neighbours for the second pass
         for name, ((addr, ev, conflict), _) in rows.items():
             if addr is None or conflict or not any(e.startswith('+') for e in ev) or name == 'OSExceptionTable':
@@ -927,8 +1007,8 @@ def find_all(tgt, refs, console, with_strength=False):
         i = tgt.index.get(auto[0])
         if i is not None and i + 1 < len(tgt.funcs) and tgt.size(tgt.funcs[i + 1]['start']) <= 0x80:
             votes = {tgt.funcs[i + 1]['start']: [AFTER_AUTO_EV]}
-            rows['WPADGetLatestIndexInBuf'] = (decide(votes), votes)
-    one_name_per_function(rows)
+            rows['WPADGetLatestIndexInBuf'] = (dec(votes), votes)
+    one_name_per_function(rows, dec)
     found = lambda n: n in rows and rows[n][0][0] is not None
     sure = lambda n: found(n) and is_sure(n, rows[n][0][0], rows[n][1], ())
     # WPADControlLed: the one function between WPADIsMotorEnabled (found for sure) and
@@ -940,7 +1020,7 @@ def find_all(tgt, refs, console, with_strength=False):
             led = tgt.funcs[i + 1]['start']
             votes = rows['WPADControlLed'][1]
             votes.setdefault(led, []).append(BETWEEN_MOTOR_EV)
-            rows['WPADControlLed'] = (decide(votes), votes)
+            rows['WPADControlLed'] = (dec(votes), votes)
     # KPADReadCore from what it calls, once the two WPAD functions it is found by are sure
     if 'KPADReadCore' in rows and sure('WPADProbe') and sure('WPADSetSamplingCallback') \
             and not any(c for (_, _, c), _ in [rows['WPADProbe'], rows['WPADSetSamplingCallback']]):
@@ -948,14 +1028,14 @@ def find_all(tgt, refs, console, with_strength=False):
         if a is not None:
             votes = rows['KPADReadCore'][1]
             votes.setdefault(a, []).append(KPAD_READ_EV)
-            rows['KPADReadCore'] = (decide(votes), votes)
+            rows['KPADReadCore'] = (dec(votes), votes)
     # WPADGetStatus from what KPADReadCore calls (KPAD_STATUS_EV), once KPADReadCore is sure
     if 'WPADGetStatus' in rows and sure('KPADReadCore') and not rows['KPADReadCore'][0][2]:
         a = find_wpad_status(tgt, rows['KPADReadCore'][0][0])
         if a is not None:
             votes = rows['WPADGetStatus'][1]
             votes.setdefault(a, []).append(KPAD_STATUS_EV)
-            rows['WPADGetStatus'] = (decide(votes), votes)
+            rows['WPADGetStatus'] = (dec(votes), votes)
     drop = set()
     if not sure('PADRead'):   # Super Paper Mario has the PAD code but doesn't use it
         drop.add('PAD')

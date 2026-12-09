@@ -1,0 +1,41 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Made Dec 9 2026 from the all-games test hub's SuperMarioGalaxy (RMGE01, an experimental game):
+# only what tools/sdk_find.py is sure of (the rule tools/game_addrs.py finder_fill trusts)
+# AND finds with the same code as that name in a hand-checked master's game (found
+# against the hand-checked masters only). Signature-only and position-only results are
+# left out. Not checked by hand against symbols.
+# No other hub game of this build.
+@console wii
+@build OS Aug 8 2007 02:06:24 (0x4199_60831)
+@from xrmge RMGE01 SuperMarioGalaxy
+
+OSEnableInterrupts       func 804A80FC   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSExceptionTable         data 806A2C78   read by the same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity (r13 -8232)
+OSFatal                  func 804A6C1C   the one function that blanks the screen and stops the sound as OSFatal; signature; same code as brawl, superpapermario, zerogravity; position as in blackknight
+OSInitContext            func 804A3980   same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSLoadContext            func 804A381C   same code as blackknight, brawl, superpapermario, thousandyeardoor, zerogravity; position as in melee
+OSPanic                  func 804A3F24   signature; same code as blackknight, brawl, zerogravity; position hint from thousandyeardoor, zerogravity
+OSReport                 func 804A3E94   same code as blackknight, brawl; position hint from thousandyeardoor
+OSSaveContext            func 804A379C   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+VIGetRetraceCount        func 804B38F0   returns the count the retrace interrupt adds 1 to; same code as zerogravity; position as in blackknight, brawl, superpapermario, thousandyeardoor
+WPADCanSendStreamData    func 804DB144   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADControlDpd           func 804DB454   same code as brawl, superpapermario, zerogravity; position as in blackknight
+WPADControlMotor         func 804D9000   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADControlSpeaker       func 804D996C   same code as blackknight, brawl, superpapermario, zerogravity
+WPADEnableMotor          func 804D90CC   signature shared by 2 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADGetAccGravityUnit    func 804D88D8   signature; same code as blackknight, brawl, superpapermario, zerogravity; position hint from superpapermario
+WPADGetDataFormat        func 804D8C90   same code as brawl, superpapermario, zerogravity; position as in blackknight
+WPADGetInfoAsync         func 804D8DE0   same code as blackknight, brawl, zerogravity; position as in superpapermario
+WPADGetSpeakerVolume     func 804DAF88   signature shared by 2 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADInit                 func 804D779C   same code as blackknight; position as in zerogravity; position hint from brawl, superpapermario
+WPADIsDpdEnabled         func 804DB3E0   signature shared by 2 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADIsMotorEnabled       func 804D9100   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in superpapermario
+WPADIsSpeakerEnabled     func 804D9928   same code as blackknight, brawl, superpapermario, zerogravity
+WPADProbe                func 804D8ACC   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in blackknight, brawl, zerogravity
+WPADRead                 func 804D93C8   same code as brawl, superpapermario, zerogravity; position hint from blackknight
+WPADSendStreamData       func 804DB1C8   same code as blackknight, brawl, superpapermario, zerogravity
+WPADSetConnectCallback   func 804D8BC0   prints its own name; same code as brawl, superpapermario, zerogravity; position as in blackknight
+WPADSetDataFormat        func 804D8CD8   same code as brawl; position as in blackknight, superpapermario, zerogravity
+WPADSetExtensionCallback func 804D8C28   prints its own name; signature shared by 3 functions; same code as brawl, superpapermario, zerogravity; position as in blackknight
+WPADSetSamplingCallback  func 804D8B58   prints its own name; same code as brawl, superpapermario, zerogravity; position as in blackknight
+WPADControlLed           func 804D9134   the function between WPADIsMotorEnabled and WPADSaveConfig; same code as brawl, zerogravity

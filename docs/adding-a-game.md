@@ -608,6 +608,24 @@ folder>`, `@console`, then `game_addrs.txt`-style lines with how each was found.
 the references `tools/sdk_find.py` compares a game with (`load_masters`), what the reference
 pack is made from, and their names are part of the runtime's address names (CMakeLists.txt).
 
+Two kinds of master, which vote differently (`sdk_find.py`, the note at `SAME_BUILD_EV`):
+- the hand-checked ones, whose game is a recipe in `recipes/` (six: Melee, Thousand-Year Door,
+  Super Paper Mario, Zero Gravity, Brawl, Black Knight), vote for every game as before;
+- the ones made from hub games (Dec 9 2026: 18, one per SDK build with a build string the
+  hand-checked ones don't cover; `@from <its experimental recipe's short name> <ID> <hub
+  folder>`; only the names the search found in that game with the same code as a hand-checked
+  master's) vote only for games of their own SDK build. Elsewhere their votes would only repeat
+  the hand-checked ones, and many repeats out-voted a signature or the other console's masters.
+For a game of the same SDK build as a master (the same `@build` string), that master's position
+decides on its own (score 20): the same library, laid out the same. It fixed the old GameCube
+games' `PADReset` (Teenage Mutant Ninja Turtles, Midway Arcade Treasures, whose "PADReset" was
+its PADRecalibrate) and Collector's Edition's `PADRead` (on PADInit). An anchor (a function that
+prints its own name, what `KPADReadCore` calls and compares with 3) still outweighs it.
+Masters made from hub games are made with the toolbox's `recomp/hub_masters.py`; their games must
+be installed in the hub (`RECOMP_HUB_GAMES`) for `tools/ref_pack.py` to remake their pack entry
+(else the old entry is kept). Weighing every reference by console and build date instead was
+tried and dropped: it lost results the hand-checked masters agree on.
+
 A recipe's `game_addrs.txt` then holds only what is its own: game-specific addresses
 (Brawl's `Link`, Black Knight's probes) and an SDK address only where the build's own search
 can't be trusted with it. Every build finds the rest in the release itself (above).

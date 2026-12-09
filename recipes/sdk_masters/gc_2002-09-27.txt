@@ -1,0 +1,23 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Made Dec 9 2026 from the all-games test hub's ZeldaOcarinaMultiPack (D43E01, an experimental game):
+# only what tools/sdk_find.py is sure of (the rule tools/game_addrs.py finder_fill trusts)
+# AND finds with the same code as that name in a hand-checked master's game (found
+# against the hand-checked masters only). Signature-only and position-only results are
+# left out. Not checked by hand against symbols.
+# Other hub games of this build: TheLegendOFZeldaTheWindWakerForUsa
+@console gc
+@build OS Sep 27 2002 14:02:03 (0x2301)
+@from xd43e D43E01 ZeldaOcarinaMultiPack
+
+OSEnableInterrupts       func 80011210   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSExceptionTable         data 801747A4   read by the same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity (r13 -29340)
+OSInitContext            func 8001059C   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSLoadContext            func 80010498   signature; same code as blackknight, brawl, superpapermario, thousandyeardoor, zerogravity; position as in melee
+OSPanic                  func 80010B78   signature; same code as thousandyeardoor; position as in blackknight, brawl, melee, zerogravity
+OSReport                 func 80010AF8   signature; same code as melee, thousandyeardoor; position as in melee, zerogravity; position hint from superpapermario
+OSSaveContext            func 80010418   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+VIGetRetraceCount        func 8001E760   returns the count the retrace interrupt adds 1 to; signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in melee, thousandyeardoor
+PADControlMotor          func 8001FB78   signature; same code as melee; position as in brawl, thousandyeardoor, zerogravity
+PADRead                  func 8001F7CC   signature; same code as melee; position as in brawl, melee, thousandyeardoor, zerogravity
+PADRecalibrate           func 8001F4B0   signature; same code as melee; position as in brawl, thousandyeardoor, zerogravity
+PADReset                 func 8001F3B0   signature; same code as melee; position as in brawl, thousandyeardoor, zerogravity

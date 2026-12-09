@@ -1,0 +1,48 @@
+# SDK master: the SDK addresses of one SDK build, in the game that stands for it (tools/sdk_find.py).
+# Made Dec 9 2026 from the all-games test hub's NarutoClashOfNinjaRevolution3 (RNEEDA, an experimental game):
+# only what tools/sdk_find.py is sure of (the rule tools/game_addrs.py finder_fill trusts)
+# AND finds with the same code as that name in a hand-checked master's game (found
+# against the hand-checked masters only). Signature-only and position-only results are
+# left out. Not checked by hand against symbols.
+# Other hub games of this build: LegoIndianaJones2, NfsMontreal
+@console wii
+@build OS Feb 24 2009 01:12:18 (0x4199_60831)
+@from xrnee RNEEDA NarutoClashOfNinjaRevolution3
+
+OSEnableInterrupts       func 803192B4   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSExceptionTable         data 8049DA00   read by the same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity (r13 -24352)
+OSFatal                  func 803177C0   the one function that blanks the screen and stops the sound as OSFatal; same code as blackknight; position as in brawl, superpapermario, zerogravity
+OSInitContext            func 803151E0   same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+OSLoadContext            func 8031507C   same code as blackknight, brawl, superpapermario, thousandyeardoor, zerogravity; position as in melee
+OSPanic                  func 80315658   signature; same code as blackknight, brawl, zerogravity; position hint from thousandyeardoor, zerogravity
+OSReport                 func 803155C8   same code as blackknight, brawl, superpapermario, zerogravity; position as in superpapermario; position hint from melee, zerogravity
+OSSaveContext            func 80314FFC   signature; same code as blackknight, brawl, melee, superpapermario, thousandyeardoor, zerogravity
+VIGetRetraceCount        func 802839B8   returns the count the retrace interrupt adds 1 to; same code as blackknight, brawl, superpapermario, zerogravity; position as in thousandyeardoor
+WPADCanSendStreamData    func 8028C5D0   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADControlDpd           func 8028C96C   same code as blackknight
+WPADControlExtension     func 8028D9EC   same code as blackknight; position as in blackknight
+WPADControlMotor         func 8028A5DC   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADControlSpeaker       func 8028ADF8   same code as blackknight, brawl, superpapermario, zerogravity
+WPADDisconnect           func 80289FB4   same code as blackknight
+WPADEnableMotor          func 8028A6A8   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADGetAccGravityUnit    func 80289EB8   signature; same code as blackknight, brawl, superpapermario, zerogravity
+WPADGetDataFormat        func 8028A26C   same code as blackknight; position as in brawl, superpapermario, zerogravity
+WPADGetInfoAsync         func 8028A3BC   same code as blackknight, brawl, zerogravity; position as in superpapermario
+WPADGetRadioSensitivity  func 80288D74   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in superpapermario
+WPADGetSpeakerVolume     func 8028C414   signature shared by 3 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADGetStatus            func 80288D70   KPADReadCore calls it and compares with 3; same code as brawl; position as in blackknight, superpapermario, zerogravity
+WPADInit                 func 80288CEC   same code as blackknight; position as in blackknight; position hint from brawl
+WPADIsDpdEnabled         func 8028C898   signature shared by 3 functions; same code as blackknight, brawl, superpapermario, zerogravity
+WPADIsMotorEnabled       func 8028A6DC   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in superpapermario
+WPADIsSpeakerEnabled     func 8028ADB4   same code as blackknight, brawl, superpapermario, zerogravity
+WPADProbe                func 8028A074   signature; same code as blackknight, brawl, superpapermario, zerogravity; position as in blackknight, superpapermario
+WPADSendStreamData       func 8028C654   same code as blackknight, brawl, superpapermario, zerogravity
+WPADSetConnectCallback   func 8028A188   same code as blackknight; position as in brawl, superpapermario, zerogravity
+WPADSetDataFormat        func 8028A2B0   same code as blackknight; position as in brawl, superpapermario, zerogravity
+WPADSetExtensionCallback func 8028A210   same code as blackknight; position as in brawl, superpapermario, zerogravity
+WPADSetSamplingCallback  func 8028A100   same code as blackknight; position as in brawl, superpapermario, zerogravity
+PADControlMotor          func 803216C4   signature; same code as brawl, zerogravity; position as in thousandyeardoor
+PADInit                  func 803210AC   same code as brawl, zerogravity; position as in melee, thousandyeardoor
+PADRecalibrate           func 80320FA0   signature; same code as brawl, zerogravity; position as in melee, thousandyeardoor
+PADReset                 func 80320E98   signature; same code as brawl, zerogravity; position as in melee, thousandyeardoor
+WPADControlLed           func 8028A710   the function between WPADIsMotorEnabled and WPADSaveConfig; same code as brawl, zerogravity

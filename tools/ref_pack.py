@@ -67,7 +67,8 @@ def check(games, pack):
     sdk_find.load_pack = lambda: pack   # (the pack just made, not the file's)
     # each game read once (a Game hashes all its functions: with 35 masters, making them again
     # for every game checked took over an hour)
-    read = {g: sdk_find.Game(g, d, f) for g, (d, f, _) in games.items()}
+    # (tagged with their master's console and build, as load_references tags the pack's)
+    read = {g: sdk_find.tag_ref(sdk_find.Game(g, d, f), c['master']) for g, (d, f, c) in games.items()}
     for game, (dol, funcs, cfg) in games.items():
         tgt = read[game]
         console = cfg.get('console', 'wii')
