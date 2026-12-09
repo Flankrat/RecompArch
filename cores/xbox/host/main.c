@@ -96,6 +96,29 @@ static DWORD WINAPI icall_dump_thread(LPVOID unused)
 }
 #endif
 
+/* Does the XBE have a section of this name? (XBE image header: base address at 0x104,
+ * section count at 0x11C, section headers' address at 0x120; each header is 56 bytes with
+ * its name's address at +20. Addresses are relative to the base.) The XDK libraries a
+ * title links statically are sections of their own: D3D, DSOUND, XGRPH, XPP, ... */
+static BOOL xbe_has_section(const void *xbe, size_t size, const char *want)
+{
+    const uint8_t *d = (const uint8_t *)xbe;
+    uint32_t base, n, hdrs, i;
+    if (size < 0x124) return FALSE;
+    memcpy(&base, d + 0x104, 4);
+    memcpy(&n, d + 0x11C, 4);
+    memcpy(&hdrs, d + 0x120, 4);
+    for (i = 0; i < n && i < 64; i++) {
+        uint32_t off = hdrs - base + i * 56, name;
+        if (off + 24 > size) return FALSE;
+        memcpy(&name, d + off + 20, 4);
+        name -= base;
+        if (name < size && strncmp((const char *)d + name, want, size - name) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static BOOL has_xbe(const char *dir)
 {
     char p[MAX_PATH];
@@ -409,6 +432,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     atexit(icall_dump);
     CloseHandle(CreateThread(NULL, 0, icall_dump_thread, NULL, 0, NULL));
 #endif
+
+    /* The XDK libraries the game linked into its own XBE decide what the runtime must emulate
+     * (the toolkit's switches are all opt-in; set by the player's environment, they win):
+     * - DSOUND: the title's own DirectSound drives the APU's hardware registers, so the AC'97
+     *   codec has to read ready and the registers be trapped into the emulated APU
+     *   (RECOMP_AC97_READY). Without it Sonic Riders waits in DirectSoundCreate forever.
+     * - D3D: the title's own Direct3D writes NV2A pushbuffers, which only show anything
+     *   when the toolkit's pushbuffer executor runs them (RECOMP_PB_EXEC), and its frame
+     *   pacing waits for vertical blanks (RECOMP_VBLANK=paced: the 60 Hz schedule). */
+    if (xbe_has_section(xbe_data, xbe_size, "DSOUND") && !getenv("RECOMP_AC97_READY"))
+        _putenv_s("RECOMP_AC97_READY", "1");
+    if (xbe_has_section(xbe_data, xbe_size, "D3D")) {
+        if (!getenv("RECOMP_PB_EXEC")) _putenv_s("RECOMP_PB_EXEC", "1");
+        if (!getenv("RECOMP_VBLANK")) _putenv_s("RECOMP_VBLANK", "paced");
+    }
 
     /* Step 2: Initialize Xbox memory layout */
     printf("Initializing Xbox memory layout...\n");
