@@ -429,6 +429,14 @@ int main(int argc, char** argv)
             LOG_INFO("GX: running on the CPU thread (single core, as Dolphin runs this game)");
         }
     }
+    // The DSP emulated at the instruction level, running the game's own microcode
+    // (audio/dsp_lle): the games Dolphin runs with DSPHLE = False (DF_DSP_LLE), whose microcode
+    // our high-level audio doesn't know. Test aid: RECOMP_DSP_LLE=1 / 0 for any game.
+    {
+        extern bool g_dspLleWanted;   // (hw/dsp.cpp: started on the DSP's first use)
+        g_dspLleWanted = (DolphinFlags_For(gameId) & DF_DSP_LLE) != 0;
+        if (const char* e = getenv("RECOMP_DSP_LLE")) g_dspLleWanted = *e == '1';
+    }
     g_videoConfig.internalScale = scaleOverride ? scaleOverride : g_config.internalScale;
     g_videoConfig.windowWidth = g_config.windowWidth;
     g_videoConfig.windowHeight = g_config.windowHeight;

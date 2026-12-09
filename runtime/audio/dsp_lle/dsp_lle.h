@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The DSP emulated at the instruction level ("LLE"), with Dolphin's DSP interpreter (the files
+// under Core/DSP here, see README.md): its boot ROM and the game's own microcode run as they are,
+// instead of our high-level AX/Zelda code (hw/dsp.cpp). For the games Dolphin runs with
+// DSPHLE = False (dolphin_flags.h DF_DSP_LLE; test aid RECOMP_DSP_LLE=1 / 0 for any game).
+// As Dolphin's DSPLLE (HW/DSPLLE/DSPLLE.cpp): the CPU's DSP registers (mailboxes, the control
+// register's DSP bits) go to it, and it runs in slices of the CPU's time (DSPLLE_Update).
+#pragma once
+#include <cstdint>
+
+// true when this game's DSP is emulated at the instruction level (set by DSPLLE_Init)
+bool DSPLLE_Active();
+// Starts it, as Dolphin's DSPLLE::Initialize: the free DSP ROMs (Dolphin's), reset. wii: the DSP's
+// external reads go to MEM2 / MEM1 instead of the GameCube's ARAM. false if it can't run.
+bool DSPLLE_Init(bool wii);
+
+// the mailboxes (cpuMailbox: CPU -> DSP, else DSP -> CPU)
+uint16_t DSPLLE_ReadMailHigh(bool cpuMailbox);
+uint16_t DSPLLE_ReadMailLow(bool cpuMailbox);
+void DSPLLE_WriteMailHigh(uint16_t v);   // (the CPU's mailbox; the CPU can't write the DSP's)
+void DSPLLE_WriteMailLow(uint16_t v);
+
+// The control register's DSP bits (0x0C07: reset, assert interrupt, halt, init code, init)
+uint16_t DSPLLE_ReadControl();
+uint16_t DSPLLE_WriteControl(uint16_t v);
+
+// The DSP runs for this many of the CPU's cycles (it runs at a sixth of the CPU clock)
+void DSPLLE_Update(int cpuCycles);

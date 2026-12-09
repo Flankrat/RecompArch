@@ -7,6 +7,7 @@
 #include "../kernel/scheduler.h"
 #include "../audio/ax.h"
 #include "../audio/audio_out.h"
+#include "../audio/dsp_lle/dsp_lle.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -99,6 +100,52 @@ static uint16_t ReadMailLow()
     }
     s_lastMail &= ~0x80000000u;
     return (uint16_t)s_lastMail;
+}
+
+// ------------------------------------------------------------------ the DSP at the instruction level
+// For the games Dolphin runs with DSPHLE = False (main.cpp sets g_dspLleWanted from DF_DSP_LLE):
+// the DSP runs its own ROM and the game's microcode (audio/dsp_lle, Dolphin's interpreter), and
+// the mailboxes and the control register's DSP bits are its, not the high-level code's below.
+// Started on the DSP's first use (the game is chosen by then). As Dolphin's HW/DSP.cpp with
+// DSPLLE: it gets a slice of the CPU's time every 12600 CPU cycles (SystemTimers DSPCallback,
+// DSPLLE::DSP_UpdateRate), running the slice before first (DSPManager::UpdateDSPSlice), and 72
+// cycles of it whenever the CPU reads the high half of a mailbox (DSP_MAIL_SLICE: a CPU waiting
+// for a mail lets the DSP get on with it).
+bool g_dspLleWanted = false;
+static int s_lle = -1;             // -1: not decided yet; then 0 / 1
+static int s_evtLle = -1;
+static int64_t s_lleSlice = 0;     // the CPU cycles the DSP is owed (Dolphin's m_dsp_slice)
+static constexpr int64_t kLleUpdateCycles = 12600, kLleMailSlice = 72;
+static constexpr uint16_t kLleControlMask = 0x0C07;   // the DSP's bits of the control register
+
+static void LleEvent(uint64_t, int64_t lateTicks)
+{
+    DSPLLE_Update((int)s_lleSlice);   // the rest of the last slice
+    s_lleSlice %= 6;
+    s_lleSlice += kLleUpdateCycles - std::min<int64_t>(lateTicks * 12, kLleUpdateCycles / 2);
+    Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);   // (a time-base tick is 12 CPU cycles)
+}
+
+static bool Lle()
+{
+    if (s_lle >= 0) return s_lle != 0;
+    s_lle = g_dspLleWanted && DSPLLE_Init(!g_isGameCube);
+    if (s_lle)
+    {
+        s_lleSlice = kLleUpdateCycles;
+        Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
+    }
+    return s_lle != 0;
+}
+
+// a read of a mailbox's high half: the DSP gets a little of its time first
+static void LleMailSlice()
+{
+    if (s_lleSlice > kLleMailSlice)
+    {
+        DSPLLE_Update((int)kLleMailSlice);
+        s_lleSlice -= kLleMailSlice;
+    }
 }
 
 // ------------------------------------------------------------------ microcodes
@@ -340,6 +387,18 @@ void DSP_SetAISampleRate(uint32_t rate) { s_aiSampleRate = rate; }
 // ------------------------------------------------------------------ registers
 uint16_t DSP_Read16(uint32_t off)
 {
+    // the DSP at the instruction level: its mailboxes and control bits (Dolphin's HW/DSP.cpp
+    // mail and control MMIOs with DSPLLE)
+    if (off <= 0x0A && Lle())
+        switch (off)
+        {
+        case 0x00: LleMailSlice(); return DSPLLE_ReadMailHigh(true);
+        case 0x02: return DSPLLE_ReadMailLow(true);
+        case 0x04: LleMailSlice(); return DSPLLE_ReadMailHigh(false);
+        case 0x06: return DSPLLE_ReadMailLow(false);
+        case 0x0A: return (s_control & ~kLleControlMask) | (DSPLLE_ReadControl() & kLleControlMask);
+        default: break;
+        }
     switch (off)
     {
     case 0x00: return (uint16_t)(s_cpuMailbox >> 16);
@@ -371,6 +430,26 @@ uint16_t DSP_Read16(uint32_t off)
 
 void DSP_Write16(uint32_t off, uint16_t v)
 {
+    // the DSP at the instruction level (Dolphin's HW/DSP.cpp with DSPLLE): the CPU's mailbox goes
+    // to it, and the control register's DSP bits (0x0C07) are what it makes of the write; the
+    // interrupt bits and masks are the interface's, as below
+    if ((off == 0x00 || off == 0x02 || off == 0x0A) && Lle())
+    {
+        if (off == 0x00) DSPLLE_WriteMailHigh(v);
+        else if (off == 0x02) DSPLLE_WriteMailLow(v);
+        else
+        {
+            uint16_t t = (v & ~kLleControlMask) | (DSPLLE_WriteControl(v) & kLleControlMask);
+            // (Dolphin: a DSP reset stops the audio DMA too, "kind of a hack")
+            if (v & CTL_RESET) s_aiDmaCtrl = 0;
+            uint16_t ints = CTL_AID | CTL_ARAM | CTL_DSP;   // (write 1 to clear)
+            uint16_t newCtl = (s_control & ints & ~(t & ints)) | (t & ~ints);
+            newCtl = (newCtl & ~CTL_DMA_STATE) | (s_control & CTL_DMA_STATE);   // (the hardware's)
+            s_control = newCtl;
+            UpdateInterrupts();
+        }
+        return;
+    }
     switch (off)
     {
     case 0x00: s_cpuMailbox = (s_cpuMailbox & 0xFFFF) | ((uint32_t)v << 16); break;
@@ -504,6 +583,7 @@ void DSP_Init()
     s_evtDspInt = Sched_RegisterEvent("DSPInt", DspIntEvent);
     s_evtAIDma = Sched_RegisterEvent("AIDMA", AIDmaEvent);
     s_evtAramDma = Sched_RegisterEvent("ARAMDMA", AramDmaEvent);
+    s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent);   // (scheduled only once it runs: Lle())
     SetUCode(UCode::ROM);
     s_halted = true;
 }

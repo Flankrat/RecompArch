@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The DSP emulated at the instruction level with Dolphin's DSP core and interpreter (dsp_lle.h).
+// This file is RecompArch's side, after Dolphin's HW/DSPLLE/DSPLLE.cpp (the CPU's registers, the
+// update slices) and HW/DSPLLE/DSPHost.cpp (what the DSP core asks of its host: memory, DMA,
+// the interrupt to the CPU), Dolphin Emulator Project, GPL-2.0-or-later.
+#include "dsp_lle.h"
+
+#include <cstring>
+#include <memory>
+
+#include "Common/CommonTypes.h"
+#include "Common/Hash.h"
+#include "Core/DSP/DSPCore.h"
+#include "Core/DSP/DSPHost.h"
+#include "Core/DSP/DSPTables.h"
+#include "Core/DSP/Interpreter/DSPInterpreter.h"
+
+#include "../../cpu/cpu.h"
+#include "../../hw/dsp.h"
+#include "../../hw/hw.h"
+#include "../../kernel/memory.h"
+#include "../../log.h"
+
+namespace
+{
+#include "dsp_roms.inc"
+
+std::unique_ptr<DSP::DSPCore> s_core;   // (made at DSPLLE_Init: Dolphin's DSPLLE::m_dsp_core)
+bool s_wii = false;
+}   // namespace
+
+// ------------------------------------------------------------------ what the DSP core asks for
+// (Dolphin's HW/DSPLLE/DSPHost.cpp)
+namespace DSP::Host
+{
+// The DSP's external memory (the accelerator, raw reads at 0xffd3/0xffdd), as Dolphin's
+// DSPManager::ReadARAM: a GameCube's ARAM; on a Wii, MEM2 for addresses with bit 28 set (its
+// "ARAM" is MEM2) and MEM1 for the rest (Wii Sports' microcode reads main RAM that way).
+u8 ReadHostMemory(u32 addr)
+{
+    if (!s_wii) return DSP_ARAM()[addr & (kAramSize - 1)];
+    if (addr & 0x10000000) return *PhysPtr(0x10000000 | (addr & (MEM2_SIZE - 1)));
+    uint32_t p = addr & 0x01FFFFFF;   // (MEM1's mask, as Dolphin's GetRamMask)
+    return p < MEM1_SIZE ? *PhysPtr(p) : 0;
+}
+
+// (Dolphin's DSPManager::WriteARAM: always into the "ARAM", MEM2 on a Wii)
+void WriteHostMemory(u8 value, u32 addr)
+{
+    if (!s_wii) DSP_ARAM()[addr & (kAramSize - 1)] = value;
+    else *PhysPtr(0x10000000 | (addr & (MEM2_SIZE - 1))) = value;
+}
+
+// DMA between main memory and the DSP's memories: the DSP's are 16-bit words in the host's
+// byte order, main memory is big-endian (Dolphin: Memory::CopyFromEmuSwapped). size in bytes.
+void DMAToDSP(u16* dst, u32 addr, u32 size)
+{
+    if (!PhysRangeOk(addr & 0x1FFFFFFF, size))
+    {
+        LOG_WARN("DSP LLE: DMA from {:08x} ({} bytes) is outside RAM", addr, size);
+        std::memset(dst, 0, size);
+        return;
+    }
+    const u8* src = PhysPtr(addr & 0x1FFFFFFF);
+    for (u32 i = 0; i < size / 2; i++) dst[i] = (u16)((src[2 * i] << 8) | src[2 * i + 1]);
+}
+
+void DMAFromDSP(const u16* src, u32 addr, u32 size)
+{
+    if (!PhysRangeOk(addr & 0x1FFFFFFF, size))
+    {
+        LOG_WARN("DSP LLE: DMA to {:08x} ({} bytes) is outside RAM", addr, size);
+        return;
+    }
+    u8* dst = PhysPtr(addr & 0x1FFFFFFF);
+    for (u32 i = 0; i < size / 2; i++)
+    {
+        dst[2 * i] = (u8)(src[i] >> 8);
+        dst[2 * i + 1] = (u8)src[i];
+    }
+}
+
+void OSD_AddMessage(std::string str, u32) { LOG_INFO("DSP LLE: {}", str); }
+bool OnThread() { return false; }   // (it runs on the CPU's thread, in slices: DSPLLE_Update)
+bool IsWiiHost() { return s_wii; }
+
+// The DSP interrupts the CPU (Dolphin: GenerateDSPInterruptFromDSPEmu(INT_DSP), at once)
+void InterruptRequest() { DSP_RaiseInterrupt(); }
+
+void CodeLoaded(DSPCore& dsp, u32 addr, size_t size)
+{
+    // (a microcode loaded from main memory: name it by its hash, as Dolphin's log does)
+    if (PhysRangeOk(addr & 0x1FFFFFFF, (uint32_t)size)) CodeLoaded(dsp, PhysPtr(addr & 0x1FFFFFFF), size);
+}
+
+void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size)
+{
+    auto& state = dsp.DSPState();
+    const u32 iram_crc = Common::HashEctor(ptr, size);
+    state.SetIRAMCRC(iram_crc);
+    static int logged = 0;
+    if (logged < 8 && ++logged) LOG_INFO("DSP LLE: microcode loaded, {} bytes, crc {:08x}", size, iram_crc);
+    // (Dolphin also lists its symbols, for its debugger: none here)
+    dsp.ClearIRAM();
+    state.GetAnalyzer().Analyze(state);   // where its idle loops are (idle skipping)
+}
+
+u64 TimeBase() { return Timebase_Now(); }
+}   // namespace DSP::Host
+
+// ------------------------------------------------------------------ the CPU's side
+// (Dolphin's HW/DSPLLE/DSPLLE.cpp, without its DSP thread: it always runs here, in slices)
+bool DSPLLE_Active() { return s_core != nullptr; }
+
+bool DSPLLE_Init(bool wii)
+{
+    DSP::DSPInitOptions opts;
+    // the ROMs: big-endian words in the files (Dolphin's LoadDSPRom swaps each)
+    for (u32 i = 0; i < DSP::DSP_IROM_SIZE; i++) opts.irom_contents[i] = (u16)((kDspIrom[2 * i] << 8) | kDspIrom[2 * i + 1]);
+    for (u32 i = 0; i < DSP::DSP_COEF_SIZE; i++) opts.coef_contents[i] = (u16)((kDspCoef[2 * i] << 8) | kDspCoef[2 * i + 1]);
+    opts.core_type = DSP::DSPInitOptions::CoreType::Interpreter;   // (no DSP JIT in this port)
+    auto core = std::make_unique<DSP::DSPCore>();
+    s_wii = wii;
+    if (!core->Initialize(opts))
+    {
+        LOG_ERROR("DSP LLE: the DSP core didn't start");
+        return false;
+    }
+    core->Reset();
+    DSP::InitInstructionTable();
+    s_core = std::move(core);
+    LOG_INFO("DSP LLE: the DSP runs its own code (Dolphin's DSP interpreter, Dolphin's free DSP ROM){}",
+             wii ? ", Wii" : "");
+    return true;
+}
+
+// The mailboxes: the CPU reads both (its own, to see whether the DSP took the last mail, and the
+// DSP's) and writes only its own; reading the low half of the DSP's mail clears its "new" bit.
+uint16_t DSPLLE_ReadMailHigh(bool cpuMailbox) { return s_core->ReadMailboxHigh(cpuMailbox ? DSP::Mailbox::CPU : DSP::Mailbox::DSP); }
+uint16_t DSPLLE_ReadMailLow(bool cpuMailbox) { return s_core->ReadMailboxLow(cpuMailbox ? DSP::Mailbox::CPU : DSP::Mailbox::DSP); }
+
+void DSPLLE_WriteMailHigh(uint16_t v)
+{
+    if (s_core->PeekMailbox(DSP::Mailbox::CPU) & 0x80000000)
+    {
+        static bool logged = false;   // (Dolphin warns every time: "Mailbox isn't empty ... strange")
+        if (!logged && (logged = true)) LOG_WARN("DSP LLE: the CPU wrote a mail before the DSP read the last one");
+    }
+    s_core->WriteMailboxHigh(DSP::Mailbox::CPU, v);
+}
+
+void DSPLLE_WriteMailLow(uint16_t v)
+{
+    s_core->WriteMailboxLow(DSP::Mailbox::CPU, v);
+}
+
+uint16_t DSPLLE_ReadControl() { return s_core->GetInterpreter().ReadControlRegister(); }
+
+uint16_t DSPLLE_WriteControl(uint16_t v)
+{
+    s_core->GetInterpreter().WriteControlRegister(v);
+    // the CPU interrupts the DSP (a new mail for it): taken now, as Dolphin without its thread
+    if (v & DSP::CR_EXTERNAL_INT)
+    {
+        s_core->CheckExternalInterrupt();
+        s_core->CheckExceptions();
+    }
+    return DSPLLE_ReadControl();
+}
+
+void DSPLLE_Update(int cpuCycles)
+{
+    const int dspCycles = cpuCycles / 6;   // (~1/6th of the CPU's cycles, as Dolphin)
+    // The CPU's interrupt to the DSP (the control register's bit 1, a new mail) stays asserted
+    // until the DSP takes it, which it does only with its external interrupts on (SR bit 11,
+    // SDSP::CheckExternalInterrupt clears the bit only then). Dolphin looks at it only when the
+    // CPU writes the bit (DSPLLE::DSP_WriteControlRegister); a DSP inside its interrupt handler
+    // just then never got it. Ours runs in slices behind the CPU, so that was common: Super
+    // Mario Sunshine's microcode sat in its wait loop (pc 0240) with the CPU's mail unread and
+    // the game waited for it forever. So a pending one is taken when a slice starts.
+    if (s_core->DSPState().control_reg & DSP::CR_EXTERNAL_INT)
+    {
+        s_core->CheckExternalInterrupt();
+        s_core->CheckExceptions();
+    }
+    if (dspCycles > 0) s_core->RunCycles(dspCycles);
+}
