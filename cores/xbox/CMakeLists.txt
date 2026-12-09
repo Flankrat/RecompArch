@@ -52,6 +52,30 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_XBOX_OUT_DIR}/lic
 # code the static sweep missed get recompiled functions. Costs an 8 MB table and a compare
 # per indirect call.
 add_compile_definitions(RECOMP_ICALL_FEEDBACK)
+# RecompArch's fixes to the toolkit, kept as patches in cores/xbox/patches/ (each says what it
+# fixes and why) until upstream has them. Each is applied to the clone once with git: one that
+# is already in (it reverses cleanly) is left alone, and one that applies neither way stops
+# the configure, so a build never mixes a patched and an unpatched toolkit by surprise.
+find_package(Git QUIET)
+file(GLOB RECOMP_XBOX_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
+list(SORT RECOMP_XBOX_PATCHES)
+foreach(p IN LISTS RECOMP_XBOX_PATCHES)
+    get_filename_component(pname "${p}" NAME)
+    if(NOT GIT_FOUND)
+        message(FATAL_ERROR "cores/xbox: git is needed to apply ${pname} to the toolkit")
+    endif()
+    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${p}"
+                    WORKING_DIRECTORY "${XBOXRECOMP_DIR}" RESULT_VARIABLE already OUTPUT_QUIET ERROR_QUIET)
+    if(NOT already EQUAL 0)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${p}"
+                        WORKING_DIRECTORY "${XBOXRECOMP_DIR}" RESULT_VARIABLE applied ERROR_VARIABLE why)
+        if(NOT applied EQUAL 0)
+            message(FATAL_ERROR "cores/xbox: ${pname} doesn't apply to ${XBOXRECOMP_DIR}: ${why}")
+        endif()
+        message(STATUS "cores/xbox: applied ${pname} to the toolkit")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${p}")
+endforeach()
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
 # No game needed: the toolkit's libraries build and link with this project

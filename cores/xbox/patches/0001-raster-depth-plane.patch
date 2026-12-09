@@ -1,0 +1,26 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Software rasteriser depth: a 2D layer drawn at the depth of the
+layer under it lost about half its pixels to the depth test, because the depth was summed
+as l0*za + l1*zb + l2*zc and the weights don't add up to exactly 1 in floats. Now it is
+za + l1*(zb - za) + l2*(zc - za): the same plane, exact for a triangle of one depth.
+Seen on Sonic Riders' title screen (logo speckled with sky, corner shades full of holes).
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 57e8f8e..6b70ebe 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2658,7 +2658,14 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                 continue;
+             /* w1 is opposite a, w2 opposite b, w0 opposite c. */
+             l0 = w1 * T->inv_area; l1 = w2 * T->inv_area; l2 = w0 * T->inv_area;
+-            z = l0 * a[2] + l1 * b[2] + l2 * c[2];
++            /* Depth from a's z plus the steps towards b and c: the same plane as
++             * l0*za + l1*zb + l2*zc, but a triangle of one depth (a 2D layer) gets
++             * exactly that depth at every pixel. The weights don't sum to exactly
++             * 1 in floats, so the sum jittered by an ulp from pixel to pixel, and
++             * a layer drawn at the depth of the one under it lost about half its
++             * pixels to the depth test (Sonic Riders' title: the logo speckled
++             * with sky, corner shades full of holes). (RecompArch patch) */
++            z = a[2] + l1 * (b[2] - a[2]) + l2 * (c[2] - a[2]);
+             {
+                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
+                 int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
