@@ -70,8 +70,22 @@ void Crash_SetWatch(uint32_t addr)
 static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
 {
     DWORD c = ep->ExceptionRecord->ExceptionCode;
+    // the write the watch let through (set below, on this thread): what it wrote
+    static thread_local struct { bool on; uint32_t ga, fn, lr; } t_pending = {};
     if (c == EXCEPTION_SINGLE_STEP && s_watchAddr)
     {
+        if (t_pending.on)
+        {
+            t_pending.on = false;
+            // a value that isn't 0 or a pointer into RAM (8xxxxxxx / 9xxxxxxx) is the kind of
+            // write that corrupts a pointer: always logged (up to 40), however many ordinary
+            // writes came before it (Batman Begins: a float over OSGetCurrentThread's word)
+            uint32_t v = Read32(t_pending.ga & ~3u);
+            static int s_oddHits = 0;
+            if (v && (v & 0xE0000000) != 0x80000000 && s_oddHits++ < 40)
+                LOG_INFO("WATCH: {:08x} = {:08x} (not a RAM pointer) written by ~fn_{:08X} lr={:08x}",
+                         t_pending.ga & ~3u, v, t_pending.fn, t_pending.lr);
+        }
         ProtectWatch(PAGE_READONLY);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
@@ -85,11 +99,15 @@ static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
             static uint32_t lastFn = 0, lastLr = 0;
             uint32_t lr = g_curThread ? g_curThread->ctx.lr : 0;
             bool exact = ga - (s_watchAddr & 0x1FFFFFFFu) < 4 || ga - s_watchAddr < 4;   // only the watched word is logged
+            // a write that may cover the watched word (up to 8 bytes before it: stfd, a copy)
+            uint32_t gp = ga & 0x1FFFFFFF, wp = s_watchAddr & 0x1FFFFFFF;
+            bool covers = gp <= wp + 3 && gp + 8 > wp;
             if (exact && (fn != lastFn || lr != lastLr) && s_watchHits++ < 40)
                 LOG_INFO("WATCH: write to {:08x} by ~fn_{:08X} lr={:08x} r3={:08x} r4={:08x} r5={:08x}", ga, fn, lr,
                          g_curThread ? g_curThread->ctx.r[3] : 0, g_curThread ? g_curThread->ctx.r[4] : 0, g_curThread ? g_curThread->ctx.r[5] : 0);
             lastFn = fn;
             lastLr = lr;
+            if (covers) t_pending = { true, s_watchAddr, fn, lr };   // the word is read after the step
             ProtectWatch(PAGE_READWRITE);
             ep->ContextRecord->EFlags |= 0x100;   // single-step, then re-arm
             return EXCEPTION_CONTINUE_EXECUTION;
