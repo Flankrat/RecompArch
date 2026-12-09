@@ -88,8 +88,9 @@ def needs_fprf(game_id):
 
 def needs_div_by_zero(game_id):
     """The game relies on what a floating-point division by zero does to FPSCR (Dolphin's
-    DivByZeroExceptions: True Crime: New York City, Call of Duty: Finest Hour): ZX set, and with
-    the ZE enable bit the result isn't written (runtime/cpu/ppc_context.h ppc_zero_divide)."""
+    DivByZeroExceptions: True Crime: New York City, Call of Duty: Finest Hour): ZX set, with the
+    ZE enable bit the result isn't written, and with MSR FE0/FE1 on too the game's program
+    exception handler runs (runtime/cpu/ppc_context.h ppc_zero_divide)."""
     return dolphin_needs(game_id, 'DF_DIV_BY_ZERO')
 
 
@@ -1340,9 +1341,9 @@ class FuncGen:
         if base_op in arith or op in ('fres', 'frsqrte'):
             guard = None
             if self.div_zero and base_op == 'fdiv':
-                guard = f'{F(B)} != 0.0 || {F(A)} != {F(A)} || {F(A)} == 0.0 || ppc_zero_divide(ctx.fpscr)'
+                guard = f'{F(B)} != 0.0 || {F(A)} != {F(A)} || {F(A)} == 0.0 || ppc_zero_divide(ctx, base, {self.pc(a)})'
             elif self.div_zero and op in ('fres', 'frsqrte'):
-                guard = f'{F(B)} != 0.0 || ppc_zero_divide(ctx.fpscr)'
+                guard = f'{F(B)} != 0.0 || ppc_zero_divide(ctx, base, {self.pc(a)})'
             if guard:
                 e(f'if ({guard}) {{')
             if base_op in arith:
@@ -1442,9 +1443,9 @@ class FuncGen:
         # ps_res and ps_rsqrte (which write their results whatever ZE says)
         if self.div_zero and op == 'ps_div':
             e(f'if (({b0} == 0.0 && {a0} == {a0} && {a0} != 0.0) || ({b1} == 0.0 && {a1} == {a1} && {a1} != 0.0)) '
-              f'(void)ppc_zero_divide(ctx.fpscr);')
+              f'(void)ppc_zero_divide(ctx, base, {self.pc(a)});')
         elif self.div_zero and op in ('ps_res', 'ps_rsqrte'):
-            e(f'if ({b0} == 0.0 || {b1} == 0.0) (void)ppc_zero_divide(ctx.fpscr);')
+            e(f'if ({b0} == 0.0 || {b1} == 0.0) (void)ppc_zero_divide(ctx, base, {self.pc(a)});')
 
         if op == 'ps_add':
             setps(nan(f'{a0} + {b0}', a0, b0), nan(f'{a1} + {b1}', a1, b1))

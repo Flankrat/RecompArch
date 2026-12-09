@@ -830,8 +830,11 @@ static uint32_t GameVector(uint32_t exc)
 
 // Runs the game's own vector for exc if it has one (GameVector); false if it hasn't. srr0:
 // the address the exception is about (an ISI's), or 0 for the interrupted code's return
-// address; srr1Bits: the cause bits the hardware puts in SRR1 (an ISI's "no page").
-static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t srr0, uint32_t srr1Bits)
+// address; srr1Bits: the cause bits the hardware puts in SRR1 (an ISI's "no page"); vecRet:
+// where the vector's rfi goes back to end it, if not the interrupted code's return address (a
+// floating-point program exception: the instruction after the one that raised it)
+static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t srr0, uint32_t srr1Bits,
+                           uint32_t vecRet = 0)
 {
     uint32_t vector = GameVector(exc);
     if (!vector) return false;
@@ -861,7 +864,7 @@ static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_
     t->irqJmp[depth] = &jb;
     // its rfi back to the interrupted code ends it, whatever lr holds by then (the vector's
     // code and the handlers it calls change lr): Threads_VectorReturn
-    t->irqVecRet[depth] = Cpu_CodeAddr(saved.lr);
+    t->irqVecRet[depth] = Cpu_CodeAddr(vecRet ? vecRet : saved.lr);
     if (setjmp(jb) == 0)
     {
         ctx.msr &= ~(MSR_EE | 0x4000 /*PR*/ | 0x0400 /*SE*/ | 0x0100 /*FE1*/ | 0x0800 /*FE0*/ | 0x30 /*IR, DR*/);
@@ -906,12 +909,23 @@ bool Threads_TakeISI(PPCContext& ctx, uint8_t* base, uint32_t addr)
     return TakeGameVector(ctx, base, 3, addr, 0x40000000);
 }
 
-static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
+// at: 0 for an interrupt (the interrupted code goes on afterwards as it was), or the address of
+// the instruction that raised the exception (a floating-point program exception, with
+// srr1Bits its cause bits in SRR1): the handler then works on the registers (the OS's handler
+// on the current context, which the game's error handler gets), and they are taken back
+// afterwards, with *back set to where it returns to (the context's SRR0)
+static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t at = 0, uint32_t srr1Bits = 0,
+                          uint32_t* back = nullptr)
 {
     g_guestEvents++;
     g_excCount[exc & 15]++;
     GuestThread* t = g_curThread;
-    if (TakeGameVector(ctx, base, exc, 0, 0)) return;
+    if (TakeGameVector(ctx, base, exc, at, srr1Bits, at ? at + 4 : 0))
+    {
+        // (a game's own vector: its rfi to the next instruction ended it; registers as it left them)
+        if (back) *back = at + 4;
+        return;
+    }
     // OSExceptionTable is the SDK's pointer to the handler table, which its OS always puts at
     // 0x80003000 (OSPhysicalToCached(0x3000)). A recipe made on the player's PC may not have
     // found the pointer (Batman: Vengeance): use that address then, not low memory at 0
@@ -933,6 +947,7 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
             LOG_WARN("exception {} not taken: handler {:08x} (table {:08x}), current context {:08x}, "
                      "interrupt depth {}, lr {:08x}", exc, handler, table, context, t->irqDepth, ctx.lr);
         }
+        if (back) *back = at + 4;   // (no handler: the instruction is simply done)
         return;
     }
     if (t->irqDepth >= 8)
@@ -943,7 +958,8 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
     // for interrupts between calls), the next instruction for interpreted code
     extern uint32_t g_irqInterpResume;
     uint32_t resume = g_irqInterpResume ? g_irqInterpResume : saved.lr;
-    g_irqInterpResume = 0;
+    if (at) resume = at;   // (a program exception: SRR0 is the instruction that raised it)
+    else g_irqInterpResume = 0;
     // the OS's current context is this thread's: a thread interrupted before it ever went
     // through OSSaveContext (a GameCube game's main thread can be) is bound to it here, so
     // a later OSLoadContext of it resumes this fiber instead of starting a new one
@@ -953,6 +969,17 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
         t->osContext = context;
     }
     SaveCtxToGuest(ctx, context, resume);
+    // (the cause bits, which the OS's vector saves with SRR1: the SDK's handler tells a
+    // floating-point exception by SRR1 bit 11 in the context)
+    if (srr1Bits) Write32(context + 0x19C, saved.msr | srr1Bits);
+    // A floating-point exception comes from an instruction that ran with the FPU, which on the
+    // hardware means the thread owns it: the SDK's FPU-unavailable handler made its context
+    // __OSFPUContext (0x800000D8) before any floating-point instruction could run. Ours never
+    // runs (the FPU is always on), so it says so here. The SDK's handler
+    // (__OSUnhandledException) calls the game's floating-point error handler only for the
+    // context that owns the FPU; for any other it just goes back to the instruction, which on
+    // the hardware first takes the FPU-unavailable exception and then raises this one again.
+    if (at) Write32(0x800000D8, context);
     Write16(context + 0x1A2, Read16(context + 0x1A2) | 2);
 
     jmp_buf jb;
@@ -963,7 +990,7 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
     if (setjmp(jb) == 0)
     {
         ctx.srr0 = resume;
-        ctx.srr1 = saved.msr;
+        ctx.srr1 = saved.msr | srr1Bits;
         ctx.msr &= ~(MSR_EE | 0x4000 /*PR*/ | 0x0400 /*SE*/ | 0x0100 /*FE1*/ | 0x0800 /*FE0*/);
         ctx.r[3] = exc;
         ctx.r[4] = context;
@@ -985,7 +1012,37 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc)
         }
     }
     g_curThread->irqDepth = depth;
-    ctx = saved;
+    if (!back)
+    {
+        ctx = saved;   // an interrupt: the interrupted code goes on as it was
+        return;
+    }
+    // A program exception: the OS's handler returns with OSLoadContext of the context it worked
+    // on, so the registers are what it left there (the game's error handler may fix them up),
+    // and so is the address it goes back to (SRR0: the game's handler moves it past the
+    // instruction). The FPSCR is the live one: the SDK clears the exception bits with mtfsf
+    // after calling the game's handler (OSError.c __OSUnhandledException). The FP registers
+    // are the ones from before: on the hardware the SDK saved them (OSSaveFPUContext) and the
+    // thread gets them back as it was, whatever the handler (OSReport...) did to them.
+    const uint32_t fpscr = ctx.fpscr;
+    LoadCtxFromGuest(ctx, context);
+    for (int i = 0; i < 32; i++) ctx.f[i] = saved.f[i];
+    for (int i = 0; i < 8; i++) ctx.gqr[i] = saved.gqr[i];
+    ctx.fpscr = fpscr;
+    ctx.msr = saved.msr;
+    ctx.srr0 = saved.srr0;
+    ctx.srr1 = saved.srr1;
+    *back = Read32(context + 0x198);
+}
+
+// A floating-point program exception at the instruction at pc (cpu/cpu.cpp
+// FpProgramException): the game's handler runs now; returns where it goes back to
+uint32_t Threads_TakeFpException(PPCContext& ctx, uint8_t* base, uint32_t pc)
+{
+    uint32_t back = pc + 4;
+    // (the program exception is the OS's number 6, vector 0x700; 7 is FPU unavailable, 0x800)
+    TakeException(ctx, base, 6, pc, 0x00100000 /*SRR1 bit 11: floating-point enabled exception*/, &back);
+    return back;
 }
 
 // An exception the CPU code raises itself (a DSI from the paging games' address

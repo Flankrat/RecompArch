@@ -782,13 +782,42 @@ PPC_FORCEINLINE uint32_t ppc_fprf_single(double v)
 // Finest Hour). As Dolphin's interpreter (SetFPException(FPSCR_ZX), fdivx, fresx, frsqrtex):
 // FPSCR ZX set (FX too when it wasn't, FEX when the game enabled the exception with ZE), and
 // with ZE set the destination register keeps its value. true: write the result.
-PPC_FORCEINLINE bool ppc_zero_divide(uint32_t& fpscr)
+// With FEX and MSR FE0/FE1 on too, the instruction then takes a program exception, as Dolphin's
+// interpreter (Interpreter_FPUtils.h CheckFPExceptions; its JIT hands these instructions to the
+// interpreter for DivByZeroExceptions games): the game's handler runs now (cpu.cpp
+// FpProgramException) with SRR0 = this instruction. The SDK's handler calls the game's
+// error handler and clears FX/ZX itself, and the game's handler moves SRR0 past the
+// instruction (Call of Duty: Finest Hour: srr0 += 4). Back at the same instruction, it runs
+// again, as on the hardware. (The write decision is the one the instruction made: a handler
+// that turns ZE off doesn't make the skipped result appear.)
+// The exception goes through a pseudo SPR of the existing host calls (as the segment
+// registers, cpu.cpp PPC_SPR_SR), so the host table stays as it is and other games' code
+// libraries need no rebuild: writing the instruction's address takes the exception, and
+// reading it back says whether the handler went back to that instruction (run it again).
+#define PPC_SPR_FP_EXCEPTION 0x20000u
+PPC_FORCEINLINE bool ppc_fp_program_exception(PPCContext& ctx, uint8_t* base, uint32_t pc)
+{
+    ppc_mtspr(ctx, base, PPC_SPR_FP_EXCEPTION, pc);
+    return ppc_mfspr(ctx, PPC_SPR_FP_EXCEPTION) != 0;
+}
+PPC_FORCEINLINE bool ppc_zero_divide(PPCContext& ctx, uint8_t* base, uint32_t pc)
 {
     constexpr uint32_t FX = 0x80000000u, FEX = 0x40000000u, ZX = 0x04000000u, ZE = 0x10u;
-    if (!(fpscr & ZX)) fpscr |= FX;
-    fpscr |= ZX;
-    if (fpscr & ZE) fpscr |= FEX;
-    return !(fpscr & ZE);
+    constexpr uint32_t ANY_E = 0xF8u;   // the enables VE OE UE ZE XE
+    constexpr uint32_t MSR_FE0 = 0x800u, MSR_FE1 = 0x100u;
+    bool write;
+    do
+    {
+        // Dolphin's SetFPException(FPSCR_ZX): FX when ZX is new, then UpdateFPExceptionSummary:
+        // FEX = an exception whose enable bit is on (VX..XX, bits 29-25, lined up with their
+        // enables, bits 7-3, by >> 22)
+        if (!(ctx.fpscr & ZX)) ctx.fpscr |= FX;
+        ctx.fpscr |= ZX;
+        if ((ctx.fpscr >> 22) & ctx.fpscr & ANY_E) ctx.fpscr |= FEX;
+        else ctx.fpscr &= ~FEX;
+        write = !(ctx.fpscr & ZE);
+    } while ((ctx.fpscr & FEX) && (ctx.msr & (MSR_FE0 | MSR_FE1)) && ppc_fp_program_exception(ctx, base, pc));
+    return write;
 }
 
 // The PowerPC's NaN results, for the games whose generated code asks for them

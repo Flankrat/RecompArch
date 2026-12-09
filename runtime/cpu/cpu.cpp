@@ -1385,12 +1385,16 @@ void TlbFlush();   // the paging games' translation cache (below)
 uint32_t g_cpuSr[16];
 bool g_cpuSrSet = false;   // written through PPC_SPR_SR at least once
 static constexpr uint32_t PPC_SPR_SR = 0x10000;
+// a floating-point program exception (PPC_SPR_FP_EXCEPTION, ppc_context.h): its answer, read back
+static thread_local bool t_fpRunAgain = false;
+static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc);   // (below)
 
 uint32_t Cpu_SegmentReg(const PPCContext& ctx, uint32_t n) { return g_cpuSrSet ? g_cpuSr[n & 15] : ctx.sr[n & 15]; }
 
 extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr)
 {
     if (spr - PPC_SPR_SR < 16) return Cpu_SegmentReg(ctx, spr - PPC_SPR_SR);   // mfsr / mfsrin
+    if (spr == PPC_SPR_FP_EXCEPTION) return t_fpRunAgain;   // (ppc_context.h ppc_fp_program_exception)
     switch (spr)
     {
     case 18: return ctx.dsisr;
@@ -1436,6 +1440,13 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
         g_cpuSr[spr - PPC_SPR_SR] = v;
         ctx.sr[spr - PPC_SPR_SR] = v;
         TlbFlush();
+        return;
+    }
+    if (spr == PPC_SPR_FP_EXCEPTION)
+    {
+        // a floating-point program exception at the instruction at v (ppc_context.h
+        // ppc_fp_program_exception; the answer is read back with ppc_mfspr)
+        t_fpRunAgain = FpProgramException(ctx, base, v);
         return;
     }
     switch (spr)
@@ -1685,6 +1696,41 @@ static void NoteFpExceptionsOn(uint32_t msr, uint32_t lr)
         logged = true;
         LOG_INFO("CPU: the game turned on floating-point exceptions (MSR {:08x}, lr {:08x})", msr, lr);
     }
+}
+
+// A floating-point enabled exception (FPSCR FEX with MSR FE0/FE1; ppc_context.h
+// ppc_zero_divide) at the instruction at pc: a program exception, as Dolphin's
+// GenerateProgramException(FloatingPoint) (SRR1 bit 11, SRR0 = the instruction). The game's
+// handler runs now (kernel/threads.cpp Threads_TakeFpException). true: it went back to the
+// same instruction, which runs again (as on the hardware; a handler that never moves on loops
+// there too, so after many in a row it stops with a message); false: it went past it.
+// (reached through ppc_mtspr(PPC_SPR_FP_EXCEPTION, pc); ppc_mfspr of it reads the answer)
+uint32_t Threads_TakeFpException(PPCContext& ctx, uint8_t* base, uint32_t pc);   // kernel/threads.cpp
+static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc)
+{
+    static int logged = 0;
+    static uint32_t againAt = 0, again = 0;
+    uint32_t back = Threads_TakeFpException(ctx, base, pc);
+    if (logged < 4 && ++logged)
+        LOG_INFO("CPU: floating-point exception at {:08x} (FPSCR {:08x} after the handler), back to {:08x}", pc,
+                 ctx.fpscr, back);
+    back = Cpu_CodeAddr(back);
+    if (back == Cpu_CodeAddr(pc + 4))
+    {
+        again = 0;
+        return false;
+    }
+    if (back == Cpu_CodeAddr(pc))
+    {
+        again = againAt == pc ? again + 1 : 1;
+        againAt = pc;
+        if (again > 10000)
+            FATAL("the game's floating-point exception handler keeps going back to {:08x}", pc);
+        return true;
+    }
+    // (recompiled code can't go on somewhere else from the middle of a function)
+    FATAL("the game's floating-point exception handler at {:08x} goes on at {:08x}, not after the instruction", pc,
+          back);
 }
 
 extern bool g_irqDeferred;   // threads.cpp: interrupt arrived while MSR[EE] was off

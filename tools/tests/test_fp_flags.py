@@ -29,8 +29,9 @@ def gen(op, primary, div_zero=False, accurate_nans=False, d=1, a=2, b=3, c=4, pa
     g.fprf = False
     g.div_zero = div_zero
     g.accurate_nans = accurate_nans
+    g.rc = types.SimpleNamespace()   # (main.dol code: addresses as they are, FuncGen.pc)
     i = types.SimpleNamespace(op=op, frd=d, fra=a, frb=b, frc=c, w=primary << 26, rc=False, crfd=0)
-    (g.paired if paired else g.fpu)(0, i)
+    (g.paired if paired else g.fpu)(0x80001234, i)
     return '\n'.join(s.strip() for s in g.out)
 
 
@@ -48,13 +49,13 @@ class GeneratedCode(unittest.TestCase):
         code = gen('fdiv', 63, div_zero=True)
         # (b zero and a a number other than zero: the result only when ZE allows it)
         self.assertTrue(code.startswith('if (ctx.f[3].f64 != 0.0 || ctx.f[2].f64 != ctx.f[2].f64 || '
-                                        'ctx.f[2].f64 == 0.0 || ppc_zero_divide(ctx.fpscr)) {'))
+                                        'ctx.f[2].f64 == 0.0 || ppc_zero_divide(ctx, base, 0x80001234)) {'))
         self.assertTrue(code.endswith('}'))
         self.assertIn('ppc_zero_divide', gen('fres', 59, div_zero=True))
         self.assertIn('ppc_zero_divide', gen('frsqrte', 63, div_zero=True))
         # paired: ZX only, the results are written whatever ZE says (Dolphin's ps_div)
         ps = gen('ps_div', 4, div_zero=True, paired=True)
-        self.assertIn('(void)ppc_zero_divide(ctx.fpscr);', ps)
+        self.assertIn('(void)ppc_zero_divide(ctx, base, 0x80001234);', ps)
         self.assertNotIn('ppc_zero_divide', gen('fadd', 63, div_zero=True))
 
     def test_accurate_nans(self):
@@ -77,14 +78,41 @@ PROGRAM = r'''
 #include <cstring>
 static uint64_t bits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 static double from(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
+// the game's handler, made up (the runtime's runs the game's: cpu.cpp, reached through the
+// pseudo SPR PPC_SPR_FP_EXCEPTION): clears the exception bits as the SDK does, then goes past
+// the instruction, or back to it `repeat` times first
+static int calls = 0, repeat = 0;
+static bool again = false;
+extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t*, uint32_t spr, uint32_t)
+{
+    if (spr != PPC_SPR_FP_EXCEPTION) return;
+    calls++;
+    ctx.fpscr &= ~0xC6000000u;   // FX FEX ZX
+    again = repeat-- > 0;
+}
+extern "C" uint32_t ppc_mfspr(PPCContext&, uint32_t spr) { return spr == PPC_SPR_FP_EXCEPTION && again; }
 int main()
 {
     // division by zero: ZX and FX; with ZE also FEX and no result
-    uint32_t f = 0;
-    bool w1 = ppc_zero_divide(f);
-    uint32_t f2 = 0x10;
-    bool w2 = ppc_zero_divide(f2);
-    printf("%d %08x %d %08x\n", w1, f, w2, f2);
+    static PPCContext c{};
+    c.fpscr = 0;
+    bool w1 = ppc_zero_divide(c, nullptr, 0x80001234);
+    uint32_t f = c.fpscr;
+    c.fpscr = 0x10;
+    bool w2 = ppc_zero_divide(c, nullptr, 0x80001234);
+    printf("%d %08x %d %08x %d\n", w1, f, w2, c.fpscr, calls);
+    // exceptions on (MSR FE0): with ZE the handler runs once, and its clearing stays; going
+    // back to the instruction twice runs it three times; without ZE no exception
+    c.msr = 0x800;
+    c.fpscr = 0x10;
+    bool w3 = ppc_zero_divide(c, nullptr, 0x80001234);
+    printf("%d %08x %d\n", w3, c.fpscr, calls);
+    repeat = 2;
+    c.fpscr = 0x10;
+    (void)ppc_zero_divide(c, nullptr, 0x80001234);
+    c.fpscr = 0;
+    bool w4 = ppc_zero_divide(c, nullptr, 0x80001234);
+    printf("%d %d %08x\n", calls, w4, c.fpscr);
     // NaNs: numbers that give one -> the positive default; else the first NaN operand, quiet
     double inf = 1e308 * 10;
     printf("%016llx\n", (unsigned long long)bits(ppc_nan_result(inf - inf, inf, inf, inf)));
@@ -110,13 +138,18 @@ class Helpers(unittest.TestCase):
                 f.write(PROGRAM)
             subprocess.run([CXX, '-std=c++20', '-I', ROOT, '-o', exe, src], check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.split('\n')
-        self.assertEqual(out[0], '1 84000000 0 c4000010')
-        self.assertEqual(out[1], '7ff8000000000000')   # (an x86 processor gives fff8...)
-        self.assertEqual(out[2], 'fff8000000000002')   # frB's NaN: frA is a number
-        self.assertEqual(out[3], '4004000000000000')   # 2.5 unchanged
+        # (MSR FE0/FE1 off: the bits only, no exception)
+        self.assertEqual(out[0], '1 84000000 0 c4000010 0')
+        # on: the handler once, the result not written (ZE), the bits as it left them
+        self.assertEqual(out[1], '0 00000010 1')
+        # back to the instruction twice: 1 + 3 calls; without ZE no exception and a result
+        self.assertEqual(out[2], '4 1 84000000')
+        self.assertEqual(out[3], '7ff8000000000000')   # (an x86 processor gives fff8...)
+        self.assertEqual(out[4], 'fff8000000000002')   # frB's NaN: frA is a number
+        self.assertEqual(out[5], '4004000000000000')   # 2.5 unchanged
         # white Y 235, black Y 16, the pair's U and V grey (128); red Y 82 U 90 V 239
-        self.assertEqual(out[4], '235 128 16 128')
-        self.assertEqual(out[5], '82 90 82 239')
+        self.assertEqual(out[6], '235 128 16 128')
+        self.assertEqual(out[7], '82 90 82 239')
 
 
 if __name__ == '__main__':
