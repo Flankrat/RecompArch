@@ -71,7 +71,7 @@ std::string DolphinFlags_Describe(uint32_t flags)
         { DF_DSP_LLE, "LLE audio (unusual DSP ucode)" },
         { DF_DIV_BY_ZERO, "floating-point divide-by-zero exceptions" },
         { DF_ACCURATE_NANS, "exact NaN results" },
-        { DF_NO_IDLE_SKIP, "no idle skipping" },
+        { DF_NO_IDLE_SKIP, "no GPU sync while idle" },
         { DF_PAGETABLE_CHANGES, "page table changes at run time" },
         { DF_EFB_ACCESS, "CPU access to EFB pixels" },
         { DF_EFB_COPY_TO_RAM, "EFB copies written to RAM" },

@@ -47,7 +47,7 @@ FLAGS = [
     ('DF_DSP_LLE', 'Core', 'DSPHLE', 'false', 'LLE audio (unusual DSP ucode)'),
     ('DF_DIV_BY_ZERO', 'Core', 'DivByZeroExceptions', 'true', 'floating-point divide-by-zero exceptions'),
     ('DF_ACCURATE_NANS', 'Core', 'AccurateNaNs', 'true', 'exact NaN results'),
-    ('DF_NO_IDLE_SKIP', 'Core', 'SyncOnSkipIdle', 'false', 'no idle skipping'),
+    ('DF_NO_IDLE_SKIP', 'Core', 'SyncOnSkipIdle', 'false', 'no GPU sync while idle (ours never syncs there)'),
     ('DF_PAGETABLE_CHANGES', 'Core', 'PageTableFastmem', 'false', 'page table changes at run time'),
     ('DF_EFB_ACCESS', 'Video_Hacks', 'EFBAccessEnable', 'true', 'CPU reads/writes EFB pixels'),
     ('DF_EFB_COPY_TO_RAM', 'Video_Hacks', 'EFBToTextureEnable', 'false', 'EFB copies written to RAM'),

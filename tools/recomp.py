@@ -82,6 +82,20 @@ def needs_fprf(game_id):
     return dolphin_needs(game_id, 'DF_FPRF')
 
 
+def needs_div_by_zero(game_id):
+    """The game relies on what a floating-point division by zero does to FPSCR (Dolphin's
+    DivByZeroExceptions: True Crime: New York City, Call of Duty: Finest Hour): ZX set, and with
+    the ZE enable bit the result isn't written (runtime/cpu/ppc_context.h ppc_zero_divide)."""
+    return dolphin_needs(game_id, 'DF_DIV_BY_ZERO')
+
+
+def needs_accurate_nans(game_id):
+    """The game needs the PowerPC's NaN results (Dolphin's AccurateNaNs: Dragon Ball: Revenge of
+    King Piccolo, Jeep Thrills): which NaN operand comes through and the positive default NaN,
+    where the PC's floating point differs (runtime/cpu/ppc_context.h ppc_nan_result)."""
+    return dolphin_needs(game_id, 'DF_ACCURATE_NANS')
+
+
 def find_unwinders(dol, funcs):
     """Functions that can return past their caller: ones without a frame of their own (no
     stwu r1, nor addi r1,r1,-N) that pop one (addi r1,r1,+N then blr), or branch (not call)
@@ -196,6 +210,11 @@ class FuncGen:
         self.dol = rc.dol
         # set FPSCR FPRF after float results (Release.fprf; a module unit has its release's)
         self.fprf = rc.fprf if hasattr(rc, 'fprf') else rc.rel.fprf
+        # FPSCR ZX on a division by zero (Release.div_zero) and the PowerPC's NaN results
+        # (Release.accurate_nans); only the few games Dolphin's settings name get them
+        src = rc if hasattr(rc, 'fprf') else rc.rel
+        self.div_zero = getattr(src, 'div_zero', False)
+        self.accurate_nans = getattr(src, 'accurate_nans', False)
         # translate data addresses through the game's page table (Release.mmu, needs_mmu)
         self.mmu = rc.mmu if hasattr(rc, 'mmu') else rc.rel.mmu
         # skip dcbz into low MEM1 (Release.low_dcbz, low_dcbz_hack)
@@ -1286,28 +1305,52 @@ class FuncGen:
         d, A, B, C = i.frd, i.fra, i.frb, i.frc
         F = self.fr
         single = (i.w >> 26) == 59
+        # (the operation, its operands in the PowerPC's NaN order, and whether the result is
+        # negated after: fnmadd / fnmsub)
         arith = {
-            'fadd': f'{F(A)} + {F(B)}', 'fsub': f'{F(A)} - {F(B)}',
-            'fmul': f'{F(A)} * {F(C)}', 'fdiv': f'{F(A)} / {F(B)}',
-            'fmadd': f'{F(A)} * {F(C)} + {F(B)}', 'fmsub': f'{F(A)} * {F(C)} - {F(B)}',
-            'fnmadd': f'-({F(A)} * {F(C)} + {F(B)})', 'fnmsub': f'-({F(A)} * {F(C)} - {F(B)})',
-            'fsqrt': f'sqrt({F(B)})',
+            'fadd': (f'{F(A)} + {F(B)}', (A, B), False), 'fsub': (f'{F(A)} - {F(B)}', (A, B), False),
+            'fmul': (f'{F(A)} * {F(C)}', (A, C), False), 'fdiv': (f'{F(A)} / {F(B)}', (A, B), False),
+            'fmadd': (f'{F(A)} * {F(C)} + {F(B)}', (A, B, C), False),
+            'fmsub': (f'{F(A)} * {F(C)} - {F(B)}', (A, B, C), False),
+            'fnmadd': (f'{F(A)} * {F(C)} + {F(B)}', (A, B, C), True),
+            'fnmsub': (f'{F(A)} * {F(C)} - {F(B)}', (A, B, C), True),
+            'fsqrt': (f'sqrt({F(B)})', (B,), False),
         }
         base_op = op[:-1] if single else op
         # FPRF after the result, for games that read it (needs_fprf): single results are
         # classified as floats (a tiny single is subnormal), like Dolphin's UpdateFPRFSingle
         fprf_s = f'PPC_FPRF_S(ctx.f[{d}].f64);' if self.fprf else ''
         fprf_d = f'PPC_FPRF_D(ctx.f[{d}].f64);' if self.fprf else ''
-        if base_op in arith:
-            ex = arith[base_op]
-            if single:
-                e(f'{{ double v_ = (double)(float)({ex}); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
-            else:
-                e(f'{F(d)} = {ex};{fprf_d}')
-        elif op == 'fres':
-            e(f'{{ double v_ = ppc_fres({F(B)}); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
-        elif op == 'frsqrte':
-            e(f'{F(d)} = ppc_frsqrte({F(B)});{fprf_d}')
+        # a division by zero (needs_div_by_zero): FPSCR ZX, and with ZE the result isn't
+        # written, as Dolphin's fdivx / fresx / frsqrtex (b zero, a a number other than zero:
+        # 0/0 and NaN/0 are invalid operations, not divisions by zero)
+        if base_op in arith or op in ('fres', 'frsqrte'):
+            guard = None
+            if self.div_zero and base_op == 'fdiv':
+                guard = f'{F(B)} != 0.0 || {F(A)} != {F(A)} || {F(A)} == 0.0 || ppc_zero_divide(ctx.fpscr)'
+            elif self.div_zero and op in ('fres', 'frsqrte'):
+                guard = f'{F(B)} != 0.0 || ppc_zero_divide(ctx.fpscr)'
+            if guard:
+                e(f'if ({guard}) {{')
+            if base_op in arith:
+                core, ops, neg = arith[base_op]
+                if self.accurate_nans:
+                    # the PowerPC's NaN result (needs_accurate_nans); a NaN isn't negated after
+                    ops = [F(o) for o in ops] + [F(ops[-1])] * (3 - len(ops))
+                    core = f'ppc_nan_result({core}, {", ".join(ops)})'
+                    ex = f'[](double v) {{ return v == v ? -v : v; }}({core})' if neg else core
+                else:
+                    ex = f'-({core})' if neg else core
+                if single:
+                    e(f'{{ double v_ = (double)(float)({ex}); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
+                else:
+                    e(f'{F(d)} = {ex};{fprf_d}')
+            elif op == 'fres':
+                e(f'{{ double v_ = ppc_fres({F(B)}); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
+            else:   # frsqrte
+                e(f'{F(d)} = ppc_frsqrte({F(B)});{fprf_d}')
+            if guard:
+                e('}')
         elif op == 'fsel':
             e(f'{F(d)} = ({F(A)} >= 0.0) ? {F(C)} : {F(B)};')
         elif op in ('fcmpu', 'fcmpo'):
@@ -1372,34 +1415,52 @@ class FuncGen:
             else:
                 e(f'{{ double p0_ = {x0}; double p1_ = {x1}; ctx.f[{d}].f64 = p0_; ctx.f[{d}].ps1 = p1_; }}{fprf}')
 
+        def nan(x, *ops, neg=False):
+            """One slot's result: x as it is, or with the PowerPC's NaN result for the games
+            that need it (needs_accurate_nans; operands in its order: frA, frB, frC), negated
+            after when neg (a NaN isn't), as the scalar ones in fpu()"""
+            if not self.accurate_nans:
+                return f'-({x})' if neg else x
+            ops = list(ops) + [ops[-1]] * (3 - len(ops))
+            core = f'ppc_nan_result({x}, {", ".join(ops)})'
+            return f'[](double v) {{ return v == v ? -v : v; }}({core})' if neg else core
+
+        # a division by zero in either slot (needs_div_by_zero): FPSCR ZX, as Dolphin's ps_div,
+        # ps_res and ps_rsqrte (which write their results whatever ZE says)
+        if self.div_zero and op == 'ps_div':
+            e(f'if (({b0} == 0.0 && {a0} == {a0} && {a0} != 0.0) || ({b1} == 0.0 && {a1} == {a1} && {a1} != 0.0)) '
+              f'(void)ppc_zero_divide(ctx.fpscr);')
+        elif self.div_zero and op in ('ps_res', 'ps_rsqrte'):
+            e(f'if ({b0} == 0.0 || {b1} == 0.0) (void)ppc_zero_divide(ctx.fpscr);')
+
         if op == 'ps_add':
-            setps(f'{a0} + {b0}', f'{a1} + {b1}')
+            setps(nan(f'{a0} + {b0}', a0, b0), nan(f'{a1} + {b1}', a1, b1))
         elif op == 'ps_sub':
-            setps(f'{a0} - {b0}', f'{a1} - {b1}')
+            setps(nan(f'{a0} - {b0}', a0, b0), nan(f'{a1} - {b1}', a1, b1))
         elif op == 'ps_mul':
-            setps(f'{a0} * {c0}', f'{a1} * {c1}')
+            setps(nan(f'{a0} * {c0}', a0, c0), nan(f'{a1} * {c1}', a1, c1))
         elif op == 'ps_div':
-            setps(f'{a0} / {b0}', f'{a1} / {b1}')
+            setps(nan(f'{a0} / {b0}', a0, b0), nan(f'{a1} / {b1}', a1, b1))
         elif op == 'ps_madd':
-            setps(f'{a0} * {c0} + {b0}', f'{a1} * {c1} + {b1}')
+            setps(nan(f'{a0} * {c0} + {b0}', a0, b0, c0), nan(f'{a1} * {c1} + {b1}', a1, b1, c1))
         elif op == 'ps_msub':
-            setps(f'{a0} * {c0} - {b0}', f'{a1} * {c1} - {b1}')
+            setps(nan(f'{a0} * {c0} - {b0}', a0, b0, c0), nan(f'{a1} * {c1} - {b1}', a1, b1, c1))
         elif op == 'ps_nmadd':
-            setps(f'-({a0} * {c0} + {b0})', f'-({a1} * {c1} + {b1})')
+            setps(nan(f'{a0} * {c0} + {b0}', a0, b0, c0, neg=True), nan(f'{a1} * {c1} + {b1}', a1, b1, c1, neg=True))
         elif op == 'ps_nmsub':
-            setps(f'-({a0} * {c0} - {b0})', f'-({a1} * {c1} - {b1})')
+            setps(nan(f'{a0} * {c0} - {b0}', a0, b0, c0, neg=True), nan(f'{a1} * {c1} - {b1}', a1, b1, c1, neg=True))
         elif op == 'ps_muls0':
-            setps(f'{a0} * {c0}', f'{a1} * {c0}')
+            setps(nan(f'{a0} * {c0}', a0, c0), nan(f'{a1} * {c0}', a1, c0))
         elif op == 'ps_muls1':
-            setps(f'{a0} * {c1}', f'{a1} * {c1}')
+            setps(nan(f'{a0} * {c1}', a0, c1), nan(f'{a1} * {c1}', a1, c1))
         elif op == 'ps_madds0':
-            setps(f'{a0} * {c0} + {b0}', f'{a1} * {c0} + {b1}')
+            setps(nan(f'{a0} * {c0} + {b0}', a0, b0, c0), nan(f'{a1} * {c0} + {b1}', a1, b1, c0))
         elif op == 'ps_madds1':
-            setps(f'{a0} * {c1} + {b0}', f'{a1} * {c1} + {b1}')
+            setps(nan(f'{a0} * {c1} + {b0}', a0, b0, c1), nan(f'{a1} * {c1} + {b1}', a1, b1, c1))
         elif op == 'ps_sum0':
-            setps(f'{a0} + {b1}', c1)
+            setps(nan(f'{a0} + {b1}', a0, b1), c1)
         elif op == 'ps_sum1':
-            setps(c0, f'{a0} + {b1}')
+            setps(c0, nan(f'{a0} + {b1}', a0, b1))
         elif op == 'ps_sel':
             setps(f'({a0} >= 0.0) ? {c0} : {b0}', f'({a1} >= 0.0) ? {c1} : {b1}', rnd=False)
         elif op == 'ps_res':
@@ -1508,6 +1569,8 @@ class Release:
         self.region = region
         self.index = REGIONS.index(region)   # its g_ppcRelease value
         self.fprf = needs_fprf(region.game_id)
+        self.div_zero = needs_div_by_zero(region.game_id)
+        self.accurate_nans = needs_accurate_nans(region.game_id)
         self.low_dcbz = low_dcbz_hack(region.game_id)
         self.dol = Dol(region.dol())
         self.mmu = needs_mmu(region.game_id) or sets_page_table(region)

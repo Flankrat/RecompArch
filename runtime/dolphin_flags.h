@@ -16,7 +16,10 @@ enum : uint32_t
     DF_DSP_LLE = 1u << 3,                // Dolphin's DSP HLE isn't enough (unusual ucode)
     DF_DIV_BY_ZERO = 1u << 4,            // floating-point divide-by-zero exceptions
     DF_ACCURATE_NANS = 1u << 5,          // exact NaN results
-    DF_NO_IDLE_SKIP = 1u << 6,           // idle skipping breaks it
+    // Core SyncOnSkipIdle = False: the CPU doesn't wait for the GPU when the game idles (Dolphin's
+    // CoreTiming::Idle FlushGpu, on by default there). Ours never does (kernel/scheduler.cpp
+    // Sched_IdleWait), for every game: nothing to act on. (The name is older than that finding.)
+    DF_NO_IDLE_SKIP = 1u << 6,
     DF_PAGETABLE_CHANGES = 1u << 7,      // page table mappings change at run time
     DF_EFB_ACCESS = 1u << 8,             // CPU reads/writes EFB pixels
     DF_EFB_COPY_TO_RAM = 1u << 9,        // EFB copies must be written to RAM

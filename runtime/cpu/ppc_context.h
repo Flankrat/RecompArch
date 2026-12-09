@@ -777,6 +777,42 @@ PPC_FORCEINLINE uint32_t ppc_fprf_single(double v)
 #define PPC_FPRF_D(v) (ctx.fpscr = (ctx.fpscr & ~0x1F000u) | (ppc_fprf_double(v) << 12))
 #define PPC_FPRF_S(v) (ctx.fpscr = (ctx.fpscr & ~0x1F000u) | (ppc_fprf_single(v) << 12))
 
+// A division by zero, for the games whose generated code checks for it (tools/recomp.py
+// needs_div_by_zero: Dolphin's DivByZeroExceptions, True Crime: New York City and Call of Duty:
+// Finest Hour). As Dolphin's interpreter (SetFPException(FPSCR_ZX), fdivx, fresx, frsqrtex):
+// FPSCR ZX set (FX too when it wasn't, FEX when the game enabled the exception with ZE), and
+// with ZE set the destination register keeps its value. true: write the result.
+PPC_FORCEINLINE bool ppc_zero_divide(uint32_t& fpscr)
+{
+    constexpr uint32_t FX = 0x80000000u, FEX = 0x40000000u, ZX = 0x04000000u, ZE = 0x10u;
+    if (!(fpscr & ZX)) fpscr |= FX;
+    fpscr |= ZX;
+    if (fpscr & ZE) fpscr |= FEX;
+    return !(fpscr & ZE);
+}
+
+// The PowerPC's NaN results, for the games whose generated code asks for them
+// (tools/recomp.py needs_accurate_nans: Dolphin's AccurateNaNs, Dragon Ball: Revenge of King
+// Piccolo and Jeep Thrills, whose screen went blue): when an operation gives NaN, the result is
+// the first NaN operand in the PowerPC's order (frA, then frB, then frC), made quiet, and a NaN
+// made from numbers (0/0, inf-inf...) is the PowerPC's positive default NaN 0x7FF8000000000000,
+// where an x86 processor gives the negative one (Dolphin's Interpreter_FPUtils NI_add etc.)
+PPC_FORCEINLINE double ppc_quiet(double v)
+{
+    union { double d; uint64_t u; } x{ v };
+    x.u |= 0x0008000000000000ull;
+    return x.d;
+}
+PPC_FORCEINLINE double ppc_nan_result(double r, double a, double b, double c)
+{
+    if (r == r) return r;   // (not a NaN: as computed)
+    if (a != a) return ppc_quiet(a);
+    if (b != b) return ppc_quiet(b);
+    if (c != c) return ppc_quiet(c);
+    union { uint64_t u; double d; } n{ 0x7FF8000000000000ull };
+    return n.d;
+}
+
 PPC_FORCEINLINE uint32_t ppc_divw(uint32_t a, uint32_t b)
 {
     int32_t sa = (int32_t)a, sb = (int32_t)b;
