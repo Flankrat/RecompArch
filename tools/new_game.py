@@ -334,7 +334,11 @@ def make_recipe(args):
 
     import sdk_find
     refs = sdk_find.load_references([short])
-    refs = [r for r in refs if json.load(open(os.path.join(recipe_dirs()[r[0]], 'recipe.json')))['releases'][0]['game_id'] != gid]
+    # (leave out a master made from this same disc; the game ID comes from the master list, not
+    # from a recipe: masters made from hub games, such as xd43e, have no recipe on a player's PC,
+    # and looking theirs up made every experimental game's recipe fail in v0.1.36)
+    master_ids = {m['label']: m['game_id'] for m in sdk_find.load_masters()}
+    refs = [r for r in refs if master_ids.get(r[0]) != gid]
     if not refs:
         print('WARNING: no other game with a recipe is analysed here (out/<id>/functions.json): '
               'nothing to compare with, only signature names are used')
