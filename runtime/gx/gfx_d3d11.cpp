@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <thread>   // (std::this_thread::yield while waiting for a query)
 #include <unordered_map>
 
 namespace gfx_d3d11
@@ -377,6 +378,43 @@ void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 
 // (the driver sends what the context holds to the GPU; Dolphin's D3D backend: ExecuteCommandBuffer)
 void Gfx_Kick() { g_ctx->Flush(); }
+
+// Occlusion counts: a D3D11_QUERY_OCCLUSION around the draw (Dolphin's DX11 PerfQuery)
+struct D3DQuery : GfxQuery
+{
+    ID3D11Query* q = nullptr;
+};
+
+GfxQuery* Gfx_CreateQuery()
+{
+    D3D11_QUERY_DESC desc{ D3D11_QUERY_OCCLUSION, 0 };
+    ID3D11Query* q = nullptr;
+    if (FAILED(g_device->CreateQuery(&desc, &q))) return nullptr;
+    auto* r = new D3DQuery;
+    r->q = q;
+    return r;
+}
+
+bool Gfx_QueryResult(GfxQuery* gq, uint64_t& samples, bool wait)
+{
+    auto* r = static_cast<D3DQuery*>(gq);
+    UINT64 n = 0;
+    // (without wait: DONOTFLUSH, only whether it's there; with it, GetData flushes the context
+    // the first time and the loop waits for the GPU)
+    HRESULT hr;
+    while ((hr = g_ctx->GetData(r->q, &n, sizeof(n), wait ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH)) == S_FALSE && wait)
+        std::this_thread::yield();
+    if (hr != S_OK) return false;
+    samples = n;
+    return true;
+}
+
+void Gfx_ReleaseQuery(GfxQuery* gq)
+{
+    auto* r = static_cast<D3DQuery*>(gq);
+    if (r->q) r->q->Release();
+    delete r;
+}
 // (no pipeline objects: the driver builds its state when it is first used, cached by state object)
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc&) { return false; }
 bool Gfx_PipelineReady(const GfxPipelineDesc&, GfxReady) { return true; }
@@ -907,7 +945,10 @@ void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, ui
                                   : d.topology == GfxTopology::Lines   ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST
                                                                        : D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     BindDrawState(d, false);
+    // (counted: the query around this draw only, as Dolphin's EnableQuery / DisableQuery)
+    if (d.query) g_ctx->Begin(static_cast<D3DQuery*>(d.query)->q);
     g_ctx->DrawIndexed(count, 0, 0);
+    if (d.query) g_ctx->End(static_cast<D3DQuery*>(d.query)->q);
 }
 
 void Gfx_DrawQuad(const GfxDraw& d)

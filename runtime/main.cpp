@@ -80,6 +80,12 @@ void Video_ApplyGameSettings(const std::string& gameId)
     g_videoConfig.efbFormatChanges = (df & DF_EFB_FORMAT_CHANGES) != 0;
     // copies to RAM written at once (Dolphin's DeferEFBCopies off for the game)
     g_videoConfig.efbCopiesNoDefer = (df & DF_NO_DEFER_EFB_COPIES) != 0;
+    // its display copies written into RAM as well, as YUYV: the game reads its XFB (Resident
+    // Evil 0's menus, Metroid Prime Trilogy; Dolphin's XFBToTextureEnable = False; test aid
+    // RECOMP_XFB_TO_RAM=1 / 0 for any game)
+    g_videoConfig.xfbToRam = (df & DF_XFB_TO_RAM) != 0;
+    if (const char* e = getenv("RECOMP_XFB_TO_RAM")) g_videoConfig.xfbToRam = *e == '1';
+    if (g_videoConfig.xfbToRam) LOG_INFO("GX: display copies written to RAM too (as Dolphin runs this game)");
     // 2D vertices on whole native pixels above the native resolution (gx/renderer.cpp
     // UseVertexRounding), and the forced texture filtering setting left off where it breaks
     // the game's picture (gx/renderer.cpp BuildSampler)

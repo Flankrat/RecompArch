@@ -88,7 +88,8 @@
     X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage)     \
     X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdBeginRendering) X(vkCmdEndRendering)                  \
     X(vkCmdBindPipeline) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer)       \
-    X(vkCmdDrawIndexed) X(vkCmdDraw) X(vkCmdPushDescriptorSetKHR)
+    X(vkCmdDrawIndexed) X(vkCmdDraw) X(vkCmdPushDescriptorSetKHR) X(vkCreateQueryPool) X(vkDestroyQueryPool)        \
+    X(vkResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkGetQueryPoolResults)
 
 #define VK_DECLARE(name) static PFN_##name name = nullptr;
 static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
@@ -124,6 +125,7 @@ GfxCaps s_caps;
 bool s_dualSource = false;   // SV_Target1 blends as the second source
 bool s_depthClamp = false;   // depth clamped instead of clipped, as D3D11 here
 bool s_anisotropy = false;
+bool s_queries = false;   // exact occlusion counts with resets from the CPU (Gfx_CreateQuery)
 
 #define VK_CHECK(call)                                                                                                  \
     do                                                                                                                  \
@@ -1566,6 +1568,59 @@ void Gfx_ThreadDone(bool) {}   // (any thread may use the device)
 // Dolphin's Vulkan backend's ExecuteCommandBuffer(submit_off_thread, wait_for_completion=false)
 void Gfx_Kick() { SubmitAndAdvance(VK_NULL_HANDLE, VK_NULL_HANDLE); }
 
+// Occlusion counts: a pool of one occlusion query each (Gfx_DrawIndexed resets it from the CPU,
+// then begins and ends it around the draw in the command buffer; Dolphin's VKPerfQuery)
+struct VkQuery : GfxQuery
+{
+    VkQueryPool pool = VK_NULL_HANDLE;
+    bool recorded = false;   // begun and ended around a draw since it was made or last read
+};
+
+GfxQuery* Gfx_CreateQuery()
+{
+    if (!s_queries || !s_dev) return nullptr;
+    VkQueryPoolCreateInfo ci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+    ci.queryType = VK_QUERY_TYPE_OCCLUSION;
+    ci.queryCount = 1;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    if (vkCreateQueryPool(s_dev, &ci, nullptr, &pool) != VK_SUCCESS) return nullptr;
+    auto* q = new VkQuery;
+    q->pool = pool;
+    return q;
+}
+
+bool Gfx_QueryResult(GfxQuery* gq, uint64_t& samples, bool wait)
+{
+    auto* q = static_cast<VkQuery*>(gq);
+    if (!q->recorded)   // (its draw drew nothing: nothing was counted)
+    {
+        samples = 0;
+        return true;
+    }
+    uint64_t n = 0;
+    VkResult r = vkGetQueryPoolResults(s_dev, q->pool, 0, 1, sizeof(n), &n, sizeof(n), VK_QUERY_RESULT_64_BIT);
+    if (r == VK_NOT_READY && wait)
+    {
+        // (it may still be in the command buffer being recorded: that goes to the GPU first,
+        // else waiting for it would wait forever)
+        Gfx_Kick();
+        r = vkGetQueryPoolResults(s_dev, q->pool, 0, 1, sizeof(n), &n, sizeof(n), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    }
+    if (r != VK_SUCCESS) return false;
+    samples = n;
+    q->recorded = false;   // (read: it can be used for another draw)
+    return true;
+}
+
+void Gfx_ReleaseQuery(GfxQuery* gq)
+{
+    auto* q = static_cast<VkQuery*>(gq);
+    // (a query a command buffer not yet done uses: the GPU is waited for first)
+    if (q->recorded) vkDeviceWaitIdle(s_dev);
+    vkDestroyQueryPool(s_dev, q->pool, nullptr);
+    delete q;
+}
+
 // Pipelines made in the background for Gfx_PipelineReady: queued keys, two below-normal worker
 // threads (started with the first), and the keys queued or being made (under s_pipelineLock), so
 // each is queued once
@@ -1678,7 +1733,20 @@ void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, ui
     VkCommandBuffer cb = Cur().draw;
     vkCmdBindVertexBuffers(cb, 0, 1, &Cur().stream.buf.buffer, &vat);
     vkCmdBindIndexBuffer(cb, Cur().stream.buf.buffer, iat, VK_INDEX_TYPE_UINT32);
+    // counted: its query, reset from the CPU (it was read, so the GPU is done with it), begun
+    // and ended around the draw inside the rendering BindDrawState began; exact counts
+    auto* q = static_cast<VkQuery*>(d.query);
+    if (q)
+    {
+        vkResetQueryPool(s_dev, q->pool, 0, 1);
+        vkCmdBeginQuery(cb, q->pool, 0, VK_QUERY_CONTROL_PRECISE_BIT);
+    }
     vkCmdDrawIndexed(cb, count, 1, 0, 0, 0);
+    if (q)
+    {
+        vkCmdEndQuery(cb, q->pool, 0);
+        q->recorded = true;
+    }
 }
 
 void Gfx_DrawQuad(const GfxDraw& d)
@@ -2349,7 +2417,8 @@ bool CreateDevice()
         else LOG_WARN("Vulkan: 24-bit depth isn't supported here; 32-bit float depth");
     }
     VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-    VkPhysicalDeviceVulkan11Features f11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f13 };
+    VkPhysicalDeviceVulkan12Features f12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13 };
+    VkPhysicalDeviceVulkan11Features f11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12 };
     VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11 };
     vkGetPhysicalDeviceFeatures2(s_gpu, &f2);
     if (!f13.dynamicRendering || !f11.shaderDrawParameters)
@@ -2381,10 +2450,17 @@ bool CreateDevice()
         for (uint32_t c = 2; c <= 8; c *= 2)
             if (n & c) s_caps.maxSamples = c;
     }
+    // occlusion counts (Gfx_CreateQuery, the pixel engine's performance counters): exact counts
+    // (occlusionQueryPrecise; without it a query may only say "some" or "none") and resetting a
+    // query from the CPU before it is used again (hostQueryReset, which Vulkan 1.2 requires)
+    want.occlusionQueryPrecise = f2.features.occlusionQueryPrecise;
+    s_queries = want.occlusionQueryPrecise && f12.hostQueryReset;
     VkPhysicalDeviceVulkan13Features use13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     use13.dynamicRendering = VK_TRUE;
+    VkPhysicalDeviceVulkan12Features use12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &use13 };
+    use12.hostQueryReset = f12.hostQueryReset;
     // (vkd3d-shader's SPIR-V reads SV_VertexID through the draw parameters)
-    VkPhysicalDeviceVulkan11Features use11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &use13 };
+    VkPhysicalDeviceVulkan11Features use11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &use12 };
     use11.shaderDrawParameters = VK_TRUE;
     VkPhysicalDeviceFeatures2 use{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &use11 };
     use.features = want;

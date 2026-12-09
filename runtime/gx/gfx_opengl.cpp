@@ -85,7 +85,8 @@ namespace glb
     X(glDetachShader) X(glLinkProgram) X(glGetProgramiv) X(glGetProgramInfoLog) X(glDeleteProgram)                     \
     X(glCreateProgramPipelines) X(glBindProgramPipeline) X(glUseProgramStages) X(glDrawElements) X(glDrawArrays)       \
     X(glGetTextureImage) X(glGetTextureSubImage) X(glCopyImageSubData) X(glClearTexImage) X(glFenceSync)               \
-    X(glClientWaitSync) X(glDeleteSync) X(glDebugMessageCallback)
+    X(glClientWaitSync) X(glDeleteSync) X(glDebugMessageCallback) X(glCreateQueries) X(glBeginQuery) X(glEndQuery)      \
+    X(glGetQueryObjectui64v) X(glGetQueryObjectuiv) X(glDeleteQueries)
 #define GLB_DECLARE(f) decltype(&::f) glb_##f = nullptr;
 GLB_FUNCS(GLB_DECLARE)
 #undef GLB_DECLARE
@@ -175,6 +176,12 @@ decltype(&::glSpecializeShader) glb_glSpecializeShader = nullptr;
 #define glBindProgramPipeline glb_glBindProgramPipeline
 #define glUseProgramStages glb_glUseProgramStages
 #define glDrawElements glb_glDrawElements
+#define glCreateQueries glb_glCreateQueries
+#define glBeginQuery glb_glBeginQuery
+#define glEndQuery glb_glEndQuery
+#define glGetQueryObjectui64v glb_glGetQueryObjectui64v
+#define glGetQueryObjectuiv glb_glGetQueryObjectuiv
+#define glDeleteQueries glb_glDeleteQueries
 #define glDrawArrays glb_glDrawArrays
 #define glGetTextureImage glb_glGetTextureImage
 #define glGetTextureSubImage glb_glGetTextureSubImage
@@ -1007,6 +1014,50 @@ void Gfx_Kick()
     if (t_current) glFlush();
 }
 
+// Occlusion counts: GL_SAMPLES_PASSED queries (Gfx_DrawIndexed begins and ends one around a draw)
+struct GLQuery : GfxQuery
+{
+    GLuint id = 0;
+};
+
+GfxQuery* Gfx_CreateQuery()
+{
+    using namespace glb;
+    Current();
+    GLuint id = 0;
+    glCreateQueries(GL_SAMPLES_PASSED, 1, &id);
+    if (!id) return nullptr;
+    auto* q = new GLQuery;
+    q->id = id;
+    return q;
+}
+
+bool Gfx_QueryResult(GfxQuery* gq, uint64_t& samples, bool wait)
+{
+    using namespace glb;
+    Current();
+    auto* q = static_cast<GLQuery*>(gq);
+    if (!wait)
+    {
+        GLuint ready = 0;
+        glGetQueryObjectuiv(q->id, GL_QUERY_RESULT_AVAILABLE, &ready);
+        if (!ready) return false;
+    }
+    GLuint64 n = 0;
+    glGetQueryObjectui64v(q->id, GL_QUERY_RESULT, &n);   // (GL_QUERY_RESULT waits, flushing first)
+    samples = n;
+    return true;
+}
+
+void Gfx_ReleaseQuery(GfxQuery* gq)
+{
+    using namespace glb;
+    Current();
+    auto* q = static_cast<GLQuery*>(gq);
+    glDeleteQueries(1, &q->id);
+    delete q;
+}
+
 void Gfx_ThreadDone(bool onlyIfWanted)
 {
     using namespace glb;
@@ -1421,11 +1472,11 @@ void Gfx_SetXFMemory(const void* xf, uint32_t bytes)
     s_xfDirty = true;
 }
 
-void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, uint32_t stride, const uint32_t* indices, uint32_t count)
+static void DrawIndexedNow(const GfxDraw& d, const void* vertices, uint32_t vbytes, uint32_t stride, const uint32_t* indices,
+                           uint32_t count)
 {
     using namespace glb;
     if (!d.vs || !d.ps || (!s_color && !s_depth) || !count) return;
-    Current();
     Reserve((GLsizeiptr)vbytes + (GLsizeiptr)count * 4 + ConstantBytes(d.vsConstantsSize) + ConstantBytes(d.psConstantsSize));
     if (!BindDrawState(d, false)) return;
     GLintptr vat = Stream(vertices, vbytes, 16);
@@ -1433,6 +1484,18 @@ void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, ui
     glVertexArrayVertexBuffer(s_vao, 0, s_stream, vat, (GLsizei)stride);
     glDrawElements(d.topology == GfxTopology::Lines ? GL_LINES : d.topology == GfxTopology::Points ? GL_POINTS : GL_TRIANGLES,
                    (GLsizei)count, GL_UNSIGNED_INT, (const void*)iat);
+}
+
+void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, uint32_t stride, const uint32_t* indices, uint32_t count)
+{
+    using namespace glb;
+    Current();
+    // counted: a GL_SAMPLES_PASSED query around the draw (Dolphin's OGL PerfQuery), begun and
+    // ended even when nothing is drawn, so its result (0) always comes
+    const GLuint q = d.query ? static_cast<GLQuery*>(d.query)->id : 0;
+    if (q) glBeginQuery(GL_SAMPLES_PASSED, q);
+    DrawIndexedNow(d, vertices, vbytes, stride, indices, count);
+    if (q) glEndQuery(GL_SAMPLES_PASSED);
 }
 
 void Gfx_DrawQuad(const GfxDraw& d)

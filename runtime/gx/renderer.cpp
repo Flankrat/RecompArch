@@ -7,6 +7,7 @@
 #include "shadergen.h"
 #include "ubershader.h"
 #include "texture_decode.h"
+#include "xfb_encode.h"   // (display copies into RAM as YUYV: WriteRamCopy)
 #include "vertex_loader.h"
 #include "hires.h"
 #include "../tas/tas.h"
@@ -2447,6 +2448,126 @@ uint16_t Render_ReadBBox(uint32_t peOffset)
     return (uint16_t)s_bbox[((peOffset - 0x10) / 2) & 3];
 }
 
+// ------------------------------------------------------------------ PE performance counters
+// The pixel engine counts the pixels that go through its depth test and blending, and a few
+// games read the counts (PE registers 0x18-0x2E): Super Mario Sunshine's "Scrubbing Sirena
+// Beach" counts the goop left from them (with no count it is all gone, and the episode ends as
+// it starts), TimeSplitters: Future Perfect sizes its light flares by how much of the light
+// shows. As Dolphin's PerfQuery (VertexManagerBase::Flush, D3DPerfQuery), for the games its
+// settings name (DF_PERF_QUERIES: PerfQueriesEnable): an occlusion query around each draw
+// (gfx.h GfxQuery), counted under the depth test it was drawn with (early: before texturing,
+// "ZCOMPLOC"; else after it), scaled to native pixels; BP 0x57 sets the counts to zero.
+enum PerfGroup { PerfZCompLoc, PerfZComp, PerfGroups };
+struct PendingQuery
+{
+    GfxQuery* q;
+    int group;   // its PerfGroup, or -1: counted before the last reset (its count is dropped)
+};
+static std::vector<GfxQuery*> s_queryFree;
+static std::deque<PendingQuery> s_queryPending;
+static std::atomic<uint32_t> s_perfCount[PerfGroups];
+
+static bool PerfCounting()
+{
+    // (asked once: whether the game needs it and the backend can count)
+    static const bool on = [] {
+        if (!(g_videoConfig.dolphinFlags & DF_PERF_QUERIES)) return false;
+        GfxQuery* q = Gfx_CreateQuery();
+        if (!q)
+        {
+            LOG_WARN("GX: the game reads the pixel engine's performance counters, but this graphics backend can't count: they read 0");
+            return false;
+        }
+        s_queryFree.push_back(q);
+        LOG_INFO("GX: pixel engine performance counters on (as Dolphin's settings for this game)");
+        return true;
+    }();
+    return on;
+}
+
+// The counts of the queries the GPU has done, oldest first (wait: all of them, waiting)
+static void PerfCollect(bool wait)
+{
+    while (!s_queryPending.empty())
+    {
+        PendingQuery p = s_queryPending.front();
+        uint64_t n = 0;
+        if (!Gfx_QueryResult(p.q, n, wait)) break;
+        s_queryPending.pop_front();
+        s_queryFree.push_back(p.q);
+        if (p.group < 0) continue;
+        // in native pixels: the EFB is s_scale times as wide and as high, and anti-aliasing
+        // counts each sample (Dolphin's FlushOne)
+        n /= (uint64_t)s_scale * (uint64_t)s_scale;
+        if (s_efbSamples > 1) n /= s_efbSamples;
+        s_perfCount[p.group].fetch_add((uint32_t)n, std::memory_order_relaxed);
+    }
+}
+
+// A query for the draw about to be made, under its depth test (BP 0x43 bit 6: early)
+static GfxQuery* PerfQueryForDraw()
+{
+    if (!PerfCounting()) return nullptr;
+    if (s_queryPending.size() >= 256) PerfCollect(false);   // (done ones back for reuse)
+    if (s_queryPending.size() >= 1024) PerfCollect(true);   // (and never more than this many waiting)
+    GfxQuery* q = nullptr;
+    if (!s_queryFree.empty())
+    {
+        q = s_queryFree.back();
+        s_queryFree.pop_back();
+    }
+    else if (!(q = Gfx_CreateQuery()))
+        return nullptr;
+    const int group = ((BP(0x43) >> 6) & 1) ? PerfZCompLoc : PerfZComp;
+    s_queryPending.push_back({ q, group });
+    return q;
+}
+
+// BP 0x57 (GXClearPixMetric writes 0xAAA; Sunshine writes 0 and 0xAAA by turns): the counts
+// start again from zero, and draws counted before don't add to them (Dolphin's ResetQuery)
+static void PerfReset()
+{
+    if (!PerfCounting()) return;
+    for (PendingQuery& p : s_queryPending) p.group = -1;
+    for (auto& c : s_perfCount) c.store(0, std::memory_order_relaxed);
+}
+
+// The CPU reads a counter register (gx_fifo.cpp PE_Read16): every draw so far drawn and
+// counted, as Dolphin's Video_GetQueryResult (SyncGPU, then FlushResults). Each counter is 32
+// bits in two registers (low half at the lower address); the counts are a quarter of the
+// pixels, as Dolphin's (GetQueryResult: result / 4).
+uint16_t Render_ReadPerfCounter(uint32_t peOffset)
+{
+    if (!(g_videoConfig.dolphinFlags & DF_PERF_QUERIES)) return 0;
+    void Render_Flush();
+    std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why);
+    {
+        // (the GPU thread idle, so its draws are all in and the device is ours; PerfCounting
+        // too may make a query, so it is asked only now)
+        auto lk = GX_SyncGPUFor(GameWait::Graphics);
+        struct Done { ~Done() { Gfx_ThreadDone(false); } } done;
+        if (!PerfCounting()) return 0;
+        Render_Flush();   // (the batch not drawn yet)
+        PerfCollect(true);
+    }
+    const uint32_t zloc = s_perfCount[PerfZCompLoc].load(), z = s_perfCount[PerfZComp].load();
+    uint32_t v = 0;
+    switch ((peOffset - 0x18) / 4)
+    {
+    case 0: case 1: v = zloc; break;     // 0x18, 0x1C: depth test input / output, early test
+    case 2: case 3: v = z; break;        // 0x20, 0x24: depth test input / output, late test
+    case 4: v = zloc + z; break;         // 0x28: blend input
+    default: v = 0; break;               // 0x2C: EFB copy clocks (Dolphin doesn't count them either)
+    }
+    v /= 4;
+    // the first few reads in the log: shows the game does read them, and what it gets
+    static std::atomic<int> s_readsLogged{ 0 };
+    if (s_readsLogged.fetch_add(1, std::memory_order_relaxed) < 8)
+        LOG_INFO("GX: perf counter read PE {:02x} = {} (early z {}, late z {}, frame {})",
+                 peOffset, v, zloc / 4, z / 4, g_framesPresented);
+    return (uint16_t)((peOffset & 2) ? v >> 16 : v & 0xFFFF);
+}
+
 void Render_Flush();
 // Z freeze (gen mode bit 19): the hardware keeps the depth plane of the last triangle drawn
 // without it, and later triangles take their depth from that plane. As Dolphin's
@@ -2932,15 +3053,21 @@ static void Flush()
                 for (int m = 0; m < 8; m++) draw.textures[m] = eye && s_texRight[m] ? s_texRight[m] : leftTex[m];
                 SetEFBTarget();
                 DrawingIntoEFB();
+                // (the performance counters count the left eye's pixels: one picture's, as the
+                // console's; what the CPU reads is the left eye's)
+                draw.query = eye == 0 ? PerfQueryForDraw() : nullptr;
                 Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
             });
+            draw.query = nullptr;
             memcpy(draw.textures, leftTex, sizeof(leftTex));
             SetEFBTarget();
         }
         else
         {
             DrawingIntoEFB();
+            draw.query = PerfQueryForDraw();   // (counted for the PE performance counters, if the game reads them)
             Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
+            draw.query = nullptr;
         }
     }
     if (!uber || waitedOut) RememberPipeline(vk, pk, draw);   // (its own pipeline, for next time)
@@ -3179,6 +3306,11 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
     if (reg == 0x55 || reg == 0x56)   // bounding box reset (GXClearBoundingBox)
     {
         BBoxReset(reg, newValue);
+        return;
+    }
+    if (reg == 0x57)   // the PE performance counters back to zero (GXClearPixMetric)
+    {
+        PerfReset();
         return;
     }
     if (reg == 0x63 && newValue != 0)
@@ -3722,6 +3854,9 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
 // DF_NO_DEFER_EFB_COPIES have each copy written at once.
 struct RamCopyTarget { GfxTexture* tex = nullptr; GfxReadback* rb = nullptr; };
 struct PendingRamCopy { RamCopyTarget t; uint32_t destAddr, tw, th, fmt, stride; };
+// The copy format of a display copy into RAM (EFBCopyToRam, WriteRamCopy): the XFB itself, YUYV,
+// for the games Dolphin runs with "Store XFB Copies to Texture Only" off (DF_XFB_TO_RAM)
+static constexpr uint32_t kXfbRamFormat = 0x100;
 static std::unordered_map<uint32_t, std::vector<RamCopyTarget>> s_ramCopyFree;   // by w << 16 | h
 static std::vector<PendingRamCopy> s_pendingRamCopies;
 
@@ -3782,7 +3917,35 @@ static void WriteRamCopy(PendingRamCopy& pc)
         GxTimer t(GxStep::RamWait);
         mapped = Gfx_MapReadback(pc.t.rb, data, pitch, true);
     }
-    if (mapped)
+    if (mapped && pc.fmt == kXfbRamFormat)
+    {
+        // The XFB: two pixels in four bytes, Y0 U Y1 V (U and V from the pair's average), rows
+        // `stride` bytes apart, as Dolphin's XFB encoder (TextureConversionShader
+        // WriteXFBEncoder: its constants from hardware tests, on colours 0..1, /256)
+        const uint32_t rowBytes = pc.tw * 2;
+        const uint64_t bytes = (uint64_t)(pc.th - 1) * pc.stride + rowBytes;
+        if (pc.th && PhysRangeOk(pc.destAddr, (uint32_t)std::min<uint64_t>(bytes, 0xFFFFFFFFu)))
+        {
+            uint8_t* ram = PhysPtr(pc.destAddr);
+            for (uint32_t y = 0; y < pc.th; y++)   // (xfb_encode.h: one row at a time)
+                XfbEncodeRow(data + (size_t)y * pitch, pc.tw, ram + (size_t)y * pc.stride);
+            // the frames shown as the VI scans them out keep the copies that went there: they
+            // still are what the XFB holds (XfbCopy::ramHash, taken again)
+            for (XfbCopy& c : s_xfbCopies)
+                if (c.tex && c.addr == pc.destAddr) c.ramHash = XfbRamHash(c.addr, c.lines * c.stride);
+            // textures read from that memory (a game drawing its last frame behind a pause menu)
+            // decode again from RAM, as below for EFB copies
+            const uint64_t end = (uint64_t)pc.destAddr + bytes;
+            for (auto& [key, e] : s_texCache)
+            {
+                uint32_t a = (uint32_t)key, f = (uint32_t)(key >> 32) & 15;
+                uint32_t w = (uint32_t)(key >> 36) & 0x7FF, h = (uint32_t)(key >> 47) & 0x7FF;
+                if (a < end && (uint64_t)a + GXTex_Size(f, w, h) > pc.destAddr) e.hashedFrame = e.dataHashFrame = ~0u;
+            }
+        }
+        Gfx_UnmapReadback(pc.t.rb);
+    }
+    else if (mapped)
     {
         // (an EFB without alpha reads as opaque: the copy shader sees to it, SetCopyParams)
         // where it goes: rows of blocks `stride` bytes apart (BP 0x4D, in 32-byte units)
@@ -3823,8 +3986,10 @@ void Render_FlushRamCopies() { FlushRamCopies(); }
 
 static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint32_t tw, uint32_t th)
 {
-    uint32_t texFmt = GXTex_CopyTexFormat(fmt);
-    if (texFmt == ~0u || tw > EFB_W || th > EFB_H) return;
+    // (a display copy may be taller than the EFB: its lines scaled up, up to 1024)
+    const bool xfb = fmt == kXfbRamFormat;
+    uint32_t texFmt = xfb ? 0 : GXTex_CopyTexFormat(fmt);
+    if (texFmt == ~0u || tw > EFB_W || th > (xfb ? 1024u : EFB_H)) return;
     std::vector<RamCopyTarget>& free = s_ramCopyFree[(tw << 16) | th];
     RamCopyTarget t;
     if (!free.empty())
@@ -3960,6 +4125,15 @@ static void DoEFBCopy()
         Gfx_SetViewport(0, 0, (float)w, (float)h);
         Gfx_SetScissor(0, 0, (int)w, (int)h);
         DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+        // into RAM too, as YUYV, at the game's own size and with the copy filter (a game that
+        // reads its XFB: Dolphin's "Store XFB Copies to Texture Only" off, DF_XFB_TO_RAM;
+        // written with the other copies into RAM, at the end of this frame: FlushRamCopies)
+        if (g_videoConfig.xfbToRam)
+        {
+            UtilCB rcb = xcb;
+            SetCopyParams(rcb, ctl, sy, sh, true);
+            EFBCopyToRam(destAddr, rcb, kXfbRamFormat, sw, lines);
+        }
         // stereoscopic 3D: the right eye's picture from its EFB too (shown at once only: the
         // frames the VI shows are made of one eye's copies)
         if (s_otherEFB.color && !atVI)

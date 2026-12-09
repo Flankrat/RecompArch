@@ -108,6 +108,17 @@ void Gfx_ReleaseReadback(GfxReadback* r);
 // later then finds it done or nearly, instead of the GPU starting on everything at the wait.
 void Gfx_Kick();
 
+// ---------------------------------------------------------------- occlusion counts
+// Counts the samples of one draw (GfxDraw::query) that pass the depth test: an occlusion
+// query, for the pixel engine's performance counters (renderer.cpp PerfQuery; Dolphin's
+// PerfQuery, a query around each draw). Made once and used again after its result is read.
+struct GfxQuery {};   // (each backend's own derives from it)
+GfxQuery* Gfx_CreateQuery();   // nullptr: this backend or GPU can't count
+// The count, once the GPU has drawn that draw: false while it hasn't. With wait, it submits
+// what is recorded if it must and waits for the GPU instead.
+bool Gfx_QueryResult(GfxQuery* q, uint64_t& samples, bool wait);
+void Gfx_ReleaseQuery(GfxQuery* q);   // nullptr: nothing
+
 // ---------------------------------------------------------------- shaders
 enum class GfxStage : uint8_t { Vertex, Pixel };
 struct GfxShader;
@@ -267,6 +278,9 @@ struct GfxDraw
     uint32_t numTextures = 0;            // t0.. / s0..
     GfxTexture* textures[8] = {};
     GfxSampler samplers[8];
+    // counts the samples of this draw that pass the depth test (Gfx_DrawIndexed only; nullptr:
+    // not counted)
+    GfxQuery* query = nullptr;
 };
 
 // Where draws go: a color target and an optional depth target, both GfxTex_*Target
@@ -355,6 +369,9 @@ struct GfxBackend
     void (*unmapReadback)(GfxReadback*);
     void (*releaseReadback)(GfxReadback*);
     void (*kick)();
+    GfxQuery* (*createQuery)();
+    bool (*queryResult)(GfxQuery*, uint64_t&, bool);
+    void (*releaseQuery)(GfxQuery*);
     bool (*precompilePipeline)(const GfxPipelineDesc&);
     bool (*pipelineReady)(const GfxPipelineDesc&, GfxReady);
     const char* (*shaderTag)(GfxStage);
@@ -379,7 +396,8 @@ struct GfxBackend
                                     ns::Gfx_CreateMultisampled, ns::Gfx_ResolveTexture,                                     \
                                     ns::Gfx_ClearColor, ns::Gfx_ClearDepth, ns::Gfx_ReadTexture, ns::Gfx_CreateReadback,    \
                                     ns::Gfx_StartReadback, ns::Gfx_MapReadback, ns::Gfx_UnmapReadback, ns::Gfx_ReleaseReadback,        \
-                                    ns::Gfx_Kick, ns::Gfx_PrecompilePipeline, ns::Gfx_PipelineReady, ns::Gfx_ShaderTag,                                                                   \
+                                    ns::Gfx_Kick, ns::Gfx_CreateQuery, ns::Gfx_QueryResult, ns::Gfx_ReleaseQuery,           \
+                                    ns::Gfx_PrecompilePipeline, ns::Gfx_PipelineReady, ns::Gfx_ShaderTag,                                                                   \
                                     ns::Gfx_CompileShader, ns::Gfx_ShaderCodeValid, ns::Gfx_CreateShader,                    \
                                     ns::Gfx_SetRenderTarget, ns::Gfx_SetViewport, ns::Gfx_SetScissor, ns::Gfx_SetXFMemory,  \
                                     ns::Gfx_DrawIndexed, ns::Gfx_DrawQuad, ns::Gfx_Present }

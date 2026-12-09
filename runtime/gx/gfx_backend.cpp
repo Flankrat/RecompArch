@@ -159,6 +159,9 @@ void Gfx_StartReadback(GfxReadback* r, GfxTexture* src) { s_gfx->startReadback(r
 bool Gfx_MapReadback(GfxReadback* r, const uint8_t*& data, uint32_t& pitch, bool wait) { return s_gfx->mapReadback(r, data, pitch, wait); }
 void Gfx_UnmapReadback(GfxReadback* r) { s_gfx->unmapReadback(r); }
 void Gfx_Kick() { s_gfx->kick(); }
+GfxQuery* Gfx_CreateQuery() { return s_gfx ? s_gfx->createQuery() : nullptr; }
+bool Gfx_QueryResult(GfxQuery* q, uint64_t& samples, bool wait) { return s_gfx->queryResult(q, samples, wait); }
+void Gfx_ReleaseQuery(GfxQuery* q) { if (q) s_gfx->releaseQuery(q); }
 bool Gfx_PrecompilePipeline(const GfxPipelineDesc& d) { return s_gfx && s_gfx->precompilePipeline(d); }
 bool Gfx_PipelineReady(const GfxPipelineDesc& d, GfxReady how) { return !s_gfx || s_gfx->pipelineReady(d, how); }
 void Gfx_ReleaseReadback(GfxReadback* r) { if (r) s_gfx->releaseReadback(r); }

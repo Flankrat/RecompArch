@@ -134,7 +134,11 @@ uint16_t PE_Read16(uint32_t off)
         return Render_ReadBBox(off);
     }
     default:
-        if (off >= 0x18 && off < 0x30) return 0;   // perf counters
+        if (off >= 0x18 && off < 0x30)   // performance counters (gx/renderer.cpp)
+        {
+            extern uint16_t Render_ReadPerfCounter(uint32_t peOffset);
+            return Render_ReadPerfCounter(off);
+        }
         return s_peRegs[(off / 2) & 0x3F];
     }
 }
@@ -799,8 +803,9 @@ static void LoadBP(uint32_t word)
     uint32_t old = g_gx.bp[reg];
     uint32_t nv = (old & ~mask) | (val & mask);
     // pending geometry must be drawn with the state it was submitted under
-    // (0x55/0x56 reset the bounding box: geometry drawn before must not count toward the new one)
-    if (nv != old || reg == 0x52 || reg == 0x55 || reg == 0x56 || reg == 0x65 || (reg >= 0xE0 && reg <= 0xE7))
+    // (0x55/0x56 reset the bounding box, 0x57 the performance counters: geometry drawn before
+    // must not count toward the new ones)
+    if (nv != old || reg == 0x52 || reg == 0x55 || reg == 0x56 || reg == 0x57 || reg == 0x65 || (reg >= 0xE0 && reg <= 0xE7))
         Render_Flush();
     g_gx.bp[reg] = nv;
     // the game waits on these before it reads what the GPU made: EFB copies queued for RAM
