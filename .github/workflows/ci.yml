@@ -1,11 +1,14 @@
-# Build check on every push and pull request: Windows (clang-cl, as releases are built) and
-# Linux (clang). The program holds no game code, so it builds as it is; a stand-in game code
-# library (no game data on the runners) checks tools/build_game_dll.py and the freestanding
-# library build. Also runs the C++ tests, and on Windows a start-up smoke test.
+# Build check: Windows (clang-cl, as releases are built) and Linux (clang). The program holds
+# no game code, so it builds as it is; a stand-in game code library (no game data on the
+# runners) checks tools/build_game_dll.py and the freestanding library build. Also runs the
+# C++ tests, and on Windows a start-up smoke test.
+# Not run on every push: commits land faster than a run takes, so pushes kept cancelling each
+# other's runs. It runs on pull requests and by hand (Actions tab, or
+# `gh workflow run ci.yml -R Flankrat/RecompArch`): before every release, and after changes to
+# code only Linux builds (the Vulkan backend).
 name: CI
 
 on:
-  push:
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +31,8 @@ jobs:
           - os: ubuntu-22.04
             preset: linux-clang
     runs-on: ${{ matrix.os }}
+    # a stuck step fails the run instead of holding the runner for GitHub's 6-hour limit
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -155,12 +160,15 @@ jobs:
           done
 
       # With nothing installed the exe must stop with "Game data not installed" (exit 1)
+      # The program is named outright: picking "the first .exe" took RecompArch-Updater.exe once
+      # the updater was added ('-' sorts before '.'), and the updater waits forever.
       - name: Start-up smoke test (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         run: |
-          exe=$(ls out/*.exe | grep -v -e recomparch_install -e recomparch_mods_test | head -1)
+          exe=out/RecompArch.exe
           set +e
-          "$exe" --skip-launcher --nobox
+          timeout 120 "$exe" --skip-launcher --nobox   # exit 124 if it hangs
           code=$?
           set -e
           log="${exe%.exe}.log"
