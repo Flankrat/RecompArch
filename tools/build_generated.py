@@ -85,20 +85,25 @@ def find_dsy():
 
 def sdk_names_source():
     """Where the SDK names come from: a database asked for (find_dsy), else the recipe's
-    sdk_names.txt (the names its match recorded), else a downloaded out/totaldb.dsy (tools/
-    new_game.py; the copy in tools/data/ isn't used here). The recipe's file comes before a
-    database that merely lies in out/: names are part of the generated code's function names,
-    so a build used to come out different on a PC that had once downloaded one (LEGO Indiana
-    Jones 2 and Pikmin had every function renamed, and so every file changed, between two
-    builds of the same recipe), and the program's check of a build couldn't know."""
+    sdk_names.txt (the names its match recorded: experimental games, tools/new_game.py), else
+    the signature database the repo and the build kit carry (tools/data/totaldb.dsy: the
+    built-in recipes have no sdk_names.txt, since a match against it gives the same names),
+    else a downloaded out/totaldb.dsy. Never a database that merely lies in out/ before the
+    recipe's file or the kit's copy: names go into the generated code (comments, the crash
+    table), so a build used to come out different on a PC that had once downloaded one (LEGO
+    Indiana Jones 2 and Pikmin had every function renamed between two builds of the same
+    recipe), and the program's check of a build couldn't know. tools/data/totaldb.dsy is the
+    same file wherever the scripts are, so it doesn't have that problem."""
     dsy = find_dsy()
     if dsy:
         return dsy
     names = game_file('sdk_names.txt')
     if os.path.exists(names):
         return names
-    dsy = os.path.join(ROOT, 'out', 'totaldb.dsy')
-    return dsy if os.path.exists(dsy) else names
+    for dsy in (os.path.join(TOOLS, 'data', 'totaldb.dsy'), os.path.join(ROOT, 'out', 'totaldb.dsy')):
+        if os.path.exists(dsy):
+            return dsy
+    return names
 
 
 def translate_names(region):

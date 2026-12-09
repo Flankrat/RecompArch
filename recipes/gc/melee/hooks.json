@@ -1,5 +1,0 @@
-{
-    "_comment": "Recompiler probes and patches for Super Smash Bros. Melee (tools/recomp.py); none until the addresses are known.",
-    "probes": {},
-    "patches": {}
-}

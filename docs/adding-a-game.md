@@ -47,8 +47,8 @@ There is no default single game. Details:
 | `recipe.json` | Title, console (`gc` or `wii`; the recipe lives in `recipes/<console>/`), core (`core_gc_wii`; recipes for cores this checkout doesn't have are skipped by CMake), standalone program name and title (`app_name`, `app_title`), release names ("USA, Europe or Japan"), GameBanana id, motion profile (`sword` or empty), disc symbol file, HOME menu module, releases (game ID, name, generated-code namespace, and a `module` the release links at run time, or several `modules` that take turns at one place: see "Code modules"; and `executables`, the disc's other programs, see "Other programs on the disc"), optional `input_actions` (the game's names for the 12 Wii Remote button bindings, shown in the settings), optional `gecko` (Gecko code files per game ID, see below), optional `options` (the game options' JSON file, see "Game options") | CMake (the game table, `game_registry.cpp`), `tools/game_config.py`, `tools/regions.py` |
 | `game_addrs.txt` | Game addresses by name, written down for the reference (first) release: the game's own; its SDK addresses are found by every build and kept once per SDK build in `recipes/sdk_masters/` ("SDK masters" below; `tools/recipe_guard.py`) | `tools/game_addrs.py` |
 | `game_addrs.inc` | Generated: every address in every release | runtime (`game_addrs.h`, `region.cpp`, `tas.cpp`), recompiler |
-| `sdk_names.txt` | SDK function names matched against Dolphin's signature database | `tools/build_generated.py` -> `tools/sigdb.py` |
-| `hooks.json` | Recompiler probes (TAS telemetry), instruction patches (e.g. the 60 FPS option) and `stack_jumps` (names of `blr`s that start a game's own task on a new stack: the runtime's `GameStackJump`, `runtime/kernel/threads.cpp`) | `tools/recomp.py` |
+| `sdk_names.txt` | SDK function names matched against Dolphin's signature database (experimental games; a built-in recipe has none: the build matches against `tools/data/totaldb.dsy` itself, which gives the same names) | `tools/build_generated.py` -> `tools/sigdb.py` |
+| `hooks.json` | Recompiler probes (TAS telemetry), instruction patches (e.g. the 60 FPS option) and `stack_jumps` (names of `blr`s that start a game's own task on a new stack: the runtime's `GameStackJump`, `runtime/kernel/threads.cpp`). A built-in recipe without any has no file | `tools/recomp.py` |
 | `releases.inc` | The releases' console settings and file manifests (`Releases[]`, in the game's namespace) | `game_registry.cpp` |
 | `files_<id>.inc` | Generated: path, size and SHA-1 of every installed file of one release | `releases.inc` (`tools/gen_file_manifest.py` writes them) |
 | `mod_regions.inc` | Region names a mod may give instead of a game ID | `game_registry.cpp` -> `runtime/mods/mods.cpp` |
@@ -481,8 +481,11 @@ Where the picture comes from:
    - `releases.inc` with the console settings of the game ID's region, and the file list
      (`files_<id>.inc`, `tools/gen_file_manifest.py`);
    - `sdk_names.txt`: the analysis (`tools/analyze.py`) and Dolphin's signature database
-     (`tools/sigdb.py`; `out/totaldb.dsy`, downloaded from Dolphin's repository the first
-     time; `--dsy <file>` or `RECOMP_TOTALDB` to use another copy);
+     (`tools/sigdb.py`; `tools/data/totaldb.dsy`, else `out/totaldb.dsy`, downloaded from
+     Dolphin's repository the first time; `--dsy <file>` or `RECOMP_TOTALDB` to use another
+     copy). A recipe that becomes built-in drops it: the build gets the same names from
+     `tools/data/totaldb.dsy` (check with a build before and after: the generated code must
+     not change);
    - optional, by hand: a decompilation's symbols. If the game has a decomp-toolkit project
      (`config/<ID>/symbols.txt` and `splits.txt`, e.g. doldecomp/brawl), check its licence
      allows copying addresses (CC0 does), then

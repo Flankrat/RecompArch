@@ -1,2 +1,0 @@
-# SDK function names for main.dol of RS9E8P, found by matching against Dolphin's signature
-# database (tools/sigdb.py). Empty until the disc is dumped and analysed. Format: address name

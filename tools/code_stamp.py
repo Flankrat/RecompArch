@@ -40,9 +40,12 @@ LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/game_dll_support.cpp')
 #                                     (tools/sdk_find.py, game_addrs.py)
 #   runtime/dolphin_game_flags.inc    Dolphin's per-game settings, some of which change the code
 #                                     (tools/recomp.py dolphin_needs: LowDCBZHack, FPRF ...)
+#   tools/data/totaldb.dsy            Dolphin's signature database: the SDK names (comments, the
+#                                     crash table) of a recipe without sdk_names.txt
 # Before, only tools/*.py counted: a new Dolphin patch alone left every library "up to date".
 # (tools/tests/test_code_stamp.py checks the scripts that read them still name these paths.)
-GEN_DATA = ('tools/data/dolphin_patches.json', 'tools/data/sdk_refs.json', 'runtime/dolphin_game_flags.inc')
+GEN_DATA = ('tools/data/dolphin_patches.json', 'tools/data/sdk_refs.json', 'runtime/dolphin_game_flags.inc',
+            'tools/data/totaldb.dsy')   # (the SDK names of a recipe without sdk_names.txt: build_generated.sdk_names_source)
 GENERATOR = 'build_generated'   # the script that makes the C++ (tools/build_generated.py)
 NONE = 'none'   # the gen part of code generated before stamps (or never)
 

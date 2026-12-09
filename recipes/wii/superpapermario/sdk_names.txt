@@ -1,2 +1,0 @@
-# SDK function names for main.dol of R8PE01, found by matching against Dolphin's signature
-# database (tools/sigdb.py). Empty until the disc is analysed. Format: address name
