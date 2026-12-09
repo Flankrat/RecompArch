@@ -429,10 +429,11 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
             }
             case 54: case 246: case 278: case 470: case 598: case 854: case 566: break;
             case 306: case 370: ppc_tlbie(ctx); break;   // tlbie / tlbia: the translation cache
-            case 595: ctx.r[rd] = ctx.sr[(w >> 16) & 15]; break;
-            case 659: ctx.r[rd] = ctx.sr[ctx.r[rb] >> 28]; break;   // mfsrin
-            case 210: ctx.sr[(w >> 16) & 15] = S; ppc_tlbie(ctx); break;   // mtsr: a segment changed
-            case 242: ctx.sr[ctx.r[rb] >> 28] = S; ppc_tlbie(ctx); break;   // mtsrin
+            // the segment registers are the CPU's (cpu.cpp g_cpuSr, pseudo SPR 0x10000 + n)
+            case 595: ctx.r[rd] = ppc_mfspr(ctx, 0x10000 + ((w >> 16) & 15)); break;   // mfsr
+            case 659: ctx.r[rd] = ppc_mfspr(ctx, 0x10000 + (ctx.r[rb] >> 28)); break;   // mfsrin
+            case 210: ppc_mtspr(ctx, base, 0x10000 + ((w >> 16) & 15), S); break;   // mtsr: a segment changed
+            case 242: ppc_mtspr(ctx, base, 0x10000 + (ctx.r[rb] >> 28), S); break;   // mtsrin
             default: FATAL("interp: unhandled op31 xo {} at {:08x}", xo, pc);
             }
             break;

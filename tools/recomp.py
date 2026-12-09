@@ -1199,19 +1199,28 @@ class FuncGen:
         if op == 'mtmsr':
             e(f'ppc_mtmsr(ctx, base, {R(S)});')
             return False
+        # The paging games (needs_mmu) use the CPU's segment registers, shared by every thread
+        # (runtime/cpu/cpu.cpp g_cpuSr), as pseudo SPRs 0x10000 + n: a thread started after
+        # the game set them must translate with them too (TimeSplitters: Future Perfect).
+        # ppc_mtspr also empties the translation cache. Other games keep ctx.sr as before.
+        if self.mmu and op in ('mfsr', 'mfsrin', 'mtsr', 'mtsrin'):
+            n = f'{i.sr}' if op in ('mfsr', 'mtsr') else f'({R(B)} >> 28)'
+            if op.startswith('mf'):
+                e(f'{R(d)} = ppc_mfspr(ctx, 0x10000 + {n});')
+            else:
+                e(f'ppc_mtspr(ctx, base, 0x10000 + {n}, {R(S)});')
+            return False
         if op == 'mfsr':
             e(f'{R(d)} = ctx.sr[{i.sr}];')
             return False
-        # a segment change makes the paging games' cached translations stale (needs_mmu)
-        flush = ' ppc_tlbie(ctx);' if self.mmu else ''
         if op == 'mtsr':
-            e(f'ctx.sr[{i.sr}] = {R(S)};{flush}')
+            e(f'ctx.sr[{i.sr}] = {R(S)};')
             return False
         if op == 'mfsrin':
             e(f'{R(d)} = ctx.sr[{R(B)} >> 28];')
             return False
         if op == 'mtsrin':
-            e(f'ctx.sr[{R(B)} >> 28] = {R(S)};{flush}')
+            e(f'ctx.sr[{R(B)} >> 28] = {R(S)};')
             return False
         if op == 'mfcr':
             e(f'{R(d)} = ppc_get_cr(ctx);')

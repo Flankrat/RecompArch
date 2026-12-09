@@ -1376,8 +1376,21 @@ bool WarnSpr(uint32_t spr)
 void TlbFlush();   // the paging games' translation cache (below)
 }   // namespace
 
+// The segment registers are the CPU's, not a thread's: a thread the game starts after it set
+// them sees them too (TimeSplitters: Future Perfect set segment 0xA, then a new thread's
+// memcpy into it found SR 0 and its page fault could never be resolved). Generated code of
+// the paging games reads and writes them as these pseudo SPR numbers (tools/recomp.py:
+// mfsr/mtsr -> ppc_mfspr/ppc_mtspr(PPC_SPR_SR + n)). Older game code writes ctx.sr itself:
+// until something writes here, the translation goes on using the thread's own copy.
+uint32_t g_cpuSr[16];
+bool g_cpuSrSet = false;   // written through PPC_SPR_SR at least once
+static constexpr uint32_t PPC_SPR_SR = 0x10000;
+
+uint32_t Cpu_SegmentReg(const PPCContext& ctx, uint32_t n) { return g_cpuSrSet ? g_cpuSr[n & 15] : ctx.sr[n & 15]; }
+
 extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr)
 {
+    if (spr - PPC_SPR_SR < 16) return Cpu_SegmentReg(ctx, spr - PPC_SPR_SR);   // mfsr / mfsrin
     switch (spr)
     {
     case 18: return ctx.dsisr;
@@ -1414,6 +1427,17 @@ extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr)
 
 extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t v)
 {
+    if (spr - PPC_SPR_SR < 16)
+    {
+        // mtsr / mtsrin: the CPU's copy (and this thread's, for code that reads ctx.sr); the
+        // cached translations are stale now
+        if (!g_cpuSrSet) memcpy(g_cpuSr, ctx.sr, sizeof g_cpuSr);   // (the rest as they were)
+        g_cpuSrSet = true;
+        g_cpuSr[spr - PPC_SPR_SR] = v;
+        ctx.sr[spr - PPC_SPR_SR] = v;
+        TlbFlush();
+        return;
+    }
     switch (spr)
     {
     case 18: ctx.dsisr = v; break;
@@ -1518,6 +1542,7 @@ namespace
 {
 struct TlbEntry { uint32_t vpage = ~0u, ppage = 0; bool changed = false; };
 TlbEntry s_tlb[1024];
+uint32_t s_dsiCount = 0;   // page faults handed to the game's handler (for the fatal report)
 
 void TlbFlush() { for (TlbEntry& t : s_tlb) t.vpage = ~0u; }
 
@@ -1540,7 +1565,7 @@ bool BatTranslate(uint32_t ea, uint32_t& pa)
 // the hashed page table: primary then secondary PTEG, 8 entries of 8 bytes each
 bool PageTableTranslate(PPCContext& ctx, uint32_t ea, bool write, uint32_t& pa)
 {
-    uint32_t sr = ctx.sr[ea >> 28];
+    uint32_t sr = Cpu_SegmentReg(ctx, ea >> 28);   // (the CPU's, not this thread's copy)
     if (sr & 0x80000000) return false;   // a direct-store segment: not used by games
     uint32_t vsid = sr & 0xFFFFFF;
     uint32_t pageIndex = (ea >> 12) & 0xFFFF, api = (ea >> 22) & 0x3F;
@@ -1603,15 +1628,18 @@ extern "C" uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t* base, uint32_t e
             t.changed = write != 0;
             return 0x80000000u | (pa & 0x1FFFFFFF);
         }
-        // no entry: a DSI for the game's handler (DSISR: page not found, store), then again
+        // no entry: a DSI for the game's handler (DSISR: page not found, store), then again.
+        // The first RECOMP_MMU_LOG (default 8) are logged.
         static int logged = 0;
-        if (logged < 8 && ++logged)
+        static const int logMax = [] { const char* e = getenv("RECOMP_MMU_LOG"); return e ? atoi(e) : 8; }();
+        s_dsiCount++;
+        if (logged < logMax && ++logged)
         {
             LOG_INFO("MMU: page fault (DSI) at {:08x} ({}), lr {:08x}, SDR1 {:08x}, SR {:08x}, DSI handler {:08x}, "
-                     "vector {:08x}, msr {:08x}", ea, write ? "write" : "read", ctx.lr, s_spr.sdr1, ctx.sr[ea >> 28],
+                     "vector {:08x}, msr {:08x}", ea, write ? "write" : "read", ctx.lr, s_spr.sdr1, Cpu_SegmentReg(ctx, ea >> 28),
                      Read32(0x80003008), Read32(0x80000300), ctx.msr);
             // and the primary PTEG it searched (empty: the game maps pages in its own handler)
-            uint32_t sr = ctx.sr[ea >> 28], vsid = sr & 0xFFFFFF;
+            uint32_t sr = Cpu_SegmentReg(ctx, ea >> 28), vsid = sr & 0xFFFFFF;
             uint32_t hash = (vsid & 0x7FFFF) ^ ((ea >> 12) & 0xFFFF);
             uint32_t pteg = (s_spr.sdr1 & 0xFFFF0000) | ((hash & (((s_spr.sdr1 & 0x1FF) << 10) | 0x3FF)) << 6);
             LOG_INFO("  want {:08x}; PTEG {:08x}: {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}",
@@ -1623,6 +1651,24 @@ extern "C" uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t* base, uint32_t e
         ctx.dar = ea;
         ctx.dsisr = 0x40000000u | (write ? 0x02000000u : 0);
         Threads_TakeException(ctx, base, 2 /* OS_ERROR_DSI */);
+    }
+    // what the handler left: both PTEGs searched (the entry it should have written), and how
+    // many page faults it had handled before this one
+    {
+        uint32_t sr = Cpu_SegmentReg(ctx, ea >> 28), vsid = sr & 0xFFFFFF;
+        uint32_t hash = (vsid & 0x7FFFF) ^ ((ea >> 12) & 0xFFFF);
+        uint32_t mask = ((s_spr.sdr1 & 0x1FF) << 10) | 0x3FF;
+        for (int h = 0; h < 2; h++, hash = ~hash)
+        {
+            uint32_t pteg = (s_spr.sdr1 & 0xFFFF0000) | ((hash & mask) << 6);
+            std::string row;
+            for (int k = 0; k < 8; k++)
+                row += std::format(" {:08x}/{:08x}", Read32(0x80000000 | (pteg + 8 * k)), Read32(0x80000000 | (pteg + 8 * k + 4)));
+            LOG_ERROR("MMU: {} PTEG {:08x} (want {:08x}):{}", h ? "secondary" : "primary", pteg,
+                      0x80000000u | (vsid << 7) | ((uint32_t)h << 6) | ((ea >> 22) & 0x3F), row);
+        }
+        LOG_ERROR("MMU: {} page faults before this one; SR {:08x}, SDR1 {:08x}, msr {:08x}, srr0 {:08x}",
+                  s_dsiCount, sr, s_spr.sdr1, ctx.msr, ctx.srr0);
     }
     FATAL("MMU: nothing maps {:08x} even after the game's DSI handler (lr={:08x})", ea, ctx.lr);
 }

@@ -108,6 +108,10 @@ static GuestThread* CreateFromContext(uint32_t oc)
 {
     GuestThread* t = new GuestThread();
     LoadCtxFromGuest(t->ctx, oc);
+    // the segment registers are the CPU's (cpu.cpp): the new thread's copy starts as they are
+    extern uint32_t g_cpuSr[16];
+    extern bool g_cpuSrSet;
+    if (g_cpuSrSet) memcpy(t->ctx.sr, g_cpuSr, sizeof g_cpuSr);
     t->osContext = oc;
     t->entry = t->ctx.srr0;
     t->exitLr = t->ctx.lr;
