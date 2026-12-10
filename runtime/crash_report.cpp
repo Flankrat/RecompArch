@@ -47,6 +47,8 @@ static uint64_t s_startMs = 0;      // Platform_TickMs() at the start
 static std::string s_started;       // start time, for the marker and the reports
 static std::string s_game = "(none yet: launcher)";
 static std::string s_dataDir;
+static std::string s_gameId;        // the reported game's ID (GMSE01), for LogOfOtherGame
+static bool s_appOnly = false;      // CrashReport_SetUserDir: no game session in this process
 static fs::path s_recipeDir;        // an experimental game's recipe (CrashReport_SetGame)
 static fs::path s_buildLog;         // the game's build log (cpu/game_build.h), for "build" reports
 static fs::path s_layout;           // <game>-layout.txt next to it (tools/build_game_code.py)
@@ -200,8 +202,10 @@ static std::string ReportText(const char* kind, const std::string& what, const s
     r += std::format("When:          {}\n", Now("%Y-%m-%d %H:%M:%S"));
     if (live)
     {
-        r += std::format("Session:       started {}, ran {} s, {} frames shown\n", s_started, (Platform_TickMs() - s_startMs) / 1000,
-                         g_framesPresented);
+        // (a report made from the Android app's menus has no session of its own to describe)
+        if (!s_appOnly)
+            r += std::format("Session:       started {}, ran {} s, {} frames shown\n", s_started,
+                             (Platform_TickMs() - s_startMs) / 1000, g_framesPresented);
         r += std::format("Program:       {} {} ({})\n", AppInfo::kName, (const char*)g_version, AppInfo::kTitle);
         r += std::format("Game:          {}\n", s_game);
         if (!s_dataDir.empty()) r += std::format("Installed at:  {}\n", Private(s_dataDir));
@@ -238,6 +242,23 @@ static fs::path NewReportDir(const char* kind)
         dir = s_userDir / "crash_reports" / std::format("{}_{}_{}_{}", AppInfo::kName, Now("%Y-%m-%d_%H-%M-%S"), kind, i);
     fs::create_directories(dir, ec);
     return ec ? fs::path() : dir;
+}
+
+// A player's report about a game is made after the game has closed, so the newest game log
+// may be another game's: on Android any installed game can be reported from its settings, and
+// a Super Mario Sunshine report (Sentry RECOMPARCH-Z) arrived with a Kirby Air Ride session's
+// log. Returns the other game's ID when the log's last "game release:" line (region.cpp)
+// names a different game than the one reported, else "" (also when it names none).
+static std::string LogOfOtherGame(const std::string& log)
+{
+    if (s_gameId.empty()) return {};
+    size_t at = log.rfind("game release: ");
+    if (at == std::string::npos) return {};
+    std::string line = log.substr(at, log.find('\n', at) - at);
+    size_t open = line.rfind('('), close = line.rfind(')');
+    if (open == std::string::npos || close == std::string::npos || close < open) return {};
+    std::string id = line.substr(open + 1, close - open - 1);
+    return id == s_gameId ? std::string() : id;
 }
 
 static void CopyPrivate(const fs::path& from, const fs::path& to)
@@ -298,6 +319,7 @@ void CrashReport_SetUserDir(const fs::path& userDir)
     std::lock_guard lk(s_mutex);
     if (!s_userDir.empty()) return;   // a session already set it
     s_userDir = userDir;
+    s_appOnly = true;
     s_startMs = Platform_TickMs();
     s_started = Now("%Y-%m-%d %H:%M:%S");
 }
@@ -358,6 +380,7 @@ void CrashReport_SetGame(const GameRelease& release, const std::string& dataDir)
     s_game = std::format("{} ({} {}, recipe {})", release.gameInfo ? release.gameInfo->title : "?", release.gameId, release.name,
                          release.gameInfo ? release.gameInfo->id : "?");
     s_dataDir = dataDir;
+    s_gameId = release.gameId;
     // an experimental game: its recipe, made on this PC, goes into its reports (it is what we
     // need to add the game properly; install/local_games.h)
     s_recipeDir = release.gameInfo && release.gameInfo->experimental ? LocalGames_RecipeDir(*release.gameInfo) : fs::path();
@@ -386,14 +409,22 @@ fs::path CrashReport_Write(const char* kind, const std::string& what, void* exce
         extra = "  minidump.dmp the program's threads, their stacks and registers at the crash, and the\n"
                 "               loaded modules with their paths (no other memory: no game data)\n";
     std::string log = ReadFile(LogPath());
-    WriteFile(dir / (std::string(AppInfo::kName) + ".log"), Private(log));
+    // a player's report: not another game's log (LogOfOtherGame)
+    bool isReport = std::string(kind) == "report";
+    if (std::string other = isReport ? LogOfOtherGame(log) : std::string(); !other.empty())
+    {
+        log.clear();
+        extra += std::format("  (no log: the newest one is from another game, {}, so it was left out)\n", other);
+    }
+    if (!log.empty()) WriteFile(dir / (std::string(AppInfo::kName) + ".log"), Private(log));
     // Written by the hub (its log is <name>-hub.log): the last game session's own log too.
     // A player's report about a game ("Report a problem with this game...") is sent from the
     // hub after the game has closed, and the hub's log only says the game was started; what
     // the game did is in the game's <name>.log next to it (an Excite Truck report that said
     // "stuck on first screen" arrived with only the hub's log).
     fs::path gameLog = LogPath().parent_path() / (std::string(AppInfo::kName) + ".log");
-    if (std::error_code ec; gameLog.filename() != LogPath().filename() && fs::exists(gameLog, ec))
+    if (std::error_code ec; gameLog.filename() != LogPath().filename() && fs::exists(gameLog, ec) &&
+                            !(isReport && !LogOfOtherGame(ReadFile(gameLog)).empty()))
     {
         CopyPrivate(gameLog, dir / "game.log");
         extra += "  game.log     the last game session's log (the game's own: what it did)\n";
