@@ -38,8 +38,12 @@ and the module files that didn't link (those run in the interpreter, so the full
 stops on them too). Brawl (Dec 10 2026): 126 modules (Project+: 255), 2.9 million code words, all
 in functions, none left unlinked.
 
-Left to do: modules that always load at one place (`tools/modules.py`), `.rso` modules, and
-recompiled entries for return points reached by longjmp-like jumps (today interpreted by design,
+Modules that always load at one place (`tools/modules.py`: a release's one `.rel` or `.rso`
+module, or several sharing one place like Thousand-Year Door's areas) are in the report too,
+with the addresses the interpreter ran inside them. Dec 10 2026: Thousand-Year Door 29 modules,
+Zero Gravity, Black Knight (`.rso`) and Super Paper Mario one each, all code in functions.
+
+Left to do: recompiled entries for return points reached by longjmp-like jumps (today interpreted by design,
 `tools/build_generated.py` `discovered_main`).
 
 ## 2. Audio: recompile the DSP's programs

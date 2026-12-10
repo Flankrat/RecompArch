@@ -471,16 +471,24 @@ def main():
                 for n in done if os.path.exists(os.path.join(relmods, n, 'info.json'))}
         files = rel_modules.wanted_files(r)
         not_linked = [p for p, n in zip(files, rel_modules.module_names(files)) if n not in mods]
+        # and the modules that always load at one place (tools/modules.py), with what the
+        # interpreter ran inside them
+        fixed = coverage.fixed_modules(os.path.dirname(r.out('functions.json')), raw)
         with open(r.out('coverage.txt'), 'w') as fp:
             fp.write(coverage.report(cov))
             fp.write('\n'.join(coverage.modules_report(mods, not_linked)) + '\n')
+            fp.write('\n'.join(coverage.modules_report(fixed, title='Code modules loaded at one place')) + '\n')
         print(f'{r.game_id}: coverage: {len(cov["unaccounted"])} code words outside functions, '
               f'{len(cov["discovered_missing"])} of {cov["discovered"]} interpreted addresses not recompiled, '
               f'{len(cov["dynamic_jumps"])} dynamic jumps ({_short(r.out("coverage.txt"))})')
         if mods or not_linked:
             print(f'{r.game_id}: modules: {len(mods)} recompiled, {len(not_linked)} not linked, '
                   f'{sum(len(m["unaccounted"]) for m in mods.values())} code words outside functions')
-        if not (coverage.strict_ok(cov) and coverage.modules_ok(mods, not_linked)):
+        if fixed:
+            print(f'{r.game_id}: modules at one place: {len(fixed)}, '
+                  f'{sum(len(m["unaccounted"]) for m in fixed.values())} code words outside functions, '
+                  f'{sum(len(m["discovered_missing"]) for m in fixed.values())} interpreted addresses not recompiled')
+        if not (coverage.strict_ok(cov) and coverage.modules_ok(mods, not_linked) and coverage.modules_ok(fixed)):
             incomplete.append(r.game_id)
         # its SDK library functions (GX, AX, DVD, ...) named by their code (tools/sdk_libs.py):
         # out/<id>/sdk_libs.txt, for the fully native mode's native libraries

@@ -37,6 +37,8 @@ and from recomp_discovered.txt (what the interpreter ran while playing, tools/bu
 reads it back), how many of its main.dol addresses the current functions.json has as function
 starts, and which it doesn't (still missing: the next build adds them).
 
+Modules that always load at one place (tools/modules.py: out/<id>/rso_*, out/<id>/modules/)
+are counted too when they are next to functions.json, with the discovered addresses inside them.
 With --relmods <out/<id>/relmods> the code modules tools/rel_modules.py recompiled are
 counted the same way, each at its stand-in address (their data between code sections left out);
 tools/build_generated.py adds them to coverage.txt, with the modules that didn't link (those run
@@ -192,25 +194,54 @@ def analyse(dol, funcs, discovered, return_points=()):
     return r
 
 
-def analyse_module(folder, entries=()):
+def analyse_module(folder, entries=(), prefix=''):
     """The same for one module tools/rel_modules.py recompiled (out/<id>/relmods/<name>/:
     image.bin, functions.json, info.json), at its stand-in address. Words info.json "masked"
     lists that no function holds are the module's data between code sections. entries: stand-in
     addresses other code entered the module at while playing (recomp_discovered.txt "entry
-    module=" lines, tools/patch_sites.py module_entries): each should be a function start."""
-    info = json.load(open(os.path.join(folder, 'info.json')))
-    img = open(os.path.join(folder, 'image.bin'), 'rb').read()
+    module=" lines, tools/patch_sites.py module_entries): each should be a function start.
+    prefix: the files' name prefix ('rso_' for a release's one fixed-place module, which
+    tools/modules.py writes as out/<id>/rso_image.bin etc.)."""
+    info = json.load(open(os.path.join(folder, prefix + 'info.json')))
+    img = open(os.path.join(folder, prefix + 'image.bin'), 'rb').read()
     begin = info['text']
     n = len(img) // 4
     words = {begin + i * 4: struct.unpack_from('>I', img, i * 4)[0] for i in range(n)}
-    funcs = load_functions(os.path.join(folder, 'functions.json'))
+    funcs = load_functions(os.path.join(folder, prefix + 'functions.json'))
     r = _scan([(info.get('name', os.path.basename(folder)), begin, n)], words, funcs,
               data=set(info.get('masked', [])))
     starts = {f[0] for f in funcs}
+    r['starts'] = starts
     r['discovered'] = len(set(entries))
     r['discovered_missing'] = sorted(a for a in set(entries) if a not in starts)
     r['return_points'] = []
     return r
+
+
+def fixed_modules(out_dir, discovered):
+    """The modules that always load at one place (tools/modules.py: out/<id>/rso_* for a
+    release's one module, .rel or .rso, and out/<id>/modules/<name>/ for one of several at the
+    same place, Thousand-Year Door's areas), each as analyse_module gives it. discovered: the
+    addresses the interpreter ran (read_discovered); one inside a module's code that isn't a
+    function start of any module there is missing (several modules share the place, and the
+    file doesn't say which one was loaded: it goes to the first)."""
+    mods = {}
+    if os.path.exists(os.path.join(out_dir, 'rso_info.json')):
+        mods['module'] = analyse_module(out_dir, prefix='rso_')
+    many = os.path.join(out_dir, 'modules')
+    if os.path.isdir(many):
+        for n in sorted(os.listdir(many)):
+            if os.path.exists(os.path.join(many, n, 'info.json')):
+                mods[n] = analyse_module(os.path.join(many, n))
+    for a in sorted(discovered):
+        here = [r for r in mods.values() if r['sections'][0]['addr'] <= a < r['sections'][0]['addr'] + 4 * r['sections'][0]['words']]
+        if not here:
+            continue
+        for r in here:
+            r['discovered'] += 1
+        if not any(a in r['starts'] for r in here):
+            here[0]['discovered_missing'].append(a)
+    return mods
 
 
 def relmods_list(folder):
@@ -219,10 +250,10 @@ def relmods_list(folder):
     return json.load(open(path)) if os.path.exists(path) else []
 
 
-def modules_report(mods, not_linked=()):
+def modules_report(mods, not_linked=(), title='Code modules (.rel, recompiled for any load address)'):
     """The modules' part of coverage.txt: mods {name: analyse_module result}; not_linked:
     module files tools/rel_modules.py couldn't link (they run in the interpreter)."""
-    t = ['', 'Code modules (.rel, recompiled for any load address)', '=' * 60]
+    t = ['', title, '=' * 60]
     if not mods and not not_linked:
         return []
     tot = lambda k: sum(sum(s[k] for s in r['sections']) for r in mods.values())
@@ -316,12 +347,16 @@ def main():
         mods = {n: analyse_module(os.path.join(a.relmods, n)) for n in relmods_list(a.relmods)}
         text += '\n'.join(modules_report(mods)) + '\n'
         r['modules_ok'] = modules_ok(mods)
+    fixed = fixed_modules(os.path.dirname(os.path.abspath(a.functions)), read_discovered(a.discovered))
+    if fixed:
+        text += '\n'.join(modules_report(fixed, title='Code modules loaded at one place')) + '\n'
+        r['modules_ok'] = r.get('modules_ok', True) and modules_ok(fixed)
     if a.out:
         open(a.out, 'w').write(text)
     else:
         sys.stdout.write(text)
     if a.json:
-        json.dump({k: v for k, v in r.items()}, open(a.json, 'w'))
+        json.dump({k: v for k, v in r.items() if k != 'starts'}, open(a.json, 'w'))
     if a.strict and not (strict_ok(r) and r.get('modules_ok', True)):
         print('coverage: not complete (see the report)', file=sys.stderr)
         return 1
