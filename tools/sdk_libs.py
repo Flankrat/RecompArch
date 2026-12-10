@@ -43,7 +43,9 @@ import sdk_find   # noqa: E402
 PACK = os.path.join(TOOLS, 'data', 'sdk_lib_refs.json')
 # the libraries named (prefixes of their functions' names; '__' ones are their internal functions)
 PREFIXES = ('GX', '__GX', 'AX', '__AX', 'AR', 'ARQ', 'DSP', '__DSP', 'DVD', '__DVD', 'CARD', '__CARD', 'AI', '__AI',
-            'OS', '__OS', 'VI', '__VI', 'PAD', '__PAD', 'SI', '__SI', 'EXI', '__EXI')
+            'OS', '__OS', 'VI', '__VI', 'PAD', '__PAD', 'SI', '__SI', 'EXI', '__EXI',
+            # (Wii controllers; the debugger link, DB/DBG/Odemu, which touches the EXI hardware too)
+            'WPAD', '__WPAD', 'KPAD', 'DB', 'DBG', '__DB', 'Odemu')
 DTK = re.compile(r'^(\S+) = \.(init|text):0x([0-9A-Fa-f]+); // type:function')
 COMPACT = re.compile(r'^([0-9A-Fa-f]{8}) [0-9A-Fa-f]+ (\S+)')
 

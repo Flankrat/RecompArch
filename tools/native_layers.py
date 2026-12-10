@@ -10,10 +10,13 @@ CARD memory card, OS) is replaced by native code, so its part of the console's h
 longer used. A layer can only be replaced for a game whose hardware access all goes through
 that library. This finds, without running the game:
 
-  sdk functions  the library's functions the build named (tools/sdk_libs.py, sdk_libs.txt)
+  sdk functions  the library's functions the build named (tools/sdk_libs.py, sdk_libs.txt), and
+                 the unnamed ones lying between two of the same library's (the linker keeps a
+                 library's code together: small static helpers the pack can't key)
   bypasses       functions that are NOT named SDK library functions but still read or write that
-                 layer's hardware registers (a "lis rX,0xCC00" / 0xCD00 base and a load or store
-                 at an offset in the layer's block): unnamed library code (a library build the
+                 layer's hardware registers: a load or store through an address made with lis
+                 (0xCC00 / 0xCD00, plus addi), or loaded from a global the SDK keeps one in
+                 (GX's __cpReg / __peReg, found where a hardware address is stored to a global): unnamed library code (a library build the
                  reference pack lacks) or the game's own hardware code. Either keeps the layer
                  emulated until it is named or handled.
   inline pipe    stores to the GPU command port (0xCC008000) in functions that aren't GX's own:
@@ -46,7 +49,7 @@ LAYERS = [
     ('video', ('VI', '__VI'), ('VI',)),
     ('sound', ('AX', '__AX', 'DSP', '__DSP', 'AR', '__AR', 'ARQ', 'AI', '__AI'), ('DSP', 'AI')),
     ('disc', ('DVD', '__DVD', 'DI'), ('DI', 'HLW_DI')),
-    ('controllers', ('PAD', 'SI', '__SI', 'WPAD'), ('SI',)),
+    ('controllers', ('PAD', '__PAD', 'SI', '__SI', 'WPAD', '__WPAD', 'KPAD'), ('SI',)),
     ('memory card', ('CARD', '__CARD', 'EXI', '__EXI'), ('EXI',)),
     ('os', ('OS', '__OS'), ('PI', 'MI')),
 ]
@@ -73,41 +76,81 @@ def block_of(addr):
     return None
 
 
-def scan(dol, funcs):
-    """{block: set of function starts} of the functions that access each hardware block, from
-    "lis rX,0xC8xx-0xCDxx" bases and D-form loads/stores at a displacement from them (as
-    tools/coverage.py finds the pipe stores)."""
+STORES = (36, 37, 38, 39, 44, 45, 47, 52, 53, 54, 55)
+NOT_RD = STORES + (16, 18, 19, 10, 11)   # (opcodes whose rD field isn't a register written)
+
+
+def _words(dol):
     words = {}
     for s in dol.text:
         if s.embedded or s.container:
             continue
         for i in range(s.size // 4):
             words[s.addr + i * 4] = struct.unpack_from('>I', s.data, i * 4)[0]
+    return words
+
+
+def _walk(words, f, ptrs, on_access, on_store_hw):
+    """One function, in order: the registers known to hold a hardware address (from lis/addi/
+    ori, or loaded from a global in ptrs), each D-form access through one (on_access(block)),
+    and each store of one to a global (on_store_hw(key, value)). A global is keyed ('r13', d) /
+    ('r2', d) for the small-data areas, or by its address when its base came from a lis."""
+    val = {}    # register -> hardware address it holds
+    addr = {}   # register -> any other constant address it holds (lis of a non-hardware half)
+    for a in range(f['start'], f['end'], 4):
+        w = words.get(a)
+        if w is None:
+            continue
+        op, rd, ra = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        simm = ((w & 0xFFFF) ^ 0x8000) - 0x8000
+        if (op == 18 and (w & 1)) or w in (0x4E800421, 0x4E800021):   # bl / bctrl / blrl
+            for r in [0] + list(range(3, 13)):
+                val.pop(r, None)
+                addr.pop(r, None)   # (a call: the volatile registers hold something else after it)
+            continue
+        if op == 15 and ra == 0:   # lis rD,imm
+            hi = (w & 0xFFFF) << 16
+            val.pop(rd, None)
+            addr.pop(rd, None)
+            (val if 0xC8000000 <= hi < 0xCE000000 else addr)[rd] = hi
+            continue
+        if op == 14 and ra in val:   # addi rD,rA,imm on a hardware address
+            v = (val[ra] + simm) & 0xFFFFFFFF
+            val.pop(rd, None)
+            addr.pop(rd, None)
+            val[rd] = v
+            continue
+        key = None
+        if 32 <= op <= 55:
+            key = ('r13', simm) if ra == 13 else ('r2', simm) if ra == 2 else \
+                (addr[ra] + simm) & 0xFFFFFFFF if ra in addr else None
+        if 32 <= op <= 55 and ra in val:   # a load or store at a hardware address
+            b = block_of((val[ra] + simm) & 0xFFFFFFFF)
+            if b:
+                on_access(b)
+        elif op in (36, 37) and rd in val and key is not None:   # stw of a hardware address to a global
+            on_store_hw(key, val[rd])
+        elif op == 32 and key is not None and key in ptrs:   # lwz of a global holding one
+            addr.pop(rd, None)
+            val[rd] = ptrs[key]
+            continue
+        if op not in NOT_RD:
+            val.pop(rd, None)   # (the register written with something else)
+            addr.pop(rd, None)
+
+
+def scan(dol, funcs):
+    """{block: set of function starts} of the functions that access each hardware block. Two
+    passes: the globals the SDK keeps hardware addresses in (GX's __cpReg / __peReg, set once in
+    GXInit, then loaded wherever a register is read), then every access through a lis-made
+    address or one loaded from such a global."""
+    words = _words(dol)
+    ptrs = {}
+    for f in funcs:
+        _walk(words, f, {}, lambda b: None, lambda k, v: ptrs.__setitem__(k, v))
     out = {}
     for f in funcs:
-        base = {}   # register -> high half it was set to by lis in this function
-        for a in range(f['start'], f['end'], 4):
-            w = words.get(a)
-            if w is None:
-                continue
-            op, rd, ra = w >> 26, (w >> 21) & 31, (w >> 16) & 31
-            if (op == 18 and (w & 1)) or w in (0x4E800421, 0x4E800021):   # bl / bctrl / blrl
-                for r in [0] + list(range(3, 13)):
-                    base.pop(r, None)   # (a call: the volatile registers hold something else after it)
-                continue
-            if op == 15 and ra == 0:   # lis rD,imm
-                hi = w & 0xFFFF
-                if 0xC800 <= hi <= 0xCDFF:
-                    base[rd] = hi
-                else:
-                    base.pop(rd, None)
-                continue
-            if 32 <= op <= 55 and ra in base:   # lwz..stfdu with a hardware base
-                b = block_of(((base[ra] << 16) + ((w & 0xFFFF) ^ 0x8000) - 0x8000) & 0xFFFFFFFF)
-                if b:
-                    out.setdefault(b, set()).add(f['start'])
-            if op not in (36, 37, 38, 39, 44, 45, 47, 52, 53, 54, 55, 16, 18, 19, 10, 11) and rd in base:
-                base.pop(rd, None)   # (the register written with something else: no longer the base)
+        _walk(words, f, ptrs, lambda b, s=f['start']: out.setdefault(b, set()).add(s), lambda k, v: None)
     return out
 
 
@@ -137,6 +180,35 @@ def read_report(path):
     return hw, other
 
 
+def library_of(name):
+    """The LAYERS entry a library function's name belongs to (None: not one of them)."""
+    for i, (_, prefixes, _) in enumerate(LAYERS):
+        if name.startswith(prefixes):
+            return i
+    return None
+
+
+def between_named(funcs, names):
+    """{function start: layer index} of the unnamed functions that sit between two named
+    functions of the same library. The linker keeps each SDK library's code together (its
+    object files in order), so a small static helper the reference pack can't name (its code
+    too common to key: GXClearGPMetric, VI's getCurrentFieldEvenOdd) lies inside its library's
+    run of named functions."""
+    starts = sorted(f['start'] for f in funcs)
+    out, prev = {}, None
+    pending = []
+    for a in starts:
+        if a in names:
+            lib = library_of(names[a])
+            if prev is not None and lib is not None and lib == prev:
+                for p in pending:
+                    out[p] = lib
+            prev, pending = lib, []
+        else:
+            pending.append(a)
+    return out
+
+
 def analyse(dol_path, funcs_path, names, report=None):
     """The layers: [{'name', 'named', 'bypass': [addr], 'inline_pipe': n, 'runtime': {block: per s},
     'ready'}] and the report's other lines."""
@@ -144,11 +216,12 @@ def analyse(dol_path, funcs_path, names, report=None):
     funcs = json.load(open(funcs_path))
     access = scan(dol, funcs)
     hw, other = read_report(report)
+    inside = between_named(funcs, names)
     layers = []
-    for name, prefixes, blocks in LAYERS:
+    for li, (name, prefixes, blocks) in enumerate(LAYERS):
         named = sorted(a for a, n in names.items() if n.startswith(prefixes))
-        named_set = set(named)
-        all_named = set(names)
+        named_set = set(named) | {a for a, l in inside.items() if l == li}
+        all_named = set(names) | set(inside)
         bypass, inline = set(), 0
         for b in blocks:
             for f in access.get(b, ()):
