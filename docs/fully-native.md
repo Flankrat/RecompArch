@@ -87,9 +87,13 @@ Stages:
    interpreter, logged, and is in the next build. The fully native setting runs every game's DSP
    at the instruction level (`main.cpp`). Super Mario Sunshine plays with its microcode
    recompiled from its own library.
+   Microcode is also found in main.dol at build time (done, 1ab2b47:
+   `tools/dsp_recomp.py find_microcode`, by its exception-vector table; programs made from up
+   to a whole instruction RAM match the part a game uploads), so a game's first run has it.
+   Checked by A/B: Super Mario Sunshine's TAS gives the same audio peaks, status line by status
+   line, with the recompiled microcode and with the DSP interpreter.
 5. Left: the default mode switches from the high-level AX/Zelda versions to recompiled
-   microcode once a game's are all built and match; microcode found in main.dol at build time
-   (so a first run needs no save); stage 3 for speed.
+   microcode once a game's are all built and match; stage 3 for speed.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 
