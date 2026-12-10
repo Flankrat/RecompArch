@@ -742,6 +742,21 @@ PPC_FORCEINLINE void ppc_mmu_stf32(PPCContext& ctx, uint8_t* base, uint32_t ea, 
     ppc_mmu_st32(ctx, base, ea, u);
 }
 PPC_FORCEINLINE void ppc_dcbi(uint8_t* base, uint32_t ea) { (void)base; (void)ea; }
+// dcbf: as Dolphin's (Interpreter_LoadStore.cpp dcbf: the JIT's instruction-cache line is
+// dropped too), the line is made live as icbi does (cpu.cpp ppc_icbi: the interpreter's cached
+// copy is dropped). Games by Artificial Mind and Movement (Monster House, Scooby-Doo! Mystery
+// Mayhem and Unmasked) load code and run it after only a dcbf, no icbi; their loader is in
+// main.dol (recompiled), so the interpreter's dcbf alone (interpreter.cpp) didn't cover them.
+// Except a line that is all zero now, as in the interpreter: the Ocarina of Time / Master
+// Quest exec loader clears memory up through its own code with dcbz + dcbf and goes on
+// running from the cache. (Through the existing ppc_icbi host function: no new one, so the
+// host API and the libraries built before stay as they are.)
+PPC_FORCEINLINE void ppc_dcbf(uint8_t* base, uint32_t ea)
+{
+    uint32_t line = ea & ~31u;
+    const uint64_t* w = (const uint64_t*)(base + line);
+    if ((w[0] | w[1] | w[2] | w[3]) != 0) ppc_icbi(base, line);
+}
 
 // ------------------------------------------------------------------ integer helpers
 #define PPC_CMPS(f, a, b) do { int32_t a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = ctx.xer_so; } while (0)

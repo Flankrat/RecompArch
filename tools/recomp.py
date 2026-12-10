@@ -1186,6 +1186,13 @@ class FuncGen:
         if op in ('tlbie', 'tlbia') and self.mmu:
             e(f'ppc_tlbie(ctx); // {op}: the paging game changed its page table')
             return False
+        if op == 'dcbf' and not self.mmu:
+            # changed code made live, as Dolphin's dcbf drops its JIT blocks there (runtime
+            # ppc_context.h ppc_dcbf: Monster House / Scooby-Doo load code and only dcbf it).
+            # Not for the paging games (needs_mmu): their virtual addresses would have to be
+            # translated, which can page-fault; none of them is known to need it
+            e(f'ppc_dcbf(base, {self.ra0(A)} + {R(B)});')
+            return False
         if op in ('dcbf', 'dcbst', 'dcbt', 'dcbtst', 'sync', 'isync', 'eieio',
                   'tlbie', 'tlbsync', 'tlbia', 'eciwx', 'ecowx'):
             e(f'PPC_NOP(); // {op}')

@@ -150,10 +150,32 @@ void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t cou
         (uint8_t)((matA >> 24) & 63), (uint8_t)(matB & 63), (uint8_t)((matB >> 6) & 63), (uint8_t)((matB >> 12) & 63),
         (uint8_t)((matB >> 18) & 63),
     };
+    // The arrays (0 position, 1 normal, 2-3 colours, 4-11 texture coordinates). As Dolphin's
+    // VertexLoaderManager UpdateVertexArrayPointers: an array's base is looked at only when its
+    // attribute is indexed, and a base outside RAM leaves the last good one in use ("Some games
+    // such as Burnout 2 can put invalid addresses into the array base registers", Dolphin issue
+    // 8591). Before any good base, an index reads zeros (At), where Dolphin would have none.
+    static Array s_lastGood[12];
+    static bool s_haveGood[12];
+    const uint8_t use[12] = { l.pos, l.nrm, l.col[0], l.col[1], l.tex[0], l.tex[1], l.tex[2], l.tex[3],
+                              l.tex[4], l.tex[5], l.tex[6], l.tex[7] };
     Array arr[12];
     for (int i = 0; i < 12; i++)
     {
         arr[i] = MakeArray(g_gx.cp[CP_ARRAY_BASE + i], g_gx.cp[CP_ARRAY_STRIDE + i]);
+        if (use[i] < 2) continue;   // (not indexed: the array isn't read)
+        if (arr[i].base + 4 <= arr[i].end)   // in RAM (Dolphin: GetPointerForRange(base, 4))
+        {
+            s_lastGood[i] = arr[i];
+            s_haveGood[i] = true;
+        }
+        else if (s_haveGood[i])
+        {
+            // the last good base, with this draw's stride (Dolphin keeps only the base pointer;
+            // the stride register is read each time)
+            arr[i].base = s_lastGood[i].base;
+            arr[i].end = s_lastGood[i].end;
+        }
     }
     const float posScale = (l.posFmt < 4) ? 1.0f / (float)(1u << l.posShift) : 1.0f;
     const float nrmScale = (l.nrmFmt <= 1) ? 1.0f / 64.0f : (l.nrmFmt < 4 ? 1.0f / 16384.0f : 1.0f);

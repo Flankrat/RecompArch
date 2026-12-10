@@ -326,6 +326,21 @@ static uint32_t s_aiDmaBlocksLeft;
 static uint32_t s_aiCurAddr;
 static uint32_t s_aiSampleRate = 32000;
 static uint64_t s_aiNextTb = 0;   // deadline of the pending DMA completion
+static uint64_t s_aiBufStartTb = 0;   // when the buffer playing now started (blocks left, 0x3A)
+static int s_evtAidStart = -1;   // the AID interrupt right after the DMA is turned on
+
+// The audio DMA's blocks left (0x3A), as Dolphin's (HW/DSP.cpp AUDIO_DMA_BLOCKS_LEFT): its
+// count goes down one 32-byte block (8 stereo samples) at a time as the buffer plays, and the
+// register shows it zero-based ("DreamMix World Fighters will hang if it never reaches
+// zero"). Ours plays a whole buffer at once at its end (AIDmaEvent), so the count is worked
+// out from the time since the buffer started: N blocks read N-1 at its start, 0 for its last.
+static uint16_t AIBlocksLeft()
+{
+    if (!(s_aiDmaCtrl & 0x8000) || !s_aiDmaBlocksLeft) return 0;
+    uint64_t now = Timebase_Now();
+    uint64_t played = now > s_aiBufStartTb ? (now - s_aiBufStartTb) * s_aiSampleRate / (8 * TB_FREQ) : 0;
+    return played + 1 >= s_aiDmaBlocksLeft ? 0 : (uint16_t)(s_aiDmaBlocksLeft - 1 - played);
+}
 
 static void AIDmaEvent(uint64_t, int64_t)
 {
@@ -365,12 +380,20 @@ static void AIDmaEvent(uint64_t, int64_t)
     s_aiNextTb += ticks ? ticks : 1000;
     uint64_t now = Timebase_Now();
     if (s_aiNextTb + TB_FREQ / 10 < now) s_aiNextTb = now + ticks;
+    s_aiBufStartTb = s_aiNextTb - (ticks ? ticks : 1000);   // (the new buffer's start: AIBlocksLeft)
     Sched_ScheduleAt(s_evtAIDma, s_aiNextTb);
 }
 
 static void DspIntEvent(uint64_t, int64_t)
 {
     s_control |= CTL_DSP;
+    UpdateInterrupts();
+}
+
+// the AID interrupt shortly after the audio DMA was turned on (the 0x36 write)
+static void AidStartEvent(uint64_t, int64_t)
+{
+    s_control |= CTL_AID;
     UpdateInterrupts();
 }
 
@@ -421,7 +444,7 @@ uint16_t DSP_Read16(uint32_t off)
     case 0x30: return (uint16_t)(s_aiDmaStart >> 16);
     case 0x32: return (uint16_t)s_aiDmaStart;
     case 0x36: return s_aiDmaCtrl;
-    case 0x3A: return (uint16_t)s_aiDmaBlocksLeft;
+    case 0x3A: return AIBlocksLeft();
     default:
         LOG_WARN("DSP read16 {:02x}", off);
         return 0;
@@ -559,11 +582,22 @@ void DSP_Write16(uint32_t off, uint16_t v)
             uint32_t len = (v & 0x7FFF) * 32;
             uint64_t ticks = (uint64_t)len / 4 * TB_FREQ / s_aiSampleRate;
             Sched_Cancel(s_evtAIDma);
-            s_aiNextTb = Timebase_Now() + (ticks ? ticks : 1000);
+            s_aiBufStartTb = Timebase_Now();
+            s_aiNextTb = s_aiBufStartTb + (ticks ? ticks : 1000);
             Sched_ScheduleAt(s_evtAIDma, s_aiNextTb);
+            // and the AID interrupt 200 CPU cycles from now (the CPU makes 8 cycles per timebase
+            // tick on both consoles: 25 ticks), as Dolphin (HW/DSP.cpp AUDIO_DMA_CONTROL_LEN:
+            // "Sky Crawlers crashes at boot if this is scheduled less than 87 cycles in the
+            // future. Other Namco games crash too, see issue 9509. For now we will just push it
+            // to 200 cycles"). Ours raised the first one only when the first buffer had played.
+            Sched_Cancel(s_evtAidStart);
+            Sched_ScheduleAt(s_evtAidStart, s_aiBufStartTb + 25);
         }
         else if (!(v & 0x8000))
+        {
             Sched_Cancel(s_evtAIDma);
+            Sched_Cancel(s_evtAidStart);
+        }
         break;
     }
     default:
@@ -581,6 +615,7 @@ void DSP_Init()
 {
     AI_InitEvents();
     s_evtDspInt = Sched_RegisterEvent("DSPInt", DspIntEvent);
+    s_evtAidStart = Sched_RegisterEvent("AIDStart", AidStartEvent);
     s_evtAIDma = Sched_RegisterEvent("AIDMA", AIDmaEvent);
     s_evtAramDma = Sched_RegisterEvent("ARAMDMA", AramDmaEvent);
     s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent);   // (scheduled only once it runs: Lle())
