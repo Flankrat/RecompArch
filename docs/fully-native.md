@@ -13,7 +13,7 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Game code (main.dol, modules) | recompiled; interpreter for what a build missed | recompiled, every build checked | **step 1 done** |
 | Code reached while playing that a build missed | noted, interpreted, next build adds it | noted, game stops, next build adds it | **done** |
 | Controllers, OS contexts | native (PPC_OVERRIDE) | same | done before |
-| Audio DSP | high-level AX / Zelda versions, or Dolphin's DSP interpreter | the DSP's programs recompiled | **stages 1, 2 and 4 done** (ROM in the program, games' microcode in their libraries); blocks next |
+| Audio DSP | the game's microcode recompiled when its build has it (Recompiled sound, on by default); otherwise high-level AX / Zelda versions or Dolphin's DSP interpreter | the DSP's programs recompiled | **stages 1-4 done**, default since Dec 10 2026 |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
 ## 1. Game code: nothing left out
@@ -107,11 +107,21 @@ Stages:
    exactly as one `Interpreter::Step` (exceptions, step counter, loop ends by the analyzer's
    flags), used by `RunCycles` in its 200-step stretches. Checked by `dsp_aot_test` tests 5-7
    (RunCycles from reset, Sunshine's microcode booted by the ROM, 64-step runs from random
-   states): 0 differences; 1.4x the interpreter on straight code. More speed needs fewer
-   per-instruction checks (the budget, exceptions and loop-end checks hoisted out of runs where
-   they can't change).
-6. Left: the default mode switches from the high-level AX/Zelda versions to recompiled
-   microcode once a game's are all built and match (A/B audio by TAS).
+   states): 0 differences. The per-instruction checks are made only where they can change
+   (16b772a), and every handler call is inlined (70b46eb: clang's `[[clang::always_inline]]`),
+   so each instruction's register numbers and immediates are constants in its code, as a JIT
+   would have them: before that clang called the handlers out of line (8,082 calls in
+   Sunshine's microcode) and the runs were no faster than the interpreter. In Sunshine the DSP's
+   share of the game thread went from about 10% (interpreter) to under 1%.
+6. **The default** (b15f03e): System > "Recompiled sound" (on) runs the game's own microcode,
+   recompiled, whenever its build has it; one the build doesn't have runs in the interpreter
+   and is saved for the next build. Two runtime fixes made the DSP at the instruction level
+   cheap enough for that: the OS idle loop sleeps after an interrupt that readies no thread
+   (5d70189; it spun on a core between interrupts), and the DSP's event every 26 us is a lazy
+   scheduler event that no longer keeps the timer thread spinning; the DSP is given the guest
+   time it is owed when it runs, before the audio interface reads a buffer and when the CPU
+   polls a mailbox. Sunshine's TAS: 206 s of CPU before, 38 s now (high-level audio: 26 s).
+   Audio: interpreted vs recompiled, sample correlation median 1.000.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 
@@ -125,7 +135,11 @@ gives each value's type (float, 16-bit, 8-bit), so each can become a direct nati
 
 Plan:
 
-1. **GX function identification**: the SDK finder (`tools/sdk_find.py`, `recipes/sdk_masters/`)
+1. **GX function identification** (names by identical code from decompiled games, toolbox
+   `recomp/sdk_lib_coverage.py`, Dec 10 2026): with Melee, Sunshine, Pikmin, Skyward Sword,
+   Brawl, Wind Waker, Twilight Princess and Pikmin 2 as references, Wii games get 131-205 GX
+   functions named and most GameCube games 121-158 (TTYD 155, Chibi-Robo 147,
+   Pokemon XD 149); a few third-party games stay at 48-88. The SDK finder (`tools/sdk_find.py`, `recipes/sdk_masters/`)
    records only what overrides need so far; extend it to the GX (and AX, ARQ, DVD, CARD)
    libraries, from games with decompilations (Melee, TTYD, Sunshine) to every SDK build by
    "same code" / "position", as it does today.
@@ -136,6 +150,12 @@ Plan:
    `GXCallDisplayList` sees one (by address and hash): then a cached native vertex/index buffer.
 4. **Command-port stores as native calls**: `tools/recomp.py` turns each store to the pipe into
    a call of a native vertex/command function: no command bytes written or decoded.
+   Measured first (Dec 10 2026, the program's sampler in Super Mario Sunshine and Brawl): the
+   game thread's command-port path (`mmio_write32`, `Gather`, `ToStream`) does not reach 0.1% of
+   its samples; the game thread mostly waits. Direct calls would also change the program's
+   interface to every game's library (a rebuild of all of them), for no measurable gain, so this
+   step waits. The cost of graphics is on the GPU thread (decoding the command stream, EFB
+   copies): steps 2 and 3 are where native graphics pay off.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
