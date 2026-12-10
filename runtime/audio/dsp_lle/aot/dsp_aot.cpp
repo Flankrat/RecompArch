@@ -17,6 +17,7 @@ extern const u32 Rom_Crc;
 extern const u16 Rom_Base;
 extern const u16 Rom_Size;
 bool Rom_Exec(Interpreter::Interpreter& I, SDSP& s);
+int Rom_Run(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end);
 
 bool g_enabled = false;
 
@@ -29,6 +30,7 @@ struct Entry
     Program p;
     FreeExecFn free = nullptr;
     const u16* words = nullptr;   // (a game library's: the words it was made from)
+    FreeRunFn freeRun = nullptr;
 };
 std::vector<Entry> s_programs;
 Entry s_iram{};                         // the one matching the instruction RAM now (none: both null)
@@ -67,6 +69,13 @@ void RegisterFree(const FreeProgram& p)
     s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words });
 }
 
+void RegisterFree2(const FreeProgram2& p2)
+{
+    std::lock_guard g(s_lock);
+    const FreeProgram& p = p2.p;
+    s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words, p2.run });
+}
+
 void ClearPrograms()
 {
     std::lock_guard g(s_lock);
@@ -92,6 +101,9 @@ void MakeView(SDSP& s)
     s_view.read_ifx = [](void* d, u16 a) { return static_cast<SDSP*>(d)->ReadIFX(a); };
     s_view.write_ifx = [](void* d, u16 a, u16 v) { static_cast<SDSP*>(d)->WriteIFX(a, v); };
     s_view.insn_size = [](u16 w) { return (u16)GetOpTemplate(w)->size; };
+    s_view.exceptions = &s.exceptions;
+    s_view.step_counter = s.StepCounterPtr();
+    s_view.code_flags = s.GetAnalyzer().CodeFlagsData();
 }
 }  // namespace
 
@@ -122,6 +134,25 @@ bool IramCovered()
 {
     std::lock_guard g(s_lock);
     return s_iram.p.exec || s_iram.free;
+}
+
+int RunSlow(Interpreter::Interpreter& I, SDSP& s, int budget)
+{
+    if (s.exceptions || budget <= 0) return 0;
+    int n = 0;
+    if (s.pc >= Rom_Base && s.pc - Rom_Base < Rom_Size)
+    {
+        if (s_romState == 0) s_romState = Crc(s.irom, Rom_Size) == Rom_Crc ? 1 : -1;
+        if (s_romState > 0) n = Rom_Run(I, s, budget, (u16)(Rom_Base + Rom_Size));
+    }
+    else if (s.pc >= s_iram.p.base && s.pc - s_iram.p.base < s_iram.p.size)
+    {
+        const u16 end = (u16)(s_iram.p.base + s_iram.p.size);   // (the part the game loaded)
+        if (s_iram.freeRun) n = s_iram.freeRun(&s_view, budget, end);
+        else if (s_iram.p.run) n = s_iram.p.run(I, s, budget, end);
+    }
+    s_compiled.fetch_add((uint64_t)n, std::memory_order_relaxed);
+    return n;
 }
 
 uint64_t CompiledSteps() { return s_compiled.load(); }

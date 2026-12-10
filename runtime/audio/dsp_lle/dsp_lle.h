@@ -31,4 +31,5 @@ void DSPLLE_Update(int cpuCycles);
 // of DSP::Aot::FreeProgram pointers ending with null; runtime/cpu/game_dll.cpp), replacing the
 // previous library's; null: none. Used while the instruction RAM holds the code each was made
 // from (aot/dsp_aot.h), in the fully native mode (or RECOMP_DSP_AOT=1).
-void DSPLLE_SetGamePrograms(const void* const* programs);
+// with2: the list is of DSP::Aot::FreeProgram2 (RecompGame_DspPrograms2)
+void DSPLLE_SetGamePrograms(const void* const* programs, bool with2);

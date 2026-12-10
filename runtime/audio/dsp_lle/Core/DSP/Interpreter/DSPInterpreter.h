@@ -39,6 +39,10 @@ public:
 
   void ApplyWriteBackLog();
 
+  // RecompArch: public for the DSP code recompiled ahead of time (aot/), which runs a loop's
+  // end as Step does
+  void HandleLoop();
+
   // All the opcode functions.
   void abs(UDSPInstruction opc);
   void add(UDSPInstruction opc);
@@ -193,8 +197,7 @@ private:
 
   bool CheckCondition(u8 condition) const;
 
-  // See: DspIntBranch.cpp
-  void HandleLoop();
+  // See: DspIntBranch.cpp (HandleLoop: public above, RecompArch)
 
   u16 IncrementAddressRegister(u16 reg) const;
   u16 DecrementAddressRegister(u16 reg) const;

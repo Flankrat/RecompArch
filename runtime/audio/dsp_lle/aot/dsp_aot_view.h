@@ -27,6 +27,10 @@ struct View
     u16 (*read_ifx)(void* sdsp, u16 address);           // SDSP::ReadIFX
     void (*write_ifx)(void* sdsp, u16 address, u16 v);  // SDSP::WriteIFX
     u16 (*insn_size)(u16 word);                         // GetOpTemplate(word)->size
+    // (for <name>_Run, stage 3: tools/dsp_recomp.py run_function)
+    u8* exceptions;                                     // SDSP::exceptions (pending)
+    u64* step_counter;                                  // SDSP's step counter
+    const u8* code_flags;                               // the analyzer's flags (loop ends)
 };
 
 // Runs the instruction at *v->pc (as Interpreter::Step's fetch and execute); false: not covered
@@ -42,5 +46,16 @@ struct FreeProgram
     u32 crc;
     FreeExecFn exec;
     const u16* words;   // the size words it was made from (a game's upload matches a prefix)
+};
+// Runs up to budget instructions in a row from *v->pc, each as one Interpreter::Step would
+// (stopping before one when an exception is pending, or at an address it doesn't cover or at
+// end): how many ran (tools/dsp_recomp.py run_function)
+using FreeRunFn = int (*)(View* v, int budget, u16 end);
+
+// The same with it (RecompGame_DspPrograms2; libraries from before it list FreeProgram only)
+struct FreeProgram2
+{
+    FreeProgram p;
+    FreeRunFn run;
 };
 }  // namespace DSP::Aot

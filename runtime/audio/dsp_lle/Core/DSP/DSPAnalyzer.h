@@ -83,6 +83,11 @@ public:
     return (GetCodeFlags(address) & CODE_CHECK_EXC) != 0;
   }
 
+  // RecompArch: the flags of every address, for the DSP code recompiled ahead of time
+  // (aot/dsp_aot_view.h): it checks a loop's end as Interpreter::Step does
+  [[nodiscard]] const u8* CodeFlagsData() const { return m_code_flags.data(); }
+  static constexpr u8 LOOP_END_FLAG = 8;   // (CODE_LOOP_END)
+
 private:
   enum CodeFlags : u8
   {

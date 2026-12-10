@@ -141,6 +141,73 @@ def rom_words():
     return [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
 
 
+def insn_body(word, pc, ops, ext, tmpl):
+    """(C++ statements running the instruction word at pc, as the interpreter's fetch and execute,
+    its size): the pc moves past the first word, the handlers run (a two-word instruction's
+    handler reads its second word itself)."""
+    op, x, size = decode(word, ops, ext, tmpl)
+    body = [f's.pc = 0x{(pc + 1) & 0xFFFF:04x};']
+    if x:
+        body.append(f'I.{x}(0x{word:04x});')
+    body.append(f'I.{op}(0x{word:04x});')
+    if x:
+        body.append('I.ApplyWriteBackLog();')
+    return ' '.join(body), size
+
+
+def run_function(words, base, name, freestanding, ops, ext, tmpl):
+    """Stage 3: <name>_Run, which runs up to budget instructions in a row, each exactly as one
+    Interpreter::Step (the step counter, the instruction, a loop's end by the analyzer's flags, as
+    Step checks it), going straight on to the next instruction's code when the pc is where the
+    instruction ended, and back to its dispatch after a jump. It stops before an instruction
+    when an exception is pending (Step's CheckExceptions takes it then), at the budget, or at an
+    address the program doesn't cover (end: the first word past what the game loaded), and
+    returns how many it ran. Every word gets an entry, as in <name>_Exec (code can jump to the
+    second word of a two-word instruction)."""
+    n = len(words)
+    end_hex = f'0x{(base + n) & 0xFFFF:04x}'
+    if freestanding:
+        out = [f'static int {name}_Run(View* v, int budget, u16 end)',
+               '{',
+               '  SDSP s(*v);',
+               '  DSPCore core(s);',
+               '  Interpreter::Interpreter I(core);',
+               '  const u8* flags = v->code_flags;',
+               '#define AOT_EXC (*v->exceptions)',
+               '#define AOT_STEP() (++*v->step_counter)']
+    else:
+        out = [f'int {name}_Run(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end)',
+               '{',
+               '  const u8* flags = s.GetAnalyzer().CodeFlagsData();',
+               '#define AOT_EXC (s.exceptions)',
+               '#define AOT_STEP() s.AdvanceStepCounter()']
+    out += ['  int done = 0;',
+            f'  if (end > {end_hex}) end = {end_hex};',
+            'dispatch:',
+            f'  if (s.pc < 0x{base:04x} || s.pc >= end) return done;',
+            '  switch (s.pc)',
+            '  {']
+    # (a zero word, NOP or padding, gets no entry: the interpreter runs it. The free ROM is 94% zero
+    # words, and a case for each made a function so big that clang-cl crashed building it)
+    covered = [a for a in range(n) if words[a] != 0]
+    out += [f'  case 0x{(base + a) & 0xFFFF:04x}: goto L{a:04x};' for a in covered]
+    out += ['  default: return done;', '  }']
+    for a in covered:
+        pc = (base + a) & 0xFFFF
+        body, size = insn_body(words[a], pc, ops, ext, tmpl)
+        nxt = a + size
+        out.append(f'L{a:04x}:')
+        out.append(f'  if (done >= budget || AOT_EXC) return done;')
+        out.append(f'  AOT_STEP(); {body}')
+        out.append('  if (flags[(u16)(s.pc - 1)] & 0x08) I.HandleLoop();   // (the analyzer\'s CODE_LOOP_END)')
+        out.append('  done++;')
+        if nxt < n and words[nxt] != 0:
+            out.append(f'  if (s.pc == 0x{(base + nxt) & 0xFFFF:04x} && s.pc < end) goto L{nxt:04x};')
+        out.append('  goto dispatch;')
+    out += ['#undef AOT_EXC', '#undef AOT_STEP', '}']
+    return out
+
+
 def generate(words, base, name, freestanding=False):
     """The C++ for one program (see the module text). freestanding: for a game's library (built
     without the C++ library): the handlers come from aot/dll_shim and work on the program's DSP
@@ -191,11 +258,12 @@ def generate(words, base, name, freestanding=False):
         body.append(f'I.{op}(0x{inst:04x});')
         if x:
             body.append('I.ApplyWriteBackLog();')
-        out.append(f'  case 0x{pc:04x}: {" ".join(body)} return true;')
+        if inst != 0:   # (a zero word, NOP or padding, gets no case: run_function)
+            out.append(f'  case 0x{pc:04x}: {" ".join(body)} return true;')
         # the second word of a two-word instruction can be jumped to as well (it is decoded
         # as an instruction of its own then, as the interpreter would)
         for k in range(1, size):
-            if a + k < len(words):
+            if a + k < len(words) and words[a + k] != 0:
                 i2 = words[a + k]
                 op2, x2, _ = decode(i2, ops, ext, tmpl)
                 b2 = [f's.pc = 0x{(pc + k + 1) & 0xFFFF:04x};']
@@ -206,7 +274,8 @@ def generate(words, base, name, freestanding=False):
                     b2.append('I.ApplyWriteBackLog();')
                 out.append(f'  case 0x{pc + k:04x}: {" ".join(b2)} return true;')
         a += size
-    out += ['  default: return false;', '  }', '}']
+    out += ['  default: return false;', '  }', '}', '']
+    out += run_function(words, base, name, freestanding, ops, ext, tmpl)
     if freestanding:
         # (the words it was made from: the program matches the part a game uploads against them)
         out.append(f'static const u16 {name}_Words[{len(words)}] = {{')
@@ -214,7 +283,8 @@ def generate(words, base, name, freestanding=False):
             out.append('  ' + ', '.join(f'0x{w:04x}' for w in words[k:k + 16]) + ',')
         out.append('};')
         out += [f'extern const FreeProgram {name}_Program = {{"{name}", 0x{base:04x}, {len(words)}, 0x{crc:08x}u, '
-                f'&{name}_Exec, {name}_Words}};']
+                f'&{name}_Exec, {name}_Words}};',
+                f'extern const FreeProgram2 {name}_Program2 = {{{name}_Program, &{name}_Run}};']
     out += ['}  // namespace DSP::Aot', '']
     return '\n'.join(out), crc
 

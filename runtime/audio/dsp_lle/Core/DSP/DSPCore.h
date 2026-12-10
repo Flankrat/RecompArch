@@ -160,6 +160,7 @@ struct SDSP
 
   // Advances the step counter used for debugging purposes.
   void AdvanceStepCounter() { ++m_step_counter; }
+  u64* StepCounterPtr() { return &m_step_counter; }   // (RecompArch: aot/dsp_aot_view.h)
 
   // Sets the calculated IRAM CRC for debugging purposes.
   void SetIRAMCRC(u32 crc) { m_iram_crc = crc; }

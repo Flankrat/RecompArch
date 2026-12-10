@@ -210,10 +210,19 @@ int Interpreter::RunCycles(int cycles)
     }
 
     // Now, lets run some more without idle skipping.
-    for (int i = 0; i < 200; i++)
+    // (RecompArch: as many of these steps as the recompiled code covers run there in a row,
+    // aot/dsp_aot.h Aot::Run, each exactly as one Step; the others as before)
+    for (int i = 0; i < 200;)
     {
-      Step();
-      cycles--;
+      const int left = 200 - i < cycles ? 200 - i : cycles;
+      int n = Aot::Run(*this, state, left);
+      if (n == 0)
+      {
+        Step();
+        n = 1;
+      }
+      i += n;
+      cycles -= n;
       if (cycles <= 0)
         return 0;
       // We don't bother directly supporting pause - if the main emu pauses,

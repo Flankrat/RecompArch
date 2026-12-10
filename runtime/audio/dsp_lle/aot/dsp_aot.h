@@ -23,6 +23,9 @@ namespace Aot
 {
 // Runs the instruction at s.pc (as Interpreter::Step's fetch and execute); false: not covered
 using ExecFn = bool (*)(Interpreter::Interpreter& I, SDSP& s);
+// Runs up to budget instructions in a row, each as one Step (stage 3; aot/dsp_aot_view.h
+// FreeRunFn): how many ran
+using RunFn = int (*)(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end);
 
 struct Program
 {
@@ -31,6 +34,7 @@ struct Program
     uint16_t size;    // in words
     uint32_t crc;     // CRC-32 of those words as big-endian bytes
     ExecFn exec;
+    RunFn run = nullptr;
 };
 
 extern bool g_enabled;
@@ -42,6 +46,8 @@ void Register(const Program& p);
 // A recompiled microcode from a game's code library (tools/dsp_recomp.py --freestanding): the same,
 // run on the DSP's state through a View (aot/dsp_aot_view.h).
 void RegisterFree(const FreeProgram& p);
+// The same with its Run (stage 3: a library made with it lists FreeProgram2)
+void RegisterFree2(const FreeProgram2& p);
 // Forgets every registered program (another game's library is loaded; tests)
 void ClearPrograms();
 // Code was loaded into instruction RAM (DSP DMA of code, DSPHost CodeLoadedAt): words words at
@@ -57,6 +63,13 @@ uint64_t CompiledSteps();
 uint64_t InterpretedSteps();
 
 bool ExecSlow(Interpreter::Interpreter& I, SDSP& s);
+int RunSlow(Interpreter::Interpreter& I, SDSP& s, int budget);
+// Up to budget Steps in a row through the recompiled code covering s.pc (Interpreter::RunCycles):
+// how many ran; 0: none (the mode is off, the code isn't covered, or an exception is pending)
+inline int Run(Interpreter::Interpreter& I, SDSP& s, int budget)
+{
+    return g_enabled ? RunSlow(I, s, budget) : 0;
+}
 // The hook in Interpreter::Step: cheap when the mode is off.
 inline bool Exec(Interpreter::Interpreter& I, SDSP& s)
 {

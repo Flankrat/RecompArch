@@ -328,7 +328,10 @@ void SDSP::DoDMA()
                   "DMA ERROR: PC: {:04x}, Control: {:04x}, Address: {:08x}, DSP Address: {:04x}, "
                   "Size: {:04x}",
                   pc, ctl, addr, dsp_addr, len);
-    std::exit(0);
+    // (RecompArch: the DMA is left out instead of Dolphin's std::exit(0), which ended the whole
+    // program, a game included, without a word; the toolbox's differential test hit it from
+    // random states)
+    return;
   }
 #if defined(_DEBUG) || defined(DEBUGFAST)
   DEBUG_LOG_FMT(

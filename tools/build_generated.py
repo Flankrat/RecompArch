@@ -238,8 +238,20 @@ def dsp_microcode(present, gen):
              'namespace DSP::Aot',
              '{']
     lines += [f'extern const FreeProgram {n}_Program;' for n in names]
+    lines += [f'extern const FreeProgram2 {n}_Program2;' for n in names]
     lines += ['}', '',
               'static const void* const kPrograms[] = {' + ''.join(f'&DSP::Aot::{n}_Program, ' for n in names) + 'nullptr};',
+              '// (with their runs of steps: aot/dsp_aot_view.h FreeProgram2)',
+              'static const void* const kPrograms2[] = {' + ''.join(f'&DSP::Aot::{n}_Program2, ' for n in names) + 'nullptr};',
+              '',
+              '#ifdef _WIN32',
+              'extern "C" __declspec(dllexport) const void* const* RecompGame_DspPrograms2()',
+              '#else',
+              'extern "C" __attribute__((visibility("default"))) const void* const* RecompGame_DspPrograms2()',
+              '#endif',
+              '{',
+              '    return kPrograms2;',
+              '}',
               '',
               '#ifdef _WIN32',
               'extern "C" __declspec(dllexport) const void* const* RecompGame_DspPrograms()',

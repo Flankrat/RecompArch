@@ -131,11 +131,13 @@ void CodeLoadedAt(DSPCore& dsp, u16 iram_word, u32 words)
 u64 TimeBase() { return Timebase_Now(); }
 }   // namespace DSP::Host
 
-void DSPLLE_SetGamePrograms(const void* const* programs)
+void DSPLLE_SetGamePrograms(const void* const* programs, bool with2)
 {
     DSP::Aot::ClearPrograms();
     int n = 0;
-    for (; programs && programs[n]; n++) DSP::Aot::RegisterFree(*static_cast<const DSP::Aot::FreeProgram*>(programs[n]));
+    for (; programs && programs[n]; n++)
+        if (with2) DSP::Aot::RegisterFree2(*static_cast<const DSP::Aot::FreeProgram2*>(programs[n]));
+        else DSP::Aot::RegisterFree(*static_cast<const DSP::Aot::FreeProgram*>(programs[n]));
     if (n) LOG_INFO("DSP: the game's code library has {} recompiled microcode{}", n, n == 1 ? "" : "s");
 }
 
