@@ -1,0 +1,135 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Self-suspended threads and early resumes: a title that parks a
+worker with NtSuspendThread(-2) and wakes it with NtResumeThread lost the wake when the
+host ran the waker before the worker had parked (Win32 ResumeThread on a running thread
+does nothing), and the worker then stayed parked for good: Sonic Riders' loading screens
+never ended. A self-suspend now parks on a per-thread semaphore, and a resume that finds
+the thread not yet parked keeps the wake for its next park, but only when the thread
+outranks the waker (on the Xbox's one CPU it would already have parked by then); a wake
+for a busy thread of equal or lower priority is lost, as on the hardware, which Sonic
+Riders' decompressor relies on.
+diff --git a/src/kernel/kernel_thread.c b/src/kernel/kernel_thread.c
+index e92e47c..3c41bfe 100644
+--- a/src/kernel/kernel_thread.c
++++ b/src/kernel/kernel_thread.c
+@@ -356,12 +356,82 @@ NTSTATUS __stdcall xbox_NtDuplicateObject(
+     return STATUS_SUCCESS;
+ }
+ 
++/*
++ * A thread that suspends itself (NtSuspendThread(-2), the current-thread
++ * handle) parks on a semaphore of its own here, and a resume that arrives
++ * before it has parked is kept instead of lost. (RecompArch patch)
++ *
++ * Titles park worker threads this way and wake them with NtResumeThread:
++ * Sonic Riders' file loader and decompressor threads. On the Xbox the one
++ * CPU and strict priorities make the worker reach its park before anyone
++ * resumes it. On a host, even pinned to one core, the host scheduler can
++ * run the resumer first; Win32 ResumeThread on a thread that isn't
++ * suspended does nothing, the worker then parks for good, and loading never
++ * ends (the first loading screen, or a race's, stayed black at 60 fps).
++ *
++ * Threads suspended by another thread, or created suspended, still use
++ * SuspendThread/ResumeThread: a resume tries the host first, and only when
++ * the host says the thread wasn't suspended does it wake a parked thread or
++ * keep the wake for its next self-park.
++ */
++#define PARK_SLOTS 128
++static struct { DWORD tid; HANDLE sem; int parked; LONG pending; } s_park[PARK_SLOTS];
++static SRWLOCK s_park_lock = SRWLOCK_INIT;
++
++/* The slot of a thread id, made when asked (under s_park_lock); -1 when full.
++ * (Slots aren't freed when a thread ends: 128 covers a title's threads, and a
++ * reused id only inherits a wake nobody used.) */
++static int park_slot(DWORD tid, int make)
++{
++    int i, free_i = -1;
++    for (i = 0; i < PARK_SLOTS; i++) {
++        if (s_park[i].tid == tid) return i;
++        if (!s_park[i].tid && free_i < 0) free_i = i;
++    }
++    if (!make || free_i < 0) return -1;
++    s_park[free_i].tid = tid;
++    s_park[free_i].parked = 0;
++    s_park[free_i].pending = 0;
++    if (!s_park[free_i].sem)
++        s_park[free_i].sem = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
++    return free_i;
++}
++
++static int is_current_thread(HANDLE h)
++{
++    return h == (HANDLE)(LONG_PTR)-2 || GetThreadId(h) == GetCurrentThreadId();
++}
++
+ NTSTATUS __stdcall xbox_NtSuspendThread(
+     HANDLE ThreadHandle,
+     PULONG PreviousSuspendCount)
+ {
+     DWORD prev;
+ 
++    if (is_current_thread(ThreadHandle)) {
++        int s;
++        HANDLE sem = NULL;
++        AcquireSRWLockExclusive(&s_park_lock);
++        s = park_slot(GetCurrentThreadId(), 1);
++        if (s >= 0) {
++            if (s_park[s].pending > 0) {
++                s_park[s].pending--;          /* woken before parking: go on */
++            } else {
++                s_park[s].parked = 1;
++                sem = s_park[s].sem;
++            }
++        }
++        ReleaseSRWLockExclusive(&s_park_lock);
++        if (s >= 0) {
++            if (sem)
++                WaitForSingleObject(sem, INFINITE);
++            if (PreviousSuspendCount)
++                *PreviousSuspendCount = 0;
++            return STATUS_SUCCESS;
++        }
++        /* (no slot left: the host's own suspend, as before) */
++    }
++
+     /*
+      * SuspendThread returns the previous suspend count, or (DWORD)-1 on
+      * failure. The Xbox call reports that count through an out-parameter, so
+@@ -391,12 +461,37 @@ NTSTATUS __stdcall xbox_NtResumeThread(
+     DWORD prev;
+ 
+     /* Mirror of NtSuspendThread: (DWORD)-1 is failure, not a count. */
++    AcquireSRWLockExclusive(&s_park_lock);
+     prev = ResumeThread(ThreadHandle);
+     if (prev == (DWORD)-1) {
++        ReleaseSRWLockExclusive(&s_park_lock);
+         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_THREAD,
+             "NtResumeThread: ResumeThread failed (error %u)", GetLastError());
+         return STATUS_UNSUCCESSFUL;
+     }
++    if (prev == 0) {
++        /* not suspended by the host: wake its self-park, or keep the wake
++         * for when it parks (see xbox_NtSuspendThread) */
++        int s = park_slot(GetThreadId(ThreadHandle), 1);
++        if (s >= 0) {
++            if (s_park[s].parked) {
++                s_park[s].parked = 0;
++                ReleaseSemaphore(s_park[s].sem, 1, NULL);
++                prev = 1;                     /* it was suspended, by itself */
++            } else if (GetThreadPriority(ThreadHandle) > GetThreadPriority(GetCurrentThread())) {
++                /* Only a thread that outranks the waker: on the Xbox's one CPU
++                 * a higher-priority thread that hasn't parked yet would still
++                 * be running, so the waker couldn't be here yet -- this wake is
++                 * one the hardware would have delivered to the parked thread.
++                 * A resume of an equal or lower one that is busy is lost there
++                 * too, and titles count on that: Sonic Riders kicks its busy
++                 * decompressor, and keeping that wake ran it on data not yet
++                 * read (a crash in 0x000324FB). */
++                s_park[s].pending++;
++            }
++        }
++    }
++    ReleaseSRWLockExclusive(&s_park_lock);
+ 
+     if (PreviousSuspendCount)
+         *PreviousSuspendCount = (ULONG)prev;
