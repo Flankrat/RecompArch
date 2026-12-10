@@ -246,13 +246,17 @@ PPC_OVERRIDE(OSInitContext)
 
 // OSEnableInterrupts: when called with no current thread we are in the scheduler's
 // idle loop -- block the host thread until something can wake the guest.
+static uint32_t s_idleLr = 0;   // where SelectThread's idle loop called OSEnableInterrupts from (ppc_check_irq)
 PPC_OVERRIDE(OSEnableInterrupts)
 {
     // Not inside an interrupt handler, though: one that arrived in the idle loop also runs
     // with no current thread, and MusyX's audio handler (Batman: Dark Tomorrow) turns
     // interrupts back on in the middle of its work; it must carry on, not sleep.
     if (Read32(ADDR_OS_CURRENT_THREAD) == 0 && g_curThread->irqDepth == 0)
+    {
+        s_idleLr = ctx.lr;
         Sched_IdleWait();
+    }
     PPC_ORIGINAL(OSEnableInterrupts);
 }
 
@@ -1062,6 +1066,7 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
     g_lastIrqCheckTb.store(Timebase_Now(), std::memory_order_relaxed);
     Cpu_PauseIfRequested();
     uint32_t taken = 0;   // interrupts delivered in this call: a stuck one shows as a storm
+    bool delivered = false;   // an exception was taken in this call (the idle loop below)
     for (;;)
     {
         if (++taken == 100000)
@@ -1087,6 +1092,7 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
         if (HW_PIInterruptPending())
         {
             TakeException(ctx, base, EXC_EXTERNAL);
+            delivered = true;
             continue;
         }
         if (Dec_Expired())
@@ -1099,11 +1105,43 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
                 LOG_WARN("decrementer: {} exceptions so far; last set to {:08x} from {:08x}", decs, g_lastDecWrite,
                          g_lastDecWriteLr);
             TakeException(ctx, base, EXC_DECREMENTER);
+            delivered = true;
             continue;
         }
         // Wii Remote connections reach the game from here, like the Bluetooth stack's alarm
         // (input/wpad_hle.cpp; nothing to do before WPADInit or on a GameCube)
         WPAD_PollConnections(ctx, base);
+        // The OS's idle loop (no current thread, not inside a handler): SelectThread spins on
+        // "while (RunQueueBits == 0);" with interrupts on, and only an interrupt can make a
+        // thread ready (the game's threads all run on this host thread). OSEnableInterrupts'
+        // override sleeps before that loop, but an interrupt that readies no thread left it
+        // spinning on a host core until the next one that did. With the DSP at the instruction
+        // level its event every 26 us kept bringing it here, and the idle loop took 73% of
+        // the game thread (Super Mario Sunshine, Dec 10 2026): sleep again instead, until
+        // the next interrupt (Sched_IdleWait runs due events and skips idle time as Dolphin)
+        // (the idle loop itself: it calls nothing, so the link register is still where its
+        // OSEnableInterrupts call returned to. Code before the OS has a thread, which also runs
+        // with none current, must go on: Super Mario Sunshine never got past its boot)
+        // An interrupt delivered here may have readied a thread: the loop must see it (it leaves
+        // and SelectThread switches to it), so the game goes on first, and comes straight back
+        // (the flag) to sleep if the loop is still idle.
+        static const bool noIdleSleep = getenv("RECOMP_NO_IDLE_LOOP_SLEEP") != nullptr;   // (test aid)
+        if (!noIdleSleep && Read32(ADDR_OS_CURRENT_THREAD) == 0 && g_curThread->irqDepth == 0 && !g_diffThread && s_idleLr &&
+            ctx.lr == s_idleLr && !s_byContext.empty())
+        {
+            if (delivered)
+            {
+                g_ppcIrqPending = 1;
+                return;
+            }
+            Sched_IdleWait();
+            Cpu_PauseIfRequested();
+            if (g_ppcIrqPending)
+            {
+                taken = 0;
+                continue;   // deliver it
+            }
+        }
         return;
     }
 }
