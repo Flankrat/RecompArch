@@ -155,6 +155,20 @@ def insn_body(word, pc, ops, ext, tmpl):
     return ' '.join(body), size
 
 
+# (DSPAnalyzer: the instructions after which Dolphin's JIT looks for exceptions, the loads and stores
+# and every extended instruction: the only DSP instructions that can raise one, by reading or
+# writing the accelerator's registers. The other source, the CPU's external interrupt, is set
+# between runs: dsp_lle.cpp's RunCycles loop)
+EXC_OPCODES = (0x00c0, 0x00e0, 0x1600, 0x1800, 0x1880, 0x1900, 0x1980, 0x1a00, 0x1a80,
+               0x1b00, 0x1b80, 0x2000, 0x2800, 0x2c00)
+
+
+def may_raise(inst, tmpl):
+    """Whether the instruction can raise a DSP exception (DSPAnalyzer's CODE_CHECK_EXC rule)."""
+    t = first(tmpl, inst)
+    return bool(t) and (t[1] in EXC_OPCODES or t[4])
+
+
 def run_function(words, base, name, freestanding, ops, ext, tmpl):
     """Stage 3: <name>_Run, which runs up to budget instructions in a row, each exactly as one
     Interpreter::Step (the step counter, the instruction, a loop's end by the analyzer's flags, as
@@ -174,37 +188,49 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
                '  Interpreter::Interpreter I(core);',
                '  const u8* flags = v->code_flags;',
                '#define AOT_EXC (*v->exceptions)',
-               '#define AOT_STEP() (++*v->step_counter)']
+               '#define AOT_RET() do { *v->step_counter += done; return done; } while (0)']
     else:
         out = [f'int {name}_Run(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end)',
                '{',
                '  const u8* flags = s.GetAnalyzer().CodeFlagsData();',
                '#define AOT_EXC (s.exceptions)',
-               '#define AOT_STEP() s.AdvanceStepCounter()']
+               '#define AOT_RET() do { *s.StepCounterPtr() += done; return done; } while (0)']
     out += ['  int done = 0;',
             f'  if (end > {end_hex}) end = {end_hex};',
             'dispatch:',
-            f'  if (s.pc < 0x{base:04x} || s.pc >= end) return done;',
+            f'  if (s.pc < 0x{base:04x} || s.pc >= end || AOT_EXC) AOT_RET();',
             '  switch (s.pc)',
             '  {']
     # (a zero word, NOP or padding, gets no entry: the interpreter runs it. The free ROM is 94% zero
     # words, and a case for each made a function so big that clang-cl crashed building it)
     covered = [a for a in range(n) if words[a] != 0]
+    # (an exception pending before an instruction was raised by the one before it, which then went
+    # on to its next word: only there is it looked for, and at dispatch (after jumps and a loop's
+    # end), which every other way in passes. Interpreter::Step looks before every instruction, and
+    # the run stops at the same place it would: a pending exception can only appear there)
+    check_exc = set()
+    for a in covered:
+        if may_raise(words[a], tmpl):
+            check_exc.add(a + first(tmpl, words[a])[3])
     out += [f'  case 0x{(base + a) & 0xFFFF:04x}: goto L{a:04x};' for a in covered]
-    out += ['  default: return done;', '  }']
+    out += ['  default: AOT_RET();', '  }']
+    # (the step counter, which only Dolphin's save states read, is added once per run: AOT_RET)
     for a in covered:
         pc = (base + a) & 0xFFFF
         body, size = insn_body(words[a], pc, ops, ext, tmpl)
         nxt = a + size
         out.append(f'L{a:04x}:')
-        out.append(f'  if (done >= budget || AOT_EXC) return done;')
-        out.append(f'  AOT_STEP(); {body}')
-        out.append('  if (flags[(u16)(s.pc - 1)] & 0x08) I.HandleLoop();   // (the analyzer\'s CODE_LOOP_END)')
+        out.append(f'  if (done >= budget{" || AOT_EXC" if a in check_exc else ""}) AOT_RET();')
+        out.append(f'  {body}')
+        # (Step: HandleLoop where the analyzer marks a loop's end, which does something only when
+        # the loop address is pc - 1 and the counter isn't 0: those compared first, the same result)
+        out.append('  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) '
+                   'I.HandleLoop();')
         out.append('  done++;')
         if nxt < n and words[nxt] != 0:
             out.append(f'  if (s.pc == 0x{(base + nxt) & 0xFFFF:04x} && s.pc < end) goto L{nxt:04x};')
         out.append('  goto dispatch;')
-    out += ['#undef AOT_EXC', '#undef AOT_STEP', '}']
+    out += ['#undef AOT_EXC', '#undef AOT_RET', '}']
     return out
 
 
