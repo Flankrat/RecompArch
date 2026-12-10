@@ -141,15 +141,18 @@ def rom_words():
     return [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
 
 
-def insn_body(word, pc, ops, ext, tmpl):
+def insn_body(word, pc, ops, ext, tmpl, inline=False):
     """(C++ statements running the instruction word at pc, as the interpreter's fetch and execute,
     its size): the pc moves past the first word, the handlers run (a two-word instruction's
-    handler reads its second word itself)."""
+    handler reads its second word itself). inline: each handler call is inlined (AOT_INL), so the
+    compiler sees the instruction word as a constant and folds its decoding away: the register
+    numbers, immediates and condition codes are filled in, as a JIT would (stage 3's runs)."""
     op, x, size = decode(word, ops, ext, tmpl)
+    inl = 'AOT_INL ' if inline else ''
     body = [f's.pc = 0x{(pc + 1) & 0xFFFF:04x};']
     if x:
-        body.append(f'I.{x}(0x{word:04x});')
-    body.append(f'I.{op}(0x{word:04x});')
+        body.append(f'{inl}I.{x}(0x{word:04x});')
+    body.append(f'{inl}I.{op}(0x{word:04x});')
     if x:
         body.append('I.ApplyWriteBackLog();')
     return ' '.join(body), size
@@ -217,7 +220,7 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
     # (the step counter, which only Dolphin's save states read, is added once per run: AOT_RET)
     for a in covered:
         pc = (base + a) & 0xFFFF
-        body, size = insn_body(words[a], pc, ops, ext, tmpl)
+        body, size = insn_body(words[a], pc, ops, ext, tmpl, inline=True)
         nxt = a + size
         out.append(f'L{a:04x}:')
         out.append(f'  if (done >= budget{" || AOT_EXC" if a in check_exc else ""}) AOT_RET();')
@@ -269,6 +272,15 @@ def generate(words, base, name, freestanding=False):
                 '',
                 f'bool {name}_Exec(Interpreter::Interpreter& I, SDSP& s)',
                 '{']
+    # (clang's statement attribute: inline this call whatever its size heuristics say. Without it
+    # clang called the handlers out of line with the instruction word, decoding it at run time
+    # again (Dec 10 2026: 8,082 calls in Sunshine's microcode), which made the runs no faster than
+    # the interpreter's own dispatch. GCC and MSVC: their usual inlining)
+    out += ['#if defined(__clang__)',
+            '#define AOT_INL [[clang::always_inline]]',
+            '#else',
+            '#define AOT_INL',
+            '#endif']
     out += ['  switch (s.pc)',
             '  {']
     a = 0
