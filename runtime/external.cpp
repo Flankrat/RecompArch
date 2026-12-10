@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -95,8 +97,50 @@ namespace
 // RECOMP_BRIDGE_TEST="<buttons hex>:<lx>:<ly>:<lt>": port 1 holds this instead of what the
 // controllers do, the other ports are empty, and the rumble the game sends back is logged
 // (tools: the cores' self-tests read it back). Not for players.
+// RECOMP_BRIDGE_SCRIPT=<file>: port 1 follows a timeline instead, for driving a game through
+// its menus in a test run: each line "<ms> <buttons hex> [<lx> <ly> <lt>]" sets port 1 from
+// that many milliseconds after the bridge started until the next line ("0 0" releases all;
+// blank lines and "#" comments are skipped). XInput button bits: 0x10 Start, 0x1000 A, 0x2000 B.
+struct ScriptStep { long long ms; unsigned buttons; int lx, ly, lt; };
+bool ScriptPad(int port, XboxPadState& s)
+{
+    static const char* path = getenv("RECOMP_BRIDGE_SCRIPT");
+    if (!path) return false;
+    static std::vector<ScriptStep> steps = [] {
+        std::vector<ScriptStep> v;
+        if (FILE* f = fopen(path, "r"))
+        {
+            char line[256];
+            while (fgets(line, sizeof(line), f))
+            {
+                ScriptStep st{};
+                if (line[0] == '#') continue;
+                if (sscanf(line, "%lld %x %d %d %d", &st.ms, &st.buttons, &st.lx, &st.ly, &st.lt) >= 2) v.push_back(st);
+            }
+            fclose(f);
+        }
+        LOG_INFO("pad bridge test script {}: {} steps", path, v.size());
+        return v;
+    }();
+    static const auto start = std::chrono::steady_clock::now();
+    s = XboxPadState{};
+    if (port != 0) return true;
+    long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    s.connected = true;
+    for (const ScriptStep& st : steps)
+    {
+        if (st.ms > now) break;
+        s.buttons = (uint16_t)st.buttons;
+        s.lx = (int16_t)st.lx;
+        s.ly = (int16_t)st.ly;
+        s.lt = (uint8_t)st.lt;
+    }
+    return true;
+}
+
 bool TestPad(int port, XboxPadState& s)
 {
+    if (ScriptPad(port, s)) return true;
     const char* t = getenv("RECOMP_BRIDGE_TEST");
     if (!t) return false;
     s = XboxPadState{};

@@ -1,0 +1,226 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. Software rasteriser stencil: the stencil registers were mirrored
+for a back end but the software rasteriser ignored them, so a shadow volume's darkening pass
+covered the volume's whole screen box (Sonic Riders: a dark slab under every board). Adds an
+8-bit stencil plane beside each depth buffer (Z24S8 only; Z16 has no stencil), the
+CLEAR_SURFACE stencil clear (bit 0x2, low byte of ZSTENCIL_CLEAR_VALUE), the stencil test
+(SET_STENCIL_FUNC/REF/FUNC_MASK) before the depth test, the fail/zfail/zpass ops under
+SET_STENCIL_MASK, and face culling for stencil draws only (shadow volumes count front faces up
+and back faces down in two passes, which cancels out if both faces draw both times). Strips
+drawn with stencil on get the hardware's alternating winding so culling sees the right side.
+RECOMP_STENCIL_TRACE logs the first 24 stencil draws' state.
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 6b70ebe..c0eae06 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2290,7 +2290,9 @@ static void raster_indexed(uint32_t i0, uint32_t i1, uint32_t i2, uint32_t argb)
+  * the title does reads it back, so a float buffer per zeta offset is enough. */
+ #define NV_ZBUF_W 1280   /* 640x480 at 2x2 anti-aliasing */
+ #define NV_ZBUF_H 1024
+-static struct { uint32_t offset; float *z; } s_zbufs[4];
++/* s: the 8-bit stencil plane that goes with each depth buffer (Z24S8's
++ * low byte), kept apart from the float depth. (RecompArch patch) */
++static struct { uint32_t offset; float *z; uint8_t *s; } s_zbufs[4];
+ static int s_ftrace;            /* frame trace: 0 idle, 2 tracing, 3 done */
+ static int s_zbuf_next;
+ 
+@@ -2315,14 +2317,75 @@ static float *zbuf_current(int create)
+     i = s_zbuf_next++ & 3;
+     if (!s_zbufs[i].z)
+         s_zbufs[i].z = (float *)malloc(sizeof(float) * NV_ZBUF_W * NV_ZBUF_H);
+-    if (!s_zbufs[i].z)
++    if (!s_zbufs[i].s)
++        s_zbufs[i].s = (uint8_t *)malloc((size_t)NV_ZBUF_W * NV_ZBUF_H);
++    if (!s_zbufs[i].z || !s_zbufs[i].s)
+         return NULL;
+     s_zbufs[i].offset = s_gpu.zeta_offset;
+     for (k = 0; k < (size_t)NV_ZBUF_W * NV_ZBUF_H; k++)
+         s_zbufs[i].z[k] = 3.4e38f;
++    memset(s_zbufs[i].s, 0, (size_t)NV_ZBUF_W * NV_ZBUF_H);
+     return s_zbufs[i].z;
+ }
+ 
++/* The stencil plane of the current zeta surface, made with its depth buffer.
++ * Only Z24S8 has stencil bits; with Z16 the stencil test is off, as on the
++ * NV2A, so this returns NULL. (RecompArch patch) */
++static uint8_t *sbuf_current(int create)
++{
++    int i;
++
++    if (((s_gpu.format >> 4) & 0xF) != 2 || !zbuf_current(create))
++        return NULL;
++    for (i = 0; i < 4; i++)
++        if (s_zbufs[i].z && s_zbufs[i].offset == s_gpu.zeta_offset)
++            return s_zbufs[i].s;
++    return NULL;
++}
++
++/* CLEAR_SURFACE bit 0x2: stencil to the low byte of ZSTENCIL_CLEAR_VALUE. */
++static void sbuf_clear(void)
++{
++    uint8_t *sp = sbuf_current(1);
++    if (sp)
++        memset(sp, (int)(s_gpu.zstencil_clear & 0xFF), (size_t)NV_ZBUF_W * NV_ZBUF_H);
++}
++
++/* Stencil test: (ref & mask) against (stored & mask), GL compare enums. */
++static int stencil_pass(uint8_t stored)
++{
++    uint32_t m = s_reg[0x036C / 4] & 0xFF;
++    uint32_t r = s_reg[0x0368 / 4] & m, v = stored & m;
++    switch (s_reg[0x0364 / 4]) {
++    case 0x200: return 0;                         /* NEVER    */
++    case 0x201: return r <  v;                    /* LESS     */
++    case 0x202: return r == v;                    /* EQUAL    */
++    case 0x203: return r <= v;                    /* LEQUAL   */
++    case 0x204: return r >  v;                    /* GREATER  */
++    case 0x205: return r != v;                    /* NOTEQUAL */
++    case 0x206: return r >= v;                    /* GEQUAL   */
++    default:    return 1;                         /* ALWAYS   */
++    }
++}
++
++/* Applies stencil op `op` (SET_STENCIL_OP_* register value, GL enums) to
++ * *sp, writing only the bits in SET_STENCIL_MASK. */
++static void stencil_op(uint8_t *sp, uint32_t op)
++{
++    uint32_t v = *sp, n, wm = s_reg[0x0360 / 4] & 0xFF;
++    switch (op) {
++    case 0x0000: n = 0; break;                                   /* ZERO      */
++    case 0x1E01: n = s_reg[0x0368 / 4] & 0xFF; break;            /* REPLACE   */
++    case 0x1E02: n = v < 255 ? v + 1 : 255; break;               /* INCR      */
++    case 0x1E03: n = v > 0 ? v - 1 : 0; break;                   /* DECR      */
++    case 0x150A: n = ~v & 0xFF; break;                           /* INVERT    */
++    case 0x8507: n = (v + 1) & 0xFF; break;                      /* INCR_WRAP */
++    case 0x8508: n = (v - 1) & 0xFF; break;                      /* DECR_WRAP */
++    default:     return;                                         /* KEEP      */
++    }
++    *sp = (uint8_t)((v & ~wm) | (n & wm));
++}
++
+ static void zbuf_clear(void)
+ {
+     float *z = zbuf_current(1), v = zclear_value();
+@@ -2599,6 +2662,7 @@ typedef struct {
+     float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4], inv_area;
+     float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
+     float *zb;
++    uint8_t *sb;                     /* stencil plane when the test is on */
+     int minx, maxx, miny, maxy, use_rc, textured;
+ } XfTri;
+ 
+@@ -2669,10 +2733,25 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+             {
+                 float *zp = T->zb ? &T->zb[(size_t)y * NV_ZBUF_W + x] : NULL;
+                 int shade = (s_gpu.color_mask & 0x01010101u) || s_gpu.alpha_test;
++                uint8_t *sp = T->sb ? &T->sb[(size_t)y * NV_ZBUF_W + x] : NULL;
++                /* Stencil test first, as on the NV2A: a failing pixel takes
++                 * the fail op and draws nothing. Shadow volumes count their
++                 * front and back faces into stencil with colour off, then a
++                 * quad darkens only where the count is non-zero; without
++                 * this the darkening covered the volume's whole screen box
++                 * (Sonic Riders: a dark slab under every board). The ops run
++                 * before the alpha test, a simplification: shadow volumes
++                 * don't alpha-test. (RecompArch patch) */
++                if (sp && !stencil_pass(*sp)) {
++                    stencil_op(sp, s_reg[0x0370 / 4]);
++                    continue;
++                }
+                 /* Depth test, then shade, then alpha test, and only then the
+                  * depth write: an alpha-tested texel that is cut away must
+                  * not leave its depth behind (foliage, fences). */
+                 if (zp && s_gpu.depth_test && !depth_pass(z, *zp)) {
++                    if (sp)
++                        stencil_op(sp, s_reg[0x0374 / 4]);   /* ZFAIL */
+                     cnt->depth_fail++;
+                     continue;
+                 }
+@@ -2750,6 +2829,8 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+                 }
+                 if (zp && s_gpu.depth_mask)
+                     *zp = z;
++                if (sp)
++                    stencil_op(sp, s_reg[0x0378 / 4]);       /* ZPASS */
+                 if (s_gpu.zpass_enable)
+                     cnt->zpass++;
+                 if (!(s_gpu.color_mask & 0x01010101u))
+@@ -3052,6 +3133,41 @@ static void xf_queue_push(const XfTri *T)
+     s_xfq_px += (long)(T->maxx - T->minx) * (T->maxy - T->miny);
+ }
+ 
++/* Face culling, for stencil draws only. The software rasteriser draws both
++ * faces of everything (strips arrive with alternating winding unless
++ * RECOMP_STRIP_ALT_WINDING is on, and some titles' meshes rely on that), but
++ * a shadow volume is drawn twice, front faces counting up and back faces
++ * counting down, so drawing both faces both times cancels every count. With
++ * the stencil test on, honour SET_CULL_FACE_ENABLE/SET_CULL_FACE/
++ * SET_FRONT_FACE. `area` is the signed screen-space area with y down, where
++ * a triangle that turns clockwise on screen is positive, as D3D sees it.
++ * (RecompArch patch) */
++static int stencil_cull(float area)
++{
++    uint32_t face = s_reg[0x039C / 4];
++    int cw = area > 0.0f, front;
++
++    static int trace = -1, logged;
++    if (trace < 0)
++        trace = getenv("RECOMP_STENCIL_TRACE") != NULL;
++    /* RECOMP_STENCIL_TRACE: log the first 24 stencil draws' state. */
++    if (trace && s_reg[0x032C / 4] && logged < 24) {
++        logged++;
++        fprintf(stderr, "[STENCIL] func %X ref %X fmask %X wmask %X ops %X/%X/%X"
++                " cull %u face %X front %X zfmt %u colmask %08X area %.0f\n",
++                s_reg[0x0364 / 4], s_reg[0x0368 / 4], s_reg[0x036C / 4],
++                s_reg[0x0360 / 4], s_reg[0x0370 / 4], s_reg[0x0374 / 4],
++                s_reg[0x0378 / 4], s_reg[0x0308 / 4], face, s_reg[0x03A0 / 4],
++                (s_gpu.format >> 4) & 0xF, s_gpu.color_mask, area);
++    }
++    if (!s_reg[0x032C / 4] || !s_reg[0x0308 / 4])
++        return 0;
++    front = s_reg[0x03A0 / 4] == 0x0900 ? cw : !cw;   /* 0x900 GL_CW */
++    if (face == 0x0408)                               /* FRONT_AND_BACK */
++        return 1;
++    return face == 0x0404 ? front : !front;           /* 0x404 GL_FRONT */
++}
++
+ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+                                const Nv2aVshOutput *vc)
+ {
+@@ -3086,6 +3202,8 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+         s_gpu.xf_degenerate++;
+         return;
+     }
++    if (stencil_cull(area))
++        return;
+     if (backend_draws()) {                     /* a back end rasterises */
+         Nv2aVertex *o = backend_slot();
+         if (o) {
+@@ -3107,6 +3225,8 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+         return;
+     if (s_gpu.depth_test || s_gpu.depth_mask)
+         T.zb = zbuf_current(1);
++    if (s_reg[0x032C / 4])                     /* STENCIL_TEST_ENABLE */
++        T.sb = sbuf_current(1);
+     if (tex_size_from_format(s_gpu.texs[0].color)) {
+         su = (float)s_gpu.texs[0].width;
+         sv = (float)s_gpu.texs[0].height;
+@@ -3456,7 +3576,9 @@ static void raster_batch_program(void)
+         break;
+     case NV_PRIM_TRIANGLE_STRIP:
+         for (i = 0; i + 2 < n; i++) {
+-            if ((i & 1) && strip_alt_winding())
++            /* Stencil draws cull (stencil_cull), so their strips need the
++             * hardware's winding. */
++            if ((i & 1) && (strip_alt_winding() || s_reg[0x032C / 4]))
+                 raster_xf_clipped(&s_xf[i+1], &s_xf[i], &s_xf[i+2]);
+             else
+                 raster_xf_clipped(&s_xf[i], &s_xf[i+1], &s_xf[i+2]);
+@@ -4410,6 +4532,8 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         clear_surface(param);
+         if (param & 0x01)                         /* Z */
+             zbuf_clear();
++        if (param & 0x02)                         /* stencil */
++            sbuf_clear();
+         break;
+ 
+     case NV097_SET_BEGIN_END:
