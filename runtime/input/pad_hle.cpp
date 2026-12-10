@@ -103,7 +103,11 @@ PPC_OVERRIDE(PADRead)
     // Treasures' experimental recipe named PADInit (80031498) PADRead, and its PADInit call
     // left r3 = f5fff3e0: the writes below crashed the program at start (RECOMPARCH-Q).
     // Nothing is written then; the game's real PADRead runs its own code (hw/si.cpp answers).
-    if (st && ((st & 0xB0000000u) != 0x80000000u || !PhysRangeOk(st & 0x3FFFFFFF, 4 * PADST_SIZE)))
+    // A game's virtual memory counts too: Rogue Squadron III passes a buffer at 7F813B98, in the
+    // 0x7E000000-0x7FFFFFFF range memory.h maps as plain RAM for the games that page it in
+    // (FAKE_VMEM); refusing it left its controller unread.
+    const bool inVmem = st >= FAKE_VMEM_ADDR && st + 4 * PADST_SIZE <= FAKE_VMEM_ADDR + FAKE_VMEM_SIZE;
+    if (st && !inVmem && ((st & 0xB0000000u) != 0x80000000u || !PhysRangeOk(st & 0x3FFFFFFF, 4 * PADST_SIZE)))
     {
         static bool logged = false;
         if (!logged)
