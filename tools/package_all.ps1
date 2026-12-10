@@ -48,10 +48,13 @@ build\pkg-<game>\package.log. Exit code 1 if any game failed.
             also writes the list into the folder as update_files.json. Upload both to the release.
             With -Publish -Hub, the program's debug files (RecompArch.exe and .pdb) are uploaded
             to the project's Sentry (tools\sentry_symbols.py), so crash reports of that build
-            show its functions; skipped, with a note, without sentry-cli and an auth token.
+            show its functions; skipped, with a note, without sentry-cli and an auth token,
+            except with -Release: a release's debug files can only come from the very build
+            that is published, so there the packaging fails instead (v0.1.38 went out without them).
   -Vkd3dDll libvkd3d-shader-1.dll for the Vulkan and OpenGL backends (built with MinGW-w64:
             tools/build_vkd3d_windows.sh); default: $env:RECOMP_VKD3D_DLL. Without it the
-            programs draw with Direct3D 11 only (their Vulkan and OpenGL say the DLL is missing).
+            programs draw with Direct3D 11 only (their Vulkan and OpenGL say the DLL is missing);
+            with -Release that is an error: every release has all three backends.
 #>
 param([string[]]$Games = @(), [switch]$Help, [switch]$Publish, [string]$OutDir = '', [switch]$Hub, [string]$Release = '',
       [string]$Vkd3dDll = $env:RECOMP_VKD3D_DLL)
@@ -63,6 +66,10 @@ $vkd3dArg = ''
 if ($Vkd3dDll) {
     if (-not (Test-Path $Vkd3dDll)) { throw "-Vkd3dDll: $Vkd3dDll does not exist" }
     $vkd3dArg = "`"-DRECOMP_VKD3D_DLL=$((Resolve-Path $Vkd3dDll).Path)`""
+} elseif ($Release) {
+    # a release always has Direct3D 11, Vulkan and OpenGL (a first v0.1.38 package was made
+    # without the DLL and only a warning said so)
+    throw "-Release needs -Vkd3dDll (or RECOMP_VKD3D_DLL): every release has the Vulkan and OpenGL backends"
 } else { Write-Warning "no -Vkd3dDll / RECOMP_VKD3D_DLL: the programs get no Vulkan or OpenGL" }
 # "a,b" arrives as one string through powershell -File: split it
 $Games = @($Games | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
@@ -142,8 +149,12 @@ if ($Publish -and $Hub) {
         if ($LASTEXITCODE -ne 0) { "   packaging FAILED"; $failed += 'hub' }
         else {
             # the program's debug files to Sentry, for the crash reports players send of this build
-            # (tools\sentry_symbols.py; skipped without sentry-cli and a token, not an error)
-            & py -3 (Join-Path $PSScriptRoot 'sentry_symbols.py') (Join-Path $bin 'out\RecompArch.exe') (Join-Path $bin 'out\RecompArch.pdb')
+            # (tools\sentry_symbols.py; skipped without sentry-cli and a token, not an error,
+            # except for a release: --require, and the packaging fails without them)
+            $symArgs = @((Join-Path $PSScriptRoot 'sentry_symbols.py'), (Join-Path $bin 'out\RecompArch.exe'), (Join-Path $bin 'out\RecompArch.pdb'))
+            if ($Release) { $symArgs += '--require' }
+            & py -3 @symArgs
+            if ($Release -and $LASTEXITCODE -ne 0) { "   debug files NOT uploaded to Sentry: a release needs them (sentry auth status)"; $failed += 'hub' }
         }
         if ($Release -and $failed -notcontains 'hub') {
             # the release's files: the zip players download (each file stored on its own, so the

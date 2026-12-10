@@ -2,7 +2,10 @@
 r"""Uploads a release's debug files to the project's Sentry, so the crash reports players send
 show the program's own functions and source lines instead of bare addresses.
 
-  python tools/sentry_symbols.py FILE... [--org joseph-maxwell] [--project recomparch] [--dry-run]
+  python tools/sentry_symbols.py FILE... [--org joseph-maxwell] [--project recomparch] [--dry-run] [--require]
+
+--require: no CLI or no sign-in is an error (exit code 2), not a note: release packaging
+(package_all.ps1 -Release) uses it, as a release's debug files can only come from its own build.
   python tools/sentry_symbols.py --help
 
 --dry-run: lists what would be uploaded, with each file's debug ID (no token needed).
@@ -40,19 +43,51 @@ import subprocess
 import sys
 
 
-def find_cli():
-    """(path, version) of Sentry's CLI: SENTRY_CLI, else v4's "sentry", else v3's "sentry-cli" on
-    the PATH; (None, None) if there is none."""
-    env = os.environ.get('SENTRY_CLI')
-    candidates = [env] if env and os.path.exists(env) else []
-    candidates += [p for p in (shutil.which('sentry'), shutil.which('sentry-cli')) if p]
+def saved_user_env(name):
+    """Windows: the value of a user environment variable as saved in the registry. A program
+    started from a shell that was opened before the variable was set (or from another program
+    that hands its old environment on) doesn't have it in os.environ; v0.1.38's packaging ran
+    in such a shell, found another, signed-out CLI and skipped the upload."""
+    if os.name != 'nt':
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as k:
+            return os.path.expandvars(winreg.QueryValueEx(k, name)[0])
+    except OSError:
+        return None
+
+
+def cli_version(path):
+    """The CLI's version ("4.4.0" from v4, "sentry-cli 2.58.0" from v3), or None if it won't run."""
+    r = subprocess.run([path, '--version'], capture_output=True, text=True)
+    out = (r.stdout + r.stderr).strip()
+    version = out.split()[-1] if r.returncode == 0 and out else ''
+    # only a real version number: pip's v4 package also installs a stub (sentry-cli.exe, and on
+    # the user's PC a sentry.exe in ~/.local/bin) that runs fine and only says the command was
+    # renamed; taken for a CLI, it was the one asked for a sign-in, and the upload was skipped
+    return version if version[:1].isdigit() else None
+
+
+def find_clis():
+    """Every Sentry CLI there is, as (path, version), in order: SENTRY_CLI (this process's, else
+    the user's saved one), then v4's "sentry" and v3's "sentry-cli" on the PATH."""
+    candidates = [os.environ.get('SENTRY_CLI'), saved_user_env('SENTRY_CLI'),
+                  shutil.which('sentry'), shutil.which('sentry-cli')]
+    found, seen = [], set()
     for path in candidates:
-        r = subprocess.run([path, '--version'], capture_output=True, text=True)
-        out = (r.stdout + r.stderr).strip()
-        if r.returncode == 0 and out:
-            # "4.4.0" (v4) or "sentry-cli 2.58.0" (v3)
-            return path, out.split()[-1]
-    return None, None
+        if not path or not os.path.exists(path) or os.path.normcase(path) in seen:
+            continue
+        seen.add(os.path.normcase(path))
+        version = cli_version(path)
+        if version:
+            found.append((path, version))
+    return found
+
+
+def major_of(version):
+    first = version.split('.')[0]
+    return int(first) if first.isdigit() else 3
 
 
 def has_token(cli, major):
@@ -73,17 +108,28 @@ def main():
     ap.add_argument('--org', default='joseph-maxwell', help="the Sentry organization's slug")
     ap.add_argument('--project', default='recomparch', help="the Sentry project's slug")
     ap.add_argument('--dry-run', action='store_true', help='list what would be uploaded (no token needed)')
+    ap.add_argument('--require', action='store_true',
+                    help='fail (exit code 2) instead of skipping when there is no CLI or no sign-in: for releases, '
+                         "whose crash reports can't be matched with debug files uploaded later from another build")
     a = ap.parse_args()
-    cli, version = find_cli()
-    if not cli:
+    # without --require a missing CLI or sign-in is a note and exit code 0 (a developer's
+    # package isn't held up by it); with it, an error
+    skipped = 2 if a.require else 0
+    clis = find_clis()
+    if not clis:
         print('sentry_symbols: Sentry\'s CLI not found ("sentry" or "sentry-cli" on the PATH, or SENTRY_CLI): '
               'the debug files were not uploaded')
-        return 0
-    major = int(version.split('.')[0]) if version.split('.')[0].isdigit() else 3
-    if not a.dry_run and not has_token(cli, major):
-        print('sentry_symbols: no Sentry auth token (SENTRY_AUTH_TOKEN, ~/.sentryclirc or "sentry auth login"): '
-              'the debug files were not uploaded')
-        return 0
+        return skipped
+    # the first CLI that is signed in (several can be installed, only one signed in)
+    cli, version = clis[0]
+    if not a.dry_run:
+        signed_in = [(p, v) for p, v in clis if has_token(p, major_of(v))]
+        if not signed_in:
+            print('sentry_symbols: no Sentry auth token (SENTRY_AUTH_TOKEN, ~/.sentryclirc or "sentry auth login") '
+                  f'for {", ".join(p for p, _ in clis)}: the debug files were not uploaded')
+            return skipped
+        cli, version = signed_in[0]
+    major = major_of(version)
     files = [f for f in a.files if os.path.exists(f)]
     for f in a.files:
         if f not in files:
