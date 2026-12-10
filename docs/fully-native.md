@@ -92,8 +92,15 @@ Stages:
    to a whole instruction RAM match the part a game uploads), so a game's first run has it.
    Checked by A/B: Super Mario Sunshine's TAS gives the same audio peaks, status line by status
    line, with the recompiled microcode and with the DSP interpreter.
-5. Left: the default mode switches from the high-level AX/Zelda versions to recompiled
-   microcode once a game's are all built and match; stage 3 for speed.
+5. **Runs of steps** (stage 3, done, 2737ef2): `<name>_Run` runs instructions in a row, each
+   exactly as one `Interpreter::Step` (exceptions, step counter, loop ends by the analyzer's
+   flags), used by `RunCycles` in its 200-step stretches. Checked by `dsp_aot_test` tests 5-7
+   (RunCycles from reset, Sunshine's microcode booted by the ROM, 64-step runs from random
+   states): 0 differences; 1.4x the interpreter on straight code. More speed needs fewer
+   per-instruction checks (the budget, exceptions and loop-end checks hoisted out of runs where
+   they can't change).
+6. Left: the default mode switches from the high-level AX/Zelda versions to recompiled
+   microcode once a game's are all built and match (A/B audio by TAS).
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 

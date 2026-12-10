@@ -47,6 +47,13 @@ Only what it takes to build them without the rest of Dolphin; the emulation is D
 - `Core/DSP/DSPHost.h` / `DSPHWInterface.cpp` `IDMAIn`: `Host::CodeLoadedAt` (where in
   instruction RAM the code went, and how long it is) after `CodeLoaded`, for saving each microcode
   for the build and picking its recompiled version.
+- `Core/DSP/Interpreter/DSPInterpreter.cpp` `RunCycles`: in its run of 200 steps without idle
+  skipping, the steps the recompiled code covers run through `Aot::Run`, each exactly as one
+  `Step` (same steps, same order, same cycle count). `HandleLoop` is public for it
+  (`DSPInterpreter.h`), and `DSPAnalyzer.h` (`CodeFlagsData`) and `DSPCore.h` (`StepCounterPtr`)
+  give it the loop-end flags and the step counter.
+- `Core/DSP/DSPHWInterface.cpp` `DoDMA`: a DMA longer than 0x4000 bytes is logged and left out
+  instead of Dolphin's `std::exit(0)`, which ended the whole program, a game included.
 - `Core/DSP/DSPTables.cpp`: `std::format` for one `fmt::format`.
 - `Core/DSP/DSPAccelerator.cpp`: includes `Common/MathUtil.h` itself.
 - `Core/DSP/Jit/DSPEmitterBase.cpp`: makes no JIT (Dolphin's x64 DSP JIT isn't part of this
