@@ -59,6 +59,15 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         a.push_back("--gpu.resolution_scale_x=" + std::to_string(scale));
         a.push_back("--gpu.resolution_scale_y=" + std::to_string(scale));
         a.push_back(std::string("--hid.vibration=") + b(c.rumble));
+        // what the game itself needs (recipe.json "program_settings", e.g. Free Riders'
+        // xenos.allow_invalid_fetch_constants=true, as Xenia runs it)
+        for (const char* s = game.programSettings; s && *s;)
+        {
+            const char* e = strchr(s, '\n');
+            size_t n = e ? (size_t)(e - s) : strlen(s);
+            if (n) a.push_back("--" + std::string(s, n));
+            s = e ? e + 1 : s + n;
+        }
         // controllers from this program's pad bridge (cores/x360/host/pad_bridge_driver.h)
         // instead of ReXGlue's own SDL3 driver, which would see the same controllers twice
         if (bridged) a.push_back("--hid.drivers=recomparch");

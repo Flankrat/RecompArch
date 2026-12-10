@@ -42,6 +42,12 @@ struct GameInfo
     // Otherwise Auto is a Wii Remote on a Wii game: every Wii game takes one, while some
     // that link the GameCube pad library never let it play (Metroid Prime 3).
     bool gameCubeController;
+    // another core's game: settings its program needs for this game, one per line,
+    // "<setting>=<value>" (recipe.json "program_settings"), passed as --<setting>=<value> on
+    // every start (external.cpp External_Args). Like Dolphin's per-game settings, but from what
+    // that core's emulator (Xenia, for the Xbox 360 core's ReXGlue) needs for the game.
+    // Null: none.
+    const char* programSettings = nullptr;
 };
 
 // A game this exe doesn't run itself: the launcher installs it and starts its program

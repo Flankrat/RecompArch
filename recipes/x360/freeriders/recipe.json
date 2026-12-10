@@ -6,6 +6,8 @@
     "app_name": "FreeRidersRecomp",
     "app_title": "Sonic Free Riders - Recompiled",
     "release_names": "USA",
+    "_program_settings": "ReXGlue settings the game needs (passed on every start, runtime/external.cpp). allow_invalid_fetch_constants: the game's texture fetch constants have the 'invalid' type in about 75,000 fetches by the title screen; without it ReXGlue (like Xenia) drops those textures and the picture is broken. With it the logo, opening movie and title screen draw right (Dec 10 2026).",
+    "program_settings": ["xenos.allow_invalid_fetch_constants=true"],
     "releases": [
         { "id": "FREERIDERS_USA", "name": "USA", "title_id": "5345084D" }
     ]
