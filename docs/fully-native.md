@@ -16,6 +16,13 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Audio DSP | the game's microcode recompiled when its build has it (Recompiled sound, on by default); otherwise high-level AX / Zelda versions or Dolphin's DSP interpreter | the DSP's programs recompiled | **stages 1-4 done**, default since Dec 10 2026 |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
+## Targets
+
+Native layers are written once against the runtime's own interfaces (the renderer's backends,
+the audio output, the platform layer), never against one operating system, so a game made
+native this way is native on every system RecompArch builds for: Windows and Linux first (the
+priority), then Android. Nothing here may assume x86 or Direct3D.
+
 ## 0. The measure: native layers and the native report
 
 The goal is a game as close to a PC port as the disc allows, worked out for every game by the
@@ -35,10 +42,12 @@ touches that layer's hardware:
   at the end. The next build reads it back into `native_layers.txt`, as it reads the code the
   interpreter ran from `recomp_discovered.txt`.
 
-Dec 10 2026: graphics is "ready" for Sunshine, Melee, Brawl and Thousand-Year Door (every
-hardware access through named GX functions); the other layers are blocked mostly by SDK
-functions the reference pack doesn't name yet (Sunshine: OSLoadFont, SISetSamplingRate,
-__OSInitAudioSystem...). A layer that is made native gets its own check added here. TTYD's
+The scan sees the SDK's register pointers too (GX keeps `__cpReg` / `__peReg` in globals set in
+GXInit), and an unnamed function between two named functions of one library counts as that
+library's (the linker keeps a library together; small helpers such as GXClearGPMetric have
+code too common to key). Dec 10 2026 (516526d, pack of 2,034 functions): Super Mario Sunshine
+has graphics, video, sound, disc, controllers and OS "ready" (memory card blocked by 2
+functions), Brawl all but controllers (1 function). A layer that is made native gets its own check added here. TTYD's
 report shows what to aim at: 650,000 command-port writes and 500,000 pixel-engine reads a
 second.
 
@@ -180,8 +189,23 @@ Plan:
    game thread's command-port path (`mmio_write32`, `Gather`, `ToStream`) does not reach 0.1% of
    its samples; the game thread mostly waits. Direct calls would also change the program's
    interface to every game's library (a rebuild of all of them), for no measurable gain, so this
-   step waits. The cost of graphics is on the GPU thread (decoding the command stream, EFB
-   copies): steps 2 and 3 are where native graphics pay off.
+   step waits as a speed measure; it comes back as part of a native GX layer, which has to
+   handle GX's vertex writes compiled into game code (`native_layers.txt` lists them per game).
+   The GPU thread in Sunshine's gameplay (`gx_stats`, Dec 10 2026): 8-9 ms a frame of 33, of
+   which decoding vertices and indices is about 1.4 ms.
+
+   **Staging of the native GX layer** (each stage checked by screenshots against today's
+   renderer, frame by frame, before it is used; turned on per game only where
+   `native_layers.txt` says graphics is ready):
+   a. binding: the build makes the named library functions (`sdk_libs.txt`) available to the
+      runtime's overrides for the layers that are ready, as it does the SDK finder's names now;
+   b. the draw path: GXBegin/GXEnd, the vertex functions and the inline vertex writes as direct
+      calls into the renderer's vertex buffers, and GXCallDisplayList converted once per list;
+   c. the state functions (TEV, textures, matrices, vertex formats, pixel engine) straight
+      into the renderer's state, the SDK's own shadow state left as the library keeps it
+      (the native functions update both while both exist);
+   d. GXDrawDone / tokens / FIFO management as host waits; then the GX hardware path is unused
+      for that game and its native report shows CP/PE/GX pipe at 0.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
