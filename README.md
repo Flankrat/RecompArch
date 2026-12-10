@@ -304,6 +304,11 @@ its widescreen code follows the Video tab's Widescreen setting. A recipe can als
 the game as released, or **Slippi**, what Slippi turns on), and changing single options
 makes it "Custom". The same program runs every version.
 
+Any game, with a recipe or not, also gets as game options the codes Dolphin's own game
+settings offer for it but leave off (16:9 widescreen for about 150 games, 60 FPS for about 35,
+and the like; `tools/data/dolphin_options.json`, made by `tools/dolphin_flags.py`), off by
+default as in Dolphin. A code the build can't switch while playing is left out.
+
 ## Crash reports
 
 When a GameCube or Wii game program ends abnormally it saves a crash report in

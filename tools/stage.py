@@ -418,6 +418,73 @@ def dolphin_codes(game_id, dol):
     return codes, notes
 
 
+DOLPHIN_OPTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'dolphin_options.json')
+
+
+def dolphin_options(region, dol, first_index):
+    """The codes Dolphin's game settings offer for this game but leave off (16:9 widescreen,
+    60 FPS, ...; tools/data/dolphin_options.json, made by tools/dolphin_flags.py), as game
+    options any game gets without a recipe of its own: ([option entries], [their codes]).
+    Files are layered like Dolphin's (first letter, first three characters, whole ID; a file
+    for one revision, "<ID>r<n>", is left out: its addresses can be another revision's). A
+    patch write with a compare value is kept only when main.dol holds that value; an option
+    with a code the code engine can't run (gecko.classify: unsupported) is left out. Off by
+    default, as in Dolphin; the player switches them in Settings > Game options."""
+    try:
+        with open(DOLPHIN_OPTIONS, encoding='utf-8') as f:
+            table = json.load(f)['options']
+    except (OSError, ValueError, KeyError):
+        return [], []
+    gid = region.game_id
+    entries, codes, seen = [], [], set()
+    for stem in (gid[:1], gid[:3], gid):
+        for o in table.get(stem, []):
+            if o['name'] in seen or 'netplay' in o['name'].lower():
+                continue   # (a netplay setup code is for Dolphin's netplay, not a player's option)
+            seen.add(o['name'])
+            if o['kind'] == 'patch':
+                lines = []
+                for addr, size, value, compare in o['writes']:
+                    if not 0x80000000 <= addr < 0x82000000:
+                        lines = []
+                        break
+                    if compare is not None:
+                        sec = dol.section_at(addr)
+                        have = int.from_bytes(sec.data[addr - sec.addr:addr - sec.addr + size], 'big') if sec else None
+                        if have != compare:
+                            lines = []   # (another revision's patch: not this game's code)
+                            break
+                    kind = {1: 0x00000000, 2: 0x02000000, 4: 0x04000000}[size]
+                    lines.append((kind | (addr & 0x01FFFFFF), value & ((1 << (8 * size)) - 1)))
+            else:
+                lines = [tuple(x) for x in o['lines']]
+            if not lines:
+                continue
+            code = gecko.Code(f'Dolphin: {o["name"]}', lines, f'Dolphin GameSettings {stem}.ini')
+            check = gecko.classify([code], dol, module_places(region))
+            if check.unsupported:
+                print(f'{gid}: note: Dolphin option {o["name"]!r} left out: {check.unsupported[0][1]}')
+                continue
+            if any(i[3] == 'hook' for i in check.inserted):
+                # (assembly inside the code's own if-block: only the code engine can switch it,
+                # with the code file next to the program, not a game option)
+                print(f'{gid}: note: Dolphin option {o["name"]!r} left out: assembly inside an if-block')
+                continue
+            code.option = first_index + len(entries)
+            low = o['name'].lower()
+            group = ('Display' if 'widescreen' in low or '16:9' in low else
+                     'Frame rate' if 'fps' in low or 'frame' in low else 'From Dolphin')
+            slug = re.sub(r'[^a-z0-9]+', '_', low).strip('_')[:40]
+            while any(e['id'] == f'dolphin_{slug}' for e in entries):
+                slug += '_2'   # (two codes whose names start the same)
+            text = f'${code.name}\n' + ''.join(f'{h:08X} {lo:08X}\n' for h, lo in code.lines)
+            entries.append({'id': f'dolphin_{slug}', 'name': o['name'], 'group': group,
+                            'about': "A code Dolphin's game settings offer for this game (off there too).",
+                            'credit': 'Dolphin GameSettings', 'default': False, 'setting': '', 'codes': text})
+            codes.append(code)
+    return entries, codes
+
+
 def stage(region, argv):
     """Writes out/<id>/staging/main.dol (+ staged.json) for one release; returns staged.json's content."""
     base_path = region.base_dol()
@@ -449,6 +516,9 @@ def stage(region, argv):
     # the game's options: their codes go last, after a full terminator (E0, base address
     # 80000000), so an if-block or base address left open by the codes above can't reach them
     options, option_codes, presets = load_options(region)
+    # and Dolphin's optional codes for it (widescreen, 60 FPS...): any game gets these
+    d_entries, d_codes = dolphin_options(region, Dol(modded), len(options))
+    options, option_codes = options + d_entries, option_codes + d_codes
     if option_codes:
         codes += [gecko.Code('(end of the code files)', [(0xE0000000, 0x80008000)])] + option_codes
     res = gecko.classify(codes, Dol(modded), module_places(region)) if codes else gecko.Result()

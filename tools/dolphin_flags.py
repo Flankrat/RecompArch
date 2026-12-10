@@ -22,6 +22,10 @@ It also writes runtime/dolphin_game_values.inc (--values): the settings that hol
 rather than an on/off need, per file like the flags (VALUES below: the colour of a vertex
 without one, MissingColorValue).
 
+It also writes tools/data/dolphin_options.json (--options): the patches and Gecko codes a file
+offers that Dolphin leaves off (16:9 widescreen, 60 FPS...), which RecompArch offers as game
+options for any game (tools/stage.py dolphin_options).
+
 It also writes tools/data/dolphin_patches.json (--patches): the memory patches Dolphin turns
 on by default for a game ([OnFrame] patches named in [OnFrame_Enabled]), per file like the
 flags, plus the few Dolphin leaves off that RecompArch turns on (ALSO_ON below). Most are
@@ -188,6 +192,60 @@ def read_patches(path):
     return [{'name': n, 'writes': defined[n]} for n in enabled if defined.get(n)]
 
 
+def read_optional(path):
+    """The codes the file offers that Dolphin leaves off (its Game Config's Patches and Gecko Codes
+    tabs, unticked): [{"name", "kind": "patch", "writes": [...]}] for [OnFrame] patches not in
+    [OnFrame_Enabled] (nor ALSO_ON), [{"name", "kind": "gecko", "lines": [[hi, lo], ...]}] for
+    [Gecko] codes not in [Gecko_Enabled]. RecompArch offers them as game options (tools/stage.py
+    dolphin_options): 16:9 widescreen for 149 games, 60 FPS for 35, and the like."""
+    sec, cur = '', None
+    patches, gecko, on_patch, on_gecko = {}, {}, set(), set()
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            line = line.strip()
+            m = re.match(r'^\[(.+)\]$', line)
+            if m:
+                sec, cur = m.group(1), None
+                continue
+            if not line or line.startswith(('#', ';', '*')):
+                continue
+            # (Dolphin enables a code by its name without the "[creator]" after it)
+            short = lambda n: re.sub(r'\s*\[[^\]]*\]\s*$', '', n).strip()
+            if sec == 'OnFrame_Enabled' and line.startswith('$'):
+                on_patch.add(short(line[1:]))
+            elif sec == 'Gecko_Enabled' and line.startswith('$'):
+                on_gecko.add(short(line[1:]))
+            elif sec == 'OnFrame':
+                if line.startswith('$'):
+                    cur = line[1:].strip()
+                    patches[cur] = []
+                elif cur is not None and line.lower().startswith('0x'):
+                    p = [x.strip() for x in line.split('#', 1)[0].split(':')]
+                    try:
+                        if len(p) in (3, 4) and p[1] in PATCH_SIZES:
+                            patches[cur].append([int(p[0], 16), PATCH_SIZES[p[1]], int(p[2], 16),
+                                                 int(p[3], 16) if len(p) == 4 else None])
+                    except ValueError:
+                        pass
+            elif sec == 'Gecko':
+                if line.startswith('$'):
+                    cur = line[1:].strip()
+                    gecko[cur] = []
+                elif cur is not None:
+                    w = line.split()[:2]
+                    if len(w) == 2 and all(len(x) == 8 for x in w):
+                        try:
+                            gecko[cur].append([int(w[0], 16), int(w[1], 16)])
+                        except ValueError:
+                            pass
+    stem = os.path.splitext(os.path.basename(path))[0]
+    also = [w.lower() for w in ALSO_ON.get(stem, [])]
+    out = [{'name': n, 'kind': 'patch', 'writes': w} for n, w in patches.items()
+           if w and short(n) not in on_patch and not any(n.lower().startswith(a) for a in also)]
+    out += [{'name': n, 'kind': 'gecko', 'lines': l} for n, l in gecko.items() if l and short(n) not in on_gecko]
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('settings', help="Dolphin's Data/Sys/GameSettings folder")
@@ -195,9 +253,10 @@ def main():
     ap.add_argument('--out', default=os.path.join(os.path.dirname(__file__), '..', 'runtime', 'dolphin_game_flags.inc'))
     ap.add_argument('--values', default=os.path.join(os.path.dirname(__file__), '..', 'runtime', 'dolphin_game_values.inc'))
     ap.add_argument('--patches', default=os.path.join(os.path.dirname(__file__), 'data', 'dolphin_patches.json'))
+    ap.add_argument('--options', default=os.path.join(os.path.dirname(__file__), 'data', 'dolphin_options.json'))
     a = ap.parse_args()
 
-    rows, patches, values = [], {}, []
+    rows, patches, values, options = [], {}, [], {}
     for name in sorted(os.listdir(a.settings)):
         stem, ext = os.path.splitext(name)
         # game IDs only: 1, 3 or 6 characters (not title IDs, revisions or other files)
@@ -207,6 +266,9 @@ def main():
         p = read_patches(os.path.join(a.settings, name))
         if p:
             patches[stem] = p
+        o = read_optional(os.path.join(a.settings, name))
+        if o:
+            options[stem] = o
         set_bits, need_bits = [], []
         for bit, sec, key, need, _ in FLAGS:
             v = s.get((sec, key))
@@ -248,6 +310,12 @@ def main():
                    'patches': patches}, f, indent=1)
         f.write('\n')
     print(f'{len(patches)} files with default patches -> {os.path.normpath(a.patches)}')
+    with open(a.options, 'w', newline='\n') as f:
+        json.dump({'source': f"Dolphin's Data/Sys/GameSettings, commit {a.commit} (GPL-2.0-or-later, used under GPL-2.0): "
+                             'the codes it offers but leaves off, game options in RecompArch (tools/stage.py)',
+                   'options': options}, f, indent=0)
+        f.write('\n')
+    print(f'{len(options)} files with optional codes -> {os.path.normpath(a.options)}')
     # what the files set that the tables leave out (FLAGS, VALUES, IGNORED), with how many
     # files set each value: settings that may matter to a game, to look at (and to map)
     used = {(sec, key) for _, sec, key, _, _ in FLAGS} | {(sec, key) for _, sec, key, _ in VALUES} | IGNORED
