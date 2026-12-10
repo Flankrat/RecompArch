@@ -18,7 +18,7 @@ writes only that (the hub's "Send the details of my version" for a disc that isn
 Usage:
   python tools/build_game_code.py --game <recipe folder> --out <library path>
       [--progress <file>] [--status <file>] [--mod <mod folder>]... [--jobs N] [--work <folder>]
-      [--new-game <install> [--probe-exe <program>]]
+      [--new-game <install> [--probe-exe <program>]] [--native]
   python tools/build_game_code.py --game <recipe folder> --out <library path> --layout-only
       [--progress <file>] [--status <file>] [--work <folder>]
 
@@ -37,6 +37,14 @@ tries it for about 20 seconds with that program, minimized and muted with an emp
 (tools/new_game.py --probe). Code the game loads while running that isn't built yet leaves a
 memory dump (the hub's module_dump/<ID>/); then it reads and compiles again, with that code.
 Once done (out/<ID>/probe/result.txt), later builds skip it.
+
+--native: the experimental fully native build. Reading the game's code also measures how
+complete it is (tools/coverage.py, out/<ID>/coverage.txt, written by every build), and here
+the build stops if any of main.dol's code is left out: a code word no function holds, or an
+address the interpreter ran while the game was played (recomp_discovered.txt, which every
+build turns into functions) that still isn't recompiled. The program runs such a game in its
+fully native mode (runtime/config.h, the game's "Fully native (experimental)" setting); a build into a hub game's
+folder with that setting on (fully_native in its config.ini) does this without --native.
 
 After any build, a memory dump the program saved while the game was played (module_dump/<ID>/
 pending.txt) that the build turned into a module is marked included (included.txt).
@@ -116,6 +124,9 @@ def main():
     ap.add_argument('--probe-exe', metavar='PROGRAM',
                     help="with --new-game: the program to try the game with once it is built (its first build "
                          "only), to find the code it loads while running")
+    ap.add_argument('--native', action='store_true',
+                    help='the experimental fully native build: stop if any of the game\'s code is left out '
+                         '(tools/coverage.py)')
     a = ap.parse_args()
     t0 = time.time()
     # a layout report from an earlier failed build is about that build only
@@ -126,6 +137,8 @@ def main():
     if a.work:
         os.makedirs(a.work, exist_ok=True)
         env['RECOMP_WORK'] = os.path.abspath(a.work)
+    if a.native or fully_native_setting(a.work):
+        env['RECOMP_NATIVE'] = '1'   # (tools/build_generated.py: coverage must be complete)
     make_recipe = False
     if a.work and not a.new_game and 'RECOMP_HUB_GAMES' not in env:
         # a built-in game built into a hub's game folder (--work <hub>/games/<game>/build, as the
@@ -196,6 +209,22 @@ def main():
     replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s\n")
     print(f'build_game_code: done in {time.time() - t0:.0f} s', flush=True)
     return 0
+
+
+def fully_native_setting(work):
+    """The game's "Fully native (experimental)" setting (runtime/config.h fullyNative,
+    "fully_native = true" in [System] of games/<game>/config.ini, next to the build folder the
+    hub passes as --work): the launcher's builds then check coverage as --native does."""
+    if not work:
+        return False
+    ini = os.path.join(os.path.dirname(os.path.abspath(work)), 'config.ini')
+    if not os.path.exists(ini):
+        return False
+    for line in open(ini, errors='replace'):
+        k, _, v = line.partition('=')
+        if k.strip() == 'fully_native':
+            return v.split(';')[0].strip().lower() in ('true', '1', 'yes', 'on')
+    return False
 
 
 def unchanged(plan):

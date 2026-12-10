@@ -349,6 +349,33 @@ def main():
     # all releases in one run: the code of the functions they share is generated once
     run(os.path.join(TOOLS, 'recomp.py'), *(r.game_id for r in present))
     print('releases in this build: ' + ', '.join(f'{r.game_id} ({r.name})' for r in present))
+    # how complete the recompiled code is (tools/coverage.py): out/<id>/coverage.txt. The
+    # experimental fully native build (RECOMP_NATIVE=1, tools/build_game_code.py --native)
+    # stops here when code is left out: words of main.dol's code no function holds, or an
+    # address the interpreter ran while playing (recomp_discovered.txt) that still isn't a
+    # function start
+    import coverage
+    incomplete = []
+    for r in present:
+        if isinstance(r, Executable):
+            continue
+        # what the interpreter ran (as the analysis was given it, discovered_main), and the
+        # rest of the file's main.dol addresses: return points a longjmp-like jump reached,
+        # which stay interpreted (not function starts: see discovered_main)
+        dol_bytes = open(r.dol(), 'rb').read()
+        ran = discovered_main(r, dol_bytes)
+        raw = coverage.read_discovered(os.path.join(r.data_dir(), 'recomp_discovered.txt'))
+        cov = coverage.analyse(Dol(r.dol()), coverage.load_functions(r.out('functions.json')), ran,
+                               return_points=raw - ran)
+        with open(r.out('coverage.txt'), 'w') as fp:
+            fp.write(coverage.report(cov))
+        print(f'{r.game_id}: coverage: {len(cov["unaccounted"])} code words outside functions, '
+              f'{len(cov["discovered_missing"])} of {cov["discovered"]} interpreted addresses not recompiled, '
+              f'{len(cov["dynamic_jumps"])} dynamic jumps ({_short(r.out("coverage.txt"))})')
+        if not coverage.strict_ok(cov):
+            incomplete.append(r.game_id)
+    if incomplete and os.environ.get('RECOMP_NATIVE') == '1':
+        sys.exit('fully native build: code left out in ' + ', '.join(incomplete) + ' (see coverage.txt)')
     # what this code was made from (tools/code_stamp.py): the library carries it, and the
     # launcher offers a new build when the program was made from other scripts or recipes
     code_stamp.write_gen(os.environ['RECOMP_GAME'], os.path.join(WORK, 'generated', os.environ['RECOMP_GAME']))

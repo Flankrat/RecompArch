@@ -1118,6 +1118,11 @@ void SystemTab(SettingsHost host)
         Changed(host, true);
     Check(host, "Pause when the window is in the background", c.pauseOnFocusLoss, false,
           "Freeze the game while another window has focus.");
+    Check(host, "Fully native (experimental)", c.fullyNative, true,
+              "The game's code runs only as recompiled PC code, never in the slower interpreter. Building the "
+              "game checks that none of its code is left out. If the game still reaches code the build doesn't "
+              "have, it is noted, the game stops with a report, and the next build of the game includes it. "
+              "Cheat codes and code mods still run in the interpreter. Rebuild the game after turning this on.");
     {
         // (Dolphin's Emulation Speed, its alternate speed for the fast-forward hotkey, and Volume;
         // all at once while playing: Hotkeys_ApplySettings)

@@ -180,6 +180,8 @@ std::string Config_Text(const Config& c)
     s += std::format("language = {}\n", kLanguages[std::clamp(c.language, 0, 6)]);
     s += "; freeze the game while its window is in the background\n";
     s += std::format("pause_on_focus_loss = {}\n", Bool(c.pauseOnFocusLoss));
+    s += "; experimental: the game's code only recompiled, never interpreted (tools/build_game_code.py --native)\n";
+    s += std::format("fully_native = {}\n", Bool(c.fullyNative));
     s += "; game speed in percent of the console's (10-1000; VSync only at 100), and the speed the Fast Forward hotkey switches to\n";
     s += std::format("emulation_speed = {}\nfast_forward_speed = {}\n", c.emulationSpeed, c.fastForwardSpeed);
     s += "; a GameCube game's memory card slots: nothing, memory-card, microphone (a card alone in slot B keeps\n";
@@ -565,6 +567,7 @@ static void ParseStream(std::istream& f, Config& c)
         {
             if (key == "language") c.language = ParseLanguage(val);
             else if (key == "pause_on_focus_loss") c.pauseOnFocusLoss = ParseBool(val);
+            else if (key == "fully_native") c.fullyNative = ParseBool(val);
             else if (key == "check_updates") c.checkUpdates = ParseBool(val);
             else if (key == "game_covers") c.gameCovers = ParseBool(val);
             else if (key == "emulation_speed") c.emulationSpeed = std::clamp(atoi(val.c_str()), 10, 1000);

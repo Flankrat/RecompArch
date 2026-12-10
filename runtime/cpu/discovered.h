@@ -25,6 +25,10 @@ void Discovered_Note(uint32_t addr, uint32_t lr, DiscoveredKind kind);
 // module's stand-in address (tools/rel_modules.py). Noted as "patch" so the next build
 // checks that instruction at run time (tools/patch_sites.py); the player is told once.
 void Discovered_NotePatch(uint32_t addr, uint32_t word, const char* module);
+// Whether addr is in main.dol's code (its text sections), i.e. the game's own code the build
+// recompiles, not a cheat code's or code the game put in memory itself (the fully native
+// mode stops on such code: cpu.cpp NativeMiss).
+bool Discovered_InMainCode(uint32_t addr);
 // UI thread: the notice to show now (once per new event); false if none.
 bool Discovered_TakeNotice(std::string& text);
 // Distinct addresses that ran in the interpreter this session.

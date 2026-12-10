@@ -159,6 +159,12 @@ struct Config
     // [System]
     int language = 1;                // Wii IPL.LNG: 0 ja, 1 en, 2 de, 3 fr, 4 es, 5 it, 6 nl
     bool pauseOnFocusLoss = false;   // freeze the game while the window is in the background
+    // Experimental: the game's code runs only recompiled (cpu.cpp NativeMiss). Its build checks
+    // that none of the code is left out (tools/build_game_code.py --native, which reads this
+    // from the game's config.ini), and while playing, game code that isn't in the build is
+    // noted for the next build (recomp_discovered.txt) and stops the game instead of running
+    // in the interpreter. Cheat codes and code mods still run in the interpreter.
+    bool fullyNative = false;
     // Dolphin's Emulation Speed (percent of the console's speed; VSync only at 100%), the speed
     // the Fast Forward hotkey switches to (Dolphin's alternate speed), and its Volume (0-100)
     int emulationSpeed = 100;

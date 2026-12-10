@@ -5,6 +5,7 @@
 #include "cpu.h"
 #include "discovered.h"
 #include "../gecko/gecko.h"
+#include "../config.h"
 #include "../log.h"
 #include "../kernel/memory.h"
 #include "../kernel/threads.h"
@@ -1040,6 +1041,21 @@ PPC_OVERRIDE(Link)
 bool Threads_TakeISI(PPCContext& ctx, uint8_t* base, uint32_t addr);   // kernel/threads.cpp
 void Threads_VectorReturn(uint32_t target);                           // kernel/threads.cpp
 
+// The experimental fully native mode (config.h fullyNative): the game's own code (main.dol's,
+// or a code module's) reached here without a recompiled function, so it would run in the
+// interpreter. Discovered_Note has written it to recomp_discovered.txt, which the next build
+// reads (tools/build_generated.py discovered_main): a player who finds such code makes it part
+// of every later build, as in the usual mode. Here the game stops instead of going on in the
+// interpreter, with a report that says so. Code that isn't the game's (a cheat code's, code a
+// game puts in memory its own way) still runs in the interpreter.
+static void NativeMiss(uint32_t addr, uint32_t lr, bool module)
+{
+    if (!g_config.fullyNative || !(module || Discovered_InMainCode(addr))) return;
+    FATAL("fully native mode: the game ran {} code at {:08x} (called from {:08x}) that isn't in its build yet. "
+          "It has been noted: build the game's code again and it will be included.",
+          module ? "a code module's" : "main.dol's", addr, lr);
+}
+
 extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
 {
     PPCFunc f = ppc_lookup(addr);
@@ -1117,6 +1133,7 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
             LOG_INFO("interpreting non-recompiled code at {:08x} (lr={:08x})", addr, ctx.lr);
             LogLinkedModules();
             Discovered_Note(addr, ctx.lr, InLinkedModule(addr) ? DiscoveredKind::Module : DiscoveredKind::Loaded);
+            NativeMiss(addr, ctx.lr, InLinkedModule(addr));
         }
         Interp_Run(ctx, base, addr);
         return;

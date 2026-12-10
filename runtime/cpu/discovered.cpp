@@ -87,6 +87,13 @@ bool InMainText(uint32_t a)
 }
 }   // namespace
 
+bool Discovered_InMainCode(uint32_t addr)
+{
+    std::lock_guard<std::mutex> g(s_lock);
+    if (!s_loaded) Load();   // (main.dol's text sections are read with the file)
+    return InMainText(addr);
+}
+
 void Discovered_Note(uint32_t addr, uint32_t lr, DiscoveredKind kind)
 {
     // another program in main.dol's place (cpu.cpp): its code isn't main.dol's, and its
