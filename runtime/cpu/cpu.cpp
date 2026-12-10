@@ -349,6 +349,7 @@ static std::vector<ExecImage> s_images;   // [0] main.dol, then the executables
 static size_t s_activeImage = 0;
 
 void Threads_ProgramSwitched();   // kernel/threads.cpp
+void GX_ResetGatherPipe();        // gx/gx_fifo.cpp: WPAR written (mtspr 921)
 
 // A program file's code: the text sections of a .dol, of the DOL inside a .tgc (magic
 // AE0F38A2, the DOL at the offset in the header's word 0x1C) or of an .elf's executable
@@ -1461,7 +1462,13 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
     case 272: case 273: case 274: case 275: ctx.sprg[spr - 272] = v; break;
     case 282: ctx.ear = v; break;
     case 920: s_spr.hid2 = v; break;
-    case 921: s_spr.wpar = v; break;
+    case 921:
+    {
+        // the gather pipe is reset: an unfinished burst's bytes are dropped (gx_fifo.cpp)
+        s_spr.wpar = v;
+        GX_ResetGatherPipe();
+        break;
+    }
     case 922: s_spr.dmaU = v; break;
     case 923:
         s_spr.dmaL = v;

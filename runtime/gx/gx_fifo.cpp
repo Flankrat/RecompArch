@@ -1349,40 +1349,66 @@ static bool FeedGPFifo()
     return r != w;
 }
 
+// The gather pipe's bytes of the burst it is filling while the CPU writes to RAM (a display
+// list, GXRedirectWriteGatherPipe): they reach RAM only as a whole 32-byte burst, as on the
+// hardware (Dolphin, HW/GPFifo.cpp UpdateGatherPipe: bursts of 32 to the write pointer).
+static uint8_t s_gatherBuf[32];
+static bool s_gatherToRAM = false;   // the bytes counted by s_gatherCount are in s_gatherBuf
+
+// From the GP's FIFO with part of a burst already sent on: those bytes never reach the FIFO
+// in RAM (s_orphans, for the breakpoint's stream distances)
+static void OrphanPartialBurst()
+{
+    if (s_gatherToRAM || !s_gatherCount) return;
+    s_orphans.push_back({ s_streamW.load(), (int64_t)s_gatherCount });
+    if (s_orphans.size() > 4096) s_orphans.pop_front();
+}
+
+// WPAR written (mtspr 921): the gather pipe is reset and the bytes of an unfinished burst are
+// dropped (Dolphin, Interpreter_SystemRegisters.cpp mtspr SPR_WPAR: GPFifo::ResetGatherPipe).
+// The SDK writes WPAR in GXRedirectWriteGatherPipe and GXRestoreWriteGatherPipe, right after
+// padding the pipe with zeros: GXRestoreWriteGatherPipe's 31 zero bytes are left in the pipe
+// and dropped here, so they never reach the redirect's buffer. Batman Begins skins its
+// characters' vertices through a redirected pipe into a heap block exactly the size of the
+// vertices (126 x 16 bytes = 63 whole bursts); ours wrote the 31 zero bytes on into RAM,
+// past the vertices, over the guard words of its debug heap, which then hung the game.
+void GX_ResetGatherPipe()
+{
+    OrphanPartialBurst();
+    s_gatherCount = 0;
+}
+
 static inline void Gather(const uint8_t* b, int n)
 {
-    // Our gather bytes are forwarded immediately, so a FIFO switch starts with an
+    // Our gather bytes for the GP are forwarded immediately, so a FIFO switch starts with an
     // empty pipe: reset the 32-byte burst offset whenever the destination changes.
     static uint32_t lastDest = 0;
     bool rec = RecordingToRAM();
     uint32_t dest = rec ? PI_GetFifoBase() | 1 : 0;   // (| 1: a redirect's base 0 is a destination too)
     if (dest != lastDest)
     {
-        // from the GP's FIFO to RAM with part of a burst sent on: those bytes aren't in it
-        if (!lastDest && s_gatherCount)
-        {
-            s_orphans.push_back({ s_streamW.load(), (int64_t)s_gatherCount });
-            if (s_orphans.size() > 4096) s_orphans.pop_front();
-        }
+        OrphanPartialBurst();   // (a burst bound for RAM that never filled is just dropped)
         lastDest = dest;
         s_gatherCount = 0;
         if (rec) LOG_DEBUG("GX: recording display list at {:08x}", dest);
     }
+    s_gatherToRAM = rec;
     if (rec)
     {
         if (dest & 0x1FFFFFE0) s_writtenFifos.insert(dest & 0x1FFFFFE0);   // (not a redirect: no FIFO)
-        // (byte by byte: a write can cross the FIFO's end and wrap to its base; a display
-        // list buffer outside RAM has nothing to write to)
         for (int i = 0; i < n; i++)
         {
-            uint32_t a = FifoAddr(s_gatherCount + i);
-            if (PhysRangeOk(a, 1)) *PhysPtr(a) = b[i];
-        }
-        s_gatherCount += n;
-        if (s_gatherCount >= 32)
-        {
-            AdvanceWptr(s_gatherCount & ~31u);
-            s_gatherCount &= 31;
+            s_gatherBuf[s_gatherCount++] = b[i];
+            if (s_gatherCount < 32) continue;
+            // a whole burst: to the write pointer (byte by byte: it can cross the FIFO's end
+            // and wrap to its base; a display list buffer outside RAM has nothing to write to)
+            for (uint32_t j = 0; j < 32; j++)
+            {
+                uint32_t a = FifoAddr(j);
+                if (PhysRangeOk(a, 1)) *PhysPtr(a) = s_gatherBuf[j];
+            }
+            AdvanceWptr(32);
+            s_gatherCount = 0;
         }
         return;
     }
