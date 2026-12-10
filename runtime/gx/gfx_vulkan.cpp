@@ -2484,6 +2484,9 @@ bool CreateDevice()
     // memory (s_coherentReadback)
     s_coherentReadback = s_props.vendorID == 0x13B5 || s_props.vendorID == 0x13B6 || strstr(s_props.deviceName, "Mali");
     if (s_coherentReadback) LOG_INFO("Vulkan: ARM Mali: read-backs in coherent memory (Dolphin's BUG_SLOW_CACHED_READBACK_MEMORY)");
+    // ...and its shader compiler's broken vector AND (GfxCaps::brokenVectorBitwiseAnd: Dolphin's
+    // BUG_BROKEN_VECTOR_BITWISE_AND, which it sets for ARM's driver on Vulkan too)
+    s_caps.brokenVectorBitwiseAnd = s_coherentReadback;
     // Qualcomm (PCI vendor 0x5143) on Android: 24-bit depth (s_depthFormat), when it can be
     // drawn to, sampled and copied. RECOMP_VK_DEPTH24=1 uses it anywhere (to test it on a PC).
     bool qualcommAndroid = false;

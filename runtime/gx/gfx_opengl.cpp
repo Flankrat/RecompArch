@@ -833,6 +833,13 @@ bool CreateContext()
     s_caps.logicOp = true;
     s_caps.bcTextures = HasExtension("GL_EXT_texture_compression_s3tc");
     s_caps.clipDistance = true;   // (gl_ClipDistance: core since 3.0, at least 8 of them)
+    // ARM's own Mali driver (GL_VENDOR "ARM", as Dolphin's DriverDetails detection: Mesa's
+    // Panfrost on a Mali reports another vendor and doesn't have the bug): its shader compiler's
+    // broken vector AND (GfxCaps::brokenVectorBitwiseAnd, Dolphin's BUG_BROKEN_VECTOR_BITWISE_AND)
+    {
+        const char* vendor = (const char*)glGetString(GL_VENDOR);
+        s_caps.brokenVectorBitwiseAnd = vendor && !strcmp(vendor, "ARM");
+    }
     // anti-aliasing: multisampled colour and depth textures (and per-sample shading, core since 4.0)
     {
         GLint mc = 1, md = 1;

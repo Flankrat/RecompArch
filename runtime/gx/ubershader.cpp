@@ -594,9 +594,17 @@ PSOut main(PSIn i)
             uint ka = (n & 1) ? (ks >> 19) & 31 : (ks >> 9) & 31;
             g.konsttemp = int4(konstColor(kc), konstAlpha(ka));
 
+#if SCALAR_TEV_MASK
+            // ARM Mali: each input masked by itself (shadergen.h g_gxScalarTevMask; Dolphin's
+            // BUG_BROKEN_VECTOR_BITWISE_AND)
+            int4 ta = int4(colorIn(g, ca) & 255, alphaIn(g, aa) & 255);
+            int4 tb = int4(colorIn(g, cb) & 255, alphaIn(g, ab) & 255);
+            int4 tc = int4(colorIn(g, ccc) & 255, alphaIn(g, acc) & 255);
+#else
             int4 ta = int4(colorIn(g, ca), alphaIn(g, aa)) & int4(255, 255, 255, 255);
             int4 tb = int4(colorIn(g, cb), alphaIn(g, ab)) & int4(255, 255, 255, 255);
             int4 tc = int4(colorIn(g, ccc), alphaIn(g, acc)) & int4(255, 255, 255, 255);
+#endif
             int4 td = int4(colorIn(g, cd), alphaIn(g, ad));
 
             uint cbias = (cc >> 16) & 3, cop = (cc >> 18) & 1, cclamp = (cc >> 19) & 1, cscale = (cc >> 20) & 3, cdest = (cc >> 22) & 3;
@@ -701,6 +709,7 @@ static std::string WithDefines(const char* body)
            "u\n#define VC_TEX0 " + std::to_string((unsigned)VC_TEX0) + "u\n" +
            (g_pixelLighting ? "#define PIXEL_LIGHTING 1\n" : "") +   // (#if of an undefined name: 0)
            (g_gxClipDistance ? "#define CLIP_DISTANCE 1\n" : "") +   // (shadergen.h)
+           (g_gxScalarTevMask ? "#define SCALAR_TEV_MASK 1\n" : "") +   // (shadergen.h: ARM Mali)
            "#define INTERP " + g_interpModifier + "\n" + body;   // (anti-aliasing's interpolation: shadergen.h)
 }
 

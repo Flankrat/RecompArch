@@ -75,6 +75,13 @@ extern bool g_pixelLighting;
 // VertexShaderGen with backend_depth_clamp (o.clipDist0/1). Needs vkd3d-shader 2.0+ for the
 // Vulkan/OpenGL backends (1.19's HLSL compiler rejected the semantic).
 extern bool g_gxClipDistance;
+// The TEV stages' inputs masked to 8 bits one value at a time ("int4(c & 255, a & 255)")
+// instead of with one vector AND ("int4(c, a) & int4(255,255,255,255)"): ARM Mali's shader
+// compiler gets an AND of two integer vectors wrong when one isn't constant (the result is
+// the constant vector, so every TEV input read 255). Set from GfxCaps::brokenVectorBitwiseAnd,
+// as Dolphin's BUG_BROKEN_VECTOR_BITWISE_AND (PixelShaderGen WriteStage); the same in the
+// ubershader (SCALAR_TEV_MASK). The source text differs, so its own cache entries.
+extern bool g_gxScalarTevMask;
 // Anti-aliasing's interpolation of the pixel shaders' inputs, as Dolphin's
 // GetInterpolationQualifier: "" without it, "centroid " with MSAA (the values from inside the
 // triangle, not a sample point outside it at its edge), "sample " with SSAA (the pixel shader

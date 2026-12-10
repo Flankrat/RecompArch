@@ -193,6 +193,11 @@ struct GfxCaps
     // the depth is clamped (shadergen.h g_gxClipDistance; Vulkan's shaderClipDistance, OpenGL's
     // GL_CLIP_DISTANCE0/1, always in D3D11)
     bool clipDistance = false;
+    // ARM Mali's shader compiler gets a bitwise AND of two integer vectors wrong when one is
+    // not constant (the result is the constant vector): the TEV inputs are masked one value at
+    // a time instead (shadergen.h g_gxScalarTevMask; Dolphin's BUG_BROKEN_VECTOR_BITWISE_AND,
+    // VideoCommon/DriverDetails.h, set for ARM's driver on OpenGL and Vulkan)
+    bool brokenVectorBitwiseAnd = false;
 };
 const GfxCaps& Gfx_Caps();
 // SSAA through the pipeline (GfxCaps::pipelineSampleShading): draws into multisampled targets

@@ -10,6 +10,7 @@ static void W(std::string& s, const std::string& t) { s += t; }
 
 bool g_pixelLighting = false;
 bool g_gxClipDistance = false;   // (shadergen.h)
+bool g_gxScalarTevMask = false;  // (shadergen.h)
 const char* g_interpModifier = "";
 
 // Per-pixel lighting, as Dolphin's (PixelShaderGen.cpp WriteFragmentBody with
@@ -723,9 +724,20 @@ int idot(int4 a, int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
         const char* colorA = kColorIn[ca];
         const char* colorB = kColorIn[cb];
 #endif
-        W(s, std::format("\ttevin_a = int4({}, {}) & int4(255,255,255,255);\n", colorA, kAlphaIn[aa]));
-        W(s, std::format("\ttevin_b = int4({}, {}) & int4(255,255,255,255);\n", colorB, kAlphaIn[ab]));
-        W(s, std::format("\ttevin_c = int4({}, {}) & int4(255,255,255,255);\n", kColorIn[ccc], kAlphaIn[acc]));
+        if (g_gxScalarTevMask)
+        {
+            // ARM Mali (g_gxScalarTevMask): each input masked by itself, as Dolphin's
+            // PixelShaderGen WriteStage with BUG_BROKEN_VECTOR_BITWISE_AND; the same values
+            W(s, std::format("\ttevin_a = int4({} & 255, {} & 255);\n", colorA, kAlphaIn[aa]));
+            W(s, std::format("\ttevin_b = int4({} & 255, {} & 255);\n", colorB, kAlphaIn[ab]));
+            W(s, std::format("\ttevin_c = int4({} & 255, {} & 255);\n", kColorIn[ccc], kAlphaIn[acc]));
+        }
+        else
+        {
+            W(s, std::format("\ttevin_a = int4({}, {}) & int4(255,255,255,255);\n", colorA, kAlphaIn[aa]));
+            W(s, std::format("\ttevin_b = int4({}, {}) & int4(255,255,255,255);\n", colorB, kAlphaIn[ab]));
+            W(s, std::format("\ttevin_c = int4({}, {}) & int4(255,255,255,255);\n", kColorIn[ccc], kAlphaIn[acc]));
+        }
         W(s, std::format("\ttevin_d = int4({}, {});\n", kColorIn[cd], kAlphaIn[ad]));
 
         uint32_t cbias = (cc >> 16) & 3, cop = (cc >> 18) & 1, cclamp = (cc >> 19) & 1, cscale = (cc >> 20) & 3, cdest = (cc >> 22) & 3;

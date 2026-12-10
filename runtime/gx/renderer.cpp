@@ -902,6 +902,11 @@ void Renderer_Init()
     g_gxClipDistance = Gfx_Caps().clipDistance;
     if (const char* c = getenv("RECOMP_GX_CLIP_DISTANCE")) g_gxClipDistance = g_gxClipDistance && atoi(c) != 0;
     if (!g_gxClipDistance) LOG_INFO("GX depth clipping: no clip distances on this backend (depth clamped where GX's range doesn't fit the viewport)");
+    // ARM Mali's broken vector AND: the TEV inputs masked one value at a time (shadergen.h
+    // g_gxScalarTevMask; test aid: RECOMP_GX_SCALAR_TEV_MASK=1 to use it on any GPU, 0 never)
+    g_gxScalarTevMask = Gfx_Caps().brokenVectorBitwiseAnd;
+    if (const char* c = getenv("RECOMP_GX_SCALAR_TEV_MASK")) g_gxScalarTevMask = atoi(c) != 0;
+    if (g_gxScalarTevMask) LOG_INFO("TEV inputs masked one value at a time (Dolphin's BUG_BROKEN_VECTOR_BITWISE_AND: ARM Mali)");
     // anti-aliasing (InitDevice made the EFB with s_efbSamples): MSAA interpolates the pixel
     // shaders' inputs at the centroid, SSAA runs them once per sample (test aid: RECOMP_SSAA=0/1)
     bool ssaa = g_config.ssaa;
