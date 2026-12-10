@@ -92,6 +92,8 @@ bool Gfx_BackendKnown(const GfxBackend* b, bool& ok, std::string* why)
 
 const GfxBackend* Gfx_Active() { return s_gfx; }
 
+std::string g_videoFailReason;
+
 bool Video_Init()
 {
     // the chosen one (Auto: none), then the rest in the usual order

@@ -2352,8 +2352,12 @@ bool CreateDevice()
             !HasExtension(exts, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME))
         {
             LOG_INFO("Vulkan: {} can't be used (needs Vulkan 1.3, swap chains and push descriptors)", p.deviceName);
+            g_videoFailReason = std::format("the GPU {} lacks what the Vulkan renderer needs (Vulkan 1.3, swap chains, "
+                                            "push descriptors)", p.deviceName);
             continue;
         }
+        g_videoFailReason = std::format("the GPU {} can't show pictures in this window (no queue that can present)",
+                                        p.deviceName);
         uint32_t qn = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qs(qn);
@@ -2391,8 +2395,14 @@ bool CreateDevice()
     if (!s_gpu)
     {
         LOG_ERROR("Vulkan: no GPU that can draw and present here");
+        // (the reason the last GPU gave, set above; a player whose Mali phone failed every game
+        // with only "video init failed" couldn't tell why, Sentry RECOMPARCH-X)
+#ifdef __ANDROID__
+        g_videoFailReason += ". RecompArch for Android supports Snapdragon (Adreno) GPUs for now";
+#endif
         return false;
     }
+    g_videoFailReason.clear();
     vkGetPhysicalDeviceProperties(s_gpu, &s_props);
     vkGetPhysicalDeviceMemoryProperties(s_gpu, &s_memProps);
     // Qualcomm (PCI vendor 0x5143) on Android: 24-bit depth (s_depthFormat), when it can be

@@ -868,7 +868,9 @@ static bool InitDevice()
 
 void Renderer_Init()
 {
-    if (!Video_Init()) FATAL("video init failed");
+    // (with the backend's reason when it gave one: a player on an unsupported phone GPU got
+    // only "video init failed" for every game, Sentry RECOMPARCH-X)
+    if (!Video_Init()) FATAL("video init failed{}", g_videoFailReason.empty() ? "" : ": " + g_videoFailReason);
     if (!InitDevice()) FATAL("renderer init failed");
     if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
     // (test aid: RECOMP_GRAPHICS_MODS=1 turns the setting on for this run)

@@ -5,6 +5,7 @@
 // gfx_vulkan.cpp for Vulkan, gfx_opengl.cpp for OpenGL; gfx.h's Gfx_Present shows a frame
 // through it).
 #include <cstdint>
+#include <string>
 
 struct VideoConfig
 {
@@ -55,6 +56,9 @@ extern VideoConfig g_videoConfig;
 // settings (Config::gfxBackend) when this computer can use it, else the next usable one
 // (gfx_backend.cpp)
 bool Video_Init();
+// Why Video_Init failed, in words for the player when a backend knows (gfx_backend.cpp; set
+// by the backend: Vulkan names the GPU and what it lacks). Shown in the fatal error box.
+extern std::string g_videoFailReason;
 
 // Where the picture goes in a winW x winH window, in window pixels (letterboxed to the
 // picture's shape: Display > Aspect ratio and Crop, as Dolphin's Presenter). texW x texH: the
