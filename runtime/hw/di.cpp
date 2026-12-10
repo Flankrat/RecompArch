@@ -171,8 +171,15 @@ uint64_t RunCommand()
             s_mar += len;
             s_len -= len;
         }
-        // the data takes a moment: about 32 MiB/s, much faster than a real drive's 3 MiB/s
-        ticks += (uint64_t)len * TB_FREQ / (32u << 20);
+        // the data takes a moment: about 32 MiB/s, much faster than a real drive's 3 MiB/s.
+        // RECOMP_DI_MIBS=<MiB/s>: another speed (3 for a console's), a test aid for a game that
+        // may depend on its loads taking as long as on the console
+        static const uint32_t mibs = [] {
+            const char* e = getenv("RECOMP_DI_MIBS");
+            int v = e ? atoi(e) : 0;
+            return v > 0 ? (uint32_t)v : 32u;
+        }();
+        ticks += (uint64_t)len * TB_FREQ / ((uint64_t)mibs << 20);
         break;
     }
     case 0x12:   // inquiry: drive information (revision, device code, release date)

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 
 namespace
 {
@@ -151,16 +152,24 @@ PPC_OVERRIDE(PADRead)
         if (st)
             for (uint32_t i = 0; i < PADST_SIZE; i++) Write8(st + chan * PADST_SIZE + i, raw[i]);
         if (connected) answered |= 0x80000000u >> chan;
-        // test aid: RECOMP_LOGPAD=1 logs each port's buttons whenever they change (what the
-        // game is given; compare with what it does)
+        // test aid: RECOMP_LOGPAD=1 logs each port's buttons and main stick whenever they
+        // change for a call site (what the game is given; compare with what it does). Each
+        // call site (LR) by itself: a game that reads the pads in two places (Rogue Squadron
+        // III) shows both.
         static const bool logPad = getenv("RECOMP_LOGPAD") != nullptr;
-        static uint16_t last[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
-        uint16_t buttons = (uint16_t)(raw[PADST_BUTTON] << 8 | raw[PADST_BUTTON + 1]);
-        if (logPad && connected && buttons != last[chan])
+        if (logPad && connected)
         {
-            last[chan] = buttons;
-            LOG_INFO("PAD {}: buttons {:04x}, analog A {} B {} (status at {:08x}, lr {:08x})", chan + 1, buttons,
-                     raw[PADST_ANALOG_A], raw[PADST_ANALOG_B], st, (uint32_t)ctx.lr);
+            static std::unordered_map<uint64_t, uint32_t> last;   // (lr, port) -> buttons and stick
+            uint32_t now = (uint32_t)(raw[PADST_BUTTON] << 24 | raw[PADST_BUTTON + 1] << 16 | raw[PADST_STICK_X] << 8 |
+                                      raw[PADST_STICK_Y]);
+            auto [it, fresh] = last.try_emplace((uint64_t)ctx.lr << 2 | (uint64_t)chan, now);
+            if (fresh || it->second != now)
+            {
+                it->second = now;
+                LOG_INFO("PAD {}: buttons {:04x}, stick {} {}, analog A {} B {} (status at {:08x}, lr {:08x})", chan + 1,
+                         now >> 16, (int8_t)raw[PADST_STICK_X], (int8_t)raw[PADST_STICK_Y], raw[PADST_ANALOG_A],
+                         raw[PADST_ANALOG_B], st, (uint32_t)ctx.lr);
+            }
         }
     }
     ctx.r[3] = answered;
