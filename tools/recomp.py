@@ -434,6 +434,41 @@ class FuncGen:
             sets = any((x & 0xFC1FFFFF) == 0x7C0903A6 for x in w)
         return kind if sets else None
 
+    @staticmethod
+    def is_mr_r1(x):
+        """x is "mr r1,rS" (or r1,rS,rS) with S other than r1: r1 set from another register."""
+        return (x >> 26 == 31 and ((x >> 1) & 0x3FF) == 444 and (x >> 16) & 31 == 1
+                and (x >> 21) & 31 == (x >> 11) & 31 and (x >> 21) & 31 != 1)
+
+    @staticmethod
+    def context_return_kind(w, word):
+        """'blr' for a jump back into a saved context: r1 set from another register (mr r1,rS),
+        then LR loaded from that stack (lwz rN,d(r1); mtlr rN, N other than r0) and a blr, in
+        one straight run of code (bl allowed). A coroutine resumed after its stack was copied
+        back: Call of Duty 2's script threads (fn_800406A0 in its level programs: "mr r1,r30;
+        lwz r14,216(r1) .. lwz r14,220(r1); mtlr r14; lmw; psq_l; addi r1,r1,224; blr" goes
+        back into the script function that waited, not to fn_800406A0's caller). A plain
+        epilogue doesn't match: it puts LR back through r0, or before it sets r1 ("lwz r0,
+        4(r11); mtlr r0; mr r1,r11"). w: up to 32 words before the blr."""
+        if word != 0x4E800020:
+            return None
+        for k in range(len(w) - 1, -1, -1):   # (the straight run of code before it)
+            if w[k] in (0x4E800020, 0x4E800420) or (w[k] >> 26 == 18 and not w[k] & 1) or w[k] >> 26 == 16:
+                w = w[k + 1:]
+                break
+        set_r1 = max((k for k, x in enumerate(w) if FuncGen.is_mr_r1(x)), default=-1)
+        if set_r1 < 0:
+            return None
+        loaded = set()   # registers loaded from the new stack (lwz rN,d(r1)) since then
+        for x in w[set_r1 + 1:]:
+            if x >> 26 == 32 and (x >> 21) & 31 == 1 and (x >> 16) & 31 == 1:
+                return None   # lwz r1,d(r1): a frame popped again, an epilogue
+            if x >> 26 == 32 and (x >> 16) & 31 == 1:
+                loaded.add((x >> 21) & 31)
+            elif (x & 0xFC1FFFFF) == 0x7C0803A6 and (x >> 21) & 31 != 0 and (x >> 21) & 31 in loaded:
+                return 'blr'   # mtlr rN of a word of the new stack
+        return None
+
     def find_switches(self):
         """{address: 'blr' | 'bctr'} of the task switches in this function (task_switch_kind)."""
         out = {}
@@ -444,11 +479,14 @@ class FuncGen:
             if word not in (0x4E800020, 0x4E800420):
                 continue
             try:
-                w = [self.dol.read32(a - 4 * k) for k in range(8, 0, -1)]
+                w = [self.dol.read32(a - 4 * k) for k in range(32, 0, -1)]
             except Exception:
                 continue
             w = [x if x is not None else 0 for x in w]
-            k = self.task_switch_kind(w, word)
+            # (the context return looks at this function's own words only: none from before
+            # its start)
+            k = (self.task_switch_kind(w[-8:], word)
+                 or self.context_return_kind(w[max(0, 32 - (a - self.start) // 4):], word))
             if k:
                 out[a] = k
         return out
@@ -785,7 +823,7 @@ class FuncGen:
         switches = getattr(self, 'switches', None)
         if switches:
             word = self.dol.read32(a)
-            if word >> 26 == 32 and (word >> 21) & 31 == 1 and (word >> 16) & 31 != 1:
+            if (word >> 26 == 32 and (word >> 21) & 31 == 1 and (word >> 16) & 31 != 1) or self.is_mr_r1(word):
                 self.emit('sw_old_ = ctx.r[1];   // (r1 before a task switch loads another stack)')
             kind = switches.get(a)
             if kind:

@@ -86,6 +86,26 @@ class TaskSwitchTest(unittest.TestCase):
         other = [lwz(1, 0, 7), 0x7CA803A6, BLR, NOP, NOP, NOP, NOP, NOP]
         self.assertIsNone(FuncGen.task_switch_kind(other, BLR))
 
+    def test_context_return(self):
+        # Call of Duty 2 (fn_800406A0, every level program): a script thread's stack copied
+        # back (bl), then "mr r1,r30", CR and LR from that stack, registers, "addi r1,r1,224",
+        # "mr r31,r1", blr: back into the script function that waited
+        cod2 = [0x48000839, 0x7FC1F378, 0x81C100D8, 0x7DCFF120, 0x81C100DC, 0x7DC803A6, 0xB9C10000,
+                0xE1C10048, 0x382100E0, 0x7C3F0B78]
+        self.assertEqual(FuncGen.context_return_kind(cod2, BLR), 'blr')
+        # an epilogue with a back chain: LR through r0 before "mr r1,r11"
+        epi = [lwz(11, 0, 1), lwz(0, 4, 11), 0x7C0803A6, 0xBBCBFFF8, 0x7D615B78]
+        self.assertIsNone(FuncGen.context_return_kind(epi, BLR))
+        # r1 set from r11, then LR through r0 from that stack: still an epilogue
+        epi2 = [lwz(11, 0, 1), 0x7D615B78, lwz(0, 4, 1), 0x7C0803A6]
+        self.assertIsNone(FuncGen.context_return_kind(epi2, BLR))
+        # the stack popped again after the switch (lwz r1,0(r1)): an epilogue of the new frame
+        popped = [0x7FC1F378, lwz(14, 220, 1), lwz(1, 0, 1), 0x7DC803A6]
+        self.assertIsNone(FuncGen.context_return_kind(popped, BLR))
+        # the r1 set comes before a branch: another path's
+        branched = [0x7FC1F378, lwz(14, 220, 1), 0x48000010, 0x7DC803A6]
+        self.assertIsNone(FuncGen.context_return_kind(branched, BLR))
+
 
 if __name__ == '__main__':
     unittest.main()
