@@ -30,6 +30,23 @@ Only what it takes to build them without the rest of Dolphin; the emulation is D
   recompiled ahead of time (`aot/dsp_aot.h` `Aot::Exec`; off unless the fully native mode or
   `RECOMP_DSP_AOT=1` turns it on), which runs these same handlers; otherwise it fetches and
   executes as before.
+- `Core/DSP/Interpreter/DSPInt*.cpp`: their handlers moved unchanged into `.inl` files of the same
+  names, marked `inline`, with the helpers of `DSPInterpreter.cpp` (`SetSRFlag` to `nop`) in
+  `DSPIntHelpers.inl`; `DSPIntInline.h` includes them all and the `.cpp` files keep the out-of-line
+  copies. So the recompiled DSP code inlines each handler with its instruction word known.
+- `Core/DSP/DSPCore.h`: its constants, register numbers and `DSP_Regs` moved unchanged into
+  `DSPCoreDefs.h` (included by it), which needs no C++ library headers.
+- `Core/DSP/Interpreter/DSPInterpreter.h`: the write-back log is two plain arrays instead of
+  `std::array`s, and the header includes no C++ library headers, so a game's library (built
+  without one) can use it (`aot/dll_shim`).
+- `DSPIntHelpers.inl` `GetMultiplyProduct`: the unsigned product is computed in unsigned
+  arithmetic. Dolphin's `static_cast<u32>(a * b)` multiplies the two `u16`s as `int`s, which
+  overflows (undefined behaviour) above 0xB504 x 0xB504; GCC and clang built it differently, and
+  the recompiled code, built by another compiler than the program, gave other results for
+  `MULX` with both `$ax.l` (found by the differential test). The 32-bit product is the same.
+- `Core/DSP/DSPHost.h` / `DSPHWInterface.cpp` `IDMAIn`: `Host::CodeLoadedAt` (where in
+  instruction RAM the code went, and how long it is) after `CodeLoaded`, for saving each microcode
+  for the build and picking its recompiled version.
 - `Core/DSP/DSPTables.cpp`: `std::format` for one `fmt::format`.
 - `Core/DSP/DSPAccelerator.cpp`: includes `Common/MathUtil.h` itself.
 - `Core/DSP/Jit/DSPEmitterBase.cpp`: makes no JIT (Dolphin's x64 DSP JIT isn't part of this
@@ -41,7 +58,9 @@ macros, assertions, page allocation, two hashes, an event, a do-nothing save-sta
 
 `aot/` is RecompArch's: the DSP's code recompiled ahead of time (`tools/dsp_recomp.py`,
 `docs/fully-native.md`): `dsp_rom_aot.cpp`, generated from the free ROM, and `dsp_aot.cpp`, which
-picks the recompiled program that matches the DSP's memory.
+picks the recompiled program that matches the DSP's memory, including the microcode recompiled
+into a game's library (`--freestanding`): built there against `aot/dll_shim` (an `SDSP` and
+`DSPCore` that work on the program's DSP state through `aot/dsp_aot_view.h`'s `View`).
 
 `dsp_lle.cpp` / `dsp_lle.h` are RecompArch's: what the DSP core asks of its host (memory, DMA,
 the interrupt to the CPU), after Dolphin's `HW/DSPLLE/DSPHost.cpp`, and the CPU's side (the

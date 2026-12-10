@@ -3,9 +3,8 @@
 
 #pragma once
 
-#include <array>
-#include <cstddef>
-
+// (RecompArch: no C++ library headers, and plain arrays for the write-back log below, so the
+// fully native mode's freestanding DSP code can use this header too: aot/dll_shim)
 #include "Core/DSP/DSPCommon.h"
 #include "Core/DSP/DSPCore.h"
 
@@ -240,8 +239,8 @@ private:
 
   DSPCore& m_dsp_core;
 
-  static constexpr size_t WRITEBACK_LOG_SIZE = 5;
-  std::array<u16, WRITEBACK_LOG_SIZE> m_write_back_log{};
-  std::array<int, WRITEBACK_LOG_SIZE> m_write_back_log_idx{-1, -1, -1, -1, -1};
+  static constexpr int WRITEBACK_LOG_SIZE = 5;
+  u16 m_write_back_log[WRITEBACK_LOG_SIZE]{};
+  int m_write_back_log_idx[WRITEBACK_LOG_SIZE]{-1, -1, -1, -1, -1};
 };
 }  // namespace DSP::Interpreter

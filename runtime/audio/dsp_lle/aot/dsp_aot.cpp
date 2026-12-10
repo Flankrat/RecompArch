@@ -3,6 +3,7 @@
 #include "aot/dsp_aot.h"
 
 #include "Core/DSP/DSPCore.h"
+#include "Core/DSP/DSPTables.h"
 
 #include <atomic>
 #include <mutex>
@@ -21,8 +22,15 @@ bool g_enabled = false;
 namespace
 {
 std::mutex s_lock;
-std::vector<Program> s_programs;        // registered microcode (game libraries)
-Program s_iram{};                       // the one matching the instruction RAM now (exec null: none)
+// a registered program: built into the program (exec) or from a game's library (free)
+struct Entry
+{
+    Program p;
+    FreeExecFn free = nullptr;
+};
+std::vector<Entry> s_programs;
+Entry s_iram{};                         // the one matching the instruction RAM now (none: both null)
+View s_view{};                          // the DSP's state for a game library's code (MakeView)
 int s_romState = 0;                     // 0 not checked yet, 1 the ROM matches, -1 it doesn't
 std::atomic<uint64_t> s_compiled{0}, s_interpreted{0};
 
@@ -48,19 +56,63 @@ void SetEnabled(bool on)
 void Register(const Program& p)
 {
     std::lock_guard g(s_lock);
-    s_programs.push_back(p);
+    s_programs.push_back({ p, nullptr });
 }
+
+void RegisterFree(const FreeProgram& p)
+{
+    std::lock_guard g(s_lock);
+    s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec });
+}
+
+void ClearPrograms()
+{
+    std::lock_guard g(s_lock);
+    s_programs.clear();
+    s_iram = Entry{};
+}
+
+namespace
+{
+// the View of the program's DSP state that a game library's code works through (aot/dsp_aot_view.h)
+void MakeView(SDSP& s)
+{
+    s_view.r = &s.r;
+    s_view.pc = &s.pc;
+    s_view.control_reg = &s.control_reg;
+    s_view.reg_stack_ptrs = s.reg_stack_ptrs;
+    s_view.reg_stacks = s.reg_stacks;
+    s_view.iram = s.iram;
+    s_view.dram = s.dram;
+    s_view.irom = s.irom;
+    s_view.coef = s.coef;
+    s_view.sdsp = &s;
+    s_view.read_ifx = [](void* d, u16 a) { return static_cast<SDSP*>(d)->ReadIFX(a); };
+    s_view.write_ifx = [](void* d, u16 a, u16 v) { static_cast<SDSP*>(d)->WriteIFX(a, v); };
+    s_view.insn_size = [](u16 w) { return (u16)GetOpTemplate(w)->size; };
+}
+}  // namespace
 
 void IramLoaded(SDSP& s)
 {
     std::lock_guard g(s_lock);
-    s_iram = Program{};
-    for (const Program& p : s_programs)
+    s_iram = Entry{};
+    MakeView(s);
+    for (const Entry& e : s_programs)
+    {
+        const Program& p = e.p;
         if (p.base < DSP_IRAM_SIZE && p.base + p.size <= DSP_IRAM_SIZE && Crc(s.iram + p.base, p.size) == p.crc)
         {
-            s_iram = p;   // (a copy: registering more mustn't move it)
+            s_iram = e;   // (a copy: registering more mustn't move it)
             break;
         }
+    }
+}
+
+bool IramCovered()
+{
+    std::lock_guard g(s_lock);
+    return s_iram.p.exec || s_iram.free;
 }
 
 uint64_t CompiledSteps() { return s_compiled.load(); }
@@ -75,8 +127,8 @@ bool ExecSlow(Interpreter::Interpreter& I, SDSP& s)
         if (s_romState == 0) s_romState = Crc(s.irom, Rom_Size) == Rom_Crc ? 1 : -1;
         ran = s_romState > 0 && Rom_Exec(I, s);
     }
-    else if (s_iram.exec && s.pc >= s_iram.base && s.pc - s_iram.base < s_iram.size)
-        ran = s_iram.exec(I, s);
+    else if ((s_iram.p.exec || s_iram.free) && s.pc >= s_iram.p.base && s.pc - s_iram.p.base < s_iram.p.size)
+        ran = s_iram.free ? s_iram.free(&s_view) : s_iram.p.exec(I, s);
     (ran ? s_compiled : s_interpreted).fetch_add(1, std::memory_order_relaxed);
     return ran;
 }

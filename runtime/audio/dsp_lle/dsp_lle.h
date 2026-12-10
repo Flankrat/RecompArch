@@ -26,3 +26,9 @@ uint16_t DSPLLE_WriteControl(uint16_t v);
 
 // The DSP runs for this many of the CPU's cycles (it runs at a sixth of the CPU clock)
 void DSPLLE_Update(int cpuCycles);
+
+// The recompiled DSP microcode of the game's code library (its RecompGame_DspPrograms, a list
+// of DSP::Aot::FreeProgram pointers ending with null; runtime/cpu/game_dll.cpp), replacing the
+// previous library's; null: none. Used while the instruction RAM holds the code each was made
+// from (aot/dsp_aot.h), in the fully native mode (or RECOMP_DSP_AOT=1).
+void DSPLLE_SetGamePrograms(const void* const* programs);

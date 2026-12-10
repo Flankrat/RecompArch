@@ -7,6 +7,7 @@
 #include "../game_folder.h"
 #include "../mods/code_mods.h"
 #include "../log.h"
+#include "../audio/dsp_lle/dsp_lle.h"
 #include "../platform/platform.h"
 
 #include <cmath>
@@ -52,6 +53,9 @@ uint32_t s_frameRate[1] = {30};
 
 // the loaded libraries by path (kept until the program ends: their code tables stay in use)
 std::map<std::filesystem::path, const PPCGameModule*> s_loaded;
+// each loaded library's recompiled DSP microcode (its RecompGame_DspPrograms, which libraries
+// from before the fully native mode don't have: null), for the DSP (audio/dsp_lle/dsp_lle.h)
+std::map<std::filesystem::path, const void* const*> s_dspPrograms;
 const PPCGameModule* s_current = nullptr;   // the one the runtime uses now
 std::filesystem::path s_currentPath;
 const GameInfo* s_currentGame = nullptr;
@@ -188,6 +192,7 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     if (auto it = s_loaded.find(path); it != s_loaded.end())
     {
         UseVars(it->second->vars);
+        DSPLLE_SetGamePrograms(s_dspPrograms[path]);
         s_current = it->second;
         s_currentPath = path;
         s_currentGame = &game;
@@ -225,6 +230,15 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     if (!error.empty()) return nullptr;   // (left loaded: unloading code that ran is not worth the risk)
     LOG_INFO("game code: {} ({})", path.string(), m->codeStamp ? m->codeStamp : "no stamp");
     s_loaded[path] = m;
+    // (optional: the recompiled DSP microcode, tools/build_generated.py; dsp_programs.cpp)
+    using DspFn = const void* const* (*)();
+#ifdef _WIN32
+    DspFn dsp = (DspFn)GetProcAddress(lib, "RecompGame_DspPrograms");
+#else
+    DspFn dsp = (DspFn)dlsym(lib, "RecompGame_DspPrograms");
+#endif
+    s_dspPrograms[path] = dsp ? dsp() : nullptr;
+    DSPLLE_SetGamePrograms(s_dspPrograms[path]);
     UseVars(m->vars);
     s_current = m;
     s_currentPath = path;
@@ -239,6 +253,7 @@ void GameDll_ForgetLoaded()
     // (the old libraries stay mapped: a pointer into one may still be around somewhere, and
     // a build renamed their files aside, build_game_dll.py, so the new one loads by the same path)
     s_loaded.clear();
+    s_dspPrograms.clear();
     s_current = nullptr;
     s_currentPath.clear();
     s_currentGame = nullptr;

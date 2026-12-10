@@ -282,6 +282,7 @@ const u8* SDSP::IDMAIn(u16 dsp_addr, u32 addr, u32 size)
   Common::WriteProtectMemory(iram, DSP_IRAM_BYTE_SIZE, false);
 
   Host::CodeLoaded(m_dsp_core, addr, size);
+  Host::CodeLoadedAt(m_dsp_core, static_cast<u16>(dsp_addr / 2), size / 2);   // (RecompArch)
   NOTICE_LOG_FMT(DSPLLE, "*** Copy new UCode from {:#010x} to {:#06x} (crc: {:#08x})", addr,
                  dsp_addr, m_iram_crc);
 

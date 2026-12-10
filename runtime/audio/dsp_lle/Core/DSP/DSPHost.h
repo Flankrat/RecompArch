@@ -29,6 +29,10 @@ bool IsWiiHost();
 void InterruptRequest();
 void CodeLoaded(DSPCore& dsp, u32 addr, size_t size);
 void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size);
+// RecompArch: code was copied into instruction RAM at word address iram_word, words long (after
+// CodeLoaded): the fully native mode saves each microcode for the next build to recompile
+// (runtime/audio/dsp_ucode_store.h) and picks a recompiled version of it (aot/dsp_aot.h)
+void CodeLoadedAt(DSPCore& dsp, u16 iram_word, u32 words);
 // RecompArch: the console's time base (Dolphin's SystemTimers GetFakeTimeBase), for the
 // control register's init-code bit (Interpreter::WriteControlRegister)
 u64 TimeBase();

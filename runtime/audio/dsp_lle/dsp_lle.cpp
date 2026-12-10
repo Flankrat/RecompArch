@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 #include "Common/CommonTypes.h"
 #include "Common/Hash.h"
@@ -18,6 +19,7 @@
 #include "aot/dsp_aot.h"
 
 #include "../../config.h"
+#include "../dsp_ucode_store.h"
 #include "../../cpu/cpu.h"
 #include "../../hw/dsp.h"
 #include "../../hw/hw.h"
@@ -106,11 +108,36 @@ void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size)
     // (Dolphin also lists its symbols, for its debugger: none here)
     dsp.ClearIRAM();
     state.GetAnalyzer().Analyze(state);   // where its idle loops are (idle skipping)
-    DSP::Aot::IramLoaded(state);          // its recompiled version, if a game library has one
+}
+
+void CodeLoadedAt(DSPCore& dsp, u16 iram_word, u32 words)
+{
+    auto& state = dsp.DSPState();
+    // the microcode as the game uploaded it (big-endian words), saved for the next build
+    // (dsp_ucode_store.h), then its recompiled version, if the game's library has one
+    std::vector<uint8_t> bytes;
+    for (u32 i = 0; i < words && iram_word + i < DSP::DSP_IRAM_SIZE; i++)
+    {
+        bytes.push_back((uint8_t)(state.iram[iram_word + i] >> 8));
+        bytes.push_back((uint8_t)state.iram[iram_word + i]);
+    }
+    DspUcode_Save(bytes.data(), (uint32_t)bytes.size(), iram_word);
+    DSP::Aot::IramLoaded(state);
+    if (DSP::Aot::g_enabled && !DSP::Aot::IramCovered())
+        LOG_WARN("DSP: microcode at {:04x} ({} words) has no recompiled version yet: it runs in the DSP interpreter. "
+                 "It was saved: build the game's code again to recompile it.", iram_word, words);
 }
 
 u64 TimeBase() { return Timebase_Now(); }
 }   // namespace DSP::Host
+
+void DSPLLE_SetGamePrograms(const void* const* programs)
+{
+    DSP::Aot::ClearPrograms();
+    int n = 0;
+    for (; programs && programs[n]; n++) DSP::Aot::RegisterFree(*static_cast<const DSP::Aot::FreeProgram*>(programs[n]));
+    if (n) LOG_INFO("DSP: the game's code library has {} recompiled microcode{}", n, n == 1 ? "" : "s");
+}
 
 // ------------------------------------------------------------------ the CPU's side
 // (Dolphin's HW/DSPLLE/DSPLLE.cpp, without its DSP thread: it always runs here, in slices)

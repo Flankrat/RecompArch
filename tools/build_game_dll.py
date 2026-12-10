@@ -283,6 +283,11 @@ def main():
         obj = obj_of(src)
         # the support file's own memcpy/memset must stay loops, not calls to themselves
         extra = ['-fno-builtin'] if src.endswith('game_dll_support.cpp') else []
+        # recompiled DSP microcode (tools/build_generated.py dsp_microcode): the DSP interpreter's
+        # handlers built against the freestanding shim (runtime/audio/dsp_lle/aot/dll_shim)
+        if os.path.relpath(src, gen).replace(os.sep, '/').startswith('dsp/'):
+            lle = os.path.join(a.runtime, 'audio', 'dsp_lle')
+            extra = ['-I' + os.path.join(lle, 'aot', 'dll_shim'), '-I' + lle]
         # A compiler that crashed (not an error in the code) is tried again, up to twice: on Dec 8
         # 2026 clang 22 died with an access violation in one of The Wind Waker's files during a
         # busy all-games build, and the same file compiled fine on its own afterwards

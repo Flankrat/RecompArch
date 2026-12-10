@@ -3,6 +3,7 @@
 // (runtime/audio/dsp_lle, Dolphin's, GPL-2.0-or-later).
 #include "Core/DSP/DSPCore.h"
 #include "Core/DSP/Interpreter/DSPInterpreter.h"
+#include "Core/DSP/Interpreter/DSPIntInline.h"   // (the handlers, inlined into each case)
 
 namespace DSP::Aot
 {

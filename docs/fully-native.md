@@ -13,7 +13,7 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Game code (main.dol, modules) | recompiled; interpreter for what a build missed | recompiled, every build checked | **step 1 done** |
 | Code reached while playing that a build missed | noted, interpreted, next build adds it | noted, game stops, next build adds it | **done** |
 | Controllers, OS contexts | native (PPC_OVERRIDE) | same | done before |
-| Audio DSP | high-level AX / Zelda versions, or Dolphin's DSP interpreter | the DSP's programs recompiled | **stage 1 done (ROM)** |
+| Audio DSP | high-level AX / Zelda versions, or Dolphin's DSP interpreter | the DSP's programs recompiled | **stages 1, 2 and 4 done** (ROM in the program, games' microcode in their libraries); blocks next |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
 ## 1. Game code: nothing left out
@@ -63,19 +63,33 @@ Stages:
    (toolbox `dsp/dsp_aot_test`): 32,656 single instructions from random states and a
    2,000,000-step run from reset, 0 differences, every step recompiled. Super Mario Sunshine
    plays with it (DSP LLE + `RECOMP_DSP_AOT=1`), sound without underruns.
-2. **Inline semantics**: each instruction generated as its own C++ (registers, flags,
-   extension ops and their write-back, the accelerator and hardware registers through a small
-   host table), header-only, so the generated code needs nothing from the program's binary.
-   This is what lets a game's own microcode be compiled into the game's code library on the
-   player's PC (the handlers of stage 1 live in the program, which a game library can't call
-   directly). Checked with the same differential test.
+2. **Inline semantics** (done, Dec 10 2026): the interpreter's handlers and helpers are inline
+   definitions (Dolphin's code unchanged, moved to `.inl` files and marked inline:
+   `Interpreter/DSPIntInline.h`), so the compiler inlines each into its case with the
+   instruction word known. For a game's library, which is built without the C++ library and
+   can't call the program, `tools/dsp_recomp.py --freestanding` builds the same handlers against
+   `aot/dll_shim`: an `SDSP`/`DSPCore` that work on the program's DSP state through a `View`
+   of plain pointers (`aot/dsp_aot_view.h`), with only the hardware registers and an
+   instruction's size as calls back into the program. The differential test caught one real
+   difference this way: Dolphin multiplies two u16s as ints in MULX's unsigned case, which
+   overflows (undefined) and GCC and clang built differently; fixed in unsigned arithmetic.
+   Super Mario Sunshine's microcode (3,696 words): 28,648 random single steps each way, 0
+   differences.
 3. **Blocks**: straight-line runs without going back to a dispatcher, the interrupt and loop
    checks only where they can matter; then the high-level AX/Zelda versions become optional.
-4. **Microcode from the games**: each microcode a game uploads is saved by its checksum (like
-   `modules_from_memory/`), the next build recompiles it (`tools/dsp_recomp.py`) into the game's
-   library, which registers it (`Aot::Register`); a microcode with no recompiled version is a
-   miss like any other in fully native mode. The default mode switches from the high-level
-   AX/Zelda versions to recompiled microcode once a game's are all built and match.
+4. **Microcode from the games** (done, Dec 10 2026): each microcode a game uploads is saved by
+   its CRC-32 in the install (`dsp_ucode/<crc>_<address>.bin`, `runtime/audio/dsp_ucode_store.h`;
+   both the high-level path and the instruction-level one save), the next build recompiles it
+   into the game's library (`tools/build_generated.py dsp_microcode` -> `generated/<game>/dsp/`,
+   built against the shim by `tools/build_game_dll.py`), which lists it
+   (`RecompGame_DspPrograms`), and the program registers it when it loads the library
+   (`runtime/cpu/game_dll.cpp`). Microcode with no recompiled version yet runs in the DSP
+   interpreter, logged, and is in the next build. The fully native setting runs every game's DSP
+   at the instruction level (`main.cpp`). Super Mario Sunshine plays with its microcode
+   recompiled from its own library.
+5. Left: the default mode switches from the high-level AX/Zelda versions to recompiled
+   microcode once a game's are all built and match; microcode found in main.dol at build time
+   (so a first run needs no save); stage 3 for speed.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 

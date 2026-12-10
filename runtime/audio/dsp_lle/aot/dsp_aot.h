@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "aot/dsp_aot_view.h"
+
 namespace DSP
 {
 struct SDSP;
@@ -34,12 +36,19 @@ struct Program
 extern bool g_enabled;
 
 void SetEnabled(bool on);
-// A recompiled microcode (from a game's code library): used whenever the instruction RAM holds
-// the code it was made from.
+// A recompiled program built into the program: used whenever the DSP's memory holds the code it
+// was made from.
 void Register(const Program& p);
+// A recompiled microcode from a game's code library (tools/dsp_recomp.py --freestanding): the same,
+// run on the DSP's state through a View (aot/dsp_aot_view.h).
+void RegisterFree(const FreeProgram& p);
+// Forgets every registered program (another game's library is loaded; tests)
+void ClearPrograms();
 // The instruction RAM was loaded (DSP DMA of code, DSPHost CodeLoaded): picks the recompiled
 // program that matches its new content, if any.
 void IramLoaded(SDSP& s);
+// Whether a recompiled program matches the instruction RAM now (after IramLoaded)
+bool IramCovered();
 // How many instructions ran recompiled / in the interpreter since the start (statistics, tests).
 uint64_t CompiledSteps();
 uint64_t InterpretedSteps();

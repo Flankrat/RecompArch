@@ -45,7 +45,9 @@ def kit_files():
     """The project files the kit holds."""
     files = [p for p in tracked('tools') if p.count('/') == 1 and p.endswith('.py')]   # tools/*.py, no tests
     files += tracked('tools/data')   # data the scripts read: Dolphin's signature database (README.md there)
-    files += [p for p in tracked('runtime') if p.endswith(('.h', '.cpp', '.inc'))]
+    # (.inl: the DSP interpreter's handlers, which recompiled DSP microcode builds into a game's
+    # library, runtime/audio/dsp_lle/aot/dll_shim)
+    files += [p for p in tracked('runtime') if p.endswith(('.h', '.cpp', '.inc', '.inl'))]
     files += tracked('recipes')
     files += [p for p in tracked('LICENSE', 'COPYING') if '/' not in p]                 # this project's licence
     return files

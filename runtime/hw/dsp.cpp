@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // DSP interface (mailboxes, control, ARAM/AI DMA) with HLE microcodes.
+#include "../audio/dsp_ucode_store.h"
 #include "hw.h"
 #include "dsp.h"
 #include "../cpu/cpu.h"
@@ -230,6 +231,8 @@ static void HandleMail(uint32_t mail)
                     crc = (crc << 3) | (crc >> 29);
                 }
                 // Nintendo's own ucode (Dolphin's "Zelda") by its CRC, AX otherwise
+                if (PhysRangeOk(s_romRamAddr, s_romLength) && DSPZelda_Version(crc))
+                    DspUcode_Save(p, s_romLength, (uint16_t)s_romImemAddr);   // (as below for AX)
                 if (const char* games = DSPZelda_Version(crc))
                 {
                     LOG_INFO("DSP: booting ucode from {:08x} len {:04x} crc {:08x} -> Zelda HLE ({}; silent for now)",
@@ -240,6 +243,8 @@ static void HandleMail(uint32_t mail)
                     return;
                 }
                 LOG_INFO("DSP: booting ucode from {:08x} len {:04x} crc {:08x} -> AX HLE", s_romRamAddr, s_romLength, crc);
+                // (saved for the fully native mode's builds, which recompile it: dsp_ucode_store.h)
+                if (PhysRangeOk(s_romRamAddr, s_romLength)) DspUcode_Save(p, s_romLength, (uint16_t)s_romImemAddr);
                 AX_SetUCodeCRC(crc);
                 SetUCode(UCode::AX);
             }
