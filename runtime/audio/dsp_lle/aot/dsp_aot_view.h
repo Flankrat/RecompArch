@@ -41,5 +41,6 @@ struct FreeProgram
     u16 size;
     u32 crc;
     FreeExecFn exec;
+    const u16* words;   // the size words it was made from (a game's upload matches a prefix)
 };
 }  // namespace DSP::Aot

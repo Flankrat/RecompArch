@@ -197,7 +197,8 @@ def dsp_microcode(present, gen):
     """The game's DSP microcode, recompiled (the fully native mode, docs/fully-native.md): each
     dsp_ucode/<CRC-32>_<IRAM address>.bin the program saved in a release's install
     (runtime/audio/dsp_ucode_store.h) becomes generated/<game>/dsp/ucode_<CRC-32>.cpp
-    (tools/dsp_recomp.py --freestanding), and dsp/dsp_programs.cpp lists them for the program
+    (tools/dsp_recomp.py --freestanding), as does each microcode found in a release's main.dol
+    (ucode_m<address>_0000.cpp, dsp_recomp.find_microcode), and dsp/dsp_programs.cpp lists them for the program
     (RecompGame_DspPrograms, runtime/cpu/game_dll.cpp). They are added to sources.txt;
     tools/build_game_dll.py builds the dsp/ folder against runtime/audio/dsp_lle/aot/dll_shim."""
     import dsp_recomp
@@ -211,6 +212,17 @@ def dsp_microcode(present, gen):
                     found.setdefault(n, os.path.join(d, n))
     out = os.path.join(gen, 'dsp')
     names = []
+    # and the microcode found in main.dol without running the game (dsp_recomp.find_microcode),
+    # so a game's first run has it too: each made from up to a whole instruction RAM, of which
+    # the program uses the part the game uploads (aot/dsp_aot.cpp IramLoaded)
+    for r in present:
+        if isinstance(r, Executable):
+            continue
+        for addr, words in dsp_recomp.find_microcode(Dol(r.dol())):
+            name = f'Ucode_m{addr:08x}_0000'
+            text, _ = dsp_recomp.generate(words, 0, name, freestanding=True)
+            write_if_changed(os.path.join(out, f'ucode_m{addr:08x}_0000.cpp'), text)
+            names.append(name)
     for n, path in sorted(found.items()):
         crc_hex, base_hex = n[:-4].split('_', 1)
         data = open(path, 'rb').read()
@@ -242,6 +254,7 @@ def dsp_microcode(present, gen):
     src_list = os.path.join(gen, 'sources.txt')
     listed = open(src_list).read().split() if os.path.exists(src_list) else []
     want = [x for x in listed if not x.startswith('dsp/')] + [f'dsp/ucode_{n[len("Ucode_"):]}.cpp' for n in names] + ['dsp/dsp_programs.cpp']
+    # (files of microcode no longer found stay in the folder unlisted: nothing compiles them)
     with open(src_list, 'w') as fp:
         fp.write(''.join(f'{x}\n' for x in want))
     if names:

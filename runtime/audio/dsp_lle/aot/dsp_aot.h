@@ -44,9 +44,12 @@ void Register(const Program& p);
 void RegisterFree(const FreeProgram& p);
 // Forgets every registered program (another game's library is loaded; tests)
 void ClearPrograms();
-// The instruction RAM was loaded (DSP DMA of code, DSPHost CodeLoaded): picks the recompiled
-// program that matches its new content, if any.
-void IramLoaded(SDSP& s);
+// Code was loaded into instruction RAM (DSP DMA of code, DSPHost CodeLoadedAt): words words at
+// word address base. Picks the recompiled program made from that code: one made from exactly it
+// (by CRC-32, or the same words), or from code that starts with it (a microcode found in
+// main.dol at build time, made from up to a whole instruction RAM: tools/dsp_recomp.py
+// find_microcode), which then covers only the part loaded.
+void IramLoaded(SDSP& s, u16 base, u32 words);
 // Whether a recompiled program matches the instruction RAM now (after IramLoaded)
 bool IramCovered();
 // How many instructions ran recompiled / in the interpreter since the start (statistics, tests).

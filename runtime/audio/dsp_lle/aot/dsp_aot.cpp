@@ -6,6 +6,7 @@
 #include "Core/DSP/DSPTables.h"
 
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -27,6 +28,7 @@ struct Entry
 {
     Program p;
     FreeExecFn free = nullptr;
+    const u16* words = nullptr;   // (a game library's: the words it was made from)
 };
 std::vector<Entry> s_programs;
 Entry s_iram{};                         // the one matching the instruction RAM now (none: both null)
@@ -62,7 +64,7 @@ void Register(const Program& p)
 void RegisterFree(const FreeProgram& p)
 {
     std::lock_guard g(s_lock);
-    s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec });
+    s_programs.push_back({ { p.name, p.base, p.size, p.crc, nullptr }, p.exec, p.words });
 }
 
 void ClearPrograms()
@@ -93,17 +95,24 @@ void MakeView(SDSP& s)
 }
 }  // namespace
 
-void IramLoaded(SDSP& s)
+void IramLoaded(SDSP& s, u16 base, u32 words)
 {
     std::lock_guard g(s_lock);
     s_iram = Entry{};
     MakeView(s);
+    if (base >= DSP_IRAM_SIZE || words == 0 || words > DSP_IRAM_SIZE - base) return;
     for (const Entry& e : s_programs)
     {
         const Program& p = e.p;
-        if (p.base < DSP_IRAM_SIZE && p.base + p.size <= DSP_IRAM_SIZE && Crc(s.iram + p.base, p.size) == p.crc)
+        if (p.base != base || words > p.size) continue;
+        // made from exactly this code, or from code that starts with it (a game library's
+        // program found in main.dol, which covers then only what was loaded)
+        const bool same = e.words ? std::memcmp(e.words, s.iram + base, words * sizeof(u16)) == 0
+                                  : (words == p.size && Crc(s.iram + base, words) == p.crc);
+        if (same)
         {
             s_iram = e;   // (a copy: registering more mustn't move it)
+            s_iram.p.size = (u16)words;
             break;
         }
     }

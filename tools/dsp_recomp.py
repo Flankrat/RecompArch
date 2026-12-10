@@ -103,6 +103,35 @@ def decode(inst, ops, ext, tmpl):
     return (op[2] if op else 'nop'), (x[2] if x else 'nop'), size
 
 
+def find_microcode(dol, limit=8):
+    """DSP microcode stored in a main.dol (a tools/dol.py Dol), found without running the game:
+    [(address, words)]. A microcode starts with the DSP's eight exception vectors, two words each
+    (its first 16 words): each a jump (029F <address in instruction RAM>), an RTI (02FF 0000), a
+    HALT (0021 0000) or nothing (0000 0000), with at least two jumps (Nintendo's AX microcode
+    leaves the reset vector empty; JAudio's jumps from it). Uploads are 32-byte aligned, so only
+    such places are looked at. Its length isn't written anywhere, so each comes with the words up
+    to the end of its section, at most a full instruction RAM (4096 words): the program uses the
+    part the game uploads (aot/dsp_aot.cpp IramLoaded matches a prefix). Found Dec 10 2026 at the
+    addresses the games boot their microcode from: Melee 80403240, Sunshine 803E47A0, TTYD
+    803BEF20, Brawl 80479140, and in Super Paper Mario and Animal Crossing."""
+    out = []
+    for sec in dol.data + dol.text:
+        n = sec.size // 2
+        words = [struct.unpack_from('>H', sec.data, i * 2)[0] for i in range(n)]
+        for i in range(0, n - 16, 16):
+            slots = [(words[i + 2 * k], words[i + 2 * k + 1]) for k in range(8)]
+            if slots[0][0] not in (0x029F, 0x0000):
+                continue
+            if not all((a == 0x029F and b < 0x1000) or (a in (0x02FF, 0x0021, 0x0000) and b == 0) for a, b in slots):
+                continue
+            if sum(1 for a, _ in slots if a == 0x029F) < 2:
+                continue
+            out.append((sec.addr + i * 2, words[i:i + 0x1000]))
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def rom_words():
     """The free ROM's 4096 words (dsp_roms.inc kDspIrom, big-endian bytes)."""
     text = open(os.path.join(LLE, 'dsp_roms.inc'), encoding='utf-8').read()
@@ -179,8 +208,13 @@ def generate(words, base, name, freestanding=False):
         a += size
     out += ['  default: return false;', '  }', '}']
     if freestanding:
+        # (the words it was made from: the program matches the part a game uploads against them)
+        out.append(f'static const u16 {name}_Words[{len(words)}] = {{')
+        for k in range(0, len(words), 16):
+            out.append('  ' + ', '.join(f'0x{w:04x}' for w in words[k:k + 16]) + ',')
+        out.append('};')
         out += [f'extern const FreeProgram {name}_Program = {{"{name}", 0x{base:04x}, {len(words)}, 0x{crc:08x}u, '
-                f'&{name}_Exec}};']
+                f'&{name}_Exec, {name}_Words}};']
     out += ['}  // namespace DSP::Aot', '']
     return '\n'.join(out), crc
 

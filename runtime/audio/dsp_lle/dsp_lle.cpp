@@ -122,7 +122,7 @@ void CodeLoadedAt(DSPCore& dsp, u16 iram_word, u32 words)
         bytes.push_back((uint8_t)state.iram[iram_word + i]);
     }
     DspUcode_Save(bytes.data(), (uint32_t)bytes.size(), iram_word);
-    DSP::Aot::IramLoaded(state);
+    DSP::Aot::IramLoaded(state, iram_word, words);
     if (DSP::Aot::g_enabled && !DSP::Aot::IramCovered())
         LOG_WARN("DSP: microcode at {:04x} ({} words) has no recompiled version yet: it runs in the DSP interpreter. "
                  "It was saved: build the game's code again to recompile it.", iram_word, words);
