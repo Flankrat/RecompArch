@@ -5,6 +5,7 @@
 // the interrupt to the CPU), Dolphin Emulator Project, GPL-2.0-or-later.
 #include "dsp_lle.h"
 
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 
@@ -14,7 +15,9 @@
 #include "Core/DSP/DSPHost.h"
 #include "Core/DSP/DSPTables.h"
 #include "Core/DSP/Interpreter/DSPInterpreter.h"
+#include "aot/dsp_aot.h"
 
+#include "../../config.h"
 #include "../../cpu/cpu.h"
 #include "../../hw/dsp.h"
 #include "../../hw/hw.h"
@@ -103,6 +106,7 @@ void CodeLoaded(DSPCore& dsp, const u8* ptr, size_t size)
     // (Dolphin also lists its symbols, for its debugger: none here)
     dsp.ClearIRAM();
     state.GetAnalyzer().Analyze(state);   // where its idle loops are (idle skipping)
+    DSP::Aot::IramLoaded(state);          // its recompiled version, if a game library has one
 }
 
 u64 TimeBase() { return Timebase_Now(); }
@@ -128,6 +132,10 @@ bool DSPLLE_Init(bool wii)
     }
     core->Reset();
     DSP::InitInstructionTable();
+    // the DSP's code recompiled ahead of time (aot/dsp_aot.h): with the fully native setting,
+    // or RECOMP_DSP_AOT=1 (0 turns it off) as a test aid
+    const char* aot = getenv("RECOMP_DSP_AOT");
+    DSP::Aot::SetEnabled(aot ? aot[0] == '1' : g_config.fullyNative);
     s_core = std::move(core);
     LOG_INFO("DSP LLE: the DSP runs its own code (Dolphin's DSP interpreter, Dolphin's free DSP ROM){}",
              wii ? ", Wii" : "");

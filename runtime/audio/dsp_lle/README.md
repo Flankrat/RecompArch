@@ -26,6 +26,10 @@ Only what it takes to build them without the rest of Dolphin; the emulation is D
   time base through `Host::TimeBase()` (Dolphin: its System object's `GetFakeTimeBase`), and no
   longer asks CoreTiming to check again sooner (`ForceExceptionCheck`).
 - `Core/DSP/DSPHost.h`: `Host::TimeBase()` added for that.
+- `Core/DSP/Interpreter/DSPInterpreter.cpp`: `Step` first offers the instruction to the DSP code
+  recompiled ahead of time (`aot/dsp_aot.h` `Aot::Exec`; off unless the fully native mode or
+  `RECOMP_DSP_AOT=1` turns it on), which runs these same handlers; otherwise it fetches and
+  executes as before.
 - `Core/DSP/DSPTables.cpp`: `std::format` for one `fmt::format`.
 - `Core/DSP/DSPAccelerator.cpp`: includes `Common/MathUtil.h` itself.
 - `Core/DSP/Jit/DSPEmitterBase.cpp`: makes no JIT (Dolphin's x64 DSP JIT isn't part of this
@@ -34,6 +38,10 @@ Only what it takes to build them without the rest of Dolphin; the emulation is D
 `Common/` holds small stand-ins for the Dolphin `Common` headers those files include (types, log
 macros, assertions, page allocation, two hashes, an event, a do-nothing save-state writer, a
 `BitField` for the accelerator's format register, `MathUtil::SaturatingCast`).
+
+`aot/` is RecompArch's: the DSP's code recompiled ahead of time (`tools/dsp_recomp.py`,
+`docs/fully-native.md`): `dsp_rom_aot.cpp`, generated from the free ROM, and `dsp_aot.cpp`, which
+picks the recompiled program that matches the DSP's memory.
 
 `dsp_lle.cpp` / `dsp_lle.h` are RecompArch's: what the DSP core asks of its host (memory, DMA,
 the interrupt to the CPU), after Dolphin's `HW/DSPLLE/DSPHost.cpp`, and the CPU's side (the

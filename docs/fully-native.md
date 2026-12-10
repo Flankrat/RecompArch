@@ -1,0 +1,116 @@
+# Fully native mode (experimental)
+
+The goal: a game built by RecompArch runs entirely as PC code made ahead of time from its disc,
+seamlessly, with no interpreter and no emulated hardware layer in the way: the game's PowerPC code
+(already recompiled), the audio DSP's programs, and the graphics calls. This page is the plan and
+what was found when checking that it can be done. The setting is **Fully native (experimental)**
+(Settings > System; `fully_native` in config.ini).
+
+## Where things stand
+
+| Part | Today | Fully native | Status |
+|---|---|---|---|
+| Game code (main.dol, modules) | recompiled; interpreter for what a build missed | recompiled, every build checked | **step 1 done** |
+| Code reached while playing that a build missed | noted, interpreted, next build adds it | noted, game stops, next build adds it | **done** |
+| Controllers, OS contexts | native (PPC_OVERRIDE) | same | done before |
+| Audio DSP | high-level AX / Zelda versions, or Dolphin's DSP interpreter | the DSP's programs recompiled | **stage 1 done (ROM)** |
+| Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
+
+## 1. Game code: nothing left out
+
+`tools/coverage.py` measures, on every build (`out/<ID>/coverage.txt`), whether any code is left
+out: every non-zero code word must be inside a recompiled function, every address the interpreter
+ran while playing (`recomp_discovered.txt`) must be a function start, and no return point may be
+left to the interpreter. It also lists jumps through a register whose target is only known while
+playing. With the setting on, the build stops when coverage isn't complete
+(`build_game_code.py --native`, or `fully_native` in the game's config.ini), and while playing the
+game stops instead of interpreting its own code (`runtime/cpu/cpu.cpp` `NativeMiss`). Either way
+the address is noted first, so **what one player runs into is in every later build**, as it
+already is for the usual builds.
+
+Found (Dec 10 2026), ten built-in games: 0 code words outside functions, 0 interpreted addresses
+left, at most one dynamic jump each (the SDK's `Run()`, which jumps to a program's entry point).
+
+Left to do: the same report for code modules (`.rel`, `.rso`: `tools/rel_modules.py`), and
+recompiled entries for return points reached by longjmp-like jumps (today interpreted by design,
+`tools/build_generated.py` `discovered_main`).
+
+## 2. Audio: recompile the DSP's programs
+
+Every game's sound is a small program (a few KB) the game uploads to the DSP. There are a few
+dozen of them across all games: Nintendo's AX, the JAudio/Zelda family, MusyX, a few custom
+ones, plus the DSP's boot ROM (we ship Dolphin's free one). Recompiling those programs ahead of
+time gives every engine at once, as accurate as running the real program, at native speed, with
+no per-engine high-level reimplementation.
+
+Why it is feasible: the programs are small, fixed per checksum, and their instruction set is
+fully specified by the DSP interpreter we ship (`runtime/audio/dsp_lle`, Dolphin's), as
+`interpreter.cpp` specifies the PowerPC's for `tools/recomp.py`. Dolphin itself had an x64 DSP
+JIT that compiled these programs block by block, so block compilation with the DSP's hardware
+loops, interrupts and DMA is proven. What a static version needs: code identified by checksum
+(the instruction RAM is only written by DMA, and every load goes through `DSPHost CodeLoaded`),
+an interrupt check between instructions as the interpreter does, the hardware loop ends (known
+statically, `DSPAnalyzer`), and step counting for timing.
+
+Stages:
+
+1. **Decoded ahead of time** (done for the ROM): `tools/dsp_recomp.py` decodes every
+   instruction at build time, using the interpreter's own tables, into direct calls of the
+   interpreter's handlers with the instruction word as a constant
+   (`runtime/audio/dsp_lle/aot/`). `Interpreter::Step` runs an address through it when the
+   program covers it and the DSP's memory holds the code it was made from (CRC-32), else
+   interprets as before. Checked bit for bit against the interpreter
+   (toolbox `dsp/dsp_aot_test`): 32,656 single instructions from random states and a
+   2,000,000-step run from reset, 0 differences, every step recompiled. Super Mario Sunshine
+   plays with it (DSP LLE + `RECOMP_DSP_AOT=1`), sound without underruns.
+2. **Inline semantics**: each instruction generated as its own C++ (registers, flags,
+   extension ops and their write-back, the accelerator and hardware registers through a small
+   host table), header-only, so the generated code needs nothing from the program's binary.
+   This is what lets a game's own microcode be compiled into the game's code library on the
+   player's PC (the handlers of stage 1 live in the program, which a game library can't call
+   directly). Checked with the same differential test.
+3. **Blocks**: straight-line runs without going back to a dispatcher, the interrupt and loop
+   checks only where they can matter; then the high-level AX/Zelda versions become optional.
+4. **Microcode from the games**: each microcode a game uploads is saved by its checksum (like
+   `modules_from_memory/`), the next build recompiles it (`tools/dsp_recomp.py`) into the game's
+   library, which registers it (`Aot::Register`); a microcode with no recompiled version is a
+   miss like any other in fully native mode. The default mode switches from the high-level
+   AX/Zelda versions to recompiled microcode once a game's are all built and match.
+
+## 3. Graphics: GX calls and command-port writes as native calls
+
+The GPU is fixed-function (no program to recompile), so graphics are replaced at the API: the
+game's GX library calls, and the GPU command writes the GX headers inline into game code.
+
+Feasibility found (Dec 10 2026, `coverage.py`): those inlined writes are stores to the fixed
+write-gather pipe address 0xCC008000 and the recompiler finds them statically: Melee 1,790 stores
+in 103 functions, Super Mario Sunshine 3,751 in 184, Brawl 1,898 in 140. The store instruction
+gives each value's type (float, 16-bit, 8-bit), so each can become a direct native call.
+
+Plan:
+
+1. **GX function identification**: the SDK finder (`tools/sdk_find.py`, `recipes/sdk_masters/`)
+   records only what overrides need so far; extend it to the GX (and AX, ARQ, DVD, CARD)
+   libraries, from games with decompilations (Melee, TTYD, Sunshine) to every SDK build by
+   "same code" / "position", as it does today.
+2. **GX state overrides**: the state functions (TEV, textures, matrices, vertex formats) call the
+   renderer's state directly instead of encoding commands the renderer decodes again.
+3. **Display lists converted once**: models are pre-built command lists in the game's files (all
+   of Sunshine's). They are game data and have to be read, but only the first time
+   `GXCallDisplayList` sees one (by address and hash): then a cached native vertex/index buffer.
+4. **Command-port stores as native calls**: `tools/recomp.py` turns each store to the pipe into
+   a call of a native vertex/command function: no command bytes written or decoded.
+5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
+   written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
+   port through a pointer.
+
+The backend stays our renderer (Dolphin-matched EFB copies, scaling, ubershaders, D3D11 / Vulkan
+/ OpenGL). Aurora (github.com/encounter/aurora, MIT), the GX layer of the Metroid Prime and
+Twilight Princess source ports, implements the same API natively from source and is the
+reference for the API-level behaviour.
+
+## How it is checked
+
+Every stage is checked against the path it replaces: the DSP stages instruction by instruction
+and over long runs (`dsp_aot_test`), graphics and audio by playing the same TAS script both ways
+and comparing the frames and the sound. A stage turns on for a game only when it matches.

@@ -29,6 +29,10 @@ and the jumps through a register:
                  since a target that isn't a function start runs in the interpreter
   pointer calls  bctrl/blrl, calls through a function pointer (targets are function starts found from
                  the data's code pointers; one that isn't is a miss at run time)
+and, for the native graphics work (docs/fully-native.md), the GPU command port writes:
+  pipe stores    stores to the write-gather pipe at 0xCC008000 (lis rX,0xCC01 then a store
+                 at -0x8000(rX)): the game's inlined vertex and command writes, which the
+                 recompiler can turn into native calls; counted with the functions holding them
 and from recomp_discovered.txt (what the interpreter ran while playing, tools/build_generated.py
 reads it back), how many of its main.dol addresses the current functions.json has as function
 starts, and which it doesn't (still missing: the next build adds them).
@@ -125,7 +129,8 @@ def analyse(dol, funcs, discovered, return_points=()):
         return None
 
     r = {'sections': [], 'unaccounted': [], 'not_code': 0, 'switch_tables': 0, 'tail_calls': 0,
-         'dynamic_jumps': [], 'bctrl_calls': 0}
+         'dynamic_jumps': [], 'bctrl_calls': 0, 'pipe_stores': 0, 'pipe_functions': set()}
+    pipe_regs = {}   # register -> address of the "lis rX,0xCC01" that set it (in this function)
     for s in dol.text:
         if s.embedded or s.container:
             continue
@@ -143,6 +148,15 @@ def analyse(dol, funcs, discovered, return_points=()):
                     r['unaccounted'].append(a)
                 continue
             sec['in_functions'] += 1
+            if a == f[0]:
+                pipe_regs = {}
+            if (w >> 26) == 15 and ((w >> 16) & 31) == 0 and (w & 0xFFFF) == 0xCC01:   # lis rX,0xCC01
+                pipe_regs[(w >> 21) & 31] = a
+            elif (w >> 26) in (36, 37, 38, 39, 44, 45, 52, 53, 54, 55) and (w & 0xFFFF) == 0x8000 \
+                    and pipe_regs.get((w >> 16) & 31, -1) >= f[0]:
+                # stw/stwu/stb/stbu/sth/sthu/stfs/stfsu/stfd/stfdu at -0x8000(rX): the pipe
+                r['pipe_stores'] += 1
+                r['pipe_functions'].add(f[0])
             if decode(w).op == 'illegal':
                 r['not_code'] += 1
             if w == BCTR:
@@ -162,6 +176,7 @@ def analyse(dol, funcs, discovered, return_points=()):
     r['discovered_missing'] = [a for a in main_disc if a not in func_starts]
     r['return_points'] = sorted(a for a in return_points if text_lo <= a < text_hi)
     r['functions'] = len(funcs)
+    r['pipe_functions'] = sorted(r['pipe_functions'])
     return r
 
 
@@ -186,6 +201,7 @@ def report(r):
     t.append(f"  tail calls:    {r['tail_calls']} (to function starts)")
     t.append(f"  dynamic jumps: {len(r['dynamic_jumps'])} (target known only while playing)")
     t.append(f"  pointer calls: {r['bctrl_calls']} (bctrl/blrl through function pointers)")
+    t.append(f"GPU command port writes: {r['pipe_stores']} stores to 0xCC008000 in {len(r['pipe_functions'])} functions")
     t.append(f"interpreter while playing (recomp_discovered.txt): {r['discovered']} main.dol addresses, "
              f"{len(r['discovered_missing'])} not recompiled yet")
     t.append(f"return points reached by longjmp-like jumps (interpreted): {len(r['return_points'])}")

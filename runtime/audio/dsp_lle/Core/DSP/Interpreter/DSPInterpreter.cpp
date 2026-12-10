@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "Core/DSP/Interpreter/DSPInterpreter.h"
+#include "aot/dsp_aot.h"
 
 #include "Common/Assert.h"
 #include "Common/CommonTypes.h"
@@ -69,8 +70,14 @@ void Interpreter::Step()
   m_dsp_core.CheckExceptions();
   state.AdvanceStepCounter();
 
-  const u16 opc = state.FetchInstruction();
-  ExecuteInstruction(UDSPInstruction{opc});
+  // RecompArch: the DSP's code recompiled ahead of time (runtime/audio/dsp_lle/aot, the fully
+  // native mode): the instruction at pc runs as compiled code when it covers it, the same
+  // handlers this would call; otherwise as before
+  if (!Aot::Exec(*this, state))
+  {
+    const u16 opc = state.FetchInstruction();
+    ExecuteInstruction(UDSPInstruction{opc});
+  }
 
   const auto pc = state.pc;
   if (state.GetAnalyzer().IsLoopEnd(static_cast<u16>(pc - 1)))
