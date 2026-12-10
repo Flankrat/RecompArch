@@ -126,9 +126,17 @@ def main():
     if a.work:
         os.makedirs(a.work, exist_ok=True)
         env['RECOMP_WORK'] = os.path.abspath(a.work)
+    make_recipe = False
+    if a.work and not a.new_game and 'RECOMP_HUB_GAMES' not in env:
+        # a built-in game built into a hub's game folder (--work <hub>/games/<game>/build, as the
+        # launcher passes it): its install is in that hub, games/<game>/game/<ID>/, so look for
+        # it there and not next to these scripts (a hub on another drive than the scripts, as
+        # the all-games test hub: stage.py found the checkout's install on C: and failed on D:)
+        games = os.path.dirname(os.path.dirname(os.path.abspath(a.work)))
+        if os.path.basename(os.path.abspath(a.work)) == 'build' and os.path.basename(games) == 'games':
+            env['RECOMP_HUB_GAMES'] = games
     # an experimental game: the hub it is in (its games/ folder, RECOMP_HUB_GAMES), where its
     # recipe goes and the player's other built games are found (tools/recipes.py HUB_GAMES)
-    make_recipe = False
     if a.new_game:
         install = os.path.abspath(a.new_game)
         env['RECOMP_HUB_GAMES'] = os.path.dirname(os.path.dirname(os.path.dirname(install)))

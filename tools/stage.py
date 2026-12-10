@@ -456,8 +456,12 @@ def stage(region, argv):
 
     os.makedirs(region.out('staging'), exist_ok=True)
     _write_if_changed(region.out('staging', 'main.dol'), staged)
+    try:
+        base_rel = os.path.relpath(base_path, region.out('staging'))
+    except ValueError:   # (Windows: the install on another drive than the build folder)
+        base_rel = os.path.abspath(base_path)
     info = {
-        'base': os.path.relpath(base_path, region.out('staging')).replace(os.sep, '/'),
+        'base': base_rel.replace(os.sep, '/'),
         'base_sha1': gecko.sha1(base),
         'staged_sha1': gecko.sha1(staged),
         'gecko_files': files,

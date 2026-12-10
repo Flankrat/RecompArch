@@ -210,6 +210,8 @@ def main():
             continue
         lines += report(r)
     tmp = a.out + '.tmp'
+    # (its folder may not be there yet: a build that failed before writing the library)
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(tmp, 'w', encoding='utf-8', newline='\n') as fp:
         fp.write('\n'.join(lines) + '\n')
     os.replace(tmp, a.out)
