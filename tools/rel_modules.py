@@ -374,14 +374,19 @@ def build(job):
         (f', {len(problems)} unsupported relocations' if problems else ''), nfun
 
 
+def module_names(files):
+    """The out/<id>/relmods/ folder name of each file of wanted_files: its name, or with its
+    folder in it when two folders have a file of that name."""
+    names = [cname(p) for p in files]
+    dup = {n for n in names if names.count(n) > 1}
+    return [cname(p) if cname(p) not in dup else long_name(p) for p in files]
+
+
 def main():
     from regions import by_id
     region = by_id(sys.argv[1])
     files = wanted_files(region)
-    names = [cname(p) for p in files]
-    dup = {n for n in names if names.count(n) > 1}
-    # same file name in two folders: the folder goes into the name
-    names = [cname(p) if cname(p) not in dup else long_name(p) for p in files]
+    names = module_names(files)
     root = region.data_dir()
     # Gecko writes into the modules' code (tools/stage.py, run first by build_generated.py)
     staged = region.out('staging', 'staged.json')

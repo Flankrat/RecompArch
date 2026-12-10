@@ -37,6 +37,11 @@ and from recomp_discovered.txt (what the interpreter ran while playing, tools/bu
 reads it back), how many of its main.dol addresses the current functions.json has as function
 starts, and which it doesn't (still missing: the next build adds them).
 
+With --relmods <out/<id>/relmods> the code modules tools/rel_modules.py recompiled are
+counted the same way, each at its stand-in address (their data between code sections left out);
+tools/build_generated.py adds them to coverage.txt, with the modules that didn't link (those run
+in the interpreter) and the module entries the interpreter found.
+
 --strict exits with 1 when anything is unaccounted, discovered addresses are still missing, or
 the interpreter ran return points (tools/build_generated.py passes those; alone this tool
 can't tell them apart, so it counts every discovered address as one to recompile):
@@ -108,19 +113,11 @@ def read_discovered(path):
     return out
 
 
-def analyse(dol, funcs, discovered, return_points=()):
-    """The counts and lists described above, as a dict. return_points: addresses the
-    interpreter ran that are places a call returns to, reached by a longjmp-like jump
-    (tools/build_generated.py discovered_main leaves them out of the analysis): they stay
-    interpreted, so they are listed and count against complete coverage."""
+def _scan(sections, words, funcs, data=frozenset()):
+    """The per-word counts of the docstring over code [(name, address, word count)], words
+    {address: word}, funcs as load_functions gives them; data: addresses of words known to be
+    data (a module's data between its code sections), never unaccounted."""
     starts = [f[0] for f in funcs]
-    func_starts = set(starts)
-    words = {}
-    for s in dol.text:
-        if s.embedded or s.container:
-            continue
-        for i in range(s.size // 4):
-            words[s.addr + i * 4] = struct.unpack_from('>I', s.data, i * 4)[0]
 
     def func_at(a):
         i = bisect.bisect_right(starts, a) - 1
@@ -131,17 +128,14 @@ def analyse(dol, funcs, discovered, return_points=()):
     r = {'sections': [], 'unaccounted': [], 'not_code': 0, 'switch_tables': 0, 'tail_calls': 0,
          'dynamic_jumps': [], 'bctrl_calls': 0, 'pipe_stores': 0, 'pipe_functions': set()}
     pipe_regs = {}   # register -> address of the "lis rX,0xCC01" that set it (in this function)
-    for s in dol.text:
-        if s.embedded or s.container:
-            continue
-        sec = {'name': f'text{s.index}', 'addr': s.addr, 'words': s.size // 4, 'in_functions': 0, 'padding': 0,
-               'unaccounted': 0}
-        for i in range(s.size // 4):
-            a = s.addr + i * 4
+    for name, addr, n in sections:
+        sec = {'name': name, 'addr': addr, 'words': n, 'in_functions': 0, 'padding': 0, 'unaccounted': 0}
+        for i in range(n):
+            a = addr + i * 4
             w = words[a]
             f = func_at(a)
             if f is None:
-                if w == 0:
+                if w == 0 or a in data:
                     sec['padding'] += 1
                 else:
                     sec['unaccounted'] += 1
@@ -169,15 +163,90 @@ def analyse(dol, funcs, discovered, return_points=()):
             elif w in (BCTRL, BLRL):
                 r['bctrl_calls'] += 1
         r['sections'].append(sec)
+    r['functions'] = len(funcs)
+    r['pipe_functions'] = sorted(r['pipe_functions'])
+    return r
+
+
+def analyse(dol, funcs, discovered, return_points=()):
+    """The counts and lists described above, as a dict. return_points: addresses the
+    interpreter ran that are places a call returns to, reached by a longjmp-like jump
+    (tools/build_generated.py discovered_main leaves them out of the analysis): they stay
+    interpreted, so they are listed and count against complete coverage."""
+    words = {}
+    secs = []
+    for s in dol.text:
+        if s.embedded or s.container:
+            continue
+        for i in range(s.size // 4):
+            words[s.addr + i * 4] = struct.unpack_from('>I', s.data, i * 4)[0]
+        secs.append((f'text{s.index}', s.addr, s.size // 4))
+    r = _scan(secs, words, funcs)
+    func_starts = {f[0] for f in funcs}
     text_lo = min(s.addr for s in dol.text)
     text_hi = max(s.end for s in dol.text)
     main_disc = sorted(a for a in discovered if text_lo <= a < text_hi)
     r['discovered'] = len(main_disc)
     r['discovered_missing'] = [a for a in main_disc if a not in func_starts]
     r['return_points'] = sorted(a for a in return_points if text_lo <= a < text_hi)
-    r['functions'] = len(funcs)
-    r['pipe_functions'] = sorted(r['pipe_functions'])
     return r
+
+
+def analyse_module(folder, entries=()):
+    """The same for one module tools/rel_modules.py recompiled (out/<id>/relmods/<name>/:
+    image.bin, functions.json, info.json), at its stand-in address. Words info.json "masked"
+    lists that no function holds are the module's data between code sections. entries: stand-in
+    addresses other code entered the module at while playing (recomp_discovered.txt "entry
+    module=" lines, tools/patch_sites.py module_entries): each should be a function start."""
+    info = json.load(open(os.path.join(folder, 'info.json')))
+    img = open(os.path.join(folder, 'image.bin'), 'rb').read()
+    begin = info['text']
+    n = len(img) // 4
+    words = {begin + i * 4: struct.unpack_from('>I', img, i * 4)[0] for i in range(n)}
+    funcs = load_functions(os.path.join(folder, 'functions.json'))
+    r = _scan([(info.get('name', os.path.basename(folder)), begin, n)], words, funcs,
+              data=set(info.get('masked', [])))
+    starts = {f[0] for f in funcs}
+    r['discovered'] = len(set(entries))
+    r['discovered_missing'] = sorted(a for a in set(entries) if a not in starts)
+    r['return_points'] = []
+    return r
+
+
+def relmods_list(folder):
+    """The modules tools/rel_modules.py recompiled (its index.json), [] when there are none."""
+    path = os.path.join(folder, 'index.json')
+    return json.load(open(path)) if os.path.exists(path) else []
+
+
+def modules_report(mods, not_linked=()):
+    """The modules' part of coverage.txt: mods {name: analyse_module result}; not_linked:
+    module files tools/rel_modules.py couldn't link (they run in the interpreter)."""
+    t = ['', 'Code modules (.rel, recompiled for any load address)', '=' * 60]
+    if not mods and not not_linked:
+        return []
+    tot = lambda k: sum(sum(s[k] for s in r['sections']) for r in mods.values())
+    words = tot('words')
+    inf = tot('in_functions')
+    t.append(f'modules:        {len(mods)} recompiled, {len(not_linked)} not linked (interpreted)')
+    t.append(f"functions:      {sum(r['functions'] for r in mods.values())}")
+    t.append(f'code words:     {words}')
+    t.append(f'  in functions: {inf} ({100.0 * inf / max(words, 1):.3f}%)')
+    t.append(f"  unaccounted:  {tot('unaccounted')}")
+    t.append(f"dynamic jumps:  {sum(len(r['dynamic_jumps']) for r in mods.values())}")
+    t.append(f"pointer calls:  {sum(r['bctrl_calls'] for r in mods.values())}")
+    t.append(f"GPU command port writes: {sum(r['pipe_stores'] for r in mods.values())}")
+    t.append(f"entries from other code while playing: {sum(r['discovered'] for r in mods.values())}, "
+             f"{sum(len(r['discovered_missing']) for r in mods.values())} not recompiled yet")
+    for p in not_linked:
+        t.append(f'  not linked: {p}')
+    for name, r in sorted(mods.items()):
+        un = len(r['unaccounted'])
+        if un or r['discovered_missing']:
+            t.append(f"  {name}: {un} unaccounted words, {len(r['discovered_missing'])} entries not recompiled")
+            t += [f'    unaccounted {a:08x}' for a in r['unaccounted'][:20]]
+            t += [f'    entry {a:08x}' for a in r['discovered_missing']]
+    return t
 
 
 def report(r):
@@ -225,6 +294,11 @@ def strict_ok(r):
     return not r['unaccounted'] and not r['discovered_missing'] and not r.get('return_points')
 
 
+def modules_ok(mods, not_linked=()):
+    """strict_ok for every module, and every module linked."""
+    return not not_linked and all(strict_ok(r) for r in mods.values())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('dol')
@@ -232,17 +306,23 @@ def main():
     ap.add_argument('--discovered')
     ap.add_argument('--out')
     ap.add_argument('--json')
+    ap.add_argument('--relmods', help='out/<id>/relmods: count the recompiled code modules too')
     ap.add_argument('--strict', action='store_true')
     a = ap.parse_args()
     r = analyse(Dol(a.dol), load_functions(a.functions), read_discovered(a.discovered))
     text = report(r)
+    mods = {}
+    if a.relmods:
+        mods = {n: analyse_module(os.path.join(a.relmods, n)) for n in relmods_list(a.relmods)}
+        text += '\n'.join(modules_report(mods)) + '\n'
+        r['modules_ok'] = modules_ok(mods)
     if a.out:
         open(a.out, 'w').write(text)
     else:
         sys.stdout.write(text)
     if a.json:
         json.dump({k: v for k, v in r.items()}, open(a.json, 'w'))
-    if a.strict and not strict_ok(r):
+    if a.strict and not (strict_ok(r) and r.get('modules_ok', True)):
         print('coverage: not complete (see the report)', file=sys.stderr)
         return 1
     return 0

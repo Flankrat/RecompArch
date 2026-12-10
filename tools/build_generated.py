@@ -459,12 +459,28 @@ def main():
         raw = coverage.read_discovered(os.path.join(r.data_dir(), 'recomp_discovered.txt'))
         cov = coverage.analyse(Dol(r.dol()), coverage.load_functions(r.out('functions.json')), ran,
                                return_points=raw - ran)
+        # the code modules recompiled for any load address (tools/rel_modules.py), counted the
+        # same way; a module that didn't link runs in the interpreter, which the fully native
+        # build doesn't allow either
+        import patch_sites
+        import rel_modules
+        relmods = r.out('relmods')
+        entries = patch_sites.module_entries(r)
+        done = coverage.relmods_list(relmods)
+        mods = {n: coverage.analyse_module(os.path.join(relmods, n), entries.get(n, ()))
+                for n in done if os.path.exists(os.path.join(relmods, n, 'info.json'))}
+        files = rel_modules.wanted_files(r)
+        not_linked = [p for p, n in zip(files, rel_modules.module_names(files)) if n not in mods]
         with open(r.out('coverage.txt'), 'w') as fp:
             fp.write(coverage.report(cov))
+            fp.write('\n'.join(coverage.modules_report(mods, not_linked)) + '\n')
         print(f'{r.game_id}: coverage: {len(cov["unaccounted"])} code words outside functions, '
               f'{len(cov["discovered_missing"])} of {cov["discovered"]} interpreted addresses not recompiled, '
               f'{len(cov["dynamic_jumps"])} dynamic jumps ({_short(r.out("coverage.txt"))})')
-        if not coverage.strict_ok(cov):
+        if mods or not_linked:
+            print(f'{r.game_id}: modules: {len(mods)} recompiled, {len(not_linked)} not linked, '
+                  f'{sum(len(m["unaccounted"]) for m in mods.values())} code words outside functions')
+        if not (coverage.strict_ok(cov) and coverage.modules_ok(mods, not_linked)):
             incomplete.append(r.game_id)
         # its SDK library functions (GX, AX, DVD, ...) named by their code (tools/sdk_libs.py):
         # out/<id>/sdk_libs.txt, for the fully native mode's native libraries

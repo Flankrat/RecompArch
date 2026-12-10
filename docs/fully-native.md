@@ -31,7 +31,14 @@ already is for the usual builds.
 Found (Dec 10 2026), ten built-in games: 0 code words outside functions, 0 interpreted addresses
 left, at most one dynamic jump each (the SDK's `Run()`, which jumps to a program's entry point).
 
-Left to do: the same report for code modules (`.rel`, `.rso`: `tools/rel_modules.py`), and
+Code modules recompiled for any load address (`.rel`, `tools/rel_modules.py`) are in the same
+report: each module's code words, at its stand-in address (its data between code sections left
+out), the entries the interpreter found into the middle of a module's functions while playing,
+and the module files that didn't link (those run in the interpreter, so the fully native build
+stops on them too). Brawl (Dec 10 2026): 126 modules (Project+: 255), 2.9 million code words, all
+in functions, none left unlinked.
+
+Left to do: modules that always load at one place (`tools/modules.py`), `.rso` modules, and
 recompiled entries for return points reached by longjmp-like jumps (today interpreted by design,
 `tools/build_generated.py` `discovered_main`).
 
