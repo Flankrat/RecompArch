@@ -33,6 +33,10 @@
 // into its report before it is overwritten): reports sessions of this program that ended
 // without a clean exit, then marks this one as running.
 void CrashReport_SessionStart(const std::filesystem::path& userDir);
+// For a process that writes reports on request but isn't a game session (the Android app,
+// whose games run in a process of their own): where reports go, without SessionStart's
+// session marker or its look for earlier sessions (the game process does those itself).
+void CrashReport_SetUserDir(const std::filesystem::path& userDir);
 // This run's log, when it isn't the usual one next to the program (--log): reports copy it.
 void CrashReport_SetLogPath(const std::filesystem::path& path);
 // The game being played, for the reports (after Region_Select).

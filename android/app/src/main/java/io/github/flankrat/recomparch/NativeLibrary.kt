@@ -147,7 +147,7 @@ object NativeLibrary {
     /** Sends one (blocks: a worker thread): [1 if sent, what to show]. */
     @JvmStatic external fun reportSend(dir: String, note: String): Array<String>
     @JvmStatic external fun reportDecline(dir: String)
-    /** A "Report this game" folder for a release installed in dataDir ("" if it couldn't be made). */
+    /** A "Report this game" folder for a release installed in dataDir, as a reportsPending row ("" if it couldn't be made). */
     @JvmStatic external fun reportMakeGame(releaseId: String, dataDir: String): String
 
     // ---- controller mappings (controllers_jni.cpp; ControllersActivity, MappingActivity)

@@ -30,12 +30,12 @@ object Reports {
 
     /** "Report this game": a new report for the release, then the same dialog. */
     fun reportGame(activity: Activity, release: String, dataDir: String) {
-        val dir = NativeLibrary.reportMakeGame(release, dataDir)
-        if (dir.isEmpty()) {
+        // the new report's row (as reportsPending's), "" if it couldn't be made
+        val row = NativeLibrary.reportMakeGame(release, dataDir)
+        if (row.isEmpty()) {
             MaterialAlertDialogBuilder(activity).setMessage(R.string.report_cant_make).setPositiveButton(android.R.string.ok, null).show()
             return
         }
-        val row = NativeLibrary.reportsPending().firstOrNull { it.substringBefore('\t') == dir } ?: return
         show(activity, row, crash = false)
     }
 

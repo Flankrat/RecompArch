@@ -7,6 +7,7 @@
 #include "android.h"
 #include "../../achievements/achievements.h"
 #include "../../config.h"
+#include "../../crash_report.h"
 #include "../../cpu/build_queue.h"
 #include "../../cpu/game_build.h"
 #include "../../cpu/game_dll.h"
@@ -600,13 +601,25 @@ NATIVE(jobjectArray, reportSend)(JNIEnv* env, jclass, jstring dir, jstring note)
 NATIVE(void, reportDecline)(JNIEnv* env, jclass, jstring dir) { ReportSend_Decline(P(Str(env, dir))); }
 
 // "Report this game": a new report folder for the release installed in dataDir (its log,
-// settings and, for an experimental game, its recipe), to send with the player's note; "" if
-// it couldn't be made
+// settings and, for an experimental game, its recipe), to send with the player's note, as a
+// row like reportsPending's; "" if it couldn't be made.
+// The app's own process never runs main() (games run in the ":game" process), so it has to
+// tell the crash reports where the user folder is: without it every "Report this game" came
+// back empty ("The report couldn't be put together"). And the row is read here rather than
+// looked up in reportsPending, which leaves out "report" folders (those are made on request
+// and offered right away, never later), so the dialog never showed even when it was made.
 NATIVE(jstring, reportMakeGame)(JNIEnv* env, jclass, jstring releaseId, jstring dataDir)
 {
+    CrashReport_SetUserDir(Platform_UserDir());
     const GameRelease* r = Release_Find(Str(env, releaseId));
     fs::path dir = r ? ReportSend_MakeGameReport(*r, Str(env, dataDir)) : fs::path();
-    return Android_NewString(env, U8(dir).c_str());
+    if (dir.empty()) return Android_NewString(env, "");
+    PendingReport p = ReportSend_Read(dir);
+    std::string files;
+    for (const std::string& f : p.files) files += (files.empty() ? "" : "|") + f;
+    auto clean = [](std::string s) { for (char& c : s) if (c == '\t' || c == '\n') c = ' '; return s; };
+    std::string row = std::format("{}\t{}\t{}\t{}\t{}\t{}", U8(p.dir), p.kind, clean(p.what), clean(p.game), clean(p.when), files);
+    return Android_NewString(env, row.c_str());
 }
 
 // ---- the game list's pictures and the player's game folders (MainActivity)

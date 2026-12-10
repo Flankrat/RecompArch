@@ -293,6 +293,15 @@ void CrashReport_SetHostFrames(uintptr_t pc, void* const* frames, int count)
 }
 
 // ---------------------------------------------------------------- the API
+void CrashReport_SetUserDir(const fs::path& userDir)
+{
+    std::lock_guard lk(s_mutex);
+    if (!s_userDir.empty()) return;   // a session already set it
+    s_userDir = userDir;
+    s_startMs = Platform_TickMs();
+    s_started = Now("%Y-%m-%d %H:%M:%S");
+}
+
 void CrashReport_SessionStart(const fs::path& userDir)
 {
     s_userDir = userDir;
