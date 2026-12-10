@@ -114,6 +114,15 @@ VkPhysicalDevice s_gpu = VK_NULL_HANDLE;
 VkDevice s_dev = VK_NULL_HANDLE;
 VkQueue s_queue = VK_NULL_HANDLE;
 uint32_t s_queueFamily = 0;
+// The queue that presents to the window: usually the drawing queue itself, but a GPU may
+// present only from another queue family (as Dolphin allows: VulkanContext.cpp, the
+// graphics and present queue families, two queues when they differ)
+VkQueue s_presentQueue = VK_NULL_HANDLE;
+uint32_t s_presentFamily = 0;
+// read-backs in coherent memory instead of cached (ARM Mali: Dolphin's
+// BUG_SLOW_CACHED_READBACK_MEMORY, VideoCommon/DriverDetails.h: cached memory is much slower
+// for read-backs in Mali's Vulkan driver, high CPU in the kernel's cache invalidation)
+bool s_coherentReadback = false;
 VkSurfaceKHR s_surface = VK_NULL_HANDLE;
 #ifdef _WIN32
 bool s_hub = false;   // the frames go to the hub's shared textures (PresentToHub)
@@ -804,6 +813,15 @@ void PollFrames()
 }   // namespace
 
 // ------------------------------------------------------------ reading back
+// The memory read-back buffers want: cached (fast for the CPU to read), or coherent on ARM
+// Mali (s_coherentReadback: Dolphin's BUG_SLOW_CACHED_READBACK_MEMORY). Any host-visible
+// memory is the fallback either way.
+static VkMemoryPropertyFlags ReadbackMemory()
+{
+    return VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+           (s_coherentReadback ? VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+}
+
 bool Gfx_ReadTexture(GfxTexture* tex, std::vector<uint8_t>& out, uint32_t& pitch)
 {
     VkTex* t = V(tex);
@@ -812,9 +830,7 @@ bool Gfx_ReadTexture(GfxTexture* tex, std::vector<uint8_t>& out, uint32_t& pitch
     pitch = t->w * 4;
     VkDeviceSize n = (VkDeviceSize)pitch * t->h;
     Buffer b;
-    if (!CreateBuffer(n, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, b,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, true))
+    if (!CreateBuffer(n, VK_BUFFER_USAGE_TRANSFER_DST_BIT, ReadbackMemory(), b, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, true))
         return false;
     VkBufferImageCopy c{};
     c.imageSubresource = { t->aspect, 0, 0, 1 };
@@ -842,8 +858,7 @@ GfxReadback* Gfx_CreateReadback(GfxFormat, uint32_t w, uint32_t h)
     auto* r = new Readback();
     r->w = w;
     r->h = h;
-    CreateBuffer((VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, r->buf,
+    CreateBuffer((VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, ReadbackMemory(), r->buf,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, true);
     return r;
 }
@@ -1952,7 +1967,16 @@ bool CreateSwapchain()
     ci.imageExtent = extent;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    // drawn on one queue family and presented on another: the images are shared by both (as
+    // Dolphin's SwapChain.cpp does when the graphics and present families differ)
+    uint32_t families[2] = { s_queueFamily, s_presentFamily };
+    if (s_presentFamily != s_queueFamily)
+    {
+        ci.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+        ci.queueFamilyIndexCount = 2;
+        ci.pQueueFamilyIndices = families;
+    }
+    else ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = transform;
     ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
                                                                                            : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
@@ -2251,7 +2275,7 @@ void Gfx_Present(GfxTexture* tex, float u0, float v0, float u1, float v1, int sc
     pi.swapchainCount = 1;
     pi.pSwapchains = &s_swapchain;
     pi.pImageIndices = &index;
-    r = vkQueuePresentKHR(s_queue, &pi);
+    r = vkQueuePresentKHR(s_presentQueue, &pi);   // (s_queue itself unless the GPU presents from another family)
     if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !SameSurface())) s_swapDirty = true;
     else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
     {
@@ -2362,11 +2386,62 @@ bool CreateDevice()
         vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, nullptr);
         std::vector<VkQueueFamilyProperties> qs(qn);
         vkGetPhysicalDeviceQueueFamilyProperties(g, &qn, qs.data());
+        // The queue families: one that draws, and one that presents to this window,
+        // preferably the same one (Dolphin, VideoBackends/Vulkan/VulkanContext.cpp: "Prefer
+        // one queue family index that does both graphics and present"; otherwise the first
+        // of each, as two queues). Each family is logged with what it can do and the query's
+        // result, so a GPU that fails here says exactly why in the player's report.
+        uint32_t drawFamily = qn, presentFamily = qn;
         for (uint32_t q = 0; q < qn; q++)
         {
+            bool draws = (qs[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
             VkBool32 present = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(g, q, s_surface, &present);
-            if (!(qs[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !present) continue;
+            VkResult pr = vkGetPhysicalDeviceSurfaceSupportKHR(g, q, s_surface, &present);
+#ifdef __ANDROID__
+            // On Android every queue family of every GPU can present to any window (the
+            // Vulkan spec, VK_KHR_android_surface: "all physical devices and queue families
+            // must be capable of presentation with any native window"). A driver whose query
+            // fails or says no (a Mali-G720 phone reported no queue that presents, Sentry
+            // RECOMPARCH-X) is taken at the spec's word; a real problem with the window then
+            // shows when the swap chain is made, with its own error.
+            if (pr != VK_SUCCESS || !present)
+            {
+                LOG_WARN("Vulkan: {} queue family {}: the present query said {} (result {}); Android presents from every "
+                         "family, so it is used", p.deviceName, q, (bool)present, (int)pr);
+                present = VK_TRUE;
+            }
+#endif
+            LOG_INFO("Vulkan: {} queue family {}: flags {:x}, {} queue(s), draws {}, presents {} (result {})", p.deviceName, q,
+                     (uint32_t)qs[q].queueFlags, qs[q].queueCount, draws, (bool)present, (int)pr);
+            if (draws && present)
+            {
+                drawFamily = presentFamily = q;
+                break;
+            }
+            if (draws && drawFamily == qn) drawFamily = q;
+            if (present && presentFamily == qn) presentFamily = q;
+        }
+        if (drawFamily == qn)
+        {
+            g_videoFailReason = std::format("the GPU {} has no queue that can draw", p.deviceName);
+            continue;
+        }
+        if (presentFamily == qn) continue;   // (g_videoFailReason: no queue that can present)
+        // test aid RECOMP_VK_PRESENT_FAMILY=<n>: present from family n (when it can), to try
+        // the two-queue path on a GPU that doesn't need it
+        if (const char* pf = getenv("RECOMP_VK_PRESENT_FAMILY"); pf && *pf)
+        {
+            uint32_t want = (uint32_t)atoi(pf);
+            VkBool32 ok = VK_FALSE;
+            if (want < qn && vkGetPhysicalDeviceSurfaceSupportKHR(g, want, s_surface, &ok) == VK_SUCCESS && ok)
+            {
+                presentFamily = want;
+                LOG_INFO("Vulkan: RECOMP_VK_PRESENT_FAMILY: presenting from queue family {}", want);
+            }
+            else LOG_WARN("Vulkan: RECOMP_VK_PRESENT_FAMILY: queue family {} can't present here", want);
+        }
+        {
+            uint32_t q = drawFamily;
             int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 : 1;
 #ifdef _WIN32
             bool hub = false;
@@ -2385,11 +2460,11 @@ bool CreateDevice()
                 bestScore = score;
                 s_gpu = g;
                 s_queueFamily = q;
+                s_presentFamily = presentFamily;
 #ifdef _WIN32
                 bestHub = hub;
 #endif
             }
-            break;
         }
     }
     if (!s_gpu)
@@ -2397,14 +2472,18 @@ bool CreateDevice()
         LOG_ERROR("Vulkan: no GPU that can draw and present here");
         // (the reason the last GPU gave, set above; a player whose Mali phone failed every game
         // with only "video init failed" couldn't tell why, Sentry RECOMPARCH-X)
-#ifdef __ANDROID__
-        g_videoFailReason += ". RecompArch for Android supports Snapdragon (Adreno) GPUs for now";
-#endif
         return false;
     }
     g_videoFailReason.clear();
     vkGetPhysicalDeviceProperties(s_gpu, &s_props);
     vkGetPhysicalDeviceMemoryProperties(s_gpu, &s_memProps);
+    if (s_presentFamily != s_queueFamily)
+        LOG_INFO("Vulkan: draws on queue family {}, presents on queue family {}", s_queueFamily, s_presentFamily);
+    // ARM Mali (Dolphin's vendor check, VideoBackends/Vulkan/VulkanContext.cpp: vendor ID
+    // 0x13B6 or "Mali" in the name; 0x13B5 is ARM's own PCI vendor ID): read-backs in coherent
+    // memory (s_coherentReadback)
+    s_coherentReadback = s_props.vendorID == 0x13B5 || s_props.vendorID == 0x13B6 || strstr(s_props.deviceName, "Mali");
+    if (s_coherentReadback) LOG_INFO("Vulkan: ARM Mali: read-backs in coherent memory (Dolphin's BUG_SLOW_CACHED_READBACK_MEMORY)");
     // Qualcomm (PCI vendor 0x5143) on Android: 24-bit depth (s_depthFormat), when it can be
     // drawn to, sampled and copied. RECOMP_VK_DEPTH24=1 uses it anywhere (to test it on a PC).
     bool qualcommAndroid = false;
@@ -2477,11 +2556,17 @@ bool CreateDevice()
     use11.shaderDrawParameters = VK_TRUE;
     VkPhysicalDeviceFeatures2 use{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &use11 };
     use.features = want;
+    // one queue, or two when the presenting family isn't the drawing one (as Dolphin:
+    // VulkanContext.cpp, queueCreateInfoCount 2 when the families differ)
     float priority = 1.0f;
-    VkDeviceQueueCreateInfo qi{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
-    qi.queueFamilyIndex = s_queueFamily;
-    qi.queueCount = 1;
-    qi.pQueuePriorities = &priority;
+    VkDeviceQueueCreateInfo qis[2]{};
+    for (uint32_t i = 0; i < 2; i++)
+    {
+        qis[i].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        qis[i].queueFamilyIndex = i == 0 ? s_queueFamily : s_presentFamily;
+        qis[i].queueCount = 1;
+        qis[i].pQueuePriorities = &priority;
+    }
     std::vector<const char*> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME };
 #ifdef _WIN32
     // (test aid RECOMP_EMBED_OWN_WINDOW=1: as a GPU that can't, the game's own window instead)
@@ -2491,8 +2576,8 @@ bool CreateDevice()
     else if (Embed_Active()) LOG_INFO("Vulkan: {} can't take the hub's shared textures (VK_KHR_external_memory_win32 and VK_KHR_win32_keyed_mutex on the hub's GPU)", s_props.deviceName);
 #endif
     VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &use };
-    dci.queueCreateInfoCount = 1;
-    dci.pQueueCreateInfos = &qi;
+    dci.queueCreateInfoCount = s_presentFamily != s_queueFamily ? 2 : 1;
+    dci.pQueueCreateInfos = qis;
     dci.enabledExtensionCount = (uint32_t)devExts.size();
     dci.ppEnabledExtensionNames = devExts.data();
     r = vkCreateDevice(s_gpu, &dci, nullptr, &s_dev);
@@ -2505,6 +2590,7 @@ bool CreateDevice()
     VK_DEVICE_FUNCS(VK_LOAD_DEVICE)
 #undef VK_LOAD_DEVICE
     vkGetDeviceQueue(s_dev, s_queueFamily, 0, &s_queue);
+    vkGetDeviceQueue(s_dev, s_presentFamily, 0, &s_presentQueue);   // (the same queue when the families match)
 #ifdef _WIN32
     if (s_hub)
     {
