@@ -454,6 +454,15 @@ def main():
               f'{len(cov["dynamic_jumps"])} dynamic jumps ({_short(r.out("coverage.txt"))})')
         if not coverage.strict_ok(cov):
             incomplete.append(r.game_id)
+        # its SDK library functions (GX, AX, DVD, ...) named by their code (tools/sdk_libs.py):
+        # out/<id>/sdk_libs.txt, for the fully native mode's native libraries
+        import collections
+        import sdk_libs
+        libs = sdk_libs.find(r.dol(), r.out('functions.json'))
+        sdk_libs.write_names(libs, r.out('sdk_libs.txt'))
+        per = collections.Counter(n.lstrip('_')[:2] for n in libs.values())
+        print(f'{r.game_id}: SDK library functions named: {len(libs)} (GX {per["GX"]}, AX {per["AX"]}, '
+              f'DSP {per["DS"]}, DVD {per["DV"]}, CARD {per["CA"]}, OS {per["OS"]})')
     if incomplete and os.environ.get('RECOMP_NATIVE') == '1':
         sys.exit('fully native build: code left out in ' + ', '.join(incomplete) + ' (see coverage.txt)')
     # what this code was made from (tools/code_stamp.py): the library carries it, and the

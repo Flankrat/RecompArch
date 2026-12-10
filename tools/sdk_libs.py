@@ -1,0 +1,169 @@
+"""Names a game's Nintendo SDK library functions (GX, AX, DSP, DVD, CARD, OS, ...) by their code.
+
+  python tools/sdk_libs.py find <main.dol> <functions.json> [--out <file>]
+  python tools/sdk_libs.py make --hub <hub games folder> --ref <label>=<game ID>=<symbols file> ...
+  python tools/sdk_libs.py --help
+
+Part of the experimental fully native mode (docs/fully-native.md): the graphics and audio
+libraries become native calls, and for that each game's copy of them has to be found. The
+runtime's own overrides (OS, VI, PAD, WPAD: tools/sdk_find.py, game_addrs.txt) need only a few
+names; this names the whole libraries.
+
+The reference pack, tools/data/sdk_lib_refs.json, holds for every library function of the
+reference games a hash of its instructions with what differs between games masked out
+(tools/sdk_find.py code_hash, the same as the SDK finder's "same code"), with its name, and
+nothing of any game's code. "find" names each function of a game whose hash matches exactly one
+reference name and no other of the game's functions (a tiny function whose code many share stays
+unnamed). The build writes the result for every release (tools/build_generated.py:
+out/<ID>/sdk_libs.txt, "ADDRESS NAME" lines; tools/coverage.py counts them).
+
+"make" (the developer's step) builds the pack from reference games installed in a hub and their
+decompilations' symbols (decomp-toolkit symbols.txt, or RecompArch's compact recipe symbols):
+each reference's main.dol is analysed with its symbols' function starts as seeds (so its
+boundaries are the decompilation's), and its library functions hashed. A hash two references
+give different names is left out. References of Dec 10 2026: Melee GALE01 (doldecomp/melee),
+Super Mario Sunshine GMSE01 (doldecomp/sms, CC0), Pikmin GPIE01 (doldecomp/pikmin, CC0), Skyward
+Sword SOUE01 (zeldaret/ss, CC0), Brawl RSBE01 (recipes/wii/brawl/symbols, doldecomp/brawl,
+CC0). They cover the Wii games and the GameCube games of 2001-2002 well (120-205 GX functions
+each); the GameCube SDKs of late 2002-2004 need references of their own (Wind Waker, Twilight
+Princess, Pikmin 2: their decompilations' symbols exist, the discs weren't at hand).
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
+import sdk_find   # noqa: E402
+
+PACK = os.path.join(TOOLS, 'data', 'sdk_lib_refs.json')
+# the libraries named (prefixes of their functions' names; '__' ones are their internal functions)
+PREFIXES = ('GX', '__GX', 'AX', '__AX', 'AR', 'ARQ', 'DSP', '__DSP', 'DVD', '__DVD', 'CARD', '__CARD', 'AI', '__AI',
+            'OS', '__OS', 'VI', '__VI', 'PAD', '__PAD', 'SI', '__SI', 'EXI', '__EXI')
+DTK = re.compile(r'^(\S+) = \.(init|text):0x([0-9A-Fa-f]+); // type:function')
+COMPACT = re.compile(r'^([0-9A-Fa-f]{8}) [0-9A-Fa-f]+ (\S+)')
+
+
+def library_name(n):
+    """n when it names an SDK library function (a C name with one of the prefixes; not a C++
+    method that only starts like one, as nw4r's GXSetTevSwapModeTable__Q34nw4r...)."""
+    return n if n.startswith(PREFIXES) and '__' not in n.lstrip('_') else None
+
+
+def read_symbols(path):
+    """{address: name} of the library functions in a symbols file (either format)."""
+    out = {}
+    for line in open(path, encoding='utf-8', errors='replace'):
+        m = DTK.match(line)
+        if m:
+            a, n = int(m[3], 16), m[1]
+        else:
+            m = COMPACT.match(line)
+            if not m:
+                continue
+            a, n = int(m[1], 16), m[2]
+        if library_name(n):
+            out[a] = n
+    return out
+
+
+def load_pack(path=PACK):
+    """{hash: name} of the reference pack ({} when there is none)."""
+    if not os.path.exists(path):
+        return {}
+    return json.load(open(path))['functions']
+
+
+def find(dol, funcs_json, pack=None):
+    """{address: name} of the game's library functions found by their code."""
+    pack = load_pack() if pack is None else pack
+    if not pack:
+        return {}
+    g = sdk_find.Game('game', dol, funcs_json)
+    out = {}
+    for f in g.funcs:
+        k = g.key(f['start'])
+        if k in pack and g.key_count(k) == 1:
+            out[f['start']] = pack[k]
+    return out
+
+
+def write_names(names, path):
+    with open(path, 'w', encoding='utf-8', newline='\n') as fp:
+        fp.write(''.join(f'{a:08X} {n}\n' for a, n in sorted(names.items())))
+
+
+def make(hub, refs, out=PACK):
+    """The pack from reference games in a hub (games/<Name>/game/<ID>/sys/main.dol)."""
+    dols = {}
+    for name in os.listdir(hub):
+        gd = os.path.join(hub, name, 'game')
+        if os.path.isdir(gd):
+            for gid in os.listdir(gd):
+                p = os.path.join(gd, gid, 'sys', 'main.dol')
+                if os.path.exists(p):
+                    dols[gid] = p
+    names_by_key, conflict, made_from = {}, set(), []
+    work = os.path.join(os.path.dirname(TOOLS), 'out', 'sdk_lib_refs')
+    os.makedirs(work, exist_ok=True)
+    for spec in refs:
+        label, gid, sym = spec.split('=', 2)
+        if gid not in dols:
+            sys.exit(f'sdk_libs: reference {label}: {gid} is not installed in {hub}')
+        names = read_symbols(sym)
+        fj = os.path.join(work, f'{gid}.functions.json')
+        seeds = os.path.join(work, f'{gid}.seeds.json')
+        json.dump(sorted(names), open(seeds, 'w'))
+        subprocess.run([sys.executable, os.path.join(TOOLS, 'analyze.py'), dols[gid], '-', fj, seeds], check=True,
+                       capture_output=True)
+        g = sdk_find.Game(label, dols[gid], fj)
+        n = 0
+        for a, nm in names.items():
+            if a not in g.index:
+                continue
+            k = g.key(a)
+            if g.key_count(k) != 1:   # (code the game has more than once: no use as a reference)
+                continue
+            if names_by_key.get(k, nm) != nm:
+                conflict.add(k)
+            names_by_key[k] = nm
+            n += 1
+        made_from.append(f'{label} {gid}: {n} functions')
+        print(f'sdk_libs: {label} ({gid}, {g.build or "no SDK string"}): {n} of {len(names)} library functions')
+    pack = {k: v for k, v in sorted(names_by_key.items()) if k not in conflict}
+    json.dump({'_comment': 'SDK library functions by the hash of their normalized code (tools/sdk_libs.py make; '
+                           'tools/sdk_find.py code_hash): names only, no game code.',
+               'references': made_from, 'functions': pack}, open(out, 'w'), indent=0)
+    print(f'sdk_libs: {len(pack)} functions in {out} ({len(conflict)} hashes left out: two names)')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    f = sub.add_parser('find')
+    f.add_argument('dol')
+    f.add_argument('functions')
+    f.add_argument('--out')
+    m = sub.add_parser('make')
+    m.add_argument('--hub', required=True)
+    m.add_argument('--ref', action='append', required=True)
+    m.add_argument('--out', default=PACK)
+    a = ap.parse_args()
+    if a.cmd == 'make':
+        make(os.path.abspath(a.hub), a.ref, a.out)
+        return 0
+    names = find(a.dol, a.functions)
+    if a.out:
+        write_names(names, a.out)
+    else:
+        for ad, n in sorted(names.items()):
+            print(f'{ad:08X} {n}')
+    print(f'sdk_libs: {len(names)} library functions named', file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
