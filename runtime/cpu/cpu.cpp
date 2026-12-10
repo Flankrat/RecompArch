@@ -350,6 +350,7 @@ static size_t s_activeImage = 0;
 
 void Threads_ProgramSwitched();   // kernel/threads.cpp
 void GX_ResetGatherPipe();        // gx/gx_fifo.cpp: WPAR written (mtspr 921)
+void EFB_Write32(uint32_t ea, uint32_t v);   // gx/renderer.cpp: an EFB poke (locked-cache DMA into the EFB)
 
 // A program file's code: the text sections of a .dol, of the DOL inside a .tgc (magic
 // AE0F38A2, the DOL at the offset in the header's word 0x1C) or of an .elf's executable
@@ -1481,6 +1482,13 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
             len *= 32;
             if (v & 0x10)   // load: memory -> locked cache
                 memcpy(base + lcAddr, base + memAddr, len);
+            else if ((memAddr & 0x1F000000) == 0x08000000)
+            {
+                // into the EFB: each word is a poke, as Dolphin's DMA_LCToMemory ("Avatar: The
+                // Last Airbender (GC) uses this for videos": EFB_Write per 4 bytes)
+                for (uint32_t i = 0; i < len; i += 4)
+                    EFB_Write32(memAddr + i, ppc_bswap32(*(const uint32_t*)(base + lcAddr + i)));
+            }
             else
                 memcpy(base + memAddr, base + lcAddr, len);
             s_spr.dmaL &= ~2u;

@@ -83,8 +83,6 @@ IGNORED = {
     ('Controls', 'PadType2'), ('Controls', 'PadType3'), ('Controls', 'WiimoteSource0'), ('Controls', 'WiimoteSource1'),
     ('Controls', 'WiimoteSource2'), ('Controls', 'WiimoteSource3'), ('Controls', 'WiimoteSourceBB'),
     # (looked at Dec 8 2026, against Dolphin 44f6a70:)
-    # the texture cache always hashes every byte of a texture: Dolphin's safest setting (0)
-    ('Video_Settings', 'SafeTextureCacheColorSamples'),
     # parts of Dolphin a recompiler doesn't have: its DSP JIT, instruction cache emulation, the
     # GameCube BIOS boot, its disc read timing
     ('DSP', 'EnableJIT'), ('Core', 'DisableICache'), ('Core', 'HLE_BS2'), ('Core', 'FastDiscSpeed'),
@@ -118,6 +116,8 @@ VALUES = [
     ('DV_MSAA', 'Video_Settings', 'MSAA', 'anti-aliasing samples at most (0 or 1: none)'),
     ('DV_EFB_CLEAR_BYTE', 'Video_Hacks', 'EFBToTextureClearByte', 'byte left in RAM by an EFB copy kept on the GPU'),
     ('DV_MAX_ANISOTROPY', 'Video_Enhancements', 'MaxAnisotropy', 'anisotropic filtering (-1: the game\'s own)'),
+    ('DV_TEX_SAMPLES', 'Video_Settings', 'SafeTextureCacheColorSamples',
+     'texture words checked on a load after the frame\'s first (0: every byte)'),
 ]
 
 

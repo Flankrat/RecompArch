@@ -111,6 +111,12 @@ void Video_ApplyGameSettings(const std::string& gameId)
     // the game's own anisotropic filtering, not the setting's (MaxAnisotropy = -1: gx/renderer.cpp)
     uint32_t an = 0;
     g_videoConfig.gameAnisotropy = DolphinValue_For(gameId, DV_MAX_ANISOTROPY, an) && an == 0xFFFFFFFFu;
+    // how closely a texture loaded again within a frame is checked against its RAM: Dolphin's
+    // default 128 words, or what its settings give the game (0: every byte, Pokemon XD and
+    // ~180 others; 512 Metroid Prime; gx/renderer.cpp SampleHash)
+    uint32_t ts = 128;
+    DolphinValue_For(gameId, DV_TEX_SAMPLES, ts);
+    g_videoConfig.texSamples = (int)ts;
 }
 
 // --fifo-play: a FIFO recording played back in place of the game (gx/fifo_record.h)

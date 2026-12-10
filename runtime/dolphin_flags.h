@@ -65,6 +65,9 @@ enum : uint32_t
     // memory is seen as a change (Hacks EFBToTextureClearByte; gx/renderer.cpp)
     DV_EFB_CLEAR_BYTE = 5,
     DV_MAX_ANISOTROPY = 6,  // Enhancements MaxAnisotropy (0xFFFFFFFF, -1: the game's own, no forced anisotropy)
+    // how many 8-byte words of a texture are checked when it's loaded again within a frame
+    // (Settings SafeTextureCacheColorSamples; 0: every byte; Dolphin's default 128; gx/renderer.cpp)
+    DV_TEX_SAMPLES = 7,
 };
 // A value Dolphin's settings give the game ID, layered like the flags; false: none (the default)
 bool DolphinValue_For(const std::string& gameId, uint32_t which, uint32_t& value);

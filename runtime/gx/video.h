@@ -39,6 +39,7 @@ struct VideoConfig
     int maxMsaa = 0;                 // anti-aliasing samples the game allows (Dolphin's MSAA; 0: any, renderer.cpp)
     int efbClearByte = -1;           // byte RAM gets under an EFB copy kept on the GPU (EFBToTextureClearByte; -1: left alone)
     bool gameAnisotropy = false;     // the anisotropy setting doesn't apply: the game's own (Dolphin's MaxAnisotropy = -1)
+    int texSamples = 128;            // words checked on a texture's later loads in a frame (SafeTextureCacheColorSamples; 0: all)
     // what Dolphin's settings give the game (dolphin_flags.h DF_*), set at start (main.cpp): the
     // "auto" choice of the settings that follow them (Config::arbitraryMipmaps, scaledEfbCopies)
     // is worked out from these whenever it is read, so changing the setting applies at once

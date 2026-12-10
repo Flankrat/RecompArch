@@ -692,6 +692,11 @@ void CP_Write16(uint32_t off, uint16_t v)
         CP_UpdateInterrupts();
         break;
     }
+    case 0x06:
+        // PERF_SELECT (GXSetGPMetric; Nicktoons MLB reads it back): kept and read back, three
+        // bits of it, as Dolphin's CommandProcessor (a write mask of 0x0007)
+        s_cpRegs[3] = v & 7;
+        break;
     default:
         s_cpRegs[(off / 2) & 0x3F] = v;
         break;

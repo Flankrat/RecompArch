@@ -360,6 +360,8 @@ static void StereoParams(int eye, bool perspective, float& offset, float& conver
 
 static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
+static void ApplyEfbPokes();   // the CPU's EFB pokes into the EFB (below, by EFB_Write32)
+void EFB_Write32(uint32_t ea, uint32_t v);
 static GfxShader* s_copyPS = nullptr;
 static GfxShader* s_blitPS = nullptr;
 static GfxShader* s_reinterpPS = nullptr;
@@ -427,9 +429,11 @@ struct TexEntry
     bool efbCopy = false;
     uint64_t ramHash = 0;    // RAM content hash when an EFB copy was made
     uint32_t hashedFrame = ~0u;   // frame in which `hash` was last verified
+    uint64_t sampleHash = 0;      // SampleHash of its RAM when last verified
     uint32_t ramSize = 0;
     uint64_t dataHash = 0;        // CI textures: hash of the index data alone
     uint32_t dataHashFrame = ~0u;
+    uint64_t dataSample = 0;      // SampleHash of the index data when dataHash was taken
     // EFB copies read as a bigger texture than the copy (see PaddedCopy)
     uint32_t copySeq = 0;                 // which EFB copy wrote this entry last
     GfxTexture* padTex = nullptr;         // the copy in the top-left corner of the bigger size
@@ -681,6 +685,25 @@ uint4 SampleEFB(float2 tc, float yOff)
              src.SampleLevel(smp, tc + float2(-d.x, d.y), 0) + src.SampleLevel(smp, tc + float2(d.x, d.y), 0)) * 0.25;
     }
     return uint4(c * 255.0 + 0.5);
+}
+// EFB pokes (ApplyEfbPokes): the CPU's writes into the EFB, drawn from native-size textures
+// over the whole EFB; pixels that weren't poked are discarded. params.y: the EFB's scale.
+// pspokecolor: src = the poked colours, srcDepth = 1 where a colour was poked.
+float4 pspokecolor(V i) : SV_Target
+{
+    int3 p = int3(int2(i.pos.xy / params.y), 0);
+    if (srcDepth.Load(p) < 0.5) discard;
+    return src.Load(p);
+}
+// pspokedepth: src = the poked depths (rgb: the 24-bit value, a: 1 where poked), written as
+// the clears write theirs (value / 2^24)
+float4 pspokedepth(V i, out float depth : SV_Depth) : SV_Target
+{
+    float4 t = src.Load(int3(int2(i.pos.xy / params.y), 0));
+    if (t.a < 0.5) discard;
+    uint3 b = uint3(t.rgb * 255.0 + 0.5);
+    depth = (float)(b.r * 65536u + b.g * 256u + b.b) / 16777216.0;
+    return float4(0, 0, 0, 0);
 }
 )";
 // The EFB's pixels read as another format when the game changes it (Dolphin's
@@ -1847,6 +1870,165 @@ static uint32_t TexReg(int map, uint32_t base03, uint32_t base47)
     return map < 4 ? BP(base03 + map) : BP(base47 + (map - 4));
 }
 
+// ------------------------------------------------------------------ TMEM texture reuse
+// Dolphin's TMEM state per texture unit (VideoCommon/TMEM.cpp, used by TextureCacheBase::LoadImpl).
+// On hardware a texture is read from RAM into the unit's TMEM space when it's first drawn; a
+// later draw with the unit's registers unchanged uses what's still in TMEM, without reading RAM.
+// When the texture fits in the TMEM space the game gave the unit (and that space doesn't overlap
+// another unit's), Dolphin takes it as still there ("cached") and reuses the texture it bound
+// last, even if the game has overwritten it in RAM since: Spyro: A Hero's Tail's bloom (and
+// Sonic Riders and Godzilla, per Dolphin's notes) draw with textures already overwritten in RAM.
+// Any change to the unit's registers, a TLUT load, a TMEM preload or GXInvalidateTexAll (BP 0x66)
+// forgets it (the next draw looks the texture up again).
+namespace tmem
+{
+enum class State : uint8_t { Invalid, Valid, Cached };
+// one bank's space: cache width/height codes (TexImage1/2 bits 15-17, 18-20), byte offset, size
+struct Bank
+{
+    uint32_t width = 0, height = 0, base = 0, size = 0;
+    bool Overlaps(const Bank& o) const
+    {
+        if (!size || !o.size) return false;
+        return (base <= o.base && base + size > o.base) || (o.base <= base && o.base + o.size > base);
+    }
+};
+struct Unit
+{
+    Bank even, odd;
+    State state = State::Invalid;
+    bool Overlaps(const Unit& o) const
+    {
+        if (state == State::Invalid || o.state == State::Invalid) return false;
+        return even.Overlaps(o.even) || even.Overlaps(o.odd) || odd.Overlaps(o.even) || odd.Overlaps(o.odd);
+    }
+};
+static Unit s_unit[8];
+// the texture each unit was last loaded with, and what GetTexture said of it (holds a reference)
+struct Bound
+{
+    GfxTexture* tex = nullptr;
+    GfxTexture* right = nullptr;   // (stereoscopic 3D: an EFB copy's right-eye copy)
+    uint32_t w = 1, h = 1;
+    bool mips = false, arbitrary = false;
+    std::string name;
+};
+static Bound s_bound[8];
+
+static void InvalidateAll()
+{
+    for (Unit& u : s_unit) u.state = State::Invalid;
+}
+
+// the texture cache emptied: no unit's texture is kept
+static void Reset()
+{
+    InvalidateAll();
+    for (Bound& b : s_bound)
+    {
+        Gfx_Release(b.tex);
+        Gfx_Release(b.right);
+        b = Bound();
+    }
+}
+
+// a bank's size in bytes (Dolphin's CalculateUnitSize: the SDK's three square sizes, else a guess)
+static uint32_t UnitSize(const Bank& b)
+{
+    if (b.width == b.height)
+    {
+        if (b.width == 3) return 32 * 1024;
+        if (b.width == 4) return 128 * 1024;
+        if (b.width == 5) return 512 * 1024;
+    }
+    return 512u << b.width << b.height;
+}
+
+// a texture unit register (BP 0x80-0xBF) written with a new value (Dolphin's ConfigurationChanged)
+static void ConfigurationChanged(uint32_t addr, uint32_t value)
+{
+    uint32_t unit = (addr & 3) | ((addr & 0x20) ? 4 : 0);
+    uint32_t reg = (addr & 0x1F) >> 2;   // 0 mode0, 1 mode1, 2-5 image 0-3, 6 TLUT
+    if (reg > 6) return;                 // (0x9C-0x9F, 0xBC-0xBF: not a register Dolphin knows)
+    Unit& u = s_unit[unit];
+    u.state = State::Invalid;
+    if (reg == 3) u.even = { (value >> 15) & 7, (value >> 18) & 7, (value & 0x7FFF) << 5, 0 };   // image 1: even bank
+    else if (reg == 4) u.odd = { (value >> 15) & 7, (value >> 18) & 7, (value & 0x7FFF) << 5, 0 };   // image 2: odd bank
+}
+
+// a texture loaded into the unit (Dolphin's TMEM::Bind): cached if it fits in the unit's banks
+static void Bind(int unit, uint32_t blocksX, uint32_t blocksY, bool mipmapped, bool is32)
+{
+    Unit& u = s_unit[unit];
+    // every texture uses the even bank (level 0 and the other even levels)
+    u.even.size = UnitSize(u.even);
+    bool fits = blocksX * blocksY * 32u <= u.even.size;
+    // the odd bank too when mipmapped (the odd levels) or 32-bit (RGBA8's GB halves)
+    if (mipmapped || is32)
+    {
+        u.odd.size = UnitSize(u.odd);
+        fits = fits && blocksX * blocksY * 32u <= u.odd.size;
+    }
+    else
+        u.odd.size = 0;
+    // mipmapping doubles the even bank (and a 32-bit texture's odd bank), as Dolphin takes it
+    if (mipmapped)
+    {
+        u.even.size *= 2;
+        if (is32) u.odd.size *= 2;
+    }
+    u.state = fits ? State::Cached : State::Valid;
+}
+
+// after a draw's textures are loaded (Dolphin's FinalizeBinds): a unit overlapping itself or
+// another unit isn't cached (the other unit's load may have overwritten it)
+static void FinalizeBinds(uint32_t used)
+{
+    for (int i = 0; i < 8; i++)
+    {
+        if (!(used & (1u << i))) continue;
+        if (s_unit[i].even.Overlaps(s_unit[i].odd)) s_unit[i].state = State::Valid;
+        for (int j = 0; j < 8; j++)
+            if (j != i && s_unit[i].Overlaps(s_unit[j]))
+            {
+                s_unit[i].state = State::Valid;
+                s_unit[j].state = State::Valid;
+            }
+    }
+}
+
+// a format's block size in texels (TexDecoder_GetBlockWidthInTexels / HeightInTexels)
+static void BlockSize(uint32_t fmt, uint32_t& bw, uint32_t& bh)
+{
+    bw = bh = 4;
+    if (fmt == TF_I4 || fmt == TF_C4 || fmt == TF_CMPR) bw = bh = 8;
+    else if (fmt == TF_I8 || fmt == TF_IA4 || fmt == TF_C8) { bw = 8; bh = 4; }
+}
+}   // namespace tmem
+
+// A quick look at whether a texture's RAM changed, for its later loads within a frame (the first
+// load of the frame hashes it whole): 8-byte words spread evenly over it and its last word, as
+// Dolphin checks every texture load (GetHash64 with SafeTextureCacheColorSamples words: 128 by
+// default, the game's own from Dolphin's settings, 0 every byte: g_videoConfig.texSamples); a
+// small texture is hashed whole
+static uint64_t SampleHash(const uint8_t* p, uint32_t n)
+{
+    const uint32_t samples = (uint32_t)std::max(0, g_videoConfig.texSamples);
+    if (samples == 0 || n <= samples * 8 * 4) return Hash64(p, n);
+    const uint32_t step = (n / 8) / samples;   // (in 8-byte words)
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (uint32_t i = 0; i < samples; i++)
+    {
+        uint64_t v;
+        memcpy(&v, p + (size_t)i * step * 8, 8);
+        h = (h ^ v) * 0x100000001B3ull;
+        h ^= h >> 29;
+    }
+    uint64_t last;
+    memcpy(&last, p + n - 8, 8);
+    return h ^ (last * 0x9E3779B97F4A7C15ull);
+}
+
 static bool Capturing();
 static void SaveTextureBMP(GfxTexture* tex, const char* path);
 static void ScreenshotIfAsked(GfxTexture* tex);
@@ -1980,8 +2162,12 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     uint64_t key0 = (uint64_t)addr | ((uint64_t)fmt << 32) | ((uint64_t)w << 36) | ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)isCI << 59);
     if (!isCI && !fromTmem && !Capturing())   // (TMEM can be reloaded within a frame)
     {
+        // (verified this frame already: a sampled look at its RAM still, so a texture the game
+        // rewrites between two draws of one frame is seen; Metroid Prime and Castlevania do,
+        // as Dolphin's notes on its texture cache say)
         auto fast = s_texCache.find(key0);
-        if (fast != s_texCache.end() && fast->second.tex && fast->second.hashedFrame == s_frame)
+        if (fast != s_texCache.end() && fast->second.tex && fast->second.hashedFrame == s_frame &&
+            fast->second.sampleHash == SampleHash(src, total))
         {
             *hasMips = levels > 1;
             *arbitraryMips = fast->second.arbitraryMips;
@@ -1996,7 +2182,9 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
     TexEntry& first = s_texCache[key0];
     // the index data is verified once per frame; the palette (small) on every use
     uint64_t dataHash;
-    if (isCI && first.dataHashFrame == s_frame && !Capturing())
+    // (and its later loads in the frame a sampled look, as the fast path above)
+    const uint64_t ciSample = isCI ? SampleHash(src, total) : 0;
+    if (isCI && first.dataHashFrame == s_frame && first.dataSample == ciSample && !Capturing())
         dataHash = first.dataHash;
     else
     {
@@ -2005,6 +2193,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         {
             first.dataHash = dataHash;
             first.dataHashFrame = s_frame;
+            first.dataSample = ciSample;
         }
     }
     uint64_t hash = dataHash;
@@ -2037,6 +2226,7 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         if (!ep) ep = empty ? empty : oldest;
     }
     TexEntry& e = *ep;
+    e.sampleHash = SampleHash(src, total);   // (for the frame's later loads: the fast path above)
 
     *hasMips = levels > 1;
     if (e.tex && e.hash == hash && !Capturing())
@@ -2678,6 +2868,41 @@ static bool ScissorBest(float vpX0, float vpX1, float vpY0, float vpY1, ScissorB
     return true;
 }
 
+// The texture a draw reads from a map, as Dolphin's TextureCacheBase::LoadImpl: the unit's last
+// texture again while TMEM still has it (tmem above), else looked up (GetTexture: hashed, so a
+// texture changed in RAM is decoded again) and bound to the unit
+static GfxTexture* LoadTexture(int m, uint32_t* w, uint32_t* h, bool* mips, bool* arbitrary)
+{
+    tmem::Bound& b = tmem::s_bound[m];
+    const tmem::State state = tmem::s_unit[m].state;
+    if (b.tex && state == tmem::State::Cached && !Capturing())
+    {
+        *w = b.w;
+        *h = b.h;
+        *mips = b.mips;
+        *arbitrary = b.arbitrary;
+        s_texName[m] = b.name;
+        s_texRight[m] = b.right;
+        return b.tex;
+    }
+    GfxTexture* t = GetTexture(m, w, h, mips, arbitrary);
+    if (!t) return nullptr;
+    // the same texture the unit had, its registers unchanged: still bound, as it was (Dolphin
+    // returns it without binding it again)
+    if (state == tmem::State::Valid && t == b.tex) return t;
+    Gfx_AddRef(t);
+    Gfx_AddRef(s_texRight[m]);
+    Gfx_Release(b.tex);
+    Gfx_Release(b.right);
+    b = { t, s_texRight[m], *w, *h, *mips, *arbitrary, s_texName[m] };
+    // into the unit's TMEM: its size in blocks of its format
+    const uint32_t fmt = (TexReg(m, 0x88, 0xA8) >> 20) & 15;
+    uint32_t bw, bh;
+    tmem::BlockSize(fmt, bw, bh);
+    tmem::Bind(m, (*w + bw - 1) / bw, (*h + bh - 1) / bh, *mips, fmt == TF_RGBA8);
+    return t;
+}
+
 static void OnBatchDrawn();
 static void Flush()
 {
@@ -2820,11 +3045,12 @@ static void Flush()
         if (!(usedMaps & (1 << m))) continue;   // (unbound: the backend's white texture)
         GxTimer t(GxStep::Textures);
         bool mips = false, arbitrary = false;
-        draw.textures[m] = GetTexture(m, &texW[m], &texH[m], &mips, &arbitrary);
+        draw.textures[m] = LoadTexture(m, &texW[m], &texH[m], &mips, &arbitrary);
         texHold.Keep(m, draw.textures[m]);
         draw.samplers[m] = BuildSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips, arbitrary);
         if (pk.flags & PSF_MANUAL_SAMPLING) ManualSamplerMode(m, draw.samplers[m], TexReg(m, 0x80, 0xA0));
     }
+    tmem::FinalizeBinds(usedMaps);   // (units sharing TMEM space aren't taken as cached)
 
     VSConstants vc;
     s_depthInViewport = DepthRangeInViewport(pk);
@@ -3203,6 +3429,7 @@ static void ExpandLinesPoints(int prim, uint32_t base, uint32_t count)
 void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout)
 {
     if (!s_ready) return;
+    ApplyEfbPokes();   // (what the CPU poked into the EFB is under what's drawn now)
     GxTimer drawTimer(GxStep::Indices);
     gxstats::Count(GxCount::Draws);
     gxstats::Count(GxCount::Vertices, count);
@@ -3307,6 +3534,19 @@ static void ReinterpretEFB(uint32_t pixelFormat);
 
 void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
 {
+    // TMEM state (tmem above), as Dolphin's BPWritten: a texture unit register written with a
+    // new value (an unchanged write is skipped, as Dolphin skips them) forgets the unit's texture;
+    // GXInvalidateTexAll (BP 0x66) forgets every unit's
+    if (reg >= 0x80 && reg <= 0xBF)
+    {
+        if (oldValue != newValue) tmem::ConfigurationChanged(reg, newValue);
+        return;
+    }
+    if (reg == 0x66)
+    {
+        tmem::InvalidateAll();
+        return;
+    }
     if (reg == 0x43 && g_videoConfig.efbFormatChanges)
     {
         ReinterpretEFB(newValue & 7);
@@ -3352,6 +3592,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
                 even += 32;
                 odd += 32;
             }
+        tmem::InvalidateAll();   // (as Dolphin's BPMEM_PRELOAD_MODE)
         return;
     }
     if (reg == 0x65)   // TLUT load
@@ -3361,6 +3602,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
         uint32_t count = ((newValue >> 10) & 0x7FF) * 32;
         if (tmemAddr + count <= sizeof(s_tmem) && PhysRangeOk(ramAddr, count))   // (outside RAM: nothing)
             memcpy(s_tmem + tmemAddr, PhysPtr(ramAddr), count);
+        tmem::InvalidateAll();   // (as Dolphin's BPMEM_LOADTLUT1)
         return;
     }
     if (reg >= 0xE0 && reg <= 0xE7)
@@ -4061,6 +4303,13 @@ static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
 
 static void DoEFBCopy()
 {
+    // test aid RECOMP_TEST_EFB_POKE=1: a 64x64 magenta square poked at (32,32) before every
+    // display copy, as a game's CPU would (no game in the test hub pokes the EFB); it must show
+    static const bool testPoke = getenv("RECOMP_TEST_EFB_POKE") != nullptr;
+    if (testPoke && ((BP(0x52) >> 14) & 1))
+        for (uint32_t y = 32; y < 96; y++)
+            for (uint32_t x = 32; x < 96; x++) EFB_Write32(0xC8000000u | (y << 12) | (x << 2), 0xFFFF00FFu);
+    ApplyEfbPokes();   // (a copy reads what the CPU poked: Avatar's videos)
     GxTimer copyTimer(GxStep::EfbCopy);
     gxstats::Count(GxCount::EfbCopies);
     uint32_t ctl = BP(0x52);
@@ -4071,6 +4320,10 @@ static void DoEFBCopy()
     bool clear = (ctl >> 11) & 1;
     bool half = (ctl >> 9) & 1;
     uint32_t destAddr = GxRamAddr(BP(0x4B));
+    // A display copy ends the bounding box's measuring, as Dolphin's (BPStructs,
+    // BPMEM_TRIGGER_EFB_COPY: an XFB copy disables it, and so does one it drops for starting
+    // outside the EFB, "to match the side effects of the non-failure path")
+    if (toXFB) s_bboxActive = false;
     // A copy past the EFB's edge (the sizes are 10 bits): the hardware reads junk past it.
     // As Dolphin (BPStructs, BPMEM_TRIGGER_EFB_COPY): a copy that starts outside the EFB does
     // nothing at all (not even its clear), and one that runs past the edge is cut there. The
@@ -4412,6 +4665,7 @@ static bool PeekReadback(int slot)
 // GX thread, at the end of a frame (before the XFB copy clears the EFB).
 static void EFBPeek_FrameEnd()
 {
+    ApplyEfbPokes();   // (the frame's pokes are in the EFB its peeks read)
     if (s_peekIdleFrames.fetch_add(1) > 120) return;   // the game is not peeking: no cost
     if (!s_peekStage[0][0])
         for (int i = 0; i < 2; i++)
@@ -4449,7 +4703,126 @@ uint32_t EFB_Read32(uint32_t ea)
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
-void EFB_Write32(uint32_t, uint32_t) { gxstats::Count(GxCount::EfbPokes); }
+// CPU EFB pokes: writes through the EFB's address range (0xC8000000: x in bits 2-11, y in
+// 12-21, bit 22 depth), as Dolphin's EFB_Write (PowerPC/MMU.cpp) -> PokeEFB. Avatar: The Last
+// Airbender writes its videos into the EFB this way, through locked-cache DMA (cpu.cpp DMA_L).
+// They used to be dropped. A video frame is ~300,000 pokes, so they are gathered (game thread)
+// into native-size pictures and drawn into the EFB in one go by the GX thread before it next
+// uses the EFB (ApplyEfbPokes: a draw, an EFB copy, the end of a frame).
+namespace
+{
+struct PokeBuffer
+{
+    std::vector<uint32_t> color;    // RGBA bytes, as the texture holds them
+    std::vector<uint8_t> colorSet;  // 255 where a colour was poked
+    std::vector<uint32_t> depth;    // rgb: the 24-bit depth (high byte first), a: 255 where poked
+    bool any = false;
+    void Init()
+    {
+        if (color.empty())
+        {
+            color.assign(EFB_W * EFB_H, 0);
+            colorSet.assign(EFB_W * EFB_H * 4, 0);   // (as an RGBA8 texture: r is read)
+            depth.assign(EFB_W * EFB_H, 0);
+        }
+    }
+    void Clear()
+    {
+        std::fill(colorSet.begin(), colorSet.end(), 0);
+        std::fill(depth.begin(), depth.end(), 0);
+        any = false;
+    }
+};
+}
+static std::mutex s_pokeMutex;
+static PokeBuffer s_pokes[2];                    // [game thread's, GX thread's]
+static std::atomic<bool> s_pokesPending{ false };
+static GfxTexture *s_pokeColorTex, *s_pokeMaskTex, *s_pokeDepthTex;
+static GfxShader *s_pokeColorPS, *s_pokeDepthPS;
+
+// Game thread (MMIO, and locked-cache DMA into the EFB)
+void EFB_Write32(uint32_t ea, uint32_t v)
+{
+    gxstats::Count(GxCount::EfbPokes);
+    uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
+    if (x >= EFB_W || y >= EFB_H) return;
+    if (ea & 0x00800000) return;   // Z + colour at once: unimplemented in Dolphin too (logged there)
+    const bool depth = (ea & 0x00400000) != 0;
+    std::lock_guard lk(s_pokeMutex);
+    PokeBuffer& b = s_pokes[0];
+    b.Init();
+    size_t i = (size_t)y * EFB_W + x;
+    if (depth)
+    {
+        uint32_t z = v & 0xFFFFFF;
+        b.depth[i] = (z >> 16) | (z & 0xFF00) | ((z & 0xFF) << 16) | 0xFF000000u;   // r = high byte
+    }
+    else
+    {
+        // ARGB from the CPU, kept as the EFB's format holds it (as ClearEFB does with its value)
+        uint32_t c = v;
+        if (PixelFormat() == 1)
+        {
+            c &= 0xFCFCFCFC;
+            c |= (c >> 6) & 0x03030303;
+        }
+        uint32_t a = PixelFormat() == 1 ? c >> 24 : 0xFF;
+        b.color[i] = ((c >> 16) & 0xFF) | (c & 0xFF00) | ((c & 0xFF) << 16) | (a << 24);   // R,G,B,A bytes
+        b.colorSet[i * 4] = 255;
+    }
+    b.any = true;
+    s_pokesPending = true;
+}
+
+// GX thread: draws the pokes gathered since the last time into the EFB
+static void ApplyEfbPokes()
+{
+    if (!s_pokesPending.load(std::memory_order_acquire)) return;
+    {
+        std::lock_guard lk(s_pokeMutex);
+        std::swap(s_pokes[0], s_pokes[1]);
+        s_pokes[0].Init();
+        s_pokes[0].Clear();
+        s_pokesPending = false;
+    }
+    PokeBuffer& b = s_pokes[1];
+    if (!b.any) return;
+    if (!s_pokeColorPS)
+    {
+        s_pokeColorPS = QuadShader(GfxStage::Pixel, "pspokecolor");
+        s_pokeDepthPS = QuadShader(GfxStage::Pixel, "pspokedepth");
+        s_pokeColorTex = Gfx_CreateTexture(EFB_W, EFB_H, 1, GfxFormat::RGBA8, 0);
+        s_pokeMaskTex = Gfx_CreateTexture(EFB_W, EFB_H, 1, GfxFormat::RGBA8, 0);
+        s_pokeDepthTex = Gfx_CreateTexture(EFB_W, EFB_H, 1, GfxFormat::RGBA8, 0);
+    }
+    if (!s_pokeColorPS || !s_pokeDepthPS || !s_pokeColorTex || !s_pokeMaskTex || !s_pokeDepthTex) return;
+    Flush();   // (what was drawn before the pokes stays under them)
+    bool anyColor = false, anyDepth = false;
+    for (size_t i = 0; i < b.depth.size() && !(anyColor && anyDepth); i++)
+    {
+        anyColor = anyColor || b.colorSet[i * 4];
+        anyDepth = anyDepth || (b.depth[i] >> 24);
+    }
+    UtilCB cb{};
+    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+    cb.params[1] = (float)s_scale;
+    if (anyColor)
+    {
+        Gfx_UpdateTexture(s_pokeColorTex, b.color.data(), EFB_W * 4);
+        Gfx_UpdateTexture(s_pokeMaskTex, b.colorSet.data(), EFB_W * 4);
+    }
+    if (anyDepth) Gfx_UpdateTexture(s_pokeDepthTex, b.depth.data(), EFB_W * 4);
+    ForEachEye([&](int) {
+        SetEFBTarget();
+        Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
+        Gfx_SetScissor(0, 0, EFB_W * s_scale, EFB_H * s_scale);
+        if (anyColor) DrawQuad(s_pokeColorPS, cb, GfxWrite_All, false, s_pokeColorTex, s_pokeMaskTex);
+        if (anyDepth) DrawQuad(s_pokeDepthPS, cb, 0, true, s_pokeDepthTex, nullptr);
+    });
+    SetEFBTarget();
+    static int logs = 0;
+    if (logs < 3) { logs++; LOG_INFO("EFB pokes drawn (colour {}, depth {})", anyColor, anyDepth); }
+}
 
 // The picture shown (and saved in screenshots): the post-processing of the XFB, or in stereo
 // (right non-null) the two eyes' pictures put together as Dolphin's Presenter does:
@@ -4663,12 +5036,17 @@ static void ApplyLiveSettings()
         {
             Flush();
             GraphicsMods_Load(g_config.graphicsMods);
+            tmem::Reset();   // (as Dolphin's texture-cache invalidation: TMEM::InvalidateAll)
             for (auto& [key, e] : s_texCache) ReleaseTex(e);
             s_texCache.clear();
         }
     }
     int scale = std::clamp(g_videoConfig.internalScale, 1, 8);
-    if (scale != s_scale) ResizeEFB(scale);
+    if (scale != s_scale)
+    {
+        ResizeEFB(scale);
+        tmem::Reset();   // (EFB copies are made again at the new scale: none kept from before)
+    }
     if (g_config.texturePack != s_packOn || g_config.texturePackDir != s_packDir)
     {
         // the pack again from its folder (or none), and every texture decoded again, so each
@@ -4678,6 +5056,7 @@ static void ApplyLiveSettings()
         s_packOn = g_config.texturePack;
         s_packDir = g_config.texturePackDir;
         if (s_packOn) HiRes_Init(s_packDir);
+        tmem::Reset();
         for (auto& [key, e] : s_texCache) ReleaseTex(e);
         s_texCache.clear();
         LOG_INFO("texture pack: {}", s_packOn ? (HiRes_Enabled() ? "on" : "on, none found for this game") : "off");
