@@ -6,6 +6,8 @@
 #include "dsp_lle.h"
 
 #include <cstdlib>
+#include <format>
+#include <string>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -132,6 +134,15 @@ u64 TimeBase() { return Timebase_Now(); }
 }   // namespace DSP::Host
 
 static int s_gamePrograms = 0;
+
+// native_report.cpp: how the game's sound was made ("dsp <mode> ...")
+std::string DSPLLE_ReportLine()
+{
+    if (!s_core) return "dsp high-level";   // (our versions of Nintendo's microcodes, hw/dsp.cpp)
+    return std::format("dsp {} recompiled-steps {} interpreted-steps {} game-microcodes {}",
+                       DSP::Aot::g_enabled ? "recompiled" : "interpreted", DSP::Aot::CompiledSteps(),
+                       DSP::Aot::InterpretedSteps(), s_gamePrograms);
+}
 int DSPLLE_GameProgramCount() { return s_gamePrograms; }
 
 void DSPLLE_SetGamePrograms(const void* const* programs, bool with2)

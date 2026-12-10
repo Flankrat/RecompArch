@@ -6,6 +6,7 @@
 #include "../kernel/crash.h"
 #include "../kernel/threads.h"
 #include "../log.h"
+#include "../native_report.h"
 
 #include <format>
 #include <string>
@@ -166,6 +167,7 @@ extern "C" uint32_t mmio_read32(uint32_t ea)
 {
     uint32_t off;
     Block b = Classify(ea, off);
+    NativeReport_Mmio((int)b, false);   // (native_report.h: what the game still uses of the hardware)
     if (Is16(b))
         return (Read16Block(b, off) << 16) | Read16Block(b, off + 2);
     return Read32Block(b, off, ea);
@@ -175,6 +177,7 @@ extern "C" uint32_t mmio_read16(uint32_t ea)
 {
     uint32_t off;
     Block b = Classify(ea, off);
+    NativeReport_Mmio((int)b, false);
     if (Is16(b))
         return Read16Block(b, off);
     uint32_t v = Read32Block(b, off & ~3u, ea & ~3u);
@@ -191,6 +194,7 @@ extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
     uint32_t off;
     Block b = Classify(ea, off);
+    NativeReport_Mmio((int)b, true);
     if (Is16(b))
     {
         Write16Block(b, off, (uint16_t)(v >> 16));
@@ -204,6 +208,7 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 {
     uint32_t off;
     Block b = Classify(ea, off);
+    NativeReport_Mmio((int)b, true);
     if (b == Block::GXFIFO)
     {
         GPFifo_Write16((uint16_t)v);
@@ -225,6 +230,7 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
 {
     uint32_t off;
     Block b = Classify(ea, off);
+    NativeReport_Mmio((int)b, true);
     if (b == Block::GXFIFO)
     {
         GPFifo_Write8((uint8_t)v);

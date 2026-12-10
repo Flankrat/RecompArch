@@ -3,6 +3,7 @@
 // (dynamically loaded modules such as hbm_part.rso, or stray indirect jumps).
 // Semantics mirror tools/recomp.py. Calls into addresses that have recompiled
 // functions run natively.
+#include "../native_report.h"
 #include "ppc_context.h"
 #include "cpu.h"
 #include "discovered.h"
@@ -583,6 +584,7 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
     }
     // a call: its caller's lr back (a patch keeps the lr the code left, as the CPU would)
     if (ret == RETURN_MAGIC) ctx.lr = savedLr;
+    NativeReport_Interpreted(steps);   // (native_report.h: game code that wasn't run recompiled)
     return stopped;
 }
 

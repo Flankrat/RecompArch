@@ -16,6 +16,32 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Audio DSP | the game's microcode recompiled when its build has it (Recompiled sound, on by default); otherwise high-level AX / Zelda versions or Dolphin's DSP interpreter | the DSP's programs recompiled | **stages 1-4 done**, default since Dec 10 2026 |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
+## 0. The measure: native layers and the native report
+
+The goal is a game as close to a PC port as the disc allows, worked out for every game by the
+build. A layer of the console (graphics, video, sound, disc, controllers, memory card, OS) can be
+made native for a game when its Nintendo SDK library is named in the game and no other code
+touches that layer's hardware:
+
+- **At build time**, `tools/native_layers.py` writes `out/<ID>/native_layers.txt` for every
+  release: per layer the library functions named (`sdk_libs.txt`, eight decompiled reference
+  games in `tools/data/sdk_lib_refs.json`, 1,907 functions), the functions outside the SDK that
+  still read or write its hardware registers (a `lis` of 0xCC00/0xCD00 and a load or store into
+  the layer's block), and for graphics the functions with GX's vertex writes compiled inline
+  (the native layer's work list). "ready" or "blocked", with the reasons.
+- **While playing**, the program counts every hardware register access per part of the console
+  (`runtime/native_report.h`, from `hw/mmio.cpp`), the game code the interpreter ran and how
+  the sound was made, and writes `native_report.txt` next to the installed game every 30 s and
+  at the end. The next build reads it back into `native_layers.txt`, as it reads the code the
+  interpreter ran from `recomp_discovered.txt`.
+
+Dec 10 2026: graphics is "ready" for Sunshine, Melee, Brawl and Thousand-Year Door (every
+hardware access through named GX functions); the other layers are blocked mostly by SDK
+functions the reference pack doesn't name yet (Sunshine: OSLoadFont, SISetSamplingRate,
+__OSInitAudioSystem...). A layer that is made native gets its own check added here. TTYD's
+report shows what to aim at: 650,000 command-port writes and 500,000 pixel-engine reads a
+second.
+
 ## 1. Game code: nothing left out
 
 `tools/coverage.py` measures, on every build (`out/<ID>/coverage.txt`), whether any code is left

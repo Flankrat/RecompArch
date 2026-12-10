@@ -74,6 +74,8 @@ void Platform_OpenConsole()
 
 void Platform_ExitProcess(int code)
 {
+    void NativeReport_Write();
+    NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
     ExitProcess((UINT)code);
 }

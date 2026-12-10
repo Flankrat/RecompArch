@@ -125,6 +125,8 @@ void Platform_LogHost()
 // the program ending on purpose: no crash report for this session (crash_report.h)
 void Platform_Terminate(int code)
 {
+    void NativeReport_Write();
+    NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
     fflush(stdout);
     _exit(code);

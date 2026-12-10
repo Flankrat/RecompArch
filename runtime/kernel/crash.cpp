@@ -160,6 +160,10 @@ static void WatchdogThread()
                      (g_viFieldCount - lastFields) / secs, g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats, (g_audioFrames - lastAudio) / secs);
             g_audioRepeats = 0;
             lastAudio = g_audioFrames;
+            // what the game still used of the hardware (native_report.h), every ~30 s
+            static int reports = 0;
+            void NativeReport_Write();
+            if (++reports % 10 == 0) NativeReport_Write();
             g_audioUnderruns = g_audioDrops = 0;
             lastFields = g_viFieldCount;
             lastShown = g_framesShown;

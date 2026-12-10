@@ -499,6 +499,16 @@ def main():
         per = collections.Counter(n.lstrip('_')[:2] for n in libs.values())
         print(f'{r.game_id}: SDK library functions named: {len(libs)} (GX {per["GX"]}, AX {per["AX"]}, '
               f'DSP {per["DS"]}, DVD {per["DV"]}, CARD {per["CA"]}, OS {per["OS"]})')
+        # which of its SDK libraries could be made native (tools/native_layers.py): named, and
+        # nothing else touching their hardware; with what playing reached (native_report.txt,
+        # runtime/native_report.h): out/<id>/native_layers.txt
+        import native_layers
+        layers, other = native_layers.analyse(r.dol(), r.out('functions.json'), libs,
+                                              os.path.join(r.data_dir(), 'native_report.txt'))
+        with open(r.out('native_layers.txt'), 'w') as fp:
+            fp.write(native_layers.report_text(layers, other))
+        print(f'{r.game_id}: native layers ready: ' +
+              (', '.join(l['name'] for l in layers if l['ready']) or 'none') + f' ({_short(r.out("native_layers.txt"))})')
     if incomplete and os.environ.get('RECOMP_NATIVE') == '1':
         sys.exit('fully native build: code left out in ' + ', '.join(incomplete) + ' (see coverage.txt)')
     # what this code was made from (tools/code_stamp.py): the library carries it, and the

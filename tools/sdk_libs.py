@@ -1,7 +1,7 @@
 """Names a game's Nintendo SDK library functions (GX, AX, DSP, DVD, CARD, OS, ...) by their code.
 
   python tools/sdk_libs.py find <main.dol> <functions.json> [--out <file>]
-  python tools/sdk_libs.py make --hub <hub games folder> --ref <label>=<game ID>=<symbols file> ...
+  python tools/sdk_libs.py make --hub <hub games folder> [--hub <another>] --ref <label>=<game ID>=<symbols file> ...
   python tools/sdk_libs.py --help
 
 Part of the experimental fully native mode (docs/fully-native.md): the graphics and audio
@@ -24,9 +24,10 @@ boundaries are the decompilation's), and its library functions hashed. A hash tw
 give different names is left out. References of Dec 10 2026: Melee GALE01 (doldecomp/melee),
 Super Mario Sunshine GMSE01 (doldecomp/sms, CC0), Pikmin GPIE01 (doldecomp/pikmin, CC0), Skyward
 Sword SOUE01 (zeldaret/ss, CC0), Brawl RSBE01 (recipes/wii/brawl/symbols, doldecomp/brawl,
-CC0). They cover the Wii games and the GameCube games of 2001-2002 well (120-205 GX functions
-each); the GameCube SDKs of late 2002-2004 need references of their own (Wind Waker, Twilight
-Princess, Pikmin 2: their decompilations' symbols exist, the discs weren't at hand).
+CC0), Wind Waker GZLE01 (zeldaret/tww, CC0), Twilight Princess GZ2E01 (zeldaret/tp, CC0) and
+Pikmin 2 GPVE01 (projectPiki/pikmin2, CC0), the last three from main.dol files copied out of
+discs (a second --hub). Wii games get 131-205 GX functions each, most GameCube games 121-158; a
+few third-party games stay at 48-88.
 """
 import argparse
 import json
@@ -96,10 +97,12 @@ def write_names(names, path):
         fp.write(''.join(f'{a:08X} {n}\n' for a, n in sorted(names.items())))
 
 
-def make(hub, refs, out=PACK):
-    """The pack from reference games in a hub (games/<Name>/game/<ID>/sys/main.dol)."""
+def make(hubs, refs, out=PACK):
+    """The pack from reference games in hubs (each laid out games/<Name>/game/<ID>/sys/main.dol:
+    a hub's games folder, or a folder of main.dol files copied out of discs that aren't
+    installed)."""
     dols = {}
-    for name in os.listdir(hub):
+    for hub, name in [(h, n) for h in hubs for n in os.listdir(h)]:
         gd = os.path.join(hub, name, 'game')
         if os.path.isdir(gd):
             for gid in os.listdir(gd):
@@ -112,7 +115,7 @@ def make(hub, refs, out=PACK):
     for spec in refs:
         label, gid, sym = spec.split('=', 2)
         if gid not in dols:
-            sys.exit(f'sdk_libs: reference {label}: {gid} is not installed in {hub}')
+            sys.exit(f'sdk_libs: reference {label}: {gid} is in none of {", ".join(hubs)}')
         names = read_symbols(sym)
         fj = os.path.join(work, f'{gid}.functions.json')
         seeds = os.path.join(work, f'{gid}.seeds.json')
@@ -148,12 +151,12 @@ def main():
     f.add_argument('functions')
     f.add_argument('--out')
     m = sub.add_parser('make')
-    m.add_argument('--hub', required=True)
+    m.add_argument('--hub', action='append', required=True, help='hub games folder (more than one: each)')
     m.add_argument('--ref', action='append', required=True)
     m.add_argument('--out', default=PACK)
     a = ap.parse_args()
     if a.cmd == 'make':
-        make(os.path.abspath(a.hub), a.ref, a.out)
+        make([os.path.abspath(h) for h in a.hub], a.ref, a.out)
         return 0
     names = find(a.dol, a.functions)
     if a.out:

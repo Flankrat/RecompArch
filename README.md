@@ -3,8 +3,11 @@
 RecompArch turns console games into native PC programs by **static recompilation**: the
 game's own machine code is translated once, at build time, into C/C++ that is compiled for
 the PC. Nothing is emulated instruction by instruction while the game runs. The result
-runs on Windows x64 and Linux x86-64 (including the Steam Deck), in the spirit of
-[UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp).
+runs on Windows x64 and Linux x86-64 (including the Steam Deck), with an experimental
+Android build, in the spirit of [UnleashedRecomp](https://github.com/hedge-dev/UnleashedRecomp).
+The aim is a game as close to a PC port as the disc allows: besides the CPU code, the game's
+own sound programs are recompiled too, and the rest of the console's hardware is being
+replaced library by library ([docs/fully-native.md](docs/fully-native.md)).
 
 It has one **core** per console family:
 
@@ -274,7 +277,14 @@ internal resolution and rumble; it passes them to the game's program on every st
   `textures/<game ID>/` next to the exe, `game/textures/`, or Dolphin's `Load/Textures`.
   `--dump-textures` writes the game's textures under Dolphin's names.
 * `gpu_thread`, `async_shaders`: graphics on a second core, background shader compiles.
-* `language`, `pause_on_focus_loss`, `rumble`, `remote_speaker`.
+* `language`, `pause_on_focus_loss`, `rumble`, `remote_speaker`, `emulation_speed`,
+  `fast_forward_speed`.
+* `recompiled_sound` (on): the game's own sound program (the DSP microcode), recompiled with
+  the rest of its code, whenever its build has it; off: RecompArch's own versions of
+  Nintendo's sound code.
+* `fully_native` (experimental): the game's code only ever runs recompiled; its build
+  checks that none is left out, and code it still reaches while playing stops the game, is
+  noted and goes into the next build.
 * `controller1` ... `controller4`: auto, gamecube, wiiremote, realwiiremote or none.
 * `[Input]` and `[Keyboard]`: button, key and mouse bindings.
 * `[Options]`: the game options, `<game ID>.<option> = on` or `off` (see below).
@@ -551,8 +561,23 @@ in [docs/adding-a-game.md](docs/adding-a-game.md).
 * **Input** (`runtime/input`): the Wii Remote (WPAD) and GameCube controller (PAD) libraries
   are replaced at the API level and fed by the PC's controllers, keyboard and mouse, or a
   real Wii Remote.
-* **Audio** (`runtime/audio`): the DSP's AX microcode is replaced by a port of Dolphin's AX
-  HLE (Wii and GameCube variants); output through XAudio2 (SDL3 on Linux).
+* **Audio** (`runtime/audio`): the game's own DSP microcode, found in its main.dol when it is
+  built (or saved the first time the game uploads it), is recompiled into the game's code
+  (`tools/dsp_recomp.py`, Dolphin's DSP instructions inlined with their operands as
+  constants) and runs on the DSP's state exactly as Dolphin's interpreter would, which
+  checks it (`docs/fully-native.md`). A microcode the build doesn't have yet runs in
+  Dolphin's DSP interpreter and goes into the next build; with Recompiled sound off, AX and
+  Zelda microcodes are replaced by ports of Dolphin's high-level versions. Output through
+  XAudio2 (SDL3 on Linux).
+* **Toward a native port**: every build writes, per release, `coverage.txt` (is every piece
+  of the game's code, its code modules included, recompiled?), `sdk_libs.txt` (its Nintendo
+  SDK library functions, named by their code from eight decompiled reference games) and
+  `native_layers.txt` (which SDK libraries - graphics, video, sound, disc, controllers,
+  memory card, OS - could be made native for it: named, and no other code touching their
+  hardware). While playing, the program writes `native_report.txt` next to the installed
+  game: how often it still reached each part of the console's hardware, how much code ran in
+  the interpreter and how its sound was made. The next build reads it back, as it does the
+  code the interpreter ran (`recomp_discovered.txt`).
 * **Platform** (`runtime/platform`): everything specific to Windows or Linux, one
   implementation per platform.
 
