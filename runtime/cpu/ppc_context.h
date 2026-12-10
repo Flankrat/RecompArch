@@ -751,9 +751,26 @@ PPC_FORCEINLINE void ppc_dcbi(uint8_t* base, uint32_t ea) { (void)base; (void)ea
 // Quest exec loader clears memory up through its own code with dcbz + dcbf and goes on
 // running from the cache. (Through the existing ppc_icbi host function: no new one, so the
 // host API and the libraries built before stay as they are.)
+// Whether guest address a is RAM the program maps (kernel/memory.h and platform/*/memory.cpp):
+// MEM1 and its mirrors at 0x0, 0x8 and 0xC (0x?0000000-0x?7FFFFFF), MEM2 at 0x1, 0x9 and
+// 0xD (64 MiB), the fake virtual memory at 0x7E000000 (32 MiB) and the locked cache at
+// 0xE0000000 (64 KiB mapped). For the cache instructions, which on the console only touch the cache: a game
+// may give them any address, and reading one that isn't mapped would crash the host.
+PPC_FORCEINLINE bool ppc_ram_mapped(uint32_t a)
+{
+    const uint32_t seg = a >> 28, off = a & 0x0FFFFFFFu;
+    if (seg == 0x0 || seg == 0x8 || seg == 0xC) return off < 0x08000000u;
+    if (seg == 0x1 || seg == 0x9 || seg == 0xD) return off < 0x04000000u;
+    if (seg == 0x7) return off >= 0x0E000000u;            // 0x7E000000-0x7FFFFFFF
+    if (seg == 0xE) return off < 0x00010000u;             // the locked cache
+    return false;
+}
 PPC_FORCEINLINE void ppc_dcbf(uint8_t* base, uint32_t ea)
 {
     uint32_t line = ea & ~31u;
+    // (an address that isn't RAM: nothing to make live. Super Mario Sunshine flushes 64 MiB from
+    // 0x08000000 at boot; reading it crashed the game in its first second, v0.1.41)
+    if (!ppc_ram_mapped(line)) return;
     const uint64_t* w = (const uint64_t*)(base + line);
     if ((w[0] | w[1] | w[2] | w[3]) != 0) ppc_icbi(base, line);
 }

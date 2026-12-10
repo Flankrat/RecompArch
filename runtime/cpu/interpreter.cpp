@@ -422,6 +422,7 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
             case 86:
             {
                 uint32_t line = X() & ~31u;
+                if (!ppc_ram_mapped(line)) break;   // (not RAM: nothing to read, ppc_dcbf)
                 bool cleared = true;
                 for (int i = 0; i < 8 && cleared; i++) cleared = ld32n(base, line + 4 * i) == 0;
                 if (!cleared) Interp_ICacheInvalidate(line);
