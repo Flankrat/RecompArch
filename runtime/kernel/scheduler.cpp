@@ -16,6 +16,7 @@ struct EventType
 {
     const char* name;
     SchedCallback cb;
+    bool lazy;   // the timer thread doesn't wake the game for it (Sched_RegisterEvent)
 };
 
 struct Pending
@@ -27,28 +28,37 @@ struct Pending
 
 static std::vector<EventType> s_types;
 static std::vector<Pending> s_pending;      // guest-thread only
-static std::atomic<uint64_t> s_nextDeadline{ ~0ull };
+static std::atomic<uint64_t> s_nextDeadline{ ~0ull };   // the next event of any kind (idle skipping)
+static std::atomic<uint64_t> s_timerDeadline{ ~0ull };  // the next one the timer thread wakes the game for
 static PlatformEvent* s_timerWake = nullptr;
 static PlatformEvent* s_idleWake = nullptr;
 
-int Sched_RegisterEvent(const char* name, SchedCallback cb)
+int Sched_RegisterEvent(const char* name, SchedCallback cb, bool lazy)
 {
-    s_types.push_back({ name, cb });
+    s_types.push_back({ name, cb, lazy });
     return (int)s_types.size() - 1;
 }
 
 static void Recompute()
 {
-    uint64_t next = ~0ull;
+    uint64_t next = ~0ull, hard = ~0ull;
     for (auto& p : s_pending)
+    {
         if (p.tb < next) next = p.tb;
+        if (p.tb < hard && !s_types[p.event].lazy) hard = p.tb;
+    }
     bool armed;
     uint64_t dec = Dec_Deadline(&armed);
     if (armed && dec < next) next = dec;
-    uint64_t old = s_nextDeadline.exchange(next);
+    if (armed && dec < hard) hard = dec;
+    uint64_t oldAny = s_nextDeadline.exchange(next);
+    bool earlierLazy = next < oldAny && next < hard;   // (a lazy event sooner than the timer waits for)
+    // (the timer thread spins only for these: TimerThread)
+    next = hard;
+    uint64_t old = s_timerDeadline.exchange(next);
     // an earlier deadline, or the due one consumed (the timer thread waits for that after
     // raising it, and must look at the next one right away: scheduler.cpp TimerThread)
-    if (next != old && s_timerWake && (next < old || old <= Timebase_Now()))
+    if (s_timerWake && ((next != old && (next < old || old <= Timebase_Now())) || earlierLazy))
         s_timerWake->Set();
 }
 
@@ -164,11 +174,12 @@ static void TimerThread()
     Platform_TimerThreadSetup();
     for (;;)
     {
-        uint64_t next = s_nextDeadline.load();
+        uint64_t next = s_timerDeadline.load();
+        uint64_t lazy = s_nextDeadline.load();   // (a lazy event's, when it is sooner)
         uint64_t now = Timebase_Now();
         // (in host time: guest time may stand still for a while, Timebase_Repay)
         uint64_t left = Timebase_HostTicksUntil(next);
-        if (next <= now)
+        if (next <= now || lazy <= now)
         {
             // RECOMP_SLOW_SAMPLE diagnostics: the game thread has not taken a due event for >3 ms
             static const bool sample = getenv("RECOMP_SLOW_SAMPLE") != nullptr;
@@ -198,14 +209,17 @@ static void TimerThread()
         // twice, ~1.4 ms per request, and Brawl's first-boot save (~28,600 writes of 512
         // bytes) took 75 s instead of ~4. (Spinning on the game thread instead slowed the
         // game; spinning only while it idles left the save at ~22 s.)
+        // A lazy event (Sched_RegisterEvent) gets no spin: a timer wait, which wakes it up to
+        // ~0.5-1 ms late. The DSP's slices every 26 us kept this thread spinning on a host core;
+        // woken this way the DSP catches up on what it is owed (hw/dsp.cpp LleAccrue)
         if (left < TB_FREQ / 1000)
         {
             // (until it's due, or the deadline changes: then the loop looks again)
-            while (s_nextDeadline.load() == next && Timebase_Now() < next)
+            while (s_timerDeadline.load() == next && Timebase_Now() < next && s_nextDeadline.load() > Timebase_Now())
                 std::this_thread::yield();
             continue;
         }
-        WaitTicks(left);
+        WaitTicks(std::min(left, Timebase_HostTicksUntil(lazy)));
     }
 }
 

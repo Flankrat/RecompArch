@@ -10,6 +10,7 @@
 #include "../audio/audio_out.h"
 #include "../audio/dsp_lle/dsp_lle.h"
 #include "../log.h"
+#include "../config.h"
 
 #include <algorithm>
 #include <deque>
@@ -117,23 +118,72 @@ static int s_lle = -1;             // -1: not decided yet; then 0 / 1
 static int s_evtLle = -1;
 static int64_t s_lleSlice = 0;     // the CPU cycles the DSP is owed (Dolphin's m_dsp_slice)
 static constexpr int64_t kLleUpdateCycles = 12600, kLleMailSlice = 72;
+static constexpr int64_t kLleCatchUpMax = 486000 * 8;   // (8 ms of the CPU's time at most in one go)
+static uint64_t s_lleTb = 0;       // the guest time the DSP has been given its cycles up to
 static constexpr uint16_t kLleControlMask = 0x0C07;   // the DSP's bits of the control register
+
+// The DSP's time is the guest's: what has passed since it was last given its cycles, at the
+// CPU's 12 cycles a time-base tick (Dolphin gives it 12600 cycles an event, its events never
+// more than a few cycles late). Its event is lazy (kernel/scheduler.h): it runs at the game's
+// next event, interrupt check or idle wait instead of waking the game every 26 us, which kept
+// the timer thread spinning on a host core; the time it came late is run then too. A CPU
+// polling a mailbox gives the DSP its time as well (LleMailSlice), so neither waits for the
+// other's next event.
+static void LleAccrue()
+{
+    uint64_t now = Timebase_Now();
+    if (now > s_lleTb)
+    {
+        s_lleSlice += std::min<int64_t>((int64_t)(now - s_lleTb) * 12, kLleCatchUpMax);
+        s_lleTb = now;
+    }
+}
+
+// RECOMP_DSP_EAGER=1 (test aid): the event as before Dec 10 2026, woken on time, 12600 cycles
+// each, its lateness taken off the next slice
+static const bool s_lleEager = getenv("RECOMP_DSP_EAGER") != nullptr;
 
 static void LleEvent(uint64_t, int64_t lateTicks)
 {
-    DSPLLE_Update((int)s_lleSlice);   // the rest of the last slice
+    if (s_lleEager)
+    {
+        DSPLLE_Update((int)s_lleSlice);
+        s_lleSlice %= 6;
+        s_lleSlice += kLleUpdateCycles - std::min<int64_t>(lateTicks * 12, kLleUpdateCycles / 2);
+        Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
+        return;
+    }
+    LleAccrue();
+    DSPLLE_Update((int)s_lleSlice);   // everything it is owed
     s_lleSlice %= 6;
-    s_lleSlice += kLleUpdateCycles - std::min<int64_t>(lateTicks * 12, kLleUpdateCycles / 2);
-    Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);   // (a time-base tick is 12 CPU cycles)
+    Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
+}
+
+// The DSP at the instruction level brought up to the guest's time now (its event is lazy: up to
+// ~1 ms behind): before the audio interface reads a buffer the DSP may still be writing
+static void LleCatchUp()
+{
+    if (s_lle != 1 || s_lleEager) return;
+    LleAccrue();
+    DSPLLE_Update((int)s_lleSlice);
+    s_lleSlice %= 6;
 }
 
 static bool Lle()
 {
     if (s_lle >= 0) return s_lle != 0;
-    s_lle = g_dspLleWanted && DSPLLE_Init(!g_isGameCube);
+    // (also when the game's code library has its microcode recompiled and the recompiled sound
+    // setting is on: config.h recompiledSound. RECOMP_DSP_LLE=0 still turns it off)
+    const char* env = getenv("RECOMP_DSP_LLE");
+    bool want = g_dspLleWanted ||
+                (!env && g_config.recompiledSound && DSPLLE_GameProgramCount() > 0);
+    if (want && !g_dspLleWanted)
+        LOG_INFO("DSP: the game's own sound code, recompiled (Recompiled sound setting)");
+    s_lle = want && DSPLLE_Init(!g_isGameCube);
     if (s_lle)
     {
         s_lleSlice = kLleUpdateCycles;
+        s_lleTb = Timebase_Now();
         Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
     }
     return s_lle != 0;
@@ -142,6 +192,7 @@ static bool Lle()
 // a read of a mailbox's high half: the DSP gets a little of its time first
 static void LleMailSlice()
 {
+    if (!s_lleEager) LleAccrue();
     if (s_lleSlice > kLleMailSlice)
     {
         DSPLLE_Update((int)kLleMailSlice);
@@ -347,10 +398,13 @@ static uint16_t AIBlocksLeft()
     return played + 1 >= s_aiDmaBlocksLeft ? 0 : (uint16_t)(s_aiDmaBlocksLeft - 1 - played);
 }
 
+static void LleCatchUp();
+
 static void AIDmaEvent(uint64_t, int64_t)
 {
     if (!(s_aiDmaCtrl & 0x8000))
         return;
+    LleCatchUp();   // (the DSP's lazy slices: it has done its work up to now before the buffer is read)
     // One full buffer has been played; hand it to the mixer and restart.
     // (the length of the buffer that was playing, latched when it started: the game may have
     // written the next buffer's length since, as the Ocarina multi-pack's emulator does
@@ -623,7 +677,7 @@ void DSP_Init()
     s_evtAidStart = Sched_RegisterEvent("AIDStart", AidStartEvent);
     s_evtAIDma = Sched_RegisterEvent("AIDMA", AIDmaEvent);
     s_evtAramDma = Sched_RegisterEvent("ARAMDMA", AramDmaEvent);
-    s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent);   // (scheduled only once it runs: Lle())
+    s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent, !s_lleEager);   // (scheduled only once it runs: Lle())
     SetUCode(UCode::ROM);
     s_halted = true;
 }

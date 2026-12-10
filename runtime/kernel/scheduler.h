@@ -6,7 +6,12 @@
 // ppc_check_irq / idle wait), never on the timer thread.
 typedef void (*SchedCallback)(uint64_t userdata, int64_t lateTicks);
 
-int Sched_RegisterEvent(const char* name, SchedCallback cb);
+// lazy: the timer thread doesn't wake the game for it; it runs at the game's next due event,
+// interrupt check or idle wait (idle skipping still counts it). For an event that only has to
+// keep up on average and catches up on what it missed: the DSP's slices at the instruction
+// level, every 26 us, kept the timer thread spinning on a host core (it spins for waits under
+// 1 ms)
+int Sched_RegisterEvent(const char* name, SchedCallback cb, bool lazy = false);
 void Sched_ScheduleAt(int event, uint64_t tb, uint64_t userdata = 0);
 void Sched_ScheduleIn(int event, uint64_t ticks, uint64_t userdata = 0);
 void Sched_Cancel(int event);

@@ -33,3 +33,5 @@ void DSPLLE_Update(int cpuCycles);
 // from (aot/dsp_aot.h), in the fully native mode (or RECOMP_DSP_AOT=1).
 // with2: the list is of DSP::Aot::FreeProgram2 (RecompGame_DspPrograms2)
 void DSPLLE_SetGamePrograms(const void* const* programs, bool with2);
+// how many recompiled microcodes the game's code library has (DSPLLE_SetGamePrograms)
+int DSPLLE_GameProgramCount();

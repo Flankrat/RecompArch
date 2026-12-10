@@ -131,6 +131,9 @@ void CodeLoadedAt(DSPCore& dsp, u16 iram_word, u32 words)
 u64 TimeBase() { return Timebase_Now(); }
 }   // namespace DSP::Host
 
+static int s_gamePrograms = 0;
+int DSPLLE_GameProgramCount() { return s_gamePrograms; }
+
 void DSPLLE_SetGamePrograms(const void* const* programs, bool with2)
 {
     DSP::Aot::ClearPrograms();
@@ -138,6 +141,7 @@ void DSPLLE_SetGamePrograms(const void* const* programs, bool with2)
     for (; programs && programs[n]; n++)
         if (with2) DSP::Aot::RegisterFree2(*static_cast<const DSP::Aot::FreeProgram2*>(programs[n]));
         else DSP::Aot::RegisterFree(*static_cast<const DSP::Aot::FreeProgram*>(programs[n]));
+    s_gamePrograms = n;
     if (n) LOG_INFO("DSP: the game's code library has {} recompiled microcode{}", n, n == 1 ? "" : "s");
 }
 
@@ -161,10 +165,10 @@ bool DSPLLE_Init(bool wii)
     }
     core->Reset();
     DSP::InitInstructionTable();
-    // the DSP's code recompiled ahead of time (aot/dsp_aot.h): with the fully native setting,
-    // or RECOMP_DSP_AOT=1 (0 turns it off) as a test aid
+    // the DSP's code recompiled ahead of time (aot/dsp_aot.h): with the fully native or the
+    // recompiled sound setting, or RECOMP_DSP_AOT=1 (0 turns it off) as a test aid
     const char* aot = getenv("RECOMP_DSP_AOT");
-    DSP::Aot::SetEnabled(aot ? aot[0] == '1' : g_config.fullyNative);
+    DSP::Aot::SetEnabled(aot ? aot[0] == '1' : (g_config.fullyNative || g_config.recompiledSound));
     s_core = std::move(core);
     LOG_INFO("DSP LLE: the DSP runs its own code (Dolphin's DSP interpreter, Dolphin's free DSP ROM){}",
              wii ? ", Wii" : "");

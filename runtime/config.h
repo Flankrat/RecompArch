@@ -165,6 +165,13 @@ struct Config
     // noted for the next build (recomp_discovered.txt) and stops the game instead of running
     // in the interpreter. Cheat codes and code mods still run in the interpreter.
     bool fullyNative = false;
+    // The game's sound made by its own DSP code, recompiled into the game's code library
+    // (audio/dsp_lle/aot, tools/dsp_recomp.py), instead of our high-level versions of Nintendo's
+    // sound microcodes: on whenever the game's library has its microcode recompiled (found in
+    // main.dol when it is built, or saved while playing: audio/dsp_ucode_store.h). A microcode
+    // the library doesn't have yet runs in Dolphin's DSP interpreter and is saved for the next
+    // build. Off: our high-level audio, as before (games Dolphin runs with DSP LLE keep it)
+    bool recompiledSound = true;
     // Dolphin's Emulation Speed (percent of the console's speed; VSync only at 100%), the speed
     // the Fast Forward hotkey switches to (Dolphin's alternate speed), and its Volume (0-100)
     int emulationSpeed = 100;
