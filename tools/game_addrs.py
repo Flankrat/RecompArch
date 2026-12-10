@@ -8,6 +8,7 @@ function must have the same code in the other release, and a patched or probed
 instruction must be the same instruction, or the script stops. A release whose inputs
 are not here keeps its column from the existing file.
 """
+import json
 import os
 import re
 import sys
@@ -147,6 +148,13 @@ def release_addrs(r):
     rows = [(name, kind, a or fill.get(name, 0)) for name, kind, a in rows]
     rows += [(name, 'data' if name == 'OSExceptionTable' else 'func', a) for name, a in sorted(fill.items())
              if name not in listed]
+    # the functions of the SDK libraries that can be native in this release (tools/build_generated.py
+    # native_layers_for: out/<id>/native_names.json), for a native layer's overrides; a name the
+    # recipe or the search already has keeps that address
+    nn = r.out('native_names.json')
+    if os.path.exists(nn):
+        have = {name for name, *_ in rows}
+        rows += [(name, 'func', a) for name, a in sorted(json.load(open(nn)).items()) if name not in have]
     return rows
 
 

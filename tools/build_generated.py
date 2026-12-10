@@ -121,6 +121,33 @@ def translate_names(region):
     print(f'{region.game_id}: {len(names)} SDK names from {REFERENCE.game_id}')
 
 
+def native_layers_for(r):
+    """r's SDK library functions named by their code (tools/sdk_libs.py: out/<id>/sdk_libs.txt),
+    which of its SDK libraries could be made native (tools/native_layers.py: named, nothing else
+    touching their hardware, with what playing reached from native_report.txt:
+    out/<id>/native_layers.txt), and the named functions of the ready layers
+    (out/<id>/native_names.json), which game_addrs.release_addrs gives the runtime's overrides:
+    a native layer's functions replace the game's wherever that layer is ready, by itself."""
+    import collections
+    import native_layers
+    import sdk_libs
+    libs = sdk_libs.find(r.dol(), r.out('functions.json'))
+    sdk_libs.write_names(libs, r.out('sdk_libs.txt'))
+    per = collections.Counter(n.lstrip('_')[:2] for n in libs.values())
+    print(f'{r.game_id}: SDK library functions named: {len(libs)} (GX {per["GX"]}, AX {per["AX"]}, '
+          f'DSP {per["DS"]}, DVD {per["DV"]}, CARD {per["CA"]}, OS {per["OS"]})')
+    layers, other = native_layers.analyse(r.dol(), r.out('functions.json'), libs,
+                                          os.path.join(r.data_dir(), 'native_report.txt'))
+    with open(r.out('native_layers.txt'), 'w') as fp:
+        fp.write(native_layers.report_text(layers, other))
+    ready = [l['name'] for l in layers if l['ready']]
+    print(f'{r.game_id}: native layers ready: ' + (', '.join(ready) or 'none') +
+          f' ({_short(r.out("native_layers.txt"))})')
+    names = native_layers.ready_names(libs, ready)
+    with open(r.out('native_names.json'), 'w') as fp:
+        json.dump({n: a for n, a in sorted(names.items())}, fp, indent=0)
+
+
 def discovered_main(r, dol_bytes):
     """main.dol addresses the program ran in its interpreter (runtime/cpu/discovered.cpp):
     the release's recipe "main_entries", recomp_discovered.txt in the install, or
@@ -418,6 +445,11 @@ def main():
                 translate_names(r)
     if not missing:
         run(os.path.join(TOOLS, 'game_addrs.py'))
+    # the native layers ready for each release (out/<id>/native_layers.txt, native_names.json:
+    # before the overrides below, which take the ready layers' functions)
+    for r in present:
+        if not isinstance(r, Executable) and os.path.exists(r.out('functions.json')):
+            native_layers_for(r)
 
     # the runtime overrides functions of every game; this game's code only forwards the ones
     # it has (Zero Gravity has no Wii Remote sword code, Black Knight no GameCube pad)
@@ -490,25 +522,6 @@ def main():
                   f'{sum(len(m["discovered_missing"]) for m in fixed.values())} interpreted addresses not recompiled')
         if not (coverage.strict_ok(cov) and coverage.modules_ok(mods, not_linked) and coverage.modules_ok(fixed)):
             incomplete.append(r.game_id)
-        # its SDK library functions (GX, AX, DVD, ...) named by their code (tools/sdk_libs.py):
-        # out/<id>/sdk_libs.txt, for the fully native mode's native libraries
-        import collections
-        import sdk_libs
-        libs = sdk_libs.find(r.dol(), r.out('functions.json'))
-        sdk_libs.write_names(libs, r.out('sdk_libs.txt'))
-        per = collections.Counter(n.lstrip('_')[:2] for n in libs.values())
-        print(f'{r.game_id}: SDK library functions named: {len(libs)} (GX {per["GX"]}, AX {per["AX"]}, '
-              f'DSP {per["DS"]}, DVD {per["DV"]}, CARD {per["CA"]}, OS {per["OS"]})')
-        # which of its SDK libraries could be made native (tools/native_layers.py): named, and
-        # nothing else touching their hardware; with what playing reached (native_report.txt,
-        # runtime/native_report.h): out/<id>/native_layers.txt
-        import native_layers
-        layers, other = native_layers.analyse(r.dol(), r.out('functions.json'), libs,
-                                              os.path.join(r.data_dir(), 'native_report.txt'))
-        with open(r.out('native_layers.txt'), 'w') as fp:
-            fp.write(native_layers.report_text(layers, other))
-        print(f'{r.game_id}: native layers ready: ' +
-              (', '.join(l['name'] for l in layers if l['ready']) or 'none') + f' ({_short(r.out("native_layers.txt"))})')
     if incomplete and os.environ.get('RECOMP_NATIVE') == '1':
         sys.exit('fully native build: code left out in ' + ', '.join(incomplete) + ' (see coverage.txt)')
     # what this code was made from (tools/code_stamp.py): the library carries it, and the

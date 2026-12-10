@@ -236,6 +236,22 @@ def analyse(dol_path, funcs_path, names, report=None):
     return layers, other
 
 
+def ready_names(names, ready):
+    """{name: address} of the named library functions of the ready layers (names given once: a
+    name the game has twice is left out, as the runtime overrides one address per name)."""
+    prefixes = tuple(p for name, pre, _ in LAYERS if name in ready for p in pre)
+    seen, out = set(), {}
+    for a, n in sorted(names.items()):
+        if not n.startswith(prefixes):
+            continue
+        if n in seen:
+            out.pop(n, None)
+            continue
+        seen.add(n)
+        out[n] = a
+    return out
+
+
 def report_text(layers, other):
     t = ['Native layers: what each SDK library would need to be made native for this game',
          '(tools/native_layers.py; docs/fully-native.md)', '=' * 60]
