@@ -8,6 +8,7 @@
 #include "gc_adapter.h"
 #include "gc_mapping.h"
 #include "../config.h"
+#include "../cpu/cpu.h"
 #include "../game.h"
 #include "../game_addrs.h"
 #include "../hw/hw.h"
@@ -94,6 +95,18 @@ PPC_OVERRIDE(PADInit)
     ctx.r[3] = 1;
 }
 
+// Writes one port's PADStatus where the game reads it. A game that pages its memory with the
+// MMU (g_mmuGame: Dolphin says MMU, or it set up a page table) reads a virtual address through
+// its page table (cpu/cpu.cpp ppc_mmu_translate), so the bytes go to the physical page it
+// maps there, not to the plain-RAM fake VMEM at that address, which its code never sees:
+// Rogue Squadron III's status buffer at 7F813B98 is such a page (its menus didn't move
+// although LOGPAD showed the buttons written). Byte by byte, as a page can end inside it.
+static void WriteStatus(PPCContext& ctx, uint32_t ea, const uint8_t raw[PADST_SIZE])
+{
+    for (uint32_t i = 0; i < PADST_SIZE; i++)
+        Write8(g_mmuGame ? ppc_mmu_ea(ctx, g_base, ea + i, 1) : ea + i, raw[i]);
+}
+
 // u32 PADRead(PADStatus status[4]): fills all four ports; returns a bit per port that
 // answered (port 1 = 0x80000000)
 PPC_OVERRIDE(PADRead)
@@ -105,8 +118,8 @@ PPC_OVERRIDE(PADRead)
     // left r3 = f5fff3e0: the writes below crashed the program at start (RECOMPARCH-Q).
     // Nothing is written then; the game's real PADRead runs its own code (hw/si.cpp answers).
     // A game's virtual memory counts too: Rogue Squadron III passes a buffer at 7F813B98, in the
-    // 0x7E000000-0x7FFFFFFF range memory.h maps as plain RAM for the games that page it in
-    // (FAKE_VMEM); refusing it left its controller unread.
+    // 0x7E000000-0x7FFFFFFF range of the games that page memory in (refusing it left its
+    // controller unread); WriteStatus puts the bytes where its page table says.
     const bool inVmem = st >= FAKE_VMEM_ADDR && st + 4 * PADST_SIZE <= FAKE_VMEM_ADDR + FAKE_VMEM_SIZE;
     if (st && !inVmem && ((st & 0xB0000000u) != 0x80000000u || !PhysRangeOk(st & 0x3FFFFFFF, 4 * PADST_SIZE)))
     {
@@ -130,7 +143,7 @@ PPC_OVERRIDE(PADRead)
             uint8_t raw[PADST_SIZE];
             bool on = FillFromAdapter(chan, raw);
             if (st)
-                for (uint32_t i = 0; i < PADST_SIZE; i++) Write8(st + chan * PADST_SIZE + i, raw[i]);
+                WriteStatus(ctx, st + chan * PADST_SIZE, raw);
             if (on) answered |= 0x80000000u >> chan;
             continue;
         }
@@ -150,7 +163,7 @@ PPC_OVERRIDE(PADRead)
         // a game that reads the hardware). Teen Titans ignored B while analog B was 0xFF.
         raw[PADST_ANALOG_A] = raw[PADST_ANALOG_B] = 0;
         if (st)
-            for (uint32_t i = 0; i < PADST_SIZE; i++) Write8(st + chan * PADST_SIZE + i, raw[i]);
+            WriteStatus(ctx, st + chan * PADST_SIZE, raw);
         if (connected) answered |= 0x80000000u >> chan;
         // test aid: RECOMP_LOGPAD=1 logs each port's buttons and main stick whenever they
         // change for a call site (what the game is given; compare with what it does). Each
