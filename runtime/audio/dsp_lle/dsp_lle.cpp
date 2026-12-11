@@ -225,6 +225,15 @@ uint16_t DSPLLE_WriteControl(uint16_t v)
     return DSPLLE_ReadControl();
 }
 
+std::string DSPLLE_DebugLine()
+{
+    if (!s_core) return "not started";
+    const DSP::SDSP& s = s_core->DSPState();
+    return std::format("pc={:04x} cr={:04x} exc={:02x} cpu-mail={:08x} dsp-mail={:08x} sr={:04x} idle-loop={}",
+                       s.pc, s.control_reg, s.exceptions, s.PeekMailbox(DSP::Mailbox::CPU),
+                       s.PeekMailbox(DSP::Mailbox::DSP), s.r.sr, s.GetAnalyzer().IsIdleSkip(s.pc));
+}
+
 bool DSPLLE_Waiting()
 {
     const DSP::SDSP& s = s_core->DSPState();

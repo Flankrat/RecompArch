@@ -6,6 +6,7 @@
 // As Dolphin's DSPLLE (HW/DSPLLE/DSPLLE.cpp): the CPU's DSP registers (mailboxes, the control
 // register's DSP bits) go to it, and it runs in slices of the CPU's time (DSPLLE_Update).
 #pragma once
+#include <string>
 #include <cstdint>
 
 // true when this game's DSP is emulated at the instruction level (set by DSPLLE_Init)
@@ -30,6 +31,9 @@ void DSPLLE_Update(int cpuCycles);
 // idle loops (Dolphin's DSP analyzer, CODE_IDLE_SKIP: polling a mailbox), with no interrupt or
 // exception pending for it. Running it then only spins in that loop (hw/dsp.cpp parks it).
 bool DSPLLE_Waiting();
+// For a hang report: the DSP's pc, control register, mailboxes and whether it waits for the CPU
+// (read without stopping it: the DSP's thread may be running it, so it is a snapshot)
+std::string DSPLLE_DebugLine();
 
 // The recompiled DSP microcode of the game's code library (its RecompGame_DspPrograms, a list
 // of DSP::Aot::FreeProgram pointers ending with null; runtime/cpu/game_dll.cpp), replacing the

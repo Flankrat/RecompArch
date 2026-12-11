@@ -10,6 +10,7 @@
 #include "../audio/audio_out.h"
 #include "../audio/dsp_lle/dsp_lle.h"
 #include "../log.h"
+#include "../platform/platform.h"
 #include "../config.h"
 
 #include <algorithm>
@@ -93,12 +94,17 @@ static void TakeThreadIrq()
 // For the hang watchdog (kernel/crash.cpp): the DSP's control register, whether it is
 // halted, and the mails waiting for the CPU (a game's handler that waits for a mail which
 // never comes spins in its DSP interrupt handler)
+static std::string LleDebug();   // (below, with the instruction-level DSP's state)
+
 std::string DSP_DebugState()
 {
     std::string s = std::format("control={:04x} halted={} mails={}", s_control, s_halted, s_mails.size());
     for (size_t i = 0; i < std::min<size_t>(s_mails.size(), 4); i++)
         s += std::format(" {:08x}{}", s_mails[i].value, s_mails[i].interrupt ? "!" : "");
     s += std::format(" last={:08x}", s_lastMail);
+    // the instruction-level DSP's own state (the above is the high-level path's): where it is,
+    // and how the CPU's side runs it (its thread, a slice or a run ahead handed to it, parked)
+    s += LleDebug();
     return s;
 }
 
@@ -242,14 +248,32 @@ static void LleThread()
     }
 }
 
-// The slice under way on the DSP's thread ended (and the interrupt it raised is in s_control)
-static void LleJoin()
+// The slice under way on the DSP's thread ended (and, with takeIrq, the interrupt it raised is in
+// s_control)
+static void LleJoin(bool takeIrq = true)
 {
     if (!s_lleThreaded) return;
     for (int spin = 0; spin < 2000 && s_lleJob.load(std::memory_order_acquire) != 0; spin++) {}
-    while (int v = s_lleJob.load(std::memory_order_acquire)) s_lleJob.wait(v, std::memory_order_acquire);
+    if (s_lleJob.load(std::memory_order_acquire) != 0)
+    {
+        // (a slice that takes over a second: logged once with where the DSP is, for a hang
+        // report; the wait goes on in short sleeps instead of one long wait from here on)
+        const uint64_t t0 = Platform_PerfCounter(), second = Platform_PerfFrequency();
+        static bool logged = false;
+        while (int v = s_lleJob.load(std::memory_order_acquire))
+        {
+            if (Platform_PerfCounter() - t0 < second)
+                s_lleJob.wait(v, std::memory_order_acquire);
+            else
+            {
+                if (!logged && (logged = true))
+                    LOG_WARN("DSP: its thread has been on one job ({}) for over a second: {}", v, DSPLLE_DebugLine());
+                Platform_SleepMs(1);
+            }
+        }
+    }
     s_lleSlice -= s_lleAheadUsed.exchange(0, std::memory_order_relaxed);   // (a run ahead's debt)
-    TakeThreadIrq();
+    if (takeIrq) TakeThreadIrq();
 }
 
 // Runs the DSP for these CPU cycles: on its thread (returns at once), or here
@@ -754,7 +778,12 @@ void DSP_Write16(uint32_t off, uint16_t v)
     // interrupt bits and masks are the interface's, as below
     if ((off == 0x00 || off == 0x02 || off == 0x0A) && Lle())
     {
-        LleJoin();   // (the DSP's thread done with its slice first)
+        // (the DSP's thread done with its slice first; an interrupt it raised meanwhile is
+        // taken after this write, by UpdateInterrupts: taken before, a write acknowledging the
+        // DSP's previous interrupt (writing 1 to its bit) would clear the new one with it, and
+        // the game would never hear of it. The DSP runs ahead of the CPU, LleKick, so its next
+        // interrupt is often raised before the CPU's handler acknowledges the last one)
+        LleJoin(false);
         LleWake();   // (the CPU acted: a parked DSP goes on)
         if (off == 0x00) DSPLLE_WriteMailHigh(v);
         else if (off == 0x02) DSPLLE_WriteMailLow(v);
@@ -1018,4 +1047,12 @@ void AI_Write32(uint32_t off, uint32_t v)
     case 0x08: s_aiSampleCounter = v; s_aiCounterBaseTb = Timebase_Now(); AIScheduleInt(); break;
     case 0x0C: AILatchCounter(); s_aiIntTiming = v; AIScheduleInt(); break;
     }
+}
+
+// (DSP_DebugState, for a hang report)
+static std::string LleDebug()
+{
+    if (s_lle != 1) return "";
+    return std::format(" | lle: {} thread={} job={} parked={} slice={} | {}", DSPLLE_Waiting() ? "waits for the CPU" : "runs",
+                       s_lleThreaded, s_lleJob.load(), s_lleParked, s_lleSlice, DSPLLE_DebugLine());
 }
