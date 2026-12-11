@@ -25,10 +25,13 @@ Which files: for another program on the disc (a .tgc, tools/regions.py Executabl
 files on that .tgc's own disc and in its uncompressed RARC archives (tools/rarc.py). A module
 file may be .rel, .rel.LZ (Nintendo LZ77, tools/lz.py; New Super Mario Bros. Wii) or .rel.szs
 (Yaz0, tools/yaz0.py; Animal Crossing's foresta.rel.szs). Otherwise recipe.json
-"relocatable_modules": a list of install folders (every .rel in them), or false for none. Without it, every .rel file of the install that no "module" or
-"modules" entry names (those load at one place: tools/modules.py). Also the modules inside
-the archives recipe.json "module_archives" lists (Brawl .pac files, tools/brawl_arc.py), as
-"<archive>:<index>" (named <archive>_<index>), unless the same file is there loose.
+"relocatable_modules": a list of install folders (every .rel in them), or false for none.
+Without it, every .rel file of the install that no "module" or "modules" entry names (those
+load at one place: tools/modules.py). Also the modules inside the archives recipe.json
+"module_archives" lists (Brawl .pac files, tools/brawl_arc.py), as "<archive>:<index>"
+(named <archive>_<index>), and those inside the install's archives of modules (a .arc/.szs
+with "rel" in its name, RARC or U8: Skyward Sword's files/rels.arc), as "<archive>:<path in
+it>" (named after the file), each unless the same file is there loose.
 
 Writes out/<id>/relmods/<name>/image.bin, functions.json, info.json per module (skipped when
 the file and this tool's version are unchanged) and out/<id>/relmods/index.json.
@@ -158,6 +161,51 @@ def masked_hash(img, begin, masked):
     return rel_link.fnv1a64(b)
 
 
+@functools.lru_cache(maxsize=2)
+def _disc_archive(full):
+    """The files of a RARC/U8 archive of the install (kept: Skyward Sword's rels.arc, 12 MB, is
+    read once for all the modules in it)."""
+    with open(full, 'rb') as fp:
+        return rarc.files(fp.read())
+
+
+def disc_archive_files(root, have):
+    """The .rel files inside the install's archives of modules, as "<archive>:<path in it>",
+    leaving out any that is the same file as one in `have` (loose .rel paths). An archive of
+    modules is a .arc/.szs file with "rel" in its name (Skyward Sword's files/rels.arc, a U8
+    archive; The Wind Waker's RELS.arc, a RARC one): the many model and stage archives of a
+    disc are passed over without being read."""
+    same = {hashlib.sha1(read_file(root, p)).digest() for p in have}
+    out = []
+    for folder, _, names in os.walk(root):
+        for n in sorted(names):
+            low = n.lower()
+            if 'rel' not in low or not low.endswith(('.arc', '.szs')):
+                continue
+            full = os.path.join(folder, n)
+            with open(full, 'rb') as fp:
+                if not rarc.is_archive(fp.read(4)):
+                    continue
+            try:
+                members = _disc_archive(full)
+            except (ValueError, struct.error, IndexError):
+                continue   # (not an archive after all)
+            rel = os.path.relpath(full, root).replace(os.sep, '/')
+            for m, data in sorted(members.items()):
+                if not is_rel_name(m.rsplit('/', 1)[-1]):
+                    continue
+                if hashlib.sha1(_unpack(m, data)).digest() not in same:
+                    out.append(f'{rel}:{m}')
+    return sorted(out)
+
+
+def _unpack(name, data):
+    """A module file's bytes as the game links them (LZ / Yaz0 decompressed)."""
+    if name.lower().endswith('.lz') and lz.is_lz(data):
+        return lz.decompress(data)
+    return yaz0.decompress(data) if yaz0.is_yaz0(data) else data
+
+
 def read_file(root, path):
     """A module's bytes: an install-relative path, "<archive>.pac:<index>" for one inside a
     Brawl archive (tools/brawl_arc.py), or "<program>.tgc><path>" for one on a .tgc's own disc
@@ -172,11 +220,13 @@ def read_file(root, path):
             data = rarc.files(data)[member]
     else:
         name, _, inner = path.partition(':')
-        data = open(os.path.join(root, *name.split('/')), 'rb').read()
-        data = brawl_arc.read(data, int(inner)) if inner else data
-    if path.lower().endswith('.lz') and lz.is_lz(data):
-        return lz.decompress(data)   # (New Super Mario Bros. Wii's rels/*.rel.LZ: tools/lz.py)
-    return yaz0.decompress(data) if yaz0.is_yaz0(data) else data
+        if inner and not inner.isdigit():   # a file in a RARC/U8 archive on the disc
+            data = _disc_archive(os.path.join(root, *name.split('/')))[inner]
+        else:
+            data = open(os.path.join(root, *name.split('/')), 'rb').read()
+            data = brawl_arc.read(data, int(inner)) if inner else data
+    # (New Super Mario Bros. Wii's rels/*.rel.LZ: tools/lz.py; Yaz0: tools/yaz0.py)
+    return _unpack(path, data)
 
 
 def archived_files(root, have):
@@ -206,7 +256,9 @@ def wanted_files(region):
     if isinstance(region, Executable):
         return program_files(region)
     found = loose_files(region)
-    return found + archived_files(region.data_dir(), found) if found is not None else []
+    if found is None:
+        return []
+    return found + archived_files(region.data_dir(), found) + disc_archive_files(region.data_dir(), found)
 
 
 @functools.lru_cache(maxsize=4)
@@ -300,6 +352,8 @@ def cname(path):
     if '>' in path:   # on a .tgc's own disc (in an archive there): its own name
         return os.path.splitext(os.path.basename(path.split('>', 1)[1].split(':')[-1]))[0]
     name, _, inner = path.partition(':')
+    if inner and not inner.isdigit():   # in a disc archive: its own name
+        return os.path.splitext(os.path.basename(_strip_packing(inner)))[0]
     stem = os.path.splitext(os.path.basename(_strip_packing(name)))[0]
     return f'{stem}_{inner}' if inner else stem
 
@@ -310,6 +364,8 @@ def long_name(path):
         return path.split('>', 1)[1].rsplit('.', 1)[0].replace('/', '_').replace(':', '_').replace('.', '_')
     name, _, inner = path.partition(':')
     stem = _strip_packing(name).rsplit('.', 1)[0].replace('/', '_')
+    if inner and not inner.isdigit():   # in a disc archive: the archive's and its own path
+        inner = _strip_packing(inner).rsplit('.', 1)[0].replace('/', '_').replace('.', '_')
     return f'{stem}_{inner}' if inner else stem
 
 

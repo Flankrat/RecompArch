@@ -1,6 +1,7 @@
 """Reads RARC archives: Nintendo's GameCube archive format (.arc; The Wind Waker keeps most of
-its .rel modules in RELS.arc, also in its demo on Zelda: Collector's Edition). A Yaz0-compressed
-archive (.szs) is decompressed first (tools/yaz0.py).
+its .rel modules in RELS.arc, also in its demo on Zelda: Collector's Edition), and U8 archives,
+the Wii's (.arc too: Skyward Sword keeps its actors' .rel modules in files/rels.arc). A
+Yaz0-compressed archive (.szs) is decompressed first (tools/yaz0.py).
 
   python tools/rarc.py <file.arc>                   (lists the files: size, path)
   python tools/rarc.py <file.arc> <path> <out>      (writes one file out)
@@ -12,6 +13,11 @@ count and offset, string table size and offset (offsets from 0x20). Nodes (16 by
 offset, name hash, entry count, first entry) are folders; entries (20 bytes: id, name hash,
 flags (0x01 file, 0x02 folder) and name offset, data offset (from the file data's start) or the
 node index of a folder, size) are a folder's files and subfolders ('.' and '..' included).
+
+U8 (big-endian, magic 55 AA 38 2D): the offset of a node table at 4; 12-byte nodes (type << 24
+| name offset, then for a file its data offset (from the archive's start) and size, for a
+folder its parent and the index after its last node); node 0 is the root and its size field
+is the node count; the names follow the nodes.
 """
 import struct
 import sys
@@ -19,17 +25,52 @@ import sys
 import yaz0
 
 MAGIC = b'RARC'
+U8_MAGIC = b'\x55\xAA\x38\x2D'
 
 
 def is_rarc(data):
     return data[:4] == MAGIC
 
 
+def is_u8(data):
+    return data[:4] == U8_MAGIC
+
+
+def is_archive(data):
+    """A RARC or U8 archive (either, Yaz0-compressed or not: from its first bytes)."""
+    return is_rarc(data) or is_u8(data) or yaz0.is_yaz0(data)
+
+
+def u8_files(data):
+    """The files of a U8 archive, as {path: bytes}, '/' between folders. ValueError if it
+    isn't one."""
+    if not is_u8(data) or len(data) < 0x20:
+        raise ValueError('not a U8 archive')
+    root = struct.unpack_from('>I', data, 4)[0]
+    count = struct.unpack_from('>I', data, root + 8)[0]
+    names = root + 12 * count
+    out, dirs = {}, [(count, '')]   # (the index after the folder's last node, its path)
+    for i in range(1, count):
+        while dirs and i >= dirs[-1][0]:   # (past a folder's last node: back to its parent)
+            dirs.pop()
+        kind, a, b = struct.unpack_from('>III', data, root + 12 * i)
+        name_off = kind & 0xFFFFFF
+        name = data[names + name_off:data.index(b'\0', names + name_off)].decode('latin-1')
+        path = f'{dirs[-1][1]}/{name}'.lstrip('/') if dirs else name
+        if kind >> 24:   # a folder
+            dirs.append((b, path))
+        else:
+            out[path] = bytes(data[a:a + b])
+    return out
+
+
 def files(data):
-    """The files of a RARC archive (Yaz0 data is decompressed first), as {path: bytes}, '/'
-    between folders, the root folder's name left out. ValueError if it isn't one."""
+    """The files of a RARC or U8 archive (Yaz0 data is decompressed first), as {path: bytes},
+    '/' between folders, a RARC's root folder's name left out. ValueError if it isn't one."""
     if yaz0.is_yaz0(data):
         data = yaz0.decompress(data)
+    if is_u8(data):
+        return u8_files(data)
     if not is_rarc(data) or len(data) < 0x40:
         raise ValueError('not a RARC archive')
     data_off = 0x20 + struct.unpack_from('>I', data, 0x0C)[0]

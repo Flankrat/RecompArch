@@ -97,5 +97,60 @@ class RelModulesTest(unittest.TestCase):
             self.assertEqual(rel_modules.read_file(d, 'foresta.rel.szs'), raw)
 
 
+    def test_modules_in_a_disc_u8_archive(self):
+        # Skyward Sword keeps its actors' modules in files/rels.arc, a U8 archive: they are
+        # found there and read back, named after the file; one that is also loose is left out
+        import tempfile
+        raw = make_rel()
+        other = bytearray(raw)
+        other[-1] ^= 0xFF   # (a different module)
+        arc = make_u8({'rels/d_a_testNP.rel': bytes(other), 'rels/d_a_sameNP.rel': raw, 'readme.txt': b'x'})
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'files', 'rels'))
+            with open(os.path.join(d, 'files', 'rels.arc'), 'wb') as f:
+                f.write(arc)
+            with open(os.path.join(d, 'files', 'rels', 'd_a_sameNP.rel'), 'wb') as f:
+                f.write(raw)
+            with open(os.path.join(d, 'files', 'stage.arc'), 'wb') as f:
+                f.write(arc)   # (not an archive of modules by its name: not read)
+            got = rel_modules.disc_archive_files(d, ['files/rels/d_a_sameNP.rel'])
+            self.assertEqual(got, ['files/rels.arc:rels/d_a_testNP.rel'])
+            self.assertEqual(rel_modules.read_file(d, got[0]), bytes(other))
+            self.assertEqual(rel_modules.cname(got[0]), 'd_a_testNP')
+            self.assertEqual(rel_modules.long_name(got[0]), 'files_rels_rels_d_a_testNP')
+
+
+def make_u8(files):
+    """A U8 archive of {path: bytes} (one level of folders)."""
+    folders = sorted({p.rsplit('/', 1)[0] for p in files if '/' in p})
+    nodes, names, blobs = [], bytearray(b'\0'), []
+
+    def name(n):
+        off = len(names)
+        names.extend(n.encode() + b'\0')
+        return off
+    entries = [('d', '', None)]
+    for p in sorted(p for p in files if '/' not in p):
+        entries.append(('f', p, files[p]))
+    for fo in folders:
+        kids = sorted(p for p in files if p.startswith(fo + '/'))
+        entries.append(('d', fo, len(entries) + 1 + len(kids)))
+        entries += [('f', k.split('/', 1)[1], files[k]) for k in kids]
+    count = len(entries)
+    root = 0x20
+    data_start = (root + 12 * count + 1024 + 31) & ~31
+    out_data = bytearray()
+    for kind, n, v in entries:
+        if kind == 'd':
+            nodes.append((0x01000000 | (name(n) if n else 0), 0, count if not n else v))
+        else:
+            off = data_start + len(out_data)
+            out_data.extend(v + b'\0' * (-len(v) % 32))
+            nodes.append((name(n), off, len(v)))
+    head = b'\x55\xAA\x38\x2D' + struct.pack('>III', root, 12 * count + len(names), data_start) + b'\0' * 16
+    table = b''.join(struct.pack('>III', *n) for n in nodes) + bytes(names)
+    return head + table + b'\0' * (data_start - len(head) - len(table)) + bytes(out_data)
+
+
 if __name__ == '__main__':
     unittest.main()
