@@ -183,33 +183,19 @@ int Interpreter::RunCycles(int cycles)
   // Dolphin's DSP JIT ends it at a block that is one. The single Steps of those 8 + 8 steps,
   // at the start of every slice, were half of the DSP's time in Super Mario Sunshine, whose
   // microcode ends nearly every slice in its idle loop.)
-
-  // First, let's run a few cycles with no idle skipping so that things can
-  // progress a bit.
-  for (int i = 0; i < 8;)
+  //
+  // One loop for both parts: the first 8 steps run without idle skipping, the rest end at an
+  // idle loop. A recompiled run is asked for the whole rest of the slice at once (one call
+  // instead of one for the first 8 steps and one for the rest): it may stop earlier than that,
+  // never later, as it ends at an idle loop it reaches by a jump or by going on into it from
+  // its second step on (tools/dsp_recomp.py run_function), which here can be within the first 8,
+  // where the interpreter wouldn't skip it. The loop then goes on from where the run stopped,
+  // with no idle check while i < 8, so the steps are the interpreter's either way.
+  for (int i = 0;;)
   {
     if ((state.control_reg & CR_HALT) != 0)
       return 0;
-    const int left = 8 - i < cycles ? 8 - i : cycles;
-    int n = Aot::Run(*this, state, left);
-    if (n == 0)
-    {
-      Step();
-      n = 1;
-    }
-    i += n;
-    cycles -= n;
-    if (cycles <= 0)
-      return 0;
-  }
-
-  // Then the rest, ending at an idle loop (a run of recompiled steps stops on reaching one
-  // by a jump: tools/dsp_recomp.py run_function)
-  while (true)
-  {
-    if ((state.control_reg & CR_HALT) != 0)
-      return 0;
-    if (state.GetAnalyzer().IsIdleSkip(state.pc))
+    if (i >= 8 && state.GetAnalyzer().IsIdleSkip(state.pc))
       return 0;
     int n = Aot::Run(*this, state, cycles);
     if (n == 0)
@@ -217,6 +203,7 @@ int Interpreter::RunCycles(int cycles)
       Step();
       n = 1;
     }
+    i += n;
     cycles -= n;
     if (cycles <= 0)
       return 0;

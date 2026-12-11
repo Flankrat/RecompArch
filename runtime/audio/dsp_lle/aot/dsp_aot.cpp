@@ -140,18 +140,21 @@ int RunSlow(Interpreter::Interpreter& I, SDSP& s, int budget)
 {
     if (s.exceptions || budget <= 0) return 0;
     int n = 0;
-    if (s.pc >= Rom_Base && s.pc - Rom_Base < Rom_Size)
-    {
-        if (s_romState == 0) s_romState = Crc(s.irom, Rom_Size) == Rom_Crc ? 1 : -1;
-        if (s_romState > 0) n = Rom_Run(I, s, budget, (u16)(Rom_Base + Rom_Size));
-    }
-    else if (s.pc >= s_iram.p.base && s.pc - s_iram.p.base < s_iram.p.size)
+    // (the microcode in instruction RAM first: where nearly every run is)
+    if (s.pc >= s_iram.p.base && s.pc - s_iram.p.base < s_iram.p.size)
     {
         const u16 end = (u16)(s_iram.p.base + s_iram.p.size);   // (the part the game loaded)
         if (s_iram.freeRun) n = s_iram.freeRun(&s_view, budget, end);
         else if (s_iram.p.run) n = s_iram.p.run(I, s, budget, end);
     }
-    s_compiled.fetch_add((uint64_t)n, std::memory_order_relaxed);
+    else if (s.pc >= Rom_Base && s.pc - Rom_Base < Rom_Size)
+    {
+        if (s_romState == 0) s_romState = Crc(s.irom, Rom_Size) == Rom_Crc ? 1 : -1;
+        if (s_romState > 0) n = Rom_Run(I, s, budget, (u16)(Rom_Base + Rom_Size));
+    }
+    // (only the DSP's thread runs it and counts: a plain add instead of a locked read-modify-write
+    // per run; another thread reading it for the report sees a whole value either way)
+    s_compiled.store(s_compiled.load(std::memory_order_relaxed) + (uint64_t)n, std::memory_order_relaxed);
     return n;
 }
 
