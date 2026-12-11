@@ -737,6 +737,23 @@ bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn)
     return false;
 }
 
+bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at)
+{
+    if (addr >= s_modsLo && addr < s_modsHi)
+    {
+        SwapModuleLookup(addr);   // (works out which module is linked there now)
+        for (const SwapModule& m : s_mods)
+            if (m.state > 0 && addr >= m.code->textBegin && addr < m.code->textEnd)
+            {
+                *name = m.code->name;
+                *at = addr;   // (it is linked where it was recompiled)
+                return true;
+            }
+        return false;
+    }
+    return Cpu_ModuleStandIn(addr, name, at);
+}
+
 std::string Cpu_NameLabel(const PPCFuncName* names, uint32_t count, uint32_t addr)
 {
     if (!names || !count) return "";
@@ -1211,6 +1228,21 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
             {
                 h->second(ctx, base);
                 return;
+            }
+        }
+        // a recompiled code module's, entered where the build made no way in: that function of
+        // the module linked there now, compiled now the same way (looked up each time: another
+        // module may be linked at the same place later, and the piece is that module's)
+        {
+            const char* mod = nullptr;
+            uint32_t at = 0;
+            if (Cpu_ModuleAt(addr, &mod, &at))
+            {
+                if (PPCFunc h = HotCode_FindModule(mod, at, g_config.fullyNative))
+                {
+                    h(ctx, base);
+                    return;
+                }
             }
         }
         static std::unordered_map<uint32_t, int> seen;

@@ -211,12 +211,13 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     return true;
 }
 
-bool GameBuild_HotCommand(const GameInfo& game, const std::string& releaseId, uint32_t addr, const fs::path& piece,
-                          fs::path& python, std::vector<std::string>& args, fs::path& root)
+bool GameBuild_HotCommand(const GameInfo& game, const std::string& releaseId, uint32_t addr, const std::string& module,
+                          const fs::path& piece, fs::path& python, std::vector<std::string>& args, fs::path& root)
 {
     if (!FindKit(root, python, args)) return false;
     args.insert(args.end(), { Utf8(root / "tools" / "hot_entry.py"), "--game", game.id, "--release", releaseId,
                               "--addr", std::format("{:08X}", addr), "--out", Utf8(piece) });
+    if (!module.empty()) args.insert(args.end(), { "--module", module });
     if (GameFolder_PerGame()) args.insert(args.end(), { "--work", Utf8(WorkDir(game)) });
     return true;
 }

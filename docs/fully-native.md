@@ -103,8 +103,13 @@ folder (`hot/<the library's stamp>/`) for the next session, until the game's cod
 which then has those places itself (they are still noted). Star Wars: The Clone Wars with its
 build's continuations left out (`RECOMP_NO_CONTINUATIONS=1`, a test aid): each return point
 compiled in ~0.75 s while playing, then 0 instructions interpreted, also in the fully native mode
-(a 0.7 s wait each, once). Not yet: code modules' functions (they stay interpreted until the
-next build, as before).
+(a 0.7 s wait each, once). Code modules too (Dec 11 2026): an address in a recompiled module
+linked now (`cpu.cpp` `Cpu_ModuleAt`: a module that always loads at one place, or one recompiled
+for any load address at its stand-in address) gets that module's function compiled the same way
+(`tools/hot_entry.py --module`; calls into the module's own functions are its stand-in address
+plus where the game linked it), kept per module, since several take turns at one place. Return
+points inside modules and the interpreter's way back into module code are not covered yet; code
+a game puts in memory itself (Project+'s code handler's, a cheat's) stays interpreted.
 
 ## 2. Audio: recompile the DSP's programs
 

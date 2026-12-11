@@ -2,7 +2,8 @@
 at that address, as a small library of its own (runtime/cpu/hot_code.cpp asks for it and loads it).
 
   python tools/hot_entry.py --game <recipe> --release <ID> --addr <hex> --out <piece.dll|.so>
-                            [--work <the game's build folder>] [--llvm <folder>] [--target ...]
+                            [--module <name>] [--work <the game's build folder>] [--llvm <folder>]
+                            [--target ...]
   python tools/hot_entry.py -h
 
 The game reached an address its library has no way in at: a return point a longjmp-like jump
@@ -21,8 +22,14 @@ now, in the background, so the next time the game gets there it runs recompiled:
      (runtime/cpu/hot_dll_support.cpp, PPC_HOT_DLL);
   4. compiled and linked with the build's own flags (tools/build_game_dll.py).
 
-Exits 0 with the piece written, else 1 with why on stderr (a function of a code module, an
-address in no function, code that doesn't compile on its own): the interpreter goes on running it.
+--module: the address is in one of the release's code modules (out/<ID>/modules/<name>, a module
+that always loads at one place: --addr is its real address; out/<ID>/relmods/<name>, one
+recompiled for any load address: --addr is its stand-in address, cpu.cpp Cpu_ModuleStandIn). Its
+calls to the module's own functions go through the lookup too: a stand-in address plus the
+module's g_ppcModDelta entry (where the game linked it), as the module's own code computes it.
+
+Exits 0 with the piece written, else 1 with why on stderr (an address in no function, code that
+doesn't compile on its own): the interpreter goes on running it.
 """
 import argparse
 import os
@@ -48,33 +55,49 @@ def setup_env(game, work):
 
 
 class CallNames(dict):
-    """FuncGen's names for the functions code calls: every one becomes hot_call_<address>,
-    which the piece defines as a call through the program's lookup by address."""
+    """FuncGen's names for the functions code calls: every one becomes a call through the
+    program's lookup by address. main.dol's (key: address) and a module's that always loads at
+    one place (key: (module index, address), the real address) are hot_call_<address>; a module
+    recompiled for any load address (its index in relmod: its g_ppcModDelta entry) is
+    hot_rcall_<entry>_<stand-in address>: the stand-in plus where the game linked it."""
+
+    def __init__(self, relmod):
+        super().__init__()
+        self.relmod = relmod   # module index -> its g_ppcModDelta entry (modules for any address)
 
     def __missing__(self, key):
-        if not isinstance(key, int):
-            raise LookupError('a call into a code module')   # (module functions: not supported)
-        return f'hot_call_{key:08X}'
+        if isinstance(key, int):
+            return f'hot_call_{key:08X}'
+        idx, a = key
+        if idx in self.relmod:
+            return f'hot_rcall_{self.relmod[idx]}_{a:08X}'
+        return f'hot_call_{a:08X}'
 
 
-def generate(release, addr):
+def generate(release, addr, module=None):
     """The C++ of the piece: (text, override names it calls)."""
     sys.path.insert(0, TOOLS)
     import recomp
     from regions import by_id
     rel = recomp.Release(by_id(release))
-    rel.names = CallNames()
-    f = next((f for f in rel.funcs if f['start'] <= addr < f['end']), None)
+    rel.names = CallNames({m.idx: m.reloc_k for m in rel.mods if hasattr(m, 'reloc_k')})
+    unit = rel
+    if module:
+        unit = next((m for m in rel.mods if m.name == module), None)
+        if unit is None:
+            raise LookupError(f'{release} has no recompiled module {module}')
+    f = next((f for f in unit.funcs if f['start'] <= addr < f['end']), None)
     if f is None:
-        raise LookupError(f'{addr:08X} is in no function of {release}')
-    body = recomp.FuncGen(rel, f).gen()
+        raise LookupError(f'{addr:08X} is in no function of {release}{" " + module if module else ""}')
+    body = recomp.FuncGen(unit, f).gen()
     off = addr - f['start']
-    comment = f'{release} {f["start"]:08X}, entered at {addr:08X} (tools/hot_entry.py)'
+    comment = f'{release}{" " + module if module else ""} {f["start"]:08X}, entered at {addr:08X} (tools/hot_entry.py)'
     if off == 0:
         text = recomp.Generator.func_text('hot_fn', comment, body.labels, body.entries)
     else:
         text = recomp.Generator.cont_text('hot_fn', comment, body.labels, body.entries, off)
     calls = sorted(set(re.findall(r'\bhot_call_([0-9A-F]{8})\b', text)))
+    rcalls = sorted(set(re.findall(r'\bhot_rcall_(\d+)_([0-9A-F]{8})\b', text)))
     ovrs = sorted(set(re.findall(r'\bovr_(\w+)', text)))
     if 'PPC_STACK_SWITCH(' in text:   # (ppc_context.h's macro calls ovr_GameStackSwitch)
         ovrs = sorted(set(ovrs) | {'GameStackSwitch'})
@@ -87,6 +110,11 @@ def generate(release, addr):
     for a in calls:
         out.append(f'static PPC_FORCEINLINE void hot_call_{a}(PPCContext& __restrict ctx, uint8_t* __restrict base) '
                    f'{{ ppc_call_indirect(ctx, base, 0x{a}u); }}')
+    for k, a in rcalls:
+        # (a module's own function: its stand-in address plus where the game linked it, as the
+        # module's code computes its addresses, tools/recomp.py FuncGen.pc)
+        out.append(f'static PPC_FORCEINLINE void hot_rcall_{k}_{a}(PPCContext& __restrict ctx, uint8_t* __restrict base) '
+                   f'{{ ppc_call_indirect(ctx, base, 0x{a}u + g_ppcModDelta[{k}]); }}')
     out += ['', text, f'}}   // namespace {recomp.NS}', '',
             f'extern "C" const PPCFunc g_ppcHotFunc = {recomp.NS}::hot_fn;',
             'extern "C" const PPCHostOverride g_ppcHostOverrides[] = {']
@@ -137,6 +165,7 @@ def main():
     ap.add_argument('--release', required=True, help='the release being played, e.g. GALE01')
     ap.add_argument('--addr', required=True, help='the address to enter at (hex)')
     ap.add_argument('--out', required=True, help='the piece to write (.dll / .so)')
+    ap.add_argument('--module', help="the code module the address is in (its folder name in out/<ID>/modules or relmods)")
     ap.add_argument('--work', help="the game's build folder (the hub: games/<Name>/build)")
     ap.add_argument('--llvm', help='folder with clang and lld')
     ap.add_argument('--target', choices=['windows', 'linux', 'android'],
@@ -147,7 +176,7 @@ def main():
     addr = int(a.addr, 16)
     gen = os.path.join(os.environ.get('RECOMP_WORK') or REPO, 'generated', a.game)
     try:
-        text, _ = generate(a.release, addr)
+        text, _ = generate(a.release, addr, a.module)
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         src = a.out + '.cpp'
         with open(src, 'w', newline='\n') as f:

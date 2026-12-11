@@ -33,17 +33,19 @@ struct Entry
 };
 struct Job
 {
-    uint64_t key;
+    std::string key;
     const GameInfo* game;
     std::string release;
-    uint32_t addr;
+    uint32_t addr;        // (in a module: where it is in the module as recompiled, Cpu_ModuleAt)
+    std::string module;   // "" for main.dol's code
     fs::path piece;
 };
 
-std::mutex s_lock;                              // (the CPU thread and the compile thread)
-std::condition_variable s_changed;              // a job was added, or one ended
-std::unordered_map<uint64_t, Entry> s_entries;  // release index << 32 | address
+std::mutex s_lock;                                 // (the CPU thread and the compile thread)
+std::condition_variable s_changed;                 // a job was added, or one ended
+std::unordered_map<std::string, Entry> s_entries;  // by Key()
 std::deque<Job> s_jobs;
+std::string Key(uint32_t addr, const std::string& module);   // (below)
 bool s_worker = false;
 
 #ifdef _WIN32
@@ -80,7 +82,7 @@ void Worker()
         std::error_code ec;
         fs::create_directories(job.piece.parent_path(), ec);
         const uint64_t t0 = Platform_PerfCounter();
-        if (GameBuild_HotCommand(*job.game, job.release, job.addr, job.piece, python, args, root))
+        if (GameBuild_HotCommand(*job.game, job.release, job.addr, job.module, job.piece, python, args, root))
         {
             std::string error;
             fs::path log = job.piece;
@@ -134,7 +136,7 @@ PPCFunc HotCode_Escape(uint32_t addr)
     else
     {
         std::lock_guard lk(s_lock);
-        auto e = s_entries.find(key);
+        auto e = s_entries.find(Key(addr, ""));
         s.final = e != s_entries.end() && e->second.state == State::Failed;
     }
     return s.fn;
@@ -149,16 +151,30 @@ bool HotCode_Available()
     return available;
 }
 
-PPCFunc HotCode_Find(uint32_t addr, bool wait)
+namespace
+{
+// A piece's name: the release, the module (several take turns at one place, so the module is
+// part of it: Thousand-Year Door's areas), the address
+std::string Key(uint32_t addr, const std::string& module)
+{
+    return module.empty() ? std::format("{}_{:08X}", Region_Current().gameId, addr)
+                          : std::format("{}_{}_{:08X}", Region_Current().gameId, module, addr);
+}
+
+PPCFunc Find(uint32_t addr, const std::string& module, bool wait)
 {
     const GameInfo* game = Game_Current();
     if (!game) return nullptr;
-    const uint64_t key = (uint64_t)g_ppcRelease << 32 | addr;
+    const std::string key = Key(addr, module);
     std::unique_lock lk(s_lock);
     if (!s_entries.count(key))
     {
         Entry e;
-        e.path = PieceDir(*game) / std::format("{}_{:08X}{}", Region_Current().gameId, addr, kExt);
+        // (a module's name as a file name: the characters a folder name can't have replaced)
+        std::string file = key;
+        for (char& c : file)
+            if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+        e.path = PieceDir(*game) / (file + kExt);
         std::error_code ec;
         if (fs::exists(e.path, ec))
             e.state = State::Built;   // (compiled in an earlier session for this library)
@@ -166,13 +182,13 @@ PPCFunc HotCode_Find(uint32_t addr, bool wait)
             e.state = State::Failed;
         else
         {
-            s_jobs.push_back({ key, game, Region_Current().gameId, addr, e.path });
+            s_jobs.push_back({ key, game, Region_Current().gameId, addr, module, e.path });
             if (!s_worker)
             {
                 s_worker = true;
                 std::thread(Worker).detach();
             }
-            LOG_INFO("game code: {:08x} has no way in yet: compiling it while {}", addr,
+            LOG_INFO("game code: {}{:08x} has no way in yet: compiling it while {}", module.empty() ? "" : module + " ", addr,
                      wait ? "the game waits (fully native)" : "the interpreter runs it");
         }
         s_entries.emplace(key, e);
@@ -191,4 +207,15 @@ PPCFunc HotCode_Find(uint32_t addr, bool wait)
             LOG_WARN("game code: the piece for {:08x} ({}) {}: it stays interpreted", addr, e.path.string(), error);
     }
     return e.fn;
+}
+}   // namespace
+
+PPCFunc HotCode_Find(uint32_t addr, bool wait)
+{
+    return Find(addr, "", wait);
+}
+
+PPCFunc HotCode_FindModule(const char* module, uint32_t at, bool wait)
+{
+    return Find(at, module, wait);
 }

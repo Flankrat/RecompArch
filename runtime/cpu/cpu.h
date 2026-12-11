@@ -64,6 +64,11 @@ void Interp_ICacheInvalidate(uint32_t ea);
 // recompiled code isn't used for it (cpu.cpp; it is interpreted, or is a recompiled
 // executable of the release's)
 bool Cpu_MainReplaced();
+// The recompiled code module linked at addr now and where addr is in it as it was recompiled
+// (a module that always loads at one place: addr itself; one recompiled for any load address:
+// its stand-in address, Cpu_ModuleStandIn); false if no recompiled module is linked there (or
+// the one there differs from it, which the interpreter runs)
+bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at);
 
 void Timebase_Init();
 uint64_t Timebase_Now();

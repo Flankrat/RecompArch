@@ -20,6 +20,10 @@
 // background, once) or it can't be (no build kit, a module's code, code that doesn't compile
 // on its own). wait: in the fully native mode, wait for the compile instead of returning null.
 PPCFunc HotCode_Find(uint32_t addr, bool wait);
+// The same for an address in a code module (cpu.h Cpu_ModuleAt: the module linked there now and
+// where the address is in it as recompiled): kept by module, since several modules take turns at
+// one place
+PPCFunc HotCode_FindModule(const char* module, uint32_t at, bool wait);
 // For the interpreter (interpreter.cpp INTERP_ESCAPE), at a loop's head or a return target it
 // reaches: the piece for that address if it is loaded, else null, and never waits. The first
 // time it sees an address of main.dol's code that isn't a function start, it asks for its piece

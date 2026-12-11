@@ -57,8 +57,9 @@ bool GameBuild_StartLayout(const GameInfo& game, std::string& error);
 // program and arguments that make it (the build kit's Python and scripts, the game's build
 // folder) into piece for release releaseId entered at addr; false if there is no build kit
 bool GameBuild_HotCommand(const GameInfo& game, const std::string& releaseId, uint32_t addr,
-                          const std::filesystem::path& piece, std::filesystem::path& python,
-                          std::vector<std::string>& args, std::filesystem::path& root);
+                          const std::string& module, const std::filesystem::path& piece,
+                          std::filesystem::path& python, std::vector<std::string>& args,
+                          std::filesystem::path& root);
 // Where a game's pieces compiled while it plays are kept: its build folder's hot/ (the hub),
 // else the program's own folder's
 std::filesystem::path GameBuild_HotDir(const GameInfo& game);
