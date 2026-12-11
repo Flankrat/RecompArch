@@ -289,9 +289,8 @@ static void LleRun(int cpuCycles)
     s_lleJob.notify_one();
 }
 
-// The CPU just gave the DSP something to do (a mail, or its control register: an interrupt,
-// the halt bit): it runs ahead of the guest's time now, until it waits for the CPU again, as
-// LleMailSlice does for a CPU polling it (the same debt, up to kLleAheadMax, paid back as
+// The CPU just gave the DSP a mail: it runs ahead of the guest's time now, until it waits for
+// the CPU again, as LleMailSlice does for a CPU polling it (the same debt, up to kLleAheadMax, paid back as
 // guest time passes). The game's sound answers at once, as our high-level sound does, instead
 // of at the DSP's next lazy slice: woken by the timer thread while the game waits for real
 // time, those came up to ~1 ms late each, and a sound system that sends the DSP several
@@ -798,7 +797,11 @@ void DSP_Write16(uint32_t off, uint16_t v)
             s_control = newCtl;
             UpdateInterrupts();
         }
-        if (off != 0x00) LleKick();   // (a whole mail written, or the control register)
+        // (a whole mail written: the DSP answers it at once. Not on a control register write
+        // (an interrupt's acknowledgement, the halt or reset bits): run ahead from there too,
+        // Call of Duty 2: Big Red One stopped drawing at its front end in about a third of its
+        // boot runs (5 of 16); with mails only, 1 of 14. Melee's audio is the same either way)
+        if (off == 0x02) LleKick();
         return;
     }
     switch (off)
