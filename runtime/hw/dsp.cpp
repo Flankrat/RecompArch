@@ -207,7 +207,25 @@ static const bool s_lleEager = getenv("RECOMP_DSP_EAGER") != nullptr;
 // RECOMP_DSP_THREAD=0 / 1 turns it off / on (test aid).
 static bool s_lleThreaded = false;
 static std::atomic<int> s_lleJob{ 0 };   // CPU cycles of the slice handed to the thread; 0: idle
+                                         // (negative: run ahead up to that many, LleKick)
 static std::atomic<bool> s_lleQuit{ false };
+static std::atomic<int> s_lleAheadUsed{ 0 };   // what a run ahead on the thread used (LleJoin takes it)
+static constexpr int64_t kLleAheadMax = 486000;   // (1 ms of the CPU's time)
+static constexpr int64_t kLleAheadPiece = 600;    // (100 DSP cycles)
+static const bool s_lleNoAhead = getenv("RECOMP_DSP_NO_AHEAD") != nullptr;
+
+// Runs the DSP ahead in pieces, up to budget CPU cycles, until it waits for the CPU again
+// (DSPLLE_Waiting): what it used
+static int LleAheadRun(int budget)
+{
+    int used = 0;
+    while (used + kLleAheadPiece <= budget && !DSPLLE_Waiting())
+    {
+        DSPLLE_Update((int)kLleAheadPiece);
+        used += (int)kLleAheadPiece;
+    }
+    return used;
+}
 
 static void LleThread()
 {
@@ -218,6 +236,7 @@ static void LleThread()
         if (s_lleQuit.load()) return;
         const int cycles = s_lleJob.load(std::memory_order_acquire);
         if (cycles > 0) DSPLLE_Update(cycles);
+        else if (cycles < 0) s_lleAheadUsed.store(LleAheadRun(-cycles), std::memory_order_relaxed);
         s_lleJob.store(0, std::memory_order_release);
         s_lleJob.notify_all();
     }
@@ -229,6 +248,7 @@ static void LleJoin()
     if (!s_lleThreaded) return;
     for (int spin = 0; spin < 2000 && s_lleJob.load(std::memory_order_acquire) != 0; spin++) {}
     while (int v = s_lleJob.load(std::memory_order_acquire)) s_lleJob.wait(v, std::memory_order_acquire);
+    s_lleSlice -= s_lleAheadUsed.exchange(0, std::memory_order_relaxed);   // (a run ahead's debt)
     TakeThreadIrq();
 }
 
@@ -243,6 +263,31 @@ static void LleRun(int cpuCycles)
     LleJoin();
     s_lleJob.store(cpuCycles, std::memory_order_release);
     s_lleJob.notify_one();
+}
+
+// The CPU just gave the DSP something to do (a mail, or its control register: an interrupt,
+// the halt bit): it runs ahead of the guest's time now, until it waits for the CPU again, as
+// LleMailSlice does for a CPU polling it (the same debt, up to kLleAheadMax, paid back as
+// guest time passes). The game's sound answers at once, as our high-level sound does, instead
+// of at the DSP's next lazy slice: woken by the timer thread while the game waits for real
+// time, those came up to ~1 ms late each, and a sound system that sends the DSP several
+// commands an audio frame (Melee's) then missed buffers: the audio interface played the same
+// samples again (63-162 times in a 70 s boot run; 0-1 with the eager timing, 0 with ours).
+// On the DSP's thread it runs there, and the game goes on. RECOMP_DSP_NO_AHEAD=1: off.
+static void LleKick()
+{
+    if (s_lleEager || s_lleNoAhead) return;
+    LleJoin();
+    LleAccrue();
+    const int64_t budget = std::min<int64_t>(s_lleSlice, kLleCatchUpMax) + kLleAheadMax;
+    if (budget < kLleAheadPiece) return;
+    if (s_lleThreaded)
+    {
+        s_lleJob.store(-(int)budget, std::memory_order_release);
+        s_lleJob.notify_one();
+    }
+    else
+        s_lleSlice -= LleAheadRun((int)budget);
 }
 
 static void LleStopThread()
@@ -365,8 +410,6 @@ static bool Lle()
 // again (Star Wars: The Clone Wars: 163,000 DSP register reads a second) while the DSP's time
 // came in at the guest's pace. Our high-level sound answers at once; this answers as soon as
 // the DSP's own code has. RECOMP_DSP_NO_AHEAD=1 turns it off (test aid).
-static constexpr int64_t kLleAheadMax = 486000;   // (1 ms of the CPU's time)
-static constexpr int64_t kLleAheadPiece = 600;    // (100 DSP cycles)
 static void LleMailSlice(bool dspMailbox)
 {
     if (s_lleParked) return;   // (waiting for the CPU: reading a mailbox's high half changes nothing)
@@ -378,8 +421,7 @@ static void LleMailSlice(bool dspMailbox)
         s_lleSlice -= kLleMailSlice;
         return;
     }
-    static const bool noAhead = getenv("RECOMP_DSP_NO_AHEAD") != nullptr;
-    if (s_lleEager || noAhead) return;
+    if (s_lleEager || s_lleNoAhead) return;
     // (the DSP's mail has its top bit set when there is one; the CPU's, until the DSP took it)
     auto ready = [&] {
         uint16_t hi = DSPLLE_ReadMailHigh(!dspMailbox);   // (true: the CPU's mailbox)
@@ -727,6 +769,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
             s_control = newCtl;
             UpdateInterrupts();
         }
+        if (off != 0x00) LleKick();   // (a whole mail written, or the control register)
         return;
     }
     switch (off)
