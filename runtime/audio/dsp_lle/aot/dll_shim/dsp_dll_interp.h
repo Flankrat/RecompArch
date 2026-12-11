@@ -9,7 +9,21 @@
 #define Interpreter AotInterpreter
 #define SDSP AotSDSP
 #define DSPCore AotDSPCore
+// Every handler and helper is inlined into the recompiled instruction that uses it, whatever the
+// compiler's size heuristics say (AOT_ALWAYS_INLINE: the handlers' "inline", Interpreter/*.inl),
+// and the write-back log is applied without a loop (DSPIntHelpers.inl ApplyWriteBackLog). Only
+// then can the compiler see that nothing else reaches the interpreter object, the DSPCore and
+// the SDSP of a run (no call gets their address), split them into their fields and keep the DSP
+// registers in host registers: one out-of-line OpWriteRegister, or the log's variable index,
+// kept all three in memory, reached through two pointers at every register access.
+// (the keyword itself is redefined around the include, so every "inline" in Dolphin's handler
+// files and the helpers they include means always_inline here, without changing those files;
+// this header is only ever built by clang, for a game's library, which includes nothing from
+// the C++ library: tools/build_game_dll.py -ffreestanding -nostdlibinc)
+#define AOT_ALWAYS_INLINE 1
+#define inline inline __attribute__((always_inline))
 #include "Core/DSP/Interpreter/DSPIntInline.h"
+#undef inline
 
 namespace DSP::Interpreter
 {

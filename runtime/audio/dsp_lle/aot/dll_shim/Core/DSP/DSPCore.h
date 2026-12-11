@@ -11,6 +11,26 @@
 
 namespace DSP
 {
+// The hardware registers (data addresses 0xFxxx), for ReadDMEM / WriteDMEM below: calls into the
+// program that recompiled code almost never makes (a mixing loop reads and writes data RAM). As
+// plain calls inside every load and store they made the compiler save the DSP registers it
+// holds in host registers around each one. Here they are out of line, marked cold, and keep
+// all of the caller's registers themselves (clang's preserve_most), so a load or store costs
+// the data-RAM path only.
+#if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
+#define AOT_COLD_CALL [[gnu::noinline, gnu::cold]] __attribute__((preserve_most))
+#else
+#define AOT_COLD_CALL [[gnu::noinline, gnu::cold]]
+#endif
+AOT_COLD_CALL static u16 AotReadIFX(Aot::View& v, u16 address)
+{
+    return v.read_ifx(v.sdsp, address);
+}
+AOT_COLD_CALL static void AotWriteIFX(Aot::View& v, u16 address, u16 value)
+{
+    v.write_ifx(v.sdsp, address, value);
+}
+
 struct SDSP
 {
     // The registers and the pc are copies, written back when the run or step ends (the
@@ -59,22 +79,22 @@ struct SDSP
     }
     u16 ReadDMEM(u16 address)
     {
+        if (__builtin_expect((address >> 12) == 0x0, 1)) return dram[address & DSP_DRAM_MASK];
         switch (address >> 12)
         {
-        case 0x0: return dram[address & DSP_DRAM_MASK];
         case 0x1: return coef[address & DSP_COEF_MASK];
-        case 0xf: return v.read_ifx(v.sdsp, address);
+        case 0xf: return AotReadIFX(v, address);
         default: return 0;
         }
     }
     void WriteDMEM(u16 address, u16 value)
     {
-        switch (address >> 12)
+        if (__builtin_expect((address >> 12) == 0x0, 1))
         {
-        case 0x0: dram[address & DSP_DRAM_MASK] = value; break;
-        case 0xf: v.write_ifx(v.sdsp, address, value); break;
-        default: break;
+            dram[address & DSP_DRAM_MASK] = value;
+            return;
         }
+        if ((address >> 12) == 0xf) AotWriteIFX(v, address, value);
     }
     u16 PeekInstruction() const { return ReadIMEM(pc); }
     u16 FetchInstruction()

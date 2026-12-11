@@ -592,6 +592,24 @@ inline void Interpreter::ConditionalExtendAccum(int reg)
 // being applied to the real registers after the main op was executed
 inline void Interpreter::ApplyWriteBackLog()
 {
+#ifdef AOT_ALWAYS_INLINE
+  // (RecompArch, recompiled code in a game's library, aot/dll_shim: Dolphin's loop below written
+  // out entry by entry, the same writes in the same order. An extension op fills entries 0-3 at
+  // most (WriteToBackLog's first argument), entry 4 is always the loop's -1 terminator. Without
+  // a variable index into the log the compiler can take the interpreter object apart and fold
+  // each OpWriteRegister to the one register it writes.)
+#define AOT_WRITE_BACK(i)                                                                          \
+  if (m_write_back_log_idx[i] == -1)                                                               \
+    return;                                                                                        \
+  OpWriteRegister(m_write_back_log_idx[i], m_write_back_log[i]);                                   \
+  m_write_back_log_idx[i] = -1;
+  AOT_WRITE_BACK(0)
+  AOT_WRITE_BACK(1)
+  AOT_WRITE_BACK(2)
+  AOT_WRITE_BACK(3)
+#undef AOT_WRITE_BACK
+  return;
+#endif
   // Always make sure to have an extra entry at the end w/ -1 to avoid
   // infinite loops
   for (int i = 0; m_write_back_log_idx[i] != -1; i++)

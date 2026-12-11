@@ -193,7 +193,84 @@ def loop_ends(words, base):
     return ends
 
 
-def run_function(words, base, name, freestanding, ops, ext, tmpl):
+def chunk_bounds(words, base, target, ops, ext, tmpl):
+    """Where a program's run function is cut into pieces of about target words (--chunk):
+    [(lo, hi)] word ranges. Never inside a counted loop (from a BLOOP/BLOOPI to its end word: a
+    loop's iterations stay in one piece), by choice after an instruction that doesn't go on to
+    the next word (RET, JMP, RTI, HALT), so that leaving a piece means a jump or call anyway;
+    at twice the target at any word outside a loop."""
+    n = len(words)
+    if not target or n <= target:
+        return [(0, n)]
+    inside = [False] * (n + 1)          # inside[a]: no cut before word a
+    for x, w in enumerate(words[:-1]):
+        if (w & 0xffe0) == 0x0060 or (w & 0xff00) == 0x1100:
+            e = words[x + 1] - base
+            if x < e < n and e - x <= 1024:      # (a data word that looks like a loop over everything: not one)
+                for k in range(x + 1, e + 1):
+                    inside[k] = True
+    bounds, lo, a, after_jump = [], 0, 0, False
+    while a < n:
+        if a > lo and not inside[a] and ((a - lo >= target and after_jump) or a - lo >= 2 * target):
+            bounds.append((lo, a))
+            lo = a
+        op, _, size = decode(words[a], ops, ext, tmpl)
+        after_jump = words[a] in (0x02df, 0x029f, 0x02ff, 0x0021)
+        a += size
+    bounds.append((lo, n))
+    return bounds
+
+
+def run_chunked(words, base, name, ops, ext, tmpl, target):
+    """<name>_Run for a game's library as several functions (--chunk): the pieces
+    (<name>_Run<k>, run_function over a range of words) and the function that goes from one to
+    the next. One function for a whole microcode (3,700 labels, each reachable from the
+    dispatch) took clang minutes once the registers were values of its own (most of it in GVN),
+    and its register allocation was worse than a small function's. A piece ends where the pc
+    leaves its words; the driver then does what the one function's dispatch did before going
+    on (the range, a pending exception, the idle loop) and calls the piece of the new pc. An
+    instruction that goes straight on into the next piece's first word skips those checks
+    there too (fall), as its goto did."""
+    n = len(words)
+    bounds = chunk_bounds(words, base, target, ops, ext, tmpl)
+    out = []
+    for k, (lo, hi) in enumerate(bounds):
+        out += run_function(words, base, name, True, ops, ext, tmpl, lo, hi, k)
+    end_hex = f'0x{(base + n) & 0xFFFF:04x}'
+    out.append(f'static const unsigned char {name}_ChunkOf[{n}] = {{')
+    of = [k for k, (lo, hi) in enumerate(bounds) for _ in range(lo, hi)]
+    for k in range(0, n, 32):
+        out.append('  ' + ','.join(str(c) for c in of[k:k + 32]) + ',')
+    out += ['};',
+            f'static int {name}_Run(View* v, int budget, u16 end)',
+            '{',
+            '  const u8* flags = v->code_flags;',
+            '  int done = 0, fall = 0;',
+            f'  if (end > {end_hex}) end = {end_hex};',
+            '  for (;;)',
+            '  {',
+            '    const u16 pc = *v->pc;',
+            '    if (fall && (flags[pc] & 0x02)) break;   // (straight on into an idle loop: the run ends)',
+            '    if (!fall)',
+            '    {',
+            '      // (the one function\'s dispatch: the range, a pending exception, an idle loop)',
+            f'      if (pc < 0x{base:04x} || pc >= end || *v->exceptions) break;',
+            '      if (done && (flags[pc] & 0x02)) break;',
+            '    }',
+            '    int n = 0;',
+            f'    switch ({name}_ChunkOf[pc - 0x{base:04x}])',
+            '    {']
+    out += [f'    case {k}: n = {name}_Run{k}(v, budget - done, end, fall); break;' for k in range(len(bounds))]
+    out += ['    }',
+            '    done += n;',
+            '    if (!fall && n == 0) break;   // (the budget, or a word the program doesn\'t cover)',
+            '  }',
+            '  return done;',
+            '}']
+    return out
+
+
+def run_function(words, base, name, freestanding, ops, ext, tmpl, lo=0, hi=None, chunk=None):
     """Stage 3: <name>_Run, which runs up to budget instructions in a row, each exactly as one
     Interpreter::Step (the step counter, the instruction, a loop's end by the analyzer's flags, as
     Step checks it), going straight on to the next instruction's code when the pc is where the
@@ -201,10 +278,23 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
     when an exception is pending (Step's CheckExceptions takes it then), at the budget, or at an
     address the program doesn't cover (end: the first word past what the game loaded), and
     returns how many it ran. Every word gets an entry, as in <name>_Exec (code can jump to the
-    second word of a two-word instruction)."""
+    second word of a two-word instruction). chunk (run_chunked): piece number chunk, the words
+    lo to hi only; it also ends where the pc leaves them, with fall set when an instruction
+    went straight on into the next piece."""
     n = len(words)
+    if hi is None:
+        hi = n
     end_hex = f'0x{(base + n) & 0xFFFF:04x}'
-    if freestanding:
+    if chunk is not None:
+        out = [f'[[gnu::noinline]] static int {name}_Run{chunk}(View* v, int budget, u16 end, int& fall)',
+               '{',
+               '  SDSP s(*v);',
+               '  DSPCore core(s);',
+               '  Interpreter::Interpreter I(core);',
+               '  const u8* flags = v->code_flags;',
+               '#define AOT_EXC (*v->exceptions)',
+               '#define AOT_RET() do { *v->step_counter += done; return done; } while (0)']
+    elif freestanding:
         out = [f'static int {name}_Run(View* v, int budget, u16 end)',
                '{',
                '  SDSP s(*v);',
@@ -219,10 +309,23 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
                '  const u8* flags = s.GetAnalyzer().CodeFlagsData();',
                '#define AOT_EXC (s.exceptions)',
                '#define AOT_RET() do { *s.StepCounterPtr() += done; return done; } while (0)']
-    out += ['  int done = 0;',
-            f'  if (end > {end_hex}) end = {end_hex};',
-            'dispatch:',
-            f'  if (s.pc < 0x{base:04x} || s.pc >= end || AOT_EXC) AOT_RET();',
+    out += ['  int done = 0;']
+    if chunk is not None:
+        # (come straight on from the piece before, into this one's first word: its label,
+        # without the dispatch's checks, as the goto there was)
+        entry = '  if (fall) { fall = 0;'
+        if lo + 1 < hi and words[lo + 1] != 0:
+            entry += f' if (s.pc == 0x{(base + lo + 1) & 0xFFFF:04x}) goto L{lo + 1:04x};'
+        if words[lo] != 0:
+            entry += f' goto L{lo:04x};'
+        out += [entry + ' }',
+                'dispatch:',
+                f'  if (s.pc < 0x{(base + lo) & 0xFFFF:04x} || s.pc >= 0x{(base + hi) & 0xFFFF:04x} || s.pc >= end || AOT_EXC) AOT_RET();']
+    else:
+        out += [f'  if (end > {end_hex}) end = {end_hex};',
+                'dispatch:',
+                f'  if (s.pc < 0x{base:04x} || s.pc >= end || AOT_EXC) AOT_RET();']
+    out += [
             # (idle skipping, as Dolphin's DSP JIT does it: a jump back into one of the
             # analyzer's idle loops (CODE_IDLE_SKIP = 2, e.g. the microcode polling its mailbox
             # for the CPU's next mail) ends the run, and Interpreter::RunCycles ends the slice
@@ -232,7 +335,7 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
             '  {']
     # (a zero word, NOP or padding, gets no entry: the interpreter runs it. The free ROM is 94% zero
     # words, and a case for each made a function so big that clang-cl crashed building it)
-    covered = [a for a in range(n) if words[a] != 0]
+    covered = [a for a in range(lo, hi) if words[a] != 0]
     # (an exception pending before an instruction was raised by the one before it, which then went
     # on to its next word: only there is it looked for, and at dispatch (after jumps and a loop's
     # end), which every other way in passes. Interpreter::Step looks before every instruction, and
@@ -264,8 +367,16 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
         # the pc may be the loop's start, so dispatch. Jumped elsewhere: looked at always.
         if (nxt_pc - 1) & 0xFFFF in ends:
             out.append(f'  if (s.pc == 0x{nxt_pc:04x} && ({loop_check})) {{ I.HandleLoop(); goto dispatch; }}')
-        if nxt < n and words[nxt] != 0:
-            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && s.pc < end) goto L{nxt:04x};')
+        if nxt < n and words[nxt] != 0 and nxt >= hi:
+            # (on into the next piece, to the label of its first word, or of its second after a
+            # two-word instruction at this piece's last word: by way of the driver, which
+            # skips the dispatch's checks as the goto did)
+            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && s.pc < end) {{ fall = 1; AOT_RET(); }}')
+        elif nxt < n and words[nxt] != 0:
+            # (straight on into an idle loop's first instruction: the run ends there too. RunCycles
+            # looks for an idle loop before every Step, not only after a jump, and a loop that
+            # waits for the CPU's mail is first reached from the code above it)
+            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && s.pc < end) {{ if (flags[0x{nxt_pc:04x}] & 0x02) AOT_RET(); goto L{nxt:04x}; }}')
         else:
             out.append(f'  if (s.pc == 0x{nxt_pc:04x}) goto dispatch;')
         out.append(f'  if ({loop_check}) I.HandleLoop();')
@@ -274,10 +385,11 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
     return out
 
 
-def generate(words, base, name, freestanding=False):
+def generate(words, base, name, freestanding=False, chunk=0):
     """The C++ for one program (see the module text). freestanding: for a game's library (built
     without the C++ library): the handlers come from aot/dll_shim and work on the program's DSP
-    state through an Aot::View; the function is <name>_Exec(View*) and <name>_Program describes it."""
+    state through an Aot::View; the function is <name>_Exec(View*) and <name>_Program describes it.
+    chunk: its run function in pieces of about that many words (run_chunked; 0: one function)."""
     ops, ext, tmpl = load_tables()
     raw = b''.join(struct.pack('>H', w) for w in words)
     crc = zlib.crc32(raw) & 0xFFFFFFFF
@@ -350,7 +462,10 @@ def generate(words, base, name, freestanding=False):
                 out.append(f'  case 0x{pc + k:04x}: {" ".join(b2)} return true;')
         a += size
     out += ['  default: return false;', '  }', '}', '']
-    out += run_function(words, base, name, freestanding, ops, ext, tmpl)
+    if freestanding and chunk:
+        out += run_chunked(words, base, name, ops, ext, tmpl, chunk)
+    else:
+        out += run_function(words, base, name, freestanding, ops, ext, tmpl)
     if freestanding:
         # (the words it was made from: the program matches the part a game uploads against them)
         out.append(f'static const u16 {name}_Words[{len(words)}] = {{')
@@ -373,6 +488,9 @@ def main():
     ap.add_argument('--freestanding', action='store_true',
                     help="for a game's library: built against runtime/audio/dsp_lle/aot/dll_shim (put it "
                          "first on the include path, then runtime/audio/dsp_lle)")
+    ap.add_argument('--chunk', type=int, default=0,
+                    help="with --freestanding: the run function in pieces of about this many words "
+                         "(quicker to build, see run_chunked); 0: one function")
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     if a.rom:
@@ -383,7 +501,7 @@ def main():
         data = open(a.code, 'rb').read()
         words = [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
         base, name = int(a.base, 16), a.name
-    text, crc = generate(words, base, name, a.freestanding)
+    text, crc = generate(words, base, name, a.freestanding, a.chunk)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     open(a.out, 'w', encoding='utf-8', newline='\n').write(text)
     print(f'dsp_recomp: {name}: {len(words)} words at {base:04x}, CRC-32 {crc:08x} -> {a.out}')
