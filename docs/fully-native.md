@@ -161,6 +161,36 @@ Stages:
    time it is owed when it runs, before the audio interface reads a buffer and when the CPU
    polls a mailbox. Sunshine's TAS: 206 s of CPU before, 38 s now (high-level audio: 26 s).
    Audio: interpreted vs recompiled, sample correlation median 1.000.
+7. **Cheaper and off the game's thread** (Dec 11 2026). `native_report.txt`'s `dsp` line
+   ends with `run-ms`, the host time spent running the DSP: the number to compare, since a
+   game's own CPU time varies by about a second between identical runs. Brawl's 70 s boot run
+   (about 272 M DSP steps) went from 2.63 s to 1.75 s of DSP time:
+   * idle skipping in the recompiled runs, as Dolphin's DSP JIT does it (c2323c6), every step
+     of a slice through them (487de2b; Dolphin's interpreter loop ran the first 16 one Step at
+     a time, half the DSP's time in Sunshine), with idle-loop signatures for JAudio's DRAM-word
+     wait loop too;
+   * parking: while the DSP can only go on once the CPU does something (halted, or at an idle
+     loop whose test would keep it there), its event isn't scheduled and the CPU's mailbox
+     polls don't run it (487de2b);
+   * less per instruction (ab99ac5: no calls for the empty extension, loop-end checks only
+     where a loop can end) and, in game libraries, the DSP's registers and pc as local copies
+     during a run, so the compiler keeps them in host registers (a810cd9, -24%).
+   Not worth it: direct jumps between the recompiled instructions for known branch targets and
+   loop starts (no faster, microcode compile 3x slower).
+
+   The DSP then runs on a thread of its own by default with 3 or more host cores (1c4f876,
+   Dolphin's "DSP LLE on thread"; `RECOMP_DSP_THREAD=0/1`): the lazy event hands it the slice
+   it is owed and the game goes on; everything else the CPU does with the DSP first waits for
+   that slice to end, and an interrupt it raises reaches the CPU through the scheduler's poll
+   hooks. In Sunshine the game thread's busy share went from ~35% to ~27%.
+
+   A mail or control-register write from the CPU kicks the DSP (36730e4): it runs ahead of
+   guest time at once (up to 1 ms, paid back), until it waits for the CPU again. Lazy slices
+   woken 0.5-1 ms late while the game waited for real time had made a sound system that sends
+   several commands an audio frame miss buffers: Melee's boot run replayed stale audio 63-162
+   times (crackling, Kirby Air Ride too), now 0-4. Recompiled sound still costs more CPU in
+   all than the high-level versions (they run Nintendo's mixing as native C++); on Android it
+   stays off by default until it has been timed on a phone.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 
