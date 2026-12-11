@@ -163,6 +163,28 @@ static uint64_t LleEventTicks()
 // each, its lateness taken off the next slice
 static const bool s_lleEager = getenv("RECOMP_DSP_EAGER") != nullptr;
 
+// Parked: the DSP is waiting for the CPU (DSPLLE_Waiting: in an idle loop polling a mailbox, or
+// halted), so the lazy event isn't scheduled and a CPU polling the DSP's mailbox doesn't run it
+// or read the clock. Its AX/Zelda microcode spends most of each 5 ms audio frame so, waiting
+// for the CPU's next command mail; before, the event still woke the CPU's idle loop every
+// 100 us to run it through that loop, and each of the CPU's mailbox polls read the host clock
+// (Super Mario Sunshine: the clock was 14% of the busy game thread with recompiled sound, 4%
+// with ours). Only the CPU can make it go on: a mail written (0x00/0x02), the control
+// register written (an interrupt, a reset, halt), or the DSP's mail read (0x06, which frees
+// its outgoing mailbox), and each of those wakes it (LleWake). The time it was parked is time
+// it spent in that loop: dropped. RECOMP_DSP_NO_PARK=1 turns it off (test aid).
+static bool s_lleParked = false;
+static const bool s_lleNoPark = getenv("RECOMP_DSP_NO_PARK") != nullptr;
+
+static void LleWake()
+{
+    if (!s_lleParked) return;
+    s_lleParked = false;
+    s_lleTb = Timebase_Now();                     // (its owed time starts again now)
+    s_lleSlice = std::min<int64_t>(s_lleSlice, 0);   // (a debt from running ahead stays)
+    Sched_ScheduleIn(s_evtLle, LleEventTicks());
+}
+
 static void LleEvent(uint64_t, int64_t lateTicks)
 {
     if (s_lleEager)
@@ -179,6 +201,11 @@ static void LleEvent(uint64_t, int64_t lateTicks)
         DSPLLE_Update((int)s_lleSlice);   // everything it is owed
         s_lleSlice %= 6;
     }
+    if (!s_lleNoPark && DSPLLE_Waiting())
+    {
+        s_lleParked = true;   // (LleWake schedules it again)
+        return;
+    }
     Sched_ScheduleIn(s_evtLle, LleEventTicks());
 }
 
@@ -186,7 +213,7 @@ static void LleEvent(uint64_t, int64_t lateTicks)
 // ~1 ms behind): before the audio interface reads a buffer the DSP may still be writing
 static void LleCatchUp()
 {
-    if (s_lle != 1 || s_lleEager) return;
+    if (s_lle != 1 || s_lleEager || s_lleParked) return;
     LleAccrue();
     if (s_lleSlice > 0)
     {
@@ -228,6 +255,7 @@ static constexpr int64_t kLleAheadMax = 486000;   // (1 ms of the CPU's time)
 static constexpr int64_t kLleAheadPiece = 600;    // (100 DSP cycles)
 static void LleMailSlice(bool dspMailbox)
 {
+    if (s_lleParked) return;   // (waiting for the CPU: reading a mailbox's high half changes nothing)
     if (!s_lleEager) LleAccrue();
     if (s_lleSlice > kLleMailSlice)
     {
@@ -526,7 +554,7 @@ uint16_t DSP_Read16(uint32_t off)
         case 0x00: LleMailSlice(false); return DSPLLE_ReadMailHigh(true);
         case 0x02: return DSPLLE_ReadMailLow(true);
         case 0x04: LleMailSlice(true); return DSPLLE_ReadMailHigh(false);
-        case 0x06: return DSPLLE_ReadMailLow(false);
+        case 0x06: LleWake(); return DSPLLE_ReadMailLow(false);   // (frees the DSP's mailbox)
         case 0x0A: return (s_control & ~kLleControlMask) | (DSPLLE_ReadControl() & kLleControlMask);
         default: break;
         }
@@ -566,6 +594,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
     // interrupt bits and masks are the interface's, as below
     if ((off == 0x00 || off == 0x02 || off == 0x0A) && Lle())
     {
+        LleWake();   // (the CPU acted: a parked DSP goes on)
         if (off == 0x00) DSPLLE_WriteMailHigh(v);
         else if (off == 0x02) DSPLLE_WriteMailLow(v);
         else

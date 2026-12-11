@@ -220,6 +220,47 @@ uint16_t DSPLLE_WriteControl(uint16_t v)
     return DSPLLE_ReadControl();
 }
 
+bool DSPLLE_Waiting()
+{
+    const DSP::SDSP& s = s_core->DSPState();
+    if (s.exceptions || (s.control_reg & DSP::CR_EXTERNAL_INT)) return false;
+    if (s.control_reg & DSP::CR_HALT) return true;
+    if (!s.GetAnalyzer().IsIdleSkip(s.pc)) return false;
+    // At an idle loop's start, which is where idle skipping stops it, before its test: whether
+    // the test would keep it there, by the mailbox it reads (the loop's first instruction,
+    // Dolphin's idle_skip_sigs: LRS $acX.m/$acX.h, @DMBH/@CMBH, or LR $ac0.m, @CMBH). Waiting
+    // for the CPU's mail (@CMBH): while the CPU's mailbox is empty. Waiting for the CPU to
+    // take its own mail (@DMBH): while the DSP's mailbox is still full. A loop on a DRAM word
+    // (below): while the word keeps it looping. Any other: not parked.
+    const u16 pc = s.pc;
+    u16 w = s.ReadIMEM(pc);
+    // a DRAM word's loop (JAudio's, and Dolphin's "Zelda experimental" signature): CLR $ACC0;
+    // LR $AC0.M, @a; TST $ACC0; JNZ/JZ <its start>, or LR $AX0.H, @a; TSTAXH $AX0.H; JZ <start>.
+    // Only an interrupt (from the CPU: pending ones keep it running, above) changes the word.
+    u16 at = pc;
+    if (w == 0x8100) w = s.ReadIMEM(++at);   // (CLR $ACC0)
+    if ((w == 0x00de || w == 0x00da) && s.ReadIMEM((u16)(at + 1)) < 0x1000)
+    {
+        const u16 a = s.ReadIMEM((u16)(at + 1));
+        const u16 test = s.ReadIMEM((u16)(at + 2)), jump = s.ReadIMEM((u16)(at + 3));
+        const bool loopsBack = s.ReadIMEM((u16)(at + 4)) == pc;
+        const bool zero = s.dram[a & DSP::DSP_DRAM_MASK] == 0;
+        if (!loopsBack || test != (w == 0x00de ? 0xb100 : 0x8600)) return false;
+        if (w == 0x00de && pc != at && jump == 0x0294) return !zero;   // (JNZ: loops while set)
+        if (jump == 0x0295) return zero;                               // (JZ: while clear)
+        return false;
+    }
+    w = s.ReadIMEM(pc);   // (a mailbox's loop: no CLR before it)
+    u16 addr = 0;
+    if ((w & 0xFE00) == 0x2600) addr = (u16)(0xFF00 | (w & 0xFF));        // LRS $30/$31, @addr
+    else if ((w & 0xFFE0) == 0x00C0) addr = s.ReadIMEM((u16)(pc + 1));    // LR $reg, @addr
+    const bool cpuMail = (s.PeekMailbox(DSP::Mailbox::CPU) & 0x80000000u) != 0;
+    const bool dspMail = (s.PeekMailbox(DSP::Mailbox::DSP) & 0x80000000u) != 0;
+    if (addr == 0xFFFE) return !cpuMail;
+    if (addr == 0xFFFC) return dspMail;
+    return false;
+}
+
 void DSPLLE_Update(int cpuCycles)
 {
     const int dspCycles = cpuCycles / 6;   // (~1/6th of the CPU's cycles, as Dolphin)

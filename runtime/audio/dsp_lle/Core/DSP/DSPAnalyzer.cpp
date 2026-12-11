@@ -18,7 +18,7 @@ namespace DSP
 // as well give up its time slice immediately, after executing once.
 
 // Max signature length is 6. A 0 in a signature is ignored.
-constexpr size_t NUM_IDLE_SIGS = 8;
+constexpr size_t NUM_IDLE_SIGS = 10;
 constexpr size_t MAX_IDLE_SIG_SIZE = 6;
 
 // 0xFFFF means ignore.
@@ -58,6 +58,18 @@ constexpr u16 idle_skip_sigs[NUM_IDLE_SIGS][MAX_IDLE_SIG_SIZE + 1] = {
      0x8600,          // TSTAXH $AX0.H
      0x0295, 0xFFFF,  // JZ    0x????
      0, 0},
+    // (RecompArch, not Dolphin's) JAudio's microcode (Super Mario Sunshine, pc 0240): waiting
+    // for a DRAM word its interrupt handler sets, which only the CPU's next mail changes
+    {0x8100,          // CLR    $ACC0
+     0x00de, 0xFFFF,  // LR     $AC0.M, @0x????
+     0xb100,          // TST    $ACC0
+     0x0294, 0xFFFF,  // JNZ    0x???? (the loop's start: hw/dsp.cpp's parking checks it)
+     0},
+    {0x8100,          // CLR    $ACC0
+     0x00de, 0xFFFF,  // LR     $AC0.M, @0x????
+     0xb100,          // TST    $ACC0
+     0x0295, 0xFFFF,  // JZ     0x????
+     0},
 };
 
 Analyzer::Analyzer() = default;

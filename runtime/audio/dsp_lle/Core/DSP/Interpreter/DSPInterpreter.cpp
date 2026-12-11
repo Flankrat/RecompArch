@@ -176,64 +176,52 @@ int Interpreter::RunCycles(int cycles)
 {
   auto& state = m_dsp_core.DSPState();
 
+  // (RecompArch: Dolphin's interpreter runs 8 steps, then 8 with idle skipping, then 200
+  // without, one Step at a time. Here every step goes through the recompiled code where it
+  // covers the pc (aot/dsp_aot.h Aot::Run, each exactly as one Step; Step where it doesn't),
+  // and an idle loop ends the slice wherever it is reached after the first 8 steps, as
+  // Dolphin's DSP JIT ends it at a block that is one. The single Steps of those 8 + 8 steps,
+  // at the start of every slice, were half of the DSP's time in Super Mario Sunshine, whose
+  // microcode ends nearly every slice in its idle loop.)
+
   // First, let's run a few cycles with no idle skipping so that things can
   // progress a bit.
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < 8;)
   {
     if ((state.control_reg & CR_HALT) != 0)
       return 0;
-
-    Step();
-    cycles--;
-
+    const int left = 8 - i < cycles ? 8 - i : cycles;
+    int n = Aot::Run(*this, state, left);
+    if (n == 0)
+    {
+      Step();
+      n = 1;
+    }
+    i += n;
+    cycles -= n;
     if (cycles <= 0)
       return 0;
   }
 
+  // Then the rest, ending at an idle loop (a run of recompiled steps stops on reaching one
+  // by a jump: tools/dsp_recomp.py run_function)
   while (true)
   {
-    // Next, let's run a few cycles with idle skipping, so that we can skip
-    // idle loops.
-    for (int i = 0; i < 8; i++)
+    if ((state.control_reg & CR_HALT) != 0)
+      return 0;
+    if (state.GetAnalyzer().IsIdleSkip(state.pc))
+      return 0;
+    int n = Aot::Run(*this, state, cycles);
+    if (n == 0)
     {
-      if ((state.control_reg & CR_HALT) != 0)
-        return 0;
-
-      if (state.GetAnalyzer().IsIdleSkip(state.pc))
-        return 0;
-
       Step();
-      cycles--;
-
-      if (cycles <= 0)
-        return 0;
+      n = 1;
     }
-
-    // Now, lets run some more without idle skipping.
-    // (RecompArch: as many of these steps as the recompiled code covers run there in a row,
-    // aot/dsp_aot.h Aot::Run, each exactly as one Step; the others as before)
-    for (int i = 0; i < 200;)
-    {
-      // (RecompArch: an idle loop ends the slice here too, as Dolphin's DSP JIT ends it at a
-      // block that is one, not only in the 8 steps above: the microcode waiting for the CPU's
-      // mail no longer spins through up to 200 steps of its polling loop per slice. A run of
-      // recompiled steps stops on reaching one, tools/dsp_recomp.py run_function)
-      if (state.GetAnalyzer().IsIdleSkip(state.pc))
-        return 0;
-      const int left = 200 - i < cycles ? 200 - i : cycles;
-      int n = Aot::Run(*this, state, left);
-      if (n == 0)
-      {
-        Step();
-        n = 1;
-      }
-      i += n;
-      cycles -= n;
-      if (cycles <= 0)
-        return 0;
-      // We don't bother directly supporting pause - if the main emu pauses,
-      // it just won't call this function anymore.
-    }
+    cycles -= n;
+    if (cycles <= 0)
+      return 0;
+    // We don't bother directly supporting pause - if the main emu pauses,
+    // it just won't call this function anymore.
   }
 }
 

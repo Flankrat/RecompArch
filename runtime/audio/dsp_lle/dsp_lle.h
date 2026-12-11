@@ -26,6 +26,10 @@ uint16_t DSPLLE_WriteControl(uint16_t v);
 
 // The DSP runs for this many of the CPU's cycles (it runs at a sixth of the CPU clock)
 void DSPLLE_Update(int cpuCycles);
+// Whether the DSP can only go on once the CPU does something: it is halted, or in one of its
+// idle loops (Dolphin's DSP analyzer, CODE_IDLE_SKIP: polling a mailbox), with no interrupt or
+// exception pending for it. Running it then only spins in that loop (hw/dsp.cpp parks it).
+bool DSPLLE_Waiting();
 
 // The recompiled DSP microcode of the game's code library (its RecompGame_DspPrograms, a list
 // of DSP::Aot::FreeProgram pointers ending with null; runtime/cpu/game_dll.cpp), replacing the
