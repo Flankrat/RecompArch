@@ -195,6 +195,31 @@ def bl_target(dol_bytes, at):
     return (at + off - (0x04000000 if off & 0x02000000 else 0)) & 0xFFFFFFFF
 
 
+def return_points(r, dol_bytes):
+    """The return points of main.dol the program ran in its interpreter, reached by longjmp-like
+    jumps (recomp_discovered.txt lines the build doesn't make function starts: return_point):
+    tools/recomp.py compiles a continuation for each (out/<id>/return_points.json)."""
+    text = dtk_symbols.dol_text_sections(dol_bytes)
+    out = set()
+    for path in (os.path.join(r.data_dir(), 'recomp_discovered.txt'),
+                 os.path.join(ROOT, 'out', f'recomp_discovered_{r.game_id}.txt')):
+        if not os.path.exists(path):
+            continue
+        for line in open(path, errors='replace'):
+            parts = line.split()
+            if len(parts) < 2 or line.startswith('#') or parts[1] not in ('main', 'return'):
+                continue
+            try:
+                a = int(parts[0], 16)
+                lr = next((int(p[3:], 16) for p in parts[2:] if p.startswith('lr=')), 0)
+            except ValueError:
+                continue
+            if not a & 3 and any(s <= a < s + n for s, n in text) and \
+                    (parts[1] == 'return' or return_point(dol_bytes, a, lr)):
+                out.add(a)
+    return out
+
+
 def return_point(dol_bytes, a, lr):
     """main.dol's address a, reached with lr, is a place a call returns to rather than a
     function start: right after a bl, and lr comes after a bl to somewhere else. The
@@ -467,6 +492,13 @@ def main():
     for r in present:
         with open(r.out('overrides.txt'), 'w') as fp:
             fp.write('\n'.join(ovr))
+        # the return points to compile continuations for (return_points)
+        if not isinstance(r, Executable):
+            rps = sorted(return_points(r, open(r.dol(), 'rb').read()))
+            with open(r.out('return_points.json'), 'w') as fp:
+                json.dump(rps, fp)
+            if rps:
+                print(f'{r.game_id}: {len(rps)} return points reached by longjmp-like jumps: continuations')
     # all releases in one run: the code of the functions they share is generated once
     run(os.path.join(TOOLS, 'recomp.py'), *(r.game_id for r in present))
     # the DSP microcode the game uploaded while it was played (runtime/audio/dsp_ucode_store.h:
@@ -489,8 +521,9 @@ def main():
         dol_bytes = open(r.dol(), 'rb').read()
         ran = discovered_main(r, dol_bytes)
         raw = coverage.read_discovered(os.path.join(r.data_dir(), 'recomp_discovered.txt'))
+        # (the return points with a continuation compiled are covered: return_points)
         cov = coverage.analyse(Dol(r.dol()), coverage.load_functions(r.out('functions.json')), ran,
-                               return_points=raw - ran)
+                               return_points=raw - ran - return_points(r, dol_bytes))
         # the code modules recompiled for any load address (tools/rel_modules.py), counted the
         # same way; a module that didn't link runs in the interpreter, which the fully native
         # build doesn't allow either

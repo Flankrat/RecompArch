@@ -3,6 +3,8 @@
 #include "ppc_context.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 constexpr uint32_t MSR_EE = 0x8000;
 // Timebase ticks per second: bus clock / 4. A Wii's bus runs at 243 MHz (60.75 MHz); a
@@ -34,6 +36,9 @@ bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn);
 // longjmp-like jump that restored a saved lr, or an exception's return); discovered.cpp
 // doesn't note those for the build
 bool Cpu_IsReturnPoint(uint32_t addr, uint32_t lr);
+// The game's code library's continuations (tools/recomp.py: the rest of a function from a
+// return point a longjmp-like jump lands on; nullptr: none)
+void Cpu_SetContinuations(const PPCContinuation* list);
 // The function a guest code address is in, by the recipe's symbols, for crash and hang
 // reports: "OSReport+0x1c", "sora_melee: ftEntry::update+0x8" for a module recompiled for any
 // load address, "sora_melee+0x1a40" when it has no name there; "" when nothing is known

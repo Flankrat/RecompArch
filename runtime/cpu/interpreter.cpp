@@ -157,7 +157,11 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
         uint32_t nxt = pc + 4;
         uint32_t ea;
         auto RA0 = [&]() -> uint32_t { return ra ? ctx.r[ra] : 0; };
-        if ((++steps & 0xFFF) == 0) INTERP_CHECK_IRQ(pc);
+        if ((++steps & 0xFFF) == 0)
+        {
+            NativeReport_Interpreted(0x1000);   // (as it goes: a run can last the whole game)
+            INTERP_CHECK_IRQ(pc);
+        }
         switch (op)
         {
         case 3: ppc_trap(ctx, base, pc, rd, ctx.r[ra], (uint32_t)SExt16(w)); break;
@@ -584,7 +588,7 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
     }
     // a call: its caller's lr back (a patch keeps the lr the code left, as the CPU would)
     if (ret == RETURN_MAGIC) ctx.lr = savedLr;
-    NativeReport_Interpreted(steps);   // (native_report.h: game code that wasn't run recompiled)
+    NativeReport_Interpreted(steps & 0xFFF);   // (native_report.h: game code that wasn't run recompiled; the rest counted above)
     return stopped;
 }
 

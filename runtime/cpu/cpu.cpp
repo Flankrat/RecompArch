@@ -308,6 +308,61 @@ static uint32_t BlTarget(uint32_t at, uint32_t w)
     return at + (uint32_t)(((int32_t)(w << 6)) >> 6 & ~3);
 }
 
+// ---- Continuations: a longjmp-like jump (a game's own context switch: Star Wars: The Clone
+// Wars lands on 800064D0) goes on in the middle of a function, right after a call, with the LR
+// that function saved. It isn't a function start, so the recompiled code had no entry there and
+// the interpreter ran it, and then, frame by frame, every caller above it for the rest of the
+// game (nothing returned to recompiled code any more). The build now compiles a continuation for
+// each such return point the game was seen to reach (noted "return" in recomp_discovered.txt):
+// the function's code entered at that place. Cpu_RunFromReturnPoint runs it, then the caller's
+// continuation where it returns to, and so on up the call chain, each frame recompiled where
+// the build has it and interpreted (and noted for the next build) where it doesn't.
+static std::unordered_map<uint64_t, PPCFunc> s_conts;   // by release << 32 | address
+void Cpu_SetContinuations(const PPCContinuation* list)
+{
+    s_conts.clear();
+    for (; list && list->fn; list++) s_conts[(uint64_t)list->release << 32 | list->addr] = list->fn;
+    if (!s_conts.empty()) LOG_INFO("game code: {} continuations (return points reached by longjmp-like jumps)", s_conts.size());
+}
+
+static uint32_t BlTarget(uint32_t at, uint32_t w);
+static uint32_t OriginalAt(uint32_t a);
+void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
+static void NativeMiss(uint32_t addr, uint32_t lr, bool module);
+
+static void Cpu_RunFromReturnPoint(PPCContext& ctx, uint8_t* base, uint32_t addr)
+{
+    constexpr uint32_t kChainEnd = 0xFFFFFFFCu;   // (the interpreter's stop: never a real address)
+    for (;;)
+    {
+        auto it = s_conts.find((uint64_t)g_ppcRelease << 32 | addr);
+        if (it != s_conts.end())
+            it->second(ctx, base);   // the rest of the function, recompiled
+        else
+        {
+            static std::unordered_map<uint32_t, int> seen;
+            if (seen[addr]++ == 0) LOG_INFO("return point {:08x} (lr={:08x}) has no continuation yet: interpreted", addr, ctx.lr);
+            Discovered_Note(addr, ctx.lr, DiscoveredKind::Main);   // (noted as a return point)
+            NativeMiss(addr, ctx.lr, false);
+            Interp_RunRest(ctx, base, addr, kChainEnd);   // until the function returns, frame gone
+        }
+        // where that function returns to: its epilogue put its caller's return address in LR
+        uint32_t next = ctx.lr;
+        if (ppc_lookup(next))
+        {
+            ppc_call_indirect(ctx, base, next);   // a function start (a thread's exit routine)
+            return;
+        }
+        if (!Discovered_InMainCode(next) || !BlTarget(next - 4, OriginalAt(next - 4)))
+        {
+            Interp_Run(ctx, base, next);   // not a return point of main.dol: as before
+            return;
+        }
+        addr = next;
+    }
+}
+
 bool Cpu_IsReturnPoint(uint32_t addr, uint32_t lr)
 {
     // right after a bl, and the code that came here was a bl to somewhere else (not an
@@ -1127,6 +1182,13 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
         if (s_rsoBegin == 0 && s_mods.empty() && s_rel.empty() &&
             (addr >= 0x90000000 || (addr >= s_codeEnd && addr < 0x80000000 + MEM1_SIZE && Read32(0x800030C8) != 0)))
             SaveModuleDump(base, addr);
+        // a return point main.dol's code reaches by a longjmp-like jump: its continuation
+        // and its callers' (Cpu_RunFromReturnPoint)
+        if (Discovered_InMainCode(addr) && Cpu_IsReturnPoint(addr, ctx.lr))
+        {
+            Cpu_RunFromReturnPoint(ctx, base, addr);
+            return;
+        }
         static std::unordered_map<uint32_t, int> seen;
         if (seen[addr]++ == 0)
         {
@@ -1812,6 +1874,7 @@ extern "C" void ppc_trap(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t
 }
 
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
 
 // Recompiled code reached a word that isn't an instruction it can run (insn: the word on the
 // disc when it was built). If the game has written something else there since (code it copies

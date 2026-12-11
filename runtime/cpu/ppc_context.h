@@ -238,6 +238,11 @@ struct PPCContext
 };
 
 typedef void (*PPCFunc)(PPCContext& __restrict ctx, uint8_t* __restrict base);
+// A continuation the game's library lists (RecompGame_Continuations, tools/recomp.py): the rest
+// of a function from a return point of release `release` (its g_ppcRelease index) at `addr`,
+// which a longjmp-like jump reaches (runtime/cpu/cpu.cpp Cpu_RunFromReturnPoint). The list ends
+// with fn == nullptr.
+struct PPCContinuation { uint32_t release, addr; PPCFunc fn; };
 
 struct PPCFuncMapping
 {

@@ -8,6 +8,7 @@
 #include "../mods/code_mods.h"
 #include "../log.h"
 #include "../audio/dsp_lle/dsp_lle.h"
+#include "cpu.h"
 #include "../platform/platform.h"
 
 #include <cmath>
@@ -57,6 +58,7 @@ std::map<std::filesystem::path, const PPCGameModule*> s_loaded;
 // from before the fully native mode don't have: null), for the DSP (audio/dsp_lle/dsp_lle.h)
 std::map<std::filesystem::path, const void* const*> s_dspPrograms;
 std::map<std::filesystem::path, bool> s_dspPrograms2;   // (its list is of FreeProgram2)
+std::map<std::filesystem::path, const PPCContinuation*> s_conts;   // (its continuations: RecompGame_Continuations)
 const PPCGameModule* s_current = nullptr;   // the one the runtime uses now
 std::filesystem::path s_currentPath;
 const GameInfo* s_currentGame = nullptr;
@@ -194,6 +196,7 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     {
         UseVars(it->second->vars);
         DSPLLE_SetGamePrograms(s_dspPrograms[path], s_dspPrograms2[path]);
+        Cpu_SetContinuations(s_conts[path]);
         s_current = it->second;
         s_currentPath = path;
         s_currentGame = &game;
@@ -244,6 +247,15 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     s_dspPrograms[path] = dsp2 ? dsp2() : dsp ? dsp() : nullptr;
     s_dspPrograms2[path] = dsp2 != nullptr;
     DSPLLE_SetGamePrograms(s_dspPrograms[path], s_dspPrograms2[path]);
+    // (optional: continuations for return points longjmp-like jumps reach, tools/recomp.py)
+    using ContFn = const PPCContinuation* (*)();
+#ifdef _WIN32
+    ContFn conts = (ContFn)GetProcAddress(lib, "RecompGame_Continuations");
+#else
+    ContFn conts = (ContFn)dlsym(lib, "RecompGame_Continuations");
+#endif
+    s_conts[path] = conts ? conts() : nullptr;
+    Cpu_SetContinuations(s_conts[path]);
     UseVars(m->vars);
     s_current = m;
     s_currentPath = path;
@@ -260,6 +272,7 @@ void GameDll_ForgetLoaded()
     s_loaded.clear();
     s_dspPrograms.clear();
     s_dspPrograms2.clear();
+    s_conts.clear();
     s_current = nullptr;
     s_currentPath.clear();
     s_currentGame = nullptr;

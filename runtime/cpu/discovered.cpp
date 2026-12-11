@@ -111,9 +111,21 @@ void Discovered_Note(uint32_t addr, uint32_t lr, DiscoveredKind kind)
     // and isn't noted for the build (tools/build_generated.py also leaves such out). Code
     // called through a pointer is a function start even right after a bl (Digimon Rumble
     // Arena 2's constructors, from a table)
+    //
+    // Noted as such ("<address> return lr=<lr>"): the build doesn't make it a function start
+    // (tools/build_generated.py return_point), but compiles a continuation for it, the rest
+    // of the function it is in, which the program runs instead of the interpreter
+    // (cpu.cpp Cpu_RunFromReturnPoint, tools/recomp.py continuations)
     if (kind == DiscoveredKind::Main && Cpu_IsReturnPoint(addr, lr))
     {
-        LOG_INFO("interpreter: main code at {:08x} (lr={:08x}) is a return point (a longjmp-like jump), not noted", addr, lr);
+        if (s_known.insert(addr).second)
+            if (FILE* f = fopen(s_file.string().c_str(), "a"))
+            {
+                fprintf(f, "%08x return lr=%08x\n", addr, lr);
+                fclose(f);
+            }
+        LOG_INFO("interpreter: main code at {:08x} (lr={:08x}) is a return point (a longjmp-like jump), noted for a "
+                 "continuation", addr, lr);
         return;
     }
     // the middle of a module that runs recompiled (a plugin calls the rest of a function it
