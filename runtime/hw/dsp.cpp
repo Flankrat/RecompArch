@@ -174,8 +174,11 @@ static void LleEvent(uint64_t, int64_t lateTicks)
         return;
     }
     LleAccrue();
-    DSPLLE_Update((int)s_lleSlice);   // everything it is owed
-    s_lleSlice %= 6;
+    if (s_lleSlice > 0)   // (not while it is ahead of the guest's time: LleMailSlice)
+    {
+        DSPLLE_Update((int)s_lleSlice);   // everything it is owed
+        s_lleSlice %= 6;
+    }
     Sched_ScheduleIn(s_evtLle, LleEventTicks());
 }
 
@@ -185,8 +188,11 @@ static void LleCatchUp()
 {
     if (s_lle != 1 || s_lleEager) return;
     LleAccrue();
-    DSPLLE_Update((int)s_lleSlice);
-    s_lleSlice %= 6;
+    if (s_lleSlice > 0)
+    {
+        DSPLLE_Update((int)s_lleSlice);
+        s_lleSlice %= 6;
+    }
 }
 
 static bool Lle()
@@ -210,13 +216,36 @@ static bool Lle()
 }
 
 // a read of a mailbox's high half: the DSP gets a little of its time first
-static void LleMailSlice()
+// A CPU polling a mailbox for the DSP (its reply, or that it took the CPU's mail) with the DSP's
+// time all used: the DSP runs ahead of the guest's time, in pieces, until what the CPU waits for
+// is there (up to kLleAheadMax of the CPU's time ahead, paid back as guest time passes: the
+// debt is a negative s_lleSlice, LleAccrue fills it before the DSP gets more). The DSP does
+// the same work, only sooner; the CPU stops spinning on the mailbox, polling it again and
+// again (Star Wars: The Clone Wars: 163,000 DSP register reads a second) while the DSP's time
+// came in at the guest's pace. Our high-level sound answers at once; this answers as soon as
+// the DSP's own code has. RECOMP_DSP_NO_AHEAD=1 turns it off (test aid).
+static constexpr int64_t kLleAheadMax = 486000;   // (1 ms of the CPU's time)
+static constexpr int64_t kLleAheadPiece = 600;    // (100 DSP cycles)
+static void LleMailSlice(bool dspMailbox)
 {
     if (!s_lleEager) LleAccrue();
     if (s_lleSlice > kLleMailSlice)
     {
         DSPLLE_Update((int)kLleMailSlice);
         s_lleSlice -= kLleMailSlice;
+        return;
+    }
+    static const bool noAhead = getenv("RECOMP_DSP_NO_AHEAD") != nullptr;
+    if (s_lleEager || noAhead) return;
+    // (the DSP's mail has its top bit set when there is one; the CPU's, until the DSP took it)
+    auto ready = [&] {
+        uint16_t hi = DSPLLE_ReadMailHigh(!dspMailbox);   // (true: the CPU's mailbox)
+        return dspMailbox ? (hi & 0x8000) != 0 : (hi & 0x8000) == 0;
+    };
+    while (!ready() && s_lleSlice > -kLleAheadMax)
+    {
+        DSPLLE_Update((int)kLleAheadPiece);
+        s_lleSlice -= kLleAheadPiece;
     }
 }
 
@@ -494,9 +523,9 @@ uint16_t DSP_Read16(uint32_t off)
     if (off <= 0x0A && Lle())
         switch (off)
         {
-        case 0x00: LleMailSlice(); return DSPLLE_ReadMailHigh(true);
+        case 0x00: LleMailSlice(false); return DSPLLE_ReadMailHigh(true);
         case 0x02: return DSPLLE_ReadMailLow(true);
-        case 0x04: LleMailSlice(); return DSPLLE_ReadMailHigh(false);
+        case 0x04: LleMailSlice(true); return DSPLLE_ReadMailHigh(false);
         case 0x06: return DSPLLE_ReadMailLow(false);
         case 0x0A: return (s_control & ~kLleControlMask) | (DSPLLE_ReadControl() & kLleControlMask);
         default: break;

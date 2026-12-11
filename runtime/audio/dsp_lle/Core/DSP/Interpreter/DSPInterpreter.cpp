@@ -214,6 +214,12 @@ int Interpreter::RunCycles(int cycles)
     // aot/dsp_aot.h Aot::Run, each exactly as one Step; the others as before)
     for (int i = 0; i < 200;)
     {
+      // (RecompArch: an idle loop ends the slice here too, as Dolphin's DSP JIT ends it at a
+      // block that is one, not only in the 8 steps above: the microcode waiting for the CPU's
+      // mail no longer spins through up to 200 steps of its polling loop per slice. A run of
+      // recompiled steps stops on reaching one, tools/dsp_recomp.py run_function)
+      if (state.GetAnalyzer().IsIdleSkip(state.pc))
+        return 0;
       const int left = 200 - i < cycles ? 200 - i : cycles;
       int n = Aot::Run(*this, state, left);
       if (n == 0)

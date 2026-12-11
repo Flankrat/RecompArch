@@ -270,6 +270,7 @@ int Rom_Run(Interpreter::Interpreter& I, SDSP& s, int budget, u16 end)
   if (end > 0x9000) end = 0x9000;
 dispatch:
   if (s.pc < 0x8000 || s.pc >= end || AOT_EXC) AOT_RET();
+  if (done && (flags[s.pc] & 0x02)) AOT_RET();
   switch (s.pc)
   {
   case 0x8000: goto L0000;

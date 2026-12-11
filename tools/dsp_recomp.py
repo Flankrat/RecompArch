@@ -202,6 +202,11 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
             f'  if (end > {end_hex}) end = {end_hex};',
             'dispatch:',
             f'  if (s.pc < 0x{base:04x} || s.pc >= end || AOT_EXC) AOT_RET();',
+            # (idle skipping, as Dolphin's DSP JIT does it: a jump back into one of the
+            # analyzer's idle loops (CODE_IDLE_SKIP = 2, e.g. the microcode polling its mailbox
+            # for the CPU's next mail) ends the run, and Interpreter::RunCycles ends the slice
+            # there, instead of spinning through the loop for the rest of the budget)
+            '  if (done && (flags[s.pc] & 0x02)) AOT_RET();',
             '  switch (s.pc)',
             '  {']
     # (a zero word, NOP or padding, gets no entry: the interpreter runs it. The free ROM is 94% zero
