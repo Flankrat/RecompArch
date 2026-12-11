@@ -674,6 +674,15 @@ static void StackSwitchFiberProc(void* param)
     FreeLeftFibers(self->fiber);
     c.lr = lr;
     ppc_call_indirect(c, g_base, entry);
+    // where its blr went: the LR it started with, for a function entered at its start, which
+    // saves it and puts it back. Code entered inside a function returns to that function's
+    // caller instead, whose address its epilogue loads from the frame: Angry Birds Trilogy
+    // throws to a catch block (8016cdd4) with a longjmp-like jump, and the block returns from
+    // the function it is in. The interpreter followed that return by itself; a piece compiled
+    // while playing (hot_code.h) returns here, and going back to the start LR ran the catch
+    // block a second time, on its caller's registers, which stopped the game (its stack
+    // pointer read as 0).
+    lr = c.lr;
     // returned: to its LR on its stack, as on the console. A task parked there is resumed;
     // else the code there runs on this stack, as the return would go on (Pokemon Colosseum: a
     // finished coroutine returns into its exit routine, which switches back to the
@@ -690,6 +699,7 @@ static void StackSwitchFiberProc(void* param)
         if (to || !lr) break;
         c.lr = lr;
         ppc_call_indirect(c, g_base, lr);
+        lr = c.lr;   // (its blr's: the same place again for code that returns where it began)
     }
     if (!to) FATAL("game task (entry {:08x}) returned to {:08x} (sp {:08x}), where nothing waits", entry, lr, c.r[1]);
     s_leftFibers.push_back(me);   // (finished: freed by the next switch)
