@@ -15,3 +15,7 @@ GameStackSwitch   not a game function: tools/recomp.py calls it at a task switch
 GameStackJump     not a game function: tools/recomp.py calls it at a hooks.json "stack_jumps" blr (a new task's stack and entry just loaded)
 WPADSetAutoSamplingBuf   an older SDK's WPAD: (chan, buf, count) gives WPAD a ring of samples to fill; its KPAD reads them (runtime/input/wpad_hle.cpp). Found by tools/sdk_find.py (it prints its own name). Twilight Princess (RZDE01) 8036914C
 WPADGetLatestIndexInBuf  its partner: (chan) the index of the newest sample in that ring. The small function right after WPADSetAutoSamplingBuf. Twilight Princess 803692C8
+DSPSendMailToDSP     the Nintendo SDK's DSP library: the CPU's mail to the DSP (both mailbox halves); runtime/audio/native_dsp.cpp, the native sound layer (docs/fully-native.md 2b). Named by its code where the sound layer is ready (out/<ID>/native_names.json)
+DSPCheckMailToDSP    the DSP library: whether the DSP hasn't taken the CPU's mail yet (native_dsp.cpp)
+DSPCheckMailFromDSP  the DSP library: whether the DSP has a mail for the CPU (native_dsp.cpp)
+DSPReadMailFromDSP   the DSP library: the DSP's mail to the CPU, taken (native_dsp.cpp)

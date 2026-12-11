@@ -99,7 +99,11 @@ void NativeReport_Write()
     }
     t += std::format("interpreted {}\n", s_interp.load(std::memory_order_relaxed));
     t += InterpretedWhere();
-    t += DSPLLE_ReportLine() + "\n";
+    // (and how many of the DSP library's mail calls went to the DSP natively: audio/native_dsp.cpp)
+    {
+        uint64_t DSP_NativeMailCalls();
+        t += DSPLLE_ReportLine() + std::format(" native-mail-calls {}", DSP_NativeMailCalls()) + "\n";
+    }
     // (graphics: always the GPU command stream until a native GX layer exists)
     t += "graphics command-stream\n";
     // written whole each time, through a temporary file (never half a report)

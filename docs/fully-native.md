@@ -238,10 +238,17 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    native mixer (MusyX, a game's own) runs it on the emulated DSP, recompiled (Recompiled
    sound, the fully native mode). `hw/dsp.cpp` Lle. Test aid: `RECOMP_DSP_NATIVE=0`, the DSP's
    own program whenever the build has it, as before.
-2. **The DSP library natively**: the game's mails to its sound program as function calls
-   (`DSPSendMailToDSP`, `DSPCheckMailToDSP`, `DSPCheckMailFromDSP`, `DSPReadMailFromDSP`, as
-   PPC_OVERRIDEs where `native_layers.txt` says sound is ready), no mailbox registers; the task
-   code (`__DSPHandler`, `__DSP_exec_task`) stays the game's and calls them.
+2. **The DSP library natively** (done): the game's mails to its sound program as function calls
+   (`DSPSendMailToDSP`, `DSPCheckMailToDSP`, `DSPCheckMailFromDSP`, `DSPReadMailFromDSP`:
+   `runtime/audio/native_dsp.cpp`, PPC_OVERRIDEs where `native_layers.txt` says sound is ready),
+   no mailbox registers; the task code (`__DSPHandler`, `__DSP_exec_task`) stays the game's and
+   calls them. The two checks differ only in the register they read, which the SDK library
+   hash masks, so `tools/sdk_libs.py` names them by their exact code (EXACT); before that Melee's
+   sound layer counted them as "other functions" on the DSP's registers and stayed blocked. They
+   are 4 instructions long, under the size limit for names (`native_layers.py` MIN_WORDS), which
+   now lets a short function in when its own code reads or writes its layer's hardware (a
+   lookalike elsewhere wouldn't). `native_report.txt`'s dsp line counts the calls
+   (`native-mail-calls`).
 3. **AX at its frame**: `__AXOutNewFrame` hands its command list to the native mixer and the
    DSP task's resume callback runs as soon as the mix is done, so an AX game has no DSP at all;
    JAudio the same at its frame.
@@ -254,6 +261,14 @@ stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee'
 buffers and 59.5 fps (recompiled: 0-8, 59.1), Brawl's boot as before (7 stale buffers; the
 ~400 it used to show were silent buffers of -1 and 0, which the count now leaves out) with less
 CPU.
+
+Measured for step 2 (Dec 11 2026, 45 s boot TAS runs, the DSP's register reads and writes in
+`native_report.txt`): Brawl 149,537 (about 49,000 of the game's mail calls now native), Melee
+101,692 to 66,158, TTYD 134,688 to 98,978, Super Mario Sunshine (JAudio) about 70% fewer; all 0 stale buffers at
+full speed. Boots: Spider-Man 2 0 of 6 stopped, Call of Duty 2: Big Red One 1 of 17, an in-game
+freeze about 24 s in (the game's main thread looping in its own code at 8031d000-8031f000, the
+DSP idle) that a run with the native AX mixer before this step showed too (12 s in): not the
+boot hang, still to find.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 

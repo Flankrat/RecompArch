@@ -248,11 +248,31 @@ WII_ONLY = ('WPAD', '__WPAD', 'KPAD', 'WUD', '__WUD', 'WENC', 'NAND', '__NAND', 
 MIN_WORDS = 16
 
 
-def ready_names(names, ready, sizes=None, console='gc'):
+def func_blocks(dol_path, funcs_path):
+    """{function start: set of hardware blocks its code reads or writes} (scan, inverted)."""
+    out = {}
+    for b, fs in scan(Dol(dol_path), json.load(open(funcs_path))).items():
+        for f in fs:
+            out.setdefault(f, set()).add(b)
+    return out
+
+
+def _layer_blocks(name):
+    """The hardware blocks of the layer whose library a function name belongs to."""
+    for _, pre, blocks in LAYERS:
+        if name.startswith(pre):
+            return set(blocks)
+    return set()
+
+
+def ready_names(names, ready, sizes=None, console='gc', touches=None):
     """{name: address} of the named library functions of the ready layers (names given once: a
     name the game has twice is left out, as the runtime overrides one address per name).
-    sizes: {address: instructions}; a function shorter than MIN_WORDS is left out. A GameCube
-    game (console 'gc') gets no name of a Wii-only library."""
+    sizes: {address: instructions}; a function shorter than MIN_WORDS is left out, unless its
+    code reads or writes its own layer's hardware (touches: func_blocks): that code is its
+    library's own (the DSP library's mail functions, 4-6 instructions each, on the DSP's
+    mailbox registers), not a lookalike. A GameCube game (console 'gc') gets no name of a
+    Wii-only library."""
     prefixes = tuple(p for name, pre, _ in LAYERS if name in ready for p in pre)
     seen, out = set(), {}
     for a, n in sorted(names.items()):
@@ -260,7 +280,8 @@ def ready_names(names, ready, sizes=None, console='gc'):
             continue
         if console == 'gc' and n.startswith(WII_ONLY):
             continue
-        if sizes is not None and sizes.get(a, 0) < MIN_WORDS:
+        if sizes is not None and sizes.get(a, 0) < MIN_WORDS and \
+                not (touches and touches.get(a, set()) & _layer_blocks(n)):
             continue
         if n in seen:
             out.pop(n, None)

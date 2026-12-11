@@ -823,6 +823,28 @@ static void AramDmaEvent(uint64_t, int64_t)
 void DSP_SetAISampleRate(uint32_t rate) { s_aiSampleRate = rate; }
 
 // ------------------------------------------------------------------ registers
+// (the DSP library's mail functions natively, dsp.h: the register handlers below, in the order
+// the game's own functions access the registers, so both DSP paths behave exactly as they do
+// for the game's register accesses)
+static std::atomic<uint64_t> s_nativeMailCalls{ 0 };   // (for the native report: dsp.h)
+uint64_t DSP_NativeMailCalls() { return s_nativeMailCalls.load(std::memory_order_relaxed); }
+static void CountNative() { s_nativeMailCalls.store(s_nativeMailCalls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+
+void DSP_SendMail(uint32_t mail)
+{
+    CountNative();
+    DSP_Write16(0x00, (uint16_t)(mail >> 16));
+    DSP_Write16(0x02, (uint16_t)mail);   // (the low half completes it)
+}
+bool DSP_MailToDspPending() { CountNative(); return (DSP_Read16(0x00) & 0x8000) != 0; }
+bool DSP_MailFromDspPending() { CountNative(); return (DSP_Read16(0x04) & 0x8000) != 0; }
+uint32_t DSP_TakeMail()
+{
+    CountNative();
+    const uint32_t hi = DSP_Read16(0x04);
+    return hi << 16 | DSP_Read16(0x06);
+}
+
 uint16_t DSP_Read16(uint32_t off)
 {
     // the DSP at the instruction level: its mailboxes and control bits (Dolphin's HW/DSP.cpp

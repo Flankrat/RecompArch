@@ -91,7 +91,30 @@ def find(dol, funcs_json, pack=None):
         k = g.key(f['start'])
         if k in pack and g.key_count(k) == 1:
             out[f['start']] = pack[k]
+    out.update(_exact(g, set(out.values())))
     return out
+
+
+# Library functions whose masked code ("same code") is shared with another of the library's
+# functions, so the hash can't tell them apart: named by their exact instructions instead,
+# each only when the game has exactly one function with that code. The DSP library's mailbox
+# checks differ only in the register they read (the SDK's dsp.c: 0xCC005000, the CPU's mail to
+# the DSP, and 0xCC005004, the DSP's mail to the CPU), which the mask hides.
+EXACT = {
+    'DSPCheckMailToDSP': (0x3C60CC00, 0xA0035000, 0x54038FFE, 0x4E800020),     # (DSP_MAILBOX_IN_H >> 15)
+    'DSPCheckMailFromDSP': (0x3C60CC00, 0xA0035004, 0x54038FFE, 0x4E800020),   # (DSP_MAILBOX_OUT_H >> 15)
+}
+
+
+def _exact(g, have):
+    """{address: name} of EXACT's functions the game has once (and the hash didn't name)."""
+    hits = {}
+    for f in g.funcs:
+        n = (f['end'] - f['start']) // 4
+        for name, code in EXACT.items():
+            if n == len(code) and all(g.dol.read32(f['start'] + 4 * i) == w for i, w in enumerate(code)):
+                hits.setdefault(name, []).append(f['start'])
+    return {a[0]: name for name, a in hits.items() if len(a) == 1 and name not in have}
 
 
 def write_names(names, path):
