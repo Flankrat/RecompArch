@@ -236,13 +236,31 @@ def analyse(dol_path, funcs_path, names, report=None):
     return layers, other
 
 
-def ready_names(names, ready):
+# Libraries only the Wii has: a GameCube game's function named after one of them is a lookalike
+WII_ONLY = ('WPAD', '__WPAD', 'KPAD', 'WUD', '__WUD', 'WENC', 'NAND', '__NAND', 'SC', '__SC',
+            'IPC', '__IPC', 'IOS', 'ES_', '__ES')
+# The fewest instructions a function needs to be named here by its code alone. A name in
+# native_names.json reaches the runtime's overrides, which replace the game's function; a
+# short function's masked code (tools/sdk_find.py code_hash) is shared by many unrelated
+# ones. Star Fox Adventures' 800431a4, 7 instructions (interrupts off, read a small-data
+# word, interrupts back on), matched Brawl's WPADIsMotorEnabled; the runtime's override made
+# it return 0 and the game stopped drawing after its first 39 frames.
+MIN_WORDS = 16
+
+
+def ready_names(names, ready, sizes=None, console='gc'):
     """{name: address} of the named library functions of the ready layers (names given once: a
-    name the game has twice is left out, as the runtime overrides one address per name)."""
+    name the game has twice is left out, as the runtime overrides one address per name).
+    sizes: {address: instructions}; a function shorter than MIN_WORDS is left out. A GameCube
+    game (console 'gc') gets no name of a Wii-only library."""
     prefixes = tuple(p for name, pre, _ in LAYERS if name in ready for p in pre)
     seen, out = set(), {}
     for a, n in sorted(names.items()):
         if not n.startswith(prefixes):
+            continue
+        if console == 'gc' and n.startswith(WII_ONLY):
+            continue
+        if sizes is not None and sizes.get(a, 0) < MIN_WORDS:
             continue
         if n in seen:
             out.pop(n, None)

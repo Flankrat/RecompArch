@@ -143,7 +143,10 @@ def native_layers_for(r):
     ready = [l['name'] for l in layers if l['ready']]
     print(f'{r.game_id}: native layers ready: ' + (', '.join(ready) or 'none') +
           f' ({_short(r.out("native_layers.txt"))})')
-    names = native_layers.ready_names(libs, ready)
+    # (only functions big enough to be told apart by their code, and of libraries the
+    # console has: these names replace the game's functions with the runtime's)
+    sizes = {f['start']: (f['end'] - f['start']) // 4 for f in json.load(open(r.out('functions.json')))}
+    names = native_layers.ready_names(libs, ready, sizes, CONFIG.get('console', 'gc'))
     with open(r.out('native_names.json'), 'w') as fp:
         json.dump({n: a for n, a in sorted(names.items())}, fp, indent=0)
 
