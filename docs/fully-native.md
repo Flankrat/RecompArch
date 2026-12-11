@@ -78,8 +78,12 @@ module, or several sharing one place like Thousand-Year Door's areas) are in the
 with the addresses the interpreter ran inside them. Dec 10 2026: Thousand-Year Door 29 modules,
 Zero Gravity, Black Knight (`.rso`) and Super Paper Mario one each, all code in functions.
 
-Left to do: recompiled entries for return points reached by longjmp-like jumps (today interpreted by design,
-`tools/build_generated.py` `discovered_main`).
+Return points reached by longjmp-like jumps (a game's own context switch going on in the middle
+of a function) run recompiled too since 2edbdb1: each one the game was seen to reach is noted
+("return" in `recomp_discovered.txt`) and gets a continuation, the function's code entered at
+that instruction; the program runs it, then each caller's continuation up the call chain
+(`runtime/cpu/cpu.cpp` Cpu_RunFromReturnPoint). Star Wars: The Clone Wars, whose main thread
+used to run interpreted for the rest of the game, now interprets nothing.
 
 ## 2. Audio: recompile the DSP's programs
 
