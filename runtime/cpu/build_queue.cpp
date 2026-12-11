@@ -9,7 +9,9 @@
 #include "../install/releases.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
+#include "../platform/platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <format>
@@ -131,6 +133,45 @@ bool StartNext()
     }
     return false;
 }
+// The newest change time of the files in this folder (none: the oldest time there is)
+fs::file_time_type NewestIn(const fs::path& dir)
+{
+    fs::file_time_type newest = fs::file_time_type::min();
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec)) newest = std::max(newest, it->last_write_time(ec));
+    return newest;
+}
+
+// Why a built game needs building again for the settings it plays with ("" when it doesn't):
+// - code it loaded while playing that isn't built in (module_dump/<ID>/pending.txt, cpu.cpp
+//   SaveModuleDump; the launcher offers that build for the picked game too)
+// - Fully native on (set for it or globally): a library not built fully native
+//   (<library>.native, tools/build_game_code.py mark_native), or code the game ran that the
+//   library left out (recomp_discovered.txt changed after it was built: in the fully native
+//   mode that code stops the game until a build takes it in)
+// - Recompiled sound on (or fully native, which uses it): a sound program the game uploaded
+//   saved after the library was built (dsp_ucode/, audio/dsp_ucode_store.h), which the next
+//   build recompiles into the library; until then the game plays the built-in sound
+std::string BuildNeededForSettings(const GameInfo& game, const std::string& releaseId, const fs::path& data,
+                                   const fs::path& lib)
+{
+    std::error_code ec;
+    if (fs::exists(Platform_UserDir() / "module_dump" / releaseId / "pending.txt", ec))
+        return "Loaded code while playing that isn't built in yet";
+    Config c = GameFolder_SettingsOf(game);
+    fs::file_time_type built = fs::last_write_time(lib, ec);
+    if (ec) return {};
+    if (c.fullyNative)
+    {
+        if (!fs::exists(fs::path(lib.string() + ".native"), ec)) return "Fully native is on: not built fully native yet";
+        fs::file_time_type ran = fs::last_write_time(data / "recomp_discovered.txt", ec);
+        if (!ec && ran > built) return "Fully native is on: ran code that isn't built in yet";
+    }
+    if ((c.recompiledSound || c.fullyNative) && NewestIn(data / "dsp_ucode") > built)
+        return "Recompiled sound is on: has sound code that isn't built in yet";
+    return {};
+}
 }   // namespace
 
 std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& installs)
@@ -165,6 +206,13 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
         else if (GameBuild_RecipeOutdated(game))
         {
             item.reason = "Built by an older version";
+            item.mode = GameBuildMode::IfChanged;
+        }
+        // what playing it left for its next build, which the settings it plays with want in
+        // its code (BuildNeededForSettings): built again, only what changed is compiled
+        else if (std::string why = BuildNeededForSettings(game, id, data, fs::exists(lib, ec) ? lib : plain); !why.empty())
+        {
+            item.reason = why;
             item.mode = GameBuildMode::IfChanged;
         }
         else if (std::vector<std::string> want = GameDll_ExpectedStamp(game); !want.empty())

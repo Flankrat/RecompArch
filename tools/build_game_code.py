@@ -137,7 +137,8 @@ def main():
     if a.work:
         os.makedirs(a.work, exist_ok=True)
         env['RECOMP_WORK'] = os.path.abspath(a.work)
-    if a.native or fully_native_setting(a.work):
+    native = bool(a.native or fully_native_setting(a.work))
+    if native:
         env['RECOMP_NATIVE'] = '1'   # (tools/build_generated.py: coverage must be complete)
     make_recipe = False
     if a.work and not a.new_game and 'RECOMP_HUB_GAMES' not in env:
@@ -184,6 +185,8 @@ def main():
             return 1
         if unchanged(plan):
             write_verified(a.out, plan)
+            if not a.check:   # (a check only compares: the library stays as it was built)
+                mark_native(a.out, native)
             replace_text(a.status, "ok unchanged The game's code is the same as in its current build: nothing to compile\n")
             print(f'build_game_code: the code is the same ({plan["files"]} files): {a.out} stands for these sources '
                   f'({time.time() - t0:.0f} s)', flush=True)
@@ -205,6 +208,7 @@ def main():
             if not b.generate() or not b.compile():
                 return 1
     mark_dumps_used(env, work_root)
+    mark_native(a.out, native)
 
     replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s\n")
     print(f'build_game_code: done in {time.time() - t0:.0f} s', flush=True)
@@ -225,6 +229,18 @@ def fully_native_setting(work):
         if k.strip() == 'fully_native':
             return v.split(';')[0].strip().lower() in ('true', '1', 'yes', 'on')
     return False
+
+
+def mark_native(out, native):
+    """<library>.native: this library was built fully native (its coverage complete: a
+    --native build stops otherwise). The program's Build all offers a game whose Fully
+    native setting is on and whose library lacks it (runtime/cpu/build_queue.cpp); a build
+    without --native removes it, since that library may leave code out."""
+    path = out + '.native'
+    if native:
+        replace_text(path, 'built fully native\n')
+    elif os.path.exists(path):
+        os.remove(path)
 
 
 def unchanged(plan):

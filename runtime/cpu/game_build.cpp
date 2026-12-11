@@ -169,6 +169,11 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     for (const fs::path& m : mods) args.insert(args.end(), { "--mod", Utf8(m) });
     if (mode == GameBuildMode::Check) args.push_back("--check");
     else if (mode == GameBuildMode::IfChanged) args.push_back("--if-changed");
+    // the game's "Fully native (experimental)" setting, set for it or globally (the build
+    // script only sees the game's own config.ini, which holds just what differs for it): the
+    // build stops if code is left out, and marks the library built fully native
+    // (<library>.native, which Build all looks for: build_queue.cpp). A Check only compares.
+    if (mode != GameBuildMode::Check && GameFolder_SettingsOf(game).fullyNative) args.push_back("--native");
     // the hub: the build's own files go into the game's folder, games/<game>/build/
     if (GameFolder_PerGame()) args.insert(args.end(), { "--work", Utf8(WorkDir(game)) });
     // an experimental game: its recipe is made first, from its installed disc, into

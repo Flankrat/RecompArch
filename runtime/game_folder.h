@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include "config.h"
 // Where each game's own things live. The hub (a program with several games, RecompArch.exe)
 // keeps everything of one game in a folder of its own:
 //   games/<folder>/   game/<release ID>/  the installed disc(s)
@@ -36,6 +37,10 @@ std::filesystem::path GameFolder_InstallDir(const std::string& gameId, const std
 // settings) with the game's own config.ini on top, which holds only what differs for that game
 // (config.h Config_UseLayered). Called whenever a game is picked.
 void GameFolder_UseSettings(const GameInfo& game);
+// A game's settings as it would play with them (the global settings with its own config.ini on
+// top), without making them the ones in use: what its build needs to know (fully native,
+// recompiled sound). The one-game program: the settings in use.
+Config GameFolder_SettingsOf(const GameInfo& game);
 // Remembers the game folder last played in the hub's own config.ini (the hub only; a
 // one-game program keeps it in its config.ini, Config::dataDir)
 void GameFolder_RememberLast(const std::string& dataDir);

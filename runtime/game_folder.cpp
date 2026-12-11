@@ -8,6 +8,8 @@
 #include "platform/platform.h"
 
 #include <algorithm>
+#include <fstream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -58,6 +60,21 @@ void GameFolder_UseSettings(const GameInfo& game)
     // the hub's config.ini holds the global settings, the game's only what differs for it
     // (config.h Config_UseLayered, as Dolphin's global and per-game settings)
     Config_UseLayered((Platform_UserDir() / "config.ini").string(), cfg.string());
+}
+
+Config GameFolder_SettingsOf(const GameInfo& game)
+{
+    if (!GameFolder_PerGame()) return g_config;
+    // (Config_Global: the hub's config.ini, also while another game's settings are in use)
+    Config c = Config_Global();
+    std::ifstream f(GameFolder_Of(game) / "config.ini", std::ios::binary);
+    if (f)
+    {
+        std::ostringstream text;
+        text << f.rdbuf();
+        Config_ParseText(text.str(), c);   // (only what differs for this game is in it)
+    }
+    return c;
 }
 
 void GameFolder_RememberLast(const std::string& dataDir)
