@@ -13,6 +13,9 @@
 #include "../config.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <thread>
 #include <deque>
 #include <vector>
 
@@ -36,8 +39,11 @@ static int s_evtDspInt = -1;
 static int s_evtAIDma = -1;
 static int s_evtAramDma = -1;
 
+static void TakeThreadIrq();
+
 static void UpdateInterrupts()
 {
+    TakeThreadIrq();   // (an interrupt the DSP's thread raised: in s_control first)
     bool any = ((s_control & CTL_AID) && (s_control & CTL_AID_MASK)) ||
                ((s_control & CTL_ARAM) && (s_control & CTL_ARAM_MASK)) ||
                ((s_control & CTL_DSP) && (s_control & CTL_DSP_MASK));
@@ -57,7 +63,32 @@ static void GenerateDSPInterrupt(uint64_t delayTicks = 0)
     }
 }
 
-void DSP_RaiseInterrupt() { GenerateDSPInterrupt(0); }
+// The DSP's own thread (LleThread) raising an interrupt: s_control is the CPU thread's, so the
+// thread only notes it and wakes the CPU, whose interrupt check runs the scheduler's poll hooks
+// (Sched_RunDue), where TakeThreadIrq puts it in s_control and asserts it, as
+// GenerateDSPInterrupt would have at once
+static thread_local bool t_onLleThread = false;
+static std::atomic<bool> s_lleThreadIrq{ false };
+void DSP_RaiseInterrupt()
+{
+    if (t_onLleThread)
+    {
+        s_lleThreadIrq.store(true, std::memory_order_release);
+        g_ppcIrqPending = 1;
+        Sched_WakeIdle();
+        return;
+    }
+    GenerateDSPInterrupt(0);
+}
+
+static void TakeThreadIrq()
+{
+    if (s_lleThreadIrq.load(std::memory_order_relaxed) && s_lleThreadIrq.exchange(false, std::memory_order_acquire))
+    {
+        s_control |= CTL_DSP;
+        UpdateInterrupts();
+    }
+}
 
 // For the hang watchdog (kernel/crash.cpp): the DSP's control register, whether it is
 // halted, and the mails waiting for the CPU (a game's handler that waits for a mail which
@@ -163,6 +194,79 @@ static uint64_t LleEventTicks()
 // each, its lateness taken off the next slice
 static const bool s_lleEager = getenv("RECOMP_DSP_EAGER") != nullptr;
 
+// The DSP on a thread of its own (Dolphin's "DSP LLE on thread"): the lazy event hands the
+// slice it owes the DSP to that thread (LleRun) and the game goes on, instead of running it on
+// the game's thread first. Its time is the same guest time, given in the same slices; only
+// where it runs changes, so on a host with cores to spare (phones have 8) the DSP's cost
+// leaves the game's thread. Everything else the CPU thread does with the DSP (its mailboxes,
+// its control register, catching it up before the audio interface reads a buffer, running it
+// ahead while the CPU polls a mailbox, parking it) waits for the slice under way to end first
+// (LleJoin), so the DSP's state is only ever touched by one thread at a time; what they share
+// while it runs is what the hardware shares, main memory and ARAM. An interrupt the DSP raises
+// goes through DSP_RaiseInterrupt above. On by default with 3 or more host cores;
+// RECOMP_DSP_THREAD=0 / 1 turns it off / on (test aid).
+static bool s_lleThreaded = false;
+static std::atomic<int> s_lleJob{ 0 };   // CPU cycles of the slice handed to the thread; 0: idle
+static std::atomic<bool> s_lleQuit{ false };
+
+static void LleThread()
+{
+    t_onLleThread = true;
+    for (;;)
+    {
+        s_lleJob.wait(0, std::memory_order_acquire);
+        if (s_lleQuit.load()) return;
+        const int cycles = s_lleJob.load(std::memory_order_acquire);
+        if (cycles > 0) DSPLLE_Update(cycles);
+        s_lleJob.store(0, std::memory_order_release);
+        s_lleJob.notify_all();
+    }
+}
+
+// The slice under way on the DSP's thread ended (and the interrupt it raised is in s_control)
+static void LleJoin()
+{
+    if (!s_lleThreaded) return;
+    for (int spin = 0; spin < 2000 && s_lleJob.load(std::memory_order_acquire) != 0; spin++) {}
+    while (int v = s_lleJob.load(std::memory_order_acquire)) s_lleJob.wait(v, std::memory_order_acquire);
+    TakeThreadIrq();
+}
+
+// Runs the DSP for these CPU cycles: on its thread (returns at once), or here
+static void LleRun(int cpuCycles)
+{
+    if (!s_lleThreaded)
+    {
+        DSPLLE_Update(cpuCycles);
+        return;
+    }
+    LleJoin();
+    s_lleJob.store(cpuCycles, std::memory_order_release);
+    s_lleJob.notify_one();
+}
+
+static void LleStopThread()
+{
+    if (!s_lleThreaded) return;
+    LleJoin();
+    s_lleThreaded = false;
+    s_lleQuit.store(true);
+    s_lleJob.store(-1);
+    s_lleJob.notify_one();
+}
+
+static void LleStartThread()
+{
+    const char* env = getenv("RECOMP_DSP_THREAD");
+    s_lleThreaded = env ? env[0] == '1' : std::thread::hardware_concurrency() >= 3;
+    if (s_lleEager) s_lleThreaded = false;   // (the test aid's old timing: on the CPU's thread)
+    if (!s_lleThreaded) return;
+    std::thread(LleThread).detach();
+    std::atexit(LleStopThread);   // (before the DSP's state goes away at exit)
+    Sched_AddPollHook(TakeThreadIrq);
+    LOG_INFO("DSP: runs on a thread of its own");
+}
+
 // Parked: the DSP is waiting for the CPU (DSPLLE_Waiting: in an idle loop polling a mailbox, or
 // halted), so the lazy event isn't scheduled and a CPU polling the DSP's mailbox doesn't run it
 // or read the clock. Its AX/Zelda microcode spends most of each 5 ms audio frame so, waiting
@@ -195,15 +299,23 @@ static void LleEvent(uint64_t, int64_t lateTicks)
         Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
         return;
     }
+    // (with the DSP's thread the last slice ended first; parking looks at where it left the
+    // DSP, so a DSP that ended its slice waiting for the CPU isn't given another)
+    LleJoin();
+    if (s_lleThreaded && !s_lleNoPark && DSPLLE_Waiting())
+    {
+        s_lleParked = true;   // (LleWake schedules it again)
+        return;
+    }
     LleAccrue();
     if (s_lleSlice > 0)   // (not while it is ahead of the guest's time: LleMailSlice)
     {
-        DSPLLE_Update((int)s_lleSlice);   // everything it is owed
+        LleRun((int)s_lleSlice);   // everything it is owed
         s_lleSlice %= 6;
     }
-    if (!s_lleNoPark && DSPLLE_Waiting())
+    if (!s_lleThreaded && !s_lleNoPark && DSPLLE_Waiting())
     {
-        s_lleParked = true;   // (LleWake schedules it again)
+        s_lleParked = true;
         return;
     }
     Sched_ScheduleIn(s_evtLle, LleEventTicks());
@@ -214,6 +326,7 @@ static void LleEvent(uint64_t, int64_t lateTicks)
 static void LleCatchUp()
 {
     if (s_lle != 1 || s_lleEager || s_lleParked) return;
+    LleJoin();
     LleAccrue();
     if (s_lleSlice > 0)
     {
@@ -235,6 +348,7 @@ static bool Lle()
     s_lle = want && DSPLLE_Init(!g_isGameCube);
     if (s_lle)
     {
+        LleStartThread();
         s_lleSlice = kLleUpdateCycles;
         s_lleTb = Timebase_Now();
         Sched_ScheduleIn(s_evtLle, s_lleEager ? kLleUpdateCycles / 12 : LleEventTicks());
@@ -256,6 +370,7 @@ static constexpr int64_t kLleAheadPiece = 600;    // (100 DSP cycles)
 static void LleMailSlice(bool dspMailbox)
 {
     if (s_lleParked) return;   // (waiting for the CPU: reading a mailbox's high half changes nothing)
+    LleJoin();
     if (!s_lleEager) LleAccrue();
     if (s_lleSlice > kLleMailSlice)
     {
@@ -549,6 +664,8 @@ uint16_t DSP_Read16(uint32_t off)
     // the DSP at the instruction level: its mailboxes and control bits (Dolphin's HW/DSP.cpp
     // mail and control MMIOs with DSPLLE)
     if (off <= 0x0A && Lle())
+    {
+        LleJoin();   // (the DSP's thread done with its slice: its mailboxes and control are as it left them)
         switch (off)
         {
         case 0x00: LleMailSlice(false); return DSPLLE_ReadMailHigh(true);
@@ -558,6 +675,7 @@ uint16_t DSP_Read16(uint32_t off)
         case 0x0A: return (s_control & ~kLleControlMask) | (DSPLLE_ReadControl() & kLleControlMask);
         default: break;
         }
+    }
     switch (off)
     {
     case 0x00: return (uint16_t)(s_cpuMailbox >> 16);
@@ -594,6 +712,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
     // interrupt bits and masks are the interface's, as below
     if ((off == 0x00 || off == 0x02 || off == 0x0A) && Lle())
     {
+        LleJoin();   // (the DSP's thread done with its slice first)
         LleWake();   // (the CPU acted: a parked DSP goes on)
         if (off == 0x00) DSPLLE_WriteMailHigh(v);
         else if (off == 0x02) DSPLLE_WriteMailLow(v);
