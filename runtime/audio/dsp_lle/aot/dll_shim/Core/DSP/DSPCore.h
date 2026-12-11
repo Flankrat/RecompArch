@@ -13,15 +13,29 @@ namespace DSP
 {
 struct SDSP
 {
+    // The registers and the pc are copies, written back when the run or step ends (the
+    // destructor): a register held in the program's state through a pointer had to be loaded
+    // again after every 16-bit store, the pc's at every instruction and every DRAM write
+    // included (any u16 store may alias a u16 reached through a pointer), so each instruction
+    // read and wrote the DSP's state in memory. Nothing outside the handlers reads them while a
+    // run goes on: the hardware registers' functions (read_ifx/write_ifx) work on the
+    // program's SDSP, not on these.
     explicit SDSP(Aot::View& view)
         : v(view), r(*view.r), pc(*view.pc), control_reg(*view.control_reg), reg_stack_ptrs(view.reg_stack_ptrs),
           reg_stacks(view.reg_stacks), iram(view.iram), dram(view.dram), irom(view.irom), coef(view.coef)
     {
     }
+    ~SDSP()
+    {
+        *v.r = r;
+        *v.pc = pc;
+    }
+    SDSP(const SDSP&) = delete;
+    SDSP& operator=(const SDSP&) = delete;
 
     Aot::View& v;
-    DSP_Regs& r;
-    u16& pc;
+    DSP_Regs r;
+    u16 pc;
     u16& control_reg;
     u8* reg_stack_ptrs;
     u16 (*reg_stacks)[DSP_STACK_DEPTH];
