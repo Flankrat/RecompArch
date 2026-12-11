@@ -515,1650 +515,1664 @@ dispatch:
 L0000:
   if (done >= budget) AOT_RET();
   s.pc = 0x8001; AOT_INL I.lri(0x0092);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8002 && s.pc < end) goto L0002;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0001:
   if (done >= budget) AOT_RET();
   s.pc = 0x8002; AOT_INL I.sr(0x00ff);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8003 && s.pc < end) goto L0003;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0002:
   if (done >= budget) AOT_RET();
   s.pc = 0x8003; AOT_INL I.lri(0x0093);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8004 && s.pc < end) goto L0004;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0003:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8004; AOT_INL I.lrs(0x2000);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8004 && s.pc < end) goto L0004;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0004:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8005; AOT_INL I.si(0x16fc);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8006 && s.pc < end) goto L0006;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0005:
   if (done >= budget) AOT_RET();
   s.pc = 0x8006; AOT_INL I.l(0x8071); AOT_INL I.nx(0x8071); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8006 && s.pc < end) goto L0006;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0006:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8007; AOT_INL I.si(0x16fd);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8008 && s.pc < end) goto L0008;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0007:
   if (done >= budget) AOT_RET();
   s.pc = 0x8008; AOT_INL I.ldnm(0xfeed); AOT_INL I.movpz(0xfeed); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8008 && s.pc < end) goto L0008;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0008:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8009; AOT_INL I.nop_ext(0x8900); AOT_INL I.clr(0x8900); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8009; AOT_INL I.clr(0x8900);
   done++;
   if (s.pc == 0x8009 && s.pc < end) goto L0009;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0009:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x800a; AOT_INL I.nop_ext(0x8100); AOT_INL I.clr(0x8100); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x800a; AOT_INL I.clr(0x8100);
   done++;
   if (s.pc == 0x800a && s.pc < end) goto L000a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L000a:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x800b; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x800c && s.pc < end) goto L000c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L000b:
   if (done >= budget) AOT_RET();
   s.pc = 0x800c; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x800c && s.pc < end) goto L000c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L000c:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x800d; AOT_INL I.lr(0x00df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x800e && s.pc < end) goto L000e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L000d:
   if (done >= budget) AOT_RET();
   s.pc = 0x800e; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x800e && s.pc < end) goto L000e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L000e:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x800f; AOT_INL I.lri(0x009e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8010 && s.pc < end) goto L0010;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L000f:
   if (done >= budget) AOT_RET();
-  s.pc = 0x8010; AOT_INL I.nop_ext(0xa001); AOT_INL I.mulx(0xa001); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8010; AOT_INL I.mulx(0xa001);
   done++;
   if (s.pc == 0x8010 && s.pc < end) goto L0010;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0010:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8011; AOT_INL I.nop_ext(0x8200); AOT_INL I.cmp(0x8200); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8011; AOT_INL I.cmp(0x8200);
   done++;
   if (s.pc == 0x8011 && s.pc < end) goto L0011;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0011:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8012; AOT_INL I.jcc(0x0294);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8013 && s.pc < end) goto L0013;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0012:
   if (done >= budget) AOT_RET();
   s.pc = 0x8013; AOT_INL I.mv(0x801b); AOT_INL I.nx(0x801b); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8013 && s.pc < end) goto L0013;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0013:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8014; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8015 && s.pc < end) goto L0015;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0014:
   if (done >= budget) AOT_RET();
   s.pc = 0x8015; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8015 && s.pc < end) goto L0015;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0015:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8016; AOT_INL I.lr(0x00c4);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8017 && s.pc < end) goto L0017;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0016:
   if (done >= budget) AOT_RET();
   s.pc = 0x8017; AOT_INL I.ldnm(0xfffe); AOT_INL I.movpz(0xfffe); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8017 && s.pc < end) goto L0017;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0017:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8018; AOT_INL I.lr(0x00c5);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8019 && s.pc < end) goto L0019;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0018:
   if (done >= budget) AOT_RET();
   s.pc = 0x8019; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8019 && s.pc < end) goto L0019;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0019:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x801a; AOT_INL I.jcc(0x029f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x801b && s.pc < end) goto L001b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L001a:
   if (done >= budget) AOT_RET();
   s.pc = 0x801b; AOT_INL I.ir(0x8008); AOT_INL I.nx(0x8008); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x801b && s.pc < end) goto L001b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L001b:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x801c; AOT_INL I.lri(0x009e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x801d && s.pc < end) goto L001d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L001c:
   if (done >= budget) AOT_RET();
-  s.pc = 0x801d; AOT_INL I.nop_ext(0xc002); AOT_INL I.mulc(0xc002); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x801d; AOT_INL I.mulc(0xc002);
   done++;
   if (s.pc == 0x801d && s.pc < end) goto L001d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L001d:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x801e; AOT_INL I.nop_ext(0x8200); AOT_INL I.cmp(0x8200); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x801e; AOT_INL I.cmp(0x8200);
   done++;
   if (s.pc == 0x801e && s.pc < end) goto L001e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L001e:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x801f; AOT_INL I.jcc(0x0294);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8020 && s.pc < end) goto L0020;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L001f:
   if (done >= budget) AOT_RET();
   s.pc = 0x8020; AOT_INL I.sn(0x8026); AOT_INL I.nx(0x8026); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8020 && s.pc < end) goto L0020;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0020:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8021; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8022 && s.pc < end) goto L0022;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0021:
   if (done >= budget) AOT_RET();
   s.pc = 0x8022; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8022 && s.pc < end) goto L0022;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0022:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8023; AOT_INL I.lr(0x00c6);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8024 && s.pc < end) goto L0024;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0023:
   if (done >= budget) AOT_RET();
   s.pc = 0x8024; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8024 && s.pc < end) goto L0024;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0024:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8025; AOT_INL I.jcc(0x029f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8026 && s.pc < end) goto L0026;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0025:
   if (done >= budget) AOT_RET();
   s.pc = 0x8026; AOT_INL I.ir(0x8008); AOT_INL I.nx(0x8008); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8026 && s.pc < end) goto L0026;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0026:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8027; AOT_INL I.lri(0x009e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8028 && s.pc < end) goto L0028;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0027:
   if (done >= budget) AOT_RET();
-  s.pc = 0x8028; AOT_INL I.nop_ext(0xa002); AOT_INL I.mulx(0xa002); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8028; AOT_INL I.mulx(0xa002);
   done++;
   if (s.pc == 0x8028 && s.pc < end) goto L0028;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0028:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8029; AOT_INL I.nop_ext(0x8200); AOT_INL I.cmp(0x8200); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8029; AOT_INL I.cmp(0x8200);
   done++;
   if (s.pc == 0x8029 && s.pc < end) goto L0029;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0029:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x802a; AOT_INL I.jcc(0x0294);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x802b && s.pc < end) goto L002b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L002a:
   if (done >= budget) AOT_RET();
   s.pc = 0x802b; AOT_INL I.s(0x8031); AOT_INL I.nx(0x8031); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x802b && s.pc < end) goto L002b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L002b:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x802c; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x802d && s.pc < end) goto L002d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L002c:
   if (done >= budget) AOT_RET();
   s.pc = 0x802d; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x802d && s.pc < end) goto L002d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L002d:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x802e; AOT_INL I.lr(0x00c7);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x802f && s.pc < end) goto L002f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L002e:
   if (done >= budget) AOT_RET();
   s.pc = 0x802f; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x802f && s.pc < end) goto L002f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L002f:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8030; AOT_INL I.jcc(0x029f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8031 && s.pc < end) goto L0031;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0030:
   if (done >= budget) AOT_RET();
   s.pc = 0x8031; AOT_INL I.ir(0x8008); AOT_INL I.nx(0x8008); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8031 && s.pc < end) goto L0031;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0031:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8032; AOT_INL I.lri(0x009e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8033 && s.pc < end) goto L0033;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0032:
   if (done >= budget) AOT_RET();
-  s.pc = 0x8033; AOT_INL I.nop_ext(0xb002); AOT_INL I.mulx(0xb002); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8033; AOT_INL I.mulx(0xb002);
   done++;
   if (s.pc == 0x8033 && s.pc < end) goto L0033;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0033:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8034; AOT_INL I.nop_ext(0x8200); AOT_INL I.cmp(0x8200); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8034; AOT_INL I.cmp(0x8200);
   done++;
   if (s.pc == 0x8034 && s.pc < end) goto L0034;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0034:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8035; AOT_INL I.jcc(0x0294);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8036 && s.pc < end) goto L0036;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0035:
   if (done >= budget) AOT_RET();
   s.pc = 0x8036; AOT_INL I.sn(0x803c); AOT_INL I.nx(0x803c); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8036 && s.pc < end) goto L0036;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0036:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8037; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8038 && s.pc < end) goto L0038;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0037:
   if (done >= budget) AOT_RET();
   s.pc = 0x8038; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8038 && s.pc < end) goto L0038;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0038:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8039; AOT_INL I.lr(0x00d8);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x803a && s.pc < end) goto L003a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0039:
   if (done >= budget) AOT_RET();
   s.pc = 0x803a; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x803a && s.pc < end) goto L003a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L003a:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x803b; AOT_INL I.jcc(0x029f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x803c && s.pc < end) goto L003c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L003b:
   if (done >= budget) AOT_RET();
   s.pc = 0x803c; AOT_INL I.ir(0x8008); AOT_INL I.nx(0x8008); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x803c && s.pc < end) goto L003c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L003c:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x803d; AOT_INL I.lri(0x009e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x803e && s.pc < end) goto L003e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L003d:
   if (done >= budget) AOT_RET();
-  s.pc = 0x803e; AOT_INL I.nop_ext(0xd001); AOT_INL I.mulc(0xd001); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x803e; AOT_INL I.mulc(0xd001);
   done++;
   if (s.pc == 0x803e && s.pc < end) goto L003e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L003e:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x803f; AOT_INL I.nop_ext(0x8200); AOT_INL I.cmp(0x8200); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x803f; AOT_INL I.cmp(0x8200);
   done++;
   if (s.pc == 0x803f && s.pc < end) goto L003f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L003f:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8040; AOT_INL I.jcc(0x0294);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8041 && s.pc < end) goto L0041;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0040:
   if (done >= budget) AOT_RET();
   s.pc = 0x8041; AOT_INL I.ir(0x8008); AOT_INL I.nx(0x8008); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8041 && s.pc < end) goto L0041;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0041:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8042; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8043 && s.pc < end) goto L0043;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0042:
   if (done >= budget) AOT_RET();
   s.pc = 0x8043; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8043 && s.pc < end) goto L0043;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0043:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8044; AOT_INL I.lr(0x00c0);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8045 && s.pc < end) goto L0045;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0044:
   if (done >= budget) AOT_RET();
   s.pc = 0x8045; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8045 && s.pc < end) goto L0045;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0045:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8046; AOT_INL I.jcc(0x029f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8047 && s.pc < end) goto L0047;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0046:
   if (done >= budget) AOT_RET();
   s.pc = 0x8047; AOT_INL I.ldm(0x80c8); AOT_INL I.nx(0x80c8); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8047 && s.pc < end) goto L0047;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0047:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8048; AOT_INL I.lrs(0x26c9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8048 && s.pc < end) goto L0048;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0048:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8049; AOT_INL I.andcf(0x02c0);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x804a && s.pc < end) goto L004a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0049:
   if (done >= budget) AOT_RET();
   s.pc = 0x804a; AOT_INL I.dar(0x0004);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x804a && s.pc < end) goto L004a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L004a:
   if (done >= budget) AOT_RET();
   s.pc = 0x804b; AOT_INL I.jcc(0x029d);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x804c && s.pc < end) goto L004c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L004b:
   if (done >= budget) AOT_RET();
   s.pc = 0x804c; AOT_INL I.ln(0x8047); AOT_INL I.nx(0x8047); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x804c && s.pc < end) goto L004c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L004c:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x804d; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x804d) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0078:
   if (done >= budget) AOT_RET();
   s.pc = 0x8079; AOT_INL I.lrs(0x26fe);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8079 && s.pc < end) goto L0079;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0079:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x807a; AOT_INL I.andcf(0x02c0);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x807b && s.pc < end) goto L007b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L007a:
   if (done >= budget) AOT_RET();
-  s.pc = 0x807b; AOT_INL I.nop_ext(0x8000); AOT_INL I.nx(0x8000); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x807b; AOT_INL I.nx(0x8000);
   done++;
   if (s.pc == 0x807b && s.pc < end) goto L007b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L007b:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x807c; AOT_INL I.jcc(0x029c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x807d && s.pc < end) goto L007d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L007c:
   if (done >= budget) AOT_RET();
   s.pc = 0x807d; AOT_INL I.l(0x8078); AOT_INL I.nx(0x8078); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x807d && s.pc < end) goto L007d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L007d:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x807e; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x807e && s.pc < end) goto L007e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L007e:
   if (done >= budget) AOT_RET();
   s.pc = 0x807f; AOT_INL I.lrs(0x26fc);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x807f && s.pc < end) goto L007f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L007f:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8080; AOT_INL I.andcf(0x02c0);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8081 && s.pc < end) goto L0081;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0080:
   if (done >= budget) AOT_RET();
-  s.pc = 0x8081; AOT_INL I.nop_ext(0x8000); AOT_INL I.nx(0x8000); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8081; AOT_INL I.nx(0x8000);
   done++;
   if (s.pc == 0x8081 && s.pc < end) goto L0081;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0081:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8082; AOT_INL I.jcc(0x029d);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8083 && s.pc < end) goto L0083;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0082:
   if (done >= budget) AOT_RET();
   s.pc = 0x8083; AOT_INL I.ln(0x807e); AOT_INL I.nx(0x807e); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8083 && s.pc < end) goto L0083;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0083:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8084; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x8084) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L008b:
   if (done >= budget) AOT_RET();
   s.pc = 0x808c; AOT_INL I.sr(0x00fa);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x808d && s.pc < end) goto L008d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L008c:
   if (done >= budget) AOT_RET();
   s.pc = 0x808d; AOT_INL I.ldnm(0xffce); AOT_INL I.movpz(0xffce); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x808d && s.pc < end) goto L008d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L008d:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x808e; AOT_INL I.sr(0x00f8);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x808f && s.pc < end) goto L008f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L008e:
   if (done >= budget) AOT_RET();
   s.pc = 0x808f; AOT_INL I.ldaxnm(0xffcf); AOT_INL I.movpz(0xffcf); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x808f && s.pc < end) goto L008f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L008f:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8090; AOT_INL I.si(0x16c9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8091 && s.pc < end) goto L0091;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0090:
   if (done >= budget) AOT_RET();
   s.pc = 0x8091; AOT_INL I.nop(0x0001);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8091 && s.pc < end) goto L0091;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0091:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8092; AOT_INL I.sr(0x00fb);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8093 && s.pc < end) goto L0093;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0092:
   if (done >= budget) AOT_RET();
   s.pc = 0x8093; AOT_INL I.ldnm(0xffcd); AOT_INL I.movpz(0xffcd); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8093 && s.pc < end) goto L0093;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0093:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8094; AOT_INL I.sr(0x00f9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8095 && s.pc < end) goto L0095;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0094:
   if (done >= budget) AOT_RET();
   s.pc = 0x8095; AOT_INL I.ldaxm(0xffcb); AOT_INL I.movpz(0xffcb); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8095 && s.pc < end) goto L0095;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0095:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8096; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8097 && s.pc < end) goto L0097;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0096:
   if (done >= budget) AOT_RET();
   s.pc = 0x8097; AOT_INL I.ln(0x8047); AOT_INL I.nx(0x8047); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8097 && s.pc < end) goto L0097;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0097:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8098; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x8098) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00b5:
   if (done >= budget) AOT_RET();
-  s.pc = 0x80b6; AOT_INL I.nop_ext(0x8e00); AOT_INL I.srbith(0x8e00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x80b6; AOT_INL I.srbith(0x8e00);
   done++;
   if (s.pc == 0x80b6 && s.pc < end) goto L00b6;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00b6:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x80b7; AOT_INL I.nop_ext(0x8100); AOT_INL I.clr(0x8100); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x80b7; AOT_INL I.clr(0x8100);
   done++;
   if (s.pc == 0x80b7 && s.pc < end) goto L00b7;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00b7:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80b8; AOT_INL I.mrr(0x1fd9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80b8 && s.pc < end) goto L00b8;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00b8:
   if (done >= budget) AOT_RET();
   s.pc = 0x80b9; AOT_INL I.andi(0x0240);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ba && s.pc < end) goto L00ba;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00b9:
   if (done >= budget) AOT_RET();
   s.pc = 0x80ba; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ba && s.pc < end) goto L00ba;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ba:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80bb; AOT_INL I.jcc(0x0295);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80bc && s.pc < end) goto L00bc;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00bb:
   if (done >= budget) AOT_RET();
   s.pc = 0x80bc; AOT_INL I.ldm(0x80c8); AOT_INL I.nx(0x80c8); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80bc && s.pc < end) goto L00bc;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00bc:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80bd; AOT_INL I.lris(0x0e00);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80bd && s.pc < end) goto L00bd;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00bd:
   if (done >= budget) AOT_RET();
   s.pc = 0x80be; AOT_INL I.srs(0x2ec9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80be && s.pc < end) goto L00be;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00be:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80bf; AOT_INL I.sr(0x00fa);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c0 && s.pc < end) goto L00c0;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00bf:
   if (done >= budget) AOT_RET();
   s.pc = 0x80c0; AOT_INL I.ldnm(0xffce); AOT_INL I.movpz(0xffce); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c0 && s.pc < end) goto L00c0;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c0:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80c1; AOT_INL I.sr(0x00f8);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c2 && s.pc < end) goto L00c2;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c1:
   if (done >= budget) AOT_RET();
   s.pc = 0x80c2; AOT_INL I.ldaxnm(0xffcf); AOT_INL I.movpz(0xffcf); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c2 && s.pc < end) goto L00c2;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c2:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80c3; AOT_INL I.sr(0x00fb);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c4 && s.pc < end) goto L00c4;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c3:
   if (done >= budget) AOT_RET();
   s.pc = 0x80c4; AOT_INL I.ldnm(0xffcd); AOT_INL I.movpz(0xffcd); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c4 && s.pc < end) goto L00c4;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c4:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80c5; AOT_INL I.sr(0x00f9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c6 && s.pc < end) goto L00c6;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c5:
   if (done >= budget) AOT_RET();
   s.pc = 0x80c6; AOT_INL I.ldaxm(0xffcb); AOT_INL I.movpz(0xffcb); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c6 && s.pc < end) goto L00c6;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c6:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80c7; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c8 && s.pc < end) goto L00c8;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c7:
   if (done >= budget) AOT_RET();
   s.pc = 0x80c8; AOT_INL I.ln(0x8047); AOT_INL I.nx(0x8047); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c8 && s.pc < end) goto L00c8;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c8:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80c9; AOT_INL I.mrr(0x1fc7);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80c9 && s.pc < end) goto L00c9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00c9:
   if (done >= budget) AOT_RET();
   s.pc = 0x80ca; AOT_INL I.andi(0x0240);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80cb && s.pc < end) goto L00cb;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ca:
   if (done >= budget) AOT_RET();
   s.pc = 0x80cb; AOT_INL I.ldaxnm(0xffff); AOT_INL I.movpz(0xffff); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80cb && s.pc < end) goto L00cb;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00cb:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80cc; AOT_INL I.jcc(0x0295);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80cd && s.pc < end) goto L00cd;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00cc:
   if (done >= budget) AOT_RET();
   s.pc = 0x80cd; AOT_INL I.ldm(0x80d9); AOT_INL I.nx(0x80d9); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80cd && s.pc < end) goto L00cd;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00cd:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80ce; AOT_INL I.lris(0x0e02);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ce && s.pc < end) goto L00ce;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ce:
   if (done >= budget) AOT_RET();
   s.pc = 0x80cf; AOT_INL I.srs(0x2ec9);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80cf && s.pc < end) goto L00cf;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00cf:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80d0; AOT_INL I.sr(0x00e4);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d1 && s.pc < end) goto L00d1;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d0:
   if (done >= budget) AOT_RET();
   s.pc = 0x80d1; AOT_INL I.ldnm(0xffce); AOT_INL I.movpz(0xffce); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d1 && s.pc < end) goto L00d1;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d1:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80d2; AOT_INL I.sr(0x00e5);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d3 && s.pc < end) goto L00d3;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d2:
   if (done >= budget) AOT_RET();
   s.pc = 0x80d3; AOT_INL I.ldaxnm(0xffcf); AOT_INL I.movpz(0xffcf); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d3 && s.pc < end) goto L00d3;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d3:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80d4; AOT_INL I.sr(0x00e6);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d5 && s.pc < end) goto L00d5;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d4:
   if (done >= budget) AOT_RET();
   s.pc = 0x80d5; AOT_INL I.ldnm(0xffcd); AOT_INL I.movpz(0xffcd); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d5 && s.pc < end) goto L00d5;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d5:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80d6; AOT_INL I.sr(0x00e7);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d7 && s.pc < end) goto L00d7;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d6:
   if (done >= budget) AOT_RET();
   s.pc = 0x80d7; AOT_INL I.ldaxm(0xffcb); AOT_INL I.movpz(0xffcb); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d7 && s.pc < end) goto L00d7;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d7:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80d8; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d9 && s.pc < end) goto L00d9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d8:
   if (done >= budget) AOT_RET();
   s.pc = 0x80d9; AOT_INL I.ln(0x8047); AOT_INL I.nx(0x8047); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80d9 && s.pc < end) goto L00d9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00d9:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x80da; AOT_INL I.nop_ext(0x8900); AOT_INL I.clr(0x8900); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x80da; AOT_INL I.clr(0x8900);
   done++;
   if (s.pc == 0x80da && s.pc < end) goto L00da;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00da:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80db; AOT_INL I.lr(0x00df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80dc && s.pc < end) goto L00dc;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00db:
   if (done >= budget) AOT_RET();
   s.pc = 0x80dc; AOT_INL I.ldaxm(0xffcb); AOT_INL I.movpz(0xffcb); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80dc && s.pc < end) goto L00dc;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00dc:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80dd; AOT_INL I.jmprcc(0x170f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x80dd) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00e7:
   if (done >= budget) AOT_RET();
   s.pc = 0x80e8; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80e9 && s.pc < end) goto L00e9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00e8:
   if (done >= budget) AOT_RET();
   s.pc = 0x80e9; AOT_INL I.ldm(0x81f9); AOT_INL I.clr(0x81f9); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80e9 && s.pc < end) goto L00e9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00e9:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80ea; AOT_INL I.mrr(0x1c04);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ea && s.pc < end) goto L00ea;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ea:
   if (done >= budget) AOT_RET();
   s.pc = 0x80eb; AOT_INL I.mrr(0x1c45);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80eb && s.pc < end) goto L00eb;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00eb:
   if (done >= budget) AOT_RET();
   s.pc = 0x80ec; AOT_INL I.mrr(0x1c65);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ec && s.pc < end) goto L00ec;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ec:
   if (done >= budget) AOT_RET();
   s.pc = 0x80ed; AOT_INL I.mrr(0x1c98);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ed && s.pc < end) goto L00ed;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ed:
   if (done >= budget) AOT_RET();
   s.pc = 0x80ee; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ef && s.pc < end) goto L00ef;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ee:
   if (done >= budget) AOT_RET();
   s.pc = 0x80ef; AOT_INL I.ldm(0x81f9); AOT_INL I.clr(0x81f9); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80ef && s.pc < end) goto L00ef;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00ef:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x80f0; AOT_INL I.mrr(0x1f78);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80f0 && s.pc < end) goto L00f0;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00f0:
   if (done >= budget) AOT_RET();
   s.pc = 0x80f1; AOT_INL I.mrr(0x1f04);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x80f1 && s.pc < end) goto L00f1;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L00f1:
   if (done >= budget) AOT_RET();
   s.pc = 0x80f2; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x80f2) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01f4:
   if (done >= budget) AOT_RET();
   s.pc = 0x81f5; AOT_INL I.ir(0x9909); AOT_INL I.asr16(0x9909); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81f5 && s.pc < end) goto L01f5;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01f5:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x81f6; AOT_INL I.s(0x813b); AOT_INL I.clr(0x813b); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81f6 && s.pc < end) goto L01f6;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01f6:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x81f7; AOT_INL I.mrr(0x1f7a);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81f7 && s.pc < end) goto L01f7;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01f7:
   if (done >= budget) AOT_RET();
   s.pc = 0x81f8; AOT_INL I.s(0x982b); AOT_INL I.mul(0x982b); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81f8 && s.pc < end) goto L01f8;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01f8:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x81f9; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81f9 && s.pc < end) goto L01f9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01f9:
   if (done >= budget) AOT_RET();
   s.pc = 0x81fa; AOT_INL I.lrri(0x1939);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81fa && s.pc < end) goto L01fa;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01fa:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x81fb; AOT_INL I.iar(0x0009);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81fb && s.pc < end) goto L01fb;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01fb:
   if (done >= budget) AOT_RET();
   s.pc = 0x81fc; AOT_INL I.bloopi(0x1120);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81fd && s.pc < end) goto L01fd;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01fc:
   if (done >= budget) AOT_RET();
   s.pc = 0x81fd; AOT_INL I.dr(0x8205); AOT_INL I.cmp(0x8205); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81fd && s.pc < end) goto L01fd;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01fd:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x81fe; AOT_INL I.lrri(0x195e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81fe && s.pc < end) goto L01fe;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01fe:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x81ff; AOT_INL I.lrri(0x195c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x81ff && s.pc < end) goto L01ff;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L01ff:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8200; AOT_INL I.nop_ext(0xf000); AOT_INL I.lsl16(0xf000); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8200; AOT_INL I.lsl16(0xf000);
   done++;
   if (s.pc == 0x8200 && s.pc < end) goto L0200;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0200:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8201; AOT_INL I.lrri(0x191a);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8201 && s.pc < end) goto L0201;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0201:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8202; AOT_INL I.nop_ext(0xb000); AOT_INL I.mulx(0xb000); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8202; AOT_INL I.mulx(0xb000);
   done++;
   if (s.pc == 0x8202 && s.pc < end) goto L0202;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0202:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8203; AOT_INL I.nop_ext(0x4e00); AOT_INL I.addp(0x4e00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8203; AOT_INL I.addp(0x4e00);
   done++;
   if (s.pc == 0x8203 && s.pc < end) goto L0203;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0203:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8204; AOT_INL I.nop_ext(0x9100); AOT_INL I.asr16(0x9100); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8204; AOT_INL I.asr16(0x9100);
   done++;
   if (s.pc == 0x8204 && s.pc < end) goto L0204;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0204:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8205; AOT_INL I.srri(0x1b7e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8205 && s.pc < end) goto L0205;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0205:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8206; AOT_INL I.srri(0x1b7c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x8206 && (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08))) { I.HandleLoop(); goto dispatch; }
   if (s.pc == 0x8206 && s.pc < end) goto L0206;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0206:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8207; AOT_INL I.nop_ext(0x6e00); AOT_INL I.movp(0x6e00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8207; AOT_INL I.movp(0x6e00);
   done++;
   if (s.pc == 0x8207 && s.pc < end) goto L0207;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0207:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8208; AOT_INL I.mrr(0x1f1e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8208 && s.pc < end) goto L0208;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0208:
   if (done >= budget) AOT_RET();
   s.pc = 0x8209; AOT_INL I.mrr(0x1f63);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8209 && s.pc < end) goto L0209;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0209:
   if (done >= budget) AOT_RET();
   s.pc = 0x820a; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x820a) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0282:
   if (done >= budget) AOT_RET();
   s.pc = 0x8283; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8284 && s.pc < end) goto L0284;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0283:
   if (done >= budget) AOT_RET();
   s.pc = 0x8284; AOT_INL I.ln(0x845d); AOT_INL I.clrp(0x845d); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8284 && s.pc < end) goto L0284;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0284:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8285; AOT_INL I.mrr(0x1c04);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8285 && s.pc < end) goto L0285;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0285:
   if (done >= budget) AOT_RET();
   s.pc = 0x8286; AOT_INL I.mrr(0x1c45);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8286 && s.pc < end) goto L0286;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0286:
   if (done >= budget) AOT_RET();
   s.pc = 0x8287; AOT_INL I.mrr(0x1cb8);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8287 && s.pc < end) goto L0287;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0287:
   if (done >= budget) AOT_RET();
   s.pc = 0x8288; AOT_INL I.call(0x02bf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8289 && s.pc < end) goto L0289;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0288:
   if (done >= budget) AOT_RET();
   s.pc = 0x8289; AOT_INL I.ln(0x845d); AOT_INL I.clrp(0x845d); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8289 && s.pc < end) goto L0289;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0289:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x828a; AOT_INL I.mrr(0x1f78);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x828a && s.pc < end) goto L028a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L028a:
   if (done >= budget) AOT_RET();
   s.pc = 0x828b; AOT_INL I.mrr(0x1f05);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x828b && s.pc < end) goto L028b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L028b:
   if (done >= budget) AOT_RET();
   s.pc = 0x828c; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x828c) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0458:
   if (done >= budget) AOT_RET();
   s.pc = 0x8459; AOT_INL I.addis(0x0507);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8459 && s.pc < end) goto L0459;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0459:
   if (done >= budget) AOT_RET();
-  s.pc = 0x845a; AOT_INL I.nop_ext(0x9900); AOT_INL I.asr16(0x9900); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x845a; AOT_INL I.asr16(0x9900);
   done++;
   if (s.pc == 0x845a && s.pc < end) goto L045a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L045a:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x845b; AOT_INL I.srri(0x1b7f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x845b && s.pc < end) goto L045b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L045b:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x845c; AOT_INL I.srri(0x1b7d);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x845c && s.pc < end) goto L045c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L045c:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x845d; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x845d && s.pc < end) goto L045d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L045d:
   if (done >= budget) AOT_RET();
-  s.pc = 0x845e; AOT_INL I.nop_ext(0x8100); AOT_INL I.clr(0x8100); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x845e; AOT_INL I.clr(0x8100);
   done++;
   if (s.pc == 0x845e && s.pc < end) goto L045e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L045e:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x845f; AOT_INL I.nop_ext(0x8900); AOT_INL I.clr(0x8900); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x845f; AOT_INL I.clr(0x8900);
   done++;
   if (s.pc == 0x845f && s.pc < end) goto L045f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L045f:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8460; AOT_INL I.lrri(0x193c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8460 && s.pc < end) goto L0460;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0460:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8461; AOT_INL I.lrrd(0x18bd);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8461 && s.pc < end) goto L0461;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0461:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8462; AOT_INL I.mrr(0x1cc3);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8462 && s.pc < end) goto L0462;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0462:
   if (done >= budget) AOT_RET();
   s.pc = 0x8463; AOT_INL I.bloopi(0x1120);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8464 && s.pc < end) goto L0464;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0463:
   if (done >= budget) AOT_RET();
   s.pc = 0x8464; AOT_INL I.ln(0x8465); AOT_INL I.clrp(0x8465); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8464 && s.pc < end) goto L0464;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0464:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8465; AOT_INL I.srri(0x1b7c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8465 && s.pc < end) goto L0465;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0465:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8466; AOT_INL I.nop_ext(0x4c00); AOT_INL I.add(0x4c00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8466; AOT_INL I.add(0x4c00);
   done++;
+  if (s.pc == 0x8466 && (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08))) { I.HandleLoop(); goto dispatch; }
   if (s.pc == 0x8466 && s.pc < end) goto L0466;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0466:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8467; AOT_INL I.srri(0x1b3c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8467 && s.pc < end) goto L0467;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0467:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8468; AOT_INL I.iar(0x0009);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8468 && s.pc < end) goto L0468;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0468:
   if (done >= budget) AOT_RET();
   s.pc = 0x8469; AOT_INL I.mrr(0x1ce1);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8469 && s.pc < end) goto L0469;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0469:
   if (done >= budget) AOT_RET();
   s.pc = 0x846a; AOT_INL I.mrr(0x1c26);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x846a && s.pc < end) goto L046a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L046a:
   if (done >= budget) AOT_RET();
   s.pc = 0x846b; AOT_INL I.mrr(0x1c62);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x846b && s.pc < end) goto L046b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L046b:
   if (done >= budget) AOT_RET();
   s.pc = 0x846c; AOT_INL I.bloopi(0x1120);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x846d && s.pc < end) goto L046d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L046c:
   if (done >= budget) AOT_RET();
   s.pc = 0x846d; AOT_INL I.ln(0x8476); AOT_INL I.clrp(0x8476); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x846d && s.pc < end) goto L046d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L046d:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x846e; AOT_INL I.lrri(0x195e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x846e && s.pc < end) goto L046e;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L046e:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x846f; AOT_INL I.lrri(0x195c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x846f && s.pc < end) goto L046f;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L046f:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8470; AOT_INL I.nop_ext(0xf000); AOT_INL I.lsl16(0xf000); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8470; AOT_INL I.lsl16(0xf000);
   done++;
   if (s.pc == 0x8470 && s.pc < end) goto L0470;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0470:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8471; AOT_INL I.lrri(0x191a);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8471 && s.pc < end) goto L0471;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0471:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8472; AOT_INL I.lrri(0x1939);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8472 && s.pc < end) goto L0472;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0472:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8473; AOT_INL I.nop_ext(0xb000); AOT_INL I.mulx(0xb000); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8473; AOT_INL I.mulx(0xb000);
   done++;
   if (s.pc == 0x8473 && s.pc < end) goto L0473;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0473:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8474; AOT_INL I.nop_ext(0x4e00); AOT_INL I.addp(0x4e00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8474; AOT_INL I.addp(0x4e00);
   done++;
   if (s.pc == 0x8474 && s.pc < end) goto L0474;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0474:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8475; AOT_INL I.nop_ext(0x9100); AOT_INL I.asr16(0x9100); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8475; AOT_INL I.asr16(0x9100);
   done++;
   if (s.pc == 0x8475 && s.pc < end) goto L0475;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0475:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8476; AOT_INL I.srri(0x1b7e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8476 && s.pc < end) goto L0476;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0476:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8477; AOT_INL I.srri(0x1b7c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x8477 && (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08))) { I.HandleLoop(); goto dispatch; }
   if (s.pc == 0x8477 && s.pc < end) goto L0477;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0477:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x8478; AOT_INL I.nop_ext(0x6e00); AOT_INL I.movp(0x6e00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8478; AOT_INL I.movp(0x6e00);
   done++;
   if (s.pc == 0x8478 && s.pc < end) goto L0478;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0478:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8479; AOT_INL I.mrr(0x1f1e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8479 && s.pc < end) goto L0479;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0479:
   if (done >= budget) AOT_RET();
   s.pc = 0x847a; AOT_INL I.mrr(0x1c27);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x847a && s.pc < end) goto L047a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L047a:
   if (done >= budget) AOT_RET();
   s.pc = 0x847b; AOT_INL I.mrr(0x1c66);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x847b && s.pc < end) goto L047b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L047b:
   if (done >= budget) AOT_RET();
   s.pc = 0x847c; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x847c) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0723:
   if (done >= budget) AOT_RET();
-  s.pc = 0x8724; AOT_INL I.nop_ext(0x3300); AOT_INL I.xorr(0x3300); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x8724; AOT_INL I.xorr(0x3300);
   done++;
   if (s.pc == 0x8724 && s.pc < end) goto L0724;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0724:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8725; AOT_INL I.srrd(0x1adf);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x8725 && s.pc < end) goto L0725;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0725:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x8726; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x8726) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L0809:
   if (done >= budget) AOT_RET();
   s.pc = 0x880a; AOT_INL I.srr(0x1a5d);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x880a && s.pc < end) goto L080a;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L080a:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x880b; AOT_INL I.nop_ext(0x3900); AOT_INL I.orr(0x3900); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x880b; AOT_INL I.orr(0x3900);
   done++;
   if (s.pc == 0x880b && s.pc < end) goto L080b;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L080b:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x880c; AOT_INL I.addarn(0x001a);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x880c && s.pc < end) goto L080c;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L080c:
   if (done >= budget) AOT_RET();
   s.pc = 0x880d; AOT_INL I.srri(0x1b5f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x880d && s.pc < end) goto L080d;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L080d:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x880e; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x880e) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08e5:
   if (done >= budget) AOT_RET();
   s.pc = 0x88e6; AOT_INL I.dar(0x0005);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x88e6 && s.pc < end) goto L08e6;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08e6:
   if (done >= budget) AOT_RET();
   s.pc = 0x88e7; AOT_INL I.lrri(0x195f);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x88e7 && s.pc < end) goto L08e7;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08e7:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x88e8; AOT_INL I.lrrd(0x18dd);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x88e8 && s.pc < end) goto L08e8;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08e8:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x88e9; AOT_INL I.nop_ext(0x4c00); AOT_INL I.add(0x4c00); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x88e9; AOT_INL I.add(0x4c00);
   done++;
   if (s.pc == 0x88e9 && s.pc < end) goto L08e9;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08e9:
   if (done >= budget || AOT_EXC) AOT_RET();
-  s.pc = 0x88ea; AOT_INL I.nop_ext(0x3800); AOT_INL I.orr(0x3800); I.ApplyWriteBackLog();
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
+  s.pc = 0x88ea; AOT_INL I.orr(0x3800);
   done++;
   if (s.pc == 0x88ea && s.pc < end) goto L08ea;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08ea:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x88eb; AOT_INL I.srri(0x1b5e);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x88eb && s.pc < end) goto L08eb;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08eb:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x88ec; AOT_INL I.srr(0x1a5c);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
   if (s.pc == 0x88ec && s.pc < end) goto L08ec;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 L08ec:
   if (done >= budget || AOT_EXC) AOT_RET();
   s.pc = 0x88ed; AOT_INL I.ret(0x02df);
-  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   done++;
+  if (s.pc == 0x88ed) goto dispatch;
+  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) I.HandleLoop();
   goto dispatch;
 #undef AOT_EXC
 #undef AOT_RET

@@ -141,13 +141,19 @@ def rom_words():
     return [struct.unpack_from('>H', data, i * 2)[0] for i in range(len(data) // 2)]
 
 
-def insn_body(word, pc, ops, ext, tmpl, inline=False):
+def insn_body(word, pc, ops, ext, tmpl, inline=False, skip_nop_ext=False):
     """(C++ statements running the instruction word at pc, as the interpreter's fetch and execute,
     its size): the pc moves past the first word, the handlers run (a two-word instruction's
     handler reads its second word itself). inline: each handler call is inlined (AOT_INL), so the
     compiler sees the instruction word as a constant and folds its decoding away: the register
-    numbers, immediates and condition codes are filled in, as a JIT would (stage 3's runs)."""
+    numbers, immediates and condition codes are filled in, as a JIT would (stage 3's runs).
+    skip_nop_ext: an extended instruction whose extension is the empty one (nop_ext, Dolphin's
+    empty handler) gets neither the extension's call nor ApplyWriteBackLog: the extension
+    writes nothing, so the write-back log is empty (each instruction with an extension applies
+    and clears its own), and applying an empty log does nothing but walk it."""
     op, x, size = decode(word, ops, ext, tmpl)
+    if skip_nop_ext and x == 'nop_ext':
+        x = None
     inl = 'AOT_INL ' if inline else ''
     body = [f's.pc = 0x{(pc + 1) & 0xFFFF:04x};']
     if x:
@@ -170,6 +176,21 @@ def may_raise(inst, tmpl):
     """Whether the instruction can raise a DSP exception (DSPAnalyzer's CODE_CHECK_EXC rule)."""
     t = first(tmpl, inst)
     return bool(t) and (t[1] in EXC_OPCODES or t[4])
+
+
+def loop_ends(words, base):
+    """Every address the DSP analyzer can mark as a loop's end (CODE_LOOP_END, Analyzer::
+    FindInstructionStarts) from these words: the address in a BLOOP/BLOOPI's second word, and
+    the word after a LOOP/LOOPI. From every word, not only where instructions start, so the set
+    holds whatever the analyzer's own walk through them finds."""
+    ends = set()
+    for x, w in enumerate(words):
+        if (w & 0xffe0) == 0x0060 or (w & 0xff00) == 0x1100:
+            if x + 1 < len(words):
+                ends.add(words[x + 1])
+        elif (w & 0xffe0) == 0x0040 or (w & 0xff00) == 0x1000:
+            ends.add((base + x + 1) & 0xFFFF)
+    return ends
 
 
 def run_function(words, base, name, freestanding, ops, ext, tmpl):
@@ -221,22 +242,33 @@ def run_function(words, base, name, freestanding, ops, ext, tmpl):
         if may_raise(words[a], tmpl):
             check_exc.add(a + first(tmpl, words[a])[3])
     out += [f'  case 0x{(base + a) & 0xFFFF:04x}: goto L{a:04x};' for a in covered]
+    ends = loop_ends(words, base)
     out += ['  default: AOT_RET();', '  }']
     # (the step counter, which only Dolphin's save states read, is added once per run: AOT_RET)
+    # (Step: HandleLoop where the analyzer marks a loop's end, which does something only when
+    # the loop address is pc - 1 and the counter isn't 0: those compared first, the same result)
+    loop_check = ('s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && '
+                  '(flags[(u16)(s.pc - 1)] & 0x08)')
     for a in covered:
         pc = (base + a) & 0xFFFF
-        body, size = insn_body(words[a], pc, ops, ext, tmpl, inline=True)
+        body, size = insn_body(words[a], pc, ops, ext, tmpl, inline=True, skip_nop_ext=True)
         nxt = a + size
+        nxt_pc = (base + nxt) & 0xFFFF
         out.append(f'L{a:04x}:')
         out.append(f'  if (done >= budget{" || AOT_EXC" if a in check_exc else ""}) AOT_RET();')
         out.append(f'  {body}')
-        # (Step: HandleLoop where the analyzer marks a loop's end, which does something only when
-        # the loop address is pc - 1 and the counter isn't 0: those compared first, the same result)
-        out.append('  if (s.r.st[2] == (u16)(s.pc - 1) && s.r.st[2] && s.r.st[3] && (flags[(u16)(s.pc - 1)] & 0x08)) '
-                   'I.HandleLoop();')
         out.append('  done++;')
+        # Gone on to the next instruction (the usual case): its last word, pc - 1, can only be a
+        # loop's end where some BLOOP/BLOOPI names it or a LOOP/LOOPI precedes it (loop_ends:
+        # every place the analyzer can mark), so only there is HandleLoop looked at; after it
+        # the pc may be the loop's start, so dispatch. Jumped elsewhere: looked at always.
+        if (nxt_pc - 1) & 0xFFFF in ends:
+            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && ({loop_check})) {{ I.HandleLoop(); goto dispatch; }}')
         if nxt < n and words[nxt] != 0:
-            out.append(f'  if (s.pc == 0x{(base + nxt) & 0xFFFF:04x} && s.pc < end) goto L{nxt:04x};')
+            out.append(f'  if (s.pc == 0x{nxt_pc:04x} && s.pc < end) goto L{nxt:04x};')
+        else:
+            out.append(f'  if (s.pc == 0x{nxt_pc:04x}) goto dispatch;')
+        out.append(f'  if ({loop_check}) I.HandleLoop();')
         out.append('  goto dispatch;')
     out += ['#undef AOT_EXC', '#undef AOT_RET', '}']
     return out

@@ -27,6 +27,7 @@
 #include "../../hw/hw.h"
 #include "../../kernel/memory.h"
 #include "../../log.h"
+#include "../../platform/platform.h"
 
 namespace
 {
@@ -134,14 +135,18 @@ u64 TimeBase() { return Timebase_Now(); }
 }   // namespace DSP::Host
 
 static int s_gamePrograms = 0;
+static uint64_t s_runTicks = 0;   // host time spent running the DSP (DSPLLE_Update), for the report
 
 // native_report.cpp: how the game's sound was made ("dsp <mode> ...")
 std::string DSPLLE_ReportLine()
 {
     if (!s_core) return "dsp high-level";   // (our versions of Nintendo's microcodes, hw/dsp.cpp)
-    return std::format("dsp {} recompiled-steps {} interpreted-steps {} game-microcodes {}",
+    // (run-ms: what running the DSP cost the CPU thread in all, the number to compare when
+    // changing how it runs: a game's own CPU time varies by about a second run to run)
+    return std::format("dsp {} recompiled-steps {} interpreted-steps {} game-microcodes {} run-ms {}",
                        DSP::Aot::g_enabled ? "recompiled" : "interpreted", DSP::Aot::CompiledSteps(),
-                       DSP::Aot::InterpretedSteps(), s_gamePrograms);
+                       DSP::Aot::InterpretedSteps(), s_gamePrograms,
+                       s_runTicks * 1000 / Platform_PerfFrequency());
 }
 int DSPLLE_GameProgramCount() { return s_gamePrograms; }
 
@@ -276,5 +281,10 @@ void DSPLLE_Update(int cpuCycles)
         s_core->CheckExternalInterrupt();
         s_core->CheckExceptions();
     }
-    if (dspCycles > 0) s_core->RunCycles(dspCycles);
+    if (dspCycles > 0)
+    {
+        const uint64_t t0 = Platform_PerfCounter();
+        s_core->RunCycles(dspCycles);
+        s_runTicks += Platform_PerfCounter() - t0;
+    }
 }
