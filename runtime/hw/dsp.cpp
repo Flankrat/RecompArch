@@ -763,14 +763,22 @@ static void AIDmaEvent(uint64_t, int64_t)
     if (!PhysRangeOk(s_aiCurAddr, len)) len = 0;
     {
         // diagnostics: a block identical to the previous one means the DSP did not
-        // render new audio in time (the hardware would replay stale samples)
+        // render new audio in time (the hardware would replay stale samples). Not one that is
+        // silent: every sample within +-4 of zero. A mixer's silence is often -1 and 0 rather
+        // than all 0 (rounding), and identical silent blocks are inaudible: Brawl's first boot
+        // counted 385 of its 390 "repeats" from blocks of only -1 and 0 while it made its
+        // saves (as with either sound path), which read as crackling that wasn't there.
         extern int g_audioRepeats;
         static uint64_t lastHash = 0;
         const uint8_t* p = PhysPtr(s_aiCurAddr);
         uint64_t h = 1469598103934665603ull;
         for (uint32_t i = 0; i < len; i += 4) h = (h ^ *(const uint32_t*)(p + i)) * 1099511628211ull;
         bool silent = true;
-        for (uint32_t i = 0; i < len && silent; i++) silent = p[i] == 0;
+        for (uint32_t i = 0; i + 1 < len && silent; i += 2)
+        {
+            const int16_t v = (int16_t)(p[i] << 8 | p[i + 1]);   // (big-endian samples)
+            silent = v >= -4 && v <= 4;
+        }
         if (h == lastHash && !silent) g_audioRepeats++;
         lastHash = h;
     }

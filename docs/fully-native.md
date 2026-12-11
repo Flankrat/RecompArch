@@ -251,8 +251,9 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
 
 Measured for step 1 (Dec 11 2026, boot TAS runs): Call of Duty 2: Big Red One 0 of 12 runs
 stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee's boot 0 stale
-buffers and 59.5 fps (recompiled: 0-8, 59.1), Brawl's boot as before (386 stale buffers at its
-start either way) with less CPU.
+buffers and 59.5 fps (recompiled: 0-8, 59.1), Brawl's boot as before (7 stale buffers; the
+~400 it used to show were silent buffers of -1 and 0, which the count now leaves out) with less
+CPU.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 
