@@ -139,6 +139,26 @@ static void LleAccrue()
     }
 }
 
+// How often the lazy event runs the DSP (in time-base ticks): every 100 us of guest time
+// instead of every 12600 CPU cycles (26 us). (0.5 ms was cheaper still, but Pikmin's boot run
+// then drifted 340 ms from the high-level sound's, sample correlation 0.36; at 100 us it
+// matches it, 1.000, as at 26 us.) What it runs is the guest time it is owed
+// (LleAccrue), so the DSP keeps the same pace; it only runs in fewer, longer pieces, and the
+// CPU's own looks at it (a mailbox read, the audio interface reading a buffer: LleMailSlice,
+// LleCatchUp) still bring it up to now first. At 26 us the event alone, ~38,000 a second, was
+// most of what the DSP at the instruction level cost: reading the clock, the scheduler, and
+// the game's idle loop woken each time (Brawl's boot: SelectThread 11%, the clock 12% of the
+// game thread). RECOMP_DSP_EVENT_US sets it (test aid).
+static uint64_t LleEventTicks()
+{
+    static const uint64_t ticks = [] {
+        const char* e = getenv("RECOMP_DSP_EVENT_US");
+        uint64_t us = e ? std::max(26, atoi(e)) : 100;
+        return TB_FREQ * us / 1000000;
+    }();
+    return ticks;
+}
+
 // RECOMP_DSP_EAGER=1 (test aid): the event as before Dec 10 2026, woken on time, 12600 cycles
 // each, its lateness taken off the next slice
 static const bool s_lleEager = getenv("RECOMP_DSP_EAGER") != nullptr;
@@ -156,7 +176,7 @@ static void LleEvent(uint64_t, int64_t lateTicks)
     LleAccrue();
     DSPLLE_Update((int)s_lleSlice);   // everything it is owed
     s_lleSlice %= 6;
-    Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
+    Sched_ScheduleIn(s_evtLle, LleEventTicks());
 }
 
 // The DSP at the instruction level brought up to the guest's time now (its event is lazy: up to
@@ -184,7 +204,7 @@ static bool Lle()
     {
         s_lleSlice = kLleUpdateCycles;
         s_lleTb = Timebase_Now();
-        Sched_ScheduleIn(s_evtLle, kLleUpdateCycles / 12);
+        Sched_ScheduleIn(s_evtLle, s_lleEager ? kLleUpdateCycles / 12 : LleEventTicks());
     }
     return s_lle != 0;
 }
