@@ -13,7 +13,7 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Game code (main.dol, modules) | recompiled; interpreter for what a build missed | recompiled, every build checked | **step 1 done** |
 | Code reached while playing that a build missed | noted, interpreted, next build adds it | noted, game stops, next build adds it | **done** |
 | Controllers, OS contexts | native (PPC_OVERRIDE) | same | done before |
-| Audio DSP | the game's microcode recompiled when its build has it (Recompiled sound, on by default); otherwise high-level AX / Zelda versions or Dolphin's DSP interpreter | the DSP's programs recompiled | **stages 1-4 done**, default since Dec 10 2026 |
+| Audio DSP | native mixers (AX, JAudio) where the game's sound program has one; otherwise its microcode recompiled (Recompiled sound) or interpreted | the native sound layer (2b); the DSP's programs recompiled for the rest | **2b step 1 done** (Dec 11 2026); recompiled programs: stages 1-4 done |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
 ## Targets
@@ -217,6 +217,42 @@ Stages:
    times (crackling, Kirby Air Ride too), now 0-4. Recompiled sound still costs more CPU in
    all than the high-level versions (they run Nintendo's mixing as native C++); on Android it
    stays off by default until it has been timed on a phone.
+
+## 2b. The native sound layer (Dec 11 2026: the direction for sound)
+
+Recompiling the DSP's programs (section 2) made their instructions native, but the DSP is still
+a second processor running beside the game, and its timing against the game (when it runs, when
+it takes a mail, when its interrupt reaches the CPU) is emulated. That timing is where recompiled
+sound kept going wrong: Melee's stale audio needed the DSP to answer the game's mails at once
+(36730e4), and that made Call of Duty 2: Big Red One and Spider-Man 2 stop at boot in up to a
+third of their runs, their memory card library waiting forever (d377287 halved it; the rest
+went with the native mixers). A PC port has no second processor: the game calls its sound
+library and the PC mixes. The native sound layer does that, sound engine by sound engine.
+
+1. **Native mixers first** (this step): a game whose sound program has a native mixer is mixed
+   by it, with no DSP program running: Nintendo's AX (GameCube and Wii versions,
+   `runtime/audio/ax*.cpp`) and JAudio's DAC microcode (Dolphin's "Zelda",
+   `runtime/hw/dsp_zelda.cpp`), both ported from Dolphin's high-level versions, which cover
+   nearly every game (Dolphin's `UCodes.cpp` list). The program is picked by its microcode's CRC,
+   from the microcodes earlier sessions saved (`dsp_ucode/`); a game whose program has no
+   native mixer (MusyX, a game's own) runs it on the emulated DSP, recompiled (Recompiled
+   sound, the fully native mode). `hw/dsp.cpp` Lle. Test aid: `RECOMP_DSP_NATIVE=0`, the DSP's
+   own program whenever the build has it, as before.
+2. **The DSP library natively**: the game's mails to its sound program as function calls
+   (`DSPSendMailToDSP`, `DSPCheckMailToDSP`, `DSPCheckMailFromDSP`, `DSPReadMailFromDSP`, as
+   PPC_OVERRIDEs where `native_layers.txt` says sound is ready), no mailbox registers; the task
+   code (`__DSPHandler`, `__DSP_exec_task`) stays the game's and calls them.
+3. **AX at its frame**: `__AXOutNewFrame` hands its command list to the native mixer and the
+   DSP task's resume callback runs as soon as the mix is done, so an AX game has no DSP at all;
+   JAudio the same at its frame.
+4. **Audio interface and ARAM natively**: the AI DMA buffers straight to the host's audio, ARQ
+   requests as copies with their callbacks; then the sound part of `native_report.txt` shows no
+   DSP, AI or AR register use.
+
+Measured for step 1 (Dec 11 2026, boot TAS runs): Call of Duty 2: Big Red One 0 of 12 runs
+stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee's boot 0 stale
+buffers and 59.5 fps (recompiled: 0-8, 59.1), Brawl's boot as before (386 stale buffers at its
+start either way) with less CPU.
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 

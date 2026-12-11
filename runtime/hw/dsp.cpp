@@ -12,12 +12,15 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../config.h"
+#include "../ios/disc.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <thread>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 // ------------------------------------------------------------------ mail handler
@@ -403,16 +406,104 @@ static void LleCatchUp()
     }
 }
 
+// ---- The native sound layer (docs/fully-native.md, 2b): a sound program with a native mixer
+// is mixed by it, as a PC port mixes its sound, with no DSP running beside the game: Nintendo's
+// AX (GameCube and Wii versions, audio/ax*.cpp) and JAudio's DAC microcode ("Zelda",
+// hw/dsp_zelda.cpp), both ported from Dolphin's high-level versions and mixing in C++. Only a
+// program with none (MusyX, a game's own) runs on the emulated DSP, recompiled. The DSP beside
+// the game is a second processor whose timing against the game is emulated, and that timing
+// was where recompiled sound went wrong: answering the game's mails at once (Melee's stale
+// audio) made Call of Duty 2: Big Red One and Spider-Man 2 stop at boot in up to a third of
+// their runs, with the memory card library waiting forever; both play with the native mixers.
+
+// Dolphin's HashEctor (the CRC DSP microcodes are known by: Dolphin's UCodes.cpp)
+static uint32_t EctorCrc(const uint8_t* p, size_t n)
+{
+    uint32_t crc = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        crc ^= p[i];
+        crc = (crc << 3) | (crc >> 29);
+    }
+    return crc;
+}
+
+// The native mixer for a microcode (its Ector CRC), as Dolphin's UCodeFactory picks its
+// high-level versions: nullptr if there is none
+static const char* NativeMixerFor(uint32_t crc)
+{
+    if (DSPZelda_Version(crc)) return "JAudio DAC (Zelda)";
+    switch (crc)
+    {
+    // GameCube AX (Dolphin: AXUCode)
+    case 0x3ad3b7ac: case 0x3daf59b9: case 0x4e8a8b21: case 0x07f88145: case 0xe2136399: case 0x3389a79e:
+        return "AX (GameCube)";
+    // Wii AX (Dolphin: AXWiiUCode)
+    case 0x2ea36ce6: case 0x5ef56da3: case 0x347112ba: case 0xfa450138: case 0xadbc06bd: case 0x4cc52064:
+    case 0xd9c4bf34: case 0x7699af32:
+        return "AX (Wii)";
+    default: return nullptr;
+    }
+}
+
+// Whether the game's sound program has a native mixer, from the microcodes earlier sessions
+// saved (dsp_ucode/, audio/dsp_ucode_store.h): 1 one of them has (its CRC and mixer out), 0
+// they were saved and none has, -1 none saved yet (the native path runs the first session and
+// saves it: hw/dsp.cpp HandleMail, which takes every microcode it doesn't know for AX)
+static int NativeMixerForGame(uint32_t* crc, const char** mixer)
+{
+    namespace fs = std::filesystem;
+    if (Disc_DataDir().empty()) return -1;
+    const fs::path dir = fs::path(Disc_DataDir()) / "dsp_ucode";
+    std::error_code ec;
+    int found = -1;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+    {
+        if (e.path().extension() != ".bin") continue;
+        std::ifstream f(e.path(), std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (bytes.empty()) continue;
+        const uint32_t c = EctorCrc(bytes.data(), bytes.size());
+        if (const char* m = NativeMixerFor(c))
+        {
+            *crc = c;
+            *mixer = m;
+            return 1;
+        }
+        found = 0;
+    }
+    return found;
+}
+
 static bool Lle()
 {
     if (s_lle >= 0) return s_lle != 0;
-    // (also when the game's code library has its microcode recompiled and the recompiled sound
-    // setting is on: config.h recompiledSound. RECOMP_DSP_LLE=0 still turns it off)
+    // Which of the DSP's two paths: the native mixers (high-level, hw/dsp.cpp HandleMail) or
+    // the DSP at the instruction level (audio/dsp_lle), running the game's microcode recompiled
+    // (Recompiled sound setting, the fully native mode) or interpreted. RECOMP_DSP_LLE=1 / 0
+    // (test aid) and the games Dolphin runs with DSPHLE = False (g_dspLleWanted, main.cpp)
+    // decide by themselves; otherwise the native sound layer comes first (RECOMP_DSP_NATIVE=0,
+    // a test aid, turns it off: the DSP's own program whenever its build has it, as before).
     const char* env = getenv("RECOMP_DSP_LLE");
-    bool want = g_dspLleWanted ||
-                (!env && g_config.recompiledSound && DSPLLE_GameProgramCount() > 0);
-    if (want && !g_dspLleWanted)
-        LOG_INFO("DSP: the game's own sound code, recompiled (Recompiled sound setting)");
+    const char* nativeEnv = getenv("RECOMP_DSP_NATIVE");
+    uint32_t crc = 0;
+    const char* mixer = nullptr;
+    const int native = nativeEnv && *nativeEnv == '0' ? 0 : NativeMixerForGame(&crc, &mixer);
+    bool want;
+    if (env || g_dspLleWanted)
+        want = g_dspLleWanted;
+    else if (native != 0)
+    {
+        want = false;
+        if (native > 0) LOG_INFO("DSP: native sound: the game's sound program (crc {:08x}) is mixed by the native {} mixer", crc, mixer);
+        else LOG_INFO("DSP: native sound (the game's sound program isn't known yet: it is saved this session)");
+    }
+    else
+    {
+        // no native mixer for it: the DSP runs it, recompiled when the build has it
+        want = g_config.fullyNative || (g_config.recompiledSound && DSPLLE_GameProgramCount() > 0);
+        if (want) LOG_INFO("DSP: the game's own sound code, recompiled (no native mixer for it)");
+    }
     s_lle = want && DSPLLE_Init(!g_isGameCube);
     if (s_lle)
     {
@@ -543,7 +634,7 @@ static void HandleMail(uint32_t mail)
                     DspUcode_Save(p, s_romLength, (uint16_t)s_romImemAddr);   // (as below for AX)
                 if (const char* games = DSPZelda_Version(crc))
                 {
-                    LOG_INFO("DSP: booting ucode from {:08x} len {:04x} crc {:08x} -> Zelda HLE ({}; silent for now)",
+                    LOG_INFO("DSP: booting ucode from {:08x} len {:04x} crc {:08x} -> Zelda HLE ({})",
                              s_romRamAddr, s_romLength, crc, games);
                     s_mails.clear();
                     s_ucode = UCode::ZELDA;

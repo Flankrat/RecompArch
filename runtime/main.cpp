@@ -441,9 +441,8 @@ int main(int argc, char** argv)
     {
         extern bool g_dspLleWanted;   // (hw/dsp.cpp: started on the DSP's first use)
         g_dspLleWanted = (DolphinFlags_For(gameId) & DF_DSP_LLE) != 0;
-        // the fully native mode runs the DSP's own code, recompiled (audio/dsp_lle/aot), not the
-        // high-level versions of some microcodes
-        if (g_config.fullyNative) g_dspLleWanted = true;
+        // (the fully native mode: the native sound layer's mixers where the game's sound program
+        // has one, else its own program recompiled: hw/dsp.cpp Lle)
         if (const char* e = getenv("RECOMP_DSP_LLE")) g_dspLleWanted = *e == '1';
     }
     g_videoConfig.internalScale = scaleOverride ? scaleOverride : g_config.internalScale;
