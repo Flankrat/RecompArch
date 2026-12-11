@@ -6,12 +6,16 @@
 #include "platform/platform.h"
 #include "region.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 std::string DSPLLE_ReportLine();   // audio/dsp_lle/dsp_lle.cpp: how the sound was made
 
@@ -44,7 +48,39 @@ void NativeReport_Mmio(int block, bool write)
     Bump(write ? s_writes[block] : s_reads[block], 1);
 }
 
-void NativeReport_Interpreted(uint64_t steps) { Bump(s_interp, steps); }
+// where the interpreter ran, by entry (kind << 32 | entry): its steps. Bumped at most once per
+// 4096 steps and once per run, so a lock is cheap here; the report reads it from its thread
+static std::mutex s_whereLock;
+static std::unordered_map<uint64_t, uint64_t> s_where;
+
+void NativeReport_Interpreted(int kind, uint32_t entry, uint64_t steps)
+{
+    if (!steps) return;
+    Bump(s_interp, steps);
+    std::lock_guard lk(s_whereLock);
+    s_where[(uint64_t)kind << 32 | entry] += steps;
+}
+
+// "interpreted-at <kind> <entry> <steps>": the 8 places that ran the most (a plain run of code
+// with no way in, a game's own exception vector, a patched instruction, the rest of a function
+// written over while playing)
+static std::string InterpretedWhere()
+{
+    static const char* const kKind[kInterpKinds] = { "run", "vector", "patch", "rest" };
+    std::vector<std::pair<uint64_t, uint64_t>> v;
+    {
+        std::lock_guard lk(s_whereLock);
+        v.assign(s_where.begin(), s_where.end());
+    }
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string t;
+    for (size_t i = 0; i < v.size() && i < 8; i++)
+    {
+        int k = (int)(v[i].first >> 32);
+        t += std::format("interpreted-at {} {:08x} {}\n", k < kInterpKinds ? kKind[k] : "?", (uint32_t)v[i].first, v[i].second);
+    }
+    return t;
+}
 
 void NativeReport_Write()
 {
@@ -62,6 +98,7 @@ void NativeReport_Write()
         if (r || w) t += std::format("hw {} {} {} {:.0f} {}\n", kBlocks[i].name, r, w, (r + w) / secs, kBlocks[i].layer);
     }
     t += std::format("interpreted {}\n", s_interp.load(std::memory_order_relaxed));
+    t += InterpretedWhere();
     t += DSPLLE_ReportLine() + "\n";
     // (graphics: always the GPU command stream until a native GX layer exists)
     t += "graphics command-stream\n";

@@ -13,8 +13,11 @@
 void NativeReport_Mmio(int block, bool write);
 
 // cpu/interpreter.cpp: game code instructions the interpreter ran (cheat codes and code mods
-// included: they always run there)
-void NativeReport_Interpreted(uint64_t steps);
+// included: they always run there), by the way the interpreter was entered (kind) and where
+// (entry): the report lists the places that ran the most, so what keeps a game from being
+// fully native has an address (a native sweep, tools in docs/fully-native.md, reads it)
+enum NativeInterpKind { kInterpRun, kInterpVector, kInterpPatch, kInterpRest, kInterpKinds };
+void NativeReport_Interpreted(int kind, uint32_t entry, uint64_t steps);
 
 // Writes the report now (the watchdog's status line calls it; also at the end of a session)
 void NativeReport_Write();

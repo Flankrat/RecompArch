@@ -139,7 +139,8 @@ uint32_t g_irqInterpResume = 0;
 // return address, its lr is left as the code has it: a hook may return for it). sp (a
 // patch: the stack pointer where it began): a return with the stack above it ends the
 // patched function too. Returns true if it stopped at stop.
-static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_t stop, uint32_t ret, uint32_t sp)
+static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_t stop, uint32_t ret, uint32_t sp,
+                         int kind)
 {
     uint32_t savedLr = ctx.lr;
     if (!ret) ctx.lr = ret = RETURN_MAGIC;
@@ -176,7 +177,7 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
         auto RA0 = [&]() -> uint32_t { return ra ? ctx.r[ra] : 0; };
         if ((++steps & 0xFFF) == 0)
         {
-            NativeReport_Interpreted(0x1000);   // (as it goes: a run can last the whole game)
+            NativeReport_Interpreted(kind, entry, 0x1000);   // (as it goes: a run can last the whole game)
             INTERP_CHECK_IRQ(pc);
         }
         switch (op)
@@ -615,20 +616,20 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
     }
     // a call: its caller's lr back (a patch keeps the lr the code left, as the CPU would)
     if (ret == RETURN_MAGIC) ctx.lr = savedLr;
-    NativeReport_Interpreted(steps & 0xFFF);   // (native_report.h: game code that wasn't run recompiled; the rest counted above)
+    NativeReport_Interpreted(kind, entry, steps & 0xFFF);   // (native_report.h: game code that wasn't run recompiled; the rest counted above)
 #undef INTERP_ESCAPE
     return stopped;
 }
 
-extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry) { Interp_RunTo(ctx, base, entry, 0, 0, 0); }
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry) { Interp_RunTo(ctx, base, entry, 0, 0, 0, kInterpRun); }
 
 // An exception vector the game wrote itself (kernel/threads.cpp TakeGameVector): run until it
 // returns to the interrupted code's return address (in lr), which its closing rfi does.
-void Interp_RunVector(PPCContext& ctx, uint8_t* base, uint32_t entry) { Interp_RunTo(ctx, base, entry, 0, ctx.lr, 0); }
+void Interp_RunVector(PPCContext& ctx, uint8_t* base, uint32_t entry) { Interp_RunTo(ctx, base, entry, 0, ctx.lr, 0, kInterpVector); }
 
 bool Interp_RunPatch(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret)
 {
-    return Interp_RunTo(ctx, base, addr, addr + 4, ret, ctx.r[1]);
+    return Interp_RunTo(ctx, base, addr, addr + 4, ret, ctx.r[1], kInterpPatch);
 }
 
 // The rest of a recompiled function from addr, whose code the game has written over since it
@@ -636,5 +637,5 @@ bool Interp_RunPatch(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret
 // frame gone, as a patch's)
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret)
 {
-    Interp_RunTo(ctx, base, addr, 0, ret, ctx.r[1]);
+    Interp_RunTo(ctx, base, addr, 0, ret, ctx.r[1], kInterpRest);
 }
