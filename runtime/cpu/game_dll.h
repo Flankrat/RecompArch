@@ -53,6 +53,13 @@ std::string GameDll_VerifiedFor(const std::filesystem::path& lib);
 // next look loads the new build (its code stamp), not the one from before the build. Nothing
 // may be running from them (the hub plays games in programs of their own).
 void GameDll_ForgetLoaded();
+// A piece of the game's code compiled while it plays (tools/hot_entry.py; cpu/hot_code.cpp):
+// loaded and handed the program's functions and the current game library's variables. Its
+// function, or null with why.
+PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error);
+// The current game library's stamp (what it was made from), "" if none is loaded: the pieces
+// compiled for one library are kept apart from another's
+std::string GameDll_CurrentStamp();
 // The call counters of the library in use (PPC_CALL_COUNTS of them), or nullptr when it
 // wasn't built with tools/build_game_dll.py --call-counts (the TAS "calls" command)
 uint32_t* GameDll_CallCounts();

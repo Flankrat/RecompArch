@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+// Pieces of the game's code compiled while it plays (cpu/hot_code.cpp, tools/hot_entry.py).
+//
+// The game reached an address its library has no way in at: a return point a longjmp-like jump
+// resumes that has no continuation, or a jump through a register or a function pointer into the
+// middle of a function. Before, the interpreter ran it every time until the game's code was built
+// again (the address is noted for that build, recomp_discovered.txt, as before). Now the build
+// kit compiles that function, entered at that address, into a small library of its own in the
+// background (the interpreter runs it meanwhile, once or a few times), and from then on it runs
+// recompiled. The piece is kept in the game's build folder (hot/<library stamp>/), so the next
+// session loads it at once, until the game's library is built again (which then has it).
+// In the fully native mode the game waits for the piece instead of interpreting.
+#include "ppc_context.h"
+
+#include <cstdint>
+
+// The piece for this address of the release being played (a return point's continuation, or
+// the function entered there), or null: not compiled yet (then its compile is started in the
+// background, once) or it can't be (no build kit, a module's code, code that doesn't compile
+// on its own). wait: in the fully native mode, wait for the compile instead of returning null.
+PPCFunc HotCode_Find(uint32_t addr, bool wait);
+// For the interpreter (interpreter.cpp INTERP_ESCAPE), at a loop's head or a return target it
+// reaches: the piece for that address if it is loaded, else null, and never waits. The first
+// time it sees an address of main.dol's code that isn't a function start, it asks for its piece
+// (once), so the interpreter goes back into recompiled code there as soon as it is compiled.
+PPCFunc HotCode_Escape(uint32_t addr);
+// Whether pieces can be compiled here (a build kit next to the program, or its source folder)
+bool HotCode_Available();

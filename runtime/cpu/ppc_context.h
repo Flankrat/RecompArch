@@ -564,6 +564,7 @@ extern "C" PPCHostApi g_ppcHost;
 #define PPC_HOST_WRAPPER(r, n, p, a) PPC_FORCEINLINE r n p { return g_ppcHost.n a; }
 PPC_HOST_FUNCS(PPC_HOST_WRAPPER)
 #undef PPC_HOST_WRAPPER
+#ifndef PPC_HOT_DLL
 // the shared variables are its own (runtime/cpu/game_dll_support.cpp), so the code reaches
 // them directly
 extern "C" {
@@ -575,6 +576,19 @@ extern uint32_t g_ppcDelta[PPC_MAX_DELTAS];
 extern uint32_t g_ppcModDelta[PPC_MAX_MOD_DELTAS];
 extern uint32_t g_cfgFrameRate;
 }
+#else
+// A piece compiled while the game plays (PPC_HOT_DLL, tools/hot_entry.py, runtime/cpu/
+// hot_code.cpp): the variables are the game's library's, reached through the pointers the
+// program hands it, as the program itself reaches them (below)
+extern "C" PPCGuestVars g_ppcGuest;
+#define g_ppcIrqPending (*g_ppcGuest.g_ppcIrqPending)
+#define g_tasProbe (g_ppcGuest.g_tasProbe)
+#define g_ppcOptions (g_ppcGuest.g_ppcOptions)
+#define g_ppcRelease (*g_ppcGuest.g_ppcRelease)
+#define g_ppcDelta (g_ppcGuest.g_ppcDelta)
+#define g_ppcModDelta (g_ppcGuest.g_ppcModDelta)
+#define g_cfgFrameRate (*g_ppcGuest.g_cfgFrameRate)
+#endif
 #else
 // The program: its own functions the library is handed (defined across the runtime), and
 // the library's shared variables through the pointers it reported (runtime/cpu/game_dll.cpp;

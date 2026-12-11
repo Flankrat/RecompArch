@@ -211,6 +211,21 @@ bool GameBuild_Start(const GameInfo& game, std::string& error, const std::vector
     return true;
 }
 
+bool GameBuild_HotCommand(const GameInfo& game, const std::string& releaseId, uint32_t addr, const fs::path& piece,
+                          fs::path& python, std::vector<std::string>& args, fs::path& root)
+{
+    if (!FindKit(root, python, args)) return false;
+    args.insert(args.end(), { Utf8(root / "tools" / "hot_entry.py"), "--game", game.id, "--release", releaseId,
+                              "--addr", std::format("{:08X}", addr), "--out", Utf8(piece) });
+    if (GameFolder_PerGame()) args.insert(args.end(), { "--work", Utf8(WorkDir(game)) });
+    return true;
+}
+
+fs::path GameBuild_HotDir(const GameInfo& game)
+{
+    return (GameFolder_PerGame() ? WorkDir(game) : Platform_UserDir()) / "hot";
+}
+
 bool GameBuild_StartLayout(const GameInfo& game, std::string& error)
 {
     if (s_child)

@@ -283,8 +283,8 @@ internal resolution and rumble; it passes them to the game's program on every st
   the rest of its code, whenever its build has it; off: RecompArch's own versions of
   Nintendo's sound code.
 * `fully_native` (experimental): the game's code only ever runs recompiled; its build
-  checks that none is left out, and code it still reaches while playing stops the game, is
-  noted and goes into the next build.
+  checks that none is left out, and code it still reaches while playing is compiled then
+  (the game waits for it, about a second), noted, and goes into the next build.
 * `controller1` ... `controller4`: auto, gamecube, wiiremote, realwiiremote or none.
 * `[Input]` and `[Keyboard]`: button, key and mouse bindings.
 * `[Options]`: the game options, `<game ID>.<option> = on` or `off` (see below).

@@ -265,6 +265,33 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     return m->codes;
 }
 
+PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error)
+{
+    using InitFn = PPCFunc (*)(const PPCHostApi*, const PPCGuestVars*, const char**);
+#ifdef _WIN32
+    HMODULE lib = LoadLibraryW(path.wstring().c_str());
+    InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompHot_Init") : nullptr;
+#else
+    void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    InitFn init = lib ? (InitFn)dlsym(lib, "RecompHot_Init") : nullptr;
+#endif
+    if (!init)
+    {
+        error = "can't be loaded";
+        return nullptr;
+    }
+    static const PPCHostApi api = MakeApi();
+    const char* why = nullptr;
+    PPCFunc fn = init(&api, &g_ppcGuest, &why);   // (the variables of the library in use now)
+    if (!fn) error = why ? why : "no function";
+    return fn;   // (left loaded either way, as the game's library is)
+}
+
+std::string GameDll_CurrentStamp()
+{
+    return s_current && s_current->codeStamp ? s_current->codeStamp : "";
+}
+
 void GameDll_ForgetLoaded()
 {
     // (the old libraries stay mapped: a pointer into one may still be around somewhere, and

@@ -7,6 +7,7 @@
 #include "ppc_context.h"
 #include "cpu.h"
 #include "discovered.h"
+#include "hot_code.h"
 #include "../gecko/gecko.h"
 #include "../log.h"
 
@@ -142,6 +143,22 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
 {
     uint32_t savedLr = ctx.lr;
     if (!ret) ctx.lr = ret = RETURN_MAGIC;
+    // Back into recompiled code where it can (hot_code.h HotCode_Escape): at a loop's head or a
+    // return into main.dol's code that has a piece compiled while playing, that piece runs the
+    // rest of the function, as the interpreter would, and the interpreter goes on where it
+    // returns. A game's main loop resumed by a longjmp-like jump (Star Wars: The Clone Wars) no
+    // longer stays interpreted for the rest of the game. Only in a plain run (a function or
+    // the rest of one): not in a patch's (stop) or a game's own exception vector (its ret), and
+    // the pieces are of main.dol's unchanged code only.
+    const bool escape = !stop && (ret == RETURN_MAGIC || ret == 0xFFFFFFFCu);
+#define INTERP_ESCAPE(t)                                                                       \
+    if (escape)                                                                                \
+        if (PPCFunc h_ = HotCode_Escape(t))                                                    \
+        {                                                                                      \
+            h_(ctx, base);                                                                     \
+            pc = sp && ctx.r[1] > sp ? ret : ctx.lr;   /* (its frame gone: the run's function returned) */ \
+            continue;                                                                          \
+        }
     uint32_t pc = entry;
     uint64_t steps = 0;
     bool stopped = false;
@@ -184,7 +201,11 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
                     ctx.lr = nxt;
                     if (NativeCall(ctx, base, t)) { AFTER_NATIVE_CALL(); break; }
                 }
-                if (t <= pc) INTERP_CHECK_IRQ(t);
+                if (t <= pc)
+                {
+                    INTERP_CHECK_IRQ(t);
+                    INTERP_ESCAPE(t);
+                }
                 pc = t;
                 continue;
             }
@@ -212,7 +233,11 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
                 pc = sp && ctx.r[1] > sp ? ret : ctx.lr;
                 continue;
             }
-            if (t <= pc) INTERP_CHECK_IRQ(t);
+            if (t <= pc)
+            {
+                INTERP_CHECK_IRQ(t);
+                INTERP_ESCAPE(t);
+            }
             pc = t;
             continue;
         }
@@ -237,6 +262,8 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
                     // (its lr may not be the one the recompiled code knows)
                     else if (sp && ctx.r[1] > sp)
                         t = ret;
+                    else if (t != ret)
+                        INTERP_ESCAPE(t);   // (a return into a function that has a piece)
                     pc = t;
                     continue;
                 }
@@ -589,6 +616,7 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
     // a call: its caller's lr back (a patch keeps the lr the code left, as the CPU would)
     if (ret == RETURN_MAGIC) ctx.lr = savedLr;
     NativeReport_Interpreted(steps & 0xFFF);   // (native_report.h: game code that wasn't run recompiled; the rest counted above)
+#undef INTERP_ESCAPE
     return stopped;
 }
 

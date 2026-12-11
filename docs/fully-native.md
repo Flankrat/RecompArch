@@ -59,7 +59,8 @@ ran while playing (`recomp_discovered.txt`) must be a function start, and no ret
 left to the interpreter. It also lists jumps through a register whose target is only known while
 playing. With the setting on, the build stops when coverage isn't complete
 (`build_game_code.py --native`, or `fully_native` in the game's config.ini), and while playing the
-game stops instead of interpreting its own code (`runtime/cpu/cpu.cpp` `NativeMiss`). Either way
+game waits while what it reached is compiled (below) instead of interpreting its own code; only
+if that can't be compiled does it stop (`runtime/cpu/cpu.cpp` `NativeMiss`). Either way
 the address is noted first, so **what one player runs into is in every later build**, as it
 already is for the usual builds.
 
@@ -84,6 +85,26 @@ of a function) run recompiled too since 2edbdb1: each one the game was seen to r
 that instruction; the program runs it, then each caller's continuation up the call chain
 (`runtime/cpu/cpu.cpp` Cpu_RunFromReturnPoint). Star Wars: The Clone Wars, whose main thread
 used to run interpreted for the rest of the game, now interprets nothing.
+
+**Compiled while playing** (Dec 11 2026, `runtime/cpu/hot_code.cpp`, `tools/hot_entry.py`).
+Until then a place the build made no way into (a return point no player had reached yet, a jump
+through a register or a function pointer into the middle of a function) ran in the interpreter
+until the game's code was built again. Now the program compiles that function, entered at that
+address, into a small library of its own in the background, with the build kit it already has
+for building games (the PC's and the phone's): the release's analysis as the last build left it,
+the function's code generated as the build would (a continuation's goto at the address), its
+calls to other functions through the program's lookup by address, the runtime's overrides
+filled in by name (`runtime/cpu/hot_dll_support.cpp`, `PPC_HOT_DLL`), the build's own compiler
+flags. The interpreter runs the place meanwhile, and goes back into recompiled code where it can:
+at a loop's head or a return into main.dol's code that has a piece (`interpreter.cpp`
+`INTERP_ESCAPE`), so a main loop resumed by a longjmp-like jump doesn't stay interpreted. In the
+fully native mode the game waits for the piece instead. Pieces are kept in the game's build
+folder (`hot/<the library's stamp>/`) for the next session, until the game's code is built again,
+which then has those places itself (they are still noted). Star Wars: The Clone Wars with its
+build's continuations left out (`RECOMP_NO_CONTINUATIONS=1`, a test aid): each return point
+compiled in ~0.75 s while playing, then 0 instructions interpreted, also in the fully native mode
+(a 0.7 s wait each, once). Not yet: code modules' functions (they stay interpreted until the
+next build, as before).
 
 ## 2. Audio: recompile the DSP's programs
 

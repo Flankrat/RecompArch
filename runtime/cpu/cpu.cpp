@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // CPU-level runtime support for recompiled code: indirect calls, SPRs, timebase,
 // decrementer, MSR and assorted rarely used instructions.
+#include "hot_code.h"
 #include "ppc_context.h"
 #include "cpu.h"
 #include "discovered.h"
@@ -321,6 +322,10 @@ static std::unordered_map<uint64_t, PPCFunc> s_conts;   // by release << 32 | ad
 void Cpu_SetContinuations(const PPCContinuation* list)
 {
     s_conts.clear();
+    // (RECOMP_NO_CONTINUATIONS=1, a test aid: the build's are left out, so every return point
+    // goes the way of one the build doesn't have: compiled while playing, hot_code.h)
+    static const bool none = getenv("RECOMP_NO_CONTINUATIONS") != nullptr;
+    if (none) list = nullptr;
     for (; list && list->fn; list++) s_conts[(uint64_t)list->release << 32 | list->addr] = list->fn;
     if (!s_conts.empty()) LOG_INFO("game code: {} continuations (return points reached by longjmp-like jumps)", s_conts.size());
 }
@@ -337,13 +342,17 @@ static void Cpu_RunFromReturnPoint(PPCContext& ctx, uint8_t* base, uint32_t addr
     for (;;)
     {
         auto it = s_conts.find((uint64_t)g_ppcRelease << 32 | addr);
+        PPCFunc hot = nullptr;
         if (it != s_conts.end())
             it->second(ctx, base);   // the rest of the function, recompiled
+        // none in the build: compiled now (hot_code.h; the fully native mode waits for it), the
+        // interpreter runs it until then; noted for the next build either way
+        else if (Discovered_Note(addr, ctx.lr, DiscoveredKind::Main), (hot = HotCode_Find(addr, g_config.fullyNative)))
+            hot(ctx, base);
         else
         {
             static std::unordered_map<uint32_t, int> seen;
             if (seen[addr]++ == 0) LOG_INFO("return point {:08x} (lr={:08x}) has no continuation yet: interpreted", addr, ctx.lr);
-            Discovered_Note(addr, ctx.lr, DiscoveredKind::Main);   // (noted as a return point)
             NativeMiss(addr, ctx.lr, false);
             Interp_RunRest(ctx, base, addr, kChainEnd);   // until the function returns, frame gone
         }
@@ -1188,6 +1197,21 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
         {
             Cpu_RunFromReturnPoint(ctx, base, addr);
             return;
+        }
+        // main.dol's code entered where the build made no way in (a jump through a register or
+        // a function pointer into the middle of a function): that function entered there,
+        // compiled now (hot_code.h; the fully native mode waits for it), noted for the next build
+        if (Discovered_InMainCode(addr))
+        {
+            static std::unordered_map<uint32_t, PPCFunc> hotSeen;   // (noted once; its piece once found)
+            auto [h, first] = hotSeen.try_emplace(addr, nullptr);
+            if (first) Discovered_Note(addr, ctx.lr, DiscoveredKind::Loaded);
+            if (!h->second) h->second = HotCode_Find(addr, g_config.fullyNative);
+            if (h->second)
+            {
+                h->second(ctx, base);
+                return;
+            }
         }
         static std::unordered_map<uint32_t, int> seen;
         if (seen[addr]++ == 0)

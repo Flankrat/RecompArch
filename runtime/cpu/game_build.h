@@ -53,6 +53,15 @@ bool GameBuild_Start(const GameInfo& game, std::string& error,
 // layout_report.py: addresses, sizes and checksums, no code) into <game>-layout.txt next to
 // the build log, where crash reports take it from. Runs like a build (one at a time).
 bool GameBuild_StartLayout(const GameInfo& game, std::string& error);
+// A piece of the game's code compiled while it plays (tools/hot_entry.py, cpu/hot_code.cpp): the
+// program and arguments that make it (the build kit's Python and scripts, the game's build
+// folder) into piece for release releaseId entered at addr; false if there is no build kit
+bool GameBuild_HotCommand(const GameInfo& game, const std::string& releaseId, uint32_t addr,
+                          const std::filesystem::path& piece, std::filesystem::path& python,
+                          std::vector<std::string>& args, std::filesystem::path& root);
+// Where a game's pieces compiled while it plays are kept: its build folder's hot/ (the hub),
+// else the program's own folder's
+std::filesystem::path GameBuild_HotDir(const GameInfo& game);
 struct ModRelease;
 // Sets up a mod release like Project+ (tools/mod_release.py, with the same Python and the
 // same progress and status as a build): its folder (GameFolder_InstallDir) gets the hard-linked
