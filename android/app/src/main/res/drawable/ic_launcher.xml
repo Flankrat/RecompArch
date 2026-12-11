@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Placeholder icon (an artist can replace it): a disc on a dark tile -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#FF1E2230" android:pathData="M10,2h28a8,8 0,0 1,8 8v28a8,8 0,0 1,-8 8h-28a8,8 0,0 1,-8 -8v-28a8,8 0,0 1,8 -8z" />
-    <path android:fillColor="#FF7FB2FF" android:pathData="M24,8a16,16 0,1 1,0 32a16,16 0,1 1,0 -32z" />
-    <path android:fillColor="#FF1E2230" android:pathData="M24,20a4,4 0,1 1,0 8a4,4 0,1 1,0 -8z" />
-    <path android:fillColor="#80FFFFFF" android:pathData="M24,10a14,14 0,0 1,12.1 7l-3.5,2a10,10 0,0 0,-8.6 -5z" />
-</vector>
