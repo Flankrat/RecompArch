@@ -467,6 +467,9 @@ extern "C" PPCFunc g_ppcDiffCheck;
     X(void, mmio_write8, (uint32_t ea, uint32_t v), (ea, v)) \
     X(void, mmio_write16, (uint32_t ea, uint32_t v), (ea, v)) \
     X(void, mmio_write32, (uint32_t ea, uint32_t v), (ea, v)) \
+    X(void, gx_pipe_write8, (uint32_t v), (v)) \
+    X(void, gx_pipe_write16, (uint32_t v), (v)) \
+    X(void, gx_pipe_write32, (uint32_t v), (v)) \
     X(uint32_t, ppc_mfspr, (PPCContext& ctx, uint32_t spr), (ctx, spr)) \
     X(void, ppc_mtspr, (PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t v), (ctx, base, spr, v)) \
     X(uint32_t, ppc_mftb, (PPCContext& ctx, uint32_t tbr), (ctx, tbr)) \
@@ -489,7 +492,7 @@ extern "C" PPCFunc g_ppcDiffCheck;
 // What the program hands the game's library (PPC_GAME_DLL) when it loads it: its functions,
 // the C library's rounding functions (so the library rounds exactly as the program does), and
 // the runtime's overrides of game functions by name ("ovr_OSReport", runtime/game_addrs.h).
-#define PPC_HOST_API_VERSION 2   // 2: ppc_mmu_translate, ppc_tlbie
+#define PPC_HOST_API_VERSION 3   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32
 struct PPCHostApi
 {
     uint32_t version, size;          // PPC_HOST_API_VERSION, sizeof(PPCHostApi)
@@ -630,19 +633,25 @@ PPC_FORCEINLINE uint32_t ld32(uint8_t* base, uint32_t ea)
     if (ppc_is_mmio(ea)) [[unlikely]] return mmio_read32(ea);
     return ppc_bswap32(*(uint32_t*)(base + ea));
 }
+// The GPU's command port (the write-gather pipe, 0xCC008000): GX's command and vertex writes,
+// inlined into game code by its macros and in the library itself, go straight to the runtime's
+// command stream (gx_pipe_write*, hw/mmio.cpp), not through the hardware register dispatch: the
+// first part of a native GX layer (docs/fully-native.md section 3)
+#define PPC_PIPE_EA 0xCC008000u
+
 PPC_FORCEINLINE void st8(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { mmio_write8(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) gx_pipe_write8(v); else mmio_write8(ea, v); return; }
     base[ea] = (uint8_t)v;
 }
 PPC_FORCEINLINE void st16(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { mmio_write16(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) gx_pipe_write16(v); else mmio_write16(ea, v); return; }
     *(uint16_t*)(base + ea) = ppc_bswap16((uint16_t)v);
 }
 PPC_FORCEINLINE void st32(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { mmio_write32(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) gx_pipe_write32(v); else mmio_write32(ea, v); return; }
     *(uint32_t*)(base + ea) = ppc_bswap32(v);
 }
 PPC_FORCEINLINE uint64_t ld64(uint8_t* base, uint32_t ea)
@@ -652,7 +661,12 @@ PPC_FORCEINLINE uint64_t ld64(uint8_t* base, uint32_t ea)
 }
 PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { mmio_write32(ea, (uint32_t)(v >> 32)); mmio_write32(ea + 4, (uint32_t)v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]]
+    {
+        // (a double or paired store to the pipe: two words, both into the stream)
+        if (ea == PPC_PIPE_EA) { gx_pipe_write32((uint32_t)(v >> 32)); gx_pipe_write32((uint32_t)v); return; }
+        mmio_write32(ea, (uint32_t)(v >> 32)); mmio_write32(ea + 4, (uint32_t)v); return;
+    }
     *(uint64_t*)(base + ea) = ppc_bswap64(v);
 }
 PPC_FORCEINLINE float ldf32(uint8_t* base, uint32_t ea)

@@ -190,6 +190,13 @@ extern "C" uint32_t mmio_read8(uint32_t ea)
     return (ea & 1) ? (v & 0xFF) : (v >> 8);
 }
 
+// The GPU's command port written by recompiled code (cpu/ppc_context.h st8..st64 at 0xCC008000):
+// straight into the gather pipe's stream, without the register dispatch above. Still counted as
+// command-port writes for the native report (they are the GX command stream)
+extern "C" void gx_pipe_write8(uint32_t v) { NativeReport_Mmio((int)Block::GXFIFO, true); GPFifo_Write8((uint8_t)v); }
+extern "C" void gx_pipe_write16(uint32_t v) { NativeReport_Mmio((int)Block::GXFIFO, true); GPFifo_Write16((uint16_t)v); }
+extern "C" void gx_pipe_write32(uint32_t v) { NativeReport_Mmio((int)Block::GXFIFO, true); GPFifo_Write32(v); }
+
 extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
     uint32_t off;

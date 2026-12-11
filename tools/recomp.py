@@ -1638,9 +1638,13 @@ class Release:
         ovr_path = region.out('overrides.txt')
         overrides = open(ovr_path).read().split() if os.path.exists(ovr_path) else []
         # (the recipe's column, with what this release's own SDK search found that it lacks)
+        # (the release's game addresses, the runtime's table; with the ready native layers'
+        # functions for what is bound by name below: overrides and code mods' hooks, which the
+        # runtime's table doesn't list, game_addrs.release_addrs native=True)
         self.addrs = release_addrs(region)
+        self.bind_addrs = release_addrs(region, native=True)
         # (0: a name this release doesn't have; a release's other program has only the SDK's)
-        at = {name: a for name, _, a in self.addrs if a}
+        at = {name: a for name, _, a in self.bind_addrs if a}
         self.overrides = {at[n]: n for n in overrides if n in at}
         self.probes = {at[n]: v for n, v in PROBES.items() if n in at}
         self.patches = {at[n]: v for n, v in PATCHES.items() if n in at}
@@ -1709,7 +1713,7 @@ class Release:
             for key in ('name', 'sig'):
                 if f.get(key):
                     by_name.setdefault(f[key], f['start'])
-        by_name.update({n: a for n, kind, a in self.addrs if kind == 'func'})
+        by_name.update({n: a for n, kind, a in self.bind_addrs if kind == 'func'})
         # main.dol's functions, and the release's one run-time module's (which sit beside them)
         main_starts = {s for s, _ in self.main_funcs} | {f['start'] for f in self.rso_funcs}
         hooks, files = {}, []

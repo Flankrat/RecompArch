@@ -135,10 +135,12 @@ def finder_fill(r, column):
             if not column.get(name) and a not in taken and name in known}
 
 
-def release_addrs(r):
+def release_addrs(r, native=False):
     """[(name, kind, address)] of release r for the recompiler: its game_addrs.inc column, with
     what the build's own SDK search finds that the column lacks (finder_fill) filled in, a name
-    the recipe doesn't list added after its names. 0: a name this release doesn't have."""
+    the recipe doesn't list added after its names. 0: a name this release doesn't have.
+    native: also the ready native layers' functions (out/<id>/native_names.json), for binding
+    overrides and hooks by name; not for the runtime's address table, which doesn't list them."""
     rows = [(name, kind, cols.get(r.game_id, 0)) for name, kind, cols in load_inc()]
     fill = finder_fill(r, {name: a for name, _, a in rows})
     if fill and r.game_id not in _FILL_SHOWN:   # (once per release, however often it is asked)
@@ -152,7 +154,7 @@ def release_addrs(r):
     # native_layers_for: out/<id>/native_names.json), for a native layer's overrides; a name the
     # recipe or the search already has keeps that address
     nn = r.out('native_names.json')
-    if os.path.exists(nn):
+    if native and os.path.exists(nn):   # (not in the runtime's address table: binding only)
         have = {name for name, *_ in rows}
         rows += [(name, 'func', a) for name, a in sorted(json.load(open(nn)).items()) if name not in have]
     return rows

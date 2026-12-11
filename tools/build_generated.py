@@ -461,7 +461,7 @@ def main():
     # (with what each release's own SDK search fills in, game_addrs.release_addrs)
     known = {name for name, kind, _ in load_inc() if kind == 'func'}
     for r in present:
-        known |= {name for name, kind, a in release_addrs(r) if kind == 'func' and a}
+        known |= {name for name, kind, a in release_addrs(r, native=True) if kind == 'func' and a}
     ovr = [n for n in ovr_all if n in known]
     print(f'{len(ovr)} runtime overrides')
     for r in present:
