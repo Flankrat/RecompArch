@@ -16,10 +16,38 @@
 #include "../hw/dsp.h"
 #include "../game_addrs.h"
 
+// Calls a game function from the runtime with one argument, the game's registers kept (as
+// input/wpad_hle.cpp's CallGuest): its own stack frame below the caller's
+static void CallGame(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t r3)
+{
+    PPCContext saved = ctx;
+    ctx.r[1] -= 0x100;
+    ctx.r[3] = r3;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, func);
+    ctx = saved;
+}
+
 // void DSPSendMailToDSP(u32 mail)
+// Step 3: an audio frame ends with its last mail (hw/dsp.h direct); an AX game's when the runtime
+// also knows its AX resume callback (__AXDSPResumeCallback, named by its code where the sound layer is
+// ready): the native mixer has mixed it already, so instead of the DSP's "done" interrupt and the
+// game's task manager calling it later, the callback runs now. It marks AX ready, so the audio
+// interface's next request (__AXOutAiCallback) starts the next frame at once.
 PPC_OVERRIDE(DSPSendMailToDSP)
 {
-    DSP_SendMail(ctx.r[3]);
+    // (only where the runtime sees the game's DSPAddTask calls: another task turns it off)
+    const bool direct = GameAddr(GA::DSPAddTask) != 0;
+    const uint32_t resume = GameAddr(GA::__AXDSPResumeCallback);
+    if (DSP_SendMail(ctx.r[3], direct, resume != 0))
+        CallGame(ctx, base, resume, 0);   // (its task argument: unused by AX)
+}
+
+// DSPTaskInfo* DSPAddTask(DSPTaskInfo* task): the game's own, counted (hw/dsp.h DSP_TaskAdded)
+PPC_OVERRIDE(DSPAddTask)
+{
+    DSP_TaskAdded();
+    PPC_ORIGINAL(DSPAddTask);
 }
 
 // u32 DSPCheckMailToDSP(void): 1 while the DSP hasn't taken the CPU's last mail

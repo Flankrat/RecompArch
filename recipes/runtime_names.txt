@@ -19,3 +19,5 @@ DSPSendMailToDSP     the Nintendo SDK's DSP library: the CPU's mail to the DSP (
 DSPCheckMailToDSP    the DSP library: whether the DSP hasn't taken the CPU's mail yet (native_dsp.cpp)
 DSPCheckMailFromDSP  the DSP library: whether the DSP has a mail for the CPU (native_dsp.cpp)
 DSPReadMailFromDSP   the DSP library: the DSP's mail to the CPU, taken (native_dsp.cpp)
+__AXDSPResumeCallback the AX library's DSP task resume callback (AXOut.c: marks the DSP ready for the next audio frame, or starts the frame the audio interface asked for meanwhile); native_dsp.cpp calls it as soon as the native AX mixer has mixed a frame (the native sound layer's step 3)
+DSPAddTask           the DSP library (or JAudio's own): adds a DSP task; native_dsp.cpp counts the calls, since the native sound layer's step 3 ends audio frames without the task manager only while the sound task is the only one

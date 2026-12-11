@@ -22,7 +22,15 @@ uint8_t* DSP_ARAM();
 // DSPCheckMailToDSP, DSPCheckMailFromDSP and DSPReadMailFromDSP, which read and write the
 // mailbox registers, but as calls into the DSP (its native mixer, or the DSP program it runs)
 // instead of hardware register accesses.
-void DSP_SendMail(uint32_t mail);   // the CPU's mail to the DSP, both halves
+// the CPU's mail to the DSP, both halves. direct (the native sound layer's step 3, hw/dsp.cpp):
+// when this mail completes an audio frame for a native mixer, end the frame here, without the
+// DSP's "done" mail and interrupt, while the game's sound task is its only DSP task (the caller
+// sees the game's DSPAddTask calls: DSP_TaskAdded). axResume: the caller can run the AX
+// library's resume callback; true when this mail ended an AX frame so, and the caller runs it.
+bool DSP_SendMail(uint32_t mail, bool direct = false, bool axResume = false);
+void DSP_TaskAdded();               // the game added a DSP task (DSPAddTask)
+bool DSP_DirectFrameEnd();          // (dsp_zelda.cpp) a frame of JAudio's ends without the DSP's mail
+uint64_t DSP_DirectFrames();        // the frames ended so (native_report.txt)
 bool DSP_MailToDspPending();        // the DSP hasn't taken the CPU's mail yet
 bool DSP_MailFromDspPending();      // the DSP has a mail for the CPU
 uint32_t DSP_TakeMail();            // the DSP's mail (high half, then low half: that takes it)

@@ -140,7 +140,8 @@ def release_addrs(r, native=False):
     what the build's own SDK search finds that the column lacks (finder_fill) filled in, a name
     the recipe doesn't list added after its names. 0: a name this release doesn't have.
     native: also the ready native layers' functions (out/<id>/native_names.json), for binding
-    overrides and hooks by name; not for the runtime's address table, which doesn't list them."""
+    overrides and hooks by name; without it, only those the program knows by name (its address
+    table and recompiled originals)."""
     rows = [(name, kind, cols.get(r.game_id, 0)) for name, kind, cols in load_inc()]
     fill = finder_fill(r, {name: a for name, _, a in rows})
     if fill and r.game_id not in _FILL_SHOWN:   # (once per release, however often it is asked)
@@ -154,9 +155,16 @@ def release_addrs(r, native=False):
     # native_layers_for: out/<id>/native_names.json), for a native layer's overrides; a name the
     # recipe or the search already has keeps that address
     nn = r.out('native_names.json')
-    if native and os.path.exists(nn):   # (not in the runtime's address table: binding only)
+    if os.path.exists(nn):
+        # binding: every one. The runtime's address table (and its recompiled originals,
+        # PPC_ORIGINAL): only the names the program knows (all_addr_names, its GA enum), so the
+        # runtime can find a native layer's game functions too (GameAddr: the AX resume callback,
+        # audio/native_dsp.cpp), and a name it doesn't know never fails the address line-up
+        # (runtime/region.cpp LineUpAddresses)
         have = {name for name, *_ in rows}
-        rows += [(name, 'func', a) for name, a in sorted(json.load(open(nn)).items()) if name not in have]
+        known = None if native else set(all_addr_names())
+        rows += [(name, 'func', a) for name, a in sorted(json.load(open(nn)).items())
+                 if name not in have and (known is None or name in known)]
     return rows
 
 

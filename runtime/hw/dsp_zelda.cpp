@@ -769,6 +769,8 @@ void FinishFrame()
     r.prepared = false;
 }
 
+void RunPendingCommands();   // (below)
+
 void RenderAudio()
 {
     if (!RenderingInProgress()) return;
@@ -792,8 +794,16 @@ void RenderAudio()
     }
     if (!Light())
     {
-        Ack(true, 0);
-        z.canExecute = false;   // until the CPU's MAIL_CONTINUE
+        // (the native sound layer's step 3, hw/dsp.h: JAudio's own task the only one, its frame
+        // ends here, the task manager's MAIL_CONTINUE taken as given; JAudio's __DSPHandler
+        // does nothing else then)
+        if (DSP_DirectFrameEnd())
+            RunPendingCommands();
+        else
+        {
+            Ack(true, 0);
+            z.canExecute = false;   // until the CPU's MAIL_CONTINUE
+        }
     }
     else
         z.state = State::Waiting;

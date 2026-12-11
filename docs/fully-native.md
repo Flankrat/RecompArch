@@ -249,9 +249,29 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    now lets a short function in when its own code reads or writes its layer's hardware (a
    lookalike elsewhere wouldn't). `native_report.txt`'s dsp line counts the calls
    (`native-mail-calls`).
-3. **AX at its frame**: `__AXOutNewFrame` hands its command list to the native mixer and the
-   DSP task's resume callback runs as soon as the mix is done, so an AX game has no DSP at all;
-   JAudio the same at its frame.
+3. **Frames without the DSP task** (done): on the hardware the DSP tells the CPU it has mixed a
+   frame with a mail and an interrupt (AX: DSP_YIELD; JAudio: DSP_FRAME_END), and the game's
+   DSP task manager (`__DSPHandler`) answers "continue" (for AX it also calls the AX task's
+   resume callback, `__AXDSPResumeCallback`, which marks AX ready for its next frame). The
+   native mixers mix a frame the moment its last mail arrives, so that mail, sent through the
+   native `DSPSendMailToDSP`, now ends the frame there (`hw/dsp.cpp` DSP_SendMail with direct,
+   `dsp_zelda.cpp` RenderAudio): no mail, no interrupt, no task manager, and for AX the runtime
+   calls the resume callback itself (`audio/native_dsp.cpp`, which finds it by name: the game
+   address table now carries a ready layer's names the program knows, `tools/game_addrs.py`,
+   so `GameAddr` and `PPC_ORIGINAL` work for them). The task manager only answers "continue"
+   while the sound task is the game's only DSP task, so the runtime counts the game's
+   `DSPAddTask` calls (AX's own task is the first; JAudio adds its own with DSPAddPriorTask):
+   once there is another, frames go through the task manager again, which has to see each
+   frame end to switch tasks. A game whose `DSPAddTask` isn't named keeps the task manager.
+   JAudio's sync requests (DSP_SYNC, every 16 voices) stay interrupts: each runs the game's own
+   callback, which tells the DSP which voices to mix next. Test aid: `RECOMP_AX_DIRECT=0`.
+   Measured (Dec 11 2026, 45 s boot TAS runs): Melee 6,111 frames ended so, DSP register
+   accesses 66,158 to 54,027, its sound the same as with the task manager (sample correlation
+   median 0.997); Brawl 9,853, 149,537 to 80,241; Super Mario Sunshine (JAudio) 1,751; all at
+   full speed with 0-3 stale buffers and the same level. Brawl's and Sunshine's sound vary from
+   run to run anyway (same build twice: median correlation 0.31 and 0.82; with and without
+   this: 0.20, and 0.42-0.50 with the offset at +-20 ms either way). TTYD keeps the task
+   manager: its AX library isn't named by the reference pack (AX 0 in `sdk_libs.txt`).
 4. **Audio interface and ARAM natively**: the AI DMA buffers straight to the host's audio, ARQ
    requests as copies with their callbacks; then the sound part of `native_report.txt` shows no
    DSP, AI or AR register use.

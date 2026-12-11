@@ -102,7 +102,9 @@ void NativeReport_Write()
     // (and how many of the DSP library's mail calls went to the DSP natively: audio/native_dsp.cpp)
     {
         uint64_t DSP_NativeMailCalls();
-        t += DSPLLE_ReportLine() + std::format(" native-mail-calls {}", DSP_NativeMailCalls()) + "\n";
+        uint64_t DSP_DirectFrames();
+        t += DSPLLE_ReportLine() + std::format(" native-mail-calls {} direct-frames {}", DSP_NativeMailCalls(),
+                                               DSP_DirectFrames()) + "\n";
     }
     // (graphics: always the GPU command stream until a native GX layer exists)
     t += "graphics command-stream\n";

@@ -10,6 +10,7 @@
 #include "../audio/audio_out.h"
 #include "../audio/dsp_lle/dsp_lle.h"
 #include "../log.h"
+#include <cstring>
 #include "../platform/platform.h"
 #include "../config.h"
 #include "../ios/disc.h"
@@ -563,6 +564,33 @@ static uint16_t s_axCmdListSize = 0;
 static bool s_axUploadInProgress = false;
 static int s_axUploadStep = 0;
 
+// The native sound layer's step 3 (docs/fully-native.md 2b): an audio frame without the DSP task.
+// On the hardware the DSP mixes a frame, then tells the CPU it is done with a mail and an
+// interrupt (AX: DSP_YIELD; JAudio's "Zelda" microcode: DSP_FRAME_END), and the game's DSP task
+// manager (__DSPHandler) answers "continue" (AX: and calls the AX task's resume callback, which
+// marks AX ready for its next frame). The native mixers mix the frame the moment its last mail
+// arrives, so when that mail comes through the DSP library's native call (DSP_SendMail with
+// direct: native_dsp.cpp) the frame ends there, as if the task manager had answered "continue",
+// and for AX the caller runs the resume callback. The task manager answers "continue" only while
+// the sound task is the only one: once the game adds another DSP task (DSP_TaskAdded: AX's own
+// is the first DSPAddTask; JAudio adds its own with DSPAddPriorTask instead) every frame goes
+// through the task manager again, which then has to see each frame end to switch tasks.
+// RECOMP_AX_DIRECT=0: off (test aid).
+static bool s_direct = false;          // inside DSP_SendMail with direct
+static bool s_frameDone = false;       // ... and that mail ended an AX frame
+static bool s_axResume = false;        // ... and the caller can run AX's resume callback
+static int s_tasksAdded = 0;           // the game's DSPAddTask calls
+static const bool s_directOff = getenv("RECOMP_AX_DIRECT") && !strcmp(getenv("RECOMP_AX_DIRECT"), "0");
+static uint64_t s_directFrames = 0;
+void DSP_TaskAdded() { s_tasksAdded++; }
+bool DSP_DirectFrameEnd()
+{
+    // (JAudio: only its own task, which isn't added by DSPAddTask)
+    if (!s_direct || s_tasksAdded > 0) return false;
+    s_directFrames++;
+    return true;
+}
+
 static void SetUCode(UCode u)
 {
     // A ucode change (reset, reboot to ROM) drops the old ucode's mails, so a DSP
@@ -694,6 +722,15 @@ static void HandleMail(uint32_t mail)
             break;
         case AXMail::CmdListAddr:
             AX_ProcessCommandList(mail, s_axCmdListSize);
+            // (AX's own task the only one: the frame ends here, as if the task manager had
+            // answered "continue"; the caller runs the resume callback)
+            if (s_axResume && s_tasksAdded <= 1 && s_direct)
+            {
+                s_axState = AXMail::CmdListSize;
+                s_frameDone = true;
+                s_directFrames++;
+                break;
+            }
             // signal end of work (DSP_YIELD) a little later, as real hardware does
             DSP_PushMail(0xDCD10002, true, 2500 * TB_FREQ / 486000000ull + 50);
             s_axState = AXMail::NextTask;
@@ -830,12 +867,18 @@ static std::atomic<uint64_t> s_nativeMailCalls{ 0 };   // (for the native report
 uint64_t DSP_NativeMailCalls() { return s_nativeMailCalls.load(std::memory_order_relaxed); }
 static void CountNative() { s_nativeMailCalls.store(s_nativeMailCalls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 
-void DSP_SendMail(uint32_t mail)
+bool DSP_SendMail(uint32_t mail, bool direct, bool axResume)
 {
     CountNative();
+    s_direct = direct && !s_directOff;
+    s_axResume = axResume;
+    s_frameDone = false;
     DSP_Write16(0x00, (uint16_t)(mail >> 16));
-    DSP_Write16(0x02, (uint16_t)mail);   // (the low half completes it)
+    DSP_Write16(0x02, (uint16_t)mail);   // (the low half completes it: HandleMail)
+    s_direct = false;
+    return s_frameDone;
 }
+uint64_t DSP_DirectFrames() { return s_directFrames; }
 bool DSP_MailToDspPending() { CountNative(); return (DSP_Read16(0x00) & 0x8000) != 0; }
 bool DSP_MailFromDspPending() { CountNative(); return (DSP_Read16(0x04) & 0x8000) != 0; }
 uint32_t DSP_TakeMail()
