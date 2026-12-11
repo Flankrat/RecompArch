@@ -23,8 +23,9 @@ with no memory dump and nothing to write down per game:
 
 Which files: for another program on the disc (a .tgc, tools/regions.py Executable), the .rel
 files on that .tgc's own disc and in its uncompressed RARC archives (tools/rarc.py). A module
-file may be .rel or .rel.LZ (Nintendo LZ77, tools/lz.py; New Super Mario Bros. Wii). Otherwise recipe.json "relocatable_modules": a list of install folders (every .rel in
-them), or false for none. Without it, every .rel file of the install that no "module" or
+file may be .rel, .rel.LZ (Nintendo LZ77, tools/lz.py; New Super Mario Bros. Wii) or .rel.szs
+(Yaz0, tools/yaz0.py; Animal Crossing's foresta.rel.szs). Otherwise recipe.json
+"relocatable_modules": a list of install folders (every .rel in them), or false for none. Without it, every .rel file of the install that no "module" or
 "modules" entry names (those load at one place: tools/modules.py). Also the modules inside
 the archives recipe.json "module_archives" lists (Brawl .pac files, tools/brawl_arc.py), as
 "<archive>:<index>" (named <archive>_<index>), unless the same file is there loose.
@@ -276,9 +277,21 @@ def loose_files(region):
 
 
 def is_rel_name(name):
-    """A code module's file name: .rel, or .rel.LZ (Nintendo LZ77-compressed, tools/lz.py)."""
+    """A code module's file name: .rel, .rel.LZ (Nintendo LZ77-compressed, tools/lz.py) or
+    .rel.szs (Yaz0-compressed, tools/yaz0.py: Animal Crossing's whole game is foresta.rel.szs,
+    which its own loader decompresses and links)."""
     n = name.lower()
-    return n.endswith('.rel') or n.endswith('.rel.lz')
+    return n.endswith('.rel') or n.endswith('.rel.lz') or n.endswith('.rel.szs')
+
+
+def _strip_packing(name):
+    """A module file's name without its compression suffix (.LZ, .szs): foresta.rel.szs ->
+    foresta.rel."""
+    low = name.lower()
+    for ext in ('.lz', '.szs'):
+        if low.endswith('.rel' + ext):
+            return name[:-len(ext)]
+    return name
 
 
 def cname(path):
@@ -287,7 +300,7 @@ def cname(path):
     if '>' in path:   # on a .tgc's own disc (in an archive there): its own name
         return os.path.splitext(os.path.basename(path.split('>', 1)[1].split(':')[-1]))[0]
     name, _, inner = path.partition(':')
-    stem = os.path.splitext(os.path.basename(name[:-3] if name.lower().endswith('.lz') else name))[0]
+    stem = os.path.splitext(os.path.basename(_strip_packing(name)))[0]
     return f'{stem}_{inner}' if inner else stem
 
 
@@ -296,7 +309,7 @@ def long_name(path):
     if '>' in path:
         return path.split('>', 1)[1].rsplit('.', 1)[0].replace('/', '_').replace(':', '_').replace('.', '_')
     name, _, inner = path.partition(':')
-    stem = name.rsplit('.', 1)[0].replace('/', '_')
+    stem = _strip_packing(name).rsplit('.', 1)[0].replace('/', '_')
     return f'{stem}_{inner}' if inner else stem
 
 

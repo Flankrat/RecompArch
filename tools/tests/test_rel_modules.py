@@ -74,5 +74,28 @@ class RelModulesTest(unittest.TestCase):
         self.assertEqual((begin + 0x10 + li) & 0xFFFFFFFF, rel_modules.PLACEHOLDER_CALL)
 
 
+    def test_compressed_module_files(self):
+        # Animal Crossing's foresta.rel.szs (Yaz0) and New Super Mario Bros. Wii's .rel.LZ are
+        # modules too, named without their compression suffix
+        for n in ('foresta.rel.szs', 'd_a_obj.rel.LZ', 'sora.rel'):
+            self.assertTrue(rel_modules.is_rel_name(n), n)
+        self.assertFalse(rel_modules.is_rel_name('foresta.szs'))
+        self.assertEqual(rel_modules.cname('files/foresta.rel.szs'), 'foresta')
+        self.assertEqual(rel_modules.long_name('files/foresta.rel.szs'), 'files_foresta')
+        self.assertEqual(rel_modules.cname('rels/d_a_obj.rel.LZ'), 'd_a_obj')
+
+    def test_yaz0_module_is_read_decompressed(self):
+        # a Yaz0 file of only literal bytes (each group: a header byte 0xFF, then 8 bytes)
+        import tempfile
+        raw = make_rel()
+        raw += b'\0' * (-len(raw) % 8)
+        body = b''.join(b'\xff' + raw[i:i + 8] for i in range(0, len(raw), 8))
+        yaz = b'Yaz0' + struct.pack('>I', len(raw)) + b'\0' * 8 + body
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'foresta.rel.szs'), 'wb') as f:
+                f.write(yaz)
+            self.assertEqual(rel_modules.read_file(d, 'foresta.rel.szs'), raw)
+
+
 if __name__ == '__main__':
     unittest.main()
