@@ -595,6 +595,12 @@ static bool s_axResume = false;        // ... and the caller can run AX's resume
 static int s_tasksAdded = 0;           // the game's DSPAddTask calls
 static const bool s_directOff = getenv("RECOMP_AX_DIRECT") && !strcmp(getenv("RECOMP_AX_DIRECT"), "0");
 static uint64_t s_directFrames = 0;
+// The Wii's AX microcode also tells the CPU when it has written a frame's output (DSP_SYNC, a
+// mail and an interrupt: audio/ax.cpp OutputSamples). The game's task manager answers it by
+// calling the AX task's request callback, which AX leaves empty (AXOut.c: req_cb = NULL), so in
+// a frame that ends without the task manager it is left out too
+static bool s_inDirectAxFrame = false;
+bool DSP_InDirectAxFrame() { return s_inDirectAxFrame; }
 void DSP_TaskAdded() { s_tasksAdded++; }
 bool DSP_DirectFrameEnd()
 {
@@ -734,10 +740,14 @@ static void HandleMail(uint32_t mail)
                 LOG_WARN("AX: unexpected mail {:08x}", mail);
             break;
         case AXMail::CmdListAddr:
-            AX_ProcessCommandList(mail, s_axCmdListSize);
+        {
             // (AX's own task the only one: the frame ends here, as if the task manager had
             // answered "continue"; the caller runs the resume callback)
-            if (s_axResume && s_tasksAdded <= 1 && s_direct)
+            const bool direct = s_axResume && s_tasksAdded <= 1 && s_direct;
+            s_inDirectAxFrame = direct;
+            AX_ProcessCommandList(mail, s_axCmdListSize);
+            s_inDirectAxFrame = false;
+            if (direct)
             {
                 s_axState = AXMail::CmdListSize;
                 s_frameDone = true;
@@ -748,6 +758,7 @@ static void HandleMail(uint32_t mail)
             DSP_PushMail(0xDCD10002, true, 2500 * TB_FREQ / 486000000ull + 50);
             s_axState = AXMail::NextTask;
             break;
+        }
         case AXMail::NextTask:
             switch (mail & 0xFFFF)
             {
@@ -871,6 +882,16 @@ static void AramDmaEvent(uint64_t, int64_t)
 }
 
 void DSP_SetAISampleRate(uint32_t rate) { s_aiSampleRate = rate; }
+
+// (audio/native_dsp.cpp: the OS's boot of the DSP, which waits for its ARAM copies by polling
+// the control register; natively the copy is finished at once instead)
+void DSP_AramDmaFinish()
+{
+    if (!(s_control & CTL_DMA_STATE)) return;
+    Sched_Cancel(s_evtAramDma);
+    AramDmaEvent(0, 0);
+}
+bool DSP_LleActive() { return Lle(); }
 
 // ------------------------------------------------------------------ registers
 // (the DSP library's mail functions natively, dsp.h: the register handlers below, in the order

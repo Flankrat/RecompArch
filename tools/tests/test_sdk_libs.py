@@ -1,5 +1,6 @@
 """tools/sdk_libs.py: library functions named by their exact code (EXACT), for the ones whose
-masked code ("same code") another library function shares."""
+masked code ("same code") another library function shares, and by their place in a named
+caller's calls (_by_calls)."""
 import os
 import sys
 import types
@@ -46,6 +47,65 @@ class ExactTest(unittest.TestCase):
         # a name the hash already gave stays where the hash put it
         g = fake_game([(0x80001000, TO)])
         self.assertEqual(sdk_libs._exact(g, {'DSPCheckMailToDSP'}), {})
+
+
+def bl(frm, to):
+    """The bl instruction at frm that calls to."""
+    return 0x48000001 | ((to - frm) & 0x03FFFFFC)
+
+
+class CodeGame:
+    """Functions whose code is given word by word: [(start, [words])], with words() and pos()."""
+
+    def __init__(self, funcs):
+        self.code = dict(funcs)
+        self.order = sorted(self.code)
+
+    def words(self, start):
+        return self.code[start]
+
+    def pos(self, start):
+        return self.order.index(start) if start in self.code else None
+
+
+class ByCallsTest(unittest.TestCase):
+    """Small functions named by their place in a named caller's call sequence (_by_calls)."""
+
+    def game(self):
+        # (made-up addresses; the shapes of OSInterrupt.c's and ar.c's call sequences)
+        dis, en, res, load, gettime = 0x1000, 0x1100, 0x1200, 0x1300, 0x1400
+        odi, ori, setmask, archeck = 0x1500, 0x1600, 0x1700, 0x1900
+        disp, mask, unm, arinit = 0x2000, 0x2100, 0x2200, 0x2300
+        funcs = [(a, [0x4E800020]) for a in (dis, en, res, load, gettime, odi, ori, setmask, archeck)]
+        funcs += [
+            (disp, [bl(disp, load), bl(disp + 4, gettime), bl(disp + 8, dis), 0x4E800021,
+                    bl(disp + 16, en), bl(disp + 20, res), bl(disp + 24, load)]),
+            (mask, [bl(mask, odi), bl(mask + 4, setmask), bl(mask + 8, ori)]),
+            (unm, [bl(unm, odi), bl(unm + 4, setmask), bl(unm + 8, ori)]),
+            (arinit, [bl(arinit, odi), bl(arinit + 4, unm), bl(arinit + 8, archeck), bl(arinit + 12, ori)]),
+        ]
+        names = {res: '__OSReschedule', load: 'OSLoadContext', gettime: 'OSGetTime', odi: 'OSDisableInterrupts',
+                 ori: 'OSRestoreInterrupts', disp: '__OSDispatchInterrupt', mask: '__OSMaskInterrupts',
+                 unm: '__OSUnmaskInterrupts', arinit: 'ARInit'}
+        return CodeGame(funcs), names
+
+    def test_named(self):
+        g, names = self.game()
+        self.assertEqual(sdk_libs._by_calls(g, names),
+                         {0x1000: 'OSDisableScheduler', 0x1100: 'OSEnableScheduler',
+                          0x1700: '__OSSetInterruptMask', 0x1900: '__ARChecksize'})
+
+    def test_named_already_kept(self):
+        # a name the hash gave stays: nothing is named twice
+        g, names = self.game()
+        names[0x1000] = 'OSDisableScheduler'
+        self.assertNotIn(0x1000, sdk_libs._by_calls(g, names))
+
+    def test_masks_disagree(self):
+        # the two mask functions calling different functions in the middle: neither is named
+        g, names = self.game()
+        g.code[0x2200] = [bl(0x2200, 0x1500), bl(0x2204, 0x1400), bl(0x2208, 0x1600)]
+        self.assertNotIn('__OSSetInterruptMask', sdk_libs._by_calls(g, names).values())
 
 
 if __name__ == '__main__':

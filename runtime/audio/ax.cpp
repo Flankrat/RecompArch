@@ -496,7 +496,9 @@ void OutputSamples(uint32_t lrAddr, uint32_t surroundAddr, uint16_t volume, bool
         buf[2 * i + 1] = (uint16_t)(int16_t)s_mainL[i];
     }
     CopyToEmuSwapped16(lrAddr, buf, sizeof(buf));
-    DSP_PushMail(0xDCD10004, true, 0);   // DSP_SYNC
+    // DSP_SYNC; not in a frame that ends without the task manager (hw/dsp.cpp: the game's answer,
+    // AX's request callback, is empty)
+    if (!DSP_InDirectAxFrame()) DSP_PushMail(0xDCD10004, true, 0);
 }
 
 void OutputWMSamples(const uint32_t* a)

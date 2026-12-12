@@ -31,7 +31,10 @@ uint8_t* DSP_ARAM();
 bool DSP_SendMail(uint32_t mail, bool direct = false, bool axResume = false);
 void DSP_TaskAdded();               // the game added a DSP task (DSPAddTask)
 bool DSP_DirectFrameEnd();          // (dsp_zelda.cpp) a frame of JAudio's ends without the DSP's mail
-uint64_t DSP_DirectFrames();        // the frames ended so (native_report.txt)
+uint64_t DSP_DirectFrames();
+bool DSP_InDirectAxFrame();         // (audio/ax.cpp) mixing an AX frame that ends without the task manager        // the frames ended so (native_report.txt)
+void DSP_AramDmaFinish();           // (native_dsp.cpp) the ARAM copy under way done now (busy off, ARINT)
+bool DSP_LleActive();               // the DSP runs at the instruction level (no native mixer)
 bool DSP_MailToDspPending();        // the DSP hasn't taken the CPU's mail yet
 bool DSP_MailFromDspPending();      // the DSP has a mail for the CPU
 uint32_t DSP_TakeMail();            // the DSP's mail (high half, then low half: that takes it)

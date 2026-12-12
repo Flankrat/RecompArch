@@ -92,6 +92,68 @@ def find(dol, funcs_json, pack=None):
         if k in pack and g.key_count(k) == 1:
             out[f['start']] = pack[k]
     out.update(_exact(g, set(out.values())))
+    out.update(_by_calls(g, out))
+    return out
+
+
+def _bl_targets(g, start):
+    """The targets of a function's bl instructions, in order."""
+    out = []
+    for i, w in enumerate(g.words(start)):
+        if w >> 26 == 18 and w & 1:   # bl (b with link)
+            li = w & 0x03FFFFFC
+            if li & 0x02000000:
+                li -= 0x04000000
+            out.append((li if w & 2 else start + 4 * i + li) & 0xFFFFFFFF)
+    return out
+
+
+def _by_calls(g, names):
+    """{address: name} of library functions named by where their named callers call them:
+    small functions whose code doesn't tell them apart (their sdata offsets differ per game)
+    but whose place in a caller's call sequence is fixed in every SDK build (OSInterrupt.c,
+    OSThread.c, ar.c):
+      __OSDispatchInterrupt: ... OSDisableScheduler, (the handler), OSEnableScheduler,
+          __OSReschedule, OSLoadContext
+      __OSMaskInterrupts / __OSUnmaskInterrupts: OSDisableInterrupts, SetInterruptMask,
+          OSRestoreInterrupts (SetInterruptMask is static: named __OSSetInterruptMask here, so
+          the OS layer counts it as its own, tools/native_layers.py)
+      ARInit: ..., __OSUnmaskInterrupts, __ARChecksize, OSRestoreInterrupts
+    A target is named only when it has no name yet and the pattern holds exactly."""
+    by = {n: a for a, n in names.items()}
+    out = {}
+
+    def free(t):
+        return t not in names and t not in out and g.pos(t) is not None
+
+    d = by.get('__OSDispatchInterrupt')
+    if d is not None:
+        seq = _bl_targets(g, d)
+        r = by.get('__OSReschedule')
+        if r in seq:
+            i = seq.index(r)
+            if i >= 2 and free(seq[i - 2]) and free(seq[i - 1]) and seq[i - 2] != seq[i - 1]:
+                out[seq[i - 2]] = 'OSDisableScheduler'
+                out[seq[i - 1]] = 'OSEnableScheduler'
+    masks = [by.get(n) for n in ('__OSMaskInterrupts', '__OSUnmaskInterrupts')]
+    if None not in masks:
+        mids = set()
+        for m in masks:
+            seq = _bl_targets(g, m)
+            if len(seq) == 3 and seq[0] == by.get('OSDisableInterrupts') and seq[2] == by.get('OSRestoreInterrupts'):
+                mids.add(seq[1])
+            else:
+                mids.add(None)
+        if len(mids) == 1 and None not in mids and free(next(iter(mids))):
+            out[next(iter(mids))] = '__OSSetInterruptMask'
+    ar = by.get('ARInit')
+    if ar is not None:
+        seq = _bl_targets(g, ar)
+        u, rr = by.get('__OSUnmaskInterrupts'), by.get('OSRestoreInterrupts')
+        if u in seq and rr in seq and seq.index(rr) == len(seq) - 1:
+            i = len(seq) - 1 - seq[::-1].index(u)
+            if i + 2 == len(seq) - 1 and free(seq[i + 1]):
+                out[seq[i + 1]] = '__ARChecksize'
     return out
 
 

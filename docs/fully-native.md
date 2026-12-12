@@ -296,11 +296,37 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    layer's own use of the hardware, and `dspregs` / `airegs` list it by register. A little
    is left outside the handlers too: the OS's interrupt-mask code (unnamed, at 80347454 in
    Melee) reading the control register when the game masks and unmasks interrupts.
-5. **Interrupts natively** (planned): the runtime calling the game's audio-tick, ARAM and
-   sound-program callbacks itself instead of raising an emulated interrupt that the OS
-   decodes and the handlers acknowledge. It has to keep the rule that such a callback only
-   runs while the game has interrupts on (JAudio sends commands with them off and relies on
-   its callback not running in between).
+5. **Interrupts natively** (done, `audio/native_irq.cpp`): the OS's external interrupt
+   dispatcher (`__OSDispatchInterrupt`) runs in the runtime: which interrupt came is read from
+   the runtime's own hardware state (PI, DSP, AI, EXI, MEM), the game's priority table (checked
+   once against the SDK's, GameCube and Wii) picks it, the game's handler table gives its
+   handler, and the game's own scheduler calls (OSDisableScheduler, OSEnableScheduler,
+   __OSReschedule, taken from the dispatcher's own calls) and OSLoadContext end it as before.
+   The audio tick and the end of an ARAM copy run natively when their handler in the table is
+   the SDK's (`__AIDHandler`, `__ARHandler`; its code is read once for the callback, callback
+   stack and "active" guard it keeps in small-data variables): the interrupt is acknowledged,
+   an exception context made current, the game's callback called (on the AI callback stack if
+   the game gave one) and the interrupted context made current again. SetInterruptMask (the
+   device mask bits behind `__OSMaskInterrupts` / `__OSUnmaskInterrupts`) writes the runtime's
+   hardware state on GameCube. The rule that a callback only runs while the game has
+   interrupts on is the runtime's (`kernel/threads.cpp` takes the external interrupt only with
+   MSR[EE] set), so callbacks still run where they did. The Wii's AX microcode also sends a
+   DSP_SYNC mail with an interrupt for every frame, whose answer (AX's request callback) is
+   empty: left out in a frame that ends without the task manager. Still the game's: the DSP's
+   own interrupt for JAudio's sync requests (`__DSPHandler`, its task manager: step 5's
+   caution about JAudio applies there), any handler of another shape, and Melee, whose OS
+   layer is blocked by a debugger interrupt handler the reference pack doesn't name.
+   Test aid: `RECOMP_NATIVE_IRQ=0`. The names the dispatcher and the mask code need, too small
+   or too alike to name by their code (`OSDisableScheduler`, `OSEnableScheduler`,
+   `__OSSetInterruptMask`, `__ARChecksize`), are named by their place in a named caller's calls
+   (`tools/sdk_libs.py` `_by_calls`).
+
+   The boot setup natively too: the OS's boot of the DSP (`__OSInitAudioSystem`: the ARAM size
+   register, a DSP reset, its init program's ready mail, the two ARAM copies, finished at once
+   instead of polled) and its stop on a reset (`__OSStopAudioSystem`), and the AI library's
+   disc-stream and rate fields (`AISetStreamVolLeft` ... `AISetDSPSampleRate`,
+   `__AI_set_stream_sample_rate`). Left as the game's: what writes the libraries' own variables
+   (ARInit and its ARAM size check `__ARChecksize`, DSPInit), whose addresses differ per SDK.
 
 Measured for step 1 (Dec 11 2026, boot TAS runs): Call of Duty 2: Big Red One 0 of 12 runs
 stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee's boot 0 stale

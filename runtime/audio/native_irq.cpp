@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The native sound layer's step 5 (docs/fully-native.md 2b): the interrupts natively.
+//
+// On the console an interrupt reaches the game through its OS: the external interrupt
+// exception runs __OSDispatchInterrupt, which reads the interrupt controller (PI) and the
+// device registers behind it (DSP block 0x0A for the audio DMA, ARAM DMA and DSP interrupts,
+// AI, EXI, MEM) to see which one came, picks the most urgent one the game hasn't masked
+// (InterruptPrioTable), and calls its handler with the scheduler off; the AI and ARAM handlers
+// acknowledge the interrupt in the DSP block's control register and call the game's callback
+// (the audio tick: AX's or JAudio's frame; the end of an ARAM copy: ARQ's next request).
+// Masking and unmasking an interrupt source (__OSMaskInterrupts, __OSUnmaskInterrupts) writes
+// the device's mask bits through SetInterruptMask.
+//
+// Here the runtime does that itself, with the same rules (OSInterrupt.c, ai.c, ar.c):
+// - __OSDispatchInterrupt: which interrupt came is read from the runtime's own hardware state,
+//   the game's priority table and handler table decide which handler runs, and the scheduler
+//   calls and OSLoadContext are the game's own;
+// - the audio tick (DSP_AI) and the end of an ARAM copy (DSP_ARAM): acknowledged natively and
+//   the game's callback called with the handler's exception context and callback stack, when
+//   the handler in the table is the SDK's (its code checked once);
+// - SetInterruptMask (GameCube): the mask bits written to the runtime's hardware state.
+// The interrupt is still taken only when the game has interrupts on (kernel/threads.cpp takes
+// the external interrupt exception only with MSR[EE] set), so the callbacks run exactly where
+// they did. The DSP's own interrupt (the sound program's mails) still runs the game's
+// __DSPHandler: its task manager is the game's code.
+//
+// Anything this doesn't know (a priority table or handler of another shape, a name the build
+// didn't find) runs the game's own code, as before. RECOMP_NATIVE_IRQ=0: off (test aid).
+#include "../game_addrs.h"
+#include "../hw/hw.h"
+#include "../kernel/memory.h"
+#include "../log.h"
+
+#include <cstdlib>
+#include <cstring>
+
+namespace
+{
+constexpr uint32_t kHandlerTable = 0x80003040;   // InterruptHandlerTable (__OSInterruptInit: OSPhysicalToCached(0x3040))
+constexpr uint32_t kMaskGlobal = 0x800000C4;     // the OS's interrupt masks: the game's own
+constexpr uint32_t kMaskLocal = 0x800000C8;      // ... and the current thread's
+constexpr int kIntAI = 5, kIntARAM = 6;          // __OS_INTERRUPT_DSP_AI, __OS_INTERRUPT_DSP_ARAM
+
+// InterruptPrioTable, GameCube (OSInterrupt.c) and Wii (with PI_ACR, the IPC interrupt, 0x10)
+constexpr uint32_t kGcPrio[] = { 0x00000100, 0x00000040, 0xF8000000, 0x00000200, 0x00000080, 0x00003000,
+                                 0x00000020, 0x03FF8C00, 0x04000000, 0x00004000, 0xFFFFFFFF };
+constexpr uint32_t kWiiPrio[] = { 0x00000100, 0x00000040, 0xF8000000, 0x00000200, 0x00000080, 0x00000010,
+                                  0x00003000, 0x00000020, 0x03FF8C00, 0x04000000, 0x00004000, 0xFFFFFFFF };
+
+bool Enabled()
+{
+    static const bool on = [] { const char* e = std::getenv("RECOMP_NATIVE_IRQ"); return !(e && !std::strcmp(e, "0")); }();
+    return on;
+}
+
+// The game's priority table is one we know: found word for word in its memory (once)
+const uint32_t* PrioTable(size_t* count)
+{
+    static int state = -1;
+    static const uint32_t* table = nullptr;
+    static size_t n = 0;
+    if (state < 0)
+    {
+        table = g_isGameCube ? kGcPrio : kWiiPrio;
+        n = g_isGameCube ? std::size(kGcPrio) : std::size(kWiiPrio);
+        state = 0;
+        for (uint32_t a = 0x80003100; a + 4 * n <= 0x80000000u + MEM1_SIZE && !state; a += 4)
+        {
+            size_t i = 0;
+            while (i < n && Read32(a + 4 * (uint32_t)i) == table[i]) i++;
+            if (i == n) state = 1;
+        }
+        LOG_INFO("interrupts: {}", state ? "dispatched natively (the OS's priority table is the SDK's)"
+                                         : "the game's own dispatcher (its priority table isn't one RecompArch knows)");
+    }
+    *count = n;
+    return state ? table : nullptr;
+}
+
+// Calls a game function with two arguments and its own stack frame below sp
+void Call(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t r3, uint32_t r4, uint32_t sp)
+{
+    PPCContext saved = ctx;
+    ctx.r[1] = sp;
+    ctx.r[3] = r3;
+    ctx.r[4] = r4;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, func);
+    ctx = saved;
+}
+
+// The target of the bl at addr, or 0 if it isn't one
+uint32_t BlTarget(uint32_t addr)
+{
+    const uint32_t w = Read32(addr);
+    if ((w >> 26) != 18 || !(w & 1)) return 0;
+    int32_t li = (int32_t)(w & 0x03FFFFFC);
+    if (li & 0x02000000) li -= 0x04000000;
+    return (w & 2) ? (uint32_t)li : addr + (uint32_t)li;
+}
+
+// What an SDK AI or ARAM interrupt handler (ai.c __AIDHandler, ar.c __ARHandler) keeps in its
+// library's small-data variables, read from its code: the callback it calls, and for the AI
+// handler its callback stack and (newer SDKs) its "active" guard. The handler must be the
+// SDK's shape: it acknowledges the interrupt in the DSP control register with the bit it
+// expects, then calls OSClearContext and OSSetCurrentContext, then loads the callback.
+struct HandlerVars
+{
+    bool ok = false;
+    int16_t callback = 0, stack = 0, active = 0;
+    bool hasStack = false, hasActive = false;
+    uint32_t clearCtx = 0, setCtx = 0;   // OSClearContext, OSSetCurrentContext
+};
+
+HandlerVars ReadHandler(uint32_t handler, uint16_t ackBit)
+{
+    HandlerVars v;
+    // (its first two calls are OSClearContext and OSSetCurrentContext: the latter is checked
+    // against the build's name, the former, tiny, taken from here)
+    const uint32_t setCtx = GameAddr(GA::OSSetCurrentContext);
+    if (!handler || !setCtx) return v;
+    uint32_t clearCtx = 0;
+    bool ack = false;
+    int bls = 0;
+    int16_t loads[4];
+    int nLoads = 0;
+    int16_t store = 0;
+    bool hasStore = false;
+    for (uint32_t a = handler; a < handler + 4 * 64; a += 4)
+    {
+        const uint32_t w = Read32(a);
+        if (w == 0x4E800020) break;   // blr: the end
+        const uint32_t op = w >> 26, ra = (w >> 16) & 31;
+        const int16_t d = (int16_t)(w & 0xFFFF);
+        if (op == 24 && (w & 0xFFFF) == ackBit) ack = true;   // ori rX, rY, ackBit
+        if (const uint32_t t = BlTarget(a))
+        {
+            // its first two calls make its exception context current
+            if (bls == 0) clearCtx = t;
+            if (bls == 1 && t != setCtx) return v;
+            bls++;
+            continue;
+        }
+        if (bls == 2 && ra == 13 && op == 32 && nLoads < 4) loads[nLoads++] = d;   // lwz rX, d(r13)
+        if (bls == 2 && ra == 13 && op == 36) { store = d; hasStore = true; }   // stw rX, d(r13)
+    }
+    if (!ack || bls < 2 || nLoads < 1) return v;
+    v.clearCtx = clearCtx;
+    v.setCtx = setCtx;
+    v.callback = loads[0];
+    // the AI handler: "active" is the variable it also stores to; the stack is the other one
+    for (int i = 1; i < nLoads; i++)
+    {
+        if (hasStore && loads[i] == store) { v.active = loads[i]; v.hasActive = true; }
+        else if (!v.hasStack) { v.stack = loads[i]; v.hasStack = true; }
+    }
+    v.ok = true;
+    return v;
+}
+
+// The audio tick or the end of an ARAM copy, as the SDK's handler does it (ai.c __AIDHandler,
+// ar.c __ARHandler): acknowledge, make an exception context current, call the callback (the AI
+// one on its callback stack, once at a time), make the interrupted context current again
+void RunHandler(PPCContext& ctx, uint8_t* base, const HandlerVars& v, bool ai, uint32_t context)
+{
+    // (acknowledge: the AI handler writes AID back to clear it and leaves ARAM and DSP pending,
+    // the ARAM handler likewise for ARAM)
+    const uint16_t c = DSP_Read16(0x0A);
+    DSP_Write16(0x0A, ai ? (uint16_t)((c & ~0xA0) | 0x08) : (uint16_t)((c & ~0x88) | 0x20));
+    const uint32_t r13 = ctx.r[13];
+    // its exception context on the stack, below the dispatcher's frame (an OSContext is 0x2C8 bytes)
+    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
+    const uint32_t sp = exc - 0x100;
+    const uint32_t clearCtx = v.clearCtx, setCtx = v.setCtx;
+    Call(ctx, base, clearCtx, exc, 0, sp);
+    Call(ctx, base, setCtx, exc, 0, sp);
+    const uint32_t cb = Read32(r13 + v.callback);
+    if (cb && !(v.hasActive && Read32(r13 + v.active)))
+    {
+        if (v.hasActive) Write32(r13 + v.active, 1);
+        const uint32_t stack = v.hasStack ? Read32(r13 + v.stack) : 0;
+        Call(ctx, base, cb, 0, 0, stack ? stack - 8 : sp);   // (__AICallbackStackSwitch: the stack's top - 8)
+        if (v.hasActive) Write32(r13 + v.active, 0);
+    }
+    Call(ctx, base, clearCtx, exc, 0, sp);
+    Call(ctx, base, setCtx, context, 0, sp);
+}
+
+// The handler in the table for this interrupt, if it is the SDK's AI or ARAM handler
+const HandlerVars* KnownHandler(int interrupt, uint32_t handler)
+{
+    static uint32_t seen[2] = {};
+    static HandlerVars vars[2];
+    if (interrupt != kIntAI && interrupt != kIntARAM) return nullptr;
+    const int i = interrupt == kIntAI ? 0 : 1;
+    if (seen[i] != handler)
+    {
+        seen[i] = handler;
+        vars[i] = ReadHandler(handler, interrupt == kIntAI ? 0x08 : 0x20);
+        LOG_INFO("interrupts: the {} handler ({:08x}) {}", interrupt == kIntAI ? "audio DMA" : "ARAM DMA", handler,
+                 vars[i].ok ? "runs natively" : "is the game's own (not the SDK's shape)");
+    }
+    return vars[i].ok ? &vars[i] : nullptr;
+}
+// The OS functions the dispatcher calls around the handler, from its own code (once): its calls
+// end ..., OSDisableScheduler, (the handler, through a register), OSEnableScheduler,
+// __OSReschedule, OSLoadContext, OSLoadContext (OSInterrupt.c). The three before the first
+// OSLoadContext after its start are taken; they are tiny, so the build's names don't always
+// reach the runtime (tools/native_layers.py MIN_WORDS)
+struct SchedCalls
+{
+    uint32_t disable = 0, enable = 0, reschedule = 0;
+};
+
+const SchedCalls& Sched(uint32_t dispatcher, uint32_t loadCtx)
+{
+    static bool done = false;
+    static SchedCalls c;
+    if (done) return c;
+    done = true;
+    uint32_t bls[32];
+    int n = 0;
+    for (uint32_t a = dispatcher; a < dispatcher + 4 * 400 && n < 32; a += 4)
+    {
+        if (Read32(a) == 0x4E800020) break;
+        if (const uint32_t t = BlTarget(a)) bls[n++] = t;
+    }
+    // (the first call is the early OSLoadContext for a spurious interrupt: skip it)
+    for (int i = 4; i < n; i++)
+        if (bls[i] == loadCtx && bls[i - 1] != loadCtx)
+        {
+            c = { bls[i - 3], bls[i - 2], bls[i - 1] };
+            break;
+        }
+    LOG_INFO("interrupts: scheduler calls {:08x} {:08x} {:08x}", c.disable, c.enable, c.reschedule);
+    return c;
+}
+}   // namespace
+
+// void __OSDispatchInterrupt(__OSException exception, OSContext* context)
+PPC_OVERRIDE(__OSDispatchInterrupt)
+{
+    size_t n = 0;
+    const uint32_t* prio = Enabled() ? PrioTable(&n) : nullptr;
+    const uint32_t loadCtx = GameAddr(GA::OSLoadContext);
+    const SchedCalls& sc = prio && loadCtx ? Sched(GameAddr(GA::__OSDispatchInterrupt), loadCtx) : SchedCalls{};
+    const uint32_t disSched = sc.disable, enSched = sc.enable, resched = sc.reschedule;
+    if (!prio || !loadCtx || !disSched || !enSched || !resched)
+    {
+        PPC_ORIGINAL(__OSDispatchInterrupt);
+        return;
+    }
+    const uint32_t context = ctx.r[4];
+    const uint32_t sp = ctx.r[1] - 0x100;
+    const uint32_t intsr = PI_Read32(0x00) & ~0x00010000u;
+    uint32_t cause = 0;
+    if (intsr && (intsr & PI_Read32(0x04)))
+    {
+        // which interrupt: the device registers behind the controller's cause bits
+        if (intsr & 0x80)
+        {
+            const uint16_t r = MI_Read16(0x1E);   // (__MEMRegs[15])
+            for (int b = 0; b < 5; b++)
+                if (r & (1 << b)) cause |= 0x80000000u >> b;
+        }
+        if (intsr & 0x40)
+        {
+            const uint16_t r = DSP_Read16(0x0A);
+            if (r & 0x08) cause |= 0x80000000u >> 5;
+            if (r & 0x20) cause |= 0x80000000u >> 6;
+            if (r & 0x80) cause |= 0x80000000u >> 7;
+        }
+        if ((intsr & 0x20) && (AI_Read32(0x00) & 0x08)) cause |= 0x80000000u >> 8;
+        if (intsr & 0x10)
+        {
+            const uint32_t e0 = EXI_Read32(0x00), e1 = EXI_Read32(0x14), e2 = EXI_Read32(0x28);
+            if (e0 & 0x002) cause |= 0x80000000u >> 9;
+            if (e0 & 0x008) cause |= 0x80000000u >> 10;
+            if (e0 & 0x800) cause |= 0x80000000u >> 11;
+            if (e1 & 0x002) cause |= 0x80000000u >> 12;
+            if (e1 & 0x008) cause |= 0x80000000u >> 13;
+            if (e1 & 0x800) cause |= 0x80000000u >> 14;
+            if (e2 & 0x002) cause |= 0x80000000u >> 15;
+            if (e2 & 0x008) cause |= 0x80000000u >> 16;
+        }
+        // the controller's own sources: HSP, DEBUG, PE finish, PE token, VI, SI, DI, RSW, CP,
+        // error, and the Wii's IPC (ACR)
+        static constexpr struct { uint32_t pi; int n; } kPi[] = {
+            { 0x2000, 26 }, { 0x1000, 25 }, { 0x400, 19 }, { 0x200, 18 }, { 0x100, 24 }, { 0x8, 20 },
+            { 0x4, 21 }, { 0x2, 22 }, { 0x800, 17 }, { 0x1, 23 }, { 0x4000, 27 } };
+        for (const auto& p : kPi)
+            if (intsr & p.pi) cause |= 0x80000000u >> p.n;
+        const uint32_t unmasked = cause & ~(Read32(kMaskGlobal) | Read32(kMaskLocal));
+        if (unmasked)
+        {
+            int interrupt = 0;
+            for (size_t i = 0; i < n; i++)
+                if (unmasked & prio[i]) { interrupt = __builtin_clz(unmasked & prio[i]); break; }
+            const uint32_t handler = Read32(kHandlerTable + 4 * interrupt);
+            if (handler)
+            {
+                // (the OS's __OSLastInterrupt bookkeeping, for its error reports, isn't kept)
+                Call(ctx, base, disSched, 0, 0, sp);
+                if (const HandlerVars* v = KnownHandler(interrupt, handler))
+                    RunHandler(ctx, base, *v, interrupt == kIntAI, context);
+                else
+                    Call(ctx, base, handler, (uint32_t)interrupt, context, sp);
+                Call(ctx, base, enSched, 0, 0, sp);
+                Call(ctx, base, resched, 0, 0, sp);
+            }
+        }
+    }
+    // back to the interrupted context (the runtime's OSLoadContext ends the exception)
+    ctx.r[3] = context;
+    ppc_call_indirect(ctx, base, loadCtx);
+}
+
+// u32 SetInterruptMask(OSInterruptMask mask, OSInterruptMask current), GameCube (OSInterrupt.c):
+// the mask bits of the first device in mask, from current (the sources the game has masked);
+// returns mask without that device's bits. Wii: the game's own (its IPC case isn't written here)
+PPC_OVERRIDE(__OSSetInterruptMask)
+{
+    if (!Enabled() || !g_isGameCube)
+    {
+        PPC_ORIGINAL(__OSSetInterruptMask);
+        return;
+    }
+    uint32_t mask = ctx.r[3];
+    const uint32_t current = ctx.r[4];
+    auto off = [&](int n) { return !(current & (0x80000000u >> n)); };   // (source n not masked)
+    if (!mask)
+    {
+        ctx.r[3] = 0;
+        return;
+    }
+    switch (__builtin_clz(mask))
+    {
+    case 0: case 1: case 2: case 3: case 4:   // MEM
+    {
+        uint16_t reg = 0;
+        for (int b = 0; b < 5; b++)
+            if (off(b)) reg |= 1 << b;
+        MI_Write16(0x1C, reg);   // (__MEMRegs[14])
+        mask &= ~0xF8000000u;
+        break;
+    }
+    case 5: case 6: case 7:   // DSP: AI DMA, ARAM DMA, DSP
+    {
+        uint16_t reg = DSP_Read16(0x0A) & ~0x1F8;
+        if (off(5)) reg |= 0x10;
+        if (off(6)) reg |= 0x40;
+        if (off(7)) reg |= 0x100;
+        DSP_Write16(0x0A, reg);
+        mask &= ~0x07000000u;
+        break;
+    }
+    case 8:   // AI (streaming)
+    {
+        uint32_t reg = AI_Read32(0x00) & ~0x2Cu;
+        if (off(8)) reg |= 0x4;
+        AI_Write32(0x00, reg);
+        mask &= ~0x00800000u;
+        break;
+    }
+    case 9: case 10: case 11:   // EXI channel 0
+    {
+        uint32_t reg = EXI_Read32(0x00) & ~0x2C0Fu;
+        if (off(9)) reg |= 0x1;
+        if (off(10)) reg |= 0x4;
+        if (off(11)) reg |= 0x400;
+        EXI_Write32(0x00, reg);
+        mask &= ~0x00700000u;
+        break;
+    }
+    case 12: case 13: case 14:   // EXI channel 1
+    {
+        uint32_t reg = EXI_Read32(0x14) & ~0xC0Fu;
+        if (off(12)) reg |= 0x1;
+        if (off(13)) reg |= 0x4;
+        if (off(14)) reg |= 0x400;
+        EXI_Write32(0x14, reg);
+        mask &= ~0x000E0000u;
+        break;
+    }
+    case 15: case 16:   // EXI channel 2
+    {
+        uint32_t reg = EXI_Read32(0x28) & ~0xFu;
+        if (off(15)) reg |= 0x1;
+        if (off(16)) reg |= 0x4;
+        EXI_Write32(0x28, reg);
+        mask &= ~0x00018000u;
+        break;
+    }
+    case 17: case 18: case 19: case 20: case 21: case 22: case 23: case 24: case 25: case 26:   // PI
+    {
+        uint32_t reg = 0xF0;
+        if (off(17)) reg |= 0x800;    // CP
+        if (off(20)) reg |= 0x8;      // SI
+        if (off(21)) reg |= 0x4;      // DI
+        if (off(22)) reg |= 0x2;      // RSW
+        if (off(23)) reg |= 0x1;      // error
+        if (off(24)) reg |= 0x100;    // VI
+        if (off(25)) reg |= 0x1000;   // debug
+        if (off(18)) reg |= 0x200;    // PE token
+        if (off(19)) reg |= 0x400;    // PE finish
+        if (off(26)) reg |= 0x2000;   // HSP
+        PI_Write32(0x04, reg);
+        mask &= ~0x00007FE0u;
+        break;
+    }
+    default:   // (no device: dropped, so the caller's loop ends; the SDK's GameCube never asks)
+        mask &= ~(0x80000000u >> __builtin_clz(mask));
+        break;
+    }
+    ctx.r[3] = mask;
+}

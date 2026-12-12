@@ -16,6 +16,7 @@
 #include "../hw/dsp.h"
 #include "../hw/hw.h"
 #include "../game_addrs.h"
+#include "../log.h"
 
 // Calls a game function from the runtime with one argument, the game's registers kept (as
 // input/wpad_hle.cpp's CallGuest): its own stack frame below the caller's
@@ -154,8 +155,172 @@ PPC_OVERRIDE(ARGetDMAStatus)
 // counter is our own, so its only lasting effect is the control register it leaves: the
 // stream stopped at 32 kHz with the sample counter reset. That is written in one go instead of
 // a busy loop of a few thousand register reads.
-PPC_OVERRIDE(__AI_SRC_INIT)
+static void SrcInit()
 {
     const uint32_t v = AI_Read32(0x00);
     AI_Write32(0x00, (v & ~0x3u) | 0x20);   // (bit 5 resets the counter; bit 1 AFR 0 = 32 kHz; bit 0 stopped)
+}
+PPC_OVERRIDE(__AI_SRC_INIT)
+{
+    SrcInit();
+}
+
+// ---- The audio interface's streaming and rate functions (ai.c), natively: the disc stream's
+// volume, trigger, sample counter, play state and rate, and the DSP's output rate, as fields of
+// the AI registers (0x00 control: bit 0 playing, 1 stream at 48 kHz, 5 counter reset, 6 DSP at
+// 32 kHz; 0x04 volume: left in bits 0-7, right in 8-15; 0x08 sample counter; 0x0C trigger).
+// What they set at boot (AIInit: volumes 0, trigger 0, counter reset, stream at 48 kHz, DSP at
+// 32 kHz) and when a game starts or stops a disc stream, without a register access each.
+static uint32_t AiField(uint32_t off, int shift, uint32_t mask) { return (AI_Read32(off) >> shift) & mask; }
+static void AiSetField(uint32_t off, int shift, uint32_t mask, uint32_t v)
+{
+    AI_Write32(off, (AI_Read32(off) & ~(mask << shift)) | ((v & mask) << shift));
+}
+
+static uint32_t StreamVolLeft() { return AiField(0x04, 0, 0xFF); }
+static uint32_t StreamVolRight() { return AiField(0x04, 8, 0xFF); }
+static uint32_t StreamPlayState() { return AiField(0x00, 0, 1); }
+static uint32_t StreamSampleRate() { return AiField(0x00, 1, 1); }   // (1: 48 kHz)
+static uint32_t DspSampleRate() { return AiField(0x00, 6, 1) ^ 1; }  // (0: 32 kHz, AI_SAMPLERATE_32KHZ)
+
+// void AISetStreamPlayState(u32 state)
+static void SetStreamPlayState(uint32_t state)
+{
+    if (state == StreamPlayState()) return;
+    if (StreamSampleRate() == 0 && state == 1)
+    {
+        // (starting a 32 kHz stream syncs the rate converter first, volumes muted meanwhile)
+        const uint32_t l = StreamVolRight(), r = StreamVolLeft();   // (ai.c swaps them too)
+        AiSetField(0x04, 8, 0xFF, 0);
+        AiSetField(0x04, 0, 0xFF, 0);
+        SrcInit();
+        AiSetField(0x00, 5, 1, 1);
+        AiSetField(0x00, 0, 1, 1);
+        AiSetField(0x04, 0, 0xFF, l);
+        AiSetField(0x04, 8, 0xFF, r);
+        return;
+    }
+    AiSetField(0x00, 0, 1, state);
+}
+
+PPC_OVERRIDE(AIGetStreamSampleCount) { ctx.r[3] = AI_Read32(0x08); }
+PPC_OVERRIDE(AIResetStreamSampleCount) { AI_Write32(0x00, (AI_Read32(0x00) & ~0x20u) | 0x20); }
+PPC_OVERRIDE(AISetStreamTrigger) { AI_Write32(0x0C, ctx.r[3]); }
+PPC_OVERRIDE(AIGetStreamTrigger) { ctx.r[3] = AI_Read32(0x0C); }
+PPC_OVERRIDE(AIGetStreamPlayState) { ctx.r[3] = StreamPlayState(); }
+PPC_OVERRIDE(AIGetStreamSampleRate) { ctx.r[3] = StreamSampleRate(); }
+PPC_OVERRIDE(AIGetDSPSampleRate) { ctx.r[3] = DspSampleRate(); }
+PPC_OVERRIDE(AISetStreamVolLeft) { AiSetField(0x04, 0, 0xFF, ctx.r[3]); }
+PPC_OVERRIDE(AISetStreamVolRight) { AiSetField(0x04, 8, 0xFF, ctx.r[3]); }
+PPC_OVERRIDE(AIGetStreamVolLeft) { ctx.r[3] = StreamVolLeft(); }
+PPC_OVERRIDE(AIGetStreamVolRight) { ctx.r[3] = StreamVolRight(); }
+PPC_OVERRIDE(AISetStreamPlayState) { SetStreamPlayState(ctx.r[3]); }
+
+// void AISetDSPSampleRate(u32 rate): 32 kHz (0) syncs the rate converter, keeping the stream's
+// rate and play state, volumes muted meanwhile
+PPC_OVERRIDE(AISetDSPSampleRate)
+{
+    const uint32_t rate = ctx.r[3];
+    if (rate == DspSampleRate()) return;
+    AI_Write32(0x00, AI_Read32(0x00) & ~0x40u);
+    if (rate != 0) return;
+    const uint32_t l = StreamVolLeft(), r = StreamVolRight(), play = StreamPlayState(), afr = StreamSampleRate();
+    AiSetField(0x04, 0, 0xFF, 0);
+    AiSetField(0x04, 8, 0xFF, 0);
+    SrcInit();
+    AiSetField(0x00, 5, 1, 1);
+    AiSetField(0x00, 1, 1, afr);
+    AiSetField(0x00, 0, 1, play);
+    AI_Write32(0x00, AI_Read32(0x00) | 0x40);
+    AiSetField(0x04, 0, 0xFF, l);
+    AiSetField(0x04, 8, 0xFF, r);
+}
+
+// void __AI_set_stream_sample_rate(u32 rate): the disc stream's rate, the rate converter
+// synced, the DSP's rate bit and the play state kept
+PPC_OVERRIDE(__AI_set_stream_sample_rate)
+{
+    const uint32_t rate = ctx.r[3];
+    if (rate == StreamSampleRate()) return;
+    const uint32_t play = StreamPlayState(), l = StreamVolLeft(), r = StreamVolRight();
+    AiSetField(0x04, 8, 0xFF, 0);
+    AiSetField(0x04, 0, 0xFF, 0);
+    const uint32_t dspSrc = AI_Read32(0x00) & 0x40;
+    AiSetField(0x00, 6, 1, 0);
+    SrcInit();
+    AI_Write32(0x00, AI_Read32(0x00) | dspSrc);
+    AiSetField(0x00, 5, 1, 1);
+    AiSetField(0x00, 1, 1, rate);
+    SetStreamPlayState(play);
+    AiSetField(0x04, 0, 0xFF, l);
+    AiSetField(0x04, 8, 0xFF, r);
+}
+
+// ---- The OS's boot of the DSP (OSAudioSystem.c), natively
+// __OSInitAudioSystem (OSInit, once at boot): sets the ARAM's size register, resets the DSP,
+// takes its ROM's greeting, copies 32 bytes to the start of ARAM twice (the DSP's init code's
+// work), lets the DSP run its init program, takes its "ready" mail (0x8054_4348), and halts and
+// resets it again. The same register handlers in the same order; the waits that poll the
+// hardware are the runtime's (an ARAM copy is finished at once, DSP_AramDmaFinish), and its
+// fixed delay (OSGetTick) is left out. The DSP's init program is the runtime's (hw/dsp.cpp
+// SetUCode INIT): main memory at 0x81000000, which the OS borrows for it and puts back, is left
+// as it is. With the DSP at the instruction level (a sound program with no native mixer) the
+// game's own runs: its waits need the DSP's own time.
+static void WaitMailFromDsp()
+{
+    for (int i = 0; i < 100000 && !(DSP_Read16(0x04) & 0x8000); i++) {}
+}
+static void ResetDsp()
+{
+    DSP_Write16(0x0A, 0x8AC);
+    DSP_Write16(0x0A, DSP_Read16(0x0A) | 1);
+    for (int i = 0; i < 100000 && (DSP_Read16(0x0A) & 1); i++) {}
+}
+PPC_OVERRIDE(__OSInitAudioSystem)
+{
+    if (DSP_LleActive())
+    {
+        PPC_ORIGINAL(__OSInitAudioSystem);
+        return;
+    }
+    DSP_Write16(0x12, 0x43);
+    ResetDsp();
+    DSP_Write16(0x00, 0);
+    // (the ROM's greeting: taken)
+    for (int i = 0; i < 100000 && ((((uint32_t)DSP_Read16(0x04) << 16) | DSP_Read16(0x06)) & 0x80000000); i++) {}
+    for (int copy = 0; copy < 2; copy++)
+    {
+        DSP_Write32(0x20, 0x01000000);
+        DSP_Write32(0x24, 0);
+        DSP_Write32(0x28, 0x20);
+        DSP_AramDmaFinish();
+        DSP_Write16(0x0A, DSP_Read16(0x0A));   // (ARINT acknowledged: written back)
+    }
+    DSP_Write16(0x0A, DSP_Read16(0x0A) & ~0x800);   // (the init program runs)
+    for (int i = 0; i < 1000000 && (DSP_Read16(0x0A) & 0x400); i++) {}
+    DSP_Write16(0x0A, DSP_Read16(0x0A) & ~4);
+    WaitMailFromDsp();
+    const uint32_t ready = ((uint32_t)DSP_Read16(0x04) << 16) | DSP_Read16(0x06);
+    if (ready != 0x80544348) LOG_WARN("DSP: boot: the init program's mail is {:08x}, not 80544348", ready);
+    DSP_Write16(0x0A, DSP_Read16(0x0A) | 4);
+    ResetDsp();
+}
+
+// __OSStopAudioSystem (OSResetSystem): stops the audio DMA, waits for the DSP's DMA and an ARAM
+// copy to end, resets the DSP and takes its greeting
+PPC_OVERRIDE(__OSStopAudioSystem)
+{
+    if (DSP_LleActive())
+    {
+        PPC_ORIGINAL(__OSStopAudioSystem);
+        return;
+    }
+    DSP_Write16(0x0A, 0x804);
+    DSP_Write16(0x36, DSP_Read16(0x36) & ~0x8000);
+    DSP_AramDmaFinish();
+    DSP_Write16(0x0A, 0x8AC);
+    DSP_Write16(0x00, 0);
+    for (int i = 0; i < 100000 && ((((uint32_t)DSP_Read16(0x04) << 16) | DSP_Read16(0x06)) & 0x80000000); i++) {}
+    DSP_Write16(0x0A, DSP_Read16(0x0A) | 1);
+    for (int i = 0; i < 100000 && (DSP_Read16(0x0A) & 1); i++) {}
 }
