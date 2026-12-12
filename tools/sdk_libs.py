@@ -212,9 +212,20 @@ EXACT = {
     # ((hi << 16) & mask) | (lo & 0xFFE0): too short to name by its hash (tools/native_layers.py
     # MIN_WORDS), so named by its code, in its two builds: the GameCube SDK's (base in a register,
     # mask 0x03FF0000: Chibi-Robo, TTYD, Star Fox Adventures) and the RVL SDK's (0x1FFF0000)
+    # ARGetDMAStatus: (DSP control & 0x200) with interrupts off; its two calls (None: any bl)
+    # differ in every game. Rogue Leader's isn't named by its hash and polls it millions of
+    # times from its own page-fault handler (its ARAM paging)
+    'ARGetDMAStatus': (0x7C0802A6, 0x90010004, 0x9421FFF0, 0x93E1000C, None, 0x3C80CC00, 0xA004500A,
+                       0x541F05AC, None, 0x80010014, 0x7FE3FB78, 0x83E1000C, 0x38210010, 0x7C0803A6,
+                       0x4E800020),
     'AIGetDMAStartAddr': ((0x3C60CC00, 0x38635000, 0xA0830030, 0xA0030032, 0x54030434, 0x5083819E, 0x4E800020),
                           (0x3C60CC00, 0xA0835030, 0xA0035032, 0x54030434, 0x508380DE, 0x4E800020)),
 }
+
+
+def _word_is(w, want):
+    """An EXACT code word: the word itself, or None for any bl (a call, whose offset differs)."""
+    return (w >> 26 == 18 and w & 1 == 1) if want is None else w == want
 
 
 def _exact(g, have):
@@ -224,7 +235,7 @@ def _exact(g, have):
         n = (f['end'] - f['start']) // 4
         for name, code in EXACT.items():
             for c in (code if isinstance(code[0], tuple) else (code,)):   # (one build's code, or several)
-                if n == len(c) and all(g.dol.read32(f['start'] + 4 * i) == w for i, w in enumerate(c)):
+                if n == len(c) and all(_word_is(g.dol.read32(f['start'] + 4 * i), w) for i, w in enumerate(c)):
                     hits.setdefault(name, []).append(f['start'])
     return {a[0]: name for name, a in hits.items() if len(a) == 1 and name not in have}
 

@@ -48,6 +48,13 @@ class ExactTest(unittest.TestCase):
         g = fake_game([(0x80001000, TO)])
         self.assertEqual(sdk_libs._exact(g, {'DSPCheckMailToDSP'}), {})
 
+    def test_any_call(self):
+        # ARGetDMAStatus: its calls (None in EXACT) match any bl
+        code = [0x48000001 if w is None else w for w in sdk_libs.EXACT['ARGetDMAStatus']]
+        self.assertEqual(sdk_libs._exact(fake_game([(0x80040020, code)]), set()), {0x80040020: 'ARGetDMAStatus'})
+        code[4] = 0x60000000   # (no call there: not it)
+        self.assertEqual(sdk_libs._exact(fake_game([(0x80040020, code)]), set()), {})
+
     def test_either_build(self):
         # AIGetDMAStartAddr in its GameCube SDK build (Chibi-Robo's) or its RVL SDK build (Brawl's)
         gc, rvl = sdk_libs.EXACT['AIGetDMAStartAddr']
