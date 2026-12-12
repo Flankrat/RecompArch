@@ -588,13 +588,20 @@ static int s_axUploadStep = 0;
 // the sound task is the only one: once the game adds another DSP task (DSP_TaskAdded: AX's own
 // is the first DSPAddTask; JAudio adds its own with DSPAddPriorTask instead) every frame goes
 // through the task manager again, which then has to see each frame end to switch tasks.
-// RECOMP_AX_DIRECT=0: off (test aid).
+// Only with RECOMP_AX_DIRECT=1 since Dec 12 2026 (below); =0 also turns off the native answer
+// to the frame's end (DSP_TakeYield).
 static bool s_direct = false;          // inside DSP_SendMail with direct
 static bool s_frameDone = false;       // ... and that mail ended an AX frame
 static bool s_axResume = false;        // ... and the caller can run AX's resume callback
 static bool s_skipSync = false;        // ... and the Wii microcode's DSP_SYNC needs no answer
 static int s_tasksAdded = 0;           // the game's DSPAddTask calls
-static const bool s_directOff = getenv("RECOMP_AX_DIRECT") && !strcmp(getenv("RECOMP_AX_DIRECT"), "0");
+// Off unless RECOMP_AX_DIRECT=1 (Dec 12 2026): the resume callback run inside the game's own call
+// that sent the mail runs AX's user callback (AXRegisterCallback) there too, where on the
+// hardware it runs later from the DSP's interrupt. Star Wars: The Clone Wars' sound engine
+// stopped at boot waiting for it. The frame's end is answered natively from the interrupt
+// instead (DSP_TakeYield), which keeps that order.
+static const bool s_directOff = !(getenv("RECOMP_AX_DIRECT") && !strcmp(getenv("RECOMP_AX_DIRECT"), "1"));
+static const bool s_nativeYieldOff = getenv("RECOMP_AX_DIRECT") && !strcmp(getenv("RECOMP_AX_DIRECT"), "0");
 static uint64_t s_directFrames = 0;
 // The Wii's AX microcode also tells the CPU when it has written a frame's output (DSP_SYNC, a
 // mail and an interrupt: audio/ax.cpp OutputSamples). The game's task manager answers it by
@@ -908,20 +915,31 @@ static uint32_t s_soundTaskAddr = 0;
 static uint64_t s_nativeYields = 0;
 void DSP_SetSoundTask(uint32_t task) { s_soundTaskAddr = task; }
 uint64_t DSP_NativeYields() { return s_nativeYields; }
-uint32_t DSP_TakeYield()
+uint32_t DSP_TakeYield(uint32_t* callbackOffset)
 {
-    // (only the AX microcode's yield, the game's one task, the high-level DSP)
-    if (!s_soundTaskAddr || s_tasksAdded > 1 || s_directOff || Lle() || s_halted || s_ucode != UCode::AX)
+    // (only the AX microcode's frame end, the game's one task, the high-level DSP)
+    if (!s_soundTaskAddr || s_tasksAdded > 1 || s_nativeYieldOff || Lle() || s_halted || s_ucode != UCode::AX ||
+        s_mails.empty())
         return 0;
-    if (s_axState != AXMail::NextTask || s_mails.empty() || s_mails.front().value != 0xDCD10002)
+    const uint32_t mail = s_mails.front().value;
+    // DSP_YIELD (the frame mixed; the task manager answers "continue" and calls the resume
+    // callback), or the Wii microcode's DSP_SYNC (its output written; the task manager calls the
+    // request callback). The yield comes while AX waits for the task manager's answer.
+    if (!(mail == 0xDCD10002 && s_axState == AXMail::NextTask) && mail != 0xDCD10004)
         return 0;
     if (Read32(s_soundTaskAddr + 0x08) & 2)
         return 0;   // (DSPTaskInfo flags: a task being cancelled ends there, the game's handler does that)
     // acknowledged first, as __DSPHandler does: (control & ~(AI|ARAM)) | DSP, writing 1 clears it
     DSP_Write16(0x0A, (uint16_t)((DSP_Read16(0x0A) & ~(CTL_AID | CTL_ARAM)) | CTL_DSP));
     ReadMailHigh();
-    ReadMailLow();                     // (the yield taken: a mail behind it raises its own interrupt)
-    s_axState = AXMail::CmdListSize;   // (DSP_MAIL_CONTINUE, 0xCDD10003: the task goes on)
+    ReadMailLow();   // (the mail taken: one behind it raises its own interrupt)
+    if (mail == 0xDCD10002)
+    {
+        s_axState = AXMail::CmdListSize;   // (DSP_MAIL_CONTINUE, 0xCDD10003: the task goes on)
+        *callbackOffset = 0x2C;            // (DSPTaskInfo res_cb)
+    }
+    else
+        *callbackOffset = 0x34;            // (req_cb)
     s_nativeYields++;
     return s_soundTaskAddr;
 }

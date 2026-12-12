@@ -188,20 +188,20 @@ void RunHandler(PPCContext& ctx, uint8_t* base, const HandlerVars& v, bool ai, u
     Call(ctx, base, setCtx, context, 0, sp);
 }
 
-// The AX microcode's DSP_YIELD for the game's only DSP task, answered as the SDK's task manager
-// (dsp_task.c __DSPHandler) does it for the only task: hw/dsp.cpp DSP_TakeYield acknowledges the
-// interrupt, takes the mail and answers "continue"; here the task's resume callback runs in an
-// exception context, as in the handler. For sound drivers whose resume callback can't run where
-// the frame's last mail is sent (MusyX, TTYD: native_dsp.cpp), so their frames still end with an
-// interrupt, but without the game's handler reading the DSP's registers.
-void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t task, uint32_t context)
+// The AX microcode's DSP_YIELD (and the Wii's DSP_SYNC) for the game's only DSP task, answered as
+// the SDK's task manager (dsp_task.c __DSPHandler) does it for the only task: hw/dsp.cpp
+// DSP_TakeYield acknowledges the interrupt, takes the mail and answers "continue"; here the
+// task's resume (or request) callback runs in an exception context, as in the handler. Each
+// frame still ends with the DSP's interrupt, where the game takes it, so the callbacks run where
+// they did on the hardware, but without the game's handler reading the DSP's registers.
+void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t task, uint32_t cbOffset, uint32_t context)
 {
     const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
     const uint32_t sp = exc - 0x100;
     Call(ctx, base, v.clearCtx, exc, 0, sp);
     Call(ctx, base, v.setCtx, exc, 0, sp);
-    if (const uint32_t res = Read32(task + 0x2C))   // (DSPTaskInfo res_cb)
-        Call(ctx, base, res, task, 0, sp);
+    if (const uint32_t cb = Read32(task + cbOffset))   // (DSPTaskInfo res_cb or req_cb)
+        Call(ctx, base, cb, task, 0, sp);
     Call(ctx, base, v.clearCtx, exc, 0, sp);
     Call(ctx, base, v.setCtx, context, 0, sp);
 }
@@ -339,11 +339,11 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
                 // (the OS's __OSLastInterrupt bookkeeping, for its error reports, isn't kept)
                 Call(ctx, base, disSched, 0, 0, sp);
                 const HandlerVars* dv = interrupt == kIntDSP ? DspHandler(handler) : nullptr;
-                uint32_t task = 0;
+                uint32_t task = 0, cbOffset = 0;
                 if (const HandlerVars* v = KnownHandler(interrupt, handler))
                     RunHandler(ctx, base, *v, interrupt == kIntAI, context);
-                else if (dv && (task = DSP_TakeYield()) != 0)
-                    RunYield(ctx, base, *dv, task, context);
+                else if (dv && (task = DSP_TakeYield(&cbOffset)) != 0)
+                    RunYield(ctx, base, *dv, task, cbOffset, context);
                 else
                     Call(ctx, base, handler, (uint32_t)interrupt, context, sp);
                 Call(ctx, base, enSched, 0, 0, sp);
