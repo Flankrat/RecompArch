@@ -165,19 +165,6 @@ struct Config
     // noted for the next build (recomp_discovered.txt) and stops the game instead of running
     // in the interpreter. Cheat codes and code mods still run in the interpreter.
     bool fullyNative = false;
-    // The game's sound made by its own DSP code, recompiled into the game's code library
-    // (audio/dsp_lle/aot, tools/dsp_recomp.py), instead of our high-level versions of Nintendo's
-    // sound microcodes: on whenever the game's library has its microcode recompiled (found in
-    // main.dol when it is built, or saved while playing: audio/dsp_ucode_store.h). A microcode
-    // the library doesn't have yet runs in Dolphin's DSP interpreter and is saved for the next
-    // build. Off: our high-level audio, as before (games Dolphin runs with DSP LLE keep it)
-    // (Android: off until it has been timed on a phone; the DSP at the instruction level costs
-    // more CPU than the high-level sound, Dec 10 2026: Brawl's boot ~25% more on a PC)
-#ifdef __ANDROID__
-    bool recompiledSound = false;
-#else
-    bool recompiledSound = true;
-#endif
     // Dolphin's Emulation Speed (percent of the console's speed; VSync only at 100%), the speed
     // the Fast Forward hotkey switches to (Dolphin's alternate speed), and its Volume (0-100)
     int emulationSpeed = 100;

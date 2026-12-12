@@ -259,9 +259,7 @@ class SettingsActivity : AppCompatActivity() {
                 arrayOf(getString(R.string.off), "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"),
                 arrayOf("0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"))
             if (release == null) switch(system, "system/check_updates", R.string.check_updates, R.string.check_updates_about)
-            // the game's own sound program, recompiled (config.h recompiledSound; off by default on
-            // Android until timed on phones) and the experimental fully native mode (fullyNative)
-            switch(system, "system/recompiled_sound", R.string.recompiled_sound, R.string.recompiled_sound_about)
+            // the experimental fully native mode (config.h fullyNative)
             switch(system, "system/fully_native", R.string.fully_native, R.string.fully_native_about)
             // a GameCube game's memory card slots (Dolphin's Slot A / Slot B; hw/exi.cpp): picking the
             // microphone asks for the app's permission to record, which it needs to hear the phone's

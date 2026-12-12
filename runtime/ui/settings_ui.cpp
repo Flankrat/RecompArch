@@ -1123,11 +1123,6 @@ void SystemTab(SettingsHost host)
               "game checks that none of its code is left out. If the game still reaches code the build doesn't "
               "have, it is noted, the game stops with a report, and the next build of the game includes it. "
               "Cheat codes and code mods still run in the interpreter. Rebuild the game after turning this on.");
-    Check(host, "Recompiled sound", c.recompiledSound, true,
-          "The game's sound is made by its own sound code (the console's DSP program), recompiled to PC code with "
-          "the rest of the game, instead of RecompArch's own version of Nintendo's sound code. Used when the "
-          "game's build has it; sound code the build doesn't have yet runs in a DSP interpreter and goes into "
-          "the next build. Off: RecompArch's own sound code. Takes effect when the game starts.");
     {
         // (Dolphin's Emulation Speed, its alternate speed for the fast-forward hotkey, and Volume;
         // all at once while playing: Hotkeys_ApplySettings)

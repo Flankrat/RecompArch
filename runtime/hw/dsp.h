@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include <cstdint>
+#include <string>
 
 void DSP_PushMail(uint32_t mail, bool interrupt, uint64_t delayTicks);
 void DSP_RaiseInterrupt();   // the DSP interrupts the CPU (DSPINT) now
@@ -35,3 +36,6 @@ bool DSP_MailToDspPending();        // the DSP hasn't taken the CPU's mail yet
 bool DSP_MailFromDspPending();      // the DSP has a mail for the CPU
 uint32_t DSP_TakeMail();            // the DSP's mail (high half, then low half: that takes it)
 uint64_t DSP_NativeMailCalls();     // how many of those calls the game made (native_report.txt)
+// Whether a saved sound program (the install's dsp_ucode/<crc>_<address>.bin) is one a native
+// mixer plays (Ector CRC, hw/dsp.cpp NativeMixerFor); one that isn't runs recompiled
+bool DSP_HasNativeMixer(const std::string& binPath);

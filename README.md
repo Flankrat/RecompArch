@@ -572,8 +572,9 @@ in [docs/adding-a-game.md](docs/adding-a-game.md).
   constants) and runs on the DSP's state exactly as Dolphin's interpreter would, which
   checks it (`docs/fully-native.md`). A microcode the build doesn't have yet runs in
   Dolphin's DSP interpreter and goes into the next build. On a host with 3 or more cores the
-  DSP runs on a thread of its own (Dolphin's "DSP LLE on thread"). With Recompiled sound off, AX and
-  Zelda microcodes are replaced by ports of Dolphin's high-level versions. Output through
+  DSP runs on a thread of its own (Dolphin's "DSP LLE on thread"). Sound programs with a native mixer
+  (Nintendo's AX and JAudio's "Zelda" microcodes, nearly every game) are mixed by ports of Dolphin's
+  high-level versions instead, called directly by the game's sound library (`docs/fully-native.md` 2b). Output through
   XAudio2 (SDL3 on Linux).
 * **Toward a native port**: every build writes, per release, `coverage.txt` (is every piece
   of the game's code, its code modules included, recompiled?), `sdk_libs.txt` (its Nintendo

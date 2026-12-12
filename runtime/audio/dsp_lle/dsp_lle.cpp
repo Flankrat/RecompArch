@@ -181,10 +181,10 @@ bool DSPLLE_Init(bool wii)
     }
     core->Reset();
     DSP::InitInstructionTable();
-    // the DSP's code recompiled ahead of time (aot/dsp_aot.h): with the fully native or the
-    // recompiled sound setting, or RECOMP_DSP_AOT=1 (0 turns it off) as a test aid
+    // the DSP's code recompiled ahead of time (aot/dsp_aot.h) whenever the game's library has
+    // it; RECOMP_DSP_AOT=0 (test aid): Dolphin's interpreter only
     const char* aot = getenv("RECOMP_DSP_AOT");
-    DSP::Aot::SetEnabled(aot ? aot[0] == '1' : (g_config.fullyNative || g_config.recompiledSound));
+    DSP::Aot::SetEnabled(aot ? aot[0] == '1' : true);
     s_core = std::move(core);
     LOG_INFO("DSP LLE: the DSP runs its own code (Dolphin's DSP interpreter, Dolphin's free DSP ROM){}",
              wii ? ", Wii" : "");

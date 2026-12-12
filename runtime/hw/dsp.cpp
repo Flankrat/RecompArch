@@ -451,6 +451,15 @@ static const char* NativeMixerFor(uint32_t crc)
 // saved (dsp_ucode/, audio/dsp_ucode_store.h): 1 one of them has (its CRC and mixer out), 0
 // they were saved and none has, -1 none saved yet (the native path runs the first session and
 // saves it: hw/dsp.cpp HandleMail, which takes every microcode it doesn't know for AX)
+// Whether a saved sound program (dsp_ucode/*.bin) has a native mixer: one that has doesn't need
+// to be recompiled into the game's library (cpu/build_queue.cpp)
+bool DSP_HasNativeMixer(const std::string& binPath)
+{
+    std::ifstream f(binPath, std::ios::binary);
+    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return !bytes.empty() && NativeMixerFor(EctorCrc(bytes.data(), bytes.size())) != nullptr;
+}
+
 static int NativeMixerForGame(uint32_t* crc, const char** mixer)
 {
     namespace fs = std::filesystem;
@@ -481,7 +490,7 @@ static bool Lle()
     if (s_lle >= 0) return s_lle != 0;
     // Which of the DSP's two paths: the native mixers (high-level, hw/dsp.cpp HandleMail) or
     // the DSP at the instruction level (audio/dsp_lle), running the game's microcode recompiled
-    // (Recompiled sound setting, the fully native mode) or interpreted. RECOMP_DSP_LLE=1 / 0
+    // (or interpreted, until a build has it). RECOMP_DSP_LLE=1 / 0
     // (test aid) and the games Dolphin runs with DSPHLE = False (g_dspLleWanted, main.cpp)
     // decide by themselves; otherwise the native sound layer comes first (RECOMP_DSP_NATIVE=0,
     // a test aid, turns it off: the DSP's own program whenever its build has it, as before).
@@ -501,9 +510,13 @@ static bool Lle()
     }
     else
     {
-        // no native mixer for it: the DSP runs it, recompiled when the build has it
-        want = g_config.fullyNative || (g_config.recompiledSound && DSPLLE_GameProgramCount() > 0);
-        if (want) LOG_INFO("DSP: the game's own sound code, recompiled (no native mixer for it)");
+        // no native mixer for its program: the DSP runs it, recompiled when the game's library
+        // has it, interpreted until then (the next build recompiles it: cpu/build_queue.cpp).
+        // (Until Dec 11 2026 the "Recompiled sound" setting decided this, and with it off, or
+        // with nothing recompiled yet, the AX mixer played a program it doesn't fit)
+        want = true;
+        LOG_INFO("DSP: the game's own sound program, {} (no native mixer for it)",
+                 DSPLLE_GameProgramCount() > 0 ? "recompiled" : "interpreted until a build has it");
     }
     s_lle = want && DSPLLE_Init(!g_isGameCube);
     if (s_lle)

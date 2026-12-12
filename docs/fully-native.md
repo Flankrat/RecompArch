@@ -13,7 +13,7 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Game code (main.dol, modules) | recompiled; interpreter for what a build missed | recompiled, every build checked | **step 1 done** |
 | Code reached while playing that a build missed | noted, interpreted, next build adds it | noted, game stops, next build adds it | **done** |
 | Controllers, OS contexts | native (PPC_OVERRIDE) | same | done before |
-| Audio DSP | native mixers (AX, JAudio) where the game's sound program has one; otherwise its microcode recompiled (Recompiled sound) or interpreted | the native sound layer (2b); the DSP's programs recompiled for the rest | **2b step 1 done** (Dec 11 2026); recompiled programs: stages 1-4 done |
+| Audio DSP | native mixers (AX, JAudio) where the game's sound program has one; otherwise its microcode recompiled (or interpreted until a build has it) | the native sound layer (2b); the DSP's programs recompiled for the rest | **2b steps 1-3 done** (Dec 11 2026); recompiled programs: stages 1-4 done |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
 ## Targets
@@ -178,7 +178,8 @@ Stages:
    would have them: before that clang called the handlers out of line (8,082 calls in
    Sunshine's microcode) and the runs were no faster than the interpreter. In Sunshine the DSP's
    share of the game thread went from about 10% (interpreter) to under 1%.
-6. **The default** (b15f03e): System > "Recompiled sound" (on) runs the game's own microcode,
+6. **The default** (b15f03e; the setting was removed Dec 11 2026, when the native mixers came
+   first, section 2b): System > "Recompiled sound" (on) ran the game's own microcode,
    recompiled, whenever its build has it; one the build doesn't have runs in the interpreter
    and is saved for the next build. Two runtime fixes made the DSP at the instruction level
    cheap enough for that: the OS idle loop sleeps after an interrupt that readies no thread
@@ -235,9 +236,12 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    `runtime/hw/dsp_zelda.cpp`), both ported from Dolphin's high-level versions, which cover
    nearly every game (Dolphin's `UCodes.cpp` list). The program is picked by its microcode's CRC,
    from the microcodes earlier sessions saved (`dsp_ucode/`); a game whose program has no
-   native mixer (MusyX, a game's own) runs it on the emulated DSP, recompiled (Recompiled
-   sound, the fully native mode). `hw/dsp.cpp` Lle. Test aid: `RECOMP_DSP_NATIVE=0`, the DSP's
-   own program whenever the build has it, as before.
+   native mixer (MusyX, a game's own) runs it on the emulated DSP, recompiled (interpreted
+   until a build has it). The "Recompiled sound" setting is gone (Dec 11 2026): its "off" had
+   the AX mixer play a program it can't (it only fits AX), so every game now gets its native
+   mixer or its own program, and a saved program asks for a rebuild only when no native mixer
+   plays it (`cpu/build_queue.cpp`). `hw/dsp.cpp` Lle. Test aid: `RECOMP_DSP_NATIVE=0`, the DSP's
+   own program for every game (recompiled, or interpreted until a build has it).
 2. **The DSP library natively** (done): the game's mails to its sound program as function calls
    (`DSPSendMailToDSP`, `DSPCheckMailToDSP`, `DSPCheckMailFromDSP`, `DSPReadMailFromDSP`:
    `runtime/audio/native_dsp.cpp`, PPC_OVERRIDEs where `native_layers.txt` says sound is ready),

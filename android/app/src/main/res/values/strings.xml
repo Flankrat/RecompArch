@@ -227,8 +227,6 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="update_open_settings">Open settings</string>
     <string name="check_updates">Look for updates at start</string>
     <string name="check_updates_about">Checks GitHub for a newer RecompArch and offers it</string>
-    <string name="recompiled_sound">Recompiled sound</string>
-    <string name="recompiled_sound_about">The game\'s own sound program, recompiled with its code, instead of RecompArch\'s version of Nintendo\'s sound code (when the game\'s build has it). Takes effect when the game starts</string>
     <string name="fully_native">Fully native (experimental)</string>
     <string name="fully_native_about">The game\'s code runs only recompiled, never in the interpreter; code a build left out stops the game and goes into the next build. Rebuild the game after changing it</string>
 

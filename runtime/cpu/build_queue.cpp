@@ -7,6 +7,7 @@
 #include "../install/install.h"
 #include "../install/local_games.h"
 #include "../install/releases.h"
+#include "../hw/dsp.h"
 #include "../log.h"
 #include "../mods/code_mods.h"
 #include "../platform/platform.h"
@@ -133,14 +134,16 @@ bool StartNext()
     }
     return false;
 }
-// The newest change time of the files in this folder (none: the oldest time there is)
-fs::file_time_type NewestIn(const fs::path& dir)
+// Whether a sound program saved in this folder (dsp_ucode/*.bin) after the library was built has
+// no native mixer: the next build recompiles it (one a native mixer plays needs no build)
+bool NewerSoundProgram(const fs::path& dir, fs::file_time_type built)
 {
-    fs::file_time_type newest = fs::file_time_type::min();
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        if (it->is_regular_file(ec)) newest = std::max(newest, it->last_write_time(ec));
-    return newest;
+        if (it->is_regular_file(ec) && it->path().extension() == ".bin" && it->last_write_time(ec) > built &&
+            !DSP_HasNativeMixer(it->path().string()))
+            return true;
+    return false;
 }
 
 // Why a built game needs building again for the settings it plays with ("" when it doesn't):
@@ -150,9 +153,9 @@ fs::file_time_type NewestIn(const fs::path& dir)
 //   (<library>.native, tools/build_game_code.py mark_native), or code the game ran that the
 //   library left out (recomp_discovered.txt changed after it was built: in the fully native
 //   mode that code stops the game until a build takes it in)
-// - Recompiled sound on (or fully native, which uses it): a sound program the game uploaded
-//   saved after the library was built (dsp_ucode/, audio/dsp_ucode_store.h), which the next
-//   build recompiles into the library; until then the game plays the built-in sound
+// - a sound program the game uploaded, saved after the library was built (dsp_ucode/,
+//   audio/dsp_ucode_store.h), that no native mixer plays: the next build recompiles it into the
+//   library; until then the DSP interprets it
 std::string BuildNeededForSettings(const GameInfo& game, const std::string& releaseId, const fs::path& data,
                                    const fs::path& lib)
 {
@@ -168,8 +171,8 @@ std::string BuildNeededForSettings(const GameInfo& game, const std::string& rele
         fs::file_time_type ran = fs::last_write_time(data / "recomp_discovered.txt", ec);
         if (!ec && ran > built) return "Fully native is on: ran code that isn't built in yet";
     }
-    if ((c.recompiledSound || c.fullyNative) && NewestIn(data / "dsp_ucode") > built)
-        return "Recompiled sound is on: has sound code that isn't built in yet";
+    if (NewerSoundProgram(data / "dsp_ucode", built))
+        return "Has sound code that isn't built in yet";
     return {};
 }
 }   // namespace
