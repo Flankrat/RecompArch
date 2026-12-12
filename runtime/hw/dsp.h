@@ -34,6 +34,13 @@ bool DSP_SendMail(uint32_t mail, bool direct = false, bool axResume = false, boo
 void DSP_TaskAdded();               // the game added a DSP task (DSPAddTask)
 bool DSP_DirectFrameEnd();          // (dsp_zelda.cpp) a frame of JAudio's ends without the DSP's mail
 uint64_t DSP_DirectFrames();
+// The game's first DSPAddTask (native_dsp.cpp). DSP_TakeYield: when the DSP's pending interrupt
+// is the AX microcode's DSP_YIELD for that, the only task, does the task manager's part
+// (acknowledge, take the mail, answer "continue") and returns the task, whose resume callback
+// the caller (native_irq.cpp) then runs; else 0 and nothing changes. DSP_NativeYields: how many.
+void DSP_SetSoundTask(uint32_t task);
+uint32_t DSP_TakeYield();
+uint64_t DSP_NativeYields();
 bool DSP_InDirectAxFrame();         // (audio/ax.cpp) mixing an AX frame that ends without the task manager        // the frames ended so (native_report.txt)
 void DSP_AramDmaFinish();           // (native_dsp.cpp) the ARAM copy under way done now (busy off, ARINT)
 bool DSP_LleActive();               // the DSP runs at the instruction level (no native mixer)

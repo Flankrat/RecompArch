@@ -77,6 +77,7 @@ PPC_OVERRIDE(DSPAddTask)
     if (!s_soundTask)
     {
         s_soundTask = ctx.r[3];
+        DSP_SetSoundTask(s_soundTask);
         const uint32_t res = Read32(s_soundTask + 0x2C), ax = GameAddr(GA::__AXDSPResumeCallback);
         LOG_INFO("DSP: sound task {:08x}: resume callback {:08x}{}", s_soundTask, res,
                  ax ? (res == ax ? " (AX's)" : std::format(" (AX's is {:08x})", ax)) : "");

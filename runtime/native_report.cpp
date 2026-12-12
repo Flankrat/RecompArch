@@ -107,6 +107,7 @@ static std::string InterpretedWhere()
 
 uint64_t DSP_NativeMailCalls();   // (hw/dsp.h)
 uint64_t DSP_DirectFrames();
+uint64_t DSP_NativeYields();
 
 void NativeReport_Write()
 {
@@ -162,8 +163,8 @@ void NativeReport_Write()
     t += InterpretedWhere();
     // (and how many of the DSP library's mail calls went to the DSP natively: audio/native_dsp.cpp)
     {
-        t += DSPLLE_ReportLine() + std::format(" native-mail-calls {} direct-frames {}", DSP_NativeMailCalls(),
-                                               DSP_DirectFrames()) + "\n";
+        t += DSPLLE_ReportLine() + std::format(" native-mail-calls {} direct-frames {} native-yields {}",
+                                               DSP_NativeMailCalls(), DSP_DirectFrames(), DSP_NativeYields()) + "\n";
     }
     // (graphics: always the GPU command stream until a native GX layer exists)
     t += "graphics command-stream\n";

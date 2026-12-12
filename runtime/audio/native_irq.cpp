@@ -21,13 +21,14 @@
 // - SetInterruptMask (GameCube): the mask bits written to the runtime's hardware state.
 // The interrupt is still taken only when the game has interrupts on (kernel/threads.cpp takes
 // the external interrupt exception only with MSR[EE] set), so the callbacks run exactly where
-// they did. The DSP's own interrupt (the sound program's mails) still runs the game's
-// __DSPHandler: its task manager is the game's code.
+// they did. The DSP's own interrupt (the sound program's mails) runs the game's __DSPHandler,
+// its task manager, except for the AX microcode's frame end for the game's only task (RunYield).
 //
 // Anything this doesn't know (a priority table or handler of another shape, a name the build
 // didn't find) runs the game's own code, as before. RECOMP_NATIVE_IRQ=0: off (test aid).
 #include "../game_addrs.h"
 #include "../hw/hw.h"
+#include "../hw/dsp.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 
@@ -39,7 +40,7 @@ namespace
 constexpr uint32_t kHandlerTable = 0x80003040;   // InterruptHandlerTable (__OSInterruptInit: OSPhysicalToCached(0x3040))
 constexpr uint32_t kMaskGlobal = 0x800000C4;     // the OS's interrupt masks: the game's own
 constexpr uint32_t kMaskLocal = 0x800000C8;      // ... and the current thread's
-constexpr int kIntAI = 5, kIntARAM = 6;          // __OS_INTERRUPT_DSP_AI, __OS_INTERRUPT_DSP_ARAM
+constexpr int kIntAI = 5, kIntARAM = 6, kIntDSP = 7;   // __OS_INTERRUPT_DSP_AI, _ARAM, _DSP
 
 // InterruptPrioTable, GameCube (OSInterrupt.c) and Wii (with PI_ACR, the IPC interrupt, 0x10)
 constexpr uint32_t kGcPrio[] = { 0x00000100, 0x00000040, 0xF8000000, 0x00000200, 0x00000080, 0x00003000,
@@ -112,7 +113,8 @@ struct HandlerVars
     uint32_t clearCtx = 0, setCtx = 0;   // OSClearContext, OSSetCurrentContext
 };
 
-HandlerVars ReadHandler(uint32_t handler, uint16_t ackBit)
+// (needCallback false: the DSP's handler, __DSPHandler, whose variables aren't read here)
+HandlerVars ReadHandler(uint32_t handler, uint16_t ackBit, bool needCallback = true)
 {
     HandlerVars v;
     // (its first two calls are OSClearContext and OSSetCurrentContext: the latter is checked
@@ -144,10 +146,10 @@ HandlerVars ReadHandler(uint32_t handler, uint16_t ackBit)
         if (bls == 2 && ra == 13 && op == 32 && nLoads < 4) loads[nLoads++] = d;   // lwz rX, d(r13)
         if (bls == 2 && ra == 13 && op == 36) { store = d; hasStore = true; }   // stw rX, d(r13)
     }
-    if (!ack || bls < 2 || nLoads < 1) return v;
+    if (!ack || bls < 2 || (needCallback && nLoads < 1)) return v;
     v.clearCtx = clearCtx;
     v.setCtx = setCtx;
-    v.callback = loads[0];
+    v.callback = nLoads ? loads[0] : 0;
     // the AI handler: "active" is the variable it also stores to; the stack is the other one
     for (int i = 1; i < nLoads; i++)
     {
@@ -184,6 +186,41 @@ void RunHandler(PPCContext& ctx, uint8_t* base, const HandlerVars& v, bool ai, u
     }
     Call(ctx, base, clearCtx, exc, 0, sp);
     Call(ctx, base, setCtx, context, 0, sp);
+}
+
+// The AX microcode's DSP_YIELD for the game's only DSP task, answered as the SDK's task manager
+// (dsp_task.c __DSPHandler) does it for the only task: hw/dsp.cpp DSP_TakeYield acknowledges the
+// interrupt, takes the mail and answers "continue"; here the task's resume callback runs in an
+// exception context, as in the handler. For sound drivers whose resume callback can't run where
+// the frame's last mail is sent (MusyX, TTYD: native_dsp.cpp), so their frames still end with an
+// interrupt, but without the game's handler reading the DSP's registers.
+void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t task, uint32_t context)
+{
+    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
+    const uint32_t sp = exc - 0x100;
+    Call(ctx, base, v.clearCtx, exc, 0, sp);
+    Call(ctx, base, v.setCtx, exc, 0, sp);
+    if (const uint32_t res = Read32(task + 0x2C))   // (DSPTaskInfo res_cb)
+        Call(ctx, base, res, task, 0, sp);
+    Call(ctx, base, v.clearCtx, exc, 0, sp);
+    Call(ctx, base, v.setCtx, context, 0, sp);
+}
+
+// The handler in the table for the DSP's interrupt, if it has the SDK's __DSPHandler's shape
+// (acknowledges with the DSP bit, then OSClearContext and OSSetCurrentContext)
+const HandlerVars* DspHandler(uint32_t handler)
+{
+    static uint32_t seen = 0;
+    static HandlerVars vars;
+    if (seen != handler)
+    {
+        seen = handler;
+        vars = ReadHandler(handler, 0x80, false);
+        LOG_INFO("interrupts: the DSP handler ({:08x}) {}", handler,
+                 vars.ok ? "has the SDK's shape (an AX frame end for the only task: answered natively)"
+                         : "is the game's own (not the SDK's shape)");
+    }
+    return vars.ok ? &vars : nullptr;
 }
 
 // The handler in the table for this interrupt, if it is the SDK's AI or ARAM handler
@@ -301,8 +338,12 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
             {
                 // (the OS's __OSLastInterrupt bookkeeping, for its error reports, isn't kept)
                 Call(ctx, base, disSched, 0, 0, sp);
+                const HandlerVars* dv = interrupt == kIntDSP ? DspHandler(handler) : nullptr;
+                uint32_t task = 0;
                 if (const HandlerVars* v = KnownHandler(interrupt, handler))
                     RunHandler(ctx, base, *v, interrupt == kIntAI, context);
+                else if (dv && (task = DSP_TakeYield()) != 0)
+                    RunYield(ctx, base, *dv, task, context);
                 else
                     Call(ctx, base, handler, (uint32_t)interrupt, context, sp);
                 Call(ctx, base, enSched, 0, 0, sp);

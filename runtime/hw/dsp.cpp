@@ -898,6 +898,34 @@ bool DSP_LleActive() { return Lle(); }
 // (the DSP library's mail functions natively, dsp.h: the register handlers below, in the order
 // the game's own functions access the registers, so both DSP paths behave exactly as they do
 // for the game's register accesses)
+// The DSP_YIELD that ends an AX frame, answered natively (audio/native_irq.cpp, from the OS's
+// dispatcher where the game takes the DSP's interrupt): for a sound task whose resume callback
+// can't run where the frame's last mail is sent (MusyX's, TTYD's: native_dsp.cpp), the frame
+// still ends with the mail and the interrupt, but the game's task manager (__DSPHandler) is
+// done here, as it does it for the only task: acknowledge the interrupt, take the mail, answer
+// DSP_MAIL_CONTINUE; the caller then calls the task's resume callback in an exception context.
+static uint32_t s_soundTaskAddr = 0;
+static uint64_t s_nativeYields = 0;
+void DSP_SetSoundTask(uint32_t task) { s_soundTaskAddr = task; }
+uint64_t DSP_NativeYields() { return s_nativeYields; }
+uint32_t DSP_TakeYield()
+{
+    // (only the AX microcode's yield, the game's one task, the high-level DSP)
+    if (!s_soundTaskAddr || s_tasksAdded > 1 || s_directOff || Lle() || s_halted || s_ucode != UCode::AX)
+        return 0;
+    if (s_axState != AXMail::NextTask || s_mails.empty() || s_mails.front().value != 0xDCD10002)
+        return 0;
+    if (Read32(s_soundTaskAddr + 0x08) & 2)
+        return 0;   // (DSPTaskInfo flags: a task being cancelled ends there, the game's handler does that)
+    // acknowledged first, as __DSPHandler does: (control & ~(AI|ARAM)) | DSP, writing 1 clears it
+    DSP_Write16(0x0A, (uint16_t)((DSP_Read16(0x0A) & ~(CTL_AID | CTL_ARAM)) | CTL_DSP));
+    ReadMailHigh();
+    ReadMailLow();                     // (the yield taken: a mail behind it raises its own interrupt)
+    s_axState = AXMail::CmdListSize;   // (DSP_MAIL_CONTINUE, 0xCDD10003: the task goes on)
+    s_nativeYields++;
+    return s_soundTaskAddr;
+}
+
 static std::atomic<uint64_t> s_nativeMailCalls{ 0 };   // (for the native report: dsp.h)
 uint64_t DSP_NativeMailCalls() { return s_nativeMailCalls.load(std::memory_order_relaxed); }
 static void CountNative() { s_nativeMailCalls.store(s_nativeMailCalls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }

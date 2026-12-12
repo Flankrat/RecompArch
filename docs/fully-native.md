@@ -285,17 +285,14 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    median 0.997); Brawl 9,853, 149,537 to 80,241; Super Mario Sunshine (JAudio) 1,751; all at
    full speed with 0-3 stale buffers and the same level. Brawl's and Sunshine's sound vary from
    run to run anyway (same build twice: median correlation 0.31 and 0.82; with and without
-   this: 0.20, and 0.42-0.50 with the offset at +-20 ms either way). TTYD keeps the task
-   manager: its sound is MusyX on the AX microcode, whose resume callback (`dspResumeCallback`)
-   runs the synthesizer's next frame itself unless that frame's code is the one running, and
-   then drops the audio interface's pending request. Called where the frame's last mail is
-   sent (inside that code) it would lose an audio tick that came meanwhile; on the hardware it
-   runs afterwards, from the DSP's interrupt. (Tried Dec 12 2026: 8,997 frames ended so and one
-   DSP interrupt in a 50 s boot, but 14 stale audio buffers against none with the task manager;
-   worth doing as a deferred call: run the callback natively
-   where the game would take the DSP's interrupt, instead of `__DSPHandler`.) Its sound with the
-   task manager also differs from run to run (median sample correlation 0.78-0.94), unlike
-   with frames ended directly (1.00).
+   this: 0.20, and 0.42-0.50 with the offset at +-20 ms either way). TTYD's sound is MusyX on
+   the AX microcode, whose resume callback (`dspResumeCallback`) runs the synthesizer's next
+   frame itself unless that frame's code is the one running, and then drops the audio
+   interface's pending request: called where the frame's last mail is sent (inside that code)
+   it would lose an audio tick that came meanwhile (tried Dec 12 2026: 14 stale audio buffers
+   in a 50 s boot, none with the task manager). So only AX's own resume callback runs there;
+   for any other the frame still ends with the DSP's yield mail and interrupt, and step 5's
+   native dispatcher answers it (below).
 4. **The audio DMA and ARAM natively** (done): the AI library's DMA functions (`AIInitDMA`,
    `AIStartDMA`, `AIStopDMA` and the getters) and the AR library's `ARStartDMA` and
    `ARGetDMAStatus` call the DSP block's register handlers directly, in the order and with the
@@ -335,12 +332,22 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    callback: when that is missing or only returns (AX's `__AXDSPRequestCallback` is a lone
    `blr`) the mail is left out of a frame that ends without the task manager. Still the game's:
    the DSP's own interrupt for JAudio's sync requests (`__DSPHandler`, its task manager: step
-   5's caution about JAudio applies there) and any handler of another shape. Dec 12 2026, 50 s
+   5's caution about JAudio applies there) and any handler of another shape. The AX
+   microcode's frame end for the game's only task, when the frame didn't end where its mail was
+   sent (TTYD's MusyX, above), is answered natively too, when the DSP's handler has the SDK's
+   shape (`__DSPHandler`: it acknowledges with the DSP bit, then makes an exception context
+   current): `hw/dsp.cpp` DSP_TakeYield acknowledges the interrupt, takes the DSP_YIELD mail and
+   answers "continue" as the task manager does for the only task, and the task's resume callback
+   runs in an exception context (`RunYield`; the native report's `native-yields`). TTYD, 50 s
+   boot: 8,988 frame ends so, DSP interrupt deliveries through the game's code 8,998 to 1, its
+   sound the same as the game's task manager (median sample correlation 0.999, the task
+   manager's own run-to-run 0.78-0.94), no stale buffers in two runs; Star Fox Adventures (AX
+   library unnamed) 8,653, deliveries 8,609 to 1. Dec 12 2026, 50 s
    boot TAS runs: the dispatcher native in all 13 games tried (Melee and Spider-Man 2 now too,
    their OS layers no longer blocked by debugger code), one DSP interrupt in the whole run for
    every AX game (Brawl, Mario Kart Wii, Kirby's Epic Yarn, Super Paper Mario, Angry Birds,
-   Zero Gravity, Melee, Chibi-Robo, Spider-Man 2), about 9,000 for TTYD (MusyX: one a frame,
-   above), about 18,000 for the JAudio games (Sunshine, Pikmin), all at their usual frame
+   Zero Gravity, Melee, Chibi-Robo, Spider-Man 2, and TTYD with its frame ends answered
+   natively), about 18,000 for the JAudio games (Sunshine, Pikmin), all at their usual frame
    rates.
    Test aid: `RECOMP_NATIVE_IRQ=0`. The names the dispatcher and the mask code need, too small
    or too alike to name by their code (`OSDisableScheduler`, `OSEnableScheduler`,
