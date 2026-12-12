@@ -412,6 +412,53 @@ def sn_kernel(dol, funcs, names):
     return out
 
 
+HELPER_NEAR = 4   # (a library's helper has one of that library's functions this close, in functions)
+
+
+def library_helpers(dol, funcs, names, inside):
+    """{function start: layer index or 'debugger'} of the unnamed functions that only an SDK
+    library's own code calls: every reference to it is a call, branch or fall-through from
+    named functions (or ones already counted, inside) of one library, none from the game and no
+    pointer to it anywhere. A library's static helpers: the reference pack can't name them when
+    their code is too short or too common to key, and when they sit at the end of their library
+    (SI's CompleteTransfer in Brawl, before SIInterruptHandler) between_named doesn't see them.
+    The game's own code is never called that way (a library calls the game only through a
+    callback's pointer). It must also lie among that library's code (HELPER_NEAR). Repeated, so
+    a helper's own helpers next to it join too."""
+    words = _words(dol)
+    funcs = sorted(funcs, key=lambda f: f['start'])
+    starts = [f['start'] for f in funcs]
+    pos = {a: i for i, a in enumerate(starts)}
+    loads = {f['start']: _loads(words, f) for f in funcs}
+    refs, _ = _references(dol, funcs, words, loads, pos)
+    out = {}
+
+    def key(a):
+        if a in names:
+            return library_key(names[a])
+        return inside.get(a, out.get(a))
+    grew = True
+    while grew:
+        grew = False
+        for a, r in refs.items():
+            if a in names or a in inside or a in out or not r:
+                continue
+            if any(x is None or isinstance(x, tuple) for x in r):
+                continue   # (a pointer to it: a callback anyone may call)
+            keys = {key(x) for x in r}
+            if len(keys) != 1 or None in keys:
+                continue
+            k = keys.pop()
+            # (and it lies among its library's code: one of the HELPER_NEAR functions on either
+            # side is that library's. A game function the library seems to call, as main from a
+            # named __start, is elsewhere)
+            i = pos[a]
+            if any(key(starts[j]) == k for j in range(max(0, i - HELPER_NEAR), min(len(starts), i + HELPER_NEAR + 1)) if j != i):
+                out[a] = k
+                grew = True
+    return out
+
+
 def analyse(dol_path, funcs_path, names, report=None):
     """The layers: [{'name', 'named', 'bypass': [addr], 'inline_pipe': n, 'runtime': {block: per s},
     'ready'}] and the report's other lines."""
@@ -423,6 +470,7 @@ def analyse(dol_path, funcs_path, names, report=None):
     for a in sn_kernel(dol, funcs, names):
         inside.setdefault(a, 'debugger')   # (no layer's: its hardware use doesn't block one)
     dead = unreferenced(dol, funcs)   # (never runs: blocks nothing, and isn't the inline pipe's)
+    inside.update(library_helpers(dol, funcs, names, inside))
     layers = []
     for li, (name, prefixes, blocks) in enumerate(LAYERS):
         named = sorted(a for a, n in names.items() if n.startswith(prefixes))

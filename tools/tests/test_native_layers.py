@@ -109,6 +109,26 @@ class UnreferencedTest(unittest.TestCase):
         self.assertNotIn(f['driver'], got)    # (the table points at it)
 
 
+class LibraryHelpersTest(unittest.TestCase):
+    def test_static_helpers(self):
+        # [SIInterruptHandler, its helper, the helper's helper, one the game calls, a callback the
+        # data points at, the game]: only the two helpers are the library's
+        base = 0x80003100
+        code = [bl(base, base + 8), BLR,                 # 0: named SI function: calls 1
+                bl(base + 8, base + 16), BLR,            # 1: unnamed: calls 2
+                NOP, BLR,                                # 2: unnamed: only 1 calls it
+                NOP, BLR,                                # 3: unnamed: the game (5) calls it
+                NOP, BLR,                                # 4: unnamed: pointed at from the data
+                bl(base + 20, base + 24), BLR]           # 5: the game: calls 3
+        funcs = [{'start': base + 8 * i, 'end': base + 8 * i + 8} for i in range(6)]
+        data = struct.pack('>I', base + 32)
+        raw = make_dol([(0, base, b''.join(struct.pack('>I', w) for w in code)),
+                        (7, DATA, data + b'\0' * 28)], entry=base + 40)
+        got = native_layers.library_helpers(Dol(raw), funcs, {base: 'SIInterruptHandler'}, {})
+        si = native_layers.library_key('SIInterruptHandler')
+        self.assertEqual(got, {base + 8: si, base + 16: si})
+
+
 class BetweenNamedTest(unittest.TestCase):
     def test_debugger_gap_is_bounded(self):
         funcs = [{'start': a, 'end': a + 4} for a in range(0, 40, 4)]

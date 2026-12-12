@@ -52,7 +52,13 @@ which third-party games built with ProDG carry in their retail program (`sn_kern
 its strings, "Waiting for SN Debugger" and "snPause()", the state block its code keeps in r31,
 the command and link-driver tables after its strings, and the helpers only it reaches; OSInit
 calls its init, which finds no debugger and stays idle), and code nothing reaches
-(`unreferenced`: no call, branch, address built or pointer in the data). Dec 12 2026 (pack of
+(`unreferenced`: no call, branch, address built or pointer in the data). And a library's own
+static helpers the pack can't name at the end of its run, where `between_named` doesn't see
+them (`library_helpers`: only that library's code calls it, nothing points at it, and one of
+the 4 functions on either side is that library's; SI's CompleteTransfer had blocked every Wii
+game's controllers). Dec 12 2026, with all of these: every layer ready in 26 of the 38 games
+built; controllers in all 38, disc 38, memory card 37, sound 36, OS 36, video 35, graphics 30.
+Before the helpers rule (pack of
 2,443 functions, with these): the OS layer is ready in 36 of the 38 games built (Rogue Leader's
 own interrupt code and Rogue Squadron III's link driver, whose table the kernel's strings
 don't lead to, are the two), Spider-Man 2 every layer, Call of Duty all but graphics and

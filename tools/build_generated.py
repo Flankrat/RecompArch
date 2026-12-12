@@ -148,6 +148,11 @@ def native_layers_for(r):
     sizes = {f['start']: (f['end'] - f['start']) // 4 for f in json.load(open(r.out('functions.json')))}
     names = native_layers.ready_names(libs, ready, sizes, CONFIG.get('console', 'gc'),
                                       native_layers.func_blocks(r.dol(), r.out('functions.json')))
+    # RECOMP_NATIVE_SKIP=name,name (test aid): leave these out, so the game's own code runs for
+    # them (to find which native function a problem comes from)
+    for n in filter(None, os.environ.get('RECOMP_NATIVE_SKIP', '').split(',')):
+        if names.pop(n.strip(), None) is not None:
+            print(f'{r.game_id}: native function left out (RECOMP_NATIVE_SKIP): {n.strip()}')
     with open(r.out('native_names.json'), 'w') as fp:
         json.dump({n: a for n, a in sorted(names.items())}, fp, indent=0)
 
