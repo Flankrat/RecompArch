@@ -379,7 +379,18 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    runs in an exception context (`RunYield`; the native report's `native-yields`); the Wii's
    DSP_SYNC likewise, with the request callback. Since step 3's direct frames are off by
    default, this is how every AX game's frames end (Brawl: 29,056 yields and syncs in a 50 s
-   boot, one interrupt delivery through the game's code). TTYD, 50 s
+   boot, one interrupt delivery through the game's code).
+   JAudio's too (Dec 12 2026): Super Mario Sunshine's own task manager (osdsp_task.c
+   `__DSPHandler`, named) gets its microcode's DSP_FRAME_END and DSP_SYNC answered natively
+   (`DSP_TakeJAudioMail`: with no other task the frame end is answered DSP_MAIL_CONTINUE, the
+   sync by its sound task's request callback; the task comes from the `DSPAddPriorTask`
+   override), 20,425 in a 50 s boot. The older JAudio of Pikmin and Luigi's Mansion, and Animal
+   Crossing's own driver, have a DSP interrupt handler of the simplest shape (acknowledge, an
+   exception context, one call that tells the sound thread, the context back), which runs
+   natively but for that one call (`SimpleDspHandler`). All four: no DSP interrupt delivery
+   through the game's code left; sound against RECOMP_NATIVE_IRQ=0: Pikmin median sample
+   correlation 1.000, Luigi's Mansion 0.833, Sunshine 0.434 (Sunshine's own run-to-run is
+   0.31-0.82). TTYD, 50 s
    boot: 8,988 frame ends so, DSP interrupt deliveries through the game's code 8,998 to 1, its
    sound the same as the game's task manager (median sample correlation 0.999, the task
    manager's own run-to-run 0.78-0.94), no stale buffers in two runs; Star Fox Adventures (AX

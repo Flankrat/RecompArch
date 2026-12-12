@@ -41,6 +41,10 @@ uint64_t DSP_DirectFrames();
 // else 0 and nothing changes. DSP_NativeYields: how many. RECOMP_AX_DIRECT=0: off.
 void DSP_SetSoundTask(uint32_t task);
 uint32_t DSP_TakeYield(uint32_t* callbackOffset);
+// The same for JAudio's own task manager (its "prior" task, DSPAddPriorTask): its microcode's
+// DSP_FRAME_END (answered "continue", no callback) and DSP_SYNC (the request callback).
+uint32_t DSP_TakeJAudioMail(uint32_t prior, uint32_t* callbackOffset);
+uint32_t DSP_PriorTask();   // (audio/native_dsp.cpp: JAudio's DSPAddPriorTask's task, 0 if none)
 uint64_t DSP_NativeYields();
 bool DSP_InDirectAxFrame();         // (audio/ax.cpp) mixing an AX frame that ends without the task manager        // the frames ended so (native_report.txt)
 void DSP_AramDmaFinish();           // (native_dsp.cpp) the ARAM copy under way done now (busy off, ARINT)

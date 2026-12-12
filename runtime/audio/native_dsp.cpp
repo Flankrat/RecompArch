@@ -93,6 +93,18 @@ PPC_OVERRIDE(DSPAddTask)
     PPC_ORIGINAL(DSPAddTask);
 }
 
+// DSPTaskInfo* DSPAddPriorTask(DSPTaskInfo* task): JAudio's own task manager's sound task,
+// kept for native_irq.cpp's answer to its mails (DSP_PriorTask)
+static uint32_t s_priorTask = 0;
+uint32_t DSP_PriorTask() { return s_priorTask; }
+PPC_OVERRIDE(DSPAddPriorTask)
+{
+    if (!s_priorTask)
+        LOG_INFO("DSP: JAudio's sound task {:08x}", ctx.r[3]);
+    s_priorTask = ctx.r[3];
+    PPC_ORIGINAL(DSPAddPriorTask);
+}
+
 // u32 DSPCheckMailToDSP(void): 1 while the DSP hasn't taken the CPU's last mail
 PPC_OVERRIDE(DSPCheckMailToDSP)
 {

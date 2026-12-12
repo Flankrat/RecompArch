@@ -944,6 +944,35 @@ uint32_t DSP_TakeYield(uint32_t* callbackOffset)
     return s_soundTaskAddr;
 }
 
+// JAudio's frame end and sync mails (DSP_FRAME_END, DSP_SYNC from its "Zelda" microcode,
+// dsp_zelda.cpp), answered natively for JAudio's own task manager (osdsp_task.c __DSPHandler,
+// Super Mario Sunshine's): with no task but JAudio's own (the game added none with DSPAddTask),
+// the frame end is answered DSP_MAIL_CONTINUE (its other bookkeeping, AUDIO_UPDATE_REQUEST and
+// the current task, is already as it leaves it then), the sync by the prior task's request
+// callback, which the caller runs. Returns the prior task (0: not one of those, nothing done)
+// and the callback's offset (0: none).
+uint32_t DSP_TakeJAudioMail(uint32_t prior, uint32_t* callbackOffset)
+{
+    if (!prior || s_tasksAdded > 0 || s_nativeYieldOff || Lle() || s_halted || s_ucode != UCode::ZELDA ||
+        s_mails.empty())
+        return 0;
+    const uint32_t mail = s_mails.front().value;
+    if (mail != 0xDCD10004 && mail != 0xDCD10005)
+        return 0;
+    DSP_Write16(0x0A, (uint16_t)((DSP_Read16(0x0A) & ~(CTL_AID | CTL_ARAM)) | CTL_DSP));   // (its acknowledgement)
+    ReadMailHigh();
+    ReadMailLow();
+    if (mail == 0xDCD10005)
+    {
+        HandleMail(0xCDD10003);   // (DSP_MAIL_CONTINUE: the microcode runs the commands waiting)
+        *callbackOffset = 0;
+    }
+    else
+        *callbackOffset = 0x34;   // (DSPTaskInfo req_cb: JAudio's sync, which reads the voice mail behind)
+    s_nativeYields++;
+    return prior;
+}
+
 static std::atomic<uint64_t> s_nativeMailCalls{ 0 };   // (for the native report: dsp.h)
 uint64_t DSP_NativeMailCalls() { return s_nativeMailCalls.load(std::memory_order_relaxed); }
 static void CountNative() { s_nativeMailCalls.store(s_nativeMailCalls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }

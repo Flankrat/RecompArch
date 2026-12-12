@@ -34,6 +34,8 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <format>
+#include <string>
 
 namespace
 {
@@ -196,12 +198,68 @@ void RunHandler(PPCContext& ctx, uint8_t* base, const HandlerVars& v, bool ai, u
 // they did on the hardware, but without the game's handler reading the DSP's registers.
 void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t task, uint32_t cbOffset, uint32_t context)
 {
+    static bool logged = false;
+    if (!logged)
+    {
+        logged = true;
+        LOG_INFO("interrupts: the AX microcode's frame ends for task {:08x} answered natively", task);
+    }
     const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
     const uint32_t sp = exc - 0x100;
     Call(ctx, base, v.clearCtx, exc, 0, sp);
     Call(ctx, base, v.setCtx, exc, 0, sp);
     if (const uint32_t cb = Read32(task + cbOffset))   // (DSPTaskInfo res_cb or req_cb)
         Call(ctx, base, cb, task, 0, sp);
+    Call(ctx, base, v.clearCtx, exc, 0, sp);
+    Call(ctx, base, v.setCtx, context, 0, sp);
+}
+
+// A game's own DSP interrupt handler of the simplest shape: acknowledge the DSP interrupt, make
+// an exception context current, call one function, make the interrupted context current again
+// (Pikmin's and Luigi's Mansion's JAudio __DspSync, whose function tells the sound thread;
+// Animal Crossing's own, the same). Its acknowledgement and context switches are done here and
+// only that function is the game's. Returns the function (0: not this shape).
+uint32_t SimpleDspHandler(uint32_t handler, const HandlerVars& v)
+{
+    static uint32_t seen = 0, target = 0;
+    if (seen == handler) return target;
+    seen = handler;
+    target = 0;
+    uint32_t bls[8];
+    int n = 0, stores = 0;
+    for (uint32_t a = handler; a < handler + 4 * 64; a += 4)
+    {
+        const uint32_t w = Read32(a);
+        if (w == 0x4E800020) break;
+        if (const uint32_t t = BlTarget(a))
+        {
+            if (n == 8) return 0;
+            bls[n++] = t;
+        }
+        else if ((w >> 26) == 44 || (w >> 26) == 36)   // sth / stw
+        {
+            if (((w >> 16) & 31) != 1) stores++;   // (anything but its own stack frame)
+        }
+    }
+    // [OSClearContext, OSSetCurrentContext, the function, OSClearContext, OSSetCurrentContext],
+    // and its one store is the acknowledgement
+    if (n == 5 && stores == 1 && bls[0] == v.clearCtx && bls[1] == v.setCtx && bls[3] == v.clearCtx &&
+        bls[4] == v.setCtx && bls[2] != v.clearCtx && bls[2] != v.setCtx)
+        target = bls[2];
+    LOG_INFO("interrupts: the DSP handler ({:08x}) {}", handler,
+             target ? std::format("runs natively but for its call of {:08x}", target) : std::string("is the game's own, or the SDK's"));
+    return target;
+}
+
+void RunSimpleDsp(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t target, uint32_t context)
+{
+    const uint16_t c = DSP_Read16(0x0A);
+    DSP_Write16(0x0A, (uint16_t)((c & ~0x28) | 0x80));   // (acknowledged: writing 1 clears the DSP bit)
+    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
+    const uint32_t sp = exc - 0x100;
+    Call(ctx, base, v.clearCtx, exc, 0, sp);
+    Call(ctx, base, v.setCtx, exc, 0, sp);
+    Call(ctx, base, target, 0, 0, sp);
     Call(ctx, base, v.clearCtx, exc, 0, sp);
     Call(ctx, base, v.setCtx, context, 0, sp);
 }
@@ -215,10 +273,7 @@ const HandlerVars* DspHandler(uint32_t handler)
     if (seen != handler)
     {
         seen = handler;
-        vars = ReadHandler(handler, 0x80, false);
-        LOG_INFO("interrupts: the DSP handler ({:08x}) {}", handler,
-                 vars.ok ? "has the SDK's shape (an AX frame end for the only task: answered natively)"
-                         : "is the game's own (not the SDK's shape)");
+        vars = ReadHandler(handler, 0x80, false);   // (what it is: logged where it is first answered)
     }
     return vars.ok ? &vars : nullptr;
 }
@@ -339,11 +394,26 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
                 // (the OS's __OSLastInterrupt bookkeeping, for its error reports, isn't kept)
                 Call(ctx, base, disSched, 0, 0, sp);
                 const HandlerVars* dv = interrupt == kIntDSP ? DspHandler(handler) : nullptr;
-                uint32_t task = 0, cbOffset = 0;
+                const bool jaudio = interrupt == kIntDSP && handler == GameAddr(GA::__DSPHandler) && DSP_PriorTask();
+                uint32_t task = 0, cbOffset = 0, simple = 0;
                 if (const HandlerVars* v = KnownHandler(interrupt, handler))
                     RunHandler(ctx, base, *v, interrupt == kIntAI, context);
                 else if (dv && (task = DSP_TakeYield(&cbOffset)) != 0)
                     RunYield(ctx, base, *dv, task, cbOffset, context);
+                else if (jaudio && (task = DSP_TakeJAudioMail(DSP_PriorTask(), &cbOffset)) != 0)
+                {
+                    // (JAudio's handler makes no exception context of its own: its callback runs as is)
+                    static bool logged = false;
+                    if (!logged)
+                    {
+                        logged = true;
+                        LOG_INFO("interrupts: JAudio's frame ends and syncs for task {:08x} answered natively", task);
+                    }
+                    if (const uint32_t cb = cbOffset ? Read32(task + cbOffset) : 0)
+                        Call(ctx, base, cb, task, 0, sp);
+                }
+                else if (dv && (simple = SimpleDspHandler(handler, *dv)) != 0)
+                    RunSimpleDsp(ctx, base, *dv, simple, context);
                 else
                     Call(ctx, base, handler, (uint32_t)interrupt, context, sp);
                 Call(ctx, base, enSched, 0, 0, sp);

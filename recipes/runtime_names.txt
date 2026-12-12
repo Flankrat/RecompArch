@@ -21,6 +21,8 @@ DSPCheckMailFromDSP  the DSP library: whether the DSP has a mail for the CPU (na
 DSPReadMailFromDSP   the DSP library: the DSP's mail to the CPU, taken (native_dsp.cpp)
 __AXDSPResumeCallback the AX library's DSP task resume callback (AXOut.c: marks the DSP ready for the next audio frame, or starts the frame the audio interface asked for meanwhile); native_dsp.cpp calls it as soon as the native AX mixer has mixed a frame (the native sound layer's step 3)
 DSPAddTask           the DSP library (or JAudio's own): adds a DSP task; native_dsp.cpp counts the calls, since the native sound layer's step 3 ends audio frames without the task manager only while the sound task is the only one
+DSPAddPriorTask      JAudio's own DSP task manager (osdsp_task.c): adds its sound task, the "prior" one; native_dsp.cpp keeps it, for native_irq.cpp's answer to its mails
+__DSPHandler         the DSP's interrupt handler, the task manager: JAudio's own reads the frame-end and sync mails; native_irq.cpp answers those itself (Super Mario Sunshine's)
 DSPAssertInt         the DSP library: the CPU's interrupt to the DSP, after each of JAudio's commands (native_dsp.cpp)
 AIInitDMA            the AI library: the next buffer the audio DMA plays; runtime/audio/native_dsp.cpp, the native sound layer's step 4 (docs/fully-native.md 2b), where the sound layer is ready (out/<ID>/native_names.json)
 AIStartDMA           the AI library: turns the audio DMA on (native_dsp.cpp)
