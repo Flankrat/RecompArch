@@ -56,9 +56,31 @@ calls its init, which finds no debugger and stays idle), and code nothing reache
 static helpers the pack can't name at the end of its run, where `between_named` doesn't see
 them (`library_helpers`: only that library's code calls it, nothing points at it, and one of
 the 4 functions on either side is that library's; SI's CompleteTransfer had blocked every Wii
-game's controllers). Dec 12 2026, with all of these: every layer ready in 26 of the 38 games
-built; controllers in all 38, disc 38, memory card 37, sound 36, OS 36, video 35, graphics 30.
-Before the helpers rule (pack of
+game's controllers). Also:
+- a library's own functions in a different build of its SDK, unnamed but next to its named
+  ones and touching only its hardware (`hardware_neighbours`: GX's performance counters after
+  GXClearGPMetric in Batman Begins, TimeSplitters, Excite Truck, Pokemon XD), unless they draw
+  (call GXBegin or GXCallDisplayList: then they are the game drawing next to a lookalike);
+- reads alone don't block a layer, only writes: a read of a register the runtime keeps as the
+  hardware would can't put the library's own picture of the hardware out of step (Pokemon XD
+  reads the CPU FIFO's write pointer, Batman Begins' font code the video cable status). Not
+  the DSP's: reading its mailbox takes the mail. `native_layers.txt` lists them apart;
+- `between_named` counts at most 100 unnamed functions between two of a layer's library as
+  its helpers (`LAYER_GAP`; the real ones run to 83): Clone Wars had 916 of its own between
+  OSInitMutex and a lookalike OSSetSaveRegion, Melee 205 between OSGetSaveRegion and
+  OSReport_PrintSpaces, and their drawing code among them counted as the OS's;
+- GX pipe writes in a function only counted as another library's by position are the game
+  drawing (the graphics layer's work list), not a block;
+- `OSFatal` is named by its calls (__OSStopAudioSystem and OSSwitchFiber; `_by_calls`), so its
+  static helpers count as the OS's (Enter the Matrix's ConfigureVideo sets the video clock).
+- the registers the runtime keeps only in its hardware state, which every native function reads
+  afresh, don't block a layer (`SHARED_REGS`: the interrupt controller's cause and mask, the
+  DSP's control register): game code acknowledging or masking an interrupt there does what the
+  library would (Animal Crossing's own DSP interrupt handler, Rogue Leader's own dispatcher);
+- the EXI's channel 2 is no layer's (`EXI2`): it has no memory card slot, only debugging
+  hardware (Rogue Squadron III's SN link driver).
+Dec 12 2026, with all of these: every layer ready in all 38 games built. Before these rules, with the helpers rule: 26 games, graphics 30. Before
+the helpers rule (pack of
 2,443 functions, with these): the OS layer is ready in 36 of the 38 games built (Rogue Leader's
 own interrupt code and Rogue Squadron III's link driver, whose table the kernel's strings
 don't lead to, are the two), Spider-Man 2 every layer, Call of Duty all but graphics and
@@ -270,7 +292,8 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    now lets a short function in when its own code reads or writes its layer's hardware (a
    lookalike elsewhere wouldn't). `native_report.txt`'s dsp line counts the calls
    (`native-mail-calls`).
-3. **Frames without the DSP task** (done): on the hardware the DSP tells the CPU it has mixed a
+3. **Frames without the DSP task** (done, then turned off by default on Dec 12 2026: see the
+   end of this step): on the hardware the DSP tells the CPU it has mixed a
    frame with a mail and an interrupt (AX: DSP_YIELD; JAudio: DSP_FRAME_END), and the game's
    DSP task manager (`__DSPHandler`) answers "continue" (for AX it also calls the AX task's
    resume callback, `__AXDSPResumeCallback`, which marks AX ready for its next frame). The
@@ -299,6 +322,12 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    in a 50 s boot, none with the task manager). So only AX's own resume callback runs there;
    for any other the frame still ends with the DSP's yield mail and interrupt, and step 5's
    native dispatcher answers it (below).
+   Turned off by default on Dec 12 2026 (`RECOMP_AX_DIRECT=1` turns it on again): the resume
+   callback, run inside the game's own call that sent the frame's last mail, runs AX's user
+   callback (`AXRegisterCallback`) there too, where on the hardware it runs later from the DSP's
+   interrupt. Star Wars: The Clone Wars' sound engine (SoundEngineGC) stopped at boot waiting
+   for it, every time. The frame's end is now answered natively where the game takes the DSP's
+   interrupt instead (step 5's `DSP_TakeYield`), which keeps the hardware's order.
 4. **The audio DMA and ARAM natively** (done): the AI library's DMA functions (`AIInitDMA`,
    `AIStartDMA`, `AIStopDMA` and the getters) and the AR library's `ARStartDMA` and
    `ARGetDMAStatus` call the DSP block's register handlers directly, in the order and with the
@@ -339,8 +368,7 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    interrupts on is the runtime's (`kernel/threads.cpp` takes the external interrupt only with
    MSR[EE] set), so callbacks still run where they did. The Wii's AX microcode also sends a
    DSP_SYNC mail with an interrupt for every frame, whose answer is the sound task's request
-   callback: when that is missing or only returns (AX's `__AXDSPRequestCallback` is a lone
-   `blr`) the mail is left out of a frame that ends without the task manager. Still the game's:
+   callback: answered natively too (below). Still the game's:
    the DSP's own interrupt for JAudio's sync requests (`__DSPHandler`, its task manager: step
    5's caution about JAudio applies there) and any handler of another shape. The AX
    microcode's frame end for the game's only task, when the frame didn't end where its mail was
@@ -348,7 +376,10 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    shape (`__DSPHandler`: it acknowledges with the DSP bit, then makes an exception context
    current): `hw/dsp.cpp` DSP_TakeYield acknowledges the interrupt, takes the DSP_YIELD mail and
    answers "continue" as the task manager does for the only task, and the task's resume callback
-   runs in an exception context (`RunYield`; the native report's `native-yields`). TTYD, 50 s
+   runs in an exception context (`RunYield`; the native report's `native-yields`); the Wii's
+   DSP_SYNC likewise, with the request callback. Since step 3's direct frames are off by
+   default, this is how every AX game's frames end (Brawl: 29,056 yields and syncs in a 50 s
+   boot, one interrupt delivery through the game's code). TTYD, 50 s
    boot: 8,988 frame ends so, DSP interrupt deliveries through the game's code 8,998 to 1, its
    sound the same as the game's task manager (median sample correlation 0.999, the task
    manager's own run-to-run 0.78-0.94), no stale buffers in two runs; Star Fox Adventures (AX

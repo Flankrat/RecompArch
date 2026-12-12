@@ -129,6 +129,24 @@ class LibraryHelpersTest(unittest.TestCase):
         self.assertEqual(got, {base + 8: si, base + 16: si})
 
 
+class HardwareNeighboursTest(unittest.TestCase):
+    def test_library_code_among_its_library(self):
+        # [GXSetGPMetric, an unnamed GX performance counter (writes the GX pipe), the game's
+        # drawing code (GXBegin, then its own vertex writes), GXBegin, a function in the game far
+        # from any GX function]
+        base = 0x80003100
+        code = [NOP, BLR, NOP, BLR, bl(base + 16, base + 24), BLR, NOP, BLR]
+        funcs = [{'start': base + 8 * i, 'end': base + 8 * i + 8} for i in range(4)] + \
+                [{'start': base + 0x800 + 8 * i, 'end': base + 0x808 + 8 * i} for i in range(5)] + \
+                [{'start': base + 0x1000, 'end': base + 0x1008}]   # (5 of the game's own between)
+        raw = make_dol([(0, base, b''.join(struct.pack('>I', w) for w in code) + b'\0' * (0x1000 - 32) +
+                         struct.pack('>2I', NOP, BLR))], entry=base)
+        names = {base: 'GXSetGPMetric', base + 24: 'GXBegin'}
+        access = {'GXFIFO': {base + 8, base + 16, base + 0x1000}}
+        got = native_layers.hardware_neighbours(Dol(raw), funcs, names, {}, access)
+        self.assertEqual(got, {base + 8: native_layers.library_key('GXBegin')})
+
+
 class BetweenNamedTest(unittest.TestCase):
     def test_debugger_gap_is_bounded(self):
         funcs = [{'start': a, 'end': a + 4} for a in range(0, 40, 4)]
@@ -136,6 +154,14 @@ class BetweenNamedTest(unittest.TestCase):
         self.assertEqual(native_layers.between_named(funcs, near), {4: 'debugger'})
         far = {0: 'DBInit', 36: 'DBRead'}          # 8 between: more than OTHER_GAP, not its
         self.assertEqual(native_layers.between_named(funcs, far), {})
+
+    def test_layer_gap_is_bounded(self):
+        # a layer's library: its helpers between two of its functions, but not a long stretch of
+        # the game's code between two functions named alike by chance
+        n = native_layers.LAYER_GAP
+        funcs = [{'start': 4 * i, 'end': 4 * i + 4} for i in range(n + 3)]
+        self.assertEqual(native_layers.between_named(funcs, {0: 'OSInit', 8: 'OSReport'}), {4: native_layers.library_key('OSInit')})
+        self.assertEqual(native_layers.between_named(funcs, {0: 'OSInit', 4 * (n + 2): 'OSReport'}), {})
 
 
 if __name__ == '__main__':

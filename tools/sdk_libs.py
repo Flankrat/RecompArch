@@ -138,6 +138,7 @@ def _by_calls(g, names):
       ARInit: ..., __OSUnmaskInterrupts, __ARChecksize, OSRestoreInterrupts
       DSPAddTask: the one function whose calls start OSDisableInterrupts, __DSP_insert_task,
           OSRestoreInterrupts
+      OSFatal: the one function that calls both __OSStopAudioSystem and OSSwitchFiber
     A target is named only when it has no name yet and the pattern holds exactly."""
     by = {n: a for a, n in names.items()}
     out = {}
@@ -174,6 +175,16 @@ def _by_calls(g, names):
                 and _bl_targets(g, f['start'])[:3] == [odi, ins, ori]]
         if len(hits) == 1:
             out[hits[0]] = 'DSPAddTask'
+    # OSFatal (OSFatal.c): stops the sound (__OSStopAudioSystem) and switches to its own fiber
+    # (OSSwitchFiber) to draw the error screen; no other OS function does both. Its static
+    # helpers (Halt, ConfigureVideo, which sets the video clock) then count as the OS's
+    # (tools/native_layers.py library_helpers): Enter the Matrix's, unnamed in its SDK build
+    stop, fib = by.get('__OSStopAudioSystem'), by.get('OSSwitchFiber')
+    if 'OSFatal' not in by and None not in (stop, fib):
+        hits = [f['start'] for f in g.funcs if free(f['start'])
+                and {stop, fib} <= set(_bl_targets(g, f['start']))]
+        if len(hits) == 1:
+            out[hits[0]] = 'OSFatal'
     ar = by.get('ARInit')
     if ar is not None:
         seq = _bl_targets(g, ar)

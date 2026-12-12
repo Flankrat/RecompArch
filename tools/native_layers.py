@@ -57,7 +57,8 @@ LAYERS = [
 
 
 def block_of(addr):
-    """runtime/hw/mmio.cpp's Block of a hardware address (None: not hardware)."""
+    """runtime/hw/mmio.cpp's Block of a hardware address (None: not hardware), with a few corners
+    of a block split off where a different library owns them (EXI2, PIFIFO, MIPERF)."""
     if 0xC8000000 <= addr < 0xCC000000:
         return 'EFB'
     if (addr >> 24) == 0xCD:
@@ -72,6 +73,10 @@ def block_of(addr):
         if 0x8000 <= o < 0x9000:
             return 'GXFIFO'
         if (o >> 12) == 6:
+            # (the EXI's channel 2, 0x6828-0x683B, has no memory card slot: only debugging
+            # hardware, the SDK's DB link or SN Systems' link driver. No layer's)
+            if 0x6828 <= o < 0x683C:
+                return 'EXI2'
             return ('DI', 'SI', 'EXI', 'AI')[(o >> 10) & 3]
         # (two corners of the PI and MI blocks are the graphics library's, not the OS's: the PI's
         # CPU FIFO registers, 0x0C-0x17, which GX points at its command FIFO, and the MI's
@@ -100,7 +105,7 @@ def _words(dol):
 
 def _walk(words, f, ptrs, on_access, on_store_hw):
     """One function, in order: the registers known to hold a hardware address (from lis/addi/
-    ori, or loaded from a global in ptrs), each D-form access through one (on_access(block)),
+    ori, or loaded from a global in ptrs), each D-form access through one (on_access(block, store, address)),
     and each store of one to a global (on_store_hw(key, value)). A global is keyed ('r13', d) /
     ('r2', d) for the small-data areas, or by its address when its base came from a lis."""
     val = {}    # register -> hardware address it holds
@@ -133,9 +138,10 @@ def _walk(words, f, ptrs, on_access, on_store_hw):
             key = ('r13', simm) if ra == 13 else ('r2', simm) if ra == 2 else \
                 (addr[ra] + simm) & 0xFFFFFFFF if ra in addr else None
         if 32 <= op <= 55 and ra in val:   # a load or store at a hardware address
-            b = block_of((val[ra] + simm) & 0xFFFFFFFF)
+            a = (val[ra] + simm) & 0xFFFFFFFF
+            b = block_of(a)
             if b:
-                on_access(b)
+                on_access(b, op in STORES, a)
         elif op in (36, 37) and rd in val and key is not None:   # stw of a hardware address to a global
             on_store_hw(key, val[rd])
         elif op == 32 and key is not None and key in ptrs:   # lwz of a global holding one
@@ -147,18 +153,31 @@ def _walk(words, f, ptrs, on_access, on_store_hw):
             addr.pop(rd, None)
 
 
-def scan(dol, funcs):
-    """{block: set of function starts} of the functions that access each hardware block. Two
-    passes: the globals the SDK keeps hardware addresses in (GX's __cpReg / __peReg, set once in
-    GXInit, then loaded wherever a register is read), then every access through a lis-made
-    address or one loaded from such a global."""
+# Registers the runtime keeps only in its hardware state, which every native function reads
+# afresh: the interrupt controller's cause and mask, and the DSP's control register (its
+# interrupt bits and masks, reset, halt). Game code that acknowledges or masks an interrupt in
+# them itself (Animal Crossing's own DSP interrupt handler, Rogue Leader's own dispatcher) does
+# what the library would, so it doesn't block a layer (scan's skip_shared)
+SHARED_REGS = (0xCC003000, 0xCC003004, 0xCC00500A)
+
+
+def scan(dol, funcs, stores_only=False, skip_shared=False):
+    """{block: set of function starts} of the functions that access each hardware block (with
+    stores_only, that write to it; with skip_shared, not counting SHARED_REGS). Two passes: the
+    globals the SDK keeps hardware addresses in (GX's __cpReg / __peReg, set once in GXInit,
+    then loaded wherever a register is read), then every access through a lis-made address or
+    one loaded from such a global."""
     words = _words(dol)
     ptrs = {}
     for f in funcs:
-        _walk(words, f, {}, lambda b: None, lambda k, v: ptrs.__setitem__(k, v))
+        _walk(words, f, {}, lambda b, st, a: None, lambda k, v: ptrs.__setitem__(k, v))
     out = {}
+
+    def note(b, store, a, s):
+        if (store or not stores_only) and not (skip_shared and (a & ~1) in SHARED_REGS):
+            out.setdefault(b, set()).add(s)
     for f in funcs:
-        _walk(words, f, ptrs, lambda b, s=f['start']: out.setdefault(b, set()).add(s), lambda k, v: None)
+        _walk(words, f, ptrs, lambda b, st, a, s=f['start']: note(b, st, a, s), lambda k, v: None)
     return out
 
 
@@ -206,6 +225,12 @@ def library_of(name):
 # between their named functions
 OTHER_LIBRARIES = ('DBG', 'DB', '__DB', 'Odemu', 'Amc', 'HIO', '__HIO', 'DbgHandler', 'TRK', '__TRK',
                    'InitMetroTRK', 'EnableMetroTRK')
+# (and a layer's library at most this many: its static helpers, which run to 83 in a row (Super
+# Mario Sunshine's JAudio DSP code, AXFX's reverbs). More is the game's own code between two
+# functions named alike by chance: Clone Wars' 916 between OSInitMutex and a lookalike
+# OSSetSaveRegion, Melee's 205 between OSGetSaveRegion and OSReport_PrintSpaces, its graphics
+# drawing among them)
+LAYER_GAP = 100
 OTHER_GAP = 4   # (at most this many unnamed functions between two of theirs: only helpers. DB's
                 # mailbox and status helpers between DBGRead and DBGEXIImm are four, in Enter
                 # the Matrix and Call of Duty 2)
@@ -233,7 +258,7 @@ def between_named(funcs, names):
         if a in names:
             lib = library_key(names[a])
             if prev is not None and lib is not None and lib == prev and \
-                    (isinstance(lib, int) or len(pending) <= OTHER_GAP):
+                    len(pending) <= (LAYER_GAP if isinstance(lib, int) else OTHER_GAP):
                 for p in pending:
                     out[p] = lib
             prev, pending = lib, []
@@ -397,19 +422,50 @@ def sn_kernel(dol, funcs, names):
     out |= seeds
     refs, members = _references(dol, funcs, words, loads, pos)
 
-    def inside(r):
-        return r in out or (isinstance(r, tuple) and members[r[1]] & out)
-    grew = True
-    while grew:
-        grew = False
-        for a in list(out):
-            for i in (pos[a] - 1, pos[a] + 1):
-                if 0 <= i < len(starts) and starts[i] not in out and starts[i] not in names:
-                    r = refs.get(starts[i], set())
-                    if r and all(inside(x) for x in r):
-                        out.add(starts[i])
-                        grew = True
-    return out
+    # Its code at a stretch's ends that only it reaches. Taken as a whole, not one function at
+    # a time, since its helpers can refer to each other (and to stubs nothing calls between
+    # them: 50 small functions before Batman Begins' kernel that only it reaches). So: every unnamed function within
+    # SN_GAP of a stretch's end is a candidate; a candidate referred to by anything but the
+    # kernel or another candidate (a pointer table counts as the kernel's when one of its
+    # entries is; one nothing refers to stays) is dropped, until none is; then the candidates
+    # in an unbroken row from each
+    # end join (the greatest set that only the kernel reaches).
+    while True:
+        cand = set()
+        for a in out:
+            for step in (-1, 1):
+                i = pos[a] + step
+                while 0 <= i < len(starts) and abs(i - pos[a]) <= SN_GAP and starts[i] not in out \
+                        and starts[i] not in names and starts[i] != dol.entry:
+                    cand.add(starts[i])
+                    i += step
+        known = out | cand
+
+        def inside(r):
+            return r in known or (isinstance(r, tuple) and members[r[1]] & known)
+        changed = True
+        while changed:
+            changed = False
+            for c in list(cand):
+                r = refs.get(c, set())   # (none at all: code nothing reaches, which can stay in the row)
+                if not all(inside(x) for x in r):
+                    cand.discard(c)
+                    known = out | cand
+                    changed = True
+        joined = set()
+        for a in out:
+            for step in (-1, 1):
+                i, bridge = pos[a] + step, []
+                while 0 <= i < len(starts) and starts[i] in cand:
+                    if refs.get(starts[i]):
+                        joined.update(bridge + [starts[i]])   # (one nothing reaches joins only between two that do)
+                        bridge = []
+                    else:
+                        bridge.append(starts[i])
+                    i += step
+        if not joined:
+            return out
+        out |= joined
 
 
 HELPER_NEAR = 4   # (a library's helper has one of that library's functions this close, in functions)
@@ -459,35 +515,85 @@ def library_helpers(dol, funcs, names, inside):
     return out
 
 
+DRAWS = ('GXBegin', 'GXCallDisplayList')   # (what code that draws calls; the GX library's own functions don't)
+
+
+def hardware_neighbours(dol, funcs, names, inside, access):
+    """{function start: layer index} of the unnamed functions whose hardware use is all one
+    layer's and that sit among that layer's library code (HELPER_NEAR): the library's own
+    functions the reference pack doesn't name in this SDK build, called by the game too, so
+    library_helpers doesn't take them (GX's performance counters after GXClearGPMetric,
+    GXReadXfRasMetric and kin, in Batman Begins, TimeSplitters and Excite Truck). Not one that
+    starts drawing (DRAWS): that is the game drawing with its own vertex writes (Luigi's
+    Mansion's 8000b014, next to a lookalike GXReadDrawSync); the library's own functions don't
+    draw. access is scan's {block: function starts}."""
+    words = _words(dol)
+    blocks = {}
+    for b, fs in access.items():
+        for f in fs:
+            blocks.setdefault(f, set()).add(b)
+    starts = sorted(f['start'] for f in funcs)
+    pos = {a: i for i, a in enumerate(starts)}
+
+    def key(a):
+        return library_key(names[a]) if a in names else inside.get(a)
+    out = {}
+    for f, bs in blocks.items():
+        if f in names or f in inside or f not in pos:
+            continue
+        own = [li for li, (_, _, lb) in enumerate(LAYERS) if bs <= set(lb)]
+        if len(own) != 1:
+            continue
+        end = starts[pos[f] + 1] if pos[f] + 1 < len(starts) else f + 4
+        calls = {_branch_target(a, words.get(a, 0)) for a in range(f, end, 4) if words.get(a, 0) >> 26 == 18 and words.get(a, 0) & 1}
+        if any(names.get(c) in DRAWS for c in calls):
+            continue
+        i = pos[f]
+        if any(key(starts[j]) == own[0] for j in range(max(0, i - HELPER_NEAR), min(len(starts), i + HELPER_NEAR + 1)) if j != i):
+            out[f] = own[0]
+    return out
+
+
 def analyse(dol_path, funcs_path, names, report=None):
     """The layers: [{'name', 'named', 'bypass': [addr], 'inline_pipe': n, 'runtime': {block: per s},
     'ready'}] and the report's other lines."""
     dol = Dol(dol_path)
     funcs = json.load(open(funcs_path))
     access = scan(dol, funcs)
+    # (only writes block a layer: a read of a register the runtime keeps as the hardware would
+    # can't put the library's own picture of it out of step. Pokemon XD's code reads the CPU
+    # FIFO's write pointer, Batman Begins' font code the video's cable status, nothing more.
+    # Not the DSP's mailbox, whose read takes the mail)
+    writes = scan(dol, funcs, stores_only=True, skip_shared=True)
+    blocking = scan(dol, funcs, skip_shared=True)
     hw, other = read_report(report)
     inside = between_named(funcs, names)
     for a in sn_kernel(dol, funcs, names):
         inside.setdefault(a, 'debugger')   # (no layer's: its hardware use doesn't block one)
     dead = unreferenced(dol, funcs)   # (never runs: blocks nothing, and isn't the inline pipe's)
     inside.update(library_helpers(dol, funcs, names, inside))
+    inside.update(hardware_neighbours(dol, funcs, names, inside, access))
     layers = []
     for li, (name, prefixes, blocks) in enumerate(LAYERS):
         named = sorted(a for a, n in names.items() if n.startswith(prefixes))
         named_set = set(named) | {a for a, l in inside.items() if l == li}
         all_named = set(names) | set(inside)
-        bypass, inline = set(), 0
+        bypass, reads, inline = set(), set(), 0
         for b in blocks:
-            for f in access.get(b, ()):
+            for f in blocking.get(b, ()):
                 if f in dead:
                     continue
                 if f in named_set or (f in all_named and b != 'GXFIFO'):
                     continue   # (the library's own code, or another SDK library's: replaced with the SDK)
-                if b == 'GXFIFO' and f not in all_named:
-                    inline += 1   # (GX's vertex macros in the game's code: the native layer's work list)
+                if b == 'GXFIFO' and f not in names:
+                    inline += 1   # (GX's vertex macros in the game's code: the native layer's work list;
+                    # an unnamed function only counted as another library's draws like the game)
+                    continue
+                if b != 'DSP' and f not in writes.get(b, ()):
+                    reads.add(f)   # (not the DSP's: reading its mailbox takes the mail)
                     continue
                 bypass.add(f)
-        layers.append({'name': name, 'named': len(named), 'bypass': sorted(bypass), 'inline_pipe': inline,
+        layers.append({'name': name, 'named': len(named), 'bypass': sorted(bypass), 'reads': sorted(reads), 'inline_pipe': inline,
                        'runtime': {b: hw[b] for b in blocks if b in hw}, 'ready': bool(named) and not bypass})
     return layers, other
 
@@ -560,6 +666,8 @@ def report_text(layers, other):
             t.append('    blocked: none of its library functions named (tools/sdk_libs.py reference pack)')
         for a in l['bypass'][:30]:
             t.append(f'    hardware access outside the library: {a:08x}')
+        for a in l.get('reads', [])[:30]:
+            t.append(f'    reads its hardware outside the library (not blocking): {a:08x}')
     for k in ('interpreted', 'dsp', 'graphics', 'seconds'):
         if k in other:
             t.append(f'{k}: {other[k]}')

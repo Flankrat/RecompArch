@@ -131,6 +131,18 @@ class ByCallsTest(unittest.TestCase):
         g.code[other] = [bl(other, 0x1500), bl(other + 4, ins), bl(other + 8, 0x1600)]
         self.assertNotIn('DSPAddTask', sdk_libs._by_calls(g, names).values())
 
+    def test_os_fatal(self):
+        # OSFatal: the one function calling both __OSStopAudioSystem and OSSwitchFiber
+        g, names = self.game()
+        stop, fib, fatal, reset = 0x3400, 0x3500, 0x3600, 0x3700
+        g.code[stop] = [0x4E800020]
+        g.code[fib] = [0x4E800020]
+        g.code[fatal] = [bl(fatal, 0x1500), bl(fatal + 4, stop), bl(fatal + 8, fib)]
+        g.code[reset] = [bl(reset, stop)]   # (a reset stops the sound too, but switches no fiber)
+        names[stop], names[fib] = '__OSStopAudioSystem', 'OSSwitchFiber'
+        self.assertEqual(sdk_libs._by_calls(g, names).get(fatal), 'OSFatal')
+        self.assertNotIn(reset, sdk_libs._by_calls(g, names))
+
 
 class LibraryNameTest(unittest.TestCase):
     def test_names(self):
