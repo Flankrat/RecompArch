@@ -299,7 +299,11 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    values the library writes (`audio/native_dsp.cpp`), so the state, the buffer handed to the
    PC's audio and the completion interrupts are exactly as before, without a hardware access
    each. `AIGetDMABytesLeft` and `AIGetDMALength` differ only in their register, so
-   `tools/sdk_libs.py` names them by exact code too. Also native: `DSPAssertInt` (the CPU's
+   `tools/sdk_libs.py` names them by exact code too, and `AIGetDMAStartAddr` (too short for its
+   hash to name it) by its two builds' exact code: the GameCube SDK's, whose high half keeps
+   bits 0x03FF0000, and the RVL SDK's, 0x1FFF0000 (the override reads the mask from the game's
+   own instruction). Chibi-Robo and Star Fox Adventures read it every audio frame (MusyX):
+   their DSP register accesses in a 50 s boot went from 19,216 to 636 and 11,178 to 1,101. Also native: `DSPAssertInt` (the CPU's
    interrupt to the DSP, which JAudio sends after every command) and `__AI_SRC_INIT` (the AI
    library's boot-time sync of the sample-rate converter: a busy loop of a few thousand reads
    of the sample counter, AI 0x08, timing it with OSGetTime; here its only lasting effect is

@@ -48,6 +48,12 @@ class ExactTest(unittest.TestCase):
         g = fake_game([(0x80001000, TO)])
         self.assertEqual(sdk_libs._exact(g, {'DSPCheckMailToDSP'}), {})
 
+    def test_either_build(self):
+        # AIGetDMAStartAddr in its GameCube SDK build (Chibi-Robo's) or its RVL SDK build (Brawl's)
+        gc, rvl = sdk_libs.EXACT['AIGetDMAStartAddr']
+        self.assertEqual(sdk_libs._exact(fake_game([(0x801747F0, list(gc))]), set()), {0x801747F0: 'AIGetDMAStartAddr'})
+        self.assertEqual(sdk_libs._exact(fake_game([(0x801F6000, list(rvl))]), set()), {0x801F6000: 'AIGetDMAStartAddr'})
+
 
 def bl(frm, to):
     """The bl instruction at frm that calls to."""

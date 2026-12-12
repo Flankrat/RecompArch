@@ -139,9 +139,30 @@ PPC_OVERRIDE(AIGetDMABytesLeft)
 {
     ctx.r[3] = (uint32_t)(DSP_Read16(0x3A) & 0x7FFF) << 5;
 }
+// (the high half's mask is the SDK's: the GameCube's 0x03FF0000, the RVL SDK's 0x1FFF0000; read
+// once from the game's own function, its rlwimi's mask bits MB..ME)
+static uint32_t AiStartMask()
+{
+    static uint32_t mask = 0;
+    if (mask) return mask;
+    mask = 0x03FF0000;
+    if (const uint32_t f = GameAddr(GA::AIGetDMAStartAddr))
+        for (uint32_t a = f; a < f + 4 * 12; a += 4)
+        {
+            const uint32_t w = Read32(a);
+            if (w == 0x4E800020) break;
+            if ((w >> 26) == 20)   // rlwimi rA,rS,SH,MB,ME
+            {
+                const uint32_t mb = (w >> 6) & 31, me = (w >> 1) & 31;
+                if (mb <= me) mask = (0xFFFFFFFFu >> mb) & (0xFFFFFFFFu << (31 - me));
+                break;
+            }
+        }
+    return mask;
+}
 PPC_OVERRIDE(AIGetDMAStartAddr)
 {
-    ctx.r[3] = (((uint32_t)DSP_Read16(0x30) << 16) & 0x03FF0000) | (DSP_Read16(0x32) & 0xFFE0);
+    ctx.r[3] = (((uint32_t)DSP_Read16(0x30) << 16) & AiStartMask()) | (DSP_Read16(0x32) & 0xFFE0);
 }
 PPC_OVERRIDE(AIGetDMALength)
 {

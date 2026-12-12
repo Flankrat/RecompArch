@@ -198,6 +198,11 @@ EXACT = {
     'DSPCheckMailFromDSP': (0x3C60CC00, 0xA0035004, 0x54038FFE, 0x4E800020),   # (DSP_MAILBOX_OUT_H >> 15)
     'AIGetDMABytesLeft': (0x3C60CC00, 0xA003503A, 0x54032B34, 0x4E800020),     # ((reg & 0x7FFF) << 5)
     'AIGetDMALength': (0x3C60CC00, 0xA0035036, 0x54032B34, 0x4E800020),
+    # ((hi << 16) & mask) | (lo & 0xFFE0): too short to name by its hash (tools/native_layers.py
+    # MIN_WORDS), so named by its code, in its two builds: the GameCube SDK's (base in a register,
+    # mask 0x03FF0000: Chibi-Robo, TTYD, Star Fox Adventures) and the RVL SDK's (0x1FFF0000)
+    'AIGetDMAStartAddr': ((0x3C60CC00, 0x38635000, 0xA0830030, 0xA0030032, 0x54030434, 0x5083819E, 0x4E800020),
+                          (0x3C60CC00, 0xA0835030, 0xA0035032, 0x54030434, 0x508380DE, 0x4E800020)),
 }
 
 
@@ -207,8 +212,9 @@ def _exact(g, have):
     for f in g.funcs:
         n = (f['end'] - f['start']) // 4
         for name, code in EXACT.items():
-            if n == len(code) and all(g.dol.read32(f['start'] + 4 * i) == w for i, w in enumerate(code)):
-                hits.setdefault(name, []).append(f['start'])
+            for c in (code if isinstance(code[0], tuple) else (code,)):   # (one build's code, or several)
+                if n == len(c) and all(g.dol.read32(f['start'] + 4 * i) == w for i, w in enumerate(c)):
+                    hits.setdefault(name, []).append(f['start'])
     return {a[0]: name for name, a in hits.items() if len(a) == 1 and name not in have}
 
 
