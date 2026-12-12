@@ -1073,7 +1073,15 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
     // (an interrupt waits while that thread runs a check, so both runs see the same; another
     // thread, which runs when the checked one waits for it, takes interrupts as usual)
     if (g_diffThread && Read32(ADDR_OS_CURRENT_THREAD) == g_diffThread) return;
-    g_lastIrqCheckTb.store(Timebase_Now(), std::memory_order_relaxed);
+    // The guest's time stands still while the handlers run here: an event that comes due
+    // meanwhile (a disc read finishing while the audio interrupt's handler mixes a frame) waits
+    // for the guest's next check, as it would after the few instructions between the two on a
+    // console. Taken in the same call, its handler ran where the game had not yet done what
+    // comes right after starting it: Call of Duty 2: Big Red One marks a disc read as under way
+    // only after DVDReadAsyncPrio returns, and its completion, taken first, was lost (a freeze at
+    // its intro movies)
+    const uint64_t entryTb = Timebase_Now();
+    g_lastIrqCheckTb.store(entryTb, std::memory_order_relaxed);
     Cpu_PauseIfRequested();
     uint32_t taken = 0;   // interrupts delivered in this call: a stuck one shows as a storm
     bool delivered = false;   // an exception was taken in this call (the idle loop below)
@@ -1088,7 +1096,10 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
                          VI_Read16(0x30), VI_Read16(0x34), ctx.lr);
         }
         g_ppcIrqPending = 0;
-        Sched_RunDue();
+        // (unless an interrupt is still pending after its handler ran: one that only time
+        // clears, such as the command FIFO's high watermark until the GPU has drained it; Rogue
+        // Squadron III, which draws on its own thread, took it forever otherwise)
+        Sched_RunDue(delivered && HW_PIInterruptPending() ? ~0ull : entryTb);
         if (!(ctx.msr & MSR_EE))
         {
             // Interrupts are disabled: remember it and stop polling on every loop

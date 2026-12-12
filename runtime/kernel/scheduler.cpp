@@ -89,10 +89,10 @@ void Sched_Cancel(int event)
 static std::vector<void (*)()> s_pollHooks;
 void Sched_AddPollHook(void (*fn)()) { s_pollHooks.push_back(fn); }
 
-void Sched_RunDue()
+void Sched_RunDue(uint64_t upTo)
 {
     for (auto fn : s_pollHooks) fn();
-    uint64_t now = Timebase_Now();
+    uint64_t now = std::min(Timebase_Now(), upTo);
     for (;;)
     {
         int best = -1;

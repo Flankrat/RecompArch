@@ -15,7 +15,9 @@ int Sched_RegisterEvent(const char* name, SchedCallback cb, bool lazy = false);
 void Sched_ScheduleAt(int event, uint64_t tb, uint64_t userdata = 0);
 void Sched_ScheduleIn(int event, uint64_t ticks, uint64_t userdata = 0);
 void Sched_Cancel(int event);
-void Sched_RunDue();
+// UP_TO: only events due by then (the interrupt check: an event that came due while it ran
+// the handlers of others waits for the guest's next check, kernel/threads.cpp ppc_check_irq)
+void Sched_RunDue(uint64_t upTo = ~0ull);
 
 void Sched_Init();
 void Sched_Kick();
