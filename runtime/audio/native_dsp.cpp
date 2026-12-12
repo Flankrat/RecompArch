@@ -14,6 +14,7 @@
 // registers; out/<ID>/native_names.json), so a game with code of its own on the DSP's registers
 // keeps the game's functions.
 #include "../hw/dsp.h"
+#include "../hw/hw.h"
 #include "../game_addrs.h"
 
 // Calls a game function from the runtime with one argument, the game's registers kept (as
@@ -66,4 +67,73 @@ PPC_OVERRIDE(DSPCheckMailFromDSP)
 PPC_OVERRIDE(DSPReadMailFromDSP)
 {
     ctx.r[3] = DSP_TakeMail();
+}
+
+// ---- Step 4: the audio interface's DMA and the ARAM DMA (docs/fully-native.md 2b)
+// The AI and AR libraries (ai.c, ar.c) program two DMA engines through the DSP block's
+// registers: the audio DMA that plays a mixed buffer (0x30/0x32 its address, 0x36 its length
+// and enable bit, 0x3A the blocks it has left) and the ARAM DMA that copies between main
+// memory and the audio RAM (0x20-0x2A, busy bit 0x200 of the control register). Here they
+// call the register handlers directly, in the order and with the values the library writes
+// (hw/dsp.cpp DSP_Read16/DSP_Write16: the same state, the same events, the same interrupts
+// when a buffer has played or a copy is done), without a hardware register access each. The
+// interrupt handlers (__AIDHandler, __ARHandler, __DSPHandler) stay the game's: each one is
+// the console's way of calling the game's callback, the audio tick a PC port would have too.
+
+// void AIInitDMA(u32 start_addr, u32 length): the next buffer to play (32-byte blocks)
+PPC_OVERRIDE(AIInitDMA)
+{
+    const uint32_t start = ctx.r[3], length = ctx.r[4];
+    DSP_Write16(0x30, (uint16_t)((DSP_Read16(0x30) & 0xFC00) | (start >> 16)));
+    DSP_Write16(0x32, (uint16_t)((DSP_Read16(0x32) & 0x001F) | (start & 0xFFFF)));
+    DSP_Write16(0x36, (uint16_t)((DSP_Read16(0x36) & 0x8000) | ((length >> 5) & 0xFFFF)));
+}
+
+// void AIStartDMA(void) / void AIStopDMA(void): the audio DMA's enable bit
+PPC_OVERRIDE(AIStartDMA)
+{
+    DSP_Write16(0x36, (uint16_t)(DSP_Read16(0x36) | 0x8000));
+}
+PPC_OVERRIDE(AIStopDMA)
+{
+    DSP_Write16(0x36, (uint16_t)(DSP_Read16(0x36) & ~0x8000));
+}
+
+// u32 AIGetDMABytesLeft(void), AIGetDMAStartAddr(void), AIGetDMALength(void),
+// BOOL AIGetDMAEnableFlag(void)
+PPC_OVERRIDE(AIGetDMABytesLeft)
+{
+    ctx.r[3] = (uint32_t)(DSP_Read16(0x3A) & 0x7FFF) << 5;
+}
+PPC_OVERRIDE(AIGetDMAStartAddr)
+{
+    ctx.r[3] = (((uint32_t)DSP_Read16(0x30) << 16) & 0x03FF0000) | (DSP_Read16(0x32) & 0xFFE0);
+}
+PPC_OVERRIDE(AIGetDMALength)
+{
+    ctx.r[3] = (uint32_t)(DSP_Read16(0x36) & 0x7FFF) << 5;
+}
+PPC_OVERRIDE(AIGetDMAEnableFlag)
+{
+    ctx.r[3] = (DSP_Read16(0x36) >> 15) & 1;
+}
+
+// void ARStartDMA(u32 type, u32 mainmem_addr, u32 aram_addr, u32 length): type 0 main memory
+// to ARAM, 1 back; the copy is done when the length's low half is written (hw/dsp.cpp 0x2A)
+PPC_OVERRIDE(ARStartDMA)
+{
+    const uint32_t type = ctx.r[3], mm = ctx.r[4], aram = ctx.r[5], length = ctx.r[6];
+    DSP_Write16(0x20, (uint16_t)((DSP_Read16(0x20) & 0xFC00) | (mm >> 16)));
+    DSP_Write16(0x22, (uint16_t)((DSP_Read16(0x22) & 0x001F) | (mm & 0xFFFF)));
+    DSP_Write16(0x24, (uint16_t)((DSP_Read16(0x24) & 0xFC00) | (aram >> 16)));
+    DSP_Write16(0x26, (uint16_t)((DSP_Read16(0x26) & 0x001F) | (aram & 0xFFFF)));
+    DSP_Write16(0x28, (uint16_t)((DSP_Read16(0x28) & ~0x8000) | ((type << 15) & 0x8000)));
+    DSP_Write16(0x28, (uint16_t)((DSP_Read16(0x28) & 0xFC00) | (length >> 16)));
+    DSP_Write16(0x2A, (uint16_t)((DSP_Read16(0x2A) & 0x001F) | (length & 0xFFFF)));
+}
+
+// u32 ARGetDMAStatus(void): the ARAM DMA's busy bit (0x200 of the control register)
+PPC_OVERRIDE(ARGetDMAStatus)
+{
+    ctx.r[3] = DSP_Read16(0x0A) & 0x200;
 }

@@ -13,7 +13,7 @@ what was found when checking that it can be done. The setting is **Fully native 
 | Game code (main.dol, modules) | recompiled; interpreter for what a build missed | recompiled, every build checked | **step 1 done** |
 | Code reached while playing that a build missed | noted, interpreted, next build adds it | noted, game stops, next build adds it | **done** |
 | Controllers, OS contexts | native (PPC_OVERRIDE) | same | done before |
-| Audio DSP | native mixers (AX, JAudio) where the game's sound program has one; otherwise its microcode recompiled (or interpreted until a build has it) | the native sound layer (2b); the DSP's programs recompiled for the rest | **2b steps 1-3 done** (Dec 11 2026); recompiled programs: stages 1-4 done |
+| Audio DSP | native mixers (AX, JAudio) where the game's sound program has one; otherwise its microcode recompiled (or interpreted until a build has it) | the native sound layer (2b); the DSP's programs recompiled for the rest | **2b steps 1-4 done** (Dec 11 2026); recompiled programs: stages 1-4 done |
 | Graphics | GPU command stream decoded as the game writes it | GX calls and command-port writes as native calls | planned |
 
 ## Targets
@@ -276,9 +276,18 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    run to run anyway (same build twice: median correlation 0.31 and 0.82; with and without
    this: 0.20, and 0.42-0.50 with the offset at +-20 ms either way). TTYD keeps the task
    manager: its AX library isn't named by the reference pack (AX 0 in `sdk_libs.txt`).
-4. **Audio interface and ARAM natively**: the AI DMA buffers straight to the host's audio, ARQ
-   requests as copies with their callbacks; then the sound part of `native_report.txt` shows no
-   DSP, AI or AR register use.
+4. **The audio DMA and ARAM natively** (done): the AI library's DMA functions (`AIInitDMA`,
+   `AIStartDMA`, `AIStopDMA` and the getters) and the AR library's `ARStartDMA` and
+   `ARGetDMAStatus` call the DSP block's register handlers directly, in the order and with the
+   values the library writes (`audio/native_dsp.cpp`), so the state, the buffer handed to the
+   PC's audio and the completion interrupts are exactly as before, without a hardware access
+   each. `AIGetDMABytesLeft` and `AIGetDMALength` differ only in their register, so
+   `tools/sdk_libs.py` names them by exact code too. What is left of the sound hardware is the
+   interrupts: the OS's dispatcher reading the DSP control register (0x0A) to see which one came,
+   and the AI, AR and DSP handlers acknowledging it before they call the game's callback (the
+   audio tick and the end of an ARAM copy, which a PC port would have as callbacks too), plus the
+   audio interface's sample counter (AI 0x08, read about 90 times a second by code not named
+   yet). `native_report.txt` lists the registers still used (`dspregs`, `airegs`).
 
 Measured for step 1 (Dec 11 2026, boot TAS runs): Call of Duty 2: Big Red One 0 of 12 runs
 stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee's boot 0 stale
@@ -293,6 +302,13 @@ full speed. Boots: Spider-Man 2 0 of 6 stopped, Call of Duty 2: Big Red One 1 of
 freeze about 24 s in (the game's main thread looping in its own code at 8031d000-8031f000, the
 DSP idle) that a run with the native AX mixer before this step showed too (12 s in): not the
 boot hang, still to find.
+
+Measured for step 4 (Dec 11 2026, 45 s boot TAS runs, the DSP block's register reads plus
+writes): Melee 101,030 to 32,083, TTYD 180,834 to 61,206, Super Mario Sunshine 97,269 to 75,874
+(its JAudio sync requests are interrupts: more control-register traffic), Brawl 129,245 to
+60,465 (70,141 before its `AIGetDMABytesLeft` was named); nearly all of what is left is the control
+register (0x0A) of the interrupts. The audio and ARAM DMA registers went from thousands of
+accesses to their setup at boot only; the sound as before (0-3 stale buffers, full speed).
 
 ## 3. Graphics: GX calls and command-port writes as native calls
 

@@ -100,9 +100,14 @@ def find(dol, funcs_json, pack=None):
 # each only when the game has exactly one function with that code. The DSP library's mailbox
 # checks differ only in the register they read (the SDK's dsp.c: 0xCC005000, the CPU's mail to
 # the DSP, and 0xCC005004, the DSP's mail to the CPU), which the mask hides.
+# The AI library's getters likewise: AIGetDMABytesLeft and AIGetDMALength differ only in the
+# register (0xCC00503A, the blocks left; 0xCC005036, the length), both shifted to bytes
+# (Brawl's, RVL SDK).
 EXACT = {
     'DSPCheckMailToDSP': (0x3C60CC00, 0xA0035000, 0x54038FFE, 0x4E800020),     # (DSP_MAILBOX_IN_H >> 15)
     'DSPCheckMailFromDSP': (0x3C60CC00, 0xA0035004, 0x54038FFE, 0x4E800020),   # (DSP_MAILBOX_OUT_H >> 15)
+    'AIGetDMABytesLeft': (0x3C60CC00, 0xA003503A, 0x54032B34, 0x4E800020),     # ((reg & 0x7FFF) << 5)
+    'AIGetDMALength': (0x3C60CC00, 0xA0035036, 0x54032B34, 0x4E800020),
 }
 
 

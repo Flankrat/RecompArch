@@ -75,7 +75,7 @@ static uint32_t Read16Block(Block b, uint32_t off)
     case Block::PE: return PE_Read16(off);
     case Block::VI: return VI_Read16(off);
     case Block::MI: return MI_Read16(off);
-    case Block::DSP: return DSP_Read16(off);
+    case Block::DSP: NativeReport_DspReg(off, false); return DSP_Read16(off);
     default: return 0;
     }
 }
@@ -88,7 +88,7 @@ static void Write16Block(Block b, uint32_t off, uint16_t v)
     case Block::PE: PE_Write16(off, v); break;
     case Block::VI: VI_Write16(off, v); break;
     case Block::MI: MI_Write16(off, v); break;
-    case Block::DSP: DSP_Write16(off, v); break;
+    case Block::DSP: NativeReport_DspReg(off, true); DSP_Write16(off, v); break;
     default: break;
     }
 }
@@ -131,12 +131,12 @@ static uint32_t Read32Block(Block b, uint32_t off, uint32_t ea)
     case Block::PI: return PI_Read32(off);
     case Block::SI: return SI_Read32(off);
     case Block::EXI: return EXI_Read32(off);
-    case Block::AI: return AI_Read32(off);
+    case Block::AI: NativeReport_AiReg(off, false); return AI_Read32(off);
     case Block::DI: return DI_Read32(off);
     case Block::HLW: return HLW_Read32(off);
     case Block::HLW_DI: return DI_Read32(off);
     case Block::EFB: return EFB_Read32(ea);   // served from a snapshot, no GPU sync
-    case Block::DSP: return DSP_Read32(off);
+    case Block::DSP: NativeReport_DspReg(off, false); return DSP_Read32(off);
     default:
         UnmappedRead(ea, 32);
         return 0;
@@ -150,12 +150,12 @@ static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
     case Block::PI: PI_Write32(off, v); break;
     case Block::SI: SI_Write32(off, v); break;
     case Block::EXI: EXI_Write32(off, v); break;
-    case Block::AI: AI_Write32(off, v); break;
+    case Block::AI: NativeReport_AiReg(off, true); AI_Write32(off, v); break;
     case Block::DI: DI_Write32(off, v); break;
     case Block::HLW: HLW_Write32(off, v); break;
     case Block::HLW_DI: DI_Write32(off, v); break;
     case Block::EFB: EFB_Write32(ea, v); break;
-    case Block::DSP: DSP_Write32(off, v); break;
+    case Block::DSP: NativeReport_DspReg(off, true); DSP_Write32(off, v); break;
     case Block::GXFIFO: GPFifo_Write32(v); break;
     default:
         LOG_WARN("MMIO write32 to unmapped {:08x} = {:08x}", ea, v);

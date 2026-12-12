@@ -11,6 +11,11 @@
 // hw/mmio.cpp: one access to a block of hardware registers (its Block order: native_report.cpp
 // kBlocks). Counted on the game thread; read by the report from another thread.
 void NativeReport_Mmio(int block, bool write);
+// hw/mmio.cpp: which of the sound registers (the DSP block, 0xCC005000: mailboxes, control,
+// ARAM and audio DMA) the game uses, by offset: the report lists them ("dsp registers")
+void NativeReport_DspReg(uint32_t off, bool write);
+// ... and of the audio interface's (0xCC006C00: its control, volume, sample counter), "airegs"
+void NativeReport_AiReg(uint32_t off, bool write);
 
 // cpu/interpreter.cpp: game code instructions the interpreter ran (cheat codes and code mods
 // included: they always run there), by the way the interpreter was entered (kind) and where

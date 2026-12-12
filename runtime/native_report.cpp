@@ -42,6 +42,22 @@ const auto s_start = std::chrono::steady_clock::now();
 void Bump(std::atomic<uint64_t>& c, uint64_t n) { c.store(c.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); }
 }
 
+// (the DSP block's 0x200 bytes of registers, by 16-bit register)
+static std::atomic<uint64_t> s_dspRegReads[0x100], s_dspRegWrites[0x100];
+void NativeReport_DspReg(uint32_t off, bool write)
+{
+    off = (off >> 1) & 0xFF;
+    Bump(write ? s_dspRegWrites[off] : s_dspRegReads[off], 1);
+}
+
+// (the audio interface's 0x20 bytes of registers, by 32-bit register)
+static std::atomic<uint64_t> s_aiRegReads[8], s_aiRegWrites[8];
+void NativeReport_AiReg(uint32_t off, bool write)
+{
+    off = (off >> 2) & 7;
+    Bump(write ? s_aiRegWrites[off] : s_aiRegReads[off], 1);
+}
+
 void NativeReport_Mmio(int block, bool write)
 {
     if (block < 0 || block >= kCount) block = kCount - 1;
@@ -82,6 +98,9 @@ static std::string InterpretedWhere()
     return t;
 }
 
+uint64_t DSP_NativeMailCalls();   // (hw/dsp.h)
+uint64_t DSP_DirectFrames();
+
 void NativeReport_Write()
 {
     const std::string& data = Disc_DataDir();
@@ -97,12 +116,33 @@ void NativeReport_Write()
         uint64_t r = s_reads[i].load(std::memory_order_relaxed), w = s_writes[i].load(std::memory_order_relaxed);
         if (r || w) t += std::format("hw {} {} {} {:.0f} {}\n", kBlocks[i].name, r, w, (r + w) / secs, kBlocks[i].layer);
     }
+    // the sound registers the game still used: "dspregs <offset>:<reads>/<writes> ..." (most first)
+    {
+        std::vector<std::pair<uint64_t, uint32_t>> used;
+        for (uint32_t i = 0; i < 0x100; i++)
+            if (uint64_t n = s_dspRegReads[i].load(std::memory_order_relaxed) + s_dspRegWrites[i].load(std::memory_order_relaxed))
+                used.push_back({ n, i });
+        std::sort(used.rbegin(), used.rend());
+        if (!used.empty())
+        {
+            t += "dspregs";
+            for (const auto& [n, i] : used)
+                t += std::format(" {:02x}:{}/{}", i * 2, s_dspRegReads[i].load(std::memory_order_relaxed),
+                                 s_dspRegWrites[i].load(std::memory_order_relaxed));
+            t += "\n";
+        }
+    }
+    {
+        std::string ai;
+        for (uint32_t i = 0; i < 8; i++)
+            if (uint64_t r = s_aiRegReads[i].load(std::memory_order_relaxed), w = s_aiRegWrites[i].load(std::memory_order_relaxed); r || w)
+                ai += std::format(" {:02x}:{}/{}", i * 4, r, w);
+        if (!ai.empty()) t += "airegs" + ai + "\n";
+    }
     t += std::format("interpreted {}\n", s_interp.load(std::memory_order_relaxed));
     t += InterpretedWhere();
     // (and how many of the DSP library's mail calls went to the DSP natively: audio/native_dsp.cpp)
     {
-        uint64_t DSP_NativeMailCalls();
-        uint64_t DSP_DirectFrames();
         t += DSPLLE_ReportLine() + std::format(" native-mail-calls {} direct-frames {}", DSP_NativeMailCalls(),
                                                DSP_DirectFrames()) + "\n";
     }
