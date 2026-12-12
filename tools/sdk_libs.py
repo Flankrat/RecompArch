@@ -228,6 +228,13 @@ EXACT = {
                   None, 0x2C030001, 0x4182001C, (0x3C800000, 0xFFFF0000), (0x38620000, 0xFFFF0000),
                   (0x38A40000, 0xFFFF0000), 0x38800165, 0x4CC63182, None, 0x80010014, 0x83E1000C, 0x83C10008,
                   0x7C0803A6, 0x38210010, 0x4E800020),),
+    # GXGetGPStatus: the CP status into __GXData->cpStatus and five GXBools (lwz r9,__cpReg and
+    # lwz r8,__GXData from r13 or r2, the field's offset: masked). Call of Duty 2's isn't named by
+    # its hash; it polls it some 20 million times in a 30 s boot (runtime/gx/native_gx.cpp)
+    'GXGetGPStatus': (((0x81200000, 0xFFE00000), (0x81000000, 0xFFE00000), 0xA0090000, (0x90080000, 0xFFFF0000),
+                       (0x80080000, 0xFFFF0000), 0x540007FE, 0x98030000, (0x80080000, 0xFFFF0000), 0x5400FFFE,
+                       0x98040000, (0x80080000, 0xFFFF0000), 0x5400F7FE, 0x98050000, (0x80080000, 0xFFFF0000),
+                       0x5400EFFE, 0x98060000, (0x80080000, 0xFFFF0000), 0x5400E7FE, 0x98070000, 0x4E800020),),
     'AIGetDMAStartAddr': ((0x3C60CC00, 0x38635000, 0xA0830030, 0xA0030032, 0x54030434, 0x5083819E, 0x4E800020),
                           (0x3C60CC00, 0xA0835030, 0xA0035032, 0x54030434, 0x508380DE, 0x4E800020)),
 }

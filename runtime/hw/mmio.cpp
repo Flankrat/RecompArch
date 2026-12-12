@@ -89,6 +89,26 @@ static void TraceDspReg(uint32_t off, bool write)
                  fns[0], k > 1 ? fns[1] : 0, n, g_curThread ? g_curThread->ctx.lr : 0);
 }
 
+// RECOMP_TRACE_REG=<hex address> (test aid, e.g. cc00300c or 300c): the same for any hardware
+// register, by its address (its low 16 bits are enough): which game code reads or writes it
+// most, a polling loop shows up as one caller pair counting up
+static void TraceReg(uint32_t ea, bool write)
+{
+    // (RECOMP_TRACE_REGPAGE=<hex address >> 12>, e.g. cc003: every register of that 4 KB page,
+    // the PI's, each logged with its own address)
+    static const uint32_t want = [] { const char* e = getenv("RECOMP_TRACE_REG"); return e ? (uint32_t)strtoul(e, nullptr, 16) : 0u; }();
+    static const uint32_t page = [] { const char* e = getenv("RECOMP_TRACE_REGPAGE"); return e ? (uint32_t)strtoul(e, nullptr, 16) : 0u; }();
+    if (page ? (ea >> 12) != page : (!want || (want > 0xFFFF ? ea != want : (ea & 0xFFFF) != want))) return;
+    static std::map<std::pair<uint64_t, uint32_t>, uint32_t> seen;
+    uint32_t fns[2] = {};
+    const int k = Crash_GuestCallers(fns, 2);
+    const auto key = std::make_pair((uint64_t)fns[0] << 32 | (k > 1 ? fns[1] : 0) | (write ? 1 : 0), ea);
+    const uint32_t n = ++seen[key];
+    if ((n & (n - 1)) == 0)
+        LOG_INFO("reg {:08x} {} by fn_{:08X} <- fn_{:08X} ({} times; lr {:08x})", ea, write ? "written" : "read", fns[0],
+                 k > 1 ? fns[1] : 0, n, g_curThread ? g_curThread->ctx.lr : 0);
+}
+
 static uint32_t Read16Block(Block b, uint32_t off)
 {
     switch (b)
@@ -187,6 +207,7 @@ static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
 
 extern "C" uint32_t mmio_read32(uint32_t ea)
 {
+    TraceReg(ea, false);
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, false);   // (native_report.h: what the game still uses of the hardware)
@@ -197,6 +218,7 @@ extern "C" uint32_t mmio_read32(uint32_t ea)
 
 extern "C" uint32_t mmio_read16(uint32_t ea)
 {
+    TraceReg(ea, false);
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, false);
@@ -208,6 +230,7 @@ extern "C" uint32_t mmio_read16(uint32_t ea)
 
 extern "C" uint32_t mmio_read8(uint32_t ea)
 {
+    TraceReg(ea, false);
     uint32_t v = mmio_read16(ea & ~1u);
     return (ea & 1) ? (v & 0xFF) : (v >> 8);
 }
@@ -221,6 +244,7 @@ extern "C" void gx_pipe_write32(uint32_t v) { NativeReport_Mmio((int)Block::GXFI
 
 extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
+    TraceReg(ea, true);
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, true);
@@ -235,6 +259,7 @@ extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 
 extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 {
+    TraceReg(ea, true);
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, true);
@@ -257,6 +282,7 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 
 extern "C" void mmio_write8(uint32_t ea, uint32_t v)
 {
+    TraceReg(ea, true);
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, true);

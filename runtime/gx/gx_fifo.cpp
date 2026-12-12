@@ -499,6 +499,10 @@ static int64_t GpLag()
     int64_t behind = s_streamW.load() - (int64_t)s_gatherCount - s_streamDone.load();
     return std::max<int64_t>(0, behind - HeldDistance());
 }
+// Commands sent that the graphics thread hasn't run yet (or it can't be told), and no
+// breakpoint where it would stop before them: native_gx.cpp's polling functions wait for it
+// only then (a GP held at a breakpoint is the game's to release; waiting for it would hang)
+bool GX_GpBehind() { return s_gpStopAt.load() < 0 && GpLag() != 0; }
 
 // The read pointer `lag` bytes back from the write pointer, wrapped inside the FIFO
 static uint32_t GpReadPointer(int64_t lag)

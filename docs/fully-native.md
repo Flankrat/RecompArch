@@ -502,6 +502,18 @@ Plan:
       (the native functions update both while both exist);
    d. GXDrawDone / tokens / FIFO management as host waits; then the GX hardware path is unused
       for that game and its native report shows CP/PE/GX pipe at 0.
+      Started Dec 12 2026 (`runtime/gx/native_gx.cpp`): `GXGetGPStatus` and `GXReadDrawSync`,
+      which games poll until the GPU is idle or has reached their token. Natively they answer
+      from where the graphics thread is, and a call right after one that saw it behind (a
+      polling loop) waits for the graphics thread instead of spinning, so the loop ends at its
+      second turn; a single call never waits. `GXGetGPStatus` also keeps the status in the
+      library's own state (`__GXData->cpStatus`), found in the game's function. Command
+      processor reads in a 30 s boot: Pokemon XD about 441 million to 53,000, Call of Duty 2
+      20.5 million to 13,700; pixel engine reads in TTYD 31 million to 9,500. Test aid:
+      `RECOMP_TRACE_REG=<address>` / `RECOMP_TRACE_REGPAGE=<address >> 12>` (hw/mmio.cpp) logs
+      which game code reads or writes a register (or a 4 KB page of them) and how often.
+      Next: `GXGetFifoPtrs` (Timesplitters polls it), the draw-done and token interrupt
+      handlers, `GXDrawDone` / `GXWaitDrawDone`.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
