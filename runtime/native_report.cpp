@@ -14,6 +14,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -44,8 +45,14 @@ void Bump(std::atomic<uint64_t>& c, uint64_t n) { c.store(c.load(std::memory_ord
 
 // (the DSP block's 0x200 bytes of registers, by 16-bit register)
 static std::atomic<uint64_t> s_dspRegReads[0x100], s_dspRegWrites[0x100];
-void NativeReport_DspReg(uint32_t off, bool write)
+static std::atomic<uint64_t> s_irqCtlReads, s_irqCtlWrites;   // (0x0A in the interrupt handlers)
+void NativeReport_DspReg(uint32_t off, bool write, bool irq)
 {
+    if (irq && off == 0x0A)
+    {
+        Bump(write ? s_irqCtlWrites : s_irqCtlReads, 1);
+        return;
+    }
     off = (off >> 1) & 0xFF;
     Bump(write ? s_dspRegWrites[off] : s_dspRegReads[off], 1);
 }
@@ -114,7 +121,19 @@ void NativeReport_Write()
     for (int i = 0; i < kCount; i++)
     {
         uint64_t r = s_reads[i].load(std::memory_order_relaxed), w = s_writes[i].load(std::memory_order_relaxed);
+        // (the DSP block without its interrupts' control register accesses: those are the "irq" line)
+        if (std::string_view(kBlocks[i].name) == "DSP")
+        {
+            r -= std::min(r, s_irqCtlReads.load(std::memory_order_relaxed));
+            w -= std::min(w, s_irqCtlWrites.load(std::memory_order_relaxed));
+        }
         if (r || w) t += std::format("hw {} {} {} {:.0f} {}\n", kBlocks[i].name, r, w, (r + w) / secs, kBlocks[i].layer);
+    }
+    // the interrupts' own use of the DSP control register (the OS's dispatcher, the AI, AR and
+    // DSP handlers' acknowledgement): how the game's sound callbacks are called, not sound work
+    {
+        const uint64_t r = s_irqCtlReads.load(std::memory_order_relaxed), w = s_irqCtlWrites.load(std::memory_order_relaxed);
+        if (r || w) t += std::format("irq DSP {} {} {:.0f} interrupt delivery (DSP control register)\n", r, w, (r + w) / secs);
     }
     // the sound registers the game still used: "dspregs <offset>:<reads>/<writes> ..." (most first)
     {

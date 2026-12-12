@@ -282,12 +282,25 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    values the library writes (`audio/native_dsp.cpp`), so the state, the buffer handed to the
    PC's audio and the completion interrupts are exactly as before, without a hardware access
    each. `AIGetDMABytesLeft` and `AIGetDMALength` differ only in their register, so
-   `tools/sdk_libs.py` names them by exact code too. What is left of the sound hardware is the
-   interrupts: the OS's dispatcher reading the DSP control register (0x0A) to see which one came,
-   and the AI, AR and DSP handlers acknowledging it before they call the game's callback (the
-   audio tick and the end of an ARAM copy, which a PC port would have as callbacks too), plus the
-   audio interface's sample counter (AI 0x08, read about 90 times a second by code not named
-   yet). `native_report.txt` lists the registers still used (`dspregs`, `airegs`).
+   `tools/sdk_libs.py` names them by exact code too. Also native: `DSPAssertInt` (the CPU's
+   interrupt to the DSP, which JAudio sends after every command) and `__AI_SRC_INIT` (the AI
+   library's boot-time sync of the sample-rate converter: a busy loop of a few thousand reads
+   of the sample counter, AI 0x08, timing it with OSGetTime; here its only lasting effect is
+   the control register it leaves, written in one go).
+
+   What is left is the interrupts. `native_report.txt` counts the DSP control register's
+   (0x0A) accesses made while the game's interrupt handlers run apart, on an `irq DSP` line:
+   the OS's dispatcher reading which interrupt came, and the AI, AR and DSP handlers
+   acknowledging it before they call the game's callback (the audio tick, the end of an ARAM
+   copy, the sound program's requests). The `hw DSP` and `hw AI` lines are then the sound
+   layer's own use of the hardware, and `dspregs` / `airegs` list it by register. A little
+   is left outside the handlers too: the OS's interrupt-mask code (unnamed, at 80347454 in
+   Melee) reading the control register when the game masks and unmasks interrupts.
+5. **Interrupts natively** (planned): the runtime calling the game's audio-tick, ARAM and
+   sound-program callbacks itself instead of raising an emulated interrupt that the OS
+   decodes and the handlers acknowledge. It has to keep the rule that such a callback only
+   runs while the game has interrupts on (JAudio sends commands with them off and relies on
+   its callback not running in between).
 
 Measured for step 1 (Dec 11 2026, boot TAS runs): Call of Duty 2: Big Red One 0 of 12 runs
 stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee's boot 0 stale

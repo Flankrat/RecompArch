@@ -13,7 +13,10 @@
 void NativeReport_Mmio(int block, bool write);
 // hw/mmio.cpp: which of the sound registers (the DSP block, 0xCC005000: mailboxes, control,
 // ARAM and audio DMA) the game uses, by offset: the report lists them ("dsp registers")
-void NativeReport_DspReg(uint32_t off, bool write);
+// irq: made while the game's interrupt handlers run; the control register's (0x0A) are then the
+// interrupt delivery (the OS's dispatcher seeing which came, the handler acknowledging it):
+// counted apart ("irq DSP" line), not as the sound layer's use of the hardware
+void NativeReport_DspReg(uint32_t off, bool write, bool irq);
 // ... and of the audio interface's (0xCC006C00: its control, volume, sample counter), "airegs"
 void NativeReport_AiReg(uint32_t off, bool write);
 

@@ -44,6 +44,14 @@ PPC_OVERRIDE(DSPSendMailToDSP)
         CallGame(ctx, base, resume, 0);   // (its task argument: unused by AX)
 }
 
+// void DSPAssertInt(void): the CPU's interrupt to the DSP (control register bit 1), which JAudio
+// sends after every command (DSPSendCommands2); the other interrupt bits (0x08 AI, 0x20 ARAM,
+// 0x80 DSP) are written as 0, which leaves them pending, as dsp.c does
+PPC_OVERRIDE(DSPAssertInt)
+{
+    DSP_Write16(0x0A, (uint16_t)((DSP_Read16(0x0A) & ~0xA8) | 2));
+}
+
 // DSPTaskInfo* DSPAddTask(DSPTaskInfo* task): the game's own, counted (hw/dsp.h DSP_TaskAdded)
 PPC_OVERRIDE(DSPAddTask)
 {
@@ -136,4 +144,18 @@ PPC_OVERRIDE(ARStartDMA)
 PPC_OVERRIDE(ARGetDMAStatus)
 {
     ctx.r[3] = DSP_Read16(0x0A) & 0x200;
+}
+
+// void __AI_SRC_INIT(void): at boot (AIInit, and when the game changes the DSP's sample rate)
+// the AI library syncs the audio interface's sample-rate converter: it starts the stream at
+// 32 kHz, waits for the sample counter (AI 0x08) to tick, switches to 48 kHz, waits for the
+// next tick, times the gap with OSGetTime and loops until it lands in the window it expects,
+// then stops the stream (ai.c). On the console that is a hardware timing calibration; here the
+// counter is our own, so its only lasting effect is the control register it leaves: the
+// stream stopped at 32 kHz with the sample counter reset. That is written in one go instead of
+// a busy loop of a few thousand register reads.
+PPC_OVERRIDE(__AI_SRC_INIT)
+{
+    const uint32_t v = AI_Read32(0x00);
+    AI_Write32(0x00, (v & ~0x3u) | 0x20);   // (bit 5 resets the counter; bit 1 AFR 0 = 32 kHz; bit 0 stopped)
 }
