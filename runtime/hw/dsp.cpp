@@ -817,10 +817,40 @@ static uint16_t AIBlocksLeft()
 
 static void LleCatchUp();
 
+// The audio DMA waits for the game. Each buffer's end restarts the DMA at the address the game
+// last wrote (0x30/0x32), and raises the AID interrupt, whose handler writes the next buffer's
+// address. On the console the CPU takes that interrupt within microseconds. Here the clock is
+// the PC's, so when the game's thread is held up (the PC busy, or the game in a stretch with
+// interrupts off: Rogue Squadron III's page swaps) the interrupt can wait a whole buffer, or
+// a late event fires twice in a row; either way the DMA restarts at the address it just
+// played and the same 5 ms play again, an audible stutter (Rogue Squadron III: 15-40 every 5
+// seconds in its menus, with either sound path; 0-6 with the wait). So when the DMA would play the same buffer again (no
+// new address written) while the last AID interrupt is still pending (enabled and not yet
+// acknowledged by the game's handler), the buffer's end waits for the handler, in
+// steps of a quarter millisecond, up to one buffer's time; the next deadline stays where it
+// was, so the rate doesn't drift. The PC's audio output holds more than that, so the wait is
+// not heard. Like a PC port's audio callback, which takes the next buffer when the game has
+// made it. Games that poll instead of taking the interrupt (AID masked) are not waited for.
+static uint64_t s_aiWaited;   // ticks this buffer's end has waited so far
+static bool AIWaitForGame()
+{
+    const uint64_t bufTicks = (uint64_t)s_aiDmaBlocksLeft * 32 / 4 * TB_FREQ / s_aiSampleRate;
+    const uint64_t step = TB_FREQ / 4000;
+    if (s_aiDmaStart == s_aiCurAddr && (s_control & CTL_AID) && (s_control & CTL_AID_MASK) && s_aiWaited + step <= bufTicks)
+    {
+        s_aiWaited += step;
+        Sched_ScheduleIn(s_evtAIDma, step);
+        return true;
+    }
+    s_aiWaited = 0;
+    return false;
+}
+
 static void AIDmaEvent(uint64_t, int64_t)
 {
     if (!(s_aiDmaCtrl & 0x8000))
         return;
+    if (AIWaitForGame()) return;   // (the game hasn't taken the last buffer's interrupt yet)
     LleCatchUp();   // (the DSP's lazy slices: it has done its work up to now before the buffer is read)
     // One full buffer has been played; hand it to the mixer and restart.
     // (the length of the buffer that was playing, latched when it started: the game may have
@@ -833,22 +863,25 @@ static void AIDmaEvent(uint64_t, int64_t)
     {
         // diagnostics: a block identical to the previous one means the DSP did not
         // render new audio in time (the hardware would replay stale samples). Not one that is
-        // silent: every sample within +-4 of zero. A mixer's silence is often -1 and 0 rather
-        // than all 0 (rounding), and identical silent blocks are inaudible: Brawl's first boot
-        // counted 385 of its 390 "repeats" from blocks of only -1 and 0 while it made its
-        // saves (as with either sound path), which read as crackling that wasn't there.
+        // too quiet to hear: every sample within +-256 of zero (-42 dBFS). A mixer's silence is
+        // often -1 and 0 rather than all 0 (rounding), or a small offset that its filters leave
+        // (Rogue Squadron III's title menu, between its music: samples of -93 to -16), and
+        // identical quiet blocks are inaudible: Brawl's first boot counted 385 of its 390
+        // "repeats" from blocks of only -1 and 0 while it made its saves, and Rogue Squadron
+        // III's menu 618 every 5 seconds, which read as stutter (or the sound stopping) that
+        // wasn't there.
         extern int g_audioRepeats;
         static uint64_t lastHash = 0;
         const uint8_t* p = PhysPtr(s_aiCurAddr);
         uint64_t h = 1469598103934665603ull;
         for (uint32_t i = 0; i < len; i += 4) h = (h ^ *(const uint32_t*)(p + i)) * 1099511628211ull;
-        bool silent = true;
-        for (uint32_t i = 0; i + 1 < len && silent; i += 2)
+        bool quiet = true;
+        for (uint32_t i = 0; i + 1 < len && quiet; i += 2)
         {
             const int16_t v = (int16_t)(p[i] << 8 | p[i + 1]);   // (big-endian samples)
-            silent = v >= -4 && v <= 4;
+            quiet = v >= -256 && v <= 256;
         }
-        if (h == lastHash && !silent) g_audioRepeats++;
+        if (h == lastHash && !quiet) g_audioRepeats++;
         lastHash = h;
     }
     AudioOut_PushDSP(PhysPtr(s_aiCurAddr), len, s_aiSampleRate);
@@ -1183,6 +1216,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
         s_aiDmaCtrl = v;
         if ((v & 0x8000) && !wasOn)
         {
+            s_aiWaited = 0;   // (AIWaitForGame: a new start owes no wait)
             s_aiCurAddr = s_aiDmaStart;
             s_aiDmaBlocksLeft = v & 0x7FFF;
             uint32_t len = (v & 0x7FFF) * 32;
