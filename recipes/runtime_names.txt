@@ -50,6 +50,11 @@ AISetDSPSampleRate   the AI library: the disc stream's and the DSP's rate/volume
 __AI_set_stream_sample_rate the AI library: the disc stream's and the DSP's rate/volume/state fields (native_dsp.cpp)
 __OSInitAudioSystem  the OS: the DSP's boot (OSAudioSystem.c), once in OSInit (native_dsp.cpp)
 __OSStopAudioSystem  the OS: the DSP stopped on a reset (native_dsp.cpp)
+DSPInit              the DSP library's boot: its interrupt bits, handler, task lists (runtime/audio/native_init.cpp)
+DSPInit2             JAudio's own DSP boot (Pikmin, Luigi's Mansion): the same control register bits (native_init.cpp)
+ARInit               the AR library's boot: its block stack, handler, ARAM size (native_init.cpp)
+__ARChecksize        the AR library: how much ARAM there is (native_init.cpp: 16 MB, no expansion)
+AIInit               the AI library's boot: the audio interface's start state, its handlers (native_init.cpp)
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp
 OSSetCurrentContext  the OS: the context that owns the FPU from now on (native_irq.cpp)

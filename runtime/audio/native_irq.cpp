@@ -428,10 +428,13 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
 
 // u32 SetInterruptMask(OSInterruptMask mask, OSInterruptMask current), GameCube (OSInterrupt.c):
 // the mask bits of the first device in mask, from current (the sources the game has masked);
-// returns mask without that device's bits. Wii: the game's own (its IPC case isn't written here)
+// returns mask without that device's bits. Wii (the RVL SDK's): its DSP and AI cases are the
+// GameCube's (the AI's registers at 0xCD006C00, the same interface), done here too; its other
+// devices (the memory interface's and the EXI's at other addresses, IPC) the game's own
 PPC_OVERRIDE(__OSSetInterruptMask)
 {
-    if (!Enabled() || !g_isGameCube)
+    const int first = ctx.r[3] ? __builtin_clz((uint32_t)ctx.r[3]) : 32;
+    if (!Enabled() || (!g_isGameCube && (first < 5 || first > 8)))
     {
         PPC_ORIGINAL(__OSSetInterruptMask);
         return;

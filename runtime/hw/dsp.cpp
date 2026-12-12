@@ -958,7 +958,9 @@ uint32_t DSP_TakeYield(uint32_t* callbackOffset)
     // DSP_YIELD (the frame mixed; the task manager answers "continue" and calls the resume
     // callback), or the Wii microcode's DSP_SYNC (its output written; the task manager calls the
     // request callback). The yield comes while AX waits for the task manager's answer.
-    if (!(mail == 0xDCD10002 && s_axState == AXMail::NextTask) && mail != 0xDCD10004)
+    // Also DSP_INIT (DCD10000), once at the task's boot: the task manager marks the task
+    // running (DSPTaskInfo state 1) and calls its init callback.
+    if (!(mail == 0xDCD10002 && s_axState == AXMail::NextTask) && mail != 0xDCD10004 && mail != 0xDCD10000)
         return 0;
     if (Read32(s_soundTaskAddr + 0x08) & 2)
         return 0;   // (DSPTaskInfo flags: a task being cancelled ends there, the game's handler does that)
@@ -970,6 +972,11 @@ uint32_t DSP_TakeYield(uint32_t* callbackOffset)
     {
         s_axState = AXMail::CmdListSize;   // (DSP_MAIL_CONTINUE, 0xCDD10003: the task goes on)
         *callbackOffset = 0x2C;            // (DSPTaskInfo res_cb)
+    }
+    else if (mail == 0xDCD10000)
+    {
+        Write32(s_soundTaskAddr + 0x00, 1);   // (DSP_TASK_STATE_RUN)
+        *callbackOffset = 0x28;               // (init_cb)
     }
     else
         *callbackOffset = 0x34;            // (req_cb)

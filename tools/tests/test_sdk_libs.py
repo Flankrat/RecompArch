@@ -55,6 +55,14 @@ class ExactTest(unittest.TestCase):
         code[4] = 0x60000000   # (no call there: not it)
         self.assertEqual(sdk_libs._exact(fake_game([(0x80040020, code)]), set()), {})
 
+    def test_masked_word(self):
+        # DSPInit2 (Animal Crossing's): the panic message's halves masked
+        code = [0x48000001 if w is None else (w[0] | 0x1234) if isinstance(w, tuple) else w
+                for w in sdk_libs.EXACT['DSPInit2'][0]]
+        self.assertEqual(sdk_libs._exact(fake_game([(0x8002CC00, code)]), set()), {0x8002CC00: 'DSPInit2'})
+        code[30] = 0x38800166   # (another line number: not it)
+        self.assertEqual(sdk_libs._exact(fake_game([(0x8002CC00, code)]), set()), {})
+
     def test_either_build(self):
         # AIGetDMAStartAddr in its GameCube SDK build (Chibi-Robo's) or its RVL SDK build (Brawl's)
         gc, rvl = sdk_libs.EXACT['AIGetDMAStartAddr']

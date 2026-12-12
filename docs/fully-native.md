@@ -414,8 +414,24 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    register, a DSP reset, its init program's ready mail, the two ARAM copies, finished at once
    instead of polled) and its stop on a reset (`__OSStopAudioSystem`), and the AI library's
    disc-stream and rate fields (`AISetStreamVolLeft` ... `AISetDSPSampleRate`,
-   `__AI_set_stream_sample_rate`). Left as the game's: what writes the libraries' own variables
-   (ARInit and its ARAM size check `__ARChecksize`, DSPInit), whose addresses differ per SDK.
+   `__AI_set_stream_sample_rate`). And the libraries' own boots (`runtime/audio/native_init.cpp`,
+   Dec 12 2026): `DSPInit`, `ARInit`, `__ARChecksize` (16 MB of ARAM, no expansion: no test
+   patterns copied in and out), `AIInit` (the GameCube's and the Wii's) and JAudio's own
+   `DSPInit2` (Pikmin, Luigi's Mansion, Animal Crossing). Their hardware part is the SDK's,
+   written natively; their own variables (init flags, task lists, callbacks, the ARAM sizes,
+   AIInit's timing bounds), whose small-data addresses differ per game, and their calls into the
+   OS are read from the game's function the first time (each store and what it stores, each
+   call and its arguments), and a function that doesn't read cleanly stays the game's, with a
+   log line (`native boot: ...`). The older SDK's ARInit (Pikmin, Melee) works its ARAM refresh
+   count out from the bus clock in floating point; that is done the same way. Test aid:
+   `RECOMP_NATIVE_VERIFY=1` runs the game's own and checks every value the native one would
+   store (Dec 12: all the same in 10 games, the refresh count and ARAM sizes too). Also the
+   sound task's DSP_INIT mail (its state set running and its init callback, as `__DSPHandler`)
+   and the Wii's `__OSSetInterruptMask` for the DSP and AI (the GameCube's code; its other
+   devices stay the game's). With these, the sound libraries touch no hardware in Melee, Pikmin,
+   Luigi's Mansion, Sunshine and Call of Duty 2: Big Red One over a 45 s boot; Rogue Leader and
+   Rogue Squadron III's own ARAM pagers still read and acknowledge the control register once per
+   page swap (their own code, not the SDK's).
 
 Measured for step 1 (Dec 11 2026, boot TAS runs): Call of Duty 2: Big Red One 0 of 12 runs
 stopped (recompiled: 4 of 30), Spider-Man 2 0 of 10 (recompiled: 3 of 8), Melee's boot 0 stale

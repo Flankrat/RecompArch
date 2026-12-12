@@ -218,14 +218,29 @@ EXACT = {
     'ARGetDMAStatus': (0x7C0802A6, 0x90010004, 0x9421FFF0, 0x93E1000C, None, 0x3C80CC00, 0xA004500A,
                        0x541F05AC, None, 0x80010014, 0x7FE3FB78, 0x83E1000C, 0x38210010, 0x7C0803A6,
                        0x4E800020),
+    # DSPInit2: JAudio's own DSP boot (dspdriver), the hash's name in Pikmin and Luigi's Mansion;
+    # Animal Crossing's is the same code scheduled differently, which the hash misses. Its
+    # panic's message is an address of the game's (lis r4 / addi r3,r2 / addi r5,r4: masked).
+    # native_init.cpp makes it native.
+    'DSPInit2': ((0x9421FFF0, 0x7C0802A6, 0x90010014, 0x93E1000C, 0x93C10008, 0x7C7E1B78, None, 0x7C601B78,
+                  0x3C600100, 0x7C1F0378, None, 0x3CC0CC00, 0x3880FF57, 0xA0A6500A, 0x3800FF53, 0x7FE3FB78,
+                  0x7CA42038, 0x60840800, 0xB086500A, 0xA086500A, 0x7C800038, 0xB006500A, None, 0x7FC3F378,
+                  None, 0x2C030001, 0x4182001C, (0x3C800000, 0xFFFF0000), (0x38620000, 0xFFFF0000),
+                  (0x38A40000, 0xFFFF0000), 0x38800165, 0x4CC63182, None, 0x80010014, 0x83E1000C, 0x83C10008,
+                  0x7C0803A6, 0x38210010, 0x4E800020),),
     'AIGetDMAStartAddr': ((0x3C60CC00, 0x38635000, 0xA0830030, 0xA0030032, 0x54030434, 0x5083819E, 0x4E800020),
                           (0x3C60CC00, 0xA0835030, 0xA0035032, 0x54030434, 0x508380DE, 0x4E800020)),
 }
 
 
 def _word_is(w, want):
-    """An EXACT code word: the word itself, or None for any bl (a call, whose offset differs)."""
-    return (w >> 26 == 18 and w & 1 == 1) if want is None else w == want
+    """An EXACT code word: the word itself, None for any bl (a call, whose offset differs), or
+    (value, mask) for a word whose other bits differ by game (an address's halves)."""
+    if want is None:
+        return w >> 26 == 18 and w & 1 == 1
+    if isinstance(want, tuple):
+        return w & want[1] == want[0]
+    return w == want
 
 
 def _exact(g, have):
