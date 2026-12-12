@@ -9,6 +9,7 @@
 #include "../native_report.h"
 
 #include <format>
+#include <map>
 #include <string>
 #include <unordered_map>
 
@@ -71,6 +72,23 @@ static Block Classify(uint32_t ea, uint32_t& off)
 // interrupt's decoding and acknowledgement, which native_report.txt counts apart)
 static bool InIrq() { return g_curThread && g_curThread->irqDepth > 0; }
 
+// RECOMP_TRACE_DSPREG=<hex offset> (test aid): logs each distinct pair of recompiled callers
+// that reads or writes that DSP block register (e.g. 0a, the control register), with how many
+// times so far, the first time and then at powers of two: which game code still uses it
+static void TraceDspReg(uint32_t off, bool write)
+{
+    static const int want = [] { const char* e = getenv("RECOMP_TRACE_DSPREG"); return e ? (int)strtol(e, nullptr, 16) : -1; }();
+    if (want < 0 || (int)off != want) return;
+    static std::map<uint64_t, uint32_t> seen;
+    uint32_t fns[2] = {};
+    const int k = Crash_GuestCallers(fns, 2);
+    const uint64_t key = (uint64_t)fns[0] << 32 | (k > 1 ? fns[1] : 0) | (write ? 1 : 0);
+    const uint32_t n = ++seen[key];
+    if ((n & (n - 1)) == 0)
+        LOG_INFO("DSP reg {:02x} {} by fn_{:08X} <- fn_{:08X} ({} times; lr {:08x})", off, write ? "written" : "read",
+                 fns[0], k > 1 ? fns[1] : 0, n, g_curThread ? g_curThread->ctx.lr : 0);
+}
+
 static uint32_t Read16Block(Block b, uint32_t off)
 {
     switch (b)
@@ -79,7 +97,7 @@ static uint32_t Read16Block(Block b, uint32_t off)
     case Block::PE: return PE_Read16(off);
     case Block::VI: return VI_Read16(off);
     case Block::MI: return MI_Read16(off);
-    case Block::DSP: NativeReport_DspReg(off, false, InIrq()); return DSP_Read16(off);
+    case Block::DSP: NativeReport_DspReg(off, false, InIrq()); TraceDspReg(off, false); return DSP_Read16(off);
     default: return 0;
     }
 }
@@ -92,7 +110,7 @@ static void Write16Block(Block b, uint32_t off, uint16_t v)
     case Block::PE: PE_Write16(off, v); break;
     case Block::VI: VI_Write16(off, v); break;
     case Block::MI: MI_Write16(off, v); break;
-    case Block::DSP: NativeReport_DspReg(off, true, InIrq()); DSP_Write16(off, v); break;
+    case Block::DSP: NativeReport_DspReg(off, true, InIrq()); TraceDspReg(off, true); DSP_Write16(off, v); break;
     default: break;
     }
 }

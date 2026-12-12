@@ -353,7 +353,11 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    Zero Gravity, Melee, Chibi-Robo, Spider-Man 2, and TTYD with its frame ends answered
    natively), about 18,000 for the JAudio games (Sunshine, Pikmin), all at their usual frame
    rates.
-   Test aid: `RECOMP_NATIVE_IRQ=0`. The names the dispatcher and the mask code need, too small
+   What is left of the sound layer's hardware use in play: TTYD and Melee (traced with the
+   test aid `RECOMP_TRACE_DSPREG=0a`, which logs the recompiled callers of one DSP register)
+   read and write the control register only at boot, in `DSPInit` and the ARAM size probe
+   `__ARChecksize` (a few thousand reads, once), and once in `__DSPHandler` for the sound
+   program's start. Test aid: `RECOMP_NATIVE_IRQ=0`. The names the dispatcher and the mask code need, too small
    or too alike to name by their code (`OSDisableScheduler`, `OSEnableScheduler`,
    `__OSSetInterruptMask`, `__ARChecksize`), are named by their place in a named caller's calls
    (`tools/sdk_libs.py` `_by_calls`).
