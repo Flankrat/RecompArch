@@ -42,18 +42,35 @@ import sdk_find   # noqa: E402
 
 PACK = os.path.join(TOOLS, 'data', 'sdk_lib_refs.json')
 # the libraries named (prefixes of their functions' names; '__' ones are their internal functions)
-PREFIXES = ('GX', '__GX', 'AX', '__AX', 'AR', 'ARQ', 'DSP', '__DSP', 'DVD', '__DVD', 'CARD', '__CARD', 'AI', '__AI',
+PREFIXES = ('GX', '__GX', 'AX', '__AX', 'AR', 'ARQ', 'DSP', '__DSP', 'Dsp', '__Dsp', 'DVD', '__DVD', 'CARD', '__CARD', 'AI', '__AI',
             'OS', '__OS', 'VI', '__VI', 'PAD', '__PAD', 'SI', '__SI', 'EXI', '__EXI',
             # (Wii controllers; the debugger link, DB/DBG/Odemu, which touches the EXI hardware too)
-            'WPAD', '__WPAD', 'KPAD', 'DB', 'DBG', '__DB', 'Odemu')
+            'WPAD', '__WPAD', 'KPAD', 'DB', 'DBG', '__DB', 'Odemu',
+            # (the debugger link's other halves: AmcExi2's EXI channel 2 code and the HIO
+            # library, both with interrupt handlers on the PI's debug interrupt)
+            'Amc', 'HIO', '__HIO',
+            # (and CodeWarrior's debug kernel, MetroTRK, linked into many retail games unused)
+            'TRK', '__TRK', 'InitMetroTRK', 'EnableMetroTRK')
+# static functions of those libraries the decompilations name without a library prefix
+EXTRA_NAMES = ('DbgHandler',)
 DTK = re.compile(r'^(\S+) = \.(init|text):0x([0-9A-Fa-f]+); // type:function')
 COMPACT = re.compile(r'^([0-9A-Fa-f]{8}) [0-9A-Fa-f]+ (\S+)')
 
 
 def library_name(n):
-    """n when it names an SDK library function (a C name with one of the prefixes; not a C++
-    method that only starts like one, as nw4r's GXSetTevSwapModeTable__Q34nw4r...)."""
-    return n if n.startswith(PREFIXES) and '__' not in n.lstrip('_') else None
+    """The name of an SDK library function (a C name with one of the prefixes), else None. Not a
+    C++ method that only starts like one (nw4r's GXSetTevSwapModeTable__Q34nw4r...), but a C++
+    free function's name without its mangled argument list: JAudio's own DSP functions
+    (DSPInit2__FP16STRUCT_DSP_TASK2 is DSPInit2)."""
+    if n in EXTRA_NAMES:
+        return n
+    lead = len(n) - len(n.lstrip('_'))
+    base, sep, rest = n[lead:].partition('__')
+    if sep and rest.startswith('F'):
+        n = n[:lead] + base
+    elif sep:
+        return None
+    return n if n.startswith(PREFIXES) else None
 
 
 def read_symbols(path):
@@ -69,7 +86,7 @@ def read_symbols(path):
                 continue
             a, n = int(m[1], 16), m[2]
         if library_name(n):
-            out[a] = n
+            out[a] = library_name(n)
     return out
 
 
@@ -119,6 +136,8 @@ def _by_calls(g, names):
           OSRestoreInterrupts (SetInterruptMask is static: named __OSSetInterruptMask here, so
           the OS layer counts it as its own, tools/native_layers.py)
       ARInit: ..., __OSUnmaskInterrupts, __ARChecksize, OSRestoreInterrupts
+      DSPAddTask: the one function whose calls start OSDisableInterrupts, __DSP_insert_task,
+          OSRestoreInterrupts
     A target is named only when it has no name yet and the pattern holds exactly."""
     by = {n: a for a, n in names.items()}
     out = {}
@@ -146,6 +165,15 @@ def _by_calls(g, names):
                 mids.add(None)
         if len(mids) == 1 and None not in mids and free(next(iter(mids))):
             out[next(iter(mids))] = '__OSSetInterruptMask'
+    # DSPAddTask (dsp.c, and JAudio's own): OSDisableInterrupts, __DSP_insert_task,
+    # OSRestoreInterrupts (then __DSP_boot_task for the first task): the one function that calls
+    # them so
+    ins, odi, ori = by.get('__DSP_insert_task'), by.get('OSDisableInterrupts'), by.get('OSRestoreInterrupts')
+    if 'DSPAddTask' not in by and None not in (ins, odi, ori):
+        hits = [f['start'] for f in g.funcs if free(f['start'])
+                and _bl_targets(g, f['start'])[:3] == [odi, ins, ori]]
+        if len(hits) == 1:
+            out[hits[0]] = 'DSPAddTask'
     ar = by.get('ARInit')
     if ar is not None:
         seq = _bl_targets(g, ar)

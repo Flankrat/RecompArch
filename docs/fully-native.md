@@ -32,7 +32,7 @@ touches that layer's hardware:
 
 - **At build time**, `tools/native_layers.py` writes `out/<ID>/native_layers.txt` for every
   release: per layer the library functions named (`sdk_libs.txt`, eight decompiled reference
-  games in `tools/data/sdk_lib_refs.json`, 1,907 functions), the functions outside the SDK that
+  games in `tools/data/sdk_lib_refs.json`, 2,443 functions), the functions outside the SDK that
   still read or write its hardware registers (a `lis` of 0xCC00/0xCD00 and a load or store into
   the layer's block), and for graphics the functions with GX's vertex writes compiled inline
   (the native layer's work list). "ready" or "blocked", with the reasons.
@@ -45,7 +45,18 @@ touches that layer's hardware:
 The scan sees the SDK's register pointers too (GX keeps `__cpReg` / `__peReg` in globals set in
 GXInit), and an unnamed function between two named functions of one library counts as that
 library's (the linker keeps a library together; small helpers such as GXClearGPMetric have
-code too common to key). Dec 10 2026 (516526d, pack of 2,034 functions): Super Mario Sunshine
+code too common to key). Code that isn't any layer's doesn't block one: the debugger link and
+debug kernels Nintendo's SDK and CodeWarrior link in (DB/DBG, Odemu, AmcExi2, HIO, MetroTRK:
+named, with at most 4 unnamed helpers between two of theirs), SN Systems' ProDG debug kernel,
+which third-party games built with ProDG carry in their retail program (`sn_kernel`: found by
+its strings, "Waiting for SN Debugger" and "snPause()", the state block its code keeps in r31,
+the command and link-driver tables after its strings, and the helpers only it reaches; OSInit
+calls its init, which finds no debugger and stays idle), and code nothing reaches
+(`unreferenced`: no call, branch, address built or pointer in the data). Dec 12 2026 (pack of
+2,443 functions, with these): the OS layer is ready in 36 of the 38 games built (Rogue Leader's
+own interrupt code and Rogue Squadron III's link driver, whose table the kernel's strings
+don't lead to, are the two), Spider-Man 2 every layer, Call of Duty all but graphics and
+sound, Batman Begins all but graphics and video. Dec 10 2026 (516526d, pack of 2,034 functions): Super Mario Sunshine
 has graphics, video, sound, disc, controllers and OS "ready" (memory card blocked by 2
 functions), Brawl all but controllers (1 function). A layer that is made native gets its own check added here. TTYD's
 report shows what to aim at: 650,000 command-port writes and 500,000 pixel-engine reads a
@@ -275,7 +286,16 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    full speed with 0-3 stale buffers and the same level. Brawl's and Sunshine's sound vary from
    run to run anyway (same build twice: median correlation 0.31 and 0.82; with and without
    this: 0.20, and 0.42-0.50 with the offset at +-20 ms either way). TTYD keeps the task
-   manager: its AX library isn't named by the reference pack (AX 0 in `sdk_libs.txt`).
+   manager: its sound is MusyX on the AX microcode, whose resume callback (`dspResumeCallback`)
+   runs the synthesizer's next frame itself unless that frame's code is the one running, and
+   then drops the audio interface's pending request. Called where the frame's last mail is
+   sent (inside that code) it would lose an audio tick that came meanwhile; on the hardware it
+   runs afterwards, from the DSP's interrupt. (Tried Dec 12 2026: 8,997 frames ended so and one
+   DSP interrupt in a 50 s boot, but 14 stale audio buffers against none with the task manager;
+   worth doing as a deferred call: run the callback natively
+   where the game would take the DSP's interrupt, instead of `__DSPHandler`.) Its sound with the
+   task manager also differs from run to run (median sample correlation 0.78-0.94), unlike
+   with frames ended directly (1.00).
 4. **The audio DMA and ARAM natively** (done): the AI library's DMA functions (`AIInitDMA`,
    `AIStartDMA`, `AIStopDMA` and the getters) and the AR library's `ARStartDMA` and
    `ARGetDMAStatus` call the DSP block's register handlers directly, in the order and with the
@@ -311,11 +331,17 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    hardware state on GameCube. The rule that a callback only runs while the game has
    interrupts on is the runtime's (`kernel/threads.cpp` takes the external interrupt only with
    MSR[EE] set), so callbacks still run where they did. The Wii's AX microcode also sends a
-   DSP_SYNC mail with an interrupt for every frame, whose answer (AX's request callback) is
-   empty: left out in a frame that ends without the task manager. Still the game's: the DSP's
-   own interrupt for JAudio's sync requests (`__DSPHandler`, its task manager: step 5's
-   caution about JAudio applies there), any handler of another shape, and Melee, whose OS
-   layer is blocked by a debugger interrupt handler the reference pack doesn't name.
+   DSP_SYNC mail with an interrupt for every frame, whose answer is the sound task's request
+   callback: when that is missing or only returns (AX's `__AXDSPRequestCallback` is a lone
+   `blr`) the mail is left out of a frame that ends without the task manager. Still the game's:
+   the DSP's own interrupt for JAudio's sync requests (`__DSPHandler`, its task manager: step
+   5's caution about JAudio applies there) and any handler of another shape. Dec 12 2026, 50 s
+   boot TAS runs: the dispatcher native in all 13 games tried (Melee and Spider-Man 2 now too,
+   their OS layers no longer blocked by debugger code), one DSP interrupt in the whole run for
+   every AX game (Brawl, Mario Kart Wii, Kirby's Epic Yarn, Super Paper Mario, Angry Birds,
+   Zero Gravity, Melee, Chibi-Robo, Spider-Man 2), about 9,000 for TTYD (MusyX: one a frame,
+   above), about 18,000 for the JAudio games (Sunshine, Pikmin), all at their usual frame
+   rates.
    Test aid: `RECOMP_NATIVE_IRQ=0`. The names the dispatcher and the mask code need, too small
    or too alike to name by their code (`OSDisableScheduler`, `OSEnableScheduler`,
    `__OSSetInterruptMask`, `__ARChecksize`), are named by their place in a named caller's calls

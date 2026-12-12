@@ -59,13 +59,17 @@ class CodeGame:
 
     def __init__(self, funcs):
         self.code = dict(funcs)
-        self.order = sorted(self.code)
 
     def words(self, start):
         return self.code[start]
 
+    @property
+    def funcs(self):
+        # (as sdk_find.Game's: one {'start', 'end'} per function, in address order)
+        return [{'start': a, 'end': a + 4 * len(self.code[a])} for a in sorted(self.code)]
+
     def pos(self, start):
-        return self.order.index(start) if start in self.code else None
+        return sorted(self.code).index(start) if start in self.code else None   # (functions added later too)
 
 
 class ByCallsTest(unittest.TestCase):
@@ -106,6 +110,35 @@ class ByCallsTest(unittest.TestCase):
         g, names = self.game()
         g.code[0x2200] = [bl(0x2200, 0x1500), bl(0x2204, 0x1400), bl(0x2208, 0x1600)]
         self.assertNotIn('__OSSetInterruptMask', sdk_libs._by_calls(g, names).values())
+
+    def test_dsp_add_task(self):
+        # DSPAddTask: the one function whose calls start OSDisableInterrupts, __DSP_insert_task,
+        # OSRestoreInterrupts (TTYD's, whose AX library the pack doesn't name)
+        g, names = self.game()
+        ins, add, other = 0x3000, 0x3100, 0x3200
+        g.code[ins] = [0x4E800020]
+        g.code[add] = [bl(add, 0x1500), bl(add + 4, ins), bl(add + 8, 0x1600), bl(add + 12, 0x1000)]
+        g.code[other] = [bl(other, 0x1500), bl(other + 4, 0x1600)]
+        names[ins] = '__DSP_insert_task'
+        self.assertEqual(sdk_libs._by_calls(g, names).get(add), 'DSPAddTask')
+        # two such functions: neither
+        g.code[other] = [bl(other, 0x1500), bl(other + 4, ins), bl(other + 8, 0x1600)]
+        self.assertNotIn('DSPAddTask', sdk_libs._by_calls(g, names).values())
+
+
+class LibraryNameTest(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(sdk_libs.library_name('GXBegin'), 'GXBegin')
+        self.assertEqual(sdk_libs.library_name('__OSReschedule'), '__OSReschedule')
+        # a C++ method that only starts like a library function: not one
+        self.assertIsNone(sdk_libs.library_name('GXSetTevSwapModeTable__Q34nw4r3g3d'))
+        # a C++ free function (JAudio's DSPInit2): its name without the argument list
+        self.assertEqual(sdk_libs.library_name('DSPInit2__FP16STRUCT_DSP_TASK2'), 'DSPInit2')
+        self.assertEqual(sdk_libs.library_name('Dsp_Running_Start__Fv'), 'Dsp_Running_Start')
+        # the debugger libraries, and their static handler named without a prefix
+        self.assertEqual(sdk_libs.library_name('TRKInitializeTarget'), 'TRKInitializeTarget')
+        self.assertEqual(sdk_libs.library_name('DbgHandler'), 'DbgHandler')
+        self.assertIsNone(sdk_libs.library_name('main'))
 
 
 if __name__ == '__main__':

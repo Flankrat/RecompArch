@@ -17,6 +17,9 @@
 #include "../hw/hw.h"
 #include "../game_addrs.h"
 #include "../log.h"
+#include "../kernel/memory.h"
+
+#include <format>
 
 // Calls a game function from the runtime with one argument, the game's registers kept (as
 // input/wpad_hle.cpp's CallGuest): its own stack frame below the caller's
@@ -36,13 +39,27 @@ static void CallGame(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t r3)
 // ready): the native mixer has mixed it already, so instead of the DSP's "done" interrupt and the
 // game's task manager calling it later, the callback runs now. It marks AX ready, so the audio
 // interface's next request (__AXOutAiCallback) starts the next frame at once.
+// The game's first DSP task (DSPAddTask): the sound task while it is the only one. Its request
+// callback is read from it (DSPTaskInfo, dsp.h: req_cb at 0x34)
+static uint32_t s_soundTask = 0;
+
 PPC_OVERRIDE(DSPSendMailToDSP)
 {
     // (only where the runtime sees the game's DSPAddTask calls: another task turns it off)
     const bool direct = GameAddr(GA::DSPAddTask) != 0;
+    // Only AX's resume callback runs here, inside the game's own call that sent the mail: it
+    // starts AX's next frame. MusyX's (TTYD's dspResumeCallback) runs the synthesizer's frame
+    // callback unless that is the one running, and then clears the audio interface's pending
+    // request without serving it: called from inside that callback (the one sending this mail),
+    // an audio tick that came during it would be lost. On the hardware it runs after the
+    // callback, from the DSP's interrupt, so MusyX keeps the task manager
     const uint32_t resume = GameAddr(GA::__AXDSPResumeCallback);
-    if (DSP_SendMail(ctx.r[3], direct, resume != 0))
-        CallGame(ctx, base, resume, 0);   // (its task argument: unused by AX)
+    // (the Wii microcode's DSP_SYNC can be left out when nothing answers it: the task has no
+    // request callback, or one that only returns, as AX's own __AXDSPRequestCallback: a lone blr)
+    const uint32_t req = s_soundTask ? Read32(s_soundTask + 0x34) : 0;
+    const bool skipSync = !s_soundTask || req == 0 || Read32(req) == 0x4E800020;
+    if (DSP_SendMail(ctx.r[3], direct, resume != 0, skipSync))
+        CallGame(ctx, base, resume, s_soundTask);   // (the task, as the task manager passes it)
 }
 
 // void DSPAssertInt(void): the CPU's interrupt to the DSP (control register bit 1), which JAudio
@@ -57,6 +74,13 @@ PPC_OVERRIDE(DSPAssertInt)
 PPC_OVERRIDE(DSPAddTask)
 {
     DSP_TaskAdded();
+    if (!s_soundTask)
+    {
+        s_soundTask = ctx.r[3];
+        const uint32_t res = Read32(s_soundTask + 0x2C), ax = GameAddr(GA::__AXDSPResumeCallback);
+        LOG_INFO("DSP: sound task {:08x}: resume callback {:08x}{}", s_soundTask, res,
+                 ax ? (res == ax ? " (AX's)" : std::format(" (AX's is {:08x})", ax)) : "");
+    }
     PPC_ORIGINAL(DSPAddTask);
 }
 

@@ -27,8 +27,10 @@ uint8_t* DSP_ARAM();
 // when this mail completes an audio frame for a native mixer, end the frame here, without the
 // DSP's "done" mail and interrupt, while the game's sound task is its only DSP task (the caller
 // sees the game's DSPAddTask calls: DSP_TaskAdded). axResume: the caller can run the AX
-// library's resume callback; true when this mail ended an AX frame so, and the caller runs it.
-bool DSP_SendMail(uint32_t mail, bool direct = false, bool axResume = false);
+// library's (or the sound task's) resume callback; true when this mail ended an AX frame so, and the caller runs it.
+// skipSync: nothing has to answer the Wii AX microcode's per-frame DSP_SYNC (the sound task's
+// request callback is missing or only returns, as AX's own), so a direct frame leaves it out
+bool DSP_SendMail(uint32_t mail, bool direct = false, bool axResume = false, bool skipSync = false);
 void DSP_TaskAdded();               // the game added a DSP task (DSPAddTask)
 bool DSP_DirectFrameEnd();          // (dsp_zelda.cpp) a frame of JAudio's ends without the DSP's mail
 uint64_t DSP_DirectFrames();

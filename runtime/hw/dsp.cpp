@@ -592,13 +592,14 @@ static int s_axUploadStep = 0;
 static bool s_direct = false;          // inside DSP_SendMail with direct
 static bool s_frameDone = false;       // ... and that mail ended an AX frame
 static bool s_axResume = false;        // ... and the caller can run AX's resume callback
+static bool s_skipSync = false;        // ... and the Wii microcode's DSP_SYNC needs no answer
 static int s_tasksAdded = 0;           // the game's DSPAddTask calls
 static const bool s_directOff = getenv("RECOMP_AX_DIRECT") && !strcmp(getenv("RECOMP_AX_DIRECT"), "0");
 static uint64_t s_directFrames = 0;
 // The Wii's AX microcode also tells the CPU when it has written a frame's output (DSP_SYNC, a
 // mail and an interrupt: audio/ax.cpp OutputSamples). The game's task manager answers it by
-// calling the AX task's request callback, which AX leaves empty (AXOut.c: req_cb = NULL), so in
-// a frame that ends without the task manager it is left out too
+// calling the sound task's request callback; when that does nothing (none, or a lone blr as
+// AX's own: DSP_SendMail's skipSync) it is left out of a frame that ends without the task manager
 static bool s_inDirectAxFrame = false;
 bool DSP_InDirectAxFrame() { return s_inDirectAxFrame; }
 void DSP_TaskAdded() { s_tasksAdded++; }
@@ -744,7 +745,7 @@ static void HandleMail(uint32_t mail)
             // (AX's own task the only one: the frame ends here, as if the task manager had
             // answered "continue"; the caller runs the resume callback)
             const bool direct = s_axResume && s_tasksAdded <= 1 && s_direct;
-            s_inDirectAxFrame = direct;
+            s_inDirectAxFrame = direct && s_skipSync;
             AX_ProcessCommandList(mail, s_axCmdListSize);
             s_inDirectAxFrame = false;
             if (direct)
@@ -901,11 +902,12 @@ static std::atomic<uint64_t> s_nativeMailCalls{ 0 };   // (for the native report
 uint64_t DSP_NativeMailCalls() { return s_nativeMailCalls.load(std::memory_order_relaxed); }
 static void CountNative() { s_nativeMailCalls.store(s_nativeMailCalls.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
 
-bool DSP_SendMail(uint32_t mail, bool direct, bool axResume)
+bool DSP_SendMail(uint32_t mail, bool direct, bool axResume, bool skipSync)
 {
     CountNative();
     s_direct = direct && !s_directOff;
     s_axResume = axResume;
+    s_skipSync = skipSync;
     s_frameDone = false;
     DSP_Write16(0x00, (uint16_t)(mail >> 16));
     DSP_Write16(0x02, (uint16_t)mail);   // (the low half completes it: HandleMail)

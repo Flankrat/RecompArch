@@ -45,9 +45,10 @@ from dol import Dol   # noqa: E402
 # The layers: the SDK libraries (name prefixes in sdk_libs.txt) and the hardware blocks
 # (runtime/hw/mmio.cpp Block names, as in native_report.txt) each one is the only user of.
 LAYERS = [
-    ('graphics', ('GX', '__GX'), ('CP', 'PE', 'GXFIFO', 'EFB')),
+    ('graphics', ('GX', '__GX'), ('CP', 'PE', 'GXFIFO', 'EFB', 'PIFIFO', 'MIPERF')),
     ('video', ('VI', '__VI'), ('VI',)),
-    ('sound', ('AX', '__AX', 'DSP', '__DSP', 'AR', '__AR', 'ARQ', 'AI', '__AI'), ('DSP', 'AI')),
+    # (Dsp/__Dsp: JAudio's own DSP interface, DspBoot, __DspSync, ...: Nintendo's sound library too)
+    ('sound', ('AX', '__AX', 'DSP', '__DSP', 'Dsp', '__Dsp', 'AR', '__AR', 'ARQ', 'AI', '__AI'), ('DSP', 'AI')),
     ('disc', ('DVD', '__DVD', 'DI'), ('DI', 'HLW_DI')),
     ('controllers', ('PAD', '__PAD', 'SI', '__SI', 'WPAD', '__WPAD', 'KPAD'), ('SI',)),
     ('memory card', ('CARD', '__CARD', 'EXI', '__EXI'), ('EXI',)),
@@ -72,6 +73,13 @@ def block_of(addr):
             return 'GXFIFO'
         if (o >> 12) == 6:
             return ('DI', 'SI', 'EXI', 'AI')[(o >> 10) & 3]
+        # (two corners of the PI and MI blocks are the graphics library's, not the OS's: the PI's
+        # CPU FIFO registers, 0x0C-0x17, which GX points at its command FIFO, and the MI's
+        # performance counters, 0x22 on, which GX's memory metrics read and clear)
+        if (o >> 12) == 3 and 0x0C <= (o & 0xFFF) < 0x18:
+            return 'PIFIFO'
+        if (o >> 12) == 4 and (o & 0xFFF) >= 0x22:
+            return 'MIPERF'
         return {0: 'CP', 1: 'PE', 2: 'VI', 3: 'PI', 4: 'MI', 5: 'DSP'}.get(o >> 12)
     return None
 
@@ -181,16 +189,40 @@ def read_report(path):
 
 
 def library_of(name):
-    """The LAYERS entry a library function's name belongs to (None: not one of them)."""
+    """The LAYERS entry a library function's name belongs to (None: not one of them). The ARC
+    library (U8 archives: ARCOpen, ARCGetStartAddrInMem) only shares AR's prefix: no layer's."""
+    if name.startswith('ARC'):
+        return None
     for i, (_, prefixes, _) in enumerate(LAYERS):
         if name.startswith(prefixes):
             return i
     return None
 
 
+# SDK libraries that are no layer's: the debugger link (DB/DBG, Odemu, AmcExi2, HIO) and
+# CodeWarrior's debug kernel (MetroTRK). Their code
+# touches the EXI and the PI (its debug interrupt); a small static helper of theirs that the
+# reference pack can't name (DBGReadMailbox and DBGReadStatus differ only in a constant) sits
+# between their named functions
+OTHER_LIBRARIES = ('DBG', 'DB', '__DB', 'Odemu', 'Amc', 'HIO', '__HIO', 'DbgHandler', 'TRK', '__TRK',
+                   'InitMetroTRK', 'EnableMetroTRK')
+OTHER_GAP = 4   # (at most this many unnamed functions between two of theirs: only helpers. DB's
+                # mailbox and status helpers between DBGRead and DBGEXIImm are four, in Enter
+                # the Matrix and Call of Duty 2)
+
+
+def library_key(name):
+    """A layer's index for its library's functions (library_of), 'debugger' for OTHER_LIBRARIES',
+    else None."""
+    i = library_of(name)
+    if i is not None:
+        return i
+    return 'debugger' if name.startswith(OTHER_LIBRARIES) else None
+
+
 def between_named(funcs, names):
-    """{function start: layer index} of the unnamed functions that sit between two named
-    functions of the same library. The linker keeps each SDK library's code together (its
+    """{function start: layer index, or 'debugger' (library_key)} of the unnamed functions that
+    sit between two named functions of the same library. The linker keeps each SDK library's code together (its
     object files in order), so a small static helper the reference pack can't name (its code
     too common to key: GXClearGPMetric, VI's getCurrentFieldEvenOdd) lies inside its library's
     run of named functions."""
@@ -199,13 +231,184 @@ def between_named(funcs, names):
     pending = []
     for a in starts:
         if a in names:
-            lib = library_of(names[a])
-            if prev is not None and lib is not None and lib == prev:
+            lib = library_key(names[a])
+            if prev is not None and lib is not None and lib == prev and \
+                    (isinstance(lib, int) or len(pending) <= OTHER_GAP):
                 for p in pending:
                     out[p] = lib
             prev, pending = lib, []
         else:
             pending.append(a)
+    return out
+
+
+# SN Systems' ProDG debug kernel: third-party games built with ProDG (Spider-Man 2, Call of Duty,
+# Batman Begins) link it into the retail program. OSInit calls its init, which looks for the SN
+# debugger and stays idle when there is none; its code (a command loop over the DVD or EXI link,
+# a memory-card-slot EXI driver, exception patching) touches the PI, VI, MI, DI and EXI, but it
+# isn't Nintendo's SDK, so the reference pack has no names for it. Its strings name it.
+# (Not OSInit's own ">>> OSINIT: exception %d vectored to debugger": every game has that one.)
+SN_MARKERS = (b'Waiting for SN Debugger', b'snPause()')
+SN_GAP = 48       # (at most this many functions between two of its own: one stretch of its code)
+SN_TABLE = 0x200  # (its command and link-driver tables follow its strings this closely in the data.
+# Not before them: Call of Duty's data there holds the game's own function pointers. Rogue
+# Squadron III's link driver table does sit before them, so its memory card layer stays blocked)
+
+
+def _loads(words, f):
+    """(register, value) of each address built in a function with lis + addi or lis + ori."""
+    hi, out = {}, []
+    for a in range(f['start'], f['end'], 4):
+        w = words.get(a, 0)
+        op = w >> 26
+        if op == 15 and (w >> 16) & 31 == 0:   # lis rD,imm
+            hi[(w >> 21) & 31] = (w & 0xFFFF) << 16
+            continue
+        if op == 14:     # addi rD,rA,simm (signed low half)
+            dst, src, lo = (w >> 21) & 31, (w >> 16) & 31, ((w & 0xFFFF) ^ 0x8000) - 0x8000
+        elif op == 24:   # ori rA,rS,uimm (the destination is the second field)
+            dst, src, lo = (w >> 16) & 31, (w >> 21) & 31, w & 0xFFFF
+        else:
+            continue
+        if src in hi:
+            out.append((dst, (hi[src] + lo) & 0xFFFFFFFF))
+            if dst == src:
+                hi.pop(src, None)   # (the register holds the whole address now)
+    return out
+
+
+def _branch_target(a, w):
+    """The target of the b/bl (op 18) or bc (op 16) at a, or None."""
+    op = w >> 26
+    if op == 18:
+        li = w & 0x3FFFFFC
+        li -= 0x4000000 if li & 0x2000000 else 0
+        return (li if w & 2 else a + li) & 0xFFFFFFFF
+    if op == 16:
+        bd = w & 0xFFFC
+        bd -= 0x10000 if bd & 0x8000 else 0
+        return (bd if w & 2 else a + bd) & 0xFFFFFFFF
+    return None
+
+
+def _references(dol, funcs, words, loads, pos):
+    """({function start: set of who refers to it}, [set of a data table's functions]): the
+    functions that call or branch to it, build its address (lis + addi/ori) or run into it (no
+    blr or b at their end); ('table', i) for a run of function pointers in the data (members[i]),
+    None for a lone pointer there."""
+    refs = {}
+    for f in funcs:
+        for a in range(f['start'], f['end'], 4):
+            t = _branch_target(a, words.get(a, 0))
+            if t is not None and t in pos and t != f['start']:
+                refs.setdefault(t, set()).add(f['start'])
+        for _, v in loads[f['start']]:
+            if v in pos:
+                refs.setdefault(v, set()).add(f['start'])
+        last = words.get(f['end'] - 4, 0)
+        if f['end'] in pos and not ((last >> 26) == 18 and not last & 1) and last not in (0x4E800020, 0x4C000064):
+            refs.setdefault(f['end'], set()).add(f['start'])   # (no blr / b at its end: runs into the next)
+    members = []
+    for s in dol.data:
+        run = []
+        for o in range(0, (s.size & ~3) + 4, 4):
+            v = struct.unpack_from('>I', s.data, o)[0] if o < (s.size & ~3) else None
+            if v in pos:
+                run.append(v)
+                continue
+            if run:
+                members.append(set(run))
+                for x in run:
+                    refs.setdefault(x, set()).add(('table', len(members) - 1) if len(run) > 1 else None)
+                run = []
+    return refs, members
+
+
+def unreferenced(dol, funcs):
+    """The function starts nothing refers to (_references; not the entry point): code no path
+    reaches, such as an SDK library's helpers the game never calls left after its last named
+    function (Enter the Matrix's four after DBGEXIImm). Its hardware use can't happen."""
+    words = _words(dol)
+    pos = {f['start']: i for i, f in enumerate(funcs)}
+    loads = {f['start']: _loads(words, f) for f in funcs}
+    refs, _ = _references(dol, funcs, words, loads, pos)
+    return {a for a in pos if a not in refs and a != dol.entry}
+
+
+def sn_kernel(dol, funcs, names):
+    """The function starts of SN Systems' debug kernel (set; empty without its strings). Seeds:
+    the functions that load one of its strings, the ones that use its state block (the address
+    its code keeps in r31: the one set most often near those) and the functions its
+    tables near its strings point at. Each stretch of seeds less than SN_GAP functions apart is
+    its code (a linker keeps a library's object files together) unless a named SDK function
+    lies between; then the functions at each stretch's ends join while everything that calls,
+    branches to or points at them is kernel code (its static helpers)."""
+    marks = []
+    for s in dol.data:
+        for m in SN_MARKERS:
+            i = s.data.find(m)
+            while i >= 0:
+                j = i
+                while j > 0 and s.data[j - 1] != 0:
+                    j -= 1   # (back to the string's start: what the code loads)
+                marks.append(s.addr + j)
+                i = s.data.find(m, i + 1)
+    if not marks:
+        return set()
+    words = _words(dol)
+    funcs = sorted(funcs, key=lambda f: f['start'])
+    starts = [f['start'] for f in funcs]
+    pos = {a: i for i, a in enumerate(starts)}
+    loads = {f['start']: _loads(words, f) for f in funcs}
+    marks = set(marks)
+    seeds = {a for a, ls in loads.items() if a != dol.entry and any(v in marks for _, v in ls)}
+    bases = {}   # (r31 values set near the string loaders: its state block's address is the commonest)
+    near = {starts[i] for a in seeds for i in range(max(0, pos[a] - SN_GAP), min(len(starts), pos[a] + SN_GAP))}
+    for a in near:
+        for r, v in loads[a]:
+            if r == 31 and v not in pos:
+                bases[v] = bases.get(v, 0) + 1
+    if bases and max(bases.values()) >= 2:
+        k = max(bases, key=lambda v: (bases[v], v))
+        # (its size: past the furthest r31 offset read or written by the functions that set it)
+        size = 8 + max([((w & 0xFFFF) ^ 0x8000) - 0x8000 for a in near if (31, k) in loads[a]
+                        for f in (funcs[pos[a]],)
+                        for w in (words.get(x, 0) for x in range(f['start'], f['end'], 4))
+                        if 32 <= w >> 26 <= 55 and (w >> 16) & 31 == 31 and (w & 0x8000) == 0] or [0])
+        seeds |= {a for a, ls in loads.items() if any(k <= v < k + size for _, v in ls)}
+    tables = set()   # (the function pointers just after one of its strings)
+    for s in dol.data:
+        for m in marks:
+            if s.addr <= m < s.addr + s.size:
+                for o in range((m - s.addr) & ~3, min(s.size, m - s.addr + SN_TABLE) & ~3, 4):
+                    v = struct.unpack_from('>I', s.data, o)[0]
+                    if v in pos:
+                        tables.add(v)
+    seeds |= tables
+    seeds -= set(names)
+    seeds.discard(dol.entry)
+    if not seeds:
+        return set()
+    # each stretch of seeds: everything between two of them, without a named function between
+    out, order = set(), sorted(pos[a] for a in seeds)
+    for x, y in zip(order, order[1:]):
+        if y - x <= SN_GAP and not any(starts[i] in names for i in range(x, y)):
+            out.update(starts[x:y + 1])
+    out |= seeds
+    refs, members = _references(dol, funcs, words, loads, pos)
+
+    def inside(r):
+        return r in out or (isinstance(r, tuple) and members[r[1]] & out)
+    grew = True
+    while grew:
+        grew = False
+        for a in list(out):
+            for i in (pos[a] - 1, pos[a] + 1):
+                if 0 <= i < len(starts) and starts[i] not in out and starts[i] not in names:
+                    r = refs.get(starts[i], set())
+                    if r and all(inside(x) for x in r):
+                        out.add(starts[i])
+                        grew = True
     return out
 
 
@@ -217,6 +420,9 @@ def analyse(dol_path, funcs_path, names, report=None):
     access = scan(dol, funcs)
     hw, other = read_report(report)
     inside = between_named(funcs, names)
+    for a in sn_kernel(dol, funcs, names):
+        inside.setdefault(a, 'debugger')   # (no layer's: its hardware use doesn't block one)
+    dead = unreferenced(dol, funcs)   # (never runs: blocks nothing, and isn't the inline pipe's)
     layers = []
     for li, (name, prefixes, blocks) in enumerate(LAYERS):
         named = sorted(a for a, n in names.items() if n.startswith(prefixes))
@@ -225,6 +431,8 @@ def analyse(dol_path, funcs_path, names, report=None):
         bypass, inline = set(), 0
         for b in blocks:
             for f in access.get(b, ()):
+                if f in dead:
+                    continue
                 if f in named_set or (f in all_named and b != 'GXFIFO'):
                     continue   # (the library's own code, or another SDK library's: replaced with the SDK)
                 if b == 'GXFIFO' and f not in all_named:
