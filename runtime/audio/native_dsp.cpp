@@ -82,6 +82,14 @@ PPC_OVERRIDE(DSPAddTask)
         LOG_INFO("DSP: sound task {:08x}: resume callback {:08x}{}", s_soundTask, res,
                  ax ? (res == ax ? " (AX's)" : std::format(" (AX's is {:08x})", ax)) : "");
     }
+    else
+    {
+        // (another task: frames go through the game's task manager from now on, hw/dsp.cpp)
+        static int more = 0;
+        if (++more <= 8)
+            LOG_INFO("DSP: another task added: {:08x} (iram {:08x}, {} bytes)", ctx.r[3], Read32(ctx.r[3] + 0x0C),
+                     Read32(ctx.r[3] + 0x10));
+    }
     PPC_ORIGINAL(DSPAddTask);
 }
 
