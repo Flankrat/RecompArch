@@ -304,7 +304,8 @@ const HandlerVars* KnownHandler(int interrupt, uint32_t handler)
 // Spider-Man 2, Rebel Strike, TTYD, Timesplitters, TMNT 2 and 3) and a Wii one (Angry Birds
 // Trilogy, Black Knight, Brawl, DKC Returns, Excite Truck, Kirby's Epic Yarn, Mario Kart Wii,
 // Metroid Prime Trilogy, Super Paper Mario, Skyward Sword, Xenoblade, Zero Gravity); each word
-// is the same position in both. Another shape is left to the game.
+// is the same position in both; and in the older GameCube SDK's (kTokenOld, kFinishOld).
+// Another shape is left to the game.
 constexpr int kIntPeToken = 18, kIntPeFinish = 19;   // __OS_INTERRUPT_PI_PE_TOKEN, _PE_FINISH
 const uint32_t kTokenGC[] = {
     0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x28000000, 0xA3E3000E,
@@ -326,6 +327,21 @@ const uint32_t kFinishWii[] = {
     0x800D0000, 0x986D0000, 0x2C000000, 0x41820030, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7D8903A6,
     0x4E800421, 0x38610008, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC, 0x7C0803A6,
     0x382102E0, 0x4E800020 };
+// The older GameCube SDK's (Star Fox Adventures, Super Mario Sunshine, Melee, ...): its
+// acknowledgement also clears the other interrupt's bit before setting its own (lhzu/rlwinm/
+// ori/sth), so the token handler is the same length with other words at 24-28, and the draw-
+// done handler has one more word (the rlwinm at 9): its later fields are one word on
+const uint32_t kTokenOld[] = {
+    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x28000000, 0xA3E3000E,
+    0x41820034, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x387F0000, 0x7D8803A6, 0x4E800021, 0x38610010,
+    0x48000001, 0x7FC3F378, 0x48000001, 0x806D0000, 0xA403000A, 0x540007B8, 0x60000004, 0xB0030000, 0x800102E4, 0x83E102DC,
+    0x83C102D8, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+const uint32_t kFinishOld[] = {
+    0x7C0802A6, 0x38600001, 0x90010004, 0x9421FD20, 0x93E102DC, 0x3BE40000, 0x80AD0000, 0xA005000A, 0x54000776, 0x60000008,
+    0xB005000A, 0x800D0000, 0x986D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000,
+    0x7D8803A6, 0x4E800021, 0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC,
+    0x382102E0, 0x7C0803A6, 0x4E800020 };
+
 
 // Whether the code at f is shape (small-data offsets and bl targets masked)
 bool SameCode(uint32_t f, const uint32_t* shape, size_t n)
@@ -363,20 +379,23 @@ const PeHandler* KnownPeHandler(int interrupt, uint32_t handler)
         seen[i] = handler;
         PeHandler v;
         auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
-        if (token ? SameCode(handler, kTokenGC, std::size(kTokenGC)) || SameCode(handler, kTokenWii, std::size(kTokenWii))
-                  : SameCode(handler, kFinishGC, std::size(kFinishGC)) || SameCode(handler, kFinishWii, std::size(kFinishWii)))
+        const bool finishOld = !token && SameCode(handler, kFinishOld, std::size(kFinishOld));
+        const int k = finishOld ? 1 : 0;   // (the older draw-done handler's fields after word 9: one word on)
+        if (token ? SameCode(handler, kTokenGC, std::size(kTokenGC)) || SameCode(handler, kTokenWii, std::size(kTokenWii)) ||
+                        SameCode(handler, kTokenOld, std::size(kTokenOld))
+                  : finishOld || SameCode(handler, kFinishGC, std::size(kFinishGC)) || SameCode(handler, kFinishWii, std::size(kFinishWii)))
         {
             // (token: lwz r0,TokenCB at word 6, its context calls at 12 and 14; draw done:
             // lwz r0,DrawDoneCB at 10, stb DrawDone at 11, calls at 15 and 17, addi r3,r13,
             // FinishQueue at 25 and bl OSWakeupThread at 26)
-            v.callback = sda(token ? 6 : 10);
-            v.clearCtx = BlTarget(handler + 4 * (token ? 12 : 15));
-            v.setCtx = BlTarget(handler + 4 * (token ? 14 : 17));
+            v.callback = sda(token ? 6 : 10 + k);
+            v.clearCtx = BlTarget(handler + 4 * (token ? 12 : 15 + k));
+            v.setCtx = BlTarget(handler + 4 * (token ? 14 : 17 + k));
             if (!token)
             {
-                v.drawDone = sda(11);
-                v.queue = sda(25);
-                v.wakeup = BlTarget(handler + 4 * 26);
+                v.drawDone = sda(11 + k);
+                v.queue = sda(25 + k);
+                v.wakeup = BlTarget(handler + 4 * (26 + k));
             }
             v.ok = v.clearCtx && v.setCtx && (token || v.wakeup);
         }
@@ -410,7 +429,7 @@ void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token
         Call(ctx, base, v.setCtx, context, 0, csp);
     }
     if (token)
-        PE_Write16(0x0A, PE_Read16(0x0A) | 0x04);
+        PE_Write16(0x0A, PE_Read16(0x0A) | 0x04);   // (bits 2 and 3 read as 0: gx_fifo.cpp PE_Read16)
     else
         Call(ctx, base, v.wakeup, r13 + v.queue, 0, sp);
 }

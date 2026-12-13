@@ -531,7 +531,8 @@ Plan:
       token reads in 45 s) and Call of Duty's (65,000) are native now.
       The pixel engine's token and draw-done interrupt handlers run natively in the native
       dispatcher (`audio/native_irq.cpp` `KnownPeHandler`, Dec 13 2026): the SDK's two handlers
-      in a GameCube and a Wii build (26 games), checked word for word, the callbacks still the
+      in the older and newer GameCube builds and the Wii build (37 of the hub's games), checked
+      word for word, the callbacks still the
       game's, DrawDone and the waiting threads (`GXWaitDrawDone`) set and woken as the SDK does.
       Pixel engine register accesses in play: none left (only GXInit's setup).
       Next: the FIFO functions (breakpoints, `GXSetCPUFifo` / `GXSetGPFifo`, `__GXSaveFifo`),
