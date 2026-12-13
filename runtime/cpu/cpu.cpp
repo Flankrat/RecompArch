@@ -387,6 +387,29 @@ void Cpu_SetOriginalCode(uint32_t addr, const uint8_t* data, uint32_t size)
     s_origText.push_back({ addr, std::vector<uint8_t>(data, data + size) });
 }
 
+// The code a game runs from its virtual memory, as built (Rogue Squadron II/III: the program
+// inside main.dol, boot.cpp): its pages are never in guest memory here (the game's pager brings
+// them in on instruction faults, which recompiled code doesn't take), so this is where reads of
+// that code look (Cpu_VirtualCode32)
+static std::vector<std::pair<uint32_t, std::vector<uint8_t>>> s_virtText;
+
+void Cpu_SetVirtualCode(uint32_t addr, const uint8_t* data, uint32_t size)
+{
+    s_virtText.push_back({ addr, std::vector<uint8_t>(data, data + size) });
+}
+
+bool Cpu_VirtualCode32(uint32_t addr, uint32_t& word)
+{
+    for (const auto& [at, bytes] : s_virtText)
+        if (addr >= at && (uint64_t)addr + 4 <= (uint64_t)at + bytes.size())
+        {
+            const uint8_t* p = bytes.data() + (addr - at);
+            word = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+            return true;
+        }
+    return false;
+}
+
 // ---- another program in main.dol's place. A disc can hold more than one program: Zelda:
 // Collector's Edition's menu loads an exec loader (execD.img) that reads a game's DOL out of
 // a .tgc file over the menu's own code and jumps to it. main.dol's recompiled functions

@@ -26,6 +26,7 @@
 //
 // Anything this doesn't know (a priority table or handler of another shape, a name the build
 // didn't find) runs the game's own code, as before. RECOMP_NATIVE_IRQ=0: off (test aid).
+#include "../cpu/cpu.h"
 #include "../game_addrs.h"
 #include "../hw/hw.h"
 #include "../hw/dsp.h"
@@ -94,10 +95,20 @@ void Call(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t r3, uint32_t r
     ctx = saved;
 }
 
+// A word of the game's code: from guest memory, or for code the game runs from virtual memory
+// (Rogue Squadron III's interrupt handlers at 7F63...: its pages never reach guest memory here)
+// from its program as built (cpu.cpp Cpu_VirtualCode32)
+uint32_t CodeWord(uint32_t addr)
+{
+    uint32_t w;
+    if (addr < 0x80000000u && Cpu_VirtualCode32(addr, w)) return w;
+    return Read32(addr);
+}
+
 // The target of the bl at addr, or 0 if it isn't one
 uint32_t BlTarget(uint32_t addr)
 {
-    const uint32_t w = Read32(addr);
+    const uint32_t w = CodeWord(addr);
     if ((w >> 26) != 18 || !(w & 1)) return 0;
     int32_t li = (int32_t)(w & 0x03FFFFFC);
     if (li & 0x02000000) li -= 0x04000000;
@@ -349,7 +360,7 @@ bool SameCode(uint32_t f, const uint32_t* shape, size_t n)
 {
     for (size_t i = 0; i < n; i++)
     {
-        const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
+        const uint32_t w = CodeWord(f + 4 * (uint32_t)i), want = shape[i];
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;
         const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && ra == 13 ? 0xFFFF0000
                             : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
@@ -363,7 +374,7 @@ bool SameCode2(uint32_t f, const uint32_t* shape, size_t n)
 {
     for (size_t i = 0; i < n; i++)
     {
-        const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
+        const uint32_t w = CodeWord(f + 4 * (uint32_t)i), want = shape[i];
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;
         const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
                             : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
@@ -393,7 +404,7 @@ const PeHandler* KnownPeHandler(int interrupt, uint32_t handler)
     {
         seen[i] = handler;
         PeHandler v;
-        auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
+        auto sda = [&](uint32_t word) { return (int16_t)(CodeWord(handler + 4 * word) & 0xFFFF); };
         const bool finishOld = !token && SameCode(handler, kFinishOld, std::size(kFinishOld));
         const int k = finishOld ? 1 : 0;   // (the older draw-done handler's fields after word 9: one word on)
         if (token ? SameCode(handler, kTokenGC, std::size(kTokenGC)) || SameCode(handler, kTokenWii, std::size(kTokenWii)) ||
@@ -519,7 +530,7 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
     {
         seen = handler;
         v = CpHandler{};
-        auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
+        auto sda = [&](uint32_t word) { return (int16_t)(CodeWord(handler + 4 * word) & 0xFFFF); };
         const bool laterR2 = SameCode2(handler, kCPHandler, std::size(kCPHandler));
         // (the later build with __GXData's word in r13's small data instead of r2's: Call of Duty 2,
         // whose CP interrupt comes some 1,000 times in 45 s; the same code otherwise)

@@ -42,6 +42,16 @@ uint64_t PollTicks() { return TB_FREQ / 25000; }
 // 7FE05D38 read as zeros here).
 bool Direct(uint32_t a) { const uint32_t top = a >> 28; return top == 0x8 || top == 0x9 || top == 0xC || top == 0xD; }
 
+// A word of the game's code, for the code checks: Rebel Strike runs its GX library from virtual
+// memory (7F63...), whose pages never reach guest memory here (a plain read gave zeros, so every
+// check said "not the SDK's"): those come from its program as built (Cpu_VirtualCode32)
+uint32_t Code32(uint32_t a)
+{
+    uint32_t w;
+    if (!Direct(a) && Cpu_VirtualCode32(a, w)) return w;
+    return Read32(a);
+}
+
 // A guest address the native code can write: as it is when Direct; in a paging game, the
 // address its virtual one maps to, looked up as its generated code does (ppc_mmu_translate:
 // a page not in yet is a DSI its own handler fills in, as when the game's code makes the
@@ -78,7 +88,7 @@ static GpStatusShadow s_shadow;
 static void ScanGetGPStatus(uint32_t f)
 {
     s_shadow.scanned = true;
-    const uint32_t w[4] = { Read32(f), Read32(f + 4), Read32(f + 8), Read32(f + 12) };
+    const uint32_t w[4] = { Code32(f), Code32(f + 4), Code32(f + 8), Code32(f + 12) };
     const auto rd = [](uint32_t x) { return (int)((x >> 21) & 31); };   // (the target register)
     const auto ra = [](uint32_t x) { return (int)((x >> 16) & 31); };   // (the base register)
     // (lwz r8/r9 from r13 or r2, twice; lhz r0,0(cpReg); stw r0,d(gxData))
@@ -169,7 +179,7 @@ void ScanGetFifoPtrs(uint32_t f)
     s_fifoPtrs.scanned = true;
     for (uint32_t i = 0; i < std::size(kGetFifoPtrs); i++)
     {
-        const uint32_t w = Read32(f + 4 * i);
+        const uint32_t w = Code32(f + 4 * i);
         bool ok = w == kGetFifoPtrs[i];   // (the word itself, or for a masked one its top half)
         for (auto& m : kGetFifoPtrsMasked)
             if (m[0] == i) ok = (w & 0xFFFF0000) == m[1];
@@ -179,8 +189,8 @@ void ScanGetFifoPtrs(uint32_t f)
             return;
         }
     }
-    s_fifoPtrs.cpuFifo = (int16_t)(Read32(f) & 0xFFFF);
-    s_fifoPtrs.gpFifo = (int16_t)(Read32(f + 4 * 8) & 0xFFFF);
+    s_fifoPtrs.cpuFifo = (int16_t)(Code32(f) & 0xFFFF);
+    s_fifoPtrs.gpFifo = (int16_t)(Code32(f + 4 * 8) & 0xFFFF);
     s_fifoPtrs.ok = true;
     LOG_INFO("native GX: GXGetFifoPtrs natively (CPUFifo r13{:+}, GPFifo r13{:+})", s_fifoPtrs.cpuFifo, s_fifoPtrs.gpFifo);
 }
@@ -252,7 +262,7 @@ void ScanBreakPt(BreakPtVars& v, uint32_t f, const char* name)
     int dataBase[32] = {};
     for (uint32_t a = f; a < f + 4 * 64; a += 4)
     {
-        const uint32_t w = Read32(a);
+        const uint32_t w = Code32(a);
         if (w == 0x4E800020) break;
         const uint32_t op = w >> 26, rd = (w >> 21) & 31, ra = (w >> 16) & 31;
         const int16_t d = (int16_t)(w & 0xFFFF);
@@ -369,7 +379,7 @@ bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~si
     if (n >= 4)
     {
         uint32_t want[3] = { shape[n - 4], shape[n - 3], shape[n - 2] }, have[3];
-        for (int k = 0; k < 3; k++) have[k] = Read32(f + 4 * (uint32_t)(n - 4 + k));
+        for (int k = 0; k < 3; k++) have[k] = Code32(f + 4 * (uint32_t)(n - 4 + k));
         std::sort(want, want + 3);
         std::sort(have, have + 3);
         if (!std::equal(want, want + 3, have)) return false;
@@ -377,8 +387,8 @@ bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~si
     for (size_t i = 0; i < n; i++)
     {
         if (n >= 4 && i >= n - 4 && i < n - 1) continue;
-        if (i == syncAt && Read32(f + 4 * (uint32_t)i) == 0x7C0004AC) continue;   // (sync)
-        const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
+        if (i == syncAt && Code32(f + 4 * (uint32_t)i) == 0x7C0004AC) continue;   // (sync)
+        const uint32_t w = Code32(f + 4 * (uint32_t)i), want = shape[i];
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;
         const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
                             : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
@@ -389,7 +399,7 @@ bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~si
 
 uint32_t BranchTarget(uint32_t a)
 {
-    const uint32_t w = Read32(a);
+    const uint32_t w = Code32(a);
     int32_t li = (int32_t)(w & 0x03FFFFFC);
     if (li & 0x02000000) li -= 0x04000000;
     return a + (uint32_t)li;
@@ -402,7 +412,7 @@ struct
     int32_t dataPtr = 0, gpFifo = 0, cpuFifo = 0, linked = 0;
 } s_gpf;
 
-int16_t Sda(uint32_t a) { return (int16_t)(Read32(a) & 0xFFFF); }
+int16_t Sda(uint32_t a) { return (int16_t)(Code32(a) & 0xFFFF); }
 
 void ScanSetGPFifo(uint32_t f)
 {
@@ -418,7 +428,7 @@ void ScanSetGPFifo(uint32_t f)
     s_gpf.linked = Sda(f + 4 * 68);
     // __GXData: lwz rX,d(r13|r2) at word 82 (XD's) or as the read-disable helper's first word
     const uint32_t at = s_gpf.xd ? f + 4 * 82 : BranchTarget(f + 4 * 8);
-    const uint32_t w = Read32(at);
+    const uint32_t w = Code32(at);
     if (w >> 26 != 32 || (((w >> 16) & 31) != 13 && ((w >> 16) & 31) != 2))
     {
         LOG_INFO("native GX: GXSetGPFifo stays the game's (__GXData not found)");
@@ -528,7 +538,7 @@ void ScanSetCPUFifo(uint32_t f)
     s_cpf.gpFifo = Sda(f + 4 * 7);
     s_cpf.cpuFifo = Sda(f + 4 * 9);
     s_cpf.linked = Sda(f + 4 * (s_cpf.old ? 28 : 31));
-    const uint32_t w = Read32(BranchTarget(f + 4 * (s_cpf.old ? 29 : 32)));   // (__GXWriteFifoIntReset's lwz rX,__GXData)
+    const uint32_t w = Code32(BranchTarget(f + 4 * (s_cpf.old ? 29 : 32)));   // (__GXWriteFifoIntReset's lwz rX,__GXData)
     if (w >> 26 != 32 || (((w >> 16) & 31) != 13 && ((w >> 16) & 31) != 2))
     {
         LOG_INFO("native GX: GXSetCPUFifo stays the game's (__GXData not found)");
@@ -608,14 +618,14 @@ struct
 } s_save;
 
 // (an address built by lis at hi and addi at lo)
-uint32_t LisAddi(uint32_t hi, uint32_t lo) { return (Read32(hi) << 16) + (uint32_t)(int32_t)(int16_t)(Read32(lo) & 0xFFFF); }
+uint32_t LisAddi(uint32_t hi, uint32_t lo) { return (Code32(hi) << 16) + (uint32_t)(int32_t)(int16_t)(Code32(lo) & 0xFFFF); }
 
 void ScanSaveFifo(uint32_t f)
 {
     s_save.scanned = true;
     for (uint32_t i = 0; i < std::size(kSaveFifoWii); i++)
     {
-        uint32_t w = Read32(f + 4 * i), want = kSaveFifoWii[i];
+        uint32_t w = Code32(f + 4 * i), want = kSaveFifoWii[i];
         bool abs = false;
         for (uint32_t k : kSaveFifoAbs) abs |= k == i;
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;
@@ -704,7 +714,7 @@ void ScanSaveGPFifo(uint32_t f)
 {
     s_saveGp.scanned = true;
     for (uint32_t i = 0; i < std::size(kSaveGPFifo); i++)
-        if ((Read32(f + 4 * i) & kSaveGPFifo[i][1]) != kSaveGPFifo[i][0])
+        if ((Code32(f + 4 * i) & kSaveGPFifo[i][1]) != kSaveGPFifo[i][0])
         {
             LOG_INFO("native GX: GXSaveGPFifo stays the game's (not the GameCube SDK's at {:08x})", f + 4 * i);
             return;

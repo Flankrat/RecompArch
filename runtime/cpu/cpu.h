@@ -49,6 +49,11 @@ std::string Cpu_NameLabel(const PPCFuncName* names, uint32_t count, uint32_t add
 // main.dol's code as the build had it (boot.cpp, after loading it): what ppc_icbi compares
 // memory with, to find instructions the game patched while playing
 void Cpu_SetOriginalCode(uint32_t addr, const uint8_t* data, uint32_t size);
+// The code of a program the game runs from virtual memory (below 0x80000000), as built (boot.cpp:
+// Rogue Squadron II/III's program inside main.dol), and a word of it (false: not in it). For
+// the native layers' code checks (gx/native_gx.cpp Code32), since those pages never reach guest memory
+void Cpu_SetVirtualCode(uint32_t addr, const uint8_t* data, uint32_t size);
+bool Cpu_VirtualCode32(uint32_t addr, uint32_t& word);
 // a code address as code runs at it: a physical one in the cached mirror (| 0x80000000),
 // except in a game's virtual memory when it runs recompiled code there (cpu.cpp)
 uint32_t Cpu_CodeAddr(uint32_t a);

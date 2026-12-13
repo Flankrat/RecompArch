@@ -11,6 +11,7 @@
 
 #include <cstring>
 #include <vector>
+#include <zlib.h>
 
 std::vector<uint8_t> BuildSettingTxt();
 
@@ -51,6 +52,28 @@ static bool HoldsProgram(const uint8_t* p, uint32_t size)
         text |= i < 7;
     }
     return text;
+}
+
+// The program a section holds (HoldsProgram), as is or zlib-compressed (compressed size, full
+// size, then the stream: Rogue Squadron III's; tools/dol.py embedded_dol), into out
+static bool ProgramInside(const uint8_t* p, uint32_t size, std::vector<uint8_t>& out)
+{
+    if (HoldsProgram(p, size))
+    {
+        out.assign(p, p + size);
+        return true;
+    }
+    if (size <= 10) return false;
+    const uint32_t csize = BE32(p), usize = BE32(p + 4);
+    if ((uint64_t)csize + 8 > size || p[8] != 0x78 || ((p[8] << 8) | p[9]) % 31 || usize >= (64u << 20)) return false;
+    out.resize(usize);
+    uLongf n = usize;
+    if (uncompress(out.data(), &n, p + 8, csize) != Z_OK || n != usize || !HoldsProgram(out.data(), usize))
+    {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
 // The globals a GameCube's boot ROM (IPL) and apploader leave in low memory (Dolphin's
@@ -218,6 +241,20 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
             memcpy(GuestPtr(addr), dol.data() + off, size);
             // its code as the program was built from it (patches made while playing: cpu.cpp)
             if (i < 7 && !HoldsProgram(dol.data() + off, size)) Cpu_SetOriginalCode(addr, dol.data() + off, size);
+            // (a program inside, in a text or data section: its text sections at the virtual
+            // addresses it runs at, for reading its code)
+            std::vector<uint8_t> inside;
+            if (ProgramInside(dol.data() + off, size, inside))
+            {
+                const uint8_t* q = inside.data();
+                for (int k = 0; k < 7; k++)
+                    if (const uint32_t n = BE32(q + 0x90 + k * 4))
+                    {
+                        Cpu_SetVirtualCode(BE32(q + 0x48 + k * 4), q + BE32(q + k * 4), n);
+                        LOG_INFO("main.dol: section {} holds a program; its code at {:08x} ({} bytes) kept for reading", i,
+                                 BE32(q + 0x48 + k * 4), n);
+                    }
+            }
         }
     }
     uint32_t bss = BE32(&dol[0xD8]);
