@@ -111,6 +111,7 @@ def find(dol, funcs_json, pack=None):
     out.update(_exact(g, set(out.values())))
     out.update(_pe_token(g, set(out.values())))
     out.update(_breakpoints(g, out))
+    out.update(_set_gp_fifo(g, out))
     out.update(_by_calls(g, out))
     return out
 
@@ -365,6 +366,45 @@ def _breakpoints(g, names):
     if len(disables) == 1 and 'GXDisableBreakPt' not in have:
         out[disables[0]] = 'GXDisableBreakPt'
     return out
+
+
+def _set_gp_fifo(g, names):
+    """{address: 'GXSetGPFifo'} named by what it does when the hash didn't name it (Pokemon XD's
+    turns the breakpoint off for a moment, unlike the 94-word build the hash knows; XD calls it
+    for every display list it records, some 8,000 times in 45 s): with interrupts off (first call
+    OSDisableInterrupts), it writes all fourteen halves of the command processor's FIFO
+    registers (sth to 0x20-0x3A of a register base), keeps its argument in a small-data word
+    (GPFifo: stw rA,d(r13), rA the argument or its copy) and compares another small-data word
+    with that one (CPUFifo == GPFifo: lwz / lwz d / cmplw). Only when the game has exactly one."""
+    if 'GXSetGPFifo' in names.values():
+        return {}
+    dis_ints = {a for a, n in names.items() if n == 'OSDisableInterrupts'}
+    want = set(range(32, 60, 2))
+    hits = []
+    for f in g.funcs:
+        ws = g.words(f['start'])
+        if not 60 <= len(ws) <= 140:
+            continue
+        first = next((i for i, w in enumerate(ws) if w >> 26 == 18 and w & 1), None)
+        if first is None:
+            continue
+        li = ws[first] & 0x03FFFFFC
+        li = li - 0x04000000 if li & 0x02000000 else li
+        if ((f['start'] + 4 * first + li) & 0xFFFFFFFF) not in dis_ints:
+            continue
+        if not want <= {w & 0xFFFF for w in ws if w >> 26 == 44}:
+            continue
+        arg = {3}
+        for w in ws:
+            if w >> 26 == 31 and (w >> 1) & 0x3FF == 444 and (w >> 21) & 31 in arg and (w >> 21) & 31 == (w >> 11) & 31:
+                arg.add((w >> 16) & 31)
+        keep = {w & 0xFFFF for w in ws if w >> 26 == 36 and (w >> 16) & 31 == 13 and (w >> 21) & 31 in arg}
+        cmp = any(ws[i] >> 26 == 32 and (ws[i] >> 16) & 31 == 13 and ws[i] & 0xFFFF in keep and
+                  ws[i + 1] >> 26 == 31 and (ws[i + 1] >> 1) & 0x3FF == 32
+                  for i in range(len(ws) - 1))   # lwz r0,GPFifo(r13); cmplw
+        if len(keep) == 1 and cmp:
+            hits.append(f['start'])
+    return {hits[0]: 'GXSetGPFifo'} if len(hits) == 1 else {}
 
 
 def write_names(names, path):

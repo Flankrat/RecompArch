@@ -283,3 +283,238 @@ PPC_OVERRIDE(GXDisableBreakPt)
     CP_Write16(0x02, (uint16_t)en);
     Write32((uint32_t)ctx.r[13] + s_bpDisable.current, 0);
 }
+
+// ---- GXSetGPFifo(GXFifoObj* fifo): the FIFO the GP reads, as the GameCube SDK's GXFifo.c does
+// it: GP reads off (__GXFifoReadDisable) and the watermark interrupts off
+// (__GXWriteFifoIntEnable(0, 0)); GPFifo = fifo; the command processor's FIFO registers from
+// the object (base 0x20, end 0x24, read/write distance 0x30, write pointer 0x34, read pointer
+// 0x38, high and low watermarks 0x28/0x2C: the low halves, then the high ones, in the SDK's
+// order); then linked (CPUFifo == GPFifo: CPGPLinked = 1, overflow interrupt on, __GXFifoLink(1))
+// or not (all off, unlinked); __GXWriteFifoIntReset(1, 1); GP reads on. Pokemon XD calls it for
+// every display list it records (some 8,000 times in a 45 s boot, about 65,000 control register
+// writes through the game's code) and its build also writes the control register once with the
+// breakpoint bits off and once back, before the reset: done here too (kSetGPFifoXD). The two
+// builds are checked word for word (the same in Batman Begins, Batman: Dark Tomorrow, Call of
+// Duty, Enter the Matrix, Sonic Heroes, Spider-Man 2, Rebel Strike, TTYD, TMNT 2, the Zelda
+// Ocarina multi pack; and Pokemon XD's); the variables are read from the code at the words
+// that use them (GPFifo 12, CPUFifo 63, CPGPLinked 68), __GXData from the first helper the
+// function calls (word 8) or, in XD's, from word 82.
+namespace {
+const uint32_t kSetGPFifo[] = {
+    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x48000001, 0x7C7F1B78, 0x48000001, 0x38600000,
+    0x38800000, 0x48000001, 0x93CD0000, 0x806D0000, 0x801E0000, 0xB0030020, 0x801E0004, 0x806D0000, 0xB0030024, 0x801E001C,
+    0x806D0000, 0xB0030030, 0x801E0018, 0x806D0000, 0xB0030034, 0x801E0014, 0x806D0000, 0xB0030038, 0x801E000C, 0x806D0000,
+    0xB0030028, 0x801E0010, 0x806D0000, 0xB003002C, 0x801E0000, 0x806D0000, 0x540084BE, 0xB0030022, 0x801E0004, 0x806D0000,
+    0x540084BE, 0xB0030026, 0x801E001C, 0x806D0000, 0x7C008670, 0xB0030032, 0x801E0018, 0x806D0000, 0x540084BE, 0xB0030036,
+    0x801E0014, 0x806D0000, 0x540084BE, 0xB003003A, 0x801E000C, 0x806D0000, 0x5400843E, 0xB003002A, 0x801E0010, 0x806D0000,
+    0x5400843E, 0xB003002E, 0x48000001, 0x806D0000, 0x800D0000, 0x7C030040, 0x40820024, 0x38000001, 0x980D0000, 0x38600001,
+    0x38800000, 0x48000001, 0x38600001, 0x48000001, 0x48000020, 0x38000000, 0x980D0000, 0x38600000, 0x38800000, 0x48000001,
+    0x38600000, 0x48000001, 0x38600001, 0x38800001, 0x48000001, 0x48000001, 0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014,
+    0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020 };
+const uint32_t kSetGPFifoXD[] = {
+    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x48000001, 0x7C7F1B78, 0x48000001, 0x38600000,
+    0x38800000, 0x48000001, 0x93CD0000, 0x806D0000, 0x801E0000, 0xB0030020, 0x801E0004, 0x806D0000, 0xB0030024, 0x801E001C,
+    0x806D0000, 0xB0030030, 0x801E0018, 0x806D0000, 0xB0030034, 0x801E0014, 0x806D0000, 0xB0030038, 0x801E000C, 0x806D0000,
+    0xB0030028, 0x801E0010, 0x806D0000, 0xB003002C, 0x801E0000, 0x806D0000, 0x540084BE, 0xB0030022, 0x801E0004, 0x806D0000,
+    0x540084BE, 0xB0030026, 0x801E001C, 0x806D0000, 0x7C008670, 0xB0030032, 0x801E0018, 0x806D0000, 0x540084BE, 0xB0030036,
+    0x801E0014, 0x806D0000, 0x540084BE, 0xB003003A, 0x801E000C, 0x806D0000, 0x5400843E, 0xB003002A, 0x801E0010, 0x806D0000,
+    0x5400843E, 0xB003002E, 0x48000001, 0x806D0000, 0x800D0000, 0x7C030040, 0x40820024, 0x38000001, 0x980D0000, 0x38600001,
+    0x38800000, 0x48000001, 0x38600001, 0x48000001, 0x48000020, 0x38000000, 0x980D0000, 0x38600000, 0x38800000, 0x48000001,
+    0x38600000, 0x48000001, 0x80A20000, 0x38000000, 0x808D0000, 0x38600001, 0x80C50008, 0x50060FBC, 0x50062EB4, 0xB0C40002,
+    0x38800001, 0x80050008, 0x80AD0000, 0xB0050002, 0x48000001, 0x48000001, 0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014,
+    0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020 };
+
+bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+    {
+        const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
+        const uint32_t op = want >> 26, ra = (want >> 16) & 31;
+        const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
+                            : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
+        if ((w & mask) != want) return false;
+    }
+    return true;
+}
+
+uint32_t BranchTarget(uint32_t a)
+{
+    const uint32_t w = Read32(a);
+    int32_t li = (int32_t)(w & 0x03FFFFFC);
+    if (li & 0x02000000) li -= 0x04000000;
+    return a + (uint32_t)li;
+}
+
+struct
+{
+    bool scanned = false, ok = false, xd = false;
+    int dataBase = 13;
+    int32_t dataPtr = 0, gpFifo = 0, cpuFifo = 0, linked = 0;
+} s_gpf;
+
+int16_t Sda(uint32_t a) { return (int16_t)(Read32(a) & 0xFFFF); }
+
+void ScanSetGPFifo(uint32_t f)
+{
+    s_gpf.scanned = true;
+    s_gpf.xd = SameGxCode(f, kSetGPFifoXD, std::size(kSetGPFifoXD));
+    if (!s_gpf.xd && !SameGxCode(f, kSetGPFifo, std::size(kSetGPFifo)))
+    {
+        LOG_INFO("native GX: GXSetGPFifo stays the game's (not the GameCube SDK's)");
+        return;
+    }
+    s_gpf.gpFifo = Sda(f + 4 * 12);
+    s_gpf.cpuFifo = Sda(f + 4 * 63);
+    s_gpf.linked = Sda(f + 4 * 68);
+    // __GXData: lwz rX,d(r13|r2) at word 82 (XD's) or as the read-disable helper's first word
+    const uint32_t at = s_gpf.xd ? f + 4 * 82 : BranchTarget(f + 4 * 8);
+    const uint32_t w = Read32(at);
+    if (w >> 26 != 32 || (((w >> 16) & 31) != 13 && ((w >> 16) & 31) != 2))
+    {
+        LOG_INFO("native GX: GXSetGPFifo stays the game's (__GXData not found)");
+        return;
+    }
+    s_gpf.dataBase = (int)((w >> 16) & 31);
+    s_gpf.dataPtr = (int16_t)(w & 0xFFFF);
+    s_gpf.ok = true;
+    LOG_INFO("native GX: GXSetGPFifo natively{}", s_gpf.xd ? " (with the breakpoint toggle)" : "");
+}
+} // namespace
+
+PPC_OVERRIDE(GXSetGPFifo)
+{
+    if (!s_gpf.scanned) ScanSetGPFifo(GameAddr(GA::GXSetGPFifo));
+    if (!s_gpf.ok)
+    {
+        PPC_ORIGINAL(GXSetGPFifo);
+        return;
+    }
+    const uint32_t r13 = (uint32_t)ctx.r[13], fifo = (uint32_t)ctx.r[3];
+    const uint32_t gd = Read32((uint32_t)ctx.r[s_gpf.dataBase] + s_gpf.dataPtr);
+    uint32_t en = Read32(gd + 8);
+    auto ctrl = [&](uint32_t v) { en = v; Write32(gd + 8, en); CP_Write16(0x02, (uint16_t)en); };
+    ctrl(en & ~1u);       // (GP reads off)
+    ctrl(en & ~0x0Cu);    // (watermark interrupts off)
+    Write32(r13 + s_gpf.gpFifo, fifo);
+    // GXFifoObj: +0 base, +4 end, +0x0C high watermark, +0x10 low, +0x14 read ptr, +0x18 write ptr, +0x1C count
+    const uint32_t fbase = Read32(fifo), end = Read32(fifo + 4), hi = Read32(fifo + 0x0C), lo = Read32(fifo + 0x10);
+    const uint32_t rd = Read32(fifo + 0x14), wr = Read32(fifo + 0x18), count = Read32(fifo + 0x1C);
+    CP_Write16(0x20, (uint16_t)fbase);
+    CP_Write16(0x24, (uint16_t)end);
+    CP_Write16(0x30, (uint16_t)count);
+    CP_Write16(0x34, (uint16_t)wr);
+    CP_Write16(0x38, (uint16_t)rd);
+    CP_Write16(0x28, (uint16_t)hi);
+    CP_Write16(0x2C, (uint16_t)lo);
+    CP_Write16(0x22, (uint16_t)((fbase >> 16) & 0x3FFF));
+    CP_Write16(0x26, (uint16_t)((end >> 16) & 0x3FFF));
+    CP_Write16(0x32, (uint16_t)((int32_t)count >> 16));
+    CP_Write16(0x36, (uint16_t)((wr >> 16) & 0x3FFF));
+    CP_Write16(0x3A, (uint16_t)((rd >> 16) & 0x3FFF));
+    CP_Write16(0x2A, (uint16_t)(hi >> 16));
+    CP_Write16(0x2E, (uint16_t)(lo >> 16));
+    const bool linked = Read32(r13 + s_gpf.cpuFifo) == fifo;
+    Write8(r13 + s_gpf.linked, linked ? 1 : 0);
+    ctrl((en & ~0x0Cu) | (linked ? 0x04u : 0));    // (__GXWriteFifoIntEnable(linked, 0))
+    ctrl((en & ~0x10u) | (linked ? 0x10u : 0));    // (__GXFifoLink(linked))
+    if (s_gpf.xd)
+    {
+        CP_Write16(0x02, (uint16_t)(en & ~0x22u));  // (the breakpoint off for a moment, the shadow kept)
+        CP_Write16(0x02, (uint16_t)en);
+    }
+    const uint32_t clr = (Read32(gd + 16) & ~3u) | 3u;   // (__GXWriteFifoIntReset(1, 1): CP 0x04)
+    Write32(gd + 16, clr);
+    CP_Write16(0x04, (uint16_t)clr);
+    ctrl(en | 1u);        // (GP reads on)
+}
+
+// ---- GXSetCPUFifo(GXFifoObj* fifo): the FIFO the CPU writes, as the GameCube SDK's GXFifo.c:
+// CPUFifo = fifo; if it is the GP's too (linked): the PI's FIFO base, end and write pointer
+// (0x0C/0x10/0x14) from the object, CPGPLinked = 1, __GXWriteFifoIntReset(1, 1),
+// __GXWriteFifoIntEnable(1, 0), __GXFifoLink(1); if not: unlink if it was linked
+// (__GXFifoLink(0), CPGPLinked = 0), watermark interrupts off, then the PI's three registers.
+// Pokemon XD calls it with GXSetGPFifo for each display list (some 20,000 control register writes
+// in 45 s through the game's code). Checked word for word (the build in 13 games: Batman Begins,
+// Call of Duty 1 and 2, Chibi-Robo, NFS Most Wanted, Pokemon XD, Sonic Heroes, Spider-Man 2, Rebel
+// Strike, TTYD, Timesplitters, TMNT 2 and 3); GPFifo at word 7, CPUFifo at 9, CPGPLinked at 31,
+// __GXData from the first helper it calls (word 32).
+namespace {
+const uint32_t kSetCPUFifo[] = {
+    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x48000001, 0x800D0000, 0x3BE30000, 0x93CD0000,
+    0x7C1E0040, 0x40820070, 0x801E0000, 0x39000000, 0x806D0000, 0x38C00000, 0x540000BE, 0x9003000C, 0x38000001, 0x38600001,
+    0x80FE0004, 0x38800001, 0x80AD0000, 0x54E700BE, 0x90E50010, 0x80FE0018, 0x80AD0000, 0x50E801B4, 0x38E80000, 0x50C7D14A,
+    0x90E50014, 0x980D0000, 0x48000001, 0x38600001, 0x38800000, 0x48000001, 0x38600001, 0x48000001, 0x4800006C, 0x880D0000,
+    0x28000000, 0x41820014, 0x38600000, 0x48000001, 0x38000000, 0x980D0000, 0x38600000, 0x38800000, 0x48000001, 0x809E0000,
+    0x38A00000, 0x806D0000, 0x38000000, 0x548400BE, 0x9083000C, 0x809E0004, 0x806D0000, 0x548400BE, 0x90830010, 0x809E0018,
+    0x806D0000, 0x508501B4, 0x38850000, 0x5004D14A, 0x90830014, 0x48000001, 0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014,
+    0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020 };
+struct
+{
+    bool scanned = false, ok = false;
+    int dataBase = 13;
+    int32_t dataPtr = 0, gpFifo = 0, cpuFifo = 0, linked = 0;
+} s_cpf;
+
+void ScanSetCPUFifo(uint32_t f)
+{
+    s_cpf.scanned = true;
+    if (!SameGxCode(f, kSetCPUFifo, std::size(kSetCPUFifo)))
+    {
+        LOG_INFO("native GX: GXSetCPUFifo stays the game's (not the GameCube SDK's)");
+        return;
+    }
+    s_cpf.gpFifo = Sda(f + 4 * 7);
+    s_cpf.cpuFifo = Sda(f + 4 * 9);
+    s_cpf.linked = Sda(f + 4 * 31);
+    const uint32_t w = Read32(BranchTarget(f + 4 * 32));   // (__GXWriteFifoIntReset's lwz rX,__GXData)
+    if (w >> 26 != 32 || (((w >> 16) & 31) != 13 && ((w >> 16) & 31) != 2))
+    {
+        LOG_INFO("native GX: GXSetCPUFifo stays the game's (__GXData not found)");
+        return;
+    }
+    s_cpf.dataBase = (int)((w >> 16) & 31);
+    s_cpf.dataPtr = (int16_t)(w & 0xFFFF);
+    s_cpf.ok = true;
+    LOG_INFO("native GX: GXSetCPUFifo natively");
+}
+} // namespace
+
+PPC_OVERRIDE(GXSetCPUFifo)
+{
+    if (!s_cpf.scanned) ScanSetCPUFifo(GameAddr(GA::GXSetCPUFifo));
+    if (!s_cpf.ok)
+    {
+        PPC_ORIGINAL(GXSetCPUFifo);
+        return;
+    }
+    const uint32_t r13 = (uint32_t)ctx.r[13], fifo = (uint32_t)ctx.r[3];
+    const uint32_t gd = Read32((uint32_t)ctx.r[s_cpf.dataBase] + s_cpf.dataPtr);
+    uint32_t en = Read32(gd + 8);
+    auto ctrl = [&](uint32_t v) { en = v; Write32(gd + 8, en); CP_Write16(0x02, (uint16_t)en); };
+    auto piRegs = [&] {
+        PI_Write32(0x0C, Read32(fifo) & 0x3FFFFFFF);            // (base)
+        PI_Write32(0x10, Read32(fifo + 4) & 0x3FFFFFFF);        // (end)
+        PI_Write32(0x14, Read32(fifo + 0x18) & 0x03FFFFE0);     // (write pointer, its wrap bit clear)
+    };
+    Write32(r13 + s_cpf.cpuFifo, fifo);
+    if (fifo == Read32(r13 + s_cpf.gpFifo))
+    {
+        piRegs();
+        Write8(r13 + s_cpf.linked, 1);
+        const uint32_t clr = (Read32(gd + 16) & ~3u) | 3u;   // (__GXWriteFifoIntReset(1, 1))
+        Write32(gd + 16, clr);
+        CP_Write16(0x04, (uint16_t)clr);
+        ctrl((en & ~0x0Cu) | 0x04u);                          // (__GXWriteFifoIntEnable(1, 0))
+        ctrl(en | 0x10u);                                     // (__GXFifoLink(1))
+    }
+    else
+    {
+        if (Read8(r13 + s_cpf.linked))
+        {
+            ctrl(en & ~0x10u);                                // (__GXFifoLink(0))
+            Write8(r13 + s_cpf.linked, 0);
+        }
+        ctrl(en & ~0x0Cu);                                    // (__GXWriteFifoIntEnable(0, 0))
+        piRegs();
+    }
+}

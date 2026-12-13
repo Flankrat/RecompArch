@@ -248,5 +248,39 @@ class BreakPointTest(unittest.TestCase):
 
 
 
+
+class SetGPFifoTest(unittest.TestCase):
+    """GXSetGPFifo named by what it does (_set_gp_fifo): a made-up function in its pattern."""
+    START, DIS_INTS = 0x800C7810, 0x800AE37C
+
+    def code(self, keep=True, regs=range(32, 60, 2)):
+        ws = [0x7C0802A6, 0x7C7E1B78]                            # mflr r0; mr r30,r3
+        ws.append(0x48000001 | ((self.DIS_INTS - (self.START + 8)) & 0x03FFFFFC))   # bl OSDisableInterrupts
+        ws.append(0x93CDAFA4 if keep else 0x93CDAFA8)              # stw r30,GPFifo(r13)
+        for r in regs:
+            ws += [0x806DAF7C, 0xB0030000 | r]                     # lwz r3,__cpReg; sth r0,reg(r3)
+        ws += [0x806DAFA0, 0x800DAFA4, 0x7C030040]                 # lwz r3,CPUFifo; lwz r0,GPFifo; cmplw
+        ws += [0x60000000] * 30 + [0x4E800020]   # (padding to the real one's length)
+        return ws
+
+    def game(self, words):
+        g = fake_game([(self.START, words)])
+        g.words = lambda start: words
+        return g
+
+    def test_named(self):
+        self.assertEqual(sdk_libs._set_gp_fifo(self.game(self.code()), {self.DIS_INTS: 'OSDisableInterrupts'}),
+                         {self.START: 'GXSetGPFifo'})
+
+    def test_needs_all_registers(self):
+        g = self.game(self.code(regs=range(32, 58, 2)))   # (0x3A missing)
+        self.assertEqual(sdk_libs._set_gp_fifo(g, {self.DIS_INTS: 'OSDisableInterrupts'}), {})
+
+    def test_needs_the_compare_with_its_word(self):
+        g = self.game(self.code(keep=False))   # (keeps the argument in another word than it compares)
+        self.assertEqual(sdk_libs._set_gp_fifo(g, {self.DIS_INTS: 'OSDisableInterrupts'}), {})
+
+
+
 if __name__ == '__main__':
     unittest.main()
