@@ -525,9 +525,12 @@ Plan:
       against the SDK's code (the same in every game seen but for four small-data offsets) and
       kept the game's own otherwise. Command processor reads in a 45 s boot with it: Spider-Man 2
       about 462,000 to 1,840, Timesplitters 3.2 million to 2,086, Call of Duty 2 13,700 to 749.
-      Next: the draw-done and token interrupt handlers, `GXDrawDone` / `GXWaitDrawDone`, Star
-      Fox Adventures' command processor interrupt handler (about 2.3 million reads: its
-      overflow interrupt), `__GXSaveFifo` (Excite Truck).
+      A `GXReadDrawSync` too short for the hash (`lwz r3,__peReg(r13); lhz r3,14(r3); blr`) is
+      named by its code and by GXInit storing the pixel engine's base (0xCC001000) into the
+      word it reads (`tools/sdk_libs.py` `_pe_token`): Xenoblade Chronicles' (about 130,000
+      token reads in 45 s) and Call of Duty's (65,000) are native now.
+      Next: the draw-done and token interrupt handlers, `GXDrawDone` / `GXWaitDrawDone`,
+      `__GXSaveFifo` (Excite Truck).
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.

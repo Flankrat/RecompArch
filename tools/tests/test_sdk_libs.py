@@ -174,5 +174,40 @@ class LibraryNameTest(unittest.TestCase):
         self.assertIsNone(sdk_libs.library_name('main'))
 
 
+
+class PeTokenTest(unittest.TestCase):
+    """GXReadDrawSync named by its code and the small-data word it reads (_pe_token)."""
+    # Xenoblade Chronicles': "lwz r3,-18512(r13); lhz r3,14(r3); blr", and GXInit's stores
+    # of the register bases (lis r4,0xCC00 ... addi r3,r4,0x1000; stw r3,-18512(r13))
+    READ = [0x806DB7B0, 0xA063000E, 0x4E800020]
+    INIT = [0x3C80CC00, 0x908DB7AC, 0x38A43000, 0x38641000, 0x38044000, 0x90ADB7A8, 0x906DB7B0, 0x4E800020]
+
+    def game(self, funcs):
+        g = fake_game(funcs)
+        code = dict(funcs)
+        g.words = lambda start: code[start]
+        return g
+
+    def test_named(self):
+        g = self.game([(0x8031C720, self.READ), (0x80319D50, self.INIT)])
+        self.assertEqual(sdk_libs._pe_token(g, set()), {0x8031C720: 'GXReadDrawSync'})
+
+    def test_other_register_base_not_named(self):
+        # the same reader of another word (the CP's base, +0x0000: lis alone) is not it
+        init = list(self.INIT)
+        init[3] = 0x38640000   # (addi r3,r4,0: not the PE's 0x1000)
+        g = self.game([(0x8031C720, self.READ), (0x80319D50, init)])
+        self.assertEqual(sdk_libs._pe_token(g, set()), {})
+
+    def test_named_already_kept(self):
+        g = self.game([(0x8031C720, self.READ), (0x80319D50, self.INIT)])
+        self.assertEqual(sdk_libs._pe_token(g, {'GXReadDrawSync'}), {})
+
+    def test_two_left_out(self):
+        g = self.game([(0x8031C720, self.READ), (0x8031C800, self.READ), (0x80319D50, self.INIT)])
+        self.assertEqual(sdk_libs._pe_token(g, set()), {})
+
+
+
 if __name__ == '__main__':
     unittest.main()

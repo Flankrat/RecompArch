@@ -109,6 +109,7 @@ def find(dol, funcs_json, pack=None):
         if k in pack and g.key_count(k) == 1:
             out[f['start']] = pack[k]
     out.update(_exact(g, set(out.values())))
+    out.update(_pe_token(g, set(out.values())))
     out.update(_by_calls(g, out))
     return out
 
@@ -260,6 +261,45 @@ def _exact(g, have):
                 if n == len(c) and all(_word_is(g.dol.read32(f['start'] + 4 * i), w) for i, w in enumerate(c)):
                     hits.setdefault(name, []).append(f['start'])
     return {a[0]: name for name, a in hits.items() if len(a) == 1 and name not in have}
+
+
+def _sda_holds_pe_base(g, d):
+    """Whether some function stores the pixel engine's register base into small-data word d:
+    "lis rB,0xCC00 (or 0xCD00) ... addi rS,rB,0x1000 ... stw rS,d(r13)" within a few
+    instructions, as GXInit sets __peReg (it isn't in the DOL's initialised data)."""
+    for f in g.funcs:
+        ws = g.words(f['start'])
+        for i, w in enumerate(ws):
+            if w >> 26 != 36 or (w >> 16) & 31 != 13 or w & 0xFFFF != d:   # stw rS,d(r13)
+                continue
+            rs = (w >> 21) & 31
+            for j in range(i - 1, max(-1, i - 9), -1):
+                a = ws[j]
+                if a >> 26 == 14 and (a >> 21) & 31 == rs and a & 0xFFFF == 0x1000:   # addi rS,rB,0x1000
+                    rb = (a >> 16) & 31
+                    if any(x >> 26 == 15 and (x >> 21) & 31 == rb and (x >> 16) & 31 == 0 and x & 0xFFFF in (0xCC00, 0xCD00)
+                           for x in ws[max(0, j - 8):j]):   # lis rB,0xCC00
+                        return True
+                    break
+    return False
+
+
+def _pe_token(g, have):
+    """{address: 'GXReadDrawSync'} for the game's one "lwz r3,d(r13); lhz r3,14(r3); blr" whose
+    small-data word d holds the pixel engine's register base (__peReg, set to 0xCC001000 by
+    GXInit: _sda_holds_pe_base): the PE's token register (0x0E), which is GXReadDrawSync. Too
+    short for the hash, and its offset differs per game (Xenoblade Chronicles polls it some
+    130,000 times in a 45 s boot, Call of Duty some 65,000; runtime/gx/native_gx.cpp)."""
+    if 'GXReadDrawSync' in have:
+        return {}
+    hits = []
+    for f in g.funcs:
+        if (f['end'] - f['start']) // 4 != 3:
+            continue
+        w0, w1, w2 = (g.dol.read32(f['start'] + 4 * i) for i in range(3))
+        if w0 >> 16 == 0x806D and w1 == 0xA063000E and w2 == 0x4E800020 and _sda_holds_pe_base(g, w0 & 0xFFFF):
+            hits.append(f['start'])
+    return {hits[0]: 'GXReadDrawSync'} if len(hits) == 1 else {}
 
 
 def write_names(names, path):
