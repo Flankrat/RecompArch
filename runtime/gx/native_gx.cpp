@@ -53,9 +53,10 @@ uint16_t s_lastToken = 0;      // ... and what it returned
 } // namespace
 
 // GXGetGPStatus also keeps the status in the library's own state (__GXData->cpStatus, which
-// other GX functions read): lwz r9,__cpReg; lwz r8,__GXData (each from r13 or r2, as the
-// game's compiler placed them); lhz r0,0(r9); stw r0,OFF(r8); ... Read from the game's
-// function once; another shape keeps the game's own
+// other GX functions read): two lwz load __cpReg and __GXData (each from r13 or r2, as the
+// game's compiler placed them, into r8 and r9 either way round: the GameCube SDK's builds load
+// __cpReg into r9, the Wii SDK's into r8); then lhz r0,0(cpReg); stw r0,OFF(gxData); ... Read
+// from the game's function once; another shape keeps the game's own
 struct GpStatusShadow
 {
     bool scanned = false, ok = false;
@@ -67,18 +68,26 @@ static GpStatusShadow s_shadow;
 static void ScanGetGPStatus(uint32_t f)
 {
     s_shadow.scanned = true;
-    const uint32_t w0 = Read32(f), w1 = Read32(f + 4), w2 = Read32(f + 8), w3 = Read32(f + 12);
-    const auto base = [](uint32_t w) { return (int)((w >> 16) & 31); };
-    // (lwz r9 / lwz r8 from r13 or r2; lhz r0,0(r9); stw r0,d(r8))
-    if ((w0 & 0xFFE00000) != 0x81200000 || (w1 & 0xFFE00000) != 0x81000000 || w2 != 0xA0090000 ||
-        (w3 & 0xFFFF0000) != 0x90080000 || (base(w0) != 13 && base(w0) != 2) || (base(w1) != 13 && base(w1) != 2))
+    const uint32_t w[4] = { Read32(f), Read32(f + 4), Read32(f + 8), Read32(f + 12) };
+    const auto rd = [](uint32_t x) { return (int)((x >> 21) & 31); };   // (the target register)
+    const auto ra = [](uint32_t x) { return (int)((x >> 16) & 31); };   // (the base register)
+    // (lwz r8/r9 from r13 or r2, twice; lhz r0,0(cpReg); stw r0,d(gxData))
+    bool ok = (w[2] & 0xFFE0FFFF) == 0xA0000000 && (w[3] & 0xFFE00000) == 0x90000000 && rd(w[2]) == 0 && rd(w[3]) == 0;
+    int dataLoad = -1;
+    for (int i = 0; i < 2 && ok; i++)
+    {
+        ok = (w[i] >> 26) == 32 && (rd(w[i]) == 8 || rd(w[i]) == 9) && (ra(w[i]) == 13 || ra(w[i]) == 2);
+        if (rd(w[i]) == ra(w[3])) dataLoad = i;
+    }
+    ok = ok && rd(w[0]) != rd(w[1]) && dataLoad >= 0 && ra(w[2]) == rd(w[1 - dataLoad]);
+    if (!ok)
     {
         LOG_INFO("native GX: GXGetGPStatus stays the game's (not the SDK's at {:08x})", f);
         return;
     }
-    s_shadow.dataBase = base(w1);
-    s_shadow.dataPtr = (int16_t)(w1 & 0xFFFF);
-    s_shadow.field = (int16_t)(w3 & 0xFFFF);
+    s_shadow.dataBase = ra(w[dataLoad]);
+    s_shadow.dataPtr = (int16_t)(w[dataLoad] & 0xFFFF);
+    s_shadow.field = (int16_t)(w[3] & 0xFFFF);
     s_shadow.ok = true;
     LOG_INFO("native GX: GXGetGPStatus natively (its status kept at r{}{:+} -> +{:x})", s_shadow.dataBase, s_shadow.dataPtr,
              s_shadow.field);
