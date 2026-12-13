@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The OS layer's functions that read hardware, natively (docs/fully-native.md: the OS layer).
+//
+// OSGetResetButtonState: whether the console's reset button counts as pressed, with the SDK's
+// debounce (a press shorter than 100 us is ignored, a release keeps it "pressed" for 40 ms)
+// and its game-choice timer (the boot menu's "reset after N minutes" for kiosk discs). Games
+// call it every frame or more: Teenage Mutant Ninja Turtles 2's game thread calls it in a
+// loop with DVDGetDriveStatus (about 33 million reads of the PI's interrupt cause register in
+// a 45 s boot), Batman: Dark Tomorrow about 4 million, 4x4 Evolution 2 and Timesplitters about
+// 1 million. Natively the reset switch's state comes from the PI (hw/pi.cpp: the same bit 16 of
+// the interrupt cause register the game read) and the SDK's statics are kept in the game's
+// own small data, so the game's code and the native one can take turns.
+#include "memory.h"
+#include "../hw/hw.h"
+#include "../game_addrs.h"
+#include "../cpu/cpu.h"
+#include "../log.h"
+
+#include <iterator>
+
+namespace {
+
+// The SDK's OSGetResetButtonState (OSResetSW.c), the same in the 21 GameCube games seen but
+// for the small-data offsets (masked to their top half: lwz/stw rX,d(r13)), the bl targets,
+// and word 115, the game-choice mask (0x1F in later SDKs, 0x3F in earlier ones: both taken).
+// tools: fn_shapes.py groups the games by it.
+const uint32_t kResetButton[] = {
+    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x93A1000C, 0x48000001, 0x7C7E1B78, 0x48000001, 0x3CA0CC00,
+    0x80053000, 0x540003DF, 0x408200DC, 0x800D0000, 0x2C000000, 0x40820040, 0x800D0000, 0x38C00000, 0x80AD0000, 0x38E00001,
+    0x7C003278, 0x7CA53278, 0x90ED0000, 0x7CA00379, 0x41820008, 0x48000008, 0x7CC73378, 0x908D0000, 0x7CFD3B78, 0x906D0000,
+    0x48000148, 0x800D0000, 0x39200000, 0x80AD0000, 0x39400001, 0x7C004A78, 0x7CA54A78, 0x7CA00379, 0x40820058, 0x3CC08000,
+    0x80AD0000, 0x80E600F8, 0x3CC0431C, 0x3906DE83, 0x800D0000, 0x54E6F0BE, 0x7CC83016, 0x54C68BFE, 0x1CC60064, 0x7CE52010,
+    0x7C001910, 0x54C8E8FE, 0x6C058000, 0x6D268000, 0x7C074010, 0x7CA53110, 0x7CA63110, 0x7CA500D1, 0x40820008, 0x7D2A4B78,
+    0x2C0A0000, 0x4182000C, 0x38000001, 0x48000008, 0x38000000, 0x7C1D0378, 0x480000B8, 0x800D0000, 0x2C000000, 0x41820034,
+    0x80AD0000, 0x38000000, 0x900D0000, 0x2C050000, 0x3BA50000, 0x41820010, 0x908D0000, 0x906D0000, 0x48000088, 0x900D0000,
+    0x900D0000, 0x4800007C, 0x80CD0000, 0x39000000, 0x80ED0000, 0x7CC04278, 0x7CE54278, 0x7CA00379, 0x41820050, 0x3CA08000,
+    0x800500F8, 0x3CA01062, 0x38A54DD3, 0x5400F0BE, 0x7C050016, 0x5400D1BE, 0x1C000028, 0x7CE72010, 0x7CA61910, 0x6CA68000,
+    0x6D058000, 0x7C003810, 0x7CA53110, 0x7CA63110, 0x7CA500D1, 0x4182000C, 0x3BA00001, 0x48000014, 0x38000000, 0x900D0000,
+    0x3BA00000, 0x900D0000, 0x3CA08000, 0x93AD0000, 0x880530E3, 0x540006FF, 0x418200A0, 0x1D40003C, 0x800500F8, 0x812D0000,
+    0x810D0000, 0x5406F0BE, 0x7D40FE70, 0x7CE031D6, 0x7C0A3016, 0x7CAA31D6, 0x7D292814, 0x3BE00000, 0x7CE70214, 0x7C0AF9D6,
+    0x7C070214, 0x7D080114, 0x6D078000, 0x6C658000, 0x7C044810, 0x7CA53910, 0x7CA73910, 0x7CA500D1, 0x41820048, 0x7C892010,
+    0x7C681910, 0x38A00000, 0x48000001, 0x38A00000, 0x38C00002, 0x48000001, 0x38000001, 0x7C840038, 0x7C60F838, 0x7C83FA78,
+    0x7C00FA78, 0x7C600379, 0x4082000C, 0x3BA00001, 0x48000008, 0x3BA00000, 0x7FC3F378, 0x48000001, 0x7FA3EB78, 0x8001001C,
+    0x83E10014, 0x83C10010, 0x83A1000C, 0x38210018, 0x7C0803A6, 0x4E800020 };
+constexpr uint32_t kChoiceWord = 115;   // rlwinm. r0,r0,0,27,31 (& 0x1F) or 0,26,31 (& 0x3F)
+
+// The mask a word is compared under: small-data loads and stores by their top half, bl by its
+// opcode and link bit (targets differ per game)
+uint32_t WordMask(uint32_t w)
+{
+    const uint32_t op = w >> 26, ra = (w >> 16) & 31;
+    if (((op >= 32 && op <= 55) || op == 14) && (ra == 2 || ra == 13)) return 0xFFFF0000;
+    if (op == 18 && (w & 1)) return 0xFC000003;
+    return 0xFFFFFFFF;
+}
+
+struct
+{
+    bool scanned = false, ok = false;
+    uint32_t getSystemTime = 0;   // the game's __OSGetSystemTime (the bl at word 8)
+    uint32_t choiceMask = 0x1F;
+    // the SDK's statics (small-data offsets): Down, LastState, HoldUp and HoldDown (OSTime: high
+    // word, low word), __OSStartTime
+    int32_t down = 0, lastState = 0, holdUpHi = 0, holdUpLo = 0, holdDownHi = 0, holdDownLo = 0, startHi = 0, startLo = 0;
+} s_rb;
+
+int32_t SdaOffset(uint32_t f, uint32_t word) { return (int16_t)(Read32(f + 4 * word) & 0xFFFF); }
+
+void ScanResetButton(uint32_t f)
+{
+    s_rb.scanned = true;
+    for (uint32_t i = 0; i < std::size(kResetButton); i++)
+    {
+        const uint32_t w = Read32(f + 4 * i);
+        const bool ok = i == kChoiceWord ? (w == 0x540006FF || w == 0x540006BF) : (w & WordMask(kResetButton[i])) == kResetButton[i];
+        if (!ok)
+        {
+            LOG_INFO("native OS: OSGetResetButtonState stays the game's (not the SDK's at {:08x})", f + 4 * i);
+            return;
+        }
+    }
+    const uint32_t bl = Read32(f + 4 * 8);
+    s_rb.getSystemTime = f + 4 * 8 + (uint32_t)(((int32_t)(bl << 6)) >> 6 & ~3);   // (bl: 24-bit signed word offset)
+    s_rb.choiceMask = Read32(f + 4 * kChoiceWord) == 0x540006BF ? 0x3F : 0x1F;
+    // (by the word that first reads or writes each: lwz r0,Down; lwz r0/r5,HoldUp hi/lo;
+    // stw r4/r3,HoldDown lo/hi; lwz r5,LastState; lwz r9/r8,__OSStartTime lo/hi)
+    s_rb.down = SdaOffset(f, 13);
+    s_rb.holdUpHi = SdaOffset(f, 16);
+    s_rb.holdUpLo = SdaOffset(f, 18);
+    s_rb.holdDownLo = SdaOffset(f, 27);
+    s_rb.holdDownHi = SdaOffset(f, 29);
+    s_rb.lastState = SdaOffset(f, 70);
+    s_rb.startLo = SdaOffset(f, 119);
+    s_rb.startHi = SdaOffset(f, 120);
+    s_rb.ok = true;
+    LOG_INFO("native OS: OSGetResetButtonState natively (statics r13{:+} ..., game choice & {:#x})", s_rb.down, s_rb.choiceMask);
+}
+
+} // namespace
+
+PPC_OVERRIDE(OSGetResetButtonState)
+{
+    if (!s_rb.scanned) ScanResetButton(GameAddr(GA::OSGetResetButtonState));
+    if (!s_rb.ok)
+    {
+        PPC_ORIGINAL(OSGetResetButtonState);
+        return;
+    }
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    auto get64 = [&](int32_t hi, int32_t lo) { return (int64_t)(((uint64_t)Read32(r13 + hi) << 32) | Read32(r13 + lo)); };
+    auto set64 = [&](int32_t hi, int32_t lo, int64_t v) { Write32(r13 + hi, (uint32_t)((uint64_t)v >> 32)); Write32(r13 + lo, (uint32_t)v); };
+
+    // now: the game's own __OSGetSystemTime (the time base plus the boot ROM's adjustment)
+    const uint32_t lr = ctx.lr;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, s_rb.getSystemTime);
+    ctx.lr = lr;
+    const int64_t now = (int64_t)(((uint64_t)(uint32_t)ctx.r[3] << 32) | (uint32_t)ctx.r[4]);
+
+    const int64_t ticksPerSec = Read32(0x800000F8) / 4;   // OS_TIMER_CLOCK: the bus clock / 4
+    uint32_t state;
+    if (!(PI_Read32(0x00) & 0x00010000))   // (the reset switch: bit 16 clear while it is pressed)
+    {
+        if (!Read32(r13 + s_rb.down))
+        {
+            // just pressed: "pressed" at once only within 40 ms of the last release
+            Write32(r13 + s_rb.down, 1);
+            state = get64(s_rb.holdUpHi, s_rb.holdUpLo) != 0;
+            set64(s_rb.holdDownHi, s_rb.holdDownLo, now);
+        }
+        else
+        {
+            // held: pressed once it has been down for 100 us (OSMicrosecondsToTicks(100))
+            const int64_t t100us = ticksPerSec / 125000 * 100 / 8;
+            state = get64(s_rb.holdUpHi, s_rb.holdUpLo) != 0 || now - get64(s_rb.holdDownHi, s_rb.holdDownLo) > t100us;
+        }
+    }
+    else if (Read32(r13 + s_rb.down))
+    {
+        // just released: what it was, and if pressed, from when it was let go
+        Write32(r13 + s_rb.down, 0);
+        state = Read32(r13 + s_rb.lastState);
+        set64(s_rb.holdUpHi, s_rb.holdUpLo, state ? now : 0);
+    }
+    else
+    {
+        // released: still "pressed" for 40 ms after it was let go (OSMillisecondsToTicks(40))
+        const int64_t holdUp = get64(s_rb.holdUpHi, s_rb.holdUpLo);
+        if (holdUp && now - holdUp < ticksPerSec / 1000 * 40)
+            state = 1;
+        else
+        {
+            state = 0;
+            set64(s_rb.holdUpHi, s_rb.holdUpLo, 0);
+        }
+    }
+    Write32(r13 + s_rb.lastState, state);
+
+    // the game choice (boot menu; kiosk discs): N minutes after boot the button reads as
+    // pressed and released in turn, a second each
+    if (const uint32_t choice = Read8(0x800030E3) & s_rb.choiceMask)
+    {
+        const int64_t fire = get64(s_rb.startHi, s_rb.startLo) + (int64_t)choice * 60 * ticksPerSec;
+        if (fire < now)
+            state = (((now - fire) / ticksPerSec / 2) & 1) == 0;
+    }
+    ctx.r[3] = state;
+}

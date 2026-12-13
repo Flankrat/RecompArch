@@ -90,6 +90,14 @@ functions), Brawl all but controllers (1 function). A layer that is made native 
 report shows what to aim at: 650,000 command-port writes and 500,000 pixel-engine reads a
 second.
 
+OS functions that read hardware, natively (`runtime/kernel/native_os.cpp`, Dec 12 2026):
+`OSGetResetButtonState`, which games call every frame or in a loop (Teenage Mutant Ninja Turtles
+2 about 33 million reads of the PI's interrupt cause register in a 45 s boot, Batman: Dark
+Tomorrow 4 million, 4x4 Evolution 2 and Timesplitters 1 million each). The SDK's code is the
+same in the 21 GameCube games seen but for small-data offsets, call targets and the
+game-choice mask (toolbox `fn_shapes.py` groups games by a function's code); it is checked word
+for word, and its statics stay in the game's small data. Those reads are now 0.
+
 ## 1. Game code: nothing left out
 
 `tools/coverage.py` measures, on every build (`out/<ID>/coverage.txt`), whether any code is left
