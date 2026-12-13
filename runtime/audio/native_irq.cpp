@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <algorithm>
 #include <iterator>
 #include <string>
 
@@ -519,7 +520,18 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
         seen = handler;
         v = CpHandler{};
         auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
-        const bool later = SameCode2(handler, kCPHandler, std::size(kCPHandler));
+        const bool laterR2 = SameCode2(handler, kCPHandler, std::size(kCPHandler));
+        // (the later build with __GXData's word in r13's small data instead of r2's: Call of Duty 2,
+        // whose CP interrupt comes some 1,000 times in 45 s; the same code otherwise)
+        bool laterR13 = false;
+        if (!laterR2)
+        {
+            uint32_t r13Shape[std::size(kCPHandler)];
+            std::copy(std::begin(kCPHandler), std::end(kCPHandler), r13Shape);
+            for (size_t w : { 6, 25, 45 }) r13Shape[w] = (r13Shape[w] & ~0x001F0000u) | (13u << 16);   // (lwz r3,__GXData)
+            laterR13 = SameCode2(handler, r13Shape, std::size(r13Shape));
+        }
+        const bool later = laterR2 || laterR13;
         if (SameCode2(handler, kCPHandlerWii, std::size(kCPHandlerWii)))
         {
             v.gxBase = 2;
@@ -537,7 +549,7 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
         else if (later || SameCode2(handler, kCPHandlerOld, std::size(kCPHandlerOld)))
         {
             const uint32_t k = later ? 0 : 1, kb = later ? 0 : 2;   // (the older build's words one / two on)
-            v.gxBase = later ? 2 : 13;
+            v.gxBase = laterR2 ? 2 : 13;
             v.gxData = sda(6);
             v.thread = sda(15 + k);
             v.resume = BlTarget(handler + 4 * (16 + k));
