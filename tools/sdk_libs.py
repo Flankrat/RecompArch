@@ -110,6 +110,7 @@ def find(dol, funcs_json, pack=None):
             out[f['start']] = pack[k]
     out.update(_exact(g, set(out.values())))
     out.update(_pe_token(g, set(out.values())))
+    out.update(_breakpoints(g, out))
     out.update(_by_calls(g, out))
     return out
 
@@ -300,6 +301,70 @@ def _pe_token(g, have):
         if w0 >> 16 == 0x806D and w1 == 0xA063000E and w2 == 0x4E800020 and _sda_holds_pe_base(g, w0 & 0xFFFF):
             hits.append(f['start'])
     return {hits[0]: 'GXReadDrawSync'} if len(hits) == 1 else {}
+
+
+def _breakpoints(g, names):
+    """{address: name} for GXEnableBreakPt and GXDisableBreakPt, named by what they do (their
+    code differs by SDK build and they call small helpers or not, so neither the hash nor one
+    exact shape names them): with interrupts off (the first call is OSDisableInterrupts),
+    GXEnableBreakPt(void* bp) writes bp's halves to the command processor's breakpoint registers
+    (sth rA,60(rB) and sth rC,62(rB): CP 0x3C/0x3E, rA the argument or the register it was
+    copied to) and keeps bp in a small-data word (__GXCurrentBP: stw rA,d(r13)); GXDisableBreakPt
+    stores to that same word without touching 0x3C, and writes the CP control register (sth
+    rX,2(rB)). Each only when the game has exactly one (runtime/gx/native_gx.cpp makes them
+    native; Excite Truck writes the CP's control register some 32,000 times in 45 s through them).
+    names: what the game's functions are named so far."""
+    have = set(names.values())
+    dis_ints = {a for a, n in names.items() if n == 'OSDisableInterrupts'}
+    if not dis_ints or ('GXEnableBreakPt' in have and 'GXDisableBreakPt' in have):
+        return {}
+
+    def first_call_is_dis(start, ws):
+        for i, w in enumerate(ws):
+            if w >> 26 == 18 and w & 1:
+                li = w & 0x03FFFFFC
+                li = li - 0x04000000 if li & 0x02000000 else li
+                return ((start + 4 * i + li) & 0xFFFFFFFF) in dis_ints
+        return False
+
+    enables, bp_word = [], {}
+    for f in g.funcs:
+        ws = g.words(f['start'])
+        if len(ws) > 60 or not first_call_is_dis(f['start'], ws):
+            continue
+        # the argument and the registers it is copied to (or rD,r3,r3 / addi rD,r3,0)
+        arg = {3}
+        for w in ws:
+            op = w >> 26
+            if op == 31 and (w >> 1) & 0x3FF == 444 and (w >> 21) & 31 in arg and (w >> 21) & 31 == (w >> 11) & 31:
+                arg.add((w >> 16) & 31)
+            if op == 14 and w & 0xFFFF == 0 and (w >> 16) & 31 in arg:
+                arg.add((w >> 21) & 31)
+        lo = any(w >> 26 == 44 and w & 0xFFFF == 60 and (w >> 21) & 31 in arg for w in ws)
+        hi = any(w >> 26 == 44 and w & 0xFFFF == 62 for w in ws)
+        keep = [w & 0xFFFF for w in ws if w >> 26 == 36 and (w >> 16) & 31 == 13 and (w >> 21) & 31 in arg]
+        if lo and hi and len(keep) == 1:
+            enables.append(f['start'])
+            bp_word[f['start']] = keep[0]
+    out = {}
+    if len(enables) != 1:
+        return out
+    if 'GXEnableBreakPt' not in have:
+        out[enables[0]] = 'GXEnableBreakPt'
+    d = bp_word[enables[0]]
+    disables = []
+    for f in g.funcs:
+        ws = g.words(f['start'])
+        if f['start'] == enables[0] or len(ws) > 40 or not first_call_is_dis(f['start'], ws):
+            continue
+        if any(w >> 26 == 44 and w & 0xFFFF in (60, 62) for w in ws):
+            continue
+        if any(w >> 26 == 36 and (w >> 16) & 31 == 13 and w & 0xFFFF == d for w in ws) and \
+           any(w >> 26 == 44 and w & 0xFFFF == 2 for w in ws):
+            disables.append(f['start'])
+    if len(disables) == 1 and 'GXDisableBreakPt' not in have:
+        out[disables[0]] = 'GXDisableBreakPt'
+    return out
 
 
 def write_names(names, path):

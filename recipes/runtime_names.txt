@@ -58,6 +58,8 @@ AIInit               the AI library's boot: the audio interface's start state, i
 GXGetGPStatus        the GX library: the command processor's status, which games poll until the GPU is idle (runtime/gx/native_gx.cpp)
 GXReadDrawSync       the GX library: the pixel engine's last token, which games poll for the one they sent (native_gx.cpp)
 GXGetFifoPtrs        the GX library: a FIFO's read and write pointers, which games poll until the GP has drained it (native_gx.cpp)
+GXEnableBreakPt      the GX library: the command processor's FIFO breakpoint on (named by what it does: tools/sdk_libs.py _breakpoints; native_gx.cpp)
+GXDisableBreakPt     the GX library: the FIFO breakpoint off (as above)
 OSGetResetButtonState the OS: whether the reset button counts as pressed (debounce, game-choice timer), which games call every frame or in a loop (runtime/kernel/native_os.cpp)
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp

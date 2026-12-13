@@ -209,5 +209,44 @@ class PeTokenTest(unittest.TestCase):
 
 
 
+
+class BreakPointTest(unittest.TestCase):
+    """GXEnableBreakPt / GXDisableBreakPt named by what they do (_breakpoints): Call of Duty's."""
+    DIS_INTS = 0x801824A4
+    ENABLE = (0x801A17E8, [0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x4BFE0CA5,
+                           0x7C7F1B78, 0x48000131, 0x806DAA8C, 0x57C084BE, 0xB3C3003C, 0x38600001, 0x808DAA8C,
+                           0xB004003E, 0x808DBF00, 0x80040008, 0x50600FBC, 0x90040008, 0x80040008, 0x50602EB4,
+                           0x90040008, 0x80040008, 0x806DAA8C, 0xB0030002, 0x93CDAA64, 0x480000C5, 0x7FE3FB78,
+                           0x4BFE0C75, 0x8001001C, 0x83E10014, 0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020])
+    DISABLE = (0x801A1874, [0x7C0802A6, 0x90010004, 0x9421FFF8, 0x4BFE0C25, 0x808DBF00, 0x38A00000, 0x80040008,
+                            0x50A00FBC, 0x90040008, 0x80040008, 0x50A02EB4, 0x90040008, 0x80040008, 0x808DAA8C,
+                            0xB0040002, 0x90ADAA64, 0x4BFE0C19, 0x8001000C, 0x38210008, 0x7C0803A6, 0x4E800020])
+
+    def game(self, funcs):
+        g = fake_game(funcs)
+        code = dict(funcs)
+        g.words = lambda start: code[start]
+        return g
+
+    def test_named(self):
+        g = self.game([self.ENABLE, self.DISABLE])
+        self.assertEqual(sdk_libs._breakpoints(g, {self.DIS_INTS: 'OSDisableInterrupts'}),
+                         {0x801A17E8: 'GXEnableBreakPt', 0x801A1874: 'GXDisableBreakPt'})
+
+    def test_needs_interrupts_off(self):
+        # without OSDisableInterrupts named, nothing is
+        g = self.game([self.ENABLE, self.DISABLE])
+        self.assertEqual(sdk_libs._breakpoints(g, {}), {})
+
+    def test_other_word_not_disable(self):
+        # a function that stores to another small-data word is not the disable
+        words = list(self.DISABLE[1])
+        words[15] = 0x90ADAA68   # (stw r5,-21912(r13))
+        g = self.game([self.ENABLE, (self.DISABLE[0], words)])
+        self.assertEqual(sdk_libs._breakpoints(g, {self.DIS_INTS: 'OSDisableInterrupts'}),
+                         {0x801A17E8: 'GXEnableBreakPt'})
+
+
+
 if __name__ == '__main__':
     unittest.main()

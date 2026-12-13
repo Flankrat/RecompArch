@@ -186,3 +186,100 @@ PPC_OVERRIDE(GXGetFifoPtrs)
     Write32((uint32_t)ctx.r[4], Read32(fifo + 0x14));
     Write32((uint32_t)ctx.r[5], Read32(fifo + 0x18));
 }
+
+// ---- GXEnableBreakPt(void* bp) / GXDisableBreakPt(void): the command processor's FIFO
+// breakpoint, which games with a frame queue in their FIFO move every frame (Excite Truck
+// wrote the CP's control register some 32,000 times in a 45 s boot through them, Star Fox
+// Adventures and Rebel Strike thousands). Their code differs by SDK build (helpers for the
+// FIFO read enable or not, __GXData from r13 or r2), so they are named by what they do
+// (tools/sdk_libs.py _breakpoints) and done here by what they do, as the SDK's GXFifo.c:
+// enable: GP reads off; the breakpoint registers (CP 0x3C/0x3E) = bp; breakpoint and its
+// interrupt on (control bits 1 and 5); __GXCurrentBP = bp; GP reads on. Disable: those two
+// bits off, __GXCurrentBP = 0. __GXData->cpEnable (+8), the control register's shadow, is
+// kept. What they keep where is read from the game's code: __GXData's word (the lwz rX,d(r13
+// or r2) whose rX is then read at +8) and __GXCurrentBP (the one stw rY,d(r13)).
+namespace {
+struct BreakPtVars
+{
+    bool scanned = false, ok = false;
+    int dataBase = 13;      // the register __GXData's word is addressed from (r13 or r2)
+    int32_t dataPtr = 0;    // its offset
+    int32_t current = 0;    // __GXCurrentBP's offset from r13
+};
+BreakPtVars s_bpEnable, s_bpDisable;
+
+void ScanBreakPt(BreakPtVars& v, uint32_t f, const char* name)
+{
+    v.scanned = true;
+    int found = 0, stores = 0;
+    int reg[32] = {};          // (rX loaded from small data: 1 + its index in dataOff)
+    int32_t dataOff[32] = {};
+    int dataBase[32] = {};
+    for (uint32_t a = f; a < f + 4 * 64; a += 4)
+    {
+        const uint32_t w = Read32(a);
+        if (w == 0x4E800020) break;
+        const uint32_t op = w >> 26, rd = (w >> 21) & 31, ra = (w >> 16) & 31;
+        const int16_t d = (int16_t)(w & 0xFFFF);
+        if (op == 32 && (ra == 13 || ra == 2))   // lwz rD,d(r13|r2)
+        {
+            reg[rd] = 1;
+            dataOff[rd] = d;
+            dataBase[rd] = (int)ra;
+            continue;
+        }
+        if ((op == 32 || op == 33) && d == 8 && reg[ra] && !found)   // lwz/lwzu rD,8(rX): __GXData->cpEnable
+        {
+            v.dataBase = dataBase[ra];
+            v.dataPtr = dataOff[ra];
+            found = 1;
+        }
+        if (op == 36 && ra == 13)   // stw rY,d(r13): __GXCurrentBP
+        {
+            v.current = d;
+            stores++;
+        }
+        if (op == 32 || op == 33 || op == 14 || op == 31) reg[rd] = 0;   // (rD overwritten)
+    }
+    v.ok = found && stores == 1;
+    LOG_INFO("native GX: {} {}", name, v.ok ? "natively" : "stays the game's (its variables not found)");
+}
+
+uint32_t GXData(PPCContext& ctx, const BreakPtVars& v) { return Read32((uint32_t)ctx.r[v.dataBase] + v.dataPtr); }
+} // namespace
+
+PPC_OVERRIDE(GXEnableBreakPt)
+{
+    if (!s_bpEnable.scanned) ScanBreakPt(s_bpEnable, GameAddr(GA::GXEnableBreakPt), "GXEnableBreakPt");
+    if (!s_bpEnable.ok)
+    {
+        PPC_ORIGINAL(GXEnableBreakPt);
+        return;
+    }
+    const uint32_t bp = (uint32_t)ctx.r[3], gd = GXData(ctx, s_bpEnable);
+    uint32_t en = Read32(gd + 8) & ~1u;   // (GP reads off while it moves)
+    CP_Write16(0x02, (uint16_t)en);
+    CP_Write16(0x3C, (uint16_t)bp);
+    CP_Write16(0x3E, (uint16_t)((bp >> 16) & 0x3FFF));
+    en |= 0x22;                            // (breakpoint and its interrupt on)
+    CP_Write16(0x02, (uint16_t)en);
+    Write32((uint32_t)ctx.r[13] + s_bpEnable.current, bp);
+    en |= 1;                               // (GP reads on again)
+    CP_Write16(0x02, (uint16_t)en);
+    Write32(gd + 8, en);
+}
+
+PPC_OVERRIDE(GXDisableBreakPt)
+{
+    if (!s_bpDisable.scanned) ScanBreakPt(s_bpDisable, GameAddr(GA::GXDisableBreakPt), "GXDisableBreakPt");
+    if (!s_bpDisable.ok)
+    {
+        PPC_ORIGINAL(GXDisableBreakPt);
+        return;
+    }
+    const uint32_t gd = GXData(ctx, s_bpDisable);
+    const uint32_t en = Read32(gd + 8) & ~0x22u;
+    Write32(gd + 8, en);
+    CP_Write16(0x02, (uint16_t)en);
+    Write32((uint32_t)ctx.r[13] + s_bpDisable.current, 0);
+}
