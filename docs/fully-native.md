@@ -512,8 +512,14 @@ Plan:
       20.5 million to 13,700; pixel engine reads in TTYD 31 million to 9,500. Test aid:
       `RECOMP_TRACE_REG=<address>` / `RECOMP_TRACE_REGPAGE=<address >> 12>` (hw/mmio.cpp) logs
       which game code reads or writes a register (or a 4 KB page of them) and how often.
-      Next: `GXGetFifoPtrs` (Timesplitters polls it), the draw-done and token interrupt
-      handlers, `GXDrawDone` / `GXWaitDrawDone`.
+      `GXGetFifoPtrs` (a FIFO's read and write pointers, which Spider-Man 2, Timesplitters and
+      Star Fox Adventures poll until the GPU has drained it) the same way: checked word for word
+      against the SDK's code (the same in every game seen but for four small-data offsets) and
+      kept the game's own otherwise. Command processor reads in a 45 s boot with it: Spider-Man 2
+      about 462,000 to 1,840, Timesplitters 3.2 million to 2,086, Call of Duty 2 13,700 to 749.
+      Next: the draw-done and token interrupt handlers, `GXDrawDone` / `GXWaitDrawDone`, Star
+      Fox Adventures' command processor interrupt handler (about 2.3 million reads: its
+      overflow interrupt), `__GXSaveFifo` (Excite Truck).
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
