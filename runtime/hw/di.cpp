@@ -13,6 +13,8 @@
 #include "../ios/disc.h"
 #include "../kernel/memory.h"
 #include "../kernel/scheduler.h"
+#include "../kernel/threads.h"
+#include "../platform/platform.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -133,9 +135,41 @@ void UpdateInterrupt()
     PI_SetInterrupt(INT_CAUSE_DI, any);
 }
 
+// The guest thread that started the command (its OSThread = its OSContext), the time it had
+// run its own code then (Threads_RunNs) and the host clock then (ms)
+static uint32_t s_cmdThread = 0;
+static uint64_t s_cmdRunNs = 0;
+static uint64_t s_cmdTickMs = 0;
+
 // the transfer is over: the drive raises transfer complete
 void DoneEvent(uint64_t, int64_t)
 {
+    // Not before the guest thread that started the command has run on a little (20 us of its
+    // own code, interrupt handlers not counted) while it can run (ready or running), unless the
+    // game is idle or 50 ms went by. The drive's time is the PC's clock, which goes on while
+    // that thread doesn't run its code: handlers running (the audio interrupt mixing a frame,
+    // the graphics ones waiting for the GPU; a handler's own interrupt checks run events), the
+    // PC busy with something else, another guest thread first. The completion of a read was
+    // then raised and taken on the way back to the code that had just started it. Call of Duty
+    // 2: Big Red One's movie player marks a disc read as under way only after DVDReadAsyncPrio
+    // returns (state 1; the read's callback only moves state 1 on to 2), so that completion was
+    // lost and the game waited for it forever at its intro movies (about 1 boot in 3). On a
+    // console the drive takes milliseconds, a lot longer than those few instructions. A thread
+    // that waits for its read (OSSleepThread: state 4) gets it at once.
+    bool hold = false;
+    if (s_cmdThread && !Sched_InIdleWait() && Platform_TickMs() - s_cmdTickMs < 50)
+    {
+        const uint16_t state = Read16(s_cmdThread + 0x2C8);   // (OSThread state: 1 ready, 2 running)
+        const uint64_t ran = Threads_RunNs(s_cmdThread);
+        hold = (state == 1 || state == 2) && ran != ~0ull && ran - s_cmdRunNs < 20000;
+    }
+    static const bool logDi = getenv("RECOMP_DI_LOG") != nullptr;
+    if (logDi && hold) LOG_INFO("DI: completion held (thread {:08x} ran {} ns of its own code)", s_cmdThread, Threads_RunNs(s_cmdThread) - s_cmdRunNs);
+    if (hold)
+    {
+        Sched_ScheduleIn(s_evtDone, TB_FREQ / 50000);   // (20 us later)
+        return;
+    }
     s_cr &= ~CR_TSTART;
     s_sr |= SR_TCINT;
     UpdateInterrupt();
@@ -310,7 +344,13 @@ void DI_Write32(uint32_t off, uint32_t v)
     case 0x18: s_len = v & 0x03FFFFE0; break;
     case 0x1C:
         s_cr = v;
-        if (v & CR_TSTART) Sched_ScheduleIn(s_evtDone, RunCommand());
+        if (v & CR_TSTART)
+        {
+            s_cmdThread = Read32(0x800000E4);   // (OS current thread)
+            s_cmdRunNs = s_cmdThread ? Threads_RunNs(s_cmdThread) : 0;
+            s_cmdTickMs = Platform_TickMs();
+            Sched_ScheduleIn(s_evtDone, RunCommand());
+        }
         break;
     case 0x20: s_imm = v; break;
     default: break;

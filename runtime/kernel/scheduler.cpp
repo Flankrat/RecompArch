@@ -136,8 +136,12 @@ void Sched_WakeIdle()
 static constexpr uint64_t SKIP_MAX_US = 1000, AHEAD_MAX_US = 4000;
 static const bool s_idleSkip = !getenv("RECOMP_NO_IDLE_SKIP");
 
+static bool s_inIdleWait = false;
+bool Sched_InIdleWait() { return s_inIdleWait; }
+
 void Sched_IdleWait()
 {
+    struct InIdle { InIdle() { s_inIdleWait = true; } ~InIdle() { s_inIdleWait = false; } } inIdle;
     // Run anything already due; otherwise sleep until the timer thread or a
     // hardware completion signals us.
     for (int spins = 0; spins < 1000; spins++)

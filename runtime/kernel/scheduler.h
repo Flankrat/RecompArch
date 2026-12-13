@@ -22,6 +22,9 @@ void Sched_RunDue(uint64_t upTo = ~0ull);
 void Sched_Init();
 void Sched_Kick();
 void Sched_IdleWait();
+// True while the game thread waits in Sched_IdleWait (nothing of its own to run): events that
+// wait for the game to have run a little (hw/di.cpp) go ahead then
+bool Sched_InIdleWait();
 void Sched_WakeIdle();
 // Runs fn on the game thread at the start of every Sched_RunDue (I/O completions).
 void Sched_AddPollHook(void (*fn)());

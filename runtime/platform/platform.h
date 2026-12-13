@@ -112,6 +112,9 @@ std::string Platform_Utf8(const wchar_t* s);
 uint64_t Platform_TickMs();          // milliseconds since some point (GetTickCount64)
 uint64_t Platform_PerfCounter();     // high-resolution counter
 uint64_t Platform_PerfFrequency();   // its ticks per second
+// The calling thread's own CPU time so far, in ns (on Windows its cycles at 3 GHz, an estimate).
+// It stands still while the thread waits or the system runs something else (kernel/threads.cpp)
+uint64_t Platform_ThreadCpuNs();
 void Platform_SleepMs(uint32_t ms);
 
 // ---------------------------------------------------------------- threads

@@ -20,11 +20,21 @@ struct GuestThread
     uint32_t irqVecRet[8] = {};  // a game's own vector: the address its rfi returns to (else 0)
     bool dead = false;
     char name[32] = {};
+    // Threads_RunNs: the host CPU time this thread has run (runNs, up to runSince while it
+    // runs), the part of it in interrupt checks (checkNs), and while one runs, the nesting
+    // depth and runNs when the outermost began
+    uint64_t runNs = 0, runSince = 0, checkNs = 0, checkStart = 0;
+    int checkDepth = 0;
 };
 
 extern GuestThread* g_curThread;
 
 void Threads_Init();
+// The host CPU time (ns) the guest thread with this OSContext has spent running its own code:
+// not while it waits or another thread runs, nor in interrupt checks (ppc_check_irq: the
+// handlers). ~0 for an unknown or finished thread. hw/di.cpp: a disc read completes only after
+// the thread that started it has run on a little
+uint64_t Threads_RunNs(uint32_t osContext);
 [[noreturn]] void Threads_RunMain(uint32_t entry);
 
 // Exceptions

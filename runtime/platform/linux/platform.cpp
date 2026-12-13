@@ -514,6 +514,12 @@ static uint64_t NowNs()
 
 uint64_t Platform_TickMs() { return NowNs() / 1000000; }
 uint64_t Platform_PerfCounter() { return NowNs(); }
+uint64_t Platform_ThreadCpuNs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 uint64_t Platform_PerfFrequency() { return 1000000000ull; }
 
 void Platform_SleepMs(uint32_t ms)

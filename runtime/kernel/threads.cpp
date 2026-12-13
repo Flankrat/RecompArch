@@ -8,6 +8,7 @@
 #include "../log.h"
 #include "../game_addrs.h"
 #include "../platform/fiber.h"
+#include "../platform/platform.h"
 
 #include <algorithm>
 #include <atomic>
@@ -27,10 +28,26 @@ static constexpr uint32_t ADDR_OS_CURRENT_THREAD = 0x800000E4;
 // two runs only when neither switched threads or took an exception (the other threads' work
 // in between would differ between the runs for no fault of the code).
 uint64_t g_guestEvents = 0;
+// The guest thread that runs (since its runSince): the CPU time goes to it (RawRunNs). A
+// switch is to g_curThread: SwitchTo sets it first, and the other fiber switches go on with
+// the same guest thread on another stack
+static GuestThread* s_running = nullptr;
 static void SwitchFiber(void* to)
 {
     g_guestEvents++;
+    if (s_running != g_curThread)
+    {
+        const uint64_t now = Platform_ThreadCpuNs();
+        if (s_running) s_running->runNs += now - s_running->runSince;
+        s_running = g_curThread;
+        if (s_running) s_running->runSince = now;
+    }
     Fiber_Switch(to);
+}
+// t's CPU time so far, interrupt checks included
+static uint64_t RawRunNs(const GuestThread* t)
+{
+    return t->runNs + (t == s_running ? Platform_ThreadCpuNs() - t->runSince : 0);
 }
 static constexpr uint32_t ADDR_OS_CURRENT_CONTEXT = 0x800000D4;
 
@@ -1082,6 +1099,15 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
     // its intro movies)
     const uint64_t entryTb = Timebase_Now();
     g_lastIrqCheckTb.store(entryTb, std::memory_order_relaxed);
+    // (this thread's time in its outermost check is not its own code's: Threads_RunNs. Per
+    // thread, as a handler can switch threads, and the one switched to returns from a check
+    // of its own; RawRunNs only counts the time the thread's own fiber ran)
+    struct CheckScope
+    {
+        GuestThread* t;
+        CheckScope(GuestThread* th) : t(th) { if (t && t->checkDepth++ == 0) t->checkStart = RawRunNs(t); }
+        ~CheckScope() { if (t && --t->checkDepth == 0) t->checkNs += RawRunNs(t) - t->checkStart; }
+    } checkScope(g_curThread);
     Cpu_PauseIfRequested();
     uint32_t taken = 0;   // interrupts delivered in this call: a stuck one shows as a storm
     bool delivered = false;   // an exception was taken in this call (the idle loop below)
@@ -1176,12 +1202,26 @@ void Irq_Update()
     }
 }
 
+uint64_t Threads_RunNs(uint32_t osContext)
+{
+    auto it = s_byContext.find(osContext);
+    // (a thread that never saved its context, such as a GameCube game's main thread, is not
+    // bound to one: when it is the guest's current thread, it is the one running)
+    const GuestThread* t = it != s_byContext.end() ? it->second
+                         : osContext && Read32(ADDR_OS_CURRENT_THREAD) == osContext ? g_curThread : nullptr;
+    if (!t || t->dead || !t->fiber) return ~0ull;
+    const uint64_t raw = RawRunNs(t);
+    return raw - t->checkNs - (t->checkDepth > 0 ? raw - t->checkStart : 0);
+}
+
 // ------------------------------------------------------------- boot
 void Threads_Init()
 {
     s_mainThread.fiber = s_mainHostFiber = Fiber_FromThread();
     strcpy_s(s_mainThread.name, "main");
     g_curThread = &s_mainThread;
+    s_running = &s_mainThread;   // (it runs first)
+    s_mainThread.runSince = Platform_ThreadCpuNs();
 }
 
 void Threads_RunMain(uint32_t entry)

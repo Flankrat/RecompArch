@@ -529,6 +529,13 @@ std::string Platform_Utf8(const wchar_t* s)
 // ---------------------------------------------------------------- time
 uint64_t Platform_TickMs() { return GetTickCount64(); }
 
+uint64_t Platform_ThreadCpuNs()
+{
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);   // (precise, unlike GetThreadTimes' scheduler ticks)
+    return cycles / 3;
+}
+
 uint64_t Platform_PerfCounter()
 {
     LARGE_INTEGER q;
