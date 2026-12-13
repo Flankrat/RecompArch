@@ -21,6 +21,7 @@
 #include "../cpu/cpu.h"
 #include "../log.h"
 
+#include <algorithm>
 #include <iterator>
 #include <mutex>
 
@@ -32,6 +33,14 @@ namespace {
 // A call this soon after the last one is a polling loop's next turn (40 us: a loop's turn is
 // well under that; a game checking once per frame or per draw is far apart)
 uint64_t PollTicks() { return TB_FREQ / 25000; }
+
+// Whether a guest address is reached without the MMU (the BAT-mapped areas: 0x8..., 0x9...,
+// 0xC..., 0xD...). The games that page memory (Rogue Leader, Rebel Strike: tools/recomp.py
+// needs_mmu) pass pointers into their virtual memory too, which only their generated code
+// translates (ppc_mmu_ea, possibly through their own page-fault handler): a call with such a
+// pointer runs the game's own function instead (Rogue Leader froze, its FIFO object at
+// 7FE05D38 read as zeros here).
+bool Direct(uint32_t a) { const uint32_t top = a >> 28; return top == 0x8 || top == 0x9 || top == 0xC || top == 0xD; }
 
 // CP status (0xCC000000): bit 0 over the high watermark, 1 under the low one, 2 read idle,
 // 3 command idle, 4 a breakpoint hit
@@ -79,7 +88,7 @@ static void ScanGetGPStatus(uint32_t f)
 PPC_OVERRIDE(GXGetGPStatus)
 {
     if (!s_shadow.scanned) ScanGetGPStatus(GameAddr(GA::GXGetGPStatus));
-    if (!s_shadow.ok)
+    if (!s_shadow.ok || !Direct((uint32_t)ctx.r[3]) || !Direct((uint32_t)ctx.r[7]))
     {
         PPC_ORIGINAL(GXGetGPStatus);
         return;
@@ -159,7 +168,7 @@ void ScanGetFifoPtrs(uint32_t f)
 PPC_OVERRIDE(GXGetFifoPtrs)
 {
     if (!s_fifoPtrs.scanned) ScanGetFifoPtrs(GameAddr(GA::GXGetFifoPtrs));
-    if (!s_fifoPtrs.ok)
+    if (!s_fifoPtrs.ok || !Direct((uint32_t)ctx.r[3]) || !Direct((uint32_t)ctx.r[4]) || !Direct((uint32_t)ctx.r[5]))
     {
         PPC_ORIGINAL(GXGetFifoPtrs);
         return;
@@ -324,10 +333,25 @@ const uint32_t kSetGPFifoXD[] = {
     0x38800001, 0x80050008, 0x80AD0000, 0xB0050002, 0x48000001, 0x48000001, 0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014,
     0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020 };
 
-bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n)
+// Whether the code at f is shape (small-data offsets from r13/r2 and bl targets masked). The
+// older SDK builds differ from the later ones in two ways that don't change what the code does:
+// PPCSync inlined as a sync where the later ones call it (syncAt: that word may be either), and
+// the last three words (lwz r0 / addi r1 / mtlr) in either order.
+bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~size_t(0))
 {
+    // (the epilogue's three words, as a set)
+    if (n >= 4)
+    {
+        uint32_t want[3] = { shape[n - 4], shape[n - 3], shape[n - 2] }, have[3];
+        for (int k = 0; k < 3; k++) have[k] = Read32(f + 4 * (uint32_t)(n - 4 + k));
+        std::sort(want, want + 3);
+        std::sort(have, have + 3);
+        if (!std::equal(want, want + 3, have)) return false;
+    }
     for (size_t i = 0; i < n; i++)
     {
+        if (n >= 4 && i >= n - 4 && i < n - 1) continue;
+        if (i == syncAt && Read32(f + 4 * (uint32_t)i) == 0x7C0004AC) continue;   // (sync)
         const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;
         const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
@@ -358,7 +382,7 @@ void ScanSetGPFifo(uint32_t f)
 {
     s_gpf.scanned = true;
     s_gpf.xd = SameGxCode(f, kSetGPFifoXD, std::size(kSetGPFifoXD));
-    if (!s_gpf.xd && !SameGxCode(f, kSetGPFifo, std::size(kSetGPFifo)))
+    if (!s_gpf.xd && !SameGxCode(f, kSetGPFifo, std::size(kSetGPFifo), 62))
     {
         LOG_INFO("native GX: GXSetGPFifo stays the game's (not the GameCube SDK's)");
         return;
@@ -384,7 +408,7 @@ void ScanSetGPFifo(uint32_t f)
 PPC_OVERRIDE(GXSetGPFifo)
 {
     if (!s_gpf.scanned) ScanSetGPFifo(GameAddr(GA::GXSetGPFifo));
-    if (!s_gpf.ok)
+    if (!s_gpf.ok || !Direct((uint32_t)ctx.r[3]))
     {
         PPC_ORIGINAL(GXSetGPFifo);
         return;
@@ -436,8 +460,8 @@ PPC_OVERRIDE(GXSetGPFifo)
 // Pokemon XD calls it with GXSetGPFifo for each display list (some 20,000 control register writes
 // in 45 s through the game's code). Checked word for word (the build in 13 games: Batman Begins,
 // Call of Duty 1 and 2, Chibi-Robo, NFS Most Wanted, Pokemon XD, Sonic Heroes, Spider-Man 2, Rebel
-// Strike, TTYD, Timesplitters, TMNT 2 and 3); GPFifo at word 7, CPUFifo at 9, CPGPLinked at 31,
-// __GXData from the first helper it calls (word 32).
+// Strike, TTYD, Timesplitters, TMNT 2 and 3) and the older one (kSetCPUFifoOld); GPFifo at word 7,
+// CPUFifo at 9, CPGPLinked at 31 (28), __GXData from the first helper it calls (word 32, 29).
 namespace {
 const uint32_t kSetCPUFifo[] = {
     0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x48000001, 0x800D0000, 0x3BE30000, 0x93CD0000,
@@ -448,9 +472,20 @@ const uint32_t kSetCPUFifo[] = {
     0x38A00000, 0x806D0000, 0x38000000, 0x548400BE, 0x9083000C, 0x809E0004, 0x806D0000, 0x548400BE, 0x90830010, 0x809E0018,
     0x806D0000, 0x508501B4, 0x38850000, 0x5004D14A, 0x90830014, 0x48000001, 0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014,
     0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020 };
+// The older GameCube SDK's (Star Fox Adventures, Pikmin, ...): the write pointer masked with two
+// rlwinm (& 0x3FFFFFE0, bit 26 clear: the same register value for a physical address), PPCSync as
+// a sync; GPFifo 7, CPUFifo 9, CPGPLinked 28, its first helper call at 29
+const uint32_t kSetCPUFifoOld[] = {
+    0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x7C7E1B78, 0x48000001, 0x800D0000, 0x3BE30000, 0x93CD0000,
+    0x7C1E0040, 0x40820064, 0x80BE0000, 0x38000001, 0x808D0000, 0x38600001, 0x54A500BE, 0x90A4000C, 0x38800001, 0x80DE0004,
+    0x80AD0000, 0x54C600BE, 0x90C50010, 0x80DE0018, 0x80AD0000, 0x54C600B4, 0x54C60188, 0x90C50014, 0x980D0000, 0x48000001,
+    0x38600001, 0x38800000, 0x48000001, 0x38600001, 0x48000001, 0x48000060, 0x880D0000, 0x28000000, 0x41820014, 0x38600000,
+    0x48000001, 0x38000000, 0x980D0000, 0x38600000, 0x38800000, 0x48000001, 0x801E0000, 0x806D0000, 0x540000BE, 0x9003000C,
+    0x801E0004, 0x806D0000, 0x540000BE, 0x90030010, 0x801E0018, 0x806D0000, 0x540000B4, 0x54000188, 0x90030014, 0x7C0004AC,
+    0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014, 0x83C10010, 0x7C0803A6, 0x38210018, 0x4E800020 };
 struct
 {
-    bool scanned = false, ok = false;
+    bool scanned = false, ok = false, old = false;
     int dataBase = 13;
     int32_t dataPtr = 0, gpFifo = 0, cpuFifo = 0, linked = 0;
 } s_cpf;
@@ -458,15 +493,16 @@ struct
 void ScanSetCPUFifo(uint32_t f)
 {
     s_cpf.scanned = true;
-    if (!SameGxCode(f, kSetCPUFifo, std::size(kSetCPUFifo)))
+    s_cpf.old = SameGxCode(f, kSetCPUFifoOld, std::size(kSetCPUFifoOld));
+    if (!s_cpf.old && !SameGxCode(f, kSetCPUFifo, std::size(kSetCPUFifo)))
     {
         LOG_INFO("native GX: GXSetCPUFifo stays the game's (not the GameCube SDK's)");
         return;
     }
     s_cpf.gpFifo = Sda(f + 4 * 7);
     s_cpf.cpuFifo = Sda(f + 4 * 9);
-    s_cpf.linked = Sda(f + 4 * 31);
-    const uint32_t w = Read32(BranchTarget(f + 4 * 32));   // (__GXWriteFifoIntReset's lwz rX,__GXData)
+    s_cpf.linked = Sda(f + 4 * (s_cpf.old ? 28 : 31));
+    const uint32_t w = Read32(BranchTarget(f + 4 * (s_cpf.old ? 29 : 32)));   // (__GXWriteFifoIntReset's lwz rX,__GXData)
     if (w >> 26 != 32 || (((w >> 16) & 31) != 13 && ((w >> 16) & 31) != 2))
     {
         LOG_INFO("native GX: GXSetCPUFifo stays the game's (__GXData not found)");
@@ -482,7 +518,7 @@ void ScanSetCPUFifo(uint32_t f)
 PPC_OVERRIDE(GXSetCPUFifo)
 {
     if (!s_cpf.scanned) ScanSetCPUFifo(GameAddr(GA::GXSetCPUFifo));
-    if (!s_cpf.ok)
+    if (!s_cpf.ok || !Direct((uint32_t)ctx.r[3]))
     {
         PPC_ORIGINAL(GXSetCPUFifo);
         return;
@@ -494,7 +530,7 @@ PPC_OVERRIDE(GXSetCPUFifo)
     auto piRegs = [&] {
         PI_Write32(0x0C, Read32(fifo) & 0x3FFFFFFF);            // (base)
         PI_Write32(0x10, Read32(fifo + 4) & 0x3FFFFFFF);        // (end)
-        PI_Write32(0x14, Read32(fifo + 0x18) & 0x03FFFFE0);     // (write pointer, its wrap bit clear)
+        PI_Write32(0x14, Read32(fifo + 0x18) & (s_cpf.old ? 0x3BFFFFE0u : 0x03FFFFE0u));   // (write pointer, its wrap bit clear)
     };
     Write32(r13 + s_cpf.cpuFifo, fifo);
     if (fifo == Read32(r13 + s_cpf.gpFifo))
