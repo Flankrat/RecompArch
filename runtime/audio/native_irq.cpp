@@ -454,7 +454,8 @@ void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token
 // frame queues' pacing). Games with a frame queue take it every frame or more (Pokemon XD some
 // 8,000 times in 45 s, Timesplitters some 2,000), each reading the CP's status and writing its
 // control register through the game's code. The GameCube SDK's later build (Chibi-Robo, Pokemon
-// XD, Sonic Heroes, TTYD, Timesplitters, TMNT 2 and 3) and the older one (kCPHandlerOld), checked
+// XD, Sonic Heroes, TTYD, Timesplitters, TMNT 2 and 3), the older one (kCPHandlerOld) and the Wii's
+// (kCPHandlerWii), checked
 // word for word; the later build's variables at
 // the words that use them: __GXData (6), __GXCurrentThread (15), OSResumeThread (16),
 // GXOverflowSuspendInProgress (18), __GXOverflowCount (32), OSSuspendThread (44), BreakPointCB
@@ -483,6 +484,21 @@ const uint32_t kCPHandlerOld[] = {
     0x41820060, 0x8003000C, 0x5400E7FF, 0x41820054, 0x548006F2, 0x90050000, 0x808D0000, 0x806D0000, 0x80040008, 0xB0030002,
     0x800D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6, 0x4E800021,
     0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+// The Wii SDK's (Black Knight, Brawl, DKC Returns, Excite Truck, Mario Kart Wii, Metroid Prime
+// Trilogy, Super Paper Mario, Zero Gravity): the helpers inlined, __GXData kept in r31 (word 4,
+// from r2); thread 16, OSResumeThread 17, GXOverflowSuspendInProgress 20, __GXOverflowCount 38,
+// OSSuspendThread 57, BreakPointCB 68, context calls 72 and 74
+const uint32_t kCPHandlerWii[] = {
+    0x9421FD20, 0x7C0802A6, 0x900102E4, 0x93E102DC, 0x83E20000, 0x93C102D8, 0x7C9E2378, 0x806D0000, 0xA0030000, 0x901F000C,
+    0x801F0008, 0x5400EFFF, 0x41820050, 0x801F000C, 0x5400FFFF, 0x41820044, 0x806D0000, 0x48000001, 0x38000000, 0x80620000,
+    0x900D0000, 0x80030010, 0x60000003, 0x90030010, 0x806D0000, 0xB0030004, 0x801F0008, 0x60000004, 0x54000776, 0x901F0008,
+    0x806D0000, 0xB0030002, 0x801F0008, 0x5400F7FF, 0x41820060, 0x801F000C, 0x540007FF, 0x41820054, 0x806D0000, 0x38000001,
+    0x80A20000, 0x38630001, 0x906D0000, 0x807F0008, 0x546407B8, 0x60840008, 0x909F0008, 0x806D0000, 0xB0830002, 0x80650010,
+    0x60630001, 0x546407FA, 0x90850010, 0x806D0000, 0xB0830004, 0x900D0000, 0x806D0000, 0x48000001, 0x807F0008, 0x5460DFFF,
+    0x41820058, 0x801F000C, 0x5400E7FF, 0x4182004C, 0x546006F2, 0x901F0008, 0x806D0000, 0xB0030002, 0x800D0000, 0x2C000000,
+    0x41820030, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7D8903A6, 0x4E800421, 0x38610008, 0x48000001,
+    0x7FC3F378, 0x48000001, 0x800102E4, 0x83E102DC, 0x83C102D8, 0x7C0803A6, 0x382102E0, 0x4E800020 };
+
 
 
 struct CpHandler
@@ -504,7 +520,21 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
         v = CpHandler{};
         auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
         const bool later = SameCode2(handler, kCPHandler, std::size(kCPHandler));
-        if (later || SameCode2(handler, kCPHandlerOld, std::size(kCPHandlerOld)))
+        if (SameCode2(handler, kCPHandlerWii, std::size(kCPHandlerWii)))
+        {
+            v.gxBase = 2;
+            v.gxData = sda(4);
+            v.thread = sda(16);
+            v.resume = BlTarget(handler + 4 * 17);
+            v.suspending = sda(20);
+            v.overflows = sda(38);
+            v.suspend = BlTarget(handler + 4 * 57);
+            v.bpCallback = sda(68);
+            v.clearCtx = BlTarget(handler + 4 * 72);
+            v.setCtx = BlTarget(handler + 4 * 74);
+            v.ok = v.resume && v.suspend && v.clearCtx && v.setCtx;
+        }
+        else if (later || SameCode2(handler, kCPHandlerOld, std::size(kCPHandlerOld)))
         {
             const uint32_t k = later ? 0 : 1, kb = later ? 0 : 2;   // (the older build's words one / two on)
             v.gxBase = later ? 2 : 13;

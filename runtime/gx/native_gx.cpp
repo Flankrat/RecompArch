@@ -554,3 +554,100 @@ PPC_OVERRIDE(GXSetCPUFifo)
         piRegs();
     }
 }
+
+// ---- __GXSaveFifo(void), the Wii SDK's (GXFifo.c): brings the CPU's and the GP's FIFO objects
+// up to date from the hardware: the CPU's write pointer and wrap flag from the PI (0x14), the
+// GP's read pointer and read/write distance from the CP (0x38/0x3A, 0x30/0x32); then if linked,
+// each takes the other's half, else the CPU's distance = write - read (+ size if negative).
+// GXGetCPUFifo / GXGetGPFifo call it: Excite Truck every frame (some 8,000 reads of each of the
+// four CP registers in 45 s). The same in Black Knight, Brawl, DKC Returns, Excite Truck, Mario
+// Kart Wii, Metroid Prime Trilogy and Super Paper Mario but for its small-data flags (CPUFifoReady
+// word 4, GPFifoReady 16, CPGPLinked 31) and the two FIFO objects' addresses (lis/addi at words
+// 8-9: the CPU's, 20-21: the GP's), masked in the check and read from the code.
+namespace {
+const uint32_t kSaveFifoWii[] = {
+    0x9421FFF0, 0x7C0802A6, 0x90010014, 0x48000001, 0x88CD0000, 0x2C060000, 0x41820028, 0x80AD0000, 0x3C800000, 0x38840000,
+    0x80050014, 0x540500F4, 0x54001FFE, 0x3CA58000, 0x98040020, 0x90A40018, 0x880D0000, 0x2C000000, 0x41820034, 0x80ED0000,
+    0x3C800000, 0x38840000, 0xA007003A, 0xA0A70038, 0x5005801E, 0x3C058000, 0x90040014, 0xA0070032, 0xA0A70030, 0x5005801E,
+    0x90A4001C, 0x880D0000, 0x2C000000, 0x41820038, 0x3D000000, 0x3CC00000, 0x39080000, 0x38C60000, 0x80E80014, 0x80A8001C,
+    0x80860018, 0x88060020, 0x90E60014, 0x90A6001C, 0x90880018, 0x98080020, 0x48000034, 0x2C060000, 0x4182002C, 0x3CA00000,
+    0x38A50000, 0x80850014, 0x80050018, 0x7C840051, 0x9085001C, 0x40800010, 0x80050008, 0x7C040214, 0x9005001C, 0x48000001,
+    0x80010014, 0x7C0803A6, 0x38210010, 0x4E800020 };
+constexpr uint32_t kSaveFifoAbs[] = { 8, 9, 20, 21, 34, 35, 36, 37, 49, 50 };   // (the objects' addresses)
+struct
+{
+    bool scanned = false, ok = false;
+    int32_t cpuReady = 0, gpReady = 0, linked = 0;
+    uint32_t cpuObj = 0, gpObj = 0;
+} s_save;
+
+// (an address built by lis at hi and addi at lo)
+uint32_t LisAddi(uint32_t hi, uint32_t lo) { return (Read32(hi) << 16) + (uint32_t)(int32_t)(int16_t)(Read32(lo) & 0xFFFF); }
+
+void ScanSaveFifo(uint32_t f)
+{
+    s_save.scanned = true;
+    for (uint32_t i = 0; i < std::size(kSaveFifoWii); i++)
+    {
+        uint32_t w = Read32(f + 4 * i), want = kSaveFifoWii[i];
+        bool abs = false;
+        for (uint32_t k : kSaveFifoAbs) abs |= k == i;
+        const uint32_t op = want >> 26, ra = (want >> 16) & 31;
+        const uint32_t mask = abs ? 0xFFFF0000 : ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
+                            : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
+        if ((w & mask) != want)
+        {
+            LOG_INFO("native GX: __GXSaveFifo stays the game's (not the Wii SDK's at {:08x})", f + 4 * i);
+            return;
+        }
+    }
+    s_save.cpuReady = Sda(f + 4 * 4);
+    s_save.gpReady = Sda(f + 4 * 16);
+    s_save.linked = Sda(f + 4 * 31);
+    s_save.cpuObj = LisAddi(f + 4 * 8, f + 4 * 9);
+    s_save.gpObj = LisAddi(f + 4 * 20, f + 4 * 21);
+    // (the same objects at the other places: lis r8 / lis r6 / addi r8 / addi r6 at 34-37, the CPU's at 49-50)
+    s_save.ok = LisAddi(f + 4 * 34, f + 4 * 36) == s_save.gpObj && LisAddi(f + 4 * 35, f + 4 * 37) == s_save.cpuObj &&
+                LisAddi(f + 4 * 49, f + 4 * 50) == s_save.cpuObj;
+    LOG_INFO("native GX: __GXSaveFifo {}", s_save.ok ? "natively" : "stays the game's (its objects differ)");
+}
+} // namespace
+
+PPC_OVERRIDE(__GXSaveFifo)
+{
+    if (!s_save.scanned) ScanSaveFifo(GameAddr(GA::__GXSaveFifo));
+    if (!s_save.ok)
+    {
+        PPC_ORIGINAL(__GXSaveFifo);
+        return;
+    }
+    const uint32_t r13 = (uint32_t)ctx.r[13], cpu = s_save.cpuObj, gp = s_save.gpObj;
+    const bool cpuReady = Read8(r13 + s_save.cpuReady) != 0;
+    // GXFifoObj: +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count, +0x20 wrap flag
+    if (cpuReady)
+    {
+        const uint32_t wp = PI_Read32(0x14);
+        Write8(cpu + 0x20, (uint8_t)((wp >> 29) & 1));   // (the wrap bit)
+        Write32(cpu + 0x18, (wp & 0x1FFFFFE0) + 0x80000000u);
+    }
+    if (Read8(r13 + s_save.gpReady))
+    {
+        Write32(gp + 0x14, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);
+        Write32(gp + 0x1C, ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));
+    }
+    if (Read8(r13 + s_save.linked))
+    {
+        const uint32_t rd = Read32(gp + 0x14), count = Read32(gp + 0x1C), wr = Read32(cpu + 0x18);
+        const uint8_t wrap = Read8(cpu + 0x20);
+        Write32(cpu + 0x14, rd);
+        Write32(cpu + 0x1C, count);
+        Write32(gp + 0x18, wr);
+        Write8(gp + 0x20, wrap);
+    }
+    else if (cpuReady)
+    {
+        int32_t count = (int32_t)(Read32(cpu + 0x18) - Read32(cpu + 0x14));
+        if (count < 0) count += (int32_t)Read32(cpu + 8);
+        Write32(cpu + 0x1C, (uint32_t)count);
+    }
+}
