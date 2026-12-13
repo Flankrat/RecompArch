@@ -206,6 +206,7 @@ static int64_t s_releasedMax = -1;  // the furthest such point so far (CP_ArmBre
 // FIFO), -1 if never: the hardware GP's read pointer starts there, so it can't stop at any
 // point before it (CP_ArmBreakpoint)
 static int64_t s_gpFreshFloor = -1;
+static uint32_t s_gpFreshBase = 0, s_gpFreshWptr = 0;   // the FIFO that was set empty there (its base, its write pointer)
 static bool s_cpRptrSet = false;    // the game wrote the GP's read pointer since the last arm
 static bool s_cpRptrWritten = false;   // ... since the GP was last handed a FIFO (FeedGPFifo)
 static void GX_KickGPU();   // the GP may read on: process what it holds (GPU thread section)
@@ -406,8 +407,21 @@ static void CP_ArmBreakpoint()
         // the breakpoint at the last frame end's address from before, now ahead of the write
         // pointer; taken as 145 KB behind it, the GP stopped there for good and the front end
         // froze about half the time
+        // The same holds for the GP's own FIFO worked out from its record, when that FIFO is the
+        // one set empty there: Call of Duty 2 (8023B308) swaps in a FIFO of its own and back,
+        // setting its own again empty, and re-arms the frame-end breakpoint at an address in
+        // it from before. Its record still had the write pointer from before the swap, so the
+        // address mapped to the old frame end, long passed: the GP stopped there for good and
+        // the game waited for the FIFO to drain (8023B370) forever (1 boot in 4-15).
         bool beforeFresh = !gp && s_gpFreshFloor >= 0 && at < s_gpFreshFloor;
-        if (size && (at < 0 || beforeFresh || (behind > size / 2 && !sinceLetGo))) at += size;
+        // (there, from where it was set empty: the address is that far on from its write pointer then)
+        const bool fromFresh = gp && size && s_gpFreshFloor >= 0 && at < s_gpFreshFloor && base == s_gpFreshBase;
+        if (fromFresh)
+        {
+            const uint32_t fw = s_gpFreshWptr & 0x1FFFFFE0;
+            at = s_gpFreshFloor + (int64_t)(brk >= fw ? brk - fw : brk + size - fw);
+        }
+        else if (size && (at < 0 || beforeFresh || (behind > size / 2 && !sinceLetGo))) at += size;
         // Armed again at the address the GP was just let go from: the hardware GP has read
         // on past it by then (it runs on the moment the breakpoint goes off), so it doesn't
         // stop there again. Ours stood still until its thread got to run, and a breakpoint
@@ -632,6 +646,8 @@ void CP_Write16(uint32_t off, uint16_t v)
         {
             s_gpFreshFloor = s_streamW.load() - (int64_t)s_gatherCount;
             BreakEventAdd('F', s_cpFifoBase, s_cpWptr, s_gpFreshFloor);
+            s_gpFreshBase = s_cpFifoBase & 0x1FFFFFE0;
+            s_gpFreshWptr = s_cpWptr;
         }
         break;
     // the SDK writes the low half, then the high half: re-arm once the address is whole
@@ -739,6 +755,8 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
     else if (group >= 0x70 && group <= 0x90) reg = group | (reg & 7);
     GxTimer t(GxStep::CPLoad);
     gxstats::Count(GxCount::CPLoads);
+    // (the matrix index registers end the batch: only when they change, as the XF loads)
+    if (g_gx.cp[reg] == v && reg >= 0x30 && reg < 0x50) return;
     g_gx.cp[reg] = v;
     Render_OnCP(reg);
 }
@@ -750,6 +768,19 @@ static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
 {
     GxTimer t(GxStep::XFLoad);
     gxstats::Count(GxCount::XFLoads);
+    // Only a change ends the batch, as for the indexed loads below: games send an object's
+    // matrices, lights and colour registers before each draw, mostly the same values again
+    // (TTYD's Rogueport: about 5,800 such loads a frame, each one cutting the batch and sending
+    // the transform memory to the GPU again). Same values, same state: nothing to draw
+    // differently, so nothing is flushed or uploaded
+    bool changed = false;
+    for (uint32_t i = 0; i < count && !changed; i++)
+    {
+        uint32_t a = addr + i;
+        uint32_t v = BE32(data + 4 * i);
+        changed = a < 0x1000 ? g_gx.xfmem[a] != v : a < 0x1100 && g_gx.xfregs[a - 0x1000] != v;
+    }
+    if (!changed) return;
     Render_Flush();
     for (uint32_t i = 0; i < count; i++)
     {
@@ -1129,6 +1160,13 @@ static void GpuThread()
     Thread_SetName("GX");
     gxstats::t_gx = true;   // (RECOMP_GX_STATS times this thread's steps)
     { void Crash_SetGxThread(); Crash_SetGxThread(); }
+    // Idle, it spins a moment for the next commands only right after it ran some: a burst of
+    // commands usually comes in pieces. Woken from its sleep with nothing new (the safety
+    // timeout), it goes straight back to sleep. It used to spin again after every 2 ms wake:
+    // in a 30 fps game's idle 25 ms, a dozen spins of 2,000 pauses, so most of the thread's
+    // time on the core was spinning (TTYD's Rogueport: the thread's own code 78% of its busy
+    // samples, its command work 8%). On a phone that core and its power are what's short.
+    bool justWorked = true;
     for (;;)
     {
         gxstats::Tick();
@@ -1146,14 +1184,21 @@ static void GpuThread()
             gxstats::Count(GxCount::Idles);
             if (s_cpuWaiting.load()) s_cpuWake->Set();
             Gfx_ThreadDone(true);   // (idle: OpenGL's context to a thread that waits for it)
-            // brief spin before sleeping: commands usually arrive in quick bursts
-            for (int i = 0; i < 2000 && s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load(); i++)
-                YieldProcessor();
+            // brief spin before sleeping (only just after work, above): commands usually arrive in quick bursts
+            if (justWorked)
+                for (int i = 0; i < 2000 && s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load(); i++)
+                    YieldProcessor();
+            justWorked = false;
             if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load())
             {
                 GxTimer asleep(GxStep::Sleep);
+                // (sleeping, then the ring checked again; Publish stores the ring, then reads
+                // this: both with full fences, so one of them sees the other and no wake is
+                // missed. The timeout is only a safety net now, no longer how it noticed
+                // commands that came while it fell asleep: 2 ms before)
                 s_gpuSleeping.store(true);
-                if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load()) s_gpuWake->Wait(2);
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load()) s_gpuWake->Wait(50);
                 s_gpuSleeping.store(false);
             }
             continue;
@@ -1170,12 +1215,14 @@ static void GpuThread()
         s_fifoAppended += (int64_t)n;
         s_ringR.store(w, std::memory_order_release);
         ProcessFifo();
+        justWorked = true;
     }
 }
 
 static inline void Publish()
 {
     s_ringW.store(s_localW, std::memory_order_release);
+    std::atomic_thread_fence(std::memory_order_seq_cst);   // (with the GX thread's: GpuThread)
     if (s_gpuSleeping.load()) s_gpuWake->Set();
 }
 static bool GpThreadRunning() { return s_threadStarted; }
