@@ -535,8 +535,30 @@ Plan:
       word for word, the callbacks still the
       game's, DrawDone and the waiting threads (`GXWaitDrawDone`) set and woken as the SDK does.
       Pixel engine register accesses in play: none left (only GXInit's setup).
-      Next: the FIFO functions (breakpoints, `GXSetCPUFifo` / `GXSetGPFifo`, `__GXSaveFifo`),
-      whose command processor writes are per frame, not polling.
+      The FIFO functions followed (Dec 13 2026, `native_gx.cpp`): breakpoints,
+      `GXSetCPUFifo` / `GXSetGPFifo` (GameCube builds), `GXGetFifoPtrs`, `__GXSaveFifo` (Wii),
+      `GXSaveGPFifo`, and the command processor's interrupt handler (GameCube and Wii builds,
+      `native_irq.cpp`). Pointers into a paging game's virtual memory are looked up as its own
+      code would (`Ea`, Rogue Leader), and code a game runs from virtual memory is read from the
+      program inside main.dol as built (`Cpu_VirtualCode32`, Rebel Strike's GX library at
+      7F63...). Command processor accesses in play are down to tens per 45 s in the games
+      checked; left: the Wii builds of `GXSetCPUFifo` / `GXSetGPFifo` (a few calls a second).
+
+   **Stages b and c, measured first (Dec 13 2026) and not done as a native API.** The command
+   stream can't go away: display lists are recorded into RAM through the pipe
+   (`GXBeginDisplayList`), some games fill FIFOs in RAM and hand them to the GP later (Pokemon
+   XD, Digimon Rumble Arena 2), and frame-queue breakpoints are FIFO byte positions. A native GX
+   layer would still have to produce byte-identical commands, so hand-written GX functions
+   would only re-encode what the recompiled library (already native code) encodes now. And the
+   graphics thread's command work is small: in TTYD's Rogueport (5,000 display lists a frame)
+   parsing, vertex conversion, draw setup, state and submission are each about 0.5 ms a frame;
+   a display-list cache would save at most about 1 ms there, as it has to hash each list and
+   the vertex arrays animated models rewrite (Dolphin dropped its display-list cache too).
+   What weak hardware does need is less time on the graphics thread's core. The sampler showed
+   most of it was the thread spinning while idle (TTYD: 78% of its busy samples); with that
+   fixed and unchanged transform loads no longer ending the batch (2b56509), its time on the
+   core went from 5.5 to 4.1 ms a frame in TTYD, 8.1 to 5.7 ms in Sunshine's gameplay and
+   3.4 to 0.6 ms on Sunshine's title screen; its busy share of samples in TTYD from 36% to 6%.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
