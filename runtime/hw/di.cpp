@@ -136,19 +136,20 @@ void UpdateInterrupt()
 }
 
 // The guest thread that started the command (its OSThread = its OSContext), the time it had
-// run its own code then (Threads_RunNs) and the host clock then (ms)
+// run its own code then (Threads_RunNs)
 static uint32_t s_cmdThread = 0;
 static uint64_t s_cmdRunNs = 0;
-static uint64_t s_cmdTickMs = 0;
+static uint64_t s_cmdHostCpuNs = 0;   // the game thread's CPU time then (Platform_ThreadCpuNs)
 
 // the transfer is over: the drive raises transfer complete
 void DoneEvent(uint64_t, int64_t)
 {
     // Not before the guest thread that started the command has run on a little (20 us of its
     // own code, interrupt handlers not counted) while it can run (ready or running), unless the
-    // game is idle or 50 ms went by. The drive's time is the PC's clock, which goes on while
-    // that thread doesn't run its code: handlers running (the audio interrupt mixing a frame,
-    // the graphics ones waiting for the GPU; a handler's own interrupt checks run events), the
+    // game is idle or its thread has spent 50 ms of CPU time since. The drive's time is the
+    // PC's clock, which goes on while that thread doesn't run its code: handlers running (the
+    // audio interrupt mixing a frame, the graphics ones waiting for the GPU; a handler's own
+    // interrupt checks run events), the
     // PC busy with something else, another guest thread first. The completion of a read was
     // then raised and taken on the way back to the code that had just started it. Call of Duty
     // 2: Big Red One's movie player marks a disc read as under way only after DVDReadAsyncPrio
@@ -157,14 +158,23 @@ void DoneEvent(uint64_t, int64_t)
     // console the drive takes milliseconds, a lot longer than those few instructions. A thread
     // that waits for its read (OSSleepThread: state 4) gets it at once.
     bool hold = false;
-    if (s_cmdThread && !Sched_InIdleWait() && Platform_TickMs() - s_cmdTickMs < 50)
+    if (s_cmdThread && !Sched_InIdleWait())
     {
         const uint16_t state = Read16(s_cmdThread + 0x2C8);   // (OSThread state: 1 ready, 2 running)
         const uint64_t ran = Threads_RunNs(s_cmdThread);
         hold = (state == 1 || state == 2) && ran != ~0ull && ran - s_cmdRunNs < 20000;
+        // (the limit, so nothing can wait for it forever: 50 ms of the game thread's CPU time,
+        // not of the PC's clock, which also goes on while that thread waits on the host)
+        if (hold && Platform_ThreadCpuNs() - s_cmdHostCpuNs >= 50000000)
+        {
+            hold = false;
+            static int logs = 0;
+            if (logs++ < 8)
+                LOG_INFO("DI: a completion goes ahead after 50 ms of CPU time (thread {:08x}, {} ns of its own code)", s_cmdThread, ran - s_cmdRunNs);
+        }
     }
     static const bool logDi = getenv("RECOMP_DI_LOG") != nullptr;
-    if (logDi && hold) LOG_INFO("DI: completion held (thread {:08x} ran {} ns of its own code)", s_cmdThread, Threads_RunNs(s_cmdThread) - s_cmdRunNs);
+    if (logDi) LOG_INFO("DI: completion{} (thread {:08x} state {} ran {} ns of its own code)", hold ? " held" : "", s_cmdThread, s_cmdThread ? Read16(s_cmdThread + 0x2C8) : 0, s_cmdThread ? (int64_t)(Threads_RunNs(s_cmdThread) - s_cmdRunNs) : 0);
     if (hold)
     {
         Sched_ScheduleIn(s_evtDone, TB_FREQ / 50000);   // (20 us later)
@@ -346,10 +356,14 @@ void DI_Write32(uint32_t off, uint32_t v)
         s_cr = v;
         if (v & CR_TSTART)
         {
+            // (the read itself first: it reads the disc image here, on the game's thread, and
+            // that time is no more the game's code than a handler's; counted as the thread's own,
+            // a cold read's file I/O alone made up the 20 us, and the completion got in early)
+            const uint64_t ticks = RunCommand();
             s_cmdThread = Read32(0x800000E4);   // (OS current thread)
             s_cmdRunNs = s_cmdThread ? Threads_RunNs(s_cmdThread) : 0;
-            s_cmdTickMs = Platform_TickMs();
-            Sched_ScheduleIn(s_evtDone, RunCommand());
+            s_cmdHostCpuNs = Platform_ThreadCpuNs();
+            Sched_ScheduleIn(s_evtDone, ticks);
         }
         break;
     case 0x20: s_imm = v; break;
