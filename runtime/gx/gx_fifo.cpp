@@ -569,6 +569,14 @@ uint16_t CP_Read16(uint32_t off)
         // CPU's stream then. A FIFO handed over from RAM, Pokemon XD's, has its own.)
         // Bits 0 and 1: over the high / under the low watermark (CP_OverHighWatermark).
         {
+            // The CP's interrupt follows what the status says now (its line is a function of the
+            // FIFO's state on the hardware): one raised when the FIFO was a few bytes over the high
+            // watermark stayed raised after it was back on it, so the SDK's handler
+            // (__GXCPInterruptHandler) found no overflow in the status, did nothing and was
+            // called again at once: Star Fox Adventures took it some 800,000 times in 45 s (2.3
+            // million status reads), the FIFO held at exactly its high watermark
+            // behind a frame-end breakpoint
+            if (PI_Read32(0x00) & INT_CAUSE_CP) CP_UpdateInterrupts();
             bool held = HeldDistance() > 32;
             // (read idle and commands idle: not while the graphics thread is still behind, GpLag)
             return (CP_OverHighWatermark() ? 0x0001 : 0) | (CP_UnderLowWatermark() ? 0x0002 : 0) |
