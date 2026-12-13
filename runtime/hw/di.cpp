@@ -141,10 +141,18 @@ static uint32_t s_cmdThread = 0;
 static uint64_t s_cmdRunNs = 0;
 static uint64_t s_cmdHostCpuNs = 0;   // the game thread's CPU time then (Platform_ThreadCpuNs)
 
+// How much of its own code the starting thread runs before its read completes: 100 us. The
+// host's own work on that thread between the command and the game's next instructions (the
+// timer, the logging, a cache miss) is counted in it too, and with 20 us it used most of that:
+// Call of Duty 2's movie player still lost a completion 2 boots in 24 (the hold measured 28 us
+// at the start, the completion came 11 us later, before the game's store). A read on a console
+// takes milliseconds; completions here came after 116 us or more of the game's code anyway.
+constexpr uint64_t kRunOnNs = 100000;
+
 // the transfer is over: the drive raises transfer complete
 void DoneEvent(uint64_t, int64_t)
 {
-    // Not before the guest thread that started the command has run on a little (20 us of its
+    // Not before the guest thread that started the command has run on a little (kRunOnNs of its
     // own code, interrupt handlers not counted) while it can run (ready or running), unless the
     // game is idle or its thread has spent 50 ms of CPU time since. The drive's time is the
     // PC's clock, which goes on while that thread doesn't run its code: handlers running (the
@@ -162,7 +170,7 @@ void DoneEvent(uint64_t, int64_t)
     {
         const uint16_t state = Read16(s_cmdThread + 0x2C8);   // (OSThread state: 1 ready, 2 running)
         const uint64_t ran = Threads_RunNs(s_cmdThread);
-        hold = (state == 1 || state == 2) && ran != ~0ull && ran - s_cmdRunNs < 20000;
+        hold = (state == 1 || state == 2) && ran != ~0ull && ran - s_cmdRunNs < kRunOnNs;
         // (the limit, so nothing can wait for it forever: 50 ms of the game thread's CPU time,
         // not of the PC's clock, which also goes on while that thread waits on the host)
         if (hold && Platform_ThreadCpuNs() - s_cmdHostCpuNs >= 50000000)
@@ -177,7 +185,7 @@ void DoneEvent(uint64_t, int64_t)
     if (logDi) LOG_INFO("DI: completion{} (thread {:08x} state {} ran {} ns of its own code)", hold ? " held" : "", s_cmdThread, s_cmdThread ? Read16(s_cmdThread + 0x2C8) : 0, s_cmdThread ? (int64_t)(Threads_RunNs(s_cmdThread) - s_cmdRunNs) : 0);
     if (hold)
     {
-        Sched_ScheduleIn(s_evtDone, TB_FREQ / 50000);   // (20 us later)
+        Sched_ScheduleIn(s_evtDone, TB_FREQ / 50000);   // (20 us later: checked again)
         return;
     }
     s_cr &= ~CR_TSTART;
@@ -358,12 +366,13 @@ void DI_Write32(uint32_t off, uint32_t v)
         {
             // (the read itself first: it reads the disc image here, on the game's thread, and
             // that time is no more the game's code than a handler's; counted as the thread's own,
-            // a cold read's file I/O alone made up the 20 us, and the completion got in early)
+            // a cold read's file I/O alone made up the time, and the completion got in early)
             const uint64_t ticks = RunCommand();
+            Sched_ScheduleIn(s_evtDone, ticks);
+            // (and after the scheduling, which can wake the timer thread: tens of us the first time)
             s_cmdThread = Read32(0x800000E4);   // (OS current thread)
             s_cmdRunNs = s_cmdThread ? Threads_RunNs(s_cmdThread) : 0;
             s_cmdHostCpuNs = Platform_ThreadCpuNs();
-            Sched_ScheduleIn(s_evtDone, ticks);
         }
         break;
     case 0x20: s_imm = v; break;
