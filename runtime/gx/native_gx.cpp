@@ -677,3 +677,63 @@ PPC_OVERRIDE(__GXSaveFifo)
         Write32(cpu + 0x1C, (uint32_t)count);
     }
 }
+
+// ---- GXSaveGPFifo(GXFifoObj* fifo), the GameCube SDK's: the GP's read pointer (CP 0x38/0x3A)
+// and read/write distance (CP 0x30/0x32) into the object, and if the CPU and GP FIFOs are linked,
+// its base, end and write pointer from the PI (0x0C, 0x10, 0x14 with its wrap bit off). Pokemon XD
+// calls it three times a frame (some 8,000 reads of each of the four CP registers in 45 s). Named
+// by its code (tools/sdk_libs.py EXACT); what's in small data is read from the game's code:
+// __cpReg (word 6, again at 12), CPGPLinked (17), __piReg (20, again at 24 and 28)
+namespace {
+const uint32_t kSaveGPFifo[][2] = {   // { word, mask }: 0 for any bl
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u }, { 0x7C7F1B78, ~0u },
+    { 0x48000001, 0xFC000003 }, { 0x808D0000, 0xFFFF0000 }, { 0xA004003A, ~0u }, { 0xA0840038, ~0u }, { 0x5004801E, ~0u },
+    { 0x3C048000, ~0u }, { 0x901F0014, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0xA0040032, ~0u }, { 0xA0840030, ~0u },
+    { 0x5004801E, ~0u }, { 0x909F001C, ~0u }, { 0x880D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820038, ~0u },
+    { 0x808D0000, 0xFFFF0000 }, { 0x8084000C, ~0u }, { 0x3C048000, ~0u }, { 0x901F0000, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x80840010, ~0u }, { 0x3C048000, ~0u }, { 0x901F0004, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x80040014, ~0u },
+    { 0x54040188, ~0u }, { 0x3C048000, ~0u }, { 0x901F0018, ~0u }, { 0x48000001, 0xFC000003 }, { 0x8001001C, ~0u },
+    { 0x83E10014, ~0u }, { 0x38210018, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+struct
+{
+    bool scanned = false, ok = false;
+    int32_t cpReg = 0, linked = 0, piReg = 0;   // their small-data offsets (r13)
+} s_saveGp;
+
+void ScanSaveGPFifo(uint32_t f)
+{
+    s_saveGp.scanned = true;
+    for (uint32_t i = 0; i < std::size(kSaveGPFifo); i++)
+        if ((Read32(f + 4 * i) & kSaveGPFifo[i][1]) != kSaveGPFifo[i][0])
+        {
+            LOG_INFO("native GX: GXSaveGPFifo stays the game's (not the GameCube SDK's at {:08x})", f + 4 * i);
+            return;
+        }
+    s_saveGp.cpReg = Sda(f + 4 * 6);
+    s_saveGp.linked = Sda(f + 4 * 17);
+    s_saveGp.piReg = Sda(f + 4 * 20);
+    s_saveGp.ok = Sda(f + 4 * 12) == s_saveGp.cpReg && Sda(f + 4 * 24) == s_saveGp.piReg && Sda(f + 4 * 28) == s_saveGp.piReg;
+    LOG_INFO("native GX: GXSaveGPFifo {}", s_saveGp.ok ? "natively" : "stays the game's (its registers differ)");
+}
+} // namespace
+
+PPC_OVERRIDE(GXSaveGPFifo)
+{
+    if (!s_saveGp.scanned) ScanSaveGPFifo(GameAddr(GA::GXSaveGPFifo));
+    const uint32_t fifo = (uint32_t)ctx.r[3];
+    if (!s_saveGp.ok || (!g_mmuGame && !Direct(fifo)))
+    {
+        PPC_ORIGINAL(GXSaveGPFifo);
+        return;
+    }
+    const auto put = [&](uint32_t off, uint32_t v) { Write32(Ea(ctx, base, fifo + off, true), v); };
+    // GXFifoObj: +0x00 base, +0x04 end, +0x14 read pointer, +0x18 write pointer, +0x1C count
+    put(0x14, (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
+    put(0x1C, ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));                   // (its read/write distance)
+    if (Read8((uint32_t)ctx.r[13] + s_saveGp.linked))
+    {
+        put(0x00, PI_Read32(0x0C) + 0x80000000u);
+        put(0x04, PI_Read32(0x10) + 0x80000000u);
+        put(0x18, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
+    }
+}

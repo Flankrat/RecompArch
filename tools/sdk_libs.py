@@ -246,6 +246,15 @@ EXACT = {
                        (0x80600000, 0xFFE00000), (0x80030000, 0xFFFF0000), 0x5400F7FE, 0x98050000,
                        (0x80600000, 0xFFE00000), (0x80030000, 0xFFFF0000), 0x5400EFFE, 0x98060000,
                        (0x80600000, 0xFFE00000), (0x80030000, 0xFFFF0000), 0x5400E7FE, 0x98070000, 0x4E800020)),
+    # GXSaveGPFifo: the GP's read pointer and distance from the CP into a FIFO object, and from the
+    # PI its base, end and write pointer when linked (the GameCube SDK's; __cpReg, CPGPLinked and
+    # __piReg in small data: masked). Not named by its hash; Pokemon XD calls it three times a frame
+    'GXSaveGPFifo': (0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x7C7F1B78, None, (0x808D0000, 0xFFFF0000),
+                     0xA004003A, 0xA0840038, 0x5004801E, 0x3C048000, 0x901F0014, (0x808D0000, 0xFFFF0000), 0xA0040032,
+                     0xA0840030, 0x5004801E, 0x909F001C, (0x880D0000, 0xFFFF0000), 0x28000000, 0x41820038,
+                     (0x808D0000, 0xFFFF0000), 0x8084000C, 0x3C048000, 0x901F0000, (0x808D0000, 0xFFFF0000), 0x80840010,
+                     0x3C048000, 0x901F0004, (0x808D0000, 0xFFFF0000), 0x80040014, 0x54040188, 0x3C048000, 0x901F0018,
+                     None, 0x8001001C, 0x83E10014, 0x38210018, 0x7C0803A6, 0x4E800020),
     'AIGetDMAStartAddr': ((0x3C60CC00, 0x38635000, 0xA0830030, 0xA0030032, 0x54030434, 0x5083819E, 0x4E800020),
                           (0x3C60CC00, 0xA0835030, 0xA0035032, 0x54030434, 0x508380DE, 0x4E800020)),
 }
