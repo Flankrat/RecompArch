@@ -529,8 +529,13 @@ Plan:
       named by its code and by GXInit storing the pixel engine's base (0xCC001000) into the
       word it reads (`tools/sdk_libs.py` `_pe_token`): Xenoblade Chronicles' (about 130,000
       token reads in 45 s) and Call of Duty's (65,000) are native now.
-      Next: the draw-done and token interrupt handlers, `GXDrawDone` / `GXWaitDrawDone`,
-      `__GXSaveFifo` (Excite Truck).
+      The pixel engine's token and draw-done interrupt handlers run natively in the native
+      dispatcher (`audio/native_irq.cpp` `KnownPeHandler`, Dec 13 2026): the SDK's two handlers
+      in a GameCube and a Wii build (26 games), checked word for word, the callbacks still the
+      game's, DrawDone and the waiting threads (`GXWaitDrawDone`) set and woken as the SDK does.
+      Pixel engine register accesses in play: none left (only GXInit's setup).
+      Next: the FIFO functions (breakpoints, `GXSetCPUFifo` / `GXSetGPFifo`, `__GXSaveFifo`),
+      whose command processor writes are per frame, not polling.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.

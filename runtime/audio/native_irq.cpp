@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <string>
 
 namespace
@@ -294,6 +295,126 @@ const HandlerVars* KnownHandler(int interrupt, uint32_t handler)
     }
     return vars[i].ok ? &vars[i] : nullptr;
 }
+// ---- The pixel engine's token and draw-done interrupts (GXMisc.c GXTokenInterruptHandler,
+// GXFinishInterruptHandler), natively: the graphics layer's stage d (docs/fully-native.md 3).
+// Every frame's GXDrawDone and GXSetDrawSync end in one of them, and each read or acknowledged
+// the pixel engine's registers through the game's code. The SDK's two handlers are the same in
+// every game seen but for small-data offsets and call targets (masked), in a GameCube build
+// (Batman Begins, Call of Duty 1 and 2, Chibi-Robo, NFS Most Wanted, Pokemon XD, Sonic Heroes,
+// Spider-Man 2, Rebel Strike, TTYD, Timesplitters, TMNT 2 and 3) and a Wii one (Angry Birds
+// Trilogy, Black Knight, Brawl, DKC Returns, Excite Truck, Kirby's Epic Yarn, Mario Kart Wii,
+// Metroid Prime Trilogy, Super Paper Mario, Skyward Sword, Xenoblade, Zero Gravity); each word
+// is the same position in both. Another shape is left to the game.
+constexpr int kIntPeToken = 18, kIntPeFinish = 19;   // __OS_INTERRUPT_PI_PE_TOKEN, _PE_FINISH
+const uint32_t kTokenGC[] = {
+    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x28000000, 0xA3E3000E,
+    0x41820034, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x387F0000, 0x7D8803A6, 0x4E800021, 0x38610010,
+    0x48000001, 0x7FC3F378, 0x48000001, 0x806D0000, 0x38000001, 0xA083000A, 0x5004177A, 0xB083000A, 0x800102E4, 0x83E102DC,
+    0x83C102D8, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+const uint32_t kTokenWii[] = {
+    0x9421FD20, 0x7C0802A6, 0x900102E4, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x800D0000, 0x806D0000, 0x2C000000, 0xA3E3000E,
+    0x41820034, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7FE3FB78, 0x7D8903A6, 0x4E800421, 0x38610008,
+    0x48000001, 0x7FC3F378, 0x48000001, 0x806D0000, 0xA003000A, 0x60000004, 0xB003000A, 0x800102E4, 0x83E102DC, 0x83C102D8,
+    0x7C0803A6, 0x382102E0, 0x4E800020 };
+const uint32_t kFinishGC[] = {
+    0x7C0802A6, 0x38600001, 0x90010004, 0x9421FD20, 0x93E102DC, 0x3BE40000, 0x80AD0000, 0xA005000A, 0x50601F38, 0xB005000A,
+    0x800D0000, 0x986D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6,
+    0x4E800021, 0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0,
+    0x7C0803A6, 0x4E800020 };
+const uint32_t kFinishWii[] = {
+    0x9421FD20, 0x7C0802A6, 0x38600001, 0x900102E4, 0x93E102DC, 0x7C9F2378, 0x80AD0000, 0xA005000A, 0x60000008, 0xB005000A,
+    0x800D0000, 0x986D0000, 0x2C000000, 0x41820030, 0x38610008, 0x48000001, 0x38610008, 0x48000001, 0x818D0000, 0x7D8903A6,
+    0x4E800421, 0x38610008, 0x48000001, 0x7FE3FB78, 0x48000001, 0x386D0000, 0x48000001, 0x800102E4, 0x83E102DC, 0x7C0803A6,
+    0x382102E0, 0x4E800020 };
+
+// Whether the code at f is shape (small-data offsets and bl targets masked)
+bool SameCode(uint32_t f, const uint32_t* shape, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+    {
+        const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
+        const uint32_t op = want >> 26, ra = (want >> 16) & 31;
+        const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && ra == 13 ? 0xFFFF0000
+                            : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
+        if ((w & mask) != want) return false;
+    }
+    return true;
+}
+
+// What a pixel engine handler keeps in small data, read from its code (word positions are the
+// same in both builds): the callback (TokenCB / DrawDoneCB), for the draw-done one DrawDone and
+// FinishQueue, and the OS functions it calls
+struct PeHandler
+{
+    bool ok = false;
+    int16_t callback = 0, drawDone = 0, queue = 0;
+    uint32_t clearCtx = 0, setCtx = 0, wakeup = 0;
+};
+
+const PeHandler* KnownPeHandler(int interrupt, uint32_t handler)
+{
+    static uint32_t seen[2] = {};
+    static PeHandler vars[2];
+    if (interrupt != kIntPeToken && interrupt != kIntPeFinish) return nullptr;
+    const bool token = interrupt == kIntPeToken;
+    const int i = token ? 0 : 1;
+    if (seen[i] != handler)
+    {
+        seen[i] = handler;
+        PeHandler v;
+        auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
+        if (token ? SameCode(handler, kTokenGC, std::size(kTokenGC)) || SameCode(handler, kTokenWii, std::size(kTokenWii))
+                  : SameCode(handler, kFinishGC, std::size(kFinishGC)) || SameCode(handler, kFinishWii, std::size(kFinishWii)))
+        {
+            // (token: lwz r0,TokenCB at word 6, its context calls at 12 and 14; draw done:
+            // lwz r0,DrawDoneCB at 10, stb DrawDone at 11, calls at 15 and 17, addi r3,r13,
+            // FinishQueue at 25 and bl OSWakeupThread at 26)
+            v.callback = sda(token ? 6 : 10);
+            v.clearCtx = BlTarget(handler + 4 * (token ? 12 : 15));
+            v.setCtx = BlTarget(handler + 4 * (token ? 14 : 17));
+            if (!token)
+            {
+                v.drawDone = sda(11);
+                v.queue = sda(25);
+                v.wakeup = BlTarget(handler + 4 * 26);
+            }
+            v.ok = v.clearCtx && v.setCtx && (token || v.wakeup);
+        }
+        vars[i] = v;
+        LOG_INFO("interrupts: the pixel engine's {} handler ({:08x}) {}", token ? "token" : "draw-done", handler,
+                 v.ok ? "runs natively" : "is the game's own (not the SDK's shape)");
+    }
+    return vars[i].ok ? &vars[i] : nullptr;
+}
+
+// The handler's work: the token handler calls TokenCB(token) in an exception context, then
+// acknowledges (PE interrupt register 0x0A, bit 2); the draw-done one acknowledges (bit 3), sets
+// DrawDone, calls DrawDoneCB in an exception context and wakes the threads in GXWaitDrawDone
+void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token, uint32_t context, uint32_t sp)
+{
+    const uint32_t r13 = ctx.r[13];
+    const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;   // (its exception context, below the dispatcher's frame)
+    const uint32_t csp = exc - 0x100;
+    const uint16_t tokenValue = token ? PE_Read16(0x0E) : 0;
+    if (!token)
+    {
+        PE_Write16(0x0A, PE_Read16(0x0A) | 0x08);
+        Write8(r13 + v.drawDone, 1);
+    }
+    if (const uint32_t cb = Read32(r13 + v.callback))
+    {
+        Call(ctx, base, v.clearCtx, exc, 0, csp);
+        Call(ctx, base, v.setCtx, exc, 0, csp);
+        Call(ctx, base, cb, tokenValue, 0, csp);
+        Call(ctx, base, v.clearCtx, exc, 0, csp);
+        Call(ctx, base, v.setCtx, context, 0, csp);
+    }
+    if (token)
+        PE_Write16(0x0A, PE_Read16(0x0A) | 0x04);
+    else
+        Call(ctx, base, v.wakeup, r13 + v.queue, 0, sp);
+}
+
 // The OS functions the dispatcher calls around the handler, from its own code (once): its calls
 // end ..., OSDisableScheduler, (the handler, through a register), OSEnableScheduler,
 // __OSReschedule, OSLoadContext, OSLoadContext (OSInterrupt.c). The three before the first
@@ -398,6 +519,8 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
                 uint32_t task = 0, cbOffset = 0, simple = 0;
                 if (const HandlerVars* v = KnownHandler(interrupt, handler))
                     RunHandler(ctx, base, *v, interrupt == kIntAI, context);
+                else if (const PeHandler* pv = KnownPeHandler(interrupt, handler))
+                    RunPeHandler(ctx, base, *pv, interrupt == kIntPeToken, context, sp);
                 else if (dv && (task = DSP_TakeYield(&cbOffset)) != 0)
                     RunYield(ctx, base, *dv, task, cbOffset, context);
                 else if (jaudio && (task = DSP_TakeJAudioMail(DSP_PriorTask(), &cbOffset)) != 0)
