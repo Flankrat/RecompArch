@@ -357,6 +357,20 @@ bool SameCode(uint32_t f, const uint32_t* shape, size_t n)
     return true;
 }
 
+// SameCode with small-data offsets from r2 masked too
+bool SameCode2(uint32_t f, const uint32_t* shape, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+    {
+        const uint32_t w = Read32(f + 4 * (uint32_t)i), want = shape[i];
+        const uint32_t op = want >> 26, ra = (want >> 16) & 31;
+        const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
+                            : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
+        if ((w & mask) != want) return false;
+    }
+    return true;
+}
+
 // What a pixel engine handler keeps in small data, read from its code (word positions are the
 // same in both builds): the callback (TokenCB / DrawDoneCB), for the draw-done one DrawDone and
 // FinishQueue, and the OS functions it calls
@@ -432,6 +446,115 @@ void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token
         PE_Write16(0x0A, PE_Read16(0x0A) | 0x04);   // (bits 2 and 3 read as 0: gx_fifo.cpp PE_Read16)
     else
         Call(ctx, base, v.wakeup, r13 + v.queue, 0, sp);
+}
+
+// ---- The command processor's interrupt (GXFifo.c GXCPInterruptHandler), natively: FIFO
+// underflow (resume the thread the overflow suspended), overflow (suspend the writing thread
+// until the GP has read it below the low watermark) and the FIFO breakpoint (its callback, the
+// frame queues' pacing). Games with a frame queue take it every frame or more (Pokemon XD some
+// 8,000 times in 45 s, Timesplitters some 2,000), each reading the CP's status and writing its
+// control register through the game's code. The GameCube SDK's later build (Chibi-Robo, Pokemon
+// XD, Sonic Heroes, TTYD, Timesplitters, TMNT 2 and 3), checked word for word; its variables at
+// the words that use them: __GXData (6), __GXCurrentThread (15), OSResumeThread (16),
+// GXOverflowSuspendInProgress (18), __GXOverflowCount (32), OSSuspendThread (44), BreakPointCB
+// (58), the context calls (62, 64).
+constexpr int kIntCP = 17;   // __OS_INTERRUPT_PI_CP
+const uint32_t kCPHandler[] = {
+    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x7C9F2378, 0x80AD0000, 0x80620000, 0xA0050000, 0x9003000C, 0x80030008,
+    0x5400EFFF, 0x41820038, 0x8003000C, 0x5400FFFF, 0x4182002C, 0x806D0000, 0x48000001, 0x38000000, 0x900D0000, 0x38600001,
+    0x38800001, 0x48000001, 0x38600001, 0x38800000, 0x48000001, 0x80620000, 0x80030008, 0x5400F7FF, 0x41820044, 0x8003000C,
+    0x540007FF, 0x41820038, 0x80AD0000, 0x38600000, 0x38800001, 0x38050001, 0x900D0000, 0x48000001, 0x38600001, 0x38800000,
+    0x48000001, 0x38000001, 0x806D0000, 0x900D0000, 0x48000001, 0x80620000, 0x80830008, 0x5480DFFF, 0x41820060, 0x8003000C,
+    0x5400E7FF, 0x41820054, 0x38000000, 0x50042EB4, 0x90830008, 0x80030008, 0x806D0000, 0xB0030002, 0x800D0000, 0x28000000,
+    0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6, 0x4E800021, 0x38610010, 0x48000001,
+    0x7FE3FB78, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+
+struct CpHandler
+{
+    bool ok = false;
+    int16_t gxData = 0, thread = 0, suspending = 0, overflows = 0, bpCallback = 0;   // (gxData from r2)
+    uint32_t resume = 0, suspend = 0, clearCtx = 0, setCtx = 0;
+};
+
+const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
+{
+    static uint32_t seen = 0;
+    static CpHandler v;
+    if (interrupt != kIntCP) return nullptr;
+    if (seen != handler)
+    {
+        seen = handler;
+        v = CpHandler{};
+        auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
+        if (SameCode2(handler, kCPHandler, std::size(kCPHandler)))
+        {
+            v.gxData = sda(6);
+            v.thread = sda(15);
+            v.resume = BlTarget(handler + 4 * 16);
+            v.suspending = sda(18);
+            v.overflows = sda(32);
+            v.suspend = BlTarget(handler + 4 * 44);
+            v.bpCallback = sda(58);
+            v.clearCtx = BlTarget(handler + 4 * 62);
+            v.setCtx = BlTarget(handler + 4 * 64);
+            v.ok = v.resume && v.suspend && v.clearCtx && v.setCtx;
+        }
+        LOG_INFO("interrupts: the command processor's handler ({:08x}) {}", handler,
+                 v.ok ? "runs natively" : "is the game's own (not the SDK's shape)");
+    }
+    return v.ok ? &v : nullptr;
+}
+
+// The handler's work, in its order (see above). __GXData's cpEnable (+8) and clear shadow (+16)
+// as the SDK's helpers keep them: __GXWriteFifoIntEnable(hi, lo) = bits 2, 3 of cpEnable,
+// __GXWriteFifoIntReset(hi, lo) = bits 0, 1 of the clear register (CP 0x04)
+void RunCpHandler(PPCContext& ctx, uint8_t* base, const CpHandler& v, uint32_t context, uint32_t sp)
+{
+    const uint32_t r13 = ctx.r[13];
+    const uint32_t gd = Read32((uint32_t)ctx.r[2] + v.gxData);
+    const uint16_t st = CP_Read16(0x00);
+    Write32(gd + 12, st);   // (__GXData->cpStatus)
+    auto intEnable = [&](uint32_t hi, uint32_t lo) {
+        const uint32_t en = (Read32(gd + 8) & ~0x0Cu) | (hi << 2) | (lo << 3);
+        Write32(gd + 8, en);
+        CP_Write16(0x02, (uint16_t)en);
+    };
+    auto intReset = [&](uint32_t hi, uint32_t lo) {
+        const uint32_t clr = (Read32(gd + 16) & ~3u) | hi | (lo << 1);
+        Write32(gd + 16, clr);
+        CP_Write16(0x04, (uint16_t)clr);
+    };
+    if ((Read32(gd + 8) & 0x08) && (st & 0x02))   // underflow: the GP has caught up
+    {
+        Call(ctx, base, v.resume, Read32(r13 + v.thread), 0, sp);
+        Write32(r13 + v.suspending, 0);
+        intReset(1, 1);
+        intEnable(1, 0);
+    }
+    if ((Read32(gd + 8) & 0x04) && (st & 0x01))   // overflow: hold the writer
+    {
+        Write32(r13 + v.overflows, Read32(r13 + v.overflows) + 1);
+        intEnable(0, 1);
+        intReset(1, 0);
+        Write32(r13 + v.suspending, 1);
+        Call(ctx, base, v.suspend, Read32(r13 + v.thread), 0, sp);
+    }
+    if ((Read32(gd + 8) & 0x20) && (st & 0x10))   // the breakpoint: its interrupt off, its callback
+    {
+        const uint32_t en = Read32(gd + 8) & ~0x20u;
+        Write32(gd + 8, en);
+        CP_Write16(0x02, (uint16_t)en);
+        if (const uint32_t cb = Read32(r13 + v.bpCallback))
+        {
+            const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
+            const uint32_t csp = exc - 0x100;
+            Call(ctx, base, v.clearCtx, exc, 0, csp);
+            Call(ctx, base, v.setCtx, exc, 0, csp);
+            Call(ctx, base, cb, 0, 0, csp);
+            Call(ctx, base, v.clearCtx, exc, 0, csp);
+            Call(ctx, base, v.setCtx, context, 0, csp);
+        }
+    }
 }
 
 // The OS functions the dispatcher calls around the handler, from its own code (once): its calls
@@ -540,6 +663,8 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
                     RunHandler(ctx, base, *v, interrupt == kIntAI, context);
                 else if (const PeHandler* pv = KnownPeHandler(interrupt, handler))
                     RunPeHandler(ctx, base, *pv, interrupt == kIntPeToken, context, sp);
+                else if (const CpHandler* cv = KnownCpHandler(interrupt, handler))
+                    RunCpHandler(ctx, base, *cv, context, sp);
                 else if (dv && (task = DSP_TakeYield(&cbOffset)) != 0)
                     RunYield(ctx, base, *dv, task, cbOffset, context);
                 else if (jaudio && (task = DSP_TakeJAudioMail(DSP_PriorTask(), &cbOffset)) != 0)
