@@ -454,7 +454,8 @@ void RunPeHandler(PPCContext& ctx, uint8_t* base, const PeHandler& v, bool token
 // frame queues' pacing). Games with a frame queue take it every frame or more (Pokemon XD some
 // 8,000 times in 45 s, Timesplitters some 2,000), each reading the CP's status and writing its
 // control register through the game's code. The GameCube SDK's later build (Chibi-Robo, Pokemon
-// XD, Sonic Heroes, TTYD, Timesplitters, TMNT 2 and 3), checked word for word; its variables at
+// XD, Sonic Heroes, TTYD, Timesplitters, TMNT 2 and 3) and the older one (kCPHandlerOld), checked
+// word for word; the later build's variables at
 // the words that use them: __GXData (6), __GXCurrentThread (15), OSResumeThread (16),
 // GXOverflowSuspendInProgress (18), __GXOverflowCount (32), OSSuspendThread (44), BreakPointCB
 // (58), the context calls (62, 64).
@@ -468,11 +469,27 @@ const uint32_t kCPHandler[] = {
     0x5400E7FF, 0x41820054, 0x38000000, 0x50042EB4, 0x90830008, 0x80030008, 0x806D0000, 0xB0030002, 0x800D0000, 0x28000000,
     0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6, 0x4E800021, 0x38610010, 0x48000001,
     0x7FE3FB78, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+// The older GameCube SDK's (Star Fox Adventures, Super Mario Sunshine, ...): __GXData from r13
+// and loaded once more before the underflow check, so its later fields are one word on (two from
+// the breakpoint part, which keeps the shadow's address in a register: thread 16, OSResumeThread
+// 17, GXOverflowSuspendInProgress 19, __GXOverflowCount 33, OSSuspendThread 45, BreakPointCB 60,
+// context calls 64 and 66)
+const uint32_t kCPHandlerOld[] = {
+    0x7C0802A6, 0x90010004, 0x9421FD20, 0x93E102DC, 0x7C9F2378, 0x80AD0000, 0x806D0000, 0xA0050000, 0x9003000C, 0x806D0000,
+    0x80030008, 0x5400EFFF, 0x41820038, 0x8003000C, 0x5400FFFF, 0x4182002C, 0x806D0000, 0x48000001, 0x38000000, 0x900D0000,
+    0x38600001, 0x38800001, 0x48000001, 0x38600001, 0x38800000, 0x48000001, 0x806D0000, 0x80030008, 0x5400F7FF, 0x41820044,
+    0x8003000C, 0x540007FF, 0x41820038, 0x80AD0000, 0x38600000, 0x38800001, 0x38050001, 0x900D0000, 0x48000001, 0x38600001,
+    0x38800000, 0x48000001, 0x38000001, 0x806D0000, 0x900D0000, 0x48000001, 0x806D0000, 0x80830008, 0x38A30008, 0x5480DFFF,
+    0x41820060, 0x8003000C, 0x5400E7FF, 0x41820054, 0x548006F2, 0x90050000, 0x808D0000, 0x806D0000, 0x80040008, 0xB0030002,
+    0x800D0000, 0x28000000, 0x41820030, 0x38610010, 0x48000001, 0x38610010, 0x48000001, 0x818D0000, 0x7D8803A6, 0x4E800021,
+    0x38610010, 0x48000001, 0x7FE3FB78, 0x48000001, 0x800102E4, 0x83E102DC, 0x382102E0, 0x7C0803A6, 0x4E800020 };
+
 
 struct CpHandler
 {
     bool ok = false;
-    int16_t gxData = 0, thread = 0, suspending = 0, overflows = 0, bpCallback = 0;   // (gxData from r2)
+    int16_t gxData = 0, thread = 0, suspending = 0, overflows = 0, bpCallback = 0;
+    int gxBase = 2;   // (the register __GXData's word is addressed from: r2, r13 in the older build)
     uint32_t resume = 0, suspend = 0, clearCtx = 0, setCtx = 0;
 };
 
@@ -486,17 +503,20 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
         seen = handler;
         v = CpHandler{};
         auto sda = [&](uint32_t word) { return (int16_t)(Read32(handler + 4 * word) & 0xFFFF); };
-        if (SameCode2(handler, kCPHandler, std::size(kCPHandler)))
+        const bool later = SameCode2(handler, kCPHandler, std::size(kCPHandler));
+        if (later || SameCode2(handler, kCPHandlerOld, std::size(kCPHandlerOld)))
         {
+            const uint32_t k = later ? 0 : 1, kb = later ? 0 : 2;   // (the older build's words one / two on)
+            v.gxBase = later ? 2 : 13;
             v.gxData = sda(6);
-            v.thread = sda(15);
-            v.resume = BlTarget(handler + 4 * 16);
-            v.suspending = sda(18);
-            v.overflows = sda(32);
-            v.suspend = BlTarget(handler + 4 * 44);
-            v.bpCallback = sda(58);
-            v.clearCtx = BlTarget(handler + 4 * 62);
-            v.setCtx = BlTarget(handler + 4 * 64);
+            v.thread = sda(15 + k);
+            v.resume = BlTarget(handler + 4 * (16 + k));
+            v.suspending = sda(18 + k);
+            v.overflows = sda(32 + k);
+            v.suspend = BlTarget(handler + 4 * (44 + k));
+            v.bpCallback = sda(58 + kb);
+            v.clearCtx = BlTarget(handler + 4 * (62 + kb));
+            v.setCtx = BlTarget(handler + 4 * (64 + kb));
             v.ok = v.resume && v.suspend && v.clearCtx && v.setCtx;
         }
         LOG_INFO("interrupts: the command processor's handler ({:08x}) {}", handler,
@@ -511,7 +531,7 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
 void RunCpHandler(PPCContext& ctx, uint8_t* base, const CpHandler& v, uint32_t context, uint32_t sp)
 {
     const uint32_t r13 = ctx.r[13];
-    const uint32_t gd = Read32((uint32_t)ctx.r[2] + v.gxData);
+    const uint32_t gd = Read32((uint32_t)ctx.r[v.gxBase] + v.gxData);
     const uint16_t st = CP_Read16(0x00);
     Write32(gd + 12, st);   // (__GXData->cpStatus)
     auto intEnable = [&](uint32_t hi, uint32_t lo) {
