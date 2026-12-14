@@ -584,7 +584,13 @@ Plan:
      M1 it is one predicted compare, nothing measurable.
    - Still to do: M4 (static vertices kept in a GPU buffer, only indices streamed) and an M3
      retry, both only worth it with write-tracking of guest memory, so unchanged data is known
-     without hashing it; a backend submission thread.
+     without hashing it. Measured: 91-99% of vertices repeat frame to frame, but that is only
+     ~1.2 MB a frame (TTYD), so neither is worth it unless a phone shows vertex decoding as
+     its limit.
+   - The graphics API calls run on a thread of their own (Direct3D 11 and Vulkan,
+     gfx_backend.cpp): the GX thread records them with copies of their data and the worker
+     runs them, so the driver's work is on another core. TTYD: GX thread 2.2 -> 1.97 ms a
+     frame, the game waiting for graphics 1.32 -> 1.01 ms.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
