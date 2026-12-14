@@ -175,6 +175,12 @@ which games that stream their music from the disc make every few frames), Thousa
 stateBusy (a 17th command) and Star Fox Adventures' `__DVDInterruptHandler` (the code analysis
 splits that function, so it wasn't named): Star Fox Adventures 424 to 68, Thousand-Year Door 129
 to 43.
+Then dvd.c's `cbForStateBusy` for its common cases (a read's next piece or its end, the audio
+status's result; errors, cancels and the rare commands stay the game's; three builds): every
+GameCube game of the sweep at 0-1 DI accesses a second while playing. And the Wii VI library's
+`__VISendI2CData`, which bit-bangs I2C to the AV encoder over the Hollywood GPIO with busy-waits
+between edges: the runtime has no encoder on that bus, so natively only its end state is made (the
+lines it leaves, its two flags); the ~230 accesses a second every Wii game had left are gone.
 
 ## 1. Game code: nothing left out
 

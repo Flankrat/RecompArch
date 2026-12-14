@@ -710,6 +710,16 @@ struct
 } s_busy;
 } // namespace
 
+// A field of a DVD command block where it can be read or written: the block may be in a paging
+// game's virtual memory (Rebel Strike's at 7F812E04), and then the field is where its page table
+// maps it, as its own code would see it (ppc_mmu_translate, its page-fault handler filling a page
+// not in yet); 0: unreachable here
+uint32_t BlockField(PPCContext& ctx, uint8_t* base, uint32_t block, uint32_t off, bool write)
+{
+    if ((block >> 28) == 0x8 || (block >> 28) == 0xC) return block + off;
+    return g_mmuGame ? ppc_mmu_translate(ctx, base, block + off, write ? 1 : 0) : 0u;
+}
+
 // Whether a case of stateBusy at t is one of the audio status ones, the same 9 words in every
 // build: lis r3,0xCC00; lwz r0,0x6004(r3); addi rX,r3,0x6000; lis r3,cb@ha; stw r0,4(rX);
 // addi r4,r3,cb@l; li r3,0 / lis r3,N (the subcommand); bl DVDLowRequestAudioStatus; b out
@@ -756,13 +766,7 @@ PPC_OVERRIDE(stateBusy)
         LOG_INFO("native DVD: stateBusy's reads {}", v.state ? "natively" : "stay the game's");
     }
     const uint32_t block = (uint32_t)ctx.r[3];
-    // The command block may be in a paging game's virtual memory (Rebel Strike's at 7F812E04):
-    // its fields are then read and written where its page table maps them, as its own code would
-    // (ppc_mmu_translate, its page-fault handler filling a page not in yet); 0: unreachable here
-    const bool direct = (block >> 28) == 0x8 || (block >> 28) == 0xC;
-    auto at = [&](uint32_t off, bool write) {
-        return direct ? block + off : g_mmuGame ? ppc_mmu_translate(ctx, base, block + off, write ? 1 : 0) : 0u;
-    };
+    auto at = [&](uint32_t off, bool write) { return BlockField(ctx, base, block, off, write); };
     const uint32_t cmdAt = v.state ? at(8, false) : 0;
     const uint32_t cmd = cmdAt ? Read32(cmdAt) : 99;
     const uint32_t target = cmd < v.cases ? Read32(v.jumpTable + 4 * cmd) : 0;
@@ -874,4 +878,359 @@ PPC_OVERRIDE(DVDLowRequestAudioStatus)
     CallGame(ctx, base, v.set, v.alarm, 0, 0, ticks, v.handler);   // (OSTime in r5:r6, r4 skipped)
     ctx.r[1] = sp;
     ctx.r[3] = 1;
+}
+
+// ---- dvd.c's cbForStateBusy, its common cases natively: the callback the DI interrupt handler
+// calls when a command issued by stateBusy ends. For a transfer that ended well (intType 1, no
+// cancel pending) of a read (commands 1, 4, 5, 14, or the one the library keeps in small data)
+// it adds what the piece moved (its size less the DI's length register, what is left) to the
+// block's transferred count, then either issues the next piece (stateBusy, native) or ends the
+// block (executing = the library's dummy block, state 0, the block's callback with the count,
+// then stateReady for the next command). For the streaming audio's status (commands 9-12) the
+// result is the DI's immediate register (times 4 for the play / start address, 10 and 11), and
+// the block ends the same way with it. Everything else (errors, timeouts, cancels, disc change,
+// other commands) runs the game's code: told apart before anything is read or written.
+// Three builds, checked word for word (below); static and unnamed: tools/sdk_libs.py EXACT.
+// Rebel Strike makes some 400 of these a second; the 2003-2005 SDK's build (398 words):
+namespace {
+const uint32_t kCbBusy[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x28030010, ~0u }, { 0x90010004, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x9421FFE8, ~0u },
+    { 0x93E10014, ~0u }, { 0x3BE40000, 0xFFFF0000 }, { 0x93C10010, ~0u }, { 0x4082002C, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x3800FFFF, ~0u }, { 0x3C600123, ~0u }, { 0x9004000C, ~0u }, { 0x38634568, ~0u }, { 0x48000001, kBl },
+    { 0x48000001, kBl }, { 0x38600000, ~0u }, { 0x48000001, kBl }, { 0x480005D8, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000003, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000F, ~0u }, { 0x408200EC, ~0u },
+    { 0x546007BD, ~0u }, { 0x4182002C, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x3800FFFF, ~0u }, { 0x3C600123, ~0u },
+    { 0x9004000C, ~0u }, { 0x38634567, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 },
+    { 0x48000001, kBl }, { 0x48000590, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2800000F, ~0u }, { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x4182006C, ~0u }, { 0x38000007, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 },
+    { 0x387F0040, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3800000A, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u },
+    { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x408204F4, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38000007, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9004000C, ~0u },
+    { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x480004D8, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x28040001, ~0u },
+    { 0x41820018, ~0u }, { 0x3804FFFC, ~0u }, { 0x28000001, ~0u }, { 0x4081000C, ~0u }, { 0x2804000E, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x4800001C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x7C040040, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x41820028, ~0u }, { 0x80CD0000, 0xFFFF0000 }, { 0x3C80CC00, ~0u }, { 0x38846000, ~0u }, { 0x80840018, ~0u },
+    { 0x8006001C, ~0u }, { 0x80A60020, ~0u }, { 0x7C040050, ~0u }, { 0x7C050214, ~0u }, { 0x90060020, ~0u },
+    { 0x54600739, ~0u }, { 0x41820060, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x387F0040, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x3800000A, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u }, { 0x819E0028, ~0u },
+    { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u },
+    { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000408, ~0u },
+    { 0x546007FF, ~0u }, { 0x418202D0, ~0u }, { 0x38800000, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x41820060, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x387F0040, ~0u }, { 0x83CD0000, 0xFFFF0000 },
+    { 0x3800000A, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u }, { 0x819E0028, ~0u },
+    { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u },
+    { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x38800001, ~0u },
+    { 0x2C040000, ~0u }, { 0x40820388, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x28030001, ~0u }, { 0x41820018, ~0u },
+    { 0x3803FFFC, ~0u }, { 0x28000001, ~0u }, { 0x4081000C, ~0u }, { 0x2803000E, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x4800001C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x7C030040, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x41820054, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x80830020, ~0u }, { 0x80030014, ~0u }, { 0x7C040040, ~0u }, { 0x4182000C, ~0u },
+    { 0x48000001, kBl }, { 0x48000324, ~0u }, { 0x381F0040, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u },
+    { 0x38830000, ~0u }, { 0x9003000C, ~0u }, { 0x81830028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u },
+    { 0x80640020, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480002F0, ~0u },
+    { 0x808D0000, 0xFFFF0000 }, { 0x3804FFF7, ~0u }, { 0x28000003, ~0u }, { 0x4181000C, ~0u }, { 0x38000001, ~0u },
+    { 0x48000048, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x84030000, 0xFFFF0000 }, { 0x7C040040, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000030, ~0u }, { 0x84030000, 0xFFFF0000 }, { 0x7C040040, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x4800001C, ~0u }, { 0x80030000, 0xFFFF0000 }, { 0x7C040040, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x41820068, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2800000B, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000A, ~0u },
+    { 0x40820014, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036020, ~0u }, { 0x5403103A, ~0u }, { 0x48000010, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38636000, ~0u }, { 0x80630020, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38BF0040, ~0u },
+    { 0x38000000, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u },
+    { 0x4182000C, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000228, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000006, ~0u }, { 0x408200B8, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38A4001C, ~0u },
+    { 0x8004001C, ~0u }, { 0x28000000, ~0u }, { 0x40820074, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036020, ~0u },
+    { 0x540007FF, ~0u }, { 0x41820034, ~0u }, { 0x381F0040, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000009, ~0u },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x3860FFFE, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480001C8, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x38000001, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050000, ~0u }, { 0x38C30000, 0xFFFF0000 },
+    { 0x38600000, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0x80850014, ~0u }, { 0x80A50010, ~0u }, { 0x48000001, kBl },
+    { 0x48000198, ~0u }, { 0x381F0040, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x9004000C, ~0u },
+    { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600000, ~0u },
+    { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000168, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x387F0040, ~0u },
+    { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl },
+    { 0x48000134, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u }, { 0x4082002C, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x3800FFFF, ~0u }, { 0x3C600123, ~0u }, { 0x9004000C, ~0u }, { 0x38634567, ~0u }, { 0x48000001, kBl },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x48000100, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000001, ~0u }, { 0x41820028, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000004, ~0u }, { 0x4182001C, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000005, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u },
+    { 0x408200C4, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x807E0020, ~0u }, { 0x801E0014, ~0u }, { 0x7C030040, ~0u },
+    { 0x408200B0, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820064, ~0u }, { 0x38800000, ~0u },
+    { 0x908D0000, 0xFFFF0000 }, { 0x387F0040, ~0u }, { 0x3800000A, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 },
+    { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u },
+    { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x40820044, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x387F0040, ~0u }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x80640020, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000010, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x8001001C, ~0u }, { 0x83E10014, ~0u }, { 0x83C10010, ~0u },
+    { 0x38210018, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+
+// The 2001-2002 SDKs' (Melee, Star Fox Adventures: 373 words; the read commands are 1, 4, 5 and
+// 14 only, the dummy block at +128; words 370-371, the epilogue's mtlr and addi, in either order) and the 2004-2005 SDK's (Thousand-Year Door, Pokemon XD: 406
+// words, with a 17th command, 16, of its own, left to the game's code)
+const uint32_t kCbBusyEarly[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x28030010, ~0u }, { 0x90010004, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x9421FFE8, ~0u },
+    { 0x93E10014, ~0u }, { 0x3BE40000, 0xFFFF0000 }, { 0x93C10010, ~0u }, { 0x4082002C, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x3800FFFF, ~0u }, { 0x3C600123, ~0u }, { 0x9004000C, ~0u }, { 0x38634568, ~0u }, { 0x48000001, kBl },
+    { 0x48000001, kBl }, { 0x38600000, ~0u }, { 0x48000001, kBl }, { 0x48000574, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000003, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000F, ~0u }, { 0x408200EC, ~0u },
+    { 0x546007BD, ~0u }, { 0x4182002C, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x3800FFFF, ~0u }, { 0x3C600123, ~0u },
+    { 0x9004000C, ~0u }, { 0x38634567, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 },
+    { 0x48000001, kBl }, { 0x4800052C, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2800000F, ~0u }, { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x4182006C, ~0u }, { 0x38000007, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 },
+    { 0x387F0080, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3800000A, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u },
+    { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x40820490, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38000007, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9004000C, ~0u },
+    { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x48000474, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u },
+    { 0x41820028, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000004, ~0u }, { 0x4182001C, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000005, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u }, { 0x40820028, ~0u },
+    { 0x80CD0000, 0xFFFF0000 }, { 0x3C80CC00, ~0u }, { 0x38846000, ~0u }, { 0x80840018, ~0u }, { 0x8006001C, ~0u },
+    { 0x80A60020, ~0u }, { 0x7C040050, ~0u }, { 0x7C050214, ~0u }, { 0x90060020, ~0u }, { 0x54600739, ~0u },
+    { 0x41820060, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x387F0080, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x3800000A, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u },
+    { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u },
+    { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480003BC, ~0u }, { 0x546007FF, ~0u },
+    { 0x41820284, ~0u }, { 0x38800000, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u },
+    { 0x41820060, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x387F0080, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x3800000A, ~0u },
+    { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u },
+    { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u },
+    { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x38800001, ~0u }, { 0x2C040000, ~0u },
+    { 0x4082033C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x41820028, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000004, ~0u }, { 0x4182001C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000005, ~0u }, { 0x41820010, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u }, { 0x40820054, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x80830020, ~0u },
+    { 0x80030014, ~0u }, { 0x7C040040, ~0u }, { 0x4182000C, ~0u }, { 0x48000001, kBl }, { 0x480002F0, ~0u },
+    { 0x381F0080, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x38830000, ~0u }, { 0x9003000C, ~0u },
+    { 0x81830028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x80640020, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480002BC, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000009, ~0u },
+    { 0x41820028, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000A, ~0u }, { 0x4182001C, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2800000B, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000C, ~0u }, { 0x40820068, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2800000B, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000A, ~0u },
+    { 0x40820014, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036020, ~0u }, { 0x5403103A, ~0u }, { 0x48000010, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38636000, ~0u }, { 0x80630020, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38BF0080, ~0u },
+    { 0x38000000, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u },
+    { 0x4182000C, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000228, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000006, ~0u }, { 0x408200B8, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38A4001C, ~0u },
+    { 0x8004001C, ~0u }, { 0x28000000, ~0u }, { 0x40820074, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036020, ~0u },
+    { 0x540007FF, ~0u }, { 0x41820034, ~0u }, { 0x381F0080, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000009, ~0u },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x3860FFFE, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480001C8, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x38000001, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050000, ~0u }, { 0x38C30000, 0xFFFF0000 },
+    { 0x38600000, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0x80850014, ~0u }, { 0x80A50010, ~0u }, { 0x48000001, kBl },
+    { 0x48000198, ~0u }, { 0x381F0080, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x9004000C, ~0u },
+    { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600000, ~0u },
+    { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000168, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x387F0080, ~0u },
+    { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl },
+    { 0x48000134, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u }, { 0x4082002C, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x3800FFFF, ~0u }, { 0x3C600123, ~0u }, { 0x9004000C, ~0u }, { 0x38634567, ~0u }, { 0x48000001, kBl },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x48000100, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000001, ~0u }, { 0x41820028, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000004, ~0u }, { 0x4182001C, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000005, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u },
+    { 0x408200C4, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x807E0020, ~0u }, { 0x801E0014, ~0u }, { 0x7C030040, ~0u },
+    { 0x408200B0, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820064, ~0u }, { 0x38800000, ~0u },
+    { 0x908D0000, 0xFFFF0000 }, { 0x387F0080, ~0u }, { 0x3800000A, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 },
+    { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u },
+    { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x40820044, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x387F0080, ~0u }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x80640020, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000010, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x8001001C, ~0u }, { 0x83E10014, ~0u }, { 0x83C10010, ~0u },
+    { 0x00000000, 0x00000000 }, { 0x00000000, 0x00000000 }, { 0x4E800020, ~0u } };
+const uint32_t kCbBusy17[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x28030010, ~0u }, { 0x90010004, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x9421FFE8, ~0u },
+    { 0x93E10014, ~0u }, { 0x3BE40000, 0xFFFF0000 }, { 0x93C10010, ~0u }, { 0x40820020, ~0u }, { 0x3C600123, ~0u },
+    { 0x38634568, ~0u }, { 0x48000001, kBl }, { 0x48000001, kBl }, { 0x38600000, ~0u }, { 0x48000001, kBl },
+    { 0x48000604, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000003, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2800000F, ~0u }, { 0x408200E0, ~0u }, { 0x546007BD, ~0u }, { 0x41820020, ~0u }, { 0x3C600123, ~0u },
+    { 0x38634567, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl },
+    { 0x480005C8, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000F, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u },
+    { 0x4182006C, ~0u }, { 0x38000007, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x387F0040, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3800000A, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u },
+    { 0x819E0028, ~0u }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u },
+    { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl },
+    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x4082052C, ~0u },
+    { 0x808D0000, 0xFFFF0000 }, { 0x38000007, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x38630000, 0xFFFF0000 },
+    { 0x48000001, kBl }, { 0x48000510, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x28040001, ~0u }, { 0x41820018, ~0u },
+    { 0x3804FFFC, ~0u }, { 0x28000001, ~0u }, { 0x4081000C, ~0u }, { 0x2804000E, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x4800001C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x7C040040, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x41820028, ~0u },
+    { 0x80CD0000, 0xFFFF0000 }, { 0x3C80CC00, ~0u }, { 0x38846000, ~0u }, { 0x80840018, ~0u }, { 0x8006001C, ~0u },
+    { 0x80A60020, ~0u }, { 0x7C040050, ~0u }, { 0x7C050214, ~0u }, { 0x90060020, ~0u }, { 0x54600739, ~0u },
+    { 0x41820060, ~0u }, { 0x83CD0000, 0xFFFF0000 }, { 0x387F0040, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x3800000A, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u }, { 0x819E0028, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u },
+    { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u },
+    { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000440, ~0u }, { 0x546007FF, ~0u },
+    { 0x41820314, ~0u }, { 0x38A00000, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x28000010, ~0u },
+    { 0x4082003C, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x381F0040, ~0u }, { 0x38600001, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x900D0000, 0xFFFF0000 }, { 0x90A4000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480003EC, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820060, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x387F0040, ~0u },
+    { 0x83CD0000, 0xFFFF0000 }, { 0x3800000A, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u },
+    { 0x819E0028, ~0u }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u },
+    { 0x3860FFFD, ~0u }, { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl },
+    { 0x38A00001, ~0u }, { 0x2C050000, ~0u }, { 0x4082037C, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x28030001, ~0u },
+    { 0x41820018, ~0u }, { 0x3803FFFC, ~0u }, { 0x28000001, ~0u }, { 0x4081000C, ~0u }, { 0x2803000E, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x4800001C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x7C030040, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x41820054, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x80830020, ~0u }, { 0x80030014, ~0u }, { 0x7C040040, ~0u },
+    { 0x4182000C, ~0u }, { 0x48000001, kBl }, { 0x48000318, ~0u }, { 0x381F0040, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x38000000, ~0u }, { 0x38830000, ~0u }, { 0x9003000C, ~0u }, { 0x81830028, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820010, ~0u }, { 0x80640020, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl },
+    { 0x480002E4, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x3804FFF7, ~0u }, { 0x28000003, ~0u }, { 0x4181000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000048, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x84030000, 0xFFFF0000 }, { 0x7C040040, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x48000030, ~0u }, { 0x84030000, 0xFFFF0000 }, { 0x7C040040, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x4800001C, ~0u }, { 0x80030000, 0xFFFF0000 }, { 0x7C040040, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x41820068, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000B, ~0u }, { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2800000A, ~0u }, { 0x40820014, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036020, ~0u }, { 0x5403103A, ~0u },
+    { 0x48000010, ~0u }, { 0x3C60CC00, ~0u }, { 0x38636000, ~0u }, { 0x80630020, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38BF0040, ~0u }, { 0x38000000, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u },
+    { 0x280C0000, ~0u }, { 0x4182000C, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl },
+    { 0x4800021C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000006, ~0u }, { 0x408200B8, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38A4001C, ~0u }, { 0x8004001C, ~0u }, { 0x28000000, ~0u }, { 0x40820074, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036020, ~0u }, { 0x540007FF, ~0u }, { 0x41820034, ~0u }, { 0x381F0040, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x38000009, ~0u }, { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x3860FFFE, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x480001BC, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000001, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050000, ~0u },
+    { 0x38C30000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0x80850014, ~0u }, { 0x80A50010, ~0u },
+    { 0x48000001, kBl }, { 0x4800018C, ~0u }, { 0x381F0040, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x4800015C, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x387F0040, ~0u }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u },
+    { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u },
+    { 0x48000001, kBl }, { 0x48000128, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u }, { 0x40820020, ~0u },
+    { 0x3C600123, ~0u }, { 0x38634567, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 },
+    { 0x48000001, kBl }, { 0x48000100, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x41820028, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000004, ~0u }, { 0x4182001C, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000005, ~0u },
+    { 0x41820010, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2800000E, ~0u }, { 0x408200C4, ~0u }, { 0x83CD0000, 0xFFFF0000 },
+    { 0x807E0020, ~0u }, { 0x801E0014, ~0u }, { 0x7C030040, ~0u }, { 0x408200B0, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x41820064, ~0u }, { 0x38800000, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x387F0040, ~0u },
+    { 0x3800000A, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 }, { 0x901E000C, ~0u }, { 0x819E0028, ~0u },
+    { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x389E0000, ~0u }, { 0x3860FFFD, ~0u },
+    { 0x4E800021, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820014, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x389E0000, ~0u }, { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x38000001, ~0u },
+    { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x40820044, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x387F0040, ~0u }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x9004000C, ~0u }, { 0x81840028, ~0u },
+    { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x80640020, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u },
+    { 0x48000001, kBl }, { 0x48000010, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl },
+    { 0x8001001C, ~0u }, { 0x83E10014, ~0u }, { 0x83C10010, ~0u }, { 0x38210018, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x4E800020, ~0u } };
+
+// A build, its variables and calls by word index (small data: executing, CurrCommand, the extra
+// read command (0: none), NumInternalRetry, Canceling; the bl's of stateBusy and stateReady; the
+// library's block's lis/addi and the addi that makes the dummy block from it)
+struct CbBusyBuild
+{
+    const uint32_t (*table)[2];
+    uint32_t n;
+    uint16_t hi, lo, executing, curCmd, immCmd, retry, canceling, stateBusy, stateReady, dummyAt;
+};
+const CbBusyBuild kCbBusyBuilds[] = {
+    { kCbBusy, (uint32_t)std::size(kCbBusy), 3, 6, 9, 19, 93, 138, 139, 190, 203, 192 },
+    { kCbBusyEarly, (uint32_t)std::size(kCbBusyEarly), 3, 6, 9, 19, 0, 132, 133, 178, 191, 180 },
+    { kCbBusy17, (uint32_t)std::size(kCbBusy17), 3, 6, 95, 16, 87, 132, 150, 201, 214, 203 },
+};
+
+struct
+{
+    int state = -1;
+    uint32_t executing = 0, curCmd = 0, retry = 0, canceling = 0, immCmd = 0, dummy = 0, stateBusy = 0,
+             stateReady = 0;
+} s_cbBusy;
+} // namespace
+
+// static void cbForStateBusy(u32 intType)
+PPC_OVERRIDE(cbForStateBusy)
+{
+    auto& v = s_cbBusy;
+    if (v.state < 0)
+    {
+        v.state = 0;
+        const uint32_t f = GameAddr(GA::cbForStateBusy);
+        for (const CbBusyBuild& b : kCbBusyBuilds)
+            if (f && !NoNative() && Matches(f, b.table, b.n))
+            {
+                // (DummyCommandBlock: the library's block + the addi's offset, 64 or 128)
+                v.dummy = LisAddi(f, b.hi, b.lo) + (uint32_t)(int16_t)(Read32(f + 4 * b.dummyAt) & 0xFFFF);
+                v.executing = Sda(ctx, f, b.executing);
+                v.curCmd = Sda(ctx, f, b.curCmd);
+                v.immCmd = b.immCmd ? Sda(ctx, f, b.immCmd) : 0;
+                v.retry = Sda(ctx, f, b.retry);
+                v.canceling = Sda(ctx, f, b.canceling);
+                v.stateBusy = BlTarget(f + 4 * b.stateBusy);
+                v.stateReady = BlTarget(f + 4 * b.stateReady);
+                v.state = 1;
+                break;
+            }
+        LOG_INFO("native DVD: cbForStateBusy's common cases {}", v.state ? "natively" : "stay the game's");
+    }
+    const uint32_t intType = (uint32_t)ctx.r[3];
+    const uint32_t cmd = v.state ? Read32(v.curCmd) : 0;
+    // (3 and 15, a disc change, and 16, Thousand-Year Door's own command, have paths of their
+    // own before these: always the game's)
+    const bool other = cmd == 3 || cmd >= 15;
+    const bool read = !other && (cmd == 1 || cmd == 4 || cmd == 5 || cmd == 14 || (v.immCmd && cmd == Read32(v.immCmd)));
+    const bool audio = !other && !read && cmd >= 9 && cmd <= 12;
+    if (!v.state || intType != 1 || Read32(v.canceling) || !(read || audio))
+    {
+        PPC_ORIGINAL(cbForStateBusy);
+        return;
+    }
+    const uint32_t block = Read32(v.executing);
+    const uint32_t doneAt = BlockField(ctx, base, block, 32, true), sizeAt = BlockField(ctx, base, block, 28, false),
+                   lengthAt = BlockField(ctx, base, block, 20, false), stateAt = BlockField(ctx, base, block, 12, true),
+                   cbAt = BlockField(ctx, base, block, 40, false);
+    if (!doneAt || !sizeAt || !lengthAt || !stateAt || !cbAt)
+    {
+        PPC_ORIGINAL(cbForStateBusy);
+        return;
+    }
+    uint32_t result;
+    if (read)
+    {
+        Write32(doneAt, Read32(doneAt) + Read32(sizeAt) - DI_Read32(0x18));   // (what the piece moved)
+        result = Read32(doneAt);
+    }
+    else
+    {
+        const uint32_t imm = DI_Read32(0x20);
+        result = (cmd == 10 || cmd == 11) ? imm << 2 : imm;   // (the play / start address, in words)
+    }
+    Write32(v.retry, 0);   // (NumInternalRetry)
+    const uint32_t sp = (uint32_t)ctx.r[1];
+    Write32(sp - 24, sp);
+    ctx.r[1] = sp - 24;   // (the library's frame for the calls)
+    if (read && result != Read32(lengthAt))
+        CallGame(ctx, base, v.stateBusy, block);   // the next piece
+    else
+    {
+        Write32(v.executing, v.dummy);
+        Write32(stateAt, 0);   // (DVD_STATE_END)
+        const uint32_t cb = Read32(cbAt);
+        if (cb) CallGame(ctx, base, cb, result, block);
+        CallGame(ctx, base, v.stateReady);
+    }
+    ctx.r[1] = sp;
 }
