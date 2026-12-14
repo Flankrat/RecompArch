@@ -152,7 +152,7 @@ acknowledgement's two lis swapped) natively too: 520 to 229. And the Wii SDK's `
 (the beam's position read from the VI itself; 11 games): its VI 227 to 55.
 
 The OS library's reset code and the rest of the FIFO saving, natively (Dec 14 2026):
-`OSGetResetCode` (`runtime/hw/native_os.cpp`: the reset register, which games poll; three builds,
+`OSGetResetCode` (`runtime/kernel/native_os.cpp`: the reset register, which games poll; three builds,
 35 games) and `__GXSaveCPUFifoAux` in its two other builds (`runtime/gx/native_gx.cpp`:
 Thousand-Year Door's, the same code with other registers, and the first SDK's, which calls its
 GXFlush itself). Accesses a second: Thousand-Year Door PI 477 to 60 and CP 297 to 57, Pikmin PI
