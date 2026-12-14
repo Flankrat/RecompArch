@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The disc layer's low level, natively (docs/fully-native.md: the disc / DVD layer).
+//
+// The SDK's DVD library reads the disc through the drive interface (DI, 0xCC006000): dvdlow.c's
+// Read writes the read command (0xA8000000, the disc offset / 4, the length), the RAM address
+// and length, starts the DMA and arms a 10 s (20 s past 10 MB) timeout alarm; when the drive is
+// done it interrupts, and __DVDInterruptHandler reads the status register (0x00: transfer done,
+// error, break, each with its mask bit), acknowledges what came, looks at the cover register
+// (0x04) when a reset or a cover check is pending, starts the next command of a command list
+// (a read split in two, a seek) or calls the library's callback. Games streaming from the disc
+// made thousands of these register accesses a second (Rebel Strike 5,000, TimeSplitters Future
+// Perfect 1,400).
+//
+// Natively the same steps run here against the runtime's DI (DI_Read32 / DI_Write32), with the
+// library's own variables (its small data; its block: the command list at +0, the timeout alarm
+// at +0x68, the last read's "current" and "previous" positions at +0xB8 / +0xC4) and the game's
+// own OSGetTime / __OSGetSystemTime, OSCancelAlarm / OSSetAlarm, DVDLowSeek, OSClearContext /
+// OSSetCurrentContext and callbacks, on a stack frame of the size the library's handler makes
+// (its exception context lives in it). Read's one build (21 GameCube games) and the handler's
+// three are taken, checked word for word (23 games: 2003-2005, 2001-2002, and Melee's, Pikmin's
+// and Rogue Leader's); any other runs the game's. RECOMP_NO_NATIVE_DVD: the game's own (a test
+// aid).
+#include "hw.h"
+#include "../kernel/memory.h"
+#include "../game_addrs.h"
+#include "../cpu/cpu.h"
+#include "../log.h"
+
+#include <cstdlib>
+#include <iterator>
+
+namespace {
+
+constexpr uint32_t kBl = 0xFC000003;
+// { word, mask } (toolbox fn_shapes.py + shape_table.py, Dec 14 2026). Masked: the bl targets,
+// the library's block and the timeout handler's address (lis/addi), small-data offsets (r13)
+const uint32_t kRead[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x38000000, ~0u }, { 0x9421FFD8, ~0u }, { 0x93E10024, ~0u },
+    { 0x93C10020, ~0u }, { 0x3BC50000, ~0u }, { 0x93A1001C, ~0u }, { 0x3BA40000, ~0u }, { 0x93810018, ~0u },
+    { 0x3B830000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38000001, ~0u }, { 0x90CD0000, 0xFFFF0000 }, { 0x3CC00000, 0xFFFF0000 },
+    { 0x3BE60000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x908D0000, 0xFFFF0000 }, { 0x3C80CC00, ~0u },
+    { 0x3C0000A0, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x38846000, ~0u }, { 0x3C60A800, ~0u }, { 0x90640008, ~0u },
+    { 0x57C3F0BE, ~0u }, { 0x7C1D0040, ~0u }, { 0x9064000C, ~0u }, { 0x38000003, ~0u }, { 0x93A40010, ~0u },
+    { 0x93840014, ~0u }, { 0x93A40018, ~0u }, { 0x93AD0000, 0xFFFF0000 }, { 0x9004001C, ~0u }, { 0x40810038, ~0u },
+    { 0x3C608000, ~0u }, { 0x800300F8, ~0u }, { 0x387F0068, ~0u }, { 0x5400F0BE, ~0u }, { 0x1FC00014, ~0u },
+    { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38E30000, 0xFFFF0000 }, { 0x38DE0000, ~0u }, { 0x387F0068, ~0u },
+    { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x48000034, ~0u }, { 0x3C608000, ~0u }, { 0x800300F8, ~0u },
+    { 0x387F0068, ~0u }, { 0x5400F0BE, ~0u }, { 0x1FC0000A, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 },
+    { 0x38E30000, 0xFFFF0000 }, { 0x38DE0000, ~0u }, { 0x387F0068, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl },
+    { 0x8001002C, ~0u }, { 0x83E10024, ~0u }, { 0x83C10020, ~0u }, { 0x83A1001C, ~0u }, { 0x83810018, ~0u },
+    { 0x38210028, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kDvdIrq0[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x9421FD10, ~0u }, { 0xBF6102DC, ~0u },
+    { 0x3B840000, ~0u }, { 0x3BC30000, 0xFFFF0000 }, { 0x3BA00000, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x41820040, ~0u }, { 0x48000001, kBl }, { 0x908D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x900D0000, 0xFFFF0000 }, { 0x801E00C4, ~0u }, { 0x901E00B8, ~0u }, { 0x801E00C8, ~0u }, { 0x901E00BC, ~0u },
+    { 0x801E00CC, ~0u }, { 0x901E00C0, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000001, ~0u }, { 0x40820008, ~0u },
+    { 0x63BD0008, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3C60CC00, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x80036000, ~0u }, { 0x701F002A, ~0u }, { 0x70030054, ~0u }, { 0x57E0083C, ~0u }, { 0x7C7B0038, ~0u },
+    { 0x57600673, ~0u }, { 0x41820008, ~0u }, { 0x63BD0008, ~0u }, { 0x576006F7, ~0u }, { 0x41820008, ~0u },
+    { 0x63BD0001, ~0u }, { 0x5760077B, ~0u }, { 0x41820008, ~0u }, { 0x63BD0002, ~0u }, { 0x281D0000, ~0u },
+    { 0x41820014, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x387E0068, ~0u }, { 0x48000001, kBl },
+    { 0x7F60FB78, ~0u }, { 0x3FE0CC00, ~0u }, { 0x901F6000, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u },
+    { 0x418200A0, ~0u }, { 0x48000001, kBl }, { 0x3CA08000, ~0u }, { 0x80ED0000, 0xFFFF0000 }, { 0x80C500F8, ~0u },
+    { 0x3CA01062, ~0u }, { 0x38A54DD3, ~0u }, { 0x810D0000, 0xFFFF0000 }, { 0x54C6F0BE, ~0u }, { 0x7CA53016, ~0u },
+    { 0x54A5D1BE, ~0u }, { 0x1CA500C8, ~0u }, { 0x7CC82010, ~0u }, { 0x7C671910, ~0u }, { 0x38000000, ~0u },
+    { 0x6C648000, ~0u }, { 0x6C038000, ~0u }, { 0x7C053010, ~0u }, { 0x7C632110, ~0u }, { 0x7C642110, ~0u },
+    { 0x7C6300D1, ~0u }, { 0x4182004C, ~0u }, { 0x3B7F6000, ~0u }, { 0x841B0004, ~0u }, { 0x5403077A, ~0u },
+    { 0x54000F7A, ~0u }, { 0x7C600038, ~0u }, { 0x5400077B, ~0u }, { 0x41820024, ~0u }, { 0x818D0000, 0xFFFF0000 },
+    { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600004, ~0u }, { 0x4E800021, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x801B0000, ~0u }, { 0x901B0000, ~0u }, { 0x48000058, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x41820040, ~0u }, { 0x3C60CC00, ~0u }, { 0x38A36000, ~0u },
+    { 0x84050004, ~0u }, { 0x540407BC, ~0u }, { 0x5403077A, ~0u }, { 0x54000F7A, ~0u }, { 0x7C630038, ~0u },
+    { 0x5460077B, ~0u }, { 0x41820008, ~0u }, { 0x63BD0004, ~0u }, { 0x7C602378, ~0u }, { 0x90050000, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000010, ~0u }, { 0x3C60CC00, ~0u }, { 0x38000000, ~0u },
+    { 0x90036004, ~0u }, { 0x57A00739, ~0u }, { 0x41820014, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x40820008, ~0u }, { 0x57BD0776, ~0u }, { 0x57A007FF, ~0u }, { 0x41820080, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x1C000014, ~0u }, { 0x7C7E002E, ~0u }, { 0x2C030001, ~0u }, { 0x40820030, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x7CDE0214, ~0u }, { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x80660004, ~0u }, { 0x80860008, ~0u },
+    { 0x80A6000C, ~0u }, { 0x80C60010, ~0u }, { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000034, ~0u },
+    { 0x2C030002, ~0u }, { 0x40820028, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C9E0214, ~0u }, { 0x38030001, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x8064000C, ~0u }, { 0x80840010, ~0u }, { 0x48000001, kBl }, { 0x38000001, ~0u },
+    { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x41820018, ~0u }, { 0x48000064, ~0u },
+    { 0x3800FFFF, ~0u }, { 0x901E0000, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u },
+    { 0x48000001, kBl }, { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x281D0000, ~0u }, { 0x4182002C, ~0u },
+    { 0x818D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x280C0000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x41820010, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x387D0000, ~0u }, { 0x4E800021, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x7F83E378, ~0u }, { 0x48000001, kBl }, { 0xBB6102DC, ~0u },
+    { 0x800102F4, ~0u }, { 0x382102F0, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kDvdIrq1[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x9421FD18, ~0u }, { 0x93E102E4, ~0u },
+    { 0x93C102E0, ~0u }, { 0x3BC30000, 0xFFFF0000 }, { 0x387E0068, ~0u }, { 0x93A102DC, ~0u }, { 0x3BA00000, ~0u },
+    { 0x938102D8, ~0u }, { 0x3B840000, ~0u }, { 0x48000001, kBl }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x41820040, ~0u }, { 0x48000001, kBl }, { 0x908D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x900D0000, 0xFFFF0000 }, { 0x801E00C4, ~0u }, { 0x901E00B8, ~0u }, { 0x801E00C8, ~0u }, { 0x901E00BC, ~0u },
+    { 0x801E00CC, ~0u }, { 0x901E00C0, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000001, ~0u }, { 0x40820008, ~0u },
+    { 0x63BD0008, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3C60CC00, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x80036000, ~0u }, { 0x7004002A, ~0u }, { 0x70030054, ~0u }, { 0x5480083C, ~0u }, { 0x7C630038, ~0u },
+    { 0x54600673, ~0u }, { 0x41820008, ~0u }, { 0x63BD0008, ~0u }, { 0x546006F7, ~0u }, { 0x41820008, ~0u },
+    { 0x63BD0001, ~0u }, { 0x5460077B, ~0u }, { 0x41820008, ~0u }, { 0x63BD0002, ~0u }, { 0x281D0000, ~0u },
+    { 0x4182000C, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x7C602378, ~0u }, { 0x3FE0CC00, ~0u },
+    { 0x901F6000, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182009C, ~0u }, { 0x48000001, kBl },
+    { 0x3CA08000, ~0u }, { 0x80ED0000, 0xFFFF0000 }, { 0x80C500F8, ~0u }, { 0x3CA01062, ~0u }, { 0x38A54DD3, ~0u },
+    { 0x810D0000, 0xFFFF0000 }, { 0x54C6F0BE, ~0u }, { 0x7CA53016, ~0u }, { 0x54A5D1BE, ~0u }, { 0x1CA500C8, ~0u },
+    { 0x7CC82010, ~0u }, { 0x7C671910, ~0u }, { 0x38000000, ~0u }, { 0x6C648000, ~0u }, { 0x6C038000, ~0u },
+    { 0x7C053010, ~0u }, { 0x7C632110, ~0u }, { 0x7C642110, ~0u }, { 0x7C6300D1, ~0u }, { 0x41820048, ~0u },
+    { 0x841F6004, ~0u }, { 0x5403077A, ~0u }, { 0x54000F7A, ~0u }, { 0x7C600038, ~0u }, { 0x5400077B, ~0u },
+    { 0x41820024, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x38600004, ~0u }, { 0x4E800021, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x801F0000, ~0u },
+    { 0x901F0000, ~0u }, { 0x48000058, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x41820040, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38A36000, ~0u }, { 0x84050004, ~0u }, { 0x540407BC, ~0u }, { 0x5403077A, ~0u },
+    { 0x54000F7A, ~0u }, { 0x7C630038, ~0u }, { 0x5460077B, ~0u }, { 0x41820008, ~0u }, { 0x63BD0004, ~0u },
+    { 0x7C602378, ~0u }, { 0x90050000, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000010, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38000000, ~0u }, { 0x90036004, ~0u }, { 0x57A00739, ~0u }, { 0x41820014, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820008, ~0u }, { 0x57BD0776, ~0u }, { 0x57A007FF, ~0u },
+    { 0x41820080, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x1C000014, ~0u }, { 0x7C7E002E, ~0u }, { 0x2C030001, ~0u },
+    { 0x40820030, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7CDE0214, ~0u }, { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x80660004, ~0u }, { 0x80860008, ~0u }, { 0x80A6000C, ~0u }, { 0x80C60010, ~0u }, { 0x48000001, kBl },
+    { 0x38000001, ~0u }, { 0x48000034, ~0u }, { 0x2C030002, ~0u }, { 0x40820028, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x7C9E0214, ~0u }, { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x8064000C, ~0u }, { 0x80840010, ~0u },
+    { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x41820018, ~0u }, { 0x48000064, ~0u }, { 0x3800FFFF, ~0u }, { 0x901E0000, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x38610010, ~0u }, { 0x48000001, kBl },
+    { 0x281D0000, ~0u }, { 0x4182002C, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x280C0000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x387D0000, ~0u }, { 0x4E800021, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x7F83E378, ~0u },
+    { 0x48000001, kBl }, { 0x800102EC, ~0u }, { 0x83E102E4, ~0u }, { 0x83C102E0, ~0u }, { 0x83A102DC, ~0u },
+    { 0x838102D8, ~0u }, { 0x382102E8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kDvdIrq2[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x9421FD18, ~0u }, { 0x93E102E4, ~0u },
+    { 0x93C102E0, ~0u }, { 0x3BC30000, 0xFFFF0000 }, { 0x387E0068, ~0u }, { 0x93A102DC, ~0u }, { 0x3BA00000, ~0u },
+    { 0x938102D8, ~0u }, { 0x3B840000, ~0u }, { 0x48000001, kBl }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x41820040, ~0u }, { 0x48000001, kBl }, { 0x908D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x900D0000, 0xFFFF0000 }, { 0x801E00C4, ~0u }, { 0x901E00B8, ~0u }, { 0x801E00C8, ~0u }, { 0x901E00BC, ~0u },
+    { 0x801E00CC, ~0u }, { 0x901E00C0, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000001, ~0u }, { 0x40820008, ~0u },
+    { 0x63BD0008, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3C60CC00, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x80036000, ~0u }, { 0x7004002A, ~0u }, { 0x70030054, ~0u }, { 0x5480083C, ~0u }, { 0x7C630038, ~0u },
+    { 0x54600673, ~0u }, { 0x41820008, ~0u }, { 0x63BD0008, ~0u }, { 0x546006F7, ~0u }, { 0x41820008, ~0u },
+    { 0x63BD0001, ~0u }, { 0x5460077B, ~0u }, { 0x41820008, ~0u }, { 0x63BD0002, ~0u }, { 0x281D0000, ~0u },
+    { 0x4182000C, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x7C602378, ~0u }, { 0x3FE0CC00, ~0u },
+    { 0x901F6000, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182009C, ~0u }, { 0x48000001, kBl },
+    { 0x3CA08000, ~0u }, { 0x80ED0000, 0xFFFF0000 }, { 0x80C500F8, ~0u }, { 0x3CA01062, ~0u }, { 0x38A54DD3, ~0u },
+    { 0x810D0000, 0xFFFF0000 }, { 0x54C6F0BE, ~0u }, { 0x7CA53016, ~0u }, { 0x54A5D1BE, ~0u }, { 0x1CA500C8, ~0u },
+    { 0x7CC82010, ~0u }, { 0x7C671910, ~0u }, { 0x38000000, ~0u }, { 0x6C648000, ~0u }, { 0x6C038000, ~0u },
+    { 0x7C053010, ~0u }, { 0x7C632110, ~0u }, { 0x7C642110, ~0u }, { 0x7C6300D1, ~0u }, { 0x41820048, ~0u },
+    { 0x841F6004, ~0u }, { 0x5403077A, ~0u }, { 0x54000F7A, ~0u }, { 0x7C600038, ~0u }, { 0x5400077B, ~0u },
+    { 0x41820024, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x38600004, ~0u }, { 0x4E800021, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x801F0000, ~0u },
+    { 0x901F0000, ~0u }, { 0x48000058, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x41820040, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38A36000, ~0u }, { 0x84050004, ~0u }, { 0x540407BC, ~0u }, { 0x5403077A, ~0u },
+    { 0x54000F7A, ~0u }, { 0x7C630038, ~0u }, { 0x5460077B, ~0u }, { 0x41820008, ~0u }, { 0x63BD0004, ~0u },
+    { 0x7C602378, ~0u }, { 0x90050000, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000010, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38000000, ~0u }, { 0x90036004, ~0u }, { 0x57A00739, ~0u }, { 0x41820014, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820008, ~0u }, { 0x57BD0776, ~0u }, { 0x57A007FF, ~0u },
+    { 0x41820080, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x1C000014, ~0u }, { 0x7C7E002E, ~0u }, { 0x2C030001, ~0u },
+    { 0x40820030, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7CDE0214, ~0u }, { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x80660004, ~0u }, { 0x80860008, ~0u }, { 0x80A6000C, ~0u }, { 0x80C60010, ~0u }, { 0x48000001, kBl },
+    { 0x38000001, ~0u }, { 0x48000034, ~0u }, { 0x2C030002, ~0u }, { 0x40820028, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x7C9E0214, ~0u }, { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x8064000C, ~0u }, { 0x80840010, ~0u },
+    { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u },
+    { 0x41820018, ~0u }, { 0x48000064, ~0u }, { 0x3800FFFF, ~0u }, { 0x901E0000, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x38610010, ~0u }, { 0x48000001, kBl },
+    { 0x281D0000, ~0u }, { 0x4182002C, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x280C0000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x387D0000, ~0u }, { 0x4E800021, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x7F83E378, ~0u },
+    { 0x48000001, kBl }, { 0x800102EC, ~0u }, { 0x83E102E4, ~0u }, { 0x83C102E0, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x83A102DC, ~0u }, { 0x838102D8, ~0u }, { 0x382102E8, ~0u }, { 0x4E800020, ~0u } };
+
+bool Matches(uint32_t f, const uint32_t (*table)[2], size_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
+    return true;
+}
+
+uint32_t BlTarget(uint32_t at)
+{
+    const uint32_t bl = Read32(at);
+    return at + (uint32_t)(((int32_t)(bl << 6)) >> 6 & ~3);
+}
+
+// The address a lis (word hi) and the addi after it (word lo) build
+uint32_t LisAddi(uint32_t f, uint32_t hi, uint32_t lo)
+{
+    return (Read32(f + 4 * hi) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * lo) & 0xFFFF);
+}
+
+// A small-data variable's address from the load/store at word i of the function at f
+uint32_t Sda(const PPCContext& ctx, uint32_t f, uint32_t i)
+{
+    return (uint32_t)ctx.r[13] + (uint32_t)(int16_t)(Read32(f + 4 * i) & 0xFFFF);
+}
+
+// A game function called from here, with up to five arguments; its result (r3, and r4 for a
+// 64-bit one)
+uint64_t CallGame(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0,
+                  uint32_t d = 0, uint32_t e = 0)
+{
+    const uint32_t lr = ctx.lr;
+    ctx.r[3] = a;
+    ctx.r[4] = b;
+    ctx.r[5] = c;
+    ctx.r[6] = d;
+    ctx.r[7] = e;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, fn);
+    ctx.lr = lr;
+    return ((uint64_t)(uint32_t)ctx.r[3] << 32) | (uint32_t)ctx.r[4];
+}
+
+bool NoNative() { return getenv("RECOMP_NO_NATIVE_DVD") != nullptr; }
+
+// Read's variables and calls
+struct ReadVars
+{
+    int state = -1;
+    uint32_t stopAtNextInt = 0, callback = 0, lastWasRead = 0, issuedHi = 0, issuedLo = 0, lastLength = 0;
+    uint32_t alarm = 0, getTime = 0, cancelAlarm = 0, setAlarm = 0, handler20 = 0, handler10 = 0;
+} s_read;
+
+// One build of __DVDInterruptHandler: its words and, by word index, where each of its variables'
+// loads or stores and each of its calls is
+struct IrqShape
+{
+    const uint32_t (*table)[2];
+    size_t n;
+    uint16_t frame;     // its stack frame's size
+    bool cancelFirst;   // the timeout alarm cancelled on every interrupt (the 2001-2002 SDKs), not only on a cause
+    uint8_t lastWasRead, finishedLo, finishedHi, firstRead, stopAtNextInt, resetRequired, resetEndHi, resetEndLo,
+        resetCoverCb, waitingCover, breaking, nextCommand, callback;
+    uint8_t time, cancelAlarm, read, seek, clearContext, setContext;
+};
+// 0: 2003-2005 (16 games); 1: 2001-2002 (Sunshine, Animal Crossing, Clone Wars, 4x4 Evolution 2);
+// 2: Melee's, Pikmin's and Rogue Leader's (build 1 with another ending). Their block (the command
+// list) is at words 1 and 6 in all three
+const IrqShape kIrqShapes[] = {
+    { kDvdIrq0, std::size(kDvdIrq0), 752, false, 8, 12, 14, 15, 22, 47, 58, 62, 84, 95, 118, 124, 165, 11, 49, 137, 148, 160, 162 },
+    { kDvdIrq1, std::size(kDvdIrq1), 744, true, 13, 17, 19, 20, 27, 52, 61, 65, 86, 97, 120, 126, 167, 16, 12, 139, 150, 162, 164 },
+    { kDvdIrq2, std::size(kDvdIrq2), 744, true, 13, 17, 19, 20, 27, 52, 61, 65, 86, 97, 120, 126, 167, 16, 12, 139, 150, 162, 164 },
+};
+
+// __DVDInterruptHandler's variables and calls in this game
+struct IrqVars
+{
+    int state = -1;
+    const IrqShape* shape = nullptr;
+    uint32_t block = 0;
+    uint32_t lastWasRead = 0, finishedHi = 0, finishedLo = 0, firstRead = 0, stopAtNextInt = 0, resetRequired = 0;
+    uint32_t resetEndHi = 0, resetEndLo = 0, resetCoverCb = 0, waitingCover = 0, breaking = 0, nextCommand = 0, callback = 0;
+    uint32_t systemTime = 0, cancelAlarm = 0, read = 0, seek = 0, clearContext = 0, setContext = 0;
+} s_irq;
+
+} // namespace
+
+// static void Read(void* addr, u32 length, u32 offset, DVDLowCallback callback)
+PPC_OVERRIDE(Read)
+{
+    ReadVars& v = s_read;
+    if (v.state < 0)
+    {
+        const uint32_t f = GameAddr(GA::Read);
+        v.state = f && !NoNative() && Matches(f, kRead, std::size(kRead));
+        if (v.state)
+        {
+            v.stopAtNextInt = Sda(ctx, f, 11);
+            v.callback = Sda(ctx, f, 13);
+            v.lastWasRead = Sda(ctx, f, 16);
+            v.issuedLo = Sda(ctx, f, 18);
+            v.issuedHi = Sda(ctx, f, 21);
+            v.lastLength = Sda(ctx, f, 32);
+            v.alarm = LisAddi(f, 14, 15) + 0x68;
+            v.getTime = BlTarget(f + 4 * 17);
+            v.cancelAlarm = BlTarget(f + 4 * 40);
+            v.setAlarm = BlTarget(f + 4 * 46);
+            v.handler20 = LisAddi(f, 41, 42);
+            v.handler10 = LisAddi(f, 54, 55);
+        }
+        LOG_INFO("native DVD: Read {}", v.state ? "natively" : "stays the game's");
+    }
+    if (!v.state)
+    {
+        PPC_ORIGINAL(Read);
+        return;
+    }
+    const uint32_t addr = (uint32_t)ctx.r[3], length = (uint32_t)ctx.r[4], offset = (uint32_t)ctx.r[5],
+                   callback = (uint32_t)ctx.r[6];
+    Write32(v.stopAtNextInt, 0);
+    Write32(v.callback, callback);
+    Write32(v.lastWasRead, 1);
+    const uint64_t now = CallGame(ctx, base, v.getTime);   // OSGetTime: LastReadIssued
+    Write32(v.issuedLo, (uint32_t)now);
+    Write32(v.issuedHi, (uint32_t)(now >> 32));
+    // the read command, its RAM address and length, the DMA started
+    DI_Write32(0x08, 0xA8000000);
+    DI_Write32(0x0C, offset >> 2);
+    DI_Write32(0x10, length);
+    DI_Write32(0x14, addr);
+    DI_Write32(0x18, length);
+    Write32(v.lastLength, length);
+    DI_Write32(0x1C, 3);
+    // the timeout: 20 s for a read past 10 MB, else 10 s (OSSecondsToTicks: bus clock / 4 a second)
+    const bool big = length > 0xA00000;
+    const uint32_t ticks = (Read32(0x800000F8) >> 2) * (big ? 20 : 10);
+    CallGame(ctx, base, v.cancelAlarm, v.alarm);
+    CallGame(ctx, base, v.setAlarm, v.alarm, 0, 0, ticks, big ? v.handler20 : v.handler10);
+}
+
+// void __DVDInterruptHandler(__OSInterrupt interrupt, OSContext* context)
+PPC_OVERRIDE(__DVDInterruptHandler)
+{
+    IrqVars& v = s_irq;
+    if (v.state < 0)
+    {
+        const uint32_t f = GameAddr(GA::__DVDInterruptHandler);
+        v.state = 0;
+        for (const IrqShape& sh : kIrqShapes)
+            if (f && !NoNative() && Matches(f, sh.table, sh.n))
+            {
+                v.shape = &sh;
+                v.state = 1;
+                v.block = LisAddi(f, 1, 6);
+                v.lastWasRead = Sda(ctx, f, sh.lastWasRead);
+                v.finishedLo = Sda(ctx, f, sh.finishedLo);
+                v.finishedHi = Sda(ctx, f, sh.finishedHi);
+                v.firstRead = Sda(ctx, f, sh.firstRead);
+                v.stopAtNextInt = Sda(ctx, f, sh.stopAtNextInt);
+                v.resetRequired = Sda(ctx, f, sh.resetRequired);
+                v.resetEndHi = Sda(ctx, f, sh.resetEndHi);
+                v.resetEndLo = Sda(ctx, f, sh.resetEndLo);
+                v.resetCoverCb = Sda(ctx, f, sh.resetCoverCb);
+                v.waitingCover = Sda(ctx, f, sh.waitingCover);
+                v.breaking = Sda(ctx, f, sh.breaking);
+                v.nextCommand = Sda(ctx, f, sh.nextCommand);
+                v.callback = Sda(ctx, f, sh.callback);
+                v.systemTime = BlTarget(f + 4 * sh.time);
+                v.cancelAlarm = BlTarget(f + 4 * sh.cancelAlarm);
+                v.read = BlTarget(f + 4 * sh.read);
+                v.seek = BlTarget(f + 4 * sh.seek);
+                v.clearContext = BlTarget(f + 4 * sh.clearContext);
+                v.setContext = BlTarget(f + 4 * sh.setContext);
+                break;
+            }
+        if (v.state)
+            LOG_INFO("native DVD: __DVDInterruptHandler natively (build {})", v.shape - kIrqShapes);
+        else
+            LOG_INFO("native DVD: __DVDInterruptHandler stays the game's");
+    }
+    if (!v.state)
+    {
+        PPC_ORIGINAL(__DVDInterruptHandler);
+        return;
+    }
+    const uint32_t context = (uint32_t)ctx.r[4];
+    // the handler's stack frame (744 or 752 bytes, as the library's): its exception context at +16
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - v.shape->frame, exc = frame + 16;
+    Write32(frame, sp);   // (the back chain)
+    ctx.r[1] = frame;
+
+    if (v.shape->cancelFirst) CallGame(ctx, base, v.cancelAlarm, v.block + 0x68);   // (the 2001-2002 SDKs: the timeout, always)
+    uint32_t cause = 0;   // 1 transfer done, 2 error, 4 cover closed, 8 break
+    if (Read32(v.lastWasRead))
+    {
+        const uint64_t now = CallGame(ctx, base, v.systemTime);   // LastReadFinished
+        Write32(v.finishedLo, (uint32_t)now);
+        Write32(v.finishedHi, (uint32_t)(now >> 32));
+        Write32(v.firstRead, 0);
+        for (uint32_t i = 0; i < 12; i += 4)   // (the previous position = the current one)
+            Write32(v.block + 0xB8 + i, Read32(v.block + 0xC4 + i));
+        if (Read32(v.stopAtNextInt) == 1) cause |= 8;
+    }
+    Write32(v.lastWasRead, 0);
+    Write32(v.stopAtNextInt, 0);
+
+    // the status register: an interrupt counts where its mask bit (one below it) is set
+    const uint32_t sr = DI_Read32(0x00), mask = sr & 0x2A, intr = (sr & 0x54) & (mask << 1);
+    if (intr & 0x40) cause |= 8;   // break
+    if (intr & 0x10) cause |= 1;   // transfer complete
+    if (intr & 0x04) cause |= 2;   // error
+    if (cause)
+    {
+        Write32(v.resetRequired, 0);
+        if (!v.shape->cancelFirst) CallGame(ctx, base, v.cancelAlarm, v.block + 0x68);   // the timeout
+    }
+    DI_Write32(0x00, intr | mask);   // (acknowledged, the masks kept)
+
+    // the cover register: right after a reset (200 ms), its interrupt is the reset's; with a
+    // cover check waiting, a closed cover counts; else it is cleared
+    bool afterReset = false;
+    if (Read32(v.resetRequired))
+    {
+        const uint64_t now = CallGame(ctx, base, v.systemTime);
+        const uint64_t end = ((uint64_t)Read32(v.resetEndHi) << 32) | Read32(v.resetEndLo);
+        const uint32_t ms200 = (uint32_t)((((uint64_t)(Read32(0x800000F8) >> 2) * 0x10624DD3u) >> 32) >> 6) * 200;
+        afterReset = (int64_t)(now - end) < (int64_t)ms200;
+    }
+    if (afterReset)
+    {
+        const uint32_t cvr = DI_Read32(0x04);
+        if ((cvr & 4) & ((cvr << 1) & 4))
+        {
+            if (const uint32_t cb = Read32(v.resetCoverCb)) CallGame(ctx, base, cb, 4);
+            Write32(v.resetCoverCb, 0);
+        }
+        DI_Write32(0x04, DI_Read32(0x04));
+    }
+    else if (Read32(v.waitingCover))
+    {
+        const uint32_t cvr = DI_Read32(0x04), cmask = cvr & 2, cintr = (cvr & 4) & ((cvr << 1) & 4);
+        if (cintr & 4) cause |= 4;
+        DI_Write32(0x04, cintr | cmask);
+        Write32(v.waitingCover, 0);
+    }
+    else
+        DI_Write32(0x04, 0);
+
+    if ((cause & 8) && !Read32(v.breaking)) cause &= ~8u;   // (a break nobody asked for)
+    if (cause & 1)
+    {
+        // the command list's next command (a read's second half, a seek): started, and that's all
+        const uint32_t n = Read32(v.nextCommand), cmd = v.block + n * 20;
+        const int32_t kind = (int32_t)Read32(cmd);
+        if (kind == 1 || kind == 2)
+        {
+            Write32(v.nextCommand, n + 1);
+            if (kind == 1)
+                CallGame(ctx, base, v.read, Read32(cmd + 4), Read32(cmd + 8), Read32(cmd + 12), Read32(cmd + 16));
+            else
+                CallGame(ctx, base, v.seek, Read32(cmd + 12), Read32(cmd + 16));
+            ctx.r[1] = sp;
+            return;
+        }
+        Write32(v.block, 0xFFFFFFFF);   // (the list done)
+        Write32(v.nextCommand, 0);
+    }
+    CallGame(ctx, base, v.clearContext, exc);
+    CallGame(ctx, base, v.setContext, exc);
+    if (cause)
+    {
+        const uint32_t cb = Read32(v.callback);
+        Write32(v.callback, 0);
+        if (cb) CallGame(ctx, base, cb, cause);
+        Write32(v.breaking, 0);
+    }
+    CallGame(ctx, base, v.clearContext, exc);
+    CallGame(ctx, base, v.setContext, context);
+    ctx.r[1] = sp;
+}

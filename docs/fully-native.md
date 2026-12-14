@@ -117,6 +117,15 @@ VI accesses a second: Thousand-Year Door 585 to 58, the other GameCube games of 
 (Pokemon XD's 408 are its own VI reads). The Wii SDK's handler (515 words) still runs the
 game's: Wii games 680-920 a second.
 
+The disc layer's low level, natively (`runtime/hw/native_dvd.cpp`, Dec 14 2026): dvdlow.c's
+`Read` (the DI read command, its DMA and its timeout alarm; one build in 21 GameCube games) and
+`__DVDInterruptHandler` (the status and cover registers acknowledged, the command list's next
+command, the library's callback; three builds, 23 games). `Read` and `getCurrentFieldEvenOdd`
+are static functions whose names have no library prefix: `tools/sdk_libs.py` names them by their
+code (EXACT) and `tools/native_layers.py` LAYER_STATICS gives them their library's layer. DI
+accesses a second: Thousand-Year Door 554 to 172, TimeSplitters Future Perfect 1,416 to 442,
+Rebel Strike 5,000 to 1,600, Sunshine 512 to 159, Pokemon XD 268 to 83.
+
 The Wii's IOS link, natively (`runtime/hw/native_ipc.cpp`, Dec 14 2026): the IPC library's
 register accessors `IPCReadReg` / `IPCWriteReg` (named by their 4 words, `tools/sdk_libs.py`
 EXACT, and given in every Wii game: `tools/native_layers.py` REGISTER_ACCESSORS, as an accessor

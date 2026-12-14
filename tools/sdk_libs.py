@@ -274,6 +274,26 @@ EXACT = {
     # reference pack (its libraries are the PREFIXES above); runtime/hw/native_ipc.cpp
     'IPCReadReg': (0x5460103A, 0x3C60CD00, 0x7C63002E, 0x4E800020),    # (slwi r0,r3,2; lis r3,0xCD00; lwzx r3,r3,r0)
     'IPCWriteReg': (0x5460103A, 0x3C60CD00, 0x7C83012E, 0x4E800020),   # (stwx r4,r3,r0)
+    # Two static functions the reference pack can't name (their names have no library prefix;
+    # tools/native_layers.py LAYER_STATICS gives them their layer): VI's getCurrentFieldEvenOdd
+    # (vi.c; the current timing's address in small data, masked), the same in 22 GameCube games,
+    # and the DVD library's Read (dvdlow.c: the DI read command and its timeout alarm; small-data
+    # variables, the alarm's block and the timeout handler's address masked), the same in 21.
+    # runtime/hw/native_vi.cpp, native_dvd.cpp
+    'getCurrentFieldEvenOdd': (0x3C60CC00, 0x38E32000, 0xA407002C, 0x38832000, 0x5405057E, 0xA0070000, 0x7CA62B78,
+                               0xA064002E, 0x5405057E, 0x7C062840, 0x5463057E, 0x4082FFE8, (0x80CD0000, 0xFFFF0000),
+                               0x3805FFFF, 0x3883FFFF, 0xA066001A, 0x5405083C, 0xA0060018, 0x7C641B96, 0x7C651A14,
+                               0x7C030040, 0x4080000C, 0x38600001, 0x4E800020, 0x38600000, 0x4E800020),
+    'Read': (0x7C0802A6, 0x90010004, 0x38000000, 0x9421FFD8, 0x93E10024, 0x93C10020, 0x3BC50000, 0x93A1001C,
+             0x3BA40000, 0x93810018, 0x3B830000, (0x900D0000, 0xFFFF0000), 0x38000001, (0x90CD0000, 0xFFFF0000),
+             (0x3CC00000, 0xFFFF0000), (0x3BE60000, 0xFFFF0000), (0x900D0000, 0xFFFF0000), None,
+             (0x908D0000, 0xFFFF0000), 0x3C80CC00, 0x3C0000A0, (0x906D0000, 0xFFFF0000), 0x38846000, 0x3C60A800,
+             0x90640008, 0x57C3F0BE, 0x7C1D0040, 0x9064000C, 0x38000003, 0x93A40010, 0x93840014, 0x93A40018,
+             (0x93AD0000, 0xFFFF0000), 0x9004001C, 0x40810038, 0x3C608000, 0x800300F8, 0x387F0068, 0x5400F0BE,
+             0x1FC00014, None, (0x3C600000, 0xFFFF0000), (0x38E30000, 0xFFFF0000), 0x38DE0000, 0x387F0068,
+             0x38A00000, None, 0x48000034, 0x3C608000, 0x800300F8, 0x387F0068, 0x5400F0BE, 0x1FC0000A, None,
+             (0x3C600000, 0xFFFF0000), (0x38E30000, 0xFFFF0000), 0x38DE0000, 0x387F0068, 0x38A00000, None,
+             0x8001002C, 0x83E10024, 0x83C10020, 0x83A1001C, 0x83810018, 0x38210028, 0x7C0803A6, 0x4E800020),
 }
 
 

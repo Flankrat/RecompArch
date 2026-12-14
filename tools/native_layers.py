@@ -632,6 +632,9 @@ def _layer_blocks(name):
 # link's registers, which its own interrupt handlers bypass (so no "ios" layer is ever ready, and
 # none needs to be: an accessor keeps no picture of the hardware). Named by sdk_libs.EXACT.
 REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg')
+# Static functions of a library whose names have no library prefix (named by sdk_libs.EXACT): the
+# prefix of the library they belong to, so they come with its layer
+LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD'}
 
 
 def ready_names(names, ready, sizes=None, console='gc', touches=None):
@@ -651,12 +654,13 @@ def ready_names(names, ready, sizes=None, console='gc', touches=None):
             if console != 'gc':
                 out[n] = a
             continue
-        if not n.startswith(prefixes):
+        lib = LAYER_STATICS.get(n, n)   # (a static function counts as its library's)
+        if not lib.startswith(prefixes):
             continue
         if console == 'gc' and n.startswith(WII_ONLY):
             continue
         if sizes is not None and sizes.get(a, 0) < MIN_WORDS and \
-                not (touches and touches.get(a, set()) & _layer_blocks(n)):
+                not (touches and touches.get(a, set()) & _layer_blocks(lib)):
             continue
         if n in seen:
             out.pop(n, None)
