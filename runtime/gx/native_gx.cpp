@@ -1188,7 +1188,7 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
 // from the code: Redirect's CPGPLinked (word 17), __GXData (20), __cpReg (26, again at 35),
 // __piReg (37, again at 47, 50, 52), CPUFifo (39), its GXFlush (the bl at word 10); Restore's
 // CPUFifo (48, again at 54, 59), __piReg (50, again at 55, 60), CPGPLinked (66), __GXData (69),
-// __cpReg (78, again at 88, 93). The helpers they call (OSDisableInterrupts, PPCMfwpar's wait
+// __cpReg (78, again at 87, 93). The helpers they call (OSDisableInterrupts, PPCMfwpar's wait
 // for the pipe to empty, PPCSync) have nothing to do here: native code isn't interrupted, and our
 // pipe never reports bytes still on their way (WPAR bit 0).
 namespace {
@@ -1278,7 +1278,7 @@ void ScanRestoreGP(uint32_t f)
 {
     s_restore.scanned = true;
     s_restore.ok = SameWords(f, kRestoreGP) && SameSda(f, { 48, 54, 59 }) && SameSda(f, { 50, 55, 60 }) &&
-                   SameSda(f, { 78, 88, 93 });
+                   SameSda(f, { 78, 87, 93 });
     if (s_restore.ok)
     {
         s_restore.cpuFifo = Sda(f + 4 * 48);
