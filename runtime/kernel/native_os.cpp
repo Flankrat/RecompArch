@@ -168,6 +168,136 @@ PPC_OVERRIDE(OSGetResetButtonState)
     ctx.r[3] = state;
 }
 
+// ---- OSGetResetSwitchState (OSResetSW.c, the first GameCube SDK: Luigi's Mansion, Pikmin):
+// the same debounce as OSGetResetButtonState above, without the game-choice timer, under the
+// old name. Pikmin calls it about 64 times a second, each a read of the PI's interrupt cause
+// register. The Wii SDK's OSGetResetSwitchState (44 words) reads no hardware and doesn't match
+// the table, so it stays the game's. Checked word for word (small-data offsets and bl targets
+// masked); the statics stay in the game's small data, as with the button.
+namespace {
+
+constexpr uint32_t kBlMask = 0xFC000003;
+const uint32_t kResetSwitch0[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u }, { 0x93C10010, ~0u },
+    { 0x93A1000C, ~0u }, { 0x48000001, kBlMask }, { 0x3C80CC00, ~0u }, { 0x80043000, ~0u }, { 0x3BA30000, ~0u },
+    { 0x540003DF, ~0u }, { 0x408200E4, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820044, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x38800000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38A00001, ~0u }, { 0x7C002278, ~0u },
+    { 0x7C632278, ~0u }, { 0x90AD0000, 0xFFFF0000 }, { 0x7C600379, ~0u }, { 0x41820008, ~0u }, { 0x48000008, ~0u },
+    { 0x7C852378, ~0u }, { 0x7CBE2B78, ~0u }, { 0x48000001, kBlMask }, { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 },
+    { 0x48000150, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x3BE00000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x3BC00001, ~0u },
+    { 0x7C00FA78, ~0u }, { 0x7C63FA78, ~0u }, { 0x7C600379, ~0u }, { 0x4082005C, ~0u }, { 0x48000001, kBlMask },
+    { 0x3CA08000, ~0u }, { 0x80ED0000, 0xFFFF0000 }, { 0x800500F8, ~0u }, { 0x3CA0431C, ~0u }, { 0x38A5DE83, ~0u },
+    { 0x80CD0000, 0xFFFF0000 }, { 0x5400F0BE, ~0u }, { 0x7C050016, ~0u }, { 0x54008BFE, ~0u }, { 0x1C000064, ~0u },
+    { 0x7CA72010, ~0u }, { 0x7C661910, ~0u }, { 0x5400E8FE, ~0u }, { 0x6FE48000, ~0u }, { 0x6C638000, ~0u },
+    { 0x7C050010, ~0u }, { 0x7C632110, ~0u }, { 0x7C642110, ~0u }, { 0x7C6300D1, ~0u }, { 0x40820008, ~0u },
+    { 0x7FFEFB78, ~0u }, { 0x2C1E0000, ~0u }, { 0x4182000C, ~0u }, { 0x38000001, ~0u }, { 0x48000008, ~0u },
+    { 0x38000000, ~0u }, { 0x7C1E0378, ~0u }, { 0x480000BC, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x4182002C, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x2C030000, ~0u },
+    { 0x3BC30000, ~0u }, { 0x41820098, ~0u }, { 0x48000001, kBlMask }, { 0x908D0000, 0xFFFF0000 }, { 0x906D0000, 0xFFFF0000 },
+    { 0x48000088, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x3BC00000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C00F278, ~0u },
+    { 0x7C63F278, ~0u }, { 0x7C600379, ~0u }, { 0x4182005C, ~0u }, { 0x48000001, kBlMask }, { 0x3CA08000, ~0u },
+    { 0x80ED0000, 0xFFFF0000 }, { 0x800500F8, ~0u }, { 0x3CA01062, ~0u }, { 0x38A54DD3, ~0u }, { 0x80CD0000, 0xFFFF0000 },
+    { 0x5400F0BE, ~0u }, { 0x7C050016, ~0u }, { 0x5400D1BE, ~0u }, { 0x1C000028, ~0u }, { 0x7CA72010, ~0u },
+    { 0x7C661910, ~0u }, { 0x6C648000, ~0u }, { 0x6FC38000, ~0u }, { 0x7C002810, ~0u }, { 0x7C632110, ~0u },
+    { 0x7C642110, ~0u }, { 0x7C6300D1, ~0u }, { 0x4182000C, ~0u }, { 0x3BC00001, ~0u }, { 0x48000014, ~0u },
+    { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x3BC00000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x93CD0000, 0xFFFF0000 },
+    { 0x7FA3EB78, ~0u }, { 0x48000001, kBlMask }, { 0x8001001C, ~0u }, { 0x7FC3F378, ~0u }, { 0x83E10014, ~0u },
+    { 0x83C10010, ~0u }, { 0x7C0803A6, ~0u }, { 0x83A1000C, ~0u }, { 0x38210018, ~0u }, { 0x4E800020, ~0u } };
+
+struct
+{
+    bool scanned = false, ok = false;
+    uint32_t getTime = 0;   // the game's OSGetTime (the bl at word 27)
+    // Down, LastState, HoldUp and HoldDown (high word, low word): small-data offsets
+    int32_t down = 0, lastState = 0, holdUpHi = 0, holdUpLo = 0, holdDownHi = 0, holdDownLo = 0;
+} s_rs;
+
+void ScanResetSwitch(uint32_t f)
+{
+    s_rs.scanned = true;
+    for (uint32_t i = 0; i < std::size(kResetSwitch0); i++)
+        if ((Read32(f + 4 * i) & kResetSwitch0[i][1]) != kResetSwitch0[i][0])
+        {
+            LOG_INFO("native OS: OSGetResetSwitchState stays the game's (not the first SDK's at {:08x})", f + 4 * i);
+            return;
+        }
+    const uint32_t bl = Read32(f + 4 * 27);
+    s_rs.getTime = f + 4 * 27 + (uint32_t)(((int32_t)(bl << 6)) >> 6 & ~3);   // (bl: 24-bit signed word offset)
+    // (by the word that first reads or writes each: lwz r0,Down; lwz r0/r3,HoldUp hi/lo;
+    // stw r4/r3,HoldDown lo/hi; lwz r3,LastState)
+    s_rs.down = SdaOffset(f, 12);
+    s_rs.holdUpHi = SdaOffset(f, 15);
+    s_rs.holdUpLo = SdaOffset(f, 17);
+    s_rs.holdDownLo = SdaOffset(f, 28);
+    s_rs.holdDownHi = SdaOffset(f, 29);
+    s_rs.lastState = SdaOffset(f, 71);
+    s_rs.ok = true;
+    LOG_INFO("native OS: OSGetResetSwitchState natively (first SDK, statics r13{:+} ...)", s_rs.down);
+}
+
+} // namespace
+
+PPC_OVERRIDE(OSGetResetSwitchState)
+{
+    if (!s_rs.scanned) ScanResetSwitch(GameAddr(GA::OSGetResetSwitchState));
+    if (!s_rs.ok)
+    {
+        PPC_ORIGINAL(OSGetResetSwitchState);
+        return;
+    }
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    auto get64 = [&](int32_t hi, int32_t lo) { return (int64_t)(((uint64_t)Read32(r13 + hi) << 32) | Read32(r13 + lo)); };
+    auto set64 = [&](int32_t hi, int32_t lo, int64_t v) { Write32(r13 + hi, (uint32_t)((uint64_t)v >> 32)); Write32(r13 + lo, (uint32_t)v); };
+    // now: the game's own OSGetTime (the SDK calls it only on some paths; calling it every
+    // time is the same, it only reads the time base)
+    const uint32_t lr = ctx.lr;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, s_rs.getTime);
+    ctx.lr = lr;
+    const int64_t now = (int64_t)(((uint64_t)(uint32_t)ctx.r[3] << 32) | (uint32_t)ctx.r[4]);
+
+    const int64_t ticksPerSec = Read32(0x800000F8) / 4;   // OS_TIMER_CLOCK: the bus clock / 4
+    uint32_t state;
+    if (!(PI_Read32(0x00) & 0x00010000))   // (the reset switch: bit 16 clear while it is pressed)
+    {
+        if (!Read32(r13 + s_rs.down))
+        {
+            // just pressed: "pressed" at once only within 40 ms of the last release
+            Write32(r13 + s_rs.down, 1);
+            state = get64(s_rs.holdUpHi, s_rs.holdUpLo) != 0;
+            set64(s_rs.holdDownHi, s_rs.holdDownLo, now);
+        }
+        else
+        {
+            // held: pressed once it has been down for 100 us (OSMicrosecondsToTicks(100))
+            const int64_t t100us = ticksPerSec / 125000 * 100 / 8;
+            state = get64(s_rs.holdUpHi, s_rs.holdUpLo) != 0 || now - get64(s_rs.holdDownHi, s_rs.holdDownLo) > t100us;
+        }
+    }
+    else if (Read32(r13 + s_rs.down))
+    {
+        // just released: what it was, and if pressed, from when it was let go (unlike the
+        // later OSGetResetButtonState, this build leaves HoldUp alone when it wasn't)
+        Write32(r13 + s_rs.down, 0);
+        state = Read32(r13 + s_rs.lastState);
+        if (state) set64(s_rs.holdUpHi, s_rs.holdUpLo, now);
+    }
+    else
+    {
+        // released: still "pressed" for 40 ms after it was let go (OSMillisecondsToTicks(40))
+        const int64_t holdUp = get64(s_rs.holdUpHi, s_rs.holdUpLo);
+        if (holdUp && now - holdUp < ticksPerSec / 1000 * 40)
+            state = 1;
+        else
+        {
+            state = 0;
+            set64(s_rs.holdUpHi, s_rs.holdUpLo, 0);
+        }
+    }
+    Write32(r13 + s_rs.lastState, state);
+    ctx.r[3] = state;
+}
+
 // ---- OSGetResetCode (OSReset.c): how the game was started: the code of a reset it made itself
 // (kept in the boot parameters), else the PI reset register's code bits (0xCC003024, >> 3).
 // Games poll it: Thousand-Year Door some 2,000-3,000 times in a 45 s boot. Natively the same is

@@ -150,6 +150,40 @@ PPC_OVERRIDE(GXReadDrawSync)
     ctx.r[3] = token;
 }
 
+// ---- GXClearGPMetric(void): the GP's performance counters cleared, __cpReg[2] = 4 (the CP's
+// clear register, 0xCC004: bit 2 clears the metrics). Thousand-Year Door calls it every frame
+// (57 command-processor writes a second). Four words: "lwz r3,__cpReg(r13); li r0,4; sth
+// r0,4(r3); blr", checked word for word with the small-data offset masked; done natively only
+// while that small-data word holds the CP's register base, as GXInit sets it (so a lookalike
+// that stores 4 somewhere else stays the game's code).
+namespace {
+const uint32_t kClearGPMetric[][2] = { { 0x806D0000, 0xFFFF0000 }, { 0x38000004, ~0u }, { 0xB0030004, ~0u }, { 0x4E800020, ~0u } };
+int s_clearMetric = -1;   // -1: not checked yet; 0: not the SDK's code; 1: it is
+int32_t s_clearMetricReg = 0;   // the small-data offset of __cpReg
+}
+
+PPC_OVERRIDE(GXClearGPMetric)
+{
+    if (s_clearMetric < 0)
+    {
+        const uint32_t f = GameAddr(GA::GXClearGPMetric);
+        s_clearMetric = 1;
+        for (uint32_t i = 0; i < std::size(kClearGPMetric); i++)
+            if ((Read32(f + 4 * i) & kClearGPMetric[i][1]) != kClearGPMetric[i][0])
+                s_clearMetric = 0;
+        s_clearMetricReg = (int16_t)(Read32(f) & 0xFFFF);
+        LOG_INFO("native GX: GXClearGPMetric {}", s_clearMetric ? "natively" : "stays the game's (not the SDK's code)");
+    }
+    if (!s_clearMetric || Read32((uint32_t)ctx.r[13] + s_clearMetricReg) != 0xCC000000)
+    {
+        PPC_ORIGINAL(GXClearGPMetric);
+        return;
+    }
+    CP_Write16(0x04, 4);   // (the same write the game's sth makes, without the MMIO path)
+    ctx.r[3] = 0xCC000000; // (what the game's code leaves in r3 and r0)
+    ctx.r[0] = 4;
+}
+
 // ---- GXGetFifoPtrs(GXFifoObj* fifo, void** readPtr, void** writePtr): a FIFO's read and write
 // pointers, brought up to date first when it is the CPU's (its write pointer, from the PI) or
 // the GP's (its read pointer and read/write distance, from the CP), as the SDK does. Spider-Man

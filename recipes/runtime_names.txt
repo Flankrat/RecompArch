@@ -96,6 +96,8 @@ IPCWriteReg          the Wii IPC library: one IOS link register written (native_
 IPCInterruptHandler  the Wii IPC library: the IOS link's interrupt (a reply; the next queued request sent); named by its code (tools/sdk_libs.py EXACT); native_ipc.cpp
 IpcReplyHandler      the Wii IPC library: an IOS reply taken (its buffers made virtual and fetched, its callback or waiting thread); native_ipc.cpp
 OSGetResetButtonState the OS: whether the reset button counts as pressed (debounce, game-choice timer), which games call every frame or in a loop (runtime/kernel/native_os.cpp)
+GXClearGPMetric      the GX library: the GP's performance counters cleared (the CP's clear register), which Thousand-Year Door does every frame; runtime/gx/native_gx.cpp
+OSGetResetSwitchState the first GameCube SDK's name for it (Luigi's Mansion, Pikmin; the same debounce, no game-choice timer); the Wii SDK's reads no hardware and stays the game's (runtime/kernel/native_os.cpp)
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp
 OSSetCurrentContext  the OS: the context that owns the FPU from now on (native_irq.cpp)

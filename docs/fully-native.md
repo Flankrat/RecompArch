@@ -96,7 +96,15 @@ OS functions that read hardware, natively (`runtime/kernel/native_os.cpp`, Dec 1
 Tomorrow 4 million, 4x4 Evolution 2 and Timesplitters 1 million each). The SDK's code is the
 same in the 21 GameCube games seen but for small-data offsets, call targets and the
 game-choice mask (toolbox `fn_shapes.py` groups games by a function's code); it is checked word
-for word, and its statics stay in the game's small data. Those reads are now 0.
+for word, and its statics stay in the game's small data. Those reads are now 0. The first SDK
+calls it `OSGetResetSwitchState` (the same debounce without the game-choice timer; Luigi's
+Mansion, Pikmin), natively too: Pikmin's PI reads 99 a second to 41, Luigi's Mansion's to 0.
+The Wii SDK's `OSGetResetSwitchState` reads no hardware and stays the game's.
+
+`GXClearGPMetric` (`runtime/gx/native_gx.cpp`): four words, `__cpReg[2] = 4` (the command
+processor's clear register), which Thousand-Year Door calls every frame (57 CP writes a second,
+now 0; Brawl and Excite Truck too). Done natively only while its small-data word holds the CP's
+register base, so a lookalike stays the game's code.
 
 The memory card layer's EXI library, natively (`runtime/hw/native_exi.cpp`, Dec 14 2026):
 `__EXIProbe` (CARDProbe's slot check, which save screens call in a loop: Super Mario Sunshine
