@@ -24,6 +24,9 @@ PPCGuestVars g_ppcGuest = {};
 extern const PPCHostOverride g_ppcHostOverrides[];
 // the piece's function (tools/hot_entry.py)
 extern const PPCFunc g_ppcHotFunc;
+// a piece of code the game loaded its own way (hot_entry.py --image): its function's start and
+// end and the hash of its bytes as compiled (low, high); all 0 for any other piece
+extern const uint32_t g_ppcHotCode[4];
 #ifdef _WIN32
 int _fltused = 0;   // (the C library's, when floating point is used)
 #endif
@@ -60,6 +63,9 @@ extern "C" void* memset(void* d, int v, size_t n)
 // The program calls this once after loading the piece: its functions, the game library's
 // variables. The piece's function, or null with why (a program of another version, an
 // override the program lacks).
+// (cpu/game_dll.cpp GameDll_LoadPiece: what hot_code.cpp checks the code in memory against)
+PPC_EXPORT const uint32_t* RecompHot_Code() { return g_ppcHotCode; }
+
 PPC_EXPORT PPCFunc RecompHot_Init(const PPCHostApi* host, const PPCGuestVars* vars, const char** error)
 {
     *error = nullptr;

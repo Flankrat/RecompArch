@@ -29,5 +29,13 @@ PPCFunc HotCode_FindModule(const char* module, uint32_t at, bool wait);
 // time it sees an address of main.dol's code that isn't a function start, it asks for its piece
 // (once), so the interpreter goes back into recompiled code there as soon as it is compiled.
 PPCFunc HotCode_Escape(uint32_t addr);
+// Code the game loaded its own way into RAM (not main.dol's, not a module the build knows:
+// Rogue Leader's and Rebel Strike's, which they load and call through a pointer), entered at
+// addr: the piece compiled from its bytes as they are in memory now (tools/hot_entry.py
+// --image), or null while it compiles (in the background, once per version of the code;
+// wait: the fully native mode waits) or when it can't be. A piece is used only while its
+// function's bytes in memory are still the ones it was compiled from (checked each time: a
+// game that loads other code there later gets another piece).
+PPCFunc HotCode_FindLoaded(uint8_t* base, uint32_t addr, bool wait);
 // Whether pieces can be compiled here (a build kit next to the program, or its source folder)
 bool HotCode_Available();

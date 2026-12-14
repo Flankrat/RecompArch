@@ -28,6 +28,14 @@ recompiled for any load address: --addr is its stand-in address, cpu.cpp Cpu_Mod
 calls to the module's own functions go through the lookup too: a stand-in address plus the
 module's g_ppcModDelta entry (where the game linked it), as the module's own code computes it.
 
+--image/--image-base: code the game loaded its own way into RAM (not main.dol's, not a module the
+build knows: Rogue Leader's and Rebel Strike's), as it was in memory (runtime/cpu/hot_code.cpp
+HotCode_FindLoaded writes a window of RAM around the address): its functions are found from the
+address in those bytes (tools/analyze.py) and the one entered there compiled. Every call out of it
+goes through the lookup (main.dol's code, and the loaded code's other functions, which get pieces
+of their own). The piece records its function's range and the hash of its bytes (g_ppcHotCode,
+loaded_hash): the program uses it only while the code in memory is still those bytes.
+
 Exits 0 with the piece written, else 1 with why on stderr (an address in no function, code that
 doesn't compile on its own): the interpreter goes on running it.
 """
@@ -74,21 +82,122 @@ class CallNames(dict):
         return f'hot_call_{a:08X}'
 
 
-def generate(release, addr, module=None):
-    """The C++ of the piece: (text, override names it calls)."""
+def loaded_hash(data):
+    """The hash of a loaded-code piece's function bytes, as runtime/cpu/hot_code.cpp CodeHash
+    computes it: FNV-1a style over the 32-bit words read little-endian."""
+    import struct
+    h = 0xCBF29CE484222325
+    for (w,) in struct.iter_unpack('<I', data[:len(data) & ~3]):
+        h = ((h ^ w) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+class ImageUnit:
+    """Code the game loaded its own way, from a window of its memory (--image): seen together
+    with main.dol like a module (tools/recomp.py ModuleUnit), its functions found from the address
+    the game entered. Calls to them and to main.dol's go through the lookup (CallNames)."""
+
+    def __init__(self, rel, base, img, seed):
+        import copy
+        from dol import Section
+        from analyze import find_functions
+        from rso import Image
+        self.rel, self.idx, self.name = rel, None, 'loaded'
+        text = Section('text', 7, 0, base, img)
+        self.dol = copy.copy(rel.dol)
+        # (first: its bytes win over anything of main.dol's at the same addresses)
+        self.dol.sections = [text] + rel.dol.sections
+        self.dol.text = [x for x in self.dol.sections if x.kind == 'text']
+        _, funcs = find_functions(Image(text, []), [seed])
+        self.funcs = [f.to_json() for f in funcs if base <= f.start < base + len(img)]
+        self.starts = {f['start'] for f in self.funcs}
+        self.probes, self.patches = {}, {}
+        self.cname = 'loaded'
+        self.img, self.base = img, base
+        self.inside = set()   # the functions compiled into the piece itself (tail_closure)
+
+    def is_func(self, a):
+        return a in self.starts or self.rel.is_func(a)
+
+    def fname(self, a):
+        # one compiled into the piece: called directly; any other through the lookup
+        return f'hot_img_{a:08X}' if a in self.inside else self.rel.names[a]
+
+    def word(self, a):
+        import struct
+        return struct.unpack_from('>I', self.img, a - self.base)[0]
+
+    def tail_closure(self, f):
+        """The functions a piece entered at f needs inside it: f and every function of the loaded
+        code it goes on into without a call (a branch to another function, or falling through
+        into the next one), and theirs. Through the lookup such a jump would run the interpreter
+        with the wrong return (it is no call: the code it reaches returns to f's caller), so they
+        are compiled with f and reached directly, as in the game's library."""
+        by_start = {g['start']: g for g in self.funcs}
+        todo, seen = [f], {f['start']: f}
+        while todo:
+            g = todo.pop()
+            targets = []
+            for a in range(g['start'], g['end'], 4):
+                w = self.word(a)
+                op = w >> 26
+                if op == 18 and not (w & 1):   # b / ba
+                    d = w & 0x03FFFFFC
+                    if d & 0x02000000:
+                        d -= 0x04000000
+                    targets.append(d if w & 2 else a + d)
+                elif op == 16 and not (w & 1):   # bc
+                    d = w & 0xFFFC
+                    if d & 0x8000:
+                        d -= 0x10000
+                    targets.append(d if w & 2 else a + d)
+            last = self.word(g['end'] - 4)
+            if not (last in (0x4E800020, 0x4E800420, 0x4C000064) or (last >> 26 == 18 and not (last & 1))):
+                targets.append(g['end'])   # (falls through)
+            for t in targets:
+                t &= 0xFFFFFFFF
+                if not (g['start'] <= t < g['end']) and t in by_start and t not in seen:
+                    seen[t] = by_start[t]
+                    todo.append(by_start[t])
+        return sorted(seen.values(), key=lambda g: g['start'])
+
+
+def generate(release, addr, module=None, image=None):
+    """The C++ of the piece: (text, override names it calls). image: (base, bytes) of code the
+    game loaded its own way."""
     sys.path.insert(0, TOOLS)
     import recomp
     from regions import by_id
     rel = recomp.Release(by_id(release))
     rel.names = CallNames({m.idx: m.reloc_k for m in rel.mods if hasattr(m, 'reloc_k')})
     unit = rel
-    if module:
+    if image:
+        unit = ImageUnit(rel, image[0], image[1], addr)
+    elif module:
         unit = next((m for m in rel.mods if m.name == module), None)
         if unit is None:
             raise LookupError(f'{release} has no recompiled module {module}')
     f = next((f for f in unit.funcs if f['start'] <= addr < f['end']), None)
     if f is None:
-        raise LookupError(f'{addr:08X} is in no function of {release}{" " + module if module else ""}')
+        raise LookupError(f'{addr:08X} is in no function of {release}{" " + module if module else ""}'
+                          f'{" (loaded code)" if image else ""}')
+    # a loaded-code piece: the functions it compiles (tail_closure), where they are and what
+    # their bytes are (checked before each use)
+    code = [0, 0, 0, 0]
+    extra = ''
+    if image:
+        group = unit.tail_closure(f)
+        unit.inside = {g['start'] for g in group}
+        lo, hi = group[0]['start'], max(g['end'] for g in group)
+        h = loaded_hash(unit.img[lo - unit.base:hi - unit.base])
+        code = [lo, hi, h & 0xFFFFFFFF, h >> 32]
+        decls = ''.join(f'PPC_GEN_FUNC(hot_img_{g["start"]:08X});\n' for g in group)
+        texts = []
+        for g in group:
+            gb = recomp.FuncGen(unit, g).gen()
+            texts.append(recomp.Generator.func_text(f'hot_img_{g["start"]:08X}', f'{release} loaded code {g["start"]:08X}',
+                                                    gb.labels, gb.entries))
+        extra = decls + '\n' + '\n'.join(texts)
     body = recomp.FuncGen(unit, f).gen()
     off = addr - f['start']
     comment = f'{release}{" " + module if module else ""} {f["start"]:08X}, entered at {addr:08X} (tools/hot_entry.py)'
@@ -96,6 +205,7 @@ def generate(release, addr, module=None):
         text = recomp.Generator.func_text('hot_fn', comment, body.labels, body.entries)
     else:
         text = recomp.Generator.cont_text('hot_fn', comment, body.labels, body.entries, off)
+    text = extra + '\n' + text
     calls = sorted(set(re.findall(r'\bhot_call_([0-9A-F]{8})\b', text)))
     rcalls = sorted(set(re.findall(r'\bhot_rcall_(\d+)_([0-9A-F]{8})\b', text)))
     ovrs = sorted(set(re.findall(r'\bovr_(\w+)', text)))
@@ -117,6 +227,7 @@ def generate(release, addr, module=None):
                    f'{{ ppc_call_indirect(ctx, base, 0x{a}u + g_ppcModDelta[{k}]); }}')
     out += ['', text, f'}}   // namespace {recomp.NS}', '',
             f'extern "C" const PPCFunc g_ppcHotFunc = {recomp.NS}::hot_fn;',
+            'extern "C" const uint32_t g_ppcHotCode[4] = { ' + ', '.join(f'0x{x:08X}u' for x in code) + ' };',
             'extern "C" const PPCHostOverride g_ppcHostOverrides[] = {']
     out += [f'    {{ "ovr_{n}", &g_ppcOvr_ovr_{n} }},' for n in ovrs]
     out += ['    { nullptr, nullptr },', '};', '']
@@ -168,6 +279,8 @@ def main():
     ap.add_argument('--module', help="the code module the address is in (its folder name in out/<ID>/modules or relmods)")
     ap.add_argument('--work', help="the game's build folder (the hub: games/<Name>/build)")
     ap.add_argument('--llvm', help='folder with clang and lld')
+    ap.add_argument('--image', help='code the game loaded its own way: a window of its memory (binary)')
+    ap.add_argument('--image-base', help='the guest address the --image bytes start at (hex)')
     ap.add_argument('--target', choices=['windows', 'linux', 'android'],
                     default='windows' if os.name == 'nt' else 'android' if sys.platform == 'android' else 'linux')
     a = ap.parse_args()
@@ -176,7 +289,11 @@ def main():
     addr = int(a.addr, 16)
     gen = os.path.join(os.environ.get('RECOMP_WORK') or REPO, 'generated', a.game)
     try:
-        text, _ = generate(a.release, addr, a.module)
+        image = None
+        if a.image:
+            with open(a.image, 'rb') as fp:
+                image = (int(a.image_base, 16), fp.read())
+        text, _ = generate(a.release, addr, a.module, image)
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
         src = a.out + '.cpp'
         with open(src, 'w', newline='\n') as f:

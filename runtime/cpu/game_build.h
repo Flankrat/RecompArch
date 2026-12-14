@@ -55,11 +55,13 @@ bool GameBuild_Start(const GameInfo& game, std::string& error,
 bool GameBuild_StartLayout(const GameInfo& game, std::string& error);
 // A piece of the game's code compiled while it plays (tools/hot_entry.py, cpu/hot_code.cpp): the
 // program and arguments that make it (the build kit's Python and scripts, the game's build
-// folder) into piece for release releaseId entered at addr; false if there is no build kit
+// folder) into piece for release releaseId entered at addr; false if there is no build kit.
+// image: code the game loaded its own way, as it was in memory (from imageBase): the piece is
+// compiled from those bytes (tools/hot_entry.py --image)
 bool GameBuild_HotCommand(const GameInfo& game, const std::string& releaseId, uint32_t addr,
                           const std::string& module, const std::filesystem::path& piece,
                           std::filesystem::path& python, std::vector<std::string>& args,
-                          std::filesystem::path& root);
+                          std::filesystem::path& root, const std::filesystem::path& image = {}, uint32_t imageBase = 0);
 // Where a game's pieces compiled while it plays are kept: its build folder's hot/ (the hub),
 // else the program's own folder's
 std::filesystem::path GameBuild_HotDir(const GameInfo& game);

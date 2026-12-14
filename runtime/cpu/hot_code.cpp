@@ -9,11 +9,15 @@
 #include "../log.h"
 #include "../platform/platform.h"
 #include "../region.h"
+#include "../kernel/memory.h"
 
+#include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -30,6 +34,7 @@ struct Entry
     fs::path path;          // the piece's file
     PPCFunc fn = nullptr;   // loaded
     bool loadTried = false;
+    const uint32_t* code = nullptr;   // a loaded-code piece's {start, end, hash lo, hi} (GameDll_LoadPiece)
 };
 struct Job
 {
@@ -39,6 +44,8 @@ struct Job
     uint32_t addr;        // (in a module: where it is in the module as recompiled, Cpu_ModuleAt)
     std::string module;   // "" for main.dol's code
     fs::path piece;
+    fs::path image;       // code the game loaded its own way: its bytes as they were (from imageBase)
+    uint32_t imageBase = 0;
 };
 
 std::mutex s_lock;                                 // (the CPU thread and the compile thread)
@@ -82,7 +89,8 @@ void Worker()
         std::error_code ec;
         fs::create_directories(job.piece.parent_path(), ec);
         const uint64_t t0 = Platform_PerfCounter();
-        if (GameBuild_HotCommand(*job.game, job.release, job.addr, job.module, job.piece, python, args, root))
+        if (GameBuild_HotCommand(*job.game, job.release, job.addr, job.module, job.piece, python, args, root, job.image,
+                                 job.imageBase))
         {
             std::string error;
             fs::path log = job.piece;
@@ -161,7 +169,10 @@ std::string Key(uint32_t addr, const std::string& module)
                           : std::format("{}_{}_{:08X}", Region_Current().gameId, module, addr);
 }
 
-PPCFunc Find(uint32_t addr, const std::string& module, bool wait)
+// (image: for code the game loaded its own way, its bytes now, written next to the piece for
+// the compile; Entry::code is then what they must still be when the piece is used)
+PPCFunc Find(uint32_t addr, const std::string& module, bool wait, const uint8_t* image = nullptr, uint32_t imageBase = 0,
+             uint32_t imageSize = 0, const uint32_t** code = nullptr)
 {
     const GameInfo* game = Game_Current();
     if (!game) return nullptr;
@@ -182,7 +193,18 @@ PPCFunc Find(uint32_t addr, const std::string& module, bool wait)
             e.state = State::Failed;
         else
         {
-            s_jobs.push_back({ key, game, Region_Current().gameId, addr, module, e.path });
+            Job job{ key, game, Region_Current().gameId, addr, module, e.path };
+            if (image)
+            {
+                job.image = e.path;
+                job.image += ".img";
+                job.imageBase = imageBase;
+                std::error_code mk;
+                fs::create_directories(job.image.parent_path(), mk);
+                std::ofstream f(job.image, std::ios::binary | std::ios::trunc);
+                f.write((const char*)image, imageSize);
+            }
+            s_jobs.push_back(job);
             if (!s_worker)
             {
                 s_worker = true;
@@ -200,12 +222,13 @@ PPCFunc Find(uint32_t addr, const std::string& module, bool wait)
     {
         e.loadTried = true;
         std::string error;
-        e.fn = GameDll_LoadPiece(e.path, error);
+        e.fn = GameDll_LoadPiece(e.path, error, &e.code);
         if (e.fn)
             LOG_INFO("game code: {:08x} runs recompiled from now on ({})", addr, e.path.filename().string());
         else
             LOG_WARN("game code: the piece for {:08x} ({}) {}: it stays interpreted", addr, e.path.string(), error);
     }
+    if (code) *code = e.code;
     return e.fn;
 }
 }   // namespace
@@ -218,4 +241,88 @@ PPCFunc HotCode_Find(uint32_t addr, bool wait)
 PPCFunc HotCode_FindModule(const char* module, uint32_t at, bool wait)
 {
     return Find(at, module, wait);
+}
+
+// ---- code the game loaded its own way (hot_code.h HotCode_FindLoaded)
+namespace
+{
+// The hash a loaded-code piece records of its function's bytes (tools/hot_entry.py loaded_hash):
+// FNV-1a style over the 32-bit words as they lie in memory (read little-endian on the host, as
+// Python's struct '<I' reads the same bytes)
+uint64_t CodeHash(const uint8_t* p, uint32_t n)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (uint32_t i = 0; i + 4 <= n; i += 4)
+    {
+        uint32_t w;
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 0x100000001B3ull;
+    }
+    return h;
+}
+
+// RAM an address is in: its start and end (as guest addresses), or false
+bool RamOf(uint32_t addr, uint32_t& lo, uint32_t& hi)
+{
+    if (addr >= 0x80000000u && addr < 0x80000000u + MEM1_SIZE) { lo = 0x80000000u; hi = 0x80000000u + MEM1_SIZE; return true; }
+    if (addr >= 0x90000000u && addr < 0x90000000u + MEM2_SIZE) { lo = 0x90000000u; hi = 0x90000000u + MEM2_SIZE; return true; }
+    return false;
+}
+
+struct LoadedPiece
+{
+    PPCFunc fn;
+    uint32_t start, end;
+    uint64_t hash;
+};
+// (the game's thread only) the pieces known for each address: one per version of the code seen
+// there (a game that loads other code at the same place later gets a piece for that too)
+std::unordered_map<uint32_t, std::vector<LoadedPiece>> s_loadedAt;
+}   // namespace
+
+PPCFunc HotCode_FindLoaded(uint8_t* base, uint32_t addr, bool wait)
+{
+    uint32_t lo, hi;
+    if (!HotCode_Available() || !RamOf(addr, lo, hi) || (addr & 3)) return nullptr;
+    // a piece made for the code that is there now: its function's bytes still the same
+    auto& known = s_loadedAt[addr];
+    for (const LoadedPiece& k : known)
+        if (CodeHash(base + k.start, k.end - k.start) == k.hash) return k.fn;
+    // else the piece for this code: named by the address and a hash of the code's first bytes
+    // (another version of the code there gets another piece), compiled from what is in memory
+    const uint32_t head = std::min<uint32_t>(256, hi - addr);
+    const uint64_t id = CodeHash(base + addr, head);
+    // (code rewritten again and again at one place, say a buffer the game fills with generated
+    // code: after a few versions the rest stay with the interpreter rather than compiling forever)
+    static std::unordered_map<uint32_t, std::vector<uint64_t>> versions;
+    auto& v = versions[addr];
+    if (std::find(v.begin(), v.end(), id) == v.end())
+    {
+        if (v.size() >= 4)
+        {
+            if (v.size() == 4)
+            {
+                v.push_back(0);   // (told once)
+                LOG_INFO("game code: the loaded code at {:08x} keeps changing: it stays interpreted from now on", addr);
+            }
+            return nullptr;
+        }
+        v.push_back(id);
+    }
+    const uint32_t from = std::max(lo, addr >= 0x8000 ? addr - 0x8000 : lo), to = std::min<uint64_t>(hi, (uint64_t)addr + 0x40000);
+    const uint32_t* code = nullptr;
+    PPCFunc fn = Find(addr, std::format("L{:016x}", id), wait, base + from, from, to - from, &code);
+    if (!fn || !code) return nullptr;
+    LoadedPiece p{ fn, code[0], code[1], (uint64_t)code[3] << 32 | code[2] };
+    if (p.start > addr || p.end <= addr || p.end > hi || p.start < lo) return nullptr;
+    if (CodeHash(base + p.start, p.end - p.start) != p.hash)   // (changed since)
+    {
+        static std::unordered_map<uint32_t, int> told;
+        if (told[addr]++ == 0)
+            LOG_INFO("game code: the loaded code at {:08x} ({:08x}-{:08x}) is no longer what its piece was compiled from", addr,
+                     p.start, p.end);
+        return nullptr;
+    }
+    known.push_back(p);
+    return fn;
 }

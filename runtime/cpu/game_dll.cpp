@@ -269,16 +269,25 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     return m->codes;
 }
 
-PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error)
+PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error, const uint32_t** code)
 {
     using InitFn = PPCFunc (*)(const PPCHostApi*, const PPCGuestVars*, const char**);
+    using CodeFn = const uint32_t* (*)();
 #ifdef _WIN32
     HMODULE lib = LoadLibraryW(path.wstring().c_str());
     InitFn init = lib ? (InitFn)GetProcAddress(lib, "RecompHot_Init") : nullptr;
+    CodeFn codeFn = lib ? (CodeFn)GetProcAddress(lib, "RecompHot_Code") : nullptr;
 #else
     void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     InitFn init = lib ? (InitFn)dlsym(lib, "RecompHot_Init") : nullptr;
+    CodeFn codeFn = lib ? (CodeFn)dlsym(lib, "RecompHot_Code") : nullptr;
 #endif
+    if (code)
+    {
+        // (pieces from before it existed, and pieces of main.dol's code: none)
+        const uint32_t* c = codeFn ? codeFn() : nullptr;
+        *code = c && c[1] > c[0] ? c : nullptr;
+    }
     if (!init)
     {
         error = "can't be loaded";

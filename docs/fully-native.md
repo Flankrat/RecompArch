@@ -155,8 +155,24 @@ linked now (`cpu.cpp` `Cpu_ModuleAt`: a module that always loads at one place, o
 for any load address at its stand-in address) gets that module's function compiled the same way
 (`tools/hot_entry.py --module`; calls into the module's own functions are its stand-in address
 plus where the game linked it), kept per module, since several take turns at one place. Return
-points inside modules and the interpreter's way back into module code are not covered yet; code
-a game puts in memory itself (Project+'s code handler's, a cheat's) stays interpreted.
+points inside modules and the interpreter's way back into module code are not covered yet.
+
+**Code a game loads its own way** (Dec 14 2026, `hot_code.h` `HotCode_FindLoaded`,
+`tools/hot_entry.py --image`). Rogue Leader and Rebel Strike load most of their game code from
+the disc themselves (packed, not as SDK modules) and call it through a pointer; it was the most
+code still interpreted anywhere (Rebel Strike 25.5 million instructions in a 40 s boot, Rogue
+Leader 5.4 million). A call into RAM that is no known code now compiles the function there from
+its bytes as they are in memory: the program writes a window of RAM around it next to the piece,
+the build kit finds the functions in it from that address (`analyze.py`) and compiles the one
+entered, together with every function of the loaded code it goes on into without a call (a
+branch, or falling through into the next one: reached through the lookup they would run in the
+interpreter with the wrong return). The piece records the range of those functions and a hash
+of their bytes, and is used only while the code in memory is still those bytes (checked on each
+call: a game that loads other code at the same place gets a piece for that too, up to four
+versions of one place; past that the place stays interpreted). Rebel Strike after two sessions
+of compiling: 15,000 instructions interpreted in the third instead of 25.5 million; Rogue Leader
+0.8 million instead of 5.4 million after two, the rest compiling. Code a game generates or
+patches over and over (Project+'s code handler, a cheat) stays interpreted.
 
 ## 2. Audio: recompile the DSP's programs
 

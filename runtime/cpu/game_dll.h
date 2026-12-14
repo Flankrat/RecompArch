@@ -55,8 +55,10 @@ std::string GameDll_VerifiedFor(const std::filesystem::path& lib);
 void GameDll_ForgetLoaded();
 // A piece of the game's code compiled while it plays (tools/hot_entry.py; cpu/hot_code.cpp):
 // loaded and handed the program's functions and the current game library's variables. Its
-// function, or null with why.
-PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error);
+// function, or null with why. code: for a piece compiled from code the game loaded its own way,
+// the function's range and the hash of its bytes ({start, end, hash low, hash high}: hot_code.cpp
+// checks them before each use); null for others.
+PPCFunc GameDll_LoadPiece(const std::filesystem::path& path, std::string& error, const uint32_t** code = nullptr);
 // The current game library's stamp (what it was made from), "" if none is loaded: the pieces
 // compiled for one library are kept apart from another's
 std::string GameDll_CurrentStamp();

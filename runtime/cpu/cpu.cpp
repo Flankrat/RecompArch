@@ -1268,6 +1268,17 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
                 }
             }
         }
+        // code the game loaded its own way into RAM (Rogue Leader's and Rebel Strike's, called
+        // through a pointer): the function entered there compiled from its bytes in memory, used
+        // while they stay the same (hot_code.h HotCode_FindLoaded)
+        if (!Discovered_InMainCode(addr) && !InLinkedModule(addr) && !Cpu_MainReplaced())
+        {
+            if (PPCFunc h = HotCode_FindLoaded(base, addr, g_config.fullyNative))
+            {
+                h(ctx, base);
+                return;
+            }
+        }
         static std::unordered_map<uint32_t, int> seen;
         if (seen[addr]++ == 0)
         {
