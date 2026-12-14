@@ -114,8 +114,9 @@ The video layer's retrace interrupt, natively (`runtime/hw/native_vi.cpp`, Dec 1
 callbacks, the changed VI registers written from the library's shadow copy, VIWaitForRetrace's
 threads woken) and `getCurrentFieldEvenOdd`, for the GameCube SDK's three builds (22 games).
 VI accesses a second: Thousand-Year Door 585 to 58, the other GameCube games of the sweep 1-58
-(Pokemon XD's 408 are its own VI reads). The Wii SDK's handler (515 words) still runs the
-game's: Wii games 680-920 a second.
+(Pokemon XD's 408 are its own VI reads). The Wii SDK's handler (515 words, two builds, 8 games:
+also the screen saver's dimming state, the cable status, queued settings) natively too: Brawl
+678 to 58, Super Paper Mario 858 to 56, Donkey Kong Country Returns 842 to 219.
 
 The disc layer's low level, natively (`runtime/hw/native_dvd.cpp`, Dec 14 2026): dvdlow.c's
 `Read` (the DI read command, its DMA and its timeout alarm; one build in 21 GameCube games) and

@@ -16,8 +16,9 @@
 // registers), with the game's own OS calls (OSClearContext, OSSetCurrentContext,
 // OSWakeupThread), its VI helpers (__VIGetCurrentPosition, SIRefreshSamplingRate) and callbacks,
 // on a stack frame of the same size the library's handler makes (its exception context lives in
-// it). The GameCube SDK's three builds below are checked word for word (22 games); any other (the
-// Wii SDK's, a few others) runs the game's. RECOMP_NO_NATIVE_VI: the game's own (a test aid).
+// it). The GameCube SDK's three builds below (22 games) and the Wii SDK's two (8 games: below,
+// RetraceWii) are checked word for word; any other runs the game's. RECOMP_NO_NATIVE_VI: the
+// game's own (a test aid).
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
@@ -240,7 +241,308 @@ void ScanRetrace(const PPCContext& ctx, uint32_t f)
         LOG_INFO("native VI: __VIRetraceHandler natively (build {}, its block at {:08x})", &sh - kShapes, r.block);
         return;
     }
-    LOG_INFO("native VI: __VIRetraceHandler stays the game's (not an SDK build RecompArch knows, at {:08x})", f);
+}
+
+// ---- The Wii SDK's handler. Besides the GameCube one's steps it: counts the retraces where the
+// beam wasn't where it should be (a statistic), runs the shadow flush the same way (the shadow
+// copy at the start of its block, the new timing and TV mode from the block's HorVer at +240),
+// notices the video cable's component bit changing (0xCC00206E) and a TV mode change (a jump
+// table: which modes count as "1" for the screen dimming times), applies queued settings (the
+// gamma, trap filter, ... helpers, one bit each, highest bit first) and, after the context is
+// back, runs the screen saver's dimming state (counting idle retraces against the times above
+// and switching the dimming through its helper). All of that is the game's own library state
+// and calls; only the VI register accesses (the interrupt registers, the beam position, the
+// flush, the cable status) are made here.
+#include "native_vi_wii.inc"
+
+// By word index: where each of its variables' loads/stores and each of its calls is
+struct WiiShape
+{
+    const uint32_t (*table)[2];
+    size_t n;
+    uint16_t blockHi, blockLo, jtHi, jtLo, jtMax, jtZero, jtOne, argHi, argLo;
+    // small data
+    uint16_t positionCb, count, preCb, missFlag, currTiming, missCount, flush, mode, changedHi, changedLo, copyFrom,
+        tvMode, copyTo, dtvPrev, modePrev, dimSetting, lim2, lim3, cntA, cntB, pendFlag, pendMask, postCb, queue,
+        f476, f340, f344, setA, setB, lim1, f392, prevA, f396, f452, prevB;
+    // calls
+    uint16_t clear, set, toXY, refresh, disable, restore, dtvFn, modeFn, helper[8], wakeup, dimFn, idleOff, idleOn;
+};
+const WiiShape kWiiShapes[] = {
+    { kRetraceWii3, std::size(kRetraceWii3), 6, 9, 204, 206, 7, 210, 212, 479, 481,
+      47, 73, 80, 86, 100, 106, 109, 112, 142, 143, 172, 201, 180, 193, 216, 229, 237, 247, 270, 271, 272, 278, 329, 338,
+      344, 367, 370, 376, 386, 398, 402, 413, 435, 447, 461,
+      44, 46, 62, 187, 188, 192, 198, 222, { 306, 308, 310, 312, 314, 316, 318, 320 }, 339, 350, 407, 482 },
+    { kRetraceWii2, std::size(kRetraceWii2), 6, 9, 206, 208, 8, 212, 214, 478, 480,
+      47, 74, 81, 87, 102, 108, 111, 114, 144, 145, 174, 203, 182, 195, 218, 230, 237, 247, 269, 270, 271, 277, 328, 337,
+      343, 366, 369, 375, 385, 397, 401, 412, 434, 446, 460,
+      44, 46, 63, 189, 190, 194, 200, 224, { 305, 307, 309, 311, 313, 315, 317, 319 }, 338, 349, 406, 481 },
+};
+
+// The handler's variables (addresses) and calls (targets) in this game
+struct WiiRetrace
+{
+    bool ok = false;
+    const WiiShape* shape = nullptr;
+    uint32_t at = 0, block = 0, jumpTable = 0, idleArg = 0;
+    uint32_t positionCb, count, preCb, missFlag, currTiming, missCount, flush, mode, changedHi, changedLo, copyFrom,
+        tvMode, copyTo, dtvPrev, modePrev, dimSetting, lim2, lim3, cntA, cntB, pendFlag, pendMask, postCb, queue,
+        f476, f340, f344, setA, setB, lim1, f392, prevA, f396, f452, prevB;
+    uint32_t clear, set, toXY, refresh, disable, restore, dtvFn, modeFn, helper[8], wakeup, dimFn, idleOff, idleOn;
+} s_wii;
+
+bool ScanWii(const PPCContext& ctx, uint32_t f)
+{
+    for (const WiiShape& sh : kWiiShapes)
+    {
+        if (!Matches(f, sh.table, sh.n)) continue;
+        WiiRetrace& w = s_wii;
+        auto sda = [&](uint16_t i) { return Sda(ctx, f, i); };
+        auto bl = [&](uint16_t i) { return BlTarget(f + 4 * i); };
+        auto lis = [&](uint16_t hi, uint16_t lo) {
+            return (Read32(f + 4 * hi) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * lo) & 0xFFFF);
+        };
+        w.shape = &sh;
+        w.at = f;
+        w.block = lis(sh.blockHi, sh.blockLo);
+        w.jumpTable = lis(sh.jtHi, sh.jtLo);
+        w.idleArg = lis(sh.argHi, sh.argLo);
+        w.positionCb = sda(sh.positionCb), w.count = sda(sh.count), w.preCb = sda(sh.preCb), w.missFlag = sda(sh.missFlag);
+        w.currTiming = sda(sh.currTiming), w.missCount = sda(sh.missCount), w.flush = sda(sh.flush), w.mode = sda(sh.mode);
+        w.changedHi = sda(sh.changedHi), w.changedLo = sda(sh.changedLo), w.copyFrom = sda(sh.copyFrom), w.tvMode = sda(sh.tvMode);
+        w.copyTo = sda(sh.copyTo), w.dtvPrev = sda(sh.dtvPrev), w.modePrev = sda(sh.modePrev), w.dimSetting = sda(sh.dimSetting);
+        w.lim2 = sda(sh.lim2), w.lim3 = sda(sh.lim3), w.cntA = sda(sh.cntA), w.cntB = sda(sh.cntB), w.pendFlag = sda(sh.pendFlag);
+        w.pendMask = sda(sh.pendMask), w.postCb = sda(sh.postCb), w.queue = sda(sh.queue), w.f476 = sda(sh.f476);
+        w.f340 = sda(sh.f340), w.f344 = sda(sh.f344), w.setA = sda(sh.setA), w.setB = sda(sh.setB), w.lim1 = sda(sh.lim1);
+        w.f392 = sda(sh.f392), w.prevA = sda(sh.prevA), w.f396 = sda(sh.f396), w.f452 = sda(sh.f452), w.prevB = sda(sh.prevB);
+        w.clear = bl(sh.clear), w.set = bl(sh.set), w.toXY = bl(sh.toXY), w.refresh = bl(sh.refresh), w.disable = bl(sh.disable);
+        w.restore = bl(sh.restore), w.dtvFn = bl(sh.dtvFn), w.modeFn = bl(sh.modeFn), w.wakeup = bl(sh.wakeup), w.dimFn = bl(sh.dimFn);
+        w.idleOff = bl(sh.idleOff), w.idleOn = bl(sh.idleOn);
+        for (int i = 0; i < 8; i++) w.helper[i] = bl(sh.helper[i]);
+        w.ok = true;
+        LOG_INFO("native VI: __VIRetraceHandler natively (the Wii SDK's build {}, its block at {:08x})", &sh - kWiiShapes, w.block);
+        return true;
+    }
+    return false;
+}
+
+// A game function with up to four arguments
+uint32_t CallGame4(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    ctx.r[5] = c;
+    ctx.r[6] = d;
+    return CallGame(ctx, base, fn, a, b);
+}
+
+// The beam's line and position, read until the line is steady (the order the library reads them)
+void BeamPosition(uint32_t& line, uint32_t& pos)
+{
+    uint32_t prev;
+    line = VI_Read16(0x2C) & 0x7FF;
+    do
+    {
+        prev = line;
+        pos = VI_Read16(0x2E) & 0x7FF;
+        line = VI_Read16(0x2C) & 0x7FF;
+    } while (prev != line);
+}
+
+void RetraceWii(PPCContext& ctx, uint8_t* base)
+{
+    const WiiRetrace& w = s_wii;
+    const uint32_t context = (uint32_t)ctx.r[4];
+    uint32_t reason = 0;
+    for (uint32_t i = 0; i < 4; i++)
+    {
+        const uint16_t v = VI_Read16(0x30 + 4 * i);
+        if (v & 0x8000)
+        {
+            VI_Write16(0x30 + 4 * i, v & 0x7FFF);
+            reason |= 1u << i;
+        }
+    }
+    // its stack frame (752 bytes): the exception context at +16, the position's x and y at +10 / +8
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 752, exc = frame + 16;
+    Write32(frame, sp);
+    ctx.r[1] = frame;
+    auto clearSet = [&](uint32_t c) {
+        CallGame(ctx, base, w.clear, exc);
+        CallGame(ctx, base, w.set, c);
+    };
+
+    if (reason & 0xC)   // the beam-position interrupts: the position callback
+    {
+        clearSet(exc);
+        if (Read32(w.positionCb))
+        {
+            uint32_t line, pos;
+            BeamPosition(line, pos);
+            CallGame4(ctx, base, w.toXY, pos, line, frame + 10, frame + 8);   // __VIDisplayPositionToXY
+            CallGame(ctx, base, Read32(w.positionCb), (uint32_t)(int32_t)(int16_t)Read16(frame + 10),
+                     (uint32_t)(int32_t)(int16_t)Read16(frame + 8));
+        }
+        clearSet(context);
+        ctx.r[1] = sp;
+        return;
+    }
+
+    Write32(w.count, Read32(w.count) + 1);
+    clearSet(exc);
+    if (const uint32_t cb = Read32(w.preCb)) CallGame(ctx, base, cb, Read32(w.count));
+    if (Read32(w.missFlag))   // (a retrace where the beam wasn't on line 1 or the field's middle line: counted)
+    {
+        uint32_t line, pos;
+        BeamPosition(line, pos);
+        if (line != 1 && line != (uint32_t)(Read16(Read32(w.currTiming) + 24) >> 1) + 1)
+            Write32(w.missCount, Read32(w.missCount) + 1);
+    }
+    if (Read32(w.flush))
+    {
+        bool done = true;
+        if (Read32(w.mode) == 1)   // (getCurrentFieldEvenOdd, inline: wait for the even field)
+        {
+            uint32_t line, pos;
+            BeamPosition(line, pos);
+            const uint32_t timing = Read32(w.currTiming), perLine = Read16(timing + 26);
+            const uint32_t at = 2 * (line - 1) + (perLine ? (pos - 1) / perLine : 0);
+            done = at < Read16(timing + 24);
+        }
+        if (done)
+        {
+            uint64_t changed = ((uint64_t)Read32(w.changedHi) << 32) | Read32(w.changedLo);
+            while (changed)
+            {
+                const uint32_t reg = (uint32_t)__builtin_clzll(changed);
+                VI_Write16(2 * reg, Read16(w.block + 2 * reg));
+                changed &= ~(1ull << (63 - reg));
+            }
+            Write32(w.changedHi, 0);
+            Write32(w.changedLo, 0);
+            const uint32_t horVer = w.block + 240;
+            Write32(w.mode, 0);
+            Write32(w.currTiming, Read32(horVer + 84));
+            Write32(w.tvMode, Read32(horVer + 40));
+            Write32(w.copyTo, Read32(w.copyFrom));
+            Write32(w.flush, 0);
+            CallGame(ctx, base, w.refresh);
+        }
+    }
+    // the component cable's bit: a change is passed on
+    {
+        const uint32_t enabled = CallGame(ctx, base, w.disable);
+        const uint32_t dtv = VI_Read16(0x6E) & 3;
+        CallGame(ctx, base, w.restore, enabled);
+        const uint32_t bit = dtv & 1;
+        if (bit != Read32(w.dtvPrev)) CallGame(ctx, base, w.dtvFn, bit);
+        Write32(w.dtvPrev, bit);
+    }
+    // the TV mode, through the library's jump table: 0, 1 or the mode itself
+    {
+        const uint32_t enabled = CallGame(ctx, base, w.disable);
+        const uint32_t tv = Read32(w.tvMode);
+        uint32_t kind = tv;
+        if (tv <= w.shape->jtMax)
+        {
+            const uint32_t target = Read32(w.jumpTable + 4 * tv);
+            if (target == w.at + 4 * w.shape->jtZero) kind = 0;
+            else if (target == w.at + 4 * w.shape->jtOne) kind = 1;
+        }
+        CallGame(ctx, base, w.restore, enabled);
+        if (kind != Read32(w.modePrev))
+        {
+            CallGame(ctx, base, w.modeFn, kind == 5 ? 1 : 0);
+            // the screen saver's times (in retraces) for the dimming setting: 1, 2, other
+            const int32_t setting = (int32_t)Read32(w.dimSetting);
+            if (kind == 1)
+            {
+                Write32(w.lim2, setting == 1 ? 30000 : setting == 2 ? 45000 : 15000);
+                Write32(w.lim3, 90000);
+            }
+            else
+            {
+                Write32(w.lim2, setting == 1 ? 36000 : setting == 2 ? 54000 : 18000);
+                Write32(w.lim3, 108000);
+            }
+            Write32(w.cntA, 0);
+            Write32(w.cntB, 0);
+        }
+        Write32(w.modePrev, kind);
+    }
+    // queued settings: each bit's helper, the highest bit first
+    if (Read32(w.pendFlag))
+    {
+        while (const uint32_t mask = Read32(w.pendMask))
+        {
+            const uint32_t bit = 1u << (31 - __builtin_clz(mask));
+            if (bit <= 0x80) CallGame(ctx, base, w.helper[__builtin_ctz(bit)]);
+            Write32(w.pendMask, Read32(w.pendMask) & ~bit);
+        }
+        Write32(w.pendFlag, 0);
+    }
+    if (Read32(w.postCb))
+    {
+        CallGame(ctx, base, w.clear, exc);
+        CallGame(ctx, base, Read32(w.postCb), Read32(w.count));
+    }
+    CallGame(ctx, base, w.wakeup, w.queue);
+    clearSet(context);
+
+    // the screen saver's dimming state (after the context is back, as the library runs it)
+    if (Read32(w.f476) == 1 && CallGame4(ctx, base, w.dimFn, 0, 0, 0, 0) == 1)
+    {
+        Write32(w.f476, 0);
+        Write32(w.cntA, 0);
+    }
+    const uint32_t idle = w.block + 328;   // (10 flags: one clear clears the first)
+    for (uint32_t i = 0; i < 10; i++)
+        if (!Read32(idle + 4 * i))
+        {
+            Write32(idle, 0);
+            break;
+        }
+    if (Read32(w.f340) && Read32(w.f344) && Read32(idle))
+    {
+        if (Read32(w.setA) == 1 && Read32(w.cntA) < 0xFFFFFFFF) Write32(w.cntA, Read32(w.cntA) + 1);
+        if (Read32(w.setB) == 1 && Read32(w.cntB) < 0xFFFFFFFF) Write32(w.cntB, Read32(w.cntB) + 1);
+    }
+    else
+    {
+        if (Read32(w.cntA) >= Read32(w.lim1)) Write32(w.f392, 1);
+        if (Read32(w.cntB) >= Read32(w.lim3)) CallGame(ctx, base, w.idleOff);
+        Write32(w.cntA, 0);
+        Write32(w.cntB, 0);
+        Write32(w.lim1, Read32(w.lim2));
+    }
+    if (Read32(w.prevA) != Read32(w.setA))
+    {
+        if (Read32(w.setA) == 0 && Read32(w.cntA) >= Read32(w.lim1)) Write32(w.f392, 1);
+        Write32(w.cntA, 0);
+        Write32(w.lim1, Read32(w.lim2));
+    }
+    if (Read32(w.cntA) == Read32(w.lim1)) Write32(w.f396, 1);
+    if (Read32(w.f392) && CallGame4(ctx, base, w.dimFn, 0, 2, 2, 0) == 1)
+    {
+        Write32(w.f392, 0);
+        Write32(w.f452, 0);
+    }
+    if (Read32(w.f396) && CallGame4(ctx, base, w.dimFn, 1, 2, 2, 0) == 1)
+    {
+        Write32(w.f396, 0);
+        Write32(w.f452, 1);
+    }
+    if (Read32(w.prevB) != Read32(w.setB))
+    {
+        if (Read32(w.setB) == 0 && Read32(w.cntB) >= Read32(w.lim3)) CallGame(ctx, base, w.idleOff);
+        Write32(w.cntB, 0);
+    }
+    if (Read32(w.cntB) == Read32(w.lim3)) CallGame(ctx, base, w.idleOn, w.idleArg, 0);
+    Write32(w.f340, 1);
+    Write32(w.f344, 1);
+    for (uint32_t i = 0; i < 10; i++) Write32(idle + 4 * i, 1);
+    Write32(w.prevA, Read32(w.setA));
+    Write32(w.prevB, Read32(w.setB));
+    if (Read32(w.lim2) > Read32(w.cntA) && !Read32(w.f452)) Write32(w.lim1, Read32(w.lim2));
+    ctx.r[1] = sp;
 }
 
 } // namespace
@@ -248,7 +550,18 @@ void ScanRetrace(const PPCContext& ctx, uint32_t f)
 // void __VIRetraceHandler(__OSInterrupt interrupt, OSContext* context)
 PPC_OVERRIDE(__VIRetraceHandler)
 {
-    if (!s_rt.scanned) ScanRetrace(ctx, GameAddr(GA::__VIRetraceHandler));
+    if (!s_rt.scanned)
+    {
+        const uint32_t f = GameAddr(GA::__VIRetraceHandler);
+        ScanRetrace(ctx, f);
+        if (f && !s_rt.ok && !NoNative() && !ScanWii(ctx, f))
+            LOG_INFO("native VI: __VIRetraceHandler stays the game's (not an SDK build RecompArch knows, at {:08x})", f);
+    }
+    if (s_wii.ok)
+    {
+        RetraceWii(ctx, base);
+        return;
+    }
     if (!s_rt.ok)
     {
         PPC_ORIGINAL(__VIRetraceHandler);
