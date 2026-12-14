@@ -260,7 +260,7 @@ struct WiiShape
 {
     const uint32_t (*table)[2];
     size_t n;
-    uint16_t blockHi, blockLo, jtHi, jtLo, jtMax, jtZero, jtOne, argHi, argLo;
+    uint16_t blockHi, blockLo, jtHi, jtLo, jtMax, jtZero, jtOne, argHi, argLo;   // (jtMax: the usual; the game's is read)
     // small data
     uint16_t positionCb, count, preCb, missFlag, currTiming, missCount, flush, mode, changedHi, changedLo, copyFrom,
         tvMode, copyTo, dtvPrev, modePrev, dimSetting, lim2, lim3, cntA, cntB, pendFlag, pendMask, postCb, queue,
@@ -285,6 +285,7 @@ struct WiiRetrace
     bool ok = false;
     const WiiShape* shape = nullptr;
     uint32_t at = 0, block = 0, jumpTable = 0, idleArg = 0;
+    uint32_t jtMax = 0;   // the TV mode switch's last case (the cmplwi before it: 7 or 8; Mario Kart Wii's has 8)
     uint32_t positionCb, count, preCb, missFlag, currTiming, missCount, flush, mode, changedHi, changedLo, copyFrom,
         tvMode, copyTo, dtvPrev, modePrev, dimSetting, lim2, lim3, cntA, cntB, pendFlag, pendMask, postCb, queue,
         f476, f340, f344, setA, setB, lim1, f392, prevA, f396, f452, prevB;
@@ -306,6 +307,7 @@ bool ScanWii(const PPCContext& ctx, uint32_t f)
         w.at = f;
         w.block = lis(sh.blockHi, sh.blockLo);
         w.jumpTable = lis(sh.jtHi, sh.jtLo);
+        w.jtMax = Read32(f + 4 * (sh.jtHi - 2)) & 0xF;   // (cmplwi r5,N: masked in the table, its N read here)
         w.idleArg = lis(sh.argHi, sh.argLo);
         w.positionCb = sda(sh.positionCb), w.count = sda(sh.count), w.preCb = sda(sh.preCb), w.missFlag = sda(sh.missFlag);
         w.currTiming = sda(sh.currTiming), w.missCount = sda(sh.missCount), w.flush = sda(sh.flush), w.mode = sda(sh.mode);
@@ -441,7 +443,7 @@ void RetraceWii(PPCContext& ctx, uint8_t* base)
         const uint32_t enabled = CallGame(ctx, base, w.disable);
         const uint32_t tv = Read32(w.tvMode);
         uint32_t kind = tv;
-        if (tv <= w.shape->jtMax)
+        if (tv <= w.jtMax)
         {
             const uint32_t target = Read32(w.jumpTable + 4 * tv);
             if (target == w.at + 4 * w.shape->jtZero) kind = 0;
