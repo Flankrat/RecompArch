@@ -668,8 +668,14 @@ words the linker fills in) and uses the recompiled code, or the interpreter if i
 No memory dump, no addresses to write down. `"relocatable_modules"` in `recipe.json` can
 limit it to some install folders (`["files/module"]`) or turn it off (`false`).
 
-The rest of this section is for modules inside archives (`.cvm`), compressed modules and
-`.rso` modules, which are recompiled at the one place the game puts them. Where the game
+**`.rso` files in the install: nothing to do either.** The Wii's RSO modules (linked by
+symbol name; Metroid Prime Trilogy's game code is ~165 of them) are done the same way: each
+program gets the `.rso` files whose static module (the `.sel` next to them) is its own, and
+the program finds a linked one by its header in memory (there is no module list for them).
+A `.rso` that `"home_menu_rso"` or a `"module"` entry names keeps its one place (below).
+
+The rest of this section is for modules inside archives (`.cvm`), compressed modules and a
+HOME menu `.rso` named in the recipe, which are recompiled at the one place the game puts them. Where the game
 places such a module depends on its memory use, so it is found once per release, then every
 build links it from the install by itself:
 

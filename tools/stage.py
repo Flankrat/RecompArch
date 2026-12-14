@@ -295,7 +295,8 @@ def module_places(region):
         name = rel_modules.cname(path)
         if name not in want:
             continue
-        linked = rel_modules.link_canonical(rel_modules.read_file(region.data_dir(), path))[0]
+        # (a .rso too: link_any; its imports are placeholders here, as they are masked anyway)
+        linked = rel_modules.link_any(path, rel_modules.read_file(region.data_dir(), path))[0]
         begin, _, img = linked.code_range()
         out.append(gecko.ModulePlace(name, int(want[name], 16), begin, img))
     return out

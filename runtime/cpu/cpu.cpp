@@ -274,11 +274,239 @@ static void RelRefresh()
     }
 }
 
+// ---- Wii .rso modules recompiled for any load address (tools/rel_modules.py
+// link_canonical_rso; their PPCRelModule::moduleId is PPC_RSO_MODULE_ID). The RSO library
+// keeps no list we can read (Metroid Prime Trilogy leaves the headers' next/prev links 0), so
+// a linked module is found by its header in memory: once linked, the header's section table
+// pointer (+0x0C) is the address right after the header (header + 0x58), and the table holds
+// where each section is (the code: the prolog's section, header byte +0x20). The RSO linker
+// writes each relocation and invalidates its line (MPT's 804f2798: DCFlushRange and
+// ICInvalidateRange per word), so ppc_icbi notes the 64 KiB blocks it wrote to, and the next
+// lookup looks for headers there (RsoScanDirty). A module's code is compared with the
+// recompiled ones of its size by the masked hash, like a .rel's, and its g_ppcModDelta entry
+// set to where it is. Dolphin's Core/Debugger/RSO.cpp reads linked headers the same way.
+struct RsoActive
+{
+    uint32_t header, secInfo, lo, hi;   // its header, section table and code in memory
+    RelModule* mod;                     // nullptr: not recompiled, or different code (interpreted)
+    bool recheck = false;               // relocations were written into it since: compare again
+    bool headerless = false;            // its header was reused after linking, its code is still there
+};
+static std::vector<RelModule*> s_rsoMods;          // the recompiled .rso modules (in s_rel)
+static std::vector<RsoActive> s_rsoActive;
+static std::unordered_set<uint32_t> s_rsoDirty;    // 64 KiB blocks (addr >> 16) invalidated since the last look
+static uint32_t s_rsoReach = 0;                    // the farthest a module's code ends after its header
+static std::unordered_set<uint32_t> s_rsoProbed;   // addresses looked back from (RsoProbe)
+
+static bool InRam(uint32_t lo, uint32_t size)
+{
+    uint64_t end = (uint64_t)lo + size;
+    return (lo >= 0x80000000 && end <= 0x80000000ull + MEM1_SIZE) || (lo >= 0x90000000 && end <= 0x90000000ull + MEM2_SIZE);
+}
+
+// A linked .rso header at h: its section table and code range. (Its version is 1, the table
+// pointer is h + 0x58, the code section's entry is inside the table and the code follows the
+// header closely: the file's layout, with offsets made addresses.)
+static bool RsoHeaderAt(uint32_t h, uint32_t& secInfo, uint32_t& lo, uint32_t& hi)
+{
+    if ((h & 3) || !InRam(h, 0x58)) return false;
+    uint32_t n = Read32(h + 0x08);
+    if (n == 0 || n >= 64 || Read32(h + 0x0C) != h + 0x58 || Read32(h + 0x18) != 1) return false;
+    uint32_t code = Read8(h + 0x20);
+    if (code >= n) return false;
+    secInfo = h + 0x58;
+    lo = Read32(secInfo + 8 * code);
+    uint32_t size = Read32(secInfo + 8 * code + 4);
+    if (size == 0 || (lo & 3) || lo < secInfo + 8 * n || lo - h > 0x1000 || !InRam(lo, size)) return false;
+    hi = lo + size;
+    return true;
+}
+
+// Still the module that was found there (its header and code range unchanged)
+static bool RsoStillThere(const RsoActive& a)
+{
+    uint32_t si, lo, hi;
+    return a.headerless || (RsoHeaderAt(a.header, si, lo, hi) && si == a.secInfo && lo == a.lo && hi == a.hi);
+}
+
+// Which recompiled module (if any) the code of a is: compared by the masked hash with each of
+// its size. A module that is already in use somewhere else isn't taken twice (one
+// g_ppcModDelta entry per module).
+static void RsoCompare(RsoActive& a)
+{
+    a.recheck = false;
+    RelModule* was = a.mod;
+    a.mod = nullptr;
+    bool sized = false;
+    for (RelModule* rm : s_rsoMods)
+    {
+        const PPCRelModule& c = *rm->code;
+        if (c.textEnd - c.textBegin != a.hi - a.lo || RelInterpretAnyway(c.name)) continue;
+        sized = true;
+        if (!RelModuleMatches(*rm, a.lo)) continue;
+        bool elsewhere = false;
+        for (const RsoActive& o : s_rsoActive)
+            if (&o != &a && o.mod == rm && o.lo != a.lo && RsoStillThere(o)) elsewhere = true;
+        if (elsewhere)
+        {
+            LOG_INFO(".rso module {} at {:08x} is also linked elsewhere: interpreting this copy", c.name, a.lo);
+            continue;
+        }
+        a.mod = rm;
+        uint32_t delta = a.lo - c.textBegin;
+        if (g_ppcModDelta[c.deltaIndex] != delta || was != rm)
+        {
+            g_ppcModDelta[c.deltaIndex] = delta;
+            LOG_INFO(".rso module {} is linked at {:08x} (header {:08x}): using its recompiled code", c.name, a.lo, a.header);
+        }
+        return;
+    }
+    static std::unordered_set<uint64_t> told;   // (header, code size): said once
+    if (!told.insert(((uint64_t)a.header << 32) | (a.hi - a.lo)).second) return;
+    if (!sized)
+    {
+        LOG_INFO(".rso module at {:08x} (header {:08x}, {:x} bytes of code) has no recompiled version: interpreting it",
+                 a.lo, a.header, a.hi - a.lo);
+        return;
+    }
+    LOG_INFO(".rso module at {:08x} (header {:08x}) differs from the recompiled ones of its size: interpreting it", a.lo, a.header);
+    // RECOMP_DUMP_MISMATCH=1: its code as it is in memory (tools: compare with relmods/<name>/image.bin)
+    if (getenv("RECOMP_DUMP_MISMATCH"))
+        if (FILE* f = fopen(std::format("mismatch_rso_{:08x}.bin", a.lo).c_str(), "wb"))
+        {
+            fwrite(g_base + a.lo, 1, a.hi - a.lo, f);
+            fclose(f);
+        }
+}
+
+// A header found at h (code [lo, hi)): kept, replacing what was found there before; compared
+// now if it is new or changed since
+static void RsoAdd(uint32_t h, uint32_t secInfo, uint32_t lo, uint32_t hi)
+{
+    for (size_t i = 0; i < s_rsoActive.size();)
+    {
+        RsoActive& o = s_rsoActive[i];
+        if (o.header == h && o.lo == lo && o.hi == hi) return;   // known (its writes marked it to compare again)
+        if (o.lo < hi && lo < o.hi) s_rsoActive.erase(s_rsoActive.begin() + i);   // what was there before
+        else i++;
+    }
+    RsoActive a{ h, secInfo, lo, hi, nullptr };
+    s_rsoActive.push_back(a);
+    RsoCompare(s_rsoActive.back());
+}
+
+// Looks for linked .rso headers whose code reaches into the blocks invalidated since the last
+// look: from s_rsoReach before each block (a header comes before its code) to its end.
+static void RsoScanDirty()
+{
+    std::vector<uint32_t> blocks(s_rsoDirty.begin(), s_rsoDirty.end());
+    s_rsoDirty.clear();
+    std::sort(blocks.begin(), blocks.end());
+    uint32_t done = 0;   // scanned up to here (blocks are sorted: overlapping windows once)
+    for (uint32_t b : blocks)
+    {
+        uint32_t lo = b << 16, hi = lo + 0x10000;
+        uint32_t from = std::max(lo >= s_rsoReach ? lo - s_rsoReach : 0u, done);
+        // (within the memory the block is in)
+        uint32_t ram = lo >= 0x90000000 ? 0x90000000u : 0x80000000u;
+        uint32_t ramEnd = ram + (ram == 0x90000000u ? MEM2_SIZE : MEM1_SIZE);
+        if (lo < ram || lo >= ramEnd) continue;
+        from = std::max(from, ram);
+        hi = std::min(hi, ramEnd - 0x60);
+        for (uint32_t h = from & ~3u; h < hi; h += 4)
+        {
+            uint32_t si, clo, chi;
+            if (Read32(h + 0x0C) != h + 0x58) continue;   // (the cheap test first)
+            if (RsoHeaderAt(h, si, clo, chi) && clo < hi && lo < chi) RsoAdd(h, si, clo, chi);
+        }
+        done = std::max(done, hi);
+    }
+}
+
+// Code at addr that no module found so far covers, called while nothing was invalidated (a
+// game whose RSO linker invalidates its code another way, e.g. all at once): looked back from
+// it once for a header whose code covers it. Each address once, and at most a few thousand
+// (code that is no module's, run in the interpreter, would otherwise be looked at again and again).
+static void RsoProbe(uint32_t addr)
+{
+    if (s_rsoProbed.size() >= 4096 || !s_rsoProbed.insert(addr).second) return;
+    uint32_t ram = addr >= 0x90000000 ? 0x90000000u : 0x80000000u;
+    uint32_t stop = addr - ram > s_rsoReach ? addr - s_rsoReach : ram;
+    for (uint32_t h = addr & ~3u; h >= stop && h >= 4; h -= 4)
+    {
+        uint32_t si, lo, hi;
+        if (Read32(h + 0x0C) != h + 0x58) continue;
+        if (RsoHeaderAt(h, si, lo, hi) && addr >= lo && addr < hi)
+        {
+            RsoAdd(h, si, lo, hi);
+            return;
+        }
+    }
+}
+
+// The recompiled function at addr in a linked .rso module, or nullptr
+static PPCFunc RsoLookup(uint32_t addr)
+{
+    if (!s_rsoDirty.empty()) RsoScanDirty();
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (size_t i = 0; i < s_rsoActive.size(); i++)
+        {
+            RsoActive& a = s_rsoActive[i];
+            if (addr < a.lo || addr >= a.hi) continue;
+            if (!RsoStillThere(a))
+            {
+                // its header changed: a game that frees the header once the module is linked
+                // still runs the code, which is kept while it is the same (compared now, and
+                // again whenever relocations are written into it); otherwise the module was
+                // unloaded (its memory reused) and is forgotten (a module linked there since
+                // was found by RsoScanDirty already)
+                if (a.mod && RelModuleMatches(*a.mod, a.lo))
+                {
+                    a.headerless = true;
+                    LOG_INFO(".rso module {} at {:08x}: its header is gone, its code is still there: kept", a.mod->code->name, a.lo);
+                }
+                else
+                {
+                    s_rsoActive.erase(s_rsoActive.begin() + i);
+                    break;
+                }
+            }
+            if (a.recheck) RsoCompare(a);
+            if (a.headerless && !a.mod)
+            {
+                s_rsoActive.erase(s_rsoActive.begin() + i);   // (not that module any more)
+                break;
+            }
+            return a.mod ? a.mod->table[(addr - a.lo) / 4] : nullptr;
+        }
+        // not in a module found so far: main.dol's code isn't looked for in modules
+        if (pass || Discovered_InMainCode(addr) || !InRam(addr, 4)) return nullptr;
+        RsoProbe(addr);
+    }
+    return nullptr;
+}
+
+// ppc_icbi on a line outside main.dol's code: a module found there is compared again on its
+// next use (relocations written into it: another module linked against it, it was compared
+// before its linker was done, or another module was linked over it), and the block is looked
+// at for new headers.
+static void RsoNoteInvalidate(uint32_t line)
+{
+    line = (line & 0x1FFFFFFF) | 0x80000000;   // (an uncached or physical address: the cached one)
+    if (!InRam(line, 32)) return;
+    for (RsoActive& a : s_rsoActive)
+        if (line + 32 > a.lo && line < a.hi) a.recheck = true;
+    s_rsoDirty.insert(line >> 16);
+}
+
 // addr is in the code of a module the game linked (one the build recompiled, whose code
 // differs here: the interpreter runs it)
 static bool InLinkedModule(uint32_t addr)
 {
     for (const RelActive& a : s_relActive)
+        if (addr >= a.lo && addr < a.hi && !a.mod) return true;
+    for (const RsoActive& a : s_rsoActive)
         if (addr >= a.lo && addr < a.hi && !a.mod) return true;
     return false;
 }
@@ -718,8 +946,10 @@ extern "C" void ppc_icbi(uint8_t* base, uint32_t ea)
         if (line + 32 > a.lo && line < a.hi)
         {
             a.recheck = true;
-            break;
+            return;
         }
+    // a .rso module's code (compared again), or where one may have just been linked
+    if (!s_rsoMods.empty()) RsoNoteInvalidate(line);
 }
 
 // A module marked by ppc_icbi: looked at again for hooks the build doesn't check; false if
@@ -773,6 +1003,13 @@ extern "C" bool ppc_patch_site(PPCContext& ctx, uint8_t* base, uint32_t addr, ui
 bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn)
 {
     for (const RelActive& a : s_relActive)
+        if (a.mod && addr >= a.lo && addr < a.hi)
+        {
+            *name = a.mod->code->name;
+            *standIn = a.mod->code->textBegin + (addr - a.lo);
+            return true;
+        }
+    for (const RsoActive& a : s_rsoActive)
         if (a.mod && addr >= a.lo && addr < a.hi)
         {
             *name = a.mod->code->name;
@@ -833,6 +1070,14 @@ std::string Cpu_GuestFunctionLabel(uint32_t addr)
             std::string s = Cpu_NameLabel(m.names, m.nameCount, standIn);
             return s.empty() ? std::format("{}+0x{:x}", m.name, addr - a.lo) : std::format("{}: {}", m.name, s);
         }
+    // (a .rso module the same way)
+    for (const RsoActive& a : s_rsoActive)
+        if (a.mod && addr >= a.lo && addr < a.hi)
+        {
+            const PPCRelModule& m = *a.mod->code;
+            std::string s = Cpu_NameLabel(m.names, m.nameCount, m.textBegin + (addr - a.lo));
+            return s.empty() ? std::format("{}+0x{:x}", m.name, addr - a.lo) : std::format("{}: {}", m.name, s);
+        }
     // a module that takes turns at one place: the one whose code is in memory
     for (const SwapModule& sm : s_mods)
         if (sm.state > 0 && addr >= sm.code->textBegin && addr < sm.code->textEnd)
@@ -847,6 +1092,9 @@ std::string Cpu_GuestFunctionLabel(uint32_t addr)
 bool Cpu_IsRecompiledModuleCode(uint32_t addr)
 {
     if (s_rel.empty()) return false;
+    // a .rso module found so far (one linked moments ago is found by the lookup that runs it)
+    for (const RsoActive& a : s_rsoActive)
+        if (a.mod && addr >= a.lo && addr < a.hi) return true;
     // the module list is looked at on each write (a short walk): a module linked moments ago
     // is compared before the code engine's first write into it, which would otherwise make
     // it differ (Project+ keeps data in sora_melee's and sora_scene's code)
@@ -984,8 +1232,23 @@ static void UseModules(const PPCRegionCode& code)
             rm.table[(m->guest - rm.code->textBegin) / 4] = m->host;
         s_rel.push_back(std::move(rm));
     }
-    for (RelModule& rm : s_rel) s_relById.emplace(rm.code->moduleId, &rm);
+    // (.rso modules are found by their header, the others by their id in the OS's list)
+    s_rsoMods.clear();
+    s_rsoActive.clear();
+    s_rsoDirty.clear();
+    s_rsoProbed.clear();
+    s_rsoReach = 0;
+    for (RelModule& rm : s_rel)
+        if (rm.code->moduleId == PPC_RSO_MODULE_ID)
+        {
+            s_rsoMods.push_back(&rm);
+            // (its code begins within 0x1000 of its header: RsoHeaderAt)
+            s_rsoReach = std::max(s_rsoReach, rm.code->textEnd - rm.code->textBegin + 0x1000);
+        }
+        else
+            s_relById.emplace(rm.code->moduleId, &rm);
     if (!s_rel.empty()) LOG_INFO("{} modules recompiled for any load address", s_rel.size());
+    if (!s_rsoMods.empty()) LOG_INFO("({} of them .rso modules, found by their header in memory)", s_rsoMods.size());
 }
 
 void Cpu_Init()
@@ -1037,9 +1300,13 @@ extern "C" PPCFunc ppc_lookup(uint32_t addr)
         if (!s_mainReplaced)
             if (PPCFunc f = s_table[(addr - CODE_BEGIN) / 4]) return f;
     }
-    // module code (wherever the game linked it)
+    // module code (wherever the game linked it): a .rel's (the OS's list), then a .rso's
+    // (found by its header)
     if (!s_rel.empty() && addr >= 0x80000000)
-        return RelLookup(addr);
+    {
+        if (PPCFunc f = RelLookup(addr)) return f;
+        return s_rsoMods.empty() ? nullptr : RsoLookup(addr);
+    }
     return nullptr;
 }
 
