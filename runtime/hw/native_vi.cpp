@@ -95,6 +95,37 @@ const uint32_t kRetrace1[][2] = {
     { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x386D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u },
     { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0xBB6102E4, ~0u }, { 0x800102FC, ~0u },
     { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+// Shape 4: 2002 (Enter the Matrix, Batman: Dark Tomorrow, the Ocarina of Time MultiPack disc):
+// shape 1 with the third copy after the flush (as shape 0 has), two words more from word 107
+const uint32_t kRetrace4[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x38A32000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x9421FD08, ~0u }, { 0x38E00000, ~0u }, { 0xBF6102E4, ~0u }, { 0x3BC40000, ~0u }, { 0x3BE30000, 0xFFFF0000 },
+    { 0xA4C50030, ~0u }, { 0x54C00421, ~0u }, { 0x41820010, ~0u }, { 0x54C0045E, ~0u }, { 0xB0050000, ~0u },
+    { 0x60E70001, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832034, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u },
+    { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70002, ~0u }, { 0x3C60CC00, ~0u }, { 0xA4832038, ~0u },
+    { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u }, { 0xB0030000, ~0u }, { 0x60E70004, ~0u },
+    { 0x3C60CC00, ~0u }, { 0xA483203C, ~0u }, { 0x54800421, ~0u }, { 0x41820010, ~0u }, { 0x5480045E, ~0u },
+    { 0xB0030000, ~0u }, { 0x60E70008, ~0u }, { 0x54E0077B, ~0u }, { 0x4082000C, ~0u }, { 0x54E00739, ~0u },
+    { 0x41820010, ~0u }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0x48000170, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38610018, ~0u }, { 0x38040001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x38610018, ~0u },
+    { 0x48000001, kBl }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x418200F4, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820010, ~0u }, { 0x48000001, kBl }, { 0x28030000, ~0u },
+    { 0x418200C4, ~0u }, { 0x3C60CC00, ~0u }, { 0x3BA32000, ~0u }, { 0x48000078, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x38A00020, ~0u }, { 0x836D0000, 0xFFFF0000 }, { 0x389B0000, ~0u }, { 0x48000001, kBl }, { 0x7C840034, ~0u },
+    { 0x2C040020, ~0u }, { 0x3800FFFF, ~0u }, { 0x7F600038, ~0u }, { 0x40800008, ~0u }, { 0x4800000C, ~0u },
+    { 0x7C030034, ~0u }, { 0x38830020, ~0u }, { 0x5486083C, ~0u }, { 0x7C7F3214, ~0u }, { 0xA0030078, ~0u },
+    { 0x20A4003F, ~0u }, { 0x38600000, ~0u }, { 0x7C1D332E, ~0u }, { 0x38800001, ~0u }, { 0x48000001, kBl },
+    { 0x800D0000, 0xFFFF0000 }, { 0x7C6518F8, ~0u }, { 0x7C8420F8, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C002838, ~0u },
+    { 0x7C632038, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x800D0000, 0xFFFF0000 }, { 0x38800000, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x7C002278, ~0u }, { 0x7C632278, ~0u }, { 0x7C600379, ~0u }, { 0x4082FF74, ~0u },
+    { 0x908D0000, 0xFFFF0000 }, { 0x38800001, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x807F0144, ~0u }, { 0x906D0000, 0xFFFF0000 },
+    { 0x807F0118, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x48000008, ~0u }, { 0x38800000, ~0u },
+    { 0x2C040000, ~0u }, { 0x41820010, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x48000001, kBl },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182001C, ~0u }, { 0x38610018, ~0u }, { 0x48000001, kBl },
+    { 0x818D0000, 0xFFFF0000 }, { 0x806D0000, 0xFFFF0000 }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x386D0000, 0xFFFF0000 },
+    { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl },
+    { 0xBB6102E4, ~0u }, { 0x800102FC, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
 const uint32_t kRetrace5[][2] = {
     { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x38C00000, ~0u }, { 0x9421FD08, ~0u },
     { 0xBF6102E4, ~0u }, { 0x3BC40000, ~0u }, { 0xA4A32030, ~0u }, { 0x54A00421, ~0u }, { 0x41820010, ~0u },
@@ -150,11 +181,14 @@ struct RetraceShape
 //    variables copied after the flush
 // 1: 2001-2002 (Melee, Super Mario Sunshine, Star Fox Adventures, Animal Crossing, Clone Wars,
 //    4x4 Evolution 2): no position callback, two copied
+// 4: 2002 (Enter the Matrix, Batman: Dark Tomorrow, the Ocarina of Time MultiPack disc): 1 with
+//    the third copy too
 // 5: the first SDK (Pikmin, Luigi's Mansion, Rogue Leader): the shadow copy in its own block,
 //    nothing copied, no SIRefreshSamplingRate
 const RetraceShape kShapes[] = {
     { kRetrace0, std::size(kRetrace0), 4, 9, 0x78, 45, 61, 68, 74, 77, 86, 88, 137, 146, 124, 129, 126, 128, 65, 67, 50, 80, 136, 147 },
     { kRetrace1, std::size(kRetrace1), 4, 9, 0x78, 0, 44, 51, 57, 60, 69, 71, 118, 127, 0, 0, 108, 110, 48, 50, 0, 63, 117, 128 },
+    { kRetrace4, std::size(kRetrace4), 4, 9, 0x78, 0, 44, 51, 57, 60, 69, 71, 120, 129, 107, 112, 109, 111, 48, 50, 0, 63, 119, 130 },
     { kRetrace5, std::size(kRetrace5), 63, 65, 0, 0, 41, 48, 54, 57, 68, 70, 112, 121, 0, 0, 0, 0, 45, 47, 0, 60, 0, 122 },
 };
 

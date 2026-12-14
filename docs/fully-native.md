@@ -125,7 +125,11 @@ threads woken) and `getCurrentFieldEvenOdd`, for the GameCube SDK's three builds
 VI accesses a second: Thousand-Year Door 585 to 58, the other GameCube games of the sweep 1-58
 (Pokemon XD's 408 are its own VI reads). The Wii SDK's handler (515 words, two builds, 8 games:
 also the screen saver's dimming state, the cable status, queued settings) natively too: Brawl
-678 to 58, Super Paper Mario 858 to 56, Donkey Kong Country Returns 842 to 219.
+678 to 58, Super Paper Mario 858 to 56, Donkey Kong Country Returns 842 to 219. A fourth
+GameCube build (a 2002 one: the 2001-2002 handler with the 2003 one's third copy after the
+flush) in Enter the Matrix, Batman: Dark Tomorrow and the Ocarina of Time MultiPack disc:
+413 and 422 to 1, the MultiPack's menu 596 to 319 (the rest is its interpreted emulator DOL).
+Still the game's: Excite Truck's (an early Wii build, 467 words; 868 a second).
 
 The disc layer's low level, natively (`runtime/hw/native_dvd.cpp`, Dec 14 2026): dvdlow.c's
 `Read` (the DI read command, its DMA and its timeout alarm; one build in 21 GameCube games) and
