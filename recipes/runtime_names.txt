@@ -75,6 +75,9 @@ __VIRetraceHandler   the VI library: the retrace interrupt's handler (acknowledg
 getCurrentFieldEvenOdd the VI library: whether the beam is in the even field (static in vi.c; native_vi.cpp)
 Read                 the DVD library: a disc read started (static in dvdlow.c: the DI read command, its DMA, the timeout alarm); named by its code (tools/sdk_libs.py EXACT); runtime/hw/native_dvd.cpp
 __DVDInterruptHandler the DVD library: the drive's interrupt (status and cover registers acknowledged, the command list's next command, the callback); native_dvd.cpp
+SIInterruptHandler   the SI library: the serial interface's interrupt (a transfer complete: its answer, the next queued packet, the callback, a busy port's type asked again; the polled input ready: the RDST handlers); runtime/hw/native_si.cpp
+__SITransfer         the SI library: a command started on a channel (the I/O buffer, the communication status register); native_si.cpp
+SIGetResponseRaw     the SI library: a channel's polled input words taken (native_si.cpp)
 IPCReadReg           the Wii IPC library: one IOS link register read (__IPCRegs[reg]); named by its code (tools/sdk_libs.py EXACT); runtime/hw/native_ipc.cpp
 IPCWriteReg          the Wii IPC library: one IOS link register written (native_ipc.cpp)
 OSGetResetButtonState the OS: whether the reset button counts as pressed (debounce, game-choice timer), which games call every frame or in a loop (runtime/kernel/native_os.cpp)

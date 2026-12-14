@@ -127,6 +127,12 @@ code (EXACT) and `tools/native_layers.py` LAYER_STATICS gives them their library
 accesses a second: Thousand-Year Door 554 to 172, TimeSplitters Future Perfect 1,416 to 442,
 Rebel Strike 5,000 to 1,600, Sunshine 512 to 159, Pokemon XD 268 to 83.
 
+The controllers layer's serial interface, natively (`runtime/hw/native_si.cpp`, Dec 14 2026):
+`SIInterruptHandler` with its `CompleteTransfer` (a transfer's answer, the next queued packet,
+the callback, a busy port's type asked again; the polled input and the RDST handlers),
+`__SITransfer` and `SIGetResponseRaw`, the 2003-2005 SDK's (16 GameCube games). SI accesses a
+second: Pokemon XD 5,273 to 59 (it probes its empty ports), Rebel Strike 1,525 to 56.
+
 The Wii's IOS link, natively (`runtime/hw/native_ipc.cpp`, Dec 14 2026): the IPC library's
 register accessors `IPCReadReg` / `IPCWriteReg` (named by their 4 words, `tools/sdk_libs.py`
 EXACT, and given in every Wii game: `tools/native_layers.py` REGISTER_ACCESSORS, as an accessor
