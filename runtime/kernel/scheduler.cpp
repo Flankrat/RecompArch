@@ -242,8 +242,14 @@ static void TimerThread()
 #endif
         if (left < TB_FREQ * kSpinUnderUs / 1000000)
         {
-            // (until it's due, or the deadline changes: then the loop looks again)
-            while (s_timerDeadline.load() == next && Timebase_Now() < next && s_nextDeadline.load() > Timebase_Now())
+            // (until it's due, or the deadline changes: then the loop looks again). Spun on the
+            // host counter, to the host time it is due at: Timebase_Now updates a word every
+            // thread shares (it keeps guest time monotonic), and two of those per turn of this
+            // loop kept that cache line bouncing between this core and the game thread's
+            static const uint64_t freq = Platform_PerfFrequency();
+            const uint64_t until = Platform_PerfCounter() + std::min(left, Timebase_HostTicksUntil(lazy)) * freq / TB_FREQ;
+            while (s_timerDeadline.load(std::memory_order_relaxed) == next && s_nextDeadline.load(std::memory_order_relaxed) == lazy &&
+                   Platform_PerfCounter() < until)
                 std::this_thread::yield();
             continue;
         }
