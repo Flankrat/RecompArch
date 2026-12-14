@@ -106,6 +106,26 @@ const uint32_t kIpcReply[][2] = {
     W(0x38610008), B, W(0x7FC3F378), B, M(0x806D0000), W(0x7FE4FB78), B, W(0x4800000C), W(0x387F002C), B,
     W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, W(0x809F0008), W(0x7FE3FB78), B, W(0x800102E4),
     W(0x83E102DC), W(0x83C102D8), W(0x83A102D4), W(0x838102D0), W(0x7C0803A6), W(0x382102E0), W(0x4E800020) };
+
+// The SDK's later IPCInterruptHandler (Super Paper Mario, Zero Gravity, Excite Truck): the same, but
+// a request sent that was IOS_IoctlvReboot's (its +40 set) is noted as the reboot to wake (the
+// reboot flag and its request: words 78-81)
+const uint32_t kIpcIrq1[][2] = {
+    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
+    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
+    W(0x28000022), W(0x40820154), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C004000),
+    W(0x3C60CD00), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B, W(0x2C1F0000),
+    W(0x40810110), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004), M(0x806D0000), M(0x900D0000),
+    W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, M(0x3C800000),
+    M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010), W(0x7C040050), W(0x7C000034),
+    W(0x5400D97E), W(0x2C000000), W(0x4082009C), M(0x3C600000), M(0x38630000), M(0x80030000), W(0x5400103A), W(0x7C630214), M(0x80830000),
+    W(0x2C040000), W(0x4182007C), M(0x80040000), W(0x2C000000), W(0x4182001C), M(0x806D0000), W(0x38000001), M(0x900D0000), W(0x3803FFFF),
+    M(0x908D0000), M(0x900D0000), W(0x3C848000), W(0x38600000), B, M(0x3CE00000), M(0x806D0000), M(0x38C70000), M(0x80870000),
+    W(0x80A60008), M(0x38030000), M(0x900D0000), M(0x38840000), W(0x38050001), W(0x38600001), W(0x5400073E), M(0x90870000), W(0x90060008),
+    B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014), W(0x83E1000C), W(0x83C10008), W(0x7C0803A6),
+    W(0x38210010), W(0x4E800020),
+};
+static_assert(std::size(kIpcIrq1) == 110);
 #undef W
 #undef M
 #undef B
@@ -147,6 +167,7 @@ void Ctrl(uint32_t bits) { HLW_Write32(0x04, (HLW_Read32(0x04) & 0x30) | bits); 
 struct IpcVars
 {
     int irq = -1, reply = -1;
+    bool irqNotesReboot = false;   // (the later build: a reboot request noted when sent)
     // IPCInterruptHandler
     uint32_t replyFn = 0, count = 0, profAck = 0, reboot = 0, rebootReq = 0, wakeupI = 0, queue = 0;
     // IpcReplyHandler
@@ -162,7 +183,9 @@ PPC_OVERRIDE(IPCInterruptHandler)
     if (v.irq < 0)
     {
         const uint32_t f = GameAddr(GA::IPCInterruptHandler);
-        v.irq = f && !getenv("RECOMP_NO_NATIVE_IPC") && MatchesN(f, kIpcIrq, std::size(kIpcIrq));
+        const bool on = f && !getenv("RECOMP_NO_NATIVE_IPC");
+        v.irq = on && MatchesN(f, kIpcIrq, std::size(kIpcIrq));
+        if (on && !v.irq && MatchesN(f, kIpcIrq1, std::size(kIpcIrq1))) v.irq = 1, v.irqNotesReboot = true;
         if (v.irq)
         {
             v.replyFn = BlAt(f, 14);
@@ -214,7 +237,15 @@ PPC_OVERRIDE(IPCInterruptHandler)
                 go = false;
             if (go)
             {
-                if (Read32(req + 40)) Write32(v.count, Read32(v.count) - 1);
+                if (Read32(req + 40))
+                {
+                    if (v.irqNotesReboot)   // (the later build: this is the reboot, to wake on its answer)
+                    {
+                        Write32(v.reboot, 1);
+                        Write32(v.rebootReq, req);
+                    }
+                    Write32(v.count, Read32(v.count) - 1);
+                }
                 HLW_Write32(0x00, req + 0x80000000);   // (its physical address)
                 Write32(v.count, Read32(v.count) - 1);
                 Write32(q, Read32(q) + 1);
