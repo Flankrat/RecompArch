@@ -216,14 +216,28 @@ static void TimerThread()
         // A lazy event (Sched_RegisterEvent) gets no spin: a timer wait, which wakes it up to
         // ~0.5-1 ms late. The DSP's slices every 26 us kept this thread spinning on a host core;
         // woken this way the DSP catches up on what it is owed (hw/dsp.cpp LleAccrue)
-        if (left < TB_FREQ / 1000)
+        // Linux and Android wait precisely (Platform_TimerThreadSetup sets the timer slack to
+        // 1 ns: a condition-variable wait wakes some 50-100 us late), so the spin there is only
+        // for the last 200 us: a phone runs out of cores and battery first, and a spin of up to
+        // 1 ms before every VI, audio and disc event kept this thread busy for much of its time
+#ifdef _WIN32
+        constexpr uint64_t kSpinUnderUs = 1000;
+#else
+        constexpr uint64_t kSpinUnderUs = 200;
+#endif
+        if (left < TB_FREQ * kSpinUnderUs / 1000000)
         {
             // (until it's due, or the deadline changes: then the loop looks again)
             while (s_timerDeadline.load() == next && Timebase_Now() < next && s_nextDeadline.load() > Timebase_Now())
                 std::this_thread::yield();
             continue;
         }
+#ifdef _WIN32
         WaitTicks(std::min(left, Timebase_HostTicksUntil(lazy)));
+#else
+        // (waking that much early: the rest is the short spin above, so the event is on time)
+        WaitTicks(std::min(left - TB_FREQ * kSpinUnderUs / 1000000, Timebase_HostTicksUntil(lazy)));
+#endif
     }
 }
 
