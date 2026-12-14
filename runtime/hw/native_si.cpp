@@ -439,3 +439,53 @@ PPC_OVERRIDE(SIGetResponseRaw)
     else
         ctx.r[3] = 0;
 }
+
+// u32 SISetXY(u32 x, u32 y) (SIBios.c): the serial interface's polling, its lines between polls
+// (x) and polls a field (y), put in the library's copy of the poll register (Si.poll: its other
+// bits, the ports' enables, kept) and written to the SI (0xCC006430). SISetSamplingRate calls it,
+// and the VI retrace (SIRefreshSamplingRate) every time the video mode may have changed: some 58
+// SI writes a second in nearly every game. The new poll value is returned. Two builds that write
+// the register (21 GameCube games; 13 Wii games through the 0xCD006430 mirror), checked word for
+// word: Si's lis/addi (its poll at +4) masked; the first SDK's SISetXY doesn't write it
+namespace {
+const uint32_t kSetXY0[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x5480402E, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u },
+    { 0x547F801E, ~0u }, { 0x7FFF0378, ~0u }, { 0x48000001, kBl }, { 0x3C800000, 0xFFFF0000 }, { 0x38840000, 0xFFFF0000 },
+    { 0x80040004, ~0u }, { 0x38A40004, ~0u }, { 0x3C80CC00, ~0u }, { 0x5400060A, ~0u }, { 0x90050000, ~0u },
+    { 0x80050000, ~0u }, { 0x7C00FB78, ~0u }, { 0x90050000, ~0u }, { 0x83E50000, ~0u }, { 0x93E46430, ~0u },
+    { 0x48000001, kBl }, { 0x7FE3FB78, ~0u }, { 0x8001001C, ~0u }, { 0x83E10014, ~0u }, { 0x38210018, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kSetXY1[][2] = {
+    { 0x9421FFF0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010014, ~0u }, { 0x5480402E, ~0u }, { 0x93E1000C, ~0u },
+    { 0x547F801E, ~0u }, { 0x7FFF0378, ~0u }, { 0x48000001, kBl }, { 0x3CA00000, 0xFFFF0000 }, { 0x3C80CD00, ~0u },
+    { 0x38A50000, 0xFFFF0000 }, { 0x80050004, ~0u }, { 0x5400060A, ~0u }, { 0x7C1FFB78, ~0u }, { 0x93E50004, ~0u },
+    { 0x93E46430, ~0u }, { 0x48000001, kBl }, { 0x7FE3FB78, ~0u }, { 0x83E1000C, ~0u }, { 0x80010014, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x38210010, ~0u }, { 0x4E800020, ~0u } };
+}
+
+PPC_OVERRIDE(SISetXY)
+{
+    static int state = -1;
+    static uint32_t pollVar = 0;
+    if (state < 0)
+    {
+        const uint32_t f = GameAddr(GA::SISetXY);
+        state = 0;
+        if (f && !getenv("RECOMP_NO_NATIVE_SI"))
+        {
+            if (Matches(f, kSetXY0, std::size(kSetXY0))) state = 1, pollVar = LisAddi(f, 8, 9) + 4;
+            else if (Matches(f, kSetXY1, std::size(kSetXY1))) state = 1, pollVar = LisAddi(f, 8, 10) + 4;
+        }
+        LOG_INFO("native SI: SISetXY {}", state ? "natively" : "stays the game's");
+    }
+    if (!state)
+    {
+        PPC_ORIGINAL(SISetXY);
+        return;
+    }
+    const uint32_t poll = (((uint32_t)ctx.r[3] << 16) & 0xFFFF0000u) | (((uint32_t)ctx.r[4] << 8) & 0xFFFFFF00u);
+    const uint32_t v = (Read32(pollVar) & 0xFC0000FFu) | poll;   // (the ports' enables and the VBlank copy kept)
+    Write32(pollVar, v);
+    SI_Write32(0x30, v);
+    ctx.r[3] = v;
+}
