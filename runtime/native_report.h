@@ -11,12 +11,18 @@
 // hw/mmio.cpp: one access to a block of hardware registers (its Block order: native_report.cpp
 // kBlocks). Counted on the game thread; read by the report from another thread.
 void NativeReport_Mmio(int block, bool write);
+// hw/mmio.cpp Lowered*: one access the game's own code made to a block's register through the
+// block's accessor directly (tools/recomp.py hw_target): not counted in the "hw" lines but in
+// "lowered <block> <reads> <writes> <per second>", the game's code reaching the device natively
+void NativeReport_Lowered(int block, bool write);
 // hw/mmio.cpp: which of the sound registers (the DSP block, 0xCC005000: mailboxes, control,
 // ARAM and audio DMA) the game uses, by offset: the report lists them ("dsp registers")
 // irq: made while the game's interrupt handlers run; the control register's (0x0A) are then the
 // interrupt delivery (the OS's dispatcher seeing which came, the handler acknowledging it):
 // counted apart ("irq DSP" line), not as the sound layer's use of the hardware
-void NativeReport_DspReg(uint32_t off, bool write, bool irq);
+// (low: a lowered access, NativeReport_Lowered: the "irq DSP" line takes it out of the
+// "lowered DSP" line instead of the "hw DSP" one)
+void NativeReport_DspReg(uint32_t off, bool write, bool irq, bool low = false);
 // ... and of the audio interface's (0xCC006C00: its control, volume, sample counter), "airegs"
 void NativeReport_AiReg(uint32_t off, bool write);
 // gx/gx_fifo.cpp: one take of the native command port (the game library's staged pipe stores,

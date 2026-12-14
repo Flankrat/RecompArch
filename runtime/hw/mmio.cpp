@@ -10,6 +10,7 @@
 
 #include <format>
 #include <thread>
+#include <utility>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -110,7 +111,7 @@ static void TraceReg(uint32_t ea, bool write)
                  k > 1 ? fns[1] : 0, n, g_curThread ? g_curThread->ctx.lr : 0);
 }
 
-static uint32_t Read16Block(Block b, uint32_t off)
+static uint32_t Read16Block(Block b, uint32_t off, bool low = false)
 {
     switch (b)
     {
@@ -118,12 +119,12 @@ static uint32_t Read16Block(Block b, uint32_t off)
     case Block::PE: return PE_Read16(off);
     case Block::VI: return VI_Read16(off);
     case Block::MI: return MI_Read16(off);
-    case Block::DSP: NativeReport_DspReg(off, false, InIrq()); TraceDspReg(off, false); return DSP_Read16(off);
+    case Block::DSP: NativeReport_DspReg(off, false, InIrq(), low); TraceDspReg(off, false); return DSP_Read16(off);
     default: return 0;
     }
 }
 
-static void Write16Block(Block b, uint32_t off, uint16_t v)
+static void Write16Block(Block b, uint32_t off, uint16_t v, bool low = false)
 {
     switch (b)
     {
@@ -131,12 +132,12 @@ static void Write16Block(Block b, uint32_t off, uint16_t v)
     case Block::PE: PE_Write16(off, v); break;
     case Block::VI: VI_Write16(off, v); break;
     case Block::MI: MI_Write16(off, v); break;
-    case Block::DSP: NativeReport_DspReg(off, true, InIrq()); TraceDspReg(off, true); DSP_Write16(off, v); break;
+    case Block::DSP: NativeReport_DspReg(off, true, InIrq(), low); TraceDspReg(off, true); DSP_Write16(off, v); break;
     default: break;
     }
 }
 
-static bool Is16(Block b)
+static constexpr bool Is16(Block b)
 {
     return b == Block::CP || b == Block::PE || b == Block::VI || b == Block::MI || b == Block::DSP;
 }
@@ -167,7 +168,7 @@ static void UnmappedRead(uint32_t ea, int bits)
     if (ctxDump && n == 1 && g_curThread) Crash_DumpContext(g_curThread->ctx);
 }
 
-static uint32_t Read32Block(Block b, uint32_t off, uint32_t ea)
+static uint32_t Read32Block(Block b, uint32_t off, uint32_t ea, bool low = false)
 {
     switch (b)
     {
@@ -179,14 +180,14 @@ static uint32_t Read32Block(Block b, uint32_t off, uint32_t ea)
     case Block::HLW: return HLW_Read32(off);
     case Block::HLW_DI: return DI_Read32(off);
     case Block::EFB: return EFB_Read32(ea);   // served from a snapshot, no GPU sync
-    case Block::DSP: NativeReport_DspReg(off, false, InIrq()); return DSP_Read32(off);
+    case Block::DSP: NativeReport_DspReg(off, false, InIrq(), low); return DSP_Read32(off);
     default:
         UnmappedRead(ea, 32);
         return 0;
     }
 }
 
-static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
+static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea, bool low = false)
 {
     switch (b)
     {
@@ -198,7 +199,7 @@ static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
     case Block::HLW: HLW_Write32(off, v); break;
     case Block::HLW_DI: DI_Write32(off, v); break;
     case Block::EFB: EFB_Write32(ea, v); break;
-    case Block::DSP: NativeReport_DspReg(off, true, InIrq()); DSP_Write32(off, v); break;
+    case Block::DSP: NativeReport_DspReg(off, true, InIrq(), low); DSP_Write32(off, v); break;
     case Block::GXFIFO: GPFifo_Write32(v); break;
     default:
         LOG_WARN("MMIO write32 to unmapped {:08x} = {:08x}", ea, v);
@@ -333,6 +334,109 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
     mmio_write16(ea & ~1u, cur);
 }
 
+// ------------------------------------------------------------------ lowered accesses
+// The game's own code reaching a hardware register through an address it built just before
+// (tools/recomp.py hw_target: "lis r3,0xCC00; lwz r0,0x3004(r3)", Rogue Leader's ARAM pager,
+// Pokemon XD's FIFO write pointer reads) calls its block's accessor here directly
+// (ppc_context.h PPCHwAccess, through the host API from a game's library). Each does exactly
+// what mmio_read32... above do for that block (the staged pipe taken first, the register trace,
+// the per-register counts, the device; the same size splitting), only without classifying the
+// address, and is counted as "lowered <block>" in native_report.txt, not "hw <block>": the
+// game's code reaching the device natively, which the generic path's lines no longer include.
+static constexpr uint32_t BlockOff(Block b, uint32_t ea)
+{
+    // (Classify's offsets: the DI/SI/EXI/AI share a 4 KB page in 1 KB blocks)
+    return (b == Block::DI || b == Block::SI || b == Block::EXI || b == Block::AI) ? (ea & 0x3FF) : (ea & 0xFFF);
+}
+
+template <Block B> static uint32_t LoweredRead32(uint32_t ea)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, false);
+    NativeReport_Lowered((int)B, false);
+    const uint32_t off = BlockOff(B, ea);
+    if constexpr (Is16(B))
+        return (Read16Block(B, off, true) << 16) | Read16Block(B, off + 2, true);
+    else
+        return Read32Block(B, off, ea, true);
+}
+
+template <Block B> static uint32_t LoweredRead16(uint32_t ea)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, false);
+    NativeReport_Lowered((int)B, false);
+    const uint32_t off = BlockOff(B, ea);
+    if constexpr (Is16(B))
+        return Read16Block(B, off, true);
+    else
+    {
+        // (half of a 32-bit register, as mmio_read16)
+        const uint32_t v = Read32Block(B, off & ~3u, ea & ~3u, true);
+        return (off & 2) ? (v & 0xFFFF) : (v >> 16);
+    }
+}
+
+template <Block B> static void LoweredWrite32(uint32_t ea, uint32_t v)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, true);
+    NativeReport_Lowered((int)B, true);
+    EFB_FlushPokes();   // (another register written: the staged EFB pokes first, as mmio_write32)
+    const uint32_t off = BlockOff(B, ea);
+    if constexpr (Is16(B))
+    {
+        Write16Block(B, off, (uint16_t)(v >> 16), true);
+        Write16Block(B, off + 2, (uint16_t)v, true);
+    }
+    else
+        Write32Block(B, off, v, ea, true);
+}
+
+template <Block B> static void LoweredWrite16(uint32_t ea, uint32_t v)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, true);
+    NativeReport_Lowered((int)B, true);
+    EFB_FlushPokes();   // (as mmio_write16)
+    const uint32_t off = BlockOff(B, ea);
+    if constexpr (Is16(B))
+        Write16Block(B, off, (uint16_t)v, true);
+    else
+    {
+        // a 16-bit write into a 32-bit register: read-modify-write, as mmio_write16
+        uint32_t cur = Read32Block(B, off & ~3u, ea & ~3u, true);
+        if (off & 2) cur = (cur & 0xFFFF0000) | (v & 0xFFFF);
+        else cur = (cur & 0xFFFF) | (v << 16);
+        Write32Block(B, off & ~3u, cur, ea & ~3u, true);
+    }
+}
+
+// The table the recompiled code calls through (PPC_HW), by block (PPC_HW_* = Block order)
+static_assert(PPC_HW_CP == (uint32_t)Block::CP && PPC_HW_AI == (uint32_t)Block::AI && PPC_HW_BLOCKS == (uint32_t)Block::GXFIFO,
+              "PPC_HW_* must follow hw/mmio.cpp's Block order");
+template <size_t... I> static constexpr PPCHwAccess MakeHwAccess(std::index_sequence<I...>)
+{
+    return { { &LoweredRead16<(Block)I>... }, { &LoweredRead32<(Block)I>... }, { &LoweredWrite16<(Block)I>... },
+             { &LoweredWrite32<(Block)I>... } };
+}
+PPCHwAccess g_ppcHw = MakeHwAccess(std::make_index_sequence<PPC_HW_BLOCKS>{});
+
+// RECOMP_NO_MMIO_LOWER=1 (test aid, HW_Init): every entry is the generic path instead
+// (mmio_read32...), so code built with lowering behaves and counts exactly as code built without
+static void HwAccessGeneric()
+{
+    if (!getenv("RECOMP_NO_MMIO_LOWER")) return;
+    for (uint32_t i = 0; i < PPC_HW_BLOCKS; i++)
+    {
+        g_ppcHw.read16[i] = mmio_read16;
+        g_ppcHw.read32[i] = mmio_read32;
+        g_ppcHw.write16[i] = mmio_write16;
+        g_ppcHw.write32[i] = mmio_write32;
+    }
+    LOG_INFO("RECOMP_NO_MMIO_LOWER: the game's lowered hardware register accesses take the generic path");
+}
+
 // ------------------------------------------------------------------ PI
 static std::atomic<uint32_t> s_piCause{ INT_CAUSE_RST_BUTTON };   // also set by the GX thread
 static uint32_t s_piMask = 0;
@@ -404,6 +508,7 @@ void MI_Write16(uint32_t off, uint16_t v) { if (off < 0x100) s_mi[off / 2] = v; 
 
 void HW_Init()
 {
+    HwAccessGeneric();
     VI_Init();
     EXI_Init();
     DSP_Init();

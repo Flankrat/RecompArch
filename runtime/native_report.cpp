@@ -37,6 +37,7 @@ constexpr int kCount = sizeof(kBlocks) / sizeof(kBlocks[0]);
 // (written only on the game thread: a plain add, no locked instruction on the hot path; the
 // report's thread reads them relaxed, a count a moment old is fine)
 std::atomic<uint64_t> s_reads[kCount], s_writes[kCount];
+std::atomic<uint64_t> s_lowReads[kCount], s_lowWrites[kCount];   // (NativeReport_Lowered)
 std::atomic<uint64_t> s_interp{ 0 };
 const auto s_start = std::chrono::steady_clock::now();
 
@@ -46,11 +47,13 @@ void Bump(std::atomic<uint64_t>& c, uint64_t n) { c.store(c.load(std::memory_ord
 // (the DSP block's 0x200 bytes of registers, by 16-bit register)
 static std::atomic<uint64_t> s_dspRegReads[0x100], s_dspRegWrites[0x100];
 static std::atomic<uint64_t> s_irqCtlReads, s_irqCtlWrites;   // (0x0A in the interrupt handlers)
-void NativeReport_DspReg(uint32_t off, bool write, bool irq)
+static std::atomic<uint64_t> s_irqCtlLowReads, s_irqCtlLowWrites;   // (of those, lowered ones)
+void NativeReport_DspReg(uint32_t off, bool write, bool irq, bool low)
 {
     if (irq && off == 0x0A)
     {
         Bump(write ? s_irqCtlWrites : s_irqCtlReads, 1);
+        if (low) Bump(write ? s_irqCtlLowWrites : s_irqCtlLowReads, 1);
         return;
     }
     off = (off >> 1) & 0xFF;
@@ -76,6 +79,12 @@ void NativeReport_Mmio(int block, bool write)
 {
     if (block < 0 || block >= kCount) block = kCount - 1;
     Bump(write ? s_writes[block] : s_reads[block], 1);
+}
+
+void NativeReport_Lowered(int block, bool write)
+{
+    if (block < 0 || block >= kCount) block = kCount - 1;
+    Bump(write ? s_lowWrites[block] : s_lowReads[block], 1);
 }
 
 // where the interpreter ran, by entry (kind << 32 | entry): its steps. Bumped at most once per
@@ -130,12 +139,27 @@ void NativeReport_Write()
     {
         uint64_t r = s_reads[i].load(std::memory_order_relaxed), w = s_writes[i].load(std::memory_order_relaxed);
         // (the DSP block without its interrupts' control register accesses: those are the "irq" line)
+        // (the lowered ones in the "lowered DSP" line)
         if (std::string_view(kBlocks[i].name) == "DSP")
         {
-            r -= std::min(r, s_irqCtlReads.load(std::memory_order_relaxed));
-            w -= std::min(w, s_irqCtlWrites.load(std::memory_order_relaxed));
+            const uint64_t ir = s_irqCtlReads.load(std::memory_order_relaxed), iw = s_irqCtlWrites.load(std::memory_order_relaxed);
+            const uint64_t lr = s_irqCtlLowReads.load(std::memory_order_relaxed), lw = s_irqCtlLowWrites.load(std::memory_order_relaxed);
+            r -= std::min(r, ir - std::min(ir, lr));
+            w -= std::min(w, iw - std::min(iw, lw));
         }
         if (r || w) t += std::format("hw {} {} {} {:.0f} {}\n", kBlocks[i].name, r, w, (r + w) / secs, kBlocks[i].layer);
+    }
+    // per part, the game's own code reaching it through its accessor directly (tools/recomp.py
+    // hw_target, hw/mmio.cpp Lowered*): "lowered <block> <reads> <writes> <per second> <layer>"
+    for (int i = 0; i < kCount; i++)
+    {
+        uint64_t r = s_lowReads[i].load(std::memory_order_relaxed), w = s_lowWrites[i].load(std::memory_order_relaxed);
+        if (std::string_view(kBlocks[i].name) == "DSP")
+        {
+            r -= std::min(r, s_irqCtlLowReads.load(std::memory_order_relaxed));
+            w -= std::min(w, s_irqCtlLowWrites.load(std::memory_order_relaxed));
+        }
+        if (r || w) t += std::format("lowered {} {} {} {:.0f} {}\n", kBlocks[i].name, r, w, (r + w) / secs, kBlocks[i].layer);
     }
     // the interrupts' own use of the DSP control register (the OS's dispatcher, the AI, AR and
     // DSP handlers' acknowledgement): how the game's sound callbacks are called, not sound work

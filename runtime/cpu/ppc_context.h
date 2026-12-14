@@ -496,10 +496,25 @@ extern "C" PPCFunc g_ppcDiffCheck;
     X(uint32_t, ppc_mmu_translate, (PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t write), (ctx, base, ea, write)) \
     X(void, ppc_tlbie, (PPCContext& ctx), (ctx))
 
+// The hardware register blocks the game's own code reaches directly (tools/recomp.py
+// hw_target: "lis rX,0xCC00 ... lwz rD,0x3004(rX)"), in hw/mmio.cpp's Block order, and their
+// accessors by block and size (hw/mmio.cpp Lowered*): the same steps as the generic path
+// (mmio_read32...) without classifying the address, counted as "lowered <block>" in
+// native_report.txt. RECOMP_NO_MMIO_LOWER=1 at run time points them all at the generic path.
+enum : uint32_t { PPC_HW_CP, PPC_HW_PE, PPC_HW_VI, PPC_HW_PI, PPC_HW_MI, PPC_HW_DSP, PPC_HW_DI, PPC_HW_SI,
+                  PPC_HW_EXI, PPC_HW_AI, PPC_HW_BLOCKS };
+struct PPCHwAccess
+{
+    uint32_t (*read16[PPC_HW_BLOCKS])(uint32_t ea);
+    uint32_t (*read32[PPC_HW_BLOCKS])(uint32_t ea);
+    void (*write16[PPC_HW_BLOCKS])(uint32_t ea, uint32_t v);
+    void (*write32[PPC_HW_BLOCKS])(uint32_t ea, uint32_t v);
+};
+
 // What the program hands the game's library (PPC_GAME_DLL) when it loads it: its functions,
 // the C library's rounding functions (so the library rounds exactly as the program does), and
 // the runtime's overrides of game functions by name ("ovr_OSReport", runtime/game_addrs.h).
-#define PPC_HOST_API_VERSION 4   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged)
+#define PPC_HOST_API_VERSION 5   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged); 5: hw_ (lowered register accesses)
 struct PPCHostApi
 {
     uint32_t version, size;          // PPC_HOST_API_VERSION, sizeof(PPCHostApi)
@@ -511,6 +526,7 @@ struct PPCHostApi
     double (*ceil_)(double);
     double (*floor_)(double);
     PPCFunc (*override_)(const char* name);   // nullptr if the runtime has none by that name
+    const PPCHwAccess* hw_;                   // the hardware register accessors (g_ppcHw)
 };
 
 // The variables the recompiled code shares with the runtime: X(type, name, element count;
@@ -571,6 +587,7 @@ extern "C" PPCHostApi g_ppcHost;
 #define PPC_HOST_WRAPPER(r, n, p, a) PPC_FORCEINLINE r n p { return g_ppcHost.n a; }
 PPC_HOST_FUNCS(PPC_HOST_WRAPPER)
 #undef PPC_HOST_WRAPPER
+#define PPC_HW (g_ppcHost.hw_)   // (the program's hardware register accessors: PPCHwAccess)
 #ifndef PPC_HOT_DLL
 // the shared variables are its own (runtime/cpu/game_dll_support.cpp), so the code reaches
 // them directly
@@ -609,6 +626,8 @@ extern "C" {
 PPC_HOST_FUNCS(PPC_HOST_DECL)
 #undef PPC_HOST_DECL
 }
+extern "C" PPCHwAccess g_ppcHw;   // (hw/mmio.cpp: the hardware register accessors, PPCHwAccess)
+#define PPC_HW (&g_ppcHw)
 extern "C" PPCGuestVars g_ppcGuest;
 #define g_ppcIrqPending (*g_ppcGuest.g_ppcIrqPending)
 #define g_tasProbe (g_ppcGuest.g_tasProbe)

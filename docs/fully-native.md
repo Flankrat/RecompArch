@@ -41,6 +41,18 @@ touches that layer's hardware:
   the sound was made, and writes `native_report.txt` next to the installed game every 30 s and
   at the end. The next build reads it back into `native_layers.txt`, as it reads the code the
   interpreter ran from `recomp_discovered.txt`.
+- **Lowered register accesses** (Dec 14 2026). A load or store of the game's own code whose base
+  register the function built with `lis rX,0xCC00` (plus `addi`/`ori`/`mr`/an update form) on
+  every way to it calls that block's accessor directly (`tools/recomp.py` hw_target, a forward
+  constant pass per function; `ppc_context.h` `PPC_HW`, `hw/mmio.cpp` Lowered*) instead of the
+  generic `mmio_read32` path, with the same steps (the staged pipe taken first, the trace, the
+  DSP/AI register counts, the device). The generated code still compares the address with the
+  one found and takes the generic path when they differ, so the result never changes. Counted
+  on `lowered <block> <reads> <writes> <per second>` lines, no longer on `hw <block>`: Rogue
+  Leader's and Rebel Strike's ARAM pagers (PI mask, DSP control) and Pokemon XD's FIFO pointer
+  reads. Halfwords and words of 0xCC00xxxx only; the command port, the Wii's 0xCD space and the
+  EFB stay generic. `RECOMP_NO_MMIO_LOWER=1` while generating (no lowering) or while playing
+  (the lowered calls take the generic path).
 
 The scan sees the SDK's register pointers too (GX keeps `__cpReg` / `__peReg` in globals set in
 GXInit), and an unnamed function between two named functions of one library counts as that

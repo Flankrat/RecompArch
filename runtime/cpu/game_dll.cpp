@@ -95,6 +95,7 @@ PPCHostApi MakeApi()
     api.ceil_ = Ceil;
     api.floor_ = Floor;
     api.override_ = FindOverride;
+    api.hw_ = &g_ppcHw;   // (hw/mmio.cpp: the lowered hardware register accesses)
     return api;
 }
 

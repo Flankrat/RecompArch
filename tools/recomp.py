@@ -33,6 +33,75 @@ NS = f'ppc_{GAME}'
 
 MMIO_SAFE_BASES = (1, 2, 13)   # r1 stack, r2/r13 small data: never MMIO
 
+# Hardware register accesses lowered to the device (FuncGen.hw_target): the game's own code
+# reaching a register through a base register it just built (lis rX,0xCC00; lwz rD,0x3004(rX))
+# calls the runtime's accessor for that block directly (runtime/cpu/ppc_context.h PPC_HW,
+# hw/mmio.cpp), counted as "lowered <block>" in native_report.txt instead of "hw <block>".
+# The generated code still compares the address with the one the scan found, and takes the
+# generic path when they differ (a way in the scan couldn't see), so the result is always the
+# same as before. RECOMP_NO_MMIO_LOWER=1 while generating: every access stays generic as before.
+MMIO_LOWER = not os.environ.get('RECOMP_NO_MMIO_LOWER')
+# the blocks of the GameCube register space 0xCC00xxxx, by bits 12-15 of the address (hw/mmio.cpp
+# Classify; 0x6xxx is four 1 KB blocks). 0x8xxx, the command port, has its own inline path
+# (ppc_pipe_put); the Wii's 0xCD mirror and Hollywood registers and the EFB stay on the generic
+# path, which classifies them (hw/mmio.cpp Classify).
+HW_PAGES = {0x0: 'CP', 0x1: 'PE', 0x2: 'VI', 0x3: 'PI', 0x4: 'MI', 0x5: 'DSP'}
+HW_PAGE6 = ('DI', 'SI', 'EXI', 'AI')
+# the loads and stores lowered, with their size in bytes (byte, float, multiple and byte-reversed
+# accesses stay generic: the hardware's registers are 16 and 32 bits wide)
+HW_SIZES = {'lwz': 4, 'stw': 4, 'lhz': 2, 'lha': 2, 'sth': 2}
+
+
+def hw_block(ea):
+    """The hardware register block (PPC_HW_<name>) a constant address is in, or None when it
+    isn't one the recompiler lowers (see HW_PAGES)."""
+    if ea >> 16 != 0xCC00:
+        return None
+    page = (ea >> 12) & 0xF
+    if page == 6:
+        return HW_PAGE6[(ea >> 10) & 3]
+    return HW_PAGES.get(page)
+
+
+def gpr_writes(w):
+    """The general registers the instruction word w can write (more than it does is fine: the
+    constant pass, FuncGen.const_step, only knows less), or None when it can't be followed: a
+    call (is_call, which const_step handles first), a system call, a trap, lmw/lswi/lswx, or
+    anything not listed."""
+    p, D, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+    if p in (7, 8, 12, 13, 14, 15):     # mulli subfic addic addic. addi addis: rD
+        return {D}
+    if 20 <= p <= 29:                   # rlwimi rlwinm rlwnm ori oris xori xoris andi. andis.: rA
+        return {A}
+    if p in (10, 11):                   # cmpli cmpi
+        return set()
+    if p in (32, 34, 40, 42):           # lwz lbz lhz lha: rD
+        return {D}
+    if p in (33, 35, 41, 43):           # their update forms: rD and rA
+        return {D, A}
+    if p in (36, 38, 44, 47, 48, 50, 52, 54, 56, 59, 60, 63):
+        return set()                    # stores, stmw, float loads/stores and arithmetic, psq_l/psq_st
+    if p in (37, 39, 45, 49, 51, 53, 55, 57, 61):
+        return {A}                      # the update forms: rA
+    if p == 4:                          # paired singles (FPRs); psq_lux/psq_stux update rA
+        return {A}
+    if p in (16, 18):                   # bc, b: a call (bl, bcl) ends the scan
+        return None if w & 1 else set()
+    if p == 19:                         # bclrl/bcctrl and rfi end it; bclr, crxor, isync... write none
+        xo = (w >> 1) & 0x3FF
+        return None if (w & 1 and xo in (16, 528)) or xo == 50 else set()
+    if p == 31:                         # X-forms: rD or rA (stores: none); lswi/lswx/tw end it
+        return None if (w >> 1) & 0x3FF in (4, 533, 597) else {D, A}
+    return None
+
+
+def is_call(w):
+    """bl, bcl, bclrl or bcctrl: a call, after which the PowerPC EABI keeps r14-r31 (a callee that
+    doesn't only costs the lowering: the generated code checks the address, FuncGen.hw_ldst)."""
+    p = w >> 26
+    return bool(w & 1) and (p in (16, 18) or (p == 19 and (w >> 1) & 0x3FF in (16, 528)))
+
+
 # a code mod's hook (runtime/cpu/recomp_hooks.h): kind, module ("" for main.dol), function
 # (address or name), hook name. A module's function is named <module>:<address or name>.
 HOOK_RE = re.compile(r'RECOMP_HOOK_(BEFORE|AFTER|REPLACE)\s*\(\s*(?:([A-Za-z_][\w.]*)\s*:\s*)?'
@@ -346,6 +415,123 @@ class FuncGen:
         else:
             ea_expr = self.xa(ea_expr, True)
         return f'{fn}(base, {ea_expr}, {val});'
+
+    # ---------------------------------------------------------------- hardware registers
+    def plain_at(self, p):
+        """The instruction at p is the game's own, the same every time it runs: not a Gecko
+        code's (inserted, a cave), not one a game option or patch writes over, not a word the
+        linker fills in (dyn)."""
+        return (self.inside(p) and p not in self.ins and p not in self.sw and p not in self.ps
+                and not self.in_cave(p) and p not in (getattr(self.rc, 'dyn', None) or {}))
+
+    def successors(self, p, w):
+        """Where control goes after the instruction w at p inside this function (hw_consts):
+        the next one, and a branch's target or a jump table's (self.jt); a call comes back."""
+        op, nxt = w >> 26, p + 4
+        out = list(self.jt.get(p, ()))
+        if op in (16, 18) and not w & 1:   # b / bc (not a call)
+            if op == 18:
+                t = ((w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000
+                always = True
+            else:
+                t = ((w & 0xFFFC) ^ 0x8000) - 0x8000
+                always = (w >> 21) & 0x14 == 0x14   # (BO: branch always)
+            out.append(((0 if w & 2 else p) + t) & 0xFFFFFFFF)
+            if not always:
+                out.append(nxt)
+        elif op == 19 and (w >> 1) & 0x3FF in (16, 528, 50) and not w & 1:   # blr / bctr / rfi
+            if (w >> 1) & 0x3FF != 50 and (w >> 21) & 0x14 != 0x14:
+                out.append(nxt)   # (a conditional return goes on when not taken)
+        else:
+            out.append(nxt)
+        return [t for t in out if self.inside(t)]
+
+    def const_step(self, p, w, s):
+        """The registers' constants (hw_consts: a list of 32, None = not known) after the
+        instruction w at p, from s before it: lis/addis/addi/li/ori/oris and mr from constants,
+        an update form's new base; anything else written is no longer known. A call keeps
+        r1, r2, r13 and r14-r31 (the EABI: is_call); an instruction not followed (gpr_writes
+        None), not the game's own (plain_at) or not one known forgets them all."""
+        if not self.plain_at(p):
+            return [None] * 32
+        if is_call(w):
+            return [v if (r in (1, 2, 13) or r >= 14) else None for r, v in enumerate(s)]
+        wr = gpr_writes(w)
+        if wr is None:
+            return [None] * 32
+        if not wr:
+            return s
+        op, D, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        simm = ((w & 0xFFFF) ^ 0x8000) - 0x8000
+        new = None   # (register, value) the instruction builds
+        if op in (14, 15):   # addi / addis (li / lis with rA = 0)
+            b = 0 if A == 0 else s[A]
+            add = simm if op == 14 else (w & 0xFFFF) << 16
+            new = (D, None if b is None else (b + add) & 0xFFFFFFFF)
+        elif op in (24, 25):   # ori / oris rA,rS,imm
+            new = (A, None if s[D] is None else s[D] | ((w & 0xFFFF) << (16 if op == 25 else 0)))
+        elif op == 31 and (w >> 1) & 0x3FF == 444 and D == (w >> 11) & 31:   # mr rA,rS
+            new = (A, s[D])
+        elif op in (33, 35, 37, 39, 41, 43, 45):   # lwzu/stwu/lhzu...: rA becomes the address
+            new = (A, None if s[A] is None else (s[A] + simm) & 0xFFFFFFFF)
+        s = list(s)
+        for r in wr:
+            s[r] = None
+        if new:
+            s[new[0]] = new[1]
+        return s
+
+    def hw_consts(self):
+        """{address: the registers' constants before the instruction there} for this function,
+        when it builds a hardware register address (lis 0xCC00): a forward pass over its code
+        (successors, const_step), a register known at an instruction only when every way there
+        gives it the same value. The ways in from outside know nothing: the function's start
+        and the labels its own branches don't explain (a return point of a local routine, after
+        a patch site or OSSaveContext...). Not for a function with Gecko inserted code or a task
+        switch (their own ways in): no lowering there. Computed once, after gen's labels."""
+        if getattr(self, '_hwc', None) is not None:
+            return self._hwc
+        self._hwc = {}
+        words = {p: self.dol.read32(p) for p in range(self.start, self.end, 4)}
+        # (lis rX,0xCC00: opcode 15 with rA = 0)
+        lis_hw = any((w & 0xFC1FFFFF) == 0x3C00CC00 for w in words.values())
+        if self.ins or getattr(self, 'switches', None) or not lis_hw:
+            return self._hwc
+        succ = {p: self.successors(p, w) for p, w in words.items()}
+        targets = {t for p, ts in succ.items() for t in ts if t != p + 4}   # (the branches' own)
+        entries = ({self.start} | set(self.local_rets) | set(self.save_rets) | {x + 4 for x in self.ps}
+                   | (self.labels - targets))
+        state = {p: [None] * 32 for p in entries if p in words}
+        work = list(state)
+        while work:
+            p = work.pop()
+            after = self.const_step(p, words[p], state[p])
+            for t in succ[p]:
+                if t in entries:
+                    continue   # (nothing known there: stays all None)
+                old = state.get(t)
+                merged = after if old is None else [a if a == b else None for a, b in zip(old, after)]
+                if merged != old:
+                    state[t] = merged
+                    work.append(t)
+        self._hwc = state
+        return state
+
+    def hw_target(self, a, op, A, simm):
+        """A D-form load or store at a that reaches a hardware register through a base register
+        built before it (hw_consts; MMIO_LOWER): (block name, address), else None."""
+        if (not MMIO_LOWER or op not in HW_SIZES or A in MMIO_SAFE_BASES or A == 0
+                or not self.plain_at(a)):
+            return None
+        s = self.hw_consts().get(a)
+        b = s[A] if s else None
+        if b is None:
+            return None
+        ea = (b + simm) & 0xFFFFFFFF
+        blk = hw_block(ea)
+        if blk is None or ea & (HW_SIZES[op] - 1):   # (an unaligned one: the generic path's)
+            return None
+        return blk, ea
 
     def cr_record(self, val):
         self.emit(f'PPC_CR0({val});')
@@ -1149,7 +1335,8 @@ class FuncGen:
                 ea = f'{R(A)} + {h(i.simm)}'
             else:
                 ea = R(A)
-            return self.ldst(base_op, upd, d, A, ea)
+            # (a hardware register through a base register built just before: hw_target)
+            return self.ldst(base_op, upd, d, A, ea, hw=self.hw_target(a, base_op, A, i.simm))
         if p == 31 and op in X_LDST:
             base_op, upd = X_LDST[op]
             ea = f'{R(A)} + {R(B)}' if A else R(B)
@@ -1343,14 +1530,35 @@ class FuncGen:
         e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
         return False
 
-    def ldst(self, op, upd, d, A, ea, idx_base=None):
+    def hw_ldst(self, op, d, breg, hw):
+        """A load or store of a hardware register (hw_target: block, address): the block's
+        accessor in the runtime, called directly (runtime/cpu/ppc_context.h PPC_HW, hw/mmio.cpp
+        Lowered*). Only while ea is that address: on any way in the scan couldn't see (a jump
+        into the middle of the function, tools/hot_entry.py) the access takes the generic path,
+        so the result is the same either way."""
+        blk, addr = hw
+        size = HW_SIZES[op]
+        acc = f'PPC_HW->{"read" if op[0] == "l" else "write"}{size * 8}[PPC_HW_{blk}]'
+        cond = f'ea == {h(addr)}u'
+        note = f'   // {blk} register, lowered'
+        if op[0] == 'l':
+            v = f'({cond} ? {acc}(ea) : {self.ld(size, "ea", breg)})'
+            if op == 'lha':
+                v = f'(uint32_t)(int32_t)(int16_t){v}'
+            self.emit(f'{self.r(d)} = {v};{note}')
+        else:
+            self.emit(f'if ({cond}) {acc}(ea, {self.r(d)}); else {self.st(size, "ea", self.r(d), breg)}{note}')
+
+    def ldst(self, op, upd, d, A, ea, idx_base=None, hw=None):
         e = self.emit
         R = self.r
         breg = A if idx_base is None else idx_base
         if upd and A == 0:
             breg = -1
         e(f'ea = {ea};')
-        if op == 'lwz':
+        if hw:
+            self.hw_ldst(op, d, breg, hw)
+        elif op == 'lwz':
             e(f'{R(d)} = {self.ld(4, "ea", breg)};')
         elif op == 'lhz':
             e(f'{R(d)} = {self.ld(2, "ea", breg)};')
