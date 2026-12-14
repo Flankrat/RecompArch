@@ -77,12 +77,40 @@ static_assert(std::size(kProbe) == 93 && std::size(kProbeB) == 93);
 
 constexpr uint32_t kProbeStart = 0x800030C0;   // __EXIProbeStartTime[3] (the OS globals)
 
-struct
+// The first SDK's EXIProbe (Pikmin, Luigi's Mansion, Rogue Leader): the same check without the
+// ID time, its Ecb entries 56 bytes (masked: Ecb's lis/addi, words 5 and 7; the bl's: 14
+// OSDisableInterrupts, 44 OSGetTime, 47 and 50 __div2i, 83 OSRestoreInterrupts). Rogue Leader polls
+// it some 1,600 times a second
+const uint32_t kProbeFirst[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFD8, ~0u }, { 0xBF610014, ~0u }, { 0x3BA30000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x1C9D0038, ~0u }, { 0x38030000, 0xFFFF0000 }, { 0x2C1D0002, ~0u }, { 0x7F602214, ~0u },
+    { 0x4082000C, ~0u }, { 0x38600001, ~0u }, { 0x48000124, ~0u }, { 0x3BC00001, ~0u }, { 0x48000001, kBl },
+    { 0x1CBD0014, ~0u }, { 0x801B000C, ~0u }, { 0x3C80CC00, ~0u }, { 0x38C46800, ~0u }, { 0x7CC62A14, ~0u },
+    { 0x54000739, ~0u }, { 0x80E60000, ~0u }, { 0x7C7F1B78, ~0u }, { 0x408200C4, ~0u }, { 0x54E00529, ~0u },
+    { 0x41820028, ~0u }, { 0x80A60000, ~0u }, { 0x3C608000, ~0u }, { 0x57A0103A, ~0u }, { 0x70A507F5, ~0u },
+    { 0x386330C0, ~0u }, { 0x38800000, ~0u }, { 0x60A50800, ~0u }, { 0x90A60000, ~0u }, { 0x7C83012E, ~0u },
+    { 0x54E004E7, ~0u }, { 0x41820074, ~0u }, { 0x3F808000, ~0u }, { 0x801C00F8, ~0u }, { 0x3C601062, ~0u },
+    { 0x38634DD3, ~0u }, { 0x5400F0BE, ~0u }, { 0x7C030016, ~0u }, { 0x541BD1BE, ~0u }, { 0x48000001, kBl },
+    { 0x38DB0000, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x38A00000, ~0u }, { 0x38C00064, ~0u },
+    { 0x48000001, kBl }, { 0x57A0103A, ~0u }, { 0x387C30C0, ~0u }, { 0x7C630214, ~0u }, { 0x80030000, ~0u },
+    { 0x38840001, ~0u }, { 0x28000000, ~0u }, { 0x40820008, ~0u }, { 0x90830000, ~0u }, { 0x80030000, ~0u },
+    { 0x7C002050, ~0u }, { 0x2C000003, ~0u }, { 0x40800050, ~0u }, { 0x3BC00000, ~0u }, { 0x48000048, ~0u },
+    { 0x3C608000, ~0u }, { 0x57A0103A, ~0u }, { 0x386330C0, ~0u }, { 0x38800000, ~0u }, { 0x7C83012E, ~0u },
+    { 0x3BC00000, ~0u }, { 0x4800002C, ~0u }, { 0x54E004E7, ~0u }, { 0x4182000C, ~0u }, { 0x54E00529, ~0u },
+    { 0x4182001C, ~0u }, { 0x3C608000, ~0u }, { 0x57A0103A, ~0u }, { 0x386330C0, ~0u }, { 0x38800000, ~0u },
+    { 0x7C83012E, ~0u }, { 0x3BC00000, ~0u }, { 0x7FE3FB78, ~0u }, { 0x48000001, kBl }, { 0x7FC3F378, ~0u },
+    { 0xBB610014, ~0u }, { 0x8001002C, ~0u }, { 0x38210028, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+static_assert(std::size(kProbeFirst) == 90);
+
+struct Probe
 {
     bool scanned = false, ok = false;
-    uint32_t ecb = 0;       // Ecb[3] (64 bytes each: +0x0C state, +0x20 idTime)
-    uint32_t getTime = 0;   // the game's OSGetTime (the bl at word 45)
-} s_probe;
+    uint32_t ecb = 0;       // Ecb[3] (+0x0C state, +0x20 idTime in the later SDKs)
+    uint32_t stride = 64;   // (an Ecb entry's size: 56 in the first SDK)
+    bool idTime = true;     // (the later SDKs forget the device's ID time with the start time)
+    uint32_t getTime = 0;   // the game's OSGetTime
+};
+Probe s_probe, s_probeFirst;
 
 uint32_t BlTarget(uint32_t at)
 {
@@ -91,9 +119,9 @@ uint32_t BlTarget(uint32_t at)
 }
 
 // Whether the function at f is the build table describes
-bool Matches(uint32_t f, const uint32_t (*table)[2])
+bool Matches(uint32_t f, const uint32_t (*table)[2], uint32_t n = 93)
 {
-    for (uint32_t i = 0; i < 93; i++)
+    for (uint32_t i = 0; i < n; i++)
         if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
     return true;
 }
@@ -123,29 +151,22 @@ void ScanProbe(uint32_t f)
     LOG_INFO("native EXI: __EXIProbe natively (Ecb at {:08x})", s_probe.ecb);
 }
 
-} // namespace
 
-// BOOL __EXIProbe(s32 chan)
-PPC_OVERRIDE(__EXIProbe)
+// The probe itself, for either build
+void RunProbe(PPCContext& ctx, uint8_t* base, const Probe& pr)
 {
-    if (!s_probe.scanned) ScanProbe(GameAddr(GA::__EXIProbe));
-    if (!s_probe.ok)
-    {
-        PPC_ORIGINAL(__EXIProbe);
-        return;
-    }
     const int32_t chan = (int32_t)ctx.r[3];
     if (chan == 2)   // (channel 2 has no slot: always "there")
     {
         ctx.r[3] = 1;
         return;
     }
-    const uint32_t exi = s_probe.ecb + (uint32_t)chan * 64, start = kProbeStart + (uint32_t)chan * 4;
+    const uint32_t exi = pr.ecb + (uint32_t)chan * pr.stride, start = kProbeStart + (uint32_t)chan * 4;
     const uint32_t csr = (uint32_t)chan * 0x14;   // the channel's status register (EXI block offset)
     const uint32_t cpr = EXI_Read32(csr);
     // (the same stores the SDK makes: the ID time and the probe's start time forgotten)
     auto forget = [&] {
-        Write32(exi + 0x20, 0);
+        if (pr.idTime) Write32(exi + 0x20, 0);
         Write32(start, 0);
     };
     uint32_t rc = 1;
@@ -163,7 +184,7 @@ PPC_OVERRIDE(__EXIProbe)
             // 64-bit divisions
             const uint32_t lr = ctx.lr;
             ctx.lr = 0;
-            ppc_call_indirect(ctx, base, s_probe.getTime);
+            ppc_call_indirect(ctx, base, pr.getTime);
             ctx.lr = lr;
             const int64_t now = (int64_t)(((uint64_t)(uint32_t)ctx.r[3] << 32) | (uint32_t)ctx.r[4]);
             const uint32_t perMs = (uint32_t)(((uint64_t)(Read32(0x800000F8) >> 2) * 0x10624DD3u) >> 32) >> 6;
@@ -183,6 +204,47 @@ PPC_OVERRIDE(__EXIProbe)
         rc = 0;
     }
     ctx.r[3] = rc;
+}
+
+
+} // namespace
+
+// BOOL __EXIProbe(s32 chan)
+PPC_OVERRIDE(__EXIProbe)
+{
+    if (!s_probe.scanned) ScanProbe(GameAddr(GA::__EXIProbe));
+    if (!s_probe.ok)
+    {
+        PPC_ORIGINAL(__EXIProbe);
+        return;
+    }
+    RunProbe(ctx, base, s_probe);
+}
+
+// BOOL EXIProbe(s32 chan): the first SDK's (the later ones' EXIProbe calls __EXIProbe)
+PPC_OVERRIDE(EXIProbe)
+{
+    Probe& pr = s_probeFirst;
+    if (!pr.scanned)
+    {
+        pr.scanned = true;
+        const uint32_t f = GameAddr(GA::EXIProbe);
+        if (f && !getenv("RECOMP_NO_NATIVE_EXI") && Matches(f, kProbeFirst, 90))
+        {
+            pr.ecb = (Read32(f + 4 * 5) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * 7) & 0xFFFF);
+            pr.stride = 56;
+            pr.idTime = false;
+            pr.getTime = BlTarget(f + 4 * 44);
+            pr.ok = true;
+        }
+        LOG_INFO("native EXI: EXIProbe (the first SDK's) {}", pr.ok ? "natively" : "stays the game's");
+    }
+    if (!pr.ok)
+    {
+        PPC_ORIGINAL(EXIProbe);
+        return;
+    }
+    RunProbe(ctx, base, pr);
 }
 
 // ---- The EXI transfers, natively: EXISelect, EXIImm, EXIDma, EXISync, EXIDeselect (EXIBios.c).

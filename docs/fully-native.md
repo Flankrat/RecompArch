@@ -106,8 +106,9 @@ directly, keep their state in the game's own `Ecb[]` and call the game's OS for 
 transfer functions are the GameCube SDK's three builds (`native_exi_sdk.inc`, 25 games, checked
 word for word; the first SDK's `Ecb[]` entries are 56 bytes, the later ones 64; the Wii SDK's
 still run the game's). EXI accesses a second: Thousand-Year Door 1,700 to 188, Pikmin 2,400 to
-522, Melee 2,000 to 212, TimeSplitters Future Perfect 2,200 to 228. (Rogue Leader's 1,600 are
-its __EXIProbe, a build not taken yet.)
+522 (then 234), Melee 2,000 to 212, TimeSplitters Future Perfect 2,200 to 228. The first SDK has
+no `__EXIProbe`: its `EXIProbe` does the same check itself (56-byte `Ecb[]` entries, no ID time),
+natively too (Rogue Leader, Pikmin, Luigi's Mansion): Rogue Leader 1,600 to 612.
 
 The video layer's retrace interrupt, natively (`runtime/hw/native_vi.cpp`, Dec 14 2026):
 `__VIRetraceHandler` (acknowledge the display interrupts, count the retrace, the game's
@@ -125,7 +126,10 @@ command, the library's callback; three builds, 23 games). `Read` and `getCurrent
 are static functions whose names have no library prefix: `tools/sdk_libs.py` names them by their
 code (EXACT) and `tools/native_layers.py` LAYER_STATICS gives them their library's layer. DI
 accesses a second: Thousand-Year Door 554 to 172, TimeSplitters Future Perfect 1,416 to 442,
-Rebel Strike 5,000 to 1,600, Sunshine 512 to 159, Pokemon XD 268 to 83.
+Rebel Strike 5,000 to 1,600, Sunshine 512 to 159, Pokemon XD 268 to 83. `DVDLowRead` (the
+length register, the current read noted, then `Read` or the drive workaround's first
+`DoJustRead`; its split and delayed reads stay the game's; one build in 25 games) natively too:
+Rebel Strike 1,600 to 1,188, Melee 640 to 580.
 
 The controllers layer's serial interface, natively (`runtime/hw/native_si.cpp`, Dec 14 2026):
 `SIInterruptHandler` with its `CompleteTransfer` (a transfer's answer, the next queued packet,

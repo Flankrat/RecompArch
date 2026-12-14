@@ -166,6 +166,42 @@ const uint32_t kDvdIrq2[][2] = {
     { 0x48000001, kBl }, { 0x800102EC, ~0u }, { 0x83E102E4, ~0u }, { 0x83C102E0, ~0u }, { 0x7C0803A6, ~0u },
     { 0x83A102DC, ~0u }, { 0x838102D8, ~0u }, { 0x382102E8, ~0u }, { 0x4E800020, ~0u } };
 
+const uint32_t kLowRead[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3CE0CC00, ~0u }, { 0x90010004, ~0u }, { 0x9421FFC0, ~0u }, { 0xBEC10018, ~0u },
+    { 0x3B240000, ~0u }, { 0x38876000, ~0u }, { 0x3CE00000, 0xFFFF0000 }, { 0x3BE70000, 0xFFFF0000 }, { 0x3B030000, ~0u },
+    { 0x3B450000, ~0u }, { 0x3BDF00CC, ~0u }, { 0x7CDB3378, ~0u }, { 0x93240018, ~0u }, { 0x931F00C4, ~0u },
+    { 0x933F00C8, ~0u }, { 0x935F00CC, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4082002C, ~0u },
+    { 0x3800FFFF, ~0u }, { 0x901F0000, ~0u }, { 0x38000000, ~0u }, { 0x38780000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x38990000, ~0u }, { 0x38BA0000, ~0u }, { 0x38DB0000, ~0u }, { 0x48000001, kBl }, { 0x4800020C, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x28000001, ~0u }, { 0x40820200, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x4182001C, ~0u }, { 0x38780000, ~0u }, { 0x38990000, ~0u }, { 0x38BA0000, ~0u }, { 0x38DB0000, ~0u },
+    { 0x48000001, kBl }, { 0x480001DC, ~0u }, { 0x3BBF00BC, ~0u }, { 0x801E0000, ~0u }, { 0x3B9F00C0, ~0u },
+    { 0x807F00BC, ~0u }, { 0x809F00C0, ~0u }, { 0x54178BFE, ~0u }, { 0x3803FFFF, ~0u }, { 0x7C040214, ~0u },
+    { 0x54168BFE, ~0u }, { 0x48000001, kBl }, { 0x88030008, ~0u }, { 0x28000000, ~0u }, { 0x4182000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x4182000C, ~0u },
+    { 0x38600005, ~0u }, { 0x48000008, ~0u }, { 0x3860000F, ~0u }, { 0x3816FFFE, ~0u }, { 0x7C170040, ~0u },
+    { 0x41810014, ~0u }, { 0x38030003, ~0u }, { 0x7C160214, ~0u }, { 0x7C170040, ~0u }, { 0x4080000C, ~0u },
+    { 0x38000001, ~0u }, { 0x48000008, ~0u }, { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x4082002C, ~0u },
+    { 0x3800FFFF, ~0u }, { 0x901F0000, ~0u }, { 0x38000000, ~0u }, { 0x38780000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x38990000, ~0u }, { 0x38BA0000, ~0u }, { 0x38DB0000, ~0u }, { 0x48000001, kBl }, { 0x48000130, ~0u },
+    { 0x807D0000, ~0u }, { 0x809C0000, ~0u }, { 0x3863FFFF, ~0u }, { 0x801E0000, ~0u }, { 0x7C641A14, ~0u },
+    { 0x54638BFE, ~0u }, { 0x54048BFE, ~0u }, { 0x7C032040, ~0u }, { 0x41820010, ~0u }, { 0x38030001, ~0u },
+    { 0x7C002040, ~0u }, { 0x408200EC, ~0u }, { 0x48000001, kBl }, { 0x3CA08000, ~0u }, { 0x810D0000, 0xFFFF0000 },
+    { 0x800500F8, ~0u }, { 0x3CA01062, ~0u }, { 0x812D0000, 0xFFFF0000 }, { 0x38C00000, ~0u }, { 0x5407F0BE, ~0u },
+    { 0x38054DD3, ~0u }, { 0x7C003816, ~0u }, { 0x5400D1BE, ~0u }, { 0x7D292010, ~0u }, { 0x7D081910, ~0u },
+    { 0x1CA00005, ~0u }, { 0x6CC48000, ~0u }, { 0x6D038000, ~0u }, { 0x7C092810, ~0u }, { 0x7C632110, ~0u },
+    { 0x7C642110, ~0u }, { 0x7C6300D1, ~0u }, { 0x41820028, ~0u }, { 0x3800FFFF, ~0u }, { 0x901F0000, ~0u },
+    { 0x38780000, ~0u }, { 0x38990000, ~0u }, { 0x90CD0000, 0xFFFF0000 }, { 0x38BA0000, ~0u }, { 0x38DB0000, ~0u },
+    { 0x48000001, kBl }, { 0x48000088, ~0u }, { 0x38000001, ~0u }, { 0x901F0000, ~0u }, { 0x3C60431C, ~0u },
+    { 0x3803DE83, ~0u }, { 0x931F0004, ~0u }, { 0x7C003816, ~0u }, { 0x933F0008, ~0u }, { 0x935F000C, ~0u },
+    { 0x54008BFE, ~0u }, { 0x1C6001F4, ~0u }, { 0x937F0010, ~0u }, { 0x3800FFFF, ~0u }, { 0x901F0014, ~0u },
+    { 0x7CA92810, ~0u }, { 0x7C883110, ~0u }, { 0x5460E8FE, ~0u }, { 0x90CD0000, 0xFFFF0000 }, { 0x7EE50014, ~0u },
+    { 0x7EC43114, ~0u }, { 0x387F0040, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38E30000, 0xFFFF0000 },
+    { 0x38D70000, ~0u }, { 0x38B60000, ~0u }, { 0x387F0040, ~0u }, { 0x48000001, kBl }, { 0x48000018, ~0u },
+    { 0x38780000, ~0u }, { 0x38990000, ~0u }, { 0x38BA0000, ~0u }, { 0x38DB0000, ~0u }, { 0x48000001, kBl },
+    { 0xBAC10018, ~0u }, { 0x38600001, ~0u }, { 0x80010044, ~0u }, { 0x38210040, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x4E800020, ~0u } };
+
 bool Matches(uint32_t f, const uint32_t (*table)[2], size_t n)
 {
     for (uint32_t i = 0; i < n; i++)
@@ -444,4 +480,56 @@ PPC_OVERRIDE(__DVDInterruptHandler)
     CallGame(ctx, base, v.clearContext, exc);
     CallGame(ctx, base, v.setContext, context);
     ctx.r[1] = sp;
+}
+
+// BOOL DVDLowRead(void* addr, u32 length, u32 offset, DVDLowCallback callback): the length into the
+// DI's length register, the current read noted (the block's Curr: +196 address, +200 length,
+// +204 offset), then without the drive workaround (WorkAroundType 0) the command list emptied and
+// Read; with it (1) on the first read DoJustRead. The workaround's other cases (a read near the
+// last one: split, delayed by an alarm) run the game's code, as before (it is told apart before
+// anything is written). One build in 25 GameCube games
+PPC_OVERRIDE(DVDLowRead)
+{
+    static int state = -1;
+    static uint32_t workAround, firstRead, nextCommand, block, read, justRead;
+    if (state < 0)
+    {
+        const uint32_t f = GameAddr(GA::DVDLowRead);
+        state = f && !NoNative() && Matches(f, kLowRead, std::size(kLowRead));
+        if (state)
+        {
+            workAround = Sda(ctx, f, 17);
+            firstRead = Sda(ctx, f, 33);
+            nextCommand = Sda(ctx, f, 24);
+            block = LisAddi(f, 7, 8);
+            read = BlTarget(f + 4 * 28);
+            justRead = BlTarget(f + 4 * 40);
+        }
+        LOG_INFO("native DVD: DVDLowRead {}", state ? "natively" : "stays the game's");
+    }
+    const uint32_t type = state ? Read32(workAround) : 2;
+    if (!(type == 0 || (type == 1 && Read32(firstRead))))
+    {
+        PPC_ORIGINAL(DVDLowRead);
+        return;
+    }
+    const uint32_t addr = (uint32_t)ctx.r[3], length = (uint32_t)ctx.r[4], offset = (uint32_t)ctx.r[5],
+                   callback = (uint32_t)ctx.r[6];
+    DI_Write32(0x18, length);
+    Write32(block + 196, addr);
+    Write32(block + 200, length);
+    Write32(block + 204, offset);
+    const uint32_t sp = (uint32_t)ctx.r[1];
+    Write32(sp - 64, sp);
+    ctx.r[1] = sp - 64;   // (a frame of the library's size for the calls)
+    if (type == 0)
+    {
+        Write32(block, 0xFFFFFFFF);   // (the command list: empty)
+        Write32(nextCommand, 0);
+        CallGame(ctx, base, read, addr, length, offset, callback);
+    }
+    else
+        CallGame(ctx, base, justRead, addr, length, offset, callback);
+    ctx.r[1] = sp;
+    ctx.r[3] = 1;
 }
