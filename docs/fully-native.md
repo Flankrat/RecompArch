@@ -559,6 +559,23 @@ Plan:
    fixed and unchanged transform loads no longer ending the batch (2b56509), its time on the
    core went from 5.5 to 4.1 ms a frame in TTYD, 8.1 to 5.7 ms in Sunshine's gameplay and
    3.4 to 0.6 ms on Sunshine's title screen; its busy share of samples in TTYD from 36% to 6%.
+
+   **The native graphics layer from here (Dec 14 2026).** GX's command format stays the one
+   internal command buffer (Aurora works the same way) and everything around it becomes
+   native, in stages:
+   - M1, done (a668f31): the command port is an inline staged append. A pipe store writes into
+     a 32-byte staging buffer in the game library itself and calls the host only once per
+     32 bytes (`gx_pipe_flush`, host API v4); any FIFO/PE/CP/PI register access takes what is
+     staged first, so the order the hardware sees is unchanged. TTYD's game thread: busy share
+     15.3% to 10.4%, the gather path gone from the profile.
+   - M3, tried and not kept: a cache of pre-decoded display lists (checked by hash on every
+     call) gave no gain in TTYD (graphics 4.64 against 4.47 ms a frame without it), as
+     predicted above. It would only pay with write-tracking instead of hashing plus cached
+     decoded vertices.
+   - Still to do: M2 (the recompiler skips the run-time address test for pipe stores it can
+     see), M4 (static vertices kept in a GPU buffer, only indices streamed), M5 (the native
+     report says "native command layer" once old-path bursts only happen while recording),
+     and for weak hardware smaller transform uploads, fewer draw calls and a submission thread.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
