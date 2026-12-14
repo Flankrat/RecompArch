@@ -747,3 +747,72 @@ PPC_OVERRIDE(GXSaveGPFifo)
         put(0x18, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
     }
 }
+
+// ---- __GXSaveCPUFifoAux(GXFifoObj* fifo), the GameCube SDK's (GXSaveCPUFifo's body after its
+// GXFlush): the CPU's FIFO object's base, end and write pointer from the PI (0x0C, 0x10, 0x14 with
+// its wrap bit off); when the CPU and GP FIFOs are linked, its read pointer and read/write
+// distance from the CP (0x38/0x3A, 0x30/0x32), else the distance from its own pointers (wrapped by
+// its size when negative). Pokemon XD calls GXSaveCPUFifo some 3,000 times a second (9,000 PI
+// register reads a second). Named by its code (tools/sdk_libs.py EXACT); small data read from the
+// game's code: __piReg (word 6, again at 10 and 14), CPGPLinked (19), __cpReg (22, again at 28)
+namespace {
+const uint32_t kSaveCPUFifo[][2] = {   // { word, mask }: 0 for any bl
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u }, { 0x7C7F1B78, ~0u },
+    { 0x48000001, 0xFC000003 }, { 0x808D0000, 0xFFFF0000 }, { 0x8084000C, ~0u }, { 0x3C048000, ~0u }, { 0x901F0000, ~0u },
+    { 0x808D0000, 0xFFFF0000 }, { 0x80840010, ~0u }, { 0x3C048000, ~0u }, { 0x901F0004, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x80040014, ~0u }, { 0x54040188, ~0u }, { 0x3C048000, ~0u }, { 0x901F0018, ~0u }, { 0x880D0000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x41820034, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0xA004003A, ~0u }, { 0xA0840038, ~0u },
+    { 0x5004801E, ~0u }, { 0x3C048000, ~0u }, { 0x901F0014, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0xA0040032, ~0u },
+    { 0xA0840030, ~0u }, { 0x5004801E, ~0u }, { 0x909F001C, ~0u }, { 0x4800002C, ~0u }, { 0x809F0014, ~0u },
+    { 0x801F0018, ~0u }, { 0x7C040050, ~0u }, { 0x901F001C, ~0u }, { 0x809F001C, ~0u }, { 0x2C040000, ~0u },
+    { 0x40800010, ~0u }, { 0x801F0008, ~0u }, { 0x7C040214, ~0u }, { 0x901F001C, ~0u }, { 0x48000001, 0xFC000003 },
+    { 0x8001001C, ~0u }, { 0x83E10014, ~0u }, { 0x38210018, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+struct
+{
+    bool scanned = false, ok = false;
+    int32_t piReg = 0, linked = 0, cpReg = 0;   // their small-data offsets (r13)
+} s_saveCpu;
+
+void ScanSaveCPUFifo(uint32_t f)
+{
+    s_saveCpu.scanned = true;
+    for (uint32_t i = 0; i < std::size(kSaveCPUFifo); i++)
+        if ((Code32(f + 4 * i) & kSaveCPUFifo[i][1]) != kSaveCPUFifo[i][0])
+        {
+            LOG_INFO("native GX: __GXSaveCPUFifoAux stays the game's (not the GameCube SDK's at {:08x})", f + 4 * i);
+            return;
+        }
+    s_saveCpu.piReg = Sda(f + 4 * 6);
+    s_saveCpu.linked = Sda(f + 4 * 19);
+    s_saveCpu.cpReg = Sda(f + 4 * 22);
+    s_saveCpu.ok = Sda(f + 4 * 10) == s_saveCpu.piReg && Sda(f + 4 * 14) == s_saveCpu.piReg && Sda(f + 4 * 28) == s_saveCpu.cpReg;
+    LOG_INFO("native GX: __GXSaveCPUFifoAux {}", s_saveCpu.ok ? "natively" : "stays the game's (its registers differ)");
+}
+} // namespace
+
+PPC_OVERRIDE(__GXSaveCPUFifoAux)
+{
+    if (!s_saveCpu.scanned) ScanSaveCPUFifo(GameAddr(GA::__GXSaveCPUFifoAux));
+    const uint32_t fifo = (uint32_t)ctx.r[3];
+    if (!s_saveCpu.ok || (!g_mmuGame && !Direct(fifo)))
+    {
+        PPC_ORIGINAL(__GXSaveCPUFifoAux);
+        return;
+    }
+    const auto at = [&](uint32_t off) { return Ea(ctx, base, fifo + off, true); };
+    // GXFifoObj: +0x00 base, +0x04 end, +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count
+    Write32(at(0x00), PI_Read32(0x0C) + 0x80000000u);
+    Write32(at(0x04), PI_Read32(0x10) + 0x80000000u);
+    Write32(at(0x18), (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);   // (the PI's write pointer, its wrap bit off)
+    if (Read8((uint32_t)ctx.r[13] + s_saveCpu.linked))
+    {
+        Write32(at(0x14), (((uint32_t)CP_Read16(0x3A) << 16) | CP_Read16(0x38)) + 0x80000000u);   // (the CP's read pointer)
+        Write32(at(0x1C), ((uint32_t)CP_Read16(0x32) << 16) | CP_Read16(0x30));                    // (its read/write distance)
+    }
+    else
+    {
+        int32_t count = (int32_t)(Read32(at(0x18)) - Read32(at(0x14)));
+        if (count < 0) count += (int32_t)Read32(at(0x08));
+        Write32(at(0x1C), (uint32_t)count);
+    }
+}
