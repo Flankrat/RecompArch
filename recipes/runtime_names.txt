@@ -65,6 +65,16 @@ GXSetCPUFifo         the GX library: the FIFO the CPU writes (the GameCube SDK's
 __GXSaveFifo         the GX library: the FIFO objects brought up to date from the PI and CP (the Wii SDK's; native_gx.cpp)
 GXSaveGPFifo         the GX library: the GP's FIFO object brought up to date from the CP (the GameCube SDK's; native_gx.cpp)
 __GXSaveCPUFifoAux   the GX library: the CPU's FIFO object brought up to date from the PI and CP (GXSaveCPUFifo's body; the GameCube SDK's; native_gx.cpp)
+GXRedirectWriteGatherPipe the GX library: the CPU's command port writes sent to a RAM buffer (PI FIFO registers, unlinked; named by its code: tools/sdk_libs.py EXACT; native_gx.cpp)
+GXRestoreWriteGatherPipe the GX library: the command port back to the CPU's FIFO (the pipe padded, PI FIFO registers, linked again; as above)
+GXPokeAlphaMode      the GX library: the pixel engine's EFB poke alpha test (PE 0x06; the first GameCube SDK's build; native_gx.cpp)
+GXPokeAlphaRead      the GX library: the pixel engine's EFB peek alpha mode (PE 0x08; as above)
+GXPokeAlphaUpdate    the GX library: the EFB poke alpha write enable (PE 0x02; as above)
+GXPokeBlendMode      the GX library: the EFB poke blend mode (PE 0x02; as above)
+GXPokeColorUpdate    the GX library: the EFB poke color write enable (PE 0x02; as above)
+GXPokeDstAlpha       the GX library: the EFB poke destination alpha (PE 0x04; as above)
+GXPokeDither         the GX library: the EFB poke dither enable (PE 0x02; as above)
+GXPokeZMode          the GX library: the EFB poke Z test and update (PE 0x00; as above)
 __EXIProbe           the EXI library: whether a device (a memory card) is in a slot and has been for 300 ms, which games poll through CARDProbe (runtime/hw/native_exi.cpp)
 OSGetResetCode       the OS library: how the game was started (a reset's code, or the PI's reset register's); three builds; runtime/kernel/native_os.cpp
 EXIIntrruptHandler   the EXI library: a device's EXI interrupt (acknowledged, the channel's callback; the 2003-2005 SDK's); runtime/hw/native_exi.cpp

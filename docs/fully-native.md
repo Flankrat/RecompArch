@@ -705,6 +705,12 @@ Plan:
       program inside main.dol as built (`Cpu_VirtualCode32`, Rebel Strike's GX library at
       7F63...). Command processor accesses in play are down to tens per 45 s in the games
       checked; left: the Wii builds of `GXSetCPUFifo` / `GXSetGPFifo` (a few calls a second).
+      Then (Dec 14 2026, `native_gx.cpp`): `GXRedirectWriteGatherPipe` /
+      `GXRestoreWriteGatherPipe` (named by their code, `sdk_libs.py` EXACT: Batman Begins skins
+      its characters through them every frame, Call of Duty 2 has the same build; the WPAR
+      writes still go through `ppc_mtspr`, so the gather pipe is reset as before) and the pixel
+      engine pokes `GXPoke*` (the first GameCube SDK's build, 14 games: the Zelda Ocarina multi
+      pack's emulator sets all eight every frame, its last PE register accesses).
 
    **Stages b and c, measured first (Dec 13 2026) and not done as a native API.** The command
    stream can't go away: display lists are recorded into RAM through the pipe
