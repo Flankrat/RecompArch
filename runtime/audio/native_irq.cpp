@@ -61,12 +61,22 @@ bool Enabled()
     return on;
 }
 
-// The game's priority table is one we know: found word for word in its memory (once)
+// What the helpers below found in the game's code and memory (the priority table, each interrupt's
+// handler, the dispatcher's scheduler calls) is about the program in main.dol's place: it is kept
+// here, at file scope, and forgotten when another program takes that place (NativeIrqProgramSwitched
+// at the end of this file), so a handler at the same address in the new program is checked again.
+// (PPC_OVERRIDE_MODE PER_PROGRAM only makes the override bodies' own statics per program, not these
+// helpers'.)
+int s_prioState = -1;   // the priority table: -1 not looked for yet, 0 not the SDK's, 1 the SDK's
+const uint32_t* s_prioTable = nullptr;
+size_t s_prioCount = 0;
+
+// The game's priority table is one we know: found word for word in its memory (once per program)
 const uint32_t* PrioTable(size_t* count)
 {
-    static int state = -1;
-    static const uint32_t* table = nullptr;
-    static size_t n = 0;
+    int& state = s_prioState;
+    const uint32_t*& table = s_prioTable;
+    size_t& n = s_prioCount;
     if (state < 0)
     {
         table = g_isGameCube ? kGcPrio : kWiiPrio;
@@ -234,9 +244,10 @@ void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t tas
 // (Pikmin's and Luigi's Mansion's JAudio __DspSync, whose function tells the sound thread;
 // Animal Crossing's own, the same). Its acknowledgement and context switches are done here and
 // only that function is the game's. Returns the function (0: not this shape).
+uint32_t s_simpleSeen = 0, s_simpleTarget = 0;   // (the handler checked, and its function: per program)
 uint32_t SimpleDspHandler(uint32_t handler, const HandlerVars& v)
 {
-    static uint32_t seen = 0, target = 0;
+    uint32_t &seen = s_simpleSeen, &target = s_simpleTarget;
     if (seen == handler) return target;
     seen = handler;
     target = 0;
@@ -281,10 +292,12 @@ void RunSimpleDsp(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t
 
 // The handler in the table for the DSP's interrupt, if it has the SDK's __DSPHandler's shape
 // (acknowledges with the DSP bit, then OSClearContext and OSSetCurrentContext)
+uint32_t s_dspSeen = 0;   // (the handler checked, and what it keeps: per program)
+HandlerVars s_dspVars;
 const HandlerVars* DspHandler(uint32_t handler)
 {
-    static uint32_t seen = 0;
-    static HandlerVars vars;
+    uint32_t& seen = s_dspSeen;
+    HandlerVars& vars = s_dspVars;
     if (seen != handler)
     {
         seen = handler;
@@ -294,10 +307,12 @@ const HandlerVars* DspHandler(uint32_t handler)
 }
 
 // The handler in the table for this interrupt, if it is the SDK's AI or ARAM handler
+uint32_t s_knownSeen[2] = {};   // (AI, ARAM: the handler checked, and what it keeps: per program)
+HandlerVars s_knownVars[2];
 const HandlerVars* KnownHandler(int interrupt, uint32_t handler)
 {
-    static uint32_t seen[2] = {};
-    static HandlerVars vars[2];
+    uint32_t (&seen)[2] = s_knownSeen;
+    HandlerVars (&vars)[2] = s_knownVars;
     if (interrupt != kIntAI && interrupt != kIntARAM) return nullptr;
     const int i = interrupt == kIntAI ? 0 : 1;
     if (seen[i] != handler)
@@ -395,10 +410,12 @@ struct PeHandler
     uint32_t clearCtx = 0, setCtx = 0, wakeup = 0;
 };
 
+uint32_t s_peSeen[2] = {};   // (token, draw done: the handler checked, and what it keeps: per program)
+PeHandler s_peVars[2];
 const PeHandler* KnownPeHandler(int interrupt, uint32_t handler)
 {
-    static uint32_t seen[2] = {};
-    static PeHandler vars[2];
+    uint32_t (&seen)[2] = s_peSeen;
+    PeHandler (&vars)[2] = s_peVars;
     if (interrupt != kIntPeToken && interrupt != kIntPeFinish) return nullptr;
     const bool token = interrupt == kIntPeToken;
     const int i = token ? 0 : 1;
@@ -523,10 +540,12 @@ struct CpHandler
     uint32_t resume = 0, suspend = 0, clearCtx = 0, setCtx = 0;
 };
 
+uint32_t s_cpSeen = 0;   // (the handler checked, and what it keeps: per program)
+CpHandler s_cpVars;
 const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
 {
-    static uint32_t seen = 0;
-    static CpHandler v;
+    uint32_t& seen = s_cpSeen;
+    CpHandler& v = s_cpVars;
     if (interrupt != kIntCP) return nullptr;
     if (seen != handler)
     {
@@ -663,11 +682,13 @@ struct SchedCalls
     uint32_t disable = 0, enable = 0, reschedule = 0;
 };
 
+uint32_t s_schedFor = 0;   // (the dispatcher looked at, and its calls: per program)
+SchedCalls s_sched;
 const SchedCalls& Sched(uint32_t dispatcher, uint32_t loadCtx)
 {
     // (looked up once per dispatcher: another program in main.dol's place has its own)
-    static uint32_t doneFor = 0;
-    static SchedCalls c;
+    uint32_t& doneFor = s_schedFor;
+    SchedCalls& c = s_sched;
     if (doneFor == dispatcher) return c;
     doneFor = dispatcher;
     c = {};
@@ -892,4 +913,28 @@ PPC_OVERRIDE(__OSSetInterruptMask)
         break;
     }
     ctx.r[3] = mask;
+}
+
+// Another program in main.dol's place (game_addrs.h): its priority table, interrupt handlers and
+// dispatcher are checked again there (a handler at an address the old program's had may be
+// another function), not answered from what the old program's code was
+ON_PROGRAM_SWITCH(NativeIrqProgramSwitched)
+{
+    s_prioState = -1;
+    s_prioTable = nullptr;
+    s_prioCount = 0;
+    s_simpleSeen = s_simpleTarget = 0;
+    s_dspSeen = 0;
+    s_dspVars = HandlerVars{};
+    for (int i = 0; i < 2; i++)
+    {
+        s_knownSeen[i] = 0;
+        s_knownVars[i] = HandlerVars{};
+        s_peSeen[i] = 0;
+        s_peVars[i] = PeHandler{};
+    }
+    s_cpSeen = 0;
+    s_cpVars = CpHandler{};
+    s_schedFor = 0;
+    s_sched = SchedCalls{};
 }

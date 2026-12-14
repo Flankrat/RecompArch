@@ -162,10 +162,12 @@ PPC_OVERRIDE(AIGetDMABytesLeft)
     ctx.r[3] = (uint32_t)(DSP_Read16(0x3A) & 0x7FFF) << 5;
 }
 // (the high half's mask is the SDK's: the GameCube's 0x03FF0000, the RVL SDK's 0x1FFF0000; read
-// once from the game's own function, its rlwimi's mask bits MB..ME)
+// once per program from the game's own function, its rlwimi's mask bits MB..ME; at file scope so
+// another program in main.dol's place reads its own: NativeDspProgramSwitched)
+static uint32_t s_aiStartMask = 0;   // (0: not read yet)
 static uint32_t AiStartMask()
 {
-    static uint32_t mask = 0;
+    uint32_t& mask = s_aiStartMask;
     if (mask) return mask;
     mask = 0x03FF0000;
     if (const uint32_t f = GameAddr(GA::AIGetDMAStartAddr))
@@ -399,4 +401,5 @@ ON_PROGRAM_SWITCH(NativeDspProgramSwitched)
 {
     s_soundTask = 0;
     s_priorTask = 0;
+    s_aiStartMask = 0;   // (AIGetDMAStartAddr's mask: read again from the new program's function)
 }
