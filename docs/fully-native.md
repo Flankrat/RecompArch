@@ -189,6 +189,9 @@ GameCube game of the sweep at 0-1 DI accesses a second while playing. And the Wi
 `__VISendI2CData`, which bit-bangs I2C to the AV encoder over the Hollywood GPIO with busy-waits
 between edges: the runtime has no encoder on that bus, so natively only its end state is made (the
 lines it leaves, its two flags); the ~230 accesses a second every Wii game had left are gone.
+Luigi's Mansion was the one GameCube game left (144 DI accesses a second): its `Read` and
+`__DVDInterruptHandler` are the first SDK's build (no StopAtNextInt, and the handler cancels a
+second alarm of the library's block, at +0x90, after the timeout). Both are taken now: 0.
 
 ## 1. Game code: nothing left out
 

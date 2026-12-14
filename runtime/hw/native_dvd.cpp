@@ -16,10 +16,10 @@
 // at +0x68, the last read's "current" and "previous" positions at +0xB8 / +0xC4) and the game's
 // own OSGetTime / __OSGetSystemTime, OSCancelAlarm / OSSetAlarm, DVDLowSeek, OSClearContext /
 // OSSetCurrentContext and callbacks, on a stack frame of the size the library's handler makes
-// (its exception context lives in it). Read's one build (21 GameCube games) and the handler's
-// three are taken, checked word for word (23 games: 2003-2005, 2001-2002, and Melee's, Pikmin's
-// and Rogue Leader's); any other runs the game's. RECOMP_NO_NATIVE_DVD: the game's own (a test
-// aid).
+// (its exception context lives in it). Read's builds (21 GameCube games, the 2001-2002 SDKs' and
+// the first SDK's) and the handler's four are taken, checked word for word (24 games: 2003-2005,
+// 2001-2002, Melee's, Pikmin's and Rogue Leader's, and Luigi's Mansion's); any other runs the
+// game's. RECOMP_NO_NATIVE_DVD: the game's own (a test aid).
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
@@ -166,6 +166,48 @@ const uint32_t kDvdIrq2[][2] = {
     { 0x48000001, kBl }, { 0x800102EC, ~0u }, { 0x83E102E4, ~0u }, { 0x83C102E0, ~0u }, { 0x7C0803A6, ~0u },
     { 0x83A102DC, ~0u }, { 0x838102D8, ~0u }, { 0x382102E8, ~0u }, { 0x4E800020, ~0u } };
 
+// The first SDK's (Luigi's Mansion): build 2 with a second alarm (block +0x90) cancelled after
+// the timeout at the start, no StopAtNextInt (no break asked for on the next interrupt) and
+// OSGetTime for the time; 3 words fewer, the rest the same
+const uint32_t kDvdIrq3[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x9421FD18, ~0u }, { 0x93E102E4, ~0u },
+    { 0x93C102E0, ~0u }, { 0x3BC30000, 0xFFFF0000 }, { 0x387E0068, ~0u }, { 0x93A102DC, ~0u }, { 0x3BA00000, ~0u },
+    { 0x938102D8, ~0u }, { 0x3B840000, ~0u }, { 0x48000001, kBl }, { 0x387E0090, ~0u }, { 0x48000001, kBl },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x41820030, ~0u }, { 0x48000001, kBl }, { 0x908D0000, 0xFFFF0000 },
+    { 0x38000000, ~0u }, { 0x906D0000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x801E00C4, ~0u }, { 0x901E00B8, ~0u },
+    { 0x801E00C8, ~0u }, { 0x901E00BC, ~0u }, { 0x801E00CC, ~0u }, { 0x901E00C0, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x3C60CC00, ~0u }, { 0x80036000, ~0u }, { 0x7004002A, ~0u }, { 0x70030054, ~0u },
+    { 0x5480083C, ~0u }, { 0x7C630038, ~0u }, { 0x54600673, ~0u }, { 0x41820008, ~0u }, { 0x63BD0008, ~0u },
+    { 0x546006F7, ~0u }, { 0x41820008, ~0u }, { 0x63BD0001, ~0u }, { 0x5460077B, ~0u }, { 0x41820008, ~0u },
+    { 0x63BD0002, ~0u }, { 0x281D0000, ~0u }, { 0x4182000C, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x7C602378, ~0u }, { 0x3FE0CC00, ~0u }, { 0x901F6000, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x28000000, ~0u },
+    { 0x4182009C, ~0u }, { 0x48000001, kBl }, { 0x3CA08000, ~0u }, { 0x80ED0000, 0xFFFF0000 }, { 0x80C500F8, ~0u },
+    { 0x3CA01062, ~0u }, { 0x38A54DD3, ~0u }, { 0x810D0000, 0xFFFF0000 }, { 0x54C6F0BE, ~0u }, { 0x7CA53016, ~0u },
+    { 0x54A5D1BE, ~0u }, { 0x1CA500C8, ~0u }, { 0x7CC82010, ~0u }, { 0x7C671910, ~0u }, { 0x38000000, ~0u },
+    { 0x6C648000, ~0u }, { 0x6C038000, ~0u }, { 0x7C053010, ~0u }, { 0x7C632110, ~0u }, { 0x7C642110, ~0u },
+    { 0x7C6300D1, ~0u }, { 0x41820048, ~0u }, { 0x841F6004, ~0u }, { 0x5403077A, ~0u }, { 0x54000F7A, ~0u },
+    { 0x7C600038, ~0u }, { 0x5400077B, ~0u }, { 0x41820024, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x280C0000, ~0u },
+    { 0x41820010, ~0u }, { 0x7D8803A6, ~0u }, { 0x38600004, ~0u }, { 0x4E800021, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x801F0000, ~0u }, { 0x901F0000, ~0u }, { 0x48000058, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2C000000, ~0u }, { 0x41820040, ~0u }, { 0x3C60CC00, ~0u }, { 0x38A36000, ~0u }, { 0x84050004, ~0u },
+    { 0x540407BC, ~0u }, { 0x5403077A, ~0u }, { 0x54000F7A, ~0u }, { 0x7C630038, ~0u }, { 0x5460077B, ~0u },
+    { 0x41820008, ~0u }, { 0x63BD0004, ~0u }, { 0x7C602378, ~0u }, { 0x90050000, ~0u }, { 0x38000000, ~0u },
+    { 0x900D0000, 0xFFFF0000 }, { 0x48000010, ~0u }, { 0x3C60CC00, ~0u }, { 0x38000000, ~0u }, { 0x90036004, ~0u },
+    { 0x57A00739, ~0u }, { 0x41820014, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x40820008, ~0u },
+    { 0x57BD0776, ~0u }, { 0x57A007FF, ~0u }, { 0x41820080, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x1C000014, ~0u },
+    { 0x7C7E002E, ~0u }, { 0x2C030001, ~0u }, { 0x40820030, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7CDE0214, ~0u },
+    { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x80660004, ~0u }, { 0x80860008, ~0u }, { 0x80A6000C, ~0u },
+    { 0x80C60010, ~0u }, { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000034, ~0u }, { 0x2C030002, ~0u },
+    { 0x40820028, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x7C9E0214, ~0u }, { 0x38030001, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x8064000C, ~0u }, { 0x80840010, ~0u }, { 0x48000001, kBl }, { 0x38000001, ~0u }, { 0x48000008, ~0u },
+    { 0x38000000, ~0u }, { 0x2C000000, ~0u }, { 0x41820018, ~0u }, { 0x48000064, ~0u }, { 0x3800FFFF, ~0u },
+    { 0x901E0000, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u }, { 0x48000001, kBl },
+    { 0x38610010, ~0u }, { 0x48000001, kBl }, { 0x281D0000, ~0u }, { 0x4182002C, ~0u }, { 0x818D0000, 0xFFFF0000 },
+    { 0x38000000, ~0u }, { 0x280C0000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x387D0000, ~0u }, { 0x4E800021, ~0u }, { 0x38000000, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x38610010, ~0u },
+    { 0x48000001, kBl }, { 0x7F83E378, ~0u }, { 0x48000001, kBl }, { 0x800102EC, ~0u }, { 0x83E102E4, ~0u },
+    { 0x83C102E0, ~0u }, { 0x7C0803A6, ~0u }, { 0x83A102DC, ~0u }, { 0x838102D8, ~0u }, { 0x382102E8, ~0u },
+    { 0x4E800020, ~0u } };
 const uint32_t kLowRead[][2] = {
     { 0x7C0802A6, ~0u }, { 0x3CE0CC00, ~0u }, { 0x90010004, ~0u }, { 0x9421FFC0, ~0u }, { 0xBEC10018, ~0u },
     { 0x3B240000, ~0u }, { 0x38876000, ~0u }, { 0x3CE00000, 0xFFFF0000 }, { 0x3BE70000, 0xFFFF0000 }, { 0x3B030000, ~0u },
@@ -218,6 +260,23 @@ bool ReadIsEarlyBuild(uint32_t f)
     {
         const uint32_t want = i >= 63 && i <= 66 ? kEpilogue[i - 63] : kRead[i][0];
         const uint32_t mask = i >= 63 && i <= 66 ? ~0u : kRead[i][1];
+        if ((Read32(f + 4 * i) & mask) != want) return false;
+    }
+    return true;
+}
+
+// The first SDK's Read (Luigi's Mansion): the 2001-2002 build without StopAtNextInt (it has no
+// "li r0,0; stw r0,StopAtNextInt": word 2 is li r0,1 and the early build's words 11-12 aren't
+// there), so its words from 11 on are the early build's from 13 on
+bool ReadIsFirstBuild(uint32_t f)
+{
+    static const uint32_t kEpilogue[] = { 0x7C0803A6, 0x83A1001C, 0x83810018, 0x38210028 };
+    for (uint32_t i = 0; i + 2 < std::size(kRead); i++)
+    {
+        const uint32_t j = i < 11 ? i : i + 2;   // (the same word in the later builds)
+        uint32_t want = j >= 63 && j <= 66 ? kEpilogue[j - 63] : kRead[j][0];
+        const uint32_t mask = j >= 63 && j <= 66 ? ~0u : kRead[j][1];
+        if (i == 2) want = 0x38000001;
         if ((Read32(f + 4 * i) & mask) != want) return false;
     }
     return true;
@@ -279,14 +338,17 @@ struct IrqShape
     uint8_t lastWasRead, finishedLo, finishedHi, firstRead, stopAtNextInt, resetRequired, resetEndHi, resetEndLo,
         resetCoverCb, waitingCover, breaking, nextCommand, callback;
     uint8_t time, cancelAlarm, read, seek, clearContext, setContext;
+    bool alarm2;        // a second alarm (block +0x90) cancelled after the timeout at the start (the first SDK)
 };
+// (stopAtNextInt 0: the build has no StopAtNextInt)
 // 0: 2003-2005 (16 games); 1: 2001-2002 (Sunshine, Animal Crossing, Clone Wars, 4x4 Evolution 2);
-// 2: Melee's, Pikmin's and Rogue Leader's (build 1 with another ending). Their block (the command
-// list) is at words 1 and 6 in all three
+// 2: Melee's, Pikmin's and Rogue Leader's (build 1 with another ending); 3: the first SDK's
+// (Luigi's Mansion). Their block (the command list) is at words 1 and 6 in all four
 const IrqShape kIrqShapes[] = {
     { kDvdIrq0, std::size(kDvdIrq0), 752, false, 8, 12, 14, 15, 22, 47, 58, 62, 84, 95, 118, 124, 165, 11, 49, 137, 148, 160, 162 },
     { kDvdIrq1, std::size(kDvdIrq1), 744, true, 13, 17, 19, 20, 27, 52, 61, 65, 86, 97, 120, 126, 167, 16, 12, 139, 150, 162, 164 },
     { kDvdIrq2, std::size(kDvdIrq2), 744, true, 13, 17, 19, 20, 27, 52, 61, 65, 86, 97, 120, 126, 167, 16, 12, 139, 150, 162, 164 },
+    { kDvdIrq3, std::size(kDvdIrq3), 744, true, 15, 19, 21, 22, 0, 49, 58, 62, 83, 94, 117, 123, 164, 18, 12, 136, 147, 159, 161, true },
 };
 
 // __DVDInterruptHandler's variables and calls in this game
@@ -309,23 +371,26 @@ PPC_OVERRIDE(Read)
     if (v.state < 0)
     {
         const uint32_t f = GameAddr(GA::Read);
-        v.state = f && !NoNative() && (Matches(f, kRead, std::size(kRead)) || ReadIsEarlyBuild(f));
+        const bool first = f && !NoNative() && ReadIsFirstBuild(f);
+        v.state = f && !NoNative() && (first || Matches(f, kRead, std::size(kRead)) || ReadIsEarlyBuild(f));
         if (v.state)
         {
-            v.stopAtNextInt = Sda(ctx, f, 11);
-            v.callback = Sda(ctx, f, 13);
-            v.lastWasRead = Sda(ctx, f, 16);
-            v.issuedLo = Sda(ctx, f, 18);
-            v.issuedHi = Sda(ctx, f, 21);
-            v.lastLength = Sda(ctx, f, 32);
-            v.alarm = LisAddi(f, 14, 15) + 0x68;
-            v.getTime = BlTarget(f + 4 * 17);
-            v.cancelAlarm = BlTarget(f + 4 * 40);
-            v.setAlarm = BlTarget(f + 4 * 46);
-            v.handler20 = LisAddi(f, 41, 42);
-            v.handler10 = LisAddi(f, 54, 55);
+            // (word indices of the later builds; the first SDK's are 2 fewer from word 13 on)
+            const uint32_t d = first ? 2 : 0;
+            v.stopAtNextInt = first ? 0 : Sda(ctx, f, 11);   // (the first SDK's Read leaves it alone)
+            v.callback = Sda(ctx, f, 13 - d);
+            v.lastWasRead = Sda(ctx, f, 16 - d);
+            v.issuedLo = Sda(ctx, f, 18 - d);
+            v.issuedHi = Sda(ctx, f, 21 - d);
+            v.lastLength = Sda(ctx, f, 32 - d);
+            v.alarm = LisAddi(f, 14 - d, 15 - d) + 0x68;
+            v.getTime = BlTarget(f + 4 * (17 - d));
+            v.cancelAlarm = BlTarget(f + 4 * (40 - d));
+            v.setAlarm = BlTarget(f + 4 * (46 - d));
+            v.handler20 = LisAddi(f, 41 - d, 42 - d);
+            v.handler10 = LisAddi(f, 54 - d, 55 - d);
         }
-        LOG_INFO("native DVD: Read {}", v.state ? "natively" : "stays the game's");
+        LOG_INFO("native DVD: Read {}", v.state ? (first ? "natively (the first SDK's)" : "natively") : "stays the game's");
     }
     if (!v.state)
     {
@@ -334,7 +399,7 @@ PPC_OVERRIDE(Read)
     }
     const uint32_t addr = (uint32_t)ctx.r[3], length = (uint32_t)ctx.r[4], offset = (uint32_t)ctx.r[5],
                    callback = (uint32_t)ctx.r[6];
-    Write32(v.stopAtNextInt, 0);
+    if (v.stopAtNextInt) Write32(v.stopAtNextInt, 0);
     Write32(v.callback, callback);
     Write32(v.lastWasRead, 1);
     const uint64_t now = CallGame(ctx, base, v.getTime);   // OSGetTime: LastReadIssued
@@ -373,7 +438,7 @@ PPC_OVERRIDE(__DVDInterruptHandler)
                 v.finishedLo = Sda(ctx, f, sh.finishedLo);
                 v.finishedHi = Sda(ctx, f, sh.finishedHi);
                 v.firstRead = Sda(ctx, f, sh.firstRead);
-                v.stopAtNextInt = Sda(ctx, f, sh.stopAtNextInt);
+                v.stopAtNextInt = sh.stopAtNextInt ? Sda(ctx, f, sh.stopAtNextInt) : 0;
                 v.resetRequired = Sda(ctx, f, sh.resetRequired);
                 v.resetEndHi = Sda(ctx, f, sh.resetEndHi);
                 v.resetEndLo = Sda(ctx, f, sh.resetEndLo);
@@ -407,6 +472,7 @@ PPC_OVERRIDE(__DVDInterruptHandler)
     ctx.r[1] = frame;
 
     if (v.shape->cancelFirst) CallGame(ctx, base, v.cancelAlarm, v.block + 0x68);   // (the 2001-2002 SDKs: the timeout, always)
+    if (v.shape->alarm2) CallGame(ctx, base, v.cancelAlarm, v.block + 0x90);        // (and the first SDK's second alarm)
     uint32_t cause = 0;   // 1 transfer done, 2 error, 4 cover closed, 8 break
     if (Read32(v.lastWasRead))
     {
@@ -416,10 +482,10 @@ PPC_OVERRIDE(__DVDInterruptHandler)
         Write32(v.firstRead, 0);
         for (uint32_t i = 0; i < 12; i += 4)   // (the previous position = the current one)
             Write32(v.block + 0xB8 + i, Read32(v.block + 0xC4 + i));
-        if (Read32(v.stopAtNextInt) == 1) cause |= 8;
+        if (v.stopAtNextInt && Read32(v.stopAtNextInt) == 1) cause |= 8;
     }
     Write32(v.lastWasRead, 0);
-    Write32(v.stopAtNextInt, 0);
+    if (v.stopAtNextInt) Write32(v.stopAtNextInt, 0);
 
     // the status register: an interrupt counts where its mask bit (one below it) is set
     const uint32_t sr = DI_Read32(0x00), mask = sr & 0x2A, intr = (sr & 0x54) & (mask << 1);
