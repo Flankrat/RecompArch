@@ -650,6 +650,12 @@ LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD', 'TCIntrruptHandl
 # hardware and check the game's words first, so like REGISTER_ACCESSORS they are given whatever
 # the graphics layer's state; named by sdk_libs.EXACT or the reference pack
 EFB_ACCESSORS = ('GXPeekARGB', 'GXPokeARGB', 'GXPeekZ', 'GXPokeZ')
+# A game's own functions (no SDK library's) that a native override replaces, named by
+# sdk_libs.EXACT by their own code: given with the layer whose hardware they use, when that
+# layer is ready. Only here: for the layer analysis (library_of) they stay the game's code, so
+# their accesses are still listed as the game's own (Pokemon XD's FIFO wrap check reads the CPU
+# FIFO's write pointer; runtime/gx/native_gx.cpp)
+GAME_OWN = {'XDFifoWrapCheck': 'GX'}
 
 
 def ready_names(names, ready, sizes=None, console='gc', touches=None):
@@ -677,7 +683,8 @@ def ready_names(names, ready, sizes=None, console='gc', touches=None):
                 seen.add(n)
                 out[n] = a
             continue
-        lib = LAYER_STATICS.get(n, n)   # (a static function counts as its library's)
+        # (a static function counts as its library's; a game's own one as its layer's: GAME_OWN)
+        lib = LAYER_STATICS.get(n) or GAME_OWN.get(n) or n
         if not lib.startswith(prefixes):
             continue
         if console == 'gc' and n.startswith(WII_ONLY):

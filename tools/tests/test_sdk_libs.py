@@ -81,6 +81,25 @@ class ExactTest(unittest.TestCase):
         self.assertEqual(sdk_libs._exact(g, set()), {a: n for (a, _), n in zip(funcs, names)})
         self.assertEqual(sdk_libs._exact(g, {'GXPeekARGB'}), {a: n for (a, _), n in zip(funcs[1:], names[1:])})
 
+    @staticmethod
+    def concrete(code):
+        """EXACT's code as one game's words (any bl for None, a masked word's value)."""
+        return [0x48000001 if w is None else w[0] if isinstance(w, tuple) else w for w in code]
+
+    def test_split_named(self):
+        # OSGetResetSwitchState (EXACT_SPLIT): Rogue Leader's, split after 25 of its 125 words
+        code = self.concrete(sdk_libs.EXACT['OSGetResetSwitchState'])
+        g = fake_game([(0x8002CD64, code[:25]), (0x8002CD64 + 100, code[25:])])
+        self.assertEqual(sdk_libs._exact(g, set()), {0x8002CD64: 'OSGetResetSwitchState'})
+
+    def test_split_needs_its_name_listed(self):
+        # another name's code split that early stays unnamed (Pokemon XD's FIFO check, 137 words)
+        code = self.concrete(sdk_libs.EXACT['XDFifoWrapCheck'])
+        g = fake_game([(0x802AAD5C, code[:25]), (0x802AAD5C + 100, code[25:])])
+        self.assertEqual(sdk_libs._exact(g, set()), {})
+        g = fake_game([(0x802AAD5C, code)])
+        self.assertEqual(sdk_libs._exact(g, set()), {0x802AAD5C: 'XDFifoWrapCheck'})
+
 
 def bl(frm, to):
     """The bl instruction at frm that calls to."""

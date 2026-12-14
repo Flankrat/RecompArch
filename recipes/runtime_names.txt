@@ -118,7 +118,8 @@ GXPokeARGB           the GX library: one colour written into the EFB by the CPU 
 GXPokeZ              the GX library: one depth written into the EFB by the CPU; named by its code; native_gx.cpp
 GXPeekARGB           the GX library: one colour read from the EFB by the CPU; named by its code or the reference pack; native_gx.cpp
 GXPeekZ              the GX library: one depth read from the EFB by the CPU; named by its code or the reference pack; native_gx.cpp
-OSGetResetSwitchState the first GameCube SDK's name for it (Luigi's Mansion, Pikmin; the same debounce, no game-choice timer); the Wii SDK's reads no hardware and stays the game's (runtime/kernel/native_os.cpp)
+OSGetResetSwitchState the first GameCube SDK's name for it (Luigi's Mansion, Pikmin; the same debounce, no game-choice timer); the Wii SDK's reads no hardware and stays the game's (runtime/kernel/native_os.cpp). Rogue Leader's, which its analysis splits, named by its code (tools/sdk_libs.py EXACT)
+XDFifoWrapCheck      not an SDK function: Pokemon XD's own CPU FIFO check (the PI's write pointer's wrap bit, the bytes used, a wait until the GP has drained to its high watermark), about 2,500 calls a second; named by its code (tools/sdk_libs.py EXACT); runtime/gx/native_gx.cpp. Pokemon XD (GXXE01) 802AAD5C
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp
 OSSetCurrentContext  the OS: the context that owns the FPU from now on (native_irq.cpp)
