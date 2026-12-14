@@ -120,8 +120,11 @@ PPC_OVERRIDE(PADRead)
     // A game's virtual memory counts too: Rogue Squadron III passes a buffer at 7F813B98, in the
     // 0x7E000000-0x7FFFFFFF range of the games that page memory in (refusing it left its
     // controller unread); WriteStatus puts the bytes where its page table says.
+    // On the Wii, MEM2 counts too (cached 0x9, uncached 0xD): Mario Kart Wii's buffer is at
+    // 9025F1B0, and refusing it left its GameCube controller ports unread (the top nibble test
+    // was 0x8 / 0xC only).
     const bool inVmem = st >= FAKE_VMEM_ADDR && st + 4 * PADST_SIZE <= FAKE_VMEM_ADDR + FAKE_VMEM_SIZE;
-    if (st && !inVmem && ((st & 0xB0000000u) != 0x80000000u || !PhysRangeOk(st & 0x3FFFFFFF, 4 * PADST_SIZE)))
+    if (st && !inVmem && ((st & 0xA0000000u) != 0x80000000u || !PhysRangeOk(st & 0x3FFFFFFF, 4 * PADST_SIZE)))
     {
         static bool logged = false;
         if (!logged)
