@@ -98,6 +98,32 @@ same in the 21 GameCube games seen but for small-data offsets, call targets and 
 game-choice mask (toolbox `fn_shapes.py` groups games by a function's code); it is checked word
 for word, and its statics stay in the game's small data. Those reads are now 0.
 
+The memory card layer's EXI library, natively (`runtime/hw/native_exi.cpp`, Dec 14 2026):
+`__EXIProbe` (CARDProbe's slot check, which save screens call in a loop: Super Mario Sunshine
+30,000 times a second), and the transfers every card, clock and SRAM access goes through:
+`EXISelect`, `EXIImm`, `EXIDma`, `EXISync`, `EXIDeselect`. They reach the runtime's EXI devices
+directly, keep their state in the game's own `Ecb[]` and call the game's OS for interrupts. The
+transfer functions are the GameCube SDK's three builds (`native_exi_sdk.inc`, 25 games, checked
+word for word; the first SDK's `Ecb[]` entries are 56 bytes, the later ones 64; the Wii SDK's
+still run the game's). EXI accesses a second: Thousand-Year Door 1,700 to 188, Pikmin 2,400 to
+522, Melee 2,000 to 212, TimeSplitters Future Perfect 2,200 to 228. (Rogue Leader's 1,600 are
+its __EXIProbe, a build not taken yet.)
+
+The video layer's retrace interrupt, natively (`runtime/hw/native_vi.cpp`, Dec 14 2026):
+`__VIRetraceHandler` (acknowledge the display interrupts, count the retrace, the game's
+callbacks, the changed VI registers written from the library's shadow copy, VIWaitForRetrace's
+threads woken) and `getCurrentFieldEvenOdd`, for the GameCube SDK's three builds (22 games).
+VI accesses a second: Thousand-Year Door 585 to 58, the other GameCube games of the sweep 1-58
+(Pokemon XD's 408 are its own VI reads). The Wii SDK's handler (515 words) still runs the
+game's: Wii games 680-920 a second.
+
+The Wii's IOS link, natively (`runtime/hw/native_ipc.cpp`, Dec 14 2026): the IPC library's
+register accessors `IPCReadReg` / `IPCWriteReg` (named by their 4 words, `tools/sdk_libs.py`
+EXACT, and given in every Wii game: `tools/native_layers.py` REGISTER_ACCESSORS, as an accessor
+keeps no picture of the hardware). IOS link accesses a second: Brawl 15,000 to 2,100, Donkey
+Kong Country Returns 2,500 to 520, Mario Kart Wii 1,300 to 375; what is left is mostly the IPC
+interrupt handlers' own acknowledgement of the interrupt (a store to 0xCD000030), one per reply.
+
 ## 1. Game code: nothing left out
 
 `tools/coverage.py` measures, on every build (`out/<ID>/coverage.txt`), whether any code is left

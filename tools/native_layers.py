@@ -627,6 +627,13 @@ def _layer_blocks(name):
     return set()
 
 
+# SDK functions that are just one hardware register access each, whose native version does that
+# access in the runtime (runtime/hw/native_ipc.cpp): the Wii IPC library's accessors of the IOS
+# link's registers, which its own interrupt handlers bypass (so no "ios" layer is ever ready, and
+# none needs to be: an accessor keeps no picture of the hardware). Named by sdk_libs.EXACT.
+REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg')
+
+
 def ready_names(names, ready, sizes=None, console='gc', touches=None):
     """{name: address} of the named library functions of the ready layers (names given once: a
     name the game has twice is left out, as the runtime overrides one address per name).
@@ -638,6 +645,12 @@ def ready_names(names, ready, sizes=None, console='gc', touches=None):
     prefixes = tuple(p for name, pre, _ in LAYERS if name in ready for p in pre)
     seen, out = set(), {}
     for a, n in sorted(names.items()):
+        if n in REGISTER_ACCESSORS:
+            # (named by their exact code, so no lookalike; and the same as one register access,
+            # so nothing else touching the hardware can put them out of step: given always)
+            if console != 'gc':
+                out[n] = a
+            continue
         if not n.startswith(prefixes):
             continue
         if console == 'gc' and n.startswith(WII_ONLY):

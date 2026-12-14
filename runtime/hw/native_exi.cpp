@@ -184,3 +184,320 @@ PPC_OVERRIDE(__EXIProbe)
     }
     ctx.r[3] = rc;
 }
+
+// ---- The EXI transfers, natively: EXISelect, EXIImm, EXIDma, EXISync, EXIDeselect (EXIBios.c).
+//
+// Every memory card operation (CARDProbe's status reads, CARDRead, CARDWrite, the card's ID) and
+// the real-time clock and SRAM reads go through these: select the device on its channel, start
+// an immediate transfer (1-4 bytes through the data register) or a DMA, wait for it (EXISync,
+// which also copies an immediate read's bytes into the caller's buffer), deselect. Games doing
+// card work make thousands of these register accesses a second (Thousand-Year Door 1,700,
+// Pikmin 2,400, Melee 2,000: its __CARDReadStatus polling at boot). Natively they reach the
+// runtime's EXI devices directly (EXI_Read32 / EXI_Write32), with the same state kept in the
+// game's own Ecb[] (+0x04 the transfer-complete callback, +0x0C state, +0x10 the immediate
+// length, +0x14 its buffer, +0x18 the locked device) and the same calls to the game's OS
+// (OSDisableInterrupts / OSRestoreInterrupts, __OSMaskInterrupts / __OSUnmaskInterrupts, its
+// __EXIProbe), so a game sees no difference. A transfer here ends at the write that starts it
+// (exi.cpp), as before. Only the GameCube SDK's three builds in native_exi_sdk.inc (2001-2005,
+// 25 games), checked word for word; any other (the Wii SDK's) runs the game's.
+// RECOMP_NO_NATIVE_EXI: all the game's own (a test aid).
+namespace {
+
+#include "native_exi_sdk.inc"
+
+constexpr uint32_t kDma = 1, kImm = 2, kSelected = 4, kAttached = 8, kLocked = 0x10;   // Ecb[].state
+
+bool MatchesN(uint32_t f, const uint32_t (*table)[2], size_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
+    return true;
+}
+
+// A game function called from here: up to two arguments, its result (r3)
+uint32_t CallGame(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a = 0, uint32_t b = 0)
+{
+    const uint32_t lr = ctx.lr;
+    ctx.r[3] = a;
+    ctx.r[4] = b;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, fn);
+    ctx.lr = lr;
+    return (uint32_t)ctx.r[3];
+}
+
+// One build of a function: its words, where Ecb's lis/addi are, Ecb's entry size; for EXISync
+// also where its OSRestoreInterrupts call is and which USB adapter check it makes
+enum UsbCheck : uint8_t { kUsbAll, kUsbNoConsole, kUsbFirstId };
+struct Shape
+{
+    const uint32_t (*table)[2];
+    size_t n;
+    uint8_t hi, lo, stride, restore = 0;
+    UsbCheck usb = kUsbAll;
+};
+#define SHAPE(t, ...) Shape{ t, std::size(t), __VA_ARGS__ }
+const Shape kImmShapes[] = { SHAPE(kEXIImm0, 10, 11, 64), SHAPE(kEXIImm2, 5, 7, 64), SHAPE(kEXIImm3, 5, 7, 56) };
+const Shape kDmaShapes[] = { SHAPE(kEXIDma0, 10, 11, 64), SHAPE(kEXIDma2, 5, 7, 64), SHAPE(kEXIDma3, 5, 7, 56) };
+const Shape kSelShapes[] = { SHAPE(kEXISelect0, 8, 9, 64), SHAPE(kEXISelect2, 5, 7, 64), SHAPE(kEXISelect4, 5, 7, 56) };
+const Shape kDeselShapes[] = { SHAPE(kEXIDeselect0, 9, 10, 64), SHAPE(kEXIDeselect2, 5, 8, 64), SHAPE(kEXIDeselect4, 5, 9, 56),
+                               SHAPE(kEXIDeselect5, 5, 8, 64) };
+const Shape kSyncShapes[] = { SHAPE(kEXISync0, 5, 6, 64, 136, kUsbAll), SHAPE(kEXISync2, 1, 4, 64, 131, kUsbNoConsole),
+                              SHAPE(kEXISync3, 4, 7, 56, 119, kUsbFirstId), SHAPE(kEXISync4, 1, 4, 64, 119, kUsbFirstId) };
+#undef SHAPE
+
+// One native function's check: the game's copy is one of the SDK's builds; Ecb's address from its
+// lis/addi
+struct Native
+{
+    bool scanned = false, ok = false;
+    uint32_t at = 0, ecb = 0, stride = 64;
+    const Shape* shape = nullptr;
+    uint32_t Bl(uint32_t word) const { return BlTarget(at + 4 * word); }
+    uint32_t Exi(int32_t chan) const { return ecb + (uint32_t)chan * stride; }   // Ecb[chan]
+};
+
+template <size_t N>
+bool Scan(Native& s, uint32_t f, const char* name, const Shape (&shapes)[N])
+{
+    s.scanned = true;
+    s.at = f;
+    if (!f) return false;
+    if (getenv("RECOMP_NO_NATIVE_EXI"))
+    {
+        LOG_INFO("native EXI: {} stays the game's (RECOMP_NO_NATIVE_EXI)", name);
+        return false;
+    }
+    for (const Shape& sh : shapes)
+        if (MatchesN(f, sh.table, sh.n))
+        {
+            s.shape = &sh;
+            s.stride = sh.stride;
+            s.ecb = (Read32(f + 4 * sh.hi) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * sh.lo) & 0xFFFF);
+            s.ok = true;
+            LOG_INFO("native EXI: {} natively (build {}, Ecb at {:08x})", name, &sh - shapes, s.ecb);
+            return true;
+        }
+    LOG_INFO("native EXI: {} stays the game's (not an SDK build RecompArch knows, at {:08x})", name, f);
+    return false;
+}
+
+Native s_imm, s_dma, s_sync, s_sel, s_desel;
+
+// EXIClearInterrupts(chan, exi, tc, ext), natively (its code is the same in every game seen):
+// the status register's interrupt bits written back as 1 to clear them, the others kept
+void ClearTc(int32_t chan)
+{
+    const uint32_t csr = (uint32_t)chan * 0x14;
+    EXI_Write32(csr, (EXI_Read32(csr) & 0x7F5) | 8);
+}
+
+// What EXIImm and EXIDma share: the channel isn't busy and its device is selected, the
+// transfer-complete callback kept (and its interrupt cleared and unmasked when there is one)
+bool StartTransfer(PPCContext& ctx, uint8_t* base, const Native& s, int32_t chan, uint32_t exi, uint32_t callback,
+                   uint32_t enabled, uint32_t restoreFn)
+{
+    const uint32_t state = Read32(exi + 0x0C);
+    if ((state & (kDma | kImm)) || !(state & kSelected))
+    {
+        CallGame(ctx, base, restoreFn, enabled);
+        return false;
+    }
+    Write32(exi + 0x04, callback);
+    if (callback)
+    {
+        ClearTc(chan);
+        CallGame(ctx, base, s.Bl(37), 0x200000u >> (3 * chan));   // __OSUnmaskInterrupts(OS_INTERRUPTMASK_EXI_0_TC >> 3 * chan)
+    }
+    return true;
+}
+
+// (srw / slw: a shift of 32 or more gives 0, as for the bytes past the fourth)
+inline uint32_t ByteShift(int32_t i) { return (uint32_t)((3 - i) * 8) & 63; }
+
+} // namespace
+
+// BOOL EXIImm(s32 chan, void* buf, s32 len, u32 type, EXICallback callback)
+PPC_OVERRIDE(EXIImm)
+{
+    if (!s_imm.scanned) Scan(s_imm, GameAddr(GA::EXIImm), "EXIImm", kImmShapes);
+    if (!s_imm.ok)
+    {
+        PPC_ORIGINAL(EXIImm);
+        return;
+    }
+    const int32_t chan = (int32_t)ctx.r[3], len = (int32_t)ctx.r[5];
+    const uint32_t buf = (uint32_t)ctx.r[4], type = (uint32_t)ctx.r[6], callback = (uint32_t)ctx.r[7];
+    const uint32_t exi = s_imm.Exi(chan), regs = (uint32_t)chan * 0x14;
+    const uint32_t restoreFn = s_imm.Bl(22), enabled = CallGame(ctx, base, s_imm.Bl(13));   // OSDisableInterrupts
+    if (!StartTransfer(ctx, base, s_imm, chan, exi, callback, enabled, restoreFn))
+    {
+        ctx.r[3] = 0;
+        return;
+    }
+    Write32(exi + 0x0C, Read32(exi + 0x0C) | kImm);
+    if (type != 0)   // (not a read: the bytes to send, first byte highest)
+    {
+        uint32_t data = 0;
+        for (int32_t i = 0; i < len; i++)
+            if (ByteShift(i) < 32) data |= (uint32_t)Read8(buf + (uint32_t)i) << ByteShift(i);
+        EXI_Write32(regs + 0x10, data);
+    }
+    Write32(exi + 0x14, buf);
+    Write32(exi + 0x10, type != 1 ? (uint32_t)len : 0);   // (what EXISync copies back: not for a write)
+    EXI_Write32(regs + 0x0C, ((uint32_t)(len - 1) << 4) | (type << 2) | 1);   // the transfer, started
+    CallGame(ctx, base, restoreFn, enabled);
+    ctx.r[3] = 1;
+}
+
+// BOOL EXIDma(s32 chan, void* buf, s32 len, u32 type, EXICallback callback)
+PPC_OVERRIDE(EXIDma)
+{
+    if (!s_dma.scanned) Scan(s_dma, GameAddr(GA::EXIDma), "EXIDma", kDmaShapes);
+    if (!s_dma.ok)
+    {
+        PPC_ORIGINAL(EXIDma);
+        return;
+    }
+    const int32_t chan = (int32_t)ctx.r[3];
+    const uint32_t buf = (uint32_t)ctx.r[4], len = (uint32_t)ctx.r[5], type = (uint32_t)ctx.r[6], callback = (uint32_t)ctx.r[7];
+    const uint32_t exi = s_dma.Exi(chan), regs = (uint32_t)chan * 0x14;
+    const uint32_t restoreFn = s_dma.Bl(22), enabled = CallGame(ctx, base, s_dma.Bl(13));
+    if (!StartTransfer(ctx, base, s_dma, chan, exi, callback, enabled, restoreFn))
+    {
+        ctx.r[3] = 0;
+        return;
+    }
+    Write32(exi + 0x0C, Read32(exi + 0x0C) | kDma);
+    EXI_Write32(regs + 0x04, buf & 0x03FFFFE0);
+    EXI_Write32(regs + 0x08, len);
+    EXI_Write32(regs + 0x0C, (type << 2) | 3);   // a DMA, started
+    CallGame(ctx, base, restoreFn, enabled);
+    ctx.r[3] = 1;
+}
+
+// BOOL EXISync(s32 chan): waits for the channel's transfer, copies an immediate read's bytes to its
+// buffer; TRUE unless the device is the USB adapter (the SDK's own check, kept as it is)
+PPC_OVERRIDE(EXISync)
+{
+    if (!s_sync.scanned) Scan(s_sync, GameAddr(GA::EXISync), "EXISync", kSyncShapes);
+    if (!s_sync.ok)
+    {
+        PPC_ORIGINAL(EXISync);
+        return;
+    }
+    const int32_t chan = (int32_t)ctx.r[3];
+    const uint32_t exi = s_sync.Exi(chan), regs = (uint32_t)chan * 0x14;
+    uint32_t rc = 0;
+    while (Read32(exi + 0x0C) & kSelected)
+    {
+        if (EXI_Read32(regs + 0x0C) & 1) continue;   // (still going: never here, a transfer ends at its start)
+        const uint32_t enabled = CallGame(ctx, base, s_sync.Bl(17));   // OSDisableInterrupts
+        if (Read32(exi + 0x0C) & kSelected)
+        {
+            // CompleteTransfer: an immediate read's bytes into its buffer, the channel no longer busy
+            const uint32_t state = Read32(exi + 0x0C);
+            if (state & (kDma | kImm))
+            {
+                const int32_t len = (int32_t)Read32(exi + 0x10);
+                if ((state & kImm) && len > 0)
+                {
+                    const uint32_t buf = Read32(exi + 0x14), data = EXI_Read32(regs + 0x10);
+                    for (int32_t i = 0; i < len; i++)
+                        Write8(buf + (uint32_t)i, (uint8_t)(ByteShift(i) < 32 ? data >> ByteShift(i) : 0));
+                }
+                Write32(exi + 0x0C, Read32(exi + 0x0C) & ~(kDma | kImm));
+            }
+            // The SDK's USB adapter check: FALSE only for it (a 4-byte read of its ID at 1 MHz, on
+            // a development kit's DI config). The 2003+ SDK also checks the console type and
+            // knows three IDs (and the device code 0x8200); the first SDK one ID
+            const UsbCheck usb = s_sync.shape->usb;
+            const uint32_t diConfig = DI_Read32(0x24) & 0xFF;   // __OSGetDIConfig
+            if (diConfig != 0xFF ||
+                (usb == kUsbAll && (CallGame(ctx, base, s_sync.Bl(104)) & 0xF0000000) == 0x20000000) ||   // OSGetConsoleType
+                Read32(exi + 0x10) != 4 || (EXI_Read32(regs) & 0x70))
+                rc = 1;
+            else
+            {
+                const uint32_t id = EXI_Read32(regs + 0x10);
+                if (usb == kUsbFirstId)
+                    rc = id != 0x01010000;
+                else
+                    rc = (id == 0x01010000 || id == 0x05070000 || id == 0x04220001) ? (Read16(0x800030E6) == 0x8200) : 1;
+            }
+        }
+        CallGame(ctx, base, s_sync.Bl(s_sync.shape->restore), enabled);   // OSRestoreInterrupts
+        break;
+    }
+    ctx.r[3] = rc;
+}
+
+// BOOL EXISelect(s32 chan, u32 dev, u32 freq)
+PPC_OVERRIDE(EXISelect)
+{
+    if (!s_sel.scanned) Scan(s_sel, GameAddr(GA::EXISelect), "EXISelect", kSelShapes);
+    if (!s_sel.ok)
+    {
+        PPC_ORIGINAL(EXISelect);
+        return;
+    }
+    const int32_t chan = (int32_t)ctx.r[3];
+    const uint32_t dev = (uint32_t)ctx.r[4], freq = (uint32_t)ctx.r[5];
+    const uint32_t exi = s_sel.Exi(chan), regs = (uint32_t)chan * 0x14;
+    const uint32_t restoreFn = s_sel.Bl(34), enabled = CallGame(ctx, base, s_sel.Bl(11));
+    bool ok = !(Read32(exi + 0x0C) & kSelected);
+    if (ok && chan != 2)
+    {
+        // a memory card (device 0) must be in its slot; and the channel locked to this device
+        if (dev == 0 && !(Read32(exi + 0x0C) & kAttached) && !CallGame(ctx, base, s_sel.Bl(24), (uint32_t)chan))   // __EXIProbe
+            ok = false;
+        else if (!(Read32(exi + 0x0C) & kLocked) || Read32(exi + 0x18) != dev)
+            ok = false;
+    }
+    if (!ok)
+    {
+        CallGame(ctx, base, restoreFn, enabled);
+        ctx.r[3] = 0;
+        return;
+    }
+    Write32(exi + 0x0C, Read32(exi + 0x0C) | kSelected);
+    EXI_Write32(regs, (EXI_Read32(regs) & 0x405) | ((1u << dev) << 7) | (freq << 4));   // chip select and clock
+    if (Read32(exi + 0x0C) & kAttached)   // (the card's own interrupt off while it is selected)
+    {
+        if (chan == 0) CallGame(ctx, base, s_sel.Bl(63), 0x100000);   // __OSMaskInterrupts(OS_INTERRUPTMASK_EXI_0_EXT)
+        else if (chan == 1) CallGame(ctx, base, s_sel.Bl(66), 0x20000);   // (EXI_1_EXT)
+    }
+    CallGame(ctx, base, restoreFn, enabled);
+    ctx.r[3] = 1;
+}
+
+// BOOL EXIDeselect(s32 chan)
+PPC_OVERRIDE(EXIDeselect)
+{
+    if (!s_desel.scanned) Scan(s_desel, GameAddr(GA::EXIDeselect), "EXIDeselect", kDeselShapes);
+    if (!s_desel.ok)
+    {
+        PPC_ORIGINAL(EXIDeselect);
+        return;
+    }
+    const int32_t chan = (int32_t)ctx.r[3];
+    const uint32_t exi = s_desel.Exi(chan), regs = (uint32_t)chan * 0x14;
+    const uint32_t restoreFn = s_desel.Bl(18), enabled = CallGame(ctx, base, s_desel.Bl(12));
+    if (!(Read32(exi + 0x0C) & kSelected))
+    {
+        CallGame(ctx, base, restoreFn, enabled);
+        ctx.r[3] = 0;
+        return;
+    }
+    Write32(exi + 0x0C, Read32(exi + 0x0C) & ~kSelected);
+    const uint32_t cpr = EXI_Read32(regs);
+    EXI_Write32(regs, cpr & 0x405);   // no device selected (the interrupt enables kept)
+    if (Read32(exi + 0x0C) & kAttached)
+    {
+        if (chan == 0) CallGame(ctx, base, s_desel.Bl(41), 0x100000);   // __OSUnmaskInterrupts
+        else if (chan == 1) CallGame(ctx, base, s_desel.Bl(44), 0x20000);
+    }
+    CallGame(ctx, base, restoreFn, enabled);
+    // (a memory card that was selected: still in its slot?)
+    ctx.r[3] = (chan != 2 && (cpr & 0x80)) ? (CallGame(ctx, base, s_desel.Bl(52), (uint32_t)chan) ? 1 : 0) : 1;
+}

@@ -269,6 +269,11 @@ EXACT = {
                            0x8001001C, 0x83E10014, 0x38210018, 0x7C0803A6, 0x4E800020),
     'AIGetDMAStartAddr': ((0x3C60CC00, 0x38635000, 0xA0830030, 0xA0030032, 0x54030434, 0x5083819E, 0x4E800020),
                           (0x3C60CC00, 0xA0835030, 0xA0035032, 0x54030434, 0x508380DE, 0x4E800020)),
+    # The Wii's IPC library reaches the IOS link's registers (0xCD000000) only through these two
+    # accessors (ipcMain.c: __IPCRegs[reg]); the same 4 words in every Wii game seen. Not in the
+    # reference pack (its libraries are the PREFIXES above); runtime/hw/native_ipc.cpp
+    'IPCReadReg': (0x5460103A, 0x3C60CD00, 0x7C63002E, 0x4E800020),    # (slwi r0,r3,2; lis r3,0xCD00; lwzx r3,r3,r0)
+    'IPCWriteReg': (0x5460103A, 0x3C60CD00, 0x7C83012E, 0x4E800020),   # (stwx r4,r3,r0)
 }
 
 

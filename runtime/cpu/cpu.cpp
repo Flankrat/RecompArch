@@ -743,6 +743,24 @@ extern "C" bool ppc_patch_site(PPCContext& ctx, uint8_t* base, uint32_t addr, ui
     static const uint32_t watch = getenv("RECOMP_WATCH") ? (uint32_t)strtoul(getenv("RECOMP_WATCH"), nullptr, 16) : 0;
     if (log) LOG_INFO("patch {:08x} (word {:08x}, lr {:08x}, ret {:08x}, r1 {:08x}, r3 {:08x}){}", addr, Read32(addr), ctx.lr, ret,
                       ctx.r[1], ctx.r[3], watch ? std::format(" [{:08x}] = {:08x}", watch, Read32(watch)) : std::string());
+    // A patch that is a call (bl) to a recompiled function (what a game's own patcher writes: Call
+    // of Duty 2's three at 8021158c-8021169c) runs that function recompiled instead of the
+    // interpreter running the whole call, and goes on after the patched instruction, as on the
+    // console. (Not a plain b: hooks and Gecko C2 codes branch to a trampoline that branches back
+    // into the patched function, which the interpreter below hands back to the recompiled code.)
+    const uint32_t w = Read32(addr);
+    if ((w >> 26) == 18 && (w & 3) == 1 && !log)
+    {
+        int32_t d = (int32_t)(w & 0x03FFFFFC);
+        if (d & 0x02000000) d -= 0x04000000;
+        const uint32_t target = addr + (uint32_t)d;
+        if (const PPCFunc fn = ppc_lookup(target))
+        {
+            ctx.lr = addr + 4;
+            fn(ctx, base);
+            return false;
+        }
+    }
     bool returned = !Interp_RunPatch(ctx, base, addr, ret);
     if (log) LOG_INFO("patch {:08x} {} (lr {:08x}, r1 {:08x}, r3 {:08x})", addr, returned ? "returned" : "goes on", ctx.lr, ctx.r[1], ctx.r[3]);
     return returned;

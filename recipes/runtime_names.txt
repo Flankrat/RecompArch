@@ -66,6 +66,15 @@ __GXSaveFifo         the GX library: the FIFO objects brought up to date from th
 GXSaveGPFifo         the GX library: the GP's FIFO object brought up to date from the CP (the GameCube SDK's; native_gx.cpp)
 __GXSaveCPUFifoAux   the GX library: the CPU's FIFO object brought up to date from the PI and CP (GXSaveCPUFifo's body; the GameCube SDK's; native_gx.cpp)
 __EXIProbe           the EXI library: whether a device (a memory card) is in a slot and has been for 300 ms, which games poll through CARDProbe (runtime/hw/native_exi.cpp)
+EXISelect            the EXI library: a device on a channel selected (chip select and clock); every memory card, clock and SRAM transfer starts with it (native_exi.cpp)
+EXIImm               the EXI library: an immediate transfer of 1-4 bytes started (native_exi.cpp)
+EXIDma               the EXI library: a DMA transfer started (native_exi.cpp)
+EXISync              the EXI library: a transfer waited for, an immediate read's bytes copied to its buffer (native_exi.cpp)
+EXIDeselect          the EXI library: the channel's device deselected (native_exi.cpp)
+__VIRetraceHandler   the VI library: the retrace interrupt's handler (acknowledge, count, callbacks, the changed VI registers written from its shadow copy); runtime/hw/native_vi.cpp
+getCurrentFieldEvenOdd the VI library: whether the beam is in the even field (static in vi.c; native_vi.cpp)
+IPCReadReg           the Wii IPC library: one IOS link register read (__IPCRegs[reg]); named by its code (tools/sdk_libs.py EXACT); runtime/hw/native_ipc.cpp
+IPCWriteReg          the Wii IPC library: one IOS link register written (native_ipc.cpp)
 OSGetResetButtonState the OS: whether the reset button counts as pressed (debounce, game-choice timer), which games call every frame or in a loop (runtime/kernel/native_os.cpp)
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp
