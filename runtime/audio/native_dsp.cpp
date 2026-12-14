@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The native sound layer, step 2 (docs/fully-native.md 2b): the Nintendo SDK's DSP library mail
 // functions as native calls. The game's own DSPSendMailToDSP, DSPCheckMailToDSP,
 // DSPCheckMailFromDSP and DSPReadMailFromDSP read and write the DSP's mailbox registers
@@ -389,4 +391,12 @@ PPC_OVERRIDE(__OSStopAudioSystem)
     for (int i = 0; i < 100000 && ((((uint32_t)DSP_Read16(0x04) << 16) | DSP_Read16(0x06)) & 0x80000000); i++) {}
     DSP_Write16(0x0A, DSP_Read16(0x0A) | 1);
     for (int i = 0; i < 100000 && (DSP_Read16(0x0A) & 1); i++) {}
+}
+
+// Another program in main.dol's place (game_addrs.h): the old program's sound tasks are gone with
+// its code; the new one's first DSPAddTask / DSPAddPriorTask is its sound task
+ON_PROGRAM_SWITCH(NativeDspProgramSwitched)
+{
+    s_soundTask = 0;
+    s_priorTask = 0;
 }

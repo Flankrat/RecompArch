@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The native sound layer's step 5 (docs/fully-native.md 2b): the interrupts natively.
 //
 // On the console an interrupt reaches the game through its OS: the external interrupt
@@ -663,10 +665,12 @@ struct SchedCalls
 
 const SchedCalls& Sched(uint32_t dispatcher, uint32_t loadCtx)
 {
-    static bool done = false;
+    // (looked up once per dispatcher: another program in main.dol's place has its own)
+    static uint32_t doneFor = 0;
     static SchedCalls c;
-    if (done) return c;
-    done = true;
+    if (doneFor == dispatcher) return c;
+    doneFor = dispatcher;
+    c = {};
     uint32_t bls[32];
     int n = 0;
     for (uint32_t a = dispatcher; a < dispatcher + 4 * 400 && n < 32; a += 4)

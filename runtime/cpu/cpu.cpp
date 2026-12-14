@@ -435,6 +435,7 @@ struct ExecImage
 };
 static std::vector<ExecImage> s_images;   // [0] main.dol, then the executables
 static size_t s_activeImage = 0;
+int g_programSlot = 0;   // (game_addrs.h: s_activeImage, for the native layers' per-program state)
 
 void Threads_ProgramSwitched();   // kernel/threads.cpp
 void GX_ResetGatherPipe();        // gx/gx_fifo.cpp: WPAR written (mtspr 921)
@@ -604,12 +605,15 @@ static void CheckMainReplaced()
             std::swap(s_origText, s_images[s_activeImage].text);   // the old program's text back to its image
             std::swap(s_origText, im.text);
             s_activeImage = i;
+            g_programSlot = (int)i;   // (game_addrs.h: the native layers' state per program)
             Region_UseCode(*im.code);
             UseCodeTable(*im.code);
             UseModules(*im.code);
             s_patchNoted.clear();
             Threads_ProgramSwitched();
             void WPAD_ProgramSwitched(); WPAD_ProgramSwitched();   // (input/wpad_hle.cpp: the old program's callbacks)
+            // (the native files' own state about the old program's code: game_addrs.h ON_PROGRAM_SWITCH)
+            for (const ProgramSwitchHook* h = ProgramSwitchHook::s_last; h; h = h->next) h->fn();
             LOG_INFO("program in main.dol's place: {} ({} of {} sampled words differ); its recompiled code runs",
                      im.code->gameId, d, n);
             if (s_mainReplaced) LOG_INFO("(no longer interpreted)");
@@ -992,6 +996,7 @@ void Cpu_Init()
     // from boot) and the release's other recompiled programs (their text read when needed)
     s_images.clear();
     s_activeImage = 0;
+    g_programSlot = 0;
     s_images.push_back({ &code, {}, true });
     for (const PPCRegionCode* e : Region_Executables()) s_images.push_back({ e, {}, false });
     UseModules(code);

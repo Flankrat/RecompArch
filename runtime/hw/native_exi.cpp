@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The memory card layer's EXI probe, natively (docs/fully-native.md: the memory card / EXI layer).
 //
 // __EXIProbe(chan) is the SDK's check that a device (a memory card) sits in an EXI slot and has
@@ -951,4 +953,12 @@ PPC_OVERRIDE(TCIntrruptHandler)
         Write32(exi + 12, state & ~3u);
     }
     RunCallback(ctx, base, v, cb, chan, context);
+}
+
+// Another program in main.dol's place (game_addrs.h): its EXI functions and Ecb[] are found again
+ON_PROGRAM_SWITCH(NativeExiProgramSwitched)
+{
+    s_probe = s_probeFirst = Probe{};
+    s_imm = s_dma = s_sync = s_sel = s_desel = Native{};
+    s_tcIrq = s_exiIrq = IrqVars{};
 }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The native graphics layer, stage d (docs/fully-native.md 3, "GXDrawDone / tokens / FIFO
 // management as host waits"): the GX library's functions that ask the GPU how far it has got,
 // natively. Games wait for the GPU by calling them in a loop: GXGetGPStatus until the command
@@ -1166,4 +1168,29 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
         if (count < 0) count += (int32_t)Read32(at(0x08));
         Write32(at(0x1C), (uint32_t)count);
     }
+}
+
+// Another program in main.dol's place (game_addrs.h): its GX functions are checked again (the
+// GPU timing state stays: it is about the GPU, not the game's code)
+ON_PROGRAM_SWITCH(NativeGxProgramSwitched)
+{
+    s_clearMetric = -1;
+    s_clearMetricReg = 0;
+    s_pixMetric = s_memMetric = s_vcMetric = s_memClear = s_gpMetric = MetricFn{};
+    s_gpGxData = 0;
+    s_gpPerf0 = s_gpPerf1 = s_gpTable = 0;
+    s_bpEnable = s_bpDisable = BreakPtVars{};
+}
+
+// Another program in main.dol's place (game_addrs.h): its GX status and FIFO functions are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeGxFifoProgramSwitched)
+{
+    s_shadow = decltype(s_shadow){};
+    s_fifoPtrs = decltype(s_fifoPtrs){};
+    s_gpf = decltype(s_gpf){};
+    s_cpf = decltype(s_cpf){};
+    s_save = decltype(s_save){};
+    s_saveGp = decltype(s_saveGp){};
+    s_saveCpu = decltype(s_saveCpu){};
 }

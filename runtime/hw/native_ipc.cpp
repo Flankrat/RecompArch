@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The Wii's IOS link, natively (docs/fully-native.md: the IOS / IPC layer).
 //
 // A Wii game talks to IOS (the disc, the NAND, the Wii Remotes' Bluetooth, the network) through
@@ -391,4 +393,11 @@ PPC_OVERRIDE(IPCWriteReg)
         return;
     }
     HLW_Write32(((uint32_t)ctx.r[3] << 2) & 0x3FC, (uint32_t)ctx.r[4]);
+}
+
+// Another program in main.dol's place (game_addrs.h): its IPC functions are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeIpcProgramSwitched)
+{
+    s_ipc = decltype(s_ipc){};
 }

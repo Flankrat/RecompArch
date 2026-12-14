@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The disc layer's low level, natively (docs/fully-native.md: the disc / DVD layer).
 //
 // The SDK's DVD library reads the disc through the drive interface (DI, 0xCC006000): dvdlow.c's
@@ -1377,4 +1379,16 @@ PPC_OVERRIDE(DVDCheckDisk)
     }
     else
         PPC_ORIGINAL(DVDCheckDisk);   // (a state the table doesn't send to one of those: the game's code)
+}
+
+// Another program in main.dol's place (game_addrs.h): its DVD library's functions are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeDvdProgramSwitched)
+{
+    s_read = decltype(s_read){};
+    s_irq = decltype(s_irq){};
+    s_busy = decltype(s_busy){};
+    s_audio = decltype(s_audio){};
+    s_cbBusy = decltype(s_cbBusy){};
+    s_checkDisk = decltype(s_checkDisk){};
 }

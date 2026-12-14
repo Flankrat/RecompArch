@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The native sound layer's boot (docs/fully-native.md 2b): the SDK's DSPInit, ARInit,
 // __ARChecksize and AIInit natively. They run once, at boot, and were the last of the sound
 // libraries' code on the hardware's registers: DSPInit clears the DSP's interrupt bits,
@@ -731,4 +733,24 @@ PPC_OVERRIDE(__ARChecksize)
     }
     Write32(r13 + s_arSizes.total, 0x01000000);
     Write32(0x800000D0, 0x01000000);
+}
+
+// Another program in main.dol's place (game_addrs.h): its boot functions are looked at again
+ON_PROGRAM_SWITCH(NativeInitProgramSwitched)
+{
+    s_dspInit = Native{ "DSPInit" };
+    s_arInit = Native{ "ARInit" };
+    s_aiInit = Native{ "AIInit" };
+    s_arInitOld = false;
+    s_refreshDiv = s_refreshMul = 0;
+    s_aiInitWii = false;
+    s_aiSrcInit = 0;
+}
+
+// Another program in main.dol's place (game_addrs.h): its __ARChecksize and second DSPInit build are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeInitSizesProgramSwitched)
+{
+    s_arSizes = decltype(s_arSizes){};
+    s_dspInit2 = decltype(s_dspInit2){};
 }

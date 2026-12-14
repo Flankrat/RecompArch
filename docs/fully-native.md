@@ -306,6 +306,20 @@ code when the function has no `mflr` before it and a `sync; isync` comes before 
 no call in between (the SDK's way of making sure freshly copied code is seen); a function's real
 return (`lwz r0; mtlr r0; blr`) does not look like that.
 
+A disc's other programs natively too (Dec 14 2026). The multi pack's Ocarina of Time (the
+program `zlj_f` its menu starts) has its own copy of the 2002 SDK, but got only the dozen names
+the SDK finder gives another program, so all of it ran against the hardware: DSP 378,000
+accesses a second, EXI 143,000, DI 10,000, PI 11,000. The build now names its libraries and
+checks its native layers like a release's own (`tools/build_generated.py` `native_layers_for`:
+518 functions, every layer ready), and the natives keep what they found about the game's code
+per program: an override in a `native_*.cpp` file (`#define PPC_OVERRIDE_MODE PER_PROGRAM`,
+`runtime/game_addrs.h`) is a template on the program in main.dol's place, so its own statics
+are per program, and each file's state outside its overrides is reset when another program
+takes over (`ON_PROGRAM_SWITCH`), so it is looked up again there. Without that, the menu's
+addresses were called from the new program (its `OSDisableInterrupts` at 800111FC, the middle
+of a function in Ocarina). Now, after the switch: DSP 5 a second, EXI 1, DI 6, PI 2, nothing
+interpreted, 60 fps.
+
 ## 2. Audio: recompile the DSP's programs
 
 Every game's sound is a small program (a few KB) the game uploads to the DSP. There are a few

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The video layer's retrace interrupt, natively (docs/fully-native.md: the video / VI layer).
 //
 // Every frame the video interface interrupts the CPU at the retrace (and, if a game asked, at a
@@ -1045,4 +1047,19 @@ PPC_OVERRIDE(__VISendI2CData)
     HLW_Write32(0xC4, HLW_Read32(0xC4) | 0xC000);   // (both lines driven)
     HLW_Write32(0xC0, (HLW_Read32(0xC0) & ~0xC000u) | 0x4000 | (sense ? 0x8000 : 0));   // (the stop condition's end)
     ctx.r[3] = 1;
+}
+
+// Another program in main.dol's place (game_addrs.h): its VIGetCurrentLine is checked again
+ON_PROGRAM_SWITCH(NativeViProgramSwitched)
+{
+    s_currentLine = -1;
+    s_currTiming = 0;
+}
+
+// Another program in main.dol's place (game_addrs.h): its retrace handler are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeViRetraceProgramSwitched)
+{
+    s_rt = decltype(s_rt){};
+    s_wii = decltype(s_wii){};
 }

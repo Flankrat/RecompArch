@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The OS layer's functions that read hardware, natively (docs/fully-native.md: the OS layer).
 //
 // OSGetResetButtonState: whether the console's reset button counts as pressed, with the SDK's
@@ -379,4 +381,13 @@ PPC_OVERRIDE(OSGetResetCode)
         ctx.r[3] = Read8(0x800030E2) ? 0x80000000u : (PI_Read32(0x24) & ~7u) >> 3;   // (a reset the game made)
     else
         ctx.r[3] = Read32(s_reset.params) ? (Read32(s_reset.params + 4) | 0x80000000u) : PI_Read32(0x24) >> 3;
+}
+
+// Another program in main.dol's place (game_addrs.h): its reset button / switch / code functions are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeOsProgramSwitched)
+{
+    s_rb = decltype(s_rb){};
+    s_rs = decltype(s_rs){};
+    s_reset = decltype(s_reset){};
 }

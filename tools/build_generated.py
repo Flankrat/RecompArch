@@ -487,9 +487,12 @@ def main():
     if not missing:
         run(os.path.join(TOOLS, 'game_addrs.py'))
     # the native layers ready for each release (out/<id>/native_layers.txt, native_names.json:
-    # before the overrides below, which take the ready layers' functions)
+    # before the overrides below, which take the ready layers' functions). Another program on
+    # the disc (Executable: the Collector's Edition games) too: it has its own copy of the SDK,
+    # which the 12 or so names tools/sdk_find.py gives it left running against the hardware
+    # (the multi pack's Ocarina, 518 library functions named this way, every layer ready)
     for r in present:
-        if not isinstance(r, Executable) and os.path.exists(r.out('functions.json')):
+        if os.path.exists(r.out('functions.json')):
             native_layers_for(r)
 
     # the runtime overrides functions of every game; this game's code only forwards the ones

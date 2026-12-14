@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// (the native layer's state about the game's code is kept per program: game_addrs.h)
+#define PPC_OVERRIDE_MODE PER_PROGRAM
 // The controllers layer's serial interface, natively (docs/fully-native.md: the controllers / SI
 // layer).
 //
@@ -729,4 +731,11 @@ PPC_OVERRIDE(SISetSamplingRate)
     const uint32_t factor = (VI_Read16(0x6C) & 1) ? 2 : 1;   // (the VI's double clock: twice the lines)
     CallGame(ctx, base, setXY, factor * Read16(xy), Read8(xy + 2));
     ctx.r[1] = sp;
+}
+
+// Another program in main.dol's place (game_addrs.h): its SI library's functions are checked again there, not
+// called at the old program's addresses
+ON_PROGRAM_SWITCH(NativeSiProgramSwitched)
+{
+    s_si = decltype(s_si){};
 }
