@@ -17,6 +17,14 @@
 
 enum class Block { CP, PE, VI, PI, MI, DSP, DI, SI, EXI, AI, GXFIFO, HLW, HLW_DI, EFB, UNKNOWN };
 
+// A register's offset in its block of the GameCube register space 0xCC00xxxx (Classify; the
+// lowered accesses, which know their block at compile time): DI/SI/EXI/AI share a 4 KB page in
+// 1 KB blocks
+static constexpr uint32_t BlockOff(Block b, uint32_t ea)
+{
+    return (b == Block::DI || b == Block::SI || b == Block::EXI || b == Block::AI) ? (ea & 0x3FF) : (ea & 0xFFF);
+}
+
 static Block Classify(uint32_t ea, uint32_t& off)
 {
     if (ea < 0xCC000000)
@@ -48,26 +56,26 @@ static Block Classify(uint32_t ea, uint32_t& off)
         return Block::HLW;
     }
     uint32_t o = ea & 0xFFFFFF;
+    Block b;
     switch (o >> 12)
     {
-    case 0x0: off = o & 0xFFF; return Block::CP;
-    case 0x1: off = o & 0xFFF; return Block::PE;
-    case 0x2: off = o & 0xFFF; return Block::VI;
-    case 0x3: off = o & 0xFFF; return Block::PI;
-    case 0x4: off = o & 0xFFF; return Block::MI;
-    case 0x5: off = o & 0xFFF; return Block::DSP;
+    case 0x0: b = Block::CP; break;
+    case 0x1: b = Block::PE; break;
+    case 0x2: b = Block::VI; break;
+    case 0x3: b = Block::PI; break;
+    case 0x4: b = Block::MI; break;
+    case 0x5: b = Block::DSP; break;
     case 0x6:
-        off = o & 0x3FF;
-        switch ((o >> 10) & 3)
-        {
-        case 0: return Block::DI;
-        case 1: return Block::SI;
-        case 2: return Block::EXI;
-        default: return Block::AI;
-        }
-    case 0x8: off = o & 0xFFF; return Block::GXFIFO;
+    {
+        static constexpr Block k6[4] = { Block::DI, Block::SI, Block::EXI, Block::AI };
+        b = k6[(o >> 10) & 3];
+        break;
+    }
+    case 0x8: b = Block::GXFIFO; break;
     default: off = o; return Block::UNKNOWN;
     }
+    off = BlockOff(b, ea);   // (the lowered accesses, which know their block, use the same)
+    return b;
 }
 
 // (the game's interrupt handlers running: the DSP control register's accesses then are the
@@ -238,29 +246,94 @@ static inline void PipeTakeForMmio()
     if (g_ppcPipeN) gx_pipe_flush();
 }
 
-extern "C" uint32_t mmio_read32(uint32_t ea)
+// One access to a register whose block is known: every step the hardware register path takes,
+// in one place for both ways in. The generic path (mmio_read32...) classifies the address first
+// (Classify); the lowered one (Lowered*, tools/recomp.py hw_target: the game's own code reaching
+// a register through an address it built) has its block fixed at compile time, and these inline
+// into a direct call of the device. low: which line native_report.txt counts it on ("hw <block>"
+// or "lowered <block>", and the DSP/AI register counts' irq split, NativeReport_DspReg).
+static inline void CountAccess(Block b, bool write, bool low)
+{
+    if (low) NativeReport_Lowered((int)b, write);
+    else NativeReport_Mmio((int)b, write);   // (native_report.h: what the game still uses of the hardware)
+}
+
+static inline uint32_t AccessRead32(Block b, uint32_t off, uint32_t ea, bool low)
 {
     PipeTakeForMmio();
     TraceReg(ea, false);
-    uint32_t off;
-    Block b = Classify(ea, off);
-    NativeReport_Mmio((int)b, false);   // (native_report.h: what the game still uses of the hardware)
+    CountAccess(b, false, low);
     if (Is16(b))
-        return (Read16Block(b, off) << 16) | Read16Block(b, off + 2);
-    return Read32Block(b, off, ea);
+        return (Read16Block(b, off, low) << 16) | Read16Block(b, off + 2, low);
+    return Read32Block(b, off, ea, low);
+}
+
+static inline uint32_t AccessRead16(Block b, uint32_t off, uint32_t ea, bool low)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, false);
+    CountAccess(b, false, low);
+    if (Is16(b))
+        return Read16Block(b, off, low);
+    uint32_t v = Read32Block(b, off & ~3u, ea & ~3u, low);
+    return (off & 2) ? (v & 0xFFFF) : (v >> 16);
+}
+
+static inline void AccessWrite32(Block b, uint32_t off, uint32_t v, uint32_t ea, bool low)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, true);
+    CountAccess(b, true, low);
+    // (another register written: the game's EFB pokes so far go to the GX thread first, as before
+    // its commands (gx_fifo.cpp Gather): a FIFO pointer written can let it run on. Not for a poke)
+    if (b != Block::EFB) EFB_FlushPokes();
+    if (Is16(b))
+    {
+        Write16Block(b, off, (uint16_t)(v >> 16), low);
+        Write16Block(b, off + 2, (uint16_t)v, low);
+        return;
+    }
+    Write32Block(b, off, v, ea, low);
+}
+
+static inline void AccessWrite16(Block b, uint32_t off, uint32_t v, uint32_t ea, bool low)
+{
+    PipeTakeForMmio();
+    TraceReg(ea, true);
+    CountAccess(b, true, low);
+    if (b != Block::EFB) EFB_FlushPokes();   // (as AccessWrite32)
+    if (b == Block::GXFIFO)
+    {
+        GPFifo_Write16((uint16_t)v);
+        return;
+    }
+    if (Is16(b))
+    {
+        Write16Block(b, off, (uint16_t)v, low);
+        return;
+    }
+    // 16-bit write into a 32-bit register: read-modify-write
+    uint32_t cur = Read32Block(b, off & ~3u, ea & ~3u, low);
+    if (off & 2) cur = (cur & 0xFFFF0000) | (v & 0xFFFF);
+    else cur = (cur & 0xFFFF) | (v << 16);
+    Write32Block(b, off & ~3u, cur, ea & ~3u, low);
+}
+
+// ------------------------------------------------------------------ the generic path
+// Any access recompiled code makes to 0xC8000000-0xCDFFFFFF (cpu/ppc_context.h ld32...): the
+// address classified, then the access above
+extern "C" uint32_t mmio_read32(uint32_t ea)
+{
+    uint32_t off;
+    const Block b = Classify(ea, off);
+    return AccessRead32(b, off, ea, false);
 }
 
 extern "C" uint32_t mmio_read16(uint32_t ea)
 {
-    PipeTakeForMmio();
-    TraceReg(ea, false);
     uint32_t off;
-    Block b = Classify(ea, off);
-    NativeReport_Mmio((int)b, false);
-    if (Is16(b))
-        return Read16Block(b, off);
-    uint32_t v = Read32Block(b, off & ~3u, ea & ~3u);
-    return (off & 2) ? (v & 0xFFFF) : (v >> 16);
+    const Block b = Classify(ea, off);
+    return AccessRead16(b, off, ea, false);
 }
 
 extern "C" uint32_t mmio_read8(uint32_t ea)
@@ -273,46 +346,16 @@ extern "C" uint32_t mmio_read8(uint32_t ea)
 
 extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
-    PipeTakeForMmio();
-    TraceReg(ea, true);
     uint32_t off;
-    Block b = Classify(ea, off);
-    NativeReport_Mmio((int)b, true);
-    // (another register written: the game's EFB pokes so far go to the GX thread first, as before
-    // its commands (gx_fifo.cpp Gather): a FIFO pointer written can let it run on. Not for a poke)
-    if (b != Block::EFB) EFB_FlushPokes();
-    if (Is16(b))
-    {
-        Write16Block(b, off, (uint16_t)(v >> 16));
-        Write16Block(b, off + 2, (uint16_t)v);
-        return;
-    }
-    Write32Block(b, off, v, ea);
+    const Block b = Classify(ea, off);
+    AccessWrite32(b, off, v, ea, false);
 }
 
 extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 {
-    PipeTakeForMmio();
-    TraceReg(ea, true);
     uint32_t off;
-    Block b = Classify(ea, off);
-    NativeReport_Mmio((int)b, true);
-    if (b != Block::EFB) EFB_FlushPokes();   // (as mmio_write32)
-    if (b == Block::GXFIFO)
-    {
-        GPFifo_Write16((uint16_t)v);
-        return;
-    }
-    if (Is16(b))
-    {
-        Write16Block(b, off, (uint16_t)v);
-        return;
-    }
-    // 16-bit write into a 32-bit register: read-modify-write
-    uint32_t cur = Read32Block(b, off & ~3u, ea & ~3u);
-    if (off & 2) cur = (cur & 0xFFFF0000) | (v & 0xFFFF);
-    else cur = (cur & 0xFFFF) | (v << 16);
-    Write32Block(b, off & ~3u, cur, ea & ~3u);
+    const Block b = Classify(ea, off);
+    AccessWrite16(b, off, v, ea, false);
 }
 
 extern "C" void mmio_write8(uint32_t ea, uint32_t v)
@@ -338,79 +381,13 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
 // The game's own code reaching a hardware register through an address it built just before
 // (tools/recomp.py hw_target: "lis r3,0xCC00; lwz r0,0x3004(r3)", Rogue Leader's ARAM pager,
 // Pokemon XD's FIFO write pointer reads) calls its block's accessor here directly
-// (ppc_context.h PPCHwAccess, through the host API from a game's library). Each does exactly
-// what mmio_read32... above do for that block (the staged pipe taken first, the register trace,
-// the per-register counts, the device; the same size splitting), only without classifying the
-// address, and is counted as "lowered <block>" in native_report.txt, not "hw <block>": the
-// game's code reaching the device natively, which the generic path's lines no longer include.
-static constexpr uint32_t BlockOff(Block b, uint32_t ea)
-{
-    // (Classify's offsets: the DI/SI/EXI/AI share a 4 KB page in 1 KB blocks)
-    return (b == Block::DI || b == Block::SI || b == Block::EXI || b == Block::AI) ? (ea & 0x3FF) : (ea & 0xFFF);
-}
-
-template <Block B> static uint32_t LoweredRead32(uint32_t ea)
-{
-    PipeTakeForMmio();
-    TraceReg(ea, false);
-    NativeReport_Lowered((int)B, false);
-    const uint32_t off = BlockOff(B, ea);
-    if constexpr (Is16(B))
-        return (Read16Block(B, off, true) << 16) | Read16Block(B, off + 2, true);
-    else
-        return Read32Block(B, off, ea, true);
-}
-
-template <Block B> static uint32_t LoweredRead16(uint32_t ea)
-{
-    PipeTakeForMmio();
-    TraceReg(ea, false);
-    NativeReport_Lowered((int)B, false);
-    const uint32_t off = BlockOff(B, ea);
-    if constexpr (Is16(B))
-        return Read16Block(B, off, true);
-    else
-    {
-        // (half of a 32-bit register, as mmio_read16)
-        const uint32_t v = Read32Block(B, off & ~3u, ea & ~3u, true);
-        return (off & 2) ? (v & 0xFFFF) : (v >> 16);
-    }
-}
-
-template <Block B> static void LoweredWrite32(uint32_t ea, uint32_t v)
-{
-    PipeTakeForMmio();
-    TraceReg(ea, true);
-    NativeReport_Lowered((int)B, true);
-    EFB_FlushPokes();   // (another register written: the staged EFB pokes first, as mmio_write32)
-    const uint32_t off = BlockOff(B, ea);
-    if constexpr (Is16(B))
-    {
-        Write16Block(B, off, (uint16_t)(v >> 16), true);
-        Write16Block(B, off + 2, (uint16_t)v, true);
-    }
-    else
-        Write32Block(B, off, v, ea, true);
-}
-
-template <Block B> static void LoweredWrite16(uint32_t ea, uint32_t v)
-{
-    PipeTakeForMmio();
-    TraceReg(ea, true);
-    NativeReport_Lowered((int)B, true);
-    EFB_FlushPokes();   // (as mmio_write16)
-    const uint32_t off = BlockOff(B, ea);
-    if constexpr (Is16(B))
-        Write16Block(B, off, (uint16_t)v, true);
-    else
-    {
-        // a 16-bit write into a 32-bit register: read-modify-write, as mmio_write16
-        uint32_t cur = Read32Block(B, off & ~3u, ea & ~3u, true);
-        if (off & 2) cur = (cur & 0xFFFF0000) | (v & 0xFFFF);
-        else cur = (cur & 0xFFFF) | (v << 16);
-        Write32Block(B, off & ~3u, cur, ea & ~3u, true);
-    }
-}
+// (ppc_context.h PPCHwAccess, through the host API from a game's library): the same access as
+// the generic path (Access*), the block fixed instead of classified, counted as "lowered
+// <block>" in native_report.txt, not "hw <block>": the game's code reaching the device natively.
+template <Block B> static uint32_t LoweredRead32(uint32_t ea) { return AccessRead32(B, BlockOff(B, ea), ea, true); }
+template <Block B> static uint32_t LoweredRead16(uint32_t ea) { return AccessRead16(B, BlockOff(B, ea), ea, true); }
+template <Block B> static void LoweredWrite32(uint32_t ea, uint32_t v) { AccessWrite32(B, BlockOff(B, ea), v, ea, true); }
+template <Block B> static void LoweredWrite16(uint32_t ea, uint32_t v) { AccessWrite16(B, BlockOff(B, ea), v, ea, true); }
 
 // The table the recompiled code calls through (PPC_HW), by block (PPC_HW_* = Block order)
 static_assert(PPC_HW_CP == (uint32_t)Block::CP && PPC_HW_AI == (uint32_t)Block::AI && PPC_HW_BLOCKS == (uint32_t)Block::GXFIFO,
