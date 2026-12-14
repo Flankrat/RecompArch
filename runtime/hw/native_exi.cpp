@@ -600,3 +600,159 @@ PPC_OVERRIDE(EXIDeselect)
     // (a memory card that was selected: still in its slot?)
     ctx.r[3] = (chan != 2 && (cpr & 0x80)) ? (CallGame(ctx, base, s_desel.Bl(52), (uint32_t)chan) ? 1 : 0) : 1;
 }
+
+// ---- The EXI library's interrupt handlers, natively (EXIBios.c), the 2003-2005 GameCube SDK's
+// build (16 games: Thousand-Year Door, Pokemon XD, Rebel Strike, ...): EXIIntrruptHandler (a
+// device's EXI interrupt: acknowledged, the channel's EXI callback) and TCIntrruptHandler (a
+// transfer complete: its interrupt masked, acknowledged; an immediate read's bytes copied from
+// the channel's data register to its buffer, the channel no longer busy, the transfer callback).
+// Each callback runs with a cleared exception context made current, as the SDK does. Checked
+// word for word; Ecb[] (64 bytes: +0 EXI callback, +4 transfer callback, +12 state, +16
+// immediate length, +20 its buffer) is the lis/addi at words 16/17 (TC) and 23/24 (EXI)
+namespace {
+const uint32_t kTcIrq[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FD08, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
+    { 0x93A102EC, ~0u }, { 0x938102E8, ~0u }, { 0x3B840000, ~0u }, { 0x7C650734, ~0u }, { 0x3805FFF6, ~0u },
+    { 0x3C605555, ~0u }, { 0x38635556, ~0u }, { 0x7C630096, ~0u }, { 0x54600FFE, ~0u }, { 0x7FC30214, ~0u },
+    { 0x57C43032, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38030000, 0xFFFF0000 }, { 0x7FE02214, ~0u }, { 0x3C008000, ~0u },
+    { 0x7C032C30, ~0u }, { 0x48000001, kBl }, { 0x1CFE0014, ~0u }, { 0x3CC0CC00, ~0u }, { 0x38666800, ~0u },
+    { 0x7C633A14, ~0u }, { 0x80030000, ~0u }, { 0x700007F5, ~0u }, { 0x60000008, ~0u }, { 0x90030000, ~0u },
+    { 0x801F0004, ~0u }, { 0x7C1D0378, ~0u }, { 0x28000000, ~0u }, { 0x41820174, ~0u }, { 0x38800000, ~0u },
+    { 0x909F0004, ~0u }, { 0x801F000C, ~0u }, { 0x540007BF, ~0u }, { 0x4182012C, ~0u }, { 0x801F000C, ~0u },
+    { 0x540007BD, ~0u }, { 0x41820114, ~0u }, { 0x807F0010, ~0u }, { 0x2C030000, ~0u }, { 0x41820108, ~0u },
+    { 0x80BF0014, ~0u }, { 0x38066800, ~0u }, { 0x7CC03A14, ~0u }, { 0x80060010, ~0u }, { 0x408100F4, ~0u },
+    { 0x38E3FFF8, ~0u }, { 0x2C030008, ~0u }, { 0x408100BC, ~0u }, { 0x38C70007, ~0u }, { 0x54C6E8FE, ~0u },
+    { 0x7CC903A6, ~0u }, { 0x2C070000, ~0u }, { 0x408100A8, ~0u }, { 0x20C40003, ~0u }, { 0x54C61838, ~0u },
+    { 0x7C063430, ~0u }, { 0x98C50000, ~0u }, { 0x38C40001, ~0u }, { 0x20C60003, ~0u }, { 0x54C61838, ~0u },
+    { 0x7C063430, ~0u }, { 0x98C50001, ~0u }, { 0x38C40002, ~0u }, { 0x20C60003, ~0u }, { 0x54C61838, ~0u },
+    { 0x7C063430, ~0u }, { 0x98C50002, ~0u }, { 0x7CC400D0, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u },
+    { 0x98C50003, ~0u }, { 0x38C40004, ~0u }, { 0x20C60003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u },
+    { 0x98C50004, ~0u }, { 0x38C40005, ~0u }, { 0x20C60003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u },
+    { 0x98C50005, ~0u }, { 0x38C40006, ~0u }, { 0x20C60003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u },
+    { 0x98C50006, ~0u }, { 0x38C40007, ~0u }, { 0x20C60003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u },
+    { 0x98C50007, ~0u }, { 0x38A50008, ~0u }, { 0x38840008, ~0u }, { 0x4200FF60, ~0u }, { 0x7CC41850, ~0u },
+    { 0x7CC903A6, ~0u }, { 0x7C041800, ~0u }, { 0x40800020, ~0u }, { 0x20640003, ~0u }, { 0x54631838, ~0u },
+    { 0x7C031C30, ~0u }, { 0x98650000, ~0u }, { 0x38A50001, ~0u }, { 0x38840001, ~0u }, { 0x4200FFE8, ~0u },
+    { 0x801F000C, ~0u }, { 0x5400003A, ~0u }, { 0x901F000C, ~0u }, { 0x38610020, ~0u }, { 0x48000001, kBl },
+    { 0x38610020, ~0u }, { 0x48000001, kBl }, { 0x387E0000, ~0u }, { 0x389C0000, ~0u }, { 0x399D0000, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x38610020, ~0u }, { 0x48000001, kBl }, { 0x7F83E378, ~0u },
+    { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u }, { 0x83C102F0, ~0u }, { 0x83A102EC, ~0u },
+    { 0x838102E8, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kExiIrq[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FD08, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
+    { 0x93A102EC, ~0u }, { 0x3BE40000, ~0u }, { 0x7C630734, ~0u }, { 0x3803FFF7, ~0u }, { 0x3C605555, ~0u },
+    { 0x38635556, ~0u }, { 0x7C630096, ~0u }, { 0x54600FFE, ~0u }, { 0x7FC30214, ~0u }, { 0x1C1E0014, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x38636800, ~0u }, { 0x7C630214, ~0u }, { 0x80030000, ~0u }, { 0x700007F5, ~0u },
+    { 0x60000002, ~0u }, { 0x90030000, ~0u }, { 0x57C43032, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38030000, 0xFFFF0000 },
+    { 0x7C602214, ~0u }, { 0x80030000, ~0u }, { 0x7C1D0378, ~0u }, { 0x28000000, ~0u }, { 0x41820038, ~0u },
+    { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x387E0000, ~0u },
+    { 0x389F0000, ~0u }, { 0x399D0000, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x38610018, ~0u },
+    { 0x48000001, kBl }, { 0x7FE3FB78, ~0u }, { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u },
+    { 0x83C102F0, ~0u }, { 0x83A102EC, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+
+uint32_t IrqCall(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a, uint32_t b = 0)
+{
+    const uint32_t lr = ctx.lr;
+    ctx.r[3] = a;
+    ctx.r[4] = b;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, fn);
+    ctx.lr = lr;
+    return (uint32_t)ctx.r[3];
+}
+
+struct IrqVars
+{
+    int state = -1;   // (-1: not looked at; 0: the game's own runs; 1: natively)
+    uint32_t ecb = 0, mask = 0, clearCtx = 0, setCtx = 0;
+};
+IrqVars s_tcIrq, s_exiIrq;
+
+bool LookAt(IrqVars& v, uint32_t f, const uint32_t (*table)[2], uint32_t n, uint32_t hi, uint32_t lo, uint32_t clearAt,
+            uint32_t setAt, uint32_t maskAt)
+{
+    v.state = 0;
+    if (!f || getenv("RECOMP_NO_NATIVE_EXI")) return false;
+    for (uint32_t i = 0; i < n; i++)
+        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
+    v.ecb = (Read32(f + 4 * hi) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * lo) & 0xFFFF);
+    v.clearCtx = BlTarget(f + 4 * clearAt);
+    v.setCtx = BlTarget(f + 4 * setAt);
+    v.mask = maskAt ? BlTarget(f + 4 * maskAt) : 0;
+    v.state = 1;
+    return true;
+}
+
+// The callback with a cleared exception context made current (at frame + at), as the SDK does
+void RunCallback(PPCContext& ctx, uint8_t* base, const IrqVars& v, uint32_t cb, uint32_t chan, uint32_t context,
+                 uint32_t at)
+{
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 760;   // (the handler's frame size)
+    Write32(frame, sp);
+    ctx.r[1] = frame;
+    IrqCall(ctx, base, v.clearCtx, frame + at);
+    IrqCall(ctx, base, v.setCtx, frame + at);
+    IrqCall(ctx, base, cb, chan, context);
+    IrqCall(ctx, base, v.clearCtx, frame + at);
+    IrqCall(ctx, base, v.setCtx, context);
+    ctx.r[1] = sp;
+}
+} // namespace
+
+// static void EXIIntrruptHandler(__OSInterrupt interrupt, OSContext* context)
+PPC_OVERRIDE(EXIIntrruptHandler)
+{
+    IrqVars& v = s_exiIrq;
+    if (v.state < 0)
+    {
+        LookAt(v, GameAddr(GA::EXIIntrruptHandler), kExiIrq, std::size(kExiIrq), 23, 24, 31, 33, 0);
+        LOG_INFO("native EXI: EXIIntrruptHandler {}", v.state ? "natively" : "stays the game's");
+    }
+    if (!v.state)
+    {
+        PPC_ORIGINAL(EXIIntrruptHandler);
+        return;
+    }
+    const uint32_t chan = (uint32_t)((int32_t)(int16_t)ctx.r[3] - 9) / 3, context = (uint32_t)ctx.r[4];
+    const uint32_t csr = chan * 0x14;
+    EXI_Write32(csr, (EXI_Read32(csr) & 0x7F5) | 0x2);   // (the EXI interrupt acknowledged)
+    const uint32_t cb = Read32(v.ecb + chan * 64);
+    if (cb) RunCallback(ctx, base, v, cb, chan, context, 24);
+}
+
+// static void TCIntrruptHandler(__OSInterrupt interrupt, OSContext* context)
+PPC_OVERRIDE(TCIntrruptHandler)
+{
+    IrqVars& v = s_tcIrq;
+    if (v.state < 0)
+    {
+        LookAt(v, GameAddr(GA::TCIntrruptHandler), kTcIrq, std::size(kTcIrq), 16, 17, 114, 116, 21);
+        LOG_INFO("native EXI: TCIntrruptHandler {}", v.state ? "natively" : "stays the game's");
+    }
+    if (!v.state)
+    {
+        PPC_ORIGINAL(TCIntrruptHandler);
+        return;
+    }
+    const int32_t irq = (int16_t)ctx.r[3];
+    const uint32_t chan = (uint32_t)(irq - 10) / 3, context = (uint32_t)ctx.r[4];
+    const uint32_t exi = v.ecb + chan * 64, csr = chan * 0x14;
+    IrqCall(ctx, base, v.mask, 0x80000000u >> irq);       // __OSMaskInterrupts: this channel's TC
+    EXI_Write32(csr, (EXI_Read32(csr) & 0x7F5) | 0x8);    // (the transfer complete acknowledged)
+    const uint32_t cb = Read32(exi + 4);
+    if (!cb) return;
+    Write32(exi + 4, 0);
+    const uint32_t state = Read32(exi + 12);
+    if (state & 3)   // (a DMA or an immediate transfer)
+    {
+        const int32_t len = (int32_t)Read32(exi + 16);
+        if ((state & 2) && len > 0)   // an immediate one: its bytes, high first, into its buffer
+        {
+            const uint32_t buf = Read32(exi + 20), data = EXI_Read32(csr + 0x10);
+            for (int32_t i = 0; i < len; i++)
+                Write8(buf + i, i < 4 ? (uint8_t)(data >> ((3 - i) * 8)) : 0);   // (a shift of 32+ gives 0 on the PowerPC)
+        }
+        Write32(exi + 12, state & ~3u);
+    }
+    RunCallback(ctx, base, v, cb, chan, context, 32);
+}

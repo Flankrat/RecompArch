@@ -635,9 +635,10 @@ REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg',
                       # (and the library's two interrupt handlers, the only other code of it on those
                       # registers: their native versions keep all their state in the game's memory too)
                       'IPCInterruptHandler', 'IpcReplyHandler')
-# Static functions of a library whose names have no library prefix (named by sdk_libs.EXACT): the
-# prefix of the library they belong to, so they come with its layer
-LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD'}
+# Static functions of a library whose names have no library prefix (named by sdk_libs.EXACT or the
+# reference pack's hash; EXIBios.c's TCIntrruptHandler): the prefix of the library they belong
+# to, so they come with its layer
+LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD', 'TCIntrruptHandler': 'EXI'}
 
 
 def ready_names(names, ready, sizes=None, console='gc', touches=None):

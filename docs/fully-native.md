@@ -158,6 +158,10 @@ Thousand-Year Door's, the same code with other registers, and the first SDK's, w
 GXFlush itself). Accesses a second: Thousand-Year Door PI 477 to 60 and CP 297 to 57, Pikmin PI
 346 to 99 and CP 164 to 0. `EXIClearInterrupts` (one build, 25 games) natively too: Rogue Leader's
 EXI 612 to 72.
+The EXI library's interrupt handlers, `EXIIntrruptHandler` and `TCIntrruptHandler` (the
+2003-2005 SDK's build, 16 games; the transfer handler copies an immediate read's bytes and runs
+the callback with the SDK's exception context): Thousand-Year Door's EXI 189 to 0, Pokemon XD and
+Rebel Strike to 0.
 
 ## 1. Game code: nothing left out
 
