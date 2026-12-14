@@ -1300,3 +1300,81 @@ PPC_OVERRIDE(cbForStateBusy)
     }
     ctx.r[1] = sp;
 }
+
+// ---- DVDCheckDisk(void) (dvd.c): whether a disc is in, from the library's state and, when it is idle
+// or the cover was opened (states 0 and 8 by its jump table), the DI's cover register (0x04: the
+// cover's interrupt or open bit set means no disc). Batman Begins asks every frame (some 51 cover
+// register reads a second). The 2003-2005 build (15 games), checked word for word (small-data
+// offsets, bl targets and the lis/addi pairs masked). The state as the SDK works it out (fatal
+// error -1, pausing 8, no command or the dummy one 0, else the command's), then its own jump
+// table says which answer: "TRUE", "FALSE" or the cover check (the targets at words 36, 38 and
+// 40). A state outside the table runs the game's code.
+namespace {
+const uint32_t kCheckDisk[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFF0, ~0u }, { 0x93E1000C, ~0u }, { 0x48000001, kBl },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x4182000C, ~0u }, { 0x3880FFFF, ~0u }, { 0x48000048, ~0u },
+    { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x4182000C, ~0u }, { 0x38800008, ~0u }, { 0x48000034, ~0u },
+    { 0x80AD0000, 0xFFFF0000 }, { 0x28050000, ~0u }, { 0x4082000C, ~0u }, { 0x38800000, ~0u }, { 0x48000020, ~0u },
+    { 0x3C800000, 0xFFFF0000 }, { 0x38040000, 0xFFFF0000 }, { 0x7C050040, ~0u }, { 0x4082000C, ~0u }, { 0x38800000, ~0u },
+    { 0x48000008, ~0u }, { 0x8085000C, ~0u }, { 0x38040001, ~0u }, { 0x2800000C, ~0u }, { 0x41810068, ~0u },
+    { 0x3C800000, 0xFFFF0000 }, { 0x38840000, 0xFFFF0000 }, { 0x5400103A, ~0u }, { 0x7C04002E, ~0u }, { 0x7C0903A6, ~0u },
+    { 0x4E800420, ~0u }, { 0x3BE00001, ~0u }, { 0x48000048, ~0u }, { 0x3BE00000, ~0u }, { 0x48000040, ~0u },
+    { 0x3C80CC00, ~0u }, { 0x38846000, ~0u }, { 0x80840004, ~0u }, { 0x5480F7FF, ~0u }, { 0x4082000C, ~0u },
+    { 0x548007FF, ~0u }, { 0x4182000C, ~0u }, { 0x3BE00000, ~0u }, { 0x4800001C, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x4182000C, ~0u }, { 0x3BE00000, ~0u }, { 0x48000008, ~0u }, { 0x3BE00001, ~0u },
+    { 0x48000001, kBl }, { 0x7FE3FB78, ~0u }, { 0x80010014, ~0u }, { 0x83E1000C, ~0u }, { 0x38210010, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+struct
+{
+    int state = -1;   // -1: not checked; 0: not this build; 1: it is
+    uint32_t fatal = 0, pausing = 0, executing = 0, dummy = 0, table = 0, waiting = 0, f = 0;
+} s_checkDisk;
+}
+
+// BOOL DVDCheckDisk(void)
+PPC_OVERRIDE(DVDCheckDisk)
+{
+    auto& v = s_checkDisk;
+    if (v.state < 0)
+    {
+        const uint32_t f = GameAddr(GA::DVDCheckDisk);
+        v.state = f && !NoNative() && Matches(f, kCheckDisk, std::size(kCheckDisk));
+        if (v.state)
+        {
+            v.f = f;
+            v.fatal = Sda(ctx, f, 5);       // FatalErrorFlag
+            v.pausing = Sda(ctx, f, 10);    // PausingFlag
+            v.executing = Sda(ctx, f, 15);  // executing
+            v.dummy = LisAddi(f, 20, 21);   // DummyCommandBlock
+            v.table = LisAddi(f, 30, 31);   // the switch's jump table
+            v.waiting = Sda(ctx, f, 49);    // (a cover check's other condition: a flag of the library's)
+        }
+        LOG_INFO("native DVD: DVDCheckDisk {}", v.state ? "natively" : "stays the game's");
+    }
+    if (!v.state)
+    {
+        PPC_ORIGINAL(DVDCheckDisk);
+        return;
+    }
+    int32_t state;
+    if (Read32(v.fatal)) state = -1;
+    else if (Read32(v.pausing)) state = 8;
+    else
+    {
+        const uint32_t cmd = Read32(v.executing);
+        state = (cmd == 0 || cmd == v.dummy) ? 0 : (int32_t)Read32(cmd + 12);
+    }
+    const uint32_t idx = (uint32_t)(state + 1);
+    const uint32_t target = idx <= 12 ? Read32(v.table + 4 * idx) : 0;
+    if (target == v.f + 4 * 36)
+        ctx.r[3] = 1;
+    else if (target == v.f + 4 * 38)
+        ctx.r[3] = 0;
+    else if (target == v.f + 4 * 40)
+    {
+        const uint32_t cover = DI_Read32(0x04);
+        ctx.r[3] = ((cover >> 2) & 1) || (cover & 1) ? 0 : Read32(v.waiting) ? 0 : 1;
+    }
+    else
+        PPC_ORIGINAL(DVDCheckDisk);   // (a state the table doesn't send to one of those: the game's code)
+}

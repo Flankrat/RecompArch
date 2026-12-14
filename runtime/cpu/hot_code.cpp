@@ -53,7 +53,8 @@ std::condition_variable s_changed;                 // a job was added, or one en
 std::unordered_map<std::string, Entry> s_entries;  // by Key()
 std::deque<Job> s_jobs;
 std::string Key(uint32_t addr, const std::string& module);   // (below)
-bool s_worker = false;
+int s_workers = 0;   // compile threads started
+int s_idle = 0;      // of them, waiting for a job
 
 #ifdef _WIN32
 constexpr const char* kExt = ".dll";
@@ -71,7 +72,8 @@ fs::path PieceDir(const GameInfo& game)
     return GameBuild_HotDir(game) / std::format("{:016x}", h);
 }
 
-// Compiles the pieces asked for, one at a time, with the build kit (tools/hot_entry.py)
+// Compiles the pieces asked for with the build kit (tools/hot_entry.py), one at a time per
+// thread (up to three threads, Find)
 void Worker()
 {
     for (;;)
@@ -79,7 +81,9 @@ void Worker()
         Job job;
         {
             std::unique_lock lk(s_lock);
+            s_idle++;
             s_changed.wait(lk, [] { return !s_jobs.empty(); });
+            s_idle--;
             job = s_jobs.front();
             s_jobs.pop_front();
         }
@@ -205,9 +209,13 @@ PPCFunc Find(uint32_t addr, const std::string& module, bool wait, const uint8_t*
                 f.write((const char*)image, imageSize);
             }
             s_jobs.push_back(job);
-            if (!s_worker)
+            // (a compile takes a few seconds and a game that loads its code finds dozens of
+            // places in its first minute (Rebel Strike 40 and more): several at a time, up to a
+            // quarter of the PC's threads, at most 3, so the game itself keeps its share)
+            static const int maxWorkers = std::clamp((int)std::thread::hardware_concurrency() / 4, 1, 3);
+            if (s_workers < maxWorkers && (int)s_jobs.size() > s_idle)
             {
-                s_worker = true;
+                s_workers++;
                 std::thread(Worker).detach();
             }
             LOG_INFO("game code: {}{:08x} has no way in yet: compiling it while {}", module.empty() ? "" : module + " ", addr,

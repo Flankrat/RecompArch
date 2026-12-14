@@ -365,6 +365,82 @@ PPC_OVERRIDE(GXClearMemMetric)
     ctx.r[3] = 0xCC004000;   // (what the game's code leaves in r0 and r3)
 }
 
+// void GXReadGPMetric(u32* cnt0, u32* cnt1): the GP's two selected performance counters, from the
+// CP's four counter registers (0x40-0x4E, each read as the others) and the selections GXSetGPMetric
+// keeps in __GXData (perf0, perf1: read from the code's own loads). cnt0: the clipping ratio
+// (counter 1 x 1000 / counter 0) for perf0 10, counter 0 for the others up to 34, else 0. cnt1:
+// what the code's jump table sends perf1 to (a sum of counters 2 and 3 or one of them, or 0),
+// told apart by the case's place in the function. Batman Begins every frame.
+namespace {
+const uint32_t kReadGPMetric[][2] = {
+    { 0x814D0000, 0xFFFF0000 }, { 0x390A0042, ~0u }, { 0xA0CA0042, ~0u }, { 0x38EA0040, ~0u }, { 0x7CC03378, ~0u },
+    { 0xA0A70000, ~0u }, { 0xA0C80000, ~0u }, { 0x7C060040, ~0u }, { 0x4082FFF0, ~0u }, { 0x54C0801E, ~0u },
+    { 0x7C062B78, ~0u }, { 0x392A0046, ~0u }, { 0xA0EA0046, ~0u }, { 0x390A0044, ~0u }, { 0x7CE03B78, ~0u },
+    { 0xA0A80000, ~0u }, { 0xA0E90000, ~0u }, { 0x7C070040, ~0u }, { 0x4082FFF0, ~0u }, { 0x54E0801E, ~0u },
+    { 0x7C072B78, ~0u }, { 0x396A004A, ~0u }, { 0xA10A004A, ~0u }, { 0x392A0048, ~0u }, { 0x7D004378, ~0u },
+    { 0xA0A90000, ~0u }, { 0xA10B0000, ~0u }, { 0x7C080040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5500801E, ~0u },
+    { 0x7C082B78, ~0u }, { 0x396A004E, ~0u }, { 0xA12A004E, ~0u }, { 0x394A004C, ~0u }, { 0x7D204B78, ~0u },
+    { 0xA0AA0000, ~0u }, { 0xA12B0000, ~0u }, { 0x7C090040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5520801E, ~0u },
+    { 0x7C092B78, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0x8005059C, ~0u }, { 0x2C00000A, ~0u }, { 0x41820024, ~0u },
+    { 0x40800010, ~0u }, { 0x2C000000, ~0u }, { 0x40800028, ~0u }, { 0x48000038, ~0u }, { 0x2C000023, ~0u },
+    { 0x41820024, ~0u }, { 0x4080002C, ~0u }, { 0x48000014, ~0u }, { 0x1C0703E8, ~0u }, { 0x7C003396, ~0u },
+    { 0x90030000, ~0u }, { 0x48000020, ~0u }, { 0x90C30000, ~0u }, { 0x48000018, ~0u }, { 0x38000000, ~0u },
+    { 0x90030000, ~0u }, { 0x4800000C, ~0u }, { 0x38000000, ~0u }, { 0x90030000, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x800305A0, ~0u }, { 0x28000016, ~0u }, { 0x41810090, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 },
+    { 0x5400103A, ~0u }, { 0x7C03002E, ~0u }, { 0x7C0903A6, ~0u }, { 0x4E800420, ~0u }, { 0x5520103A, ~0u },
+    { 0x90040000, ~0u }, { 0x4E800020, ~0u }, { 0x5520083C, ~0u }, { 0x7C080214, ~0u }, { 0x90040000, ~0u },
+    { 0x4E800020, ~0u }, { 0x1C680003, ~0u }, { 0x5520103A, ~0u }, { 0x7C030214, ~0u }, { 0x90040000, ~0u },
+    { 0x4E800020, ~0u }, { 0x1C680005, ~0u }, { 0x1C090006, ~0u }, { 0x7C030214, ~0u }, { 0x90040000, ~0u },
+    { 0x4E800020, ~0u }, { 0x1C680007, ~0u }, { 0x55201838, ~0u }, { 0x7C030214, ~0u }, { 0x90040000, ~0u },
+    { 0x4E800020, ~0u }, { 0x91240000, ~0u }, { 0x4E800020, ~0u }, { 0x91040000, ~0u }, { 0x4E800020, ~0u },
+    { 0x38000000, ~0u }, { 0x90040000, ~0u }, { 0x4E800020, ~0u }, { 0x38000000, ~0u }, { 0x90040000, ~0u },
+    { 0x4E800020, ~0u } };
+MetricFn s_gpMetric;
+int32_t s_gpGxData = 0;   // __GXData's small-data offset
+uint32_t s_gpPerf0 = 0, s_gpPerf1 = 0, s_gpTable = 0;
+}
+
+PPC_OVERRIDE(GXReadGPMetric)
+{
+    const uint32_t f = GameAddr(GA::GXReadGPMetric);
+    if (!MetricReady(s_gpMetric, ctx, f, kReadGPMetric, std::size(kReadGPMetric), 0, 0xCC000000, "GXReadGPMetric"))
+    {
+        PPC_ORIGINAL(GXReadGPMetric);
+        return;
+    }
+    if (!s_gpTable)
+    {
+        s_gpGxData = (int16_t)(Read32(f + 4 * 41) & 0xFFFF);   // lwz r5,__GXData(r13)
+        s_gpPerf0 = Read32(f + 4 * 42) & 0xFFFF;                // lwz r0,perf0(r5)
+        s_gpPerf1 = Read32(f + 4 * 65) & 0xFFFF;                // lwz r0,perf1(r3)
+        s_gpTable = (Read32(f + 4 * 68) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * 69) & 0xFFFF);
+    }
+    const uint32_t c0 = Counter(CP_Read16, 0x42, 0x40), c1 = Counter(CP_Read16, 0x46, 0x44);
+    const uint32_t c2 = Counter(CP_Read16, 0x4A, 0x48), c3 = Counter(CP_Read16, 0x4E, 0x4C);
+    const uint32_t gx = Read32((uint32_t)ctx.r[13] + s_gpGxData);
+    const int32_t perf0 = (int32_t)Read32(gx + s_gpPerf0);
+    // (divwu by 0 gives 0 here; the PowerPC's result is undefined)
+    const uint32_t v0 = perf0 == 10 ? (c0 ? c1 * 1000 / c0 : 0) : (perf0 >= 0 && perf0 < 35) ? c0 : 0;
+    Write32((uint32_t)ctx.r[3], v0);
+    const uint32_t perf1 = Read32(gx + s_gpPerf1);
+    uint32_t v1 = 0;
+    if (perf1 <= 22)
+    {
+        switch ((Read32(s_gpTable + 4 * perf1) - f) / 4)   // (the case's word in the function)
+        {
+        case 74: v1 = c3 * 4; break;
+        case 77: v1 = c2 + c3 * 2; break;
+        case 81: v1 = c2 * 3 + c3 * 4; break;
+        case 86: v1 = c2 * 5 + c3 * 6; break;
+        case 91: v1 = c2 * 7 + c3 * 8; break;
+        case 96: v1 = c3; break;
+        case 98: v1 = c2; break;
+        default: v1 = 0; break;   // (100: 0)
+        }
+    }
+    Write32((uint32_t)ctx.r[4], v1);
+}
+
 // ---- GXGetFifoPtrs(GXFifoObj* fifo, void** readPtr, void** writePtr): a FIFO's read and write
 // pointers, brought up to date first when it is the CPU's (its write pointer, from the PI) or
 // the GP's (its read pointer and read/write distance, from the CP), as the SDK does. Spider-Man

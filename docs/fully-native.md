@@ -109,7 +109,13 @@ games call every frame, natively the same way (named by their code, `tools/sdk_l
 `GXReadPixMetric`, `GXReadMemMetric`, `GXReadVCacheMetric` (each counter two registers, read
 high, low, high until the high half holds still) and `GXClearMemMetric`. Batman Begins' memory
 interface reads 2,188 a second to 0 and pixel engine 788 to 0, TimeSplitters Future Perfect's
-pixel engine 439 to 0.
+pixel engine 439 to 0. `GXReadGPMetric` (Batman Begins, every frame) reads the command
+processor's four counters and works out the two metrics the game set with `GXSetGPMetric`
+the way the SDK's own table does (its CP reads to 0).
+
+`DVDCheckDisk` (`runtime/hw/native_dvd.cpp`, 15 games): the drive's state the SDK way, and for
+the states where it looks at the lid, the DI cover register straight from the runtime's drive
+(Batman Begins' DI 87 accesses a second to 0).
 
 The memory card layer's EXI library, natively (`runtime/hw/native_exi.cpp`, Dec 14 2026):
 `__EXIProbe` (CARDProbe's slot check, which save screens call in a loop: Super Mario Sunshine
@@ -281,6 +287,24 @@ versions of one place; past that the place stays interpreted). Rebel Strike afte
 of compiling: 15,000 instructions interpreted in the third instead of 25.5 million; Rogue Leader
 0.8 million instead of 5.4 million after two, the rest compiling. Code a game generates or
 patches over and over (Project+'s code handler, a cheat) stays interpreted.
+
+Carried over rebuilds (Dec 14 2026, `tools/build_game_code.py` `carry_loaded_code`). Pieces sit
+in a folder named after the build's library stamp, so every rebuild of the game code used to
+start them over (Rebel Strike 14 million interpreted again in the first session after a
+rebuild). The game code build now takes the newest window image of every loaded-code piece from
+the older folders and compiles those pieces again into the new folder ahead of time, several at
+once; the first session after a rebuild runs none of that code interpreted (Rebel Strike 15.2
+million to 0, Rogue Leader 4.9 million to 0, the Ocarina multi pack 11.8 million to 6,000). The
+program also compiles pieces on up to three threads (a quarter of the cores) instead of one, so
+a burst of new code is done sooner.
+
+A jump through the link register (Dec 14 2026, `tools/recomp.py` `is_code_jump`). The Ocarina
+multi pack's loader for the next program (8130064C) wipes 4 MB of RAM, then jumps to the entry
+with `mtlr r31; blr`. Compiled as a return, the jump went back into wiped memory (illegal
+instruction 00000000 after the reset). A `blr` right after `mtlr` is now a jump into the game's
+code when the function has no `mflr` before it and a `sync; isync` comes before the `mtlr` with
+no call in between (the SDK's way of making sure freshly copied code is seen); a function's real
+return (`lwz r0; mtlr r0; blr`) does not look like that.
 
 ## 2. Audio: recompile the DSP's programs
 

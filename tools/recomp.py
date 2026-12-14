@@ -396,8 +396,38 @@ class FuncGen:
         except Exception:
             return False
         w = [x if x is not None else 0 for x in w]   # (before the start of a section: none)
-        return (w[5] == 0x7C0004AC and w[6] == 0x4C00012C and (w[7] & 0xFC1FFFFF) == 0x7C0803A6
-                and (w[7] >> 21) & 31 != 0)
+        if (w[5] == 0x7C0004AC and w[6] == 0x4C00012C and (w[7] & 0xFC1FFFFF) == 0x7C0803A6
+                and (w[7] >> 21) & 31 != 0):
+            return True
+        # The same with other code between the "sync; isync" and the "mtlr rN": the Ocarina of
+        # Time MultiPack disc's exec loader (8130064C, code the game loads itself) syncs, then
+        # clears 4 MB from its own load address with a dcbz/dcbf loop (itself, its stack and the
+        # whole loader included) and jumps to the new program with "mtlr r31; blr". Compiled as a
+        # return, that went back into the wiped loader's main loop, which called its next
+        # function, now zeros (an "illegal instruction 00000000" FATAL). So: in the function's
+        # last 24 words before the blr, an "mtlr rN" (N other than r0) right before it, no "mflr
+        # rN" (that would be a saved return address: the same loader's 813001CC is "mflr r31;
+        # bl; bl; mtlr r31; blr", a real return), and walking back from the mtlr an adjacent
+        # "sync; isync" before any call or return.
+        if (w[7] & 0xFC1FFFFF) != 0x7C0803A6 or (w[7] >> 21) & 31 == 0:
+            return False
+        n = (w[7] >> 21) & 31
+        lo = max(self.start, a - 4 * 24)
+        try:
+            words = [self.dol.read32(x) for x in range(lo, a, 4)]   # (oldest first; the mtlr last)
+        except Exception:
+            return False
+        if any(x is None for x in words):
+            return False
+        if any(x == (0x7C0802A6 | n << 21) for x in words):   # mflr rN
+            return False
+        for k in range(len(words) - 2, 0, -1):
+            x = words[k]
+            if (x >> 26 == 18 and x & 1) or x in (0x4E800021, 0x4E800421, 0x4E800020, 0x4E800420):
+                return False   # (a call or a return in between: rN may hold anything)
+            if words[k - 1] == 0x7C0004AC and x == 0x4C00012C:
+                return True
+        return False
 
     @staticmethod
     def task_switch_kind(w, word):
