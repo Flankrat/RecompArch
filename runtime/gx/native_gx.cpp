@@ -838,9 +838,13 @@ uint32_t LisAddi(uint32_t hi, uint32_t lo) { return (Code32(hi) << 16) + (uint32
 void ScanSaveFifo(uint32_t f)
 {
     s_save.scanned = true;
+    // (the later Wii SDK, Xenoblade, Kirby's Epic Yarn, Angry Birds Trilogy...: words 14-15, the
+    // CPU object's wrap flag and write pointer stored, in the other order: either is taken)
+    const bool swapped = Code32(f + 4 * 14) == 0x90A40018 && Code32(f + 4 * 15) == 0x98040020;
     for (uint32_t i = 0; i < std::size(kSaveFifoWii); i++)
     {
         uint32_t w = Code32(f + 4 * i), want = kSaveFifoWii[i];
+        if (swapped && (i == 14 || i == 15)) want = kSaveFifoWii[29 - i];
         bool abs = false;
         for (uint32_t k : kSaveFifoAbs) abs |= k == i;
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;

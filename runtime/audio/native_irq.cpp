@@ -542,14 +542,35 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
             for (size_t w : { 6, 25, 45 }) r13Shape[w] = (r13Shape[w] & ~0x001F0000u) | (13u << 16);   // (lwz r3,__GXData)
             laterR13 = SameCode2(handler, r13Shape, std::size(r13Shape));
         }
-        const bool later = laterR2 || laterR13;
-        if (SameCode2(handler, kCPHandlerWii, std::size(kCPHandlerWii)))
+        // (the 2002 build: the later code with the older breakpoint part, "addi r5,r3,8 ... rlwinm
+        // r0,r4,0,27,25; stw r0,0(r5)" for "li r0,0; rlwimi r4,r0,5,26,26; stw r4,8(r3)", the same
+        // cpEnable with the breakpoint interrupt off; one word more before it and one fewer in it,
+        // so every variable and call is where the later build has it: Batman: Dark Tomorrow, the
+        // Ocarina of Time MultiPack disc)
+        bool later2002 = false;
+        if (!laterR2 && !laterR13)
+        {
+            static const uint32_t kBp2002[] = { 0x38A30008, 0x5480DFFF, 0x4182005C, 0x8003000C,
+                                                0x5400E7FF, 0x41820050, 0x548006F2, 0x90050000 };   // (words 47-54)
+            uint32_t shape[std::size(kCPHandler)];
+            std::copy(std::begin(kCPHandler), std::end(kCPHandler), shape);
+            std::copy(std::begin(kBp2002), std::end(kBp2002), shape + 47);
+            later2002 = SameCode2(handler, shape, std::size(shape));
+        }
+        const bool later = laterR2 || laterR13 || later2002;
+        // (the later Wii SDK's, Xenoblade, Kirby's Epic Yarn, Skyward Sword, Angry Birds Trilogy:
+        // words 19 and 20 in the other order, "stw r0,GXOverflowSuspendInProgress" first)
+        uint32_t wiiSwapped[std::size(kCPHandlerWii)];
+        std::copy(std::begin(kCPHandlerWii), std::end(kCPHandlerWii), wiiSwapped);
+        std::swap(wiiSwapped[19], wiiSwapped[20]);
+        const bool wiiLater = SameCode2(handler, wiiSwapped, std::size(wiiSwapped));
+        if (wiiLater || SameCode2(handler, kCPHandlerWii, std::size(kCPHandlerWii)))
         {
             v.gxBase = 2;
             v.gxData = sda(4);
             v.thread = sda(16);
             v.resume = BlTarget(handler + 4 * 17);
-            v.suspending = sda(20);
+            v.suspending = sda(wiiLater ? 19 : 20);
             v.overflows = sda(38);
             v.suspend = BlTarget(handler + 4 * 57);
             v.bpCallback = sda(68);
@@ -560,7 +581,7 @@ const CpHandler* KnownCpHandler(int interrupt, uint32_t handler)
         else if (later || SameCode2(handler, kCPHandlerOld, std::size(kCPHandlerOld)))
         {
             const uint32_t k = later ? 0 : 1, kb = later ? 0 : 2;   // (the older build's words one / two on)
-            v.gxBase = laterR2 ? 2 : 13;
+            v.gxBase = laterR2 || later2002 ? 2 : 13;
             v.gxData = sda(6);
             v.thread = sda(15 + k);
             v.resume = BlTarget(handler + 4 * (16 + k));
