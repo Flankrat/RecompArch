@@ -24,6 +24,7 @@
 #include "../log.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <iterator>
 #include <mutex>
 
@@ -1170,6 +1171,365 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
     }
 }
 
+// ---- GXRedirectWriteGatherPipe(void* ptr) / GXRestoreWriteGatherPipe(void), the GameCube SDK's
+// (GXFifo.c): the CPU's writes to the command port sent to a buffer in RAM instead of the FIFO,
+// and back. Redirect: GXFlush; WPAR set to the command port (which resets the gather pipe:
+// cpu.cpp mtspr 921, gx_fifo.cpp GX_ResetGatherPipe); if the CPU and GP FIFOs are linked,
+// unlinked (CP control bit 4 off, then the watermark interrupts, bits 2 and 3); the CPU FIFO
+// object's write pointer from the PI (0x14, its wrap bit off); then the PI's FIFO base 0, end
+// 0x04000000 and write pointer = the buffer (0x0C, 0x10, 0x14); returns 0xCC008000. Restore: 31
+// zero bytes into the pipe (they finish the buffer's last burst; what is left over is dropped by
+// the WPAR write right after, as on the hardware: gx_fifo.cpp GX_ResetGatherPipe says why that
+// matters to Batman Begins); WPAR again; the PI's three FIFO registers back from the CPU FIFO
+// object; if linked, __GXWriteFifoIntReset(1, 1), __GXWriteFifoIntEnable(1, 0), __GXFifoLink(1).
+// Batman Begins skins its characters through them every frame (some 190 command processor and
+// 240 PI register writes a second through its code). One build, checked word for word (Batman
+// Begins, Call of Duty 2; tools/sdk_libs.py EXACT names them). Their small-data words are read
+// from the code: Redirect's CPGPLinked (word 17), __GXData (20), __cpReg (26, again at 35),
+// __piReg (37, again at 47, 50, 52), CPUFifo (39), its GXFlush (the bl at word 10); Restore's
+// CPUFifo (48, again at 54, 59), __piReg (50, again at 55, 60), CPGPLinked (66), __GXData (69),
+// __cpReg (78, again at 88, 93). The helpers they call (OSDisableInterrupts, PPCMfwpar's wait
+// for the pipe to empty, PPCSync) have nothing to do here: native code isn't interrupted, and our
+// pipe never reports bytes still on their way (WPAR bit 0).
+namespace {
+constexpr uint32_t kBl = 0xFC000003;   // (any bl: its offset differs by game)
+const uint32_t kRedirectGP[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE0, ~0u }, { 0x93E1001C, ~0u }, { 0x3BE00000, ~0u },
+    { 0x93C10018, ~0u }, { 0x93A10014, ~0u }, { 0x3BA30000, ~0u }, { 0x48000001, kBl }, { 0x7C7E1B78, ~0u },
+    { 0x48000001, kBl }, { 0x48000001, kBl }, { 0x546007FF, ~0u }, { 0x4082FFF8, ~0u }, { 0x3C600C01, ~0u },
+    { 0x38638000, ~0u }, { 0x48000001, kBl }, { 0x880D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820048, ~0u },
+    { 0x80AD0000, 0xFFFF0000 }, { 0x38800000, ~0u }, { 0x80050008, ~0u }, { 0x508026F6, ~0u }, { 0x90050008, ~0u },
+    { 0x80050008, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u }, { 0x80050008, ~0u }, { 0x5080177A, ~0u },
+    { 0x90050008, ~0u }, { 0x80050008, ~0u }, { 0x50801F38, ~0u }, { 0x90050008, ~0u }, { 0x80050008, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x53BF01B4, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x38BF0000, ~0u }, { 0x80840014, ~0u }, { 0x54840188, ~0u }, { 0x3C048000, ~0u }, { 0x90030018, ~0u },
+    { 0x38800000, ~0u }, { 0x3C000400, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x5085D14A, ~0u }, { 0x9083000C, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x90030010, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x90A30014, ~0u }, { 0x48000001, kBl },
+    { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0x3C60CC01, ~0u }, { 0x80010024, ~0u }, { 0x83E1001C, ~0u },
+    { 0x38638000, ~0u }, { 0x83C10018, ~0u }, { 0x83A10014, ~0u }, { 0x38210020, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x4E800020, ~0u } };
+const uint32_t kRestoreGP[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u }, { 0x3BE00000, ~0u },
+    { 0x93C10010, ~0u }, { 0x48000001, kBl }, { 0x3CA0CC01, ~0u }, { 0x38800000, ~0u }, { 0x98858000, ~0u },
+    { 0x38C00018, ~0u }, { 0x2006001F, ~0u }, { 0x98858000, ~0u }, { 0x2806001F, ~0u }, { 0x7C0903A6, ~0u },
+    { 0x7C7E1B78, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u },
+    { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u },
+    { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u },
+    { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u },
+    { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x98858000, ~0u }, { 0x4080000C, ~0u }, { 0x98858000, ~0u },
+    { 0x4200FFFC, ~0u }, { 0x48000001, kBl }, { 0x48000001, kBl }, { 0x546007FF, ~0u }, { 0x4082FFF8, ~0u },
+    { 0x3C600C01, ~0u }, { 0x38638000, ~0u }, { 0x48000001, kBl }, { 0x808D0000, 0xFFFF0000 }, { 0x38C00000, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x80040000, ~0u }, { 0x540000BE, ~0u }, { 0x9003000C, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x806D0000, 0xFFFF0000 }, { 0x80040004, ~0u }, { 0x540000BE, ~0u }, { 0x90030010, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x806D0000, 0xFFFF0000 }, { 0x80040018, ~0u }, { 0x501F01B4, ~0u }, { 0x381F0000, ~0u }, { 0x50C0D14A, ~0u },
+    { 0x90030014, ~0u }, { 0x880D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x4182006C, ~0u }, { 0x80AD0000, 0xFFFF0000 },
+    { 0x38800001, ~0u }, { 0x80050010, ~0u }, { 0x508007FE, ~0u }, { 0x90050010, ~0u }, { 0x80050010, ~0u },
+    { 0x50800FBC, ~0u }, { 0x90050010, ~0u }, { 0x80050010, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030004, ~0u },
+    { 0x80050008, ~0u }, { 0x5080177A, ~0u }, { 0x90050008, ~0u }, { 0x80050008, ~0u }, { 0x50C01F38, ~0u },
+    { 0x90050008, ~0u }, { 0x80050008, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u }, { 0x80050008, ~0u },
+    { 0x508026F6, ~0u }, { 0x90050008, ~0u }, { 0x80050008, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u },
+    { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0x8001001C, ~0u }, { 0x83E10014, ~0u },
+    { 0x83C10010, ~0u }, { 0x38210018, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+static_assert(std::size(kRedirectGP) == 66 && std::size(kRestoreGP) == 104);
+
+// What the two keep in small data (offsets from r13), read from their code
+struct GatherPipeVars
+{
+    bool scanned = false, ok = false;
+    int32_t linked = 0, gxData = 0, cpReg = 0, piReg = 0, cpuFifo = 0;
+    uint32_t flush = 0;   // Redirect's GXFlush
+};
+GatherPipeVars s_redirect, s_restore;
+
+// Whether the code at f is the table's, word for word ({ word, mask })
+template <size_t N> bool SameWords(uint32_t f, const uint32_t (&t)[N][2])
+{
+    for (size_t i = 0; i < N; i++)
+        if ((Code32(f + 4 * (uint32_t)i) & t[i][1]) != t[i][0]) return false;
+    return true;
+}
+
+// Whether every listed word of f has the same small-data offset as the first
+bool SameSda(uint32_t f, std::initializer_list<uint32_t> words)
+{
+    const int16_t d = Sda(f + 4 * *words.begin());
+    for (uint32_t i : words)
+        if (Sda(f + 4 * i) != d) return false;
+    return true;
+}
+
+void ScanRedirectGP(uint32_t f)
+{
+    s_redirect.scanned = true;
+    s_redirect.ok = SameWords(f, kRedirectGP) && SameSda(f, { 26, 35 }) && SameSda(f, { 37, 47, 50, 52 });
+    if (s_redirect.ok)
+    {
+        s_redirect.linked = Sda(f + 4 * 17);
+        s_redirect.gxData = Sda(f + 4 * 20);
+        s_redirect.cpReg = Sda(f + 4 * 26);
+        s_redirect.piReg = Sda(f + 4 * 37);
+        s_redirect.cpuFifo = Sda(f + 4 * 39);
+        s_redirect.flush = BranchTarget(f + 4 * 10);
+    }
+    LOG_INFO("native GX: GXRedirectWriteGatherPipe {}", s_redirect.ok ? "natively" : "stays the game's (not the GameCube SDK's)");
+}
+
+void ScanRestoreGP(uint32_t f)
+{
+    s_restore.scanned = true;
+    s_restore.ok = SameWords(f, kRestoreGP) && SameSda(f, { 48, 54, 59 }) && SameSda(f, { 50, 55, 60 }) &&
+                   SameSda(f, { 78, 88, 93 });
+    if (s_restore.ok)
+    {
+        s_restore.cpuFifo = Sda(f + 4 * 48);
+        s_restore.piReg = Sda(f + 4 * 50);
+        s_restore.linked = Sda(f + 4 * 66);
+        s_restore.gxData = Sda(f + 4 * 69);
+        s_restore.cpReg = Sda(f + 4 * 78);
+    }
+    LOG_INFO("native GX: GXRestoreWriteGatherPipe {}", s_restore.ok ? "natively" : "stays the game's (not the GameCube SDK's)");
+}
+
+// Whether the register bases are as GXInit set them (__cpReg 0xCC000000, __piReg 0xCC003000) and
+// the CPU FIFO object is reached without the MMU: else the game's own code runs
+bool GatherPipeVarsHold(PPCContext& ctx, const GatherPipeVars& v)
+{
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    return Read32(r13 + v.cpReg) == 0xCC000000 && Read32(r13 + v.piReg) == 0xCC003000 && Direct(Read32(r13 + v.cpuFifo));
+}
+} // namespace
+
+PPC_OVERRIDE(GXRedirectWriteGatherPipe)
+{
+    if (!s_redirect.scanned) ScanRedirectGP(GameAddr(GA::GXRedirectWriteGatherPipe));
+    if (!s_redirect.ok || !GatherPipeVarsHold(ctx, s_redirect))
+    {
+        PPC_ORIGINAL(GXRedirectWriteGatherPipe);
+        return;
+    }
+    const uint32_t ptr = (uint32_t)ctx.r[3];
+    // GXFlush (the game's: the dirty state sent, the pipe padded to a whole burst)
+    const uint32_t lr = ctx.lr;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, s_redirect.flush);
+    ctx.lr = lr;
+    ppc_mtspr(ctx, base, 921, 0x0C008000);   // (PPCMtwpar: the gather pipe reset)
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    if (Read8(r13 + s_redirect.linked))
+    {
+        // (__GXFifoLink(0), then __GXWriteFifoIntEnable(0, 0), with __GXData->cpEnable kept)
+        const uint32_t gd = Read32(r13 + s_redirect.gxData);
+        uint32_t en = Read32(gd + 8) & ~0x10u;
+        Write32(gd + 8, en);
+        CP_Write16(0x02, (uint16_t)en);
+        en &= ~0x0Cu;
+        Write32(gd + 8, en);
+        CP_Write16(0x02, (uint16_t)en);
+    }
+    // CPUFifo->wrPtr (+0x18) from the PI's write pointer, its wrap bit off
+    Write32(Read32(r13 + s_redirect.cpuFifo) + 0x18, (PI_Read32(0x14) & ~0x04000000u) + 0x80000000u);
+    PI_Write32(0x0C, 0);                        // (base)
+    PI_Write32(0x10, 0x04000000);               // (end: all of memory)
+    PI_Write32(0x14, ptr & 0x03FFFFE0u);        // (write pointer: the buffer, its wrap bit clear)
+    ctx.r[3] = 0xCC008000;                      // (the command port, where the game now writes)
+}
+
+PPC_OVERRIDE(GXRestoreWriteGatherPipe)
+{
+    if (!s_restore.scanned) ScanRestoreGP(GameAddr(GA::GXRestoreWriteGatherPipe));
+    if (!s_restore.ok || !GatherPipeVarsHold(ctx, s_restore))
+    {
+        PPC_ORIGINAL(GXRestoreWriteGatherPipe);
+        return;
+    }
+    // 31 zero bytes into the pipe, after what the game has staged (GX_PipeTake), as its stb's would
+    static const uint8_t kZeros[31] = {};
+    GX_PipeTake();
+    GPFifo_WriteBytes(kZeros, sizeof kZeros);
+    ppc_mtspr(ctx, base, 921, 0x0C008000);   // (PPCMtwpar: what is left of them dropped)
+    // the PI's FIFO registers from the CPU's FIFO object: +0 base, +4 end, +0x18 write pointer
+    const uint32_t r13 = (uint32_t)ctx.r[13], fifo = Read32(r13 + s_restore.cpuFifo);
+    PI_Write32(0x0C, Read32(fifo) & 0x3FFFFFFF);
+    PI_Write32(0x10, Read32(fifo + 4) & 0x3FFFFFFF);
+    PI_Write32(0x14, Read32(fifo + 0x18) & 0x03FFFFE0u);   // (its wrap bit clear)
+    if (Read8(r13 + s_restore.linked))
+    {
+        const uint32_t gd = Read32(r13 + s_restore.gxData);
+        const uint32_t clr = Read32(gd + 16) | 3u;   // (__GXWriteFifoIntReset(1, 1): CP 0x04)
+        Write32(gd + 16, clr);
+        CP_Write16(0x04, (uint16_t)clr);
+        uint32_t en = (Read32(gd + 8) & ~0x0Cu) | 0x04u;   // (__GXWriteFifoIntEnable(1, 0))
+        Write32(gd + 8, en);
+        CP_Write16(0x02, (uint16_t)en);
+        en |= 0x10u;                                        // (__GXFifoLink(1))
+        Write32(gd + 8, en);
+        CP_Write16(0x02, (uint16_t)en);
+    }
+}
+
+// ---- The GX library's pixel engine pokes (GXPixel.c: GXPokeAlphaMode, GXPokeAlphaRead,
+// GXPokeAlphaUpdate, GXPokeBlendMode, GXPokeColorUpdate, GXPokeDstAlpha, GXPokeDither,
+// GXPokeZMode): the PE's EFB access registers (0x00 Z mode, 0x02 alpha/blend config, 0x04
+// destination alpha, 0x06 alpha mode, 0x08 alpha read), which say how the CPU's EFB pokes are
+// tested and blended. The Zelda Ocarina multi pack's emulator (zlj_f) sets all of them every
+// frame (some 320 PE register accesses a second through its code). The first GameCube SDK's
+// build (shape 0 of tools/fn_shapes.py: 14 games, the Zelda pack's three programs among them),
+// checked word for word with __peReg's small-data offset masked; done natively only while that
+// word holds the PE's register base (0xCC001000), as GXInit sets it. Each computes the
+// register's value as the game's instructions do (the rlwinm masks below, with what bits the
+// game's code would let through: the arguments aren't masked to their fields), from the
+// register itself for the read-modify-write ones (0x02).
+namespace {
+const uint32_t kPokeAlphaMode[][2] = { { 0x80AD0000, 0xFFFF0000 }, { 0x5480063E, ~0u }, { 0x5060402E, ~0u }, { 0xB0050006, ~0u },
+                                       { 0x4E800020, ~0u } };
+const uint32_t kPokeAlphaRead[][2] = { { 0x546007B8, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x60000004, ~0u }, { 0xB0030008, ~0u },
+                                       { 0x4E800020, ~0u } };
+const uint32_t kPokeAlphaUpdate[][2] = { { 0x808D0000, 0xFFFF0000 }, { 0x54602536, ~0u }, { 0xA4640002, ~0u }, { 0x54630734, ~0u },
+                                         { 0x7C600378, ~0u }, { 0xB0040000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPokeBlendMode[][2] = {
+    { 0x80ED0000, 0xFFFF0000 }, { 0x2C030001, ~0u }, { 0x39200001, ~0u }, { 0x39470002, ~0u }, { 0xA0E70002, ~0u },
+    { 0x41820010, ~0u }, { 0x2C030003, ~0u }, { 0x41820008, ~0u }, { 0x39200000, ~0u }, { 0x54E8003C, ~0u },
+    { 0x20030003, ~0u }, { 0x7C070034, ~0u }, { 0x20030002, ~0u }, { 0x7D084B78, ~0u }, { 0x7C000034, ~0u },
+    { 0x55080566, ~0u }, { 0x54E33028, ~0u }, { 0x7D031B78, ~0u }, { 0x546307FA, ~0u }, { 0x5400E13C, ~0u },
+    { 0x7C600378, ~0u }, { 0x5403051E, ~0u }, { 0x54C06026, ~0u }, { 0x7C600378, ~0u }, { 0x54030628, ~0u },
+    { 0x5480402E, ~0u }, { 0x7C600378, ~0u }, { 0x540306EE, ~0u }, { 0x54A02834, ~0u }, { 0x7C600378, ~0u },
+    { 0x5400023E, ~0u }, { 0x64004100, ~0u }, { 0xB00A0000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPokeColorUpdate[][2] = { { 0x808D0000, 0xFFFF0000 }, { 0x54601D78, ~0u }, { 0xA4640002, ~0u }, { 0x54630776, ~0u },
+                                         { 0x7C600378, ~0u }, { 0xB0040000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPokeDstAlpha[][2] = { { 0x80AD0000, 0xFFFF0000 }, { 0x5460442E, ~0u }, { 0x5080063E, ~0u }, { 0xB0050004, ~0u },
+                                      { 0x4E800020, ~0u } };
+const uint32_t kPokeDither[][2] = { { 0x808D0000, 0xFFFF0000 }, { 0x546015BA, ~0u }, { 0xA4640002, ~0u }, { 0x546307B8, ~0u },
+                                    { 0x7C600378, ~0u }, { 0xB0040000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPokeZMode[][2] = { { 0x5460063E, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x540607F6, ~0u }, { 0x5480083C, ~0u },
+                                   { 0x7CC00378, ~0u }, { 0x54040734, ~0u }, { 0x54A02536, ~0u }, { 0x7C800378, ~0u },
+                                   { 0xB0030000, ~0u }, { 0x4E800020, ~0u } };
+
+// One poke function: whether it is the SDK's code (-1 not checked yet) and __peReg's offset
+struct PokeFn
+{
+    int state = -1;
+    int32_t peReg = 0;
+};
+PokeFn s_pokeAlphaMode, s_pokeAlphaRead, s_pokeAlphaUpdate, s_pokeBlendMode, s_pokeColorUpdate, s_pokeDstAlpha,
+    s_pokeDither, s_pokeZMode;
+
+// Whether the poke can be done natively: the game's function is the table's (checked once; regWord:
+// the word that loads __peReg) and __peReg holds the PE's base now
+template <size_t N>
+bool PokeNative(PPCContext& ctx, PokeFn& p, uint32_t f, const uint32_t (&t)[N][2], uint32_t regWord, const char* name)
+{
+    if (p.state < 0)
+    {
+        p.state = SameWords(f, t) ? 1 : 0;
+        p.peReg = Sda(f + 4 * regWord);
+        LOG_INFO("native GX: {} {}", name, p.state ? "natively" : "stays the game's (not the first GameCube SDK's)");
+    }
+    return p.state && Read32((uint32_t)ctx.r[13] + p.peReg) == 0xCC001000;
+}
+uint32_t Arg(PPCContext& ctx, int i) { return (uint32_t)ctx.r[3 + i]; }
+} // namespace
+
+// void GXPokeAlphaMode(GXCompare func, u8 threshold): PE 0x06 = func << 8 | threshold
+PPC_OVERRIDE(GXPokeAlphaMode)
+{
+    if (!PokeNative(ctx, s_pokeAlphaMode, GameAddr(GA::GXPokeAlphaMode), kPokeAlphaMode, 0, "GXPokeAlphaMode"))
+    {
+        PPC_ORIGINAL(GXPokeAlphaMode);
+        return;
+    }
+    PE_Write16(0x06, (uint16_t)(((Arg(ctx, 0) << 8) & 0xFFFFFF00u) | (Arg(ctx, 1) & 0xFF)));
+}
+
+// void GXPokeAlphaRead(GXAlphaReadMode mode): PE 0x08 = mode, bit 2 set
+PPC_OVERRIDE(GXPokeAlphaRead)
+{
+    if (!PokeNative(ctx, s_pokeAlphaRead, GameAddr(GA::GXPokeAlphaRead), kPokeAlphaRead, 1, "GXPokeAlphaRead"))
+    {
+        PPC_ORIGINAL(GXPokeAlphaRead);
+        return;
+    }
+    PE_Write16(0x08, (uint16_t)((Arg(ctx, 0) & ~4u) | 4u));
+}
+
+// void GXPokeAlphaUpdate(GXBool update): PE 0x02 bit 4
+PPC_OVERRIDE(GXPokeAlphaUpdate)
+{
+    if (!PokeNative(ctx, s_pokeAlphaUpdate, GameAddr(GA::GXPokeAlphaUpdate), kPokeAlphaUpdate, 0, "GXPokeAlphaUpdate"))
+    {
+        PPC_ORIGINAL(GXPokeAlphaUpdate);
+        return;
+    }
+    PE_Write16(0x02, (uint16_t)((PE_Read16(0x02) & ~0x10u) | ((Arg(ctx, 0) << 4) & 0xFF0u)));
+}
+
+// void GXPokeColorUpdate(GXBool update): PE 0x02 bit 3
+PPC_OVERRIDE(GXPokeColorUpdate)
+{
+    if (!PokeNative(ctx, s_pokeColorUpdate, GameAddr(GA::GXPokeColorUpdate), kPokeColorUpdate, 0, "GXPokeColorUpdate"))
+    {
+        PPC_ORIGINAL(GXPokeColorUpdate);
+        return;
+    }
+    PE_Write16(0x02, (uint16_t)((PE_Read16(0x02) & ~0x08u) | ((Arg(ctx, 0) << 3) & 0x7F8u)));
+}
+
+// void GXPokeDither(GXBool dither): PE 0x02 bit 2
+PPC_OVERRIDE(GXPokeDither)
+{
+    if (!PokeNative(ctx, s_pokeDither, GameAddr(GA::GXPokeDither), kPokeDither, 0, "GXPokeDither"))
+    {
+        PPC_ORIGINAL(GXPokeDither);
+        return;
+    }
+    PE_Write16(0x02, (uint16_t)((PE_Read16(0x02) & ~0x04u) | ((Arg(ctx, 0) << 2) & 0x3FCu)));
+}
+
+// void GXPokeBlendMode(GXBlendMode type, GXBlendFactor src, GXBlendFactor dst, GXLogicOp op): PE 0x02's
+// blend enable (bit 0: blend or subtract), logic op enable (bit 1), subtract (bit 11), op (12-15),
+// source factor (8-10), destination factor (5-7), in the game's order
+PPC_OVERRIDE(GXPokeBlendMode)
+{
+    if (!PokeNative(ctx, s_pokeBlendMode, GameAddr(GA::GXPokeBlendMode), kPokeBlendMode, 0, "GXPokeBlendMode"))
+    {
+        PPC_ORIGINAL(GXPokeBlendMode);
+        return;
+    }
+    const uint32_t type = Arg(ctx, 0), src = Arg(ctx, 1), dst = Arg(ctx, 2), op = Arg(ctx, 3);
+    uint32_t v = PE_Read16(0x02);
+    v = (v & ~1u) | (type == 1 || type == 3 ? 1u : 0u);
+    v = (v & ~0x800u) | (type == 3 ? 0x800u : 0u);
+    v = (v & ~0x002u) | (type == 2 ? 0x002u : 0u);
+    v = (v & ~0xF000u) | (op << 12);
+    v = (v & ~0x700u) | (src << 8);
+    v = (v & ~0x0E0u) | (dst << 5);
+    PE_Write16(0x02, (uint16_t)v);   // (the game's code also sets the BP register ID 0x41 above: not in the halfword)
+}
+
+// void GXPokeDstAlpha(GXBool enable, u8 alpha): PE 0x04 = enable << 8 | alpha
+PPC_OVERRIDE(GXPokeDstAlpha)
+{
+    if (!PokeNative(ctx, s_pokeDstAlpha, GameAddr(GA::GXPokeDstAlpha), kPokeDstAlpha, 0, "GXPokeDstAlpha"))
+    {
+        PPC_ORIGINAL(GXPokeDstAlpha);
+        return;
+    }
+    PE_Write16(0x04, (uint16_t)(((Arg(ctx, 0) << 8) & 0xFF00u) | (Arg(ctx, 1) & 0xFF)));
+}
+
+// void GXPokeZMode(GXBool compare, GXCompare func, GXBool update): PE 0x00 = compare (bit 0),
+// func (1-3), update (4)
+PPC_OVERRIDE(GXPokeZMode)
+{
+    if (!PokeNative(ctx, s_pokeZMode, GameAddr(GA::GXPokeZMode), kPokeZMode, 1, "GXPokeZMode"))
+    {
+        PPC_ORIGINAL(GXPokeZMode);
+        return;
+    }
+    uint32_t v = ((Arg(ctx, 0) & 0xFF) & ~0x0Eu) | ((Arg(ctx, 1) << 1) & ~1u);
+    v = (v & ~0x10u) | ((Arg(ctx, 2) << 4) & 0xFF0u);
+    PE_Write16(0x00, (uint16_t)v);
+}
+
 // Another program in main.dol's place (game_addrs.h): its GX functions are checked again (the
 // GPU timing state stays: it is about the GPU, not the game's code)
 ON_PROGRAM_SWITCH(NativeGxProgramSwitched)
@@ -1193,4 +1553,9 @@ ON_PROGRAM_SWITCH(NativeGxFifoProgramSwitched)
     s_save = decltype(s_save){};
     s_saveGp = decltype(s_saveGp){};
     s_saveCpu = decltype(s_saveCpu){};
+    s_redirect = s_restore = GatherPipeVars{};
+    // (the pixel engine pokes: checked again at the new program's addresses)
+    for (PokeFn* p : { &s_pokeAlphaMode, &s_pokeAlphaRead, &s_pokeAlphaUpdate, &s_pokeBlendMode, &s_pokeColorUpdate,
+                       &s_pokeDstAlpha, &s_pokeDither, &s_pokeZMode })
+        *p = PokeFn{};
 }
