@@ -212,6 +212,11 @@ def library_of(name):
     library (U8 archives: ARCOpen, ARCGetStartAddrInMem) only shares AR's prefix: no layer's."""
     if name.startswith('ARC'):
         return None
+    # (a static function without its library's prefix counts as its library's: LAYER_STATICS.
+    # Else between_named's run of a library breaks at it: Enter the Matrix's EXIInit, between
+    # TCIntrruptHandler and EXILock, and its cbForStateMotorStopped, before stateBusy, were taken
+    # for the game's code writing the EXI's and the DI's registers, and blocked both layers)
+    name = LAYER_STATICS.get(name, name)
     for i, (_, prefixes, _) in enumerate(LAYERS):
         if name.startswith(prefixes):
             return i
