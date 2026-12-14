@@ -1530,10 +1530,130 @@ PPC_OVERRIDE(GXPokeZMode)
     PE_Write16(0x00, (uint16_t)v);
 }
 
+// ---- The CPU's accesses of the embedded frame buffer: GXPokeARGB(u16 x, u16 y, u32 color),
+// GXPokeZ(u16 x, u16 y, u32 z), GXPeekARGB(u16 x, u16 y, u32* color), GXPeekZ(u16 x, u16 y,
+// u32* z). Each builds the EFB address from x and y (0xC8000000 | x << 2 | y << 12, plus
+// 0x400000 for depth) and makes one load or store there, which went through the hardware
+// register dispatch (hw/mmio.cpp) and counted as "hw EFB" in the native report. 4x4 Evolution 2
+// blacks its "Licensed by Nintendo" screen with GXPokeARGB pixel by pixel every frame of it: x
+// 0-511, y 0-447 (640 x 0.8, 480 x 0.9333), 229,376 calls a frame (fn_80135DD4), 58 million in
+// a boot. Natively the same address goes straight to the renderer's EFB access (gx/renderer.cpp
+// EFB_Write32 / EFB_Read32, which gather the pokes and draw them in one go, as Dolphin's
+// FramebufferManager::PokeEFB batches them). Their code is the same in every GameCube build of
+// the hub (tools/sdk_libs.py EXACT), checked word for word here; another function by that name
+// stays the game's.
+namespace {
+const uint32_t kPeekARGB[][2] = {
+    { 0x546013BA, ~0u }, { 0x6400C800, ~0u }, { 0x54030512, ~0u }, { 0x54806126, ~0u }, { 0x7C600378, ~0u },
+    { 0x5403028E, ~0u }, { 0x80030000, ~0u }, { 0x90050000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPokeARGB[][2] = {
+    { 0x546013BA, ~0u }, { 0x6400C800, ~0u }, { 0x54030512, ~0u }, { 0x54806126, ~0u }, { 0x7C600378, ~0u },
+    { 0x5403028E, ~0u }, { 0x90A30000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPeekZ[][2] = {
+    { 0x546013BA, ~0u }, { 0x6400C800, ~0u }, { 0x54030512, ~0u }, { 0x54806126, ~0u }, { 0x7C600378, ~0u },
+    { 0x5400028E, ~0u }, { 0x64030040, ~0u }, { 0x80030000, ~0u }, { 0x90050000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kPokeZ[][2] = {
+    { 0x546013BA, ~0u }, { 0x6400C800, ~0u }, { 0x54030512, ~0u }, { 0x54806126, ~0u }, { 0x7C600378, ~0u },
+    { 0x5400028E, ~0u }, { 0x64030040, ~0u }, { 0x90A30000, ~0u }, { 0x4E800020, ~0u } };
+
+int s_peekArgb = -1, s_pokeArgb = -1, s_peekZ = -1, s_pokeZ = -1;   // -1: not checked; 0: not the SDK's code; 1: it is
+
+// One function's check, once: its words against the table
+bool EfbFnReady(int& state, uint32_t f, const uint32_t (*table)[2], size_t n, const char* name)
+{
+    if (state < 0)
+    {
+        state = f != 0;
+        for (uint32_t i = 0; state && i < n; i++)
+            if ((Code32(f + 4 * i) & table[i][1]) != table[i][0]) state = 0;
+        LOG_INFO("native GX: {} {}", name, state ? "natively" : "stays the game's (not the SDK's code)");
+    }
+    return state == 1;
+}
+
+// The address the SDK's words build from x (r3) and y (r4), bit for bit: rlwinm r0,r3,2,14,29;
+// oris r0,r0,0xC800; rlwinm r3,r0,0,20,9 (x << 2, 10 bits); rlwinm r0,r4,12,4,19 (y << 12, 16
+// bits); or. Returned before the last step, rlwinm 10,7 (bits 22-23 cleared), which the callers
+// make: the colour functions leave this value in r0
+uint32_t EfbXY(uint32_t x, uint32_t y) { return 0xC8000000u | ((x << 2) & 0xFFCu) | ((y << 12) & 0x0FFFF000u); }
+
+// One access as the game's lwz / stw makes it: the EFB's range to the renderer directly; a y
+// past 4095 leaves it (the address runs into the registers' range), which goes the generic way
+void EfbStore(uint8_t* base, uint32_t ea, uint32_t v)
+{
+    if (ea < 0xCC000000u) EFB_Write32(ea, v);
+    else st32(base, ea, v);
+}
+uint32_t EfbLoad(uint8_t* base, uint32_t ea) { return ea < 0xCC000000u ? EFB_Read32(ea) : ld32(base, ea); }
+}
+
+PPC_OVERRIDE(GXPokeARGB)
+{
+    if (!EfbFnReady(s_pokeArgb, GameAddr(GA::GXPokeARGB), kPokeARGB, std::size(kPokeARGB), "GXPokeARGB"))
+    {
+        PPC_ORIGINAL(GXPokeARGB);
+        return;
+    }
+    const uint32_t r0 = EfbXY((uint32_t)ctx.r[3], (uint32_t)ctx.r[4]);
+    const uint32_t ea = r0 & ~0x00C00000u;
+    EfbStore(base, ea, (uint32_t)ctx.r[5]);
+    ctx.r[0] = r0;   // (what the game's code leaves in r0 and r3)
+    ctx.r[3] = ea;
+}
+
+PPC_OVERRIDE(GXPokeZ)
+{
+    if (!EfbFnReady(s_pokeZ, GameAddr(GA::GXPokeZ), kPokeZ, std::size(kPokeZ), "GXPokeZ"))
+    {
+        PPC_ORIGINAL(GXPokeZ);
+        return;
+    }
+    const uint32_t r0 = EfbXY((uint32_t)ctx.r[3], (uint32_t)ctx.r[4]) & ~0x00C00000u;
+    const uint32_t ea = r0 | 0x00400000u;   // (oris r3,r0,0x40: the depth half)
+    EfbStore(base, ea, (uint32_t)ctx.r[5]);
+    ctx.r[0] = r0;
+    ctx.r[3] = ea;
+}
+
+// The peeks store the value through the pointer in r5: reached as the game's stw would (a
+// paging game's virtual pointer looked up; one a game that doesn't page can't reach directly
+// runs the game's own code)
+PPC_OVERRIDE(GXPeekARGB)
+{
+    const uint32_t out = (uint32_t)ctx.r[5];
+    if (!EfbFnReady(s_peekArgb, GameAddr(GA::GXPeekARGB), kPeekARGB, std::size(kPeekARGB), "GXPeekARGB") ||
+        (!g_mmuGame && !Direct(out)))
+    {
+        PPC_ORIGINAL(GXPeekARGB);
+        return;
+    }
+    const uint32_t ea = EfbXY((uint32_t)ctx.r[3], (uint32_t)ctx.r[4]) & ~0x00C00000u;
+    const uint32_t v = EfbLoad(base, ea);
+    Write32(Ea(ctx, base, out, true), v);
+    ctx.r[0] = v;   // (lwz r0,0(r3): the code leaves the value in r0, the address in r3)
+    ctx.r[3] = ea;
+}
+
+PPC_OVERRIDE(GXPeekZ)
+{
+    const uint32_t out = (uint32_t)ctx.r[5];
+    if (!EfbFnReady(s_peekZ, GameAddr(GA::GXPeekZ), kPeekZ, std::size(kPeekZ), "GXPeekZ") || (!g_mmuGame && !Direct(out)))
+    {
+        PPC_ORIGINAL(GXPeekZ);
+        return;
+    }
+    const uint32_t ea = (EfbXY((uint32_t)ctx.r[3], (uint32_t)ctx.r[4]) & ~0x00C00000u) | 0x00400000u;
+    const uint32_t v = EfbLoad(base, ea);
+    Write32(Ea(ctx, base, out, true), v);
+    ctx.r[0] = v;
+    ctx.r[3] = ea;
+}
+
 // Another program in main.dol's place (game_addrs.h): its GX functions are checked again (the
 // GPU timing state stays: it is about the GPU, not the game's code)
 ON_PROGRAM_SWITCH(NativeGxProgramSwitched)
 {
+    s_peekArgb = s_pokeArgb = s_peekZ = s_pokeZ = -1;
     s_clearMetric = -1;
     s_clearMetricReg = 0;
     s_pixMetric = s_memMetric = s_vcMetric = s_memClear = s_gpMetric = MetricFn{};

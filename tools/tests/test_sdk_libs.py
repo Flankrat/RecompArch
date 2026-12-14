@@ -69,6 +69,18 @@ class ExactTest(unittest.TestCase):
         self.assertEqual(sdk_libs._exact(fake_game([(0x801747F0, list(gc))]), set()), {0x801747F0: 'AIGetDMAStartAddr'})
         self.assertEqual(sdk_libs._exact(fake_game([(0x801F6000, list(rvl))]), set()), {0x801F6000: 'AIGetDMAStartAddr'})
 
+    def test_efb_accessors(self):
+        # Enter the Matrix's four (GMXE70 80304F9C-80305028), side by side: each named, none mistaken
+        # for the next though they share their first five words; the GXPeekARGB the hash named stays
+        names = ('GXPeekARGB', 'GXPokeARGB', 'GXPeekZ', 'GXPokeZ')
+        funcs, at = [], 0x80304F9C
+        for n in names:
+            funcs.append((at, list(sdk_libs.EXACT[n])))
+            at += 4 * len(sdk_libs.EXACT[n])
+        g = fake_game(funcs)
+        self.assertEqual(sdk_libs._exact(g, set()), {a: n for (a, _), n in zip(funcs, names)})
+        self.assertEqual(sdk_libs._exact(g, {'GXPeekARGB'}), {a: n for (a, _), n in zip(funcs[1:], names[1:])})
+
 
 def bl(frm, to):
     """The bl instruction at frm that calls to."""

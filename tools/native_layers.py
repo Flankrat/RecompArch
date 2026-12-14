@@ -644,6 +644,12 @@ REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg',
 # reference pack's hash; EXIBios.c's TCIntrruptHandler): the prefix of the library they belong
 # to, so they come with its layer
 LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD', 'TCIntrruptHandler': 'EXI', 'stateBusy': 'DVD', 'cbForStateBusy': 'DVD'}
+# The GX library's CPU accesses of the embedded frame buffer: one EFB load or store each (the
+# address built with oris 0xC800, which scan doesn't follow, so they are shorter than MIN_WORDS
+# with no hardware seen). Their native versions (runtime/gx/native_gx.cpp) keep no picture of the
+# hardware and check the game's words first, so like REGISTER_ACCESSORS they are given whatever
+# the graphics layer's state; named by sdk_libs.EXACT or the reference pack
+EFB_ACCESSORS = ('GXPeekARGB', 'GXPokeARGB', 'GXPeekZ', 'GXPokeZ')
 
 
 def ready_names(names, ready, sizes=None, console='gc', touches=None):
@@ -661,6 +667,14 @@ def ready_names(names, ready, sizes=None, console='gc', touches=None):
             # (named by their exact code, so no lookalike; and the same as one register access,
             # so nothing else touching the hardware can put them out of step: given always)
             if console != 'gc':
+                out[n] = a
+            continue
+        if n in EFB_ACCESSORS:
+            # (one EFB access each: given always, once; a name the game has twice is left out)
+            if n in seen:
+                out.pop(n, None)
+            else:
+                seen.add(n)
                 out[n] = a
             continue
         lib = LAYER_STATICS.get(n, n)   # (a static function counts as its library's)

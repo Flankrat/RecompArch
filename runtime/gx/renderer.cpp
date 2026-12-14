@@ -362,6 +362,7 @@ static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static void ApplyEfbPokes();   // the CPU's EFB pokes into the EFB (below, by EFB_Write32)
 void EFB_Write32(uint32_t ea, uint32_t v);
+static void EfbPokeLocked(uint32_t ea, uint32_t v);   // (a poke from the GX thread: its test aid)
 static GfxShader* s_copyPS = nullptr;
 static GfxShader* s_blitPS = nullptr;
 static GfxShader* s_reinterpPS = nullptr;
@@ -4315,7 +4316,7 @@ static void DoEFBCopy()
     static const bool testPoke = getenv("RECOMP_TEST_EFB_POKE") != nullptr;
     if (testPoke && ((BP(0x52) >> 14) & 1))
         for (uint32_t y = 32; y < 96; y++)
-            for (uint32_t x = 32; x < 96; x++) EFB_Write32(0xC8000000u | (y << 12) | (x << 2), 0xFFFF00FFu);
+            for (uint32_t x = 32; x < 96; x++) EfbPokeLocked(0xC8000000u | (y << 12) | (x << 2), 0xFFFF00FFu);   // (this is the GX thread: not the game thread's staging)
     ApplyEfbPokes();   // (a copy reads what the CPU poked: Avatar's videos)
     GxTimer copyTimer(GxStep::EfbCopy);
     gxstats::Count(GxCount::EfbCopies);
@@ -4724,6 +4725,7 @@ struct PokeBuffer
     std::vector<uint8_t> colorSet;  // 255 where a colour was poked
     std::vector<uint32_t> depth;    // rgb: the 24-bit depth (high byte first), a: 255 where poked
     bool any = false;
+    bool anyColor = false, anyDepth = false;   // (which of the two textures ApplyEfbPokes needs)
     void Init()
     {
         if (color.empty())
@@ -4737,7 +4739,7 @@ struct PokeBuffer
     {
         std::fill(colorSet.begin(), colorSet.end(), 0);
         std::fill(depth.begin(), depth.end(), 0);
-        any = false;
+        any = anyColor = anyDepth = false;
     }
 };
 }
@@ -4747,38 +4749,93 @@ static std::atomic<bool> s_pokesPending{ false };
 static GfxTexture *s_pokeColorTex, *s_pokeMaskTex, *s_pokeDepthTex;
 static GfxShader *s_pokeColorPS, *s_pokeDepthPS;
 
-// Game thread (MMIO, and locked-cache DMA into the EFB)
-void EFB_Write32(uint32_t ea, uint32_t v)
+// One poke into a buffer (its lock held, or the GX thread's own). fmt: the EFB's pixel format
+static void PokeInto(PokeBuffer& b, uint32_t ea, uint32_t v, uint32_t fmt)
 {
-    gxstats::Count(GxCount::EfbPokes);
     uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
     if (x >= EFB_W || y >= EFB_H) return;
     if (ea & 0x00800000) return;   // Z + colour at once: unimplemented in Dolphin too (logged there)
-    const bool depth = (ea & 0x00400000) != 0;
-    std::lock_guard lk(s_pokeMutex);
-    PokeBuffer& b = s_pokes[0];
-    b.Init();
     size_t i = (size_t)y * EFB_W + x;
-    if (depth)
+    if (ea & 0x00400000)
     {
         uint32_t z = v & 0xFFFFFF;
         b.depth[i] = (z >> 16) | (z & 0xFF00) | ((z & 0xFF) << 16) | 0xFF000000u;   // r = high byte
+        b.anyDepth = true;
     }
     else
     {
         // ARGB from the CPU, kept as the EFB's format holds it (as ClearEFB does with its value)
         uint32_t c = v;
-        if (PixelFormat() == 1)
+        if (fmt == 1)
         {
             c &= 0xFCFCFCFC;
             c |= (c >> 6) & 0x03030303;
         }
-        uint32_t a = PixelFormat() == 1 ? c >> 24 : 0xFF;
+        uint32_t a = fmt == 1 ? c >> 24 : 0xFF;
         b.color[i] = ((c >> 16) & 0xFF) | (c & 0xFF00) | ((c & 0xFF) << 16) | (a << 24);   // R,G,B,A bytes
         b.colorSet[i * 4] = 255;
+        b.anyColor = true;
     }
     b.any = true;
-    s_pokesPending = true;
+}
+
+// The game thread's pokes not yet in s_pokes[0]: kept here without a lock and moved in under it a
+// batch at a time. A poke is one guest store, and a game can make a great many: 4x4 Evolution 2
+// blacks its "Licensed by Nintendo" screen pixel by pixel, 229,376 a frame (native_gx.cpp
+// GXPokeARGB), where a lock per poke was most of their cost. Moved in when the batch is full and
+// before the game thread hands the GX thread anything: commands (gx_fifo.cpp Gather), a register
+// write, a GPU sync or idling (hw/mmio.cpp, GX_PipeTake): hw.h EFB_FlushPokes. So a draw or copy
+// the game sends after its pokes still finds them in the EFB, as before. Like the command port's
+// staging (g_ppcPipeBuf), it is the game thread's: guest code runs on one host thread (its
+// threads are fibers there); a flush asked for on another thread is left to that one.
+namespace
+{
+struct StagedPoke { uint32_t ea, v; };
+constexpr uint32_t kPokeStage = 4096;
+StagedPoke s_pokeStage[kPokeStage];
+std::atomic<std::thread::id> s_pokeThread{};   // the thread that stages (the game's)
+}
+std::atomic<uint32_t> g_efbPokeStaged{ 0 };   // pokes in s_pokeStage (hw.h EFB_FlushPokes checks it inline)
+
+void EFB_FlushPokesNow()
+{
+    const uint32_t n = g_efbPokeStaged.load(std::memory_order_relaxed);
+    if (!n || s_pokeThread.load(std::memory_order_relaxed) != std::this_thread::get_id()) return;
+    g_efbPokeStaged.store(0, std::memory_order_relaxed);
+    gxstats::Count(GxCount::EfbPokes, n);
+    // (the pixel format once per batch: the GX thread's register, read on the game thread as
+    // each poke used to read it; a game doesn't change it in the middle of poking)
+    const uint32_t fmt = PixelFormat();
+    {
+        std::lock_guard lk(s_pokeMutex);
+        PokeBuffer& b = s_pokes[0];
+        b.Init();
+        for (uint32_t i = 0; i < n; i++) PokeInto(b, s_pokeStage[i].ea, s_pokeStage[i].v, fmt);
+    }
+    s_pokesPending.store(true, std::memory_order_release);
+}
+
+// Game thread (MMIO, the native GXPokeARGB / GXPokeZ, and locked-cache DMA into the EFB)
+void EFB_Write32(uint32_t ea, uint32_t v)
+{
+    const uint32_t n = g_efbPokeStaged.load(std::memory_order_relaxed);
+    if (n == 0) s_pokeThread.store(std::this_thread::get_id(), std::memory_order_relaxed);   // (a new batch: whose it is)
+    s_pokeStage[n] = { ea, v };
+    g_efbPokeStaged.store(n + 1, std::memory_order_relaxed);
+    if (n + 1 == kPokeStage) EFB_FlushPokesNow();
+}
+
+// A poke straight into the buffer under its lock, from any thread (the GX thread's test aid)
+static void EfbPokeLocked(uint32_t ea, uint32_t v)
+{
+    gxstats::Count(GxCount::EfbPokes);
+    const uint32_t fmt = PixelFormat();
+    {
+        std::lock_guard lk(s_pokeMutex);
+        s_pokes[0].Init();
+        PokeInto(s_pokes[0], ea, v, fmt);
+    }
+    s_pokesPending.store(true, std::memory_order_release);
 }
 
 // GX thread: draws the pokes gathered since the last time into the EFB
@@ -4804,12 +4861,7 @@ static void ApplyEfbPokes()
     }
     if (!s_pokeColorPS || !s_pokeDepthPS || !s_pokeColorTex || !s_pokeMaskTex || !s_pokeDepthTex) return;
     Flush();   // (what was drawn before the pokes stays under them)
-    bool anyColor = false, anyDepth = false;
-    for (size_t i = 0; i < b.depth.size() && !(anyColor && anyDepth); i++)
-    {
-        anyColor = anyColor || b.colorSet[i * 4];
-        anyDepth = anyDepth || (b.depth[i] >> 24);
-    }
+    const bool anyColor = b.anyColor, anyDepth = b.anyDepth;   // (kept by PokeInto: no scan of the picture)
     UtilCB cb{};
     cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
     cb.params[1] = (float)s_scale;

@@ -114,6 +114,10 @@ GXReadMemMetric      the GX library: the memory interface's ten request counters
 GXReadVCacheMetric   the GX library: the vertex cache's three counters read (Batman Begins); named by its code; native_gx.cpp
 GXReadGPMetric       the GX library: the GP's two selected performance counters read (Batman Begins: every frame); named by its code; native_gx.cpp
 GXClearMemMetric     the GX library: the memory interface's ten counters zeroed (Batman Begins: every frame); named by its code; native_gx.cpp
+GXPokeARGB           the GX library: one colour written into the EFB by the CPU (4x4 Evolution 2 pokes its "Licensed by Nintendo" screen black, 229,376 a frame); named by its code (tools/sdk_libs.py EXACT); native_gx.cpp
+GXPokeZ              the GX library: one depth written into the EFB by the CPU; named by its code; native_gx.cpp
+GXPeekARGB           the GX library: one colour read from the EFB by the CPU; named by its code or the reference pack; native_gx.cpp
+GXPeekZ              the GX library: one depth read from the EFB by the CPU; named by its code or the reference pack; native_gx.cpp
 OSGetResetSwitchState the first GameCube SDK's name for it (Luigi's Mansion, Pikmin; the same debounce, no game-choice timer); the Wii SDK's reads no hardware and stays the game's (runtime/kernel/native_os.cpp)
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp

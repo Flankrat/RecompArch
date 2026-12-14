@@ -113,6 +113,20 @@ pixel engine 439 to 0. `GXReadGPMetric` (Batman Begins, every frame) reads the c
 processor's four counters and works out the two metrics the game set with `GXSetGPMetric`
 the way the SDK's own table does (its CP reads to 0).
 
+The CPU's EFB accesses, `GXPokeARGB`, `GXPokeZ`, `GXPeekARGB`, `GXPeekZ` (`native_gx.cpp`, Dec 14
+2026; named by their code, the same in every GameCube build of the hub; given whatever the
+graphics layer's state, `tools/native_layers.py` EFB_ACCESSORS): the EFB address built as their
+words build it, then straight to the renderer's `EFB_Write32` / `EFB_Read32` instead of the
+hardware register dispatch. 4x4 Evolution 2 blacks its "Licensed by Nintendo" screen pixel by pixel through
+`GXPokeARGB` (its own fn_80135DD4: x 0-511, y 0-447, 229,376 calls a frame, 58 million in a
+boot: "hw EFB" 1.25-1.84 million writes a second). The renderer keeps the game thread's pokes in
+a batch without a lock (`gx/renderer.cpp` EFB_Write32; a lock per poke was most of their cost)
+and hands them to the GX thread when the batch is full and before the game thread hands it
+commands or writes a register (`EFB_FlushPokes`: gx_fifo.cpp Gather, hw/mmio.cpp), so a draw or
+copy sent after the pokes still finds them, as Dolphin merges its queued pokes and draws them
+before the next use of the EFB (VideoCommon AsyncRequests, FramebufferManager::PokeEFB). Games
+that poke from their own code (no SDK call) still go through the dispatch, but get the batching.
+
 `DVDCheckDisk` (`runtime/hw/native_dvd.cpp`, 15 games): the drive's state the SDK way, and for
 the states where it looks at the lid, the DI cover register straight from the runtime's drive
 (Batman Begins' DI 87 accesses a second to 0).

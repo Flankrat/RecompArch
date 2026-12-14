@@ -164,5 +164,17 @@ class BetweenNamedTest(unittest.TestCase):
         self.assertEqual(native_layers.between_named(funcs, {0: 'OSInit', 4 * (n + 2): 'OSReport'}), {})
 
 
+class ReadyNamesTest(unittest.TestCase):
+    def test_efb_accessors_given_always(self):
+        # 4x4 Evolution 2's GXPeekARGB / GXPokeARGB (9 and 8 words, no hardware seen by scan): given
+        # though no layer is ready and they are under MIN_WORDS; GXPokeZMode (7 words) is not
+        names = {0x801723A8: 'GXPokeZMode', 0x801723D0: 'GXPeekARGB', 0x801723F4: 'GXPokeARGB'}
+        sizes = {0x801723A8: 7, 0x801723D0: 9, 0x801723F4: 8}
+        self.assertEqual(native_layers.ready_names(names, [], sizes, 'gc', {}),
+                         {'GXPeekARGB': 0x801723D0, 'GXPokeARGB': 0x801723F4})
+        # (a name the game has twice: neither)
+        self.assertEqual(native_layers.ready_names({0x100: 'GXPokeARGB', 0x200: 'GXPokeARGB'}, [], {}, 'gc', {}), {})
+
+
 if __name__ == '__main__':
     unittest.main()

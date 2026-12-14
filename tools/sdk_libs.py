@@ -1125,6 +1125,20 @@ EXACT = {
         0x80050008, 0x50C01F38, 0x90050008, 0x80050008, (0x806D0000, 0xFFFF0000), 0xB0030002, 0x80050008, 0x508026F6,
         0x90050008, 0x80050008, (0x806D0000, 0xFFFF0000), 0xB0030002, None, 0x7FC3F378, None, 0x8001001C, 0x83E10014,
         0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020),
+    # The GX library's CPU access to the embedded frame buffer (next to GXPokeAlphaMode and kin):
+    # the EFB address 0xC8000000 | x << 2 | y << 12 (| 0x400000 for depth) built from x and y,
+    # then one lwz or stw there. Too short for the reference pack's hash (named there in a few
+    # builds only); the same code in every GameCube build of the hub (4x4 Evo 2, Enter the Matrix,
+    # Star Fox Adventures, Clone Wars, Sunshine). 4x4 Evolution 2 pokes its "Licensed by
+    # Nintendo" screen black with GXPokeARGB, 229,376 calls a frame; runtime/gx/native_gx.cpp
+    'GXPeekARGB': (0x546013BA, 0x6400C800, 0x54030512, 0x54806126, 0x7C600378, 0x5403028E, 0x80030000,
+                   0x90050000, 0x4E800020),
+    'GXPokeARGB': (0x546013BA, 0x6400C800, 0x54030512, 0x54806126, 0x7C600378, 0x5403028E, 0x90A30000,
+                   0x4E800020),
+    'GXPeekZ': (0x546013BA, 0x6400C800, 0x54030512, 0x54806126, 0x7C600378, 0x5400028E, 0x64030040,
+                0x80030000, 0x90050000, 0x4E800020),
+    'GXPokeZ': (0x546013BA, 0x6400C800, 0x54030512, 0x54806126, 0x7C600378, 0x5400028E, 0x64030040,
+                0x90A30000, 0x4E800020),
 }
 
 

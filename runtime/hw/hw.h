@@ -82,7 +82,17 @@ void GX_PipeTake();
 std::unique_lock<std::mutex> GX_SyncGPU();
 void GX_StartThread();
 uint32_t EFB_Read32(uint32_t ea);
-void EFB_Write32(uint32_t ea, uint32_t v);
+void EFB_Write32(uint32_t ea, uint32_t v);   // (game thread: staged, handed on a batch at a time)
+// The game thread's staged pokes handed to the GX thread (gx/renderer.cpp), before it hands the GX
+// thread commands (gx_fifo.cpp Gather): inline, as it runs for every gather pipe write. (Relaxed
+// atomic: other threads may look, a plain load on x86; only the game thread flushes)
+#include <atomic>
+extern std::atomic<uint32_t> g_efbPokeStaged;
+void EFB_FlushPokesNow();
+inline void EFB_FlushPokes()
+{
+    if (g_efbPokeStaged.load(std::memory_order_relaxed)) EFB_FlushPokesNow();
+}
 
 // module init
 void VI_Init();
