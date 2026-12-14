@@ -58,6 +58,262 @@ PPC_OVERRIDE(IPCReadReg)
     ctx.r[3] = HLW_Read32(((uint32_t)ctx.r[3] << 2) & 0x3FC);   // (the register's offset, as the hardware block sees it)
 }
 
+// ---- The IPC library's interrupt handlers (ipcMain.c / ipcclt.c): IPCInterruptHandler takes the
+// IOS link's interrupt: a reply (Y2: IpcReplyHandler) and an acknowledgement (Y1: the next queued
+// request sent); both acknowledge the interrupt with a store of their own to 0xCD000030, one per
+// IOS reply (Brawl about 2,000 a second). Natively they run here, against the runtime's IOS link,
+// with the library's own variables (the request queue, the outstanding count, the reboot
+// request) and the game's own DCInvalidateRange, OSWakeupThread, context and profiling calls,
+// iosFree and callbacks. One build, checked word for word (sdk_libs.py EXACT names them): Brawl's,
+// Mario Kart Wii's, Black Knight's (and IpcReplyHandler also Super Paper Mario's, Zero Gravity's
+// and Excite Truck's). By word index in that build:
+namespace {
+
+constexpr uint32_t kBlM = 0xFC000003;
+#define W(x) { x, ~0u }
+#define M(x) { x, 0xFFFF0000 }
+#define B { 0x48000001, kBlM }
+const uint32_t kIpcIrq[][2] = {
+    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
+    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
+    W(0x28000022), W(0x40820148), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C004000),
+    W(0x3C60CD00), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B,
+    W(0x2C1F0000), W(0x40810104), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004),
+    M(0x806D0000), M(0x900D0000), W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B,
+    M(0x3C800000), M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010),
+    W(0x7C040050), W(0x7C000034), W(0x5400D97E), W(0x2C000000), W(0x40820090), M(0x3C600000), M(0x38630000), M(0x80030000),
+    W(0x5400103A), W(0x7C630214), M(0x80830000), W(0x2C040000), W(0x41820070), M(0x80040000), W(0x2C000000), W(0x41820010),
+    M(0x806D0000), M(0x38030000), M(0x900D0000), W(0x3C848000), W(0x38600000), B, M(0x3CE00000), M(0x806D0000),
+    M(0x38C70000), M(0x80870000), W(0x80A60008), M(0x38030000), M(0x900D0000), M(0x38840000), W(0x38050001), W(0x38600001),
+    W(0x5400073E), M(0x90870000), W(0x90060008), B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014),
+    W(0x83E1000C), W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020) };
+const uint32_t kIpcReply[][2] = {
+    W(0x9421FD20), W(0x7C0802A6), W(0x38600002), W(0x900102E4), W(0x93E102DC), W(0x93C102D8), W(0x7C9E2378), W(0x93A102D4),
+    W(0x938102D0), B, W(0x2C030000), W(0x4182020C), W(0x3FE38000), W(0x38600001), B, W(0x546006B6), W(0x38600001),
+    W(0x60040004), B, W(0x3C004000), W(0x3C60CD00), W(0x90030030), W(0x7FE3FB78), W(0x38800020), B, W(0x801F0008),
+    W(0x2C000006), W(0x41820054), W(0x40800010), W(0x2C000003), W(0x41820014), W(0x48000140), W(0x2C000008), W(0x40800138),
+    W(0x48000070), W(0x807F000C), W(0x2C030000), W(0x4182000C), W(0x3C038000), W(0x48000008), W(0x38000000), W(0x901F000C),
+    W(0x809F0004), W(0x2C040000), W(0x4081010C), W(0x807F000C), B, W(0x48000100), W(0x807F0018), W(0x2C030000),
+    W(0x4182000C), W(0x3C038000), W(0x48000008), W(0x38000000), W(0x901F0018), W(0x807F0010), W(0x809F0014), B,
+    W(0x807F0018), W(0x809F001C), B, W(0x480000C8), W(0x807F0018), W(0x2C030000), W(0x4182000C), W(0x3C638000),
+    W(0x48000008), W(0x38600000), W(0x907F0018), W(0x809F0010), W(0x801F0014), W(0x7C040214), W(0x54041838), B,
+    W(0x3B800000), W(0x3BA00000), W(0x48000044), W(0x807F0018), W(0x7C63E82E), W(0x2C030000), W(0x4182000C), W(0x3C038000),
+    W(0x48000008), W(0x38000000), W(0x807F0018), W(0x7C03E92E), W(0x807F0018), W(0x7C83EA14), W(0x7C63E82E), W(0x80840004),
+    B, W(0x3B9C0001), W(0x3BBD0008), W(0x807F0010), W(0x801F0014), W(0x7C030214), W(0x7C1C0040), W(0x4180FFB0),
+    M(0x800D0000), W(0x2C000000), W(0x4182002C), M(0x800D0000), W(0x7C00F840), W(0x40820020), M(0x806D0000), W(0x38000000),
+    M(0x900D0000), W(0x2C030001), W(0x4080000C), W(0x38030001), M(0x900D0000), W(0x801F0020), W(0x2C000000), W(0x41820048),
+    W(0x38610008), B, W(0x38610008), B, W(0x819F0020), W(0x807F0004), W(0x809F0024), W(0x7D8903A6), W(0x4E800421),
+    W(0x38610008), B, W(0x7FC3F378), B, M(0x806D0000), W(0x7FE4FB78), B, W(0x4800000C), W(0x387F002C), B,
+    W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, W(0x809F0008), W(0x7FE3FB78), B, W(0x800102E4),
+    W(0x83E102DC), W(0x83C102D8), W(0x83A102D4), W(0x838102D0), W(0x7C0803A6), W(0x382102E0), W(0x4E800020) };
+#undef W
+#undef M
+#undef B
+static_assert(std::size(kIpcIrq) == 107 && std::size(kIpcReply) == 150);
+
+bool MatchesN(uint32_t f, const uint32_t (*table)[2], size_t n)
+{
+    for (uint32_t i = 0; i < n; i++)
+        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
+    return true;
+}
+
+uint32_t BlAt(uint32_t f, uint32_t word)
+{
+    const uint32_t at = f + 4 * word, bl = Read32(at);
+    return at + (uint32_t)(((int32_t)(bl << 6)) >> 6 & ~3);
+}
+
+uint32_t SdaAt(const PPCContext& ctx, uint32_t f, uint32_t word)
+{
+    return (uint32_t)ctx.r[13] + (uint32_t)(int16_t)(Read32(f + 4 * word) & 0xFFFF);
+}
+
+uint32_t CallGame(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a = 0, uint32_t b = 0)
+{
+    const uint32_t lr = ctx.lr;
+    ctx.r[3] = a;
+    ctx.r[4] = b;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, fn);
+    ctx.lr = lr;
+    return (uint32_t)ctx.r[3];
+}
+
+// The link's control register's command bits, the acknowledgement bits kept (IPCWriteReg(1,
+// (IPCReadReg(1) & 0x30) | bits))
+void Ctrl(uint32_t bits) { HLW_Write32(0x04, (HLW_Read32(0x04) & 0x30) | bits); }
+
+struct IpcVars
+{
+    int irq = -1, reply = -1;
+    // IPCInterruptHandler
+    uint32_t replyFn = 0, count = 0, profAck = 0, reboot = 0, rebootReq = 0, wakeupI = 0, queue = 0;
+    // IpcReplyHandler
+    uint32_t dcInv = 0, rebootR = 0, rebootWant = 0, countR = 0, clear = 0, set = 0, hid = 0, iosFree = 0, wakeupR = 0, profReply = 0;
+} s_ipc;
+
+} // namespace
+
+// void IPCInterruptHandler(__OSInterrupt interrupt, OSContext* context)
+PPC_OVERRIDE(IPCInterruptHandler)
+{
+    IpcVars& v = s_ipc;
+    if (v.irq < 0)
+    {
+        const uint32_t f = GameAddr(GA::IPCInterruptHandler);
+        v.irq = f && !getenv("RECOMP_NO_NATIVE_IPC") && MatchesN(f, kIpcIrq, std::size(kIpcIrq));
+        if (v.irq)
+        {
+            v.replyFn = BlAt(f, 14);
+            v.count = SdaAt(ctx, f, 29);
+            v.profAck = BlAt(f, 34);
+            v.reboot = SdaAt(ctx, f, 37);
+            v.rebootReq = SdaAt(ctx, f, 40);
+            v.wakeupI = BlAt(f, 46);
+            v.queue = (Read32(f + 4 * 53) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * 54) & 0xFFFF);
+        }
+        LOG_INFO("native IPC: IPCInterruptHandler {}", v.irq ? "natively" : "stays the game's");
+    }
+    if (!v.irq)
+    {
+        PPC_ORIGINAL(IPCInterruptHandler);
+        return;
+    }
+    const uint32_t interrupt = (uint32_t)ctx.r[3], context = (uint32_t)ctx.r[4];
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 16;
+    Write32(frame, sp);
+    ctx.r[1] = frame;
+    if ((HLW_Read32(0x04) & 0x14) == 0x14) CallGame(ctx, base, v.replyFn, interrupt, context);   // a reply (Y2)
+    if ((HLW_Read32(0x04) & 0x22) == 0x22)   // the request taken (Y1): the next queued one sent
+    {
+        Ctrl(2);
+        HLW_Write32(0x30, 0x40000000);   // (the interrupt acknowledged)
+        int32_t n = (int32_t)Read32(v.count);
+        if (n < 1)
+        {
+            n++;
+            Write32(v.count, (uint32_t)n);
+            CallGame(ctx, base, v.profAck);
+        }
+        if (n > 0)
+        {
+            bool go = true;
+            if (Read32(v.reboot))   // (IOS_IoctlvReboot's request answered: its thread woken)
+            {
+                Write32(Read32(v.rebootReq) + 4, 0);
+                Write32(v.reboot, 0);
+                CallGame(ctx, base, v.wakeupI, Read32(v.rebootReq) + 44);
+                Ctrl(8);
+            }
+            const uint32_t q = v.queue, sent = Read32(q), queued = Read32(q + 4);
+            const uint32_t idle = queued >= sent ? (queued == sent) : queued - sent;
+            uint32_t req = 0;
+            if (idle) go = false;
+            else if (!(req = Read32(q + 16 + 4 * Read32(q + 8))))
+                go = false;
+            if (go)
+            {
+                if (Read32(req + 40)) Write32(v.count, Read32(v.count) - 1);
+                HLW_Write32(0x00, req + 0x80000000);   // (its physical address)
+                Write32(v.count, Read32(v.count) - 1);
+                Write32(q, Read32(q) + 1);
+                Write32(q + 8, (Read32(q + 8) + 1) & 0xF);
+                Ctrl(1);   // X1: send
+            }
+        }
+    }
+    ctx.r[1] = sp;
+}
+
+// static void IpcReplyHandler(__OSInterrupt interrupt, OSContext* context)
+PPC_OVERRIDE(IpcReplyHandler)
+{
+    IpcVars& v = s_ipc;
+    if (v.reply < 0)
+    {
+        const uint32_t f = GameAddr(GA::IpcReplyHandler);
+        v.reply = f && !getenv("RECOMP_NO_NATIVE_IPC") && MatchesN(f, kIpcReply, std::size(kIpcReply));
+        if (v.reply)
+        {
+            v.dcInv = BlAt(f, 24);
+            v.rebootR = SdaAt(ctx, f, 98);
+            v.rebootWant = SdaAt(ctx, f, 101);
+            v.countR = SdaAt(ctx, f, 104);
+            v.clear = BlAt(f, 115);
+            v.set = BlAt(f, 117);
+            v.hid = SdaAt(ctx, f, 127);
+            v.iosFree = BlAt(f, 129);
+            v.wakeupR = BlAt(f, 132);
+            v.profReply = BlAt(f, 141);
+        }
+        LOG_INFO("native IPC: IpcReplyHandler {}", v.reply ? "natively" : "stays the game's");
+    }
+    if (!v.reply)
+    {
+        PPC_ORIGINAL(IpcReplyHandler);
+        return;
+    }
+    const uint32_t context = (uint32_t)ctx.r[4];
+    const uint32_t reply = HLW_Read32(0x08);   // ARMMSG: the request answered
+    if (!reply) return;
+    // its stack frame (736 bytes): the exception context at +8
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 736, exc = frame + 8;
+    Write32(frame, sp);
+    ctx.r[1] = frame;
+    const uint32_t req = reply + 0x80000000;   // (virtual)
+    Ctrl(4);
+    HLW_Write32(0x30, 0x40000000);
+    CallGame(ctx, base, v.dcInv, req, 32);
+    auto virt = [](uint32_t a) { return a ? a + 0x80000000 : 0; };
+    switch (Read32(req + 8))   // the command: its buffers made virtual and fetched fresh
+    {
+    case 3:   // read
+        Write32(req + 12, virt(Read32(req + 12)));
+        if ((int32_t)Read32(req + 4) > 0) CallGame(ctx, base, v.dcInv, Read32(req + 12), Read32(req + 4));
+        break;
+    case 6:   // ioctl
+        Write32(req + 24, virt(Read32(req + 24)));
+        CallGame(ctx, base, v.dcInv, Read32(req + 16), Read32(req + 20));
+        CallGame(ctx, base, v.dcInv, Read32(req + 24), Read32(req + 28));
+        break;
+    case 7:   // ioctlv: the vectors, then each vector's buffer
+        Write32(req + 24, virt(Read32(req + 24)));
+        CallGame(ctx, base, v.dcInv, Read32(req + 24), (Read32(req + 16) + Read32(req + 20)) << 3);
+        for (uint32_t i = 0; i < Read32(req + 16) + Read32(req + 20); i++)
+        {
+            const uint32_t e = Read32(req + 24) + 8 * i;
+            Write32(e, virt(Read32(e)));
+            const uint32_t e2 = Read32(req + 24) + 8 * i;
+            CallGame(ctx, base, v.dcInv, Read32(e2), Read32(e2 + 4));
+        }
+        break;
+    default:
+        break;
+    }
+    if (Read32(v.rebootR) && Read32(v.rebootWant) == req)
+    {
+        const int32_t n = (int32_t)Read32(v.countR);
+        Write32(v.rebootR, 0);
+        if (n < 1) Write32(v.countR, (uint32_t)(n + 1));
+    }
+    if (const uint32_t cb = Read32(req + 32))   // an async request: its callback, then freed
+    {
+        CallGame(ctx, base, v.clear, exc);
+        CallGame(ctx, base, v.set, exc);
+        CallGame(ctx, base, Read32(req + 32), Read32(req + 4), Read32(req + 36));
+        CallGame(ctx, base, v.clear, exc);
+        CallGame(ctx, base, v.set, context);
+        CallGame(ctx, base, v.iosFree, Read32(v.hid), req);
+        (void)cb;
+    }
+    else   // a waiting thread: woken
+        CallGame(ctx, base, v.wakeupR, req + 44);
+    Ctrl(8);
+    CallGame(ctx, base, v.profReply, req, Read32(req + 8));
+    ctx.r[1] = sp;
+}
+
 // void IPCWriteReg(u32 reg, u32 val)
 PPC_OVERRIDE(IPCWriteReg)
 {

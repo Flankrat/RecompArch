@@ -80,6 +80,8 @@ __SITransfer         the SI library: a command started on a channel (the I/O buf
 SIGetResponseRaw     the SI library: a channel's polled input words taken (native_si.cpp)
 IPCReadReg           the Wii IPC library: one IOS link register read (__IPCRegs[reg]); named by its code (tools/sdk_libs.py EXACT); runtime/hw/native_ipc.cpp
 IPCWriteReg          the Wii IPC library: one IOS link register written (native_ipc.cpp)
+IPCInterruptHandler  the Wii IPC library: the IOS link's interrupt (a reply; the next queued request sent); named by its code (tools/sdk_libs.py EXACT); native_ipc.cpp
+IpcReplyHandler      the Wii IPC library: an IOS reply taken (its buffers made virtual and fetched, its callback or waiting thread); native_ipc.cpp
 OSGetResetButtonState the OS: whether the reset button counts as pressed (debounce, game-choice timer), which games call every frame or in a loop (runtime/kernel/native_os.cpp)
 __OSDispatchInterrupt the OS: the external interrupt's dispatcher (which interrupt, its priority, its handler); runtime/audio/native_irq.cpp, the native sound layer's step 5 (docs/fully-native.md 2b), where the OS layer is ready
 __OSSetInterruptMask the OS: SetInterruptMask (static in OSInterrupt.c), a device's interrupt mask bits; named by its place in __OSMaskInterrupts (tools/sdk_libs.py _by_calls); native_irq.cpp

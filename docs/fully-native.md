@@ -137,8 +137,10 @@ The Wii's IOS link, natively (`runtime/hw/native_ipc.cpp`, Dec 14 2026): the IPC
 register accessors `IPCReadReg` / `IPCWriteReg` (named by their 4 words, `tools/sdk_libs.py`
 EXACT, and given in every Wii game: `tools/native_layers.py` REGISTER_ACCESSORS, as an accessor
 keeps no picture of the hardware). IOS link accesses a second: Brawl 15,000 to 2,100, Donkey
-Kong Country Returns 2,500 to 520, Mario Kart Wii 1,300 to 375; what is left is mostly the IPC
-interrupt handlers' own acknowledgement of the interrupt (a store to 0xCD000030), one per reply.
+Kong Country Returns 2,500 to 520, Mario Kart Wii 1,300 to 375. The library's two interrupt
+handlers, IPCInterruptHandler and IpcReplyHandler, natively too (Brawl's build; they
+acknowledge each reply with a store of their own to 0xCD000030): Brawl 2,122 to 229, Mario Kart
+Wii 375 to 235.
 
 ## 1. Game code: nothing left out
 

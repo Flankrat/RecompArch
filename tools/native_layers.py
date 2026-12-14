@@ -631,7 +631,10 @@ def _layer_blocks(name):
 # access in the runtime (runtime/hw/native_ipc.cpp): the Wii IPC library's accessors of the IOS
 # link's registers, which its own interrupt handlers bypass (so no "ios" layer is ever ready, and
 # none needs to be: an accessor keeps no picture of the hardware). Named by sdk_libs.EXACT.
-REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg')
+REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg',
+                      # (and the library's two interrupt handlers, the only other code of it on those
+                      # registers: their native versions keep all their state in the game's memory too)
+                      'IPCInterruptHandler', 'IpcReplyHandler')
 # Static functions of a library whose names have no library prefix (named by sdk_libs.EXACT): the
 # prefix of the library they belong to, so they come with its layer
 LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD'}
