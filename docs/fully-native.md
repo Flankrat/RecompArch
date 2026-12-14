@@ -147,6 +147,9 @@ acknowledge each reply with a store of their own to 0xCD000030): Brawl 2,122 to 
 Wii 375 to 235. The later IPCInterruptHandler build (Super Paper Mario, Zero Gravity, Excite
 Truck: it also notes a reboot request as it sends it) natively too, so every Wii game of the
 sweep is at about 236 a second; none of those come from a game function the register trace sees.
+Donkey Kong Country Returns' later builds of both handlers (a 48-entry request queue; the
+acknowledgement's two lis swapped) natively too: 520 to 229. And the Wii SDK's `VIGetNextField`
+(the beam's position read from the VI itself; 11 games): its VI 227 to 55.
 
 The OS library's reset code and the rest of the FIFO saving, natively (Dec 14 2026):
 `OSGetResetCode` (`runtime/hw/native_os.cpp`: the reset register, which games poll; three builds,

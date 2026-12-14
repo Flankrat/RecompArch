@@ -681,3 +681,54 @@ PPC_OVERRIDE(getCurrentFieldEvenOdd)
     const uint32_t at = 2 * (line - 1) + (perLine ? (pos - 1) / perLine : 0);
     ctx.r[3] = at < half ? 1 : 0;
 }
+
+// u32 VIGetNextField(void), the Wii SDK's (11 games): getCurrentFieldEvenOdd's steps inline (the
+// beam's line, read until steady, and position; even when the half-line is below the current
+// timing's lines per field), then the field after it: flipped, and flipped again by bit 0 of
+// the halfword at +10 of a VI library variable (its address masked). Checked word for word (the OS's interrupt calls, words 4 and 27, and the timing
+// and shadow registers' addresses masked). Donkey Kong Country Returns calls it some 1,500 times
+// a second
+namespace {
+const uint32_t kNextFieldWii[][2] = {
+    { 0x9421FFF0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010014, ~0u }, { 0x93E1000C, ~0u }, { 0x48000001, kBl },
+    { 0x3CA0CC00, ~0u }, { 0xA005202C, ~0u }, { 0x5406057E, ~0u }, { 0xA085202E, ~0u }, { 0x7CC73378, ~0u },
+    { 0xA005202C, ~0u }, { 0x5488057E, ~0u }, { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x4082FFE8, ~0u },
+    { 0x80ED0000, 0xFFFF0000 }, { 0x3886FFFF, ~0u }, { 0x5486083C, ~0u }, { 0x38A8FFFF, ~0u }, { 0xA007001A, ~0u },
+    { 0xA0870018, ~0u }, { 0x7C050396, ~0u }, { 0x7C060214, ~0u }, { 0x7C800278, ~0u }, { 0x7C000034, ~0u },
+    { 0x7C800030, ~0u }, { 0x541F0FFE, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x6BE40001, ~0u },
+    { 0x38630000, 0xFFFF0000 }, { 0x83E1000C, ~0u }, { 0xA003000A, ~0u }, { 0x540007FE, ~0u }, { 0x7C830278, ~0u },
+    { 0x80010014, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210010, ~0u }, { 0x4E800020, ~0u } };
+}
+
+PPC_OVERRIDE(VIGetNextField)
+{
+    static int state = -1;
+    static uint32_t timingVar = 0, shadow = 0;
+    if (state < 0)
+    {
+        const uint32_t f = GameAddr(GA::VIGetNextField);
+        state = f && !NoNative() && Matches(f, kNextFieldWii, std::size(kNextFieldWii));
+        if (state)
+        {
+            timingVar = Sda(ctx, f, 15);
+            shadow = (Read32(f + 4 * 28) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * 30) & 0xFFFF);
+        }
+        LOG_INFO("native VI: VIGetNextField {}", state ? "natively" : "stays the game's");
+    }
+    if (!state)
+    {
+        PPC_ORIGINAL(VIGetNextField);
+        return;
+    }
+    uint32_t line = VI_Read16(0x2C) & 0x7FF, prev, pos;
+    do
+    {
+        prev = line;
+        pos = VI_Read16(0x2E) & 0x7FF;
+        line = VI_Read16(0x2C) & 0x7FF;
+    } while (prev != line);
+    const uint32_t timing = Read32(timingVar), perLine = Read16(timing + 0x1A), half = Read16(timing + 0x18);
+    const uint32_t at = 2 * (line - 1) + (perLine ? (pos - 1) / perLine : 0);
+    const uint32_t even = at < half ? 1 : 0;
+    ctx.r[3] = (even ^ 1) ^ (Read16(shadow + 10) & 1);
+}

@@ -126,6 +126,26 @@ const uint32_t kIpcIrq1[][2] = {
     W(0x38210010), W(0x4E800020),
 };
 static_assert(std::size(kIpcIrq1) == 110);
+
+// Donkey Kong Country Returns' IPCInterruptHandler: Brawl's steps (its variables at the same
+// words), with the acknowledgement's two lis in the other order and a request queue of 48
+// entries instead of 16 (the next index wrapped with a division by 3, words 84-99)
+const uint32_t kIpcIrqQ48[][2] = {
+    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
+    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
+    W(0x28000022), W(0x4082015C), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C60CD00),
+    W(0x3C004000), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B, W(0x2C1F0000),
+    W(0x40810118), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004), M(0x806D0000), M(0x900D0000),
+    W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B, M(0x3C800000),
+    M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010), W(0x7C040050), W(0x7C000034),
+    W(0x5400D97E), W(0x2C000000), W(0x408200A4), M(0x3C600000), M(0x38630000), W(0x80030008), W(0x5400103A), W(0x7C630214), W(0x80830010),
+    W(0x2C040000), W(0x41820084), W(0x80040028), W(0x2C000000), W(0x41820010), M(0x806D0000), W(0x3803FFFF), M(0x900D0000), W(0x3C848000),
+    W(0x38600000), B, M(0x3D000000), W(0x3C60AAAB), M(0x38E80000), M(0x80880000), W(0x80C70008), W(0x38A3AAAB), W(0x38040001),
+    M(0x806D0000), W(0x38C60001), M(0x90080000), W(0x7C853016), W(0x3803FFFF), M(0x900D0000), W(0x38600001), W(0x5484D97E), W(0x1C040030),
+    W(0x7C003050), W(0x90070008), B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014), W(0x83E1000C),
+    W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020),
+};
+static_assert(std::size(kIpcIrqQ48) == 112);
 #undef W
 #undef M
 #undef B
@@ -135,6 +155,19 @@ bool MatchesN(uint32_t f, const uint32_t (*table)[2], size_t n)
 {
     for (uint32_t i = 0; i < n; i++)
         if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
+    return true;
+}
+
+// The later SDK's IpcReplyHandler (Donkey Kong Country Returns): the same code, but the two lis
+// before the acknowledgement (the register block's 0xCD00 and the value's 0x4000, words 19 and
+// 20) in the other order
+bool ReplyIsLaterBuild(uint32_t f)
+{
+    for (uint32_t i = 0; i < std::size(kIpcReply); i++)
+    {
+        const uint32_t j = i == 19 ? 20 : i == 20 ? 19 : i;   // (the swapped pair)
+        if ((Read32(f + 4 * i) & kIpcReply[j][1]) != kIpcReply[j][0]) return false;
+    }
     return true;
 }
 
@@ -168,6 +201,7 @@ struct IpcVars
 {
     int irq = -1, reply = -1;
     bool irqNotesReboot = false;   // (the later build: a reboot request noted when sent)
+    uint32_t queueSize = 16;       // (the request queue's entries: 48 in Donkey Kong Country Returns')
     // IPCInterruptHandler
     uint32_t replyFn = 0, count = 0, profAck = 0, reboot = 0, rebootReq = 0, wakeupI = 0, queue = 0;
     // IpcReplyHandler
@@ -186,6 +220,7 @@ PPC_OVERRIDE(IPCInterruptHandler)
         const bool on = f && !getenv("RECOMP_NO_NATIVE_IPC");
         v.irq = on && MatchesN(f, kIpcIrq, std::size(kIpcIrq));
         if (on && !v.irq && MatchesN(f, kIpcIrq1, std::size(kIpcIrq1))) v.irq = 1, v.irqNotesReboot = true;
+        if (on && !v.irq && MatchesN(f, kIpcIrqQ48, std::size(kIpcIrqQ48))) v.irq = 1, v.queueSize = 48;
         if (v.irq)
         {
             v.replyFn = BlAt(f, 14);
@@ -249,7 +284,7 @@ PPC_OVERRIDE(IPCInterruptHandler)
                 HLW_Write32(0x00, req + 0x80000000);   // (its physical address)
                 Write32(v.count, Read32(v.count) - 1);
                 Write32(q, Read32(q) + 1);
-                Write32(q + 8, (Read32(q + 8) + 1) & 0xF);
+                Write32(q + 8, (Read32(q + 8) + 1) % v.queueSize);
                 Ctrl(1);   // X1: send
             }
         }
@@ -264,7 +299,8 @@ PPC_OVERRIDE(IpcReplyHandler)
     if (v.reply < 0)
     {
         const uint32_t f = GameAddr(GA::IpcReplyHandler);
-        v.reply = f && !getenv("RECOMP_NO_NATIVE_IPC") && MatchesN(f, kIpcReply, std::size(kIpcReply));
+        v.reply = f && !getenv("RECOMP_NO_NATIVE_IPC") &&
+                  (MatchesN(f, kIpcReply, std::size(kIpcReply)) || ReplyIsLaterBuild(f));
         if (v.reply)
         {
             v.dcInv = BlAt(f, 24);
