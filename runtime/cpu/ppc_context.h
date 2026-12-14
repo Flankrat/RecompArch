@@ -669,7 +669,11 @@ PPC_FORCEINLINE uint32_t ld32(uint8_t* base, uint32_t ea)
 // the pipe too). One call per 32 bytes instead of one per store, and no per-store hardware
 // model: the gather pipe acts on whole bursts (Dolphin's JIT does the same: its inlined
 // gather-pipe writes, Jit64 optimizeGatherPipe)
+// Every address of the port's 4 KB page is the pipe (the hardware ignores the offset; Dolphin's
+// MMU: (address & 0xFFFFF000) == 0x0C008000): a paired-single store of two floats writes its
+// second word at 0xCC008004, which went through the hardware register dispatch before
 #define PPC_PIPE_EA 0xCC008000u
+#define PPC_IS_PIPE(ea) (((ea) & 0xFFFFF000u) == PPC_PIPE_EA)
 PPC_FORCEINLINE void ppc_pipe_put(uint64_t v, uint32_t bytes)
 {
     uint32_t n = g_ppcPipeN;
@@ -688,17 +692,17 @@ PPC_FORCEINLINE void ppc_pipe_put(uint64_t v, uint32_t bytes)
 
 PPC_FORCEINLINE void st8(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) ppc_pipe_put(v, 1); else mmio_write8(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 1); else mmio_write8(ea, v); return; }
     base[ea] = (uint8_t)v;
 }
 PPC_FORCEINLINE void st16(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) ppc_pipe_put(v, 2); else mmio_write16(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2); else mmio_write16(ea, v); return; }
     *(uint16_t*)(base + ea) = ppc_bswap16((uint16_t)v);
 }
 PPC_FORCEINLINE void st32(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) ppc_pipe_put(v, 4); else mmio_write32(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4); else mmio_write32(ea, v); return; }
     *(uint32_t*)(base + ea) = ppc_bswap32(v);
 }
 PPC_FORCEINLINE uint64_t ld64(uint8_t* base, uint32_t ea)
@@ -711,7 +715,7 @@ PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
     if (ppc_is_mmio(ea)) [[unlikely]]
     {
         // (a double or paired store to the pipe: two words, both into the stream)
-        if (ea == PPC_PIPE_EA) { ppc_pipe_put(v, 8); return; }
+        if (PPC_IS_PIPE(ea)) { ppc_pipe_put(v, 8); return; }
         mmio_write32(ea, (uint32_t)(v >> 32)); mmio_write32(ea + 4, (uint32_t)v); return;
     }
     *(uint64_t*)(base + ea) = ppc_bswap64(v);

@@ -209,14 +209,13 @@ static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
 // The GPU's command port written by recompiled code (cpu/ppc_context.h st8..st64 at 0xCC008000):
 // the stores append to the staging buffer inline, and this takes a whole burst (or whatever is
 // staged, GX_PipeTake) into the gather pipe's stream, without the register dispatch above.
-// Counted as one command-port write per take for the native report (native_report.h)
+// (the native report counts the takes in gx_fifo.cpp GPFifo_WriteBytes, native_report.h)
 static std::atomic<std::thread::id> s_pipeThread{};   // the thread that stages (the game's)
 static inline void PipeTakeNow()
 {
     const uint32_t n = g_ppcPipeN;
     if (!n) return;
     g_ppcPipeN = 0;   // (first: what it hands on can't come back here)
-    NativeReport_Mmio((int)Block::GXFIFO, true);
     GPFifo_WriteBytes(g_ppcPipeBuf, n);
 }
 extern "C" void gx_pipe_flush()

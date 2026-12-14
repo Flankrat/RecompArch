@@ -19,6 +19,13 @@ void NativeReport_Mmio(int block, bool write);
 void NativeReport_DspReg(uint32_t off, bool write, bool irq);
 // ... and of the audio interface's (0xCC006C00: its control, volume, sample counter), "airegs"
 void NativeReport_AiReg(uint32_t off, bool write);
+// gx/gx_fifo.cpp: one take of the native command port (the game library's staged pipe stores,
+// up to 32 bytes: hw/mmio.cpp gx_pipe_flush), toRam when it was recorded into RAM (a display
+// list being built, a FIFO redirect) rather than sent to the GPU thread. Not a hardware access:
+// the "graphics" line counts them, and says "native-command-layer" while the game writes no
+// command bytes through the old hardware path (a GXFIFO register store from code the
+// recompiler couldn't see as a pipe store: the "hw GXFIFO" line)
+void NativeReport_GxPipe(bool toRam);
 
 // cpu/interpreter.cpp: game code instructions the interpreter ran (cheat codes and code mods
 // included: they always run there), by the way the interpreter was entered (kind) and where

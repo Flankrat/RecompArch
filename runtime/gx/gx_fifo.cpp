@@ -7,6 +7,7 @@
 #include "../hw/hw.h"
 #include "../kernel/memory.h"
 #include "../log.h"
+#include "../native_report.h"
 #include "../platform/platform.h"
 
 #include <algorithm>
@@ -1516,7 +1517,11 @@ void GPFifo_Write32(uint32_t v) { uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)
 // The command port's staged bytes (hw/mmio.cpp gx_pipe_flush): Gather takes any number of bytes
 // as it took them one store at a time (a burst completed or crossed is the same), so the stream,
 // the write pointer and what reaches RAM are as before
-void GPFifo_WriteBytes(const uint8_t* b, uint32_t n) { Gather(b, (int)n); }
+void GPFifo_WriteBytes(const uint8_t* b, uint32_t n)
+{
+    NativeReport_GxPipe(RecordingToRAM());   // (native_report.h: the native port's takes)
+    Gather(b, (int)n);
+}
 
 // PI FIFO reset (PI 0x18 bit 0; GXAbortFrame and the SDK's abort on a reset): the gather
 // pipe and the GP's unread commands are dropped, as Dolphin does (HW/ProcessorInterface.cpp

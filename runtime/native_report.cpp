@@ -65,6 +65,13 @@ void NativeReport_AiReg(uint32_t off, bool write)
     Bump(write ? s_aiRegWrites[off] : s_aiRegReads[off], 1);
 }
 
+static std::atomic<uint64_t> s_pipeTakes, s_pipeRam;   // (game thread only, as s_writes)
+void NativeReport_GxPipe(bool toRam)
+{
+    Bump(s_pipeTakes, 1);
+    if (toRam) Bump(s_pipeRam, 1);
+}
+
 void NativeReport_Mmio(int block, bool write)
 {
     if (block < 0 || block >= kCount) block = kCount - 1;
@@ -166,8 +173,17 @@ void NativeReport_Write()
         t += DSPLLE_ReportLine() + std::format(" native-mail-calls {} direct-frames {} native-yields {}",
                                                DSP_NativeMailCalls(), DSP_DirectFrames(), DSP_NativeYields()) + "\n";
     }
-    // (graphics: always the GPU command stream until a native GX layer exists)
-    t += "graphics command-stream\n";
+    // graphics: the native command port's takes (and how many went into RAM: display lists,
+    // redirects), and the command bytes still written through the hardware's port
+    // ("native-command-layer" when there are none: docs/fully-native.md section 3, M5)
+    {
+        uint64_t takes = s_pipeTakes.load(std::memory_order_relaxed), ram = s_pipeRam.load(std::memory_order_relaxed);
+        uint64_t old = 0;
+        for (int i = 0; i < kCount; i++)
+            if (std::string_view(kBlocks[i].name) == "GXFIFO") old = s_writes[i].load(std::memory_order_relaxed);
+        t += std::format("graphics {} port-takes {} to-ram {} old-path-writes {}\n",
+                         takes && !old ? "native-command-layer" : "command-stream", takes, ram, old);
+    }
     // written whole each time, through a temporary file (never half a report)
     namespace fs = std::filesystem;
     fs::path p = fs::path(data) / "native_report.txt", tmp = p;

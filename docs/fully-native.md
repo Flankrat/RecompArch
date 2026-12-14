@@ -572,10 +572,19 @@ Plan:
      call) gave no gain in TTYD (graphics 4.64 against 4.47 ms a frame without it), as
      predicted above. It would only pay with write-tracking instead of hashing plus cached
      decoded vertices.
-   - Still to do: M2 (the recompiler skips the run-time address test for pipe stores it can
-     see), M4 (static vertices kept in a GPU buffer, only indices streamed), M5 (the native
-     report says "native command layer" once old-path bursts only happen while recording),
-     and for weak hardware smaller transform uploads, fewer draw calls and a submission thread.
+   - M5, done: the native report's "graphics" line says "native-command-layer" when no
+     command bytes went through the hardware register path. It found that every game still
+     sent the second word of its paired-single stores (at 0xCC008004) that way; the whole
+     4 KB port page is now the pipe, as on the hardware, and all 18 sweep games report the
+     native command layer.
+   - Transform memory (c2cb32b): uploaded packed without the hardware's unused 0x100-0x3FF
+     (3.5 KB instead of 6.5 KB per change, ~190 changes a frame in TTYD), and Vulkan reuses
+     texel views made at start-up instead of creating one per change.
+   - M2 (the recompiler skipping the address test at pipe stores it can see) is dropped: after
+     M1 it is one predicted compare, nothing measurable.
+   - Still to do: M4 (static vertices kept in a GPU buffer, only indices streamed) and an M3
+     retry, both only worth it with write-tracking of guest memory, so unchanged data is known
+     without hashing it; a backend submission thread.
 5. Left as they are, and flagged per game by the coverage report: raw GPU register commands
    written inline, CPU reads of the screen buffer (Sunshine's goop), and Wii games that write the
    port through a pointer.
