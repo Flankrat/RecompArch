@@ -454,7 +454,7 @@ GLsync s_segFence[kStreamSegments] = {};
 int s_streamSeg = 0;       // the first part not fenced yet this round
 int s_streamEntered = -1;  // the last part made free to write this round (its fence waited for)
 GLuint s_xfBuf = 0, s_xfTex = 0;  // the XF memory (a texture buffer)
-float s_xf[0x680];
+float s_xf[kXfPackedWords];
 bool s_xfDirty = true;
 GLTex* s_dummy = nullptr;         // white 1x1, for unbound texture slots
 std::unordered_map<uint64_t, GLuint> s_samplers;

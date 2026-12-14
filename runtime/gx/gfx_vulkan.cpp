@@ -321,7 +321,14 @@ struct Frame
     bool uploadUsed = false;
     Ring stream, staging;
     std::vector<std::function<void()>> destroy;   // once the GPU is done with this frame
+    // XF memory slots at the start of the stream ring, each with a texel view made once at
+    // start-up: a draw after an XF change takes the next slot instead of creating (and later
+    // destroying) a buffer view each time (TTYD: ~190 a frame, real driver work on a phone)
+    std::vector<VkBufferView> xfViews;
+    uint32_t xfUsed = 0;
 };
+constexpr uint32_t kXfSlots = 512;   // per submission; past it, a view is made as before
+VkDeviceSize s_xfSlotBytes = 0;      // kXfPackedWords floats, rounded to the texel offset alignment
 Frame s_frames[kFrames];
 int s_frame = 0;
 uint64_t s_serial = 1;            // the submission being recorded
@@ -336,7 +343,8 @@ void BeginCommandBuffers(Frame& f)
     vkBeginCommandBuffer(f.upload, &bi);
     vkBeginCommandBuffer(f.draw, &bi);
     f.uploadUsed = false;
-    f.stream.pos = 0;
+    f.stream.pos = f.xfViews.size() * s_xfSlotBytes;   // (the XF slots stay at the start)
+    f.xfUsed = 0;
     f.staging.pos = 0;
     f.serial = s_serial;
 }
@@ -1174,7 +1182,7 @@ void SavePipelineCacheIfDue()
 VkTex* s_dummy = nullptr;                 // white 1x1, for unbound texture slots
 std::unordered_map<uint64_t, VkSampler> s_samplers;
 std::unordered_map<uint64_t, VkPipeline> s_pipelines;
-float s_xf[0x680];                        // the XF memory as last set
+float s_xf[kXfPackedWords];                        // the XF memory as last set
 VkBufferView s_xfView = VK_NULL_HANDLE;   // ... in this frame's ring
 VkViewport s_viewport{ 0, 0, 1, 1, 0, 1 };
 VkRect2D s_scissor{ { 0, 0 }, { 1, 1 } };
@@ -1499,6 +1507,13 @@ void BindDrawState(const GfxDraw& d, uint32_t stride, bool quad)
 {
     VkCommandBuffer cb = Cur().draw;
     // the XF memory in this frame's ring (a view of its own; it changes between draws)
+    if (s_xfDirty && Cur().xfUsed < Cur().xfViews.size())
+    {
+        Frame& f = Cur();
+        memcpy(f.stream.buf.mem.mapped + f.xfUsed * s_xfSlotBytes, s_xf, sizeof(s_xf));
+        s_xfView = f.xfViews[f.xfUsed++];
+        s_xfDirty = false;
+    }
     if (s_xfDirty)
     {
         VkDeviceSize at;
@@ -2644,6 +2659,24 @@ bool CreateDevice()
         }
         f.stream.size = kStreamSize;
         f.staging.size = kStagingSize;
+        // the XF slots' views (see Frame::xfViews)
+        s_xfSlotBytes = (kXfPackedWords * 4 + 255) & ~VkDeviceSize(255);
+        VkDeviceSize align = std::max<VkDeviceSize>(16, s_props.limits.minTexelBufferOffsetAlignment);
+        s_xfSlotBytes = (s_xfSlotBytes + align - 1) / align * align;
+        f.xfViews.resize(kXfSlots);
+        for (uint32_t i = 0; i < kXfSlots; i++)
+        {
+            VkBufferViewCreateInfo bv{ VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO };
+            bv.buffer = f.stream.buf.buffer;
+            bv.format = VK_FORMAT_R32_SFLOAT;
+            bv.offset = i * s_xfSlotBytes;
+            bv.range = kXfPackedWords * 4;
+            if (vkCreateBufferView(s_dev, &bv, nullptr, &f.xfViews[i]) != VK_SUCCESS)
+            {
+                f.xfViews.resize(i);   // (fewer slots; the rest falls back to a view per change)
+                break;
+            }
+        }
     }
     BeginCommandBuffers(Cur());
     return true;

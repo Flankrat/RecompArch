@@ -475,16 +475,16 @@ bool Gfx_Init()
         return false;
     }
 
-    // the XF memory (0x680 floats), read by the vertex shaders as t0
+    // the XF memory, packed (gfx.h kXfPackedWords floats), read by the vertex shaders as t0
     D3D11_BUFFER_DESC xb{};
-    xb.ByteWidth = 0x680 * 4;
+    xb.ByteWidth = kXfPackedWords * 4;
     xb.Usage = D3D11_USAGE_DEFAULT;
     xb.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     g_device->CreateBuffer(&xb, nullptr, &s_xfBuf);
     D3D11_SHADER_RESOURCE_VIEW_DESC xs{};
     xs.Format = DXGI_FORMAT_R32_FLOAT;
     xs.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    xs.Buffer.NumElements = 0x680;
+    xs.Buffer.NumElements = kXfPackedWords;
     g_device->CreateShaderResourceView(s_xfBuf, &xs, &s_xfSRV);
 
     // a white 1x1 texture for unused slots

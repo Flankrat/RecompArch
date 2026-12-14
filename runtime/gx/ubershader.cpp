@@ -176,13 +176,13 @@ const char* const kGxLightingHLSL = R"(
 #ifndef LIGHT_LOOP
 #define LIGHT_LOOP [unroll]
 #endif
-int4 lightColor(uint i) { uint c = xfu(0x600 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
+int4 lightColor(uint i) { uint c = xfu(0x300 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
 // one light's factor (shadergen.cpp GenLight: XF AttenuationFunc and DiffuseFunc of the
 // channel's control register), times its color by the caller
 float lightFactor(uint reg, uint light, float3 pos, float3 n)
 {
     uint diffuse = (reg >> 7) & 3, attnFn = (reg >> 9) & 3;
-    uint b = 0x600 + light * 16;
+    uint b = 0x300 + light * 16;
     float3 ldir;
     float attn;
     if (attnFn == 1)
@@ -242,7 +242,7 @@ VSOut main(VSIn v)
     float4 rawpos = float4(v.pos, 1.0);
     uint pidx = mtx[0];
     float4 pos = float4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1), rawpos), dot(xrow(pidx + 2), rawpos), 1.0);
-    uint nb = 0x400 + (pidx & 31) * 3;
+    uint nb = 0x100 + (pidx & 31) * 3;
     bool hasN = (comps & VC_NRM) != 0, hasNBT = (comps & VC_NBT) != 0;
     // (the last normal / tangent / binormal loaded when the vertex has none: shadergen.cpp)
     float3 rn = hasN ? v.nrm : (any(cachedNormal.xyz != 0.0) ? cachedNormal.xyz : float3(0, 0, 1));
@@ -296,7 +296,7 @@ VSOut main(VSIn v)
             }
             else if (type == 1)
             {
-                float3 ldir = normalize(xf3(0x600 + embossLight * 16 + 10) - pos.xyz);
+                float3 ldir = normalize(xf3(0x300 + embossLight * 16 + 10) - pos.xyz);
                 r = texOut(o, embossSrc < i ? embossSrc : 0) + float3(dot(ldir, _t), dot(ldir, _b), 0.0);
             }
             else if (type == 2) r = float3(lit0.x, lit0.y, 1.0);
@@ -307,9 +307,9 @@ VSOut main(VSIn v)
                 uint r0 = (post & 0x3F) * 4, r1 = ((post + 1) & 0x3F) * 4, r2 = ((post + 2) & 0x3F) * 4;
                 if ((post >> 8) & 1) r = normalize(r);
                 float4 rp = float4(r, 1.0);
-                r = float3(dot(float4(xf[0x500 + r0], xf[0x501 + r0], xf[0x502 + r0], xf[0x503 + r0]), rp),
-                           dot(float4(xf[0x500 + r1], xf[0x501 + r1], xf[0x502 + r1], xf[0x503 + r1]), rp),
-                           dot(float4(xf[0x500 + r2], xf[0x501 + r2], xf[0x502 + r2], xf[0x503 + r2]), rp));
+                r = float3(dot(float4(xf[0x200 + r0], xf[0x201 + r0], xf[0x202 + r0], xf[0x203 + r0]), rp),
+                           dot(float4(xf[0x200 + r1], xf[0x201 + r1], xf[0x202 + r1], xf[0x203 + r1]), rp),
+                           dot(float4(xf[0x200 + r2], xf[0x201 + r2], xf[0x202 + r2], xf[0x203 + r2]), rp));
             }
             if (type == 0 && r.z == 0.0) r.xy = clamp(r.xy / 2.0, float2(-1.0, -1.0), float2(1.0, 1.0));
             if (i == 0) o.tex0 = r; else if (i == 1) o.tex1 = r; else if (i == 2) o.tex2 = r; else if (i == 3) o.tex3 = r;

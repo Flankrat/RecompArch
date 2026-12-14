@@ -2962,7 +2962,12 @@ static void Flush()
     {
         GxTimer t(GxStep::XFUpload);
         gxstats::Count(GxCount::XFUploads);
-        Gfx_SetXFMemory(g_gx.xfmem, 0x680 * 4);
+        // packed (gfx.h kXfPackedWords): XF 0x000-0x0FF, then 0x400-0x67F; the hole between
+        // holds nothing the hardware uses
+        static uint32_t packed[kXfPackedWords];
+        memcpy(packed, g_gx.xfmem, 0x100 * 4);
+        memcpy(packed + 0x100, g_gx.xfmem + 0x400, 0x280 * 4);
+        Gfx_SetXFMemory(packed, sizeof(packed));
         s_xfDirty = false;
     }
 
@@ -3518,7 +3523,9 @@ void Render_Flush() { Flush(); }
 
 void Render_OnXF(uint32_t addr, uint32_t count)
 {
-    if (addr < 0x1000) s_xfDirty = true;
+    // (only the parts the shaders read: 0x000-0x0FF and 0x400-0x67F, gfx.h kXfPackedWords)
+    uint32_t end = addr + count;
+    if ((addr < 0x100 && end > 0) || (addr < 0x680 && end > 0x400)) s_xfDirty = true;
 }
 
 void Render_OnCP(uint32_t reg)

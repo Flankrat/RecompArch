@@ -9,7 +9,7 @@
 //
 // Shaders stay HLSL everywhere (shadergen.cpp): D3D11 compiles them to DXBC, Vulkan and
 // OpenGL to SPIR-V with vkd3d-shader. Their resource slots are the ones every backend binds:
-//   vertex shader:  b0 constants, t0 the XF memory (0x680 floats)
+//   vertex shader:  b0 constants, t0 the XF memory packed (kXfPackedWords floats, below)
 //   pixel shader:   b0 constants, t0-t7 textures, s0-s7 samplers (t1 the depth copy for EFB copies)
 // Everything here is called on the GPU (GX) thread, except Gfx_CompileShader and
 // Gfx_CreateShader, which shader worker threads call too (and the renderer's start on the
@@ -301,7 +301,16 @@ void Gfx_SetRenderTarget(GfxTexture* color, GfxTexture* depth);
 // in target pixels; depth range 0..1
 void Gfx_SetViewport(float x, float y, float w, float h);
 void Gfx_SetScissor(int x0, int y0, int x1, int y1);
-// the XF memory the vertex shaders read (t0), 0x680 floats; only when it changed
+// The XF memory as the shaders read it (t0), packed: the hardware's XF memory has a hole at
+// 0x100-0x3FF (no registers there), so only its used parts are uploaded, 0x380 words instead of
+// 0x680 (3.5 KB instead of 6.5 KB per change; TTYD uploads it ~190 times a frame):
+//   0x000-0x0FF position / texture matrices  (XF 0x000-0x0FF, same place)
+//   0x100-0x15F normal matrices              (XF 0x400-0x45F)
+//   0x200-0x2FF post (dual texgen) matrices  (XF 0x500-0x5FF)
+//   0x300-0x37F lights                       (XF 0x600-0x67F)
+// so a shader's XF address is the hardware's minus 0x300 from 0x400 up.
+constexpr uint32_t kXfPackedWords = 0x380;
+// the packed XF memory (kXfPackedWords floats); only when it changed
 void Gfx_SetXFMemory(const void* xf, uint32_t bytes);
 // A draw's fixed state, without the draw: the pipeline Gfx_DrawIndexed would make for it
 // (into a target of these formats; GfxFormat + 1, 0: no such target)

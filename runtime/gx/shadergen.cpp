@@ -102,7 +102,7 @@ float3 xf3(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
 uint xfu(uint b) { return asuint(xf[b]); }
 // bit test instead of isnan(): Wine's d3dcompiler (vkd3d-shader, used by Proton) has no isnan
 bool isNaN(float x) { return (asuint(x) & 0x7FFFFFFF) > 0x7F800000; }
-int4 lightColor(uint i) { uint c = xfu(0x600 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
+int4 lightColor(uint i) { uint c = xfu(0x300 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
 )";
 
 static void GenLight(std::string& s, uint32_t chanReg, int light, bool alpha)
@@ -111,7 +111,7 @@ static void GenLight(std::string& s, uint32_t chanReg, int light, bool alpha)
     uint32_t attn = (chanReg >> 9) & 3;
     std::string swz = alpha ? "a" : "rgb";
     std::string cmp = alpha ? "" : "3";
-    std::string b = std::format("0x{:X}", 0x600 + light * 16);
+    std::string b = std::format("0x{:X}", 0x300 + light * 16);
     // attn (XF AttenuationFunc): 0 = none, 1 = specular, 2 = directional, 3 = spot
     if (attn == 1)
     {
@@ -205,7 +205,7 @@ std::string GenerateVertexShader(const VSKey& k)
     W(s, "\tfloat4 rawpos = float4(v.pos, 1.0);\n");
     W(s, "\tuint pidx = mtx[0];\n");
     W(s, "\tfloat4 pos = float4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1), rawpos), dot(xrow(pidx + 2), rawpos), 1.0);\n");
-    W(s, "\tuint nb = 0x400 + (pidx & 31) * 3;\n");
+    W(s, "\tuint nb = 0x100 + (pidx & 31) * 3;\n");
     // A vertex without a normal (or tangent and binormal) uses the last one loaded, as on the
     // console (Dolphin: VertexShaderGen's I_CACHED_NORMAL / _TANGENT / _BINORMAL). Before any
     // was loaded the cache is zero, and the normal is then (0, 0, 1) instead of a NaN.
@@ -274,7 +274,7 @@ std::string GenerateVertexShader(const VSKey& k)
         else if (type == 1)
         {
             // emboss: shift previous texcoord by the light direction in tangent space
-            W(s, std::format("\t\tfloat3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x600 + embossLight * 16));
+            W(s, std::format("\t\tfloat3 ldir = normalize(xf3(0x{:X} + 10) - pos.xyz);\n", 0x300 + embossLight * 16));
             W(s, std::format("\t\tr = o.tex{} + float3(dot(ldir, _t), dot(ldir, _b), 0.0);\n", embossSrc < i ? embossSrc : 0));
         }
         else if (type == 2)
@@ -290,9 +290,9 @@ std::string GenerateVertexShader(const VSKey& k)
             uint32_t r0 = (post & 0x3F) * 4, r1 = ((post + 1) & 0x3F) * 4, r2 = ((post + 2) & 0x3F) * 4;
             if ((post >> 8) & 1) W(s, "\t\tr = normalize(r);\n");
             W(s, std::format("\t\tfloat4 rp = float4(r, 1.0);\n"
-                             "\t\tr = float3(dot(float4(xf[0x500+{0}],xf[0x501+{0}],xf[0x502+{0}],xf[0x503+{0}]), rp), "
-                             "dot(float4(xf[0x500+{1}],xf[0x501+{1}],xf[0x502+{1}],xf[0x503+{1}]), rp), "
-                             "dot(float4(xf[0x500+{2}],xf[0x501+{2}],xf[0x502+{2}],xf[0x503+{2}]), rp));\n", r0, r1, r2));
+                             "\t\tr = float3(dot(float4(xf[0x200+{0}],xf[0x201+{0}],xf[0x202+{0}],xf[0x203+{0}]), rp), "
+                             "dot(float4(xf[0x200+{1}],xf[0x201+{1}],xf[0x202+{1}],xf[0x203+{1}]), rp), "
+                             "dot(float4(xf[0x200+{2}],xf[0x201+{2}],xf[0x202+{2}],xf[0x203+{2}]), rp));\n", r0, r1, r2));
         }
         // hardware special case when q is 0 (Dolphin: neheGX lesson 8, Rogue Squadron 3)
         if (type == 0) W(s, "\t\tif (r.z == 0.0) r.xy = clamp(r.xy / 2.0, float2(-1.0, -1.0), float2(1.0, 1.0));\n");
