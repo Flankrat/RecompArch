@@ -489,3 +489,109 @@ PPC_OVERRIDE(SISetXY)
     SI_Write32(0x30, v);
     ctx.r[3] = v;
 }
+
+// void SISetSamplingRate(u32 msec) (SIBios.c): the controllers' sampling rate, 0-11 ms, kept
+// (SamplingRate, small data) and turned into the poll register's lines and count from the
+// library's table for the TV format (NTSC, MPAL and EURGB60 share one, PAL has its own at +48),
+// the lines doubled when the VI runs at double clock (its clock select, 0xCC00206C, bit 0), then
+// SISetXY (native). The VI retrace calls it (through SIRefreshSamplingRate) when the video mode
+// may have changed: some 58 reads of the VI clock register a second in nearly every game. A TV
+// format the library doesn't know (it reports it and uses rate 0) runs the game's code; the
+// format is asked first (VIGetTvFormat, the game's own, no side effects). Three builds
+// (GameCube: 21 games; Wii: 8 and 5), checked word for word: the table's lis/addi, SamplingRate
+// and the calls by word index
+namespace {
+const uint32_t kSamplingRate0[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE0, ~0u }, { 0x93E1001C, ~0u }, { 0x93C10018, ~0u },
+    { 0x93A10014, ~0u }, { 0x3BA30000, ~0u }, { 0x281D000B, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x3BE30000, 0xFFFF0000 },
+    { 0x40810008, ~0u }, { 0x3BA0000B, ~0u }, { 0x48000001, kBl }, { 0x93AD0000, 0xFFFF0000 }, { 0x7C7E1B78, ~0u },
+    { 0x48000001, kBl }, { 0x2C030002, ~0u }, { 0x41820024, ~0u }, { 0x40800014, ~0u }, { 0x2C030000, ~0u },
+    { 0x41820018, ~0u }, { 0x4080001C, ~0u }, { 0x48000020, ~0u }, { 0x2C030005, ~0u }, { 0x41820008, ~0u },
+    { 0x48000014, ~0u }, { 0x7FE4FB78, ~0u }, { 0x48000020, ~0u }, { 0x389F0030, ~0u }, { 0x48000018, ~0u },
+    { 0x387F0060, ~0u }, { 0x4CC63182, ~0u }, { 0x48000001, kBl }, { 0x3BA00000, ~0u }, { 0x389F0000, ~0u },
+    { 0x3C60CC00, ~0u }, { 0xA003206C, ~0u }, { 0x540007FF, ~0u }, { 0x4182000C, ~0u }, { 0x38A00002, ~0u },
+    { 0x48000008, ~0u }, { 0x38A00001, ~0u }, { 0x57A3103A, ~0u }, { 0x7C041A2E, ~0u }, { 0x7C641A14, ~0u },
+    { 0x88830002, ~0u }, { 0x7C6501D6, ~0u }, { 0x48000001, kBl }, { 0x7FC3F378, ~0u }, { 0x48000001, kBl },
+    { 0x80010024, ~0u }, { 0x83E1001C, ~0u }, { 0x83C10018, ~0u }, { 0x83A10014, ~0u }, { 0x38210020, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kSamplingRate1[][2] = {
+    { 0x9421FFE0, ~0u }, { 0x7C0802A6, ~0u }, { 0x2803000B, ~0u }, { 0x90010024, ~0u }, { 0x93E1001C, ~0u },
+    { 0x3FE00000, 0xFFFF0000 }, { 0x3BFF0000, 0xFFFF0000 }, { 0x93C10018, ~0u }, { 0x93A10014, ~0u }, { 0x7C7D1B78, ~0u },
+    { 0x40810008, ~0u }, { 0x3BA0000B, ~0u }, { 0x48000001, kBl }, { 0x93AD0000, 0xFFFF0000 }, { 0x7C7E1B78, ~0u },
+    { 0x48000001, kBl }, { 0x2C030002, ~0u }, { 0x41820024, ~0u }, { 0x40800014, ~0u }, { 0x2C030000, ~0u },
+    { 0x41820018, ~0u }, { 0x4080001C, ~0u }, { 0x48000020, ~0u }, { 0x2C030005, ~0u }, { 0x41820008, ~0u },
+    { 0x48000014, ~0u }, { 0x38BF0000, ~0u }, { 0x48000020, ~0u }, { 0x38BF0030, ~0u }, { 0x48000018, ~0u },
+    { 0x387F0060, ~0u }, { 0x4CC63182, ~0u }, { 0x48000001, kBl }, { 0x3BA00000, ~0u }, { 0x38BF0000, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x57A0103A, ~0u }, { 0xA083206C, ~0u }, { 0x7C650214, ~0u }, { 0x7C05022E, ~0u },
+    { 0x548507FE, ~0u }, { 0x88830002, ~0u }, { 0x38650001, ~0u }, { 0x7C6301D6, ~0u }, { 0x48000001, kBl },
+    { 0x7FC3F378, ~0u }, { 0x48000001, kBl }, { 0x80010024, ~0u }, { 0x83E1001C, ~0u }, { 0x83C10018, ~0u },
+    { 0x83A10014, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210020, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kSamplingRate2[][2] = {
+    { 0x9421FFE0, ~0u }, { 0x7C0802A6, ~0u }, { 0x2803000B, ~0u }, { 0x90010024, ~0u }, { 0x93E1001C, ~0u },
+    { 0x3FE00000, 0xFFFF0000 }, { 0x3BFF0000, 0xFFFF0000 }, { 0x93C10018, ~0u }, { 0x93A10014, ~0u }, { 0x7C7D1B78, ~0u },
+    { 0x40810008, ~0u }, { 0x3BA0000B, ~0u }, { 0x48000001, kBl }, { 0x93AD0000, 0xFFFF0000 }, { 0x7C7E1B78, ~0u },
+    { 0x48000001, kBl }, { 0x2C030000, ~0u }, { 0x41820020, ~0u }, { 0x28030002, ~0u }, { 0x41820018, ~0u },
+    { 0x28030005, ~0u }, { 0x41820010, ~0u }, { 0x28030001, ~0u }, { 0x41820010, ~0u }, { 0x48000014, ~0u },
+    { 0x38BF0000, ~0u }, { 0x48000020, ~0u }, { 0x38BF0030, ~0u }, { 0x48000018, ~0u }, { 0x387F0060, ~0u },
+    { 0x4CC63182, ~0u }, { 0x48000001, kBl }, { 0x3BA00000, ~0u }, { 0x38BF0000, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x57A0103A, ~0u }, { 0xA083206C, ~0u }, { 0x7C650214, ~0u }, { 0x7C05022E, ~0u }, { 0x548507FE, ~0u },
+    { 0x88830002, ~0u }, { 0x38650001, ~0u }, { 0x7C6301D6, ~0u }, { 0x48000001, kBl }, { 0x7FC3F378, ~0u },
+    { 0x48000001, kBl }, { 0x80010024, ~0u }, { 0x83E1001C, ~0u }, { 0x83C10018, ~0u }, { 0x83A10014, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x38210020, ~0u }, { 0x4E800020, ~0u } };
+
+struct RateBuild
+{
+    const uint32_t (*table)[2];
+    uint32_t n;
+    uint16_t hi, lo, rate, tvFormat, setXY;
+};
+const RateBuild kRateBuilds[] = {
+    { kSamplingRate0, (uint32_t)std::size(kSamplingRate0), 8, 9, 13, 15, 47 },
+    { kSamplingRate1, (uint32_t)std::size(kSamplingRate1), 5, 6, 13, 15, 44 },
+    { kSamplingRate2, (uint32_t)std::size(kSamplingRate2), 5, 6, 13, 15, 43 },
+};
+}
+
+PPC_OVERRIDE(SISetSamplingRate)
+{
+    static int state = -1;
+    static uint32_t tableAddr = 0, rateVar = 0, tvFormat = 0, setXY = 0;
+    if (state < 0)
+    {
+        state = 0;
+        const uint32_t f = GameAddr(GA::SISetSamplingRate);
+        for (const RateBuild& b : kRateBuilds)
+            if (f && !NoNative() && Matches(f, b.table, b.n))
+            {
+                tableAddr = LisAddi(f, b.hi, b.lo);
+                rateVar = (uint32_t)ctx.r[13] + (uint32_t)(int16_t)(Read32(f + 4 * b.rate) & 0xFFFF);   // (stw rX,d(r13))
+                tvFormat = BlTarget(f + 4 * b.tvFormat);
+                setXY = BlTarget(f + 4 * b.setXY);
+                state = 1;
+                break;
+            }
+        LOG_INFO("native SI: SISetSamplingRate {}", state ? "natively" : "stays the game's");
+    }
+    if (!state)
+    {
+        PPC_ORIGINAL(SISetSamplingRate);
+        return;
+    }
+    const uint32_t msec = (uint32_t)ctx.r[3] > 11 ? 11 : (uint32_t)ctx.r[3];
+    const uint32_t sp = (uint32_t)ctx.r[1];
+    Write32(sp - 32, sp);
+    ctx.r[1] = sp - 32;   // (the library's frame for the calls)
+    const uint32_t tv = (uint32_t)(CallGame(ctx, base, tvFormat) >> 32);
+    if (tv != 0 && tv != 1 && tv != 2 && tv != 5)   // (a format the library reports: the game's code)
+    {
+        ctx.r[1] = sp;
+        ctx.r[3] = msec;
+        PPC_ORIGINAL(SISetSamplingRate);
+        return;
+    }
+    Write32(rateVar, msec);
+    const uint32_t xy = tableAddr + (tv == 1 ? 48 : 0) + msec * 4;
+    const uint32_t factor = (VI_Read16(0x6C) & 1) ? 2 : 1;   // (the VI's double clock: twice the lines)
+    CallGame(ctx, base, setXY, factor * Read16(xy), Read8(xy + 2));
+    ctx.r[1] = sp;
+}

@@ -86,6 +86,7 @@ DVDLowRequestAudioStatus the DVD library: the streaming audio's status asked of 
 DVDLowRead           the DVD library: a read started (dvdlow.c: the length register, the current read noted, then Read or DoJustRead; the drive workaround's split reads stay the game's); runtime/hw/native_dvd.cpp
 Read                 the DVD library: a disc read started (static in dvdlow.c: the DI read command, its DMA, the timeout alarm); named by its code (tools/sdk_libs.py EXACT); runtime/hw/native_dvd.cpp
 __DVDInterruptHandler the DVD library: the drive's interrupt (status and cover registers acknowledged, the command list's next command, the callback); native_dvd.cpp
+SISetSamplingRate    the SI library: the controllers' sampling rate turned into the poll lines and count (three builds); runtime/hw/native_si.cpp
 SISetXY              the SI library: the polling's lines and count written to the poll register (two builds); runtime/hw/native_si.cpp
 SIInterruptHandler   the SI library: the serial interface's interrupt (a transfer complete: its answer, the next queued packet, the callback, a busy port's type asked again; the polled input ready: the RDST handlers); runtime/hw/native_si.cpp
 __SITransfer         the SI library: a command started on a channel (the I/O buffer, the communication status register); native_si.cpp
