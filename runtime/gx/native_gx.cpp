@@ -184,6 +184,187 @@ PPC_OVERRIDE(GXClearGPMetric)
     ctx.r[0] = 4;
 }
 
+// ---- The GX library's performance counter readers (GXPerf.c): GXReadPixMetric (the pixel engine's
+// six counters, PE 0x18-0x2E), GXReadMemMetric (the memory interface's ten, MI 0x32-0x58) and
+// GXReadVCacheMetric (the vertex cache's three, CP 0x50-0x5A). Each counter is two 16-bit
+// registers, read high, low, high again until the high half holds still. Batman Begins reads all
+// of them every frame (some 1,500 register reads a second), TimeSplitters Future Perfect the pixel
+// ones (439). Natively the same registers are read from the runtime's devices and the same values
+// stored. Their code is the same in both (named by it: tools/sdk_libs.py EXACT): checked word for
+// word, the small-data offset of the register base masked, and done natively only while that
+// small-data word holds the device's base (so another function with the same code stays the game's).
+namespace {
+const uint32_t kReadPixMetric[][2] = {
+    { 0x812D0000, 0xFFFF0000 }, { 0x3989001A, ~0u }, { 0xA149001A, ~0u }, { 0x39690018, ~0u }, { 0x7D405378, ~0u },
+    { 0xA12B0000, ~0u }, { 0xA14C0000, ~0u }, { 0x7C0A0040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5540801E, ~0u },
+    { 0x7C004B78, ~0u }, { 0x5400103A, ~0u }, { 0x90030000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x3963001E, ~0u },
+    { 0xA123001E, ~0u }, { 0x3943001C, ~0u }, { 0x7D204B78, ~0u }, { 0xA06A0000, ~0u }, { 0xA12B0000, ~0u },
+    { 0x7C090040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5520801E, ~0u }, { 0x7C001B78, ~0u }, { 0x5400103A, ~0u },
+    { 0x90040000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x39430022, ~0u }, { 0xA0830022, ~0u }, { 0x39230020, ~0u },
+    { 0x7C802378, ~0u }, { 0xA0690000, ~0u }, { 0xA08A0000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u },
+    { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x5400103A, ~0u }, { 0x90050000, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x39230026, ~0u }, { 0xA0830026, ~0u }, { 0x38A30024, ~0u }, { 0x7C802378, ~0u }, { 0xA0650000, ~0u },
+    { 0xA0890000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u },
+    { 0x5400103A, ~0u }, { 0x90060000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38C3002A, ~0u }, { 0xA083002A, ~0u },
+    { 0x38A30028, ~0u }, { 0x7C802378, ~0u }, { 0xA0650000, ~0u }, { 0xA0860000, ~0u }, { 0x7C040040, ~0u },
+    { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x5400103A, ~0u }, { 0x90070000, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x38C3002E, ~0u }, { 0xA083002E, ~0u }, { 0x38A3002C, ~0u }, { 0x7C802378, ~0u },
+    { 0xA0650000, ~0u }, { 0xA0860000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u },
+    { 0x7C001B78, ~0u }, { 0x90080000, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kReadMemMetric[][2] = {
+    { 0x9421FFA0, ~0u }, { 0x93E1005C, ~0u }, { 0x93C10058, ~0u }, { 0x93A10054, ~0u }, { 0x93810050, ~0u },
+    { 0x81810068, ~0u }, { 0x8161006C, ~0u }, { 0x83AD0000, 0xFFFF0000 }, { 0x3B9D0032, ~0u }, { 0xA3DD0032, ~0u },
+    { 0x3BBD0034, ~0u }, { 0x7FC0F378, ~0u }, { 0xA3FD0000, ~0u }, { 0xA3DC0000, ~0u }, { 0x7C1E0040, ~0u },
+    { 0x4082FFF0, ~0u }, { 0x57C0801E, ~0u }, { 0x7C00FB78, ~0u }, { 0x90030000, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x3B830036, ~0u }, { 0xA3C30036, ~0u }, { 0x3BA30038, ~0u }, { 0x7FC0F378, ~0u }, { 0xA07D0000, ~0u },
+    { 0xA3DC0000, ~0u }, { 0x7C1E0040, ~0u }, { 0x4082FFF0, ~0u }, { 0x57C0801E, ~0u }, { 0x7C001B78, ~0u },
+    { 0x90040000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x3B83003A, ~0u }, { 0xA083003A, ~0u }, { 0x3BA3003C, ~0u },
+    { 0x7C802378, ~0u }, { 0xA07D0000, ~0u }, { 0xA09C0000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u },
+    { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x90050000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x3B83003E, ~0u },
+    { 0xA083003E, ~0u }, { 0x38A30040, ~0u }, { 0x7C802378, ~0u }, { 0xA0650000, ~0u }, { 0xA09C0000, ~0u },
+    { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x90060000, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x38C30042, ~0u }, { 0xA0830042, ~0u }, { 0x38A30044, ~0u }, { 0x7C802378, ~0u },
+    { 0xA0650000, ~0u }, { 0xA0860000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u },
+    { 0x7C001B78, ~0u }, { 0x90070000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38C30046, ~0u }, { 0xA0830046, ~0u },
+    { 0x38A30048, ~0u }, { 0x7C802378, ~0u }, { 0xA0650000, ~0u }, { 0xA0860000, ~0u }, { 0x7C040040, ~0u },
+    { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x90080000, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x38C3004A, ~0u }, { 0xA083004A, ~0u }, { 0x38A3004C, ~0u }, { 0x7C802378, ~0u }, { 0xA0650000, ~0u },
+    { 0xA0860000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u },
+    { 0x90090000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38C3004E, ~0u }, { 0xA083004E, ~0u }, { 0x38A30050, ~0u },
+    { 0x7C802378, ~0u }, { 0xA0650000, ~0u }, { 0xA0860000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u },
+    { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x900A0000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38C30052, ~0u },
+    { 0xA0830052, ~0u }, { 0x38A30054, ~0u }, { 0x7C802378, ~0u }, { 0xA0650000, ~0u }, { 0xA0860000, ~0u },
+    { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u }, { 0x900C0000, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x38C30056, ~0u }, { 0xA0830056, ~0u }, { 0x38A30058, ~0u }, { 0x7C802378, ~0u },
+    { 0xA0650000, ~0u }, { 0xA0860000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u },
+    { 0x7C001B78, ~0u }, { 0x900B0000, ~0u }, { 0x83E1005C, ~0u }, { 0x83C10058, ~0u }, { 0x83A10054, ~0u },
+    { 0x83810050, ~0u }, { 0x38210060, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kReadVCacheMetric[][2] = {
+    { 0x80CD0000, 0xFFFF0000 }, { 0x39260052, ~0u }, { 0xA0E60052, ~0u }, { 0x39060050, ~0u }, { 0x7CE03B78, ~0u },
+    { 0xA0C80000, ~0u }, { 0xA0E90000, ~0u }, { 0x7C070040, ~0u }, { 0x4082FFF0, ~0u }, { 0x54E0801E, ~0u },
+    { 0x7C003378, ~0u }, { 0x90030000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x39030056, ~0u }, { 0xA0C30056, ~0u },
+    { 0x38E30054, ~0u }, { 0x7CC03378, ~0u }, { 0xA0670000, ~0u }, { 0xA0C80000, ~0u }, { 0x7C060040, ~0u },
+    { 0x4082FFF0, ~0u }, { 0x54C0801E, ~0u }, { 0x7C001B78, ~0u }, { 0x90040000, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x38E3005A, ~0u }, { 0xA083005A, ~0u }, { 0x38C30058, ~0u }, { 0x7C802378, ~0u }, { 0xA0660000, ~0u },
+    { 0xA0870000, ~0u }, { 0x7C040040, ~0u }, { 0x4082FFF0, ~0u }, { 0x5480801E, ~0u }, { 0x7C001B78, ~0u },
+    { 0x90050000, ~0u }, { 0x4E800020, ~0u } };
+
+// One reader's check, once: its words, and the small-data offset of its register base (word sdaAt)
+struct MetricFn
+{
+    int state = -1;   // -1: not checked; 0: not the SDK's code; 1: it is
+    int32_t base = 0;
+};
+MetricFn s_pixMetric, s_memMetric, s_vcMetric;
+
+bool MetricReady(MetricFn& m, PPCContext& ctx, uint32_t f, const uint32_t (*table)[2], size_t n, uint32_t sdaAt,
+                 uint32_t want, const char* name)
+{
+    if (m.state < 0)
+    {
+        m.state = f != 0;
+        for (uint32_t i = 0; m.state && i < n; i++)
+            if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) m.state = 0;
+        if (m.state) m.base = (int16_t)(Read32(f + 4 * sdaAt) & 0xFFFF);
+        LOG_INFO("native GX: {} {}", name, m.state ? "natively" : "stays the game's (not the SDK's code)");
+    }
+    return m.state && Read32((uint32_t)ctx.r[13] + m.base) == want;
+}
+
+// A 32-bit counter of two 16-bit registers, as the SDK reads it (the high half again until it
+// holds still: it ticks over between the two reads otherwise)
+uint32_t Counter(uint16_t (*rd)(uint32_t), uint32_t hiOff, uint32_t loOff)
+{
+    uint16_t hi = rd(hiOff), lo, again;
+    while (true)
+    {
+        lo = rd(loOff);
+        again = rd(hiOff);
+        if (again == hi) break;
+        hi = again;
+    }
+    return ((uint32_t)hi << 16) | lo;
+}
+}
+
+// void GXReadPixMetric(u32* top_in, u32* top_out, u32* bot_in, u32* bot_out, u32* clr_in, u32* copy_clks):
+// the first five counted in quads (x4), the copy clocks as they are
+PPC_OVERRIDE(GXReadPixMetric)
+{
+    if (!MetricReady(s_pixMetric, ctx, GameAddr(GA::GXReadPixMetric), kReadPixMetric, std::size(kReadPixMetric), 0,
+                     0xCC001000, "GXReadPixMetric"))
+    {
+        PPC_ORIGINAL(GXReadPixMetric);
+        return;
+    }
+    for (uint32_t i = 0; i < 6; i++)
+    {
+        const uint32_t v = Counter(PE_Read16, 0x1A + 4 * i, 0x18 + 4 * i);
+        Write32((uint32_t)ctx.r[3 + i], i < 5 ? v * 4 : v);
+    }
+}
+
+// void GXReadMemMetric(u32* cp_req, u32* tc_req, u32* cpu_rd_req, u32* cpu_wr_req, u32* dsp_req,
+//                      u32* io_req, u32* vi_req, u32* pe_req, u32* rf_req, u32* fi_req):
+// the last two pointers on the caller's stack (8 and 12 past its stack pointer)
+PPC_OVERRIDE(GXReadMemMetric)
+{
+    if (!MetricReady(s_memMetric, ctx, GameAddr(GA::GXReadMemMetric), kReadMemMetric, std::size(kReadMemMetric), 7,
+                     0xCC004000, "GXReadMemMetric"))
+    {
+        PPC_ORIGINAL(GXReadMemMetric);
+        return;
+    }
+    const uint32_t sp = (uint32_t)ctx.r[1];
+    for (uint32_t i = 0; i < 10; i++)
+    {
+        const uint32_t out = i < 8 ? (uint32_t)ctx.r[3 + i] : Read32(sp + 8 + 4 * (i - 8));
+        Write32(out, Counter(MI_Read16, 0x32 + 4 * i, 0x34 + 4 * i));
+    }
+}
+
+// void GXReadVCacheMetric(u32* check, u32* miss, u32* stall)
+PPC_OVERRIDE(GXReadVCacheMetric)
+{
+    if (!MetricReady(s_vcMetric, ctx, GameAddr(GA::GXReadVCacheMetric), kReadVCacheMetric, std::size(kReadVCacheMetric),
+                     0, 0xCC000000, "GXReadVCacheMetric"))
+    {
+        PPC_ORIGINAL(GXReadVCacheMetric);
+        return;
+    }
+    for (uint32_t i = 0; i < 3; i++) Write32((uint32_t)ctx.r[3 + i], Counter(CP_Read16, 0x52 + 4 * i, 0x50 + 4 * i));
+}
+
+// void GXClearMemMetric(void): the memory interface's ten counters zeroed (both halves, in the
+// SDK's order: its sth words' offsets, from the table)
+namespace {
+const uint32_t kClearMemMetric[][2] = {
+    { 0x806D0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0xB0030032, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030034, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB0030036, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030038, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0xB003003C, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB003003A, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030040, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB003003E, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030044, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0xB0030042, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030048, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030046, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB003004C, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB003004A, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0xB0030050, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB003004E, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030054, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB0030052, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030058, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0xB0030056, ~0u }, { 0x4E800020, ~0u } };
+MetricFn s_memClear;
+}
+
+PPC_OVERRIDE(GXClearMemMetric)
+{
+    if (!MetricReady(s_memClear, ctx, GameAddr(GA::GXClearMemMetric), kClearMemMetric, std::size(kClearMemMetric), 0,
+                     0xCC004000, "GXClearMemMetric"))
+    {
+        PPC_ORIGINAL(GXClearMemMetric);
+        return;
+    }
+    for (const auto& w : kClearMemMetric)
+        if ((w[0] & 0xFFFF0000) == 0xB0030000) MI_Write16(w[0] & 0xFFFF, 0);   // (sth r0,off(r3))
+    ctx.r[0] = 0;
+    ctx.r[3] = 0xCC004000;   // (what the game's code leaves in r0 and r3)
+}
+
 // ---- GXGetFifoPtrs(GXFifoObj* fifo, void** readPtr, void** writePtr): a FIFO's read and write
 // pointers, brought up to date first when it is the CPU's (its write pointer, from the PI) or
 // the GP's (its read pointer and read/write distance, from the CP), as the SDK does. Spider-Man

@@ -104,7 +104,12 @@ The Wii SDK's `OSGetResetSwitchState` reads no hardware and stays the game's.
 `GXClearGPMetric` (`runtime/gx/native_gx.cpp`): four words, `__cpReg[2] = 4` (the command
 processor's clear register), which Thousand-Year Door calls every frame (57 CP writes a second,
 now 0; Brawl and Excite Truck too). Done natively only while its small-data word holds the CP's
-register base, so a lookalike stays the game's code.
+register base, so a lookalike stays the game's code. The other performance counter functions
+games call every frame, natively the same way (named by their code, `tools/sdk_libs.py` EXACT):
+`GXReadPixMetric`, `GXReadMemMetric`, `GXReadVCacheMetric` (each counter two registers, read
+high, low, high until the high half holds still) and `GXClearMemMetric`. Batman Begins' memory
+interface reads 2,188 a second to 0 and pixel engine 788 to 0, TimeSplitters Future Perfect's
+pixel engine 439 to 0.
 
 The memory card layer's EXI library, natively (`runtime/hw/native_exi.cpp`, Dec 14 2026):
 `__EXIProbe` (CARDProbe's slot check, which save screens call in a loop: Super Mario Sunshine
@@ -147,7 +152,11 @@ The controllers layer's serial interface, natively (`runtime/hw/native_si.cpp`, 
 `SIInterruptHandler` with its `CompleteTransfer` (a transfer's answer, the next queued packet,
 the callback, a busy port's type asked again; the polled input and the RDST handlers),
 `__SITransfer` and `SIGetResponseRaw`, the 2003-2005 SDK's (16 GameCube games). SI accesses a
-second: Pokemon XD 5,273 to 59 (it probes its empty ports), Rebel Strike 1,525 to 56.
+second: Pokemon XD 5,273 to 59 (it probes its empty ports), Rebel Strike 1,525 to 56. The
+2001-2002 SDK's builds too (Melee, Sunshine, Star Fox Adventures, Animal Crossing, Clone Wars,
+4x4 Evolution 2): the same code with the library's Si block 68 bytes further on, so the native
+code takes them with its base moved back; 4x4 Evolution 2 (which asks its ports' types all the
+time) 1,732 to 0.
 
 The Wii's IOS link, natively (`runtime/hw/native_ipc.cpp`, Dec 14 2026): the IPC library's
 register accessors `IPCReadReg` / `IPCWriteReg` (named by their 4 words, `tools/sdk_libs.py`
