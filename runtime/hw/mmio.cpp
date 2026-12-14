@@ -226,6 +226,9 @@ extern "C" void gx_pipe_flush()
 void GX_PipeTake()
 {
     if (s_pipeThread.load(std::memory_order_relaxed) == std::this_thread::get_id()) PipeTakeNow();
+    // (and the game thread's staged EFB pokes, at the same points: a GPU sync, the GX natives'
+    // register accesses, the game idling. From another thread it does nothing either)
+    EFB_FlushPokes();
 }
 // (every hardware register access below takes the staged bytes first, so the pipe and the
 // registers are seen in the order the game wrote them; it is always the game's thread)
@@ -274,6 +277,9 @@ extern "C" void mmio_write32(uint32_t ea, uint32_t v)
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, true);
+    // (another register written: the game's EFB pokes so far go to the GX thread first, as before
+    // its commands (gx_fifo.cpp Gather): a FIFO pointer written can let it run on. Not for a poke)
+    if (b != Block::EFB) EFB_FlushPokes();
     if (Is16(b))
     {
         Write16Block(b, off, (uint16_t)(v >> 16));
@@ -290,6 +296,7 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
     uint32_t off;
     Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, true);
+    if (b != Block::EFB) EFB_FlushPokes();   // (as mmio_write32)
     if (b == Block::GXFIFO)
     {
         GPFifo_Write16((uint16_t)v);

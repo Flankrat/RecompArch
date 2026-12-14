@@ -1451,6 +1451,9 @@ void GX_ResetGatherPipe()
 
 static inline void Gather(const uint8_t* b, int n)
 {
+    // (the CPU's EFB pokes made before these commands reach the GX thread first: a draw or copy
+    // after them sees them. renderer.cpp keeps them a batch at a time; one check when none)
+    EFB_FlushPokes();
     // Our gather bytes for the GP are forwarded immediately, so a FIFO switch starts with an
     // empty pipe: reset the 32-byte burst offset whenever the destination changes.
     static uint32_t lastDest = 0;
