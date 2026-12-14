@@ -162,6 +162,14 @@ The EXI library's interrupt handlers, `EXIIntrruptHandler` and `TCIntrruptHandle
 2003-2005 SDK's build, 16 games; the transfer handler copies an immediate read's bytes and runs
 the callback with the SDK's exception context): Thousand-Year Door's EXI 189 to 0, Pokemon XD and
 Rebel Strike to 0.
+Then the other builds of both (Melee's, the 2002 SDK's, the first SDK's without the context,
+the Wii SDK's): every GameCube game of the sweep at 0 EXI accesses a second while playing. The
+2001-2002 SDKs' `Read` (its epilogue scheduled otherwise) and dvd.c's `stateBusy` for its reads
+(the cover register touched, the next piece worked out and started with DVDLowRead; the other
+commands stay the game's, told apart through its own jump table; Rebel Strike's command blocks
+are in its virtual memory, reached through its page table): DI accesses a second Rebel Strike
+1,184 to 398, Melee 580 to 65, Rogue Leader 474 to 53. What Rebel Strike has left is
+cbForStateBusy reading the length register once per piece.
 
 ## 1. Game code: nothing left out
 

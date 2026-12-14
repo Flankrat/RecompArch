@@ -79,6 +79,7 @@ EXIDeselect          the EXI library: the channel's device deselected (native_ex
 __VIRetraceHandler   the VI library: the retrace interrupt's handler (acknowledge, count, callbacks, the changed VI registers written from its shadow copy); runtime/hw/native_vi.cpp
 VIGetNextField       the VI library: the field the next frame starts in (the Wii SDK's; the beam's position read directly); runtime/hw/native_vi.cpp
 getCurrentFieldEvenOdd the VI library: whether the beam is in the even field (static in vi.c; native_vi.cpp)
+stateBusy            the DVD library: a command issued (static in dvd.c); its reads natively, the other commands the game's; runtime/hw/native_dvd.cpp
 DVDLowRead           the DVD library: a read started (dvdlow.c: the length register, the current read noted, then Read or DoJustRead; the drive workaround's split reads stay the game's); runtime/hw/native_dvd.cpp
 Read                 the DVD library: a disc read started (static in dvdlow.c: the DI read command, its DMA, the timeout alarm); named by its code (tools/sdk_libs.py EXACT); runtime/hw/native_dvd.cpp
 __DVDInterruptHandler the DVD library: the drive's interrupt (status and cover registers acknowledged, the command list's next command, the callback); native_dvd.cpp

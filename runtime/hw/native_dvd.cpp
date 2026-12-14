@@ -209,6 +209,20 @@ bool Matches(uint32_t f, const uint32_t (*table)[2], size_t n)
     return true;
 }
 
+// The 2001-2002 SDKs' Read (Melee, Pikmin, Rogue Leader, ...): the same code, its epilogue
+// scheduled otherwise (mtlr before the register restores, words 63-66)
+bool ReadIsEarlyBuild(uint32_t f)
+{
+    static const uint32_t kEpilogue[] = { 0x7C0803A6, 0x83A1001C, 0x83810018, 0x38210028 };
+    for (uint32_t i = 0; i < std::size(kRead); i++)
+    {
+        const uint32_t want = i >= 63 && i <= 66 ? kEpilogue[i - 63] : kRead[i][0];
+        const uint32_t mask = i >= 63 && i <= 66 ? ~0u : kRead[i][1];
+        if ((Read32(f + 4 * i) & mask) != want) return false;
+    }
+    return true;
+}
+
 uint32_t BlTarget(uint32_t at)
 {
     const uint32_t bl = Read32(at);
@@ -295,7 +309,7 @@ PPC_OVERRIDE(Read)
     if (v.state < 0)
     {
         const uint32_t f = GameAddr(GA::Read);
-        v.state = f && !NoNative() && Matches(f, kRead, std::size(kRead));
+        v.state = f && !NoNative() && (Matches(f, kRead, std::size(kRead)) || ReadIsEarlyBuild(f));
         if (v.state)
         {
             v.stopAtNextInt = Sda(ctx, f, 11);
@@ -532,4 +546,175 @@ PPC_OVERRIDE(DVDLowRead)
         CallGame(ctx, base, justRead, addr, length, offset, callback);
     ctx.r[1] = sp;
     ctx.r[3] = 1;
+}
+
+// ---- dvd.c's stateBusy, its disc reads natively: the command block's next piece read with
+// DVDLowRead (native too). The library's state machine runs stateBusy for every command it
+// issues; for a read (DVD_COMMAND_READ / BSREAD) it touches the cover register
+// (__DIRegs[1] = __DIRegs[1]), works out the piece (at most 0x80000 bytes of what is left) and
+// starts it with cbForStateBusy to call back. Rebel Strike streams its data that way (some 400
+// reads a second; its pieces are at most 0x80000 bytes, Luigi's Mansion's 0x600000). The other commands (disc ID, seeks, audio, inquiry, ...) run the game's
+// code: their cases are told apart through the library's jump table before anything is done.
+// Two builds, checked word for word: the 2003-2005 SDK's (200 words; a zero-length read goes
+// straight to its callback, which stays the game's) and the 2001-2002 SDKs' (176 words: Melee).
+namespace {
+const uint32_t kStateBusy[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x38040000, 0xFFFF0000 }, { 0x7C671B78, ~0u },
+    { 0x9421FFF8, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x80030008, ~0u }, { 0x2800000F, ~0u }, { 0x418102D4, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x5400103A, ~0u }, { 0x7C03002E, ~0u }, { 0x7C0903A6, ~0u },
+    { 0x4E800420, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x90050004, ~0u }, { 0x38000020, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x9007001C, ~0u }, { 0x80670018, ~0u },
+    { 0x48000001, kBl }, { 0x480002A8, ~0u }, { 0x80070014, ~0u }, { 0x28000000, ~0u }, { 0x4082003C, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x808D0000, 0xFFFF0000 }, { 0x38030000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000264, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x38636000, ~0u }, { 0x80030004, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90030004, ~0u }, { 0x80670020, ~0u },
+    { 0x80070014, ~0u }, { 0x7C030050, ~0u }, { 0x7C002040, ~0u }, { 0x40810008, ~0u }, { 0x48000008, ~0u },
+    { 0x7C040378, ~0u }, { 0x9087001C, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38C30000, 0xFFFF0000 }, { 0x80A70020, ~0u },
+    { 0x80670018, ~0u }, { 0x80070010, ~0u }, { 0x7C632A14, ~0u }, { 0x8087001C, ~0u }, { 0x7CA02A14, ~0u },
+    { 0x48000001, kBl }, { 0x48000208, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x80670010, ~0u }, { 0x48000001, kBl },
+    { 0x480001E4, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x480001D4, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x480001C4, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x38636000, ~0u }, { 0x80030004, ~0u }, { 0x90030004, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x41820024, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9005001C, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x48000001, kBl }, { 0x48000188, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38000001, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9004001C, ~0u }, { 0x38C30000, 0xFFFF0000 }, { 0x38600000, ~0u },
+    { 0x80870014, ~0u }, { 0x80A70010, ~0u }, { 0x48000001, kBl }, { 0x48000160, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38C30000, 0xFFFF0000 },
+    { 0x3C600001, ~0u }, { 0x38800000, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x48000134, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u },
+    { 0x38000001, ~0u }, { 0x38C30000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x38800000, ~0u },
+    { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x48000100, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u },
+    { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x38600000, ~0u },
+    { 0x48000001, kBl }, { 0x480000DC, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x3C600001, ~0u }, { 0x48000001, kBl },
+    { 0x480000B8, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x3C600002, ~0u }, { 0x48000001, kBl }, { 0x48000094, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x3C600003, ~0u }, { 0x48000001, kBl }, { 0x48000070, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38A30000, 0xFFFF0000 },
+    { 0x80670010, ~0u }, { 0x80870014, ~0u }, { 0x48000001, kBl }, { 0x48000048, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38000020, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x9007001C, ~0u }, { 0x80670018, ~0u }, { 0x48000001, kBl }, { 0x4800001C, ~0u },
+    { 0x818D0000, 0xFFFF0000 }, { 0x3C600000, 0xFFFF0000 }, { 0x38830000, 0xFFFF0000 }, { 0x7D8803A6, ~0u }, { 0x38670000, ~0u },
+    { 0x4E800021, ~0u }, { 0x8001000C, ~0u }, { 0x38210008, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kStateBusyEarly[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x38040000, 0xFFFF0000 }, { 0x7C671B78, ~0u },
+    { 0x9421FFF8, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x80030008, ~0u }, { 0x2800000F, ~0u }, { 0x4181028C, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x5400103A, ~0u }, { 0x7C03002E, ~0u }, { 0x7C0903A6, ~0u },
+    { 0x4E800420, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x90050004, ~0u }, { 0x38000020, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x9007001C, ~0u }, { 0x80670018, ~0u },
+    { 0x48000001, kBl }, { 0x48000248, ~0u }, { 0x3C60CC00, ~0u }, { 0x38636000, ~0u }, { 0x80030004, ~0u },
+    { 0x3C800000, 0xFFFF0000 }, { 0x90030004, ~0u }, { 0x80670020, ~0u }, { 0x80070014, ~0u }, { 0x7C030050, ~0u },
+    { 0x7C002040, ~0u }, { 0x40810008, ~0u }, { 0x48000008, ~0u }, { 0x7C040378, ~0u }, { 0x9087001C, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38C30000, 0xFFFF0000 }, { 0x80A70020, ~0u }, { 0x80670018, ~0u }, { 0x80070010, ~0u },
+    { 0x7C632A14, ~0u }, { 0x8087001C, ~0u }, { 0x7CA02A14, ~0u }, { 0x48000001, kBl }, { 0x480001EC, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x80670010, ~0u }, { 0x48000001, kBl }, { 0x480001C8, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x480001B8, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 },
+    { 0x48000001, kBl }, { 0x480001A8, ~0u }, { 0x3C60CC00, ~0u }, { 0x38636000, ~0u }, { 0x80030004, ~0u },
+    { 0x90030004, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u }, { 0x41820024, ~0u }, { 0x80AD0000, 0xFFFF0000 },
+    { 0x38000000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9005001C, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x38600000, ~0u },
+    { 0x48000001, kBl }, { 0x4800016C, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38000001, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x9004001C, ~0u }, { 0x38C30000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x80870014, ~0u }, { 0x80A70010, ~0u },
+    { 0x48000001, kBl }, { 0x48000144, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38836000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38C30000, 0xFFFF0000 }, { 0x3C600001, ~0u }, { 0x38800000, ~0u },
+    { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x48000118, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u },
+    { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38000001, ~0u }, { 0x38C30000, 0xFFFF0000 },
+    { 0x900D0000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x38800000, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl },
+    { 0x480000E4, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x48000001, kBl }, { 0x480000C0, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x3C600001, ~0u }, { 0x48000001, kBl }, { 0x4800009C, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 },
+    { 0x3C600002, ~0u }, { 0x48000001, kBl }, { 0x48000078, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u },
+    { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x3C600003, ~0u },
+    { 0x48000001, kBl }, { 0x48000054, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38836000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38A30000, 0xFFFF0000 }, { 0x80670010, ~0u }, { 0x80870014, ~0u },
+    { 0x48000001, kBl }, { 0x4800002C, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38000020, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x9007001C, ~0u },
+    { 0x80670018, ~0u }, { 0x48000001, kBl }, { 0x8001000C, ~0u }, { 0x38210008, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x4E800020, ~0u } };
+
+struct BusyBuild
+{
+    const uint32_t (*table)[2];
+    uint32_t n;
+    uint16_t readAt;          // the read commands' case (the jump table's target for 1 and 4)
+    bool zeroCheck;           // (the case first checks for a zero length)
+    uint16_t cbHi, cbLo;      // cbForStateBusy's lis/addi in that case
+    uint16_t lowRead;         // its DVDLowRead call
+    uint16_t chunkAt;         // the lis of the largest piece (0x80000; Luigi's Mansion's 0x600000)
+};
+const BusyBuild kBusyBuilds[] = {
+    { kStateBusy, (uint32_t)std::size(kStateBusy), 27, true, 57, 58, 65, 47 },
+    { kStateBusyEarly, (uint32_t)std::size(kStateBusyEarly), 27, false, 40, 41, 48, 30 },
+};
+
+struct
+{
+    int state = -1;
+    const BusyBuild* build = nullptr;
+    uint32_t at = 0, self = 0, lastState = 0, jumpTable = 0, cb = 0, lowRead = 0, chunk = 0x80000;
+} s_busy;
+} // namespace
+
+// static void stateBusy(DVDCommandBlock* block)
+PPC_OVERRIDE(stateBusy)
+{
+    auto& v = s_busy;
+    if (v.state < 0)
+    {
+        v.state = 0;
+        const uint32_t f = GameAddr(GA::stateBusy);
+        for (const BusyBuild& b : kBusyBuilds)
+            if (f && !NoNative() && Matches(f, b.table, b.n))
+            {
+                v.build = &b;
+                v.at = f;
+                v.self = LisAddi(f, 1, 3);         // (LastState = stateBusy)
+                v.lastState = Sda(ctx, f, 6);
+                v.jumpTable = LisAddi(f, 10, 11);
+                v.cb = LisAddi(f, b.cbHi, b.cbLo);
+                v.lowRead = BlTarget(f + 4 * b.lowRead);
+                v.chunk = (Read32(f + 4 * b.chunkAt) & 0xFFFF) << 16;
+                v.state = 1;
+                break;
+            }
+        LOG_INFO("native DVD: stateBusy's reads {}", v.state ? "natively" : "stay the game's");
+    }
+    const uint32_t block = (uint32_t)ctx.r[3];
+    // The command block may be in a paging game's virtual memory (Rebel Strike's at 7F812E04):
+    // its fields are then read and written where its page table maps them, as its own code would
+    // (ppc_mmu_translate, its page-fault handler filling a page not in yet); 0: unreachable here
+    const bool direct = (block >> 28) == 0x8 || (block >> 28) == 0xC;
+    auto at = [&](uint32_t off, bool write) {
+        return direct ? block + off : g_mmuGame ? ppc_mmu_translate(ctx, base, block + off, write ? 1 : 0) : 0u;
+    };
+    const uint32_t cmdAt = v.state ? at(8, false) : 0;
+    const uint32_t cmd = cmdAt ? Read32(cmdAt) : 99;
+    if (cmd > 15 || Read32(v.jumpTable + 4 * cmd) != v.at + 4 * v.build->readAt ||
+        (v.build->zeroCheck && Read32(at(20, false)) == 0))
+    {
+        static int told = 0;   // (the first few commands left to the game's code, for checking)
+        if (v.state && told < 4)
+        {
+            told++;
+            LOG_INFO("native DVD: stateBusy: command {} (block {:08x}) runs the game's code", cmd, block);
+        }
+        PPC_ORIGINAL(stateBusy);
+        return;
+    }
+    Write32(v.lastState, v.self);
+    DI_Write32(0x04, DI_Read32(0x04));   // (the cover register written back: its interrupt bits acknowledged)
+    const uint32_t done = Read32(at(32, false)), left = Read32(at(20, false)) - done;
+    const uint32_t size = left > v.chunk ? v.chunk : left;
+    Write32(at(28, true), size);
+    const uint32_t sp = (uint32_t)ctx.r[1];
+    Write32(sp - 8, sp);
+    ctx.r[1] = sp - 8;   // (the library's frame for the call)
+    const uint32_t addr = Read32(at(24, false)), offset = Read32(at(16, false));
+    CallGame(ctx, base, v.lowRead, addr + done, size, offset + done, v.cb);
+    ctx.r[1] = sp;
 }

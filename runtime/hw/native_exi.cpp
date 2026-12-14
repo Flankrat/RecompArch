@@ -601,15 +601,16 @@ PPC_OVERRIDE(EXIDeselect)
     ctx.r[3] = (chan != 2 && (cpr & 0x80)) ? (CallGame(ctx, base, s_desel.Bl(52), (uint32_t)chan) ? 1 : 0) : 1;
 }
 
-// ---- The EXI library's interrupt handlers, natively (EXIBios.c), the 2003-2005 GameCube SDK's
-// build (16 games: Thousand-Year Door, Pokemon XD, Rebel Strike, ...): EXIIntrruptHandler (a
+// ---- The EXI library's interrupt handlers, natively (EXIBios.c): EXIIntrruptHandler (a
 // device's EXI interrupt: acknowledged, the channel's EXI callback) and TCIntrruptHandler (a
 // transfer complete: its interrupt masked, acknowledged; an immediate read's bytes copied from
 // the channel's data register to its buffer, the channel no longer busy, the transfer callback).
-// Each callback runs with a cleared exception context made current, as the SDK does. Checked
-// word for word; Ecb[] (64 bytes: +0 EXI callback, +4 transfer callback, +12 state, +16
-// immediate length, +20 its buffer) is the lis/addi at words 16/17 (TC) and 23/24 (EXI)
+// The same steps in every SDK build; the builds differ in their Ecb[] entries (64 bytes, 56 in
+// the first SDK: +0 EXI callback, +4 transfer callback, +12 state, +16 immediate length, +20 its
+// buffer) and in whether the callback runs with a cleared exception context made current (not
+// in the first SDK). Each build is checked word for word; Ecb's lis/addi (or lwz) masked.
 namespace {
+// The 2003-2005 GameCube SDK's (16 games: Thousand-Year Door, Pokemon XD, Rebel Strike, ...)
 const uint32_t kTcIrq[][2] = {
     { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FD08, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
     { 0x93A102EC, ~0u }, { 0x938102E8, ~0u }, { 0x3B840000, ~0u }, { 0x7C650734, ~0u }, { 0x3805FFF6, ~0u },
@@ -649,6 +650,186 @@ const uint32_t kExiIrq[][2] = {
     { 0x389F0000, ~0u }, { 0x399D0000, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x38610018, ~0u },
     { 0x48000001, kBl }, { 0x7FE3FB78, ~0u }, { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u },
     { 0x83C102F0, ~0u }, { 0x83A102EC, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+// The 2001-2002 SDKs' (Melee; Sunshine, Star Fox Adventures, Animal Crossing, 4x4 Evolution 2,
+// Clone Wars: the same with the epilogue scheduled otherwise)
+const uint32_t kTcIrqMelee[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x7C660734, ~0u }, { 0x90010004, ~0u }, { 0x3C605555, ~0u }, { 0x3806FFF6, ~0u },
+    { 0x9421FD08, ~0u }, { 0x38635556, ~0u }, { 0x7C630096, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
+    { 0x93A102EC, ~0u }, { 0x54600FFE, ~0u }, { 0x7FC30214, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x938102E8, ~0u },
+    { 0x3C008000, ~0u }, { 0x57C53032, ~0u }, { 0x38630000, 0xFFFF0000 }, { 0x7FE32A14, ~0u }, { 0x3B840000, ~0u },
+    { 0x7C033430, ~0u }, { 0x48000001, kBl }, { 0x1CDE0014, ~0u }, { 0x3C60CC00, ~0u }, { 0x38836800, ~0u },
+    { 0x7C843214, ~0u }, { 0x80040000, ~0u }, { 0x700007F5, ~0u }, { 0x60000008, ~0u }, { 0x90040000, ~0u },
+    { 0x801F0004, ~0u }, { 0x28000000, ~0u }, { 0x7C1D0378, ~0u }, { 0x41820174, ~0u }, { 0x38A00000, ~0u },
+    { 0x90BF0004, ~0u }, { 0x801F000C, ~0u }, { 0x540007BF, ~0u }, { 0x4182012C, ~0u }, { 0x801F000C, ~0u },
+    { 0x540007BD, ~0u }, { 0x41820114, ~0u }, { 0x809F0010, ~0u }, { 0x2C040000, ~0u }, { 0x41820108, ~0u },
+    { 0x38036800, ~0u }, { 0x80FF0014, ~0u }, { 0x7C603214, ~0u }, { 0x80C30010, ~0u }, { 0x408100F4, ~0u },
+    { 0x2C040008, ~0u }, { 0x3864FFF8, ~0u }, { 0x408100BC, ~0u }, { 0x38030007, ~0u }, { 0x5400E8FE, ~0u },
+    { 0x2C030000, ~0u }, { 0x7C0903A6, ~0u }, { 0x408100A8, ~0u }, { 0x20050003, ~0u }, { 0x54031838, ~0u },
+    { 0x38050001, ~0u }, { 0x7CC81C30, ~0u }, { 0x20000003, ~0u }, { 0x99070000, ~0u }, { 0x54031838, ~0u },
+    { 0x38050002, ~0u }, { 0x7CC31C30, ~0u }, { 0x20000003, ~0u }, { 0x98670001, ~0u }, { 0x54001838, ~0u },
+    { 0x7CC00430, ~0u }, { 0x7D0500D0, ~0u }, { 0x98070002, ~0u }, { 0x55091838, ~0u }, { 0x39050004, ~0u },
+    { 0x7CCC4C30, ~0u }, { 0x21080003, ~0u }, { 0x99870003, ~0u }, { 0x55091838, ~0u }, { 0x39050005, ~0u },
+    { 0x7CCB4C30, ~0u }, { 0x21080003, ~0u }, { 0x99670004, ~0u }, { 0x55091838, ~0u }, { 0x7CCA4C30, ~0u },
+    { 0x39050006, ~0u }, { 0x99470005, ~0u }, { 0x21280003, ~0u }, { 0x39050007, ~0u }, { 0x55291838, ~0u },
+    { 0x7CC94C30, ~0u }, { 0x21080003, ~0u }, { 0x99270006, ~0u }, { 0x55081838, ~0u }, { 0x7CC84430, ~0u },
+    { 0x99070007, ~0u }, { 0x38E70008, ~0u }, { 0x38A50008, ~0u }, { 0x4200FF60, ~0u }, { 0x7C052050, ~0u },
+    { 0x7C052000, ~0u }, { 0x7C0903A6, ~0u }, { 0x40800020, ~0u }, { 0x20050003, ~0u }, { 0x54001838, ~0u },
+    { 0x7CC00430, ~0u }, { 0x98070000, ~0u }, { 0x38E70001, ~0u }, { 0x38A50001, ~0u }, { 0x4200FFE8, ~0u },
+    { 0x801F000C, ~0u }, { 0x5400003A, ~0u }, { 0x901F000C, ~0u }, { 0x38610020, ~0u }, { 0x48000001, kBl },
+    { 0x38610020, ~0u }, { 0x48000001, kBl }, { 0x399D0000, ~0u }, { 0x7D8803A6, ~0u }, { 0x387E0000, ~0u },
+    { 0x389C0000, ~0u }, { 0x4E800021, ~0u }, { 0x38610020, ~0u }, { 0x48000001, kBl }, { 0x7F83E378, ~0u },
+    { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u }, { 0x83C102F0, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x83A102EC, ~0u }, { 0x838102E8, ~0u }, { 0x382102F8, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kTcIrq2002[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x7C660734, ~0u }, { 0x90010004, ~0u }, { 0x3C605555, ~0u }, { 0x3806FFF6, ~0u },
+    { 0x9421FD08, ~0u }, { 0x38635556, ~0u }, { 0x7C630096, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
+    { 0x93A102EC, ~0u }, { 0x54600FFE, ~0u }, { 0x7FC30214, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x938102E8, ~0u },
+    { 0x3C008000, ~0u }, { 0x57C53032, ~0u }, { 0x38630000, 0xFFFF0000 }, { 0x7FE32A14, ~0u }, { 0x3B840000, ~0u },
+    { 0x7C033430, ~0u }, { 0x48000001, kBl }, { 0x1CDE0014, ~0u }, { 0x3C60CC00, ~0u }, { 0x38836800, ~0u },
+    { 0x7C843214, ~0u }, { 0x80040000, ~0u }, { 0x700007F5, ~0u }, { 0x60000008, ~0u }, { 0x90040000, ~0u },
+    { 0x801F0004, ~0u }, { 0x28000000, ~0u }, { 0x7C1D0378, ~0u }, { 0x41820174, ~0u }, { 0x38A00000, ~0u },
+    { 0x90BF0004, ~0u }, { 0x801F000C, ~0u }, { 0x540007BF, ~0u }, { 0x4182012C, ~0u }, { 0x801F000C, ~0u },
+    { 0x540007BD, ~0u }, { 0x41820114, ~0u }, { 0x809F0010, ~0u }, { 0x2C040000, ~0u }, { 0x41820108, ~0u },
+    { 0x38036800, ~0u }, { 0x80FF0014, ~0u }, { 0x7C603214, ~0u }, { 0x80C30010, ~0u }, { 0x408100F4, ~0u },
+    { 0x2C040008, ~0u }, { 0x3864FFF8, ~0u }, { 0x408100BC, ~0u }, { 0x38030007, ~0u }, { 0x5400E8FE, ~0u },
+    { 0x2C030000, ~0u }, { 0x7C0903A6, ~0u }, { 0x408100A8, ~0u }, { 0x20050003, ~0u }, { 0x54031838, ~0u },
+    { 0x38050001, ~0u }, { 0x7CC81C30, ~0u }, { 0x20000003, ~0u }, { 0x99070000, ~0u }, { 0x54031838, ~0u },
+    { 0x38050002, ~0u }, { 0x7CC31C30, ~0u }, { 0x20000003, ~0u }, { 0x98670001, ~0u }, { 0x54001838, ~0u },
+    { 0x7CC00430, ~0u }, { 0x7D0500D0, ~0u }, { 0x98070002, ~0u }, { 0x55091838, ~0u }, { 0x39050004, ~0u },
+    { 0x7CCC4C30, ~0u }, { 0x21080003, ~0u }, { 0x99870003, ~0u }, { 0x55091838, ~0u }, { 0x39050005, ~0u },
+    { 0x7CCB4C30, ~0u }, { 0x21080003, ~0u }, { 0x99670004, ~0u }, { 0x55091838, ~0u }, { 0x7CCA4C30, ~0u },
+    { 0x39050006, ~0u }, { 0x99470005, ~0u }, { 0x21280003, ~0u }, { 0x39050007, ~0u }, { 0x55291838, ~0u },
+    { 0x7CC94C30, ~0u }, { 0x21080003, ~0u }, { 0x99270006, ~0u }, { 0x55081838, ~0u }, { 0x7CC84430, ~0u },
+    { 0x99070007, ~0u }, { 0x38E70008, ~0u }, { 0x38A50008, ~0u }, { 0x4200FF60, ~0u }, { 0x7C052050, ~0u },
+    { 0x7C052000, ~0u }, { 0x7C0903A6, ~0u }, { 0x40800020, ~0u }, { 0x20050003, ~0u }, { 0x54001838, ~0u },
+    { 0x7CC00430, ~0u }, { 0x98070000, ~0u }, { 0x38E70001, ~0u }, { 0x38A50001, ~0u }, { 0x4200FFE8, ~0u },
+    { 0x801F000C, ~0u }, { 0x5400003A, ~0u }, { 0x901F000C, ~0u }, { 0x38610020, ~0u }, { 0x48000001, kBl },
+    { 0x38610020, ~0u }, { 0x48000001, kBl }, { 0x399D0000, ~0u }, { 0x7D8803A6, ~0u }, { 0x387E0000, ~0u },
+    { 0x389C0000, ~0u }, { 0x4E800021, ~0u }, { 0x38610020, ~0u }, { 0x48000001, kBl }, { 0x7F83E378, ~0u },
+    { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u }, { 0x83C102F0, ~0u }, { 0x83A102EC, ~0u },
+    { 0x838102E8, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kExiIrqMelee[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x7C650734, ~0u }, { 0x90010004, ~0u }, { 0x3C605555, ~0u }, { 0x3805FFF7, ~0u },
+    { 0x38635556, ~0u }, { 0x9421FD08, ~0u }, { 0x7C630096, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
+    { 0x54600FFE, ~0u }, { 0x93A102EC, ~0u }, { 0x7FE30214, ~0u }, { 0x3C60CC00, ~0u }, { 0x38E36800, ~0u },
+    { 0x1C1F0014, ~0u }, { 0x7CE70214, ~0u }, { 0x80C70000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x57E53032, ~0u },
+    { 0x70C607F5, ~0u }, { 0x38030000, 0xFFFF0000 }, { 0x7C602A14, ~0u }, { 0x60C60002, ~0u }, { 0x90C70000, ~0u },
+    { 0x7C9D2378, ~0u }, { 0x80030000, ~0u }, { 0x28000000, ~0u }, { 0x7C1E0378, ~0u }, { 0x41820038, ~0u },
+    { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x399E0000, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x387F0000, ~0u }, { 0x389D0000, ~0u }, { 0x4E800021, ~0u }, { 0x38610018, ~0u },
+    { 0x48000001, kBl }, { 0x7FA3EB78, ~0u }, { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u },
+    { 0x83C102F0, ~0u }, { 0x7C0803A6, ~0u }, { 0x83A102EC, ~0u }, { 0x382102F8, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kExiIrq2002[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x7C650734, ~0u }, { 0x90010004, ~0u }, { 0x3C605555, ~0u }, { 0x3805FFF7, ~0u },
+    { 0x38635556, ~0u }, { 0x9421FD08, ~0u }, { 0x7C630096, ~0u }, { 0x93E102F4, ~0u }, { 0x93C102F0, ~0u },
+    { 0x54600FFE, ~0u }, { 0x93A102EC, ~0u }, { 0x7FE30214, ~0u }, { 0x3C60CC00, ~0u }, { 0x38E36800, ~0u },
+    { 0x1C1F0014, ~0u }, { 0x7CE70214, ~0u }, { 0x80C70000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x57E53032, ~0u },
+    { 0x70C607F5, ~0u }, { 0x38030000, 0xFFFF0000 }, { 0x7C602A14, ~0u }, { 0x60C60002, ~0u }, { 0x90C70000, ~0u },
+    { 0x7C9D2378, ~0u }, { 0x80030000, ~0u }, { 0x28000000, ~0u }, { 0x7C1E0378, ~0u }, { 0x41820038, ~0u },
+    { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x38610018, ~0u }, { 0x48000001, kBl }, { 0x399E0000, ~0u },
+    { 0x7D8803A6, ~0u }, { 0x387F0000, ~0u }, { 0x389D0000, ~0u }, { 0x4E800021, ~0u }, { 0x38610018, ~0u },
+    { 0x48000001, kBl }, { 0x7FA3EB78, ~0u }, { 0x48000001, kBl }, { 0x800102FC, ~0u }, { 0x83E102F4, ~0u },
+    { 0x83C102F0, ~0u }, { 0x83A102EC, ~0u }, { 0x382102F8, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+// The first SDK's (Pikmin, Luigi's Mansion, Rogue Leader): no exception context
+const uint32_t kTcIrqFirst[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x7C660734, ~0u }, { 0x90010004, ~0u }, { 0x3C605555, ~0u }, { 0x3806FFF6, ~0u },
+    { 0x38635556, ~0u }, { 0x9421FFD0, ~0u }, { 0x7C630096, ~0u }, { 0x93E1002C, ~0u }, { 0x93C10028, ~0u },
+    { 0x93A10024, ~0u }, { 0x54600FFE, ~0u }, { 0x7FC30214, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x93810020, ~0u },
+    { 0x1CBE0038, ~0u }, { 0x38630000, 0xFFFF0000 }, { 0x3C008000, ~0u }, { 0x7FE32A14, ~0u }, { 0x3BA40000, ~0u },
+    { 0x7C033430, ~0u }, { 0x48000001, kBl }, { 0x1CDE0014, ~0u }, { 0x3C60CC00, ~0u }, { 0x38836800, ~0u },
+    { 0x7C843214, ~0u }, { 0x80040000, ~0u }, { 0x700007F5, ~0u }, { 0x60000008, ~0u }, { 0x90040000, ~0u },
+    { 0x801F0004, ~0u }, { 0x28000000, ~0u }, { 0x7C0C0378, ~0u }, { 0x41820150, ~0u }, { 0x38A00000, ~0u },
+    { 0x90BF0004, ~0u }, { 0x801F000C, ~0u }, { 0x540007BF, ~0u }, { 0x4182012C, ~0u }, { 0x801F000C, ~0u },
+    { 0x540007BD, ~0u }, { 0x41820114, ~0u }, { 0x809F0010, ~0u }, { 0x2C040000, ~0u }, { 0x41820108, ~0u },
+    { 0x38036800, ~0u }, { 0x80FF0014, ~0u }, { 0x7C603214, ~0u }, { 0x80C30010, ~0u }, { 0x408100F4, ~0u },
+    { 0x2C040008, ~0u }, { 0x3864FFF8, ~0u }, { 0x408100BC, ~0u }, { 0x38030007, ~0u }, { 0x5400E8FE, ~0u },
+    { 0x2C030000, ~0u }, { 0x7C0903A6, ~0u }, { 0x408100A8, ~0u }, { 0x20050003, ~0u }, { 0x54031838, ~0u },
+    { 0x38050001, ~0u }, { 0x7CC81C30, ~0u }, { 0x20000003, ~0u }, { 0x99070000, ~0u }, { 0x54031838, ~0u },
+    { 0x38050002, ~0u }, { 0x7CC31C30, ~0u }, { 0x20000003, ~0u }, { 0x98670001, ~0u }, { 0x54001838, ~0u },
+    { 0x7CC00430, ~0u }, { 0x7D0500D0, ~0u }, { 0x98070002, ~0u }, { 0x55091838, ~0u }, { 0x39050004, ~0u },
+    { 0x7CDC4C30, ~0u }, { 0x21080003, ~0u }, { 0x9B870003, ~0u }, { 0x55091838, ~0u }, { 0x39050005, ~0u },
+    { 0x7CCB4C30, ~0u }, { 0x21080003, ~0u }, { 0x99670004, ~0u }, { 0x55091838, ~0u }, { 0x7CCA4C30, ~0u },
+    { 0x39050006, ~0u }, { 0x99470005, ~0u }, { 0x21280003, ~0u }, { 0x39050007, ~0u }, { 0x55291838, ~0u },
+    { 0x7CC94C30, ~0u }, { 0x21080003, ~0u }, { 0x99270006, ~0u }, { 0x55081838, ~0u }, { 0x7CC84430, ~0u },
+    { 0x99070007, ~0u }, { 0x38E70008, ~0u }, { 0x38A50008, ~0u }, { 0x4200FF60, ~0u }, { 0x7C052050, ~0u },
+    { 0x7C052000, ~0u }, { 0x7C0903A6, ~0u }, { 0x40800020, ~0u }, { 0x20050003, ~0u }, { 0x54001838, ~0u },
+    { 0x7CC00430, ~0u }, { 0x98070000, ~0u }, { 0x38E70001, ~0u }, { 0x38A50001, ~0u }, { 0x4200FFE8, ~0u },
+    { 0x801F000C, ~0u }, { 0x5400003A, ~0u }, { 0x901F000C, ~0u }, { 0x7D8803A6, ~0u }, { 0x387E0000, ~0u },
+    { 0x389D0000, ~0u }, { 0x4E800021, ~0u }, { 0x80010034, ~0u }, { 0x83E1002C, ~0u }, { 0x83C10028, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x83A10024, ~0u }, { 0x83810020, ~0u }, { 0x38210030, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kExiIrqFirst[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x7C650734, ~0u }, { 0x90010004, ~0u }, { 0x3C605555, ~0u }, { 0x3805FFF7, ~0u },
+    { 0x38635556, ~0u }, { 0x9421FFF8, ~0u }, { 0x7C630096, ~0u }, { 0x54600FFE, ~0u }, { 0x7C630214, ~0u },
+    { 0x3CA0CC00, ~0u }, { 0x39056800, ~0u }, { 0x1C030014, ~0u }, { 0x7D080214, ~0u }, { 0x80E80000, ~0u },
+    { 0x1CC30038, ~0u }, { 0x70E707F5, ~0u }, { 0x3CA00000, 0xFFFF0000 }, { 0x38050000, 0xFFFF0000 }, { 0x60E70002, ~0u },
+    { 0x90E80000, ~0u }, { 0x7CA03214, ~0u }, { 0x80050000, ~0u }, { 0x28000000, ~0u }, { 0x7C0C0378, ~0u },
+    { 0x4182000C, ~0u }, { 0x7D8803A6, ~0u }, { 0x4E800021, ~0u }, { 0x8001000C, ~0u }, { 0x38210008, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+// The Wii SDK's (13 games: Brawl, Mario Kart Wii, ...): the context at sp+8
+const uint32_t kTcIrqWii[][2] = {
+    { 0x9421FD10, ~0u }, { 0x7C0802A6, ~0u }, { 0x900102F4, ~0u }, { 0x396102F0, ~0u }, { 0x48000001, kBl },
+    { 0x7C9B2378, ~0u }, { 0x3803FFF6, ~0u }, { 0x3C805555, ~0u }, { 0x38845556, ~0u }, { 0x7C840096, ~0u },
+    { 0x54800FFE, ~0u }, { 0x7FA40214, ~0u }, { 0x57A03032, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x38840000, 0xFFFF0000 },
+    { 0x7FC40214, ~0u }, { 0x3FE08000, ~0u }, { 0x7FE31C30, ~0u }, { 0x48000001, kBl }, { 0x1C7D0014, ~0u },
+    { 0x3C00CD00, ~0u }, { 0x7C601A14, ~0u }, { 0x80036800, ~0u }, { 0x700007F5, ~0u }, { 0x60000008, ~0u },
+    { 0x90036800, ~0u }, { 0x839E0004, ~0u }, { 0x2C1C0000, ~0u }, { 0x41820190, ~0u }, { 0x38000000, ~0u },
+    { 0x901E0004, ~0u }, { 0x801E000C, ~0u }, { 0x540007BF, ~0u }, { 0x41820148, ~0u }, { 0x801E000C, ~0u },
+    { 0x540007BD, ~0u }, { 0x41820130, ~0u }, { 0x80BE0010, ~0u }, { 0x2C850000, ~0u }, { 0x41860124, ~0u },
+    { 0x809E0014, ~0u }, { 0x80036810, ~0u }, { 0x38600000, ~0u }, { 0x40850114, ~0u }, { 0x38E5FFF8, ~0u },
+    { 0x2C050008, ~0u }, { 0x408100DC, ~0u }, { 0x39000000, ~0u }, { 0x41840014, ~0u }, { 0x38DFFFFE, ~0u },
+    { 0x7C053000, ~0u }, { 0x41810008, ~0u }, { 0x39000001, ~0u }, { 0x2C080000, ~0u }, { 0x418200BC, ~0u },
+    { 0x38C70007, ~0u }, { 0x54C6E8FE, ~0u }, { 0x7CC903A6, ~0u }, { 0x2C070000, ~0u }, { 0x408100A8, ~0u },
+    { 0x20C30003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40000, ~0u }, { 0x38C30001, ~0u },
+    { 0x20C60003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40001, ~0u }, { 0x38C30002, ~0u },
+    { 0x20C60003, ~0u }, { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40002, ~0u }, { 0x7CC300D0, ~0u },
+    { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40003, ~0u }, { 0x38C30004, ~0u }, { 0x20C60003, ~0u },
+    { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40004, ~0u }, { 0x38C30005, ~0u }, { 0x20C60003, ~0u },
+    { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40005, ~0u }, { 0x38C30006, ~0u }, { 0x20C60003, ~0u },
+    { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40006, ~0u }, { 0x38C30007, ~0u }, { 0x20C60003, ~0u },
+    { 0x54C61838, ~0u }, { 0x7C063430, ~0u }, { 0x98C40007, ~0u }, { 0x38840008, ~0u }, { 0x38630008, ~0u },
+    { 0x4200FF60, ~0u }, { 0x7CC32850, ~0u }, { 0x7CC903A6, ~0u }, { 0x7C032800, ~0u }, { 0x40800020, ~0u },
+    { 0x20A30003, ~0u }, { 0x54A51838, ~0u }, { 0x7C052C30, ~0u }, { 0x98A40000, ~0u }, { 0x38840001, ~0u },
+    { 0x38630001, ~0u }, { 0x4200FFE8, ~0u }, { 0x801E000C, ~0u }, { 0x5400003A, ~0u }, { 0x901E000C, ~0u },
+    { 0x38610008, ~0u }, { 0x48000001, kBl }, { 0x38610008, ~0u }, { 0x48000001, kBl }, { 0x7FA3EB78, ~0u },
+    { 0x7F64DB78, ~0u }, { 0x7F8CE378, ~0u }, { 0x7D8903A6, ~0u }, { 0x4E800421, ~0u }, { 0x38610008, ~0u },
+    { 0x48000001, kBl }, { 0x7F63DB78, ~0u }, { 0x48000001, kBl }, { 0x396102F0, ~0u }, { 0x48000001, kBl },
+    { 0x800102F4, ~0u }, { 0x7C0803A6, ~0u }, { 0x382102F0, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kExiIrqWii[][2] = {
+    { 0x9421FD20, ~0u }, { 0x7C0802A6, ~0u }, { 0x900102E4, ~0u }, { 0x93E102DC, ~0u }, { 0x93C102D8, ~0u },
+    { 0x93A102D4, ~0u }, { 0x7C9D2378, ~0u }, { 0x3803FFF7, ~0u }, { 0x3C605555, ~0u }, { 0x38635556, ~0u },
+    { 0x7C630096, ~0u }, { 0x54600FFE, ~0u }, { 0x7FE30214, ~0u }, { 0x1C7F0014, ~0u }, { 0x3C00CD00, ~0u },
+    { 0x7C601A14, ~0u }, { 0x80036800, ~0u }, { 0x700007F5, ~0u }, { 0x60000002, ~0u }, { 0x90036800, ~0u },
+    { 0x57E03032, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x7FC3002E, ~0u }, { 0x2C1E0000, ~0u },
+    { 0x41820038, ~0u }, { 0x38610008, ~0u }, { 0x48000001, kBl }, { 0x38610008, ~0u }, { 0x48000001, kBl },
+    { 0x7FE3FB78, ~0u }, { 0x7FA4EB78, ~0u }, { 0x7FCCF378, ~0u }, { 0x7D8903A6, ~0u }, { 0x4E800421, ~0u },
+    { 0x38610008, ~0u }, { 0x48000001, kBl }, { 0x7FA3EB78, ~0u }, { 0x48000001, kBl }, { 0x83E102DC, ~0u },
+    { 0x83C102D8, ~0u }, { 0x83A102D4, ~0u }, { 0x800102E4, ~0u }, { 0x7C0803A6, ~0u }, { 0x382102E0, ~0u },
+    { 0x4E800020, ~0u } };
+
+// A build: its words, and by word index where its Ecb's address halves and its calls are
+struct IrqBuild
+{
+    const uint32_t (*table)[2];
+    uint32_t n;
+    uint16_t hi, lo;           // Ecb's lis and addi
+    uint16_t mask;             // __OSMaskInterrupts (TC only; 0 for none)
+    uint16_t clearAt, setAt;   // OSClearContext, OSSetCurrentContext (0: no context)
+    uint16_t stride, ctxAt;    // an Ecb entry's size; the exception context's place in the frame
+};
+const IrqBuild kTcBuilds[] = {
+    { kTcIrq, (uint32_t)std::size(kTcIrq), 16, 17, 21, 114, 116, 64, 32 },
+    { kTcIrqMelee, (uint32_t)std::size(kTcIrqMelee), 13, 17, 21, 114, 116, 64, 32 },
+    { kTcIrq2002, (uint32_t)std::size(kTcIrq2002), 13, 17, 21, 114, 116, 64, 32 },
+    { kTcIrqFirst, (uint32_t)std::size(kTcIrqFirst), 13, 16, 21, 0, 0, 56, 0 },
+    { kTcIrqWii, (uint32_t)std::size(kTcIrqWii), 13, 14, 18, 116, 118, 64, 8 },
+};
+const IrqBuild kExiBuilds[] = {
+    { kExiIrq, (uint32_t)std::size(kExiIrq), 23, 24, 0, 31, 33, 64, 24 },
+    { kExiIrqMelee, (uint32_t)std::size(kExiIrqMelee), 18, 21, 0, 31, 33, 64, 24 },
+    { kExiIrq2002, (uint32_t)std::size(kExiIrq2002), 18, 21, 0, 31, 33, 64, 24 },
+    { kExiIrqFirst, (uint32_t)std::size(kExiIrqFirst), 17, 18, 0, 0, 0, 56, 0 },
+    { kExiIrqWii, (uint32_t)std::size(kExiIrqWii), 21, 22, 0, 27, 29, 64, 8 },
+};
 
 uint32_t IrqCall(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a, uint32_t b = 0)
 {
@@ -664,36 +845,50 @@ uint32_t IrqCall(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a, uint32
 struct IrqVars
 {
     int state = -1;   // (-1: not looked at; 0: the game's own runs; 1: natively)
-    uint32_t ecb = 0, mask = 0, clearCtx = 0, setCtx = 0;
+    uint32_t ecb = 0, mask = 0, clearCtx = 0, setCtx = 0, stride = 64, ctxAt = 0;
 };
 IrqVars s_tcIrq, s_exiIrq;
 
-bool LookAt(IrqVars& v, uint32_t f, const uint32_t (*table)[2], uint32_t n, uint32_t hi, uint32_t lo, uint32_t clearAt,
-            uint32_t setAt, uint32_t maskAt)
+// Which build the function at f is, if any: its variables and calls taken from its code
+void LookAt(IrqVars& v, uint32_t f, const IrqBuild* builds, size_t count)
 {
     v.state = 0;
-    if (!f || getenv("RECOMP_NO_NATIVE_EXI")) return false;
-    for (uint32_t i = 0; i < n; i++)
-        if ((Read32(f + 4 * i) & table[i][1]) != table[i][0]) return false;
-    v.ecb = (Read32(f + 4 * hi) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * lo) & 0xFFFF);
-    v.clearCtx = BlTarget(f + 4 * clearAt);
-    v.setCtx = BlTarget(f + 4 * setAt);
-    v.mask = maskAt ? BlTarget(f + 4 * maskAt) : 0;
-    v.state = 1;
-    return true;
+    if (!f || getenv("RECOMP_NO_NATIVE_EXI")) return;
+    for (size_t k = 0; k < count; k++)
+    {
+        const IrqBuild& b = builds[k];
+        bool same = true;
+        for (uint32_t i = 0; i < b.n && same; i++)
+            same = (Read32(f + 4 * i) & b.table[i][1]) == b.table[i][0];
+        if (!same) continue;
+        v.ecb = (Read32(f + 4 * b.hi) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * b.lo) & 0xFFFF);
+        v.mask = b.mask ? BlTarget(f + 4 * b.mask) : 0;
+        v.clearCtx = b.clearAt ? BlTarget(f + 4 * b.clearAt) : 0;
+        v.setCtx = b.setAt ? BlTarget(f + 4 * b.setAt) : 0;
+        v.stride = b.stride;
+        v.ctxAt = b.ctxAt;
+        v.state = 1;
+        return;
+    }
 }
 
-// The callback with a cleared exception context made current (at frame + at), as the SDK does
-void RunCallback(PPCContext& ctx, uint8_t* base, const IrqVars& v, uint32_t cb, uint32_t chan, uint32_t context,
-                 uint32_t at)
+// The callback, as the SDK runs it: with a cleared exception context made current (in a frame
+// of the handler's size), then the interrupted one made current again; the first SDK calls it
+// plainly
+void RunCallback(PPCContext& ctx, uint8_t* base, const IrqVars& v, uint32_t cb, uint32_t chan, uint32_t context)
 {
-    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 760;   // (the handler's frame size)
+    if (!v.clearCtx)
+    {
+        IrqCall(ctx, base, cb, chan, context);
+        return;
+    }
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 760;   // (the largest handler frame)
     Write32(frame, sp);
     ctx.r[1] = frame;
-    IrqCall(ctx, base, v.clearCtx, frame + at);
-    IrqCall(ctx, base, v.setCtx, frame + at);
+    IrqCall(ctx, base, v.clearCtx, frame + v.ctxAt);
+    IrqCall(ctx, base, v.setCtx, frame + v.ctxAt);
     IrqCall(ctx, base, cb, chan, context);
-    IrqCall(ctx, base, v.clearCtx, frame + at);
+    IrqCall(ctx, base, v.clearCtx, frame + v.ctxAt);
     IrqCall(ctx, base, v.setCtx, context);
     ctx.r[1] = sp;
 }
@@ -705,7 +900,7 @@ PPC_OVERRIDE(EXIIntrruptHandler)
     IrqVars& v = s_exiIrq;
     if (v.state < 0)
     {
-        LookAt(v, GameAddr(GA::EXIIntrruptHandler), kExiIrq, std::size(kExiIrq), 23, 24, 31, 33, 0);
+        LookAt(v, GameAddr(GA::EXIIntrruptHandler), kExiBuilds, std::size(kExiBuilds));
         LOG_INFO("native EXI: EXIIntrruptHandler {}", v.state ? "natively" : "stays the game's");
     }
     if (!v.state)
@@ -716,8 +911,8 @@ PPC_OVERRIDE(EXIIntrruptHandler)
     const uint32_t chan = (uint32_t)((int32_t)(int16_t)ctx.r[3] - 9) / 3, context = (uint32_t)ctx.r[4];
     const uint32_t csr = chan * 0x14;
     EXI_Write32(csr, (EXI_Read32(csr) & 0x7F5) | 0x2);   // (the EXI interrupt acknowledged)
-    const uint32_t cb = Read32(v.ecb + chan * 64);
-    if (cb) RunCallback(ctx, base, v, cb, chan, context, 24);
+    const uint32_t cb = Read32(v.ecb + chan * v.stride);
+    if (cb) RunCallback(ctx, base, v, cb, chan, context);
 }
 
 // static void TCIntrruptHandler(__OSInterrupt interrupt, OSContext* context)
@@ -726,7 +921,7 @@ PPC_OVERRIDE(TCIntrruptHandler)
     IrqVars& v = s_tcIrq;
     if (v.state < 0)
     {
-        LookAt(v, GameAddr(GA::TCIntrruptHandler), kTcIrq, std::size(kTcIrq), 16, 17, 114, 116, 21);
+        LookAt(v, GameAddr(GA::TCIntrruptHandler), kTcBuilds, std::size(kTcBuilds));
         LOG_INFO("native EXI: TCIntrruptHandler {}", v.state ? "natively" : "stays the game's");
     }
     if (!v.state)
@@ -736,7 +931,7 @@ PPC_OVERRIDE(TCIntrruptHandler)
     }
     const int32_t irq = (int16_t)ctx.r[3];
     const uint32_t chan = (uint32_t)(irq - 10) / 3, context = (uint32_t)ctx.r[4];
-    const uint32_t exi = v.ecb + chan * 64, csr = chan * 0x14;
+    const uint32_t exi = v.ecb + chan * v.stride, csr = chan * 0x14;
     IrqCall(ctx, base, v.mask, 0x80000000u >> irq);       // __OSMaskInterrupts: this channel's TC
     EXI_Write32(csr, (EXI_Read32(csr) & 0x7F5) | 0x8);    // (the transfer complete acknowledged)
     const uint32_t cb = Read32(exi + 4);
@@ -754,5 +949,5 @@ PPC_OVERRIDE(TCIntrruptHandler)
         }
         Write32(exi + 12, state & ~3u);
     }
-    RunCallback(ctx, base, v, cb, chan, context, 32);
+    RunCallback(ctx, base, v, cb, chan, context);
 }

@@ -638,7 +638,7 @@ REGISTER_ACCESSORS = ('IPCReadReg', 'IPCWriteReg',
 # Static functions of a library whose names have no library prefix (named by sdk_libs.EXACT or the
 # reference pack's hash; EXIBios.c's TCIntrruptHandler): the prefix of the library they belong
 # to, so they come with its layer
-LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD', 'TCIntrruptHandler': 'EXI'}
+LAYER_STATICS = {'getCurrentFieldEvenOdd': 'VI', 'Read': 'DVD', 'TCIntrruptHandler': 'EXI', 'stateBusy': 'DVD'}
 
 
 def ready_names(names, ready, sizes=None, console='gc', touches=None):
