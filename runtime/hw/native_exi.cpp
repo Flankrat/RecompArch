@@ -342,7 +342,8 @@ const Shape kSelShapes[] = { SHAPE(kEXISelect0, 8, 9, 64), SHAPE(kEXISelect2, 5,
 const Shape kDeselShapes[] = { SHAPE(kEXIDeselect0, 9, 10, 64), SHAPE(kEXIDeselect2, 5, 8, 64), SHAPE(kEXIDeselect4, 5, 9, 56),
                                SHAPE(kEXIDeselect5, 5, 8, 64) };
 const Shape kSyncShapes[] = { SHAPE(kEXISync0, 5, 6, 64, 136, kUsbAll), SHAPE(kEXISync2, 1, 4, 64, 131, kUsbNoConsole),
-                              SHAPE(kEXISync3, 4, 7, 56, 119, kUsbFirstId), SHAPE(kEXISync4, 1, 4, 64, 119, kUsbFirstId) };
+                              SHAPE(kEXISync3, 4, 7, 56, 119, kUsbFirstId), SHAPE(kEXISync4, 1, 4, 64, 119, kUsbFirstId),
+                              SHAPE(kEXISync5, 5, 6, 64, 131, kUsbNoConsole) };
 #undef SHAPE
 
 // One native function's check: the game's copy is one of the SDK's builds; Ecb's address from its
