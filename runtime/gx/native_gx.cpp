@@ -1530,6 +1530,190 @@ PPC_OVERRIDE(GXPokeZMode)
     PE_Write16(0x00, (uint16_t)v);
 }
 
+// ---- XDFifoWrapCheck: Pokemon XD's own check of its CPU FIFO (the game's code, Genius
+// Sonority's, not the SDK's: its messages are "fifo wrap check flag failure!" and the FIFO's
+// pointers; 802AAD5C in GXXE01, named by its code: tools/sdk_libs.py EXACT). Called about 2,500
+// times a second (from three of the game's functions), each a read of the PI's CPU FIFO write
+// pointer (0xCC003014) through the game's code: most of Pokemon XD's PI 2,876 accesses a second.
+// What it does, with obj its FIFO record (a small-data pointer; the GXFifoObj at obj+8):
+//   if its "off" flag is 1 or there is no record: nothing;
+//   GXSaveCPUFifo(fifo); the PI's write pointer: if its wrap bit (0x04000000) is set, the
+//   CPU FIFO set to another one and back (GXSetCPUFifo twice: the PI's FIFO registers written
+//   again, the write pointer with them) and the record's wrap count (+0xAC) up by one;
+//   the bytes used since its start (+0x88) counting the wraps (+0x04 the FIFO's size) into
+//   +0xB4, the most so far into +0xB8, an overflow flag (+0xAE) when it is the FIFO's size or
+//   more (a pointer behind the start with no wrap counted: the four messages, then one counted);
+//   then its wait (a gather pipe sync, a timer started on its stack, a step called until the
+//   GP's distance, read from the FIFO object, is under its high watermark, not at all when the
+//   record's +0x54 is 1; the timer ended).
+// Natively the same, step by step, with the game's own functions called where it calls them
+// and the write pointer read from the runtime (PI_Read32, as the GX natives above; the runtime's
+// PI never sets the wrap bit, gx_fifo.cpp AdvanceWptr, so its wrap path doesn't run here). Checked
+// word for word (small-data offsets, the messages' address and the calls masked: another
+// release of the game); anything else stays the game's.
+namespace {
+constexpr uint32_t kBlMask = 0xFC000003;
+const uint32_t kXdFifoCheck[][2] = {
+    { 0x9421FFD0, ~0u }, { 0x7C0802A6, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90010034, ~0u }, { 0x93E1002C, ~0u },
+    { 0x93C10028, ~0u }, { 0x3BC30000, 0xFFFF0000 }, { 0x93A10024, ~0u }, { 0x93810020, ~0u }, { 0x800D0000, 0xFFFF0000 },
+    { 0x2C000001, ~0u }, { 0x418201D8, ~0u }, { 0x83ED0000, 0xFFFF0000 }, { 0x281F0000, ~0u }, { 0x40820008, ~0u },
+    { 0x480001C8, ~0u }, { 0x3BBF0008, ~0u }, { 0x7FA3EB78, ~0u }, { 0x48000001, kBlMask }, { 0x3C60CC00, ~0u },
+    { 0x80033014, ~0u }, { 0x90010008, ~0u }, { 0x80010008, ~0u }, { 0x541C37FE, ~0u }, { 0x281C0001, ~0u },
+    { 0x40820014, ~0u }, { 0x48000001, kBlMask }, { 0x48000001, kBlMask }, { 0x7FA3EB78, ~0u }, { 0x48000001, kBlMask },
+    { 0x281C0001, ~0u }, { 0x40820010, ~0u }, { 0xA07F00AC, ~0u }, { 0x38030001, ~0u }, { 0xB01F00AC, ~0u },
+    { 0x80BF0088, ~0u }, { 0x28050000, ~0u }, { 0x4082000C, ~0u }, { 0x3B800000, ~0u }, { 0x480000B4, ~0u },
+    { 0x83BF0020, ~0u }, { 0x7C1D2840, ~0u }, { 0x4180001C, ~0u }, { 0xA07F00AC, ~0u }, { 0x7F85E850, ~0u },
+    { 0x801F0004, ~0u }, { 0x7C0301D6, ~0u }, { 0x7F9C0214, ~0u }, { 0x48000090, ~0u }, { 0x80DF0000, ~0u },
+    { 0x809F0004, ~0u }, { 0xA01F00AC, ~0u }, { 0x7C66E850, ~0u }, { 0x7C862214, ~0u }, { 0x7F852050, ~0u },
+    { 0x28000000, ~0u }, { 0x7F9C1A14, ~0u }, { 0x40820058, ~0u }, { 0x387E007C, ~0u }, { 0x4CC63182, ~0u },
+    { 0x48000001, kBlMask }, { 0x809F0000, ~0u }, { 0x387E009C, ~0u }, { 0x80BF0004, ~0u }, { 0x4CC63182, ~0u },
+    { 0x48000001, kBlMask }, { 0x809F0088, ~0u }, { 0x7FA5EB78, ~0u }, { 0x387E00B4, ~0u }, { 0x4CC63182, ~0u },
+    { 0x48000001, kBlMask }, { 0x3C80CC00, ~0u }, { 0x387E00CC, ~0u }, { 0x80843014, ~0u }, { 0x4CC63182, ~0u },
+    { 0x48000001, kBlMask }, { 0xA07F00AC, ~0u }, { 0x38030001, ~0u }, { 0xB01F00AC, ~0u }, { 0xA07F00AC, ~0u },
+    { 0x801F0004, ~0u }, { 0x3863FFFF, ~0u }, { 0x7C0301D6, ~0u }, { 0x7F9C0214, ~0u }, { 0x939F00B4, ~0u },
+    { 0x807F00B4, ~0u }, { 0x801F00B8, ~0u }, { 0x7C030040, ~0u }, { 0x40810008, ~0u }, { 0x907F00B8, ~0u },
+    { 0x807F00B4, ~0u }, { 0x801F0004, ~0u }, { 0x7C030040, ~0u }, { 0x4180000C, ~0u }, { 0x38000001, ~0u },
+    { 0xB01F00AE, ~0u }, { 0x48000001, kBlMask }, { 0x3861000C, ~0u }, { 0x48000001, kBlMask }, { 0x4800000C, ~0u },
+    { 0x3861000C, ~0u }, { 0x48000001, kBlMask }, { 0x801F0054, ~0u }, { 0x28000001, ~0u }, { 0x4082000C, ~0u },
+    { 0x38000000, ~0u }, { 0x48000048, ~0u }, { 0x80BF0020, ~0u }, { 0x809F001C, ~0u }, { 0x7C052040, ~0u },
+    { 0x4180000C, ~0u }, { 0x7C842850, ~0u }, { 0x48000018, ~0u }, { 0x807F000C, ~0u }, { 0x801F0008, ~0u },
+    { 0x7C841850, ~0u }, { 0x7C002850, ~0u }, { 0x7C840214, ~0u }, { 0x807F0014, ~0u }, { 0x7C032050, ~0u },
+    { 0x7C831B38, ~0u }, { 0x5400F87E, ~0u }, { 0x7C001850, ~0u }, { 0x54000FFE, ~0u }, { 0x5400063E, ~0u },
+    { 0x28000001, ~0u }, { 0x4182FF98, ~0u }, { 0x3861000C, ~0u }, { 0x48000001, kBlMask }, { 0x80010034, ~0u },
+    { 0x83E1002C, ~0u }, { 0x83C10028, ~0u }, { 0x83A10024, ~0u }, { 0x83810020, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x38210030, ~0u }, { 0x4E800020, ~0u } };
+struct
+{
+    bool scanned = false, ok = false;
+    int32_t off = 0, record = 0;   // small data: the "off" flag and the record's pointer
+    uint32_t text = 0;             // the messages (lis/addi at words 2 and 6; at +0x7C, +0x9C, +0xB4, +0xCC)
+    // the functions it calls (by the bl's word): GXSaveCPUFifo (18), the other FIFO's getter (26),
+    // GXSetCPUFifo (27, 29), its report printf (60...), the gather pipe sync (96), the timer's
+    // start, step and end (98, 101, 128)
+    uint32_t saveCpu = 0, otherFifo = 0, setCpu = 0, report = 0, pipeSync = 0, timerStart = 0, timerStep = 0, timerEnd = 0;
+} s_xdFifo;
+
+void ScanXdFifoCheck(uint32_t f)
+{
+    s_xdFifo.scanned = true;
+    for (uint32_t i = 0; i < std::size(kXdFifoCheck); i++)
+        if ((Code32(f + 4 * i) & kXdFifoCheck[i][1]) != kXdFifoCheck[i][0])
+        {
+            LOG_INFO("native GX: Pokemon XD's FIFO wrap check stays the game's (not its code at {:08x})", f + 4 * i);
+            return;
+        }
+    const auto bl = [&](uint32_t i) { return BranchTarget(f + 4 * i); };
+    s_xdFifo.off = Sda(f + 4 * 9);
+    s_xdFifo.record = Sda(f + 4 * 12);
+    s_xdFifo.text = LisAddi(f + 4 * 2, f + 4 * 6);
+    s_xdFifo.saveCpu = bl(18);
+    s_xdFifo.otherFifo = bl(26);
+    s_xdFifo.setCpu = bl(27);
+    s_xdFifo.report = bl(60);
+    s_xdFifo.pipeSync = bl(96);
+    s_xdFifo.timerStart = bl(98);
+    s_xdFifo.timerStep = bl(101);
+    s_xdFifo.timerEnd = bl(128);
+    // (the same function at each of its other calls, as the code says)
+    s_xdFifo.ok = bl(29) == s_xdFifo.setCpu && bl(65) == s_xdFifo.report && bl(70) == s_xdFifo.report &&
+                  bl(75) == s_xdFifo.report;
+    LOG_INFO("native GX: Pokemon XD's FIFO wrap check {}", s_xdFifo.ok ? "natively" : "stays the game's (its calls differ)");
+}
+
+// A game function called from here with up to three arguments and its stack pointer at sp (below
+// this function's frame); CR1's EQ bit cleared first, as the game's crxor 6,6,6 does before a
+// variadic call (no float arguments). Its result (r3)
+uint32_t CallXd(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t sp, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0)
+{
+    const uint32_t lr = ctx.lr, r1 = (uint32_t)ctx.r[1];
+    ctx.r[1] = sp;
+    ctx.r[3] = a;
+    ctx.r[4] = b;
+    ctx.r[5] = c;
+    ctx.cr[6] = 0;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, fn);
+    ctx.lr = lr;
+    ctx.r[1] = r1;
+    return (uint32_t)ctx.r[3];
+}
+} // namespace
+
+// void XDFifoWrapCheck(void)
+PPC_OVERRIDE(XDFifoWrapCheck)
+{
+    if (!s_xdFifo.scanned) ScanXdFifoCheck(GameAddr(GA::XDFifoWrapCheck));
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    if (!s_xdFifo.ok || g_mmuGame)
+    {
+        PPC_ORIGINAL(XDFifoWrapCheck);
+        return;
+    }
+    // (cmpwi r0,1: the flag; cmplwi r31,0: the record)
+    if (Read32(r13 + s_xdFifo.off) == 1) return;
+    const uint32_t obj = Read32(r13 + s_xdFifo.record);
+    if (!obj) return;
+    if (!Direct(obj))   // (a record outside the BAT areas: the game's own code, before anything is done)
+    {
+        PPC_ORIGINAL(XDFifoWrapCheck);
+        return;
+    }
+    const uint32_t fifo = obj + 8;
+    // its stack frame (stwu r1,-48(r1): the back chain), for the timer it keeps at sp+12
+    const uint32_t sp = (uint32_t)ctx.r[1] - 48;
+    Write32(sp, (uint32_t)ctx.r[1]);
+    const uint32_t timer = sp + 12;
+
+    CallXd(ctx, base, s_xdFifo.saveCpu, sp, fifo);   // GXSaveCPUFifo(fifo)
+    const bool wrapped = (PI_Read32(0x14) >> 26) & 1;   // (rlwinm r28,r0,6,31,31: the wrap bit)
+    if (wrapped)
+    {
+        // the CPU FIFO set elsewhere and back: GXSetCPUFifo(other()); GXSetCPUFifo(fifo)
+        CallXd(ctx, base, s_xdFifo.setCpu, sp, CallXd(ctx, base, s_xdFifo.otherFifo, sp));
+        CallXd(ctx, base, s_xdFifo.setCpu, sp, fifo);
+        Write16(obj + 0xAC, (uint16_t)(Read16(obj + 0xAC) + 1));
+    }
+    // the bytes used since the start (all 32-bit unsigned, as mullw/add/subf)
+    uint32_t used = 0;
+    if (const uint32_t start = Read32(obj + 0x88))
+    {
+        const uint32_t w = Read32(obj + 0x20);   // (the FIFO object's write pointer, as GXSaveCPUFifo left it)
+        if (w >= start)
+            used = (w - start) + (uint32_t)Read16(obj + 0xAC) * Read32(obj + 4);
+        else
+        {
+            used = (Read32(obj) + Read32(obj + 4) - start) + (w - Read32(obj));
+            if (!Read16(obj + 0xAC))
+            {
+                // behind its start with no wrap counted: its four messages, then one wrap counted
+                CallXd(ctx, base, s_xdFifo.report, sp, s_xdFifo.text + 0x7C);
+                CallXd(ctx, base, s_xdFifo.report, sp, s_xdFifo.text + 0x9C, Read32(obj), Read32(obj + 4));
+                CallXd(ctx, base, s_xdFifo.report, sp, s_xdFifo.text + 0xB4, Read32(obj + 0x88), w);
+                CallXd(ctx, base, s_xdFifo.report, sp, s_xdFifo.text + 0xCC, PI_Read32(0x14));
+                Write16(obj + 0xAC, (uint16_t)(Read16(obj + 0xAC) + 1));
+            }
+            used += ((uint32_t)Read16(obj + 0xAC) - 1) * Read32(obj + 4);
+        }
+    }
+    Write32(obj + 0xB4, used);
+    if (Read32(obj + 0xB4) > Read32(obj + 0xB8)) Write32(obj + 0xB8, Read32(obj + 0xB4));   // (the most so far)
+    if (Read32(obj + 0xB4) >= Read32(obj + 4)) Write16(obj + 0xAE, 1);                      // (overflowed)
+
+    // its wait: the gather pipe synced, then the timer's step until the GP's distance is under the
+    // high watermark (GXFifoObj +0x00 base, +0x04 end, +0x0C high watermark, +0x14 read pointer,
+    // +0x18 write pointer: obj+8 on), or not at all when +0x54 is 1
+    CallXd(ctx, base, s_xdFifo.pipeSync, sp, Read32(obj + 0xB4));
+    CallXd(ctx, base, s_xdFifo.timerStart, sp, timer);
+    const auto over = [&] {
+        if (Read32(obj + 0x54) == 1) return false;
+        const uint32_t w = Read32(obj + 0x20), r = Read32(obj + 0x1C);
+        const uint32_t count = w >= r ? w - r : (Read32(obj + 0x0C) - r) + (w - Read32(obj + 0x08));
+        return count >= Read32(obj + 0x14);
+    };
+    while (over()) CallXd(ctx, base, s_xdFifo.timerStep, sp, timer);
+    CallXd(ctx, base, s_xdFifo.timerEnd, sp, timer);
+}
+
 // Another program in main.dol's place (game_addrs.h): its GX functions are checked again (the
 // GPU timing state stays: it is about the GPU, not the game's code)
 ON_PROGRAM_SWITCH(NativeGxProgramSwitched)
@@ -1558,4 +1742,5 @@ ON_PROGRAM_SWITCH(NativeGxFifoProgramSwitched)
     for (PokeFn* p : { &s_pokeAlphaMode, &s_pokeAlphaRead, &s_pokeAlphaUpdate, &s_pokeBlendMode, &s_pokeColorUpdate,
                        &s_pokeDstAlpha, &s_pokeDither, &s_pokeZMode })
         *p = PokeFn{};
+    s_xdFifo = decltype(s_xdFifo){};
 }

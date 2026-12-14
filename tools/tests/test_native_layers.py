@@ -164,5 +164,21 @@ class BetweenNamedTest(unittest.TestCase):
         self.assertEqual(native_layers.between_named(funcs, {0: 'OSInit', 4 * (n + 2): 'OSReport'}), {})
 
 
+class GameOwnTest(unittest.TestCase):
+    """A game's own function with a native override (GAME_OWN): given with its layer's names."""
+
+    def test_given_with_its_layer(self):
+        names = {0x802AAD5C: 'XDFifoWrapCheck', 0x800C79B0: 'GXSetCopyFilter'}
+        sizes = {0x802AAD5C: 137, 0x800C79B0: 40}
+        self.assertEqual(native_layers.ready_names(names, ['graphics'], sizes),
+                         {'XDFifoWrapCheck': 0x802AAD5C, 'GXSetCopyFilter': 0x800C79B0})
+        # not while the graphics layer isn't ready
+        self.assertEqual(native_layers.ready_names(names, ['os'], sizes), {})
+
+    def test_still_the_games_for_the_analysis(self):
+        # (its hardware accesses are still listed as the game's own)
+        self.assertIsNone(native_layers.library_of('XDFifoWrapCheck'))
+
+
 if __name__ == '__main__':
     unittest.main()

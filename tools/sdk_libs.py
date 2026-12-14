@@ -1125,7 +1125,61 @@ EXACT = {
         0x80050008, 0x50C01F38, 0x90050008, 0x80050008, (0x806D0000, 0xFFFF0000), 0xB0030002, 0x80050008, 0x508026F6,
         0x90050008, 0x80050008, (0x806D0000, 0xFFFF0000), 0xB0030002, None, 0x7FC3F378, None, 0x8001001C, 0x83E10014,
         0x83C10010, 0x38210018, 0x7C0803A6, 0x4E800020),
+    # OSGetResetSwitchState: the first GameCube SDK's (OSResetSW.c; runtime/kernel/native_os.cpp
+    # kResetSwitch0, the same words), which the hash names in Pikmin and Luigi's Mansion. Rogue
+    # Leader's is the same code, but its analysis splits it into six pieces (a data word in its
+    # rodata equals one of its branch targets), so the hash never sees it whole: named here
+    # (EXACT_SPLIT). Each call reads the PI's interrupt cause register (2,048-4,095 in a 40 s boot)
+    'OSGetResetSwitchState': (0x7C0802A6, 0x90010004, 0x9421FFE8, 0x93E10014, 0x93C10010, 0x93A1000C, None,
+        0x3C80CC00, 0x80043000, 0x3BA30000, 0x540003DF, 0x408200E4, (0x800D0000, 0xFFFF0000), 0x2C000000,
+        0x40820044, (0x800D0000, 0xFFFF0000), 0x38800000, (0x806D0000, 0xFFFF0000), 0x38A00001, 0x7C002278,
+        0x7C632278, (0x90AD0000, 0xFFFF0000), 0x7C600379, 0x41820008, 0x48000008, 0x7C852378, 0x7CBE2B78, None,
+        (0x908D0000, 0xFFFF0000), (0x906D0000, 0xFFFF0000), 0x48000150, (0x800D0000, 0xFFFF0000), 0x3BE00000,
+        (0x806D0000, 0xFFFF0000), 0x3BC00001, 0x7C00FA78, 0x7C63FA78, 0x7C600379, 0x4082005C, None, 0x3CA08000,
+        (0x80ED0000, 0xFFFF0000), 0x800500F8, 0x3CA0431C, 0x38A5DE83, (0x80CD0000, 0xFFFF0000), 0x5400F0BE,
+        0x7C050016, 0x54008BFE, 0x1C000064, 0x7CA72010, 0x7C661910, 0x5400E8FE, 0x6FE48000, 0x6C638000,
+        0x7C050010, 0x7C632110, 0x7C642110, 0x7C6300D1, 0x40820008, 0x7FFEFB78, 0x2C1E0000, 0x4182000C,
+        0x38000001, 0x48000008, 0x38000000, 0x7C1E0378, 0x480000BC, (0x800D0000, 0xFFFF0000), 0x2C000000,
+        0x4182002C, (0x806D0000, 0xFFFF0000), 0x38000000, (0x900D0000, 0xFFFF0000), 0x2C030000, 0x3BC30000,
+        0x41820098, None, (0x908D0000, 0xFFFF0000), (0x906D0000, 0xFFFF0000), 0x48000088,
+        (0x800D0000, 0xFFFF0000), 0x3BC00000, (0x806D0000, 0xFFFF0000), 0x7C00F278, 0x7C63F278, 0x7C600379,
+        0x4182005C, None, 0x3CA08000, (0x80ED0000, 0xFFFF0000), 0x800500F8, 0x3CA01062, 0x38A54DD3,
+        (0x80CD0000, 0xFFFF0000), 0x5400F0BE, 0x7C050016, 0x5400D1BE, 0x1C000028, 0x7CA72010, 0x7C661910,
+        0x6C648000, 0x6FC38000, 0x7C002810, 0x7C632110, 0x7C642110, 0x7C6300D1, 0x4182000C, 0x3BC00001,
+        0x48000014, 0x38000000, (0x900D0000, 0xFFFF0000), 0x3BC00000, (0x900D0000, 0xFFFF0000),
+        (0x93CD0000, 0xFFFF0000), 0x7FA3EB78, None, 0x8001001C, 0x7FC3F378, 0x83E10014, 0x83C10010, 0x7C0803A6,
+        0x83A1000C, 0x38210018, 0x4E800020),
+    # XDFifoWrapCheck: not an SDK function but Pokemon XD's own (Genius Sonority's CPU FIFO check:
+    # "fifo wrap check flag failure!"), which reads the PI's CPU FIFO write pointer about 2,500
+    # times a second; runtime/gx/native_gx.cpp does it natively. Its words are its own (its
+    # messages, its record's fields), so no other game has them; small-data offsets, the
+    # messages' address (lis/addi at words 2 and 6) and the calls masked, for the game's other
+    # releases. tools/native_layers.py GAME_OWN gives it the graphics layer
+    'XDFifoWrapCheck': (0x9421FFD0, 0x7C0802A6, (0x3C600000, 0xFFFF0000), 0x90010034, 0x93E1002C, 0x93C10028,
+        (0x3BC30000, 0xFFFF0000), 0x93A10024, 0x93810020, (0x800D0000, 0xFFFF0000), 0x2C000001, 0x418201D8,
+        (0x83ED0000, 0xFFFF0000), 0x281F0000, 0x40820008, 0x480001C8, 0x3BBF0008, 0x7FA3EB78, None,
+        0x3C60CC00, 0x80033014, 0x90010008, 0x80010008, 0x541C37FE, 0x281C0001, 0x40820014, None, None,
+        0x7FA3EB78, None, 0x281C0001, 0x40820010, 0xA07F00AC, 0x38030001, 0xB01F00AC, 0x80BF0088,
+        0x28050000, 0x4082000C, 0x3B800000, 0x480000B4, 0x83BF0020, 0x7C1D2840, 0x4180001C, 0xA07F00AC,
+        0x7F85E850, 0x801F0004, 0x7C0301D6, 0x7F9C0214, 0x48000090, 0x80DF0000, 0x809F0004, 0xA01F00AC,
+        0x7C66E850, 0x7C862214, 0x7F852050, 0x28000000, 0x7F9C1A14, 0x40820058, 0x387E007C, 0x4CC63182,
+        None, 0x809F0000, 0x387E009C, 0x80BF0004, 0x4CC63182, None, 0x809F0088, 0x7FA5EB78, 0x387E00B4,
+        0x4CC63182, None, 0x3C80CC00, 0x387E00CC, 0x80843014, 0x4CC63182, None, 0xA07F00AC, 0x38030001,
+        0xB01F00AC, 0xA07F00AC, 0x801F0004, 0x3863FFFF, 0x7C0301D6, 0x7F9C0214, 0x939F00B4, 0x807F00B4,
+        0x801F00B8, 0x7C030040, 0x40810008, 0x907F00B8, 0x807F00B4, 0x801F0004, 0x7C030040, 0x4180000C,
+        0x38000001, 0xB01F00AE, None, 0x3861000C, None, 0x4800000C, 0x3861000C, None, 0x801F0054,
+        0x28000001, 0x4082000C, 0x38000000, 0x48000048, 0x80BF0020, 0x809F001C, 0x7C052040, 0x4180000C,
+        0x7C842850, 0x48000018, 0x807F000C, 0x801F0008, 0x7C841850, 0x7C002850, 0x7C840214, 0x807F0014,
+        0x7C032050, 0x7C831B38, 0x5400F87E, 0x7C001850, 0x54000FFE, 0x5400063E, 0x28000001, 0x4182FF98,
+        0x3861000C, None, 0x80010034, 0x83E1002C, 0x83C10028, 0x83A10024, 0x83810020, 0x7C0803A6,
+        0x38210030, 0x4E800020),
 }
+
+# EXACT names whose function the analysis may have split into small pieces (its code is still
+# compared in full from the function's start, so the piece at the start is the function's
+# entry): named whatever the first piece's length. The others need at least half their code in
+# the first piece
+EXACT_SPLIT = ('OSGetResetSwitchState',)
 
 
 def _word_is(w, want):
@@ -1148,7 +1202,9 @@ def _exact(g, have):
                 # (n can be shorter: the analysis sometimes splits a function where a later part
                 # of it is also reached from elsewhere; Star Fox Adventures' __DVDInterruptHandler
                 # is 153 words of its 189 there. The code is still compared in full)
-                if len(c) // 2 <= n <= len(c) and \
+                # (EXACT_SPLIT: any first piece of a split function, Rogue Leader's 25 words of 125)
+                lo = 1 if name in EXACT_SPLIT else len(c) // 2
+                if lo <= n <= len(c) and \
                         all(_word_is(g.dol.read32(f['start'] + 4 * i), w) for i, w in enumerate(c)):
                     hits.setdefault(name, []).append(f['start'])
     return {a[0]: name for name, a in hits.items() if len(a) == 1 and name not in have}
