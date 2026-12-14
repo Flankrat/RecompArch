@@ -833,9 +833,14 @@ PPC_OVERRIDE(stateBusy)
             }
         LOG_INFO("native DVD: stateBusy's reads {}", v.state ? "natively" : "stay the game's");
     }
+    if (!v.state)   // (not a build we know, or RECOMP_NO_NATIVE_DVD: the game's own; v.build is unset)
+    {
+        PPC_ORIGINAL(stateBusy);
+        return;
+    }
     const uint32_t block = (uint32_t)ctx.r[3];
     auto at = [&](uint32_t off, bool write) { return BlockField(ctx, base, block, off, write); };
-    const uint32_t cmdAt = v.state ? at(8, false) : 0;
+    const uint32_t cmdAt = at(8, false);
     const uint32_t cmd = cmdAt ? Read32(cmdAt) : 99;
     const uint32_t target = cmd < v.cases ? Read32(v.jumpTable + 4 * cmd) : 0;
     uint32_t subcmd = 0, audioCb = 0;
@@ -855,7 +860,7 @@ PPC_OVERRIDE(stateBusy)
     if (target != v.at + 4 * v.build->readAt || (v.build->zeroCheck && Read32(at(20, false)) == 0))
     {
         static int told = 0;   // (the first few commands left to the game's code, for checking)
-        if (v.state && told < 4)
+        if (told < 4)
         {
             told++;
             LOG_INFO("native DVD: stateBusy: command {} (block {:08x}) runs the game's code", cmd, block);
