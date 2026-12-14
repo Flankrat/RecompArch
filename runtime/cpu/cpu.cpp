@@ -1292,10 +1292,24 @@ static std::atomic<uint64_t> s_tbOffset{ 0 };
 static std::atomic<uint64_t> s_tbLast{ 0 };
 static uint64_t s_tbAhead = 0;   // skipped and not paid back yet (guest thread only)
 
+// Host counter ticks to time base ticks as one multiply: TB_FREQ / s_qpcFreq in 32.32 fixed
+// point, and the TB_FREQ it was made for (RealTicks). The game thread reads the clock very
+// often (its idle loop, timers, mftb): the two 64-bit divisions each read took were a good part
+// of its time spent on the clock. Rounded down, it reads at most d / 2^32 ticks low (about
+// 3 us after a day), steadily, so time stays smooth.
+static std::atomic<uint64_t> s_tbMult{ 0 }, s_tbMultFor{ 0 };
+static void UpdateTbMult()
+{
+    if (!s_qpcFreq) return;
+    s_tbMult.store((TB_FREQ << 32) / s_qpcFreq, std::memory_order_relaxed);
+    s_tbMultFor.store(TB_FREQ, std::memory_order_release);
+}
+
 void Timebase_Init()
 {
     s_qpcFreq = Platform_PerfFrequency();
     s_qpcStart = Platform_PerfCounter();
+    UpdateTbMult();
 }
 
 // real time since the start, in time base ticks
@@ -1303,6 +1317,11 @@ static uint64_t RealTicks()
 {
     if (!s_qpcFreq) return 0;   // (not started: FIFO playback has no game; the graphics statistics ask anyway)
     uint64_t d = Platform_PerfCounter() - s_qpcStart;
+#if defined(__SIZEOF_INT128__)
+    if (s_tbMultFor.load(std::memory_order_acquire) == TB_FREQ)
+        return (uint64_t)(((unsigned __int128)d * s_tbMult.load(std::memory_order_relaxed)) >> 32);
+#endif
+    // (exact, with divisions: a compiler without 128-bit integers, or the moment the rate changes)
     uint64_t hi = d / s_qpcFreq;
     uint64_t lo = d % s_qpcFreq;
     return hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
@@ -1447,6 +1466,7 @@ void Timebase_SetFrequency(uint64_t ticksPerSecond)
 {
     uint64_t now = Timebase_Now();
     TB_FREQ = ticksPerSecond;
+    UpdateTbMult();      // (RealTicks' multiplier for the new rate)
     Timebase_Set(now);   // continue from the same value at the new rate
 }
 

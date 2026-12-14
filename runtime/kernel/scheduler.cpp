@@ -93,6 +93,7 @@ void Sched_RunDue(uint64_t upTo)
 {
     for (auto fn : s_pollHooks) fn();
     uint64_t now = std::min(Timebase_Now(), upTo);
+    bool ran = false;
     for (;;)
     {
         int best = -1;
@@ -104,8 +105,22 @@ void Sched_RunDue(uint64_t upTo)
         Pending p = s_pending[best];
         s_pending.erase(s_pending.begin() + best);
         s_types[p.event].cb(p.userdata, (int64_t)(now - p.tb));
+        ran = true;
     }
-    Recompute();
+    // The deadlines only change when an event ran (scheduling and cancelling recompute them
+    // themselves) or the decrementer's did (taken, or written: Dec_Write kicks too). This runs
+    // on every interrupt check and idle pass, so working them out again each time was a good
+    // part of the game thread's time on the scheduler
+    static uint64_t lastDec = 0;
+    static bool lastArmed = false;
+    bool armed;
+    uint64_t dec = Dec_Deadline(&armed);
+    if (ran || dec != lastDec || armed != lastArmed)
+    {
+        lastDec = dec;
+        lastArmed = armed;
+        Recompute();
+    }
 }
 
 void Sched_Kick()
