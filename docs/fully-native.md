@@ -140,7 +140,9 @@ also the screen saver's dimming state, the cable status, queued settings) native
 GameCube build (a 2002 one: the 2001-2002 handler with the 2003 one's third copy after the
 flush) in Enter the Matrix, Batman: Dark Tomorrow and the Ocarina of Time MultiPack disc:
 413 and 422 to 1, the MultiPack's menu 596 to 319 (the rest is its interpreted emulator DOL).
-Still the game's: Excite Truck's (an early Wii build, 467 words; 868 a second).
+Excite Truck's early Wii SDK build (467 words, only that game in the hub: the same steps as the
+later Wii builds, a smaller block, fixed screen saver times, seven queued-setting helpers) has
+its own path, `RetraceWiiEarly` (the game's handler read the VI 865 times a second).
 
 The disc layer's low level, natively (`runtime/hw/native_dvd.cpp`, Dec 14 2026): dvdlow.c's
 `Read` (the DI read command, its DMA and its timeout alarm; one build in 21 GameCube games) and
