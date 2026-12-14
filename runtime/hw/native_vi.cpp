@@ -769,6 +769,90 @@ PPC_OVERRIDE(VIGetNextField)
     ctx.r[3] = (even ^ 1) ^ (Read16(shadow + 10) & 1);
 }
 
+// ---- VIGetCurrentLine(void) (vi.c): the line the beam is on, from the beam position (0x2C, 0x2E:
+// read until the vertical count holds still) and the current timing (its halves per line and
+// half-lines per frame). Need for Speed Most Wanted calls it all the time (175 VI reads a second).
+// Four builds (13 GameCube games of 2003-2005, 8 of 2001-2002, Melee's, 13 Wii games), the same
+// code scheduled otherwise: each checked word for word (small-data offsets and bl targets
+// masked); CurrTiming's small-data word is word 5's in all four. Natively without the game's
+// OSDisableInterrupts / OSRestoreInterrupts around the read: the runtime's VI doesn't change
+// under it.
+namespace {
+const uint32_t kCurrentLine0[][2] = {
+    { 0x9421FFF0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010014, ~0u }, { 0x93E1000C, ~0u }, { 0x93C10008, ~0u },
+    { 0x83CD0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3CA0CC00, ~0u }, { 0xA005202C, ~0u }, { 0x5408057E, ~0u },
+    { 0xA085202E, ~0u }, { 0x7D064378, ~0u }, { 0xA005202C, ~0u }, { 0x5487057E, ~0u }, { 0x5408057E, ~0u },
+    { 0x7C064040, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0x38A7FFFF, ~0u }, { 0x38C8FFFF, ~0u },
+    { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u }, { 0x7FE40214, ~0u }, { 0x48000001, kBl },
+    { 0xA01E0018, ~0u }, { 0x7C1F0040, ~0u }, { 0x41800008, ~0u }, { 0x7FE0F850, ~0u }, { 0x57E3F87E, ~0u },
+    { 0x83E1000C, ~0u }, { 0x83C10008, ~0u }, { 0x80010014, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210010, ~0u },
+    { 0x4E800020, ~0u } };
+const uint32_t kCurrentLine1[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE0, ~0u }, { 0x93E1001C, ~0u }, { 0x93C10018, ~0u },
+    { 0x83ED0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3C80CC00, ~0u }, { 0x39042000, ~0u }, { 0xA408002C, ~0u },
+    { 0x38A42000, ~0u }, { 0x5406057E, ~0u }, { 0xA0080000, ~0u }, { 0x7CC73378, ~0u }, { 0xA085002E, ~0u },
+    { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x5487057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38A7FFFF, ~0u }, { 0x38C6FFFF, ~0u }, { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u },
+    { 0x7FC40214, ~0u }, { 0x48000001, kBl }, { 0xA01F0018, ~0u }, { 0x7C1E0040, ~0u }, { 0x41800008, ~0u },
+    { 0x7FC0F050, ~0u }, { 0x57C3F87E, ~0u }, { 0x80010024, ~0u }, { 0x83E1001C, ~0u }, { 0x83C10018, ~0u },
+    { 0x38210020, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kCurrentLine2[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFF0, ~0u }, { 0x93E1000C, ~0u }, { 0x93C10008, ~0u },
+    { 0x83ED0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3C80CC00, ~0u }, { 0x39042000, ~0u }, { 0xA408002C, ~0u },
+    { 0x38A42000, ~0u }, { 0x5406057E, ~0u }, { 0xA0080000, ~0u }, { 0x7CC73378, ~0u }, { 0xA085002E, ~0u },
+    { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x5487057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38A7FFFF, ~0u }, { 0x38C6FFFF, ~0u }, { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u },
+    { 0x7FC40214, ~0u }, { 0x48000001, kBl }, { 0xA01F0018, ~0u }, { 0x7C1E0040, ~0u }, { 0x41800008, ~0u },
+    { 0x7FC0F050, ~0u }, { 0x57C3F87E, ~0u }, { 0x80010014, ~0u }, { 0x83E1000C, ~0u }, { 0x83C10008, ~0u },
+    { 0x38210010, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kCurrentLine3[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFF0, ~0u }, { 0x93E1000C, ~0u }, { 0x93C10008, ~0u },
+    { 0x83ED0000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x3C80CC00, ~0u }, { 0x39042000, ~0u }, { 0xA408002C, ~0u },
+    { 0x38A42000, ~0u }, { 0x5406057E, ~0u }, { 0xA0080000, ~0u }, { 0x7CC73378, ~0u }, { 0xA085002E, ~0u },
+    { 0x5406057E, ~0u }, { 0x7C073040, ~0u }, { 0x5487057E, ~0u }, { 0x4082FFE8, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38A7FFFF, ~0u }, { 0x38C6FFFF, ~0u }, { 0xA004001A, ~0u }, { 0x54C4083C, ~0u }, { 0x7C050396, ~0u },
+    { 0x7FC40214, ~0u }, { 0x48000001, kBl }, { 0xA01F0018, ~0u }, { 0x7C1E0040, ~0u }, { 0x41800008, ~0u },
+    { 0x7FC0F050, ~0u }, { 0x80010014, ~0u }, { 0x57C3F87E, ~0u }, { 0x83E1000C, ~0u }, { 0x83C10008, ~0u },
+    { 0x7C0803A6, ~0u }, { 0x38210010, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t (*const kCurrentLine[])[2] = { kCurrentLine0, kCurrentLine1, kCurrentLine2, kCurrentLine3 };
+const size_t kCurrentLineN[] = { std::size(kCurrentLine0), std::size(kCurrentLine1), std::size(kCurrentLine2),
+                                 std::size(kCurrentLine3) };
+int s_currentLine = -1;      // -1: not checked; 0: not the SDK's; 1: it is
+int32_t s_currTiming = 0;    // CurrTiming's small-data offset
+}
+
+PPC_OVERRIDE(VIGetCurrentLine)
+{
+    if (s_currentLine < 0)
+    {
+        const uint32_t f = GameAddr(GA::VIGetCurrentLine);
+        s_currentLine = 0;
+        for (size_t s = 0; f && !NoNative() && s < std::size(kCurrentLine) && !s_currentLine; s++)
+            s_currentLine = Matches(f, kCurrentLine[s], kCurrentLineN[s]) ? 1 : 0;
+        if (s_currentLine) s_currTiming = (int16_t)(Read32(f + 4 * 5) & 0xFFFF);
+        LOG_INFO("native VI: VIGetCurrentLine {}", s_currentLine ? "natively" : "stays the game's");
+    }
+    if (!s_currentLine)
+    {
+        PPC_ORIGINAL(VIGetCurrentLine);
+        return;
+    }
+    const uint32_t tm = Read32((uint32_t)ctx.r[13] + s_currTiming);
+    uint32_t v = VI_Read16(0x2C) & 0x7FF, h, again;
+    while (true)
+    {
+        h = VI_Read16(0x2E) & 0x7FF;
+        again = VI_Read16(0x2C) & 0x7FF;
+        if (again == v) break;
+        v = again;
+    }
+    const uint32_t hlw = Read16(tm + 26);   // (the timing's half-line width)
+    uint32_t halfLine = ((v - 1) << 1) + (hlw ? (h - 1) / hlw : 0);   // (divwu by 0 gives 0 here)
+    const uint32_t nhlines = Read16(tm + 24);
+    if (halfLine >= nhlines) halfLine -= nhlines;
+    ctx.r[3] = halfLine >> 1;
+}
+
 // BOOL __VISendI2CData(u8 slaveAddr, u8* data, s32 len), the Wii SDK's: the VI library talks to
 // the AV encoder (gamma, closed captions, the video mode) over I2C, bit-banged through the
 // Hollywood GPIO (0xCD8000C0 out, 0xC4 direction: bit 14 the clock, bit 15 the data line) with
