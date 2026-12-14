@@ -170,6 +170,11 @@ commands stay the game's, told apart through its own jump table; Rebel Strike's 
 are in its virtual memory, reached through its page table): DI accesses a second Rebel Strike
 1,184 to 398, Melee 580 to 65, Rogue Leader 474 to 53. What Rebel Strike has left is
 cbForStateBusy reading the length register once per piece.
+The streaming audio's status requests (stateBusy's commands 9-12 and `DVDLowRequestAudioStatus`,
+which games that stream their music from the disc make every few frames), Thousand-Year Door's
+stateBusy (a 17th command) and Star Fox Adventures' `__DVDInterruptHandler` (the code analysis
+splits that function, so it wasn't named): Star Fox Adventures 424 to 68, Thousand-Year Door 129
+to 43.
 
 ## 1. Game code: nothing left out
 

@@ -551,12 +551,16 @@ PPC_OVERRIDE(DVDLowRead)
 // ---- dvd.c's stateBusy, its disc reads natively: the command block's next piece read with
 // DVDLowRead (native too). The library's state machine runs stateBusy for every command it
 // issues; for a read (DVD_COMMAND_READ / BSREAD) it touches the cover register
-// (__DIRegs[1] = __DIRegs[1]), works out the piece (at most 0x80000 bytes of what is left) and
-// starts it with cbForStateBusy to call back. Rebel Strike streams its data that way (some 400
-// reads a second; its pieces are at most 0x80000 bytes, Luigi's Mansion's 0x600000). The other commands (disc ID, seeks, audio, inquiry, ...) run the game's
-// code: their cases are told apart through the library's jump table before anything is done.
-// Two builds, checked word for word: the 2003-2005 SDK's (200 words; a zero-length read goes
-// straight to its callback, which stays the game's) and the 2001-2002 SDKs' (176 words: Melee).
+// (__DIRegs[1] = __DIRegs[1]), works out the piece (at most 0x80000 bytes of what is left;
+// Luigi's Mansion's 0x600000) and starts it with cbForStateBusy to call back. Rebel Strike
+// streams its data that way (some 400 reads a second). The streaming audio's status requests
+// (commands 9-12, which Star Fox Adventures and Rebel Strike make every few frames) are native
+// too: the same touch, then DVDLowRequestAudioStatus. The other commands (disc ID, seeks,
+// audio, inquiry, ...) run the game's code: their cases are told apart through the library's
+// jump table before anything is done. Three builds, checked word for word: the 2003-2005
+// SDK's (200 words; a zero-length read goes straight to its callback, which stays the game's),
+// Thousand-Year Door's (208 words: a 17th command) and the 2001-2002 SDKs' (176 words: Melee,
+// Luigi's Mansion).
 namespace {
 const uint32_t kStateBusy[][2] = {
     { 0x7C0802A6, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x38040000, 0xFFFF0000 }, { 0x7C671B78, ~0u },
@@ -637,6 +641,51 @@ const uint32_t kStateBusyEarly[][2] = {
     { 0x80670018, ~0u }, { 0x48000001, kBl }, { 0x8001000C, ~0u }, { 0x38210008, ~0u }, { 0x7C0803A6, ~0u },
     { 0x4E800020, ~0u } };
 
+// The 2004-2005 SDK's (Thousand-Year Door): one more command (17 cases), the same otherwise
+const uint32_t kStateBusy17[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x38040000, 0xFFFF0000 }, { 0x7C671B78, ~0u },
+    { 0x9421FFF8, ~0u }, { 0x900D0000, 0xFFFF0000 }, { 0x80030008, ~0u }, { 0x28000010, ~0u }, { 0x418102F4, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x5400103A, ~0u }, { 0x7C03002E, ~0u }, { 0x7C0903A6, ~0u },
+    { 0x4E800420, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x90050004, ~0u }, { 0x38000020, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x9007001C, ~0u }, { 0x80670018, ~0u },
+    { 0x48000001, kBl }, { 0x480002C8, ~0u }, { 0x80070014, ~0u }, { 0x28000000, ~0u }, { 0x4082003C, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x808D0000, 0xFFFF0000 }, { 0x38030000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x38000000, ~0u },
+    { 0x9004000C, ~0u }, { 0x81840028, ~0u }, { 0x280C0000, ~0u }, { 0x41820010, ~0u }, { 0x7D8803A6, ~0u },
+    { 0x38600000, ~0u }, { 0x4E800021, ~0u }, { 0x48000001, kBl }, { 0x48000284, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x38636000, ~0u }, { 0x80030004, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90030004, ~0u }, { 0x80670020, ~0u },
+    { 0x80070014, ~0u }, { 0x7C030050, ~0u }, { 0x7C002040, ~0u }, { 0x40810008, ~0u }, { 0x48000008, ~0u },
+    { 0x7C040378, ~0u }, { 0x9087001C, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38C30000, 0xFFFF0000 }, { 0x80A70020, ~0u },
+    { 0x80670018, ~0u }, { 0x80070010, ~0u }, { 0x7C632A14, ~0u }, { 0x8087001C, ~0u }, { 0x7CA02A14, ~0u },
+    { 0x48000001, kBl }, { 0x48000228, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x80670010, ~0u }, { 0x48000001, kBl },
+    { 0x48000204, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x480001F4, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x480001E4, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x38636000, ~0u }, { 0x80030004, ~0u }, { 0x90030004, ~0u }, { 0x800D0000, 0xFFFF0000 }, { 0x2C000000, ~0u },
+    { 0x41820024, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9005001C, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x48000001, kBl }, { 0x480001A8, ~0u }, { 0x808D0000, 0xFFFF0000 },
+    { 0x38000001, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x9004001C, ~0u }, { 0x38C30000, 0xFFFF0000 }, { 0x38600000, ~0u },
+    { 0x80870014, ~0u }, { 0x80A70010, ~0u }, { 0x48000001, kBl }, { 0x48000180, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38C30000, 0xFFFF0000 },
+    { 0x3C600001, ~0u }, { 0x38800000, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x48000154, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u },
+    { 0x38000001, ~0u }, { 0x38C30000, 0xFFFF0000 }, { 0x900D0000, 0xFFFF0000 }, { 0x38600000, ~0u }, { 0x38800000, ~0u },
+    { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x48000120, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u },
+    { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x38600000, ~0u },
+    { 0x48000001, kBl }, { 0x480000FC, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u },
+    { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x3C600001, ~0u }, { 0x48000001, kBl },
+    { 0x480000D8, ~0u }, { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 },
+    { 0x90050004, ~0u }, { 0x38830000, 0xFFFF0000 }, { 0x3C600002, ~0u }, { 0x48000001, kBl }, { 0x480000B4, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x3C600003, ~0u }, { 0x48000001, kBl }, { 0x48000090, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u }, { 0x38A30000, 0xFFFF0000 },
+    { 0x80670010, ~0u }, { 0x80870014, ~0u }, { 0x48000001, kBl }, { 0x48000068, ~0u }, { 0x3C60CC00, ~0u },
+    { 0x80036004, ~0u }, { 0x38A36000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90050004, ~0u }, { 0x38000020, ~0u },
+    { 0x38830000, 0xFFFF0000 }, { 0x9007001C, ~0u }, { 0x80670018, ~0u }, { 0x48000001, kBl }, { 0x4800003C, ~0u },
+    { 0x3C60CC00, ~0u }, { 0x80036004, ~0u }, { 0x38836000, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040004, ~0u },
+    { 0x38630000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x4800001C, ~0u }, { 0x818D0000, 0xFFFF0000 }, { 0x3C600000, 0xFFFF0000 },
+    { 0x38830000, 0xFFFF0000 }, { 0x7D8803A6, ~0u }, { 0x38670000, ~0u }, { 0x4E800021, ~0u }, { 0x8001000C, ~0u },
+    { 0x38210008, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+
 struct BusyBuild
 {
     const uint32_t (*table)[2];
@@ -650,15 +699,36 @@ struct BusyBuild
 const BusyBuild kBusyBuilds[] = {
     { kStateBusy, (uint32_t)std::size(kStateBusy), 27, true, 57, 58, 65, 47 },
     { kStateBusyEarly, (uint32_t)std::size(kStateBusyEarly), 27, false, 40, 41, 48, 30 },
+    { kStateBusy17, (uint32_t)std::size(kStateBusy17), 27, true, 57, 58, 65, 47 },
 };
 
 struct
 {
     int state = -1;
     const BusyBuild* build = nullptr;
-    uint32_t at = 0, self = 0, lastState = 0, jumpTable = 0, cb = 0, lowRead = 0, chunk = 0x80000;
+    uint32_t at = 0, self = 0, lastState = 0, jumpTable = 0, cb = 0, lowRead = 0, chunk = 0x80000, cases = 16;
 } s_busy;
 } // namespace
+
+// Whether a case of stateBusy at t is one of the audio status ones, the same 9 words in every
+// build: lis r3,0xCC00; lwz r0,0x6004(r3); addi rX,r3,0x6000; lis r3,cb@ha; stw r0,4(rX);
+// addi r4,r3,cb@l; li r3,0 / lis r3,N (the subcommand); bl DVDLowRequestAudioStatus; b out
+bool AudioStatusCase(uint32_t t, uint32_t& subcmd, uint32_t& cb)
+{
+    const uint32_t audio = GameAddr(GA::DVDLowRequestAudioStatus);
+    if (!audio) return false;
+    const uint32_t w2 = Read32(t + 8), w4 = Read32(t + 16), w6 = Read32(t + 24);
+    if (Read32(t) != 0x3C60CC00 || Read32(t + 4) != 0x80036004 || (w2 != 0x38A36000 && w2 != 0x38836000) ||
+        (Read32(t + 12) & 0xFFFF0000) != 0x3C600000 || (w4 != 0x90050004 && w4 != 0x90040004) ||
+        (Read32(t + 20) & 0xFFFF0000) != 0x38830000 || (Read32(t + 32) & 0xFC000003) != 0x48000000 ||
+        BlTarget(t + 28) != audio)
+        return false;
+    if (w6 == 0x38600000) subcmd = 0;
+    else if ((w6 & 0xFFFF0000) == 0x3C600000 && (w6 & 0xFFFF) <= 3) subcmd = (w6 & 0xFFFF) << 16;
+    else return false;
+    cb = (Read32(t + 12) << 16) + (uint32_t)(int16_t)(Read32(t + 20) & 0xFFFF);
+    return true;
+}
 
 // static void stateBusy(DVDCommandBlock* block)
 PPC_OVERRIDE(stateBusy)
@@ -679,6 +749,7 @@ PPC_OVERRIDE(stateBusy)
                 v.cb = LisAddi(f, b.cbHi, b.cbLo);
                 v.lowRead = BlTarget(f + 4 * b.lowRead);
                 v.chunk = (Read32(f + 4 * b.chunkAt) & 0xFFFF) << 16;
+                v.cases = (Read32(f + 4 * 8) & 0xFFFF) + 1;   // (cmplwi r0,N: the jump table's last case)
                 v.state = 1;
                 break;
             }
@@ -694,8 +765,22 @@ PPC_OVERRIDE(stateBusy)
     };
     const uint32_t cmdAt = v.state ? at(8, false) : 0;
     const uint32_t cmd = cmdAt ? Read32(cmdAt) : 99;
-    if (cmd > 15 || Read32(v.jumpTable + 4 * cmd) != v.at + 4 * v.build->readAt ||
-        (v.build->zeroCheck && Read32(at(20, false)) == 0))
+    const uint32_t target = cmd < v.cases ? Read32(v.jumpTable + 4 * cmd) : 0;
+    uint32_t subcmd = 0, audioCb = 0;
+    if (target && target != v.at + 4 * v.build->readAt && AudioStatusCase(target, subcmd, audioCb))
+    {
+        // the streaming audio's status (commands 9-12): the cover register touched, then
+        // DVDLowRequestAudioStatus(subcmd, cbForStateBusy) (native too)
+        Write32(v.lastState, v.self);
+        DI_Write32(0x04, DI_Read32(0x04));
+        const uint32_t sp = (uint32_t)ctx.r[1];
+        Write32(sp - 8, sp);
+        ctx.r[1] = sp - 8;
+        CallGame(ctx, base, GameAddr(GA::DVDLowRequestAudioStatus), subcmd, audioCb);
+        ctx.r[1] = sp;
+        return;
+    }
+    if (target != v.at + 4 * v.build->readAt || (v.build->zeroCheck && Read32(at(20, false)) == 0))
     {
         static int told = 0;   // (the first few commands left to the game's code, for checking)
         if (v.state && told < 4)
@@ -717,4 +802,76 @@ PPC_OVERRIDE(stateBusy)
     const uint32_t addr = Read32(at(24, false)), offset = Read32(at(16, false));
     CallGame(ctx, base, v.lowRead, addr + done, size, offset + done, v.cb);
     ctx.r[1] = sp;
+}
+
+// ---- DVDLowRequestAudioStatus(u32 subcmd, DVDLowCallback cb) (dvdlow.c): the streaming audio's
+// status asked of the drive (command 0xE2, subcmd: error, play address, start, length), its
+// callback kept, a 10 s timeout alarm set (OSCreateAlarm / OSSetAlarm, the game's own). Games
+// that stream their music from the disc (Star Fox Adventures, Rebel Strike) ask it every
+// few frames. Two builds (21 and 3 games, the second's epilogue scheduled otherwise), checked
+// word for word: Callback and StopAtNextInt in small data (words 6, 9), the alarm and its
+// handler by lis/addi (11/14, 22/23)
+namespace {
+const uint32_t kAudioStatus0[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x38000000, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u },
+    { 0x93C10010, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x3C80CC00, ~0u }, { 0x38846000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x6460E200, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040008, ~0u }, { 0x38000001, ~0u }, { 0x3BE30000, 0xFFFF0000 },
+    { 0x9004001C, ~0u }, { 0x3C808000, ~0u }, { 0x387F0000, ~0u }, { 0x800400F8, ~0u }, { 0x5400F0BE, ~0u },
+    { 0x1FC0000A, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38E30000, 0xFFFF0000 }, { 0x387F0000, ~0u },
+    { 0x38DE0000, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x8001001C, ~0u }, { 0x38600001, ~0u },
+    { 0x83E10014, ~0u }, { 0x83C10010, ~0u }, { 0x38210018, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kAudioStatus1[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x38000000, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u },
+    { 0x93C10010, ~0u }, { 0x908D0000, 0xFFFF0000 }, { 0x3C80CC00, ~0u }, { 0x38846000, ~0u }, { 0x900D0000, 0xFFFF0000 },
+    { 0x6460E200, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90040008, ~0u }, { 0x38000001, ~0u }, { 0x3BE30000, 0xFFFF0000 },
+    { 0x9004001C, ~0u }, { 0x3C808000, ~0u }, { 0x387F0000, ~0u }, { 0x800400F8, ~0u }, { 0x5400F0BE, ~0u },
+    { 0x1FC0000A, ~0u }, { 0x48000001, kBl }, { 0x3C600000, 0xFFFF0000 }, { 0x38E30000, 0xFFFF0000 }, { 0x387F0000, ~0u },
+    { 0x38DE0000, ~0u }, { 0x38A00000, ~0u }, { 0x48000001, kBl }, { 0x8001001C, ~0u }, { 0x38600001, ~0u },
+    { 0x83E10014, ~0u }, { 0x83C10010, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210018, ~0u }, { 0x4E800020, ~0u } };
+
+struct
+{
+    int state = -1;
+    uint32_t callback = 0, stopAtNext = 0, alarm = 0, handler = 0, create = 0, set = 0;
+} s_audio;
+} // namespace
+
+PPC_OVERRIDE(DVDLowRequestAudioStatus)
+{
+    auto& v = s_audio;
+    if (v.state < 0)
+    {
+        v.state = 0;
+        const uint32_t f = GameAddr(GA::DVDLowRequestAudioStatus);
+        if (f && !NoNative() && (Matches(f, kAudioStatus0, std::size(kAudioStatus0)) ||
+                                 Matches(f, kAudioStatus1, std::size(kAudioStatus1))))
+        {
+            v.callback = Sda(ctx, f, 6);
+            v.stopAtNext = Sda(ctx, f, 9);
+            v.alarm = LisAddi(f, 11, 14);
+            v.handler = LisAddi(f, 22, 23);
+            v.create = BlTarget(f + 4 * 21);
+            v.set = BlTarget(f + 4 * 27);
+            v.state = 1;
+        }
+        LOG_INFO("native DVD: DVDLowRequestAudioStatus {}", v.state ? "natively" : "stays the game's");
+    }
+    if (!v.state)
+    {
+        PPC_ORIGINAL(DVDLowRequestAudioStatus);
+        return;
+    }
+    const uint32_t subcmd = (uint32_t)ctx.r[3], cb = (uint32_t)ctx.r[4];
+    Write32(v.callback, cb);
+    Write32(v.stopAtNext, 0);
+    DI_Write32(0x08, 0xE2000000u | subcmd);   // (the command: audio status)
+    DI_Write32(0x1C, 1);                      // (started, no DMA)
+    const uint32_t sp = (uint32_t)ctx.r[1];
+    Write32(sp - 24, sp);
+    ctx.r[1] = sp - 24;   // (the library's frame for the calls)
+    CallGame(ctx, base, v.create, v.alarm);
+    const uint32_t ticks = (Read32(0x800000F8) >> 2) * 10;   // (10 s: the bus clock / 4 ticks a second)
+    CallGame(ctx, base, v.set, v.alarm, 0, 0, ticks, v.handler);   // (OSTime in r5:r6, r4 skipped)
+    ctx.r[1] = sp;
+    ctx.r[3] = 1;
 }
