@@ -767,21 +767,70 @@ const uint32_t kSaveCPUFifo[][2] = {   // { word, mask }: 0 for any bl
     { 0x801F0018, ~0u }, { 0x7C040050, ~0u }, { 0x901F001C, ~0u }, { 0x809F001C, ~0u }, { 0x2C040000, ~0u },
     { 0x40800010, ~0u }, { 0x801F0008, ~0u }, { 0x7C040214, ~0u }, { 0x901F001C, ~0u }, { 0x48000001, 0xFC000003 },
     { 0x8001001C, ~0u }, { 0x83E10014, ~0u }, { 0x38210018, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+// The same code built with other registers (Thousand-Year Door): the CP's pointers read through
+// r5 instead of r4 (words 22-32); the same small-data words
+const uint32_t kSaveCPUFifoRegsB[][2] = {
+    { 0x80AD0000, 0xFFFF0000 }, { 0xA085003A, ~0u }, { 0xA0A50038, ~0u }, { 0x5085801E, ~0u }, { 0x3C058000, ~0u },
+    { 0x901F0014, ~0u }, { 0x80AD0000, 0xFFFF0000 }, { 0xA0850032, ~0u }, { 0xA0050030, ~0u }, { 0x5080801E, ~0u },
+    { 0x901F001C, ~0u } };
+// The first SDK's (Pikmin, Luigi's Mansion, Rogue Leader): the whole of GXSaveCPUFifo in one
+// function, its GXFlush (bl at word 8) inside, with interrupts off around it (words 6 and 48);
+// the same steps, the FIFO object in r30: __piReg at words 9, 13, 17, CPGPLinked 22, __cpReg 25
+// and 31
+const uint32_t kSaveCPUFifoFirst[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE8, ~0u }, { 0x93E10014, ~0u }, { 0x93C10010, ~0u },
+    { 0x7C7E1B78, ~0u }, { 0x48000001, 0xFC000003 }, { 0x7C7F1B78, ~0u }, { 0x48000001, 0xFC000003 }, { 0x806D0000, 0xFFFF0000 },
+    { 0x8063000C, ~0u }, { 0x3C038000, ~0u }, { 0x901E0000, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x80630010, ~0u },
+    { 0x3C038000, ~0u }, { 0x901E0004, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x80030014, ~0u }, { 0x54030188, ~0u },
+    { 0x3C038000, ~0u }, { 0x901E0018, ~0u }, { 0x880D0000, 0xFFFF0000 }, { 0x28000000, ~0u }, { 0x41820034, ~0u },
+    { 0x808D0000, 0xFFFF0000 }, { 0xA064003A, ~0u }, { 0xA0840038, ~0u }, { 0x5064801E, ~0u }, { 0x3C048000, ~0u },
+    { 0x901E0014, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0xA0640032, ~0u }, { 0xA0040030, ~0u }, { 0x5060801E, ~0u },
+    { 0x901E001C, ~0u }, { 0x4800002C, ~0u }, { 0x807E0014, ~0u }, { 0x801E0018, ~0u }, { 0x7C030050, ~0u },
+    { 0x901E001C, ~0u }, { 0x807E001C, ~0u }, { 0x2C030000, ~0u }, { 0x40800010, ~0u }, { 0x801E0008, ~0u },
+    { 0x7C030214, ~0u }, { 0x901E001C, ~0u }, { 0x7FE3FB78, ~0u }, { 0x48000001, 0xFC000003 }, { 0x8001001C, ~0u },
+    { 0x83E10014, ~0u }, { 0x83C10010, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210018, ~0u }, { 0x4E800020, ~0u } };
+static_assert(std::size(kSaveCPUFifoFirst) == 55);
 struct
 {
     bool scanned = false, ok = false;
     int32_t piReg = 0, linked = 0, cpReg = 0;   // their small-data offsets (r13)
+    uint32_t flush = 0;   // the first SDK's: its GXFlush, called first
 } s_saveCpu;
+
+// Whether the function at f is the SDK's code (b: the build with the other registers)
+bool SaveCPUFifoIs(uint32_t f, bool b)
+{
+    for (uint32_t i = 0; i < std::size(kSaveCPUFifo); i++)
+    {
+        const uint32_t* want = (b && i >= 22 && i <= 32) ? kSaveCPUFifoRegsB[i - 22] : kSaveCPUFifo[i];
+        if ((Code32(f + 4 * i) & want[1]) != want[0]) return false;
+    }
+    return true;
+}
 
 void ScanSaveCPUFifo(uint32_t f)
 {
     s_saveCpu.scanned = true;
-    for (uint32_t i = 0; i < std::size(kSaveCPUFifo); i++)
-        if ((Code32(f + 4 * i) & kSaveCPUFifo[i][1]) != kSaveCPUFifo[i][0])
-        {
-            LOG_INFO("native GX: __GXSaveCPUFifoAux stays the game's (not the GameCube SDK's at {:08x})", f + 4 * i);
-            return;
-        }
+    bool first = true;
+    for (uint32_t i = 0; i < std::size(kSaveCPUFifoFirst) && first; i++)
+        first = (Code32(f + 4 * i) & kSaveCPUFifoFirst[i][1]) == kSaveCPUFifoFirst[i][0];
+    if (first)
+    {
+        const uint32_t bl = Code32(f + 4 * 8);
+        s_saveCpu.flush = f + 4 * 8 + (uint32_t)(((int32_t)(bl << 6)) >> 6 & ~3);
+        s_saveCpu.piReg = Sda(f + 4 * 9);
+        s_saveCpu.linked = Sda(f + 4 * 22);
+        s_saveCpu.cpReg = Sda(f + 4 * 25);
+        s_saveCpu.ok = Sda(f + 4 * 13) == s_saveCpu.piReg && Sda(f + 4 * 17) == s_saveCpu.piReg &&
+                       Sda(f + 4 * 31) == s_saveCpu.cpReg;
+        LOG_INFO("native GX: __GXSaveCPUFifoAux (the first SDK's) {}", s_saveCpu.ok ? "natively" : "stays the game's");
+        return;
+    }
+    if (!SaveCPUFifoIs(f, false) && !SaveCPUFifoIs(f, true))
+    {
+        LOG_INFO("native GX: __GXSaveCPUFifoAux stays the game's (not the GameCube SDK's at {:08x})", f);
+        return;
+    }
     s_saveCpu.piReg = Sda(f + 4 * 6);
     s_saveCpu.linked = Sda(f + 4 * 19);
     s_saveCpu.cpReg = Sda(f + 4 * 22);
@@ -798,6 +847,13 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
     {
         PPC_ORIGINAL(__GXSaveCPUFifoAux);
         return;
+    }
+    if (s_saveCpu.flush)   // (the first SDK's: its GXFlush first, as its own code does)
+    {
+        const uint32_t lr = ctx.lr;
+        ctx.lr = 0;
+        ppc_call_indirect(ctx, base, s_saveCpu.flush);
+        ctx.lr = lr;
     }
     const auto at = [&](uint32_t off) { return Ea(ctx, base, fifo + off, true); };
     // GXFifoObj: +0x00 base, +0x04 end, +0x08 size, +0x14 read pointer, +0x18 write pointer, +0x1C count

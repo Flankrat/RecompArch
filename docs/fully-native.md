@@ -144,7 +144,17 @@ keeps no picture of the hardware). IOS link accesses a second: Brawl 15,000 to 2
 Kong Country Returns 2,500 to 520, Mario Kart Wii 1,300 to 375. The library's two interrupt
 handlers, IPCInterruptHandler and IpcReplyHandler, natively too (Brawl's build; they
 acknowledge each reply with a store of their own to 0xCD000030): Brawl 2,122 to 229, Mario Kart
-Wii 375 to 235.
+Wii 375 to 235. The later IPCInterruptHandler build (Super Paper Mario, Zero Gravity, Excite
+Truck: it also notes a reboot request as it sends it) natively too, so every Wii game of the
+sweep is at about 236 a second; none of those come from a game function the register trace sees.
+
+The OS library's reset code and the rest of the FIFO saving, natively (Dec 14 2026):
+`OSGetResetCode` (`runtime/hw/native_os.cpp`: the reset register, which games poll; three builds,
+35 games) and `__GXSaveCPUFifoAux` in its two other builds (`runtime/gx/native_gx.cpp`:
+Thousand-Year Door's, the same code with other registers, and the first SDK's, which calls its
+GXFlush itself). Accesses a second: Thousand-Year Door PI 477 to 60 and CP 297 to 57, Pikmin PI
+346 to 99 and CP 164 to 0. `EXIClearInterrupts` (one build, 25 games) natively too: Rogue Leader's
+EXI 612 to 72.
 
 ## 1. Game code: nothing left out
 
