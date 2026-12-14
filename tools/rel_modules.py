@@ -33,6 +33,16 @@ load at one place: tools/modules.py). Also the modules inside the archives recip
 with "rel" in its name, RARC or U8: Skyward Sword's files/rels.arc), as "<archive>:<path in
 it>" (named after the file), each unless the same file is there loose.
 
+Wii .rso modules (the RSO library's, linked by symbol name: Metroid Prime Trilogy's game
+code is ~150 of them, files/<game>/RSO/Production/*.rso) are done the same way
+(link_canonical_rso): linked at the stand-in address, every value the game's RSO linker
+fills in (relocations against the module's own sections and every import) read from memory
+while the code runs, and those words left out of the hash. Each program gets the .rso files
+whose static module (the selfile.sel next to them) is its own (rso_files: the .sel's
+exported functions must be function starts in that program's code). The runtime has no
+module list to read for them: it finds a linked .rso by its header in memory
+(runtime/cpu/cpu.cpp RsoLookup), so their info.json "module" is RSO_MODULE_ID.
+
 Writes out/<id>/relmods/<name>/image.bin, functions.json, info.json per module (skipped when
 the file and this tool's version are unchanged) and out/<id>/relmods/index.json.
 """
@@ -60,6 +70,9 @@ from rel_link import (R_PPC_ADDR16, R_PPC_ADDR16_HA, R_PPC_ADDR16_HI, R_PPC_ADDR
 CANON_BASE = 0x81000000   # stand-in load address: within branch reach of main.dol (+-32 MiB)
 PLACEHOLDER_CALL = 0x80004000   # stand-in target of a branch into another module (main.dol's start)
 VERSION = 6               # bump when the output changes, so existing modules are redone
+# info.json "module" of a .rso module (which has no module id): the runtime finds those by
+# their header in memory, not in the OS's module list (runtime/cpu/ppc_context.h PPC_RSO_MODULE_ID)
+RSO_MODULE_ID = 0x52534F00   # 'RSO\0'
 
 IMM_TYPES = (R_PPC_ADDR16, R_PPC_ADDR16_LO, R_PPC_ADDR16_HI, R_PPC_ADDR16_HA)
 RELATIVE_TYPES = (R_PPC_REL24, rel_link.R_PPC_REL14, rel_link.R_PPC_REL14_BRTAKEN, rel_link.R_PPC_REL14_BRNTAKEN)
@@ -130,10 +143,17 @@ def link_canonical(rel):
             else:
                 problems.append(f'relocation type {typ} at {insn:08x} in code')
     m = rel_link.LinkedModule(mod_id, [(i, a, s, x, d) for i, (a, s, x, d) in enumerate(secs)])
-    # A branch out of the module that no relocation fills in was resolved when the module was
-    # built, for the one place the game always loads it (Brawl's menus call main.dol's memcpy
-    # like that): its target depends on where the module is, so it is worked out from the
-    # branch in memory when it runs, like a branch into another module
+    unrelocated_branches(m, masked, dyn)
+    m.dol_calls = sorted(dol_calls)   # main.dol addresses its code branches to
+    m.ext_refs = sorted(ext_refs)     # (module id, section, offset) it calls or points at
+    return m, dyn, sorted(masked), problems
+
+
+def unrelocated_branches(m, masked, dyn):
+    """A branch out of the module that no relocation fills in was resolved when the module was
+    built, for the one place the game always loads it (Brawl's menus call main.dol's memcpy
+    like that): its target depends on where the module is, so it is worked out from the
+    branch in memory when it runs, like a branch into another module (added to dyn)."""
     begin, end, _ = m.code_range()
     for _, a, s, x, d in m.sections:
         if not x or d is None:
@@ -147,9 +167,178 @@ def link_canonical(rel):
             t = (a + o + li) & 0xFFFFFFFF
             if not begin <= t < end:
                 dyn[a + o] = 'rel24'
-    m.dol_calls = sorted(dol_calls)   # main.dol addresses its code branches to
-    m.ext_refs = sorted(ext_refs)     # (module id, section, offset) it calls or points at
+
+
+# ---- Wii .rso modules (the RSO library; Dolphin's Core/Debugger/RSO.h has the layout, and
+# tools/rso_link.py links one at a fixed place). Header (big-endian, 0x58 bytes): next, prev
+# (0 in the file), section count, section table offset, name offset, name size, version, .bss
+# size, then bytes prolog/epilog/unresolved/.bss section, the prolog/epilog/unresolved
+# offsets in their section, then (offset, size) of the internal relocations, the external
+# ones, the exports (+ their name table) and the imports (+ theirs). Sections are (offset in
+# the file, size); offset 0 with a size is the .bss. Relocations are 12 bytes: the offset of
+# the spot from the start of the file, symbol << 8 | type, addend; an internal one's symbol
+# is a section of the module, an external one's an import (resolved by name, from the
+# static module's .sel or another .rso). Exports are (name offset, offset in its section,
+# section, hash); imports (name offset, value, offset of its first external relocation).
+# Once linked, the game's copy of the header holds addresses instead of offsets (a section
+# table entry is where that section is; Metroid Prime Trilogy's RSO_ScriptWorldTeleporter
+# at 80a185c0 had its table at 80a18618 = header + 0x58 and its code at 80a186d8): the
+# runtime finds a linked module by that (cpu.cpp RsoLookup).
+
+SHN_ABS = 0xFFF1   # a .sel export whose value is absolute (tools/rso_link.py)
+
+
+def _cstr(b, o):
+    return b[o:b.index(b'\0', o)].decode('ascii', 'replace')
+
+
+def is_rso(data):
+    """Whether bytes look like an unlinked .rso/.sel file: an empty link, a section table
+    right after the 0x58-byte header and a version of 1."""
+    if len(data) < 0x58:
+        return False
+    nxt, prv, nsec, secoff, _no, _ns, ver = struct.unpack_from('>7I', data, 0)
+    return nxt == 0 and prv == 0 and 0 < nsec < 64 and secoff == 0x58 and ver == 1 and secoff + 8 * nsec <= len(data)
+
+
+def rso_tables(rso):
+    """The parts of a .rso: {'sections': [(offset, size)], 'code': its code section (the
+    prolog's), 'entries': [prolog, epilog, unresolved] as (section, offset), 'internal' /
+    'external': [(offset in the file, symbol, type, addend)], 'exports': [(name, section,
+    offset)], 'imports': [name]}."""
+    nsec, secoff = struct.unpack_from('>II', rso, 8)
+    psec, esec, usec, _bsec = rso[0x20:0x24]
+    prolog, epilog, unres = struct.unpack_from('>3I', rso, 0x24)
+    io, isz, eo, esz, xo, xsz, xn, mo, msz, mn = struct.unpack_from('>10I', rso, 0x30)
+    rels = lambda o, n: [(at, info >> 8, info & 0xFF, add) for at, info, add in      # noqa: E731
+                         (struct.unpack_from('>III', rso, o + 12 * k) for k in range(n // 12))]
+    exports = []
+    for k in range(xsz // 16):
+        n, off, sec, _h = struct.unpack_from('>IIII', rso, xo + 16 * k)
+        exports.append((_cstr(rso, xn + n), sec, off))
+    imports = [_cstr(rso, mn + struct.unpack_from('>I', rso, mo + 12 * k)[0]) for k in range(msz // 12)]
+    return {'sections': [struct.unpack_from('>II', rso, secoff + 8 * i) for i in range(nsec)], 'code': psec,
+            'entries': [(psec, prolog), (esec, epilog), (usec, unres)],
+            'internal': rels(io, isz), 'external': rels(eo, esz), 'exports': exports, 'imports': imports}
+
+
+def link_canonical_rso(rso, static=None):
+    """Links a .rso at CANON_BASE (its .bss right after the file), like link_canonical does a
+    .rel. static: {name: main.dol address} of the functions the static module (.sel) exports,
+    or None: an import found there is linked to it (the analysis then sees the real callee),
+    any other import to a placeholder; either way the game's linker fills it in at run time,
+    so the word is masked and read from memory (an import may also be another .rso's, or the
+    module's own "unresolved" function while that one isn't loaded). Returns (LinkedModule,
+    dyn, masked, problems) like link_canonical; the LinkedModule also has dol_calls (main.dol
+    functions it calls or points at), imports (names it calls or points at), entries (the
+    stand-in addresses of its prolog/epilog/unresolved functions and exported functions:
+    called from outside, so function starts) and exports ({name: stand-in address})."""
+    t = rso_tables(rso)
+    base = CANON_BASE
+    bss = (base + len(rso) + 31) & ~31
+    secs = []
+    for i, (off, size) in enumerate(t['sections']):
+        execu = i == t['code']   # (an .rso marks no section executable: its code is the prolog's)
+        off &= ~1
+        if off:
+            secs.append([base + off, size, execu, bytearray(rso[off:off + size])])
+        elif size:
+            secs.append([bss, size, False, None])
+        else:
+            secs.append([0, 0, False, None])
+
+    def locate(at):
+        for i, (a, size, _, data) in enumerate(secs):
+            if data is not None and a <= base + at < a + size:
+                return i, base + at - a
+        raise ValueError(f'relocation at file offset {at:x} is outside the module')
+
+    dyn, masked, problems, dol_calls, imported = {}, set(), [], set(), set()
+    static = static or {}
+    for external, table in ((False, t['internal']), (True, t['external'])):
+        for at, sym, typ, add in table:
+            sec, pos = locate(at)
+            P = secs[sec][0] + pos
+            if external:
+                name = t['imports'][sym] if sym < len(t['imports']) else ''
+                target = static.get(name)
+                if target is not None and typ in (R_PPC_REL24, rel_link.R_PPC_ADDR32):
+                    dol_calls.add(target)   # a main.dol function it calls or points at
+                elif typ in (R_PPC_REL24, rel_link.R_PPC_ADDR32):
+                    imported.add(name)      # another module's (or a main.dol data symbol)
+                S = ((target if target is not None else PLACEHOLDER_CALL if typ == R_PPC_REL24 else 0) + add) & 0xFFFFFFFF
+            else:
+                if sym >= len(secs):
+                    problems.append(f'relocation against section {sym} at {P:08x}')
+                    continue
+                S = (secs[sym][0] + add) & 0xFFFFFFFF
+            rel_link.apply_reloc(secs[sec], pos, typ, S, P)
+            if not secs[sec][2]:
+                continue   # data: the code reads it from memory anyway
+            insn = P & ~3
+            # a branch within the module (between its own sections, which keep their places
+            # relative to each other: only the .bss is elsewhere): the same at any address
+            if not external and typ in RELATIVE_TYPES and secs[sym][3] is not None:
+                continue
+            masked.add(insn)
+            if typ in IMM_TYPES and (P & 3) == 2:
+                dyn[insn] = 'imm'
+            elif typ == R_PPC_REL24:
+                dyn[insn] = 'rel24'   # (an import: whatever the linker made it, read when it runs)
+            elif typ == rel_link.R_PPC_ADDR32:
+                pass   # a pointer kept in the code: masked; the code reads it from memory
+            else:
+                problems.append(f'relocation type {typ} at {insn:08x} in code')
+    m = rel_link.LinkedModule(RSO_MODULE_ID, [(i, a, s, x, d) for i, (a, s, x, d) in enumerate(secs)])
+    unrelocated_branches(m, masked, dyn)
+    m.dol_calls = sorted(dol_calls)
+    m.ext_refs = []                      # (a .rel's (module id, section, offset) references)
+    m.imports = sorted(imported)
+    m.exports = {n: secs[s][0] + o for n, s, o in t['exports'] if s < len(secs) and secs[s][2]}
+    m.entries = sorted({secs[s][0] + o for s, o in t['entries'] if s < len(secs) and secs[s][2]} | set(m.exports.values()))
     return m, dyn, sorted(masked), problems
+
+
+def sel_text_exports(sel, dol):
+    """The functions a static module (.sel) exports, as {name: main.dol address}, if `dol`
+    (a program's main.dol bytes) is the program it describes, else None. A .sel names its
+    sections by the program's ELF section numbers, not the DOL's, so which DOL text section
+    its biggest group of exports is in (.text) is worked out: the one where nearly all of them
+    land on a function start (a stack frame or mflr, or right after a blr/bctr/b or padding).
+    Only those are returned (data exports aren't needed: the code reads those from memory)."""
+    if not is_rso(sel):
+        return None
+    off, size, names = struct.unpack_from('>III', sel, 0x40)
+    groups = {}
+    for k in range(size // 16):
+        n, value, sec, _h = struct.unpack_from('>IIII', sel, off + 16 * k)
+        if sec != SHN_ABS:
+            groups.setdefault(sec, []).append((_cstr(sel, names + n), value))
+    if not groups:
+        return None
+    sec, exports = max(groups.items(), key=lambda kv: len(kv[1]))
+    if len(exports) < 3:
+        return None
+    offs = struct.unpack_from('>7I', dol, 0)
+    addrs = struct.unpack_from('>7I', dol, 0x48)
+    sizes = struct.unpack_from('>7I', dol, 0x90)
+
+    def starts_function(o, v):
+        w = struct.unpack_from('>I', dol, o + v)[0]
+        prev = struct.unpack_from('>I', dol, o + v - 4)[0] if v >= 4 else 0
+        return ((w >> 16) == 0x9421 or w == 0x7C0802A6 or prev in (0, 0x4E800020, 0x4E800420)
+                or ((prev >> 26) == 18 and not prev & 1))
+    # (the compiler's register save/restore entries, _savegpr_14 .. _restfpr_31, start in the
+    # middle of one routine: not counted)
+    counted = [(n, v) for n, v in exports if not n.startswith(('_savegpr', '_restgpr', '_savefpr', '_restfpr'))]
+    for o, a, s in zip(offs, addrs, sizes):
+        if not s:
+            continue
+        inside = [(n, v) for n, v in exports if v < s and not v & 3]
+        good = sum(starts_function(o, v) for n, v in counted if v < s and not v & 3)
+        if len(inside) == len(exports) and good >= 0.9 * len(counted):
+            return {n: a + v for n, v in exports}
+    return None
 
 
 def masked_hash(img, begin, masked):
@@ -253,12 +442,109 @@ def wanted_files(region):
     (tools/regions.py Executable): the .rel files on its .tgc's own disc (the recipe's
     settings are the release's main program's)."""
     from regions import Executable
+    # (and this program's .rso modules, rso_files)
+    rsos = [p for p, _ in rso_files(region)]
     if isinstance(region, Executable):
-        return program_files(region)
+        return program_files(region) + rsos
     found = loose_files(region)
     if found is None:
+        return rsos
+    return found + archived_files(region.data_dir(), found) + disc_archive_files(region.data_dir(), found) + rsos
+
+
+def program_dol(region):
+    """The program's main.dol bytes as installed (another program's: read from its file on
+    the disc, tools/tgc.py), or None."""
+    from regions import Executable
+    if isinstance(region, Executable):
+        src = region.source_file()
+        return tgc.program_of(src) if src else None
+    path = region.base_dol()
+    return open(path, 'rb').read() if os.path.exists(path) else None
+
+
+@functools.lru_cache(maxsize=16)
+def _sel_exports_cached(sel_path, dol_sha):
+    """sel_text_exports of an install's .sel for the program with this main.dol (cached:
+    every module of a folder shares its .sel)."""
+    return sel_text_exports(open(sel_path, 'rb').read(), _DOLS[dol_sha])
+
+
+_DOLS = {}   # main.dol bytes by their sha1 (for _sel_exports_cached)
+
+
+def static_exports(sel_path, dol):
+    """{name: main.dol address} of the functions the .sel at sel_path (a full path) exports,
+    if it is the static module of the program `dol` (bytes), else None."""
+    sha = hashlib.sha1(dol).hexdigest()
+    _DOLS[sha] = dol
+    return _sel_exports_cached(sel_path, sha)
+
+
+def rso_files(region):
+    """The .rso modules this program links, as [(install-relative path, its .sel's
+    install-relative path or None)]: every .rso of the install that the recipe doesn't
+    already link at one place ("home_menu_rso", a "module"/"modules" entry: tools/rso.py,
+    tools/modules.py), in a folder whose .sel (the static module: what the program exports to
+    its modules) is this program's (static_exports). A folder without a .sel goes with the
+    release's main program. Metroid Prime Trilogy's menu program (main.dol, rs5fe_p.dol) gets
+    files/fe/RSO/Production/, its Metroid Prime 2 (rs5mp2_p.dol) files/MP2/RSO/Production/."""
+    from game_config import CONFIG
+    from regions import Executable
+    root = region.data_dir()
+    if not root or CONFIG.get('relocatable_modules') is False:
         return []
-    return found + archived_files(region.data_dir(), found) + disc_archive_files(region.data_dir(), found)
+    named = {(CONFIG.get('home_menu_rso') or '').lower()}
+    main = region.parent if isinstance(region, Executable) else region
+    for e in ([main.module()] if main.module() else []) + main.recipe_modules():
+        if e and e.get('file'):
+            named.add(e['file'].split(':')[0].lower())
+    dol = None
+    out = []
+    for folder, dirs, names in os.walk(root):
+        dirs.sort()
+        rsos = sorted(n for n in names if n.lower().endswith('.rso') and (rel_path(root, folder, n)).lower() not in named)
+        if not rsos:
+            continue
+        rel = rel_path(root, folder, '')
+        sels = sorted(n for n in names if n.lower().endswith('.sel'))
+        if not sels:
+            if not isinstance(region, Executable):
+                out += [(rel + n, None) for n in rsos]
+            continue
+        if dol is None:
+            dol = program_dol(region) or b''
+        # each module's static module: the .sel that exports the most of its imports (a
+        # folder may hold several: Black Knight's files/ has BLACKKNIGHT.sel for hbm_part.rso
+        # and RVL_DefaultD.sel for the debug hbm_partD.rso); it must be this program's
+        exported = {s: sel_names(open(os.path.join(folder, s), 'rb').read()) for s in sels}
+        for n in rsos:
+            data = read_file(root, rel + n)
+            try:
+                imports = set(rso_tables(data)['imports']) if is_rso(data) else None
+            except (ValueError, struct.error, IndexError):
+                imports = None
+            if imports is None:
+                continue   # (not an .rso file after all)
+            best = max(sels, key=lambda s: (len(imports & exported[s]), -sels.index(s)))
+            if dol and static_exports(os.path.join(folder, best), dol):
+                out.append((rel + n, rel + best))
+    return out
+
+
+def rel_path(root, folder, name):
+    """An install-relative path ("" for the install itself, a folder ends with "/")."""
+    rel = os.path.relpath(folder, root).replace(os.sep, '/')
+    rel = '' if rel == '.' else rel + '/'
+    return rel + name
+
+
+def sel_names(sel):
+    """The names a static module (.sel) exports, or an empty set if it isn't one."""
+    if not is_rso(sel):
+        return set()
+    off, size, names = struct.unpack_from('>III', sel, 0x40)
+    return {_cstr(sel, names + struct.unpack_from('>I', sel, off + 16 * k)[0]) for k in range(size // 16)}
 
 
 @functools.lru_cache(maxsize=4)
@@ -369,29 +655,43 @@ def long_name(path):
     return f'{stem}_{inner}' if inner else stem
 
 
+def link_any(path, data, static=None):
+    """link_canonical for a .rel, link_canonical_rso (with the static module's exports) for
+    a .rso."""
+    if path.lower().endswith('.rso'):
+        if not is_rso(data):
+            raise ValueError('not an .rso file')
+        return link_canonical_rso(data, static)
+    return link_canonical(data)
+
+
 def build(job):
     """Worker: link, analyse and write one module. job = (game id, install path, file, outdir,
-    baked, seeds, fn_names): baked = [(stand-in address, bytes hex)], Gecko writes into its
-    code (tools/stage.py "module_baked"), applied to the code that is recompiled (the hash stays
-    the original's: the code in memory is the unchanged module); seeds = stand-in addresses
-    other modules call or point at, or a decompilation's function starts; fn_names =
-    {stand-in address hex: name} from the decompilation (tools/dtk_symbols.py)."""
-    game_id, root, path, outdir, baked, seeds, fn_names = job
+    baked, seeds, fn_names, static): baked = [(stand-in address, bytes hex)], Gecko writes into
+    its code (tools/stage.py "module_baked"), applied to the code that is recompiled (the hash
+    stays the original's: the code in memory is the unchanged module); seeds = stand-in
+    addresses other modules call or point at, or a decompilation's function starts; fn_names =
+    {stand-in address hex: name} from the decompilation (tools/dtk_symbols.py); static = for a
+    .rso, {name: main.dol address} of its static module's functions (static_exports) or None."""
+    game_id, root, path, outdir, baked, seeds, fn_names, static = job
     from regions import by_id
     from modules import write_module
     rel = read_file(root, path)
     sha = hashlib.sha1(rel).hexdigest()
     # what changes the output besides the file: the Gecko writes, the addresses other
-    # modules call and the decompilation's symbols (function starts, names)
+    # modules call and the decompilation's symbols (function starts, names); for a .rso the
+    # static module's exports (the callees the analysis sees)
     baked_sha = (hashlib.sha1(json.dumps([baked, seeds, fn_names]).encode()).hexdigest()
                  if baked or seeds or fn_names else '')
+    if static:
+        baked_sha += hashlib.sha1(json.dumps(sorted(static.items())).encode()).hexdigest()[:16]
     info_path = os.path.join(outdir, 'info.json')
     if os.path.exists(info_path):
         cur = json.load(open(info_path))
         if cur.get('file_sha1') == sha and cur.get('version') == VERSION and cur.get('baked_sha1', '') == baked_sha:
             return path, 'up to date', 0
     try:
-        m, dyn, masked, problems = link_canonical(rel)
+        m, dyn, masked, problems = link_any(path, rel, static)
         begin, end, img = m.code_range()
     except (ValueError, struct.error, IndexError, KeyError) as e:
         return path, f'not linked ({e}); it will be interpreted', -1
@@ -486,10 +786,17 @@ def main():
     entries = patch_sites.module_entries(region)
     # the addresses modules call or point at in other modules (module id, section, offset):
     # function starts there, which its own analysis can't see (nothing in it calls them)
+    # (a .rso links against its static module's exports: {path: {name: main.dol address}})
+    statics = {}
+    rsos = dict(rso_files(region)) if any(p.lower().endswith('.rso') for p in files) else {}
+    if any(rsos.values()):
+        dol = program_dol(region)
+        for p, sel in rsos.items():
+            statics[p] = static_exports(os.path.join(root, *sel.split('/')), dol) if sel and dol else None
     linked = {}
     for p in files:
         try:
-            linked[p] = link_canonical(read_file(root, p))[0]
+            linked[p] = link_any(p, read_file(root, p), statics.get(p))[0]
         except (ValueError, struct.error, IndexError, KeyError):
             pass
     refs = {}
@@ -523,9 +830,12 @@ def main():
         # where other code enters it mid-function (a plugin calling the rest of a function it
         # hooked; tools/patch_sites.py module_entries)
         s |= entries.get(names[files.index(p)], set())
+        # a .rso's prolog/epilog/unresolved functions and the functions it exports (other
+        # code calls them through the header or by name)
+        s |= set(getattr(m, 'entries', ()))
         seeds[p] = sorted(s)
     jobs = [(region.game_id, root, p, region.out('relmods', n), baked.get(n), seeds.get(p),
-             {f'{a:08x}': v for a, v in fn_names.get(p, {}).items()})
+             {f'{a:08x}': v for a, v in fn_names.get(p, {}).items()}, statics.get(p))
             for p, n in zip(files, names)]
     if jobs:
         with process_pool(max(1, min(len(jobs), (os.cpu_count() or 2) - 1))) as pool:

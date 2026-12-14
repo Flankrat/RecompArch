@@ -115,9 +115,12 @@ def main():
     from regions import by_id
     region = by_id(sys.argv[1])
     if not region.rso():
-        # code in MEM2 from a release with no known .rso module (Metroid Prime 3, Super Mario
-        # Galaxy): nothing to recompile from the dump, and the build goes on (it's interpreted)
-        print(f'{region.game_id}: no .rso module known for this release: nothing to recompile from mem2_dump.bin')
+        # code in MEM2 from a release with no HOME menu module in its recipe (Metroid Prime 3,
+        # Super Mario Galaxy): nothing to recompile from the dump. The install's .rso files are
+        # recompiled for any load address instead (tools/rel_modules.py rso_files: Metroid
+        # Prime Trilogy's code at 9016f0c4 is RSO_rhbm.rso's prolog, its HOME menu)
+        print(f'{region.game_id}: no HOME menu .rso in the recipe: nothing to recompile from mem2_dump.bin '
+              '(.rso files are recompiled for any load address: tools/rel_modules.py)')
         return
     rso = open(region.rso(), 'rb').read()
     mem = open(region.dump('mem2_dump.bin'), 'rb').read()

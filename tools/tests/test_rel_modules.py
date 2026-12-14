@@ -120,6 +120,83 @@ class RelModulesTest(unittest.TestCase):
             self.assertEqual(rel_modules.long_name(got[0]), 'files_rels_rels_d_a_testNP')
 
 
+class RsoModulesTest(unittest.TestCase):
+    """A .rso (test_rso_link.py's made-up one: a .long against its .bss, bl foo, lis/addi
+    foo) linked at the stand-in address (link_canonical_rso)."""
+
+    def setUp(self):
+        from test_rso_link import make_rso
+        rso = bytearray(make_rso())
+        struct.pack_into('>I', rso, 0x18, 1)   # version 1, as in the real files
+        self.rso = bytes(rso)
+        self.m, self.dyn, self.masked, self.problems = rel_modules.link_canonical_rso(self.rso)
+        self.begin, _, self.img = self.m.code_range()
+
+    def test_recognised(self):
+        self.assertTrue(rel_modules.is_rso(self.rso))
+        self.assertFalse(rel_modules.is_rso(make_rel()))
+        self.assertEqual(self.m.id, rel_modules.RSO_MODULE_ID)
+        self.assertEqual(self.begin, rel_modules.CANON_BASE + 0x80)   # the prolog's section
+
+    def test_imports_read_from_memory(self):
+        # whatever the game's linker makes of them (the static module's, another .rso's, or
+        # the module's own "unresolved" function): read from the code in memory
+        self.assertEqual(self.dyn.get(self.begin + 4), 'rel24')
+        self.assertEqual(self.dyn.get(self.begin + 8), 'imm')
+        self.assertEqual(self.dyn.get(self.begin + 12), 'imm')
+        self.assertEqual(self.m.imports, ['foo'])
+
+    def test_pointer_in_code_masked(self):
+        # a .long against the .bss in the code: masked (the code reads it from memory), no problem
+        self.assertIn(self.begin, self.masked)
+        self.assertNotIn(self.begin, self.dyn)
+        self.assertEqual(self.problems, [])
+
+    def test_hash_is_the_same_at_any_address(self):
+        import rso_link
+        want = rel_modules.masked_hash(self.img, self.begin, self.masked)
+        exports = {'foo': (0x80345678, 1)}
+        for base, bss, stubs in ((0x80A185C0, 0x80A20240, 0x80001000), (0x9015EFE0, 0x90232880, 0x90230000)):
+            begin, _, img = rso_link.link(self.rso, base, bss, exports, stubs).code_range()
+            moved = [a - self.begin + begin for a in self.masked]
+            self.assertEqual(rel_modules.masked_hash(img, begin, moved), want, f'at {base:08x}')
+
+    def test_static_module_functions(self):
+        # with the .sel's exports the analysis sees the real callee, and main.dol gets it as a
+        # function start (relmods/dol_calls.json)
+        m, dyn, _, _ = rel_modules.link_canonical_rso(self.rso, {'foo': 0x80345678})
+        begin, _, img = m.code_range()
+        w = struct.unpack_from('>I', img, 4)[0]
+        li = ((w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000
+        self.assertEqual((begin + 4 + li) & 0xFFFFFFFF, 0x80345678)
+        self.assertEqual(m.dol_calls, [0x80345678])
+        self.assertEqual(dyn.get(begin + 4), 'rel24')   # (still read from memory when it runs)
+
+    def test_sel_matches_its_program(self):
+        # a .sel names .text by its ELF section number (2); the DOL text section where its
+        # exports start functions is found
+        dol = bytearray(0x100 + 0x40)
+        struct.pack_into('>I', dol, 4, 0x100)           # text1 at file offset 0x100
+        struct.pack_into('>I', dol, 0x48 + 4, 0x80006000)
+        struct.pack_into('>I', dol, 0x90 + 4, 0x40)
+        for o in (0x00, 0x10, 0x20):
+            struct.pack_into('>I', dol, 0x100 + o, 0x9421FFF0)   # stwu r1, -16(r1)
+        sel = bytearray(0x200)
+        struct.pack_into('>7I', sel, 0, 0, 0, 1, 0x58, 0, 0, 1)
+        struct.pack_into('>III', sel, 0x40, 0x100, 48, 0x180)
+        for k, (n, v) in enumerate((('a', 0x00), ('b', 0x10), ('c', 0x20))):
+            struct.pack_into('>IIII', sel, 0x100 + 16 * k, 2 * k, v, 2, 0)
+            sel[0x180 + 2 * k:0x182 + 2 * k] = n.encode() + b'\0'
+        got = rel_modules.sel_text_exports(bytes(sel), bytes(dol))
+        self.assertEqual(got, {'a': 0x80006000, 'b': 0x80006010, 'c': 0x80006020})
+        # another program (no function starts there): not its static module
+        other = bytearray(dol)
+        for o in (0x00, 0x10, 0x20):
+            struct.pack_into('>I', other, 0x100 + o, 0x38600000)
+            struct.pack_into('>I', other, 0x100 + o - 4 if o else 0x13C, 0x38600000)
+        self.assertIsNone(rel_modules.sel_text_exports(bytes(sel), bytes(other)))
+
+
 def make_u8(files):
     """A U8 archive of {path: bytes} (one level of folders)."""
     folders = sorted({p.rsplit('/', 1)[0] for p in files if '/' in p})

@@ -339,6 +339,10 @@ struct PPCRelModule
     uint32_t nameCount;
 };
 #define PPC_MAX_MOD_DELTAS 1024   // (g_ppcModDelta: with the other shared variables below)
+// PPCRelModule::moduleId of a Wii .rso module (tools/rel_modules.py RSO_MODULE_ID, 'RSO\0'):
+// it has no module id; the runtime finds it by its header in memory (cpu.cpp RsoLookup), not in
+// the OS's list of .rel modules
+#define PPC_RSO_MODULE_ID 0x52534F00u
 
 struct PPCGamePreset
 {
