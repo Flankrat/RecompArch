@@ -66,6 +66,7 @@ __GXSaveFifo         the GX library: the FIFO objects brought up to date from th
 GXSaveGPFifo         the GX library: the GP's FIFO object brought up to date from the CP (the GameCube SDK's; native_gx.cpp)
 __GXSaveCPUFifoAux   the GX library: the CPU's FIFO object brought up to date from the PI and CP (GXSaveCPUFifo's body; the GameCube SDK's; native_gx.cpp)
 __EXIProbe           the EXI library: whether a device (a memory card) is in a slot and has been for 300 ms, which games poll through CARDProbe (runtime/hw/native_exi.cpp)
+EXIClearInterrupts   the EXI library: a channel's interrupt causes acknowledged (one build in 25 GameCube games); runtime/hw/native_exi.cpp
 EXIProbe             the first SDK's EXI library: its probe (no __EXIProbe yet: Pikmin, Luigi's Mansion, Rogue Leader); runtime/hw/native_exi.cpp
 EXISelect            the EXI library: a device on a channel selected (chip select and clock); every memory card, clock and SRAM transfer starts with it (native_exi.cpp)
 EXIImm               the EXI library: an immediate transfer of 1-4 bytes started (native_exi.cpp)

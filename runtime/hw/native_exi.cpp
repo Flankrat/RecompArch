@@ -247,6 +247,43 @@ PPC_OVERRIDE(EXIProbe)
     RunProbe(ctx, base, pr);
 }
 
+// u32 EXIClearInterrupts(s32 chan, BOOL exi, BOOL tc, BOOL ext): the channel's status register
+// read, its interrupt causes asked for written back to acknowledge them (EXI 0x2, transfer
+// complete 0x8, an insertion/removal 0x800), the other interrupt bits kept; the old value
+// returned. One build in 25 GameCube games; the first SDK's EXIGetID calls it on every card
+// probe (Rogue Leader some 600 times a second)
+namespace {
+const uint32_t kClearIrqs[] = { 0x1C030014, 0x3C60CC00, 0x38E36800, 0x7CE70214, 0x80070000, 0x7C030378,
+                                0x700007F5, 0x2C040000, 0x41820008, 0x60000002, 0x2C050000, 0x41820008,
+                                0x60000008, 0x2C060000, 0x41820008, 0x60000800, 0x90070000, 0x4E800020 };
+}
+
+PPC_OVERRIDE(EXIClearInterrupts)
+{
+    static int state = -1;
+    if (state < 0)
+    {
+        const uint32_t f = GameAddr(GA::EXIClearInterrupts);
+        state = f && !getenv("RECOMP_NO_NATIVE_EXI");
+        for (uint32_t i = 0; state && i < std::size(kClearIrqs); i++)
+            if (Read32(f + 4 * i) != kClearIrqs[i]) state = 0;
+        LOG_INFO("native EXI: EXIClearInterrupts {}", state ? "natively" : "stays the game's");
+    }
+    if (!state)
+    {
+        PPC_ORIGINAL(EXIClearInterrupts);
+        return;
+    }
+    const uint32_t csr = (uint32_t)ctx.r[3] * 0x14;
+    const uint32_t old = EXI_Read32(csr);
+    uint32_t v = old & 0x7F5;   // (the interrupt masks and the clock/select bits kept; causes not acked)
+    if (ctx.r[4]) v |= 0x2;
+    if (ctx.r[5]) v |= 0x8;
+    if (ctx.r[6]) v |= 0x800;
+    EXI_Write32(csr, v);
+    ctx.r[3] = old;
+}
+
 // ---- The EXI transfers, natively: EXISelect, EXIImm, EXIDma, EXISync, EXIDeselect (EXIBios.c).
 //
 // Every memory card operation (CARDProbe's status reads, CARDRead, CARDWrite, the card's ID) and
