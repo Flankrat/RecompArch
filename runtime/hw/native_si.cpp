@@ -17,9 +17,10 @@
 // buffer, +84 the callback, +88 the four types; the packets block: four 32-byte packets, their
 // alarms at +128, the RDST handlers at +416, the input's VI lines at +480; the transfer and type
 // times; the input buffers) and the game's own OS calls, VIGetCurrentLine, SITransfer and
-// callbacks. One build of each is taken, checked word for word (SIInterruptHandler and its
-// CompleteTransfer: 16 GameCube games, 2003-2005; __SITransfer: the same 16; SIGetResponseRaw: 21);
-// any other runs the game's. RECOMP_NO_NATIVE_SI: the game's own (a test aid).
+// callbacks. The GameCube builds are taken, checked word for word (SIInterruptHandler and its
+// CompleteTransfer, __SITransfer: 16 games of 2003-2005 and 6 of 2001-2002, whose Si block starts
+// 68 bytes later; SIGetResponseRaw: 21); any other runs the game's. RECOMP_NO_NATIVE_SI: the
+// game's own (a test aid).
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
@@ -145,6 +146,120 @@ const uint32_t kSiTransfer[][2] = {
     { 0x3CC0CC00, ~0u }, { 0x54A0103A, ~0u }, { 0x38E66400, ~0u }, { 0x7CDB0214, ~0u }, { 0x7CE70214, ~0u },
     { 0x4BFFFF14, ~0u }, { 0xBB21002C, ~0u }, { 0x8001004C, ~0u }, { 0x38210048, ~0u }, { 0x7C0803A6, ~0u },
     { 0x4E800020, ~0u } };
+// The 2001-2002 builds (Melee, Sunshine, Star Fox Adventures, Animal Crossing, Clone Wars,
+// 4x4 Evolution 2): the same code, but the library's Si block starts at its channel field (+68 in
+// the later builds' block), so every Si field is 68 lower in their loads and stores
+const uint32_t kSiIrq2[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3CA0CC00, ~0u }, { 0x90010004, ~0u }, { 0x3CE00000, 0xFFFF0000 }, { 0x3CC00000, 0xFFFF0000 },
+    { 0x9421FFB8, ~0u }, { 0xBEA1001C, ~0u }, { 0x3BC30000, ~0u }, { 0x3BE40000, ~0u }, { 0x3B870000, 0xFFFF0000 },
+    { 0x3BA60000, 0xFFFF0000 }, { 0x83056434, ~0u }, { 0x57050002, ~0u }, { 0x3C054000, ~0u }, { 0x28000000, ~0u },
+    { 0x40820184, ~0u }, { 0x82FD0000, ~0u }, { 0x48000001, kBl }, { 0x82BD0010, ~0u }, { 0x3B600000, ~0u },
+    { 0x3AC30000, ~0u }, { 0x937D0010, ~0u }, { 0x3B570000, ~0u }, { 0x3B5A0001, ~0u }, { 0x7F401670, ~0u },
+    { 0x7C000194, ~0u }, { 0x5400103A, ~0u }, { 0x7C00D010, ~0u }, { 0x7C1A0378, ~0u }, { 0x54002834, ~0u },
+    { 0x7F3C0214, ~0u }, { 0x80190000, ~0u }, { 0x2C00FFFF, ~0u }, { 0x4182006C, ~0u }, { 0x48000001, kBl },
+    { 0x80190018, ~0u }, { 0x6C658000, ~0u }, { 0x80D9001C, ~0u }, { 0x6C038000, ~0u }, { 0x7C062010, ~0u },
+    { 0x7C632910, ~0u }, { 0x7C652910, ~0u }, { 0x7C6300D1, ~0u }, { 0x40820044, ~0u }, { 0x80790000, ~0u },
+    { 0x80990004, ~0u }, { 0x80B90008, ~0u }, { 0x80D9000C, ~0u }, { 0x80F90010, ~0u }, { 0x81190014, ~0u },
+    { 0x48000001, kBl }, { 0x2C030000, ~0u }, { 0x4182002C, ~0u }, { 0x1C1A0028, ~0u }, { 0x7C7C0214, ~0u },
+    { 0x38630080, ~0u }, { 0x48000001, kBl }, { 0x3800FFFF, ~0u }, { 0x90190000, ~0u }, { 0x48000010, ~0u },
+    { 0x3B7B0001, ~0u }, { 0x2C1B0004, ~0u }, { 0x4180FF64, ~0u }, { 0x28150000, ~0u }, { 0x4182001C, ~0u },
+    { 0x39950000, ~0u }, { 0x7D8803A6, ~0u }, { 0x38770000, ~0u }, { 0x38960000, ~0u }, { 0x38BF0000, ~0u },
+    { 0x4E800021, ~0u }, { 0x3C60CC00, ~0u }, { 0x38836400, ~0u }, { 0x80A36438, ~0u }, { 0x56E01838, ~0u },
+    { 0x3C600F00, ~0u }, { 0x7C600630, ~0u }, { 0x7CA50038, ~0u }, { 0x56E0103A, ~0u }, { 0x90A40038, ~0u },
+    { 0x7CDD0214, ~0u }, { 0x84060014, ~0u }, { 0x28000080, ~0u }, { 0x40820074, ~0u }, { 0x56E02834, ~0u },
+    { 0x7C1C002E, ~0u }, { 0x38600001, ~0u }, { 0x2C00FFFF, ~0u }, { 0x40820014, ~0u }, { 0x801D0000, ~0u },
+    { 0x7C00B800, ~0u }, { 0x41820008, ~0u }, { 0x38600000, ~0u }, { 0x2C030000, ~0u }, { 0x40820048, ~0u },
+    { 0x3C608000, ~0u }, { 0x800300F8, ~0u }, { 0x3C60431C, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x5400F0BE, ~0u },
+    { 0x3863DE83, ~0u }, { 0x7C030016, ~0u }, { 0x54008BFE, ~0u }, { 0x1C000041, ~0u }, { 0x39040000, 0xFFFF0000 },
+    { 0x540AE8FE, ~0u }, { 0x38770000, ~0u }, { 0x388D0000, 0xFFFF0000 }, { 0x38A00001, ~0u }, { 0x38E00003, ~0u },
+    { 0x39200000, ~0u }, { 0x48000001, kBl }, { 0x570300C8, ~0u }, { 0x3C03E800, ~0u }, { 0x28000000, ~0u },
+    { 0x40820164, ~0u }, { 0x48000001, kBl }, { 0x801D0004, ~0u }, { 0x3AFC01E0, ~0u }, { 0x3B1D0004, ~0u },
+    { 0x3AD70000, ~0u }, { 0x3AA30001, ~0u }, { 0x541A85BE, ~0u }, { 0x3B200000, ~0u }, { 0x7F23CB78, ~0u },
+    { 0x48000001, kBl }, { 0x2C030000, ~0u }, { 0x41820008, ~0u }, { 0x92B60000, ~0u }, { 0x3B390001, ~0u },
+    { 0x2C190004, ~0u }, { 0x3AD60004, ~0u }, { 0x4180FFE0, ~0u }, { 0x80B80000, ~0u }, { 0x3C608000, ~0u },
+    { 0x38000018, ~0u }, { 0x7C600430, ~0u }, { 0x7CA00039, ~0u }, { 0x5746F87E, ~0u }, { 0x41820024, ~0u },
+    { 0x80170000, ~0u }, { 0x28000000, ~0u }, { 0x418200F8, ~0u }, { 0x80170000, ~0u }, { 0x7C060214, ~0u },
+    { 0x7C00A840, ~0u }, { 0x40800008, ~0u }, { 0x480000E4, ~0u }, { 0x38000019, ~0u }, { 0x7C600430, ~0u },
+    { 0x7CA00039, ~0u }, { 0x38970004, ~0u }, { 0x41820024, ~0u }, { 0x80040000, ~0u }, { 0x28000000, ~0u },
+    { 0x418200C4, ~0u }, { 0x80040000, ~0u }, { 0x7C060214, ~0u }, { 0x7C00A840, ~0u }, { 0x40800008, ~0u },
+    { 0x480000B0, ~0u }, { 0x3800001A, ~0u }, { 0x7C600430, ~0u }, { 0x7CA00039, ~0u }, { 0x38840004, ~0u },
+    { 0x41820024, ~0u }, { 0x80040000, ~0u }, { 0x28000000, ~0u }, { 0x41820090, ~0u }, { 0x80040000, ~0u },
+    { 0x7C060214, ~0u }, { 0x7C00A840, ~0u }, { 0x40800008, ~0u }, { 0x4800007C, ~0u }, { 0x3800001B, ~0u },
+    { 0x7C600430, ~0u }, { 0x7CA00039, ~0u }, { 0x38840004, ~0u }, { 0x41820024, ~0u }, { 0x80040000, ~0u },
+    { 0x28000000, ~0u }, { 0x4182005C, ~0u }, { 0x80040000, ~0u }, { 0x7C060214, ~0u }, { 0x7C00A840, ~0u },
+    { 0x40800008, ~0u }, { 0x48000048, ~0u }, { 0x3AC00000, ~0u }, { 0x92D70000, ~0u }, { 0x3ABC01A0, ~0u },
+    { 0x92DC01E4, ~0u }, { 0x92DC01E8, ~0u }, { 0x92DC01EC, ~0u }, { 0x81950000, ~0u }, { 0x280C0000, ~0u },
+    { 0x41820014, ~0u }, { 0x7D8803A6, ~0u }, { 0x387E0000, ~0u }, { 0x389F0000, ~0u }, { 0x4E800021, ~0u },
+    { 0x3AD60001, ~0u }, { 0x2C160004, ~0u }, { 0x3AB50004, ~0u }, { 0x4180FFD8, ~0u }, { 0xBAA1001C, ~0u },
+    { 0x8001004C, ~0u }, { 0x38210048, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
+const uint32_t kSiComplete2[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3C60CC00, ~0u }, { 0x90010004, ~0u }, { 0x9421FFE0, ~0u }, { 0x93E1001C, ~0u },
+    { 0x93C10018, ~0u }, { 0x3BC36400, ~0u }, { 0x93A10014, ~0u }, { 0x3BBE0034, ~0u }, { 0x93810010, ~0u },
+    { 0x80036434, ~0u }, { 0x83836438, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x64008000, ~0u }, { 0x5400003C, ~0u },
+    { 0x901E0034, ~0u }, { 0x3BE30000, 0xFFFF0000 }, { 0x801F0000, ~0u }, { 0x2C00FFFF, ~0u }, { 0x41820274, ~0u },
+    { 0x48000001, kBl }, { 0x80DF0000, ~0u }, { 0x3CA00000, 0xFFFF0000 }, { 0x38050000, 0xFFFF0000 }, { 0x54C51838, ~0u },
+    { 0x7CA02A14, ~0u }, { 0x90850004, ~0u }, { 0x38DF0008, ~0u }, { 0x38800000, ~0u }, { 0x90650000, ~0u },
+    { 0x801F0008, ~0u }, { 0x80BF000C, ~0u }, { 0x5407F0BE, ~0u }, { 0x28070000, ~0u }, { 0x408100A0, ~0u },
+    { 0x28070008, ~0u }, { 0x3867FFF8, ~0u }, { 0x40810234, ~0u }, { 0x38030007, ~0u }, { 0x5400E8FE, ~0u },
+    { 0x28030000, ~0u }, { 0x7C0903A6, ~0u }, { 0x40810220, ~0u }, { 0x801E0080, ~0u }, { 0x38840008, ~0u },
+    { 0x90050000, ~0u }, { 0x801E0084, ~0u }, { 0x90050004, ~0u }, { 0x801E0088, ~0u }, { 0x90050008, ~0u },
+    { 0x801E008C, ~0u }, { 0x9005000C, ~0u }, { 0x801E0090, ~0u }, { 0x90050010, ~0u }, { 0x801E0094, ~0u },
+    { 0x90050014, ~0u }, { 0x801E0098, ~0u }, { 0x90050018, ~0u }, { 0x801E009C, ~0u }, { 0x3BDE0020, ~0u },
+    { 0x9005001C, ~0u }, { 0x38A50020, ~0u }, { 0x4200FFB4, ~0u }, { 0x480001CC, ~0u }, { 0x7C043850, ~0u },
+    { 0x7C043840, ~0u }, { 0x7C0903A6, ~0u }, { 0x4080001C, ~0u }, { 0x80030080, ~0u }, { 0x38630004, ~0u },
+    { 0x38840001, ~0u }, { 0x90050000, ~0u }, { 0x38A50004, ~0u }, { 0x4200FFEC, ~0u }, { 0x80060000, ~0u },
+    { 0x540307BF, ~0u }, { 0x41820110, ~0u }, { 0x3CC0CC00, ~0u }, { 0x38C66400, ~0u }, { 0x5480103A, ~0u },
+    { 0x7C860214, ~0u }, { 0x80C40080, ~0u }, { 0x38800000, ~0u }, { 0x408100F4, ~0u }, { 0x28030008, ~0u },
+    { 0x38E3FFF8, ~0u }, { 0x408100BC, ~0u }, { 0x38070007, ~0u }, { 0x5400E8FE, ~0u }, { 0x28070000, ~0u },
+    { 0x7C0903A6, ~0u }, { 0x408100A8, ~0u }, { 0x20040003, ~0u }, { 0x54071838, ~0u }, { 0x38040001, ~0u },
+    { 0x7CC73C30, ~0u }, { 0x20000003, ~0u }, { 0x98E50000, ~0u }, { 0x54001838, ~0u }, { 0x38E40002, ~0u },
+    { 0x7CC00430, ~0u }, { 0x20E70003, ~0u }, { 0x98050001, ~0u }, { 0x54E71838, ~0u }, { 0x7CCC3C30, ~0u },
+    { 0x7CE400D0, ~0u }, { 0x99850002, ~0u }, { 0x54E81838, ~0u }, { 0x38E40004, ~0u }, { 0x7CCB4430, ~0u },
+    { 0x20E70003, ~0u }, { 0x99650003, ~0u }, { 0x54E81838, ~0u }, { 0x38E40005, ~0u }, { 0x7CCA4430, ~0u },
+    { 0x20E70003, ~0u }, { 0x99450004, ~0u }, { 0x54E81838, ~0u }, { 0x7CC94430, ~0u }, { 0x38E40006, ~0u },
+    { 0x99250005, ~0u }, { 0x21070003, ~0u }, { 0x38E40007, ~0u }, { 0x55081838, ~0u }, { 0x7CC84430, ~0u },
+    { 0x20E70003, ~0u }, { 0x99050006, ~0u }, { 0x54E71838, ~0u }, { 0x7CC73C30, ~0u }, { 0x98E50007, ~0u },
+    { 0x38A50008, ~0u }, { 0x38840008, ~0u }, { 0x4200FF60, ~0u }, { 0x7C041850, ~0u }, { 0x7C041840, ~0u },
+    { 0x7C0903A6, ~0u }, { 0x40800020, ~0u }, { 0x20040003, ~0u }, { 0x54001838, ~0u }, { 0x7CC00430, ~0u },
+    { 0x98050000, ~0u }, { 0x38A50001, ~0u }, { 0x38840001, ~0u }, { 0x4200FFE8, ~0u }, { 0x801D0000, ~0u },
+    { 0x54000085, ~0u }, { 0x4182004C, ~0u }, { 0x807F0000, ~0u }, { 0x20030003, ~0u }, { 0x54001838, ~0u },
+    { 0x7F9C0430, ~0u }, { 0x579C073E, ~0u }, { 0x57800739, ~0u }, { 0x41820020, ~0u }, { 0x5460103A, ~0u },
+    { 0x7C7F0214, ~0u }, { 0x84030014, ~0u }, { 0x54000631, ~0u }, { 0x4082000C, ~0u }, { 0x38000008, ~0u },
+    { 0x90030000, ~0u }, { 0x281C0000, ~0u }, { 0x40820030, ~0u }, { 0x3B800004, ~0u }, { 0x48000028, ~0u },
+    { 0x48000001, kBl }, { 0x80DF0000, ~0u }, { 0x3CA00000, 0xFFFF0000 }, { 0x38050000, 0xFFFF0000 }, { 0x54C51838, ~0u },
+    { 0x7CA02A14, ~0u }, { 0x90850004, ~0u }, { 0x3B800000, ~0u }, { 0x90650000, ~0u }, { 0x3800FFFF, ~0u },
+    { 0x901F0000, ~0u }, { 0x7F83E378, ~0u }, { 0x48000018, ~0u }, { 0x3C60CC00, ~0u }, { 0x5480103A, ~0u },
+    { 0x38636400, ~0u }, { 0x7C630214, ~0u }, { 0x4BFFFE28, ~0u }, { 0x80010024, ~0u }, { 0x83E1001C, ~0u },
+    { 0x83C10018, ~0u }, { 0x83A10014, ~0u }, { 0x83810010, ~0u }, { 0x38210020, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x4E800020, ~0u } };
+const uint32_t kSiTransfer2[][2] = {
+    { 0x7C0802A6, ~0u }, { 0x3D200000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x9421FFB8, ~0u }, { 0xBF21002C, ~0u },
+    { 0x3B430000, ~0u }, { 0x3B640000, ~0u }, { 0x3B850000, ~0u }, { 0x3BA60000, ~0u }, { 0x3BC70000, ~0u },
+    { 0x3BE80000, ~0u }, { 0x3B290000, 0xFFFF0000 }, { 0x48000001, kBl }, { 0x80190000, ~0u }, { 0x2C00FFFF, ~0u },
+    { 0x41820010, ~0u }, { 0x48000001, kBl }, { 0x38600000, ~0u }, { 0x480001B0, ~0u }, { 0x3CC0CC00, ~0u },
+    { 0x57401838, ~0u }, { 0x80E66438, ~0u }, { 0x3C800F00, ~0u }, { 0x7C800630, ~0u }, { 0x7CE70038, ~0u },
+    { 0x90E66438, ~0u }, { 0x381C0003, ~0u }, { 0x5404F0BE, ~0u }, { 0x93590000, ~0u }, { 0x28040000, ~0u },
+    { 0x38A00000, ~0u }, { 0x93F90010, ~0u }, { 0x93D90008, ~0u }, { 0x93B9000C, ~0u }, { 0x408100A4, ~0u },
+    { 0x28040008, ~0u }, { 0x38E4FFF8, ~0u }, { 0x4081014C, ~0u }, { 0x38070007, ~0u }, { 0x5400E8FE, ~0u },
+    { 0x28070000, ~0u }, { 0x7C0903A6, ~0u }, { 0x38FB0000, ~0u }, { 0x38C66400, ~0u }, { 0x40810130, ~0u },
+    { 0x80070000, ~0u }, { 0x38A50008, ~0u }, { 0x90060080, ~0u }, { 0x80070004, ~0u }, { 0x90060084, ~0u },
+    { 0x80070008, ~0u }, { 0x90060088, ~0u }, { 0x8007000C, ~0u }, { 0x9006008C, ~0u }, { 0x80070010, ~0u },
+    { 0x90060090, ~0u }, { 0x80070014, ~0u }, { 0x90060094, ~0u }, { 0x80070018, ~0u }, { 0x90060098, ~0u },
+    { 0x8007001C, ~0u }, { 0x38E70020, ~0u }, { 0x9006009C, ~0u }, { 0x38C60020, ~0u }, { 0x4200FFB4, ~0u },
+    { 0x480000DC, ~0u }, { 0x7C052050, ~0u }, { 0x7C052040, ~0u }, { 0x7C0903A6, ~0u }, { 0x40800018, ~0u },
+    { 0x80060000, ~0u }, { 0x38C60004, ~0u }, { 0x90070080, ~0u }, { 0x38E70004, ~0u }, { 0x4200FFF0, ~0u },
+    { 0x3C80CC00, ~0u }, { 0x38C46400, ~0u }, { 0x84060034, ~0u }, { 0x38800001, ~0u }, { 0x90010024, ~0u },
+    { 0x281F0000, ~0u }, { 0x88010024, ~0u }, { 0x50803E30, ~0u }, { 0x98010024, ~0u }, { 0x41820008, ~0u },
+    { 0x48000008, ~0u }, { 0x38800000, ~0u }, { 0x88010024, ~0u }, { 0x50803672, ~0u }, { 0x281C0080, ~0u },
+    { 0x98010024, ~0u }, { 0x4082000C, ~0u }, { 0x38000000, ~0u }, { 0x48000008, ~0u }, { 0x7F80E378, ~0u },
+    { 0x5404063E, ~0u }, { 0x88010025, ~0u }, { 0x5080067E, ~0u }, { 0x281E0080, ~0u }, { 0x98010025, ~0u },
+    { 0x4082000C, ~0u }, { 0x38000000, ~0u }, { 0x48000008, ~0u }, { 0x7FC0F378, ~0u }, { 0x5404063E, ~0u },
+    { 0x88010026, ~0u }, { 0x5080067E, ~0u }, { 0x98010026, ~0u }, { 0x38800001, ~0u }, { 0x88010027, ~0u },
+    { 0x53400F7C, ~0u }, { 0x98010027, ~0u }, { 0x88010027, ~0u }, { 0x508007FE, ~0u }, { 0x98010027, ~0u },
+    { 0x80010024, ~0u }, { 0x90060000, ~0u }, { 0x48000001, kBl }, { 0x38600001, ~0u }, { 0x4800001C, ~0u },
+    { 0x3CC0CC00, ~0u }, { 0x54A0103A, ~0u }, { 0x38E66400, ~0u }, { 0x7CDB0214, ~0u }, { 0x7CE70214, ~0u },
+    { 0x4BFFFF14, ~0u }, { 0xBB21002C, ~0u }, { 0x8001004C, ~0u }, { 0x38210048, ~0u }, { 0x7C0803A6, ~0u },
+    { 0x4E800020, ~0u } };
 const uint32_t kSiResponse[][2] = {
     { 0x7C0802A6, ~0u }, { 0x3C800000, 0xFFFF0000 }, { 0x90010004, ~0u }, { 0x9421FFD8, ~0u }, { 0x93E10024, ~0u },
     { 0x3BE40000, 0xFFFF0000 }, { 0x93C10020, ~0u }, { 0x3BC30000, ~0u }, { 0x93A1001C, ~0u }, { 0x48000001, kBl },
@@ -213,6 +328,20 @@ struct SiVars
     uint32_t inputs = 0, types = 0, disableR = 0, restoreR = 0;
 } s_si;
 
+// Melee's CompleteTransfer: the 2001-2002 build with its epilogue scheduled otherwise (mtlr
+// before the register restores, words 186-189)
+bool CompleteIsMeleeBuild(uint32_t f)
+{
+    static const uint32_t kEpilogue[] = { 0x7C0803A6, 0x83A10014, 0x83810010, 0x38210020 };
+    for (uint32_t i = 0; i < std::size(kSiComplete2); i++)
+    {
+        const uint32_t want = i >= 186 && i <= 189 ? kEpilogue[i - 186] : kSiComplete2[i][0];
+        const uint32_t mask = i >= 186 && i <= 189 ? ~0u : kSiComplete2[i][1];
+        if ((Read32(f + 4 * i) & mask) != want) return false;
+    }
+    return true;
+}
+
 // The SDK's CompleteTransfer: the transfer acknowledged, its answer copied out of the I/O buffer,
 // its error (a port that didn't answer is "no response" unless a type check is under way) or its
 // time noted; the channel free again. Returns the channel's error bits (0: none)
@@ -264,11 +393,15 @@ PPC_OVERRIDE(SIInterruptHandler)
     {
         const uint32_t f = GameAddr(GA::SIInterruptHandler);
         const uint32_t complete = f ? BlTarget(f + 4 * 17) : 0;
-        v.irq = f && !NoNative() && Matches(f, kSiIrq, std::size(kSiIrq)) && Matches(complete, kSiComplete, std::size(kSiComplete));
+        // the 2003-2005 build, or the 2001-2002 one (its Si address 68 past the later builds' base)
+        const bool later = f && Matches(f, kSiIrq, std::size(kSiIrq)) && Matches(complete, kSiComplete, std::size(kSiComplete));
+        const bool early = f && !later && Matches(f, kSiIrq2, std::size(kSiIrq2)) &&
+                           (Matches(complete, kSiComplete2, std::size(kSiComplete2)) || CompleteIsMeleeBuild(complete));
+        v.irq = !NoNative() && (later || early);
         if (v.irq)
         {
             v.packets = LisAddi(f, 3, 9);
-            v.si = LisAddi(f, 4, 10);
+            v.si = LisAddi(f, 4, 10) - (early ? 68 : 0);   // (the native code uses the later builds' offsets)
             v.getTypeCb = LisAddi(f, 98, 104);
             v.typeCmd = (uint32_t)ctx.r[13] + (uint32_t)(int16_t)(Read32(f + 4 * 107) & 0xFFFF);
             v.systemTime = BlTarget(f + 4 * 34);
@@ -280,7 +413,7 @@ PPC_OVERRIDE(SIInterruptHandler)
             v.xferTime = LisAddi(complete, 22, 23);
             v.typeTime = LisAddi(complete, 167, 168);
         }
-        LOG_INFO("native SI: SIInterruptHandler {}", v.irq ? "natively" : "stays the game's");
+        LOG_INFO("native SI: SIInterruptHandler {}", v.irq ? (early ? "natively (the 2001-2002 build)" : "natively") : "stays the game's");
     }
     if (!v.irq)
     {
@@ -361,14 +494,16 @@ PPC_OVERRIDE(__SITransfer)
     if (v.transfer < 0)
     {
         const uint32_t f = GameAddr(GA::__SITransfer);
-        v.transfer = f && !NoNative() && Matches(f, kSiTransfer, std::size(kSiTransfer));
+        const bool later = f && Matches(f, kSiTransfer, std::size(kSiTransfer));
+        const bool early = f && !later && Matches(f, kSiTransfer2, std::size(kSiTransfer2));   // (2001-2002)
+        v.transfer = !NoNative() && (later || early);
         if (v.transfer)
         {
-            v.siT = LisAddi(f, 1, 11);
+            v.siT = LisAddi(f, 1, 11) - (early ? 68 : 0);
             v.disableT = BlTarget(f + 4 * 12);
             v.restoreT = BlTarget(f + 4 * 16);
         }
-        LOG_INFO("native SI: __SITransfer {}", v.transfer ? "natively" : "stays the game's");
+        LOG_INFO("native SI: __SITransfer {}", v.transfer ? (early ? "natively (the 2001-2002 build)" : "natively") : "stays the game's");
     }
     if (!v.transfer)
     {
