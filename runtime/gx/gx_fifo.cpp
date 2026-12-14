@@ -117,6 +117,7 @@ static void PE_UpdateInterrupts()
 
 uint16_t PE_Read16(uint32_t off)
 {
+    GX_PipeTake();   // (what the game has staged comes before this, as it wrote it: hw/mmio.cpp)
     switch (off)
     {
     case 0x0A:
@@ -145,6 +146,7 @@ uint16_t PE_Read16(uint32_t off)
 
 void PE_Write16(uint32_t off, uint16_t v)
 {
+    GX_PipeTake();
     switch (off)
     {
     case 0x0A:
@@ -531,6 +533,7 @@ static uint32_t GpReadPointer(int64_t lag)
 
 uint16_t CP_Read16(uint32_t off)
 {
+    GX_PipeTake();   // (the GX natives read these directly, not through hw/mmio.cpp)
     // The status and the FIFO pointers describe the GP's progress. Dolphin's dual core answers
     // them from where its GPU thread has got to, without waiting for it (Fifo.cpp: SyncGPU does
     // nothing outside its deterministic mode, and SyncGPUForRegisterAccess waits only when the
@@ -620,6 +623,7 @@ uint16_t CP_Read16(uint32_t off)
 
 void CP_Write16(uint32_t off, uint16_t v)
 {
+    GX_PipeTake();
     auto lo = [&](uint32_t& r) { r = (r & 0xFFFF0000) | v; };
     auto hi = [&](uint32_t& r) { r = (r & 0xFFFF) | ((uint32_t)v << 16); };
     switch (off)
@@ -1232,6 +1236,7 @@ static void PublishToGp() { Publish(); }
 // lock keeps it idle, so the caller may touch renderer state (EFB peeks).
 std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why)
 {
+    GX_PipeTake();   // (everything written so far: what is staged too, from the game's thread)
     if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
     Publish();
     GameWaitTimer waiting(why);   // (Show graphics statistics: the game thread's wait, by reason)
@@ -1438,6 +1443,7 @@ static void OrphanPartialBurst()
 // past the vertices, over the guard words of its debug heap, which then hung the game.
 void GX_ResetGatherPipe()
 {
+    GX_PipeTake();   // (staged bytes are in the hardware's pipe too: dropped with it below, as before)
     OrphanPartialBurst();
     s_gatherCount = 0;
 }
@@ -1507,6 +1513,10 @@ static inline void Gather(const uint8_t* b, int n)
 void GPFifo_Write8(uint8_t v) { Gather(&v, 1); }
 void GPFifo_Write16(uint16_t v) { uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v }; Gather(b, 2); }
 void GPFifo_Write32(uint32_t v) { uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v }; Gather(b, 4); }
+// The command port's staged bytes (hw/mmio.cpp gx_pipe_flush): Gather takes any number of bytes
+// as it took them one store at a time (a burst completed or crossed is the same), so the stream,
+// the write pointer and what reaches RAM are as before
+void GPFifo_WriteBytes(const uint8_t* b, uint32_t n) { Gather(b, (int)n); }
 
 // PI FIFO reset (PI 0x18 bit 0; GXAbortFrame and the SDK's abort on a reset): the gather
 // pipe and the GP's unread commands are dropped, as Dolphin does (HW/ProcessorInterface.cpp
@@ -1529,6 +1539,7 @@ void GX_ResetFifo()
 // presenting.
 void GX_FlushPipe()
 {
+    GX_PipeTake();
     if (s_threadStarted) Publish();
     else ProcessFifo();
 }

@@ -69,6 +69,12 @@ void DI_Write32(uint32_t off, uint32_t v);
 void GPFifo_Write8(uint8_t v);
 void GPFifo_Write16(uint16_t v);
 void GPFifo_Write32(uint32_t v);
+void GPFifo_WriteBytes(const uint8_t* b, uint32_t n);   // (the command port's staged bytes, gx_pipe_flush)
+// The command port's staged bytes (cpu/ppc_context.h ppc_pipe_put) into the gather pipe, before
+// anything that could look at it: every hardware register access, the GX natives' register
+// reads, a GPU sync, WPAR, a FIFO reset, the game thread idling (hw/mmio.cpp). Only the thread
+// that stages them (the game's) takes them: from another thread it does nothing
+void GX_PipeTake();
 
 // EFB peek/poke (0xC8000000)
 // Waits for the GX thread to drain; the lock keeps it idle while held.

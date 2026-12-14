@@ -27,6 +27,8 @@ uint32_t g_ppcRelease = 0;
 uint32_t g_ppcDelta[PPC_MAX_DELTAS] = {};
 uint32_t g_ppcModDelta[PPC_MAX_MOD_DELTAS] = {};
 uint32_t g_cfgFrameRate = 30;
+uint32_t g_ppcPipeN = 0;
+uint8_t g_ppcPipeBuf[PPC_PIPE_STAGE + 8] = {};
 // the program's functions (copied in by RecompGame_Init)
 PPCHostApi g_ppcHost = {};
 // the runtime's overrides the code calls and the game's releases (tools/recomp.py,

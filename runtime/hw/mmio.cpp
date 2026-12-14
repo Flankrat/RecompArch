@@ -9,6 +9,7 @@
 #include "../native_report.h"
 
 #include <format>
+#include <thread>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -205,8 +206,38 @@ static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea)
     }
 }
 
+// The GPU's command port written by recompiled code (cpu/ppc_context.h st8..st64 at 0xCC008000):
+// the stores append to the staging buffer inline, and this takes a whole burst (or whatever is
+// staged, GX_PipeTake) into the gather pipe's stream, without the register dispatch above.
+// Counted as one command-port write per take for the native report (native_report.h)
+static std::atomic<std::thread::id> s_pipeThread{};   // the thread that stages (the game's)
+static inline void PipeTakeNow()
+{
+    const uint32_t n = g_ppcPipeN;
+    if (!n) return;
+    g_ppcPipeN = 0;   // (first: what it hands on can't come back here)
+    NativeReport_Mmio((int)Block::GXFIFO, true);
+    GPFifo_WriteBytes(g_ppcPipeBuf, n);
+}
+extern "C" void gx_pipe_flush()
+{
+    s_pipeThread.store(std::this_thread::get_id(), std::memory_order_relaxed);
+    PipeTakeNow();
+}
+void GX_PipeTake()
+{
+    if (s_pipeThread.load(std::memory_order_relaxed) == std::this_thread::get_id()) PipeTakeNow();
+}
+// (every hardware register access below takes the staged bytes first, so the pipe and the
+// registers are seen in the order the game wrote them; it is always the game's thread)
+static inline void PipeTakeForMmio()
+{
+    if (g_ppcPipeN) gx_pipe_flush();
+}
+
 extern "C" uint32_t mmio_read32(uint32_t ea)
 {
+    PipeTakeForMmio();
     TraceReg(ea, false);
     uint32_t off;
     Block b = Classify(ea, off);
@@ -218,6 +249,7 @@ extern "C" uint32_t mmio_read32(uint32_t ea)
 
 extern "C" uint32_t mmio_read16(uint32_t ea)
 {
+    PipeTakeForMmio();
     TraceReg(ea, false);
     uint32_t off;
     Block b = Classify(ea, off);
@@ -235,15 +267,10 @@ extern "C" uint32_t mmio_read8(uint32_t ea)
     return (ea & 1) ? (v & 0xFF) : (v >> 8);
 }
 
-// The GPU's command port written by recompiled code (cpu/ppc_context.h st8..st64 at 0xCC008000):
-// straight into the gather pipe's stream, without the register dispatch above. Still counted as
-// command-port writes for the native report (they are the GX command stream)
-extern "C" void gx_pipe_write8(uint32_t v) { NativeReport_Mmio((int)Block::GXFIFO, true); GPFifo_Write8((uint8_t)v); }
-extern "C" void gx_pipe_write16(uint32_t v) { NativeReport_Mmio((int)Block::GXFIFO, true); GPFifo_Write16((uint16_t)v); }
-extern "C" void gx_pipe_write32(uint32_t v) { NativeReport_Mmio((int)Block::GXFIFO, true); GPFifo_Write32(v); }
 
 extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
+    PipeTakeForMmio();
     TraceReg(ea, true);
     uint32_t off;
     Block b = Classify(ea, off);
@@ -259,6 +286,7 @@ extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 
 extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 {
+    PipeTakeForMmio();
     TraceReg(ea, true);
     uint32_t off;
     Block b = Classify(ea, off);
@@ -282,6 +310,7 @@ extern "C" void mmio_write16(uint32_t ea, uint32_t v)
 
 extern "C" void mmio_write8(uint32_t ea, uint32_t v)
 {
+    PipeTakeForMmio();
     TraceReg(ea, true);
     uint32_t off;
     Block b = Classify(ea, off);
@@ -323,6 +352,7 @@ uint32_t PI_GetFifoEnd() { return s_piFifoEnd; }
 
 uint32_t PI_Read32(uint32_t off)
 {
+    GX_PipeTake();   // (the write pointer: the GX natives read it directly)
     switch (off)
     {
     case 0x00: return s_piCause;
@@ -340,6 +370,7 @@ uint32_t PI_Read32(uint32_t off)
 
 void PI_Write32(uint32_t off, uint32_t v)
 {
+    GX_PipeTake();
     switch (off)
     {
     case 0x00: s_piCause.fetch_and(~(v & 0xFFFF & ~INT_CAUSE_WII_IPC)); Irq_Update(); break;

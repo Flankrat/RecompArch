@@ -33,6 +33,8 @@
 #undef g_ppcDelta
 #undef g_ppcModDelta
 #undef g_cfgFrameRate
+#undef g_ppcPipeN
+#undef g_ppcPipeBuf
 
 // every recipe's stamp, made with this program (tools/code_stamp.py --cpp, run by CMake;
 // empty when the build had no Python)
@@ -51,6 +53,8 @@ uint32_t s_release[1];
 uint32_t s_delta[PPC_MAX_DELTAS];
 uint32_t s_modDelta[PPC_MAX_MOD_DELTAS];
 uint32_t s_frameRate[1] = {30};
+uint32_t s_pipeN[1] = {0};
+uint8_t s_pipeBuf[PPC_PIPE_STAGE + 8] = {};
 
 // the loaded libraries by path (kept until the program ends: their code tables stay in use)
 std::map<std::filesystem::path, const PPCGameModule*> s_loaded;
@@ -107,7 +111,7 @@ void UseVars(const PPCGuestVars& vars)
 
 // in PPC_GUEST_VARS order
 extern "C" PPCGuestVars g_ppcGuest = {s_irqPending, s_tasProbe, s_options, s_release,
-                                      s_delta, s_modDelta, s_frameRate};
+                                      s_delta, s_modDelta, s_frameRate, s_pipeN, s_pipeBuf};
 
 std::filesystem::path GameDll_PathFor(const GameInfo& game, const std::string& profile)
 {

@@ -472,9 +472,7 @@ extern "C" PPCFunc g_ppcDiffCheck;
     X(void, mmio_write8, (uint32_t ea, uint32_t v), (ea, v)) \
     X(void, mmio_write16, (uint32_t ea, uint32_t v), (ea, v)) \
     X(void, mmio_write32, (uint32_t ea, uint32_t v), (ea, v)) \
-    X(void, gx_pipe_write8, (uint32_t v), (v)) \
-    X(void, gx_pipe_write16, (uint32_t v), (v)) \
-    X(void, gx_pipe_write32, (uint32_t v), (v)) \
+    X(void, gx_pipe_flush, (), ()) \
     X(uint32_t, ppc_mfspr, (PPCContext& ctx, uint32_t spr), (ctx, spr)) \
     X(void, ppc_mtspr, (PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t v), (ctx, base, spr, v)) \
     X(uint32_t, ppc_mftb, (PPCContext& ctx, uint32_t tbr), (ctx, tbr)) \
@@ -497,7 +495,7 @@ extern "C" PPCFunc g_ppcDiffCheck;
 // What the program hands the game's library (PPC_GAME_DLL) when it loads it: its functions,
 // the C library's rounding functions (so the library rounds exactly as the program does), and
 // the runtime's overrides of game functions by name ("ovr_OSReport", runtime/game_addrs.h).
-#define PPC_HOST_API_VERSION 3   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32
+#define PPC_HOST_API_VERSION 4   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged)
 struct PPCHostApi
 {
     uint32_t version, size;          // PPC_HOST_API_VERSION, sizeof(PPCHostApi)
@@ -524,6 +522,9 @@ struct PPCHostApi
 //   g_ppcModDelta: per module recompiled for any load address, where it is minus its
 //     stand-in address (PPCRelModule)
 //   g_cfgFrameRate: the frame rate the game's 60 FPS patches pick
+//   g_ppcPipeN, g_ppcPipeBuf: the GPU command port's staging: stores to 0xCC008000 append their
+//     bytes here (ppc_pipe_put) and the runtime takes them a burst at a time (gx_pipe_flush)
+#define PPC_PIPE_STAGE 32
 #define PPC_GUEST_VARS(V) \
     V(volatile uint32_t, g_ppcIrqPending, 0) \
     V(uint32_t, g_tasProbe, 16) \
@@ -531,7 +532,9 @@ struct PPCHostApi
     V(uint32_t, g_ppcRelease, 0) \
     V(uint32_t, g_ppcDelta, PPC_MAX_DELTAS) \
     V(uint32_t, g_ppcModDelta, PPC_MAX_MOD_DELTAS) \
-    V(uint32_t, g_cfgFrameRate, 0)
+    V(uint32_t, g_cfgFrameRate, 0) \
+    V(uint32_t, g_ppcPipeN, 0) \
+    V(uint8_t, g_ppcPipeBuf, PPC_PIPE_STAGE + 8)
 
 // Where those variables are: in the game's library they are its own (the recompiled code
 // reaches them directly); the program sees them through these pointers, set when it loads
@@ -546,7 +549,7 @@ struct PPCGuestVars
 // What the game's library gives the program from RecompGame_Init(const PPCHostApi*)
 // (runtime/cpu/game_dll_support.cpp): its releases' code and where its shared variables are.
 // (4: function names in PPCRegionCode, PPCRelModule and PPCModuleCode)
-#define PPC_GAME_MODULE_VERSION 4
+#define PPC_GAME_MODULE_VERSION 5   // (5: the command port's staging variables)
 struct PPCGameModule
 {
     uint32_t version, size;              // PPC_GAME_MODULE_VERSION, sizeof(PPCGameModule)
@@ -575,6 +578,8 @@ extern uint32_t g_ppcRelease;
 extern uint32_t g_ppcDelta[PPC_MAX_DELTAS];
 extern uint32_t g_ppcModDelta[PPC_MAX_MOD_DELTAS];
 extern uint32_t g_cfgFrameRate;
+extern uint32_t g_ppcPipeN;
+extern uint8_t g_ppcPipeBuf[PPC_PIPE_STAGE + 8];
 }
 #else
 // A piece compiled while the game plays (PPC_HOT_DLL, tools/hot_entry.py, runtime/cpu/
@@ -588,6 +593,8 @@ extern "C" PPCGuestVars g_ppcGuest;
 #define g_ppcDelta (g_ppcGuest.g_ppcDelta)
 #define g_ppcModDelta (g_ppcGuest.g_ppcModDelta)
 #define g_cfgFrameRate (*g_ppcGuest.g_cfgFrameRate)
+#define g_ppcPipeN (*g_ppcGuest.g_ppcPipeN)
+#define g_ppcPipeBuf (g_ppcGuest.g_ppcPipeBuf)
 #endif
 #else
 // The program: its own functions the library is handed (defined across the runtime), and
@@ -606,6 +613,8 @@ extern "C" PPCGuestVars g_ppcGuest;
 #define g_ppcDelta (g_ppcGuest.g_ppcDelta)
 #define g_ppcModDelta (g_ppcGuest.g_ppcModDelta)
 #define g_cfgFrameRate (*g_ppcGuest.g_cfgFrameRate)
+#define g_ppcPipeN (*g_ppcGuest.g_ppcPipeN)
+#define g_ppcPipeBuf (g_ppcGuest.g_ppcPipeBuf)
 #endif
 
 #define PPC_CALL_INDIRECT(addr) ppc_call_indirect(ctx, base, (addr))
@@ -654,23 +663,42 @@ PPC_FORCEINLINE uint32_t ld32(uint8_t* base, uint32_t ea)
 }
 // The GPU's command port (the write-gather pipe, 0xCC008000): GX's command and vertex writes,
 // inlined into game code by its macros and in the library itself, go straight to the runtime's
-// command stream (gx_pipe_write*, hw/mmio.cpp), not through the hardware register dispatch: the
-// first part of a native GX layer (docs/fully-native.md section 3)
+// command stream, not through the hardware register dispatch (docs/fully-native.md section 3):
+// appended to the staging buffer inline (ppc_pipe_put), the runtime taking a whole burst at a
+// time (gx_pipe_flush, hw/mmio.cpp; it takes what is staged before anything that could look at
+// the pipe too). One call per 32 bytes instead of one per store, and no per-store hardware
+// model: the gather pipe acts on whole bursts (Dolphin's JIT does the same: its inlined
+// gather-pipe writes, Jit64 optimizeGatherPipe)
 #define PPC_PIPE_EA 0xCC008000u
+PPC_FORCEINLINE void ppc_pipe_put(uint64_t v, uint32_t bytes)
+{
+    uint32_t n = g_ppcPipeN;
+    uint8_t* b = g_ppcPipeBuf + n;
+    switch (bytes)
+    {
+    case 1: b[0] = (uint8_t)v; break;
+    case 2: { uint16_t x = ppc_bswap16((uint16_t)v); memcpy(b, &x, 2); break; }
+    case 4: { uint32_t x = ppc_bswap32((uint32_t)v); memcpy(b, &x, 4); break; }
+    default: { uint64_t x = ppc_bswap64(v); memcpy(b, &x, 8); break; }
+    }
+    n += bytes;
+    g_ppcPipeN = n;
+    if (n >= PPC_PIPE_STAGE) gx_pipe_flush();
+}
 
 PPC_FORCEINLINE void st8(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) gx_pipe_write8(v); else mmio_write8(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) ppc_pipe_put(v, 1); else mmio_write8(ea, v); return; }
     base[ea] = (uint8_t)v;
 }
 PPC_FORCEINLINE void st16(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) gx_pipe_write16(v); else mmio_write16(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) ppc_pipe_put(v, 2); else mmio_write16(ea, v); return; }
     *(uint16_t*)(base + ea) = ppc_bswap16((uint16_t)v);
 }
 PPC_FORCEINLINE void st32(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) gx_pipe_write32(v); else mmio_write32(ea, v); return; }
+    if (ppc_is_mmio(ea)) [[unlikely]] { if (ea == PPC_PIPE_EA) ppc_pipe_put(v, 4); else mmio_write32(ea, v); return; }
     *(uint32_t*)(base + ea) = ppc_bswap32(v);
 }
 PPC_FORCEINLINE uint64_t ld64(uint8_t* base, uint32_t ea)
@@ -683,7 +711,7 @@ PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
     if (ppc_is_mmio(ea)) [[unlikely]]
     {
         // (a double or paired store to the pipe: two words, both into the stream)
-        if (ea == PPC_PIPE_EA) { gx_pipe_write32((uint32_t)(v >> 32)); gx_pipe_write32((uint32_t)v); return; }
+        if (ea == PPC_PIPE_EA) { ppc_pipe_put(v, 8); return; }
         mmio_write32(ea, (uint32_t)(v >> 32)); mmio_write32(ea + 4, (uint32_t)v); return;
     }
     *(uint64_t*)(base + ea) = ppc_bswap64(v);
