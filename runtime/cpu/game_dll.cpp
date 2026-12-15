@@ -12,10 +12,12 @@
 #include "../platform/platform.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
 #include <map>
+#include <string>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -67,11 +69,28 @@ const PPCGameModule* s_current = nullptr;   // the one the runtime uses now
 std::filesystem::path s_currentPath;
 const GameInfo* s_currentGame = nullptr;
 
+// RECOMP_NO_NATIVE=Name,Name (test aid, e.g. GXSetGPFifo,GXSetGPMetric): those overrides are
+// left out when a library is loaded, so the game's own code runs for them (to find which native
+// function a problem comes from without rebuilding the game's code, as RECOMP_NATIVE_SKIP does
+// at build time). Each one left out is logged once per library.
+bool NativeOff(const char* ovrName)
+{
+    static const std::string list = [] { const char* e = getenv("RECOMP_NO_NATIVE"); return e ? "," + std::string(e) + "," : std::string(); }();
+    return !list.empty() && list.find("," + std::string(ovrName + 4) + ",") != std::string::npos;   // (past "ovr_")
+}
 // the runtime's override of a game function, by name ("ovr_OSReport"; game_addrs.h)
 PPCFunc FindOverride(const char* name)
 {
     for (const PPCOverrideReg* r = PPCOverrideReg::s_last; r; r = r->next)
-        if (!std::strcmp(r->name, name)) return r->fn;
+        if (!std::strcmp(r->name, name))
+        {
+            if (r->orig && NativeOff(name))
+            {
+                LOG_INFO("native function left out (RECOMP_NO_NATIVE): {} runs the game's own code", name + 4);
+                return r->orig;
+            }
+            return r->fn;
+        }
     LOG_ERROR("game code library: it calls {}, which this program doesn't have", name);
     return nullptr;
 }

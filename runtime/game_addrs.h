@@ -46,8 +46,11 @@ inline uint32_t GameAddr(GA a) { return g_gameAddrs[(uint32_t)a]; }
 #define PPC_OVERRIDE(name) PPC_OVR_SEL(PPC_OVERRIDE_MODE)(name)
 #define PPC_OVR_SEL(mode) PPC_OVR_SEL2(mode)
 #define PPC_OVR_SEL2(mode) PPC_OVR_##mode
+// (orig_NAME: the game's own code for it, which the program hands a library instead of the
+// override when RECOMP_NO_NATIVE names it: runtime/cpu/game_dll.cpp FindOverride)
 #define PPC_OVR_SHARED(name) static_assert(GA::name != GA::Count); PPC_FUNC(ovr_##name); \
-    static const PPCOverrideReg s_ovrReg_##name("ovr_" #name, ovr_##name); PPC_FUNC(ovr_##name)
+    static void orig_##name(PPCContext& __restrict ctx, uint8_t* __restrict base) { PPC_ORIGINAL(name); } \
+    static const PPCOverrideReg s_ovrReg_##name("ovr_" #name, ovr_##name, orig_##name); PPC_FUNC(ovr_##name)
 #define PPC_OVR_PER_PROGRAM(name) PPC_OVR_SHARED(name)
 
 // The program in main.dol's place: 0 main.dol's own, 1.. the release's other recompiled programs
@@ -104,8 +107,9 @@ struct PPCOverrideReg
     const char* name;                // "ovr_OSReport"
     PPCFunc fn;
     const PPCOverrideReg* next;      // the one registered before
+    PPCFunc orig = nullptr;          // the game's own code for it (PPC_ORIGINAL), if it has one
     static inline const PPCOverrideReg* s_last = nullptr;
-    PPCOverrideReg(const char* n, PPCFunc f) : name(n), fn(f), next(s_last) { s_last = this; }
+    PPCOverrideReg(const char* n, PPCFunc f, PPCFunc o = nullptr) : name(n), fn(f), next(s_last), orig(o) { s_last = this; }
 };
 // Calls the recompiled original of an overridden function (inside a PPC_OVERRIDE body)
 #define PPC_ORIGINAL(name) g_ppcOriginals[(uint32_t)GA::name](ctx, base)
