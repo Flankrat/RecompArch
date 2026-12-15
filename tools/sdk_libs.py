@@ -199,6 +199,23 @@ def _by_calls(g, names):
     return out
 
 
+# GXEndDisplayList's pieces (EXACT below): the stack frames after "mflr; lis rD; stw r0,4(r1)"
+# (stwu, the saves of r31-r28, addi r31,rD,DisplayListFifo@l), the dirty check
+# (lwz r3,__GXData; lwz r0,dirtyState(r3); cmplwi; beq; bl __GXSetDirtyState), the code from
+# "lwz r4,__piReg(r13)" to the result (the same in all three builds) and the epilogues
+_EDL_FRAME32 = (0x9421FFE0, 0x93E1001C, (0x3BE40000, 0xFFFF0000), 0x93C10018, 0x93A10014, 0x93810010)
+_EDL_FRAME24 = (0x9421FFE8, 0x93E10014, (0x3BE40000, 0xFFFF0000), 0x93C10010, 0x93A1000C, 0x93810008)
+_EDL_FRAME24_R3 = (0x9421FFE8, 0x93E10014, (0x3BE30000, 0xFFFF0000), 0x93C10010, 0x93A1000C, 0x93810008)
+_EDL_DIRTY = ((0x80600000, 0xFFE00000), (0x80030000, 0xFFFF0000), 0x28000000, 0x41820008, None)
+_EDL_TAIL = (
+    (0x808D0000, 0xFFFF0000), 0x7FE3FB78, 0x80040014, 0x541E37FE, None, (0x806D0000, 0xFFFF0000), None,
+    (0x80600000, 0xFFE00000), (0x88030000, 0xFFFF0000), 0x28000000, 0x41820034, None, (0x80800000, 0xFFE00000),
+    0x7C7D1B78, (0x38A00000, 0xFFFF0000), 0x83840008, 0x38640000, 0x389F0024, None, (0x80800000, 0xFFE00000),
+    0x7FA3EB78, 0x93840008, None, (0x80600000, 0xFFE00000), 0x38000000, 0x281E0000, (0x98030000, 0xFFFF0000),
+    0x4082000C, 0x807F001C, 0x48000008, 0x38600000)
+_EDL_EPI32 = (0x80010024, 0x83E1001C, 0x83C10018, 0x7C0803A6, 0x83A10014, 0x83810010, 0x38210020, 0x4E800020)
+_EDL_EPI24 = (0x8001001C, 0x83E10014, 0x83C10010, 0x83A1000C, 0x83810008, 0x38210018, 0x7C0803A6, 0x4E800020)
+
 # Library functions whose masked code ("same code") is shared with another of the library's
 # functions, so the hash can't tell them apart: named by their exact instructions instead,
 # each only when the game has exactly one function with that code. The DSP library's mailbox
@@ -1187,6 +1204,17 @@ EXACT = {
         0x7C032050, 0x7C831B38, 0x5400F87E, 0x7C001850, 0x54000FFE, 0x5400063E, 0x28000001, 0x4182FF98,
         0x3861000C, None, 0x80010034, 0x83E1002C, 0x83C10028, 0x83A10024, 0x83810020, 0x7C0803A6,
         0x38210030, 0x4E800020),
+    # GXEndDisplayList: the GameCube SDK's three builds (runtime/gx/native_gx.cpp makes them
+    # native: each call reads the PI's CPU FIFO write pointer for its wrap bit, some 60 a second in
+    # Thousand-Year Door). The hash names the first SDK's in Luigi's Mansion, Pikmin and Rogue
+    # Leader only; the later ones (a 24-byte frame: Star Fox Adventures', and Thousand-Year Door's,
+    # which calls GXFlush first) differ in __GXData's field offsets and the frame. Masked:
+    # DisplayListFifo's address (lis/addi at words 1 and 5), small-data offsets, __GXData's
+    # loads (r13 or r2) and its fields' offsets, the calls
+    'GXEndDisplayList': (
+        (0x7C0802A6, (0x3C800000, 0xFFFF0000), 0x90010004) + _EDL_FRAME32 + _EDL_DIRTY + _EDL_TAIL + _EDL_EPI32,
+        (0x7C0802A6, (0x3C800000, 0xFFFF0000), 0x90010004) + _EDL_FRAME24 + _EDL_DIRTY + _EDL_TAIL + _EDL_EPI24,
+        (0x7C0802A6, (0x3C600000, 0xFFFF0000), 0x90010004) + _EDL_FRAME24_R3 + (None,) + _EDL_TAIL + _EDL_EPI24),
 }
 
 # EXACT names whose function the analysis may have split into small pieces (its code is still

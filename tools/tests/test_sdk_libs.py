@@ -100,6 +100,40 @@ class ExactTest(unittest.TestCase):
         g = fake_game([(0x802AAD5C, code)])
         self.assertEqual(sdk_libs._exact(g, set()), {0x802AAD5C: 'XDFifoWrapCheck'})
 
+    # GXEndDisplayList's three GameCube builds, the games' own words
+    EDL_GLME01 = [  # Luigi's Mansion 801F9EC0 (the first SDK's: 32-byte frame, dirty check)
+        0x7C0802A6, 0x3C80804D, 0x90010004, 0x9421FFE0, 0x93E1001C, 0x3BE4CBF0, 0x93C10018, 0x93A10014, 0x93810010,
+        0x806DFFC0, 0x800304F0, 0x28000000, 0x41820008, 0x4BFFAFCD, 0x808D1870, 0x7FE3FB78, 0x80040014, 0x541E37FE,
+        0x4BFF8F91, 0x806D18B8, 0x4BFF8CE1, 0x806DFFC0, 0x880304ED, 0x28000000, 0x41820034, 0x4BFE3BED, 0x808DFFC0,
+        0x7C7D1B78, 0x38A004F4, 0x83840008, 0x38640000, 0x389F0024, 0x4BE094D5, 0x808DFFC0, 0x7FA3EB78, 0x93840008,
+        0x4BFE3BE9, 0x806DFFC0, 0x38000000, 0x281E0000, 0x980304EC, 0x4082000C, 0x807F001C, 0x48000008, 0x38600000,
+        0x80010024, 0x83E1001C, 0x83C10018, 0x7C0803A6, 0x83A10014, 0x83810010, 0x38210020, 0x4E800020]
+    EDL_GSAE01 = [  # Star Fox Adventures 8025D568 (24-byte frame, other __GXData field offsets)
+        0x7C0802A6, 0x3C80803B, 0x90010004, 0x9421FFE8, 0x93E10014, 0x3BE4F920, 0x93C10010, 0x93A1000C, 0x93810008,
+        0x806D93D0, 0x800304F4, 0x28000000, 0x41820008, 0x4BFFB9C5, 0x808DAEE8, 0x7FE3FB78, 0x80040014, 0x541E37FE,
+        0x4BFF943D, 0x806DAF30, 0x4BFF918D, 0x806D93D0, 0x880304F1, 0x28000000, 0x41820034, 0x4BFE68A9, 0x808D93D0,
+        0x7C7D1B78, 0x38A004F8, 0x83840008, 0x38640000, 0x389F0024, 0x4BDA5EAD, 0x808D93D0, 0x7FA3EB78, 0x93840008,
+        0x4BFE68A5, 0x806D93D0, 0x38000000, 0x281E0000, 0x980304F0, 0x4082000C, 0x807F001C, 0x48000008, 0x38600000,
+        0x8001001C, 0x83E10014, 0x83C10010, 0x83A1000C, 0x83810008, 0x38210018, 0x7C0803A6, 0x4E800020]
+    EDL_G8ME01 = [  # Thousand-Year Door 802B9EDC (24-byte frame, GXFlush first, __GXData from r2)
+        0x7C0802A6, 0x3C608041, 0x90010004, 0x9421FFE8, 0x93E10014, 0x3BE34678, 0x93C10010, 0x93A1000C, 0x93810008,
+        0x4BFFB255, 0x808D2470, 0x7FE3FB78, 0x80040014, 0x541E37FE, 0x4BFF9939, 0x806D24D0, 0x4BFF965D, 0x80621F98,
+        0x880305A9, 0x28000000, 0x41820034, 0x4BFDFBA5, 0x80821F98, 0x7C7D1B78, 0x38A005B0, 0x83840008, 0x38640000,
+        0x389F0024, 0x4BD4B251, 0x80821F98, 0x7FA3EB78, 0x93840008, 0x4BFDFBA1, 0x80621F98, 0x38000000, 0x281E0000,
+        0x980305A8, 0x4082000C, 0x807F001C, 0x48000008, 0x38600000, 0x8001001C, 0x83E10014, 0x83C10010, 0x83A1000C,
+        0x83810008, 0x38210018, 0x7C0803A6, 0x4E800020]
+
+    def test_end_display_list_builds(self):
+        # each build's real code is named; the 24-byte frame's epilogue with the 32-byte frame isn't
+        for start, code in ((0x801F9EC0, self.EDL_GLME01), (0x8025D568, self.EDL_GSAE01), (0x802B9EDC, self.EDL_G8ME01)):
+            self.assertEqual(sdk_libs._exact(fake_game([(start, list(code))]), set()), {start: 'GXEndDisplayList'})
+        mixed = self.EDL_GLME01[:45] + self.EDL_GSAE01[45:]
+        self.assertEqual(sdk_libs._exact(fake_game([(0x801F9EC0, mixed)]), set()), {})
+        # (TTYD's with its GXFlush call gone: not it)
+        code = list(self.EDL_G8ME01)
+        code[9] = 0x60000000
+        self.assertEqual(sdk_libs._exact(fake_game([(0x802B9EDC, code)]), set()), {})
+
 
 def bl(frm, to):
     """The bl instruction at frm that calls to."""
