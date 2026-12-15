@@ -21,8 +21,10 @@
 // times; the input buffers) and the game's own OS calls, VIGetCurrentLine, SITransfer and
 // callbacks. The GameCube builds are taken, checked word for word (SIInterruptHandler and its
 // CompleteTransfer, __SITransfer: 16 games of 2003-2005 and 6 of 2001-2002, whose Si block starts
-// 68 bytes later; SIGetResponseRaw: 21); any other runs the game's. RECOMP_NO_NATIVE_SI: the
-// game's own (a test aid).
+// 68 bytes later; SIGetResponseRaw: 21), and the Wii SDK's SIInterruptHandler, CompleteTransfer and
+// __SITransfer (two builds, 17 programs: native_si_wii.inc; SIGetResponseRaw's work done inside the
+// handler, the packets block laid out otherwise); any other runs the game's. RECOMP_NO_NATIVE_SI:
+// the game's own (a test aid).
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
@@ -275,6 +277,9 @@ const uint32_t kSiResponse[][2] = {
     { 0x38600000, ~0u }, { 0x8001002C, ~0u }, { 0x83E10024, ~0u }, { 0x83C10020, ~0u }, { 0x83A1001C, ~0u },
     { 0x38210028, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
 
+// The Wii SDK's SIInterruptHandler, CompleteTransfer and __SITransfer (two builds each)
+#include "native_si_wii.inc"
+
 constexpr uint32_t kCsr = 0x34, kSr = 0x38, kBuf = 0x80;   // SI registers (offsets from 0xCC006400)
 
 bool Matches(uint32_t f, const uint32_t (*table)[2], size_t n)
@@ -328,6 +333,15 @@ struct SiVars
     uint32_t siT = 0, disableT = 0, restoreT = 0;
     // SIGetResponseRaw
     uint32_t inputs = 0, types = 0, disableR = 0, restoreR = 0;
+    // Where the builds differ (the GameCube builds' values; the Wii SDK's set by its scan): the
+    // types' place in Si (si + 88: after the callback; the Wii's one word further), the alarms'
+    // place and size in the packets block, the handler's frame, the input's VI lines and the RDST
+    // handlers in the packets block
+    uint32_t typesOff = 88, alarmOff = 128, alarmStride = 40, frameSize = 72, vcountOff = 480, handlersOff = 416;
+    // The Wii SDK's SIInterruptHandler does SIGetResponseRaw's work itself: its inputs and their
+    // flags in the packets block, its own OSDisableInterrupts / OSRestoreInterrupts calls
+    bool inlineResponse = false;
+    uint32_t inputsOff = 0, validOff = 0, disableI = 0, restoreI = 0;
 } s_si;
 
 // Melee's CompleteTransfer: the 2001-2002 build with its epilogue scheduled otherwise (mtlr
@@ -370,7 +384,7 @@ uint32_t CompleteTransfer(PPCContext& ctx, uint8_t* base)
     if (SI_Read32(kCsr) & 0x20000000)   // COMERR
     {
         sr = (sr >> (8 * (3 - (uint32_t)chan))) & 0xF;
-        const uint32_t type = si + 88 + 4 * (uint32_t)chan;
+        const uint32_t type = si + v.typesOff + 4 * (uint32_t)chan;
         if ((sr & 8) && !(Read32(type) & 0x80)) Write32(type, 8);   // SI_ERROR_NO_RESPONSE
         if (sr == 0) sr = 4;   // SI_ERROR_COLLISION
     }
@@ -399,8 +413,34 @@ PPC_OVERRIDE(SIInterruptHandler)
         const bool later = f && Matches(f, kSiIrq, std::size(kSiIrq)) && Matches(complete, kSiComplete, std::size(kSiComplete));
         const bool early = f && !later && Matches(f, kSiIrq2, std::size(kSiIrq2)) &&
                            (Matches(complete, kSiComplete2, std::size(kSiComplete2)) || CompleteIsMeleeBuild(complete));
-        v.irq = !NoNative() && (later || early);
-        if (v.irq)
+        // the Wii SDK's (build A or B, its CompleteTransfer the same build)
+        const bool wii = f && !later && !early &&
+                         ((Matches(f, kSiIrqWiiA, std::size(kSiIrqWiiA)) && Matches(complete, kSiCompleteWiiA, std::size(kSiCompleteWiiA))) ||
+                          (Matches(f, kSiIrqWiiB, std::size(kSiIrqWiiB)) && Matches(complete, kSiCompleteWiiB, std::size(kSiCompleteWiiB))));
+        v.irq = !NoNative() && (later || early || wii);
+        if (v.irq && wii)
+        {
+            // (by word index in both Wii builds; Si's address from its channel field, so the
+            // native code's offsets are the later GameCube builds')
+            v.packets = LisAddi(f, 6, 10);
+            v.si = LisAddi(f, 15, 16) - 68;
+            v.getTypeCb = LisAddi(f, 102, 106);
+            v.typeCmd = (uint32_t)ctx.r[13] + (uint32_t)(int16_t)(Read32(f + 4 * 110) & 0xFFFF);
+            v.systemTime = BlTarget(f + 4 * 37);
+            v.lowTransferFn = BlTarget(f + 4 * 53);
+            v.cancelAlarm = BlTarget(f + 4 * 59);
+            v.siTransferFn = BlTarget(f + 4 * 118);
+            v.currentLine = BlTarget(f + 4 * 123);
+            v.disableI = BlTarget(f + 4 * 139);
+            v.restoreI = BlTarget(f + 4 * 150);
+            v.xferTime = LisAddi(complete, 18, 21);
+            v.typeTime = LisAddi(complete, 170, 172);
+            v.typesOff = 92;   // (Si +24)
+            v.alarmOff = 192, v.alarmStride = 48, v.frameSize = 80;
+            v.inlineResponse = true;
+            v.inputsOff = 384, v.validOff = 416, v.vcountOff = 432, v.handlersOff = 448;
+        }
+        else if (v.irq)
         {
             v.packets = LisAddi(f, 3, 9);
             v.si = LisAddi(f, 4, 10) - (early ? 68 : 0);   // (the native code uses the later builds' offsets)
@@ -415,7 +455,8 @@ PPC_OVERRIDE(SIInterruptHandler)
             v.xferTime = LisAddi(complete, 22, 23);
             v.typeTime = LisAddi(complete, 167, 168);
         }
-        LOG_INFO("native SI: SIInterruptHandler {}", v.irq ? (early ? "natively (the 2001-2002 build)" : "natively") : "stays the game's");
+        LOG_INFO("native SI: SIInterruptHandler {}",
+                 v.irq ? (early ? "natively (the 2001-2002 build)" : wii ? "natively (the Wii SDK's)" : "natively") : "stays the game's");
     }
     if (!v.irq)
     {
@@ -423,8 +464,8 @@ PPC_OVERRIDE(SIInterruptHandler)
         return;
     }
     const uint32_t interrupt = (uint32_t)ctx.r[3], context = (uint32_t)ctx.r[4];
-    // a stack frame of the library's size (72 bytes), so calls from here have one
-    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - 72;
+    // a stack frame of the library's size (72 bytes; the Wii's 80), so calls from here have one
+    const uint32_t sp = (uint32_t)ctx.r[1], frame = sp - v.frameSize;
     Write32(frame, sp);
     ctx.r[1] = frame;
     const uint32_t si = v.si, packets = v.packets;
@@ -449,7 +490,7 @@ PPC_OVERRIDE(SIInterruptHandler)
             if ((uint32_t)(CallGame(ctx, base, v.lowTransferFn, Read32(p), Read32(p + 4), Read32(p + 8), Read32(p + 12),
                                     Read32(p + 16), Read32(p + 20)) >> 32))   // __SITransfer
             {
-                CallGame(ctx, base, v.cancelAlarm, packets + 128 + 40 * (uint32_t)c);
+                CallGame(ctx, base, v.cancelAlarm, packets + v.alarmOff + v.alarmStride * (uint32_t)c);
                 Write32(p, 0xFFFFFFFF);
             }
             break;
@@ -457,21 +498,42 @@ PPC_OVERRIDE(SIInterruptHandler)
         if (callback) CallGame(ctx, base, callback, (uint32_t)chan, sr, context);
         SI_Write32(kSr, SI_Read32(kSr) & (0x0F000000u >> (8 * (uint32_t)chan)));   // (the channel's errors cleared)
         // a port whose type is still "busy" (a type check started while a transfer ran): asked again
-        if (Read32(si + 88 + 4 * (uint32_t)chan) == 0x80 && (int32_t)Read32(packets + 32 * (uint32_t)chan) == -1 &&
-            (int32_t)Read32(si + 68) != chan)
+        const uint32_t type = si + v.typesOff + 4 * (uint32_t)chan;
+        if (Read32(type) == 0x80 && (int32_t)Read32(packets + 32 * (uint32_t)chan) == -1 && (int32_t)Read32(si + 68) != chan)
         {
             const uint32_t perUs = (uint32_t)(((uint64_t)0x431BDE83u * (Read32(0x800000F8) >> 2)) >> 32) >> 15;
-            CallGame(ctx, base, v.siTransferFn, (uint32_t)chan, v.typeCmd, 1, si + 88 + 4 * (uint32_t)chan, 3, v.getTypeCb,
-                     (uint64_t)((perUs * 65) >> 3));
+            CallGame(ctx, base, v.siTransferFn, (uint32_t)chan, v.typeCmd, 1, type, 3, v.getTypeCb, (uint64_t)((perUs * 65) >> 3));
         }
     }
     if ((reg & 0x18000000) == 0x18000000)   // the polled input is ready (RDSTINT with its mask)
     {
         const uint32_t lineNow = (uint32_t)(CallGame(ctx, base, v.currentLine) >> 32) + 1;   // VIGetCurrentLine() + 1
         const uint32_t poll = Read32(si + 72), x = (poll >> 16) & 0x3FF;
-        const uint32_t vcounts = packets + 480;
+        const uint32_t vcounts = packets + v.vcountOff;
         for (uint32_t i = 0; i < 4; i++)
-            if ((uint32_t)(CallGame(ctx, base, v.responseFn, i) >> 32)) Write32(vcounts + 4 * i, lineNow);
+        {
+            bool got;
+            if (v.inlineResponse)
+            {
+                // the Wii SDK's: SIGetResponseRaw's steps here (its error check with interrupts
+                // off; the channel's two input words, if it has them, into the packets block)
+                const uint32_t enabled = (uint32_t)(CallGame(ctx, base, v.disableI) >> 32);
+                const uint32_t sr = SI_Read32(kSr) >> (8 * (3 - i));
+                const uint32_t type = si + v.typesOff + 4 * i;
+                if ((sr & 8) && !(Read32(type) & 0x80)) Write32(type, 8);   // no response
+                CallGame(ctx, base, v.restoreI, enabled);
+                got = (sr & 0x20) != 0;   // RDST
+                if (got)
+                {
+                    Write32(packets + v.inputsOff + 8 * i, SI_Read32(12 * i + 4));
+                    Write32(packets + v.inputsOff + 8 * i + 4, SI_Read32(12 * i + 8));
+                    Write32(packets + v.validOff + 4 * i, 1);
+                }
+            }
+            else
+                got = (uint32_t)(CallGame(ctx, base, v.responseFn, i) >> 32) != 0;
+            if (got) Write32(vcounts + 4 * i, lineNow);
+        }
         bool ready = true;
         for (uint32_t i = 0; i < 4 && ready; i++)
         {
@@ -483,7 +545,7 @@ PPC_OVERRIDE(SIInterruptHandler)
         {
             for (uint32_t i = 0; i < 4; i++) Write32(vcounts + 4 * i, 0);
             for (uint32_t i = 0; i < 4; i++)
-                if (const uint32_t h = Read32(packets + 416 + 4 * i)) CallGame(ctx, base, h, interrupt, context);
+                if (const uint32_t h = Read32(packets + v.handlersOff + 4 * i)) CallGame(ctx, base, h, interrupt, context);
         }
     }
     ctx.r[1] = sp;
@@ -498,14 +560,24 @@ PPC_OVERRIDE(__SITransfer)
         const uint32_t f = GameAddr(GA::__SITransfer);
         const bool later = f && Matches(f, kSiTransfer, std::size(kSiTransfer));
         const bool early = f && !later && Matches(f, kSiTransfer2, std::size(kSiTransfer2));   // (2001-2002)
-        v.transfer = !NoNative() && (later || early);
-        if (v.transfer)
+        // the Wii SDK's (build A or B): the same steps, Si from its channel field as the early build
+        const bool wii = f && !later && !early &&
+                         (Matches(f, kSiTransferWiiA, std::size(kSiTransferWiiA)) || Matches(f, kSiTransferWiiB, std::size(kSiTransferWiiB)));
+        v.transfer = !NoNative() && (later || early || wii);
+        if (v.transfer && wii)
+        {
+            v.siT = LisAddi(f, 12, 13) - 68;
+            v.disableT = BlTarget(f + 4 * 11);
+            v.restoreT = BlTarget(f + 4 * 16);
+        }
+        else if (v.transfer)
         {
             v.siT = LisAddi(f, 1, 11) - (early ? 68 : 0);
             v.disableT = BlTarget(f + 4 * 12);
             v.restoreT = BlTarget(f + 4 * 16);
         }
-        LOG_INFO("native SI: __SITransfer {}", v.transfer ? (early ? "natively (the 2001-2002 build)" : "natively") : "stays the game's");
+        LOG_INFO("native SI: __SITransfer {}",
+                 v.transfer ? (early ? "natively (the 2001-2002 build)" : wii ? "natively (the Wii SDK's)" : "natively") : "stays the game's");
     }
     if (!v.transfer)
     {

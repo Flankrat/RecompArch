@@ -160,11 +160,16 @@ The memory card layer's EXI library, natively (`runtime/hw/native_exi.cpp`, Dec 
 `EXISelect`, `EXIImm`, `EXIDma`, `EXISync`, `EXIDeselect`. They reach the runtime's EXI devices
 directly, keep their state in the game's own `Ecb[]` and call the game's OS for interrupts. The
 transfer functions are the GameCube SDK's three builds (`native_exi_sdk.inc`, 25 games, checked
-word for word; the first SDK's `Ecb[]` entries are 56 bytes, the later ones 64; the Wii SDK's
-still run the game's). EXI accesses a second: Thousand-Year Door 1,700 to 188, Pikmin 2,400 to
-522 (then 234), Melee 2,000 to 212, TimeSplitters Future Perfect 2,200 to 228. The first SDK has
-no `__EXIProbe`: its `EXIProbe` does the same check itself (56-byte `Ecb[]` entries, no ID time),
-natively too (Rogue Leader, Pikmin, Luigi's Mansion): Rogue Leader 1,600 to 612.
+word for word; the first SDK's `Ecb[]` entries are 56 bytes, the later ones 64). EXI accesses a
+second: Thousand-Year Door 1,700 to 188, Pikmin 2,400 to 522 (then 234), Melee 2,000 to 212,
+TimeSplitters Future Perfect 2,200 to 228. The first SDK has no `__EXIProbe`: its `EXIProbe` does
+the same check itself (56-byte `Ecb[]` entries, no ID time), natively too (Rogue Leader, Pikmin,
+Luigi's Mansion): Rogue Leader 1,600 to 612. The Wii SDK's builds of all six (Dec 15 2026; two
+builds, 17 programs; the same steps with the registers at 0xCD006800, `Ecb[]` addressed with
+lis/addi and the calls at other words, which each shape lists) natively too: on the Wii they are
+the IPL ROM and clock reads (`__OSReadROM`'s font), Xenoblade Chronicles' 1,100 EXI and 196 DI
+config register accesses in a 47 s boot (EXISync's USB adapter check), Excite Truck's and Super
+Paper Mario's 560 and 100.
 
 The video layer's retrace interrupt, natively (`runtime/hw/native_vi.cpp`, Dec 14 2026):
 `__VIRetraceHandler` (acknowledge the display interrupts, count the retrace, the game's
@@ -201,7 +206,11 @@ second: Pokemon XD 5,273 to 59 (it probes its empty ports), Rebel Strike 1,525 t
 2001-2002 SDK's builds too (Melee, Sunshine, Star Fox Adventures, Animal Crossing, Clone Wars,
 4x4 Evolution 2): the same code with the library's Si block 68 bytes further on, so the native
 code takes them with its base moved back; 4x4 Evolution 2 (which asks its ports' types all the
-time) 1,732 to 0.
+time) 1,732 to 0. The Wii SDK's `SIInterruptHandler`, `CompleteTransfer` and `__SITransfer` (Dec
+15 2026; two builds, 17 programs, `native_si_wii.inc`): the same steps, the Si block starting at
+its channel field with one more word before the types, the packets block laid out otherwise, and
+SIGetResponseRaw's work done inside the handler; their port type checks were the last SI
+accesses of the Wii games (Black Knight 93, Super Paper Mario 106 in a 47 s boot).
 
 The Wii's IOS link, natively (`runtime/hw/native_ipc.cpp`, Dec 14 2026): the IPC library's
 register accessors `IPCReadReg` / `IPCWriteReg` (named by their 4 words, `tools/sdk_libs.py`
@@ -214,7 +223,10 @@ Wii 375 to 235. The later IPCInterruptHandler build (Super Paper Mario, Zero Gra
 Truck: it also notes a reboot request as it sends it) natively too, so every Wii game of the
 sweep is at about 236 a second; none of those come from a game function the register trace sees.
 Donkey Kong Country Returns' later builds of both handlers (a 48-entry request queue; the
-acknowledgement's two lis swapped) natively too: 520 to 229. And the Wii SDK's `VIGetNextField`
+acknowledgement's two lis swapped) natively too: 520 to 229. Xenoblade Chronicles'
+IPCInterruptHandler (Dec 15 2026: Brawl's steps, scheduled otherwise; the pack's hash didn't name
+it, so it ran the game's code, 420 acknowledgements in a 47 s boot) named by EXACT and natively
+too. And the Wii SDK's `VIGetNextField`
 (the beam's position read from the VI itself; 11 games): its VI 227 to 55.
 
 The OS library's reset code and the rest of the FIFO saving, natively (Dec 14 2026):
