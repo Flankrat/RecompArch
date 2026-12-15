@@ -30,6 +30,10 @@ that always loads at one place: --addr is its real address; out/<ID>/relmods/<na
 recompiled for any load address: --addr is its stand-in address, cpu.cpp Cpu_ModuleStandIn). Its
 calls to the module's own functions go through the lookup too: a stand-in address plus the
 module's g_ppcModDelta entry (where the game linked it), as the module's own code computes it.
+--module rso: the release's one module recompiled at its link address (out/<ID>/rso_*: Black
+Knight's HOME menu .rso, Zero Gravity's _MAIN.REL, Super Paper Mario's rel.bin; the runtime's
+s_rsoTable): --addr is its real address; the build analyses it with the release itself, so the
+piece is made from the release (calls to its functions go through the lookup like main.dol's).
 
 --image/--image-base: code the game loaded its own way into RAM (not main.dol's, not a module the
 build knows: Rogue Leader's and Rebel Strike's), as it was in memory (runtime/cpu/hot_code.cpp
@@ -51,6 +55,9 @@ import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TOOLS)
+# --module's name for the release's one module recompiled at its link address (runtime/cpu/cpu.cpp
+# kRsoModule, what Cpu_ModuleAt reports for it)
+RSO_MODULE = 'rso'
 
 
 def setup_env(game, work):
@@ -165,6 +172,28 @@ class ImageUnit:
         return sorted(seen.values(), key=lambda g: g['start'])
 
 
+def code_unit(rel, release, addr, module=None):
+    """The unit a piece's function comes from (not loaded code): the release (main.dol's code, or
+    its one module recompiled at its link address: --module rso), or one of its modules (rel.mods,
+    by name). Raises LookupError when the module isn't there or the address isn't in its code."""
+    if module == RSO_MODULE and rel.rso is not None and not any(m.name == module for m in rel.mods):
+        # the release's one module recompiled at its link address (out/<ID>/rso_*): the build
+        # analyses and generates it as part of the release itself (recomp.py Release: an extra
+        # text section, its functions in rel.funcs), so the piece is made from the release, as
+        # the build makes the module's functions; only the address must be in its code (not
+        # main.dol's, which rel.funcs holds too)
+        lo = rel.rso['text']
+        if not lo <= addr < lo + rel.rso['size']:
+            raise LookupError(f'{addr:08X} is not in {release}\'s module {RSO_MODULE} ({lo:08X}-{lo + rel.rso["size"]:08X})')
+        return rel
+    if module:
+        unit = next((m for m in rel.mods if m.name == module), None)
+        if unit is None:
+            raise LookupError(f'{release} has no recompiled module {module}')
+        return unit
+    return rel
+
+
 def generate(release, addr, module=None, image=None):
     """The C++ of the piece: (text, override names it calls). image: (base, bytes) of code the
     game loaded its own way."""
@@ -173,13 +202,7 @@ def generate(release, addr, module=None, image=None):
     from regions import by_id
     rel = recomp.Release(by_id(release))
     rel.names = CallNames({m.idx: m.reloc_k for m in rel.mods if hasattr(m, 'reloc_k')})
-    unit = rel
-    if image:
-        unit = ImageUnit(rel, image[0], image[1], addr)
-    elif module:
-        unit = next((m for m in rel.mods if m.name == module), None)
-        if unit is None:
-            raise LookupError(f'{release} has no recompiled module {module}')
+    unit = ImageUnit(rel, image[0], image[1], addr) if image else code_unit(rel, release, addr, module)
     f = next((f for f in unit.funcs if f['start'] <= addr < f['end']), None)
     if f is None:
         raise LookupError(f'{addr:08X} is in no function of {release}{" " + module if module else ""}'

@@ -73,7 +73,9 @@ bool Cpu_MainReplaced();
 // The recompiled code module linked at addr now and where addr is in it as it was recompiled
 // (a module that always loads at one place: addr itself; one recompiled for any load address:
 // its stand-in address, Cpu_ModuleStandIn); false if no recompiled module is linked there (or
-// the one there differs from it, which the interpreter runs)
+// the one there differs from it, which the interpreter runs). The release's one module recompiled
+// at its link address (out/<ID>/rso_*: Black Knight's HOME menu, Zero Gravity's _MAIN.REL) is
+// "rso" (tools/hot_entry.py RSO_MODULE)
 bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at);
 // A count that moves on whenever what the program knows about the code modules in memory may
 // have changed (a module linked, unlinked, moved, found to differ or patched): what was learned
