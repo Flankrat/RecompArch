@@ -815,6 +815,57 @@ static uint16_t AIBlocksLeft()
     return played + 1 >= s_aiDmaBlocksLeft ? 0 : (uint16_t)(s_aiDmaBlocksLeft - 1 - played);
 }
 
+// The 32-byte blocks of the buffer playing now that the DMA has already read (the time since
+// it started, as AIBlocksLeft; at most the whole buffer, which can wait for the game a little
+// past its end: AIWaitForGame)
+static uint32_t AIBlocksPlayed()
+{
+    if (!s_aiDmaBlocksLeft) return 0;
+    uint64_t now = Timebase_Now();
+    uint64_t played = now > s_aiBufStartTb ? (now - s_aiBufStartTb) * s_aiSampleRate / (8 * TB_FREQ) : 0;
+    return (uint32_t)std::min<uint64_t>(played, s_aiDmaBlocksLeft);
+}
+
+// While the audio DMA is off the AI still clocks samples out: zeros, as Dolphin's (HW/DSP.cpp
+// UpdateAudioDMA sends 8 zero samples for each 32-byte period, at the AID rate:
+// SystemTimers.cpp AudioDMACallback). So the output doesn't go idle, and then run dry (an
+// "underrun" in the status line), between a game's AIStopDMA and its next AIStartDMA: the
+// Ocarina multi-pack's emulator stops the DMA after each of its menu sounds, and every game
+// before its first AIStartDMA. Pushed 5 ms at a time, each period scheduled against the last
+// deadline (like AIDmaEvent) so the rate doesn't drift; the part of a period that has passed
+// when the DMA starts again is pushed then (AIZeroStop).
+static int s_evtAIZero = -1;
+static uint64_t s_aiZeroNextTb = 0;   // the end of the 5 ms of zeros being clocked out now
+static uint64_t AIZeroTicks() { return TB_FREQ / 200; }   // (5 ms; TB_FREQ is set per console at boot)
+static const uint8_t s_aiZeros[48000 / 200 * 4] = {};   // (5 ms at the higher rate)
+
+static void AIZeroStart()
+{
+    s_aiZeroNextTb = Timebase_Now() + AIZeroTicks();
+    Sched_Cancel(s_evtAIZero);
+    Sched_ScheduleAt(s_evtAIZero, s_aiZeroNextTb);
+}
+
+static void AIZeroEvent(uint64_t, int64_t)
+{
+    if (s_aiDmaCtrl & 0x8000) return;   // (the DMA is on again: its buffers are the samples)
+    AudioOut_PushDSP(s_aiZeros, s_aiSampleRate / 200 * 4, s_aiSampleRate);
+    s_aiZeroNextTb += AIZeroTicks();
+    const uint64_t now = Timebase_Now();
+    if (s_aiZeroNextTb + TB_FREQ / 10 < now) s_aiZeroNextTb = now + AIZeroTicks();   // (resync after a long stall)
+    Sched_ScheduleAt(s_evtAIZero, s_aiZeroNextTb);
+}
+
+// the DMA starts: the zeros of the period that has passed so far, then no more
+static void AIZeroStop()
+{
+    Sched_Cancel(s_evtAIZero);
+    const uint64_t now = Timebase_Now(), start = s_aiZeroNextTb - AIZeroTicks();
+    if (now <= start) return;
+    const uint64_t frames = std::min<uint64_t>((now - start) * s_aiSampleRate / TB_FREQ, s_aiSampleRate / 200);
+    if (frames) AudioOut_PushDSP(s_aiZeros, (uint32_t)frames * 4, s_aiSampleRate);
+}
+
 static void LleCatchUp();
 
 // The audio DMA waits for the game. Each buffer's end restarts the DMA at the address the game
@@ -1223,6 +1274,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
         s_aiDmaCtrl = v;
         if ((v & 0x8000) && !wasOn)
         {
+            AIZeroStop();     // (the zeros clocked out while it was off end here)
             s_aiWaited = 0;   // (AIWaitForGame: a new start owes no wait)
             s_aiCurAddr = s_aiDmaStart;
             s_aiDmaBlocksLeft = v & 0x7FFF;
@@ -1244,6 +1296,23 @@ void DSP_Write16(uint32_t off, uint16_t v)
         {
             Sched_Cancel(s_evtAIDma);
             Sched_Cancel(s_evtAidStart);
+            if (wasOn)
+            {
+                // Stopped in the middle of a buffer: the blocks the DMA has already read were
+                // played, as Dolphin's (UpdateAudioDMA sends each 32-byte block as it reads it);
+                // the rest is not (a new start reloads the address and length: Dolphin's
+                // AUDIO_DMA_CONTROL_LEN write). Ours hands a buffer over at its end
+                // (AIDmaEvent), so the part played so far goes now. (The Ocarina multi-pack's
+                // emulator stops the DMA to start each menu sound, even while one plays.)
+                const uint32_t bytes = AIBlocksPlayed() * 32;
+                if (bytes && PhysRangeOk(s_aiCurAddr, bytes))
+                {
+                    LleCatchUp();   // (the DSP's lazy slices: its work up to now is in RAM)
+                    AudioOut_PushDSP(PhysPtr(s_aiCurAddr), bytes, s_aiSampleRate);
+                }
+                s_aiDmaBlocksLeft = 0;   // (nothing left of it: AIBlocksLeft)
+                AIZeroStart();           // (and zeros from now on, until it starts again)
+            }
         }
         break;
     }
@@ -1265,6 +1334,8 @@ void DSP_Init()
     s_evtAidStart = Sched_RegisterEvent("AIDStart", AidStartEvent);
     s_evtAIDma = Sched_RegisterEvent("AIDMA", AIDmaEvent);
     s_evtAramDma = Sched_RegisterEvent("ARAMDMA", AramDmaEvent);
+    s_evtAIZero = Sched_RegisterEvent("AIZero", AIZeroEvent);
+    AIZeroStart();   // (the audio DMA is off at power-on: zeros until the game starts it, as Dolphin)
     s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent, !s_lleEager);   // (scheduled only once it runs: Lle())
     SetUCode(UCode::ROM);
     s_halted = true;
