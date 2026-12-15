@@ -448,6 +448,308 @@ PPC_OVERRIDE(GXReadGPMetric)
     Write32((uint32_t)ctx.r[4], v1);
 }
 
+// ---- void GXSetGPMetric(GXPerf0 perf0, GXPerf1 perf1) (GXPerf.c): the GP's two performance
+// counters selected. First the counters the last selection set up are switched off (by the
+// selection __GXData keeps: perf0 0-10 and 34 an XF register 6 = 0, 11-26 BP 0x23000000, 27-33
+// BP 0x24000000; perf1 0-8 and 21 BP 0x67000000, 9-16 the vertex cache's select (__GXData's
+// perfSel bits 4-7) cleared and sent to the CP through the pipe, 17-20 the CP's PERF_SELECT
+// register (0xCC006) = 0), then the new pair is stored and each one's case of a jump table sends
+// its own command (an XF register 6 value, a BP register, the vertex cache select, or PERF_SELECT
+// 2-5), and __GXData's bpSentNot (+2) is cleared. Batman Begins calls it every frame (its
+// PERF_SELECT writes were the last command-processor writes through its code: some 22 a second).
+// Natively the same bytes go into the gather pipe in the same order (GX_PipeTake first: what the
+// game has staged comes before them), the same register writes and the same __GXData stores.
+// The GameCube SDK build Batman Begins, Pokemon XD, Thousand-Year Door, Chibi-Robo, Sonic
+// Heroes, TimeSplitters Future Perfect, the TMNT games, Call of Duty 1 and 2, Need for Speed Most
+// Wanted and Spider-Man 2 share (530 words; named by its code: tools/sdk_libs.py EXACT): checked
+// word for word, with __GXData's small-data base and offset (r13 or r2 by game: the same in all
+// five loads), __cpReg's small-data offset and the jump tables' addresses masked. Each jump
+// table entry must land on one of the function's own case blocks (MetricBlockAt); each case's
+// command is read from the checked words. Done natively only while __cpReg holds the CP's base
+// and __GXData is reached without the MMU; another build keeps the game's own.
+namespace {
+const uint32_t kSetGPMetric[][2] = {
+    { 0x80A00000, 0xFFE00000 }, { 0x8005059C, ~0u }, { 0x2C000022, ~0u }, { 0x4182002C, ~0u }, { 0x40800074, ~0u },
+    { 0x2C00000B, ~0u }, { 0x40800010, ~0u }, { 0x2C000000, ~0u }, { 0x40800018, ~0u }, { 0x48000060, ~0u },
+    { 0x2C00001B, ~0u }, { 0x40800044, ~0u }, { 0x48000028, ~0u }, { 0x48000050, ~0u }, { 0x38000010, ~0u },
+    { 0x3CC0CC01, ~0u }, { 0x98068000, ~0u }, { 0x38A01006, ~0u }, { 0x38000000, ~0u }, { 0x90A68000, ~0u },
+    { 0x90068000, ~0u }, { 0x48000030, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u },
+    { 0x3C002300, ~0u }, { 0x90058000, ~0u }, { 0x48000018, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x98058000, ~0u }, { 0x3C002400, ~0u }, { 0x90058000, ~0u }, { 0x80C00000, 0xFFE00000 }, { 0x800605A0, ~0u },
+    { 0x2C000015, ~0u }, { 0x4182002C, ~0u }, { 0x4080007C, ~0u }, { 0x2C000009, ~0u }, { 0x40800010, ~0u },
+    { 0x2C000000, ~0u }, { 0x40800018, ~0u }, { 0x48000068, ~0u }, { 0x2C000011, ~0u }, { 0x40800054, ~0u },
+    { 0x48000020, ~0u }, { 0x48000058, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u },
+    { 0x3C006700, ~0u }, { 0x90058000, ~0u }, { 0x48000040, ~0u }, { 0x80A605A4, ~0u }, { 0x38000000, ~0u },
+    { 0x50052636, ~0u }, { 0x90A605A4, ~0u }, { 0x38000008, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u },
+    { 0x38000020, ~0u }, { 0x98058000, ~0u }, { 0x800605A4, ~0u }, { 0x90058000, ~0u }, { 0x48000010, ~0u },
+    { 0x80AD0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0xB0050006, ~0u }, { 0x80A00000, 0xFFE00000 }, { 0x9065059C, ~0u },
+    { 0x8005059C, ~0u }, { 0x28000023, ~0u }, { 0x4181041C, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x38630000, 0xFFFF0000 },
+    { 0x5400103A, ~0u }, { 0x7C03002E, ~0u }, { 0x7C0903A6, ~0u }, { 0x4E800420, ~0u }, { 0x38000010, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x38000273, ~0u }, { 0x90658000, ~0u },
+    { 0x90058000, ~0u }, { 0x480003E4, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u },
+    { 0x38601006, ~0u }, { 0x3800014A, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x480003C4, ~0u },
+    { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x3800016B, ~0u },
+    { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x480003A4, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x38000084, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u },
+    { 0x48000384, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u },
+    { 0x380000C6, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x48000364, ~0u }, { 0x38000010, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x38000210, ~0u }, { 0x90658000, ~0u },
+    { 0x90058000, ~0u }, { 0x48000344, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u },
+    { 0x38601006, ~0u }, { 0x38000252, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x48000324, ~0u },
+    { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x38000231, ~0u },
+    { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x48000304, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x380001AD, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u },
+    { 0x480002E4, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u },
+    { 0x380001CE, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x480002C4, ~0u }, { 0x38000010, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u }, { 0x38601006, ~0u }, { 0x38000021, ~0u }, { 0x90658000, ~0u },
+    { 0x90058000, ~0u }, { 0x480002A4, ~0u }, { 0x38000010, ~0u }, { 0x3CA0CC01, ~0u }, { 0x98058000, ~0u },
+    { 0x38601006, ~0u }, { 0x38000153, ~0u }, { 0x90658000, ~0u }, { 0x90058000, ~0u }, { 0x48000284, ~0u },
+    { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803AE7F, ~0u },
+    { 0x90058000, ~0u }, { 0x48000268, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u },
+    { 0x98058000, ~0u }, { 0x38038E7F, ~0u }, { 0x90058000, ~0u }, { 0x4800024C, ~0u }, { 0x38000061, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x38039E7F, ~0u }, { 0x90058000, ~0u },
+    { 0x48000230, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602300, ~0u }, { 0x98058000, ~0u },
+    { 0x38031E7F, ~0u }, { 0x90058000, ~0u }, { 0x48000214, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803AC3F, ~0u }, { 0x90058000, ~0u }, { 0x480001F8, ~0u },
+    { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803AC7F, ~0u },
+    { 0x90058000, ~0u }, { 0x480001DC, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u },
+    { 0x98058000, ~0u }, { 0x3803ACBF, ~0u }, { 0x90058000, ~0u }, { 0x480001C0, ~0u }, { 0x38000061, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803ACFF, ~0u }, { 0x90058000, ~0u },
+    { 0x480001A4, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u },
+    { 0x3803AD3F, ~0u }, { 0x90058000, ~0u }, { 0x48000188, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803AD7F, ~0u }, { 0x90058000, ~0u }, { 0x4800016C, ~0u },
+    { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803ADBF, ~0u },
+    { 0x90058000, ~0u }, { 0x48000150, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u },
+    { 0x98058000, ~0u }, { 0x3803ADFF, ~0u }, { 0x90058000, ~0u }, { 0x48000134, ~0u }, { 0x38000061, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803AE3F, ~0u }, { 0x90058000, ~0u },
+    { 0x48000118, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u },
+    { 0x3803A27F, ~0u }, { 0x90058000, ~0u }, { 0x480000FC, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803A67F, ~0u }, { 0x90058000, ~0u }, { 0x480000E0, ~0u },
+    { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602301, ~0u }, { 0x98058000, ~0u }, { 0x3803AA7F, ~0u },
+    { 0x90058000, ~0u }, { 0x480000C4, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602403, ~0u },
+    { 0x98058000, ~0u }, { 0x3803C0C6, ~0u }, { 0x90058000, ~0u }, { 0x480000A8, ~0u }, { 0x38000061, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x3C602403, ~0u }, { 0x98058000, ~0u }, { 0x3803C16B, ~0u }, { 0x90058000, ~0u },
+    { 0x4800008C, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602403, ~0u }, { 0x98058000, ~0u },
+    { 0x3803C0E7, ~0u }, { 0x90058000, ~0u }, { 0x48000070, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u },
+    { 0x3C602403, ~0u }, { 0x98058000, ~0u }, { 0x3803C108, ~0u }, { 0x90058000, ~0u }, { 0x48000054, ~0u },
+    { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602403, ~0u }, { 0x98058000, ~0u }, { 0x3803C129, ~0u },
+    { 0x90058000, ~0u }, { 0x48000038, ~0u }, { 0x38000061, ~0u }, { 0x3CA0CC01, ~0u }, { 0x3C602403, ~0u },
+    { 0x98058000, ~0u }, { 0x3803C14A, ~0u }, { 0x90058000, ~0u }, { 0x4800001C, ~0u }, { 0x38000061, ~0u },
+    { 0x3CA0CC01, ~0u }, { 0x3C602403, ~0u }, { 0x98058000, ~0u }, { 0x3803C1AD, ~0u }, { 0x90058000, ~0u },
+    { 0x80600000, 0xFFE00000 }, { 0x908305A0, ~0u }, { 0x800305A0, ~0u }, { 0x28000016, ~0u }, { 0x418102EC, ~0u },
+    { 0x3C800000, 0xFFFF0000 }, { 0x38840000, 0xFFFF0000 }, { 0x5400103A, ~0u }, { 0x7C04002E, ~0u }, { 0x7C0903A6, ~0u },
+    { 0x4E800420, ~0u }, { 0x38000061, ~0u }, { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u }, { 0x98048000, ~0u },
+    { 0x38030042, ~0u }, { 0x90048000, ~0u }, { 0x480002B8, ~0u }, { 0x38000061, ~0u }, { 0x3C80CC01, ~0u },
+    { 0x3C606700, ~0u }, { 0x98048000, ~0u }, { 0x38030084, ~0u }, { 0x90048000, ~0u }, { 0x4800029C, ~0u },
+    { 0x38000061, ~0u }, { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u }, { 0x98048000, ~0u }, { 0x38030063, ~0u },
+    { 0x90048000, ~0u }, { 0x48000280, ~0u }, { 0x38000061, ~0u }, { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u },
+    { 0x98048000, ~0u }, { 0x38030129, ~0u }, { 0x90048000, ~0u }, { 0x48000264, ~0u }, { 0x38000061, ~0u },
+    { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u }, { 0x98048000, ~0u }, { 0x38030252, ~0u }, { 0x90048000, ~0u },
+    { 0x48000248, ~0u }, { 0x38000061, ~0u }, { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u }, { 0x98048000, ~0u },
+    { 0x38030021, ~0u }, { 0x90048000, ~0u }, { 0x4800022C, ~0u }, { 0x38000061, ~0u }, { 0x3C80CC01, ~0u },
+    { 0x3C606700, ~0u }, { 0x98048000, ~0u }, { 0x3803014B, ~0u }, { 0x90048000, ~0u }, { 0x48000210, ~0u },
+    { 0x38000061, ~0u }, { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u }, { 0x98048000, ~0u }, { 0x3803018D, ~0u },
+    { 0x90048000, ~0u }, { 0x480001F4, ~0u }, { 0x38000061, ~0u }, { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u },
+    { 0x98048000, ~0u }, { 0x380301CF, ~0u }, { 0x90048000, ~0u }, { 0x480001D8, ~0u }, { 0x38000061, ~0u },
+    { 0x3C80CC01, ~0u }, { 0x3C606700, ~0u }, { 0x98048000, ~0u }, { 0x38030211, ~0u }, { 0x90048000, ~0u },
+    { 0x480001BC, ~0u }, { 0x808305A4, ~0u }, { 0x38000002, ~0u }, { 0x50042636, ~0u }, { 0x908305A4, ~0u },
+    { 0x38000008, ~0u }, { 0x3C80CC01, ~0u }, { 0x98048000, ~0u }, { 0x38000020, ~0u }, { 0x98048000, ~0u },
+    { 0x800305A4, ~0u }, { 0x90048000, ~0u }, { 0x4800018C, ~0u }, { 0x808305A4, ~0u }, { 0x38000003, ~0u },
+    { 0x50042636, ~0u }, { 0x908305A4, ~0u }, { 0x38000008, ~0u }, { 0x3C80CC01, ~0u }, { 0x98048000, ~0u },
+    { 0x38000020, ~0u }, { 0x98048000, ~0u }, { 0x800305A4, ~0u }, { 0x90048000, ~0u }, { 0x4800015C, ~0u },
+    { 0x808305A4, ~0u }, { 0x38000004, ~0u }, { 0x50042636, ~0u }, { 0x908305A4, ~0u }, { 0x38000008, ~0u },
+    { 0x3C80CC01, ~0u }, { 0x98048000, ~0u }, { 0x38000020, ~0u }, { 0x98048000, ~0u }, { 0x800305A4, ~0u },
+    { 0x90048000, ~0u }, { 0x4800012C, ~0u }, { 0x808305A4, ~0u }, { 0x38000005, ~0u }, { 0x50042636, ~0u },
+    { 0x908305A4, ~0u }, { 0x38000008, ~0u }, { 0x3C80CC01, ~0u }, { 0x98048000, ~0u }, { 0x38000020, ~0u },
+    { 0x98048000, ~0u }, { 0x800305A4, ~0u }, { 0x90048000, ~0u }, { 0x480000FC, ~0u }, { 0x808305A4, ~0u },
+    { 0x38000006, ~0u }, { 0x50042636, ~0u }, { 0x908305A4, ~0u }, { 0x38000008, ~0u }, { 0x3C80CC01, ~0u },
+    { 0x98048000, ~0u }, { 0x38000020, ~0u }, { 0x98048000, ~0u }, { 0x800305A4, ~0u }, { 0x90048000, ~0u },
+    { 0x480000CC, ~0u }, { 0x808305A4, ~0u }, { 0x38000007, ~0u }, { 0x50042636, ~0u }, { 0x908305A4, ~0u },
+    { 0x38000008, ~0u }, { 0x3C80CC01, ~0u }, { 0x98048000, ~0u }, { 0x38000020, ~0u }, { 0x98048000, ~0u },
+    { 0x800305A4, ~0u }, { 0x90048000, ~0u }, { 0x4800009C, ~0u }, { 0x808305A4, ~0u }, { 0x38000009, ~0u },
+    { 0x50042636, ~0u }, { 0x908305A4, ~0u }, { 0x38000008, ~0u }, { 0x3C80CC01, ~0u }, { 0x98048000, ~0u },
+    { 0x38000020, ~0u }, { 0x98048000, ~0u }, { 0x800305A4, ~0u }, { 0x90048000, ~0u }, { 0x4800006C, ~0u },
+    { 0x800305A4, ~0u }, { 0x38A00008, ~0u }, { 0x50A02636, ~0u }, { 0x900305A4, ~0u }, { 0x3C80CC01, ~0u },
+    { 0x38000020, ~0u }, { 0x98A48000, ~0u }, { 0x98048000, ~0u }, { 0x800305A4, ~0u }, { 0x90048000, ~0u },
+    { 0x48000040, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38000002, ~0u }, { 0xB0030006, ~0u }, { 0x48000030, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0x38000003, ~0u }, { 0xB0030006, ~0u }, { 0x48000020, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x38000004, ~0u }, { 0xB0030006, ~0u }, { 0x48000010, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x38000005, ~0u },
+    { 0xB0030006, ~0u }, { 0x80600000, 0xFFE00000 }, { 0x38000000, ~0u }, { 0xB0030002, ~0u }, { 0x4E800020, ~0u } };
+// (the words that load __GXData: lwz rD,gxData(r13 or r2); and __cpReg: lwz rD,cpReg(r13))
+constexpr uint32_t kSetMetricGxData[] = { 0, 33, 68, 335, 526 };
+constexpr uint32_t kSetMetricCpReg[] = { 65, 511, 515, 519, 523 };
+// (the words of each jump table's address: lis, addi)
+constexpr uint32_t kSetMetricTable0 = 73, kSetMetricTable1 = 340;
+// (__GXData's fields, in the checked words: perf0 +0x59C, perf1 +0x5A0, perfSel +0x5A4, bpSentNot +2)
+constexpr uint32_t kGdPerf0 = 0x59C, kGdPerf1 = 0x5A0, kGdPerfSel = 0x5A4;
+
+// One case of the function: the command it sends
+enum class MetricOp : uint8_t
+{
+    None,    // nothing (the switch's end)
+    Xf,      // XF register 6 = value: 0x10, 0x00001006, value
+    Bp,      // a BP register: 0x61, value
+    VcSel,   // perfSel bits 4-7 = value, then the CP's vertex cache select: 0x08, 0x20, perfSel
+    Cp,      // the CP's PERF_SELECT register (0xCC006) = value
+};
+struct MetricCase
+{
+    MetricOp op = MetricOp::None;
+    uint32_t value = 0;
+};
+
+// The case blocks each switch's jump table may land on, by word index in the function, and what
+// kind of block starts there (the words themselves are checked, so a block's kind is fixed)
+// (the new perf0: 12 XF blocks of 8 words from word 79, 23 BP blocks of 7 from 175, the end at 335)
+// (the new perf1: 10 BP blocks of 7 from 346, 7 select blocks of 12 from 416 and one of 11 at
+// 500, 4 PERF_SELECT blocks of 4 from 511, the end at 526)
+bool MetricBlockAt(int which, uint32_t word, MetricOp& op)
+{
+    const auto run = [&](uint32_t first, uint32_t size, uint32_t count, MetricOp kind) {
+        if (word < first || (word - first) % size || (word - first) / size >= count) return false;
+        op = kind;
+        return true;
+    };
+    if (which == 0)
+    {
+        if (word == 335) { op = MetricOp::None; return true; }
+        return run(79, 8, 12, MetricOp::Xf) || run(175, 7, 23, MetricOp::Bp);
+    }
+    if (word == 526) { op = MetricOp::None; return true; }
+    if (word == 500) { op = MetricOp::VcSel; return true; }
+    return run(346, 7, 10, MetricOp::Bp) || run(416, 12, 7, MetricOp::VcSel) || run(511, 4, 4, MetricOp::Cp);
+}
+
+// A case block's value, from the checked words (all signed 16-bit immediates, as addi gives them)
+uint32_t MetricCaseValue(MetricOp op, uint32_t word)
+{
+    const auto simm = [](uint32_t i) { return (uint32_t)(int32_t)(int16_t)(kSetGPMetric[i][0] & 0xFFFF); };
+    switch (op)
+    {
+    case MetricOp::Xf: return simm(word + 4);                                          // (li r0,value)
+    case MetricOp::Bp: return ((kSetGPMetric[word + 2][0] & 0xFFFF) << 16) + simm(word + 4);   // (lis r3,hi; addi r0,r3,lo)
+    case MetricOp::VcSel: return simm(word + 1);                                       // (li r0 / r5,value)
+    case MetricOp::Cp: return simm(word + 1);                                          // (li r0,value)
+    default: return 0;
+    }
+}
+
+struct SetMetricFn
+{
+    int state = -1;            // -1: not checked yet; 0: not the SDK's code; 1: it is
+    int gxBase = 13;           // __GXData's small-data base register (r13 or r2)
+    int32_t gxData = 0;        // ... and its offset
+    int32_t cpReg = 0;         // __cpReg's small-data offset (r13)
+    MetricCase perf0[36], perf1[23];   // each selection's case, from the jump tables
+};
+SetMetricFn s_setMetric;
+
+void CheckSetGPMetric(uint32_t f)
+{
+    SetMetricFn& m = s_setMetric;
+    m.state = f != 0;
+    for (uint32_t i = 0; m.state && i < std::size(kSetGPMetric); i++)
+        if ((Read32(f + 4 * i) & kSetGPMetric[i][1]) != kSetGPMetric[i][0]) m.state = 0;
+    if (m.state)
+    {
+        // (the five __GXData loads: r13 or r2, all with the same base and offset)
+        const uint32_t g = Read32(f);
+        m.gxBase = (int)((g >> 16) & 31);
+        m.gxData = (int16_t)(g & 0xFFFF);
+        for (uint32_t i : kSetMetricGxData)
+            if ((Read32(f + 4 * i) & 0x001FFFFF) != (g & 0x001FFFFF)) m.state = 0;
+        if (m.gxBase != 13 && m.gxBase != 2) m.state = 0;
+        // (the five __cpReg loads: the same offset)
+        m.cpReg = (int16_t)(Read32(f + 4 * kSetMetricCpReg[0]) & 0xFFFF);
+        for (uint32_t i : kSetMetricCpReg)
+            if ((int16_t)(Read32(f + 4 * i) & 0xFFFF) != m.cpReg) m.state = 0;
+    }
+    // each jump table entry: one of the function's own case blocks
+    for (int which = 0; which < 2 && m.state; which++)
+    {
+        const uint32_t at = which ? kSetMetricTable1 : kSetMetricTable0;
+        const uint32_t table = ((Read32(f + 4 * at) & 0xFFFF) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * (at + 1)) & 0xFFFF);
+        MetricCase* cases = which ? m.perf1 : m.perf0;
+        const uint32_t n = which ? 23 : 36;
+        for (uint32_t k = 0; k < n && m.state; k++)
+        {
+            const uint32_t target = Read32(table + 4 * k);
+            MetricOp op;
+            if (target < f || (target - f) % 4 || !MetricBlockAt(which, (target - f) / 4, op))
+            {
+                m.state = 0;
+                break;
+            }
+            cases[k] = { op, MetricCaseValue(op, (target - f) / 4) };
+        }
+    }
+    LOG_INFO("native GX: GXSetGPMetric {}", m.state ? "natively" : "stays the game's (not the SDK's code)");
+}
+
+// One case's command, as the game's stores make it
+void SendMetricCase(const MetricCase& c, uint32_t gx)
+{
+    switch (c.op)
+    {
+    case MetricOp::Xf:
+        GPFifo_Write8(0x10);
+        GPFifo_Write32(0x1006);
+        GPFifo_Write32(c.value);
+        break;
+    case MetricOp::Bp:
+        GPFifo_Write8(0x61);
+        GPFifo_Write32(c.value);
+        break;
+    case MetricOp::VcSel:
+    {
+        // (rlwimi sel,value,4,24,27: bits 4-7 of perfSel)
+        const uint32_t sel = (Read32(gx + kGdPerfSel) & ~0xF0u) | ((c.value << 4) & 0xF0u);
+        Write32(gx + kGdPerfSel, sel);
+        GPFifo_Write8(0x08);
+        GPFifo_Write8(0x20);
+        GPFifo_Write32(sel);
+        break;
+    }
+    case MetricOp::Cp:
+        CP_Write16(0x06, (uint16_t)c.value);
+        break;
+    default:
+        break;
+    }
+}
+} // namespace
+
+PPC_OVERRIDE(GXSetGPMetric)
+{
+    if (s_setMetric.state < 0) CheckSetGPMetric(GameAddr(GA::GXSetGPMetric));
+    const SetMetricFn& m = s_setMetric;
+    const uint32_t gx = m.state ? Read32((uint32_t)ctx.r[m.gxBase] + m.gxData) : 0;
+    if (!m.state || Read32((uint32_t)ctx.r[13] + m.cpReg) != 0xCC000000 || !Direct(gx))
+    {
+        PPC_ORIGINAL(GXSetGPMetric);
+        return;
+    }
+    GX_PipeTake();   // (what the game has staged goes first, as its own stores would follow it)
+    // the last selection's counters off (its signed compares, as the code makes them)
+    const int32_t old0 = (int32_t)Read32(gx + kGdPerf0);
+    if ((old0 >= 0 && old0 <= 10) || old0 == 34) SendMetricCase({ MetricOp::Xf, 0 }, gx);
+    else if (old0 >= 11 && old0 <= 26) SendMetricCase({ MetricOp::Bp, 0x23000000 }, gx);
+    else if (old0 >= 27 && old0 <= 33) SendMetricCase({ MetricOp::Bp, 0x24000000 }, gx);
+    const int32_t old1 = (int32_t)Read32(gx + kGdPerf1);
+    if ((old1 >= 0 && old1 <= 8) || old1 == 21) SendMetricCase({ MetricOp::Bp, 0x67000000 }, gx);
+    else if (old1 >= 9 && old1 <= 16) SendMetricCase({ MetricOp::VcSel, 0 }, gx);
+    else if (old1 >= 17 && old1 <= 20) SendMetricCase({ MetricOp::Cp, 0 }, gx);
+    // the new pair stored, each one's case (unsigned compares: anything past the table sends nothing)
+    const uint32_t perf0 = (uint32_t)ctx.r[3], perf1 = (uint32_t)ctx.r[4];
+    Write32(gx + kGdPerf0, perf0);
+    if (perf0 < 36) SendMetricCase(m.perf0[perf0], gx);
+    Write32(gx + kGdPerf1, perf1);
+    if (perf1 < 23) SendMetricCase(m.perf1[perf1], gx);
+    Write16(gx + 2, 0);   // (bpSentNot)
+    ctx.r[3] = gx;        // (what the game's code leaves in r3 and r0)
+    ctx.r[0] = 0;
+}
+
 // ---- GXGetFifoPtrs(GXFifoObj* fifo, void** readPtr, void** writePtr): a FIFO's read and write
 // pointers, brought up to date first when it is the CPU's (its write pointer, from the PI) or
 // the GP's (its read pointer and read/write distance, from the CP), as the SDK does. Spider-Man
@@ -639,7 +941,9 @@ PPC_OVERRIDE(GXDisableBreakPt)
 // breakpoint bits off and once back, before the reset: done here too (kSetGPFifoXD). The two
 // builds are checked word for word (the same in Batman Begins, Batman: Dark Tomorrow, Call of
 // Duty, Enter the Matrix, Sonic Heroes, Spider-Man 2, Rebel Strike, TTYD, TMNT 2, the Zelda
-// Ocarina multi pack; and Pokemon XD's); the variables are read from the code at the words
+// Ocarina multi pack; and Pokemon XD's, which Call of Duty 2's all 15 programs share with __GXData
+// in r13's small data instead of r2's: it calls it some 6-10 times a second, each about 20 CP
+// register writes through its code); the variables are read from the code at the words
 // that use them (GPFifo 12, CPUFifo 63, CPGPLinked 68), __GXData from the first helper the
 // function calls (word 8) or, in XD's, from word 82.
 namespace {
@@ -670,8 +974,10 @@ const uint32_t kSetGPFifoXD[] = {
 // Whether the code at f is shape (small-data offsets from r13/r2 and bl targets masked). The
 // older SDK builds differ from the later ones in two ways that don't change what the code does:
 // PPCSync inlined as a sync where the later ones call it (syncAt: that word may be either), and
-// the last three words (lwz r0 / addi r1 / mtlr) in either order.
-bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~size_t(0))
+// the last three words (lwz r0 / addi r1 / mtlr) in either order. eitherBaseAt: a small-data
+// load whose base may be r13 or r2 (the variable placed in either small-data area by the game's
+// linker; the caller reads the base and offset from that word and uses them).
+bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~size_t(0), size_t eitherBaseAt = ~size_t(0))
 {
     // (the epilogue's three words, as a set)
     if (n >= 4)
@@ -688,6 +994,13 @@ bool SameGxCode(uint32_t f, const uint32_t* shape, size_t n, size_t syncAt = ~si
         if (i == syncAt && Code32(f + 4 * (uint32_t)i) == 0x7C0004AC) continue;   // (sync)
         const uint32_t w = Code32(f + 4 * (uint32_t)i), want = shape[i];
         const uint32_t op = want >> 26, ra = (want >> 16) & 31;
+        if (i == eitherBaseAt)
+        {
+            // (the opcode and target register as the shape's; the base r13 or r2, any offset)
+            const uint32_t wra = (w >> 16) & 31;
+            if ((w & 0xFFE00000) != (want & 0xFFE00000) || (wra != 13 && wra != 2)) return false;
+            continue;
+        }
         const uint32_t mask = ((op >= 32 && op <= 55) || op == 14) && (ra == 13 || ra == 2) ? 0xFFFF0000
                             : op == 18 && (want & 1) ? 0xFC000003 : 0xFFFFFFFF;
         if ((w & mask) != want) return false;
@@ -735,7 +1048,9 @@ bool SameSda(uint32_t f, std::initializer_list<uint32_t> words)
 void ScanSetGPFifo(uint32_t f)
 {
     s_gpf.scanned = true;
-    s_gpf.xd = SameGxCode(f, kSetGPFifoXD, std::size(kSetGPFifoXD));
+    // (XD's build loads __GXData from r2 at word 82; Call of Duty 2's, the same code otherwise,
+    // from r13: either, the base read from that word below)
+    s_gpf.xd = SameGxCode(f, kSetGPFifoXD, std::size(kSetGPFifoXD), ~size_t(0), 82);
     if (!s_gpf.xd && !SameGxCode(f, kSetGPFifo, std::size(kSetGPFifo), 62))
     {
         LOG_INFO("native GX: GXSetGPFifo stays the game's (not the GameCube SDK's)");
@@ -2149,6 +2464,7 @@ ON_PROGRAM_SWITCH(NativeGxProgramSwitched)
     s_pixMetric = s_memMetric = s_vcMetric = s_memClear = s_gpMetric = MetricFn{};
     s_gpGxData = 0;
     s_gpPerf0 = s_gpPerf1 = s_gpTable = 0;
+    s_setMetric = SetMetricFn{};
     s_bpEnable = s_bpDisable = BreakPtVars{};
 }
 
