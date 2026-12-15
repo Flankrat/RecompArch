@@ -24,6 +24,7 @@
 #include "../log.h"
 
 #include <algorithm>
+#include <cstring>
 #include <initializer_list>
 #include <iterator>
 #include <mutex>
@@ -36,6 +37,9 @@ namespace {
 // A call this soon after the last one is a polling loop's next turn (40 us: a loop's turn is
 // well under that; a game checking once per frame or per draw is far apart)
 uint64_t PollTicks() { return TB_FREQ / 25000; }
+
+// (the mask of a bl in a code check: any call, its offset differs by game)
+constexpr uint32_t kBlMask = 0xFC000003;
 
 // Whether a guest address is reached without the MMU (the BAT-mapped areas: 0x8..., 0x9...,
 // 0xC..., 0xD...). The games that page memory (Rogue Leader, Rebel Strike: tools/recomp.py
@@ -708,6 +712,26 @@ struct
 
 int16_t Sda(uint32_t a) { return (int16_t)(Code32(a) & 0xFFFF); }
 
+// (an address built by lis at hi and addi at lo)
+uint32_t LisAddi(uint32_t hi, uint32_t lo) { return (Code32(hi) << 16) + (uint32_t)(int32_t)(int16_t)(Code32(lo) & 0xFFFF); }
+
+// Whether the code at f is the table's, word for word ({ word, mask })
+template <size_t N> bool SameWords(uint32_t f, const uint32_t (&t)[N][2])
+{
+    for (size_t i = 0; i < N; i++)
+        if ((Code32(f + 4 * (uint32_t)i) & t[i][1]) != t[i][0]) return false;
+    return true;
+}
+
+// Whether every listed word of f has the same small-data offset as the first
+bool SameSda(uint32_t f, std::initializer_list<uint32_t> words)
+{
+    const int16_t d = Sda(f + 4 * *words.begin());
+    for (uint32_t i : words)
+        if (Sda(f + 4 * i) != d) return false;
+    return true;
+}
+
 void ScanSetGPFifo(uint32_t f)
 {
     s_gpf.scanned = true;
@@ -813,12 +837,94 @@ const uint32_t kSetCPUFifoOld[] = {
     0x48000001, 0x38000000, 0x980D0000, 0x38600000, 0x38800000, 0x48000001, 0x801E0000, 0x806D0000, 0x540000BE, 0x9003000C,
     0x801E0004, 0x806D0000, 0x540000BE, 0x90030010, 0x801E0018, 0x806D0000, 0x540000B4, 0x54000188, 0x90030014, 0x7C0004AC,
     0x7FE3FB78, 0x48000001, 0x8001001C, 0x83E10014, 0x83C10010, 0x7C0803A6, 0x38210018, 0x4E800020 };
+// The Wii SDK's (GXFifo.c, RVL): with interrupts off; a NULL fifo: CPUFifoReady = CPGPLinked = 0
+// and its own CPU FIFO object (a copy, at a fixed address) unbound (bind_cpu +0x21, bind_gp
+// +0x22 = 0). Else the object copied into its own (+0x00-+0x23: base, end, size, watermarks,
+// pointers, count, wrap flag), CPUFifoReady = 1, bind_cpu = 1; then its link check (a static
+// function: whether the GP's FIFO is the same buffer, OSReport warnings when the two only
+// overlap). Linked: CPGPLinked = 1, bind_gp = 1, the PI's FIFO base, end and write pointer (0x0C,
+// 0x10, 0x14) from the copy, __GXWriteFifoIntReset(1, 1) (CP 0x04), __GXWriteFifoIntEnable(1, 0)
+// and __GXFifoLink(1) (CP 0x02 twice), all inlined, the CP shadows in __GXData (+0x10, +0x08: r2).
+// Not linked: bind_gp = 0; if it was linked, __GXFifoLink(0) and CPGPLinked = 0;
+// __GXWriteFifoIntEnable(0, 0); the PI's three registers. Then PPCSync. Its display lists switch
+// the CPU FIFO twice each (GXBeginDisplayList, GXEndDisplayList): Super Paper Mario some 40 times
+// a second (3 PI and up to 3 CP writes each), Mario Kart Wii, Metroid Prime Trilogy, Skyward
+// Sword. One build (Black Knight, Brawl, DKC Returns, Excite Truck, Mario Kart Wii, Metroid Prime
+// Trilogy, Super Paper Mario, Sonic Riders: Zero Gravity) and the later
+// SDK's (Angry Birds Trilogy, Kirby's Epic Yarn, Skyward Sword, Xenoblade), which copies the
+// object with more registers (words 19-39: kSetCPUFifoWiiCopy). Checked word for word; its
+// variables read from the code: the object's address (lis/addi at words 10/12, again at 19 with
+// 22 (21), 45, 91/92, 99), CPUFifoReady (13, 40), CPGPLinked (14, 47, 78, 89), __piReg (48, 54,
+// 58, 100, 104, 108), __GXData from r2 (51, 83, 90), __cpReg (64, 70, 75, 87, 97), the link check
+// (the bl at 42).
+const uint32_t kSetCPUFifoWii[][2] = {
+    { 0x9421FFE0, ~0u }, { 0x7C0802A6, ~0u }, { 0x90010024, ~0u }, { 0x39610020, ~0u }, { 0x48000001, kBlMask },
+    { 0x7C7B1B78, ~0u }, { 0x48000001, kBlMask }, { 0x2C1B0000, ~0u }, { 0x7C7E1B78, ~0u }, { 0x40820028, ~0u },
+    { 0x3C800000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x38840000, 0xFFFF0000 }, { 0x980D0000, 0xFFFF0000 }, { 0x980D0000, 0xFFFF0000 },
+    { 0x98040022, ~0u }, { 0x98040021, ~0u }, { 0x48000001, kBlMask }, { 0x48000180, ~0u }, { 0x3F800000, 0xFFFF0000 },
+    { 0x807B0000, ~0u }, { 0x801B0004, ~0u }, { 0x3BFC0000, 0xFFFF0000 }, { 0x3BA00001, ~0u }, { 0x907F0000, ~0u },
+    { 0x901F0004, ~0u }, { 0x807B0008, ~0u }, { 0x801B000C, ~0u }, { 0x907F0008, ~0u }, { 0x901F000C, ~0u },
+    { 0x807B0010, ~0u }, { 0x801B0014, ~0u }, { 0x907F0010, ~0u }, { 0x901F0014, ~0u }, { 0x807B0018, ~0u },
+    { 0x801B001C, ~0u }, { 0x907F0018, ~0u }, { 0x901F001C, ~0u }, { 0x801B0020, ~0u }, { 0x901F0020, ~0u },
+    { 0x9BAD0000, 0xFFFF0000 }, { 0x9BBF0021, ~0u }, { 0x48000001, kBlMask }, { 0x5460063F, ~0u }, { 0x41820088, ~0u },
+    { 0x809C0000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x9BAD0000, 0xFFFF0000 }, { 0x806D0000, 0xFFFF0000 }, { 0x548400BE, ~0u },
+    { 0x9BBF0022, ~0u }, { 0x80A20000, 0xFFFF0000 }, { 0x9083000C, ~0u }, { 0x809F0004, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x548400BE, ~0u }, { 0x90830010, ~0u }, { 0x809F0018, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x508000F4, ~0u },
+    { 0x90030014, ~0u }, { 0x80050010, ~0u }, { 0x60000003, ~0u }, { 0x90050010, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0xB0030004, ~0u }, { 0x80050008, ~0u }, { 0x60000004, ~0u }, { 0x54000776, ~0u }, { 0x90050008, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u }, { 0x80050008, ~0u }, { 0x60000010, ~0u }, { 0x90050008, ~0u },
+    { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u }, { 0x48000088, ~0u }, { 0x880D0000, 0xFFFF0000 }, { 0x38800000, ~0u },
+    { 0x989F0022, ~0u }, { 0x2C000000, ~0u }, { 0x41820020, ~0u }, { 0x80620000, 0xFFFF0000 }, { 0x80030008, ~0u },
+    { 0x54000734, ~0u }, { 0x90030008, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0xB0030002, ~0u }, { 0x988D0000, 0xFFFF0000 },
+    { 0x80E20000, 0xFFFF0000 }, { 0x3C600000, 0xFFFF0000 }, { 0x38A30000, 0xFFFF0000 }, { 0x38000000, ~0u }, { 0x80870008, ~0u },
+    { 0x548607B6, ~0u }, { 0x90C70008, ~0u }, { 0x808D0000, 0xFFFF0000 }, { 0xB0C40002, ~0u }, { 0x80830000, 0xFFFF0000 },
+    { 0x806D0000, 0xFFFF0000 }, { 0x548400BE, ~0u }, { 0x9083000C, ~0u }, { 0x80850004, ~0u }, { 0x806D0000, 0xFFFF0000 },
+    { 0x548400BE, ~0u }, { 0x90830010, ~0u }, { 0x80850018, ~0u }, { 0x806D0000, 0xFFFF0000 }, { 0x508000F4, ~0u },
+    { 0x90030014, ~0u }, { 0x48000001, kBlMask }, { 0x7FC3F378, ~0u }, { 0x48000001, kBlMask }, { 0x39610020, ~0u },
+    { 0x48000001, kBlMask }, { 0x80010024, ~0u }, { 0x7C0803A6, ~0u }, { 0x38210020, ~0u }, { 0x4E800020, ~0u } };
+// (the later SDK's copy, words 19-39: nine loads, then nine stores; the object's lis/addi at 19/21)
+const uint32_t kSetCPUFifoWiiCopy[][2] = {
+    { 0x3F800000, 0xFFFF0000 }, { 0x3BA00001, ~0u }, { 0x3BFC0000, 0xFFFF0000 }, { 0x801B0020, ~0u }, { 0x901F0020, ~0u },
+    { 0x813B0000, ~0u }, { 0x811B0004, ~0u }, { 0x80FB0008, ~0u }, { 0x80DB000C, ~0u }, { 0x80BB0010, ~0u },
+    { 0x809B0014, ~0u }, { 0x807B0018, ~0u }, { 0x801B001C, ~0u }, { 0x913F0000, ~0u }, { 0x911F0004, ~0u },
+    { 0x90FF0008, ~0u }, { 0x90DF000C, ~0u }, { 0x90BF0010, ~0u }, { 0x909F0014, ~0u }, { 0x907F0018, ~0u },
+    { 0x901F001C, ~0u } };
+static_assert(std::size(kSetCPUFifoWii) == 120 && std::size(kSetCPUFifoWiiCopy) == 21);
+
 struct
 {
     bool scanned = false, ok = false, old = false;
     int dataBase = 13;
     int32_t dataPtr = 0, gpFifo = 0, cpuFifo = 0, linked = 0;
+    // the Wii SDK's (wii): its CPU FIFO object, CPUFifoReady, __piReg, __cpReg (small data), its link check
+    bool wii = false;
+    uint32_t obj = 0, linkCheck = 0;
+    int32_t cpuReady = 0, piReg = 0, cpReg = 0;
 } s_cpf;
+
+// The Wii SDK's GXSetCPUFifo at f (true: s_cpf filled in)
+bool ScanSetCPUFifoWii(uint32_t f)
+{
+    const bool later = SameWords(f + 4 * 19, kSetCPUFifoWiiCopy);
+    for (uint32_t i = 0; i < std::size(kSetCPUFifoWii); i++)
+    {
+        if (later && i >= 19 && i <= 39) continue;   // (checked above)
+        if ((Code32(f + 4 * i) & kSetCPUFifoWii[i][1]) != kSetCPUFifoWii[i][0]) return false;
+    }
+    const auto hiLo = [&](uint32_t hi, uint32_t lo) { return LisAddi(f + 4 * hi, f + 4 * lo); };
+    s_cpf.obj = hiLo(10, 12);
+    s_cpf.cpuReady = Sda(f + 4 * 13);
+    s_cpf.linked = Sda(f + 4 * 14);
+    s_cpf.piReg = Sda(f + 4 * 48);
+    s_cpf.dataBase = 2;
+    s_cpf.dataPtr = Sda(f + 4 * 51);
+    s_cpf.cpReg = Sda(f + 4 * 64);
+    s_cpf.linkCheck = BranchTarget(f + 4 * 42);
+    // (the same variables wherever the code uses them)
+    return hiLo(19, later ? 21 : 22) == s_cpf.obj && hiLo(19, 45) == s_cpf.obj && hiLo(91, 92) == s_cpf.obj &&
+           hiLo(91, 99) == s_cpf.obj && SameSda(f, { 13, 40 }) && SameSda(f, { 14, 47, 78, 89 }) &&
+           SameSda(f, { 48, 54, 58, 100, 104, 108 }) && SameSda(f, { 51, 83, 90 }) && SameSda(f, { 64, 70, 75, 87, 97 });
+}
 
 void ScanSetCPUFifo(uint32_t f)
 {
@@ -826,7 +932,8 @@ void ScanSetCPUFifo(uint32_t f)
     s_cpf.old = SameGxCode(f, kSetCPUFifoOld, std::size(kSetCPUFifoOld));
     if (!s_cpf.old && !SameGxCode(f, kSetCPUFifo, std::size(kSetCPUFifo)))
     {
-        LOG_INFO("native GX: GXSetCPUFifo stays the game's (not the GameCube SDK's)");
+        s_cpf.wii = s_cpf.ok = ScanSetCPUFifoWii(f);
+        LOG_INFO("native GX: GXSetCPUFifo {}", s_cpf.ok ? "natively (the Wii SDK's)" : "stays the game's (not an SDK build RecompArch knows)");
         return;
     }
     s_cpf.gpFifo = Sda(f + 4 * 7);
@@ -843,12 +950,70 @@ void ScanSetCPUFifo(uint32_t f)
     s_cpf.ok = true;
     LOG_INFO("native GX: GXSetCPUFifo natively");
 }
+
+// The Wii SDK's GXSetCPUFifo(fifo), as its code does it (see kSetCPUFifoWii); false: a fifo
+// pointer not reached directly (the caller runs the game's own)
+bool SetCPUFifoWii(PPCContext& ctx, uint8_t* base)
+{
+    const uint32_t r13 = (uint32_t)ctx.r[13], fifo = (uint32_t)ctx.r[3], obj = s_cpf.obj;
+    if (fifo && !Direct(fifo)) return false;
+    if (!fifo)
+    {
+        // (no CPU FIFO: not ready, not linked, the copy bound to nothing)
+        Write8(r13 + s_cpf.cpuReady, 0);
+        Write8(r13 + s_cpf.linked, 0);
+        Write8(obj + 0x22, 0);
+        Write8(obj + 0x21, 0);
+        return true;
+    }
+    for (uint32_t o = 0; o <= 0x20; o += 4) Write32(obj + o, Read32(fifo + o));   // (the copy, +0x00-+0x23)
+    Write8(r13 + s_cpf.cpuReady, 1);
+    Write8(obj + 0x21, 1);   // (bind_cpu)
+    // its link check (the game's: it reads both objects and may OSReport an overlap); a GXBool in r3
+    const uint32_t lr = ctx.lr;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, s_cpf.linkCheck);
+    ctx.lr = lr;
+    const bool linked = (ctx.r[3] & 0xFF) != 0;
+    const uint32_t gd = Read32((uint32_t)ctx.r[2] + s_cpf.dataPtr);
+    uint32_t en = Read32(gd + 8);
+    auto ctrl = [&](uint32_t v) { en = v; Write32(gd + 8, en); CP_Write16(0x02, (uint16_t)en); };
+    auto piRegs = [&] {
+        PI_Write32(0x0C, Read32(obj) & 0x3FFFFFFF);              // (base)
+        PI_Write32(0x10, Read32(obj + 4) & 0x3FFFFFFF);          // (end)
+        PI_Write32(0x14, Read32(obj + 0x18) & 0x1FFFFFE0u);      // (write pointer: rlwimi 0,3,26 into 0, its wrap bit clear)
+    };
+    if (linked)
+    {
+        Write8(r13 + s_cpf.linked, 1);
+        Write8(obj + 0x22, 1);   // (bind_gp)
+        piRegs();
+        const uint32_t clr = Read32(gd + 16) | 3u;   // (__GXWriteFifoIntReset(1, 1))
+        Write32(gd + 16, clr);
+        CP_Write16(0x04, (uint16_t)clr);
+        ctrl((en | 0x04u) & ~0x08u);                 // (__GXWriteFifoIntEnable(1, 0))
+        ctrl(en | 0x10u);                            // (__GXFifoLink(1))
+    }
+    else
+    {
+        Write8(obj + 0x22, 0);
+        if (Read8(r13 + s_cpf.linked))
+        {
+            ctrl(en & ~0x10u);                       // (__GXFifoLink(0))
+            Write8(r13 + s_cpf.linked, 0);
+        }
+        ctrl(en & ~0x0Cu);                           // (__GXWriteFifoIntEnable(0, 0))
+        piRegs();
+    }
+    return true;
+}
 } // namespace
 
 PPC_OVERRIDE(GXSetCPUFifo)
 {
     if (!s_cpf.scanned) ScanSetCPUFifo(GameAddr(GA::GXSetCPUFifo));
-    if (!s_cpf.ok || !Direct((uint32_t)ctx.r[3]))
+    if (s_cpf.ok && s_cpf.wii && SetCPUFifoWii(ctx, base)) return;
+    if (!s_cpf.ok || s_cpf.wii || !Direct((uint32_t)ctx.r[3]))
     {
         PPC_ORIGINAL(GXSetCPUFifo);
         return;
@@ -910,9 +1075,6 @@ struct
     int32_t cpuReady = 0, gpReady = 0, linked = 0;
     uint32_t cpuObj = 0, gpObj = 0;
 } s_save;
-
-// (an address built by lis at hi and addi at lo)
-uint32_t LisAddi(uint32_t hi, uint32_t lo) { return (Code32(hi) << 16) + (uint32_t)(int32_t)(int16_t)(Code32(lo) & 0xFFFF); }
 
 void ScanSaveFifo(uint32_t f)
 {
@@ -1109,9 +1271,16 @@ bool SaveCPUFifoIs(uint32_t f, bool b)
 void ScanSaveCPUFifo(uint32_t f)
 {
     s_saveCpu.scanned = true;
+    // (the first SDK's later builds, Star Fox Adventures, Animal Crossing, 4x4 Evolution 2, Enter
+    // the Matrix, Spider-Man 2, Rebel Strike, The Clone Wars, the Zelda multi pack: the same code
+    // with its epilogue's mtlr and addi r1 (words 52 and 53) the other way round)
+    const bool swapped = Code32(f + 4 * 52) == 0x38210018 && Code32(f + 4 * 53) == 0x7C0803A6;
     bool first = true;
     for (uint32_t i = 0; i < std::size(kSaveCPUFifoFirst) && first; i++)
-        first = (Code32(f + 4 * i) & kSaveCPUFifoFirst[i][1]) == kSaveCPUFifoFirst[i][0];
+    {
+        const uint32_t want = swapped && (i == 52 || i == 53) ? kSaveCPUFifoFirst[105 - i][0] : kSaveCPUFifoFirst[i][0];
+        first = (Code32(f + 4 * i) & kSaveCPUFifoFirst[i][1]) == want;
+    }
     if (first)
     {
         const uint32_t bl = Code32(f + 4 * 8);
@@ -1169,6 +1338,161 @@ PPC_OVERRIDE(__GXSaveCPUFifoAux)
         if (count < 0) count += (int32_t)Read32(at(0x08));
         Write32(at(0x1C), (uint32_t)count);
     }
+}
+
+// ---- GXEndDisplayList(void), the GameCube SDK's (GXDisplayList.c): the end of a display list
+// the game recorded into its own buffer. Its state brought up to date first (__GXSetDirtyState
+// when __GXData's dirty flags say so; Thousand-Year Door's build calls GXFlush instead, which does
+// that and pads the pipe); the PI's CPU FIFO write pointer read for its wrap bit (0xCC003014, bit
+// 26: the list overflowed its buffer); __GXSaveCPUFifoAux(&DisplayListFifo) (the list's FIFO
+// object from the PI); GXSetCPUFifo(OldCPUFifo) (back to the FIFO it was writing before
+// GXBeginDisplayList); __GXData put back from the copy GXBeginDisplayList made (__savedGXdata,
+// right after DisplayListFifo), its word +8 (the CP control shadow) kept, when the library saves
+// its context around lists (__GXData's dlSaveContext); not in a list any more (inDispList = 0);
+// returns the list's size (DisplayListFifo.count), or 0 when it overflowed. Thousand-Year Door
+// calls it some 60 times a second and Pikmin some 40 (each a PI read through the game's code:
+// all of their PI accesses). Natively the same steps, with the game's own functions called where
+// it calls them (the FIFO ones are native too) and the wrap bit read from the runtime (PI_Read32,
+// as the other FIFO natives; gx_fifo.cpp's PI never sets it, as Dolphin's doesn't). The interrupt
+// switch around the copy (OSDisableInterrupts / OSRestoreInterrupts) has nothing to do here:
+// native code isn't interrupted.
+// Three builds, checked word for word with their variables read from the code (small-data and
+// __GXData field offsets differ by SDK version, so they are masked):
+//   the first SDK's (Luigi's Mansion, Pikmin, Rogue Leader): a 32-byte frame, the dirty check;
+//   a later GameCube SDK's (Star Fox Adventures, ...): the same with a 24-byte frame;
+//   Thousand-Year Door's: the 24-byte frame, GXFlush called first, __GXData from r2.
+// The Wii SDK's (Brawl, Mario Kart Wii, ...) reads no register itself (its helpers do) and stays
+// the game's.
+namespace {
+// (from "lwz r4,__piReg(r13)" on, the same in all three: __GXData's loads masked to their base
+// register and offset, its fields' offsets masked)
+const uint32_t kEndDLTail[][2] = {
+    { 0x808D0000, 0xFFFF0000 }, { 0x7FE3FB78, ~0u }, { 0x80040014, ~0u }, { 0x541E37FE, ~0u }, { 0x48000001, kBlMask },
+    { 0x806D0000, 0xFFFF0000 }, { 0x48000001, kBlMask }, { 0x80600000, 0xFFE00000 }, { 0x88030000, 0xFFFF0000 },
+    { 0x28000000, ~0u }, { 0x41820034, ~0u }, { 0x48000001, kBlMask }, { 0x80800000, 0xFFE00000 }, { 0x7C7D1B78, ~0u },
+    { 0x38A00000, 0xFFFF0000 }, { 0x83840008, ~0u }, { 0x38640000, ~0u }, { 0x389F0024, ~0u }, { 0x48000001, kBlMask },
+    { 0x80800000, 0xFFE00000 }, { 0x7FA3EB78, ~0u }, { 0x93840008, ~0u }, { 0x48000001, kBlMask },
+    { 0x80600000, 0xFFE00000 }, { 0x38000000, ~0u }, { 0x281E0000, ~0u }, { 0x98030000, 0xFFFF0000 }, { 0x4082000C, ~0u },
+    { 0x807F001C, ~0u }, { 0x48000008, ~0u }, { 0x38600000, ~0u } };
+// (the two frames: the saves of r31-r28 after the stwu, and the epilogue after the tail)
+const uint32_t kEndDLSaves32[] = { 0x9421FFE0, 0x93E1001C, 0x93C10018, 0x93A10014, 0x93810010 };
+const uint32_t kEndDLEpi32[] = { 0x80010024, 0x83E1001C, 0x83C10018, 0x7C0803A6, 0x83A10014, 0x83810010, 0x38210020, 0x4E800020 };
+const uint32_t kEndDLSaves24[] = { 0x9421FFE8, 0x93E10014, 0x93C10010, 0x93A1000C, 0x93810008 };
+const uint32_t kEndDLEpi24[] = { 0x8001001C, 0x83E10014, 0x83C10010, 0x83A1000C, 0x83810008, 0x38210018, 0x7C0803A6, 0x4E800020 };
+struct
+{
+    bool scanned = false, ok = false;
+    uint32_t fifo = 0;              // DisplayListFifo (__savedGXdata right after it, +0x24)
+    int gxBase = 13;                // __GXData's pointer: r13 or r2 ...
+    int32_t gxPtr = 0;              // ... and its offset
+    int32_t piReg = 0, oldCpu = 0;  // small data: __piReg, OldCPUFifo
+    int32_t dirty = 0, saveCtx = 0, inList = 0, size = 0;   // __GXData's fields (dirtyState, dlSaveContext, inDispList), its size
+    uint32_t setDirty = 0, flush = 0;   // the first call: __GXSetDirtyState (when dirty) or GXFlush (always)
+    uint32_t saveAux = 0, setCpu = 0;   // __GXSaveCPUFifoAux, GXSetCPUFifo
+} s_endDl;
+
+void ScanEndDisplayList(uint32_t f)
+{
+    s_endDl.scanned = true;
+    const auto fail = [&](const char* why) { LOG_INFO("native GX: GXEndDisplayList stays the game's ({} at {:08x})", why, f); };
+    const auto same = [&](uint32_t at, const uint32_t* w, size_t n) {
+        for (size_t i = 0; i < n; i++)
+            if (Code32(at + 4 * (uint32_t)i) != w[i]) return false;
+        return true;
+    };
+    // prologue: mflr; lis rD,DisplayListFifo@h; stw r0,4(r1); stwu + saves; addi r31,rD,@l
+    const uint32_t lis = Code32(f + 4), lo = Code32(f + 20);
+    const uint32_t rd = (lis >> 21) & 31;
+    const bool f32 = Code32(f + 12) == 0x9421FFE0;
+    const uint32_t* saves = f32 ? kEndDLSaves32 : kEndDLSaves24;
+    if (Code32(f) != 0x7C0802A6 || Code32(f + 8) != 0x90010004 || (lis & 0xFC1F0000) != 0x3C000000 || (rd != 3 && rd != 4) ||
+        (lo & 0xFFFF0000) != (0x3BE00000 | rd << 16) || Code32(f + 12) != saves[0] || Code32(f + 16) != saves[1] ||
+        Code32(f + 24) != saves[2] || Code32(f + 28) != saves[3] || Code32(f + 32) != saves[4])
+        return fail("not the SDK's prologue");
+    s_endDl.fifo = LisAddi(f + 4, f + 20);
+    // the first call: GXFlush (one bl) or the dirty check (lwz r3,__GXData; lwz r0,dirty(r3); cmplwi; beq; bl)
+    uint32_t t = f + 36;
+    if ((Code32(t) & kBlMask) == 0x48000001)
+    {
+        s_endDl.flush = BranchTarget(t);
+        t += 4;
+    }
+    else
+    {
+        if ((Code32(t) & 0xFFE00000) != 0x80600000 || (Code32(t + 4) & 0xFFFF0000) != 0x80030000 || Code32(t + 8) != 0x28000000 ||
+            Code32(t + 12) != 0x41820008 || (Code32(t + 16) & kBlMask) != 0x48000001)
+            return fail("not the SDK's dirty check");
+        s_endDl.dirty = (int16_t)(Code32(t + 4) & 0xFFFF);
+        s_endDl.setDirty = BranchTarget(t + 16);
+        t += 20;
+    }
+    for (uint32_t i = 0; i < std::size(kEndDLTail); i++)
+        if ((Code32(t + 4 * i) & kEndDLTail[i][1]) != kEndDLTail[i][0]) return fail("not the SDK's code");
+    if (!same(t + 4 * (uint32_t)std::size(kEndDLTail), f32 ? kEndDLEpi32 : kEndDLEpi24, 8)) return fail("not the SDK's epilogue");
+    // __GXData's loads (tail words 7, 12, 19, 23, and the dirty check's): one base register and offset
+    const uint32_t gx = Code32(t + 4 * 7) & 0x001FFFFF;
+    const int base = (int)(gx >> 16);
+    bool gxSame = base == 13 || base == 2;
+    for (uint32_t i : { 12u, 19u, 23u }) gxSame = gxSame && (Code32(t + 4 * i) & 0x001FFFFF) == gx;
+    if (s_endDl.setDirty) gxSame = gxSame && (Code32(f + 36) & 0x001FFFFF) == gx;
+    if (!gxSame) return fail("__GXData not found");
+    s_endDl.gxBase = base;
+    s_endDl.gxPtr = (int16_t)(gx & 0xFFFF);
+    s_endDl.piReg = Sda(t);
+    s_endDl.saveAux = BranchTarget(t + 4 * 4);
+    s_endDl.oldCpu = Sda(t + 4 * 5);
+    s_endDl.setCpu = BranchTarget(t + 4 * 6);
+    s_endDl.saveCtx = (int16_t)(Code32(t + 4 * 8) & 0xFFFF);
+    s_endDl.size = (int16_t)(Code32(t + 4 * 14) & 0xFFFF);
+    s_endDl.inList = (int16_t)(Code32(t + 4 * 26) & 0xFFFF);
+    s_endDl.ok = s_endDl.size > 0;
+    LOG_INFO("native GX: GXEndDisplayList {}{}", s_endDl.ok ? "natively" : "stays the game's (its __GXData size)",
+             s_endDl.flush ? " (GXFlush first)" : "");
+}
+
+// A game function called from a native with one argument (r3), at the caller's stack pointer;
+// its result (r3)
+uint32_t CallGx(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a = 0)
+{
+    const uint32_t lr = ctx.lr;
+    ctx.r[3] = a;
+    ctx.lr = 0;
+    ppc_call_indirect(ctx, base, fn);
+    ctx.lr = lr;
+    return (uint32_t)ctx.r[3];
+}
+} // namespace
+
+// u32 GXEndDisplayList(void)
+PPC_OVERRIDE(GXEndDisplayList)
+{
+    if (!s_endDl.scanned) ScanEndDisplayList(GameAddr(GA::GXEndDisplayList));
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    // (only while __piReg holds the PI's base, as GXInit sets it, and __GXData is reached directly)
+    const uint32_t gdAt = (uint32_t)ctx.r[s_endDl.gxBase] + s_endDl.gxPtr;
+    if (!s_endDl.ok || g_mmuGame || Read32(r13 + s_endDl.piReg) != 0xCC003000 || !Direct(Read32(gdAt)))
+    {
+        PPC_ORIGINAL(GXEndDisplayList);
+        return;
+    }
+    const uint32_t fifo = s_endDl.fifo;
+    if (s_endDl.flush)
+        CallGx(ctx, base, s_endDl.flush);   // (GXFlush: the dirty state and the pipe)
+    else if (Read32(Read32(gdAt) + s_endDl.dirty))
+        CallGx(ctx, base, s_endDl.setDirty);   // (__GXSetDirtyState)
+    const bool overflowed = (PI_Read32(0x14) >> 26) & 1;   // (rlwinm r30,r0,6,31,31: the wrap bit)
+    CallGx(ctx, base, s_endDl.saveAux, fifo);                       // __GXSaveCPUFifoAux(&DisplayListFifo)
+    CallGx(ctx, base, s_endDl.setCpu, Read32(r13 + s_endDl.oldCpu));   // GXSetCPUFifo(OldCPUFifo)
+    const uint32_t gd = Read32(gdAt);
+    if (Read8(gd + s_endDl.saveCtx))
+    {
+        // memcpy(__GXData, &__savedGXdata, sizeof(GXData)) with its +8 word kept
+        const uint32_t keep = Read32(gd + 8);
+        std::memmove(g_base + gd, g_base + fifo + 0x24, (size_t)s_endDl.size);
+        Write32(gd + 8, keep);
+    }
+    Write8(gd + s_endDl.inList, 0);
+    ctx.r[3] = overflowed ? 0 : Read32(fifo + 0x1C);   // (DisplayListFifo.count)
 }
 
 // ---- GXRedirectWriteGatherPipe(void* ptr) / GXRestoreWriteGatherPipe(void), the GameCube SDK's
@@ -1240,23 +1564,6 @@ struct GatherPipeVars
     uint32_t flush = 0;   // Redirect's GXFlush
 };
 GatherPipeVars s_redirect, s_restore;
-
-// Whether the code at f is the table's, word for word ({ word, mask })
-template <size_t N> bool SameWords(uint32_t f, const uint32_t (&t)[N][2])
-{
-    for (size_t i = 0; i < N; i++)
-        if ((Code32(f + 4 * (uint32_t)i) & t[i][1]) != t[i][0]) return false;
-    return true;
-}
-
-// Whether every listed word of f has the same small-data offset as the first
-bool SameSda(uint32_t f, std::initializer_list<uint32_t> words)
-{
-    const int16_t d = Sda(f + 4 * *words.begin());
-    for (uint32_t i : words)
-        if (Sda(f + 4 * i) != d) return false;
-    return true;
-}
 
 void ScanRedirectGP(uint32_t f)
 {
@@ -1671,7 +1978,6 @@ PPC_OVERRIDE(GXPeekZ)
 // word for word (small-data offsets, the messages' address and the calls masked: another
 // release of the game); anything else stays the game's.
 namespace {
-constexpr uint32_t kBlMask = 0xFC000003;
 const uint32_t kXdFifoCheck[][2] = {
     { 0x9421FFD0, ~0u }, { 0x7C0802A6, ~0u }, { 0x3C600000, 0xFFFF0000 }, { 0x90010034, ~0u }, { 0x93E1002C, ~0u },
     { 0x93C10028, ~0u }, { 0x3BC30000, 0xFFFF0000 }, { 0x93A10024, ~0u }, { 0x93810020, ~0u }, { 0x800D0000, 0xFFFF0000 },
@@ -1857,6 +2163,7 @@ ON_PROGRAM_SWITCH(NativeGxFifoProgramSwitched)
     s_save = decltype(s_save){};
     s_saveGp = decltype(s_saveGp){};
     s_saveCpu = decltype(s_saveCpu){};
+    s_endDl = decltype(s_endDl){};
     s_redirect = s_restore = GatherPipeVars{};
     // (the pixel engine pokes: checked again at the new program's addresses)
     for (PokeFn* p : { &s_pokeAlphaMode, &s_pokeAlphaRead, &s_pokeAlphaUpdate, &s_pokeBlendMode, &s_pokeColorUpdate,
