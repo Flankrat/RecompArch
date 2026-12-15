@@ -16,8 +16,9 @@
 //
 // Natively the answer and the state it keeps are the same (the register through the runtime's
 // EXI handlers, the time from the game's own OSGetTime, the same integer arithmetic), so a game
-// sees no difference. The SDK's two builds seen (kProbe, kProbeB) are checked word for word (Ecb's
-// address and the bl targets differ per game); any other shape runs the game's.
+// sees no difference. The SDK's two GameCube builds seen (kProbe, kProbeB) and the Wii SDK's
+// (kProbeWii, native_exi_sdk.inc) are checked word for word (Ecb's address and the bl targets
+// differ per game); any other shape runs the game's.
 #include "hw.h"
 #include "../kernel/memory.h"
 #include "../game_addrs.h"
@@ -104,6 +105,9 @@ const uint32_t kProbeFirst[][2] = {
     { 0xBB610014, ~0u }, { 0x8001002C, ~0u }, { 0x38210028, ~0u }, { 0x7C0803A6, ~0u }, { 0x4E800020, ~0u } };
 static_assert(std::size(kProbeFirst) == 90);
 
+// The transfer functions' builds (EXIImm ... EXIDeselect, below) and the Wii SDK's __EXIProbe (kProbeWii)
+#include "native_exi_sdk.inc"
+
 struct Probe
 {
     bool scanned = false, ok = false;
@@ -137,18 +141,20 @@ void ScanProbe(uint32_t f)
         LOG_INFO("native EXI: __EXIProbe stays the game's (RECOMP_NO_NATIVE_EXI)");
         return;
     }
-    uint32_t hiWord, loWord;
+    uint32_t hiWord, loWord, getTimeWord = 45;
     if (Matches(f, kProbe))
         hiWord = 5, loWord = 8;
     else if (Matches(f, kProbeB))
         hiWord = 6, loWord = 7;
+    else if (Matches(f, kProbeWii, std::size(kProbeWii)))   // (the Wii SDK's: its OSGetTime call earlier)
+        hiWord = 9, loWord = 10, getTimeWord = 40;
     else
     {
         LOG_INFO("native EXI: __EXIProbe stays the game's (not one of the SDK's builds at {:08x})", f);
         return;
     }
     s_probe.ecb = (Read32(f + 4 * hiWord) << 16) + (uint32_t)(int16_t)(Read32(f + 4 * loWord) & 0xFFFF);
-    s_probe.getTime = BlTarget(f + 4 * 45);
+    s_probe.getTime = BlTarget(f + 4 * getTimeWord);
     s_probe.ok = true;
     LOG_INFO("native EXI: __EXIProbe natively (Ecb at {:08x})", s_probe.ecb);
 }
@@ -300,12 +306,15 @@ PPC_OVERRIDE(EXIClearInterrupts)
 // length, +0x14 its buffer, +0x18 the locked device) and the same calls to the game's OS
 // (OSDisableInterrupts / OSRestoreInterrupts, __OSMaskInterrupts / __OSUnmaskInterrupts, its
 // __EXIProbe), so a game sees no difference. A transfer here ends at the write that starts it
-// (exi.cpp), as before. Only the GameCube SDK's three builds in native_exi_sdk.inc (2001-2005,
-// 25 games), checked word for word; any other (the Wii SDK's) runs the game's.
+// (exi.cpp), as before. The GameCube SDK's three builds in native_exi_sdk.inc (2001-2005,
+// 25 games) and the Wii SDK's (17 programs: Xenoblade Chronicles, Excite Truck, Super Paper
+// Mario, Brawl, ...; their registers at 0xCD006800, the same EXI block), checked word for word;
+// any other runs the game's. On the Wii these are the RTC/SRAM and IPL ROM reads (__OSReadROM's
+// font, the clock): Xenoblade Chronicles some 1,100 register accesses in a 47 s boot, Excite
+// Truck and Super Paper Mario 560, each EXISync also reading the DI's config register
+// (__OSGetDIConfig, its USB adapter check).
 // RECOMP_NO_NATIVE_EXI: all the game's own (a test aid).
 namespace {
-
-#include "native_exi_sdk.inc"
 
 constexpr uint32_t kDma = 1, kImm = 2, kSelected = 4, kAttached = 8, kLocked = 0x10;   // Ecb[].state
 
@@ -328,25 +337,46 @@ uint32_t CallGame(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a = 0, u
     return (uint32_t)ctx.r[3];
 }
 
-// One build of a function: its words, where Ecb's lis/addi are, Ecb's entry size; for EXISync
-// also where its OSRestoreInterrupts call is and which USB adapter check it makes
+// One build of a function: its words, where Ecb's lis/addi are, Ecb's entry size, the word
+// indices of the calls the native makes through the game (each function's own list, below),
+// for EXISync which USB adapter check it makes, for EXIDma which bits of the buffer's address
+// it writes to the DMA address register
 enum UsbCheck : uint8_t { kUsbAll, kUsbNoConsole, kUsbFirstId };
 struct Shape
 {
     const uint32_t (*table)[2];
     size_t n;
-    uint8_t hi, lo, stride, restore = 0;
+    uint8_t hi, lo, stride;
+    uint8_t calls[5];
     UsbCheck usb = kUsbAll;
+    uint32_t dmaMask = 0x03FFFFE0;   // (the GameCube SDK's; the Wii SDK's keeps the high bits: 0xFFFFFFE0)
 };
 #define SHAPE(t, ...) Shape{ t, std::size(t), __VA_ARGS__ }
-const Shape kImmShapes[] = { SHAPE(kEXIImm0, 10, 11, 64), SHAPE(kEXIImm2, 5, 7, 64), SHAPE(kEXIImm3, 5, 7, 56) };
-const Shape kDmaShapes[] = { SHAPE(kEXIDma0, 10, 11, 64), SHAPE(kEXIDma2, 5, 7, 64), SHAPE(kEXIDma3, 5, 7, 56) };
-const Shape kSelShapes[] = { SHAPE(kEXISelect0, 8, 9, 64), SHAPE(kEXISelect2, 5, 7, 64), SHAPE(kEXISelect4, 5, 7, 56) };
-const Shape kDeselShapes[] = { SHAPE(kEXIDeselect0, 9, 10, 64), SHAPE(kEXIDeselect2, 5, 8, 64), SHAPE(kEXIDeselect4, 5, 9, 56),
-                               SHAPE(kEXIDeselect5, 5, 8, 64) };
-const Shape kSyncShapes[] = { SHAPE(kEXISync0, 5, 6, 64, 136, kUsbAll), SHAPE(kEXISync2, 1, 4, 64, 131, kUsbNoConsole),
-                              SHAPE(kEXISync3, 4, 7, 56, 119, kUsbFirstId), SHAPE(kEXISync4, 1, 4, 64, 119, kUsbFirstId),
-                              SHAPE(kEXISync5, 5, 6, 64, 131, kUsbNoConsole) };
+// The calls, by the order of their indices in Shape::calls:
+//   EXIImm, EXIDma:  OSDisableInterrupts, OSRestoreInterrupts, __OSUnmaskInterrupts
+//   EXISelect:       OSDisableInterrupts, __EXIProbe, OSRestoreInterrupts, __OSMaskInterrupts (channel 0, 1)
+//   EXIDeselect:     OSDisableInterrupts, OSRestoreInterrupts, __OSUnmaskInterrupts (channel 0, 1), __EXIProbe
+//   EXISync:         OSDisableInterrupts, OSRestoreInterrupts, OSGetConsoleType (kUsbAll only)
+// The GameCube builds call at the same words in all of them (EXISync's OSRestoreInterrupts
+// aside); the Wii SDK's at their own (native_exi_sdk.inc)
+const Shape kImmShapes[] = { SHAPE(kEXIImm0, 10, 11, 64, { 13, 22, 37 }), SHAPE(kEXIImm2, 5, 7, 64, { 13, 22, 37 }),
+                             SHAPE(kEXIImm3, 5, 7, 56, { 13, 22, 37 }), SHAPE(kEXIImmWii, 11, 12, 64, { 14, 23, 40 }) };
+const Shape kDmaShapes[] = { SHAPE(kEXIDma0, 10, 11, 64, { 13, 22, 37 }), SHAPE(kEXIDma2, 5, 7, 64, { 13, 22, 37 }),
+                             SHAPE(kEXIDma3, 5, 7, 56, { 13, 22, 37 }),
+                             SHAPE(kEXIDmaWii, 11, 12, 64, { 14, 23, 40 }, kUsbAll, 0xFFFFFFE0) };
+const Shape kSelShapes[] = { SHAPE(kEXISelect0, 8, 9, 64, { 11, 24, 34, 63, 66 }), SHAPE(kEXISelect2, 5, 7, 64, { 11, 24, 34, 63, 66 }),
+                             SHAPE(kEXISelect4, 5, 7, 56, { 11, 24, 34, 63, 66 }),
+                             SHAPE(kEXISelectWiiA, 9, 10, 64, { 12, 25, 35, 63, 66 }),
+                             SHAPE(kEXISelectWiiB, 9, 10, 64, { 12, 25, 35, 62, 65 }) };
+const Shape kDeselShapes[] = { SHAPE(kEXIDeselect0, 9, 10, 64, { 12, 18, 41, 44, 52 }), SHAPE(kEXIDeselect2, 5, 8, 64, { 12, 18, 41, 44, 52 }),
+                               SHAPE(kEXIDeselect4, 5, 9, 56, { 12, 18, 41, 44, 52 }), SHAPE(kEXIDeselect5, 5, 8, 64, { 12, 18, 41, 44, 52 }),
+                               SHAPE(kEXIDeselectWiiA, 9, 10, 64, { 12, 17, 39, 42, 50 }),
+                               SHAPE(kEXIDeselectWiiB, 9, 10, 64, { 12, 17, 38, 41, 49 }) };
+const Shape kSyncShapes[] = { SHAPE(kEXISync0, 5, 6, 64, { 17, 136, 104 }, kUsbAll), SHAPE(kEXISync2, 1, 4, 64, { 17, 131 }, kUsbNoConsole),
+                              SHAPE(kEXISync3, 4, 7, 56, { 17, 119 }, kUsbFirstId), SHAPE(kEXISync4, 1, 4, 64, { 17, 119 }, kUsbFirstId),
+                              SHAPE(kEXISync5, 5, 6, 64, { 17, 131 }, kUsbNoConsole),
+                              // (the Wii SDK's: the 2003+ check, OSGetConsoleType included)
+                              SHAPE(kEXISyncWii, 8, 9, 64, { 19, 145, 114 }, kUsbAll) };
 #undef SHAPE
 
 // One native function's check: the game's copy is one of the SDK's builds; Ecb's address from its
@@ -357,6 +387,7 @@ struct Native
     uint32_t at = 0, ecb = 0, stride = 64;
     const Shape* shape = nullptr;
     uint32_t Bl(uint32_t word) const { return BlTarget(at + 4 * word); }
+    uint32_t Call(int i) const { return Bl(shape->calls[i]); }   // (the function's i-th call, Shape::calls)
     uint32_t Exi(int32_t chan) const { return ecb + (uint32_t)chan * stride; }   // Ecb[chan]
 };
 
@@ -410,7 +441,7 @@ bool StartTransfer(PPCContext& ctx, uint8_t* base, const Native& s, int32_t chan
     if (callback)
     {
         ClearTc(chan);
-        CallGame(ctx, base, s.Bl(37), 0x200000u >> (3 * chan));   // __OSUnmaskInterrupts(OS_INTERRUPTMASK_EXI_0_TC >> 3 * chan)
+        CallGame(ctx, base, s.Call(2), 0x200000u >> (3 * chan));   // __OSUnmaskInterrupts(OS_INTERRUPTMASK_EXI_0_TC >> 3 * chan)
     }
     return true;
 }
@@ -432,7 +463,7 @@ PPC_OVERRIDE(EXIImm)
     const int32_t chan = (int32_t)ctx.r[3], len = (int32_t)ctx.r[5];
     const uint32_t buf = (uint32_t)ctx.r[4], type = (uint32_t)ctx.r[6], callback = (uint32_t)ctx.r[7];
     const uint32_t exi = s_imm.Exi(chan), regs = (uint32_t)chan * 0x14;
-    const uint32_t restoreFn = s_imm.Bl(22), enabled = CallGame(ctx, base, s_imm.Bl(13));   // OSDisableInterrupts
+    const uint32_t restoreFn = s_imm.Call(1), enabled = CallGame(ctx, base, s_imm.Call(0));   // OSDisableInterrupts
     if (!StartTransfer(ctx, base, s_imm, chan, exi, callback, enabled, restoreFn))
     {
         ctx.r[3] = 0;
@@ -465,14 +496,14 @@ PPC_OVERRIDE(EXIDma)
     const int32_t chan = (int32_t)ctx.r[3];
     const uint32_t buf = (uint32_t)ctx.r[4], len = (uint32_t)ctx.r[5], type = (uint32_t)ctx.r[6], callback = (uint32_t)ctx.r[7];
     const uint32_t exi = s_dma.Exi(chan), regs = (uint32_t)chan * 0x14;
-    const uint32_t restoreFn = s_dma.Bl(22), enabled = CallGame(ctx, base, s_dma.Bl(13));
+    const uint32_t restoreFn = s_dma.Call(1), enabled = CallGame(ctx, base, s_dma.Call(0));
     if (!StartTransfer(ctx, base, s_dma, chan, exi, callback, enabled, restoreFn))
     {
         ctx.r[3] = 0;
         return;
     }
     Write32(exi + 0x0C, Read32(exi + 0x0C) | kDma);
-    EXI_Write32(regs + 0x04, buf & 0x03FFFFE0);
+    EXI_Write32(regs + 0x04, buf & s_dma.shape->dmaMask);   // (the address bits the build writes)
     EXI_Write32(regs + 0x08, len);
     EXI_Write32(regs + 0x0C, (type << 2) | 3);   // a DMA, started
     CallGame(ctx, base, restoreFn, enabled);
@@ -495,7 +526,7 @@ PPC_OVERRIDE(EXISync)
     while (Read32(exi + 0x0C) & kSelected)
     {
         if (EXI_Read32(regs + 0x0C) & 1) continue;   // (still going: never here, a transfer ends at its start)
-        const uint32_t enabled = CallGame(ctx, base, s_sync.Bl(17));   // OSDisableInterrupts
+        const uint32_t enabled = CallGame(ctx, base, s_sync.Call(0));   // OSDisableInterrupts
         if (Read32(exi + 0x0C) & kSelected)
         {
             // CompleteTransfer: an immediate read's bytes into its buffer, the channel no longer busy
@@ -517,7 +548,7 @@ PPC_OVERRIDE(EXISync)
             const UsbCheck usb = s_sync.shape->usb;
             const uint32_t diConfig = DI_Read32(0x24) & 0xFF;   // __OSGetDIConfig
             if (diConfig != 0xFF ||
-                (usb == kUsbAll && (CallGame(ctx, base, s_sync.Bl(104)) & 0xF0000000) == 0x20000000) ||   // OSGetConsoleType
+                (usb == kUsbAll && (CallGame(ctx, base, s_sync.Call(2)) & 0xF0000000) == 0x20000000) ||   // OSGetConsoleType
                 Read32(exi + 0x10) != 4 || (EXI_Read32(regs) & 0x70))
                 rc = 1;
             else
@@ -529,7 +560,7 @@ PPC_OVERRIDE(EXISync)
                     rc = (id == 0x01010000 || id == 0x05070000 || id == 0x04220001) ? (Read16(0x800030E6) == 0x8200) : 1;
             }
         }
-        CallGame(ctx, base, s_sync.Bl(s_sync.shape->restore), enabled);   // OSRestoreInterrupts
+        CallGame(ctx, base, s_sync.Call(1), enabled);   // OSRestoreInterrupts
         break;
     }
     ctx.r[3] = rc;
@@ -547,12 +578,12 @@ PPC_OVERRIDE(EXISelect)
     const int32_t chan = (int32_t)ctx.r[3];
     const uint32_t dev = (uint32_t)ctx.r[4], freq = (uint32_t)ctx.r[5];
     const uint32_t exi = s_sel.Exi(chan), regs = (uint32_t)chan * 0x14;
-    const uint32_t restoreFn = s_sel.Bl(34), enabled = CallGame(ctx, base, s_sel.Bl(11));
+    const uint32_t restoreFn = s_sel.Call(2), enabled = CallGame(ctx, base, s_sel.Call(0));
     bool ok = !(Read32(exi + 0x0C) & kSelected);
     if (ok && chan != 2)
     {
         // a memory card (device 0) must be in its slot; and the channel locked to this device
-        if (dev == 0 && !(Read32(exi + 0x0C) & kAttached) && !CallGame(ctx, base, s_sel.Bl(24), (uint32_t)chan))   // __EXIProbe
+        if (dev == 0 && !(Read32(exi + 0x0C) & kAttached) && !CallGame(ctx, base, s_sel.Call(1), (uint32_t)chan))   // __EXIProbe
             ok = false;
         else if (!(Read32(exi + 0x0C) & kLocked) || Read32(exi + 0x18) != dev)
             ok = false;
@@ -567,8 +598,8 @@ PPC_OVERRIDE(EXISelect)
     EXI_Write32(regs, (EXI_Read32(regs) & 0x405) | ((1u << dev) << 7) | (freq << 4));   // chip select and clock
     if (Read32(exi + 0x0C) & kAttached)   // (the card's own interrupt off while it is selected)
     {
-        if (chan == 0) CallGame(ctx, base, s_sel.Bl(63), 0x100000);   // __OSMaskInterrupts(OS_INTERRUPTMASK_EXI_0_EXT)
-        else if (chan == 1) CallGame(ctx, base, s_sel.Bl(66), 0x20000);   // (EXI_1_EXT)
+        if (chan == 0) CallGame(ctx, base, s_sel.Call(3), 0x100000);   // __OSMaskInterrupts(OS_INTERRUPTMASK_EXI_0_EXT)
+        else if (chan == 1) CallGame(ctx, base, s_sel.Call(4), 0x20000);   // (EXI_1_EXT)
     }
     CallGame(ctx, base, restoreFn, enabled);
     ctx.r[3] = 1;
@@ -585,7 +616,7 @@ PPC_OVERRIDE(EXIDeselect)
     }
     const int32_t chan = (int32_t)ctx.r[3];
     const uint32_t exi = s_desel.Exi(chan), regs = (uint32_t)chan * 0x14;
-    const uint32_t restoreFn = s_desel.Bl(18), enabled = CallGame(ctx, base, s_desel.Bl(12));
+    const uint32_t restoreFn = s_desel.Call(1), enabled = CallGame(ctx, base, s_desel.Call(0));
     if (!(Read32(exi + 0x0C) & kSelected))
     {
         CallGame(ctx, base, restoreFn, enabled);
@@ -597,12 +628,12 @@ PPC_OVERRIDE(EXIDeselect)
     EXI_Write32(regs, cpr & 0x405);   // no device selected (the interrupt enables kept)
     if (Read32(exi + 0x0C) & kAttached)
     {
-        if (chan == 0) CallGame(ctx, base, s_desel.Bl(41), 0x100000);   // __OSUnmaskInterrupts
-        else if (chan == 1) CallGame(ctx, base, s_desel.Bl(44), 0x20000);
+        if (chan == 0) CallGame(ctx, base, s_desel.Call(2), 0x100000);   // __OSUnmaskInterrupts
+        else if (chan == 1) CallGame(ctx, base, s_desel.Call(3), 0x20000);
     }
     CallGame(ctx, base, restoreFn, enabled);
     // (a memory card that was selected: still in its slot?)
-    ctx.r[3] = (chan != 2 && (cpr & 0x80)) ? (CallGame(ctx, base, s_desel.Bl(52), (uint32_t)chan) ? 1 : 0) : 1;
+    ctx.r[3] = (chan != 2 && (cpr & 0x80)) ? (CallGame(ctx, base, s_desel.Call(4), (uint32_t)chan) ? 1 : 0) : 1;
 }
 
 // ---- The EXI library's interrupt handlers, natively (EXIBios.c): EXIIntrruptHandler (a
