@@ -41,6 +41,9 @@ uint64_t DSP_DirectFrames();
 // else 0 and nothing changes. DSP_NativeYields: how many. RECOMP_AX_DIRECT=0: off.
 void DSP_SetSoundTask(uint32_t task);
 uint32_t DSP_TakeYield(uint32_t* callbackOffset);
+// Another program in main.dol's place (audio/native_dsp.cpp's ON_PROGRAM_SWITCH): the old
+// program's DSPAddTask count and sound task are forgotten, the new one's own are counted
+void DSP_ProgramSwitched();
 // The same for JAudio's own task manager (its "prior" task, DSPAddPriorTask): its microcode's
 // DSP_FRAME_END (answered "continue", no callback) and DSP_SYNC (the request callback).
 uint32_t DSP_TakeJAudioMail(uint32_t prior, uint32_t* callbackOffset);
