@@ -2322,6 +2322,31 @@ extern "C" bool ppc_illegal(PPCContext& ctx, uint8_t* base, uint32_t addr, uint3
     return true;
 }
 
+// A blr that jumps instead of returning (tools/recomp.py FuncGen.find_lr_jumps: LR set to a
+// constant outside the function, or to an argument): the CPU goes on at LR. A function of the
+// build there runs recompiled (LR still its own address as it starts, as the blr leaves it);
+// other code (a stub the game copied into memory: a Wii apploader's init/main/close jump to
+// 8132FF80, which pops their frame and returns to their caller) runs in the interpreter. Either
+// way until the code comes back to ret, the jumping function's return address, as on the
+// console; the recompiled function then returns. A recompiled target that ends somewhere else
+// with this stack frame still there goes on there in the interpreter too (as ppc_call_indirect
+// does for a loaded-code piece); one that unwound past it (a longjmp-like jump) returns, and
+// the callers' lr checks deal with it as with any such jump.
+extern "C" void ppc_lr_jump(PPCContext& ctx, uint8_t* base, uint32_t ret)
+{
+    const uint32_t to = ctx.lr, sp = ctx.r[1];
+    static std::unordered_set<uint32_t> seen;
+    if (seen.insert(to).second) LOG_INFO("blr as a jump to {:08x} (returns to {:08x})", to, ret);
+    if (PPCFunc f = ppc_lookup(to))
+    {
+        f(ctx, base);
+        if (ctx.lr != ret && ctx.r[1] <= sp) [[unlikely]]
+            Interp_RunRest(ctx, base, ctx.lr, ret);
+        return;
+    }
+    Interp_RunRest(ctx, base, to, ret);
+}
+
 extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb)
 {
     if (nb == 0) nb = 32;

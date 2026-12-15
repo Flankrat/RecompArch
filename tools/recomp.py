@@ -616,6 +616,207 @@ class FuncGen:
         return False
 
     @staticmethod
+    def gpr_written(w, n):
+        """True if the instruction w may write GPR n. Errs towards True: an instruction it
+        doesn't know counts as a write when its rD/rS or rA field is n (lr_jump_kind then gives
+        up rather than trace a value it can't follow)."""
+        op, d, a = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op in (16, 17, 18, 19, 10, 11, 3, 2, 47) or 48 <= op <= 55 and not op & 1:
+            return False   # branches, sc, cmp(l)i, traps, stmw; FPU loads/stores without update
+        if op in (36, 38, 44):
+            return False   # stw, stb, sth
+        if op in (37, 39, 45) or 48 <= op <= 55 or op in (57, 61):
+            return a == n   # stores / FPU accesses with update write rA only
+        if op in (59, 63, 56, 60):
+            return False   # FPU arithmetic, psq_l, psq_st: no GPR
+        if op == 4:
+            return (w >> 1) & 0x3F in (38, 39) and a == n   # paired singles: only psq_lux/stux write rA
+        if op == 46:
+            return n >= d   # lmw rD..r31
+        if op in (7, 8, 12, 13, 14, 15, 32, 34, 40, 42):
+            return d == n   # mulli, subfic, addic(.), addi, addis, lwz, lbz, lhz, lha
+        if op in (33, 35, 41, 43):
+            return n in (d, a)   # loads with update: rD and rA
+        if op in (20, 21, 23, 24, 25, 26, 27, 28, 29):
+            return a == n   # rlwimi, rlwinm, rlwnm, ori, oris, xori, xoris, andi., andis.
+        if op == 31:
+            xo = (w >> 1) & 0x3FF
+            if xo in (0, 32, 4, 86, 54, 278, 470, 1014, 982, 246, 598, 854, 150, 151, 215, 407, 662, 918, 663, 727,
+                      695, 759, 983, 467, 144, 146, 210, 242, 306, 566, 370):
+                # cmp, cmpl, tw, dcbf, dcbst, dcbt, dcbi, dcbz, icbi, dcbtst, sync, eieio, stwcx.,
+                # stwx, stbx, sthx, stwbrx, sthbrx, stfsx, stfdx, stfsux, stfdux, stfiwx, mtspr,
+                # mtcrf, mtmsr, mtsr, mtsrin, tlbie, tlbsync, tlbia: no GPR (an update writes rA)
+                return xo in (695, 759) and a == n
+            if xo in (183, 247, 439):
+                return a == n   # stwux, stbux, sthux
+            if xo in (597, 533):
+                return True     # lswi, lswx: any number of registers
+            if xo in (28, 60, 444, 412, 124, 316, 284, 476, 24, 536, 792, 824, 26, 922, 954):
+                return a == n   # and, andc, or, orc, nor, xor, eqv, nand, shifts, cntlzw, exts*: into rA
+            if xo & 0x1FF in (266, 10, 138, 202, 234, 40, 8, 136, 200, 232, 104, 235, 75, 11, 491, 459):
+                return d == n   # add/subf/neg/mul/div (with or without OE): into rD
+            if xo in (23, 87, 279, 343, 534, 790, 20, 339, 83, 19, 371, 595, 659):
+                return d == n   # indexed loads, lwarx, mfspr, mfmsr, mfcr, mftb, mfsr(in): into rD
+            if xo in (55, 119, 311, 375):
+                return n in (d, a)   # indexed loads with update
+            return n in (d, a)
+        return n in (d, a)
+
+    @staticmethod
+    def lr_jump_kind(read32, start, a, targets=(), skip=()):
+        """What LR holds at the plain blr at a, if the code before it shows it isn't a return
+        address: ('const', value) for an address built with lis/addi/ori (subi), ('entry', n)
+        for rn as the function was entered (an argument), ('load', ra, d) for a word loaded
+        from memory through ra (not r1: a stack slot may be a saved LR), ('computed', word)
+        for anything else that set it. None for a return: LR untouched, or put back from
+        mflr or the stack (lwz r0,k(r1); mtlr r0), or anything this can't follow.
+        Walks back from the blr through one straight run of code: the "mtlr rN" that set LR
+        (no call between: a bl would set it again), then the register's value. It gives up
+        (None) where another path joins the run (an address in targets: a branch target),
+        at a word in skip (code a game option or patch changes), at a jump with no way
+        through (b, blr, bctr, rfi: the code before it isn't what ran), at a call while
+        following a volatile register (r0, r3-r12: the callee may change it), and where r1
+        is loaded through another register (a longjmp or task switch: their own rules).
+        read32: word at an address. start: the function's first address (the walk stops
+        there: 'entry')."""
+        if read32(a) != 0x4E800020:
+            return None
+        reg = None          # the register LR came from, once its mtlr is found
+        adds = []           # addi/ori/addis applied to it after its definition (newest first)
+        p = a - 4
+        while p >= start:
+            if p + 4 in targets or p in skip:
+                return None   # another way in: the value may come from somewhere else
+            w = read32(p)
+            if w is None:
+                return None
+            op = w >> 26
+            xo = (w >> 1) & 0x3FF
+            nojump = ((op == 18 and not w & 1) or (op == 16 and (w >> 21) & 0x14 == 0x14 and not w & 1)
+                      or (op == 19 and xo in (16, 528) and (w >> 21) & 0x14 == 0x14 and not w & 1)
+                      or (op == 19 and xo == 50))
+            if nojump:
+                return None   # (b, blr, bctr, rfi: the code before isn't the way here)
+            call = (op in (16, 18) and w & 1) or (op == 19 and xo in (16, 528) and w & 1)
+            if op in (32, 33) and (w >> 21) & 31 == 1 and (w >> 16) & 31 != 1:
+                return None   # lwz r1,d(rA): r1 from somewhere else (longjmp, task switch)
+            if call:
+                # after the mtlr: LR set again by the call. Before it: the callee may change a
+                # volatile register, and its return point is a way in of its own (a longjmp-like
+                # jump resumes there, Cpu_RunFromReturnPoint), so a value isn't followed past one
+                return None
+            if reg is None:
+                if (w & 0xFC1FFFFF) == 0x7C0803A6:   # mtlr rS
+                    reg = (w >> 21) & 31
+                p -= 4
+                continue
+            if (w & 0xFC1FFFFF) == 0x7C0802A6 and (w >> 21) & 31 == reg:
+                return None   # mflr rN: a return address saved earlier
+            if not FuncGen.gpr_written(w, reg):
+                p -= 4
+                continue
+            d, ra, imm = (w >> 21) & 31, (w >> 16) & 31, w & 0xFFFF
+            simm = imm - 0x10000 if imm & 0x8000 else imm
+            if op in (14, 15) and ra == 0:   # li / lis: a constant
+                v = (simm if op == 14 else imm << 16) & 0xFFFFFFFF
+                for kind, x in reversed(adds):   # (oldest first)
+                    v = (v + x) & 0xFFFFFFFF if kind == 'add' else v | x
+                return ('const', v)
+            if op == 14 or op == 15:   # addi / addis rN,rM: from rM plus a constant
+                adds.append(('add', (simm if op == 14 else imm << 16) & 0xFFFFFFFF))
+                reg = ra
+            elif op == 24:   # ori rN,rS,imm: from rS with the low bits set
+                adds.append(('or', imm))
+                reg = d
+            elif op == 31 and xo == 444 and d == (w >> 11) & 31:   # mr rN,rS: from rS
+                reg = d
+            elif (op in (32, 33) or op == 31 and xo in (23, 55)) and d == reg or op == 46:
+                # lwz / lwzu / lmw / lwzx / lwzux into it: a word from memory. Through r1, or a
+                # register made from r1 (a big frame's "lwz r11,0(r1); lwz r0,4(r11)"), it is a
+                # stack slot: this function's saved LR, or one it keeps there
+                if ra == 1 or FuncGen.base_from_r1(read32, start, p, ra, targets, skip):
+                    return None
+                return ('load', ra, simm if op != 31 else None)
+            elif 32 <= op <= 47 and ra == 1:
+                return None   # (another load from the stack)
+            else:
+                return ('computed', w)
+            if reg in (1, 2, 13):
+                return None   # (an address from the stack or a small-data base: not followed)
+            p -= 4
+        # the function's start: the register as it was entered with. Only an argument (r3-r10)
+        # counts: r0 or a saved register there is a value from code before the start (a split
+        # function's tail, "mtlr r0; addi r1,r1,16; blr"), likely a return address
+        if reg is None or adds or not 3 <= reg <= 10:
+            return None
+        return ('entry', reg)
+
+    @staticmethod
+    def base_from_r1(read32, start, p, base, targets=(), skip=()):
+        """True if register base, as the instruction at p uses it, may hold an address made
+        from r1 (addi/lwz/mr from r1 in the straight run before p), or can't be followed
+        there (another way in, a call changing a volatile register): lr_jump_kind then takes
+        a load through it for a stack slot."""
+        q = p - 4
+        while q >= start:
+            if q + 4 in targets or q in skip:
+                return True
+            w = read32(q)
+            if w is None:
+                return True
+            op, xo = w >> 26, (w >> 1) & 0x3FF
+            if (op == 18 and not w & 1) or (op == 19 and xo in (16, 528, 50) and not w & 1
+                                            and (xo == 50 or (w >> 21) & 0x14 == 0x14)):
+                return True
+            if (op in (16, 18) and w & 1) or (op == 19 and xo in (16, 528) and w & 1):
+                return True   # (a call: not followed past, as in lr_jump_kind)
+            if FuncGen.gpr_written(w, base):
+                ra = (w >> 16) & 31
+                if op in (14, 15) and ra == 0:
+                    return False   # li / lis: a constant address
+                if op in (32, 33) and (w >> 21) & 31 == base:
+                    # lwz rB,d(rA): a pointer from memory; from the stack (the back chain) if rA is r1
+                    return ra == 1 or FuncGen.base_from_r1(read32, start, q, ra, targets, skip)
+                if op == 14:   # addi rB,rA,d
+                    return FuncGen.base_from_r1(read32, start, q, ra, targets, skip)
+                if op == 31 and xo == 444 and (w >> 21) & 31 == (w >> 11) & 31:   # mr rB,rS
+                    return FuncGen.base_from_r1(read32, start, q, (w >> 21) & 31, targets, skip)
+                return True   # (made some other way: not followed)
+            q -= 4
+        return base == 1
+
+    def find_lr_jumps(self):
+        """{address: (kind, value)} of the blrs in this function that jump instead of
+        returning (lr_jump_kind): LR set to a constant outside the function (a Wii apploader's
+        init/main/close end with "lis r5,0x8133; subi r5,r5,0x80; mtlr r5; blr" into a stub
+        its entry copied to 8132FF80, which pops their frame and returns to their caller), or
+        to an argument the function was given. Not a word loaded from memory: that can be a
+        return address kept off the stack (Batman Begins' profiler hooks, 802C8CF8, pop the
+        caller's LR from a stack of their own and blr to it). Called by gen() once the labels
+        are known (every other way into the code). The blrs an earlier rule takes (stack
+        jumps, is_code_jump, task switches: insn) aren't listed."""
+        out = {}
+        targets = self.labels | self.local_rets | set(getattr(self.rc, 'hot_entries', ()))
+        # words that aren't the disc's in some builds or at run time: game options, Gecko
+        # inserts, patch sites, linker-filled words of a module
+        skip = set(self.sw) | set(self.ins) | self.ps | {a for a in (getattr(self.rc, 'dyn', None) or {})
+                                                         if self.inside(a)}
+        for a in range(self.start, self.end, 4):
+            if self.dol.read32(a) != 0x4E800020 or a in skip or a in getattr(self.rc, 'stack_jumps', ()):
+                continue
+            if a in (getattr(self, 'switches', None) or {}):
+                continue
+            k = self.lr_jump_kind(self.dol.read32, self.start, a, targets, skip)
+            if not k or (k[0] == 'const' and self.inside(k[1])):
+                continue   # (a constant inside: a routine of its own, find_local_routines)
+            if k[0] not in ('const', 'entry'):
+                continue
+            if self.is_code_jump(a, decode(0x4E800020)):
+                continue   # (code just loaded: a fresh stack, GameStackJump)
+            out[a] = k
+        return out
+
+    @staticmethod
     def task_switch_kind(w, word):
         """'blr' or 'bctr' for a task system's switch to another stack, else None: a plain blr
         or bctr (word) after r1 was loaded from memory through a register other than r1
@@ -923,6 +1124,9 @@ class FuncGen:
         self.switches = self.find_switches()
         if self.switches:
             entries[0] += '\n\tconst uint32_t sw_lr_ = ctx.lr, sw_sp_ = ctx.r[1]; uint32_t sw_old_ = sw_sp_;'
+        # blrs that jump instead of returning (find_lr_jumps; insn: bclr), now that every
+        # label (another way into the code) is known
+        self.lr_jumps = self.find_lr_jumps()
         # where the function returns to: a hook at a patch site may return for it, and code
         # the game wrote over an instruction this function can't run (ppc_illegal) runs in
         # the interpreter until the function returns (unused, it costs nothing)
@@ -1121,6 +1325,14 @@ class FuncGen:
             if i.lk:
                 e(f'{pre}if ({c}) {{ uint32_t t_ = ctx.lr; ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT(t_); }}')
                 return False
+            if a in getattr(self, 'lr_jumps', ()):
+                # LR isn't this function's return address here (find_lr_jumps): the code goes
+                # on there, as the CPU would, until it comes back to the address this function
+                # returns to (runtime/cpu/cpu.cpp ppc_lr_jump); then this returns too
+                kind, v = self.lr_jumps[a]
+                what = f'{h(v)}' if kind == 'const' else f'r{v} as entered'
+                e(f'{{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
+                return True
             # inside a Gecko code with routines of its own: a return to one of its calls goes
             # back there (the calls set lr to their next instruction), anything else returns
             back = ''.join(f'if (ctx.lr == {h(r)}) goto gk_{r:X}; ' for r in sorted(self.cave_returns)

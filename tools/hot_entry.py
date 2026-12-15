@@ -198,6 +198,8 @@ def generate(release, addr, module=None, image=None):
             texts.append(recomp.Generator.func_text(f'hot_img_{g["start"]:08X}', f'{release} loaded code {g["start"]:08X}',
                                                     gb.labels, gb.entries))
         extra = decls + '\n' + '\n'.join(texts)
+    # the piece's own way in (FuncGen.find_lr_jumps: a value isn't followed back past it)
+    unit.hot_entries = {addr}
     body = recomp.FuncGen(unit, f).gen()
     off = addr - f['start']
     comment = f'{release}{" " + module if module else ""} {f["start"]:08X}, entered at {addr:08X} (tools/hot_entry.py)'

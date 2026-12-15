@@ -73,6 +73,19 @@ class LocalRecipeTest(unittest.TestCase):
         self.assertNotIn('short', cfg)
         self.assertNotIn('experimental', cfg)
 
+    def test_new_game_local_analysis_is_its_own(self):
+        # --local analyses main.dol without the build's function starts: into a folder of its
+        # own, never the build's out/<ID>/functions.json (4x4 Evolution 2, Dec 14 2026)
+        import new_game
+        work = os.path.join('games', 'X', 'build')
+        d = new_game.analysis_dir('GE4E7D', local=True, work=work)
+        self.assertNotEqual(os.path.normpath(os.path.join(d, 'functions.json')),
+                            os.path.normpath(os.path.join(work, 'out', 'GE4E7D', 'functions.json')))
+        self.assertEqual(os.path.normpath(d), os.path.normpath(os.path.join(work, 'out', 'GE4E7D', 'new_game')))
+        # a trial run (--recipe-dir) keeps its analysis in that folder; a repo recipe the repo's out/
+        self.assertEqual(new_game.analysis_dir('GE4E7D', recipe_dir='r'), os.path.join('r', 'analysis'))
+        self.assertIsNone(new_game.analysis_dir('GE4E7D'))
+
 
 if __name__ == '__main__':
     unittest.main()
