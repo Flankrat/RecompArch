@@ -845,9 +845,16 @@ static void LleCatchUp();
 // the blocks played since the buffer started), so the clock's own lateness doesn't change it,
 // and no stretch of time is sent twice: a stop sends the blocks played up to it (Write16 0x36)
 // and the zeros count from it; a start sends the zeros owed up to it and the buffer counts from
-// it. The clock ticks every 5 ms, against its last deadline like AIDmaEvent.
+// it. The clock ticks every 5 ms, against its last deadline like AIDmaEvent, and only while it
+// has work: it rests while the DMA plays short buffers (AIClockEvent), so for those (most
+// games, all the time) the scheduler has the same events as before the clock. Ticking through
+// them too (d24b575, where a tick then did nothing) went with 9-12 repeats per 40 s run in Rogue
+// Squadron III instead of 6-7 (its buffers are AX's 5 ms frames: a tick every AIDmaEvent's
+// period, likely in the way of the AIWaitForGame wait, which needs the game's AID handler to run
+// between two buffer ends).
 static int s_evtAIClock = -1;
 static uint64_t s_aiClockNextTb = 0;
+static bool s_aiClockOn = false;        // the clock's event is scheduled
 static uint64_t s_aiOffTb = 0;          // when the DMA was turned off (or the rate changed while off)
 static uint64_t s_aiZeroFrames = 0;     // the zero frames sent (or skipped) since then
 static uint32_t s_aiPushedBlocks = 0;   // the blocks of the buffer playing now already sent
@@ -902,9 +909,25 @@ static void AIClockEvent(uint64_t, int64_t)
 {
     if (!(s_aiDmaCtrl & 0x8000)) AIPushZeros();
     else if (AIBufferIsLong()) AIPushBlocks(AIBlocksPlayed());
+    else
+    {
+        // a short buffer goes whole at its end (AIDmaEvent): the clock rests until a stop or a
+        // long buffer starts it again (AIClockStart)
+        s_aiClockOn = false;
+        return;
+    }
     s_aiClockNextTb += AIClockTicks();
     const uint64_t now = Timebase_Now();
     if (s_aiClockNextTb + TB_FREQ / 10 < now) s_aiClockNextTb = now + AIClockTicks();   // (resync after a long stall)
+    Sched_ScheduleAt(s_evtAIClock, s_aiClockNextTb);
+}
+
+// the clock ticks from now (when it isn't already): the DMA is off, or plays a long buffer
+static void AIClockStart()
+{
+    if (s_aiClockOn) return;
+    s_aiClockOn = true;
+    s_aiClockNextTb = Timebase_Now() + AIClockTicks();
     Sched_ScheduleAt(s_evtAIClock, s_aiClockNextTb);
 }
 
@@ -981,6 +1004,7 @@ static void AIDmaEvent(uint64_t, int64_t)
     s_aiPushedBlocks = 0;   // (the next buffer: none of it sent yet)
     s_aiCurAddr = s_aiDmaStart;
     s_aiDmaBlocksLeft = s_aiDmaCtrl & 0x7FFF;
+    if (AIBufferIsLong()) AIClockStart();   // (a long one is sent as it plays)
     s_control |= CTL_AID;
     UpdateInterrupts();
     // the next completion: when the buffer starting now (its own length) has played
@@ -1333,6 +1357,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
             s_aiWaited = 0;         // (AIWaitForGame: a new start owes no wait)
             s_aiCurAddr = s_aiDmaStart;
             s_aiDmaBlocksLeft = v & 0x7FFF;
+            if (AIBufferIsLong()) AIClockStart();   // (a long one is sent as it plays)
             uint32_t len = (v & 0x7FFF) * 32;
             uint64_t ticks = (uint64_t)len / 4 * TB_FREQ / s_aiSampleRate;
             Sched_Cancel(s_evtAIDma);
@@ -1364,6 +1389,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
                 s_aiPushedBlocks = 0;
                 s_aiDmaBlocksLeft = 0;   // (nothing left of it: AIBlocksLeft)
                 AIStopped();             // (and zeros from now on, until it starts again: AIClockEvent)
+                AIClockStart();
             }
         }
         break;
@@ -1388,8 +1414,7 @@ void DSP_Init()
     s_evtAramDma = Sched_RegisterEvent("ARAMDMA", AramDmaEvent);
     s_evtAIClock = Sched_RegisterEvent("AIClock", AIClockEvent);
     AIStopped();   // (the audio DMA is off at power-on: zeros until the game starts it, as Dolphin)
-    s_aiClockNextTb = Timebase_Now() + AIClockTicks();
-    Sched_ScheduleAt(s_evtAIClock, s_aiClockNextTb);
+    AIClockStart();
     s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent, !s_lleEager);   // (scheduled only once it runs: Lle())
     SetUCode(UCode::ROM);
     s_halted = true;
