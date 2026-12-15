@@ -200,7 +200,7 @@ def needs_accurate_nans(game_id):
     return dolphin_needs(game_id, 'DF_ACCURATE_NANS')
 
 
-def find_unwinders(dol, funcs):
+def find_unwinders(dol, funcs, fall_through=False):
     """Functions that can return past their caller: ones without a frame of their own (no
     stwu r1, nor addi r1,r1,-N) that pop one (addi r1,r1,+N then blr), or branch (not call)
     to such a one. On the hardware their blr goes to the LR the popped frame saved: the
@@ -217,7 +217,12 @@ def find_unwinders(dol, funcs):
 
     After a call to one of these, FuncGen.call returns too when LR isn't the call's own
     return address (that is, the callee returned above it), so execution goes on where the
-    hardware would go. Returns the set of function starts."""
+    hardware would go. Returns the set of function starts.
+
+    fall_through: a function that runs off its end into the next one (its last word not a b,
+    blr, bctr or rfi) counts as branching there too (Animal Crossing's NES main loop
+    8003ADAC goes on into 8003AE0C that way, which ends the frame with the shared epilogue).
+    Only FuncGen.find_table_calls uses that wider set (FuncGen.call keeps the plain one)."""
     starts = {f['start'] for f in funcs}
     info = {}
     for f in funcs:
@@ -241,6 +246,14 @@ def find_unwinders(dol, funcs):
                 t = (disp if w & 2 else a + disp) & 0xFFFFFFFF
                 if t in starts and not (f['start'] <= t < f['end']):
                     tails.add(t)
+        if fall_through and f['end'] in starts:
+            # runs off its end into the next function unless its last word ends the flow
+            # (b / ba, unconditional blr / bctr, rfi)
+            w = dol.read32(f['end'] - 4)
+            op, xo = (w >> 26, (w >> 1) & 0x3FF) if w is not None else (0, 0)
+            if not (w is None or (op == 18 and not w & 1) or op == 19 and xo == 50
+                    or op == 19 and xo in (16, 528) and not w & 1 and (w >> 21) & 0x14 == 0x14):
+                tails.add(f['end'])
         info[f['start']] = (push, pop, tails)
     unwinders = {s for s, (push, pop, _) in info.items() if pop and not push}
     grew = True
@@ -816,9 +829,24 @@ class FuncGen:
         following a volatile register (r0, r3-r12: the callee may change it), and where r1
         is loaded through another register (a longjmp or task switch: their own rules).
         read32: word at an address. start: the function's first address (the walk stops
-        there: 'entry')."""
-        if read32(a) != 0x4E800020:
+        there: 'entry').
+        ('table', ra, rb) is a word loaded with "lwzx rN,ra,rb" from a table: ra a base that
+        isn't made from r1, rb a word index masked into a small range (rlwinm with the low two
+        bits cleared, at most 16 bits: is_table_index). A saved return address is never fetched
+        that way: it is a handler picked from a table, a computed jump (Animal Crossing's NES
+        CPU, 8003B5F4 ksNesInst_load8_abs: "lwzx r9,r29,r26; mtlr r9; blr" into the memory
+        read handler for the address's 8 KB page, which goes on with bctr to the instruction's
+        operation). A conditional blr ("mtlr r0; bltlr", the same NES core's I/O register
+        reads, 8003BE78) gives only this kind (None for every other)."""
+        w0 = read32(a)
+        cond = (w0 is not None and w0 != 0x4E800020 and w0 >> 26 == 19 and (w0 >> 1) & 0x3FF == 16
+                and not w0 & 1 and (w0 >> 21) & 0x04)   # (bclr with a CR condition, no link, no CTR count)
+        if w0 != 0x4E800020 and not cond:
             return None
+        if cond:
+            # the same walk, as if it were a plain blr; only a table jump is taken from it
+            k = FuncGen.lr_jump_kind(lambda x: 0x4E800020 if x == a else read32(x), start, a, targets, skip)
+            return k if k and k[0] == 'table' else None
         reg = None          # the register LR came from, once its mtlr is found
         adds = []           # addi/ori/addis applied to it after its definition (newest first)
         p = a - 4
@@ -869,9 +897,18 @@ class FuncGen:
             elif op == 31 and xo == 444 and d == (w >> 11) & 31:   # mr rN,rS: from rS
                 reg = d
             elif (op in (32, 33) or op == 31 and xo in (23, 55)) and d == reg or op == 46:
-                # lwz / lwzu / lmw / lwzx / lwzux into it: a word from memory. Through r1, or a
-                # register made from r1 (a big frame's "lwz r11,0(r1); lwz r0,4(r11)"), it is a
-                # stack slot: this function's saved LR, or one it keeps there
+                # lwz / lwzu / lmw / lwzx / lwzux into it: a word from memory
+                if op == 31 and ra != 0:
+                    # lwzx / lwzux rN,ra,rb: a handler table's entry when one of the two is a
+                    # small word index and the other, the table, isn't made from r1 (a stack
+                    # slot is never picked with a masked index)
+                    rb = (w >> 11) & 31
+                    for tbl, idx in ((ra, rb), (rb, ra)):
+                        if (tbl not in (0, 1) and FuncGen.is_table_index(read32, start, p, idx, targets, skip)
+                                and not FuncGen.base_from_r1(read32, start, p, tbl, targets, skip)):
+                            return ('table', tbl, idx)
+                # Through r1, or a register made from r1 (a big frame's "lwz r11,0(r1); lwz
+                # r0,4(r11)"), it is a stack slot: this function's saved LR, or one it keeps there
                 if ra == 1 or FuncGen.base_from_r1(read32, start, p, ra, targets, skip):
                     return None
                 return ('load', ra, simm if op != 31 else None)
@@ -919,9 +956,60 @@ class FuncGen:
                     return FuncGen.base_from_r1(read32, start, q, ra, targets, skip)
                 if op == 31 and xo == 444 and (w >> 21) & 31 == (w >> 11) & 31:   # mr rB,rS
                     return FuncGen.base_from_r1(read32, start, q, (w >> 21) & 31, targets, skip)
+                if op in (24, 25):   # ori / oris rB,rS,imm: "lis; ori", a constant address
+                    return FuncGen.base_from_r1(read32, start, q, (w >> 21) & 31, targets, skip)
                 return True   # (made some other way: not followed)
             q -= 4
         return base == 1
+
+    @staticmethod
+    def last_write(read32, start, p, reg, targets=(), skip=()):
+        """(address, word) of the instruction that last set register reg in the straight run
+        before p, or None: not set there (the function's start reached), or the run can't be
+        followed (another way in, a word in skip, a jump or a call before the write)."""
+        q = p - 4
+        while q >= start:
+            if q + 4 in targets or q in skip:
+                return None
+            w = read32(q)
+            if w is None:
+                return None
+            op, xo = w >> 26, (w >> 1) & 0x3FF
+            if (op == 18 or op == 16 and w & 1 or (op == 19 and xo in (16, 528, 50)
+                                                   and (w & 1 or xo == 50 or (w >> 21) & 0x14 == 0x14))):
+                return None   # (b / bl, bcl, an unconditional blr / bctr, a call through one, rfi)
+            if FuncGen.gpr_written(w, reg):
+                return q, w
+            q -= 4
+        return None
+
+    @staticmethod
+    def is_table_index(read32, start, p, reg, targets=(), skip=()):
+        """True if register reg, as the instruction at p uses it, is a word index into a small
+        table: last set, in the straight run before p, by "rlwinm reg,rS,sh,mb,me" with the low
+        two bits cleared (mb <= me <= 29) and a result below 64 KB: mb >= 16 whatever rS held
+        (Animal Crossing's NES core picks its memory handler with "rlwinm r26,r3,21,27,29",
+        the 8 KB page of the address times 4), or sh <= 8 with rS a byte just loaded (lbz /
+        lbzx: the same core's opcode table, "lbzx r12,r7,r17; rlwinm r7,r12,4,0,27", 16 bytes
+        an opcode). False for anything else, or where the run can't be followed: lr_jump_kind
+        then keeps the load an ordinary 'load'."""
+        lw = FuncGen.last_write(read32, start, p, reg, targets, skip)
+        if lw is None:
+            return False
+        q, w = lw
+        sh, mb, me = (w >> 11) & 31, (w >> 6) & 31, (w >> 1) & 31
+        if w >> 26 != 21 or (w >> 16) & 31 != reg or not mb <= me <= 29:
+            return False   # (not an rlwinm into it that clears the low two bits)
+        if mb >= 16:
+            return True
+        if sh > 8:
+            return False
+        src = FuncGen.last_write(read32, start, q, (w >> 21) & 31, targets, skip)
+        if src is None:
+            return False
+        s = src[1]
+        # lbz / lbzu, lbzx / lbzux into rS: 0..255
+        return (s >> 26 in (34, 35) or s >> 26 == 31 and (s >> 1) & 0x3FF in (87, 119)) and (s >> 21) & 31 == (w >> 21) & 31
 
     def find_lr_jumps(self):
         """{address: (kind, value)} of the blrs in this function that jump instead of
@@ -930,28 +1018,66 @@ class FuncGen:
         its entry copied to 8132FF80, which pops their frame and returns to their caller), or
         to an argument the function was given. Not a word loaded from memory: that can be a
         return address kept off the stack (Batman Begins' profiler hooks, 802C8CF8, pop the
-        caller's LR from a stack of their own and blr to it). Called by gen() once the labels
+        caller's LR from a stack of their own and blr to it), except a handler table's entry
+        picked with a small masked index ('table': Animal Crossing's NES CPU, which jumps to
+        its memory and I/O read handlers that way, plain blr and bltlr). Called by gen() once the labels
         are known (every other way into the code). The blrs an earlier rule takes (stack
         jumps, is_code_jump, task switches: insn) aren't listed."""
         out = {}
-        targets = self.labels | self.local_rets | set(getattr(self.rc, 'hot_entries', ()))
-        # words that aren't the disc's in some builds or at run time: game options, Gecko
-        # inserts, patch sites, linker-filled words of a module
-        skip = set(self.sw) | set(self.ins) | self.ps | {a for a in (getattr(self.rc, 'dyn', None) or {})
-                                                         if self.inside(a)}
+        targets, skip = self.lr_walk_sets()
         for a in range(self.start, self.end, 4):
-            if self.dol.read32(a) != 0x4E800020 or a in skip or a in getattr(self.rc, 'stack_jumps', ()):
+            w = self.dol.read32(a)
+            # a blr without link, plain or conditional (lr_jump_kind takes only a table jump
+            # from a conditional one)
+            if w is None or w >> 26 != 19 or (w >> 1) & 0x3FF != 16 or w & 1:
+                continue
+            if a in skip or a in getattr(self.rc, 'stack_jumps', ()):
                 continue
             if a in (getattr(self, 'switches', None) or {}):
                 continue
             k = self.lr_jump_kind(self.dol.read32, self.start, a, targets, skip)
             if not k or (k[0] == 'const' and self.inside(k[1])):
                 continue   # (a constant inside: a routine of its own, find_local_routines)
-            if k[0] not in ('const', 'entry'):
-                continue
+            if k[0] not in ('const', 'entry', 'table'):
+                continue   # ('load', 'computed': may be a return address kept somewhere else)
             if self.is_code_jump(a, decode(0x4E800020)):
                 continue   # (code just loaded: a fresh stack, GameStackJump)
             out[a] = k
+        return out
+
+    def lr_walk_sets(self):
+        """(targets, skip) for lr_jump_kind in this function: every other way into the code
+        (labels, local routines' return points, hot_entry pieces), and the words that aren't
+        the disc's in some builds or at run time (game options, Gecko inserts, patch sites,
+        linker-filled words of a module)."""
+        targets = self.labels | self.local_rets | set(getattr(self.rc, 'hot_entries', ()))
+        skip = set(self.sw) | set(self.ins) | self.ps | {a for a in (getattr(self.rc, 'dyn', None) or {})
+                                                         if self.inside(a)}
+        return targets, skip
+
+    def find_table_calls(self):
+        """Addresses of the bclrls in this function that call a handler picked from a table
+        (the LR lr_jump_kind would give a blr there is 'table'), when the function can itself
+        return past its caller (find_unwinders with fall_through: rc.unwinders_ft). Animal
+        Crossing's NES main loop (8003ADAC) calls each 6502 instruction's addressing handler
+        from its 16-byte opcode entries ("lbzx r12,r7,r17; rlwinm r7,r12,4,0,27; lwzux
+        r8,r7,r30; mtlr r8; ... blrl"); the handler never returns there: it goes on to the
+        operation, back to the loop's top (8003ADA4) and, at the end of the frame, through the
+        shared epilogue to the emulator's caller. A host call that comes back with another LR
+        has done that: insn then returns too (as after a bctrl, or a call to an unwinder)."""
+        if self.start not in getattr(self.rc, 'unwinders_ft', ()):
+            return set()
+        targets, skip = self.lr_walk_sets()
+        out = set()
+        for a in range(self.start, self.end, 4):
+            w = self.dol.read32(a)
+            if w is None or w >> 26 != 19 or (w >> 1) & 0x3FF != 16 or not w & 1 or a in skip:
+                continue
+            # the same walk as for a plain blr there
+            rd = (lambda x, a=a: 0x4E800020 if x == a else self.dol.read32(x))
+            k = self.lr_jump_kind(rd, self.start, a, targets, skip)
+            if k and k[0] == 'table':
+                out.add(a)
         return out
 
     @staticmethod
@@ -1265,6 +1391,8 @@ class FuncGen:
         # blrs that jump instead of returning (find_lr_jumps; insn: bclr), now that every
         # label (another way into the code) is known
         self.lr_jumps = self.find_lr_jumps()
+        # bclrls through a handler table that may never come back (find_table_calls)
+        self.table_calls = self.find_table_calls()
         # where the function returns to: a hook at a patch site may return for it, and code
         # the game wrote over an instruction this function can't run (ppc_illegal) runs in
         # the interpreter until the function returns (unused, it costs nothing)
@@ -1465,13 +1593,32 @@ class FuncGen:
         if op == 'bclr':
             pre, c = self.cond(i.bo, i.bi)
             if i.lk:
+                if a in getattr(self, 'table_calls', ()):
+                    # a call to a handler from a table in a function that can itself return
+                    # past its caller (find_table_calls: Animal Crossing's NES main loop,
+                    # whose 6502 instruction handlers never come back; they go on to the next
+                    # instruction and, at the end of the frame, to the epilogue). A callee
+                    # that comes back with another LR finished that way: return too, as after
+                    # a bctrl and a call to an unwinder (FuncGen.call)
+                    e(f'{pre}if ({c}) {{ uint32_t t_ = ctx.lr; ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT(t_); '
+                      f'if (ctx.lr != {self.pc(nxt)}) [[unlikely]] return; }}')
+                    return False
                 e(f'{pre}if ({c}) {{ uint32_t t_ = ctx.lr; ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT(t_); }}')
                 return False
             if a in getattr(self, 'lr_jumps', ()):
                 # LR isn't this function's return address here (find_lr_jumps): the code goes
                 # on there, as the CPU would, until it comes back to the address this function
                 # returns to (runtime/cpu/cpu.cpp ppc_lr_jump); then this returns too
-                kind, v = self.lr_jumps[a]
+                kind, v = self.lr_jumps[a][:2]
+                if kind == 'table':
+                    # a handler from a table (lr_jump_kind 'table'), maybe on a condition
+                    # (bltlr): the same jump when the condition holds, else the next instruction
+                    what = f'table r{v} + r{self.lr_jumps[a][2]}'
+                    if c != 'true':
+                        e(f'{pre}if ({c}) {{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
+                        return False
+                    e(f'{pre}{{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
+                    return True
                 what = f'{h(v)}' if kind == 'const' else f'r{v} as entered'
                 e(f'{{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
                 return True
@@ -2261,6 +2408,10 @@ class Release:
         # functions that can return past their caller (find_unwinders), but not the ones the
         # runtime overrides (their LR afterwards is the runtime's business: OSLoadContext)
         self.unwinders = find_unwinders(self.dol, self.funcs) - set(self.overrides)
+        # the same, counting a function that runs into the next one: a bclrl through a handler
+        # table in one of these returns too when its callee comes back with another LR
+        # (FuncGen.find_table_calls)
+        self.unwinders_ft = find_unwinders(self.dol, self.funcs, fall_through=True) - set(self.overrides)
         # Optional: the linked HOME menu module (see tools/rso.py), appended as an extra
         # text section; the runtime only uses it after checking the code in memory.
         self.rso, self.rso_funcs = None, []
