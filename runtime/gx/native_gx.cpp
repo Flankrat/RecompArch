@@ -1704,6 +1704,7 @@ struct
     int32_t dirty = 0, saveCtx = 0, inList = 0, size = 0;   // __GXData's fields (dirtyState, dlSaveContext, inDispList), its size
     uint32_t setDirty = 0, flush = 0;   // the first call: __GXSetDirtyState (when dirty) or GXFlush (always)
     uint32_t saveAux = 0, setCpu = 0;   // __GXSaveCPUFifoAux, GXSetCPUFifo
+    bool mmuSaidOk = false, mmuSaidNo = false;   // (a paging game's outcome logged: EndDlDirect)
 } s_endDl;
 
 void ScanEndDisplayList(uint32_t f)
@@ -1776,6 +1777,57 @@ uint32_t CallGx(PPCContext& ctx, uint8_t* base, uint32_t fn, uint32_t a = 0)
     ctx.lr = lr;
     return (uint32_t)ctx.r[3];
 }
+
+// Whether every byte of [a, a+n) is reached without the MMU (Direct), checked page by page (4 KB,
+// the smallest unit a translation covers); false for a range that wraps the address space
+bool DirectRange(uint32_t a, uint32_t n)
+{
+    if (n == 0) return true;
+    const uint32_t last = a + (n - 1);
+    if (last < a) return false;
+    for (uint32_t p = a & ~0xFFFu;; p += 0x1000)
+    {
+        if (!Direct(std::max(p, a))) return false;
+        if (p == (last & ~0xFFFu)) return true;
+    }
+}
+
+// A paging game (Clone Wars, Rogue Leader, Rebel Strike, TimeSplitters: Future Perfect; g_mmuGame):
+// whether every address GXEndDisplayList's native touches itself is one the game's generated
+// code reaches without translating it (Direct: ppc_mmu_ea passes the BAT areas straight
+// through), so no access of the native's can page-fault and no page fault in the game's functions
+// it calls in between (their DSIs run the game's pager, which can map a page out) can move what it
+// reads or writes. Translated addresses (the page table, or a BAT outside those areas) are not
+// taken here: the native checks before its first call and can't go back to the game's code after
+// it, so a page that went out meanwhile would have to fault in the native. Those run the game's
+// own function, whose own accesses fault where its code makes them. Checked: the small-data words
+// (__piReg, OldCPUFifo, the __GXData pointer: r13/r2 never change), __GXData's fields and the
+// copy's destination (a const pointer in the SDK: GXInit's gxData, the same after the calls),
+// DisplayListFifo's count and the copy's source (__savedGXdata), each range page by page.
+bool EndDlDirect(PPCContext& ctx)
+{
+    const uint32_t r13 = (uint32_t)ctx.r[13];
+    const uint32_t gdAt = (uint32_t)ctx.r[s_endDl.gxBase] + s_endDl.gxPtr;
+    if (!DirectRange(r13 + s_endDl.piReg, 4) || !DirectRange(r13 + s_endDl.oldCpu, 4) || !DirectRange(gdAt, 4))
+        return false;
+    const uint32_t gd = Read32(gdAt);   // (reached directly: checked just above)
+    const uint32_t fifo = s_endDl.fifo, size = (uint32_t)s_endDl.size;
+    // __GXData: the copy's destination (which holds the +8 word), its flags (the dirty word, read
+    // only by the builds with the dirty check), and DisplayListFifo's count and __savedGXdata
+    const bool ok = DirectRange(gd, size) && DirectRange(gd + 8, 4) && DirectRange(gd + s_endDl.saveCtx, 1) &&
+                    DirectRange(gd + s_endDl.inList, 1) && (!s_endDl.setDirty || DirectRange(gd + s_endDl.dirty, 4)) &&
+                    DirectRange(fifo + 0x1C, 4) && DirectRange(fifo + 0x24, size);
+    // (said once each way per program, for the log: which one a paging game got)
+    bool& said = ok ? s_endDl.mmuSaidOk : s_endDl.mmuSaidNo;
+    if (!said)
+    {
+        said = true;
+        LOG_INFO("native GX: GXEndDisplayList in a paging game: {} (__GXData {:08x}, DisplayListFifo {:08x})",
+                 ok ? "natively, everything it touches reached directly" : "the game's own this time (an address it touches is translated)",
+                 gd, fifo);
+    }
+    return ok;
+}
 } // namespace
 
 // u32 GXEndDisplayList(void)
@@ -1783,9 +1835,13 @@ PPC_OVERRIDE(GXEndDisplayList)
 {
     if (!s_endDl.scanned) ScanEndDisplayList(GameAddr(GA::GXEndDisplayList));
     const uint32_t r13 = (uint32_t)ctx.r[13];
-    // (only while __piReg holds the PI's base, as GXInit sets it, and __GXData is reached directly)
+    // (only while __piReg holds the PI's base, as GXInit sets it, and __GXData is reached directly;
+    // in a paging game only when everything it touches is reached directly too: EndDlDirect, checked
+    // first so the two reads after it are of addresses known to be direct. A game that doesn't
+    // page skips it: the same checks as before for those)
     const uint32_t gdAt = (uint32_t)ctx.r[s_endDl.gxBase] + s_endDl.gxPtr;
-    if (!s_endDl.ok || g_mmuGame || Read32(r13 + s_endDl.piReg) != 0xCC003000 || !Direct(Read32(gdAt)))
+    if (!s_endDl.ok || (g_mmuGame && !EndDlDirect(ctx)) || Read32(r13 + s_endDl.piReg) != 0xCC003000 ||
+        !Direct(Read32(gdAt)))
     {
         PPC_ORIGINAL(GXEndDisplayList);
         return;
