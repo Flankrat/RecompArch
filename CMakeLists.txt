@@ -768,6 +768,10 @@ list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 # those files only
 file(GLOB_RECURSE DSP_LLE_SOURCES CONFIGURE_DEPENDS runtime/audio/dsp_lle/*.cpp)
 set_source_files_properties(${DSP_LLE_SOURCES} PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle)
+# The AX HLE (Dolphin's, runtime/audio/ax*.cpp) uses the DSP core's sample accelerator
+# (Core/DSP/DSPAccelerator.h), whose includes are rooted there too
+set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/audio/ax.cpp ${CMAKE_SOURCE_DIR}/runtime/audio/ax_gc.cpp
+    PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/runtime/audio/dsp_lle)
 # The game's renderers (gx/gfx.h's backends), all in the one program and chosen when the game
 # starts (Display > GameCube / Wii > Backend, as Dolphin's; Auto takes the first one this
 # computer can use): Windows and Linux Direct3D 11 (Linux: on dxvk-native), Vulkan and

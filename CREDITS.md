@@ -22,9 +22,8 @@ and licence header instead.
 
   | RecompArch | From Dolphin (`Source/Core/...`) | How |
   |---|---|---|
-  | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_voice.h` | `Core/HW/DSPHLE/UCodes/AX.cpp`, `AXWii.cpp`, `AXVoice.h`, `AXStructs.h`, `Core/DSP/DSPAccelerator.cpp` | ported (AX audio HLE, Wii and GameCube); the port is mostly yunophilia's (BlackKnightRecomp), so these files are GPL-2.0-only until they are ported again from Dolphin |
+  | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_ucode.h`, `ax_voice.h`, `ax_structs.h` | `Core/HW/DSPHLE/UCodes/AXWii.cpp`, `AX.cpp`, `AX.h` + `AXWii.h`, `AXVoice.h`, `AXStructs.h` (commit 44f6a70) | ported (AX audio HLE, Wii and GameCube), kept close to Dolphin's text; the sample accelerator is Dolphin's `Core/DSP/DSPAccelerator.cpp` in `runtime/audio/dsp_lle`, and the resampling table its free `dsp_coef.bin` (`dsp_lle/dsp_roms.inc`); `ax_hle_compat.h` supplies the parts of Dolphin's framework they use. Each file lists its changes |
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
-  | `runtime/audio/dsp_coef.cpp` | `docs/DSP/free_dsp_rom/generate_coefs.py` | the same formula; makes Dolphin's free DSP ROM resampling table bit for bit |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |
   | `runtime/save_export.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp` (`ImportFile`, `Format`), `Core/HW/EXI/EXI_DeviceMemoryCard.cpp`, `Core/Config/MainSettings.cpp` (card paths), `Common/NandPaths.cpp` (`GetTitleDataPath`) | follows: writes Dolphin's own files (GCI folder, its default 2043-block `MemoryCardA.<region>.raw`, NAND title folders) the way Dolphin lays them out |
   | `runtime/hw/dsp.cpp` | `Core/HW/DSPHLE/MailHandler.cpp`, `DSPHLE.cpp` | follows: mailbox and control-register behaviour |
