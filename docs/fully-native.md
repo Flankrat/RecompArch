@@ -138,6 +138,17 @@ commands or writes a register (`EFB_FlushPokes`: gx_fifo.cpp Gather, hw/mmio.cpp
 copy sent after the pokes still finds them, as Dolphin merges its queued pokes and draws them
 before the next use of the EFB (VideoCommon AsyncRequests, FramebufferManager::PokeEFB). Games
 that poke from their own code (no SDK call) still go through the dispatch, but get the batching.
+Where the time goes there (Dec 15 2026, sampled with the toolbox's `perf/thread_sample.py`): the
+"Licensed by Nintendo" screen (fn_80135DD4, ~3.5 s) already runs at 60 fps, its game thread ~73%
+idle. The 13-15 fps screen after it is Universal Interactive's logo (fn_800688D8, 0x50000 time
+units, ~5.9 s): every frame it reads `universallogo`'s 640x480 paletted picture from the disc
+again and scales it to 512 x 448 bilinearly in the game's own code (floats per channel, six
+`__cvt_fp2unsigned` calls a pixel) before poking each pixel. That code is ~70% of the game
+thread; the pokes (natives, staging, batches) ~3%; the GX thread ~4 ms a frame. The picture is
+the same every frame and the screen lasts a fixed time, so only the frame rate shows it (an
+estimate, not measured: ~340 guest instructions a pixel, 78 million a frame, would be a few
+frames a second on a GameCube too). `RECOMP_EFB_TIMING=1` logs the pokes'
+own cost once a second (gx/renderer.cpp).
 
 `DVDCheckDisk` (`runtime/hw/native_dvd.cpp`, 15 games): the drive's state the SDK way, and for
 the states where it looks at the lid, the DI cover register straight from the runtime's drive

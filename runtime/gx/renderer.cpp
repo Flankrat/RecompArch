@@ -361,6 +361,7 @@ static void StereoParams(int eye, bool perspective, float& offset, float& conver
 static GfxShader* s_quadVS = nullptr;
 static GfxShader* s_clearPS = nullptr;
 static void ApplyEfbPokes();   // the CPU's EFB pokes into the EFB (below, by EFB_Write32)
+static void EfbTimingLog();    // (RECOMP_EFB_TIMING, below)
 void EFB_Write32(uint32_t ea, uint32_t v);
 static void EfbPokeLocked(uint32_t ea, uint32_t v);   // (a poke from the GX thread: its test aid)
 static GfxShader* s_copyPS = nullptr;
@@ -4674,6 +4675,7 @@ static bool PeekReadback(int slot)
 static void EFBPeek_FrameEnd()
 {
     ApplyEfbPokes();   // (the frame's pokes are in the EFB its peeks read)
+    EfbTimingLog();    // (RECOMP_EFB_TIMING: about once a second)
     if (s_peekIdleFrames.fetch_add(1) > 120) return;   // the game is not peeking: no cost
     if (!s_peekStage[0][0])
         for (int i = 0; i < 2; i++)
@@ -4726,6 +4728,7 @@ struct PokeBuffer
     std::vector<uint32_t> depth;    // rgb: the 24-bit depth (high byte first), a: 255 where poked
     bool any = false;
     bool anyColor = false, anyDepth = false;   // (which of the two textures ApplyEfbPokes needs)
+    uint32_t minY = EFB_H, maxY = 0;           // the rows poked (Clear wipes only those)
     void Init()
     {
         if (color.empty())
@@ -4735,11 +4738,18 @@ struct PokeBuffer
             depth.assign(EFB_W * EFB_H, 0);
         }
     }
+    // Back to no pokes: the masks of the rows poked zeroed (a clean buffer costs nothing; a
+    // whole one is 2.7 MB of stores). The colours stay: only where the mask is set are they read
     void Clear()
     {
-        std::fill(colorSet.begin(), colorSet.end(), 0);
-        std::fill(depth.begin(), depth.end(), 0);
+        if (any && minY <= maxY)
+        {
+            std::fill(colorSet.begin() + (size_t)minY * EFB_W * 4, colorSet.begin() + (size_t)(maxY + 1) * EFB_W * 4, 0);
+            std::fill(depth.begin() + (size_t)minY * EFB_W, depth.begin() + (size_t)(maxY + 1) * EFB_W, 0);
+        }
         any = anyColor = anyDepth = false;
+        minY = EFB_H;
+        maxY = 0;
     }
 };
 }
@@ -4756,6 +4766,8 @@ static void PokeInto(PokeBuffer& b, uint32_t ea, uint32_t v, uint32_t fmt)
     if (x >= EFB_W || y >= EFB_H) return;
     if (ea & 0x00800000) return;   // Z + colour at once: unimplemented in Dolphin too (logged there)
     size_t i = (size_t)y * EFB_W + x;
+    b.minY = std::min(b.minY, y);   // (the rows Clear has to wipe)
+    b.maxY = std::max(b.maxY, y);
     if (ea & 0x00400000)
     {
         uint32_t z = v & 0xFFFFFF;
@@ -4797,10 +4809,34 @@ std::atomic<std::thread::id> s_pokeThread{};   // the thread that stages (the ga
 }
 std::atomic<uint32_t> g_efbPokeStaged{ 0 };   // pokes in s_pokeStage (hw.h EFB_FlushPokes checks it inline)
 
+// RECOMP_EFB_TIMING: what the CPU's EFB pokes cost, logged about once a second by the GX thread
+// (EfbTimingLog, at the end of each frame) while there are pokes: the game thread's batches
+// (EFB_FlushPokesNow: pokes, the time in it, of which waiting for the lock), the GX thread's
+// applies (ApplyEfbPokes: count, time, of which in the lock, rows wiped). Off: one predicted
+// branch per batch and per apply. The game's own time for its poke calls is not in it (a
+// clock read per poke would cost more than the poke): thread_sample.py in the toolbox
+// (perf/) shows that one.
+namespace
+{
+namespace efbtiming
+{
+const bool on = [] {
+    const char* e = getenv("RECOMP_EFB_TIMING");
+    return e && *e && *e != '0';
+}();
+using Clock = std::chrono::steady_clock;
+std::atomic<uint64_t> flushes{ 0 }, pokes{ 0 }, flushNs{ 0 }, flushLockNs{ 0 };   // (game thread)
+uint64_t applies = 0, applyNs = 0, applyLockNs = 0, rowsWiped = 0;                 // (GX thread's own)
+Clock::time_point last = Clock::now();
+uint64_t Ns(Clock::time_point a, Clock::time_point b) { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count(); }
+}   // namespace efbtiming
+}
+
 void EFB_FlushPokesNow()
 {
     const uint32_t n = g_efbPokeStaged.load(std::memory_order_relaxed);
     if (!n || s_pokeThread.load(std::memory_order_relaxed) != std::this_thread::get_id()) return;
+    const auto t0 = efbtiming::on ? efbtiming::Clock::now() : efbtiming::Clock::time_point{};
     g_efbPokeStaged.store(0, std::memory_order_relaxed);
     gxstats::Count(GxCount::EfbPokes, n);
     // (the pixel format once per batch: the GX thread's register, read on the game thread as
@@ -4808,11 +4844,38 @@ void EFB_FlushPokesNow()
     const uint32_t fmt = PixelFormat();
     {
         std::lock_guard lk(s_pokeMutex);
+        const auto t1 = efbtiming::on ? efbtiming::Clock::now() : efbtiming::Clock::time_point{};
         PokeBuffer& b = s_pokes[0];
         b.Init();
         for (uint32_t i = 0; i < n; i++) PokeInto(b, s_pokeStage[i].ea, s_pokeStage[i].v, fmt);
+        if (efbtiming::on) efbtiming::flushLockNs.fetch_add(efbtiming::Ns(t0, t1), std::memory_order_relaxed);
     }
     s_pokesPending.store(true, std::memory_order_release);
+    if (efbtiming::on)
+    {
+        efbtiming::flushes.fetch_add(1, std::memory_order_relaxed);
+        efbtiming::pokes.fetch_add(n, std::memory_order_relaxed);
+        efbtiming::flushNs.fetch_add(efbtiming::Ns(t0, efbtiming::Clock::now()), std::memory_order_relaxed);
+    }
+}
+
+// GX thread, at the end of a frame: the RECOMP_EFB_TIMING line, about once a second while the
+// game pokes (per second of real time: the batches' and applies' counts and milliseconds)
+static void EfbTimingLog()
+{
+    using namespace efbtiming;
+    if (!on) return;
+    const auto now = Clock::now();
+    const double secs = std::chrono::duration<double>(now - last).count();
+    if (secs < 1.0) return;
+    last = now;
+    const uint64_t f = flushes.exchange(0), p = pokes.exchange(0), fns = flushNs.exchange(0), flns = flushLockNs.exchange(0);
+    if (p || applies)
+        LOG_INFO("EFB timing per s: pokes {:.0f} in {:.0f} batches, game thread {:.2f} ms (lock wait {:.2f}) | "
+                 "applies {:.0f}, GX thread {:.2f} ms (in the lock {:.2f}), rows wiped {:.0f}",
+                 p / secs, f / secs, fns / 1e6 / secs, flns / 1e6 / secs, applies / secs, applyNs / 1e6 / secs,
+                 applyLockNs / 1e6 / secs, rowsWiped / secs);
+    applies = applyNs = applyLockNs = rowsWiped = 0;
 }
 
 // Game thread (MMIO, the native GXPokeARGB / GXPokeZ, and locked-cache DMA into the EFB)
@@ -4842,14 +4905,34 @@ static void EfbPokeLocked(uint32_t ea, uint32_t v)
 static void ApplyEfbPokes()
 {
     if (!s_pokesPending.load(std::memory_order_acquire)) return;
+    const auto t0 = efbtiming::on ? efbtiming::Clock::now() : efbtiming::Clock::time_point{};
     {
+        // (only the swap in the lock: the buffer the game thread gets back was wiped when it was
+        // last drawn, below, outside the lock. Wiping it in here, 2.7 MB of stores, kept the game
+        // thread's flushes waiting: 4x4 Evolution 2 pokes 229,376 a frame, 56 batches)
         std::lock_guard lk(s_pokeMutex);
         std::swap(s_pokes[0], s_pokes[1]);
         s_pokes[0].Init();
-        s_pokes[0].Clear();
         s_pokesPending = false;
     }
     PokeBuffer& b = s_pokes[1];
+    // (the GX thread's own buffer from here on: wiped once drawn, on every way out)
+    struct WipeAfter
+    {
+        PokeBuffer& b;
+        std::chrono::steady_clock::time_point t0;
+        ~WipeAfter()
+        {
+            if (efbtiming::on)
+            {
+                efbtiming::applies++;
+                if (b.any && b.minY <= b.maxY) efbtiming::rowsWiped += b.maxY - b.minY + 1;
+            }
+            b.Clear();
+            if (efbtiming::on) efbtiming::applyNs += efbtiming::Ns(t0, efbtiming::Clock::now());
+        }
+    } wipe{ b, t0 };
+    if (efbtiming::on) efbtiming::applyLockNs += efbtiming::Ns(t0, efbtiming::Clock::now());
     if (!b.any) return;
     if (!s_pokeColorPS)
     {
