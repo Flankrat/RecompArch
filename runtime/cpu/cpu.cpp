@@ -1565,7 +1565,19 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
         {
             if (PPCFunc h = HotCode_FindLoaded(base, addr, g_config.fullyNative))
             {
+                const uint32_t ret = ctx.lr, sp = ctx.r[1];   // (the call's return address and stack)
                 h(ctx, base);
+                // The piece ended with a blr to somewhere that isn't its return address while its
+                // stack frame is still there (r1 below where it was called): a jump through lr, not
+                // a return or a longjmp-like jump (those leave r1 at or above sp). A Wii apploader's
+                // init/main/close end with mtlr 0x8132FF80; blr into a stub its entry copied there,
+                // which pops the frame and returns to the caller (Metroid Prime Trilogy's launcher).
+                // The CPU goes on at lr, as the interpreter did before the piece existed: run from
+                // there until the code comes back to ret. Without this the recompiled caller took
+                // the wrong lr for a longjmp and unwound out of __OSBootDolSimple, and the menu went
+                // on with the apploader's data over its heap (crash in a destructor at 16801983).
+                if (ctx.lr != ret && ctx.r[1] < sp) [[unlikely]]
+                    Interp_RunRest(ctx, base, ctx.lr, ret);
                 return;
             }
         }
