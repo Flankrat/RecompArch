@@ -549,7 +549,13 @@ library and the PC mixes. The native sound layer does that, sound engine by soun
    copy, the sound program's requests). The `hw DSP` and `hw AI` lines are then the sound
    layer's own use of the hardware, and `dspregs` / `airegs` list it by register. A little
    is left outside the handlers too: the OS's interrupt-mask code (unnamed, at 80347454 in
-   Melee) reading the control register when the game masks and unmasks interrupts.
+   Melee) reading the control register when the game masks and unmasks interrupts. Only an
+   interrupt (external or decrementer) counts as a handler here, not a page fault: Rogue
+   Leader's and Rebel Strike's DSI handlers (Rogue Leader's 80008554) page their ARAM virtual
+   memory with a synchronous ARAM copy (8000801C writes a page out, 8000821C reads one in),
+   the DSP interrupt masked in the PI meanwhile, reading the control register's ARAM bit
+   before and acknowledging it after; some 225 times a second in Rogue Leader. That is ARAM
+   work, on the `lowered DSP` line with the same pager's calls outside the fault handler.
 5. **Interrupts natively** (done, `audio/native_irq.cpp`): the OS's external interrupt
    dispatcher (`__OSDispatchInterrupt`) runs in the runtime: which interrupt came is read from
    the runtime's own hardware state (PI, DSP, AI, EXI, MEM), the game's priority table (checked

@@ -18,6 +18,10 @@ struct GuestThread
     uint32_t irqContext[8] = {};
     jmp_buf* irqJmp[8] = {};
     uint32_t irqVecRet[8] = {};  // a game's own vector: the address its rfi returns to (else 0)
+    // each level's exception number (EXC_*): only EXC_EXTERNAL and EXC_DECREMENTER are interrupts;
+    // a DSI or ISI is a page fault (a game's own pager, Rogue Leader's and Rebel Strike's ARAM
+    // virtual memory), a program exception the floating-point one (hw/mmio.cpp InIrq)
+    uint8_t irqExc[8] = {};
     bool dead = false;
     char name[32] = {};
     // Threads_RunNs: the host CPU time this thread has run (runNs, up to runSince while it

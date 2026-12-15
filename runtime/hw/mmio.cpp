@@ -79,8 +79,20 @@ static Block Classify(uint32_t ea, uint32_t& off)
 }
 
 // (the game's interrupt handlers running: the DSP control register's accesses then are the
-// interrupt's decoding and acknowledgement, which native_report.txt counts apart)
-static bool InIrq() { return g_curThread && g_curThread->irqDepth > 0; }
+// interrupt's decoding and acknowledgement, which native_report.txt counts apart). Only an
+// interrupt (external or decrementer) at the innermost exception level: a page fault's handler
+// is no interrupt delivery. Rogue Leader's and Rebel Strike's DSI handlers page their ARAM
+// virtual memory in and out with a synchronous ARAM copy, the DSP interrupt off in the PI mask
+// meanwhile, and read the control register's ARAM bit and acknowledge it themselves (Rogue
+// Leader's 8000801C and 8000821C, from its DSI handler 80008554): that is ARAM work, counted
+// with the game's other DSP block accesses, not as the interrupts' ("irq DSP")
+static bool InIrq()
+{
+    const GuestThread* t = g_curThread;
+    if (!t || t->irqDepth <= 0) return false;
+    const uint8_t exc = t->irqExc[t->irqDepth - 1];
+    return exc == EXC_EXTERNAL || exc == EXC_DECREMENTER;
+}
 
 // RECOMP_TRACE_DSPREG=<hex offset> (test aid): logs each distinct pair of recompiled callers
 // that reads or writes that DSP block register (e.g. 0a, the control register), with how many

@@ -893,6 +893,7 @@ static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_
     jmp_buf jb;
     t->irqContext[depth] = context;
     t->irqJmp[depth] = &jb;
+    t->irqExc[depth] = (uint8_t)exc;   // (which exception this level is: hw/mmio.cpp InIrq)
     // its rfi back to the interrupted code ends it, whatever lr holds by then (the vector's
     // code and the handlers it calls change lr): Threads_VectorReturn
     t->irqVecRet[depth] = Cpu_CodeAddr(vecRet ? vecRet : saved.lr);
@@ -1018,6 +1019,7 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t
     t->irqContext[depth] = context;
     t->irqJmp[depth] = &jb;
     t->irqVecRet[depth] = 0;   // (the OS's handler returns through OSLoadContext)
+    t->irqExc[depth] = (uint8_t)exc;   // (which exception this level is: hw/mmio.cpp InIrq)
     if (setjmp(jb) == 0)
     {
         ctx.srr0 = resume;
