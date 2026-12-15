@@ -165,6 +165,22 @@ def find_dsy(args):
         return None
 
 
+def analysis_dir(gid, local=False, recipe_dir=None, work=None):
+    """Where this tool's analysis of main.dol goes (functions.json): a trial run's (--recipe-dir)
+    in that recipe folder's analysis/; an experimental game's (--local, first) next to its build's own
+    files but in a folder of its own, games/<folder>/build/out/<ID>/new_game/. Not the build's
+    out/<ID>/functions.json: the build analyses with function starts of its own (the addresses
+    the program ran interpreted, analysis_starts.json), and this analysis, made without them,
+    replaced it whenever the recipe was made again (4x4 Evolution 2's switch cases stayed
+    interpreted, Dec 14 2026; tools/build_generated.py analysis_current now notices that too).
+    None: out/<ID>/ of the repo (a recipe made for the repo, the build's analysis then)."""
+    if local:
+        return os.path.join(work or WORK, 'out', gid, 'new_game')
+    if recipe_dir:
+        return os.path.join(recipe_dir, 'analysis')
+    return None
+
+
 def analyse(data, gid, sel, dsy, out=None):
     """out/<id>/functions.json with the signature names (or in out, for a trial run with
     --recipe-dir: the build's own analysis of a game with a recipe is left alone)."""
@@ -327,10 +343,8 @@ def make_recipe(args):
         if os.path.isdir(os.path.join(data, 'files')) else []
     sel = f'files/{sels[0]}' if len(sels) == 1 else None
 
-    # (an experimental game's analysis goes with its build's own files, games/<folder>/build/out/)
     dol, funcs = analyse(data, gid, os.path.join(data, *sel.split('/')) if sel else None, find_dsy(args),
-                         os.path.join(WORK, 'out', gid) if local
-                         else os.path.join(rdir, 'analysis') if '--recipe-dir' in args else None)
+                         analysis_dir(gid, local, rdir if '--recipe-dir' in args else None))
 
     import sdk_find
     refs = sdk_find.load_references([short])

@@ -465,6 +465,9 @@ extern "C" PPCFunc g_ppcDiffCheck;
 //   ppc_patch_site: a patch site (tools/recomp.py): the instruction at addr was patched; runs
 //     it in the interpreter (ret: the lr the function was called with). True: the function
 //     returned there (the recompiled one returns too)
+//   ppc_lr_jump: a blr whose LR isn't the function's return address (tools/recomp.py
+//     find_lr_jumps): goes on at LR until the code comes back to ret, the function's own
+//     return address (the recompiled function returns then)
 #define PPC_HOST_FUNCS(X) \
     X(bool, Gecko_HookOn, (uint32_t key), (key)) \
     X(PPCFunc, ppc_lookup, (uint32_t addr), (addr)) \
@@ -494,7 +497,8 @@ extern "C" PPCFunc g_ppcDiffCheck;
     X(void, ppc_icbi, (uint8_t* base, uint32_t ea), (base, ea)) \
     X(bool, ppc_patch_site, (PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret), (ctx, base, addr, ret)) \
     X(uint32_t, ppc_mmu_translate, (PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t write), (ctx, base, ea, write)) \
-    X(void, ppc_tlbie, (PPCContext& ctx), (ctx))
+    X(void, ppc_tlbie, (PPCContext& ctx), (ctx)) \
+    X(void, ppc_lr_jump, (PPCContext& ctx, uint8_t* base, uint32_t ret), (ctx, base, ret))
 
 // The hardware register blocks the game's own code reaches directly (tools/recomp.py
 // hw_target: "lis rX,0xCC00 ... lwz rD,0x3004(rX)"), in hw/mmio.cpp's Block order, and their
@@ -514,7 +518,7 @@ struct PPCHwAccess
 // What the program hands the game's library (PPC_GAME_DLL) when it loads it: its functions,
 // the C library's rounding functions (so the library rounds exactly as the program does), and
 // the runtime's overrides of game functions by name ("ovr_OSReport", runtime/game_addrs.h).
-#define PPC_HOST_API_VERSION 5   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged); 5: hw_ (lowered register accesses)
+#define PPC_HOST_API_VERSION 6   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged); 5: hw_ (lowered register accesses); 6: ppc_lr_jump
 struct PPCHostApi
 {
     uint32_t version, size;          // PPC_HOST_API_VERSION, sizeof(PPCHostApi)
