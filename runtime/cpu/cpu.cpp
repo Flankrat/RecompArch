@@ -52,6 +52,15 @@ static std::vector<PPCFunc> s_virtTable;
 static std::vector<PPCFunc> s_rsoTable;
 static uint32_t s_rsoBegin = 0, s_rsoEnd = 0;   // empty unless the release's module is recompiled
 static int s_rsoState = 0;   // 0 unchecked, 1 verified, <0 mismatch (re-check countdown)
+// The name Cpu_ModuleAt gives that module (its build files are out/<ID>/rso_*: tools/modules.py
+// write_module), and tools/hot_entry.py --module takes for it (RSO_MODULE)
+static constexpr const char* kRsoModule = "rso";
+
+// Moves on each time what is known about the modules in memory may have changed (which module is
+// linked where, whether its code is the recompiled one): cpu.h Cpu_ModuleGeneration. (Here, above
+// RsoVerified, which moves it on too.)
+static uint32_t s_modGen = 0;
+uint32_t Cpu_ModuleGeneration() { return s_modGen; }
 
 static bool RsoVerified()
 {
@@ -63,6 +72,7 @@ static bool RsoVerified()
     if (h == Region_Code().rsoTextHash)
     {
         s_rsoState = 1;
+        s_modGen++;   // (Cpu_ModuleAt reports it from now on: what HotCode_Escape learned before is stale)
         LOG_INFO("linked module at {:08x} matches the recompiled image", s_rsoBegin);
         return true;
     }
@@ -86,10 +96,6 @@ struct SwapModule
 static std::vector<SwapModule> s_mods;
 static uint32_t s_modsLo = 0, s_modsHi = 0;   // the range all of them cover
 static uint64_t s_modsListSig = 0;            // the module list when the states were worked out
-// Moves on each time what is known about the modules in memory may have changed (which module is
-// linked where, whether its code is the recompiled one): cpu.h Cpu_ModuleGeneration
-static uint32_t s_modGen = 0;
-uint32_t Cpu_ModuleGeneration() { return s_modGen; }
 
 // The OS's list of linked modules (head at 0x800030C8): their headers and ids
 static uint64_t LinkedModulesSignature()
@@ -1103,6 +1109,16 @@ bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn)
 
 bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at)
 {
+    // the release's one module recompiled at its link address (Black Knight's HOME menu .rso,
+    // Zero Gravity's _MAIN.REL, Super Paper Mario's rel.bin: s_rsoTable), once its code in memory
+    // is the recompiled image; first, as in ppc_lookup (a code mod's version of it, below, only
+    // where it isn't). Its pieces are made from the release's own analysis (hot_entry.py RSO_MODULE).
+    if (addr >= s_rsoBegin && addr < s_rsoEnd && RsoVerified())
+    {
+        *name = kRsoModule;
+        *at = addr;   // (it is linked where it was recompiled)
+        return true;
+    }
     if (addr >= s_modsLo && addr < s_modsHi)
     {
         SwapModuleLookup(addr);   // (works out which module is linked there now)
