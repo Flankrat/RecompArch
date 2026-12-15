@@ -245,6 +245,38 @@ def return_point(dol_bytes, a, lr):
     return caller is not None and caller != a
 
 
+def bounds_sha(path):
+    """SHA-1 of the function bounds (start, end) in the functions.json at path: what the stamp
+    functions.dol.sha1 records of the analysis it made. Names and signatures don't count
+    (tools/sigdb.py and translate_names write them into the same file later)."""
+    with open(path) as fp:
+        funcs = json.load(fp)
+    return hashlib.sha1(json.dumps(sorted((f['start'], f['end']) for f in funcs)).encode()).hexdigest()
+
+
+def analysis_stamp(functions_path, want):
+    """The text of functions.dol.sha1 for the analysis just written to functions_path: what it
+    was made from (want: the staged main.dol, the function starts given, the analysis
+    version) and the function bounds it found (bounds_sha)."""
+    return f'{want} bounds{bounds_sha(functions_path)}'
+
+
+def analysis_current(stamp_path, functions_path, want):
+    """Whether functions_path is the analysis the stamp at stamp_path records and that is still
+    what this build wants. The bounds are checked too: another tool that writes functions.json
+    again makes the build analyse again. tools/new_game.py --local (an experimental game's
+    recipe made again, e.g. after a tools/sdk_find.py VERSION bump) analyses the install's
+    main.dol into the same file without the build's function starts: 4x4 Evolution 2's switch
+    cases 801222A0..801222E8 (recomp_discovered.txt) stayed inside their function and were
+    interpreted every session, although each build said they were recompiled now (also Animal
+    Crossing, Mario Kart Wii, NFS Most Wanted, Rogue Squadron III, Dec 14 2026)."""
+    if not (os.path.exists(stamp_path) and os.path.exists(functions_path)):
+        return False
+    with open(stamp_path) as fp:
+        stamp = fp.read().strip()
+    return stamp == analysis_stamp(functions_path, want)
+
+
 def write_if_changed(path, text):
     """Writes text to path unless it is already there (an unchanged file isn't compiled again)."""
     if os.path.exists(path) and open(path, encoding='utf-8').read() == text:
@@ -432,8 +464,7 @@ def main():
         if analyze.VERSION > 1:
             want += f' analysis{analyze.VERSION}'
         stamp_path = r.out('functions.dol.sha1')
-        stamp = open(stamp_path).read().strip() if os.path.exists(stamp_path) else staged['base_sha1']
-        if reanalyze or not os.path.exists(r.out('functions.json')) or stamp != want:
+        if reanalyze or not analysis_current(stamp_path, r.out('functions.json'), want):
             # the disc's symbol table names functions; '-' when the game has none
             sel = r.sel() if r.sel() and os.path.exists(r.sel()) else '-'
             run(os.path.join(TOOLS, 'analyze.py'), r.dol(), sel, r.out('functions.json'),
@@ -444,7 +475,7 @@ def main():
                 json.dump(funcs, open(r.out('functions.json'), 'w'))
                 print(f'{r.game_id}: {n} functions named from symbols (decompilation, symbol maps)')
             with open(stamp_path, 'w') as fp:
-                fp.write(want + '\n')
+                fp.write(analysis_stamp(r.out('functions.json'), want) + '\n')
             analyzed.append(r)
         # a run-time linked module (one slot). Listed in the recipe: linked from the install
         # every build (tools/modules.py; stops the build if it doesn't match the recipe's
