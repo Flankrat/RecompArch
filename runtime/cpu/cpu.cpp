@@ -948,6 +948,47 @@ static bool InRunningProgram(uint32_t addr)
     return false;
 }
 
+// Code the game loaded its own way at addr (not the code of the recompiled program running,
+// main.dol or another of the disc's, and not a linked module's): its piece (hot_code.h
+// HotCode_FindLoaded; the fully native mode waits for one to compile), or null. While main.dol
+// runs, any such code gets a piece; while another recompiled program of the disc is in its
+// place, only the disc's own code the build made pieces of (HotCode_FindLoadedReady: Call of
+// Duty 2's levels run the disc's apploader to start the next level), the rest stays with the
+// interpreter as before; while a program no build matches is, nothing (all interpreted).
+// ready: only a piece that is ready now (GoOnAt)
+static PPCFunc LoadedPieceAt(uint8_t* base, uint32_t addr, bool ready = false)
+{
+    if (s_mainReplaced || InRunningProgram(addr) || InLinkedModule(addr)) return nullptr;
+    if (ready || s_activeImage != 0) return HotCode_FindLoadedReady(base, addr);
+    return HotCode_FindLoaded(base, addr, g_config.fullyNative);
+}
+
+// The CPU going on at `to` (a jump through lr) until the code comes back to ret, the jumping
+// function's return address. A function of the build there runs recompiled, as does loaded code
+// with a piece ready (LoadedPieceAt: the stub a disc's apploader copies to 812FFF80 / 8132FF80
+// that its functions jump to, which flushes the instruction cache over the apploader in a
+// 32768-round loop, then pops their frame and returns to their caller; tools/disc_loader.py
+// builds its piece ahead), lr still its own address as it starts, as the blr leaves it. No piece
+// is asked for here: such a jump also starts a program just loaded (the SDK's Run()), which must
+// stay with the interpreter until the program switch is seen. Anything else, or code that ends
+// somewhere else with this stack frame still there, the interpreter runs until ret. One that
+// unwound past it (a longjmp-like jump) returns, and the callers' lr checks deal with it as with
+// any such jump.
+static void GoOnAt(PPCContext& ctx, uint8_t* base, uint32_t to, uint32_t ret)
+{
+    const uint32_t sp = ctx.r[1];
+    PPCFunc f = ppc_lookup(to);
+    if (!f) f = LoadedPieceAt(base, to, true);
+    if (!f)
+    {
+        Interp_RunRest(ctx, base, to, ret);
+        return;
+    }
+    f(ctx, base);
+    if (ctx.lr != ret && ctx.r[1] <= sp) [[unlikely]]
+        Interp_RunRest(ctx, base, ctx.lr, ret);
+}
+
 // A patch site this build checks already (PPCRegionCode::patchSites): "<address>" for
 // main.dol, "<module> <stand-in address>" for a module
 static bool CompiledPatchSite(const std::string& key)
@@ -1673,25 +1714,23 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
         // code the game loaded its own way into RAM (Rogue Leader's and Rebel Strike's, called
         // through a pointer): the function entered there compiled from its bytes in memory, used
         // while they stay the same (hot_code.h HotCode_FindLoaded)
-        if (!Discovered_InMainCode(addr) && !InLinkedModule(addr) && !Cpu_MainReplaced())
+        if (PPCFunc h = LoadedPieceAt(base, addr))
         {
-            if (PPCFunc h = HotCode_FindLoaded(base, addr, g_config.fullyNative))
-            {
-                const uint32_t ret = ctx.lr, sp = ctx.r[1];   // (the call's return address and stack)
-                h(ctx, base);
-                // The piece ended with a blr to somewhere that isn't its return address while its
-                // stack frame is still there (r1 below where it was called): a jump through lr, not
-                // a return or a longjmp-like jump (those leave r1 at or above sp). A Wii apploader's
-                // init/main/close end with mtlr 0x8132FF80; blr into a stub its entry copied there,
-                // which pops the frame and returns to the caller (Metroid Prime Trilogy's launcher).
-                // The CPU goes on at lr, as the interpreter did before the piece existed: run from
-                // there until the code comes back to ret. Without this the recompiled caller took
-                // the wrong lr for a longjmp and unwound out of __OSBootDolSimple, and the menu went
-                // on with the apploader's data over its heap (crash in a destructor at 16801983).
-                if (ctx.lr != ret && ctx.r[1] < sp) [[unlikely]]
-                    Interp_RunRest(ctx, base, ctx.lr, ret);
-                return;
-            }
+            const uint32_t ret = ctx.lr, sp = ctx.r[1];   // (the call's return address and stack)
+            h(ctx, base);
+            // The piece ended with a blr to somewhere that isn't its return address while its
+            // stack frame is still there (r1 below where it was called): a jump through lr, not
+            // a return or a longjmp-like jump (those leave r1 at or above sp). A Wii apploader's
+            // init/main/close end with mtlr 0x8132FF80; blr into a stub its entry copied there,
+            // which pops the frame and returns to the caller (Metroid Prime Trilogy's launcher).
+            // The CPU goes on at lr, as the interpreter did before the piece existed: run from
+            // there until the code comes back to ret (GoOnAt: the stub's own piece if there is
+            // one). Without this the recompiled caller took the wrong lr for a longjmp and
+            // unwound out of __OSBootDolSimple, and the menu went on with the apploader's data
+            // over its heap (crash in a destructor at 16801983).
+            if (ctx.lr != ret && ctx.r[1] < sp) [[unlikely]]
+                GoOnAt(ctx, base, ctx.lr, ret);
+            return;
         }
         static std::unordered_map<uint32_t, int> seen;
         if (seen[addr]++ == 0)
@@ -2433,28 +2472,17 @@ extern "C" bool ppc_illegal(PPCContext& ctx, uint8_t* base, uint32_t addr, uint3
 }
 
 // A blr that jumps instead of returning (tools/recomp.py FuncGen.find_lr_jumps: LR set to a
-// constant outside the function, or to an argument): the CPU goes on at LR. A function of the
-// build there runs recompiled (LR still its own address as it starts, as the blr leaves it);
-// other code (a stub the game copied into memory: a Wii apploader's init/main/close jump to
-// 8132FF80, which pops their frame and returns to their caller) runs in the interpreter. Either
-// way until the code comes back to ret, the jumping function's return address, as on the
-// console; the recompiled function then returns. A recompiled target that ends somewhere else
-// with this stack frame still there goes on there in the interpreter too (as ppc_call_indirect
-// does for a loaded-code piece); one that unwound past it (a longjmp-like jump) returns, and
-// the callers' lr checks deal with it as with any such jump.
+// constant outside the function, or to an argument): the CPU goes on at LR until the code comes
+// back to ret, the jumping function's return address, as on the console (GoOnAt: a function of
+// the build there, or loaded code with a piece, runs recompiled: a Wii apploader's
+// init/main/close jump to the stub at 8132FF80, which pops their frame and returns to their
+// caller; other code in the interpreter); the recompiled function then returns.
 extern "C" void ppc_lr_jump(PPCContext& ctx, uint8_t* base, uint32_t ret)
 {
-    const uint32_t to = ctx.lr, sp = ctx.r[1];
+    const uint32_t to = ctx.lr;
     static std::unordered_set<uint32_t> seen;
     if (seen.insert(to).second) LOG_INFO("blr as a jump to {:08x} (returns to {:08x})", to, ret);
-    if (PPCFunc f = ppc_lookup(to))
-    {
-        f(ctx, base);
-        if (ctx.lr != ret && ctx.r[1] <= sp) [[unlikely]]
-            Interp_RunRest(ctx, base, ctx.lr, ret);
-        return;
-    }
-    Interp_RunRest(ctx, base, to, ret);
+    GoOnAt(ctx, base, to, ret);
 }
 
 extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb)
