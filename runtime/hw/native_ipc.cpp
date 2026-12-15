@@ -149,6 +149,29 @@ const uint32_t kIpcIrqQ48[][2] = {
     W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020),
 };
 static_assert(std::size(kIpcIrqQ48) == 112);
+
+// Xenoblade Chronicles' IPCInterruptHandler: Brawl's steps and variables at the same words (a
+// 16-entry queue, no reboot request noted when sent), with the acknowledgement's two lis in the
+// other order (words 26-27, as Donkey Kong Country Returns') and the request sent at the end
+// scheduled otherwise (words 83-95: the queue's absolute halves masked at 83, 85, 86, 90). It
+// wasn't named before (sdk_libs.py EXACT now names it), so the IOS link's acknowledgements
+// were the game's own stores to 0xCD000030 (Xenoblade "hw HLW 0 420" in a 47 s boot)
+const uint32_t kIpcIrqX[][2] = {
+    W(0x9421FFF0), W(0x7C0802A6), W(0x90010014), W(0x93E1000C), W(0x7C9F2378), W(0x93C10008), W(0x7C7E1B78), W(0x38600001), B,
+    W(0x70600014), W(0x28000014), W(0x40820010), W(0x7FC3F378), W(0x7FE4FB78), B, W(0x38600001), B, W(0x70600022),
+    W(0x28000022), W(0x40820148), W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040002), B, W(0x3C60CD00),
+    W(0x3C004000), W(0x90030030), M(0x83ED0000), W(0x2C1F0001), W(0x40800010), W(0x3BFF0001), M(0x93ED0000), B,
+    W(0x2C1F0000), W(0x40810104), M(0x800D0000), W(0x2C000000), W(0x41820038), M(0x806D0000), W(0x38000000), W(0x90030004),
+    M(0x806D0000), M(0x900D0000), W(0x3863002C), B, W(0x38600001), B, W(0x546006B6), W(0x38600001), W(0x60040008), B,
+    M(0x3C800000), M(0x38640000), M(0x80840000), W(0x80030004), W(0x7C002040), W(0x4080000C), W(0x7C040050), W(0x48000010),
+    W(0x7C040050), W(0x7C000034), W(0x5400D97E), W(0x2C000000), W(0x40820090), M(0x3C600000), M(0x38630000), W(0x80030008),
+    W(0x5400103A), W(0x7C630214), W(0x80830010), W(0x2C040000), W(0x41820070), W(0x80040028), W(0x2C000000), W(0x41820010),
+    M(0x806D0000), W(0x3803FFFF), M(0x900D0000), W(0x3C848000), W(0x38600000), B, M(0x3CE00000), M(0x806D0000),
+    M(0x38C70000), M(0x80870000), W(0x80A60008), W(0x3803FFFF), W(0x38640001), M(0x90670000), W(0x38850001), W(0x5484073E),
+    W(0x90860008), W(0x38600001), M(0x900D0000), B, W(0x546006B6), W(0x38600001), W(0x60040001), B, W(0x80010014),
+    W(0x83E1000C), W(0x83C10008), W(0x7C0803A6), W(0x38210010), W(0x4E800020),
+};
+static_assert(std::size(kIpcIrqX) == 107);
 #undef W
 #undef M
 #undef B
@@ -224,6 +247,7 @@ PPC_OVERRIDE(IPCInterruptHandler)
         v.irq = on && MatchesN(f, kIpcIrq, std::size(kIpcIrq));
         if (on && !v.irq && MatchesN(f, kIpcIrq1, std::size(kIpcIrq1))) v.irq = 1, v.irqNotesReboot = true;
         if (on && !v.irq && MatchesN(f, kIpcIrqQ48, std::size(kIpcIrqQ48))) v.irq = 1, v.queueSize = 48;
+        if (on && !v.irq && MatchesN(f, kIpcIrqX, std::size(kIpcIrqX))) v.irq = 1;   // (Xenoblade's: Brawl's steps)
         if (v.irq)
         {
             v.replyFn = BlAt(f, 14);
