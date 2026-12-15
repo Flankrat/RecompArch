@@ -26,7 +26,7 @@ when the automatic choice is wrong). Code mods (--mod <folder>, tools/stage.py) 
 main.dol changes, C++ hooks and modded code modules. The game's code library contains the code of the
 releases generated here; --require-all stops unless that is all of them (releases).
 
-SDK function names only matter for tools/xref.py, reports and tools/sdk_find.py (which
+SDK function names only matter for reports and tools/sdk_find.py (which
 compares a new game with the analysed ones); the generated code is the same without them. They come from recipes/<console>/<game>/sdk_names.txt (recorded from a match
 against Dolphin's signature database), or, to rematch, from a totaldb.dsy given with
 --dsy or the RECOMP_TOTALDB environment variable; out/totaldb.dsy (tools/new_game.py downloads it)

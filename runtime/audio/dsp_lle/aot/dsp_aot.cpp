@@ -1,3 +1,4 @@
+// Copyright 2026 Flankrat
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The registry of recompiled DSP programs and the choice of the one that runs (dsp_aot.h).
 #include "aot/dsp_aot.h"

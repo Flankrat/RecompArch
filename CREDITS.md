@@ -22,7 +22,7 @@ and licence header instead.
 
   | RecompArch | From Dolphin (`Source/Core/...`) | How |
   |---|---|---|
-  | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_voice.h` | `Core/HW/DSPHLE/UCodes/AX.cpp`, `AXWii.cpp`, `AXVoice.h`, `AXStructs.h`, `Core/DSP/DSPAccelerator.cpp` | ported (AX audio HLE, Wii and GameCube) |
+  | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_voice.h` | `Core/HW/DSPHLE/UCodes/AX.cpp`, `AXWii.cpp`, `AXVoice.h`, `AXStructs.h`, `Core/DSP/DSPAccelerator.cpp` | ported (AX audio HLE, Wii and GameCube); the port is mostly yunophilia's (BlackKnightRecomp), so these files are GPL-2.0-only until they are ported again from Dolphin |
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
   | `runtime/audio/dsp_coef.cpp` | `docs/DSP/free_dsp_rom/generate_coefs.py` | the same formula; makes Dolphin's free DSP ROM resampling table bit for bit |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |

@@ -1,3 +1,4 @@
+// Copyright 2026 Flankrat
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // What recompiled DSP code in a game's library (tools/dsp_recomp.py --freestanding) gets from

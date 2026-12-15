@@ -1,3 +1,4 @@
+// Copyright 2026 Flankrat
 // SPDX-License-Identifier: GPL-2.0-or-later
 // aot/dll_shim: what the DSP code recompiled into a game's library includes first
 // (tools/dsp_recomp.py --freestanding). The interpreter's instruction handlers

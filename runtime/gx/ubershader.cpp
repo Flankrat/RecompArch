@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
+//
+// Note: this file includes HLSL taken from BlackKnightRecomp's shadergen.cpp (yunophilia,
+// GPL-2.0-only). It stays until the shader generators are re-done (relicense unit C3e).
+//
 // Ubershaders (ubershader.h): shadergen.cpp's vertex and pixel shaders with the GX state read
 // from constants instead of built in, as Dolphin's UberShaderVertex.cpp / UberShaderPixel.cpp
 // do for its own shader generators (VideoCommon/UberShaderCommon.cpp for the shared parts). The

@@ -1,3 +1,4 @@
+// Copyright 2026 Flankrat
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The DSP's code recompiled ahead of time (tools/dsp_recomp.py): part of the experimental fully

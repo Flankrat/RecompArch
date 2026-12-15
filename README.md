@@ -45,8 +45,6 @@ The hub's game list shows each game's status:
 * **Experimental**: a GameCube or Wii disc nobody has tried yet (see below).
 * **In progress**: the Xbox 360 and Xbox games, still being brought up.
 
-`docs/progress.md` has the details for Sonic and the Black Knight, the first game.
-
 **Any other GameCube or Wii game can be tried (experimental).** RecompArch installs any
 GameCube or Wii disc image. A game without a recipe here gets its own folder
 (`games/<its title>/`) and is listed as *experimental*. **Try building it** first works out a

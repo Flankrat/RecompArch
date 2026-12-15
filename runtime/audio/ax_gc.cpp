@@ -1,5 +1,9 @@
 // Copyright 2008 Dolphin Emulator Project
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Contains about 60 lines of yunophilia's port of Dolphin's AX code (the rest is Flankrat's),
+// used here under GPL-2.0-only; to be re-ported from Dolphin (relicense unit C6). Dolphin's
+// original is GPL-2.0-or-later.
 //
 // Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from
 // Dolphin's Source/Core/Core/HW/DSPHLE/UCodes/AX.cpp and AXVoice.h, adapted to

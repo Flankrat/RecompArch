@@ -12,8 +12,6 @@ the keyboard is only read when the window has focus.
 ```
 powershell -ExecutionPolicy Bypass -File tools/tas_run.ps1 -Script tools/tas/x.tas [-Fps60] [-Save base|full] [-Full] [-Scale N]
 powershell -ExecutionPolicy Bypass -File tools/tas_batch.ps1 [-Filter name*]
-python tools/tas/gen_missions.py          # regenerate tools/tas/missions/*.tas
-python tools/tas/compare.py               # 30 vs 60 fps report -> out/tas/report.md
 ```
 
 `tas_run.ps1` copies `out/tasnand/<Save>` to a fresh save folder per run (the player's
