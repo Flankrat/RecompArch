@@ -560,6 +560,7 @@ void Cpu_SetContinuations(const PPCContinuation* list)
 
 static uint32_t BlTarget(uint32_t at, uint32_t w);
 static uint32_t OriginalAt(uint32_t a);
+static bool InRunningProgram(uint32_t addr);
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
 extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
 static void NativeMiss(uint32_t addr, uint32_t lr, bool module);
@@ -591,7 +592,7 @@ static void Cpu_RunFromReturnPoint(PPCContext& ctx, uint8_t* base, uint32_t addr
             ppc_call_indirect(ctx, base, next);   // a function start (a thread's exit routine)
             return;
         }
-        if (!Discovered_InMainCode(next) || !BlTarget(next - 4, OriginalAt(next - 4)))
+        if (!InRunningProgram(next) || !BlTarget(next - 4, OriginalAt(next - 4)))
         {
             Interp_Run(ctx, base, next);   // not a return point of main.dol: as before
             return;
@@ -862,6 +863,19 @@ static void CheckMainReplaced()
 
 // (interpreted, or another recompiled program running)
 bool Cpu_MainReplaced() { return s_mainReplaced || s_activeImage != 0; }
+
+// The address is in the code of the recompiled program in main.dol's place: main.dol's text
+// sections for its own (as before: Discovered_InMainCode), another program's from its file
+// (s_origText, swapped in by CheckMainReplaced). A program no build matches has none: its code
+// is the interpreter's, never a piece compiled from a build (hot_code.h)
+static bool InRunningProgram(uint32_t addr)
+{
+    if (s_mainReplaced) return false;
+    if (s_activeImage == 0) return Discovered_InMainCode(addr);
+    for (auto& [s, d] : s_origText)
+        if (addr >= s && (uint64_t)(addr - s) < d.size()) return true;
+    return false;
+}
 
 // A patch site this build checks already (PPCRegionCode::patchSites): "<address>" for
 // main.dol, "<module> <stand-in address>" for a module
@@ -1525,18 +1539,22 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
             SaveModuleDump(base, addr);
         // a return point main.dol's code reaches by a longjmp-like jump: its continuation
         // and its callers' (Cpu_RunFromReturnPoint)
-        if (Discovered_InMainCode(addr) && Cpu_IsReturnPoint(addr, ctx.lr))
+        if (InRunningProgram(addr) && Cpu_IsReturnPoint(addr, ctx.lr))
         {
             Cpu_RunFromReturnPoint(ctx, base, addr);
             return;
         }
         // main.dol's code entered where the build made no way in (a jump through a register or
         // a function pointer into the middle of a function): that function entered there,
-        // compiled now (hot_code.h; the fully native mode waits for it), noted for the next build
-        if (Discovered_InMainCode(addr))
+        // compiled now (hot_code.h; the fully native mode waits for it), noted for the next build.
+        // The same for another recompiled program in main.dol's place: its own function, from its
+        // own build (hot_code.cpp Program)
+        if (InRunningProgram(addr))
         {
-            static std::unordered_map<uint32_t, PPCFunc> hotSeen;   // (noted once; its piece once found)
-            auto [h, first] = hotSeen.try_emplace(addr, nullptr);
+            // (noted once; its piece once found: per program, g_ppcRelease, as the same address
+            // is another function in another program)
+            static std::unordered_map<uint64_t, PPCFunc> hotSeen;
+            auto [h, first] = hotSeen.try_emplace((uint64_t)g_ppcRelease << 32 | addr, nullptr);
             if (first) Discovered_Note(addr, ctx.lr, DiscoveredKind::Loaded);
             if (!h->second) h->second = HotCode_Find(addr, g_config.fullyNative);
             if (h->second)

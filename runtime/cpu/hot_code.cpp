@@ -165,12 +165,23 @@ bool HotCode_Available()
 
 namespace
 {
-// A piece's name: the release, the module (several take turns at one place, so the module is
-// part of it: Thousand-Year Door's areas), the address
+// The program a piece is made from: the one in main.dol's place now, its analysis and its code
+// (out/<ID>/ of the release's main.dol, or of another program of its disc, "GQCE52~prologue":
+// cpu.cpp CheckMainReplaced, Region_UseCode). Not the release: Call of Duty 2: Big Red One's
+// level programs share main.dol's addresses with other code, and a piece made from main.dol's
+// function at 800447A0 crashed the prologue level (Dec 15 2026)
+const char* Program()
+{
+    return Region_Code().gameId;
+}
+
+// A piece's name: the program (pieces of different programs never mix, in this session or on
+// disk), the module (several take turns at one place, so the module is part of it: Thousand-Year
+// Door's areas), the address. (tools/build_game_code.py loaded_piece_key reads it.)
 std::string Key(uint32_t addr, const std::string& module)
 {
-    return module.empty() ? std::format("{}_{:08X}", Region_Current().gameId, addr)
-                          : std::format("{}_{}_{:08X}", Region_Current().gameId, module, addr);
+    return module.empty() ? std::format("{}_{:08X}", Program(), addr)
+                          : std::format("{}_{}_{:08X}", Program(), module, addr);
 }
 
 // (image: for code the game loaded its own way, its bytes now, written next to the piece for
@@ -197,7 +208,7 @@ PPCFunc Find(uint32_t addr, const std::string& module, bool wait, const uint8_t*
             e.state = State::Failed;
         else
         {
-            Job job{ key, game, Region_Current().gameId, addr, module, e.path };
+            Job job{ key, game, Program(), addr, module, e.path };   // (tools/hot_entry.py --release: the program)
             if (image)
             {
                 job.image = e.path;

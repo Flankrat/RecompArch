@@ -79,5 +79,23 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(f.read(), 'gen:o lib:l\ngen:n lib:l\n')
 
 
+class LoadedPieceKeyTest(unittest.TestCase):
+    """carry_loaded_code's reading of a piece's name (runtime/cpu/hot_code.cpp Key)."""
+
+    def test_release(self):
+        self.assertEqual(build_game_code.loaded_piece_key('G9SE8P_L00112233445566aa_80A20824'),
+                         ('G9SE8P', '00112233445566aa', 0x80A20824))
+
+    def test_other_program_with_underscores(self):
+        # (another program of the disc in main.dol's place: its name has '_' and even "_L")
+        self.assertEqual(build_game_code.loaded_piece_key('GQCE52~kasserine_Lpass_Lffffffffffffffff_81300488'),
+                         ('GQCE52~kasserine_Lpass', 'ffffffffffffffff', 0x81300488))
+
+    def test_not_loaded_code(self):
+        self.assertIsNone(build_game_code.loaded_piece_key('GQCE52_800447A0'))   # main.dol's code
+        self.assertIsNone(build_game_code.loaded_piece_key('GQCE52~prologue_800447A0'))
+        self.assertIsNone(build_game_code.loaded_piece_key('RSBE01_Lsomemod_80001234'))   # a module, not a hash
+
+
 if __name__ == '__main__':
     unittest.main()

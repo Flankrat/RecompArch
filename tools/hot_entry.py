@@ -13,7 +13,10 @@ is noted for the next full build (recomp_discovered.txt) as before; this compile
 now, in the background, so the next time the game gets there it runs recompiled:
 
   1. the release's analysis as the last build left it (out/<ID>/functions.json and the rest,
-     tools/recomp.py Release), and the function that holds the address;
+     tools/recomp.py Release), and the function that holds the address. --release is the program
+     that was in main.dol's place (runtime/cpu/hot_code.cpp Program): the release's own ID, or
+     another program of its disc ("GQCE52~prologue", tools/regions.py Executable), whose own
+     analysis and code are used (its addresses hold other functions than main.dol's);
   2. that function's code generated as the build would (FuncGen), entered at the address (the
      same goto after its declarations as a continuation's, cont_text);
   3. its calls to other functions go through the program's lookup by address
@@ -273,7 +276,9 @@ def build(src, out, gen, target, llvm_dir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--game', required=True, help='recipe name (the game\'s library is game_code/<game>)')
-    ap.add_argument('--release', required=True, help='the release being played, e.g. GALE01')
+    ap.add_argument('--release', required=True,
+                    help='the program in main.dol\'s place: the release being played, e.g. GALE01, or another '
+                         'program of its disc, e.g. GQCE52~prologue')
     ap.add_argument('--addr', required=True, help='the address to enter at (hex)')
     ap.add_argument('--out', required=True, help='the piece to write (.dll / .so)')
     ap.add_argument('--module', help="the code module the address is in (its folder name in out/<ID>/modules or relmods)")

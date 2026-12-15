@@ -262,6 +262,22 @@ def layout_path(a):
     return os.path.join(os.path.dirname(os.path.abspath(a.out)), f'{a.game}-layout.txt')
 
 
+def loaded_piece_key(key):
+    """A loaded-code piece's name (runtime/cpu/hot_code.cpp Key: "<program>_L<16 hex code hash>_<8 hex
+    address>") as (program, code hash, address), else None (a piece of main.dol's or a module's code).
+    The program is the one that was in main.dol's place: the release ("GQCE52") or another program
+    of its disc ("GQCE52~prologue"), whose name may hold '_' too, so the name is read from the right."""
+    head, _, addr = key.rpartition('_')
+    program, _, code_hash = head.rpartition('_L')
+    if not program or len(code_hash) != 16 or len(addr) != 8:
+        return None
+    try:
+        int(code_hash, 16)
+        return program, code_hash, int(addr, 16)
+    except ValueError:
+        return None
+
+
 class Build:
     """The build's steps, each reporting its progress (--progress) and, if it fails, the
     status (--status): every method returns False (or None) when it failed."""
@@ -381,8 +397,8 @@ class Build:
             if d == f'{h:016x}' or not os.path.isdir(folder):
                 continue
             for n in os.listdir(folder):
-                # (<release>_L<code hash>_<address>.dll.img: only loaded code has a window)
-                if not n.endswith('.dll.img') or '_L' not in n:
+                # (only loaded code has a window: loaded_piece_key)
+                if not n.endswith('.dll.img') or not loaded_piece_key(n[:-len('.dll.img')]):
                     continue
                 path = os.path.join(folder, n)
                 key = n[:-len('.dll.img')]
@@ -391,12 +407,7 @@ class Build:
         ext = '.dll' if os.name == 'nt' else '.so'
         todo = []
         for key, img in sorted(newest.items()):
-            release, _, rest = key.partition('_L')
-            code_hash, _, addr = rest.partition('_')
-            try:
-                at = int(addr, 16)
-            except ValueError:
-                continue
+            release, code_hash, at = loaded_piece_key(key)
             piece = os.path.join(dest, key + ext)
             if os.path.exists(piece):
                 continue
