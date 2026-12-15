@@ -28,6 +28,8 @@ PPCFunc HotCode_FindModule(const char* module, uint32_t at, bool wait);
 // reaches: the piece for that address if it is loaded, else null, and never waits. The first
 // time it sees an address of main.dol's code that isn't a function start, it asks for its piece
 // (once), so the interpreter goes back into recompiled code there as soon as it is compiled.
+// The same for the code of a recompiled module linked there now (cpu.h Cpu_ModuleAt; its piece
+// by module, HotCode_FindModule), looked up again whenever the modules in memory change.
 PPCFunc HotCode_Escape(uint32_t addr);
 // Code the game loaded its own way into RAM (not main.dol's, not a module the build knows:
 // Rogue Leader's and Rebel Strike's, which they load and call through a pointer), entered at

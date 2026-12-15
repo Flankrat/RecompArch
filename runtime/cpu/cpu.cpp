@@ -86,6 +86,10 @@ struct SwapModule
 static std::vector<SwapModule> s_mods;
 static uint32_t s_modsLo = 0, s_modsHi = 0;   // the range all of them cover
 static uint64_t s_modsListSig = 0;            // the module list when the states were worked out
+// Moves on each time what is known about the modules in memory may have changed (which module is
+// linked where, whether its code is the recompiled one): cpu.h Cpu_ModuleGeneration
+static uint32_t s_modGen = 0;
+uint32_t Cpu_ModuleGeneration() { return s_modGen; }
 
 // The OS's list of linked modules (head at 0x800030C8): their headers and ids
 static uint64_t LinkedModulesSignature()
@@ -104,6 +108,7 @@ static PPCFunc SwapModuleLookup(uint32_t addr)
     {
         s_modsListSig = sig;
         for (auto& m : s_mods) m.state = 0;
+        s_modGen++;
     }
     for (auto& m : s_mods)
     {
@@ -114,6 +119,7 @@ static PPCFunc SwapModuleLookup(uint32_t addr)
             uint64_t h = 0xCBF29CE484222325ull;
             for (uint32_t i = 0; i < m.code->textEnd - m.code->textBegin; i++) h = (h ^ p[i]) * 0x100000001B3ull;
             m.state = h == m.code->textHash ? 1 : -1;
+            s_modGen++;
             if (m.state > 0) LOG_INFO("module {} is linked at {:08x}: using its recompiled code", m.code->name, m.code->textBegin);
         }
         if (m.state > 0) return m.table[(addr - m.code->textBegin) / 4];
@@ -217,6 +223,7 @@ static void RelRefresh()
 {
     s_relActive.clear();
     s_relPending = false;
+    s_modGen++;
     int guard = 0;
     for (uint32_t m = Read32(0x800030C8); m >= 0x80000000 && m < 0x80000000 + MEM1_SIZE && guard < 256; m = Read32(m + 4), guard++)
     {
@@ -337,6 +344,7 @@ static void RsoCompare(RsoActive& a)
     a.recheck = false;
     RelModule* was = a.mod;
     a.mod = nullptr;
+    s_modGen++;
     bool sized = false;
     for (RelModule* rm : s_rsoMods)
     {
@@ -390,6 +398,7 @@ static void RsoAdd(uint32_t h, uint32_t secInfo, uint32_t lo, uint32_t hi)
         if (o.lo < hi && lo < o.hi) s_rsoActive.erase(s_rsoActive.begin() + i);   // what was there before
         else i++;
     }
+    s_modGen++;
     RsoActive a{ h, secInfo, lo, hi, nullptr };
     s_rsoActive.push_back(a);
     RsoCompare(s_rsoActive.back());
@@ -456,6 +465,7 @@ static PPCFunc RsoLookup(uint32_t addr)
             if (addr < a.lo || addr >= a.hi) continue;
             if (!RsoStillThere(a))
             {
+                s_modGen++;   // (kept without its header, or forgotten)
                 // its header changed: a game that frees the header once the module is linked
                 // still runs the code, which is kept while it is the same (compared now, and
                 // again whenever relocations are written into it); otherwise the module was
@@ -475,6 +485,7 @@ static PPCFunc RsoLookup(uint32_t addr)
             if (a.recheck) RsoCompare(a);
             if (a.headerless && !a.mod)
             {
+                s_modGen++;
                 s_rsoActive.erase(s_rsoActive.begin() + i);   // (not that module any more)
                 break;
             }
@@ -565,25 +576,71 @@ void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret)
 extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
 static void NativeMiss(uint32_t addr, uint32_t lr, bool module);
 
+// A word of the code of a recompiled module linked at a now (cpu.h Cpu_ModuleAt), as the CPU
+// runs it: that code was checked against the build's, and its linker-filled words (a bl's
+// target among them) hold where the game linked things. 0 where no recompiled module's code is.
+static uint32_t ModuleWordAt(uint32_t a)
+{
+    const char* mod = nullptr;
+    uint32_t at = 0;
+    return Cpu_ModuleAt(a, &mod, &at) ? Read32(a) : 0;
+}
+
+// Cpu_IsReturnPoint for an address in a recompiled module's code: right after a bl, and lr
+// comes after a bl to somewhere else (in main.dol's code as built, or in a recompiled module's).
+// main.dol's own return points stay Cpu_IsReturnPoint's (main.dol's words only, as before).
+static bool ModuleReturnPoint(uint32_t addr, uint32_t lr)
+{
+    if (!BlTarget(addr - 4, ModuleWordAt(addr - 4))) return false;
+    uint32_t w = OriginalAt(lr - 4);
+    if (!w) w = ModuleWordAt(lr - 4);
+    const uint32_t caller = BlTarget(lr - 4, w);
+    return caller != 0 && caller != addr;
+}
+
 static void Cpu_RunFromReturnPoint(PPCContext& ctx, uint8_t* base, uint32_t addr)
 {
     constexpr uint32_t kChainEnd = 0xFFFFFFFCu;   // (the interpreter's stop: never a real address)
     for (;;)
     {
-        auto it = s_conts.find((uint64_t)g_ppcRelease << 32 | addr);
-        PPCFunc hot = nullptr;
-        if (it != s_conts.end())
-            it->second(ctx, base);   // the rest of the function, recompiled
-        // none in the build: compiled now (hot_code.h; the fully native mode waits for it), the
-        // interpreter runs it until then; noted for the next build either way
-        else if (Discovered_Note(addr, ctx.lr, DiscoveredKind::Main), (hot = HotCode_Find(addr, g_config.fullyNative)))
-            hot(ctx, base);
+        const char* mod = nullptr;
+        uint32_t at = 0;
+        // A recompiled module's code (Cpu_ModuleAt: the module linked there now, whose code is
+        // the recompiled one; never main.dol's, which goes on as before): the rest of its function
+        // compiled while playing (hot_code.h HotCode_FindModule: entered at that place, as a
+        // continuation is; the build makes no continuations for modules), the fully native mode
+        // waiting for it; the interpreter runs it until then. Not noted for the build: a return
+        // point made a module's function start would return to the jump, not to the saved lr.
+        if (!InRunningProgram(addr) && Cpu_ModuleAt(addr, &mod, &at))
+        {
+            if (PPCFunc piece = HotCode_FindModule(mod, at, g_config.fullyNative))
+                piece(ctx, base);
+            else
+            {
+                static std::unordered_set<uint32_t> told;
+                if (told.insert(addr).second)
+                    LOG_INFO("return point {:08x} in module {} (lr={:08x}) has no piece yet: interpreted", addr, mod, ctx.lr);
+                NativeMiss(addr, ctx.lr, true);
+                Interp_RunRest(ctx, base, addr, kChainEnd);   // until the function returns, frame gone
+            }
+        }
         else
         {
-            static std::unordered_map<uint32_t, int> seen;
-            if (seen[addr]++ == 0) LOG_INFO("return point {:08x} (lr={:08x}) has no continuation yet: interpreted", addr, ctx.lr);
-            NativeMiss(addr, ctx.lr, false);
-            Interp_RunRest(ctx, base, addr, kChainEnd);   // until the function returns, frame gone
+            auto it = s_conts.find((uint64_t)g_ppcRelease << 32 | addr);
+            PPCFunc hot = nullptr;
+            if (it != s_conts.end())
+                it->second(ctx, base);   // the rest of the function, recompiled
+            // none in the build: compiled now (hot_code.h; the fully native mode waits for it), the
+            // interpreter runs it until then; noted for the next build either way
+            else if (Discovered_Note(addr, ctx.lr, DiscoveredKind::Main), (hot = HotCode_Find(addr, g_config.fullyNative)))
+                hot(ctx, base);
+            else
+            {
+                static std::unordered_map<uint32_t, int> seen;
+                if (seen[addr]++ == 0) LOG_INFO("return point {:08x} (lr={:08x}) has no continuation yet: interpreted", addr, ctx.lr);
+                NativeMiss(addr, ctx.lr, false);
+                Interp_RunRest(ctx, base, addr, kChainEnd);   // until the function returns, frame gone
+            }
         }
         // where that function returns to: its epilogue put its caller's return address in LR
         uint32_t next = ctx.lr;
@@ -594,7 +651,15 @@ static void Cpu_RunFromReturnPoint(PPCContext& ctx, uint8_t* base, uint32_t addr
         }
         if (!InRunningProgram(next) || !BlTarget(next - 4, OriginalAt(next - 4)))
         {
-            Interp_Run(ctx, base, next);   // not a return point of main.dol: as before
+            // a return into a recompiled module's code right after a bl (a module's function
+            // called the one that returned): that module's return point, the same way (the
+            // interpreter ran the rest of its caller before, whatever the module)
+            if (!InRunningProgram(next) && BlTarget(next - 4, ModuleWordAt(next - 4)))
+            {
+                addr = next;
+                continue;
+            }
+            Interp_Run(ctx, base, next);   // not a return point of main.dol or a module: as before
             return;
         }
         addr = next;
@@ -976,6 +1041,7 @@ static bool RelRecheck(RelActive& a)
     a.recheck = false;
     if (NoteModuleHooks(*a.mod, a.lo) == 0) return true;
     s_relChecked[RelKey(a.id, a.lo, a.mod)] = false;
+    s_modGen++;
     LOG_INFO("module {} (id {}) at {:08x} was patched while playing: interpreting it", a.mod->code->name, a.id, a.lo);
     a.mod = nullptr;
     return false;
@@ -1217,6 +1283,7 @@ static void UseModules(const PPCRegionCode& code)
 {
     s_relActive.clear();
     s_relChecked.clear();
+    s_modGen++;
     s_relListSig = 1;
     s_relPending = false;
     s_modsListSig = 0;
@@ -1571,6 +1638,15 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
             uint32_t at = 0;
             if (Cpu_ModuleAt(addr, &mod, &at))
             {
+                // a return point of the module's code a longjmp-like jump reaches (right after a
+                // bl, with a saved lr that comes after a bl to somewhere else): the rest of its
+                // function and then its callers' up the chain, as for main.dol's above (the
+                // piece alone would return to whoever made the jump, not to the saved lr)
+                if (ModuleReturnPoint(addr, ctx.lr))
+                {
+                    Cpu_RunFromReturnPoint(ctx, base, addr);
+                    return;
+                }
                 if (PPCFunc h = HotCode_FindModule(mod, at, g_config.fullyNative))
                 {
                     h(ctx, base);

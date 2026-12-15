@@ -121,23 +121,81 @@ void Worker()
         s_changed.notify_all();
     }
 }
+
+// What HotCode_Escape learned about an address (the interpreter's thread only)
+struct Seen
+{
+    PPCFunc fn = nullptr;
+    bool final = false;    // fn is the answer for good (main.dol's code)
+    bool module = false;   // not main.dol's code: a module's may be linked there (EscapeModule)
+    uint32_t none = 0;     // (a module's) Cpu_ModuleGeneration() + 1 when there was nothing to escape into
+    const char* mod = nullptr;   // (a module's) the module and place fn is the piece of
+    uint32_t at = 0;
+};
+
+// HotCode_Escape for an address outside main.dol's code: the code of a recompiled module linked
+// there now (cpu.h Cpu_ModuleAt), entered at that place by a piece compiled while playing
+// (HotCode_FindModule), as for main.dol's. Looked up each time it is used (another module may
+// be linked at that place later, and a piece is one module's), except where there was nothing
+// to escape into (no recompiled module's code, a function start, or a piece that can't be made:
+// most addresses the interpreter runs outside main.dol are code a game loaded its own way),
+// which holds until the modules in memory change (Cpu_ModuleGeneration).
+PPCFunc EscapeModule(uint32_t addr, Seen& s)
+{
+    if (Cpu_MainReplaced() || s.none == Cpu_ModuleGeneration() + 1) return nullptr;
+    // (ppc_lookup first: it brings what is known about the modules in memory up to date, and a
+    // function start is one the interpreter calls recompiled already)
+    const bool start = ppc_lookup(addr) != nullptr;
+    const char* mod = nullptr;
+    uint32_t at = 0;
+    if (start || !Cpu_ModuleAt(addr, &mod, &at))
+    {
+        s.none = Cpu_ModuleGeneration() + 1;
+        return nullptr;
+    }
+    if (s.fn && s.at == at && std::strcmp(s.mod, mod) == 0) return s.fn;   // (that module's piece, loaded)
+    PPCFunc fn = HotCode_FindModule(mod, at, false);   // (asks for it the first time)
+    if (fn)
+    {
+        s.fn = fn;
+        s.mod = mod;
+        s.at = at;
+        return fn;
+    }
+    // compiling: asked again next time; it can't be made (or loaded): nothing to do here for now
+    std::lock_guard lk(s_lock);
+    auto e = s_entries.find(Key(at, mod));
+    if (e != s_entries.end() && e->second.state != State::Building) s.none = Cpu_ModuleGeneration() + 1;
+    return nullptr;
+}
 }   // namespace
 
 PPCFunc HotCode_Escape(uint32_t addr)
 {
     // (the interpreter's thread only: what it learned about each address, without the lock once
     // final; a hash lookup per loop iteration it interprets)
-    struct Seen { PPCFunc fn = nullptr; bool final = false; };
     static std::unordered_map<uint64_t, Seen> seen;
     const uint64_t key = (uint64_t)g_ppcRelease << 32 | addr;
     auto [it, first] = seen.try_emplace(key);
     Seen& s = it->second;
     if (s.final) return s.fn;
+    if (s.module) return EscapeModule(addr, s);
     if (first)
     {
         // main.dol's own code (not another program put in its place), not a function start
         // (those the interpreter calls recompiled already), and pieces can be made here
-        if (!HotCode_Available() || Cpu_MainReplaced() || !Discovered_InMainCode(addr) || ppc_lookup(addr))
+        if (!HotCode_Available() || Cpu_MainReplaced())
+        {
+            s.final = true;
+            return nullptr;
+        }
+        // other code: a recompiled module's, if one is linked there (EscapeModule)
+        if (!Discovered_InMainCode(addr))
+        {
+            s.module = true;
+            return EscapeModule(addr, s);
+        }
+        if (ppc_lookup(addr))
         {
             s.final = true;
             return nullptr;

@@ -145,12 +145,13 @@ static bool Interp_RunTo(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_
     uint32_t savedLr = ctx.lr;
     if (!ret) ctx.lr = ret = RETURN_MAGIC;
     // Back into recompiled code where it can (hot_code.h HotCode_Escape): at a loop's head or a
-    // return into main.dol's code that has a piece compiled while playing, that piece runs the
-    // rest of the function, as the interpreter would, and the interpreter goes on where it
-    // returns. A game's main loop resumed by a longjmp-like jump (Star Wars: The Clone Wars) no
-    // longer stays interpreted for the rest of the game. Only in a plain run (a function or
-    // the rest of one): not in a patch's (stop) or a game's own exception vector (its ret), and
-    // the pieces are of main.dol's unchanged code only.
+    // return into main.dol's code, or a recompiled module's, that has a piece compiled while
+    // playing, that piece runs the rest of the function, as the interpreter would, and the
+    // interpreter goes on where it returns. A game's main loop resumed by a longjmp-like jump
+    // (Star Wars: The Clone Wars) no longer stays interpreted for the rest of the game. Only in a
+    // plain run (a function or the rest of one): not in a patch's (stop) or a game's own exception
+    // vector (its ret), and the pieces are of main.dol's unchanged code, or of a module whose code
+    // in memory is the recompiled one (cpu.h Cpu_ModuleAt), only.
     const bool escape = !stop && (ret == RETURN_MAGIC || ret == 0xFFFFFFFCu);
 #define INTERP_ESCAPE(t)                                                                       \
     if (escape)                                                                                \
