@@ -913,8 +913,9 @@ EXACT = {
     # its interrupt handlers (Brawl's build: Brawl, Mario Kart Wii, Black Knight; IpcReplyHandler also
     # Super Paper Mario, Zero Gravity, Excite Truck): the request queue's and the small-data
     # variables' addresses masked; runtime/hw/native_ipc.cpp
-    # (three builds: Brawl's; the later one of Super Paper Mario, Zero Gravity, Excite Truck, which
-    # notes a reboot request when it sends it; Donkey Kong Country Returns', a 48-entry queue)
+    # (four builds: Brawl's; the later one of Super Paper Mario, Zero Gravity, Excite Truck, which
+    # notes a reboot request when it sends it; Donkey Kong Country Returns', a 48-entry queue;
+    # Xenoblade Chronicles', Brawl's scheduled otherwise)
     'IPCInterruptHandler': ((
         0x9421FFF0, 0x7C0802A6, 0x90010014, 0x93E1000C, 0x7C9F2378, 0x93C10008, 0x7C7E1B78, 0x38600001, None,
         0x70600014, 0x28000014, 0x40820010, 0x7FC3F378, 0x7FE4FB78, None, 0x38600001, None, 0x70600022, 0x28000022,
@@ -961,7 +962,23 @@ EXACT = {
          0xFFFF0000), 0x80C70008, 0x38A3AAAB, 0x38040001, (0x806D0000, 0xFFFF0000), 0x38C60001, (0x90080000, 0xFFFF0000),
          0x7C853016, 0x3803FFFF, (0x900D0000, 0xFFFF0000), 0x38600001, 0x5484D97E, 0x1C040030, 0x7C003050, 0x90070008,
          None, 0x546006B6, 0x38600001, 0x60040001, None, 0x80010014, 0x83E1000C, 0x83C10008, 0x7C0803A6, 0x38210010,
-         0x4E800020)),
+         0x4E800020),
+        # (Xenoblade Chronicles': Brawl's steps with the acknowledgement's two lis swapped, words 26-27,
+        # and the request sent at the end scheduled otherwise, words 83-95)
+        (0x9421FFF0, 0x7C0802A6, 0x90010014, 0x93E1000C, 0x7C9F2378, 0x93C10008, 0x7C7E1B78, 0x38600001, None,
+         0x70600014, 0x28000014, 0x40820010, 0x7FC3F378, 0x7FE4FB78, None, 0x38600001, None, 0x70600022, 0x28000022,
+         0x40820148, 0x38600001, None, 0x546006B6, 0x38600001, 0x60040002, None, 0x3C60CD00, 0x3C004000, 0x90030030,
+         (0x83ED0000, 0xFFFF0000), 0x2C1F0001, 0x40800010, 0x3BFF0001, (0x93ED0000, 0xFFFF0000), None, 0x2C1F0000,
+         0x40810104, (0x800D0000, 0xFFFF0000), 0x2C000000, 0x41820038, (0x806D0000, 0xFFFF0000), 0x38000000, 0x90030004,
+         (0x806D0000, 0xFFFF0000), (0x900D0000, 0xFFFF0000), 0x3863002C, None, 0x38600001, None, 0x546006B6, 0x38600001,
+         0x60040008, None, (0x3C800000, 0xFFFF0000), (0x38640000, 0xFFFF0000), (0x80840000, 0xFFFF0000), 0x80030004,
+         0x7C002040, 0x4080000C, 0x7C040050, 0x48000010, 0x7C040050, 0x7C000034, 0x5400D97E, 0x2C000000, 0x40820090,
+         (0x3C600000, 0xFFFF0000), (0x38630000, 0xFFFF0000), 0x80030008, 0x5400103A, 0x7C630214, 0x80830010, 0x2C040000,
+         0x41820070, 0x80040028, 0x2C000000, 0x41820010, (0x806D0000, 0xFFFF0000), 0x3803FFFF, (0x900D0000, 0xFFFF0000),
+         0x3C848000, 0x38600000, None, (0x3CE00000, 0xFFFF0000), (0x806D0000, 0xFFFF0000), (0x38C70000, 0xFFFF0000),
+         (0x80870000, 0xFFFF0000), 0x80A60008, 0x3803FFFF, 0x38640001, (0x90670000, 0xFFFF0000), 0x38850001, 0x5484073E,
+         0x90860008, 0x38600001, (0x900D0000, 0xFFFF0000), None, 0x546006B6, 0x38600001, 0x60040001, None, 0x80010014,
+         0x83E1000C, 0x83C10008, 0x7C0803A6, 0x38210010, 0x4E800020)),
     # (two builds: the later one, Donkey Kong Country Returns', with words 19 and 20 swapped)
     'IpcReplyHandler': ((
         0x9421FD20, 0x7C0802A6, 0x38600002, 0x900102E4, 0x93E102DC, 0x93C102D8, 0x7C9E2378, 0x93A102D4,
