@@ -34,7 +34,8 @@ bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn);
 // main.dol's code at addr, reached with lr, is a place a call returns to rather than a
 // function start: it comes right after a bl, and lr comes after a bl to somewhere else (a
 // longjmp-like jump that restored a saved lr, or an exception's return); discovered.cpp
-// doesn't note those for the build
+// doesn't note those for the build. (A recompiled module's return points: cpu.cpp
+// ModuleReturnPoint, run by a piece compiled while playing, hot_code.h HotCode_FindModule.)
 bool Cpu_IsReturnPoint(uint32_t addr, uint32_t lr);
 // The game's code library's continuations (tools/recomp.py: the rest of a function from a
 // return point a longjmp-like jump lands on; nullptr: none)
@@ -74,6 +75,10 @@ bool Cpu_MainReplaced();
 // its stand-in address, Cpu_ModuleStandIn); false if no recompiled module is linked there (or
 // the one there differs from it, which the interpreter runs)
 bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at);
+// A count that moves on whenever what the program knows about the code modules in memory may
+// have changed (a module linked, unlinked, moved, found to differ or patched): what was learned
+// from Cpu_ModuleAt about an address holds while it stays the same (hot_code.cpp HotCode_Escape)
+uint32_t Cpu_ModuleGeneration();
 
 void Timebase_Init();
 uint64_t Timebase_Now();
