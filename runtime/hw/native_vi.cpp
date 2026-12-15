@@ -951,6 +951,7 @@ PPC_OVERRIDE(getCurrentFieldEvenOdd)
 {
     static int state = -1;
     static uint32_t timingVar = 0;
+    PROGRAM_STATICS(state, timingVar);   // (game_addrs.h: checked again in another program)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::getCurrentFieldEvenOdd);
@@ -997,6 +998,7 @@ PPC_OVERRIDE(VIGetNextField)
 {
     static int state = -1;
     static uint32_t timingVar = 0, shadow = 0;
+    PROGRAM_STATICS(state, timingVar, shadow);   // (game_addrs.h: checked again in another program)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::VIGetNextField);
@@ -1276,6 +1278,7 @@ PPC_OVERRIDE(__VISendI2CData)
 {
     static int state = -1;
     static uint32_t senseVar = 0, initVar = 0;
+    PROGRAM_STATICS(state, senseVar, initVar);   // (game_addrs.h: checked again in another program)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::__VISendI2CData);

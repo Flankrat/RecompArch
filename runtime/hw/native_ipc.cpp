@@ -52,6 +52,7 @@ bool Known(int& state, uint32_t f, const uint32_t* w, const char* name)
 PPC_OVERRIDE(IPCReadReg)
 {
     static int state = -1;
+    PROGRAM_STATICS(state);   // (game_addrs.h: checked again in another program)
     if (!Known(state, GameAddr(GA::IPCReadReg), kRead, "IPCReadReg"))
     {
         PPC_ORIGINAL(IPCReadReg);
@@ -387,6 +388,7 @@ PPC_OVERRIDE(IpcReplyHandler)
 PPC_OVERRIDE(IPCWriteReg)
 {
     static int state = -1;
+    PROGRAM_STATICS(state);   // (game_addrs.h: checked again in another program)
     if (!Known(state, GameAddr(GA::IPCWriteReg), kWrite, "IPCWriteReg"))
     {
         PPC_ORIGINAL(IPCWriteReg);

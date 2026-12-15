@@ -88,6 +88,7 @@ PPC_OVERRIDE(DSPAddTask)
     {
         // (another task: frames go through the game's task manager from now on, hw/dsp.cpp)
         static int more = 0;
+        PROGRAM_STATICS(more);   // (game_addrs.h: counted again in another program)
         if (++more <= 8)
             LOG_INFO("DSP: another task added: {:08x} (iram {:08x}, {} bytes)", ctx.r[3], Read32(ctx.r[3] + 0x0C),
                      Read32(ctx.r[3] + 0x10));

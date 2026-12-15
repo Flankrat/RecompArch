@@ -5,7 +5,10 @@
 // game being played doesn't have is 0 (runtime/region.cpp).
 #include "cpu/ppc_context.h"
 
+#include <atomic>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 enum class GA : uint32_t
 {
@@ -25,14 +28,18 @@ inline uint32_t GameAddr(GA a) { return g_gameAddrs[(uint32_t)a]; }
 // Each also puts itself in a list by name: when the game's code is a library of its own
 // (runtime/cpu/game_dll.cpp), the program hands it the overrides it calls by name.
 //
-// PPC_OVERRIDE_MODE picks how (defined before this header is included; default SHARED):
-// - SHARED: one body for the whole run.
-// - PER_PROGRAM (the native layers, runtime/*/native_*.cpp): the body is a template on the
-//   program in main.dol's place (g_programSlot), so the statics it keeps about the game's code
-//   (the words it checked, the addresses it read from them) are kept per program. A disc with
-//   several programs (the Zelda Collector's Edition / multi pack menu starting Ocarina of Time:
-//   runtime/cpu/cpu.cpp CheckMainReplaced) otherwise calls the first program's functions from
-//   the second one's natives. A program past kProgramSlots runs the game's own code.
+// PPC_OVERRIDE_MODE says what the file keeps (defined before this header is included; default SHARED):
+// - SHARED: one body for the whole run, its state kept for the whole run.
+// - PER_PROGRAM (the native layers, runtime/*/native_*.cpp): what the file found about the game's
+//   code (the words it checked, the addresses it read from them) is about the program in main.dol's
+//   place, so it is forgotten when another program takes that place and looked up again in the new
+//   one: the file's own state in an ON_PROGRAM_SWITCH hook, a body's statics with PROGRAM_STATICS.
+//   A disc with several programs (the Zelda Collector's Edition / multi pack menu starting Ocarina
+//   of Time, Call of Duty 2: Big Red One's 14 level programs: runtime/cpu/cpu.cpp CheckMainReplaced)
+//   otherwise calls the first program's functions from the second one's natives. Both modes make
+//   one body: any number of programs runs natively, main.dol's own included when it comes back.
+//   (Until Dec 15 2026 the body was a template per program, 4 copies of every native, and a fifth
+//   program ran the game's own code.)
 #ifndef PPC_OVERRIDE_MODE
 #define PPC_OVERRIDE_MODE SHARED
 #endif
@@ -41,26 +48,11 @@ inline uint32_t GameAddr(GA a) { return g_gameAddrs[(uint32_t)a]; }
 #define PPC_OVR_SEL2(mode) PPC_OVR_##mode
 #define PPC_OVR_SHARED(name) static_assert(GA::name != GA::Count); PPC_FUNC(ovr_##name); \
     static const PPCOverrideReg s_ovrReg_##name("ovr_" #name, ovr_##name); PPC_FUNC(ovr_##name)
-#define PPC_OVR_PER_PROGRAM(name) static_assert(GA::name != GA::Count); \
-    template <int kProgram> static void ovrbody_##name(PPCContext& __restrict ctx, uint8_t* __restrict base); \
-    PPC_FUNC(ovr_##name) \
-    { \
-        switch (g_programSlot) \
-        { \
-        case 0: ovrbody_##name<0>(ctx, base); return; \
-        case 1: ovrbody_##name<1>(ctx, base); return; \
-        case 2: ovrbody_##name<2>(ctx, base); return; \
-        case 3: ovrbody_##name<3>(ctx, base); return; \
-        default: g_ppcOriginals[(uint32_t)GA::name](ctx, base); return; \
-        } \
-    } \
-    static const PPCOverrideReg s_ovrReg_##name("ovr_" #name, ovr_##name); \
-    template <int kProgram> static void ovrbody_##name(PPCContext& __restrict ctx, uint8_t* __restrict base)
+#define PPC_OVR_PER_PROGRAM(name) PPC_OVR_SHARED(name)
 
 // The program in main.dol's place: 0 main.dol's own, 1.. the release's other recompiled programs
 // in the order the build lists them (runtime/cpu/cpu.cpp; Region_Executables)
 extern int g_programSlot;
-constexpr int kProgramSlots = 4;   // (the cases of PPC_OVR_PER_PROGRAM)
 
 // Runs when another program takes main.dol's place, after its addresses are in use: a native
 // file's state outside its PPC_OVERRIDE bodies about the old program's code (a function it
@@ -74,6 +66,38 @@ struct ProgramSwitchHook
 };
 #define ON_PROGRAM_SWITCH(tag) static void tag(); \
     static const ProgramSwitchHook s_programSwitch_##tag(tag); static void tag()
+
+// A PPC_OVERRIDE body's statics about the program's code, put back to the values they started
+// with when another program takes main.dol's place (ProgramStatic::ResetAll, from
+// runtime/cpu/cpu.cpp CheckMainReplaced), so the body checks the new program's code again:
+//     static int state = -1;
+//     static uint32_t timingVar = 0;
+//     PROGRAM_STATICS(state, timingVar);
+// Each variable is noted the first time the body runs (its first values are copied then, so the
+// line goes right after their declarations). Small plain variables only (flags, addresses, counts).
+struct ProgramStatic
+{
+    void* var;
+    size_t size;
+    unsigned char first[8];   // the variable's first value
+    ProgramStatic* next;      // the one noted before
+    static inline std::atomic<ProgramStatic*> s_last{ nullptr };
+    template <class T> ProgramStatic(T& v) : var(&v), size(sizeof(T))   // (implicit: PROGRAM_STATICS's list)
+    {
+        static_assert(std::is_trivially_copyable_v<T> && sizeof(T) <= sizeof(first), "PROGRAM_STATICS: a small plain variable");
+        std::memcpy(first, &v, sizeof(T));
+        next = s_last.load();
+        while (!s_last.compare_exchange_weak(next, this)) {}   // (bodies can first run on different threads)
+    }
+    ProgramStatic(const ProgramStatic&) = delete;
+    static void ResetAll()
+    {
+        for (ProgramStatic* s = s_last.load(); s; s = s->next) std::memcpy(s->var, s->first, s->size);
+    }
+};
+#define PROGRAM_STATICS_CAT(a, b) PROGRAM_STATICS_CAT2(a, b)
+#define PROGRAM_STATICS_CAT2(a, b) a##b
+#define PROGRAM_STATICS(...) static ProgramStatic PROGRAM_STATICS_CAT(s_programStatics_, __LINE__)[] = { __VA_ARGS__ }
 
 struct PPCOverrideReg
 {

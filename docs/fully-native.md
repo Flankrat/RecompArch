@@ -340,10 +340,12 @@ the SDK finder gives another program, so all of it ran against the hardware: DSP
 accesses a second, EXI 143,000, DI 10,000, PI 11,000. The build now names its libraries and
 checks its native layers like a release's own (`tools/build_generated.py` `native_layers_for`:
 518 functions, every layer ready), and the natives keep what they found about the game's code
-per program: an override in a `native_*.cpp` file (`#define PPC_OVERRIDE_MODE PER_PROGRAM`,
-`runtime/game_addrs.h`) is a template on the program in main.dol's place, so its own statics
-are per program, and each file's state outside its overrides is reset when another program
-takes over (`ON_PROGRAM_SWITCH`), so it is looked up again there. Without that, the menu's
+per program: in a `native_*.cpp` file (`#define PPC_OVERRIDE_MODE PER_PROGRAM`,
+`runtime/game_addrs.h`) each file's state outside its overrides (`ON_PROGRAM_SWITCH`) and an
+override body's own statics (`PROGRAM_STATICS`) are reset when another program takes over, so
+they are looked up again there. (Until Dec 15 2026 a body was a template on the program, four
+copies of each native, and a fifth program ran the game's own code: Call of Duty 2: Big Red One
+has 14 level programs, `files/<level>.dol`, besides `frontend.dol`, which is main.dol.) Without that, the menu's
 addresses were called from the new program (its `OSDisableInterrupts` at 800111FC, the middle
 of a function in Ocarina). Now, after the switch: DSP 5 a second, EXI 1, DI 6, PI 2, nothing
 interpreted, 60 fps.

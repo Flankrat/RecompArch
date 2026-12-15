@@ -574,6 +574,7 @@ PPC_OVERRIDE(DVDLowRead)
 {
     static int state = -1;
     static uint32_t workAround, firstRead, nextCommand, block, read, justRead;
+    PROGRAM_STATICS(state, workAround, firstRead, nextCommand, block, read, justRead);   // (game_addrs.h: per program)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::DVDLowRead);
@@ -860,6 +861,7 @@ PPC_OVERRIDE(stateBusy)
     if (target != v.at + 4 * v.build->readAt || (v.build->zeroCheck && Read32(at(20, false)) == 0))
     {
         static int told = 0;   // (the first few commands left to the game's code, for checking)
+        PROGRAM_STATICS(told);   // (game_addrs.h: told again in another program)
         if (told < 4)
         {
             told++;

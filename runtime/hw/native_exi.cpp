@@ -263,6 +263,7 @@ const uint32_t kClearIrqs[] = { 0x1C030014, 0x3C60CC00, 0x38E36800, 0x7CE70214, 
 PPC_OVERRIDE(EXIClearInterrupts)
 {
     static int state = -1;
+    PROGRAM_STATICS(state);   // (game_addrs.h: checked again in another program)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::EXIClearInterrupts);

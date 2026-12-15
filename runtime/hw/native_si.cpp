@@ -604,6 +604,7 @@ PPC_OVERRIDE(SISetXY)
 {
     static int state = -1;
     static uint32_t pollVar = 0;
+    PROGRAM_STATICS(state, pollVar);   // (game_addrs.h: checked again in another program)
     if (state < 0)
     {
         const uint32_t f = GameAddr(GA::SISetXY);
@@ -693,6 +694,7 @@ PPC_OVERRIDE(SISetSamplingRate)
 {
     static int state = -1;
     static uint32_t tableAddr = 0, rateVar = 0, tvFormat = 0, setXY = 0;
+    PROGRAM_STATICS(state, tableAddr, rateVar, tvFormat, setXY);   // (game_addrs.h: checked again in another program)
     if (state < 0)
     {
         state = 0;

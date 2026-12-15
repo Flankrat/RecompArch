@@ -65,8 +65,7 @@ bool Enabled()
 // handler, the dispatcher's scheduler calls) is about the program in main.dol's place: it is kept
 // here, at file scope, and forgotten when another program takes that place (NativeIrqProgramSwitched
 // at the end of this file), so a handler at the same address in the new program is checked again.
-// (PPC_OVERRIDE_MODE PER_PROGRAM only makes the override bodies' own statics per program, not these
-// helpers'.)
+// (PROGRAM_STATICS, game_addrs.h, is for the override bodies' own statics, not these helpers'.)
 int s_prioState = -1;   // the priority table: -1 not looked for yet, 0 not the SDK's, 1 the SDK's
 const uint32_t* s_prioTable = nullptr;
 size_t s_prioCount = 0;
@@ -790,6 +789,7 @@ PPC_OVERRIDE(__OSDispatchInterrupt)
                 {
                     // (JAudio's handler makes no exception context of its own: its callback runs as is)
                     static bool logged = false;
+                    PROGRAM_STATICS(logged);   // (game_addrs.h: told again in another program)
                     if (!logged)
                     {
                         logged = true;
