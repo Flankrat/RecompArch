@@ -51,6 +51,36 @@ HW_PAGE6 = ('DI', 'SI', 'EXI', 'AI')
 # accesses stay generic: the hardware's registers are 16 and 32 bits wide)
 HW_SIZES = {'lwz': 4, 'stw': 4, 'lhz': 2, 'lha': 2, 'sth': 2}
 
+# Stack slot forwarding (FuncGen.find_forwards): CodeWarrior converts between ints and doubles
+# through a stack slot: two stw then an lfd of the same 8 bytes (int to double: stw x^0x80000000
+# and stw 0x43300000, then lfd and fsub of the magic 0x4330000080000000), or an stfd then an lwz
+# of one of its words (double to int: fctiwz, stfd, lwz). On the host a load that is wider than
+# the stores just before it can't take its value from them (store forwarding fails: the load
+# waits until the stores reach the cache, ~15 cycles), so the load takes its value from the
+# registers that were stored instead. The stores still happen: memory stays the same.
+# RECOMP_NO_STACK_FORWARD=1 turns it off (to compare).
+STACK_FORWARD = not os.environ.get('RECOMP_NO_STACK_FORWARD')
+FWD_LOOKBACK = 48   # how far back (instructions) a load's stores are looked for
+# the D-form stores by opcode: bytes written (stmw: computed; psq_st: up to 8)
+DFORM_STORE_SIZES = {36: 4, 38: 1, 44: 2, 47: None, 52: 4, 54: 8, 60: 8}
+# what ends a straight run of code (FuncGen.covering_stores): control may leave or come back
+FWD_BARRIERS = {'b', 'bc', 'bclr', 'bcctr', 'sc', 'rfi', 'tw', 'twi', 'illegal'}
+
+
+def stack_store(w, op):
+    """The stack bytes [lo, hi) (offsets from r1) the instruction w (decoded op name op) writes:
+    a D-form store through r1 without update. 'any' for any other store (through another
+    register, indexed, an update form, dcbz...: it may write the stack too), None for an
+    instruction that writes no memory."""
+    if not (op.startswith('st') or op.startswith('psq_st') or op in ('dcbz', 'dcbz_l', 'dcbi', 'ecowx')):
+        return None
+    p, S, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+    if A != 1 or p not in DFORM_STORE_SIZES:
+        return 'any'
+    off = ((w & 0xFFFF) ^ 0x8000) - 0x8000
+    size = DFORM_STORE_SIZES[p] or 4 * (32 - S)   # (stmw: rS..r31)
+    return off, off + size
+
 
 def hw_block(ea):
     """The hardware register block (PPC_HW_<name>) a constant address is in, or None when it
@@ -533,6 +563,114 @@ class FuncGen:
             return None
         return blk, ea
 
+    # ---------------------------------------------------------------- stack slot forwarding
+    def covering_stores(self, L, off, size):
+        """The stores whose bytes a load of size bytes at r1+off (the instruction at L) reads, as
+        [(address, op, lo, hi)], when they are D-form stores through r1 in the straight run of
+        code just before it: walking back from L, every instruction the game's own (plain_at),
+        none a way in (a label, a local routine's return point...) after the first of those
+        stores, no branch, call or trap (FWD_BARRIERS), r1 not written, and no store that could
+        reach the slot (through another register, an update form, X-form, dcbz...) between
+        them and L. A store to the slot's bytes the later ones cover again doesn't count. None
+        if not."""
+        ways_in = (self.labels | set(self.local_rets) | set(self.save_rets) | {x + 4 for x in self.ps}
+                   | set(getattr(self, 'cave_returns', ())) | set(getattr(self.rc, 'stack_jumps', ())))
+        patches = getattr(self.rc, 'patches', {})
+        need = set(range(off, off + size))   # the load's bytes no store found yet covers
+        found = []
+        q = L
+        while need:
+            if q in ways_in:
+                return None   # (q runs after the stores found: code coming in there skips them)
+            q -= 4
+            if q < self.start or L - q > 4 * FWD_LOOKBACK or not self.plain_at(q) or q in patches:
+                return None
+            w = self.dol.read32(q)
+            op = decode(w).op
+            if op in FWD_BARRIERS or is_call(w):
+                return None
+            wr = gpr_writes(w)
+            if wr is None or 1 in wr:
+                return None   # (r1 written: another slot; or an instruction not followed)
+            rng = stack_store(w, op)
+            if rng is None:
+                continue
+            if rng == 'any':
+                return None   # (it may write the slot: a pointer to it, dcbz...)
+            lo, hi = rng
+            hit = need & set(range(lo, hi))
+            if not hit:
+                continue   # (another slot, or only bytes a later store wrote again)
+            found.append((q, op, lo, hi))
+            need -= hit
+        return found
+
+    def find_forwards(self):
+        """{address: what the code there does for stack slot forwarding (STACK_FORWARD)}:
+        ('st', j, value) for a store whose value a later load takes (kept in fw<j>_, fwk<j>_ =
+        it ran), ('ld', condition, value) for that load. Two kinds (CodeWarrior's int <-> double
+        conversions):
+          lfd fD,off(r1) after stw rH,off(r1) and stw rL,off+4(r1): the double's bits are
+              rH:rL (int to double: the 0x43300000 / 0x80000000 idiom);
+          lwz rD,off(r1) after stfd fS,off(r1) or off-4(r1): one word of fS's bits (double to
+              int: fctiwz, stfd, lwz of the low word).
+        Only where covering_stores proves the stores are the load's (same r1, nothing between
+        that could write the slot, no way in between). The flags fwk<j>_ start false at the
+        function's start, before a continuation's or a hot entry's goto (cont_text): code entered
+        between the stores and the load (a way in this scan couldn't see) reads memory as
+        before; where there is none the compiler folds them away. Not for a function with a
+        task switch (r1 changes under it) or Gecko inserted code (whose jumps into it gen only
+        learns while emitting: goto)."""
+        if not STACK_FORWARD or getattr(self, 'switches', None) or self.ins:
+            return {}
+        out = {}
+        temps = {}   # store address -> its temporary's number
+        for L in range(self.start, self.end, 4):
+            w = self.dol.read32(L)
+            p = w >> 26
+            if p not in (32, 50) or (w >> 16) & 31 != 1 or not self.plain_at(L) or L in getattr(self.rc, 'patches', {}):
+                continue   # (lwz / lfd through r1 only)
+            off = ((w & 0xFFFF) ^ 0x8000) - 0x8000
+            found = self.covering_stores(L, off, 8 if p == 50 else 4)
+            if not found:
+                continue
+            ops = sorted((lo, op) for _, op, lo, _ in found)
+            if p == 50:
+                # lfd: exactly two stw, the high word at off and the low word at off + 4
+                if ops != [(off, 'stw'), (off + 4, 'stw')]:
+                    continue
+            elif len(found) != 1 or found[0][1] != 'stfd' or found[0][2] not in (off, off - 4):
+                continue   # lwz: one stfd holding its word (a same-size stw forwards on the host)
+            js = {}
+            for q, op, lo, _ in sorted(found):   # (numbered in code order)
+                if q not in temps:
+                    temps[q] = len(temps)
+                    S = (self.dol.read32(q) >> 21) & 31
+                    out[q] = ('st', temps[q], f'ctx.r[{S}]' if op == 'stw' else f'ctx.f[{S}].u64')
+                js[lo] = temps[q]
+            cond = ' && '.join(f'fwk{j}_' for j in sorted(js.values()))
+            if p == 50:
+                val = f'((uint64_t)(uint32_t)fw{js[off]}_ << 32 | (uint32_t)fw{js[off + 4]}_)'
+            else:
+                lo = next(iter(js))
+                val = f'(uint32_t)(fw{js[lo]}_ >> 32)' if lo == off else f'(uint32_t)fw{js[lo]}_'
+            if self.mmu:
+                # a paging game: the stack stores and loads that don't go through the page table
+                # (st32n/ld32n) see the same bytes as those that do only where its translation
+                # is the address itself (ppc_mmu_ea: MEM1/MEM2's cached 0x8/0x9)
+                cond = f'((ea >> 28) | 1u) == 9u && {cond}'
+            out[L] = ('ld', cond, val)
+        return out
+
+    def fwd_decls(self):
+        """The forwarding temporaries' declarations for the function's start (find_forwards),
+        or ''. Initialized: a continuation's goto comes after them (cont_text)."""
+        n = len([v for v in self.fwd.values() if v[0] == 'st'])
+        if not n:
+            return ''
+        return ('\n\tuint64_t ' + ', '.join(f'fw{j}_ = 0' for j in range(n)) + ';   // stack slot forwarding'
+                '\n\tbool ' + ', '.join(f'fwk{j}_ = false' for j in range(n)) + ';')
+
     def cr_record(self, val):
         self.emit(f'PPC_CR0({val});')
 
@@ -927,6 +1065,10 @@ class FuncGen:
         # the game wrote over an instruction this function can't run (ppc_illegal) runs in
         # the interpreter until the function returns (unused, it costs nothing)
         entries[0] += '\n\tconst uint32_t entry_lr_ = ctx.lr;'
+        # loads from the stack that take their value from the stores just before them
+        # (find_forwards: CodeWarrior's int <-> double conversions), with their temporaries
+        self.fwd = self.find_forwards()
+        entries[0] += self.fwd_decls()
         last_term = False
         for a in range(self.start, self.end, 4):
             self.out = []
@@ -1336,7 +1478,8 @@ class FuncGen:
             else:
                 ea = R(A)
             # (a hardware register through a base register built just before: hw_target)
-            return self.ldst(base_op, upd, d, A, ea, hw=self.hw_target(a, base_op, A, i.simm))
+            return self.ldst(base_op, upd, d, A, ea, hw=self.hw_target(a, base_op, A, i.simm),
+                             fwd=(getattr(self, 'fwd', None) or {}).get(a))
         if p == 31 and op in X_LDST:
             base_op, upd = X_LDST[op]
             ea = f'{R(A)} + {R(B)}' if A else R(B)
@@ -1549,17 +1692,24 @@ class FuncGen:
         else:
             self.emit(f'if ({cond}) {acc}(ea, {self.r(d)}); else {self.st(size, "ea", self.r(d), breg)}{note}')
 
-    def ldst(self, op, upd, d, A, ea, idx_base=None, hw=None):
+    def ldst(self, op, upd, d, A, ea, idx_base=None, hw=None, fwd=None):
         e = self.emit
         R = self.r
         breg = A if idx_base is None else idx_base
         if upd and A == 0:
             breg = -1
+
+        def loaded(v):
+            # a load whose value the stores just before it hold (find_forwards: ('ld', cond,
+            # value)): taken from them while they ran, from memory otherwise
+            if fwd and fwd[0] == 'ld':
+                return f'({fwd[1]} ? {fwd[2]} : {v})'
+            return v
         e(f'ea = {ea};')
         if hw:
             self.hw_ldst(op, d, breg, hw)
         elif op == 'lwz':
-            e(f'{R(d)} = {self.ld(4, "ea", breg)};')
+            e(f'{R(d)} = {loaded(self.ld(4, "ea", breg))};')
         elif op == 'lhz':
             e(f'{R(d)} = {self.ld(2, "ea", breg)};')
         elif op == 'lha':
@@ -1583,7 +1733,7 @@ class FuncGen:
         elif op == 'lfs':
             e(f'{{ double v_ = (double){self.mem("ldf32", "ea", False)}; ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}')
         elif op == 'lfd':
-            e(f'ctx.f[{d}].u64 = {self.mem("ld64", "ea", False)};')
+            e(f'ctx.f[{d}].u64 = {loaded(self.mem("ld64", "ea", False))};')
         elif op == 'stfs':
             e(f'{self.mem("stf32", "ea", True, "(float)ctx.f[" + str(d) + "].f64")};')
         elif op == 'stfd':
@@ -1592,6 +1742,10 @@ class FuncGen:
             e(f'{self.mem("st32", "ea", True, "(uint32_t)ctx.f[" + str(d) + "].u64")};')
         else:
             raise ValueError(op)
+        if fwd and fwd[0] == 'st':
+            # a store a later load takes its value from (find_forwards): the value stored, and
+            # that it ran (the store itself is above: memory stays the same)
+            e(f'fw{fwd[1]}_ = {fwd[2]}; fwk{fwd[1]}_ = true;   // (stack slot forwarding)')
         if upd:
             e(f'{R(A)} = ea;')
         return False
@@ -2430,8 +2584,9 @@ class Generator:
             if all(t == texts[0] for t in texts[1:]):
                 out.append(texts[0])
                 continue
-            if i == 0 and len({'entry_lr_' in t for t in texts}) > 1:
-                # a patch site's entry_lr_ in only some: a declaration can't go inside a
+            if i == 0 and (len({'entry_lr_' in t for t in texts}) > 1 or len({t.count('fwk') for t in texts}) > 1):
+                # a patch site's entry_lr_ in only some, or a different number of stack slot
+                # forwarding temporaries (find_forwards): a declaration can't go inside a
                 # release's if, so each release gets its own copy
                 return None
             t = self.merge_literals(members, texts)
