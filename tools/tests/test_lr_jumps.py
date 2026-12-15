@@ -3,7 +3,9 @@ code insn emits for it): a blr whose LR the code before it set to a constant out
 function or to an argument jumps there (ppc_lr_jump) instead of returning; every real return
 (LR put back from the stack or from mflr, a leaf that never touched it, a value the walk can't
 follow) stays a plain return. On made-up code shaped like the games' (Wii apploader, Batman
-Begins' profiler hooks, Zero Gravity's and Call of Duty 2's epilogues).
+Begins' profiler hooks, Zero Gravity's and Call of Duty 2's epilogues). Also the 'table' kind
+(a handler picked from a table with a small masked index: Animal Crossing's NES CPU core, its
+memory/I/O read jumps and its main loop's blrl, find_table_calls).
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
@@ -214,6 +216,151 @@ class Returns(unittest.TestCase):
         self.assertTrue(FuncGen.gpr_written(mr(3, 5), 3))
         self.assertTrue(FuncGen.gpr_written(dform(46, 28, 1, 8), 30))   # lmw r28: r28-r31
         self.assertFalse(FuncGen.gpr_written(MTLR_R0, 0))
+
+
+BLRL, BLTLR = 0x4E800021, 0x4D800020   # blrl; blr if cr0 LT (bclr 12,0)
+
+
+def rlwinm(a, s, sh, mb, me):
+    return (21 << 26) | (s << 21) | (a << 16) | (sh << 11) | (mb << 6) | (me << 1)
+
+
+def lbzx(d, a, b):
+    return (31 << 26) | (d << 21) | (a << 16) | (b << 11) | (87 << 1)
+
+
+def lwzux(d, a, b):
+    return (31 << 26) | (d << 21) | (a << 16) | (b << 11) | (55 << 1)
+
+
+def cmpwi(a, imm):
+    return dform(11, 0, a, imm)
+
+
+# Animal Crossing's NES CPU (ksNesInst_load8_abs, 8003B5F4): the operand's address, then its
+# 8 KB page's read handler from the table at r29, jumped to with "mtlr r9; blr" (it goes on with
+# bctr to the instruction's operation, never back here)
+NES_LOAD8_ABS = [addi(7, 17, -1), rlwinm(8, 7, 21, 27, 29), lwzx(9, 27, 8), lbzx(8, 9, 7),
+                 rlwinm(26, 8, 29, 27, 29), rlwinm(8, 8, 8, 0, 23), lwzx(9, 29, 26), (31 << 26) | (4 << 21) | (3 << 16)
+                 | (8 << 11) | (444 << 1), mtlr(9), BLR]   # (the word before mtlr: or r3,r4,r8)
+# ksNesLoadIO (8003BE64): an I/O register's own read handler from a 64-entry table, on a condition
+NES_LOAD_IO = [addi(8, 29, 32), rlwinm(7, 3, 2, 24, 29), lwzx(0, 8, 7), cmpwi(3, 0x4018), MTLR_R0, BLTLR,
+               cmpwi(3, 0x4034), 0x4080008C]   # (then "bge 8003BF0C", as in the game)
+# ksNesMainLoop2 (8003ADAC): the opcode's 16-byte entry (handler, length/cycles, operation),
+# its addressing handler called with blrl; frameless, it runs on into the next function
+MTCTR_R9 = 0x7D2903A6
+NES_MAIN_LOOP = [lbzx(12, 7, 17), rlwinm(7, 12, 4, 0, 27), lwzux(8, 7, 30), lwz(9, 8, 7), mtlr(8), MTCTR_R9,
+                 BLRL, cmpwi(25, 0)]
+
+
+class TableJumps(unittest.TestCase):
+    """'table': a handler picked from a table with a small masked index (Animal Crossing's NES
+    core) jumps there; the same loads without such an index stay 'load' (never a jump)."""
+
+    def test_nes_read_handler(self):
+        self.assertEqual(kind(NES_LOAD8_ABS), ('table', 29, 26))
+        g = func(NES_LOAD8_ABS)
+        g.lr_jumps = g.find_lr_jumps()
+        self.assertEqual(g.lr_jumps, {at(9): ('table', 29, 26)})
+        out = emit(g, 9)
+        self.assertIn('{ ppc_lr_jump(ctx, base, entry_lr_); return; }', out)
+        self.assertIn('LR = table r29 + r26', out)
+
+    def test_conditional_table_jump(self):
+        # bltlr through the I/O handler table: the jump when cr0 LT holds, else on to the next
+        g = func(NES_LOAD_IO)
+        self.assertEqual(FuncGen.lr_jump_kind(g.dol.read32, START, at(5)), ('table', 8, 7))
+        g.lr_jumps = g.find_lr_jumps()
+        self.assertEqual(set(g.lr_jumps), {at(5)})
+        out = emit(g, 5)
+        self.assertTrue(out.startswith('if (ctx.cr[0]) { ppc_lr_jump(ctx, base, entry_lr_); return; }'), out)
+        self.assertFalse(g.insn(at(5), decode(BLTLR)))   # (falls through when the condition fails)
+
+    def test_conditional_only_takes_tables(self):
+        # a conditional blr after a constant or an argument isn't taken (only tables are)
+        g = func([lis(5, 0x8133), addi(5, 5, -0x80), mtlr(5), cmpwi(3, 0), BLTLR, BLR])
+        self.assertIsNone(FuncGen.lr_jump_kind(g.dol.read32, START, at(4)))
+        g = func([mtlr(3), BLTLR, addi(3, 0, 0)])
+        self.assertEqual(g.find_lr_jumps(), {})
+        self.assertEqual(emit(g, 1), 'if (ctx.cr[0]) return;')
+
+    def test_unmasked_index_is_a_load(self):
+        # the index made some other way (an add, a wide rlwinm of a word) or the low bits not
+        # cleared: an ordinary load, still a return
+        for idx in (addi(26, 26, 28), rlwinm(26, 8, 2, 0, 29), rlwinm(26, 8, 29, 27, 31)):
+            words = [idx, lwzx(9, 29, 26), mtlr(9), BLR]
+            self.assertEqual(kind(words)[0], 'load', hex(idx))
+            self.assertEqual(func(words).find_lr_jumps(), {})
+
+    def test_byte_index(self):
+        # a byte times 16 (the opcode table): bounded by the byte load; a word times 16 isn't
+        self.assertEqual(kind([lbzx(12, 7, 17), rlwinm(7, 12, 4, 0, 27), lwzux(8, 7, 30), mtlr(8), BLR]),
+                         ('table', 30, 7))
+        # (None: a return, as before this kind; never a jump)
+        self.assertIsNone(kind([lwz(12, 0, 7), rlwinm(7, 12, 4, 0, 27), lwzux(8, 7, 30), mtlr(8), BLR]))
+        # (a byte shifted past 16 bits isn't small any more)
+        self.assertEqual(kind([lbzx(12, 7, 17), rlwinm(7, 12, 12, 0, 19), lwzx(8, 30, 7), mtlr(8), BLR])[0], 'load')
+
+    def test_stack_table_stays_return(self):
+        # a masked index into the stack (r1, or a register made from r1): never a jump
+        self.assertIsNone(kind([rlwinm(26, 8, 29, 27, 29), lwzx(0, 1, 26), MTLR_R0, BLR]))
+        self.assertIsNone(kind([addi(29, 1, 64), rlwinm(26, 8, 29, 27, 29), lwzx(0, 29, 26), MTLR_R0, BLR]))
+
+    def test_index_from_another_way_in(self):
+        # a branch target between the rlwinm and the load: the index may be anything
+        words = [rlwinm(26, 8, 29, 27, 29), lwzx(9, 29, 26), mtlr(9), BLR]
+        self.assertIsNone(kind(words, labels={at(1)}))
+        self.assertEqual(func(words, labels={at(1)}).find_lr_jumps(), {})
+
+    def test_epilogue_unchanged(self):
+        # the common epilogue stays a plain return, byte for byte
+        words = [stwu(1, -16, 1), MFLR_R0, stw(0, 20, 1), bl(at(3), 0x80000000), lwz(0, 20, 1), MTLR_R0,
+                 addi(1, 1, 16), BLR]
+        g = func(words)
+        g.lr_jumps = g.find_lr_jumps()
+        self.assertEqual(g.lr_jumps, {})
+        self.assertEqual(emit(g, 7), 'return;')
+
+
+class TableCalls(unittest.TestCase):
+    """find_table_calls: a blrl through a handler table in a function that can return past its
+    caller returns too when the callee comes back with another LR."""
+
+    def test_nes_main_loop(self):
+        g = func(NES_MAIN_LOOP, unwinders_ft={START})
+        g.table_calls = g.find_table_calls()
+        self.assertEqual(g.table_calls, {at(6)})
+        nxt = f'0x{at(7):08X}'
+        self.assertEqual(emit(g, 6), f'if (true) {{ uint32_t t_ = ctx.lr; ctx.lr = {nxt}; PPC_CALL_INDIRECT(t_); '
+                         f'if (ctx.lr != {nxt}) [[unlikely]] return; }}')
+
+    def test_plain_blrl_unchanged(self):
+        # the same call in an ordinary function, or an ordinary call (a pointer from an
+        # object) in an unwinder: the call as before
+        plain = f'if (true) {{ uint32_t t_ = ctx.lr; ctx.lr = 0x{at(7):08X}; PPC_CALL_INDIRECT(t_); }}'
+        g = func(NES_MAIN_LOOP)
+        g.table_calls = g.find_table_calls()
+        self.assertEqual(g.table_calls, set())
+        self.assertEqual(emit(g, 6), plain)
+        words = [lwz(12, 8, 22), addi(3, 0, 0), mtlr(12), lwz(4, 0, 13), addi(5, 0, 0), addi(6, 0, 0), BLRL,
+                 cmpwi(3, 0)]
+        g = func(words, unwinders_ft={START})
+        g.table_calls = g.find_table_calls()
+        self.assertEqual(g.table_calls, set())
+        self.assertEqual(emit(g, 6), plain)
+
+    def test_unwinders_fall_through(self):
+        # a frameless function running into the next one, which pops a frame and returns: an
+        # unwinder only when fall-through counts
+        from recomp import find_unwinders
+        words = [addi(3, 0, 0), cmpwi(3, 0), addi(1, 1, 16), BLR]
+        funcs = [{'start': at(0), 'end': at(2)}, {'start': at(2), 'end': at(4)}]
+        dol = FakeDol({at(k): w for k, w in enumerate(words)})
+        self.assertEqual(find_unwinders(dol, funcs), {at(2)})
+        self.assertEqual(find_unwinders(dol, funcs, fall_through=True), {at(0), at(2)})
+        # a function ending with a jump doesn't run into the next one
+        dol.words[at(1)] = 0x48000000 | 0x10   # b +0x10
+        self.assertEqual(find_unwinders(dol, funcs, fall_through=True), {at(2)})
 
 
 if __name__ == '__main__':
