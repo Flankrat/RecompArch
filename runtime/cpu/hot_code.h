@@ -37,7 +37,12 @@ PPCFunc HotCode_Escape(uint32_t addr);
 // --image), or null while it compiles (in the background, once per version of the code;
 // wait: the fully native mode waits) or when it can't be. A piece is used only while its
 // function's bytes in memory are still the ones it was compiled from (checked each time: a
-// game that loads other code there later gets another piece).
+// game that loads other code there later gets another piece). The disc's own code run between
+// its programs (its apploader, trailer and stub) has pieces the build made ahead of time
+// (tools/disc_loader.py), used on the same terms, even where no piece can be compiled now.
 PPCFunc HotCode_FindLoaded(uint8_t* base, uint32_t addr, bool wait);
+// HotCode_FindLoaded without asking for a piece: one that is ready for the code at addr now (one
+// already used there, or the build's piece of the disc's code), else null
+PPCFunc HotCode_FindLoadedReady(uint8_t* base, uint32_t addr);
 // Whether pieces can be compiled here (a build kit next to the program, or its source folder)
 bool HotCode_Available();

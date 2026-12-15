@@ -47,7 +47,10 @@ fully native mode (runtime/config.h, the game's "Fully native (experimental)" se
 folder with that setting on (fully_native in its config.ini) does this without --native.
 
 After any build, a memory dump the program saved while the game was played (module_dump/<ID>/
-pending.txt) that the build turned into a module is marked included (included.txt).
+pending.txt) that the build turned into a module is marked included (included.txt). With --work,
+the pieces of code the game loads itself are compiled for the new library (carry_loaded_code),
+and so is the disc's apploader of a game with several programs on its disc (disc_loader_code,
+tools/disc_loader.py).
 
 --check: whether this program's scripts change the game's code, without compiling it (the hub
 runs it for each game an update made "outdated", before offering to build them): the recipe is
@@ -187,6 +190,9 @@ def main():
             write_verified(a.out, plan)
             if not a.check:   # (a check only compares: the library stays as it was built)
                 mark_native(a.out, native)
+                # (the disc's apploader pieces of a library built before there were any: the
+                # ones already there aren't compiled again)
+                b.disc_loader_code()
             replace_text(a.status, "ok unchanged The game's code is the same as in its current build: nothing to compile\n")
             print(f'build_game_code: the code is the same ({plan["files"]} files): {a.out} stands for these sources '
                   f'({time.time() - t0:.0f} s)', flush=True)
@@ -210,6 +216,7 @@ def main():
     mark_dumps_used(env, work_root)
     mark_native(a.out, native)
     b.carry_loaded_code()
+    b.disc_loader_code()
 
     replace_text(a.status, f"ok Built the game's code in {time.time() - t0:.0f} s\n")
     print(f'build_game_code: done in {time.time() - t0:.0f} s', flush=True)
@@ -357,54 +364,92 @@ class Build:
             return self.fail("compiling the game's code failed (see the log)")
         return True
 
-    def carry_loaded_code(self):
-        """The code a game loads its own way (Rogue Leader's and Rebel Strike's, an emulator's),
-        which the program compiles into pieces while the game plays (runtime/cpu/hot_code.cpp
-        HotCode_FindLoaded, tools/hot_entry.py --image), compiled now for the new library.
-        Pieces belong to the library they were made for (hot/<the hash of its stamp>/: they
-        share its variables and generated headers), so a new build used to start with none:
-        its first sessions ran that code in the interpreter again while the pieces compiled, one
-        at a time, a few seconds each (Rebel Strike: 14 million instructions interpreted in the
-        first 40 s after a build). The window of memory each piece was made from is kept next to
-        it (<piece>.img), so the build makes them all again for its own library, several at a
-        time. Only with --work (a hub game's folder, where the program keeps them: runtime/cpu/
-        game_build.cpp GameBuild_HotDir); a piece that doesn't compile is left to the program."""
+    def hot_folder(self):
+        """(the hub game's piece folder, the new library's folder in it, the pieces' extension),
+        or None without --work or a built library: the pieces belong to the library they were
+        made for (hot/<the hash of its stamp>/: they share its variables and generated headers;
+        runtime/cpu/hot_code.cpp PieceDir, game_build.cpp GameBuild_HotDir)."""
         a = self.a
         if not a.work:
-            return
-        import concurrent.futures
-        import shutil
+            return None
         work = os.path.abspath(a.work)
-        hot = os.path.join(work, 'hot')
-        if not os.path.isdir(hot):
-            return
         sys.path.insert(0, TOOLS)
         import build_game_dll
         stamp = build_game_dll.built_stamp(os.path.join(work, 'objs'))
         if not stamp:
-            return
+            return None
         # (FNV-1a 64 of the stamp, as hot_code.cpp PieceDir names the folder: with its starting
         # value, 1469598103934665603, which is FNV's 14695981039346656037 without the last digit;
         # the names only have to agree)
         h = 1469598103934665603
         for c in stamp.encode():
             h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-        dest = os.path.join(hot, f'{h:016x}')
+        hot = os.path.join(work, 'hot')
+        return hot, os.path.join(hot, f'{h:016x}'), '.dll' if os.name == 'nt' else '.so'
+
+    def compile_pieces(self, todo, what, window=True):
+        """Compiles loaded-code pieces with tools/hot_entry.py --image, several at a time: todo is
+        [(key, image, release, module, address, image base, piece)]. window: the image is copied
+        next to the piece as <piece>.img first (as the program keeps it, so the next build can
+        make it again: carry_loaded_code). Returns the pieces that compiled."""
+        import concurrent.futures
+        import shutil
+        work = os.path.abspath(self.a.work)
+        self.step += 1
+        self.steps += 1
+        self.progress(0, len(todo), what)
+
+        def one(job):
+            key, img, release, module, at, base, piece = job
+            if window:
+                shutil.copyfile(img, piece + '.img')
+                img = piece + '.img'
+            args = [sys.executable, os.path.join(TOOLS, 'hot_entry.py'), '--game', self.a.game, '--release', release,
+                    '--addr', f'{at:08X}', '--out', piece, '--module', module, '--image', img,
+                    '--image-base', f'{base:08X}', '--work', work]
+            r = subprocess.run(args, cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8',
+                               errors='replace')
+            with open(piece + '.log', 'w', encoding='utf-8') as f:   # (as the program keeps it)
+                f.write(r.stdout + r.stderr)
+            return piece if r.returncode == 0 else None
+        built = []
+        jobs = self.a.jobs or max(1, (os.cpu_count() or 2) // 2)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            for result in pool.map(one, todo):
+                if result:
+                    built.append(result)
+                self.progress(len(built), len(todo), what)
+        return built
+
+    def carry_loaded_code(self):
+        """The code a game loads its own way (Rogue Leader's and Rebel Strike's, an emulator's),
+        which the program compiles into pieces while the game plays (runtime/cpu/hot_code.cpp
+        HotCode_FindLoaded, tools/hot_entry.py --image), compiled now for the new library.
+        Pieces belong to the library they were made for (hot_folder), so a new build used to
+        start with none: its first sessions ran that code in the interpreter again while the
+        pieces compiled, one at a time, a few seconds each (Rebel Strike: 14 million
+        instructions interpreted in the first 40 s after a build). The window of memory each
+        piece was made from is kept next to it (<piece>.img), so the build makes them all again
+        for its own library, several at a time. Only with --work (a hub game's folder, where the
+        program keeps them); a piece that doesn't compile is left to the program."""
+        folder = self.hot_folder()
+        if not folder or not os.path.isdir(folder[0]):
+            return
+        hot, dest, ext = folder
         # each loaded-code piece's newest window, from the folders of the earlier libraries
         newest = {}
         for d in os.listdir(hot):
-            folder = os.path.join(hot, d)
-            if d == f'{h:016x}' or not os.path.isdir(folder):
+            path_d = os.path.join(hot, d)
+            if path_d == dest or not os.path.isdir(path_d):
                 continue
-            for n in os.listdir(folder):
+            for n in os.listdir(path_d):
                 # (only loaded code has a window: loaded_piece_key)
                 if not n.endswith('.dll.img') or not loaded_piece_key(n[:-len('.dll.img')]):
                     continue
-                path = os.path.join(folder, n)
+                path = os.path.join(path_d, n)
                 key = n[:-len('.dll.img')]
                 if key not in newest or os.path.getmtime(path) > os.path.getmtime(newest[key]):
                     newest[key] = path
-        ext = '.dll' if os.name == 'nt' else '.so'
         todo = []
         for key, img in sorted(newest.items()):
             release, code_hash, at = loaded_piece_key(key)
@@ -418,33 +463,71 @@ class Build:
         if not todo:
             return
         os.makedirs(dest, exist_ok=True)
-        self.step += 1
-        self.steps += 1
-        self.progress(0, len(todo), 'Compiling the code the game loads itself')
         print(f'build_game_code: compiling {len(todo)} pieces of the code the game loads itself for the new library',
               flush=True)
-
-        def one(job):
-            key, img, release, module, at, base, piece = job
-            window = piece + '.img'
-            shutil.copyfile(img, window)
-            args = [sys.executable, os.path.join(TOOLS, 'hot_entry.py'), '--game', a.game, '--release', release,
-                    '--addr', f'{at:08X}', '--out', piece, '--module', module, '--image', window,
-                    '--image-base', f'{base:08X}', '--work', work]
-            r = subprocess.run(args, cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8',
-                               errors='replace')
-            with open(piece + '.log', 'w', encoding='utf-8') as f:   # (as the program keeps it)
-                f.write(r.stdout + r.stderr)
-            return r.returncode == 0
-        ok = done = 0
-        jobs = a.jobs or max(1, (os.cpu_count() or 2) // 2)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            for result in pool.map(one, todo):
-                done += 1
-                ok += result
-                self.progress(done, len(todo), 'Compiling the code the game loads itself')
+        ok = len(self.compile_pieces(todo, 'Compiling the code the game loads itself'))
         print(f'build_game_code: {ok} of {len(todo)} pieces of the code the game loads itself compiled '
               f'({len(todo) - ok} left to the program)', flush=True)
+
+    def disc_loader_code(self):
+        """The code the disc runs between its programs (its apploader, the apploader's trailer
+        DOL and the stub it copies below the trailer: tools/disc_loader.py), compiled into pieces
+        before the game is first played, for a game with several programs on its disc (Call of
+        Duty 2: Big Red One's levels, Metroid Prime Trilogy's games). The program used to
+        interpret it the first time each of the disc's programs started another (Call of Duty 2:
+        48 million instructions at its first level load) while it compiled it into pieces, and the
+        stub every time. The pieces are named "disc_L<picture>_<address>" (the runtime knows them
+        by the address whichever program runs the apploader: hot_code.cpp FindDiscPiece), and
+        used only while the code in memory is what they were compiled from. The calls a piece
+        makes through the lookup to more of the apploader's code get pieces too, until none is
+        missing. Only with --work, like carry_loaded_code; a piece that doesn't compile is left
+        to the program, as before, and isn't tried again for the same library (its .log)."""
+        folder = self.hot_folder()
+        if not folder:
+            return
+        hot, dest, ext = folder
+        import json
+        sys.path.insert(0, TOOLS)
+        import disc_loader
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, 'disc_loader.py'), '--list', '--image-dir',
+                            os.path.join(hot, 'disc'), '--work', os.path.abspath(self.a.work)], cwd=ROOT,
+                           env={**self.env, 'RECOMP_GAME': self.a.game}, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace')
+        if r.returncode:
+            print(f'build_game_code: finding the disc\'s apploader code failed (left to the program):\n{r.stderr}',
+                  flush=True)
+            return
+        jobs = json.loads(r.stdout)
+        if not jobs:
+            return
+        os.makedirs(dest, exist_ok=True)
+        known = {j['key'] for j in jobs}
+        made = total = 0
+        while jobs:
+            todo = [(j['key'], j['image'], j['release'], j['key'].split('_')[1], j['addr'], j['image_base'],
+                     os.path.join(dest, j['key'] + ext)) for j in jobs]
+            # (not one built already, or tried: its log is there)
+            todo = [t for t in todo if not os.path.exists(t[6]) and not os.path.exists(t[6] + '.log')]
+            total += len(todo)
+            if todo:
+                print(f'build_game_code: compiling {len(todo)} pieces of the disc\'s apploader', flush=True)
+            built = self.compile_pieces(todo, "Compiling the disc's apploader", window=False) if todo else []
+            made += len(built)
+            # what those pieces call through the lookup in the apploader's memory: pieces too
+            nxt = []
+            for j in jobs:
+                piece = os.path.join(dest, j['key'] + ext)
+                if not os.path.exists(piece + '.cpp'):
+                    continue
+                with open(piece + '.cpp', encoding='utf-8') as f:
+                    for k in disc_loader.called_jobs(j, f.read()):
+                        if k['key'] not in known:
+                            known.add(k['key'])
+                            nxt.append(k)
+            jobs = nxt
+        if total:
+            print(f'build_game_code: {made} of {total} pieces of the disc\'s apploader compiled '
+                  f'({total - made} left to the program)', flush=True)
 
     def plan(self):
         """Which files a build would compile (tools/build_game_dll.py --plan), or None if

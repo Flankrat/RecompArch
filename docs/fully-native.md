@@ -349,6 +349,40 @@ million to 0, Rogue Leader 4.9 million to 0, the Ocarina multi pack 11.8 million
 program also compiles pieces on up to three threads (a quarter of the cores) instead of one, so
 a burst of new code is done sooner.
 
+The disc's apploader, ahead of time (Dec 15 2026, `tools/disc_loader.py`, `tools/build_game_code.py`
+`disc_loader_code`). A game with several programs on its disc starts the next one as the console
+boots a disc (OSExec / `__OSBootDol`): it loads `sys/apploader.img` to 81200000 and runs it. An
+apploader from SDK 2004 on carries a trailer, a whole DOL right after its body, that does the
+loading at its own addresses (Call of Duty 2: Big Red One 81300000, Metroid Prime Trilogy
+81330000; 500 to 700 functions). Neither is any program's code, so the first level load of Call
+of Duty 2 interpreted 48 million instructions of it (45 million in one copy loop of the trailer,
+as the interpreter doesn't leave a call it is in once the piece is ready). The build now reads the
+apploader from the disc (header: entry, body size, trailer size; the trailer parsed as a DOL),
+lays it out as it is once loaded, finds its functions (the analysis from both entries, plus the
+code addresses its code builds with `lis`/`addi`: the apploader hands out init/main/close that
+way) and compiles a piece for each, and for every address those pieces call through the lookup
+there, named `disc_L<id of that picture of memory>_<address>`. The apploader's entry and its
+init/main/close don't return: they jump (`lis r5,0x8130; addi r5,r5,-0x80; mtlr r5; blr`) to a
+stub the entry copies just below the trailer (812FFF80; 8132FF80 on the Wii), which flushes the
+instruction cache over the apploader (a 32768-round `icbi` loop), pops their frame and returns to
+their caller. The interpreter ran it each time (`ppc_lr_jump`: half a million instructions in
+Call of Duty 2, 1.8 million in Metroid Prime Trilogy, whose fully native mode sat at 0 fps on
+it). `disc_loader.py` `find_stub` finds it (the one place outside the apploader those jumps go,
+and the body's bytes the code makes the addresses of that end popping that frame), and puts it
+in the picture there, so it gets a piece too. The runtime (`hot_code.cpp` `FindDiscPiece`) knows
+these pieces by their address alone, whichever of the disc's programs runs the apploader, and
+uses one only while the bytes of the functions it compiled are, in memory now, the ones it was
+compiled from (the range and hash it records, as any loaded-code piece): not by the hash of the
+256 bytes at the address, which past the stub are whatever was in memory. They are used where no
+piece can be compiled too. A jump through lr (`cpu.cpp` `GoOnAt`, for `ppc_lr_jump` and a
+loaded-code piece that ends in one) now runs a ready loaded-code piece there (never asks for
+one: such a jump also starts a program just loaded), and while another recompiled program of
+the disc is in main.dol's place (Call of Duty 2's levels start the next level the same way)
+the disc's pieces are used too, the rest of the loaded code staying with the interpreter as
+before. Only for releases with other programs on the disc (tools/regions.py `Executable`); also
+made for a library built before (a build that finds the code unchanged), and a piece that
+doesn't compile isn't tried again for the same library.
+
 A jump through the link register (Dec 14 2026, `tools/recomp.py` `is_code_jump`). The Ocarina
 multi pack's loader for the next program (8130064C) wipes 4 MB of RAM, then jumps to the entry
 with `mtlr r31; blr`. Compiled as a return, the jump went back into wiped memory (illegal

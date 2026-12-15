@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -355,16 +356,105 @@ struct LoadedPiece
 // (the game's thread only) the pieces known for each address: one per version of the code seen
 // there (a game that loads other code at the same place later gets a piece for that too)
 std::unordered_map<uint32_t, std::vector<LoadedPiece>> s_loadedAt;
+
+// The pieces the build made from the disc itself (tools/build_game_code.py disc_loader_code,
+// tools/disc_loader.py): the code a disc runs between its programs, its apploader, the
+// apploader's trailer and the stub it copies below the trailer, which the program used to
+// interpret the first time it ran (Call of Duty 2: 48 million instructions at its first level
+// load) and, for the stub, every time (Metroid Prime Trilogy's fully native mode sat at 0 fps
+// on it). Named "disc_L<the disc picture's id>_<address>": known by the address alone, and
+// used only while the bytes of the functions a piece compiled, in memory now, are the ones it
+// was compiled from (the range and hash it records, as any loaded-code piece). Not by the hash
+// of the 256 bytes at the address as a piece made while playing: those run past the stub into
+// memory the disc doesn't decide. (the game's thread only)
+struct DiscPiece
+{
+    fs::path path;
+    bool tried = false;               // loaded (or tried to be)
+    PPCFunc fn = nullptr;
+    const uint32_t* code = nullptr;   // {start, end, hash lo, hi} (GameDll_LoadPiece)
+};
+std::unordered_map<uint32_t, std::vector<DiscPiece>> s_disc;   // by address
+fs::path s_discDir;                                            // the piece folder s_disc lists
+
+// The disc's piece for the code at addr now, or nullptr; p: where and what it compiled
+PPCFunc FindDiscPiece(uint8_t* base, uint32_t addr, uint32_t lo, uint32_t hi, LoadedPiece& p)
+{
+    const GameInfo* game = Game_Current();
+    if (!game) return nullptr;
+    // (the folder listed once per library: a rebuilt library has its own pieces)
+    const fs::path dir = PieceDir(*game);
+    if (dir != s_discDir)
+    {
+        s_discDir = dir;
+        s_disc.clear();
+        std::error_code ec;
+        for (const auto& f : fs::directory_iterator(dir, ec))
+        {
+            const std::string n = f.path().filename().string();
+            // disc_L<16 hex>_<8 hex>.dll: the address is the 8 hex digits before the extension
+            const size_t ext = std::strlen(kExt);
+            if (n.size() != 5 + 17 + 1 + 8 + ext || n.rfind("disc_L", 0) != 0 || n.compare(n.size() - ext, ext, kExt) != 0)
+                continue;
+            const std::string hex = n.substr(5 + 17 + 1, 8);
+            if (hex.find_first_not_of("0123456789ABCDEF") != std::string::npos) continue;
+            s_disc[(uint32_t)std::stoul(hex, nullptr, 16)].push_back(DiscPiece{ f.path() });
+        }
+        if (!s_disc.empty()) LOG_INFO("game code: {} pieces of the disc's own code (its apploader) built ahead", s_disc.size());
+    }
+    auto it = s_disc.find(addr);
+    if (it == s_disc.end()) return nullptr;
+    for (DiscPiece& d : it->second)
+    {
+        if (!d.tried)
+        {
+            d.tried = true;
+            std::string error;
+            std::lock_guard lk(s_lock);   // (as Find loads its pieces)
+            d.fn = GameDll_LoadPiece(d.path, error, &d.code);
+            if (!d.fn) LOG_WARN("game code: the piece for {:08x} ({}) {}", addr, d.path.string(), error);
+        }
+        if (!d.fn || !d.code) continue;
+        // its functions' bytes, where they are in memory now, the ones it was compiled from
+        const LoadedPiece k{ d.fn, d.code[0], d.code[1], (uint64_t)d.code[3] << 32 | d.code[2] };
+        if (k.start > addr || k.end <= addr || k.start < lo || k.end > hi) continue;
+        if (CodeHash(base + k.start, k.end - k.start) != k.hash) continue;
+        static std::unordered_set<uint32_t> told;
+        if (told.insert(addr).second)
+            LOG_INFO("game code: {:08x} runs recompiled from the build's piece of the disc's code ({})", addr,
+                     d.path.filename().string());
+        p = k;
+        return d.fn;
+    }
+    return nullptr;
+}
 }   // namespace
 
-PPCFunc HotCode_FindLoaded(uint8_t* base, uint32_t addr, bool wait)
+PPCFunc HotCode_FindLoadedReady(uint8_t* base, uint32_t addr)
 {
     uint32_t lo, hi;
-    if (!HotCode_Available() || !RamOf(addr, lo, hi) || (addr & 3)) return nullptr;
+    if (!RamOf(addr, lo, hi) || (addr & 3)) return nullptr;
     // a piece made for the code that is there now: its function's bytes still the same
     auto& known = s_loadedAt[addr];
     for (const LoadedPiece& k : known)
         if (CodeHash(base + k.start, k.end - k.start) == k.hash) return k.fn;
+    // one the build made from the disc (FindDiscPiece: already compiled, so also where the
+    // build kit isn't there to compile one now)
+    LoadedPiece p;
+    if (PPCFunc fn = FindDiscPiece(base, addr, lo, hi, p))
+    {
+        known.push_back(p);
+        return fn;
+    }
+    return nullptr;
+}
+
+PPCFunc HotCode_FindLoaded(uint8_t* base, uint32_t addr, bool wait)
+{
+    if (PPCFunc fn = HotCode_FindLoadedReady(base, addr)) return fn;
+    uint32_t lo, hi;
+    if (!HotCode_Available() || !RamOf(addr, lo, hi) || (addr & 3)) return nullptr;
+    auto& known = s_loadedAt[addr];
     // else the piece for this code: named by the address and a hash of the code's first bytes
     // (another version of the code there gets another piece), compiled from what is in memory
     const uint32_t head = std::min<uint32_t>(256, hi - addr);
