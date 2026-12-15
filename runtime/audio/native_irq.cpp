@@ -220,12 +220,12 @@ void RunHandler(PPCContext& ctx, uint8_t* base, const HandlerVars& v, bool ai, u
 // task's resume (or request) callback runs in an exception context, as in the handler. Each
 // frame still ends with the DSP's interrupt, where the game takes it, so the callbacks run where
 // they did on the hardware, but without the game's handler reading the DSP's registers.
+bool s_yieldLogged = false;   // (told once per program: another program's sound task is told again)
 void RunYield(PPCContext& ctx, uint8_t* base, const HandlerVars& v, uint32_t task, uint32_t cbOffset, uint32_t context)
 {
-    static bool logged = false;
-    if (!logged)
+    if (!s_yieldLogged)
     {
-        logged = true;
+        s_yieldLogged = true;
         LOG_INFO("interrupts: the AX microcode's frame ends for task {:08x} answered natively", task);
     }
     const uint32_t exc = (ctx.r[1] - 0x400) & ~7u;
@@ -937,4 +937,5 @@ ON_PROGRAM_SWITCH(NativeIrqProgramSwitched)
     s_cpVars = CpHandler{};
     s_schedFor = 0;
     s_sched = SchedCalls{};
+    s_yieldLogged = false;
 }

@@ -1077,6 +1077,15 @@ static uint32_t s_soundTaskAddr = 0;
 static uint64_t s_nativeYields = 0;
 void DSP_SetSoundTask(uint32_t task) { s_soundTaskAddr = task; }
 uint64_t DSP_NativeYields() { return s_nativeYields; }
+// A program loaded after boot (Call of Duty 2's levels) runs its own DSPInit and AXInit, so its
+// task manager starts empty and its first DSPAddTask is its sound task again. Without this the
+// old program's task stayed counted: the new one's AX task made two "added" (s_tasksAdded > 1),
+// and every AX frame end went through the game's __DSPHandler again (the "irq DSP" line)
+void DSP_ProgramSwitched()
+{
+    s_tasksAdded = 0;
+    s_soundTaskAddr = 0;
+}
 uint32_t DSP_TakeYield(uint32_t* callbackOffset)
 {
     // (only the AX microcode's frame end, the game's one task, the high-level DSP)

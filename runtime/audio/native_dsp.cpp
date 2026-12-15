@@ -403,4 +403,5 @@ ON_PROGRAM_SWITCH(NativeDspProgramSwitched)
     s_soundTask = 0;
     s_priorTask = 0;
     s_aiStartMask = 0;   // (AIGetDMAStartAddr's mask: read again from the new program's function)
+    DSP_ProgramSwitched();   // (hw/dsp.cpp's DSPAddTask count and sound task: the new program's own)
 }
