@@ -63,6 +63,20 @@ class SymbolMapsTest(unittest.TestCase):
         self.assertEqual(syms, {0x80004000: (0x10, 'first_function'), 0x80004010: (0x10, 'second_function'),
                                 0x80004020: (0x10, None)})
 
+    def test_ras_markers_are_not_functions(self):
+        # (a CodeWarrior map lists an asm function's entry labels after it, size 0: the OS's
+        # __RAS_ markers are not starts, other entry labels, called by the game, are)
+        text = CW_MAP.replace(
+            "  00000010 000010 80004010  4 second_function \tmain.o\n",
+            "  00000010 000010 80004010  4 second_function \tmain.o\n"
+            "  00000010 000000 80004010 __RAS_second_begin (entry of second_function) \tmain.o\n"
+            "  00000018 000000 80004018 __RAS_second_end (entry of second_function) \tmain.o\n"
+            "  0000001c 000000 8000401c _savegpr_29 (entry of second_function) \tmain.o\n")
+        syms = symbol_maps.read_map(self.write(text))
+        self.assertNotIn(0x80004018, syms)
+        self.assertEqual(syms[0x80004010], (0x10, 'second_function'))
+        self.assertEqual(syms[0x8000401c], (0, '_savegpr_29'))
+
     def test_dolphin_map(self):
         syms = symbol_maps.read_map(self.write(DOLPHIN_MAP))
         self.assertEqual(syms[0x80004010], (0x10, 'second_function'))

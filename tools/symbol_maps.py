@@ -59,6 +59,15 @@ def read_map(path):
             continue
         if section is not None and section not in CODE_SECTIONS:
             continue
+        # "__RAS_<function>_begin/_end (entry of <function>)": the OS's restartable atomic sequence
+        # markers (OSDisableInterrupts' mfmsr/mtmsr), labels inside the function that nothing
+        # branches to, not functions. Taken as a start, _end cut OSDisableInterrupts in two (the
+        # Ocarina multi-pack's MultiBootSystem.map: it lost its last two words, so the SDK finder
+        # didn't know it, nor DSPAddTask by its calls, and the AX frame ends stayed the game's).
+        # Other "entry of" labels stay starts: they are real entry points (_savegpr_N, Animal
+        # Crossing's NES emulator's handlers) that the game's code calls or jumps to
+        if '(entry of ' in line and re.search(r'\s__RAS_\w+\s', line):
+            continue
         parts = line.split()
         if len(parts) < 4 or not all(HEX.match(p) for p in parts[:3]):
             continue
