@@ -58,7 +58,7 @@ import sys
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
-from dol import Section, parse_sections   # noqa: E402
+from dol import Dol, Section, parse_sections   # noqa: E402
 
 APPLOADER_BASE = 0x81200000   # where the console and the SDK load the apploader's body
 HEADER = 0x20                 # date (16 bytes), entry, body size, trailer size, padding
@@ -96,8 +96,10 @@ class Loader:
                 self.entries.append(entry)
             if bss_size and APPLOADER_BASE + size <= bss and bss + bss_size <= MEM1_END:
                 self.bss = (bss, bss_size)
-        self.text = [s for s in self.sections if s.kind == 'text']
-        self.data = [s for s in self.sections if s.kind == 'data']
+        # text and data sections in load order, as a Dol has them
+        self.text, self.data = [], []
+        for s in self.sections:
+            (self.text if s.kind == 'text' else self.data).append(s)
         # the stub the apploader's functions jump to, where the entry copies it (find_stub): one
         # more text section, and an entry
         self.stub = self.find_stub()
@@ -112,16 +114,9 @@ class Loader:
     def has_trailer(self):
         return any(s.index != STUB_INDEX for s in self.sections[1:])
 
-    # (what tools/analyze.py needs of a program: a Dol-like view)
-    def section_at(self, addr):
-        for s in self.sections:
-            if s.addr <= addr < s.end:
-                return s
-        return None
-
-    def is_text(self, addr):
-        s = self.section_at(addr)
-        return s is not None and s.kind == 'text'
+    # (what tools/analyze.py needs of a program: a Dol-like view; the lookups are Dol's own)
+    section_at = Dol.section_at
+    is_text = Dol.is_text
 
     def read32(self, addr):
         s = self.section_at(addr)
@@ -129,9 +124,7 @@ class Loader:
             return None
         return struct.unpack_from('>I', s.data, addr - s.addr)[0]
 
-    def words(self, sec):
-        n = sec.size // 4
-        return struct.unpack(f'>{n}I', sec.data[:n * 4])
+    words = Dol.words
 
     def ram_picture(self):
         """(base, bytes): memory from the body's start to the end of the trailer's sections and
