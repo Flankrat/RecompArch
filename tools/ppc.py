@@ -1,290 +1,230 @@
-"""PowerPC 750CL (Gekko/Broadway) instruction decoder.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""PowerPC 750CL (Gekko/Broadway) instruction decoder, built on the isa.yaml tables in ppc_isa.py.
 
-decode(word) returns an Insn with a mnemonic and the raw field accessors.
-Mnemonics are the canonical (non-simplified) forms; the '.' (Rc) and 'o' (OE)
-suffixes are reported as flags rather than baked into the name.
+  from ppc import decode
+  ins = decode(0x7C632214)          # add r3,r3,r4
+  ins.op, ins.rd, ins.ra, ins.rb    # -> 'add', 3, 3, 4
+
+decode(word) returns an Insn: .w (the word), .op (isa.yaml's base mnemonic, or 'illegal'),
+.rc and .oe (the Rc and OE bits as flags, never folded into .op, except for the record-only
+mnemonics such as 'addic.', 'andi.' and 'stwcx.', which always have .rc set) and the operand
+fields as attributes (rd, ra, rb, simm, li, spr, ps_d, ...; FIELD_ATTRS below). Those names
+and decode()'s signature are what tools/recomp.py, analyze.py, coverage.py and the tests use.
+disasm(addr, word) gives a one-line text form for debugging; from the command line:
+  python tools/ppc.py [--addr ADDR] WORD...     (words in hex; --help)
+
+The opcode and field definitions come from powerpc-rs isa.yaml (ppc_isa.py, MIT, regenerated
+with tools/gen_ppc_isa.py). This file only decides how a word is looked up in them:
+
+* Decoding goes by the primary opcode and the extended opcode, as the PowerPC opcode maps do;
+  reserved bits (isa.yaml's bitmask also covers them) are not checked, so an invalid form
+  decodes as its instruction and the recompiler sees it. Words no instruction has are 'illegal'.
+* The extended opcode's width follows the instruction form (PowerPC Programming Environments
+  Manual for 32-bit microprocessors, appendix A; IBM 750CL User's Manual, paired-single tables):
+  X/XL/XFX/XFL forms 10 bits (bits 21-30); XO form 9 bits (22-30, bit 21 is OE); A form
+  5 bits (26-30, bits 21-25 are frC or reserved); the paired-single indexed loads and stores
+  (psq_lx, ...) 6 bits (25-30, W and I sit in 21-24). Where forms share a primary opcode the
+  wider extended opcode is looked up first, as the opcode maps lay them out.
 """
+from ppc_isa import FIELDS, MODIFIERS, OPCODES
+
+# Primary opcodes that have an extended opcode (the rest are identified by the primary alone)
+EXTENDED_PRIMARIES = (4, 19, 31, 59, 63)
+
+# tlbia: optional in the PowerPC architecture and not implemented by the 750CL, so isa.yaml
+# doesn't have it, but the decoder has always named it so that a game word using it is
+# reported by name. Same shape as ppc_isa.OPCODES; encoding from the PowerPC Programming
+# Environments Manual for 32-bit microprocessors (X form, primary 31, extended opcode 370).
+# (fsqrt/fsqrts, also not on the 750CL, come from isa.yaml's Ppc64 extension in ppc_isa.py.)
+ARCH_OPCODES = (
+    ('tlbia', 0x7C0002E4, 0xFFFFFFFF, (), ()),
+)
+
+# The decoder's attribute names (the interface other tools read) and the isa.yaml field each
+# one reads. Several names share a field where the forms give the same bits different roles.
+FIELD_ATTRS = {
+    'rd': 'rD', 'rs': 'rS', 'frd': 'frD', 'frs': 'frS', 'crbd': 'crbD', 'bo': 'BO', 'to': 'TO',
+    'crfd': 'crfD',
+    'ra': 'rA', 'fra': 'frA', 'crba': 'crbA', 'bi': 'BI',
+    'crfs': 'crfS', 'sr': 'sr',
+    'rb': 'rB', 'frb': 'frB', 'crbb': 'crbB', 'sh': 'SH', 'nb': 'NB',
+    'rc_': 'frC', 'frc': 'frC', 'mb': 'MB',
+    'me': 'ME',
+    'simm': 'simm', 'uimm': 'uimm', 'bd': 'BD', 'li': 'LI',
+    'spr': 'spr', 'tbr': 'tbr', 'crm': 'crm', 'fm': 'mtfsf_FM',
+    'ps_d': 'ps_offset', 'ps_w': 'ps_W', 'ps_i': 'ps_I', 'psx_w': 'ps_WX', 'psx_i': 'ps_IX',
+}
+# Single-bit attributes read from isa.yaml's modifier bits
+MODIFIER_ATTRS = {'aa': 'AA', 'lk': 'LK'}
+
+# How .rc is set: never, from bit 31 of the word, or always (record-only mnemonics)
+RC_NEVER, RC_BIT, RC_ALWAYS = 0, 1, 2
 
 
-def sext(v, bits):
-    m = 1 << (bits - 1)
-    return (v ^ m) - m
+def field_getter(name):
+    """A getter of isa.yaml field `name` from Insn.w: the pieces joined (most significant
+    first), sign-extended over their total width if the field is signed, then shifted left.
+    It is compiled as one expression with the field's constants in it, because the recompiler
+    reads fields millions of times and a loop or bound defaults would slow it down."""
+    pieces, signed, shift_left, _kind = FIELDS[name]
+    expr, total = '0', 0
+    for shift, width in pieces:
+        part = f'((s.w >> {shift}) & {(1 << width) - 1})'
+        expr = part if total == 0 else f'(({expr} << {width}) | {part})'
+        total += width
+    if signed:
+        sign = 1 << (total - 1)
+        expr = f'(({expr} ^ {sign}) - {sign})'
+    if shift_left:
+        expr = f'({expr} << {shift_left})'
+    return eval(f'lambda s: {expr}')
 
 
 class Insn:
+    """One decoded word: w, op, rc, oe, plus a read-only attribute per operand field."""
     __slots__ = ('w', 'op', 'rc', 'oe')
 
-    def __init__(self, w, op, rc=False, oe=False):
-        self.w = w
-        self.op = op
-        self.rc = rc
-        self.oe = oe
-
-    # register fields
-    @property
-    def rd(self): return (self.w >> 21) & 31
-    rs = rd
-    frd = rd
-    frs = rd
-    crfd = property(lambda s: (s.w >> 23) & 7)
-    crbd = rd
-
-    @property
-    def ra(self): return (self.w >> 16) & 31
-    fra = ra
-    crfs = property(lambda s: (s.w >> 18) & 7)
-    crba = ra
-
-    @property
-    def rb(self): return (self.w >> 11) & 31
-    frb = rb
-    crbb = rb
-    sh = rb
-
-    @property
-    def rc_(self): return (self.w >> 6) & 31
-    frc = rc_
-    mb = rc_
-
-    @property
-    def me(self): return (self.w >> 1) & 31
-
-    @property
-    def simm(self): return sext(self.w & 0xFFFF, 16)
-
-    @property
-    def uimm(self): return self.w & 0xFFFF
-
-    # branch fields
-    @property
-    def bo(self): return (self.w >> 21) & 31
-
-    @property
-    def bi(self): return (self.w >> 16) & 31
-
-    @property
-    def bd(self): return sext(self.w & 0xFFFC, 16)
-
-    @property
-    def li(self): return sext(self.w & 0x03FFFFFC, 26)
-
-    @property
-    def aa(self): return (self.w >> 1) & 1
-
-    @property
-    def lk(self): return self.w & 1
-
-    @property
-    def spr(self):
-        s = (self.w >> 11) & 0x3FF
-        return ((s & 0x1F) << 5) | (s >> 5)
-
-    tbr = spr
-
-    @property
-    def crm(self): return (self.w >> 12) & 0xFF
-
-    @property
-    def fm(self): return (self.w >> 17) & 0xFF
-
-    @property
-    def sr(self): return (self.w >> 16) & 15
-
-    @property
-    def nb(self): return (self.w >> 11) & 31
-
-    @property
-    def to(self): return (self.w >> 21) & 31
-
-    # paired single quantized load/store
-    @property
-    def ps_d(self): return sext(self.w & 0xFFF, 12)
-
-    @property
-    def ps_w(self): return (self.w >> 15) & 1
-
-    @property
-    def ps_i(self): return (self.w >> 12) & 7
-
-    @property
-    def psx_w(self): return (self.w >> 10) & 1
-
-    @property
-    def psx_i(self): return (self.w >> 7) & 7
-
-    def __repr__(self):
-        return f'<{self.op}{"o" if self.oe else ""}{"." if self.rc else ""} {self.w:08x}>'
+    def __init__(self, word, mnemonic, rc, oe):
+        self.w, self.op, self.rc, self.oe = word, mnemonic, rc, oe
 
 
-PRIMARY = {
-    3: 'twi', 7: 'mulli', 8: 'subfic', 10: 'cmpli', 11: 'cmpi', 12: 'addic',
-    13: 'addic.', 14: 'addi', 15: 'addis', 16: 'bc', 17: 'sc', 18: 'b',
-    20: 'rlwimi', 21: 'rlwinm', 23: 'rlwnm', 24: 'ori', 25: 'oris',
-    26: 'xori', 27: 'xoris', 28: 'andi.', 29: 'andis.',
-    32: 'lwz', 33: 'lwzu', 34: 'lbz', 35: 'lbzu', 36: 'stw', 37: 'stwu',
-    38: 'stb', 39: 'stbu', 40: 'lhz', 41: 'lhzu', 42: 'lha', 43: 'lhau',
-    44: 'sth', 45: 'sthu', 46: 'lmw', 47: 'stmw', 48: 'lfs', 49: 'lfsu',
-    50: 'lfd', 51: 'lfdu', 52: 'stfs', 53: 'stfsu', 54: 'stfd', 55: 'stfdu',
-    56: 'psq_l', 57: 'psq_lu', 60: 'psq_st', 61: 'psq_stu',
-}
-
-OP19 = {
-    0: 'mcrf', 16: 'bclr', 33: 'crnor', 50: 'rfi', 129: 'crandc', 150: 'isync',
-    193: 'crxor', 225: 'crnand', 257: 'crand', 289: 'creqv', 417: 'crorc',
-    449: 'cror', 528: 'bcctr',
-}
-
-# XO-form (9-bit xo + OE)
-OP31_XO = {
-    8: 'subfc', 10: 'addc', 11: 'mulhwu', 40: 'subf', 75: 'mulhw', 104: 'neg',
-    136: 'subfe', 138: 'adde', 200: 'subfze', 202: 'addze', 232: 'subfme',
-    234: 'addme', 235: 'mullw', 266: 'add', 459: 'divwu', 491: 'divw',
-}
-
-OP31 = {
-    0: 'cmp', 4: 'tw', 19: 'mfcr', 20: 'lwarx', 23: 'lwzx', 24: 'slw',
-    26: 'cntlzw', 28: 'and', 32: 'cmpl', 54: 'dcbst', 55: 'lwzux', 60: 'andc',
-    83: 'mfmsr', 86: 'dcbf', 87: 'lbzx', 119: 'lbzux', 124: 'nor',
-    144: 'mtcrf', 146: 'mtmsr', 150: 'stwcx.', 151: 'stwx', 183: 'stwux',
-    210: 'mtsr', 215: 'stbx', 242: 'mtsrin', 246: 'dcbtst', 247: 'stbux',
-    278: 'dcbt', 279: 'lhzx', 284: 'eqv', 306: 'tlbie', 310: 'eciwx',
-    311: 'lhzux', 316: 'xor', 339: 'mfspr', 343: 'lhax', 370: 'tlbia',
-    371: 'mftb', 375: 'lhaux', 407: 'sthx', 412: 'orc', 438: 'ecowx',
-    439: 'sthux', 444: 'or', 467: 'mtspr', 470: 'dcbi', 476: 'nand',
-    512: 'mcrxr', 533: 'lswx', 534: 'lwbrx', 535: 'lfsx', 536: 'srw',
-    566: 'tlbsync', 567: 'lfsux', 595: 'mfsr', 597: 'lswi', 598: 'sync',
-    599: 'lfdx', 631: 'lfdux', 659: 'mfsrin', 661: 'stswx', 662: 'stwbrx',
-    663: 'stfsx', 695: 'stfsux', 725: 'stswi', 727: 'stfdx', 759: 'stfdux',
-    790: 'lhbrx', 792: 'sraw', 824: 'srawi', 854: 'eieio', 918: 'sthbrx',
-    922: 'extsh', 954: 'extsb', 982: 'icbi', 983: 'stfiwx', 1014: 'dcbz',
-}
-
-OP59 = {
-    18: 'fdivs', 20: 'fsubs', 21: 'fadds', 22: 'fsqrts', 24: 'fres',
-    25: 'fmuls', 28: 'fmsubs', 29: 'fmadds', 30: 'fnmsubs', 31: 'fnmadds',
-}
-
-OP63_A = {
-    18: 'fdiv', 20: 'fsub', 21: 'fadd', 22: 'fsqrt', 23: 'fsel', 25: 'fmul',
-    26: 'frsqrte', 28: 'fmsub', 29: 'fmadd', 30: 'fnmsub', 31: 'fnmadd',
-}
-
-OP63_X = {
-    0: 'fcmpu', 12: 'frsp', 14: 'fctiw', 15: 'fctiwz', 32: 'fcmpo',
-    38: 'mtfsb1', 40: 'fneg', 64: 'mcrfs', 70: 'mtfsb0', 72: 'fmr',
-    134: 'mtfsfi', 136: 'fnabs', 264: 'fabs', 583: 'mffs', 711: 'mtfsf',
-}
-
-OP4_X = {
-    0: 'ps_cmpu0', 32: 'ps_cmpo0', 40: 'ps_neg', 64: 'ps_cmpu1', 72: 'ps_mr',
-    96: 'ps_cmpo1', 136: 'ps_nabs', 264: 'ps_abs', 528: 'ps_merge00',
-    560: 'ps_merge01', 592: 'ps_merge10', 624: 'ps_merge11', 1014: 'dcbz_l',
-}
-
-OP4_6 = {6: 'psq_lx', 38: 'psq_lux', 7: 'psq_stx', 39: 'psq_stux'}
-
-OP4_A = {
-    10: 'ps_sum0', 11: 'ps_sum1', 12: 'ps_muls0', 13: 'ps_muls1',
-    14: 'ps_madds0', 15: 'ps_madds1', 18: 'ps_div', 20: 'ps_sub', 21: 'ps_add',
-    23: 'ps_sel', 24: 'ps_res', 25: 'ps_mul', 26: 'ps_rsqrte', 28: 'ps_msub',
-    29: 'ps_madd', 30: 'ps_nmsub', 31: 'ps_nmadd',
-}
+# The operand attributes, made from the isa.yaml field and modifier definitions
+for _attr, _field in FIELD_ATTRS.items():
+    setattr(Insn, _attr, property(field_getter(_field)))
+for _attr, _mod in MODIFIER_ATTRS.items():
+    setattr(Insn, _attr, property(eval(f'lambda s: (s.w >> {MODIFIERS[_mod]}) & 1')))
 
 
-def decode(w):
-    p = w >> 26
-    rc = bool(w & 1)
-    if p in PRIMARY:
-        name = PRIMARY[p]
-        # addic. / andi. / andis. always record; rotate/mask ops carry an Rc bit
-        if p in (20, 21, 23):
-            return Insn(w, name, rc=rc)
-        return Insn(w, name, rc=name.endswith('.'))
-    if p == 19:
-        xo = (w >> 1) & 0x3FF
-        n = OP19.get(xo)
-        return Insn(w, n or 'illegal')
-    if p == 31:
-        xo10 = (w >> 1) & 0x3FF
-        xo9 = (w >> 1) & 0x1FF
-        if xo9 in OP31_XO and xo10 not in OP31:
-            return Insn(w, OP31_XO[xo9], rc=rc, oe=bool(w & 0x400))
-        n = OP31.get(xo10)
-        if n is None:
-            return Insn(w, 'illegal')
-        if n == 'stwcx.':
-            return Insn(w, n, rc=True)
-        return Insn(w, n, rc=rc)
-    if p == 59:
-        n = OP59.get((w >> 1) & 31)
-        return Insn(w, n or 'illegal', rc=rc)
-    if p == 63:
-        xo10 = (w >> 1) & 0x3FF
-        if xo10 in OP63_X:
-            return Insn(w, OP63_X[xo10], rc=rc)
-        n = OP63_A.get((w >> 1) & 31)
-        return Insn(w, n or 'illegal', rc=rc)
-    if p == 4:
-        xo10 = (w >> 1) & 0x3FF
-        if xo10 in OP4_X:
-            return Insn(w, OP4_X[xo10], rc=rc)
-        xo6 = (w >> 1) & 0x3F
-        if xo6 in OP4_6:
-            return Insn(w, OP4_6[xo6])
-        n = OP4_A.get((w >> 1) & 31)
-        return Insn(w, n or 'illegal', rc=rc)
-    return Insn(w, 'illegal')
+def _form(name, pattern, mask, modifiers, args, oe_columns):
+    """(extended-opcode width, rc mode) of one opcode entry; width 0 = primary opcode only."""
+    primary = pattern >> 26
+    record_only = name.endswith('.')
+    if primary not in EXTENDED_PRIMARIES:
+        # D, I, B, M, SC forms: only the rotates (M form) carry an Rc bit
+        return 0, RC_ALWAYS if record_only else RC_BIT if 'Rc' in modifiers else RC_NEVER
+    xo10 = (pattern >> 1) & 0x3FF
+    if primary == 19:
+        return 10, RC_NEVER                      # XL form: bit 31 is LK or reserved
+    if (mask >> 1) & 0x3FF == 0x3F:
+        return 6, RC_NEVER                       # psq_lx/psq_stx/...: opcode in bits 25-30 only
+    rc = RC_ALWAYS if record_only else RC_BIT
+    if primary == 31 and (xo10 & 0x1F) in oe_columns:
+        return 9, rc                             # XO form (incl. mulhw/mulhwu, OE reserved)
+    fp_only = bool(args) and all(FIELDS[a][3] == 'FPR' for a in args)
+    if 'frC' in args or (fp_only and (xo10 & 0x1F) >= 18):
+        return 5, rc                             # A form: frC named, or reserved for this op
+    return 10, rc                                # X, XFX, XFL forms
 
 
-SPR_NAMES = {
-    1: 'xer', 8: 'lr', 9: 'ctr', 18: 'dsisr', 19: 'dar', 22: 'dec', 25: 'sdr1',
-    26: 'srr0', 27: 'srr1', 268: 'tbl', 269: 'tbu', 272: 'sprg0', 273: 'sprg1',
-    274: 'sprg2', 275: 'sprg3', 282: 'ear', 284: 'tbl_w', 285: 'tbu_w',
-    287: 'pvr', 912: 'gqr0', 913: 'gqr1', 914: 'gqr2', 915: 'gqr3',
-    916: 'gqr4', 917: 'gqr5', 918: 'gqr6', 919: 'gqr7', 920: 'hid2',
-    921: 'wpar', 922: 'dma_u', 923: 'dma_l', 1008: 'hid0', 1009: 'hid1',
-    1017: 'l2cr', 1019: 'ictc', 1020: 'thrm1', 1021: 'thrm2', 1022: 'thrm3',
-}
+def _build_tables():
+    """Lookup tables: PRIMARY_ENTRIES[p] -> entry, and EXTENDED_TABLES[p] -> [(width mask, {xo: entry})],
+    widest first. An entry is (mnemonic, rc mode, has OE)."""
+    opcodes = OPCODES + ARCH_OPCODES
+    # XO-form columns of the primary-31 map: the 5-bit columns isa.yaml's OE instructions sit in
+    oe_columns = {(p >> 1) & 0x1F for _, p, _, mods, _ in opcodes if p >> 26 == 31 and 'OE' in mods}
+    primary = [None] * 64
+    by_width = {p: {} for p in EXTENDED_PRIMARIES}
+    for name, pattern, mask, modifiers, args in opcodes:
+        width, rc = _form(name, pattern, mask, modifiers, args, oe_columns)
+        p = pattern >> 26
+        if width == 0:
+            assert primary[p] is None, name
+            primary[p] = (name, rc, False)
+            continue
+        xo = (pattern >> 1) & ((1 << width) - 1)
+        table = by_width[p].setdefault(width, {})
+        assert xo not in table, (name, table.get(xo))
+        table[xo] = (name, rc, width == 9)
+    extended = [None] * 64
+    for p, widths in by_width.items():
+        extended[p] = [((1 << w) - 1, widths[w]) for w in sorted(widths, reverse=True)]
+    return primary, extended
 
 
-def disasm(addr, w):
-    """Very small disassembler used for comments/debugging."""
-    i = decode(w)
-    o = i.op + ('o' if i.oe else '') + ('.' if i.rc and not i.op.endswith('.') else '')
-    if i.op in ('b',):
-        t = (i.li if i.aa else addr + i.li) & 0xFFFFFFFF
-        return f'{"bl" if i.lk else "b"}{"a" if i.aa else ""} 0x{t:08x}'
-    if i.op == 'bc':
-        t = (i.bd if i.aa else addr + i.bd) & 0xFFFFFFFF
-        return f'bc{"l" if i.lk else ""} {i.bo},{i.bi},0x{t:08x}'
-    if i.op in ('bclr', 'bcctr'):
-        return f'{i.op}{"l" if i.lk else ""} {i.bo},{i.bi}'
-    if i.op in ('addi', 'addis', 'addic', 'addic.', 'subfic', 'mulli'):
-        return f'{o} r{i.rd},r{i.ra},{i.simm}'
-    if i.op in ('ori', 'oris', 'xori', 'xoris', 'andi.', 'andis.'):
-        return f'{o} r{i.ra},r{i.rs},0x{i.uimm:x}'
-    if i.op in ('cmpi',):
-        return f'cmpwi cr{i.crfd},r{i.ra},{i.simm}'
-    if i.op in ('cmpli',):
-        return f'cmplwi cr{i.crfd},r{i.ra},0x{i.uimm:x}'
-    if i.op in ('cmp', 'cmpl'):
-        return f'{i.op}w cr{i.crfd},r{i.ra},r{i.rb}'
-    if i.op in ('rlwinm', 'rlwimi'):
-        return f'{o} r{i.ra},r{i.rs},{i.sh},{i.mb},{i.me}'
-    if i.op == 'rlwnm':
-        return f'{o} r{i.ra},r{i.rs},r{i.rb},{i.mb},{i.me}'
-    p = w >> 26
-    if 32 <= p <= 47:
-        return f'{o} r{i.rd},{i.simm}(r{i.ra})'
-    if 48 <= p <= 55:
-        return f'{o} f{i.rd},{i.simm}(r{i.ra})'
-    if p in (56, 57, 60, 61):
-        return f'{o} f{i.rd},{i.ps_d}(r{i.ra}),{i.ps_w},qr{i.ps_i}'
-    if i.op in ('mfspr', 'mtspr'):
-        n = SPR_NAMES.get(i.spr, str(i.spr))
-        return f'{i.op} {n},r{i.rd}'
-    if p == 31:
-        return f'{o} r{i.rd},r{i.ra},r{i.rb}'
-    if p in (59, 63, 4):
-        return f'{o} f{i.rd},f{i.ra},f{i.rb},f{i.rc_}'
-    return o
+PRIMARY_ENTRIES, EXTENDED_TABLES = _build_tables()
+
+# .rc of a word no instruction has: the FP and paired-single maps report the Rc bit
+_ILLEGAL_RC_BIT = frozenset((4, 59, 63))
+
+
+def decode(word):
+    """Decodes one 32-bit instruction word into an Insn."""
+    primary = word >> 26
+    entry = PRIMARY_ENTRIES[primary]
+    if entry is None:
+        tables = EXTENDED_TABLES[primary]
+        if tables is not None:
+            x = word >> 1
+            for mask, table in tables:           # widest extended opcode first
+                entry = table.get(x & mask)
+                if entry is not None:
+                    break
+        if entry is None:
+            return Insn(word, 'illegal', primary in _ILLEGAL_RC_BIT and bool(word & 1), False)
+    name, rc_mode, has_oe = entry
+    rc = bool(word & 1) if rc_mode == RC_BIT else rc_mode == RC_ALWAYS
+    return Insn(word, name, rc, has_oe and bool(word & 0x400))
+
+
+# Argument lists per mnemonic (for disasm), from the same tables
+_ARGS = {name: (modifiers, args) for name, _, _, modifiers, args in OPCODES + ARCH_OPCODES}
+_PREFIX = {'GPR': 'r', 'FPR': 'f', 'CRField': 'cr', 'GQR': 'qr', 'SR': 'sr'}
+
+
+def disasm(addr, word):
+    """A one-line text form of the word at addr (debugging aid): the base mnemonic with its
+    o/./l/a suffixes and its isa.yaml arguments; branch targets as absolute addresses."""
+    ins = decode(word)
+    if ins.op == 'illegal':
+        return f'.long 0x{word:08x}'
+    modifiers, args = _ARGS[ins.op]
+    text = ins.op
+    if ins.oe:
+        text += 'o'
+    if ins.rc and not text.endswith('.'):
+        text += '.'
+    for m in ('LK', 'AA'):
+        if m in modifiers and (word >> MODIFIERS[m]) & 1:
+            text += 'l' if m == 'LK' else 'a'
+    shown = []
+    for a in args:
+        v = _value(ins, a)
+        kind = FIELDS[a][3]
+        if kind == 'BranchDest':
+            v = (v if 'AA' in modifiers and ins.aa else addr + v) & 0xFFFFFFFF
+            shown.append(f'0x{v:08x}')
+        else:
+            shown.append(f'{_PREFIX.get(kind, "")}{v}')
+    # D-form memory operands read better as offset(rA)
+    for i in range(len(args) - 1):
+        if FIELDS[args[i]][3] == 'Offset' and FIELDS[args[i + 1]][3] == 'GPR':
+            shown[i:i + 2] = [f'{shown[i]}({shown[i + 1]})']
+            break
+    return f'{text} {",".join(shown)}' if shown else text
+
+
+def _value(ins, field):
+    """The value of isa.yaml field `field` in ins (getters are cached per field name)."""
+    get = _GETTERS.get(field)
+    if get is None:
+        get = _GETTERS[field] = field_getter(field)
+    return get(ins)
+
+
+_GETTERS = {}
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--addr', default='80000000', help='address of the first word, hex (for branch targets)')
+    ap.add_argument('words', nargs='+', help='instruction words, hex')
+    a = ap.parse_args()
+    addr = int(a.addr, 16)
+    for i, word in enumerate(a.words):
+        w = int(word, 16)
+        print(f'{addr + 4 * i:08x}  {w:08x}  {disasm(addr + 4 * i, w)}')
+
+
+if __name__ == '__main__':
+    main()

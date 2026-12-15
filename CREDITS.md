@@ -66,6 +66,12 @@ and licence header instead.
   | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows | ported (kept close to Dolphin's through `usb_compat.h`) |
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
+- **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
+  (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
+  `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
+  Gekko/Broadway paired singles, and fsqrt/fsqrts from its 64-bit set) by
+  `tools/gen_ppc_isa.py`; the file keeps its MIT notice. `tools/ppc.py` decodes with them
+  (tlbia, which isa.yaml doesn't have, comes from the PowerPC Programming Environments Manual).
 
 ## Online services
 
