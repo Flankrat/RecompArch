@@ -98,6 +98,8 @@ and licence header instead.
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
+| MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
+| SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
 | [sentry-native](https://github.com/getsentry/sentry-native) | sending crash reports the player chose to send (no crash backend, no automatic sessions) | MIT |
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |

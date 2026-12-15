@@ -760,6 +760,8 @@ else()
     file(GLOB PLATFORM_SOURCES CONFIGURE_DEPENDS runtime/platform/linux/*.cpp)
 endif()
 list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")   # in recomp_installer
+# linux/md5.cpp includes rcheevos' rhash/md5.h (Deutsch's MD5; Linux and Android): its folder for that file only
+set_source_files_properties(runtime/platform/linux/md5.cpp PROPERTIES INCLUDE_DIRECTORIES ${rcheevos_SOURCE_DIR}/src)
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
 # Dolphin's DSP core and interpreter (runtime/audio/dsp_lle, the DSP emulated at the instruction
 # level): their includes are Dolphin's ("Common/...", "Core/DSP/..."), rooted at that folder, for
