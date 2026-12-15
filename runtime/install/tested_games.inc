@@ -104,7 +104,6 @@
 { "RMGE01", TestedStatus::Runs, "Super Mario Galaxy", "" },
 { "RNEEDA", TestedStatus::Runs, "Naruto Shippuden: Clash of Ninja Revolution III", "" },
 { "RNYEDA", TestedStatus::Runs, "Naruto: Clash of Ninja Revolution 2", "" },
-{ "RSBEPM", TestedStatus::Runs, "Super Smash Bros. Project M", "" },
 { "RUUE01", TestedStatus::Runs, "Animal Crossing: City Folk", "" },
 { "RZDE01", TestedStatus::Runs, "The Legend of Zelda: Twilight Princess", "" },
 { "SAWE52", TestedStatus::Problem, "Angry Birds Trilogy", "It crashed in our test." },

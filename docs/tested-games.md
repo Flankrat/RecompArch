@@ -133,7 +133,6 @@ Discs are matched by game ID. A game not listed here has not been tried.
 | Sonic Colors | SNCE8P | Runs |  |
 | Super Mario Galaxy | RMGE01 | Runs |  |
 | Super Mario Galaxy 2 | SB4E01 | Runs |  |
-| Super Smash Bros. Project M | RSBEPM | Runs |  |
 | The Legend of Zelda: Skyward Sword | SOUE01 | Runs |  |
 | The Legend of Zelda: Twilight Princess | RZDE01 | Runs |  |
 | Wii Sports + Wii Sports Resort | SP2E01 | Runs |  |
