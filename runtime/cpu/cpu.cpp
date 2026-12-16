@@ -1658,7 +1658,7 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
         FATAL("a call or jump to {:08x}, which isn't code in memory (lr {:08x})", addr, ctx.lr);
     }
     // RECOMP_DUMPMEM2 set: the first MiB of MEM2 to mem2_dump.bin at the first call there
-    // (input for tools/rso.py)
+    // tools/rso.py reads it
     static const bool dumpMem2 = getenv("RECOMP_DUMPMEM2") != nullptr;
     static bool mem2Dumped = false;
     if (dumpMem2 && !mem2Dumped && addr >= 0x90000000)
@@ -2423,7 +2423,7 @@ static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc)
           back);
 }
 
-extern bool g_irqDeferred;   // kernel/threads.cpp: an interrupt came while MSR[EE] was off
+extern bool g_irqDeferred;   // kernel/threads.cpp; pending interrupt + MSR[EE]=0
 extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v)
 {
     const uint32_t old = ctx.msr;
@@ -2437,7 +2437,7 @@ extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v)
     }
 }
 
-// sc: the SDK's system call only syncs the caches, which needs nothing here
+// sc in the SDK only flushes caches, host has none
 extern "C" void ppc_sc(PPCContext& ctx, uint8_t* base, uint32_t addr)
 {
     (void)ctx;
@@ -2455,7 +2455,7 @@ extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base)
     // memory stays where it is (Cpu_CodeAddr)
     t = Cpu_CodeAddr(t);
     Threads_VectorReturn(t);   // the end of a game's own exception vector: doesn't return
-    if (t == ctx.lr) return;   // (the generated code returns right after)
+    if (t == ctx.lr) return;   // caller continues at that address itself
     // code that isn't a recompiled function start (an exception handler's continuation,
     // Dragon Ball Z: Sagas' crash screen): run like an indirect call, which interprets
     // code in RAM and notes it for the next build, and stops on anything else
