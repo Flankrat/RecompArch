@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// Cooperative host fibers for guest threads (kernel/threads.cpp). A fiber saves the
-// callee-saved registers and the floating point control state when it switches away.
 #include <cstddef>
 
+// Cooperative host fibers; the guest thread scheduler (kernel/threads.cpp) runs guest threads on them.
+
+// Entry point of a fiber; it must never return.
 typedef void (*FiberProc)(void* arg);
 
-// Turns the calling thread into a fiber (the first fiber of that thread).
+// Turns the calling thread's current execution into its first fiber and returns its handle.
 void* Fiber_FromThread();
-// A new fiber with `stackSize` bytes of (lazily committed) stack; fn must never return.
+// New fiber with a stack of stackSize bytes (may be committed lazily) that starts in fn(arg).
 void* Fiber_Create(size_t stackSize, FiberProc fn, void* arg);
-// Switches the calling thread to `to`; returns when some fiber switches back to us.
+// Switches to another fiber; comes back when something switches to the caller again.
+// Callee-saved registers and the floating-point control state are kept across the switch.
 void Fiber_Switch(void* to);
-// Frees a fiber that is not running.
+// Frees a fiber that is not currently running.
 void Fiber_Delete(void* fiber);
