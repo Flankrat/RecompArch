@@ -444,6 +444,24 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_hw_test: drives the hardware register blocks (DSP, AI, VI, EXI, Hollywood, PI/MI
+    # and the register dispatcher, SI) through register sequences, with a made-up scheduler and
+    # guest memory (tools/hw_test)
+    add_executable(recomparch_hw_test tools/hw_test/main.cpp runtime/hw/dsp.cpp runtime/hw/vi.cpp
+                                      runtime/hw/exi.cpp runtime/hw/hollywood.cpp runtime/hw/mmio.cpp
+                                      runtime/hw/si.cpp runtime/hw/gci_folder.cpp runtime/input/pad_status.cpp)
+    target_include_directories(recomparch_hw_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_hw_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_hw_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_hw_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_hw_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_hw_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                               RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                               RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_steam_test: checks "Add to Steam" (Steam's shortcuts.vdf) on made-up Steam
     # folders (tools/steam_test)
     add_executable(recomparch_steam_test tools/steam_test/main.cpp runtime/steam_shortcuts.cpp)

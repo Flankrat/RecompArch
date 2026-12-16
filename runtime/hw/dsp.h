@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <string>
 
+// Queue a mail from the DSP to the CPU. interrupt: the CPU gets a DSP interrupt for it, delayTicks
+// scheduler ticks from now when no mail is waiting ahead of it, else when the CPU reads the mail
+// ahead of it.
 void DSP_PushMail(uint32_t mail, bool interrupt, uint64_t delayTicks);
 void DSP_RaiseInterrupt();   // the DSP interrupts the CPU (DSPINT) now
 
@@ -12,7 +15,7 @@ enum class DSPZeldaResult { None, NewUCode, Reset };
 const char* DSPZelda_Version(uint32_t crc);
 void DSPZelda_Start(uint32_t crc);
 DSPZeldaResult DSPZelda_HandleMail(uint32_t mail);
-void DSP_SetAISampleRate(uint32_t rate);
+void DSP_SetAISampleRate(uint32_t rate);   // the audio DMA's output rate (32000 or 48000), from AI_Write32
 
 // A GameCube's audio RAM (16 MiB): filled by ARAM DMA, read by the DSP for sound samples.
 constexpr uint32_t kAramSize = 0x01000000;

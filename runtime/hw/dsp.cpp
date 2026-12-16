@@ -1,5 +1,18 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// DSP interface (mailboxes, control, ARAM/AI DMA) with HLE microcodes.
+// Copyright 2008 Dolphin Emulator Project
+// Copyright 2011 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The DSP interface (mailboxes, control register, ARAM and audio DMA), the high-level boot ROM,
+// init and AX microcode stand-ins, and the audio streaming interface.
+// The register semantics, mail handling and microcode stand-ins are ported from Dolphin
+// (GPL-2.0-or-later): Core/HW/DSP.cpp, Core/HW/DSPHLE/DSPHLE.cpp, DSPHLE/MailHandler.cpp,
+// DSPHLE/UCodes/ROM.cpp, INIT.cpp and AX.cpp, and Common/Hash.cpp (the Ector CRC).
+// Modified for RecompArch: Dolphin's MMIO handler tables became the switch-style DSP_Read16/
+// DSP_Write16 entry points, CoreTiming events became the guest-timebase scheduler (CPU cycles
+// divided by 12), audio DMA buffers are played whole at their end, and a few behaviours are
+// kept as RecompArch had them (a zero-delay DSP interrupt is immediate, a microcode change also
+// drops a pending DSP interrupt, a reset leaves the audio DMA running on the high-level path,
+// the AX yield delay, no register write masks, Wii ARAM DMA finishing at once).
 #include "../audio/dsp_ucode_store.h"
 #include "hw.h"
 #include "dsp.h"
@@ -24,48 +37,63 @@
 #include <fstream>
 #include <vector>
 
-// ------------------------------------------------------------------ mail handler
-struct Mail { uint32_t value; bool interrupt; };
-static std::deque<Mail> s_mails;
-static uint32_t s_lastMail = 0;
-static bool s_halted = true;
-static uint32_t s_cpuMailbox = 0;
+// ------------------------------------------------------------------ mail between the CPU and the DSP
+// A mail the DSP has for the CPU; interrupt: reading it raises the next DSP interrupt (the mail
+// behind it asked for one while this one was still waiting)
+struct PendingMail
+{
+    uint32_t value;
+    bool interrupt;
+};
+static std::deque<PendingMail> s_mails;   // DSP -> CPU, oldest first
+static uint32_t s_lastMail = 0;           // what the DSP's mailbox shows (bit 31: a mail is there)
+static bool s_halted = true;              // the DSP is halted: its mailbox does not advance
+static uint32_t s_mboxToDsp = 0;         // CPU -> DSP
+static uint16_t s_control = 0x0804;       // DSP_CONTROL at power-on: halted, init set
 
-static uint16_t s_control = 0x0804;   // halt | init
+// DSP_CONTROL (0xCC00500A) bits
 enum : uint16_t
 {
-    CTL_RESET = 1 << 0, CTL_ASSERT_INT = 1 << 1, CTL_HALT = 1 << 2,
-    CTL_AID = 1 << 3, CTL_AID_MASK = 1 << 4, CTL_ARAM = 1 << 5, CTL_ARAM_MASK = 1 << 6,
-    CTL_DSP = 1 << 7, CTL_DSP_MASK = 1 << 8, CTL_DMA_STATE = 1 << 9, CTL_INIT_CODE = 1 << 10, CTL_INIT = 1 << 11,
+    CTL_RESET = 1u << 0,        // written as 1: the DSP restarts in its boot ROM
+    CTL_ASSERT_INT = 1u << 1,   // the CPU interrupts the DSP
+    CTL_HALT = 1u << 2,         // the DSP is stopped
+    CTL_AID = 1u << 3,          // audio DMA interrupt pending (write 1 to clear)
+    CTL_AID_MASK = 1u << 4,     // ... enabled
+    CTL_ARAM = 1u << 5,         // ARAM DMA interrupt pending (write 1 to clear)
+    CTL_ARAM_MASK = 1u << 6,    // ... enabled
+    CTL_DSP = 1u << 7,          // DSP-to-CPU interrupt pending (write 1 to clear)
+    CTL_DSP_MASK = 1u << 8,     // ... enabled
+    CTL_DMA_STATE = 1u << 9,    // an ARAM DMA is under way (set by the hardware only)
+    CTL_INIT_CODE = 1u << 10,   // the init microcode runs (drops by itself a little later)
+    CTL_INIT = 1u << 11,        // DSP init (the SDK's DSPInit clears it)
 };
-static uint64_t s_initCodeClearTime = 0;
-
-static int s_evtDspInt = -1;
-static int s_evtAIDma = -1;
-static int s_evtAramDma = -1;
+static uint64_t s_initCodeClearTb = 0;   // when CTL_INIT_CODE reads back as 0
+static int s_evtGenDspInterrupt = -1;    // a DSP interrupt raised some ticks after its mail
+static int s_evtAIDma = -1;              // the playing audio buffer has ended
+static int s_evtAramDma = -1;            // the ARAM DMA under way has ended
 
 static void TakeThreadIrq();
 
+// The DSP interface's line to the PI: each of AID, ARAM and DSP counts when the mask bit just
+// above it is set as well
 static void UpdateInterrupts()
 {
-    TakeThreadIrq();   // (an interrupt the DSP's thread raised: in s_control first)
-    bool any = ((s_control & CTL_AID) && (s_control & CTL_AID_MASK)) ||
-               ((s_control & CTL_ARAM) && (s_control & CTL_ARAM_MASK)) ||
-               ((s_control & CTL_DSP) && (s_control & CTL_DSP_MASK));
-    PI_SetInterrupt(INT_CAUSE_DSP, any);
+    TakeThreadIrq();
+    const uint16_t ints = CTL_AID | CTL_ARAM | CTL_DSP;
+    PI_SetInterrupt(INT_CAUSE_DSP, ((s_control >> 1) & s_control & ints) != 0);
 }
 
+// The DSP interrupts the CPU: now (a zero delay, so the CPU's next interrupt check sees it), or
+// delayTicks ticks from now through an event
 static void GenerateDSPInterrupt(uint64_t delayTicks = 0)
 {
     if (delayTicks == 0)
     {
         s_control |= CTL_DSP;
         UpdateInterrupts();
+        return;
     }
-    else
-    {
-        Sched_ScheduleIn(s_evtDspInt, delayTicks);
-    }
+    Sched_ScheduleIn(s_evtGenDspInterrupt, delayTicks);
 }
 
 // The DSP's own thread (LleThread) raising an interrupt: s_control is the CPU thread's, so the
@@ -116,6 +144,8 @@ void DSP_PushMail(uint32_t mail, bool interrupt, uint64_t delayTicks)
 {
     if (interrupt)
     {
+        // nothing ahead of it: the interrupt comes now (or after the delay); otherwise the CPU
+        // reading the mail in front raises it
         if (s_mails.empty())
             GenerateDSPInterrupt(delayTicks);
         else
@@ -124,22 +154,23 @@ void DSP_PushMail(uint32_t mail, bool interrupt, uint64_t delayTicks)
     s_mails.push_back({ mail, false });
 }
 
+// The high half of the DSP's mailbox: the oldest waiting mail shows up here first
 static uint16_t ReadMailHigh()
 {
-    if (!s_halted && !s_mails.empty())
-        s_lastMail = s_mails.front().value;
+    if (!s_halted && !s_mails.empty()) s_lastMail = s_mails.front().value;
     return (uint16_t)(s_lastMail >> 16);
 }
 
+// The low half: reading it takes the mail. Bit 31 drops afterwards, so the next high read says
+// "no new mail" while its other bits still show the last mail
 static uint16_t ReadMailLow()
 {
     if (!s_halted && !s_mails.empty())
     {
-        s_lastMail = s_mails.front().value;
-        bool irq = s_mails.front().interrupt;
+        const PendingMail m = s_mails.front();
         s_mails.pop_front();
-        if (irq)
-            GenerateDSPInterrupt();
+        s_lastMail = m.value;
+        if (m.interrupt) GenerateDSPInterrupt(0);
     }
     s_lastMail &= ~0x80000000u;
     return (uint16_t)s_lastMail;
@@ -172,7 +203,7 @@ static constexpr uint16_t kLleControlMask = 0x0C07;   // the DSP's bits of the c
 // other's next event.
 static void LleAccrue()
 {
-    uint64_t now = Timebase_Now();
+    const uint64_t now = Timebase_Now();
     if (now > s_lleTb)
     {
         s_lleSlice += std::min<int64_t>((int64_t)(now - s_lleTb) * 12, kLleCatchUpMax);
@@ -417,13 +448,14 @@ static void LleCatchUp()
 // audio) made Call of Duty 2: Big Red One and Spider-Man 2 stop at boot in up to a third of
 // their runs, with the memory card library waiting forever; both play with the native mixers.
 
-// Dolphin's HashEctor (the CRC DSP microcodes are known by: Dolphin's UCodes.cpp)
-static uint32_t EctorCrc(const uint8_t* p, size_t n)
+// The checksum the microcode table is keyed on (Dolphin's Ector CRC): each byte is folded in
+// with an exclusive-or, then the 32-bit value turns left by 3
+static uint32_t EctorCrc(const uint8_t* data, size_t len)
 {
     uint32_t crc = 0;
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < len; i++)
     {
-        crc ^= p[i];
+        crc ^= data[i];
         crc = (crc << 3) | (crc >> 29);
     }
     return crc;
@@ -562,20 +594,23 @@ static void LleMailSlice(bool dspMailbox)
     }
 }
 
-// ------------------------------------------------------------------ microcodes
+// ------------------------------------------------------------------ microcode stand-ins (high level)
+// What the high-level DSP is running: its boot ROM, the init microcode, AX, or JAudio's "Zelda"
 enum class UCode { ROM, INIT, AX, ZELDA };
 static UCode s_ucode = UCode::ROM;
-
-// ROM ucode boot parameters
-static uint32_t s_romNextParam = 0;
-static uint32_t s_romRamAddr, s_romLength, s_romImemAddr, s_romStartPc;
-
-// AX state
-enum class AXMail { CmdListSize, CmdListAddr, NextTask };
+// the boot ROM's upload parameters: the parameter mail it waits a value for (0: none), then the
+// microcode's place in RAM, its byte length, where it goes in IMEM and where it starts
+static uint32_t s_romNextParameterId = 0;
+static uint32_t s_romRamAddressSrc = 0;
+static uint16_t s_romLengthBytes = 0;
+static uint16_t s_romIramAddrDst = 0;
+static uint16_t s_romStartPcEntry = 0;
+// AX's mail state: the size of the next command list, its address, then the task mail
+enum class AXMail { CmdListSize, CmdlistAddrMail, NextTask };
 static AXMail s_axState = AXMail::CmdListSize;
-static uint16_t s_axCmdListSize = 0;
-static bool s_axUploadInProgress = false;
-static int s_axUploadStep = 0;
+static uint16_t s_axCmdlistSizeLatched = 0;
+static bool s_axUploading = false;    // the game is sending a new microcode's boot mails
+static int s_axUploadMails = 0;       // ... how many so far
 
 // The native sound layer's step 3 (docs/fully-native.md 2b): an audio frame without the DSP task.
 // On the hardware the DSP mixes a frame, then tells the CPU it is done with a mail and an
@@ -618,16 +653,13 @@ bool DSP_DirectFrameEnd()
     return true;
 }
 
+// Switch the high-level DSP to another microcode and run that one's start-up. Unlike Dolphin, a
+// DSP interrupt that is scheduled or already raised is dropped with the mails: Spider-Man (2002)
+// resets the DSP before each movie with interrupts off, and a stale interrupt left over from
+// before then sent its handler looking for a mail that never came.
 static void SetUCode(UCode u)
 {
-    // A ucode change (reset, reboot to ROM) drops the old ucode's mails, so a DSP
-    // interrupt announcing one of them must go too: both one still scheduled (AX's
-    // DSP_YIELD comes a few us after its command list) and one already raised that the
-    // game has not taken yet (libdsp's DSPHalt/DSPReset run with interrupts off).
-    // Otherwise the game's __DSPHandler runs after the reset, finds no mail (the DSP is
-    // halted, and only the ROM's greeting is queued) and waits in it forever.
-    // Seen in Spider-Man (2002), which halts and resets the DSP before each movie.
-    Sched_Cancel(s_evtDspInt);
+    Sched_Cancel(s_evtGenDspInterrupt);
     if (s_control & CTL_DSP)
     {
         s_control &= ~CTL_DSP;
@@ -638,151 +670,170 @@ static void SetUCode(UCode u)
     switch (u)
     {
     case UCode::ROM:
-        s_romNextParam = 0;
-        DSP_PushMail(0x8071FEED, false, 0);
+        s_romNextParameterId = 0;
+        DSP_PushMail(0x8071FEED, false, 0);   // the boot ROM says it is ready
         break;
     case UCode::INIT:
         DSP_PushMail(0x80544348, false, 0);
         break;
     case UCode::AX:
         s_axState = AXMail::CmdListSize;
-        s_axUploadInProgress = false;
+        s_axUploading = false;
         AX_Reset();
-        DSP_PushMail(0xDCD10000, true, 0);   // DSP_INIT
+        DSP_PushMail(0xDCD10000, true, 0);    // DSP_INIT
+        break;
+    case UCode::ZELDA:
         break;
     }
 }
 
+// The boot ROM was given a microcode's start pc: work out which microcode it is and hand over to
+// its stand-in (Zelda for the games that run JAudio's, AX for everything else)
+static void RomBootUCode()
+{
+    const bool inRam = PhysRangeOk(s_romRamAddressSrc, s_romLengthBytes);
+    const uint8_t* code = inRam ? PhysPtr(s_romRamAddressSrc) : nullptr;
+    const uint32_t crc = inRam ? EctorCrc(code, s_romLengthBytes) : 0;
+    if (const char* games = DSPZelda_Version(crc))
+    {
+        if (inRam) DspUcode_Save(code, s_romLengthBytes, s_romIramAddrDst);
+        LOG_INFO("DSP: microcode at {:08x} ({} bytes, crc {:08x}) goes to the JAudio (Zelda) stand-in: {}",
+                 s_romRamAddressSrc, s_romLengthBytes, crc, games);
+        s_mails.clear();
+        s_ucode = UCode::ZELDA;
+        DSPZelda_Start(crc);
+        return;
+    }
+    LOG_INFO("DSP: microcode at {:08x} ({} bytes, crc {:08x}) goes to the AX stand-in", s_romRamAddressSrc, s_romLengthBytes, crc);
+    // (kept on disk so the fully native builds can recompile it)
+    if (inRam) DspUcode_Save(code, s_romLengthBytes, s_romIramAddrDst);
+    AX_SetUCodeCRC(crc);
+    SetUCode(UCode::AX);
+}
+
+// The boot ROM: a 0x80F3xxxx mail names a parameter, the mail after it is its value; the start
+// pc boots the upload. Anything else is answered 0xFEEExxxx.
+static void RomHandleMail(uint32_t mail)
+{
+    if (s_romNextParameterId == 0)
+    {
+        if ((mail >> 16) != 0x80F3)
+            DSP_PushMail(0xFEEE0000 | (mail & 0xFFFF), false, 0);
+        else
+            s_romNextParameterId = mail;
+        return;
+    }
+    switch (s_romNextParameterId)
+    {
+    case 0x80F3A001: s_romRamAddressSrc = mail; break;
+    case 0x80F3A002: s_romLengthBytes = (uint16_t)mail; break;
+    case 0x80F3C002: s_romIramAddrDst = (uint16_t)mail; break;
+    case 0x80F3D001:
+        s_romStartPcEntry = (uint16_t)mail;
+        RomBootUCode();
+        return;   // (the parameter stays as it is: the microcode has changed under it)
+    default: break;
+    }
+    s_romNextParameterId = 0;
+}
+
+// AX: a command list (its size, then its address), then the task mail that says what comes next
+static void AxHandleMail(uint32_t mail)
+{
+    if (s_axUploading)
+    {
+        // the game is booting another microcode through AX's upload: no stand-in for it, so
+        // after its boot mails AX tells the game it has resumed and stays
+        if (++s_axUploadMails >= 10)
+        {
+            s_axUploading = false;
+            LOG_WARN("DSP: the game switched to another microcode; that is not supported, the AX stand-in stays");
+            DSP_PushMail(0xDCD10001, true, 0);   // DSP_RESUME
+        }
+        return;
+    }
+    switch (s_axState)
+    {
+    case AXMail::CmdListSize:
+        if ((mail >> 16) == 0xBABE)
+        {
+            s_axCmdlistSizeLatched = (uint16_t)mail;
+            s_axState = AXMail::CmdlistAddrMail;
+        }
+        else
+            LOG_WARN("DSP: AX expected a command list size, got mail {:08x}", mail);
+        break;
+    case AXMail::CmdlistAddrMail:
+    {
+        // a frame that can end right here, without the yield mail (the native sound layer's
+        // step 3): the caller runs the resume callback, the game has no other DSP task, and
+        // direct frames are on
+        const bool direct = s_axResume && s_tasksAdded <= 1 && s_direct;
+        s_inDirectAxFrame = direct && s_skipSync;
+        AX_ProcessCommandList(mail, s_axCmdlistSizeLatched);
+        s_inDirectAxFrame = false;
+        if (direct)
+        {
+            s_axState = AXMail::CmdListSize;
+            s_frameDone = true;
+            s_directFrames++;
+            break;
+        }
+        // DSP_YIELD, 2500 GameCube CPU cycles later in ticks plus a margin (Star Wars: The Clone
+        // Wars hangs at boot when it comes sooner)
+        DSP_PushMail(0xDCD10002, true, 2500 * TB_FREQ / 486000000 + 50);
+        s_axState = AXMail::NextTask;
+        break;
+    }
+    case AXMail::NextTask:
+        switch (mail & 0xFFFF)   // (the CDD1 prefix is not checked, as the microcode doesn't)
+        {
+        case 0:   // resume
+            DSP_PushMail(0xDCD10001, true, 0);   // DSP_RESUME
+            s_axState = AXMail::CmdListSize;
+            break;
+        case 1:   // new microcode
+            s_axUploading = true;
+            s_axUploadMails = 0;
+            s_axState = AXMail::CmdListSize;
+            break;
+        case 2:   // reset
+            SetUCode(UCode::ROM);
+            break;
+        case 3:   // continue
+            s_axState = AXMail::CmdListSize;
+            break;
+        default:
+            LOG_WARN("DSP: AX got an unknown task mail {:08x}", mail);
+            break;
+        }
+        break;
+    }
+}
+
+// A whole mail from the CPU, to the microcode running
 static void HandleMail(uint32_t mail)
 {
     switch (s_ucode)
     {
-    case UCode::ROM:
-        if (s_romNextParam == 0)
-        {
-            if ((mail & 0xFFFF0000) != 0x80F30000)
-                DSP_PushMail(0xFEEE0000 | (mail & 0xFFFF), false, 0);
-            else
-                s_romNextParam = mail;
-        }
-        else
-        {
-            switch (s_romNextParam)
-            {
-            case 0x80F3A001: s_romRamAddr = mail; break;
-            case 0x80F3A002: s_romLength = mail & 0xFFFF; break;
-            case 0x80F3C002: s_romImemAddr = mail & 0xFFFF; break;
-            case 0x80F3D001:
-                s_romStartPc = mail & 0xFFFF;
-            {
-                // Ector CRC of the uploaded IRAM image identifies the AX version
-                const uint8_t* p = PhysPtr(s_romRamAddr);
-                uint32_t crc = 0;
-                // (the game's address and length: only a range in RAM is read)
-                for (uint32_t i = 0; PhysRangeOk(s_romRamAddr, s_romLength) && i < s_romLength; i++)
-                {
-                    crc ^= p[i];
-                    crc = (crc << 3) | (crc >> 29);
-                }
-                // Nintendo's own ucode (Dolphin's "Zelda") by its CRC, AX otherwise
-                if (PhysRangeOk(s_romRamAddr, s_romLength) && DSPZelda_Version(crc))
-                    DspUcode_Save(p, s_romLength, (uint16_t)s_romImemAddr);   // (as below for AX)
-                if (const char* games = DSPZelda_Version(crc))
-                {
-                    LOG_INFO("DSP: booting ucode from {:08x} len {:04x} crc {:08x} -> Zelda HLE ({})",
-                             s_romRamAddr, s_romLength, crc, games);
-                    s_mails.clear();
-                    s_ucode = UCode::ZELDA;
-                    DSPZelda_Start(crc);
-                    return;
-                }
-                LOG_INFO("DSP: booting ucode from {:08x} len {:04x} crc {:08x} -> AX HLE", s_romRamAddr, s_romLength, crc);
-                // (saved for the fully native mode's builds, which recompile it: dsp_ucode_store.h)
-                if (PhysRangeOk(s_romRamAddr, s_romLength)) DspUcode_Save(p, s_romLength, (uint16_t)s_romImemAddr);
-                AX_SetUCodeCRC(crc);
-                SetUCode(UCode::AX);
-            }
-                return;
-            }
-            s_romNextParam = 0;
-        }
-        break;
-    case UCode::INIT:
-        break;
+    case UCode::ROM: RomHandleMail(mail); break;
+    case UCode::INIT: break;   // (the init microcode takes no mails)
     case UCode::ZELDA:
         switch (DSPZelda_HandleMail(mail))
         {
         case DSPZeldaResult::NewUCode:
-            // the game uploads another ucode with the boot mails (0x80F3xxxx), as to the ROM
-            // but without the ROM's greeting; its CRC then picks the handler again
+            // the next microcode comes through the boot ROM's mails, without its greeting
             s_ucode = UCode::ROM;
-            s_romNextParam = 0;
+            s_romNextParameterId = 0;
             break;
-        case DSPZeldaResult::Reset:
-            SetUCode(UCode::ROM);
-            break;
-        case DSPZeldaResult::None:
-            break;
+        case DSPZeldaResult::Reset: SetUCode(UCode::ROM); break;
+        case DSPZeldaResult::None: break;
         }
         break;
-    case UCode::AX:
-        if (s_axUploadInProgress)
-        {
-            if (++s_axUploadStep >= 10)
-            {
-                s_axUploadInProgress = false;
-                LOG_WARN("DSP: game switched ucode (ignored, staying on AX)");
-                DSP_PushMail(0xDCD10001, true, 0);   // DSP_RESUME
-            }
-            return;
-        }
-        switch (s_axState)
-        {
-        case AXMail::CmdListSize:
-            if ((mail & 0xFFFF0000) == 0xBABE0000)
-            {
-                s_axCmdListSize = (uint16_t)mail;
-                s_axState = AXMail::CmdListAddr;
-            }
-            else
-                LOG_WARN("AX: unexpected mail {:08x}", mail);
-            break;
-        case AXMail::CmdListAddr:
-        {
-            // (AX's own task the only one: the frame ends here, as if the task manager had
-            // answered "continue"; the caller runs the resume callback)
-            const bool direct = s_axResume && s_tasksAdded <= 1 && s_direct;
-            s_inDirectAxFrame = direct && s_skipSync;
-            AX_ProcessCommandList(mail, s_axCmdListSize);
-            s_inDirectAxFrame = false;
-            if (direct)
-            {
-                s_axState = AXMail::CmdListSize;
-                s_frameDone = true;
-                s_directFrames++;
-                break;
-            }
-            // signal end of work (DSP_YIELD) a little later, as real hardware does
-            DSP_PushMail(0xDCD10002, true, 2500 * TB_FREQ / 486000000ull + 50);
-            s_axState = AXMail::NextTask;
-            break;
-        }
-        case AXMail::NextTask:
-            switch (mail & 0xFFFF)
-            {
-            case 0: DSP_PushMail(0xDCD10001, true, 0); s_axState = AXMail::CmdListSize; break;   // resume
-            case 1: s_axUploadInProgress = true; s_axUploadStep = 0; s_axState = AXMail::CmdListSize; break;
-            case 2: SetUCode(UCode::ROM); break;
-            case 3: s_axState = AXMail::CmdListSize; break;   // continue
-            default: LOG_WARN("AX: unknown task mail {:08x}", mail); break;
-            }
-            break;
-        }
-        break;
+    case UCode::AX: AxHandleMail(mail); break;
     }
 }
 
-// ------------------------------------------------------------------ ARAM / AI DMA
 // a GameCube's audio RAM, made on first use (Wii games never touch it)
 uint8_t* DSP_ARAM()
 {
@@ -791,15 +842,20 @@ uint8_t* DSP_ARAM()
     return aram.data();
 }
 
-static uint32_t s_aramMM, s_aramAR, s_aramCount;
-static uint16_t s_aramSize, s_aramMode, s_aramRefresh;
-static uint32_t s_aiDmaStart;      // physical
-static uint16_t s_aiDmaCtrl;       // bit15 enable, length in 32-byte blocks
-static uint32_t s_aiDmaBlocksLeft;
-static uint32_t s_aiCurAddr;
+// ARAM DMA registers: main memory address, ARAM address, count (bit 31: 1 = ARAM to main memory)
+static uint32_t s_aramMM = 0, s_aramAR = 0, s_aramCount = 0;
+static uint16_t s_aramSize = 0;       // AR_INFO (0x12)
+static uint16_t s_aramModeReg = 0;    // AR_MODE (0x16)
+static uint16_t s_aramRefreshReg = 0; // AR_REFRESH (0x1A)
+// The audio DMA: the start address the game wrote, its control (bit 15 on, bits 0-14 the length
+// in 32-byte blocks), and the buffer playing now (latched from those when it started)
+static uint32_t s_aiDmaStart = 0;
+static uint16_t s_aiDmaCtrl = 0;
+static uint32_t s_aiDmaBlocksLeft = 0;   // blocks of the buffer playing now
+static uint32_t s_aiCurAddr = 0;         // ... and its address
 static uint32_t s_aiSampleRate = 32000;
-static uint64_t s_aiNextTb = 0;   // deadline of the pending DMA completion
-static uint64_t s_aiBufStartTb = 0;   // when the buffer playing now started (blocks left, 0x3A)
+static uint64_t s_aiNextTb = 0;          // when the playing buffer ends
+static uint64_t s_aiBufStartTb = 0;      // when it started
 static int s_evtAidStart = -1;   // the AID interrupt right after the DMA is turned on
 
 // The audio DMA's blocks left (0x3A), as Dolphin's (HW/DSP.cpp AUDIO_DMA_BLOCKS_LEFT): its
@@ -810,7 +866,7 @@ static int s_evtAidStart = -1;   // the AID interrupt right after the DMA is tur
 static uint16_t AIBlocksLeft()
 {
     if (!(s_aiDmaCtrl & 0x8000) || !s_aiDmaBlocksLeft) return 0;
-    uint64_t now = Timebase_Now();
+    const uint64_t now = Timebase_Now();
     uint64_t played = now > s_aiBufStartTb ? (now - s_aiBufStartTb) * s_aiSampleRate / (8 * TB_FREQ) : 0;
     return played + 1 >= s_aiDmaBlocksLeft ? 0 : (uint16_t)(s_aiDmaBlocksLeft - 1 - played);
 }
@@ -821,7 +877,7 @@ static uint16_t AIBlocksLeft()
 static uint32_t AIBlocksPlayed()
 {
     if (!s_aiDmaBlocksLeft) return 0;
-    uint64_t now = Timebase_Now();
+    const uint64_t now = Timebase_Now();
     uint64_t played = now > s_aiBufStartTb ? (now - s_aiBufStartTb) * s_aiSampleRate / (8 * TB_FREQ) : 0;
     return (uint32_t)std::min<uint64_t>(played, s_aiDmaBlocksLeft);
 }
@@ -960,13 +1016,13 @@ static bool AIWaitForGame()
     return false;
 }
 
+// The playing audio buffer has ended: it goes to the output, the next one starts from the
+// registers, and the AID interrupt tells the game
 static void AIDmaEvent(uint64_t, int64_t)
 {
-    if (!(s_aiDmaCtrl & 0x8000))
-        return;
+    if (!(s_aiDmaCtrl & 0x8000)) return;   // (the DMA was turned off meanwhile)
     if (AIWaitForGame()) return;   // (the game hasn't taken the last buffer's interrupt yet)
     LleCatchUp();   // (the DSP's lazy slices: it has done its work up to now before the buffer is read)
-    // One full buffer has been played; hand it to the mixer and restart.
     // (the length of the buffer that was playing, latched when it started: the game may have
     // written the next buffer's length since, as the Ocarina multi-pack's emulator does
     // while one plays. Dolphin, HW/DSP.cpp: the registers are only "autoloaded" when the
@@ -974,11 +1030,13 @@ static void AIDmaEvent(uint64_t, int64_t)
     uint32_t len = s_aiDmaBlocksLeft * 32;
     // (the game's buffer: outside RAM there is nothing to play)
     if (!PhysRangeOk(s_aiCurAddr, len)) len = 0;
+    // The repeat diagnostic (g_audioRepeats, one of the audio watchdog's counters)
     {
-        // diagnostics: a block identical to the previous one means the DSP did not
-        // render new audio in time (the hardware would replay stale samples). Not one that is
-        // too quiet to hear: every sample within +-256 of zero (-42 dBFS). A mixer's silence is
-        // often -1 and 0 rather than all 0 (rounding), or a small offset that its filters leave
+        // Counted when a buffer ends whose content equals the previous buffer's. That matters
+        // because the game's mixer then did not produce fresh samples in time, and a console
+        // would have played the old ones again. A near-silent buffer is left out: one whose
+        // samples all lie between -256 and +256 (about -42 dBFS), since mixers tend to leave
+        // -1/0 noise or a slight DC offset from their filters where exact zeros would be
         // (Rogue Squadron III's title menu, between its music: samples of -93 to -16), and
         // identical quiet blocks are inaudible: Brawl's first boot counted 385 of its 390
         // "repeats" from blocks of only -1 and 0 while it made its saves, and Rogue Squadron
@@ -987,9 +1045,15 @@ static void AIDmaEvent(uint64_t, int64_t)
         extern int g_audioRepeats;
         static uint64_t lastHash = 0;
         const uint8_t* p = PhysPtr(s_aiCurAddr);
+        // FNV-1a over the buffer, a 32-bit word at a time
         uint64_t h = 1469598103934665603ull;
-        for (uint32_t i = 0; i < len; i += 4) h = (h ^ *(const uint32_t*)(p + i)) * 1099511628211ull;
-        bool quiet = true;
+        for (uint32_t i = 0; i + 4 <= len; i += 4)
+        {
+            uint32_t w;
+            std::memcpy(&w, p + i, 4);
+            h = (h ^ w) * 1099511628211ull;
+        }
+        bool quiet = true;   // (cleared below by any sample louder than +-256)
         for (uint32_t i = 0; i + 1 < len && quiet; i += 2)
         {
             const int16_t v = (int16_t)(p[i] << 8 | p[i + 1]);   // (big-endian samples)
@@ -1002,24 +1066,26 @@ static void AIDmaEvent(uint64_t, int64_t)
     // AIClockEvent)
     AIPushBlocks(len / 32);
     s_aiPushedBlocks = 0;   // (the next buffer: none of it sent yet)
+    // the next buffer: the address the game wrote last and the length in the control register
     s_aiCurAddr = s_aiDmaStart;
     s_aiDmaBlocksLeft = s_aiDmaCtrl & 0x7FFF;
     if (AIBufferIsLong()) AIClockStart();   // (a long one is sent as it plays)
+    // AID: the game can queue the buffer after this one
     s_control |= CTL_AID;
     UpdateInterrupts();
     // the next completion: when the buffer starting now (its own length) has played
-    uint64_t ticks = (uint64_t)s_aiDmaBlocksLeft * 32 / 4 * TB_FREQ / s_aiSampleRate;
-    // Schedule against the previous deadline, not "now": event delivery latency
-    // would otherwise accumulate and the game would produce audio ~6% slower than
-    // it is played (constant underruns = stutter). Resync after long stalls.
+    // (counted from the last deadline, not from now, so the events' lateness doesn't add up and
+    // the game's mixing keeps the output's pace; a stall of over 0.1 s starts again from now)
+    const uint64_t ticks = (uint64_t)s_aiDmaBlocksLeft * 32 / 4 * TB_FREQ / s_aiSampleRate;
     s_aiNextTb += ticks ? ticks : 1000;
-    uint64_t now = Timebase_Now();
-    if (s_aiNextTb + TB_FREQ / 10 < now) s_aiNextTb = now + ticks;
+    const uint64_t nowTb = Timebase_Now();
+    if (s_aiNextTb + TB_FREQ / 10 < nowTb) s_aiNextTb = nowTb + ticks;   // (an empty buffer: now)
     s_aiBufStartTb = s_aiNextTb - (ticks ? ticks : 1000);   // (the new buffer's start: AIBlocksLeft)
     Sched_ScheduleAt(s_evtAIDma, s_aiNextTb);
 }
 
-static void DspIntEvent(uint64_t, int64_t)
+// a DSP interrupt raised after its mail's delay
+static void GenerateDspInterruptEvent(uint64_t, int64_t)
 {
     s_control |= CTL_DSP;
     UpdateInterrupts();
@@ -1063,7 +1129,6 @@ void DSP_AramDmaFinish()
 }
 bool DSP_LleActive() { return Lle(); }
 
-// ------------------------------------------------------------------ registers
 // (the DSP library's mail functions natively, dsp.h: the register handlers below, in the order
 // the game's own functions access the registers, so both DSP paths behave exactly as they do
 // for the game's register accesses)
@@ -1179,34 +1244,38 @@ uint32_t DSP_TakeMail()
 
 uint16_t DSP_Read16(uint32_t off)
 {
-    // the DSP at the instruction level: its mailboxes and control bits (Dolphin's HW/DSP.cpp
-    // mail and control MMIOs with DSPLLE)
+    // the DSP at the instruction level owns the mailboxes and its bits of the control register
     if (off <= 0x0A && Lle())
     {
-        LleJoin();   // (the DSP's thread done with its slice: its mailboxes and control are as it left them)
+        LleJoin();
         switch (off)
         {
-        case 0x00: LleMailSlice(false); return DSPLLE_ReadMailHigh(true);
+        case 0x00:
+            LleMailSlice(false);
+            return DSPLLE_ReadMailHigh(true);
         case 0x02: return DSPLLE_ReadMailLow(true);
-        case 0x04: LleMailSlice(true); return DSPLLE_ReadMailHigh(false);
-        case 0x06: LleWake(); return DSPLLE_ReadMailLow(false);   // (frees the DSP's mailbox)
-        case 0x0A: return (s_control & ~kLleControlMask) | (DSPLLE_ReadControl() & kLleControlMask);
+        case 0x04:
+            LleMailSlice(true);
+            return DSPLLE_ReadMailHigh(false);
+        case 0x06:
+            LleWake();   // (its outgoing mailbox is free again: a parked DSP can go on)
+            return DSPLLE_ReadMailLow(false);
+        case 0x0A: return (uint16_t)((s_control & ~kLleControlMask) | (DSPLLE_ReadControl() & kLleControlMask));
         default: break;
         }
     }
     switch (off)
     {
-    case 0x00: return (uint16_t)(s_cpuMailbox >> 16);
-    case 0x02: return (uint16_t)s_cpuMailbox;
+    case 0x00: return (uint16_t)(s_mboxToDsp >> 16);
+    case 0x02: return (uint16_t)s_mboxToDsp;
     case 0x04: return ReadMailHigh();
     case 0x06: return ReadMailLow();
     case 0x0A:
-        if ((s_control & CTL_INIT_CODE) && Timebase_Now() >= s_initCodeClearTime)
-            s_control &= ~CTL_INIT_CODE;
+        if ((s_control & CTL_INIT_CODE) && Timebase_Now() >= s_initCodeClearTb) s_control &= ~CTL_INIT_CODE;
         return s_control;
     case 0x12: return s_aramSize;
-    case 0x16: return s_aramMode | 1;   // ARAM init done
-    case 0x1A: return s_aramRefresh;
+    case 0x16: return (uint16_t)(s_aramModeReg | 1);   // (bit 0: the ARAM controller is ready)
+    case 0x1A: return s_aramRefreshReg;
     case 0x20: return (uint16_t)(s_aramMM >> 16);
     case 0x22: return (uint16_t)s_aramMM;
     case 0x24: return (uint16_t)(s_aramAR >> 16);
@@ -1218,7 +1287,7 @@ uint16_t DSP_Read16(uint32_t off)
     case 0x36: return s_aiDmaCtrl;
     case 0x3A: return AIBlocksLeft();
     default:
-        LOG_WARN("DSP read16 {:02x}", off);
+        LOG_WARN("DSP: read of unknown register {:#x}", off);
         return 0;
     }
 }
@@ -1245,7 +1314,8 @@ void DSP_Write16(uint32_t off, uint16_t v)
             // (Dolphin: a DSP reset stops the audio DMA too, "kind of a hack")
             if (v & CTL_RESET) s_aiDmaCtrl = 0;
             uint16_t ints = CTL_AID | CTL_ARAM | CTL_DSP;   // (write 1 to clear)
-            uint16_t newCtl = (s_control & ints & ~(t & ints)) | (t & ~ints);
+            // pending interrupts stay unless the write has a 1 on them; every other bit is t's
+            uint16_t newCtl = (uint16_t)((t & ~ints) | (s_control & ints & ~t));
             newCtl = (newCtl & ~CTL_DMA_STATE) | (s_control & CTL_DMA_STATE);   // (the hardware's)
             s_control = newCtl;
             UpdateInterrupts();
@@ -1259,32 +1329,33 @@ void DSP_Write16(uint32_t off, uint16_t v)
     }
     switch (off)
     {
-    case 0x00: s_cpuMailbox = (s_cpuMailbox & 0xFFFF) | ((uint32_t)v << 16); break;
+    case 0x00: s_mboxToDsp = (s_mboxToDsp & 0xFFFF) | ((uint32_t)v << 16); break;
     case 0x02:
-        s_cpuMailbox = (s_cpuMailbox & 0xFFFF0000) | v;
-        HandleMail(s_cpuMailbox);
-        s_cpuMailbox &= 0x7FFFFFFF;
+        // the low half completes the mail: the microcode gets it, and bit 31 drops (taken)
+        s_mboxToDsp = (s_mboxToDsp & 0xFFFF0000) | v;
+        HandleMail(s_mboxToDsp);
+        s_mboxToDsp &= 0x7FFFFFFF;
         break;
     case 0x0A:
     {
-        uint16_t t = v;
-        if ((s_control & CTL_HALT) != (t & CTL_HALT))
-            s_halted = (t & CTL_HALT) != 0;
-        if (t & CTL_RESET)
+        const uint16_t ints = CTL_AID | CTL_ARAM | CTL_DSP;   // (write 1 to clear)
+        if ((s_control ^ v) & CTL_HALT) s_halted = (v & CTL_HALT) != 0;
+        // init going from 1 to 0 runs the init microcode, which shows CTL_INIT_CODE for a moment
+        const bool initDropped = (s_control & CTL_INIT) && !(v & CTL_INIT);
+        // The microcode changes first: SetUCode drops a raised DSP interrupt (CTL_DSP and the
+        // PI cause), so the pending bits below are taken from the register after that, and a
+        // reset or init write leaves CTL_DSP at 0 whatever its interrupt bits were (B-C4b-2)
+        if (v & CTL_RESET) SetUCode(UCode::ROM);
+        if (initDropped) SetUCode(UCode::INIT);
+        // the written value, less the action bits: a reset restarts the boot ROM, and the CPU's
+        // interrupt to the DSP is taken by the stand-in at once (neither reads back)
+        uint16_t newCtl = (uint16_t)(v & ~(CTL_RESET | CTL_ASSERT_INT | ints));
+        newCtl |= s_control & ints & ~v;
+        if (initDropped)
         {
-            SetUCode(UCode::ROM);
-            t &= ~CTL_RESET;
+            newCtl |= CTL_INIT_CODE;
+            s_initCodeClearTb = Timebase_Now() + 130;
         }
-        if ((s_control & CTL_INIT) && !(t & CTL_INIT))
-        {
-            SetUCode(UCode::INIT);
-            t |= CTL_INIT_CODE;
-            s_initCodeClearTime = Timebase_Now() + 130;
-        }
-        // interrupt status bits are write-1-to-clear
-        uint16_t ints = CTL_AID | CTL_ARAM | CTL_DSP;
-        uint16_t newCtl = (s_control & ints & ~(t & ints)) | (t & ~ints);
-        newCtl &= ~CTL_ASSERT_INT;
         // the ARAM DMA busy bit is the hardware's, whatever the game writes back
         newCtl = (newCtl & ~CTL_DMA_STATE) | (s_control & CTL_DMA_STATE);
         s_control = newCtl;
@@ -1292,18 +1363,17 @@ void DSP_Write16(uint32_t off, uint16_t v)
         break;
     }
     case 0x12: s_aramSize = v; break;
-    case 0x16: s_aramMode = v; break;
-    case 0x1A: s_aramRefresh = v; break;
+    case 0x16: s_aramModeReg = v; break;
+    case 0x1A: s_aramRefreshReg = v; break;
     case 0x20: s_aramMM = (s_aramMM & 0xFFFF) | ((uint32_t)v << 16); break;
-    case 0x22: s_aramMM = (s_aramMM & 0xFFFF0000) | (v & ~31u); break;
+    case 0x22: s_aramMM = (s_aramMM & 0xFFFF0000) | (v & 0xFFE0); break;
     case 0x24: s_aramAR = (s_aramAR & 0xFFFF) | ((uint32_t)v << 16); break;
-    case 0x26: s_aramAR = (s_aramAR & 0xFFFF0000) | (v & ~31u); break;
+    case 0x26: s_aramAR = (s_aramAR & 0xFFFF0000) | (v & 0xFFE0); break;
     case 0x28: s_aramCount = (s_aramCount & 0xFFFF) | ((uint32_t)v << 16); break;
     case 0x2A:
-        s_aramCount = (s_aramCount & 0xFFFF0000) | (v & ~31u);
-        // ARAM DMA. A Wii has no ARAM (nothing to copy) and completes at once. A GameCube has
-        // 16 MiB, which games fill with sound and other data and read back. Bit 31 of the
-        // count is the direction: 0 = main memory to ARAM, 1 = ARAM to main memory.
+        // The count's low half starts the ARAM DMA. 16 MiB of ARAM on a GameCube, which games
+        // fill with sound and other data and read back. Bit 31 of the count is the direction:
+        // 0 = main memory to ARAM, 1 = ARAM to main memory.
         // Addresses repeat every 64 MiB; past the 16 MiB a console has (no expansion), reads
         // give zeros and writes go nowhere. The SDK's size check (__ARChecksize: test
         // patterns at 0, 2 MiB, 512 B, 16 MiB and 4 MiB, then which ones alias) relies on
@@ -1318,6 +1388,7 @@ void DSP_Write16(uint32_t off, uint16_t v)
         // Thousand-Year Door posts an ARQ request and only then adds it to the list its
         // completion callback searches; an instant interrupt ran the callback before that,
         // the request was never marked done, and the game waited for it forever.
+        s_aramCount = (s_aramCount & 0xFFFF0000) | (v & 0xFFE0);
         if (g_isGameCube)
         {
             uint8_t* aram = DSP_ARAM();
@@ -1350,16 +1421,19 @@ void DSP_Write16(uint32_t off, uint16_t v)
             Sched_ScheduleIn(s_evtAramDma, std::max<uint64_t>(1, (uint64_t)(len / 32) * 246 / 12));
             break;
         }
+        // A Wii has no ARAM behind the DSP: nothing is copied and the transfer is done at once
         s_control |= CTL_ARAM;
         UpdateInterrupts();
         break;
     case 0x30: s_aiDmaStart = (s_aiDmaStart & 0xFFFF) | ((uint32_t)(v & 0x1FFF) << 16); break;
-    case 0x32: s_aiDmaStart = (s_aiDmaStart & 0xFFFF0000) | (v & ~31u); break;
+    case 0x32: s_aiDmaStart = (s_aiDmaStart & 0xFFFF0000) | (v & 0xFFE0); break;
     case 0x36:
     {
-        bool wasOn = s_aiDmaCtrl & 0x8000;
+        // the audio DMA's control: turning it on latches the address and length; while it runs,
+        // new values wait for the end of the buffer playing
+        const bool wasOn = (s_aiDmaCtrl & 0x8000) != 0;
         s_aiDmaCtrl = v;
-        if ((v & 0x8000) && !wasOn)
+        if (!wasOn && (v & 0x8000))
         {
             AIPushZeros();          // (the zeros of the time it was off end here: AIClockEvent)
             s_aiPushedBlocks = 0;   // (and the buffer counts from here)
@@ -1367,8 +1441,9 @@ void DSP_Write16(uint32_t off, uint16_t v)
             s_aiCurAddr = s_aiDmaStart;
             s_aiDmaBlocksLeft = v & 0x7FFF;
             if (AIBufferIsLong()) AIClockStart();   // (a long one is sent as it plays)
-            uint32_t len = (v & 0x7FFF) * 32;
-            uint64_t ticks = (uint64_t)len / 4 * TB_FREQ / s_aiSampleRate;
+            // the buffer's play time: 16-bit stereo frames (4 bytes) at the DMA's rate
+            const uint32_t len = s_aiDmaBlocksLeft * 32;
+            const uint64_t ticks = (uint64_t)len / 4 * TB_FREQ / s_aiSampleRate;
             Sched_Cancel(s_evtAIDma);
             s_aiBufStartTb = Timebase_Now();
             s_aiNextTb = s_aiBufStartTb + (ticks ? ticks : 1000);
@@ -1404,32 +1479,42 @@ void DSP_Write16(uint32_t off, uint16_t v)
         break;
     }
     default:
-        LOG_WARN("DSP write16 {:02x} = {:04x}", off, v);
+        LOG_WARN("DSP: write of {:04x} to unknown register {:#x}", v, off);
         break;
     }
 }
 
-uint32_t DSP_Read32(uint32_t off) { return ((uint32_t)DSP_Read16(off) << 16) | DSP_Read16(off + 2); }
-void DSP_Write32(uint32_t off, uint32_t v) { DSP_Write16(off, (uint16_t)(v >> 16)); DSP_Write16(off + 2, (uint16_t)v); }
+// 32-bit accesses are two 16-bit ones, the high half at the lower address
+uint32_t DSP_Read32(uint32_t off)
+{
+    const uint32_t hi = DSP_Read16(off);
+    return hi << 16 | DSP_Read16(off + 2);
+}
+
+void DSP_Write32(uint32_t off, uint32_t v)
+{
+    DSP_Write16(off, (uint16_t)(v >> 16));
+    DSP_Write16(off + 2, (uint16_t)v);
+}
 
 static void AI_InitEvents();
 
 void DSP_Init()
 {
     AI_InitEvents();
-    s_evtDspInt = Sched_RegisterEvent("DSPInt", DspIntEvent);
+    s_evtGenDspInterrupt = Sched_RegisterEvent("DSPInt", GenerateDspInterruptEvent);
     s_evtAidStart = Sched_RegisterEvent("AIDStart", AidStartEvent);
-    s_evtAIDma = Sched_RegisterEvent("AIDMA", AIDmaEvent);
+    s_evtAIDma = Sched_RegisterEvent("AIStream", AIDmaEvent);
     s_evtAramDma = Sched_RegisterEvent("ARAMDMA", AramDmaEvent);
     s_evtAIClock = Sched_RegisterEvent("AIClock", AIClockEvent);
     AIStopped();   // (the audio DMA is off at power-on: zeros until the game starts it, as Dolphin)
     AIClockStart();
     s_evtLle = Sched_RegisterEvent("DSPLLE", LleEvent, !s_lleEager);   // (scheduled only once it runs: Lle())
-    SetUCode(UCode::ROM);
+    SetUCode(UCode::ROM);   // (its greeting waits in the mailbox)
     s_halted = true;
 }
 
-// ------------------------------------------------------------------ AI (streaming interface)
+// ------------------------------------------------------------------ AI: the audio streaming interface
 // AICR (0x00): bit 0 PSTAT (the streaming sample counter runs), bit 1 AISFR (streaming rate:
 // 1 = 48 kHz), bit 2 AIINTMSK, bit 3 AIINT (write 1 to clear), bit 4 AIINTVLD, bit 5 SCRESET
 // (write 1: the counter starts again from 0), bit 6 AIDFR (DMA rate: 1 = 32 kHz).
@@ -1437,25 +1522,30 @@ void DSP_Init()
 // AISCNT (0x08): the streaming sample counter. AIIT (0x0C): the AI interrupt fires when the
 // counter reaches it (Dolphin: Core/HW/AudioInterface.cpp, IncreaseSampleCount; games use it
 // to follow disc-streamed music, e.g. the SDK's AIRegisterStreamCallback).
-static uint32_t s_aiControl = 0, s_aiVolume = 0, s_aiSampleCounter = 0, s_aiIntTiming = 0;
-static uint64_t s_aiCounterBaseTb = 0;   // timebase when the counter was last latched
+static uint32_t s_aiControl = 0;      // AICR as stored (AIINT and SCRESET are actions, not kept)
+static uint32_t s_aiVolume = 0;       // AIVR
+static uint32_t s_aiCounter = 0;      // AISCNT as of s_aiCounterTb
+static uint32_t s_aiIntTiming = 0;    // AIIT
+static uint64_t s_aiCounterTb = 0;    // the guest time s_aiCounter was taken at
 static bool s_aiInt = false;             // AIINT: the counter reached AIIT
 static int s_evtAIInt = -1;
 
 static uint32_t AIStreamRateOf(uint32_t control) { return (control & 2) ? 48000 : 32000; }
 
-// The streaming sample counter advances at the AIS rate while PSTAT is set.
+// the sample counter moves on at the streaming rate while PSTAT is on
 static uint32_t AICounterNow()
 {
-    if (!(s_aiControl & 1)) return s_aiSampleCounter;
-    uint64_t elapsed = Timebase_Now() - s_aiCounterBaseTb;
-    return s_aiSampleCounter + (uint32_t)(elapsed * AIStreamRateOf(s_aiControl) / TB_FREQ);
+    if (!(s_aiControl & 1)) return s_aiCounter;
+    const uint64_t now = Timebase_Now();
+    const uint64_t elapsed = now > s_aiCounterTb ? now - s_aiCounterTb : 0;
+    return (uint32_t)(s_aiCounter + elapsed * AIStreamRateOf(s_aiControl) / TB_FREQ);
 }
 
-static void AILatchCounter()
+// fix the counter's value as of now, so a change of rate or PSTAT counts from here
+static void SnapshotAISampleCounter()
 {
-    s_aiSampleCounter = AICounterNow();
-    s_aiCounterBaseTb = Timebase_Now();
+    s_aiCounter = AICounterNow();
+    s_aiCounterTb = Timebase_Now();
 }
 
 static void AIUpdateInterrupt()
@@ -1499,12 +1589,12 @@ uint32_t AI_Read32(uint32_t off)
 {
     switch (off)
     {
-    case 0x00: return s_aiControl | (s_aiInt ? 8 : 0);
+    case 0x00: return s_aiInt ? (s_aiControl | 8) : s_aiControl;   // (AIINT from the event)
     case 0x04: return s_aiVolume;
     case 0x08: return AICounterNow();
     case 0x0C: return s_aiIntTiming;
+    default: return 0;
     }
-    return 0;
 }
 
 void AI_Write32(uint32_t off, uint32_t v)
@@ -1512,18 +1602,27 @@ void AI_Write32(uint32_t off, uint32_t v)
     switch (off)
     {
     case 0x00:
-        AILatchCounter();
-        s_aiControl = v & ~0x28u;   // (AIINT and SCRESET are actions, not state)
-        DSP_SetAISampleRate((v & 0x40) ? 32000 : 48000);
-        if (v & 0x20) s_aiSampleCounter = 0;
-        if (v & 0x08) s_aiInt = false;
-        s_aiCounterBaseTb = Timebase_Now();
+        SnapshotAISampleCounter();   // (at the old rate and PSTAT, up to now)
+        s_aiControl = v & ~(8u | 32u);   // (AIINT and SCRESET act, they aren't stored)
+        DSP_SetAISampleRate((v & 64) ? 32000 : 48000);   // AIDFR: the audio DMA's rate
+        if (v & 32) s_aiCounter = 0;     // SCRESET
+        if (v & 8) s_aiInt = false;      // AIINT written as 1: acknowledged
+        s_aiCounterTb = Timebase_Now();
         AIScheduleInt();
         AIUpdateInterrupt();
         break;
     case 0x04: s_aiVolume = v; break;
-    case 0x08: s_aiSampleCounter = v; s_aiCounterBaseTb = Timebase_Now(); AIScheduleInt(); break;
-    case 0x0C: AILatchCounter(); s_aiIntTiming = v; AIScheduleInt(); break;
+    case 0x08:
+        s_aiCounter = v;
+        s_aiCounterTb = Timebase_Now();
+        AIScheduleInt();
+        break;
+    case 0x0C:
+        SnapshotAISampleCounter();
+        s_aiIntTiming = v;
+        AIScheduleInt();
+        break;
+    default: break;
     }
 }
 

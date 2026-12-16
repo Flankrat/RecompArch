@@ -550,19 +550,28 @@ void SI_Poll()
 
 uint32_t SI_Read32(uint32_t off)
 {
-    off &= 0xFC;   // (word registers: an unaligned offset near 0xFF would read past s_buf)
+    off &= 0xFC;   // (word registers)
     if (off >= 0x80)
     {
-        const uint8_t* p = s_buf + (off - 0x80);
-        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+        // the I/O buffer, big-endian
+        const uint8_t* b = s_buf + (off - 0x80);
+        return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
     }
     if (off < 0x30)
     {
-        int ch = off / 12, reg = off % 12;
-        if (reg == 0) return s_ch[ch].out;
-        s_sr &= ~SrBit(ch, SR_RDST);   // reading the answer clears "new data"
-        UpdateInterrupts();
-        return reg == 4 ? s_ch[ch].inHi : s_ch[ch].inLo;
+        // per channel: output command, then the answer's high and low words
+        const int ch = (int)(off / 12);
+        switch (off % 12)
+        {
+        case 0: return s_ch[ch].out;
+        case 4:
+        case 8:
+            // the answer read: no longer new
+            s_sr &= ~SrBit(ch, SR_RDST);
+            UpdateInterrupts();
+            return off % 12 == 4 ? s_ch[ch].inHi : s_ch[ch].inLo;
+        default: return 0;
+        }
     }
     switch (off)
     {
@@ -576,32 +585,39 @@ uint32_t SI_Read32(uint32_t off)
 
 void SI_Write32(uint32_t off, uint32_t v)
 {
-    off &= 0xFC;   // (as SI_Read32)
+    off &= 0xFC;
     if (off >= 0x80)
     {
-        uint8_t* p = s_buf + (off - 0x80);
-        p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+        uint8_t* b = s_buf + (off - 0x80);
+        b[0] = (uint8_t)(v >> 24);
+        b[1] = (uint8_t)(v >> 16);
+        b[2] = (uint8_t)(v >> 8);
+        b[3] = (uint8_t)v;
         return;
     }
     if (off < 0x30)
     {
-        int ch = off / 12, reg = off % 12;
-        if (reg == 0) s_ch[ch].out = v;
-        else if (reg == 4) s_ch[ch].inHi = v;
-        else s_ch[ch].inLo = v;
+        Channel& c = s_ch[off / 12];
+        switch (off % 12)
+        {
+        case 0: c.out = v; break;
+        case 4: c.inHi = v; break;
+        case 8: c.inLo = v; break;
+        default: break;
+        }
         return;
     }
     switch (off)
     {
     case 0x30: s_poll = v; break;
-    case 0x34:   // SICOMCSR
+    case 0x34:
     {
-        // channel, lengths and masks are written; interrupt bits are write-1-to-clear
-        const uint32_t keep = 0x06 | 0x7F00 | 0x7F0000 | CSR_RDSTINTMSK | CSR_TCINTMSK;
-        s_comcsr = (s_comcsr & ~keep) | (v & keep);
+        // the channel, the lengths and the two interrupt masks take the written value; TCINT and
+        // RDSTINT written as 1 are acknowledged; TSTART starts a transfer unless one is running
+        const uint32_t writable = (3u << 1) | (0x7Fu << 8) | (0x7Fu << 16) | CSR_RDSTINTMSK | CSR_TCINTMSK;
+        s_comcsr = (s_comcsr & ~writable) | (v & writable);
         if (v & CSR_TCINT) s_comcsr &= ~CSR_TCINT;
         if (v & CSR_RDSTINT) s_comcsr &= ~CSR_RDSTINT;
-        // (a start while one is still going is ignored, as Dolphin's)
         if ((v & CSR_TSTART) && !(s_comcsr & CSR_TSTART))
         {
             s_comcsr |= CSR_TSTART;
@@ -610,8 +626,9 @@ void SI_Write32(uint32_t off, uint32_t v)
         UpdateInterrupts();
         break;
     }
-    case 0x38:   // SISR: error bits are write-1-to-clear; WR sends the output registers
+    case 0x38:
     {
+        // the error bits of each channel written as 1 clear; WR sends the output commands
         for (int ch = 0; ch < 4; ch++)
             for (int bit : { SR_UNRUN, SR_OVRUN, SR_COLL, SR_NOREP })
                 if (v & SrBit(ch, bit)) s_sr &= ~SrBit(ch, bit);

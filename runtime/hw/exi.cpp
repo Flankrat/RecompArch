@@ -1,9 +1,21 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Expansion Interface: the IPL device (RTC / SRAM / UART) on channel 0, and for a GameCube
-// game what is plugged into its two slots (config.h gcSlotA / gcSlotB, Dolphin's SlotA /
-// SlotB): a memory card, whose saves are kept as .gci files (gci_folder.h), or a GameCube
-// Microphone, or nothing. Slot A is channel 0 device 0, slot B channel 1 device 0. The memory
-// card follows Dolphin's CEXIMemoryCard, the microphone its CEXIMic (GPL-2.0-or-later).
+// Copyright 2008 Dolphin Emulator Project
+// Copyright 2010 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The IPL device's byte protocol, chip select and clock update are ported from Dolphin's
+// Core/HW/EXI/EXI_DeviceIPL.cpp, and the SRAM start values from Core/HW/Sram.cpp (both
+// GPL-2.0-or-later). Modified for RecompArch: no boot ROM dump or Shift-JIS font (only the
+// built-in Western font), the UART also ends a line on LF, the Wii RTC flags kept here, and
+// the device sits behind RecompArch's own channel registers (written fresh), whose transfers
+// complete at once.
+//
+// Expansion Interface. Each of a GameCube's two slots holds a memory card (kept as one .gci
+// file per save, gci_folder.h), the GameCube's microphone, or is left empty, as config.h's
+// gcSlotA and gcSlotB choose (Dolphin's settings SlotA and SlotB mean the same); the first
+// slot is device 0 on the first channel and the second slot device 0 on the second, with the
+// card modelled on Dolphin's CEXIMemoryCard and the microphone on its CEXIMic (both
+// GPL-2.0-or-later). The first channel also carries the IPL device: the real-time clock,
+// SRAM and the UART.
 #include "hw.h"
 #include "gci_folder.h"
 #include "../save_backup.h"
@@ -30,12 +42,14 @@
 #include <string>
 #include <vector>
 
-// The real-time clock: seconds since 2000-01-01 in local time (the GameCube/Wii epoch)
+// Gives the clock as seconds elapsed in local time, counted from the start of the year 2000,
+// which is the consoles' epoch
 uint32_t EXI_RtcSeconds()
 {
-    time_t now = time(nullptr);
+    const time_t now = time(nullptr);
     struct tm lt;
     localtime_s(&lt, &now);
+    // (the local calendar time read back as if it were UTC: local seconds)
     return (uint32_t)(_mkgmtime(&lt) - 946684800);
 }
 
@@ -69,82 +83,90 @@ uint8_t RomByte(uint32_t addr)
     return 0;
 }
 
+// The IPL device (channel 0, device 1): the boot ROM, SRAM with the real-time clock, the UART the
+// game's debug text goes to, and the Wii's RTC flags. A transfer starts with a 4-byte command
+// (bit 31 write, bits 6-30 the address); the bytes after it read or write from there on.
 struct IPLDevice : EXIDevice
 {
-    uint32_t cmd = 0;
-    int cmdBytes = 0;
-    uint32_t cursor = 0;
+    uint32_t command = 0;
+    uint32_t commandBytes = 0;   // how many of the command's bytes have come
+    uint32_t cursor = 0;         // bytes moved since the command
     uint8_t sram[0x44] = {};
-    uint8_t rtcFlags = 0;
-    std::string uart;
+    uint8_t rtcFlagsByte = 0;    // the Wii RTC block's flags byte (0x840020)
+    std::string uartLine;        // the game's UART text up to the end of the line
 
     void SetCS(bool) override
     {
-        cmd = 0;
-        cmdBytes = 0;
+        command = 0;
+        commandBytes = 0;
         cursor = 0;
     }
 
+    // the clock in SRAM's first four bytes, big-endian
     void UpdateRTC()
     {
-        uint32_t rtc = EXI_RtcSeconds();
-        sram[0] = rtc >> 24; sram[1] = rtc >> 16; sram[2] = rtc >> 8; sram[3] = rtc;
+        const uint32_t t = EXI_RtcSeconds();
+        sram[0] = (uint8_t)(t >> 24);
+        sram[1] = (uint8_t)(t >> 16);
+        sram[2] = (uint8_t)(t >> 8);
+        sram[3] = (uint8_t)t;
+    }
+
+    // a byte for the UART: CR or LF ends the line (logged), NUL is dropped. Each line is logged
+    // as "[UART] " and its text, the form test scripts parse
+    void UartWrite(uint8_t c)
+    {
+        if (c == '\r' || c == '\n')
+        {
+            if (!uartLine.empty()) LOG_INFO("[UART] {}", uartLine);
+            uartLine.clear();
+        }
+        else if (c != 0)
+            uartLine += (char)c;
     }
 
     void TransferByte(uint8_t& data) override
     {
-        if (cmdBytes < 4)
+        if (commandBytes < 4)
         {
-            cmd = (cmd << 8) | data;
+            command = (command << 8) | data;
             data = 0xFF;
-            if (++cmdBytes == 4)
-                UpdateRTC();
+            if (++commandBytes == 4) UpdateRTC();   // (the clock as of the command)
             return;
         }
-        bool write = (cmd >> 31) & 1;
-        uint32_t addr = (cmd >> 6) & 0x1FFFFFF;
-        if (addr < 0x200000)
+        const uint32_t address = (command >> 6) & 0x01FFFFFF;
+        const bool write = (command >> 31) != 0;
+        if (address < 0x200000)
         {
-            // the boot ROM: there is none, but GameCube games read its Western font
-            // (OSInitFont; rom_font_ansi.inc, tools/rom_font.py); everything else reads 0
-            // (the Japanese font too, for now; on Wii fonts come from the NAND)
-            if (!write) data = RomByte(addr + cursor++);
+            // the boot ROM: only RecompArch's own Western font is there
+            if (!write) data = RomByte(address + cursor++);
         }
-        else if (addr >= 0x800000 && addr < 0x800000 + 0x44)
+        else if (address >= 0x800000 && address < 0x800044)
         {
-            OpenCards();
-            uint32_t a = (addr - 0x800000 + cursor++) % 0x44;
-            if (write) sram[a] = data;
-            else data = sram[a];
+            OpenCards();   // (the cards' flash IDs are part of SRAM)
+            const uint32_t i = (address - 0x800000 + cursor++) % 0x44;
+            if (write) sram[i] = data;
+            else data = sram[i];
         }
-        else if (addr >= 0x800400 && addr < 0x800450)
+        else if (address >= 0x800400 && address < 0x800450)
         {
-            if (addr == 0x800400)
+            if (address == 0x800400)
             {
-                if (write)
-                {
-                    if (data == '\r' || data == '\n')
-                    {
-                        if (!uart.empty()) LOG_INFO("[UART] {}", uart);
-                        uart.clear();
-                    }
-                    else if (data) uart += (char)data;
-                }
-                else data = 0;
+                if (write) UartWrite(data);
+                else data = 0;   // (nothing queued: the UART takes bytes at once)
             }
         }
-        else if (addr >= 0x840000 && addr < 0x840040 && addr - 0x840000 == 0x20)
+        else if (address >= 0x840000 && address < 0x840040)
         {
-            if (write) rtcFlags = data;
-            else data = rtcFlags;
-        }
-        else if (addr >= 0xC00000 && addr < 0xC00008)
-        {
-            if (addr == 0xC00004 && write)
+            if (address == 0x840020)
             {
-                if (data == '\r' || data == '\n') { if (!uart.empty()) LOG_INFO("[UART] {}", uart); uart.clear(); }
-                else if (data) uart += (char)data;
+                if (write) rtcFlagsByte = data;
+                else data = rtcFlagsByte;
             }
+        }
+        else if (address >= 0xC00000 && address < 0xC00008)
+        {
+            if (address == 0xC00004 && write) UartWrite(data);
         }
     }
 };
@@ -629,13 +651,14 @@ int SlotDevice(int slot)
     return std::clamp(slot == 0 ? g_config.gcSlotA : g_config.gcSlotB, 0, 2);
 }
 
+// An EXI channel's registers (0xCC006800 + 0x14 per channel)
 struct Channel
 {
-    uint32_t csr = 0;
-    uint32_t mar = 0;
-    uint32_t len = 0;
-    uint32_t cr = 0;
-    uint32_t data = 0;
+    uint32_t csr = 0;    // status: interrupt bits and masks, clock, chip select
+    uint32_t mar = 0;    // DMA address
+    uint32_t len = 0;    // DMA length
+    uint32_t cr = 0;     // control: start, DMA, read/write, immediate length
+    uint32_t data = 0;   // immediate data
 };
 
 Channel s_ch[3];
@@ -693,9 +716,10 @@ EXIDevice* SlotDev(int slot)
 
 void OpenCards() { OpenCardsNow(); }
 
+// The device a channel has selected (CSR bits 7-9: 1 device 0, 2 device 1, 4 device 2)
 EXIDevice* SelectedDevice(int ch)
 {
-    uint32_t cs = (s_ch[ch].csr >> 7) & 7;
+    const uint32_t cs = (s_ch[ch].csr >> 7) & 7;
     if (ch == 0 && cs == 2) return &s_ipl;
     if (ch < 2 && cs == 1) return SlotDev(ch);
     return nullptr;
@@ -711,131 +735,139 @@ void UpdateInterrupts()
         // erase or write, a microphone with a ring of samples)
         if (i < 2)
             if (EXIDevice* d = SlotDev(i); d && d->InterruptSet()) c.csr |= 2;
-        if (((c.csr & 2) && (c.csr & 1)) || ((c.csr & 8) && (c.csr & 4)) || ((c.csr & 0x800) && (c.csr & 0x400)))
-            any = true;
+        // each pending interrupt counts when its mask (the bit below it) is set
+        const uint32_t csr = c.csr;
+        if (((csr & 2) && (csr & 1)) || ((csr & 8) && (csr & 4)) || ((csr & 0x800) && (csr & 0x400))) any = true;
     }
     PI_SetInterrupt(INT_CAUSE_EXI, any);
+}
+
+// a DMA outside RAM: warned about a few times, then quietly
+void WarnBadDma(int ch, uint32_t len, uint32_t addr)
+{
+    static int warned = 0;
+    if (warned >= 4) return;
+    warned++;
+    LOG_WARN("EXI: channel {} DMA of {} bytes at {:08x} is outside RAM; nothing moved", ch, len, addr);
+}
+
+// A transfer the game started (CR TSTART): DMA or immediate, through the selected device. It
+// completes at once.
+void RunTransfer(int ch)
+{
+    Channel& c = s_ch[ch];
+    EXIDevice* dev = SelectedDevice(ch);
+    const uint32_t type = (c.cr >> 2) & 3;   // 0 read, 1 write, 2 read-write
+    if (c.cr & 2)
+    {
+        if (!PhysRangeOk(c.mar, c.len))
+            WarnBadDma(ch, c.len, c.mar);
+        else if (dev && dev->BlockDMA())
+        {
+            if (type == 0) dev->DMARead(c.mar, c.len);
+            else if (type == 1) dev->DMAWrite(c.mar, c.len);
+        }
+        else
+        {
+            uint8_t* p = PhysPtr(c.mar);
+            for (uint32_t i = 0; i < c.len; i++)
+            {
+                uint8_t b = type == 1 ? p[i] : 0;
+                if (dev) dev->TransferByte(b);
+                else b = 0xFF;
+                if (type == 0) p[i] = b;
+            }
+        }
+    }
+    else
+    {
+        // immediate: 1-4 bytes of DATA, most significant first
+        const uint32_t n = ((c.cr >> 4) & 3) + 1;
+        uint32_t result = 0;
+        for (uint32_t i = 0; i < n; i++)
+        {
+            const int shift = 24 - 8 * (int)i;
+            uint8_t b = (uint8_t)(c.data >> shift);
+            if (dev) dev->TransferByte(b);
+            else b = 0xFF;
+            result |= (uint32_t)b << shift;
+        }
+        if (type != 1) c.data = result;
+    }
+    c.cr &= ~1u;    // done
+    c.csr |= 8;     // TCINT
+    UpdateInterrupts();
 }
 }   // namespace
 
 uint32_t EXI_Read32(uint32_t off)
 {
-    int ch = off / 0x14;
-    uint32_t reg = off % 0x14;
+    const uint32_t ch = off / 0x14, reg = off % 0x14;
     if (ch > 2) return 0;
-    Channel& c = s_ch[ch];
+    const Channel& c = s_ch[ch];
     switch (reg)
     {
     case 0x00:
     {
-        uint32_t v = c.csr & ~0x1000u;
-        // EXT: a device is plugged into the slot
-        if (ch < 2 && SlotDevice(ch) != 0) v |= 0x1000;
-        return v;
+        // EXT (bit 12): something is plugged into the slot
+        const bool present = ch < 2 && SlotDevice((int)ch) != 0;
+        return (c.csr & ~0x1000u) | (present ? 0x1000u : 0u);
     }
     case 0x04: return c.mar;
     case 0x08: return c.len;
     case 0x0C: return c.cr;
     case 0x10: return c.data;
+    default: return 0;
     }
-    return 0;
 }
 
 void EXI_Write32(uint32_t off, uint32_t v)
 {
-    int ch = off / 0x14;
-    uint32_t reg = off % 0x14;
+    const uint32_t ch = off / 0x14, reg = off % 0x14;
     if (ch > 2) return;
     Channel& c = s_ch[ch];
     switch (reg)
     {
     case 0x00:
     {
-        EXIDevice* oldDev = SelectedDevice(ch);
-        // interrupt status bits are write-1-to-clear
-        uint32_t clear = v & (2 | 8 | 0x800);
-        c.csr = (c.csr & ~clear & (2 | 8 | 0x800)) | (v & ~(2u | 8u | 0x800u));
-        // (a card's interrupt is over once the game clears it)
-        if (ch < 2 && (clear & 2) && SlotDevice(ch) == 1) (ch == 0 ? s_cardA : s_cardB).interrupt = false;
-        EXIDevice* newDev = SelectedDevice(ch);
-        if (oldDev != newDev)
+        EXIDevice* before = SelectedDevice((int)ch);
+        // EXIINT, TCINT and EXTINT are write-1-to-clear; the rest takes the written value
+        const uint32_t ints = 0x2u | 0x8u | 0x800u;
+        const uint32_t kept = c.csr & ints & ~v;
+        if ((v & 2) && ch < 2 && SlotDevice((int)ch) == 1) (ch == 0 ? s_cardA : s_cardB).interrupt = false;
+        c.csr = (v & ~ints) | kept;
+        EXIDevice* after = SelectedDevice((int)ch);
+        if (before != after)
         {
-            if (oldDev) oldDev->SetCS(false);
-            if (newDev) newDev->SetCS(true);
+            if (before) before->SetCS(false);
+            if (after) after->SetCS(true);
         }
         UpdateInterrupts();
         break;
     }
-    // (the Wii's EXI DMA also reaches MEM2 at 0x10000000: masking to 0x03FFFFE0 sent those
-    // transfers into MEM1 instead)
     case 0x04: c.mar = v & 0x1FFFFFE0; break;
     case 0x08: c.len = v & 0x03FFFFE0; break;
-    case 0x10: c.data = v; break;
     case 0x0C:
-    {
         c.cr = v;
-        if (!(v & 1)) break;
-        EXIDevice* dev = SelectedDevice(ch);
-        uint32_t rw = (v >> 2) & 3;   // 0 read, 1 write, 2 read-write
-        if (v & 2)
-        {
-            // DMA
-            if (!PhysRangeOk(c.mar, c.len))
-            {
-                // outside RAM: nothing to read or write there (Xenoblade crashed the program
-                // here); the transfer still completes, as the hardware's would
-                static int warned = 0;
-                if (warned++ < 4)
-                    LOG_WARN("EXI{}: DMA of {:x} bytes at {:08x} is outside RAM: skipped", ch, c.len, c.mar);
-            }
-            else if (dev && dev->BlockDMA())
-            {
-                if (rw == 0) dev->DMARead(c.mar, c.len);
-                else if (rw == 1) dev->DMAWrite(c.mar, c.len);
-            }
-            else
-            {
-                uint8_t* p = PhysPtr(c.mar);
-                for (uint32_t i = 0; i < c.len; i++)
-                {
-                    uint8_t b = (rw == 1) ? p[i] : 0;
-                    if (dev) dev->TransferByte(b);
-                    else b = 0xFF;
-                    if (rw == 0) p[i] = b;
-                }
-            }
-        }
-        else
-        {
-            // immediate: 1-4 bytes through the data register
-            uint32_t n = ((v >> 4) & 3) + 1;
-            uint32_t out = 0;
-            for (uint32_t i = 0; i < n; i++)
-            {
-                uint8_t b = (uint8_t)(c.data >> (24 - 8 * i));
-                if (dev) dev->TransferByte(b);
-                else b = 0xFF;
-                out |= (uint32_t)b << (24 - 8 * i);
-            }
-            if (rw != 1)
-                c.data = out;
-        }
-        c.cr &= ~1u;
-        c.csr |= 8;   // transfer complete
-        UpdateInterrupts();
+        if (v & 1) RunTransfer((int)ch);
         break;
-    }
+    case 0x10: c.data = v; break;
+    default: break;
     }
 }
 
 void EXI_Init()
 {
-    // SRAM defaults (from Dolphin): checksum, OOBE done, stereo
-    uint8_t* s = s_ipl.sram;
-    memset(s, 0, sizeof(s_ipl.sram));
-    s[4] = 0x00; s[5] = 0x2C; s[6] = 0xFF; s[7] = 0xD0;
-    s[0x17] = 0x20 | 0x08 | 0x04;   // flags: OOBE done, stereo
-    memcpy(s + 0x18, "DOLPHINSLOTA", 12);
-    memcpy(s + 0x24, "DOLPHINSLOTB", 12);
-    s[0x3E] = 0x6E; s[0x3F] = 0x6D;
+    // SRAM as Dolphin's template has it: checksums 0x002C/0xFFD0 (what its checksum fix gives
+    // for these values), stereo and the out-of-box setup done, the slots' flash IDs, English
+    std::memset(s_ipl.sram, 0, sizeof(s_ipl.sram));
+    s_ipl.sram[4] = 0x00;
+    s_ipl.sram[5] = 0x2C;
+    s_ipl.sram[6] = 0xFF;
+    s_ipl.sram[7] = 0xD0;
+    s_ipl.sram[0x17] = 0x2C;
+    std::memcpy(&s_ipl.sram[0x18], "DOLPHINSLOTA", 12);
+    std::memcpy(&s_ipl.sram[0x24], "DOLPHINSLOTB", 12);
+    s_ipl.sram[0x3E] = 0x6E;
+    s_ipl.sram[0x3F] = 0x6D;
 }
