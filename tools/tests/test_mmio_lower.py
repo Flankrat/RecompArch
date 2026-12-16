@@ -4,6 +4,10 @@ block's accessor directly (PPC_HW->read32[PPC_HW_PI]...), only where every way t
 register that value, and still checks the address at run time; everything else (the Wii's 0xCD
 space, the EFB, the command port, an address not proven) stays on the generic path.
 
+These tests check which accesses the analysis lowers. What the lowered code does (the same
+host call, value and register updates as the generic path) is checked by running recompiled
+code, not by comparing the generated text.
+
   python -m unittest discover -s tools/tests      (from the repo root)
 """
 import os
@@ -16,7 +20,6 @@ sys.path.insert(0, TOOLS)
 os.environ.setdefault('RECOMP_GAME', 'brawl')
 import recomp                  # noqa: E402
 from recomp import FuncGen     # noqa: E402
-from ppc import decode         # noqa: E402
 
 START = 0x80001000
 
@@ -107,13 +110,6 @@ def at(k):
     return START + 4 * k
 
 
-def emit(g, k):
-    """The C++ for the instruction at index k."""
-    g.out = []
-    g.insn(at(k), decode(g.dol.read32(at(k))))
-    return '\n'.join(s.strip() for s in g.out)
-
-
 class Blocks(unittest.TestCase):
     def test_gamecube_register_space(self):
         self.assertEqual(recomp.hw_block(0xCC003004), 'PI')
@@ -200,29 +196,6 @@ class Scan(unittest.TestCase):
             self.assertIsNone(g.hw_target(at(1), 'lwz', 3, 0x3004))
         finally:
             recomp.MMIO_LOWER = old
-
-
-class Emitted(unittest.TestCase):
-    def test_load_and_store(self):
-        g = func([lis(3, 0xCC00), lwz(31, 0x3004, 3), stw(31, 0x3004, 3), lha(5, 0x500A, 3), sth(5, 0x500A, 3),
-                  lwz(6, 0x3004, 4), BLR])
-        self.assertIn('ctx.r[31] = (ea == 0xCC003004u ? PPC_HW->read32[PPC_HW_PI](ea) : ld32(base, ea));', emit(g, 1))
-        self.assertIn('if (ea == 0xCC003004u) PPC_HW->write32[PPC_HW_PI](ea, ctx.r[31]); else st32(base, ea, ctx.r[31]);',
-                      emit(g, 2))
-        self.assertIn('ctx.r[5] = (uint32_t)(int32_t)(int16_t)(ea == 0xCC00500Au ? PPC_HW->read16[PPC_HW_DSP](ea) : '
-                      'ld16(base, ea));', emit(g, 3))
-        self.assertIn('PPC_HW->write16[PPC_HW_DSP](ea, ctx.r[5]); else st16(base, ea, ctx.r[5]);', emit(g, 4))
-        # (a base register not built here: as before)
-        self.assertEqual(emit(g, 5), 'ea = ctx.r[4] + 0x3004;\nctx.r[6] = ld32(base, ea);')
-
-    def test_paging_games_fall_back_through_the_mmu(self):
-        g = func([lis(3, 0xCC00), lwz(0, 0x3004, 3), BLR], mmu=True)
-        self.assertIn('? PPC_HW->read32[PPC_HW_PI](ea) : ppc_mmu_ld32(ctx, base, ea));', emit(g, 1))
-
-    def test_update_form_still_updates(self):
-        g = func([lis(3, 0xCC00), lhzu(4, 0x2034, 3), BLR])
-        self.assertIn('PPC_HW->read16[PPC_HW_VI](ea)', emit(g, 1))
-        self.assertTrue(emit(g, 1).endswith('ctx.r[3] = ea;'))
 
 
 if __name__ == '__main__':
