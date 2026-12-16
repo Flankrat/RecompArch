@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Guest threads on host fibers + exception (interrupt) delivery.
+// Every guest thread runs on a host fiber of its own. Here: saving and loading the OS's
+// contexts, entering exceptions and interrupts, and the task switching some games do themselves.
 #include "threads.h"
 #include "memory.h"
 #include "scheduler.h"
@@ -8,21 +9,22 @@
 #include "../log.h"
 #include "../game_addrs.h"
 #include "../platform/fiber.h"
+#include <unordered_map>
+#include <vector>
 #include "../platform/platform.h"
 
 #include <algorithm>
 #include <atomic>
 #include <iterator>
-#include <unordered_map>
-#include <vector>
+#include <cstring>
 
 GuestThread* g_curThread = nullptr;
+// The thread the program starts on (its fiber is the program's own thread)
 static GuestThread s_mainThread;
+// The guest thread each OSContext belongs to
 static std::unordered_map<uint32_t, GuestThread*> s_byContext;
+// Threads to free: their fibers are deleted at the next switch, from another fiber
 static std::vector<GuestThread*> s_graveyard;
-
-// OS globals in low memory (the same in every release)
-static constexpr uint32_t ADDR_OS_CURRENT_THREAD = 0x800000E4;
 
 // Guest thread switches and exceptions taken so far. cpu/diff_check.cpp compares a function's
 // two runs only when neither switched threads or took an exception (the other threads' work
@@ -49,226 +51,215 @@ static uint64_t RawRunNs(const GuestThread* t)
 {
     return t->runNs + (t == s_running ? Platform_ThreadCpuNs() - t->runSince : 0);
 }
-static constexpr uint32_t ADDR_OS_CURRENT_CONTEXT = 0x800000D4;
 
-static constexpr size_t FIBER_STACK = 256 * 1024 * 1024;
+// The OS's low-memory globals: its current thread (OSThread*) and current context (OSContext*)
+constexpr uint32_t ADDR_OS_CURRENT_THREAD = 0x800000E4;
+constexpr uint32_t ADDR_OS_CURRENT_CONTEXT = 0x800000D4;
+// Each guest thread's or task's host stack (reserved; the host commits what is used)
+constexpr size_t FIBER_STACK = 256u << 20;
 
-// ------------------------------------------------------------- context helpers
-static void LoadCtxFromGuest(PPCContext& c, uint32_t oc)
+// Registers from a guest OSContext (its layout: GPRs, CR, LR, CTR, XER, FPRs, FPSCR, SRR0,
+// SRR1, the GQRs and the paired singles' second halves); the MSR is the saved SRR1
+static void LoadCtxFromGuest(PPCContext& ctx, uint32_t oc)
 {
-    for (int i = 0; i < 32; i++) c.r[i] = Read32(oc + 4 * i);
-    ppc_set_cr(c, Read32(oc + 0x80));
-    c.lr = Read32(oc + 0x84);
-    c.ctr = Read32(oc + 0x88);
-    ppc_set_xer(c, Read32(oc + 0x8C));
-    for (int i = 0; i < 32; i++) c.f[i].u64 = Read64(oc + 0x90 + 8 * i);
-    c.fpscr = Read32(oc + 0x194);
-    c.srr0 = Read32(oc + 0x198);
-    c.srr1 = Read32(oc + 0x19C);
-    for (int i = 0; i < 8; i++) c.gqr[i] = Read32(oc + 0x1A4 + 4 * i);
+    for (int i = 0; i < 32; i++) ctx.r[i] = Read32(oc + 4 * i);
+    ppc_set_cr(ctx, Read32(oc + 0x80));
+    ctx.lr = Read32(oc + 0x84);
+    ctx.ctr = Read32(oc + 0x88);
+    ppc_set_xer(ctx, Read32(oc + 0x8C));
+    for (int i = 0; i < 32; i++) ctx.f[i].u64 = Read64(oc + 0x90 + 8 * i);
+    ctx.fpscr = Read32(oc + 0x194);
+    ctx.srr0 = Read32(oc + 0x198);
+    ctx.srr1 = Read32(oc + 0x19C);
+    for (int i = 0; i < 8; i++) ctx.gqr[i] = Read32(oc + 0x1A4 + 4 * i);
     for (int i = 0; i < 32; i++)
     {
-        uint64_t b = Read64(oc + 0x1C8 + 8 * i);
-        memcpy(&c.f[i].ps1, &b, 8);
+        const uint64_t bits = Read64(oc + 0x1C8 + 8 * i);
+        memcpy(&ctx.f[i].ps1, &bits, sizeof bits);
     }
-    c.msr = c.srr1;
+    ctx.msr = ctx.srr1;
 }
 
-static void SaveCtxToGuest(const PPCContext& c, uint32_t oc, uint32_t srr0)
+// The integer state into a guest OSContext, as the OS's exception entry saves it, with srr0
+// the address the thread resumes at (the FPRs are the OS's to save)
+static void SaveCtxToGuest(PPCContext& ctx, uint32_t oc, uint32_t srr0)
 {
-    for (int i = 0; i < 32; i++) Write32(oc + 4 * i, c.r[i]);
-    Write32(oc + 0x80, ppc_get_cr(const_cast<PPCContext&>(c)));
-    Write32(oc + 0x84, c.lr);
-    Write32(oc + 0x88, c.ctr);
-    Write32(oc + 0x8C, ppc_get_xer(const_cast<PPCContext&>(c)));
+    for (int i = 0; i < 32; i++) Write32(oc + 4 * i, ctx.r[i]);
+    Write32(oc + 0x80, ppc_get_cr(ctx));
+    Write32(oc + 0x84, ctx.lr);
+    Write32(oc + 0x88, ctx.ctr);
+    Write32(oc + 0x8C, ppc_get_xer(ctx));
     Write32(oc + 0x198, srr0);
-    Write32(oc + 0x19C, c.msr);
+    Write32(oc + 0x19C, ctx.msr);
 }
 
-// ------------------------------------------------------------- fibers
-extern bool g_irqDeferred;
+extern bool g_irqDeferred;   // an interrupt waited while interrupts were off (ppc_check_irq)
+
+// Switches to guest thread t; returns when something switches back to this one
 static void SwitchTo(GuestThread* t)
 {
-    // the resumed thread may run with interrupts enabled: let it see deferred ones
+    // (interrupts may be on in the thread switched to: an interrupt that was held back is
+    // handed to it when it next checks)
     if (g_irqDeferred) g_ppcIrqPending = 1;
     GuestThread* self = g_curThread;
     g_curThread = t;
     SwitchFiber(t->fiber);
-    // resumed: whoever switched to us set g_curThread = self
+    // back on this thread: the threads that ended meanwhile are freed (not this one, whose
+    // stack this is)
     g_curThread = self;
-    for (GuestThread* d : s_graveyard)
-    {
-        if (d != self && d->fiber)
+    for (GuestThread* g : s_graveyard)
+        if (g != self)
         {
-            Fiber_Delete(d->fiber);
-            delete d;
+            if (g->fiber) Fiber_Delete(g->fiber);
+            delete g;
         }
-    }
-    s_graveyard.erase(std::remove_if(s_graveyard.begin(), s_graveyard.end(), [&](GuestThread* d) { return d != self; }), s_graveyard.end());
+    std::erase_if(s_graveyard, [&](GuestThread* g) { return g != self; });
 }
 
-static void ThreadFiberProc(void* param)
+// A new guest thread's fiber: runs its entry, then the function its exit LR names
+// (OSExitThread's path); returning past that is an error
+static void ThreadStart(void* param)
 {
     GuestThread* t = (GuestThread*)param;
     g_curThread = t;
-    LOG_INFO("guest thread start: ctx={:08x} entry={:08x} sp={:08x}", t->osContext, t->entry, t->ctx.r[1]);
+    LOG_INFO("guest thread {:08x} starts at {:08x}, stack {:08x}", t->osContext, t->entry, t->ctx.r[1]);
     t->ctx.lr = t->exitLr;
-    // entry may be outside the recompiled image (e.g. the HOME menu RSO module),
-    // in which case the interpreter runs it
+    // (through the indirect call: code outside the recompiled image, such as the HOME menu
+    // module, runs in the interpreter)
     ppc_call_indirect(t->ctx, g_base, t->entry);
-    PPCFunc ex = ppc_lookup(t->exitLr);
-    if (ex) ex(t->ctx, g_base);
-    FATAL("guest thread {:08x} returned past its exit function", t->osContext);
+    if (PPCFunc exitFn = t->exitLr ? ppc_lookup(t->exitLr) : nullptr) exitFn(t->ctx, g_base);
+    FATAL("the guest thread of context {:08x} ran off its end: entered at {:08x}, and its exit routine {:08x} came back too",
+          t->osContext, t->entry, t->exitLr);
 }
 
-static GuestThread* CreateFromContext(uint32_t oc)
+// A guest thread for a context nobody runs yet: it starts with the context's registers, at
+// its SRR0
+static GuestThread* NewThreadFromContext(uint32_t oc)
 {
     GuestThread* t = new GuestThread();
     LoadCtxFromGuest(t->ctx, oc);
-    // the segment registers are the CPU's (cpu.cpp): the new thread's copy starts as they are
+    // the segment registers are the CPU's, not a thread's (zero until the game sets them)
     extern uint32_t g_cpuSr[16];
     extern bool g_cpuSrSet;
-    if (g_cpuSrSet) memcpy(t->ctx.sr, g_cpuSr, sizeof g_cpuSr);
+    if (g_cpuSrSet) memcpy(t->ctx.sr, g_cpuSr, sizeof t->ctx.sr);
     t->osContext = oc;
     t->entry = t->ctx.srr0;
     t->exitLr = t->ctx.lr;
-    t->fiber = Fiber_Create(FIBER_STACK, ThreadFiberProc, t);
-    if (!t->fiber) FATAL("cannot create a fiber for guest thread {:08x}", oc);
+    snprintf(t->name, sizeof t->name, "thread %08x", oc);
+    t->fiber = Fiber_Create(FIBER_STACK, ThreadStart, t);
+    if (!t->fiber) FATAL("no fiber (own stack) from the host for the guest thread of context {:08x}: the program must stop", oc);
     s_byContext[oc] = t;
     return t;
 }
 
-// ------------------------------------------------------------- HLE: context primitives
-// OSSaveContext(OSContext*) -> 0 now; "returns 1" later via fiber resumption.
 PPC_OVERRIDE(OSSaveContext)
 {
-    uint32_t oc = ctx.r[3];
+    // OSSaveContext(context): the OS saves the running thread into context; that context is
+    // this thread's from now on
+    const uint32_t oc = ctx.r[3];
     PPC_ORIGINAL(OSSaveContext);
+    GuestThread* self = g_curThread;
     auto it = s_byContext.find(oc);
-    if (it != s_byContext.end() && it->second != g_curThread)
-    {
-        // context re-bound to this fiber
-        it->second->osContext = 0;
-    }
-    s_byContext[oc] = g_curThread;
-    g_curThread->osContext = oc;
+    // (the thread it was bound to before is unbound)
+    if (it != s_byContext.end() && it->second != self) it->second->osContext = 0;
+    s_byContext[oc] = self;
+    self->osContext = oc;
 }
 
-// OSLoadContext(OSContext*) -- never returns on hardware.
 PPC_OVERRIDE(OSLoadContext)
 {
-    uint32_t oc = ctx.r[3];
+    // OSLoadContext(context): the OS resumes the thread saved in context. Here that is a host
+    // fiber switch to the thread the context belongs to
+    const uint32_t oc = ctx.r[3];
+    ctx.resumed = 0;
     GuestThread* self = g_curThread;
-    ctx.resumed = 0;   // set below only where this thread is resumed (ppc_context.h)
-    if (self->irqDepth > 0 && oc == self->irqContext[self->irqDepth - 1])
+    const int depth = self->irqDepth;
+    // (a) the end of an exception handler, loading the context it interrupted: back to where the
+    // exception was taken. The "saved by exception" state bit is cleared as the OS's own exit
+    // would: left set, the OS would later skip saving this thread
+    if (depth > 0 && self->irqCtx[depth - 1] == oc)
     {
-        // returning from the exception: the real OSLoadContext clears the context's
-        // "saved by an exception" flag. Left set, the OS's scheduler would later skip
-        // OSSaveContext for this thread (it takes the flag to mean the registers are
-        // already saved) and the thread's fiber would lose its context.
         Write16(oc + 0x1A2, Read16(oc + 0x1A2) & ~2);
-        longjmp(*self->irqJmp[self->irqDepth - 1], 1);
+        longjmp(*self->irqJmp[depth - 1], 1);
     }
-
-    GuestThread* target;
     auto it = s_byContext.find(oc);
-    // Inside a game's own exception vector, a context no thread owns whose SRR0 is the
-    // interrupted address: the vector saved the interrupted registers in the OS's current
-    // context and loads them back to return. That context needn't be a thread's: an
-    // interrupt handler makes one on its stack current (OSClearContext, OSSetCurrentContext),
-    // and Call of Duty 2's page-fault vector ran while one was. Taken for a new thread, the
-    // rest of the interrupted function ran on a fiber of its own and the interrupted one
-    // never went on (the main thread was left in the idle loop with interrupts off).
-    if (it == s_byContext.end() && self->irqDepth > 0 && self->irqVecRet[self->irqDepth - 1] &&
-        Cpu_CodeAddr(Read32(oc + 0x198)) == self->irqVecRet[self->irqDepth - 1])
+    GuestThread* target = it != s_byContext.end() ? it->second : nullptr;
+    const bool inGameVector = depth > 0 && self->irqVecRet[depth - 1] != 0;
+    // (b) a game's own vector returning through a context of its own, to the interrupted code:
+    // the OS's code does it (its rfi ends the exception)
+    if (!target && inGameVector && Cpu_CodeAddr(Read32(oc + 0x198)) == self->irqVecRet[depth - 1])
     {
         static bool logged = false;
         if (!logged)
         {
             logged = true;
-            LOG_INFO("exception: the game's vector returns through context {:08x}, no thread's (to {:08x})", oc,
-                     Read32(oc + 0x198));
+            LOG_INFO("OSLoadContext {:08x}: a game's exception vector returns through it to {:08x}", oc, Read32(oc + 0x198));
         }
-        PPC_ORIGINAL(OSLoadContext);   // its rfi ends the exception (Threads_VectorReturn)
+        PPC_ORIGINAL(OSLoadContext);
         return;
     }
-    if (it != s_byContext.end())
-        target = it->second;
-    else
-        target = CreateFromContext(oc);
-
+    // (c) a context no thread runs yet: a new thread starts from it
+    if (!target) target = NewThreadFromContext(oc);
+    // (d) this thread's own context: OSSaveContext "returns" 1 (inside a game's vector that saved
+    // it by exception, the OS's code loads it)
     if (target == self)
     {
-        // Inside a game's own exception vector (a page fault): its handler saved the
-        // interrupted registers in this thread's context and loads them back to return (Call
-        // of Duty 2's DSI handler). The real OSLoadContext restores them and its rfi goes back
-        // to the interrupted address, which ends the exception (Threads_VectorReturn).
-        // Returning to the caller instead ran its "b OSLoadContext" again, forever.
-        // (only a game's vector: irqVecRet is its interrupted address, 0 for the OS's path)
-        if (self->irqDepth > 0 && self->irqVecRet[self->irqDepth - 1] && (Read16(oc + 0x1A2) & 2))
+        if (inGameVector && (Read16(oc + 0x1A2) & 2))
         {
             PPC_ORIGINAL(OSLoadContext);
             return;
         }
-        // Resuming our own saved context: on the hardware its OSSaveContext returns again, with
-        // 1 (SelectThread then returns 0). The recompiled caller goes there (ctx.resumed).
         ctx.resumed = 1;
         return;
     }
-    // A context that isn't the OS thread's own (the OS's switch makes the next thread current
-    // first, OSSetCurrentThread, then loads its context): a game's own coroutine on the same
-    // OS thread, with a fiber of its own here. The OS thread goes on in that fiber now, so
-    // when the OS resumes the thread later (its context, saved by an interrupt or the
-    // scheduler) that fiber must wake, not this one. Crash Tag Team Racing's loader coroutine
-    // (80450078) had the main OS thread's context bound to it from a reschedule while it ran;
-    // after it switched back to the main coroutine, the OS resumed the main thread in the
-    // loader's fiber, both coroutines then ran as one, and the loader never yielded again.
-    uint32_t osThread = Read32(0x800000E4);   // __OSCurrentThread (its context is at its start)
-    if (osThread && oc != osThread)
+    // (e) a game's coroutine on the same OS thread (Crash Tag Team Racing): the OS's current
+    // thread belongs to this host thread but another context is loaded; it goes with the target
+    const uint32_t cur = Read32(ADDR_OS_CURRENT_THREAD);
+    if (cur && cur != oc)
     {
-        auto cur = s_byContext.find(osThread);
-        if (cur != s_byContext.end() && cur->second == self)
+        auto c = s_byContext.find(cur);
+        if (c != s_byContext.end() && c->second == self)
         {
-            cur->second = target;
+            // the OS thread's context is the target's now, and no longer this thread's
+            c->second = target;
+            target->osContext = cur;
             self->osContext = 0;
-            target->osContext = osThread;
         }
     }
+    // (f) run the target; back here when this thread is loaded again (Crash Tag Team Racing's
+    // own switch looks at the "resumed" result)
     SwitchTo(target);
-    // This thread was resumed: someone loaded its context. The same: its OSSaveContext
-    // returns again with 1. A game's own thread switch can depend on it: Crash Tag Team
-    // Racing's (8024C870) disables interrupts, saves its context and loads the next one,
-    // and re-enables them only on the "returned 1" path. Going on after this call instead
-    // left the main thread with interrupts off, waiting in AXInit for a DSP interrupt forever.
     ctx.resumed = 1;
 }
 
-// OSInitContext(OSContext*, pc, sp): a context is being (re)initialised for a new thread.
 PPC_OVERRIDE(OSInitContext)
 {
-    uint32_t oc = ctx.r[3];
+    // OSInitContext(context): the context starts over for a new thread. The thread that ran in
+    // it is finished (unless it is this one, or the main thread, whose stack is the program's)
+    const uint32_t oc = ctx.r[3];
     auto it = s_byContext.find(oc);
     if (it != s_byContext.end())
     {
-        GuestThread* old = it->second;
+        GuestThread* t = it->second;
         s_byContext.erase(it);
-        if (old != g_curThread && old != &s_mainThread)
+        // (only queued once: a thread can be bound under two contexts, as OSSaveContext into a
+        // second one, the coroutine rebind in OSLoadContext and an exception's binding leave
+        // its first; OSInitContext of both before the next switch would free it twice)
+        if (t != g_curThread && t != &s_mainThread && std::find(s_graveyard.begin(), s_graveyard.end(), t) == s_graveyard.end())
         {
-            old->dead = true;
-            s_graveyard.push_back(old);
+            t->dead = true;
+            s_graveyard.push_back(t);
         }
     }
     PPC_ORIGINAL(OSInitContext);
 }
 
-// OSEnableInterrupts: when called with no current thread we are in the scheduler's
-// idle loop -- block the host thread until something can wake the guest.
 static uint32_t s_idleLr = 0;   // where SelectThread's idle loop called OSEnableInterrupts from (ppc_check_irq)
 PPC_OVERRIDE(OSEnableInterrupts)
 {
-    // Not inside an interrupt handler, though: one that arrived in the idle loop also runs
-    // with no current thread, and MusyX's audio handler (Batman: Dark Tomorrow) turns
-    // interrupts back on in the middle of its work; it must carry on, not sleep.
+    // The OS's idle loop enables interrupts with no thread current: nothing runs until an
+    // interrupt readies a thread, so the game thread sleeps until one. Not inside an exception
+    // handler (MusyX's audio handler enables interrupts in the middle of its work)
     if (Read32(ADDR_OS_CURRENT_THREAD) == 0 && g_curThread->irqDepth == 0)
     {
         s_idleLr = ctx.lr;
@@ -367,7 +358,7 @@ static void FreshFiberProc(void* param)
 // resumed (a parked one; an abandoned one never is).
 static void GoToGameFiber(PPCContext& ctx, uint32_t to)
 {
-    GuestThread* self = g_curThread;
+    GuestThread* self = g_curThread;   // (all of a thread's tasks run as this guest thread)
     void* target;
     auto it = s_parkedFibers.find(to);
     if (it != s_parkedFibers.end())
@@ -383,7 +374,7 @@ static void GoToGameFiber(PPCContext& ctx, uint32_t to)
     {
         if (!Read32(to + 4)) FATAL("game task switch to {:08x}: no stack saved there", to);
         target = Fiber_Create(FIBER_STACK, FreshFiberProc, new FreshFiber{to, self});
-        if (!target) FATAL("cannot create a fiber for game task {:08x}", to);
+        if (!target) FATAL("no fiber (own stack) from the host for the game task of context {:08x}: the program must stop", to);
         static bool logged = false;
         if (!logged)
         {
@@ -399,28 +390,30 @@ static void GoToGameFiber(PPCContext& ctx, uint32_t to)
     FreeAbandonedFibers(me);
 }
 
-// GameFiberSwitch(to, from): park this task in `from`, run the one in `to`.
 PPC_OVERRIDE(GameFiberSwitch)
 {
-    uint32_t to = ctx.r[3], from = ctx.r[4];
-    // the frame the game's routine pushes (a later GameFiberJump/new task may read it)
-    uint32_t sp = ctx.r[1] - 232;
+    // GameFiberSwitch(to, from): the game's routine pushes the callee-saved registers in a
+    // frame on the current stack and stores the frame at from+4; then this task is parked under
+    // `from` and the task in `to` runs
+    const uint32_t to = ctx.r[3], from = ctx.r[4];
+    const uint32_t sp = ctx.r[1] - 232;
     for (int i = 14; i < 32; i++) Write32(sp + 156 + 4 * (i - 14), ctx.r[i]);
     for (int i = 14; i < 32; i++) Write64(sp + 16 + 8 * (i - 14), ctx.f[i].u64);
     Write32(sp + 4, ctx.lr);
     Write32(sp + 8, ppc_get_cr(ctx));
     Write32(from + 4, sp);
-    s_parkedFibers[from] = ParkedFiber{g_curThread->fiber, g_curThread, ctx};
+    s_parkedFibers[from] = ParkedFiber{ g_curThread->fiber, g_curThread, ctx };
     GoToGameFiber(ctx, to);
+    // resumed: the registers are the ones parked, and the routine returns
 }
 
-// GameFiberJump(to): leave this task for good and run the one in `to`.
 PPC_OVERRIDE(GameFiberJump)
 {
-    // (never the program's own thread: deleting the fiber it was turned into would end it)
+    // GameFiberJump(to): the routine's second half alone. The current stack is left for good
+    // (the program's own thread isn't a fiber that can be deleted)
     if (g_curThread->fiber != s_mainHostFiber) s_abandonedFibers.push_back(g_curThread->fiber);
     GoToGameFiber(ctx, ctx.r[3]);
-    FATAL("game task resumed after it jumped away");
+    FATAL("game task {:08x}: a task left by GameFiberJump was resumed", ctx.r[3]);
 }
 
 // ------------------------------------------------------------- a game's own setjmp tasks
@@ -473,7 +466,7 @@ static void FreeLeftFibers(void* running)
 // buffer it set, which this then does (doesn't return).
 static void LeaveGameFiber(PPCContext& ctx, void* target)
 {
-    GuestThread* self = g_curThread;
+    GuestThread* self = g_curThread;   // (all of a thread's tasks run as this guest thread)
     void* me = self->fiber;
     if (!s_fiberJmpBufs.count(me)) s_leftFibers.push_back(me);   // nothing can resume it
     self->fiber = target;   // a thread switch back to this guest thread resumes the task
@@ -533,7 +526,7 @@ PPC_OVERRIDE(GameSetjmp2) { GameSetjmpImpl(ctx, base, GA::GameSetjmp2); }
 static void StackJumpFiberProc(void* param)
 {
     PPCContext* start = (PPCContext*)param;
-    GuestThread* self = g_curThread;
+    GuestThread* self = g_curThread;   // (all of a thread's tasks run as this guest thread)
     PPCContext& c = self->ctx;
     c = *start;
     delete start;
@@ -611,7 +604,7 @@ static void GameLongjmpImpl(PPCContext& ctx, GA which)
             if (holder != g_curThread->fiber) s_leftFibers.push_back(holder);   // (nothing can resume it now)
         }
         void* f = Fiber_Create(FIBER_STACK, StackJumpFiberProc, new PPCContext(now));
-        if (!f) FATAL("cannot create a fiber for a game task (entry {:08x})", now.lr);
+        if (!f) FATAL("no fiber (own stack) from the host for the game task entered at {:08x}: the program must stop", now.lr);
         LeaveGameFiber(ctx, f);
     }
     PPCContext regs = rec.regs;
@@ -632,19 +625,18 @@ static void GameLongjmpImpl(PPCContext& ctx, GA which)
 PPC_OVERRIDE(GameLongjmp) { GameLongjmpImpl(ctx, GA::GameLongjmp); }
 PPC_OVERRIDE(GameLongjmp2) { GameLongjmpImpl(ctx, GA::GameLongjmp2); }
 
-// A "blr" (hooks.json "stack_jumps") with r1 and LR just loaded with a new task's stack and
-// entry: the task starts on a new fiber; this one is left (a longjmp may resume it).
 PPC_OVERRIDE(GameStackJump)
 {
+    // The game starts a task on a stack of its own (r1) at the LR it loaded: a new fiber runs
+    // it, with these registers
     static bool logged = false;
     if (!logged)
     {
         logged = true;
-        LOG_INFO("game task start on a stack of its own (entry {:08x}, sp {:08x}): its tasks run on host fibers", ctx.lr,
-                 ctx.r[1]);
+        LOG_INFO("game stack jump: the game starts tasks on stacks of its own (first: entry {:08x}, stack {:08x})", ctx.lr, ctx.r[1]);
     }
     void* f = Fiber_Create(FIBER_STACK, StackJumpFiberProc, new PPCContext(ctx));
-    if (!f) FATAL("cannot create a fiber for a game task (entry {:08x})", ctx.lr);
+    if (!f) FATAL("no fiber (own stack) from the host for the game task entered at {:08x}: the program must stop", ctx.lr);
     LeaveGameFiber(ctx, f);
 }
 
@@ -683,7 +675,7 @@ static void* SwitchTarget(PPCContext& ctx, uint32_t target, uint32_t lr, bool cr
 static void StackSwitchFiberProc(void* param)
 {
     SwitchStart* start = (SwitchStart*)param;
-    GuestThread* self = g_curThread;
+    GuestThread* self = g_curThread;   // (all of a thread's tasks run as this guest thread)
     PPCContext& c = self->ctx;
     c = start->regs;
     uint32_t entry = start->entry, lr = start->lr;
@@ -743,36 +735,35 @@ static void* SwitchTarget(PPCContext& ctx, uint32_t target, uint32_t lr, bool cr
     }
     if (!create) return nullptr;
     void* f = Fiber_Create(FIBER_STACK, StackSwitchFiberProc, new SwitchStart{ ctx, target, lr });
-    if (!f) FATAL("cannot create a fiber for a game task (entry {:08x})", target);
+    if (!f) FATAL("no fiber (own stack) from the host for the game task entered at {:08x}: the program must stop", target);
     return f;
 }
 
 PPC_OVERRIDE(GameStackSwitch)
 {
-    if (ctx.r[0] != PPC_STACK_SWITCH_MARK) FATAL("GameStackSwitch called without its record");
+    // The recompiled switch hands over its record (PPC_STACK_SWITCH): the mark in r0 and the
+    // record's address in f0, whose own values the record keeps
+    if (ctx.r[0] != PPC_STACK_SWITCH_MARK) FATAL("game stack switch without its record (r0 {:08x}, lr {:08x})", ctx.r[0], ctx.lr);
     PPCStackSwitch* sw = (PPCStackSwitch*)(uintptr_t)ctx.f[0].u64;
-    ctx.r[0] = sw->r0;   // (the registers the call borrowed)
+    ctx.r[0] = sw->r0;
     ctx.f[0].u64 = sw->f0;
-    static int logs = getenv("RECOMP_GAME_JMP_LOG") ? 200 : 1;
-    if (logs > 0 && logs--)
-        LOG_INFO("game task switch to {:08x} (sp {:08x}): its tasks run on host fibers", sw->target, ctx.r[1]);
+    static int logLeft = getenv("RECOMP_GAME_JMP_LOG") ? 200 : 1;
+    if (logLeft > 0 && logLeft--)
+        LOG_INFO("game stack switch to {:08x} on stack {:08x} (from stack {:08x}, next {:08x}; entered with sp {:08x} lr {:08x})",
+                 sw->target, ctx.r[1], sw->oldSp, sw->nextPc, sw->entrySp, sw->entryLr);
     GuestThread* self = g_curThread;
+    // the fiber that goes on there: one parked at (r1, target), or a new one
+    void* target = SwitchTarget(ctx, sw->target, ctx.lr, true);
+    // this fiber is parked at the two places it can be resumed at
     void* me = self->fiber;
-    // a new task keeps the LR the game set: where it returns to (a bctr's), or for a blr's
-    // the LR itself, its own entry (StackSwitchFiberProc)
-    void* to = SwitchTarget(ctx, sw->target, ctx.lr, true);
-    s_switchParks.push_back({ me, self, sw->oldSp, sw->nextPc, sw->entrySp, sw->entryLr, sw });
-    if (s_switchParks.size() > 4096)
-    {
-        // tasks that ended without being resumed: forget the oldest (its fiber stays)
-        s_switchParks.erase(s_switchParks.begin());
-    }
-    self->fiber = to;
-    SwitchFiber(to);
-    // resumed: by a switch back here (SwitchTarget set sw->how), or a longjmp to a buffer
-    // this fiber set (as LeaveGameFiber)
+    s_switchParks.push_back(SwitchPark{ me, self, sw->oldSp, sw->nextPc, sw->entrySp, sw->entryLr, sw });
+    if (s_switchParks.size() > 4096) s_switchParks.erase(s_switchParks.begin());   // (the oldest go)
+    self->fiber = target;
+    SwitchFiber(target);
+    // resumed: fibers that finished meanwhile go, and so do this one's other park entries
     FreeLeftFibers(me);
     std::erase_if(s_switchParks, [&](const SwitchPark& p) { return p.fiber == me; });
+    // resumed by a longjmp to a buffer this fiber set: it is done here
     auto it = s_pendingLongjmps.find(me);
     if (it != s_pendingLongjmps.end())
     {
@@ -784,7 +775,8 @@ PPC_OVERRIDE(GameStackSwitch)
 }
 
 // ------------------------------------------------------------- exceptions
-uint32_t g_excCount[16];
+// Exceptions taken so far, by the OS's number (the watchdog reports them)
+uint64_t g_excCount[16] = {};
 
 // A game that put its own code in an exception vector (0x80000000 + 0x100 * (exception + 1))
 // instead of the OS's: the paging games' DSI handlers (TimeSplitters: Future Perfect copies
@@ -891,7 +883,7 @@ static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_
         t->osContext = context;
     }
     jmp_buf jb;
-    t->irqContext[depth] = context;
+    t->irqCtx[depth] = context;
     t->irqJmp[depth] = &jb;
     t->irqExc[depth] = (uint8_t)exc;   // (which exception this level is: hw/mmio.cpp InIrq)
     // its rfi back to the interrupted code ends it, whatever lr holds by then (the vector's
@@ -905,7 +897,7 @@ static bool TakeGameVector(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_
         else
             Interp_RunVector(ctx, base, vector);   // the copy itself, or a branch into a function
     }
-    g_curThread->irqDepth = depth;
+    t->irqDepth = depth;   // (also after a longjmp out of the handler)
     if (exc == 8)
     {
         // the decrementer: its handler may switch threads (OSLoadContext of another one, and
@@ -941,6 +933,19 @@ bool Threads_TakeISI(PPCContext& ctx, uint8_t* base, uint32_t addr)
     return TakeGameVector(ctx, base, 3, addr, 0x40000000);
 }
 
+// The recompiled function for an OS exception handler, or null when there is none.
+// OSDefaultExceptionHandler, which the SDK leaves in the table for a DSI until the game
+// installs its own (reached through OSSetErrorHandler), is installed at its second word: the
+// first is a nop, and the recompiled function begins at that nop. Running it from there is
+// the same thing, since the nop does nothing.
+static PPCFunc HandlerFunction(uint32_t handler)
+{
+    if (PPCFunc direct = ppc_lookup(handler)) return direct;
+    constexpr uint32_t kPpcNop = 0x60000000;   // ori r0, r0, 0
+    const uint32_t before = handler - 4;
+    return Read32(before) == kPpcNop ? ppc_lookup(before) : nullptr;
+}
+
 // at: 0 for an interrupt (the interrupted code goes on afterwards as it was), or the address of
 // the instruction that raised the exception (a floating-point program exception, with
 // srr1Bits its cause bits in SRR1): the handler then works on the registers (the OS's handler
@@ -965,27 +970,35 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t
     uint32_t tableAddr = GameAddr(GA::OSExceptionTable);
     uint32_t table = tableAddr ? Read32(tableAddr) : 0x80003000;
     // (once another program runs, its memory holds something else there: Zelda: Collector's
-    // Edition's exec loader; its own OS keeps the table at 0x80003000 too)
-    if (table - 0x80000000u >= MEM1_SIZE) table = 0x80003000;
-    uint32_t handler = table ? Read32(table + 4 * exc) : 0;
-    uint32_t context = Read32(ADDR_OS_CURRENT_CONTEXT);
-    if (!handler || !context)
+    // Edition's exec loader; its own OS keeps the table at 0x80003000 too). Any address inside
+    // MEM1 is used as it is: a table that starts in MEM1's last bytes still reads mapped memory
+    // (MEM1's mapping goes on past its end)
+    if (table < 0x80000000u || table >= 0x80000000u + MEM1_SIZE) table = 0x80003000;
+    // The OS saves the interrupted registers into its current context and passes that context
+    // to the table's handler, so both have to exist before anything can be entered.
+    const uint32_t context = Read32(ADDR_OS_CURRENT_CONTEXT);
+    const uint32_t handler = Read32(table + exc * 4);
+    const char* const skipWhy = handler == 0 ? "the OS has no handler installed for it"
+                              : context == 0 ? "the OS has no current context to save into"
+                                             : nullptr;
+    if (skipWhy)
     {
-        // nothing runs, so a pending interrupt would be retried forever: say so once
-        static bool logged = false;
-        if (!logged)
+        // An interrupt that stays pending comes straight back on the next check, so this
+        // would repeat endlessly: report the first one only.
+        static bool s_skipReported = false;
+        if (!s_skipReported)
         {
-            logged = true;
-            LOG_WARN("exception {} not taken: handler {:08x} (table {:08x}), current context {:08x}, "
-                     "interrupt depth {}, lr {:08x}", exc, handler, table, context, t->irqDepth, ctx.lr);
+            s_skipReported = true;
+            LOG_WARN("skipping exception {}: {} (handler {:08x} from table {:08x}, context {:08x}, "
+                     "nesting {}, lr {:08x})", exc, skipWhy, handler, table, context, t->irqDepth, ctx.lr);
         }
-        if (back) *back = at + 4;   // (no handler: the instruction is simply done)
+        // For a program exception, carry on at the instruction after the one that raised it.
+        if (back) *back = at + 4;
         return;
     }
-    if (t->irqDepth >= 8)
-        FATAL("exception nesting too deep");
-
-    PPCContext saved = ctx;
+    const int depth = t->irqDepth;
+    if (depth >= 8) FATAL("exception nesting too deep (exception {}, lr {:08x})", exc, ctx.lr);
+    const PPCContext saved = ctx;   // (the interrupted code's registers)
     // where the interrupted code goes on: its return address for recompiled code (it checks
     // for interrupts between calls), the next instruction for interpreted code
     extern uint32_t g_irqInterpResume;
@@ -1012,31 +1025,34 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t
     // context that owns the FPU; for any other it just goes back to the instruction, which on
     // the hardware first takes the FPU-unavailable exception and then raises this one again.
     if (at) Write32(0x800000D8, context);
+    // saved by an exception (the OS's handlers look at it), cleared when the handler loads it
     Write16(context + 0x1A2, Read16(context + 0x1A2) | 2);
-
+    // a new level: its context, and where OSLoadContext of it comes back to
     jmp_buf jb;
-    int depth = t->irqDepth++;
-    t->irqContext[depth] = context;
+    t->irqCtx[depth] = context;
     t->irqJmp[depth] = &jb;
+    t->irqDepth = depth + 1;
     t->irqVecRet[depth] = 0;   // (the OS's handler returns through OSLoadContext)
     t->irqExc[depth] = (uint8_t)exc;   // (which exception this level is: hw/mmio.cpp InIrq)
     if (setjmp(jb) == 0)
     {
-        ctx.srr0 = resume;
+        // What the processor itself does on taking an exception. SRR1 gets the MSR the
+        // interrupted code ran with, plus any cause bits; SRR0 gets the address to go back to.
+        // The handler then runs with external interrupts, user mode, single-step tracing and
+        // both FP exception-mode bits turned off.
+        constexpr uint32_t kMsrClearedOnEntry = MSR_EE | 0x4000u /*PR*/ | 0x0400u /*SE*/ |
+                                                0x0800u /*FE0*/ | 0x0100u /*FE1*/;
         ctx.srr1 = saved.msr | srr1Bits;
-        ctx.msr &= ~(MSR_EE | 0x4000 /*PR*/ | 0x0400 /*SE*/ | 0x0100 /*FE1*/ | 0x0800 /*FE0*/);
-        ctx.r[3] = exc;
+        ctx.srr0 = resume;
+        ctx.msr &= ~kMsrClearedOnEntry;
+        // The OS's handlers take (exception number, context) as their two arguments.
         ctx.r[4] = context;
-        PPCFunc f = ppc_lookup(handler);
-        // The OS's default handler (OSDefaultExceptionHandler, what the table holds for a DSI
-        // until a game sets its own: the game's handler is then reached through its
-        // OSSetErrorHandler) is entered one instruction past its start, which is a nop. Its
-        // function starts at that nop, so run it from there.
-        if (!f && Read32(handler - 4) == 0x60000000) f = ppc_lookup(handler - 4);
-        // A handler in code that isn't recompiled (Zelda: Collector's Edition's exec loader,
-        // execD.img, puts its own OS's handlers in the table) runs in the interpreter
-        // Its rfi back to the interrupted code ends the exception (Threads_VectorReturn), as
-        // with a game's own vector.
+        ctx.r[3] = exc;
+        PPCFunc f = HandlerFunction(handler);
+        // No recompiled function: the handler lives in code loaded at run time (the exec
+        // loader execD.img of Zelda: Collector's Edition fills the table with its own OS's
+        // handlers), so the interpreter runs it. As for a game's own vector, the exception is
+        // over once its rfi returns to the interrupted code (Threads_VectorReturn).
         if (f) f(ctx, base);
         else
         {
@@ -1044,7 +1060,7 @@ static void TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc, uint32_t
             ppc_call_indirect(ctx, base, handler);
         }
     }
-    g_curThread->irqDepth = depth;
+    t->irqDepth = depth;
     if (!back)
     {
         ctx = saved;   // an interrupt: the interrupted code goes on as it was
@@ -1082,10 +1098,13 @@ uint32_t Threads_TakeFpException(PPCContext& ctx, uint8_t* base, uint32_t pc)
 // translation, cpu/cpu.cpp ppc_mmu_translate): the game's handler runs now, and returns here.
 void Threads_TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc) { TakeException(ctx, base, exc); }
 
-void Cpu_PauseIfRequested();
+// ------------------------------------------------------------- interrupt checks
+// The recompiled code checks for interrupts between calls (PPC_CHECK_IRQ) when the flag is up
+void Cpu_PauseIfRequested();   // cpu/cpu.cpp: waits while the game is paused
 void WPAD_PollConnections(PPCContext& ctx, uint8_t* base);   // input/wpad_hle.cpp
 std::atomic<uint64_t> g_lastIrqCheckTb{ 0 };   // last interrupt poll (RECOMP_IRQ_STALLS diagnostics)
-bool g_irqDeferred = false;   // an interrupt arrived while MSR[EE] was off
+// an interrupt came while the code had interrupts off: delivered once they are on again
+bool g_irqDeferred = false;
 extern uint32_t g_diffThread;   // cpu/diff_check.cpp: the guest thread whose check is running
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
 {
@@ -1124,24 +1143,25 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
                          VI_Read16(0x30), VI_Read16(0x34), ctx.lr);
         }
         g_ppcIrqPending = 0;
+        // the events due by the time this check began run now
         // (unless an interrupt is still pending after its handler ran: one that only time
         // clears, such as the command FIFO's high watermark until the GPU has drained it; Rogue
         // Squadron III, which draws on its own thread, took it forever otherwise)
         Sched_RunDue(delivered && HW_PIInterruptPending() ? ~0ull : entryTb);
+        // interrupts off: noted for when they are on again
         if (!(ctx.msr & MSR_EE))
         {
-            // Interrupts are disabled: remember it and stop polling on every loop
-            // back-edge (a cache-flush loop inside a disc-completion handler spent
-            // milliseconds here, delaying audio). Re-enabling interrupts (mtmsr) or a
-            // thread switch delivers it; the timer thread re-raises for new events.
-            if (Dec_Expired() || HW_PIInterruptPending())
-                g_irqDeferred = true;
+            if (Dec_Expired() || HW_PIInterruptPending()) g_irqDeferred = true;
             return;
         }
+        // (g_irqDeferred stays set here: only the mtmsr that turns interrupts on clears it,
+        // cpu.cpp. Interrupts back on through an rfi or a context load leave it set, so the next
+        // thread switch raises a check again: SwitchTo)
+        // the hardware's interrupt (PI), then the decrementer's
         if (HW_PIInterruptPending())
         {
-            TakeException(ctx, base, EXC_EXTERNAL);
             delivered = true;
+            TakeException(ctx, base, EXC_EXTERNAL);
             continue;
         }
         if (Dec_Expired())
@@ -1195,13 +1215,15 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
     }
 }
 
+// Two things can want the CPU: an unmasked cause in the processor interface, or a decrementer
+// that has counted down. Either one sets the flag that recompiled code checks between calls,
+// and ends an idle wait early so the check runs now rather than after the sleep.
 void Irq_Update()
 {
-    if (HW_PIInterruptPending() || Dec_Expired())
-    {
-        g_ppcIrqPending = 1;
-        Sched_WakeIdle();
-    }
+    // (the processor interface is asked first: it is a plain read, the decrementer reads the clock)
+    if (!HW_PIInterruptPending() && !Dec_Expired()) return;
+    g_ppcIrqPending = 1;
+    Sched_WakeIdle();
 }
 
 uint64_t Threads_RunNs(uint32_t osContext)
@@ -1216,11 +1238,10 @@ uint64_t Threads_RunNs(uint32_t osContext)
     return raw - t->checkNs - (t->checkDepth > 0 ? raw - t->checkStart : 0);
 }
 
-// ------------------------------------------------------------- boot
 void Threads_Init()
 {
     s_mainThread.fiber = s_mainHostFiber = Fiber_FromThread();
-    strcpy_s(s_mainThread.name, "main");
+    snprintf(s_mainThread.name, sizeof s_mainThread.name, "main");
     g_curThread = &s_mainThread;
     s_running = &s_mainThread;   // (it runs first)
     s_mainThread.runSince = Platform_ThreadCpuNs();
@@ -1228,13 +1249,15 @@ void Threads_Init()
 
 void Threads_RunMain(uint32_t entry)
 {
-    PPCContext& ctx = s_mainThread.ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.msr = 0x00002032;   // FP | IR | DR | RI
-    ctx.r[1] = 0x816FFFF0;   // (the HID registers are the CPU's: cpu.cpp)
+    // the main thread starts as the boot code leaves the CPU: translation and the FPU on, its
+    // stack below the top of MEM1
+    PPCContext& c = s_mainThread.ctx;
+    c = PPCContext{};
+    c.msr = 0x2032;   // FP, IR, DR, RI
+    c.r[1] = 0x816FFFF0;
     PPCFunc f = ppc_lookup(entry);
-    if (!f) FATAL("entry point {:08x} not found", entry);
-    LOG_INFO("jumping to entry point {:08x}", entry);
-    f(ctx, g_base);
-    FATAL("entry point returned");
+    if (!f) FATAL("the program's entry point {:08x} isn't recompiled", entry);
+    LOG_INFO("starting the game at {:08x}", entry);
+    f(c, g_base);
+    FATAL("the game's entry point {:08x} returned", entry);
 }

@@ -364,7 +364,8 @@ the result like any main.dol. The data parts the patches changed are also needed
 time (the game reads its data from the DOL loaded into memory), so the build writes the
 changed byte runs into the generated code (`DolPatches` in `ppc_func_mapping.cpp`) and
 `runtime/kernel/boot.cpp` applies them after loading the installed main.dol; the log says
-"main.dol: N changes from the build applied". The install itself is never changed.
+"boot: patched main.dol in memory with N edits from the game build (code mods and Gecko
+codes)". The install itself is never changed.
 
 **Hooks.** A hook file includes `recomp_hooks.h` (`runtime/cpu/`) and names a function of
 main.dol by its start address or by its name (from the function list or `game_addrs`):

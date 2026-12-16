@@ -35,6 +35,7 @@ and licence header instead.
   | `runtime/gx/renderer.cpp` (texture coordinate scale) | `VideoCommon/PixelShaderManager.cpp` (`SetTexCoordChanged`), `BPMemory.h` (`TCInfo`) | follows: the SU_SSIZE/SU_TSIZE scale per texture coordinate |
   | `runtime/hw/vi.cpp` | `Core/HW/VideoInterface.cpp` | follows: beam timing and display interrupts |
   | `runtime/audio/stream_adpcm.cpp`, `.h` | `Core/HW/StreamADPCM.cpp`, `StreamADPCM.h` | ported (the disc-streamed audio's ADPCM decoder) |
+  | `runtime/kernel/hle_os.cpp` (`GuestFormat`) | `Core/HLE/HLE_OS.cpp` (`GetStringVA`), `Core/HLE/HLE_VarArgs.h` (`VAList`) (commit 44f6a70) | ported (the printf formatting of the game's OSReport and OSPanic text, its arguments read as the PowerPC EABI passes them), adapted to `PPCContext` and guest memory; the function's header lists its changes |
   | `runtime/hw/di.cpp` (streamed audio) | `Core/HW/DVD/DVDInterface.cpp` (`AudioStream`, `RequestAudioStatus`, `AdvanceDTK`, `DTKStreamingCallback`) | follows: track queueing, status replies, block pacing |
   | `runtime/hw/dsp.cpp` (AI) | `Core/HW/AudioInterface.cpp` | follows: the AI interrupt at AIIT, the streaming volume |
   | `runtime/gx/renderer.cpp` (palette textures) | `VideoCommon/TextureCacheBase.cpp` (`GetTexture`: entries per address, matched by palette hash) | follows: a cache entry per palette for a palette texture |

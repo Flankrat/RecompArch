@@ -421,6 +421,29 @@ if(WIN32 OR LINUX)
                                                 RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                 RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_kernel_test: checks the guest kernel's parts that run on their own: GuestFormat
+    # (the guest printf), the scheduler's event order and timer-thread decisions, the OS
+    # overrides' checks and the hang watchdog's verdict, with made-up guest memory and clock
+    # (tools/kernel_test)
+    add_executable(recomparch_kernel_test tools/kernel_test/main.cpp tools/kernel_test/guest_format_test.cpp
+                                          tools/kernel_test/scheduler_test.cpp tools/kernel_test/hle_os_test.cpp
+                                          tools/kernel_test/watchdog_test.cpp
+                                          runtime/kernel/hle_os.cpp runtime/kernel/scheduler.cpp)
+    target_include_directories(recomparch_kernel_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        # /EHs /EHc- (undoing the default /EHsc's "c"): the tests catch the fatal-error exception
+        # thrown through the overrides, which are extern "C"; with "c" the compiler takes those
+        # to never throw and drops the test's handler
+        target_compile_options(recomparch_kernel_test PRIVATE /EHs /EHc- /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_kernel_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_kernel_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_kernel_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_kernel_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_steam_test: checks "Add to Steam" (Steam's shortcuts.vdf) on made-up Steam
     # folders (tools/steam_test)
     add_executable(recomparch_steam_test tools/steam_test/main.cpp runtime/steam_shortcuts.cpp)

@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "../gx/gx_stats.h"
+// Guest-time events and the timer thread that tells the game thread when one is due.
 #include "scheduler.h"
 #include "threads.h"
 #include "../cpu/cpu.h"
-#include "../log.h"
 #include "../platform/platform.h"
 
 #include <algorithm>
 #include <atomic>
-#include <mutex>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
+void Crash_SampleSlowGuest();   // platform/*/crash.cpp (RECOMP_SLOW_SAMPLE)
+
+// A registered kind of event
 struct EventType
 {
     const char* name;
@@ -19,17 +22,20 @@ struct EventType
     bool lazy;   // the timer thread doesn't wake the game for it (Sched_RegisterEvent)
 };
 
+// A scheduled occurrence of an event (game thread only)
 struct Pending
 {
-    int event;
-    uint64_t tb;
-    uint64_t userdata;
+    int event;           // index into s_types
+    uint64_t tb;         // due at this timebase value
+    uint64_t userdata;   // handed to the callback
 };
 
 static std::vector<EventType> s_types;
-static std::vector<Pending> s_pending;      // guest-thread only
-static std::atomic<uint64_t> s_nextDeadline{ ~0ull };   // the next event of any kind (idle skipping)
+static std::vector<Pending> s_pending;
+// The deadlines, read by the timer thread (the decrementer's counts too while it is armed):
+static std::atomic<uint64_t> s_nextDeadline{ ~0ull };   // the next event of any kind
 static std::atomic<uint64_t> s_timerDeadline{ ~0ull };  // the next one the timer thread wakes the game for
+// Wakes the timer thread (a deadline changed) and the game thread's idle wait
 static PlatformEvent* s_timerWake = nullptr;
 static PlatformEvent* s_idleWake = nullptr;
 
@@ -39,16 +45,20 @@ int Sched_RegisterEvent(const char* name, SchedCallback cb, bool lazy)
     return (int)s_types.size() - 1;
 }
 
-static void Recompute()
+// Works the two deadlines out again from the pending events and the decrementer, and wakes the
+// timer thread when it has to look at them
+static void RecomputeDeadlines()
 {
     uint64_t next = ~0ull, hard = ~0ull;
-    for (auto& p : s_pending)
+    for (const Pending& p : s_pending)
     {
+        // the earliest of all, and the earliest one the timer thread wakes the game for
         if (p.tb < next) next = p.tb;
         if (p.tb < hard && !s_types[p.event].lazy) hard = p.tb;
     }
-    bool armed;
-    uint64_t dec = Dec_Deadline(&armed);
+    // the decrementer's interrupt counts as both while it is armed
+    bool armed = false;
+    const uint64_t dec = Dec_Deadline(&armed);
     if (armed && dec < next) next = dec;
     if (armed && dec < hard) hard = dec;
     uint64_t oldAny = s_nextDeadline.exchange(next);
@@ -56,77 +66,69 @@ static void Recompute()
     // (the timer thread spins only for these: TimerThread)
     next = hard;
     uint64_t old = s_timerDeadline.exchange(next);
-    // an earlier deadline, or the due one consumed (the timer thread waits for that after
-    // raising it, and must look at the next one right away: scheduler.cpp TimerThread)
-    if (s_timerWake && ((next != old && (next < old || old <= Timebase_Now())) || earlierLazy))
-        s_timerWake->Set();
+    // a changed deadline that is earlier, or replaces the due one consumed (the timer thread
+    // waits for that after raising it, and must look at the next one right away: TimerThread);
+    // or a lazy event became the soonest
+    if ((next != old && (next < old || old <= Timebase_Now())) || earlierLazy)
+    {
+        if (s_timerWake) s_timerWake->Set();
+    }
 }
 
 void Sched_ScheduleAt(int event, uint64_t tb, uint64_t userdata)
 {
     s_pending.push_back({ event, tb, userdata });
-    Recompute();
+    RecomputeDeadlines();
 }
 
-void Sched_ScheduleIn(int event, uint64_t ticks, uint64_t userdata)
-{
-    Sched_ScheduleAt(event, Timebase_Now() + ticks, userdata);
-}
+void Sched_ScheduleIn(int event, uint64_t ticks, uint64_t userdata) { Sched_ScheduleAt(event, Timebase_Now() + ticks, userdata); }
 
 void Sched_Cancel(int event)
 {
-    for (size_t i = 0; i < s_pending.size();)
-    {
-        if (s_pending[i].event == event)
-            s_pending.erase(s_pending.begin() + i);
-        else
-            i++;
-    }
-    Recompute();
+    std::erase_if(s_pending, [&](const Pending& p) { return p.event == event; });
+    RecomputeDeadlines();
 }
 
-// Hooks run on the game thread before due events (e.g. completions from I/O threads).
+// The poll hooks: called first whenever due events are processed (game thread), ahead of any
+// event
 static std::vector<void (*)()> s_pollHooks;
 void Sched_AddPollHook(void (*fn)()) { s_pollHooks.push_back(fn); }
 
 void Sched_RunDue(uint64_t upTo)
 {
-    for (auto fn : s_pollHooks) fn();
-    uint64_t now = std::min(Timebase_Now(), upTo);
+    for (void (*fn)() : s_pollHooks) fn();
     bool ran = false;
+    // the time is read once: the events due by then (capped by upTo) run, each told how late it
+    // is from that time
+    const uint64_t limit = std::min(Timebase_Now(), upTo);
     for (;;)
     {
-        int best = -1;
-        for (size_t i = 0; i < s_pending.size(); i++)
-            if (s_pending[i].tb <= now && (best < 0 || s_pending[i].tb < s_pending[best].tb))
-                best = (int)i;
-        if (best < 0)
-            break;
-        Pending p = s_pending[best];
-        s_pending.erase(s_pending.begin() + best);
-        s_types[p.event].cb(p.userdata, (int64_t)(now - p.tb));
+        // the earliest event due by the limit; the first scheduled of equal ones
+        auto due = s_pending.end();
+        for (auto it = s_pending.begin(); it != s_pending.end(); ++it)
+            if (it->tb <= limit && (due == s_pending.end() || it->tb < due->tb)) due = it;
+        if (due == s_pending.end()) break;
+        // taken out before its callback runs, which may schedule it again
+        const Pending p = *due;
+        s_pending.erase(due);
         ran = true;
+        s_types[p.event].cb(p.userdata, (int64_t)(limit - p.tb));
     }
-    // The deadlines only change when an event ran (scheduling and cancelling recompute them
-    // themselves) or the decrementer's did (taken, or written: Dec_Write kicks too). This runs
-    // on every interrupt check and idle pass, so working them out again each time was a good
-    // part of the game thread's time on the scheduler
-    static uint64_t lastDec = 0;
+    // This runs at every interrupt check, so the deadlines are worked out again only when
+    // something changed: an event ran, or the decrementer was set or disarmed since last time
+    static uint64_t lastDec = ~0ull;
     static bool lastArmed = false;
-    bool armed;
-    uint64_t dec = Dec_Deadline(&armed);
+    bool armed = false;
+    const uint64_t dec = Dec_Deadline(&armed);
     if (ran || dec != lastDec || armed != lastArmed)
     {
         lastDec = dec;
         lastArmed = armed;
-        Recompute();
+        RecomputeDeadlines();
     }
 }
 
-void Sched_Kick()
-{
-    Recompute();
-}
+void Sched_Kick() { RecomputeDeadlines(); }
 
 // Guest time moves again after Timebase_Freeze: the timer thread may be waiting for a deadline
 // it worked out while time stood still, so it looks again
@@ -137,8 +139,7 @@ void Sched_TimeResumed()
 
 void Sched_WakeIdle()
 {
-    if (s_idleWake)
-        s_idleWake->Set();
+    if (s_idleWake) s_idleWake->Set();
 }
 
 // Idle skipping, as Dolphin's (Core/CoreTiming.cpp Idle, with Throttle keeping emulated time
@@ -157,14 +158,12 @@ bool Sched_InIdleWait() { return s_inIdleWait; }
 void Sched_IdleWait()
 {
     struct InIdle { InIdle() { s_inIdleWait = true; } ~InIdle() { s_inIdleWait = false; } } inIdle;
-    // Run anything already due; otherwise sleep until the timer thread or a
-    // hardware completion signals us.
-    for (int spins = 0; spins < 1000; spins++)
+    for (int pass = 0; pass < 1000; pass++)
     {
+        // what is due now may raise the interrupt the game waits for
         Sched_RunDue();
         Irq_Update();
-        if (g_ppcIrqPending)
-            return;
+        if (g_ppcIrqPending) return;
         if (s_idleSkip)
         {
             uint64_t next = s_nextDeadline.load(), now = Timebase_Now();
@@ -177,47 +176,90 @@ void Sched_IdleWait()
             Timebase_Repay();   // waiting for real: the time skipped is paid back first
         }
         GameWaitTimer idle(GameWait::Idle);   // (Show graphics statistics: the game thread's idle time)
-        s_idleWake->Wait(2);
+        // until something wakes it (an interrupt raised), 2 ms at most
+        if (s_idleWake) s_idleWake->Wait(2);
     }
 }
 
-// Late events made the game's audio replay stale buffers (stutter) and could delay VI
-// interrupts, so the waits are precise (platform: a high-resolution timer).
-static void WaitTicks(uint64_t ticks)
+// Host time in timebase units -> the precise timer's 100 ns units (no header: the timer thread
+// and the unit test use it). Converted as whole seconds plus the remainder, so no product can
+// overflow. A wait over kMaxHns is clamped to it (100 years: never reached in practice, and
+// small enough that a platform can turn it into signed 64-bit nanoseconds and add it to the
+// clock's current reading without overflowing either).
+uint64_t Sched_TimerWaitHns(uint64_t ticks)
 {
-    Platform_TimerWait(*s_timerWake, ticks * 10000000ull / TB_FREQ);   // 100 ns units
+    constexpr uint64_t kHnsPerSec = 10000000;
+    constexpr uint64_t kMaxHns = kHnsPerSec * 3600 * 24 * 365 * 100;
+    const uint64_t secs = ticks / TB_FREQ;
+    if (secs >= kMaxHns / kHnsPerSec) return kMaxHns;
+    const uint64_t hns = secs * kHnsPerSec + (ticks % TB_FREQ) * kHnsPerSec / TB_FREQ;
+    return std::min(hns, kMaxHns);
 }
 
+// The timer thread's wait: one wait for the whole of `ticks` (host time, timebase units),
+// ended early only by the timer wake (a deadline changed, or guest time resumed)
+static void WaitTicks(uint64_t ticks)
+{
+    Platform_TimerWait(*s_timerWake, Sched_TimerWaitHns(ticks));
+}
+
+// How long the timer thread sleeps before it looks again (host time, timebase units; no
+// header: the timer thread and the unit test use it). untilNext: the time until the next
+// ordinary event, untilAny: until the next event of any kind (sooner when a lazy one comes
+// first), early: how far ahead of an ordinary event to wake for the spin that takes it the
+// rest of the way. Only the ordinary deadline is moved up by that margin: a lazy event gets
+// no spin, so it is slept to exactly. (Taking the margin off a lazy event under 200 us away
+// left nothing to sleep, and the thread turned round every microsecond reading the clock.)
+uint64_t Sched_TimerSleepTicks(uint64_t untilNext, uint64_t untilAny, uint64_t early)
+{
+    const uint64_t forOrdinary = untilNext > early ? untilNext - early : 0;
+    return std::min(forOrdinary, untilAny);
+}
+
+// Raises the game's interrupt check when an event is due
 static void TimerThread()
 {
     Platform_TimerThreadSetup();
+    Thread_SetName("Scheduler timer");
+    const bool slowSample = getenv("RECOMP_SLOW_SAMPLE") != nullptr;
+    uint64_t sampledFor = ~0ull;   // (the deadline already sampled once)
     for (;;)
     {
-        uint64_t next = s_timerDeadline.load();
+        const uint64_t next = s_timerDeadline.load(), now = Timebase_Now();   // (the next one the game is woken for)
         uint64_t lazy = s_nextDeadline.load();   // (a lazy event's, when it is sooner)
-        uint64_t now = Timebase_Now();
+        // Nothing scheduled at all: wait for a schedule (RecomputeDeadlines sets the wake as
+        // soon as a deadline appears, the old one being "never"), with no timeout
+        if (lazy == ~0ull)
+        {
+            s_timerWake->Wait(0xFFFFFFFFu);
+            continue;
+        }
+        // Only lazy events still to come (a deadline of "never" reads as due in host time):
+        // wait for a schedule, or for the lazy one to come due, then look again
+        if (next == ~0ull && lazy > now)
+        {
+            WaitTicks(Timebase_HostTicksUntil(lazy));
+            continue;
+        }
         // (in host time: guest time may stand still for a while, Timebase_Repay)
         uint64_t left = Timebase_HostTicksUntil(next);
         if (next <= now || lazy <= now)
         {
-            // RECOMP_SLOW_SAMPLE diagnostics: the game thread has not taken a due event for >3 ms
-            static const bool sample = getenv("RECOMP_SLOW_SAMPLE") != nullptr;
-            if (sample)
+            // (with RECOMP_SLOW_SAMPLE set: an event overdue by more than 3 ms and still not
+            // run gets one sample of where the game thread is)
+            const uint64_t due = std::min(next, lazy);
+            if (slowSample && now - due > TB_FREQ * 3 / 1000 && sampledFor != due)
             {
-                static uint64_t sampledFor = 0;
-                if (now - next > TB_FREQ * 3 / 1000 && sampledFor != next)
-                {
-                    sampledFor = next;
-                    void Crash_SampleSlowGuest();
-                    Crash_SampleSlowGuest();
-                }
+                sampledFor = due;
+                Crash_SampleSlowGuest();
             }
+            // the game's next interrupt check runs it; an idle game is woken for it
             g_ppcIrqPending = 1;
-            s_idleWake->Set();
-            // wait for the guest to consume it (or a new earlier deadline); Recompute wakes
+            if (s_idleWake) s_idleWake->Set();
+            // then wait 0.5 ms at most: RecomputeDeadlines sets the timer wake, which ends
             // this wait as soon as the guest has run it, so a next event due a few
             // microseconds on isn't missed by the timer's late wake-up
-            WaitTicks(TB_FREQ / 2000);   // 0.5 ms
+            Platform_TimerWait(*s_timerWake, 5000);
             continue;
         }
         // The next event under a millisecond away: spin to it instead of a timer wait, which
@@ -254,17 +296,26 @@ static void TimerThread()
             continue;
         }
 #ifdef _WIN32
-        WaitTicks(std::min(left, Timebase_HostTicksUntil(lazy)));
+        const uint64_t early = 0;   // (Windows sleeps the whole way; the spin covers its late wake-up)
 #else
-        // (waking that much early: the rest is the short spin above, so the event is on time)
-        WaitTicks(std::min(left - TB_FREQ * kSpinUnderUs / 1000000, Timebase_HostTicksUntil(lazy)));
+        // (waking that much before an ordinary event: the rest is the short spin above, so the
+        // event is on time)
+        const uint64_t early = TB_FREQ * kSpinUnderUs / 1000000;
 #endif
+        WaitTicks(Sched_TimerSleepTicks(left, Timebase_HostTicksUntil(lazy), early));
     }
+}
+
+// Makes the two wake events, once (no header: Sched_Init, and the unit test, which looks at the
+// timer thread's wake decision without starting that thread)
+void Sched_MakeWakeEvents()
+{
+    if (!s_timerWake) s_timerWake = new PlatformEvent();
+    if (!s_idleWake) s_idleWake = new PlatformEvent();
 }
 
 void Sched_Init()
 {
-    s_timerWake = new PlatformEvent();
-    s_idleWake = new PlatformEvent();
+    Sched_MakeWakeEvents();
     std::thread(TimerThread).detach();
 }
