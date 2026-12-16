@@ -5,6 +5,7 @@
 #include "../net/http.h"
 #include "../platform/compat.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 #include "../version.h"
 
 #include <archive.h>
@@ -98,11 +99,7 @@ int Compare(const int a[3], const int b[3])
 }
 
 // a path as UTF-8 text (path::string() throws on Windows for names outside the code page)
-std::string U8(const fs::path& p)
-{
-    std::u8string u = p.u8string();
-    return std::string(u.begin(), u.end());
-}
+std::string U8(const fs::path& p) { return PathToUtf8(p); }
 
 // the version this build is (test aid: RECOMP_UPDATE_AS=<version> pretends another, to try an
 // update in a development build)
@@ -114,68 +111,109 @@ std::string OurVersion()
 
 bool IsCommit(const std::string& s) { return s.size() == 40 && s.find_first_not_of("0123456789abcdef") == std::string::npos; }
 
-// ------------------------------------------------------------ SHA-256 (FIPS 180-4), to check the download
-struct Sha256
+// SHA-256 (FIPS 180-4), fed in pieces of any size: Add() as often as needed, then Hex() once
+class Sha256
 {
-    uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
-    uint8_t buf[64];
-    size_t used = 0;
-    uint64_t bits = 0;
-    static uint32_t R(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
-    void Block(const uint8_t* p)
-    {
-        static const uint32_t k[64] = {
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
-            0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-            0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-            0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
-            0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-            0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
-        uint32_t w[64];
-        for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[i * 4] << 24 | p[i * 4 + 1] << 16 | p[i * 4 + 2] << 8 | p[i * 4 + 3];
-        for (int i = 16; i < 64; i++)
-        {
-            uint32_t s0 = R(w[i - 15], 7) ^ R(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            uint32_t s1 = R(w[i - 2], 17) ^ R(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; i++)
-        {
-            uint32_t t1 = hh + (R(e, 6) ^ R(e, 11) ^ R(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
-            uint32_t t2 = (R(a, 2) ^ R(a, 13) ^ R(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
-            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
-        }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-    }
+public:
     void Add(const uint8_t* p, size_t n)
     {
-        bits += (uint64_t)n * 8;
-        while (n)
+        m_length += n;
+        while (n > 0)
         {
-            size_t take = std::min(n, 64 - used);
-            memcpy(buf + used, p, take);
-            used += take;
+            // fill the 64-byte block; a full one goes through the compression function
+            size_t take = std::min(n, sizeof(m_block) - m_used);
+            memcpy(m_block + m_used, p, take);
+            m_used += take;
             p += take;
             n -= take;
-            if (used == 64) { Block(buf); used = 0; }
+            if (m_used == sizeof(m_block))
+            {
+                Compress(m_block);
+                m_used = 0;
+            }
         }
     }
+
     std::string Hex()
     {
-        uint64_t total = bits;
-        uint8_t pad = 0x80;
-        Add(&pad, 1);
-        uint8_t zero = 0;
-        while (used != 56) Add(&zero, 1);
+        // padding (5.1.1): a 1 bit, zeros up to 56 bytes into a block, then the message's
+        // length in bits as a big-endian 64-bit number
+        uint64_t bits = m_length * 8;
+        uint8_t pad[72] = { 0x80 };
+        size_t padLen = (m_used < 56 ? 56 : 120) - m_used;
         uint8_t len[8];
-        for (int i = 0; i < 8; i++) len[i] = (uint8_t)(total >> (56 - 8 * i));
+        for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (56 - 8 * i));
+        Add(pad, padLen);
         Add(len, 8);
+        static const char* const kDigits = "0123456789abcdef";
         std::string out;
-        for (uint32_t v : h) out += std::format("{:08x}", v);
+        for (uint32_t word : m_h)
+            for (int shift = 28; shift >= 0; shift -= 4) out += kDigits[(word >> shift) & 0xF];
         return out;
     }
+
+private:
+    static uint32_t Rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+    // one 512-bit block (6.2.2)
+    void Compress(const uint8_t* block)
+    {
+        // the 64 constants: the first 32 bits of the fractional parts of the cube roots of the
+        // first 64 primes (4.2.2)
+        static const uint32_t kK[64] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        };
+        // the message schedule
+        uint32_t w[64];
+        for (int t = 0; t < 16; t++)
+            w[t] = (uint32_t)block[4 * t] << 24 | (uint32_t)block[4 * t + 1] << 16 | (uint32_t)block[4 * t + 2] << 8 |
+                   (uint32_t)block[4 * t + 3];
+        for (int t = 16; t < 64; t++)
+        {
+            uint32_t s0 = Rotr(w[t - 15], 7) ^ Rotr(w[t - 15], 18) ^ (w[t - 15] >> 3);
+            uint32_t s1 = Rotr(w[t - 2], 17) ^ Rotr(w[t - 2], 19) ^ (w[t - 2] >> 10);
+            w[t] = s1 + w[t - 7] + s0 + w[t - 16];
+        }
+        uint32_t a = m_h[0], b = m_h[1], c = m_h[2], d = m_h[3], e = m_h[4], f = m_h[5], g = m_h[6], h = m_h[7];
+        for (int t = 0; t < 64; t++)
+        {
+            uint32_t sum1 = Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25);
+            uint32_t ch = (e & f) ^ (~e & g);
+            uint32_t t1 = h + sum1 + ch + kK[t] + w[t];
+            uint32_t sum0 = Rotr(a, 2) ^ Rotr(a, 13) ^ Rotr(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = sum0 + maj;
+            h = g;
+            g = f;
+            f = e;
+            e = d + t1;
+            d = c;
+            c = b;
+            b = a;
+            a = t1 + t2;
+        }
+        m_h[0] += a;
+        m_h[1] += b;
+        m_h[2] += c;
+        m_h[3] += d;
+        m_h[4] += e;
+        m_h[5] += f;
+        m_h[6] += g;
+        m_h[7] += h;
+    }
+
+    // the initial hash value (5.3.3)
+    uint32_t m_h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    uint8_t m_block[64] = {};
+    size_t m_used = 0;       // bytes waiting in m_block
+    uint64_t m_length = 0;   // message bytes so far
 };
 
 bool FileSha256(const fs::path& file, std::string& hex)
@@ -256,19 +294,17 @@ bool JBool(const nlohmann::json& o, const char* key)
     return it != o.end() && it->is_boolean() && it->get<bool>();
 }
 
-// What changed in one release, from its notes: the "## New in <version>" section. Releases up
-// to 0.1.27 put a description of the program and every earlier version's changes in their
-// notes too; only that release's own section is a changelog. Notes without one (later
-// releases hold only it) are taken whole.
+// The part of a release's notes about that release alone: its "## New in <version>" section
+// (notes without one are taken whole)
 std::string OwnChanges(const std::string& notes, const std::string& tag)
 {
-    std::string ver = tag.starts_with("v") ? tag.substr(1) : tag;
-    size_t at = notes.find("## New in " + ver);
-    if (at == std::string::npos) return notes;
-    size_t end = notes.find("\n## ", at + 1);   // the next section
-    std::string s = notes.substr(at, end == std::string::npos ? std::string::npos : end - at);
-    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
-    return s;
+    std::string version = tag.starts_with('v') ? tag.substr(1) : tag;
+    size_t start = notes.find("## New in " + version);
+    if (start == std::string::npos) return notes;
+    size_t end = notes.find("\n## ", start);
+    std::string own = notes.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    while (!own.empty() && (own.back() == '\n' || own.back() == '\r' || own.back() == ' ')) own.pop_back();
+    return own;
 }
 
 // ------------------------------------------------------------ check
@@ -535,220 +571,253 @@ bool ReadZipDirectory(const std::string& url, uint64_t zipSize, std::map<std::st
     return true;
 }
 
-// Writes data to update/files/<path> after checking it against the list
+// A downloaded file, checked against the release's list and put in update/files/<path>
 bool StageFile(const std::string& path, const std::string& data, const FileEntry& want, std::string& error)
 {
     if (data.size() != want.size || Sha256Of(data) != want.sha256)
     {
-        error = path + " doesn't match the release's list (the download may be damaged): try again";
+        error = std::format("{} doesn't match the release's list of files (the download may be damaged); try again", path);
         return false;
     }
-    fs::path out = WorkDir() / "files" / FromU8(path);
+    fs::path file = WorkDir() / "files" / FromU8(path);
     std::error_code ec;
-    fs::create_directories(out.parent_path(), ec);
-    FILE* f = _wfopen(out.c_str(), L"wb");
-    if (!f || fwrite(data.data(), 1, data.size(), f) != data.size())
+    fs::create_directories(file.parent_path(), ec);
     {
-        if (f) fclose(f);
-        error = "cannot write " + U8(out);
-        return false;
+        // (opened by path: wide names on Windows, so any name works)
+        std::ofstream f(file, std::ios::binary | std::ios::trunc);
+        if (!f)
+        {
+            error = "cannot write " + U8(file);
+            return false;
+        }
+        f.write(data.data(), (std::streamsize)data.size());
+        f.close();
+        if (!f)
+        {
+            error = "cannot write " + U8(file);
+            return false;
+        }
     }
-    fclose(f);
 #ifndef _WIN32
-    chmod(out.c_str(), want.exec ? 0755 : 0644);   // (the programs stay runnable)
+    chmod(file.c_str(), want.exec ? 0755 : 0644);
 #endif
     return true;
 }
 
-// Reads the files of an archive (a whole zip on disk, or parts of one in memory) and stages
-// the wanted ones
+// Stages the wanted files a zip reader holds (each under the zip's top folder) that aren't
+// staged yet
 bool StageFromArchive(archive* a, const std::map<std::string, FileEntry>& want, std::set<std::string>& staged,
                       std::string& error)
 {
-    archive_entry* e = nullptr;
-    int r;
-    std::string data;
-    std::vector<char> buf(1 << 16);
-    while ((r = archive_read_next_header(a, &e)) == ARCHIVE_OK || r == ARCHIVE_WARN)
+    archive_entry* entry = nullptr;
+    for (;;)
     {
-        const char* n = archive_entry_pathname_utf8(e) ? archive_entry_pathname_utf8(e) : archive_entry_pathname(e);
-        std::string rel = SafeRelative(n ? n : "");
-        size_t slash = rel.find('/');
-        if (slash == std::string::npos || archive_entry_filetype(e) != AE_IFREG) continue;
-        rel = rel.substr(slash + 1);
-        auto it = want.find(rel);
-        if (it == want.end() || staged.count(rel)) continue;
-        data.clear();
-        la_ssize_t got;
-        while ((got = archive_read_data(a, buf.data(), buf.size())) > 0) data.append(buf.data(), (size_t)got);
-        if (got < 0)
+        int r = archive_read_next_header(a, &entry);
+        if (r != ARCHIVE_OK && r != ARCHIVE_WARN) break;
+        const char* raw = archive_entry_pathname_utf8(entry);
+        if (!raw) raw = archive_entry_pathname(entry);
+        std::string name = SafeRelative(raw ? raw : "");
+        size_t slash = name.find('/');
+        if (slash == std::string::npos || archive_entry_filetype(entry) != AE_IFREG) continue;
+        name = name.substr(slash + 1);   // (without the top folder)
+        auto it = want.find(name);
+        if (it == want.end() || staged.count(name)) continue;
+        std::string data;
+        std::vector<char> buf(64 * 1024);
+        for (;;)
         {
-            error = "cannot unpack " + rel + ": " + (archive_error_string(a) ? archive_error_string(a) : "?");
-            return false;
+            la_ssize_t got = archive_read_data(a, buf.data(), buf.size());
+            if (got < 0)
+            {
+                const char* why = archive_error_string(a);
+                error = std::format("cannot unpack {}: {}", name, why ? why : "?");
+                return false;
+            }
+            if (got == 0) break;
+            data.append(buf.data(), (size_t)got);
         }
-        if (!StageFile(rel, data, it->second, error)) return false;
-        staged.insert(rel);
+        if (!StageFile(name, data, it->second, error)) return false;
+        staged.insert(name);
     }
     return true;
 }
 
+// Downloads the update's changed files into update/files and writes update/plan.txt for
+// RecompArch-Updater (then Ready)
 void InstallWorker(UpdateInfo info)
 {
     s_progress.done = 0;
     s_progress.total = 0;
     s_progress.cancel = false;
     Set(UpdateState::Preparing);
-    fs::path root = Platform_ExeDir(), work = WorkDir();
     std::error_code ec;
-    fs::remove_all(work, ec);
-    fs::create_directories(work / "files", ec);
-    auto fail = [](const std::string& e) {
-        LOG_WARN("update: {}", e);
-        Set(UpdateState::Failed, s_progress.cancel ? "canceled" : e);
+    fs::remove_all(WorkDir(), ec);
+    fs::create_directories(WorkDir() / "files", ec);
+
+    // every way of failing: logged, and shown ("canceled" when the player stopped it)
+    auto fail = [](const std::string& why) {
+        LOG_WARN("update: {}", why);
+        Set(UpdateState::Failed, s_progress.cancel ? std::string("canceled") : why);
     };
-    // the release's list of files (checked against GitHub's SHA-256 of it)
+
+    // the release's list of files, checked against the checksum GitHub gives for it
     std::string listText, error;
     if (!Fetch(info.filesUrl, listText, error)) return fail(error);
-    // Without GitHub's checksum nothing vouches for the list, and the list's own SHA-256s are
-    // what every file is checked against: no update then (a missing checksum used to skip the
-    // check, so it protected only when GitHub happened to give one)
-    if (info.filesSha256.empty())
-        return fail("GitHub gave no checksum for the release's list of files, so it can't be checked: try again later");
-    if (Sha256Of(listText) != info.filesSha256)
-        return fail("the release's list of files doesn't match GitHub's checksum: try again");
-    std::map<std::string, FileEntry> newList, oldList;
-    if (!ParseList(listText, newList)) return fail("the release's list of files couldn't be read");
-    // the program's own list (the release it came from), if it has one
+    if (info.filesSha256.empty()) return fail("the release gives no checksum for its list of files; try again later");
+    if (Sha256Of(listText) != info.filesSha256) return fail("the release's list of files doesn't match its checksum");
+    std::map<std::string, FileEntry> files, own;
+    if (!ParseList(listText, files)) return fail("the release's list of files can't be read");
+
+    // the installed program's own list (none, or unreadable: every file is compared by its content)
+    fs::path root = Platform_ExeDir();
+    std::string ownText;
     {
         std::ifstream f(root / kOwnList, std::ios::binary);
-        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        if (!text.empty() && !ParseList(text, oldList)) oldList.clear();
+        ownText.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     }
-    // what changed: a file the old list has with the same SHA-256 is left alone as long as it
-    // is there with its size (an edited or damaged program file is fetched again; the shader
-    // key lists grow as the player plays, so for them being there is enough); one the old list
-    // doesn't have is compared with the file on disk
+    if (!ownText.empty() && !ParseList(ownText, own)) own.clear();
+
+    // which files changed, and the plan's steps for them
+    std::map<std::string, FileEntry> needed;
     std::vector<std::string> plan;
-    std::map<std::string, FileEntry> need;
-    for (const auto& [path, want] : newList)
+    for (const auto& [path, want] : files)
     {
         fs::path target = root / FromU8(path);
-        bool exists = fs::is_regular_file(target, ec);
-        auto old = oldList.find(path);
-        if (exists && old != oldList.end() && old->second.sha256 == want.sha256 &&
-            (IsKeyList(path) || fs::file_size(target, ec) == want.size))
-            continue;
-        if (exists && old == oldList.end() && fs::file_size(target, ec) == want.size)
+        bool isFile = fs::is_regular_file(target, ec);
+        auto old = own.find(path);
+        if (isFile && old != own.end() && old->second.sha256 == want.sha256)
         {
-            std::string hex;
-            if (FileSha256(target, hex) && hex == want.sha256) continue;
+            // the same file as installed (a shader key list grows as it is used: its size doesn't count)
+            if (IsKeyList(path)) continue;
+            uint64_t size = fs::file_size(target, ec);
+            if (!ec && size == want.size) continue;
         }
-        need[path] = want;
-        // the shader key lists grow as the player plays: the release's are added to them
-        plan.push_back(std::string(IsKeyList(path) && exists ? "append\t" : "put\t") + path);
+        if (isFile && old == own.end())
+        {
+            // not in the program's list: compared by its content
+            uint64_t size = fs::file_size(target, ec);
+            std::string hex;
+            if (!ec && size == want.size && FileSha256(target, hex) && hex == want.sha256) continue;
+        }
+        needed[path] = want;
+        bool append = IsKeyList(path) && fs::exists(target, ec);
+        plan.push_back((append ? "append\t" : "put\t") + path);
     }
-    // files the program's release had that the new one doesn't
-    for (const auto& [path, f] : oldList)
-        if (!newList.count(path) && fs::exists(root / FromU8(path), ec)) plan.push_back("remove\t" + path);
-    LOG_INFO("update: {} of {} files changed, {} to remove", need.size(), newList.size(),
-             std::count_if(plan.begin(), plan.end(), [](const std::string& s) { return s.starts_with("remove"); }));
+    size_t removals = 0;
+    for (const auto& [path, entry] : own)
+        if (!files.count(path) && fs::exists(root / FromU8(path), ec))
+        {
+            plan.push_back("remove\t" + path);
+            removals++;
+        }
+    LOG_INFO("update: {} of {} files changed, {} to remove", needed.size(), files.size(), removals);
 
-    // the changed files, out of the release's zip: their parts of it when that's less than
-    // most of the zip, else the whole zip
     std::set<std::string> staged;
-    if (!need.empty())
+    if (!needed.empty())
     {
+        // where each changed file is in the release's zip
         std::map<std::string, ZipPart> parts;
         if (!ReadZipDirectory(info.zipUrl, info.zipSize, parts, error)) return fail(error);
-        struct Range
-        {
-            uint64_t begin, end;
-        };
-        std::vector<Range> ranges;
-        std::vector<ZipPart> wanted;
-        for (const auto& [path, f] : need)
+        std::vector<std::pair<std::string, ZipPart>> wanted;
+        for (const auto& [path, entry] : needed)
         {
             auto it = parts.find(path);
-            if (it == parts.end()) return fail(path + " is missing from the release's zip");
-            wanted.push_back(it->second);
+            if (it == parts.end()) return fail(std::format("the release's zip doesn't have {}", path));
+            wanted.push_back(*it);
         }
-        std::sort(wanted.begin(), wanted.end(), [](const ZipPart& a, const ZipPart& b) { return a.begin < b.begin; });
-        uint64_t bytes = 0;
-        for (const ZipPart& p : wanted)
+        // parts close together are downloaded as one range
+        std::sort(wanted.begin(), wanted.end(), [](const auto& x, const auto& y) { return x.second.begin < y.second.begin; });
+        std::vector<ZipPart> ranges;
+        for (const auto& [path, part] : wanted)
         {
-            // (neighbours less than 256 KB apart come in one request)
-            if (!ranges.empty() && p.begin <= ranges.back().end + (256 << 10)) ranges.back().end = std::max(ranges.back().end, p.end);
-            else ranges.push_back({ p.begin, p.end });
+            if (!ranges.empty() && part.begin <= ranges.back().end + 256 * 1024)
+                ranges.back().end = std::max(ranges.back().end, part.end);
+            else
+                ranges.push_back(part);
         }
-        for (const Range& r : ranges) bytes += r.end - r.begin;
-        // (test aid: RECOMP_UPDATE_WHOLE=1 always takes the whole zip)
-        bool whole = ranges.size() > 200 || bytes > info.zipSize / 10 * 6 || getenv("RECOMP_UPDATE_WHOLE");
+        uint64_t bytes = 0;
+        for (const ZipPart& r : ranges) bytes += r.end - r.begin;
+        // the whole zip when the parts would be many requests or most of it anyway (test aid:
+        // RECOMP_UPDATE_WHOLE=1 always)
+        bool whole = ranges.size() > 200 || bytes > info.zipSize / 10 * 6 || getenv("RECOMP_UPDATE_WHOLE") != nullptr;
+        uint64_t download = whole ? info.zipSize : bytes;
         {
             std::lock_guard lk(s_mutex);
-            s_info.changedFiles = (int)need.size();
-            s_info.downloadBytes = whole ? info.zipSize : bytes;
+            s_info.changedFiles = (int)needed.size();
+            s_info.downloadBytes = download;
+            s_progress.total = download;
+            s_state = UpdateState::Downloading;
+            s_error.clear();
         }
-        s_progress.total = whole ? info.zipSize : bytes;
-        Set(UpdateState::Downloading);
+
         if (whole)
         {
-            fs::path zip = work / "package.zip";
+            fs::path zip = WorkDir() / "package.zip";
             if (!FetchFile(info.zipUrl, zip, error, &s_progress)) return fail(error);
+            if (info.zipSha256.empty()) return fail("the release gives no checksum for its zip; try again later");
             std::string hex;
-            // (no checksum from GitHub: refused, as the list above)
-            if (info.zipSha256.empty()) return fail("GitHub gave no checksum for the release's zip, so it can't be checked");
-            if (!FileSha256(zip, hex) || hex != info.zipSha256)
-                return fail("the download doesn't match the release (it may be damaged): try again");
+            if (!FileSha256(zip, hex) || hex != info.zipSha256) return fail("the downloaded zip doesn't match its checksum");
             archive* a = archive_read_new();
             archive_read_support_format_zip(a);
 #ifdef _WIN32
-            int r = archive_read_open_filename_w(a, zip.c_str(), 1 << 16);
+            int opened = archive_read_open_filename_w(a, zip.c_str(), 64 * 1024);
 #else
-            int r = archive_read_open_filename(a, zip.c_str(), 1 << 16);
+            int opened = archive_read_open_filename(a, zip.c_str(), 64 * 1024);
 #endif
-            bool ok = r == ARCHIVE_OK && StageFromArchive(a, need, staged, error);
-            if (r != ARCHIVE_OK) error = "cannot open the release's zip";
+            bool ok = opened == ARCHIVE_OK && StageFromArchive(a, needed, staged, error);
             archive_read_free(a);
             fs::remove(zip, ec);
+            if (opened != ARCHIVE_OK) return fail("cannot open the downloaded zip");
             if (!ok) return fail(error);
         }
         else
-            for (const Range& rg : ranges)
+        {
+            for (const ZipPart& range : ranges)
             {
                 std::string data;
-                if (!FetchRange(info.zipUrl, rg.begin, rg.end - 1, data, error, &s_progress)) return fail(error);
-                // each file's part (its local header and data) read on its own, as a zip read
-                // from the start (libarchive's streaming zip reader)
-                for (const ZipPart& p : wanted)
+                if (!FetchRange(info.zipUrl, range.begin, range.end - 1, data, error, &s_progress)) return fail(error);
+                // each changed file in this range, read from its own bytes of the zip
+                for (const auto& [path, part] : wanted)
                 {
-                    if (p.begin < rg.begin || p.end > rg.end) continue;
+                    if (part.begin < range.begin || part.end > range.end) continue;
+                    error.clear();
                     archive* a = archive_read_new();
                     archive_read_support_format_zip_streamable(a);
-                    bool ok = archive_read_open_memory(a, data.data() + (p.begin - rg.begin), (size_t)(p.end - p.begin)) == ARCHIVE_OK &&
-                              StageFromArchive(a, need, staged, error);
+                    bool ok = archive_read_open_memory(a, data.data() + (part.begin - range.begin), (size_t)(part.end - part.begin)) ==
+                                  ARCHIVE_OK &&
+                              StageFromArchive(a, needed, staged, error);
                     archive_read_free(a);
-                    if (!ok) return fail(error.empty() ? "cannot read the release's zip" : error);
+                    if (!ok) return fail(error.empty() ? std::string("cannot read the release's zip") : error);
                 }
             }
-        for (const auto& [path, f] : need)
-            if (!staged.count(path)) return fail(path + " wasn't in the release's zip");
+        }
+        for (const auto& [path, entry] : needed)
+            if (!staged.count(path)) return fail(std::format("{} wasn't in the downloaded files", path));
     }
+
+    // the new list goes in last, so the program knows its files after the update
     Set(UpdateState::Preparing);
-    // the new list becomes the program's own
+    fs::path listFile = WorkDir() / "files" / kOwnList;
     {
-        fs::path out = work / "files" / kOwnList;
-        std::ofstream f(out, std::ios::binary);
-        f << listText;
-        plan.push_back(std::string("put\t") + kOwnList);
+        std::ofstream f(listFile, std::ios::binary | std::ios::trunc);
+        f.write(listText.data(), (std::streamsize)listText.size());
+        f.close();
+        if (!f) return fail("cannot write " + U8(listFile));
     }
-    // the plan for RecompArch-Updater
+    plan.push_back(std::string("put\t") + kOwnList);
+
+    // the plan for RecompArch-Updater (tools/recomparch_updater)
+    fs::path planFile = WorkDir() / "plan.txt";
     {
-        std::ofstream f(work / "plan.txt", std::ios::binary);
-        f << "recomparch-update 1\nversion\t" << info.version << "\nstart\t" << U8(Platform_ExePath().filename()) << "\n";
-        for (const std::string& l : plan) f << l << "\n";
-        if (!f) return fail("cannot write " + U8(work / "plan.txt"));
+        std::ofstream f(planFile, std::ios::binary | std::ios::trunc);
+        f << "recomparch-update 1\n";
+        f << "version\t" << info.version << '\n';
+        f << "start\t" << U8(Platform_ExePath().filename()) << '\n';
+        for (const std::string& line : plan) f << line << '\n';
+        f.close();
+        if (!f) return fail("cannot write " + U8(planFile));
     }
-    LOG_INFO("update: {} is ready ({} changes); RecompArch-Updater finishes it at the restart", info.version, plan.size());
+    LOG_INFO("update: {} is ready to install ({} steps)", info.version, plan.size());
     Set(UpdateState::Ready);
 }
 }   // namespace
