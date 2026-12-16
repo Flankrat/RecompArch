@@ -1,12 +1,17 @@
-game/
-out/
+# Local output: installed discs, builds, generated code and packages
 build/
+build2/
+dist/
+game/
 generated/
+out/
+
+# Python caches
 __pycache__/
 *.pyc
+
+# the emulated NAND the program writes next to itself
 nand/
-dist/
-build2/
 
 # console keys the player supplies (the Wii common key: runtime/install/wii_key.h); never in the repo
 keys/
