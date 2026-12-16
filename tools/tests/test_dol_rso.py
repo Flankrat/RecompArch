@@ -102,15 +102,12 @@ def make_module():
     return bytes(m)
 
 
-class FakeAnalyzer:
-    seen = []
+seen_images = []
 
-    def __init__(self, image, starts):
-        FakeAnalyzer.seen.append(image)
-        self.starts = set(starts)
 
-    def run(self):
-        return []
+def fake_find_functions(image, seeds=(), log=None):
+    seen_images.append(image)
+    return None, []
 
 
 class RsoDumpEndTest(unittest.TestCase):
@@ -120,7 +117,7 @@ class RsoDumpEndTest(unittest.TestCase):
         self.module = make_module()
         with open(os.path.join(self.dir, 'home.rso'), 'wb') as fp:
             fp.write(self.module)
-        FakeAnalyzer.seen = []
+        del seen_images[:]
 
     def run_main(self, dump):
         with open(os.path.join(self.dir, 'mem2_dump.bin'), 'wb') as fp:
@@ -132,8 +129,7 @@ class RsoDumpEndTest(unittest.TestCase):
         fake_regions = types.ModuleType('regions')
         fake_regions.by_id = lambda gid: region
         with mock.patch.dict(sys.modules, {'regions': fake_regions}), \
-                mock.patch.multiple(rso, Analyzer=FakeAnalyzer, data_code_pointers=lambda an, t: set(),
-                                    cross_targets=lambda an, f: set(), print_recipe_entry=mock.DEFAULT), \
+                mock.patch.multiple(rso, find_functions=fake_find_functions, print_recipe_entry=mock.DEFAULT), \
                 mock.patch.object(sys, 'argv', ['rso.py', 'RXXE01']), \
                 contextlib.redirect_stdout(io.StringIO()):
             rso.main()
@@ -149,7 +145,7 @@ class RsoDumpEndTest(unittest.TestCase):
         self.assertEqual(info['size'], TEXT_SIZE)
         self.assertEqual(info['data'], [[base + DATA_OFF, DATA_SIZE], [base + RODATA_OFF, RODATA_SIZE]])
         self.assertEqual(info['hash'], rso.fnv1a64(self.module[TEXT_OFF:TEXT_OFF + TEXT_SIZE]))
-        img = FakeAnalyzer.seen[0]
+        img = seen_images[0]
         self.assertEqual(img.data[0].data, self.module[DATA_OFF:])
         self.assertEqual([s.index for s in img.data], [2, 3])
 

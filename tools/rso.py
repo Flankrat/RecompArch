@@ -24,7 +24,7 @@ import sys
 # make the sibling tools importable when this file is run from another folder
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dol import Section                                            # noqa: E402
-from analyze import Analyzer, cross_targets, data_code_pointers    # noqa: E402
+from analyze import find_functions                                 # noqa: E402
 
 # guest address of the first byte of a MEM2 dump
 DUMP_BASE = 0x90000000
@@ -85,7 +85,8 @@ def print_recipe_entry(region, rso, mem, load_base, img):
     nsec, secoff = struct.unpack_from('>II', rso, 8)
     bss_index = next(i for i in range(nsec) if struct.unpack_from('>II', rso, secoff + 8 * i)[0] == 0
                      and struct.unpack_from('>II', rso, secoff + 8 * i)[1])
-    # relocation table header (the external table's two words are not used here)
+    # relocation table header: the internal table's offset/size, and the external table's
+    # offset/size, which the stub search below walks
     int_off, int_size = struct.unpack_from('>II', rso, 0x30)
     ext_off, ext_size = struct.unpack_from('>II', rso, 0x38)
     rels = []
@@ -164,18 +165,8 @@ def main():
             continue
         data.append(Section('data', k, 0, addr, mem[addr - DUMP_BASE:addr - DUMP_BASE + size]))
 
-    # function analysis: a first sweep, then pointers found in data, then split points
-    # between functions until nothing new appears
-    an = Analyzer(Image(text, data), [text_addr])
-    funcs = an.run()
-    jt_targets = {t for f in funcs for ts in f.jumptables.values() for t in ts}
-    an.starts |= data_code_pointers(an, jt_targets) - an.starts
-    while True:
-        funcs = an.run()
-        extra = cross_targets(an, funcs) - an.starts
-        if not extra:
-            break
-        an.starts |= extra
+    # function analysis (first sweep, data pointers, split points) is shared with the other tools
+    _, funcs = find_functions(Image(text, data), [text_addr])
     # keep only functions that start in the module's code
     funcs = [f for f in funcs if text_addr <= f.start < text_addr + text_size]
     print(f'{len(funcs)} functions found')
