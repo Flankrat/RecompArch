@@ -1,15 +1,17 @@
-# Game addresses the runtime, the recompiler and TAS scripts use, written down for the
-# USA release (RENE8P). tools/game_addrs.py finds each one in the other releases and
-# writes game_addrs.inc next to this file; refer to them by name, never by number.
+# Sonic and the Black Knight: named places in the game's code and data.
+# Addresses are those of the USA disc (RENE8P), the reference release. Run
+# tools/game_addrs.py after editing: it looks up the same places in every other
+# release, then rewrites game_addrs.inc. Code and scripts use the names only.
 #
-#   NAME  KIND  RENE8P-ADDRESS  [description]
-#
-# KIND: func  function start, overridden in the runtime (PPC_OVERRIDE(NAME)) or called;
-#             its code must be the same in every release
-#       code  instruction (recompiler patches and probes); must be the same instruction
-#       data  variable in main.dol's data or bss
+# One entry per line: name, kind, USA address (hex), then an optional note.
+# Kinds:
+#   func  start of a routine the runtime replaces or calls; every release must
+#         have identical code there
+#   code  one instruction the recompiler patches or watches (addresses differ
+#         per release; the code there is identical)
+#   data  data/bss symbol in main.dol
 
-# ---------------------------------------------------------------- OS (runtime/kernel)
+# --- Kernel and OS library calls (runtime/kernel)
 OSSaveContext            func 8053DAB0
 OSLoadContext            func 8053DB30
 OSInitContext            func 8053DC94
@@ -18,9 +20,9 @@ OSReport                 func 8053E07C
 OSPanic                  func 8053E10C
 OSFatal                  func 8054024C
 VIGetRetraceCount        func 80554C58
-OSExceptionTable         data 80805028   pointer to the exception handler table (r13 - 5784)
+OSExceptionTable         data 80805028   holds the handler table's address; the game reads it at r13-5784
 
-# ---------------------------------------------------------------- WPAD/KPAD (runtime/input/wpad_hle.cpp)
+# --- Wii Remote library (runtime/input/wpad_hle.cpp)
 WPADInit                 func 803D3750
 WPADGetStatus            func 803D37D0
 WPADGetRadioSensitivity  func 803D37D4
@@ -44,21 +46,21 @@ WPADCanSendStreamData    func 803D70FC
 WPADSendStreamData       func 803D7180
 WPADIsDpdEnabled         func 803D73C4
 WPADControlDpd           func 803D7498
-WPADControlExtension     func 803D8518   WPAD control with a callback (MotionPlus/BLC)
-KPADReadCore             func 80574558   KPADReadEx-like core read
+WPADControlExtension     func 803D8518   switches an extension's mode (MotionPlus, BLC) and calls back when done
+KPADReadCore             func 80574558   inner read routine behind the KPAD read calls (KPADReadEx-style)
 
-# ---------------------------------------------------------------- recompiler hooks (tools/recomp.py)
-FrameRateTarget          code 800887D8   li r0,30: target frame rate (30 or 60)
-ProbeStageTimer          code 800A68D0   stage timer update: r3 = timer
-ProbeRingsAdd            code 800A723C   rings add: r3 = rings
-ProbeRingsSub            code 800A72B8   rings subtract
-ProbeScoreAdd            code 800A6860   score add: r3 = score
-ProbeSoulAdd             code 800A716C   Soul gauge add: r3 = gauge
-ProbeSoulSub             code 800A71B4   Soul gauge subtract
+# --- Instructions the recompiler hooks (hooks.json beside this file, tools/recomp.py)
+FrameRateTarget          code 800887D8   loads the frame-rate goal into r0 (li r0,30); patched to the 30/60 setting
+ProbeStageTimer          code 800A68D0   probe slot 0: r3 is the address of the stage timer record
+ProbeRingsAdd            code 800A723C   probe slot 1 on a ring gain: r3 is the address of the ring count
+ProbeRingsSub            code 800A72B8   probe slot 1 on a ring loss: r3 is the address of the ring count
+ProbeScoreAdd            code 800A6860   probe slot 2 when points come in: r3 is the address of the score record
+ProbeSoulAdd             code 800A716C   probe slot 3 as the Soul gauge rises: r3 is the address of its record
+ProbeSoulSub             code 800A71B4   probe slot 3 as the Soul gauge falls: r3 is the address of its record
 
-# ---------------------------------------------------------------- TAS scripts and notes (docs/tas.md)
-PlayerPtr                data 8072BFBC   [PlayerPtr]+380/+384/+388: Sonic's position in normal stages
-PlayerObjPtr             data 80803E10   [PlayerObjPtr]+2050/+2054/+2058: player position
-KPADState                data 80781580   KPAD per-channel state, 1472 bytes per channel; +2: u16 buttons
-TimeScale                data 807FEEE4   f32 per-step time scale (1.0)
-CriFrameCounter          data 80753EFC   CRI middleware vsync frame counter
+# --- Values TAS scripts read (docs/tas.md)
+PlayerPtr                data 8072BFBC   points at Sonic in ordinary stages; x/y/z floats at +380/+384/+388
+PlayerObjPtr             data 80803E10   points at the player object; x/y/z floats at +2050/+2054/+2058
+KPADState                data 80781580   per-channel KPAD records of 1472 bytes; u16 button bits at +2
+TimeScale                data 807FEEE4   f32 multiplier for each game step, 1.0 at normal speed
+CriFrameCounter          data 80753EFC   frame counter of the CRI middleware, counted per vsync
