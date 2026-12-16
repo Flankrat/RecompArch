@@ -1,14 +1,18 @@
-"""Address correspondence between two releases' main.dol (USA -> Europe/Japan).
+"""Address correspondence between two releases of a game's main.dol.
 
-The releases are built from nearly the same code: the text differs by a few hundred
-bytes, so every function after a change moves, and every data section after the text
-moves by one fixed amount. RegionMap aligns the function lists (instructions compared
-with branch displacements and address immediates masked), then the instructions inside
-functions that differ, and learns each data section's shift from the address pairs the
-matched code loads (lis + addi/lwz/... at the same place in both). Every learned pair
-must agree with the shift of its section, or the map refuses to load.
+  python tools/region_map.py <game ID>            summary: paired functions, text covered, data shifts
+  python tools/region_map.py <game ID> ADDR ...   each reference-release address and where it lands
 
-  python tools/region_map.py RENP8P [ADDR...]   statistics, or map the given USA addresses
+The reference release (the first one in recipe.json) is compared with another release
+(USA against Europe or Japan, for example). Three things come out of the comparison:
+
+* which function of one release is which function of the other (func_pairs; exact holds
+  the pairs whose code is the same once addresses are masked out);
+* which instruction is which (runs: stretches of code that line up one to one);
+* how far each data section, and the bss, moved (shifts), learned from the addresses that
+  identical functions build with lis + addi/ori/load/store pairs.
+
+Both DOLs need their functions.json (out/<ID>/functions.json) from the analysis.
 """
 import bisect
 import difflib
@@ -16,195 +20,274 @@ import json
 import os
 import sys
 
+# (run as a script or imported from elsewhere: tools/ must be importable)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dol import Dol                              # noqa: E402
 from regions import REFERENCE, by_id             # noqa: E402
 
-ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))   # addi addis ori oris, loads/stores
-SAFE_BASES = (1, 2, 13)                                 # stack, small data: same offsets
-MIN_RUN = 8                                             # instructions
+# Primary opcodes whose 16-bit immediate can be the low half of an address: addi, addis,
+# ori, oris, and every D-form load and store (lwz through stfdu).
+ADDR_IMM_OPS = {14, 15, 24, 25} | set(range(32, 56))
+
+# Base registers whose offsets don't move between releases: r1 (stack pointer), r2 and r13
+# (the two small-data area bases).
+FIXED_BASES = (1, 2, 13)
+
+# Opcodes of the D-form stores (stw, stwu, stb, stbu, sth, sthu, stmw, stfs, stfsu, stfd, stfdu):
+# rD is read, not written, so a high half held in it stays.
+STORE_OPS = {36, 37, 38, 39, 44, 45, 52, 53, 54, 55}
+
+# The shortest run of matching instructions trusted inside rewritten code.
+MIN_RUN = 8
+
+MASK32 = 0xFFFFFFFF
 
 
 def norm(w):
-    """Instruction word with what moves between releases masked out."""
+    """The instruction word w with the parts that differ between releases masked out:
+    branch displacements and the immediates that may be address halves."""
     op = w >> 26
-    if op == 18:                      # b
+    if op == 18:   # b / bl / ba / bla: opcode and the AA/LK bits only
         return w & 0xFC000003
-    if op == 16:                      # bc
+    if op == 16:   # bc: opcode, BO, BI, and AA/LK; the displacement goes
         return w & 0xFFFF0003
-    if op in ADDR_IMM_OPS and ((w >> 16) & 31) not in SAFE_BASES:
-        return w & 0xFFFF0000
+    if op in ADDR_IMM_OPS and ((w >> 16) & 31) not in FIXED_BASES:
+        return w & 0xFFFF0000   # keep opcode and registers, drop the immediate
     return w
 
 
 def load_funcs(path):
-    return [(f['start'], f['end']) for f in json.load(open(path))]
+    """The (start, end) of every function in a functions.json, in file order."""
+    with open(path, encoding='utf-8') as fp:
+        return [(f['start'], f['end']) for f in json.load(fp)]
+
+
+def _masked_words(dol, start, end):
+    """The masked instruction words of dol from start up to end, as a tuple."""
+    out = []
+    for addr in range(start, end, 4):
+        w = dol.read32(addr)
+        out.append(None if w is None else norm(w))   # (outside any section: kept as a gap marker)
+    return tuple(out)
+
+
+def _sections(dol):
+    """(start, end, key) of the DOL's data sections, then its bss (key 'bss') last."""
+    secs = [(s.addr, s.end, s.index) for s in dol.data]
+    secs.append((dol.bss_addr, dol.bss_addr + dol.bss_size, 'bss'))
+    return secs
+
+
+def _signed_hex(v):
+    """A 32-bit value as a signed hex number with an explicit sign (-0x20, +0x1c0)."""
+    if v & 0x80000000:
+        v -= 1 << 32
+    return f'{v:+#x}'
 
 
 class RegionMap:
-    def __init__(self, dol_a, funcs_a, dol_b, funcs_b):
-        self.a, self.b = dol_a, dol_b
-        self.runs = []        # (a_start, a_end, b_start): instructions that correspond 1:1
-        self.func_pairs = {}  # a function start -> b function start
-        self.exact = {}       # the pairs whose instructions are the same (masked as in norm)
-        self._align(funcs_a, funcs_b)
-        self.shifts = self._learn_shifts()
+    """The map from release a (the first DOL and its functions) to release b.
 
-    # ---------------------------------------------------------------- text
-    def _words(self, s, e, dol):
-        return [norm(dol.read32(x)) for x in range(s, e, 4)]
+    a_funcs and b_funcs are lists of (start, end) in address order."""
 
-    def _align(self, fa, fb):
-        ka = [tuple(self._words(s, e, self.a)) for s, e in fa]
-        kb = [tuple(self._words(s, e, self.b)) for s, e in fb]
-        self._func_end = dict(fa)
-        self._func_end_b = dict(fb)
-        sm = difflib.SequenceMatcher(None, ka, kb, autojunk=False)
-        blocks = []
+    def __init__(self, a, a_funcs, b, b_funcs):
+        self.a = a
+        self.b = b
+        self.runs = []        # (a_start, a_end, b_start): code that corresponds word for word
+        self.func_pairs = {}  # function start in a -> function start in b
+        self.exact = {}       # the pairs whose masked code is the same
+        self.shifts = {}      # data section key (Section.index or 'bss') -> 32-bit shift
+        self._exact_len = {}  # exact pair's a start -> its length in bytes (for the shift walk)
+        self._a_sections = _sections(a)
+        self._align_functions(a_funcs, b_funcs)
+        self._learn_shifts()
+
+    # ------------------------------------------------------------------ code
+
+    def _align_functions(self, a_funcs, b_funcs):
+        """Pairs functions by their masked code, then lines up the code of the rest."""
+        a_code = [_masked_words(self.a, s, e) for s, e in a_funcs]
+        b_code = [_masked_words(self.b, s, e) for s, e in b_funcs]
+        sm = difflib.SequenceMatcher(None, a_code, b_code, autojunk=False)
+        rewritten = []   # (a functions, b functions) of each 'replace' block
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
             if tag == 'equal':
-                for i, j in zip(range(i1, i2), range(j1, j2)):
-                    self.runs.append((fa[i][0], fa[i][1], fb[j][0]))
-                    self.func_pairs[fa[i][0]] = fb[j][0]
-                    self.exact[fa[i][0]] = fb[j][0]
+                # same code: each pair is a run, a pair, and an exact pair
+                for (sa, ea), (sb, _) in zip(a_funcs[i1:i2], b_funcs[j1:j2]):
+                    self.runs.append((sa, ea, sb))
+                    self.func_pairs[sa] = sb
+                    self.exact[sa] = sb
+                    self._exact_len[sa] = ea - sa
             elif tag == 'replace':
-                blocks.append((fa[i1:i2], fb[j1:j2]))
-                self._align_code(fa[i1][0], fa[i2 - 1][1], fb[j1][0], fb[j2 - 1][1])
+                # changed code: line it up instruction by instruction over the whole block
+                fa, fb = a_funcs[i1:i2], b_funcs[j1:j2]
+                rewritten.append((fa, fb))
+                self._align_code(fa[0][0], fa[-1][1], fb[0][0], fb[-1][1])
+            # ('insert' / 'delete': functions only one release has)
         self.runs.sort()
-        self.run_starts = [r[0] for r in self.runs]
-        # differing functions: paired when the start instruction has a counterpart
-        for ba, bb in blocks:
-            starts_b = {s for s, _ in bb}
-            for s, _ in ba:
-                t = self.map_code(s)
-                if t is not None and t in starts_b:
-                    self.func_pairs[s] = t
+        self._run_starts = [r[0] for r in self.runs]
+        # a changed function whose first instruction lands on the start of one of the
+        # block's b functions is that function
+        for fa, fb in rewritten:
+            b_starts = {s for s, _ in fb}
+            for sa, _ in fa:
+                sb = self.map_code(sa)
+                if sb is not None and sb in b_starts:
+                    self.func_pairs[sa] = sb
 
-    def _align_code(self, a0, a1, b0, b1):
-        """Instruction-level alignment of a stretch of differing functions."""
-        wa, wb = self._words(a0, a1, self.a), self._words(b0, b1, self.b)
+    def _align_code(self, a_start, a_end, b_start, b_end):
+        """Adds the runs of MIN_RUN or more matching masked instructions between two stretches."""
+        wa = _masked_words(self.a, a_start, a_end)
+        wb = _masked_words(self.b, b_start, b_end)
         sm = difflib.SequenceMatcher(None, wa, wb, autojunk=False)
-        for tag, i1, i2, j1, j2 in sm.get_opcodes():
-            # short runs inside rewritten code match by chance
+        for tag, i1, i2, j1, _ in sm.get_opcodes():
             if tag == 'equal' and i2 - i1 >= MIN_RUN:
-                self.runs.append((a0 + 4 * i1, a0 + 4 * i2, b0 + 4 * j1))
+                self.runs.append((a_start + 4 * i1, a_start + 4 * i2, b_start + 4 * j1))
 
     def map_code(self, addr):
-        """Address of the same instruction in b, or None (code that has no counterpart)."""
-        i = bisect.bisect_right(self.run_starts, addr) - 1
-        if i >= 0:
-            s, e, t = self.runs[i]
-            if s <= addr < e:
-                return t + (addr - s)
+        """The instruction in b that corresponds to addr in a, or None."""
+        k = bisect.bisect_right(self._run_starts, addr) - 1   # last run starting at or before addr
+        if k < 0:
+            return None
+        a_start, a_end, b_start = self.runs[k]
+        if addr < a_end:
+            return b_start + (addr - a_start)
         return None
 
     def map_func(self, addr):
+        """The start in b of the function that starts at addr in a, or None."""
         return self.func_pairs.get(addr)
 
-    # ---------------------------------------------------------------- data
-    def _sections(self, dol):
-        secs = [(s.addr, s.end, s.index) for s in dol.data]
-        secs.append((dol.bss_addr, dol.bss_addr + dol.bss_size, 'bss'))
-        return secs
+    # ------------------------------------------------------------------ data
 
-    def _section_of(self, addr):
-        # data sections first: the small data sections lie inside the bss range
-        for s, e, idx in sorted(self._sections(self.a), key=lambda x: x[2] == 'bss'):
-            if s <= addr < e:
-                return idx
+    def section_key(self, addr):
+        """The key of a's data section (or 'bss') holding addr, or None. The real data
+        sections are searched before the bss, which encloses the small-data sections."""
+        for start, end, key in self._a_sections:
+            if start <= addr < end:
+                return key
         return None
 
     def _learn_shifts(self):
-        """Per data section of a: the shift to b, from matched code's address loads."""
-        seen = {}
-        for s, t in self.exact.items():
-            e = self._func_end[s]
-            hi_a, hi_b = {}, {}
-            for off in range(0, e - s, 4):
-                wa, wb = self.a.read32(s + off), self.b.read32(t + off)
-                op, rd, ra = wa >> 26, (wa >> 21) & 31, (wa >> 16) & 31
-                if op == 15 and ra == 0:                       # lis rd, hi
-                    hi_a[rd], hi_b[rd] = (wa & 0xFFFF) << 16, (wb & 0xFFFF) << 16
+        """Learns how far each data section moved from the addresses built in exact pairs."""
+        counts = {}     # section key -> {difference: number of examples}, in first-seen order
+        examples = {}   # section key -> [(a address, difference)] in the order seen
+        for fa, fb in self.exact.items():
+            hi_a, hi_b = {}, {}   # register -> high half it holds (per release, this function only)
+            for off in range(0, self._exact_len[fa], 4):
+                wa = self.a.read32(fa + off)
+                wb = self.b.read32(fb + off)
+                op = wa >> 26
+                rd = (wa >> 21) & 31
+                ra = (wa >> 16) & 31
+                # lis rD, hi: remember the high half in both releases
+                if op == 15 and ra == 0:
+                    hi_a[rd] = (wa & 0xFFFF) << 16
+                    hi_b[rd] = (wb & 0xFFFF) << 16
                     continue
-                if op in ADDR_IMM_OPS and ra in hi_a and ra not in SAFE_BASES:
-                    lo = lambda w: (w & 0xFFFF) if op in (24, 25) else ((w & 0xFFFF) ^ 0x8000) - 0x8000
-                    ea = (hi_a[ra] + lo(wa)) & 0xFFFFFFFF
-                    eb = (hi_b[ra] + lo(wb)) & 0xFFFFFFFF
-                    sec = self._section_of(ea)
-                    if sec is not None:
-                        seen.setdefault(sec, {}).setdefault((eb - ea) & 0xFFFFFFFF, []).append(ea)
-                if 32 <= op < 56 and op & 1:
-                    hi_a.pop(ra, None)   # update form: ra now holds the address
+                # an address formed from a remembered high half and a low 16-bit immediate
+                if op in ADDR_IMM_OPS and ra in hi_a and ra not in FIXED_BASES:
+                    lo_a, lo_b = wa & 0xFFFF, wb & 0xFFFF
+                    if op not in (24, 25):   # (ori/oris take it unsigned, the rest signed)
+                        lo_a = lo_a - 0x10000 if lo_a & 0x8000 else lo_a
+                        lo_b = lo_b - 0x10000 if lo_b & 0x8000 else lo_b
+                    addr_a = (hi_a[ra] + lo_a) & MASK32
+                    addr_b = (hi_b[ra] + lo_b) & MASK32
+                    key = self.section_key(addr_a)
+                    if key is not None:
+                        diff = (addr_b - addr_a) & MASK32
+                        per = counts.setdefault(key, {})
+                        per[diff] = per.get(diff, 0) + 1
+                        examples.setdefault(key, []).append((addr_a, diff))
+                # a load/store with update writes the address back to rA
+                if 32 <= op <= 55 and op & 1:
+                    hi_a.pop(ra, None)
                     hi_b.pop(ra, None)
-                if op not in (36, 37, 38, 39, 44, 45, 52, 53, 54, 55) and rd in hi_a and op != 15:
-                    # rd overwritten (not a store, whose rd is the source)
+                # anything else that writes rD replaces what it held
+                if rd in hi_a and op not in STORE_OPS and op != 15:
                     hi_a.pop(rd, None)
                     hi_b.pop(rd, None)
-        shifts = {}
-        for sec, by in seen.items():
-            moved = [k for k in by if k] or [0]
-            best = max(moved, key=lambda k: len(by[k]))
-            # a section that didn't move, where a few functions were changed (a modded disc's
-            # code, e.g. baked Gecko writes, loading other addresses): unmoved
-            unmoved = len(by.get(0, []))
-            if best and unmoved > 10 * len(by[best]):
-                best = 0
-            # values the code builds unchanged in a moved section are constants (error
-            # codes like 0x80730001), not addresses
-            others = {k: v for k, v in by.items() if k != best and k != 0}
-            if others:
-                bad = sum(len(v) for v in others.values())
-                ex = ', '.join(f'{v[0]:08x} {k:+#x}' for k, v in list(others.items())[:5])
-                total = sum(len(v) for v in by.values())
-                if bad * 50 > total:
-                    raise RuntimeError(f'section {sec}: {bad} address loads disagree with shift '
-                                       f'{best:#x} (e.g. at {ex})')
-                # a handful among many: changed code (a modded release), not a different layout
-                print(f'region map: section {sec}: {bad} of {total} address loads disagree with shift '
-                      f'{best:#x} (e.g. at {ex}); ignored', file=sys.stderr)
-            shifts[sec] = best
-        # sections whose addresses the code never builds with lis: same position in both
-        for (sa, ea, idx), (sb, eb, _) in zip(self._sections(self.a), self._sections(self.b)):
-            if idx not in shifts and ea - sa == eb - sb:
-                shifts[idx] = (sb - sa) & 0xFFFFFFFF
-        return shifts
+        for key, per in counts.items():
+            self.shifts[key] = self._pick_shift(key, per, examples[key])
+        # sections no address pointed into: same-sized sections at the same position move
+        # by the difference of their starts
+        for (sa, ea, ka), (sb, eb, _) in zip(self._a_sections, _sections(self.b)):
+            if ka not in self.shifts and ea - sa == eb - sb:
+                self.shifts[ka] = (sb - sa) & MASK32
+
+    @staticmethod
+    def _pick_shift(key, per, examples):
+        """The shift of one section from its differences {difference: count}."""
+        cands = [d for d in per if d] or [0]
+        best = cands[0]
+        for d in cands[1:]:
+            if per.get(d, 0) > per.get(best, 0):   # (a tie keeps the one seen first)
+                best = d
+        # a few changed functions in a modded disc must not move a section that stayed
+        if best and per.get(0, 0) > 10 * per[best]:
+            best = 0
+        others = [d for d in per if d not in (best, 0)]
+        if others:
+            bad = sum(per[d] for d in others)
+            total = sum(per.values())
+            odd = [f'{a:08X} {d:08X}' for a, d in examples if d in others][:5]
+            facts = (f'section {key}: {bad} of {total} addresses disagree with shift {best:08X} '
+                     f'(for example {", ".join(odd)})')
+            if bad * 50 > total:
+                raise RuntimeError(f'no consistent shift for data {facts}')
+            print(f'warning: ignored for data {facts}', file=sys.stderr)
+        return best
 
     def map_data(self, addr):
-        sec = self._section_of(addr)
-        if sec is None or sec not in self.shifts:
+        """addr in a's data or bss moved by its section's shift, or None."""
+        key = self.section_key(addr)
+        if key is None or key not in self.shifts:
             return None
-        return (addr + self.shifts[sec]) & 0xFFFFFFFF
+        return (addr + self.shifts[key]) & MASK32
 
     def map(self, addr):
+        """Any address of a in b: code by instruction, low memory as is, data by its section."""
         if self.a.is_text(addr):
             return self.map_code(addr)
-        if addr < 0x80004000:
-            return addr        # low memory globals (OS, apploader): not part of main.dol
+        if addr < 0x80004000:   # (OS globals in low memory: not part of main.dol)
+            return addr
         return self.map_data(addr)
 
 
+def shift_order(shifts):
+    """The (key, shift) items in the order the summary prints them: by the text of the
+    whole pair, so ('bss', ...) comes before (7, ...) and (107, ...) before (7, ...)."""
+    return sorted(shifts.items(), key=str)
+
+
 def load(region):
-    """RegionMap from the reference release to region (function lists from out/<id>/)."""
-    a = Dol(REFERENCE.dol())
-    b = Dol(region.dol())
-    return RegionMap(a, load_funcs(REFERENCE.out('functions.json')), b, load_funcs(region.out('functions.json')))
+    """The RegionMap from the reference release to region (both need their DOL and functions.json)."""
+    return RegionMap(Dol(REFERENCE.dol()), load_funcs(REFERENCE.out('functions.json')),
+                     Dol(region.dol()), load_funcs(region.out('functions.json')))
 
 
 def main():
-    region = by_id(sys.argv[1])
-    m = load(region)
-    if len(sys.argv) > 2:
-        for x in sys.argv[2:]:
-            a = int(x, 16)
-            t = m.map(a)
-            print(f'{a:08x} -> {t:08x}' if t is not None else f'{a:08x} -> (none)')
+    args = sys.argv[1:]
+    if not args or args[0] in ('-h', '--help'):
+        print(__doc__)
         return
-    nf = len(load_funcs(REFERENCE.out('functions.json')))
-    code = sum(e - s for s, e, _ in m.runs)
-    total = sum(s.size for s in m.a.text)
-    print(f'{len(m.func_pairs)}/{nf} functions paired, {code * 100 / total:.2f}% of the text mapped')
-    for sec, sh in sorted(m.shifts.items(), key=str):
-        print(f'  section {sec}: {sh - (1 << 32) if sh & 0x80000000 else sh:+#x}')
+    region = by_id(args[0])
+    m = load(region)
+    if len(args) > 1:
+        # each given address and its counterpart
+        for x in args[1:]:
+            a = int(x, 16)
+            b = m.map(a)
+            print(f'{a:08x} -> ' + (f'{b:08x}' if b is not None else 'no counterpart'))
+        return
+    # the summary: functions paired, share of the reference text lined up, data shifts
+    total_ref = len(load_funcs(REFERENCE.out('functions.json')))
+    covered = sum(e - s for s, e, _ in m.runs)
+    text = sum(s.size for s in m.a.text)
+    print(f'{len(m.func_pairs)} of {total_ref} functions paired, '
+          f'{100.0 * covered / text:.2f}% of the text lined up')
+    for key, shift in shift_order(m.shifts):
+        print(f'  data {key}: shift {_signed_hex(shift)}')
 
 
 if __name__ == '__main__':

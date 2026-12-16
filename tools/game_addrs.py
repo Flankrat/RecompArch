@@ -1,20 +1,23 @@
-"""Writes <recipe>/game_addrs.inc: every address in <recipe>/game_addrs.txt in each release.
+"""Writes the selected game's game_addrs.inc: every address of its game_addrs.txt, one
+column per release.
 
-  python tools/game_addrs.py
+  RECOMP_GAME=<game> python tools/game_addrs.py
 
-The reference release's addresses (the first in recipe.json) are written down; the others are found with tools/region_map.py
-(function lists from out/<id>/functions.json, made by tools/build_generated.py). A
-function must have the same code in the other release, and a patched or probed
-instruction must be the same instruction, or the script stops. A release whose inputs
-are not here keeps its column from the existing file.
+game_addrs.txt holds the reference release's addresses (the first release in recipe.json).
+The other releases' addresses are worked out with tools/region_map.py from their
+out/<ID>/functions.json: a function must have a counterpart with the same code, and a code
+address must land on the same instruction, or the script stops with the list of problems.
+A release whose disc or analysis isn't here keeps its column from the existing .inc.
+Routines tools/code_patterns.py finds by their code are added after the listed names.
+Other modules use read_list, load_inc, map_region and release_addrs.
 """
 import json
 import os
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import region_map                               # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (tools/ importable)
+import region_map                                          # noqa: E402
 from regions import REFERENCE, REGIONS, ROOT, Executable   # noqa: E402
 from game_config import CONFIG, GAME, game_file            # noqa: E402
 from recipes import all_games, display_path, recipe_dir   # noqa: E402
@@ -22,6 +25,7 @@ from recipes import all_games, display_path, recipe_dir   # noqa: E402
 SRC = game_file('game_addrs.txt')   # written-down addresses of the selected game
 OUT = game_file('game_addrs.inc')   # generated, included by runtime/game_addrs.h and region.cpp
 REL_DIR = display_path(game_file()).replace(os.sep, '/')   # e.g. recipes/wii/blackknight
+# the kinds of game_addrs.txt -> the kind argument of the GAME_ADDR macro
 KINDS = {'func': 'FUNC', 'code': 'CODE', 'data': 'DATA'}
 
 
@@ -30,30 +34,41 @@ def name_of(parts):
 
 
 def read_list():
+    """game_addrs.txt's entries as [(name, kind, address, description)], in file order."""
     rows = []
-    for ln in open(SRC, encoding='utf-8'):
-        ln = ln.split('#', 1)[0].strip()
-        if not ln:
-            continue
-        parts = ln.split(None, 3)
-        if parts[2].startswith('?'):
-            # listed so the runtime compiles, but its address is still to be found
-            sys.exit(f'{name_of(parts)}: address not found yet (???????? in {display_path(SRC)})')
-        name, kind, addr = parts[0], parts[1], int(parts[2], 16)
-        if kind not in KINDS:
-            sys.exit(f'{name}: unknown kind {kind}')
-        rows.append((name, kind, addr, parts[3] if len(parts) > 3 else ''))
+    with open(SRC, encoding='utf-8') as fp:
+        for line in fp:
+            line = line.split('#', 1)[0].strip()   # (drop comments and blank lines)
+            if not line:
+                continue
+            parts = line.split(None, 3)   # name, kind, address, then the description as is
+            name = name_of(parts)
+            if len(parts) < 3:
+                sys.exit(f'{display_path(SRC)}: {name}: needs a kind and an address')
+            if parts[2].startswith('?'):
+                sys.exit(f'{display_path(SRC)}: {name}: its address is not known yet')
+            addr = int(parts[2], 16)
+            kind = parts[1]
+            if kind not in KINDS:
+                sys.exit(f'{display_path(SRC)}: {name}: unknown kind {kind!r} (expected {", ".join(KINDS)})')
+            rows.append((name, kind, addr, parts[3] if len(parts) > 3 else ''))
     return rows
 
 
 def load_inc():
-    """game_addrs.inc as [(name, kind, {game ID: address})], in file order."""
-    rows = []
-    if os.path.exists(OUT):
-        for m in re.finditer(r'GAME_ADDR\((\w+),\s*(\w+)((?:,\s*0x[0-9A-F]+)+)\)', open(OUT).read()):
-            vals = [int(x, 16) for x in m.group(3).replace(',', ' ').split()]
-            rows.append((m.group(1), m.group(2).lower(), {r.game_id: v for r, v in zip(REGIONS, vals)}))
-    return rows
+    """The existing game_addrs.inc as [(name, kind, {game ID: address})], in file order;
+    [] when it hasn't been written yet."""
+    if not os.path.exists(OUT):
+        return []
+    with open(OUT, encoding='utf-8') as fp:
+        text = fp.read()
+    ids = [r.game_id for r in REGIONS]
+    out = []
+    # GAME_ADDR(name, KIND, 0x..., 0x...): the values in REGIONS order
+    for m in re.finditer(r'GAME_ADDR\((\w+),\s*(\w+)((?:,\s*0x[0-9A-F]+)+)\)', text):
+        values = [int(v, 16) for v in re.findall(r'0x([0-9A-F]+)', m.group(3))]
+        out.append((m.group(1), m.group(2).lower(), dict(zip(ids, values))))
+    return out
 
 
 def read_previous():
@@ -169,27 +184,36 @@ def release_addrs(r, native=False):
 
 
 def same_insn(m, a, b):
-    return region_map.norm(m.a.read32(a)) == region_map.norm(m.b.read32(b))
+    """Whether a in the map's first DOL and b in its second hold the same instruction
+    (addresses and branch targets masked)."""
+    wa, wb = m.a.read32(a), m.b.read32(b)
+    return wa is not None and wb is not None and region_map.norm(wa) == region_map.norm(wb)
 
 
 def map_region(m, rows):
+    """The rows' addresses in the release m maps to: ({name: address or None}, [problems])."""
     out, errors = {}, []
     for name, kind, addr, _ in rows:
         if kind == 'func':
-            t = m.map_func(addr)
-            if t is None:
+            # the paired function, which must have the same code
+            b = m.map_func(addr)
+            out[name] = b
+            if b is None:
                 errors.append(f'{name}: function {addr:08X} has no counterpart')
             elif addr not in m.exact:
-                errors.append(f'{name}: function {addr:08X} -> {t:08X} has different code')
+                errors.append(f'{name}: function {addr:08X} -> {b:08X} has different code')
         elif kind == 'code':
-            t = m.map_code(addr)
-            if t is None or not same_insn(m, addr, t):
+            # the corresponding instruction, which must be the same instruction
+            b = m.map_code(addr)
+            out[name] = b
+            if b is None or not same_insn(m, addr, b):
                 errors.append(f'{name}: instruction {addr:08X} has no counterpart')
         else:
-            t = m.map_data(addr)
-            if t is None:
+            # data: moved with its section
+            b = m.map_data(addr)
+            out[name] = b
+            if b is None:
                 errors.append(f'{name}: {addr:08X} is not in a data section')
-        out[name] = t
     return out, errors
 
 
@@ -285,65 +309,80 @@ def pattern_column(r):
 
 
 def main():
+    if any(a in ('-h', '--help') for a in sys.argv[1:]):
+        print(__doc__)
+        return
     rows = read_list()
     prev = read_previous()
-    cols = {REFERENCE.game_id: {name: addr for name, _, addr, _ in rows}}
+    # one {name: address} per release, REGIONS order; the reference one is the file itself
+    cols = [{name: addr for name, _, addr, _ in rows}]
     errors = []
-    for i, r in enumerate(REGIONS[1:], start=1):
+    for i, r in enumerate(REGIONS[1:], 1):
         if isinstance(r, Executable):
-            # another program on the disc: its SDK functions found by themselves; the game's
-            # own addresses (patches, probes, game functions) are the menu's, 0 here
+            # another program on the disc: its SDK functions, found in its own code
             if r.data_dir() and os.path.exists(r.out('functions.json')):
-                cols[r.game_id] = exec_column(r, rows)
+                cols.append(exec_column(r, rows))
             else:
-                cols[r.game_id] = {name: prev.get(name, [0] * len(REGIONS))[i] for name, *_ in rows}
-            continue
-        if r.data_dir() and REFERENCE.data_dir() and os.path.exists(r.out('functions.json')):
-            print(f'{r.game_id}: mapping {len(rows)} addresses', flush=True)
-            cols[r.game_id], err = map_region(region_map.load(r), rows)
-            errors += [f'{r.game_id} {e}' for e in err]
+                cols.append({name: prev[name][i] if name in prev else 0 for name, *_ in rows})
+        elif r.data_dir() and REFERENCE.data_dir() and os.path.exists(r.out('functions.json')):
+            # another release: map every address from the reference release
+            print(f'{r.game_id}: mapping {len(rows)} addresses from {REFERENCE.game_id}', flush=True)
+            col, errs = map_region(region_map.load(r), rows)
+            cols.append(col)
+            errors += [f'{r.game_id} {e}' for e in errs]
         else:
-            print(f'{r.game_id}: inputs not here, keeping the previous addresses')
-            missing = [name for name, *_ in rows if name not in prev]
-            if missing:
-                errors.append(f'{r.game_id}: no previous address for {", ".join(missing)}')
-            cols[r.game_id] = {name: prev.get(name, [0] * len(REGIONS))[i] for name, *_ in rows}
+            # inputs missing: keep what the existing file has
+            print(f'{r.game_id}: disc or analysis not here, keeping its previous addresses')
+            lost = [name for name, *_ in rows if name not in prev]
+            if lost:
+                errors.append(f'{r.game_id}: no previous address for {", ".join(lost)}')
+            cols.append({name: prev[name][i] if name in prev else 0 for name, *_ in rows})
     if errors:
         sys.exit('\n'.join(errors))
 
-    # the runtime's routines found by their code (setjmp/longjmp, a task switch it knows):
-    # no recipe has to list them. A name the recipe lists keeps the recipe's address.
-    found = {r.game_id: pattern_column(r) for r in REGIONS}
+    # routines found by their code (tools/code_patterns.py), after the listed names
+    found = [pattern_column(r) for r in REGIONS]
     listed = {name for name, *_ in rows}
-    extra = sorted({n for f in found.values() if f for n in f} - listed)
+    extra = sorted({n for f in found if f is not None for n in f} - listed)
+    taken = [{c[name] for name in listed} for c in cols]   # each release's listed addresses
     for name in extra:
-        for i, r in enumerate(REGIONS):
-            f = found[r.game_id]
-            a = f.get(name, 0) if f is not None else prev.get(name, [0] * len(REGIONS))[i]
-            # (a function the recipe already names under another name keeps that one only)
-            cols[r.game_id][name] = 0 if a in {cols[r.game_id].get(n) for n in listed} else a
-        rows.append((name, 'func', cols[REFERENCE.game_id][name], 'found by its code (tools/code_patterns.py)'))
+        for i, f in enumerate(found):
+            if f is not None:
+                v = f.get(name, 0)
+            else:
+                v = prev[name][i] if name in prev else 0
+            cols[i][name] = 0 if v in taken[i] else v   # (an address a listed name has: not this)
+        rows.append((name, 'func', cols[0][name], 'found by its code with tools/code_patterns.py'))
     if extra:
-        print(f'found by their code: {", ".join(extra)}')
+        print('found by their code: ' + ', '.join(extra))
 
-    w = max((len(n) for n, *_ in rows), default=24)   # a game being added may have none yet
-    lines = [
-        f'// Generated by tools/game_addrs.py from {REL_DIR}/game_addrs.txt: the game addresses',
-        '// the runtime and the recompiler use, one column per release. Do not edit.',
-        '//',
-        f'//        {"name,".ljust(w + 1)} kind, ' + ' '.join((r.game_id + ',').ljust(11) for r in REGIONS).rstrip(' ,'),
-    ]
+    # the .inc: comment header, then one GAME_ADDR line per row
+    w = max((len(name) for name, *_ in rows), default=24)
+    ids = [r.game_id for r in REGIONS]
+    lines = [f'// Made by tools/game_addrs.py from {REL_DIR}/game_addrs.txt; do not edit by hand.',
+             '// One GAME_ADDR line per game address, one address column per release:',
+             '//',
+             '//        ' + 'name,'.ljust(w + 1) + ' kind, '
+             + ''.join((x + ',').ljust(12) for x in ids[:-1]) + ids[-1]]   # (IDs over their columns)
     for name, kind, _, desc in rows:
-        vals = ', '.join(f'0x{cols[r.game_id][name]:08X}' for r in REGIONS)
-        lines.append(f'GAME_ADDR({(name + ",").ljust(w + 1)} {KINDS[kind]}, {vals})' + (f'   // {desc}' if desc else ''))
+        values = ', '.join(f'0x{c[name]:08X}' for c in cols)
+        line = f'GAME_ADDR({(name + ",").ljust(w + 1)} {KINDS[kind]}, {values})'
+        if desc:
+            line += f'   // {desc}'
+        lines.append(line)
     text = '\n'.join(lines) + '\n'
-    old = open(OUT, newline='\n').read() if os.path.exists(OUT) else None
+
+    # written only when it changed (so the build doesn't redo what depends on it)
+    old = None
+    if os.path.exists(OUT):
+        with open(OUT, encoding='utf-8', newline='') as fp:
+            old = fp.read()
     if old != text:
-        with open(OUT, 'w', newline='\n') as fp:
+        with open(OUT, 'w', encoding='utf-8', newline='') as fp:
             fp.write(text)
-        print(f'wrote {OUT}')
+        print(f'wrote {display_path(OUT)}')
     else:
-        print(f'{REL_DIR}/game_addrs.inc is up to date')
+        print(f'{display_path(OUT)} is up to date')
 
 
 if __name__ == '__main__':

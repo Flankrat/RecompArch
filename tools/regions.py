@@ -1,23 +1,18 @@
-"""The game's releases the recompiler supports, and where their build inputs are.
+"""The releases of the selected game, and where each release's build inputs live.
 
-The releases and file names come from the selected game's recipes/<console>/<game>/recipe.json
-(tools/game_config.py, RECOMP_GAME). Build inputs of a release (game ID G):
-  game/G/sys/main.dol, game/G/<symbol_file>, game/G/<home_menu_rso>
-      (Black Knight: files/BLACKKNIGHT.sel, files/hbm_part.rso; both optional)
-      an extracted disc (recomparch_install or DolphinTool "extract -g" output); game/extracted/DATA
-      is used instead when it holds that release
-  the release's "module" in recipe.json: a code module the game links at run time, linked
-      and recompiled at build time from the install (tools/modules.py); or "modules": several
-      that take turns at the same place (one .rel per area), each recompiled on its own
-  out/G/mem2_dump.bin, out/G/mem1_dump.bin (or out/module_dump/G/, where the program saves
-      them by itself the first time it runs such code without a recompiled module)
-      memory after the game linked a module that the recipe doesn't list yet (tools/rso.py,
-      tools/rel_dump.py: they write the entry to out/G/module.json, used like the recipe's);
-      optional
-The install is the read-only base; tools/stage.py copies main.dol to out/G/staging/main.dol
-with the enabled patches (Gecko codes) applied, and the recompiler reads that (Region.dol()).
-Per-release intermediate files go to out/G/, the generated code to generated/ (one body for
-the functions the releases share; each release's dispatch table in generated/<ns>/).
+The game is the one RECOMP_GAME selects (tools/game_config.py); its releases come from its
+recipe.json, the first being the reference release. For each release (Region):
+
+* the extracted disc: game/<ID>/ in an install folder (the hub's game folder first, then
+  the checkout's own game/), or game/extracted/DATA when its sys/boot.bin carries the ID;
+* from the disc: sys/main.dol, plus the symbol table and the HOME menu module the recipe
+  names;
+* the code modules it links at run time: the recipe's "module" / "modules" entries;
+* memory dumps: out/<ID>/, or out/module_dump/<ID>/ (or the hub's module_dump/<ID>/);
+* the staged main.dol with the enabled patches: out/<ID>/staging/main.dol;
+* everything else made per release: out/<ID>/.
+
+The disc's other programs (Executable) are releases of their own, listed after theirs.
 """
 import json
 import os
@@ -48,10 +43,10 @@ def new_install_root():
 class Region:
     def __init__(self, game_id, name, ns, module=None, modules=None, base=None, launcher=None,
                  main_entries=None):
-        self.game_id = game_id   # disc game ID, e.g. RENE8P
-        self.name = name         # USA, Europe, Japan
-        self.ns = ns             # name in the generated code, generated/ subdirectory
-        self._module = module    # recipe "module" entry (tools/modules.py), or None
+        self.game_id = game_id   # disc game ID (e.g. RENE8P)
+        self.name = name         # release name (e.g. USA)
+        self.ns = ns             # namespace of its generated code and its generated/ subfolder
+        self._module = module    # recipe "module" entry, or None
         self._modules = modules or []   # recipe "modules" entries (each with a "name")
         # a mod release on top of another release's disc (Project+ on RSBE01): that disc's
         # game ID, and what the mod's launcher does (tools/stage.py launcher_codes)
@@ -61,18 +56,23 @@ class Region:
         # middle of a function, made function starts like the program's "main" lines in
         # recomp_discovered.txt (that file is local, so a fresh checkout needs them here)
         self.main_entries = [int(a, 16) for a in main_entries or []]
-        self.title_id = 0x00010000_00000000 | int.from_bytes(game_id[:4].encode(), 'big')
+        # Wii title ID: the 0x00010000 high word, the first four ID characters as the low word
+        self.title_id = 0x00010000_00000000 | int.from_bytes(game_id[:4].encode('ascii'), 'big')
 
     def data_dir(self):
-        """Extracted disc of this release, or None if it is not there."""
+        """The extracted disc of this release, or None when it isn't installed."""
+        # an install folder named after the game ID
         for root in install_roots():
-            own = os.path.join(root, self.game_id)
-            if os.path.exists(os.path.join(own, 'sys', 'main.dol')):
-                return own
-        ext = os.path.join(ROOT, 'game', 'extracted', 'DATA')
-        boot = os.path.join(ext, 'sys', 'boot.bin')
-        if os.path.exists(boot) and open(boot, 'rb').read(6).decode('ascii', 'replace') == self.game_id:
-            return ext
+            path = os.path.join(root, self.game_id)
+            if os.path.exists(os.path.join(path, 'sys', 'main.dol')):
+                return path
+        # the shared extraction folder, when the disc header there carries this game ID
+        path = os.path.join(ROOT, 'game', 'extracted', 'DATA')
+        boot = os.path.join(path, 'sys', 'boot.bin')
+        if os.path.exists(boot):
+            with open(boot, 'rb') as fp:
+                if fp.read(6).decode('ascii', errors='replace') == self.game_id:
+                    return path
         return None
 
     def base_dol(self):
@@ -176,7 +176,7 @@ class Executable(Region):
             for n in names:
                 if os.path.splitext(n)[0] == self.exec_name and n.lower().endswith(PROGRAM_EXTS):
                     return os.path.join(d, n)
-        return None
+        return None   # (no such program in the install)
 
     def base_dol(self):
         """The executable's DOL, extracted (from a .tgc, or made of an .elf: tools/tgc.py) to
@@ -307,10 +307,11 @@ for _r in CONFIG['releases']:
     _region = Region(_r['game_id'], _r['name'], _r['ns'], _r.get('module'), _r.get('modules'), _r.get('base'),
                      _r.get('launcher'), _r.get('main_entries'))
     REGIONS += [_region] + _executables(_region, _r.get('executables'))
-REFERENCE = REGIONS[0]
+REFERENCE = REGIONS[0]   # the release whose addresses are written down
 
 
 def by_id(game_id):
+    """The release (or other program) with this game ID; KeyError when there is none."""
     for r in REGIONS:
         if r.game_id == game_id:
             return r
