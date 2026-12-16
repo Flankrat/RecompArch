@@ -87,10 +87,13 @@ def all_addr_names():
     files.append(os.path.join(ROOT, 'recipes', 'runtime_names.txt'))
     files += sorted(glob.glob(os.path.join(ROOT, 'recipes', 'sdk_masters', '*.txt')))
     for path in files:
-        for ln in open(path, encoding='utf-8'):
-            ln = ln.split('#', 1)[0].split()
-            if ln and not ln[0].startswith('@'):   # (a master's "@build"/"@from" lines)
-                names.append(ln[0])
+        with open(path, encoding='utf-8') as fh:
+            text = fh.read()
+        for raw in text.split('\n'):
+            fields = raw.partition('#')[0].split()
+            # directive lines of a master ("@build", "@from") start with '@': not names
+            if fields and fields[0][0] != '@':
+                names.append(fields[0])
     return names
 
 
@@ -290,10 +293,14 @@ def pattern_column(r):
     dol = r.dol()
     if not os.path.exists(dol):
         return None
-    data = open(dol, 'rb').read()
-    # (the analysis' function starts, so a routine's address is a function the recompiler has)
+    with open(dol, 'rb') as fh:
+        data = fh.read()
+    # the analysis' function list: the found addresses must be functions the recompiler has
+    funcs = None
     funcs_path = r.out('functions.json')
-    funcs = json.load(open(funcs_path)) if os.path.exists(funcs_path) else None
+    if os.path.exists(funcs_path):
+        with open(funcs_path) as fh:
+            funcs = json.load(fh)
     # (the detector's VERSION too, so a change to its patterns redoes the search)
     sha = hashlib.sha1(data).hexdigest() + f':{len(funcs) if funcs else 0}:v{code_patterns.VERSION}'
     cache = r.out('code_patterns.json')

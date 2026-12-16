@@ -139,10 +139,12 @@ class Region:
         return None
 
     def out(self, *name):
+        """A path inside this region's output folder, WORK/out/<id>."""
         return os.path.join(WORK, 'out', self.game_id, *name)
 
     def __repr__(self):
-        return self.game_id
+        """A region prints as its game ID."""
+        return str(self.game_id)
 
 
 class Executable(Region):
@@ -172,10 +174,12 @@ class Executable(Region):
             return None
         if self.exec_file:
             return os.path.join(root, *self.exec_file.split('/'))
-        for d, _, names in os.walk(os.path.join(root, 'files')):
-            for n in names:
-                if os.path.splitext(n)[0] == self.exec_name and n.lower().endswith(PROGRAM_EXTS):
-                    return os.path.join(d, n)
+        wanted = self.exec_name
+        for folder, _subdirs, files in os.walk(os.path.join(root, 'files')):
+            for fname in files:
+                stem = os.path.splitext(fname)[0]
+                if stem == wanted and fname.lower().endswith(PROGRAM_EXTS):
+                    return os.path.join(folder, fname)
         return None   # (no such program in the install)
 
     def base_dol(self):
