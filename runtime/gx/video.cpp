@@ -103,6 +103,7 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
     scale = std::max(1, scale);
     if (w > 0 && h > 0) s_windowAspect = w / h;   // (the widescreen hack with Stretch)
     float aspect = PictureShape(texW, texH, scale, u0, v0, u1, v1);
+    // the whole window, less the longer side's excess over the picture's shape
     float dw = w, dh = h;
     if (aspect > 0)
     {
@@ -147,4 +148,4 @@ VideoRect Video_LastPicture() { return s_lastPicture; }
 
 void Video_SetFullscreen(bool on) { Window_SetFullscreen(on); }
 void Video_ToggleFullscreen() { Window_ToggleFullscreen(); }
-void Video_SetWindowSize(int w, int h) { Window_SetSize(w, h); }
+void Video_SetWindowSize(int width, int height) { Window_SetSize(width, height); }

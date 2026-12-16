@@ -7,13 +7,14 @@
 #include <cstdint>
 #include <string>
 
+// The Display settings the picture follows
 struct VideoConfig
 {
     int windowWidth = 1280;
     int windowHeight = 720;
-    int internalScale = 3;     // EFB resolution multiplier
-    bool vsync = false;        // the game paces itself from VI interrupts
-    bool widescreen = true;    // present 16:9
+    int internalScale = 3;     // EFB resolution as a multiple of the console's
+    bool vsync = false;        // off: the game keeps its own pace from the VI interrupts
+    bool widescreen = true;    // the picture is shown 16:9
     int aspectRatio = 0;       // Config::aspectRatio: 0 auto (widescreen), 1 16:9, 2 4:3, 3 stretch, 4 custom
     int customAspectW = 21, customAspectH = 9;
     bool autoAdjustWindow = false;   // the window takes the picture's size (Config::autoAdjustWindow)
@@ -51,7 +52,7 @@ struct Config;
 // when the hub changed them while the game plays)
 void Video_TakeDisplaySettings(const Config& c);
 
-extern VideoConfig g_videoConfig;
+extern VideoConfig g_videoConfig;   // (video.cpp)
 
 // The window and the backend's device (once, from the GPU thread): the backend chosen in the
 // settings (Config::gfxBackend) when this computer can use it, else the next usable one
@@ -83,7 +84,7 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
 // scene shows more at the sides; narrower: y shrinks instead. (gx/renderer.cpp FillVSConstants)
 void Video_WidescreenHack(float& xScale, float& yScale);
 
-// Applied on the window thread (settings changed while the game runs)
+// For settings changed while the game runs: applied on the window thread
 void Video_SetFullscreen(bool on);
 void Video_ToggleFullscreen();   // (platform/window.h Window_ToggleFullscreen)
 void Video_SetWindowSize(int width, int height);
