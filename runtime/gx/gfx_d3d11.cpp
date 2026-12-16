@@ -26,8 +26,8 @@ namespace
 {
 struct D3DTexture : GfxTexture
 {
-    ID3D11Texture2D* tex = nullptr;
-    ID3D11ShaderResourceView* srv = nullptr;
+    ID3D11Texture2D* tex = nullptr;            // the texture itself
+    ID3D11ShaderResourceView* srv = nullptr;   // for sampling
     ID3D11RenderTargetView* rtv = nullptr;   // GfxTex_RenderTarget
     // the same pixels as 8-bit integers (RGBA8 render targets, with D3D11.1 logic ops): D3D11.1
     // does logic ops only on UINT targets (on a UNORM one the result is up to the driver), so a
@@ -127,20 +127,33 @@ ID3D11BlendState* GetBlend(const GfxBlend& b)
         // reverse, ...: Vulkan's and OpenGL's), so GX's op is looked up, as Dolphin's D3DState
         // logic_ops table. (Cast straight across, GX's OR was D3D11's NAND: Mario Kart Wii's fog
         // mask came out all ones, a bright quarter of the screen.)
-        static constexpr D3D11_LOGIC_OP kLogicOps[16] = {
-            D3D11_LOGIC_OP_CLEAR,        D3D11_LOGIC_OP_AND,      D3D11_LOGIC_OP_AND_REVERSE, D3D11_LOGIC_OP_COPY,
-            D3D11_LOGIC_OP_AND_INVERTED, D3D11_LOGIC_OP_NOOP,     D3D11_LOGIC_OP_XOR,         D3D11_LOGIC_OP_OR,
-            D3D11_LOGIC_OP_NOR,          D3D11_LOGIC_OP_EQUIV,    D3D11_LOGIC_OP_INVERT,      D3D11_LOGIC_OP_OR_REVERSE,
-            D3D11_LOGIC_OP_COPY_INVERTED, D3D11_LOGIC_OP_OR_INVERTED, D3D11_LOGIC_OP_NAND,    D3D11_LOGIC_OP_SET,
+        static const D3D11_LOGIC_OP kLogicOps[16] = {
+            D3D11_LOGIC_OP_CLEAR,          // 0  clear
+            D3D11_LOGIC_OP_AND,            // 1  s & d
+            D3D11_LOGIC_OP_AND_REVERSE,    // 2  s & ~d
+            D3D11_LOGIC_OP_COPY,           // 3  s
+            D3D11_LOGIC_OP_AND_INVERTED,   // 4  ~s & d
+            D3D11_LOGIC_OP_NOOP,           // 5  d
+            D3D11_LOGIC_OP_XOR,            // 6  s ^ d
+            D3D11_LOGIC_OP_OR,             // 7  s | d
+            D3D11_LOGIC_OP_NOR,            // 8  ~(s | d)
+            D3D11_LOGIC_OP_EQUIV,          // 9  ~(s ^ d)
+            D3D11_LOGIC_OP_INVERT,         // 10 ~d
+            D3D11_LOGIC_OP_OR_REVERSE,     // 11 s | ~d
+            D3D11_LOGIC_OP_COPY_INVERTED,  // 12 ~s
+            D3D11_LOGIC_OP_OR_INVERTED,    // 13 ~s | d
+            D3D11_LOGIC_OP_NAND,           // 14 ~(s & d)
+            D3D11_LOGIC_OP_SET,            // 15 set
         };
+        // (D3D11.1 forbids blending together with a logic op: blending stays off)
         D3D11_BLEND_DESC1 d1{};
-        auto& r1 = d1.RenderTarget[0];
-        r1.LogicOpEnable = TRUE;
-        r1.LogicOp = kLogicOps[b.logicOp & 15];
-        r1.SrcBlend = r1.SrcBlendAlpha = D3D11_BLEND_ONE;
-        r1.DestBlend = r1.DestBlendAlpha = D3D11_BLEND_ZERO;
-        r1.BlendOp = r1.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-        r1.RenderTargetWriteMask = ToD3DMask(b.writeMask);
+        auto& lt = d1.RenderTarget[0];
+        lt.LogicOpEnable = TRUE;
+        lt.LogicOp = kLogicOps[b.logicOp & 15];
+        lt.SrcBlend = lt.SrcBlendAlpha = D3D11_BLEND_ONE;
+        lt.DestBlend = lt.DestBlendAlpha = D3D11_BLEND_ZERO;
+        lt.BlendOp = lt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        lt.RenderTargetWriteMask = ToD3DMask(b.writeMask);
         ID3D11BlendState1* s1 = nullptr;
         if (SUCCEEDED(s_dev1->CreateBlendState1(&d1, &s1))) s = s1;
     }
@@ -169,15 +182,16 @@ ID3D11DepthStencilState* GetDepth(const GfxDepth& z)
 {
     uint64_t key = HashOf(z);
     if (auto it = s_depths.find(key); it != s_depths.end()) return it->second;
+    // GX compare functions in GX order
     static const D3D11_COMPARISON_FUNC funcs[8] = {
-        D3D11_COMPARISON_NEVER, D3D11_COMPARISON_LESS, D3D11_COMPARISON_EQUAL, D3D11_COMPARISON_LESS_EQUAL,
+        D3D11_COMPARISON_NEVER,   D3D11_COMPARISON_LESS,      D3D11_COMPARISON_EQUAL,         D3D11_COMPARISON_LESS_EQUAL,
         D3D11_COMPARISON_GREATER, D3D11_COMPARISON_NOT_EQUAL, D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_ALWAYS,
     };
     D3D11_DEPTH_STENCIL_DESC d{};
     d.DepthEnable = z.test ? TRUE : FALSE;
     d.DepthFunc = funcs[z.func & 7];
     d.DepthWriteMask = z.write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-    ID3D11DepthStencilState* s = nullptr;
+    ID3D11DepthStencilState* s = nullptr;   // (stays null if creation fails; cached as such)
     g_device->CreateDepthStencilState(&d, &s);
     s_depths[key] = s;
     return s;
@@ -192,8 +206,8 @@ ID3D11RasterizerState* GetRaster(GfxCull cull, bool clip)
     D3D11_RASTERIZER_DESC d{};
     d.FillMode = D3D11_FILL_SOLID;
     d.CullMode = cull == GfxCull::Back ? D3D11_CULL_BACK : cull == GfxCull::Front ? D3D11_CULL_FRONT : D3D11_CULL_NONE;
-    d.FrontCounterClockwise = FALSE;   // GX front faces are clockwise in screen space
-    d.ScissorEnable = TRUE;
+    d.FrontCounterClockwise = FALSE;   // GX's front faces are clockwise on screen
+    d.ScissorEnable = TRUE;            // GX's scissor box (Gfx_SetScissor) applies to every draw
     d.DepthClipEnable = clip ? TRUE : FALSE;   // (clamped otherwise: GfxDepth::clip)
     ID3D11RasterizerState* s = nullptr;
     g_device->CreateRasterizerState(&d, &s);
@@ -286,7 +300,7 @@ void EnsureCB(ID3D11Buffer*& cb, UINT& cap, UINT bytes)
     if (cb && bytes <= cap) return;
     if (cb) cb->Release();
     D3D11_BUFFER_DESC bd{};
-    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.Usage = D3D11_USAGE_DYNAMIC;   // rewritten whole each time (WRITE_DISCARD)
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.ByteWidth = bytes;
@@ -303,24 +317,31 @@ void UploadCB(ID3D11Buffer*& cb, UINT& cap, const void* data, uint32_t bytes)
     g_ctx->Unmap(cb, 0);
 }
 
-void EnsureGeometryBuffers(uint32_t vbytes, uint32_t ibytes)
+// Makes one dynamic ring buffer big enough for `need` bytes (at least `minBytes`). A new buffer's
+// position is set to its end, so the next append wraps and maps with WRITE_DISCARD.
+void GrowRing(ID3D11Buffer*& buf, UINT& cap, UINT& pos, UINT need, UINT minBytes, UINT bind)
 {
-    if (vbytes > s_vbCap)
+    if (need <= cap) return;
+    if (buf)
     {
-        if (s_vb) s_vb->Release();
-        s_vbCap = std::max(vbytes, 32u << 20);
-        s_vbPos = s_vbCap;   // force a discard on first use
-        D3D11_BUFFER_DESC d{ s_vbCap, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-        g_device->CreateBuffer(&d, nullptr, &s_vb);
+        buf->Release();
+        buf = nullptr;
     }
-    if (ibytes > s_ibCap)
-    {
-        if (s_ib) s_ib->Release();
-        s_ibCap = std::max(ibytes, 8u << 20);
-        s_ibPos = s_ibCap;
-        D3D11_BUFFER_DESC d{ s_ibCap, D3D11_USAGE_DYNAMIC, D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-        g_device->CreateBuffer(&d, nullptr, &s_ib);
-    }
+    cap = std::max(need, minBytes);
+    pos = cap;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = cap;
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = bind;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    g_device->CreateBuffer(&bd, nullptr, &buf);
+}
+
+// Vertex ring (32 MiB at least) and index ring (8 MiB at least) for the bytes asked for
+void EnsureRings(UINT vertexBytes, UINT indexBytes)
+{
+    GrowRing(s_vb, s_vbCap, s_vbPos, vertexBytes, 32u << 20, D3D11_BIND_VERTEX_BUFFER);
+    GrowRing(s_ib, s_ibCap, s_ibPos, indexBytes, 8u << 20, D3D11_BIND_INDEX_BUFFER);
 }
 
 void BindDrawState(const GfxDraw& d, bool quad)
@@ -347,7 +368,7 @@ void BindDrawState(const GfxDraw& d, bool quad)
         UploadCB(s_vsCB, s_vsCBSize, d.vsConstants, d.vsConstantsSize);
         UploadCB(s_psCB, s_psCBSize, d.psConstants, d.psConstantsSize);
         g_ctx->VSSetConstantBuffers(0, 1, &s_vsCB);
-        g_ctx->VSSetShaderResources(0, 1, &s_xfSRV);
+        g_ctx->VSSetShaderResources(0, 1, &s_xfSRV);   // the XF memory (vertex shaders' t0)
         g_ctx->PSSetConstantBuffers(0, 1, &s_psCB);
         // the XF memory for the pixel shaders too (t8: per-pixel lighting reads the lights)
         g_ctx->PSSetShaderResources(8, 1, &s_xfSRV);
@@ -422,8 +443,8 @@ bool Gfx_PipelineReady(const GfxPipelineDesc&, GfxReady) { return true; }
 bool Gfx_Init()
 {
     // logic ops: D3D11.1 with OutputMergerLogicOp (else the renderer approximates them)
-    D3D11_FEATURE_DATA_D3D11_OPTIONS opt{};
-    if (SUCCEEDED(g_device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opt, sizeof(opt))) && opt.OutputMergerLogicOp)
+    D3D11_FEATURE_DATA_D3D11_OPTIONS opts{};
+    if (SUCCEEDED(g_device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &opts, sizeof(opts))) && opts.OutputMergerLogicOp)
         g_device->QueryInterface(__uuidof(ID3D11Device1), (void**)&s_dev1);
     s_caps.logicOp = s_dev1 != nullptr;
     // ...on UINT targets only: a logic-op draw's shader writes integers (GfxDraw::uintTarget)
@@ -452,38 +473,41 @@ bool Gfx_Init()
         LOG_ERROR("vertex layout shader: {}", error);
         return false;
     }
-    D3D11_INPUT_ELEMENT_DESC ie[] = {
-        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(HostVertex, pos), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(HostVertex, nrm), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "BINORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(HostVertex, bin), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TANGENT", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(HostVertex, tan), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(HostVertex, col[0]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 0, offsetof(HostVertex, col[1]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[0]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[1]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[2]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[3]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 4, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[4]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 5, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[5]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 6, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[6]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 7, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(HostVertex, tex[7]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
-        { "BLENDINDICES", 0, DXGI_FORMAT_R32G32B32_UINT, 0, offsetof(HostVertex, mtx), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    // (the semantics are the generated vertex shaders' input names, as VertexElementDesc's)
+    const D3D11_INPUT_ELEMENT_DESC hostLayout[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, (UINT)offsetof(HostVertex, pos), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, (UINT)offsetof(HostVertex, nrm), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "BINORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, (UINT)offsetof(HostVertex, bin), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TANGENT", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, (UINT)offsetof(HostVertex, tan), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, (UINT)offsetof(HostVertex, col[0]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 0, (UINT)offsetof(HostVertex, col[1]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[0]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[1]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[2]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[3]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 4, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[4]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 5, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[5]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 6, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[6]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 7, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[7]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "BLENDINDICES", 0, DXGI_FORMAT_R32G32B32_UINT, 0, (UINT)offsetof(HostVertex, mtx), D3D11_INPUT_PER_VERTEX_DATA, 0 },
     };
-    if (FAILED(g_device->CreateInputLayout(ie, (UINT)(sizeof(ie) / sizeof(ie[0])), code.data(), code.size(), &s_layout)))
+    if (FAILED(g_device->CreateInputLayout(hostLayout, (UINT)(sizeof(hostLayout) / sizeof(hostLayout[0])), code.data(), code.size(),
+                                           &s_layout)))
     {
-        LOG_ERROR("CreateInputLayout failed");
+        LOG_ERROR("Direct3D 11: the vertex input layout could not be created");
         return false;
     }
 
     // the XF memory, packed (gfx.h kXfPackedWords floats), read by the vertex shaders as t0
     D3D11_BUFFER_DESC xb{};
     xb.ByteWidth = kXfPackedWords * 4;
-    xb.Usage = D3D11_USAGE_DEFAULT;
+    xb.Usage = D3D11_USAGE_DEFAULT;   // (updated with UpdateSubresource when it changes)
     xb.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     g_device->CreateBuffer(&xb, nullptr, &s_xfBuf);
     D3D11_SHADER_RESOURCE_VIEW_DESC xs{};
     xs.Format = DXGI_FORMAT_R32_FLOAT;
     xs.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    xs.Buffer.FirstElement = 0;
     xs.Buffer.NumElements = kXfPackedWords;
     g_device->CreateShaderResourceView(s_xfBuf, &xs, &s_xfSRV);
 
@@ -549,10 +573,14 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
     }
     if (format == GfxFormat::Depth32)
     {
-        D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
-        dsv.Format = DXGI_FORMAT_D32_FLOAT;
-        dsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        if (flags & GfxTex_DepthTarget) g_device->CreateDepthStencilView(t->tex, &dsv, &t->dsv);
+        // typeless storage: drawn into as D32_FLOAT, sampled as R32_FLOAT
+        if (flags & GfxTex_DepthTarget)
+        {
+            D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
+            dsvd.Format = DXGI_FORMAT_D32_FLOAT;
+            dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+            g_device->CreateDepthStencilView(t->tex, &dsvd, &t->dsv);
+        }
         D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
         srvd.Format = DXGI_FORMAT_R32_FLOAT;
         srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
@@ -749,6 +777,7 @@ bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch)
     D3D11_TEXTURE2D_DESC d;
     D3D(t)->tex->GetDesc(&d);
     D3D11_TEXTURE2D_DESC sd = d;
+    // a CPU-readable copy of level 0
     sd.MipLevels = 1;
     sd.Usage = D3D11_USAGE_STAGING;
     sd.BindFlags = 0;
@@ -832,9 +861,10 @@ bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entr
     ID3DBlob* blob = nullptr;
     ID3DBlob* err = nullptr;
     HRESULT hr = D3DCompile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, entry, gfx_d3d11::Gfx_ShaderTag(stage),
+                            // (these two flags decide the bytes; the shader caches are keyed by the HLSL alone)
                             D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_IEEE_STRICTNESS, 0, &blob, &err);
     if (FAILED(hr))
-    {
+                            {
         error = std::string(err ? (const char*)err->GetBufferPointer() : "(no message)") +
                 " (" + std::to_string((uint32_t)hr) + ")";
         if (err) err->Release();
@@ -859,35 +889,43 @@ bool Gfx_ShaderCodeValid(GfxStage, const std::vector<uint8_t>& code)
 
 GfxShader* Gfx_CreateShader(GfxStage stage, std::vector<uint8_t>& code)
 {
-    // Wine's compiler declares pixel shader outputs before inputs, which DXVK 2.6.2 (Proton
-    // 10.0) mishandles with dual-source blending (wrong colours on blended draws). Microsoft's
-    // output is already in the other order and stays as it is. Applied to cached code too, for
-    // caches written by earlier versions under Wine.
-    static std::atomic<bool> logged{ false };
-    if (FixDxbcDeclarationOrder(code.data(), code.size()) && !logged.exchange(true))
-        LOG_INFO("shader: moved pixel shader output declarations after the inputs (Wine compiler output, for DXVK)");
+    // Done here, not in Gfx_CompileShader: the shader caches keep the compiler's bytes, and blobs
+    // cached under Proton 10.0 by older versions get fixed when they are loaded too
+    if (FixDxbcDeclarationOrder(code.data(), code.size()))
+    {
+        static std::atomic<bool> told{ false };
+        if (!told.exchange(true))
+            LOG_INFO("Direct3D 11: pixel shader output declarations moved after the inputs (Wine/vkd3d compiler order) for DXVK");
+    }
     HRESULT hr;
-    ID3D11DeviceChild* sh = nullptr;
+    void* shader = nullptr;
     if (stage == GfxStage::Vertex)
     {
-        hr = g_device->CreateVertexShader(code.data(), code.size(), nullptr, (ID3D11VertexShader**)&sh);
+        ID3D11VertexShader* vs = nullptr;
+        hr = g_device->CreateVertexShader(code.data(), code.size(), nullptr, &vs);
         if (SUCCEEDED(hr))
         {
+            // its bytecode, for the input layouts LayoutFor makes against it
             std::lock_guard lk(s_vsCodeLock);
-            s_vsCode[(ID3D11VertexShader*)sh] = code;   // (its input layouts are made from it: LayoutFor)
+            s_vsCode[vs] = code;
         }
+        shader = vs;
     }
     else
-        hr = g_device->CreatePixelShader(code.data(), code.size(), nullptr, (ID3D11PixelShader**)&sh);
-    if (FAILED(hr))
     {
-        static std::atomic<int> n{ 0 };
-        if (n++ < 20)
-            LOG_ERROR("Create{}Shader failed {:08x} ({} bytes of bytecode)", stage == GfxStage::Vertex ? "Vertex" : "Pixel",
+        ID3D11PixelShader* ps = nullptr;
+        hr = g_device->CreatePixelShader(code.data(), code.size(), nullptr, &ps);
+        shader = ps;
+    }
+    if (FAILED(hr) || !shader)
+    {
+        static std::atomic<int> failures{ 0 };
+        if (failures.fetch_add(1) < 20)
+            LOG_ERROR("Direct3D 11: {} shader creation failed ({:08x}, {} bytes of bytecode)", stage == GfxStage::Vertex ? "vertex" : "pixel",
                       (uint32_t)hr, code.size());
         return nullptr;
     }
-    return (GfxShader*)sh;
+    return (GfxShader*)shader;
 }
 
 // ------------------------------------------------------------ drawing
@@ -916,51 +954,68 @@ void Gfx_SetXFMemory(const void* xf, uint32_t)
     g_ctx->UpdateSubresource(s_xfBuf, 0, nullptr, xf, 0, 0);
 }
 
-void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vbytes, uint32_t stride, const uint32_t* indices, uint32_t count)
+void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vertexBytes, uint32_t stride, const uint32_t* indices,
+                     uint32_t indexCount)
 {
-    uint32_t ibytes = count * 4;
-    EnsureGeometryBuffers(vbytes * 4, ibytes * 4);
-    // Ring buffers: append with NO_OVERWRITE, discard only when wrapping, so the driver does
-    // not have to rename a multi-megabyte buffer on every draw.
+    // The vertices and indices are appended to ring buffers (NO_OVERWRITE) and the buffers are
+    // discarded only when they wrap, so the driver doesn't rename megabytes on every draw
+    const uint32_t indexBytes = indexCount * 4;   // 32-bit indices
+    EnsureRings(vertexBytes * 4, indexBytes * 4);
+    if (!s_vb || !s_ib) return;   // (the buffers could not be made)
     D3D11_MAPPED_SUBRESOURCE m;
-    UINT vbOffset = (s_vbPos + stride - 1) / stride * stride;
-    bool vbWrap = vbOffset + vbytes > s_vbCap;
-    if (vbWrap) vbOffset = 0;
-    g_ctx->Map(s_vb, 0, vbWrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m);
-    memcpy((uint8_t*)m.pData + vbOffset, vertices, vbytes);
-    g_ctx->Unmap(s_vb, 0);
-    s_vbPos = vbOffset + vbytes;
-    UINT ibOffset = s_ibPos;
-    bool ibWrap = ibOffset + ibytes > s_ibCap;
-    if (ibWrap) ibOffset = 0;
-    g_ctx->Map(s_ib, 0, ibWrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0, &m);
-    memcpy((uint8_t*)m.pData + ibOffset, indices, ibytes);
-    g_ctx->Unmap(s_ib, 0);
-    s_ibPos = ibOffset + ibytes;
 
-    UINT offset = vbOffset;
+    // vertices: at the next multiple of the stride, or from 0 when they don't fit any more
+    const UINT step = stride ? stride : 1;
+    uint64_t vOff = ((uint64_t)s_vbPos + step - 1) / step * step;
+    D3D11_MAP vMap = D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (vOff + vertexBytes > s_vbCap)
+    {
+        vOff = 0;
+        vMap = D3D11_MAP_WRITE_DISCARD;
+    }
+    if (FAILED(g_ctx->Map(s_vb, 0, vMap, 0, &m))) return;
+    memcpy((uint8_t*)m.pData + vOff, vertices, vertexBytes);
+    g_ctx->Unmap(s_vb, 0);
+    s_vbPos = (UINT)(vOff + vertexBytes);
+
+    // indices: the same, without alignment beyond their own
+    uint64_t iOff = s_ibPos;
+    D3D11_MAP iMap = D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (iOff + indexBytes > s_ibCap)
+    {
+        iOff = 0;
+        iMap = D3D11_MAP_WRITE_DISCARD;
+    }
+    if (FAILED(g_ctx->Map(s_ib, 0, iMap, 0, &m))) return;
+    memcpy((uint8_t*)m.pData + iOff, indices, indexBytes);
+    g_ctx->Unmap(s_ib, 0);
+    s_ibPos = (UINT)(iOff + indexBytes);
+
     g_ctx->IASetInputLayout(LayoutFor((ID3D11VertexShader*)d.vs, d.vertexMask));
-    g_ctx->IASetVertexBuffers(0, 1, &s_vb, &stride, &offset);
-    g_ctx->IASetIndexBuffer(s_ib, DXGI_FORMAT_R32_UINT, ibOffset);
+    const UINT vbOffset = (UINT)vOff;
+    g_ctx->IASetVertexBuffers(0, 1, &s_vb, &stride, &vbOffset);
+    g_ctx->IASetIndexBuffer(s_ib, DXGI_FORMAT_R32_UINT, (UINT)iOff);
     g_ctx->IASetPrimitiveTopology(d.topology == GfxTopology::Triangles ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
                                   : d.topology == GfxTopology::Lines   ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST
                                                                        : D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     BindDrawState(d, false);
-    // (counted: the query around this draw only, as Dolphin's EnableQuery / DisableQuery)
-    if (d.query) g_ctx->Begin(static_cast<D3DQuery*>(d.query)->q);
-    g_ctx->DrawIndexed(count, 0, 0);
-    if (d.query) g_ctx->End(static_cast<D3DQuery*>(d.query)->q);
+    // an occlusion query counts this draw only
+    ID3D11Query* q = d.query ? static_cast<D3DQuery*>(d.query)->q : nullptr;
+    if (q) g_ctx->Begin(q);
+    g_ctx->DrawIndexed(indexCount, 0, 0);
+    if (q) g_ctx->End(q);
 }
 
 void Gfx_DrawQuad(const GfxDraw& d)
 {
+    // the utility shaders make the corners from the vertex id: no vertex buffer or layout
     g_ctx->IASetInputLayout(nullptr);
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     BindDrawState(d, true);
     g_ctx->Draw(4, 0);
     // (the sources of a copy may be drawn into next: unbound)
-    ID3D11ShaderResourceView* nulls[2] = { nullptr, nullptr };
-    g_ctx->PSSetShaderResources(0, 2, nulls);
+    ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
+    g_ctx->PSSetShaderResources(0, 2, none);
 }
 
 void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scale)
