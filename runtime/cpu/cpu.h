@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+// MSR[EE]: external interrupts (and the decrementer) are enabled
 constexpr uint32_t MSR_EE = 0x8000;
 // Timebase ticks per second: bus clock / 4. A Wii's bus runs at 243 MHz (60.75 MHz); a
 // GameCube's at 162 MHz (40.5 MHz), set by Timebase_SetFrequency when a GameCube disc boots.
@@ -24,8 +25,8 @@ inline bool g_mmuGame = false;
 inline bool g_lowDcbz = false;
 inline bool g_mmuDolphin = false;   // Dolphin's settings say MMU (main.cpp); g_mmuGame can also come from SDR1
 
+// Builds the function tables of the selected release's code and starts the time base (main.cpp)
 void Cpu_Init();
-void Cpu_SetFunction(uint32_t guest, PPCFunc f);
 // addr is in the code of a module that is linked now and runs recompiled (tools/rel_modules.py)
 bool Cpu_IsRecompiledModuleCode(uint32_t addr);
 // addr is in the code of a linked module that runs recompiled: its name and the address
@@ -82,7 +83,8 @@ bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at);
 // from Cpu_ModuleAt about an address holds while it stays the same (hot_code.cpp HotCode_Escape)
 uint32_t Cpu_ModuleGeneration();
 
-void Timebase_Init();
+// The time base: started from the host's counter (Cpu_Init), read, and set (kernel/boot.cpp)
+void Timebase_Start();
 uint64_t Timebase_Now();
 void Timebase_Set(uint64_t v);
 // Idle skipping (kernel/scheduler.cpp): guest time moved on by ticks while the game idles, how
@@ -112,11 +114,18 @@ struct GuestTimeFreeze
     GuestTimeFreeze& operator=(const GuestTimeFreeze&) = delete;
 };
 
+// The decrementer's value now (ppc_mfspr of DEC): its deadline minus the time base
 uint32_t Dec_Read();
 extern uint32_t g_lastDecWrite, g_lastDecWriteLr;   // the last mtdec and where it came from
+// The decrementer: written (mtdec; kernel/scheduler.cpp too), whether it has run out
+// (kernel/threads.cpp), acknowledged once its exception is taken, and its deadline in time
+// base ticks (the armed flag through *armed; kernel/crash.cpp, kernel/scheduler.cpp)
 void Dec_Write(uint32_t v);
 bool Dec_Expired();
 void Dec_Ack();
 uint64_t Dec_Deadline(bool* armed);
 
-inline uint64_t TbFromMs(double ms) { return (uint64_t)(ms * (TB_FREQ / 1000.0)); }
+// interpreter.cpp: runs code from entry as a call of its own (returns when it returns)
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
+// interpreter.cpp: runs the rest of a function from addr until it returns to ret
+void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);

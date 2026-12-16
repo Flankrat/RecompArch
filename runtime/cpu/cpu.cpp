@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// CPU-level runtime support for recompiled code: indirect calls, SPRs, timebase,
-// decrementer, MSR and assorted rarely used instructions.
 #include "hot_code.h"
 #include "ppc_context.h"
 #include "cpu.h"
@@ -16,6 +14,7 @@
 #include "../install/releases.h"
 #include "../game_addrs.h"
 #include "../ios/disc.h"
+#include "interp/FloatUtils.h"
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +37,8 @@ static constexpr uint32_t CODE_END_MIN = 0x80700000;
 // line (its sound code among them) was "not recompiled" and ran in the interpreter, however
 // often the build recompiled it.
 static uint32_t s_codeEnd = CODE_END_MIN;
+// main.dol's recompiled functions: one slot per instruction word from CODE_BEGIN up to
+// s_codeEnd; a function at guest address a is in slot (a - CODE_BEGIN) / 4
 static std::vector<PPCFunc> s_table;
 // Code a game runs from its virtual memory, below the RAM mirrors (a program stored inside
 // main.dol that the game copies there: tools/dol.py embedded_dol; Rogue Squadron II's at
@@ -47,11 +48,13 @@ static uint32_t s_virtBegin = 0, s_virtEnd = 0;
 static std::vector<PPCFunc> s_virtTable;
 
 // A module the game links at run time (Black Knight's HOME menu .rso, Zero Gravity's
-// _MAIN.REL), recompiled at its link address. Its functions are
-// used only once the code in guest memory is verified to be that exact image.
+// _MAIN.REL), recompiled at its link address: its functions by (address - s_rsoBegin) / 4, its
+// code range (both 0 unless this release's module is recompiled), and whether the code in
+// memory is that image (s_rsoState: UseCodeTable resets it to 0, "not looked at yet"; the rest
+// of its meaning is RsoVerified's)
 static std::vector<PPCFunc> s_rsoTable;
-static uint32_t s_rsoBegin = 0, s_rsoEnd = 0;   // empty unless the release's module is recompiled
-static int s_rsoState = 0;   // 0 unchecked, 1 verified, <0 mismatch (re-check countdown)
+static uint32_t s_rsoBegin = 0, s_rsoEnd = 0;
+static int s_rsoState = 0;
 // The name Cpu_ModuleAt gives that module (its build files are out/<ID>/rso_*: tools/modules.py
 // write_module), and tools/hot_entry.py --module takes for it (RSO_MODULE)
 static constexpr const char* kRsoModule = "rso";
@@ -62,23 +65,66 @@ static constexpr const char* kRsoModule = "rso";
 static uint32_t s_modGen = 0;
 uint32_t Cpu_ModuleGeneration() { return s_modGen; }
 
+// The hash the build records for a module recompiled at its link address: 64-bit FNV-1a over
+// every byte of its code lo..hi as it is in guest memory now
+static uint64_t LinkedTextHash(uint32_t lo, uint32_t hi)
+{
+    const uint8_t* p = g_base + lo;
+    uint64_t h = 0xCBF29CE484222325ull;   // FNV-1a offset basis
+    for (uint32_t i = 0; i < hi - lo; i++) h = (h ^ p[i]) * 0x100000001B3ull;   // FNV prime
+    return h;
+}
+
+// A module that did not match is hashed again later, since the game may link the right image
+// after all. The hash reads the whole module (about 0.75 ns a byte: 2.6 ms for a 3.4 MiB one),
+// so how often it runs is set by the clock, not by how many lookups there were: at most once
+// per kRsoRecheckMs of real time, whatever the module's size and however often it is looked
+// up. Reading the clock is itself a call, so it is only read once every kRsoClockEvery
+// lookups; in between a lookup costs one increment and one compare.
+static constexpr int kRsoClockEvery = 256;
+static constexpr uint64_t kRsoRecheckMs = 1000;
+static uint64_t s_rsoHashedAtMs = 0;   // Platform_TickMs when the module was last hashed
+
+// Is a re-hash of a module that did not match due? Called once every kRsoClockEvery lookups.
+static bool RsoRecheckDue()
+{
+    return Platform_TickMs() - s_rsoHashedAtMs >= kRsoRecheckMs;
+}
+
+// Is the code in s_rsoBegin..s_rsoEnd the module image this release's build recompiled?
+// s_rsoState: 0 not hashed yet (UseCodeTable), 1 it matched (true from then on, nothing more
+// to do), below 0 it did not match: counts up by one per call from -kRsoClockEvery, and at
+// -1 the clock is read; the code is hashed again only if kRsoRecheckMs have gone by since the
+// last hash, else the count starts over. Only the first match and the first mismatch are logged.
 static bool RsoVerified()
 {
     if (s_rsoState > 0) return true;
-    if (s_rsoState < 0 && ++s_rsoState < 0) return false;
-    const uint8_t* p = g_base + s_rsoBegin;
-    uint64_t h = 0xCBF29CE484222325ull;
-    for (uint32_t i = 0; i < s_rsoEnd - s_rsoBegin; i++) h = (h ^ p[i]) * 0x100000001B3ull;
-    if (h == Region_Code().rsoTextHash)
+    if (s_rsoState < -1)
+    {
+        s_rsoState++;   // clock not due for a look yet: stay cheap
+        return false;
+    }
+    if (s_rsoState == -1 && !RsoRecheckDue())
+    {
+        s_rsoState = -kRsoClockEvery;   // too soon after the last hash: look at the clock again later
+        return false;
+    }
+    const bool firstLook = s_rsoState == 0;
+    s_rsoHashedAtMs = Platform_TickMs();   // (the next re-hash is timed from this one)
+    // the whole range must lie in MEM1 or MEM2 before it is read
+    const uint64_t end = s_rsoEnd;
+    const bool inRam = (s_rsoBegin >= 0x80000000 && end <= 0x80000000ull + MEM1_SIZE) ||
+                       (s_rsoBegin >= 0x90000000 && end <= 0x90000000ull + MEM2_SIZE);
+    if (inRam && s_rsoEnd > s_rsoBegin && LinkedTextHash(s_rsoBegin, s_rsoEnd) == Region_Code().rsoTextHash)
     {
         s_rsoState = 1;
-        s_modGen++;   // (Cpu_ModuleAt reports it from now on: what HotCode_Escape learned before is stale)
-        LOG_INFO("linked module at {:08x} matches the recompiled image", s_rsoBegin);
+        s_modGen++;   // what runs at the module's addresses changes: recompiled code from now on
+        LOG_INFO("linked module at {:08x} is the image this build recompiled: its recompiled code runs", s_rsoBegin);
         return true;
     }
-    static bool warned = false;
-    if (!warned) { warned = true; LOG_INFO("linked module at {:08x} differs from the recompiled image; interpreting it", s_rsoBegin); }
-    s_rsoState = -100000;
+    if (firstLook)
+        LOG_INFO("linked module at {:08x} is not the image this build recompiled (yet): the interpreter runs it", s_rsoBegin);
+    s_rsoState = -kRsoClockEvery;   // look at the clock again after that many more calls
     return false;
 }
 
@@ -121,10 +167,7 @@ static PPCFunc SwapModuleLookup(uint32_t addr)
         if (addr < m.code->textBegin || addr >= m.code->textEnd || m.state < 0) continue;
         if (m.state == 0)
         {
-            const uint8_t* p = g_base + m.code->textBegin;
-            uint64_t h = 0xCBF29CE484222325ull;
-            for (uint32_t i = 0; i < m.code->textEnd - m.code->textBegin; i++) h = (h ^ p[i]) * 0x100000001B3ull;
-            m.state = h == m.code->textHash ? 1 : -1;
+            m.state = LinkedTextHash(m.code->textBegin, m.code->textEnd) == m.code->textHash ? 1 : -1;
             s_modGen++;
             if (m.state > 0) LOG_INFO("module {} is linked at {:08x}: using its recompiled code", m.code->name, m.code->textBegin);
         }
@@ -178,7 +221,7 @@ static bool RelModuleMatches(const RelModule& m, uint32_t lo)
     uint64_t end = (uint64_t)lo + (c.textEnd - c.textBegin);
     if (!((lo >= 0x80000000 && end <= 0x80000000ull + MEM1_SIZE) || (lo >= 0x90000000 && end <= 0x90000000ull + MEM2_SIZE)))
         return false;
-    uint64_t h = 0xCBF29CE484222325ull;
+    uint64_t h = 0xCBF29CE484222325ull;   // 64-bit FNV-1a offset basis
     const uint8_t* p = g_base + lo;
     for (uint32_t i = 0, k = 0, n = (c.textEnd - c.textBegin) / 4; i < n; i++)
     {
@@ -533,16 +576,16 @@ static bool InLinkedModule(uint32_t addr)
 // The recompiled code can't see such a write: icbi tells us where to look.
 static std::vector<std::pair<uint32_t, std::vector<uint8_t>>> s_origText;   // main.dol's code as built
 static std::unordered_set<uint32_t> s_patchNoted;
-// main.dol's word at a as built (0 outside its code)
+// main.dol's word at a as the build had it (big-endian, from the saved code), 0 where none of
+// it is. The end is tested as a 64-bit distance, so an address near the top of the 32-bit
+// space (lr - 4 with lr = 0: Angry Birds Trilogy) can't wrap around into a match.
 static uint32_t OriginalAt(uint32_t a)
 {
-    // (the end is checked as a distance: a + 4 would wrap around at the top of the 32-bit
-    // space, as for lr - 4 with lr = 0, and read far outside the copy: Angry Birds Trilogy)
     for (auto& [s, d] : s_origText)
         if (a >= s && (uint64_t)(a - s) + 4 <= d.size())
         {
             const uint8_t* p = d.data() + (a - s);
-            return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+            return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
         }
     return 0;
 }
@@ -579,7 +622,7 @@ static uint32_t BlTarget(uint32_t at, uint32_t w);
 static uint32_t OriginalAt(uint32_t a);
 static bool InRunningProgram(uint32_t addr);
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
-extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);   // interpreter.cpp
 static void NativeMiss(uint32_t addr, uint32_t lr, bool module);
 
 // A word of the code of a recompiled module linked at a now (cpu.h Cpu_ModuleAt), as the CPU
@@ -642,7 +685,7 @@ static void Cpu_RunFromReturnPoint(PPCContext& ctx, uint8_t* base, uint32_t addr
                 hot(ctx, base);
             else
             {
-                static std::unordered_map<uint32_t, int> seen;
+                static std::unordered_map<uint32_t, uint32_t> seen;   // times each return point was reached
                 if (seen[addr]++ == 0) LOG_INFO("return point {:08x} (lr={:08x}) has no continuation yet: interpreted", addr, ctx.lr);
                 NativeMiss(addr, ctx.lr, false);
                 Interp_RunRest(ctx, base, addr, kChainEnd);   // until the function returns, frame gone
@@ -700,11 +743,11 @@ void Cpu_SetVirtualCode(uint32_t addr, const uint8_t* data, uint32_t size)
 
 bool Cpu_VirtualCode32(uint32_t addr, uint32_t& word)
 {
-    for (const auto& [at, bytes] : s_virtText)
-        if (addr >= at && (uint64_t)addr + 4 <= (uint64_t)at + bytes.size())
+    for (auto& [s, d] : s_virtText)
+        if (addr >= s && (uint64_t)(addr - s) + 4 <= d.size())
         {
-            const uint8_t* p = bytes.data() + (addr - at);
-            word = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+            const uint8_t* p = d.data() + (addr - s);
+            word = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
             return true;
         }
     return false;
@@ -822,16 +865,18 @@ static void LoadExecText(ExecImage& im)
     LOG_INFO("recompiled program {}: {} text sections from {}", name, im.text.size(), found.filename().string());
 }
 
-// sampled words of the text that differ from memory, of how many
-static std::pair<uint32_t, uint32_t> TextDiffers(const CodeText& text)
+// A program's saved code against guest memory now: of the words sampled (one every 64 bytes of
+// each text section, while a whole word fits), how many differ, and how many were sampled
+static std::pair<size_t, size_t> TextDiffers(const CodeText& text)
 {
-    uint32_t sampled = 0, differ = 0;
+    size_t differ = 0, sampled = 0;
     for (auto& [s, d] : text)
-        for (uint32_t off = 0; off + 4 <= d.size(); off += 64)
+        for (size_t o = 0; o + 4 <= d.size(); o += 64)
         {
-            const uint8_t* p = d.data() + off;
+            const uint8_t* p = d.data() + o;
+            const uint32_t built = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+            if (ld32n(g_base, s + (uint32_t)o) != built) differ++;
             sampled++;
-            if (ld32n(g_base, s + off) != ((uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3])) differ++;
         }
     return { differ, sampled };
 }
@@ -1283,11 +1328,12 @@ static PPCFunc RelLookup(uint32_t addr)
     return nullptr;
 }
 
-extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);   // interpreter.cpp
 
 // The program's functions in main.dol's range (and its linked module's, if it has one)
 static void UseCodeTable(const PPCRegionCode& code)
 {
+    // the release's module recompiled at its link address (0-0: none)
     s_rsoBegin = code.rsoTextBegin;
     s_rsoEnd = code.rsoTextEnd;
     // the table reaches past main.dol's highest function (not a module's), within MEM1
@@ -1391,6 +1437,8 @@ static void UseModules(const PPCRegionCode& code)
     if (!s_rsoMods.empty()) LOG_INFO("({} of them .rso modules, found by their header in memory)", s_rsoMods.size());
 }
 
+// The selected release's code: its function tables, the programs that can be in main.dol's
+// place, its modules, and the time base (main.cpp, once a release is selected)
 void Cpu_Init()
 {
     const PPCRegionCode& code = Region_Code();
@@ -1403,12 +1451,7 @@ void Cpu_Init()
     s_images.push_back({ &code, {}, true });
     for (const PPCRegionCode* e : Region_Executables()) s_images.push_back({ e, {}, false });
     UseModules(code);
-    Timebase_Init();
-}
-
-void Cpu_SetFunction(uint32_t guest, PPCFunc f)
-{
-    s_table[(guest - CODE_BEGIN) / 4] = f;
+    Timebase_Start();
 }
 
 uint32_t Cpu_CodeAddr(uint32_t a)
@@ -1420,6 +1463,8 @@ uint32_t Cpu_CodeAddr(uint32_t a)
     return virt ? a : a | 0x80000000;
 }
 
+// The recompiled function at a guest address, or nullptr: main.dol's, the release's modules',
+// code in the game's virtual memory
 extern "C" PPCFunc ppc_lookup(uint32_t addr)
 {
     // the release's module; when the code there isn't it, a code mod's version of it may be
@@ -1587,168 +1632,150 @@ static void NativeMiss(uint32_t addr, uint32_t lr, bool module)
     if (!g_config.fullyNative || !(module || Discovered_InMainCode(addr))) return;
     FATAL("fully native mode: the game ran {} code at {:08x} (called from {:08x}) that isn't in its build yet. "
           "It has been noted: build the game's code again and it will be included.",
-          module ? "a code module's" : "main.dol's", addr, lr);
+          module ? "a module's" : "main.dol's", addr, lr);
 }
 
 extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
 {
-    PPCFunc f = ppc_lookup(addr);
-    if (!f) [[unlikely]]
+    if (PPCFunc f = ppc_lookup(addr))
     {
-        // a call to the Gecko code handler (Project+ calls it itself): the code engine
-        // stands in for it, and it returns like the handler would
-        if (addr == kGeckoHandlerEntry && Gecko_HandlerCall()) return;
-        // a game's own exception vector going back to the interrupted code with a branch
-        // (bctr/blr to the saved address) instead of an rfi: the exception is over
-        // (Star Wars: The Clone Wars' DSI vector); doesn't return then
-        Threads_VectorReturn(Cpu_CodeAddr(addr));
-        uint32_t phys = addr & 0x3FFFFFFF;
-        bool inRam = (addr >= 0x80000000) && (phys < MEM1_SIZE || (phys >= 0x10000000 && phys < 0x10000000 + MEM2_SIZE));
-        // the fake virtual memory at 0x7E000000 is RAM too (kernel/memory.h), and games run
-        // code from it: Teen Titans loads code there and calls it (interpreted)
-        if (!g_mmuDolphin && addr >= FAKE_VMEM_ADDR && addr - FAKE_VMEM_ADDR < FAKE_VMEM_SIZE) inRam = true;
-        if (!inRam || (addr & 3))
+        f(ctx, base);
+        return;
+    }
+    // the Gecko code handler: the code engine runs it
+    if (addr == kGeckoHandlerEntry && Gecko_HandlerCall()) return;
+    // a game's exception vector going back with a branch instead of rfi (Star Wars: The Clone
+    // Wars' DSI vector): ends the exception, doesn't return then
+    Threads_VectorReturn(Cpu_CodeAddr(addr));
+    // code must be in RAM: MEM1 or MEM2 in a mirror at 0x80000000 and up, or (without
+    // Dolphin's MMU setting) the fake virtual memory, which Teen Titans runs code in
+    const uint32_t phys = addr & 0x3FFFFFFF;
+    bool ram = addr >= 0x80000000 && (phys < MEM1_SIZE || (phys >= 0x10000000 && phys < 0x10000000 + MEM2_SIZE));
+    if (!g_mmuDolphin && addr - FAKE_VMEM_ADDR < FAKE_VMEM_SIZE) ram = true;
+    if (!ram || (addr & 3))
+    {
+        if (Threads_TakeISI(ctx, base, addr)) return;   // the game's instruction fault handler
+        FATAL("a call or jump to {:08x}, which isn't code in memory (lr {:08x})", addr, ctx.lr);
+    }
+    // RECOMP_DUMPMEM2 set: the first MiB of MEM2 to mem2_dump.bin at the first call there
+    // (input for tools/rso.py)
+    static const bool dumpMem2 = getenv("RECOMP_DUMPMEM2") != nullptr;
+    static bool mem2Dumped = false;
+    if (dumpMem2 && !mem2Dumped && addr >= 0x90000000)
+    {
+        mem2Dumped = true;
+        if (FILE* f = fopen("mem2_dump.bin", "wb"))
         {
-            // the hardware would take an ISI: a game with its own ISI vector handles it
-            // (kernel/threads.cpp Threads_TakeISI); otherwise it's a crash
-            if (Threads_TakeISI(ctx, base, addr)) return;
-            FATAL("indirect call to invalid address {:08x} (lr={:08x})", addr, ctx.lr);
+            fwrite(base + 0x90000000u, 1, 0x100000, f);
+            fclose(f);
         }
-        // RECOMP_DUMPMEM2=1: dump MEM2 on the first call into it (input for tools/rso.py)
-        static const bool dumpMem2 = getenv("RECOMP_DUMPMEM2") != nullptr;
-        if (dumpMem2)
+    }
+    // a module's import trampoline: stw r12,4(r1); lis r12,hi; addi r12,r12,lo; mtctr r12;
+    // lwz r12,4(r1); bctr. Its effect (r12 saved at 4(r1), ctr = the target), then the target
+    // itself when it is recompiled
+    if (ld32n(base, addr) == 0x91810004 && (ld32n(base, addr + 4) >> 16) == 0x3D80 &&
+        (ld32n(base, addr + 8) >> 16) == 0x398C && ld32n(base, addr + 12) == 0x7D8903A6 &&
+        ld32n(base, addr + 16) == 0x81810004 && ld32n(base, addr + 20) == 0x4E800420)
+    {
+        const uint32_t hi = ld32n(base, addr + 4) & 0xFFFF, lo = ld32n(base, addr + 8) & 0xFFFF;
+        const uint32_t target = (hi << 16) + (uint32_t)(int32_t)(int16_t)lo;
+        st32(base, ctx.r[1] + 4, ctx.r[12]);
+        ctx.ctr = target;
+        if (ppc_lookup(target))
         {
-            static bool dumped = false;
-            if (!dumped && addr >= 0x90000000)
-            {
-                dumped = true;
-                if (FILE* f = fopen("mem2_dump.bin", "wb")) { fwrite(base + 0x90000000, 1, 0x100000, f); fclose(f); }
-            }
+            ppc_call_indirect(ctx, base, target);
+            return;
         }
-        // Module import trampoline (stw r12,4(r1); lis/addi r12,target; mtctr r12;
-        // lwz r12,4(r1); bctr): jump straight to the (recompiled) target.
-        const uint8_t* p = base + addr;
-        auto w = [&](int i) { return _byteswap_ulong(*(const uint32_t*)(p + 4 * i)); };
-        if (w(0) == 0x91810004 && (w(1) >> 16) == 0x3D80 && (w(2) >> 16) == 0x398C && w(3) == 0x7D8903A6 && w(4) == 0x81810004 &&
-            w(5) == 0x4E800420)
+    }
+    // RECOMP_DUMPMEM1 set: all of MEM1 to mem1_dump.bin at the first call below MEM2 (input for
+    // tools/rel_dump.py)
+    static const bool dumpMem1 = getenv("RECOMP_DUMPMEM1") != nullptr;
+    static bool mem1Dumped = false;
+    if (dumpMem1 && !mem1Dumped && addr < 0x90000000)
+    {
+        mem1Dumped = true;
+        if (FILE* f = fopen("mem1_dump.bin", "wb"))
         {
-            uint32_t target = (w(1) << 16) + (uint32_t)(int32_t)(int16_t)(w(2) & 0xFFFF);
-            Write32(ctx.r[1] + 4, ctx.r[12]);
-            ctx.ctr = target;
-            if (ppc_lookup(target))
-            {
-                ppc_call_indirect(ctx, base, target);
-                return;
-            }
+            fwrite(base + 0x80000000u, 1, MEM1_SIZE, f);
+            fclose(f);
+            LOG_INFO("MEM1 written to mem1_dump.bin (at a call to {:08x})", addr);
         }
-        // RECOMP_DUMPMEM1=1: dump MEM1 (24 MiB) on the first call into MEM1 code that isn't
-        // recompiled, i.e. once the game has linked a .rel module (input for tools/rel_dump.py)
-        static const bool dumpMem1 = getenv("RECOMP_DUMPMEM1") != nullptr;
-        if (dumpMem1 && addr < 0x90000000)
+    }
+    // no module recompiled for this release, and code in MEM2 or above main.dol's code with
+    // modules linked: save what the next build needs (NFS Underground loads code at 80A20824
+    // before any module is linked: no dump for that)
+    if (s_rsoBegin == 0 && s_mods.empty() && s_rel.empty() &&
+        (addr >= 0x90000000 || (addr >= s_codeEnd && Read32(0x800030C8) != 0)))
+        SaveModuleDump(base, addr);
+    // a return point of the running program (a longjmp-like jump landed after a call)
+    if (InRunningProgram(addr) && Cpu_IsReturnPoint(addr, ctx.lr))
+    {
+        Cpu_RunFromReturnPoint(ctx, base, addr);
+        return;
+    }
+    // the running program's code where the build made no way in: noted once, and a piece
+    // compiled while playing runs it once there is one
+    if (InRunningProgram(addr))
+    {
+        static std::unordered_map<uint64_t, PPCFunc> pieces;   // by release << 32 | address
+        const uint64_t key = (uint64_t)g_ppcRelease << 32 | addr;
+        auto it = pieces.find(key);
+        if (it == pieces.end())
         {
-            static bool dumped = false;
-            if (!dumped)
-            {
-                dumped = true;
-                if (FILE* f = fopen("mem1_dump.bin", "wb")) { fwrite(base + 0x80000000, 1, MEM1_SIZE, f); fclose(f); }
-                LOG_INFO("wrote mem1_dump.bin (first interpreted MEM1 call at {:08x})", addr);
-            }
+            Discovered_Note(addr, ctx.lr, DiscoveredKind::Loaded);
+            it = pieces.emplace(key, nullptr).first;
         }
-        // linked module code (above main.dol in MEM1, or in MEM2) and no module recompiled
-        // for this release: keep what the next build needs. In MEM1 only once the SDK has
-        // linked a module (its list at 0x800030C8): code a game loads its own way (NFS
-        // Underground's at 80A20824) gives tools/rel_dump.py nothing to recompile
-        if (s_rsoBegin == 0 && s_mods.empty() && s_rel.empty() &&
-            (addr >= 0x90000000 || (addr >= s_codeEnd && addr < 0x80000000 + MEM1_SIZE && Read32(0x800030C8) != 0)))
-            SaveModuleDump(base, addr);
-        // a return point main.dol's code reaches by a longjmp-like jump: its continuation
-        // and its callers' (Cpu_RunFromReturnPoint)
-        if (InRunningProgram(addr) && Cpu_IsReturnPoint(addr, ctx.lr))
+        if (!it->second) it->second = HotCode_Find(addr, g_config.fullyNative);
+        if (it->second)
+        {
+            it->second(ctx, base);
+            return;
+        }
+    }
+    // a recompiled module's code (looked up each time: another module may be linked there later)
+    const char* mod = nullptr;
+    uint32_t at = 0;
+    if (Cpu_ModuleAt(addr, &mod, &at))
+    {
+        if (ModuleReturnPoint(addr, ctx.lr))
         {
             Cpu_RunFromReturnPoint(ctx, base, addr);
             return;
         }
-        // main.dol's code entered where the build made no way in (a jump through a register or
-        // a function pointer into the middle of a function): that function entered there,
-        // compiled now (hot_code.h; the fully native mode waits for it), noted for the next build.
-        // The same for another recompiled program in main.dol's place: its own function, from its
-        // own build (hot_code.cpp Program)
-        if (InRunningProgram(addr))
+        if (PPCFunc piece = HotCode_FindModule(mod, at, g_config.fullyNative))
         {
-            // (noted once; its piece once found: per program, g_ppcRelease, as the same address
-            // is another function in another program)
-            static std::unordered_map<uint64_t, PPCFunc> hotSeen;
-            auto [h, first] = hotSeen.try_emplace((uint64_t)g_ppcRelease << 32 | addr, nullptr);
-            if (first) Discovered_Note(addr, ctx.lr, DiscoveredKind::Loaded);
-            if (!h->second) h->second = HotCode_Find(addr, g_config.fullyNative);
-            if (h->second)
-            {
-                h->second(ctx, base);
-                return;
-            }
-        }
-        // a recompiled code module's, entered where the build made no way in: that function of
-        // the module linked there now, compiled now the same way (looked up each time: another
-        // module may be linked at the same place later, and the piece is that module's)
-        {
-            const char* mod = nullptr;
-            uint32_t at = 0;
-            if (Cpu_ModuleAt(addr, &mod, &at))
-            {
-                // a return point of the module's code a longjmp-like jump reaches (right after a
-                // bl, with a saved lr that comes after a bl to somewhere else): the rest of its
-                // function and then its callers' up the chain, as for main.dol's above (the
-                // piece alone would return to whoever made the jump, not to the saved lr)
-                if (ModuleReturnPoint(addr, ctx.lr))
-                {
-                    Cpu_RunFromReturnPoint(ctx, base, addr);
-                    return;
-                }
-                if (PPCFunc h = HotCode_FindModule(mod, at, g_config.fullyNative))
-                {
-                    h(ctx, base);
-                    return;
-                }
-            }
-        }
-        // code the game loaded its own way into RAM (Rogue Leader's and Rebel Strike's, called
-        // through a pointer): the function entered there compiled from its bytes in memory, used
-        // while they stay the same (hot_code.h HotCode_FindLoaded)
-        if (PPCFunc h = LoadedPieceAt(base, addr))
-        {
-            const uint32_t ret = ctx.lr, sp = ctx.r[1];   // (the call's return address and stack)
-            h(ctx, base);
-            // The piece ended with a blr to somewhere that isn't its return address while its
-            // stack frame is still there (r1 below where it was called): a jump through lr, not
-            // a return or a longjmp-like jump (those leave r1 at or above sp). A Wii apploader's
-            // init/main/close end with mtlr 0x8132FF80; blr into a stub its entry copied there,
-            // which pops the frame and returns to the caller (Metroid Prime Trilogy's launcher).
-            // The CPU goes on at lr, as the interpreter did before the piece existed: run from
-            // there until the code comes back to ret (GoOnAt: the stub's own piece if there is
-            // one). Without this the recompiled caller took the wrong lr for a longjmp and
-            // unwound out of __OSBootDolSimple, and the menu went on with the apploader's data
-            // over its heap (crash in a destructor at 16801983).
-            if (ctx.lr != ret && ctx.r[1] < sp) [[unlikely]]
-                GoOnAt(ctx, base, ctx.lr, ret);
+            piece(ctx, base);
             return;
         }
-        static std::unordered_map<uint32_t, int> seen;
-        if (seen[addr]++ == 0)
-        {
-            LOG_INFO("interpreting non-recompiled code at {:08x} (lr={:08x})", addr, ctx.lr);
-            LogLinkedModules();
-            Discovered_Note(addr, ctx.lr, InLinkedModule(addr) ? DiscoveredKind::Module : DiscoveredKind::Loaded);
-            NativeMiss(addr, ctx.lr, InLinkedModule(addr));
-        }
-        Interp_Run(ctx, base, addr);
+    }
+    // code the game loaded its own way (Rogue Leader, Rebel Strike). A blr that jumps with its
+    // frame still there (a Wii apploader's init/main/close to the stub at 8132FF80, Metroid
+    // Prime Trilogy's launcher): the CPU goes on at lr until the code comes back
+    if (PPCFunc piece = LoadedPieceAt(base, addr))
+    {
+        const uint32_t lr = ctx.lr, sp = ctx.r[1];
+        piece(ctx, base);
+        if (ctx.lr != lr && ctx.r[1] < sp) GoOnAt(ctx, base, ctx.lr, lr);
         return;
     }
-    f(ctx, base);
+    // anything else: the interpreter (said once per address, and noted for the next build)
+    static std::unordered_set<uint32_t> told;
+    if (told.insert(addr).second)
+    {
+        LOG_INFO("no recompiled code for {:08x} (reached from lr {:08x}): the interpreter runs it", addr, ctx.lr);
+        LogLinkedModules();
+        const bool inModule = InLinkedModule(addr);
+        Discovered_Note(addr, ctx.lr, inModule ? DiscoveredKind::Module : DiscoveredKind::Loaded);
+        NativeMiss(addr, ctx.lr, inModule);
+    }
+    Interp_Run(ctx, base, addr);
 }
 
-// ---------------------------------------------------------------- timebase
-// Wii timebase ticks at bus clock / 4 = 243 MHz / 4.
-static uint64_t s_qpcFreq, s_qpcStart;
+// ==== Guest clock: time base, pausing the game, decrementer ====
+// The host's high-resolution counter: its ticks per second, and its value when the time base
+// started (Timebase_Start)
+static uint64_t s_qpcFreq = 0, s_qpcStart = 0;
+
 // Guest time = host time + this offset, never less than the last value read (s_tbLast). Idle
 // skipping (kernel/scheduler.cpp, Sched_IdleWait) moves it on (Timebase_Skip) and back
 // (Timebase_Repay): moved back, guest time stands still until host time has caught up.
@@ -1769,7 +1796,8 @@ static void UpdateTbMult()
     s_tbMultFor.store(TB_FREQ, std::memory_order_release);
 }
 
-void Timebase_Init()
+// Starts the time base: from now, on the host's counter (Cpu_Init)
+void Timebase_Start()
 {
     s_qpcFreq = Platform_PerfFrequency();
     s_qpcStart = Platform_PerfCounter();
@@ -1780,14 +1808,13 @@ void Timebase_Init()
 static uint64_t RealTicks()
 {
     if (!s_qpcFreq) return 0;   // (not started: FIFO playback has no game; the graphics statistics ask anyway)
-    uint64_t d = Platform_PerfCounter() - s_qpcStart;
+    const uint64_t d = Platform_PerfCounter() - s_qpcStart;   // host ticks since the start
 #if defined(__SIZEOF_INT128__)
     if (s_tbMultFor.load(std::memory_order_acquire) == TB_FREQ)
         return (uint64_t)(((unsigned __int128)d * s_tbMult.load(std::memory_order_relaxed)) >> 32);
 #endif
     // (exact, with divisions: a compiler without 128-bit integers, or the moment the rate changes)
-    uint64_t hi = d / s_qpcFreq;
-    uint64_t lo = d % s_qpcFreq;
+    const uint64_t hi = d / s_qpcFreq, lo = d % s_qpcFreq;   // whole seconds, and the rest
     return hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
 }
 
@@ -1901,19 +1928,21 @@ void Timebase_Repay()
     s_tbAhead = 0;
 }
 
-// Pause (window focus loss): the guest thread parks here; on resume the time base
-// continues from where it stopped, so game time and scheduled events do not jump.
+// The game is to wait (the window lost focus, the hub's pause): Cpu_PauseIfRequested parks it
 std::atomic<bool> g_pauseRequested{ false };
+
 void Cpu_PauseIfRequested()
 {
-    if (!g_pauseRequested.load(std::memory_order_relaxed)) return;
-    uint64_t tb = Timebase_Now();
-    LOG_INFO("paused");
+    if (!g_pauseRequested.load()) return;
+    // game time stands still while paused: the time base goes on from where it stopped
+    const uint64_t at = Timebase_Now();
+    LOG_INFO("game paused");
     while (g_pauseRequested.load()) Platform_SleepMs(20);
-    Timebase_Set(tb);
-    LOG_INFO("resumed");
+    Timebase_Set(at);
+    LOG_INFO("game resumed");
 }
 
+// The time base is v from now on (kernel/boot.cpp sets the date; a pause ending)
 void Timebase_Set(uint64_t v)
 {
     // (may go back: the game setting its time base, a pause ending)
@@ -1934,47 +1963,49 @@ void Timebase_SetFrequency(uint64_t ticksPerSecond)
     Timebase_Set(now);   // continue from the same value at the new rate
 }
 
+// mftb: TBU (269) is the upper half of the time base, TBL (268, and anything else) the lower
 extern "C" uint32_t ppc_mftb(PPCContext& ctx, uint32_t tbr)
 {
-    uint64_t tb = Timebase_Now();
+    (void)ctx;
+    const uint64_t tb = Timebase_Now();
     return tbr == 269 ? (uint32_t)(tb >> 32) : (uint32_t)tb;
 }
 
-// ---------------------------------------------------------------- decrementer
-static uint64_t s_decDeadline = 0;
-static bool s_decArmed = false;
-uint32_t g_lastDecWrite = 0, g_lastDecWriteLr = 0;   // for the decrementer-storm report (threads.cpp)
+// The decrementer: the time base value it runs out at, and whether it is counting down to it
+// (it isn't once its exception was taken, or after a write with the top bit set). The
+// scheduler's timer thread reads them too.
+static std::atomic<uint64_t> s_decDeadline{ 0 };
+static std::atomic<bool> s_decArmed{ false };
+uint32_t g_lastDecWrite = 0, g_lastDecWriteLr = 0;
 
 uint32_t Dec_Read()
 {
-    int64_t remaining = (int64_t)(s_decDeadline - Timebase_Now());
-    return (uint32_t)remaining;
+    return (uint32_t)(s_decDeadline.load(std::memory_order_relaxed) - Timebase_Now());
 }
 
 void Dec_Write(uint32_t v)
 {
-    s_decDeadline = Timebase_Now() + (int64_t)(int32_t)v;
-    s_decArmed = !(v & 0x80000000);
+    // counts down from v (a signed 32-bit count) from now; a negative value is already past
+    s_decDeadline.store(Timebase_Now() + (uint64_t)(int64_t)(int32_t)v, std::memory_order_relaxed);
+    s_decArmed.store(!(v & 0x80000000u), std::memory_order_release);
     Sched_Kick();
 }
 
 bool Dec_Expired()
 {
-    return s_decArmed && (int64_t)(Timebase_Now() - s_decDeadline) >= 0;
+    return s_decArmed.load(std::memory_order_acquire) &&
+           (int64_t)(Timebase_Now() - s_decDeadline.load(std::memory_order_relaxed)) >= 0;
 }
 
-void Dec_Ack()
-{
-    s_decArmed = false;
-}
+void Dec_Ack() { s_decArmed.store(false, std::memory_order_release); }
 
 uint64_t Dec_Deadline(bool* armed)
 {
-    *armed = s_decArmed;
-    return s_decDeadline;
+    if (armed) *armed = s_decArmed.load(std::memory_order_acquire);
+    return s_decDeadline.load(std::memory_order_relaxed);
 }
 
-// ---------------------------------------------------------------- SPRs
+// ---------------------------------------------------------------- special purpose registers
 // The CPU's configuration registers: one set for the whole CPU, whichever guest thread
 // runs (each thread's PPCContext holds only what a context switch saves). Kept per
 // thread, a setting one thread made was missing in threads created later: Brawl turns the
@@ -2035,19 +2066,21 @@ static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc);   /
 
 uint32_t Cpu_SegmentReg(const PPCContext& ctx, uint32_t n) { return g_cpuSrSet ? g_cpuSr[n & 15] : ctx.sr[n & 15]; }
 
+// SPR reads the runtime answers (recompiled code's mfspr, and the interpreter's for every SPR
+// but LR, CTR, XER and the GQRs)
 extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr)
 {
     if (spr - PPC_SPR_SR < 16) return Cpu_SegmentReg(ctx, spr - PPC_SPR_SR);   // mfsr / mfsrin
-    if (spr == PPC_SPR_FP_EXCEPTION) return t_fpRunAgain;   // (ppc_context.h ppc_fp_program_exception)
+    if (spr == PPC_SPR_FP_EXCEPTION) return t_fpRunAgain ? 1u : 0u;
     switch (spr)
     {
     case 18: return ctx.dsisr;
     case 19: return ctx.dar;
     case 22: return Dec_Read();
+    case 25: return s_spr.sdr1;
     case 26: return ctx.srr0;
     case 27: return ctx.srr1;
-    case 268: return ppc_mftb(ctx, 268);
-    case 269: return ppc_mftb(ctx, 269);
+    case 268: case 269: return ppc_mftb(ctx, spr);
     case 272: case 273: case 274: case 275: return ctx.sprg[spr - 272];
     case 282: return ctx.ear;
     case 287: return 0x00087102;   // PVR: Broadway
@@ -2055,24 +2088,24 @@ extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr)
     case 921: return s_spr.wpar;
     case 922: return s_spr.dmaU;
     case 923: return s_spr.dmaL;
-    case 936: return ctx.mmcr0;  // UMMCR0
-    case 952: return ctx.mmcr0;
+    case 936: case 952: return ctx.mmcr0;
     case 956: return ctx.mmcr1;
-    case 953: case 954: case 957: case 958: return 0;   // PMC
+    case 953: case 954: case 957: case 958: return 0;   // performance counters: not counted
     case 1008: return s_spr.hid0;
     case 1009: return s_spr.hid1;
     case 1011: return s_spr.hid4;
     case 1017: return s_spr.l2cr;
     case 1019: return ctx.ictc;
     case 1020: case 1021: case 1022: return ctx.thrm[spr - 1020];
-    case 25: return s_spr.sdr1;
     default:
         if ((spr >= 528 && spr <= 543) || (spr >= 560 && spr <= 575)) return s_spr.Bat(spr);
-        if (WarnSpr(spr)) LOG_WARN("mfspr unhandled spr {} (lr={:08x})", spr, ctx.lr);
+        if (WarnSpr(spr)) LOG_WARN("CPU: read of SPR {}, which the runtime doesn't keep: 0 (lr {:08x})", spr, ctx.lr);
         return 0;
     }
 }
 
+// SPR writes the runtime handles (recompiled code's mtspr, and the interpreter's for every SPR
+// but LR, CTR, XER and the GQRs)
 extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t v)
 {
     if (spr - PPC_SPR_SR < 16)
@@ -2097,11 +2130,16 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
     {
     case 18: ctx.dsisr = v; break;
     case 19: ctx.dar = v; break;
-    case 22: g_lastDecWrite = v; g_lastDecWriteLr = ctx.lr; Dec_Write(v); break;
+    case 22:
+        // (kept for the decrementer-storm report, kernel/threads.cpp)
+        g_lastDecWrite = v;
+        g_lastDecWriteLr = ctx.lr;
+        Dec_Write(v);
+        break;
     case 26: ctx.srr0 = v; break;
     case 27: ctx.srr1 = v; break;
-    case 284: Timebase_Set((Timebase_Now() & 0xFFFFFFFF00000000ull) | v); break;
-    case 285: Timebase_Set((Timebase_Now() & 0xFFFFFFFFull) | ((uint64_t)v << 32)); break;
+    case 284: Timebase_Set((Timebase_Now() & 0xFFFFFFFF00000000ull) | v); break;          // TBL
+    case 285: Timebase_Set((Timebase_Now() & 0x00000000FFFFFFFFull) | (uint64_t)v << 32); break;   // TBU
     case 272: case 273: case 274: case 275: ctx.sprg[spr - 272] = v; break;
     case 282: ctx.ear = v; break;
     case 920: s_spr.hid2 = v; break;
@@ -2114,16 +2152,17 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
     }
     case 922: s_spr.dmaU = v; break;
     case 923:
+        // the locked cache's DMA (done at once: Dolphin's MMU.cpp DMA_LCToMemory/DMA_MemoryToLC)
         s_spr.dmaL = v;
-        if (v & 2)   // DMA trigger (locked cache)
+        if (v & 2)   // T: start
         {
             uint32_t memAddr = s_spr.dmaU & ~31u;
-            uint32_t lcAddr = v & ~31u;
-            uint32_t len = ((s_spr.dmaU & 0x1F) << 2) | ((v >> 2) & 3);
-            if (len == 0) len = 128;
-            len *= 32;
-            if (v & 0x10)   // load: memory -> locked cache
-                memcpy(base + lcAddr, base + memAddr, len);
+            const uint32_t lcAddr = s_spr.dmaL & ~31u;
+            uint32_t lines = ((s_spr.dmaU & 31) << 2) | ((s_spr.dmaL >> 2) & 3);
+            if (lines == 0) lines = 128;
+            const uint32_t len = lines * 32;
+            if (s_spr.dmaL & 0x10)   // LD: memory to the locked cache
+                memmove(base + lcAddr, base + memAddr, len);
             else if ((memAddr & 0x1F000000) == 0x08000000)
             {
                 // into the EFB: each word is a poke, as Dolphin's DMA_LCToMemory ("Avatar: The
@@ -2131,14 +2170,14 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
                 for (uint32_t i = 0; i < len; i += 4)
                     EFB_Write32(memAddr + i, ppc_bswap32(*(const uint32_t*)(base + lcAddr + i)));
             }
-            else
-                memcpy(base + memAddr, base + lcAddr, len);
-            s_spr.dmaL &= ~2u;
+            else   // the locked cache to memory
+                memmove(base + memAddr, base + lcAddr, len);
         }
+        s_spr.dmaL &= ~2u;   // (done)
         break;
-    case 952: case 936: ctx.mmcr0 = v; break;
+    case 936: case 952: ctx.mmcr0 = v; break;
     case 956: ctx.mmcr1 = v; break;
-    case 953: case 954: case 957: case 958: break;
+    case 953: case 954: case 957: case 958: break;   // performance counters: not counted
     case 1008:
         if (v & 0x00000800)   // ICFI: flash-invalidate the instruction cache
         {
@@ -2192,7 +2231,8 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
             TlbFlush();
             break;
         }
-        if (WarnSpr(spr)) LOG_WARN("mtspr unhandled spr {} = {:08x} (lr={:08x})", spr, v, ctx.lr);
+        if (WarnSpr(spr))
+            LOG_WARN("CPU: write of {:08x} to SPR {}, which the runtime doesn't keep: ignored (lr {:08x})", v, spr, ctx.lr);
         break;
     }
 }
@@ -2261,34 +2301,40 @@ bool PageTableTranslate(PPCContext& ctx, uint32_t ea, bool write, uint32_t& pa)
 
 void Threads_TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc);   // kernel/threads.cpp
 
+// The page table group of ea (hash h: 0 primary, 1 secondary), for the reports below
+static uint32_t PtegAt(PPCContext& ctx, uint32_t ea, int h)
+{
+    const uint32_t vsid = Cpu_SegmentReg(ctx, ea >> 28) & 0xFFFFFF;
+    uint32_t hash = (vsid & 0x7FFFF) ^ ((ea >> 12) & 0xFFFF);
+    if (h) hash = ~hash;
+    const uint32_t htabOrg = s_spr.sdr1 & 0xFFFF0000, hashMask = ((s_spr.sdr1 & 0x1FF) << 10) | 0x3FF;
+    return htabOrg | ((hash & hashMask) << 6);
+}
+
 extern "C" uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t write)
 {
-    // translation off (MSR[DR] clear: an exception vector's real mode): the address is
-    // physical. TimeSplitters' DSI vector saves the registers at physical 005A8FE0.
+    // data translation off (MSR DR): the address is physical; RAM is reached in the cached
+    // mirror (TimeSplitters' DSI vector saves registers at physical 005A8FE0)
     if (!(ctx.msr & 0x10))
-        return ea < 0x14000000 && (ea < MEM1_SIZE || ea >= 0x10000000) ? 0x80000000u | ea : ea;
-    // A game that pages without Dolphin's MMU setting (it set up a page table: SDR1, see
-    // above) still has Dolphin's fake VMEM at 0x7E000000, which Dolphin gives games run
-    // without MMU before any translation (Source/Core/Core/PowerPC/MMU.cpp): NFS Most Wanted
-    // keeps data there and ran as before only with it.
-    if (!g_mmuDolphin && ea - FAKE_VMEM_ADDR < FAKE_VMEM_SIZE)
-        return ea;
+        return ea < 0x14000000 && (ea < MEM1_SIZE || ea >= 0x10000000) ? ea | 0x80000000 : ea;
+    // the fake virtual memory, without Dolphin's MMU setting (NFS Most Wanted)
+    if (!g_mmuDolphin && ea - FAKE_VMEM_ADDR < FAKE_VMEM_SIZE) return ea;
+    static const uint32_t logMax = [] {
+        const char* e = getenv("RECOMP_MMU_LOG");
+        return e ? (uint32_t)strtoul(e, nullptr, 0) : 8u;
+    }();
+    const uint32_t vpage = ea >> 12;
     for (int attempt = 0; attempt < 4; attempt++)
     {
-        uint32_t vpage = ea >> 12;
+        // the translation cache (an entry made by a read doesn't serve a write: the page's
+        // changed bit is set by the page table walk)
         TlbEntry& t = s_tlb[vpage & 1023];
-        if (t.vpage == vpage && (!write || t.changed))
-            return 0x80000000u | (t.ppage << 12) | (ea & 0xFFF);
+        if (t.vpage == vpage && (!write || t.changed)) return 0x80000000u | (t.ppage << 12) | (ea & 0xFFF);
         uint32_t pa;
-        if (BatTranslate(ea, pa))
-        {
-            // A BAT onto RAM (MEM1, or the Wii's MEM2 at 0x10000000) gives the cached mirror
-            // the runtime keeps it at. Anything else isn't RAM: the locked cache the OS maps
-            // at 0xE0000000 (DBAT3 = E0000000) is the runtime's own area at that address, so
-            // the address stays. (Masking it into RAM put Pokemon XD's scratchpad writes on
-            // low memory at 0x80000000: the OS globals, interrupt handlers and all.)
-            return pa < 0x14000000 ? 0x80000000u | pa : ea;
-        }
+        // the data BATs: RAM in the mirror, anything else (the locked cache at 0xE0000000:
+        // Pokemon XD's scratchpad) as it is
+        if (BatTranslate(ea, pa)) return pa < 0x14000000 ? pa | 0x80000000 : ea;
+        // the page table
         if (PageTableTranslate(ctx, ea, write != 0, pa))
         {
             t.vpage = vpage;
@@ -2296,49 +2342,36 @@ extern "C" uint32_t ppc_mmu_translate(PPCContext& ctx, uint8_t* base, uint32_t e
             t.changed = write != 0;
             return 0x80000000u | (pa & 0x1FFFFFFF);
         }
-        // no entry: a DSI for the game's handler (DSISR: page not found, store), then again.
-        // The first RECOMP_MMU_LOG (default 8) are logged.
-        static int logged = 0;
-        static const int logMax = [] { const char* e = getenv("RECOMP_MMU_LOG"); return e ? atoi(e) : 8; }();
+        // no translation: a DSI, which the game's handler resolves (it pages the data in and
+        // writes the page table entry); then the access is tried again
         s_dsiCount++;
-        if (logged < logMax && ++logged)
+        if (s_dsiCount <= logMax)
         {
-            LOG_INFO("MMU: page fault (DSI) at {:08x} ({}), lr {:08x}, SDR1 {:08x}, SR {:08x}, DSI handler {:08x}, "
-                     "vector {:08x}, msr {:08x}", ea, write ? "write" : "read", ctx.lr, s_spr.sdr1, Cpu_SegmentReg(ctx, ea >> 28),
-                     Read32(0x80003008), Read32(0x80000300), ctx.msr);
-            // and the primary PTEG it searched (empty: the game maps pages in its own handler)
-            uint32_t sr = Cpu_SegmentReg(ctx, ea >> 28), vsid = sr & 0xFFFFFF;
-            uint32_t hash = (vsid & 0x7FFFF) ^ ((ea >> 12) & 0xFFFF);
-            uint32_t pteg = (s_spr.sdr1 & 0xFFFF0000) | ((hash & (((s_spr.sdr1 & 0x1FF) << 10) | 0x3FF)) << 6);
-            LOG_INFO("  want {:08x}; PTEG {:08x}: {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}",
-                     0x80000000u | (vsid << 7) | ((ea >> 22) & 0x3F), pteg, Read32(0x80000000 | pteg),
-                     Read32(0x80000000 | (pteg + 8)), Read32(0x80000000 | (pteg + 16)), Read32(0x80000000 | (pteg + 24)),
-                     Read32(0x80000000 | (pteg + 32)), Read32(0x80000000 | (pteg + 40)), Read32(0x80000000 | (pteg + 48)),
-                     Read32(0x80000000 | (pteg + 56)));
+            const uint32_t pteg = PtegAt(ctx, ea, 0);
+            std::string ptes;
+            for (int k = 0; k < 8; k++)
+                ptes += std::format(" {:08x}:{:08x}", Read32(0x80000000u | (pteg + 8 * k)), Read32(0x80000000u | (pteg + 8 * k + 4)));
+            LOG_INFO("MMU: page fault {} at {:08x} ({}), lr {:08x}, SDR1 {:08x}, SR {:08x}, handler {:08x}, vector {:08x}, MSR {:08x}; "
+                     "primary PTEG {:08x}:{}",
+                     s_dsiCount, ea, write ? "write" : "read", ctx.lr, s_spr.sdr1, Cpu_SegmentReg(ctx, ea >> 28),
+                     Read32(0x80003008), Read32(0x80000300), ctx.msr, pteg, ptes);
         }
         ctx.dar = ea;
-        ctx.dsisr = 0x40000000u | (write ? 0x02000000u : 0);
-        Threads_TakeException(ctx, base, 2 /* OS_ERROR_DSI */);
+        ctx.dsisr = 0x40000000u | (write ? 0x02000000u : 0u);   // no translation; a store
+        Threads_TakeException(ctx, base, 2);
     }
-    // what the handler left: both PTEGs searched (the entry it should have written), and how
-    // many page faults it had handled before this one
+    // the game's handler didn't map it: both page table groups, for the report
+    for (int h = 0; h < 2; h++)
     {
-        uint32_t sr = Cpu_SegmentReg(ctx, ea >> 28), vsid = sr & 0xFFFFFF;
-        uint32_t hash = (vsid & 0x7FFFF) ^ ((ea >> 12) & 0xFFFF);
-        uint32_t mask = ((s_spr.sdr1 & 0x1FF) << 10) | 0x3FF;
-        for (int h = 0; h < 2; h++, hash = ~hash)
-        {
-            uint32_t pteg = (s_spr.sdr1 & 0xFFFF0000) | ((hash & mask) << 6);
-            std::string row;
-            for (int k = 0; k < 8; k++)
-                row += std::format(" {:08x}/{:08x}", Read32(0x80000000 | (pteg + 8 * k)), Read32(0x80000000 | (pteg + 8 * k + 4)));
-            LOG_ERROR("MMU: {} PTEG {:08x} (want {:08x}):{}", h ? "secondary" : "primary", pteg,
-                      0x80000000u | (vsid << 7) | ((uint32_t)h << 6) | ((ea >> 22) & 0x3F), row);
-        }
-        LOG_ERROR("MMU: {} page faults before this one; SR {:08x}, SDR1 {:08x}, msr {:08x}, srr0 {:08x}",
-                  s_dsiCount, sr, s_spr.sdr1, ctx.msr, ctx.srr0);
+        const uint32_t pteg = PtegAt(ctx, ea, h);
+        std::string ptes;
+        for (int k = 0; k < 8; k++)
+            ptes += std::format(" {:08x}:{:08x}", Read32(0x80000000u | (pteg + 8 * k)), Read32(0x80000000u | (pteg + 8 * k + 4)));
+        LOG_ERROR("MMU: {} PTEG {:08x}:{}", h ? "secondary" : "primary", pteg, ptes);
     }
-    FATAL("MMU: nothing maps {:08x} even after the game's DSI handler (lr={:08x})", ea, ctx.lr);
+    LOG_ERROR("MMU: {} page faults so far; SR {:08x}, SDR1 {:08x}, MSR {:08x}, SRR0 {:08x}", s_dsiCount,
+              Cpu_SegmentReg(ctx, ea >> 28), s_spr.sdr1, ctx.msr, ctx.srr0);
+    FATAL("MMU: {:08x} is still not mapped after the game's page fault handler ran 4 times (lr {:08x})", ea, ctx.lr);
 }
 
 extern "C" void ppc_tlbie(PPCContext&) { TlbFlush(); }
@@ -2390,26 +2423,29 @@ static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc)
           back);
 }
 
-extern bool g_irqDeferred;   // threads.cpp: interrupt arrived while MSR[EE] was off
+extern bool g_irqDeferred;   // kernel/threads.cpp: an interrupt came while MSR[EE] was off
 extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v)
 {
-    uint32_t old = ctx.msr;
+    const uint32_t old = ctx.msr;
     ctx.msr = v;
     NoteFpExceptionsOn(v, ctx.lr);
-    if ((v & MSR_EE) && !(old & MSR_EE) && (g_ppcIrqPending || g_irqDeferred))
+    // interrupts turned on with one waiting (or held back while they were off): taken now
+    if (!(old & MSR_EE) && (v & MSR_EE) && (g_ppcIrqPending || g_irqDeferred))
     {
         g_irqDeferred = false;
         ppc_check_irq(ctx, base);
     }
 }
 
+// sc: the SDK's system call only syncs the caches, which needs nothing here
 extern "C" void ppc_sc(PPCContext& ctx, uint8_t* base, uint32_t addr)
 {
-    // The SDK's system call only synchronises caches (PPCSync); nothing to do.
+    (void)ctx;
+    (void)base;
+    (void)addr;
 }
 
-// rfi: used by the SDK's RealMode() helper to jump to a function with translation
-// off, and by that function to return (srr0 == lr). Treat as call / return.
+// rfi: MSR from SRR1, then on at SRR0
 extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base)
 {
     ctx.msr = ctx.srr1;
@@ -2419,25 +2455,26 @@ extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base)
     // memory stays where it is (Cpu_CodeAddr)
     t = Cpu_CodeAddr(t);
     Threads_VectorReturn(t);   // the end of a game's own exception vector: doesn't return
-    if (t == ctx.lr)
-        return;   // generated code returns right after this call
+    if (t == ctx.lr) return;   // (the generated code returns right after)
     // code that isn't a recompiled function start (an exception handler's continuation,
     // Dragon Ball Z: Sagas' crash screen): run like an indirect call, which interprets
     // code in RAM and notes it for the next build, and stops on anything else
     ppc_call_indirect(ctx, base, t);
 }
 
+// tw / twi: the TO conditions (750CL manual: 16 signed <, 8 signed >, 4 =, 2 unsigned <,
+// 1 unsigned >); a trap that holds is logged. No program exception is taken.
 extern "C" void ppc_trap(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t to, uint32_t a, uint32_t b)
 {
-    int32_t sa = (int32_t)a, sb = (int32_t)b;
-    bool t = ((to & 16) && sa < sb) || ((to & 8) && sa > sb) || ((to & 4) && sa == sb) ||
-             ((to & 2) && a < b) || ((to & 1) && a > b);
-    if (t)
-        LOG_ERROR("trap at {:08x} (lr={:08x})", addr, ctx.lr);
+    (void)base;
+    const int32_t sa = (int32_t)a, sb = (int32_t)b;
+    const bool holds = ((to & 16) && sa < sb) || ((to & 8) && sa > sb) || ((to & 4) && a == b) ||
+                       ((to & 2) && a < b) || ((to & 1) && a > b);
+    if (holds) LOG_ERROR("CPU: trap at {:08x} (its condition holds; lr {:08x})", addr, ctx.lr);
 }
 
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
-extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);   // interpreter.cpp
 
 // Recompiled code reached a word that isn't an instruction it can run (insn: the word on the
 // disc when it was built). If the game has written something else there since (code it copies
@@ -2485,144 +2522,63 @@ extern "C" void ppc_lr_jump(PPCContext& ctx, uint8_t* base, uint32_t ret)
     GoOnAt(ctx, base, to, ret);
 }
 
-extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb)
+// The string instructions for recompiled code (750CL manual lswi/lswx/stswi/stswx; Dolphin
+// Interpreter_LoadStore.cpp): n bytes from ea into registers from rd on, most significant byte
+// first, each register zeroed when it is begun, r31 followed by r0
+static void LoadString(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t n)
 {
-    if (nb == 0) nb = 32;
-    uint32_t r = rd - 1, i = 0;
-    while (nb > 0)
+    uint32_t r = rd & 31;
+    for (uint32_t i = 0; i < n; i++)
     {
-        if (i == 0)
+        if ((i & 3) == 0)
         {
-            r = (r + 1) & 31;
+            if (i) r = (r + 1) & 31;
             ctx.r[r] = 0;
         }
-        ctx.r[r] |= ld8(base, ea) << (24 - i);
-        i = (i + 8) & 31;
-        ea++;
-        nb--;
+        ctx.r[r] |= ld8(base, ea + i) << (24 - 8 * (i & 3));
     }
+}
+
+// n bytes to ea from registers from rs on, most significant byte first
+static void StoreString(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs, uint32_t n)
+{
+    uint32_t r = rs & 31;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        if ((i & 3) == 0 && i) r = (r + 1) & 31;
+        st8(base, ea + i, (ctx.r[r] >> (24 - 8 * (i & 3))) & 0xFF);
+    }
+}
+
+extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb)
+{
+    LoadString(ctx, base, ea, rd, nb ? nb : 32);
 }
 
 extern "C" void ppc_stswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs, uint32_t nb)
 {
-    if (nb == 0) nb = 32;
-    uint32_t r = rs - 1, i = 0;
-    while (nb > 0)
-    {
-        if (i == 0) r = (r + 1) & 31;
-        st8(base, ea, (ctx.r[r] >> (24 - i)) & 0xFF);
-        i = (i + 8) & 31;
-        ea++;
-        nb--;
-    }
+    StoreString(ctx, base, ea, rs, nb ? nb : 32);
 }
 
 extern "C" void ppc_lswx(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd)
 {
-    uint32_t n = ctx.xer_bc;
-    for (uint32_t k = 0; k < n; k++)
-    {
-        uint32_t reg = (rd + k / 4) & 31;
-        if ((k & 3) == 0) ctx.r[reg] = 0;
-        ctx.r[reg] |= ld8(base, ea + k) << (24 - 8 * (k & 3));
-    }
+    LoadString(ctx, base, ea, rd, ctx.xer_bc);   // (a count of 0 loads nothing)
 }
 
 extern "C" void ppc_stswx(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs)
 {
-    uint32_t n = ctx.xer_bc;
-    for (uint32_t k = 0; k < n; k++)
-    {
-        uint32_t reg = (rs + k / 4) & 31;
-        st8(base, ea + k, (ctx.r[reg] >> (24 - 8 * (k & 3))) & 0xFF);
-    }
+    StoreString(ctx, base, ea, rs, ctx.xer_bc);
 }
 
-// ---------------------------------------------------------------- estimates (exact Gekko tables, from Dolphin)
-struct BaseAndDec { int m_base; int m_dec; };
-static const BaseAndDec frsqrte_expected[32] = {
-    {0x1a7e800, -0x568}, {0x17cb800, -0x4f3}, {0x1552800, -0x48d}, {0x130c000, -0x435},
-    {0x10f2000, -0x3e7}, {0x0eff000, -0x3a2}, {0x0d2e000, -0x365}, {0x0b7c000, -0x32e},
-    {0x09e5000, -0x2fc}, {0x0867000, -0x2d0}, {0x06ff000, -0x2a8}, {0x05ab800, -0x283},
-    {0x046a000, -0x261}, {0x0339800, -0x243}, {0x0218800, -0x226}, {0x0105800, -0x20b},
-    {0x3ffa000, -0x7a4}, {0x3c29000, -0x700}, {0x38aa000, -0x670}, {0x3572000, -0x5f2},
-    {0x3279000, -0x584}, {0x2fb7000, -0x524}, {0x2d26000, -0x4cc}, {0x2ac0000, -0x47e},
-    {0x2881000, -0x43a}, {0x2665000, -0x3fa}, {0x2468000, -0x3c2}, {0x2287000, -0x38e},
-    {0x20c1000, -0x35e}, {0x1f12000, -0x332}, {0x1d79000, -0x30a}, {0x1bf4000, -0x2e6},
-};
-static const BaseAndDec fres_expected[32] = {
-    {0x7ff800, 0x3e1}, {0x783800, 0x3a7}, {0x70ea00, 0x371}, {0x6a0800, 0x340}, {0x638800, 0x313},
-    {0x5d6200, 0x2ea}, {0x579000, 0x2c4}, {0x520800, 0x2a0}, {0x4cc800, 0x27f}, {0x47ca00, 0x261},
-    {0x430800, 0x245}, {0x3e8000, 0x22a}, {0x3a2c00, 0x212}, {0x360800, 0x1fb}, {0x321400, 0x1e5},
-    {0x2e4a00, 0x1d1}, {0x2aa800, 0x1be}, {0x272c00, 0x1ac}, {0x23d600, 0x19b}, {0x209e00, 0x18b},
-    {0x1d8800, 0x17c}, {0x1a9000, 0x16e}, {0x17ae00, 0x15b}, {0x14f800, 0x15b}, {0x124400, 0x143},
-    {0x0fbe00, 0x143}, {0x0d3800, 0x12d}, {0x0ade00, 0x12d}, {0x088400, 0x11a}, {0x065000, 0x11a},
-    {0x041c00, 0x108}, {0x020c00, 0x106},
-};
+// The reciprocal estimates recompiled code calls (fres, frsqrte, ps_res, ps_rsqrte): Dolphin's,
+// from the ported Common/FloatUtils (interp/FloatUtils.cpp), as the interpreter computes them
 
-static double MakeQuiet(double d)
+extern "C" double ppc_frsqrte(double v)
 {
-    uint64_t i = std::bit_cast<uint64_t>(d) | (1ull << 51);
-    return std::bit_cast<double>(i);
+    return Common::ApproximateReciprocalSquareRoot(v);
 }
 
-extern "C" double ppc_frsqrte(double val)
+extern "C" double ppc_fres(double v)
 {
-    int64_t integral = std::bit_cast<int64_t>(val);
-    int64_t mantissa = integral & ((1LL << 52) - 1);
-    const int64_t sign = integral & (1ULL << 63);
-    int64_t exponent = integral & (0x7FFLL << 52);
-    if (mantissa == 0 && exponent == 0)
-        return sign ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
-    if (exponent == (0x7FFLL << 52))
-    {
-        if (mantissa == 0)
-            return sign ? std::numeric_limits<double>::quiet_NaN() : 0.0;
-        return MakeQuiet(val);
-    }
-    if (sign)
-        return std::numeric_limits<double>::quiet_NaN();
-    if (!exponent)
-    {
-        do
-        {
-            exponent -= 1LL << 52;
-            mantissa <<= 1;
-        } while (!(mantissa & (1LL << 52)));
-        mantissa &= (1LL << 52) - 1;
-        exponent += 1LL << 52;
-    }
-    const int64_t exponent_lsb = exponent & (1LL << 52);
-    exponent = ((0x3FFLL << 52) - ((exponent - (0x3FELL << 52)) / 2)) & (0x7FFLL << 52);
-    integral = sign | exponent;
-    const int i = (int)((exponent_lsb | mantissa) >> 37);
-    const auto& entry = frsqrte_expected[i / 2048];
-    integral |= (int64_t)(entry.m_base + entry.m_dec * (i % 2048)) << 26;
-    return std::bit_cast<double>(integral);
-}
-
-extern "C" double ppc_fres(double val)
-{
-    int64_t integral = std::bit_cast<int64_t>(val);
-    const int64_t mantissa = integral & ((1LL << 52) - 1);
-    const int64_t sign = integral & (1ULL << 63);
-    int64_t exponent = integral & (0x7FFLL << 52);
-    if (mantissa == 0 && exponent == 0)
-        return std::copysign(std::numeric_limits<double>::infinity(), val);
-    if (exponent == (0x7FFLL << 52))
-    {
-        if (mantissa == 0)
-            return std::copysign(0.0, val);
-        return MakeQuiet(val);
-    }
-    if (exponent < (895LL << 52))
-        return std::copysign((double)std::numeric_limits<float>::max(), val);
-    if (exponent >= (1149LL << 52))
-        return std::copysign(0.0, val);
-    exponent = (0x7FDLL << 52) - exponent;
-    const int i = (int)(mantissa >> 37);
-    const auto& entry = fres_expected[i / 1024];
-    integral = sign | exponent;
-    integral |= (int64_t)(entry.m_base - (entry.m_dec * (i % 1024) + 1) / 2) << 29;
-    return std::bit_cast<double>(integral);
+    return Common::ApproximateReciprocal(v);
 }
