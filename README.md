@@ -117,7 +117,7 @@ came from (`save_backups/memcard_USA_Card A/<date>/` holds what `nand/memcard/US
 held).
 
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
-   wherever it is, nothing needs copying (to add another game later: **Install from disc
+   wherever it is, nothing needs copying (to add another game later: **Install from a disc
    image...**):
    * GameCube and Wii: ISO, RVZ, WIA, WBFS, CISO or GCZ. Wii discs are encrypted: Wii games
      need the Wii common key to decrypt them: the first time you install one, the launcher asks
@@ -247,7 +247,7 @@ Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in
 
 The launcher opens on every start with the tabs **Play** (game data status, install and
 file checks), **Settings** and, for GameCube and Wii games, **Mods**. Each start checks that every installed file is
-there with the right size; "Check all game files" compares the hash of every file
+there with the right size; "Verify game files" compares the hash of every file
 (`recomparch_install --verify <folder>` does the same from the command line). It asks for a
 disc image only when nothing is installed or the files are damaged.
 
@@ -274,7 +274,7 @@ internal resolution and rumble; it passes them to the game's program on every st
 * `texture_pack`, `texture_pack_dir`: Dolphin-format HD texture packs (PNG and DDS) in
   `textures/<game ID>/` next to the exe, `game/textures/`, or Dolphin's `Load/Textures`.
   `--dump-textures` writes the game's textures under Dolphin's names.
-* `gpu_thread`, `async_shaders`: graphics on a second core, background shader compiles.
+* `gpu_thread` ("GPU on its own thread" in the settings), `async_shaders`: graphics on a second core, background shader compiles.
 * `language`, `pause_on_focus_loss`, `rumble`, `remote_speaker`, `emulation_speed`,
   `fast_forward_speed`.
 * `recompiled_sound` (on): the game's own sound program (the DSP microcode), recompiled with

@@ -755,7 +755,7 @@ uses the `windows-clang` preset's clang-cl.
 
 1. Get the SDK: the release zip from the ReXGlue releases page (win-amd64), unpacked; or its
    source (`REXSDK_DIR`). Version 0.12.0 is the one this was set up with.
-2. Install the game from the launcher (Install from disc image..., or Install another game...)
+2. Install the game from the launcher (Install from a disc image..., or Install a game... in the hub)
    or with `out/recomparch_install <image> game/<release id>`. Either takes an ISO of the
    disc (a full dump or an XISO) or the `default.xex` of an already extracted game folder,
    reads the title ID from `default.xex` and finds the recipe's release with that
