@@ -1,74 +1,112 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "../../kernel/memory.h"
 #include "../../log.h"
-
 #include <cerrno>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <cstring>
+
+// Guest memory: a 4 GiB reservation in which shared-memory files are mapped several times, so
+// the cached, uncached and physical windows of the console all see the same bytes.
 
 uint8_t* g_base = nullptr;
 
-// Reserve 4 GiB of address space and map the guest RAM into it from memory files, so
-// that the cached/uncached/physical mirrors alias the same pages.
+namespace
+{
+// An anonymous memory file of `size` bytes, or -1 (with an error logged).
+int MakeMemFile(const char* label, size_t size)
+{
+    int fd = memfd_create(label, MFD_CLOEXEC);
+    if (fd < 0)
+    {
+        LOG_ERROR("guest memory: could not create the memory file {}: {}", label, strerror(errno));
+        return -1;
+    }
+    if (ftruncate(fd, (off_t)size) != 0)
+    {
+        LOG_ERROR("guest memory: could not size the memory file {} to {:#x} bytes: {}", label, size,
+                  strerror(errno));
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// Maps `size` bytes of `fd` (from offset 0) exactly at base + addr; false (logged) if it lands elsewhere.
+bool MapView(uint8_t* base, uint32_t addr, int fd, size_t size)
+{
+    void* want = base + addr;
+    void* got = mmap(want, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+    if (got != want)
+    {
+        LOG_ERROR("guest memory: mapping a view at guest address {:#010x} failed: {}", addr, strerror(errno));
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
 bool Memory_Init()
 {
-    const uint64_t total = 0x100000000ull;
-    void* res = mmap(nullptr, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    // 1. Reserve the whole 32-bit guest address space; nothing in it is usable yet.
+    void* res = mmap(nullptr, 0x100000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (res == MAP_FAILED)
     {
-        LOG_ERROR("failed to reserve guest address space ({})", strerror(errno));
+        LOG_ERROR("Could not reserve the 4 GiB of address space for guest memory: {}", strerror(errno));
         return false;
     }
     uint8_t* base = (uint8_t*)res;
 
-    auto makeFile = [](const char* name, size_t size) {
-        int fd = memfd_create(name, MFD_CLOEXEC);
-        if (fd >= 0 && ftruncate(fd, (off_t)size) != 0)
-        {
-            close(fd);
-            fd = -1;
-        }
-        return fd;
+    // 2. The backing memory: MEM1, MEM2, the locked cache and the fake virtual memory.
+    int mem1 = MakeMemFile("guest-mem1", MEM1_MAP_SIZE);
+    int mem2 = MakeMemFile("guest-mem2", MEM2_SIZE);
+    int lc = MakeMemFile("guest-locked-cache", 0x10000);
+    int vmem = MakeMemFile("guest-fake-vmem", FAKE_VMEM_SIZE);
+    // Closes whatever was opened (the mappings keep their memory alive).
+    auto closeAll = [&] {
+        for (int fd : {mem1, mem2, lc, vmem})
+            if (fd >= 0) close(fd);
     };
-    int mem1 = makeFile("recomp-mem1", MEM1_MAP_SIZE);
-    int mem2 = makeFile("recomp-mem2", MEM2_SIZE);
-    int lc = makeFile("recomp-lockedcache", 0x10000);
-    int vmem = makeFile("recomp-fakevmem", FAKE_VMEM_SIZE);
     if (mem1 < 0 || mem2 < 0 || lc < 0 || vmem < 0)
     {
-        LOG_ERROR("cannot create guest memory ({})", strerror(errno));
+        closeAll();
         return false;
     }
-    struct Region { uint32_t addr; uint32_t size; int fd; };
-    Region regions[] = {
-        { FAKE_VMEM_ADDR, FAKE_VMEM_SIZE, vmem },   // games that page with the MMU (memory.h)
-        { 0x00000000, MEM1_MAP_SIZE, mem1 },   // physical (translation off) aliases
-        { 0x10000000, MEM2_SIZE, mem2 },
-        { 0x80000000, MEM1_MAP_SIZE, mem1 },
-        { 0x90000000, MEM2_SIZE, mem2 },
-        { 0xC0000000, MEM1_MAP_SIZE, mem1 },
-        { 0xD0000000, MEM2_SIZE, mem2 },
-        { LOCKED_CACHE_ADDR, 0x10000, lc },
-        // MEM1's copies above its first 32 MiB (memory.h MEM1_MIRRORS)
-        { 0x02000000, MEM1_MAP_SIZE, mem1 }, { 0x04000000, MEM1_MAP_SIZE, mem1 }, { 0x06000000, MEM1_MAP_SIZE, mem1 },
-        { 0x82000000, MEM1_MAP_SIZE, mem1 }, { 0x84000000, MEM1_MAP_SIZE, mem1 }, { 0x86000000, MEM1_MAP_SIZE, mem1 },
-        { 0xC2000000, MEM1_MAP_SIZE, mem1 }, { 0xC4000000, MEM1_MAP_SIZE, mem1 }, { 0xC6000000, MEM1_MAP_SIZE, mem1 },
+
+    // 3. Views, in this order: fake vmem, the main windows of MEM1/MEM2, the locked cache,
+    //    then MEM1's mirrors above its 32 MiB.
+    struct View { uint32_t addr; int fd; size_t size; };
+    const View views[] = {
+        {FAKE_VMEM_ADDR, vmem, FAKE_VMEM_SIZE},
+        {0x00000000, mem1, MEM1_MAP_SIZE},
+        {0x10000000, mem2, MEM2_SIZE},
+        {0x80000000, mem1, MEM1_MAP_SIZE},
+        {0x90000000, mem2, MEM2_SIZE},
+        {0xC0000000, mem1, MEM1_MAP_SIZE},
+        {0xD0000000, mem2, MEM2_SIZE},
+        {LOCKED_CACHE_ADDR, lc, 0x10000},
+        {0x02000000, mem1, MEM1_MAP_SIZE},
+        {0x04000000, mem1, MEM1_MAP_SIZE},
+        {0x06000000, mem1, MEM1_MAP_SIZE},
+        {0x82000000, mem1, MEM1_MAP_SIZE},
+        {0x84000000, mem1, MEM1_MAP_SIZE},
+        {0x86000000, mem1, MEM1_MAP_SIZE},
+        {0xC2000000, mem1, MEM1_MAP_SIZE},
+        {0xC4000000, mem1, MEM1_MAP_SIZE},
+        {0xC6000000, mem1, MEM1_MAP_SIZE},
     };
-    for (auto& r : regions)
+    for (const View& v : views)
     {
-        void* v = mmap(base + r.addr, r.size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, r.fd, 0);
-        if (v != base + r.addr)
+        if (!MapView(base, v.addr, v.fd, v.size))
         {
-            LOG_ERROR("map view failed at {:08x} ({})", r.addr, strerror(errno));
+            closeAll();
             return false;
         }
     }
-    // the mappings keep the memory alive
-    close(mem1);
-    close(mem2);
-    close(lc);
-    close(vmem);
+
+    // 4. The descriptors are no longer needed.
+    closeAll();
     g_base = base;
-    LOG_INFO("guest memory at {}", (void*)base);
+    LOG_INFO("guest memory: address space reserved at {}", (void*)base);
     return true;
 }

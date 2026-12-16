@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// HTTPS through the system's libcurl (every desktop distribution and SteamOS have it), loaded
-// with dlopen when the mod browser first needs it: the build needs no curl headers, and the
-// game runs without it (the mod browser then reports that it cannot use the network). The few
-// libcurl names used are declared here; their values are part of libcurl's stable ABI.
-#include "../http.h"
+// HTTPS on Linux through the system's libcurl, opened with dlopen the first time it is needed:
+// the program starts and runs without it (only the network features are then unavailable),
+// and no curl headers are needed to build it. Only https addresses are allowed.
 #include "app_info.h"
 #include "../../log.h"
 #include "../../version.h"
@@ -12,196 +10,239 @@
 #include <strings.h>
 
 #include <algorithm>
-#include <format>
-#include <functional>
+#include <cstdarg>
+#include <cstdint>
+#include <cstring>
 #include <mutex>
-#include <type_traits>
+#include <string>
+#include <vector>
+
+#include "../http.h"
 
 namespace
 {
-using CURL = void;
-using CurlCode = int;
-using CurlOffT = long long;
-using WriteFn = size_t (*)(char*, size_t, size_t, void*);
-using XferFn = int (*)(void*, CurlOffT, CurlOffT, CurlOffT, CurlOffT);
+// The parts of libcurl's ABI used here (values from curl.h; they never change).
+typedef void CURL;            // an easy handle (opaque)
+struct curl_slist;            // a list of header lines (opaque)
+typedef int64_t curl_off_t;   // 64-bit sizes
 
-constexpr int kOptWriteData = 10001, kOptUrl = 10002, kOptErrorBuffer = 10010, kOptWriteFunction = 20011,
+// curl_easy_setopt option numbers: long options below 10000, pointers from 10000, function
+// pointers from 20000, curl_off_t from 30000.
+enum : int
+{  // CLEANROOM_BRACE(B3l.http.cpp.2)
+              kOptUrl = 10002, kOptWriteFunction = 20011, kOptWriteData = 10001, kOptErrorBuffer = 10010,
               kOptUserAgent = 10018, kOptLowSpeedLimit = 19, kOptLowSpeedTime = 20, kOptNoProgress = 43,
-              kOptFollowLocation = 52, kOptMaxRedirs = 68, kOptConnectTimeout = 78, kOptNoSignal = 99,
-              kOptXferInfoData = 10057, kOptXferInfoFunction = 20219, kOptSslVerifyPeer = 64, kOptSslVerifyHost = 81,
-              kOptProtocols = 181, kOptRedirProtocols = 182, kOptMaxFileSizeLarge = 30117,
-              kOptProtocolsStr = 10318, kOptRedirProtocolsStr = 10319,
+              kOptFollowLocation = 52, kOptMaxRedirs = 68, kOptConnectTimeout = 78, kOptTimeout = 13,
+              kOptNoSignal = 99, kOptXferInfoFunction = 20219, kOptXferInfoData = 10057,
+              kOptSslVerifyPeer = 64, kOptSslVerifyHost = 81, kOptProtocols = 181, kOptRedirProtocols = 182,
+              kOptProtocolsStr = 10318, kOptRedirProtocolsStr = 10319, kOptMaxFileSizeLarge = 30117,
+              kOptRange = 10007,
               // for Http_Post: a POST with this body and these header lines
               kOptPost = 47, kOptPostFields = 10015, kOptPostFieldSizeLarge = 30120, kOptHttpHeader = 10023,
-              kOptTimeout = 13, kOptRange = 10007;
-constexpr long kProtoHttps = 1 << 1;
-constexpr int kInfoResponseCode = 0x200000 + 2;
-constexpr long kGlobalDefault = 3;
-constexpr CurlCode kWriteError = 23, kAbortedByCallback = 42, kFileSizeExceeded = 63;
-constexpr size_t kErrorSize = 256;
+};
+constexpr long kProtoHttps = 2;                  // CURLPROTO_HTTPS (bit mask)
+constexpr int kInfoResponseCode = 0x200002;      // CURLINFO_RESPONSE_CODE (a long)
+constexpr long kGlobalDefault = 3;               // CURL_GLOBAL_DEFAULT
+constexpr int kErrWriteError = 23;               // CURLE_WRITE_ERROR
+constexpr int kErrAbortedByCallback = 42;        // CURLE_ABORTED_BY_CALLBACK
+constexpr int kErrFileSizeExceeded = 63;         // CURLE_FILESIZE_EXCEEDED
+constexpr size_t kErrorBufferSize = 256;         // CURL_ERROR_SIZE
 
-struct Curl
+// The libcurl functions, resolved from the library (all null when it could not be loaded).
+struct CurlApi
 {
-    CurlCode (*global_init)(long);
-    CURL* (*easy_init)();
-    CurlCode (*easy_setopt)(CURL*, int, ...);
-    CurlCode (*easy_perform)(CURL*);
-    CurlCode (*easy_getinfo)(CURL*, int, ...);
-    void (*easy_cleanup)(CURL*);
-    const char* (*easy_strerror)(CurlCode);
-    // header lists (Http_Post): a curl_slist is a plain linked list libcurl allocates
-    void* (*slist_append)(void*, const char*);
-    void (*slist_free_all)(void*);
+    int (*globalInit)(long flags) = nullptr;
+    CURL* (*easyInit)() = nullptr;
+    int (*easySetopt)(CURL*, int option, ...) = nullptr;
+    int (*easyPerform)(CURL*) = nullptr;
+    int (*easyGetinfo)(CURL*, int info, ...) = nullptr;
+    void (*easyCleanup)(CURL*) = nullptr;
+    const char* (*easyStrerror)(int code) = nullptr;
+    curl_slist* (*slistAppend)(curl_slist*, const char*) = nullptr;
+    void (*slistFreeAll)(curl_slist*) = nullptr;
 };
 
-const Curl* Load()
+// Loads libcurl once (thread-safe); null if it is missing or unusable.
+const CurlApi* Curl()
 {
-    static Curl c;
-    static bool ok = false;
+    static CurlApi api;
+    static const CurlApi* result = nullptr;
     static std::once_flag once;
     std::call_once(once, [] {
-        void* lib = nullptr;
-        for (const char* name : { "libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so" })
-            if ((lib = dlopen(name, RTLD_NOW | RTLD_LOCAL))) break;
-        if (!lib)
+        void* h = nullptr;
+        for (const char* name : {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl.so"})
+            if ((h = dlopen(name, RTLD_NOW | RTLD_LOCAL))) break;
+        if (!h)
         {
-            LOG_WARN("http: libcurl not found ({})", dlerror());
+            const char* why = dlerror();
+            LOG_WARN("libcurl was not found ({}); downloads and online features are off", why ? why : "?");
             return;
         }
-        auto sym = [&](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(lib, name));
-            return fn != nullptr;
-        };
-        ok = sym(c.global_init, "curl_global_init") && sym(c.easy_init, "curl_easy_init") &&
-             sym(c.easy_setopt, "curl_easy_setopt") && sym(c.easy_perform, "curl_easy_perform") &&
-             sym(c.easy_getinfo, "curl_easy_getinfo") && sym(c.easy_cleanup, "curl_easy_cleanup") &&
-             sym(c.easy_strerror, "curl_easy_strerror") && sym(c.slist_append, "curl_slist_append") &&
-             sym(c.slist_free_all, "curl_slist_free_all") && c.global_init(kGlobalDefault) == 0;
-        if (!ok) LOG_WARN("http: libcurl is unusable");
+        api.globalInit = (decltype(api.globalInit))dlsym(h, "curl_global_init");
+        api.easyInit = (decltype(api.easyInit))dlsym(h, "curl_easy_init");
+        api.easySetopt = (decltype(api.easySetopt))dlsym(h, "curl_easy_setopt");
+        api.easyPerform = (decltype(api.easyPerform))dlsym(h, "curl_easy_perform");
+        api.easyGetinfo = (decltype(api.easyGetinfo))dlsym(h, "curl_easy_getinfo");
+        api.easyCleanup = (decltype(api.easyCleanup))dlsym(h, "curl_easy_cleanup");
+        api.easyStrerror = (decltype(api.easyStrerror))dlsym(h, "curl_easy_strerror");
+        api.slistAppend = (decltype(api.slistAppend))dlsym(h, "curl_slist_append");
+        api.slistFreeAll = (decltype(api.slistFreeAll))dlsym(h, "curl_slist_free_all");
+        bool all = api.globalInit && api.easyInit && api.easySetopt && api.easyPerform && api.easyGetinfo &&
+                   api.easyCleanup && api.easyStrerror && api.slistAppend && api.slistFreeAll;
+        if (!all || api.globalInit(kGlobalDefault) != 0)
+        {
+            LOG_WARN("the libcurl on this system can't be used; downloads and online features are off");
+            return;
+        }
+        result = &api;
     });
-    return ok ? &c : nullptr;
+    return result;
 }
 
-struct Transfer
+// Settings every request shares: our User-Agent, https only, certificate checks, no signals
+// (we run on worker threads), a connect timeout and the error text buffer.
+void CommonSetup(const CurlApi& c, CURL* h, char* errorBuffer, bool redirectProtocols)
 {
-    const Curl* curl;
-    CURL* h;
+    static const std::string agent = std::string(AppInfo::kName) + "/" + g_version;
+    c.easySetopt(h, kOptUserAgent, agent.c_str());
+    // https only: the string options need libcurl 7.85 or newer, the bit masks are older.
+    bool strOk = c.easySetopt(h, kOptProtocolsStr, "https") == 0;
+    if (redirectProtocols) strOk = c.easySetopt(h, kOptRedirProtocolsStr, "https") == 0 && strOk;
+    if (!strOk)
+    {
+        c.easySetopt(h, kOptProtocols, kProtoHttps);
+        if (redirectProtocols) c.easySetopt(h, kOptRedirProtocols, kProtoHttps);
+    }
+    c.easySetopt(h, kOptSslVerifyPeer, 1L);   // (libcurl's defaults, set anyway)
+    c.easySetopt(h, kOptSslVerifyHost, 2L);
+    c.easySetopt(h, kOptNoSignal, 1L);
+    c.easySetopt(h, kOptConnectTimeout, 10L);
+    c.easySetopt(h, kOptErrorBuffer, errorBuffer);
+}
+
+// "https://host" of an address: everything up to the first '/' after the scheme.
+std::string HostOf(const std::string& url) { return url.substr(0, url.find('/', 8)); }
+
+// Why a transfer failed: libcurl's detailed text if it wrote one, else the code's own text.
+std::string Reason(const CurlApi& c, int rc, const char* errorBuffer)
+{
+    if (rc != kErrWriteError && rc != kErrAbortedByCallback && errorBuffer[0]) return errorBuffer;
+    return c.easyStrerror(rc);
+}
+
+// What Http_Fetch's callbacks share during one transfer.
+struct FetchState
+{
+    const CurlApi* curl;
+    CURL* handle;
     const std::function<bool(const uint8_t*, size_t)>* sink;
     HttpProgress* progress;
     uint64_t maxBytes;
+    long expected;            // 200, or 206 for a range
+    long status = 0;          // 0 until read
     uint64_t received = 0;
-    long status = 0;
-    bool sinkFailed = false;
     bool tooLarge = false;
-    long okStatus = 200;   // 206 for a part of the file
+    bool sinkFailed = false;
 };
 
-size_t OnData(char* p, size_t size, size_t n, void* user)
+// Body data for Http_Fetch: checks the status first, then hands the bytes to the sink.
+// Returning anything but the full size makes libcurl stop the transfer.
+size_t OnFetchData(char* p, size_t size, size_t n, void* user)
 {
-    auto& t = *(Transfer*)user;
-    if (!t.status) t.curl->easy_getinfo(t.h, kInfoResponseCode, &t.status);
-    if (t.status != t.okStatus) return 0;   // the body of an error page
-    if (t.progress && t.progress->cancel) return 0;
-    t.received += size * n;
-    if (t.received > t.maxBytes)
+    FetchState& st = *(FetchState*)user;
+    const size_t bytes = size * n;
+    if (st.status == 0) st.curl->easyGetinfo(st.handle, kInfoResponseCode, &st.status);
+    if (st.status != st.expected) return 0;   // an error page, not the file
+    if (st.progress && st.progress->cancel) return 0;
+    st.received += bytes;
+    if (st.received > st.maxBytes)
     {
-        t.tooLarge = true;
+        st.tooLarge = true;
         return 0;
     }
-    if (!(*t.sink)((const uint8_t*)p, size * n))
+    if (!(*st.sink)((const uint8_t*)p, bytes))
     {
-        t.sinkFailed = true;
+        st.sinkFailed = true;
         return 0;
     }
-    if (t.progress) t.progress->done += size * n;
-    return size * n;
+    if (st.progress) st.progress->done += bytes;
+    return bytes;
 }
 
-int OnProgress(void* user, CurlOffT total, CurlOffT, CurlOffT, CurlOffT)
-{
-    auto& t = *(Transfer*)user;
-    if (t.progress && total > 0 && t.okStatus == 200) t.progress->total = (uint64_t)total;
-    return t.progress && t.progress->cancel ? 1 : 0;
-}
-}   // namespace
+}  // CLEANROOM_BRACE(B3l.http.cpp.4)
 
-bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*, size_t)>& sink, std::string& error,
-                HttpProgress* progress, uint64_t maxBytes, const std::string& range)
+// libcurl's progress report for Http_Fetch: notes the total size and stops on cancel.
+static int OnFetchProgress(void* user, curl_off_t dlTotal, curl_off_t, curl_off_t, curl_off_t)
 {
-    const Curl* c = Load();
+    FetchState& st = *(FetchState*)user;
+    if (!st.progress) return 0;
+    // (for a range the caller keeps its own total)
+    if (dlTotal > 0 && st.expected == 200) st.progress->total = (uint64_t)dlTotal;
+    return st.progress->cancel ? 1 : 0;
+}
+
+bool Http_Fetch(const std::string& p0, const std::function<bool(const uint8_t*, size_t)>& p1, std::string& p2, HttpProgress* p3, uint64_t p4, const std::string& p5)
+{
+    const CurlApi* c = Curl();
     if (!c)
     {
-        error = "cannot use the network (libcurl is not installed)";
+        p2 = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
-    CURL* h = c->easy_init();
+    CURL* h = c->easyInit();
     if (!h)
     {
-        error = "cannot use the network (libcurl)";
+        p2 = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
-    Transfer t{ c, h, &sink, progress, maxBytes };
-    if (!range.empty())
+    char errorBuffer[kErrorBufferSize] = {};
+    FetchState st{c, h, &p1, p3, p4, p5.empty() ? 200L : 206L};
+    c->easySetopt(h, kOptUrl, p0.c_str());
+    CommonSetup(*c, h, errorBuffer, true);
+    if (!p5.empty()) c->easySetopt(h, kOptRange, p5.c_str());
+    // Refuses a too large file by its Content-Length before any of the body arrives.
+    c->easySetopt(h, kOptMaxFileSizeLarge, (curl_off_t)p4);
+    c->easySetopt(h, kOptFollowLocation, 1L);
+    c->easySetopt(h, kOptMaxRedirs, 10L);
+    // Gives up when not one byte arrived for 30 seconds.
+    c->easySetopt(h, kOptLowSpeedLimit, 1L);
+    c->easySetopt(h, kOptLowSpeedTime, 30L);
+    c->easySetopt(h, kOptWriteFunction, &OnFetchData);
+    c->easySetopt(h, kOptWriteData, &st);
+    c->easySetopt(h, kOptXferInfoFunction, &OnFetchProgress);
+    c->easySetopt(h, kOptXferInfoData, &st);
+    c->easySetopt(h, kOptNoProgress, 0L);
+    int rc = c->easyPerform(h);
+    if (st.status == 0) c->easyGetinfo(h, kInfoResponseCode, &st.status);
+    c->easyCleanup(h);
+
+    if (p3 && p3->cancel)
     {
-        // a part of the file only (the updater's changed files, from the release's zip)
-        c->easy_setopt(h, kOptRange, range.c_str());
-        t.okStatus = 206;
-    }
-    char message[kErrorSize] = {};
-    std::string agent = std::string(AppInfo::kName) + "/" + g_version;
-    c->easy_setopt(h, kOptUrl, url.c_str());
-    c->easy_setopt(h, kOptUserAgent, agent.c_str());
-    // https only, also for redirects (libcurl 7.85+ names the protocols; older ones take a mask)
-    if (c->easy_setopt(h, kOptProtocolsStr, "https") != 0 || c->easy_setopt(h, kOptRedirProtocolsStr, "https") != 0)
-    {
-        c->easy_setopt(h, kOptProtocols, kProtoHttps);
-        c->easy_setopt(h, kOptRedirProtocols, kProtoHttps);
-    }
-    c->easy_setopt(h, kOptSslVerifyPeer, 1L);   // libcurl's defaults, made explicit
-    c->easy_setopt(h, kOptSslVerifyHost, 2L);
-    c->easy_setopt(h, kOptMaxFileSizeLarge, (CurlOffT)maxBytes);   // by Content-Length, before the body
-    c->easy_setopt(h, kOptFollowLocation, 1L);
-    c->easy_setopt(h, kOptMaxRedirs, 10L);
-    c->easy_setopt(h, kOptNoSignal, 1L);   // worker threads
-    // the timeouts of the WinHTTP version: 10 s to connect, 30 s without data
-    c->easy_setopt(h, kOptConnectTimeout, 10L);
-    c->easy_setopt(h, kOptLowSpeedLimit, 1L);
-    c->easy_setopt(h, kOptLowSpeedTime, 30L);
-    c->easy_setopt(h, kOptErrorBuffer, message);
-    c->easy_setopt(h, kOptWriteFunction, (WriteFn)OnData);
-    c->easy_setopt(h, kOptWriteData, &t);
-    c->easy_setopt(h, kOptXferInfoFunction, (XferFn)OnProgress);
-    c->easy_setopt(h, kOptXferInfoData, &t);
-    c->easy_setopt(h, kOptNoProgress, 0L);
-    CurlCode rc = c->easy_perform(h);
-    if (!t.status) c->easy_getinfo(h, kInfoResponseCode, &t.status);
-    c->easy_cleanup(h);
-    if (progress && progress->cancel)
-    {
-        error = "canceled";
+        p2 = "cancelled";
         return false;
     }
-    if (t.tooLarge || rc == kFileSizeExceeded)
+    if (st.tooLarge || rc == kErrFileSizeExceeded)
     {
-        error = std::format("{} is larger than {} MB", url, maxBytes >> 20);
+        p2 = std::format("{} is bigger than the {} MB allowed", p0, p4 >> 20);
         return false;
     }
-    if (t.sinkFailed)
+    if (st.sinkFailed)
     {
-        error = "cannot write the download";
+        p2 = std::format("The download from {} could not be saved", p0);
         return false;
     }
-    if (t.status && t.status != t.okStatus)
+    if (st.status != 0 && st.status != st.expected)
     {
-        error = std::format("{} answered with status {}", url, t.status);
+        p2 = std::format("{} answered with HTTP status {}", p0, st.status);
         return false;
     }
     if (rc != 0)
     {
-        std::string why = message[0] ? message : c->easy_strerror(rc);
-        if (rc == kWriteError || rc == kAbortedByCallback) why = c->easy_strerror(rc);
-        if (t.status) error = std::format("download from {} interrupted ({})", url, why);
-        else error = std::format("cannot reach {} ({})", url.substr(0, url.find('/', 8)), why);
+        std::string why = Reason(*c, rc, errorBuffer);
+        if (st.status != 0)
+            p2 = std::format("The download from {} stopped before the end: {}", p0, why);
+        else
+            p2 = std::format("{} could not be reached: {}", HostOf(p0), why);
         return false;
     }
     return true;
@@ -213,56 +254,46 @@ namespace
 size_t Discard(char*, size_t size, size_t n, void*) { return size * n; }
 }   // namespace
 
-bool Http_Post(const std::string& url, const std::vector<std::string>& headers, const void* body, size_t size,
-               long& status, std::string& error)
+bool Http_Post(const std::string& p0, const std::vector<std::string>& p1, const void* p2, size_t p3, long& p4, std::string& p5)
 {
-    status = 0;
-    const Curl* c = Load();
+    p4 = 0;
+    const CurlApi* c = Curl();
     if (!c)
     {
-        error = "cannot use the network (libcurl is not installed)";
+        p5 = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
-    CURL* h = c->easy_init();
+    CURL* h = c->easyInit();
     if (!h)
     {
-        error = "cannot use the network (libcurl)";
+        p5 = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
-    void* list = nullptr;
-    for (const std::string& line : headers)
-        if (void* grown = c->slist_append(list, line.c_str())) list = grown;
-    char message[kErrorSize] = {};
-    std::string agent = std::string(AppInfo::kName) + "/" + g_version;
-    c->easy_setopt(h, kOptUrl, url.c_str());
-    c->easy_setopt(h, kOptUserAgent, agent.c_str());
-    // https only, as Http_Fetch; no redirects (a POST isn't repeated somewhere else)
-    if (c->easy_setopt(h, kOptProtocolsStr, "https") != 0) c->easy_setopt(h, kOptProtocols, kProtoHttps);
-    c->easy_setopt(h, kOptSslVerifyPeer, 1L);
-    c->easy_setopt(h, kOptSslVerifyHost, 2L);
-    c->easy_setopt(h, kOptNoSignal, 1L);
-    c->easy_setopt(h, kOptConnectTimeout, 10L);
-    c->easy_setopt(h, kOptTimeout, 60L);   // the whole send, a report with its log included
-    c->easy_setopt(h, kOptPost, 1L);
-    // POSTFIELDS doesn't copy: body stays valid until easy_perform returns
-    c->easy_setopt(h, kOptPostFieldSizeLarge, (CurlOffT)size);
-    c->easy_setopt(h, kOptPostFields, body);
-    if (list) c->easy_setopt(h, kOptHttpHeader, list);
-    c->easy_setopt(h, kOptErrorBuffer, message);
-    c->easy_setopt(h, kOptWriteFunction, (WriteFn)Discard);
-    CurlCode rc = c->easy_perform(h);
-    c->easy_getinfo(h, kInfoResponseCode, &status);
-    c->easy_cleanup(h);
-    if (list) c->slist_free_all(list);
+    // The header lines (one that can't be added is left out).
+    curl_slist* list = nullptr;
+    for (const std::string& line : p1)
+        if (curl_slist* l = c->slistAppend(list, line.c_str())) list = l;
+    char errorBuffer[kErrorBufferSize] = {};
+    c->easySetopt(h, kOptUrl, p0.c_str());
+    CommonSetup(*c, h, errorBuffer, false);   // (no redirects for a POST)
+    c->easySetopt(h, kOptTimeout, 60L);       // the whole send
+    c->easySetopt(h, kOptPost, 1L);
+    c->easySetopt(h, kOptPostFieldSizeLarge, (curl_off_t)p3);
+    c->easySetopt(h, kOptPostFields, p2);     // not copied: must live until perform returns
+    if (list) c->easySetopt(h, kOptHttpHeader, list);
+    c->easySetopt(h, kOptWriteFunction, &Discard);
+    int rc = c->easyPerform(h);
+    c->easyGetinfo(h, kInfoResponseCode, &p4);
+    c->easyCleanup(h);
+    if (list) c->slistFreeAll(list);
     if (rc != 0)
     {
-        error = std::format("cannot reach {} ({})", url.substr(0, url.find('/', 8)),
-                            message[0] ? message : c->easy_strerror(rc));
+        p5 = std::format("{} could not be reached: {}", HostOf(p0), Reason(*c, rc, errorBuffer));
         return false;
     }
-    if (status < 200 || status >= 300)
+    if (p4 < 200 || p4 > 299)
     {
-        error = std::format("{} answered with status {}", url.substr(0, url.find('/', 8)), status);
+        p5 = std::format("{} answered with HTTP status {}", HostOf(p0), p4);
         return false;
     }
     return true;
@@ -291,75 +322,69 @@ size_t OnCollect(char* p, size_t size, size_t n, void* user)
 }
 }   // namespace
 
-bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body,
-                  HttpAnswer& answer, std::string& error, size_t maxBytes)
+bool Http_Request(const std::string& p0, const std::vector<std::string>& p1, const std::string& p2, HttpAnswer& p3, std::string& p4, size_t p5)
 {
-    answer = {};
-    const Curl* c = Load();
+    p3 = HttpAnswer();
+    const CurlApi* c = Curl();
     if (!c)
     {
-        error = "cannot use the network (libcurl is not installed)";
+        p4 = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
-    CURL* h = c->easy_init();
+    CURL* h = c->easyInit();
     if (!h)
     {
-        error = "cannot use the network (libcurl)";
+        p4 = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
-    // the header lines, but a User-Agent among them goes through libcurl's own option
-    void* list = nullptr;
-    std::string agent = std::string(AppInfo::kName) + "/" + g_version;
-    for (const std::string& line : headers)
+    // Header lines go into the list, except a User-Agent, which replaces ours.
+    curl_slist* list = nullptr;
+    std::string agent;
+    for (const std::string& line : p1)
     {
-        if (strncasecmp(line.c_str(), "User-Agent:", 11) == 0)
-            agent = line.substr(std::min(line.size(), line.find_first_not_of(' ', 11)));
-        else if (void* grown = c->slist_append(list, line.c_str()))
-            list = grown;
+        static const char kAgent[] = "User-Agent:";
+        if (strncasecmp(line.c_str(), kAgent, sizeof(kAgent) - 1) == 0)
+        {
+            size_t at = line.find_first_not_of(' ', sizeof(kAgent) - 1);
+            agent = at == std::string::npos ? std::string() : line.substr(at);
+            continue;
+        }
+        if (curl_slist* l = c->slistAppend(list, line.c_str())) list = l;
     }
-    char message[kErrorSize] = {};
-    c->easy_setopt(h, kOptUrl, url.c_str());
-    c->easy_setopt(h, kOptUserAgent, agent.c_str());
-    // https only, as Http_Fetch; a GET follows redirects (to https), a POST doesn't
-    if (c->easy_setopt(h, kOptProtocolsStr, "https") != 0 || c->easy_setopt(h, kOptRedirProtocolsStr, "https") != 0)
+    char errorBuffer[kErrorBufferSize] = {};
+    Collect collect{&p3.body, p5};
+    c->easySetopt(h, kOptUrl, p0.c_str());
+    CommonSetup(*c, h, errorBuffer, true);
+    if (!agent.empty()) c->easySetopt(h, kOptUserAgent, agent.c_str());
+    c->easySetopt(h, kOptTimeout, 60L);
+    if (!p2.empty())
     {
-        c->easy_setopt(h, kOptProtocols, kProtoHttps);
-        c->easy_setopt(h, kOptRedirProtocols, kProtoHttps);
-    }
-    c->easy_setopt(h, kOptSslVerifyPeer, 1L);
-    c->easy_setopt(h, kOptSslVerifyHost, 2L);
-    c->easy_setopt(h, kOptNoSignal, 1L);
-    c->easy_setopt(h, kOptConnectTimeout, 10L);
-    c->easy_setopt(h, kOptTimeout, 60L);
-    if (!body.empty())
-    {
-        c->easy_setopt(h, kOptPost, 1L);
-        c->easy_setopt(h, kOptPostFieldSizeLarge, (CurlOffT)body.size());
-        c->easy_setopt(h, kOptPostFields, body.data());
+        // A POST of the body (its size given, so it may contain zero bytes).
+        c->easySetopt(h, kOptPost, 1L);
+        c->easySetopt(h, kOptPostFieldSizeLarge, (curl_off_t)p2.size());
+        c->easySetopt(h, kOptPostFields, p2.data());
     }
     else
     {
-        c->easy_setopt(h, kOptFollowLocation, 1L);
-        c->easy_setopt(h, kOptMaxRedirs, 10L);
+        // A GET, following redirects.
+        c->easySetopt(h, kOptFollowLocation, 1L);
+        c->easySetopt(h, kOptMaxRedirs, 10L);
     }
-    if (list) c->easy_setopt(h, kOptHttpHeader, list);
-    Collect col{ &answer.body, maxBytes };
-    c->easy_setopt(h, kOptErrorBuffer, message);
-    c->easy_setopt(h, kOptWriteFunction, (WriteFn)OnCollect);
-    c->easy_setopt(h, kOptWriteData, &col);
-    CurlCode rc = c->easy_perform(h);
-    c->easy_getinfo(h, kInfoResponseCode, &answer.status);
-    c->easy_cleanup(h);
-    if (list) c->slist_free_all(list);
-    if (col.tooLarge)
+    if (list) c->easySetopt(h, kOptHttpHeader, list);
+    c->easySetopt(h, kOptWriteFunction, &OnCollect);
+    c->easySetopt(h, kOptWriteData, &collect);
+    int rc = c->easyPerform(h);
+    c->easyGetinfo(h, kInfoResponseCode, &p3.status);
+    c->easyCleanup(h);
+    if (list) c->slistFreeAll(list);
+    if (collect.tooLarge)
     {
-        error = std::format("the answer from {} is larger than {} KB", url.substr(0, url.find('/', 8)), maxBytes >> 10);
+        p4 = std::format("The answer from {} is bigger than {} KB", HostOf(p0), p5 >> 10);
         return false;
     }
     if (rc != 0)
     {
-        error = std::format("cannot reach {} ({})", url.substr(0, url.find('/', 8)),
-                            message[0] ? message : c->easy_strerror(rc));
+        p4 = std::format("{} could not be reached: {}", HostOf(p0), Reason(*c, rc, errorBuffer));
         return false;
     }
     return true;

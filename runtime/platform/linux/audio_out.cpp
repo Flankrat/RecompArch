@@ -1,40 +1,51 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Audio output through SDL3 audio streams (PipeWire, PulseAudio or ALSA). Same batching
-// and latency limits as the XAudio2 version: 10 ms batches, a 30 ms cushion after
-// running dry, batches dropped beyond 80 ms of queued audio.
+// Sound output on Linux through SDL3. Every sound source gets its own SDL audio stream: the
+// DSP, streamed disc audio, each Wii Remote's speaker, linked GBAs on GameCube ports and the
+// Skylanders portal. All of these streams are bound to one playback device, and SDL mixes
+// them. Data is handed over in 10 ms batches (20 ms for the remote speakers). Once a source
+// has run dry it first collects 30 ms of data before playing again, and a batch is dropped
+// when its stream already has too much queued.
 #include "../../audio/audio_out.h"
 #include "../../log.h"
-
-#include <SDL3/SDL.h>
+#include "sdl.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 
-static SDL_AudioDeviceID s_device = 0;
-static SDL_AudioStream* s_stream = nullptr;
-static uint32_t s_rate = 0;
-static std::vector<int16_t> s_staging;
-static constexpr uint32_t BATCH_FRAMES_PER_SEC_DIV = 100;   // 10 ms batches
 float g_audioVolume = 1.0f;
-int g_audioPeak = 0;                           // max |sample| since last status line
-int g_audioUnderruns = 0, g_audioDrops = 0;   // since last status line
-uint64_t g_audioFrames = 0;                    // stereo frames produced (total)
-int g_audioRepeats = 0;                        // AI blocks identical to the previous one
-FILE* g_audioDump = nullptr;   // --dump-audio: raw interleaved s16 stereo (host order)
-bool g_audioMute = false;      // --mute (test runs)
+// The Wii Remote speaker's sound is played through the same output as the TV sound. On the
+// console it comes from the small speaker in the remote and is much quieter than the TV, so at
+// full gain it would stand out too loudly; it is scaled to 0.6 of the main volume instead.
+float g_speakerVolume = 0.6f;
+// Counters for the status line.
+int g_audioPeak = 0;
+int g_audioUnderruns = 0;
+int g_audioDrops = 0;
+int g_audioRepeats = 0;
+uint64_t g_audioFrames = 0;     // stereo frames the DSP produced, in total
+FILE* g_audioDump = nullptr;    // --dump-audio
+bool g_audioMute = false;       // --mute
 
+// The playback device every stream is bound to (0: no audio).
+static SDL_AudioDeviceID s_device = 0;
+
+// A signed 16-bit stream with `channels` channels at `rate`, bound to the device; null on failure.
 static SDL_AudioStream* MakeStream(int channels, int rate)
 {
-    SDL_AudioSpec spec{ SDL_AUDIO_S16, channels, rate };
+    SDL_AudioSpec spec{};
+    spec.format = SDL_AUDIO_S16;
+    spec.channels = channels;
+    spec.freq = rate;
     SDL_AudioStream* st = SDL_CreateAudioStream(&spec, nullptr);
     if (!st || !SDL_BindAudioStream(s_device, st))
     {
-        LOG_ERROR("SDL audio: cannot create a stream ({})", SDL_GetError());
+        LOG_ERROR("audio: could not set up a {}-channel stream at {} Hz: {}", channels, rate, SDL_GetError());
         if (st) SDL_DestroyAudioStream(st);
         return nullptr;
     }
-    if (g_audioMute) SDL_SetAudioStreamGain(st, 0.0f);
+    if (g_audioMute) SDL_SetAudioStreamGain(st, 0.0f);   // --mute: silent, but everything else runs
     return st;
 }
 
@@ -42,155 +53,188 @@ void AudioOut_Init()
 {
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
     {
-        LOG_ERROR("SDL audio init failed ({}); audio disabled", SDL_GetError());
+        LOG_ERROR("audio: SDL's audio could not start ({}); playing without sound", SDL_GetError());
         return;
     }
     s_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
     if (!s_device)
     {
-        LOG_ERROR("SDL audio: no output device ({}); audio disabled", SDL_GetError());
+        LOG_ERROR("audio: no playback device could be opened ({}); playing without sound", SDL_GetError());
         return;
     }
-    LOG_INFO("SDL audio initialised ({}){}", SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?", g_audioMute ? " (muted)" : "");
+    const char* driver = SDL_GetCurrentAudioDriver();
+    // driver can be null if SDL cannot name it; log a stand-in then
+    LOG_INFO("audio: playing through SDL, audio driver: {}{}", driver ? driver : "(not reported)",
+             g_audioMute ? "; every stream is silenced by --mute" : "");
 }
 
-// queued audio of a stream in batches of `batchBytes`
-static int Batches(SDL_AudioStream* st, uint32_t batchBytes) { return SDL_GetAudioStreamQueued(st) / (int)batchBytes; }
+// How many whole batches of `batchBytes` the stream still has waiting to play.
+static int Batches(SDL_AudioStream* st, uint32_t batchBytes)
+{
+    int queued = SDL_GetAudioStreamQueued(st);
+    if (queued <= 0 || batchBytes == 0) return 0;
+    return queued / (int)batchBytes;
+}
+
+// ---------------------------------------------------------------- the DSP's output
+static SDL_AudioStream* s_dspStream = nullptr;
+static uint32_t s_dspRate = 0;
+static std::vector<int16_t> s_dspStaging;   // interleaved left, right
 
 void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 {
     if (!s_device) return;
-    if (!s_stream || s_rate != sampleRate)
+    // A new stream when there is none yet or the sample rate changed.
+    if (!s_dspStream || s_dspRate != sampleRate)
     {
-        if (s_stream) SDL_DestroyAudioStream(s_stream);
-        s_stream = MakeStream(2, (int)sampleRate);
-        s_rate = sampleRate;
+        if (s_dspStream) SDL_DestroyAudioStream(s_dspStream);
+        s_dspStream = MakeStream(2, (int)sampleRate);
+        s_dspRate = sampleRate;
     }
-    if (!s_stream) return;
+    if (!s_dspStream) return;
     uint32_t frames = bytes / 4;
     g_audioFrames += frames;
-    // DMA data is big-endian, right channel first
     for (uint32_t i = 0; i < frames; i++)
     {
-        int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
-        int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
+        // Each frame: big-endian 16-bit, the right channel first, then the left.
+        const uint8_t* f = data + i * 4;
+        int16_t r = (int16_t)((f[0] << 8) | f[1]);
+        int16_t l = (int16_t)((f[2] << 8) | f[3]);
         g_audioPeak = std::max(g_audioPeak, std::max(std::abs((int)l), std::abs((int)r)));
-        s_staging.push_back((int16_t)(l * g_audioVolume));
-        s_staging.push_back((int16_t)(r * g_audioVolume));
-        if (g_audioDump) { int16_t lr[2] = { l, r }; fwrite(lr, 2, 2, g_audioDump); }
+        s_dspStaging.push_back((int16_t)(l * g_audioVolume));
+        s_dspStaging.push_back((int16_t)(r * g_audioVolume));
+        if (g_audioDump)
+        {
+            // --dump-audio: the unscaled samples, left then right, host order
+            int16_t pair[2] = {l, r};
+            fwrite(pair, sizeof(pair), 1, g_audioDump);
+        }
     }
-    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
-    if (s_staging.size() / 2 < batch) return;
-
-    int queued = Batches(s_stream, batch * 4);
+    const uint32_t batch = sampleRate / 100;   // 10 ms of frames
+    if (s_dspStaging.size() / 2 < batch) return;
+    int queued = Batches(s_dspStream, batch * 4);
     if (queued == 0)
     {
-        // ran dry: rebuild a 30 ms cushion before resuming so jitter is absorbed
-        if (s_staging.size() / 2 < batch * 3) return;
+        // Ran dry: wait until a 30 ms cushion is staged, then count the underrun and go on.
+        if (s_dspStaging.size() / 2 < batch * 3) return;
         g_audioUnderruns++;
     }
-    if (queued > 8)
+    else if (queued > 8)
     {
+        // More than 80 ms waiting: drop this batch to keep the latency down.
         g_audioDrops++;
-        // too much latency: drop this batch
-        s_staging.clear();
+        s_dspStaging.clear();
         return;
     }
-    SDL_PutAudioStreamData(s_stream, s_staging.data(), (int)(s_staging.size() * sizeof(int16_t)));
-    s_staging.clear();
+    SDL_PutAudioStreamData(s_dspStream, s_dspStaging.data(), (int)(s_dspStaging.size() * sizeof(int16_t)));
+    s_dspStaging.clear();
 }
 
 // ---------------------------------------------------------------- disc-streamed audio (DTK)
-// A stream of its own on the same device (SDL mixes it with the DSP's), batched like the DSP's.
-static SDL_AudioStream* s_dtkStream = nullptr;
-static uint32_t s_dtkRate = 0;
-static std::vector<int16_t> s_dtkStaging;
+// Its own stereo stream with the DSP's batching rules; only the peak counter is touched.
+static SDL_AudioStream* s_discStream = nullptr;
+static uint32_t s_discRate = 0;
+static std::vector<int16_t> s_discStaging;   // interleaved left, right
 
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
     if (!s_device) return;
-    if (!s_dtkStream || s_dtkRate != sampleRate)
+    // Make the stream on first use, and again whenever the sample rate moves.
+    if (!s_discStream || s_discRate != sampleRate)
     {
-        if (s_dtkStream) SDL_DestroyAudioStream(s_dtkStream);
-        s_dtkStream = MakeStream(2, (int)sampleRate);
-        s_dtkRate = sampleRate;
+        if (s_discStream) SDL_DestroyAudioStream(s_discStream);
+        s_discStream = MakeStream(2, (int)sampleRate);
+        s_discRate = sampleRate;
     }
-    if (!s_dtkStream) return;
+    if (!s_discStream) return;
     for (uint32_t i = 0; i < frames * 2; i++)
     {
         g_audioPeak = std::max(g_audioPeak, std::abs((int)lr[i]));
-        s_dtkStaging.push_back((int16_t)(lr[i] * g_audioVolume));
+        s_discStaging.push_back((int16_t)(lr[i] * g_audioVolume));
     }
-    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
-    if (s_dtkStaging.size() / 2 < batch) return;
-    int queued = Batches(s_dtkStream, batch * 4);
-    if (queued == 0 && s_dtkStaging.size() / 2 < batch * 3) return;   // the cushion
+    const uint32_t batch = sampleRate / 100;   // frames in 10 ms
+    if (s_discStaging.size() / 2 < batch) return;
+    int queued = Batches(s_discStream, batch * 4);
+    // Nothing left to play: hold back until 30 ms are staged so playback resumes smoothly.
+    if (queued == 0 && s_discStaging.size() / 2 < batch * 3) return;
     if (queued > 8)
     {
-        s_dtkStaging.clear();   // too much latency: drop this batch
+        s_discStaging.clear();   // over 80 ms already waiting: throw the staged audio away
         return;
     }
-    SDL_PutAudioStreamData(s_dtkStream, s_dtkStaging.data(), (int)(s_dtkStaging.size() * sizeof(int16_t)));
-    s_dtkStaging.clear();
+    SDL_PutAudioStreamData(s_discStream, s_discStaging.data(), (int)(s_discStaging.size() * sizeof(int16_t)));
+    s_discStaging.clear();
 }
 
 // ---------------------------------------------------------------- Wii Remote speakers
-// The SDK configures the speaker for 4-bit ADPCM at 12 MHz / 2000 = 6000 Hz.
-static constexpr uint32_t SPEAKER_RATE = 6000;
-float g_speakerVolume = 0.6f;   // the remote speaker is quieter than the TV
-static SDL_AudioStream* s_spkStream[4];
-static std::vector<int16_t> s_spkStaging[4];
+// One mono stream per remote at the speaker's 6000 Hz, fed in 20 ms batches.
+static constexpr int kSpeakerRate = 6000;
+static constexpr uint32_t kSpeakerBatch = kSpeakerRate / 50;
+static SDL_AudioStream* s_speakerStream[4];
+static std::vector<int16_t> s_speakerStaging[4];
+static FILE* s_speakerDump = nullptr;   // speaker_dump.raw, with --dump-audio
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {
-    if (!s_device || chan < 0 || chan > 3) return;
-    if (!s_spkStream[chan] && !(s_spkStream[chan] = MakeStream(1, SPEAKER_RATE))) return;
+    if (chan < 0 || chan > 3 || !s_device) return;
+    if (!s_speakerStream[chan])
+    {
+        s_speakerStream[chan] = MakeStream(1, kSpeakerRate);
+        if (!s_speakerStream[chan]) return;
+    }
     if (g_audioDump)
     {
-        static FILE* f = fopen("speaker_dump.raw", "wb");
-        if (f) { fwrite(pcm, 2, samples, f); fflush(f); }
+        // --dump-audio: the speakers' raw samples go to a file of their own
+        if (!s_speakerDump) s_speakerDump = fopen("speaker_dump.raw", "wb");
+        if (s_speakerDump)
+        {
+            fwrite(pcm, sizeof(int16_t), samples, s_speakerDump);
+            fflush(s_speakerDump);
+        }
     }
-    auto& st = s_spkStaging[chan];
-    for (uint32_t i = 0; i < samples; i++) st.push_back((int16_t)(pcm[i] * g_speakerVolume * g_audioVolume));
-    uint32_t batch = SPEAKER_RATE / 50;   // 20 ms batches
-    if (st.size() < batch) return;
-    if (Batches(s_spkStream[chan], batch * 2) > 6)
+    std::vector<int16_t>& staging = s_speakerStaging[chan];
+    const float scale = g_speakerVolume * g_audioVolume;
+    for (uint32_t i = 0; i < samples; i++) staging.push_back((int16_t)(pcm[i] * scale));
+    if (staging.size() < kSpeakerBatch) return;
+    if (Batches(s_speakerStream[chan], kSpeakerBatch * 2) > 6)
     {
-        st.clear();
+        staging.clear();   // too far behind: drop
         return;
     }
-    SDL_PutAudioStreamData(s_spkStream[chan], st.data(), (int)(st.size() * sizeof(int16_t)));
-    st.clear();
+    SDL_PutAudioStreamData(s_speakerStream[chan], staging.data(), (int)(staging.size() * sizeof(int16_t)));
+    staging.clear();
 }
 
-// ---------------------------------------------------------------- integrated GBAs and the Skylanders portal
-// A stream of their own each (hw/gba_core.cpp), batched like the disc stream's.
-static SDL_AudioStream* s_gbaStream[5];
-static uint32_t s_gbaRate[5];
-static std::vector<int16_t> s_gbaStaging[5];
+// ---------------------------------------------------------------- GBAs and the portal
+// Slots 0-3 carry the integrated GBAs, slot 4 the Skylanders portal's speaker. Each slot has
+// its own stereo stream; there is no cushion and no counter for these sources.
+static constexpr int kExtraSlots = 5;
+static SDL_AudioStream* s_extraStream[kExtraSlots];
+static uint32_t s_extraRate[kExtraSlots];
+static std::vector<int16_t> s_extraStaging[kExtraSlots];   // interleaved left, right
 
-// (stream 0-3: the integrated GBAs, 4: the Skylanders portal's speaker)
-static void PushExtra(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+static void PushExtra(int index, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_device || port < 0 || port > 4 || sampleRate == 0) return;
-    if (!s_gbaStream[port] || s_gbaRate[port] != sampleRate)
+    if (index < 0 || index >= kExtraSlots || sampleRate == 0 || !s_device) return;
+    SDL_AudioStream*& st = s_extraStream[index];
+    if (!st || s_extraRate[index] != sampleRate)
     {
-        if (s_gbaStream[port]) SDL_DestroyAudioStream(s_gbaStream[port]);
-        s_gbaStream[port] = MakeStream(2, (int)sampleRate);
-        s_gbaRate[port] = sampleRate;
+        if (st) SDL_DestroyAudioStream(st);
+        st = MakeStream(2, (int)sampleRate);
+        s_extraRate[index] = sampleRate;
     }
-    if (!s_gbaStream[port]) return;
-    auto& st = s_gbaStaging[port];
-    for (uint32_t i = 0; i < frames * 2; i++) st.push_back((int16_t)(lr[i] * g_audioVolume));
-    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
-    if (st.size() / 2 < batch) return;
-    if (Batches(s_gbaStream[port], batch * 4) > 8)
+    if (!st) return;
+    std::vector<int16_t>& staging = s_extraStaging[index];
+    for (uint32_t i = 0; i < frames * 2; i++) staging.push_back((int16_t)(lr[i] * g_audioVolume));
+    const uint32_t batch = sampleRate / 100;   // frames in 10 ms
+    if (staging.size() / 2 < batch) return;
+    if (Batches(st, batch * 4) > 8)
     {
-        st.clear();   // too much latency: drop this batch
+        staging.clear();   // the stream is too far ahead: discard what was staged
         return;
     }
-    SDL_PutAudioStreamData(s_gbaStream[port], st.data(), (int)(st.size() * sizeof(int16_t)));
-    st.clear();
+    SDL_PutAudioStreamData(st, staging.data(), (int)(staging.size() * sizeof(int16_t)));
+    staging.clear();
 }
 
 void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
