@@ -1,19 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// GX texture formats: their sizes, decoding to RGBA, and the encoding of EFB copies
+// (texture_decode.cpp).
 #pragma once
+
 #include <cstdint>
 
-enum GXTexFmt : uint32_t
+// The texture formats (the values of the GX registers, as Dolphin's TextureFormat)
+enum : uint32_t
 {
-    TF_I4 = 0, TF_I8 = 1, TF_IA4 = 2, TF_IA8 = 3, TF_RGB565 = 4, TF_RGB5A3 = 5, TF_RGBA8 = 6,
-    TF_C4 = 8, TF_C8 = 9, TF_C14X2 = 10, TF_CMPR = 14,
+    TF_I4 = 0x0,
+    TF_I8 = 0x1,
+    TF_IA4 = 0x2,
+    TF_IA8 = 0x3,
+    TF_RGB565 = 0x4,
+    TF_RGB5A3 = 0x5,
+    TF_RGBA8 = 0x6,
+    TF_C4 = 0x8,
+    TF_C8 = 0x9,
+    TF_C14X2 = 0xA,
+    TF_CMPR = 0xE,
 };
 
-// Encoded byte size of a w*h texture (rounded to whole blocks)
-uint32_t GXTex_Size(uint32_t fmt, uint32_t w, uint32_t h);
+// A format's block size in texels (Dolphin's TexDecoder_GetBlockWidthInTexels / HeightInTexels)
 uint32_t GXTex_BlockW(uint32_t fmt);
 uint32_t GXTex_BlockH(uint32_t fmt);
-// Decode to RGBA8 (R in byte 0). `tlut` points at big-endian palette entries for CI formats.
-void GXTex_Decode(uint32_t* dst, const uint8_t* src, uint32_t w, uint32_t h, uint32_t fmt, const uint8_t* tlut, uint32_t tlutFmt);
+// The bytes a w x h texture of a format takes in RAM: whole blocks (w and h round up to the
+// block size), as the hardware lays it out (Dolphin's TexDecoder_GetTextureSizeInBytes on the
+// rounded-up size)
+uint32_t GXTex_Size(uint32_t fmt, uint32_t w, uint32_t h);
+// Decodes a texture to w x h pixels of 4 bytes in memory: R, G, B, A (so 0xAABBGGRR as a
+// little-endian uint32_t). `src` is the texture as it lies in RAM (GXTex_Size bytes, big-endian,
+// in blocks); `tlut` the palette as it lies in RAM (big-endian 16-bit entries, 16 for C4, 256 for
+// C8, 16384 for C14X2; may be null for the formats without a palette) in the TLUT format
+// `tlutFmt` (0 IA8, 1 RGB565, 2 RGB5A3). Every pixel of a format that doesn't exist is opaque
+// magenta (bytes FF 00 FF FF); a palette format given no palette (`tlut` null) is transparent
+// black (all bytes 0).
+void GXTex_Decode(uint32_t* dst, const uint8_t* src, uint32_t w, uint32_t h, uint32_t fmt, const uint8_t* tlut,
+                  uint32_t tlutFmt);
 
 // The texture format an EFB copy format (0-12, BP 0x52's) writes into RAM: I4, I8, IA4, IA8,
 // RGB565, RGB5A3 or RGBA8; ~0u for the formats that don't exist
