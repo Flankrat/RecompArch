@@ -1,38 +1,39 @@
-"""Regenerate the recompiled C++ sources of every game and release whose inputs are here.
+"""Makes the generated C++ code of a game: every step from the installed disc to generated/<game>/.
 
-  python tools/build_generated.py [--reanalyze] [--dsy PATH] [--require-all] [--gecko <game ID>=<file> ...]
-      every game with a recipe with installed data (one run per game)
-  RECOMP_GAME=<game> python tools/build_generated.py [...]
-      that game only
+  python tools/build_generated.py [options]
+  RECOMP_GAME=<game> python tools/build_generated.py [options]
 
-Per game, the code goes to generated/<game>/, with sources.txt (the files to compile, heaviest
-first). tools/build_game_dll.py compiles them into the game's code library, which the program
-loads (CMake does that for every game with generated code; the launcher, through
-tools/build_game_code.py, on a player's PC).
+Without RECOMP_GAME set it runs itself once for every game that has a recipe and installed
+data; with RECOMP_GAME set it builds that game only. The code goes to generated/<game>/, with
+sources.txt listing the files to compile.
 
-The releases and where their inputs go are listed in recipes/<console>/<game>/recipe.json (RECOMP_GAME,
-tools/game_config.py; tools/regions.py) (game/<id>/ or
-game/extracted/DATA, out/<id>/mem2_dump.bin). For each one: staging (tools/stage.py: a copy of the installed
-main.dol with the enabled Gecko codes baked in, out/<id>/staging/main.dol; the install is
-never changed; --gecko <game ID>=<file> adds a code file), function analysis (cached in
-out/<id>/functions.json, redone when the staged main.dol changes), the HOME menu module (tools/rso.py, when there is a MEM2 dump), a linked .rel module (tools/rel_dump.py, when there is a MEM1 dump), the recipe's
-modules that take turns at one place (tools/modules.py, those not linked yet),
-the override scan of runtime/ (PPC_OVERRIDE), then code generation of all of them in one
-run into generated/ (tools/recomp.py: the functions the releases share are generated once;
-files are only rewritten when their content changes). With every release here it also
-refreshes recipes/<console>/<game>/game_addrs.inc (tools/game_addrs.py). Last, the program's icon from the
-game's own banner goes to generated/<game>/icon/ (tools/game_icon.py; the recipe's "icon" picks the pictures
-when the automatic choice is wrong). Code mods (--mod <folder>, tools/stage.py) are built in too: their
-main.dol changes, C++ hooks and modded code modules. The game's code library contains the code of the
-releases generated here; --require-all stops unless that is all of them (releases).
+Options:
+  --reanalyze            analyse main.dol again even when the saved analysis still matches
+  --dsy <path>           name SDK functions from this signature database
+  --require-all          fail unless every release of the game is installed (and, across
+                         games, stop at the first game that fails)
+  --gecko <ID>=<file>    (repeatable) and
+  --mod <folder>         (repeatable) are passed on to tools/stage.py
 
-SDK function names only matter for reports and tools/sdk_find.py (which
-compares a new game with the analysed ones); the generated code is the same without them. They come from recipes/<console>/<game>/sdk_names.txt (recorded from a match
-against Dolphin's signature database), or, to rematch, from a totaldb.dsy given with
---dsy or the RECOMP_TOTALDB environment variable; out/totaldb.dsy (tools/new_game.py downloads it)
-is only used for a recipe without an sdk_names.txt, so whether a copy happens to lie there never
-changes a build. The other releases get the USA names of the matching functions. Dolphin is not
-needed.
+For each installed release, in recipe order:
+  - build the SD card image from the install's sd/ folder, if there is one
+  - stage main.dol with the enabled patches and codes (tools/stage.py)
+  - recompile the .rel/.rso modules for any load address (tools/rel_modules.py)
+  - analyse main.dol into out/<id>/functions.json (tools/analyze.py) when its inputs changed:
+    the staged main.dol, the function starts known from symbols, maps, module calls and
+    what the interpreter ran; functions.dol.sha1 records those inputs
+  - recompile the code module linked at one place (tools/modules.py), or work one out from
+    a memory dump (tools/rso.py, tools/rel_dump.py)
+Then for the whole game: SDK function names, the game addresses (tools/game_addrs.py, when
+every release is there), the native layers, the runtime overrides, the return points, the
+code itself (tools/recomp.py), the DSP microcode, a coverage report per release
+(out/<id>/coverage.txt), the build stamp and the program icon.
+
+SDK names: from a database given with --dsy or RECOMP_TOTALDB, else the recipe's
+sdk_names.txt, else tools/data/totaldb.dsy (or out/totaldb.dsy); the reference release is
+named by signature (tools/sigdb.py) and the other releases take its names through the region
+map. Names only appear in comments and crash reports: the generated code behaves the same
+whatever they are.
 """
 import hashlib
 import json
@@ -69,12 +70,14 @@ def _short(path):
 
 def run(*args):
     print('>', ' '.join(_short(a) for a in args), flush=True)
+    # the same Python as this script, from the repo root; a failure stops the build
     subprocess.check_call([sys.executable, *args], cwd=ROOT)
 
 
 def find_dsy():
     """A signature database to name the SDK functions with, asked for on purpose (--dsy,
     RECOMP_TOTALDB), else None: the recipe's sdk_names.txt names them (sdk_names_source)."""
+    # a database named on the command line comes first, as given
     if '--dsy' in sys.argv:
         return sys.argv[sys.argv.index('--dsy') + 1]
     dsy = os.environ.get('RECOMP_TOTALDB')
@@ -107,18 +110,24 @@ def sdk_names_source():
 
 
 def translate_names(region):
-    """SDK names for another release: the reference release's names of the same functions."""
+    """Gives region's functions the SDK names the reference release's matching functions
+    have, pairing functions through the region map (tools/region_map.py)."""
     import region_map
-    ref = {f['start']: f.get('sig') for f in json.load(open(REFERENCE.out('functions.json')))}
+    # the reference release's names, by function start
+    with open(REFERENCE.out('functions.json')) as fp:
+        ref = {f['start']: f.get('sig') for f in json.load(fp)}
     m = region_map.load(region)
+    # names for this release's paired functions
     names = {m.func_pairs[a]: n for a, n in ref.items() if n and a in m.func_pairs}
     path = region.out('functions.json')
-    funcs = json.load(open(path))
+    with open(path) as fp:
+        funcs = json.load(fp)
     for f in funcs:
         if f['start'] in names:
             f['sig'] = names[f['start']]
-    json.dump(funcs, open(path, 'w'))
-    print(f'{region.game_id}: {len(names)} SDK names from {REFERENCE.game_id}')
+    with open(path, 'w') as fp:
+        json.dump(funcs, fp)
+    print(f'{region.game_id}: {len(names)} SDK names taken over from {REFERENCE.game_id}')
 
 
 def native_layers_for(r):
@@ -379,249 +388,244 @@ def modules_up_to_date(r, m):
     if not os.path.exists(path):
         return False
     cur = json.load(open(path))
-    return cur.get('source') == 'recipe' and f'{cur.get("hash", 0):016x}' == m['code_hash'].lower()
+    # built from the recipe, and from the code the recipe's hash names
+    return cur.get('source') == 'recipe' and f"{cur.get('hash', 0):016x}" == m['code_hash'].lower()
 
 
 def main():
-    present = [r for r in REGIONS if r.data_dir()]
-    missing = [r for r in REGIONS if r not in present]
-    for r in missing:
-        print(f'{r.game_id} ({r.name}): no game data in games/<game>/game/{r.game_id}, game/{r.game_id} '
-                  'or game/extracted/DATA, skipped')
-    if not present:
-        sys.exit(f'{os.environ["RECOMP_GAME"]}: no game data: install a disc first (see README)')
-    if missing and '--require-all' in sys.argv:
-        sys.exit('--require-all: ' + ', '.join(r.game_id for r in missing) + ' missing')
+    """Builds the generated code of the one game RECOMP_GAME names."""
+    game = os.environ['RECOMP_GAME']
+    args = sys.argv[1:]
+    reanalyze = '--reanalyze' in args
+    gen = os.path.join(WORK, 'generated', game)
 
-    reanalyze = '--reanalyze' in sys.argv
-    analyzed = []
+    def tool(name):
+        # a sibling script's path, for run()
+        return os.path.join(TOOLS, name)
+
+    # 1. which releases are installed
+    present, missing = [], []
+    for r in REGIONS:
+        (present if r.data_dir() else missing).append(r)
+    for r in missing:
+        print(f"{r.game_id}: skipped, no installed data (looked in the hub's game folder, "
+              f"game/{r.game_id} and game/extracted/DATA)")
+    if not present:
+        sys.exit(f'{game}: no release of this game is installed; install a disc first')
+    if missing and '--require-all' in args:
+        sys.exit('--require-all: releases not installed: ' + ', '.join(r.game_id for r in missing))
+
+    # 2. each installed release on its own
+    analysed = set()   # game IDs analysed in this run
     for r in present:
         os.makedirs(r.out(), exist_ok=True)
-        # another program on a release's disc (recipe "executables", tools/regions.py
-        # Executable): its DOL (out of its .tgc) is staged and analysed like main.dol, with the
-        # modules on its .tgc's own disc; the release's SD card and interpreter notes are the
-        # release's own
         sub = isinstance(r, Executable)
-        # a release with SD card files (Project+, sd/): the card image the program reads
-        # (tools/sd_image.py; remade only when sd/ changed)
+
+        # SD card image from the install's sd/ folder
         sd = os.path.join(r.data_dir(), 'sd')
         if os.path.isdir(sd) and not sub:
             import sd_image
-            sd_image.ensure(sd, os.path.join(r.data_dir(), 'sd.raw'), log=lambda s: print(f'{r.game_id}: {s}'))
-        # the recompiler works on a staged copy of main.dol (patches applied); the install
-        # itself is never changed (tools/stage.py)
-        staged = stage(r, sys.argv[1:])
+            sd_image.ensure(sd, os.path.join(r.data_dir(), 'sd.raw'),
+                            log=lambda m, r=r: print(f'{r.game_id}: {m}'))
+
+        # staged main.dol, then the modules recompiled for any load address
+        staged = stage(r, args)
         stage_report(r, staged)
-        # every .rel module of the install no "module"/"modules" entry names, recompiled for
-        # any load address (the game puts them wherever its memory allows):
-        # tools/rel_modules.py, which skips the ones already done. With them there is no
-        # memory dump to take. First, because the main.dol addresses they call are function
-        # starts for the analysis below (relmods/dol_calls.json). Another program's own
-        # modules too: those on its .tgc's own disc (the Wind Waker demo's on Zelda:
-        # Collector's Edition), which used to be interpreted.
-        run(os.path.join(TOOLS, 'rel_modules.py'), r.game_id)
-        relocatable = os.path.exists(r.out('relmods', 'index.json')) and json.load(open(r.out('relmods', 'index.json')))
-        # More function starts for the analysis: the main.dol addresses the modules call
-        # (relmods/dol_calls.json), and a decompilation's symbols (recipe "symbols",
-        # tools/dtk_symbols.py), which also name the functions
-        dol_bytes = open(r.dol(), 'rb').read()
+        run(tool('rel_modules.py'), r.game_id)
+        index = r.out('relmods', 'index.json')
+        relocatable = False
+        if os.path.exists(index):
+            with open(index) as fp:
+                relocatable = bool(json.load(fp))
+
+        # function starts: symbols (the recipe's, then .map files filling gaps), the calls
+        # modules make into main.dol, and what the interpreter ran
+        with open(r.dol(), 'rb') as fp:
+            dol_bytes = fp.read()
         syms = dtk_symbols.main_symbols(dol_bytes)
-        # symbol maps (recipe, disc, out/<id>/maps/; tools/symbol_maps.py): where the
-        # decompilation's symbols have no name or no entry
         for a, v in symbol_maps.main_symbols(r, dtk_symbols.recipe_folder(), dol_bytes).items():
             if a not in syms or (syms[a][1] is None and v[1]):
                 syms[a] = v
-        dol_calls = r.out('relmods', 'dol_calls.json')
-        starts = set(json.load(open(dol_calls))) if os.path.exists(dol_calls) else set()
-        starts |= set(syms)
-        # and main.dol code the program ran in its interpreter (it notes each one in the
-        # install's recomp_discovered.txt and tells the player to rebuild)
-        found = discovered_main(r, dol_bytes) if not sub else set()
-        if found - starts:
-            print(f'{r.game_id}: {len(found - starts)} functions the program ran in its interpreter '
-                  '(recipe main_entries, recomp_discovered.txt) are recompiled now')
-        starts |= found
+        starts = set(syms)
+        calls = r.out('relmods', 'dol_calls.json')
+        if os.path.exists(calls):
+            with open(calls) as fp:
+                starts |= set(json.load(fp))
+        if not sub:
+            found = discovered_main(r, dol_bytes)
+            new = found - starts
+            if new:
+                print(f'{r.game_id}: {len(new)} function starts from what the interpreter ran')
+            starts |= found
         starts_path = r.out('analysis_starts.json')
         if starts:
             with open(starts_path, 'w') as fp:
                 json.dump(sorted(starts), fp)
-        calls_sha = hashlib.sha1(json.dumps(sorted(starts)).encode()).hexdigest() if starts else ''
+
+        # the analysis key: what the analysis is made from (stored in functions.dol.sha1)
+        calls_part = ''
+        if starts:
+            calls_part = hashlib.sha1(json.dumps(sorted(starts)).encode('utf-8')).hexdigest()
         if syms:
-            # the names too (from any of the sources above)
-            calls_sha += ' ' + hashlib.sha1(json.dumps(sorted((a, n) for a, (_, n) in syms.items())).encode()).hexdigest()
-        # functions.json is redone when the staged main.dol (or those addresses) differs from
-        # the one it was made from (an analysis from before staging existed was made from the
-        # install)
-        want = staged['staged_sha1'] + (f' {calls_sha}' if calls_sha else '')
-        # a main.dol that holds a program the game runs from its virtual memory (tools/dol.py
-        # embedded_dol, Rogue Squadron II and III): analysed again by a build from before
-        # that program's code was found
-        if any(sec.embedded for sec in Dol(dol_bytes).sections):
+            pairs = sorted((a, v[1]) for a, v in syms.items())
+            calls_part += ' ' + hashlib.sha1(json.dumps(pairs).encode('utf-8')).hexdigest()
+        want = staged['staged_sha1']
+        if calls_part:
+            want += ' ' + calls_part
+        if any(s.embedded for s in Dol(dol_bytes).sections):
             want += ' embedded-programs'
-        # and by a build from before an analysis change that moves function bounds
-        # (tools/analyze.py VERSION; 2: the get-PC idiom, find_getpc)
         import analyze
         if analyze.VERSION > 1:
             want += f' analysis{analyze.VERSION}'
-        stamp_path = r.out('functions.dol.sha1')
-        if reanalyze or not analysis_current(stamp_path, r.out('functions.json'), want):
-            # the disc's symbol table names functions; '-' when the game has none
-            sel = r.sel() if r.sel() and os.path.exists(r.sel()) else '-'
-            run(os.path.join(TOOLS, 'analyze.py'), r.dol(), sel, r.out('functions.json'),
-                *([starts_path] if starts else []))
+
+        # analyse again when forced or when the saved analysis doesn't match the key
+        fj = r.out('functions.json')
+        if reanalyze or not analysis_current(r.out('functions.dol.sha1'), fj, want):
+            sel = r.sel()
+            sel = sel if sel and os.path.exists(sel) else '-'
+            run(tool('analyze.py'), r.dol(), sel, fj, *([starts_path] if starts else []))
             if syms:
-                funcs = json.load(open(r.out('functions.json')))
-                n = dtk_symbols.apply_names(funcs, {a: nm for a, (_, nm) in syms.items() if nm})
-                json.dump(funcs, open(r.out('functions.json'), 'w'))
-                print(f'{r.game_id}: {n} functions named from symbols (decompilation, symbol maps)')
-            with open(stamp_path, 'w') as fp:
-                fp.write(analysis_stamp(r.out('functions.json'), want) + '\n')
-            analyzed.append(r)
-        # a run-time linked module (one slot). Listed in the recipe: linked from the install
-        # every build (tools/modules.py; stops the build if it doesn't match the recipe's
-        # hash). Otherwise from a memory dump, if there is one: Black Knight's HOME menu .rso
-        # (MEM2, tools/rso.py) or a .rel module (MEM1, tools/rel_dump.py)
+                with open(fj) as fp:
+                    funcs = json.load(fp)
+                n = dtk_symbols.apply_names(funcs, {a: v[1] for a, v in syms.items() if v[1]})
+                with open(fj, 'w') as fp:
+                    json.dump(funcs, fp)
+                print(f'{r.game_id}: {n} functions named from symbols')
+            with open(r.out('functions.dol.sha1'), 'w') as fp:
+                fp.write(analysis_stamp(fj, want) + '\n')
+            analysed.add(r.game_id)
+
+        # code modules linked at one place
         info = r.out('rso_info.json')
         spec = r.module()
-        # several modules that take turns at one place (recipe "modules"): tools/modules.py
-        # links and analyses the ones that aren't in out/<id>/modules/ yet with their hash
-        if r.modules() and not all(modules_up_to_date(r, m) for m in r.modules()):
-            run(os.path.join(TOOLS, 'modules.py'), r.game_id)
+        mods = r.modules()
+        if mods and not all(modules_up_to_date(r, m) for m in mods):
+            run(tool('modules.py'), r.game_id)
         if spec:
-            cur = json.load(open(info)) if os.path.exists(info) else {}
-            if cur.get('source') != 'recipe' or f'{cur.get("hash", 0):016x}' != spec['code_hash'].lower():
-                run(os.path.join(TOOLS, 'modules.py'), r.game_id)
+            cur = {}
+            if os.path.exists(info):
+                with open(info) as fp:
+                    cur = json.load(fp)
+            if not (cur.get('source') == 'recipe' and f"{cur.get('hash', 0):016x}" == spec['code_hash'].lower()):
+                run(tool('modules.py'), r.game_id)
         elif not relocatable and not sub:
-            # the dump: taken by hand into out/<id>/, or saved by the program itself into
-            # out/module_dump/<id>/ when it ran such code (Region.dump). The tools also save
-            # the release's module entry (out/<id>/module.json), so later builds link the
-            # module from the disc like a recipe entry.
-            for dump_name, tool in (('mem2_dump.bin', 'rso.py'), ('mem1_dump.bin', 'rel_dump.py')):
-                dump = r.dump(dump_name)
+            # no entry yet: work one out from a memory dump newer than the last result
+            for name, script in (('mem2_dump.bin', 'rso.py'), ('mem1_dump.bin', 'rel_dump.py')):
+                dump = r.dump(name)
                 if dump and (not os.path.exists(info) or os.path.getmtime(info) < os.path.getmtime(dump)):
-                    run(os.path.join(TOOLS, tool), r.game_id)
-            # another release of this game has a module: this one surely does too, and
-            # without its recipe entry it runs in the interpreter (slow)
-            if not os.path.exists(info) and any(o.module() for o in REGIONS):
-                print(f'WARNING: {r.game_id} ({r.name}) has no "module" in recipe.json: its run-time '
-                      'linked code will be interpreted (slow). See docs/adding-a-game.md, "Code modules".')
-    if REFERENCE in analyzed:
-        # SDK names: rematch with a given totaldb.dsy, else the recorded names
-        run(os.path.join(TOOLS, 'sigdb.py'), REFERENCE.dol(), REFERENCE.out('functions.json'),
-            sdk_names_source())
+                    run(tool(script), r.game_id)
+            if not os.path.exists(info) and any(x.module() for x in REGIONS):
+                print(f'warning: {r.game_id} has no "module" entry in recipe.json, so the code it links '
+                      'while running will be interpreted (slow); see docs/adding-a-game.md, "Code modules"')
+
+    # 3. SDK names: the reference release by signature, the others through the region map
+    if REFERENCE.game_id in analysed:
+        run(tool('sigdb.py'), REFERENCE.dol(), REFERENCE.out('functions.json'), sdk_names_source())
     if REFERENCE in present:
         for r in present:
-            # (another program shares little code with the reference: tools/game_addrs.py finds
-            # its SDK functions by themselves)
-            if r is not REFERENCE and not isinstance(r, Executable) and (r in analyzed or REFERENCE in analyzed):
+            if r is REFERENCE or isinstance(r, Executable):
+                continue
+            if r.game_id in analysed or REFERENCE.game_id in analysed:
                 translate_names(r)
+
+    # 4. the game address table, when every release is there
     if not missing:
-        run(os.path.join(TOOLS, 'game_addrs.py'))
-    # the native layers ready for each release (out/<id>/native_layers.txt, native_names.json:
-    # before the overrides below, which take the ready layers' functions). Another program on
-    # the disc (Executable: the Collector's Edition games) too: it has its own copy of the SDK,
-    # which the 12 or so names tools/sdk_find.py gives it left running against the hardware
-    # (the multi pack's Ocarina, 518 library functions named this way, every layer ready)
+        run(tool('game_addrs.py'))
+
+    # 5. native layers
     for r in present:
         if os.path.exists(r.out('functions.json')):
             native_layers_for(r)
 
-    # the runtime overrides functions of every game; this game's code only forwards the ones
-    # it has (Zero Gravity has no Wii Remote sword code, Black Knight no GameCube pad)
-    ovr_all = scan_overrides()
-    names_everywhere = set(all_addr_names())
-    unknown = [n for n in ovr_all if n not in names_everywhere]
-    if unknown:
-        sys.exit('PPC_OVERRIDE of names that no recipes/<console>/<game>/game_addrs.txt lists: ' + ', '.join(unknown))
-    # (with what each release's own SDK search fills in, game_addrs.release_addrs)
-    known = {name for name, kind, _ in load_inc() if kind == 'func'}
+    # 6. runtime overrides and return points
+    overrides = scan_overrides()
+    listed = set(all_addr_names())
+    unlisted = [n for n in overrides if n not in listed]
+    if unlisted:
+        sys.exit('PPC_OVERRIDE names that no game_addrs.txt lists: ' + ', '.join(unlisted))
+    known = {n for n, kind, _ in load_inc() if kind == 'func'}
     for r in present:
-        known |= {name for name, kind, a in release_addrs(r, native=True) if kind == 'func' and a}
-    ovr = [n for n in ovr_all if n in known]
-    print(f'{len(ovr)} runtime overrides')
+        known |= {n for n, kind, a in release_addrs(r, native=True) if kind == 'func' and a}
+    kept = [n for n in overrides if n in known]
+    print(f'runtime overrides: {len(kept)}')
     for r in present:
         with open(r.out('overrides.txt'), 'w') as fp:
-            fp.write('\n'.join(ovr))
-        # the return points to compile continuations for (return_points)
-        if not isinstance(r, Executable):
-            rps = sorted(return_points(r, open(r.dol(), 'rb').read()))
-            with open(r.out('return_points.json'), 'w') as fp:
-                json.dump(rps, fp)
-            if rps:
-                print(f'{r.game_id}: {len(rps)} return points reached by longjmp-like jumps: continuations')
-    # all releases in one run: the code of the functions they share is generated once
-    run(os.path.join(TOOLS, 'recomp.py'), *(r.game_id for r in present))
-    # the DSP microcode the game uploaded while it was played (runtime/audio/dsp_ucode_store.h:
-    # <install>/dsp_ucode/*.bin), recompiled into the game's library (fully native mode)
-    dsp_microcode(present, os.path.join(WORK, 'generated', os.environ['RECOMP_GAME']))
-    print('releases in this build: ' + ', '.join(f'{r.game_id} ({r.name})' for r in present))
-    # how complete the recompiled code is (tools/coverage.py): out/<id>/coverage.txt. The
-    # experimental fully native build (RECOMP_NATIVE=1, tools/build_game_code.py --native)
-    # stops here when code is left out: words of main.dol's code no function holds, or an
-    # address the interpreter ran while playing (recomp_discovered.txt) that still isn't a
-    # function start
+            fp.write('\n'.join(kept))
+    for r in present:
+        if isinstance(r, Executable):
+            continue
+        with open(r.dol(), 'rb') as fp:
+            dol_bytes = fp.read()
+        rps = sorted(return_points(r, dol_bytes))
+        with open(r.out('return_points.json'), 'w') as fp:
+            json.dump(rps, fp)
+        if rps:
+            print(f'{r.game_id}: {len(rps)} return points get a continuation')
+
+    # 7. the code
+    run(tool('recomp.py'), *(r.game_id for r in present))
+    dsp_microcode(present, gen)
+    print('releases in this build:')
+    for r in present:
+        print(f'  {r.game_id} {r.name}')
+
+    # 8. coverage per release
     import coverage
+    import patch_sites
+    import rel_modules
     incomplete = []
     for r in present:
         if isinstance(r, Executable):
             continue
-        # what the interpreter ran (as the analysis was given it, discovered_main), and the
-        # rest of the file's main.dol addresses: return points a longjmp-like jump reached,
-        # which stay interpreted (not function starts: see discovered_main)
-        dol_bytes = open(r.dol(), 'rb').read()
+        with open(r.dol(), 'rb') as fp:
+            dol_bytes = fp.read()
+        fj = r.out('functions.json')
         ran = discovered_main(r, dol_bytes)
         raw = coverage.read_discovered(os.path.join(r.data_dir(), 'recomp_discovered.txt'))
-        # (the return points with a continuation compiled are covered: return_points)
-        cov = coverage.analyse(Dol(r.dol()), coverage.load_functions(r.out('functions.json')), ran,
+        cov = coverage.analyse(Dol(r.dol()), coverage.load_functions(fj), ran,
                                return_points=raw - ran - return_points(r, dol_bytes))
-        # the code modules recompiled for any load address (tools/rel_modules.py), counted the
-        # same way; a module that didn't link runs in the interpreter, which the fully native
-        # build doesn't allow either
-        import patch_sites
-        import rel_modules
+        # modules recompiled for any load address, and the ones that couldn't be linked
         relmods = r.out('relmods')
         entries = patch_sites.module_entries(r)
         done = coverage.relmods_list(relmods)
         mods = {n: coverage.analyse_module(os.path.join(relmods, n), entries.get(n, ()))
                 for n in done if os.path.exists(os.path.join(relmods, n, 'info.json'))}
         files = rel_modules.wanted_files(r)
-        not_linked = [p for p, n in zip(files, rel_modules.module_names(files)) if n not in mods]
-        # and the modules that always load at one place (tools/modules.py), with what the
-        # interpreter ran inside them
-        fixed = coverage.fixed_modules(os.path.dirname(r.out('functions.json')), raw)
-        with open(r.out('coverage.txt'), 'w') as fp:
-            fp.write(coverage.report(cov))
-            fp.write('\n'.join(coverage.modules_report(mods, not_linked)) + '\n')
-            fp.write('\n'.join(coverage.modules_report(fixed, title='Code modules loaded at one place')) + '\n')
-        print(f'{r.game_id}: coverage: {len(cov["unaccounted"])} code words outside functions, '
+        not_linked = [f for f, n in zip(files, rel_modules.module_names(files)) if n not in mods]
+        # modules always linked at the same address
+        fixed = coverage.fixed_modules(os.path.dirname(fj), raw)
+        path = r.out('coverage.txt')
+        with open(path, 'w') as fp:
+            fp.write(coverage.report(cov)
+                     + '\n'.join(coverage.modules_report(mods, not_linked)) + '\n'
+                     + '\n'.join(coverage.modules_report(fixed, title='Code modules (linked at a fixed address)')) + '\n')
+        print(f'{r.game_id}: {len(cov["unaccounted"])} unaccounted words, '
               f'{len(cov["discovered_missing"])} of {cov["discovered"]} interpreted addresses not recompiled, '
-              f'{len(cov["dynamic_jumps"])} dynamic jumps ({_short(r.out("coverage.txt"))})')
+              f'{len(cov["dynamic_jumps"])} dynamic jumps ({_short(path)})')
         if mods or not_linked:
             print(f'{r.game_id}: modules: {len(mods)} recompiled, {len(not_linked)} not linked, '
-                  f'{sum(len(m["unaccounted"]) for m in mods.values())} code words outside functions')
+                  f'{sum(len(m["unaccounted"]) for m in mods.values())} unaccounted words')
         if fixed:
-            print(f'{r.game_id}: modules at one place: {len(fixed)}, '
-                  f'{sum(len(m["unaccounted"]) for m in fixed.values())} code words outside functions, '
-                  f'{sum(len(m["discovered_missing"]) for m in fixed.values())} interpreted addresses not recompiled')
+            print(f'{r.game_id}: fixed-address modules: {len(fixed)}, '
+                  f'{sum(len(m["unaccounted"]) for m in fixed.values())} unaccounted words, '
+                  f'{sum(len(m["discovered_missing"]) for m in fixed.values())} interpreted entries not recompiled')
         if not (coverage.strict_ok(cov) and coverage.modules_ok(mods, not_linked) and coverage.modules_ok(fixed)):
             incomplete.append(r.game_id)
     if incomplete and os.environ.get('RECOMP_NATIVE') == '1':
-        sys.exit('fully native build: code left out in ' + ', '.join(incomplete) + ' (see coverage.txt)')
-    # what this code was made from (tools/code_stamp.py): the library carries it, and the
-    # launcher offers a new build when the program was made from other scripts or recipes
-    code_stamp.write_gen(os.environ['RECOMP_GAME'], os.path.join(WORK, 'generated', os.environ['RECOMP_GAME']))
+        sys.exit('fully native build, but code is left out of ' + ', '.join(incomplete)
+                 + ' (see out/<id>/coverage.txt)')
 
-    # the game's icon from the game itself (tools/game_icon.py): the first release's banner,
-    # into generated/<game>/icon/ (not committed: it is the game's picture; build_game_dll.py
-    # puts it next to the library). A game without one keeps the default icon.
+    # 9. build stamp
+    code_stamp.write_gen(game, gen)
+
+    # 10. the program icon, from the reference release when it is installed
     import game_icon
-    out = os.path.join(WORK, 'generated', os.environ['RECOMP_GAME'], 'icon')
-    src = REFERENCE if REFERENCE in present else present[0]
+    source = REFERENCE if REFERENCE in present else present[0]
     try:
-        w, h = game_icon.write_icon(src.data_dir(), out, CONFIG.get('icon'))
-        print(f'icon: from {src.game_id}\'s {w}x{h} picture ({_short(out)})')
+        w, h = game_icon.write_icon(source.data_dir(), os.path.join(gen, 'icon'), CONFIG.get('icon'))
+        print(f'icon: {w}x{h} from {source.game_id}')
     except (game_icon.IconError, KeyError, ValueError, OSError) as e:
-        print(f'icon: none ({e})')
+        print(f'no icon: {e}')
 
 
 if __name__ == '__main__':
