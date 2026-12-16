@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 // Save backups: before a play session first changes a save folder (a GameCube memory card's
-// .gci folder, hw/exi.cpp; a Wii title's save data, ios/dev_fs.cpp), that folder is copied
+// .gci folder, hw/exi.cpp; a Wii title's save data, ios/nand_host.cpp), that folder is copied
 // whole to <game folder>/save_backups/<folder>/<date_time>/, and only the newest five copies
 // of each folder are kept. A save the game corrupted, or one lost to a crash mid-write, can
 // then be put back by copying a backup over the folder. Not during TAS runs (their own

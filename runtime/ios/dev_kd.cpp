@@ -72,10 +72,10 @@ public:
             {
                 // the user ID and how far its account got, from WiiConnect24's settings (the NAND's
                 // nwc24msg.cfg: id at 0x08, creation stage at 0x14). As Dolphin: already generated
-                // or registered answers that (the seed file from dev_fs.cpp is registered); with no
+                // or registered answers that (the seed file from nand_init.cpp is registered); with no
                 // usable file, a fatal error (Dolphin makes a new ID there; nothing here needs one)
                 uint8_t cfg[0x18] = {};
-                const std::string& root = IOS_NandRoot();   // (UTF-8, as dev_fs.cpp's HostPath reads it)
+                const std::string& root = IOS_NandRoot();   // (UTF-8, as nand_host.cpp's HostPath reads it)
                 std::ifstream f(std::filesystem::path(std::u8string(root.begin(), root.end())) / "shared2/wc24/nwc24msg.cfg",
                                 std::ios::binary);
                 bool ok = f.read((char*)cfg, sizeof(cfg)) && memcmp(cfg, "WcCf", 4) == 0;

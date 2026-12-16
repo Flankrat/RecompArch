@@ -11,6 +11,7 @@
 // status is CARD_NOT_EXIST (0) when there is no card.
 #include "ios.h"
 #include "disc.h"
+#include "host_utf8.h"
 #include "../kernel/memory.h"
 #include "../log.h"
 
@@ -79,14 +80,14 @@ public:
             if (!m_card)
             {
                 // no image: the empty slot (status: no card; reads and writes fail)
-                if (!m_emptyLogged) LOG_INFO("SD card: none (no {} in the game's folder): the slot is empty", p.filename().string());
+                if (!m_emptyLogged) LOG_INFO("SD card: none (no {} in the game's folder): the slot is empty", IOS::HLE::FileNameUtf8(p));
                 m_emptyLogged = true;
                 return { IPC_SUCCESS };
             }
             _fseeki64(m_card, 0, SEEK_END);
             m_size = (uint64_t)_ftelli64(m_card);
             m_sdhc = m_size > kSdscMax;
-            LOG_INFO("SD card: {} ({} MiB{})", p.string(), m_size >> 20, m_sdhc ? ", SDHC" : "");
+            LOG_INFO("SD card: {} ({} MiB{})", IOS::HLE::PathUtf8(p), m_size >> 20, m_sdhc ? ", SDHC" : "");
         }
         return { IPC_SUCCESS };
     }

@@ -4,7 +4,7 @@
 // DMA, then starts the transfer through DICR, and waits for the transfer-complete
 // interrupt. The drive here is the installed game data (ios/disc.h), so every command
 // completes right away, with the interrupt a little later as on a real drive.
-// On Wii the registers belong to IOS (the game uses /dev/di, ios/dev_di.cpp): there a
+// On Wii the registers belong to IOS (the game uses /dev/di, ios/di.cpp): there a
 // Wii game only probes DICFG, and the drive never answers here.
 #include "hw.h"
 #include "../cpu/cpu.h"
@@ -306,7 +306,8 @@ uint32_t DI_Read32(uint32_t off)
 {
     if (!g_isGameCube)
     {
-        // 0x24 = DICFG, probed by the Wii OS at boot; the drive is driven through IOS instead
+        // On Wii, IOS owns the drive, so these registers should stay untouched; the one exception
+        // is a single boot-time look at the configuration register (0x24), kept at debug level
         if (off == 0x24) LOG_DEBUG("DI read {:02x}", off);
         else LOG_WARN("DI read {:02x}", off);
         return 0;
