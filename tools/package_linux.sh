@@ -1,90 +1,123 @@
-#!/bin/bash
-# Packs a Linux build into dist/RecompArch-<version>-linux-x86_64.AppImage (no game data).
-#   tools/package_linux.sh [-b build dir] [-c shader cache dir] [-v version]
-# In two steps (for packaging Linux and Windows on different machines):
-#   tools/package_linux.sh -S                      collect dist/AppDir from the build only
-#   tools/package_linux.sh -A dist/AppDir -c DIR   add the shader cache and make the AppImage
-# The shader cache to ship is normally the one the Windows package made (DXBC from
-# Microsoft's compiler, which DXVK uses the same way on both); without -c the keys in
-# data/shadercache are compiled here with vkd3d-shader. The game writes its data (installed
-# game files, saves, config.ini, new shaders) to $XDG_DATA_HOME/RecompArch, as an
-# AppImage is read-only.
+#!/usr/bin/env bash
+# Makes the single-file Linux release: dist/RecompArch-<version>-linux-x86_64.AppImage, with no game files in it.
+#   tools/package_linux.sh [-b build folder] [-c shader cache folder] [-v version] [-S] [-A AppDir]
+# -b  the CMake build folder (default build/linux-clang): the libraries' licences come from it
+# -c  a folder with an already compiled shader cache (*.cso and *_keys.bin, e.g. one made by
+#     tools/package.ps1 on Windows); without it the packaged program compiles the cache from
+#     data/shadercache's key lists itself (--precompile-shaders)
+# -v  the version in the file name (default: $RECOMP_VERSION if set; otherwise git describe; otherwise dev)
+# Two steps, for when the shader cache is made on another machine: -S only stages dist/AppDir
+# and stops; -A <AppDir> later packs an AppDir staged that way.
+# Data goes to $XDG_DATA_HOME/RecompArch (~/.local/share/RecompArch), not next to the program,
+# because the mounted image cannot be written.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
-build=$root/build/linux-clang cache="" version="${RECOMP_VERSION:-}" stageOnly=0 appdir=""
-while getopts "b:c:v:SA:" o; do
-    case $o in b) build=$OPTARG ;; c) cache=$OPTARG ;; v) version=$OPTARG ;; S) stageOnly=1 ;; A) appdir=$OPTARG ;; *) exit 2 ;; esac
-done
-[ -n "$version" ] || version=$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-stage() {   # stage <AppDir>: everything except the shader cache
-    local appdir=$1 out=$root/out
-    local exe=$out/RecompArch bin=$1/usr/bin lic=$1/usr/share/licenses/RecompArch
-    [ -x "$exe" ] || { echo "build first (cmake --build --preset linux-clang)"; exit 1; }
+build="$root/build/linux-clang"
+cache=""
+version="${RECOMP_VERSION:-}"
+stage_only=0
+appdir=""
+while getopts "b:c:v:SA:" opt; do
+    case "$opt" in
+        b) build="$OPTARG" ;;
+        c) cache="$OPTARG" ;;
+        v) version="$OPTARG" ;;
+        S) stage_only=1 ;;
+        A) appdir="$OPTARG" ;;
+        *) exit 2 ;;
+    esac
+done
+if [ -z "$version" ]; then
+    version="$(git -C "$root" describe --tags --always --dirty 2>/dev/null || true)"
+    [ -n "$version" ] || version="dev"
+fi
+
+if [ -z "$appdir" ]; then
+    appdir="$root/dist/AppDir"
+    if [ ! -x "$root/out/RecompArch" ]; then
+        echo "out/RecompArch is missing: build it first (cmake --build --preset linux-clang)"
+        exit 1
+    fi
     rm -rf "$appdir"
-    mkdir -p "$bin/shadercache" "$lic" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/512x512/apps"
-    cp "$exe" "$bin/"
-    strip --strip-debug "$bin/RecompArch"
-    cp -L "$out/libSDL3.so.0" "$out/libdxvk_d3d11.so.0" "$out/libdxvk_dxgi.so.0" "$bin/"
-    printf '#!/bin/sh\nhere=$(dirname "$(readlink -f "$0")")\nexec "$here/usr/bin/RecompArch" "$@"\n' > "$appdir/AppRun"
-    # RecompArch's icon: the AppImage's (AppDir root), the desktop's, and the window's
-    # fallback next to the program (runtime/platform/linux/app_icon.cpp)
+    lic="$appdir/usr/share/licenses/RecompArch"
+    mkdir -p "$appdir/usr/bin/shadercache" "$lic" "$appdir/usr/share/applications" \
+             "$appdir/usr/share/icons/hicolor/512x512/apps"
+
+    cp "$root/out/RecompArch" "$appdir/usr/bin/"
+    strip --strip-debug "$appdir/usr/bin/RecompArch"
+    # (-L: out/ holds symlinks to the versioned files)
+    cp -L "$root/out/libSDL3.so.0" "$root/out/libdxvk_d3d11.so.0" "$root/out/libdxvk_dxgi.so.0" "$appdir/usr/bin/"
+
+    cat > "$appdir/AppRun" <<'EOF'
+#!/bin/sh
+here="$(dirname "$(readlink -f "$0")")"
+exec "$here/usr/bin/RecompArch" "$@"
+EOF
+
     cp "$root/data/linux/recomparch.desktop" "$root/data/icons/recomparch.png" "$appdir/"
     cp "$root/data/linux/recomparch.desktop" "$appdir/usr/share/applications/"
     cp "$root/data/icons/recomparch.png" "$appdir/usr/share/icons/hicolor/512x512/apps/"
-    cp "$root/data/icons/recomparch.png" "$bin/"
-    # licences: the game (GPL-2.0) and the libraries inside the AppImage
-    cp "$root/LICENSE" "$lic/LICENSE"
-    cp "$root/README.md" "$lic/README.md"
+    # (the window's own icon when the desktop has none for it)
+    cp "$root/data/icons/recomparch.png" "$appdir/usr/bin/"
+
+    # the program's licence and those of everything packed with it
+    cp "$root/LICENSE" "$root/README.md" "$lic/"
     cp "$build/_deps/sdl3-src/LICENSE.txt" "$lic/SDL3.txt"
     cp "$build/_deps/imgui-src/LICENSE.txt" "$lic/imgui.txt"
-    cp "$build/vkd3d_build-prefix/src/vkd3d_build/LICENSE" "$lic/vkd3d-shader.txt"
+    cp "$build/vkd3d-2.1/src/vkd3d_build/LICENSE" "$lic/vkd3d-shader.txt"   # (PREFIX of vkd3d_build in CMakeLists.txt)
     cp "$root/data/linux/licenses/dxvk.txt" "$lic/dxvk.txt"
     cp "$root/data/linux/licenses/nod.txt" "$lic/nod.txt"
     cp "$build/deps/libarchive/src/recomp_libarchive/COPYING" "$lic/libarchive.txt"
     cp "$build/deps/zlib/src/recomp_zlib/LICENSE" "$lic/zlib.txt"
     cp "$build/deps/xz/src/recomp_lzma/COPYING.0BSD" "$lic/liblzma.txt"
     cp "$build/licenses/nlohmann-json-LICENSE.MIT.txt" "$lic/nlohmann-json.txt"
-    cp "$build/_deps/mgba-src/LICENSE" "$lic/mGBA.txt"   # (the integrated GBA's core: cmake/mgba.cmake)
-}
+    cp "$build/_deps/mgba-src/LICENSE" "$lic/mGBA.txt"
 
-if [ -z "$appdir" ]; then
-    appdir=$root/dist/AppDir
-    stage "$appdir"
-    [ $stageOnly = 1 ] && { echo "staged $appdir"; exit 0; }
+    if [ "$stage_only" = 1 ]; then
+        echo "AppDir staged: $appdir"
+        exit 0
+    fi
 fi
-bin=$appdir/usr/bin
-chmod +x "$appdir/AppRun" "$bin/RecompArch"   # artifacts lose the exec bit
 
-# shader cache
+# (build artifacts copied between machines lose the executable bit)
+chmod +x "$appdir/AppRun" "$appdir/usr/bin/RecompArch"
+
+shaders="$appdir/usr/bin/shadercache"
 if [ -n "$cache" ]; then
-    cp "$cache"/*.cso "$cache"/*_keys.bin "$bin/shadercache/"
+    cp "$cache"/*.cso "$cache"/*_keys.bin "$shaders/"
 else
-    cp "$root"/data/shadercache/*_keys.bin "$bin/shadercache/"
-    "$bin/RecompArch" --precompile-shaders "$bin/shadercache"
+    cp "$root"/data/shadercache/*_keys.bin "$shaders/"
+    "$appdir/usr/bin/RecompArch" --precompile-shaders "$shaders"
 fi
-# each game's pipelines seen in testing: made ahead at a game's first start (renderer.cpp StartPipelinesAhead)
-cp "$root"/data/shadercache/pipelines_*.bin "$bin/shadercache/" 2>/dev/null || true
+# each game's recorded pipelines, when there are any
+cp "$root"/data/shadercache/pipelines_*.bin "$shaders/" 2>/dev/null || true
 
-# appimagetool and its runtime, pinned (https://github.com/AppImage)
-tools=$build/appimage-tools
+# fetched once, checked by SHA-256 and reused on later runs
+tools="$build/appimage-tools"
 mkdir -p "$tools"
 fetch() {   # fetch <url> <sha256> <file>
-    if [ ! -f "$3" ] || ! echo "$2  $3" | sha256sum -c --quiet - 2>/dev/null; then
-        curl -fsSL -o "$3.part" "$1"
-        echo "$2  $3.part" | sha256sum -c --quiet -
-        mv "$3.part" "$3"
+    local url="$1" sum="$2" file="$3"
+    if [ -f "$file" ] && echo "$sum  $file" | sha256sum -c --status; then
+        return 0
     fi
+    curl -fLsS -o "$file.part" "$url"
+    if ! echo "$sum  $file.part" | sha256sum -c --status; then
+        echo "checksum mismatch: $url"
+        exit 1
+    fi
+    mv -f "$file.part" "$file"
 }
 fetch https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
       ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 "$tools/appimagetool"
+chmod +x "$tools/appimagetool"
 fetch https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
       2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d "$tools/runtime-x86_64"
-chmod +x "$tools/appimagetool"
 
 mkdir -p "$root/dist"
-target=$root/dist/RecompArch-$version-linux-x86_64.AppImage
+target="$root/dist/RecompArch-$version-linux-x86_64.AppImage"
 rm -f "$target"
-# extract-and-run: works without FUSE (CI containers)
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream --runtime-file "$tools/runtime-x86_64" "$appdir" "$target"
-echo "packaged to $target"
+# extract-and-run: no FUSE needed (CI containers have none)
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --no-appstream \
+    --runtime-file "$tools/runtime-x86_64" "$appdir" "$target"
+echo "packaged: $target"

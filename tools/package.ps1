@@ -29,7 +29,7 @@
 param([string]$App = "", [switch]$LinkGameData, [switch]$CopySaves, [string]$From = "", [switch]$Kit, [string]$DistDir = "",
       [switch]$GameCode)
 if ($Kit -and $GameCode) { throw "-Kit (a folder to publish) and -GameCode (the game's code) don't go together" }
-$root = Split-Path $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot
 $outDir = if ($From) { (Resolve-Path $From).Path } else { Join-Path $root "out" }
 if (-not $App) {
     # newest program in out/ (not the helper tools)
@@ -55,10 +55,11 @@ else { Write-Warning "no out\libvkd3d-shader-1.dll: this package has no Vulkan o
 $updater = Join-Path $outDir "RecompArch-Updater.exe"
 if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist -Force }
 Copy-Item (Join-Path $root "README.md") $dist -Force
-Copy-Item (Join-Path $root "LICENSE") $dist -Force   # GPL-2.0: the licence travels with the binary
-# licences of the libraries built into the exe (collected by the build)
+# the program's licence has to go with the binary
+Copy-Item (Join-Path $root "LICENSE") $dist -Force
+# the libraries' licences, which the build collects in out\licenses
 New-Item -ItemType Directory -Force (Join-Path $dist "licenses") | Out-Null
-Copy-Item -Force (Join-Path $outDir "licenses\*") (Join-Path $dist "licenses")
+Copy-Item (Join-Path $outDir "licenses\*") (Join-Path $dist "licenses") -Recurse -Force
 # the game's recipe (by app_name): its core and releases
 $recipe = $null
 $gameId = $null   # its recipe folder's name: the library is game_code/<that>.dll
@@ -108,29 +109,31 @@ if ($CopySaves -and -not ($recipe -and $recipe.core -in @("core_x360", "core_xbo
     Copy-Item (Join-Path $root "out\nand") (Join-Path $dist "nand") -Recurse
     "  + nand (saves copied from out\nand)"
 }
-# Ship a precompiled shader cache: the GX states recorded in data/shadercache (plus any the
-# development build has seen in out/shadercache), compiled here with Microsoft's HLSL
-# compiler. A fresh install then does not compile on first play, and under Wine/Proton the
-# game does not depend on Wine's own HLSL compiler for these shaders.
+# Shader binaries made here: the key lists from data/shadercache and those a development build
+# collected in out/shadercache become ready shader binaries on this Windows machine (D3DCompile),
+# so a fresh install skips the first-run compile; Wine and Proton players then need no
+# shader compiler from Wine for them.
 $dstCache = Join-Path $dist "shadercache"
 New-Item -ItemType Directory -Force $dstCache | Out-Null
-Get-ChildItem $dstCache -Filter *.cso | Remove-Item   # blobs of an earlier package; rebuilt below
+# (left from an earlier package; they are made again below)
+Remove-Item (Join-Path $dstCache "*.cso") -Force -ErrorAction SilentlyContinue
 foreach ($kind in "vs", "ps") {
     $k = "$($kind)_keys.bin"
-    $bytes = [byte[]]@()
+    $bytes = [byte[]]@()   # the key lists, one after another
     # (the development build keeps a list per game, <kind>_keys_<game id>.bin: all of them)
     $srcs = @((Join-Path $root "data\shadercache\$k"), (Join-Path $root "out\shadercache\$k"))
     $srcs += @(Get-ChildItem (Join-Path $root "out\shadercache") -Filter "$($kind)_keys_*.bin" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     $srcs += (Join-Path $dstCache $k)
-    foreach ($src in $srcs) {
-        if (Test-Path $src) { $bytes += [IO.File]::ReadAllBytes($src) }
+    foreach ($s in $srcs) {
+        if (Test-Path $s) { $bytes = [byte[]]($bytes + [IO.File]::ReadAllBytes($s)) }
     }
-    [IO.File]::WriteAllBytes((Join-Path $dstCache $k), $bytes)   # de-duplicated by the precompile step
+    # (a key may be in there more than once: the precompile step drops the repeats)
+    [IO.File]::WriteAllBytes((Join-Path $dstCache $k), $bytes)
 }
 # (piped: the program is a windowed one, which PowerShell only waits for when its output goes
 # somewhere)
 & $exe --precompile-shaders $dstCache | Out-Host
-if ($LASTEXITCODE -ne 0) { throw "shader precompilation failed" }
+if ($LASTEXITCODE -ne 0) { throw "Precompiling the shader cache failed (exit code $LASTEXITCODE)" }
 # each game's pipelines seen in testing: made ahead at a game's first start (renderer.cpp StartPipelinesAhead)
 Copy-Item (Join-Path $root "data\shadercache\pipelines_*.bin") $dstCache -ErrorAction SilentlyContinue
 # where the player's games go: the hub (no recipe of its own: several games) gives each game a
@@ -152,10 +155,10 @@ inside it, so you can copy or move it (for example to another PC) and keep playi
 contains files from your own copy of the game, so it is for your own use: don't share or
 upload it.
 
-Optional, if you have one:
+Extras you can add yourself:
   $($extras)textures\<game ID>\...          (Dolphin-format HD texture pack; the folder is
                                             named by the game ID, e.g. RENE8P)
-  $($extras)mods\<mod name>\...             (file-replacement mods; or get them in the game:
-                                            Mods > Get mods)
+  $($extras)mods\<mod name>\...             (mods that replace game files; you can also get them
+                                            inside the game, under Mods > Get mods)
 "@ | Set-Content (Join-Path $aboutDir "ABOUT_THIS_FOLDER.txt")
-"packaged to $dist"
+"package made in $dist"

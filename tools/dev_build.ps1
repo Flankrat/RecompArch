@@ -1,90 +1,91 @@
-# Incremental build with the windows-clang preset (configures on first use).
-# Sets up the newest Visual Studio (2022 or later) environment, preferring a standalone
-# LLVM install when there is one. The exe goes to out\RecompArch.exe.
-# Works from any PowerShell window (Windows PowerShell 5.1 or pwsh):
-#   powershell -ExecutionPolicy Bypass -File tools\dev_build.ps1
-# Exit code 0 and "BUILD OK" on success, 1 and "BUILD FAILED" (or "CONFIGURE FAILED") otherwise.
+# One-step Windows build through the windows-clang preset from an ordinary PowerShell window: when no
+# Visual Studio developer environment is active it sets one up first (vswhere, Enter-VsDevShell),
+# configures once if build\windows-clang has no cache yet, then builds. The calling shell's
+# folder and environment are left as they were.
+#   powershell -ExecutionPolicy Bypass -File tools/dev_build.ps1      (or pwsh, from any folder)
+# The configure and build output goes to out\configure.log and out\build.log.
+# Exit codes: 0 the build succeeded (prints BUILD OK); 1 no Visual Studio found, configure
+# failed or the build failed (prints BUILD FAILED for the last).
 $ErrorActionPreference = 'Stop'
 
-# The developer environment is only for this build: the calling shell keeps its own
+# the caller's environment, put back exactly on the way out
 $savedEnv = @{}
-Get-ChildItem env: | ForEach-Object { $savedEnv[$_.Name] = $_.Value }
-Push-Location (Split-Path -Parent $PSScriptRoot)
-
-function Restore-Environment
-{
-    Get-ChildItem env: | Where-Object { -not $savedEnv.ContainsKey($_.Name) } |
-        ForEach-Object { Remove-Item "env:$($_.Name)" }
-    foreach ($name in $savedEnv.Keys) { Set-Item "env:$name" $savedEnv[$name] }
-}
-
-# cmd does the redirection: the logs get the tools' bytes as they are (PowerShell 5.1 would
-# write UTF-16 and turn stderr lines into errors)
-function Invoke-Logged([string]$command, [string]$log)
-{
-    cmd /d /c "$command > $log 2>&1"
-    return $LASTEXITCODE
-}
-
-$code = 1
-try
-{
-    if (-not $env:VSCMD_VER)
-    {
-        # where the Visual Studio Installer puts it, else a vswhere.exe on PATH
-        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-        if (-not (Test-Path $vswhere))
-        {
-            $onPath = Get-Command vswhere.exe -CommandType Application -ErrorAction SilentlyContinue |
-                Select-Object -First 1
-            if ($onPath) { $vswhere = $onPath.Source }
+foreach ($v in Get-ChildItem env:) { $savedEnv[$v.Name] = $v.Value }
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+try {
+    if (-not $env:VSCMD_VER) {
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+        if (-not (Test-Path $vswhere)) {
+            $onPath = Get-Command vswhere.exe -ErrorAction SilentlyContinue
+            $vswhere = if ($onPath) { $onPath.Source } else { $null }
         }
-        $vsDir = $null
-        if (Test-Path $vswhere)
-        {
-            $vsDir = & $vswhere -latest -products * -version '[17.0,)' `
+        $vs = $null
+        if ($vswhere) {
+            $vs = & $vswhere -latest -products * -version 17.0 `
                 -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath |
                 Select-Object -First 1
         }
-        if (-not $vsDir)
-        {
-            Write-Host 'Visual Studio 2022 or newer with the C++ workload is required'
+        if (-not $vs) {
+            Write-Host "No Visual Studio (17.0+) with the C++ x64/x86 build tools was found."
             exit 1
         }
-        $env:PATH = "$(Split-Path -Parent $vswhere);$env:PATH"   # VS's own scripts call vswhere
-        Import-Module (Join-Path $vsDir 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-        Enter-VsDevShell -VsInstallPath $vsDir -SkipAutomaticLocation -Arch amd64 -HostArch amd64 `
-            -DevCmdArguments '-no_logo' | Out-Null
+        # on PATH because Visual Studio's setup scripts look it up by name
+        $env:PATH = "$(Split-Path -Parent $vswhere);$env:PATH"
+        Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+        Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation `
+            -DevCmdArguments "-arch=amd64 -host_arch=amd64 -no_logo" | Out-Null
     }
-    # Visual Studio's CMake and Ninja, ahead of any older standalone ones
-    $ide = Join-Path $env:VSINSTALLDIR 'Common7\IDE\CommonExtensions\Microsoft\CMake'
-    $env:PATH = "$ide\CMake\bin;$ide\Ninja;$env:PATH"
-    $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
-    if (Test-Path (Join-Path $llvm 'clang-cl.exe')) { $env:PATH = "$llvm;$env:PATH" }
 
-    New-Item -ItemType Directory -Force out | Out-Null
-    if (-not (Test-Path build\windows-clang\CMakeCache.txt))
-    {
-        if ((Invoke-Logged 'cmake --preset windows-clang' 'out\configure.log') -ne 0)
-        {
-            Get-Content out\configure.log
-            Write-Host 'CONFIGURE FAILED'
+    # the CMake and Ninja that come with Visual Studio win over older standalone copies
+    $vsCMake = $null
+    if ($env:VSINSTALLDIR) {
+        $vsCMake = Join-Path $env:VSINSTALLDIR "Common7\IDE\CommonExtensions\Microsoft\CMake"
+    }
+    if ($vsCMake) {
+        $env:PATH = "$vsCMake\CMake\bin;$vsCMake\Ninja;$env:PATH"
+    }
+    # a standalone LLVM is preferred over the clang bundled with Visual Studio
+    $llvm = Join-Path $env:ProgramFiles "LLVM\bin"
+    if (Test-Path (Join-Path $llvm "clang-cl.exe")) {
+        $env:PATH = "$llvm;$env:PATH"
+    }
+
+    New-Item -ItemType Directory -Force (Join-Path $root "out") | Out-Null
+    $configureLog = Join-Path $root "out\configure.log"
+    $buildLog = Join-Path $root "out\build.log"
+
+    # through cmd: PowerShell 5.1's redirection writes UTF-16 and turns stderr lines into errors
+    if (-not (Test-Path (Join-Path $root "build\windows-clang\CMakeCache.txt"))) {
+        cmd /c "cmake --preset windows-clang > `"$configureLog`" 2>&1"
+        if ($LASTEXITCODE -ne 0) {
+            Get-Content $configureLog | Write-Host
+            Write-Host "CONFIGURE FAILED (see out\configure.log)"
             exit 1
         }
     }
-    if ((Invoke-Logged 'cmake --build --preset windows-clang' 'out\build.log') -ne 0)
-    {
-        Select-String -Path out\build.log -Pattern 'error', 'FAILED' -SimpleMatch -CaseSensitive |
-            ForEach-Object { $_.Line }
-        Write-Host 'BUILD FAILED'
+
+    cmd /c "cmake --build --preset windows-clang > `"$buildLog`" 2>&1"
+    if ($LASTEXITCODE -ne 0) {
+        Select-String -Path $buildLog -Pattern 'error', 'FAILED' -SimpleMatch -CaseSensitive |
+            ForEach-Object { Write-Host $_.Line }
+        Write-Host "BUILD FAILED"
         exit 1
     }
-    Write-Host 'BUILD OK'
-    $code = 0
+    Write-Host "BUILD OK"
+    exit 0
 }
-finally
-{
+finally {
     Pop-Location
-    Restore-Environment
+    # drop what the run added, put back what it changed
+    foreach ($v in Get-ChildItem env:) {
+        if (-not $savedEnv.ContainsKey($v.Name)) {
+            Remove-Item -LiteralPath "env:$($v.Name)" -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($name in $savedEnv.Keys) {
+        if ([Environment]::GetEnvironmentVariable($name) -cne $savedEnv[$name]) {
+            Set-Item -LiteralPath "env:$name" -Value $savedEnv[$name]
+        }
+    }
 }
-exit $code

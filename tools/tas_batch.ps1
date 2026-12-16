@@ -1,24 +1,39 @@
-# Runs every mission script in tools/tas/missions at 30 and 60 fps (low impact), collecting
-# logs/telemetry in out/tas and call counts in out/dumps. The counts need the game's library
-# built with them first (tools/build_game_dll.py --game <game> --out out/game_code/<game>.dll
-# --call-counts; build it again without to play normally).
-# -Resume skips runs that already have call counts; -Full uses the real settings (3x, audio,
-# normal priority), e.g. -Full -Rates 60 for the final performance pass
+# Runs every TAS script in tools/tas/missions/ (<Filter>.tas) at each frame rate, one after
+# another, through tools/tas_run.ps1 on the "full" test save.
+#   powershell -ExecutionPolicy Bypass -File tools/tas_batch.ps1 [-Filter name*] [-Rates 30,60] [-Resume] [-Full]
+# Results: each run's log and telemetry under out/tas, and the game's call counts per script and
+# rate in out/dumps/<script>_<rate>.calls. The call counts need the game's code library built
+# with counting on first:
+#   py tools/build_game_dll.py --game <game> --out out/game_code/<game>.dll --call-counts
+# and built again without --call-counts afterwards to play normally.
+# -Resume skips a script and rate whose .calls file is already there (to continue a batch that
+# was stopped). -Full runs with the real settings (tas_run.ps1 -Full), tagged <script>_<rate>_full.
 param([string]$Filter = "*", [string]$Exe = "", [switch]$Resume, [switch]$Full, [int[]]$Rates = @(30, 60))
-$root = Split-Path $PSScriptRoot
-# two batches would close each other's test game (tas_run.ps1 closes running copies of the exe)
-$others = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'tas_batch\.ps1' -and $_.Name -eq 'powershell.exe' }
-if ($others) { throw "another TAS batch is already running (PID $(($others | ForEach-Object ProcessId) -join ', '))" }
+$root = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) { $Exe = Join-Path $root "out\RecompArch.exe" }
-foreach ($s in Get-ChildItem (Join-Path $PSScriptRoot "tas\missions\$Filter.tas")) {
-    foreach ($fps in $Rates) {
-        if ($Resume -and (Test-Path (Join-Path $root "out\dumps\$($s.BaseName)_$fps.calls"))) { continue }
-        $args = @("-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "tas_run.ps1"), "-Script", $s.FullName, "-Save", "full", "-Exe", $Exe, "-Seconds", "420")
-        if ($fps -eq 60) { $args += "-Fps60" }
-        if ($Full) { $args += @("-Full", "-Tag", "$($s.BaseName)_${fps}_full") }
-        $r = & powershell @args
-        $calls = Join-Path $root "out\dumps\$($s.BaseName).calls"
-        if (Test-Path $calls) { Move-Item -Force $calls (Join-Path $root "out\dumps\$($s.BaseName)_$fps.calls") }
-        "$(Get-Date -Format HH:mm) $($r -join ' ')"
+
+# two batches at once would stop each other's game (tas_run stops running copies first)
+$others = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+    Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like "*tas_batch.ps1*" })
+if ($others.Count -gt 0) {
+    throw "another tas_batch.ps1 is already running (process $(($others | ForEach-Object { $_.ProcessId }) -join ', '))"
+}
+
+$dumps = Join-Path $root "out\dumps"
+$tasRun = Join-Path $PSScriptRoot "tas_run.ps1"
+foreach ($tas in Get-ChildItem (Join-Path $PSScriptRoot "tas\missions") -Filter "$Filter.tas" | Sort-Object Name) {
+    $name = $tas.BaseName
+    foreach ($rate in $Rates) {
+        $calls = Join-Path $dumps "$($name)_$rate.calls"
+        if ($Resume -and (Test-Path $calls)) { continue }
+        $runArgs = @("-ExecutionPolicy", "Bypass", "-File", $tasRun, "-Script", $tas.FullName, "-Save", "full",
+                     "-Exe", $Exe, "-Seconds", "420")
+        if ($rate -eq 60) { $runArgs += "-Fps60" }
+        if ($Full) { $runArgs += @("-Full", "-Tag", "$($name)_$($rate)_full") }
+        $result = & powershell @runArgs
+        # the game writes <script>.calls when the script ends: keep one per rate
+        $written = Join-Path $dumps "$name.calls"
+        if (Test-Path $written) { Move-Item $written $calls -Force }
+        "$(Get-Date -Format HH:mm) $(@($result) -join ' ')"
     }
 }
