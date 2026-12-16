@@ -199,21 +199,21 @@ def map_region(m, rows):
             b = m.map_func(addr)
             out[name] = b
             if b is None:
-                errors.append(f'{name}: function {addr:08X} has no counterpart')
+                errors.append(f'{name}: no matching function found for {addr:08X} in this release')
             elif addr not in m.exact:
-                errors.append(f'{name}: function {addr:08X} -> {b:08X} has different code')
+                errors.append(f'{name}: function {addr:08X} pairs with {b:08X}, but the code is not the same')
         elif kind == 'code':
             # the corresponding instruction, which must be the same instruction
             b = m.map_code(addr)
             out[name] = b
             if b is None or not same_insn(m, addr, b):
-                errors.append(f'{name}: instruction {addr:08X} has no counterpart')
+                errors.append(f'{name}: no identical instruction found for {addr:08X} in this release')
         else:
             # data: moved with its section
             b = m.map_data(addr)
             out[name] = b
             if b is None:
-                errors.append(f'{name}: {addr:08X} is not in a data section')
+                errors.append(f'{name}: {addr:08X} lies outside every data section, so it cannot be moved')
     return out, errors
 
 
@@ -335,7 +335,7 @@ def main():
             print(f'{r.game_id}: disc or analysis not here, keeping its previous addresses')
             lost = [name for name, *_ in rows if name not in prev]
             if lost:
-                errors.append(f'{r.game_id}: no previous address for {", ".join(lost)}')
+                errors.append(f'{r.game_id}: the existing .inc has no address to keep for {", ".join(lost)}')
             cols.append({name: prev[name][i] if name in prev else 0 for name, *_ in rows})
     if errors:
         sys.exit('\n'.join(errors))

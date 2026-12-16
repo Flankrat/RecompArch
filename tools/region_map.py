@@ -284,8 +284,8 @@ def main():
     total_ref = len(load_funcs(REFERENCE.out('functions.json')))
     covered = sum(e - s for s, e, _ in m.runs)
     text = sum(s.size for s in m.a.text)
-    print(f'{len(m.func_pairs)} of {total_ref} functions paired, '
-          f'{100.0 * covered / text:.2f}% of the text lined up')
+    print(f'matched {len(m.func_pairs)} functions out of {total_ref} in the reference release; '
+          f'runs cover {100.0 * covered / text:.2f}% of its code')
     for key, shift in shift_order(m.shifts):
         print(f'  data {key}: shift {_signed_hex(shift)}')
 
