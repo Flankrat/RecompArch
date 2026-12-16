@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -45,6 +46,499 @@ static std::string PathsValue(const fs::path& ini, const std::string& key)
 static bool SamePath(const std::string& a, const fs::path& b)
 {
     return fs::weakly_canonical(fs::path(a)) == fs::weakly_canonical(b);
+}
+
+// ---- round trips (relicense unit B6): every setting survives Config_Text -> Config_ParseText,
+// the read rules of each key (clamps, value names, old keys) and the line format other readers
+// rely on (the Android app, tools/build_game_code.py). Written from the B6 interface note.
+
+// Every member of two Configs equal; the names of the ones that differ go to out
+static bool SameConfig(const Config& x, const Config& y, std::string& out)
+{
+    out.clear();
+#define SAME(m) if (!(x.m == y.m)) out += #m " "
+#define SAME_ARR(m, n) for (int i_ = 0; i_ < (n); i_++) if (!(x.m[i_] == y.m[i_])) { out += #m " "; break; }
+    SAME(frameRate); SAME(internalScale); SAME(xboxScale); SAME(windowWidth); SAME(windowHeight);
+    SAME(fullscreen); SAME(renderToMain); SAME(vsync); SAME(keepOnTop); SAME(mouseCursor);
+    SAME(aspectRatio); SAME(customAspectW); SAME(customAspectH); SAME(autoAdjustWindow); SAME(showFps);
+    SAME(showGxStats); SAME(cropCustom); SAME_ARR(crop, 4); SAME(widescreen); SAME(widescreenHack);
+    SAME(anisotropy); SAME(textureFilter); SAME(disableFog); SAME(perPixelLighting); SAME(msaa); SAME(ssaa);
+    SAME(postProcessingShader); SAME(correctColorSpace); SAME(gameColorSpace); SAME(correctGamma);
+    SAME(gameGamma); SAME(sdrDisplayGammaSRGB); SAME(sdrDisplayCustomGamma); SAME(freeLook);
+    SAME(freeLookControl); SAME(graphicsMods); SAME(stereoMode); SAME(stereoDepth); SAME(stereoConvergence);
+    SAME(stereoSwapEyes); SAME(gcSlotA); SAME(gcSlotB); SAME(usbSkylanderPortal); SAME(usbInfinityBase);
+    SAME(usbWiiSpeak); SAME(wiiSpeakMuted); SAME(wiiSpeakVolume); SAME_ARR(usbLogitechMic, 4);
+    SAME_ARR(logitechMicMuted, 4); SAME_ARR(logitechMicVolume, 4); SAME(usbPassthroughDevices);
+    SAME(usbDisguisePlayStation); SAME(arbitraryMipmaps); SAME(scaledEfbCopies); SAME(shaderMode);
+    SAME(gfxBackend); SAME(gpuThread); SAME(efbCopies); SAME(texturePack); SAME(texturePackDir);
+    SAME(language); SAME(pauseOnFocusLoss); SAME(fullyNative); SAME(emulationSpeed); SAME(fastForwardSpeed);
+    SAME(volume); SAME(dumpTextures); SAME(settingsVersion); SAME(checkUpdates); SAME(gameCovers);
+    SAME(rumble); SAME(remoteSpeaker); SAME(wiimoteScan); SAME(dsuEnabled); SAME(dsuServers);
+    SAME_ARR(controllerType, 4); SAME_ARR(wiimoteType, 4); SAME_ARR(padProfile, 4); SAME_ARR(wiimoteProfile, 4);
+    SAME_ARR(xboxProfile, 4); SAME_ARR(bind, 12); SAME_ARR(keys, 21); SAME(gameOptions); SAME(dataDir);
+    SAME(isoPath); SAME(modsDir); SAME(gbaBios); SAME_ARR(gbaRom, 4);
+    // mods: folder and on/off, in order
+    if (x.mods.size() != y.mods.size()) out += "mods ";
+    else
+        for (size_t i = 0; i < x.mods.size(); i++)
+            if (x.mods[i].folder != y.mods[i].folder || x.mods[i].enabled != y.mods[i].enabled) { out += "mods "; break; }
+#undef SAME
+#undef SAME_ARR
+    return out.empty();
+}
+
+// A Config with every setting away from its default (and inside its valid range)
+static fs::path s_outside;   // a folder outside the config.ini folder in use (absolute on every OS)
+static Config Unusual()
+{
+    Config c;
+    c.frameRate = 60; c.internalScale = 5; c.xboxScale = 3; c.windowWidth = 1600; c.windowHeight = 900;
+    c.fullscreen = true; c.renderToMain = false; c.vsync = true; c.keepOnTop = true; c.mouseCursor = 2;
+    c.aspectRatio = 4; c.customAspectW = 32; c.customAspectH = 10; c.autoAdjustWindow = true; c.showFps = true;
+    c.showGxStats = true; c.cropCustom = true; c.crop[0] = 1; c.crop[1] = 2; c.crop[2] = 3; c.crop[3] = 200;
+    c.widescreen = false; c.widescreenHack = true; c.anisotropy = 16; c.textureFilter = 2; c.disableFog = true;
+    c.perPixelLighting = true; c.msaa = 4; c.ssaa = true; c.postProcessingShader = "crt_lottes_fast";
+    c.correctColorSpace = true; c.gameColorSpace = 2; c.correctGamma = true; c.gameGamma = 2.6f;
+    c.sdrDisplayGammaSRGB = false; c.sdrDisplayCustomGamma = 2.4f; c.freeLook = true; c.freeLookControl = 2;
+    c.graphicsMods = true; c.stereoMode = 4; c.stereoDepth = 77; c.stereoConvergence = 999; c.stereoSwapEyes = true;
+    c.gcSlotA = 2; c.gcSlotB = 1; c.usbSkylanderPortal = true; c.usbInfinityBase = true; c.usbWiiSpeak = true;
+    c.wiiSpeakMuted = true; c.wiiSpeakVolume = -50;
+    for (int i = 0; i < 4; i++) { c.usbLogitechMic[i] = i & 1; c.logitechMicMuted[i] = !(i & 1); c.logitechMicVolume[i] = 10 * i - 15; }
+    c.usbPassthroughDevices = "057e:0306, 1430:0150"; c.usbDisguisePlayStation = false; c.arbitraryMipmaps = 2;
+    c.scaledEfbCopies = 1; c.shaderMode = 3; c.gfxBackend = "vulkan"; c.gpuThread = false; c.efbCopies = 2;
+    c.texturePack = false; c.texturePackDir = "D:/packs"; c.language = 6; c.pauseOnFocusLoss = true;
+    c.fullyNative = true; c.emulationSpeed = 250; c.fastForwardSpeed = 1000; c.volume = 0; c.dumpTextures = true;
+    c.settingsVersion = 3; c.checkUpdates = false; c.gameCovers = false; c.rumble = false; c.remoteSpeaker = false;
+    c.wiimoteScan = true; c.dsuEnabled = true; c.dsuServers = "10.0.0.2:26760;10.0.0.3:26761";
+    const int pads[4] = { 1, 5, 6, 7 }, remotes[4] = { 2, 3, 4, 0 };
+    for (int i = 0; i < 4; i++)
+    {
+        c.controllerType[i] = pads[i];
+        c.wiimoteType[i] = remotes[i];
+        c.padProfile[i] = "pad " + std::to_string(i);
+        c.wiimoteProfile[i] = "remote " + std::to_string(i);
+        c.xboxProfile[i] = i == 2 ? "" : "xbox " + std::to_string(i);
+    }
+    const char* const buttons[12] = { "B", "A", "Y", "X", "LB", "RB", "BACK", "START", "UP", "DOWN", "LT", "NONE" };
+    for (int i = 0; i < 12; i++) c.bind[i] = buttons[i];
+    for (int i = 0; i < 21; i++) c.keys[i] = i % 3 ? "F" + std::to_string(i % 12 + 1) : "NUMPAD" + std::to_string(i % 10) + ", MOUSE3";
+    c.mods = { { "Big Mod", false }, { "Small", true }, { "z", true } };
+    c.gameOptions["GALE01.ucf"] = true;
+    c.gameOptions["RMCE01.option_x"] = false;
+    // (absolute paths outside the folder of the config.ini in use are kept as they are)
+    c.dataDir = (s_outside / "game" / "RMCE01").string();
+    c.isoPath = (s_outside / "disc.iso").string();
+    c.modsDir = (s_outside / "mods").string();
+    c.gbaBios = (s_outside / "gba" / "bios.bin").string();
+    c.gbaRom[0] = (s_outside / "gba" / "a.gba").string(); c.gbaRom[3] = (s_outside / "gba" / "d.gba").string();
+    return c;
+}
+
+// The [Video] etc. value of "key" in text (first match in that section); "<missing>" when absent
+static std::string TextValue(const std::string& text, const std::string& section, const std::string& key)
+{
+    std::istringstream ss(text);
+    std::string line, sec;
+    while (std::getline(ss, line))
+    {
+        if (!line.empty() && line[0] == '[') sec = line;
+        else if (sec == section && line.rfind(key + " = ", 0) == 0) return line.substr(key.size() + 3);
+    }
+    return "<missing>";
+}
+
+// Parse one section's lines into a copy of start
+static Config Parsed(const std::string& text, const Config& start = Config{})
+{
+    Config c = start;
+    Config_ParseText(text, c);
+    return c;
+}
+
+static void RoundTrips(const fs::path& tmp)
+{
+    std::string diff;
+    // a config.ini in use in its own folder; the paths of Unusual() lie outside it
+    fs::create_directories(tmp / "RoundTrip");
+    s_outside = fs::weakly_canonical(tmp) / "Elsewhere";
+    g_config = Config{};
+    Config_Switch((tmp / "RoundTrip" / "config.ini").string());
+    // 1. defaults -> text -> a Config with every setting changed: back to the defaults (the text
+    //    sets every member)
+    {
+        Config d;
+        Config back = Parsed(Config_Text(d), Unusual());
+        back.mods.clear();   // ([Mods] adds to a list: the defaults have none)
+        back.gameOptions.clear();
+        bool ok = SameConfig(back, d, diff);
+        CHECK(ok);
+        if (!ok) printf("  differ: %s\n", diff.c_str());
+    }
+    // 2. every setting changed -> text -> defaults: the same settings
+    {
+        Config u = Unusual();
+        bool ok = SameConfig(Parsed(Config_Text(u)), u, diff);
+        CHECK(ok);
+        if (!ok) printf("  differ: %s\n", diff.c_str());
+        // and the text is stable: written again it is the same
+        CHECK(Config_Text(Parsed(Config_Text(u))) == Config_Text(u));
+    }
+    // 3. line format: sections in order, "key = value" lines, comments with ';'
+    {
+        std::string t = Config_Text(Unusual());
+        std::istringstream ss(t);
+        std::string line, order;
+        bool shapeOk = true;
+        while (std::getline(ss, line))
+        {
+            char first = line.empty() ? ';' : line.front();   // (blank lines count as comments here)
+            if (first == ';') continue;
+            if (first == '[')
+            {
+                order += line;
+                continue;
+            }
+            size_t eq = line.find(" = ");
+            if (eq == std::string::npos || eq == 0 || line[eq - 1] == ' ' || line.find('=') != eq + 1) shapeOk = false;
+        }
+        CHECK(shapeOk);
+        CHECK(order == "[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]");
+        CHECK(t.find('\r') == std::string::npos);
+        CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
+        CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
+        CHECK(TextValue(t, "[Video]", "crop_pixels") == "1, 2, 3, 200");
+        CHECK(TextValue(t, "[Video]", "aspect_ratio") == "custom");
+        CHECK(TextValue(t, "[Video]", "game_gamma") == "2.6");
+        CHECK(TextValue(t, "[Video]", "shader_mode") == "ubershaders");
+        CHECK(TextValue(t, "[Video]", "backend") == "vulkan");
+        CHECK(TextValue(t, "[Video]", "fullscreen") == "true");
+        CHECK(TextValue(t, "[System]", "language") == "dutch");
+        CHECK(TextValue(t, "[System]", "gc_slot_a") == "microphone");
+        CHECK(TextValue(t, "[System]", "logitech_mic4_volume") == "15");
+        CHECK(TextValue(t, "[Input]", "controller2") == "gc_adapter");
+        CHECK(TextValue(t, "[Input]", "wiimote2") == "realwiiremote");
+        CHECK(TextValue(t, "[Input]", "jump") == "B");
+        CHECK(TextValue(t, "[Keyboard]", "move_right") == Unusual().keys[20]);
+        CHECK(TextValue(t, "[Mods]", "off") == "Big Mod");
+        CHECK(TextValue(t, "[Options]", "GALE01.ucf") == "on");
+        CHECK(TextValue(t, "[Options]", "RMCE01.option_x") == "off");
+        Config d;
+        std::string td = Config_Text(d);
+        CHECK(TextValue(td, "[Video]", "backend") == "auto");
+        CHECK(TextValue(td, "[Input]", "dsu_servers") == "127.0.0.1:26760");
+        CHECK(TextValue(td, "[Keyboard]", "slash") == "J, MOUSE1");
+        // out-of-range values are written as the nearest valid name
+        d.aspectRatio = 99; d.controllerType[0] = -3; d.language = 40;
+        td = Config_Text(d);
+        CHECK(TextValue(td, "[Video]", "aspect_ratio") == "custom");
+        CHECK(TextValue(td, "[Input]", "controller1") == "auto");
+        CHECK(TextValue(td, "[System]", "language") == "dutch");
+    }
+    // 4. the read rules of single keys
+    {
+        CHECK(Parsed("[Video]\nframe_rate = 45\n").frameRate == 30);
+        CHECK(Parsed("[Video]\nframe_rate = 61\n").frameRate == 60);
+        CHECK(Parsed("[Video]\ninternal_scale = 0\n").internalScale == 1);
+        CHECK(Parsed("[Video]\ninternal_scale = 12\n").internalScale == 8);
+        CHECK(Parsed("[Video]\nxbox_scale = 9\n").xboxScale == 4);
+        CHECK(Parsed("[Video]\nwindow_width = 100\nwindow_height = 5\n").windowWidth == 320);
+        CHECK(Parsed("[Video]\nwindow_height = 5\n").windowHeight == 240);
+        CHECK(Parsed("[Video]\nmsaa = 3\n").msaa == 2);
+        CHECK(Parsed("[Video]\nmsaa = 7\n").msaa == 4);
+        CHECK(Parsed("[Video]\nmsaa = 64\n").msaa == 8);
+        CHECK(Parsed("[Video]\nmsaa = x\n").msaa == 1);
+        CHECK(Parsed("[Video]\nanisotropy = 0\n").anisotropy == 1);
+        CHECK(Parsed("[Video]\nanisotropy = 99\n").anisotropy == 16);
+        Config a = Parsed("[Video]\ncustom_aspect_ratio = 0:9\n");
+        CHECK(a.customAspectW == 21 && a.customAspectH == 9);
+        a = Parsed("[Video]\ncustom_aspect_ratio = 2000:3\n");
+        CHECK(a.customAspectW == 1000 && a.customAspectH == 3);
+        Config cp = Parsed("[Video]\ncrop_pixels = 1,2 , 3,  300\n");
+        CHECK(cp.crop[0] == 1 && cp.crop[1] == 2 && cp.crop[2] == 3 && cp.crop[3] == 200);
+        Config start;
+        start.crop[0] = 9;
+        CHECK(Parsed("[Video]\ncrop_pixels = 1, 2, 3\n", start).crop[0] == 9);
+        CHECK(Parsed("[Video]\ngame_gamma = abc\n").gameGamma == 1.0f);
+        CHECK(Parsed("[Video]\ngame_gamma = 9\n").gameGamma == 4.0f);
+        CHECK(Parsed("[Video]\nsdr_display_custom_gamma = 0.5\n").sdrDisplayCustomGamma == 1.0f);
+        CHECK(Parsed("[Video]\nstereo_depth = 101\nstereo_convergence = -4\n").stereoDepth == 100);
+        CHECK(Parsed("[Video]\nstereo_convergence = -4\n").stereoConvergence == 0);
+        // names: any case; an unknown name gives the fallback, not the old value
+        start = Config{};
+        start.mouseCursor = 2;
+        CHECK(Parsed("[Video]\nmouse_cursor = ALWAYS\n").mouseCursor == 1);
+        CHECK(Parsed("[Video]\nmouse_cursor = sometimes\n", start).mouseCursor == 0);
+        start.gcSlotA = 0;
+        CHECK(Parsed("[System]\ngc_slot_a = floppy\n", start).gcSlotA == 1);
+        CHECK(Parsed("[System]\ngc_slot_b = Microphone\n").gcSlotB == 2);
+        CHECK(Parsed("[Video]\nefb_copies = RAM\n").efbCopies == 1);
+        CHECK(Parsed("[Video]\ntexture_filtering = Linear\n").textureFilter == 2);
+        CHECK(Parsed("[Video]\nstereo_mode = top-and-bottom\n").stereoMode == 2);
+        CHECK(Parsed("[Video]\nfree_look_control = first-person\n").freeLookControl == 1);
+        CHECK(Parsed("[Video]\ngame_color_space = NTSC-J\n").gameColorSpace == 1);
+        CHECK(Parsed("[Video]\nscaled_efb_copies = off\narbitrary_mipmap_detection = on\n").scaledEfbCopies == 2);
+        CHECK(Parsed("[Video]\narbitrary_mipmap_detection = on\n").arbitraryMipmaps == 1);
+        // shader_mode: exact names only; an unknown one keeps the old value; the old key async_shaders
+        start = Config{};
+        start.shaderMode = 1;
+        CHECK(Parsed("[Video]\nshader_mode = hybrid\n", start).shaderMode == 2);
+        CHECK(Parsed("[Video]\nshader_mode = Hybrid\n", start).shaderMode == 1);
+        CHECK(Parsed("[Video]\nasync_shaders = false\n", start).shaderMode == 0);
+        CHECK(Parsed("[Video]\nasync_shaders = true\n", start).shaderMode == 1);
+        // backend: lower-cased, empty is auto
+        CHECK(Parsed("[Video]\nbackend = Vulkan\n").gfxBackend == "vulkan");
+        start.gfxBackend = "d3d11";
+        CHECK(Parsed("[Video]\nbackend =\n", start).gfxBackend == "auto");
+        // bools
+        CHECK(Parsed("[Video]\nvsync = YES\n").vsync);
+        CHECK(Parsed("[Video]\nvsync = 1\n").vsync);
+        CHECK(Parsed("[Video]\nvsync = On\n").vsync);
+        start.vsync = true;
+        CHECK(!Parsed("[Video]\nvsync = maybe\n", start).vsync);
+        // language: a name, a number, or english with a warning
+        CHECK(Parsed("[System]\nlanguage = German\n").language == 2);
+        CHECK(Parsed("[System]\nlanguage = 3\n").language == 3);
+        CHECK(Parsed("[System]\nlanguage = 9\n").language == 6);
+        start.language = 0;
+        CHECK(Parsed("[System]\nlanguage = klingon\n", start).language == 1);
+        // [System] ranges
+        CHECK(Parsed("[System]\nemulation_speed = 5\n").emulationSpeed == 10);
+        CHECK(Parsed("[System]\nfast_forward_speed = 5000\n").fastForwardSpeed == 1000);
+        CHECK(Parsed("[System]\nvolume = 150\n").volume == 100);
+        CHECK(Parsed("[System]\nwii_speak_volume = -90\n").wiiSpeakVolume == -50);
+        CHECK(Parsed("[System]\nlogitech_mic3_volume = 70\n").logitechMicVolume[2] == 50);
+        CHECK(Parsed("[System]\nemulate_logitech_mic2 = true\n").usbLogitechMic[1]);
+        CHECK(Parsed("[System]\nlogitech_mic4_muted = true\n").logitechMicMuted[3]);
+        CHECK(Parsed("[System]\nsettings_version = 7\n").settingsVersion == 7);
+        CHECK(Parsed("[System]\nrecompiled_sound = off\n").settingsVersion == Config{}.settingsVersion);
+        // controllers: an old Wii Remote value in controllerN moves to wiimoteN
+        Config w = Parsed("[Input]\ncontroller2 = realwiiremote\n");
+        CHECK(w.wiimoteType[1] == 3 && w.controllerType[1] == 0);
+        w = Parsed("[Input]\ncontroller1 = gba_emu\nwiimote1 = none\n");
+        CHECK(w.controllerType[0] == 7 && w.wiimoteType[0] == 4);
+        start = Config{};
+        start.controllerType[0] = 5;
+        start.wiimoteType[0] = 3;
+        w = Parsed("[Input]\ncontroller1 = GameCube\nwiimote1 = gamecube\n", start);
+        CHECK(w.controllerType[0] == 5 && w.wiimoteType[0] == 3);   // (case sensitive; gamecube is no Wii Remote kind)
+        // sections and keys in any case, '#' comments, CRLF, a value holding '=', a section without ']'
+        Config m = Parsed("# comment\r\n[VIDEO]\r\n  Frame_Rate =  60  \r\n[Input]\r\ndsu_servers = a=b;c\r\n[Paths\r\ndata = x\r\n");
+        CHECK(m.frameRate == 60);
+        CHECK(m.dsuServers == "a=b;c");
+        // ("[Paths" without its ']' is the section "paths": data = x is read there, relative to
+        // the folder of the config.ini in use)
+        CHECK(SamePath(m.dataDir, tmp / "RoundTrip" / "x"));
+        // [Mods] adds to the list; [Options] keeps the key's case
+        start = Config{};
+        start.mods = { { "first", true } };
+        Config md = Parsed("[mods]\nON = second\noff = third\nmaybe = fourth\non =\n", start);
+        const ModSetting expectMods[] = { { "first", true }, { "second", true }, { "third", false } };
+        bool modsOk = md.mods.size() == std::size(expectMods);
+        for (size_t i = 0; modsOk && i < md.mods.size(); i++)
+            modsOk = md.mods[i].folder == expectMods[i].folder && md.mods[i].enabled == expectMods[i].enabled;
+        CHECK(modsOk);
+        Config op = Parsed("[Options]\nGALE01.Ucf = yes\n");
+        auto opt = op.gameOptions.find("GALE01.Ucf");
+        CHECK(opt != op.gameOptions.end() && opt->second);
+        // lines before any section and unknown keys change nothing
+        bool same = SameConfig(Parsed("frame_rate = 60\n[Video]\nno_such_key = 1\n[Nowhere]\nvsync = true\n"), Config{}, diff);
+        CHECK(same);
+    }
+    // 5. Config_ReadInUse leaves g_config alone and starts from the defaults
+    {
+        fs::path dir = tmp / "ReadInUse";
+        fs::create_directories(dir);
+        std::ofstream(dir / "config.ini") << "[Video]\nframe_rate = 60\n";
+        g_config = Config{};
+        Config_Switch((dir / "config.ini").string());
+        g_config.vsync = true;   // (changed in memory, not saved)
+        Config other = Unusual();
+        CHECK(Config_ReadInUse(other));
+        CHECK(other.frameRate == 60 && !other.vsync && other.internalScale == Config{}.internalScale);
+        CHECK(g_config.vsync);
+        // Config_SetDataIn changes only another file's data line
+        fs::path second = tmp / "SetDataIn";
+        fs::create_directories(second / "game" / "X");
+        std::ofstream(second / "config.ini") << "[Video]\nframe_rate = 60\nvsync = true\n";
+        CHECK(Config_SetDataIn((second / "config.ini").string(), (second / "game" / "X").string()));
+        CHECK(Config_Path() == (dir / "config.ini").string() && g_config.vsync);
+        CHECK(PathsValue(second / "config.ini", "data") == "game/X");
+        std::ifstream f(second / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        CHECK(Parsed(text).vsync && Parsed(text).frameRate == 60);
+    }
+    // 6. a hidden run: nothing real connected, never saved
+    {
+        fs::path dir = tmp / "Hidden";
+        fs::create_directories(dir);
+        std::string orig = "[Video]\nfullscreen = true\nkeep_window_on_top = true\n[Input]\ncontroller1 = gamecube\nwiimote2 = realwiiremote\nwiimote_scan = true\ndsu_enabled = true\n";
+        std::ofstream(dir / "config.ini") << orig;
+        g_hiddenRun = true;
+        g_config = Config{};
+        Config_Load((dir / "config.ini").string());
+        CHECK(!g_config.fullscreen && !g_config.keepOnTop && !g_config.wiimoteScan && !g_config.dsuEnabled);
+        CHECK(g_config.controllerType[0] == 0 && g_config.wiimoteType[1] == 0);
+        CHECK(!Config_Save());
+        g_hiddenRun = false;
+        std::ifstream f(dir / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        CHECK(text == orig);   // (not even the settings version was written)
+    }
+    // 7. a layered game file starts with the marker line older files are recognised by
+    {
+        fs::path hub = tmp / "MarkHub", game = hub / "games" / "G";
+        fs::create_directories(game);
+        g_config = Config{};
+        Config_Switch((hub / "config.ini").string());
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        g_config.volume = 40;
+        CHECK(Config_Save());
+        std::ifstream f(game / "config.ini");
+        std::string first;
+        std::getline(f, first);
+        CHECK(first == "; game settings: only what differs from the global settings");
+        f.close();
+        Config_Switch((hub / "config.ini").string());
+        g_config = Config{};
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        CHECK(g_config.volume == 40 && Config_Global().volume == 100);
+        Config_Switch((hub / "config.ini").string());
+    }
+}
+
+// ---- rules no earlier check pinned (found by the B6 review's mutation run, b6b4-h): each check
+// fails when the rule is changed. All are the old config.cpp's rules, except the last block's
+// Config_ReadInUse check, which pins the accepted difference D1 of B6.
+static void UnpinnedRules(const fs::path& tmp)
+{
+    // the top ends of two ranges (the bottom ends are checked above)
+    CHECK(Parsed("[System]\nemulation_speed = 5000\n").emulationSpeed == 1000);
+    CHECK(Parsed("[System]\nwii_speak_volume = 90\n").wiiSpeakVolume == 50);
+    // an old Wii Remote value in controllerN also puts that port back to auto, whatever it was
+    {
+        Config start;
+        start.controllerType[0] = 1;
+        Config w = Parsed("[Input]\ncontroller1 = wiiremote\n", start);
+        CHECK(w.controllerType[0] == 0 && w.wiimoteType[0] == 2);
+    }
+    // a '#' line is a comment in every section, also when it holds '=' ([Options] keeps any key)
+    CHECK(Parsed("[Options]\n# GALE01.x = on\n").gameOptions.empty());
+    // settings_version 2 already had the hybrid -> specialized move: a chosen hybrid stays, and the
+    // file is brought to version 3
+    {
+        fs::path dir = tmp / "Version2";
+        fs::create_directories(dir);
+        std::ofstream(dir / "config.ini") << "[Video]\nshader_mode = hybrid\n[System]\nsettings_version = 2\n";
+        g_config = Config{};
+        Config_Switch((dir / "config.ini").string());
+        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 3);
+        std::ifstream f(dir / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        CHECK(text.find("settings_version = 3") != std::string::npos);
+    }
+    // layered settings
+    {
+        fs::path hub = tmp / "LayerRules", game = hub / "games" / "G";
+        fs::create_directories(game);
+        std::ofstream(hub / "config.ini")
+            << "[System]\nsettings_version = 7\n[Mods]\non = GlobalMod\n[Options]\nGALE01.ucf = on\n[Paths]\ndata = game/X\n";
+        std::ofstream(game / "config.ini")
+            << "; game settings: only what differs from the global settings\n[System]\nvolume = 40\n[Mods]\non = GameMod\n";
+        g_config = Config{};
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        // a game file without a version line has the global file's version
+        CHECK(g_config.settingsVersion == 7);
+        // the game's mod list is its own entries only, not the global ones as well
+        CHECK(g_config.mods.size() == 1 && g_config.mods[0].folder == "GameMod" && g_config.mods[0].enabled);
+        // (D1) Config_ReadInUse takes the global file's relative paths from the global file's folder
+        Config inUse;
+        CHECK(Config_ReadInUse(inUse));
+        CHECK(SamePath(inUse.dataDir, hub / "game" / "X"));
+        // [Options] lines are always written to the game's file, also when equal to the global ones
+        CHECK(Config_Save());
+        std::ifstream f(game / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        f.close();
+        CHECK(text.find("GALE01.ucf = on") != std::string::npos);
+        CHECK(text.find("volume = 40") != std::string::npos);
+        Config_Switch((hub / "config.ini").string());
+    }
+}
+
+// ---- golden defaults: the settings lines (section names and key = value, comments left out) that
+// Config_Text writes for a default Config, in order. The list is the old build's output (a586697's
+// config.cpp, fix2\default_old.txt); it pins every default value and every written name, which no
+// round trip can see (a written name that reads back to the same value passes a round trip).
+static std::string SettingsLines(const std::string& text)
+{
+    std::istringstream in(text);
+    std::string line, out;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\r')) line.pop_back();   // trailing blanks
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;                         // comments
+        out += line + "\n";
+    }
+    return out;
+}
+
+static void GoldenDefaults()
+{
+    static const char* const kGolden =
+        "[Video]\n" "frame_rate = 30\n" "internal_scale = 3\n" "xbox_scale = 1\n"
+        "window_width = 1280\n" "window_height = 720\n" "fullscreen = false\n" "vsync = false\n"
+        "widescreen = true\n" "render_to_main_window = true\n" "keep_window_on_top = false\n"
+        "mouse_cursor = movement\n" "aspect_ratio = auto\n" "custom_aspect_ratio = 21:9\n"
+        "auto_adjust_window_size = false\n" "show_fps = false\n" "show_graphics_stats = false\n"
+        "crop = false\n" "crop_pixels = 0, 0, 0, 0\n" "anisotropy = 1\n" "texture_filtering = default\n"
+        "disable_fog = false\n" "per_pixel_lighting = false\n" "msaa = 1\n" "ssaa = false\n"
+        "post_processing_shader =\n" "correct_color_space = false\n" "game_color_space = ntsc-m\n"
+        "correct_gamma = false\n" "game_gamma = 2.35\n" "sdr_display_gamma_srgb = true\n"
+        "sdr_display_custom_gamma = 2.2\n" "free_look = false\n" "free_look_control = six-axis\n"
+        "graphics_mods = false\n" "stereo_mode = off\n" "stereo_depth = 20\n"
+        "stereo_convergence = 20\n" "stereo_swap_eyes = false\n" "widescreen_hack = false\n"
+        "arbitrary_mipmap_detection = auto\n" "scaled_efb_copies = auto\n" "gpu_thread = true\n"
+        "shader_mode = specialized\n" "efb_copies = auto\n" "backend = auto\n" "texture_pack = true\n"
+        "texture_pack_dir =\n" "[System]\n" "language = english\n" "pause_on_focus_loss = false\n"
+        "fully_native = false\n" "emulation_speed = 100\n" "fast_forward_speed = 300\n"
+        "gc_slot_a = memory-card\n" "gc_slot_b = nothing\n" "emulate_skylander_portal = false\n"
+        "emulate_infinity_base = false\n" "emulate_wii_speak = false\n" "wii_speak_muted = false\n"
+        "wii_speak_volume = 0\n" "emulate_logitech_mic1 = false\n" "logitech_mic1_muted = false\n"
+        "logitech_mic1_volume = 0\n" "emulate_logitech_mic2 = false\n" "logitech_mic2_muted = false\n"
+        "logitech_mic2_volume = 0\n" "emulate_logitech_mic3 = false\n" "logitech_mic3_muted = false\n"
+        "logitech_mic3_volume = 0\n" "emulate_logitech_mic4 = false\n" "logitech_mic4_muted = false\n"
+        "logitech_mic4_volume = 0\n" "usb_passthrough_devices =\n"
+        "usb_passthrough_disguise_playstation = true\n" "volume = 100\n" "dump_textures = false\n"
+        "check_updates = true\n" "game_covers = true\n" "settings_version = 3\n" "[Input]\n"
+        "rumble = true\n" "remote_speaker = true\n" "wiimote_scan = false\n" "dsu_enabled = false\n"
+        "dsu_servers = 127.0.0.1:26760\n" "controller1 = auto\n" "controller2 = auto\n"
+        "controller3 = auto\n" "controller4 = auto\n" "wiimote1 = auto\n" "wiimote2 = auto\n"
+        "wiimote3 = auto\n" "wiimote4 = auto\n" "gcpad_profile1 =\n" "gcpad_profile2 =\n"
+        "gcpad_profile3 =\n" "gcpad_profile4 =\n" "wiimote_profile1 =\n" "wiimote_profile2 =\n"
+        "wiimote_profile3 =\n" "wiimote_profile4 =\n" "xbox_profile1 =\n" "xbox_profile2 =\n"
+        "xbox_profile3 =\n" "xbox_profile4 =\n" "jump = A\n" "slash = X\n" "wii_b = B\n"
+        "shake_nunchuk = Y\n" "guard = RB\n" "nunchuk_c = LB\n" "plus = START\n" "minus = BACK\n"
+        "button_1 = LS\n" "button_2 = RS\n" "thrust = RT\n" "pull_back = LT\n" "[Keyboard]\n"
+        "jump = SPACE\n" "slash = J, MOUSE1\n" "wii_b = K\n" "shake_nunchuk = L\n"
+        "guard = LSHIFT, MOUSE2\n" "nunchuk_c = Q\n" "plus = ENTER\n" "minus = BACKSPACE\n"
+        "button_1 = NONE\n" "button_2 = NONE\n" "thrust = U\n" "pull_back = NONE\n" "home = H\n"
+        "dpad_up = UP\n" "dpad_down = DOWN\n" "dpad_left = LEFT\n" "dpad_right = RIGHT\n"
+        "move_up = W\n" "move_down = S\n" "move_left = A\n" "move_right = D\n" "[Mods]\n" "[Options]\n"
+        "[Paths]\n" "data =\n" "iso =\n" "mods =\n" "[GBA]\n" "bios =\n" "rom1 =\n" "rom2 =\n"
+        "rom3 =\n" "rom4 =\n";
+    std::string got = SettingsLines(Config_Text(Config{}));
+    CHECK(got == kGolden);
+    if (got != kGolden) {
+        // name the first differing line so a failure says what changed
+        std::istringstream g(got), w(kGolden);
+        std::string gl, wl;
+        int n = 1;
+        while (true) {
+            bool hg = (bool)std::getline(g, gl), hw = (bool)std::getline(w, wl);
+            if (!hg && !hw) break;
+            if (!hg || !hw || gl != wl) { printf("  line %d: got \"%s\", want \"%s\"\n", n, hg ? gl.c_str() : "(end)", hw ? wl.c_str() : "(end)"); break; }
+            n++;
+        }
+    }
 }
 
 int main()
@@ -209,6 +703,10 @@ int main()
         g_config = Config{};
         CHECK(g_config.shaderMode == 0);
     }
+
+    RoundTrips(tmp);
+    UnpinnedRules(tmp);
+    GoldenDefaults();
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);

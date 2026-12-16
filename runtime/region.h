@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// The release being played (USA, Europe or Japan), picked from the installed disc's game
-// ID before the game starts: its recompiled code, its game addresses (game_addrs.h) and
-// what the system HLE reports (title ID, save folder, console region).
+// Picks the release that is running from the game ID of the installed disc, together with
+// its recompiled code, its guest addresses and the identity the system emulation reports.
 #include "cpu/ppc_context.h"
 #include "install/releases.h"
-
 #include <string>
 #include <vector>
 
-// Selects the release; false with a message if the ID is not a supported release or this
-// build does not contain its code.
+// Chooses the release for gameId and loads that release's code from the game's library.
+// Returns false and fills error when the ID is unknown or the library has no code for it.
 bool Region_Select(const std::string& gameId, std::string& error);
+// the release Region_Select picked
 const GameRelease& Region_Current();
+// the recompiled code running now (the main code, or another program's after Region_UseCode)
 const PPCRegionCode& Region_Code();
 // The release's other programs on the disc, recompiled too (tools/regions.py Executable:
 // gameId "<release ID>~<name>", the file files/**/<name>.tgc or .dol), and its main.dol's
@@ -24,5 +24,5 @@ const PPCRegionCode& Region_MainCode();
 void Region_UseCode(const PPCRegionCode& code);
 // a release has been selected (Region_Code is valid)
 bool Region_Selected();
-// "/title/00010000/52454e45/data"
+// the release's save folder in the NAND, e.g. "/title/00010000/52454e45/data" for RENE8P
 std::string Region_TitleDataDir();

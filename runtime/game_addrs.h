@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// Game addresses by name: the union of every game's names (generated/game_addr_names.inc,
-// from recipes/<console>/<game>/game_addrs.txt), with the values of the installed release. A name the
-// game being played doesn't have is 0 (runtime/region.cpp).
+// Guest addresses looked up by name. The names are collected over all games
+// (generated/game_addr_names.inc, built from every recipes/<console>/<game>/game_addrs.txt);
+// the values are those of the installed release. A name the current game does not have reads as 0
+// (runtime/region.cpp fills the table).
 #include "cpu/ppc_context.h"
 
 #include <atomic>
@@ -10,23 +11,28 @@
 #include <cstring>
 #include <type_traits>
 
+// one enumerator per address name, in the order of game_addr_names.inc
 enum class GA : uint32_t
 {
 #define GAME_ADDR_NAME(name) name,
 #include "game_addr_names.inc"
 #undef GAME_ADDR_NAME
-    Count
+    Count   // number of names (not an address)
 };
 
-extern const uint32_t* g_gameAddrs;     // set by Region_Select
+// The selected release's value for each name (set by Region_Select), and the recompiled
+// original of each overridden function (null where there is none), both indexed by GA
+extern const uint32_t* g_gameAddrs;
 extern const PPCFunc* g_ppcOriginals;
 
+// the installed release's address for a name (0 when this game has no such name)
 inline uint32_t GameAddr(GA a) { return g_gameAddrs[(uint32_t)a]; }
 
-// Replaces the game function NAME (a func entry of a recipes/<console>/<game>/game_addrs.txt) in every
-// release of every game that has it: the recompiled code calls ovr_NAME instead. tools/build_generated.py finds these.
-// Each also puts itself in a list by name: when the game's code is a library of its own
-// (runtime/cpu/game_dll.cpp), the program hands it the overrides it calls by name.
+// PPC_OVERRIDE(name) substitutes a host function for the guest function `name` (a name listed in
+// game_addrs.txt). It takes effect for every game and release in which that name exists. Generated code
+// jumps to ovr_NAME instead of the original. tools/build_generated.py finds these by scanning the sources.
+// Each override is also entered in a registry keyed by name; runtime/cpu/game_dll.cpp uses it when a
+// game's code sits in a library of its own, so that library can be handed the overrides it asks for.
 //
 // PPC_OVERRIDE_MODE says what the file keeps (defined before this header is included; default SHARED):
 // - SHARED: one body for the whole run, its state kept for the whole run.
@@ -111,5 +117,5 @@ struct PPCOverrideReg
     static inline const PPCOverrideReg* s_last = nullptr;
     PPCOverrideReg(const char* n, PPCFunc f, PPCFunc o = nullptr) : name(n), fn(f), next(s_last), orig(o) { s_last = this; }
 };
-// Calls the recompiled original of an overridden function (inside a PPC_OVERRIDE body)
+// Inside an override: run the game's own recompiled version of the function it replaces
 #define PPC_ORIGINAL(name) g_ppcOriginals[(uint32_t)GA::name](ctx, base)
