@@ -81,20 +81,37 @@ inline int gmtime_s(struct tm* out, const time_t* t) { return gmtime_r(t, out) ?
 #define _stricmp strcasecmp
 #define _strnicmp strncasecmp
 
-// Bounded copy into a char array; truncates and always terminates.
-template <size_t N>
-inline int strcpy_s(char (&dst)[N], const char* src)
+// Bounded copy; truncates to size-1 characters and always terminates.
+// A null destination or zero size gives EINVAL without touching memory; a null source gives
+// EINVAL and leaves an empty string in the destination.
+inline int strcpy_s(char* dst, size_t size, const char* src)
 {
-    std::strncpy(dst, src, N - 1);
-    dst[N - 1] = '\0';
+    if (!dst || size == 0)
+        return EINVAL;
+    if (!src)
+    {
+        dst[0] = '\0';
+        return EINVAL;
+    }
+    std::strncpy(dst, src, size - 1);
+    dst[size - 1] = '\0';
     return 0;
 }
+
+// Array form: the size comes from the array type.
+template <size_t N>
+inline int strcpy_s(char (&dst)[N], const char* src) { return strcpy_s(dst, N, src); }
 
 // Copy at most min(count, size-1) characters, stopping at the source's end; truncation is not an error.
 inline int strncpy_s(char* dst, size_t size, const char* src, size_t count)
 {
-    if (size == 0)
+    if (!dst || size == 0)
         return EINVAL;
+    if (!src)
+    {
+        dst[0] = '\0';
+        return EINVAL;
+    }
     size_t n = 0;
     while (n < count && n < size - 1 && src[n])
     {
