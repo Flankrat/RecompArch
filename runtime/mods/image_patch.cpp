@@ -91,11 +91,10 @@ ImagePatchResult Convert(const fs::path& image, const fs::path& installDir, cons
     else
     {
         Say(status, "Reading the disc image...");
-        if (!Install_ReadIso(image, isoMem, error, cancel))
-        {
-            outOfMemory = error.find("not enough memory") != std::string::npos;
+        // Install_ReadIso sets outOfMemory itself (true only when the image's buffer could not
+        // be allocated), so the caller's second pass through files no longer hangs on its text
+        if (!Install_ReadIso(image, isoMem, error, cancel, &outOfMemory))
             return failAll("cannot read your disc image: " + error);
-        }
         src = isoMem.data();
     }
 

@@ -9,24 +9,25 @@
 #include <set>
 #include <string>
 
-// Windows device names (CON, NUL, COM1, ...), alone or with an extension ("nul.txt" is NUL
-// too): opened as a path they are devices, and under \\?\ paths they become real files that
-// Explorer cannot delete
 inline bool FileName_IsDevice(const std::string& name)
 {
-    std::string stem = name.substr(0, name.find('.'));
-    for (char& c : stem) c = (char)tolower((unsigned char)c);
-    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
-    static const std::set<std::string> devices = [] {
-        std::set<std::string> d = { "con", "prn", "aux", "nul", "conin$", "conout$" };
-        for (const char* digit : { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3" })
-        {
-            d.insert(std::string("com") + digit);
-            d.insert(std::string("lpt") + digit);
-        }
-        return d;
+    // Windows treats these names as devices whatever extension follows (and ignores trailing
+    // spaces): the set is built once, on first use
+    static const std::set<std::string> kDevices = [] {
+        std::set<std::string> s = { "con", "prn", "aux", "nul", "conin$", "conout$" };
+        // COM and LPT ports: a digit, or one of the superscript digits 1-3 (UTF-8)
+        const char* const suffixes[] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+                                         "\xC2\xB9", "\xC2\xB2", "\xC2\xB3" };
+        for (const char* port : { "com", "lpt" })
+            for (const char* suffix : suffixes) s.insert(std::string(port) + suffix);
+        return s;
     }();
-    return devices.count(stem) != 0;
+    // the part before the first dot, in lower case (ASCII only), without trailing spaces
+    std::string base = name.substr(0, name.find('.'));
+    for (char& c : base)
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    return kDevices.count(base) != 0;
 }
 
 // Whether a name is one plain file or folder name: not empty, not "." or "..", no '/', '\\'

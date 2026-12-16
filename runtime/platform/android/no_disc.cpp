@@ -29,8 +29,10 @@ bool Install_RaHash(const std::filesystem::path&, std::string&, std::string& err
     return false;
 }
 bool Install_SetSourceImage(const std::filesystem::path&, const std::filesystem::path&) { return false; }
-bool Install_ReadIso(const std::filesystem::path&, std::vector<uint8_t>&, std::string& error, std::atomic<bool>*)
+bool Install_ReadIso(const std::filesystem::path&, std::vector<uint8_t>&, std::string& error, std::atomic<bool>*,
+                     bool* outOfMemory)
 {
+    if (outOfMemory) *outOfMemory = false;   // no reader at all, which is not a lack of memory
     error = kNoDisc;
     return false;
 }

@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+// Checks an installed game against the file manifest of its release (releases.h): a quick
+// check (sizes and the executable's hash) when the launcher starts, and a full check that
+// hashes every file (the launcher's "Check all game files", recomparch_install --verify).
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 
-// Integrity checks of installed game data against the known file list of its release
-// (files_<game id>.inc: path, size and SHA-1 of every file the installer writes).
-
 enum class DataStatus
 {
     Ok,
-    Missing,   // nothing installed (no sys/main.dol, or for an Xbox game no release marker)
-    Corrupt,   // files missing, truncated, or with the wrong content
+    // nothing installed: the game's executable isn't there
+    Missing,
+    // installed, but files are missing, have the wrong size or the wrong contents
+    Corrupt,
     // another version (revision) of a supported game's disc: same game ID, but its sys/boot.bin
     // isn't the supported release's (the release's file manifest), so its code isn't the one
     // the recipe was made for and can't be built yet. Reinstalling doesn't help.
@@ -21,14 +23,16 @@ enum class DataStatus
 
 struct VerifyProgress
 {
-    std::atomic<uint64_t> done{ 0 };    // bytes hashed
-    std::atomic<uint64_t> total{ 0 };
-    std::atomic<bool> cancel{ false };
+    std::atomic<uint64_t> done{ 0 };      // bytes hashed so far
+    std::atomic<uint64_t> total{ 0 };     // bytes to hash in all
+    std::atomic<bool> cancel{ false };    // set by the caller to stop the check
 };
 
-// Every file present with the right size, and main.dol's SHA-1 (a fraction of a second).
+// Fast check of installed data: is a game there, is it a supported release, do the file
+// sizes match the manifest and is the executable the exact one. problem says what is wrong.
 DataStatus Install_QuickCheck(const std::filesystem::path& data, std::string& problem);
-// SHA-1 of every file (reads the whole 3.3 GB). Returns Ok if canceled before a problem.
+// The quick check, then the SHA-1 of every file in the manifest (slow: reads the whole game).
+// progress counts the bytes hashed; a cancel stops it.
 DataStatus Install_FullCheck(const std::filesystem::path& data, VerifyProgress& progress, std::string& problem);
 
 // Which version of a game disc is installed in data, as text for a report (crash_report.cpp
