@@ -23,6 +23,7 @@ and licence header instead.
   | RecompArch | From Dolphin (`Source/Core/...`) | How |
   |---|---|---|
   | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_ucode.h`, `ax_voice.h`, `ax_structs.h` | `Core/HW/DSPHLE/UCodes/AXWii.cpp`, `AX.cpp`, `AX.h` + `AXWii.h`, `AXVoice.h`, `AXStructs.h` (commit 44f6a70) | ported (AX audio HLE, Wii and GameCube), kept close to Dolphin's text; the sample accelerator is Dolphin's `Core/DSP/DSPAccelerator.cpp` in `runtime/audio/dsp_lle`, and the resampling table its free `dsp_coef.bin` (`dsp_lle/dsp_roms.inc`); `ax_hle_compat.h` supplies the parts of Dolphin's framework they use. Each file lists its changes |
+  | `tools/sigdb.py` | `Core/PowerPC/SignatureDB/SignatureDB.cpp` (`HashSignatureDB::ComputeCodeChecksum`, `Apply`), `DSYSignatureDB.cpp` (`Load`) (commit 44f6a70) | ported (the signature checksum and the `.dsy` reader, which name the SDK functions); keeps Dolphin's header and lists its changes |
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |
   | `runtime/save_export.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp` (`ImportFile`, `Format`), `Core/HW/EXI/EXI_DeviceMemoryCard.cpp`, `Core/Config/MainSettings.cpp` (card paths), `Common/NandPaths.cpp` (`GetTitleDataPath`) | follows: writes Dolphin's own files (GCI folder, its default 2043-block `MemoryCardA.<region>.raw`, NAND title folders) the way Dolphin lays them out |
