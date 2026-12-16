@@ -22,6 +22,7 @@
 
 namespace
 {
+// set once the game backend's ImGui renderer is up (Overlay_SetReady); read by the render thread
 std::atomic<bool> s_ready{ false };
 // the notices on screen (render thread only): notices.h's, and the interpreter notice
 constexpr uint64_t kNoticeMs = 8000;
@@ -76,13 +77,14 @@ ImTextureData* Picture(Shown& x)
 
 bool Overlay_Begin(void* window)
 {
-    if (Tas_Active()) return false;   // scripted runs drive the game; no notices over their screenshots
-    IMGUI_CHECKVERSION();
+    // TAS runs record clean frames: no notices drawn over them
+    if (Tas_Active()) return false;
+    IMGUI_CHECKVERSION();   // (debug builds: the ImGui headers match the compiled library)
     ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;   // nothing to remember between runs
-    std::string font = Platform_UiFont();
-    if (!font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
+    ImGui::GetIO().IniFilename = nullptr;   // ImGui writes no imgui.ini, so no layout is kept for the next start
+    // the system's UI font when there is one, then the CJK fallbacks and the shared look
+    if (std::string font = Platform_UiFont(); !font.empty())
+        ImGui::GetIO().Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(window);
@@ -160,15 +162,17 @@ ImDrawData* Overlay_Frame(float w, float h, void (*rendererNewFrame)())
     // (a frame is still made while pictures wait to be let go: their requests go to the renderer)
     if (!showFps && !showNotice && stats.empty() && s_dying.empty()) return nullptr;
 
+    // a new ImGui frame the size of the game's target; everything is laid out for 720 lines
+    // and scaled up (or a little down) from there
     rendererNewFrame();
     UiBackend_NewFrame();
-    ImGui::GetIO().DisplaySize = ImVec2(w, h);   // the bound target
-    // scale with the window: designed for 720p
-    float scale = std::max(0.75f, h / 720.0f);
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(w, h);
+    const float scale = std::max(0.75f, h / 720.0f);
     ImGui::GetStyle().FontScaleMain = scale;
     ImGui::NewFrame();
-
     const ImGuiViewport* vp = ImGui::GetMainViewport();
+    // windows that only show something: no title, no input, no focus, sized to what they hold
     const ImGuiWindowFlags quiet = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
                                    ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
     // The frame rate, statistics and notices sit on the game's picture, in its top left
