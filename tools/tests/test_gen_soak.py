@@ -82,7 +82,7 @@ def parse(lines):
 
 
 class ActionTableTest(unittest.TestCase):
-    SECONDS, SEED, START = 20000, 3, 171
+    SECONDS, SEED, START = 20000, 3, 118
 
     @classmethod
     def setUpClass(cls):
@@ -191,6 +191,16 @@ class ScriptTest(unittest.TestCase):
         text = self.run_main(os.path.join(self.dir, 'a.txt'), '--seconds', '100',
                              '--head', os.path.join(self.dir, 'missing.txt'), '--head-until', '50')
         self.assertTrue(text.startswith('50.0 '))
+
+    def test_default_head_until(self):
+        # without --head-until the opening is cut at 118 s, inside the first stage's play
+        with open(self.head, 'a', encoding='utf-8') as fp:
+            fp.write('117.0 0.2 X\n118.0 0.2 HOME\n')
+        lines = self.run_main(os.path.join(self.dir, 'a.txt'), '--seconds', '200',
+                              '--head', self.head).split('\n')[:-1]
+        self.assertEqual(lines[4], '117.0 0.2 X')
+        self.assertTrue(lines[5].startswith('118.0 '))
+        self.assertNotIn('118.0 0.2 HOME', lines)
 
 
 if __name__ == '__main__':

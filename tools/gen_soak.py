@@ -9,10 +9,11 @@ one event per line, "<start s> <duration s> <inputs>", inputs joined with "+"
 
   --seconds S      total length of the script (default 900)
   --seed N         random seed; the same seed gives the same file (default 1)
-  --head FILE      script whose lines open the soak (default tools/scripts/mission1.txt
+  --head FILE      script whose lines open the soak (default tools/scripts/bk_smoke.txt
                    when that file exists; otherwise there is no opening)
   --head-until T   only head lines starting before T seconds are kept, and the random
-                   part begins at T (default 171)
+                   part begins at T (default 118: the default head is then in the first
+                   stage, before its HOME menu presses and the mission's end)
 
 The random part is a mix of walking, attacks, confirms, dialog answers, D-pad
 bursts, back, guard and title-screen presses, until the time reaches S - 10.
@@ -21,7 +22,7 @@ import argparse
 import os
 import random
 
-DEFAULT_HEAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts', 'mission1.txt')
+DEFAULT_HEAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts', 'bk_smoke.txt')
 
 # (share in percent, action name); picks are weighted by these shares.
 ACTIONS = [
@@ -110,9 +111,9 @@ def main():
     ap.add_argument('--seconds', type=float, default=900, help='script length in seconds (default 900)')
     ap.add_argument('--seed', type=int, default=1, help='random seed (default 1)')
     ap.add_argument('--head', default=DEFAULT_HEAD,
-                    help='script whose early lines open the soak (default tools/scripts/mission1.txt if present)')
-    ap.add_argument('--head-until', type=float, default=171,
-                    help='keep head lines starting before this time; random part starts here (default 171)')
+                    help='script whose early lines open the soak (default tools/scripts/bk_smoke.txt if present)')
+    ap.add_argument('--head-until', type=float, default=118,
+                    help='keep head lines starting before this time; random part starts here (default 118)')
     args = ap.parse_args()
 
     head = read_head(args.head, args.head_until)

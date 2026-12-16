@@ -8,7 +8,7 @@ param([switch]$Fps60)
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $root "out"
 
-$script = Join-Path $PSScriptRoot "scripts\mission1.txt"
+$script = Join-Path $PSScriptRoot "scripts\bk_smoke.txt"
 if (-not (Test-Path $script)) { throw "input script not found: $script" }
 
 # a screenshot every N frames from frame N on; twice the frames at 60 fps for the same moments

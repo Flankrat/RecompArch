@@ -140,8 +140,9 @@ The European and Japanese addresses of every name are in
 instead of `game/extracted/DATA`. `-Save none` starts with an empty save folder; the game
 then goes through its own first-start steps (choosing a language, creating the save file).
 
-`tools/tas/fresh_save.tas` plays those steps on any release: entering the name, the intro,
-the first stage and the HOME menu.
+`tools/tas/bk_first_start.tas` plays an empty save's first start (name, ADVENTURE, first
+stage, HOME menu). It was checked on the USA release only; the European release asks for a
+language first on an empty save, a step the script does not take.
 
 Both test saves are from the USA release (title ID `52454e45`), so the European and
 Japanese releases cannot see them.

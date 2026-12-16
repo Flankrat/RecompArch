@@ -868,7 +868,7 @@ opt-in, and a value already in the environment wins):
 - GameCube controllers: the PAD library is replaced (`runtime/input/pad_hle.cpp`) for games
   whose `game_addrs.txt` lists `PADInit`/`PADRead`/...; the SI ports themselves still
   report no controllers, so a game that talks to SI directly would see none.
-- `tools/tas/missions/`: the TAS mission scripts are Black Knight's (other games' TAS
-  scripts live outside the repository).
+- `tools/tas/missions/`: Black Knight's mission-start scripts go here; the folder is absent
+  until they are written again (other games' TAS scripts live outside the repository).
 - The README's detailed sections still describe Black Knight first. (The release
   workflow, which needed the upstream's private build-input repository, was removed.)
