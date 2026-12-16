@@ -565,7 +565,7 @@ def main():
     # 7. the code
     run(tool('recomp.py'), *(r.game_id for r in present))
     dsp_microcode(present, gen)
-    print('releases in this build:')
+    print('this build holds the code of:')
     for r in present:
         print(f'  {r.game_id} {r.name}')
 
