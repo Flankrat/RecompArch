@@ -246,6 +246,14 @@ class RegisterTrackingTest(unittest.TestCase):
         m = build([(f, list(f))], A_DATA, B_DATA_OTHER_SIZE)
         self.assertEqual(m.shifts, {})
 
+    def test_addis_with_ra_keeps_earlier_high_half(self):
+        # B7.4: addis r3, r5, 1 (rA != 0, r5 untracked) does not clear r3, so the addi after it
+        # still counts with the high half from the earlier lis r3
+        wa = [lis(3, 0x8010), addis(3, 5, 1), addi(4, 3, 0x20), BLR]
+        wb = [lis(3, 0x8010), addis(3, 5, 1), addi(4, 3, 0x20 + MOVE7), BLR]
+        m = build([(wa, wb)], A_DATA, B_DATA_OTHER_SIZE)
+        self.assertEqual(m.shifts, {7: MOVE7})
+
     def test_store_keeps_its_source_high_half(self):
         # stw r3, 0x10(r4): r3 is read, so it still holds its high half for the addi after it
         wa = [lis(3, 0x8010), lis(4, 0x8011), stw(3, 4, 0x10), addi(5, 3, 0x20), BLR]
