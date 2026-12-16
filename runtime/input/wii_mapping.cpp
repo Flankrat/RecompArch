@@ -9,12 +9,23 @@
 
 namespace
 {
-// WPAD button bits (as motion.cpp)
+// The remote's button bits in a WPAD sample (the SDK's values, which are the hardware's);
+// the Nunchuk's C and Z share the word
 enum : uint16_t
 {
-    WPB_LEFT = 0x0001, WPB_RIGHT = 0x0002, WPB_DOWN = 0x0004, WPB_UP = 0x0008, WPB_PLUS = 0x0010,
-    WPB_TWO = 0x0100, WPB_ONE = 0x0200, WPB_B = 0x0400, WPB_A = 0x0800, WPB_MINUS = 0x1000,
-    WPB_Z = 0x2000, WPB_C = 0x4000, WPB_HOME = 0x8000,
+    WPB_LEFT = 0x0001,
+    WPB_RIGHT = 0x0002,
+    WPB_DOWN = 0x0004,
+    WPB_UP = 0x0008,
+    WPB_PLUS = 0x0010,
+    WPB_TWO = 0x0100,
+    WPB_ONE = 0x0200,
+    WPB_B = 0x0400,
+    WPB_A = 0x0800,
+    WPB_MINUS = 0x1000,
+    WPB_Z = 0x2000,
+    WPB_C = 0x4000,
+    WPB_HOME = 0x8000,
 };
 
 // A PC controller laid out as the built-in controls (motion.cpp: A B, RB = Z, LB = C, Start +,

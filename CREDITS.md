@@ -72,6 +72,16 @@ and licence header instead.
   Gekko/Broadway paired singles, and fsqrt/fsqrts from its 64-bit set) by
   `tools/gen_ppc_isa.py`; the file keeps its MIT notice. `tools/ppc.py` decodes with them
   (tlbia, which isa.yaml doesn't have, comes from the PowerPC Programming Environments Manual).
+- **[Aurora](https://github.com/encounter/aurora)** by Luke Street (MIT): the Wii Remote
+  replacement `runtime/input/wpad_hle.cpp` keeps these parts of the WPAD code in its
+  `lib/revolution/wpad/wpad.cpp` (commit f77492f): the layout of the per-channel record,
+  setters that hand back the callback they replace, the accept-connection flag (always on
+  here), the status value 3, and reporting a connection before an extension change. Two
+  things do not come from Aurora but keep the behaviour this program had before its rewrite:
+  when completions run (a request made from inside a callback finishes in the same pass) and
+  what probing a bad channel answers (-1, with device type 253). It runs behind an adapter to
+  the game's own WPAD functions (guest registers, guest memory and guest callbacks); the file
+  keeps Aurora's MIT notice and lists what was changed.
 
 ## Online services
 

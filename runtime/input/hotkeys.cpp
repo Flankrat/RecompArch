@@ -30,19 +30,18 @@ namespace
 std::string s_gameId;
 std::atomic<bool> s_shot{ false };
 
-// The local date and time for file names: 2026-12-05_14-03-59
+// This moment in the machine's time zone, as "YYYY-MM-DD_hh-mm-ss" for file names.
 std::string Now()
 {
     std::time_t t = std::time(nullptr);
-    std::tm tm{};
+    std::tm parts{};
 #ifdef _WIN32
-    localtime_s(&tm, &t);
+    localtime_s(&parts, &t);   // (Microsoft's thread-safe form: destination first)
 #else
-    localtime_r(&t, &tm);
+    localtime_r(&t, &parts);   // (POSIX's thread-safe form, in glibc and bionic)
 #endif
-    char when[32];
-    std::strftime(when, sizeof(when), "%Y-%m-%d_%H-%M-%S", &tm);
-    return when;
+    return std::format("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", parts.tm_year + 1900, parts.tm_mon + 1,
+                       parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec);
 }
 
 // The keyboard keys Dolphin uses for these where it has them (F11 is RecompArch's fullscreen

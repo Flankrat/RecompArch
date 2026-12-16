@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Gamepad -> Wii Remote/Nunchuk sample synthesis.
-//
-// Accelerometer convention (raw WPAD axes, counts): at rest, Wii Remote pointing at
-// the screen with the buttons up reads (0, 0, +G). Sword swings are produced as
-// short acceleration pulses so the game's own motion detection recognises them.
+// The emulated Wii Remote (motion.h): a PC controller, a Wii Remote mapping or the phone's
+// sensors turned into the remote's tilt, swings, shakes and pointer, and written out as the
+// WPADStatus sample games read.
 #include "motion.h"
 #include "../game.h"
 #include "gamepad.h"
@@ -11,236 +9,264 @@
 #include "classic_mapping.h"
 #include "../kernel/memory.h"
 #include "../platform/window.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 
+#ifdef __ANDROID__
+// The phone's accelerometer (g) and gyroscope (degrees per second); false while it has none
+// to give (the Android glue defines it).
+bool Android_Motion(float accel[3], float gyro[3]);
+#endif
+
 namespace
 {
-constexpr int G = 100;   // counts per 1 g (matches the reported gravity unit)
-
+// The remote's button bits in WPADStatus (the SDK's values; the Nunchuk's C and Z share them).
 enum : uint16_t
 {
-    WPB_LEFT = 0x0001, WPB_RIGHT = 0x0002, WPB_DOWN = 0x0004, WPB_UP = 0x0008, WPB_PLUS = 0x0010,
-    WPB_TWO = 0x0100, WPB_ONE = 0x0200, WPB_B = 0x0400, WPB_A = 0x0800, WPB_MINUS = 0x1000,
-    WPB_Z = 0x2000, WPB_C = 0x4000, WPB_HOME = 0x8000,
+    WPB_LEFT = 0x0001,
+    WPB_RIGHT = 0x0002,
+    WPB_DOWN = 0x0004,
+    WPB_UP = 0x0008,
+    WPB_PLUS = 0x0010,
+    WPB_TWO = 0x0100,
+    WPB_ONE = 0x0200,
+    WPB_B = 0x0400,
+    WPB_A = 0x0800,
+    WPB_MINUS = 0x1000,
+    WPB_Z = 0x2000,
+    WPB_C = 0x4000,
+    WPB_HOME = 0x8000,
 };
 
+// Accelerometer counts for 1 g.
+constexpr int kGravity = 100;
+constexpr float kPi = 3.14159265358979f;
+
+// A short burst of acceleration: a swing of the remote or a shake of the Nunchuk.
 struct Pulse
 {
-    float t = -1.0f;        // time since start (s), <0 = inactive
-    float dur = 0.0f;
-    float ax = 0, ay = 0, az = 0;   // peak acceleration (g)
+    float t = -1;                  // seconds since it started; below 0 when none is running
+    float length = 0;              // seconds
+    float x = 0, y = 0, z = 0;     // strongest acceleration, in g
+
+    bool Idle() const { return t < 0; }
+    void Start(float px, float py, float pz, float seconds)
+    {
+        t = 0;
+        length = seconds;
+        x = px; y = py; z = pz;
+    }
+    // How much of the peak acts now: a push forward, then a smaller pull back to rest.
+    float Shape() const
+    {
+        if (t < 0 || length <= 0 || t > length) return 0.0f;
+        float u = t / length;
+        // (in float, in this order: the share of the lobe first, then times pi)
+        if (u < 0.6f) return std::sin((u / 0.6f) * kPi);
+        return -0.6f * std::sin(((u - 0.6f) / 0.4f) * kPi);
+    }
+    void Advance(float dt)
+    {
+        if (t < 0) return;
+        t += dt;
+        if (t > length) t = -1;
+    }
 };
 
-struct State
+// Everything one player's emulated remote remembers between samples.
+struct Remote
 {
-    GamepadState pad;
-    GamepadState prevPad;
-    Pulse remote;
-    Pulse nunchuk;
-    int lastSlashDir = 1;
-    int nunSlashDir = 1;     // the Nunchuk shake's, the same way (Motion_Step)
-    bool rstickArmed = true;
-    float rtPrev = 0.0f;
-    float xHeld = 0.0f;     // seconds X has been held (auto-repeat slashes)
-    float ptrX = 0.5f, ptrY = 0.5f;   // pointer position 0..1 (right stick / mouse)
-    int lastMouseX = -1, lastMouseY = -1;
-    float pitch = 0.0f, roll = 0.0f;   // Remote tilt (radians, forward / right), follows the right stick
-    // a remote the player mapped (Options > Controllers, wii_mapping.h): what it does now,
-    // and whether a swing / shake was already under way last step (a new one starts a pulse)
+    GamepadState pad, prevPad;
+    Pulse swing, nunShake;
+    float slashDir = 1;            // side the next sword slash or shake goes to (+1 / -1)
+    float nunDir = 1;              // side of the next Nunchuk shake
+    bool flickArmed = true;        // the right stick came back near the middle since the last flick
+    float prevRt = 0;
+    float xHeld = 0;               // how long X has been held, in s; keeps re-slashing while held
+    float ptrX = 0.5f, ptrY = 0.5f;
+    int mouseX = -1, mouseY = -1;  // window cursor position last seen
+    float pitch = 0, roll = 0;     // radians
     bool mapped = false;
-    WiiMapped wm, prevWm;
-    // the phone's motion sensors (Android, the app's Motion controls) for player 1's remote
-    // without a mapping: what its accelerometer reads, in the remote's axes
-    bool phone = false;
+    WiiMapped map, prevMap;
+    bool phone = false;            // the phone's sensors drive it (Android)
     float phoneAccel[3] = {};
 };
+Remote s_remotes[4];
 
-State s_state[4];
+float Clamp01(float v) { return std::clamp(v, 0.0f, 1.0f); }
 
-void StartPulse(Pulse& p, float ax, float ay, float az, float dur)
+// Moves the remote's pitch and roll part of the way to where they should be.
+void EaseTilt(Remote& r, float targetPitch, float targetRoll, float dt)
 {
-    p.t = 0.0f;
-    p.dur = dur;
-    p.ax = ax;
-    p.ay = ay;
-    p.az = az;
+    float ease = 1.0f - std::exp(-dt / 0.05f);
+    r.pitch += (targetPitch - r.pitch) * ease;
+    r.roll += (targetRoll - r.roll) * ease;
 }
 
-// Smooth out-and-back profile: positive lobe then a smaller negative lobe
-float PulseShape(const Pulse& p)
+// A swing of the remote in the direction of the right stick at full strength.
+void StickSwing(Remote& r, float rx, float ry, float mag)
 {
-    if (p.t < 0.0f || p.t > p.dur) return 0.0f;
-    float u = p.t / p.dur;
-    if (u < 0.6f) return std::sin(u / 0.6f * 3.14159265f);
-    return -0.6f * std::sin((u - 0.6f) / 0.4f * 3.14159265f);
+    r.swing.Start(rx * 3.5f / mag, 0, ry * 3.5f / mag, 0.18f);
+}
+
+// A remote driven by its Wii Remote mapping.
+void StepMapped(Remote& r, float dt)
+{
+    const WiiMapped& w = r.map;
+    float s = std::sqrt(w.swingX * w.swingX + w.swingY * w.swingY + w.swingZ * w.swingZ);
+    const WiiMapped& p = r.prevMap;
+    float prevS = std::sqrt(p.swingX * p.swingX + p.swingY * p.swingY + p.swingZ * p.swingZ);
+    if (s > 0.5f && prevS <= 0.5f) r.swing.Start(w.swingX * 3.5f / s, w.swingY * 3.5f / s, w.swingZ * 3.5f / s, 0.18f);
+    if (w.shake && r.swing.Idle())
+    {
+        r.slashDir = -r.slashDir;
+        r.swing.Start(3.0f * r.slashDir, 0, 1.5f, 0.2f);
+    }
+    if (w.nunShake && r.nunShake.Idle())
+    {
+        // shaken together with the remote: the same side, which games read as one shake
+        r.nunDir = w.shake ? r.slashDir : -r.nunDir;
+        r.nunShake.Start(-3.0f * r.nunDir, 0, -3.0f, 0.2f);
+    }
+    float most = (float)w.tiltMax * kPi / 180.0f;
+    EaseTilt(r, w.tiltY * most, w.tiltX * most, dt);
+    float speed = 0.9f * (float)w.pointSpeed / 100.0f;
+    r.ptrX = Clamp01(r.ptrX + w.pointX * dt * speed);
+    r.ptrY = Clamp01(r.ptrY - w.pointY * dt * speed);
+    if (w.gyro && w.imuPoint)
+    {
+        float range = (float)std::max(10, w.imuRange);
+        r.ptrX = Clamp01(r.ptrX + w.gyroYaw * dt / range);
+        r.ptrY = Clamp01(r.ptrY - w.gyroPitch * dt / (0.75f * range));
+    }
+    if (w.recenter)
+    {
+        r.ptrX = 0.5f;
+        r.ptrY = 0.5f;
+    }
+}
+
+// The "sword" motion profile: buttons, triggers and the right stick as swings and shakes.
+void StepSword(Remote& r, float dt)
+{
+    const GamepadState& pad = r.pad;
+    const GamepadState& prev = r.prevPad;
+    bool xNow = pad.buttons & PAD_X;
+    bool xNew = xNow && !(prev.buttons & PAD_X);
+    bool slash = xNew;
+    if (xNow)
+    {
+        r.xHeld += dt;
+        // held on: another slash every 0.22 s once the last one has finished
+        if (!xNew && r.xHeld >= 0.22f && r.swing.Idle())
+        {
+            r.xHeld = 0;
+            slash = true;
+        }
+    }
+    else
+    {
+        r.xHeld = 0;
+    }
+    float mag = std::sqrt(pad.rx * pad.rx + pad.ry * pad.ry);
+    if (slash)
+    {
+        if (mag > 0.5f)
+            StickSwing(r, pad.rx, pad.ry, mag);
+        else
+        {
+            r.slashDir = -r.slashDir;
+            r.swing.Start(3.5f * r.slashDir, 0, 0, 0.18f);
+        }
+    }
+    // a quick push of the right stick to its edge swings that way once
+    if (mag > 0.85f && r.flickArmed)
+    {
+        r.flickArmed = false;
+        StickSwing(r, pad.rx, pad.ry, mag);
+    }
+    else if (mag < 0.3f)
+    {
+        r.flickArmed = true;
+    }
+    if (pad.rt > 0.6f && r.prevRt <= 0.6f) r.swing.Start(0, 3.5f, 0, 0.2f);
+    if (pad.lt > 0.6f && !(prev.lt > 0.6f)) r.swing.Start(0, -3.0f, 0, 0.2f);
+    r.prevRt = pad.rt;
+    if ((pad.buttons & PAD_Y) && !(prev.buttons & PAD_Y)) r.nunShake.Start(3.0f, 0, 3.0f, 0.2f);
 }
 }   // namespace
 
 void Motion_Step(int chan, float dt)
 {
-    State& s = s_state[chan & 3];
-    s.prevPad = s.pad;
-    Gamepad_Poll(chan, s.pad);
-    const GamepadState& p = s.pad;
+    chan &= 3;
+    Remote& r = s_remotes[chan];
+    r.prevPad = r.pad;
+    Gamepad_Poll(chan, r.pad);
+    r.prevMap = r.map;
+    r.mapped = WiiMapping_Read(chan, r.map);
 
-    // a mapped remote: its swing, shake, tilt and pointer come from its mapping (the built-in
-    // sword gestures and right-stick tilt below are for remotes without one)
-    s.prevWm = s.wm;
-    s.mapped = WiiMapping_Read(chan, s.wm);
-    if (s.mapped)
-    {
-        const WiiMapped& w = s.wm;
-        // a swing: an acceleration pulse in the direction held, when it starts
-        float sw = std::sqrt(w.swingX * w.swingX + w.swingY * w.swingY + w.swingZ * w.swingZ);
-        float prevSw = std::sqrt(s.prevWm.swingX * s.prevWm.swingX + s.prevWm.swingY * s.prevWm.swingY +
-                                 s.prevWm.swingZ * s.prevWm.swingZ);
-        if (sw > 0.5f && prevSw <= 0.5f)
-            StartPulse(s.remote, w.swingX * 3.5f / sw, w.swingY * 3.5f / sw, w.swingZ * 3.5f / sw, 0.18f);
-        // a shake: side to side pulses while it is held (one every 0.2 s)
-        if (w.shake && s.remote.t < 0.0f)
-        {
-            s.lastSlashDir = -s.lastSlashDir;
-            StartPulse(s.remote, 3.0f * s.lastSlashDir, 0.0f, 1.5f, 0.2f);
-        }
-        // the Nunchuk's shake goes the opposite way to the remote's (Dolphin's Nunchuk: its Shake
-        // has a negative intensity "so shake is opposite that of wiimote", which Donkey Kong
-        // Country Returns needs to see a shake of both as one); alternating like the remote's,
-        // in step with it while both are shaken
-        if (w.nunShake && s.nunchuk.t < 0.0f)
-        {
-            s.nunSlashDir = w.shake ? s.lastSlashDir : -s.nunSlashDir;
-            StartPulse(s.nunchuk, -3.0f * s.nunSlashDir, 0.0f, -3.0f, 0.2f);
-        }
-        // tilt towards what is held, eased as the built-in tilt
-        float maxTilt = w.tiltMax * 3.14159265f / 180.0f;
-        float ease = 1.0f - std::exp(-dt / 0.05f);
-        s.pitch += (w.tiltY * maxTilt - s.pitch) * ease;
-        s.roll += (w.tiltX * maxTilt - s.roll) * ease;
-        // the pointer moves with the Point controls (the mouse below still takes over)
-        float speed = 0.9f * w.pointSpeed / 100.0f;
-        s.ptrX = std::clamp(s.ptrX + w.pointX * dt * speed, 0.0f, 1.0f);
-        s.ptrY = std::clamp(s.ptrY - w.pointY * dt * speed, 0.0f, 1.0f);
-        // real motion (a DSU controller in the IMU groups): its gyroscope aims the pointer, as
-        // Dolphin's IMU Point: turning the controller by imuRange degrees crosses the screen
-        // (vertically 3/4 of that, the screen's shape); Recenter puts it back in the middle
-        if (w.gyro && w.imuPoint)
-        {
-            float range = (float)std::max(10, w.imuRange);
-            s.ptrX = std::clamp(s.ptrX + w.gyroYaw * dt / range, 0.0f, 1.0f);
-            s.ptrY = std::clamp(s.ptrY - w.gyroPitch * dt / (range * 0.75f), 0.0f, 1.0f);
-        }
-        if (w.recenter) s.ptrX = s.ptrY = 0.5f;
-    }
+    if (r.mapped) StepMapped(r, dt);
 
-    // Sword gestures as acceleration pulses, for games with the "sword" motion profile
-    // (recipes/<console>/<game>/recipe.json, Black Knight); other games get only tilt and the pointer
-    const GameInfo* game = Game_Current();
-    // (a Classic Controller takes the whole PC controller: no gestures, tilt or stick pointer)
     bool classic = Motion_DeviceType(chan) == 2;
-    if (!s.mapped && !classic && game && strcmp(game->motionProfile, "sword") == 0)
+    bool builtIn = !r.mapped && !classic;
+    if (builtIn)
     {
-        // X: slash, alternating direction, or follow the right stick if it is held
-        bool xPressed = (p.buttons & PAD_X) && !(s.prevPad.buttons & PAD_X);
-        // holding X keeps slashing (one swing every 0.22 s after the first)
-        if (p.buttons & PAD_X)
-        {
-            s.xHeld += dt;
-            if (!xPressed && s.xHeld >= 0.22f && s.remote.t < 0.0f)
-            {
-                s.xHeld = 0.0f;
-                xPressed = true;
-            }
-        }
-        else
-            s.xHeld = 0.0f;
-        float rmag = std::sqrt(p.rx * p.rx + p.ry * p.ry);
-        if (xPressed)
-        {
-            if (rmag > 0.5f)
-                StartPulse(s.remote, p.rx * 3.5f / rmag, 0.0f, p.ry * 3.5f / rmag, 0.18f);
-            else
-            {
-                s.lastSlashDir = -s.lastSlashDir;
-                StartPulse(s.remote, 3.5f * s.lastSlashDir, 0.0f, 0.0f, 0.18f);
-            }
-        }
-        // Right stick flick: directional slash
-        if (rmag > 0.85f && s.rstickArmed)
-        {
-            s.rstickArmed = false;
-            StartPulse(s.remote, p.rx * 3.5f / rmag, 0.0f, p.ry * 3.5f / rmag, 0.18f);
-        }
-        if (rmag < 0.3f) s.rstickArmed = true;
-        // Right trigger: thrust forward; left trigger: pull back
-        if (p.rt > 0.6f && s.rtPrev <= 0.6f) StartPulse(s.remote, 0.0f, 3.5f, 0.0f, 0.2f);
-        if (p.lt > 0.6f && !(s.prevPad.lt > 0.6f)) StartPulse(s.remote, 0.0f, -3.0f, 0.0f, 0.2f);
-        s.rtPrev = p.rt;
-        // Y: shake the Nunchuk
-        if ((p.buttons & PAD_Y) && !(s.prevPad.buttons & PAD_Y)) StartPulse(s.nunchuk, 3.0f, 0.0f, 3.0f, 0.2f);
+        const GameInfo* game = Game_Current();
+        if (game && game->motionProfile && strcmp(game->motionProfile, "sword") == 0) StepSword(r, dt);
+        // the right stick tilts the remote and moves its pointer
+        float most = 85.0f * kPi / 180.0f;
+        EaseTilt(r, -r.pad.ry * most, r.pad.rx * most, dt);
+        r.ptrX = Clamp01(r.ptrX + r.pad.rx * dt * 0.9f);
+        r.ptrY = Clamp01(r.ptrY - r.pad.ry * dt * 0.9f);
     }
 
-    // Right stick held: tilt the Remote (like Dolphin's Tilt input: up to 85 degrees,
-    // eased towards the stick so it does not snap); levels out when released.
-    // Same directions as the usual Dolphin profile: stick down tilts forward.
-    if (!s.mapped && !classic)
-    {
-        constexpr float kMaxTilt = 85.0f * 3.14159265f / 180.0f;
-        float ease = 1.0f - std::exp(-dt / 0.05f);
-        s.pitch += (-p.ry * kMaxTilt - s.pitch) * ease;
-        s.roll += (p.rx * kMaxTilt - s.roll) * ease;
-
-        // Pointer: the right stick moves it; moving the mouse inside the window takes over.
-        s.ptrX = std::clamp(s.ptrX + p.rx * dt * 0.9f, 0.0f, 1.0f);
-        s.ptrY = std::clamp(s.ptrY - p.ry * dt * 0.9f, 0.0f, 1.0f);
-    }
+    r.phone = false;
 #ifdef __ANDROID__
-    // the phone as the remote (the app's Motion controls): its gravity and swings, and its
-    // gyroscope aiming the pointer as a mapped DSU controller's does (40 degrees across)
-    s.phone = false;
-    if (chan == 0 && !s.mapped && !classic)
+    if (chan == 0 && builtIn)
     {
-        bool Android_Motion(float accel[3], float gyro[3]);
-        float a[3], g[3];
-        if (Android_Motion(a, g))
+        float a[3] = {}, g[3] = {};
+        r.phone = Android_Motion(a, g);
+        if (r.phone)
         {
-            // (a DSU controller's axes, as wii_mapping.cpp reads them: left = +x, forward = +z,
-            // up = -y)
-            s.phone = true;
-            s.phoneAccel[0] = a[0];
-            s.phoneAccel[1] = a[2];
-            s.phoneAccel[2] = -a[1];
-            constexpr float kRange = 40.0f;
-            s.ptrX = std::clamp(s.ptrX + g[1] * dt / kRange, 0.0f, 1.0f);
-            s.ptrY = std::clamp(s.ptrY - g[0] * dt / (kRange * 0.75f), 0.0f, 1.0f);
+            // phone axes to the remote's: x stays, the screen's normal is forward, up is -y
+            r.phoneAccel[0] = a[0];
+            r.phoneAccel[1] = a[2];
+            r.phoneAccel[2] = -a[1];
+            r.ptrX = Clamp01(r.ptrX + g[1] * dt / 40.0f);
+            r.ptrY = Clamp01(r.ptrY - g[0] * dt / 30.0f);
         }
     }
 #endif
-    if (chan == 0)
+
+    // player 1's mouse in the game window aims the pointer once it moves
+    if (chan == 0 && Window_Handle())
     {
         int mx, my;
-        if (Window_Handle() && Window_Cursor(mx, my) && (mx != s.lastMouseX || my != s.lastMouseY))
+        if (Window_Cursor(mx, my) && (mx != r.mouseX || my != r.mouseY))
         {
-            s.lastMouseX = mx;
-            s.lastMouseY = my;
+            r.mouseX = mx;
+            r.mouseY = my;
             float u, v;
             if (Window_CursorInClient(mx, my, u, v))
             {
-                s.ptrX = u;
-                s.ptrY = v;
+                r.ptrX = u;
+                r.ptrY = v;
             }
         }
     }
-    if (p.px >= 0) s.ptrX = p.px;
-    if (p.py >= 0) s.ptrY = p.py;
+    // an input script's absolute pointer wins
+    if (r.pad.px >= 0) r.ptrX = r.pad.px;
+    if (r.pad.py >= 0) r.ptrY = r.pad.py;
 
-    if (s.remote.t >= 0.0f) { s.remote.t += dt; if (s.remote.t > s.remote.dur) s.remote.t = -1.0f; }
-    if (s.nunchuk.t >= 0.0f) { s.nunchuk.t += dt; if (s.nunchuk.t > s.nunchuk.dur) s.nunchuk.t = -1.0f; }
+    r.swing.Advance(dt);
+    r.nunShake.Advance(dt);
 }
 
-int Motion_GravityUnit(uint32_t) { return G; }
+int Motion_GravityUnit(uint32_t)
+{
+    return kGravity;
+}
 
 // Games played with the Wii Remote held sideways and no Nunchuk (motion profile "sideways",
 // Super Paper Mario): the D-pad then points the other way round (the remote's "up" is the
@@ -289,106 +315,94 @@ static uint16_t SidewaysButtons(const GamepadState& p)
 
 void Motion_FillStatus(int chan, uint32_t st, bool connected)
 {
-    State& s = s_state[chan & 3];
-    const GamepadState& p = s.pad;
-    memset(GuestPtr(st), 0, 0x36);
+    chan &= 3;
+    const Remote& r = s_remotes[chan];
+    std::memset(GuestPtr(st), 0, 0x36);
     if (!connected)
     {
-        Write8(st + 0x28, 253);
-        Write8(st + 0x29, (uint8_t)-1);
+        Write8(st + 0x28, 253);    // no device
+        Write8(st + 0x29, 0xFF);   // error: no controller (-1)
         return;
     }
-    uint16_t b = 0;
-    if (p.buttons & PAD_A) b |= WPB_A;
-    if (p.buttons & PAD_B) b |= WPB_B;
-    if (p.buttons & PAD_RB) b |= WPB_Z;
-    if (p.buttons & PAD_LB) b |= WPB_C;
-    if (p.buttons & PAD_START) b |= WPB_PLUS;
-    if (p.buttons & PAD_BACK) b |= WPB_MINUS;
-    if (p.buttons & PAD_HOME) b |= WPB_HOME;
-    if (p.buttons & PAD_LTHUMB) b |= WPB_ONE;
-    if (p.buttons & PAD_RTHUMB) b |= WPB_TWO;
-    if (p.buttons & PAD_DPAD_UP) b |= WPB_UP;
-    if (p.buttons & PAD_DPAD_DOWN) b |= WPB_DOWN;
-    if (p.buttons & PAD_DPAD_LEFT) b |= WPB_LEFT;
-    if (p.buttons & PAD_DPAD_RIGHT) b |= WPB_RIGHT;
-    bool sideways = Motion_Sideways();
-    uint32_t dev = Motion_DeviceType(chan);
-    if (sideways) b = SidewaysButtons(p);
-    // a Classic Controller takes the PC controller's buttons (the remote's own stay unpressed)
-    if (dev == 2) b = 0;
-    // a mapped remote: its own buttons (already the remote's: a sideways game's D-pad is the
-    // remote's D-pad, as on Dolphin)
-    if (s.mapped) b = s.wm.buttons;
-    Write16(st + 0x00, b);
+    uint32_t type = Motion_DeviceType(chan);
 
-    // gravity as seen by the tilted Remote (as Dolphin computes it): forward tilt moves
-    // it into +Y, a roll to the right into +X
-    float up = std::cos(s.pitch);
-    float gx = up * std::sin(s.roll), gy = std::sin(s.pitch), gz = up * std::cos(s.roll);
-    float k = PulseShape(s.remote);
-    int ax = (int)((gx + s.remote.ax * k) * G);
-    int ay = (int)((gy + s.remote.ay * k) * G);
-    int az = (int)((gz + s.remote.az * k) * G);
-    // a real accelerometer (a DSU controller in the remote's IMU Accelerometer group): what it
-    // reads, gravity and swings included, instead of the made-up tilt and pulses
-    if (s.mapped && s.wm.imu)
-    {
-        ax = (int)(s.wm.accelX * G);
-        ay = (int)(s.wm.accelY * G);
-        az = (int)(s.wm.accelZ * G);
-    }
-    else if (s.phone)
-    {
-        // (the made-up swing pulses still add on: the sword buttons keep working)
-        ax = (int)((s.phoneAccel[0] + s.remote.ax * k) * G);
-        ay = (int)((s.phoneAccel[1] + s.remote.ay * k) * G);
-        az = (int)((s.phoneAccel[2] + s.remote.az * k) * G);
-    }
-    Write16(st + 0x02, (uint16_t)(int16_t)std::clamp(ax, -511, 511));
-    Write16(st + 0x04, (uint16_t)(int16_t)std::clamp(ay, -511, 511));
-    Write16(st + 0x06, (uint16_t)(int16_t)std::clamp(az, -511, 511));
+    // buttons
+    const GamepadState& pad = r.pad;
+    uint16_t buttons = 0;
+    struct Pair { uint16_t pad, wpad; };
+    static const Pair kPairs[] = {
+        { PAD_A, WPB_A }, { PAD_B, WPB_B }, { PAD_RB, WPB_Z }, { PAD_LB, WPB_C },
+        { PAD_START, WPB_PLUS }, { PAD_BACK, WPB_MINUS }, { PAD_HOME, WPB_HOME },
+        { PAD_LTHUMB, WPB_ONE }, { PAD_RTHUMB, WPB_TWO },
+        { PAD_DPAD_UP, WPB_UP }, { PAD_DPAD_DOWN, WPB_DOWN }, { PAD_DPAD_LEFT, WPB_LEFT }, { PAD_DPAD_RIGHT, WPB_RIGHT },
+    };
+    for (const Pair& p : kPairs)
+        if (pad.buttons & p.pad) buttons |= p.wpad;
+    if (Motion_Sideways()) buttons = SidewaysButtons(pad);
+    if (type == 2) buttons = 0;   // the Classic Controller carries the buttons
+    if (r.mapped) buttons = r.map.buttons;
+    Write16(st + 0x00, buttons);
 
-    // IR: two sensor bar dots. The mouse (inside the window) aims the pointer;
-    // the camera sees the bar move opposite to where the remote points.
-    float px = s.ptrX, py = s.ptrY;
-    // Dot spacing sets KPAD's distance estimate (interval / spacing); the game
-    // only accepts roughly 0.52..1.0, so 360 counts (~0.74) keeps it in range.
-    // Calibrated against KPAD's output so the window maps onto pos -1..1
-    // (the +102 cancels KPAD's sensor-bar-above offset).
-    int cx = (int)(512 + (0.5f - px) * 460.0f);
-    int cy = (int)(486 + (0.5f - py) * 452.0f);
-    struct Dot { int x, y; } dots[2] = { { cx - 180, cy }, { cx + 180, cy } };
-    // camera off (the game never asked for the pointer, or turned it off): no dots, so a menu
-    // that follows the pointer (Brawl's) doesn't see one resting mid-screen
-    for (int i = 0; i < 4 && WPAD_PointerOn(chan); i++)
+    // acceleration: gravity from the tilt, plus the running swing
+    float k = r.swing.Shape();
+    float up = std::cos(r.pitch);
+    float acc[3] = {
+        up * std::sin(r.roll) + r.swing.x * k,
+        std::sin(r.pitch) + r.swing.y * k,
+        up * std::cos(r.roll) + r.swing.z * k,
+    };
+    if (r.mapped && r.map.imu)
     {
-        uint32_t o = st + 0x08 + i * 8;
-        if (i < 2)
+        acc[0] = r.map.accelX;
+        acc[1] = r.map.accelY;
+        acc[2] = r.map.accelZ;
+    }
+    else if (r.phone)
+    {
+        acc[0] = r.phoneAccel[0] + r.swing.x * k;
+        acc[1] = r.phoneAccel[1] + r.swing.y * k;
+        acc[2] = r.phoneAccel[2] + r.swing.z * k;
+    }
+    for (int i = 0; i < 3; i++)
+    {
+        int counts = std::clamp((int)(acc[i] * kGravity), -511, 511);
+        Write16(st + 0x02 + 2 * i, (uint16_t)(int16_t)counts);
+    }
+
+    // pointer: two dots 360 counts apart around the aimed spot, while the camera is on
+    if (WPAD_PointerOn(chan))
+    {
+        int cx = (int)(512 + (0.5f - r.ptrX) * 460);
+        int cy = (int)(486 + (0.5f - r.ptrY) * 452);
+        for (int i = 0; i < 2; i++)
         {
-            Write16(o + 0, (uint16_t)dots[i].x);
-            Write16(o + 2, (uint16_t)dots[i].y);
-            Write16(o + 4, 3);
-            Write8(o + 6, (uint8_t)i);
+            uint32_t dot = st + 0x08 + 8 * i;
+            Write16(dot + 0, (uint16_t)(int16_t)(i == 0 ? cx - 180 : cx + 180));
+            Write16(dot + 2, (uint16_t)(int16_t)cy);
+            Write16(dot + 4, 3);
+            Write8(dot + 6, (uint8_t)i);
         }
     }
-    Write8(st + 0x28, (uint8_t)dev);   // WPAD_DEV_CORE (remote alone) / FREESTYLE (+ Nunchuk) / CLASSIC
+
+    Write8(st + 0x28, (uint8_t)type);
     Write8(st + 0x29, 0);
-    if (dev == 2)
+    if (type == 2)
     {
-        ClassicState c;
-        Classic_Read(chan, p, c);
-        Classic_Write(st, c);
+        ClassicState cs;
+        Classic_Read(chan, pad, cs);
+        Classic_Write(st, cs);
         return;
     }
-    if (dev != 1) return;   // no Nunchuk
+    if (type != 1) return;
 
-    // Nunchuk
-    float nk = PulseShape(s.nunchuk);
-    Write16(st + 0x2A, (uint16_t)(int16_t)(int)(s.nunchuk.ax * nk * G));
-    Write16(st + 0x2C, (uint16_t)(int16_t)0);
-    Write16(st + 0x2E, (uint16_t)(int16_t)(G + (int)(s.nunchuk.az * nk * G)));
-    float nx = s.mapped ? s.wm.nunX : p.lx, ny = s.mapped ? s.wm.nunY : p.ly;
-    Write8(st + 0x30, (uint8_t)(int8_t)std::clamp((int)std::lround(nx * 100.0f), -127, 127));
-    Write8(st + 0x31, (uint8_t)(int8_t)std::clamp((int)std::lround(ny * 100.0f), -127, 127));
+    // Nunchuk: its own shake on top of 1 g along z, and its stick
+    float nk = r.nunShake.Shape();
+    Write16(st + 0x2A, (uint16_t)(int16_t)(int)(r.nunShake.x * nk * kGravity));
+    Write16(st + 0x2C, 0);
+    Write16(st + 0x2E, (uint16_t)(int16_t)(kGravity + (int)(r.nunShake.z * nk * kGravity)));
+    float sx = r.mapped ? r.map.nunX : pad.lx;
+    float sy = r.mapped ? r.map.nunY : pad.ly;
+    auto stick = [](float v) { return (uint8_t)(int8_t)std::clamp((int)std::lround(v * 100.0f), -127, 127); };
+    Write8(st + 0x30, stick(sx));
+    Write8(st + 0x31, stick(sy));
 }
