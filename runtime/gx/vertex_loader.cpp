@@ -1,301 +1,809 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// GX vertex stream -> HostVertex
+// Copyright 2008 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Hot path: per draw, attribute formats are fixed, so all per-format decisions are
-// hoisted out of the vertex loop into small specialised readers.
+// From Dolphin (https://github.com/dolphin-emu/dolphin), Source/Core/VideoCommon/ at commit
+// 44f6a70, GPL-2.0-or-later: the software vertex loader, VertexLoader.cpp
+// (CompileVertexTranslator, RunVertices, PosMtx_ReadDirect_UByte, TexMtx_ReadDirect_UByte,
+// SkipVertex), VertexLoader_Position.cpp (Pos_ReadDirect, Pos_ReadIndex, PosScale),
+// VertexLoader_Normal.cpp (FracAdjust, ReadIndirect, Normal_ReadDirect, Normal_ReadIndex_Offset,
+// Normal_ReadIndex, Normal_ReadIndex_Indices3), VertexLoader_Color.cpp (SetCol, SetCol4444,
+// SetCol6666, SetCol565, Read24, Color_ReadDirect_*, Color_ReadIndex_*, Color_Read_Dummy),
+// VertexLoader_TextCoord.cpp (TCScale, TexCoord_ReadDirect, TexCoord_ReadIndex,
+// TexCoord_Read_Dummy), VertexLoaderUtils.h (DataRead, DataGetPosition, DataSkip),
+// VertexLoaderManager.cpp (UpdateVertexArrayPointers, cached_arraybases) and
+// VertexLoaderBase.cpp (GetVertexComponents). Field layouts from CPMemory.h.
+// RecompArch changes:
+// - no JIT loaders (VertexLoaderX64/ARM64) and no loader cache (VertexLoaderManager's map): the
+//   pipeline is built for each draw from the VertexLayout gx_fifo.cpp's GX_ComputeLayout made;
+// - the GetFunction tables (Common::EnumMap) are switches with the same entries;
+// - VertexLoader_Components gives VC_* bits (vertex_loader.h; values kept by the shader keys)
+//   for Dolphin's VB_HAS_*, plus VC_POS3 for a three-element position;
+// - the loader writes one fixed HostVertex (vertex_loader.h) per vertex in place of Dolphin's
+//   packed per-format vertex: a vertex starts zeroed, and its matrix indices start as the CP
+//   matrix index registers (Dolphin's vertex shader reads those when the vertex has none);
+//   the texture matrix indices go to HostVertex::mtx, not into a third texture coordinate
+//   (TexMtx_Write_Float* are left out);
+// - the NBT vectors go to nrm, tan, bin (Dolphin's normals[0], [1], [2]);
+// - the position / normal / tangent / binormal / matrix caches (VertexLoaderManager
+//   position_cache, normal_cache, ...) are left out: renderer.cpp keeps its own;
+// - SkipVertex marks the vertex in the skip list instead of rewinding the output;
+// - array data is read through PhysPtr from the cached array bases, which follow
+//   VertexLoaderManager.cpp's UpdateVertexArrayPointers (an indexed attribute's base is taken
+//   only when it is in RAM, else the last good one stays; the stride is read each draw); a read
+//   outside RAM, or before any base was good, reads zeros (Dolphin reads the host pointer);
+// - Read24 reads three bytes (Dolphin reads four and masks the fourth);
+// - a colour of an undefined format (6, 7; Dolphin asserts) loads nothing but keeps the colour
+//   index in step, as Color_Read_Dummy.
 #include "vertex_loader.h"
 #include "../kernel/memory.h"
 
 #include <cstring>
+#include <limits>
+#include <type_traits>
 
-static inline uint16_t BE16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
-static inline uint32_t BE32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
-static inline float BEF(const uint8_t* p) { uint32_t u = BE32(p); float f; memcpy(&f, &u, 4); return f; }
+using u8 = uint8_t;
+using s8 = int8_t;
+using u16 = uint16_t;
+using s16 = int16_t;
+using u32 = uint32_t;
 
-// formats 5-7 aren't defined; the hardware reads them as floats (Dolphin's InvalidFloat5-7)
-static const uint8_t kCompSize[8] = { 1, 1, 2, 2, 4, 4, 4, 4 };
-static const uint8_t kColorSize[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
-
-uint32_t VertexLoader_Components(const VertexLayout& l)
+// ------------------------------------------------------------------ CPMemory.h names
+// (VertexComponentFormat, ComponentFormat, ColorFormat and the CP array numbers)
+namespace
 {
-    uint32_t c = 0;
-    if (l.posCnt) c |= VC_POS3;
-    if (l.nrm) c |= VC_NRM;
-    if (l.nrm && l.nrmCnt) c |= VC_NBT;
-    if (l.col[0]) c |= VC_COL0;
-    if (l.col[1]) c |= VC_COL1;
-    if (l.posMtxIdx) c |= VC_POSMTX;
-    for (int i = 0; i < 8; i++)
-    {
-        if (l.tex[i]) c |= VC_TEX0 << i;
-        if (l.texMtxIdx[i]) c |= VC_TEXMTX0 << i;
-    }
-    return c;
-}
+enum VertexComponentFormat : u8 { NotPresent = 0, Direct = 1, Index8 = 2, Index16 = 3 };
+enum ComponentFormat : u8 { UByte = 0, Byte = 1, UShort = 2, Short = 3, Float = 4 };   // 5-7: InvalidFloat5-7
+enum ColorFormat : u8 { RGB565 = 0, RGB888 = 1, RGB888x = 2, RGBA4444 = 3, RGBA6666 = 4, RGBA8888 = 5 };
+enum CPArray : u32 { Position = 0, Normal = 1, Color0 = 2, TexCoord0 = 4 };
 
-// Readers for N components of one format, fully unrolled (N is a template parameter).
-typedef void (*CompReader)(const uint8_t* p, float* out, float scale);
+constexpr bool IsIndexed(u8 type) { return type >= Index8; }
 
-template <int FMT>
-static inline float ReadOne(const uint8_t* p, int i, float scale)
+class VertexLoader;
+typedef void (*TPipelineFunction)(VertexLoader* loader);
+
+// The loader's state (Dolphin's VertexLoader members the loader functions use)
+class VertexLoader
 {
-    if constexpr (FMT == 0) return (float)p[i] * scale;
-    else if constexpr (FMT == 1) return (float)(int8_t)p[i] * scale;
-    else if constexpr (FMT == 2) return (float)BE16(p + 2 * i) * scale;
-    else if constexpr (FMT == 3) return (float)(int16_t)BE16(p + 2 * i) * scale;
-    else return BEF(p + 4 * i);
-}
+public:
+    float m_posScale;
+    float m_tcScale[8];
+    int m_tcIndex;
+    int m_colIndex;
+    // which HostVertex::mtx slot (1 + texture coordinate) each texture matrix index read goes
+    // to, in stream order (stands for Dolphin's m_curtexmtx / m_texmtxwrite)
+    u8 m_texmtxslot[8];
+    int m_texmtxread;
+    bool m_vertexSkip;
+    // glue: where the loader reads and writes (Dolphin's g_video_buffer_read_ptr /
+    // g_vertex_manager_write_ptr), and the array registers (cached_arraybases, array_strides)
+    const u8* m_read;
+    HostVertex* m_vtx;
+    u32 m_arrayBase[12];
+    u32 m_arrayStride[12];
 
-template <int FMT, int N>
-static void ReadComps(const uint8_t* p, float* out, float scale)
-{
-    out[0] = ReadOne<FMT>(p, 0, scale);
-    if constexpr (N > 1) out[1] = ReadOne<FMT>(p, 1, scale);
-    if constexpr (N > 2) out[2] = ReadOne<FMT>(p, 2, scale);
-}
-
-template <int N>
-static CompReader GetReaderN(uint32_t fmt)
-{
-    switch (fmt)
-    {
-    case 0: return ReadComps<0, N>;
-    case 1: return ReadComps<1, N>;
-    case 2: return ReadComps<2, N>;
-    case 3: return ReadComps<3, N>;
-    default: return ReadComps<4, N>;
-    }
-}
-
-static CompReader GetReader(uint32_t fmt, uint32_t n)
-{
-    return n == 1 ? GetReaderN<1>(fmt) : n == 2 ? GetReaderN<2>(fmt) : GetReaderN<3>(fmt);
-}
-
-static inline uint32_t ReadColor(const uint8_t* p, uint32_t fmt)
-{
-    uint32_t r, g, b, a;
-    switch (fmt)
-    {
-    case 0: { uint16_t v = BE16(p); r = (v >> 11) & 31; g = (v >> 5) & 63; b = v & 31; r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2); a = 255; break; }
-    case 1: case 2: r = p[0]; g = p[1]; b = p[2]; a = 255; break;
-    case 3: { uint16_t v = BE16(p); r = ((v >> 12) & 15) * 17; g = ((v >> 8) & 15) * 17; b = ((v >> 4) & 15) * 17; a = (v & 15) * 17; break; }
-    case 4: { uint32_t v = ((uint32_t)p[0] << 16) | (p[1] << 8) | p[2]; r = (v >> 18) & 63; g = (v >> 12) & 63; b = (v >> 6) & 63; a = v & 63;
-              r = (r << 2) | (r >> 4); g = (g << 2) | (g >> 4); b = (b << 2) | (b >> 4); a = (a << 2) | (a >> 4); break; }
-    case 5: { uint32_t v; memcpy(&v, p, 4); return v; }   // RGBA8 bytes are already in R,G,B,A order
-    default: return 0xFFFFFFFF;   // (formats 6, 7 don't exist: they take no bytes, so nothing to read)
-    }
-    return r | (g << 8) | (b << 16) | (a << 24);
-}
-
-struct Array
-{
-    const uint8_t* base;
-    uint32_t stride;
-    const uint8_t* end;   // the end of the RAM the array is in: an index past it reads zeros
+    TPipelineFunction m_PipelineStages[30];
+    int m_numStages = 0;
+    void WriteCall(TPipelineFunction func) { m_PipelineStages[m_numStages++] = func; }
 };
 
-// what an index outside RAM reads (a corrupt array address or index would otherwise read
-// unmapped host memory and crash the program; NFS Hot Pursuit 2's stream did)
-alignas(16) static const uint8_t kZeroAttr[64] = {};
-
-static Array MakeArray(uint32_t addr, uint32_t stride)
+// ------------------------------------------------------------------ VertexLoaderUtils.h
+// Big-endian values to host ones (Common::FromBigEndian) with the tree's byte swaps
+template <typename T>
+inline T FromBigEndian(T v)
 {
-    uint32_t phys = addr & 0x1FFFFFFF;
-    Array a{ PhysPtr(addr), stride, nullptr };
-    if (phys < MEM1_SIZE) a.end = PhysPtr(0) + MEM1_SIZE;
-    else if (phys >= 0x10000000 && phys < 0x10000000 + MEM2_SIZE) a.end = PhysPtr(0x10000000) + MEM2_SIZE;
-    else a.end = a.base;   // nothing there: every index reads zeros
-    return a;
-}
-
-// element idx of an array (plus offset bytes), or zeros when that's outside RAM
-static inline const uint8_t* At(const Array& arr, uint32_t idx, uint32_t offset)
-{
-    const uint8_t* p = arr.base + (size_t)idx * arr.stride + offset;
-    return p + sizeof(kZeroAttr) <= arr.end ? p : kZeroAttr;
-}
-
-// Fetch attribute data pointer: direct (in stream) or indexed (in array)
-static inline const uint8_t* Fetch(uint8_t type, const uint8_t*& s, const Array& arr, uint32_t directSize, bool* nullIndex)
-{
-    if (type == 1)
+    if constexpr (sizeof(T) == 1)
+        return v;
+    else if constexpr (sizeof(T) == 2)
     {
-        const uint8_t* p = s;
-        s += directSize;
-        return p;
-    }
-    uint32_t idx;
-    if (type == 2)
-    {
-        idx = *s++;
-        *nullIndex = idx == 0xFF;
+        u16 x;
+        std::memcpy(&x, &v, 2);
+        x = _byteswap_ushort(x);
+        std::memcpy(&v, &x, 2);
+        return v;
     }
     else
     {
-        idx = BE16(s);
-        s += 2;
-        *nullIndex = idx == 0xFFFF;
+        u32 x;
+        std::memcpy(&x, &v, 4);
+        x = _byteswap_ulong(x);
+        std::memcpy(&v, &x, 4);
+        return v;
     }
-    const uint8_t* p = arr.base + (size_t)idx * arr.stride;
-    return p + sizeof(kZeroAttr) <= arr.end ? p : kZeroAttr;
 }
 
-void VertexLoader_Decode(const VertexLayout& l, const uint8_t* src, uint32_t count, HostVertex* out, std::vector<uint8_t>& skip)
+// element i of a big-endian array of T (unaligned)
+template <typename T>
+inline T ReadBE(const u8* p, u32 i)
 {
-    uint32_t matA = g_gx.xfregs[XF_MATINDEX_A];
-    uint32_t matB = g_gx.xfregs[XF_MATINDEX_B];
-    uint8_t defMtx[9] = {
-        (uint8_t)(matA & 63), (uint8_t)((matA >> 6) & 63), (uint8_t)((matA >> 12) & 63), (uint8_t)((matA >> 18) & 63),
-        (uint8_t)((matA >> 24) & 63), (uint8_t)(matB & 63), (uint8_t)((matB >> 6) & 63), (uint8_t)((matB >> 12) & 63),
-        (uint8_t)((matB >> 18) & 63),
-    };
-    // The arrays (0 position, 1 normal, 2-3 colours, 4-11 texture coordinates). As Dolphin's
-    // VertexLoaderManager UpdateVertexArrayPointers: an array's base is looked at only when its
-    // attribute is indexed, and a base outside RAM leaves the last good one in use ("Some games
-    // such as Burnout 2 can put invalid addresses into the array base registers", Dolphin issue
-    // 8591). Before any good base, an index reads zeros (At), where Dolphin would have none.
-    static Array s_lastGood[12];
-    static bool s_haveGood[12];
-    const uint8_t use[12] = { l.pos, l.nrm, l.col[0], l.col[1], l.tex[0], l.tex[1], l.tex[2], l.tex[3],
-                              l.tex[4], l.tex[5], l.tex[6], l.tex[7] };
-    Array arr[12];
-    for (int i = 0; i < 12; i++)
-    {
-        arr[i] = MakeArray(g_gx.cp[CP_ARRAY_BASE + i], g_gx.cp[CP_ARRAY_STRIDE + i]);
-        if (use[i] < 2) continue;   // (not indexed: the array isn't read)
-        if (arr[i].base + 4 <= arr[i].end)   // in RAM (Dolphin: GetPointerForRange(base, 4))
-        {
-            s_lastGood[i] = arr[i];
-            s_haveGood[i] = true;
-        }
-        else if (s_haveGood[i])
-        {
-            // the last good base, with this draw's stride (Dolphin keeps only the base pointer;
-            // the stride register is read each time)
-            arr[i].base = s_lastGood[i].base;
-            arr[i].end = s_lastGood[i].end;
-        }
-    }
-    const float posScale = (l.posFmt < 4) ? 1.0f / (float)(1u << l.posShift) : 1.0f;
-    const float nrmScale = (l.nrmFmt <= 1) ? 1.0f / 64.0f : (l.nrmFmt < 4 ? 1.0f / 16384.0f : 1.0f);
-    const uint32_t posN = l.posCnt ? 3 : 2;
-    const uint32_t posSize = kCompSize[l.posFmt] * posN;
-    const uint32_t nrmCompSize = kCompSize[l.nrmFmt];
-    const CompReader posRead = GetReader(l.posFmt, posN);
-    const CompReader nrmRead = GetReader(l.nrmFmt, 3);
-    CompReader texRead[8];
-    float texScale[8];
-    uint32_t texN[8], texSize[8];
-    int numTex = 0;
-    int texSlot[8];
-    for (int t = 0; t < 8; t++)
-    {
-        if (!l.tex[t]) continue;
-        texSlot[numTex++] = t;
-        texN[t] = l.texCnt[t] ? 2 : 1;
-        texRead[t] = GetReader(l.texFmt[t], texN[t]);
-        texScale[t] = (l.texFmt[t] < 4) ? 1.0f / (float)(1u << l.texShift[t]) : 1.0f;
-        texSize[t] = kCompSize[l.texFmt[t]] * texN[t];
-    }
-    const bool anyTexMtx = l.texMtxIdx[0] | l.texMtxIdx[1] | l.texMtxIdx[2] | l.texMtxIdx[3] | l.texMtxIdx[4] | l.texMtxIdx[5] | l.texMtxIdx[6] | l.texMtxIdx[7];
-    const bool posIndexed = l.pos >= 2;
-    if (posIndexed) skip.assign(count, 0);
-    else skip.clear();
-    const uint32_t defMtx0 = defMtx[0] | (defMtx[1] << 8) | (defMtx[2] << 16) | (defMtx[3] << 24);
-    const uint32_t defMtx1 = defMtx[4] | (defMtx[5] << 8) | (defMtx[6] << 16) | (defMtx[7] << 24);
+    T v;
+    std::memcpy(&v, p + i * sizeof(T), sizeof(T));
+    return FromBigEndian(v);
+}
 
-    const uint8_t* s = src;
-    for (uint32_t v = 0; v < count; v++)
+template <typename T>
+inline T DataRead(VertexLoader* loader)
+{
+    T v = ReadBE<T>(loader->m_read, 0);
+    loader->m_read += sizeof(T);
+    return v;
+}
+inline const u8* DataGetPosition(VertexLoader* loader) { return loader->m_read; }
+inline void DataSkip(VertexLoader* loader, u32 skip) { loader->m_read += skip; }
+
+// The data of entry index of CP array arr, len bytes of it (Dolphin:
+// cached_arraybases[arr] + index * array_strides[arr]); zeros where that isn't RAM
+inline const u8* ArrayData(VertexLoader* loader, u32 arr, u32 index, u32 len)
+{
+    static const u8 zeros[64] = {};
+    if (loader->m_arrayBase[arr] == ~0u) return zeros;   // no valid base was ever set
+    u32 addr = loader->m_arrayBase[arr] + index * loader->m_arrayStride[arr];
+    if (!PhysRangeOk(addr, len)) return zeros;
+    return PhysPtr(addr);
+}
+
+// glue: puts a 6-bit matrix row index in its byte of HostVertex::mtx (slot 0 position,
+// 1 + i texture coordinate i)
+inline void SetMtxIndex(HostVertex* v, u32 slot, u32 value)
+{
+    u32 word = slot / 4, shift = (slot % 4) * 8;
+    v->mtx[word] = (v->mtx[word] & ~(0xFFu << shift)) | (value << shift);
+}
+
+// ------------------------------------------------------------------ VertexLoader.cpp
+void PosMtx_ReadDirect_UByte(VertexLoader* loader)
+{
+    u32 posmtx = DataRead<u8>(loader) & 0x3f;
+    SetMtxIndex(loader->m_vtx, 0, posmtx);
+}
+
+void TexMtx_ReadDirect_UByte(VertexLoader* loader)
+{
+    u32 texmtx = DataRead<u8>(loader) & 0x3f;
+    SetMtxIndex(loader->m_vtx, loader->m_texmtxslot[loader->m_texmtxread], texmtx);
+    loader->m_texmtxread++;
+}
+
+// ------------------------------------------------------------------ VertexLoader_Position.cpp
+template <typename T>
+constexpr float PosScale(T val, float scale)
+{
+    return val * scale;
+}
+
+template <>
+constexpr float PosScale(float val, float /* scale */)
+{
+    return val;
+}
+
+template <typename T, int N>
+void Pos_ReadDirect(VertexLoader* loader)
+{
+    static_assert(N <= 3, "N > 3 is not sane!");
+    const auto scale = loader->m_posScale;
+
+    for (int i = 0; i < N; ++i)
     {
-        HostVertex& o = out[v];
-        if (l.posMtxIdx || anyTexMtx)
+        const float value = PosScale(DataRead<T>(loader), scale);
+        loader->m_vtx->pos[i] = value;
+    }
+}
+
+template <typename I, typename T, int N>
+void Pos_ReadIndex(VertexLoader* loader)
+{
+    static_assert(std::is_unsigned<I>::value, "Only unsigned I is sane!");
+    static_assert(N <= 3, "N > 3 is not sane!");
+
+    const auto index = DataRead<I>(loader);
+    loader->m_vertexSkip = index == std::numeric_limits<I>::max();
+    const u8* data = ArrayData(loader, CPArray::Position, index, N * sizeof(T));
+    const auto scale = loader->m_posScale;
+
+    for (int i = 0; i < N; ++i)
+    {
+        const float value = PosScale(ReadBE<T>(data, i), scale);
+        loader->m_vtx->pos[i] = value;
+    }
+}
+
+template <typename T, int N>
+TPipelineFunction PosFunction(u8 type)
+{
+    switch (type)
+    {
+    case Direct: return Pos_ReadDirect<T, N>;
+    case Index8: return Pos_ReadIndex<u8, T, N>;
+    case Index16: return Pos_ReadIndex<u16, T, N>;
+    default: return nullptr;
+    }
+}
+
+template <int N>
+TPipelineFunction PosFunction(u8 type, u8 format)
+{
+    switch (format)
+    {
+    case UByte: return PosFunction<u8, N>(type);
+    case Byte: return PosFunction<s8, N>(type);
+    case UShort: return PosFunction<u16, N>(type);
+    case Short: return PosFunction<s16, N>(type);
+    default: return PosFunction<float, N>(type);   // Float, InvalidFloat5-7
+    }
+}
+
+// (VertexLoader_Position::GetFunction)
+TPipelineFunction Position_GetFunction(u8 type, u8 format, u8 elements)
+{
+    return elements == 3 ? PosFunction<3>(type, format) : PosFunction<2>(type, format);
+}
+
+// ------------------------------------------------------------------ VertexLoader_Normal.cpp
+template <typename T>
+constexpr float FracAdjust(T val)
+{
+    // auto const S8FRAC = 1.f / (1u << 6);
+    // auto const U8FRAC = 1.f / (1u << 7);
+    // auto const S16FRAC = 1.f / (1u << 14);
+    // auto const U16FRAC = 1.f / (1u << 15);
+
+    // TODO: is this right?
+    return val / float(1u << (sizeof(T) * 8 - std::is_signed_v<T> - 1));
+}
+
+template <>
+constexpr float FracAdjust(float val)
+{
+    return val;
+}
+
+template <typename T, u32 N, u32 Offset>
+void ReadIndirect(VertexLoader* loader, const u8* data)
+{
+    static_assert(3 == N || 9 == N, "N is only sane as 3 or 9!");
+    static_assert(!(Offset != 0 && 9 == N), "N == 9 only makes sense if offset == 0");
+
+    for (u32 i = Offset; i < N + Offset; ++i)
+    {
+        const float value = FracAdjust(ReadBE<T>(data, i));
+        // normals[0], [1], [2]: normal, tangent, binormal
+        if (i < 3)
+            loader->m_vtx->nrm[i] = value;
+        else if (i < 6)
+            loader->m_vtx->tan[i - 3] = value;
+        else
+            loader->m_vtx->bin[i - 6] = value;
+    }
+}
+
+template <typename T, u32 N>
+void Normal_ReadDirect(VertexLoader* loader)
+{
+    const auto source = DataGetPosition(loader);
+    ReadIndirect<T, N * 3, 0>(loader, source);
+    DataSkip(loader, N * 3 * sizeof(T));
+}
+
+template <typename I, typename T, u32 N, u32 Offset>
+void Normal_ReadIndex_Offset(VertexLoader* loader)
+{
+    static_assert(std::is_unsigned_v<I>, "Only unsigned I is sane!");
+
+    const auto index = DataRead<I>(loader);
+    const u8* data = ArrayData(loader, CPArray::Normal, index, (Offset * 3 + N * 3) * sizeof(T));
+    ReadIndirect<T, N * 3, Offset * 3>(loader, data);
+}
+
+template <typename I, typename T, u32 N>
+void Normal_ReadIndex(VertexLoader* loader)
+{
+    Normal_ReadIndex_Offset<I, T, N, 0>(loader);
+}
+
+template <typename I, typename T>
+void Normal_ReadIndex_Indices3(VertexLoader* loader)
+{
+    Normal_ReadIndex_Offset<I, T, 1, 0>(loader);
+    Normal_ReadIndex_Offset<I, T, 1, 1>(loader);
+    Normal_ReadIndex_Offset<I, T, 1, 2>(loader);
+}
+
+template <typename T>
+TPipelineFunction NormalFunction(u8 type, bool ntb, bool index3)
+{
+    switch (type)
+    {
+    case Direct:   // (index3 doesn't matter: there are no indices)
+        return ntb ? Normal_ReadDirect<T, 3> : Normal_ReadDirect<T, 1>;
+    case Index8:   // (index3 differs only for NTB)
+        return !ntb ? Normal_ReadIndex<u8, T, 1> : index3 ? Normal_ReadIndex_Indices3<u8, T> : Normal_ReadIndex<u8, T, 3>;
+    case Index16:
+        return !ntb ? Normal_ReadIndex<u16, T, 1> : index3 ? Normal_ReadIndex_Indices3<u16, T> : Normal_ReadIndex<u16, T, 3>;
+    default: return nullptr;
+    }
+}
+
+// (VertexLoader_Normal::GetFunction; elements: 1 N, 3 NTB)
+TPipelineFunction Normal_GetFunction(u8 type, u8 format, u8 elements, bool index3)
+{
+    bool ntb = elements == 3;
+    switch (format)
+    {
+    case UByte: return NormalFunction<u8>(type, ntb, index3);
+    case Byte: return NormalFunction<s8>(type, ntb, index3);
+    case UShort: return NormalFunction<u16>(type, ntb, index3);
+    case Short: return NormalFunction<s16>(type, ntb, index3);
+    default: return NormalFunction<float>(type, ntb, index3);   // Float, InvalidFloat5-7
+    }
+}
+
+// ------------------------------------------------------------------ VertexLoader_Color.cpp
+void Color_Read_Dummy(VertexLoader* loader)
+{
+    loader->m_colIndex++;
+}
+
+constexpr u32 alpha_mask = 0xFF000000;
+
+void SetCol(VertexLoader* loader, u32 val)
+{
+    loader->m_vtx->col[loader->m_colIndex] = val;
+    loader->m_colIndex++;
+}
+
+// Color comes in format BARG in 16 bits
+// BARG -> AABBGGRR
+void SetCol4444(VertexLoader* loader, u16 val_)
+{
+    u32 col, val = val_;
+    col = val & 0x00F0;           // col  = 000000R0;
+    col |= (val & 0x000F) << 12;  // col |= 0000G000;
+    col |= (val & 0xF000) << 8;   // col |= 00B00000;
+    col |= (val & 0x0F00) << 20;  // col |= A0000000;
+    col |= col >> 4;              // col  = A0B0G0R0 | 0A0B0G0R;
+    SetCol(loader, col);
+}
+
+// Color comes in format RGBA
+// RRRRRRGG GGGGBBBB BBAAAAAA
+void SetCol6666(VertexLoader* loader, u32 val)
+{
+    u32 col = (val >> 16) & 0x000000FC;
+    col |= (val >> 2) & 0x0000FC00;
+    col |= (val << 12) & 0x00FC0000;
+    col |= (val << 26) & 0xFC000000;
+    col |= (col >> 6) & 0x03030303;
+    SetCol(loader, col);
+}
+
+// Color comes in RGB
+// RRRRRGGG GGGBBBBB
+void SetCol565(VertexLoader* loader, u16 val_)
+{
+    u32 col, val = val_;
+    col = (val >> 8) & 0x0000F8;
+    col |= (val << 5) & 0x00FC00;
+    col |= (val << 19) & 0xF80000;
+    col |= (col >> 5) & 0x070007;
+    col |= (col >> 6) & 0x000300;
+    SetCol(loader, col | alpha_mask);
+}
+
+// the bytes as they are in memory (R first: the low byte on a little-endian host)
+u32 Read32(const u8* addr)
+{
+    u32 value;
+    std::memcpy(&value, addr, sizeof(u32));
+    return value;
+}
+
+u32 Read24(const u8* addr)
+{
+    return ((u32)addr[0] | ((u32)addr[1] << 8) | ((u32)addr[2] << 16)) | alpha_mask;
+}
+
+// a big-endian 24-bit value (Common::swap24)
+u32 swap24(const u8* data)
+{
+    return ((u32)data[0] << 16) | ((u32)data[1] << 8) | data[2];
+}
+
+template <typename I>
+const u8* ColorAddress(VertexLoader* loader, u32 len)
+{
+    const auto index = DataRead<I>(loader);
+    return ArrayData(loader, CPArray::Color0 + loader->m_colIndex, index, len);
+}
+
+template <typename I>
+void Color_ReadIndex_16b_565(VertexLoader* loader)
+{
+    const u8* const address = ColorAddress<I>(loader, 2);
+    SetCol565(loader, ReadBE<u16>(address, 0));
+}
+
+template <typename I>
+void Color_ReadIndex_24b_888(VertexLoader* loader)
+{
+    const u8* address = ColorAddress<I>(loader, 3);
+    SetCol(loader, Read24(address));
+}
+
+template <typename I>
+void Color_ReadIndex_32b_888x(VertexLoader* loader)
+{
+    const u8* address = ColorAddress<I>(loader, 3);
+    SetCol(loader, Read24(address));
+}
+
+template <typename I>
+void Color_ReadIndex_16b_4444(VertexLoader* loader)
+{
+    const u8* const address = ColorAddress<I>(loader, 2);
+
+    u16 value;
+    std::memcpy(&value, address, sizeof(u16));
+
+    SetCol4444(loader, value);
+}
+
+template <typename I>
+void Color_ReadIndex_24b_6666(VertexLoader* loader)
+{
+    const u8* data = ColorAddress<I>(loader, 3);
+    const u32 val = swap24(data);
+    SetCol6666(loader, val);
+}
+
+template <typename I>
+void Color_ReadIndex_32b_8888(VertexLoader* loader)
+{
+    const u8* address = ColorAddress<I>(loader, 4);
+    SetCol(loader, Read32(address));
+}
+
+void Color_ReadDirect_24b_888(VertexLoader* loader)
+{
+    SetCol(loader, Read24(DataGetPosition(loader)));
+    DataSkip(loader, 3);
+}
+
+void Color_ReadDirect_32b_888x(VertexLoader* loader)
+{
+    SetCol(loader, Read24(DataGetPosition(loader)));
+    DataSkip(loader, 4);
+}
+
+void Color_ReadDirect_16b_565(VertexLoader* loader)
+{
+    SetCol565(loader, DataRead<u16>(loader));
+}
+
+void Color_ReadDirect_16b_4444(VertexLoader* loader)
+{
+    u16 value;
+    std::memcpy(&value, DataGetPosition(loader), sizeof(u16));
+
+    SetCol4444(loader, value);
+    DataSkip(loader, 2);
+}
+
+void Color_ReadDirect_24b_6666(VertexLoader* loader)
+{
+    SetCol6666(loader, swap24(DataGetPosition(loader)));
+    DataSkip(loader, 3);
+}
+
+void Color_ReadDirect_32b_8888(VertexLoader* loader)
+{
+    SetCol(loader, Read32(DataGetPosition(loader)));
+    DataSkip(loader, 4);
+}
+
+template <typename I>
+TPipelineFunction ColorIndexFunction(u8 format)
+{
+    switch (format)
+    {
+    case RGB565: return Color_ReadIndex_16b_565<I>;
+    case RGB888: return Color_ReadIndex_24b_888<I>;
+    case RGB888x: return Color_ReadIndex_32b_888x<I>;
+    case RGBA4444: return Color_ReadIndex_16b_4444<I>;
+    case RGBA6666: return Color_ReadIndex_24b_6666<I>;
+    case RGBA8888: return Color_ReadIndex_32b_8888<I>;
+    default: return nullptr;
+    }
+}
+
+// (VertexLoader_Color::GetFunction)
+TPipelineFunction Color_GetFunction(u8 type, u8 format)
+{
+    if (format > RGBA8888) return nullptr;
+    switch (type)
+    {
+    case Direct:
+        switch (format)
         {
-            uint8_t mtx[9];
-            memcpy(mtx, defMtx, 9);
-            if (l.posMtxIdx) mtx[0] = *s++ & 63;
-            for (int i = 0; i < 8; i++)
-                if (l.texMtxIdx[i]) mtx[1 + i] = *s++ & 63;
-            o.mtx[0] = mtx[0] | (mtx[1] << 8) | (mtx[2] << 16) | (mtx[3] << 24);
-            o.mtx[1] = mtx[4] | (mtx[5] << 8) | (mtx[6] << 16) | (mtx[7] << 24);
-            o.mtx[2] = mtx[8];
+        case RGB565: return Color_ReadDirect_16b_565;
+        case RGB888: return Color_ReadDirect_24b_888;
+        case RGB888x: return Color_ReadDirect_32b_888x;
+        case RGBA4444: return Color_ReadDirect_16b_4444;
+        case RGBA6666: return Color_ReadDirect_24b_6666;
+        default: return Color_ReadDirect_32b_8888;
+        }
+    case Index8: return ColorIndexFunction<u8>(format);
+    case Index16: return ColorIndexFunction<u16>(format);
+    default: return nullptr;
+    }
+}
+
+// ------------------------------------------------------------------ VertexLoader_TextCoord.cpp
+void TexCoord_Read_Dummy(VertexLoader* loader)
+{
+    loader->m_tcIndex++;
+}
+
+template <typename T>
+constexpr float TCScale(T val, float scale)
+{
+    return val * scale;
+}
+
+template <>
+constexpr float TCScale(float val, float /* scale */)
+{
+    return val;
+}
+
+template <typename T, int N>
+void TexCoord_ReadDirect(VertexLoader* loader)
+{
+    const auto scale = loader->m_tcScale[loader->m_tcIndex];
+
+    for (int i = 0; i != N; ++i)
+        loader->m_vtx->tex[loader->m_tcIndex][i] = TCScale(DataRead<T>(loader), scale);
+
+    ++loader->m_tcIndex;
+}
+
+template <typename I, typename T, int N>
+void TexCoord_ReadIndex(VertexLoader* loader)
+{
+    static_assert(std::is_unsigned<I>::value, "Only unsigned I is sane!");
+
+    const auto index = DataRead<I>(loader);
+    const u8* data = ArrayData(loader, CPArray::TexCoord0 + loader->m_tcIndex, index, N * sizeof(T));
+    const auto scale = loader->m_tcScale[loader->m_tcIndex];
+
+    for (int i = 0; i != N; ++i)
+        loader->m_vtx->tex[loader->m_tcIndex][i] = TCScale(ReadBE<T>(data, i), scale);
+
+    ++loader->m_tcIndex;
+}
+
+template <typename T, int N>
+TPipelineFunction TexFunction(u8 type)
+{
+    switch (type)
+    {
+    case Direct: return TexCoord_ReadDirect<T, N>;
+    case Index8: return TexCoord_ReadIndex<u8, T, N>;
+    case Index16: return TexCoord_ReadIndex<u16, T, N>;
+    default: return nullptr;
+    }
+}
+
+template <int N>
+TPipelineFunction TexFunction(u8 type, u8 format)
+{
+    switch (format)
+    {
+    case UByte: return TexFunction<u8, N>(type);
+    case Byte: return TexFunction<s8, N>(type);
+    case UShort: return TexFunction<u16, N>(type);
+    case Short: return TexFunction<s16, N>(type);
+    default: return TexFunction<float, N>(type);   // Float, InvalidFloat5-7
+    }
+}
+
+// (VertexLoader_TextCoord::GetFunction; elements: 1 S, 2 ST)
+TPipelineFunction TextCoord_GetFunction(u8 type, u8 format, u8 elements)
+{
+    return elements == 2 ? TexFunction<2>(type, format) : TexFunction<1>(type, format);
+}
+
+// ------------------------------------------------------------------ VertexLoader.cpp
+// (VertexLoader::VertexLoader and CompileVertexTranslator: the stages that read one vertex;
+// the native vertex declaration they also made is HostVertex here)
+void CompileVertexTranslator(VertexLoader& loader, const VertexLayout& l)
+{
+    // generate frac factors
+    loader.m_posScale = 1.0f / (1U << l.posShift);
+    for (u32 i = 0; i < 8; i++)
+        loader.m_tcScale[i] = 1.0f / (1U << l.texShift[i]);
+
+    // Position Matrix Index
+    if (l.posMtxIdx)
+        loader.WriteCall(PosMtx_ReadDirect_UByte);
+
+    int texmtx = 0;
+    for (u32 i = 0; i < 8; i++)
+    {
+        if (l.texMtxIdx[i])
+        {
+            loader.m_texmtxslot[texmtx++] = (u8)(1 + i);
+            loader.WriteCall(TexMtx_ReadDirect_UByte);
+        }
+    }
+
+    // Write vertex position loader
+    if (TPipelineFunction f = Position_GetFunction(l.pos, l.posFmt, l.posCnt))
+        loader.WriteCall(f);
+
+    // Normals
+    if (l.nrm != NotPresent)
+    {
+        if (TPipelineFunction pFunc = Normal_GetFunction(l.nrm, l.nrmFmt, l.nrmCnt, l.nrmIndex3))
+            loader.WriteCall(pFunc);
+    }
+
+    for (u32 i = 0; i < 2; i++)
+    {
+        TPipelineFunction pFunc = Color_GetFunction(l.col[i], l.colFmt[i]);
+
+        if (pFunc != nullptr)
+        {
+            loader.WriteCall(pFunc);
         }
         else
         {
-            o.mtx[0] = defMtx0;
-            o.mtx[1] = defMtx1;
-            o.mtx[2] = defMtx[8];
+            // Keep colIndex in sync if color 0 is absent but color 1 is present
+            // (and if color 0 has an undefined format)
+            if (i == 0 && (l.col[0] != NotPresent || l.col[1] != NotPresent))
+                loader.WriteCall(Color_Read_Dummy);
         }
+    }
 
-        bool nullIdx = false;
-        if (l.pos)
+    for (u32 i = 0; i < 8; i++)
+    {
+        const u8 tc = l.tex[i];
+
+        if (tc != NotPresent)
         {
-            const uint8_t* p = Fetch(l.pos, s, arr[0], posSize, &nullIdx);
-            posRead(p, o.pos, posScale);
-            if (posN == 2) o.pos[2] = 0.0f;
-            if (nullIdx && posIndexed) skip[v] = 1;
+            loader.WriteCall(TextCoord_GetFunction(tc, l.texFmt[i], l.texCnt[i]));
         }
-
-        if (l.nrm)
+        else
         {
-            if (l.nrm == 1)
+            // if there's more tex coords later, have to write a dummy call
+            bool has_more = false;
+            for (u32 j = i + 1; j < 8; ++j)
             {
-                const uint8_t* p = s;
-                s += nrmCompSize * (l.nrmCnt ? 9 : 3);
-                nrmRead(p, o.nrm, nrmScale);
-                if (l.nrmCnt)
+                if (l.tex[j] != NotPresent)
                 {
-                    nrmRead(p + 3 * nrmCompSize, o.bin, nrmScale);
-                    nrmRead(p + 6 * nrmCompSize, o.tan, nrmScale);
+                    has_more = true;
+                    // Keep tcIndex in sync so that the correct array is used later
+                    loader.WriteCall(TexCoord_Read_Dummy);
+                    break;
                 }
             }
-            else
+            if (!has_more)
             {
-                auto idx = [&]() -> uint32_t {
-                    if (l.nrm == 2) return *s++;
-                    uint32_t x = BE16(s);
-                    s += 2;
-                    return x;
-                };
-                if (l.nrmCnt && l.nrmIndex3)
-                {
-                    uint32_t i0 = idx(), i1 = idx(), i2 = idx();
-                    nrmRead(At(arr[1], i0, 0), o.nrm, nrmScale);
-                    nrmRead(At(arr[1], i1, 3 * nrmCompSize), o.bin, nrmScale);
-                    nrmRead(At(arr[1], i2, 6 * nrmCompSize), o.tan, nrmScale);
-                }
-                else
-                {
-                    const uint8_t* p = At(arr[1], idx(), 0);
-                    nrmRead(p, o.nrm, nrmScale);
-                    if (l.nrmCnt)
-                    {
-                        nrmRead(p + 3 * nrmCompSize, o.bin, nrmScale);
-                        nrmRead(p + 6 * nrmCompSize, o.tan, nrmScale);
-                    }
-                }
+                // no more tex coords, so exit loop (the matrix indices were read above)
+                break;
             }
         }
+    }
+}
+}  // namespace
 
-        for (int c = 0; c < 2; c++)
-        {
-            if (l.col[c])
-            {
-                bool dummy;
-                const uint8_t* p = Fetch(l.col[c], s, arr[2 + c], kColorSize[l.colFmt[c]], &dummy);
-                o.col[c] = ReadColor(p, l.colFmt[c]);
-            }
-            else
-                o.col[c] = 0xFFFFFFFF;
-        }
+// ------------------------------------------------------------------ VertexLoaderManager.cpp
+// The array bases the loader reads through, kept from draw to draw (Dolphin's
+// cached_arraybases; physical addresses here, ~0u: never set, reads zeros)
+static u32 cached_arraybases[12] = { ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u, ~0u };
 
-        for (int k = 0; k < numTex; k++)
+// (UpdateVertexArrayPointers)
+static void UpdateVertexArrayPointers(const VertexLayout& l)
+{
+    // Some games such as Burnout 2 can put invalid addresses into
+    // the array base registers. (see issue 8591)
+    // But the vertex arrays with invalid addresses aren't actually enabled.
+    // Note: Only array bases 0 through 11 are used by the Vertex loaders.
+    //       12 through 15 are used for loading data into xfmem.
+    // We also only update the array base if the vertex description states we are going to use it.
+    // (GetPointerForRange(base, sizeof(u32)) is PhysRangeOk(base, 4) here)
+    auto update = [](u32 arr) {
+        const u32 base = g_gx.cp[CP_ARRAY_BASE + arr];
+        if (PhysRangeOk(base, sizeof(u32)))
+            cached_arraybases[arr] = base;
+    };
+    if (IsIndexed(l.pos))
+        update(CPArray::Position);
+    if (IsIndexed(l.nrm))
+        update(CPArray::Normal);
+    for (u32 i = 0; i < 2; i++)
+    {
+        if (IsIndexed(l.col[i]))
+            update(CPArray::Color0 + i);
+    }
+    for (u32 i = 0; i < 8; i++)
+    {
+        if (IsIndexed(l.tex[i]))
+            update(CPArray::TexCoord0 + i);
+    }
+}
+
+// (VertexLoaderBase::GetVertexComponents, as VC_* bits; VC_POS3 is RecompArch's own: Dolphin
+// keeps the position's element count in the vertex declaration)
+uint32_t VertexLoader_Components(const VertexLayout& l)
+{
+    uint32_t components = 0;
+    if (l.posCnt == 3)
+        components |= VC_POS3;
+    if (l.posMtxIdx)
+        components |= VC_POSMTX;
+    for (u32 i = 0; i < 8; i++)
+    {
+        if (l.texMtxIdx[i])
+            components |= VC_TEXMTX0 << i;
+    }
+    if (l.nrm != NotPresent)
+    {
+        components |= VC_NRM;
+        if (l.nrmCnt == 3)
+            components |= VC_NBT;
+    }
+    for (u32 i = 0; i < 2; i++)
+    {
+        if (l.col[i] != NotPresent)
+            components |= VC_COL0 << i;
+    }
+    for (u32 i = 0; i < 8; i++)
+    {
+        if (l.tex[i] != NotPresent)
+            components |= VC_TEX0 << i;
+    }
+    return components;
+}
+
+// (VertexLoader::RunVertices)
+void VertexLoader_Decode(const VertexLayout& l, const uint8_t* data, uint32_t count, HostVertex* out, std::vector<uint8_t>& skip)
+{
+    VertexLoader loader;
+    CompileVertexTranslator(loader, l);
+    UpdateVertexArrayPointers(l);
+    for (u32 i = 0; i < 12; i++)
+    {
+        loader.m_arrayBase[i] = cached_arraybases[i];
+        loader.m_arrayStride[i] = g_gx.cp[CP_ARRAY_STRIDE + i] & 0xFF;   // (read each draw)
+    }
+    // the matrix indices a vertex without its own uses: the CP's (Dolphin's vertex shader reads
+    // g_main_cp_state.matrix_index_a / _b), in HostVertex::mtx's layout
+    const u32 ma = g_gx.cp[CP_MATINDEX_A], mb = g_gx.cp[CP_MATINDEX_B];
+    u32 defaultMtx[3];
+    defaultMtx[0] = (ma & 0x3F) | ((ma >> 6) & 0x3F) << 8 | ((ma >> 12) & 0x3F) << 16 | ((ma >> 18) & 0x3F) << 24;
+    defaultMtx[1] = ((ma >> 24) & 0x3F) | (mb & 0x3F) << 8 | ((mb >> 6) & 0x3F) << 16 | ((mb >> 12) & 0x3F) << 24;
+    defaultMtx[2] = (mb >> 18) & 0x3F;
+    const bool canSkip = IsIndexed(l.pos);   // indexed position formats may skip the vertex
+
+    skip.clear();
+    loader.m_read = data;
+    for (u32 v = 0; v < count; v++)
+    {
+        HostVertex* vtx = &out[v];
+        std::memset(vtx, 0, sizeof(HostVertex));
+        std::memcpy(vtx->mtx, defaultMtx, sizeof(defaultMtx));
+        loader.m_vtx = vtx;
+        loader.m_tcIndex = 0;
+        loader.m_colIndex = 0;
+        loader.m_texmtxread = 0;
+        loader.m_vertexSkip = false;
+        for (int s = 0; s < loader.m_numStages; s++)
+            loader.m_PipelineStages[s](&loader);
+        // (SkipVertex)
+        if (canSkip && loader.m_vertexSkip)
         {
-            int t = texSlot[k];
-            bool dummy;
-            const uint8_t* p = Fetch(l.tex[t], s, arr[4 + t], texSize[t], &dummy);
-            texRead[t](p, o.tex[t], texScale[t]);
-            if (texN[t] == 1) o.tex[t][1] = 0.0f;
+            if (skip.empty()) skip.assign(count, 0);
+            skip[v] = 1;
         }
     }
 }

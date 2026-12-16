@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
+// GX_ComputeLayout follows Dolphin's VertexLoaderBase::GetVertexSize and the vertex loaders'
+// GetSize tables (Copyright 2008-2014 Dolphin Emulator Project, GPL-2.0-or-later; commit 44f6a70).
 #include "gx_state.h"
 #include "gx_stats.h"
 #include "fifo_record.h"
@@ -12,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <deque>
 #include <cstring>
@@ -35,14 +38,20 @@ uint32_t PI_GetFifoEnd();
 static const uint8_t kCompSize[8] = { 1, 1, 2, 2, 4, 4, 4, 4 };
 static const uint8_t kColorSize[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
 
+// The vertex format of VAT slot vat with the current vertex descriptor, and the size of one
+// vertex in the command stream (Dolphin: VertexLoaderBase::GetVertexSize with the GetSize
+// tables of VertexLoader_Position / _Normal / _Color / _TextCoord.h; fields from CPMemory.h's
+// TVtxDesc and UVAT_group0-2). Counts are stored as numbers of components: posCnt 2 or 3,
+// nrmCnt 1 (N) or 3 (NBT), texCnt 1 or 2; colCnt is the VAT's RGB / RGBA bit (unused: the
+// colour format alone decides what is read, as in Dolphin).
 void GX_ComputeLayout(int vat, VertexLayout& l)
 {
-    uint32_t lo = g_gx.cp[CP_VCD_LO];
-    uint32_t hi = g_gx.cp[CP_VCD_HI];
-    uint32_t a = g_gx.cp[CP_VAT_A + vat];
-    uint32_t b = g_gx.cp[CP_VAT_B + vat];
-    uint32_t c = g_gx.cp[CP_VAT_C + vat];
+    const uint32_t lo = g_gx.cp[CP_VCD_LO], hi = g_gx.cp[CP_VCD_HI];
+    const uint32_t g0 = g_gx.cp[CP_VAT_A + vat], g1 = g_gx.cp[CP_VAT_B + vat], g2 = g_gx.cp[CP_VAT_C + vat];
+    l = {};
 
+    // TVtxDesc low: PosMatIdx bit 0, Tex0-7MatIdx bits 1-8, Position 9-10, Normal 11-12,
+    // Color0 13-14, Color1 15-16; high: TexCoord i at bits 2i (NotPresent / Direct / Index8 / Index16)
     l.posMtxIdx = lo & 1;
     for (int i = 0; i < 8; i++) l.texMtxIdx[i] = (lo >> (1 + i)) & 1;
     l.pos = (lo >> 9) & 3;
@@ -51,51 +60,56 @@ void GX_ComputeLayout(int vat, VertexLayout& l)
     l.col[1] = (lo >> 15) & 3;
     for (int i = 0; i < 8; i++) l.tex[i] = (hi >> (2 * i)) & 3;
 
-    l.posCnt = a & 1;
-    l.posFmt = (a >> 1) & 7;
-    l.posShift = (a >> 4) & 31;
-    l.nrmCnt = (a >> 9) & 1;
-    l.nrmFmt = (a >> 10) & 7;
-    l.colCnt[0] = (a >> 13) & 1;
-    l.colFmt[0] = (a >> 14) & 7;
-    l.colCnt[1] = (a >> 17) & 1;
-    l.colFmt[1] = (a >> 18) & 7;
-    l.texCnt[0] = (a >> 21) & 1;
-    l.texFmt[0] = (a >> 22) & 7;
-    l.texShift[0] = (a >> 25) & 31;
-    l.byteDequant = (a >> 30) & 1;
-    l.nrmIndex3 = (a >> 31) & 1;
-    l.texCnt[1] = b & 1; l.texFmt[1] = (b >> 1) & 7; l.texShift[1] = (b >> 4) & 31;
-    l.texCnt[2] = (b >> 9) & 1; l.texFmt[2] = (b >> 10) & 7; l.texShift[2] = (b >> 13) & 31;
-    l.texCnt[3] = (b >> 18) & 1; l.texFmt[3] = (b >> 19) & 7; l.texShift[3] = (b >> 22) & 31;
-    l.texCnt[4] = (b >> 27) & 1; l.texFmt[4] = (b >> 28) & 7; l.texShift[4] = c & 31;
-    l.texCnt[5] = (c >> 5) & 1; l.texFmt[5] = (c >> 6) & 7; l.texShift[5] = (c >> 9) & 31;
-    l.texCnt[6] = (c >> 14) & 1; l.texFmt[6] = (c >> 15) & 7; l.texShift[6] = (c >> 18) & 31;
-    l.texCnt[7] = (c >> 23) & 1; l.texFmt[7] = (c >> 24) & 7; l.texShift[7] = (c >> 27) & 31;
-
-    uint32_t size = 0;
-    size += l.posMtxIdx;
-    for (int i = 0; i < 8; i++) size += l.texMtxIdx[i];
-    auto attrSize = [](uint8_t type, uint32_t direct) -> uint32_t {
-        switch (type)
-        {
-        case 1: return direct;
-        case 2: return 1;
-        case 3: return 2;
-        default: return 0;
-        }
+    // UVAT_group0: PosElements bit 0, PosFormat 1-3, PosFrac 4-8, NormalElements 9,
+    // NormalFormat 10-12, Color0Elements 13, Color0Comp 14-16, Color1Elements 17,
+    // Color1Comp 18-20, Tex0 elements 21 / format 22-24 / frac 25-29, ByteDequant 30,
+    // NormalIndex3 31
+    l.posCnt = (g0 & 1) ? 3 : 2;
+    l.posFmt = (g0 >> 1) & 7;
+    l.posShift = (g0 >> 4) & 0x1F;
+    l.nrmCnt = ((g0 >> 9) & 1) ? 3 : 1;
+    l.nrmFmt = (g0 >> 10) & 7;
+    l.colCnt[0] = (g0 >> 13) & 1;
+    l.colFmt[0] = (g0 >> 14) & 7;
+    l.colCnt[1] = (g0 >> 17) & 1;
+    l.colFmt[1] = (g0 >> 18) & 7;
+    l.byteDequant = (g0 >> 30) & 1;
+    l.nrmIndex3 = (g0 >> 31) & 1;
+    // texture coordinates: elements bit, 3 format bits, 5 frac bits each (VAT::GetTexFormat,
+    // GetTexElements, GetTexFrac); Tex4's frac is the first field of group 2
+    auto tex = [&](int i, uint32_t g, int bit, uint32_t frac) {
+        l.texCnt[i] = ((g >> bit) & 1) ? 2 : 1;
+        l.texFmt[i] = (g >> (bit + 1)) & 7;
+        l.texShift[i] = frac & 0x1F;
     };
-    size += attrSize(l.pos, kCompSize[l.posFmt] * (l.posCnt ? 3 : 2));
-    if (l.nrm)
+    tex(0, g0, 21, g0 >> 25);
+    tex(1, g1, 0, g1 >> 4);
+    tex(2, g1, 9, g1 >> 13);
+    tex(3, g1, 18, g1 >> 22);
+    tex(4, g1, 27, g2);
+    tex(5, g2, 5, g2 >> 9);
+    tex(6, g2, 14, g2 >> 18);
+    tex(7, g2, 23, g2 >> 27);
+
+    // GetVertexSize: one byte for each matrix index, then each attribute: its data when
+    // direct, else its index (1 or 2 bytes; three of them for NBT normals with NormalIndex3)
+    auto indexSize = [](uint8_t type) -> uint32_t { return type == 2 ? 1 : 2; };
+    uint32_t size = (uint32_t)std::popcount(lo & 0x1FFu);
+    if (l.pos == 1) size += kCompSize[l.posFmt] * l.posCnt;
+    else if (l.pos) size += indexSize(l.pos);
+    if (l.nrm == 1) size += kCompSize[l.nrmFmt] * 3 * l.nrmCnt;
+    else if (l.nrm) size += indexSize(l.nrm) * (l.nrmCnt == 3 && l.nrmIndex3 ? 3 : 1);
+    for (int i = 0; i < 2; i++)
     {
-        uint32_t n = l.nrmCnt ? 9 : 3;
-        if (l.nrm == 1)
-            size += kCompSize[l.nrmFmt] * n;
-        else
-            size += (l.nrm == 2 ? 1 : 2) * ((l.nrmCnt && l.nrmIndex3) ? 3 : 1);
+        if (l.colFmt[i] > 5) continue;   // undefined colour formats take 0 bytes (Dolphin's GetSize)
+        if (l.col[i] == 1) size += kColorSize[l.colFmt[i]];
+        else if (l.col[i]) size += indexSize(l.col[i]);
     }
-    for (int i = 0; i < 2; i++) size += attrSize(l.col[i], kColorSize[l.colFmt[i]]);
-    for (int i = 0; i < 8; i++) size += attrSize(l.tex[i], kCompSize[l.texFmt[i]] * (l.texCnt[i] ? 2 : 1));
+    for (int i = 0; i < 8; i++)
+    {
+        if (l.tex[i] == 1) size += kCompSize[l.texFmt[i]] * l.texCnt[i];
+        else if (l.tex[i]) size += indexSize(l.tex[i]);
+    }
     l.size = size;
 }
 
