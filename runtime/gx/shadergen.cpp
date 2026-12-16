@@ -304,11 +304,14 @@ std::string GenerateVertexShader(const VSKey& k)
     for (uint32_t i = 0; i < k.numTexGens; i++) W(s, std::format("\t\to.tex{0} = LinePtTex(ex, {0}u, o.tex{0});\n", i));
     W(s, "\t}\n");
     W(s, "\to.clipPos = o.pos;\n");
-    // GX clips to -w <= z <= 0 (near: z + w >= 0, far: -z >= 0), before z is mapped to the depth
-    // range below (g_gxClipDistance)
-    if (g_gxClipDistance) W(s, "\to.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);\n");
     // GX depth: farZ + zRange * z/w (z/w in [-1, 0]); host depth = gx / 2^24
     W(s, "\to.pos.z = o.pos.z * (1.0 - 1e-7);\n");
+    // GX clips to -w <= z <= 0 (near: z + w >= 0, far: -z >= 0), before z is mapped to the depth
+    // range below (g_gxClipDistance). Tested on z after the (1 - 1e-7) scale above, as Dolphin
+    // does (VideoCommon/VertexShaderGen.cpp, 44f6a70: clipDepth, its Sonic Adventure/Unleashed
+    // fix). Sonic games draw right on the near plane (z = -w); with the unscaled z, float rounding
+    // puts that a hair outside and it is clipped (Black Knight rendered every frame black).
+    if (g_gxClipDistance) W(s, "\to.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);\n");
     W(s, "\to.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;\n");
     W(s, "\to.pos.xy *= depthp.zw;\n");
     W(s, "\to.pos.xy += pixelOffset.xy * o.pos.w;\n");

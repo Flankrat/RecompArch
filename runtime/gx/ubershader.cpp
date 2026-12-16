@@ -331,10 +331,13 @@ VSOut main(VSIn v)
         o.tex6 = LinePtTex(ex, 6u, o.tex6); o.tex7 = LinePtTex(ex, 7u, o.tex7);
     }
     o.clipPos = o.pos;
-#if CLIP_DISTANCE
-    o.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);   // GX keeps -w <= z <= 0 (shadergen.cpp)
-#endif
     o.pos.z = o.pos.z * (1.0 - 1e-7);
+#if CLIP_DISTANCE
+    // GX keeps -w <= z <= 0, tested after the scale above as Dolphin does (VideoCommon/
+    // UberShaderVertex.cpp, 44f6a70: clipDepth); unscaled, Sonic's near-plane geometry is clipped
+    // (shadergen.cpp)
+    o.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);
+#endif
     o.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;
     o.pos.xy *= depthp.zw;
     o.pos.xy += pixelOffset.xy * o.pos.w;
