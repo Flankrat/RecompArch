@@ -2,6 +2,8 @@
 // GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
 // GX_ComputeLayout follows Dolphin's VertexLoaderBase::GetVertexSize and the vertex loaders'
 // GetSize tables (Copyright 2008-2014 Dolphin Emulator Project, GPL-2.0-or-later; commit 44f6a70).
+// RunCommands is ported from Dolphin's OpcodeDecoding.h / .cpp (Copyright 2008 Dolphin Emulator
+// Project, GPL-2.0-or-later; commit 44f6a70): see the note above it for what was changed.
 #include "gx_state.h"
 #include "gx_stats.h"
 #include "fifo_record.h"
@@ -16,9 +18,12 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <concepts>
 #include <deque>
+#include <format>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -917,174 +922,441 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
     RunCommands(p, size, true);
 }
 
-// Returns number of bytes consumed (only complete commands are consumed).
+// ------------------------------------------------------------------ command decoding (RunCommands)
+// Copyright 2008 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Ported from Dolphin, commit 44f6a70: Source/Core/VideoCommon/OpcodeDecoding.h (Opcode,
+// Primitive, the Callback interface, detail::RunCommand, RunCommand, Run) and
+// OpcodeDecoding.cpp (RunCallback). Changes for RecompArch:
+// - one callback, FifoCallback, that calls this file's LoadCPReg / LoadXF / LoadIndexedXF /
+//   LoadBP / CallDisplayList and Render_Draw; no preprocess pass, no cycle counts, no
+//   asserts, no OPCODE_CALLBACK macros. Statistics are counted in those handlers; FIFO
+//   recording is done where the bytes enter the stream (ToStream), so OnCommand does nothing.
+// - OnIndexedLoad takes the CP array (12-15) and the raw command word (LoadIndexedXF decodes
+//   it); OnBP's value is handed on as one BP word.
+// - unknown opcodes: 0x01-0x07, 0x3F, 0x44, 0x48 take one byte; any other ends the burst (all
+//   bytes given are consumed). A display list's address also has its top three bits cleared.
+// - GetVertexSize uses GX_ComputeLayout, cached per VAT slot; a draw of 0 vertices calls nothing.
+// - OnPrimitiveIncomplete hook, and diagnostics for hang reports (s_lastDraw, logs).
+namespace OpcodeDecoder
+{
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+
+static inline u32 BE24(const u8* p) { return ((u32)p[0] << 16) | ((u32)p[1] << 8) | p[2]; }
+
+enum class Opcode
+{
+  GX_NOP = 0x00,
+
+  GX_LOAD_BP_REG = 0x61,
+  GX_LOAD_CP_REG = 0x08,
+  GX_LOAD_XF_REG = 0x10,
+  GX_LOAD_INDX_A = 0x20,
+  GX_LOAD_INDX_B = 0x28,
+  GX_LOAD_INDX_C = 0x30,
+  GX_LOAD_INDX_D = 0x38,
+
+  GX_CMD_CALL_DL = 0x40,
+  GX_CMD_UNKNOWN_METRICS = 0x44,
+  GX_CMD_INVL_VC = 0x48,
+
+  GX_PRIMITIVE_START = 0x80,
+  GX_PRIMITIVE_END = 0xbf,
+};
+
+constexpr u8 GX_PRIMITIVE_MASK = 0x78;
+constexpr u32 GX_PRIMITIVE_SHIFT = 3;
+constexpr u8 GX_VAT_MASK = 0x07;
+
+// These values are the values extracted using GX_PRIMITIVE_MASK
+// and GX_PRIMITIVE_SHIFT.
+// GX_DRAW_QUADS_2 behaves the same way as GX_DRAW_QUADS.
+enum class Primitive : u8
+{
+  GX_DRAW_QUADS = 0x0,           // 0x80
+  GX_DRAW_QUADS_2 = 0x1,         // 0x88
+  GX_DRAW_TRIANGLES = 0x2,       // 0x90
+  GX_DRAW_TRIANGLE_STRIP = 0x3,  // 0x98
+  GX_DRAW_TRIANGLE_FAN = 0x4,    // 0xA0
+  GX_DRAW_LINES = 0x5,           // 0xA8
+  GX_DRAW_LINE_STRIP = 0x6,      // 0xB0
+  GX_DRAW_POINTS = 0x7           // 0xB8
+};
+
+// RecompArch: unknown bytes that take one byte and decoding goes on (the rest end the burst)
+static constexpr bool IsOneByteUnknown(u8 opcode)
+{
+  return (opcode >= 0x01 && opcode <= 0x07) || opcode == 0x3F ||
+         opcode == static_cast<u8>(Opcode::GX_CMD_UNKNOWN_METRICS) ||
+         opcode == static_cast<u8>(Opcode::GX_CMD_INVL_VC);
+}
+
+// Interface for the Run and RunCommand functions below.
+class Callback
+{
+public:
+  virtual ~Callback() = default;
+
+  // Called on any XF command.
+  virtual void OnXF(u16 address, u8 count, const u8* data) = 0;
+  // Called on any CP command.
+  virtual void OnCP(u8 command, u32 value) = 0;
+  // Called on any BP command.
+  virtual void OnBP(u8 command, u32 value) = 0;
+  // Called on any indexed XF load command (array 12-15, the command's word).
+  virtual void OnIndexedLoad(int array, u32 value) = 0;
+  // Called on any primitive command.
+  virtual void OnPrimitiveCommand(OpcodeDecoder::Primitive primitive, u8 vat, u32 vertex_size,
+                                  u16 num_vertices, const u8* vertex_data) = 0;
+  // RecompArch: a primitive command whose vertices are not all there yet (data[0] is opcode).
+  virtual void OnPrimitiveIncomplete(const u8* data, u8 vat, u32 vertex_size, u16 num_vertices) = 0;
+  // Called on a display list.
+  virtual void OnDisplayList(u32 address, u32 size) = 0;
+  // Called on any NOP commands (which are all merged into a single call).
+  virtual void OnNop(u32 count) = 0;
+  // Called on an unknown opcode, or an opcode that is known but not implemented.
+  // data[0] is opcode.
+  virtual void OnUnknown(u8 opcode, const u8* data) = 0;
+
+  // Called on ANY command.  The first byte of data is the opcode.  Size will be at least 1.
+  // This function is called after one of the above functions is called.
+  virtual void OnCommand(const u8* data, u32 size) = 0;
+
+  // Size of one vertex in the command stream for this VAT slot.
+  virtual u32 GetVertexSize(u8 vat) = 0;
+};
+
+namespace detail
+{
+// Main logic; split so that the main RunCommand can call OnCommand with the returned size.
+static inline u32 RunCommand(const u8* data, u32 available,
+                             std::derived_from<Callback> auto& callback)
+{
+  if (available < 1)
+    return 0;
+
+  const Opcode cmd = static_cast<Opcode>(data[0]);
+
+  switch (cmd)
+  {
+  case Opcode::GX_NOP:
+  {
+    u32 count = 1;
+    while (count < available && static_cast<Opcode>(data[count]) == Opcode::GX_NOP)
+      count++;
+    callback.OnNop(count);
+    return count;
+  }
+
+  case Opcode::GX_LOAD_CP_REG:
+  {
+    if (available < 6)
+      return 0;
+
+    const u8 cmd2 = data[1];
+    const u32 value = BE32(&data[2]);
+
+    callback.OnCP(cmd2, value);
+
+    return 6;
+  }
+
+  case Opcode::GX_LOAD_XF_REG:
+  {
+    if (available < 5)
+      return 0;
+
+    const u32 cmd2 = BE32(&data[1]);
+    const u16 base_address = cmd2 & 0xffff;
+
+    const u16 stream_size_temp = cmd2 >> 16;
+    const u8 stream_size = (stream_size_temp & 0xf) + 1;
+
+    if (available < u32(5 + stream_size * 4))
+      return 0;
+
+    callback.OnXF(base_address, stream_size, &data[5]);
+
+    return 5 + stream_size * 4;
+  }
+
+  case Opcode::GX_LOAD_INDX_A:  // Used for position matrices
+  case Opcode::GX_LOAD_INDX_B:  // Used for normal matrices
+  case Opcode::GX_LOAD_INDX_C:  // Used for postmatrices
+  case Opcode::GX_LOAD_INDX_D:  // Used for lights
+  {
+    if (available < 5)
+      return 0;
+
+    const u32 value = BE32(&data[1]);
+
+    // Map the command byte to its ref array.
+    // GX_LOAD_INDX_A (32 = 8*4) . CPArray::XF_A (4+8 = 12)
+    // GX_LOAD_INDX_B (40 = 8*5) . CPArray::XF_B (5+8 = 13)
+    // GX_LOAD_INDX_C (48 = 8*6) . CPArray::XF_C (6+8 = 14)
+    // GX_LOAD_INDX_D (56 = 8*7) . CPArray::XF_D (7+8 = 15)
+    const int ref_array = (static_cast<u8>(cmd) / 8) + 8;
+
+    callback.OnIndexedLoad(ref_array, value);
+    return 5;
+  }
+
+  case Opcode::GX_CMD_CALL_DL:
+  {
+    if (available < 9)
+      return 0;
+
+    const u32 address = BE32(&data[1]);
+    const u32 size = BE32(&data[5]);
+
+    // Force 32-byte alignment for both the address and the size.
+    // (RecompArch: the address's top three bits are dropped too: a physical address)
+    callback.OnDisplayList(address & 0x1FFFFFE0, size & ~31u);
+    return 9;
+  }
+
+  case Opcode::GX_LOAD_BP_REG:
+  {
+    if (available < 5)
+      return 0;
+
+    const u8 cmd2 = data[1];
+    const u32 value = BE24(&data[2]);
+
+    callback.OnBP(cmd2, value);
+
+    return 5;
+  }
+
+  default:
+    if (cmd >= Opcode::GX_PRIMITIVE_START && cmd <= Opcode::GX_PRIMITIVE_END)
+    {
+      if (available < 3)
+        return 0;
+
+      const u8 cmdbyte = static_cast<u8>(cmd);
+      const OpcodeDecoder::Primitive primitive = static_cast<OpcodeDecoder::Primitive>(
+          (cmdbyte & OpcodeDecoder::GX_PRIMITIVE_MASK) >> OpcodeDecoder::GX_PRIMITIVE_SHIFT);
+      const u8 vat = cmdbyte & OpcodeDecoder::GX_VAT_MASK;
+
+      const u32 vertex_size = callback.GetVertexSize(vat);
+      const u16 num_vertices = BE16(&data[1]);
+
+      if (available < 3 + num_vertices * vertex_size)
+      {
+        callback.OnPrimitiveIncomplete(data, vat, vertex_size, num_vertices);
+        return 0;
+      }
+
+      callback.OnPrimitiveCommand(primitive, vat, vertex_size, num_vertices, &data[3]);
+
+      return 3 + num_vertices * vertex_size;
+    }
+  }
+
+  callback.OnUnknown(static_cast<u8>(cmd), data);
+  // RecompArch: a byte that is no command at all means the stream is out of step; what
+  // follows can't be decoded, so the rest of what was given is dropped
+  return IsOneByteUnknown(static_cast<u8>(cmd)) ? 1 : available;
+}
+}  // namespace detail
+
+static inline u32 RunCommand(const u8* data, u32 available,
+                             std::derived_from<Callback> auto& callback)
+{
+  const u32 size = detail::RunCommand(data, available, callback);
+  if (size > 0)
+  {
+    callback.OnCommand(data, size);
+  }
+  return size;
+}
+
+static inline u32 Run(const u8* data, u32 available, std::derived_from<Callback> auto& callback)
+{
+  u32 size = 0;
+  while (size < available)
+  {
+    const u32 command_size = RunCommand(&data[size], available - size, callback);
+    if (command_size == 0)
+      break;
+    size += command_size;
+  }
+  return size;
+}
+
+// ---- RecompArch's side: the vertex layout cache, the log limits and the callback
+
+// The layout of each VAT slot and the registers it came from (vertex descriptor, the slot's
+// three VAT words): computed again only when one of them differs
+struct CachedLayout
+{
+  bool valid = false;
+  u32 vcdLo = 0, vcdHi = 0, vatA = 0, vatB = 0, vatC = 0;
+  VertexLayout layout{};
+};
+static CachedLayout s_layouts[8];
+
+static const VertexLayout& LayoutFor(u8 vat)
+{
+  CachedLayout& c = s_layouts[vat & 7];
+  const u32 lo = g_gx.cp[CP_VCD_LO], hi = g_gx.cp[CP_VCD_HI];
+  const u32 a = g_gx.cp[CP_VAT_A + vat], b = g_gx.cp[CP_VAT_B + vat], cc = g_gx.cp[CP_VAT_C + vat];
+  if (!c.valid || c.vcdLo != lo || c.vcdHi != hi || c.vatA != a || c.vatB != b || c.vatC != cc)
+  {
+    GX_ComputeLayout(vat, c.layout);
+    c.valid = true;
+    c.vcdLo = lo, c.vcdHi = hi, c.vatA = a, c.vatB = b, c.vatC = cc;
+  }
+  return c.layout;
+}
+
+// how many of each message have been logged
+static int s_unknownLogs = 0, s_strayLogs = 0, s_zeroSizeLogs = 0, s_bigDrawLogs = 0, s_nestedDLLogs = 0;
+constexpr int kUnknownLogMax = 20;
+
+static std::string HexBytes(const u8* p, size_t n)
+{
+  std::string s;
+  for (size_t i = 0; i < n; i++) s += std::format("{}{:02x}", i ? " " : "", p[i]);
+  return s;
+}
+
+static std::string LastDrawText()
+{
+  return std::format("last draw {:02x} x{} of {} bytes ending at {}", s_lastDraw.op, s_lastDraw.count,
+                     s_lastDraw.size, s_lastDraw.end);
+}
+
+static std::string VertexRegsText(u8 vat)
+{
+  return std::format("VCD {:08x} {:08x}, VAT{} {:08x} {:08x} {:08x}", g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], vat,
+                     g_gx.cp[CP_VAT_A + vat], g_gx.cp[CP_VAT_B + vat], g_gx.cp[CP_VAT_C + vat]);
+}
+
+class FifoCallback final : public Callback
+{
+public:
+  FifoCallback(const u8* start, u32 size, bool in_display_list)
+      : m_start(start), m_size(size), m_in_display_list(in_display_list)
+  {
+  }
+
+  void OnXF(u16 address, u8 count, const u8* data) override { LoadXF(address, count, data); }
+  void OnCP(u8 command, u32 value) override { LoadCPReg(command, value); }
+  void OnBP(u8 command, u32 value) override { LoadBP(((u32)command << 24) | value); }
+  void OnIndexedLoad(int array, u32 value) override { LoadIndexedXF(array, value); }
+
+  void OnPrimitiveCommand(OpcodeDecoder::Primitive primitive, u8 vat, u32 vertex_size, u16 num_vertices,
+                          const u8* vertex_data) override
+  {
+    const u8 op = (u8)(0x80 | ((u8)primitive << GX_PRIMITIVE_SHIFT) | vat);
+    s_lastDraw = { op, num_vertices, vertex_size, Position(vertex_data + num_vertices * vertex_size) };
+    if (num_vertices == 0)
+      return;
+    if (vertex_size == 0 && s_zeroSizeLogs < 5)
+    {
+      s_zeroSizeLogs++;
+      LOG_WARN("GX: draw {:02x} of {} vertices has a vertex size of 0 ({}; {})", op, num_vertices,
+               VertexRegsText(vat), m_in_display_list ? "in a display list" : "in the FIFO");
+    }
+    Render_Draw((int)primitive, vat, num_vertices, vertex_data, LayoutFor(vat));
+  }
+
+  void OnPrimitiveIncomplete(const u8* data, u8 vat, u32 vertex_size, u16 num_vertices) override
+  {
+    // a FIFO draw this big that is still waiting for its vertices is likely a misread command
+    // (the caller waits for more bytes as usual; this only says so for a hang report)
+    const size_t need = 3 + (size_t)num_vertices * vertex_size;
+    if (m_in_display_list || need <= 256 * 1024 || s_bigDrawLogs >= 5)
+      return;
+    s_bigDrawLogs++;
+    const size_t off = (size_t)(data - m_start), before = std::min<size_t>(off, 48);
+    LOG_ERROR("GX: draw {:02x} x{} needs {} bytes, {} here, at stream byte {}; before it: {}; {}; {}", data[0],
+              num_vertices, need, m_size - off, Position(data), HexBytes(data - before, before), LastDrawText(),
+              VertexRegsText(vat));
+  }
+
+  void OnDisplayList(u32 address, u32 size) override
+  {
+    if (m_in_display_list)
+    {
+      // the hardware doesn't call a display list from one: skipped
+      if (s_nestedDLLogs < 5)
+      {
+        s_nestedDLLogs++;
+        LOG_WARN("GX: display list {:08x} ({:x} bytes) called inside display list {:08x}: ignored", address,
+                 size, s_curDL);
+      }
+    }
+    else
+    {
+      CallDisplayList(address, size);
+    }
+  }
+
+  void OnNop(u32) override {}
+
+  void OnUnknown(u8 opcode, const u8* data) override
+  {
+    if (opcode == static_cast<u8>(Opcode::GX_CMD_UNKNOWN_METRICS) ||
+        opcode == static_cast<u8>(Opcode::GX_CMD_INVL_VC))
+      return;   // (metrics / vertex cache invalidate: nothing to do)
+    if (IsOneByteUnknown(opcode))
+    {
+      // stray bytes some games send (Datel discs, Mario Party 5, Prince of Persia): skipped
+      if (s_strayLogs < 5)
+      {
+        s_strayLogs++;
+        LOG_WARN("GX: stray byte {:02x} in the command stream: skipped", opcode);
+      }
+      return;
+    }
+    if (s_unknownLogs > kUnknownLogMax)
+      return;
+    if (s_unknownLogs++ == kUnknownLogMax)
+    {
+      LOG_ERROR("GX: further unknown opcodes are not logged (suppressed)");
+      return;
+    }
+    const size_t off = (size_t)(data - m_start), before = std::min<size_t>(off, 48);
+    const size_t at = std::min<size_t>(m_size - off, 24);
+    std::string where = m_in_display_list ?
+        std::format("offset {} of display list {:08x} ({:x} bytes)", off, s_curDL, s_curDLSize) :
+        std::format("stream byte {}", Position(data));
+    LOG_ERROR("GX: unknown opcode {:02x} at {}; the rest of the {} bytes dropped; before: {}; at: {}; {}", opcode,
+              where, m_size, HexBytes(data - before, before), HexBytes(data, at), LastDrawText());
+  }
+
+  // (FIFO recordings take the bytes in ToStream, display lists from RAM: nothing to do here)
+  void OnCommand(const u8*, u32) override {}
+
+  u32 GetVertexSize(u8 vat) override { return LayoutFor(vat).size; }
+
+private:
+  // where p is: an offset in the display list, or the FIFO stream's byte position (low 32 bits)
+  u32 Position(const u8* p) const
+  {
+    const u32 off = (u32)(p - m_start);
+    return m_in_display_list ? off : (u32)(s_runBase + off);
+  }
+
+  const u8* m_start;
+  u32 m_size;
+  bool m_in_display_list;
+};
+}  // namespace OpcodeDecoder
+
+// Decodes the commands in p[0..n) and returns how many bytes were used: whole commands only;
+// a command whose bytes are not all here yet is left for the next call with more
 static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
 {
-    size_t pos = 0;
-    VertexLayout layout;
-    while (pos < n)
-    {
-        const uint8_t* c = p + pos;
-        size_t left = n - pos;
-        uint8_t op = c[0];
-        size_t need;
-        switch (op)
-        {
-        case 0x00:   // NOP
-            pos += 1;
-            continue;
-        case 0x08:
-            need = 6;
-            if (left < need) return pos;
-            LoadCPReg(c[1], BE32(c + 2));
-            pos += need;
-            continue;
-        case 0x10:
-        {
-            if (left < 5) return pos;
-            uint32_t w = BE32(c + 1);
-            uint32_t count = ((w >> 16) & 0xF) + 1;
-            need = 5 + 4 * (size_t)count;
-            if (left < need) return pos;
-            LoadXF(w & 0xFFFF, count, c + 5);
-            pos += need;
-            continue;
-        }
-        case 0x20: case 0x28: case 0x30: case 0x38:
-            need = 5;
-            if (left < need) return pos;
-            LoadIndexedXF(12 + ((op >> 3) & 3), BE32(c + 1));
-            pos += need;
-            continue;
-        case 0x40:
-            need = 9;
-            if (left < need) return pos;
-            if (inDisplayList)
-                LOG_WARN("GX: nested display list call ignored");
-            else
-                CallDisplayList(BE32(c + 1) & 0x1FFFFFE0, BE32(c + 5) & ~31u);   // both 32-byte aligned (as Dolphin)
-            pos += need;
-            continue;
-        case 0x44:   // unknown metrics
-            pos += 1;
-            continue;
-        case 0x48:   // invalidate vertex cache
-            pos += 1;
-            continue;
-        case 0x61:
-            need = 5;
-            if (left < need) return pos;
-            LoadBP(BE32(c + 1));
-            pos += need;
-            continue;
-        default:
-            // draws are 0x80-0xBF only (Dolphin's GX_PRIMITIVE_START/END); 0xC0-0xFF are
-            // unknown opcodes. Read as draws, a stray byte there took the next two as a
-            // vertex count and waited for that many vertices forever (Beyond Good & Evil)
-            if (op >= 0x80 && op <= 0xBF)
-            {
-                if (left < 3) return pos;
-                int vat = op & 7;
-                int prim = (op >> 3) & 7;
-                uint32_t count = BE16(c + 1);
-                {
-                    // layouts only change with VCD/VAT writes; cache per VAT slot
-                    struct Cached { uint32_t lo, hi, a, b, c; bool valid; VertexLayout l; };
-                    static Cached cache[8];
-                    Cached& ce = cache[vat];
-                    uint32_t lo = g_gx.cp[CP_VCD_LO], hi = g_gx.cp[CP_VCD_HI];
-                    uint32_t va = g_gx.cp[CP_VAT_A + vat], vb = g_gx.cp[CP_VAT_B + vat], vc = g_gx.cp[CP_VAT_C + vat];
-                    if (!ce.valid || ce.lo != lo || ce.hi != hi || ce.a != va || ce.b != vb || ce.c != vc)
-                    {
-                        GX_ComputeLayout(vat, ce.l);
-                        ce = { lo, hi, va, vb, vc, true, ce.l };
-                    }
-                    layout = ce.l;
-                }
-                need = 3 + (size_t)count * layout.size;
-                if (count && layout.size == 0)
-                {
-                    static int warned = 0;
-                    if (warned++ < 5)
-                        LOG_WARN("GX: draw op {:02x} count {} with empty vertex layout (VCD {:08x}/{:08x} VAT{} {:08x} {:08x} {:08x}) in {}", op, count,
-                                 g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], vat, g_gx.cp[CP_VAT_A + vat], g_gx.cp[CP_VAT_B + vat], g_gx.cp[CP_VAT_C + vat],
-                                 inDisplayList ? "DL" : "FIFO");
-                }
-                if (left < need)
-                {
-                    // a draw bigger than any FIFO a game makes (256 KiB+) is almost always a
-                    // stream out of step: the byte taken for its opcode was data. It waits for
-                    // bytes that never complete it, and every command after it (draw-done,
-                    // tokens) is swallowed. Logged with what came before, to find the cause
-                    if (need > 0x40000 && !inDisplayList)
-                    {
-                        static int logged = 0;
-                        if (logged < 5)
-                        {
-                            logged++;
-                            std::string before;
-                            for (size_t i = pos >= 48 ? pos - 48 : 0; i < pos; i++) before += std::format("{:02x} ", p[i]);
-                            LOG_ERROR("GX: draw {:02x} of {} vertices x {} bytes waits for {} bytes (the stream is likely out of "
-                                      "step); the 48 bytes before: {}", op, count, layout.size, need, before);
-                            int v = s_lastDraw.op & 7;
-                            LOG_ERROR("GX:   last draw {:02x} x{} of {} bytes ending at +{} (this one at +{}); now VCD {:08x}/{:08x} "
-                                      "VAT{} {:08x} {:08x} {:08x}; stream byte {}", s_lastDraw.op, s_lastDraw.count, s_lastDraw.size, s_lastDraw.end,
-                                      pos, g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], v, g_gx.cp[CP_VAT_A + v],
-                                      g_gx.cp[CP_VAT_B + v], g_gx.cp[CP_VAT_C + v], s_runBase + (int64_t)pos);
-                            std::string from;
-                            size_t s0 = s_lastDraw.end > 160 ? s_lastDraw.end - 160 : 0;
-                            for (size_t i = s0; i < pos && i < s0 + 200; i++) from += std::format("{:02x}{}", p[i], (i + 1) % 4 ? "" : " ");
-                            LOG_ERROR("GX:   bytes from 160 before the last draw's end: {}", from);
-                        }
-                    }
-                    return pos;
-                }
-                if (count)
-                    Render_Draw(prim, vat, count, c + 3, layout);
-                pos += need;
-                // the last draw, for the unknown-opcode error below (a wrong vertex size
-                // shows as an unknown opcode right after a draw)
-                s_lastDraw = { op, count, layout.size, (uint32_t)pos };
-                continue;
-            }
-            if (op <= 0x07 || op == 0x3F)
-            {
-                // opcodes hardware tests show do nothing (Dolphin's HandleUnknownOpcode): Datel's
-                // discs send 0x01, Mario Party 5's Wiggler capsule 0x01-0x03 (four vertices too
-                // many), Prince of Persia: Rival Swords 0x3F (the float 1.0 read as an opcode, if
-                // the HOME menu opens in its intro). One byte, then on, as Dolphin
-                static int noted = 0;
-                if (noted < 5) { noted++; LOG_WARN("GX: opcode {:02x} skipped (does nothing on the console)", op); }
-                pos += 1;
-                continue;
-            }
-            {
-                static int logged = 0;
-                if (logged < 20)
-                {
-                    logged++;
-                    std::string bytes;
-                    for (size_t i = 0; i < std::min<size_t>(left, 24); i++) bytes += std::format("{:02x} ", c[i]);
-                    LOG_ERROR("GX: unknown opcode {:02x} (in {} {:08x}/{} at +{}), dropping {} bytes: {}", op, inDisplayList ? "DL" : "FIFO",
-                              inDisplayList ? s_curDL : 0, inDisplayList ? s_curDLSize : 0, pos, left, bytes);
-                    std::string before;
-                    for (size_t i = pos >= 48 ? pos - 48 : 0; i < pos; i++) before += std::format("{:02x} ", p[i]);
-                    LOG_ERROR("GX:   the 48 bytes before: {}", before);
-                    int v = s_lastDraw.op & 7;
-                    LOG_ERROR("GX:   last draw {:02x} x{} of {} bytes ending at +{}; now VCD {:08x}/{:08x} VAT{} {:08x} {:08x} {:08x}",
-                              s_lastDraw.op, s_lastDraw.count, s_lastDraw.size, s_lastDraw.end, g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], v,
-                              g_gx.cp[CP_VAT_A + v], g_gx.cp[CP_VAT_B + v], g_gx.cp[CP_VAT_C + v]);
-                }
-                else if (logged == 20)
-                {
-                    logged++;
-                    LOG_ERROR("GX: further unknown-opcode errors suppressed");
-                }
-            }
-            return n;
-        }
-    }
-    return pos;
+    const uint32_t size = (uint32_t)std::min<size_t>(n, UINT32_MAX);
+    OpcodeDecoder::FifoCallback callback(p, size, inDisplayList);
+    return OpcodeDecoder::Run(p, size, callback);
 }
 
 static void ProcessFifo()
