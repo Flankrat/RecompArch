@@ -700,7 +700,8 @@ void InstallWorker(UpdateInfo info)
             if (!ec && size == want.size && FileSha256(target, hex) && hex == want.sha256) continue;
         }
         needed[path] = want;
-        bool append = IsKeyList(path) && fs::exists(target, ec);
+        // a key list is appended to only over a regular file (nothing, or a directory: put)
+        bool append = IsKeyList(path) && fs::is_regular_file(target, ec);
         plan.push_back((append ? "append\t" : "put\t") + path);
     }
     size_t removals = 0;
@@ -795,14 +796,15 @@ void InstallWorker(UpdateInfo info)
             if (!staged.count(path)) return fail(std::format("{} wasn't in the downloaded files", path));
     }
 
-    // the new list goes in last, so the program knows its files after the update
+    // the new list goes in last, so the program knows its files after the update (a failed write
+    // isn't fatal: it is only logged, and the plan still puts the list)
     Set(UpdateState::Preparing);
     fs::path listFile = WorkDir() / "files" / kOwnList;
     {
         std::ofstream f(listFile, std::ios::binary | std::ios::trunc);
         f.write(listText.data(), (std::streamsize)listText.size());
         f.close();
-        if (!f) return fail("cannot write " + U8(listFile));
+        if (!f) LOG_WARN("update: cannot write {}", U8(listFile));
     }
     plan.push_back(std::string("put\t") + kOwnList);
 

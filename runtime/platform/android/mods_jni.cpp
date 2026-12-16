@@ -505,7 +505,8 @@ NATIVE(jobjectArray, geckoList)(JNIEnv* env, jclass)
     for (const GeckoListCode& c : GeckoList_ParseIni(ReadFile(GeckoFile())))
     {
         std::string notes;
-        for (size_t i = 0; i < c.notes.size(); i++) notes += (i ? "\r" : "") + Clean(c.notes[i]);
+        // joined with \r, which goes in only once there is text (leading empty notes add nothing)
+        for (const std::string& note : c.notes) notes += (notes.empty() ? "" : "\r") + Clean(note);
         rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}", Clean(c.name), Clean(c.creator), c.enabled ? 1 : 0, notes,
                                    c.NeedsValues() ? 1 : 0, c.HasAssembly() ? 1 : 0));
     }
