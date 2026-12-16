@@ -85,8 +85,12 @@ def print_recipe_entry(region, rso, mem, load_base, img):
     nsec, secoff = struct.unpack_from('>II', rso, 8)
     bss_index = next(i for i in range(nsec) if struct.unpack_from('>II', rso, secoff + 8 * i)[0] == 0
                      and struct.unpack_from('>II', rso, secoff + 8 * i)[1])
-    int_off, int_size, ext_off, ext_size = struct.unpack_from('>IIII', rso, 0x30)
-    rels = [struct.unpack_from('>III', rso, int_off + 12 * k) for k in range(int_size // 12)]
+    # relocation table header (the external table's two words are not used here)
+    int_off, int_size = struct.unpack_from('>II', rso, 0x30)
+    ext_off, ext_size = struct.unpack_from('>II', rso, 0x38)
+    rels = []
+    for pos in range(int_off, int_off + int_size - int_size % 12, 12):
+        rels.append(struct.unpack_from('>III', rso, pos))
     # the .bss: a lis/addi (HA/LO) pair pointing into it, read back from memory
     bss = None
     for (at, info, add), (at2, info2, add2) in zip(rels, rels[1:]):
