@@ -17,7 +17,7 @@ $fail = @()
 $errors = $log | Where-Object { $_ -like "[[]E]*" }
 if ($errors) { $fail += "$($errors.Count) error lines, first: $($errors[0])" }
 
-foreach ($m in @("XAudio2 initialised", "WPAD: controller 0 connected", "HOME menu module")) {
+foreach ($m in @("XAudio2 output is up", "WPAD: controller 0 connected", "HOME menu module")) {
     if (-not ($log | Where-Object { $_ -like "*$m*" })) { $fail += "missing log line: $m" }
 }
 

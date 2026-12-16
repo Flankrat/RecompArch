@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Launcher window and installer dialogs on Windows (Win32, COM dialogs and
-// ImGui's Win32 backend).
-#include "../ui.h"
+// Windows side of the user interface: the launcher window and the installer's dialogs. They
+// are drawn with ImGui on its Win32 backend inside a plain Win32 window; picking a file and
+// showing install progress use the shell's own COM dialogs (IFileOpenDialog, IProgressDialog).
 #include "app_info.h"
 #include "../../cpu/game_dll.h"
 #include "../../install/install.h"
@@ -9,81 +9,104 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <string>
+
+#include <windows.h>
+#include <shellapi.h>   // ShellExecuteW
+#include <shlobj.h>     // IProgressDialog
+#include <shobjidl.h>   // IFileOpenDialog
+
 #include <imgui.h>
 #include <imgui_impl_win32.h>
 
-#include <mutex>
-#include <vector>
-#include <windows.h>
-#include <shellapi.h>
-#include <shlobj.h>
-#include <shobjidl.h>
+#include "../ui.h"
 
+// ImGui's Win32 message handler; its header leaves the declaration to the user (it would pull
+// in windows.h for everyone otherwise)
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
+// input.cpp: hands the first non-XInput (SDL) pad to ImGui, once per ImGui frame
+void Pad_FeedImGui();
+
+// UTF-8 text as UTF-16 for the Windows calls
 static std::wstring Widen(const std::string& s)
 {
-    std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size());
+    if (s.empty()) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);   // (length first)
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
     return w;
 }
 
 // ---------------------------------------------------------------- ImGui platform backend
-void UiBackend_Init(void* window) { ImGui_ImplWin32_Init((HWND)window); }
-void Pad_FeedImGui();   // input.cpp: PlayStation and other non-XInput controllers
+void UiBackend_Init(void* window) { ImGui_ImplWin32_Init(window); }
+
 void UiBackend_NewFrame()
 {
     ImGui_ImplWin32_NewFrame();
-    Pad_FeedImGui();
+    Pad_FeedImGui();   // (after the backend: it only reads XInput pad 0)
 }
+
 void UiBackend_Shutdown() { ImGui_ImplWin32_Shutdown(); }
 
-// ---------------------------------------------------------------- launcher window
+// ---------------------------------------------------------------- the start-up (launcher) window
 namespace
 {
-HWND s_launcher = nullptr;
-HRESULT s_co = E_FAIL;
-bool s_quit = false;
-UINT s_resizeW = 0, s_resizeH = 0;
-const std::wstring kLauncherClassName = std::wstring(AppInfo::kNameW) + L"Launcher";
-const wchar_t* const kLauncherClass = kLauncherClassName.c_str();
+HWND s_launcher = nullptr;                // the launcher's window (null when there is none)
+HRESULT s_comInit = E_FAIL;               // what CoInitializeEx said in UiWindow_Create
+bool s_quit = false;   // the user closed the launcher window
+uint32_t s_resizeW = 0, s_resizeH = 0;    // new client size not yet handed to UiWindow_Pump
+const std::wstring s_launcherClass = std::wstring(AppInfo::kNameW) + L"Launcher";   // window class name
 
+// The launcher window's messages. ImGui sees each one first; resizing and closing are only
+// noted here and acted on by the hub's loop (UiWindow_Pump).
 LRESULT CALLBACK LauncherProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return TRUE;
+    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return TRUE;   // (ImGui used it)
     switch (msg)
     {
     case WM_SIZE:
-        if (wp != SIZE_MINIMIZED) { s_resizeW = LOWORD(lp); s_resizeH = HIWORD(lp); }
-        return 0;
+        if (wp != SIZE_MINIMIZED)   // (a minimised window keeps its last real size)
+        {
+            s_resizeW = LOWORD(lp);
+            s_resizeH = HIWORD(lp);
+            return 0;
+        }
+        break;
     case WM_CLOSE:
-        s_quit = true;
+        s_quit = true;   // (the window stays; UiWindow_Destroy removes it)
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
-}   // namespace
+}
 
-void* UiWindow_Create(const char* title, int w, int h)
+void* UiWindow_Create(const char* title, int width, int height)
 {
-    s_co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);   // the file dialog
+    // COM for the file dialogs, on this (the hub's) thread
+    s_comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
     wc.lpfnWndProc = LauncherProc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    // RecompArch's own icon (resource 1, data/icons/recomparch.rc): the launcher is the
-    // program's, whichever games it holds; the stock one if the program has none
-    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
-    if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
-    wc.lpszClassName = kLauncherClass;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));   // (32512: the standard arrow)
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));               // the program's icon (resource 1)
+    if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));   // (else the stock application icon)
+    wc.lpszClassName = s_launcherClass.c_str();
     RegisterClassW(&wc);
-    RECT wa;
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
-    w = std::min(w, (int)(wa.right - wa.left) * 9 / 10);
-    h = std::min(h, (int)(wa.bottom - wa.top) * 9 / 10);
-    // (WS_CLIPCHILDREN: the game's window, when it renders in this one, isn't drawn over)
-    s_launcher = CreateWindowW(wc.lpszClassName, Widen(title).c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, wa.left + (wa.right - wa.left - w) / 2,
-                               wa.top + (wa.bottom - wa.top - h) / 2, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+    // no bigger than 90 % of the desktop's work area (without the taskbar), centred in it
+    RECT work{};
+    if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0))
+    {
+        width = std::min(width, (int)((work.right - work.left) * 9 / 10));
+        height = std::min(height, (int)((work.bottom - work.top) * 9 / 10));
+    }
+    int x = work.left + std::max(0, (int)(work.right - work.left) - width) / 2;
+    int y = work.top + std::max(0, (int)(work.bottom - work.top) - height) / 2;
+    // (WS_CLIPCHILDREN: a game may draw in a child window of this one)
+    s_launcher = CreateWindowW(s_launcherClass.c_str(), Widen(title).c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y,
+                               width, height, nullptr, nullptr, inst, nullptr);
     s_quit = false;
     s_resizeW = s_resizeH = 0;
     return s_launcher;
@@ -102,13 +125,15 @@ std::atomic<uint64_t> g_uiPumpMs{ 0 };
 
 bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
 {
-    g_uiPumpMs = GetTickCount64();
-    MSG msg;
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+    g_uiPumpMs = GetTickCount64();   // (the hang watch sees that the hub still looks)
+    // handle everything that is waiting
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
     {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
     }
+    // hand out a size change once
     resizeW = s_resizeW;
     resizeH = s_resizeH;
     s_resizeW = s_resizeH = 0;
@@ -117,13 +142,13 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
 
 void UiWindow_KeepResponding()
 {
-    // (LauncherProc only stores a resize or a close for UiWindow_Pump to take)
     g_uiPumpMs = GetTickCount64();
-    MSG msg;
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+    // take the waiting messages; a resize or close stays noted for the next UiWindow_Pump
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
     {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
     }
 }
 
@@ -143,11 +168,12 @@ void UiWindow_SetFullscreen(bool on)
         MONITORINFO mi{ sizeof(mi) };
         GetMonitorInfoW(MonitorFromWindow(s_launcher, MONITOR_DEFAULTTONEAREST), &mi);
         SetWindowLongW(s_launcher, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
-        SetWindowPos(s_launcher, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED);
+        const RECT& m = mi.rcMonitor;   // (the whole monitor, taskbar included)
+        SetWindowPos(s_launcher, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
     }
     else
     {
+        // framed again, where and how big it was before
         SetWindowLongW(s_launcher, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
         SetWindowPlacement(s_launcher, &s_savedPlacement);
         SetWindowPos(s_launcher, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -165,64 +191,82 @@ void UiWindow_SetOnTop(bool on)
 
 void UiWindow_Destroy()
 {
-    DestroyWindow(s_launcher);
-    UnregisterClassW(kLauncherClass, GetModuleHandleW(nullptr));
+    if (s_launcher) DestroyWindow(s_launcher);
+    UnregisterClassW(s_launcherClass.c_str(), GetModuleHandleW(nullptr));
     s_launcher = nullptr;
-    if (SUCCEEDED(s_co)) CoUninitialize();
-    s_co = E_FAIL;
+    // undo UiWindow_Create's CoInitializeEx, if it worked
+    if (SUCCEEDED(s_comInit)) CoUninitialize();
+    s_comInit = E_FAIL;
 }
 
 // ---------------------------------------------------------------- the desktop
-void Shell_OpenUrl(const std::string& url) { ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+// (the shell's "open" verb: the default browser for a web address, Explorer for a folder)
+void Shell_OpenUrl(const std::string& url)
+{
+    ShellExecuteW(nullptr, L"open", Widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
 
 void Shell_OpenFolder(const std::filesystem::path& dir)
 {
     ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
-// ---------------------------------------------------------------- installer dialogs
-// COM for the shell dialogs, also when no launcher window has initialised it
+// ---------------------------------------------------------------- open-file and folder pickers (game setup)
+namespace
+{
+// COM set up for as long as this object lives (the dialogs also run with no launcher window,
+// which is what normally sets COM up); undone only if this call did it
 struct ComScope
 {
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    ~ComScope() { if (SUCCEEDED(hr)) CoUninitialize(); }
+    HRESULT result;
+    ComScope() : result(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+    ~ComScope()
+    {
+        if (SUCCEEDED(result)) CoUninitialize();
+    }
+    ComScope(const ComScope&) = delete;
+    ComScope& operator=(const ComScope&) = delete;
 };
+}   // namespace
 
 namespace
 {
-// The shell's file-open dialog with these file types (the first is selected) and title
-// (folder: pick a folder instead of a file; no filters then)
-bool PickFile(std::filesystem::path& out, const COMDLG_FILTERSPEC* filters, UINT filterCount, const std::wstring& title,
+// The shell's open dialog: a file (with these filters, the first one selected) or, with
+// `folder`, a folder. True when the user picked one (its path is in `out`).
+bool PickFile(std::filesystem::path& out, const COMDLG_FILTERSPEC* filters, UINT count, const std::wstring& title,
               bool folder = false)
 {
-    ComScope com;
-    IFileOpenDialog* dlg = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
-        return false;
+    ComScope com;   // (declared first, so it outlives the dialog below)
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return false;
     if (folder)
     {
-        FILEOPENDIALOGOPTIONS opts = 0;
-        dlg->GetOptions(&opts);
-        dlg->SetOptions(opts | FOS_PICKFOLDERS);
+        FILEOPENDIALOGOPTIONS options = 0;
+        dialog->GetOptions(&options);
+        dialog->SetOptions(options | FOS_PICKFOLDERS);
     }
     else
-        dlg->SetFileTypes(filterCount, filters);
-    dlg->SetTitle(title.c_str());
-    bool ok = false;
-    IShellItem* item = nullptr;
-    if (SUCCEEDED(dlg->Show(nullptr)) && SUCCEEDED(dlg->GetResult(&item)))
     {
-        PWSTR path = nullptr;
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+        dialog->SetFileTypes(count, filters);
+        dialog->SetFileTypeIndex(1);   // (1-based: the first filter)
+    }
+    dialog->SetTitle(title.c_str());
+    bool picked = false;
+    IShellItem* item = nullptr;
+    // Show fails when the user cancels
+    if (SUCCEEDED(dialog->Show(nullptr)) && SUCCEEDED(dialog->GetResult(&item)))
+    {
+        PWSTR chosen = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &chosen)))
         {
-            out = path;
-            ok = true;
-            CoTaskMemFree(path);
+            out = chosen;
+            CoTaskMemFree(chosen);
+            picked = true;
         }
         item->Release();
     }
-    dlg->Release();
-    return ok;
+    dialog->Release();
+    return picked;
 }
 }   // namespace
 
@@ -274,40 +318,46 @@ bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title,
     return PickFile(out, infinity ? inf : sky, 2, Widen(title));
 }
 
-struct ProgressImpl
+// ---------------------------------------------------------------- progress dialog
+// What ProgressDialog::impl points to: COM for the dialog's lifetime, and the dialog (null when
+// it could not be made; Update then just reports "not cancelled")
+struct ProgressDialogImpl
 {
     ComScope com;
-    IProgressDialog* dlg = nullptr;
+    IProgressDialog* dialog = nullptr;
 };
 
-ProgressDialog::ProgressDialog(const std::string& title, const std::string& line1, const std::string& line2) : impl(new ProgressImpl())
+ProgressDialog::ProgressDialog(const std::string& title, const std::string& line1, const std::string& line2)
 {
-    IProgressDialog*& dlg = ((ProgressImpl*)impl)->dlg;
-    CoCreateInstance(CLSID_ProgressDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg));
-    if (dlg)
+    auto* d = new ProgressDialogImpl;
+    impl = d;
+    if (FAILED(CoCreateInstance(CLSID_ProgressDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d->dialog))))
     {
-        dlg->SetTitle(Widen(title).c_str());
-        dlg->SetLine(1, Widen(line1).c_str(), FALSE, nullptr);
-        dlg->SetLine(2, Widen(line2).c_str(), TRUE, nullptr);
-        dlg->StartProgressDialog(nullptr, nullptr, PROGDLG_NORMAL | PROGDLG_AUTOTIME, nullptr);
+        d->dialog = nullptr;
+        return;
     }
+    d->dialog->SetTitle(Widen(title).c_str());
+    d->dialog->SetLine(1, Widen(line1).c_str(), FALSE, nullptr);
+    d->dialog->SetLine(2, Widen(line2).c_str(), TRUE, nullptr);   // (TRUE: a long path is shortened with "...")
+    // (AUTOTIME: the dialog works out the time left by itself)
+    d->dialog->StartProgressDialog(nullptr, nullptr, PROGDLG_NORMAL | PROGDLG_AUTOTIME, nullptr);
 }
 
 ProgressDialog::~ProgressDialog()
 {
-    ProgressImpl* p = (ProgressImpl*)impl;
-    if (p->dlg)
+    auto* d = static_cast<ProgressDialogImpl*>(impl);
+    if (d->dialog)
     {
-        p->dlg->StopProgressDialog();
-        p->dlg->Release();
+        d->dialog->StopProgressDialog();
+        d->dialog->Release();
     }
-    delete p;
+    delete d;
 }
 
 bool ProgressDialog::Update(uint64_t done, uint64_t total)
 {
-    IProgressDialog* dlg = ((ProgressImpl*)impl)->dlg;
-    if (!dlg) return false;
-    dlg->SetProgress64(done, total);
-    return dlg->HasUserCancelled();
+    auto* d = static_cast<ProgressDialogImpl*>(impl);
+    if (!d->dialog) return false;
+    d->dialog->SetProgress64(done, total);
+    return d->dialog->HasUserCancelled() != FALSE;
 }

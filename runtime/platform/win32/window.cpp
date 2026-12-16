@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The game window on Windows: its own thread runs the message loop.
+// The game's window on Windows, built on the bare Win32 API. Its messages are handled by a
+// thread of its own, so the window keeps answering even while the game thread is busy; other
+// threads ask it for changes by posting it our private WM_APP messages. Creating the Vulkan
+// surface and the WGL (OpenGL) context for this window is done here as well.
 #include "../window.h"
 #include "../embed.h"
 #include "app_info.h"
@@ -20,14 +23,16 @@
 #include <vulkan/vulkan.h>
 
 
-static HWND s_hwnd = nullptr;
-static std::atomic<bool> s_resized{ false };
-static bool s_fullscreen = false;   // window thread only
-static bool s_openGL = false;       // Window_UseOpenGL: a window OpenGL can draw into (CS_OWNDC)
-constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 fullscreen, 0 windowed
-constexpr UINT WM_APP_WINDOWSIZE = WM_APP + 2;   // wParam: width, lParam: height
-constexpr UINT WM_APP_DISPLAY = WM_APP + 3;      // Window_ApplyDisplay
-constexpr UINT WM_APP_STANDALONE = WM_APP + 4;   // Window_StandAlone
+static HWND s_hwnd = nullptr;                    // the game window (made by the window thread)
+static std::atomic<bool> s_resized{ false };   // set when the client area got a new size; Window_TakeResized reads and clears it
+static bool s_fullscreen = false;                // our own window covers its monitor (window thread only)
+extern std::atomic<bool> g_pauseRequested;       // cpu/cpu.cpp: the game should pause (Pause on focus loss)
+void Gamepad_StopRumble();                       // input/gamepad.h
+static bool s_openGL = false;   // GL renderer in use (Window_UseOpenGL, before the window exists): class gets CS_OWNDC
+constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 on, 0 off, 2 toggle
+constexpr UINT WM_APP_SIZE = WM_APP + 2;         // wParam: client width, lParam: client height
+constexpr UINT WM_APP_DISPLAY = WM_APP + 3;      // posted by Window_ApplyDisplay: apply display settings on the window thread
+constexpr UINT WM_APP_STANDALONE = WM_APP + 4;   // sent by Window_StandAlone (caller blocks until the window thread handles it)
 constexpr UINT_PTR kCursorTimer = 1;
 
 // Display > Mouse cursor (Config::mouseCursor), as Dolphin's "Show Mouse Cursor" (On Movement /
@@ -67,34 +72,37 @@ static void ApplyOnTop(HWND hwnd)
     else SetWindowPos(hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
-// borderless fullscreen on the window's monitor, or back to the saved window rect
+// SetFullscreen: when the window is our own, "on" drops the frame and stretches the window over
+// the monitor it sits on, and "off" puts the frame back at the size and place it had before.
+// When we run embedded in the hub, the hub owns the real window, so we only note the wanted
+// state in g_config.fullscreen and pass the request on to the hub.
+static RECT s_windowedRect{};   // where the framed window was before going fullscreen
 static void SetFullscreen(HWND hwnd, bool on)
 {
-    static RECT saved;
     if (Embed_Active())
     {
-        // inside the hub: the hub's whole window goes fullscreen with the game in it (the hub
-        // keeps g_config.fullscreen in step: hub_link.cpp "fullscreen-is")
         g_config.fullscreen = on;
         Platform_ParentSend(on ? "@@hub fullscreen 1" : "@@hub fullscreen 0");
         return;
     }
-    if (on == s_fullscreen) return;
+    if (on == s_fullscreen) return;   // (nothing to change)
     s_fullscreen = on;
     if (on)
     {
-        GetWindowRect(hwnd, &saved);
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        // remember the framed position, then cover the whole monitor the window is mostly on
+        GetWindowRect(hwnd, &s_windowedRect);
         MONITORINFO mi{ sizeof(mi) };
-        GetMonitorInfoW(mon, &mi);
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+        const RECT& m = mi.rcMonitor;
         SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
-        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
     }
     else
     {
+        // frame back on, at the remembered place and size, and brought to the top of the Z order
+        const RECT& r = s_windowedRect;
         SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-        SetWindowPos(hwnd, nullptr, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top, SWP_FRAMECHANGED);
+        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
     }
 }
 
@@ -107,32 +115,33 @@ static void ToggleFullscreen(HWND hwnd)
     if (!Embed_Active()) g_config.fullscreen = s_fullscreen;
 }
 
-static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+// The game window's messages (on the window thread)
+static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
     {
     case WM_CLOSE:
-        // Closing the window quits. Saves are written to the host NAND as the game
-        // issues them, so there is nothing to flush; terminate directly rather than
-        // running DLL teardown while guest/GX/audio threads are mid-operation.
-        LOG_INFO("window closed, exiting");
-        { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
+        // Closing the window ends the process right away. A normal exit would unload DLLs while
+        // other threads are still running, which can hang or crash; the game's saves are
+        // already written to disk at this point, so nothing is lost.
+        LOG_INFO("Game window closed by the user, exiting");
+        Gamepad_StopRumble();
         TerminateProcess(GetCurrentProcess(), 0);
         return 0;
     case WM_SIZE:
-        s_resized = true;
+        s_resized = true;   // (the renderer resizes its swap chain on its next frame)
         return 0;
     case WM_ACTIVATEAPP:
+    {
         // (inside the hub the hidden window is never active: its focus flag decides, WM_TIMER)
         if (g_config.pauseOnFocusLoss && !Embed_Active())
-        {
-            extern std::atomic<bool> g_pauseRequested;
-            g_pauseRequested = (wp == FALSE);
-        }
-        break;
+            g_pauseRequested = wp == FALSE;   // (wParam FALSE: another program became active)
+        break;   // (the default procedure still sees it)
+    }
     case WM_SETCURSOR:
-        // over the picture: the arrow or none (Display > Mouse cursor; the game draws its own
-        // Wii Remote pointer). Windows asks this on every mouse move over the window.
+        // Windows sends this each time the mouse moves inside the window. Over the picture we
+        // show either the arrow or no cursor at all, as Display > Mouse cursor says, because
+        // the game draws a pointer of its own (the Wii Remote's).
         if (LOWORD(lp) == HTCLIENT)
         {
             POINT pt;
@@ -144,9 +153,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 s_lastMove = GetTickCount64();
             }
             ShowCursorNow(CursorWanted());
-            return TRUE;
+            return TRUE;   // (we set the cursor ourselves)
         }
-        break;
+        break;   // (over the frame: Windows picks the cursor)
     case WM_TIMER:
         if (wp == kCursorTimer && Embed_Active())
         {
@@ -155,8 +164,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             static bool was = true;
             bool now = Embed_Block()->focused != 0;
             if (now != was && g_config.pauseOnFocusLoss)
+            // (the hub's window lost the focus: pause; got it back: go on)
             {
-                extern std::atomic<bool> g_pauseRequested;
                 g_pauseRequested = !now;
             }
             was = now;
@@ -173,7 +182,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowLongW(hwnd, GWL_EXSTYLE, 0);
         SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW);
         RECT r{ 0, 0, g_windowCreateW, g_windowCreateH };
-        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);   // (client size -> size with the frame)
         int w = r.right - r.left, h = r.bottom - r.top;
         int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - w) / 2), y = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
         SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_FRAMECHANGED);
@@ -191,8 +200,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 2) ToggleFullscreen(hwnd);   // (Window_ToggleFullscreen)
         else SetFullscreen(hwnd, wp != 0);
         return 0;
-    case WM_APP_WINDOWSIZE:
-        if (!s_fullscreen && !Embed_Active())   // (inside the hub, the hub sizes it)
+    case WM_APP_SIZE:
+        // a new client size from the settings; only a framed window of our own takes it
+        if (!s_fullscreen && !Embed_Active())
         {
             RECT r{ 0, 0, (LONG)wp, (LONG)lp };
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -200,8 +210,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_KEYDOWN:
-        // (F11 and F1, the fullscreen and settings hotkeys, are read by input/hotkeys.cpp,
-        // so they can be bound to other keys or buttons; Alt+Enter stays)
+        // (the rebindable hotkeys, by default F11 for fullscreen and F1 for the settings, are
+        // handled in input/hotkeys.cpp; Alt+Enter cannot be rebound and is still caught here)
         if (wp == VK_RETURN && (GetKeyState(VK_MENU) & 0x8000))
         {
             ToggleFullscreen(hwnd);
@@ -214,22 +224,36 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_SYSKEYDOWN:
-        if (wp == VK_RETURN) { SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, lp); return 0; }
+        // With Alt held, Return arrives as a system key; hand it to WM_KEYDOWN above, which
+        // checks for Alt+Return. (Returning 0 also keeps Windows from beeping.)
+        if (wp == VK_RETURN)
+        {
+            WindowProc(hwnd, WM_KEYDOWN, wp, lp);
+            return 0;
+        }
         break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-struct WindowParams { int width, height; bool fullscreen; std::atomic<int> ready{ 0 }; };
-
-static void WindowThread(WindowParams* p)
+// What Window_Create gives the window thread
+struct WindowThreadParams
 {
-    WNDCLASSW wc{};
+    int width = 0, height = 0;      // client area asked for
+    bool fullscreen = false;
+    std::atomic<int> ready{ 0 };    // 0: still starting, 1: window made, -1: it could not be made
+    DWORD error = 0;                // GetLastError on the window thread when it failed
+};
+
+// The window thread: makes the window, then handles its messages for as long as it exists
+static void WindowThread(WindowThreadParams* p)
+{
     // (OpenGL: a device context of its own that keeps its pixel format, as WGL wants)
+    WNDCLASSW wc{};
     wc.style = s_openGL ? CS_OWNDC : 0;
-    wc.lpfnWndProc = WndProc;
+    wc.lpfnWndProc = WindowProc;
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));   // (32512: IDC_ARROW, the standard arrow)
     // the game's own icon (made from its banner when its code was built, next to its
     // library; the program holds no game picture), else RecompArch's (resource 1,
     // data/icons/recomparch.rc), else the stock one
@@ -239,9 +263,10 @@ static void WindowThread(WindowParams* p)
     if (!wc.hIcon) wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
     if (!wc.hIcon) wc.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = AppInfo::kNameW;
-    RegisterClassW(&wc);
-    RECT r{ 0, 0, p->width, p->height };
-    AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
+    RegisterClassW(&wc);   // (a failure shows up as CreateWindow failing below)
+    // the window's outer size for the client size asked for
+    RECT rect{ 0, 0, p->width, p->height };
+    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
     // the game's title once a release is selected (it is before the game window opens)
     std::wstring title = AppInfo::kTitleW;
     if (const GameInfo* g = Game_Current())
@@ -257,14 +282,14 @@ static void WindowThread(WindowParams* p)
         // the picture in its own window and tells us its size, focus and cursor
         s_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, AppInfo::kNameW, title.c_str(), WS_POPUP, 0, 0, p->width,
                                  p->height, nullptr, nullptr, wc.hInstance, nullptr);
-        if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);   // (asks the hub)
+        if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);   // hidden window keeps its size; the request is forwarded to the hub's visible window
     }
     else
     {
         // (a hidden run, config.h g_hiddenRun: never shown; the game still draws into it)
         s_hwnd = CreateWindowW(AppInfo::kNameW, title.c_str(), WS_OVERLAPPEDWINDOW | (g_hiddenRun ? 0 : WS_VISIBLE),
-                               CW_USEDEFAULT, CW_USEDEFAULT,
-                               r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
+                               CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, nullptr,
+                               nullptr, wc.hInstance, nullptr);
         if (s_hwnd && p->fullscreen) SetFullscreen(s_hwnd, true);
     }
     if (s_hwnd)
@@ -272,12 +297,16 @@ static void WindowThread(WindowParams* p)
         SetTimer(s_hwnd, kCursorTimer, 250, nullptr);   // (hides the cursor once the mouse stands still)
         ApplyOnTop(s_hwnd);
     }
+    // tell Window_Create how it went (it waits for this)
+    if (!s_hwnd) p->error = GetLastError();
     p->ready = s_hwnd ? 1 : -1;
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    if (!s_hwnd) return;
+    // the message loop; GetMessageW returns 0 for WM_QUIT and -1 on an error
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0)
     {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
     }
 }
 
@@ -287,15 +316,18 @@ bool Window_Create(int width, int height, bool fullscreen)
 {
     g_windowCreateW = width;
     g_windowCreateH = height;
-    static WindowParams p;
-    p.width = width;
-    p.height = height;
-    p.fullscreen = fullscreen;
-    std::thread(WindowThread, &p).detach();
-    while (p.ready == 0) Sleep(1);
-    if (p.ready < 0)
+    // (static: the thread reads it after this function has returned)
+    static WindowThreadParams params;
+    params.width = width;
+    params.height = height;
+    params.fullscreen = fullscreen;
+    params.ready = 0;
+    std::thread(WindowThread, &params).detach();
+    // wait until the window thread has made the window, or failed to
+    while (params.ready.load() == 0) Sleep(1);
+    if (params.ready.load() < 0)
     {
-        LOG_ERROR("CreateWindow failed ({})", GetLastError());
+        LOG_ERROR("Could not create the game window (Windows error {})", params.error);
         return false;
     }
     return true;
@@ -501,7 +533,8 @@ void Window_ClientSize(int& width, int& height)
         height = std::max<int>(1, (int)b->areaH.load());
         return;
     }
-    RECT rc;
+    // our own window: its client area
+    RECT rc{};
     GetClientRect(s_hwnd, &rc);
     width = rc.right - rc.left;
     height = rc.bottom - rc.top;
@@ -519,12 +552,24 @@ bool Window_TakeResized()
         lastH = h;
         return changed;
     }
-    return s_resized.exchange(false);
+    return s_resized.exchange(false);   // (WM_SIZE sets it)
 }
 
-void Window_SetFullscreen(bool on) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0); }
-void Window_ToggleFullscreen() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, 2, 0); }
-void Window_SetSize(int w, int h) { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_WINDOWSIZE, (WPARAM)w, (LPARAM)h); }
+// The changes below are done by the window thread: these only post it a message
+void Window_SetFullscreen(bool on)
+{
+    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0);
+}
+
+void Window_ToggleFullscreen()
+{
+    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, 2, 0);
+}
+
+void Window_SetSize(int width, int height)
+{
+    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_SIZE, (WPARAM)width, (LPARAM)height);
+}
 
 void Window_ApplyDisplay() { if (s_hwnd) PostMessageW(s_hwnd, WM_APP_DISPLAY, 0, 0); }
 // (sent, not posted: the window is a normal one when this returns, so the swap chain or
@@ -539,12 +584,14 @@ bool Window_Focused()
 
 bool Window_Cursor(int& x, int& y)
 {
+    // inside the hub: where the hub last saw the cursor (screen pixels)
     if (EmbedShared* b = Embed_Block())
     {
         x = b->cursorX;
         y = b->cursorY;
         return true;
     }
+    // our own window: the cursor's screen position
     POINT pt;
     if (!GetCursorPos(&pt)) return false;
     x = pt.x;
@@ -569,14 +616,13 @@ bool Window_CursorInClient(int x, int y, float& u, float& v)
         }
         return true;
     }
+    // our own window: the screen point in client coordinates, as a share of the client area
     POINT pt{ x, y };
-    RECT rc;
-    if (ScreenToClient(s_hwnd, &pt) && GetClientRect(s_hwnd, &rc) && rc.right > 0 && rc.bottom > 0 && pt.x >= 0 && pt.y >= 0 &&
-        pt.x < rc.right && pt.y < rc.bottom)
-    {
-        u = (float)pt.x / rc.right;
-        v = (float)pt.y / rc.bottom;
-        return true;
-    }
-    return false;
+    RECT rc{};
+    if (!ScreenToClient(s_hwnd, &pt) || !GetClientRect(s_hwnd, &rc)) return false;
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0 || !PtInRect(&rc, pt)) return false;
+    u = (float)pt.x / (float)w;
+    v = (float)pt.y / (float)h;
+    return true;
 }

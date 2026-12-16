@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Crash reports and sampling profilers on Windows: vectored exception handler, dbghelp
-// symbols and RtlVirtualUnwind stack walks.
+// Crash handling for Windows (the interface is kernel/crash.h). A vectored exception handler
+// turns hardware faults into crash reports, and abort() calls and C++ exceptions that no one
+// caught end up in a report too. The file also samples where the guest thread currently is,
+// for the watchdog and for diagnostics, runs the memory-write watch that --watch turns on,
+// and notices when a window's thread stops responding.
 #include "../../kernel/crash.h"
 #include "../../crash_report.h"
 #include "app_info.h"
@@ -15,38 +18,152 @@
 #include <atomic>
 #include <csignal>
 #include <exception>
-#include <map>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <fstream>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 #include <windows.h>
-#include <tlhelp32.h>
-#include <dbghelp.h>
-#include <timeapi.h>
+#include <dbghelp.h>    // SymInitialize / SymFromAddr: function names for host addresses
+#include <tlhelp32.h>   // CreateToolhelp32Snapshot: listing this process's threads
+#include <timeapi.h>    // timeBeginPeriod: 1 ms sleeps for the stall sampler
 #pragma comment(lib, "dbghelp.lib")
 
-static HANDLE s_guestThread = nullptr;
+namespace fs = std::filesystem;
 
-static LONG CrashReport(EXCEPTION_POINTERS* ep);
-struct CrashJob { EXCEPTION_POINTERS* ep; void* frames[62]; USHORT n; };
+extern DWORD g_crashThreadId;                     // host_info.cpp: whose stack the minidump shows
+extern std::atomic<uint64_t> g_lastIrqCheckTb;    // kernel/threads.cpp: time of the last interrupt poll
+void Gamepad_StopRumble();
+
+// The guest (game) thread: a real handle duplicated by Crash_StartSamplers, null until then
+static std::atomic<HANDLE> s_guestThread{ nullptr };
+
+// What the faulting thread hands to the report thread: the exception and the stack it saw
+struct CrashJob
+{
+    EXCEPTION_POINTERS* ep = nullptr;
+    void* frames[62] = {};
+    USHORT count = 0;
+};
 static CrashJob s_job;
-static volatile DWORD s_reportThreadId = 0;   // the thread writing the report (CrashHandler)
-static DWORD WINAPI CrashThread(void*) { CrashReport(s_job.ep); return 0; }
+static std::atomic<DWORD> s_reportThreadId{ 0 };   // the thread writing the report (0: none yet)
 
-// ---------------------------------------------------------------- debug write watch
+static LONG WriteCrashReport(EXCEPTION_POINTERS* ep);
+
+// The report thread's entry: writes the report for the exception stored in s_job
+static DWORD WINAPI ReportThreadMain(LPVOID)
+{
+    s_reportThreadId = GetCurrentThreadId();
+    WriteCrashReport(s_job.ep);
+    return 0;
+}
+
+// --watch: one guest address whose page is kept read-only so every write to it faults and
+// can be logged; each kind of watch line has its own cap of 40
+static std::atomic<bool> s_watchOn{ false };
 static uint32_t s_watchAddr = 0;
-static int s_watchHits = 0;
-static void ProtectWatch(DWORD prot)
+static std::atomic<int> s_watchWriteLines{ 0 };   // "write to the watched word" lines so far
+static std::atomic<int> s_watchValueLines{ 0 };   // "odd value in the watched word" lines so far
+// the last writer to the watched page (any write to it, logged or not): a hit by the same
+// function and caller again is not logged twice in a row
+static uint32_t s_watchLastFn = 0, s_watchLastLr = 0;
+
+// A write that may have changed the watched word: checked once the write instruction has run
+// (on the single-step trap that follows it)
+struct WatchPending
+{
+    bool set = false;
+    uint32_t word = 0;   // the watched word's address (4-aligned)
+    uint32_t fn = 0;     // guest function that wrote
+    uint32_t lr = 0;     // its link register
+};
+static thread_local WatchPending t_watchPending;
+
+// Sets the protection of the watched guest page in all three places it is mapped (cached,
+// uncached and physical view of the same memory)
+static void WatchProtect(DWORD prot)
 {
     uint32_t phys = s_watchAddr & 0x1FFFFFFF;
-    uint32_t views[3] = { 0x80000000 | phys, 0xC0000000 | phys, phys };
-    for (uint32_t v : views)
+    for (uint32_t view : { 0x80000000u | phys, 0xC0000000u | phys, phys })
     {
-        DWORD old;
-        VirtualProtect(g_base + (v & ~0xFFFu), 0x1000, prot, &old);
+        DWORD old = 0;
+        VirtualProtect(g_base + (view & ~0xFFFu), 4096, prot, &old);
     }
+}
+
+// The file name (without folder) of the module holding a code address, and how far into
+// that module the address is; "?" when no module contains it
+static std::string ModuleOf(uintptr_t addr, uintptr_t& offset)
+{
+    offset = addr;
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)addr, &mod))
+        return "?";
+    offset = addr - (uintptr_t)mod;
+    char path[MAX_PATH];
+    DWORD n = GetModuleFileNameA(mod, path, MAX_PATH);
+    if (n == 0) return "?";
+    const char* slash = strrchr(path, '\\');
+    return slash ? slash + 1 : path;
+}
+
+// dbghelp's symbol handler for this process, started on first use
+static void EnsureSymbols()
+{
+    static std::once_flag once;
+    std::call_once(once, [] { SymInitialize(GetCurrentProcess(), nullptr, TRUE); });
+}
+
+// The function name dbghelp knows for an address and the offset into it; false when none
+static bool SymbolAt(uintptr_t addr, std::string& name, uint64_t& displacement)
+{
+    alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
+    SYMBOL_INFO* sym = (SYMBOL_INFO*)buf;
+    memset(buf, 0, sizeof(buf));
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 256;
+    DWORD64 disp = 0;
+    if (!SymFromAddr(GetCurrentProcess(), addr, &disp, sym)) return false;
+    name = sym->Name;
+    displacement = disp;
+    return true;
+}
+
+// Walks a stopped thread's stack from its full context using the unwind tables of the
+// loaded modules; stops at a function that has no unwind entry. Returns the frame count.
+static int UnwindFrames(CONTEXT ctx, uintptr_t* out, int max)
+{
+    int n = 0;
+    while (n < max && ctx.Rip)
+    {
+        out[n++] = (uintptr_t)ctx.Rip;
+        DWORD64 imageBase = 0;
+        PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
+        if (!entry) break;
+        void* handlerData = nullptr;
+        DWORD64 establisher = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, entry, &ctx, &handlerData, &establisher, nullptr);
+    }
+    return n;
+}
+
+// Suspends a thread, reads its full register state and walks its stack, then resumes it.
+// Returns the frame count (0 when the thread could not be stopped or read).
+static int SampleThreadStack(HANDLE thread, uintptr_t* out, int max)
+{
+    if (SuspendThread(thread) == (DWORD)-1) return 0;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    int n = GetThreadContext(thread, &ctx) ? UnwindFrames(ctx, out, max) : 0;
+    ResumeThread(thread);
+    return n;
 }
 int Crash_GuestCallers(uint32_t* out, int max)
 {
@@ -60,150 +177,194 @@ int Crash_GuestCallers(uint32_t* out, int max)
     return k;
 }
 
-void Crash_SetWatch(uint32_t addr)
+void Crash_SetWatch(uint32_t p0)
 {
-    s_watchAddr = addr;
-    ProtectWatch(PAGE_READONLY);
-    LOG_INFO("watching writes to guest page of {:08x}", addr);
+    // remember the address and make its page read-only: each write to it now faults
+    s_watchAddr = p0;
+    s_watchOn = true;
+    WatchProtect(PAGE_READONLY);
+    LOG_INFO("write watch on {:08X}: its page {:08X} is now read-only, writes to it are logged", p0, p0 & ~0xFFFu);
 }
 
-static LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* ep)
+// The exception codes that mean the program itself crashed; everything else (C++ exceptions,
+// debugger events, ...) is left to the handlers further down the chain
+static bool IsCrashCode(DWORD code)
 {
-    DWORD c = ep->ExceptionRecord->ExceptionCode;
-    // the write the watch let through (set below, on this thread): what it wrote
-    static thread_local struct { bool on; uint32_t ga, fn, lr; } t_pending = {};
-    if (c == EXCEPTION_SINGLE_STEP && s_watchAddr)
+    switch (code)
     {
-        if (t_pending.on)
-        {
-            t_pending.on = false;
-            // a value that isn't 0 or a pointer into RAM (8xxxxxxx / 9xxxxxxx) is the kind of
-            // write that corrupts a pointer: always logged (up to 40), however many ordinary
-            // writes came before it (Batman Begins: a float over OSGetCurrentThread's word)
-            uint32_t v = Read32(t_pending.ga & ~3u);
-            static int s_oddHits = 0;
-            if (v && (v & 0xE0000000) != 0x80000000 && s_oddHits++ < 40)
-                LOG_INFO("WATCH: {:08x} = {:08x} (not a RAM pointer) written by ~fn_{:08X} lr={:08x}",
-                         t_pending.ga & ~3u, v, t_pending.fn, t_pending.lr);
-        }
-        ProtectWatch(PAGE_READONLY);
-        return EXCEPTION_CONTINUE_EXECUTION;
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case EXCEPTION_STACK_OVERFLOW:
+    case EXCEPTION_PRIV_INSTRUCTION: return true;
+    default: return false;
     }
-    if (c == EXCEPTION_ACCESS_VIOLATION && s_watchAddr && ep->ExceptionRecord->ExceptionInformation[0] == 1)
+}
+
+// True when address a is 0 to 3 bytes at or after address b (a write starting inside the word)
+static bool InWordAt(uint32_t a, uint32_t b) { return a - b < 4; }
+
+// The first handler Windows calls for any exception in this process
+static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
+{
+    const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
+    DWORD code = rec->ExceptionCode;
+
+    // --watch: page faults on the watched page and the single steps that follow them
+    if (s_watchOn)
     {
-        uintptr_t fa = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
-        uint32_t ga = (uint32_t)(fa - (uintptr_t)g_base);
-        if ((ga & 0x1FFFF000) == (s_watchAddr & 0x1FFFF000))
+        if (code == EXCEPTION_SINGLE_STEP)
         {
-            uint32_t fn = Crash_GuestFunctionForHost((uintptr_t)ep->ContextRecord->Rip);
-            static uint32_t lastFn = 0, lastLr = 0;
-            uint32_t lr = g_curThread ? g_curThread->ctx.lr : 0;
-            bool exact = ga - (s_watchAddr & 0x1FFFFFFFu) < 4 || ga - s_watchAddr < 4;   // only the watched word is logged
-            // a write that may cover the watched word (up to 8 bytes before it: stfd, a copy)
-            uint32_t gp = ga & 0x1FFFFFFF, wp = s_watchAddr & 0x1FFFFFFF;
-            bool covers = gp <= wp + 3 && gp + 8 > wp;
-            if (exact && (fn != lastFn || lr != lastLr) && s_watchHits++ < 40)
-                LOG_INFO("WATCH: write to {:08x} by ~fn_{:08X} lr={:08x} r3={:08x} r4={:08x} r5={:08x}", ga, fn, lr,
-                         g_curThread ? g_curThread->ctx.r[3] : 0, g_curThread ? g_curThread->ctx.r[4] : 0, g_curThread ? g_curThread->ctx.r[5] : 0);
-            lastFn = fn;
-            lastLr = lr;
-            if (covers) t_pending = { true, s_watchAddr, fn, lr };   // the word is read after the step
-            ProtectWatch(PAGE_READWRITE);
-            ep->ContextRecord->EFlags |= 0x100;   // single-step, then re-arm
+            // the write instruction has run: look at the watched word if it may have changed
+            if (t_watchPending.set)
+            {
+                WatchPending p = t_watchPending;
+                t_watchPending.set = false;
+                uint32_t v = Read32(p.word);
+                // a non-zero value that isn't a pointer into RAM is what the watch looks for
+                if (v != 0 && (v & 0xE0000000) != 0x80000000 && s_watchValueLines.fetch_add(1) < 40)
+                    LOG_INFO("watch: {:08X} now holds {:08X}, written by fn_{:08X} (lr {:08X})", p.word, v, p.fn, p.lr);
+            }
+            // protect the page again and let the program go on
+            WatchProtect(PAGE_READONLY);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
+        if (code == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2 && rec->ExceptionInformation[0] == 1)
+        {
+            uintptr_t fault = (uintptr_t)rec->ExceptionInformation[1];
+            // only writes into guest memory, to the watched page (in any of its views)
+            if (g_base && fault >= (uintptr_t)g_base && fault - (uintptr_t)g_base < 0x100000000ull)
+            {
+                uint32_t ga = (uint32_t)(fault - (uintptr_t)g_base);
+                if ((ga & 0x1FFFF000) == (s_watchAddr & 0x1FFFF000))
+                {
+                    uint32_t fn = Crash_GuestFunctionForHost((uintptr_t)ep->ContextRecord->Rip);
+                    uint32_t lr = g_curThread ? g_curThread->ctx.lr : 0;
+                    uint32_t gp = ga & 0x1FFFFFFF, wp = s_watchAddr & 0x1FFFFFFF;
+                    // a hit: the write starts at the watched word or 1-3 bytes into it (in the
+                    // address form it was given or as a physical address); other writes to the
+                    // page are let through without a line
+                    bool hit = InWordAt(ga, s_watchAddr) || InWordAt(gp, wp);
+                    bool newWriter = fn != s_watchLastFn || lr != s_watchLastLr;
+                    s_watchLastFn = fn;   // (remembered for every write to the page)
+                    s_watchLastLr = lr;
+                    // one line per hit from a new writer, up to this kind's cap
+                    if (hit && newWriter && s_watchWriteLines.load() < 40)
+                    {
+                        s_watchWriteLines++;
+                        uint32_t r3 = g_curThread ? g_curThread->ctx.r[3] : 0;
+                        uint32_t r4 = g_curThread ? g_curThread->ctx.r[4] : 0;
+                        uint32_t r5 = g_curThread ? g_curThread->ctx.r[5] : 0;
+                        LOG_INFO("watch: write to {:08X} from fn_{:08X} (lr {:08X}, r3 {:08X}, r4 {:08X}, r5 {:08X})", ga, fn, lr,
+                                 r3, r4, r5);
+                    }
+                    // a write of up to 8 bytes starting at most 7 bytes before the watched
+                    // word can reach it: check the word after the write has happened
+                    if ((int64_t)gp >= (int64_t)wp - 7 && (int64_t)gp <= (int64_t)wp + 3)
+                        t_watchPending = { true, s_watchAddr & ~3u, fn, lr };
+                    // let this one write through: open the page, run one instruction, trap
+                    WatchProtect(PAGE_READWRITE);
+                    ep->ContextRecord->EFlags |= 0x100;   // the trap flag: single-step
+                    return EXCEPTION_CONTINUE_EXECUTION;
+                }
+            }
+        }
     }
-    if (c != EXCEPTION_ACCESS_VIOLATION && c != EXCEPTION_ILLEGAL_INSTRUCTION && c != EXCEPTION_INT_DIVIDE_BY_ZERO &&
-        c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_PRIV_INSTRUCTION)
-        return EXCEPTION_CONTINUE_SEARCH;
-    // One report per process: a second thread crashing meanwhile (two at once, or one in
-    // the report itself) waits here for the end the first one brings, rather than writing
-    // its own fault into the same shared record (s_job) half way through
-    static std::atomic_flag s_taken = ATOMIC_FLAG_INIT;
-    if (s_taken.test_and_set())
+
+    if (!IsCrashCode(code)) return EXCEPTION_CONTINUE_SEARCH;
+
+    // only one crash report per process
+    static std::atomic<bool> s_crashing{ false };
+    if (s_crashing.exchange(true))
     {
-        if (GetCurrentThreadId() == s_reportThreadId) return EXCEPTION_CONTINUE_SEARCH;   // (the report itself crashed)
-        Sleep(INFINITE);
+        // the report thread itself crashed: let Windows deal with it
+        if (GetCurrentThreadId() == s_reportThreadId.load()) return EXCEPTION_CONTINUE_SEARCH;
+        // another thread: wait here; the first report ends the process
+        for (;;) Sleep(INFINITE);
     }
-    // Capture the faulting stack here (cheap), report from a fresh thread (safe even on stack overflow)
-    { extern DWORD g_crashThreadId; g_crashThreadId = GetCurrentThreadId(); }   // for the minidump
+
+    g_crashThreadId = GetCurrentThreadId();
+    // the stack as this thread sees it now (cheap, and fine even on an exhausted stack)
     s_job.ep = ep;
-    s_job.n = RtlCaptureStackBackTrace(0, 62, s_job.frames, nullptr);
-    HANDLE h = CreateThread(nullptr, 4 << 20, CrashThread, nullptr, 0, (LPDWORD)&s_reportThreadId);   // (if it crashes, the 60 s wait ends it)
-    WaitForSingleObject(h, 60000);
-    { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
+    s_job.count = RtlCaptureStackBackTrace(0, 62, s_job.frames, nullptr);
+    // the report itself runs on a fresh thread with plenty of stack (this one may have none
+    // left after a stack overflow)
+    DWORD tid = 0;
+    HANDLE t = CreateThread(nullptr, 4u << 20, ReportThreadMain, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, &tid);
+    if (t)
+    {
+        WaitForSingleObject(t, 60000);
+        CloseHandle(t);
+    }
+    Gamepad_StopRumble();
     TerminateProcess(GetCurrentProcess(), 2);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-static LONG CrashReport(EXCEPTION_POINTERS* ep)
+// Logs everything known about the crash, writes the crash report and tells the player
+// (runs on the report thread)
+static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
 {
-    DWORD code = ep->ExceptionRecord->ExceptionCode;
-    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
-        code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_PRIV_INSTRUCTION)
-        return EXCEPTION_CONTINUE_SEARCH;
-    static std::atomic<bool> inHandler{ false };
-    if (inHandler.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
+    if (!ep || !IsCrashCode(ep->ExceptionRecord->ExceptionCode)) return EXCEPTION_CONTINUE_SEARCH;
+    static std::atomic<bool> s_busy{ false };
+    if (s_busy.exchange(true)) return 0;
+
+    const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
+    DWORD code = rec->ExceptionCode;
     uintptr_t rip = (uintptr_t)ep->ContextRecord->Rip;
-    uintptr_t addr = code == EXCEPTION_ACCESS_VIOLATION ? (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1] : 0;
-    LOG_ERROR("=== host exception {:08x} at rip={:x} (fault addr {:x}) ===", (uint32_t)code, rip, addr);
-    if (g_base && addr >= (uintptr_t)g_base && addr < (uintptr_t)g_base + 0x100000000ull)
-        LOG_ERROR("  guest address {:08x}", (uint32_t)(addr - (uintptr_t)g_base));
-    // the recompiled function it happened in (named from the recipe's symbols when known)
+    uintptr_t fault = code == EXCEPTION_ACCESS_VIOLATION && rec->NumberParameters >= 2 ? (uintptr_t)rec->ExceptionInformation[1] : 0;
+    LOG_ERROR("=== crash: exception {:08X} at {:x}, fault address {:x} ===", code, rip, fault);
+    // a fault inside the guest's 4 GiB window: which guest address that is
+    if (g_base && fault >= (uintptr_t)g_base && fault - (uintptr_t)g_base < 0x100000000ull)
+        LOG_ERROR("  the fault address is guest address {:08X}", (uint32_t)(fault - (uintptr_t)g_base));
+
+    // whether it happened in the game's recompiled code, and which game function that is
     uintptr_t first = Crash_FirstHostFunction(), last = Crash_LastHostFunction();
-    bool inGame = rip >= first && rip <= last + 0x100000;
-    std::string where = inGame ? "in guest function ~" + Crash_GuestLabelForHost(rip) : "in the program's own code";
-    LOG_ERROR("  {} (host offset +{:x})", where, inGame ? rip - first : 0);
-    // Walk the host stack for more guest frames
-    void** frames = s_job.frames;
-    USHORT n = s_job.n;
-    static bool symInit = false;
-    if (!symInit) { SymInitialize(GetCurrentProcess(), nullptr, TRUE); symInit = true; }
-    for (USHORT i = 0; i < n; i++)
+    bool inGame = first && rip >= first && rip <= last + 0x100000;
+    std::string where = inGame ? Crash_GuestLabelForHost(rip) : "the program's own code";
+    LOG_ERROR("  crashed in {}", where);
+
+    // the host stack captured by the faulting thread, with names where dbghelp has them
+    EnsureSymbols();
+    for (USHORT i = 0; i < s_job.count; i++)
     {
-        alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
-        SYMBOL_INFO* si = (SYMBOL_INFO*)buf;
-        si->SizeOfStruct = sizeof(SYMBOL_INFO);
-        si->MaxNameLen = 255;
-        DWORD64 disp = 0;
-        const char* nm = SymFromAddr(GetCurrentProcess(), (DWORD64)frames[i], &disp, si) ? si->Name : "?";
-        // the module, for frames in system or driver DLLs without symbols (Wine, DXVK)
-        char mod[MAX_PATH] = "?";
-        HMODULE hm = nullptr;
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)frames[i], &hm))
-            GetModuleFileNameA(hm, mod, sizeof(mod));
-        const char* base = strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod;
-        // the game's code library has no symbols: its frames get the guest function instead
-        std::string guest;
-        if ((uintptr_t)frames[i] >= first && (uintptr_t)frames[i] <= last + 0x100000)
-            guest = "  = " + Crash_GuestLabelForHost((uintptr_t)frames[i]);
-        LOG_ERROR("  host frame {:2}: {} {}+{:x} ({}+{:x}){}", i, frames[i], nm, disp, base,
-                  hm ? (uintptr_t)frames[i] - (uintptr_t)hm : 0, guest);
+        uintptr_t a = (uintptr_t)s_job.frames[i];
+        std::string name = "?";
+        uint64_t disp = 0;
+        SymbolAt(a, name, disp);
+        uintptr_t off = 0;
+        std::string mod = ModuleOf(a, off);
+        std::string guest = first && a >= first && a <= last + 0x100000 ? " = " + Crash_GuestLabelForHost(a) : "";
+        LOG_ERROR("  #{:<2} {}+0x{:x} ({}+0x{:x}){}", i, name, disp, mod, off, guest);
     }
-    if (g_curThread)
-        Crash_DumpContext(g_curThread->ctx);
-    // RECOMP_CRASH_DUMPMEM=1: the game's memory too (crash_dump/ next to the exe; game data, for
-    // debugging on one's own copy: what the crashing code was reading)
+
+    // the guest CPU's registers
+    if (g_curThread) Crash_DumpContext(g_curThread->ctx);
+
+    // RECOMP_CRASH_DUMPMEM: also save the game's main and extra RAM for a closer look
     if (getenv("RECOMP_CRASH_DUMPMEM") && g_base)
     {
-        std::filesystem::path dir = Platform_UserDir() / "crash_dump";
+        fs::path dir = Platform_UserDir() / "crash_dump";
         std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        if (FILE* f = _wfopen((dir / "mem1.bin").c_str(), L"wb")) { fwrite(g_base + 0x80000000, 1, MEM1_SIZE, f); fclose(f); }
-        if (FILE* f = _wfopen((dir / "mem2.bin").c_str(), L"wb")) { fwrite(g_base + 0x90000000, 1, MEM2_SIZE, f); fclose(f); }
-        LOG_ERROR("  saved the game's memory to {}", dir.string());
+        fs::create_directories(dir, ec);
+        std::ofstream(dir / "mem1.bin", std::ios::binary).write((const char*)(g_base + 0x80000000u), MEM1_SIZE);
+        std::ofstream(dir / "mem2.bin", std::ios::binary).write((const char*)(g_base + 0x90000000u), MEM2_SIZE);
+        LOG_ERROR("  guest RAM saved to {}", dir.string());
     }
+
     fflush(stdout);
-    // the crash report with a minidump (crash_report.h), and the call chain (stack.txt)
-    CrashReport_SetHostFrames(rip, frames, n);
-    std::filesystem::path report = CrashReport_Write(
-        "crash", std::format("host exception {:08x} {} (fault address {:x})", (uint32_t)code, where, addr), ep);
+    CrashReport_SetHostFrames(rip, s_job.frames, s_job.count);
+    fs::path report = CrashReport_Write("crash", std::format("exception {:08X} in {} (fault address {:x})", code, where, fault), ep);
     CrashReport_SessionEnd();
+
     extern bool g_noMessageBox;
-    std::string msg = report.empty() ? std::string("The game crashed. See ") + AppInfo::kName + ".log for details."
-                                     : "The game crashed. A crash report was saved in " + report.string() +
-                                           " (nothing in it is game data, so it can be shared).";
-    if (!g_noMessageBox) MessageBoxA(nullptr, msg.c_str(), AppInfo::kName, MB_ICONERROR);
+    if (!g_noMessageBox)
+    {
+        std::string msg = report.empty() ? std::string(AppInfo::kName) + " has crashed. Details are in " + AppInfo::kName + ".log."
+                                         : std::string(AppInfo::kName) + " has crashed. A crash report was written to " + report.string() +
+                                               "; it contains no game data and is safe to share.";
+        MessageBoxA(nullptr, msg.c_str(), AppInfo::kName, MB_ICONERROR);
+    }
     return 0;
 }
 
@@ -214,26 +375,24 @@ static void StoppedReport(const std::string& what)
 {
     static std::atomic<bool> once{ false };
     if (once.exchange(true)) _exit(3);
-    LOG_ERROR("=== the program stopped: {} ===", what);
+    LOG_ERROR("*** ending abnormally: {} ***", what);
     void* frames[62];
     USHORT n = RtlCaptureStackBackTrace(0, 62, frames, nullptr);
+    // no symbols here: just which module each return address is in, and where in it
     for (USHORT i = 0; i < n; i++)
     {
-        char mod[MAX_PATH] = "?";
-        HMODULE hm = nullptr;
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)frames[i], &hm))
-            GetModuleFileNameA(hm, mod, sizeof(mod));
-        const char* base = strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod;
-        LOG_ERROR("  host frame {:2}: {} ({}+{:x})", i, frames[i], base, hm ? (uintptr_t)frames[i] - (uintptr_t)hm : 0);
+        uintptr_t off = 0;
+        std::string mod = ModuleOf((uintptr_t)frames[i], off);
+        LOG_ERROR("  #{:<2} {}+0x{:x}", i, mod, off);
     }
     fflush(stdout);
     if (n > 1) CrashReport_SetHostFrames((uintptr_t)frames[1], frames + 2, n - 2);   // (from the caller of this)
     std::filesystem::path report = CrashReport_Write("crash", "the program stopped: " + what);
     CrashReport_SessionEnd();
-    extern bool g_noMessageBox;
-    std::string msg = report.empty() ? std::string("The program stopped unexpectedly. See ") + AppInfo::kName + ".log for details."
-                                     : "The program stopped unexpectedly. A crash report was saved in " + report.string() +
-                                           " (nothing in it is game data, so it can be shared).";
+    extern bool g_noMessageBox;   // log.cpp: --nobox and hub children show no dialogs
+    std::string msg = report.empty() ? std::format("The game crashed and had to close. The details are in {}.log.", AppInfo::kName)
+                                     : "The game crashed and had to close. A crash report was saved to " + report.string() +
+                                           ". It holds no game data, so you can share it with the developers.";
     if (!g_noMessageBox) MessageBoxA(nullptr, msg.c_str(), AppInfo::kName, MB_ICONERROR);
     _exit(3);
 }
@@ -263,321 +422,175 @@ static void OnTerminate()
 
 void Crash_Init()
 {
+    // no system dialogs for missing drives or faults: this program reports them itself
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     Crash_BuildMap();
-    AddVectoredExceptionHandler(1, CrashHandler);
-    // abort(): by default the release C runtime hands it straight to Windows Error Reporting
-    // (a fail-fast nothing in the process sees); without _CALL_REPORTFAULT it raises SIGABRT
+    AddVectoredExceptionHandler(1, OnException);   // 1: ahead of every other handler
+    // let abort() raise SIGABRT (handled below) instead of printing and going to Windows
+    // Error Reporting
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     signal(SIGABRT, OnAbort);
     std::set_terminate(OnTerminate);
 }
 
-// ---------------------------------------------------------------- guest thread sampling
-bool Crash_GuestThreadKnown() { return s_guestThread != nullptr; }
+// ---------------------------------------------------------------- sampling the guest thread
+
+bool Crash_GuestThreadKnown() { return s_guestThread.load() != nullptr; }
 
 uintptr_t Crash_SampleGuestPC()
 {
-    SuspendThread(s_guestThread);
-    CONTEXT c{};
-    c.ContextFlags = CONTEXT_CONTROL;
-    GetThreadContext(s_guestThread, &c);
-    ResumeThread(s_guestThread);
-    return (uintptr_t)c.Rip;
+    // stop the guest thread for a moment and read its instruction pointer
+    HANDLE t = s_guestThread.load();
+    if (!t || SuspendThread(t) == (DWORD)-1) return 0;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    BOOL ok = GetThreadContext(t, &ctx);
+    ResumeThread(t);
+    return ok ? (uintptr_t)ctx.Rip : 0;
 }
 
-// for more than 3 ms (finds code paths that starve interrupt delivery).
-static std::string Crash_SymbolName(uintptr_t rip)
+// A host code address as a name: dbghelp's function name, else "?" and the address in hex
+static std::string SymName(uintptr_t rip)
 {
-    alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
-    SYMBOL_INFO* si = (SYMBOL_INFO*)buf;
-    si->SizeOfStruct = sizeof(SYMBOL_INFO);
-    si->MaxNameLen = 255;
-    DWORD64 disp = 0;
-    return SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? std::string(si->Name) : std::format("?{:x}", rip);
+    std::string name;
+    uint64_t disp = 0;
+    if (SymbolAt(rip, name, disp)) return name;
+    return std::format("?{:x}", rip);
 }
 
+// The sampled stack as one line, innermost first: "a < b < c"
+static std::string ChainOf(const uintptr_t* frames, int n)
+{
+    std::string chain;
+    for (int i = 0; i < n; i++) chain += (i ? " < " : "") + SymName(frames[i]);
+    return chain;
+}
+
+// Logs the most frequent chains of a count table, most frequent first
+static void LogTopChains(const std::unordered_map<std::string, int>& counts, size_t top)
+{
+    std::vector<std::pair<std::string, int>> sorted(counts.begin(), counts.end());
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    if (sorted.size() > top) sorted.resize(top);
+    for (const auto& [chain, n] : sorted) LOG_INFO("  {:>6}  {}", n, chain);
+}
+
+// RECOMP_IRQ_STALLS: every millisecond, if the guest has gone more than 3 ms without polling
+// for interrupts, records where it is; the most common places go to the log now and then
 static void IrqStallSampler()
 {
-    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
-    extern std::atomic<uint64_t> g_lastIrqCheckTb;
-    std::map<std::string, int> where;
-    int total = 0;
-    timeBeginPeriod(1);
-    for (int iter = 0;; iter++)
+    EnsureSymbols();
+    timeBeginPeriod(1);   // so Sleep(1) really sleeps about 1 ms
+    std::unordered_map<std::string, int> counts;
+    uint64_t total = 0;
+    for (uint64_t iter = 1;; iter++)
     {
         Sleep(1);
-        uint64_t last = g_lastIrqCheckTb.load(std::memory_order_relaxed);
-        if (last && Timebase_Now() - last > TB_FREQ * 3 / 1000)
+        uint64_t lastPoll = g_lastIrqCheckTb.load(std::memory_order_relaxed);
+        uint64_t now = Timebase_Now();
+        HANDLE t = s_guestThread.load();
+        if (t && lastPoll && now > lastPoll && now - lastPoll > TB_FREQ * 3 / 1000)
         {
-            SuspendThread(s_guestThread);
-            CONTEXT c{};
-            c.ContextFlags = CONTEXT_FULL;
-            GetThreadContext(s_guestThread, &c);
-            std::string chain;
-            for (int i = 0; i < 6 && c.Rip; i++)
+            uintptr_t frames[6];
+            int n = SampleThreadStack(t, frames, 6);
+            if (n > 0)
             {
-                std::string n = Crash_SymbolName((uintptr_t)c.Rip);
-                chain += n + " < ";
-                DWORD64 imageBase;
-                PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
-                if (!rf) break;
-                void* hd;
-                DWORD64 ef;
-                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, rf, &c, &hd, &ef, nullptr);
+                counts[ChainOf(frames, n)]++;
+                total++;
             }
-            ResumeThread(s_guestThread);
-            where[chain]++;
-            total++;
         }
-        if (iter % 20000 == 19999 && total)
+        if (iter % 20000 == 0 && total)
         {
-            std::vector<std::pair<int, std::string>> v;
-            for (auto& [k, n] : where) v.push_back({ n, k });
-            std::sort(v.rbegin(), v.rend());
-            LOG_INFO("=== interrupt stalls (>3 ms without polling): {} samples ===", total);
-            for (size_t i = 0; i < v.size() && i < 12; i++) LOG_INFO("  {:4}  {}", v[i].first, v[i].second);
+            LOG_INFO("interrupt polling stalls (over 3 ms): {} samples, most frequent places:", total);
+            LogTopChains(counts, 12);
         }
     }
 }
 
-// RECOMP_SLOW_SAMPLE=1: the scheduler's timer thread calls this when the game thread has
-// not reacted to a due event for >3 ms (it is awake anyway, so timing is unchanged).
-// Records where the game thread is; logged every 30 s.
+// RECOMP_SLOW_SAMPLE: where the guest thread was each time the scheduler sampled it
 static std::mutex s_slowMutex;
-static std::map<std::string, int> s_slowWhere;
+static std::unordered_map<std::string, int> s_slowChains;
+
 void Crash_SampleSlowGuest()
 {
-    if (!s_guestThread) return;
-    static bool symInit = false;
-    if (!symInit) { symInit = true; SymInitialize(GetCurrentProcess(), nullptr, TRUE); }
-    SuspendThread(s_guestThread);
-    CONTEXT c{};
-    c.ContextFlags = CONTEXT_FULL;
-    GetThreadContext(s_guestThread, &c);
+    HANDLE t = s_guestThread.load();
+    if (!t) return;
+    EnsureSymbols();
     uintptr_t frames[10];
-    int nf = 0;
-    for (int i = 0; i < 10 && c.Rip; i++)
-    {
-        frames[nf++] = (uintptr_t)c.Rip;
-        DWORD64 imageBase;
-        PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
-        if (!rf) break;
-        void* hd;
-        DWORD64 ef;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, rf, &c, &hd, &ef, nullptr);
-    }
-    ResumeThread(s_guestThread);
-    std::string chain;
-    for (int i = 0; i < nf; i++) chain += Crash_SymbolName(frames[i]) + " < ";
-    std::lock_guard lk(s_slowMutex);
-    s_slowWhere[chain]++;
+    int n = SampleThreadStack(t, frames, 10);
+    if (n == 0) return;
+    std::string chain = ChainOf(frames, n);   // (named after the thread runs again)
+    std::lock_guard g(s_slowMutex);
+    s_slowChains[chain]++;
 }
 
+// Logs the slow-guest samples gathered since the last call and starts a new table
 static void LogSlowGuest()
 {
-    std::lock_guard lk(s_slowMutex);
-    if (s_slowWhere.empty()) return;
-    std::vector<std::pair<int, std::string>> v;
-    for (auto& [k, n] : s_slowWhere) v.push_back({ n, k });
-    std::sort(v.rbegin(), v.rend());
-    LOG_INFO("=== game thread slow to take interrupts (>3 ms): where ===");
-    for (size_t i = 0; i < v.size() && i < 10; i++) LOG_INFO("  {:4}  {}", v[i].first, v[i].second);
-    s_slowWhere.clear();
+    std::lock_guard g(s_slowMutex);
+    if (s_slowChains.empty()) return;
+    LOG_INFO("guest thread samples since the last table (most frequent first):");
+    LogTopChains(s_slowChains, 10);
+    s_slowChains.clear();
 }
 
 void Crash_StartSamplers()
 {
+    // the samplers are diagnostics, each switched on by its environment variable
     if (getenv("RECOMP_SLOW_SAMPLE"))
-        std::thread([] { for (;;) { Sleep(30000); LogSlowGuest(); } }).detach();
+        std::thread([] {
+            for (;;)
+            {
+                Sleep(30000);
+                LogSlowGuest();
+            }
+        }).detach();
     if (getenv("RECOMP_IRQ_STALLS")) std::thread(IrqStallSampler).detach();
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_guestThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    // the calling thread is the guest thread: keep a real handle to it (GetCurrentThread is
+    // only a stand-in that means "me" to whoever uses it)
+    HANDLE self = nullptr;
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    s_guestThread = self;
 }
 
-// ---------------------------------------------------------------- sampling profiler
-static HANDLE g_gxThreadHandle = nullptr;
-bool g_profileGX = false;   // --profile-gx: sample the GX thread instead of the CPU thread
+// --profile-gx: main.cpp still sets the flag and the GX thread still registers itself, but
+// the sampling profiler that used them has been removed
+static HANDLE s_gxThread = nullptr;
+bool g_profileGX = false;
 
 void Crash_SetGxThread()
 {
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_gxThreadHandle, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_gxThread, 0, FALSE, DUPLICATE_SAME_ACCESS);
 }
 
-// A sample's name when the program's symbols have none: a recompiled game function's guest
-// address and name (fn_<address>: the game's library has no symbols of its own), else the page
-static std::string GameCodeName(uintptr_t rip)
+void Crash_StartProfiler(int, int)
 {
-    // ("fn_<address> <SDK name>" when the game's symbols name it; a module's: "<module>: <name>")
-    if (std::string label = Crash_GuestLabelForHost(rip); label != "(program code)") return label;
-    return std::format("?{:x}", rip >> 12 << 12);
+    LOG_WARN("--profile: the sampling profiler has been removed from this build; no samples will be taken");
 }
 
-static void ProfilerThread(int startSec, int durationSec)
-{
-    Sleep(startSec * 1000);
-    HANDLE target = (g_profileGX && g_gxThreadHandle) ? g_gxThreadHandle : s_guestThread;
-    std::map<uintptr_t, int> hits, stacks;
-    std::map<uint32_t, int> interpHits;   // guest PC (64-byte buckets) seen by the interpreter
-    std::vector<std::vector<uintptr_t>> stackSamples;
-    int total = 0;
-    timeBeginPeriod(1);
-    DWORD end = GetTickCount() + durationSec * 1000;
-    while (GetTickCount() < end)
-    {
-        SuspendThread(target);
-        CONTEXT c{};
-        c.ContextFlags = CONTEXT_FULL;
-        GetThreadContext(target, &c);
-        hits[(uintptr_t)c.Rip]++;
-        { extern volatile uint32_t g_interpPC; interpHits[g_interpPC & ~0x3Fu]++; }
-        // walk up to 24 frames for inclusive attribution
-        uintptr_t frames[24];
-        int nf = 0;
-        for (int i = 0; i < 24 && c.Rip; i++)
-        {
-            frames[nf++] = (uintptr_t)c.Rip;
-            DWORD64 imageBase;
-            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
-            if (!rf) break;
-            void* hd;
-            DWORD64 ef;
-            RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, rf, &c, &hd, &ef, nullptr);
-        }
-        ResumeThread(target);
-        for (int i = 0; i < nf; i++) stacks[frames[i]]++;
-        stackSamples.push_back(std::vector<uintptr_t>(frames, frames + nf));
-        total++;
-        Sleep(1);
-    }
-    SymInitialize(GetCurrentProcess(), nullptr, TRUE);
-    std::map<std::string, int> byFunc;
-    for (auto& [rip, n] : hits)
-    {
-        alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
-        SYMBOL_INFO* si = (SYMBOL_INFO*)buf;
-        si->SizeOfStruct = sizeof(SYMBOL_INFO);
-        si->MaxNameLen = 255;
-        DWORD64 disp = 0;
-        std::string name = SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? si->Name : GameCodeName(rip);
-        byFunc[name] += n;
-    }
-    std::vector<std::pair<int, std::string>> v;
-    for (auto& [k, n] : byFunc) v.push_back({ n, k });
-    std::sort(v.rbegin(), v.rend());
-    LOG_INFO("=== profile: {} samples ===", total);
-    for (size_t i = 0; i < v.size() && i < 40; i++)
-        LOG_INFO("  {:5.1f}%  {}", 100.0 * v[i].first / total, v[i].second);
-    // inclusive: count each function once per sample
-    std::map<uintptr_t, std::string> names;
-    auto nameOf = [&](uintptr_t rip) -> const std::string& {
-        auto it = names.find(rip);
-        if (it != names.end()) return it->second;
-        alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
-        SYMBOL_INFO* si = (SYMBOL_INFO*)buf;
-        si->SizeOfStruct = sizeof(SYMBOL_INFO);
-        si->MaxNameLen = 255;
-        DWORD64 disp = 0;
-        return names[rip] = SymFromAddr(GetCurrentProcess(), rip, &disp, si) ? si->Name : GameCodeName(rip);
-    };
-    std::map<std::string, int> incl;
-    for (auto& st : stackSamples)
-    {
-        std::set<std::string> seen;
-        for (uintptr_t r : st) seen.insert(nameOf(r));
-        for (auto& n : seen) incl[n]++;
-    }
-    std::vector<std::pair<int, std::string>> vi;
-    for (auto& [k, n] : incl) if (k.rfind("fn_", 0) != 0) vi.push_back({ n, k });
-    std::sort(vi.rbegin(), vi.rend());
-    LOG_INFO("=== inclusive (host functions) ===");
-    for (size_t i = 0; i < vi.size() && i < 50; i++)
-        LOG_INFO("  {:5.1f}%  {}", 100.0 * vi[i].first / total, vi[i].second);
-    // the game's own functions (recompiled code in the game's library: named by their guest
-    // address, which the library's symbols don't give), inclusive too: where a game spends its
-    // time, or waits (a loop polling something shows as its function and its callers)
-    std::vector<std::pair<int, std::string>> vg;
-    for (auto& [k, n] : incl) if (k.rfind("fn_", 0) == 0) vg.push_back({ n, k });
-    std::sort(vg.rbegin(), vg.rend());
-    LOG_INFO("=== inclusive (game functions) ===");
-    for (size_t i = 0; i < vg.size() && i < 40; i++)
-        LOG_INFO("  {:5.1f}%  {}", 100.0 * vg[i].first / total, vg[i].second);
-    // callers of the wait
-    std::map<std::string, int> waitCallers;
-    for (auto& st : stackSamples)
-    {
-        if (st.empty() || nameOf(st[0]).find("Wait") == std::string::npos) continue;
-        std::string chain;
-        for (size_t i = 1, k = 0; i < st.size() && k < 5; i++)
-        {
-            const std::string& n = nameOf(st[i]);
-            if (n.find("Wait") != std::string::npos) continue;
-            chain += n + " < ";
-            k++;
-        }
-        waitCallers[chain]++;
-    }
-    std::vector<std::pair<int, std::string>> vw;
-    for (auto& [k, n] : waitCallers) vw.push_back({ n, k });
-    std::sort(vw.rbegin(), vw.rend());
-    {
-        std::vector<std::pair<int, uint32_t>> vh;
-        for (auto& [k, n] : interpHits) if (k) vh.push_back({ n, k });
-        std::sort(vh.rbegin(), vh.rend());
-        LOG_INFO("=== interpreter guest PCs (last seen, 64-byte buckets) ===");
-        for (size_t i = 0; i < vh.size() && i < 15; i++) LOG_INFO("  {:5.1f}%  {:08x}", 100.0 * vh[i].first / total, vh[i].second);
-    }
-    LOG_INFO("=== wait call chains ===");
-    for (size_t i = 0; i < vw.size() && i < 12; i++)
-        LOG_INFO("  {:5.1f}%  {}", 100.0 * vw[i].first / total, vw[i].second);
-}
+// ---------------------------------------------------------------- window-thread hang watch
 
-void Crash_StartProfiler(int startSec, int durationSec)
-{
-    std::thread(ProfilerThread, startSec, durationSec).detach();
-}
-
-// ---------------------------------------------------------------- window thread hangs
-// Windows says "Not responding" when a window's thread hasn't taken its messages for 5
-// seconds (IsHungAppWindow). This finds out where: the stuck thread's stack, walked with its
-// unwind data while it is suspended.
+// Logs where a thread that stopped answering its window messages is stuck, and appends the
+// first named frames to `top` (for the hang report's one-line summary)
 static void LogStuckStack(HANDLE thread, const char* who, std::string& top)
 {
-    CONTEXT c{};
-    c.ContextFlags = CONTEXT_FULL;
-    if (SuspendThread(thread) == (DWORD)-1) return;
-    bool ok = GetThreadContext(thread, &c) != FALSE;
     uintptr_t frames[32];
-    int n = 0;
-    for (int i = 0; ok && i < 32 && c.Rip; i++)
-    {
-        frames[n++] = (uintptr_t)c.Rip;
-        DWORD64 imageBase;
-        PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(c.Rip, &imageBase, nullptr);
-        if (!rf) break;
-        void* hd;
-        DWORD64 ef;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, c.Rip, rf, &c, &hd, &ef, nullptr);
-    }
+    if (SuspendThread(thread) == (DWORD)-1) return;   // can't stop it: nothing to show
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    int n = GetThreadContext(thread, &ctx) ? UnwindFrames(ctx, frames, 32) : 0;
     ResumeThread(thread);
-    static std::once_flag symOnce;
-    std::call_once(symOnce, [] { SymInitialize(GetCurrentProcess(), nullptr, TRUE); });
-    LOG_WARN("=== the {} thread is not answering window messages (5 s): its stack ===", who);
+    EnsureSymbols();
+    LOG_WARN("the {} thread has not handled its window messages for 5 s; its stack:", who);
     for (int i = 0; i < n; i++)
     {
-        alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
-        SYMBOL_INFO* si = (SYMBOL_INFO*)buf;
-        si->SizeOfStruct = sizeof(SYMBOL_INFO);
-        si->MaxNameLen = 255;
-        DWORD64 disp = 0;
-        const char* nm = SymFromAddr(GetCurrentProcess(), (DWORD64)frames[i], &disp, si) ? si->Name : "?";
-        char mod[MAX_PATH] = "?";
-        HMODULE hm = nullptr;
-        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)frames[i], &hm))
-            GetModuleFileNameA(hm, mod, sizeof(mod));
-        const char* base = strrchr(mod, '\\') ? strrchr(mod, '\\') + 1 : mod;
-        LOG_WARN("  frame {:2}: {}+{:x} ({}+{:x})", i, nm, disp, base, hm ? frames[i] - (uintptr_t)hm : 0);
-        // the first frames in our own code name the report (system frames say less)
-        if (top.size() < 160 && strcmp(nm, "?") != 0) top += std::string(top.empty() ? "" : " < ") + nm;
+        std::string name;
+        uint64_t disp = 0;
+        bool named = SymbolAt(frames[i], name, disp);
+        uintptr_t off = 0;
+        std::string mod = ModuleOf(frames[i], off);
+        LOG_WARN("  #{:<2} {}+0x{:x} ({}+0x{:x})", i, named ? name : "?", disp, mod, off);
+        if (named && top.size() < 160) top += (top.empty() ? "" : " < ") + name;
     }
 }
 
@@ -630,9 +643,9 @@ void Crash_WatchWindowThread(void* window, const char* who)
             bool now = IsHungAppWindow(hwnd) != FALSE;
             if (now)
             {
-                // (the hub's: when it last looked at its messages, UiWindow_Pump; a few
-                // seconds ago means stuck, a fraction of a second means Windows calls it hung
-                // although it keeps looking)
+                // g_uiPumpMs is when the hub last handled its messages (UiWindow_Pump). If that
+                // is seconds ago, the hub really is stuck; if it is under a second, Windows has
+                // called the window hung although the hub is still doing its work.
                 extern std::atomic<uint64_t> g_uiPumpMs;
                 if (!strcmp(who, "hub") && (!hung || samples < 3))
                     LOG_WARN("the hub last looked at its window messages {} ms ago", GetTickCount64() - g_uiPumpMs.load());

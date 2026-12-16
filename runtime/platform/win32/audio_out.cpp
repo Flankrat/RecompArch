@@ -1,268 +1,301 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Audio output through XAudio2.
+// Sound output on Windows through XAudio2. Every stream (the DSP's output, the disc stream,
+// each Wii Remote speaker, the integrated GBAs and the Skylanders portal) has a source voice of
+// its own; XAudio2 mixes them into the one mastering voice. Samples are collected in a staging
+// vector and handed over in batches; a handed-over batch is kept in that stream's "in flight"
+// deque until XAudio2 reports it played, because XAudio2 reads the memory in place.
 #include "../../audio/audio_out.h"
 #include "../../log.h"
-
-#include <algorithm>
-#include <cstdlib>
-#include <deque>
-#include <mutex>
-#include <vector>
 #include <windows.h>
 #include <xaudio2.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <utility>
+#include <vector>
 
+// the engine and its output
 static IXAudio2* s_xa = nullptr;
 static IXAudio2MasteringVoice* s_master = nullptr;
-static IXAudio2SourceVoice* s_voice = nullptr;
-static uint32_t s_rate = 0;
-static std::vector<int16_t> s_staging;
-static std::deque<std::vector<int16_t>> s_inFlight;   // buffers owned until played
-static constexpr uint32_t BATCH_FRAMES_PER_SEC_DIV = 100;   // 10 ms batches
-float g_audioVolume = 1.0f;
-int g_audioPeak = 0;
-int g_audioUnderruns = 0, g_audioDrops = 0;   // since last status line
-uint64_t g_audioFrames = 0;
-int g_audioRepeats = 0;                        // AI blocks identical to the previous one                    // stereo frames produced (total)   // max |sample| since last status line
-FILE* g_audioDump = nullptr;   // --dump-audio: raw interleaved s16 stereo (host order)
 
-static void CreateVoice(uint32_t rate)
+// the DSP's stream: voice, the rate it was made for, samples not yet handed over, and the
+// handed-over batches XAudio2 may still be reading
+static IXAudio2SourceVoice* s_dspVoice = nullptr;
+static uint32_t s_dspRate = 0;
+static std::vector<int16_t> s_dspStaging;
+static std::deque<std::vector<int16_t>> s_dspInFlight;
+
+// batches per second for the stereo streams: one batch holds 10 ms of sound
+static constexpr uint32_t kBatchesPerSecond = 100;
+
+// Shared with the rest of the program (main.cpp, hotkeys.cpp, the status line in crash.cpp).
+float g_audioVolume = 1.0f;     // master volume, 0..1
+float g_speakerVolume = 0.6f;   // extra factor for the Wii Remote speakers, 0..1 (they are loud otherwise)
+int g_audioPeak = 0;            // loudest sample since the status line last reset it
+int g_audioUnderruns = 0;       // restarts of the DSP stream after it had played out
+int g_audioDrops = 0;           // DSP batches thrown away because too much was queued
+int g_audioRepeats = 0;         // counted by hw/dsp.cpp
+uint64_t g_audioFrames = 0;     // DSP stereo frames received so far
+FILE* g_audioDump = nullptr;    // --dump-audio: the DSP stream is written here as it arrives
+
+// A 16-bit PCM format description with the given channel count and rate.
+static WAVEFORMATEX PcmFormat(WORD channels, uint32_t rate)
 {
-    if (s_voice)
-    {
-        s_voice->DestroyVoice();
-        s_voice = nullptr;
-        s_inFlight.clear();
-    }
     WAVEFORMATEX wf{};
     wf.wFormatTag = WAVE_FORMAT_PCM;
-    wf.nChannels = 2;
-    wf.nSamplesPerSec = rate;
+    wf.nChannels = channels;
     wf.wBitsPerSample = 16;
-    wf.nBlockAlign = 4;
-    wf.nAvgBytesPerSec = rate * 4;
-    if (FAILED(s_xa->CreateSourceVoice(&s_voice, &wf)))
-    {
-        LOG_ERROR("XAudio2: CreateSourceVoice failed");
-        s_voice = nullptr;
-        return;
-    }
-    s_voice->Start();
-    s_rate = rate;
+    wf.nSamplesPerSec = rate;
+    wf.nBlockAlign = (WORD)(channels * 2);   // bytes per frame
+    wf.nAvgBytesPerSec = rate * wf.nBlockAlign;
+    return wf;
 }
 
-bool g_audioMute = false;   // --mute (test runs)
+// (Re)makes the DSP stream's voice for a new rate: the old voice and whatever it still had
+// queued go away, a stereo voice is made and started. On failure there is no voice and the
+// rate stays unknown, so the next push tries again.
+static void MakeDspVoice(uint32_t rate)
+{
+    if (s_dspVoice) s_dspVoice->DestroyVoice();
+    s_dspVoice = nullptr;
+    s_dspInFlight.clear();
+    WAVEFORMATEX wf = PcmFormat(2, rate);
+    if (FAILED(s_xa->CreateSourceVoice(&s_dspVoice, &wf)))
+    {
+        LOG_ERROR("audio: no XAudio2 voice for the DSP output at {} Hz", rate);
+        s_dspVoice = nullptr;
+        return;
+    }
+    s_dspVoice->Start();
+    s_dspRate = rate;
+}
+
+// Hands a stream's staged samples to its voice as one buffer. The vector moves into the
+// in-flight deque first, so the memory XAudio2 reads stays alive until it has been played.
+static void SubmitStaged(IXAudio2SourceVoice* voice, std::vector<int16_t>& staging, std::deque<std::vector<int16_t>>& inFlight)
+{
+    inFlight.push_back(std::move(staging));
+    staging.clear();
+    XAUDIO2_BUFFER xb{};
+    xb.AudioBytes = (UINT32)(inFlight.back().size() * sizeof(int16_t));
+    xb.pAudioData = (const BYTE*)inFlight.back().data();
+    voice->SubmitSourceBuffer(&xb);
+}
+
+// Forgets the buffers XAudio2 has finished with: of the in-flight ones only the newest
+// `queued` are still in its queue (it plays them in order).
+static void DropPlayed(std::deque<std::vector<int16_t>>& inFlight, UINT32 queued)
+{
+    while (inFlight.size() > queued) inFlight.pop_front();
+}
+
+// --mute (main.cpp): the engine runs but the master volume is 0.
+bool g_audioMute = false;
 
 void AudioOut_Init()
 {
+    // XAudio2 is COM-based
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(XAudio2Create(&s_xa, 0, XAUDIO2_DEFAULT_PROCESSOR)))
     {
-        LOG_ERROR("XAudio2Create failed; audio disabled");
+        LOG_ERROR("audio: XAudio2 could not be started; running without sound");
+        s_xa = nullptr;
         return;
     }
     if (FAILED(s_xa->CreateMasteringVoice(&s_master)))
     {
-        LOG_ERROR("XAudio2: no mastering voice; audio disabled");
+        LOG_ERROR("audio: no audio output device for XAudio2; running without sound");
+        s_master = nullptr;
         s_xa->Release();
         s_xa = nullptr;
         return;
     }
-    extern bool g_audioMute;
     if (g_audioMute) s_master->SetVolume(0.0f);
-    LOG_INFO("XAudio2 initialised{}", g_audioMute ? " (muted)" : "");
+    // (tools/smoke_test.ps1 looks for this line)
+    LOG_INFO("audio: XAudio2 output is up{}", g_audioMute ? ", volume held at zero by --mute" : "");
 }
 
 void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 {
     if (!s_xa) return;
-    if (!s_voice || s_rate != sampleRate) CreateVoice(sampleRate);
-    if (!s_voice) return;
-    uint32_t frames = bytes / 4;
-    g_audioFrames += frames;
-    // DMA data is big-endian, right channel first
+    if (!s_dspVoice || s_dspRate != sampleRate) MakeDspVoice(sampleRate);
+    if (!s_dspVoice) return;
+    // each frame is 4 bytes: right then left, both big-endian; staged as left, right in host order
+    const uint32_t frames = bytes / 4;
     for (uint32_t i = 0; i < frames; i++)
     {
-        int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
-        int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
-        g_audioPeak = std::max(g_audioPeak, std::max(std::abs((int)l), std::abs((int)r)));
-        s_staging.push_back((int16_t)(l * g_audioVolume));
-        s_staging.push_back((int16_t)(r * g_audioVolume));
-        if (g_audioDump) { int16_t lr[2] = { l, r }; fwrite(lr, 2, 2, g_audioDump); }
+        const uint8_t* f = data + i * 4;
+        int16_t right = (int16_t)((f[0] << 8) | f[1]);
+        int16_t left = (int16_t)((f[2] << 8) | f[3]);
+        g_audioPeak = std::max({ g_audioPeak, std::abs((int)left), std::abs((int)right) });
+        // the dump gets the game's samples before the volume is applied
+        if (g_audioDump)
+        {
+            int16_t pair[2] = { left, right };
+            fwrite(pair, sizeof(pair), 1, g_audioDump);
+        }
+        s_dspStaging.push_back((int16_t)(left * g_audioVolume));
+        s_dspStaging.push_back((int16_t)(right * g_audioVolume));
     }
-    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
-    if (s_staging.size() / 2 < batch) return;
-
+    g_audioFrames += frames;
+    // nothing goes out before a whole batch is staged
+    const uint32_t batch = sampleRate / kBatchesPerSecond;
+    if (s_dspStaging.size() / 2 < batch) return;
     XAUDIO2_VOICE_STATE st;
-    s_voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    while (s_inFlight.size() > st.BuffersQueued) s_inFlight.pop_front();
+    s_dspVoice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+    DropPlayed(s_dspInFlight, st.BuffersQueued);
+    // played out: wait quietly until a 30 ms cushion is staged; the restart then counts as
+    // one underrun
     if (st.BuffersQueued == 0)
     {
-        // ran dry: rebuild a 30 ms cushion before resuming so jitter is absorbed
-        if (s_staging.size() / 2 < batch * 3) return;
+        if (s_dspStaging.size() / 2 < batch * 3) return;
         g_audioUnderruns++;
     }
+    // over 80 ms already waiting: this batch would only add delay, so it is dropped
     if (st.BuffersQueued > 8)
     {
         g_audioDrops++;
-        // too much latency: drop this batch
-        s_staging.clear();
+        s_dspStaging.clear();
         return;
     }
-    s_inFlight.push_back(std::move(s_staging));
-    s_staging.clear();
-    auto& buf = s_inFlight.back();
-    XAUDIO2_BUFFER xb{};
-    xb.AudioBytes = (UINT32)(buf.size() * sizeof(int16_t));
-    xb.pAudioData = (const BYTE*)buf.data();
-    s_voice->SubmitSourceBuffer(&xb);
+    SubmitStaged(s_dspVoice, s_dspStaging, s_dspInFlight);
 }
 
-// ---------------------------------------------------------------- disc-streamed audio (DTK)
-// A voice of its own (XAudio2 mixes it with the DSP's), batched like the DSP's: 10 ms
-// batches, a 30 ms cushion after running dry, batches dropped beyond 80 ms queued.
-static IXAudio2SourceVoice* s_dtkVoice = nullptr;
-static uint32_t s_dtkRate = 0;
-static std::vector<int16_t> s_dtkStaging;
-static std::deque<std::vector<int16_t>> s_dtkInFlight;
+// The disc-streamed audio (DTK): a voice of its own with the DSP's batching rules, but no
+// underrun or drop counting (only the peak is updated).
+static IXAudio2SourceVoice* s_discVoice = nullptr;
+static uint32_t s_discRate = 0;
+static std::vector<int16_t> s_discStaging;
+static std::deque<std::vector<int16_t>> s_discInFlight;
 
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
     if (!s_xa) return;
-    if (!s_dtkVoice || s_dtkRate != sampleRate)
+    if (!s_discVoice || s_discRate != sampleRate)
     {
-        if (s_dtkVoice) s_dtkVoice->DestroyVoice();
-        s_dtkVoice = nullptr;
-        s_dtkInFlight.clear();
-        WAVEFORMATEX wf{};
-        wf.wFormatTag = WAVE_FORMAT_PCM;
-        wf.nChannels = 2;
-        wf.nSamplesPerSec = sampleRate;
-        wf.wBitsPerSample = 16;
-        wf.nBlockAlign = 4;
-        wf.nAvgBytesPerSec = sampleRate * 4;
-        if (FAILED(s_xa->CreateSourceVoice(&s_dtkVoice, &wf))) { s_dtkVoice = nullptr; return; }
-        s_dtkVoice->Start();
-        s_dtkRate = sampleRate;
+        // a new rate needs a new voice; the old one's queued buffers are gone with it
+        if (s_discVoice) s_discVoice->DestroyVoice();
+        s_discVoice = nullptr;
+        s_discInFlight.clear();
+        WAVEFORMATEX wf = PcmFormat(2, sampleRate);
+        if (FAILED(s_xa->CreateSourceVoice(&s_discVoice, &wf)))
+        {
+            s_discVoice = nullptr;   // the next push makes another attempt
+            return;
+        }
+        s_discVoice->Start();
+        s_discRate = sampleRate;
     }
     for (uint32_t i = 0; i < frames * 2; i++)
     {
         g_audioPeak = std::max(g_audioPeak, std::abs((int)lr[i]));
-        s_dtkStaging.push_back((int16_t)(lr[i] * g_audioVolume));
+        s_discStaging.push_back((int16_t)(lr[i] * g_audioVolume));
     }
-    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
-    if (s_dtkStaging.size() / 2 < batch) return;
-    XAUDIO2_VOICE_STATE st;
-    s_dtkVoice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    while (s_dtkInFlight.size() > st.BuffersQueued) s_dtkInFlight.pop_front();
-    if (st.BuffersQueued == 0 && s_dtkStaging.size() / 2 < batch * 3) return;   // the cushion
-    if (st.BuffersQueued > 8)
+    const uint32_t batch = sampleRate / kBatchesPerSecond;
+    if (s_discStaging.size() / 2 < batch) return;
+    XAUDIO2_VOICE_STATE vs;
+    s_discVoice->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+    DropPlayed(s_discInFlight, vs.BuffersQueued);
+    // the voice ran empty: start again only once 30 ms are staged
+    if (vs.BuffersQueued == 0 && s_discStaging.size() / 2 < batch * 3) return;
+    // more than 80 ms still to play: leave the staged samples out
+    if (vs.BuffersQueued > 8)
     {
-        s_dtkStaging.clear();   // too much latency: drop this batch
+        s_discStaging.clear();
         return;
     }
-    s_dtkInFlight.push_back(std::move(s_dtkStaging));
-    s_dtkStaging.clear();
-    XAUDIO2_BUFFER xb{};
-    xb.AudioBytes = (UINT32)(s_dtkInFlight.back().size() * sizeof(int16_t));
-    xb.pAudioData = (const BYTE*)s_dtkInFlight.back().data();
-    s_dtkVoice->SubmitSourceBuffer(&xb);
+    SubmitStaged(s_discVoice, s_discStaging, s_discInFlight);
 }
 
-// ---------------------------------------------------------------- Wii Remote speakers
-// The SDK configures the speaker for 4-bit ADPCM at 12 MHz / 2000 = 6000 Hz.
-static constexpr uint32_t SPEAKER_RATE = 6000;
-float g_speakerVolume = 0.6f;   // the remote speaker is quieter than the TV
-static IXAudio2SourceVoice* s_spkVoice[4];
+// Wii Remote speakers: one mono voice per remote at the speaker's 6000 Hz, fed in 20 ms batches,
+// plus the raw dump file all four share under --dump-audio.
+static constexpr uint32_t kSpeakerRate = 6000;
+static constexpr uint32_t kSpeakerBatch = kSpeakerRate / 50;   // 120 samples
+static IXAudio2SourceVoice* s_spkVoice[4] = {};
 static std::vector<int16_t> s_spkStaging[4];
 static std::deque<std::vector<int16_t>> s_spkInFlight[4];
+static FILE* s_spkDump = nullptr;   // speaker_dump.raw
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {
     if (!s_xa || chan < 0 || chan > 3) return;
-    if (!s_spkVoice[chan])
+    IXAudio2SourceVoice*& v = s_spkVoice[chan];
+    if (!v)
     {
-        WAVEFORMATEX wf{};
-        wf.wFormatTag = WAVE_FORMAT_PCM;
-        wf.nChannels = 1;
-        wf.nSamplesPerSec = SPEAKER_RATE;
-        wf.wBitsPerSample = 16;
-        wf.nBlockAlign = 2;
-        wf.nAvgBytesPerSec = SPEAKER_RATE * 2;
-        if (FAILED(s_xa->CreateSourceVoice(&s_spkVoice[chan], &wf))) return;
-        s_spkVoice[chan]->Start();
+        WAVEFORMATEX wf = PcmFormat(1, kSpeakerRate);   // mono: 2 bytes per frame
+        if (FAILED(s_xa->CreateSourceVoice(&v, &wf)))
+        {
+            v = nullptr;
+            return;
+        }
+        v->Start();
     }
+    // with --dump-audio the speakers' samples (all remotes, as they come) go to their own file
     if (g_audioDump)
     {
-        static FILE* f = fopen("speaker_dump.raw", "wb");
-        if (f) { fwrite(pcm, 2, samples, f); fflush(f); }
+        if (!s_spkDump) s_spkDump = fopen("speaker_dump.raw", "wb");
+        if (s_spkDump)
+        {
+            fwrite(pcm, sizeof(int16_t), samples, s_spkDump);
+            fflush(s_spkDump);   // keep the file complete even if the run ends abruptly
+        }
     }
     auto& st = s_spkStaging[chan];
-    for (uint32_t i = 0; i < samples; i++) st.push_back((int16_t)(pcm[i] * g_speakerVolume * g_audioVolume));
-    if (st.size() < SPEAKER_RATE / 50) return;   // 20 ms batches
+    const float scale = g_speakerVolume * g_audioVolume;
+    for (uint32_t i = 0; i < samples; i++) st.push_back((int16_t)(pcm[i] * scale));
+    if (st.size() < kSpeakerBatch) return;
     XAUDIO2_VOICE_STATE vs;
-    s_spkVoice[chan]->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    auto& fl = s_spkInFlight[chan];
-    while (fl.size() > vs.BuffersQueued) fl.pop_front();
+    v->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+    DropPlayed(s_spkInFlight[chan], vs.BuffersQueued);
+    // more than 120 ms waiting: drop this batch rather than fall further behind
     if (vs.BuffersQueued > 6)
     {
         st.clear();
         return;
     }
-    fl.push_back(std::move(st));
-    st.clear();
-    XAUDIO2_BUFFER xb{};
-    xb.AudioBytes = (UINT32)(fl.back().size() * sizeof(int16_t));
-    xb.pAudioData = (const BYTE*)fl.back().data();
-    s_spkVoice[chan]->SubmitSourceBuffer(&xb);
+    SubmitStaged(v, st, s_spkInFlight[chan]);
 }
 
-// ---------------------------------------------------------------- integrated GBAs and the Skylanders portal
-// A voice of their own each (hw/gba_core.cpp), batched like the disc stream's.
-static IXAudio2SourceVoice* s_gbaVoice[5];
-static uint32_t s_gbaRate[5];
-static std::vector<int16_t> s_gbaStaging[5];
-static std::deque<std::vector<int16_t>> s_gbaInFlight[5];
+// Extra stereo sources: slots 0-3 are the integrated GBAs, slot 4 the Skylanders portal. Each
+// slot has its own voice, remade when its rate changes; no cushion, no counters.
+static constexpr int kExtraSlots = 5;
+static IXAudio2SourceVoice* s_extraVoice[kExtraSlots] = {};
+static uint32_t s_extraRate[kExtraSlots] = {};
+static std::vector<int16_t> s_extraStaging[kExtraSlots];
+static std::deque<std::vector<int16_t>> s_extraInFlight[kExtraSlots];
 
-// (stream 0-3: the integrated GBAs, 4: the Skylanders portal's speaker)
-static void PushExtra(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
+static void PushExtra(int index, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_xa || port < 0 || port > 4 || sampleRate == 0) return;
-    IXAudio2SourceVoice*& v = s_gbaVoice[port];
-    if (!v || s_gbaRate[port] != sampleRate)
+    if (index < 0 || index >= kExtraSlots || sampleRate == 0 || !s_xa) return;
+    IXAudio2SourceVoice*& v = s_extraVoice[index];
+    if (!v || s_extraRate[index] != sampleRate)
     {
         if (v) v->DestroyVoice();
         v = nullptr;
-        s_gbaInFlight[port].clear();
-        WAVEFORMATEX wf{};
-        wf.wFormatTag = WAVE_FORMAT_PCM;
-        wf.nChannels = 2;
-        wf.nSamplesPerSec = sampleRate;
-        wf.wBitsPerSample = 16;
-        wf.nBlockAlign = 4;
-        wf.nAvgBytesPerSec = sampleRate * 4;
-        if (FAILED(s_xa->CreateSourceVoice(&v, &wf))) { v = nullptr; return; }
+        s_extraInFlight[index].clear();
+        WAVEFORMATEX wf = PcmFormat(2, sampleRate);
+        if (FAILED(s_xa->CreateSourceVoice(&v, &wf)))
+        {
+            v = nullptr;   // tried again on the next push
+            return;
+        }
         v->Start();
-        s_gbaRate[port] = sampleRate;
+        s_extraRate[index] = sampleRate;
     }
-    auto& st = s_gbaStaging[port];
-    for (uint32_t i = 0; i < frames * 2; i++) st.push_back((int16_t)(lr[i] * g_audioVolume));
-    uint32_t batch = sampleRate / BATCH_FRAMES_PER_SEC_DIV;
-    if (st.size() / 2 < batch) return;
+    auto& staging = s_extraStaging[index];
+    for (uint32_t i = 0; i < frames * 2; i++) staging.push_back((int16_t)(lr[i] * g_audioVolume));
+    const uint32_t batch = sampleRate / kBatchesPerSecond;
+    if (staging.size() / 2 < batch) return;
     XAUDIO2_VOICE_STATE vs;
     v->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    auto& fl = s_gbaInFlight[port];
-    while (fl.size() > vs.BuffersQueued) fl.pop_front();
+    DropPlayed(s_extraInFlight[index], vs.BuffersQueued);
     if (vs.BuffersQueued > 8)
     {
-        st.clear();   // too much latency: drop this batch
+        staging.clear();   // too much still waiting to play: skip these samples
         return;
     }
-    fl.push_back(std::move(st));
-    st.clear();
-    XAUDIO2_BUFFER xb{};
-    xb.AudioBytes = (UINT32)(fl.back().size() * sizeof(int16_t));
-    xb.pAudioData = (const BYTE*)fl.back().data();
-    v->SubmitSourceBuffer(&xb);
+    SubmitStaged(v, staging, s_extraInFlight[index]);
 }
 
 void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
