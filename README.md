@@ -175,7 +175,7 @@ set RECOMP_GAME=brawl
 python\python.exe tools\mod_release.py RSBEPP <the Project+ Wii .zip you downloaded>
 ```
 
-### Linux and Steam Deck
+### Linux and the Steam Deck
 
 The Linux release (`RecompArch-<version>-linux-x86_64.tar.xz`) is the same hub as a native
 Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with its own build
@@ -228,16 +228,16 @@ Sonic and the Black Knight's defaults, as an example:
 | Controller | Keyboard | Action |
 |---|---|---|
 | Left stick | WASD | Move |
-| A | Space | Jump / homing attack |
-| X (hold to repeat) | J / left click | Slash (sword swing) |
-| Right stick flick | | Directional slash |
+| A | Space | Jump, homing attack |
+| X (hold to repeat) | J or left mouse button | Slash (swing the sword) |
+| Flick the right stick | | Slash in that direction |
 | B, then X | K | Soul Surge |
-| RB | Left Shift / right click | Guard / talk |
-| LB | Q | Nunchuk C |
-| Y | L | Shake Nunchuk |
-| RT / LT | U / - | Thrust Remote forward / pull back |
-| Start | Enter | Pause (+) |
-| View + Start | H | HOME menu |
+| RB | Left Shift or right mouse button | Guard, talk |
+| LB | Q | The Nunchuk's C button |
+| Y | L | Shake the Nunchuk |
+| RT / LT | U / - | Thrust the Remote forward / pull it back |
+| Start | Enter | Pause (the Wii's + button) |
+| View + Start | H | The HOME menu |
 | D-pad | Arrow keys | D-pad |
 
 Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in progress
@@ -417,8 +417,8 @@ the command line, for testing.)
 
 ### Requirements
 
-* Windows 10 or later. Linux: see [docs/linux.md](docs/linux.md).
-* Visual Studio 2026 (2022 or newer; the free Build Tools are enough) with "Desktop
+* Windows 10 or newer (for Linux, see [docs/linux.md](docs/linux.md)).
+* Visual Studio 2026 (2022 or newer works; the free Build Tools are enough) with the "Desktop
   development with C++" and the "C++ Clang Compiler for Windows" component (the Xbox 360
   core needs Clang 20 or newer).
 * CMake 3.21+ and Ninja (both come with Visual Studio), Python 3.10+.
@@ -552,8 +552,8 @@ in [docs/adding-a-game.md](docs/adding-a-game.md).
 * **Hardware** (`runtime/hw`): VI, PI, CP/PE, DSP/AI, DI, EXI (RTC, SRAM, memory cards), SI and
   the Wii's IPC, modelled on Dolphin's behaviour.
 * **IOS** (`runtime/ios`): `/dev/di` served from the installed files, `/dev/fs` (NAND in
-  `nand/`), `/dev/es`, `/dev/stm`.
-* **Graphics** (`runtime/gx`): the GX command stream is decoded on its own thread and drawn
+  `nand/`), `/dev/es` and `/dev/stm`.
+* **Graphics** (`runtime/gx`): the GX commands are decoded on a thread of their own and drawn
   with Direct3D 11 (on Linux through dxvk-native, on Vulkan), Vulkan or OpenGL 4.5, chosen
   as in Dolphin (Graphics > Backend; Vulkan and OpenGL compile the shaders to SPIR-V with
   vkd3d-shader; inside the hub's window all three draw into the same shared Direct3D 11
@@ -607,11 +607,11 @@ pipeline and runtime (kernel, Direct3D 8 on Direct3D 11, DirectSound, input).
 ## Licence
 
 RecompArch is licensed under the GNU General Public License, version 2 only
-(GPL-2.0-only); see [LICENSE](LICENSE). It is based on yunophilia's BlackKnightRecomp (also
-GPL-2.0-only). Parts of the GameCube/Wii runtime are ported from or closely follow the
-[Dolphin emulator](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later), notably the
-AX audio HLE, the TEV/lighting/fog shader formulas, VI timing and DSP/IOS behaviour.
-Thanks to the Dolphin team.
+(GPL-2.0-only); see [LICENSE](LICENSE). It is based on yunophilia's BlackKnightRecomp, also GPL-2.0-only.
+Some parts of the GameCube/Wii runtime are ported from the
+[Dolphin emulator](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later) or follow it
+closely: the AX audio HLE, the formulas of the TEV, lighting and fog shaders, VI timing, and
+the behaviour of the DSP and of IOS. Our thanks go to the Dolphin team.
 
 **Exception: `cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the
 MIT licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
@@ -628,7 +628,7 @@ into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-on
 like every game's program it also contains the game's own code, so it is for your own use
 and is never shared.
 
-The programs also contain [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
+The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
 [nod](https://github.com/encounter/nod) (MIT), [libarchive](https://libarchive.org)
 (BSD-2-Clause), [zlib](https://zlib.net), liblzma from [XZ Utils](https://tukaani.org/xz/)
 (0BSD), [nlohmann/json](https://github.com/nlohmann/json) (MIT) and
