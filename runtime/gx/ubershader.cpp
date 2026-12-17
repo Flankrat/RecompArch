@@ -7,9 +7,6 @@
 // the same with either; each choice the generator makes for one state is a branch on a constant
 // here.
 //
-// Note: some HLSL lines here are still shared with the old shader generator, which came from
-// BlackKnightRecomp (yunophilia, GPL-2.0-only); relicense unit C3e replaces them.
-//
 // Written for every HLSL compiler the backends use (Microsoft's for D3D11, vkd3d-shader's for
 // Vulkan and under Wine/Proton). The pixel shader's TEV stages and indirect stages run in real
 // loops ([loop]) up to the counts in the constants, as Dolphin's UberShaderPixel.cpp does
