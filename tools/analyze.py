@@ -272,8 +272,6 @@ class BoundaryAnalysis:
         cursor = section.addr
         while True:
             while cursor < section_end:
-                if cursor + 4 > section_end:
-                    raise ValueError('text section at %08X ends in a partial word' % section.addr)
                 if self.words[cursor] != 0:
                     break
                 cursor += 4
@@ -291,8 +289,6 @@ class BoundaryAnalysis:
         switch_tables = {}
         word_address = first_address
         while word_address < stop_address:
-            if word_address + 4 > section_end:
-                raise ValueError('text section ending at %08X has a partial last word' % section_end)
             get_pc_target = self.get_pc_target_by_call.get(word_address)
             if get_pc_target is not None and get_pc_target < stop_address:
                 word_address = get_pc_target
@@ -439,10 +435,13 @@ class BoundaryAnalysis:
                         destination, earlier_address, first_address, depth + 1, False)
                 if extended_opcode == EXTENDED_OPCODE_LWZX and ignore_lwzx:
                     continue
-                if destination == target_register and (
-                        extended_opcode in STOPPING_GROUP_31_LOADS_BY_D_FIELD
-                        or read_xo_form_extended_opcode(word_value) in STOPPING_GROUP_31_ARITHMETIC_BY_D_FIELD):
-                    return None
+                judged_by_d_field_only = (
+                    extended_opcode in STOPPING_GROUP_31_LOADS_BY_D_FIELD
+                    or read_xo_form_extended_opcode(word_value) in STOPPING_GROUP_31_ARITHMETIC_BY_D_FIELD)
+                if judged_by_d_field_only:
+                    if destination == target_register:
+                        return None
+                    continue
                 if source == target_register and extended_opcode not in NEVER_STOPPING_GROUP_31:
                     return None
                 continue
@@ -492,7 +491,7 @@ class BoundaryAnalysis:
         return function_starts[located_position - 1]
 
     def split_starts(self, functions):
-        """Branch and case targets that fall inside some other function, not at its start."""
+        """Collect branch and case targets that split other functions."""
         function_starts = [analysed_function.start for analysed_function in functions]
         split_start_set = set()
         for examining_function in functions:
@@ -535,14 +534,12 @@ def find_functions(dol, seeds=(), log=None):
     data_pointer_starts = analysis.starts_from_data_pointers(functions)
     report('code pointers in data: %d new function starts' % len(data_pointer_starts))
     analysis.start_set.add_all(data_pointer_starts)
-    partition_number = 1
     while True:
-        partition_number += 1
         functions = analysis.run_partition()
         split_start_set = analysis.split_starts(functions)
         split_start_set.difference_update(analysis.start_set.members)
-        report('partition %d: %d functions, %d new split starts'
-               % (partition_number, len(functions), len(split_start_set)))
+        report('later partition: %d functions, %d new split starts'
+               % (len(functions), len(split_start_set)))
         if not split_start_set:
             return analysis, functions
         analysis.start_set.add_all(split_start_set)
