@@ -142,5 +142,68 @@ class PatternRowTest(unittest.TestCase):
         self.assertEqual(inc['Fill'], {'RXXE01': 0x80004000, 'RXXP01': 0x80007000})
 
 
+class IncFileBytesTest(unittest.TestCase):
+    """The exact text main() writes to game_addrs.inc, and that an unchanged file is left alone."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.out = os.path.join(self.dir, 'game_addrs.inc')
+
+    def run_main(self, rows, prev, found):
+        ref, other = FakeRelease('RXXE01', True), FakeRelease('RXXP01', False)
+        with mock.patch.multiple(game_addrs, OUT=self.out, REGIONS=[ref, other], REFERENCE=ref,
+                                 REL_DIR='recipes/test/game',
+                                 read_list=lambda: list(rows), read_previous=lambda: prev,
+                                 pattern_column=lambda r: found[r.game_id]), \
+                mock.patch.object(sys, 'argv', ['game_addrs.py']), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            game_addrs.main()
+        return printed.getvalue()
+
+    def read_bytes(self):
+        with open(self.out, 'rb') as fp:
+            return fp.read()
+
+    ROWS = [('OSReport', 'func', 0x80001000, 'prints a line'), ('Frame', 'data', 0x80400000, ''),
+            ('Hook', 'code', 0x80002000, 'where the hook goes')]
+    PREV = {'OSReport': [0x80001000, 0x80005000], 'Frame': [0x80400000, 0x80400040],
+            'Hook': [0x80002000, 0x80006000]}
+    FOUND = {'RXXE01': {'Fill': 0x80003000}, 'RXXP01': None}
+
+    WANT = (b'// Made by tools/game_addrs.py from recipes/test/game/game_addrs.txt; do not edit by hand.\n'
+            b'// One GAME_ADDR line per game address, one address column per release:\n'
+            b'//\n'
+            b'//        name,     kind, RXXE01,     RXXP01\n'
+            b'GAME_ADDR(OSReport, FUNC, 0x80001000, 0x80005000)   // prints a line\n'
+            b'GAME_ADDR(Frame,    DATA, 0x80400000, 0x80400040)\n'
+            b'GAME_ADDR(Hook,     CODE, 0x80002000, 0x80006000)   // where the hook goes\n'
+            b'GAME_ADDR(Fill,     FUNC, 0x80003000, 0x00000000)'
+            b'   // found by its code with tools/code_patterns.py\n')
+
+    def test_file_text_is_exactly_this(self):
+        printed = self.run_main(self.ROWS, self.PREV, self.FOUND)
+        self.assertEqual(self.read_bytes(), self.WANT)
+        self.assertIn('found by their code: Fill', printed)
+        self.assertIn('wrote ', printed)
+
+    def test_unchanged_text_is_not_written_again(self):
+        self.run_main(self.ROWS, self.PREV, self.FOUND)
+        os.utime(self.out, (1000000000, 1000000000))
+        printed = self.run_main(self.ROWS, self.PREV, self.FOUND)
+        self.assertEqual(os.stat(self.out).st_mtime, 1000000000)
+        self.assertIn('is up to date', printed)
+        self.assertNotIn('wrote ', printed)
+        self.assertEqual(self.read_bytes(), self.WANT)
+
+    def test_changed_text_is_written(self):
+        self.run_main(self.ROWS, self.PREV, self.FOUND)
+        os.utime(self.out, (1000000000, 1000000000))
+        rows = [('OSReport', 'func', 0x80001004, 'prints a line')] + self.ROWS[1:]
+        printed = self.run_main(rows, self.PREV, self.FOUND)
+        self.assertIn('wrote ', printed)
+        self.assertIn(b'GAME_ADDR(OSReport, FUNC, 0x80001004, 0x80005000)', self.read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()
