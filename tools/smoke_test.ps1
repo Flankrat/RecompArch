@@ -1,17 +1,18 @@
 # Checks a short scripted play of Black Knight's first mission end to end and exits with 1 if
 # anything looks wrong. A run passes when the log has no error lines, sound and Wii Remote 1
-# came up, the HOME menu module ran its recompiled code, the frame rate held in the second half,
-# the screenshots are there and not blank, and play reached a stage.
+# came up, the HOME menu's linked module matched the recompiled image, the frame rate held in
+# the second half, the screenshots are there and not blank, and play reached a stage.
 #   powershell -ExecutionPolicy Bypass -File tools/smoke_test.ps1 [-Fps60] [-Exe path] [-Data dir] [-Nand dir]
 # Without -Exe it plays the one-game build out/RecompArch.exe with the game installed in game/.
 # For a multi-game hub build, -Exe names the hub's RecompArch.exe, -Data the game's data folder
 # (passed on as --data) and -Nand a save folder (passed on as --nand). Every run is muted.
 #
-# HOME menu check: no runtime prints a line with the words "HOME menu". What the runtime does
+# HOME menu check: no runtime prints a line when the HOME menu opens. What the runtime does
 # print is the hash check of the release's linked module (runtime/cpu/cpu.cpp RsoVerified),
-# which for Black Knight is the HOME menu .rso: the first time that module's code runs and its
-# bytes match the image the build recompiled, the log says "linked module at <address> is the
-# image this build recompiled". The check waits for that line.
+# which for Black Knight is the HOME menu .rso: the game links it while booting (about 20 s in,
+# long before the script presses HOME) and, when its bytes match the image the build recompiled,
+# the log says "linked module at <address> is the image this build recompiled". So the check
+# proves the HOME menu's code is the recompiled one; it does not prove the menu opened.
 #
 # Stage check: the log, telemetry and probes say nothing about stages in a run like this one
 # (telemetry and probes are only sampled in --tas runs, and the input script used here is not
@@ -88,10 +89,12 @@ function Read-ShotGrid([string]$path) {
     $bmp = New-Object System.Drawing.Bitmap $path
     try {
         $values = New-Object System.Collections.Generic.List[int]
-        for ($y = 0; $y -lt $bmp.Height; $y += 37) {
-            for ($x = 0; $x -lt $bmp.Width; $x += 37) {
-                $p = $bmp.GetPixel($x, $y)
-                $values.Add($p.R); $values.Add($p.G); $values.Add($p.B)
+        $cols = @(0..[Math]::Floor(($bmp.Width - 1) / 37) | ForEach-Object { $_ * 37 })
+        $rows = @(0..[Math]::Floor(($bmp.Height - 1) / 37) | ForEach-Object { $_ * 37 })
+        foreach ($row in $rows) {
+            foreach ($col in $cols) {
+                $c = $bmp.GetPixel($col, $row)
+                $values.AddRange([int[]]@($c.R, $c.G, $c.B))
             }
         }
         return ,$values
@@ -140,4 +143,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 $lowest = if ($kept.Count -gt 0) { ($kept | Measure-Object -Minimum).Minimum } else { 0 }
-Write-Host ("SMOKE TEST PASSED: {0} screenshots, lowest frame rate {1} fps" -f $shots.Count, [Math]::Round($lowest, 1))
+$moved = ($changes | ForEach-Object { [Math]::Round($_, 1) }) -join ", "
+Write-Host ("SMOKE TEST PASSED: {0} screenshots, lowest frame rate {1} fps, last shots changed by {2}" -f $shots.Count, [Math]::Round($lowest, 1), $moved)
