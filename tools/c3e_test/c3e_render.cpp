@@ -16,7 +16,9 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
+#include <unordered_map>
 
 static const UINT S = 32;        // render target size
 static const int N = 16;         // quads per side
@@ -329,6 +331,16 @@ struct Out
 static const float kClear[4] = { 0.25f, 0.5f, 0.75f, 1.0f };
 static const UINT kClearU[4] = { 7, 8, 9, 10 };
 
+// Draw inputs a pinned check (follow-up T1 / T2) swaps in for one draw: its own vertex buffer (vb,
+// in place of the corner mode's buffer; the XF copy still follows the corner argument) and its own
+// texture for map 0 (tex0). Null: the shared resources. Set and cleared on the main thread only.
+struct DrawOverride
+{
+    ID3D11Buffer* vb = nullptr;
+    ID3D11ShaderResourceView* tex0 = nullptr;
+};
+static DrawOverride g_ovr;
+
 static void Draw(const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps, const void* vcb, UINT vcbSize, const void* pcb,
                  UINT pcbSize, bool uintRT, int corner, Out& o)
 {
@@ -366,7 +378,7 @@ static void Draw(const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps,
     ctx->RSSetViewports(1, &vp);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->IASetInputLayout(il);
-    ID3D11Buffer* vbs[1] = { g.vb[corner].p };
+    ID3D11Buffer* vbs[1] = { g_ovr.vb ? g_ovr.vb : g.vb[corner].p };
     UINT stride = sizeof(Vtx), off = 0;
     ctx->IASetVertexBuffers(0, 1, vbs, &stride, &off);
     ctx->VSSetShader(v, nullptr, 0);
@@ -377,7 +389,10 @@ static void Draw(const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps,
     ctx->PSSetConstantBuffers(0, 1, &b);
     ID3D11ShaderResourceView* x = corner == kSemCorner ? g.xfSem.p : g.xf.p;
     ctx->VSSetShaderResources(0, 1, &x);
-    ctx->PSSetShaderResources(0, 8, g.tex.data());
+    ID3D11ShaderResourceView* srv[8];
+    for (int m = 0; m < 8; m++) srv[m] = g.tex[m];
+    if (g_ovr.tex0) srv[0] = g_ovr.tex0;
+    ctx->PSSetShaderResources(0, 8, srv);
     ctx->PSSetShaderResources(8, 1, &x);
     ID3D11SamplerState* ss[8];
     for (auto& s : ss) s = g.samp.p;
@@ -402,11 +417,37 @@ static void Draw(const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps,
 }
 
 // ---------------- a pair: generate (under the current setting), compile (cached), draw ----------------
+// --vkd3d-render (follow-up T3): while s_vkRender is set (main thread only), the pairs are compiled
+// by vkd3d-shader to DXBC (the HLSL -> DXBC step of the Vulkan / OpenGL / Android path) and that
+// DXBC is drawn on the same WARP device, so its pixels can be compared with the D3DCompile draw.
+// Its own cache keyed like CachedD3D's; a failed compile keeps the vkd3d return code in the status.
+static bool s_vkRender = false;
+static std::mutex s_vkCacheM;
+static std::unordered_map<uint64_t, std::pair<long, std::vector<uint8_t>>> s_vkCache;
+static size_t s_vkCacheBytes = 0;
+static void CachedVk(const std::string& src, bool pixel, std::vector<uint8_t>& code, long& hr)
+{
+    uint64_t key = TextHash(src) * 2 + (pixel ? 1 : 0);
+    {
+        std::lock_guard<std::mutex> l(s_vkCacheM);
+        auto it = s_vkCache.find(key);
+        if (it != s_vkCache.end()) { hr = it->second.first; code = it->second.second; return; }
+    }
+    int rc = g_vkd3d.CompileHlsl(src, pixel, code);
+    hr = rc >= 0 ? 0 : (long)(0x80000000u | (uint32_t)(-rc & 0xFFFF));
+    std::lock_guard<std::mutex> l(s_vkCacheM);
+    if (s_vkCacheBytes < (400u << 20)) { s_vkCache[key] = { hr, code }; s_vkCacheBytes += code.size() + 64; }
+}
 struct Shader { std::string label; std::vector<uint8_t> code; long hr = 0; bool genOk = true; };
-static Shader SpecVS(const VSKey& k) { Shader s{ "vs" }; std::string t = GenVS(k, s.genOk); if (s.genOk) CachedD3D(t, false, s.code, s.hr); return s; }
-static Shader SpecPS(const PSKey& k) { Shader s{ "ps" }; std::string t = GenPS(k, s.genOk); if (s.genOk) CachedD3D(t, true, s.code, s.hr); return s; }
-static Shader UberVS() { Shader s{ "ubervs" }; CachedD3D(GenerateUberVertexShader(), false, s.code, s.hr); return s; }
-static Shader UberPS() { Shader s{ "uberps" }; CachedD3D(GenerateUberPixelShader(), true, s.code, s.hr); return s; }
+static void CompileText(const std::string& src, bool pixel, Shader& s)
+{
+    if (s_vkRender) { s.label = "vk-" + s.label; CachedVk(src, pixel, s.code, s.hr); }
+    else CachedD3D(src, pixel, s.code, s.hr);
+}
+static Shader SpecVS(const VSKey& k) { Shader s{ "vs" }; std::string t = GenVS(k, s.genOk); if (s.genOk) CompileText(t, false, s); return s; }
+static Shader SpecPS(const PSKey& k) { Shader s{ "ps" }; std::string t = GenPS(k, s.genOk); if (s.genOk) CompileText(t, true, s); return s; }
+static Shader UberVS() { Shader s{ "ubervs" }; CompileText(GenerateUberVertexShader(), false, s); return s; }
+static Shader UberPS() { Shader s{ "uberps" }; CompileText(GenerateUberPixelShader(), true, s); return s; }
 static std::string ShaderStatus(const Shader& s)
 {
     if (!s.genOk) return s.label + "-generate-threw";
@@ -1028,6 +1069,601 @@ static void ManualSamplingCheck()
     }
 }
 
+// ======================= pinned edge cases (follow-up T1 / T2) =======================
+// Behaviours the key-list renders never reach (found by the C3e reviews' mutants). Each check holds
+// its own expectation: the spec's arithmetic, or a second render the spec makes equal (or moved by
+// a known number of pixels), plus the ubershader pair where the ubershader has the behaviour, and a
+// vacuity guard where a pass could otherwise mean the edge input did not change the picture. They
+// need no golden record.
+
+static ID3D11Buffer* NewVB(const std::vector<Vtx>& v)
+{
+    ID3D11Buffer* b = nullptr;
+    D3D11_BUFFER_DESC vd{ (UINT)(v.size() * sizeof(Vtx)), D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0 };
+    D3D11_SUBRESOURCE_DATA vi{ v.data(), 0, 0 };
+    return SUCCEEDED(g_gpu->dev->CreateBuffer(&vd, &vi, &b)) ? b : nullptr;
+}
+// RenderPair with the check's own vertex buffer (corner picks the XF copy: kSemCorner or 0)
+static Out RenderVB(ID3D11Buffer* vb, PairKind kind, const VSKey& vk, const PSKey& pk, int corner, const VSConstants* vc,
+                    const PSConstants* pc)
+{
+    if (!vb) { Out o; o.status = "vertex-buffer-failed"; return o; }
+    g_ovr.vb = vb;
+    Out o = RenderPair(kind, vk, pk, corner, false, vc, pc);
+    g_ovr.vb = nullptr;
+    return o;
+}
+// "" when b is a moved dx columns to the right: b(x + dx, y) == a(x, y) on both targets and the
+// depth, and b's first dx columns hold the clear values (colour and depth 1.0)
+static std::string ShiftDiff(const Out& a, const Out& b, int dx)
+{
+    if (a.status != "ok" || b.status != "ok") return "render " + a.status + " / " + b.status;
+    for (UINT y = 0; y < S; y++)
+        for (UINT x = 0; x < S; x++)
+        {
+            UINT i = y * S + x;
+            bool clear = (int)x < dx;
+            const uint8_t* w0 = clear ? kClearB : &a.rt0[4 * (i - dx)];
+            const uint8_t* w1 = clear ? kClearB : &a.rt1[4 * (i - dx)];
+            float wd = clear ? 1.0f : a.depth[i - dx];
+            if (memcmp(&b.rt0[4 * i], w0, 4) || memcmp(&b.rt1[4 * i], w1, 4) || memcmp(&b.depth[i], &wd, 4))
+                return Fmt("pixel (%u,%u) of the moved render: target 0 %u,%u,%u,%u depth %.9g, want %u,%u,%u,%u depth %.9g (%s)", x, y, b.rt0[4 * i],
+                           b.rt0[4 * i + 1], b.rt0[4 * i + 2], b.rt0[4 * i + 3], b.depth[i], w0[0], w0[1], w0[2], w0[3], wd,
+                           clear ? "an uncovered column" : Fmt("pixel (%u,%u) unmoved", x - dx, y).c_str());
+        }
+    return "";
+}
+// pixels whose depth lies strictly between lo and hi
+static size_t DepthCount(const Out& o, float lo, float hi)
+{
+    size_t n = 0;
+    if (o.status == "ok")
+        for (float d : o.depth) n += d > lo && d < hi;
+    return n;
+}
+// every pixel written (depth below the clear 1.0)
+static bool AllDrawn(const Out& o) { return o.status == "ok" && DepthCount(o, -1.0f, 1.0f) == (size_t)S * S; }
+
+// V3: no VC_NRM, lit channels, cachedNormal (0,0,0): the normal is (0,0,1) (OLD-DIFFERS D1)
+static void PinV3()
+{
+    Agg a("V3.cached-normal-zero");
+    VSKey vk = DisplayVSKey();
+    vk.components &= ~VC_NRM_;
+    PSKey pk = DisplayPSKey(TexGensOf(vk));
+    VSConstants zero = BaseVS(false), unit = zero, side = zero;
+    const float z4[4] = { 0, 0, 0, 0 }, u4[4] = { 0, 0, 1, 0 }, s4[4] = { 0, 1, 0, 0 };
+    memcpy(zero.cachedNormal, z4, 16);
+    memcpy(unit.cachedNormal, u4, 16);
+    memcpy(side.cachedNormal, s4, 16);
+    PSConstants pc = BasePS(vk, zero);
+    Out rz = RenderPair(kSpecSpec, vk, pk, 0, false, &zero, &pc), ru = RenderPair(kSpecSpec, vk, pk, 0, false, &unit, &pc);
+    Out rs = RenderPair(kSpecSpec, vk, pk, 0, false, &side, &pc), uz = RenderPair(kUberVSSpecPS, vk, pk, 0, false, &zero, &pc);
+    std::string d = Diff(rz, ru, true, "cached (0,0,0)", "cached (0,0,1)");
+    a.Add(d.empty() && rz.status == "ok", "specialised: " + (d.empty() ? rz.status : d));
+    d = Diff(rz, uz, true, "specialised", "ubershader");
+    a.Add(d.empty(), "cached normal (0,0,0): " + d);
+    a.Add(rs.status == "ok" && !Diff(rs, ru, true, "", "").empty(),
+          "vacuity: cached normal (0,1,0) renders as (0,0,1), so the lit colours do not show the normal");
+    a.Emit();
+}
+
+// V7.2: input form 1 (ABC1) from the raw tangent (row 3); a NaN in the source's z becomes 1.0
+static void PinV72()
+{
+    Agg a("V7.2.nan-source-z");
+    VSKey vk = DisplayVSKey();
+    vk.texMtxInfo[0] = 1u << 2 | 3u << 7;   // regular, ST, input form 1, source row 3 (TANGENT, VC_NBT set)
+    PSKey pk = DisplayPSKey(TexGensOf(vk));
+    VSConstants vc = BaseVS(false);
+    PSConstants pc = BasePS(vk, vc);
+    auto withZ = [](float z) {
+        std::vector<Vtx> v = MakeVerts(0);
+        for (auto& x : v) x.tan[2] = z;
+        return NewVB(v);
+    };
+    ID3D11Buffer* bn = withZ(std::numeric_limits<float>::quiet_NaN());
+    ID3D11Buffer* b1 = withZ(1.0f);
+    ID3D11Buffer* b0 = withZ(0.0f);
+    Out rn = RenderVB(bn, kSpecSpec, vk, pk, 0, &vc, &pc), r1 = RenderVB(b1, kSpecSpec, vk, pk, 0, &vc, &pc);
+    Out r0 = RenderVB(b0, kSpecSpec, vk, pk, 0, &vc, &pc), un = RenderVB(bn, kUberVSSpecPS, vk, pk, 0, &vc, &pc);
+    std::string d = Diff(rn, r1, true, "z NaN", "z 1.0");
+    a.Add(d.empty() && rn.status == "ok", "specialised: " + (d.empty() ? rn.status : d));
+    d = Diff(rn, un, true, "specialised", "ubershader");
+    a.Add(d.empty(), "z NaN: " + d);
+    a.Add(r0.status == "ok" && !Diff(r0, r1, true, "", "").empty(), "vacuity: source z 0.0 renders as z 1.0, so texgen 0 does not show s.z");
+    for (ID3D11Buffer* b : { bn, b1, b0 })
+        if (b) b->Release();
+    a.Emit();
+}
+
+// V11: clip distances on, part of the grid beyond GX's far plane (z' > 0): the second distance -z'
+// removes it. Depth mapping 0.5 w + 0.5 z' (V12.1) keeps those pixels inside D3D's depth range, so
+// only the clip distance can remove them; the depth target holds the rasterised depth (no SV_Depth).
+static void PinV11()
+{
+    Agg a("V11.clip-distance-far-plane");
+    VSKey vk = DisplayVSKey();
+    PSKey pk = DisplayPSKey(TexGensOf(vk));
+    pk.perPixelDepth = 0;
+    VSConstants vc = BaseVS(false);
+    vc.proj[2][3] = 0.5f;   // C.z = P.z + 0.5
+    vc.depth[0] = vc.depth[1] = 0.5f;
+    PSConstants pc = BasePS(vk, vc);
+    Setting cd = DefaultSetting();
+    cd.cd = true;
+    cd.Apply();
+    Out on = RenderPair(kSpecSpec, vk, pk, 0, false, &vc, &pc), onU = RenderPair(kUberVSSpecPS, vk, pk, 0, false, &vc, &pc);
+    DefaultSetting().Apply();
+    Out off = RenderPair(kSpecSpec, vk, pk, 0, false, &vc, &pc);
+    size_t kept = DepthCount(on, 0.5f + 1e-5f, 1.0f), drawn = DepthCount(on, -1.0f, 0.5f), beyond = DepthCount(off, 0.5f + 1e-3f, 1.0f);
+    a.Add(on.status == "ok" && kept == 0, Fmt("specialised (%s): %zu pixels beyond the far plane (depth > 0.5) kept with clip distances on",
+                                              on.status.c_str(), kept));
+    std::string d = Diff(on, onU, true, "specialised", "ubershader");
+    a.Add(d.empty(), "clip distances on: " + d);
+    a.Add(beyond >= 8 && drawn >= 8, Fmt("vacuity: %zu pixels beyond the far plane without clip distances, %zu drawn with them (want 8 or more each)",
+                                         beyond, drawn));
+    a.Emit();
+}
+
+// V12.4: vertexRound.x = 1 at w = 2: no rounding (only w == 1 exactly is rounded)
+static void PinV124()
+{
+    Agg a("V12.4.vertex-round-w2");
+    VSKey vk = DisplayVSKey();
+    PSKey pk = DisplayPSKey(TexGensOf(vk));
+    auto consts = [](bool round, float w) {
+        VSConstants c = BaseVS(round);
+        c.vertexRound[1] = c.vertexRound[2] = 8.0f;   // a coarse grid (h = 4), so rounding would move vertices visibly
+        c.proj[3][3] = w;                             // C.w = w
+        return c;
+    };
+    VSConstants r2 = consts(true, 2.0f), n2 = consts(false, 2.0f), r1 = consts(true, 1.0f), n1 = consts(false, 1.0f);
+    PSConstants pc = BasePS(vk, r2);
+    Out a2 = RenderPair(kSpecSpec, vk, pk, 0, false, &r2, &pc), b2 = RenderPair(kSpecSpec, vk, pk, 0, false, &n2, &pc);
+    Out u2 = RenderPair(kUberVSSpecPS, vk, pk, 0, false, &r2, &pc);
+    Out a1 = RenderPair(kSpecSpec, vk, pk, 0, false, &r1, &pc), b1 = RenderPair(kSpecSpec, vk, pk, 0, false, &n1, &pc);
+    std::string d = Diff(a2, b2, true, "rounding on", "rounding off");
+    a.Add(d.empty() && a2.status == "ok", "specialised, w = 2: " + (d.empty() ? a2.status : d));
+    d = Diff(a2, u2, true, "specialised", "ubershader");
+    a.Add(d.empty(), "w = 2, rounding on: " + d);
+    a.Add(a1.status == "ok" && !Diff(a1, b1, true, "", "").empty(), "vacuity: at w = 1 rounding on renders as rounding off");
+    a.Emit();
+}
+
+// V12.5 stereo offset and V12.3 pixel offset times w, on the semantic grid (exact positions, every
+// pixel drawn): each offset moves the whole picture by exactly 2 pixels (one grid quad). The picture
+// is each quad's own vertex colour (the same COLOR0 on its six vertices, channel 0 unlit with the
+// vertex colour as material, P8 raster colour out), so interpolation is exact wherever the quad lands
+// (interpolated texture coordinates can round differently at a moved position).
+static void PinV12Offsets()
+{
+    VSKey vk;
+    memset(&vk, 0, sizeof vk);
+    vk.components = VC_COL0_;
+    vk.chan[0] = vk.chan[2] = 1;   // material from the vertex colour, lighting off
+    vk.numColorChans = 1;
+    PSKey pk = SemKey();
+    pk.colorComb[0] = 10 | 15 << 4 | 15 << 8 | 15 << 12;   // d = raster colour
+    pk.alphaComb[0] = 5 << 4 | 7 << 7 | 7 << 10 | 7 << 13;   // d = raster alpha
+    pk.tevOrder[0] = 0;                                    // raster channel 0 (COLOR0)
+    pk.ksel[0] = 0u | 1u << 2;                             // swap table 0: R G B A
+    pk.ksel[1] = 2u | 3u << 2;
+    std::vector<Vtx> verts = MakeSemVerts();
+    for (int q = 0; q < N * N; q++)
+        for (int c = 1; c < 6; c++) memcpy(verts[q * 6 + c].col0, verts[q * 6].col0, 4);
+    ID3D11Buffer* vb = NewVB(verts);
+    {
+        Agg a("V12.5.stereo-offset");
+        VSConstants v0 = SemVS(), v1 = v0;
+        v1.pixelOffset[2] = 0.25f;   // x += 0.25 * (w - 0.5) = 0.125 clip units = 2 pixels at w = 1
+        v1.pixelOffset[3] = 0.5f;
+        PSConstants pc = BasePS(vk, v0);
+        Out r0 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v0, &pc), r1 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v1, &pc);
+        Out u1 = RenderVB(vb, kUberVSSpecPS, vk, pk, kSemCorner, &v1, &pc);
+        a.Add(AllDrawn(r0), "vacuity: the unmoved render does not cover the target (" + r0.status + ")");
+        std::string d = ShiftDiff(r0, r1, 2);
+        a.Add(d.empty(), "specialised: " + d);
+        d = Diff(r1, u1, true, "specialised", "ubershader");
+        a.Add(d.empty(), "stereo offset: " + d);
+        a.Emit();
+    }
+    {
+        Agg a("V12.3.pixel-offset-w2");
+        VSConstants v0 = SemVS();
+        v0.proj[0][0] = v0.proj[1][1] = v0.proj[3][3] = 2.0f;   // C = (2x, 2y, z, 2): the same picture at w = 2
+        VSConstants v1 = v0;
+        v1.pixelOffset[0] = 0.125f;   // x += 0.125 * w = 0.25 clip units = 0.125 after the divide = 2 pixels
+        PSConstants pc = BasePS(vk, v0);
+        Out r0 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v0, &pc), r1 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v1, &pc);
+        Out u1 = RenderVB(vb, kUberVSSpecPS, vk, pk, kSemCorner, &v1, &pc);
+        a.Add(AllDrawn(r0), "vacuity: the unmoved render does not cover the target (" + r0.status + ")");
+        std::string d = ShiftDiff(r0, r1, 2);
+        a.Add(d.empty(), "specialised: " + d);
+        d = Diff(r1, u1, true, "specialised", "ubershader");
+        a.Add(d.empty(), "pixel offset at w = 2: " + d);
+        a.Emit();
+    }
+    {
+        // V12.5 at w = 2 pins the w in the stereo term: x += 0.25 * (2 - 0.5) = 0.375 clip units,
+        // 0.1875 after the divide = 3 pixels (with w taken as 1 it would be 1 pixel)
+        Agg a("V12.5.stereo-offset-w2");
+        VSConstants v0 = SemVS();
+        v0.proj[0][0] = v0.proj[1][1] = v0.proj[3][3] = 2.0f;
+        VSConstants v1 = v0;
+        v1.pixelOffset[2] = 0.25f;
+        v1.pixelOffset[3] = 0.5f;
+        PSConstants pc = BasePS(vk, v0);
+        Out r0 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v0, &pc), r1 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v1, &pc);
+        Out u1 = RenderVB(vb, kUberVSSpecPS, vk, pk, kSemCorner, &v1, &pc);
+        a.Add(AllDrawn(r0), "vacuity: the unmoved render does not cover the target (" + r0.status + ")");
+        std::string d = ShiftDiff(r0, r1, 3);
+        a.Add(d.empty(), "specialised: " + d);
+        d = Diff(r1, u1, true, "specialised", "ubershader");
+        a.Add(d.empty(), "stereo offset at w = 2: " + d);
+        a.Emit();
+    }
+    if (vb) vb->Release();
+}
+
+// P12 compare mode 2 (A.r + 256 A.g + 65536 A.b) at the edges where the blue weight decides
+static void PinP12Mode2()
+{
+    Agg a("P12.compare-mode2");
+    VSConstants vc = BaseVS(false);
+    struct T { int A[3], B[3]; };
+    const T ts[] = { { { 0, 0, 1 }, { 255, 255, 0 } }, { { 255, 255, 0 }, { 0, 0, 1 } }, { { 0, 0, 2 }, { 255, 255, 1 } },
+                     { { 9, 0, 7 }, { 8, 255, 6 } }, { { 3, 4, 5 }, { 3, 4, 5 } } };
+    for (const T& t : ts)
+        for (uint32_t op = 0; op < 2; op++)
+        {
+            PSKey k = SemKey();
+            // colour: mode 2 compares C0.rgb (a) with C1.rgb (b); a hit adds C2.rgb (c) to PREV.rgb (d); clamped
+            k.colorComb[0] = 0u | 6u << 4 | 4u << 8 | 2u << 12 | 3u << 16 | op << 18 | 1u << 19 | 2u << 20;
+            // alpha: the same mode (it compares the colour a and b, P12); a hit adds C2.a to PREV.a
+            k.alphaComb[0] = 0u << 4 | 3u << 7 | 2u << 10 | 1u << 13 | 3u << 16 | op << 18 | 1u << 19 | 2u << 20;
+            PSConstants pc = BasePS(FlatVSKey(), vc);
+            const int prev0[4] = { 5, 6, 7, 40 }, c2[4] = { 11, 22, 33, 44 };
+            for (int j = 0; j < 4; j++) { pc.colors[0][j] = prev0[j]; pc.colors[3][j] = c2[j]; }
+            for (int j = 0; j < 3; j++) { pc.colors[1][j] = t.A[j]; pc.colors[2][j] = t.B[j]; }
+            pc.colors[1][3] = 90;
+            pc.colors[2][3] = 91;
+            int prev[4];
+            TevModel(k, pc, prev);
+            uint8_t o0[4], o1[4];
+            OutBytes(k, pc, prev, o0, o1);
+            SemCheck(Fmt("A %d,%d,%d B %d,%d,%d op %u", t.A[0], t.A[1], t.A[2], t.B[0], t.B[1], t.B[2], op), k, pc, Uniform(o0, o1), true, a);
+        }
+    a.Emit();
+}
+
+// "" when o is within tol of e on target 0's colour and equal elsewhere (float arithmetic of P19)
+static std::string NearExpect(const Out& o, const Expect& e, int tol)
+{
+    if (o.status != "ok") return "render " + o.status;
+    for (UINT i = 0; i < S * S; i++)
+    {
+        bool ok = !memcmp(&o.rt1[4 * i], &e.rt1[4 * i], 4) && o.rt0[4 * i + 3] == e.rt0[4 * i + 3];
+        for (int c = 0; c < 3; c++) ok = ok && std::abs((int)o.rt0[4 * i + c] - (int)e.rt0[4 * i + c]) <= tol;
+        if (!ok)
+            return Fmt("pixel (%u,%u): got %u,%u,%u,%u want %u,%u,%u,%u (colour within %d)", i % S, i / S, o.rt0[4 * i], o.rt0[4 * i + 1],
+                       o.rt0[4 * i + 2], o.rt0[4 * i + 3], e.rt0[4 * i], e.rt0[4 * i + 1], e.rt0[4 * i + 2], e.rt0[4 * i + 3], tol);
+    }
+    return "";
+}
+
+// P19 range adjust with a range centre off the middle: the fog is least where 2 x / width - 1 equals
+// the centre. Linear fog, projection 1, z freeze plane at Z = 2^23 (ze = 0.5 before the adjust); the
+// expectation is P19 in double precision, colour within 2 (float sqrt / divide / rounding to i).
+static void PinP19Range()
+{
+    Agg a("P19.range-centre");
+    VSConstants vc = SemVS();
+    for (float centre : { 0.5f, -0.25f })
+    {
+        PSKey k = SemKey();
+        k.colorComb[0] = 2 | 15 << 4 | 15 << 8 | 15 << 12;
+        k.alphaComb[0] = 1 << 4 | 7 << 7 | 7 << 10 | 7 << 13;
+        k.flags |= PSF_ZFREEZE;
+        k.perPixelDepth = 1;
+        k.fogType = 2u | 1u << 3 | 1u << 4;   // linear, projection 1, range adjust
+        PSConstants pc = BasePS(FlatVSKey(), vc);
+        const int base[4] = { 20, 120, 220, 255 };
+        for (int j = 0; j < 4; j++) pc.colors[1][j] = base[j];
+        pc.zSlope[0] = pc.zSlope[1] = 0.0f;
+        pc.zSlope[2] = (float)(1 << 23);
+        pc.fogF[0] = 1.0f;
+        pc.fogF[1] = 0.0f;
+        pc.fogF[2] = centre;
+        pc.fogF[3] = (float)S;
+        auto kr = [&](int j) { return (double)pc.fogRange[j >> 2][j & 3]; };
+        Expect e;
+        e.rt0.resize(S * S * 4);
+        e.rt1.resize(S * S * 4);
+        for (UINT x = 0; x < S; x++)
+        {
+            double o = 2.0 * ((x + 0.5) / pc.fogF[3]) - 1.0 - centre;
+            double fi = std::clamp(9.0 - std::fabs(o) * 9.0, 0.0, 9.0);
+            int lo = (int)fi;
+            double kk = kr(lo) + (kr(lo + 1) - kr(lo)) * (fi - lo);
+            double ze = (1.0 * (double)(1 << 23) / 16777216.0) * (std::sqrt(o * o + kk * kk) / kk);
+            double f = std::clamp(ze - pc.fogF[1], 0.0, 1.0);
+            int i = (int)std::nearbyint(f * 256.0);
+            for (UINT y = 0; y < S; y++)
+            {
+                int prev[4];
+                for (int c = 0; c < 3; c++) prev[c] = (base[c] * (256 - i) + pc.fogColor[c] * i) >> 8;
+                prev[3] = base[3];
+                OutBytes(k, pc, prev, &e.rt0[4 * (y * S + x)], &e.rt1[4 * (y * S + x)]);
+            }
+        }
+        Out sp = RenderPair(kSpecSpec, FlatVSKey(), k, kSemCorner, false, &vc, &pc);
+        Out ub = RenderPair(kUberUber, FlatVSKey(), k, kSemCorner, false, &vc, &pc);
+        std::string d = NearExpect(sp, e, 2);
+        a.Add(d.empty(), Fmt("centre %g specialised: ", centre) + d);
+        d = NearExpect(ub, e, 2);
+        a.Add(d.empty(), Fmt("centre %g ubershader: ", centre) + d);
+    }
+    a.Emit();
+}
+
+static void PinChecks()
+{
+    DefaultSetting().Apply();
+    PinV3();
+    PinV72();
+    PinV11();
+    PinV124();
+    PinV12Offsets();
+    PinP12Mode2();
+    PinP19Range();
+    DefaultSetting().Apply();
+}
+
+// ---- manual sampling (section 7), new build only: map 0 is a 32 x 32 texture with 3 levels ----
+static const int kMipW = 32, kMipLevels = 3;
+static uint32_t MipTexel(int level, int x, int y) { return H(60, (uint32_t)level, (uint32_t)(y * (kMipW >> level) + x), 0); }
+static ID3D11ShaderResourceView* MipTexture()
+{
+    std::vector<std::vector<uint32_t>> lv(kMipLevels);
+    D3D11_SUBRESOURCE_DATA init[kMipLevels];
+    for (int L = 0; L < kMipLevels; L++)
+    {
+        int w = kMipW >> L;
+        lv[L].resize((size_t)w * w);
+        for (int y = 0; y < w; y++)
+            for (int x = 0; x < w; x++) lv[L][(size_t)y * w + x] = MipTexel(L, x, y);
+        init[L] = { lv[L].data(), (UINT)(w * 4), 0 };
+    }
+    D3D11_TEXTURE2D_DESC td{ (UINT)kMipW, (UINT)kMipW, (UINT)kMipLevels, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT,
+                             D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    Ref<ID3D11Texture2D> t;
+    ID3D11ShaderResourceView* v = nullptr;
+    if (FAILED(g_gpu->dev->CreateTexture2D(&td, init, &t)) || FAILED(g_gpu->dev->CreateShaderResourceView(t, nullptr, &v))) return nullptr;
+    return v;   // the view keeps the texture
+}
+// M5 (nm: the non-negative modulo)
+static int Nm(int a, int d) { return a >= 0 ? a % d : (d - 1) - ((~a) % d); }
+static int MWrap(int c, int mode, int s)
+{
+    s = std::max(s, 1);
+    if (mode == 1) return Nm(c, s);
+    if (mode == 2) return Nm(Nm(c, 2 * s) >= s ? ~c : c, s);
+    return std::clamp(c, 0, s - 1);
+}
+// M4: a texel fetch outside the level (or of a level the texture lacks) reads 0, as D3D11's Load does
+static void MRead(int x, int y, int L, int out[4])
+{
+    int w = kMipW >> L;
+    bool in = L >= 0 && L < kMipLevels && x >= 0 && y >= 0 && x < w && y < w;
+    uint32_t t = in ? MipTexel(L, x, y) : 0;
+    for (int k = 0; k < 4; k++) out[k] = (int)((t >> (8 * k)) & 255);
+}
+struct MMode
+{
+    int wrapS = 1, wrapT = 1;
+    bool mag = false, mip = false, min = false, diag = false;
+    int bias = 0, minLod = 0, maxLod = 255;
+};
+// M2, M3, M6, M7 for map 0 at fixed-point U (texDim.xy = the texture size, so M2's rescale is 1);
+// md is M3's footprint (0: none)
+static void MSample(const MMode& m, int Ux, int Uy, double md, int out[4])
+{
+    int maxLod = std::min(m.maxLod, (kMipLevels - 1) << 4);
+    int lod = md == 0.0 ? m.minLod : (int)std::floor(std::log2(md) * 16.0) + m.bias;
+    bool lin = lod > 0 ? m.min : m.mag;
+    lod = std::min(std::max(lod, m.minLod), maxLod);
+    int base = lod >> 4, frac = lod & 15;
+    if (!m.mip && frac >= 8) base++;
+    auto at = [&](int L, int r[4]) {
+        int w = kMipW >> L;
+        if (!lin)
+        {
+            MRead(MWrap(Ux >> (7 + L), m.wrapS, w), MWrap(Uy >> (7 + L), m.wrapT, w), L, r);
+            return;
+        }
+        int ux = Ux >> L, uy = Uy >> L;
+        int ax = MWrap((ux - 64) >> 7, m.wrapS, w), ay = MWrap((uy - 64) >> 7, m.wrapT, w);
+        int bx = MWrap((ux + 64) >> 7, m.wrapS, w), by = MWrap((uy + 64) >> 7, m.wrapT, w);
+        int fx = (ux - 64) & 0x7F, fy = (uy - 64) & 0x7F;
+        int t00[4], t10[4], t01[4], t11[4];
+        MRead(ax, ay, L, t00);
+        MRead(bx, ay, L, t10);
+        MRead(ax, by, L, t01);
+        MRead(bx, by, L, t11);
+        for (int k = 0; k < 4; k++)
+            r[k] = (t00[k] * (128 - fx) * (128 - fy) + t10[k] * fx * (128 - fy) + t01[k] * (128 - fx) * fy + t11[k] * fx * fy) >> 14;
+    };
+    at(base, out);
+    if (m.mip && frac != 0)
+    {
+        int n[4];
+        at(base + 1, n);
+        for (int k = 0; k < 4; k++) out[k] = (out[k] * (16 - frac) + n[k] * frac) >> 4;
+    }
+}
+// one texgen: TEXCOORD0 as it is (regular, ST, form AB11, source row 5; XF rows 0..1 of the semantic copy are exact)
+static VSKey SampVS()
+{
+    VSKey k;
+    memset(&k, 0, sizeof k);
+    k.components = VC_TEX0_;
+    k.numTexGens = 1;
+    k.texMtxInfo[0] = 5u << 7;
+    return k;
+}
+// one stage whose result is the manual sample of map 0 at coordinate 0 (colour d = TEXC, alpha d = TEXA)
+static PSKey SampPS()
+{
+    PSKey k;
+    memset(&k, 0, sizeof k);
+    k.numTexGens = 1;
+    k.numTevStages = 1;
+    k.colorComb[0] = 8u | 15u << 4 | 15u << 8 | 15u << 12;
+    k.alphaComb[0] = 4u << 4 | 7u << 7 | 7u << 10 | 7u << 13;
+    k.tevOrder[0] = 0u | 0u << 3 | 1u << 6 | 7u << 7;   // map 0, coordinate 0, enabled, raster zero
+    k.ksel[0] = 0u | 1u << 2;                          // swap table 0: R G B A
+    k.ksel[1] = 2u | 3u << 2;
+    k.alphaFunc = 7 | 7 << 3;
+    k.flags = PSF_MANUAL_SAMPLING;
+    return k;
+}
+// pixel (x, y) of the 32 x 32 target lies in grid quad x / 2 + 16 * ((31 - y) / 2) (MakeVerts' order)
+static int QuadOf(int x, int y) { return x / 2 + N * ((int)(S - 1 - y) / 2); }
+// the semantic grid with TEXCOORD0 constant over each quad: every 2 x 2 pixel block (the coarse
+// derivatives' block) sees one coordinate, so the footprint is 0 (M3: lod = min LOD), and with
+// texDim.zw = 32 the coordinate (U +- 0.5) / 4096 gives exactly U (P4 truncates toward zero)
+static ID3D11Buffer* QuadUVB(const std::function<void(int, int&, int&)>& uOfQuad)
+{
+    std::vector<Vtx> v = MakeSemVerts();
+    auto tc = [](int u) { return (float)((u + (u < 0 ? -0.5 : 0.5)) / (128.0 * kMipW)); };
+    for (int q = 0; q < N * N; q++)
+    {
+        int ux, uy;
+        uOfQuad(q, ux, uy);
+        for (int c = 0; c < 6; c++) { v[q * 6 + c].tex[0][0] = tc(ux); v[q * 6 + c].tex[0][1] = tc(uy); }
+    }
+    return NewVB(v);
+}
+static void ManualCase(Agg& a, const std::string& name, const MMode& m, const std::function<void(int, int, int&, int&)>& uOfPixel, double md,
+                       ID3D11Buffer* vb, int su, ID3D11ShaderResourceView* tex)
+{
+    VSKey vk = SampVS();
+    PSKey pk = SampPS();
+    VSConstants vc = SemVS();
+    PSConstants pc = BasePS(vk, vc);
+    pc.texDim[0][0] = pc.texDim[0][1] = kMipW;
+    pc.texDim[0][2] = pc.texDim[0][3] = su;
+    pc.texMode[0][0] = m.wrapS | m.wrapT << 2 | (int)m.mag << 4 | (int)m.mip << 5 | (int)m.min << 6 | (int)m.diag << 7;
+    pc.texMode[0][1] = m.bias;
+    pc.texMode[0][2] = m.minLod;
+    pc.texMode[0][3] = m.maxLod;
+    Expect e;
+    e.rt0.resize(S * S * 4);
+    e.rt1.resize(S * S * 4);
+    for (UINT y = 0; y < S; y++)
+        for (UINT x = 0; x < S; x++)
+        {
+            int ux, uy, prev[4];
+            uOfPixel((int)x, (int)y, ux, uy);
+            MSample(m, ux, uy, md, prev);
+            OutBytes(pk, pc, prev, &e.rt0[4 * (y * S + x)], &e.rt1[4 * (y * S + x)]);
+        }
+    g_ovr.tex0 = tex;
+    Out o = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &vc, &pc);
+    g_ovr.tex0 = nullptr;
+    std::string d = CompareExpect(o, e, false);
+    a.Add(d.empty(), name + ": " + d);
+}
+
+static void PinManual()
+{
+    DefaultSetting().Apply();
+    ID3D11ShaderResourceView* tex = MipTexture();
+    if (!tex) { rep::Fail("newonly/M.pinned", "the 3-level test texture could not be created"); return; }
+    {
+        // M5: mirror wrap where c is exactly s (mod 2s): texel columns -96..159 and rows -32..63 with s = 32
+        Agg a("newonly/M5.mirror-wrap-edge");
+        auto u = [](int q, int& ux, int& uy) { ux = 128 * (q - 96) + 64; uy = 128 * ((q * 5) % 96 - 32) + 64; };
+        ID3D11Buffer* vb = QuadUVB(u);
+        MMode m;
+        m.wrapS = m.wrapT = 2;   // nearest; footprint 0, lod = min LOD 0
+        ManualCase(a, "mirror", m, [&](int x, int y, int& ux, int& uy) { u(QuadOf(x, y), ux, uy); }, 0.0, vb, kMipW, tex);
+        if (vb) vb->Release();
+        a.Emit();
+    }
+    {
+        // M3: lod exactly 0 (footprint 0, min LOD 0) takes the magnification filter; min != mag both ways
+        Agg a("newonly/M3.lod-zero-filter");
+        auto u = [](int q, int& ux, int& uy) { ux = 128 * (q % 40 - 4) + 100; uy = 128 * (q / 7 - 3) + 30; };
+        ID3D11Buffer* vb = QuadUVB(u);
+        for (int magLin = 0; magLin < 2; magLin++)
+        {
+            MMode m;
+            m.mag = magLin != 0;
+            m.min = magLin == 0;
+            ManualCase(a, Fmt("mag linear %d min linear %d", magLin, 1 - magLin), m, [&](int x, int y, int& ux, int& uy) { u(QuadOf(x, y), ux, uy); },
+                       0.0, vb, kMipW, tex);
+        }
+        if (vb) vb->Release();
+        a.Emit();
+    }
+    {
+        // M7: linear weights over the whole 7-bit fraction (0..127)
+        Agg a("newonly/M7.linear-weights");
+        auto u = [](int q, int& ux, int& uy) {
+            ux = 128 * (q % 37 - 5) + 64 + (q * 37) % 128;
+            uy = 128 * (q % 23 - 3) + 64 + (q * 53 + 11) % 128;
+        };
+        ID3D11Buffer* vb = QuadUVB(u);
+        for (int wrap : { 1, 2, 0 })
+        {
+            MMode m;
+            m.wrapS = m.wrapT = wrap;
+            m.mag = true;   // lod 0: magnification, linear
+            ManualCase(a, Fmt("wrap %d", wrap), m, [&](int x, int y, int& ux, int& uy) { u(QuadOf(x, y), ux, uy); }, 0.0, vb, kMipW, tex);
+        }
+        if (vb) vb->Release();
+        a.Emit();
+    }
+    {
+        // M3: without mip linear a fraction of 8 or more rounds up to the next level (min LOD 7 stays on
+        // level 0, 8 goes to level 1, 24 to level 2)
+        Agg a("newonly/M3.nearest-level-rounding");
+        auto u = [](int q, int& ux, int& uy) { ux = 128 * (q % 40 - 4) + 77; uy = 128 * (q / 9 - 2) + 19; };
+        ID3D11Buffer* vb = QuadUVB(u);
+        for (int minLod : { 7, 8, 24 })
+        {
+            MMode m;
+            m.minLod = minLod;
+            ManualCase(a, Fmt("min LOD %d", minLod), m, [&](int x, int y, int& ux, int& uy) { u(QuadOf(x, y), ux, uy); }, 0.0, vb, kMipW, tex);
+        }
+        if (vb) vb->Release();
+        a.Emit();
+    }
+    {
+        // M2: max LOD limited to (levels - 1) * 16. TEXCOORD0 = (gx / 32 + 1/512, gy / 32 + 1/512) at grid
+        // vertex (gx, gy) and texDim.zw = 1024 give U = (2048 x + 1280, 64768 - 2048 y) at pixel (x, y):
+        // 16 texels a pixel, lod 64 (level 4) before the limit, level 2 after it. U >> 9 sits mid-block,
+        // so a one-unit interpolation error cannot change the texel.
+        Agg a("newonly/M2.max-lod-levels");
+        std::vector<Vtx> v = MakeSemVerts();
+        for (auto& p : v)
+        {
+            float gx = (p.pos[0] + 1.0f) * N / 2, gy = (p.pos[1] + 1.0f) * N / 2;
+            p.tex[0][0] = gx / 32.0f + 1.0f / 512.0f;
+            p.tex[0][1] = gy / 32.0f + 1.0f / 512.0f;
+        }
+        ID3D11Buffer* vb = NewVB(v);
+        MMode m;   // nearest, bias 0, min LOD 0, max LOD 255
+        ManualCase(a, "lod 64 on 3 levels", m, [](int x, int y, int& ux, int& uy) { ux = 2048 * x + 1280; uy = 64768 - 2048 * y; }, 16.0, vb, 1024, tex);
+        if (vb) vb->Release();
+        a.Emit();
+    }
+    tex->Release();
+    DefaultSetting().Apply();
+}
+
 // ---------------- vacuity (FIX1 F4) ----------------
 // a target whose 32 x 32 pixels all hold one value
 static bool SingleValued(const std::vector<uint8_t>& t)
@@ -1070,10 +1706,33 @@ void GroupRenderKeys(bool newOnly)
     const std::string pre = newOnly ? "newonly/" : "";
     if (!InitGpu()) { rep::Fail(pre + "render.device", "no WARP Direct3D 11 device"); return; }
     if (!newOnly && !g_opt.recordDir.empty() && !g_opt.checkDir.empty()) { rep::Fail("render.options", "--record and --check together"); return; }
-    if (newOnly) ManualSamplingCheck();
-    else SemanticChecks();
+    if (newOnly)
+    {
+        ManualSamplingCheck();
+        PinManual();
+    }
+    else
+    {
+        SemanticChecks();
+        PinChecks();
+    }
+    // --vkd3d-render: the pinned edge cases once more with every shader of each draw compiled by
+    // vkd3d-shader (ids "vk.<id>"), so NaN handling, clip distances, compare mode 2 and the manual
+    // sampling edges are held to the same expected values on that compiler too
+    if (g_opt.vkd3dRender && g_vkd3d.loaded)
+    {
+        s_vkRender = true;
+        g_aggPrefix = "vk.";
+        if (newOnly) PinManual();
+        else PinChecks();
+        g_aggPrefix.clear();
+        s_vkRender = false;
+    }
     std::vector<Case> cs = BuildCases(newOnly);
     rep::Info(Fmt("render%s: %zu cases", newOnly ? " (newonly)" : "", cs.size()));
+    // --vkd3d-render (T3): every case is drawn a second time from vkd3d-shader's DXBC
+    if (g_opt.vkd3dRender && !g_vkd3d.loaded) rep::Fail(pre + "render.vkd3d", "--vkd3d-render needs a loaded vkd3d-shader: " + g_vkd3d.why);
+    const bool vkOn = g_opt.vkd3dRender && g_vkd3d.loaded;
     // compile every shader first, in parallel (the cache keeps the code)
     {
         std::vector<std::pair<std::string, bool>> texts;
@@ -1096,8 +1755,10 @@ void GroupRenderKeys(bool newOnly)
             std::vector<uint8_t> code;
             long hr;
             CachedD3D(texts[i].first, texts[i].second, code, hr);
+            if (vkOn) CachedVk(texts[i].first, texts[i].second, code, hr);
         });
     }
+    Agg aVk(pre + "render.vkd3d.equals-d3dcompile");
     Agg aVS(pre + "render.a.V/L.specialised-vs-equals-ubervs"), aPS(pre + "render.a.P.specialised-ps-equals-uberps");
     Agg aSt(pre + "render.status");   // newonly: cases without a pair comparison must still render
     Agg gold(g_opt.recordDir.empty() ? "render.b.golden-check" : "render.b.golden-record");
@@ -1142,6 +1803,15 @@ void GroupRenderKeys(bool newOnly)
             std::string d = Diff(spec, mixed, c.pk.perPixelDepth != 0, "specialised", "ubershader");
             aPS.Add(d.empty() && spec.status == "ok", c.name + ": " + (d.empty() ? spec.status : d) + " " + KeyDesc(c.pk));
         }
+        if (vkOn)
+        {
+            s_vkRender = true;
+            Out sv = RenderPair(kSpecSpec, c.vk, c.pk, c.corner, c.vround);
+            Out mv = RenderPair(c.vsCheck ? kUberVSSpecPS : kSpecVSUberPS, c.vk, c.pk, c.corner, c.vround);
+            s_vkRender = false;
+            std::string d1 = Diff(spec, sv, true, "d3dcompile", "vkd3d"), d2 = Diff(mixed, mv, true, "d3dcompile", "vkd3d");
+            aVk.Add(d1.empty() && d2.empty(), c.name + ": " + (d1.empty() ? "mixed pair: " + d2 : "specialised pair: " + d1));
+        }
         std::string file = SafeName(c.name) + ".bin";
         if (!golden) continue;
         if (!g_opt.recordDir.empty())
@@ -1167,6 +1837,7 @@ void GroupRenderKeys(bool newOnly)
     if (!newOnly || aVS.items) aVS.Emit();
     if (!newOnly || aPS.items) aPS.Emit();
     if (newOnly) aSt.Emit();
+    if (vkOn) aVk.Emit();
     rep::Info(Fmt("render%s: %zu cases without a pair comparison (12.3 permitted differences)", newOnly ? " (newonly)" : "", goldenOnly));
     rep::Info(Fmt("render%s vacuity: %zu of %zu cases have a single-valued colour target 0 with the specialised pair (%zu of them also a "
                   "single-valued depth), %zu with the mixed pair",

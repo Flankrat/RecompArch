@@ -26,6 +26,10 @@ int Passed();
 int Skipped();
 }   // namespace rep
 
+// put in front of every Agg id made while it is set (the pinned checks' second pass through
+// --vkd3d-render uses "vk.", so its results have their own ids); main thread only
+extern std::string g_aggPrefix;
+
 // a check made of many items (keys): PASS once when all passed, else one FAIL line per failing
 // item (at most kMaxFailLines, then a summary FAIL line)
 struct Agg
@@ -34,7 +38,7 @@ struct Agg
     std::mutex m;
     size_t items = 0, fails = 0;
     std::vector<std::string> lines;
-    explicit Agg(std::string i) : id(std::move(i)) {}
+    explicit Agg(std::string i) : id(g_aggPrefix + std::move(i)) {}
     void Ok();
     void Bad(const std::string& detail);
     void Add(bool ok, const std::string& detailIfBad) { if (ok) Ok(); else Bad(detailIfBad); }
@@ -54,6 +58,8 @@ struct Options
     std::string recordDir, checkDir;   // render golden mode
     unsigned jobs = 0;                 // compile threads (0: hardware threads)
     bool exhaustive = false;           // compile group: every key under every single-factor setting
+    bool vkd3dRender = false;          // render / newonly: also draw every case from vkd3d-shader's DXBC
+                                       // and compare it pixel-exactly with the D3DCompile draw (needs --vkd3d)
 };
 extern Options g_opt;
 bool GroupOn(const char* g);
