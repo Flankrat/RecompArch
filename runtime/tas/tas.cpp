@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Script player for --tas runs. The whole script is read and checked when it is loaded; while the
+// game runs, controller polls advance it, presented frames take pictures and telemetry rows, and
+// disc reads are recorded for `file` conditions.
 #include "tas.h"
 #include "../cpu/cpu.h"
 #include "../cpu/game_dll.h"
@@ -9,665 +12,1282 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../platform/platform.h"
-
-#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
-#include <sstream>
-#include <tuple>
+#include <optional>
+#include <string_view>
 #include <vector>
-
-// (g_tasProbe and the call counters: the game library's, ppc_context.h / cpu/game_dll.h)
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 namespace
 {
-// ------------------------------------------------------------------ guest values
-// Address expressions: hex constants, game address names (recipes/<console>/<game>/game_addrs.txt, the
-// installed release's value), probes (p0..p15), "+"/"-" offsets and [expr] for reading a
-// pointer, e.g. "[p2+0x10]+0x44" or "[PlayerPtr]+380".
-bool ValidGuest(uint32_t a, uint32_t size)
-{
-    uint32_t seg = a >> 28, phys = a & 0x0FFFFFFF;
-    if (seg == 0x8 || seg == 0xC) return phys + size <= MEM1_SIZE;
-    if (seg == 0x9 || seg == 0xD) return phys + size <= MEM2_SIZE;
-    return false;
-}
-
-bool EvalAddr(const std::string& s, size_t& i, uint32_t& out);
-
-bool GameAddrByName(const std::string& name, uint32_t& out)
-{
-    static const char* const kNames[] = {
+// Every game address name of the build, in the order of g_gameAddrs (null-terminated).
+const char* const kTasGameAddrNameOrder[] = {
 #define GAME_ADDR_NAME(name) #name,
 #include "game_addr_names.inc"
 #undef GAME_ADDR_NAME
-    };
-    for (size_t k = 0; k < std::size(kNames); k++)
-        if (name == kNames[k])
-        {
-            out = g_gameAddrs[k];
-            return out != 0;   // 0: the game being played has no such address
-        }
+    nullptr,
+};
+
+constexpr int kTasStepsPerPoll = 10000;
+constexpr int kTasDeepestInclude = 9;
+constexpr double kTasTapRelease = 0.1;
+constexpr double kTasDefaultTapLength = 0.1;
+constexpr double kTasDefaultMashPeriod = 0.2;
+constexpr double kTasUntilMashPeriod = 0.2;
+constexpr double kTasDefaultUntilLimit = 60.0;
+constexpr unsigned kTasCsvFlushEvery = 60;
+
+// One player's share of what a command (or the background) presses.
+struct TasFeedPart
+{
+    uint16_t held = 0;
+    bool analogTouched = false;
+    float axes[6] = { 0, 0, 0, 0, 0, 0 };   // LT LX LY RT RX RY
+    float pointer[2] = { -1.0f, -1.0f };    // x, y; below 0 leaves the pad alone
+};
+
+enum class TasMemKind : uint8_t { F32, S16, S32, S8, U16, U32, U8 };
+enum class TasRelation : uint8_t { Never, Eq, Ge, Gt, Le, Lt, Ne };
+
+struct TasGuestTest
+{
+    bool onDiscReads = false;
+    std::string needle;        // disc-read form
+    TasMemKind width = TasMemKind::U8;
+    std::string addressText;
+    TasRelation relation = TasRelation::Never;
+    double threshold = 0;
+};
+
+enum class TasActionKind : uint8_t
+{
+    Assert, AwaitTrue, CallSnap, Exit, HoldFor, LoopClose, LoopOpen, MarkReads, MemDump,
+    Note, PauseFor, PulseFor, SetBackdrop, Snapshot, TapFor, Toggle,
+};
+
+struct TasAction
+{
+    TasActionKind kind = TasActionKind::Note;
+    int srcLine = 0;
+    double span = 0;           // duration
+    double cadence = 0;        // mash period
+    double limit = kTasDefaultUntilLimit;
+    TasFeedPart feed[2];       // players 1 and 2
+    std::vector<TasGuestTest> tests;
+    std::string label;         // log text, NAME, option id, check message
+    bool labelGiven = false;
+    bool flag = false;         // option on/off
+    int number = 0;            // repeat count, quit code
+};
+
+struct TasCsvColumn
+{
+    std::string title;
+    TasMemKind width = TasMemKind::U8;
+    std::string addressText;
+};
+
+struct TasRunState
+{
+    std::vector<TasAction> actions;
+    std::vector<size_t> loopReturn;    // per action: where a closing `end` jumps back to
+    std::vector<TasCsvColumn> columns;
+    std::atomic<bool> live{ false };
+    std::atomic<int> padCount{ 1 };
+    std::filesystem::path outRoot;
+    bool outChosen = false;
+
+    // guest (poll) thread
+    size_t cursor = 0;
+    bool entered = false;
+    double enteredAt = 0;
+    std::vector<int> loopCounters;
+    TasFeedPart backdrop[2];
+    GamepadState secondPad;
+    double callsSince = 0;
+
+    // shared with the render and disc threads
+    std::mutex shareLock;
+    std::optional<std::string> pendingShot;
+    std::string markerText;
+    bool markerFresh = false;
+    std::vector<std::string> discReads;
+    size_t readsMark = 0;
+
+    // telemetry (render thread, plus the flush at quit)
+    std::mutex csvLock;
+    std::string csvPath;
+    bool csvTried = false;
+    FILE* csv = nullptr;
+    unsigned csvRows = 0;
+};
+
+TasRunState& TasRun()
+{
+    static TasRunState state;
+    return state;
+}
+
+// Thrown while loading for a number that cannot be converted.
+struct TasNumberFault
+{
+    std::string why;
+};
+
+bool TasIsDigit(char c) { return c >= '0' && c <= '9'; }
+
+double TasGuestSeconds()
+{
+    const int64_t ticks = (int64_t)(Timebase_Now() - g_tbBootValue);
+    return (double)ticks / (double)TB_FREQ;
+}
+
+// ---------------------------------------------------------------- guest memory and addresses
+
+bool TasGuestSpanReadable(uint32_t addr, uint32_t bytes)
+{
+    const uint32_t region = addr >> 28;
+    const uint64_t reach = (uint64_t)(addr & 0x0FFFFFFFu) + bytes;
+    if (region == 0x8 || region == 0xC) return reach <= MEM1_SIZE;
+    if (region == 0x9 || region == 0xD) return reach <= MEM2_SIZE;
     return false;
 }
 
-bool EvalTerm(const std::string& s, size_t& i, uint32_t& out)
+// Value of a game address name in the current release; false for unknown names.
+bool TasLookupGameAddr(std::string_view name, uint32_t& value)
 {
-    if (i < s.size() && (isalpha((unsigned char)s[i]) || s[i] == '_'))
+    static const std::map<std::string, size_t, std::less<>> byName = [] {
+        std::map<std::string, size_t, std::less<>> built;
+        for (size_t k = 0; kTasGameAddrNameOrder[k]; ++k) built.emplace(kTasGameAddrNameOrder[k], k);
+        return built;
+    }();
+    const auto hit = byName.find(name);
+    if (hit == byName.end()) return false;
+    value = g_gameAddrs[hit->second];
+    return true;
+}
+
+// Walks one address expression; the text is re-read at every use.
+class TasAddressWalker
+{
+public:
+    explicit TasAddressWalker(std::string_view text) : m_text(text) {}
+
+    bool Resolve(uint32_t& result)
     {
-        size_t j = i;
-        while (j < s.size() && (isalnum((unsigned char)s[j]) || s[j] == '_')) j++;
-        if (GameAddrByName(s.substr(i, j - i), out))
-        {
-            i = j;
-            return true;
-        }
+        return SumUntilStop(result) && m_pos == m_text.size();
     }
-    if (i < s.size() && s[i] == '[')
+
+private:
+    std::string_view m_text;
+    size_t m_pos = 0;
+
+    bool SumUntilStop(uint32_t& total)
     {
-        i++;
-        uint32_t p;
-        if (!EvalAddr(s, i, p) || i >= s.size() || s[i] != ']') return false;
-        i++;
-        if (!ValidGuest(p, 4)) return false;
-        out = Read32(p);
+        if (!OneTerm(total)) return false;
+        while (m_pos < m_text.size() && (m_text[m_pos] == '+' || m_text[m_pos] == '-'))
+        {
+            const bool adding = m_text[m_pos++] == '+';
+            uint32_t operand = 0;
+            if (!OneTerm(operand)) return false;
+            total = adding ? total + operand : total - operand;
+        }
         return true;
     }
-    if (i < s.size() && (s[i] == 'p' || s[i] == 'P'))
+
+    bool OneTerm(uint32_t& value)
     {
-        size_t j = i + 1;
-        int n = 0;
-        // (stops growing past 16: a long number overflowed int and came out negative)
-        while (j < s.size() && isdigit((unsigned char)s[j])) n = std::min(n * 10 + (s[j++] - '0'), 100);
-        if (j == i + 1 || n >= 16) return false;
-        i = j;
-        out = g_tasProbe[n];
-        return out != 0;
-    }
-    size_t j = i;
-    if (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0) j += 2;
-    size_t k = j;
-    while (k < s.size() && isxdigit((unsigned char)s[k])) k++;
-    if (k == j) return false;
-    out = (uint32_t)strtoul(s.substr(j, k - j).c_str(), nullptr, 16);
-    i = k;
-    return true;
-}
-
-bool EvalAddr(const std::string& s, size_t& i, uint32_t& out)
-{
-    if (!EvalTerm(s, i, out)) return false;
-    while (i < s.size() && (s[i] == '+' || s[i] == '-'))
-    {
-        char op = s[i++];
-        uint32_t v;
-        if (!EvalTerm(s, i, v)) return false;
-        out = op == '+' ? out + v : out - v;
-    }
-    return true;
-}
-
-enum class VType { U8, S8, U16, S16, U32, S32, F32 };
-
-bool ParseType(const std::string& t, VType& v)
-{
-    static const struct { const char* n; VType v; } kTypes[] = {
-        { "u8", VType::U8 }, { "s8", VType::S8 }, { "u16", VType::U16 }, { "s16", VType::S16 },
-        { "u32", VType::U32 }, { "s32", VType::S32 }, { "f32", VType::F32 },
-    };
-    for (auto& k : kTypes)
-        if (t == k.n) { v = k.v; return true; }
-    return false;
-}
-
-// Reads a typed value; false if the address does not resolve to guest RAM.
-bool ReadValue(VType t, const std::string& expr, double& out)
-{
-    size_t i = 0;
-    uint32_t a;
-    if (!EvalAddr(expr, i, a) || i != expr.size()) return false;
-    uint32_t size = (t == VType::U8 || t == VType::S8) ? 1 : (t == VType::U16 || t == VType::S16) ? 2 : 4;
-    if (!ValidGuest(a, size)) return false;
-    switch (t)
-    {
-    case VType::U8: out = Read8(a); break;
-    case VType::S8: out = (int8_t)Read8(a); break;
-    case VType::U16: out = Read16(a); break;
-    case VType::S16: out = (int16_t)Read16(a); break;
-    case VType::U32: out = Read32(a); break;
-    case VType::S32: out = (int32_t)Read32(a); break;
-    case VType::F32: { uint32_t u = Read32(a); float f; memcpy(&f, &u, 4); out = f; break; }
-    }
-    return true;
-}
-
-// ------------------------------------------------------------------ script
-enum class Op { FileMark, Wait, Hold, Tap, Mash, Set, Until, Check, Log, Shot, Dump, Calls, Repeat, End, Quit, Option };
-
-struct Input
-{
-    uint16_t buttons = 0;
-    float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0, px = -1, py = -1;
-    bool stick = false;
-};
-
-struct Cond
-{
-    bool file = false;     // "file <substring>"
-    std::string text;      // file substring or address expression
-    VType type = VType::U32;
-    std::string op;
-    double value = 0;
-};
-
-struct Cmd
-{
-    Op op;
-    double secs = 0, period = 0;
-    Input input, input2;   // player 1, player 2 ("P2:" inputs)
-    bool mash = false;
-    std::vector<Cond> conds;   // all must hold
-    std::string text;
-    int count = 0, match = -1;
-    int line = 0;
-};
-
-struct Watch
-{
-    std::string name, expr;
-    VType type;
-};
-
-std::vector<Cmd> s_cmds;
-std::vector<Watch> s_watches;
-bool s_active = false;
-size_t s_pc = 0;
-double s_cmdStart = -1;
-Input s_background, s_background2;
-int s_players = 1;   // "players N": controllers the game sees while a script runs
-GamepadState s_pad2;
-std::vector<int> s_repeatLeft;
-std::mutex s_fileMutex;
-std::vector<std::string> s_fileReads;
-size_t s_fileMark = 0;
-std::mutex s_shotMutex;
-std::string s_shotName;
-FILE* s_csv = nullptr;
-std::string s_csvPath;
-std::atomic<uint32_t> s_marker{ 0 };
-std::string s_markerText;
-std::mutex s_markerMutex;
-std::filesystem::path s_outDir;
-
-// seconds since boot (the time base starts at the real date there, kernel/boot.cpp)
-double Now() { return (double)(Timebase_Now() - g_tbBootValue) / (double)TB_FREQ; }
-
-bool ParseInputToken(const std::string& word, Input& in)
-{
-    std::istringstream parts(word);
-    std::string tok;
-    bool ok = true;
-    while (std::getline(parts, tok, '+'))
-    {
-        auto eq = tok.find('=');
-        if (eq != std::string::npos)
+        if (m_pos >= m_text.size()) return false;
+        const char lead = m_text[m_pos];
+        if (std::isalpha((unsigned char)lead) || lead == '_')
         {
-            float v = std::stof(tok.substr(eq + 1));
-            std::string k = tok.substr(0, eq);
-            if (k == "PX") in.px = v;
-            else if (k == "PY") in.py = v;
-            else
+            size_t stop = m_pos;
+            while (stop < m_text.size() && (std::isalnum((unsigned char)m_text[stop]) || m_text[stop] == '_')) ++stop;
+            uint32_t named = 0;
+            if (TasLookupGameAddr(m_text.substr(m_pos, stop - m_pos), named) && named != 0)
             {
-                in.stick = true;
-                if (k == "LX") in.lx = v; else if (k == "LY") in.ly = v; else if (k == "RX") in.rx = v;
-                else if (k == "RY") in.ry = v; else if (k == "RT") in.rt = v; else if (k == "LT") in.lt = v;
-                else ok = false;
+                m_pos = stop;
+                value = named;
+                return true;
             }
-            continue;
         }
-        static const struct { const char* n; uint16_t b; } kNames[] = {
-            { "A", PAD_A }, { "B", PAD_B }, { "X", PAD_X }, { "Y", PAD_Y }, { "LB", PAD_LB }, { "RB", PAD_RB },
-            { "START", PAD_START }, { "BACK", PAD_BACK }, { "UP", PAD_DPAD_UP }, { "DOWN", PAD_DPAD_DOWN },
-            { "LEFT", PAD_DPAD_LEFT }, { "RIGHT", PAD_DPAD_RIGHT }, { "HOME", PAD_HOME }, { "LS", PAD_LTHUMB },
-            { "RS", PAD_RTHUMB },
-        };
-        bool found = false;
-        for (auto& n : kNames)
-            if (tok == n.n) { in.buttons |= n.b; found = true; }
-        if (!found && tok != "NONE") ok = false;
+        if (lead == '[') return Deref(value);
+        if (lead == 'p' || lead == 'P') return ProbeSlot(value);
+        return HexLiteral(value);
     }
-    return ok;
-}
 
-bool ParseInputFor(const std::string& word, Input& p1, Input& p2)
-{
-    if (word.rfind("P2:", 0) == 0) return ParseInputToken(word.substr(3), p2);
-    return ParseInputToken(word, p1);
-}
-
-bool ParseCond(std::istringstream& ss, std::string first, Cond& c)
-{
-    if (first == "file") { c.file = true; return (bool)(ss >> c.text); }
-    if (!ParseType(first, c.type)) return false;
-    return (bool)(ss >> c.text >> c.op >> c.value);
-}
-
-bool TestCond(const Cond& c)
-{
-    if (c.file)
+    bool Deref(uint32_t& value)
     {
-        std::lock_guard lk(s_fileMutex);
-        for (size_t i = s_fileMark; i < s_fileReads.size(); i++)
-            if (s_fileReads[i].find(c.text) != std::string::npos) return true;
+        ++m_pos;
+        uint32_t inner = 0;
+        if (!SumUntilStop(inner)) return false;
+        if (m_pos >= m_text.size() || m_text[m_pos] != ']') return false;
+        ++m_pos;
+        if (!TasGuestSpanReadable(inner, 4)) return false;
+        value = Read32(inner);
+        return true;
+    }
+
+    bool ProbeSlot(uint32_t& value)
+    {
+        size_t at = m_pos + 1;
+        unsigned slot = 0;
+        bool sawDigit = false, tooHigh = false;
+        while (at < m_text.size() && TasIsDigit(m_text[at]))
+        {
+            sawDigit = true;
+            if (!tooHigh)
+            {
+                slot = slot * 10 + (unsigned)(m_text[at] - '0');
+                tooHigh = slot >= 16;
+            }
+            ++at;
+        }
+        if (!sawDigit || tooHigh) return false;
+        const uint32_t stored = g_tasProbe[slot];
+        if (stored == 0) return false;
+        m_pos = at;
+        value = stored;
+        return true;
+    }
+
+    bool HexLiteral(uint32_t& value)
+    {
+        size_t at = m_pos;
+        if (m_text.size() - at >= 2 && m_text[at] == '0' && (m_text[at + 1] == 'x' || m_text[at + 1] == 'X')) at += 2;
+        const size_t firstDigit = at;
+        uint32_t acc = 0;
+        while (at < m_text.size() && std::isxdigit((unsigned char)m_text[at]))
+        {
+            const char c = m_text[at];
+            const uint32_t nibble = TasIsDigit(c) ? (uint32_t)(c - '0') : (uint32_t)(std::tolower((unsigned char)c) - 'a' + 10);
+            acc = (acc << 4) | nibble;   // more than eight digits keep the low 32 bits
+            ++at;
+        }
+        if (at == firstDigit) return false;
+        m_pos = at;
+        value = acc;
+        return true;
+    }
+};
+
+uint32_t TasMemKindBytes(TasMemKind kind)
+{
+    switch (kind)
+    {
+    case TasMemKind::U8:
+    case TasMemKind::S8: return 1;
+    case TasMemKind::U16:
+    case TasMemKind::S16: return 2;
+    default: return 4;
+    }
+}
+
+// Reads a typed guest value at an expression; false if it cannot be evaluated or read.
+bool TasSampleGuest(TasMemKind kind, const std::string& addressText, double& out)
+{
+    uint32_t addr = 0;
+    if (!TasAddressWalker(addressText).Resolve(addr)) return false;
+    if (!TasGuestSpanReadable(addr, TasMemKindBytes(kind))) return false;
+    switch (kind)
+    {
+    case TasMemKind::U8: out = (double)Read8(addr); break;
+    case TasMemKind::S8: out = (double)(int8_t)Read8(addr); break;
+    case TasMemKind::U16: out = (double)Read16(addr); break;
+    case TasMemKind::S16: out = (double)(int16_t)Read16(addr); break;
+    case TasMemKind::U32: out = (double)Read32(addr); break;
+    case TasMemKind::S32: out = (double)(int32_t)Read32(addr); break;
+    case TasMemKind::F32:
+    {
+        const uint32_t bits = Read32(addr);
+        float f;
+        std::memcpy(&f, &bits, sizeof f);
+        out = (double)f;
+        break;
+    }
+    }
+    return true;
+}
+
+bool TasTestHolds(TasRunState& run, const TasGuestTest& test)
+{
+    if (test.onDiscReads)
+    {
+        std::lock_guard<std::mutex> hold(run.shareLock);
+        for (size_t k = run.readsMark; k < run.discReads.size(); ++k)
+            if (run.discReads[k].find(test.needle) != std::string::npos) return true;
         return false;
     }
-    double v;
-    if (!ReadValue(c.type, c.text, v)) return false;
-    const std::string& o = c.op;
-    if (o == "==") return v == c.value;
-    if (o == "!=") return v != c.value;
-    if (o == "<") return v < c.value;
-    if (o == "<=") return v <= c.value;
-    if (o == ">") return v > c.value;
-    if (o == ">=") return v >= c.value;
-    return false;
-}
-
-void LoadFile(const std::filesystem::path& path, int depth)
-{
-    std::ifstream f(path);
-    if (!f) FATAL("TAS: cannot open {}", path.string());
-    std::string line;
-    int n = 0;
-    while (std::getline(f, line))
+    double seen = 0;
+    if (!TasSampleGuest(test.width, test.addressText, seen)) return false;
+    switch (test.relation)
     {
-        n++;
-        if (!line.empty() && line.back() == '\r') line.pop_back();   // CRLF files outside Windows
-        if (auto h = line.find('#'); h != std::string::npos) line.resize(h);
-        std::istringstream ss(line);
-        std::string w;
-        if (!(ss >> w)) continue;
-        auto bad = [&]() { FATAL("TAS: {}:{}: cannot parse '{}'", path.filename().string(), n, line); };
-        Cmd c{};
-        c.line = n;
-        if (w == "include")
-        {
-            std::string inc;
-            ss >> inc;
-            if (depth > 8) bad();
-            LoadFile(path.parent_path() / inc, depth + 1);
-            continue;
-        }
-        if (w == "watch")
-        {
-            Watch wt;
-            std::string t;
-            if (!(ss >> wt.name >> t >> wt.expr) || !ParseType(t, wt.type)) bad();
-            s_watches.push_back(wt);
-            continue;
-        }
-        if (w == "players")
-        {
-            if (!(ss >> s_players) || s_players < 1 || s_players > 2) bad();
-            continue;
-        }
-        if (w == "filemark") c.op = Op::FileMark;
-        else if (w == "wait") { c.op = Op::Wait; if (!(ss >> c.secs)) bad(); }
-        else if (w == "hold" || w == "tap" || w == "set" || w == "mash")
-        {
-            c.op = w == "hold" ? Op::Hold : w == "tap" ? Op::Tap : w == "set" ? Op::Set : Op::Mash;
-            if (c.op == Op::Hold && !(ss >> c.secs)) bad();
-            std::string tok;
-            while (ss >> tok)
-            {
-                if (isdigit((unsigned char)tok[0]) || tok[0] == '.')
-                {
-                    // tap INPUT [secs], mash INPUT secs [period]
-                    if (c.secs == 0 || c.op == Op::Hold) c.secs = std::stod(tok);
-                    else c.period = std::stod(tok);
-                    continue;
-                }
-                if (!ParseInputFor(tok, c.input, c.input2)) bad();
-            }
-            if (c.op == Op::Tap && c.secs == 0) c.secs = 0.1;
-            if (c.op == Op::Mash && c.secs == 0) bad();
-            if (c.period == 0) c.period = 0.2;
-        }
-        else if (w == "until" || w == "check")
-        {
-            c.op = w == "until" ? Op::Until : Op::Check;
-            c.secs = 60;
-            std::string tok;
-            while (ss >> tok)
-            {
-                if (tok == "timeout") { if (!(ss >> c.secs)) bad(); continue; }
-                if (tok == "mash") { std::string in; if (!(ss >> in) || !ParseInputFor(in, c.input, c.input2)) bad(); c.mash = true; c.period = 0.2; continue; }
-                if (tok == "and") continue;
-                if (c.op == Op::Check && tok == "msg") { std::getline(ss, c.text); break; }
-                Cond cd;
-                if (!ParseCond(ss, tok, cd)) bad();
-                c.conds.push_back(cd);
-            }
-            if (c.conds.empty()) bad();
-        }
-        else if (w == "log" || w == "shot" || w == "dump" || w == "calls")
-        {
-            c.op = w == "log" ? Op::Log : w == "shot" ? Op::Shot : w == "dump" ? Op::Dump : Op::Calls;
-            std::getline(ss, c.text);
-            while (!c.text.empty() && c.text[0] == ' ') c.text.erase(0, 1);
-            if (c.op != Op::Log && c.text.empty()) bad();
-        }
-        else if (w == "option")
-        {
-            // option <id> on|off: switches a game option while playing (gecko.h), as the
-            // Game options tab does
-            std::string state;
-            c.op = Op::Option;
-            if (!(ss >> c.text >> state) || (state != "on" && state != "off")) bad();
-            c.count = state == "on";
-        }
-        else if (w == "repeat") { c.op = Op::Repeat; if (!(ss >> c.count)) bad(); }
-        else if (w == "end") c.op = Op::End;
-        else if (w == "quit") { c.op = Op::Quit; ss >> c.count; }
-        else bad();
-        s_cmds.push_back(c);
+    case TasRelation::Eq: return seen == test.threshold;
+    case TasRelation::Ne: return seen != test.threshold;
+    case TasRelation::Lt: return seen < test.threshold;
+    case TasRelation::Le: return seen <= test.threshold;
+    case TasRelation::Gt: return seen > test.threshold;
+    case TasRelation::Ge: return seen >= test.threshold;
+    default: return false;
     }
 }
 
-void Marker(const std::string& text)
+// ---------------------------------------------------------------- words and numbers
+
+struct TasWordSpan
 {
-    LOG_INFO("TAS: {}", text);
-    std::lock_guard lk(s_markerMutex);
-    s_markerText = text;
-    s_marker++;
+    std::string text;
+    size_t stop = 0;   // offset in the line just past the word
+};
+
+// The words of one line, consumed front to back; a partly used word can be handed back.
+class TasLineWords
+{
+public:
+    explicit TasLineWords(const std::string& line)
+    {
+        size_t at = 0;
+        while (at < line.size())
+        {
+            while (at < line.size() && std::isspace((unsigned char)line[at])) ++at;
+            const size_t from = at;
+            while (at < line.size() && !std::isspace((unsigned char)line[at])) ++at;
+            if (at > from) m_queue.push_back({ line.substr(from, at - from), at });
+        }
+    }
+    bool Take(TasWordSpan& word)
+    {
+        if (m_queue.empty()) return false;
+        word = std::move(m_queue.front());
+        m_queue.pop_front();
+        return true;
+    }
+    void HandBack(std::string rest, size_t stop) { m_queue.push_front({ std::move(rest), stop }); }
+
+private:
+    std::deque<TasWordSpan> m_queue;
+};
+
+// Length of the longest leading decimal real in `w` (0 if none), and its value.
+size_t TasScanDecimal(const std::string& w, double& value)
+{
+    size_t at = 0, mantissaDigits = 0;
+    if (at < w.size() && (w[at] == '+' || w[at] == '-')) ++at;
+    while (at < w.size() && TasIsDigit(w[at])) ++at, ++mantissaDigits;
+    if (at < w.size() && w[at] == '.')
+    {
+        ++at;
+        while (at < w.size() && TasIsDigit(w[at])) ++at, ++mantissaDigits;
+    }
+    if (mantissaDigits == 0) return 0;
+    if (at < w.size() && (w[at] == 'e' || w[at] == 'E'))
+    {
+        size_t probe = at + 1;
+        if (probe < w.size() && (w[probe] == '+' || w[probe] == '-')) ++probe;
+        const size_t expFrom = probe;
+        while (probe < w.size() && TasIsDigit(w[probe])) ++probe;
+        if (probe > expFrom) at = probe;
+    }
+    const std::string piece = w.substr(0, at);
+    errno = 0;
+    value = std::strtod(piece.c_str(), nullptr);
+    if (errno == ERANGE && std::isinf(value)) return 0;
+    return at;
 }
 
-[[noreturn]] void Quit(int code)
+// A decimal real in a fixed position; what follows the number becomes the next word.
+bool TasTakeDecimal(TasLineWords& words, double& value)
 {
-    LOG_INFO("TAS: quit ({})", code);
-    if (s_csv) fflush(s_csv);
+    TasWordSpan word;
+    if (!words.Take(word)) return false;
+    const size_t used = TasScanDecimal(word.text, value);
+    if (used == 0) return false;
+    if (used < word.text.size()) words.HandBack(word.text.substr(used), word.stop);
+    return true;
+}
+
+enum class TasIntScan : uint8_t { Absent, Fits, Overflows };
+
+// Leading decimal integer; on overflow `value` is clamped to the int range.
+TasIntScan TasScanInt(const std::string& w, int& value)
+{
+    size_t at = 0;
+    bool negative = false;
+    if (at < w.size() && (w[at] == '+' || w[at] == '-')) negative = w[at++] == '-';
+    const size_t from = at;
+    long long magnitude = 0;
+    bool huge = false;
+    while (at < w.size() && TasIsDigit(w[at]))
+    {
+        if (!huge)
+        {
+            magnitude = magnitude * 10 + (w[at] - '0');
+            huge = magnitude > (long long)INT_MAX + 1;
+        }
+        ++at;
+    }
+    if (at == from) return TasIntScan::Absent;
+    const long long signedValue = negative ? -magnitude : magnitude;
+    if (huge || signedValue > INT_MAX || signedValue < INT_MIN)
+    {
+        value = negative ? INT_MIN : INT_MAX;
+        return TasIntScan::Overflows;
+    }
+    value = (int)signedValue;
+    return TasIntScan::Fits;
+}
+
+bool TasTakeStrictInt(TasLineWords& words, int& value)
+{
+    TasWordSpan word;
+    return words.Take(word) && TasScanInt(word.text, value) == TasIntScan::Fits;
+}
+
+bool TasLooksLikeLooseNumber(const std::string& w)
+{
+    return !w.empty() && (TasIsDigit(w[0]) || w[0] == '.');
+}
+
+// Free-standing numbers in hold/tap/mash/set use the C library's general conversion.
+double TasConvertLoose(const std::string& w)
+{
+    errno = 0;
+    char* end = nullptr;
+    const double v = std::strtod(w.c_str(), &end);
+    if (end == w.c_str()) throw TasNumberFault{ "'" + w + "' is not a number" };
+    if (errno == ERANGE)
+    {
+        const char* side = std::isinf(v) ? "too large" : "too small";
+        throw TasNumberFault{ "'" + w + "' is " + side + " to be held in a double" };
+    }
+    return v;
+}
+
+float TasConvertAxisValue(const std::string& text)
+{
+    errno = 0;
+    char* end = nullptr;
+    const float v = std::strtof(text.c_str(), &end);
+    if (end == text.c_str()) throw TasNumberFault{ "input value '" + text + "' is not a number" };
+    if (errno == ERANGE)
+    {
+        const char* side = std::isinf(v) ? "too large" : "too small";
+        throw TasNumberFault{ "input value '" + text + "' is " + side + " to be held in a float" };
+    }
+    return v;
+}
+
+bool TasReadMemKind(const std::string& w, TasMemKind& kind)
+{
+    static const std::map<std::string, TasMemKind, std::less<>> byName = {
+        { "f32", TasMemKind::F32 }, { "s16", TasMemKind::S16 }, { "s32", TasMemKind::S32 }, { "s8", TasMemKind::S8 },
+        { "u16", TasMemKind::U16 }, { "u32", TasMemKind::U32 }, { "u8", TasMemKind::U8 },
+    };
+    const auto hit = byName.find(w);
+    if (hit == byName.end()) return false;
+    kind = hit->second;
+    return true;
+}
+
+TasRelation TasReadRelation(const std::string& w)
+{
+    static const std::map<std::string, TasRelation, std::less<>> byText = {
+        { "!=", TasRelation::Ne }, { "<", TasRelation::Lt }, { "<=", TasRelation::Le },
+        { "==", TasRelation::Eq }, { ">", TasRelation::Gt }, { ">=", TasRelation::Ge },
+    };
+    const auto hit = byText.find(w);
+    return hit == byText.end() ? TasRelation::Never : hit->second;
+}
+
+// ---------------------------------------------------------------- input words
+
+bool TasAbsorbInputPart(std::string_view part, TasFeedPart& into)
+{
+    const size_t eq = part.find('=');
+    if (eq != std::string_view::npos)
+    {
+        const float amount = TasConvertAxisValue(std::string(part.substr(eq + 1)));
+        const std::string_view key = part.substr(0, eq);
+        static const char* const kAxisKeys[6] = { "LT", "LX", "LY", "RT", "RX", "RY" };
+        for (int k = 0; k < 6; ++k)
+        {
+            if (key == kAxisKeys[k])
+            {
+                into.axes[k] = amount;
+                into.analogTouched = true;
+                return true;
+            }
+        }
+        if (key == "PX") { into.pointer[0] = amount; return true; }
+        if (key == "PY") { into.pointer[1] = amount; return true; }
+        return false;
+    }
+    static const std::map<std::string, uint16_t, std::less<>> buttonBits = [] {
+        std::map<std::string, uint16_t, std::less<>> bits;
+        bits["A"] = PAD_A;
+        bits["B"] = PAD_B;
+        bits["BACK"] = PAD_BACK;
+        bits["DOWN"] = PAD_DPAD_DOWN;
+        bits["HOME"] = PAD_HOME;
+        bits["LB"] = PAD_LB;
+        bits["LEFT"] = PAD_DPAD_LEFT;
+        bits["LS"] = PAD_LTHUMB;
+        bits["NONE"] = 0;
+        bits["RB"] = PAD_RB;
+        bits["RIGHT"] = PAD_DPAD_RIGHT;
+        bits["RS"] = PAD_RTHUMB;
+        bits["START"] = PAD_START;
+        bits["UP"] = PAD_DPAD_UP;
+        bits["X"] = PAD_X;
+        bits["Y"] = PAD_Y;
+        return bits;
+    }();
+    const auto hit = buttonBits.find(part);
+    if (hit == buttonBits.end()) return false;
+    into.held = (uint16_t)(into.held | hit->second);
+    return true;
+}
+
+// Adds one input word (optionally `P2:`-prefixed) to the two players' feeds. Every part is
+// visited even after one is not recognised, so that a value which fails to convert anywhere in
+// the word throws first; the word only counts as bad script once all of its values converted.
+bool TasAbsorbInputWord(const std::string& word, TasFeedPart (&feeds)[2])
+{
+    std::string_view rest = word;
+    int who = 0;
+    if (rest.substr(0, 3) == "P2:")
+    {
+        who = 1;
+        rest.remove_prefix(3);
+    }
+    if (rest.empty()) return true;
+    bool everyPartKnown = true;
+    size_t from = 0;
+    for (;;)
+    {
+        const size_t plus = rest.find('+', from);
+        const size_t stop = plus == std::string_view::npos ? rest.size() : plus;
+        if (stop == from)
+            everyPartKnown = false;
+        else if (!TasAbsorbInputPart(rest.substr(from, stop - from), feeds[who]))
+            everyPartKnown = false;
+        if (plus == std::string_view::npos || plus + 1 == rest.size()) return everyPartKnown;
+        from = plus + 1;
+    }
+}
+
+void TasMergeFeed(GamepadState& pad, const TasFeedPart& part)
+{
+    pad.buttons = (uint16_t)(pad.buttons | part.held);
+    if (part.analogTouched)
+    {
+        pad.lt = part.axes[0];
+        pad.lx = part.axes[1];
+        pad.ly = part.axes[2];
+        pad.rt = part.axes[3];
+        pad.rx = part.axes[4];
+        pad.ry = part.axes[5];
+    }
+    if (part.pointer[0] >= 0) pad.px = part.pointer[0];
+    if (part.pointer[1] >= 0) pad.py = part.pointer[1];
+}
+
+// ---------------------------------------------------------------- loading
+
+struct TasLoadSink
+{
+    std::vector<TasAction> actions;
+    std::vector<TasCsvColumn> columns;
+    int padsDeclared = 0;
+};
+
+void TasReadScriptFile(const std::filesystem::path& file, int depth, TasLoadSink& sink);
+
+// Text after the keyword with leading spaces (only spaces) removed.
+std::string TasRestOfLine(const std::string& line, size_t from)
+{
+    while (from < line.size() && line[from] == ' ') ++from;
+    return from < line.size() ? line.substr(from) : std::string();
+}
+
+// The words after `until`/`check`.
+bool TasReadConditions(TasLineWords& words, const std::string& line, bool isCheck, TasAction& act)
+{
+    TasWordSpan word;
+    while (words.Take(word))
+    {
+        if (word.text == "timeout")
+        {
+            if (!TasTakeDecimal(words, act.limit)) return false;
+        }
+        else if (word.text == "mash")
+        {
+            TasWordSpan input;
+            if (!words.Take(input) || !TasAbsorbInputWord(input.text, act.feed)) return false;
+        }
+        else if (word.text == "and")
+        {
+        }
+        else if (isCheck && word.text == "msg")
+        {
+            act.labelGiven = true;
+            act.label = line.substr(word.stop);
+            break;
+        }
+        else
+        {
+            TasGuestTest test;
+            if (word.text == "file")
+            {
+                TasWordSpan needle;
+                if (!words.Take(needle)) return false;
+                test.onDiscReads = true;
+                test.needle = needle.text;
+            }
+            else
+            {
+                TasWordSpan where, relation;
+                if (!TasReadMemKind(word.text, test.width)) return false;
+                if (!words.Take(where) || !words.Take(relation)) return false;
+                test.addressText = where.text;
+                test.relation = TasReadRelation(relation.text);
+                if (!TasTakeDecimal(words, test.threshold)) return false;
+            }
+            act.tests.push_back(std::move(test));
+        }
+    }
+    return !act.tests.empty();
+}
+
+enum class TasKeywordRole : uint8_t { Action, Include, Players, Watch };
+
+struct TasKeywordInfo
+{
+    TasKeywordRole role;
+    TasActionKind kind;
+};
+
+bool TasFindKeyword(const std::string& word, TasKeywordInfo& info)
+{
+    static const std::map<std::string, TasKeywordInfo, std::less<>> byWord = [] {
+        std::map<std::string, TasKeywordInfo, std::less<>> table;
+        const auto act = [&](const char* w, TasActionKind k) { table[w] = { TasKeywordRole::Action, k }; };
+        act("calls", TasActionKind::CallSnap);
+        act("check", TasActionKind::Assert);
+        act("dump", TasActionKind::MemDump);
+        act("end", TasActionKind::LoopClose);
+        act("filemark", TasActionKind::MarkReads);
+        act("hold", TasActionKind::HoldFor);
+        act("log", TasActionKind::Note);
+        act("mash", TasActionKind::PulseFor);
+        act("option", TasActionKind::Toggle);
+        act("quit", TasActionKind::Exit);
+        act("repeat", TasActionKind::LoopOpen);
+        act("set", TasActionKind::SetBackdrop);
+        act("shot", TasActionKind::Snapshot);
+        act("tap", TasActionKind::TapFor);
+        act("until", TasActionKind::AwaitTrue);
+        act("wait", TasActionKind::PauseFor);
+        table["include"] = { TasKeywordRole::Include, TasActionKind::Note };
+        table["players"] = { TasKeywordRole::Players, TasActionKind::Note };
+        table["watch"] = { TasKeywordRole::Watch, TasActionKind::Note };
+        return table;
+    }();
+    const auto hit = byWord.find(word);
+    if (hit == byWord.end()) return false;
+    info = hit->second;
+    return true;
+}
+
+// Words of hold/tap/mash/set after any fixed fields: inputs and free-standing numbers.
+// `onNumber` receives each number.
+template <typename NumberSink>
+bool TasReadInputsAndNumbers(TasLineWords& words, TasAction& act, NumberSink onNumber)
+{
+    TasWordSpan word;
+    while (words.Take(word))
+    {
+        if (TasLooksLikeLooseNumber(word.text))
+            onNumber(TasConvertLoose(word.text));
+        else if (!TasAbsorbInputWord(word.text, act.feed))
+            return false;
+    }
+    return true;
+}
+
+bool TasBuildAction(TasActionKind kind, TasLineWords& words, const std::string& line, size_t afterKeyword, TasAction& act)
+{
+    act.kind = kind;
+    switch (kind)
+    {
+    case TasActionKind::PauseFor:
+        return TasTakeDecimal(words, act.span);
+    case TasActionKind::HoldFor:
+        if (!TasTakeDecimal(words, act.span)) return false;
+        return TasReadInputsAndNumbers(words, act, [&](double v) { act.span = v; });
+    case TasActionKind::TapFor:
+    case TasActionKind::PulseFor:
+    {
+        const bool ok = TasReadInputsAndNumbers(words, act, [&](double v) {
+            if (act.span == 0) act.span = v;
+            else act.cadence = v;
+        });
+        if (!ok) return false;
+        if (kind == TasActionKind::TapFor)
+        {
+            if (act.span == 0) act.span = kTasDefaultTapLength;
+            return true;
+        }
+        if (act.cadence == 0) act.cadence = kTasDefaultMashPeriod;
+        return act.span != 0;
+    }
+    case TasActionKind::SetBackdrop:
+        return TasReadInputsAndNumbers(words, act, [](double) {});
+    case TasActionKind::AwaitTrue:
+        return TasReadConditions(words, line, false, act);
+    case TasActionKind::Assert:
+        return TasReadConditions(words, line, true, act);
+    case TasActionKind::Note:
+        act.label = TasRestOfLine(line, afterKeyword);
+        return true;
+    case TasActionKind::Snapshot:
+    case TasActionKind::MemDump:
+    case TasActionKind::CallSnap:
+        act.label = TasRestOfLine(line, afterKeyword);
+        return !act.label.empty();
+    case TasActionKind::Toggle:
+    {
+        TasWordSpan id, state;
+        if (!words.Take(id) || !words.Take(state)) return false;
+        if (state.text != "on" && state.text != "off") return false;
+        act.label = id.text;
+        act.flag = state.text == "on";
+        return true;
+    }
+    case TasActionKind::LoopOpen:
+        return TasTakeStrictInt(words, act.number);
+    case TasActionKind::Exit:
+    {
+        TasWordSpan code;
+        if (words.Take(code) && TasScanInt(code.text, act.number) == TasIntScan::Absent) act.number = 0;
+        return true;
+    }
+    case TasActionKind::LoopClose:
+    case TasActionKind::MarkReads:
+        return true;
+    }
+    return false;
+}
+
+// One line with its comment and CR already removed; false means a parse error.
+bool TasInterpretLine(const std::string& line, int lineNo, const std::filesystem::path& file, int depth, TasLoadSink& sink)
+{
+    TasLineWords words(line);
+    TasWordSpan head;
+    if (!words.Take(head)) return true;
+    TasKeywordInfo info{};
+    if (!TasFindKeyword(head.text, info)) return false;
+
+    switch (info.role)
+    {
+    case TasKeywordRole::Include:
+    {
+        TasWordSpan target;
+        const std::string name = words.Take(target) ? target.text : std::string();
+        if (depth >= kTasDeepestInclude) return false;
+        TasReadScriptFile(file.parent_path() / name, depth + 1, sink);
+        return true;
+    }
+    case TasKeywordRole::Watch:
+    {
+        TasWordSpan title, type, where;
+        TasCsvColumn column;
+        if (!words.Take(title) || !words.Take(type) || !words.Take(where)) return false;
+        if (!TasReadMemKind(type.text, column.width)) return false;
+        column.title = title.text;
+        column.addressText = where.text;
+        sink.columns.push_back(std::move(column));
+        return true;
+    }
+    case TasKeywordRole::Players:
+    {
+        int count = 0;
+        if (!TasTakeStrictInt(words, count) || (count != 1 && count != 2)) return false;
+        sink.padsDeclared = count;
+        return true;
+    }
+    case TasKeywordRole::Action:
+        break;
+    }
+
+    TasAction act;
+    act.srcLine = lineNo;
+    if (!TasBuildAction(info.kind, words, line, head.stop, act)) return false;
+    sink.actions.push_back(std::move(act));
+    return true;
+}
+
+void TasReadScriptFile(const std::filesystem::path& file, int depth, TasLoadSink& sink)
+{
+    std::ifstream in(file, std::ios::binary);
+    if (!in.is_open()) FATAL("TAS: cannot open script file {}", file.string());
+    std::string text;
+    int lineNo = 0;
+    while (std::getline(in, text))
+    {
+        ++lineNo;
+        if (!text.empty() && text.back() == '\r') text.pop_back();
+        const size_t hash = text.find('#');
+        if (hash != std::string::npos) text.erase(hash);
+        if (!TasInterpretLine(text, lineNo, file, depth, sink))
+            FATAL("TAS: {} line {} is not valid script: {}", file.filename().string(), lineNo, text);
+    }
+    if (in.bad()) FATAL("TAS: could not read all of {}", file.string());
+}
+
+// For each `end`, the action after its matching `repeat` (0 when there is none).
+void TasLinkLoops(TasRunState& run)
+{
+    run.loopReturn.assign(run.actions.size(), 0);
+    std::vector<size_t> openers;
+    for (size_t k = 0; k < run.actions.size(); ++k)
+    {
+        if (run.actions[k].kind == TasActionKind::LoopOpen)
+            openers.push_back(k);
+        else if (run.actions[k].kind == TasActionKind::LoopClose && !openers.empty())
+        {
+            run.loopReturn[k] = openers.back() + 1;
+            openers.pop_back();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- running
+
+void TasPostMarker(TasRunState& run, const std::string& text)
+{
+    LOG_INFO("TAS: {}", text);
+    std::lock_guard<std::mutex> hold(run.shareLock);
+    run.markerText = text;
+    run.markerFresh = true;
+}
+
+[[noreturn]] void TasEndRun(TasRunState& run, int code)
+{
+    LOG_INFO("TAS: quit with exit code {}", code);
+    {
+        std::lock_guard<std::mutex> hold(run.csvLock);
+        if (run.csv) std::fflush(run.csv);
+    }
     Gamepad_StopRumble();
     Platform_Terminate(code);
 }
 
-void DumpMemory(const std::string& name)
+// Makes sure an output subfolder exists before a file goes into it. Nothing is thrown: when the
+// folder cannot be made (a plain file holds its name, the location is read-only, ...) a warning
+// is logged and false comes back, so the caller drops that one file and the script moves on.
+// Every later write calls this again, so a folder that becomes possible later is picked up.
+bool TasEnsureFolder(const std::filesystem::path& folder)
 {
-    std::filesystem::create_directories(s_outDir / "dumps");
-    for (auto [suffix, addr, size] : { std::tuple{ ".mem1", 0x80000000u, MEM1_SIZE }, std::tuple{ ".mem2", 0x90000000u, MEM2_SIZE } })
-    {
-        std::filesystem::path p = s_outDir / "dumps" / (name + suffix);
-        if (FILE* f = _wfopen(p.c_str(), L"wb"))
-        {
-            fwrite(GuestPtr(addr), 1, size, f);
-            fclose(f);
-        }
-    }
-    LOG_INFO("TAS: dumped memory as {}", name);
+    std::error_code fault;
+    std::filesystem::create_directories(folder, fault);
+    std::error_code probe;
+    if (!fault && std::filesystem::is_directory(folder, probe)) return true;
+    LOG_WARN("TAS: cannot make output folder {} ({}); this file is not written",
+             folder.string(), fault ? fault.message() : std::string("not a folder"));
+    return false;
 }
 
-// "calls NAME": writes the call counters gathered since the previous "calls" (or since
-// boot) with the elapsed guest time to dumps/NAME.calls, then resets them. "calls -"
-// only resets. Needs a game library built with tools/build_game_dll.py --call-counts.
-void DumpCalls(const std::string& name)
+void TasWriteBytes(const std::filesystem::path& target, const void* data, size_t bytes)
 {
-    uint32_t* counts = GameDll_CallCounts();
-    if (!counts)
+    FILE* f = _wfopen(target.c_str(), L"wb");
+    if (!f) return;
+    std::fwrite(data, 1, bytes, f);
+    std::fclose(f);
+}
+
+void TasDumpGuestMemory(TasRunState& run, const std::string& name)
+{
+    const std::filesystem::path folder = run.outRoot / "dumps";
+    if (!TasEnsureFolder(folder)) return;
+    TasWriteBytes(folder / (name + ".mem1"), GuestPtr(0x80000000u), MEM1_SIZE);
+    TasWriteBytes(folder / (name + ".mem2"), GuestPtr(0x90000000u), MEM2_SIZE);
+    LOG_INFO("TAS: guest memory saved as {}", name);
+}
+
+void TasSnapshotCallCounts(TasRunState& run, const std::string& name)
+{
+    uint32_t* counters = GameDll_CallCounts();
+    if (!counters)
     {
-        LOG_WARN("TAS: 'calls {}' needs the game's library built with tools/build_game_dll.py --call-counts", name);
+        LOG_WARN("TAS: calls {} skipped: this game library has no call counters "
+                 "(rebuild it with tools/build_game_dll.py --call-counts)", name);
         return;
     }
-    const size_t bytes = PPC_CALL_COUNTS * sizeof(uint32_t);
-    static double since = 0;
-    double now = Now();
+    const double now = TasGuestSeconds();
+    const double interval = now - run.callsSince;
     if (name != "-")
     {
-        std::filesystem::create_directories(s_outDir / "dumps");
-        std::filesystem::path p = s_outDir / "dumps" / (name + ".calls");
-        if (FILE* f = _wfopen(p.c_str(), L"wb"))
+        const std::filesystem::path folder = run.outRoot / "dumps";
+        if (TasEnsureFolder(folder))
         {
-            double secs = now - since;
-            fwrite(&secs, sizeof(secs), 1, f);
-            fwrite(counts, bytes, 1, f);
-            fclose(f);
-        }
-        LOG_INFO("TAS: call counts {} over {:.2f} s", name, now - since);
-    }
-    memset(counts, 0, bytes);
-    since = now;
-}
-
-void Merge(GamepadState& out, const Input& in)
-{
-    out.buttons |= in.buttons;
-    if (in.stick) { out.lx = in.lx; out.ly = in.ly; out.rx = in.rx; out.ry = in.ry; out.lt = in.lt; out.rt = in.rt; }
-    if (in.px >= 0) out.px = in.px;
-    if (in.py >= 0) out.py = in.py;
-}
-
-// Runs commands until one needs more time; returns that command's input contribution.
-void Step(GamepadState* out)
-{
-    double now = Now();
-    for (int guard = 0; guard < 10000 && s_pc < s_cmds.size(); guard++)
-    {
-        Cmd& c = s_cmds[s_pc];
-        bool fresh = s_cmdStart < 0;
-        if (fresh) s_cmdStart = now;
-        double el = now - s_cmdStart;
-        auto next = [&]() { s_pc++; s_cmdStart = -1; };
-        switch (c.op)
-        {
-        case Op::FileMark:
-        {
-            std::lock_guard lk(s_fileMutex);
-            s_fileMark = s_fileReads.size();
-            LOG_INFO("TAS: filemark at read {}", s_fileMark);
-            next();
-            continue;
-        }
-        case Op::Wait:
-            if (el < c.secs) return;
-            next();
-            continue;
-        case Op::Hold:
-            if (el < c.secs) { Merge(out[0], c.input); Merge(out[1], c.input2); return; }
-            next();
-            continue;
-        case Op::Tap:
-            if (el < c.secs) { Merge(out[0], c.input); Merge(out[1], c.input2); return; }
-            if (el < c.secs + 0.1) return;
-            next();
-            continue;
-        case Op::Mash:
-            if (el < c.secs) { if (fmod(el, c.period) < c.period / 2) Merge(out[0], c.input); Merge(out[1], c.input2); return; }
-            next();
-            continue;
-        case Op::Set:
-            s_background = c.input;
-            s_background2 = c.input2;
-            next();
-            continue;
-        case Op::Until:
-        {
-            bool all = true;
-            for (auto& cd : c.conds) all = all && TestCond(cd);
-            if (all) { LOG_INFO("TAS: line {} satisfied after {:.2f} s", c.line, el); next(); continue; }
-            if (el >= c.secs)
+            FILE* f = _wfopen((folder / (name + ".calls")).c_str(), L"wb");
+            if (f)
             {
-                LOG_WARN("TAS: FAIL line {}: condition not met within {:.0f} s", c.line, c.secs);
-                Quit(3);
+                std::fwrite(&interval, sizeof interval, 1, f);
+                std::fwrite(counters, sizeof(uint32_t), PPC_CALL_COUNTS, f);
+                std::fclose(f);
             }
-            if (c.mash && fmod(el, c.period) < c.period / 2) Merge(out[0], c.input); Merge(out[1], c.input2);
-            return;
-        }
-        case Op::Check:
-        {
-            bool all = true;
-            for (auto& cd : c.conds) all = all && TestCond(cd);
-            LOG_INFO("TAS: {} line {}{}", all ? "PASS" : "FAIL", c.line, c.text.empty() ? "" : ":" + c.text);
-            next();
-            continue;
-        }
-        case Op::Log: Marker(c.text); next(); continue;
-        case Op::Option:
-        {
-            bool found = false;
-            for (uint32_t i = 0; i < GameOptions_Count(); i++)
-                if (c.text == GameOptions_Get(i).id)
-                {
-                    GameOptions_Set(i, c.count != 0, false);   // for this run only
-                    found = true;
-                }
-            if (!found) LOG_WARN("TAS: no game option {}", c.text);
-            next();
-            continue;
-        }
-        case Op::Shot: { std::lock_guard lk(s_shotMutex); s_shotName = c.text; } next(); continue;
-        case Op::Dump: DumpMemory(c.text); next(); continue;
-        case Op::Calls: DumpCalls(c.text); next(); continue;
-        case Op::Repeat:
-            s_repeatLeft.push_back(c.count);
-            next();
-            continue;
-        case Op::End:
-        {
-            if (s_repeatLeft.empty()) { next(); continue; }
-            if (--s_repeatLeft.back() > 0)
-            {
-                // jump back to the matching repeat
-                int depth = 0;
-                size_t j = s_pc;
-                while (j-- > 0)
-                {
-                    if (s_cmds[j].op == Op::End) depth++;
-                    else if (s_cmds[j].op == Op::Repeat && depth-- == 0) break;
-                }
-                s_pc = j + 1;
-                s_cmdStart = -1;
-            }
-            else
-            {
-                s_repeatLeft.pop_back();
-                next();
-            }
-            continue;
-        }
-        case Op::Quit: Quit(c.count);
+            LOG_INFO("TAS: call counts saved as {} covering {:.2f} s", name, interval);
         }
     }
-    if (s_pc >= s_cmds.size())
-    {
-        Marker("script finished");
-        Quit(0);
-    }
-}
-}   // namespace
-
-void Tas_Load(const char* path)
-{
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(path, ec);
-    if (!*path || ec || !std::filesystem::exists(p, ec)) FATAL("TAS: script '{}' not found", path);
-    try
-    {
-        LoadFile(p, 0);
-    }
-    catch (const std::exception& e)   // e.g. a malformed number in the script
-    {
-        FATAL("TAS: cannot load {}: {}", p.string(), e.what());
-    }
-    s_active = true;
-    // the exe directory on Windows, unless --tas-out named another (Tas_SetOutDir)
-    if (s_outDir.empty()) s_outDir = Platform_UserDir();
-    LOG_INFO("TAS: loaded {} ({} commands, {} watches)", p.string(), s_cmds.size(), s_watches.size());
+    std::memset(counters, 0, sizeof(uint32_t) * PPC_CALL_COUNTS);
+    run.callsSince = now;
 }
 
-void Tas_SetTelemetry(const char* csvPath) { s_csvPath = csvPath; }
-
-// --tas-out: shots and dumps go to <dir>/shots and <dir>/dumps instead of the exe's folder
-// (tools/regress.py gives each run a folder of its own, so runs never see each other's shots)
-void Tas_SetOutDir(const char* dir)
+void TasSwitchOption(const std::string& id, bool on)
 {
-    std::error_code ec;
-    s_outDir = std::filesystem::absolute(dir, ec);   // (as Tas_Load takes its script's path)
-    if (ec) s_outDir = dir;
+    bool matched = false;
+    const uint32_t total = GameOptions_Count();
+    for (uint32_t k = 0; k < total; ++k)
+    {
+        const char* optionId = GameOptions_Get(k).id;
+        if (optionId && id == optionId)
+        {
+            GameOptions_Set(k, on, false);
+            matched = true;
+        }
+    }
+    if (!matched) LOG_WARN("TAS: no game option with id {}", id);
 }
 
-bool Tas_Active() { return s_active; }
-
-int Tas_Players() { return s_players; }
-
-bool Tas_Poll(int index, GamepadState& out)
+void TasMoveTo(TasRunState& run, size_t index)
 {
-    if (!s_active) return false;
-    if (index != 0)
+    run.cursor = index;
+    run.entered = false;
+}
+
+// Visits the current action. Returns true when it keeps running past this poll (its input,
+// if any, goes to `active`); otherwise it has moved the cursor on.
+bool TasVisit(TasRunState& run, double now, TasFeedPart (&active)[2])
+{
+    TasAction& act = run.actions[run.cursor];
+    if (!run.entered)
     {
-        // player 2 was computed with player 1's poll (the game polls players in order)
-        out = index == 1 && s_players >= 2 ? s_pad2 : GamepadState();
+        run.entered = true;
+        run.enteredAt = now;
+    }
+    const double age = now - run.enteredAt;
+    const size_t following = run.cursor + 1;
+
+    switch (act.kind)
+    {
+    case TasActionKind::PauseFor:
+        if (age >= act.span) break;
+        return true;
+    case TasActionKind::HoldFor:
+        if (age >= act.span) break;
+        active[0] = act.feed[0];
+        active[1] = act.feed[1];
+        return true;
+    case TasActionKind::TapFor:
+        if (age >= act.span + kTasTapRelease) break;
+        if (age < act.span)
+        {
+            active[0] = act.feed[0];
+            active[1] = act.feed[1];
+        }
+        return true;
+    case TasActionKind::PulseFor:
+        if (age >= act.span) break;
+        if (std::fmod(age, act.cadence) < act.cadence / 2) active[0] = act.feed[0];
+        active[1] = act.feed[1];   // player 2 is held for the whole span
+        return true;
+    case TasActionKind::AwaitTrue:
+    {
+        bool all = true;
+        for (const TasGuestTest& test : act.tests) all = all && TasTestHolds(run, test);
+        if (all)
+        {
+            LOG_INFO("TAS: until at line {} met after {:.2f} s", act.srcLine, age);
+            break;
+        }
+        if (age >= act.limit)
+        {
+            LOG_WARN("TAS: FAIL until at line {} still unmet after {:.0f} s", act.srcLine, act.limit);
+            TasEndRun(run, 3);
+        }
+        if (std::fmod(age, kTasUntilMashPeriod) < kTasUntilMashPeriod / 2) active[0] = act.feed[0];
+        active[1] = act.feed[1];
         return true;
     }
-    GamepadState pads[2];
-    pads[0].connected = true;
-    pads[1].connected = s_players >= 2;
-    Step(pads);
-    Merge(pads[0], s_background);
-    Merge(pads[1], s_background2);
-    out = pads[0];
-    s_pad2 = pads[1];
+    case TasActionKind::Assert:
+    {
+        bool all = true;
+        for (const TasGuestTest& test : act.tests) all = all && TasTestHolds(run, test);
+        const std::string tail = act.labelGiven && !act.label.empty() ? ":" + act.label : std::string();
+        LOG_INFO("TAS: {} check at line {}{}", all ? "PASS" : "FAIL", act.srcLine, tail);
+        break;
+    }
+    case TasActionKind::SetBackdrop:
+        run.backdrop[0] = act.feed[0];
+        run.backdrop[1] = act.feed[1];
+        break;
+    case TasActionKind::Note:
+        TasPostMarker(run, act.label);
+        break;
+    case TasActionKind::Snapshot:
+    {
+        std::lock_guard<std::mutex> hold(run.shareLock);
+        run.pendingShot = act.label;
+        break;
+    }
+    case TasActionKind::MemDump:
+        TasDumpGuestMemory(run, act.label);
+        break;
+    case TasActionKind::CallSnap:
+        TasSnapshotCallCounts(run, act.label);
+        break;
+    case TasActionKind::Toggle:
+        TasSwitchOption(act.label, act.flag);
+        break;
+    case TasActionKind::LoopOpen:
+        run.loopCounters.push_back(act.number);
+        break;
+    case TasActionKind::LoopClose:
+        if (run.loopCounters.empty()) break;
+        if (--run.loopCounters.back() > 0)
+        {
+            TasMoveTo(run, run.loopReturn[run.cursor]);
+            return false;
+        }
+        run.loopCounters.pop_back();
+        break;
+    case TasActionKind::MarkReads:
+    {
+        size_t mark = 0;
+        {
+            std::lock_guard<std::mutex> hold(run.shareLock);
+            run.readsMark = run.discReads.size();
+            mark = run.readsMark;
+        }
+        LOG_INFO("TAS: filemark set at {} recorded reads", mark);
+        break;
+    }
+    case TasActionKind::Exit:
+        TasEndRun(run, act.number);
+    }
+    TasMoveTo(run, following);
+    return false;
+}
+
+// The end check runs once more after the last allowed step, so a script whose final step is the
+// poll's last one still ends in this poll instead of the next.
+void TasAdvance(TasRunState& run, double now, TasFeedPart (&active)[2])
+{
+    for (int steps = 0;; ++steps)
+    {
+        if (run.cursor >= run.actions.size())
+        {
+            TasPostMarker(run, "end of script reached");
+            TasEndRun(run, 0);
+        }
+        if (steps == kTasStepsPerPoll || TasVisit(run, now, active)) return;
+    }
+}
+
+void TasAppendTelemetryRow(TasRunState& run)
+{
+    std::lock_guard<std::mutex> hold(run.csvLock);
+    if (!run.csvTried)
+    {
+        run.csvTried = true;
+        run.csv = _fsopen(run.csvPath.c_str(), "w", _SH_DENYWR);
+        if (!run.csv) return;
+        std::string header = "t,marker";
+        for (const TasCsvColumn& column : run.columns) header += "," + column.title;
+        std::fprintf(run.csv, "%s\n", header.c_str());
+    }
+    if (!run.csv) return;
+
+    char number[64];
+    std::snprintf(number, sizeof number, "%.4f", TasGuestSeconds());
+    std::string row = number;
+    row += ',';
+    {
+        std::lock_guard<std::mutex> share(run.shareLock);
+        if (run.markerFresh)
+        {
+            std::string cleaned = run.markerText;
+            for (char& c : cleaned)
+                if (c == ',' || c == '"') c = ' ';
+            row += cleaned;
+            run.markerFresh = false;
+        }
+    }
+    for (const TasCsvColumn& column : run.columns)
+    {
+        row += ',';
+        double value = 0;
+        if (TasSampleGuest(column.width, column.addressText, value))
+        {
+            std::snprintf(number, sizeof number, "%.6g", value);
+            row += number;
+        }
+    }
+    std::fprintf(run.csv, "%s\n", row.c_str());
+    if (++run.csvRows % kTasCsvFlushEvery == 0) std::fflush(run.csv);
+}
+} // namespace
+
+// ---------------------------------------------------------------- entry points
+
+void Tas_Load(const char* scriptPath)
+{
+    TasRunState& run = TasRun();
+    // Name of the script for a failed load: the absolute path once it could be put into text,
+    // the argument exactly as passed before that.
+    std::string shownName;
+    const auto nameForFailure = [&]() -> const char* {
+        if (!shownName.empty()) return shownName.c_str();
+        return scriptPath ? scriptPath : "";
+    };
+    try
+    {
+        const std::string given = scriptPath ? scriptPath : "";
+        if (given.empty()) FATAL("TAS: no script path given (empty --tas argument '{}')", given);
+        std::error_code ec;
+        const std::filesystem::path full = std::filesystem::absolute(given, ec);
+        if (ec) FATAL("TAS: cannot resolve the script path {}", given);
+        if (!std::filesystem::exists(full, ec)) FATAL("TAS: script {} does not exist", given);
+        shownName = full.string();
+
+        TasLoadSink sink;
+        TasReadScriptFile(full, 0, sink);
+
+        const size_t newActions = sink.actions.size(), newColumns = sink.columns.size();
+        for (TasAction& act : sink.actions) run.actions.push_back(std::move(act));
+        for (TasCsvColumn& column : sink.columns) run.columns.push_back(std::move(column));
+        if (sink.padsDeclared) run.padCount = sink.padsDeclared;
+        TasLinkLoops(run);
+        if (!run.outChosen)
+        {
+            run.outRoot = Platform_UserDir();
+            run.outChosen = true;
+        }
+        run.live = true;
+        LOG_INFO("TAS: loaded {} with {} commands and {} watches", shownName, newActions, newColumns);
+    }
+    catch (const TasNumberFault& fault)
+    {
+        FATAL("TAS: {}: unusable number: {}", nameForFailure(), fault.why);
+    }
+    catch (const std::exception& failure)
+    {
+        // Anything else the standard library throws while the script or an include is read
+        // (allocation, path text conversion, stream errors) stops the program the same way.
+        FATAL("TAS: {}: the C++ library failed while loading: {}", nameForFailure(), failure.what());
+    }
+}
+
+void Tas_SetTelemetry(const char* csvPath)
+{
+    TasRunState& run = TasRun();
+    std::lock_guard<std::mutex> hold(run.csvLock);
+    run.csvPath = csvPath ? csvPath : "";
+}
+
+void Tas_SetOutDir(const char* folder)
+{
+    TasRunState& run = TasRun();
+    const std::string given = folder ? folder : "";
+    std::error_code ec;
+    const std::filesystem::path full = std::filesystem::absolute(given, ec);
+    run.outRoot = ec ? std::filesystem::path(given) : full;
+    run.outChosen = true;
+}
+
+bool Tas_Active()
+{
+    return TasRun().live.load();
+}
+
+int Tas_Players()
+{
+    return TasRun().padCount.load();
+}
+
+bool Tas_Poll(int index, GamepadState& state)
+{
+    TasRunState& run = TasRun();
+    if (!run.live.load()) return false;
+    if (index == 0)
+    {
+        GamepadState first, second;
+        first.connected = true;
+        second.connected = run.padCount.load() == 2;
+        TasFeedPart active[2];
+        TasAdvance(run, TasGuestSeconds(), active);
+        TasMergeFeed(first, active[0]);
+        TasMergeFeed(second, active[1]);
+        TasMergeFeed(first, run.backdrop[0]);
+        TasMergeFeed(second, run.backdrop[1]);
+        state = first;
+        run.secondPad = second;
+        return true;
+    }
+    if (index == 1 && run.padCount.load() == 2)
+        state = run.secondPad;
+    else
+        state = GamepadState{};
     return true;
 }
 
 void Tas_OnPresent(void (*saveShot)(const char* path))
 {
-    if (!s_active) return;
-    std::string shot;
+    TasRunState& run = TasRun();
+    if (!run.live.load()) return;
+    std::optional<std::string> picture;
     {
-        std::lock_guard lk(s_shotMutex);
-        shot.swap(s_shotName);
+        std::lock_guard<std::mutex> hold(run.shareLock);
+        picture.swap(run.pendingShot);
     }
-    if (!shot.empty())
+    if (picture)
     {
-        std::filesystem::create_directories(s_outDir / "shots");
-        saveShot((s_outDir / "shots" / (shot + ".bmp")).string().c_str());
+        const std::filesystem::path folder = run.outRoot / "shots";
+        if (TasEnsureFolder(folder))
+        {
+            const std::string target = (folder / (*picture + ".bmp")).string();
+            if (saveShot) saveShot(target.c_str());
+        }
     }
-    if (s_csvPath.empty()) return;
-    if (!s_csv)
+    bool wanted = false;
     {
-        s_csv = _fsopen(s_csvPath.c_str(), "w", _SH_DENYWR);
-        if (!s_csv) { s_csvPath.clear(); return; }
-        fprintf(s_csv, "t,marker");
-        for (auto& w : s_watches) fprintf(s_csv, ",%s", w.name.c_str());
-        fprintf(s_csv, "\n");
+        std::lock_guard<std::mutex> hold(run.csvLock);
+        wanted = !run.csvPath.empty();
     }
-    static uint32_t lastMarker = 0;
-    std::string marker;
-    if (uint32_t m = s_marker.load(); m != lastMarker)
-    {
-        lastMarker = m;
-        std::lock_guard lk(s_markerMutex);
-        marker = s_markerText;
-        for (char& ch : marker) if (ch == ',' || ch == '"') ch = ' ';
-    }
-    fprintf(s_csv, "%.4f,%s", Now(), marker.c_str());
-    for (auto& w : s_watches)
-    {
-        double v;
-        if (ReadValue(w.type, w.expr, v)) fprintf(s_csv, ",%.6g", v);
-        else fprintf(s_csv, ",");
-    }
-    fprintf(s_csv, "\n");
-    static int rows = 0;
-    if (++rows % 60 == 0) fflush(s_csv);
+    if (wanted) TasAppendTelemetryRow(run);
 }
 
-void Tas_OnFileRead(const std::string& path)
+void Tas_OnFileRead(const std::string& hostPath)
 {
-    if (!s_active) return;
-    LOG_INFO("TAS: file {}", path);
-    std::lock_guard lk(s_fileMutex);
-    s_fileReads.push_back(path);
+    TasRunState& run = TasRun();
+    if (!run.live.load()) return;
+    LOG_INFO("TAS: disc read {}", hostPath);
+    std::lock_guard<std::mutex> hold(run.shareLock);
+    run.discReads.push_back(hostPath);
 }

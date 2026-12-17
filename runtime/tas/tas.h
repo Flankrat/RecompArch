@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Scripted input runs (--tas): the script player's entry points.
+// Include this before cpu/ppc_context.h, which turns g_tasProbe into a macro.
 #pragma once
 #include <cstdint>
 #include <string>
 
 struct GamepadState;
 
-// Test automation ("TAS" scripts): sequential controller input timed by the guest
-// clock, with waits on game state, screenshots, memory dumps and per-frame telemetry.
-// Everything here only feeds controller input or reads guest memory; game code is
-// never changed. See docs/tas.md for the script language.
-void Tas_Load(const char* path);
-void Tas_SetTelemetry(const char* csvPath);
-// --tas-out <dir>: where `shot` and `dump` write (<dir>/shots, <dir>/dumps); default the exe's folder
-void Tas_SetOutDir(const char* dir);
-bool Tas_Active();
-// Fills a player's input while a script runs (guest thread). Returns false when no
-// script is loaded.
-bool Tas_Poll(int index, GamepadState& out);
-int Tas_Players();   // controllers connected while a script runs ("players N")
-// Once per presented frame (GX thread): telemetry rows and screenshot requests.
-void Tas_OnPresent(void (*saveShot)(const char* path));
-// Disc file reads, for "until file <name>".
-void Tas_OnFileRead(const std::string& path);
-
-// Read-only probes the recompiler places at a few game instructions: they record a
-// register value (usually an object's address) and change nothing else.
+// Values the recompiled code stores at hooked instructions (0 = nothing stored yet).
 extern "C" uint32_t g_tasProbe[16];
+
+// Reads a script (and what it includes); a broken script stops the program.
+void Tas_Load(const char* scriptPath);
+// CSV file for per-frame telemetry rows.
+void Tas_SetTelemetry(const char* csvPath);
+// Folder that receives shots/ and dumps/.
+void Tas_SetOutDir(const char* folder);
+// True once a script has been loaded.
+bool Tas_Active();
+// Fills `state` for controller `index` and returns true while a script runs.
+bool Tas_Poll(int index, GamepadState& state);
+// Number of controllers the script declares (1 or 2).
+int Tas_Players();
+// Called after each presented frame; `saveShot` writes that frame as a BMP at a path.
+void Tas_OnPresent(void (*saveShot)(const char* path));
+// Called when a disc read begins at the start of a file.
+void Tas_OnFileRead(const std::string& hostPath);
