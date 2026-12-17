@@ -858,7 +858,7 @@ bool InstallInProgress::UnpackArchive()
 #else
     const int openStatus = archive_read_open_filename(reader.handle, archivePath.c_str(), 1 << 16);
 #endif
-    if (openStatus != ARCHIVE_OK && openStatus != ARCHIVE_WARN)
+    if (openStatus != ARCHIVE_OK)
     {
         const std::string reason = reader.ErrorText();
         return FailUnpack(std::format("{} could not be opened as a mod archive{}", label,
@@ -1139,10 +1139,11 @@ bool InstallInProgress::PlaceModFolder(size_t rootIndex, const MirrorRoot& mirro
     std::error_code failureCode;
     if (std::filesystem::exists(target, failureCode))
     {
+        // L5 goes out first, so it is in the log even when the replace then fails.
+        WriteLogLine(logLevelInfo, std::format("replacing earlier mod folder {} (old copy: {})", ShownPath(target),
+                                               RecycleBinWording()));
         if (!DeleteOrRecycle(target, longModsDir, targets.recycle))
             return Fail(std::format("{}: the earlier folder {} could not be replaced.", label, ShownPath(target)));
-        WriteLogLine(logLevelInfo, std::format("earlier mod folder {} replaced (old copy {})", ShownPath(target),
-                                               RecycleBinWording()));
     }
 
     std::vector<std::string> rootComponents = SplitRelativePath(mirrorRoot.rootPath);
