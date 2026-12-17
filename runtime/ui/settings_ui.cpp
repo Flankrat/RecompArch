@@ -69,12 +69,20 @@ void Changed(SettingsHost host, bool needsRestart)
     if (host == SettingsHost::InGame && needsRestart) s_openRestartPrompt = true;
 }
 
+// True when the last item holds focus and the keyboard/controller cursor is showing. A control
+// keeps ImGui focus after a mouse click, so focus alone would keep its help up while the mouse
+// is somewhere else; the Mods tab uses the same rule.
+bool FocusedByNavigation()
+{
+    return ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+}
+
 // The last item's explanation goes to the help area while the mouse is over it or the
 // keyboard/controller cursor is on it. Copied, since some texts are built for one frame only.
 void Help(const char* text)
 {
     static std::string kept;
-    if (!text || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())) return;
+    if (!text || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || FocusedByNavigation())) return;
     kept = text;
     s_help = kept.c_str();
 }
@@ -1288,7 +1296,7 @@ void OptionsTab(SettingsHost host)
         ImGui::PushID((int)i);
         if (ImGui::Checkbox(o.name, &on)) GameOptions_Set(i, on);
         ImGui::PopID();
-        if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+        if (ImGui::IsItemHovered() || FocusedByNavigation())
         {
             help = std::string(o.about) + (*o.credit ? std::string(" (by ") + o.credit + ")" : "");
             s_help = help.c_str();
@@ -1322,7 +1330,7 @@ void SettingsUI_DrawVersionPicker()
         {
             const PPCGamePreset& pr = GameOptions_GetPreset(p);
             if (ImGui::Selectable(pr.name, (int)p == cur) && (int)p != cur) GameOptions_ApplyPreset(p);
-            if (ImGui::IsItemHovered() || ImGui::IsItemFocused()) s_help = pr.about;
+            if (ImGui::IsItemHovered() || FocusedByNavigation()) s_help = pr.about;
         }
         ImGui::EndCombo();
     }
