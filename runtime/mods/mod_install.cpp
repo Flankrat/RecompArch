@@ -91,7 +91,7 @@ std::string TrimWhitespace(const std::string& text)
     return text.substr(begin, end - begin);
 }
 
-// Components of a '/'-separated relative path (empty pieces dropped).
+// Breaks the path apart at every slash; doubled or edge slashes yield no blank entries.
 std::vector<std::string> SplitRelativePath(const std::string& relativePath)
 {
     std::vector<std::string> components;
@@ -165,7 +165,7 @@ void WriteLogLine(int level, const std::string& text)
 std::string RecycleBinWording()
 {
 #ifdef _WIN32
-    return "moved to the Recycle Bin";
+    return "now sitting in the Recycle Bin";
 #else
     return "deleted";
 #endif
@@ -186,7 +186,7 @@ std::string WithoutLastExtension(const std::string& name)
     return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
-std::string SafeName(const std::string& text)
+std::string MakeNameSafe(const std::string& text)
 {
     static const std::string forbiddenCharacters = "<>:\"/\\|?*";
     std::string name = text;
@@ -252,7 +252,7 @@ bool IsAcceptedRecordFolder(const std::string& text, size_t depth)
     {
         if (component.empty() || component == "." || component == "..") return false;
         if (component.find(':') != std::string::npos) return false;
-        if (SafeName(component) != component) return false;
+        if (MakeNameSafe(component) != component) return false;
     }
     return true;
 }
@@ -384,7 +384,7 @@ void ReadRecordFolders(const nlohmann::json& element, const char* key, size_t de
     }
 }
 
-void ReadJsonRecords(const Path& recordsFile, std::vector<InstalledMod>& records)
+void LoadRecordsFromJson(const Path& recordsFile, std::vector<InstalledMod>& records)
 {
     const std::string shownFile = ShownPath(recordsFile);
     const nlohmann::json document = nlohmann::json::parse(ReadFileText(recordsFile), nullptr, false);
@@ -439,7 +439,7 @@ nlohmann::json RecordToJson(const InstalledMod& record)
     return element;
 }
 
-bool WriteRecords(const Path& recordsFolder, const std::vector<InstalledMod>& records)
+bool StoreRecordsFile(const Path& recordsFolder, const std::vector<InstalledMod>& records)
 {
     nlohmann::json recordList = nlohmann::json::array();
     for (const InstalledMod& record : records) recordList.push_back(RecordToJson(record));
@@ -464,7 +464,7 @@ bool WriteRecords(const Path& recordsFolder, const std::vector<InstalledMod>& re
     return !failureCode;
 }
 
-void ReadLegacyRecords(const Path& recordsFolder, std::vector<InstalledMod>& records)
+void LoadRecordsFromLegacyIni(const Path& recordsFolder, std::vector<InstalledMod>& records)
 {
     const std::string fileText = ReadFileText(recordsFolder / legacyRecordsFileName);
     std::optional<size_t> currentRecord;
@@ -507,7 +507,7 @@ void ReadLegacyRecords(const Path& recordsFolder, std::vector<InstalledMod>& rec
                 WriteLogLine(logLevelWarning, std::format("old install list: dropped {} = {}", keyText, valueText));
         }
     }
-    if (WriteRecords(recordsFolder, records))
+    if (StoreRecordsFile(recordsFolder, records))
     {
         std::error_code failureCode;
         std::filesystem::rename(recordsFolder / legacyRecordsFileName, recordsFolder / legacyRecordsBackupFileName,
@@ -523,9 +523,9 @@ std::vector<InstalledMod> ReadRecords(const Path& recordsFolder)
     std::vector<InstalledMod> records;
     std::error_code failureCode;
     if (std::filesystem::exists(recordsFolder / recordsFileName, failureCode))
-        ReadJsonRecords(recordsFolder / recordsFileName, records);
+        LoadRecordsFromJson(recordsFolder / recordsFileName, records);
     else if (std::filesystem::exists(recordsFolder / legacyRecordsFileName, failureCode))
-        ReadLegacyRecords(recordsFolder, records);
+        LoadRecordsFromLegacyIni(recordsFolder, records);
     return records;
 }
 
@@ -552,8 +552,8 @@ public:
         return lowerCasePaths.count(LowerCaseAscii(relativePath)) != 0;
     }
 
-    // Where the longest tail of the components that names a game file begins;
-    // components.size() when no tail does.
+    // Start indices are tried front to back, so the first hit gives the longest matching
+    // tail; if nothing matches, the answer is one past the last component.
     size_t LongestTailStart(const std::vector<std::string>& components) const
     {
         for (size_t tailStart = 0; tailStart < components.size(); ++tailStart)
@@ -628,7 +628,7 @@ bool CleanEntryPath(const std::string& entryPath, std::string& relativePath)
     finishComponent();
     for (const std::string& piece : components)
         if (piece == ".." || piece.find(':') != std::string::npos) return false;
-    for (std::string& piece : components) piece = SafeName(piece);
+    for (std::string& piece : components) piece = MakeNameSafe(piece);
     relativePath = JoinComponents(components, 0, components.size());
     return !relativePath.empty();
 }
@@ -965,7 +965,7 @@ bool InstallInProgress::ConvertWholeImagePatches()
         Path outputFolder = stagingFolder;
         if (folderEnd > 0) outputFolder /= PathFromUtf8(JoinComponents(components, 0, folderEnd));
         if (wholeImagePatches.size() > 1)
-            outputFolder /= PathFromUtf8(SafeName(WithoutLastExtension(LastComponent(Patch_TargetName(relativePath)))));
+            outputFolder /= PathFromUtf8(MakeNameSafe(WithoutLastExtension(LastComponent(Patch_TargetName(relativePath)))));
         jobs.push_back(ImagePatchJob{ stagingFolder / PathFromUtf8(relativePath), outputFolder });
     }
     const ImagePatchResult conversion = targets.imagePatch(jobs, cancelFlag, targets.status);
@@ -1115,11 +1115,11 @@ std::string InstallInProgress::ChooseModFolderName(size_t rootIndex, const Mirro
         if (!rootComponents.empty() && EqualIgnoringCase(rootComponents.back(), "files")) rootComponents.pop_back();
         if (!rootComponents.empty())
         {
-            const std::string candidate = SafeName(rootComponents.back());
+            const std::string candidate = MakeNameSafe(rootComponents.back());
             if (!IsGenericFolderName(candidate)) base = candidate;
         }
     }
-    if (base.empty()) base = SafeName(label);
+    if (base.empty()) base = MakeNameSafe(label);
 
     auto isTaken = [&](const std::string& candidate) {
         for (const std::string& usedName : usedNames)
@@ -1192,7 +1192,7 @@ bool InstallInProgress::PlaceTexturePacks()
     for (const auto& [packFolder, idFolder] : classification.texturePackIdFolders)
         groups[idFolder.empty() ? targets.gameId : idFolder].push_back(packFolder);
 
-    std::string base = SafeName(label);
+    std::string base = MakeNameSafe(label);
     if (previousInstall && !previousInstall->textures.empty() && IsAcceptedRecordFolder(previousInstall->textures.front(), 2))
         base = LastComponent(previousInstall->textures.front());
 
@@ -1264,7 +1264,7 @@ void InstallInProgress::SaveInstallRecord()
     record.mods = result.modFolders;
     record.textures = result.textureFolders;
     records.push_back(std::move(record));
-    WriteRecords(longModsDir, records);
+    StoreRecordsFile(longModsDir, records);
 }
 
 InstallResult InstallInProgress::Run()
@@ -1430,11 +1430,11 @@ bool ModInstall_Remove(const InstallTargets& targets, uint64_t modId, std::strin
         return false;
     }
     const bool succeeded = RemoveRecordFolders(targets, *found);
-    message = succeeded ? std::format("{} removed (its folders were {}).", found->name, RecycleBinWording())
+    message = succeeded ? std::format("{} removed (its folders: {}).", found->name, RecycleBinWording())
                         : std::format("{} was only partly removed: some of its folders are still there.", found->name);
     WriteLogLine(logLevelInfo, message);
     records.erase(found);
-    WriteRecords(longModsDir, records);
+    StoreRecordsFile(longModsDir, records);
     return succeeded;
 }
 
@@ -1465,7 +1465,7 @@ bool ModInstall_RemoveFolder(const InstallTargets& targets, const std::string& f
         recordsChanged |= std::erase_if(records, [](const InstalledMod& record) {
             return record.mods.empty() && record.textures.empty();
         }) != 0;
-        if (recordsChanged) WriteRecords(longModsDir, records);
+        if (recordsChanged) StoreRecordsFile(longModsDir, records);
     }
     return succeeded;
 }
