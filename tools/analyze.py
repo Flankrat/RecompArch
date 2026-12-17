@@ -476,7 +476,10 @@ class BoundaryAnalysis:
         for data_section in self.program.data:
             section_bytes = data_section.data
             for byte_offset in range(0, data_section.size - 3, 4):
-                candidate_value = int.from_bytes(section_bytes[byte_offset:byte_offset + 4], 'big')
+                word_bytes = section_bytes[byte_offset:byte_offset + 4]
+                if len(word_bytes) < 4:
+                    raise ValueError('data section holds fewer bytes than its size')
+                candidate_value = int.from_bytes(word_bytes, 'big')
                 if candidate_value in self.start_set or candidate_value in data_pointer_starts:
                     continue
                 if self.qualifies_as_code_pointer(candidate_value, first_partition_case_targets):
@@ -596,9 +599,10 @@ def run_command_line(arguments):
     analysis, functions = find_functions(program, seeds, print_to_standard_error)
     attach_symbol_names(functions, symbol_map)
     table_total = sum(len(analysed_function.switch_tables) for analysed_function in functions)
-    with open(output_path, 'w') as output_file:
-        json.dump([analysed_function.to_json() for analysed_function in functions], output_file)
+    output_objects = [analysed_function.to_json() for analysed_function in functions]
     print_to_standard_error('%d functions, %d switch tables' % (len(functions), table_total))
+    with open(output_path, 'w') as output_file:
+        json.dump(output_objects, output_file)
 
 
 if __name__ == '__main__':
