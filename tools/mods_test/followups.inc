@@ -496,6 +496,69 @@ static void TestFollowupInstaller()
                                          MakeSource(981, "Staging Dir"), t2);
         Check("FU-INS-32 after a normal install no .staging folder is left", r2.ok && !Exists(t2.modsDir / ".staging"),
               Describe(r2) + " mods: " + Join(ListNames(t2.modsDir)));
+        // warning lines since a mark that name .staging itself and contain a given text
+        auto stagingWarningsWith = [&](size_t since, const std::string& text) {
+            size_t count = 0;
+            std::lock_guard lock(g_logLock);
+            for (size_t i = since; i < g_log.size(); i++)
+                count += g_log[i].first == 2 && namesStagingItself(g_log[i].second) &&
+                         g_log[i].second.find(text) != std::string::npos;
+            return count;
+        };
+        Check("FU-INS-32 the warning for a plain file says it is a file, not a folder",
+              stagingWarningsWith(mark, "is a file, not a folder") == 1, LogSince(mark));
+#ifndef _WIN32
+        // B1-fu3 round 2 item 3: a symlink named .staging that leads to a folder is usable. Installs
+        // unpack through it, it stays a link, its target keeps nothing of the install, and no warning.
+        {
+            const InstallTargets tl = fresh("staginglink");
+            const fs::path target = tl.modsDir.parent_path() / "staging_target";
+            fs::create_directories(target);
+            std::error_code linkError;
+            fs::create_directory_symlink(target, tl.modsDir / ".staging", linkError);
+            const size_t linkMark = LogMark();
+            const InstallResult rl = Install("FU-INS-34", arc / "staginglink.zip", AFmt::Zip, { { "common.bin", "L" } },
+                                             MakeSource(982, "Staging Link"), tl);
+            std::error_code statusError;
+            const bool stillLink = fs::is_symlink(fs::symlink_status(tl.modsDir / ".staging", statusError));
+            const bool targetEmpty = fs::is_directory(target) && fs::is_empty(target, statusError);
+            Check("FU-INS-34 an install through a .staging link to a folder works and leaves the link and an empty target",
+                  !linkError && rl.ok && rl.modFolders.size() == 1 && fs::is_directory(tl.modsDir / rl.modFolders.front()) &&
+                      stillLink && targetEmpty,
+                  Describe(rl) + " link=" + std::to_string(stillLink) + " empty=" + std::to_string(targetEmpty) +
+                      " mods: " + Join(ListNames(tl.modsDir)));
+            Check("FU-INS-34 a .staging link to a folder gives no warning naming .staging", stagingWarningsWith(linkMark, "") == 0,
+                  LogSince(linkMark));
+        }
+        // a link to a file and a link whose target is gone: installs cannot use them; each is left
+        // as it is, with one warning that says which it is
+        {
+            const InstallTargets tf = fresh("staginglinkfile");
+            const fs::path fileTarget = tf.modsDir.parent_path() / "staging_file";
+            WriteBytes(fileTarget, "F");
+            std::error_code linkError;
+            fs::create_symlink(fileTarget, tf.modsDir / ".staging", linkError);
+            const size_t fileMark = LogMark();
+            Install("FU-INS-34", arc / "staginglinkfile.zip", AFmt::Zip, { { "common.bin", "F" } }, MakeSource(983, "Link File"), tf);
+            std::error_code statusError;
+            Check("FU-INS-34 a .staging link to a file stays, with one warning naming it a link to something that is not a folder",
+                  !linkError && fs::is_symlink(fs::symlink_status(tf.modsDir / ".staging", statusError)) &&
+                      ReadOr(fileTarget) == "F" &&
+                      stagingWarningsWith(fileMark, "a link to something that is not a folder") == 1 &&
+                      stagingWarningsWith(fileMark, "") == 1,
+                  LogSince(fileMark));
+
+            const InstallTargets tb = fresh("staginglinkbroken");
+            fs::create_symlink(tb.modsDir.parent_path() / "no_such_target", tb.modsDir / ".staging", linkError);
+            const size_t brokenMark = LogMark();
+            Install("FU-INS-34", arc / "staginglinkbroken.zip", AFmt::Zip, { { "common.bin", "B" } }, MakeSource(984, "Link Broken"), tb);
+            Check("FU-INS-34 a broken .staging link stays, with one warning naming its target missing",
+                  !linkError && fs::is_symlink(fs::symlink_status(tb.modsDir / ".staging", statusError)) &&
+                      stagingWarningsWith(brokenMark, "a link whose target is missing") == 1 &&
+                      stagingWarningsWith(brokenMark, "") == 1,
+                  LogSince(brokenMark));
+        }
+#endif
     }
     // FOLLOWUPS line 68 (B1-fu3 item 4): after a multi-variant install the switched-on variant is the
     // first of that mod's variants in load order; the others follow it, switched off

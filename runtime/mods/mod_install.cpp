@@ -772,8 +772,10 @@ void WriteGeneratedModIni(const Path& file, const std::string& nameValue, const 
 
 // Removes this install's staging folder when the install returns, then tries to take away .staging
 // itself. That last step only touches a real folder (and remove() only succeeds on an empty one, so
-// other installs' folders inside it survive). Anything else of that name, such as a file the user
-// put there, or a link, is left exactly as it is, with one warning in the log.
+// other installs' folders inside it survive). A symlink or junction that leads to a folder is left
+// alone without a word: installs unpack through it as into a folder. Anything installs cannot use
+// (a plain file, a link to something that is not a folder, a link whose target is gone) is also left
+// exactly as it is, with one warning in the log that says which of these it is.
 class StagingFolderGuard
 {
 public:
@@ -784,16 +786,35 @@ public:
         std::filesystem::remove_all(stagingFolder, ignoredFailure);
         const Path stagingParent = stagingFolder.parent_path();
         std::error_code statusFailure;
-        const std::filesystem::file_status parentStatus = std::filesystem::symlink_status(stagingParent, statusFailure);
-        if (statusFailure || !std::filesystem::exists(parentStatus)) return;
-        if (std::filesystem::is_directory(parentStatus))
+        const std::filesystem::file_status ownStatus = std::filesystem::symlink_status(stagingParent, statusFailure);
+        if (statusFailure || !std::filesystem::exists(ownStatus)) return;
+        if (std::filesystem::is_directory(ownStatus))
         {
             std::filesystem::remove(stagingParent, ignoredFailure);
             return;
         }
+        // Not a folder itself. Anything but a plain file may be a link (a junction counts): follow it
+        // once to see where it leads. A target whose type cannot be read is left without a warning,
+        // as above.
+        std::string whatItIs = "a file, not a folder";
+        if (!std::filesystem::is_regular_file(ownStatus))
+        {
+            std::error_code targetFailure;
+            const std::filesystem::file_status targetStatus = std::filesystem::status(stagingParent, targetFailure);
+            if (std::filesystem::is_directory(targetStatus)) return;   // usable: installs work through it
+            if (targetStatus.type() == std::filesystem::file_type::not_found)
+                whatItIs = "a link whose target is missing";
+            else if (targetFailure)
+                return;
+            else if (std::filesystem::is_symlink(ownStatus))
+                whatItIs = "a link to something that is not a folder";
+            else
+                whatItIs = "not a folder";
+        }
         WriteLogLine(logLevelWarning,
-                     std::format("{} is not a plain folder, so it was left in place (installs need a folder there)",
-                                 ShownPath(stagingParent)));
+                     std::format("{} is {}, so installs cannot unpack there; it was left in place (move it away "
+                                 "or replace it with a folder)",
+                                 ShownPath(stagingParent), whatItIs));
     }
     StagingFolderGuard(const StagingFolderGuard&) = delete;
     StagingFolderGuard& operator=(const StagingFolderGuard&) = delete;
