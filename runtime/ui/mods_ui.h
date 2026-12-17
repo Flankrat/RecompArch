@@ -10,12 +10,12 @@
 // Display titles of the mods that are on and meant for the current release, in load order.
 std::vector<std::string> ModsUI_ActiveMods();
 
-// Folders of the code mods that are on for the current release, in load order: the set a
-// build of the game's code is made with.
+// Load-ordered folder paths of switched-on code mods that apply to the current release;
+// a game-code build always uses exactly this list.
 std::vector<std::filesystem::path> ModsUI_CodeMods();
 
-// Draws the page for one frame. True when the mod setup changed this frame (g_config.mods is
-// already updated then). help gets the explanation of the item under the cursor, or nullptr.
+// One frame of the tab. Returns true if the mod setup changed during it, with g_config.mods
+// written beforehand; help is set to the hovered or focused item's explanation, else nullptr.
 bool ModsUI_Draw(SettingsHost host, const char*& help);
 
 // The release the page works for (either may be empty); rescans the mods folder.

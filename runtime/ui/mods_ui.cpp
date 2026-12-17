@@ -951,11 +951,11 @@ std::string CodeBadgeHelpText(const CodeModInfo& codeParts, CodeModBuild buildSt
     if (buildState == CodeModBuild::BuiltIn)
         helpText += "\nThis program already holds the mod's current code.";
     else if (buildState == CodeModBuild::Outdated)
-        helpText += "\nThe program holds an older copy of this code. Its files and Gecko codes still load; "
-                    "use the rebuild button below for the new code.";
+        helpText += "\nOlder code: the last game build predates this mod's current code, so a rebuild is "
+                    "needed (control further down). Replacement files and Gecko codes are unaffected.";
     else
-        helpText += "\nThe program lacks this code. Its files and Gecko codes still load; use the rebuild "
-                    "button below to add the code.";
+        helpText += "\nNot built: no game build contains this code yet, so a rebuild is needed (control "
+                    "further down). Replacement files and Gecko codes are unaffected.";
     return helpText;
 }
 
@@ -1180,8 +1180,8 @@ void DrawCodeBuildGroup()
         }
     }
     ImGui::EndDisabled();
-    OfferHelpForLastItem("Builds the game's code again with the code mods that are on, in this order. It takes "
-                         "a few minutes; the launcher then opens again on the new code.");
+    OfferHelpForLastItem("Compiles a fresh copy of the game's code from every switched-on code mod, following "
+                         "the list order. Expect several minutes; when finished, the launcher restarts on it.");
     if (!buildState.ok && !buildState.message.empty())
         ImGui::TextColored(kFailureColour, "The last build failed: %s", buildState.message.c_str());
 }
@@ -1457,7 +1457,7 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
     const GbMod* modEntry = browser.selectedModId ? CatalogModById(*catalog, browser.selectedModId) : nullptr;
     if (!modEntry)
     {
-        ImGui::TextDisabled("Pick a mod on the left to see more about it.");
+        ImGui::TextDisabled("No mod selected. Click a list entry for its details.");
         return;
     }
 
@@ -1474,7 +1474,7 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
 
     if (ImGui::Button("Open on GameBanana"))
         if (modEntry->url.rfind("https://", 0) == 0) Shell_OpenUrl(modEntry->url);
-    OfferHelpForLastItem("Opens this mod's GameBanana page in your web browser.");
+    OfferHelpForLastItem("Opens the mod's GameBanana page in the web browser.");
 
     const InstalledMod* record = RecordByModId(modEntry->id);
     const bool jobExists = tabState.runningJob != nullptr;
@@ -1488,8 +1488,8 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
                              kRemovedFilesDestination);
     }
 
-    const bool detailsPending = catalog->pendingDetailIds.count(modEntry->id) != 0;
-    if (!modEntry->details && !detailsPending)
+    const bool entryAwaitingDetails = catalog->pendingDetailIds.count(modEntry->id) != 0;
+    if (!modEntry->details && !entryAwaitingDetails)
         RequestDetailsWhileLocked(catalog, { modEntry->id });
     const bool wantsMainActionFocus =
         browser.mainActionFocusFrame >= 0 && ImGui::GetFrameCount() > browser.mainActionFocusFrame;
