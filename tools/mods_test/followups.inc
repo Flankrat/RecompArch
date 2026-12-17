@@ -112,7 +112,7 @@ static std::string StoredZip(const std::vector<ZipItem>& items)
     std::string out, central;
     for (const ZipItem& item : items)
     {
-        const uint32_t crc = Crc32((const uint8_t*)item.data.data(), item.data.size());
+        const uint32_t crc = (uint32_t)crc32(0L, (const Bytef*)item.data.data(), (uInt)item.data.size());
         const uint32_t at = (uint32_t)out.size(), size = (uint32_t)item.data.size(), flags = item.encrypted ? 1u : 0u;
         le32(out, 0x04034b50);
         le16(out, 20);

@@ -43,6 +43,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <nlohmann/json.hpp>
+#include <zlib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -757,17 +758,6 @@ static void TestImagePatchMemory()
 // C-IMG: preview images (Image_Decode)
 // ======================================================================================
 
-static uint32_t Crc32(const uint8_t* p, size_t n)
-{
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; i++)
-    {
-        c ^= p[i];
-        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
-    }
-    return ~c;
-}
-
 struct Decoded
 {
     bool ok = false;
@@ -862,7 +852,7 @@ static void TestImages()
         if (b.size() < 33 || b.compare(12, 4, "IHDR") != 0) return std::string();
         PutBE32(b, 16, w);
         PutBE32(b, 20, h);
-        PutBE32(b, 29, Crc32((const uint8_t*)&b[12], 17));
+        PutBE32(b, 29, (uint32_t)crc32(0L, (const Bytef*)&b[12], 17));
         return b;
     };
     {
@@ -1413,7 +1403,7 @@ static void TestInstall()
     // 7. a code mod
     {
         const InstallSource src = MakeSource(107, "Eta Code");
-        const InstallResult r = Install("C-INS-7", arc / "code.zip", AFmt::Zip,
+        const InstallResult r = Install("C-INS-7", arc / "source_tree.zip", AFmt::Zip,
                                         { { "Code Mod/sys/main.dol", "DOLBYTES" }, { "Code Mod/snd/bgm.bin", "CODE-BGM" },
                                           { "Code Mod/hooks/speedqz.cpp", "// hook" } },
                                         src, t);
@@ -1548,7 +1538,7 @@ static void TestInstall()
     // 18. long paths
     {
         const std::string a(90, 'a'), b(90, 'b'), alt = "Alternative variant with a rather long descriptive folder name " + std::string(30, 'x');
-        const InstallResult r = Install("C-INS-18", arc / "deep.zip", AFmt::Zip,
+        const InstallResult r = Install("C-INS-18", arc / "nested_dirs.zip", AFmt::Zip,
                                         { { a + "/" + b + "/Deep Mod/snd/bgm.bin", "DEEP-BGM" },
                                           { a + "/" + b + "/Deep Mod/" + alt + "/snd/bgm.bin", "DEEP-ALT" } },
                                         MakeSource(117, "Rho Deep"), t);
@@ -1558,7 +1548,7 @@ static void TestInstall()
     }
     // 19. two top-level folders with the same disc file
     {
-        const InstallResult r = Install("C-INS-19", arc / "variants.zip", AFmt::Zip,
+        const InstallResult r = Install("C-INS-19", arc / "layout_forms.zip", AFmt::Zip,
                                         { { "Variant Red/snd/bgm.bin", "RED" }, { "Variant Blue/snd/bgm.bin", "BLUE" } },
                                         MakeSource(118, "Sigma Variants"), t);
         Check("C-INS-19 two mod folders in name order",
@@ -1892,7 +1882,7 @@ static void TestHostile()
     // 7. device names
     {
         const std::string sup1 = "\xC2\xB9";
-        const InstallResult r = Install("C-HOST-7", arc / "devices.zip", AFmt::Zip,
+        const InstallResult r = Install("C-HOST-7", arc / "reserved_names.zip", AFmt::Zip,
                                         { { "nul/common.bin", "N" }, { "nul/con.txt", "c" }, { "nul/Aux.Tar.gz", "a" },
                                           { "nul/lpt" + sup1 + ".txt", "l" }, { "nul/com1 .txt", "m" }, { "nul/console.txt", "k" } },
                                         MakeSource(206, "Device Names"), t);
@@ -1929,19 +1919,19 @@ static void TestHostile()
     {
         const fs::path data = P(RECOMP_MODS_TEST_DATA);
         InstallSource s4;
-        s4.name = "Rar Four";
+        s4.name = "Archive Gen4";
         const InstallResult r = ModInstall_Archive(data / "rar4.rar", s4, t);
-        const fs::path d = mods / "Rar Four";
+        const fs::path d = mods / "Archive Gen4";
         const std::string twenty = "test text document\r\n";
-        Check("C-HOST-10 rar4 ok, one folder", r.ok && r.modFolders == std::vector<std::string>{ "Rar Four" }, Describe(r));
+        Check("C-HOST-10 rar4 ok, one folder", r.ok && r.modFolders == std::vector<std::string>{ "Archive Gen4" }, Describe(r));
         Check("C-HOST-10 rar4 both text files hold their 20 bytes",
               ReadOr(d / "test.txt") == twenty && ReadOr(d / "testdir" / "test.txt") == twenty, "tree: " + Join(ListTree(d)));
         std::error_code e2;
         Check("C-HOST-10 rar4 no testlink", !fs::exists(fs::symlink_status(d / "testlink", e2)), "tree: " + Join(ListTree(d)));
         InstallSource s5;
-        s5.name = "Rar Five";
+        s5.name = "Archive Gen5";
         const InstallResult r5 = ModInstall_Archive(data / "rar5.rar", s5, t);
-        const auto bin = ReadBytes(mods / "Rar Five" / "test.bin");
+        const auto bin = ReadBytes(mods / "Archive Gen5" / "test.bin");
         Check("C-HOST-10 rar5 ok, test.bin is 1200 bytes", r5.ok && bin && bin->size() == 1200,
               Describe(r5) + " size " + (bin ? std::to_string(bin->size()) : std::string("missing")));
     }
@@ -1950,14 +1940,14 @@ static void TestHostile()
         std::vector<AEntry> many;
         many.reserve(100001);
         for (int i = 0; i < 100001; i++) many.push_back({ "../" + std::to_string(i), "" });
-        const InstallResult r = Install("C-HOST-11", arc / "many.zip", AFmt::ZipStore, many, MakeSource(210, "Many Entries"), t);
+        const InstallResult r = Install("C-HOST-11", arc / "entry_flood.zip", AFmt::ZipStore, many, MakeSource(210, "Many Entries"), t);
         Check("C-HOST-11 100001 entries refused, message has 100000", !r.ok && Contains(r.message, "100000"), Describe(r, { "100000" }));
     }
     // 12. Http_Download refuses non-https before any network use
     {
         std::string err;
-        const fs::path out = g.root / "dl" / "x.zip";
-        const bool ok = Http_Download("http://example.invalid/x.zip", out, err);
+        const fs::path out = g.root / "dl" / "probe.zip";
+        const bool ok = Http_Download("http://example.invalid/probe.zip", out, err);
         Check("C-HOST-12 http:// refused, error mentions https", !ok && Contains(Lower(err), "https"), "ok=" + std::to_string(ok) + " error " + TextFacts(Lower(err), { "https" }));
         std::string err2;
         const fs::path out2 = g.root / "dl" / "y.bin";
@@ -2152,7 +2142,7 @@ static int RunInstallMode(int argc, char** argv)
             return 2;
         }
         const GbFile& f = mod.files[0];
-        std::printf("mod: %s by %s\nfile: %s, %llu bytes, md5 %s\n", mod.name.c_str(), mod.author.c_str(), f.name.c_str(),
+        std::printf("GameBanana mod name=%s author=%s first_file=%s size=%llu md5=%s\n", mod.name.c_str(), mod.author.c_str(), f.name.c_str(),
                     (unsigned long long)f.size, f.md5.c_str());
         fs::path name = P(f.name).filename();
         if (name.empty() || name == "." || name == "..") name = "download.bin";
