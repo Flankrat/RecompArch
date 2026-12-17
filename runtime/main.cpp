@@ -305,6 +305,9 @@ int main(int argc, char** argv)
         g_noMessageBox = true;
         g_audioMute = true;
     }
+    // RECOMP_MUTE=1 in the environment is --mute, for test runners that cannot add an argument
+    // to every launch (the game a hub starts inherits it too)
+    if (const char* muteEnv = std::getenv("RECOMP_MUTE"); muteEnv && muteEnv[0] == '1') g_audioMute = true;
     if (argc == 3 && std::strcmp(argv[1], "--precompile-shaders") == 0)
         return Renderer_PrecompileShaders(argv[2]) != 0 ? 1 : 0;
 
