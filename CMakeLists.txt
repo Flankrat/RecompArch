@@ -735,6 +735,30 @@ if(WIN32 OR LINUX)
     endif()
 endif()
 
+# recomparch_mods_ui_test: checks the Mods tab (runtime/ui/mods_ui.cpp, compiled into the test)
+# against its behaviour spec, with stand-ins for everything it calls outside itself and the real
+# Dear ImGui core (no backend) built with ImGui's test-engine hooks so the test can find and click
+# controls (tools/mods_ui_test). Defined here rather than beside recomparch_mods_test because it
+# needs ImGui's sources, fetched just above.
+if(WIN32 OR LINUX)
+    add_executable(recomparch_mods_ui_test tools/mods_ui_test/main.cpp tools/mods_ui_test/stand_ins.cpp
+                                    ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
+                                    ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
+    target_include_directories(recomparch_mods_ui_test PRIVATE runtime runtime/ui ${imgui_SOURCE_DIR})
+    target_compile_definitions(recomparch_mods_ui_test PRIVATE IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_ENABLE_TEST_ENGINE)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_mods_ui_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_mods_ui_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_mods_ui_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_mods_ui_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_mods_ui_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_mods_ui_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                      RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # ---------------------------------------------------------------- Sentry (sending reports)
 # https://github.com/getsentry/sentry-native (MIT), downloaded at configure time. Only sends
 # a report to the developers when the player presses Send (runtime/report_send.cpp: a crash
