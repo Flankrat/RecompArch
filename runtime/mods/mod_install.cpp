@@ -1103,7 +1103,8 @@ bool InstallInProgress::ApplyRefusalsAndNotes()
                                 label, classification.firstUnusableFile, acceptedPatchFormats));
     }
     if (!classification.firstCodePart.empty())
-        result.notes.push_back(std::format("{} changes the game's code: it takes effect only after a rebuild with "
+        result.notes.push_back(std::format("{} changes the game's code: it takes effect only after a rebuild, started "
+                                           "from the Mods tab (Rebuild with code mods) or with "
                                            "tools/build_generated.py --mod.",
                                            classification.firstCodePart));
     if (classification.hasRiivolutionFile)
