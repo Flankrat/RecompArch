@@ -1276,13 +1276,9 @@ InstallResult InstallInProgress::Run()
     stagingFolder = longModsDir / stagingFolderName / std::format("{}_{}", source.modId, milliseconds);
     const StagingFolderGuard stagingGuard(stagingFolder);
 
-    std::error_code failureCode;
-    std::filesystem::create_directories(stagingFolder, failureCode);
-    if (failureCode)
-    {
-        FailUnpack(std::format("{}: {} could not be written.", label, ShownPath(stagingFolder)));
-        return result;
-    }
+    // A failure here is not reported by itself: the first file written into the folder fails instead.
+    std::error_code ignoredFailure;
+    std::filesystem::create_directories(stagingFolder, ignoredFailure);
     if (!UnpackArchive()) return result;
     unpackedFiles = ListUnpackedFiles(stagingFolder);
     WriteLogLine(logLevelInfo, std::format("{}: {} files unpacked", label, unpackedFiles.size()));
@@ -1457,15 +1453,15 @@ bool ModInstall_RemoveFolder(const InstallTargets& targets, const std::string& f
     WriteLogLine(logLevelInfo, message);
     if (succeeded)
     {
-        bool recordsChanged = false;
         for (InstalledMod& record : records)
-            recordsChanged |= std::erase_if(record.mods, [&](const std::string& modFolder) {
+            std::erase_if(record.mods, [&](const std::string& modFolder) {
                 return EqualIgnoringCase(modFolder, folder);
-            }) != 0;
-        recordsChanged |= std::erase_if(records, [](const InstalledMod& record) {
+            });
+        std::erase_if(records, [](const InstalledMod& record) {
             return record.mods.empty() && record.textures.empty();
-        }) != 0;
-        if (recordsChanged) StoreRecordsFile(longModsDir, records);
+        });
+        // Written even when nothing above changed.
+        StoreRecordsFile(longModsDir, records);
     }
     return succeeded;
 }
