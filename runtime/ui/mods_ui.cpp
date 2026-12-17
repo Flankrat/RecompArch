@@ -46,9 +46,11 @@ namespace
 
 #ifdef _WIN32
 constexpr const char* kRemovedFilesDestination = "Its files are moved to the Recycle Bin.";
+constexpr const char* kUpdatedFilesDestination = "The files of the version you have now go to the Recycle Bin.";
 constexpr const char* kFileBrowserName = "File Explorer";
 #else
 constexpr const char* kRemovedFilesDestination = "Its files are deleted for good.";
+constexpr const char* kUpdatedFilesDestination = "The files of the version you have now are deleted for good.";
 constexpr const char* kFileBrowserName = "your file manager";
 #endif
 
@@ -805,7 +807,7 @@ void DrawStatusArea()
     ImGui::PopStyleColor();
     if (outcome.needsDiscImage)
     {
-        if (ImGui::Button("Choose disc image...")) PickDiscImage();
+        if (ImGui::Button("Pick the game's disc image...")) PickDiscImage();
         OfferHelpForLastItem("This mod patches the whole disc. Point to the image this game was installed from, "
                              "then the install runs again.");
     }
@@ -838,7 +840,7 @@ void DrawRemovalDialog()
         closeDialog = true;
     }
     ImGui::SameLine();
-    // Only the two buttons end this dialog; a modal opened without a close flag ignores Escape.
+    // Only the two buttons end this dialog: a modal popup ignores Escape.
     if (ImGui::Button("Keep it"))
     {
         tabState.removal = RemovalRequest{};
@@ -1035,10 +1037,9 @@ void DrawModEntry(ModInfo& modEntry, int entryIndex, int entryCount, PendingMove
         ImGui::BeginDisabled(jobExists);
         if (ImGui::SmallButton(updateLabel.c_str())) StartInstallJob(*updatableMod, *newestFile);
         ImGui::EndDisabled();
-        OfferHelpForLastItem(std::format("Installs {} from {}, uploaded {}, in place of the current one. "
-                                         "Replaced files: {}",
+        OfferHelpForLastItem(std::format("Installs {} from {}, uploaded {}, in place of the current one. {}",
                                          newestFile->name, updatableMod->name, UtcDateText(newestFile->added),
-                                         kRemovedFilesDestination));
+                                         kUpdatedFilesDestination));
     }
     else
     {
@@ -1198,8 +1199,9 @@ void DrawKeptBuilds()
     if (keptBuilds.buildCount == 0 || GameBuild_Peek().running) return;
 
     ImGui::Spacing();
-    ImGui::TextDisabled("%zu build%s for other code-mod choices take %s; they stay so going back needs no rebuild.",
-                        keptBuilds.buildCount, keptBuilds.buildCount == 1 ? "" : "s",
+    const bool oneBuild = keptBuilds.buildCount == 1;
+    ImGui::TextDisabled("%zu build%s for other code-mod choices take%s %s; they stay so going back needs no rebuild.",
+                        keptBuilds.buildCount, oneBuild ? "" : "s", oneBuild ? "s" : "",
                         GigabyteText(keptBuilds.totalBytes).c_str());
     ImGui::SameLine();
     if (ImGui::SmallButton("Delete them"))
