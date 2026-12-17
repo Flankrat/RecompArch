@@ -8,6 +8,9 @@
 // is NI_madd_msub as in Dolphin: one fused multiply-add (std::fma), one rounding. Build option
 // RECOMP_INTERP_SKIP_FPSCR_STATUS (default off, interp_state.h): SetFPException (Dolphin's body
 // now SetFPExceptionAlways) does nothing, so the arithmetic leaves FPSCR's exception bits alone.
+// (C2c, 2026-12: the default NaN and the FPSCR update of SetFPExceptionAlways /
+// UpdateFPExceptionSummary come from FloatRules.h, shared with runtime/cpu/ppc_context.h; the
+// program exception check stays here.)
 
 #pragma once
 
@@ -16,10 +19,19 @@
 #include <limits>
 
 #include "ExceptionUtils.h"
+#include "FloatRules.h"
 #include "FloatUtils.h"
 #include "interp_state.h"
 
-constexpr double PPC_NAN = std::numeric_limits<double>::quiet_NaN();
+constexpr double PPC_NAN = FloatRules::DefaultNaN();
+
+// FloatRules.h (shared with runtime/cpu/ppc_context.h) and the adapter's enum in interp_state.h
+// both name these FPSCR masks; the checks keep the two definitions from drifting apart
+static_assert(FloatRules::FPSCR_FX == FPSCR_FX, "FloatRules::FPSCR_FX differs from interp_state.h");
+static_assert(FloatRules::FPSCR_FEX == FPSCR_FEX, "FloatRules::FPSCR_FEX differs from interp_state.h");
+static_assert(FloatRules::FPSCR_VX == FPSCR_VX, "FloatRules::FPSCR_VX differs from interp_state.h");
+static_assert(FloatRules::FPSCR_VX_ANY == FPSCR_VX_ANY, "FloatRules::FPSCR_VX_ANY differs from interp_state.h");
+static_assert(FloatRules::FPSCR_ANY_E == FPSCR_ANY_E, "FloatRules::FPSCR_ANY_E differs from interp_state.h");
 
 // the 4 less-significand bits in FPSCR[FPRF]
 enum class FPCC
@@ -38,8 +50,7 @@ inline void CheckFPExceptions(PowerPC::PowerPCState& ppc_state)
 
 inline void UpdateFPExceptionSummary(PowerPC::PowerPCState& ppc_state)
 {
-  ppc_state.fpscr.VX = (ppc_state.fpscr.Hex & FPSCR_VX_ANY) != 0;
-  ppc_state.fpscr.FEX = ((ppc_state.fpscr.Hex >> 22) & (ppc_state.fpscr.Hex & FPSCR_ANY_E)) != 0;
+  ppc_state.fpscr.Hex = FloatRules::ExceptionSummary(ppc_state.fpscr.Hex);
 
   CheckFPExceptions(ppc_state);
 }
@@ -47,13 +58,9 @@ inline void UpdateFPExceptionSummary(PowerPC::PowerPCState& ppc_state)
 // (RecompArch: Dolphin's SetFPException, under this name: mtfsb1 always uses it)
 inline void SetFPExceptionAlways(PowerPC::PowerPCState& ppc_state, u32 mask)
 {
-  if ((ppc_state.fpscr.Hex & mask) != mask)
-  {
-    ppc_state.fpscr.FX = 1;
-  }
+  ppc_state.fpscr.Hex = FloatRules::SetException(ppc_state.fpscr.Hex, mask);
 
-  ppc_state.fpscr.Hex |= mask;
-  UpdateFPExceptionSummary(ppc_state);
+  CheckFPExceptions(ppc_state);
 }
 
 // (RecompArch: the arithmetic's exception bits; skipped with RECOMP_INTERP_SKIP_FPSCR_STATUS)

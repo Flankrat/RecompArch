@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-// Guest CPU state and the primitives used by recompiled code.
+// ppc_context.h: guest CPU state, memory access, compares, integer and floating-point helpers, paired singles
 
 #ifdef PPC_GAME_DLL
 // The game's code as its own library (tools/build_game_dll.py), built on the player's PC
@@ -48,11 +48,16 @@
 #define ppc_bswap64 _byteswap_uint64
 #define ppc_rotl32 _rotl
 #else
+// clang or gcc (Linux, Android)
 #define PPC_FORCEINLINE inline __attribute__((always_inline))
 #define ppc_bswap16 __builtin_bswap16
 #define ppc_bswap32 __builtin_bswap32
 #define ppc_bswap64 __builtin_bswap64
-inline uint32_t ppc_rotl32(uint32_t v, int n) { n &= 31; return n ? (v << n) | (v >> (32 - n)) : v; }
+// (both shift counts masked: a count of 0 gives v | v, never a shift by 32)
+PPC_FORCEINLINE uint32_t ppc_rotl32(uint32_t v, uint32_t n)
+{
+    return (v << (n & 31u)) | (v >> ((32u - n) & 31u));
+}
 #endif
 
 // ------------------------------------------------------------------ stack switches
@@ -198,6 +203,8 @@ __attribute__((naked, noreturn, noinline, used)) static void ppc_host_longjmp(PP
 }
 #endif
 
+// one floating-point register: f64 and u64 share the first 8 bytes, ps1 is the paired single's
+// second value
 union PPCFPR
 {
     struct
@@ -211,39 +218,83 @@ union PPCFPR
     };
 };
 
+// The registers of one guest thread. cr: field 0 first, each field LT, GT, EQ, SO (0 or 1
+// each). Registers the CPU has only once (L2CR, WPAR, HID0, HID1, HID2, HID4 and the
+// locked-cache DMA pair) are not here: runtime/cpu/cpu.cpp keeps them.
+// resumed: set when the runtime's OSLoadContext comes back to its caller only because it is
+// resuming the thread it loaded (on the console the call doesn't come back; that thread goes
+// on from where its OSSaveContext returned, now returning 1). Generated code tests it after
+// each OSLoadContext call and then jumps to that OSSaveContext return point with r3 = 1.
 struct PPCContext
 {
     uint32_t r[32];
     PPCFPR f[32];
     uint32_t lr;
     uint32_t ctr;
-    uint8_t cr[32];        // one byte per CR bit: [4n+0]=LT [4n+1]=GT [4n+2]=EQ [4n+3]=SO
-    uint8_t xer_so, xer_ov, xer_ca, xer_bc;
+    uint8_t cr[32];
+    uint8_t xer_so;
+    uint8_t xer_ov;
+    uint8_t xer_ca;
+    uint8_t xer_bc;
     uint32_t msr;
     uint32_t fpscr;
     uint32_t gqr[8];
     uint32_t sr[16];
     uint32_t srr0, srr1;
     uint32_t sprg[4];
-    // (HID0/1/2/4, WPAR, the locked cache DMA and L2CR are the CPU's, not a thread's: one set
-    // for every guest thread, in cpu.cpp)
     uint32_t dar, dsisr, ear;
-    uint32_t mmcr0, mmcr1, pmc[4], thrm[3], ictc;
+    uint32_t mmcr0, mmcr1;
+    uint32_t pmc[4];
+    uint32_t thrm[3];
+    uint32_t ictc;
     uint32_t reserve, reserve_addr;
-    // Set by the runtime's OSLoadContext when it returns because this thread was resumed (its
-    // context loaded again). On the hardware OSLoadContext never returns: the resumed thread
-    // goes on where its OSSaveContext returned, with 1. tools/recomp.py checks this right
-    // after a call to OSLoadContext and goes there (r3 = 1) in the same function.
     uint32_t resumed;
 };
 
-typedef void (*PPCFunc)(PPCContext& __restrict ctx, uint8_t* __restrict base);
+// the layout the program and every game library share
+static_assert(sizeof(PPCFPR) == 16 && alignof(PPCFPR) == 8, "PPCFPR layout");
+static_assert(__builtin_offsetof(PPCFPR, f64) == 0 && __builtin_offsetof(PPCFPR, u64) == 0 &&
+              __builtin_offsetof(PPCFPR, ps1) == 8, "PPCFPR layout");
+static_assert(sizeof(PPCContext) == 880 && alignof(PPCContext) == 8, "PPCContext layout");
+#define PPC_CTX_AT(m, o) static_assert(__builtin_offsetof(PPCContext, m) == (o), "PPCContext::" #m)
+PPC_CTX_AT(r, 0);
+PPC_CTX_AT(f, 128);
+PPC_CTX_AT(lr, 640);
+PPC_CTX_AT(ctr, 644);
+PPC_CTX_AT(cr, 648);
+PPC_CTX_AT(xer_so, 680);
+PPC_CTX_AT(xer_ov, 681);
+PPC_CTX_AT(xer_ca, 682);
+PPC_CTX_AT(xer_bc, 683);
+PPC_CTX_AT(msr, 684);
+PPC_CTX_AT(fpscr, 688);
+PPC_CTX_AT(gqr, 692);
+PPC_CTX_AT(sr, 724);
+PPC_CTX_AT(srr0, 788);
+PPC_CTX_AT(srr1, 792);
+PPC_CTX_AT(sprg, 796);
+PPC_CTX_AT(dar, 812);
+PPC_CTX_AT(dsisr, 816);
+PPC_CTX_AT(ear, 820);
+PPC_CTX_AT(mmcr0, 824);
+PPC_CTX_AT(mmcr1, 828);
+PPC_CTX_AT(pmc, 832);
+PPC_CTX_AT(thrm, 848);
+PPC_CTX_AT(ictc, 860);
+PPC_CTX_AT(reserve, 864);
+PPC_CTX_AT(reserve_addr, 868);
+PPC_CTX_AT(resumed, 872);
+#undef PPC_CTX_AT
+
+// a recompiled function: the CPU state and the base of guest memory
+typedef void (*PPCFunc)(PPCContext& __restrict, uint8_t* __restrict);
 // A continuation the game's library lists (RecompGame_Continuations, tools/recomp.py): the rest
 // of a function from a return point of release `release` (its g_ppcRelease index) at `addr`,
 // which a longjmp-like jump reaches (runtime/cpu/cpu.cpp Cpu_RunFromReturnPoint). The list ends
 // with fn == nullptr.
 struct PPCContinuation { uint32_t release, addr; PPCFunc fn; };
 
+// a guest function's address and its recompiled code (lists of these end with { 0, nullptr })
 struct PPCFuncMapping
 {
     uint32_t guest;
@@ -259,25 +310,26 @@ struct PPCFuncName
     const char* name;
 };
 
-// The recompiled code of one release (tools/recomp.py). The releases of one game share the
-// bodies of the functions they have in common; those pick what differs by
-// g_ppcRelease/g_ppcDelta. Each game's code is a library of its own (game_code/<game>,
-// runtime/cpu/game_dll.cpp); the installed disc's game ID picks the release, and with it the
-// game and its library (runtime/region.cpp).
+// One release's recompiled code (made by tools/recomp.py). Functions a game's releases have in
+// common are compiled once and look up their per-release parts through g_ppcRelease and
+// g_ppcDelta. Every game has a library to itself (game_code/<game>, loaded by
+// runtime/cpu/game_dll.cpp); runtime/region.cpp maps the disc that is installed to a release,
+// which also selects the game and that library.
 struct PPCRegionCode
 {
     const char* gameId;              // e.g. RENE8P
     uint32_t release;                // its g_ppcRelease value (index among its game's releases)
-    const PPCFuncMapping* funcs;     // every function, ends with { 0, nullptr }
+    const PPCFuncMapping* funcs;     // its functions, closed by a zero entry
     const PPCFunc* originals;        // per entry of its game's game_addrs.inc: the recompiled
-                                     // original of a function the runtime overrides, or null
+                                     // original (null when the runtime has no substitute)
     uint32_t addrCount;              // entries in its game's game_addrs.inc
     const char* const* addrNames;    // their names (addrCount)
     const uint32_t* addrs;           // their values in this release (addrCount)
     const uint32_t* deltas;          // its g_ppcDelta
-    uint32_t deltaCount;             // entries in deltas (<= PPC_MAX_DELTAS)
-    uint32_t rsoTextBegin, rsoTextEnd;   // HOME menu module recompiled at its link address
-    uint64_t rsoTextHash;                // (tools/rso.py), all 0 if not recompiled
+    uint32_t deltaCount;             // how many, at most PPC_MAX_DELTAS
+    // rso fields: fixed-load-address Wii HOME menu module (tools/rso.py): code range, FNV-1a-64 hash, else 0
+    uint32_t rsoTextBegin, rsoTextEnd;
+    uint64_t rsoTextHash;
     // A game that links one of many modules at the same place (Thousand-Year Door: one
     // .rel per area) has them here, each recompiled at its link address with its own
     // functions; the runtime uses the one whose code is in memory (runtime/cpu/cpu.cpp).
@@ -402,18 +454,25 @@ struct PPCHostOverride
 };
 #define PPC_HOST_OVERRIDE(x) extern "C" PPCFunc g_ppcOvr_##x; \
     PPC_FORCEINLINE void x(PPCContext& __restrict ctx, uint8_t* __restrict base) { g_ppcOvr_##x(ctx, base); }
-#define PPC_FUNC(x) extern "C" void x(PPCContext& __restrict ctx, uint8_t* __restrict base)
-// a recompiled function, inside its release's namespace
-#define PPC_GEN_FUNC(x) void x(PPCContext& __restrict ctx, uint8_t* __restrict base)
-#define PPC_FUNC_PROLOGUE() uint32_t ea; (void)ea
-// Optional call counting for frame-rate analysis (a game library built with
-// tools/build_game_dll.py --call-counts): one counter per main.dol function entry, indexed by
-// address. The library owns them (game_dll_support.cpp); the TAS "calls" command reads them
-// through PPCGameModule::callCounts.
+// (the parameters may go unused: an override that only needs ctx)
+#define PPC_FUNC(x) \
+    extern "C" void x([[maybe_unused]] PPCContext& __restrict ctx, [[maybe_unused]] uint8_t* __restrict base)
+// (no C linkage: the recompiled functions sit in a namespace per release)
+#define PPC_GEN_FUNC(x) \
+    void x([[maybe_unused]] PPCContext& __restrict ctx, [[maybe_unused]] uint8_t* __restrict base)
+#define PPC_FUNC_PROLOGUE() [[maybe_unused]] uint32_t ea;
+// Per-function call counters, present only when tools/build_game_dll.py runs with
+// --call-counts: every main.dol function gets a uint32_t, found from its address. The array
+// lives in the library (game_dll_support.cpp) and the TAS "calls" command sees it via
+// PPCGameModule::callCounts.
 #define PPC_CALL_COUNTS 0x200000
 #if defined(PPC_GAME_DLL) && defined(RECOMP_CALL_COUNTS)
 extern "C" uint32_t g_callCounts[PPC_CALL_COUNTS];
-#define PPC_COUNT_CALL(a) do { if ((a) - 0x80000000u < 0x00800000u) g_callCounts[((a) - 0x80000000u) >> 2]++; } while (0)
+#define PPC_COUNT_CALL(a)                                                                          \
+    do {                                                                                           \
+        uint32_t ppc_count_off_ = (uint32_t)(a) - 0x80000000u;                                     \
+        if (ppc_count_off_ < 0x00800000u) g_callCounts[ppc_count_off_ >> 2]++;                     \
+    } while (0)
 #elif defined(PPC_GAME_DLL) && defined(RECOMP_DIFF_CHECK)
 // A library built with tools/build_game_dll.py --diff-check: the functions in the range
 // RECOMP_DIFF names are handed to the runtime's check (runtime/cpu/diff_check.cpp), which runs
@@ -450,7 +509,7 @@ extern "C" PPCFunc g_ppcDiffCheck;
 #endif
 #define PPC_NOP() ((void)0)
 
-// ------------------------------------------------------------------ runtime hooks
+// ------------------------------------------------------------------ game options, deltas, host calls
 #define PPC_MAX_OPTIONS 256
 #define PPC_OPTION_ON(n) (g_ppcOptions[n] != 0)
 #define PPC_MAX_DELTAS 65536
@@ -536,13 +595,13 @@ struct PPCHostApi
 // The variables the recompiled code shares with the runtime: X(type, name, element count;
 // 0 = a single value)
 //   g_ppcIrqPending: an interrupt is waiting (PPC_CHECK_IRQ)
-//   g_tasProbe: read-only test probes (tools/recomp.py PROBES)
+//   g_tasProbe: values tests may look at but never change (tools/recomp.py PROBES)
 //   g_ppcOptions: game options (PPCGameOption): 1 while option n is on. Written by the code
 //     engine at the start of a frame (runtime/gecko/gecko.cpp), read by the code compiled
 //     both ways
-//   g_ppcRelease, g_ppcDelta: set by Region_Select for the shared code: the release being
-//     played, and per address that differs between a game's releases its offset from the
-//     first one's (fixed capacity: shared by every game in the program)
+//   g_ppcRelease, g_ppcDelta: written by Region_Select for code that releases share: which
+//     release is running, and for each address that moves between a game's releases, how far
+//     it sits from the first release's (fixed size, one table for all games)
 //   g_ppcModDelta: per module recompiled for any load address, where it is minus its
 //     stand-in address (PPCRelModule)
 //   g_cfgFrameRate: the frame rate the game's 60 FPS patches pick
@@ -595,7 +654,8 @@ PPC_HOST_FUNCS(PPC_HOST_WRAPPER)
 #ifndef PPC_HOT_DLL
 // the shared variables are its own (runtime/cpu/game_dll_support.cpp), so the code reaches
 // them directly
-extern "C" {
+extern "C"
+{
 extern volatile uint32_t g_ppcIrqPending;
 extern uint32_t g_tasProbe[16];
 extern volatile uint8_t g_ppcOptions[PPC_MAX_OPTIONS];
@@ -645,13 +705,15 @@ extern "C" PPCGuestVars g_ppcGuest;
 #endif
 
 #define PPC_CALL_INDIRECT(addr) ppc_call_indirect(ctx, base, (addr))
-#define PPC_CHECK_IRQ() do { if (g_ppcIrqPending) ppc_check_irq(ctx, base); } while (0)
+#define PPC_CHECK_IRQ() ((void)(g_ppcIrqPending && (ppc_check_irq(ctx, base), true)))
 
-// ------------------------------------------------------------------ memory
-// Guest addresses map 1:1 into a 4 GiB host reservation at `base`.
-// 0xC8000000..0xCDFFFFFF (EFB, hardware registers) is trapped to MMIO handlers.
-
-PPC_FORCEINLINE bool ppc_is_mmio(uint32_t ea) { return (uint32_t)(ea - 0xC8000000u) < 0x06000000u; }
+// ------------------------------------------------------------------ guest memory access
+// base + X is guest address X (all of it inside a 4 GiB reservation of host address space);
+// [0xC8000000, 0xCE000000): framebuffer and I/O registers, accessed via mmio_read* / mmio_write*
+PPC_FORCEINLINE bool ppc_is_mmio(uint32_t ea)
+{
+    return ea - 0xC8000000u < 0x06000000u;
+}
 
 // Address translation, for the games that page memory with the MMU (tools/recomp.py
 // needs_mmu: Dolphin's MMU = True; only their generated code calls this): the usual
@@ -666,27 +728,53 @@ PPC_FORCEINLINE uint32_t ppc_mmu_ea(PPCContext& ctx, uint8_t* base, uint32_t ea,
     return ppc_mmu_translate(ctx, base, ea, write);
 }
 
-PPC_FORCEINLINE uint32_t ld8n(uint8_t* base, uint32_t ea) { return base[ea]; }
-PPC_FORCEINLINE uint32_t ld16n(uint8_t* base, uint32_t ea) { return ppc_bswap16(*(uint16_t*)(base + ea)); }
-PPC_FORCEINLINE uint32_t ld32n(uint8_t* base, uint32_t ea) { return ppc_bswap32(*(uint32_t*)(base + ea)); }
-PPC_FORCEINLINE void st8n(uint8_t* base, uint32_t ea, uint32_t v) { base[ea] = (uint8_t)v; }
-PPC_FORCEINLINE void st16n(uint8_t* base, uint32_t ea, uint32_t v) { *(uint16_t*)(base + ea) = ppc_bswap16((uint16_t)v); }
-PPC_FORCEINLINE void st32n(uint8_t* base, uint32_t ea, uint32_t v) { *(uint32_t*)(base + ea) = ppc_bswap32(v); }
+// plain big-endian accesses for addresses known to be RAM (no MMIO test)
+PPC_FORCEINLINE uint32_t ld8n(uint8_t* base, uint32_t ea)
+{
+    return *(base + ea);
+}
+PPC_FORCEINLINE uint32_t ld16n(uint8_t* base, uint32_t ea)
+{
+    uint16_t x;
+    memcpy(&x, base + ea, 2);
+    return ppc_bswap16(x);
+}
+PPC_FORCEINLINE uint32_t ld32n(uint8_t* base, uint32_t ea)
+{
+    uint32_t x;
+    memcpy(&x, base + ea, 4);
+    return ppc_bswap32(x);
+}
+PPC_FORCEINLINE void st32n(uint8_t* base, uint32_t ea, uint32_t v)
+{
+    uint32_t x = ppc_bswap32(v);
+    memcpy(base + ea, &x, 4);
+}
+PPC_FORCEINLINE void st16n(uint8_t* base, uint32_t ea, uint32_t v)
+{
+    uint16_t x = ppc_bswap16((uint16_t)v);
+    memcpy(base + ea, &x, 2);
+}
+PPC_FORCEINLINE void st8n(uint8_t* base, uint32_t ea, uint32_t v)
+{
+    *(base + ea) = static_cast<uint8_t>(v);
+}
 
+// loads: hardware registers through the MMIO handlers, anything else from memory
 PPC_FORCEINLINE uint32_t ld8(uint8_t* base, uint32_t ea)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] return mmio_read8(ea);
-    return base[ea];
+    if (!ppc_is_mmio(ea)) [[likely]] return ld8n(base, ea);
+    return mmio_read8(ea);
 }
 PPC_FORCEINLINE uint32_t ld16(uint8_t* base, uint32_t ea)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] return mmio_read16(ea);
-    return ppc_bswap16(*(uint16_t*)(base + ea));
+    if (!ppc_is_mmio(ea)) [[likely]] return ld16n(base, ea);
+    return mmio_read16(ea);
 }
 PPC_FORCEINLINE uint32_t ld32(uint8_t* base, uint32_t ea)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] return mmio_read32(ea);
-    return ppc_bswap32(*(uint32_t*)(base + ea));
+    if (!ppc_is_mmio(ea)) [[likely]] return ld32n(base, ea);
+    return mmio_read32(ea);
 }
 // The GPU's command port (the write-gather pipe, 0xCC008000): GX's command and vertex writes,
 // inlined into game code by its macros and in the library itself, go straight to the runtime's
@@ -717,55 +805,87 @@ PPC_FORCEINLINE void ppc_pipe_put(uint64_t v, uint32_t bytes)
     if (n >= PPC_PIPE_STAGE) gx_pipe_flush();
 }
 
+// stores: the command port goes to the staging buffer, other hardware registers to the MMIO
+// handlers (memory untouched), anything else to memory
 PPC_FORCEINLINE void st8(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 1); else mmio_write8(ea, v); return; }
-    base[ea] = (uint8_t)v;
+    if (!ppc_is_mmio(ea)) [[likely]]
+    {
+        st8n(base, ea, v);
+        return;
+    }
+    if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 1);
+    else mmio_write8(ea, v);
 }
 PPC_FORCEINLINE void st16(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2); else mmio_write16(ea, v); return; }
-    *(uint16_t*)(base + ea) = ppc_bswap16((uint16_t)v);
+    if (!ppc_is_mmio(ea)) [[likely]]
+    {
+        st16n(base, ea, v);
+        return;
+    }
+    if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 2);
+    else mmio_write16(ea, v);
 }
 PPC_FORCEINLINE void st32(uint8_t* base, uint32_t ea, uint32_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] { if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4); else mmio_write32(ea, v); return; }
-    *(uint32_t*)(base + ea) = ppc_bswap32(v);
+    if (!ppc_is_mmio(ea)) [[likely]]
+    {
+        st32n(base, ea, v);
+        return;
+    }
+    if (PPC_IS_PIPE(ea)) ppc_pipe_put(v, 4);
+    else mmio_write32(ea, v);
 }
+
+// 64-bit accesses: a hardware register pair is two word accesses, the high word (at ea) first
 PPC_FORCEINLINE uint64_t ld64(uint8_t* base, uint32_t ea)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]] return ((uint64_t)mmio_read32(ea) << 32) | mmio_read32(ea + 4);
-    return ppc_bswap64(*(uint64_t*)(base + ea));
+    if (!ppc_is_mmio(ea)) [[likely]]
+    {
+        uint64_t raw;
+        memcpy(&raw, base + ea, 8);
+        return ppc_bswap64(raw);
+    }
+    uint64_t word0 = mmio_read32(ea);   // (read before the word at ea + 4)
+    return (word0 << 32) | mmio_read32(ea + 4);
 }
 PPC_FORCEINLINE void st64(uint8_t* base, uint32_t ea, uint64_t v)
 {
-    if (ppc_is_mmio(ea)) [[unlikely]]
+    if (!ppc_is_mmio(ea)) [[likely]]
     {
-        // (a double or paired store to the pipe: two words, both into the stream)
-        if (PPC_IS_PIPE(ea)) { ppc_pipe_put(v, 8); return; }
-        mmio_write32(ea, (uint32_t)(v >> 32)); mmio_write32(ea + 4, (uint32_t)v); return;
+        uint64_t swapped = ppc_bswap64(v);
+        memcpy(base + ea, &swapped, 8);
+        return;
     }
-    *(uint64_t*)(base + ea) = ppc_bswap64(v);
+    // (a store of a double or a pair to the pipe puts both of its words into the stream)
+    if (PPC_IS_PIPE(ea))
+    {
+        ppc_pipe_put(v, 8);
+        return;
+    }
+    uint32_t hi = (uint32_t)(v >> 32);
+    uint32_t lo = (uint32_t)v;
+    mmio_write32(ea, hi);
+    mmio_write32(ea + 4, lo);
 }
+
+// single-precision values move as their raw 32-bit pattern (no conversion)
 PPC_FORCEINLINE float ldf32(uint8_t* base, uint32_t ea)
 {
-    uint32_t u = ld32(base, ea);
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
+    return __builtin_bit_cast(float, ld32(base, ea));
 }
 PPC_FORCEINLINE void stf32(uint8_t* base, uint32_t ea, float f)
 {
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    st32(base, ea, u);
+    st32(base, ea, __builtin_bit_cast(uint32_t, f));
 }
 
+// dcbz: the 32-byte line holding ea becomes zero (a line in the MMIO range is left alone)
 PPC_FORCEINLINE void ppc_dcbz(uint8_t* base, uint32_t ea)
 {
-    ea &= ~31u;
-    if (ppc_is_mmio(ea)) return;
-    memset(base + ea, 0, 32);
+    uint32_t line = ea & ~31u;
+    if (ppc_is_mmio(line)) [[unlikely]] return;
+    memset(base + line, 0, 32);
 }
 
 // The paging games' accesses of more than a byte (tools/recomp.py needs_mmu): one that runs
@@ -807,10 +927,7 @@ PPC_FORCEINLINE uint64_t ppc_mmu_ld64(PPCContext& ctx, uint8_t* base, uint32_t e
 }
 PPC_FORCEINLINE float ppc_mmu_ldf32(PPCContext& ctx, uint8_t* base, uint32_t ea)
 {
-    uint32_t u = ppc_mmu_ld32(ctx, base, ea);
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
+    return __builtin_bit_cast(float, ppc_mmu_ld32(ctx, base, ea));
 }
 PPC_FORCEINLINE void ppc_mmu_st16(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t v)
 {
@@ -829,11 +946,10 @@ PPC_FORCEINLINE void ppc_mmu_st64(PPCContext& ctx, uint8_t* base, uint32_t ea, u
 }
 PPC_FORCEINLINE void ppc_mmu_stf32(PPCContext& ctx, uint8_t* base, uint32_t ea, float f)
 {
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    ppc_mmu_st32(ctx, base, ea, u);
+    ppc_mmu_st32(ctx, base, ea, __builtin_bit_cast(uint32_t, f));
 }
-PPC_FORCEINLINE void ppc_dcbi(uint8_t* base, uint32_t ea) { (void)base; (void)ea; }
+// dcbi: nothing to do (there is no data cache to drop)
+PPC_FORCEINLINE void ppc_dcbi(uint8_t*, uint32_t) {}
 // dcbf: as Dolphin's (Interpreter_LoadStore.cpp dcbf: the JIT's instruction-cache line is
 // dropped too), the line is made live as icbi does (cpu.cpp ppc_icbi: the interpreter's cached
 // copy is dropped). Games by Artificial Mind and Movement (Monster House, Scooby-Doo! Mystery
@@ -864,16 +980,59 @@ PPC_FORCEINLINE void ppc_dcbf(uint8_t* base, uint32_t ea)
     // 0x08000000 at boot; reading it crashed the game in its first second, v0.1.41)
     if (!ppc_ram_mapped(line)) return;
     const uint64_t* w = (const uint64_t*)(base + line);
-    if ((w[0] | w[1] | w[2] | w[3]) != 0) ppc_icbi(base, line);
+    if (w[0] | w[1] | w[2] | w[3]) ppc_icbi(base, line);
 }
 
-// ------------------------------------------------------------------ integer helpers
-#define PPC_CMPS(f, a, b) do { int32_t a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = ctx.xer_so; } while (0)
-#define PPC_CMPU(f, a, b) do { uint32_t a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = ctx.xer_so; } while (0)
-#define PPC_CR0(v) PPC_CMPS(0, (int32_t)(v), 0)
-#define PPC_CR1() do { ctx.cr[4] = (ctx.fpscr >> 31) & 1; ctx.cr[5] = (ctx.fpscr >> 30) & 1; ctx.cr[6] = (ctx.fpscr >> 29) & 1; ctx.cr[7] = (ctx.fpscr >> 28) & 1; } while (0)
-#define PPC_FCMP(f, a, b) do { double a_ = (a), b_ = (b); ctx.cr[4*(f)] = a_ < b_; ctx.cr[4*(f)+1] = a_ > b_; ctx.cr[4*(f)+2] = a_ == b_; ctx.cr[4*(f)+3] = (a_ != a_) || (b_ != b_); \
-    ctx.fpscr = (ctx.fpscr & ~0xF000u) | ((uint32_t)ctx.cr[4*(f)] << 15) | ((uint32_t)ctx.cr[4*(f)+1] << 14) | ((uint32_t)ctx.cr[4*(f)+2] << 13) | ((uint32_t)ctx.cr[4*(f)+3] << 12); } while (0)
+// ------------------------------------------------------------------ compares and integer operations
+// CR field f from a signed (CMPS) or unsigned (CMPU) word compare, SO copied from XER
+#define PPC_CMPS(f, a, b)                                                                          \
+    do {                                                                                           \
+        int32_t ppc_ca_ = (int32_t)(a), ppc_cb_ = (int32_t)(b);                                    \
+        uint8_t* ppc_cf_ = &ctx.cr[4 * (f)];                                                       \
+        ppc_cf_[0] = ppc_ca_ < ppc_cb_;                                                            \
+        ppc_cf_[1] = ppc_ca_ > ppc_cb_;                                                            \
+        ppc_cf_[2] = ppc_ca_ == ppc_cb_;                                                           \
+        ppc_cf_[3] = ctx.xer_so;                                                                   \
+    } while (0)
+#define PPC_CMPU(f, a, b)                                                                          \
+    do {                                                                                           \
+        uint32_t ppc_ca_ = (uint32_t)(a), ppc_cb_ = (uint32_t)(b);                                 \
+        uint8_t* ppc_cf_ = &ctx.cr[4 * (f)];                                                       \
+        ppc_cf_[0] = ppc_ca_ < ppc_cb_;                                                            \
+        ppc_cf_[1] = ppc_ca_ > ppc_cb_;                                                            \
+        ppc_cf_[2] = ppc_ca_ == ppc_cb_;                                                           \
+        ppc_cf_[3] = ctx.xer_so;                                                                   \
+    } while (0)
+// the record form of an integer instruction: its result against 0 into field 0
+#define PPC_CR0(v) PPC_CMPS(0, v, 0)
+// the record form of a floating-point instruction: FX, FEX, VX, OX into field 1
+#define PPC_CR1()                                                                                  \
+    do {                                                                                           \
+        uint32_t ppc_top4_ = ctx.fpscr >> 28;                                                      \
+        ctx.cr[4] = (uint8_t)(ppc_top4_ >> 3);                                                     \
+        ctx.cr[5] = (uint8_t)((ppc_top4_ >> 2) & 1u);                                              \
+        ctx.cr[6] = (uint8_t)((ppc_top4_ >> 1) & 1u);                                              \
+        ctx.cr[7] = (uint8_t)(ppc_top4_ & 1u);                                                     \
+    } while (0)
+// fcmpu/fcmpo: field f and FPSCR's FPCC get <, >, = and unordered (either a NaN); nothing else
+#define PPC_FCMP(f, a, b)                                                                          \
+    do {                                                                                           \
+        double ppc_fa_ = (a), ppc_fb_ = (b);                                                       \
+        uint32_t ppc_fpcc_ = (ppc_fa_ != ppc_fa_ || ppc_fb_ != ppc_fb_) ? 1u                       \
+                             : ppc_fa_ < ppc_fb_                         ? 8u                       \
+                             : ppc_fa_ > ppc_fb_                         ? 4u                       \
+                                                                         : 2u;                      \
+        uint8_t* ppc_cf_ = &ctx.cr[4 * (f)];                                                       \
+        ppc_cf_[0] = (uint8_t)(ppc_fpcc_ >> 3);                                                    \
+        ppc_cf_[1] = (uint8_t)((ppc_fpcc_ >> 2) & 1u);                                             \
+        ppc_cf_[2] = (uint8_t)((ppc_fpcc_ >> 1) & 1u);                                             \
+        ppc_cf_[3] = (uint8_t)(ppc_fpcc_ & 1u);                                                    \
+        ctx.fpscr = (ctx.fpscr & ~0xF000u) | (ppc_fpcc_ << 12);                                    \
+    } while (0)
+
+// (the FPRF classes, NaN quieting, default NaN and FPSCR exception update are defined once,
+// shared with the ported interpreter: runtime/cpu/interp/FloatRules.h)
+#include "interp/FloatRules.h"
 
 // FPSCR FPRF (bits 12-16: C, <, >, =, ?) after a floating-point result, for the games whose
 // generated code sets it (tools/recomp.py needs_fprf): the class of the value, as the
@@ -881,22 +1040,11 @@ PPC_FORCEINLINE void ppc_dcbf(uint8_t* base, uint32_t ea)
 // result is classified as a float (a value too small for a normal float is "subnormal").
 PPC_FORCEINLINE uint32_t ppc_fprf_double(double v)
 {
-    union { double d; uint64_t u; } x{ v };
-    bool neg = (x.u >> 63) != 0;
-    uint32_t exp = (uint32_t)(x.u >> 52) & 0x7FF;
-    uint64_t man = x.u & 0xFFFFFFFFFFFFFull;
-    if (exp == 0x7FF) return man ? 0x11 : (neg ? 0x09 : 0x05);   // NaN / -inf / +inf
-    if (exp == 0) return man ? (neg ? 0x18 : 0x14) : (neg ? 0x12 : 0x02);   // subnormal / zero
-    return neg ? 0x08 : 0x04;   // normal
+    return FloatRules::ClassifyDouble(v);
 }
 PPC_FORCEINLINE uint32_t ppc_fprf_single(double v)
 {
-    union { float f; uint32_t u; } x{ (float)v };
-    bool neg = (x.u >> 31) != 0;
-    uint32_t exp = (x.u >> 23) & 0xFF, man = x.u & 0x7FFFFF;
-    if (exp == 0xFF) return man ? 0x11 : (neg ? 0x09 : 0x05);
-    if (exp == 0) return man ? (neg ? 0x18 : 0x14) : (neg ? 0x12 : 0x02);
-    return neg ? 0x08 : 0x04;
+    return FloatRules::ClassifyFloat((float)v);
 }
 #define PPC_FPRF_D(v) (ctx.fpscr = (ctx.fpscr & ~0x1F000u) | (ppc_fprf_double(v) << 12))
 #define PPC_FPRF_S(v) (ctx.fpscr = (ctx.fpscr & ~0x1F000u) | (ppc_fprf_single(v) << 12))
@@ -926,19 +1074,14 @@ PPC_FORCEINLINE bool ppc_fp_program_exception(PPCContext& ctx, uint8_t* base, ui
 }
 PPC_FORCEINLINE bool ppc_zero_divide(PPCContext& ctx, uint8_t* base, uint32_t pc)
 {
-    constexpr uint32_t FX = 0x80000000u, FEX = 0x40000000u, ZX = 0x04000000u, ZE = 0x10u;
-    constexpr uint32_t ANY_E = 0xF8u;   // the enables VE OE UE ZE XE
+    constexpr uint32_t FEX = 0x40000000u, ZX = 0x04000000u, ZE = 0x10u;
     constexpr uint32_t MSR_FE0 = 0x800u, MSR_FE1 = 0x100u;
     bool write;
     do
     {
-        // Dolphin's SetFPException(FPSCR_ZX): FX when ZX is new, then UpdateFPExceptionSummary:
-        // FEX = an exception whose enable bit is on (VX..XX, bits 29-25, lined up with their
-        // enables, bits 7-3, by >> 22)
-        if (!(ctx.fpscr & ZX)) ctx.fpscr |= FX;
-        ctx.fpscr |= ZX;
-        if ((ctx.fpscr >> 22) & ctx.fpscr & ANY_E) ctx.fpscr |= FEX;
-        else ctx.fpscr &= ~FEX;
+        // the shared FPSCR update for ZX (FloatRules.h SetException: FX when ZX is new, then VX
+        // and FEX recomputed); always recorded, whatever the interpreter's build switches
+        ctx.fpscr = FloatRules::SetException(ctx.fpscr, ZX);
         write = !(ctx.fpscr & ZE);
     } while ((ctx.fpscr & FEX) && (ctx.msr & (MSR_FE0 | MSR_FE1)) && ppc_fp_program_exception(ctx, base, pc));
     return write;
@@ -952,9 +1095,7 @@ PPC_FORCEINLINE bool ppc_zero_divide(PPCContext& ctx, uint8_t* base, uint32_t pc
 // where an x86 processor gives the negative one (Dolphin's Interpreter_FPUtils NI_add etc.)
 PPC_FORCEINLINE double ppc_quiet(double v)
 {
-    union { double d; uint64_t u; } x{ v };
-    x.u |= 0x0008000000000000ull;
-    return x.d;
+    return FloatRules::MakeQuiet(v);
 }
 PPC_FORCEINLINE double ppc_nan_result(double r, double a, double b, double c)
 {
@@ -962,214 +1103,185 @@ PPC_FORCEINLINE double ppc_nan_result(double r, double a, double b, double c)
     if (a != a) return ppc_quiet(a);
     if (b != b) return ppc_quiet(b);
     if (c != c) return ppc_quiet(c);
-    union { uint64_t u; double d; } n{ 0x7FF8000000000000ull };
-    return n.d;
+    return FloatRules::DefaultNaN();
 }
 
+// divw: a signed quotient toward zero; for x/0 and 0x80000000/-1 the Gekko leaves all ones
+// when the dividend is negative, else 0
 PPC_FORCEINLINE uint32_t ppc_divw(uint32_t a, uint32_t b)
 {
-    int32_t sa = (int32_t)a, sb = (int32_t)b;
-    if (sb == 0 || (sa == INT32_MIN && sb == -1))
-        return (sa < 0) ? 0xFFFFFFFFu : 0;
-    return (uint32_t)(sa / sb);
+    // (0u - sign bit: all ones for a negative dividend, 0 otherwise)
+    if (b == 0u || (a == 0x80000000u && b == 0xFFFFFFFFu)) [[unlikely]] return 0u - (a >> 31);
+    return (uint32_t)((int32_t)a / (int32_t)b);
 }
+// divwu: an unsigned quotient, 0 for x/0
 PPC_FORCEINLINE uint32_t ppc_divwu(uint32_t a, uint32_t b)
 {
-    return b == 0 ? 0 : a / b;
+    return b ? a / b : 0u;
 }
+// cntlzw: leading zero bits of v (32 when v is 0)
 PPC_FORCEINLINE uint32_t ppc_cntlzw(uint32_t v)
 {
-#ifdef PPC_GAME_DLL
-    return v ? (uint32_t)__builtin_clz(v) : 32u;   // (std::countl_zero: 32 for 0)
-#else
-    return (uint32_t)std::countl_zero(v);
-#endif
+    return v == 0u ? 32u : (uint32_t)__builtin_clz(v);   // (__builtin_clz(0) is undefined)
 }
+// sraw: an arithmetic shift by the low 6 bits of b (32 and up fill with the sign); CA is set
+// when s is negative and a 1 bit was shifted out
 PPC_FORCEINLINE uint32_t ppc_sraw(PPCContext& ctx, uint32_t s, uint32_t b)
 {
-    uint32_t n = b & 0x3F;
-    int32_t v = (int32_t)s;
-    if (n >= 32)
-    {
-        ctx.xer_ca = v < 0;
-        return (uint32_t)(v >> 31);
-    }
-    if (n == 0)
-    {
-        ctx.xer_ca = 0;
-        return s;
-    }
-    ctx.xer_ca = (v < 0) && (s & ((1u << n) - 1));
-    return (uint32_t)(v >> n);
+    uint32_t count = b & 63u;
+    // the bits that fall off the right end: none for 0, the low count bits, all 32 from 32 on
+    uint32_t lost = (uint32_t)((1ull << count) - 1u);
+    ctx.xer_ca = (uint8_t)((s >> 31) & (uint32_t)((s & lost) != 0u));
+    return (uint32_t)((int32_t)s >> (count > 31u ? 31u : count));
 }
 
+// XER as one word: SO bit 31, OV bit 30, CA bit 29, the byte count in bits 0-6
 PPC_FORCEINLINE uint32_t ppc_get_xer(PPCContext& ctx)
 {
-    return ((uint32_t)ctx.xer_so << 31) | ((uint32_t)ctx.xer_ov << 30) | ((uint32_t)ctx.xer_ca << 29) | ctx.xer_bc;
+    return ((uint32_t)(ctx.xer_so & 1u) << 31) | ((uint32_t)(ctx.xer_ov & 1u) << 30) |
+           ((uint32_t)(ctx.xer_ca & 1u) << 29) | (ctx.xer_bc & 0x7Fu);
 }
 PPC_FORCEINLINE void ppc_set_xer(PPCContext& ctx, uint32_t v)
 {
-    ctx.xer_so = (v >> 31) & 1;
-    ctx.xer_ov = (v >> 30) & 1;
-    ctx.xer_ca = (v >> 29) & 1;
-    ctx.xer_bc = v & 0x7F;
+    ctx.xer_so = (uint8_t)((v >> 31) & 1u);
+    ctx.xer_ov = (uint8_t)((v >> 30) & 1u);
+    ctx.xer_ca = (uint8_t)((v >> 29) & 1u);
+    ctx.xer_bc = (uint8_t)(v & 0x7Fu);
 }
+// CR as one word: cr[0] is bit 31, cr[31] bit 0 (bit 0 of each byte counts)
 PPC_FORCEINLINE uint32_t ppc_get_cr(PPCContext& ctx)
 {
-    uint32_t v = 0;
-    for (int i = 0; i < 32; i++)
-        v |= (uint32_t)(ctx.cr[i] & 1) << (31 - i);
-    return v;
+    uint32_t word = ctx.cr[0] & 1u;
+    for (uint32_t i = 1; i < 32; i++) word = (word << 1) | (ctx.cr[i] & 1u);
+    return word;
 }
 PPC_FORCEINLINE void ppc_set_cr(PPCContext& ctx, uint32_t v)
 {
-    for (int i = 0; i < 32; i++)
-        ctx.cr[i] = (v >> (31 - i)) & 1;
+    for (uint32_t i = 0; i < 32; i++) ctx.cr[i] = (uint8_t)((v >> (31 - i)) & 1u);
 }
+// mtcrf: the CR fields picked by crm (0x80 = field 0 ... 0x01 = field 7) take their bits of v
 PPC_FORCEINLINE void ppc_mtcrf(PPCContext& ctx, uint32_t v, uint32_t crm)
 {
-    for (int f = 0; f < 8; f++)
-        if (crm & (0x80 >> f))
-            for (int b = 0; b < 4; b++)
-                ctx.cr[4 * f + b] = (v >> (31 - (4 * f + b))) & 1;
+    for (uint32_t n = 0; n < 8; n++)
+    {
+        if (!(crm & (0x80u >> n))) continue;
+        for (uint32_t k = 0; k < 4; k++)
+        {
+            uint32_t i = 4 * n + k;
+            ctx.cr[i] = (uint8_t)((v >> (31 - i)) & 1u);
+        }
+    }
 }
 
-// ------------------------------------------------------------------ floating point helpers
+// fctiwz: the register image of a conversion to a 32-bit integer toward zero (high word
+// 0xFFF80000; NaN and too-small values give 0x80000000, too-large ones 0x7FFFFFFF); FPSCR
+// is left alone
 PPC_FORCEINLINE uint64_t ppc_fctiwz(double v)
 {
-    int32_t r;
-    if (v != v) r = INT32_MIN;
-    else if (v >= 2147483647.0) r = INT32_MAX;
-    else if (v <= -2147483648.0) r = INT32_MIN;
-    else r = (int32_t)v;
-    return 0xFFF8000000000000ull | (uint32_t)r;
+    uint32_t lo;
+    if (v != v) lo = 0x80000000u;
+    else if (v >= 2147483647.0) lo = 0x7FFFFFFFu;
+    else if (v <= -2147483648.0) lo = 0x80000000u;
+    else lo = (uint32_t)(int32_t)v;
+    return 0xFFF8000000000000ull | lo;
 }
+// fctiw: rounded first by FPSCR[RN] (0 nearest-even, 1 toward zero, 2 up, 3 down), through
+// the four rounding names (in the game's library, the program's own functions)
 PPC_FORCEINLINE uint64_t ppc_fctiw(PPCContext& ctx, double v)
 {
-    double rv;
-    switch (ctx.fpscr & 3)
-    {
-    case 0: rv = nearbyint(v); break;      // assumes host round-to-nearest-even
-    case 1: rv = trunc(v); break;
-    case 2: rv = ceil(v); break;
-    default: rv = floor(v); break;
-    }
-    return ppc_fctiwz(rv);
+    uint32_t rn = ctx.fpscr & 3u;
+    return ppc_fctiwz(rn == 3u ? floor(v) : rn == 2u ? ceil(v) : rn == 1u ? trunc(v) : nearbyint(v));
 }
+// mtfsf: each set bit i of fm replaces FPSCR bits 4i..4i+3 with v's; nothing is recomputed
 PPC_FORCEINLINE void ppc_mtfsf(PPCContext& ctx, uint32_t fm, uint32_t v)
 {
-    uint32_t m = 0;
-    for (int i = 0; i < 8; i++)
-        if (fm & (1u << i))
-            m |= 0xFu << (4 * i);
-    ctx.fpscr = (ctx.fpscr & ~m) | (v & m);
+    // move fm bit k to bit 4k in three halving steps, then widen each bit to a nibble
+    uint32_t spread = fm & 0xFFu;
+    spread = (spread | (spread << 12)) & 0x000F000Fu;   // bits 4-7 to 16-19
+    spread = (spread | (spread << 6)) & 0x03030303u;    // pairs to the bottom of each byte
+    spread = (spread | (spread << 3)) & 0x11111111u;    // one bit per nibble
+    uint32_t mask = spread * 0xFu;
+    ctx.fpscr = (ctx.fpscr & ~mask) | (v & mask);
 }
 
-// ------------------------------------------------------------------ paired singles
-PPC_FORCEINLINE float ppc_dequant(uint32_t raw, uint32_t type, int scale_bits, uint32_t /*unused*/ = 0)
+// Paired-single quantisation (psq_l / psq_st). A GQR gives the load type and scale in bits
+// 16-18 and 24-29, the store type and scale in bits 0-2 and 8-13. Types 4-7 are u8, u16, s8,
+// s16; 0-3 are plain singles. The scale is a signed 6-bit power of two: integers are
+// multiplied by 2^-scale when loaded and by 2^scale when stored (exact factors, built from
+// the exponent bits).
+
+// the element format a 16-bit GQR half describes (bits 0-2 type, 8-13 signed scale): its
+// type, the bytes per element and the scale factor, 2^-scale for a load or 2^scale for a store
+struct PPCGqrHalf
 {
-    static const float kScale[64] = {
-#define S(n) (1.0f / (float)(1ull << (n)))
-        1.0f, S(1), S(2), S(3), S(4), S(5), S(6), S(7), S(8), S(9), S(10), S(11), S(12), S(13), S(14), S(15),
-        S(16), S(17), S(18), S(19), S(20), S(21), S(22), S(23), S(24), S(25), S(26), S(27), S(28), S(29), S(30), S(31),
-#undef S
-#define L(n) ((float)(1ull << (n)))
-        L(32), L(31), L(30), L(29), L(28), L(27), L(26), L(25), L(24), L(23), L(22), L(21), L(20), L(19), L(18), L(17),
-        L(16), L(15), L(14), L(13), L(12), L(11), L(10), L(9), L(8), L(7), L(6), L(5), L(4), L(3), L(2), L(1),
-#undef L
-    };
-    float f;
+    uint32_t type;
+    uint32_t size;
+    float factor;
+};
+PPC_FORCEINLINE PPCGqrHalf ppc_gqr_half(uint32_t half, bool forLoad)
+{
+    uint32_t type = half & 7u;
+    int32_t s = (int32_t)(half << 18) >> 26;                      // (sign-extended)
+    uint32_t exponent = (uint32_t)(127 + (forLoad ? -s : s));
+    return PPCGqrHalf{ type, type < 4u ? 4u : 1u + (type & 1u), __builtin_bit_cast(float, exponent << 23) };
+}
+
+// one element of a psq_l: an integer type read (MMIO honoured) and scaled in single
+// precision, a single taken as its bits
+PPC_FORCEINLINE float ppc_dequant(uint8_t* base, uint32_t ea, uint32_t type, float scale)
+{
     switch (type)
     {
-    case 4: f = (float)(uint8_t)raw; break;
-    case 5: f = (float)(uint16_t)raw; break;
-    case 6: f = (float)(int8_t)raw; break;
-    case 7: f = (float)(int16_t)raw; break;
-    default: memcpy(&f, &raw, 4); return f;
+    case 4: return (float)(uint8_t)ld8(base, ea) * scale;
+    case 5: return (float)(uint16_t)ld16(base, ea) * scale;
+    case 6: return (float)(int8_t)(uint8_t)ld8(base, ea) * scale;
+    case 7: return (float)(int16_t)(uint16_t)ld16(base, ea) * scale;
+    default: return ldf32(base, ea);
     }
-    return f * kScale[scale_bits & 63];
 }
 
-PPC_FORCEINLINE uint32_t ppc_quant(float v, uint32_t type, int scale_bits)
+// one element of a psq_st: a single stored as it is, or scaled in single precision and
+// clamped to the integer type (NaN and anything at or below the minimum give the minimum,
+// above the maximum the maximum, the rest truncated toward zero)
+PPC_FORCEINLINE void ppc_quant(uint8_t* base, uint32_t ea, uint32_t type, float scale, float v)
 {
-    static const float kScale[64] = {
-#define L(n) ((float)(1ull << (n)))
-        1.0f, L(1), L(2), L(3), L(4), L(5), L(6), L(7), L(8), L(9), L(10), L(11), L(12), L(13), L(14), L(15),
-        L(16), L(17), L(18), L(19), L(20), L(21), L(22), L(23), L(24), L(25), L(26), L(27), L(28), L(29), L(30), L(31),
-#undef L
-#define S(n) (1.0f / (float)(1ull << (n)))
-        S(32), S(31), S(30), S(29), S(28), S(27), S(26), S(25), S(24), S(23), S(22), S(21), S(20), S(19), S(18), S(17),
-        S(16), S(15), S(14), S(13), S(12), S(11), S(10), S(9), S(8), S(7), S(6), S(5), S(4), S(3), S(2), S(1),
-#undef S
-    };
-    if (type == 0)
+    if (type < 4)
     {
-        uint32_t u;
-        memcpy(&u, &v, 4);
-        return u;
+        stf32(base, ea, v);
+        return;
     }
-    float s = v * kScale[scale_bits & 63];
-    float lo, hi;
-    switch (type)
-    {
-    case 4: lo = 0; hi = 255; break;
-    case 5: lo = 0; hi = 65535; break;
-    case 6: lo = -128; hi = 127; break;
-    case 7: lo = -32768; hi = 32767; break;
-    default: lo = 0; hi = 0; break;
-    }
-    if (!(s > lo)) s = lo;   // also catches NaN
-    if (s > hi) s = hi;
-    return (uint32_t)(int32_t)s;
+    float x = v * scale;
+    // type bit 0: a 16-bit integer (5, 7), else 8-bit; type bit 1: signed (6, 7)
+    uint32_t wide = type & 1u, isSigned = (type >> 1) & 1u;
+    int32_t span = (int32_t)(1u << (8u << wide));                  // 256 or 65536 values
+    int32_t lo = -(int32_t)(isSigned * (uint32_t)(span >> 1));     // 0, -128 or -32768
+    int32_t hi = lo + span - 1;
+    int32_t q;
+    if (!(x > (float)lo)) q = lo;
+    else if (x > (float)hi) q = hi;
+    else q = (int32_t)x;
+    if (wide) st16(base, ea, (uint32_t)q);
+    else st8(base, ea, (uint32_t)q);
 }
 
-PPC_FORCEINLINE void ppc_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
-{
-    uint32_t gqr = ctx.gqr[i];
-    uint32_t type = (gqr >> 16) & 7;
-    int scale = (gqr >> 24) & 0x3F;
-    float p0, p1;
-    switch (type)
-    {
-    case 4: case 6:
-        p0 = ppc_dequant(ld8(base, ea), type, scale);
-        p1 = w ? 1.0f : ppc_dequant(ld8(base, ea + 1), type, scale);
-        break;
-    case 5: case 7:
-        p0 = ppc_dequant(ld16(base, ea), type, scale);
-        p1 = w ? 1.0f : ppc_dequant(ld16(base, ea + 2), type, scale);
-        break;
-    default:
-        p0 = ldf32(base, ea);
-        p1 = w ? 1.0f : ldf32(base, ea + 4);
-        break;
-    }
-    ctx.f[d].f64 = (double)p0;
-    ctx.f[d].ps1 = (double)p1;
-}
-
+// psq_st: FPR s's two values, each made single first, at ea and after it (only the first
+// when w is set)
 PPC_FORCEINLINE void ppc_psq_store(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t s)
 {
-    uint32_t gqr = ctx.gqr[i];
-    uint32_t type = gqr & 7;
-    int scale = (gqr >> 8) & 0x3F;
-    float p0 = (float)ctx.f[s].f64;
-    float p1 = (float)ctx.f[s].ps1;
-    switch (type)
-    {
-    case 4: case 6:
-        st8(base, ea, ppc_quant(p0, type, scale));
-        if (!w) st8(base, ea + 1, ppc_quant(p1, type, scale));
-        break;
-    case 5: case 7:
-        st16(base, ea, ppc_quant(p0, type, scale));
-        if (!w) st16(base, ea + 2, ppc_quant(p1, type, scale));
-        break;
-    default:
-        stf32(base, ea, p0);
-        if (!w) stf32(base, ea + 4, p1);
-        break;
-    }
+    const PPCGqrHalf q = ppc_gqr_half(ctx.gqr[i] & 0xFFFFu, false);
+    ppc_quant(base, ea, q.type, q.factor, (float)ctx.f[s].f64);
+    if (!w) ppc_quant(base, ea + q.size, q.type, q.factor, (float)ctx.f[s].ps1);
+}
+
+// psq_l: element 0 at ea and element 1 after it (1.0 when w is set) into FPR d as doubles
+PPC_FORCEINLINE void ppc_psq_load(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t w, uint32_t i, uint32_t d)
+{
+    const PPCGqrHalf q = ppc_gqr_half(ctx.gqr[i] >> 16, true);
+    float e0 = ppc_dequant(base, ea, q.type, q.factor);
+    float e1 = w ? 1.0f : ppc_dequant(base, ea + q.size, q.type, q.factor);
+    auto& reg = ctx.f[d];
+    reg.ps1 = e1;
+    reg.f64 = e0;
 }
 
 // psq_l / psq_st for the paging games: a pair whose second value is on the next page of

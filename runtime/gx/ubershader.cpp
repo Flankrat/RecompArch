@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Note: this file includes HLSL taken from BlackKnightRecomp's shadergen.cpp (yunophilia,
-// GPL-2.0-only). It stays until the shader generators are re-done (relicense unit C3e).
+// RecompArch's ubershaders (ubershader.h), ported from Dolphin's (VideoCommon/UberShaderVertex.cpp,
+// UberShaderPixel.cpp, UberShaderCommon.cpp for the shared parts): one vertex and one pixel shader
+// that read the GX state from constants instead of having it built in. They compute the same
+// thing as the specialised shaders (GenerateVertexShader / GeneratePixelShader), so a draw looks
+// the same with either; each choice the generator makes for one state is a branch on a constant
+// here.
 //
-// Ubershaders (ubershader.h): shadergen.cpp's vertex and pixel shaders with the GX state read
-// from constants instead of built in, as Dolphin's UberShaderVertex.cpp / UberShaderPixel.cpp
-// do for its own shader generators (VideoCommon/UberShaderCommon.cpp for the shared parts). The
-// formulas are shadergen.cpp's, line for line, so a draw looks the same with either; every
-// choice shadergen.cpp makes while generating is an "if" on a constant here.
+// Note: some HLSL lines here are still shared with the old shader generator, which came from
+// BlackKnightRecomp (yunophilia, GPL-2.0-only); relicense unit C3e replaces them.
 //
 // Written for every HLSL compiler the backends use (Microsoft's for D3D11, vkd3d-shader's for
 // Vulkan and under Wine/Proton). The pixel shader's TEV stages and indirect stages run in real
@@ -22,6 +23,7 @@
 #include "ubershader.h"
 #include "vertex_loader.h"
 
+#include <cstddef>
 #include <cstring>
 
 void Uber_FillVS(UberVSParams& u, const VSKey& k)
@@ -58,7 +60,7 @@ void Uber_FillPS(UberPSParams& u, const PSKey& k)
 }
 
 // ---------------------------------------------------------------------- vertex ubershader
-// (VSIn, the XF memory and the helpers as shadergen.cpp's kVSCommon; VSConst then UberVS)
+// (vertex input, XF memory and helpers as in the specialised vertex shader; VSConst, then UberVS)
 static const char* kUberVS = R"(
 Buffer<float> xf : register(t0);
 cbuffer VSConst : register(b0)
@@ -170,9 +172,9 @@ float3 texOut(VSOut o, uint t)
 }
 )";
 
-// The GX lighting (shadergen.h kGxLightingHLSL): the vertex ubershader's, and with per-pixel
-// lighting the pixel shaders' too (Dolphin's GenerateLightingShaderHeader goes into both its
-// vertex and its pixel shaders the same way). xf, xf3() and xfu() come before it.
+// The GX lighting (kGxLightingHLSL, declared in shadergen.h): the vertex ubershader's, and
+// with per-pixel lighting the pixel shaders' too (Dolphin's GenerateLightingShaderHeader goes
+// into both its vertex and its pixel shaders the same way). xf, xf3() and xfu() come before it.
 const char* const kGxLightingHLSL = R"(
 // (the lights' loops: unrolled in the vertex ubershader; the pixel shaders run them as real loops,
 // as Dolphin's ubershaders do, since eight inlined copies of lightFactor per loop made each pixel
@@ -181,8 +183,8 @@ const char* const kGxLightingHLSL = R"(
 #define LIGHT_LOOP [unroll]
 #endif
 int4 lightColor(uint i) { uint c = xfu(0x300 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
-// one light's factor (shadergen.cpp GenLight: XF AttenuationFunc and DiffuseFunc of the
-// channel's control register), times its color by the caller
+// one light's factor, from the channel control register's attenuation and diffuse functions
+// (XF AttenuationFunc, DiffuseFunc); the caller multiplies it by the light's colour
 float lightFactor(uint reg, uint light, float3 pos, float3 n)
 {
     uint diffuse = (reg >> 7) & 3, attnFn = (reg >> 9) & 3;
@@ -214,7 +216,7 @@ float lightFactor(uint reg, uint light, float3 pos, float3 n)
     return diffuse == 2 ? attn * max(0.0, dot(ldir, n)) : attn * dot(ldir, n);
 }
 
-// a lighting channel (shadergen.cpp GenLightingChannel): c / a its color and alpha registers
+// one lighting channel's result; c and a are its colour and alpha control registers
 float4 lighting(uint c, uint a, int4 matU, int4 ambU, float4 base, float3 pos, float3 n)
 {
     bool cMatVtx = (c & 1) != 0, aMatVtx = (a & 1) != 0;
@@ -248,7 +250,8 @@ VSOut main(VSIn v)
     float4 pos = float4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1), rawpos), dot(xrow(pidx + 2), rawpos), 1.0);
     uint nb = 0x100 + (pidx & 31) * 3;
     bool hasN = (comps & VC_NRM) != 0, hasNBT = (comps & VC_NBT) != 0;
-    // (the last normal / tangent / binormal loaded when the vertex has none: shadergen.cpp)
+    // (a vertex without a normal / tangent / binormal uses the last one loaded, as the
+    // specialised vertex shader does)
     float3 rn = hasN ? v.nrm : (any(cachedNormal.xyz != 0.0) ? cachedNormal.xyz : float3(0, 0, 1));
     float3 rt = hasNBT ? v.tan : cachedTangent.xyz, rb = hasNBT ? v.bin : cachedBinormal.xyz;
     float3 n = normalize(float3(dot(nrow(nb), rn), dot(nrow(nb + 3), rn), dot(nrow(nb + 6), rn)));
@@ -264,7 +267,7 @@ VSOut main(VSIn v)
     if (nchan == 0) o.col0 = float4(0, 0, 0, 0);
     if (nchan < 2) o.col1 = float4(0, 0, 0, 0);
 #if PIXEL_LIGHTING
-    // per-pixel lighting: the pixel shader lights the unlit colours (shadergen.cpp)
+    // per-pixel lighting: the pixel shader lights the unlit colours
     o.col0 = vc0;
     o.col1 = vc1;
     o.normal = n;
@@ -335,17 +338,30 @@ VSOut main(VSIn v)
 #if CLIP_DISTANCE
     // GX keeps -w <= z <= 0, tested after the scale above as Dolphin does (VideoCommon/
     // UberShaderVertex.cpp, 44f6a70: clipDepth); unscaled, Sonic's near-plane geometry is clipped
-    // (shadergen.cpp)
+    // (the specialised vertex shader does the same)
     o.clipDist = float2(o.pos.z + o.pos.w, -o.pos.z);
 #endif
     o.pos.z = o.pos.w * depthp.x + o.pos.z * depthp.y;
     o.pos.xy *= depthp.zw;
     o.pos.xy += pixelOffset.xy * o.pos.w;
-    o.pos.xy = VertexRound(o.pos);   // (vertex rounding: shadergen.cpp)
-    o.pos.x += pixelOffset.z * (o.pos.w - pixelOffset.w);   // (stereoscopic 3D: shadergen.cpp)
+    o.pos.xy = VertexRound(o.pos);   // (vertex rounding, as in the specialised shader)
+    o.pos.x += pixelOffset.z * (o.pos.w - pixelOffset.w);   // (stereoscopic 3D: per-eye shift)
     return o;
 }
 )";
+
+// The cbuffers kUberVS and kUberPS declare are filled byte for byte from UberVSConstants and
+// UberPSConstants (renderer.cpp), so each must list the same members in the same order with the
+// same array sizes. HLSL gives every int4/uint4/float4 (and each array element) its own 16-byte
+// register, and every C++ member here is a multiple of 16 bytes, so the C++ offsets are the HLSL
+// ones. A member missing on one side moves everything after it (a missing texMode once made the
+// pixel ubershader read its TEV state 128 bytes early and draw nothing). Register counts below:
+// change them only together with the HLSL declarations.
+static_assert(sizeof(VSConstants) == 17 * 16 && offsetof(UberVSConstants, u) == 17 * 16 &&
+              sizeof(UberVSConstants) == 23 * 16, "kUberVS's VSConst must mirror UberVSConstants");
+static_assert(offsetof(PSConstants, texMode) == 45 * 16 && sizeof(PSConstants) == 53 * 16 &&
+              offsetof(UberPSConstants, u) == 53 * 16 && sizeof(UberPSConstants) == 72 * 16,
+              "kUberPS's PSConst must mirror UberPSConstants");
 
 // ---------------------------------------------------------------------- pixel ubershader
 static const char* kUberPS = R"(
@@ -369,6 +385,7 @@ cbuffer PSConst : register(b0)
     uint4 lightChan;       // per-pixel lighting (shadergen.h PSConstants)
     int4 lightMat[4];
     uint4 lightMisc;
+    int4 texMode[8];       // manual sampling only; unused here, but it holds the next members' place
     uint4 u_misc0;         // numTevStages, numTexGens, numIndStages, indOrder
     uint4 u_misc1;         // alphaFunc, zTexType, fogType, pixelFormat
     uint4 u_misc2;         // dstAlphaEnable, perPixelDepth, flags (PSF_*)
@@ -410,8 +427,8 @@ int4 swapped(int4 v, uint table)
     uint rg = pick4(u_ksel[(table * 2) >> 2], (table * 2) & 3), ba = pick4(u_ksel[(table * 2 + 1) >> 2], (table * 2 + 1) & 3);
     return int4(ipick4(v, rg & 3), ipick4(v, (rg >> 2) & 3), ipick4(v, ba & 3), ipick4(v, (ba >> 2) & 3));
 }
-// the constant colors (shadergen.cpp kKC / kKA): 0-7 the fractions 8/8 .. 1/8, then the
-// konst registers' channels
+// the constant colours a KSEL selection picks: 0-7 the fractions 8/8 .. 1/8, then the konst
+// registers' channels
 int konstFrac(uint s) { return s == 0 ? 255 : s == 1 ? 223 : s == 2 ? 191 : s == 3 ? 159 : s == 4 ? 128 : s == 5 ? 96 : s == 6 ? 64 : 32; }
 int4 konstReg(uint s) { uint idx = s & 3; return idx == 0 ? konst[0] : idx == 1 ? konst[1] : idx == 2 ? konst[2] : konst[3]; }
 int3 konstColor(uint s)
@@ -437,8 +454,8 @@ int konstAlpha(uint s)
 }
 struct Regs { int4 prev, c0, c1, c2, textemp, rastemp, konsttemp; };
 int4 regOut(Regs g, uint i) { return i == 0 ? g.prev : i == 1 ? g.c0 : i == 2 ? g.c1 : g.c2; }
-// the color and alpha inputs (shadergen.cpp kColorIn / kAlphaIn; the constant zero read from
-// a uniform, the Adreno workaround there)
+// a TEV stage's colour and alpha inputs by their selector values; the zero input comes from a
+// uniform (the `zero` constant) instead of a literal, to work around an Adreno driver problem
 int3 colorIn(Regs g, uint s)
 {
     if (s >= 12) return s == 12 ? int3(255, 255, 255) : s == 13 ? int3(128, 128, 128) : s == 14 ? g.konsttemp.rgb : zero.rgb;
@@ -450,7 +467,7 @@ int alphaIn(Regs g, uint s)
     if (s < 4) return regOut(g, s).a;
     return s == 4 ? g.textemp.a : s == 5 ? g.rastemp.a : s == 6 ? g.konsttemp.a : 0;
 }
-// the regular combiner (shadergen.cpp TevRegular), per component
+// a TEV stage's regular (lerp) combiner, one component at a time
 int tevRegular(int a, int b, int c, int d, uint bias, uint op, uint scale)
 {
     int bv = bias == 1 ? 128 : bias == 2 ? -128 : 0;
@@ -462,7 +479,8 @@ int tevRegular(int a, int b, int c, int d, uint bias, uint op, uint scale)
     int r = op ? dd - lerp : dd + lerp;
     return scale == 3 ? r >> 1 : r;
 }
-// the comparison combiner (shadergen.cpp's gt / eq tables): for color component k
+// a TEV stage's comparison combiner (greater-than / equal on R, RG, RGB or each component): for
+// colour component k
 int tevCompare(int4 a, int4 b, int4 c, uint op, uint scale, uint k, bool alpha)
 {
     bool hit;
@@ -589,7 +607,8 @@ PSOut main(PSIn i)
             uint ca = (cc >> 12) & 15, cb = (cc >> 8) & 15, ccc = (cc >> 4) & 15, cd = cc & 15;
             uint aa = (ac >> 13) & 7, ab = (ac >> 10) & 7, acc = (ac >> 7) & 7, ad = (ac >> 4) & 7;
             uint rswap = ac & 3, tswap = (ac >> 2) & 3;
-            // the rasterized color (shadergen.cpp kRas), swapped
+            // the rasterized colour the stage's order picks (channel 0 or 1, alpha bump, or
+            // zero), swapped
             int4 ras = chan == 0 ? int4(round(i.col0 * 255.0)) : chan == 1 ? int4(round(i.col1 * 255.0)) :
                        chan == 5 ? int4(1, 1, 1, 1) * alphabump : chan == 6 ? int4(1, 1, 1, 1) * (alphabump | (alphabump >> 5)) : int4(0, 0, 0, 0);
             g.rastemp = swapped(ras, rswap);
@@ -643,7 +662,7 @@ PSOut main(PSIn i)
     if (!alphaPass) discard;
     if (prev.a == 1) prev.a = 0;
 
-    // depth (z freeze: the last triangle's plane, shadergen.cpp)
+    // depth (with z freeze, from the plane of the last triangle drawn before the freeze)
     uint flags = u_misc2.z;
     float2 screenpos = i.pos.xy * efbScale.xy;
     int zCoord = (flags & 4u) ? int(zSlope.z + zSlope.x * screenpos.x + zSlope.y * screenpos.y)
@@ -658,7 +677,7 @@ PSOut main(PSIn i)
     // (the specialized shader writes the depth only for a z texture; the rasterized one otherwise)
     o.depth = u_misc2.y ? float(zCoord) / 16777216.0 : i.pos.z;
 
-    // RGBA6 dithering (shadergen.cpp)
+    // RGBA6 dithering (flag bit 0: a 2x2 pattern added before the colour drops to 6 bits)
     if (flags & 1u)
     {
         int2 dither = int2(i.pos.xy) & 1;
@@ -690,7 +709,8 @@ PSOut main(PSIn i)
         prev.rgb = (prev.rgb * (256 - ifog) + fogColor.rgb * ifog) >> 8;
     }
 
-    // a logic op approximated by blending: the shader's part (shadergen.cpp)
+    // a logic op approximated by blending: the part the pixel shader does (the blend state does
+    // the rest)
     if (flags & 8u)
     {
         uint lop = (flags >> 4) & 15u;

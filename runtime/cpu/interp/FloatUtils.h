@@ -5,7 +5,9 @@
 // defined here, inline (moved from FloatUtils.cpp unchanged: the interpreter classifies every
 // floating-point result for FPSCR[FPRF]); otherwise as in Dolphin. Used by the ported
 // interpreter handlers and by cpu.cpp's ppc_fres/ppc_frsqrte (the reciprocal estimates
-// recompiled code calls).
+// recompiled code calls). (C2c, 2026-12: the bodies of ClassifyDouble, ClassifyFloat and
+// MakeQuiet moved to FloatRules.h, shared with runtime/cpu/ppc_context.h; the functions here
+// keep their names and call it.)
 
 #pragma once
 
@@ -13,6 +15,7 @@
 #include <bit>
 #include <limits>
 
+#include "FloatRules.h"
 #include "interp_types.h"
 
 namespace Common
@@ -76,9 +79,7 @@ inline double FlushToZero(double d)
 
 inline double MakeQuiet(double d)
 {
-  const u64 integral = std::bit_cast<u64>(d) | Common::DOUBLE_QBIT;
-
-  return std::bit_cast<double>(integral);
+  return FloatRules::MakeQuiet(d);
 }
 
 enum PPCFpClass
@@ -95,71 +96,16 @@ enum PPCFpClass
 };
 
 // Uses PowerPC conventions for the return value, so it can be easily
-// used directly in CPU emulation.
+// used directly in CPU emulation. (RecompArch: FloatRules.h has the body)
 inline u32 ClassifyDouble(double dvalue)
 {
-  const u64 ivalue = std::bit_cast<u64>(dvalue);
-  const u64 sign = ivalue & DOUBLE_SIGN;
-  const u64 exp = ivalue & DOUBLE_EXP;
-
-  if (exp > DOUBLE_ZERO && exp < DOUBLE_EXP)
-  {
-    // Nice normalized number.
-    return sign ? PPC_FPCLASS_NN : PPC_FPCLASS_PN;
-  }
-
-  const u64 mantissa = ivalue & DOUBLE_FRAC;
-  if (mantissa)
-  {
-    if (exp)
-      return PPC_FPCLASS_QNAN;
-
-    // Denormalized number.
-    return sign ? PPC_FPCLASS_ND : PPC_FPCLASS_PD;
-  }
-
-  if (exp)
-  {
-    // Infinite
-    return sign ? PPC_FPCLASS_NINF : PPC_FPCLASS_PINF;
-  }
-
-  // Zero
-  return sign ? PPC_FPCLASS_NZ : PPC_FPCLASS_PZ;
+  return FloatRules::ClassifyDouble(dvalue);
 }
 
 inline u32 ClassifyFloat(float fvalue)
 {
-  const u32 ivalue = std::bit_cast<u32>(fvalue);
-  const u32 sign = ivalue & FLOAT_SIGN;
-  const u32 exp = ivalue & FLOAT_EXP;
-
-  if (exp > FLOAT_ZERO && exp < FLOAT_EXP)
-  {
-    // Nice normalized number.
-    return sign ? PPC_FPCLASS_NN : PPC_FPCLASS_PN;
-  }
-
-  const u32 mantissa = ivalue & FLOAT_FRAC;
-  if (mantissa)
-  {
-    if (exp)
-      return PPC_FPCLASS_QNAN;  // Quiet NAN
-
-    // Denormalized number.
-    return sign ? PPC_FPCLASS_ND : PPC_FPCLASS_PD;
-  }
-
-  if (exp)
-  {
-    // Infinite
-    return sign ? PPC_FPCLASS_NINF : PPC_FPCLASS_PINF;
-  }
-
-  // Zero
-  return sign ? PPC_FPCLASS_NZ : PPC_FPCLASS_PZ;
+  return FloatRules::ClassifyFloat(fvalue);
 }
-
 
 struct BaseAndDec
 {

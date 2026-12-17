@@ -11,7 +11,8 @@ A stamp is "gen:<hash> lib:<hash>":
        program calls its own code). It writes this part to generated/<game>/stamp.txt after
        generating. Scripts the generator never uses (the updater's, packaging, Sentry) don't
        count, so changing them doesn't ask every player to build every game again.
-  lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h and
+  lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h, the
+       floating-point rules it includes, runtime/cpu/interp/FloatRules.h, and
        game_dll_support.cpp). It adds this part and compiles the whole stamp into the
        library (PPCGameModule::codeStamp).
 The program's own build makes the same stamp for every game (--cpp, run by CMake), so a
@@ -32,7 +33,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/game_dll_support.cpp')
+LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/interp/FloatRules.h', 'runtime/cpu/game_dll_support.cpp')
 # Files besides the scripts that the generator reads and that change the code it makes:
 #   tools/data/dolphin_patches.json   Dolphin's default-on game patches, put into main.dol
 #                                     (tools/stage.py; Kirby's MetaFortress bypass)
