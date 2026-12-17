@@ -148,16 +148,24 @@ static bool LogHas(size_t mark, int level, const std::vector<std::string>& parts
     return false;
 }
 
-// The lines since mark (for failure output), at most `max` of them
+// The lines since mark, for failure output: their number and levels (at most `max` of them),
+// never their text (the text comes from the code under test; fix round 1 rule)
 static std::string LogSince(size_t mark, size_t max = 12)
 {
     std::lock_guard g(g_logLock);
-    std::string s;
-    size_t n = 0;
-    for (size_t i = mark; i < g_log.size() && n < max; i++, n++)
-        s += "\n      [" + std::to_string(g_log[i].first) + "] " + g_log[i].second;
-    if (g_log.size() - mark > max) s += "\n      ...";
-    return s.empty() ? std::string(" (no log lines)") : s;
+    const size_t n = g_log.size() - mark;
+    std::string s = " log lines since=" + std::to_string(n) + " levels [";
+    for (size_t i = mark, k = 0; i < g_log.size() && k < max; i++, k++) s += (k ? "," : "") + std::to_string(g_log[i].first);
+    if (n > max) s += ",...";
+    return s + "]";
+}
+
+// LogSince plus, for each of my expected parts, whether some line since mark has it
+static std::string LogFacts(size_t mark, const std::vector<std::string>& parts, size_t max = 30)
+{
+    std::string s = LogSince(mark, max);
+    for (const std::string& p : parts) s += std::string(" a line has \"") + p + "\": " + (LogHas(mark, -1, { p }) ? "yes" : "no");
+    return s;
 }
 
 // ======================================================================================
@@ -304,6 +312,36 @@ static bool AnyContains(const std::vector<std::string>& v, const std::vector<std
         if (all) return true;
     }
     return false;
+}
+
+// Failure details for text the code under test produced (messages, notes, files it wrote,
+// values it returned): never the text itself (fix round 1 rule), only its length and, for each
+// of my own expected parts, whether it is in the text
+static std::string TextFacts(const std::string& seen, const std::vector<std::string>& parts = {})
+{
+    std::string s = "len=" + std::to_string(seen.size());
+    for (const std::string& p : parts) s += " has " + Q(p) + ": " + (Contains(seen, p) ? "yes" : "no");
+    return s;
+}
+
+// A code-produced value against my expected one: the expected value (mine), whether it matched,
+// and where it first differs
+static std::string Vs(const std::string& seen, const std::string& want)
+{
+    if (seen == want) return Q(want) + " (as expected)";
+    size_t i = 0;
+    while (i < seen.size() && i < want.size() && seen[i] == want[i]) i++;
+    return "not " + Q(want) + " (len=" + std::to_string(seen.size()) + ", first difference at byte " + std::to_string(i) + ")";
+}
+
+// Notes from the code under test: count, lengths, and per expected part whether a note has it
+static std::string NotesFacts(const std::vector<std::string>& notes, const std::vector<std::string>& parts = {})
+{
+    std::string s = "notes=" + std::to_string(notes.size()) + " lens [";
+    for (size_t i = 0; i < notes.size(); i++) s += (i ? "," : "") + std::to_string(notes[i].size());
+    s += "]";
+    for (const std::string& p : parts) s += " a note has " + Q(p) + ": " + (AnyContains(notes, { p }) ? "yes" : "no");
+    return s;
 }
 
 static std::string Pattern(size_t n, unsigned seed)
@@ -626,10 +664,13 @@ static InstallSource MakeSource(uint64_t id, const std::string& label)
     return s;
 }
 
-static std::string Describe(const InstallResult& r)
+// A result for failure output: flags, folders, and only facts about message and notes
+// (`parts`: my expected texts, each reported as in the message / in a note or not)
+static std::string Describe(const InstallResult& r, const std::vector<std::string>& parts = {})
 {
-    return "ok=" + std::to_string(r.ok) + " needsImage=" + std::to_string(r.needsImage) + " message=" + Q(r.message) +
-           " modFolders=" + Join(r.modFolders) + " textureFolders=" + Join(r.textureFolders) + " notes=" + Join(r.notes);
+    std::string s = "ok=" + std::to_string(r.ok) + " needsImage=" + std::to_string(r.needsImage) + " message " + TextFacts(r.message, parts) +
+                    " modFolders=" + Join(r.modFolders) + " textureFolders=" + Join(r.textureFolders) + " " + NotesFacts(r.notes, parts);
+    return s;
 }
 
 static const InstalledMod* FindRecord(const std::vector<InstalledMod>& v, uint64_t id)
@@ -932,19 +973,19 @@ static void TestScan()
     if (v.size() != 5 || got != want) return;
     Check("C-SCAN-2 (a) title/author/version from mod.ini",
           v[0].title == "Amberwolf" && v[0].author == "Ash Penwright" && v[0].version == "3.1",
-          "got title=" + Q(v[0].title) + " author=" + Q(v[0].author) + " version=" + Q(v[0].version));
+          "title " + Vs(v[0].title, "Amberwolf") + " author " + Vs(v[0].author, "Ash Penwright") + " version " + Vs(v[0].version, "3.1"));
     Check("C-SCAN-2 (a) enabled, root is its folder", v[0].enabled && SamePath(v[0].root, mods / "alpha_mod"),
           "root=" + U8(v[0].root));
-    Check("C-SCAN-2 (b) title is the folder name", v[1].title == "bravo_mod", "got " + Q(v[1].title));
+    Check("C-SCAN-2 (b) title is the folder name", v[1].title == "bravo_mod", "title " + Vs(v[1].title, "bravo_mod"));
     Check("C-SCAN-2 (b) root is files/", SamePath(v[1].root, mods / "bravo_mod" / "files"), "root=" + U8(v[1].root));
     Check("C-SCAN-2 (b) dir is its folder", SamePath(v[1].dir, mods / "bravo_mod"), "dir=" + U8(v[1].dir));
     Check("C-SCAN-3 (c) disabled", !v[2].enabled && v[2].title == "Cobaltfinch",
-          "enabled=" + std::to_string(v[2].enabled) + " title=" + Q(v[2].title));
+          "enabled=" + std::to_string(v[2].enabled) + " title " + Vs(v[2].title, "Cobaltfinch"));
     Check("C-SCAN-3 (d) enabled but not for this release", v[3].enabled && !v[3].forRelease,
           "enabled=" + std::to_string(v[3].enabled) + " forRelease=" + std::to_string(v[3].forRelease));
-    Check("B1c-12 (d) Releases key upper-cased", v[3].releases == std::vector<std::string>{ "RENP8P" }, "releases=" + Join(v[3].releases));
+    Check("B1c-12 (d) Releases key upper-cased", v[3].releases == std::vector<std::string>{ "RENP8P" }, "releases=" + std::to_string(v[3].releases.size()) + (v[3].releases.empty() ? std::string() : " first " + Vs(v[3].releases[0], "RENP8P")));
     Check("C-SCAN-3 (a),(b),(e) for this release", v[0].forRelease && v[1].forRelease && v[4].forRelease, Folders(v));
-    Check("C-SCAN-4 (e) title from inner mod.ini", v[4].title == "Emberlynx", "got " + Q(v[4].title));
+    Check("C-SCAN-4 (e) title from inner mod.ini", v[4].title == "Emberlynx", "title " + Vs(v[4].title, "Emberlynx"));
     Check("C-SCAN-4 (e) root is the inner folder", SamePath(v[4].root, mods / "echo_wrap" / "echo_inner"), "root=" + U8(v[4].root));
     Check("B1c-20 fileCount", v[0].fileCount == 4 && v[1].fileCount == 2 && v[4].fileCount == 2,
           std::format("expected 4/2/2 (a)/(b)/(e), got {}/{}/{}", v[0].fileCount, v[1].fileCount, v[4].fileCount));
@@ -1133,10 +1174,10 @@ static void TestOverlay()
               "ok=" + std::to_string(ok) + " " + Diff(Pattern(kA_G1, 0xA2), out));
     }
     // 8-10. log lines
-    Check("C-OV-8 L18 warning names the file and both titles", LogHas(mark, 2, { "top_one.bin", "Amberwolf", "bravo_mod" }), LogSince(mark, 30));
-    Check("C-OV-9 L17 info names (a) and its non-game file", LogHas(mark, 1, { "Amberwolf", "extras/notes_qz.txt" }), LogSince(mark, 30));
-    Check("C-OV-10 L14 info names (d)", LogHas(mark, 1, { "Duskheron" }), LogSince(mark, 30));
-    Check("C-OV-10 no line names (c)", !LogHas(mark, -1, { "Cobaltfinch" }), LogSince(mark, 30));
+    Check("C-OV-8 L18 warning names the file and both titles", LogHas(mark, 2, { "top_one.bin", "Amberwolf", "bravo_mod" }), LogFacts(mark, { "top_one.bin", "Amberwolf", "bravo_mod" }));
+    Check("C-OV-9 L17 info names (a) and its non-game file", LogHas(mark, 1, { "Amberwolf", "extras/notes_qz.txt" }), LogFacts(mark, { "Amberwolf", "extras/notes_qz.txt" }));
+    Check("C-OV-10 L14 info names (d)", LogHas(mark, 1, { "Duskheron" }), LogFacts(mark, { "Duskheron" }));
+    Check("C-OV-10 no line names (c)", !LogHas(mark, -1, { "Cobaltfinch" }), LogFacts(mark, { "Cobaltfinch" }));
     // 11. rename a loaded mod file away and back while the disc is open
     {
         std::error_code ec1, ec2;
@@ -1157,7 +1198,7 @@ static void TestOverlay()
               found ? Hex(off) + " / " + Hex(size) : "open=" + std::to_string(ok) + " no entry");
         const std::string want = Pattern(kB_T1, 0xB1) + std::string(T1.size - kB_T1, '\0');
         Check("C-OV-12 swapped: reads (b)'s bytes then zeros", ReadPart(T1.offset, T1.size) == want, Diff(want, ReadPart(T1.offset, T1.size)));
-        Check("C-OV-12 swapped: warning names file and both titles", LogHas(mark, 2, { "top_one.bin", "Amberwolf", "bravo_mod" }), LogSince(mark, 30));
+        Check("C-OV-12 swapped: warning names file and both titles", LogHas(mark, 2, { "top_one.bin", "Amberwolf", "bravo_mod" }), LogFacts(mark, { "top_one.bin", "Amberwolf", "bravo_mod" }));
     }
     // 13. no mods
     {
@@ -1206,8 +1247,8 @@ static void TestOverlay()
         std::string t2;
         Check("C-OV-16 fourth file is the installed one", Disc_ReadFileByPath(T2.path, t2) && t2 == Pattern(T2.size, SeedOf(T2.path)),
               Diff(Pattern(T2.size, SeedOf(T2.path)), t2));
-        Check("C-OV-16 warning names the damaged patch", LogHas(mark, 2, { "top_two.bin.ups" }), LogSince(mark, 30));
-        Check("C-OV-17 no info line names the mod with the damaged patch", !LogHas(mark, 1, { "Fernquill", "top_two.bin.ups" }), LogSince(mark, 30));
+        Check("C-OV-16 warning names the damaged patch", LogHas(mark, 2, { "top_two.bin.ups" }), LogFacts(mark, { "top_two.bin.ups" }));
+        Check("C-OV-17 no info line names the mod with the damaged patch", !LogHas(mark, 1, { "Fernquill", "top_two.bin.ups" }), LogFacts(mark, { "Fernquill", "top_two.bin.ups" }));
     }
     const auto before = CacheState(cache);
     ok = Disc_Open(dataText, "", list);
@@ -1241,6 +1282,7 @@ struct StandIn
     std::string note;
     std::string progress = "stand-in progress 4471";
     bool patchesExisted = true;
+    int writeFailures = 0;   // files of `writes` the stand-in could not write
     std::vector<ImagePatchJob> jobs;
 };
 
@@ -1262,7 +1304,11 @@ Converter(std::shared_ptr<StandIn> s)
                 r.why.push_back(it->second);
                 continue;
             }
-            for (const std::string& w : s->writes) WriteBytes(j.outDir / P(w), "JOB:" + name);
+            // make_preferred: on Windows the job's folder may be an extended-length path
+            // (\\?\X:\..., B1c-40), where the system takes '/' as part of a name rather than
+            // as a separator, so the relative path must use '\' there (no-op elsewhere)
+            for (const std::string& w : s->writes)
+                if (!WriteBytes(j.outDir / P(w).make_preferred(), "JOB:" + name)) s->writeFailures++;
             r.why.push_back("");
         }
         r.note = s->note;
@@ -1295,10 +1341,10 @@ static void TestInstall()
         const fs::path d = mods / "Storybook Mod";
         Check("C-INS-1 ok, one folder named as the archive's folder, no textures",
               r.ok && r.modFolders == std::vector<std::string>{ "Storybook Mod" } && r.textureFolders.empty(), Describe(r));
-        Check("C-INS-1 disc file holds the main copy", ReadOr(d / "common.bin") == "MAIN-COMMON", Q(ReadOr(d / "common.bin")));
+        Check("C-INS-1 disc file holds the main copy", ReadOr(d / "common.bin") == "MAIN-COMMON", "common.bin " + Vs(ReadOr(d / "common.bin"), "MAIN-COMMON"));
         Check("C-INS-1 alternative sub-folder came along", ReadOr(d / "Alternative Files" / "common.bin") == "ALT-COMMON",
               "tree: " + Join(ListTree(d)));
-        Check("C-INS-1 mod.ini kept (author text present)", Contains(ReadOr(d / "mod.ini"), "Quill Writer"), Q(ReadOr(d / "mod.ini")));
+        Check("C-INS-1 mod.ini kept (author text present)", Contains(ReadOr(d / "mod.ini"), "Quill Writer"), "mod.ini " + TextFacts(ReadOr(d / "mod.ini"), { "Quill Writer" }));
         Check("C-INS-1 instructions file not installed",
               !Exists(mods / "Install Instructions.txt") && !Exists(d / "Install Instructions.txt"), "mods: " + Join(ListTree(mods)));
     }
@@ -1314,8 +1360,8 @@ static void TestInstall()
         Check("C-INS-2 file contents", ReadOr(d / "item.bin") == "TWO-ITEM" && ReadOr(d / "obj" / "chara.bin") == "TWO-CHARA",
               "tree: " + Join(ListTree(d)));
         const std::string ini = ReadOr(d / "mod.ini");
-        Check("C-INS-2 generated mod.ini name = label", IniValue(ini, "name") == src.name, "mod.ini " + Q(ini));
-        Check("C-INS-2 generated mod.ini author = source author", IniValue(ini, "author") == src.author, "mod.ini " + Q(ini));
+        Check("C-INS-2 generated mod.ini name = label", IniValue(ini, "name") == src.name, "name " + Vs(IniValue(ini, "name"), src.name));
+        Check("C-INS-2 generated mod.ini author = source author", IniValue(ini, "author") == src.author, "author " + Vs(IniValue(ini, "author"), src.author));
     }
     // 3. generic top folder with files/ and a mod.ini
     const std::string gammaIni = "; packed by hand\r\ntitle = Gamma Title\r\nauthor = G\r\n";
@@ -1326,7 +1372,7 @@ static void TestInstall()
         const fs::path d = mods / "Gamma Pack";
         Check("C-INS-3 folder named after the label", r.ok && r.modFolders == std::vector<std::string>{ "Gamma Pack" }, Describe(r));
         Check("C-INS-3 file under files/", ReadOr(d / "files" / "obj" / "stage" / "map01.bin") == "GAMMA-MAP", "tree: " + Join(ListTree(d)));
-        Check("C-INS-3 mod.ini byte-identical", ReadOr(d / "mod.ini") == gammaIni, Q(ReadOr(d / "mod.ini")));
+        Check("C-INS-3 mod.ini byte-identical", ReadOr(d / "mod.ini") == gammaIni, "mod.ini " + Vs(ReadOr(d / "mod.ini"), gammaIni));
     }
     // 4. Dolphin texture pack under <a>/<b>/<ID>/ with a sub-folder, plus a controller profile
     {
@@ -1342,7 +1388,7 @@ static void TestInstall()
         Check("C-INS-4 both textures at their relative paths",
               ReadOr(d / "tex1_64x64_aaaa1111_0.png") == "TEXA" && ReadOr(d / "ui" / "tex1_32x32_bbbb2222_0.dds") == "TEXB",
               "tree: " + Join(ListTree(tex)));
-        Check("C-INS-4 exactly one note, naming the profile", r.notes.size() == 1 && AnyContains(r.notes, { "MyPadQz.ini" }), Join(r.notes));
+        Check("C-INS-4 exactly one note, naming the profile", r.notes.size() == 1 && AnyContains(r.notes, { "MyPadQz.ini" }), NotesFacts(r.notes, { "MyPadQz.ini" }));
     }
     // 5. a pack with no ID folder
     {
@@ -1376,8 +1422,8 @@ static void TestInstall()
               r.ok && r.modFolders == std::vector<std::string>{ "Code Mod" } && Exists(d / "sys" / "main.dol") &&
                   Exists(d / "hooks" / "speedqz.cpp"),
               Describe(r) + " tree: " + Join(ListTree(d)));
-        Check("C-INS-7 a note names the first code part (the hook)", AnyContains(r.notes, { "speedqz.cpp" }), Join(r.notes));
-        Check("C-INS-7 the note names tools/build_generated.py", AnyContains(r.notes, { "build_generated.py" }), Join(r.notes));
+        Check("C-INS-7 a note names the first code part (the hook)", AnyContains(r.notes, { "speedqz.cpp" }), NotesFacts(r.notes, { "speedqz.cpp" }));
+        Check("C-INS-7 the note names tools/build_generated.py", AnyContains(r.notes, { "build_generated.py" }), NotesFacts(r.notes, { "build_generated.py" }));
     }
     // 8. main.dol.xdelta in a folder
     {
@@ -1405,7 +1451,7 @@ static void TestInstall()
         const std::vector<std::string> before = ListNames(mods);
         const InstallResult r = Install("C-INS-10", arc / "image.zip", AFmt::Zip, imageArc, MakeSource(110, "Kappa Image"), t);
         Check("C-INS-10 no converter: not ok, not needsImage", !r.ok && !r.needsImage, Describe(r));
-        Check("C-INS-10 message names the patch", Contains(r.message, "Hack Image (USA).xdelta"), Describe(r));
+        Check("C-INS-10 message names the patch", Contains(r.message, "Hack Image (USA).xdelta"), Describe(r, { "Hack Image (USA).xdelta" }));
         Check("C-INS-10 no folder made", r.modFolders.empty() && ListNames(mods) == before, "mods: " + Join(ListNames(mods)));
     }
     {
@@ -1435,15 +1481,15 @@ static void TestInstall()
         Check("C-INS-12 converter called once, the job's patch existed", s->calls == 1 && s->patchesExisted && s->jobs.size() == 1,
               "calls=" + std::to_string(s->calls) + " jobs=" + std::to_string(s->jobs.size()));
         Check("C-INS-12 ok, one folder named as the archive's folder", r.ok && r.modFolders == std::vector<std::string>{ "Image Hack" },
-              Describe(r));
+              Describe(r, { "main.dol", "Hack Image (USA).xdelta" }) + " stand-in write failures=" + std::to_string(s->writeFailures));
         Check("C-INS-12 written files are there",
               ReadOr(d / "files" / "snd" / "bgm.bin") == "JOB:Hack Image (USA).xdelta" && Exists(d / "sys" / "main.dol"),
-              "tree: " + Join(ListTree(d)));
+              "tree: " + Join(ListTree(d)) + " stand-in write failures=" + std::to_string(s->writeFailures));
         Check("C-INS-12 the patch file is not", !Exists(d / "Hack Image (USA).xdelta"), "tree: " + Join(ListTree(d)));
-        Check("C-INS-12 code-part note names main.dol", AnyContains(r.notes, { "main.dol" }), Join(r.notes));
-        Check("C-INS-12 a note names the patch", AnyContains(r.notes, { "Hack Image (USA).xdelta" }), Join(r.notes));
-        Check("C-INS-12 the stand-in's note unchanged", Has(r.notes, s->note), Join(r.notes));
-        Check("C-INS-12 progress text reached the caller's status", Has(progress, s->progress), "status saw " + Join(progress));
+        Check("C-INS-12 code-part note names main.dol", AnyContains(r.notes, { "main.dol" }), NotesFacts(r.notes, { "main.dol" }));
+        Check("C-INS-12 a note names the patch", AnyContains(r.notes, { "Hack Image (USA).xdelta" }), NotesFacts(r.notes, { "Hack Image (USA).xdelta" }));
+        Check("C-INS-12 the stand-in's note unchanged", Has(r.notes, s->note), NotesFacts(r.notes, { s->note }) + " one note is exactly it: " + (Has(r.notes, s->note) ? "yes" : "no"));
+        Check("C-INS-12 progress text reached the caller's status", Has(progress, s->progress), "status texts=" + std::to_string(progress.size()) + " stand-in text among them: " + (Has(progress, s->progress) ? "yes" : "no"));
     }
     // 13. two whole-image patches, one refused
     {
@@ -1457,12 +1503,13 @@ static void TestInstall()
                                         { { "Quest Saga (USA).xdelta", "VCD-usa" }, { "Quest Saga (EUR).xdelta", "VCD-eur" } },
                                         MakeSource(112, "Mu Quest"), t2);
         Check("C-INS-13 ok, one folder named after the applied patch's target",
-              r.ok && r.modFolders == std::vector<std::string>{ "Quest Saga (USA)" }, Describe(r));
+              r.ok && r.modFolders == std::vector<std::string>{ "Quest Saga (USA)" }, Describe(r, { "Quest Saga (EUR).xdelta" }) + " stand-in write failures=" + std::to_string(s->writeFailures));
         Check("C-INS-13 its files from that job",
               ReadOr(mods / "Quest Saga (USA)" / "files" / "snd" / "bgm.bin") == "JOB:Quest Saga (USA).xdelta",
-              "tree: " + Join(ListTree(mods / "Quest Saga (USA)")));
+              "tree: " + Join(ListTree(mods / "Quest Saga (USA)")) + " stand-in write failures=" + std::to_string(s->writeFailures));
         Check("C-INS-13 a note names the refused patch with the reason",
-              AnyContains(r.notes, { "Quest Saga (EUR).xdelta", "region mismatch 5512" }), Join(r.notes));
+              AnyContains(r.notes, { "Quest Saga (EUR).xdelta", "region mismatch 5512" }),
+              NotesFacts(r.notes, { "Quest Saga (EUR).xdelta", "region mismatch 5512" }));
     }
     // 14. one whole-image patch, refused
     {
@@ -1474,7 +1521,7 @@ static void TestInstall()
         const std::vector<std::string> before = ListNames(mods);
         const InstallResult r = Install("C-INS-14", arc / "lone.zip", AFmt::Zip, { { "Lone Hack.xdelta", "VCD" } },
                                         MakeSource(113, "Nu Lone"), t2);
-        Check("C-INS-14 not ok, message has the reason", !r.ok && Contains(r.message, "checksum differs 9031"), Describe(r));
+        Check("C-INS-14 not ok, message has the reason", !r.ok && Contains(r.message, "checksum differs 9031"), Describe(r, { "checksum differs 9031" }));
         Check("C-INS-14 no folder made", ListNames(mods) == before, "mods: " + Join(ListNames(mods)));
     }
     // 15. only a Dolphin GameSettings ini with cheats
@@ -1483,20 +1530,20 @@ static void TestInstall()
                                         { { tid + ".ini", "[Gecko]\n$Infinite Health\n04000000 00000000\n" } },
                                         MakeSource(114, "Xi Cheats"), t);
         Check("C-INS-15 not ok, a note names the ini, message names the label",
-              !r.ok && !r.notes.empty() && AnyContains(r.notes, { tid + ".ini" }) && Contains(r.message, "Xi Cheats"), Describe(r));
+              !r.ok && !r.notes.empty() && AnyContains(r.notes, { tid + ".ini" }) && Contains(r.message, "Xi Cheats"), Describe(r, { "Xi Cheats", tid + ".ini" }));
     }
     // 16. only a readme
     {
         const InstallResult r = Install("C-INS-16", arc / "readme.zip", AFmt::Zip, { { "readme.txt", "nothing here" } },
                                         MakeSource(115, "Omicron Readme"), t);
         Check("C-INS-16 not ok, no notes, message names the label", !r.ok && r.notes.empty() && Contains(r.message, "Omicron Readme"),
-              Describe(r));
+              Describe(r, { "Omicron Readme" }));
     }
     // 17. a garbage file named .rar
     {
         WriteBytes(arc / "garbage.rar", "this is not an archive at all, just text pretending to be one");
         const InstallResult r = ModInstall_Archive(arc / "garbage.rar", MakeSource(116, "Pi Garbage"), t);
-        Check("C-INS-17 not ok, message names the label", !r.ok && Contains(r.message, "Pi Garbage"), Describe(r));
+        Check("C-INS-17 not ok, message names the label", !r.ok && Contains(r.message, "Pi Garbage"), Describe(r, { "Pi Garbage" }));
     }
     // 18. long paths
     {
@@ -1596,7 +1643,8 @@ static void TestInstall()
         Check("B1b-38 record fields from the source",
               two && two->name == "Mod: Two?" && two->fileId == 1020 && two->version == "v102.0" && two->fileName == "file_102.zip" &&
                   two->fileAdded == 1700000102 && two->date.size() == 10 && two->date[4] == '-' && two->date[7] == '-',
-              two ? "name " + Q(two->name) + " file " + std::to_string(two->fileId) + " date " + Q(two->date) : "no record 102");
+              two ? "name " + Vs(two->name, "Mod: Two?") + " file " + std::to_string(two->fileId) + " version " + Vs(two->version, "v102.0") + " file name " +
+                        Vs(two->fileName, "file_102.zip") + " added " + std::to_string(two->fileAdded) + " date " + TextFacts(two->date, { "-" }) : "no record 102");
         Check("B1b-52 gamebanana.json written, no .tmp left",
               Exists(mods / "gamebanana.json") && !Exists(mods / "gamebanana.json.tmp"), "mods: " + Join(ListNames(mods)));
     }
@@ -1609,7 +1657,7 @@ static void TestInstall()
         const ModInfo* gamma = FindMod(list, "Gamma Pack");
         Check("C-INS-24 scan has check 3's mod with its mod.ini title and files/ root",
               gamma && gamma->title == "Gamma Title" && SamePath(gamma->root, mods / "Gamma Pack" / "files"),
-              gamma ? "title " + Q(gamma->title) + " root " + U8(gamma->root) : "not found in " + Folders(list));
+              gamma ? "title " + Vs(gamma->title, "Gamma Title") + " root " + U8(gamma->root) : "not found in " + Folders(list));
         bool dot = false;
         for (const ModInfo& m : list) dot = dot || (!m.folder.empty() && m.folder[0] == '.');
         Check("C-INS-24 no folder starting with '.'", !dot, Folders(list));
@@ -1617,7 +1665,7 @@ static void TestInstall()
         const auto it = overlay.find("common.bin");
         Check("C-INS-24 check 1's disc file maps to the updated content",
               it != overlay.end() && ReadOr(it->second.host) == "UPDATED-COMMON" && it->second.size == 14,
-              it == overlay.end() ? "common.bin not in the overlay" : "host " + U8(it->second.host) + " holds " + Q(ReadOr(it->second.host)));
+              it == overlay.end() ? "common.bin not in the overlay" : "host " + U8(it->second.host) + " holds " + Vs(ReadOr(it->second.host), "UPDATED-COMMON"));
         Check("C-INS-24 checks 2's and 3's disc files included",
               overlay.count("item.bin") && overlay.count("obj/chara.bin") && overlay.count("obj/stage/map01.bin"),
               std::format("item.bin {} obj/chara.bin {} obj/stage/map01.bin {}", overlay.count("item.bin"), overlay.count("obj/chara.bin"),
@@ -1632,17 +1680,17 @@ static void TestInstall()
         std::string msg;
         const bool r1 = ModInstall_Remove(t, 104, msg);
         Check("C-INS-25 Remove of the pack's id succeeds, its folder is gone", r1 && !Exists(tex / tid / "Delta Textures"),
-              "result " + std::to_string(r1) + " message " + Q(msg));
-        Check("B1b-55 R2 message names the record's name", Contains(msg, "Delta Textures"), Q(msg));
+              "result " + std::to_string(r1) + " message " + TextFacts(msg, { "Delta Textures" }));
+        Check("B1b-55 R2 message names the record's name", Contains(msg, "Delta Textures"), "message " + TextFacts(msg, { "Delta Textures" }));
         std::string msg2;
         const bool r2 = ModInstall_RemoveFolder(t, "Storybook Mod", msg2);
         Check("C-INS-25 RemoveFolder of check 1's folder succeeds, it is gone", r2 && !Exists(mods / "Storybook Mod"),
-              "result " + std::to_string(r2) + " message " + Q(msg2));
+              "result " + std::to_string(r2) + " message " + TextFacts(msg2, { "Storybook Mod" }));
         std::string m3, m4;
         const bool r3 = ModInstall_RemoveFolder(t, "", m3), r4 = ModInstall_RemoveFolder(t, "..", m4);
         Check("C-INS-25 RemoveFolder \"\" and \"..\" fail, mods folder still there", !r3 && !r4 && IsDir(mods) && IsDir(tex),
               "\"\" -> " + std::to_string(r3) + ", \"..\" -> " + std::to_string(r4));
-        Check("B1b-56 R4 message has the folder text", Contains(m4, ".."), Q(m4));
+        Check("B1b-56 R4 message has the folder text", Contains(m4, ".."), "message " + TextFacts(m4, { ".." }));
         const auto recs = ModInstall_Records(mods);
         Check("C-INS-25 two fewer records, those ids gone",
               recs.size() + 2 == before && !FindRecord(recs, 101) && !FindRecord(recs, 104), "ids " + RecordIds(recs));
@@ -1650,13 +1698,13 @@ static void TestInstall()
         Check("C-INS-25 no .staging folder left", !Exists(mods / ".staging"), "mods: " + Join(ListNames(mods)));
         std::string m5;
         const bool r5 = ModInstall_Remove(t, 999999, m5);
-        Check("B1b-55 Remove of an unknown id is false", !r5, "message " + Q(m5));
+        Check("B1b-55 Remove of an unknown id is false", !r5, "message " + TextFacts(m5));
         // B1b-56: a hand-made folder, not in any record
         WriteBytes(mods / "Loose Folder" / "x.txt", "x");
         std::string m6;
         const bool r6 = ModInstall_RemoveFolder(t, "Loose Folder", m6);
         Check("B1b-56 RemoveFolder of an unrecorded folder", r6 && !Exists(mods / "Loose Folder") && Contains(m6, "Loose Folder"),
-              "result " + std::to_string(r6) + " message " + Q(m6));
+              "result " + std::to_string(r6) + " message " + TextFacts(m6, { "Loose Folder" }));
         // B1b-56: a folder of a record with two mods entries goes alone, the record keeps the other
         std::string m7;
         const bool r7 = ModInstall_RemoveFolder(t, "Variant Red", m7);
@@ -1701,7 +1749,7 @@ static void TestHostile()
         const InstalledMod* m = FindRecord(recs, 201);
         Check("C-HOST-1 record name/version/file name exactly as given",
               m && m->name == evil.name && m->version == evil.version && m->fileName == evil.fileName,
-              m ? "name " + Q(m->name) + " version " + Q(m->version) + " file " + Q(m->fileName) : "no record 201");
+              m ? "name " + Vs(m->name, evil.name) + " version " + Vs(m->version, evil.version) + " file " + Vs(m->fileName, evil.fileName) : "no record 201");
         Check("C-HOST-1 record mods = the folder, no textures",
               m && m->mods == std::vector<std::string>{ "Host Folder" } && m->textures.empty(),
               m ? "mods " + Join(m->mods) + " textures " + Join(m->textures) : "no record");
@@ -1719,11 +1767,11 @@ static void TestHostile()
         }
         bool clean = lines.size() == 4 && lines[0] == "[Mod]";
         for (const std::string& l : lines) clean = clean && l.find('\r') == std::string::npos;
-        Check("C-HOST-1 generated mod.ini has exactly four lines", clean, "mod.ini " + Q(ini));
+        Check("C-HOST-1 generated mod.ini has exactly four lines", clean, "mod.ini " + TextFacts(ini, { "\r" }) + " lines=" + std::to_string(lines.size()) + " first is [Mod]: " + (!lines.empty() && lines[0] == "[Mod]" ? "yes" : "no"));
         Check("C-HOST-1 mod.ini keys name, author, version",
               lines.size() == 4 && IniPairs(ini).size() == 3 && IniPairs(ini)[0].first == "name" && IniPairs(ini)[1].first == "author" &&
                   IniPairs(ini)[2].first == "version",
-              "mod.ini " + Q(ini));
+              "lines=" + std::to_string(lines.size()) + " pairs=" + std::to_string(IniPairs(ini).size()) + " " + TextFacts(ini, { "name", "author", "version" }));
         Check("C-HOST-1 nothing outside mods", sentinelsIntact() && ListNames(g.root) == std::vector<std::string>{ "archives", "mods", "outside", "textures" },
               "root: " + Join(ListNames(g.root)));
     }
@@ -1733,7 +1781,7 @@ static void TestHostile()
     {
         nlohmann::json doc = nlohmann::json::parse(goodRecords, nullptr, false);
         if (!Check("C-HOST-2 records file is JSON with records", doc.is_object() && doc.contains("records") && doc["records"].is_array(),
-                   Q(goodRecords.substr(0, 200))))
+                   "records file " + TextFacts(goodRecords, { "records" })))
             return;
         nlohmann::json a = { { "id", 202 }, { "file", 2020 }, { "name", "Hostile A" }, { "version", "1" }, { "file_name", "a.zip" },
                              { "file_added", 5 }, { "date", "2026-01-01" } };
@@ -1762,7 +1810,7 @@ static void TestHostile()
         Check("C-HOST-2 the others: no mods, no textures",
               m4 && m5 && m4->mods.empty() && m4->textures.empty() && m5->mods.empty() && m5->textures.empty(),
               (m4 ? "204 mods " + Join(m4->mods) : std::string("no 204")) + (m5 ? " 205 mods " + Join(m5->mods) + " textures " + Join(m5->textures) : " no 205"));
-        Check("B1b-53 L11 warnings name the records file", LogHas(mark, 2, { "gamebanana.json" }), LogSince(mark));
+        Check("B1b-53 L11 warnings name the records file", LogHas(mark, 2, { "gamebanana.json" }), LogFacts(mark, { "gamebanana.json" }));
     }
     // 3. an update for the first hostile record
     {
@@ -1773,7 +1821,7 @@ static void TestHostile()
         Check("C-HOST-3 texture folder is the record's valid entry", r.textureFolders == std::vector<std::string>{ tid + "/Valid Pack" } &&
                                                                          Exists(tex / tid / "Valid Pack" / "tex1_2x2_ffff6666_0.png"),
               Describe(r) + " tree: " + Join(ListTree(tex)));
-        Check("C-HOST-3 sentinels intact", sentinelsIntact(), "outside " + Q(ReadOr(sentinel)) + " textures " + Q(ReadOr(texSentinel)));
+        Check("C-HOST-3 sentinels intact", sentinelsIntact(), "outside " + TextFacts(ReadOr(sentinel)) + " textures " + TextFacts(ReadOr(texSentinel)));
     }
     // 4. removing the other hostile records, then the updated one
     {
@@ -1782,7 +1830,7 @@ static void TestHostile()
         ModInstall_Remove(t, 205, msg);
         const bool r = ModInstall_Remove(t, 202, msg);
         Check("C-HOST-4 last removal succeeds, its folders gone",
-              r && !Exists(mods / "Host Update") && !Exists(tex / tid / "Valid Pack"), "result " + std::to_string(r) + " message " + Q(msg));
+              r && !Exists(mods / "Host Update") && !Exists(tex / tid / "Valid Pack"), "result " + std::to_string(r) + " message " + TextFacts(msg));
         Check("C-HOST-4 sentinels intact, check 1's mod still there", sentinelsIntact() && Exists(mods / "Host Folder" / "common.bin"),
               "mods: " + Join(ListNames(mods)));
         const auto recs = ModInstall_Records(mods);
@@ -1800,7 +1848,7 @@ static void TestHostile()
             const auto recs = ModInstall_Records(mods);
             Check("C-HOST-5 broken records file #" + std::to_string(++n) + " gives no records", recs.empty(),
                   "file " + Q(bad) + " gave ids " + RecordIds(recs));
-            Check("B1b-53 L10 warning for broken records file #" + std::to_string(n), LogHas(mark, 2, { "gamebanana.json" }), LogSince(mark));
+            Check("B1b-53 L10 warning for broken records file #" + std::to_string(n), LogHas(mark, 2, { "gamebanana.json" }), LogFacts(mark, { "gamebanana.json" }));
         }
         WriteBytes(recFile, good);
     }
@@ -1826,10 +1874,10 @@ static void TestHostile()
         Check("C-HOST-6 legacy ini gives one record with its fields",
               m && m->modId == 301 && m->fileId == 3010 && m->name == "Legacy Name" && m->version == "2.5" &&
                   m->mods == std::vector<std::string>{ "Legacy Mod" } && m->textures == std::vector<std::string>{ tid + "/Legacy Pack" },
-              m ? std::format("id {} file {} name {} version {} mods {} textures {}", m->modId, m->fileId, Q(m->name), Q(m->version),
+              m ? std::format("id {} file {} name {} version {} mods {} textures {}", m->modId, m->fileId, Vs(m->name, "Legacy Name"), Vs(m->version, "2.5"),
                               Join(m->mods), Join(m->textures))
                 : "ids " + RecordIds(recs));
-        Check("B1b-54 L12 warning names the dropped value", LogHas(mark, 2, { "../../outside" }), LogSince(mark));
+        Check("B1b-54 L12 warning names the dropped value", LogHas(mark, 2, { "../../outside" }), LogFacts(mark, { "../../outside" }));
         Check("C-HOST-6 afterwards: json exists, ini gone, .bak exists",
               Exists(mods2 / "gamebanana.json") && !Exists(mods2 / "gamebanana.ini") && Exists(mods2 / "gamebanana.ini.bak"),
               "mods2: " + Join(ListNames(mods2)));
@@ -1838,7 +1886,7 @@ static void TestHostile()
         const bool r = ModInstall_Remove(t2, 301, msg);
         Check("C-HOST-6 removing it succeeds, both folders gone, sentinel intact",
               r && !Exists(mods2 / "Legacy Mod") && !Exists(tex2 / tid / "Legacy Pack") && sentinelsIntact(),
-              "result " + std::to_string(r) + " message " + Q(msg) + " mods2: " + Join(ListNames(mods2)));
+              "result " + std::to_string(r) + " message " + TextFacts(msg) + " mods2: " + Join(ListNames(mods2)));
         Check("C-HOST-6 no records remain", ModInstall_Records(mods2).empty(), "ids " + RecordIds(ModInstall_Records(mods2)));
     }
     // 7. device names
@@ -1866,7 +1914,7 @@ static void TestHostile()
         const InstallResult r = Install("C-HOST-8", arc / "tarred.tar", AFmt::PaxTar, { { "Tar Mod/common.bin", "TAR" } },
                                         MakeSource(208, "Tar Label"), t);
         Check("C-HOST-8 tar refused, message names the label, nothing installed",
-              !r.ok && Contains(r.message, "Tar Label") && ListNames(mods) == before, Describe(r) + " mods: " + Join(ListNames(mods)));
+              !r.ok && Contains(r.message, "Tar Label") && ListNames(mods) == before, Describe(r, { "Tar Label" }) + " mods: " + Join(ListNames(mods)));
     }
     // 9. mtree pointing at a file elsewhere
     {
@@ -1903,20 +1951,20 @@ static void TestHostile()
         many.reserve(100001);
         for (int i = 0; i < 100001; i++) many.push_back({ "../" + std::to_string(i), "" });
         const InstallResult r = Install("C-HOST-11", arc / "many.zip", AFmt::ZipStore, many, MakeSource(210, "Many Entries"), t);
-        Check("C-HOST-11 100001 entries refused, message has 100000", !r.ok && Contains(r.message, "100000"), Describe(r));
+        Check("C-HOST-11 100001 entries refused, message has 100000", !r.ok && Contains(r.message, "100000"), Describe(r, { "100000" }));
     }
     // 12. Http_Download refuses non-https before any network use
     {
         std::string err;
         const fs::path out = g.root / "dl" / "x.zip";
         const bool ok = Http_Download("http://example.invalid/x.zip", out, err);
-        Check("C-HOST-12 http:// refused, error mentions https", !ok && Contains(Lower(err), "https"), "ok=" + std::to_string(ok) + " error " + Q(err));
+        Check("C-HOST-12 http:// refused, error mentions https", !ok && Contains(Lower(err), "https"), "ok=" + std::to_string(ok) + " error " + TextFacts(Lower(err), { "https" }));
         std::string err2;
         const fs::path out2 = g.root / "dl" / "y.bin";
         const bool ok2 = Http_Download("file://" + U8(sentinel), out2, err2);
         fs::path part = out2;
         part += ".part";
-        Check("C-HOST-12 file:// refused, no output file", !ok2 && !Exists(out2) && !Exists(part), "ok=" + std::to_string(ok2) + " error " + Q(err2));
+        Check("C-HOST-12 file:// refused, no output file", !ok2 && !Exists(out2) && !Exists(part), "ok=" + std::to_string(ok2) + " error " + TextFacts(err2));
     }
     // 13. no staging left
     Check("C-HOST-13 no .staging folder left", !Exists(mods / ".staging") && !Exists(g.root / "mods2" / ".staging"),
@@ -1948,15 +1996,16 @@ static void TestGameBanana()
     GbMod m = out[0];
     Check("C-GB-1 id, author, category from the root category, views",
           m.id == 512345 && m.author == "Quillsmith" && m.category == "Skins" && m.views == 4321,
-          std::format("id {} author {} category {} views {}", m.id, Q(m.author), Q(m.category), m.views));
-    Check("C-GB-1 thumb is <_sBaseUrl>/<_sFile220>", m.thumb == img + "220-90_lantern_a.jpg", Q(m.thumb));
+          std::format("id {} author {} category {} views {}", m.id, Vs(m.author, "Quillsmith"), Vs(m.category, "Skins"), m.views));
+    Check("C-GB-1 thumb is <_sBaseUrl>/<_sFile220>", m.thumb == img + "220-90_lantern_a.jpg", Vs(m.thumb, img + "220-90_lantern_a.jpg"));
     Check("B1d-12 model, name, url, version, added", m.model == "Mod" && m.name == "Lantern Knight Recolor" &&
                                                          m.url == "https://gamebanana.com/mods/512345" && m.version == "1.2" && m.added == 1765000000,
-          std::format("model {} name {} url {} version {} added {}", Q(m.model), Q(m.name), Q(m.url), Q(m.version), m.added));
+          std::format("model {} name {} url {} version {} added {}", Vs(m.model, "Mod"), Vs(m.name, "Lantern Knight Recolor"), Vs(m.url, "https://gamebanana.com/mods/512345"), Vs(m.version, "1.2"), m.added));
     Check("B1d-12 modified is the later of modified/updated", m.modified == 1765200000, std::to_string(m.modified));
     Check("B1d-12 likes from the list", m.likes == 17, std::to_string(m.likes));
     Check("B1d-12 images are the _sFile530 URLs in order",
-          m.images == std::vector<std::string>{ img + "530-90_lantern_a.jpg", img + "530-90_lantern_b.jpg" }, Join(m.images));
+          m.images == std::vector<std::string>{ img + "530-90_lantern_a.jpg", img + "530-90_lantern_b.jpg" },
+          "images=" + std::to_string(m.images.size()) + (m.images.size() == 2 ? " first " + Vs(m.images[0], img + "530-90_lantern_a.jpg") + " second " + Vs(m.images[1], img + "530-90_lantern_b.jpg") : std::string()));
     Check("B1d-12 list answer: details false", !m.details && m.files.empty(), "details " + std::to_string(m.details));
 
     // B1d-20: incomplete page, appended, model Sound, number read from a string; no metadata
@@ -1979,11 +2028,11 @@ static void TestGameBanana()
     Check("C-GB-2 details parse: true, details set", okd && m.details, std::format("ok={} details={}", okd, m.details));
     Check("C-GB-2 likes, downloads, summary as given",
           m.likes == 23 && m.downloads == 456 && m.summary == "Brighter lantern colours for the knight.",
-          std::format("likes {} downloads {} summary {}", m.likes, m.downloads, Q(m.summary)));
-    Check("B1d-21 model kept when the answer has none", m.model == "Mod", Q(m.model));
-    Check("B1d-12 category kept once set (only filled while empty)", m.category == "Skins", Q(m.category));
+          std::format("likes {} downloads {} summary {}", m.likes, m.downloads, Vs(m.summary, "Brighter lantern colours for the knight.")));
+    Check("B1d-21 model kept when the answer has none", m.model == "Mod", Vs(m.model, "Mod"));
+    Check("B1d-12 category kept once set (only filled while empty)", m.category == "Skins", Vs(m.category, "Skins"));
     Check("B1d-12 modified from the details answer", m.modified == 1765300000 && m.views == 5000 && m.version == "1.3",
-          std::format("modified {} views {} version {}", m.modified, m.views, Q(m.version)));
+          std::format("modified {} views {} version {}", m.modified, m.views, Vs(m.version, "1.3")));
     std::vector<uint64_t> ids;
     for (const GbFile& f : m.files) ids.push_back(f.id);
     Check("C-GB-2 three files ordered current, flagged, archived", ids == std::vector<uint64_t>{ 900003, 900002, 900001 },
@@ -1993,16 +2042,16 @@ static void TestGameBanana()
         const GbFile& cur = m.files[0];
         Check("C-GB-2 current file's id, version, size, clean",
               cur.id == 900003 && cur.version == "2.0" && cur.size == 2048000 && cur.clean && !cur.archived,
-              std::format("id {} version {} size {} clean {} archived {}", cur.id, Q(cur.version), cur.size, cur.clean, cur.archived));
+              std::format("id {} version {} size {} clean {} archived {}", cur.id, Vs(cur.version, "2.0"), cur.size, cur.clean, cur.archived));
         Check("B1d-21 current file's name, url, md5, added, description",
               cur.name == "lantern_v2.zip" && cur.url == "https://gamebanana.com/dl/900003" &&
                   cur.md5 == "0123456789abcdef0123456789abcdef" && cur.added == 1765150000 && cur.description == "current release",
-              std::format("name {} url {} md5 {} added {}", Q(cur.name), Q(cur.url), Q(cur.md5), cur.added));
+              std::format("name {} url {} md5 {} added {}", Vs(cur.name, "lantern_v2.zip"), Vs(cur.url, "https://gamebanana.com/dl/900003"), Vs(cur.md5, "0123456789abcdef0123456789abcdef"), cur.added));
         Check("C-GB-2 flagged file not clean", !m.files[1].clean, "clean=true");
         Check("C-GB-2 last file archived", m.files[2].archived, "archived=false");
     }
     const std::string wantText = "Brighter lantern colours & new glow.\n\n- Red\n- Blue\nSnow \xE2\x98\x83 and A.";
-    Check("C-GB-2 text is the plain text of the HTML", m.text == wantText, "expected " + Q(wantText) + ", got " + Q(m.text));
+    Check("C-GB-2 text is the plain text of the HTML", m.text == wantText, "text " + Vs(m.text, wantText));
 
     // 3. a non-answer
     {
@@ -2014,7 +2063,7 @@ static void TestGameBanana()
         GbMod d = m;
         Check("B1d-21 HTML page: Gb_ParseDetails false, mod unchanged", !Gb_ParseDetails(*busy, d) && d.text == m.text && d.files.size() == m.files.size(),
               "mod changed");
-        Check("B1d-21 _idRow 0: Gb_ParseDetails false", !Gb_ParseDetails("{\"_idRow\": 0, \"_sName\": \"x\"}", d) && d.name == m.name, Q(d.name));
+        Check("B1d-21 _idRow 0: Gb_ParseDetails false", !Gb_ParseDetails("{\"_idRow\": 0, \"_sName\": \"x\"}", d) && d.name == m.name, std::string("name unchanged: ") + (d.name == m.name ? "yes" : "no"));
     }
 
     // B1d-22 examples and edge rules
@@ -2034,7 +2083,7 @@ static void TestGameBanana()
     for (const auto& [in, want] : html)
     {
         const std::string got = Gb_HtmlToText(in);
-        Check("B1d-22 HtmlToText(" + Q(in) + ")", got == want, "expected " + Q(want) + ", got " + Q(got));
+        Check("B1d-22 HtmlToText(" + Q(in) + ")", got == want, "got " + Vs(got, want));
     }
 }
 
@@ -2209,27 +2258,27 @@ static void TestDiscFilesAndCli()
     int code = RunSelf({ "--bogus", "--install", U8(arc / "cli_one.zip"), "--data", U8(data), "--mods", U8(mods), "--textures", U8(tex),
                          "--game" },
                        g.root / "out1.txt", out);
-    Check("C-CLI-1 local archive installs: exit 0", code == 0, "exit " + std::to_string(code) + ", output " + Q(out));
-    Check("C-CLI-1 prints the disc file count", Contains(out, "13"), "output " + Q(out));
+    Check("C-CLI-1 local archive installs: exit 0", code == 0, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    Check("C-CLI-1 prints the disc file count", Contains(out, "13"), "output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     Check("C-CLI-1 prints mods/<folder>, folder made", Contains(out, "mods/Cli Mod") && ReadOr(mods / "Cli Mod" / "dir" / "cli_05.bin") == "CLI",
-          "output " + Q(out));
-    Check("C-CLI-1 no tests run in this mode", !Contains(out, "PASS ") && !Contains(out, "FAIL "), "output " + Q(out));
+          "output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    Check("C-CLI-1 no tests run in this mode", !Contains(out, "PASS ") && !Contains(out, "FAIL "), "output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     // 2. no disc files: exit 2
     code = RunSelf({ "--install", U8(arc / "cli_one.zip"), "--data", U8(g.root / "nothing"), "--mods", U8(mods), "--textures", U8(tex) },
                    g.root / "out2.txt", out);
-    Check("C-CLI-2 empty disc set: exit 2", code == 2, "exit " + std::to_string(code) + ", output " + Q(out));
+    Check("C-CLI-2 empty disc set: exit 2", code == 2, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     // 3. nothing usable: exit 1
     WriteArchive(arc / "cli_readme.zip", AFmt::Zip, { { "readme.txt", "nothing" } }, err);
     code = RunSelf({ "--install", U8(arc / "cli_readme.zip"), "--data", U8(data), "--mods", U8(mods), "--textures", U8(tex) },
                    g.root / "out3.txt", out);
-    Check("C-CLI-3 nothing usable: exit 1", code == 1, "exit " + std::to_string(code) + ", output " + Q(out));
+    Check("C-CLI-3 nothing usable: exit 1", code == 1, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     // 4. --game, options in another order: a texture pack lands under the given ID, named after the stem
     WriteArchive(arc / "clitex.zip", AFmt::Zip, { { "tex1_8x8_abcd1234_0.png", "TEXCLI" } }, err);
     code = RunSelf({ "--data", U8(data), "--game", "RENP8P", "--textures", U8(tex), "--install", U8(arc / "clitex.zip"), "--mods", U8(mods) },
                    g.root / "out4.txt", out);
     Check("C-CLI-4 --game: exit 0, textures/RENP8P/<stem> printed and made",
           code == 0 && Contains(out, "textures/RENP8P/clitex") && ReadOr(tex / "RENP8P" / "clitex" / "tex1_8x8_abcd1234_0.png") == "TEXCLI",
-          "exit " + std::to_string(code) + ", output " + Q(out));
+          "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     // 5. local archives leave no records
     Check("C-CLI-5 local installs write no records", ModInstall_Records(mods).empty(), "ids " + RecordIds(ModInstall_Records(mods)));
 }
@@ -2244,11 +2293,11 @@ static void TestPlatform()
     // B1c-40: extended-length path forms
     {
         const fs::path a = Mods_LongPath(L"C:\\Games\\x\\..\\mods\\a");
-        Check("B1c-40 LongPath drive path", a.native() == L"\\\\?\\C:\\Games\\mods\\a", U8(a));
+        Check("B1c-40 LongPath drive path", a.native() == L"\\\\?\\C:\\Games\\mods\\a", Vs(U8(a), U8(fs::path(L"\\\\?\\C:\\Games\\mods\\a"))));
         const fs::path u = Mods_LongPath(L"\\\\server\\share\\mods");
-        Check("B1c-40 LongPath UNC path", u.native() == L"\\\\?\\UNC\\server\\share\\mods", U8(u));
+        Check("B1c-40 LongPath UNC path", u.native() == L"\\\\?\\UNC\\server\\share\\mods", Vs(U8(u), U8(fs::path(L"\\\\?\\UNC\\server\\share\\mods"))));
         const fs::path k = Mods_LongPath(L"\\\\?\\C:\\already\\there");
-        Check("B1c-40 LongPath already prefixed: unchanged", k.native() == L"\\\\?\\C:\\already\\there", U8(k));
+        Check("B1c-40 LongPath already prefixed: unchanged", k.native() == L"\\\\?\\C:\\already\\there", Vs(U8(k), U8(fs::path(L"\\\\?\\C:\\already\\there"))));
     }
     // B1b-42: Recycle Bin removal (puts one tiny test folder into the Recycle Bin)
     {
@@ -2258,12 +2307,12 @@ static void TestPlatform()
         WriteBytes(t.modsDir / "Recycle Me" / "x.txt", "x");
         std::string msg;
         const bool ok = ModInstall_RemoveFolder(t, "Recycle Me", msg);
-        Check("B1b-42 Windows: recycle = true removes the folder", ok && !Exists(t.modsDir / "Recycle Me"), "message " + Q(msg));
-        Check("B1b-56 Windows: R5 mentions the Recycle Bin", Contains(msg, "Recycle Bin"), Q(msg));
+        Check("B1b-42 Windows: recycle = true removes the folder", ok && !Exists(t.modsDir / "Recycle Me"), "message " + TextFacts(msg, { "Recycle Bin" }));
+        Check("B1b-56 Windows: R5 mentions the Recycle Bin", Contains(msg, "Recycle Bin"), "message " + TextFacts(msg, { "Recycle Bin" }));
     }
 #else
     const fs::path p = "/some/where/../mods";
-    Check("B1c-40 LongPath unchanged off Windows", Mods_LongPath(p) == p, U8(Mods_LongPath(p)));
+    Check("B1c-40 LongPath unchanged off Windows", Mods_LongPath(p) == p, Vs(U8(Mods_LongPath(p)), U8(p)));
 #endif
 }
 
