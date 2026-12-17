@@ -113,7 +113,7 @@ struct NamedEntity
     std::string_view replacementText;
 };
 
-// sorted by name
+// the HTML entity names we decode, in no particular order; looked up by scanning one entry at a time
 constexpr std::array<NamedEntity, 6> NamedEntities = { {
     { "amp", "&" },
     { "apos", "'" },

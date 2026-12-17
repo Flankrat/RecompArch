@@ -11,7 +11,7 @@
 struct GbFile
 {
     uint64_t id = 0;
-    std::string name;          // archive file name
+    std::string name;          // shown to the player, used as the saved file's name
     std::string url;           // download address
     std::string md5;
     std::string version;
