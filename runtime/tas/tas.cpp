@@ -1289,9 +1289,20 @@ void Tas_SetOutDir(const char* folder)
 {
     TasRunState& run = TasRun();
     const std::string given = folder ? folder : "";
-    std::error_code ec;
-    const std::filesystem::path full = std::filesystem::absolute(given, ec);
-    run.outRoot = ec ? std::filesystem::path(given) : full;
+    // On Windows the folder text is turned into a path through the code page, which throws for
+    // bytes it has no character for. Treat that like any other bad start-up option: stop with a
+    // clear message instead of letting the exception escape from main's set-up.
+    try
+    {
+        const std::filesystem::path asked(given);
+        std::error_code ec;
+        const std::filesystem::path full = std::filesystem::absolute(asked, ec);
+        run.outRoot = ec ? asked : full;
+    }
+    catch (const std::exception&)
+    {
+        FATAL("TAS: the output folder given ({}) cannot be made into a path here", given);
+    }
     run.outChosen = true;
 }
 
