@@ -171,7 +171,6 @@ struct GameBananaCatalog
     std::vector<GbMod> catalogMods;
     std::string lastError;
     std::set<uint64_t> pendingDetailIds;
-    std::set<uint64_t> failedDetailIds;   // last details fetch failed (retried while shown)
 };
 
 // One download-and-install; the worker owns a share of it. activityLine, isRunning, isFinished
@@ -191,8 +190,10 @@ struct LastOutcome
     std::string message;
     bool succeeded = false;
     bool needsDiscImage = false;
-    uint64_t repeatModId = 0;
-    uint64_t repeatFileId = 0;
+    // Own copies of what the last started install used, so it can run again unchanged.
+    bool hasRepeatCopies = false;
+    GbMod repeatModEntry;
+    GbFile repeatFileEntry;
 };
 
 struct InstalledModsState
@@ -417,11 +418,9 @@ void RunDetailsWorker(std::shared_ptr<GameBananaCatalog> catalog, std::vector<Gb
         catalog->pendingDetailIds.erase(modCopy.id);
         if (!fetched)
         {
-            catalog->failedDetailIds.insert(modCopy.id);
             LOG_WARN("mods: no details for GameBanana mod {}: {}", modCopy.id, fetchError);
             continue;
         }
-        catalog->failedDetailIds.erase(modCopy.id);
         if (GbMod* catalogEntry = CatalogModById(*catalog, modCopy.id)) *catalogEntry = std::move(modCopy);
     }
 }
@@ -635,8 +634,6 @@ void StartInstallJob(const GbMod& modEntry, const GbFile& fileEntry)
 {
     ModsTabState& tabState = TabState();
     if (tabState.runningJob) return;
-    tabState.lastOutcome.repeatModId = modEntry.id;
-    tabState.lastOutcome.repeatFileId = fileEntry.id;
     tabState.lastOutcome.needsDiscImage = false;
 
     auto job = std::make_shared<InstallJob>();
@@ -655,6 +652,9 @@ void StartInstallJob(const GbMod& modEntry, const GbFile& fileEntry)
              fileEntry.size);
     tabState.runningJob = job;
     std::thread(RunInstallWorker, job, std::move(request)).detach();
+    tabState.lastOutcome.repeatModEntry = modEntry;
+    tabState.lastOutcome.repeatFileEntry = fileEntry;
+    tabState.lastOutcome.hasRepeatCopies = true;
 }
 
 std::string OutcomeTextFrom(const InstallResult& result)
@@ -735,23 +735,14 @@ void CarryOutRemoval()
     tabState.setupChangedThisFrame = true;
 }
 
-// After the disc image was accepted: the last install again, looked up in the catalog.
+// After the disc image was accepted: the last install again, from the tab's own copies.
 void ReinstallAfterDiscImage()
 {
-    ModsTabState& tabState = TabState();
-    std::shared_ptr<GameBananaCatalog> catalog = tabState.catalog;
-    std::lock_guard<std::mutex> catalogLock(catalog->catalogMutex);
-    const GbMod* modEntry = CatalogModById(*catalog, tabState.lastOutcome.repeatModId);
-    if (modEntry)
-        for (const GbFile& fileEntry : modEntry->files)
-            if (fileEntry.id == tabState.lastOutcome.repeatFileId)
-            {
-                StartInstallJob(*modEntry, fileEntry);
-                return;
-            }
-    tabState.lastOutcome.message = "The disc image is set, but that mod's file is no longer listed. Install it again from the GameBanana view.";
-    tabState.lastOutcome.succeeded = false;
-    tabState.lastOutcome.needsDiscImage = false;
+    const LastOutcome& lastOutcome = TabState().lastOutcome;
+    if (!lastOutcome.hasRepeatCopies) return;
+    const GbMod keptModEntry = lastOutcome.repeatModEntry;
+    const GbFile keptFileEntry = lastOutcome.repeatFileEntry;
+    StartInstallJob(keptModEntry, keptFileEntry);
 }
 
 void PickDiscImage()
@@ -967,13 +958,8 @@ void DrawCodeBadge(const ModInfo& modEntry, const CodeModInfo& codeParts)
                             : buildState == CodeModBuild::Outdated ? "rebuild due"
                                                                    : "not built";
     const ImVec4 badgeColour = buildState == CodeModBuild::BuiltIn ? kPositiveColour : kWarningColour;
-    const std::string badgeLabel = std::format("{}: {}##code_badge", kindWord, stateWord);
-    ImGui::PushStyleColor(ImGuiCol_Text, badgeColour);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(badgeColour.x, badgeColour.y, badgeColour.z, 0.14f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(badgeColour.x, badgeColour.y, badgeColour.z, 0.24f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(badgeColour.x, badgeColour.y, badgeColour.z, 0.24f));
-    ImGui::SmallButton(badgeLabel.c_str());
-    ImGui::PopStyleColor(4);
+    // Plain coloured text: no frame and no navigation stop, help comes from hovering it.
+    ImGui::TextColored(badgeColour, "%s: %s", kindWord, stateWord);
     OfferHelpForLastItem(CodeBadgeHelpText(codeParts, buildState));
 }
 
@@ -1136,7 +1122,7 @@ void DrawCodeBuildGroup()
             GameDll_PathFor(*currentGame, CodeMods_ProfileIdOf(onSet.folderFingerprints));
         std::error_code existenceError;
         const bool buildExists = std::filesystem::exists(matchingBuild, existenceError);
-        if (buildExists && matchingBuild.lexically_normal() != GameDll_LoadedPath().lexically_normal())
+        if (buildExists && matchingBuild != GameDll_LoadedPath())
         {
             ImGui::TextWrapped("A build that fits your code-mod choices (%zu on) is already on this PC.", onCount);
             const char* switchLabel = onCount == 0 ? "Restart with the plain game's build" : "Restart with that build";
@@ -1350,12 +1336,6 @@ std::string DrawBrowserFilters(const GameBananaCatalog& catalog, bool& reloadWan
     return browser.categoryChoice == 0 ? std::string() : categories[browser.categoryChoice - 1];
 }
 
-bool ActivationKeyPressed()
-{
-    return ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
-           ImGui::IsKeyPressed(ImGuiKey_Space, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
-}
-
 void SelectBrowserMod(uint64_t modId)
 {
     BrowserView& browser = TabState().browser;
@@ -1384,7 +1364,7 @@ void DrawBrowserList(const GameBananaCatalog& catalog, const std::vector<size_t>
         const bool clicked = ImGui::Selectable("##entry", selected, 0, ImVec2(0.0f, rowHeight));
         const bool focusedByNavigation = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
         if (clicked || (focusedByNavigation && !selected)) SelectBrowserMod(modEntry.id);
-        if (clicked && ImGui::IsItemFocused() && ActivationKeyPressed())
+        if (clicked && ImGui::GetIO().NavVisible)
             browser.mainActionFocusFrame = ImGui::GetFrameCount();
         const ImVec2 rowEnd(ImGui::GetItemRectMax().x, rowStart.y + rowHeight);
 
@@ -1491,6 +1471,8 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
     const bool entryAwaitingDetails = catalog->pendingDetailIds.count(modEntry->id) != 0;
     if (!modEntry->details && !entryAwaitingDetails)
         RequestDetailsWhileLocked(catalog, { modEntry->id });
+    // Checked again after the request: a fetch started this frame counts as loading.
+    const bool detailsFetchUnderway = catalog->pendingDetailIds.count(modEntry->id) != 0;
     const bool wantsMainActionFocus =
         browser.mainActionFocusFrame >= 0 && ImGui::GetFrameCount() > browser.mainActionFocusFrame;
     if (wantsMainActionFocus) browser.mainActionFocusFrame = -1;
@@ -1498,10 +1480,10 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
     ImGui::Spacing();
     if (!modEntry->details)
     {
-        if (catalog->failedDetailIds.count(modEntry->id))
-            ImGui::TextDisabled("The details could not be fetched.");
-        else
+        if (detailsFetchUnderway)
             ImGui::TextDisabled("Fetching the details...");
+        else
+            ImGui::TextDisabled("The details could not be fetched.");
     }
     else
     {
@@ -1694,11 +1676,7 @@ void StepAutoInstall()
                 StartInstallJob(*modEntry, *newestFile);
                 testAids.autoInstallFinished = true;
             }
-            else
-            {
-                LOG_WARN("mods: automatic install of mod {} skipped: it has no files", modEntry->id);
-                testAids.autoInstallFinished = true;
-            }
+            // Details without any file: wait quietly and look again next frame.
         }
     }
     if (loadWanted) StartCatalogLoad();
