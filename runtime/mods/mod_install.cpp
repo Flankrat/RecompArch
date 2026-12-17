@@ -729,20 +729,15 @@ struct MirrorRoot
 
 std::vector<MirrorRoot> OrderMirrorRoots(const std::map<std::string, size_t>& mirrorRootCounts)
 {
-    std::map<std::string, size_t> merged = mirrorRootCounts;
-    for (bool mergedOne = true; mergedOne;)
+    // Single sweep over the roots as found: a trailing "files" is stripped once, and whatever a
+    // root lands on is never stripped again in this sweep.
+    std::map<std::string, size_t> merged;
+    for (const auto& [foundPath, foundCount] : mirrorRootCounts)
     {
-        mergedOne = false;
-        for (auto rootEntry = merged.begin(); rootEntry != merged.end(); ++rootEntry)
-        {
-            const std::vector<std::string> components = SplitRelativePath(rootEntry->first);
-            if (components.empty() || !EqualIgnoringCase(components.back(), "files")) continue;
-            const size_t fileCount = rootEntry->second;
-            merged.erase(rootEntry);
-            merged[JoinComponents(components, 0, components.size() - 1)] += fileCount;
-            mergedOne = true;
-            break;
-        }
+        const std::vector<std::string> components = SplitRelativePath(foundPath);
+        const bool endsInFiles = !components.empty() && EqualIgnoringCase(components.back(), "files");
+        const std::string landingPath = endsInFiles ? JoinComponents(components, 0, components.size() - 1) : foundPath;
+        merged[landingPath] += foundCount;
     }
     std::vector<MirrorRoot> remaining;
     for (const auto& [rootPath, fileCount] : merged)
