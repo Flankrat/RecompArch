@@ -281,6 +281,17 @@ static void HostLayerTests(const fs::path& root)
     CHECK(ReadHostFile(root / "shared2" / "dst.bin") == "JelLOWORLD" && !fs::exists(root / "shared2" / "f.bin"));
     CHECK(nand.Rename(0, 0, "/shared2/dst.bin", "/shared2/dst.bin") == ResultCode::Success);
     CHECK(fs::exists(root / "shared2" / "dst.bin"));
+    // a rename that changes only the letter case keeps the file and its data, also on a host
+    // that ignores case (there the new name already "exists": it is the file itself); the
+    // listing shows the new spelling. Then back to the old name for the checks below.
+    CHECK(nand.Rename(0, 0, "/shared2/dst.bin", "/shared2/Dst.BIN") == ResultCode::Success);
+    CHECK(ReadHostFile(root / "shared2" / "Dst.BIN") == "JelLOWORLD");
+    {
+        auto l = nand.ReadDirectory(0, 0, "/shared2");
+        CHECK(l && std::count(l->begin(), l->end(), "Dst.BIN") == 1 && std::count(l->begin(), l->end(), "dst.bin") == 0);
+    }
+    CHECK(nand.Rename(0, 0, "/shared2/Dst.BIN", "/shared2/dst.bin") == ResultCode::Success);
+    CHECK(ReadHostFile(root / "shared2" / "dst.bin") == "JelLOWORLD");
 
     // 3.6 the save backup hook
     {

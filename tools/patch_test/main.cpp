@@ -109,6 +109,10 @@ static bool Apply(PatchFormat f, const Bytes& patch, const Bytes& src, Bytes& ou
     bool ok2 = Patch_Apply(f, patch, src.data(), src.size(), file, err2);
     CHECK(ok2 == ok && err2 == err);
     if (ok && ok2) CHECK(Bytes(file.Data(), file.Data() + file.Size()) == out);
+    // closed, the temporary file is gone, also where it had to keep its name while open (WSL's
+    // drvfs: run with TMPDIR on /mnt/c to take that path)
+    file.Close();
+    CHECK(!fs::exists(tmp));
     return ok;
 }
 

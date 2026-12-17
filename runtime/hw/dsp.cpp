@@ -1448,8 +1448,9 @@ void DSP_Write16(uint32_t off, uint16_t v)
             s_aiBufStartTb = Timebase_Now();
             s_aiNextTb = s_aiBufStartTb + (ticks ? ticks : 1000);
             Sched_ScheduleAt(s_evtAIDma, s_aiNextTb);
-            // and the AID interrupt 200 CPU cycles from now (the CPU makes 8 cycles per timebase
-            // tick on both consoles: 25 ticks), as Dolphin (HW/DSP.cpp AUDIO_DMA_CONTROL_LEN:
+            // and the AID interrupt 25 timebase ticks from now. A tick is 12 CPU cycles on both
+            // consoles (the timebase counts at a quarter of the bus clock, the CPU runs at three
+            // times it), so that is 300 cycles; Dolphin uses 200 (HW/DSP.cpp AUDIO_DMA_CONTROL_LEN:
             // "Sky Crawlers crashes at boot if this is scheduled less than 87 cycles in the
             // future. Other Namco games crash too, see issue 9509. For now we will just push it
             // to 200 cycles"). Ours raised the first one only when the first buffer had played.

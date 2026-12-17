@@ -140,6 +140,12 @@ bool FileMap::OpenRead(const fs::path& path, std::string& error)
     return Map(false, error);
 }
 
+// (the disk or the user's quota is full, or the file would pass the largest size allowed)
+static bool IsOutOfSpace(int err)
+{
+    return err == ENOSPC || err == EDQUOT || err == EFBIG;
+}
+
 bool FileMap::Create(const fs::path& path, uint64_t size, std::string& error)
 {
     Close();
@@ -151,9 +157,28 @@ bool FileMap::Create(const fs::path& path, uint64_t size, std::string& error)
     }
     unlink(path.c_str());   // a temporary file: gone once closed
     writable_ = true;
-    if (!Resize(size))
+    bool sized = Resize(size) != nullptr;
+    if (!sized && !IsOutOfSpace(resizeError_))
     {
-        error = "not enough disk space for a temporary file of " + std::to_string(size >> 20) + " MB";
+        // Some file systems (WSL's drvfs and other 9p mounts of Windows drives) will not change
+        // the length of a file whose name is gone. Start again with a file that keeps its name
+        // while it is open; Close removes it.
+        close(fd_);
+        fd_ = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd_ < 0)
+        {
+            error = std::string("cannot create a temporary file: ") + strerror(errno);
+            return false;
+        }
+        namedPath_ = path;
+        size_ = 0;
+        sized = Resize(size) != nullptr;
+    }
+    if (!sized)
+    {
+        error = IsOutOfSpace(resizeError_)
+                    ? "not enough disk space for a temporary file of " + std::to_string(size >> 20) + " MB"
+                    : "cannot make a temporary file of " + std::to_string(size >> 20) + " MB: " + strerror(resizeError_);
         Close();
         return false;
     }
@@ -185,6 +210,9 @@ void FileMap::Close()
     if (fd_ >= 0) close(fd_);
     fd_ = -1;
     size_ = 0;
+    // (a temporary file that had to keep its name: see Create)
+    if (!namedPath_.empty()) unlink(namedPath_.c_str());
+    namedPath_.clear();
 }
 
 uint8_t* FileMap::Resize(uint64_t n)
@@ -193,11 +221,25 @@ uint8_t* FileMap::Resize(uint64_t n)
     Unmap();
     // posix_fallocate reserves the space now, so a full disk shows here and not as a crash
     // when the mapping is written
-    if (ftruncate(fd_, (off_t)n) != 0) return nullptr;
-    if (n > size_ && posix_fallocate(fd_, (off_t)size_, (off_t)(n - size_)) != 0) return nullptr;
+    resizeError_ = 0;
+    if (ftruncate(fd_, (off_t)n) != 0)
+    {
+        resizeError_ = errno;
+        return nullptr;
+    }
+    if (n > size_)
+        if (const int e = posix_fallocate(fd_, (off_t)size_, (off_t)(n - size_)); e != 0)
+        {
+            resizeError_ = e;
+            return nullptr;
+        }
     size_ = n;
     std::string error;
-    if (!Map(true, error)) return nullptr;
+    if (!Map(true, error))
+    {
+        resizeError_ = errno;
+        return nullptr;
+    }
     return n ? data_ : reinterpret_cast<uint8_t*>(this);
 }
 

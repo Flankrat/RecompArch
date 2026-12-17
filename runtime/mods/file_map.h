@@ -42,6 +42,8 @@ private:
     void* mapping_ = nullptr;   // HANDLE
 #else
     int fd_ = -1;
+    int resizeError_ = 0;            // errno of the last Resize that failed
+    std::filesystem::path namedPath_;  // a temporary file removed by Close (see Create)
 #endif
 };
 

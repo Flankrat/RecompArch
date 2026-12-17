@@ -242,11 +242,14 @@ PPC_OVERRIDE(OSInitContext)
     {
         GuestThread* t = it->second;
         s_byContext.erase(it);
-        // (only queued once: a thread can be bound under two contexts, as OSSaveContext into a
-        // second one, the coroutine rebind in OSLoadContext and an exception's binding leave
-        // its first; OSInitContext of both before the next switch would free it twice)
-        if (t != g_curThread && t != &s_mainThread && std::find(s_graveyard.begin(), s_graveyard.end(), t) == s_graveyard.end())
+        if (t != g_curThread && t != &s_mainThread)
         {
+            // A thread can sit under more than one context (OSSaveContext into a second one,
+            // the coroutine rebind in OSLoadContext and an exception's binding all keep the
+            // first). Once queued it is freed at the next switch, so every context still naming
+            // it lets go of it now: a later OSLoadContext or OSSaveContext of one of them must
+            // not reach freed memory, and an OSInitContext of one cannot queue it a second time.
+            std::erase_if(s_byContext, [t](const auto& binding) { return binding.second == t; });
             t->dead = true;
             s_graveyard.push_back(t);
         }

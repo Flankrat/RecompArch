@@ -32,6 +32,7 @@
 #include "report_send.h"
 #include "install/title_db.h"
 #include <algorithm>
+#include <clocale>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -284,6 +285,15 @@ int RecompArch_Main(int argc, char** argv)   // platform/android/jni.cpp calls i
 int main(int argc, char** argv)
 #endif
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Text conversions in UTF-8. A program starts in the plain C locale, where libarchive
+    // cannot turn a zip entry's non-ASCII name into text, so an update holding such a file
+    // failed. Only LC_CTYPE changes: numbers and messages keep the C rules. The first of
+    // these names the system knows is used.
+    const char* utf8Ctype = nullptr;
+    for (const char* name : {"C.UTF-8", "C.utf8", "en_US.UTF-8"})
+        if ((utf8Ctype = std::setlocale(LC_CTYPE, name))) break;
+#endif
     Platform_Init(argc, argv);
 
     // flags that matter before anything else
@@ -295,6 +305,9 @@ int main(int argc, char** argv)
         g_noMessageBox = true;
         g_audioMute = true;
     }
+    // RECOMP_MUTE=1 in the environment is --mute, for test runners that cannot add an argument
+    // to every launch (the game a hub starts inherits it too)
+    if (const char* muteEnv = std::getenv("RECOMP_MUTE"); muteEnv && muteEnv[0] == '1') g_audioMute = true;
     if (argc == 3 && std::strcmp(argv[1], "--precompile-shaders") == 0)
         return Renderer_PrecompileShaders(argv[2]) != 0 ? 1 : 0;
 
@@ -310,6 +323,9 @@ int main(int argc, char** argv)
         if (std::strcmp(argv[i], "--log") == 0) logPath = argv[i + 1];
     CrashReport_SetLogPath(logPath);
     Log_Open(logPath.c_str());
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
+#endif
 
     LocalGames_SetHubDir(Platform_UserDir());
 
