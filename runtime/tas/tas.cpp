@@ -12,6 +12,7 @@
 #include "../kernel/memory.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -136,10 +137,13 @@ struct TasRunState
     unsigned csvRows = 0;
 };
 
+// The run state lives on the heap and is never destroyed: the render and disc-read threads can
+// still call in while the process is ending (after main returns, or during exit()), and a
+// function-local static would already have been torn down by then (its mutexes included).
 TasRunState& TasRun()
 {
-    static TasRunState state;
-    return state;
+    static TasRunState* const state = new TasRunState;
+    return *state;
 }
 
 // Thrown while loading for a number that cannot be converted.
@@ -156,6 +160,20 @@ double TasGuestSeconds()
     return (double)ticks / (double)TB_FREQ;
 }
 
+// A path as text for log lines. Goes through UTF-8, so a folder name outside the Windows code
+// page (the exe in a Japanese-named folder, ...) is shown instead of throwing; never throws.
+std::string TasShowPath(const std::filesystem::path& p) noexcept
+{
+    try
+    {
+        return PathToUtf8(p);
+    }
+    catch (...)
+    {
+        return "(a path that cannot be shown as text)";
+    }
+}
+
 // ---------------------------------------------------------------- guest memory and addresses
 
 bool TasGuestSpanReadable(uint32_t addr, uint32_t bytes)
@@ -170,13 +188,15 @@ bool TasGuestSpanReadable(uint32_t addr, uint32_t bytes)
 // Value of a game address name in the current release; false for unknown names.
 bool TasLookupGameAddr(std::string_view name, uint32_t& value)
 {
-    static const std::map<std::string, size_t, std::less<>> byName = [] {
-        std::map<std::string, size_t, std::less<>> built;
-        for (size_t k = 0; kTasGameAddrNameOrder[k]; ++k) built.emplace(kTasGameAddrNameOrder[k], k);
+    // Telemetry rows read this from the render thread, so like the run state it is never
+    // destroyed (a late frame during process exit must not find it torn down).
+    static const std::map<std::string, size_t, std::less<>>* const byName = [] {
+        auto* built = new std::map<std::string, size_t, std::less<>>;
+        for (size_t k = 0; kTasGameAddrNameOrder[k]; ++k) built->emplace(kTasGameAddrNameOrder[k], k);
         return built;
     }();
-    const auto hit = byName.find(name);
-    if (hit == byName.end()) return false;
+    const auto hit = byName->find(name);
+    if (hit == byName->end()) return false;
     value = g_gameAddrs[hit->second];
     return true;
 }
@@ -843,8 +863,13 @@ bool TasInterpretLine(const std::string& line, int lineNo, const std::filesystem
 
 void TasReadScriptFile(const std::filesystem::path& file, int depth, TasLoadSink& sink)
 {
+    // A folder is never a script. (On Linux a folder can be opened as a stream and simply reads
+    // as nothing, so without this an include naming a folder would quietly add no commands.)
+    std::error_code kindProbe;
+    if (std::filesystem::is_directory(file, kindProbe))
+        FATAL("TAS: {} is a folder, not a script file", TasShowPath(file));
     std::ifstream in(file, std::ios::binary);
-    if (!in.is_open()) FATAL("TAS: cannot open script file {}", file.string());
+    if (!in.is_open()) FATAL("TAS: cannot open script file {}", TasShowPath(file));
     std::string text;
     int lineNo = 0;
     while (std::getline(in, text))
@@ -854,9 +879,9 @@ void TasReadScriptFile(const std::filesystem::path& file, int depth, TasLoadSink
         const size_t hash = text.find('#');
         if (hash != std::string::npos) text.erase(hash);
         if (!TasInterpretLine(text, lineNo, file, depth, sink))
-            FATAL("TAS: {} line {} is not valid script: {}", file.filename().string(), lineNo, text);
+            FATAL("TAS: {} line {} is not valid script: {}", TasShowPath(file.filename()), lineNo, text);
     }
-    if (in.bad()) FATAL("TAS: could not read all of {}", file.string());
+    if (in.bad()) FATAL("TAS: could not read all of {}", TasShowPath(file));
 }
 
 // For each `end`, the action after its matching `repeat` (0 when there is none).
@@ -908,10 +933,28 @@ bool TasEnsureFolder(const std::filesystem::path& folder)
     std::error_code probe;
     if (!fault && std::filesystem::is_directory(folder, probe)) return true;
     LOG_WARN("TAS: cannot make output folder {} ({}); this file is not written",
-             folder.string(), fault ? fault.message() : std::string("not a folder"));
+             TasShowPath(folder), fault ? fault.message() : std::string("not a folder"));
     return false;
 }
 
+// `name + ext` inside `folder`. Turning the script's NAME into a path can throw on Windows (bytes
+// the code page has no character for); that is handled like an unmakeable folder (B24a): one
+// warning, the file is skipped, nothing is thrown.
+std::optional<std::filesystem::path> TasFileIn(const std::filesystem::path& folder, const std::string& name, const char* ext)
+{
+    try
+    {
+        return folder / (name + ext);
+    }
+    catch (const std::exception&)
+    {
+        LOG_WARN("TAS: the name {}{} cannot be made into a file path here; this file is not written", name, ext);
+        return std::nullopt;
+    }
+}
+
+// Files are opened through the wide (Windows) or native path itself, never through a narrow
+// text form of it, so a folder name outside the code page needs no conversion here.
 void TasWriteBytes(const std::filesystem::path& target, const void* data, size_t bytes)
 {
     FILE* f = _wfopen(target.c_str(), L"wb");
@@ -924,8 +967,12 @@ void TasDumpGuestMemory(TasRunState& run, const std::string& name)
 {
     const std::filesystem::path folder = run.outRoot / "dumps";
     if (!TasEnsureFolder(folder)) return;
-    TasWriteBytes(folder / (name + ".mem1"), GuestPtr(0x80000000u), MEM1_SIZE);
-    TasWriteBytes(folder / (name + ".mem2"), GuestPtr(0x90000000u), MEM2_SIZE);
+    const std::optional<std::filesystem::path> low = TasFileIn(folder, name, ".mem1");
+    if (!low) return;
+    const std::optional<std::filesystem::path> high = TasFileIn(folder, name, ".mem2");
+    if (!high) return;
+    TasWriteBytes(*low, GuestPtr(0x80000000u), MEM1_SIZE);
+    TasWriteBytes(*high, GuestPtr(0x90000000u), MEM2_SIZE);
     LOG_INFO("TAS: guest memory saved as {}", name);
 }
 
@@ -943,9 +990,11 @@ void TasSnapshotCallCounts(TasRunState& run, const std::string& name)
     if (name != "-")
     {
         const std::filesystem::path folder = run.outRoot / "dumps";
-        if (TasEnsureFolder(folder))
+        std::optional<std::filesystem::path> target;
+        if (TasEnsureFolder(folder)) target = TasFileIn(folder, name, ".calls");
+        if (target)
         {
-            FILE* f = _wfopen((folder / (name + ".calls")).c_str(), L"wb");
+            FILE* f = _wfopen(target->c_str(), L"wb");
             if (f)
             {
                 std::fwrite(&interval, sizeof interval, 1, f);
@@ -1110,6 +1159,30 @@ void TasAdvance(TasRunState& run, double now, TasFeedPart (&active)[2])
     }
 }
 
+// Render thread. The renderer's BMP writer takes the path as narrow text, which is the one place
+// a path has to be turned into text; on Windows that throws when the out folder (the exe's
+// folder by default) has characters the code page lacks. That picture is then skipped with a
+// warning, like an unmakeable shots folder (B24a), and nothing escapes onto the render thread.
+void TasTakePicture(TasRunState& run, const std::string& name, void (*saveShot)(const char* path))
+{
+    const std::filesystem::path folder = run.outRoot / "shots";
+    if (!TasEnsureFolder(folder)) return;
+    const std::optional<std::filesystem::path> target = TasFileIn(folder, name, ".bmp");
+    if (!target) return;
+    std::string text;
+    try
+    {
+        text = target->string();
+    }
+    catch (const std::exception&)
+    {
+        LOG_WARN("TAS: screenshot {} skipped: its path {} cannot be passed to the picture writer as text",
+                 name, TasShowPath(*target));
+        return;
+    }
+    if (saveShot) saveShot(text.c_str());
+}
+
 void TasAppendTelemetryRow(TasRunState& run)
 {
     std::lock_guard<std::mutex> hold(run.csvLock);
@@ -1174,7 +1247,8 @@ void Tas_Load(const char* scriptPath)
         const std::filesystem::path full = std::filesystem::absolute(given, ec);
         if (ec) FATAL("TAS: cannot resolve the script path {}", given);
         if (!std::filesystem::exists(full, ec)) FATAL("TAS: script {} does not exist", given);
-        shownName = full.string();
+        if (std::filesystem::is_directory(full, ec)) FATAL("TAS: --tas {} names a folder, not a script file", given);
+        shownName = TasShowPath(full);
 
         TasLoadSink sink;
         TasReadScriptFile(full, 0, sink);
@@ -1215,9 +1289,20 @@ void Tas_SetOutDir(const char* folder)
 {
     TasRunState& run = TasRun();
     const std::string given = folder ? folder : "";
-    std::error_code ec;
-    const std::filesystem::path full = std::filesystem::absolute(given, ec);
-    run.outRoot = ec ? std::filesystem::path(given) : full;
+    // On Windows the folder text is turned into a path through the code page, which throws for
+    // bytes it has no character for. Treat that like any other bad start-up option: stop with a
+    // clear message instead of letting the exception escape from main's set-up.
+    try
+    {
+        const std::filesystem::path asked(given);
+        std::error_code ec;
+        const std::filesystem::path full = std::filesystem::absolute(asked, ec);
+        run.outRoot = ec ? asked : full;
+    }
+    catch (const std::exception&)
+    {
+        FATAL("TAS: the output folder given ({}) cannot be made into a path here", given);
+    }
     run.outChosen = true;
 }
 
@@ -1266,15 +1351,7 @@ void Tas_OnPresent(void (*saveShot)(const char* path))
         std::lock_guard<std::mutex> hold(run.shareLock);
         picture.swap(run.pendingShot);
     }
-    if (picture)
-    {
-        const std::filesystem::path folder = run.outRoot / "shots";
-        if (TasEnsureFolder(folder))
-        {
-            const std::string target = (folder / (*picture + ".bmp")).string();
-            if (saveShot) saveShot(target.c_str());
-        }
-    }
+    if (picture) TasTakePicture(run, *picture, saveShot);
     bool wanted = false;
     {
         std::lock_guard<std::mutex> hold(run.csvLock);

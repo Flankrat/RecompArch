@@ -1996,6 +1996,12 @@ static const BadScript kBad[] = {
     { "number_key_and_value", "set FOO=x", 'X' },
     { "number_dot", "tap A .", 'X' },
     { "number_range", "tap A 1e999", 'X' },
+    // addendum 3: a value too small to represent (the conversion reports a range error)
+    { "number_tiny", "tap A 1e-999", 'X' },
+    { "number_lx_tiny", "hold 1 LX=1e-50", 'X' },
+    // addendum 4: every part of a word is read before an unknown key is reported
+    { "number_after_unknown_key", "hold 1 FOO+LX=abc", 'X' },
+    { "unknown_key_good_value", "hold 1 FOO+LX=0.5", 'P' },
 };
 static std::string TrimRight(std::string s)
 {
@@ -2057,6 +2063,152 @@ static void CaseNumberInInclude()
     };
     Load("main.tas");
     Check("load_must_stop", false, "Tas_Load returned for `set LX=abc`");
+}
+
+// ---- B39: a script path that exists but is a folder is a load error, reported like a missing
+// script (the path as given), before any attempt to read it as a file
+static void CaseLoadFolder()
+{
+    fs::create_directories(s_caseDir / "dirscript");
+    WriteFile(s_caseDir / "dirscript" / "inner.tas", "log inside\n");
+    fs::path folder = s_caseDir;
+    s_onFatal = [folder](const std::string& t) {
+        Check("fatal_message", StartsWith(t, "TAS: ") && Contains(t, "dirscript") && !MentionsPath(t, folder),
+              "expected a 'TAS: ' load error showing the path as given (dirscript, without the case folder), got \"" + t + "\"");
+    };
+    Load("dirscript");
+    Check("load_must_stop", false, "Tas_Load returned for a path that is a folder");
+}
+
+// ---- B24a (addendum 2): a plain file named `shots` in the out folder
+static void CaseShotsBlocked()
+{
+    Tas_SetOutDir("o");
+    fs::path blocker = s_caseDir / "o" / "shots";
+    WriteFile(blocker, "not a folder");
+    Script("s.tas", "shot one\nlog after shot\nwait 1\nshot two\nwait 1\n");
+    Load("s.tas");
+    At(0);
+    Poll();
+    CheckLogged("later_command_runs", "TAS: after shot", true, 0, "`log` after a `shot`, before the frame");
+    size_t m = LogCount();
+    Tas_OnPresent(ShotCb);
+    Check("no_picture", s_shots.empty(),
+          "the screenshot callback was called although `shots` is a plain file: \"" + (s_shots.empty() ? std::string() : s_shots[0]) + "\"");
+    int w = FindLog("shots", m, 2);
+    Check("warning_line", w >= 0 && StartsWith(LogAt(w).text, "TAS: "),
+          "expected a warning-level 'TAS: ' line naming the shots folder; " + Recent(m));
+    Check("blocker_kept", fs::is_regular_file(blocker), "the plain file `shots` was changed");
+    // the next shot tries again: with the file out of the way the folder is made and used
+    std::error_code ec;
+    fs::rename(blocker, s_caseDir / "o" / "moved-away", ec);
+    At(1);
+    Poll();
+    Tas_OnPresent(ShotCb);
+    CheckShotPath("next_shot_retries", 0, s_caseDir / "o" / "shots", "two.bmp", "second `shot` after the blocker was moved away");
+    At(2);
+    Poll();
+}
+
+// ---- B24a (addendum 2): a plain file named `dumps` in the out folder, for `dump` and `calls`
+static void CaseDumpsBlocked()
+{
+    Tas_SetOutDir("o");
+    fs::path blocker = s_caseDir / "o" / "dumps";
+    WriteFile(blocker, "not a folder");
+    static std::vector<uint32_t> counts(PPC_CALL_COUNTS, 0);
+    s_callCounts = counts.data();
+    counts[0] = 5;
+    Script("d.tas", "dump dd1\nlog after dump\ncalls cc1\nlog after calls\nwait 1\n");
+    Load("d.tas");
+    At(0);
+    size_t m = LogCount();
+    Poll();
+    CheckLogged("after_dump_runs", "TAS: after dump", true, m, "`log` after a blocked `dump`");
+    CheckLogged("after_calls_runs", "TAS: after calls", true, m, "`log` after a blocked `calls`");
+    int dumpSaid = FindLog("dd1", m, 1), callsSaid = FindLog("cc1", m, 1);
+    Check("no_dump_line", dumpSaid < 0, "the dump-written line was logged for a skipped dump: \"" + LogAt(dumpSaid).text + "\"");
+    Check("no_calls_line", callsSaid < 0, "the calls-written line was logged for a skipped calls file: \"" + LogAt(callsSaid).text + "\"");
+    int warnings = 0;
+    for (auto& l : LogsFrom(m))
+        if (l.level == 2 && StartsWith(l.text, "TAS: ") && Contains(l.text, "dumps")) warnings++;
+    Check("warning_lines", warnings == 2,
+          "expected two warning-level 'TAS: ' lines naming the dumps folder (one for `dump`, one for `calls`), got " +
+              std::to_string(warnings) + "; " + Recent(m));
+    Check("blocker_kept", fs::is_regular_file(blocker) && FileSize(blocker) == 12, "the plain file `dumps` was changed");
+    // A written file would land in o/dumps/ (only possible if the blocker was swapped for a folder)
+    // or somewhere else under o/; either way the blocker must be the only file in the out folder.
+    std::error_code ec;
+    std::string stray;
+    for (fs::recursive_directory_iterator it(s_caseDir / "o", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path() != blocker) stray += " " + it->path().lexically_relative(s_caseDir).generic_string();
+    Check("no_files", stray.empty(), "the out folder holds more than the blocker:" + stray);
+    At(1);
+    Poll();
+}
+
+// ---- 4.1: `check` with a bare `msg` (last word) and with `msg` followed only by spaces
+static void CaseCheckBareMsg()
+{
+    W8(0x80001000, 0);
+    Script("c.tas", "check u8 80001000 == 0 msg\ncheck u8 80001000 == 0 msg   \ncheck u8 80001000 == 1 msg\nwait 1\n");
+    Load("c.tas");
+    At(0);
+    size_t m = LogCount();
+    Poll();
+    auto v = LogsFrom(m);
+    std::string l1 = v.size() > 0 ? v[0].text : "", l2 = v.size() > 1 ? v[1].text : "", l3 = v.size() > 2 ? v[2].text : "";
+    Check("three_lines", v.size() == 3, "expected exactly the three check lines in the first poll; " + Recent(m));
+    Check("bare_pass", v.size() > 0 && v[0].level == 1 && StartsWith(l1, "TAS: ") && Contains(l1, "PASS") && !l1.empty() &&
+                           l1.back() != ':' && l1.back() != ' ' && HasNumber(l1, "1"),
+          "`msg` as the last word: expected the bare PASS line for line 1 (no ':' added), got \"" + l1 + "\"");
+    Check("spaces_pass", v.size() > 1 && v[1].level == 1 && StartsWith(l2, "TAS: ") && Contains(l2, "PASS") && l2.size() >= 4 &&
+                             l2.compare(l2.size() - 4, 4, ":   ") == 0,
+          "`msg` followed by three spaces: expected a PASS line ending with ':' and those three spaces, got \"" + l2 + "\"");
+    Check("bare_fail", v.size() > 2 && v[2].level == 1 && StartsWith(l3, "TAS: FAIL") && !l3.empty() && l3.back() != ':' &&
+                           l3.back() != ' ' && HasNumber(l3, "3"),
+          "`msg` as the last word on a failing check: expected the bare 'TAS: FAIL' line for line 3, got \"" + l3 + "\"");
+    At(1);
+    Poll();
+}
+
+// ---- B38 + B4 (addendum 3): the 10,000th step of a poll moves past the last command
+static void CaseEndAtStepLimit()
+{
+    std::string s;
+    for (int i = 0; i < 9999; i++) s += "log x\n";
+    s += "log last\n";
+    Script("steps.tas", s);
+    Load("steps.tas");
+    At(0);
+    bool returned = false;
+    s_onTerminate = [&returned](int) {
+        Check("ended_in_that_poll", !returned, "the script ended in a later poll, not in the poll that ran its 10,000th (last) step");
+        CheckLogged("last_ran", "TAS: last", true, 0, "the last command");
+    };
+    Poll();
+    returned = true;
+    Poll();
+}
+
+// ---- 2.6: a pointer needs 4 readable bytes; a probe holding 0 fails even with an offset
+static void CaseCondEdges()
+{
+    W32(0x80004000, 11);
+    W32(0x817FFFFC, 0x80004000);
+    W32(0x93FFFFFC, 0x80004000);
+    s_probes[3] = 0;
+    RunCheckTable({ { "u32 [817FFFFC] == 11", true },
+                    { "u8 [817FFFFD] != 1", false },
+                    { "u8 [817FFFFE] != 1", false },
+                    { "u8 [817FFFFF] != 1", false },
+                    { "u32 [93FFFFFC] == 11", true },
+                    { "u8 [93FFFFFD] != 1", false },
+                    { "u8 [93FFFFFF] != 1", false },
+                    { "u32 p3+80004000 != 1", false },
+                    { "u32 80004000+p3 != 1", false },
+                    { "u32 p3-0 != 1", false } },
+                  "");
 }
 
 // ============================================================ registry
@@ -2130,6 +2282,13 @@ static void RegisterCases()
     Add("bad_bom", End::Fatal, 1, CaseBom);
     Add("bad_with_comment", End::Fatal, 1, CaseBadWithComment);
     Add("bad_number_in_include", End::Fatal, 1, CaseNumberInInclude);
+    // follow-up batch 1 (Dec 17)
+    Add("load_folder", End::Fatal, 1, CaseLoadFolder);
+    Add("shots_blocked", End::Terminate, 0, CaseShotsBlocked);
+    Add("dumps_blocked", End::Terminate, 0, CaseDumpsBlocked);
+    Add("check_bare_msg", End::Terminate, 0, CaseCheckBareMsg);
+    Add("end_at_step_limit", End::Terminate, 0, CaseEndAtStepLimit);
+    Add("cond_edges", End::Terminate, 0, CaseCondEdges);
 }
 
 // ============================================================ child and parent
