@@ -593,24 +593,24 @@ class FuncGen:
             return function_targets, cave_targets
         return self._memo('code branch targets', build)
 
-    def _ways_in(self):
+    def _label_addresses(self):
         """Every seen way into the function's code: the addresses that get labels (R4.2.1)."""
         def build():
-            ways = set()
+            seen_label_addresses = set()
             for position, decoded in enumerate(self.decoded):
                 address = self.start + 4 * position
                 if decoded.op in ('b', 'bc') and not decoded.lk:
-                    ways.add(self._branch_target(address, decoded))
-            ways |= self._alternative_branch_targets()
+                    seen_label_addresses.add(self._branch_target(address, decoded))
+            seen_label_addresses |= self._alternative_branch_targets()
             for targets in self.jump_tables.values():
-                ways.update(targets)
-            ways.update(site + 4 for site in self._patch_sites())
-            ways |= self._save_context_return_points()
-            ways.update(target for _, target in self._local_calls())
-            ways |= self._local_return_points()
-            ways |= self._code_branch_targets()[0]
-            return frozenset(address for address in ways if self._inside_function(address))
-        return self._memo('ways in', build)
+                seen_label_addresses.update(targets)
+            seen_label_addresses.update(site + 4 for site in self._patch_sites())
+            seen_label_addresses |= self._save_context_return_points()
+            seen_label_addresses.update(target for _, target in self._local_calls())
+            seen_label_addresses |= self._local_return_points()
+            seen_label_addresses |= self._code_branch_targets()[0]
+            return frozenset(address for address in seen_label_addresses if self._inside_function(address))
+        return self._memo('label addresses', build)
 
     # ---------------------------------------------------------------- task switches and code jumps
 
@@ -688,7 +688,7 @@ class FuncGen:
 
     def _lr_jump_targets(self):
         return self._memo('lr jump targets', lambda: frozenset(
-            self._ways_in() | self._local_return_points() | set(self._setting('hot_entries', None) or ())))
+            self._label_addresses() | self._local_return_points() | set(self._setting('hot_entries', None) or ())))
 
     def find_lr_jumps(self):
         """{blr address: kind} of the blrs that hand LR to the runtime (R7.3.4)."""
@@ -741,17 +741,17 @@ class FuncGen:
         return any(word is not None and word >> 26 == 15 and (word >> 16) & 31 == 0 and word & 0xFFFF == 0xCC00
                    for word in self.words)
 
-    def _flow_successors(self, address, decoded):
+    def _flow_edge_targets(self, address, decoded):
         """The words control can go to from one word, inside or outside the function."""
         op = decoded.op
         leaves = ((op == 'b' and not decoded.lk) or op == 'rfi'
                   or (op in ('bclr', 'bcctr') and not decoded.lk and decoded.bo & 0x14 == 0x14))
-        successors = [] if leaves else [address + 4]
+        edge_targets = [] if leaves else [address + 4]
         if op in ('b', 'bc'):
-            successors.append(self._branch_target(address, decoded))
+            edge_targets.append(self._branch_target(address, decoded))
         if op == 'bcctr' and not decoded.lk and address in self.jump_tables:
-            successors.extend(self.jump_tables[address])
-        return successors
+            edge_targets.extend(self.jump_tables[address])
+        return edge_targets
 
     def _constant_step(self, known, address, word, decoded):
         """The known register values after one word (R5.4.3 transfer)."""
@@ -810,18 +810,18 @@ class FuncGen:
                 address = self.start + 4 * position
                 after = self._constant_step(dict(states[position]), address, self.words[position] or 0,
                                             self.decoded[position])
-                for successor in self._flow_successors(address, self.decoded[position]):
-                    if not self._inside_function(successor):
+                for edge_target in self._flow_edge_targets(address, self.decoded[position]):
+                    if not self._inside_function(edge_target):
                         continue
-                    successor_position = (successor - self.start) // 4
-                    if successor_position in fixed:
+                    edge_target_position = (edge_target - self.start) // 4
+                    if edge_target_position in fixed:
                         continue
-                    current = states[successor_position]
+                    current = states[edge_target_position]
                     merged = dict(after) if current is None else {
                         register: value for register, value in current.items() if after.get(register) == value}
                     if merged != current:
-                        states[successor_position] = merged
-                        pending.append(successor_position)
+                        states[edge_target_position] = merged
+                        pending.append(edge_target_position)
             return {self.start + 4 * position: state for position, state in enumerate(states) if state}
         return self._memo('constants before', build)
 
@@ -843,9 +843,9 @@ class FuncGen:
 
     # ---------------------------------------------------------------- stack slot forwarding (R5.5)
 
-    def _forwarding_ways_in(self):
-        return self._memo('forwarding ways in', lambda: frozenset(
-            self._ways_in() | self._local_return_points() | self._save_context_return_points()
+    def _forwarding_walk_label_addresses(self):
+        return self._memo('forwarding walk label addresses', lambda: frozenset(
+            self._label_addresses() | self._local_return_points() | self._save_context_return_points()
             | {site + 4 for site in self._patch_sites()} | {address + 4 for address in self._inserted_codes()}
             | self._stack_jumps()))
 
@@ -856,8 +856,8 @@ class FuncGen:
         load = self.decoded[position]
         offset, size = load.simm, (8 if load.op == 'lfd' else 4)
         needed = set(range(offset, offset + size))
-        ways_in = self._forwarding_ways_in()
-        if load_address in ways_in:
+        walk_label_addresses = self._forwarding_walk_label_addresses()
+        if load_address in walk_label_addresses:
             return None
         participating = []
         probe, steps = load_address - 4, 0
@@ -882,7 +882,7 @@ class FuncGen:
                 if covered:
                     participating.append((probe, stored[0], decoded.op))
                     needed -= covered
-            if needed and probe in ways_in:
+            if needed and probe in walk_label_addresses:
                 return None
             probe -= 4
         if load.op == 'lfd':
@@ -925,7 +925,7 @@ class FuncGen:
                     parts.append((slot, part))
                 roles[address] = ('ld', kind, tuple(parts))
             return roles
-        return self._memo('forwards', build)
+        return self._memo('stack slot forwarding', build)
 
     # ---------------------------------------------------------------- static classifiers (section 7)
 
@@ -1209,7 +1209,7 @@ class FuncGen:
             lines, falls_through = self._word_entry(position)
             entries.append(self._entry_text(lines))
         entries.append(self._entry_text(self._tail_call_lines(self.end) if falls_through else []))
-        labels = frozenset(self._entry_index(address) for address in self._ways_in())
+        labels = frozenset(self._entry_index(address) for address in self._label_addresses())
         return Body(display_name(self.func), labels, entries)
 
     @staticmethod
@@ -1305,11 +1305,11 @@ class FuncGen:
     def _inserted_code_lines(self, code):
         """One code's words at its cave; its last word goes back to the word after its
         address (R4.12.2)."""
-        cave_labels = self._code_branch_targets()[1]
+        inserted_code_label_addresses = self._code_branch_targets()[1]
         lines = []
         for position, word in enumerate(code.words):
             word_address = code.cave + 4 * position
-            if word_address in cave_labels:
+            if word_address in inserted_code_label_addresses:
                 lines.append(f'{self._gecko_label(word_address)}: ;')
             if position == len(code.words) - 1:
                 lines += self._jump_to_function_address(word_address, code.insert_address + 4)
@@ -2734,17 +2734,9 @@ def per_release_worker(release_id_and_call_names):
     return release.bodies()
 
 
-def fnv_1a_64_hash(data):
-    """FNV-1a 64 of a byte string (the code hashes of the release tables)."""
-    value = 0xCBF29CE484222325
-    for byte in data:
-        value = ((value ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return value
-
-
 def text_sections(sections):
-    """The text sections of an image's section list."""
-    return [section for section in sections if section[0] == 'text']
+    """The text sections of an image's section list (dol.Section.kind == 'text')."""
+    return [section for section in sections if section.kind == 'text']
 
 
 def release_symbol_identifier(name):
@@ -3300,10 +3292,11 @@ class Generator:
         values('uint32_t Addrs', [f'0x{address:08X}u' for _name, _kind, address in release.addrs], '0')
         values('uint32_t Deltas', [f'0x{offsets[release.index]:08X}u' for offsets in self.deltas], '0')
         home_menu = '0, 0, 0'
-        if release.rso is not None:
-            begin, size = release.rso['text'], release.rso['size']
-            with open(release.region.out('rso_image.bin'), 'rb') as image:
-                home_menu = f'0x{begin:08X}u, 0x{begin + size:08X}u, 0x{fnv_1a_64_hash(image.read()[:size]):016X}ull'
+        home_menu_info = release.rso
+        if home_menu_info is not None:
+            begin = home_menu_info['text']
+            home_menu = (f'0x{begin:08X}u, 0x{begin + home_menu_info["size"]:08X}u, '
+                         f'0x{home_menu_info["hash"]:016X}ull')
         modules, relocatable = self._module_tables(release, host_names, mapping, arrays)
         patches = 'nullptr, 0, 0'
         if release.dol_patch:
@@ -3356,25 +3349,20 @@ class Generator:
             arrays.extend(names_table)
             begin = module.info['text']
             if isinstance(module, RelModuleUnit):
-                size = module.canon_hi - module.canon_lo
-                masked = sorted((address - module.canon_lo) // 4 for address in module.dyn)
-                with open(release.region.out('relmods', module.name, 'image.bin'), 'rb') as image:
-                    code = bytearray(image.read()[:size])
-                for index in masked:
-                    code[4 * index:4 * index + 4] = bytes(4)
+                masked_addresses = module.info.get('masked') or []
+                masked_word_indices = [
+                    ((int(address, 16) if isinstance(address, str) else address) - module.canon_lo) // 4
+                    for address in masked_addresses]
                 arrays.append(f'static const uint32_t Masked_{module.cname}[] = {{ '
-                              + ''.join(f'{index}u, ' for index in masked) + '0 };\n\n')
+                              + ''.join(f'{index}u, ' for index in masked_word_indices) + '0 };\n\n')
                 relocatable.append(
-                    f'\t{{ {c_str(module.name)}, 0x{module.info["module_id"]:X}u, {module.reloc_k}u, '
-                    f'0x{module.canon_lo:08X}u, 0x{module.canon_hi:08X}u, 0x{fnv_1a_64_hash(code):016X}ull, '
-                    f'Masked_{module.cname}, {len(masked)}u, Module_{module.cname}, {names} }},\n')
+                    f'\t{{ {c_str(module.name)}, 0x{module.info["module"]:X}u, {module.reloc_k}u, '
+                    f'0x{module.canon_lo:08X}u, 0x{module.canon_hi:08X}u, 0x{module.info["masked_hash"]:016X}ull, '
+                    f'Masked_{module.cname}, {len(masked_word_indices)}u, Module_{module.cname}, {names} }},\n')
             else:
-                size = module.info['size']
-                with open(release.region.out('modules', module.name, 'image.bin'), 'rb') as image:
-                    code = image.read()[:size]
                 taking_turns.append(
-                    f'\t{{ {c_str(module.name)}, 0x{begin:08X}u, 0x{begin + size:08X}u, '
-                    f'0x{fnv_1a_64_hash(code):016X}ull, Module_{module.cname}, {names} }},\n')
+                    f'\t{{ {c_str(module.name)}, 0x{begin:08X}u, 0x{begin + module.info["size"]:08X}u, '
+                    f'0x{module.info["hash"]:016X}ull, Module_{module.cname}, {names} }},\n')
         tables = []
         for variable, kind, rows in (('Modules', 'PPCModuleCode', taking_turns),
                                      ('RelModules', 'PPCRelModule', relocatable)):
@@ -3436,7 +3424,7 @@ class Generator:
             for entry in staged['builtin_lists']:
                 address = entry['addr']
                 address = int(address, 16) if isinstance(address, str) else address
-                chunk = bytes.fromhex(entry['bytes'])
+                chunk = bytes.fromhex(entry['gct'])
                 data += struct.pack('>II', address, len(chunk)) + chunk
         elif staged.get('builtin_gct'):
             data = bytes.fromhex(staged['builtin_gct'])
