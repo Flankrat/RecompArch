@@ -54,6 +54,19 @@ class ManifestTest(unittest.TestCase):
         self.assertIn('discord/notes', paths)
         self.assertFalse(any(p.startswith('disc/') for p in paths))
 
+    def test_collect_order_does_not_depend_on_the_listing(self):
+        # NTFS lists names already sorted, so force the opposite order: folders and files reversed
+        real_walk = os.walk
+
+        def reversed_walk(top, *args, **kwargs):
+            for dirpath, dirs, files in real_walk(top, *args, **kwargs):
+                dirs.sort(reverse=True)
+                yield dirpath, dirs, sorted(files, reverse=True)
+
+        with mock.patch.object(gen_file_manifest.os, 'walk', reversed_walk):
+            got = gen_file_manifest.collect(self.root)
+        self.assertEqual(got, self.expected())
+
     def test_big_file(self):
         self.assertGreater(len(BIG), gen_file_manifest.CHUNK)
         size, sha1 = gen_file_manifest.hash_file(os.path.join(self.root, 'files', 'big.bin'))

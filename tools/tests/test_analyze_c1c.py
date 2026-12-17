@@ -4,8 +4,8 @@ Run in the repo:  python -m unittest discover -s tools/tests -v   (whole suite, 
               or  python tools/tests/test_analyze_c1c.py          (this file alone)
 Env:   C1C_TOOLS  folder holding the analyze.py to test (default: the repo's tools/ folder)
        C1C_HUB    optional hub folder: enables the real-game totals test (spec 4.2)
-       C1C_CLEAN  set to 1 to delete the scratch folders the command-line tests create
-                  (they are made under the system temporary folder)
+       C1C_KEEP   set to 1 to keep the c1c-run-* folders the command-line tests make under the
+                  system temporary folder (by default each is removed after its test)
 Test names carry the spec ids: test_B17_*, test_E3_*, test_T9_*.  Synthetic inputs only.
 """
 import contextlib
@@ -29,7 +29,7 @@ import analyze                                  # noqa: E402
 from dol import Dol, Section                    # noqa: E402
 from rso import Image                           # noqa: E402
 
-SCRATCH = os.path.join(tempfile.gettempdir(), 'c1c-scratch')
+SCRATCH = tempfile.gettempdir()   # one c1c-run-* folder per command-line test, removed afterwards
 BASE = 0x80004000
 TBL = 0x80100000
 M32 = 0xFFFFFFFF
@@ -1705,9 +1705,8 @@ class TestShape(Base):
 # =========================================================================== command line
 class TestCommandLine(unittest.TestCase):
     def setUp(self):
-        os.makedirs(SCRATCH, exist_ok=True)
-        self.d = tempfile.mkdtemp(prefix='run-', dir=SCRATCH)
-        if os.environ.get('C1C_CLEAN') == '1':
+        self.d = tempfile.mkdtemp(prefix='c1c-run-', dir=SCRATCH)
+        if os.environ.get('C1C_KEEP') != '1':
             self.addCleanup(shutil.rmtree, self.d, True)
 
     def path(self, name):
