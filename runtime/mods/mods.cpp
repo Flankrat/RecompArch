@@ -691,7 +691,8 @@ fs::path Mods_LongPath(const fs::path& p)
     if (p.native().starts_with(extendedPrefix)) return p;
     std::error_code absoluteError;
     fs::path absolutePath = fs::absolute(p, absoluteError);
-    if (absoluteError) absolutePath = p;
+    // A failed absolute() leaves nothing usable: carry on with an empty path, which yields the bare prefix.
+    if (absoluteError) absolutePath.clear();
     const std::wstring normalisedText = absolutePath.lexically_normal().make_preferred().native();
     if (normalisedText.starts_with(L"\\\\")) return fs::path(uncPrefix + normalisedText.substr(2));
     return fs::path(extendedPrefix + normalisedText);
