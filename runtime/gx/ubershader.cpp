@@ -59,10 +59,8 @@ void Uber_FillPS(UberPSParams& u, const PSKey& k)
     memcpy(u.ksel, k.ksel, sizeof(u.ksel));
 }
 
-// ---------------------------------------------------------------------- vertex ubershader
-// (vertex input, XF memory and helpers as in the specialised vertex shader; VSConst, then UberVS)
 static const char* kUberVS = R"(
-Buffer<float> xf : register(t0);
+)" SHARED_VERTEX_HELPERS_HLSL R"(
 cbuffer VSConst : register(b0)
 {
     row_major float4x4 proj;
@@ -76,15 +74,11 @@ cbuffer VSConst : register(b0)
     float4 linePt;
     int4 linePtTex;
     float4 vertexRound;
-    uint4 u_misc;          // components, numTexGens, dualTex, numColorChans
+    uint4 u_misc;
     uint4 u_texMtx[2];
     uint4 u_postMtx[2];
-    uint4 u_chan;          // color0, color1, alpha0, alpha1
+    uint4 u_chan;
 };
-float4 xrow(uint r) { uint b = r * 4; return float4(xf[b], xf[b + 1], xf[b + 2], xf[b + 3]); }
-// Vertex rounding (Dolphin's VertexShaderGen, games its settings give VertexRounding): a vertex
-// of 2D geometry (w = 1) moved to the nearest whole pixel of the console's screen, not the
-// host's, so pieces of a 2D picture drawn side by side meet at a higher internal resolution
 float2 VertexRound(float4 p)
 {
     if (vertexRound.x == 0.0 || p.w != 1.0) return p.xy;
@@ -115,13 +109,9 @@ float3 LinePtTex(uint ex, uint i, float3 t)
     }
     return t;
 }
-float3 nrow(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
-float3 xf3(uint b) { return float3(xf[b], xf[b + 1], xf[b + 2]); }
-uint xfu(uint b) { return asuint(xf[b]); }
-bool isNaN(float x) { return (asuint(x) & 0x7FFFFFFF) > 0x7F800000; }
-uint pick4(uint4 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
-uint texMtxInfo(uint i) { return pick4(u_texMtx[i >> 2], i & 3); }
-uint postMtxInfo(uint i) { return pick4(u_postMtx[i >> 2], i & 3); }
+// texgen i's TexMtxInfo / PostMtxInfo word (two rows of four)
+uint texMtxInfo(uint texgenIndex) { return pick4(texgenIndex < 4u ? u_texMtx[0] : u_texMtx[1], texgenIndex & 3u); }
+uint postMtxInfo(uint texgenIndex) { return pick4(texgenIndex < 4u ? u_postMtx[0] : u_postMtx[1], texgenIndex & 3u); }
 struct VSIn
 {
     float3 pos : POSITION;
@@ -159,7 +149,7 @@ struct VSOut
     float3 tex6 : TEXCOORD6;
     float3 tex7 : TEXCOORD7;
 #if CLIP_DISTANCE
-    float2 clipDist : SV_ClipDistance0;   // GX's depth clipping (shadergen.h g_gxClipDistance); last
+    float2 clipDist : SV_ClipDistance0;
 #endif
 };
 float2 texIn(VSIn v, uint t)
@@ -182,7 +172,12 @@ const char* const kGxLightingHLSL = R"(
 #ifndef LIGHT_LOOP
 #define LIGHT_LOOP [unroll]
 #endif
-int4 lightColor(uint i) { uint c = xfu(0x300 + i * 16 + 3); return int4(c >> 24, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF); }
+// light i's colour word, one byte per channel (R highest)
+int4 lightColor(uint lightIndex)
+{
+    uint colorWord = xfu(0x300 + lightIndex * 16 + 3);
+    return int4(colorWord >> 24, (colorWord >> 16) & 255u, (colorWord >> 8) & 255u, colorWord & 255u);
+}
 // one light's factor, from the channel control register's attenuation and diffuse functions
 // (XF AttenuationFunc, DiffuseFunc); the caller multiplies it by the light's colour
 float lightFactor(uint reg, uint light, float3 pos, float3 n)
@@ -226,8 +221,8 @@ float4 lighting(uint c, uint a, int4 matU, int4 ambU, float4 base, float3 pos, f
     if (aMatVtx != cMatVtx) mat.w = aMatVtx ? int(round(base.w * 255.0)) : matU.w;
     lacc.w = 255;
     if (a & 2) lacc.w = (a & 0x40) ? int(round(base.w * 255.0)) : ambU.w;
-    uint cmask = ((c >> 2) & 0xF) | (((c >> 11) & 0xF) << 4);
-    uint amask = ((a >> 2) & 0xF) | (((a >> 11) & 0xF) << 4);
+    uint cmask = ((c >> 2) & 15u) | (((c >> 11) & 15u) << 4);
+    uint amask = ((a >> 2) & 15u) | (((a >> 11) & 15u) << 4);
     LIGHT_LOOP for (uint i = 0; i < 8; i++)
         if ((c & 2) && ((cmask >> i) & 1))
             lacc.rgb += int3(round(lightFactor(c, i, pos, n) * float3(lightColor(i).rgb)));
@@ -244,10 +239,11 @@ VSOut main(VSIn v)
 {
     VSOut o;
     uint comps = u_misc.x, ntex = u_misc.y, dualTex = u_misc.z, nchan = u_misc.w;
-    uint mtx[9] = { v.mtx.x & 0xFF, (v.mtx.x >> 8) & 0xFF, (v.mtx.x >> 16) & 0xFF, v.mtx.x >> 24, v.mtx.y & 0xFF, (v.mtx.y >> 8) & 0xFF, (v.mtx.y >> 16) & 0xFF, v.mtx.y >> 24, v.mtx.z & 0xFF };
-    float4 rawpos = float4(v.pos, 1.0);
-    uint pidx = mtx[0];
-    float4 pos = float4(dot(xrow(pidx), rawpos), dot(xrow(pidx + 1), rawpos), dot(xrow(pidx + 2), rawpos), 1.0);
+    uint pidx = v.mtx.x & 255u;
+    uint4 textureMatrixRowsLow = uint4((v.mtx.x >> 8) & 255u, (v.mtx.x >> 16) & 255u, v.mtx.x >> 24, v.mtx.y & 255u);
+    uint4 textureMatrixRowsHigh = uint4((v.mtx.y >> 8) & 255u, (v.mtx.y >> 16) & 255u, v.mtx.y >> 24, v.mtx.z & 255u);
+    float4 objectPosition = float4(v.pos, 1.0);
+    float4 pos = float4(dot(xrow(pidx), objectPosition), dot(xrow(pidx + 1u), objectPosition), dot(xrow(pidx + 2u), objectPosition), 1.0);
     uint nb = 0x100 + (pidx & 31) * 3;
     bool hasN = (comps & VC_NRM) != 0, hasNBT = (comps & VC_NBT) != 0;
     // (a vertex without a normal / tangent / binormal uses the last one loaded, as the
@@ -280,26 +276,29 @@ VSOut main(VSIn v)
         if (i < ntex)
         {
             uint info = texMtxInfo(i);
-            uint projection = (info >> 1) & 1, inputForm = (info >> 2) & 1, type = (info >> 4) & 7;
-            uint srcRow = (info >> 7) & 31, embossSrc = (info >> 12) & 7, embossLight = (info >> 15) & 7;
-            float4 coord = float4(0.0, 0.0, 1.0, 1.0);
-            if (srcRow == 0) coord.xyz = rawpos.xyz;
-            else if (srcRow == 1) { if (hasN) coord.xyz = v.nrm; }
-            else if (srcRow == 3) { if (hasNBT) coord.xyz = v.tan; }
-            else if (srcRow == 4) { if (hasNBT) coord.xyz = v.bin; }
-            else if (srcRow >= 5)
+            uint projectionStq = (info >> 1) & 1u, inputFormAbc1 = (info >> 2) & 1u;
+            uint type = (info >> 4) & 7u, sourceRow = (info >> 7) & 31u;
+            uint embossSrc = (info >> 12) & 7u, embossLight = (info >> 15) & 7u;
+            float4 sourceCoordinate = float4(0.0, 0.0, 1.0, 1.0);
+            if (sourceRow == 0u) sourceCoordinate.xyz = v.pos;
+            else if (sourceRow == 1u && hasN) sourceCoordinate.xyz = v.nrm;
+            else if (sourceRow == 3u && hasNBT) sourceCoordinate.xyz = v.tan;
+            else if (sourceRow == 4u && hasNBT) sourceCoordinate.xyz = v.bin;
+            else if (sourceRow >= 5u && sourceRow <= 12u)
             {
-                uint t = srcRow - 5;
-                if (t < 8 && (comps & (VC_TEX0 << t))) coord = float4(texIn(v, t), 1.0, 1.0);
+                uint sourceTexcoord = sourceRow - 5u;
+                if ((comps & (VC_TEX0 << sourceTexcoord)) != 0u) sourceCoordinate = float4(texIn(v, sourceTexcoord), 1.0, 1.0);
             }
-            if (inputForm == 0) coord.z = 1.0;
-            if (isNaN(coord.x)) coord.x = 1.0; if (isNaN(coord.y)) coord.y = 1.0; if (isNaN(coord.z)) coord.z = 1.0;
+            if (inputFormAbc1 == 0u) sourceCoordinate.z = 1.0;
+            if (isNaN(sourceCoordinate.x)) sourceCoordinate.x = 1.0;
+            if (isNaN(sourceCoordinate.y)) sourceCoordinate.y = 1.0;
+            if (isNaN(sourceCoordinate.z)) sourceCoordinate.z = 1.0;
             float3 r;
-            if (type == 0)
+            if (type == 0u)
             {
-                uint t = mtx[1 + i];
-                if (projection) r = float3(dot(xrow(t), coord), dot(xrow(t + 1), coord), dot(xrow(t + 2), coord));
-                else r = float3(dot(xrow(t), coord), dot(xrow(t + 1), coord), 1.0);
+                uint textureMatrixRow = pick4(i < 4u ? textureMatrixRowsLow : textureMatrixRowsHigh, i & 3u);
+                r = float3(dot(xrow(textureMatrixRow), sourceCoordinate), dot(xrow(textureMatrixRow + 1u), sourceCoordinate),
+                           projectionStq != 0u ? dot(xrow(textureMatrixRow + 2u), sourceCoordinate) : 1.0);
             }
             else if (type == 1)
             {
@@ -318,7 +317,7 @@ VSOut main(VSIn v)
                            dot(float4(xf[0x200 + r1], xf[0x201 + r1], xf[0x202 + r1], xf[0x203 + r1]), rp),
                            dot(float4(xf[0x200 + r2], xf[0x201 + r2], xf[0x202 + r2], xf[0x203 + r2]), rp));
             }
-            if (type == 0 && r.z == 0.0) r.xy = clamp(r.xy / 2.0, float2(-1.0, -1.0), float2(1.0, 1.0));
+            if (type == 0u && r.z == 0.0) r.xy = clamp(r.xy / 2.0, -1.0, 1.0);
             if (i == 0) o.tex0 = r; else if (i == 1) o.tex1 = r; else if (i == 2) o.tex2 = r; else if (i == 3) o.tex3 = r;
             else if (i == 4) o.tex4 = r; else if (i == 5) o.tex5 = r; else if (i == 6) o.tex6 = r; else o.tex7 = r;
         }
@@ -382,13 +381,13 @@ cbuffer PSConst : register(b0)
     int4 zero;
     float4 zSlope;
     float4 efbScale;
-    uint4 lightChan;       // per-pixel lighting (shadergen.h PSConstants)
+    uint4 lightChan;
     int4 lightMat[4];
     uint4 lightMisc;
-    int4 texMode[8];       // manual sampling only; unused here, but it holds the next members' place
-    uint4 u_misc0;         // numTevStages, numTexGens, numIndStages, indOrder
-    uint4 u_misc1;         // alphaFunc, zTexType, fogType, pixelFormat
-    uint4 u_misc2;         // dstAlphaEnable, perPixelDepth, flags (PSF_*)
+    int4 texMode[8];
+    uint4 u_misc0;
+    uint4 u_misc1;
+    uint4 u_misc2;
     uint4 u_cc[4];
     uint4 u_ac[4];
     uint4 u_ind[4];
@@ -398,33 +397,19 @@ cbuffer PSConst : register(b0)
 Texture2D tex[8] : register(t0);
 SamplerState samp[8] : register(s0);
 //@@PIXEL_LIGHTING@@
-int idot(int3 a, int3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-int idot(int4 a, int4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
-uint pick4(uint4 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
-int ipick4(int4 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
-int ipick3(int3 v, uint i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
+)" SHARED_PIXEL_HELPERS_HLSL R"(
 int4 sampleTex(uint m, int2 uv)
 {
-    // (+0.5: a coordinate on a texel's edge stays in that texel; shadergen.cpp sampleTex)
-    float2 c = (float2(uv) + 0.5) / (128.0 * float2(texDim[m].xy));
-    float4 r;
-    switch (m)
+    int4 sampledColor;
     {
-    case 0: r = tex[0].Sample(samp[0], c); break;
-    case 1: r = tex[1].Sample(samp[1], c); break;
-    case 2: r = tex[2].Sample(samp[2], c); break;
-    case 3: r = tex[3].Sample(samp[3], c); break;
-    case 4: r = tex[4].Sample(samp[4], c); break;
-    case 5: r = tex[5].Sample(samp[5], c); break;
-    case 6: r = tex[6].Sample(samp[6], c); break;
-    default: r = tex[7].Sample(samp[7], c); break;
+        sampledColor = textureSampleNormalPath(m, uv);
     }
-    return int4(round(r * 255.0));
+    return sampledColor;
 }
-// a swap table (shadergen.cpp swapStr): the four channels picked by the KSEL registers
 int4 swapped(int4 v, uint table)
 {
-    uint rg = pick4(u_ksel[(table * 2) >> 2], (table * 2) & 3), ba = pick4(u_ksel[(table * 2 + 1) >> 2], (table * 2 + 1) & 3);
+    uint rg = pick4(u_ksel[(table * 2u) >> 2], (table * 2u) & 3u);
+    uint ba = pick4(u_ksel[(table * 2u + 1u) >> 2], (table * 2u + 1u) & 3u);
     return int4(ipick4(v, rg & 3), ipick4(v, (rg >> 2) & 3), ipick4(v, ba & 3), ipick4(v, (ba >> 2) & 3));
 }
 // the constant colours a KSEL selection picks: 0-7 the fractions 8/8 .. 1/8, then the konst
@@ -564,11 +549,12 @@ PSOut main(PSIn i)
         {
             uint ordReg = pick4(u_order[(n / 2) >> 2], (n / 2) & 3);
             uint ord = (ordReg >> ((n & 1) * 12)) & 0xFFF;
-            uint texmap = ord & 7, texcoord = (ord >> 3) & 7, texEnable = (ord >> 6) & 1, chan = (ord >> 7) & 7;
-            if (texcoord >= ntex) texcoord = 0;
-            uint ind = pick4(u_ind[n >> 2], n & 3);
-            uint bt = ind & 3, fmt = (ind >> 2) & 3, bias = (ind >> 4) & 7, bs = (ind >> 7) & 3, mid = (ind >> 9) & 15;
-            uint sw = (ind >> 13) & 7, tw = (ind >> 16) & 7, fb = (ind >> 20) & 1;
+            uint texmap = ord & 7u, texcoord = (ord >> 3) & 7u, chan = (ord >> 7) & 7u;
+            bool texEnable = ((ord >> 6) & 1u) != 0u;
+            if (texcoord >= ntex) texcoord = 0u;
+            uint indirectWord = pick4(u_ind[n >> 2], n & 3u);
+            uint bt = indirectWord & 3u, fmt = (indirectWord >> 2) & 3u, bias = (indirectWord >> 4) & 7u, bs = (indirectWord >> 7) & 3u;
+            uint mid = (indirectWord >> 9) & 15u, sw = (indirectWord >> 13) & 7u, tw = (indirectWord >> 16) & 7u, fb = (indirectWord >> 20) & 1u;
             bool hasInd = bt < nind;
             int3 iind = bt == 0 ? iindtex0 : bt == 1 ? iindtex1 : bt == 2 ? iindtex2 : iindtex3;
             if (hasInd && bs != 0)
@@ -604,9 +590,9 @@ PSOut main(PSIn i)
             }
 
             uint cc = pick4(u_cc[n >> 2], n & 3), ac = pick4(u_ac[n >> 2], n & 3);
-            uint ca = (cc >> 12) & 15, cb = (cc >> 8) & 15, ccc = (cc >> 4) & 15, cd = cc & 15;
-            uint aa = (ac >> 13) & 7, ab = (ac >> 10) & 7, acc = (ac >> 7) & 7, ad = (ac >> 4) & 7;
-            uint rswap = ac & 3, tswap = (ac >> 2) & 3;
+            uint cd = cc & 15u, ccc = (cc >> 4) & 15u, cb = (cc >> 8) & 15u, ca = (cc >> 12) & 15u;
+            uint rswap = ac & 3u, tswap = (ac >> 2) & 3u;
+            uint ad = (ac >> 4) & 7u, acc = (ac >> 7) & 7u, ab = (ac >> 10) & 7u, aa = (ac >> 13) & 7u;
             // the rasterized colour the stage's order picks (channel 0 or 1, alpha bump, or
             // zero), swapped
             int4 ras = chan == 0 ? int4(round(i.col0 * 255.0)) : chan == 1 ? int4(round(i.col1 * 255.0)) :
@@ -616,9 +602,9 @@ PSOut main(PSIn i)
             else if (ntex == 0) g.textemp = int4(0, 0, 0, 0);
             else g.textemp = int4(255, 255, 255, 255);
             uint ks = pick4(u_ksel[(n / 2) >> 2], (n / 2) & 3);
-            uint kc = (n & 1) ? (ks >> 14) & 31 : (ks >> 4) & 31;
-            uint ka = (n & 1) ? (ks >> 19) & 31 : (ks >> 9) & 31;
-            g.konsttemp = int4(konstColor(kc), konstAlpha(ka));
+            uint konstColorSelector = (n & 1u) != 0u ? (ks >> 14) & 31u : (ks >> 4) & 31u;
+            uint konstAlphaSelector = (n & 1u) != 0u ? (ks >> 19) & 31u : (ks >> 9) & 31u;
+            g.konsttemp = int4(konstColor(konstColorSelector), konstAlpha(konstAlphaSelector));
 
 #if SCALAR_TEV_MASK
             // ARM Mali: each input masked by itself (shadergen.h g_gxScalarTevMask; Dolphin's
@@ -633,8 +619,8 @@ PSOut main(PSIn i)
 #endif
             int4 td = int4(colorIn(g, cd), alphaIn(g, ad));
 
-            uint cbias = (cc >> 16) & 3, cop = (cc >> 18) & 1, cclamp = (cc >> 19) & 1, cscale = (cc >> 20) & 3, cdest = (cc >> 22) & 3;
-            uint abias = (ac >> 16) & 3, aop = (ac >> 18) & 1, aclamp = (ac >> 19) & 1, ascale = (ac >> 20) & 3, adest = (ac >> 22) & 3;
+            uint cbias = (cc >> 16) & 3u, cop = (cc >> 18) & 1u, cclamp = (cc >> 19) & 1u, cscale = (cc >> 20) & 3u, cdest = (cc >> 22) & 3u;
+            uint abias = (ac >> 16) & 3u, aop = (ac >> 18) & 1u, aclamp = (ac >> 19) & 1u, ascale = (ac >> 20) & 3u, adest = (ac >> 22) & 3u;
             int3 rc;
             if (cbias != 3)
                 rc = int3(tevRegular(ta.r, tb.r, tc.r, td.r, cbias, cop, cscale), tevRegular(ta.g, tb.g, tc.g, td.g, cbias, cop, cscale),
@@ -653,9 +639,14 @@ PSOut main(PSIn i)
 
     // alpha test
     uint afn = u_misc1.x;
-    uint comp0 = afn & 7, comp1 = (afn >> 3) & 7, logic = (afn >> 6) & 3;
-    bool p0 = comp0 == 0 ? false : comp0 == 1 ? prev.a < alphaRef.x : comp0 == 2 ? prev.a == alphaRef.x : comp0 == 3 ? prev.a <= alphaRef.x :
-              comp0 == 4 ? prev.a > alphaRef.x : comp0 == 5 ? prev.a != alphaRef.x : comp0 == 6 ? prev.a >= alphaRef.x : true;
+    uint comp0 = afn & 7u, comp1 = (afn >> 3) & 7u, logic = (afn >> 6) & 3u;
+    bool p0 = comp0 == 7u;
+    if (comp0 == 1u) p0 = prev.a < alphaRef.x;
+    else if (comp0 == 2u) p0 = prev.a == alphaRef.x;
+    else if (comp0 == 3u) p0 = prev.a <= alphaRef.x;
+    else if (comp0 == 4u) p0 = prev.a > alphaRef.x;
+    else if (comp0 == 5u) p0 = prev.a != alphaRef.x;
+    else if (comp0 == 6u) p0 = prev.a >= alphaRef.x;
     bool p1 = comp1 == 0 ? false : comp1 == 1 ? prev.a < alphaRef.y : comp1 == 2 ? prev.a == alphaRef.y : comp1 == 3 ? prev.a <= alphaRef.y :
               comp1 == 4 ? prev.a > alphaRef.y : comp1 == 5 ? prev.a != alphaRef.y : comp1 == 6 ? prev.a >= alphaRef.y : true;
     bool alphaPass = logic == 0 ? (p0 && p1) : logic == 1 ? (p0 || p1) : logic == 2 ? (p0 != p1) : (p0 == p1);
@@ -686,8 +677,8 @@ PSOut main(PSIn i)
 
     // fog
     uint ftype = u_misc1.z;
-    uint fsel = ftype & 7, fproj = (ftype >> 3) & 1, frange = (ftype >> 4) & 1;
-    if (fsel >= 2)
+    uint fsel = ftype & 7u, fproj = (ftype >> 3) & 1u, frange = (ftype >> 4) & 1u;
+    if (fsel >= 2u)
     {
         float ze = fproj == 0 ? (fogF.x * 16777216.0) / float(fogI.y - (zCoord >> fogI.w)) : fogF.x * float(zCoord) / 16777216.0;
         if (frange)
