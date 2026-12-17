@@ -64,6 +64,8 @@ constexpr int kSubViewGeckoCodes = 2;
 constexpr int kSubViewCount = 3;
 
 constexpr uint64_t kKeptBuildsRefreshMilliseconds = 2000;
+// Shortest wait between a failed details fetch of a mod and the next fetch for it.
+constexpr uint64_t kDetailsRetryMilliseconds = 5000;
 constexpr size_t kSearchTextCapacity = 128;   // 127 bytes plus the terminator
 constexpr uint64_t kOneMebibyte = 1ull << 20;
 constexpr float kScreenshotHeightLimit = 260.0f;
@@ -168,6 +170,7 @@ struct GameBananaCatalog
     std::vector<GbMod> catalogMods;
     std::string lastError;
     std::set<uint64_t> pendingDetailIds;
+    std::map<uint64_t, uint64_t> detailFailureTicks;   // mod id -> Platform_TickMs() of its last failed fetch
 };
 
 // One download-and-install; the worker owns a share of it. activityLine, isRunning, isFinished
@@ -280,12 +283,14 @@ ModsTabState& TabState()
     return tabState;
 }
 
-// Shows text in the caller's help area while the item just drawn is hovered or focused. The plain
-// hover test reports false for an item drawn inside a disabled block, so a greyed-out control under
-// the mouse leaves the help area alone; the nav cursor resting on an item still counts.
+// Shows text in the caller's help area while the item just drawn is under the mouse, or holds focus
+// while the keyboard/controller cursor is on screen. Focus alone is not enough: ImGui leaves focus
+// on a control after a mouse click, and that control must not keep the help once the mouse moves
+// elsewhere. The plain hover test reports false for an item drawn inside a disabled block, so a
+// greyed-out control under the mouse leaves the help area alone.
 void OfferHelpForLastItem(const std::string& text)
 {
-    if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+    if (ImGui::IsItemHovered() || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible))
         TabState().frameHelpText = text;
 }
 
@@ -418,20 +423,33 @@ void RunDetailsWorker(std::shared_ptr<GameBananaCatalog> catalog, std::vector<Gb
         if (!fetched)
         {
             LOG_WARN("mods: no details for GameBanana mod {}: {}", modCopy.id, fetchError);
+            catalog->detailFailureTicks[modCopy.id] = Platform_TickMs();
             continue;
         }
+        catalog->detailFailureTicks.erase(modCopy.id);
         if (GbMod* catalogEntry = CatalogModById(*catalog, modCopy.id)) *catalogEntry = std::move(modCopy);
     }
 }
 
-// Caller holds catalogMutex.
+// Caller holds catalogMutex. True while the mod's last details fetch failed less than
+// kDetailsRetryMilliseconds ago: no new fetch for it starts until then.
+bool DetailsRetryWaitingWhileLocked(const GameBananaCatalog& catalog, uint64_t modId)
+{
+    const auto failure = catalog.detailFailureTicks.find(modId);
+    return failure != catalog.detailFailureTicks.end() && Platform_TickMs() - failure->second < kDetailsRetryMilliseconds;
+}
+
+// Caller holds catalogMutex. Mods with details, with a fetch underway, or still in the wait after
+// a failed fetch are skipped.
 void RequestDetailsWhileLocked(const std::shared_ptr<GameBananaCatalog>& catalog, const std::vector<uint64_t>& modIds)
 {
     std::vector<GbMod> modCopies;
     for (uint64_t modId : modIds)
     {
         const GbMod* catalogEntry = CatalogModById(*catalog, modId);
-        if (!catalogEntry || catalogEntry->details || catalog->pendingDetailIds.count(modId)) continue;
+        if (!catalogEntry || catalogEntry->details || catalog->pendingDetailIds.count(modId) ||
+            DetailsRetryWaitingWhileLocked(*catalog, modId))
+            continue;
         catalog->pendingDetailIds.insert(modId);
         modCopies.push_back(*catalogEntry);
     }
@@ -690,15 +708,8 @@ bool CollectFinishedJob()
     tabState.lastOutcome.needsDiscImage = result.needsImage;
     if (!result.ok) return false;
 
-    // Variants after the first are kept but switched off, at the end of the order.
-    for (size_t variantIndex = 1; variantIndex < result.modFolders.size(); ++variantIndex)
-    {
-        const std::string& variantFolder = result.modFolders[variantIndex];
-        std::erase_if(g_config.mods, [&variantFolder](const ModSetting& setting) {
-            return TextsEqualIgnoringCase(setting.folder, variantFolder);
-        });
-        g_config.mods.push_back(ModSetting{ variantFolder, false });
-    }
+    // Several variants: the first one loads ahead of the others, which stay installed but switched off.
+    Mods_PlaceInstalledVariants(g_config.mods, result.modFolders);
     ScanModsFolder();
     StoreScannedSettings();
     return true;
@@ -736,7 +747,11 @@ void CarryOutRemoval()
                              ? ModInstall_Remove(targets, request.recordModId, removalMessage)
                              : ModInstall_RemoveFolder(targets, request.folderName, removalMessage);
     ReplaceOutcomeMessage(removalMessage, removed);
+    // A failed removal only shows its message: the saved setup is not rewritten and the frame does
+    // not report a change. The tab's own view is still read again, since a partial removal can have
+    // taken some folders (and the install list entry) away.
     ScanModsFolder();
+    if (!removed) return;
     StoreScannedSettings();
     tabState.setupChangedThisFrame = true;
 }
@@ -764,8 +779,8 @@ void PickDiscImage()
         ReinstallAfterDiscImage();
         return;
     }
-    // Only the wording changes; the line keeps whatever success flag (and so colour) it had.
-    ReplaceOutcomeMessage(refusalReason, tabState.lastOutcome.succeeded);
+    // A refused image is a failed outcome, so the reason shows in the failure colour whatever came before.
+    ReplaceOutcomeMessage(refusalReason, false);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -913,7 +928,10 @@ void DrawFolderInformation()
     if (!TabState().installedMods.installRecords.empty())
     {
         ImGui::SameLine();
+        // Like the other buttons that start work, unavailable while a download or install runs.
+        ImGui::BeginDisabled(TabState().runningJob != nullptr);
         if (ImGui::Button("Look for updates")) StartCatalogLoad();
+        ImGui::EndDisabled();
         OfferHelpForLastItem("Asks GameBanana whether the mods you installed from it have newer files.");
     }
 }
@@ -1204,12 +1222,15 @@ void DrawKeptBuilds()
                         keptBuilds.buildCount, oneBuild ? "" : "s", oneBuild ? "s" : "",
                         GigabyteText(keptBuilds.totalBytes).c_str());
     ImGui::SameLine();
+    // Like the other buttons that start work, unavailable while a download or install runs.
+    ImGui::BeginDisabled(tabState.runningJob != nullptr);
     if (ImGui::SmallButton("Delete them"))
     {
         keptBuilds.deleteError.clear();
         GameDll_RemoveOtherBuilds(*currentGame, keptBuilds.deleteError);
         keptBuilds.refreshForced = true;
     }
+    ImGui::EndDisabled();
     OfferHelpForLastItem("Frees the disk space of those builds. Choosing their code mods again then needs a rebuild.");
     if (!keptBuilds.deleteError.empty())
     {
@@ -1346,14 +1367,21 @@ std::string DrawBrowserFilters(const GameBananaCatalog& catalog, bool& reloadWan
     OfferHelpForLastItem("Sets the order of the list.");
 
     ImGui::SameLine();
+    // Starts the same catalog load as "Look for updates", so it waits for a running job the same way.
+    ImGui::BeginDisabled(TabState().runningJob != nullptr);
     if (ImGui::Button("Reload")) reloadWanted = true;
+    ImGui::EndDisabled();
     OfferHelpForLastItem("Fetches the mod list from GameBanana again.");
     return browser.categoryChoice == 0 ? std::string() : categories[browser.categoryChoice - 1];
 }
 
+// Every change of selection drops a pending main-action focus request, so a request made for one
+// entry never moves focus into another entry's details. A keyboard/controller activation sets its
+// request after calling this, so it keeps its own.
 void SelectBrowserMod(uint64_t modId)
 {
     BrowserView& browser = TabState().browser;
+    if (browser.selectedModId != modId) browser.mainActionFocusFrame = -1;
     browser.selectedModId = modId;
     browser.screenshotIndex = 0;
     browser.downloadFileIndex = 0;
@@ -1497,8 +1525,10 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
     const bool entryAwaitingDetails = catalog->pendingDetailIds.count(modEntry->id) != 0;
     if (!modEntry->details && !entryAwaitingDetails)
         RequestDetailsWhileLocked(catalog, { modEntry->id });
-    // Checked again after the request: a fetch started this frame counts as loading.
-    const bool detailsFetchUnderway = catalog->pendingDetailIds.count(modEntry->id) != 0;
+    // Checked again after the request: a fetch started this frame counts as loading, and so does the
+    // wait before a failed fetch is tried again (the loading line stays until the next attempt).
+    const bool detailsFetchUnderway = catalog->pendingDetailIds.count(modEntry->id) != 0 ||
+                                      DetailsRetryWaitingWhileLocked(*catalog, modEntry->id);
 
     ImGui::Spacing();
     if (!modEntry->details)
@@ -1614,7 +1644,10 @@ void DrawBrowserView()
         if (catalog->catalogState == CatalogState::Failed)
         {
             ImGui::TextColored(kFailureColour, "The GameBanana list could not be loaded: %s", catalog->lastError.c_str());
+            // Like "Reload" and "Look for updates": no new catalog load while a job runs.
+            ImGui::BeginDisabled(tabState.runningJob != nullptr);
             if (ImGui::Button("Try again")) loadWanted = true;
+            ImGui::EndDisabled();
             OfferHelpForLastItem("Asks GameBanana for the mod list once more.");
         }
         else if (catalog->catalogMods.empty() && catalog->catalogState == CatalogState::Loading)

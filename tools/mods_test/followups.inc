@@ -462,6 +462,150 @@ static void TestFollowupInstaller()
         Check("FU-INS-28 B1b-54 legacy [0] section: one record, for id 950 only", recs.size() == 1 && recs.front().modId == 950,
               "records " + RecordIds(recs));
     }
+    // FOLLOWUPS line 78 (B1-fu3 item 1): the staging clean-up takes away <modsDir>/.staging only when it
+    // is a folder; a plain file of that name stays as it was, with one warning line naming it
+    {
+        const InstallTargets t = fresh("stagingfile");
+        WriteBytes(t.modsDir / ".staging", "USER FILE");
+        const size_t mark = LogMark();
+        const InstallResult r = Install("FU-INS-32", arc / "stagingfile.zip", AFmt::Zip, { { "common.bin", "S" } },
+                                        MakeSource(980, "Staging Label"), t);
+        Check("FU-INS-32 a plain file named .staging is still there with its bytes after an install",
+              fs::is_regular_file(t.modsDir / ".staging") && ReadOr(t.modsDir / ".staging") == "USER FILE",
+              Describe(r) + " mods: " + Join(ListNames(t.modsDir)));
+        // a line names .staging itself when ".staging" is not followed by a separator (the failed
+        // unpack may also warn about a path below it, .staging/<id>_<time>/..., which is not counted)
+        auto namesStagingItself = [](const std::string& line) {
+            for (size_t at = line.find(".staging"); at != std::string::npos; at = line.find(".staging", at + 1))
+            {
+                const size_t after = at + 8;
+                if (after >= line.size() || (line[after] != '/' && line[after] != '\\')) return true;
+            }
+            return false;
+        };
+        size_t stagingWarnings = 0;
+        {
+            std::lock_guard lock(g_logLock);
+            for (size_t i = mark; i < g_log.size(); i++) stagingWarnings += g_log[i].first == 2 && namesStagingItself(g_log[i].second);
+        }
+        Check("FU-INS-32 exactly one warning line names .staging itself", stagingWarnings == 1,
+              "warnings naming it: " + std::to_string(stagingWarnings) + LogSince(mark));
+        // the folder case is unchanged: an install with a usable modsDir leaves no .staging behind
+        const InstallTargets t2 = fresh("stagingdir");
+        const InstallResult r2 = Install("FU-INS-32", arc / "stagingdir.zip", AFmt::Zip, { { "common.bin", "S" } },
+                                         MakeSource(981, "Staging Dir"), t2);
+        Check("FU-INS-32 after a normal install no .staging folder is left", r2.ok && !Exists(t2.modsDir / ".staging"),
+              Describe(r2) + " mods: " + Join(ListNames(t2.modsDir)));
+        // warning lines since a mark that name .staging itself and contain a given text
+        auto stagingWarningsWith = [&](size_t since, const std::string& text) {
+            size_t count = 0;
+            std::lock_guard lock(g_logLock);
+            for (size_t i = since; i < g_log.size(); i++)
+                count += g_log[i].first == 2 && namesStagingItself(g_log[i].second) &&
+                         g_log[i].second.find(text) != std::string::npos;
+            return count;
+        };
+        Check("FU-INS-32 the warning for a plain file says it is a file, not a folder",
+              stagingWarningsWith(mark, "is a file, not a folder") == 1, LogSince(mark));
+#ifndef _WIN32
+        // B1-fu3 round 2 item 3: a symlink named .staging that leads to a folder is usable. Installs
+        // unpack through it, it stays a link, its target keeps nothing of the install, and no warning.
+        {
+            const InstallTargets tl = fresh("staginglink");
+            const fs::path target = tl.modsDir.parent_path() / "staging_target";
+            fs::create_directories(target);
+            std::error_code linkError;
+            fs::create_directory_symlink(target, tl.modsDir / ".staging", linkError);
+            const size_t linkMark = LogMark();
+            const InstallResult rl = Install("FU-INS-34", arc / "staginglink.zip", AFmt::Zip, { { "common.bin", "L" } },
+                                             MakeSource(982, "Staging Link"), tl);
+            std::error_code statusError;
+            const bool stillLink = fs::is_symlink(fs::symlink_status(tl.modsDir / ".staging", statusError));
+            const bool targetEmpty = fs::is_directory(target) && fs::is_empty(target, statusError);
+            Check("FU-INS-34 an install through a .staging link to a folder works and leaves the link and an empty target",
+                  !linkError && rl.ok && rl.modFolders.size() == 1 && fs::is_directory(tl.modsDir / rl.modFolders.front()) &&
+                      stillLink && targetEmpty,
+                  Describe(rl) + " link=" + std::to_string(stillLink) + " empty=" + std::to_string(targetEmpty) +
+                      " mods: " + Join(ListNames(tl.modsDir)));
+            Check("FU-INS-34 a .staging link to a folder gives no warning naming .staging", stagingWarningsWith(linkMark, "") == 0,
+                  LogSince(linkMark));
+        }
+        // a link to a file and a link whose target is gone: installs cannot use them; each is left
+        // as it is, with one warning that says which it is
+        {
+            const InstallTargets tf = fresh("staginglinkfile");
+            const fs::path fileTarget = tf.modsDir.parent_path() / "staging_file";
+            WriteBytes(fileTarget, "F");
+            std::error_code linkError;
+            fs::create_symlink(fileTarget, tf.modsDir / ".staging", linkError);
+            const size_t fileMark = LogMark();
+            Install("FU-INS-34", arc / "staginglinkfile.zip", AFmt::Zip, { { "common.bin", "F" } }, MakeSource(983, "Link File"), tf);
+            std::error_code statusError;
+            Check("FU-INS-34 a .staging link to a file stays, with one warning naming it a link to something that is not a folder",
+                  !linkError && fs::is_symlink(fs::symlink_status(tf.modsDir / ".staging", statusError)) &&
+                      ReadOr(fileTarget) == "F" &&
+                      stagingWarningsWith(fileMark, "a link to something that is not a folder") == 1 &&
+                      stagingWarningsWith(fileMark, "") == 1,
+                  LogSince(fileMark));
+
+            const InstallTargets tb = fresh("staginglinkbroken");
+            fs::create_symlink(tb.modsDir.parent_path() / "no_such_target", tb.modsDir / ".staging", linkError);
+            const size_t brokenMark = LogMark();
+            Install("FU-INS-34", arc / "staginglinkbroken.zip", AFmt::Zip, { { "common.bin", "B" } }, MakeSource(984, "Link Broken"), tb);
+            Check("FU-INS-34 a broken .staging link stays, with one warning naming its target missing",
+                  !linkError && fs::is_symlink(fs::symlink_status(tb.modsDir / ".staging", statusError)) &&
+                      stagingWarningsWith(brokenMark, "a link whose target is missing") == 1 &&
+                      stagingWarningsWith(brokenMark, "") == 1,
+                  LogSince(brokenMark));
+        }
+#endif
+    }
+    // FOLLOWUPS line 68 (B1-fu3 item 4): after a multi-variant install the switched-on variant is the
+    // first of that mod's variants in load order; the others follow it, switched off
+    {
+        const InstallTargets t = fresh("variants");
+        WriteBytes(t.modsDir / "Other Mod" / "common.bin", "O");
+        const InstallResult r = Install("FU-INS-33", arc / "variants.zip", AFmt::Zip,
+                                        { { "Alpha One/common.bin", "A" }, { "Beta Two/common.bin", "B" }, { "Gamma Three/common.bin", "G" } },
+                                        MakeSource(990, "Variant Label"), t);
+        // a stale setting for a later variant, ahead of everything, must not keep it there
+        std::vector<ModSetting> settings{ { r.modFolders.empty() ? std::string("Gamma Three") : r.modFolders.back(), true },
+                                          { "Other Mod", true } };
+        Mods_PlaceInstalledVariants(settings, r.modFolders);
+        const std::vector<ModInfo> list = Mods_Scan({ t.modsDir }, settings, kGameId);
+        auto position = [&](const std::string& folder) {
+            for (size_t i = 0; i < list.size(); i++)
+                if (list[i].folder == folder) return i;
+            return list.size();
+        };
+        bool shape = r.ok && r.modFolders.size() == 3;
+        size_t onCount = 0;
+        for (const ModInfo& m : list) onCount += m.enabled && m.folder != "Other Mod";
+        if (shape)
+        {
+            const size_t first = position(r.modFolders[0]);
+            shape = first < list.size() && list[first].enabled && onCount == 1 && position("Other Mod") < first;
+            for (size_t v = 1; v < r.modFolders.size(); v++)
+            {
+                const size_t at = position(r.modFolders[v]);
+                shape = shape && at < list.size() && at > first && !list[at].enabled;
+            }
+        }
+        std::string order;
+        for (const ModInfo& m : list) order += (order.empty() ? "" : ", ") + m.folder + (m.enabled ? "(on)" : "(off)");
+        Check("FU-INS-33 the switched-on variant comes first of its variants; the others follow, off", shape,
+              Describe(r) + " order: " + order);
+        // a first variant the settings already list keeps its place and its off choice
+        std::vector<ModSetting> again{ { r.ok ? r.modFolders[0] : std::string("Alpha One"), false }, { "Other Mod", true } };
+        Mods_PlaceInstalledVariants(again, r.modFolders);
+        Check("FU-INS-33 an already listed first variant keeps its place and on/off choice; the others follow it, off",
+              again.size() == 4 && !again[0].enabled && again[1].folder == "Other Mod" && !again[2].enabled && !again[3].enabled,
+              "settings " + std::to_string(again.size()) + (again.empty() ? std::string() : " first on=" + std::to_string(again[0].enabled)));
+        std::vector<ModSetting> single{ { "Other Mod", true } };
+        Mods_PlaceInstalledVariants(single, { "Only One" });
+        Check("FU-INS-33 one folder: the settings are left alone", single.size() == 1 && single[0].folder == "Other Mod",
+              "settings " + std::to_string(single.size()));
+    }
 #ifndef _WIN32
     // B1b-36 with addendum 9 item 1: when the textures folder is on another file system the move
     // falls back to a copy that leaves the source in staging, so a later group whose pack covers

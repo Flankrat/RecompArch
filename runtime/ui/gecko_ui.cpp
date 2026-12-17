@@ -135,6 +135,15 @@ std::string Join(const std::vector<std::string>& v)
     for (auto& x : v) s += (s.empty() ? "" : "\n") + x;
     return s;
 }
+
+// The last item's help is wanted while the mouse is over it, or while it holds focus and the
+// keyboard/controller cursor is showing. A clicked control keeps ImGui focus after the mouse moves
+// on, so focus alone would keep its help up; the rest of the Mods tab and the settings screens
+// follow the same rule.
+bool ItemWantsHelp(ImGuiHoveredFlags hoverFlags = ImGuiHoveredFlags_None)
+{
+    return ImGui::IsItemHovered(hoverFlags) || (ImGui::IsItemFocused() && ImGui::GetIO().NavVisible);
+}
 }   // namespace
 
 void GeckoUI_Draw(SettingsHost host, const std::string& gameId, std::string& help)
@@ -167,7 +176,7 @@ void GeckoUI_Draw(SettingsHost host, const std::string& gameId, std::string& hel
     ImGui::BeginDisabled(s_download != nullptr);
     if (ImGui::Button("Download codes")) StartDownload();
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())
+    if (ItemWantsHelp(ImGuiHoveredFlags_AllowWhenDisabled))
         help = "Get every code the Gecko code database (codes.rc24.xyz, where Dolphin gets them too) has for " + s_id +
                ". Codes you already have are kept; new ones are added turned off.";
     ImGui::SameLine();
@@ -177,7 +186,7 @@ void GeckoUI_Draw(SettingsHost host, const std::string& gameId, std::string& hel
         fs::create_directories(Dir(), ec);
         Shell_OpenFolder(Dir());
     }
-    if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
+    if (ItemWantsHelp())
         help = "Edit the code file by hand, or put a Dolphin game settings file (" + s_id + ".ini) here.";
     if (!s_message.empty())
         ImGui::TextColored(s_messageOk ? ImVec4(0.45f, 0.80f, 0.40f, 1) : ImVec4(0.90f, 0.55f, 0.30f, 1), "%s",
@@ -208,7 +217,7 @@ void GeckoUI_Draw(SettingsHost host, const std::string& gameId, std::string& hel
             if (c.HasAssembly())
                 tip += "\n\nThis code changes the game's instructions (insert or execute assembly): it only works "
                        "when the game is built with it (tools/build_generated.py --gecko, see the README).";
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused()) help = tip;
+            if (ItemWantsHelp(ImGuiHoveredFlags_AllowWhenDisabled)) help = tip;
             ImGui::TableNextColumn();
             if (values) ImGui::TextDisabled("fill in a value");
             else if (c.HasAssembly()) ImGui::TextDisabled("needs a build");

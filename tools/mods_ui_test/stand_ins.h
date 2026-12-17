@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -44,7 +45,7 @@ struct RestartRequested
 struct StandIns
 {
     // Guards the fields that worker threads of the tab touch: catalogList, filesById,
-    // detailsRequested and logLines.
+    // detailsRequested, detailsFailFor and logLines.
     std::mutex lock;
 
     // mods folder (mods/mods.h, mods/mod_install.h, mods/code_mods.h)
@@ -63,6 +64,7 @@ struct StandIns
     std::atomic<bool> releaseHeld{ false };   // lets every held worker go on
     std::atomic<int> listFetchCount{ 0 };
     std::vector<uint64_t> detailsRequested;
+    std::set<uint64_t> detailsFailFor;   // details of these mods fail even while detailsFetchWorks (under lock)
 
     // download, checksum and installer (net/http.h, platform/md5.h, mods/mod_install.h)
     std::atomic<int> downloadCount{ 0 }, installCount{ 0 };
@@ -108,7 +110,8 @@ struct StandIns
     uint64_t otherBuildBytes = 0;
     int removeOtherBuildsCount = 0;
     std::string removeOtherBuildsError;
-    uint64_t tickMs = 0;
+    int otherBuildCountAfterRemove = -1;   // >= 0: GameDll_RemoveOtherBuilds leaves this many builds
+    std::atomic<uint64_t> tickMs{ 0 };   // Platform_TickMs; read by the details worker thread too
 
     // platform, settings and the rest
     int configSaves = 0, achievementsNotes = 0, geckoDraws = 0;

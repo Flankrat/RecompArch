@@ -48,6 +48,10 @@ std::vector<ModInfo> Mods_Scan(const std::vector<std::filesystem::path>& roots, 
                                const std::string& gameId);
 // The on/off list to store back in config.ini
 std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& mods);
+// After one install made several variant folders (in the installer's order): the first variant
+// gets a place in the saved order ahead of the others (switched on, unless the settings already
+// had it), and every other variant moves to the end, switched off. Fewer than two folders: no change.
+void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::vector<std::string>& variantFolders);
 // The list the game started with
 void Mods_SetLoaded(std::vector<ModInfo> mods);
 const std::vector<ModInfo>& Mods_Loaded();

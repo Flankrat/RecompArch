@@ -82,6 +82,26 @@ std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& mods)
     return settings;
 }
 
+// Follows the rule of the real one (mods.h): with two or more variant folders, the first gets a
+// setting (on) unless one exists already, which then keeps its place and switch; every other variant
+// loses any setting it had and is listed again at the end, off. Folder names compare as they are
+// (the real one ignores case; the checks use exact names).
+void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::vector<std::string>& variantFolders)
+{
+    if (variantFolders.size() < 2) return;
+    bool firstListed = false;
+    for (const ModSetting& setting : settings) firstListed = firstListed || setting.folder == variantFolders[0];
+    if (!firstListed) settings.push_back(ModSetting{ variantFolders[0], true });
+    for (size_t index = 1; index < variantFolders.size(); ++index)
+    {
+        std::vector<ModSetting> kept;
+        for (const ModSetting& setting : settings)
+            if (setting.folder != variantFolders[index]) kept.push_back(setting);
+        kept.push_back(ModSetting{ variantFolders[index], false });
+        settings = std::move(kept);
+    }
+}
+
 const std::vector<ModInfo>& Mods_Loaded()
 {
     return g_standIns.loadedMods;
@@ -135,12 +155,12 @@ bool Gb_FetchDetails(GbMod& mod, std::string& error)
         g_standIns.detailsRequested.push_back(mod.id);
     }
     WaitWhileHeld(g_standIns.holdDetailsFetch);
-    if (!g_standIns.detailsFetchWorks)
+    std::lock_guard<std::mutex> guard(g_standIns.lock);
+    if (!g_standIns.detailsFetchWorks || g_standIns.detailsFailFor.count(mod.id))
     {
         error = "details down";
         return false;
     }
-    std::lock_guard<std::mutex> guard(g_standIns.lock);
     mod.details = true;
     mod.files = g_standIns.filesById[mod.id];
     return true;
@@ -303,6 +323,7 @@ std::vector<fs::path> GameDll_OtherBuilds(const GameInfo&, uint64_t* bytes)
 bool GameDll_RemoveOtherBuilds(const GameInfo&, std::string& error)
 {
     ++g_standIns.removeOtherBuildsCount;
+    if (g_standIns.otherBuildCountAfterRemove >= 0) g_standIns.otherBuildCount = g_standIns.otherBuildCountAfterRemove;
     error = g_standIns.removeOtherBuildsError;
     return error.empty();
 }

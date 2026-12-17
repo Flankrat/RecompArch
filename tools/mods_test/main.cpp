@@ -352,7 +352,11 @@ static std::string Pattern(size_t n, unsigned seed)
     return s;
 }
 
-// A fresh folder under the system temp folder for one group, removed afterwards (best effort)
+// Folders of TempGroups that could not be removed, each after a space (checked as C-TMP at the end)
+static std::string g_tempGroupsLeft;
+
+// A fresh folder under the system temp folder for one group, removed afterwards; one that stays is
+// reported by the C-TMP check at the end of the run
 struct TempGroup
 {
     fs::path root;
@@ -368,6 +372,18 @@ struct TempGroup
     {
         std::error_code ec;
         fs::remove_all(root, ec);
+        if (!fs::exists(root, ec)) return;
+        // Something inside could not be removed (a check left a folder read-only, or a file is
+        // still open): give every folder back its owner's rights once and try again; a folder that
+        // still stays is noted for the C-TMP check, so a run that leaves one behind fails.
+        std::error_code entryError;
+        for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+            if (it->is_directory(entryError) && !it->is_symlink(entryError))
+                fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::add, entryError);
+        fs::permissions(root, fs::perms::owner_all, fs::perm_options::add, entryError);
+        fs::remove_all(root, ec);
+        if (fs::exists(root, ec)) g_tempGroupsLeft += " " + U8(root);
     }
 };
 
@@ -2392,6 +2408,8 @@ int main(int argc, char** argv)
     RunGroup("FU-SCAN overlay", TestFollowupOverlay);
     RunGroup("FU-SCAN overlay (Linux file names)", TestFollowupOverlayLinux);
     RunGroup("FU-GB GameBanana fields", TestFollowupGameBanana);
+    Check("C-TMP every group's temporary folder is gone after the run", g_tempGroupsLeft.empty(),
+          "left behind:" + g_tempGroupsLeft);
 
     std::printf("%d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;

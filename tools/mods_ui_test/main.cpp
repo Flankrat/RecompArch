@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // recomparch_mods_ui_test: checks the Mods tab (runtime/ui/mods_ui.cpp) against its behaviour
-// specification (B1e spec with addenda 1-4): the status line and outcome of jobs, load-order
-// moves and switches, installs, updates and removal requests, the needs-disc-image flag, the
-// focus request of keyboard/controller activation, the failure lines, help texts and the test
-// aids. The real mods_ui.cpp is compiled into this file (its helpers live in an unnamed
-// namespace), with the stand-ins of stand_ins.cpp for everything it calls outside itself and the
-// real Dear ImGui without a backend: each frame is drawn in a headless context, its text read
-// through ImGui's log-to-clipboard, and its controls clicked through the test-engine item list.
+// specification (B1e spec with addenda 1-4, and the B1 follow-up batch 3 changes, checks T-*):
+// the status line and outcome of jobs, load-order moves and switches, installs, updates and
+// removal requests, the needs-disc-image flag, the focus request of keyboard/controller
+// activation, the spacing of details retries, buttons that wait for a running job, the failure
+// lines, help texts and the test aids. The real mods_ui.cpp is compiled into this file (its
+// helpers live in an unnamed namespace), with the stand-ins of stand_ins.cpp for everything it
+// calls outside itself and the real Dear ImGui without a backend: each frame is drawn in a
+// headless context, its text read through ImGui's log-to-clipboard, and its controls clicked
+// through the test-engine item list.
 // Workers of the tab run as in the program (detached threads) against stand-ins that the checks
-// can hold and release. Builds a fresh temporary folder of its own; leaves it behind (one byte).
+// can hold and release. Builds a fresh temporary folder of its own and removes it at the end.
 // Usage: recomparch_mods_ui_test   (prints PASS/FAIL per check; exit code = number of failures)
 // MODS_UI_CPP may name another copy of the file under test (mutation runs).
 #ifndef MODS_UI_CPP
@@ -157,7 +159,8 @@ void MoveMouse(ImVec2 point)
 }
 
 // Takes the mouse off the window and the keyboard/controller focus off every item (a focused item
-// gives its help as a hovered one does), so the next frame starts with no help from either.
+// gives its help while the keyboard/controller cursor shows), so the next frame starts with no help
+// from either.
 void MoveMouseAway()
 {
     MoveMouse(ImVec2(-FLT_MAX, -FLT_MAX));
@@ -304,6 +307,25 @@ void SetCatalogFiles(uint64_t modId, const std::vector<GbFile>& files)
         entry->files = files;
         entry->details = true;
     }
+}
+
+// Makes a catalog entry lose its details again, so the next look at it fetches them anew.
+void ForgetCatalogDetails(uint64_t modId)
+{
+    const std::shared_ptr<GameBananaCatalog> catalog = TabState().catalog;
+    std::lock_guard<std::mutex> guard(catalog->catalogMutex);
+    if (GbMod* entry = CatalogModById(*catalog, modId))
+    {
+        entry->files.clear();
+        entry->details = false;
+    }
+}
+
+// Draws one frame and waits until the details workers it started are done.
+void DrawFrameAndWait()
+{
+    DrawFrame();
+    WaitForCatalog();
 }
 
 ModInfo ModFolder(const std::string& folder, bool forRelease = true, size_t fileCount = 2)
@@ -482,8 +504,14 @@ int main()
     Check("[B7] B1e-66: the outcome is the message with the notes, a success, and the folder is scanned again",
           TabState().lastOutcome.message == "Installed Cool Mod\nnote one" && TabState().lastOutcome.succeeded &&
               g_standIns.scanCount == scansBefore + 1);
-    Check("[B8] B1e-66: variants after the first are kept switched off at the end of the order",
-          SettingsAre({ { "Alpha", true }, { "CoolB", false }, { "CoolA", true } }));
+    {
+        // T-VAR-1 (B1-fu3 item 4): CoolB had a setting (on) ahead of the install, CoolA none.
+        const std::vector<ModInfo>& listed = TabState().installedMods.scannedMods;
+        const bool listOrder = listed.size() == 3 && listed[0].folder == "Alpha" && listed[1].folder == "CoolA" &&
+                               listed[1].enabled && listed[2].folder == "CoolB" && !listed[2].enabled;
+        Check("[B8] T-VAR-1: the first variant is on and comes before the others, which follow it switched off",
+              SettingsAre({ { "Alpha", true }, { "CoolA", true }, { "CoolB", false } }) && listOrder);
+    }
     Check("[B9] L3: the start of a job is logged with the mod, the file and the listed size",
           LogHas("1 mods:", "Cool Mod", "1000") && LogHas("cool mod (v2).zip"));
     DrawFrame();
@@ -607,15 +635,17 @@ int main()
               Shows("removed the folder") && FindItem(pickLabel));
     g_standIns.imageRefusal = "wrong game";
     int downloadsNow = g_standIns.downloadCount;
+    const bool successBefore = TabState().lastOutcome.succeeded;   // D3's removal went well
     ClickItem(pickLabel);
-    const bool keptSuccess = TabState().lastOutcome.succeeded;
+    const bool failureAfterSuccess = !TabState().lastOutcome.succeeded;
     const bool refusedRight = TabState().lastOutcome.message == "wrong game" && TabState().lastOutcome.needsDiscImage &&
                               FindItem(pickLabel) && !TabState().runningJob && g_standIns.downloadCount == downloadsNow;
     TabState().lastOutcome.succeeded = false;
     ClickItem(pickLabel);
-    const bool keptFailure = !TabState().lastOutcome.succeeded;
+    const bool failureAfterFailure = !TabState().lastOutcome.succeeded && FindItem(pickLabel);
     Check("[D4] addendum 1 rule 2: a refused image shows the reason, keeps the control and starts nothing", refusedRight);
-    Check("[D5] addendum 4: a refused image keeps the outcome's success value, success or failure", keptSuccess && keptFailure);
+    Check("[D5] T-IMG-1: a refused image is a failed outcome (failure colour) after a success or a failure; the pick stays",
+          successBefore && failureAfterSuccess && failureAfterFailure);
     Check("[D6] B1e-68: the image is checked for the data folder and the game",
           g_standIns.checkedInstallDir == dataFolder && g_standIns.checkedImage == g_standIns.pickedImage &&
               g_standIns.checkedGameId == "GAME01");
@@ -660,12 +690,15 @@ int main()
     ClickItem("Remove", 0);
     DrawFrame();
     scansBefore = g_standIns.scanCount;
+    g_standIns.modsOnDisk = { ModFolder("Beta") };   // what the remover leaves on disk
     changes = ClickItem("Remove", 0, "mods_removal") ? 1 : 0;
-    Check("[E4] B1e-70: confirming removes that folder by name, reports a change and scans again",
+    Check("[E4] B1e-70, T-REM-2: confirming removes that folder by name, reports a change, scans again and saves the setup",
           changes == 1 && g_standIns.removeFolderCount == folderRemovals + 1 && g_standIns.removedFolder == "Alpha" &&
               !g_standIns.removalHadStatus && g_standIns.scanCount > scansBefore &&
               TabState().lastOutcome.message == "removed the folder" && TabState().lastOutcome.succeeded &&
-              !TabState().removal.isPending);
+              !TabState().removal.isPending && SettingsAre({ { "Beta", true } }));
+    g_standIns.modsOnDisk = { ModFolder("Alpha"), ModFolder("Beta") };
+    g_config.mods = { ModSetting{ "Alpha", true }, ModSetting{ "Beta", true } };
     InstalledMod texturePack;
     texturePack.modId = 9;
     texturePack.name = "Shiny Pack";
@@ -678,10 +711,19 @@ int main()
     ClickItem("Remove", CountItems("Remove") - 1);
     DrawFrame();
     const bool packNamed = Shows("Take away \"Shiny Pack\"?");
+    // A partial removal: Alpha went, the remover still reports a failure. The saved setup must not
+    // follow the folder that went (the tab's own list may).
+    g_standIns.modsOnDisk = { ModFolder("Beta") };
+    const int rescansBefore = g_standIns.scanCount;
     changes = ClickItem("Remove", 0, "mods_removal") ? 1 : 0;
-    Check("[E5] B1e-27, B1e-70: a texture pack is removed by its record's mod ID; a failed removal is still a change",
-          packListed && packNamed && changes == 1 && g_standIns.removeByIdCount == 1 && g_standIns.removedId == 9 &&
-              !TabState().lastOutcome.succeeded);
+    DrawFrame();
+    Check("[E5] B1e-27, T-REM-1: a texture pack is removed by its record's mod ID; a failed removal is no change, "
+          "leaves g_config.mods alone and shows the remover's message as a failure",
+          packListed && packNamed && changes == 0 && g_standIns.removeByIdCount == 1 && g_standIns.removedId == 9 &&
+              !TabState().lastOutcome.succeeded && TabState().lastOutcome.message == "removed the record" &&
+              Shows("removed the record") && SettingsAre({ { "Alpha", true }, { "Beta", true } }) &&
+              g_standIns.scanCount > rescansBefore);
+    g_standIns.modsOnDisk = { ModFolder("Alpha"), ModFolder("Beta") };
     g_standIns.removalWorks = true;
     g_standIns.installRecords.clear();
     ScanModsFolder();
@@ -762,18 +804,67 @@ int main()
     g_standIns.installRecords.clear();
     ScanModsFolder();
 
-    g_standIns.detailsFetchWorks = false;
+    // T-DET (B1-fu3 item 2): after a failed details fetch the mod waits 5000 ms (fake clock) before
+    // the next one, for every caller; other mods are not held up; the loading line stays meanwhile.
+    {
+        std::lock_guard<std::mutex> guard(g_standIns.lock);
+        g_standIns.detailsFailFor = { 3 };
+    }
+    const int requestsBefore = DetailsRequestedFor(3);
+    const uint64_t firstFailure = 10000;   // the worker stamps the clock as it is while it runs
+    g_standIns.tickMs = firstFailure;
     SelectBrowserMod(3);
     bool alwaysLoading = true;
-    for (int round = 0; round < 4; ++round)
+    auto loadingLineOnly = [] { return Shows("Fetching the details...") && !Shows("could not be fetched"); };
+    for (int frame = 0; frame < 60; ++frame)   // 60 frames within one second
     {
-        DrawFrame();
-        alwaysLoading = alwaysLoading && Shows("Fetching the details...") && !Shows("could not be fetched");
-        WaitForCatalog();
+        DrawFrameAndWait();
+        alwaysLoading = alwaysLoading && loadingLineOnly();
+        if (frame < 59) g_standIns.tickMs += 16;
     }
-    Check("[G2] addendum 1 rule 1: a failed details fetch is started again and the loading line stays",
-          alwaysLoading && DetailsRequestedFor(3) >= 3);
-    g_standIns.detailsFetchWorks = true;
+    Check("[G2] T-DET-1: a failed details fetch is not tried again on every frame; the loading line stays",
+          alwaysLoading && DetailsRequestedFor(3) == requestsBefore + 1);
+    // Next attempts: not before 5000 ms after the last failure, then at once.
+    bool spaced = true;
+    uint64_t lastFailure = firstFailure;
+    for (int attempt = 2; attempt <= 3; ++attempt)
+    {
+        g_standIns.tickMs = lastFailure + 4999;
+        DrawFrameAndWait();
+        spaced = spaced && loadingLineOnly() && DetailsRequestedFor(3) == requestsBefore + attempt - 1;
+        g_standIns.tickMs = lastFailure + 5000;
+        DrawFrameAndWait();
+        spaced = spaced && loadingLineOnly() && DetailsRequestedFor(3) == requestsBefore + attempt;
+        lastFailure += 5000;
+    }
+    Check("[G2b] T-DET-2: the 2nd and 3rd fetches come 5000 ms after the failure before them, not sooner", spaced);
+    // Mod 3 has just failed (at lastFailure); mod 2 has no details yet: its fetch starts on the frame
+    // that shows it.
+    const int secondBefore = DetailsRequestedFor(2);
+    SelectBrowserMod(2);
+    DrawFrameAndWait();
+    Check("[G2c] T-DET-4: a failure of one mod does not hold up the details of another",
+          DetailsRequestedFor(2) == secondBefore + 1);
+    ForgetCatalogDetails(2);   // G4 and G5 need mod 2 still to fetch
+    {
+        std::lock_guard<std::mutex> guard(g_standIns.lock);
+        g_standIns.detailsFailFor.clear();
+    }
+    SelectBrowserMod(3);
+    g_standIns.tickMs = lastFailure + 4999;
+    DrawFrameAndWait();
+    const bool waitedAfterLast = DetailsRequestedFor(3) == requestsBefore + 3 && loadingLineOnly();
+    g_standIns.tickMs = lastFailure + 5000;
+    DrawFrameAndWait();
+    DrawFrame();
+    const bool detailsShown = Shows("This mod has no files to download.") && !Shows("Fetching the details...");
+    for (int frame = 0; frame < 5; ++frame)
+    {
+        g_standIns.tickMs += 6000;
+        DrawFrameAndWait();
+    }
+    Check("[G2d] T-DET-3: once the wait is over one fetch that works shows the details, and no fetch follows",
+          waitedAfterLast && detailsShown && DetailsRequestedFor(3) == requestsBefore + 4);
 
     g_standIns.holdDetailsFetch = true;
     g_standIns.releaseHeld = false;
@@ -794,6 +885,55 @@ int main()
     for (int round = 0; round < 3; ++round) DrawFrame();
     Check("[G6] addendum 1 rule 4: then focus moves to the main action", FocusedLabel() == "Install (2 KB)");
     Check("[G7] addendum 2 rule 2: drawing the main action uses the request up", TabState().browser.mainActionFocusFrame == -1);
+
+    // T-FOCUS-1 (B1-fu3 item 6): an activation whose details are still loading, then another entry
+    // chosen before they come: the request is dropped, so focus stays out of the other entry's details.
+    GbFile thirdFile;
+    thirdFile.id = 31;
+    thirdFile.name = "third.zip";
+    thirdFile.url = "https://files.example/third";
+    thirdFile.size = 3000;
+    {
+        std::lock_guard<std::mutex> guard(g_standIns.lock);
+        g_standIns.filesById[3] = { thirdFile };
+    }
+    const std::string thirdAction = "Install (3 KB)";
+    bool focusStayed[2] = { false, false };
+    for (int way = 0; way < 2; ++way)   // 0: keyboard cursor moved onto entry 3; 1: mouse click on it
+    {
+        ForgetCatalogDetails(2);
+        ForgetCatalogDetails(3);
+        g_standIns.holdDetailsFetch = true;
+        g_standIns.releaseHeld = false;
+        MoveMouseAway();
+        ClickItem("##entry", 0);
+        PressKey(ImGuiKey_DownArrow);   // onto entry 2: selects it, its details start (held)
+        PressKey(ImGuiKey_Space);       // activation: the focus request waits for the details
+        const bool requestWaiting = TabState().browser.selectedModId == 2 && TabState().browser.mainActionFocusFrame >= 0;
+        if (way == 0)
+            PressKey(ImGuiKey_DownArrow);
+        else
+            ClickItem("##entry", 2);
+        const bool movedOn = TabState().browser.selectedModId == 3;
+        g_standIns.holdDetailsFetch = false;
+        g_standIns.releaseHeld = true;
+        WaitForCatalog();
+        g_standIns.releaseHeld = false;
+        for (int round = 0; round < 3; ++round) DrawFrame();
+        focusStayed[way] = requestWaiting && movedOn && FindItem(thirdAction) && FocusedLabel() != thirdAction &&
+                           TabState().browser.mainActionFocusFrame == -1;
+        if (!focusStayed[way]) std::printf("  (way %d: focus on \"%s\")\n", way, FocusedLabel().c_str());
+    }
+    Check("[G8] T-FOCUS-1: a waiting request is dropped when the cursor moves to another entry", focusStayed[0]);
+    Check("[G9] T-FOCUS-1: a waiting request is dropped when another entry is clicked", focusStayed[1]);
+    // T-FOCUS-2: an activation of an entry whose details are there moves focus on the next frame.
+    MoveMouseAway();
+    ClickItem("##entry", 1);
+    PressKey(ImGuiKey_UpArrow);     // onto entry 77, whose details are loaded
+    PressKey(ImGuiKey_Space);
+    for (int round = 0; round < 3; ++round) DrawFrame();
+    Check("[G10] T-FOCUS-2: activating an entry with its details loaded moves focus to its main action",
+          TabState().browser.selectedModId == 77 && FocusedLabel() == "Install (1 KB)");
 
     // ---- H: the installed view (B1e-15..35, addenda 1 rules 5 and 6, 2 rules 1 and 3)
     MoveMouseAway();
@@ -828,8 +968,22 @@ int main()
     Check("[H3] B1e-36, addendum 2 rule 1: a failed delete of kept builds is shown, wrapped to the tab",
           g_standIns.removeOtherBuildsCount == 1 && Shows("Some builds stayed: could not delete") &&
               s_frame.contentRight < 1600.0f);
-    g_standIns.otherBuildCount = 0;
+    // B1e-36: after "Delete them" the count is asked for again at once (not after the two seconds)
+    // and the new count shows on the next frame.
     g_standIns.removeOtherBuildsError.clear();
+    g_standIns.otherBuildCount = 2;
+    g_standIns.tickMs += 5000;
+    DrawFrame();
+    const bool twoShown = Shows("2 builds for other code-mod choices");
+    g_standIns.otherBuildCountAfterRemove = 1;
+    queries = g_standIns.otherBuildsQueries;
+    ClickItem("Delete them");   // the clock stands still meanwhile
+    DrawFrame();
+    Check("[H3b] B1e-36: a delete of kept builds asks for their count again at once and shows the new count",
+          twoShown && g_standIns.removeOtherBuildsCount == 2 && g_standIns.otherBuildsQueries > queries &&
+              Shows("1 build for other code-mod choices takes") && !Shows("Some builds stayed"));
+    g_standIns.otherBuildCountAfterRemove = -1;
+    g_standIns.otherBuildCount = 0;
     g_standIns.tickMs += 5000;
     DrawFrame();
 
@@ -965,6 +1119,35 @@ int main()
     g_standIns.otherBuildCount = 0;
     g_standIns.gameIsCurrent = false;
 
+    // T-HELP (B1-fu3 item 5): a clicked control keeps ImGui focus, but gives its help only while the
+    // keyboard/controller cursor shows; hover help is unchanged.
+    MoveMouseAway();
+    DrawFrame();
+    const ImVec2 emptySpot(1450.0f, 3850.0f);   // inside the host window, below everything
+    ClickItem("Open folder");
+    HoverPoint(emptySpot);
+    const bool clickedKeepsFocus = FocusedLabel() == "Open folder";
+    Check("[H23] T-HELP-1: after a mouse click elsewhere, the clicked control's focus gives no help",
+          clickedKeepsFocus && !s_frame.hasHelp);
+    PressKey(ImGuiKey_RightArrow);   // onto "Rescan", the cursor now showing
+    PressKey(ImGuiKey_LeftArrow);    // back onto "Open folder"
+    const bool cursorOnOpen = FocusedLabel() == "Open folder" && ImGui::GetIO().NavVisible;
+    const bool openHelp = s_frame.hasHelp && s_frame.help.rfind("Shows the mods folder", 0) == 0;
+    HoverItem("Rescan");
+    Check("[H24] T-HELP-2: with the cursor showing on a control its help is given; hovering another gives that one's",
+          cursorOnOpen && openHelp && s_frame.help.rfind("Reads the mods folder again", 0) == 0);
+    // Moving the mouse (no click) ends ImGui's hover-by-navigation but leaves the cursor showing, so the
+    // focused control's help must come from the focus test itself.
+    PressKey(ImGuiKey_RightArrow);
+    PressKey(ImGuiKey_LeftArrow);
+    const bool cursorBackOnOpen = FocusedLabel() == "Open folder" && ImGui::GetIO().NavVisible;
+    HoverPoint(emptySpot);
+    Check("[H25] T-HELP-2: with the cursor still showing after the mouse moved away (no click), the focused "
+          "control keeps giving its help",
+          cursorBackOnOpen && ImGui::GetIO().NavVisible && FocusedLabel() == "Open folder" && s_frame.hasHelp &&
+              s_frame.help.rfind("Shows the mods folder", 0) == 0);
+    MoveMouseAway();
+
     // ---- I: the catalog and details workers (B1e-38, B1e-39, L1, L2)
     WaitForCatalog();
     TabState().catalog = std::make_shared<GameBananaCatalog>();
@@ -1018,16 +1201,98 @@ int main()
     g_standIns.listFetchWorks = true;
     StartCatalogLoad();
     WaitForCatalog();
+    // This catalog is new since section G, so mod 3 has no failure from G2 here; the clock is moved
+    // on anyway, so the check does not depend on when G2's failures were.
+    g_standIns.tickMs += 10000;
     g_standIns.detailsFetchWorks = false;
-    {
-        const std::shared_ptr<GameBananaCatalog> catalog = TabState().catalog;
-        std::lock_guard<std::mutex> guard(catalog->catalogMutex);
-        RequestDetailsWhileLocked(catalog, { 3, 3, 999 });
-    }
-    WaitForCatalog();
+    auto requestDetails = [](const std::vector<uint64_t>& modIds) {
+        {
+            const std::shared_ptr<GameBananaCatalog> catalog = TabState().catalog;
+            std::lock_guard<std::mutex> guard(catalog->catalogMutex);
+            RequestDetailsWhileLocked(catalog, modIds);
+        }
+        WaitForCatalog();
+    };
+    requestDetails({ 3, 3, 999 });
     Check("[I5] B1e-39, L1: details are fetched once per ID, unknown IDs skipped, a failure logged with its ID",
           DetailsRequestedFor(3) == 1 && DetailsRequestedFor(999) == 0 && LogHas("2 mods:", "details down", " 3"));
+    requestDetails({ 3 });
+    const bool heldBack = DetailsRequestedFor(3) == 1;
+    g_standIns.tickMs += 5000;
+    requestDetails({ 3 });
+    Check("[I6] T-DET (every caller): a request outside the details pane also waits 5000 ms after a failure",
+          heldBack && DetailsRequestedFor(3) == 2);
     g_standIns.detailsFetchWorks = true;
+
+    // ---- K: buttons that start work while a job runs (B1-fu3 item 7 and round 2 item 4, T-JOB-1)
+    g_standIns.gameIsCurrent = true;
+    g_standIns.otherBuildCount = 2;
+    g_standIns.tickMs += 5000;
+    ScanModsFolder();   // with secondRecord: "Look for updates" is offered
+    ShowView(kViewMine);
+    MoveMouseAway();
+    g_standIns.holdInstall = true;
+    g_standIns.releaseHeld = false;
+    StartInstallJob(cool, newFile);
+    for (int round = 0; round < 5000 && !g_standIns.insideInstall; ++round) Pause();
+    DrawFrame();
+    auto disabledNow = [](const char* label) {
+        const DrawnItem* item = FindItem(label);
+        return item && item->disabled;
+    };
+    int listsNow = g_standIns.listFetchCount;
+    int deletesNow = g_standIns.removeOtherBuildsCount;
+    const bool installedDisabled = disabledNow("Look for updates") && disabledNow("Delete them");
+    ClickItem("Look for updates");
+    ClickItem("Delete them");
+    WaitForCatalog();
+    Check("[K1] T-JOB-1: during a job \"Look for updates\" and \"Delete them\" are disabled and do nothing",
+          installedDisabled && g_standIns.listFetchCount == listsNow && g_standIns.removeOtherBuildsCount == deletesNow);
+    ShowView(kViewBrowse);
+    WaitForCatalog();
+    DrawFrame();
+    const bool reloadDisabled = disabledNow("Reload");
+    ClickItem("Reload");
+    WaitForCatalog();
+    const bool reloadQuiet = g_standIns.listFetchCount == listsNow;
+    g_standIns.listFetchWorks = false;
+    StartCatalogLoad();   // a failed list, so "Try again" shows
+    WaitForCatalog();
+    listsNow = g_standIns.listFetchCount;
+    DrawFrame();
+    const bool tryAgainDisabled = disabledNow("Try again");
+    ClickItem("Try again");
+    WaitForCatalog();
+    Check("[K2] round 2 item 4: during a job \"Reload\" and \"Try again\" are disabled and do nothing",
+          reloadDisabled && reloadQuiet && tryAgainDisabled && g_standIns.listFetchCount == listsNow);
+    g_standIns.releaseHeld = true;
+    FramesUntilJobCollected();
+    g_standIns.holdInstall = false;
+    g_standIns.releaseHeld = false;
+    MoveMouseAway();
+    ClickItem("Try again");
+    WaitForCatalog();
+    const bool tryAgainWorks = g_standIns.listFetchCount == listsNow + 1;
+    g_standIns.listFetchWorks = true;
+    StartCatalogLoad();
+    WaitForCatalog();
+    DrawFrame();
+    listsNow = g_standIns.listFetchCount;
+    ClickItem("Reload");
+    WaitForCatalog();
+    const bool reloadWorks = g_standIns.listFetchCount == listsNow + 1;
+    ShowView(kViewMine);
+    MoveMouseAway();
+    listsNow = g_standIns.listFetchCount;
+    ClickItem("Look for updates");
+    WaitForCatalog();
+    ClickItem("Delete them");
+    Check("[K3] T-JOB-1: with no job running all four start their work again",
+          tryAgainWorks && reloadWorks && g_standIns.listFetchCount == listsNow + 1 &&
+              g_standIns.removeOtherBuildsCount == deletesNow + 1);
+    MoveMouseAway();
+    g_standIns.gameIsCurrent = false;
+    g_standIns.otherBuildCount = 0;
     g_standIns.installRecords.clear();
 
     // ---- J: the release's data folder (B1e-60, B1e-78, addendum 3 rule 1)

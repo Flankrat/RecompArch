@@ -15,7 +15,8 @@ std::vector<std::string> ModsUI_ActiveMods();
 std::vector<std::filesystem::path> ModsUI_CodeMods();
 
 // One frame of the tab. Returns true if the mod setup changed during it, with g_config.mods
-// written beforehand; help is set to the hovered or focused item's explanation, else nullptr.
+// written beforehand; help is set to the explanation of the item under the mouse, or of the focused
+// item while the keyboard/controller cursor shows, else nullptr.
 bool ModsUI_Draw(SettingsHost host, const char*& help);
 
 // The release the page works for (either may be empty); rescans the mods folder.
