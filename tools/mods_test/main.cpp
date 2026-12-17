@@ -1,975 +1,2396 @@
-// recomparch_mods_test: checks the mods code (runtime/mods, runtime/ios/disc.cpp) in temporary
-// folders, without the game or the network:
-//  * the disc overlay on a small synthetic disc: load order, case-insensitive paths, disabled
-//    mods, mods for another release, files the disc does not have, larger and smaller
-//    replacements (FST offsets and sizes, partial reads) and the unmodded disc; patches for
-//    disc files (onto the installed file or a replacing mod's, damaged ones left out, the
-//    patch cache);
-//  * installing archives (zip and 7z written here, RAR from data/): mod folders, files/ layouts, texture packs,
-//    variants, code mods, patches for the whole disc image (with a stand-in for the image
-//    reader; --install --image does it for real), Dolphin-only archives (refused), unsafe
-//    paths, updates, removal;
-//  * hostile input: injected or edited install records (gamebanana.json, the old .ini), device names, other formats,
-//    entry counts, plain-http downloads;
-//  * reading GameBanana's API answers;
-//  * decoding preview images (GameBanana's are untrusted): valid, truncated, corrupt and
-//    oversized PNG and JPEG files.
-// Exit code 0 when every check passes.
+// SPDX-License-Identifier: GPL-2.0-only
+// recomparch_mods_test: black-box checks of the mods subsystem (installer runtime/mods/mod_install.*,
+// scan and disc overlay runtime/mods/mods.* with ios/disc.cpp, GameBanana answers
+// runtime/mods/gamebanana.*) plus the helpers they rely on (file names, preview images, the
+// whole-image memory rule). Written from the behaviour specification only: every check is named
+// after the spec item it covers (C-FN-*, C-SCAN-*, C-OV-*, C-INS-*, C-HOST-*, C-GB-*, C-IMG-*,
+// C-IP-*, C-CLI-* and the B1b-/B1c-/B1d- item for the extra checks).
 //
-// recomparch_mods_test --install <archive|gamebanana:<mod id>> --data <game data> --mods <dir>
-//               --textures <dir> [--game <game ID>] [--image <the game's disc image>] [--memory ram|disk]
-// installs a real archive (or a mod's newest GameBanana file) with the same code as the
-// game's mod browser and prints the result.
+// Usage:
+//   recomparch_mods_test                 run every check; prints "PASS <id>" or "FAIL <id>: ..."
+//                                        per check and exits 0 when all passed, else 1
+//   recomparch_mods_test --verbose       the same, echoing every log line of the program
+//   recomparch_mods_test --help          this text
+//   recomparch_mods_test --install <archive | gamebanana:<id>> --data <game folder>
+//                        --mods <folder> --textures <folder> [--game <ID>] [--image <disc image>]
+//                        [--memory ram|disk]
+//                                        one real install, no checks: exit 0 installed, 1 not
+//                                        installed, 2 bad input (no disc files, download failed)
+//
+// Rules the checks follow: no wording checks (messages, notes and log lines are only searched for
+// the values they must carry, log lines also for their level); archives are written here with
+// libarchive's writer (ZIP deflate, 7-Zip LZMA2, UTF-8 names), the RAR archives come from data/;
+// each group works in its own temp folder with recycle = false; no network use.
+//
+// Compile check without the mods code (from the B1a-tests folder, WSL):
+//   clang++ -std=c++20 -fsyntax-only -include tree/runtime/platform/compat.h -Iscratch/iface \
+//     -Itree/runtime -Ideps/include -DRECOMP_MODS_TEST_DATA='"tree/tools/mods_test/data"' \
+//     tree/tools/mods_test/main.cpp
+// The real build is the CMake target recomparch_mods_test.
+#include "install/file_names.h"
 #include "ios/disc.h"
+#include "log.h"
 #include "mods/gamebanana.h"
 #include "mods/image_patch.h"
 #include "mods/mod_install.h"
 #include "mods/mods.h"
-#include "install/file_names.h"
 #include "net/http.h"
 #include "platform/image.h"
-
-#include <nlohmann/json.hpp>
+#include "platform/platform.h"
+#include "tas/tas.h"
+#include "version.h"
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <clocale>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <format>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <string>
-#include <clocale>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#ifndef RECOMP_MODS_TEST_DATA
+#define RECOMP_MODS_TEST_DATA "tools/mods_test/data"
+#endif
 
 namespace fs = std::filesystem;
 
-// the runtime's log and TAS hooks
-static std::vector<std::string> s_log;
-void Log_Write(int level, const std::string& s)
-{
-    s_log.push_back(s);
-    printf("  [%c] %s\n", "DIWE"[level & 3], s.c_str());
-}
+// ======================================================================================
+// Link stubs (spec 6.1): the runtime parts this program does not link
+// ======================================================================================
+
+extern const char g_version[] = "mods_test";
+
 void Tas_OnFileRead(const std::string&) {}
-extern const char g_version[] = "test";
-// the platform layer's writable directory: the exe's (as on Windows)
-static fs::path s_exeDir;
-fs::path Platform_UserDir() { return s_exeDir; }
-// config.cpp (linked for runtime/game_folder.cpp) saves through this
+
+static fs::path g_selfExe;   // this program's own file (set in main)
+
+std::filesystem::path Platform_UserDir()
+{
+    return g_selfExe.parent_path();
+}
+
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
     std::error_code ec;
-    fs::rename(from, to, ec);
+    fs::rename(fs::path(std::u8string(from.begin(), from.end())), fs::path(std::u8string(to.begin(), to.end())), ec);
     return !ec;
 }
 
-static int s_failed = 0;
-#define CHECK(cond)                                                     \
-    do                                                                  \
-    {                                                                   \
-        if (cond) printf("PASS %s\n", #cond);                           \
-        else { printf("FAIL %s (line %d)\n", #cond, __LINE__); s_failed++; } \
-    } while (0)
+// ======================================================================================
+// Log sink (spec 6.1): every (level, text) pair is kept
+// ======================================================================================
 
-static void Put32(std::vector<uint8_t>& v, size_t at, uint32_t x)
-{
-    v[at] = (uint8_t)(x >> 24); v[at + 1] = (uint8_t)(x >> 16); v[at + 2] = (uint8_t)(x >> 8); v[at + 3] = (uint8_t)x;
-}
-static uint32_t Get32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static std::mutex g_logLock;
+static std::vector<std::pair<int, std::string>> g_log;
+static bool g_echoLog = false;
 
-static void WriteFile(const fs::path& p, const std::string& data)
+void Log_Write(int level, const std::string& text)
 {
-    fs::create_directories(p.parent_path());
-    std::ofstream(p, std::ios::binary).write(data.data(), data.size());
+    std::lock_guard g(g_logLock);
+    g_log.emplace_back(level, text);
+    if (g_echoLog) std::printf("  log[%d] %s\n", level, text.c_str());
 }
 
-// FST entry of a file by name: offset, size
-static bool FstFile(const std::vector<uint8_t>& fst, const char* name, uint64_t& off, uint32_t& size)
+[[noreturn]] void Fatal(const std::string& text)
 {
-    uint32_t n = Get32(&fst[8]);
-    const char* strings = (const char*)fst.data() + n * 12;
-    for (uint32_t i = 1; i < n; i++)
+    std::printf("FATAL %s\n", text.c_str());
+    std::fflush(stdout);
+    std::exit(1);
+}
+
+// Position in the log, to look only at lines written after it
+static size_t LogMark()
+{
+    std::lock_guard g(g_logLock);
+    return g_log.size();
+}
+
+static bool Contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+// Whether some line since `mark` has the level (-1: any) and contains every part
+static bool LogHas(size_t mark, int level, const std::vector<std::string>& parts)
+{
+    std::lock_guard g(g_logLock);
+    for (size_t i = mark; i < g_log.size(); i++)
     {
-        const uint8_t* e = fst.data() + i * 12;
-        if (e[0] == 0 && !strcmp(strings + (Get32(e) & 0xFFFFFF), name))
-        {
-            off = (uint64_t)Get32(e + 4) << 2;
-            size = Get32(e + 8);
-            return true;
-        }
+        if (level >= 0 && g_log[i].first != level) continue;
+        bool all = true;
+        for (const std::string& p : parts)
+            if (!Contains(g_log[i].second, p)) { all = false; break; }
+        if (all) return true;
     }
     return false;
 }
 
-static std::string Read(uint64_t off, uint32_t len)
+// The lines since mark, for failure output: their number and levels (at most `max` of them),
+// never their text (the text comes from the code under test; fix round 1 rule)
+static std::string LogSince(size_t mark, size_t max = 12)
 {
-    std::string s(len, '\0');
-    Disc_ReadPartition(off, len, (uint8_t*)s.data());
+    std::lock_guard g(g_logLock);
+    const size_t n = g_log.size() - mark;
+    std::string s = " log lines since=" + std::to_string(n) + " levels [";
+    for (size_t i = mark, k = 0; i < g_log.size() && k < max; i++, k++) s += (k ? "," : "") + std::to_string(g_log[i].first);
+    if (n > max) s += ",...";
+    return s + "]";
+}
+
+// LogSince plus, for each of my expected parts, whether some line since mark has it
+static std::string LogFacts(size_t mark, const std::vector<std::string>& parts, size_t max = 30)
+{
+    std::string s = LogSince(mark, max);
+    for (const std::string& p : parts) s += std::string(" a line has \"") + p + "\": " + (LogHas(mark, -1, { p }) ? "yes" : "no");
     return s;
 }
 
-static bool Logged(const std::string& part)
+// ======================================================================================
+// Checks and small helpers
+// ======================================================================================
+
+static int g_passed = 0, g_failed = 0;
+
+// One check: "PASS <id>" or "FAIL <id>: <detail>" (detail: expected, seen, input)
+static bool Check(const std::string& id, bool ok, const std::string& detail = {})
 {
-    for (auto& l : s_log)
-        if (l.find(part) != std::string::npos) return true;
-    return false;
-}
-
-static void OverlayTests()
-{
-    fs::path tmp = fs::temp_directory_path() / "recomparch_mods_test";
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::path data = tmp / "DATA", mods = tmp / "mods";
-
-    // --- disc: a.bin (100), dir/b.bin (200), dir/c.one (50), d.bin (64)
-    struct F { const char* name; int dir; uint32_t off; uint32_t size; char fill; };
-    const F files[] = { { "a.bin", 0, 0x10000, 100, 'A' }, { "b.bin", 1, 0x10080, 200, 'B' },
-                        { "c.one", 1, 0x10200, 50, 'C' }, { "d.bin", 0, 0x10280, 64, 'D' } };
-    // entries: root, a.bin, dir (children 3..4), b.bin, c.one, d.bin
-    std::string names;
-    auto name = [&](const char* s) { uint32_t o = (uint32_t)names.size(); names += s; names += '\0'; return o; };
-    std::vector<uint8_t> fst(6 * 12);
-    fst[0] = 1; Put32(fst, 8, 6);
-    auto fileEntry = [&](int idx, const F& f) { Put32(fst, idx * 12, name(f.name)); Put32(fst, idx * 12 + 4, f.off >> 2); Put32(fst, idx * 12 + 8, f.size); };
-    fileEntry(1, files[0]);
-    Put32(fst, 2 * 12, 0x01000000 | name("dir")); Put32(fst, 2 * 12 + 4, 0); Put32(fst, 2 * 12 + 8, 5);
-    fileEntry(3, files[1]);
-    fileEntry(4, files[2]);
-    fileEntry(5, files[3]);
-    fst.insert(fst.end(), names.begin(), names.end());
-    std::vector<uint8_t> boot(0x440);
-    memcpy(boot.data(), "RENE8P", 6);
-    Put32(boot, 0x420, 0x8000 >> 2);   // main.dol
-    Put32(boot, 0x424, 0x9000 >> 2);   // fst.bin
-    Put32(boot, 0x428, (uint32_t)fst.size());
-    WriteFile(data / "sys" / "boot.bin", std::string(boot.begin(), boot.end()));
-    WriteFile(data / "sys" / "bi2.bin", std::string(0x2000, '\0'));
-    WriteFile(data / "sys" / "apploader.img", std::string(0x100, 'L'));
-    WriteFile(data / "sys" / "main.dol", std::string(0x200, 'M'));
-    WriteFile(data / "sys" / "fst.bin", std::string(fst.begin(), fst.end()));
-    for (auto& f : files) WriteFile(data / "files" / (f.dir ? "dir" : "") / f.name, std::string(f.size, f.fill));
-
-    // --- mods
-    // Alpha (top-level layout, mod.ini): a.bin larger, DIR/B.BIN smaller, an unknown file
-    WriteFile(mods / "Alpha" / "mod.ini", "[Mod]\nName = Alpha Skin\nAuthor = Someone\nVersion = 1.2\n");
-    WriteFile(mods / "Alpha" / "a.bin", std::string(300, 'a'));
-    WriteFile(mods / "Alpha" / "DIR" / "B.BIN", std::string(10, 'b'));
-    WriteFile(mods / "Alpha" / "notes" / "extra.dat", "x");
-    // Beta (files/ layout): a.bin (loses to Alpha), dir/c.one same size
-    WriteFile(mods / "Beta" / "files" / "a.bin", std::string(5, 'x'));
-    WriteFile(mods / "Beta" / "files" / "dir" / "c.one", std::string(50, 'c'));
-    // Gamma: disabled in the settings
-    WriteFile(mods / "Gamma" / "d.bin", std::string(64, 'g'));
-    // Delta: for the Europe release only
-    WriteFile(mods / "Delta" / "mod.ini", "[Mod]\nTitle = Delta\nReleases = RENP8P\n");
-    WriteFile(mods / "Delta" / "d.bin", std::string(64, 'e'));
-    // Wrapped: an archive extracted with an extra folder level
-    WriteFile(mods / "Wrapped" / "Inner" / "mod.ini", "Title=Wrapped Mod\n");
-    WriteFile(mods / "Wrapped" / "Inner" / "d.bin", std::string(64, 'w'));
-
-    std::vector<ModSetting> settings = { { "alpha", true }, { "Beta", true }, { "Gamma", false } };
-    std::vector<ModInfo> list = Mods_Scan({ mods }, settings, "RENE8P");
-    printf("scan:");
-    for (auto& m : list) printf(" %s(%s%s)", m.folder.c_str(), m.enabled ? "on" : "off", m.forRelease ? "" : ", other release");
-    printf("\n");
-    CHECK(list.size() == 5);
-    CHECK(list[0].folder == "Alpha" && list[1].folder == "Beta" && list[2].folder == "Gamma");
-    CHECK(list[3].folder == "Delta" && list[4].folder == "Wrapped");   // new mods: by name, enabled
-    CHECK(list[0].title == "Alpha Skin" && list[0].author == "Someone" && list[0].version == "1.2");
-    CHECK(list[1].title == "Beta" && list[1].root == mods / "Beta" / "files");
-    CHECK(!list[2].enabled && list[3].enabled && !list[3].forRelease);
-    CHECK(list[4].title == "Wrapped Mod" && list[4].root == mods / "Wrapped" / "Inner");
-    std::vector<ModSetting> saved = Mods_Settings(list);
-    CHECK(saved.size() == 5 && saved[2].folder == "Gamma" && !saved[2].enabled);
-
-    // --- overlay
-    CHECK(Disc_Open(data.string(), "", list));
-    const std::vector<uint8_t>& pf = Disc_Fst();
-    uint64_t off; uint32_t size;
-    CHECK(FstFile(pf, "a.bin", off, size) && size == 300 && off >= 0x18000 && off % 0x8000 == 0);
-    CHECK(Read(off, 300) == std::string(300, 'a'));
-    CHECK(Read(off + 123, 40) == std::string(40, 'a'));                       // partial read
-    CHECK(Read(off + 290, 20) == std::string(10, 'a') + std::string(10, '\0'));   // past the end
-    CHECK(Read(0x10000, 100) == std::string(100, '\0'));                      // old place is empty
-    CHECK(FstFile(pf, "b.bin", off, size) && off == 0x10080 && size == 10);      // smaller: stays
-    CHECK(Read(0x10080, 200) == std::string(10, 'b') + std::string(190, '\0'));
-    CHECK(FstFile(pf, "c.one", off, size) && off == 0x10200 && size == 50);
-    CHECK(Read(0x10200 + 7, 20) == std::string(20, 'c'));
-    CHECK(FstFile(pf, "d.bin", off, size) && size == 64);
-    CHECK(Read(off, 64) == std::string(64, 'w'));                              // Wrapped; Gamma off, Delta other release
-    CHECK(Read(0x9000, (uint32_t)fst.size()) == std::string(pf.begin(), pf.end()));   // FST read from the disc
-    CHECK(Read(0x8000, 4) == "MMMM");
-    std::string whole;
-    CHECK(Disc_ReadFileByPath("Dir/b.bin", whole) && whole == std::string(10, 'b'));
-    CHECK(Logged("a.bin is replaced by more than one mod; Alpha Skin wins (load order) over Beta"));
-    CHECK(Logged("Alpha Skin: 1 files are not game files (ignored): notes/extra.dat"));
-    CHECK(Logged("Delta is not for this release"));
-    CHECK(!Logged("Gamma"));
-    // the browser may replace a loaded mod while the game runs: its open files can move
+    if (ok)
     {
-        std::error_code rec;
-        fs::rename(mods / "Wrapped" / "Inner" / "d.bin", mods / "Wrapped" / "Inner" / "d.old", rec);
-        CHECK(!rec);
-        fs::rename(mods / "Wrapped" / "Inner" / "d.old", mods / "Wrapped" / "Inner" / "d.bin", rec);
-    }
-
-    // --- Beta first: it wins a.bin, which is smaller than the original and keeps its place
-    std::swap(list[0], list[1]);
-    s_log.clear();
-    CHECK(Disc_Open(data.string(), "", list));
-    CHECK(FstFile(Disc_Fst(), "a.bin", off, size) && off == 0x10000 && size == 5);
-    CHECK(Read(0x10000, 8) == std::string(5, 'x') + std::string(3, '\0'));
-    CHECK(Logged("a.bin is replaced by more than one mod; Beta wins (load order) over Alpha Skin"));
-
-    // --- no mods: the installed files and the FST as installed
-    CHECK(Disc_Open(data.string(), "", {}));
-    CHECK(Disc_Fst() == fst);
-    CHECK(Read(0x10000, 100) == std::string(100, 'A'));
-    // across b.bin, the gap after it and c.one
-    CHECK(Read(0x10080 + 50, 400) == std::string(150, 'B') + std::string(0x10200 - 0x10080 - 200, '\0') +
-                                         std::string(50, 'C') + std::string(16, '\0'));
-    CHECK(Read(0x10280, 64) == std::string(64, 'D'));
-    CHECK(Disc_ReadFileByPath("dir/b.bin", whole) && whole == std::string(200, 'B'));
-
-    // --- patches: Patcher patches dir/c.one (IPS, next to where the file goes) and a.bin
-    // (under patches/, applied to Alpha's replacement since Alpha comes first); its d.bin
-    // patch is damaged, so d.bin stays the installed one
-    {
-        Mods_SetCacheDir(tmp / "cache");
-        std::string ips = std::string("PATCH") + std::string("\0\0\0\0\2", 5) + "zz" + "EOF";
-        WriteFile(mods / "Patcher" / "dir" / "c.one.ips", ips);
-        WriteFile(mods / "Patcher" / "patches" / "a.bin.ips", ips);
-        WriteFile(mods / "Patcher" / "d.bin.ups", "UPS1 not really a patch at all");
-        std::vector<ModInfo> pl = Mods_Scan({ mods }, { { "Alpha", true }, { "Patcher", true } }, "RENE8P");
-        for (auto& m : pl) m.enabled = m.folder == "Alpha" || m.folder == "Patcher";
-        s_log.clear();
-        CHECK(Disc_Open(data.string(), "", pl));
-        CHECK(FstFile(Disc_Fst(), "c.one", off, size) && size == 50);
-        CHECK(Read(off, 4) == "zzCC");                                        // the installed file, patched
-        CHECK(FstFile(Disc_Fst(), "a.bin", off, size) && size == 300);
-        CHECK(Read(off, 4) == "zzaa");                                        // Alpha's file, patched
-        CHECK(FstFile(Disc_Fst(), "d.bin", off, size) && Read(off, 2) == "DD");
-        CHECK(Logged("Patcher") && Logged("d.bin.ups not applied"));
-        bool patcherUnknown = false;                                         // patches aren't unknown files
-        for (auto& l : s_log) patcherUnknown |= l.find("Patcher") != std::string::npos && l.find("not game files") != std::string::npos;
-        CHECK(!patcherUnknown);
-        // a second start uses the cached result; a changed patch makes a new one and the
-        // old one is removed from the cache
-        s_log.clear();
-        CHECK(Disc_Open(data.string(), "", pl));
-        CHECK(Logged("(cached)"));
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        WriteFile(mods / "Patcher" / "dir" / "c.one.ips", std::string("PATCH") + std::string("\0\0\0\0\1", 5) + "q" + "EOF");
-        CHECK(Disc_Open(data.string(), "", pl));
-        CHECK(FstFile(Disc_Fst(), "c.one", off, size) && Read(off, 2) == "qC");
-        size_t cached = 0;
-        for (auto& e : fs::directory_iterator(tmp / "cache", ec)) cached += e.is_regular_file(ec);
-        CHECK(cached == 2);                                                    // c.one and a.bin
-        fs::remove_all(mods / "Patcher", ec);
-    }
-
-    // --- no mods folder at all
-    CHECK(Mods_Scan({ tmp / "missing" }, settings, "RENE8P").empty());
-
-    fs::remove_all(tmp, ec);   // best effort: the disc layer keeps its files open
-}
-
-// --- archives for the install tests, written with libarchive
-struct Entry { std::string path, data; };
-// an archive to write, by its wide path on Windows and its UTF-8 path elsewhere
-static int OpenWrite(archive* a, const fs::path& file)
-{
-#ifdef _WIN32
-    return archive_write_open_filename_w(a, file.c_str());
-#else
-    return archive_write_open_filename(a, file.c_str());
-#endif
-}
-
-static bool WriteArchive(const fs::path& file, bool sevenZip, const std::vector<Entry>& entries)
-{
-    archive* a = archive_write_new();
-    if (sevenZip)
-    {
-        archive_write_set_format_7zip(a);
-        archive_write_set_format_option(a, "7zip", "compression", "lzma2");
+        g_passed++;
+        std::printf("PASS %s\n", id.c_str());
     }
     else
     {
-        archive_write_set_format_zip(a);
-        archive_write_set_format_option(a, "zip", "compression", "deflate");
+        g_failed++;
+        std::printf("FAIL %s: %s\n", id.c_str(), detail.c_str());
     }
-    if (OpenWrite(a, file) != ARCHIVE_OK) { archive_write_free(a); return false; }
-    for (auto& e : entries)
+    std::fflush(stdout);
+    return ok;
+}
+
+// Text shown in failure lines: quoted, control bytes escaped
+static std::string Q(const std::string& s)
+{
+    std::string o = "\"";
+    for (unsigned char c : s)
     {
-        archive_entry* en = archive_entry_new();
-        archive_entry_set_pathname_utf8(en, e.path.c_str());
-        archive_entry_set_filetype(en, AE_IFREG);
-        archive_entry_set_perm(en, 0644);
-        archive_entry_set_size(en, (la_int64_t)e.data.size());
-        archive_write_header(a, en);
-        archive_write_data(a, e.data.data(), e.data.size());
-        archive_entry_free(en);
+        if (c == '\n') o += "\\n";
+        else if (c == '\r') o += "\\r";
+        else if (c == '\t') o += "\\t";
+        else if (c < 0x20 || c == 0x7F)
+        {
+            char b[8];
+            std::snprintf(b, sizeof(b), "\\x%02X", c);
+            o += b;
+        }
+        else o += (char)c;
     }
-    archive_write_close(a);
+    return o + "\"";
+}
+
+static std::string Join(const std::vector<std::string>& v)
+{
+    std::string s = "[";
+    for (size_t i = 0; i < v.size(); i++) s += (i ? ", " : "") + Q(v[i]);
+    return s + "]";
+}
+
+static fs::path P(const std::string& utf8)
+{
+    return fs::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+static std::string U8(const fs::path& p)
+{
+    const std::u8string u = p.generic_u8string();
+    return std::string(u.begin(), u.end());
+}
+
+static std::string Lower(std::string s)
+{
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    return s;
+}
+
+static bool WriteBytes(const fs::path& file, const std::string& data)
+{
+    std::error_code ec;
+    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+    std::ofstream f(file, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), (std::streamsize)data.size());
+    return (bool)f;
+}
+
+static std::optional<std::string> ReadBytes(const fs::path& file)
+{
+    std::ifstream f(file, std::ios::binary);
+    if (!f) return std::nullopt;
+    std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return s;
+}
+
+static std::string ReadOr(const fs::path& file, const std::string& missing = "<missing>")
+{
+    const auto s = ReadBytes(file);
+    return s ? *s : missing;
+}
+
+static bool Exists(const fs::path& p)
+{
+    std::error_code ec;
+    return fs::exists(p, ec);
+}
+
+static bool IsDir(const fs::path& p)
+{
+    std::error_code ec;
+    return fs::is_directory(p, ec);
+}
+
+// Names directly in a folder, sorted (empty when it does not exist)
+static std::vector<std::string> ListNames(const fs::path& dir)
+{
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+    {
+        const std::u8string u = it->path().filename().u8string();
+        v.emplace_back(u.begin(), u.end());
+    }
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+// Every path below a folder, relative, '/'-separated, sorted
+static std::vector<std::string> ListTree(const fs::path& dir)
+{
+    std::vector<std::string> v;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        v.push_back(U8(it->path().lexically_relative(dir)));
+    std::sort(v.begin(), v.end());
+    return v;
+}
+
+static bool Has(const std::vector<std::string>& v, const std::string& s)
+{
+    return std::find(v.begin(), v.end(), s) != v.end();
+}
+
+static bool AnyContains(const std::vector<std::string>& v, const std::vector<std::string>& parts)
+{
+    for (const std::string& s : v)
+    {
+        bool all = true;
+        for (const std::string& p : parts)
+            if (!Contains(s, p)) { all = false; break; }
+        if (all) return true;
+    }
+    return false;
+}
+
+// Failure details for text the code under test produced (messages, notes, files it wrote,
+// values it returned): never the text itself (fix round 1 rule), only its length and, for each
+// of my own expected parts, whether it is in the text
+static std::string TextFacts(const std::string& seen, const std::vector<std::string>& parts = {})
+{
+    std::string s = "len=" + std::to_string(seen.size());
+    for (const std::string& p : parts) s += " has " + Q(p) + ": " + (Contains(seen, p) ? "yes" : "no");
+    return s;
+}
+
+// A code-produced value against my expected one: the expected value (mine), whether it matched,
+// and where it first differs
+static std::string Vs(const std::string& seen, const std::string& want)
+{
+    if (seen == want) return Q(want) + " (as expected)";
+    size_t i = 0;
+    while (i < seen.size() && i < want.size() && seen[i] == want[i]) i++;
+    return "not " + Q(want) + " (len=" + std::to_string(seen.size()) + ", first difference at byte " + std::to_string(i) + ")";
+}
+
+// Notes from the code under test: count, lengths, and per expected part whether a note has it
+static std::string NotesFacts(const std::vector<std::string>& notes, const std::vector<std::string>& parts = {})
+{
+    std::string s = "notes=" + std::to_string(notes.size()) + " lens [";
+    for (size_t i = 0; i < notes.size(); i++) s += (i ? "," : "") + std::to_string(notes[i].size());
+    s += "]";
+    for (const std::string& p : parts) s += " a note has " + Q(p) + ": " + (AnyContains(notes, { p }) ? "yes" : "no");
+    return s;
+}
+
+static std::string Pattern(size_t n, unsigned seed)
+{
+    std::string s(n, '\0');
+    for (size_t i = 0; i < n; i++) s[i] = (char)((seed + i * 13 + (i >> 8) * 7) & 0xFF);
+    return s;
+}
+
+// A fresh folder under the system temp folder for one group, removed afterwards (best effort)
+struct TempGroup
+{
+    fs::path root;
+    explicit TempGroup(const std::string& name)
+    {
+        const auto t = std::chrono::steady_clock::now().time_since_epoch().count();
+        std::error_code ec;
+        root = fs::temp_directory_path(ec) / P("recomparch_mods_test_" + name + "_" + std::to_string((uint64_t)t % 100000000));
+        fs::remove_all(root, ec);
+        fs::create_directories(root, ec);
+    }
+    ~TempGroup()
+    {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+
+// Same folder, compared as weakly canonical paths
+static bool SamePath(const fs::path& a, const fs::path& b)
+{
+    std::error_code ec1, ec2;
+    const fs::path x = fs::weakly_canonical(a, ec1), y = fs::weakly_canonical(b, ec2);
+    return !ec1 && !ec2 && x == y;
+}
+
+// "key = value" lines of a small ini text (key lower-cased), in order
+static std::vector<std::pair<std::string, std::string>> IniPairs(const std::string& text)
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    size_t at = 0;
+    while (at <= text.size())
+    {
+        size_t nl = text.find('\n', at);
+        if (nl == std::string::npos) nl = text.size();
+        std::string line = text.substr(at, nl - at);
+        at = nl + 1;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        auto trim = [](std::string s) {
+            while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+            size_t i = 0;
+            while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) i++;
+            return s.substr(i);
+        };
+        out.emplace_back(Lower(trim(line.substr(0, eq))), trim(line.substr(eq + 1)));
+    }
+    return out;
+}
+
+static std::string IniValue(const std::string& text, const std::string& key)
+{
+    for (const auto& kv : IniPairs(text))
+        if (kv.first == key) return kv.second;
+    return "<none>";
+}
+
+// ======================================================================================
+// Test archives (libarchive's writer) and disc tables
+// ======================================================================================
+
+struct AEntry
+{
+    std::string name;   // UTF-8 path inside the archive
+    std::string data;
+};
+
+enum class AFmt { Zip, ZipStore, SevenZip, PaxTar };
+
+static const char* AFmtName(AFmt f)
+{
+    switch (f)
+    {
+    case AFmt::Zip: return "zip";
+    case AFmt::ZipStore: return "zip(store)";
+    case AFmt::SevenZip: return "7z";
+    case AFmt::PaxTar: return "tar(pax)";
+    }
+    return "?";
+}
+
+// Writes the entries (regular files) as an archive; false with the reason in err
+static bool WriteArchive(const fs::path& file, AFmt fmt, const std::vector<AEntry>& entries, std::string& err)
+{
+    std::error_code ec;
+    if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
+    archive* a = archive_write_new();
+    int r = ARCHIVE_OK;
+    switch (fmt)
+    {
+    case AFmt::Zip:
+        r = archive_write_set_format_zip(a);
+        if (r == ARCHIVE_OK) archive_write_set_options(a, "zip:compression=deflate");
+        if (r == ARCHIVE_OK) archive_write_set_options(a, "zip:hdrcharset=UTF-8");
+        break;
+    case AFmt::ZipStore:
+        r = archive_write_set_format_zip(a);
+        if (r == ARCHIVE_OK) archive_write_set_options(a, "zip:compression=store");
+        break;
+    case AFmt::SevenZip:
+        r = archive_write_set_format_7zip(a);
+        if (r == ARCHIVE_OK) archive_write_set_options(a, "7zip:compression=lzma2");
+        break;
+    case AFmt::PaxTar: r = archive_write_set_format_pax(a); break;
+    }
+    if (r != ARCHIVE_OK)
+    {
+        err = std::string("format: ") + (archive_error_string(a) ? archive_error_string(a) : "?");
+        archive_write_free(a);
+        return false;
+    }
+#ifdef _WIN32
+    r = archive_write_open_filename_w(a, file.c_str());
+#else
+    r = archive_write_open_filename(a, file.c_str());
+#endif
+    if (r != ARCHIVE_OK)
+    {
+        err = std::string("open: ") + (archive_error_string(a) ? archive_error_string(a) : "?");
+        archive_write_free(a);
+        return false;
+    }
+    archive_entry* e = archive_entry_new();
+    bool ok = true;
+    for (const AEntry& x : entries)
+    {
+        archive_entry_clear(e);
+        archive_entry_set_pathname_utf8(e, x.name.c_str());
+        archive_entry_set_filetype(e, AE_IFREG);
+        archive_entry_set_perm(e, 0644);
+        archive_entry_set_size(e, (la_int64_t)x.data.size());
+        archive_entry_set_mtime(e, 1700000000, 0);
+        if (archive_write_header(a, e) < ARCHIVE_WARN)
+        {
+            err = "header " + x.name + ": " + (archive_error_string(a) ? archive_error_string(a) : "?");
+            ok = false;
+            break;
+        }
+        if (!x.data.empty() && archive_write_data(a, x.data.data(), x.data.size()) < 0)
+        {
+            err = "data " + x.name + ": " + (archive_error_string(a) ? archive_error_string(a) : "?");
+            ok = false;
+            break;
+        }
+    }
+    archive_entry_free(e);
+    if (archive_write_close(a) != ARCHIVE_OK && ok)
+    {
+        err = std::string("close: ") + (archive_error_string(a) ? archive_error_string(a) : "?");
+        ok = false;
+    }
     archive_write_free(a);
-    return true;
+    return ok;
 }
 
-static std::string ReadText(const fs::path& p)
+// A disc file for the FST: path below files/, byte offset, size
+struct FstFile
 {
-    std::ifstream f(p, std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string path;
+    uint64_t offset = 0;
+    uint32_t size = 0;
+};
+
+static void PutBE32(std::string& s, size_t at, uint32_t v)
+{
+    s[at] = (char)(v >> 24);
+    s[at + 1] = (char)(v >> 16);
+    s[at + 2] = (char)(v >> 8);
+    s[at + 3] = (char)v;
 }
 
-static void InstallTests()
+static uint32_t GetBE32(const uint8_t* p)
 {
-    fs::path tmp = fs::temp_directory_path() / "recomp_mods_install_test";
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp / "archives");
-    InstallTargets t;
-    t.modsDir = tmp / "mods";
-    t.texturesDir = tmp / "textures";
-    t.gameId = "RENE8P";
-    t.discFiles = { "a.bin", "dir/b.bin", "dir/c.one", "d.bin", "sonic.one", "adx/sng_stg11.adx" };
-    t.recycle = false;
-    auto src = [](uint64_t id, const char* name) {
-        InstallSource s;
-        s.modId = id;
-        s.fileId = id * 10;
-        s.name = name;
-        s.author = "Tester";
-        s.version = "1.0";
-        s.fileName = "x.zip";
-        s.fileAdded = 1000;
-        return s;
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+// GameCube/Wii fst.bin (YAGCD layout) for the files, folders made from their paths in first-seen
+// order; offsets stored >> shift (2 on Wii)
+static std::string BuildFst(const std::vector<FstFile>& files, int shift)
+{
+    struct Node
+    {
+        std::string name;
+        bool dir = false;
+        const FstFile* file = nullptr;
+        std::vector<Node> kids;
     };
-    fs::path arc = tmp / "archives";
-
-    // a Storybook-style mod: folder with mod.ini, an Additional Files variant, a readme beside it
-    WriteArchive(arc / "skin.zip", false, { { "Cool Skin/mod.ini", "[Mod]\nname = Cool Skin\nauthor = Someone\n" },
-                                            { "Cool Skin/sonic.one", "SKIN" },
-                                            { "Cool Skin/Additional Files/sonic.one", "ALT" },
-                                            { "Cool Skin/Pictures/shot.jpg", "jpg" },
-                                            { "TUT INSTALL.txt", "copy it" } });
-    InstallResult r = ModInstall_Archive(arc / "skin.zip", src(1, "Cool Skin (GB)"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Cool Skin" && r.textureFolders.empty());
-    CHECK(ReadText(t.modsDir / "Cool Skin" / "sonic.one") == "SKIN");
-    CHECK(fs::exists(t.modsDir / "Cool Skin" / "Additional Files" / "sonic.one"));
-    CHECK(ReadText(t.modsDir / "Cool Skin" / "mod.ini").find("Someone") != std::string::npos);   // kept
-    CHECK(!fs::exists(t.modsDir / "TUT INSTALL.txt"));
-
-    // 7z, the archive's top level is the mirror: folder named after the mod, mod.ini written
-    WriteArchive(arc / "hud.7z", true, { { "dir/b.bin", "HUD" }, { "d.bin", "D" }, { "readme.txt", "r" } });
-    r = ModInstall_Archive(arc / "hud.7z", src(2, "No HUD: Test?"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "No HUD_ Test_");
-    CHECK(ReadText(t.modsDir / "No HUD_ Test_" / "dir" / "b.bin") == "HUD");
-    std::string ini = ReadText(t.modsDir / "No HUD_ Test_" / "mod.ini");
-    CHECK(ini.find("name = No HUD: Test?") != std::string::npos && ini.find("author = Tester") != std::string::npos);
-
-    // files/ layout below a generic folder name
-    WriteArchive(arc / "files.zip", false, { { "DATA/files/adx/sng_stg11.adx", "MUSIC" }, { "DATA/mod.ini", "title=Music\n" } });
-    r = ModInstall_Archive(arc / "files.zip", src(3, "Music Mod"), t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Music Mod");
-    CHECK(ReadText(t.modsDir / "Music Mod" / "files" / "adx" / "sng_stg11.adx") == "MUSIC");
-    CHECK(ReadText(t.modsDir / "Music Mod" / "mod.ini") == "title=Music\n");
-
-    // Dolphin texture pack (game ID folder) with Dolphin settings next to it
-    WriteArchive(arc / "tex.zip", false, { { "Load/Textures/RENE8P/hud/tex1_64x64_0123456789abcdef_5.png", "PNG" },
-                                           { "Load/Textures/RENE8P/tex1_32x32_fedcba9876543210_14.dds", "DDS" },
-                                           { "Config/Profiles/Wiimote/Xbox.ini", "[Profile]\nButtons/A = `Button A`\n" } });
-    r = ModInstall_Archive(arc / "tex.zip", src(4, "HD Pack"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.empty() && r.textureFolders.size() == 1 && r.textureFolders[0] == "RENE8P/HD Pack");
-    CHECK(fs::exists(t.texturesDir / "RENE8P" / "HD Pack" / "hud" / "tex1_64x64_0123456789abcdef_5.png"));
-    CHECK(fs::exists(t.texturesDir / "RENE8P" / "HD Pack" / "tex1_32x32_fedcba9876543210_14.dds"));
-    CHECK(r.notes.size() == 1 && r.notes[0].find("Dolphin settings") != std::string::npos);
-
-    // a texture pack without a game ID folder goes to the installed release's folder
-    WriteArchive(arc / "tex2.zip", false, { { "pack/tex1_8x8_00000000000000aa_3.png", "P" } });
-    // nested game ID folders: the innermost one is the pack
-    WriteArchive(arc / "tex3.zip", false, { { "rene8p/RENE8P/tex1_8x8_00000000000000bb_3.png", "P" } });
-    r = ModInstall_Archive(arc / "tex3.zip", src(13, "Nested"), t);
-    CHECK(r.ok && fs::exists(t.texturesDir / "RENE8P" / "Nested" / "tex1_8x8_00000000000000bb_3.png"));
-    r = ModInstall_Archive(arc / "tex2.zip", src(5, "Small Pack"), t);
-    CHECK(r.ok && r.textureFolders.size() == 1 && r.textureFolders[0] == "RENE8P/Small Pack");
-
-    // code mods are installed with a note that they need a build; patches for game files
-    // go with the mod's files; patches for the whole disc image are refused; Dolphin-only
-    // archives too
-    WriteArchive(arc / "code.zip", false, { { "Knights/sys/main.dol", "DOL" }, { "Knights/a.bin", "A" },
-                                            { "Knights/hooks/speed.cpp", "// hook" } });
-    r = ModInstall_Archive(arc / "code.zip", src(6, "Knights"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && fs::exists(t.modsDir / "Knights" / "sys" / "main.dol") && fs::exists(t.modsDir / "Knights" / "hooks" / "speed.cpp"));
-    CHECK(std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("changes the game's code") != std::string::npos; }));
-    WriteArchive(arc / "dolpatch.zip", false, { { "Speedup v2/main.dol.xdelta", "x" } });
-    r = ModInstall_Archive(arc / "dolpatch.zip", src(15, "Speedup"), t);
-    CHECK(r.ok && fs::exists(t.modsDir / "Speedup v2" / "main.dol.xdelta"));
-    WriteArchive(arc / "filepatch.zip", false, { { "Recolor/files/dir/c.one.bps", "p" }, { "Recolor/patches/d.bin.ups", "q" } });
-    r = ModInstall_Archive(arc / "filepatch.zip", src(16, "Recolor"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && fs::exists(t.modsDir / "Recolor" / "files" / "dir" / "c.one.bps") &&
-          fs::exists(t.modsDir / "Recolor" / "patches" / "d.bin.ups") && r.notes.empty());
-    WriteArchive(arc / "iso.zip", false, { { "Hack/Hack v1.0 (USA).xdelta", "x" }, { "Hack/readme.txt", "patch your ISO" } });
-    r = ModInstall_Archive(arc / "iso.zip", src(17, "Hack"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(!r.ok && r.message.find("can't be used as a mod") != std::string::npos && !fs::exists(t.modsDir / "Hack"));
-
-    // ... unless the installer can apply them to the disc image (InstallTargets::imagePatch):
-    // a stand-in for image_patch.cpp writes the files a patched image would change
-    InstallTargets ti = t;
-    std::vector<std::string> said;   // the progress lines it gave
-    ti.status = [&](const std::string& s) { said.push_back(s); };
-    ti.imagePatch = [](const std::vector<ImagePatchJob>& jobs, std::atomic<bool>*, const ImagePatchStatus& status) {
-        ImagePatchResult res;
-        status("patching through files (slower)");
-        res.note = "patched through temporary files on disk (slower)";   // as on a PC with little memory
-        for (auto& j : jobs)
+    Node root;
+    root.dir = true;
+    for (const FstFile& f : files)
+    {
+        Node* at = &root;
+        size_t start = 0;
+        while (true)
         {
-            std::string name = j.patch.filename().string();
-            if (name.find("PAL") != std::string::npos)
+            const size_t slash = f.path.find('/', start);
+            const std::string comp = f.path.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
+            if (slash == std::string::npos)
             {
-                res.why.push_back("the patch is made for another file");
-                continue;
+                Node leaf;
+                leaf.name = comp;
+                leaf.file = &f;
+                at->kids.push_back(leaf);
+                break;
             }
-            CHECK(fs::exists(j.patch));
-            WriteFile(j.outDir / "files" / "dir" / "b.bin", "PATCHED " + name);
-            WriteFile(j.outDir / "sys" / "main.dol", "DOL2");
-            res.why.push_back("");
+            Node* next = nullptr;
+            for (Node& k : at->kids)
+                if (k.dir && k.name == comp) next = &k;
+            if (!next)
+            {
+                Node d;
+                d.name = comp;
+                d.dir = true;
+                at->kids.push_back(d);
+                next = &at->kids.back();
+            }
+            at = next;
+            start = slash + 1;
         }
-        return res;
-    };
-    r = ModInstall_Archive(arc / "iso.zip", src(17, "Hack"), ti);   // no disc image known yet: ask
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(!r.ok && r.needsImage && !fs::exists(t.modsDir / "Hack"));
-    ti.discImage = tmp / "game.iso";   // never read: the stand-in doesn't
-    r = ModInstall_Archive(arc / "iso.zip", src(17, "Hack"), ti);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Hack");
-    CHECK(ReadText(t.modsDir / "Hack" / "files" / "dir" / "b.bin") == "PATCHED Hack v1.0 (USA).xdelta");
-    CHECK(ReadText(t.modsDir / "Hack" / "sys" / "main.dol") == "DOL2" && !fs::exists(t.modsDir / "Hack" / "Hack v1.0 (USA).xdelta"));
-    CHECK(std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("changes the game's code") != std::string::npos; }));
-    CHECK(std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("whole disc image") != std::string::npos; }));
-    // the slower way is told while it runs and afterwards
-    CHECK(!said.empty() && said[0].find("slower") != std::string::npos);
-    CHECK(std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("(slower)") != std::string::npos; }));
-    // the rule: through files under 12 GB of memory (a "12 GB" PC reports a little less),
-    // or when 2.25 images don't fit in three quarters of it
-    const uint64_t gb = 1ull << 30;
-    CHECK(ImagePatch_UseDisk(gb * 14 / 10, 8 * gb) && ImagePatch_UseDisk(gb * 14 / 10, 11 * gb));
-    CHECK(!ImagePatch_UseDisk(gb * 14 / 10, gb * 119 / 10) && !ImagePatch_UseDisk(gb * 47 / 10, 16 * gb));
-    CHECK(ImagePatch_UseDisk(gb * 85 / 10, 16 * gb) && !ImagePatch_UseDisk(gb * 85 / 10, 64 * gb));
-    CHECK(ImagePatch_UseDisk(gb, 0));   // unknown memory: through files
-    // variants for two releases: the one that fits is installed, the other noted
-    WriteArchive(arc / "isos.zip", false, { { "Hack 2 (NTSC).bps", "x" }, { "Hack 2 (PAL).bps", "y" } });
-    r = ModInstall_Archive(arc / "isos.zip", src(18, "Hack Two"), ti);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Hack 2 (NTSC)");
-    CHECK(ReadText(t.modsDir / "Hack 2 (NTSC)" / "files" / "dir" / "b.bin") == "PATCHED Hack 2 (NTSC).bps");
-    CHECK(std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("(PAL).bps was not used") != std::string::npos; }));
-    WriteArchive(arc / "pal.zip", false, { { "Hack (PAL).xdelta", "x" } });
-    r = ModInstall_Archive(arc / "pal.zip", src(19, "Hack PAL"), ti);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(!r.ok && r.message.find("can't be used with your copy") != std::string::npos);
-    WriteArchive(arc / "gecko.zip", false, { { "GameSettings/RENE8P.ini", "[Gecko]\n$Moon jump\n" } });
-    r = ModInstall_Archive(arc / "gecko.zip", src(7, "Codes"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(!r.ok && r.message.find("Dolphin settings or codes") != std::string::npos);
-    WriteArchive(arc / "nothing.zip", false, { { "readme.txt", "hello" } });
-    r = ModInstall_Archive(arc / "nothing.zip", src(8, "Nothing"), t);
-    CHECK(!r.ok && r.message.find("no game files") != std::string::npos);
-    { std::ofstream(arc / "broken.rar", std::ios::binary) << "Rar!garbage"; }
-    r = ModInstall_Archive(arc / "broken.rar", src(9, "Broken"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(!r.ok && r.message.find("archive") != std::string::npos);
-
-    // paths past Windows' 260 characters
-    std::string deep = "Deep/" + std::string(120, 'x') + "/" + std::string(90, 'y') + "/Long Mod";
-    WriteArchive(arc / "deep.zip", false, { { deep + "/dir/c.one", "LONG" }, { deep + "/Additional Files/" + std::string(60, 'z') + ".one", "Z" } });
-    r = ModInstall_Archive(arc / "deep.zip", src(14, "Deep"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Long Mod" && ReadText(t.modsDir / "Long Mod" / "dir" / "c.one") == "LONG");
-
-    // variants: two folders, each a mod
-    WriteArchive(arc / "variants.zip", false, { { "Version A/a.bin", "A1" }, { "Version B/a.bin", "B1" } });
-    r = ModInstall_Archive(arc / "variants.zip", src(10, "Variants"), t);
-    CHECK(r.ok && r.modFolders.size() == 2 && r.modFolders[0] == "Version A" && r.modFolders[1] == "Version B");
-
-    // paths leaving the folder are not unpacked
-    WriteArchive(arc / "evil.zip", false, { { "../evil.bin", "E" }, { "Evil/a.bin", "A" }, { "C:/evil2.bin", "E" } });
-    r = ModInstall_Archive(arc / "evil.zip", src(11, "Evil"), t);
-    CHECK(r.ok && !fs::exists(tmp / "evil.bin") && !fs::exists(t.modsDir / "evil.bin"));
-
-    // a folder copied by hand with the same name stays; the install takes another name
-    WriteFile(t.modsDir / "Hand Made" / "a.bin", "MINE");
-    WriteArchive(arc / "hand.zip", false, { { "Hand Made/a.bin", "GB" } });
-    r = ModInstall_Archive(arc / "hand.zip", src(12, "Hand Made"), t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Hand Made (2)");
-    CHECK(ReadText(t.modsDir / "Hand Made" / "a.bin") == "MINE");
-
-    // update: same GameBanana mod, new file: same folder, new content
-    WriteArchive(arc / "skin2.zip", false, { { "Cool Skin v2/sonic.one", "SKIN2" } });
-    InstallSource s2 = src(1, "Cool Skin (GB)");
-    s2.fileId = 11;
-    s2.fileAdded = 2000;
-    r = ModInstall_Archive(arc / "skin2.zip", s2, t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Cool Skin");
-    CHECK(ReadText(t.modsDir / "Cool Skin" / "sonic.one") == "SKIN2" && !fs::exists(t.modsDir / "Cool Skin v2"));
-
-    // records: the installed mods, once each, not the refused ones
-    std::vector<InstalledMod> recs = ModInstall_Records(t.modsDir);
-    auto rec = [&](uint64_t id) -> const InstalledMod* {
-        for (auto& x : recs)
-            if (x.modId == id) return &x;
-        return nullptr;
-    };
-    CHECK(recs.size() == 15);   // 1 2 3 4 5 6 10 11 12 13 14 15 16 17 18 (1 only once)
-    CHECK(rec(1) && rec(1)->fileId == 11 && rec(1)->fileAdded == 2000 && rec(1)->mods.size() == 1);
-    CHECK(rec(4) && rec(4)->textures.size() == 1 && rec(4)->mods.empty());
-    CHECK(rec(6) && !rec(7) && !rec(8) && !rec(9) && rec(17) && rec(18) && !rec(19));
-
-    // what the game makes of it
-    std::vector<ModInfo> list = Mods_Scan({ t.modsDir }, {}, "RENE8P");
-    bool sawMusic = false, sawStaging = false;
-    for (auto& m : list)
-    {
-        sawMusic |= m.folder == "Music Mod" && m.title == "Music" && m.root == t.modsDir / "Music Mod" / "files";
-        sawStaging |= m.folder[0] == '.';
     }
-    CHECK(sawMusic && !sawStaging);
-    std::map<std::string, ModOverride> ov = Mods_BuildOverlay(list, t.discFiles);
-    CHECK(ov.count("sonic.one") && ReadText(ov["sonic.one"].host) == "SKIN2");
-    CHECK(ov.count("adx/sng_stg11.adx") && ov.count("dir/b.bin"));
-
-    // removal
-    std::string msg;
-    CHECK(ModInstall_Remove(t, 4, msg) && !fs::exists(t.texturesDir / "RENE8P" / "HD Pack"));
-    CHECK(ModInstall_RemoveFolder(t, "Cool Skin", msg) && !fs::exists(t.modsDir / "Cool Skin"));
-    CHECK(!ModInstall_RemoveFolder(t, "", msg) && !ModInstall_RemoveFolder(t, "..", msg) && fs::exists(t.modsDir));
-    recs = ModInstall_Records(t.modsDir);
-    CHECK(recs.size() == 13 && !rec(1) && !rec(4));
-    CHECK(fs::exists(t.modsDir / "Hand Made" / "a.bin"));   // untouched
-    CHECK(!fs::exists(t.modsDir / ".staging"));
-
-    fs::remove_all(tmp, ec);
-}
-
-// --- what a hostile archive, API answer or edited install record can do
-static void HardeningTests()
-{
-    fs::path tmp = fs::temp_directory_path() / "recomp_mods_hardening_test";
-    std::error_code ec;
-    fs::remove_all(tmp, ec);
-    fs::create_directories(tmp / "archives");
-    InstallTargets t;
-    t.modsDir = tmp / "mods";
-    t.texturesDir = tmp / "textures";
-    t.gameId = "RENE8P";
-    t.discFiles = { "a.bin", "dir/b.bin", "test.txt", "testdir/test.txt", "test.bin" };
-    t.recycle = false;
-    auto src = [](uint64_t id, const std::string& name) {
-        InstallSource s;
-        s.modId = id;
-        s.fileId = id * 10;
-        s.name = name;
-        s.author = "Tester";
-        s.version = "1.0";
-        s.fileName = "x.zip";
-        return s;
-    };
-    fs::path arc = tmp / "archives";
-    WriteFile(tmp / "outside" / "keep.txt", "KEEP");
-    WriteFile(tmp / "textures" / "keep.txt", "KEEP");
-
-    // text from GameBanana with line breaks, quotes and paths stays plain text
-    WriteArchive(arc / "inject.zip", false, { { "Inject/a.bin", "A" } });
-    InstallSource s = src(20, "Inject\n[1]\nmod = ..\\..");
-    s.version = "1\n[1]\nmod = ..\\..\"C:/x";
-    s.fileName = "x\".zip\r\n\"mods\": [\"../outside\"]";
-    s.author = "Me\nversion = 99";
-    InstallResult r = ModInstall_Archive(arc / "inject.zip", s, t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Inject");
-    std::vector<InstalledMod> recs = ModInstall_Records(t.modsDir);
-    CHECK(recs.size() == 1 && recs[0].name == s.name && recs[0].version == s.version && recs[0].fileName == s.fileName);
-    CHECK(recs[0].mods.size() == 1 && recs[0].mods[0] == "Inject" && recs[0].textures.empty());
-    CHECK(!fs::exists(t.modsDir / "gamebanana.ini") && fs::exists(t.modsDir / "gamebanana.json"));
-    CHECK(ReadText(t.modsDir / "Inject" / "mod.ini").find("\nversion = 99") == std::string::npos);
-
-    // a hand-edited file: folders that are not right below mods/ or textures/<ID>/, and
-    // wrong types, are ignored...
-    fs::path recFile = t.modsDir / "gamebanana.json";
-    nlohmann::json doc = nlohmann::json::parse(ReadText(recFile));
-    doc["records"].push_back({ { "id", 30 }, { "name", "Thirty" }, { "file", 300 },
-                               { "mods", { "../outside", (tmp / "outside").string(), "Inject/..", "a/b", "CON", ".", "..",
-                                           "C:/x", 5, nullptr, nlohmann::json::array({ "Inject" }) } },
-                               { "textures", { "RENE8P/../../outside", "..\\outside", "RENE8P", "RENE8P/Pack", "C:/x/y" } } });
-    doc["records"].push_back({ { "id", "31" }, { "mods", nlohmann::json::array({ "Inject" }) } });          // id of the wrong type
-    doc["records"].push_back({ { "id", 32 }, { "mods", "Inject" } });                 // not a list
-    doc["records"].push_back({ { "id", 33 }, { "mods", nlohmann::json::array({ "../outside" }) }, { "textures", nlohmann::json::array({ "RENE8P/.." }) } });
-    doc["records"].push_back("not a record");
-    WriteFile(recFile, doc.dump(2));
-    recs = ModInstall_Records(t.modsDir);
-    auto find = [&](uint64_t id) -> const InstalledMod* {
-        for (auto& x : recs)
-            if (x.modId == id) return &x;
-        return nullptr;
-    };
-    CHECK(find(20) && find(30) && !find(31) && find(32) && find(33) && recs.size() == 4);
-    CHECK(find(30)->mods.empty() && find(30)->textures.size() == 1 && find(30)->textures[0] == "RENE8P/Pack");
-    CHECK(find(32)->mods.empty() && find(33)->mods.empty() && find(33)->textures.empty());
-    // ...by an update (which replaces the record's folders)...
-    WriteArchive(arc / "thirty.zip", false, { { "Thirty/a.bin", "30" }, { "RENE8P/tex1_8x8_00000000000000cc_3.png", "P" } });
-    r = ModInstall_Archive(arc / "thirty.zip", src(30, "Thirty"), t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "Thirty" && r.textureFolders.size() == 1 &&
-          r.textureFolders[0] == "RENE8P/Pack");
-    CHECK(ReadText(tmp / "outside" / "keep.txt") == "KEEP" && ReadText(tmp / "textures" / "keep.txt") == "KEEP");
-    // ...and by Remove
-    std::string msg;
-    ModInstall_Remove(t, 33, msg);
-    ModInstall_Remove(t, 32, msg);
-    CHECK(ModInstall_Remove(t, 30, msg) && !fs::exists(t.modsDir / "Thirty") && !fs::exists(t.texturesDir / "RENE8P" / "Pack"));
-    CHECK(ReadText(tmp / "outside" / "keep.txt") == "KEEP" && ReadText(tmp / "textures" / "keep.txt") == "KEEP");
-    CHECK(fs::exists(t.modsDir / "Inject" / "a.bin"));
-    recs = ModInstall_Records(t.modsDir);
-    CHECK(recs.size() == 1 && find(20));
-
-    // a broken file is ignored (and replaced by the next install)
-    std::string good = ReadText(recFile);
-    for (const char* bad : { "{ \"records\": [ {\"id\": 1, ", "[1, 2, 3]", "{\"records\": 7}", "" })
-    {
-        WriteFile(recFile, bad);
-        CHECK(ModInstall_Records(t.modsDir).empty());
-    }
-    WriteFile(recFile, good);
-
-    // gamebanana.ini from the first versions: moved to gamebanana.json once, same checks
-    InstallTargets old = t;
-    old.modsDir = tmp / "oldmods";
-    WriteFile(old.modsDir / "Old Mod" / "a.bin", "OLD");
-    WriteFile(old.texturesDir / "RENE8P" / "Old Pack" / "tex1_8x8_00000000000000dd_3.png", "P");
-    WriteFile(old.modsDir / "gamebanana.ini", "; old\n\n[80]\nname = Old\nfile = 800\nversion = 2\nmod = Old Mod\n"
-                                              "mod = ../outside\ntexture = RENE8P/Old Pack\ntexture = RENE8P/../..\n");
-    recs = ModInstall_Records(old.modsDir);
-    CHECK(recs.size() == 1 && recs[0].modId == 80 && recs[0].fileId == 800 && recs[0].name == "Old" && recs[0].version == "2");
-    CHECK(recs[0].mods.size() == 1 && recs[0].mods[0] == "Old Mod" && recs[0].textures.size() == 1 && recs[0].textures[0] == "RENE8P/Old Pack");
-    CHECK(fs::exists(old.modsDir / "gamebanana.json") && !fs::exists(old.modsDir / "gamebanana.ini") &&
-          fs::exists(old.modsDir / "gamebanana.ini.bak"));
-    CHECK(ModInstall_Records(old.modsDir).size() == 1);   // read from the JSON file now
-    CHECK(ModInstall_Remove(old, 80, msg) && !fs::exists(old.modsDir / "Old Mod") &&
-          !fs::exists(old.texturesDir / "RENE8P" / "Old Pack"));
-    CHECK(ReadText(tmp / "outside" / "keep.txt") == "KEEP" && ModInstall_Records(old.modsDir).empty());
-
-    // Windows device names get a '_' (archive entries and names made from mod names)
-    WriteArchive(arc / "devices.zip", false, { { "nul/a.bin", "A" }, { "nul/con.txt", "C" }, { "nul/Aux.Tar.gz", "X" },
-                                               { "nul/lpt\xC2\xB9.txt", "L" }, { "nul/com1 .txt", "M" }, { "nul/console.txt", "K" } });
-    r = ModInstall_Archive(arc / "devices.zip", src(40, "Devices"), t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "nul_");
-    fs::path dev = t.modsDir / "nul_";
-    CHECK(fs::exists(dev / "a.bin") && fs::exists(dev / "con_.txt") && fs::exists(dev / "Aux_.Tar.gz") &&
-          fs::exists(dev / fs::path(u8"lpt\u00B9_.txt")) && fs::exists(dev / "console.txt"));
-    WriteArchive(arc / "com.zip", false, { { "a.bin", "A" } });
-    r = ModInstall_Archive(arc / "com.zip", src(41, "COM1"), t);
-    CHECK(r.ok && r.modFolders.size() == 1 && r.modFolders[0] == "COM1_" && fs::exists(t.modsDir / "COM1_" / "a.bin"));
-
-    // only zip, 7z and RAR open: not tar, nor mtree (whose entries name files on the PC)
-    {
-        archive* a = archive_write_new();
-        archive_write_set_format_pax_restricted(a);
-        OpenWrite(a, arc / "mod.tar");
-        archive_entry* en = archive_entry_new();
-        archive_entry_set_pathname(en, "Tar/a.bin");
-        archive_entry_set_filetype(en, AE_IFREG);
-        archive_entry_set_size(en, 1);
-        archive_write_header(a, en);
-        archive_write_data(a, "T", 1);
-        archive_entry_free(en);
-        archive_write_close(a);
-        archive_write_free(a);
-    }
-    r = ModInstall_Archive(arc / "mod.tar", src(50, "Tar"), t);
-    CHECK(!r.ok && r.message.find("cannot open the archive") != std::string::npos);
-    WriteFile(tmp / "secret.bin", "SECRET");
-    std::string secret = (tmp / "secret.bin").string();
-    std::replace(secret.begin(), secret.end(), '\\', '/');
-    WriteFile(arc / "steal.mtree", "#mtree\nSteal/a.bin type=file contents=" + secret + "\n");
-    r = ModInstall_Archive(arc / "steal.mtree", src(51, "Steal"), t);
-    CHECK(!r.ok && !fs::exists(t.modsDir / "Steal"));
-
-    // RAR4 (stored) and RAR5 (compressed): libarchive's own test archives (it cannot write RAR)
-    fs::path data = RECOMP_MODS_TEST_DATA;
-    r = ModInstall_Archive(data / "rar4.rar", src(60, "Rar Four"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && r.modFolders.size() == 1 && ReadText(t.modsDir / "Rar Four" / "test.txt") == "test text document\r\n" &&
-          ReadText(t.modsDir / "Rar Four" / "testdir" / "test.txt") == "test text document\r\n" &&
-          !fs::exists(t.modsDir / "Rar Four" / "testlink"));   // a symbolic link: skipped
-    r = ModInstall_Archive(data / "rar5.rar", src(61, "Rar Five"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(r.ok && fs::file_size(t.modsDir / "Rar Five" / "test.bin", ec) == 1200);
-
-    // too many entries
-    {
-        archive* a = archive_write_new();
-        archive_write_set_format_zip(a);
-        OpenWrite(a, arc / "many.zip");
-        for (int i = 0; i <= 100000; i++)
+    std::vector<std::string> entries;   // 12 bytes each
+    std::string names;
+    std::function<void(const Node&, uint32_t)> emit = [&](const Node& n, uint32_t parent) {
+        const uint32_t index = (uint32_t)entries.size();
+        std::string e(12, '\0');
+        const uint32_t nameOff = (uint32_t)names.size();
+        names += n.name;
+        names.push_back('\0');
+        e[0] = n.dir ? 1 : 0;
+        e[1] = (char)(nameOff >> 16);
+        e[2] = (char)(nameOff >> 8);
+        e[3] = (char)nameOff;
+        if (!n.dir)
         {
-            archive_entry* en = archive_entry_new();
-            archive_entry_set_pathname(en, std::format("../skip{}", i).c_str());   // not unpacked: no files written
-            archive_entry_set_filetype(en, AE_IFREG);
-            archive_entry_set_size(en, 0);
-            archive_write_header(a, en);
-            archive_entry_free(en);
+            PutBE32(e, 4, (uint32_t)(n.file->offset >> shift));
+            PutBE32(e, 8, n.file->size);
+            entries.push_back(e);
+            return;
         }
-        archive_write_close(a);
-        archive_write_free(a);
-    }
-    r = ModInstall_Archive(arc / "many.zip", src(70, "Many"), t);
-    printf("  -> %s\n", r.message.c_str());
-    CHECK(!r.ok && r.message.find("more than 100000 files") != std::string::npos);
-
-    // downloads: https only (checked before any network use)
-    std::string error;
-    CHECK(!Http_Download("http://gamebanana.com/dl/1", tmp / "x.zip", error) && error.find("https") != std::string::npos);
-    CHECK(!Http_Download("file:///C:/Windows/win.ini", tmp / "x.zip", error) && !fs::exists(tmp / "x.zip"));
-
-    CHECK(!fs::exists(t.modsDir / ".staging"));
-    fs::remove_all(tmp, ec);
+        PutBE32(e, 4, parent);
+        entries.push_back(e);
+        for (const Node& k : n.kids) emit(k, index);
+        PutBE32(entries[index], 8, (uint32_t)entries.size());
+    };
+    // root: flags 1, name 0, parent 0, entry count
+    std::string r(12, '\0');
+    r[0] = 1;
+    entries.push_back(r);
+    names.push_back('\0');   // (offset 0: the root's empty name)
+    for (const Node& k : root.kids) emit(k, 0);
+    PutBE32(entries[0], 8, (uint32_t)entries.size());
+    std::string out;
+    for (const std::string& e : entries) out += e;
+    return out + names;
 }
 
-// --- preview images (the mod browser's Image_Decode; Linux: libpng and libjpeg, Windows: WIC)
+// FST entry index of a disc path in fst bytes (0 when not found)
+static uint32_t FstIndexOf(const std::vector<uint8_t>& fst, const std::string& path)
+{
+    if (fst.size() < 12) return 0;
+    const uint32_t count = GetBE32(&fst[8]);
+    if ((uint64_t)count * 12 > fst.size()) return 0;
+    const size_t namesAt = (size_t)count * 12;
+    struct Dir { uint32_t end; std::string prefix; };
+    std::vector<Dir> dirs = { { count, "" } };
+    for (uint32_t i = 1; i < count; i++)
+    {
+        while (dirs.size() > 1 && i >= dirs.back().end) dirs.pop_back();
+        const uint8_t* e = &fst[i * 12];
+        const uint32_t off = GetBE32(e) & 0xFFFFFF;
+        const std::string name = (namesAt + off < fst.size()) ? std::string((const char*)&fst[namesAt + off]) : "";
+        const std::string full = dirs.back().prefix + name;
+        if (e[0]) dirs.push_back({ GetBE32(e + 8), full + "/" });
+        else if (full == path) return i;
+    }
+    return 0;
+}
+
+// ======================================================================================
+// Installer helpers
+// ======================================================================================
+
+static const std::string kGameId = "RENE8P";
+
+static InstallTargets MakeTargets(const fs::path& mods, const fs::path& textures, const std::vector<std::string>& disc)
+{
+    InstallTargets t;
+    t.modsDir = mods;
+    t.texturesDir = textures;
+    t.gameId = kGameId;
+    t.discFiles = disc;
+    t.recycle = false;
+    std::error_code ec;
+    fs::create_directories(mods, ec);
+    fs::create_directories(textures, ec);
+    return t;
+}
+
+// A GameBanana-like source: file id 10 x id, the label as name
+static InstallSource MakeSource(uint64_t id, const std::string& label)
+{
+    InstallSource s;
+    s.modId = id;
+    s.fileId = id * 10;
+    s.name = label;
+    s.author = "Author " + std::to_string(id);
+    s.version = "v" + std::to_string(id) + ".0";
+    s.fileName = "file_" + std::to_string(id) + ".zip";
+    s.fileAdded = 1700000000 + (int64_t)id;
+    return s;
+}
+
+// A result for failure output: flags, folders, and only facts about message and notes
+// (`parts`: my expected texts, each reported as in the message / in a note or not)
+static std::string Describe(const InstallResult& r, const std::vector<std::string>& parts = {})
+{
+    std::string s = "ok=" + std::to_string(r.ok) + " needsImage=" + std::to_string(r.needsImage) + " message " + TextFacts(r.message, parts) +
+                    " modFolders=" + Join(r.modFolders) + " textureFolders=" + Join(r.textureFolders) + " " + NotesFacts(r.notes, parts);
+    return s;
+}
+
+static const InstalledMod* FindRecord(const std::vector<InstalledMod>& v, uint64_t id)
+{
+    for (const InstalledMod& m : v)
+        if (m.modId == id) return &m;
+    return nullptr;
+}
+
+static size_t CountRecords(const std::vector<InstalledMod>& v, uint64_t id)
+{
+    size_t n = 0;
+    for (const InstalledMod& m : v) n += m.modId == id;
+    return n;
+}
+
+static std::string RecordIds(const std::vector<InstalledMod>& v)
+{
+    std::string s = "[";
+    for (size_t i = 0; i < v.size(); i++) s += (i ? "," : "") + std::to_string(v[i].modId);
+    return s + "]";
+}
+
+// Writes the archive and installs it; a failed archive write is reported as a failed check
+static InstallResult Install(const std::string& id, const fs::path& archive, AFmt fmt, const std::vector<AEntry>& entries,
+                             const InstallSource& src, const InstallTargets& t)
+{
+    std::string err;
+    if (!WriteArchive(archive, fmt, entries, err))
+    {
+        Check(id + "/archive-written", false, std::string("could not write the test archive (") + AFmtName(fmt) + "): " + err);
+        InstallResult r;
+        r.message = "test archive not written";
+        return r;
+    }
+    return ModInstall_Archive(archive, src, t);
+}
+
+// ======================================================================================
+// C-FN: file-name rules (install/file_names.h)
+// ======================================================================================
+
+static void TestFileNames()
+{
+    for (const std::string& n : { std::string("game.bin"), std::string("my file name.txt"),
+                                  std::string("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E.bin"), std::string("caf\xC3\xA9") })
+        Check("C-FN-1 IsPlain(" + Q(n) + ")", FileName_IsPlain(n), "expected true, got false");
+    for (const std::string& n : { std::string(""), std::string("."), std::string(".."), std::string("a/b"),
+                                  std::string("a\\b"), std::string("C:"), std::string("file.txt:stream"),
+                                  std::string("a\x01" "b"), std::string("a\x7F" "b"), std::string("a\0b", 3) })
+        Check("C-FN-2 IsPlain(" + Q(n) + ")", !FileName_IsPlain(n), "expected false, got true");
+    Check("C-FN-3 IsDevice(\"CON\")", FileName_IsDevice("CON"), "expected true");
+    Check("C-FN-3 IsDevice(\"nul.txt\")", FileName_IsDevice("nul.txt"), "expected true");
+    Check("C-FN-3 IsDevice(\"com1\")", FileName_IsDevice("com1"), "expected true");
+    Check("C-FN-3 IsDevice(\"console\")", !FileName_IsDevice("console"), "expected false");
+    Check("C-FN-3 IsDevice(\"auxiliary.bin\")", !FileName_IsDevice("auxiliary.bin"), "expected false");
+#ifdef _WIN32
+    Check("C-FN-4 IsPlain(\"aux.szs\") on Windows", !FileName_IsPlain("aux.szs"), "expected false (device name)");
+#else
+    Check("C-FN-4 IsPlain(\"aux.szs\") off Windows", FileName_IsPlain("aux.szs"), "expected true");
+#endif
+}
+
+// ======================================================================================
+// C-IP: the whole-image memory rule (ImagePatch_UseDisk)
+// ======================================================================================
+
+static void TestImagePatchMemory()
+{
+    const auto G = [](double x) { return (uint64_t)(x * 1073741824.0); };
+    struct Case { double disc, ram; bool disk; };
+    const Case cases[] = { { 1.4, 8, true },     { 1.4, 11, true },  { 8.5, 16, true }, { 1, 0, true },
+                           { 1.4, 11.9, false }, { 4.7, 16, false }, { 8.5, 64, false } };
+    for (const Case& c : cases)
+    {
+        const bool got = ImagePatch_UseDisk(G(c.disc), c.ram == 0 ? 0 : G(c.ram));
+        Check("C-IP-" + std::string(c.disk ? "1" : "2") + " UseDisk(" + std::format("{} GiB, {} GiB", c.disc, c.ram) + ")",
+              got == c.disk, std::string("expected ") + (c.disk ? "through files (true)" : "in memory (false)") +
+                                 ", got " + (got ? "true" : "false"));
+    }
+}
+
+// ======================================================================================
+// C-IMG: preview images (Image_Decode)
+// ======================================================================================
+
 static uint32_t Crc32(const uint8_t* p, size_t n)
 {
-    uint32_t c = 0xFFFFFFFF;
+    uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++)
     {
         c ^= p[i];
-        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320 & (0u - (c & 1)));
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
     }
     return ~c;
 }
 
-static void PutBE32(std::string& s, size_t at, uint32_t v)
+struct Decoded
 {
-    for (int i = 0; i < 4; i++) s[at + i] = (char)(v >> (24 - 8 * i));
+    bool ok = false;
+    uint32_t w = 0, h = 0;
+    size_t bytes = 0;
+    uint8_t first[4] = {};
+};
+
+static Decoded DecodeImage(const std::string& data)
+{
+    Decoded d;
+    std::vector<uint8_t> rgba;
+    d.ok = Image_Decode(data.data(), data.size(), d.w, d.h, rgba);
+    d.bytes = rgba.size();
+    if (rgba.size() >= 4) std::memcpy(d.first, rgba.data(), 4);
+    return d;
 }
 
-static bool Decode(const std::string& data, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+static std::string Show(const Decoded& d)
 {
-    w = h = 0;
-    rgba.clear();
-    return Image_Decode(data.data(), data.size(), w, h, rgba);
+    return std::format("ok={} {}x{} pixelBytes={} first=({},{},{},{})", d.ok, d.w, d.h, d.bytes, d.first[0], d.first[1],
+                       d.first[2], d.first[3]);
 }
 
-static void ImageTests()
+// Refused with no pixel data
+static bool Refused(const Decoded& d)
 {
-    fs::path dir = RECOMP_MODS_TEST_DATA;
-    std::string png = ReadText(dir / "preview.png"), jpg = ReadText(dir / "preview.jpg");
-    CHECK(png.size() > 100 && jpg.size() > 100);
-    uint32_t w, h;
-    std::vector<uint8_t> px;
-    auto red = [&] { return px.size() == 64 * 48 * 4 && px[0] > 180 && px[1] < 70 && px[2] < 70 && px[3] == 255; };
-    CHECK(Decode(png, w, h, px) && w == 64 && h == 48 && red());
-    CHECK(Decode(jpg, w, h, px) && w == 64 && h == 48 && red());
+    return !d.ok && d.bytes == 0;
+}
 
-    // Damaged files are refused by the Linux decoders. WIC (Windows' own, unchanged) returns
-    // what it could decode of some of them, so on Windows they only have to come back
-    // without a crash and within the size limit.
+// Damaged input: Linux refuses; Windows (WIC) may decode part of it, within the size limit
+static bool DamagedOk(const Decoded& d)
+{
 #ifdef _WIN32
-    constexpr bool kStrict = false;
+    return !d.ok || (d.w <= 4096 && d.h <= 4096 && d.bytes == (size_t)d.w * d.h * 4);
 #else
-    constexpr bool kStrict = true;
-#endif
-    auto damaged = [&](const std::string& data) {
-        bool ok = Decode(data, w, h, px);
-        return kStrict ? !ok && px.empty() : !ok || (w <= 4096 && h <= 4096 && px.size() == (size_t)w * h * 4);
-    };
-    // truncated
-    CHECK(damaged(png.substr(0, png.size() / 2)));
-    CHECK(damaged(jpg.substr(0, jpg.size() / 2)));
-    CHECK(!Decode(png.substr(0, 20), w, h, px) && !Decode(jpg.substr(0, 4), w, h, px));
-    // corrupt: a changed byte in the PNG's pixel data (its CRC no longer matches), markers
-    // where the JPEG's entropy-coded data should be
-    size_t idat = png.find("IDAT");
-    CHECK(idat != std::string::npos);
-    std::string badPng = png;
-    badPng[idat + 6] ^= 0x55;
-    CHECK(damaged(badPng));
-    size_t sos = jpg.find("\xFF\xDA");
-    CHECK(sos != std::string::npos);
-    std::string badJpg = jpg;
-    for (size_t i = sos + 20; i < sos + 60 && i + 1 < badJpg.size(); i += 2) { badJpg[i] = '\xFF'; badJpg[i + 1] = '\x99'; }
-    CHECK(damaged(badJpg));
-    // huge dimensions in valid headers (PNG with a correct CRC): refused before decoding
-    std::string bigPng = png;
-    size_t ihdr = bigPng.find("IHDR");
-    PutBE32(bigPng, ihdr + 4, 30000);
-    PutBE32(bigPng, ihdr + 8, 30000);
-    PutBE32(bigPng, ihdr + 17, Crc32((const uint8_t*)bigPng.data() + ihdr, 17));
-    CHECK(!Decode(bigPng, w, h, px) && px.empty());
-    std::string wide = png;
-    PutBE32(wide, ihdr + 4, 4097);
-    PutBE32(wide, ihdr + 17, Crc32((const uint8_t*)wide.data() + ihdr, 17));
-    CHECK(!Decode(wide, w, h, px));
-    std::string bigJpg = jpg;
-    size_t sof = bigJpg.find("\xFF\xC0");
-    CHECK(sof != std::string::npos);
-    bigJpg[sof + 5] = (char)0xEA; bigJpg[sof + 6] = (char)0x60;   // height 60000
-    bigJpg[sof + 7] = (char)0xEA; bigJpg[sof + 8] = (char)0x60;   // width 60000
-    CHECK(!Decode(bigJpg, w, h, px) && px.empty());
-    // not an image
-    CHECK(!Decode("", w, h, px) && !Decode("<html><head></head></html>", w, h, px));
-#ifndef _WIN32
-    // GIF: no decoder on Linux (WIC decodes it on Windows)
-    static const uint8_t kGif[] = { 'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0, 0, 0, ',', 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 'D', 1, 0, ';' };
-    CHECK(!Decode(std::string((const char*)kGif, sizeof(kGif)), w, h, px));
+    return Refused(d);
 #endif
 }
 
-static void ParseTests()
+static void TestImages()
 {
-    const char* list = R"({"_aMetadata":{"_nRecordCount":3,"_bIsComplete":true},"_aRecords":[
-        {"_idRow":592320,"_sModelName":"Mod","_sName":"Silver","_bHasFiles":true,"_tsDateModified":200,"_tsDateAdded":100,
-         "_nViewCount":7,"_aSubmitter":{"_sName":"Kyo"},"_aRootCategory":{"_sName":"Skins"},
-         "_aPreviewMedia":{"_aImages":[{"_sBaseUrl":"https://images.gamebanana.com/img/ss/mods","_sFile":"a.jpg","_sFile220":"220-90_a.jpg"}]}},
-        {"_idRow":20945,"_sModelName":"Tool","_sName":"Manager","_bHasFiles":true},
-        {"_idRow":96515,"_sModelName":"Request","_sName":"Please","_bHasFiles":false}]})";
-    std::vector<GbMod> mods;
-    bool complete = false;
-    CHECK(Gb_ParseList(list, mods, complete) && complete && mods.size() == 1);
-    CHECK(mods[0].id == 592320 && mods[0].author == "Kyo" && mods[0].category == "Skins" && mods[0].views == 7);
-    CHECK(mods[0].thumb == "https://images.gamebanana.com/img/ss/mods/220-90_a.jpg");
-    const char* details = R"({"_idRow":592320,"_sName":"Silver","_sDescription":"A knight","_nLikeCount":21,"_nDownloadCount":275,
-        "_sText":"<b>Hi</b> &amp; welcome<br>line 2<ul><li>one</li><li>two</li></ul>&#9733;",
-        "_aFiles":[{"_idRow":1,"_sFile":"old.rar","_bIsArchived":true,"_tsDateAdded":50,"_sDownloadUrl":"https://x/1","_sAnalysisResult":"ok"},
-                   {"_idRow":2,"_sFile":"new.rar","_bIsArchived":false,"_tsDateAdded":60,"_nFilesize":1234,"_sDownloadUrl":"https://x/2",
-                    "_sMd5Checksum":"abc","_sAnalysisResult":"ok","_sAvResult":"clean","_sVersion":"2"},
-                   {"_idRow":3,"_sFile":"bad.rar","_tsDateAdded":40,"_sDownloadUrl":"https://x/3","_sAnalysisResult":"contains_exe"}]})";
-    GbMod m = mods[0];
-    CHECK(Gb_ParseDetails(details, m) && m.details && m.likes == 21 && m.downloads == 275 && m.summary == "A knight");
-    CHECK(m.files.size() == 3 && m.files[0].id == 2 && m.files[0].version == "2" && m.files[0].size == 1234 && m.files[0].clean);
-    CHECK(m.files[1].id == 3 && !m.files[1].clean && m.files[2].archived);
-    printf("  text: [%s]\n", m.text.c_str());
-    CHECK(m.text == "Hi & welcome\nline 2\n- one\n- two\n\xE2\x98\x85");
-    CHECK(!Gb_ParseList("<html>busy</html>", mods, complete));
-}
-
-// --install: a real archive or GameBanana download, with the game's code
-static int InstallCommand(int argc, char** argv)
-{
-    std::string what, data, mods, textures, image, game = "RENE8P", memory;
-    for (int i = 1; i + 1 < argc; i++)
+    const fs::path data = P(RECOMP_MODS_TEST_DATA);
+    const auto png = ReadBytes(data / "preview.png");
+    const auto jpg = ReadBytes(data / "preview.jpg");
+    if (!Check("C-IMG-0 data images present", png && jpg, "cannot read " + U8(data / "preview.png") + " / preview.jpg"))
+        return;
+    for (const auto& [name, bytes] : { std::pair<std::string, std::string>("png", *png), { "jpg", *jpg } })
     {
-        std::string a = argv[i];
-        if (a == "--install") what = argv[++i];
-        else if (a == "--data") data = argv[++i];
-        else if (a == "--mods") mods = argv[++i];
-        else if (a == "--textures") textures = argv[++i];
-        else if (a == "--image") image = argv[++i];   // the disc image, for whole-image patches
-        else if (a == "--game") game = argv[++i];
-        else if (a == "--memory") memory = argv[++i];   // ram or disk: force one way (default: the rule)
+        const Decoded d = DecodeImage(bytes);
+        Check("C-IMG-1 " + name + " decodes 64x48 RGBA", d.ok && d.w == 64 && d.h == 48 && d.bytes == 64 * 48 * 4,
+              "expected ok 64x48 with 12288 bytes, got " + Show(d));
+        Check("C-IMG-1 " + name + " first pixel red", d.ok && d.first[0] > 180 && d.first[1] < 70 && d.first[2] < 70 &&
+                                                          d.first[3] == 255,
+              "expected R>180 G<70 B<70 A=255, got " + Show(d));
+        const Decoded half = DecodeImage(bytes.substr(0, bytes.size() / 2));
+        Check("C-IMG-2 " + name + " cut in half", DamagedOk(half), "expected refused (Windows: or sane size), got " + Show(half));
     }
+    // PNG with one IDAT data byte changed
+    {
+        std::string b = *png;
+        const size_t at = b.find("IDAT");
+        if (Check("C-IMG-2 png has IDAT", at != std::string::npos && at >= 4, "no IDAT chunk in preview.png"))
+        {
+            const uint32_t len = GetBE32((const uint8_t*)&b[at - 4]);
+            const size_t pos = at + 4 + std::min<size_t>(len / 2, len ? len - 1 : 0);
+            b[pos] = (char)(b[pos] ^ 0x5A);
+            const Decoded d = DecodeImage(b);
+            Check("C-IMG-2 png IDAT byte changed", DamagedOk(d), "byte at " + std::to_string(pos) + " changed; got " + Show(d));
+        }
+    }
+    // JPEG with marker bytes written over its entropy-coded data
+    {
+        std::string b = *jpg;
+        const size_t sos = b.find("\xFF\xDA");
+        if (Check("C-IMG-2 jpg has SOS", sos != std::string::npos && sos + 4 < b.size(), "no SOS marker in preview.jpg"))
+        {
+            const size_t len = ((uint8_t)b[sos + 2] << 8) | (uint8_t)b[sos + 3];
+            const size_t start = sos + 2 + len;
+            const size_t pos = start + (b.size() > start + 16 ? (b.size() - start) / 2 : 0);
+            const char marks[] = "\xFF\xD8\xFF\xD8\xFF\xD8\xFF\xD8";
+            for (size_t i = 0; i < 8 && pos + i < b.size(); i++) b[pos + i] = marks[i];
+            const Decoded d = DecodeImage(b);
+            Check("C-IMG-2 jpg markers over entropy data", DamagedOk(d), "SOI markers at " + std::to_string(pos) + "; got " + Show(d));
+        }
+    }
+    Check("C-IMG-3 20-byte PNG prefix", Refused(DecodeImage(png->substr(0, 20))), "expected refused, got " + Show(DecodeImage(png->substr(0, 20))));
+    Check("C-IMG-3 4-byte JPEG prefix", Refused(DecodeImage(jpg->substr(0, 4))), "expected refused, got " + Show(DecodeImage(jpg->substr(0, 4))));
+    // PNG IHDR with other dimensions, CRC fixed
+    const auto pngSized = [&](uint32_t w, uint32_t h) {
+        std::string b = *png;
+        if (b.size() < 33 || b.compare(12, 4, "IHDR") != 0) return std::string();
+        PutBE32(b, 16, w);
+        PutBE32(b, 20, h);
+        PutBE32(b, 29, Crc32((const uint8_t*)&b[12], 17));
+        return b;
+    };
+    {
+        const std::string b = pngSized(30000, 30000);
+        const Decoded d = DecodeImage(b);
+        Check("C-IMG-4 png IHDR 30000x30000", !b.empty() && Refused(d), "expected refused with no pixels, got " + Show(d));
+        const std::string b2 = pngSized(4097, 48);
+        const Decoded d2 = DecodeImage(b2);
+        Check("C-IMG-4 png 4097 wide", !b2.empty() && !d2.ok, "expected refused, got " + Show(d2));
+    }
+    {
+        std::string b = *jpg;
+        size_t sof = b.find("\xFF\xC0");
+        if (sof == std::string::npos) sof = b.find("\xFF\xC2");
+        if (Check("C-IMG-4 jpg has SOF", sof != std::string::npos && sof + 9 < b.size(), "no SOF0/SOF2 in preview.jpg"))
+        {
+            b[sof + 5] = (char)(60000 >> 8);
+            b[sof + 6] = (char)(60000 & 0xFF);
+            b[sof + 7] = (char)(60000 >> 8);
+            b[sof + 8] = (char)(60000 & 0xFF);
+            const Decoded d = DecodeImage(b);
+            Check("C-IMG-4 jpg SOF 60000x60000", Refused(d), "expected refused with no pixels, got " + Show(d));
+        }
+    }
+    Check("C-IMG-5 empty input", Refused(DecodeImage("")), "expected refused, got " + Show(DecodeImage("")));
+    const std::string html = "<!DOCTYPE html><html><body>not a picture</body></html>";
+    Check("C-IMG-5 HTML text", Refused(DecodeImage(html)), "expected refused, got " + Show(DecodeImage(html)));
+#ifndef _WIN32
+    const std::string gif("GIF89a\x01\x00\x01\x00\x80\x00\x00\xFF\xFF\xFF\x00\x00\x00\x21\xF9\x04\x01\x00\x00\x00\x00"
+                          "\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3B",
+                          43);
+    Check("C-IMG-5 1x1 GIF refused on Linux", Refused(DecodeImage(gif)), "expected refused, got " + Show(DecodeImage(gif)));
+#endif
+}
+
+// ======================================================================================
+// The five mods of C-SCAN / C-OV and the synthetic disc
+// ======================================================================================
+// Titles are chosen so that none is part of another title, a path or a file name.
+//  (a) alpha_mod     top-level layout, [Mod] Name/Author/Version      title Amberwolf
+//  (b) bravo_mod     files/ layout, no mod.ini                         title bravo_mod
+//  (c) charlie_mod   mod.ini title                                     title Cobaltfinch (disabled)
+//  (d) delta_mod     Releases = RENP8P only                            title Duskheron (other release)
+//  (e) echo_wrap/echo_inner/mod.ini "Title=Emberlynx", no section      title Emberlynx
+
+// Disc layout (byte offsets; Wii: stored / 4)
+constexpr uint64_t kDolAt = 0x4000, kFstAt = 0x5000;
+constexpr uint32_t kDolSize = 0x800, kApploaderSize = 0x100;
+static const std::vector<FstFile> kDiscFiles = {
+    { "top_one.bin", 0x8000, 0x1000 },   // (a) larger, (b) smaller
+    { "top_two.bin", 0x9100, 0x300 },    // (c), (d), (e): the "fourth" file
+    { "grp/g_one.bin", 0xA000, 0x1000 }, // (a) smaller, named GRP/G_ONE.BIN
+    { "grp/g_two.bin", 0xB100, 0x600 },  // (b) equal size
+};
+static unsigned SeedOf(const std::string& path)
+{
+    return path == "top_one.bin" ? 0x11 : path == "top_two.bin" ? 0x22 : path == "grp/g_one.bin" ? 0x33 : 0x44;
+}
+// The mods' files: size and pattern seed
+constexpr uint32_t kA_T1 = 0x1800, kA_G1 = 0x800, kB_T1 = 0xC00, kB_G2 = 0x600, kE_T2 = 0x200, kC_T2 = 0x300;
+
+static void MakeFiveMods(const fs::path& mods)
+{
+    WriteBytes(mods / "alpha_mod" / "mod.ini", "[Mod]\nName = Amberwolf\nAuthor = Ash Penwright\nVersion = 3.1\n");
+    WriteBytes(mods / "alpha_mod" / "top_one.bin", Pattern(kA_T1, 0xA1));
+    WriteBytes(mods / "alpha_mod" / "GRP" / "G_ONE.BIN", Pattern(kA_G1, 0xA2));
+    WriteBytes(mods / "alpha_mod" / "extras" / "notes_qz.txt", "not a game file");
+    WriteBytes(mods / "bravo_mod" / "files" / "top_one.bin", Pattern(kB_T1, 0xB1));
+    WriteBytes(mods / "bravo_mod" / "files" / "grp" / "g_two.bin", Pattern(kB_G2, 0xB2));
+    WriteBytes(mods / "charlie_mod" / "mod.ini", "title = Cobaltfinch\n");
+    WriteBytes(mods / "charlie_mod" / "top_two.bin", Pattern(kC_T2, 0xC1));
+    WriteBytes(mods / "delta_mod" / "mod.ini", "[Mod]\ntitle = Duskheron\nReleases = RENP8P\n");
+    WriteBytes(mods / "delta_mod" / "top_two.bin", Pattern(kC_T2, 0xD1));
+    WriteBytes(mods / "echo_wrap" / "echo_inner" / "mod.ini", "Title=Emberlynx\n");
+    WriteBytes(mods / "echo_wrap" / "echo_inner" / "top_two.bin", Pattern(kE_T2, 0xE1));
+}
+
+static const std::vector<ModSetting> kFiveSettings = { { "ALPHA_MOD", true }, { "bravo_mod", true }, { "charlie_mod", false } };
+
+static std::string Folders(const std::vector<ModInfo>& v)
+{
+    std::vector<std::string> f;
+    for (const ModInfo& m : v) f.push_back(m.folder + (m.enabled ? "" : "(off)") + (m.forRelease ? "" : "(other)"));
+    return Join(f);
+}
+
+static const ModInfo* FindMod(const std::vector<ModInfo>& v, const std::string& folder)
+{
+    for (const ModInfo& m : v)
+        if (m.folder == folder) return &m;
+    return nullptr;
+}
+
+// ======================================================================================
+// C-SCAN: scanning (B1c-10 to B1c-21)
+// ======================================================================================
+
+static void TestScan()
+{
+    TempGroup g("scan");
+    const fs::path mods = g.root / "mods";
+    MakeFiveMods(mods);
+    const std::vector<ModInfo> v = Mods_Scan({ mods }, kFiveSettings, kGameId);
+    const std::vector<std::string> want = { "alpha_mod", "bravo_mod", "charlie_mod", "delta_mod", "echo_wrap" };
+    std::vector<std::string> got;
+    for (const ModInfo& m : v) got.push_back(m.folder);
+    Check("C-SCAN-1 five mods in settings then name order", got == want, "expected " + Join(want) + ", got " + Folders(v));
+    if (v.size() != 5 || got != want) return;
+    Check("C-SCAN-2 (a) title/author/version from mod.ini",
+          v[0].title == "Amberwolf" && v[0].author == "Ash Penwright" && v[0].version == "3.1",
+          "title " + Vs(v[0].title, "Amberwolf") + " author " + Vs(v[0].author, "Ash Penwright") + " version " + Vs(v[0].version, "3.1"));
+    Check("C-SCAN-2 (a) enabled, root is its folder", v[0].enabled && SamePath(v[0].root, mods / "alpha_mod"),
+          "root=" + U8(v[0].root));
+    Check("C-SCAN-2 (b) title is the folder name", v[1].title == "bravo_mod", "title " + Vs(v[1].title, "bravo_mod"));
+    Check("C-SCAN-2 (b) root is files/", SamePath(v[1].root, mods / "bravo_mod" / "files"), "root=" + U8(v[1].root));
+    Check("C-SCAN-2 (b) dir is its folder", SamePath(v[1].dir, mods / "bravo_mod"), "dir=" + U8(v[1].dir));
+    Check("C-SCAN-3 (c) disabled", !v[2].enabled && v[2].title == "Cobaltfinch",
+          "enabled=" + std::to_string(v[2].enabled) + " title " + Vs(v[2].title, "Cobaltfinch"));
+    Check("C-SCAN-3 (d) enabled but not for this release", v[3].enabled && !v[3].forRelease,
+          "enabled=" + std::to_string(v[3].enabled) + " forRelease=" + std::to_string(v[3].forRelease));
+    Check("B1c-12 (d) Releases key upper-cased", v[3].releases == std::vector<std::string>{ "RENP8P" }, "releases=" + std::to_string(v[3].releases.size()) + (v[3].releases.empty() ? std::string() : " first " + Vs(v[3].releases[0], "RENP8P")));
+    Check("C-SCAN-3 (a),(b),(e) for this release", v[0].forRelease && v[1].forRelease && v[4].forRelease, Folders(v));
+    Check("C-SCAN-4 (e) title from inner mod.ini", v[4].title == "Emberlynx", "title " + Vs(v[4].title, "Emberlynx"));
+    Check("C-SCAN-4 (e) root is the inner folder", SamePath(v[4].root, mods / "echo_wrap" / "echo_inner"), "root=" + U8(v[4].root));
+    Check("B1c-20 fileCount", v[0].fileCount == 4 && v[1].fileCount == 2 && v[4].fileCount == 2,
+          std::format("expected 4/2/2 (a)/(b)/(e), got {}/{}/{}", v[0].fileCount, v[1].fileCount, v[4].fileCount));
+    const std::vector<ModSetting> s = Mods_Settings(v);
+    bool same = s.size() == 5;
+    for (size_t i = 0; same && i < 5; i++) same = s[i].folder == want[i] && s[i].enabled == (i != 2);
+    std::vector<std::string> sf;
+    for (const ModSetting& x : s) sf.push_back(x.folder + (x.enabled ? "=on" : "=off"));
+    Check("C-SCAN-5 Mods_Settings same order, (c) off", same, "got " + Join(sf));
+    const std::vector<ModInfo> none = Mods_Scan({ g.root / "does_not_exist" }, {}, kGameId);
+    Check("C-SCAN-6 missing root gives nothing", none.empty(), "got " + Folders(none));
+    // B1c-13: a region name of the release counts as the release
+    WriteBytes(mods / "golf_mod" / "mod.ini", "title = Glintmoor\nreleases = usa\n");
+    WriteBytes(mods / "golf_mod" / "x.bin", "x");
+    const std::vector<ModInfo> v2 = Mods_Scan({ mods }, {}, kGameId);
+    const ModInfo* golf = FindMod(v2, "golf_mod");
+    Check("B1c-13 region name USA matches RENE8P", golf && golf->forRelease, golf ? "forRelease=false" : "golf_mod not found");
+    const std::vector<ModInfo> v3 = Mods_Scan({ mods }, {}, "RENP8P");
+    const ModInfo* golf3 = FindMod(v3, "golf_mod");
+    Check("B1c-13 region name USA does not match RENP8P", golf3 && !golf3->forRelease, golf3 ? "forRelease=true" : "golf_mod not found");
+    // B1c-22
+    Mods_SetLoaded(v);
+    Check("B1c-22 Mods_SetLoaded/Mods_Loaded", Mods_Loaded().size() == 5 && Mods_Loaded()[0].folder == "alpha_mod",
+          "loaded=" + Folders(Mods_Loaded()));
+    Mods_SetLoaded({});
+}
+
+// ======================================================================================
+// C-OV: the disc overlay (ios/disc.cpp with Mods_BuildOverlay)
+// ======================================================================================
+
+// Writes the synthetic Wii disc folder; returns the fst.bin bytes
+static std::string MakeDisc(const fs::path& data)
+{
+    const std::string fst = BuildFst(kDiscFiles, 2);
+    std::string boot(0x440, '\0');
+    std::memcpy(&boot[0], "RENE8P", 6);
+    PutBE32(boot, 0x18, 0x5D1C9EA3);   // Wii magic word
+    PutBE32(boot, 0x420, (uint32_t)(kDolAt >> 2));
+    PutBE32(boot, 0x424, (uint32_t)(kFstAt >> 2));
+    PutBE32(boot, 0x428, (uint32_t)((fst.size() + 3) >> 2));
+    PutBE32(boot, 0x42C, (uint32_t)((fst.size() + 3) >> 2));
+    WriteBytes(data / "sys" / "boot.bin", boot);
+    WriteBytes(data / "sys" / "bi2.bin", Pattern(0x2000, 0x5B));
+    WriteBytes(data / "sys" / "apploader.img", Pattern(kApploaderSize, 0x5A));
+    WriteBytes(data / "sys" / "main.dol", Pattern(kDolSize, 0x5D));
+    WriteBytes(data / "sys" / "fst.bin", fst);
+    for (const FstFile& f : kDiscFiles) WriteBytes(data / "files" / P(f.path), Pattern(f.size, SeedOf(f.path)));
+    return fst;
+}
+
+static std::string ReadPart(uint64_t offset, uint32_t len)
+{
+    std::string s(len, '\0');
+    Disc_ReadPartition(offset, len, (uint8_t*)s.data());
+    return s;
+}
+
+// Offset (bytes) and size of a file's FST entry as the disc layer hands it out
+static bool FstEntry(const std::string& path, uint64_t& offset, uint32_t& size)
+{
+    const std::vector<uint8_t>& fst = Disc_Fst();
+    const uint32_t i = FstIndexOf(fst, path);
+    if (!i) return false;
+    offset = (uint64_t)GetBE32(&fst[i * 12 + 4]) << 2;
+    size = GetBE32(&fst[i * 12 + 8]);
+    return true;
+}
+
+static std::string Hex(uint64_t v)
+{
+    return std::format("{:#x}", v);
+}
+
+// Where two byte strings first differ (for failure lines)
+static std::string Diff(const std::string& want, const std::string& got)
+{
+    if (want == got) return "equal";
+    size_t i = 0;
+    while (i < want.size() && i < got.size() && want[i] == got[i]) i++;
+    return std::format("sizes {} / {}, first difference at {:#x}", want.size(), got.size(), i);
+}
+
+static std::string Ips(const std::vector<std::pair<uint32_t, std::string>>& records)
+{
+    std::string s = "PATCH";
+    for (const auto& [off, data] : records)
+    {
+        s += (char)(off >> 16);
+        s += (char)(off >> 8);
+        s += (char)off;
+        s += (char)(data.size() >> 8);
+        s += (char)data.size();
+        s += data;
+    }
+    return s + "EOF";
+}
+
+static std::string ApplyIps(std::string base, uint32_t off, const std::string& data)
+{
+    if (base.size() < off + data.size()) base.resize(off + data.size(), '\0');
+    base.replace(off, data.size(), data);
+    return base;
+}
+
+static std::map<std::string, fs::file_time_type::rep> CacheState(const fs::path& dir)
+{
+    std::map<std::string, fs::file_time_type::rep> m;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file()) m[U8(it->path().filename())] = fs::last_write_time(it->path(), ec).time_since_epoch().count();
+    return m;
+}
+
+static std::string Names(const std::map<std::string, fs::file_time_type::rep>& m)
+{
+    std::vector<std::string> v;
+    for (const auto& kv : m) v.push_back(kv.first);
+    return Join(v);
+}
+
+static void TestOverlay()
+{
+    TempGroup g("overlay");
+    const fs::path data = g.root / "data", mods = g.root / "mods";
+    const std::string fstBytes = MakeDisc(data);
+    MakeFiveMods(mods);
+    const std::string dataText = U8(data);
+    const auto T1 = kDiscFiles[0], T2 = kDiscFiles[1], G1 = kDiscFiles[2], G2 = kDiscFiles[3];
+
+    std::vector<ModInfo> list = Mods_Scan({ mods }, kFiveSettings, kGameId);
+    size_t mark = LogMark();
+    const bool opened = Disc_Open(dataText, "", list);
+    if (!Check("C-OV-1 Disc_Open with the five mods", opened, "data=" + dataText + " mods=" + Folders(list) + LogSince(mark)))
+        return;
+    // 2. the larger replacement
+    uint64_t off = 0;
+    uint32_t size = 0;
+    bool found = FstEntry(T1.path, off, size);
+    Check("C-OV-2 larger file: new size, offset on 32 KiB past the data",
+          found && size == kA_T1 && off % 0x8000 == 0 && off >= 0x10000,
+          "expected size " + Hex(kA_T1) + " at a 32 KiB multiple >= 0x10000, got " + (found ? "size " + Hex(size) + " offset " + Hex(off) : "no entry"));
+    if (found)
+    {
+        const std::string a = Pattern(kA_T1, 0xA1);
+        Check("C-OV-2 larger file read whole", ReadPart(off, kA_T1) == a, Diff(a, ReadPart(off, kA_T1)));
+        Check("C-OV-2 larger file middle part", ReadPart(off + 0x700, 0x300) == a.substr(0x700, 0x300), "read at +0x700");
+        const std::string tail = ReadPart(off + kA_T1 - 0x100, 0x200);
+        Check("C-OV-2 read past its end gives zeros", tail == a.substr(kA_T1 - 0x100) + std::string(0x100, '\0'),
+              Diff(a.substr(kA_T1 - 0x100) + std::string(0x100, '\0'), tail));
+        Check("C-OV-2 old location reads zeros", ReadPart(T1.offset, T1.size) == std::string(T1.size, '\0'),
+              "old extent " + Hex(T1.offset) + " not zero");
+    }
+    // 3. the smaller replacement (named in other case in the mod)
+    found = FstEntry(G1.path, off, size);
+    Check("C-OV-3 smaller file keeps offset, new size", found && off == G1.offset && size == kA_G1,
+          "expected offset " + Hex(G1.offset) + " size " + Hex(kA_G1) + ", got " + (found ? Hex(off) + " / " + Hex(size) : "no entry"));
+    {
+        const std::string want = Pattern(kA_G1, 0xA2) + std::string(G1.size - kA_G1, '\0');
+        const std::string got = ReadPart(G1.offset, G1.size);
+        Check("C-OV-3 old extent: mod bytes then zeros", got == want, Diff(want, got));
+    }
+    // 4. the equal-size replacement
+    found = FstEntry(G2.path, off, size);
+    Check("C-OV-4 equal-size file keeps offset and size", found && off == G2.offset && size == G2.size,
+          found ? Hex(off) + " / " + Hex(size) : "no entry");
+    Check("C-OV-4 read inside gives (b)'s bytes", ReadPart(G2.offset + 0x100, 0x100) == Pattern(kB_G2, 0xB2).substr(0x100, 0x100),
+          "read at " + Hex(G2.offset + 0x100));
+    // 5. the fourth file from (e)
+    found = FstEntry(T2.path, off, size);
+    const std::string e = Pattern(kE_T2, 0xE1);
+    Check("C-OV-5 fourth file from (e)", found && off == T2.offset && size == kE_T2 && ReadPart(T2.offset, kE_T2) == e,
+          found ? "entry " + Hex(off) + " / " + Hex(size) + ", " + Diff(e, ReadPart(T2.offset, kE_T2)) : "no entry");
+    // 6. the FST and main.dol regions
+    {
+        const std::vector<uint8_t>& f = Disc_Fst();
+        const std::string fst(f.begin(), f.end());
+        Check("C-OV-6 FST region reads Disc_Fst()", ReadPart(kFstAt, (uint32_t)fst.size()) == fst, Diff(fst, ReadPart(kFstAt, (uint32_t)fst.size())));
+        Check("C-OV-6 main.dol region", ReadPart(kDolAt, kDolSize) == Pattern(kDolSize, 0x5D), "main.dol bytes differ");
+    }
+    // 7. by path, other case
+    {
+        std::string out;
+        const bool ok = Disc_ReadFileByPath("GRP/g_ONE.bin", out);
+        Check("C-OV-7 Disc_ReadFileByPath other case gives the mod's file", ok && out == Pattern(kA_G1, 0xA2),
+              "ok=" + std::to_string(ok) + " " + Diff(Pattern(kA_G1, 0xA2), out));
+    }
+    // 8-10. log lines
+    Check("C-OV-8 L18 warning names the file and both titles", LogHas(mark, 2, { "top_one.bin", "Amberwolf", "bravo_mod" }), LogFacts(mark, { "top_one.bin", "Amberwolf", "bravo_mod" }));
+    Check("C-OV-9 L17 info names (a) and its non-game file", LogHas(mark, 1, { "Amberwolf", "extras/notes_qz.txt" }), LogFacts(mark, { "Amberwolf", "extras/notes_qz.txt" }));
+    Check("C-OV-10 L14 info names (d)", LogHas(mark, 1, { "Duskheron" }), LogFacts(mark, { "Duskheron" }));
+    Check("C-OV-10 no line names (c)", !LogHas(mark, -1, { "Cobaltfinch" }), LogFacts(mark, { "Cobaltfinch" }));
+    // 11. rename a loaded mod file away and back while the disc is open
+    {
+        std::error_code ec1, ec2;
+        const fs::path f = mods / "alpha_mod" / "top_one.bin", away = mods / "alpha_mod" / "top_one.bin.away";
+        fs::rename(f, away, ec1);
+        if (!ec1) fs::rename(away, f, ec2);
+        Check("C-OV-11 a loaded mod file can be renamed away and back", !ec1 && !ec2 && Exists(f),
+              "rename: " + ec1.message() + " / back: " + ec2.message());
+    }
+    // 12. (a) and (b) swapped
+    {
+        const std::vector<ModSetting> swapped = { { "bravo_mod", true }, { "alpha_mod", true }, { "charlie_mod", false } };
+        list = Mods_Scan({ mods }, swapped, kGameId);
+        mark = LogMark();
+        const bool ok = Disc_Open(dataText, "", list);
+        found = ok && FstEntry(T1.path, off, size);
+        Check("C-OV-12 swapped: top file from (b) keeps offset with (b)'s size", found && off == T1.offset && size == kB_T1,
+              found ? Hex(off) + " / " + Hex(size) : "open=" + std::to_string(ok) + " no entry");
+        const std::string want = Pattern(kB_T1, 0xB1) + std::string(T1.size - kB_T1, '\0');
+        Check("C-OV-12 swapped: reads (b)'s bytes then zeros", ReadPart(T1.offset, T1.size) == want, Diff(want, ReadPart(T1.offset, T1.size)));
+        Check("C-OV-12 swapped: warning names file and both titles", LogHas(mark, 2, { "top_one.bin", "Amberwolf", "bravo_mod" }), LogFacts(mark, { "top_one.bin", "Amberwolf", "bravo_mod" }));
+    }
+    // 13. no mods
+    {
+        const bool ok = Disc_Open(dataText, "", {});
+        const std::vector<uint8_t>& f = Disc_Fst();
+        Check("C-OV-13 no mods: Disc_Fst() equals fst.bin", ok && std::string(f.begin(), f.end()) == fstBytes,
+              "open=" + std::to_string(ok) + " " + Diff(fstBytes, std::string(f.begin(), f.end())));
+        Check("C-OV-13 no mods: file reads as installed", ReadPart(T1.offset, T1.size) == Pattern(T1.size, SeedOf(T1.path)), "top_one.bin differs");
+        const uint64_t from = T1.offset, to = G1.offset;
+        std::string want = Pattern(T1.size, SeedOf(T1.path));
+        want += std::string(T2.offset - (T1.offset + T1.size), '\0');
+        want += Pattern(T2.size, SeedOf(T2.path));
+        want += std::string(G1.offset - (T2.offset + T2.size), '\0');
+        const std::string got = ReadPart(from, (uint32_t)(to - from));
+        Check("C-OV-13 no mods: span file, gap, file, gap", got == want, Diff(want, got));
+        std::string out;
+        Check("C-OV-13 no mods: Disc_ReadFileByPath", Disc_ReadFileByPath("grp/g_two.bin", out) && out == Pattern(G2.size, SeedOf(G2.path)),
+              Diff(Pattern(G2.size, SeedOf(G2.path)), out));
+    }
+    // 14-19. patches (sixth mod), cache in <temp>/cache
+    const fs::path cache = g.root / "cache";
+    std::error_code ec;
+    fs::create_directories(cache, ec);
+    Mods_SetCacheDir(cache);
+    const std::string ipsG2a = "IPSA", ipsT1 = "IPST", ipsG2b = "IPSB";
+    WriteBytes(mods / "foxtrot_mod" / "mod.ini", "title = Fernquill\n");
+    WriteBytes(mods / "foxtrot_mod" / "grp" / "g_two.bin.ips", Ips({ { 0x10, ipsG2a } }));
+    WriteBytes(mods / "foxtrot_mod" / "patches" / "top_one.bin.ips", Ips({ { 0x1000, ipsT1 } }));
+    WriteBytes(mods / "foxtrot_mod" / "top_two.bin.ups", std::string("UPS1") + "\x7F\x13nonsense body that is no patch at all");
+    const std::vector<ModSetting> patchSettings = { { "alpha_mod", true }, { "foxtrot_mod", true }, { "bravo_mod", false },
+                                                    { "charlie_mod", false }, { "delta_mod", false }, { "echo_wrap", false } };
+    list = Mods_Scan({ mods }, patchSettings, kGameId);
+    mark = LogMark();
+    bool ok = Disc_Open(dataText, "", list);
+    const std::string g2Installed = Pattern(G2.size, SeedOf(G2.path));
+    {
+        std::string out;
+        const std::string want = ApplyIps(g2Installed, 0x10, ipsG2a);
+        Check("C-OV-14 folder file = installed file with the patch", ok && Disc_ReadFileByPath(G2.path, out) && out == want,
+              "open=" + std::to_string(ok) + " " + Diff(want, out) + LogSince(mark, 20));
+        Check("C-OV-14 same size", FstEntry(G2.path, off, size) && size == G2.size, "size " + Hex(size));
+        std::string t1;
+        const std::string wantT1 = ApplyIps(Pattern(kA_T1, 0xA1), 0x1000, ipsT1);
+        Check("C-OV-15 top file = (a)'s file with the patch", Disc_ReadFileByPath(T1.path, t1) && t1 == wantT1, Diff(wantT1, t1));
+        Check("C-OV-15 size stays (a)'s", FstEntry(T1.path, off, size) && size == kA_T1, "size " + Hex(size));
+        std::string t2;
+        Check("C-OV-16 fourth file is the installed one", Disc_ReadFileByPath(T2.path, t2) && t2 == Pattern(T2.size, SeedOf(T2.path)),
+              Diff(Pattern(T2.size, SeedOf(T2.path)), t2));
+        Check("C-OV-16 warning names the damaged patch", LogHas(mark, 2, { "top_two.bin.ups" }), LogFacts(mark, { "top_two.bin.ups" }));
+        Check("C-OV-17 no info line names the mod with the damaged patch", !LogHas(mark, 1, { "Fernquill", "top_two.bin.ups" }), LogFacts(mark, { "Fernquill", "top_two.bin.ups" }));
+    }
+    const auto before = CacheState(cache);
+    ok = Disc_Open(dataText, "", list);
+    const auto again = CacheState(cache);
+    Check("C-OV-18 reopening reuses the cache (names and times unchanged)", ok && !before.empty() && before == again,
+          "before " + Names(before) + ", after " + Names(again));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    WriteBytes(mods / "foxtrot_mod" / "grp" / "g_two.bin.ips", Ips({ { 0x20, ipsG2b } }));
+    ok = Disc_Open(dataText, "", list);
+    {
+        std::string out;
+        const std::string want = ApplyIps(g2Installed, 0x20, ipsG2b);
+        Check("C-OV-19 changed patch applied", ok && Disc_ReadFileByPath(G2.path, out) && out == want, Diff(want, out));
+        const auto after = CacheState(cache);
+        Check("C-OV-19 cache holds exactly two files", after.size() == 2, "cache: " + Names(after));
+    }
+    Disc_Open(U8(g.root / "no_disc_here"), "", {});   // (closes the files the disc layer keeps open)
+}
+
+// ======================================================================================
+// C-INS: installing (B1b)
+// ======================================================================================
+
+// A stand-in for ImagePatch_Convert: refuses the patches named in `refuse`, else writes `writes`
+// (relative path -> "JOB:<patch file name>") into the job's folder
+struct StandIn
+{
+    int calls = 0;
+    std::map<std::string, std::string> refuse;
+    std::vector<std::string> writes;
+    std::string note;
+    std::string progress = "stand-in progress 4471";
+    bool patchesExisted = true;
+    int writeFailures = 0;   // files of `writes` the stand-in could not write
+    std::vector<ImagePatchJob> jobs;
+};
+
+static std::function<ImagePatchResult(const std::vector<ImagePatchJob>&, std::atomic<bool>*, const ImagePatchStatus&)>
+Converter(std::shared_ptr<StandIn> s)
+{
+    return [s](const std::vector<ImagePatchJob>& jobs, std::atomic<bool>*, const ImagePatchStatus& status) {
+        s->calls++;
+        s->jobs = jobs;
+        ImagePatchResult r;
+        if (status) status(s->progress);
+        for (const ImagePatchJob& j : jobs)
+        {
+            if (!Exists(j.patch)) s->patchesExisted = false;
+            const std::string name = U8(j.patch.filename());
+            const auto it = s->refuse.find(name);
+            if (it != s->refuse.end())
+            {
+                r.why.push_back(it->second);
+                continue;
+            }
+            // make_preferred: on Windows the job's folder may be an extended-length path
+            // (\\?\X:\..., B1c-40), where the system takes '/' as part of a name rather than
+            // as a separator, so the relative path must use '\' there (no-op elsewhere)
+            for (const std::string& w : s->writes)
+                if (!WriteBytes(j.outDir / P(w).make_preferred(), "JOB:" + name)) s->writeFailures++;
+            r.why.push_back("");
+        }
+        r.note = s->note;
+        return r;
+    };
+}
+
+static const std::vector<std::string> kInsDisc = { "common.bin",          "item.bin",    "obj/chara.bin",
+                                                   "obj/stage/map01.bin", "snd/bgm.bin", "movie.thp" };
+
+static void TestInstall()
+{
+    TempGroup g("install");
+    const fs::path mods = g.root / "mods", tex = g.root / "textures", arc = g.root / "archives";
+    const InstallTargets t = MakeTargets(mods, tex, kInsDisc);
+    std::error_code ec;
+    fs::create_directories(mods / ".image_patch", ec);   // a dot folder: never a mod (C-INS-24)
+    const std::string tid = kGameId;
+
+    // 1. storybook layout
+    {
+        const InstallSource src = MakeSource(101, "Storybook");
+        const InstallResult r = Install("C-INS-1", arc / "storybook.zip", AFmt::Zip,
+                                        { { "Storybook Mod/mod.ini", "[Mod]\nname = Storybook\nauthor = Quill Writer\n" },
+                                          { "Storybook Mod/common.bin", "MAIN-COMMON" },
+                                          { "Storybook Mod/Alternative Files/common.bin", "ALT-COMMON" },
+                                          { "Storybook Mod/preview.png", "PNGDATA" },
+                                          { "Install Instructions.txt", "read me first" } },
+                                        src, t);
+        const fs::path d = mods / "Storybook Mod";
+        Check("C-INS-1 ok, one folder named as the archive's folder, no textures",
+              r.ok && r.modFolders == std::vector<std::string>{ "Storybook Mod" } && r.textureFolders.empty(), Describe(r));
+        Check("C-INS-1 disc file holds the main copy", ReadOr(d / "common.bin") == "MAIN-COMMON", "common.bin " + Vs(ReadOr(d / "common.bin"), "MAIN-COMMON"));
+        Check("C-INS-1 alternative sub-folder came along", ReadOr(d / "Alternative Files" / "common.bin") == "ALT-COMMON",
+              "tree: " + Join(ListTree(d)));
+        Check("C-INS-1 mod.ini kept (author text present)", Contains(ReadOr(d / "mod.ini"), "Quill Writer"), "mod.ini " + TextFacts(ReadOr(d / "mod.ini"), { "Quill Writer" }));
+        Check("C-INS-1 instructions file not installed",
+              !Exists(mods / "Install Instructions.txt") && !Exists(d / "Install Instructions.txt"), "mods: " + Join(ListTree(mods)));
+    }
+    // 2. 7-Zip, mirror at the top level, label with ':' and '?'
+    {
+        const InstallSource src = MakeSource(102, "Mod: Two?");
+        const InstallResult r = Install("C-INS-2", arc / "two.7z", AFmt::SevenZip,
+                                        { { "item.bin", "TWO-ITEM" }, { "obj/chara.bin", "TWO-CHARA" }, { "readme.txt", "hello" } },
+                                        src, t);
+        const fs::path d = mods / "Mod_ Two_";
+        Check("C-INS-2 ok, folder is the label with ':' and '?' as '_'",
+              r.ok && r.modFolders == std::vector<std::string>{ "Mod_ Two_" }, Describe(r));
+        Check("C-INS-2 file contents", ReadOr(d / "item.bin") == "TWO-ITEM" && ReadOr(d / "obj" / "chara.bin") == "TWO-CHARA",
+              "tree: " + Join(ListTree(d)));
+        const std::string ini = ReadOr(d / "mod.ini");
+        Check("C-INS-2 generated mod.ini name = label", IniValue(ini, "name") == src.name, "name " + Vs(IniValue(ini, "name"), src.name));
+        Check("C-INS-2 generated mod.ini author = source author", IniValue(ini, "author") == src.author, "author " + Vs(IniValue(ini, "author"), src.author));
+    }
+    // 3. generic top folder with files/ and a mod.ini
+    const std::string gammaIni = "; packed by hand\r\ntitle = Gamma Title\r\nauthor = G\r\n";
+    {
+        const InstallSource src = MakeSource(103, "Gamma Pack");
+        const InstallResult r = Install("C-INS-3", arc / "gamma.zip", AFmt::Zip,
+                                        { { "mod/files/obj/stage/map01.bin", "GAMMA-MAP" }, { "mod/mod.ini", gammaIni } }, src, t);
+        const fs::path d = mods / "Gamma Pack";
+        Check("C-INS-3 folder named after the label", r.ok && r.modFolders == std::vector<std::string>{ "Gamma Pack" }, Describe(r));
+        Check("C-INS-3 file under files/", ReadOr(d / "files" / "obj" / "stage" / "map01.bin") == "GAMMA-MAP", "tree: " + Join(ListTree(d)));
+        Check("C-INS-3 mod.ini byte-identical", ReadOr(d / "mod.ini") == gammaIni, "mod.ini " + Vs(ReadOr(d / "mod.ini"), gammaIni));
+    }
+    // 4. Dolphin texture pack under <a>/<b>/<ID>/ with a sub-folder, plus a controller profile
+    {
+        const InstallSource src = MakeSource(104, "Delta Textures");
+        const InstallResult r = Install("C-INS-4", arc / "delta.zip", AFmt::Zip,
+                                        { { "Pack Root/textures/" + tid + "/tex1_64x64_aaaa1111_0.png", "TEXA" },
+                                          { "Pack Root/textures/" + tid + "/ui/tex1_32x32_bbbb2222_0.dds", "TEXB" },
+                                          { "Profiles/GCPad/MyPadQz.ini", "[Profile]\nDevice = XInput/0/Gamepad\n" } },
+                                        src, t);
+        const fs::path d = tex / tid / "Delta Textures";
+        Check("C-INS-4 ok, no mod folders, one texture folder <ID>/<label>",
+              r.ok && r.modFolders.empty() && r.textureFolders == std::vector<std::string>{ tid + "/Delta Textures" }, Describe(r));
+        Check("C-INS-4 both textures at their relative paths",
+              ReadOr(d / "tex1_64x64_aaaa1111_0.png") == "TEXA" && ReadOr(d / "ui" / "tex1_32x32_bbbb2222_0.dds") == "TEXB",
+              "tree: " + Join(ListTree(tex)));
+        Check("C-INS-4 exactly one note, naming the profile", r.notes.size() == 1 && AnyContains(r.notes, { "MyPadQz.ini" }), NotesFacts(r.notes, { "MyPadQz.ini" }));
+    }
+    // 5. a pack with no ID folder
+    {
+        const InstallSource src = MakeSource(105, "Epsilon Tex");
+        const InstallResult r = Install("C-INS-5", arc / "eps.zip", AFmt::Zip,
+                                        { { "MyTex/tex1_16x16_cccc3333_0.png", "TEXC" } }, src, t);
+        Check("C-INS-5 texture folder <gameId>/<label>",
+              r.ok && r.textureFolders == std::vector<std::string>{ tid + "/Epsilon Tex" } &&
+                  ReadOr(tex / tid / "Epsilon Tex" / "tex1_16x16_cccc3333_0.png") == "TEXC",
+              Describe(r) + " tree: " + Join(ListTree(tex)));
+    }
+    // 6. nested ID folders: the innermost is the pack folder
+    {
+        const InstallSource src = MakeSource(106, "Zeta Tex");
+        const InstallResult r = Install("C-INS-6", arc / "zeta.zip", AFmt::Zip,
+                                        { { "Outer/" + Lower(tid) + "/" + tid + "/tex1_8x8_dddd4444_0.png", "TEXD" } }, src, t);
+        Check("C-INS-6 files directly in <ID>/<label>/",
+              r.ok && r.textureFolders == std::vector<std::string>{ tid + "/Zeta Tex" } &&
+                  ReadOr(tex / tid / "Zeta Tex" / "tex1_8x8_dddd4444_0.png") == "TEXD",
+              Describe(r) + " tree: " + Join(ListTree(tex / tid / "Zeta Tex")));
+    }
+    // 7. a code mod
+    {
+        const InstallSource src = MakeSource(107, "Eta Code");
+        const InstallResult r = Install("C-INS-7", arc / "code.zip", AFmt::Zip,
+                                        { { "Code Mod/sys/main.dol", "DOLBYTES" }, { "Code Mod/snd/bgm.bin", "CODE-BGM" },
+                                          { "Code Mod/hooks/speedqz.cpp", "// hook" } },
+                                        src, t);
+        const fs::path d = mods / "Code Mod";
+        Check("C-INS-7 ok, sys/main.dol and the hook in the mod folder",
+              r.ok && r.modFolders == std::vector<std::string>{ "Code Mod" } && Exists(d / "sys" / "main.dol") &&
+                  Exists(d / "hooks" / "speedqz.cpp"),
+              Describe(r) + " tree: " + Join(ListTree(d)));
+        Check("C-INS-7 a note names the first code part (the hook)", AnyContains(r.notes, { "speedqz.cpp" }), NotesFacts(r.notes, { "speedqz.cpp" }));
+        Check("C-INS-7 the note names tools/build_generated.py", AnyContains(r.notes, { "build_generated.py" }), NotesFacts(r.notes, { "build_generated.py" }));
+    }
+    // 8. main.dol.xdelta in a folder
+    {
+        const InstallSource src = MakeSource(108, "Theta Dol");
+        const InstallResult r = Install("C-INS-8", arc / "dol.zip", AFmt::Zip, { { "Dol Patch/main.dol.xdelta", "not really vcdiff" } }, src, t);
+        Check("C-INS-8 ok, kept in the folder named as the archive's",
+              r.ok && r.modFolders == std::vector<std::string>{ "Dol Patch" } && Exists(mods / "Dol Patch" / "main.dol.xdelta"),
+              Describe(r) + " tree: " + Join(ListTree(mods / "Dol Patch")));
+    }
+    // 9. file patches
+    {
+        const InstallSource src = MakeSource(109, "Iota Recolor");
+        const InstallResult r = Install("C-INS-9", arc / "recolor.zip", AFmt::Zip,
+                                        { { "Recolor/files/snd/bgm.bin.bps", "patch-a" }, { "Recolor/patches/movie.thp.ups", "patch-b" } },
+                                        src, t);
+        const fs::path d = mods / "Recolor";
+        Check("C-INS-9 ok, both patches at their paths, no notes",
+              r.ok && r.modFolders == std::vector<std::string>{ "Recolor" } && Exists(d / "files" / "snd" / "bgm.bin.bps") &&
+                  Exists(d / "patches" / "movie.thp.ups") && r.notes.empty(),
+              Describe(r) + " tree: " + Join(ListTree(d)));
+    }
+    // 10-11. a whole-image patch: no converter, then a converter but no image
+    const std::vector<AEntry> imageArc = { { "Hack Image (USA).xdelta", "VCD-not-really" }, { "readme.txt", "how to" } };
+    {
+        const std::vector<std::string> before = ListNames(mods);
+        const InstallResult r = Install("C-INS-10", arc / "image.zip", AFmt::Zip, imageArc, MakeSource(110, "Kappa Image"), t);
+        Check("C-INS-10 no converter: not ok, not needsImage", !r.ok && !r.needsImage, Describe(r));
+        Check("C-INS-10 message names the patch", Contains(r.message, "Hack Image (USA).xdelta"), Describe(r, { "Hack Image (USA).xdelta" }));
+        Check("C-INS-10 no folder made", r.modFolders.empty() && ListNames(mods) == before, "mods: " + Join(ListNames(mods)));
+    }
+    {
+        InstallTargets t2 = t;
+        auto s = std::make_shared<StandIn>();
+        t2.imagePatch = Converter(s);
+        const std::vector<std::string> before = ListNames(mods);
+        const InstallResult r = Install("C-INS-11", arc / "image.zip", AFmt::Zip, imageArc, MakeSource(110, "Kappa Image"), t2);
+        Check("C-INS-11 converter, no image: not ok, needsImage", !r.ok && r.needsImage && s->calls == 0,
+              Describe(r) + " converter calls=" + std::to_string(s->calls));
+        Check("C-INS-11 no folder made", r.modFolders.empty() && ListNames(mods) == before, "mods: " + Join(ListNames(mods)));
+    }
+    // 12. with a disc image path set: the stand-in converts
+    {
+        InstallTargets t2 = t;
+        auto s = std::make_shared<StandIn>();
+        s->writes = { "files/snd/bgm.bin", "sys/main.dol" };
+        s->note = "Stand-in converter note 7731 (kept verbatim)";
+        t2.imagePatch = Converter(s);
+        t2.discImage = g.root / "never_read.iso";
+        std::vector<std::string> progress;
+        t2.status = [&progress](const std::string& text) { progress.push_back(text); };
+        const InstallResult r = Install("C-INS-12", arc / "image_folder.zip", AFmt::Zip,
+                                        { { "Image Hack/Hack Image (USA).xdelta", "VCD-not-really" }, { "Image Hack/readme.txt", "how to" } },
+                                        MakeSource(111, "Lambda Image"), t2);
+        const fs::path d = mods / "Image Hack";
+        Check("C-INS-12 converter called once, the job's patch existed", s->calls == 1 && s->patchesExisted && s->jobs.size() == 1,
+              "calls=" + std::to_string(s->calls) + " jobs=" + std::to_string(s->jobs.size()));
+        Check("C-INS-12 ok, one folder named as the archive's folder", r.ok && r.modFolders == std::vector<std::string>{ "Image Hack" },
+              Describe(r, { "main.dol", "Hack Image (USA).xdelta" }) + " stand-in write failures=" + std::to_string(s->writeFailures));
+        Check("C-INS-12 written files are there",
+              ReadOr(d / "files" / "snd" / "bgm.bin") == "JOB:Hack Image (USA).xdelta" && Exists(d / "sys" / "main.dol"),
+              "tree: " + Join(ListTree(d)) + " stand-in write failures=" + std::to_string(s->writeFailures));
+        Check("C-INS-12 the patch file is not", !Exists(d / "Hack Image (USA).xdelta"), "tree: " + Join(ListTree(d)));
+        Check("C-INS-12 code-part note names main.dol", AnyContains(r.notes, { "main.dol" }), NotesFacts(r.notes, { "main.dol" }));
+        Check("C-INS-12 a note names the patch", AnyContains(r.notes, { "Hack Image (USA).xdelta" }), NotesFacts(r.notes, { "Hack Image (USA).xdelta" }));
+        Check("C-INS-12 the stand-in's note unchanged", Has(r.notes, s->note), NotesFacts(r.notes, { s->note }) + " one note is exactly it: " + (Has(r.notes, s->note) ? "yes" : "no"));
+        Check("C-INS-12 progress text reached the caller's status", Has(progress, s->progress), "status texts=" + std::to_string(progress.size()) + " stand-in text among them: " + (Has(progress, s->progress) ? "yes" : "no"));
+    }
+    // 13. two whole-image patches, one refused
+    {
+        InstallTargets t2 = t;
+        auto s = std::make_shared<StandIn>();
+        s->writes = { "files/snd/bgm.bin" };
+        s->refuse["Quest Saga (EUR).xdelta"] = "region mismatch 5512";
+        t2.imagePatch = Converter(s);
+        t2.discImage = g.root / "never_read.iso";
+        const InstallResult r = Install("C-INS-13", arc / "two_regions.zip", AFmt::Zip,
+                                        { { "Quest Saga (USA).xdelta", "VCD-usa" }, { "Quest Saga (EUR).xdelta", "VCD-eur" } },
+                                        MakeSource(112, "Mu Quest"), t2);
+        Check("C-INS-13 ok, one folder named after the applied patch's target",
+              r.ok && r.modFolders == std::vector<std::string>{ "Quest Saga (USA)" }, Describe(r, { "Quest Saga (EUR).xdelta" }) + " stand-in write failures=" + std::to_string(s->writeFailures));
+        Check("C-INS-13 its files from that job",
+              ReadOr(mods / "Quest Saga (USA)" / "files" / "snd" / "bgm.bin") == "JOB:Quest Saga (USA).xdelta",
+              "tree: " + Join(ListTree(mods / "Quest Saga (USA)")) + " stand-in write failures=" + std::to_string(s->writeFailures));
+        Check("C-INS-13 a note names the refused patch with the reason",
+              AnyContains(r.notes, { "Quest Saga (EUR).xdelta", "region mismatch 5512" }),
+              NotesFacts(r.notes, { "Quest Saga (EUR).xdelta", "region mismatch 5512" }));
+    }
+    // 14. one whole-image patch, refused
+    {
+        InstallTargets t2 = t;
+        auto s = std::make_shared<StandIn>();
+        s->refuse["Lone Hack.xdelta"] = "checksum differs 9031";
+        t2.imagePatch = Converter(s);
+        t2.discImage = g.root / "never_read.iso";
+        const std::vector<std::string> before = ListNames(mods);
+        const InstallResult r = Install("C-INS-14", arc / "lone.zip", AFmt::Zip, { { "Lone Hack.xdelta", "VCD" } },
+                                        MakeSource(113, "Nu Lone"), t2);
+        Check("C-INS-14 not ok, message has the reason", !r.ok && Contains(r.message, "checksum differs 9031"), Describe(r, { "checksum differs 9031" }));
+        Check("C-INS-14 no folder made", ListNames(mods) == before, "mods: " + Join(ListNames(mods)));
+    }
+    // 15. only a Dolphin GameSettings ini with cheats
+    {
+        const InstallResult r = Install("C-INS-15", arc / "cheats.zip", AFmt::Zip,
+                                        { { tid + ".ini", "[Gecko]\n$Infinite Health\n04000000 00000000\n" } },
+                                        MakeSource(114, "Xi Cheats"), t);
+        Check("C-INS-15 not ok, a note names the ini, message names the label",
+              !r.ok && !r.notes.empty() && AnyContains(r.notes, { tid + ".ini" }) && Contains(r.message, "Xi Cheats"), Describe(r, { "Xi Cheats", tid + ".ini" }));
+    }
+    // 16. only a readme
+    {
+        const InstallResult r = Install("C-INS-16", arc / "readme.zip", AFmt::Zip, { { "readme.txt", "nothing here" } },
+                                        MakeSource(115, "Omicron Readme"), t);
+        Check("C-INS-16 not ok, no notes, message names the label", !r.ok && r.notes.empty() && Contains(r.message, "Omicron Readme"),
+              Describe(r, { "Omicron Readme" }));
+    }
+    // 17. a garbage file named .rar
+    {
+        WriteBytes(arc / "garbage.rar", "this is not an archive at all, just text pretending to be one");
+        const InstallResult r = ModInstall_Archive(arc / "garbage.rar", MakeSource(116, "Pi Garbage"), t);
+        Check("C-INS-17 not ok, message names the label", !r.ok && Contains(r.message, "Pi Garbage"), Describe(r, { "Pi Garbage" }));
+    }
+    // 18. long paths
+    {
+        const std::string a(90, 'a'), b(90, 'b'), alt = "Alternative variant with a rather long descriptive folder name " + std::string(30, 'x');
+        const InstallResult r = Install("C-INS-18", arc / "deep.zip", AFmt::Zip,
+                                        { { a + "/" + b + "/Deep Mod/snd/bgm.bin", "DEEP-BGM" },
+                                          { a + "/" + b + "/Deep Mod/" + alt + "/snd/bgm.bin", "DEEP-ALT" } },
+                                        MakeSource(117, "Rho Deep"), t);
+        Check("C-INS-18 ok, one folder named as the innermost folder", r.ok && r.modFolders == std::vector<std::string>{ "Deep Mod" },
+              Describe(r));
+        Check("C-INS-18 disc file readable", ReadOr(mods / "Deep Mod" / "snd" / "bgm.bin") == "DEEP-BGM", "tree: " + Join(ListTree(mods / "Deep Mod")));
+    }
+    // 19. two top-level folders with the same disc file
+    {
+        const InstallResult r = Install("C-INS-19", arc / "variants.zip", AFmt::Zip,
+                                        { { "Variant Red/snd/bgm.bin", "RED" }, { "Variant Blue/snd/bgm.bin", "BLUE" } },
+                                        MakeSource(118, "Sigma Variants"), t);
+        Check("C-INS-19 two mod folders in name order",
+              r.ok && r.modFolders == std::vector<std::string>{ "Variant Blue", "Variant Red" }, Describe(r));
+    }
+    // 20. escaping entries
+    {
+        const InstallResult r = Install("C-INS-20", arc / "escape.zip", AFmt::Zip,
+                                        { { "../escape_q7.bin", "ESC" }, { "Safe Folder/snd/bgm.bin", "SAFE" }, { "C:/drive_q7.bin", "DRV" } },
+                                        MakeSource(119, "Tau Safe"), t);
+        Check("C-INS-20 ok", r.ok && r.modFolders == std::vector<std::string>{ "Safe Folder" }, Describe(r));
+        // anywhere in this group's folder, or next to it (where "../" from the group would land)
+        std::string where;
+        for (const std::string& rel : ListTree(g.root))
+            if (Contains(rel, "escape_q7.bin") || Contains(rel, "drive_q7.bin")) where += " " + rel;
+        for (const fs::path& p : { g.root.parent_path() / "escape_q7.bin", g.root.parent_path() / "drive_q7.bin" })
+            if (Exists(p)) where += " " + U8(p);
+#ifdef _WIN32
+        if (Exists(P("C:/drive_q7.bin"))) where += " C:/drive_q7.bin";
+#endif
+        Check("C-INS-20 nothing written for the escaping entries", where.empty(), "found:" + where);
+    }
+    // 21. a hand-made folder of the same name
+    {
+        WriteBytes(mods / "Upsilon Folder" / "hand.txt", "HAND");
+        const InstallResult r = Install("C-INS-21", arc / "upsilon.zip", AFmt::Zip, { { "Upsilon Folder/snd/bgm.bin", "UPS" } },
+                                        MakeSource(120, "Upsilon Mod"), t);
+        Check("C-INS-21 installed to <name> (2)", r.ok && r.modFolders == std::vector<std::string>{ "Upsilon Folder (2)" }, Describe(r));
+        Check("C-INS-21 hand-made folder unchanged",
+              ReadOr(mods / "Upsilon Folder" / "hand.txt") == "HAND" && ListTree(mods / "Upsilon Folder") == std::vector<std::string>{ "hand.txt" },
+              "tree: " + Join(ListTree(mods / "Upsilon Folder")));
+    }
+    // 22. update of check 1's mod
+    {
+        InstallSource src = MakeSource(101, "Storybook");
+        src.fileId = 1011;
+        src.fileAdded = 1800000000;
+        const InstallResult r = Install("C-INS-22", arc / "storybook2.zip", AFmt::Zip,
+                                        { { "Storybook Renamed/common.bin", "UPDATED-COMMON" } }, src, t);
+        Check("C-INS-22 ok, same folder name as before", r.ok && r.modFolders == std::vector<std::string>{ "Storybook Mod" }, Describe(r));
+        Check("C-INS-22 new content", ReadOr(mods / "Storybook Mod" / "common.bin") == "UPDATED-COMMON" &&
+                                          !Exists(mods / "Storybook Mod" / "Alternative Files"),
+              "tree: " + Join(ListTree(mods / "Storybook Mod")));
+        Check("C-INS-22 no folder of the new archive name", !Exists(mods / "Storybook Renamed"), "mods: " + Join(ListNames(mods)));
+    }
+    // recommended: top-level mirror with a tex1_ file (B1b-33)
+    {
+        const InstallResult r = Install("B1b-33", arc / "mixed.zip", AFmt::Zip,
+                                        { { "movie.thp", "PHI-MOVIE" }, { "tex1_4x4_eeee5555_0.png", "TEXE" } },
+                                        MakeSource(121, "Phi Mixed"), t);
+        Check("B1b-33 top-level mirror takes the tex1_ file",
+              r.ok && r.modFolders == std::vector<std::string>{ "Phi Mixed" } && Exists(mods / "Phi Mixed" / "tex1_4x4_eeee5555_0.png"),
+              Describe(r) + " tree: " + Join(ListTree(mods / "Phi Mixed")));
+        Check("B1b-33 empty texture folder made and recorded",
+              r.textureFolders == std::vector<std::string>{ tid + "/Phi Mixed" } && IsDir(tex / tid / "Phi Mixed") &&
+                  ListNames(tex / tid / "Phi Mixed").empty(),
+              Describe(r));
+        const auto recs = ModInstall_Records(mods);
+        const InstalledMod* m = FindRecord(recs, 121);
+        Check("B1b-38 the empty pack folder is in the record", m && m->textures == std::vector<std::string>{ tid + "/Phi Mixed" },
+              m ? "textures " + Join(m->textures) : "no record 121");
+    }
+    // 23. records
+    {
+        const auto recs = ModInstall_Records(mods);
+        const std::set<uint64_t> want = { 101, 102, 103, 104, 105, 106, 107, 108, 109, 111, 112, 117, 118, 119, 120, 121 };
+        std::set<uint64_t> got;
+        for (const InstalledMod& m : recs) got.insert(m.modId);
+        Check("C-INS-23 one record per successful install, none for refused ones", got == want && recs.size() == want.size(),
+              "ids " + RecordIds(recs));
+        const InstalledMod* up = FindRecord(recs, 101);
+        Check("C-INS-23 the updated mod once, new file id and time, one mods entry",
+              CountRecords(recs, 101) == 1 && up && up->fileId == 1011 && up->fileAdded == 1800000000 &&
+                  up->mods == std::vector<std::string>{ "Storybook Mod" } && up->textures.empty(),
+              up ? std::format("count={} file={} added={} mods={}", CountRecords(recs, 101), up->fileId, up->fileAdded, Join(up->mods))
+                 : "no record 101");
+        const InstalledMod* pack = FindRecord(recs, 104);
+        Check("C-INS-23 the pack: one textures entry, no mods",
+              pack && pack->mods.empty() && pack->textures == std::vector<std::string>{ tid + "/Delta Textures" },
+              pack ? "mods " + Join(pack->mods) + " textures " + Join(pack->textures) : "no record 104");
+        const InstalledMod* two = FindRecord(recs, 102);
+        Check("B1b-38 record fields from the source",
+              two && two->name == "Mod: Two?" && two->fileId == 1020 && two->version == "v102.0" && two->fileName == "file_102.zip" &&
+                  two->fileAdded == 1700000102 && two->date.size() == 10 && two->date[4] == '-' && two->date[7] == '-',
+              two ? "name " + Vs(two->name, "Mod: Two?") + " file " + std::to_string(two->fileId) + " version " + Vs(two->version, "v102.0") + " file name " +
+                        Vs(two->fileName, "file_102.zip") + " added " + std::to_string(two->fileAdded) + " date " + TextFacts(two->date, { "-" }) : "no record 102");
+        Check("B1b-52 gamebanana.json written, no .tmp left",
+              Exists(mods / "gamebanana.json") && !Exists(mods / "gamebanana.json.tmp"), "mods: " + Join(ListNames(mods)));
+    }
+    // 24. the game's view
+    {
+        const fs::path cache = g.root / "cache";
+        fs::create_directories(cache, ec);
+        Mods_SetCacheDir(cache);
+        const std::vector<ModInfo> list = Mods_Scan({ mods }, {}, kGameId);
+        const ModInfo* gamma = FindMod(list, "Gamma Pack");
+        Check("C-INS-24 scan has check 3's mod with its mod.ini title and files/ root",
+              gamma && gamma->title == "Gamma Title" && SamePath(gamma->root, mods / "Gamma Pack" / "files"),
+              gamma ? "title " + Vs(gamma->title, "Gamma Title") + " root " + U8(gamma->root) : "not found in " + Folders(list));
+        bool dot = false;
+        for (const ModInfo& m : list) dot = dot || (!m.folder.empty() && m.folder[0] == '.');
+        Check("C-INS-24 no folder starting with '.'", !dot, Folders(list));
+        const auto overlay = Mods_BuildOverlay(list, kInsDisc);
+        const auto it = overlay.find("common.bin");
+        Check("C-INS-24 check 1's disc file maps to the updated content",
+              it != overlay.end() && ReadOr(it->second.host) == "UPDATED-COMMON" && it->second.size == 14,
+              it == overlay.end() ? "common.bin not in the overlay" : "host " + U8(it->second.host) + " holds " + Vs(ReadOr(it->second.host), "UPDATED-COMMON"));
+        Check("C-INS-24 checks 2's and 3's disc files included",
+              overlay.count("item.bin") && overlay.count("obj/chara.bin") && overlay.count("obj/stage/map01.bin"),
+              std::format("item.bin {} obj/chara.bin {} obj/stage/map01.bin {}", overlay.count("item.bin"), overlay.count("obj/chara.bin"),
+                          overlay.count("obj/stage/map01.bin")));
+        if (it != overlay.end() && it->second.mod < list.size())
+            Check("B1c-34 override's mod index is the winner's position", list[it->second.mod].folder == "Storybook Mod",
+                  "mod index " + std::to_string(it->second.mod) + " is " + list[it->second.mod].folder);
+    }
+    // 25. removal
+    {
+        const size_t before = ModInstall_Records(mods).size();
+        std::string msg;
+        const bool r1 = ModInstall_Remove(t, 104, msg);
+        Check("C-INS-25 Remove of the pack's id succeeds, its folder is gone", r1 && !Exists(tex / tid / "Delta Textures"),
+              "result " + std::to_string(r1) + " message " + TextFacts(msg, { "Delta Textures" }));
+        Check("B1b-55 R2 message names the record's name", Contains(msg, "Delta Textures"), "message " + TextFacts(msg, { "Delta Textures" }));
+        std::string msg2;
+        const bool r2 = ModInstall_RemoveFolder(t, "Storybook Mod", msg2);
+        Check("C-INS-25 RemoveFolder of check 1's folder succeeds, it is gone", r2 && !Exists(mods / "Storybook Mod"),
+              "result " + std::to_string(r2) + " message " + TextFacts(msg2, { "Storybook Mod" }));
+        std::string m3, m4;
+        const bool r3 = ModInstall_RemoveFolder(t, "", m3), r4 = ModInstall_RemoveFolder(t, "..", m4);
+        Check("C-INS-25 RemoveFolder \"\" and \"..\" fail, mods folder still there", !r3 && !r4 && IsDir(mods) && IsDir(tex),
+              "\"\" -> " + std::to_string(r3) + ", \"..\" -> " + std::to_string(r4));
+        Check("B1b-56 R4 message has the folder text", Contains(m4, ".."), "message " + TextFacts(m4, { ".." }));
+        const auto recs = ModInstall_Records(mods);
+        Check("C-INS-25 two fewer records, those ids gone",
+              recs.size() + 2 == before && !FindRecord(recs, 101) && !FindRecord(recs, 104), "ids " + RecordIds(recs));
+        Check("C-INS-25 hand-made folder untouched", ReadOr(mods / "Upsilon Folder" / "hand.txt") == "HAND", "tree: " + Join(ListTree(mods / "Upsilon Folder")));
+        Check("C-INS-25 no .staging folder left", !Exists(mods / ".staging"), "mods: " + Join(ListNames(mods)));
+        std::string m5;
+        const bool r5 = ModInstall_Remove(t, 999999, m5);
+        Check("B1b-55 Remove of an unknown id is false", !r5, "message " + TextFacts(m5));
+        // B1b-56: a hand-made folder, not in any record
+        WriteBytes(mods / "Loose Folder" / "x.txt", "x");
+        std::string m6;
+        const bool r6 = ModInstall_RemoveFolder(t, "Loose Folder", m6);
+        Check("B1b-56 RemoveFolder of an unrecorded folder", r6 && !Exists(mods / "Loose Folder") && Contains(m6, "Loose Folder"),
+              "result " + std::to_string(r6) + " message " + TextFacts(m6, { "Loose Folder" }));
+        // B1b-56: a folder of a record with two mods entries goes alone, the record keeps the other
+        std::string m7;
+        const bool r7 = ModInstall_RemoveFolder(t, "Variant Red", m7);
+        const auto recs2 = ModInstall_Records(mods);
+        const InstalledMod* v = FindRecord(recs2, 118);
+        Check("B1b-56 one folder of a two-folder record", r7 && !Exists(mods / "Variant Red") && Exists(mods / "Variant Blue") && v &&
+                                                              v->mods == std::vector<std::string>{ "Variant Blue" },
+              "result " + std::to_string(r7) + (v ? " record mods " + Join(v->mods) : " record 118 gone"));
+    }
+}
+
+// ======================================================================================
+// C-HOST: hostile input (B1b)
+// ======================================================================================
+
+static void TestHostile()
+{
+    TempGroup g("hostile");
+    const fs::path mods = g.root / "mods", tex = g.root / "textures", arc = g.root / "archives";
+    const std::vector<std::string> disc = { "test.txt", "testdir/test.txt", "test.bin", "common.bin" };
+    const InstallTargets t = MakeTargets(mods, tex, disc);
+    const fs::path sentinel = g.root / "outside" / "sentinel.txt", texSentinel = tex / "sentinel.txt";
+    WriteBytes(sentinel, "SENTINEL-OUTSIDE");
+    WriteBytes(texSentinel, "SENTINEL-TEXTURES");
+    const auto sentinelsIntact = [&] {
+        return ReadOr(sentinel) == "SENTINEL-OUTSIDE" && ReadOr(texSentinel) == "SENTINEL-TEXTURES";
+    };
+    const std::string tid = kGameId;
+    std::error_code ec;
+
+    // 1. untrusted source text
+    InstallSource evil = MakeSource(201, "x");
+    evil.name = "Evil\nName [1]\r\nmod = ..\\..\\escape \"quoted\" {\"id\": 5, \"mods\": [\"..\"]}";
+    evil.version = "1.0\n[Mod]\nname = injected";
+    evil.fileName = "..\\..\\evil\n\"file\".zip";
+    evil.author = "Bad \"Author\"\nmod = ..\\..\\x\r\n[1]";
+    {
+        const InstallResult r = Install("C-HOST-1", arc / "host1.zip", AFmt::Zip, { { "Host Folder/common.bin", "HOST" } }, evil, t);
+        Check("C-HOST-1 ok, one folder named as the archive's folder", r.ok && r.modFolders == std::vector<std::string>{ "Host Folder" },
+              Describe(r));
+        const auto recs = ModInstall_Records(mods);
+        const InstalledMod* m = FindRecord(recs, 201);
+        Check("C-HOST-1 record name/version/file name exactly as given",
+              m && m->name == evil.name && m->version == evil.version && m->fileName == evil.fileName,
+              m ? "name " + Vs(m->name, evil.name) + " version " + Vs(m->version, evil.version) + " file " + Vs(m->fileName, evil.fileName) : "no record 201");
+        Check("C-HOST-1 record mods = the folder, no textures",
+              m && m->mods == std::vector<std::string>{ "Host Folder" } && m->textures.empty(),
+              m ? "mods " + Join(m->mods) + " textures " + Join(m->textures) : "no record");
+        Check("C-HOST-1 gamebanana.json exists, gamebanana.ini does not",
+              Exists(mods / "gamebanana.json") && !Exists(mods / "gamebanana.ini"), "mods: " + Join(ListNames(mods)));
+        const std::string ini = ReadOr(mods / "Host Folder" / "mod.ini");
+        std::vector<std::string> lines;
+        size_t at = 0;
+        while (at < ini.size())
+        {
+            size_t nl = ini.find('\n', at);
+            if (nl == std::string::npos) nl = ini.size();
+            lines.push_back(ini.substr(at, nl - at));
+            at = nl + 1;
+        }
+        bool clean = lines.size() == 4 && lines[0] == "[Mod]";
+        for (const std::string& l : lines) clean = clean && l.find('\r') == std::string::npos;
+        Check("C-HOST-1 generated mod.ini has exactly four lines", clean, "mod.ini " + TextFacts(ini, { "\r" }) + " lines=" + std::to_string(lines.size()) + " first is [Mod]: " + (!lines.empty() && lines[0] == "[Mod]" ? "yes" : "no"));
+        Check("C-HOST-1 mod.ini keys name, author, version",
+              lines.size() == 4 && IniPairs(ini).size() == 3 && IniPairs(ini)[0].first == "name" && IniPairs(ini)[1].first == "author" &&
+                  IniPairs(ini)[2].first == "version",
+              "lines=" + std::to_string(lines.size()) + " pairs=" + std::to_string(IniPairs(ini).size()) + " " + TextFacts(ini, { "name", "author", "version" }));
+        Check("C-HOST-1 nothing outside mods", sentinelsIntact() && ListNames(g.root) == std::vector<std::string>{ "archives", "mods", "outside", "textures" },
+              "root: " + Join(ListNames(g.root)));
+    }
+    const fs::path recFile = mods / "gamebanana.json";
+    const std::string goodRecords = ReadOr(recFile);
+    // 2. hand-edited records
+    {
+        nlohmann::json doc = nlohmann::json::parse(goodRecords, nullptr, false);
+        if (!Check("C-HOST-2 records file is JSON with records", doc.is_object() && doc.contains("records") && doc["records"].is_array(),
+                   "records file " + TextFacts(goodRecords, { "records" })))
+            return;
+        nlohmann::json a = { { "id", 202 }, { "file", 2020 }, { "name", "Hostile A" }, { "version", "1" }, { "file_name", "a.zip" },
+                             { "file_added", 5 }, { "date", "2026-01-01" } };
+        a["mods"] = nlohmann::json::array({ "../escape", "/abs/path", "x/..", "a/b", "CON", ".", "..", "C:\\evil", "C:", 5, nullptr,
+                                            nlohmann::json::array({ "nested" }) });
+        a["textures"] = nlohmann::json::array({ "../../tex", tid + "\\pack", tid, tid + "/Valid Pack", "C:/tex/pack" });
+        doc["records"].push_back(a);
+        doc["records"].push_back({ { "id", "203" }, { "name", "String id" }, { "mods", nlohmann::json::array({ "Host Folder" }) } });
+        doc["records"].push_back({ { "id", 204 }, { "name", "String mods" }, { "mods", "Host Folder" } });
+        doc["records"].push_back({ { "id", 205 }, { "name", "All invalid" }, { "mods", nlohmann::json::array({ "..", "a\\b" }) },
+                                   { "textures", nlohmann::json::array({ "x" }) } });
+        doc["records"].push_back(42);
+        WriteBytes(recFile, doc.dump(2));
+        const size_t mark = LogMark();
+        const auto recs = ModInstall_Records(mods);
+        std::vector<uint64_t> ids;
+        for (const InstalledMod& m : recs) ids.push_back(m.modId);
+        Check("C-HOST-2 four records (original, first, string-mods, all-invalid)", ids == std::vector<uint64_t>{ 201, 202, 204, 205 },
+              "ids " + RecordIds(recs));
+        const InstalledMod* m = FindRecord(recs, 202);
+        Check("C-HOST-2 first: no mods, exactly the valid texture entry",
+              m && m->mods.empty() && m->textures == std::vector<std::string>{ tid + "/Valid Pack" },
+              m ? "mods " + Join(m->mods) + " textures " + Join(m->textures) : "no record 202");
+        const InstalledMod* m4 = FindRecord(recs, 204);
+        const InstalledMod* m5 = FindRecord(recs, 205);
+        Check("C-HOST-2 the others: no mods, no textures",
+              m4 && m5 && m4->mods.empty() && m4->textures.empty() && m5->mods.empty() && m5->textures.empty(),
+              (m4 ? "204 mods " + Join(m4->mods) : std::string("no 204")) + (m5 ? " 205 mods " + Join(m5->mods) + " textures " + Join(m5->textures) : " no 205"));
+        Check("B1b-53 L11 warnings name the records file", LogHas(mark, 2, { "gamebanana.json" }), LogFacts(mark, { "gamebanana.json" }));
+    }
+    // 3. an update for the first hostile record
+    {
+        const InstallResult r = Install("C-HOST-3", arc / "host3.zip", AFmt::Zip,
+                                        { { "Host Update/test.bin", "UPDATE" }, { "Tex Side/" + tid + "/tex1_2x2_ffff6666_0.png", "TEXF" } },
+                                        MakeSource(202, "Hostile A"), t);
+        Check("C-HOST-3 ok, mod folder named as the archive's", r.ok && r.modFolders == std::vector<std::string>{ "Host Update" }, Describe(r));
+        Check("C-HOST-3 texture folder is the record's valid entry", r.textureFolders == std::vector<std::string>{ tid + "/Valid Pack" } &&
+                                                                         Exists(tex / tid / "Valid Pack" / "tex1_2x2_ffff6666_0.png"),
+              Describe(r) + " tree: " + Join(ListTree(tex)));
+        Check("C-HOST-3 sentinels intact", sentinelsIntact(), "outside " + TextFacts(ReadOr(sentinel)) + " textures " + TextFacts(ReadOr(texSentinel)));
+    }
+    // 4. removing the other hostile records, then the updated one
+    {
+        std::string msg;
+        ModInstall_Remove(t, 204, msg);
+        ModInstall_Remove(t, 205, msg);
+        const bool r = ModInstall_Remove(t, 202, msg);
+        Check("C-HOST-4 last removal succeeds, its folders gone",
+              r && !Exists(mods / "Host Update") && !Exists(tex / tid / "Valid Pack"), "result " + std::to_string(r) + " message " + TextFacts(msg));
+        Check("C-HOST-4 sentinels intact, check 1's mod still there", sentinelsIntact() && Exists(mods / "Host Folder" / "common.bin"),
+              "mods: " + Join(ListNames(mods)));
+        const auto recs = ModInstall_Records(mods);
+        Check("C-HOST-4 one record left", recs.size() == 1 && recs[0].modId == 201, "ids " + RecordIds(recs));
+    }
+    // 5. broken records files
+    {
+        const std::string good = ReadOr(recFile);
+        int n = 0;
+        for (const std::string& bad : { std::string("{\"records\": [ {\"id\": 1"), std::string("[1, 2, 3]"),
+                                        std::string("{\"records\": 5, \"comment\": \"x\"}"), std::string("") })
+        {
+            WriteBytes(recFile, bad);
+            const size_t mark = LogMark();
+            const auto recs = ModInstall_Records(mods);
+            Check("C-HOST-5 broken records file #" + std::to_string(++n) + " gives no records", recs.empty(),
+                  "file " + Q(bad) + " gave ids " + RecordIds(recs));
+            Check("B1b-53 L10 warning for broken records file #" + std::to_string(n), LogHas(mark, 2, { "gamebanana.json" }), LogFacts(mark, { "gamebanana.json" }));
+        }
+        WriteBytes(recFile, good);
+    }
+    // 6. legacy gamebanana.ini in another mods folder
+    {
+        const fs::path mods2 = g.root / "mods2", tex2 = g.root / "textures2";
+        const InstallTargets t2 = MakeTargets(mods2, tex2, disc);
+        WriteBytes(mods2 / "Legacy Mod" / "a.bin", "A");
+        WriteBytes(tex2 / tid / "Legacy Pack" / "tex1_1x1_0000_0.png", "T");
+        WriteBytes(mods2 / "gamebanana.ini", "; records of installed mods\n"
+                                             "\n"
+                                             "[301]\n"
+                                             "name = Legacy Name\n"
+                                             "file = 3010\n"
+                                             "version = 2.5\n"
+                                             "mod = Legacy Mod\n"
+                                             "mod = ../../outside\n"
+                                             "texture = " + tid + "/Legacy Pack\n"
+                                             "texture = ../outside/x\n");
+        const size_t mark = LogMark();
+        const auto recs = ModInstall_Records(mods2);
+        const InstalledMod* m = recs.size() == 1 ? &recs[0] : nullptr;
+        Check("C-HOST-6 legacy ini gives one record with its fields",
+              m && m->modId == 301 && m->fileId == 3010 && m->name == "Legacy Name" && m->version == "2.5" &&
+                  m->mods == std::vector<std::string>{ "Legacy Mod" } && m->textures == std::vector<std::string>{ tid + "/Legacy Pack" },
+              m ? std::format("id {} file {} name {} version {} mods {} textures {}", m->modId, m->fileId, Vs(m->name, "Legacy Name"), Vs(m->version, "2.5"),
+                              Join(m->mods), Join(m->textures))
+                : "ids " + RecordIds(recs));
+        Check("B1b-54 L12 warning names the dropped value", LogHas(mark, 2, { "../../outside" }), LogFacts(mark, { "../../outside" }));
+        Check("C-HOST-6 afterwards: json exists, ini gone, .bak exists",
+              Exists(mods2 / "gamebanana.json") && !Exists(mods2 / "gamebanana.ini") && Exists(mods2 / "gamebanana.ini.bak"),
+              "mods2: " + Join(ListNames(mods2)));
+        Check("C-HOST-6 reading again: one record", ModInstall_Records(mods2).size() == 1, "ids " + RecordIds(ModInstall_Records(mods2)));
+        std::string msg;
+        const bool r = ModInstall_Remove(t2, 301, msg);
+        Check("C-HOST-6 removing it succeeds, both folders gone, sentinel intact",
+              r && !Exists(mods2 / "Legacy Mod") && !Exists(tex2 / tid / "Legacy Pack") && sentinelsIntact(),
+              "result " + std::to_string(r) + " message " + TextFacts(msg) + " mods2: " + Join(ListNames(mods2)));
+        Check("C-HOST-6 no records remain", ModInstall_Records(mods2).empty(), "ids " + RecordIds(ModInstall_Records(mods2)));
+    }
+    // 7. device names
+    {
+        const std::string sup1 = "\xC2\xB9";
+        const InstallResult r = Install("C-HOST-7", arc / "devices.zip", AFmt::Zip,
+                                        { { "nul/common.bin", "N" }, { "nul/con.txt", "c" }, { "nul/Aux.Tar.gz", "a" },
+                                          { "nul/lpt" + sup1 + ".txt", "l" }, { "nul/com1 .txt", "m" }, { "nul/console.txt", "k" } },
+                                        MakeSource(206, "Device Names"), t);
+        const fs::path d = mods / "nul_";
+        Check("C-HOST-7 ok, folder nul_", r.ok && r.modFolders == std::vector<std::string>{ "nul_" }, Describe(r));
+        const std::vector<std::string> tree = ListTree(d);
+        Check("C-HOST-7 renamed device names present",
+              Has(tree, "common.bin") && Has(tree, "con_.txt") && Has(tree, "Aux_.Tar.gz") && Has(tree, "lpt" + sup1 + "_.txt") &&
+                  Has(tree, "console.txt"),
+              "tree: " + Join(tree));
+        const InstallResult r2 = Install("C-HOST-7b", arc / "com1.zip", AFmt::Zip, { { "common.bin", "COM" } }, MakeSource(207, "COM1"), t);
+        Check("C-HOST-7 label COM1 gives folder COM1_", r2.ok && r2.modFolders == std::vector<std::string>{ "COM1_" } &&
+                                                            ReadOr(mods / "COM1_" / "common.bin") == "COM",
+              Describe(r2));
+    }
+    // 8. tar (pax)
+    {
+        const std::vector<std::string> before = ListNames(mods);
+        const InstallResult r = Install("C-HOST-8", arc / "tarred.tar", AFmt::PaxTar, { { "Tar Mod/common.bin", "TAR" } },
+                                        MakeSource(208, "Tar Label"), t);
+        Check("C-HOST-8 tar refused, message names the label, nothing installed",
+              !r.ok && Contains(r.message, "Tar Label") && ListNames(mods) == before, Describe(r, { "Tar Label" }) + " mods: " + Join(ListNames(mods)));
+    }
+    // 9. mtree pointing at a file elsewhere
+    {
+        const std::vector<std::string> before = ListNames(mods);
+        const std::string mt = "#mtree\n./common.bin type=file mode=0644 contents=" + U8(sentinel) + "\n";
+        WriteBytes(arc / "evil.mtree", mt);
+        const InstallResult r = ModInstall_Archive(arc / "evil.mtree", MakeSource(209, "Mtree Label"), t);
+        Check("C-HOST-9 mtree refused, no folder made", !r.ok && ListNames(mods) == before && sentinelsIntact(),
+              Describe(r) + " mods: " + Join(ListNames(mods)));
+    }
+    // 10. RAR 4 and RAR 5 from data/
+    {
+        const fs::path data = P(RECOMP_MODS_TEST_DATA);
+        InstallSource s4;
+        s4.name = "Rar Four";
+        const InstallResult r = ModInstall_Archive(data / "rar4.rar", s4, t);
+        const fs::path d = mods / "Rar Four";
+        const std::string twenty = "test text document\r\n";
+        Check("C-HOST-10 rar4 ok, one folder", r.ok && r.modFolders == std::vector<std::string>{ "Rar Four" }, Describe(r));
+        Check("C-HOST-10 rar4 both text files hold their 20 bytes",
+              ReadOr(d / "test.txt") == twenty && ReadOr(d / "testdir" / "test.txt") == twenty, "tree: " + Join(ListTree(d)));
+        std::error_code e2;
+        Check("C-HOST-10 rar4 no testlink", !fs::exists(fs::symlink_status(d / "testlink", e2)), "tree: " + Join(ListTree(d)));
+        InstallSource s5;
+        s5.name = "Rar Five";
+        const InstallResult r5 = ModInstall_Archive(data / "rar5.rar", s5, t);
+        const auto bin = ReadBytes(mods / "Rar Five" / "test.bin");
+        Check("C-HOST-10 rar5 ok, test.bin is 1200 bytes", r5.ok && bin && bin->size() == 1200,
+              Describe(r5) + " size " + (bin ? std::to_string(bin->size()) : std::string("missing")));
+    }
+    // 11. 100001 entries
+    {
+        std::vector<AEntry> many;
+        many.reserve(100001);
+        for (int i = 0; i < 100001; i++) many.push_back({ "../" + std::to_string(i), "" });
+        const InstallResult r = Install("C-HOST-11", arc / "many.zip", AFmt::ZipStore, many, MakeSource(210, "Many Entries"), t);
+        Check("C-HOST-11 100001 entries refused, message has 100000", !r.ok && Contains(r.message, "100000"), Describe(r, { "100000" }));
+    }
+    // 12. Http_Download refuses non-https before any network use
+    {
+        std::string err;
+        const fs::path out = g.root / "dl" / "x.zip";
+        const bool ok = Http_Download("http://example.invalid/x.zip", out, err);
+        Check("C-HOST-12 http:// refused, error mentions https", !ok && Contains(Lower(err), "https"), "ok=" + std::to_string(ok) + " error " + TextFacts(Lower(err), { "https" }));
+        std::string err2;
+        const fs::path out2 = g.root / "dl" / "y.bin";
+        const bool ok2 = Http_Download("file://" + U8(sentinel), out2, err2);
+        fs::path part = out2;
+        part += ".part";
+        Check("C-HOST-12 file:// refused, no output file", !ok2 && !Exists(out2) && !Exists(part), "ok=" + std::to_string(ok2) + " error " + TextFacts(err2));
+    }
+    // 13. no staging left
+    Check("C-HOST-13 no .staging folder left", !Exists(mods / ".staging") && !Exists(g.root / "mods2" / ".staging"),
+          "mods: " + Join(ListNames(mods)));
+    Check("B1b-41 sentinels intact at the end", sentinelsIntact(), "");
+}
+
+// ======================================================================================
+// C-GB: GameBanana answers (B1d), offline, from data/gb_*.json (spec 7)
+// ======================================================================================
+
+static void TestGameBanana()
+{
+    const fs::path data = P(RECOMP_MODS_TEST_DATA);
+    const auto list = ReadBytes(data / "gb_list.json"), details = ReadBytes(data / "gb_details.json");
+    const auto incomplete = ReadBytes(data / "gb_list_incomplete.json"), nometa = ReadBytes(data / "gb_list_nometa.json");
+    const auto busy = ReadBytes(data / "gb_busy.html");
+    if (!Check("C-GB-0 recorded answers present", list && details && incomplete && nometa && busy, "missing data/gb_*.json or gb_busy.html"))
+        return;
+    const std::string img = "https://images.gamebanana.com/img/ss/mods/";
+
+    // 1. the list answer
+    std::vector<GbMod> out;
+    bool complete = false;
+    const bool ok = Gb_ParseList(*list, out, complete);
+    Check("C-GB-1 list parses: true, complete, exactly one mod", ok && complete && out.size() == 1,
+          std::format("ok={} complete={} mods={}", ok, complete, out.size()));
+    if (out.size() != 1) return;
+    GbMod m = out[0];
+    Check("C-GB-1 id, author, category from the root category, views",
+          m.id == 512345 && m.author == "Quillsmith" && m.category == "Skins" && m.views == 4321,
+          std::format("id {} author {} category {} views {}", m.id, Vs(m.author, "Quillsmith"), Vs(m.category, "Skins"), m.views));
+    Check("C-GB-1 thumb is <_sBaseUrl>/<_sFile220>", m.thumb == img + "220-90_lantern_a.jpg", Vs(m.thumb, img + "220-90_lantern_a.jpg"));
+    Check("B1d-12 model, name, url, version, added", m.model == "Mod" && m.name == "Lantern Knight Recolor" &&
+                                                         m.url == "https://gamebanana.com/mods/512345" && m.version == "1.2" && m.added == 1765000000,
+          std::format("model {} name {} url {} version {} added {}", Vs(m.model, "Mod"), Vs(m.name, "Lantern Knight Recolor"), Vs(m.url, "https://gamebanana.com/mods/512345"), Vs(m.version, "1.2"), m.added));
+    Check("B1d-12 modified is the later of modified/updated", m.modified == 1765200000, std::to_string(m.modified));
+    Check("B1d-12 likes from the list", m.likes == 17, std::to_string(m.likes));
+    Check("B1d-12 images are the _sFile530 URLs in order",
+          m.images == std::vector<std::string>{ img + "530-90_lantern_a.jpg", img + "530-90_lantern_b.jpg" },
+          "images=" + std::to_string(m.images.size()) + (m.images.size() == 2 ? " first " + Vs(m.images[0], img + "530-90_lantern_a.jpg") + " second " + Vs(m.images[1], img + "530-90_lantern_b.jpg") : std::string()));
+    Check("B1d-12 list answer: details false", !m.details && m.files.empty(), "details " + std::to_string(m.details));
+
+    // B1d-20: incomplete page, appended, model Sound, number read from a string; no metadata
+    {
+        bool c2 = true;
+        std::vector<GbMod> more = out;
+        const bool ok2 = Gb_ParseList(*incomplete, more, c2);
+        Check("B1d-20 incomplete listing: complete false, appended (not cleared), only the Sound kept",
+              ok2 && !c2 && more.size() == 2 && more[1].id == 512346 && more[1].model == "Sound",
+              std::format("ok={} complete={} mods={}", ok2, c2, more.size()));
+        if (more.size() == 2) Check("B1d-10 number field from a string (leading digits)", more[1].views == 77, std::to_string(more[1].views));
+        bool c3 = false;
+        std::vector<GbMod> v3;
+        const bool ok3 = Gb_ParseList(*nometa, v3, c3);
+        Check("B1d-20 no metadata: complete true", ok3 && c3 && v3.size() == 1, std::format("ok={} complete={} mods={}", ok3, c3, v3.size()));
+    }
+
+    // 2. the details answer
+    const bool okd = Gb_ParseDetails(*details, m);
+    Check("C-GB-2 details parse: true, details set", okd && m.details, std::format("ok={} details={}", okd, m.details));
+    Check("C-GB-2 likes, downloads, summary as given",
+          m.likes == 23 && m.downloads == 456 && m.summary == "Brighter lantern colours for the knight.",
+          std::format("likes {} downloads {} summary {}", m.likes, m.downloads, Vs(m.summary, "Brighter lantern colours for the knight.")));
+    Check("B1d-21 model kept when the answer has none", m.model == "Mod", Vs(m.model, "Mod"));
+    Check("B1d-12 category kept once set (only filled while empty)", m.category == "Skins", Vs(m.category, "Skins"));
+    Check("B1d-12 modified from the details answer", m.modified == 1765300000 && m.views == 5000 && m.version == "1.3",
+          std::format("modified {} views {} version {}", m.modified, m.views, Vs(m.version, "1.3")));
+    std::vector<uint64_t> ids;
+    for (const GbFile& f : m.files) ids.push_back(f.id);
+    Check("C-GB-2 three files ordered current, flagged, archived", ids == std::vector<uint64_t>{ 900003, 900002, 900001 },
+          [&] { std::string s; for (uint64_t i : ids) s += std::to_string(i) + " "; return "ids " + s; }());
+    if (m.files.size() == 3)
+    {
+        const GbFile& cur = m.files[0];
+        Check("C-GB-2 current file's id, version, size, clean",
+              cur.id == 900003 && cur.version == "2.0" && cur.size == 2048000 && cur.clean && !cur.archived,
+              std::format("id {} version {} size {} clean {} archived {}", cur.id, Vs(cur.version, "2.0"), cur.size, cur.clean, cur.archived));
+        Check("B1d-21 current file's name, url, md5, added, description",
+              cur.name == "lantern_v2.zip" && cur.url == "https://gamebanana.com/dl/900003" &&
+                  cur.md5 == "0123456789abcdef0123456789abcdef" && cur.added == 1765150000 && cur.description == "current release",
+              std::format("name {} url {} md5 {} added {}", Vs(cur.name, "lantern_v2.zip"), Vs(cur.url, "https://gamebanana.com/dl/900003"), Vs(cur.md5, "0123456789abcdef0123456789abcdef"), cur.added));
+        Check("C-GB-2 flagged file not clean", !m.files[1].clean, "clean=true");
+        Check("C-GB-2 last file archived", m.files[2].archived, "archived=false");
+    }
+    const std::string wantText = "Brighter lantern colours & new glow.\n\n- Red\n- Blue\nSnow \xE2\x98\x83 and A.";
+    Check("C-GB-2 text is the plain text of the HTML", m.text == wantText, "text " + Vs(m.text, wantText));
+
+    // 3. a non-answer
+    {
+        std::vector<GbMod> v;
+        v.push_back(GbMod{});
+        bool c = true;
+        Check("C-GB-3 HTML page: Gb_ParseList false, out and complete untouched", !Gb_ParseList(*busy, v, c) && v.size() == 1 && c,
+              std::format("mods {} complete {}", v.size(), c));
+        GbMod d = m;
+        Check("B1d-21 HTML page: Gb_ParseDetails false, mod unchanged", !Gb_ParseDetails(*busy, d) && d.text == m.text && d.files.size() == m.files.size(),
+              "mod changed");
+        Check("B1d-21 _idRow 0: Gb_ParseDetails false", !Gb_ParseDetails("{\"_idRow\": 0, \"_sName\": \"x\"}", d) && d.name == m.name, std::string("name unchanged: ") + (d.name == m.name ? "yes" : "no"));
+    }
+
+    // B1d-22 examples and edge rules
+    const std::vector<std::pair<std::string, std::string>> html = {
+        { "<p>Fast &lt;b&gt; mode</p><br><br><br>x&#x2603;", "Fast <b> mode\n\nx\xE2\x98\x83" },
+        { "a</p>\n<br>\nb", "a\n\nb" },
+        { "A & B", "A & B" },
+        { "<ol><li>a</li><li>b</li></ol>", "- a\n- b" },
+        { "x<br/>y<br />z", "x\ny\nz" },
+        { "a&nbsp;&nbsp; b", "a b" },
+        { "&#65x;&quot;&apos;&amp;", "A\"'&" },
+        { "&unknown; &#0; &", "&unknown; &#0; &" },
+        { "keep <unterminated tag", "keep" },
+        { "  \n<br>lead and trail  <br>\n ", "lead and trail" },
+        { "one<hr>two<h1>t</h1>three", "one\ntwot\nthree" },
+    };
+    for (const auto& [in, want] : html)
+    {
+        const std::string got = Gb_HtmlToText(in);
+        Check("B1d-22 HtmlToText(" + Q(in) + ")", got == want, "got " + Vs(got, want));
+    }
+}
+
+// ======================================================================================
+// Command-line mode (spec 6.2): one real install, no checks
+// ======================================================================================
+
+static int RunInstallMode(int argc, char** argv)
+{
+    static const std::set<std::string> known = { "--install", "--data", "--mods", "--textures", "--game", "--image", "--memory" };
+    std::map<std::string, std::string> opt;
+    for (int i = 1; i < argc; i++)
+    {
+        const std::string a = argv[i];
+        if (!known.count(a)) continue;   // unrecognised: skipped on its own
+        if (i + 1 >= argc) break;        // an option in the last position is ignored
+        opt[a] = argv[++i];
+    }
+    for (const char* need : { "--install", "--data", "--mods", "--textures" })
+        if (!opt.count(need))
+        {
+            std::printf("missing %s (see --help)\n", need);
+            return 2;
+        }
+    const fs::path data = P(opt["--data"]), mods = P(opt["--mods"]), textures = P(opt["--textures"]);
     InstallTargets t;
     t.modsDir = mods;
     t.texturesDir = textures;
-    t.gameId = game;
+    t.gameId = opt.count("--game") ? opt["--game"] : kGameId;
     t.discFiles = ModInstall_DiscFiles(data);
-    t.recycle = false;   // a test folder: replaced files are deleted
-    t.discImage = image;
-    ImagePatchMemory mode = memory == "disk" ? ImagePatchMemory::Disk
-                          : memory == "ram"  ? ImagePatchMemory::Ram
-                                             : ImagePatchMemory::Auto;
-    t.status = [](const std::string& s) { printf("  ... %s\n", s.c_str()); };
-    t.imagePatch = [&](const std::vector<ImagePatchJob>& jobs, std::atomic<bool>* cancel, const ImagePatchStatus& status) {
-        return ImagePatch_Convert(image, data, fs::path(mods) / ".image_patch", jobs, cancel, status, mode);
+    t.recycle = false;
+    if (t.discFiles.empty())
+    {
+        std::printf("no disc files: %s/sys/fst.bin is missing or empty\n", U8(data).c_str());
+        return 2;
+    }
+    std::printf("disc files: %zu\n", t.discFiles.size());
+    if (opt.count("--image")) t.discImage = P(opt["--image"]);
+    t.status = [](const std::string& text) { std::printf("progress: %s\n", text.c_str()); std::fflush(stdout); };
+    ImagePatchMemory memory = ImagePatchMemory::Auto;
+    if (opt.count("--memory") && opt["--memory"] == "disk") memory = ImagePatchMemory::Disk;
+    if (opt.count("--memory") && opt["--memory"] == "ram") memory = ImagePatchMemory::Ram;
+    const fs::path image = t.discImage;
+    t.imagePatch = [image, data, mods, memory](const std::vector<ImagePatchJob>& jobs, std::atomic<bool>* cancel,
+                                               const ImagePatchStatus& status) {
+        return ImagePatch_Convert(image, data, mods / ".image_patch", jobs, cancel, status, memory);
     };
-    printf("disc: %zu files\n", t.discFiles.size());
-    if (t.discFiles.empty()) return 2;
+
+    const std::string what = opt["--install"];
     InstallSource src;
-    fs::path archive = what;
-    std::error_code ec;
+    fs::path archive;
+    bool downloaded = false;
     if (what.rfind("gamebanana:", 0) == 0)
     {
-        GbMod m;
-        m.id = strtoull(what.c_str() + 11, nullptr, 10);
-        std::string error;
-        if (!Gb_FetchDetails(m, error) || m.files.empty()) { printf("details: %s\n", error.c_str()); return 2; }
-        const GbFile& f = m.files[0];
-        printf("%s by %s: %s (%llu bytes, md5 %s)\n", m.name.c_str(), m.author.c_str(), f.name.c_str(),
-               (unsigned long long)f.size, f.md5.c_str());
-        archive = fs::path(mods) / f.name;
+        GbMod mod;
+        mod.id = std::strtoull(what.c_str() + 11, nullptr, 10);
+        std::string err;
+        if (!Gb_FetchDetails(mod, err))
+        {
+            std::printf("GameBanana: %s\n", err.c_str());
+            return 2;
+        }
+        if (mod.files.empty())
+        {
+            std::printf("GameBanana: mod %llu has no files\n", (unsigned long long)mod.id);
+            return 2;
+        }
+        const GbFile& f = mod.files[0];
+        std::printf("mod: %s by %s\nfile: %s, %llu bytes, md5 %s\n", mod.name.c_str(), mod.author.c_str(), f.name.c_str(),
+                    (unsigned long long)f.size, f.md5.c_str());
+        fs::path name = P(f.name).filename();
+        if (name.empty() || name == "." || name == "..") name = "download.bin";
+        archive = mods / name;
+        std::error_code ec;
         fs::create_directories(mods, ec);
-        HttpProgress p;
-        if (!Http_Download(f.url, archive, error, &p)) { printf("download: %s\n", error.c_str()); return 2; }
-        printf("downloaded %llu bytes\n", (unsigned long long)p.done.load());
-        src.modId = m.id;
+        if (!Http_Download(f.url, archive, err))
+        {
+            std::printf("download failed: %s\n", err.c_str());
+            return 2;
+        }
+        std::printf("downloaded %llu bytes\n", (unsigned long long)fs::file_size(archive, ec));
+        downloaded = true;
+        src.modId = mod.id;
         src.fileId = f.id;
-        src.name = m.name;
-        src.author = m.author;
+        src.name = mod.name;
+        src.author = mod.author;
         src.version = f.version;
         src.fileName = f.name;
         src.fileAdded = f.added;
     }
     else
-        src.name = archive.stem().string();
-    InstallResult r = ModInstall_Archive(archive, src, t);
-    if (what.rfind("gamebanana:", 0) == 0) fs::remove(archive, ec);
-    printf("%s: %s\n", r.ok ? "OK" : "NOT INSTALLED", r.message.c_str());
-    for (auto& n : r.notes) printf("  note: %s\n", n.c_str());
-    for (auto& f : r.modFolders) printf("  mods/%s\n", f.c_str());
-    for (auto& f : r.textureFolders) printf("  textures/%s\n", f.c_str());
+    {
+        archive = P(what);
+        src.name = U8(archive.stem());
+    }
+    const InstallResult r = ModInstall_Archive(archive, src, t);
+    if (downloaded)
+    {
+        std::error_code ec;
+        fs::remove(archive, ec);
+    }
+    std::printf("%s: %s\n", r.ok ? "OK" : "not installed", r.message.c_str());
+    for (const std::string& n : r.notes) std::printf("note: %s\n", n.c_str());
+    for (const std::string& f : r.modFolders) std::printf("mods/%s\n", f.c_str());
+    for (const std::string& f : r.textureFolders) std::printf("textures/%s\n", f.c_str());
     return r.ok ? 0 : 1;
 }
 
-// Names from a disc, an archive or a game that become one file or folder name
-// (install/file_names.h): each must stay a single plain name
-static void FileNameTests()
+// Runs this program with the arguments; output (stdout and stderr) into `out`; the exit code
+static int RunSelf(const std::vector<std::string>& args, const fs::path& outFile, std::string& out)
 {
-    CHECK(FileName_IsPlain("main.dol") && FileName_IsPlain("Brawl Stage.pac") && FileName_IsPlain("\xE3\x81\x82.bin"));
-    CHECK(!FileName_IsPlain("") && !FileName_IsPlain(".") && !FileName_IsPlain(".."));
-    CHECK(!FileName_IsPlain("a/b") && !FileName_IsPlain("a\\b") && !FileName_IsPlain("C:") && !FileName_IsPlain("x:stream"));
-    CHECK(!FileName_IsPlain("bad\x01name") && !FileName_IsPlain(std::string("nul\0x", 5)));
-    CHECK(FileName_IsDevice("CON") && FileName_IsDevice("nul.txt") && FileName_IsDevice("com1") && !FileName_IsDevice("console"));
+    std::string cmd = "\"" + U8(g_selfExe) + "\"";
+    for (const std::string& a : args) cmd += " \"" + a + "\"";
+    cmd += " > \"" + U8(outFile) + "\" 2>&1";
 #ifdef _WIN32
-    CHECK(!FileName_IsPlain("aux.szs"));   // (a device on Windows only)
+    cmd = "\"" + cmd + "\"";   // (cmd /c drops the outer pair)
+    std::fflush(stdout);
+    const int code = std::system(cmd.c_str());
 #else
-    CHECK(FileName_IsPlain("aux.szs"));
+    std::fflush(stdout);
+    const int status = std::system(cmd.c_str());
+    const int code = (status != -1 && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
 #endif
+    out = ReadOr(outFile, "");
+    return code;
+}
+
+// ======================================================================================
+// B1b-61 (ModInstall_DiscFiles) and C-CLI: the command-line mode, run as a child process
+// ======================================================================================
+
+static std::vector<FstFile> CliDiscFiles()
+{
+    std::vector<FstFile> v;
+    for (int i = 0; i < 13; i++)
+    {
+        const std::string name = std::format("cli_{:02}.bin", i);
+        v.push_back({ i < 5 ? name : (i < 10 ? "dir/" + name : "dir/sub/" + name), (uint64_t)0x10000 + (uint64_t)i * 0x100, 0x40 });
+    }
+    return v;
+}
+
+static void TestDiscFilesAndCli()
+{
+    TempGroup g("cli");
+    const fs::path data = g.root / "data";
+    const std::vector<FstFile> files = CliDiscFiles();
+    const std::string fst = BuildFst(files, 2);
+    WriteBytes(data / "sys" / "fst.bin", fst);
+    std::vector<std::string> want;
+    for (const FstFile& f : files) want.push_back(f.path);
+    const std::vector<std::string> got = ModInstall_DiscFiles(data);
+    Check("B1b-61 DiscFiles: every file in table order", got == want, "expected " + Join(want) + ", got " + Join(got));
+    Check("B1b-61 DiscFiles: missing fst.bin gives nothing", ModInstall_DiscFiles(g.root / "nothing").empty(), "");
+    WriteBytes(g.root / "short" / "sys" / "fst.bin", fst.substr(0, 11));
+    Check("B1b-61 DiscFiles: fst.bin under 12 bytes gives nothing", ModInstall_DiscFiles(g.root / "short").empty(), "");
+    WriteBytes(g.root / "cut" / "sys" / "fst.bin", fst.substr(0, 12 * 5));
+    Check("B1b-61 DiscFiles: N x 12 beyond the file gives nothing", ModInstall_DiscFiles(g.root / "cut").empty(), "");
+
+    if (g_selfExe.empty() || !Exists(g_selfExe))
+    {
+        Check("C-CLI-0 own program found", false, "cannot find this program's file: " + U8(g_selfExe));
+        return;
+    }
+    const fs::path mods = g.root / "mods", tex = g.root / "textures", arc = g.root / "archives";
+    std::error_code ec;
+    fs::create_directories(mods, ec);
+    fs::create_directories(tex, ec);
+    std::string err, out;
+    // 1. a local archive; an unrecognised argument first, an option in the last position
+    WriteArchive(arc / "cli_one.zip", AFmt::Zip, { { "Cli Mod/dir/cli_05.bin", "CLI" } }, err);
+    int code = RunSelf({ "--bogus", "--install", U8(arc / "cli_one.zip"), "--data", U8(data), "--mods", U8(mods), "--textures", U8(tex),
+                         "--game" },
+                       g.root / "out1.txt", out);
+    Check("C-CLI-1 local archive installs: exit 0", code == 0, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    Check("C-CLI-1 prints the disc file count", Contains(out, "13"), "output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    Check("C-CLI-1 prints mods/<folder>, folder made", Contains(out, "mods/Cli Mod") && ReadOr(mods / "Cli Mod" / "dir" / "cli_05.bin") == "CLI",
+          "output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    Check("C-CLI-1 no tests run in this mode", !Contains(out, "PASS ") && !Contains(out, "FAIL "), "output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    // 2. no disc files: exit 2
+    code = RunSelf({ "--install", U8(arc / "cli_one.zip"), "--data", U8(g.root / "nothing"), "--mods", U8(mods), "--textures", U8(tex) },
+                   g.root / "out2.txt", out);
+    Check("C-CLI-2 empty disc set: exit 2", code == 2, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    // 3. nothing usable: exit 1
+    WriteArchive(arc / "cli_readme.zip", AFmt::Zip, { { "readme.txt", "nothing" } }, err);
+    code = RunSelf({ "--install", U8(arc / "cli_readme.zip"), "--data", U8(data), "--mods", U8(mods), "--textures", U8(tex) },
+                   g.root / "out3.txt", out);
+    Check("C-CLI-3 nothing usable: exit 1", code == 1, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    // 4. --game, options in another order: a texture pack lands under the given ID, named after the stem
+    WriteArchive(arc / "clitex.zip", AFmt::Zip, { { "tex1_8x8_abcd1234_0.png", "TEXCLI" } }, err);
+    code = RunSelf({ "--data", U8(data), "--game", "RENP8P", "--textures", U8(tex), "--install", U8(arc / "clitex.zip"), "--mods", U8(mods) },
+                   g.root / "out4.txt", out);
+    Check("C-CLI-4 --game: exit 0, textures/RENP8P/<stem> printed and made",
+          code == 0 && Contains(out, "textures/RENP8P/clitex") && ReadOr(tex / "RENP8P" / "clitex" / "tex1_8x8_abcd1234_0.png") == "TEXCLI",
+          "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
+    // 5. local archives leave no records
+    Check("C-CLI-5 local installs write no records", ModInstall_Records(mods).empty(), "ids " + RecordIds(ModInstall_Records(mods)));
+}
+
+// ======================================================================================
+// Platform-only behaviours (ruling Q8)
+// ======================================================================================
+
+static void TestPlatform()
+{
+#ifdef _WIN32
+    // B1c-40: extended-length path forms
+    {
+        const fs::path a = Mods_LongPath(L"C:\\Games\\x\\..\\mods\\a");
+        Check("B1c-40 LongPath drive path", a.native() == L"\\\\?\\C:\\Games\\mods\\a", Vs(U8(a), U8(fs::path(L"\\\\?\\C:\\Games\\mods\\a"))));
+        const fs::path u = Mods_LongPath(L"\\\\server\\share\\mods");
+        Check("B1c-40 LongPath UNC path", u.native() == L"\\\\?\\UNC\\server\\share\\mods", Vs(U8(u), U8(fs::path(L"\\\\?\\UNC\\server\\share\\mods"))));
+        const fs::path k = Mods_LongPath(L"\\\\?\\C:\\already\\there");
+        Check("B1c-40 LongPath already prefixed: unchanged", k.native() == L"\\\\?\\C:\\already\\there", Vs(U8(k), U8(fs::path(L"\\\\?\\C:\\already\\there"))));
+    }
+    // B1b-42: Recycle Bin removal (puts one tiny test folder into the Recycle Bin)
+    {
+        TempGroup g("recycle");
+        InstallTargets t = MakeTargets(g.root / "mods", g.root / "textures", { "common.bin" });
+        t.recycle = true;
+        WriteBytes(t.modsDir / "Recycle Me" / "x.txt", "x");
+        std::string msg;
+        const bool ok = ModInstall_RemoveFolder(t, "Recycle Me", msg);
+        Check("B1b-42 Windows: recycle = true removes the folder", ok && !Exists(t.modsDir / "Recycle Me"), "message " + TextFacts(msg, { "Recycle Bin" }));
+        Check("B1b-56 Windows: R5 mentions the Recycle Bin", Contains(msg, "Recycle Bin"), "message " + TextFacts(msg, { "Recycle Bin" }));
+    }
+#else
+    const fs::path p = "/some/where/../mods";
+    Check("B1c-40 LongPath unchanged off Windows", Mods_LongPath(p) == p, Vs(U8(Mods_LongPath(p)), U8(p)));
+#endif
+}
+
+// ======================================================================================
+// main
+// ======================================================================================
+
+static void RunGroup(const char* name, void (*fn)())
+{
+    std::printf("== %s\n", name);
+    std::fflush(stdout);
+    try
+    {
+        fn();
+    }
+    catch (const std::exception& e)
+    {
+        Check(std::string(name) + " (group)", false, std::string("exception: ") + e.what());
+    }
+    catch (...)
+    {
+        Check(std::string(name) + " (group)", false, "unknown exception");
+    }
+}
+
+static fs::path FindSelf(const char* argv0)
+{
+#ifdef _WIN32
+    wchar_t buf[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
+    if (n > 0 && n < 32768) return fs::path(std::wstring(buf, n));
+#else
+    std::error_code ec;
+    const fs::path p = fs::read_symlink("/proc/self/exe", ec);
+    if (!ec) return p;
+#endif
+    std::error_code ec2;
+    return fs::absolute(fs::path(argv0 ? argv0 : ""), ec2);
 }
 
 int main(int argc, char** argv)
 {
-    setvbuf(stdout, nullptr, _IONBF, 0);
 #ifndef _WIN32
-    // the test archives are written from UTF-8 names: libarchive's writer converts them to
-    // the locale's charset, which in the default C locale fails on non-ASCII names
-    setlocale(LC_CTYPE, "C.UTF-8");
+    // libarchive's writer needs a UTF-8 locale to store UTF-8 entry names
+    setenv("LC_CTYPE", "C.UTF-8", 1);
+    std::setlocale(LC_CTYPE, "C.UTF-8");
 #endif
-    s_exeDir = fs::absolute(argv[0]).parent_path();
+    g_selfExe = FindSelf(argc > 0 ? argv[0] : nullptr);
     for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--install")) return InstallCommand(argc, argv);
-    printf("== file names\n");
-    FileNameTests();
-    printf("== disc overlay\n");
-    OverlayTests();
-    printf("== install\n");
-    InstallTests();
-    printf("== hostile archives and records\n");
-    HardeningTests();
-    printf("== GameBanana answers\n");
-    ParseTests();
-    printf("== preview images\n");
-    ImageTests();
-    printf("%s (%d failed)\n", s_failed ? "FAILED" : "ALL PASSED", s_failed);
-    return s_failed ? 1 : 0;
+    {
+        const std::string a = argv[i];
+        if (a == "--help" || a == "-h")
+        {
+            std::printf("recomparch_mods_test: checks of the mods subsystem (installer, scan, disc overlay, GameBanana answers)\n"
+                        "  (no arguments)   run every check: PASS/FAIL line per check, exit 0 when all passed, else 1\n"
+                        "  --verbose        also echo the program's log lines\n"
+                        "  --install <archive|gamebanana:<id>> --data <game folder> --mods <folder> --textures <folder>\n"
+                        "      [--game <ID>] [--image <disc image>] [--memory ram|disk]\n"
+                        "                   one real install, no checks: exit 0 installed, 1 not installed, 2 bad input\n");
+            return 0;
+        }
+    }
+    for (int i = 1; i < argc; i++)
+        if (std::string(argv[i]) == "--install") return RunInstallMode(argc, argv);
+    for (int i = 1; i < argc; i++)
+        if (std::string(argv[i]) == "--verbose") g_echoLog = true;
+
+    RunGroup("C-FN file names", TestFileNames);
+    RunGroup("C-IP whole-image memory rule", TestImagePatchMemory);
+    RunGroup("C-IMG preview images", TestImages);
+    RunGroup("C-SCAN scanning", TestScan);
+    RunGroup("C-OV disc overlay", TestOverlay);
+    RunGroup("C-INS installing", TestInstall);
+    RunGroup("C-HOST hostile input", TestHostile);
+    RunGroup("C-GB GameBanana answers", TestGameBanana);
+    RunGroup("B1b-61 / C-CLI command-line mode", TestDiscFilesAndCli);
+    RunGroup("platform-only checks", TestPlatform);
+
+    std::printf("%d passed, %d failed\n", g_passed, g_failed);
+    return g_failed == 0 ? 0 : 1;
 }
