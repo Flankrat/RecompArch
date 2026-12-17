@@ -99,7 +99,9 @@ void ApplyModIniKey(const std::string& key, const std::string& value, ModInfo& m
 
 void ReadModIniKeys(const fs::path& iniPath, ModInfo& modInfo)
 {
-    std::ifstream iniStream(Mods_LongPath(iniPath), std::ios::binary);
+    // Ordinary path and text mode on purpose: an unopenable path simply yields no keys, and on Windows
+    // the C runtime stops the text at a 0x1A byte.
+    std::ifstream iniStream(iniPath);
     if (!iniStream) return;
     std::string iniText((std::istreambuf_iterator<char>(iniStream)), std::istreambuf_iterator<char>());
     if (iniText.starts_with(byteOrderMark)) iniText.erase(0, byteOrderMark.size());
@@ -178,6 +180,8 @@ std::vector<FileOfFolder> FilesOfFolder(const fs::path& folder)
         if (!entry->is_regular_file(statusError)) continue;
         const std::u8string relativeText = entry->path().lexically_relative(listedFolder).generic_u8string();
         files.push_back({ std::string(relativeText.begin(), relativeText.end()), entry->path() });
+        // A backslash always counts as a folder separator, also inside a Linux file name
+        std::replace(files.back().relativePath.begin(), files.back().relativePath.end(), '\\', '/');
     }
     std::sort(files.begin(), files.end(),
               [](const FileOfFolder& left, const FileOfFolder& right) { return left.relativePath < right.relativePath; });
@@ -595,7 +599,7 @@ fs::path Mods_MainDir(const std::string& configuredDir)
         if (!fs::is_directory(mainCandidate, existenceError)) continue;
         std::error_code canonicalError;
         const fs::path canonicalFolder = fs::weakly_canonical(mainCandidate, canonicalError);
-        return canonicalError ? mainCandidate : canonicalFolder;
+        return canonicalError ? fs::path() : canonicalFolder;
     }
     return roots.front();
 }
@@ -619,7 +623,7 @@ std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>&
 {
     std::map<std::string, ModOverride> overlay;
     const DiscPathIndex discPathIndex = BuildDiscPathIndex(discFiles);
-    std::map<std::string, std::vector<size_t>> contenders;   // disc path -> mods with a usable replacement
+    std::map<std::string, std::vector<size_t>> contenders;   // disc path -> mod of each usable replacement offer
     std::map<std::string, std::vector<FilePatch>> patchQueues;
 
     // Per mod: offers, winners (first mod in list order), summary lines
@@ -636,8 +640,7 @@ std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>&
         size_t winningCount = 0;
         for (const ReplacementOffer& replacement : offers.replacements)
         {
-            std::vector<size_t>& offeringMods = contenders[replacement.discPath];
-            if (offeringMods.empty() || offeringMods.back() != modPosition) offeringMods.push_back(modPosition);
+            contenders[replacement.discPath].push_back(modPosition);   // one entry per offered spelling
             if (!overlay.emplace(replacement.discPath, ModOverride{ replacement.ownPath, replacement.size, modPosition }).second)
                 continue;
             ++winningCount;
