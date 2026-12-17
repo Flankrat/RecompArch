@@ -184,7 +184,11 @@ std::vector<FileOfFolder> FilesOfFolder(const fs::path& folder)
         std::replace(files.back().relativePath.begin(), files.back().relativePath.end(), '\\', '/');
     }
     std::sort(files.begin(), files.end(),
-              [](const FileOfFolder& left, const FileOfFolder& right) { return left.relativePath < right.relativePath; });
+              [](const FileOfFolder& left, const FileOfFolder& right)
+              {
+                  if (left.relativePath != right.relativePath) return left.relativePath < right.relativePath;
+                  return left.ownPath < right.ownPath;   // same relative path: the real nested file sorts first
+              });
     return files;
 }
 
@@ -374,6 +378,7 @@ struct ReplacementOffer
     std::string discPath;
     fs::path ownPath;
     uint64_t size = 0;
+    bool usable = true;   // false: size unreadable or past the limit (warned about, never used)
 };
 
 struct PatchOffer
@@ -385,12 +390,12 @@ struct PatchOffer
 
 struct ModOffers
 {
-    std::vector<ReplacementOffer> replacements;   // usable ones only
+    std::vector<ReplacementOffer> replacements;   // in offer order, unusable ones included
     std::vector<PatchOffer> patches;
     std::vector<std::string> unknownRelativePaths;
 };
 
-// Sorts what one participating mod brings; unusable replacements are reported and dropped
+// Sorts what one participating mod brings; replacements keep their order and a usability mark
 ModOffers OffersOfMod(const ModInfo& modInfo, const DiscPathIndex& discPathIndex)
 {
     std::vector<FileOfFolder> offeredFiles = FilesOfFolder(modInfo.root);
@@ -412,12 +417,8 @@ ModOffers OffersOfMod(const ModInfo& modInfo, const DiscPathIndex& discPathIndex
         {
             std::error_code sizeError;
             const uint64_t replacementSize = fs::file_size(offeredFile.ownPath, sizeError);
-            if (sizeError || replacementSize > maximumReplacementSize)
-            {
-                LOG_WARN("mods: {}: ignoring {}, its size is unreadable or over 4 GiB", modInfo.title, Utf8(offeredFile.ownPath));
-                break;
-            }
-            offers.replacements.push_back({ classification.discPath, offeredFile.ownPath, replacementSize });
+            const bool usable = !sizeError && replacementSize <= maximumReplacementSize;
+            offers.replacements.push_back({ classification.discPath, offeredFile.ownPath, usable ? replacementSize : 0, usable });
             break;
         }
         case OfferedFileKind::Patch:
@@ -637,9 +638,16 @@ std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>&
             continue;
         }
         const ModOffers offers = OffersOfMod(modInfo, discPathIndex);
+        size_t usableCount = 0;
         size_t winningCount = 0;
-        for (const ReplacementOffer& replacement : offers.replacements)
+        for (const ReplacementOffer& replacement : offers.replacements)   // L19 and L15 in offer order
         {
+            if (!replacement.usable)
+            {
+                LOG_WARN("mods: {}: ignoring {}, its size is unreadable or over 4 GiB", modInfo.title, Utf8(replacement.ownPath));
+                continue;
+            }
+            ++usableCount;
             contenders[replacement.discPath].push_back(modPosition);   // one entry per offered spelling
             if (!overlay.emplace(replacement.discPath, ModOverride{ replacement.ownPath, replacement.size, modPosition }).second)
                 continue;
@@ -650,7 +658,7 @@ std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>&
             patchQueues[patch.discPath].push_back(FilePatch{ modPosition, patch.ownPath, patch.relativePath });
         const std::string patchCount = offers.patches.empty() ? std::string() : std::format(", {} patch file(s)", offers.patches.size());
         LOG_INFO("mods: {} (content in {}): {} game file(s) offered, {} in use{}", modInfo.title, Utf8(modInfo.root),
-                 offers.replacements.size(), winningCount, patchCount);
+                 usableCount, winningCount, patchCount);
         if (!offers.unknownRelativePaths.empty())
             LOG_INFO("mods: {} holds {} file(s) the game never reads: {}", modInfo.title, offers.unknownRelativePaths.size(),
                      SummariseUnknownFiles(offers.unknownRelativePaths));

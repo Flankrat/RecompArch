@@ -11,9 +11,9 @@
 // One mod folder as a scan found it
 struct ModInfo
 {
-    std::string folder;               // folder name; the key in config.ini [Mods]
+    std::string folder;               // directory name as UTF-8, matched against saved settings
     std::filesystem::path dir;        // the folder itself
-    std::filesystem::path root;       // where the mirror of the disc's files/ starts
+    std::filesystem::path root;       // content root; paths below it are read as disc paths
     std::string title, author, version, description;
     std::vector<std::string> releases;   // upper case; empty: any release
     bool enabled = true;
@@ -21,7 +21,7 @@ struct ModInfo
     size_t fileCount = 0;             // regular files below root
 };
 
-// A mod's on/off state as config.ini keeps it
+// Saved enable flag for one mod, tied to its directory name
 struct ModSetting
 {
     std::string folder;
@@ -36,14 +36,14 @@ struct ModOverride
     size_t mod = 0;   // index into the list given to Mods_BuildOverlay
 };
 
-// Folders searched for mods, in precedence order
+// Candidate places to look for mods, highest priority first
 std::vector<std::filesystem::path> Mods_Roots(const std::string& configuredDir);
 // The --mods flag; an empty string drops it
 void Mods_SetDirOverride(const std::string& dir);
 // The folder new mods go into
 std::filesystem::path Mods_MainDir(const std::string& configuredDir);
 
-// Every mod folder under the roots, in load order
+// Lists the mods directly inside the given places, ordered as the saved settings ask (the rest after)
 std::vector<ModInfo> Mods_Scan(const std::vector<std::filesystem::path>& roots, const std::vector<ModSetting>& settings,
                                const std::string& gameId);
 // The on/off list to store back in config.ini
