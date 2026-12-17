@@ -356,7 +356,10 @@ ResultCode NandHostFileSystem::Rename(Uid caller_uid, Gid, const std::string& ol
     BeforeChange(old_path);
     BeforeChange(new_path);
     std::error_code ec;
-    if (Exists(to)) fs::remove_all(to, ec);
+    // The new name's old entry goes first, unless both names reach the same entry: on a host
+    // that ignores letter case (Windows, macOS) a rename that only changes case sees its own
+    // source at the new name, and clearing that would lose the file
+    if (Exists(to) && !fs::equivalent(from, to, ec)) fs::remove_all(to, ec);
     ec.clear();
     fs::rename(from, to, ec);
     if (ec)
