@@ -1,5 +1,5 @@
-# Runs every TAS script in tools/tas/missions/ (<Filter>.tas) at each frame rate, one after
-# another, through tools/tas_run.ps1 on the "full" test save.
+# Plays the tools/tas/missions/<Filter>.tas scripts in turn through tools/tas_run.ps1 on the "full" save.
+# Every script is played once per rate given in -Rates (30 and 60 fps unless told otherwise).
 #   powershell -ExecutionPolicy Bypass -File tools/tas_batch.ps1 [-Filter name*] [-Rates 30,60] [-Resume] [-Full]
 # Results: each run's log and telemetry under out/tas, and the game's call counts per script and
 # rate in out/dumps/<script>_<rate>.calls. The call counts need the game's code library built
@@ -19,9 +19,21 @@ if ($others.Count -gt 0) {
     throw "another tas_batch.ps1 is already running (process $(($others | ForEach-Object { $_.ProcessId }) -join ', '))"
 }
 
+# git keeps no empty folder, so tas/missions may be missing altogether: nothing to play is a
+# warning, not a failure
+$missions = Join-Path $PSScriptRoot "tas\missions"
+$scripts = @()
+if (Test-Path $missions -PathType Container) {
+    $scripts = @(Get-ChildItem $missions -Filter "$Filter.tas" | Sort-Object Name)
+}
+if ($scripts.Count -eq 0) {
+    Write-Warning "no mission scripts to run: nothing matches $Filter.tas in $missions"
+    exit 0
+}
+
 $dumps = Join-Path $root "out\dumps"
 $tasRun = Join-Path $PSScriptRoot "tas_run.ps1"
-foreach ($tas in Get-ChildItem (Join-Path $PSScriptRoot "tas\missions") -Filter "$Filter.tas" | Sort-Object Name) {
+foreach ($tas in $scripts) {
     $name = $tas.BaseName
     foreach ($rate in $Rates) {
         $calls = Join-Path $dumps "$($name)_$rate.calls"

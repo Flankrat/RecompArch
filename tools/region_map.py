@@ -1,18 +1,18 @@
-"""Address correspondence between two releases of a game's main.dol.
+"""Maps addresses from one release of a game's main.dol onto another release of it.
 
   python tools/region_map.py <game ID>            summary: paired functions, text covered, data shifts
   python tools/region_map.py <game ID> ADDR ...   each reference-release address and where it lands
 
-The reference release (the first one in recipe.json) is compared with another release
-(USA against Europe or Japan, for example). Three things come out of the comparison:
+Another release (say the European or Japanese one next to the USA one) is set side by side
+with the reference release, which recipe.json lists first. Comparing them yields three results:
 
-* which function of one release is which function of the other (func_pairs; exact holds
-  the pairs whose code is the same once addresses are masked out);
-* which instruction is which (runs: stretches of code that line up one to one);
-* how far each data section, and the bss, moved (shifts), learned from the addresses that
-  identical functions build with lis + addi/ori/load/store pairs.
+* func_pairs: for each function in one release, its counterpart in the other (exact keeps
+  the pairs with code that matches after the addresses in it are masked);
+* runs: for each instruction, its counterpart, as stretches of code that align one to one;
+* shifts: how far the bss and every data section moved, worked out from the addresses
+  identical functions put together through lis + addi/ori/load/store pairs.
 
-Both DOLs need their functions.json (out/<ID>/functions.json) from the analysis.
+The analysis must have written out/<ID>/functions.json for both DOLs.
 """
 import bisect
 import difflib
@@ -249,7 +249,7 @@ class RegionMap:
         """Any address of a in b: code by instruction, low memory as is, data by its section."""
         if self.a.is_text(addr):
             return self.map_code(addr)
-        if addr < 0x80004000:   # (OS globals in low memory: not part of main.dol)
+        if addr < 0x80004000:   # (low memory holds the OS globals, which main.dol does not contain)
             return addr
         return self.map_data(addr)
 
@@ -261,7 +261,7 @@ def shift_order(shifts):
 
 
 def load(region):
-    """The RegionMap from the reference release to region (both need their DOL and functions.json)."""
+    """Builds the reference-to-region RegionMap; each of the two releases needs its DOL and functions.json."""
     return RegionMap(Dol(REFERENCE.dol()), load_funcs(REFERENCE.out('functions.json')),
                      Dol(region.dol()), load_funcs(region.out('functions.json')))
 

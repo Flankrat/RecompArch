@@ -11,7 +11,7 @@ three times as much work. Everything that differs from Windows is in
 
 ## How the Linux build is made up
 
-Apart from `runtime/platform/linux`, the runtime is the same as on Windows.
+The runtime matches the Windows one in everything outside `runtime/platform/linux`.
 
 | Area | Windows | Linux |
 |---|---|---|
@@ -27,8 +27,8 @@ Apart from `runtime/platform/linux`, the runtime is the same as on Windows.
 | Crash reports | A vectored exception handler and dbghelp | A handler for `SIGSEGV`, `SIGBUS`, `SIGILL` and `SIGFPE` that uses `backtrace()` |
 | Writable data | Next to the exe | Next to the exe for a plain build; for the AppImage, or when the program's folder is read-only, `$XDG_DATA_HOME/BlackKnightRecomp` (by default `~/.local/share/BlackKnightRecomp`) |
 
-Some debugging aids exist only on Windows: `--watch`, `--profile`, `RECOMP_SLOW_SAMPLE` and
-`RECOMP_IRQ_STALLS` are not available on Linux.
+Linux lacks a few debugging aids that Windows has: `RECOMP_IRQ_STALLS`,
+`RECOMP_SLOW_SAMPLE`, `--profile` and `--watch`.
 
 ## Playing
 
@@ -45,12 +45,12 @@ next to itself (an AppImage is read-only).
 If the desktop has no file dialog (no xdg-desktop-portal or zenity, for example a bare
 window manager, or WSL), the hub offers a simple picker of its own instead.
 
-The mod browser loads the system's libcurl (`libcurl.so.4`). SteamOS and nearly every
-desktop distribution come with it. Without it everything else still works, and the browser
-says it has no network access; sending a crash report needs it too. GameBanana's mod
-previews are PNG or JPEG pictures, which the program decodes with the system's libraries
-(libpng16, and libjpeg as `.so.8` or `.so.62`); if those are missing, it shows no previews.
-Removing a mod deletes its folder; it does not go to the trash.
+Nearly all desktop distributions, SteamOS included, ship libcurl (`libcurl.so.4`), which the
+mod browser opens from the system. If it is absent, the browser reports that it cannot reach
+the network and crash reports cannot be sent, but the rest of the program is unaffected.
+Previews on GameBanana come as PNG or JPEG images; the program decodes them through the
+system's libpng16 and libjpeg (`.so.8` or `.so.62`), and without those libraries the previews
+simply stay empty. A removed mod's folder is deleted outright rather than moved to the trash.
 
 Requirements: a 64-bit x86 processor, a Vulkan driver (NVIDIA's or Mesa's) and glibc 2.35 or
 newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.
@@ -93,14 +93,14 @@ sudo apt-get install bison clang cmake flex libjson-perl ninja-build python3 \
 The compiler needs C++20 with `<format>`: clang 15 or newer with libstdc++ 13 or newer, or
 with libc++ 17 or newer.
 
-`CMakeLists.txt` pins nod, vkd3d 2.1, dxvk-native 3.1.1, SDL3 3.4.18 and the Khronos
-headers for Vulkan and SPIR-V by URL and SHA-256; they are downloaded at the first
-configure. At the first build, `cmake/mod_deps.cmake` fetches xz, zlib and libarchive for
-the mod browser, as on Windows. SDL3 and vkd3d-shader are built from source: SDL3 needs the
-X11, Wayland and audio headers from the package list, and vkd3d needs bison, flex, Perl's
-JSON module and libvulkan. The C++ runtime is linked statically.
+The first configure downloads SDL3 3.4.18, dxvk-native 3.1.1, vkd3d 2.1, nod and Khronos's
+Vulkan and SPIR-V headers, each pinned by URL and SHA-256 in `CMakeLists.txt`. As on Windows,
+the mod browser's xz, zlib and libarchive come from `cmake/mod_deps.cmake` during the first
+build. Both vkd3d-shader and SDL3 are compiled from source: vkd3d wants bison, flex, libvulkan
+and Perl's JSON module, and SDL3 wants the audio, X11 and Wayland headers listed among the
+packages. The program links the C++ runtime statically.
 
-The steps are those of the README's [Building](../README.md#building) section, with the
+Follow the [Building](../README.md#building) section of the README, using the
 `linux-clang` preset:
 
 ```
@@ -125,7 +125,7 @@ packs `dist/publish-linux/RecompArch-<version>-linux-x86_64.tar.xz`. Staging the
 Python 3.14 or newer (`-p`), as it reads LLVM's `.tar.zst`. `tools/package_linux.sh` still
 builds an AppImage of a program for a single game.
 
-## Testing without a GPU or a display
+## Tests on a machine with no display or GPU
 
 For scripted runs, a virtual X server (Xvfb) and lavapipe, Mesa's Vulkan driver that runs on
 the CPU (Debian/Ubuntu package `mesa-vulkan-drivers`), are enough:
@@ -136,40 +136,42 @@ DISPLAY=:97 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json SDL_AUDIODRIVE
     tools/tas_run.sh -s tools/tas/<script>.tas -S full
 ```
 
-`tools/tas_run.sh` works like `tools/tas_run.ps1` ([tas.md](tas.md)): the same
-scripts, the same test saves (`out/tasnand/`) and the same results (the log, the CSV and
-`shots/` under `out/tas/`). With lavapipe, menus run at full speed and 3D stages at about
-10 fps. Scripts are timed in guest time, so a slow run still reaches the same places.
+The shell twin of `tools/tas_run.ps1` ([tas.md](tas.md)) is `tools/tas_run.sh`: it takes
+identical scripts and test saves (`out/tasnand/`) and leaves identical results under
+`out/tas/` (`shots/`, the CSV and the log). On lavapipe, 3D stages crawl at roughly 10 fps
+while menus keep full speed. Because scripts follow guest time, a slow run still ends up at
+the same spots.
 
 ## Checklist for testers
 
-Current state: one laptop with both an NVIDIA and an Intel GPU, running GNOME on X11 and on
-Wayland, passes the scripted tests of [tas.md](tas.md), both from the build folder and from
-the AppImage. On it dxvk picks the NVIDIA GPU by itself, and `DXVK_FILTER_DEVICE_NAME=Intel`
-makes it use the Intel one.
+So far [tas.md](tas.md)'s scripted tests pass on one laptop, from the AppImage as well
+as from the build folder, under GNOME on both Wayland and X11; that laptop has an Intel and an
+NVIDIA GPU. There dxvk chooses the NVIDIA one on its own, and
+`DXVK_FILTER_DEVICE_NAME=Intel` switches it to the Intel GPU.
 
-A test on other hardware takes about 20 minutes:
+Checking other hardware this way needs roughly 20 minutes:
 
-1. Start the AppImage from a terminal (`./BlackKnightRecomp-*.AppImage`), so you can see what
-   it prints.
-   The launcher opens. Install a game from a disc image: the file dialog must appear (if it
-   does not, note your desktop environment).
-2. Play: the window opens and the intro plays with sound. The log shows
-   `D3D11 adapter: <your GPU>`, not `llvmpipe`.
-3. Controller: the menus work with the stick and A; View opens the settings overlay; View +
-   Start opens the HOME menu; taking damage makes it rumble (Settings > Input > Rumble).
-4. Keyboard and mouse: WASD, Space and J work; in menus the mouse moves the Wii Remote's
-   pointer; F1 opens the settings; F11 switches fullscreen on and off.
-5. Play one mission to its end. Note the frame rate (the log has a `status:` line every 3
-   seconds), and any stutter, wrong colours or missing objects.
-6. Mods: in Settings > Mods, browse GameBanana (previews appear), install a mod, check that
-   it is in use after the restart, then remove it. "Open mods folder" opens the file manager.
-7. Settings: change the window size; change the internal resolution (the game then restarts
-   by itself); quit the game once with the overlay's "Quit game" entry and once by closing
-   the window.
-8. Steam Deck owners: add the AppImage to Steam as described above and start it in Game
-   Mode. Check the controls, the sound, suspend and resume, and a steady 30 fps (or 60 with
-   the 60 fps option on).
+1. Run the AppImage (`./BlackKnightRecomp-*.AppImage`) in a terminal, to watch its output.
+   Once the launcher is up, pick a disc image and install a game from it; a file dialog has
+   to show up (when none does, write down which desktop environment you use).
+2. Play: with sound, the intro runs in its window. The log must name your GPU in
+   `D3D11 adapter: <your GPU>`, rather than `llvmpipe`.
+3. Controller: the stick and A drive the menus; the settings overlay comes up with View, and
+   the HOME menu with View + Start; the controller rumbles when you take damage (the Rumble
+   option under Settings > Input).
+4. Mouse and keyboard: WASD, Space and J respond; F1 brings up the settings and F11 toggles
+   fullscreen; in menus the mouse steers the Wii Remote's pointer.
+5. Finish a whole mission. Write down the frame rate (every 3 seconds the log gets a
+   `status:` line) and anything odd: stutter, missing objects, colours that are wrong.
+6. Mods: browse GameBanana from Settings > Mods and see that previews show up; install a mod,
+   confirm the game uses it once restarted, and remove it again. The "Open mods folder"
+   button should bring up a file manager window.
+7. Settings: resize the window, and pick another internal resolution (which makes the game
+   restart on its own); close the game one time through the "Quit game" entry of the overlay
+   and one time with the window's close button.
+8. On a Steam Deck: put the AppImage in Steam the way the section above explains, then
+   launch it in Game Mode. Look at the sound, the controls, suspend and resume, and whether
+   30 fps holds steady (or 60 once the 60 fps option is on).
 
 In the report, give the distribution (or the SteamOS release), the GPU and its driver,
 whether you used X11 or Wayland (on the Deck: Desktop or Game Mode), the results, and the

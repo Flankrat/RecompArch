@@ -175,7 +175,7 @@ set RECOMP_GAME=brawl
 python\python.exe tools\mod_release.py RSBEPP <the Project+ Wii .zip you downloaded>
 ```
 
-### Linux and the Steam Deck
+### The Steam Deck and Linux
 
 The Linux release (`RecompArch-<version>-linux-x86_64.tar.xz`) is the same hub as a native
 Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with its own build
@@ -417,17 +417,18 @@ the command line, for testing.)
 
 ### Requirements
 
-* Windows 10 or newer (for Linux, see [docs/linux.md](docs/linux.md)).
-* Visual Studio 2026 (2022 or newer works; the free Build Tools are enough) with the "Desktop
-  development with C++" and the "C++ Clang Compiler for Windows" component (the Xbox 360
-  core needs Clang 20 or newer).
-* CMake 3.21+ and Ninja (both come with Visual Studio), Python 3.10+.
-* An internet connection for the first configure (it downloads nod, SDL3, ImGui and the
-  other libraries).
-* Optional, for the Vulkan and OpenGL backends: `libvkd3d-shader-1.dll`, which MSVC can't
-  build. Make it with MinGW-w64 on Linux or in WSL (`bash tools/build_vkd3d_windows.sh
-  <folder>`) and configure with `-DRECOMP_VKD3D_DLL=<folder>/libvkd3d-shader-1.dll`; the
-  build copies it next to the program. Without it the program draws with Direct3D 11.
+* A PC with Windows 10 or later (Linux builds: see [docs/linux.md](docs/linux.md)).
+* The C++ tools of Visual Studio 2026 (any version from 2022 on works, and the free Build
+  Tools suffice), with the "Desktop development with C++" workload plus the "C++ Clang
+  Compiler for Windows" component. Clang 20 or later is required by the Xbox 360 core.
+* Python 3.10+, plus CMake 3.21+ and Ninja, which Visual Studio installs along with itself.
+* Network access the first time you configure, which fetches the libraries (nod, SDL3, ImGui
+  and others).
+* Optional: `libvkd3d-shader-1.dll`, needed for Vulkan and OpenGL rendering. MSVC cannot
+  compile it, so build it with MinGW-w64 in WSL or on Linux
+  (`bash tools/build_vkd3d_windows.sh <folder>`), then pass
+  `-DRECOMP_VKD3D_DLL=<folder>/libvkd3d-shader-1.dll` when configuring; the build places it
+  beside the program. If it is missing, drawing uses Direct3D 11 only.
 
 Run the commands from a "Developer PowerShell for VS", or use `tools/dev_build.ps1`, which
 sets that up from any PowerShell window.

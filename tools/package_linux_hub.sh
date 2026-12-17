@@ -71,7 +71,7 @@ cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon 
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one
 cp "$out"/licenses/* "$dist/licenses/"
 cp "$root/data/linux/licenses/dxvk.txt" "$dist/licenses/dxvk-LICENSE.txt"
-cp "$bin/vkd3d_build-prefix/src/vkd3d_build/LICENSE" "$dist/licenses/vkd3d-shader-LICENSE.txt"
+cp "$bin/vkd3d-2.1/src/vkd3d_build/LICENSE" "$dist/licenses/vkd3d-shader-LICENSE.txt"
 
 # what builds the game's code on the player's PC
 "$python" "$root/tools/stage_build_kit.py" --dest "$dist" --app RecompArch --platform linux

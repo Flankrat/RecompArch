@@ -1,22 +1,23 @@
-"""Generate a random-input "soak" script for long stability runs.
+"""Write a "soak" script of random inputs, for stability runs that last a long time.
 
 Usage:
     python tools/gen_soak.py OUT [--seconds S] [--seed N] [--head FILE] [--head-until T]
 
-OUT is written in the gamepad input-script format read by --input-script:
-one event per line, "<start s> <duration s> <inputs>", inputs joined with "+"
-(buttons such as A, B, X, UP, RB, or sticks such as LX=0.50).
+The file OUT uses the format --input-script reads for gamepad input: each line is one event,
+"<start s> <duration s> <inputs>", where the inputs are buttons (UP, RB, A, B, X and so on)
+or stick values (LX=0.50, for example) joined by "+".
 
-  --seconds S      total length of the script (default 900)
-  --seed N         random seed; the same seed gives the same file (default 1)
-  --head FILE      script whose lines open the soak (default tools/scripts/bk_smoke.txt
-                   when that file exists; otherwise there is no opening)
-  --head-until T   only head lines starting before T seconds are kept, and the random
-                   part begins at T (default 118: the default head is then in the first
-                   stage, before its HOME menu presses and the mission's end)
+  --seconds S      how long the whole script runs (default 900)
+  --seed N         seed of the random choices (default 1); a given seed always yields an
+                   identical file
+  --head FILE      opening lines for the soak, taken from this script (default
+                   tools/scripts/bk_smoke.txt if it is there; else the soak has no opening)
+  --head-until T   the random part starts at T, and head lines that start at T or later are
+                   dropped (default 118: by then the default head has reached the first
+                   stage, before the HOME menu gets pressed and before the mission ends)
 
-The random part is a mix of walking, attacks, confirms, dialog answers, D-pad
-bursts, back, guard and title-screen presses, until the time reaches S - 10.
+Until the clock reaches S - 10, the random part keeps mixing walks, attacks, guarding, D-pad
+bursts, dialog answers, confirms, back presses and title-screen presses.
 """
 import argparse
 import os
