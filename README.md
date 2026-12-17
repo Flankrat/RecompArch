@@ -399,9 +399,10 @@ the command line, for testing.)
   launcher opens again with the new code. Each set of code mods gets a library of its own
   (`game_code/<game>-<12 hex digits>.dll`, named after the mods that are on, their order and
   their code), and the game's own build stays: turning code mods off, or back to a set that
-  was built before, needs no rebuild (the Mods tab's **Use the build with these code mods**
-  restarts the launcher with it). The builds kept for other sets are listed there with
-  **Remove them**. A code mod can
+  was built before, needs no rebuild (when such a build is already there, the Mods tab offers
+  **Restart with that build**, or **Restart with the plain game's build** when no code mod is
+  on). The tab also says how much space the builds kept for other sets take, with a
+  **Delete them** button to free it. A code mod can
   have a replacement `sys/main.dol` (or `main.dol`), patches for it (`main.dol.bps|ups|ips|xdelta`, or an unnamed `.bps`/`.ups`
   matched by its checksum, at the top or in `patches/`), replacements or patches for the
   code modules the game loads (`.rel`/`.rso` files, e.g. `rel/aaa.rel.xdelta`: the build
