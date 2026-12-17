@@ -358,6 +358,24 @@ if(WIN32 OR LINUX)
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_tas_test: black-box checks of the TAS script runtime against its behaviour spec,
+    # with a stand-in for the rest of the program and its own five game address names
+    # (tools/tas_test/game_addr_names.inc, ahead of the build's generated one)
+    add_executable(recomparch_tas_test tools/tas_test/main.cpp runtime/tas/tas.cpp)
+    target_include_directories(recomparch_tas_test BEFORE PRIVATE tools/tas_test)
+    target_include_directories(recomparch_tas_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_tas_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_tas_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_tas_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_tas_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_tas_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_tas_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_gecko_test: runs the Gecko code engine on a made-up memory (tools/gecko_test)
     add_executable(recomparch_gecko_test tools/gecko_test/main.cpp runtime/gecko/gecko_engine.cpp
                                          runtime/gecko/gecko_list.cpp)
