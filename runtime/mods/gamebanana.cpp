@@ -74,8 +74,8 @@ std::string StringFieldValue(const Json& ownerObject, const char* fieldName)
     const Json& fieldValue = *fieldEntry;
     if (fieldValue.is_string())
         return fieldValue.get<std::string>();
-    if (fieldValue.is_number_unsigned())
-        return std::to_string(fieldValue.get<uint64_t>());
+    // numbers are printed from their signed 64-bit reading, so a value past
+    // the signed maximum shows up negative here just as in a number field
     if (fieldValue.is_number())
         return std::to_string(WholeNumberOf(fieldValue));
     return {};
