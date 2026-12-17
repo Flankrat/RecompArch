@@ -116,6 +116,9 @@ jobs:
       - name: recomparch_mods_test
         run: out/recomparch_mods_test
 
+      - name: recomparch_mods_ui_test
+        run: out/recomparch_mods_ui_test
+
       - name: recomparch_pad_test
         run: out/recomparch_pad_test
 

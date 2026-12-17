@@ -1048,6 +1048,12 @@ int main()
 
     std::printf("%d passed, %d failed\n", s_checks - s_failed, s_failed);
     std::fflush(stdout);
+    // Take the scratch folder away again so repeated runs leave nothing in the temp folder. A
+    // failure here (a file still open somewhere) only leaves the folder behind; it is not a check.
+    std::error_code cleanupError;
+    fs::remove_all(root, cleanupError);
+    if (cleanupError)
+        std::printf("note: could not remove %s (%s)\n", root.string().c_str(), cleanupError.message().c_str());
     // Detached workers of the tab may still hold the stand-ins: leave without destructors.
     std::_Exit(s_failed > 100 ? 100 : s_failed);
 }
