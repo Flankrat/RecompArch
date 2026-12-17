@@ -324,7 +324,7 @@ int main(int argc, char** argv)
     CrashReport_SetLogPath(logPath);
     Log_Open(logPath.c_str());
 #if defined(__linux__) && !defined(__ANDROID__)
-    if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (C.UTF-8 or en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
+    if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
 #endif
 
     LocalGames_SetHubDir(Platform_UserDir());
