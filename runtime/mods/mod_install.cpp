@@ -315,8 +315,9 @@ bool DeleteOrRecycle(const Path& folder, const Path& root, bool recycle)
     return !std::filesystem::exists(folder, failureCode);
 }
 
-// Rename when possible, else copy over whatever is there and drop the source.
-std::error_code MoveItem(const Path& source, const Path& destination)
+// Rename when possible, else copy over whatever is there; after such a copy the source is
+// dropped unless the caller asks to leave it in staging (texture files do).
+std::error_code MoveItem(const Path& source, const Path& destination, bool keepSourceAfterCopy = false)
 {
     std::error_code failureCode;
     std::filesystem::rename(source, destination, failureCode);
@@ -325,7 +326,7 @@ std::error_code MoveItem(const Path& source, const Path& destination)
     std::filesystem::copy(source, destination,
                           std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
                           failureCode);
-    if (failureCode) return failureCode;
+    if (failureCode || keepSourceAfterCopy) return failureCode;
     std::error_code ignoredFailure;
     std::filesystem::remove_all(source, ignoredFailure);
     return {};
@@ -881,7 +882,14 @@ bool InstallInProgress::UnpackArchive()
 
         std::string relativePath;
         if (!CleanEntryPath(EntryPathText(entry), relativePath)) continue;
-        if (archive_entry_hardlink(entry) || archive_entry_symlink(entry)) continue;
+        if (archive_entry_hardlink(entry))
+        {
+            // Hard links are never materialised; say which one was left out.
+            WriteLogLine(logLevelWarning, std::format("{}: hard link {} left out (not unpacked)", label,
+                                                      EntryPathText(entry)));
+            continue;
+        }
+        if (archive_entry_symlink(entry)) continue;
         const Path destination = stagingFolder / PathFromUtf8(relativePath);
         const auto entryKind = archive_entry_filetype(entry);
         if (entryKind == AE_IFDIR)
@@ -1233,7 +1241,7 @@ bool InstallInProgress::PlaceTexturePacks()
                 const Path destination = target / textureFile.lexically_relative(packRoot);
                 std::error_code ignoredFailure;
                 std::filesystem::create_directories(destination.parent_path(), ignoredFailure);
-                MoveItem(textureFile, destination);
+                MoveItem(textureFile, destination, true);
                 ++movedCount;
             }
         }
