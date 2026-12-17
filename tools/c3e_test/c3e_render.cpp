@@ -1284,6 +1284,25 @@ static void PinV12Offsets()
         a.Add(d.empty(), "pixel offset at w = 2: " + d);
         a.Emit();
     }
+    {
+        // V12.5 at w = 2 pins the w in the stereo term: x += 0.25 * (2 - 0.5) = 0.375 clip units,
+        // 0.1875 after the divide = 3 pixels (with w taken as 1 it would be 1 pixel)
+        Agg a("V12.5.stereo-offset-w2");
+        VSConstants v0 = SemVS();
+        v0.proj[0][0] = v0.proj[1][1] = v0.proj[3][3] = 2.0f;
+        VSConstants v1 = v0;
+        v1.pixelOffset[2] = 0.25f;
+        v1.pixelOffset[3] = 0.5f;
+        PSConstants pc = BasePS(vk, v0);
+        Out r0 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v0, &pc), r1 = RenderVB(vb, kSpecSpec, vk, pk, kSemCorner, &v1, &pc);
+        Out u1 = RenderVB(vb, kUberVSSpecPS, vk, pk, kSemCorner, &v1, &pc);
+        a.Add(AllDrawn(r0), "vacuity: the unmoved render does not cover the target (" + r0.status + ")");
+        std::string d = ShiftDiff(r0, r1, 3);
+        a.Add(d.empty(), "specialised: " + d);
+        d = Diff(r1, u1, true, "specialised", "ubershader");
+        a.Add(d.empty(), "stereo offset at w = 2: " + d);
+        a.Emit();
+    }
     if (vb) vb->Release();
 }
 
