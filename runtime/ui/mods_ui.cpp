@@ -762,7 +762,8 @@ void PickDiscImage()
         ReinstallAfterDiscImage();
         return;
     }
-    ReplaceOutcomeMessage(refusalReason, false);
+    // Only the wording changes; the line keeps whatever success flag (and so colour) it had.
+    ReplaceOutcomeMessage(refusalReason, tabState.lastOutcome.succeeded);
 }
 
 // ---------------------------------------------------------------------------------------------
