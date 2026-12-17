@@ -774,7 +774,8 @@ void WriteGeneratedModIni(const Path& file, const std::string& nameValue, const 
     stream.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
-// Removes the staging folder (and an emptied .staging) when the install returns.
+// Removes the staging folder when the install returns, then makes one plain attempt at .staging:
+// that takes away an empty folder or a non-folder of that name, and leaves a folder with contents.
 class StagingFolderGuard
 {
 public:
@@ -783,9 +784,7 @@ public:
     {
         std::error_code ignoredFailure;
         std::filesystem::remove_all(stagingFolder, ignoredFailure);
-        const Path stagingParent = stagingFolder.parent_path();
-        if (std::filesystem::is_empty(stagingParent, ignoredFailure) && !ignoredFailure)
-            std::filesystem::remove(stagingParent, ignoredFailure);
+        std::filesystem::remove(stagingFolder.parent_path(), ignoredFailure);
     }
     StagingFolderGuard(const StagingFolderGuard&) = delete;
     StagingFolderGuard& operator=(const StagingFolderGuard&) = delete;
