@@ -2317,6 +2317,12 @@ static void TestPlatform()
 }
 
 // ======================================================================================
+// Follow-up cases (B1 follow-up batch 1): a separate file, compiled as part of this one
+// ======================================================================================
+
+#include "followups.inc"
+
+// ======================================================================================
 // main
 // ======================================================================================
 
@@ -2390,6 +2396,12 @@ int main(int argc, char** argv)
     RunGroup("C-GB GameBanana answers", TestGameBanana);
     RunGroup("B1b-61 / C-CLI command-line mode", TestDiscFilesAndCli);
     RunGroup("platform-only checks", TestPlatform);
+    RunGroup("FU-INS installer safety rules", TestFollowupSafety);
+    RunGroup("FU-INS installer sorting, naming, records", TestFollowupInstaller);
+    RunGroup("FU-SCAN scan, roots, settings", TestFollowupScan);
+    RunGroup("FU-SCAN overlay", TestFollowupOverlay);
+    RunGroup("FU-SCAN overlay (Linux file names)", TestFollowupOverlayLinux);
+    RunGroup("FU-GB GameBanana fields", TestFollowupGameBanana);
 
     std::printf("%d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
