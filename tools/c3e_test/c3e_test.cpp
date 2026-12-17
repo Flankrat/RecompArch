@@ -84,6 +84,8 @@ int Skipped() { return s_skip; }
 }   // namespace rep
 
 static const size_t kMaxFailLines = 25;
+std::string g_aggPrefix;
+
 void Agg::Ok() { std::lock_guard<std::mutex> l(m); items++; }
 void Agg::Bad(const std::string& d)
 {

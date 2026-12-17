@@ -1716,6 +1716,18 @@ void GroupRenderKeys(bool newOnly)
         SemanticChecks();
         PinChecks();
     }
+    // --vkd3d-render: the pinned edge cases once more with every shader of each draw compiled by
+    // vkd3d-shader (ids "vk.<id>"), so NaN handling, clip distances, compare mode 2 and the manual
+    // sampling edges are held to the same expected values on that compiler too
+    if (g_opt.vkd3dRender && g_vkd3d.loaded)
+    {
+        s_vkRender = true;
+        g_aggPrefix = "vk.";
+        if (newOnly) PinManual();
+        else PinChecks();
+        g_aggPrefix.clear();
+        s_vkRender = false;
+    }
     std::vector<Case> cs = BuildCases(newOnly);
     rep::Info(Fmt("render%s: %zu cases", newOnly ? " (newonly)" : "", cs.size()));
     // --vkd3d-render (T3): every case is drawn a second time from vkd3d-shader's DXBC
