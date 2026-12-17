@@ -27,8 +27,9 @@
 #define trunc(x) g_ppcHost.trunc_(x)
 #define ceil(x) g_ppcHost.ceil_(x)
 #define floor(x) g_ppcHost.floor_(x)
-// the double fused multiply-adds (fmadd...) round once, as the program's C library fma does
-#define fma(a, b, c) g_ppcHost.fma_((a), (b), (c))
+// the double fused multiply-adds (fmadd...) round once, as the program's C library fma does:
+// ppc_fused_step below (inline when that is exact, else the program's fma)
+#define fma(a, b, c) ppc_fused_step((a), (b), (c))
 #else
 #include <cstdint>
 #include <cstring>
@@ -648,8 +649,38 @@ struct PPCGameModule
 
 #ifdef PPC_GAME_DLL
 // The game's library: the table it was handed (runtime/cpu/game_dll_support.cpp), and each
-// function under its own name, so the recompiled code calls them as plain functions
+// function under its own name (after the fused step), so the recompiled code calls them as
+// plain functions
 extern "C" PPCHostApi g_ppcHost;
+
+// The fused step x * y + z with a single rounding, for fma and FLOATRULES_FMA (bit for bit the
+// C library's fma in every case).
+// - Built with --fma3 (PPC_GAME_DLL_FMA3, tools/build_game_dll.py): the CPU's own fused
+//   multiply-add instruction; such a library runs only on CPUs with FMA3.
+// - Otherwise: when x * y fits in a double without rounding, the plain x * y + z already rounds
+//   just once, so it is used inline. That holds when x keeps at most 24 significant bits (its
+//   low 29 fraction bits are zero), y at most 26 (low 27 zero) and both biased exponents lie in
+//   523..1522: the product then has at most 50 bits and stays a normal double. Every other case
+//   (zeros, subnormals, infinities and NaNs among them) goes to the program's fma.
+//   The test is plain bit arithmetic with no branch of its own.
+PPC_FORCEINLINE double ppc_fused_step(double x, double y, double z)
+{
+#ifdef PPC_GAME_DLL_FMA3
+    return __builtin_fma(x, y, z);
+#else
+    const uint64_t multiplier_bits = __builtin_bit_cast(uint64_t, x);
+    const uint64_t multiplicand_bits = __builtin_bit_cast(uint64_t, y);
+    const uint64_t multiplier_exponent = (multiplier_bits >> 52) & 0x7FFu;
+    const uint64_t multiplicand_exponent = (multiplicand_bits >> 52) & 0x7FFu;
+    // (an exponent below 523 wraps around to a huge value, so one unsigned compare covers both ends)
+    const bool product_is_exact = ((multiplier_bits & 0x1FFFFFFFull) == 0)
+                                & ((multiplicand_bits & 0x7FFFFFFull) == 0)
+                                & (multiplier_exponent - 523u <= 1522u - 523u)
+                                & (multiplicand_exponent - 523u <= 1522u - 523u);
+    return product_is_exact ? x * y + z : g_ppcHost.fma_(x, y, z);
+#endif
+}
+
 #define PPC_HOST_WRAPPER(r, n, p, a) PPC_FORCEINLINE r n p { return g_ppcHost.n a; }
 PPC_HOST_FUNCS(PPC_HOST_WRAPPER)
 #undef PPC_HOST_WRAPPER
@@ -1036,8 +1067,8 @@ PPC_FORCEINLINE void ppc_dcbf(uint8_t* base, uint32_t ea)
 // (the FPRF classes, NaN quieting, default NaN and FPSCR exception update are defined once,
 // shared with the ported interpreter: runtime/cpu/interp/FloatRules.h)
 #ifdef PPC_GAME_DLL
-// (no C library in the game's library: the rules' fused step is the program's fma, as above)
-#define FLOATRULES_FMA(x, y, z) g_ppcHost.fma_((x), (y), (z))
+// (no C library in the game's library: the rules' fused step is ppc_fused_step, as fma above)
+#define FLOATRULES_FMA(x, y, z) ppc_fused_step((x), (y), (z))
 #endif
 #include "interp/FloatRules.h"
 

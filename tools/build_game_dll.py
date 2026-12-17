@@ -19,6 +19,9 @@ Usage:
       [--generated generated/brawl] [--runtime runtime] [--objs <folder>]
       [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android]
       [--call-counts]   (counts calls to every function, for the TAS "calls" command)
+      [--fma3]          (x86-64 only, also RECOMP_GAME_DLL_FMA3=1: fused multiply-adds as one FMA3
+                         instruction; same results, faster, but the library then needs a CPU
+                         with FMA3)
       [--diff-check]    (RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled
                          and in the interpreter and logs what differs: runtime/cpu/diff_check.cpp)
       [--plan <file.json>]  (compiles nothing: writes which files a build would compile, the stamp
@@ -67,6 +70,11 @@ TARGET = {
     'android': ['--target=aarch64-linux-android33', '-fPIC', '-fvisibility=hidden', '-ffp-contract=off',
                 '-fsigned-char'],
 }
+# --fma3 (x86-64 targets only, off by default): the CPU's FMA3 instructions are allowed and
+# ppc_context.h makes its fused step (fmadd and the like) the compiler's fused multiply-add
+# builtin. -ffp-contract=off keeps every other multiply and add rounded on its own, as without
+# FMA3. The results stay the same; the library then runs only on CPUs with FMA3.
+FMA3_FLAGS = ['-mfma', '-ffp-contract=off', '-DPPC_GAME_DLL_FMA3']
 # linker options of the ELF targets. Android: pages up to 16 KB (devices with 16 KB pages load
 # only libraries aligned for them) and both symbol hash tables (its loader wants one of them)
 LINK = {
@@ -237,9 +245,17 @@ def main():
     ap.add_argument('--diff-check', action='store_true',
                     help='debugging: RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled and in '
                          'the interpreter from the same start and logs what differs (runtime/cpu/diff_check.cpp)')
+    ap.add_argument('--fma3', action='store_true',
+                    help='x86-64 targets (windows, linux): compute fused multiply-adds with the FMA3 '
+                         'instruction (also turned on by RECOMP_GAME_DLL_FMA3=1). Same results, faster; '
+                         'a library built with it needs a CPU with FMA3')
     a = ap.parse_args()
     if a.call_counts and a.diff_check:
         ap.error('--call-counts and --diff-check use the same hook: pick one')
+    if a.fma3 and a.target == 'android':
+        ap.error('--fma3 is for the x86-64 targets (windows, linux) only')
+    # (the environment variable is ignored for the ARM64 target, where FMA3 does not exist)
+    fma3 = a.target != 'android' and (a.fma3 or os.environ.get('RECOMP_GAME_DLL_FMA3') == '1')
 
     t0 = time.time()
     # the generated code: --generated, else <work>/generated/<game> (RECOMP_WORK: a hub game's
@@ -261,6 +277,8 @@ def main():
         flags.append('-DRECOMP_CALL_COUNTS')
     if a.diff_check:
         flags.append('-DRECOMP_DIFF_CHECK')
+    if fma3:   # (part of the flags signature too)
+        flags += FMA3_FLAGS
     # (--plan: the stamp file isn't written, it would make itself look changed)
     stamp_path = os.path.join(objs, 'code_stamp.cpp') if a.plan else write_stamp(gen, a.runtime, objs)
     srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), stamp_path]

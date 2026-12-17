@@ -471,6 +471,16 @@ class FuncGen:
                     return code
         return None
 
+    def _call_target_code(self, target):
+        """(inserted code, target) for a branch made from inside an inserted code: the cave
+        that holds the target as written, else the one holding it once unit.translate has
+        moved it (R4.12.2); the code is None when no cave holds either."""
+        holder = self._inserted_code_at(target)
+        if holder is None:
+            target = self._translate(target)
+            holder = self._inserted_code_at(target)
+        return holder, target
+
     def _patch_sites(self):
         """The patch sites checked in this function (R4.14.1)."""
         def build():
@@ -580,6 +590,13 @@ class FuncGen:
                         if decoded.op not in ('b', 'bc'):
                             continue
                         target = self._branch_target(word_address, decoded)
+                        # (Addendum 5 F1: a bcl into its own code becomes an indirect call and
+                        # asks for no label, neither at its target nor after it)
+                        conditional_call_within_own_code = (
+                            decoded.op == 'bc' and decoded.lk and target != word_address + 4
+                            and self._call_target_code(target)[0] is code)
+                        if conditional_call_within_own_code:
+                            continue
                         if self._inserted_code_at(target) is not None:
                             cave_targets.add(target)
                             if decoded.lk:
@@ -1440,10 +1457,13 @@ class FuncGen:
         """A call to target with LR = the next word (R4.6.2 rules 2-4, R4.12.3)."""
         next_address = self._game_address(site.address + 4)
         if site.inserted_code is not None:
-            holder = self._inserted_code_at(target)
-            if holder is None:
-                target = self._translate(target)
-                holder = self._inserted_code_at(target)
+            holder, target = self._call_target_code(target)
+            # A bcl into its own code is no routine call (Addendum 5 F1): LR gets the next
+            # address and the target is reached through the indirect call, so its blr never
+            # needs to find this site again.
+            conditional_call_within_own_code = holder is site.inserted_code and site.decoded.op == 'bc'
+            if conditional_call_within_own_code:
+                return [f'ctx.lr = {next_address};', f'PPC_CALL_INDIRECT({self._game_address(target)});']
             if holder is not None:
                 if holder is site.inserted_code and holder.words[(target - holder.cave) // 4] == BLRL_WORD:
                     return [f'ctx.lr = {self._hex(target + 4)};']
