@@ -79,10 +79,12 @@ $publishDir = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path 
 # Asks the Visual Studio Installer's vswhere.exe for the newest Visual Studio 17 (2022) or later
 # that has the x64 C++ tools, of any edition or product; returns its folder, or nothing
 function Find-VsWithCpp {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (-not (Test-Path $vswhere)) { return $null }
-    $found = & $vswhere -latest -products '*' -version '[17.0,' `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $query = @('-latest', '-products', '*', '-version', '[17.0,',
+               '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+               '-property', 'installationPath')
+    $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not [IO.File]::Exists($locator)) { return $null }
+    $found = & $locator @query
     $first = @($found | Where-Object { $_ }) | Select-Object -First 1
     if ($first) { return $first.Trim() }
     return $null
@@ -93,7 +95,7 @@ function Find-VsWithCpp {
 if (-not $env:VSCMD_VER) {
     $vsDir = Find-VsWithCpp
     if (-not $vsDir) {
-        Write-Host "Visual Studio 2022 or newer with the C++ workload (Desktop development with C++) is needed"
+        Write-Host "No installed Visual Studio (2022 or newer) has the Desktop development with C++ workload"
         exit 1
     }
     Import-Module (Join-Path $vsDir 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')

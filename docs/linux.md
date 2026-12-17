@@ -48,9 +48,10 @@ window manager, or WSL), the hub offers a simple picker of its own instead.
 Nearly all desktop distributions, SteamOS included, ship libcurl (`libcurl.so.4`), which the
 mod browser opens from the system. If it is absent, the browser reports that it cannot reach
 the network and crash reports cannot be sent, but the rest of the program is unaffected.
-Previews on GameBanana come as PNG or JPEG images; the program decodes them through the
-system's libpng16 and libjpeg (`.so.8` or `.so.62`), and without those libraries the previews
-simply stay empty. A removed mod's folder is deleted outright rather than moved to the trash.
+GameBanana's previews are PNG or JPEG pictures. To decode them the program loads libpng16 and
+libjpeg (`.so.8` or `.so.62`) as installed by the distribution; where they are not installed,
+the previews remain blank. A removed mod's folder is deleted outright rather than moved to the
+trash.
 
 Requirements: a 64-bit x86 processor, a Vulkan driver (NVIDIA's or Mesa's) and glibc 2.35 or
 newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.
@@ -93,12 +94,13 @@ sudo apt-get install bison clang cmake flex libjson-perl ninja-build python3 \
 The compiler needs C++20 with `<format>`: clang 15 or newer with libstdc++ 13 or newer, or
 with libc++ 17 or newer.
 
-The first configure downloads SDL3 3.4.18, dxvk-native 3.1.1, vkd3d 2.1, nod and Khronos's
-Vulkan and SPIR-V headers, each pinned by URL and SHA-256 in `CMakeLists.txt`. As on Windows,
-the mod browser's xz, zlib and libarchive come from `cmake/mod_deps.cmake` during the first
-build. Both vkd3d-shader and SDL3 are compiled from source: vkd3d wants bison, flex, libvulkan
-and Perl's JSON module, and SDL3 wants the audio, X11 and Wayland headers listed among the
-packages. The program links the C++ runtime statically.
+`CMakeLists.txt` fixes a download URL and a SHA-256 hash for everything the first configure
+fetches: the Vulkan and SPIR-V headers from Khronos, nod, vkd3d 2.1, dxvk-native 3.1.1 and
+SDL3 3.4.18. The first build then adds the mod browser's libarchive, zlib and xz from
+`cmake/mod_deps.cmake`, the same way it does on Windows. SDL3 and vkd3d-shader get built from
+source: vkd3d needs bison, flex, libvulkan and the JSON module for Perl, and SDL3 needs the
+headers for audio, X11 and Wayland from the package list. The program links the C++ runtime
+statically.
 
 Follow the [Building](../README.md#building) section of the README, using the
 `linux-clang` preset:
@@ -167,8 +169,8 @@ Checking other hardware this way needs roughly 20 minutes:
    confirm the game uses it once restarted, and remove it again. The "Open mods folder"
    button should bring up a file manager window.
 7. Settings: resize the window, and pick another internal resolution (which makes the game
-   restart on its own); close the game one time through the "Quit game" entry of the overlay
-   and one time with the window's close button.
+   restart on its own); quit once with the overlay's "Quit game" entry and once by closing the
+   window.
 8. On a Steam Deck: put the AppImage in Steam the way the section above explains, then
    launch it in Game Mode. Look at the sound, the controls, suspend and resume, and whether
    30 fps holds steady (or 60 once the 60 fps option is on).

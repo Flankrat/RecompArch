@@ -1,11 +1,33 @@
 # Checks a short scripted play of Black Knight's first mission end to end and exits with 1 if
-# anything looks wrong. A run passes when the log has no error lines, sound and Wii Remote 1
-# came up, the HOME menu's linked module matched the recompiled image, the frame rate held in
-# the second half, the screenshots are there and not blank, and play reached a stage.
+# anything looks wrong.
 #   powershell -ExecutionPolicy Bypass -File tools/smoke_test.ps1 [-Fps60] [-Exe path] [-Data dir] [-Nand dir]
 # Without -Exe it plays the one-game build out/RecompArch.exe with the game installed in game/.
 # For a multi-game hub build, -Exe names the hub's RecompArch.exe, -Data the game's data folder
 # (passed on as --data) and -Nand a save folder (passed on as --nand). Every run is muted.
+#
+# The run: the TAS script tools/tas/bk_smoke.tas (docs/tas.md) plays the game from the logos
+# through the title, the name dialog, the ADVENTURE menu and the opening film into the first
+# stage, then runs forward, slashes and jumps there, opens and closes the HOME menu once, takes
+# pictures on the way and quits by itself. Every step waits until the game has done something
+# (read a given disc file, or moved the stage timer) and has its own timeout, so a busy PC makes
+# the run slower but does not make it skip a step. The script expects the USA release and a
+# save folder with no Black Knight save in it (the first start asks for a name). The older
+# fixed-time input script tools/scripts/bk_smoke.txt is no longer used here; it stays for other
+# tools.
+#
+# What each check proves:
+# - the run ended by itself with exit code 0 and logged its "smoke: done" marker: every step of
+#   the script was met in time. A step that timed out ends the run with exit code 3, and the
+#   failure names that step (the "# step:" comment above the line in bk_smoke.tas).
+# - stage reached: the stage timer (probe p0, see docs/tas.md) went above zero, then counted to
+#   10 seconds, then, after the HOME menu, on to one minute. The timer only counts while a stage
+#   is being played, so a game that stays on the title screen, whose attract film keeps the
+#   picture moving, cannot pass this.
+# - no error lines in the log, and the log says sound and Wii Remote 1 came up.
+# - the HOME menu's code is the recompiled one (see the next paragraph).
+# - the frame rate held in the second half of the run (the first half is mostly loading).
+# - the pictures the script took are there and the last few are not blank. They are not used to
+#   judge whether a stage was reached.
 #
 # HOME menu check: no runtime prints a line when the HOME menu opens. What the runtime does
 # print is the hash check of the release's linked module (runtime/cpu/cpu.cpp RsoVerified),
@@ -13,13 +35,6 @@
 # long before the script presses HOME) and, when its bytes match the image the build recompiled,
 # the log says "linked module at <address> is the image this build recompiled". So the check
 # proves the HOME menu's code is the recompiled one; it does not prove the menu opened.
-#
-# Stage check: the log, telemetry and probes say nothing about stages in a run like this one
-# (telemetry and probes are only sampled in --tas runs, and the input script used here is not
-# one), so the check looks at the screenshots. From about 66 s on the input script keeps Sonic
-# running forward and slashing, so in a stage the camera moves and two screenshots taken 20 s
-# apart show different pictures. A game left on the title screen (or stuck in any menu) shows
-# almost the same picture in every shot, so the last shots hardly differ and the check fails.
 param(
     [switch]$Fps60,
     [string]$Exe = "",    # the program to start (default: out\RecompArch.exe)
@@ -29,26 +44,70 @@ param(
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) { $Exe = Join-Path $root "out\RecompArch.exe" }
 $Exe = [IO.Path]::GetFullPath($Exe)
-# the log and the shot_* pictures are written next to the program
+# the log is written next to the program; the script's pictures and telemetry go to smoke\
 $out = Split-Path -Parent $Exe
+$tasOut = Join-Path $out "smoke"
 
-$script = Join-Path $PSScriptRoot "scripts\bk_smoke.txt"
-if (-not (Test-Path $script)) { throw "input script not found: $script" }
+$script = Join-Path $PSScriptRoot "tas\bk_smoke.tas"
+if (-not (Test-Path $script)) { throw "TAS script not found: $script" }
 if ($Data -and -not (Test-Path $Data)) { throw "data folder not found: $Data" }
 if ($Nand -and -not (Test-Path $Nand)) { throw "save folder not found: $Nand" }
+New-Item -ItemType Directory -Force $tasOut | Out-Null
 
-# a screenshot every N frames from frame N on; twice the frames at 60 fps for the same moments
-$n = if ($Fps60) { 1200 } else { 600 }
 $gameArgs = "--nobox --skip-launcher --mute"
 if ($Data) { $gameArgs += " --data `"$([IO.Path]::GetFullPath($Data))`"" }
 if ($Nand) { $gameArgs += " --nand `"$([IO.Path]::GetFullPath($Nand))`"" }
 if ($Fps60) { $gameArgs += " --60fps" }
-$gameArgs += " --input-script `"$script`" --shots $n --shots-start $n"
-& (Join-Path $PSScriptRoot "run_test.ps1") -Seconds 200 -GameArgs $gameArgs -Exe $Exe | Out-Null
+$gameArgs += " --tas `"$script`" --tas-out `"$tasOut`" --telemetry `"$(Join-Path $tasOut 'bk_smoke.csv')`""
+# the script quits by itself; this limit only catches a run that hangs
+$limit = 600
+$start = Get-Date
+$outcome = @(& (Join-Path $PSScriptRoot "run_test.ps1") -Seconds $limit -GameArgs $gameArgs -Exe $Exe)
+$outcome = if ($outcome.Count -gt 0) { [string]$outcome[-1] } else { "" }
 Start-Sleep -Seconds 2
 
 $failures = @()
 $log = @(Get-Content (Join-Path $out "RecompArch.log") -ErrorAction SilentlyContinue)
+$scriptLines = @(Get-Content $script)
+
+# The step a script line belongs to: the nearest "# step:" comment at or above it
+function Get-StepName([int]$lineNo) {
+    for ($i = [Math]::Min($lineNo, $scriptLines.Count) - 1; $i -ge 0; $i--) {
+        if ($scriptLines[$i] -match '^\s*#\s*step:\s*(.+)$') { return $Matches[1].Trim() }
+    }
+    return "(no step comment above it)"
+}
+
+# how the TAS run ended
+$reachedStage = [bool]($log | Where-Object { $_.Contains("TAS: smoke: stage timer running") })
+$exitCode = $null
+if ($outcome -match 'exited by itself with code (-?\d+)') { $exitCode = [int]$Matches[1] }
+if ($null -eq $exitCode) {
+    $lastMark = $log | Where-Object { $_.Contains("TAS: smoke: ") } | Select-Object -Last 1
+    $lastMark = if ($lastMark) { $lastMark -replace '^.*TAS: smoke: ', '' } else { "none" }
+    $failures += "the TAS run did not end by itself within $limit s ($outcome); the last marker it logged: $lastMark"
+} elseif ($exitCode -eq 3) {
+    $unmet = $log | Where-Object { $_ -match 'TAS: FAIL until at line \d+ still unmet' } | Select-Object -First 1
+    if ($unmet -and ($unmet -match 'line (\d+) still unmet after (\S+) s')) {
+        $lineNo = [int]$Matches[1]; $waited = $Matches[2]
+        $text = if ($lineNo -le $scriptLines.Count) { $scriptLines[$lineNo - 1].Trim() } else { "?" }
+        $failures += "TAS step timed out: '$(Get-StepName $lineNo)' (bk_smoke.tas line ${lineNo}: '$text', still false after $waited s)"
+    } else {
+        $failures += "the TAS run ended with exit code 3 (a step timed out), but the log does not say which"
+    }
+} elseif ($exitCode -ne 0) {
+    $why = $log | Where-Object { $_.StartsWith("[E]") -and $_.Contains("TAS: ") } | Select-Object -First 1
+    $failures += "the TAS run ended with exit code $exitCode" + $(if ($why) { ": $why" } else { "" })
+} elseif (-not ($log | Where-Object { $_.Contains("TAS: smoke: done") })) {
+    $failures += "the TAS run ended with exit code 0 but never logged 'smoke: done' (the script did not play to its end)"
+}
+if (-not $reachedStage) {
+    $failures += "play never reached a stage: the stage timer never started"
+}
+$checkFails = @($log | Where-Object { $_.Contains("TAS: FAIL check") })
+if ($checkFails.Count -gt 0) {
+    $failures += "$($checkFails.Count) TAS check(s) failed, the first: $($checkFails[0])"
+}
 
 $errors = @($log | Where-Object { $_.StartsWith("[E]") })
 if ($errors.Count -gt 0) {
@@ -84,57 +143,33 @@ if ($slow.Count -gt 2) {
     $failures += "frame rate below $target fps $($slow.Count) times in the second half"
 }
 
-# Reads one screenshot on a coarse grid (every 37th pixel both ways) as a list of R, G, B values
-function Read-ShotGrid([string]$path) {
+# Adds up one screenshot's R, G and B values on a coarse grid (every 37th pixel both ways)
+function Get-ShotGridSum([string]$path) {
     $bmp = New-Object System.Drawing.Bitmap $path
     try {
-        $values = New-Object System.Collections.Generic.List[int]
-        $cols = @(0..[Math]::Floor(($bmp.Width - 1) / 37) | ForEach-Object { $_ * 37 })
-        $rows = @(0..[Math]::Floor(($bmp.Height - 1) / 37) | ForEach-Object { $_ * 37 })
-        foreach ($row in $rows) {
-            foreach ($col in $cols) {
+        $sum = 0
+        for ($row = 0; $row -lt $bmp.Height; $row += 37) {
+            for ($col = 0; $col -lt $bmp.Width; $col += 37) {
                 $c = $bmp.GetPixel($col, $row)
-                $values.AddRange([int[]]@($c.R, $c.G, $c.B))
+                $sum += [int]$c.R + [int]$c.G + [int]$c.B
             }
         }
-        return ,$values
+        return $sum
     } finally {
         $bmp.Dispose()
     }
 }
 
-# the screenshots: enough of them, and the last few not blank
+# the pictures this run's script took (their names sort in the order they were taken): enough
+# of them, and the last few not blank
 Add-Type -AssemblyName System.Drawing
-$shots = @(Get-ChildItem (Join-Path $out "shot_*.bmp") -ErrorAction SilentlyContinue | Sort-Object Name)
+$shots = @(Get-ChildItem (Join-Path $tasOut "shots\smoke_*.bmp") -ErrorAction SilentlyContinue |
+           Where-Object { $_.LastWriteTime -ge $start } | Sort-Object Name)
 if ($shots.Count -lt 5) {
-    $failures += "only $($shots.Count) screenshot(s), at least 5 expected"
+    $failures += "only $($shots.Count) screenshot(s) from this run, at least 5 expected"
 }
-$grids = @()
 foreach ($shot in ($shots | Select-Object -Last 3)) {
-    $grid = Read-ShotGrid $shot.FullName
-    $grids += ,$grid
-    $sum = 0
-    foreach ($v in $grid) { $sum += $v }
-    if ($sum -lt 1000) { $failures += "screenshot $($shot.Name) is blank" }
-}
-
-# a stage was reached: each of the last shots differs clearly from the one before it (mean
-# difference per colour channel on the grid, 0-255; a moving camera gives far more than this,
-# a still menu far less)
-$minChange = 10
-$changes = @()
-for ($i = 1; $i -lt $grids.Count; $i++) {
-    $a = $grids[$i - 1]; $b = $grids[$i]
-    $count = [Math]::Min($a.Count, $b.Count)
-    $diff = 0
-    for ($k = 0; $k -lt $count; $k++) { $diff += [Math]::Abs($a[$k] - $b[$k]) }
-    $changes += $(if ($count -gt 0) { $diff / $count } else { 0 })
-}
-if ($grids.Count -lt 3) {
-    $failures += "too few screenshots to tell whether play reached a stage"
-} elseif (@($changes | Where-Object { $_ -lt $minChange }).Count -gt 0) {
-    $shown = ($changes | ForEach-Object { [Math]::Round($_, 1) }) -join ", "
-    $failures += "play never seems to reach a stage: the last screenshots barely change (mean change $shown, at least $minChange expected)"
+    if ((Get-ShotGridSum $shot.FullName) -lt 1000) { $failures += "screenshot $($shot.Name) is blank" }
 }
 
 if ($failures.Count -gt 0) {
@@ -143,5 +178,4 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 $lowest = if ($kept.Count -gt 0) { ($kept | Measure-Object -Minimum).Minimum } else { 0 }
-$moved = ($changes | ForEach-Object { [Math]::Round($_, 1) }) -join ", "
-Write-Host ("SMOKE TEST PASSED: {0} screenshots, lowest frame rate {1} fps, last shots changed by {2}" -f $shots.Count, [Math]::Round($lowest, 1), $moved)
+Write-Host ("SMOKE TEST PASSED: every TAS step met in time, the stage timer passed one minute, {0} screenshots, lowest frame rate {1} fps" -f $shots.Count, [Math]::Round($lowest, 1))
