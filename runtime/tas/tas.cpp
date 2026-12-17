@@ -562,7 +562,9 @@ bool TasAbsorbInputPart(std::string_view part, TasFeedPart& into)
     return true;
 }
 
-// Adds one input word (optionally `P2:`-prefixed) to the two players' feeds.
+// Adds one input word (optionally `P2:`-prefixed) to the two players' feeds. Every part is
+// visited even after one is not recognised, so that a value which fails to convert anywhere in
+// the word throws first; the word only counts as bad script once all of its values converted.
 bool TasAbsorbInputWord(const std::string& word, TasFeedPart (&feeds)[2])
 {
     std::string_view rest = word;
@@ -573,14 +575,17 @@ bool TasAbsorbInputWord(const std::string& word, TasFeedPart (&feeds)[2])
         rest.remove_prefix(3);
     }
     if (rest.empty()) return true;
+    bool everyPartKnown = true;
     size_t from = 0;
     for (;;)
     {
         const size_t plus = rest.find('+', from);
         const size_t stop = plus == std::string_view::npos ? rest.size() : plus;
-        if (stop == from) return false;
-        if (!TasAbsorbInputPart(rest.substr(from, stop - from), feeds[who])) return false;
-        if (plus == std::string_view::npos || plus + 1 == rest.size()) return true;
+        if (stop == from)
+            everyPartKnown = false;
+        else if (!TasAbsorbInputPart(rest.substr(from, stop - from), feeds[who]))
+            everyPartKnown = false;
+        if (plus == std::string_view::npos || plus + 1 == rest.size()) return everyPartKnown;
         from = plus + 1;
     }
 }
@@ -1154,35 +1159,49 @@ void TasAppendTelemetryRow(TasRunState& run)
 void Tas_Load(const char* scriptPath)
 {
     TasRunState& run = TasRun();
-    const std::string given = scriptPath ? scriptPath : "";
-    if (given.empty()) FATAL("TAS: no script path given (empty --tas argument '{}')", given);
-    std::error_code ec;
-    const std::filesystem::path full = std::filesystem::absolute(given, ec);
-    if (ec) FATAL("TAS: cannot resolve the script path {}", given);
-    if (!std::filesystem::exists(full, ec)) FATAL("TAS: script {} does not exist", given);
-
-    TasLoadSink sink;
+    // Name of the script for a failed load: the absolute path once it could be put into text,
+    // the argument exactly as passed before that.
+    std::string shownName;
+    const auto nameForFailure = [&]() -> const char* {
+        if (!shownName.empty()) return shownName.c_str();
+        return scriptPath ? scriptPath : "";
+    };
     try
     {
+        const std::string given = scriptPath ? scriptPath : "";
+        if (given.empty()) FATAL("TAS: no script path given (empty --tas argument '{}')", given);
+        std::error_code ec;
+        const std::filesystem::path full = std::filesystem::absolute(given, ec);
+        if (ec) FATAL("TAS: cannot resolve the script path {}", given);
+        if (!std::filesystem::exists(full, ec)) FATAL("TAS: script {} does not exist", given);
+        shownName = full.string();
+
+        TasLoadSink sink;
         TasReadScriptFile(full, 0, sink);
+
+        const size_t newActions = sink.actions.size(), newColumns = sink.columns.size();
+        for (TasAction& act : sink.actions) run.actions.push_back(std::move(act));
+        for (TasCsvColumn& column : sink.columns) run.columns.push_back(std::move(column));
+        if (sink.padsDeclared) run.padCount = sink.padsDeclared;
+        TasLinkLoops(run);
+        if (!run.outChosen)
+        {
+            run.outRoot = Platform_UserDir();
+            run.outChosen = true;
+        }
+        run.live = true;
+        LOG_INFO("TAS: loaded {} with {} commands and {} watches", shownName, newActions, newColumns);
     }
     catch (const TasNumberFault& fault)
     {
-        FATAL("TAS: {}: unusable number: {}", full.string(), fault.why);
+        FATAL("TAS: {}: unusable number: {}", nameForFailure(), fault.why);
     }
-
-    const size_t newActions = sink.actions.size(), newColumns = sink.columns.size();
-    for (TasAction& act : sink.actions) run.actions.push_back(std::move(act));
-    for (TasCsvColumn& column : sink.columns) run.columns.push_back(std::move(column));
-    if (sink.padsDeclared) run.padCount = sink.padsDeclared;
-    TasLinkLoops(run);
-    if (!run.outChosen)
+    catch (const std::exception& failure)
     {
-        run.outRoot = Platform_UserDir();
-        run.outChosen = true;
+        // Anything else the standard library throws while the script or an include is read
+        // (allocation, path text conversion, stream errors) stops the program the same way.
+        FATAL("TAS: {}: the C++ library failed while loading: {}", nameForFailure(), failure.what());
     }
-    run.live = true;
-    LOG_INFO("TAS: loaded {} with {} commands and {} watches", full.string(), newActions, newColumns);
 }
 
 void Tas_SetTelemetry(const char* csvPath)
