@@ -27,6 +27,8 @@
 #define trunc(x) g_ppcHost.trunc_(x)
 #define ceil(x) g_ppcHost.ceil_(x)
 #define floor(x) g_ppcHost.floor_(x)
+// the double fused multiply-adds (fmadd...) round once, as the program's C library fma does
+#define fma(a, b, c) g_ppcHost.fma_((a), (b), (c))
 #else
 #include <cstdint>
 #include <cstring>
@@ -577,7 +579,7 @@ struct PPCHwAccess
 // What the program hands the game's library (PPC_GAME_DLL) when it loads it: its functions,
 // the C library's rounding functions (so the library rounds exactly as the program does), and
 // the runtime's overrides of game functions by name ("ovr_OSReport", runtime/game_addrs.h).
-#define PPC_HOST_API_VERSION 6   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged); 5: hw_ (lowered register accesses); 6: ppc_lr_jump
+#define PPC_HOST_API_VERSION 7   // 2: ppc_mmu_translate, ppc_tlbie; 3: gx_pipe_write8/16/32; 4: gx_pipe_flush (the command port staged); 5: hw_ (lowered register accesses); 6: ppc_lr_jump; 7: fma_
 struct PPCHostApi
 {
     uint32_t version, size;          // PPC_HOST_API_VERSION, sizeof(PPCHostApi)
@@ -588,6 +590,7 @@ struct PPCHostApi
     double (*trunc_)(double);
     double (*ceil_)(double);
     double (*floor_)(double);
+    double (*fma_)(double, double, double);
     PPCFunc (*override_)(const char* name);   // nullptr if the runtime has none by that name
     const PPCHwAccess* hw_;                   // the hardware register accessors (g_ppcHw)
 };
@@ -1032,7 +1035,24 @@ PPC_FORCEINLINE void ppc_dcbf(uint8_t* base, uint32_t ea)
 
 // (the FPRF classes, NaN quieting, default NaN and FPSCR exception update are defined once,
 // shared with the ported interpreter: runtime/cpu/interp/FloatRules.h)
+#ifdef PPC_GAME_DLL
+// (no C library in the game's library: the rules' fused step is the program's fma, as above)
+#define FLOATRULES_FMA(x, y, z) g_ppcHost.fma_((x), (y), (z))
+#endif
 #include "interp/FloatRules.h"
+
+// The Gekko's single-precision fused multiply-add (fmadds, fmsubs, their negated forms and the
+// paired-single multiply-adds): the interpreter's own rule, FloatRules::MaddMsubSingle, called
+// as it is. a * c + b and a * c - b; the caller rounds the result to single, picks the NaN and
+// negates.
+PPC_FORCEINLINE double ppc_madd_single(double a, double c, double b)
+{
+    return FloatRules::MaddMsubSingle(a, c, b, false);
+}
+PPC_FORCEINLINE double ppc_msub_single(double a, double c, double b)
+{
+    return FloatRules::MaddMsubSingle(a, c, b, true);
+}
 
 // FPSCR FPRF (bits 12-16: C, <, >, =, ?) after a floating-point result, for the games whose
 // generated code sets it (tools/recomp.py needs_fprf): the class of the value, as the
@@ -1173,24 +1193,36 @@ PPC_FORCEINLINE void ppc_mtcrf(PPCContext& ctx, uint32_t v, uint32_t crm)
     }
 }
 
-// fctiwz: the register image of a conversion to a 32-bit integer toward zero (high word
-// 0xFFF80000; NaN and too-small values give 0x80000000, too-large ones 0x7FFFFFFF); FPSCR
-// is left alone
+// the 32-bit integer of a conversion toward zero (NaN and too-small values give 0x80000000,
+// too-large ones 0x7FFFFFFF)
+PPC_FORCEINLINE uint32_t ppc_fctiw_word(double v)
+{
+    if (v != v) return 0x80000000u;
+    if (v >= 2147483647.0) return 0x7FFFFFFFu;
+    if (v <= -2147483648.0) return 0x80000000u;
+    return (uint32_t)(int32_t)v;
+}
+// the register image of a converted word: high word 0xFFF80000, and when the word is 0 and the
+// instruction's input has its sign bit set, bit 32 too (0xFFF80001_00000000), as the
+// interpreter's ConvertToInteger and Dolphin give it
+PPC_FORCEINLINE uint64_t ppc_fctiw_image(uint32_t word, double input)
+{
+    const uint64_t negativeZero = (uint64_t)(word == 0u && (__builtin_bit_cast(uint64_t, input) >> 63) != 0u);
+    return 0xFFF8000000000000ull | (negativeZero << 32) | word;
+}
+// fctiwz: the register image of a conversion to a 32-bit integer toward zero; FPSCR is left
+// alone
 PPC_FORCEINLINE uint64_t ppc_fctiwz(double v)
 {
-    uint32_t lo;
-    if (v != v) lo = 0x80000000u;
-    else if (v >= 2147483647.0) lo = 0x7FFFFFFFu;
-    else if (v <= -2147483648.0) lo = 0x80000000u;
-    else lo = (uint32_t)(int32_t)v;
-    return 0xFFF8000000000000ull | lo;
+    return ppc_fctiw_image(ppc_fctiw_word(v), v);
 }
 // fctiw: rounded first by FPSCR[RN] (0 nearest-even, 1 toward zero, 2 up, 3 down), through
 // the four rounding names (in the game's library, the program's own functions)
 PPC_FORCEINLINE uint64_t ppc_fctiw(PPCContext& ctx, double v)
 {
     uint32_t rn = ctx.fpscr & 3u;
-    return ppc_fctiwz(rn == 3u ? floor(v) : rn == 2u ? ceil(v) : rn == 1u ? trunc(v) : nearbyint(v));
+    double rounded = rn == 3u ? floor(v) : rn == 2u ? ceil(v) : rn == 1u ? trunc(v) : nearbyint(v);
+    return ppc_fctiw_image(ppc_fctiw_word(rounded), v);
 }
 // mtfsf: each set bit i of fm replaces FPSCR bits 4i..4i+3 with v's; nothing is recomputed
 PPC_FORCEINLINE void ppc_mtfsf(PPCContext& ctx, uint32_t fm, uint32_t v)

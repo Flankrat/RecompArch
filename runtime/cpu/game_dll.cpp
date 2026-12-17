@@ -99,6 +99,8 @@ double Nearbyint(double x) { return std::nearbyint(x); }
 double Trunc(double x) { return std::trunc(x); }
 double Ceil(double x) { return std::ceil(x); }
 double Floor(double x) { return std::floor(x); }
+// and its fused multiply-add (the double fmadd family, the shared single-precision rule)
+double FusedMultiplyAdd(double x, double y, double z) { return std::fma(x, y, z); }
 
 // what the program hands every library
 PPCHostApi MakeApi()
@@ -113,6 +115,7 @@ PPCHostApi MakeApi()
     api.trunc_ = Trunc;
     api.ceil_ = Ceil;
     api.floor_ = Floor;
+    api.fma_ = FusedMultiplyAdd;
     api.override_ = FindOverride;
     api.hw_ = &g_ppcHw;   // (hw/mmio.cpp: the lowered hardware register accesses)
     return api;
