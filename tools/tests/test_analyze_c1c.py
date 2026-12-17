@@ -202,17 +202,13 @@ class Prog:
         self.reads = []
 
     def section_at(self, addr):
-        for s in self.sections:
-            if s.addr <= addr < s.end:
-                return s
-        return None
+        holders = [sec for sec in self.sections if sec.addr <= addr < sec.end]
+        return holders[0] if holders else None
 
     def read32(self, addr):
         self.reads.append(addr)
-        s = self.section_at(addr)
-        if s is None:
-            return None
-        return struct.unpack_from('>I', s.data, addr - s.addr)[0]
+        holder = self.section_at(addr)
+        return None if holder is None else struct.unpack_from('>I', holder.data, addr - holder.addr)[0]
 
     def words(self, sec):
         return struct.unpack_from('>%dI' % (sec.size // 4), sec.data, 0)
