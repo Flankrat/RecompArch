@@ -283,10 +283,12 @@ ModsTabState& TabState()
     return tabState;
 }
 
-// Shows text in the caller's help area while the item just drawn is hovered or focused.
+// Shows text in the caller's help area while the item just drawn is hovered or focused. The plain
+// hover test reports false for an item drawn inside a disabled block, so a greyed-out control under
+// the mouse leaves the help area alone; the nav cursor resting on an item still counts.
 void OfferHelpForLastItem(const std::string& text)
 {
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || ImGui::IsItemFocused())
+    if (ImGui::IsItemHovered() || ImGui::IsItemFocused())
         TabState().frameHelpText = text;
 }
 
@@ -833,7 +835,8 @@ void DrawRemovalDialog()
         closeDialog = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Keep it") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    // Only the two buttons end this dialog; a modal opened without a close flag ignores Escape.
+    if (ImGui::Button("Keep it"))
     {
         tabState.removal = RemovalRequest{};
         closeDialog = true;
@@ -872,7 +875,8 @@ void DrawFlaggedFileDialog()
         closeDialog = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) closeDialog = true;
+    // As with the removal dialog, nothing but these buttons dismisses it.
+    if (ImGui::Button("Cancel")) closeDialog = true;
     if (closeDialog)
     {
         confirmation = FlaggedFileConfirmation{};
@@ -1169,7 +1173,12 @@ void DrawCodeBuildGroup()
     OfferHelpForLastItem("Compiles a fresh copy of the game's code from every switched-on code mod, following "
                          "the list order. Expect several minutes; when finished, the launcher restarts on it.");
     if (!buildState.ok && !buildState.message.empty())
-        ImGui::TextColored(kFailureColour, "The last build failed: %s", buildState.message.c_str());
+    {
+        // Wrapped so a long compiler reason breaks onto further lines instead of running off the tab.
+        ImGui::PushStyleColor(ImGuiCol_Text, kFailureColour);
+        ImGui::TextWrapped("The last build failed: %s", buildState.message.c_str());
+        ImGui::PopStyleColor();
+    }
 }
 
 void DrawKeptBuilds()
@@ -1202,7 +1211,12 @@ void DrawKeptBuilds()
     }
     OfferHelpForLastItem("Frees the disk space of those builds. Choosing their code mods again then needs a rebuild.");
     if (!keptBuilds.deleteError.empty())
-        ImGui::TextColored(kFailureColour, "Some builds stayed: %s", keptBuilds.deleteError.c_str());
+    {
+        // Same red as above, broken over lines so every path in the error stays readable.
+        ImGui::PushStyleColor(ImGuiCol_Text, kFailureColour);
+        ImGui::TextWrapped("Some builds stayed: %s", keptBuilds.deleteError.c_str());
+        ImGui::PopStyleColor();
+    }
 }
 
 void DrawInstalledView()
@@ -1430,6 +1444,17 @@ void DrawScreenshots(const GbMod& modEntry)
     }
 }
 
+// Called at the spot where the main action button is about to be drawn. A request stored on an
+// earlier frame is spent here and reports true; a request from this very frame, or none at all,
+// reports false and leaves the stored value as it was. Frames that never reach the button (details
+// still loading, nothing to download) never call this, so the request carries over to them.
+bool ClaimMainActionFocus(int& requestFrame, int frameNow)
+{
+    if (requestFrame < 0 || frameNow <= requestFrame) return false;
+    requestFrame = -1;
+    return true;
+}
+
 void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
 {
     ModsTabState& tabState = TabState();
@@ -1473,9 +1498,6 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
         RequestDetailsWhileLocked(catalog, { modEntry->id });
     // Checked again after the request: a fetch started this frame counts as loading.
     const bool detailsFetchUnderway = catalog->pendingDetailIds.count(modEntry->id) != 0;
-    const bool wantsMainActionFocus =
-        browser.mainActionFocusFrame >= 0 && ImGui::GetFrameCount() > browser.mainActionFocusFrame;
-    if (wantsMainActionFocus) browser.mainActionFocusFrame = -1;
 
     ImGui::Spacing();
     if (!modEntry->details)
@@ -1527,7 +1549,8 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
 
             const char* actionWord = !record ? "Install" : UpdateIsAvailable(*record, *modEntry) ? "Update" : "Reinstall";
             const std::string actionLabel = std::format("{} ({})", actionWord, HumanSizeText(chosenFile.size));
-            if (wantsMainActionFocus) ImGui::SetKeyboardFocusHere();
+            const bool focusMainActionNow = ClaimMainActionFocus(browser.mainActionFocusFrame, ImGui::GetFrameCount());
+            if (focusMainActionNow) ImGui::SetKeyboardFocusHere();
             ImGui::BeginDisabled(jobExists);
             if (ImGui::Button(actionLabel.c_str()))
             {
