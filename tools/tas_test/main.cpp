@@ -2136,9 +2136,13 @@ static void CaseDumpsBlocked()
           "expected two warning-level 'TAS: ' lines naming the dumps folder (one for `dump`, one for `calls`), got " +
               std::to_string(warnings) + "; " + Recent(m));
     Check("blocker_kept", fs::is_regular_file(blocker) && FileSize(blocker) == 12, "the plain file `dumps` was changed");
+    // A written file would land in o/dumps/ (only possible if the blocker was swapped for a folder)
+    // or somewhere else under o/; either way the blocker must be the only file in the out folder.
     std::error_code ec;
-    Check("no_files", !fs::exists(s_caseDir / "o" / "dd1.mem1", ec) && !fs::exists(s_caseDir / "o" / "cc1.calls", ec),
-          "a dump or calls file was written next to the blocker");
+    std::string stray;
+    for (fs::recursive_directory_iterator it(s_caseDir / "o", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path() != blocker) stray += " " + it->path().lexically_relative(s_caseDir).generic_string();
+    Check("no_files", stray.empty(), "the out folder holds more than the blocker:" + stray);
     At(1);
     Poll();
 }
