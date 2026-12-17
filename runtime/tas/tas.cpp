@@ -884,6 +884,21 @@ void TasPostMarker(TasRunState& run, const std::string& text)
     Platform_Terminate(code);
 }
 
+// Makes sure an output subfolder exists before a file goes into it. Nothing is thrown: when the
+// folder cannot be made (a plain file holds its name, the location is read-only, ...) a warning
+// is logged and false comes back, so the caller drops that one file and the script moves on.
+// Every later write calls this again, so a folder that becomes possible later is picked up.
+bool TasEnsureFolder(const std::filesystem::path& folder)
+{
+    std::error_code fault;
+    std::filesystem::create_directories(folder, fault);
+    std::error_code probe;
+    if (!fault && std::filesystem::is_directory(folder, probe)) return true;
+    LOG_WARN("TAS: cannot make output folder {} ({}); this file is not written",
+             folder.string(), fault ? fault.message() : std::string("not a folder"));
+    return false;
+}
+
 void TasWriteBytes(const std::filesystem::path& target, const void* data, size_t bytes)
 {
     FILE* f = _wfopen(target.c_str(), L"wb");
@@ -895,7 +910,7 @@ void TasWriteBytes(const std::filesystem::path& target, const void* data, size_t
 void TasDumpGuestMemory(TasRunState& run, const std::string& name)
 {
     const std::filesystem::path folder = run.outRoot / "dumps";
-    std::filesystem::create_directories(folder);
+    if (!TasEnsureFolder(folder)) return;
     TasWriteBytes(folder / (name + ".mem1"), GuestPtr(0x80000000u), MEM1_SIZE);
     TasWriteBytes(folder / (name + ".mem2"), GuestPtr(0x90000000u), MEM2_SIZE);
     LOG_INFO("TAS: guest memory saved as {}", name);
@@ -915,15 +930,17 @@ void TasSnapshotCallCounts(TasRunState& run, const std::string& name)
     if (name != "-")
     {
         const std::filesystem::path folder = run.outRoot / "dumps";
-        std::filesystem::create_directories(folder);
-        FILE* f = _wfopen((folder / (name + ".calls")).c_str(), L"wb");
-        if (f)
+        if (TasEnsureFolder(folder))
         {
-            std::fwrite(&interval, sizeof interval, 1, f);
-            std::fwrite(counters, sizeof(uint32_t), PPC_CALL_COUNTS, f);
-            std::fclose(f);
+            FILE* f = _wfopen((folder / (name + ".calls")).c_str(), L"wb");
+            if (f)
+            {
+                std::fwrite(&interval, sizeof interval, 1, f);
+                std::fwrite(counters, sizeof(uint32_t), PPC_CALL_COUNTS, f);
+                std::fclose(f);
+            }
+            LOG_INFO("TAS: call counts saved as {} covering {:.2f} s", name, interval);
         }
-        LOG_INFO("TAS: call counts saved as {} covering {:.2f} s", name, interval);
     }
     std::memset(counters, 0, sizeof(uint32_t) * PPC_CALL_COUNTS);
     run.callsSince = now;
@@ -1223,9 +1240,11 @@ void Tas_OnPresent(void (*saveShot)(const char* path))
     if (picture)
     {
         const std::filesystem::path folder = run.outRoot / "shots";
-        std::filesystem::create_directories(folder);
-        const std::string target = (folder / (*picture + ".bmp")).string();
-        if (saveShot) saveShot(target.c_str());
+        if (TasEnsureFolder(folder))
+        {
+            const std::string target = (folder / (*picture + ".bmp")).string();
+            if (saveShot) saveShot(target.c_str());
+        }
     }
     bool wanted = false;
     {
