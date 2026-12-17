@@ -770,8 +770,10 @@ void WriteGeneratedModIni(const Path& file, const std::string& nameValue, const 
     stream.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
-// Removes the staging folder when the install returns, then makes one plain attempt at .staging:
-// that takes away an empty folder or a non-folder of that name, and leaves a folder with contents.
+// Removes this install's staging folder when the install returns, then tries to take away .staging
+// itself. That last step only touches a real folder (and remove() only succeeds on an empty one, so
+// other installs' folders inside it survive). Anything else of that name, such as a file the user
+// put there, or a link, is left exactly as it is, with one warning in the log.
 class StagingFolderGuard
 {
 public:
@@ -780,7 +782,18 @@ public:
     {
         std::error_code ignoredFailure;
         std::filesystem::remove_all(stagingFolder, ignoredFailure);
-        std::filesystem::remove(stagingFolder.parent_path(), ignoredFailure);
+        const Path stagingParent = stagingFolder.parent_path();
+        std::error_code statusFailure;
+        const std::filesystem::file_status parentStatus = std::filesystem::symlink_status(stagingParent, statusFailure);
+        if (statusFailure || !std::filesystem::exists(parentStatus)) return;
+        if (std::filesystem::is_directory(parentStatus))
+        {
+            std::filesystem::remove(stagingParent, ignoredFailure);
+            return;
+        }
+        WriteLogLine(logLevelWarning,
+                     std::format("{} is not a plain folder, so it was left in place (installs need a folder there)",
+                                 ShownPath(stagingParent)));
     }
     StagingFolderGuard(const StagingFolderGuard&) = delete;
     StagingFolderGuard& operator=(const StagingFolderGuard&) = delete;

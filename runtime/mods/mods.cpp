@@ -620,6 +620,25 @@ std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& mods)
     return settings;
 }
 
+void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::vector<std::string>& variantFolders)
+{
+    if (variantFolders.size() < 2) return;
+    // A folder missing from the settings would be placed after every listed one by the next scan,
+    // so behind its own switched-off siblings; listing the first variant here keeps it ahead of
+    // them. One already listed keeps its place and its on/off choice: the siblings go after it anyway.
+    const std::string& firstVariant = variantFolders.front();
+    const bool firstAlreadyListed = std::any_of(settings.begin(), settings.end(), [&](const ModSetting& setting) {
+        return EqualIgnoringCase(setting.folder, firstVariant);
+    });
+    if (!firstAlreadyListed) settings.push_back(ModSetting{ firstVariant, true });
+    for (size_t variantIndex = 1; variantIndex < variantFolders.size(); ++variantIndex)
+    {
+        const std::string& variantFolder = variantFolders[variantIndex];
+        std::erase_if(settings, [&](const ModSetting& setting) { return EqualIgnoringCase(setting.folder, variantFolder); });
+        settings.push_back(ModSetting{ variantFolder, false });
+    }
+}
+
 std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& mods, const std::vector<std::string>& discFiles, const fs::path& discFilesDir)
 {
     std::map<std::string, ModOverride> overlay;

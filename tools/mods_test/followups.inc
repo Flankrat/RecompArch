@@ -462,6 +462,87 @@ static void TestFollowupInstaller()
         Check("FU-INS-28 B1b-54 legacy [0] section: one record, for id 950 only", recs.size() == 1 && recs.front().modId == 950,
               "records " + RecordIds(recs));
     }
+    // FOLLOWUPS line 78 (B1-fu3 item 1): the staging clean-up takes away <modsDir>/.staging only when it
+    // is a folder; a plain file of that name stays as it was, with one warning line naming it
+    {
+        const InstallTargets t = fresh("stagingfile");
+        WriteBytes(t.modsDir / ".staging", "USER FILE");
+        const size_t mark = LogMark();
+        const InstallResult r = Install("FU-INS-32", arc / "stagingfile.zip", AFmt::Zip, { { "common.bin", "S" } },
+                                        MakeSource(980, "Staging Label"), t);
+        Check("FU-INS-32 a plain file named .staging is still there with its bytes after an install",
+              fs::is_regular_file(t.modsDir / ".staging") && ReadOr(t.modsDir / ".staging") == "USER FILE",
+              Describe(r) + " mods: " + Join(ListNames(t.modsDir)));
+        // a line names .staging itself when ".staging" is not followed by a separator (the failed
+        // unpack may also warn about a path below it, .staging/<id>_<time>/..., which is not counted)
+        auto namesStagingItself = [](const std::string& line) {
+            for (size_t at = line.find(".staging"); at != std::string::npos; at = line.find(".staging", at + 1))
+            {
+                const size_t after = at + 8;
+                if (after >= line.size() || (line[after] != '/' && line[after] != '\\')) return true;
+            }
+            return false;
+        };
+        size_t stagingWarnings = 0;
+        {
+            std::lock_guard lock(g_logLock);
+            for (size_t i = mark; i < g_log.size(); i++) stagingWarnings += g_log[i].first == 2 && namesStagingItself(g_log[i].second);
+        }
+        Check("FU-INS-32 exactly one warning line names .staging itself", stagingWarnings == 1,
+              "warnings naming it: " + std::to_string(stagingWarnings) + LogSince(mark));
+        // the folder case is unchanged: an install with a usable modsDir leaves no .staging behind
+        const InstallTargets t2 = fresh("stagingdir");
+        const InstallResult r2 = Install("FU-INS-32", arc / "stagingdir.zip", AFmt::Zip, { { "common.bin", "S" } },
+                                         MakeSource(981, "Staging Dir"), t2);
+        Check("FU-INS-32 after a normal install no .staging folder is left", r2.ok && !Exists(t2.modsDir / ".staging"),
+              Describe(r2) + " mods: " + Join(ListNames(t2.modsDir)));
+    }
+    // FOLLOWUPS line 68 (B1-fu3 item 4): after a multi-variant install the switched-on variant is the
+    // first of that mod's variants in load order; the others follow it, switched off
+    {
+        const InstallTargets t = fresh("variants");
+        WriteBytes(t.modsDir / "Other Mod" / "common.bin", "O");
+        const InstallResult r = Install("FU-INS-33", arc / "variants.zip", AFmt::Zip,
+                                        { { "Alpha One/common.bin", "A" }, { "Beta Two/common.bin", "B" }, { "Gamma Three/common.bin", "G" } },
+                                        MakeSource(990, "Variant Label"), t);
+        // a stale setting for a later variant, ahead of everything, must not keep it there
+        std::vector<ModSetting> settings{ { r.modFolders.empty() ? std::string("Gamma Three") : r.modFolders.back(), true },
+                                          { "Other Mod", true } };
+        Mods_PlaceInstalledVariants(settings, r.modFolders);
+        const std::vector<ModInfo> list = Mods_Scan({ t.modsDir }, settings, kGameId);
+        auto position = [&](const std::string& folder) {
+            for (size_t i = 0; i < list.size(); i++)
+                if (list[i].folder == folder) return i;
+            return list.size();
+        };
+        bool shape = r.ok && r.modFolders.size() == 3;
+        size_t onCount = 0;
+        for (const ModInfo& m : list) onCount += m.enabled && m.folder != "Other Mod";
+        if (shape)
+        {
+            const size_t first = position(r.modFolders[0]);
+            shape = first < list.size() && list[first].enabled && onCount == 1 && position("Other Mod") < first;
+            for (size_t v = 1; v < r.modFolders.size(); v++)
+            {
+                const size_t at = position(r.modFolders[v]);
+                shape = shape && at < list.size() && at > first && !list[at].enabled;
+            }
+        }
+        std::string order;
+        for (const ModInfo& m : list) order += (order.empty() ? "" : ", ") + m.folder + (m.enabled ? "(on)" : "(off)");
+        Check("FU-INS-33 the switched-on variant comes first of its variants; the others follow, off", shape,
+              Describe(r) + " order: " + order);
+        // a first variant the settings already list keeps its place and its off choice
+        std::vector<ModSetting> again{ { r.ok ? r.modFolders[0] : std::string("Alpha One"), false }, { "Other Mod", true } };
+        Mods_PlaceInstalledVariants(again, r.modFolders);
+        Check("FU-INS-33 an already listed first variant keeps its place and on/off choice; the others follow it, off",
+              again.size() == 4 && !again[0].enabled && again[1].folder == "Other Mod" && !again[2].enabled && !again[3].enabled,
+              "settings " + std::to_string(again.size()) + (again.empty() ? std::string() : " first on=" + std::to_string(again[0].enabled)));
+        std::vector<ModSetting> single{ { "Other Mod", true } };
+        Mods_PlaceInstalledVariants(single, { "Only One" });
+        Check("FU-INS-33 one folder: the settings are left alone", single.size() == 1 && single[0].folder == "Other Mod",
+              "settings " + std::to_string(single.size()));
+    }
 #ifndef _WIN32
     // B1b-36 with addendum 9 item 1: when the textures folder is on another file system the move
     // falls back to a copy that leaves the source in staging, so a later group whose pack covers
