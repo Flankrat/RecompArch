@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <utility>
+#include <vector>
 
 bool g_pixelLighting = false;
 bool g_gxClipDistance = false;
@@ -31,6 +32,8 @@ public:
         (appendPiece(pieces), ...);
         assembledText.push_back('\n');
     }
+    // Appends finished text as it is (it already ends its own lines).
+    void addText(const std::string& finishedText) { assembledText += finishedText; }
     std::string finish() { return std::move(assembledText); }
 
 private:
@@ -57,6 +60,59 @@ std::string indexedName(const char* nameStem, uint32_t index)
 uint32_t bitField(uint32_t word, uint32_t lowestBit, uint32_t width)
 {
     return (word >> lowestBit) & ((1u << width) - 1u);
+}
+
+// ============================================================================ helper selection
+//
+// A specialised shader carries only the helper functions it calls (C3e addendum 4, A7). Unused
+// helpers never reach the compiled code, but Microsoft's compiler still reads and checks every one,
+// and across thousands of shaders that time adds up. So the generators first write the shader's own
+// code, then look in it for each helper's name and put in front only the helpers they find, plus
+// the helpers those call.
+
+// One helper function a generated shader may call.
+struct HelperFunction
+{
+    const char* name;         // the HLSL name a call uses
+    const char* definition;   // the function's text
+    bool foundByName;         // false: one overload of a shared name; the caller asks for it itself
+};
+
+bool isIdentifierCharacter(char character)
+{
+    return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+           (character >= '0' && character <= '9') || character == '_';
+}
+
+// True when `text` calls `functionName`: the name, straight after something that is not part of an
+// identifier (so "pick4" does not match inside "ipick4"), followed by an opening bracket.
+bool callsFunction(const std::string& text, const char* functionName)
+{
+    const std::string callStart = std::string(functionName) + "(";
+    for (size_t at = text.find(callStart); at != std::string::npos; at = text.find(callStart, at + 1))
+        if (at == 0 || !isIdentifierCharacter(text[at - 1])) return true;
+    return false;
+}
+
+// The definitions of the helpers that `callingText` calls, directly or through another helper, in
+// list order. The list puts every helper before the helpers that call it, so one pass from the end
+// sees each caller before its callees. `requestedHelpers` has bit i set to take helper i even when
+// no call names it (for an overload that a name search cannot tell apart from its sibling).
+std::string helpersCalledBy(const std::string& callingText, const HelperFunction* helpers, size_t helperCount, uint32_t requestedHelpers)
+{
+    std::vector<bool> helperUsed(helperCount, false);
+    for (size_t index = helperCount; index-- > 0;)
+    {
+        bool used = (requestedHelpers >> index) & 1u;
+        if (helpers[index].foundByName) used = used || callsFunction(callingText, helpers[index].name);
+        for (size_t caller = index + 1; caller < helperCount && !used; ++caller)
+            used = helperUsed[caller] && callsFunction(helpers[caller].definition, helpers[index].name);
+        helperUsed[index] = used;
+    }
+    std::string selectedText;
+    for (size_t index = 0; index < helperCount; ++index)
+        if (helperUsed[index]) selectedText += helpers[index].definition;
+    return selectedText;
 }
 
 // Adreno drivers mishandle a literal zero TEV operand; Android builds read a zero constant instead.
@@ -134,17 +190,6 @@ struct PixelCounts
     uint32_t texgenCount;
     uint32_t indirectStageCount;
 };
-
-// The regular TEV combiner for four lanes; the caller keeps the lanes it wants.
-const char* const kRegularCombinerHLSL =
-    "int4 combineRegular(int4 inputA, int4 inputB, int4 inputC, int4 inputD, int biasValue, uint scaleShift,\n"
-    "                    int roundingValue, bool subtractMode, bool halveMode)\n"
-    "{\n"
-    "    int4 offsetTerm = (inputD + biasValue) << scaleShift;\n"
-    "    int4 interpolationTerm = ((((inputA << 8) + (inputB - inputA) * (inputC + (inputC >> 7))) << scaleShift) + roundingValue) >> 8;\n"
-    "    int4 combinedValue = subtractMode ? offsetTerm - interpolationTerm : offsetTerm + interpolationTerm;\n"
-    "    return halveMode ? combinedValue >> 1 : combinedValue;\n"
-    "}\n";
 
 // Texture reads with the console's own wrapping, LOD choice and filtering (integer texel fetches).
 const char* const kManualSamplingHLSL =
@@ -381,14 +426,26 @@ std::string wrappedComponentText(uint32_t wrapSetting, const std::string& compon
     return "(" + componentText + " & " + std::to_string(wrapMask) + ")";
 }
 
-std::string regularCombineCall(const CombinerFields& fields)
+// The regular combine (P12) for the lanes `lanes` (".rgb" or ".a"), written out with the stage's
+// bias, scale and operation already applied: terms that would add 0 or shift by 0 are left out.
+std::string regularCombineText(const CombinerFields& fields, const char* lanes)
 {
-    const int biasValue = fields.bias == 1 ? 128 : (fields.bias == 2 ? -128 : 0);
+    const std::string inputA = std::string("tevInputA") + lanes;
+    const std::string inputB = std::string("tevInputB") + lanes;
+    const std::string inputC = std::string("tevInputC") + lanes;
+    const std::string inputD = std::string("tevInputD") + lanes;
     const uint32_t scaleShift = fields.scale == 1 ? 1u : (fields.scale == 2 ? 2u : 0u);
-    const int roundingValue = fields.scale == 3 ? 0 : (fields.operation ? 127 : 128);
-    return "combineRegular(tevInputA, tevInputB, tevInputC, tevInputD, " + std::to_string(biasValue) + ", " +
-           std::to_string(scaleShift) + "u, " + std::to_string(roundingValue) + ", " + (fields.operation ? "true" : "false") + ", " +
-           (fields.scale == 3 ? "true" : "false") + ")";
+    const std::string shiftText = scaleShift != 0 ? " << " + std::to_string(scaleShift) : std::string();
+    std::string offsetTerm = inputD;
+    if (fields.bias == 1) offsetTerm = "(" + inputD + " + 128)";
+    if (fields.bias == 2) offsetTerm = "(" + inputD + " - 128)";
+    if (scaleShift != 0) offsetTerm = "(" + offsetTerm + shiftText + ")";
+    std::string interpolationTerm = "((" + inputA + " << 8) + (" + inputB + " - " + inputA + ") * (" + inputC + " + (" + inputC + " >> 7)))";
+    if (scaleShift != 0) interpolationTerm = "(" + interpolationTerm + shiftText + ")";
+    if (fields.scale != 3) interpolationTerm = "(" + interpolationTerm + (fields.operation ? " + 127)" : " + 128)");
+    interpolationTerm = "(" + interpolationTerm + " >> 8)";
+    const std::string combined = offsetTerm + (fields.operation ? " - " : " + ") + interpolationTerm;
+    return fields.scale == 3 ? "((" + combined + ") >> 1)" : combined;
 }
 
 // The value one compare mode looks at: red, red-green or red-green-blue as one number.
@@ -402,7 +459,7 @@ std::string compareOperandText(const char* operandName, uint32_t compareMode)
 
 std::string colorCombineText(const CombinerFields& fields)
 {
-    if (fields.bias != 3) return regularCombineCall(fields) + ".rgb";
+    if (fields.bias != 3) return regularCombineText(fields, ".rgb");
     const std::string relation = fields.operation ? " == " : " > ";
     if (fields.scale == 3) return "tevInputD.rgb + ((tevInputA.rgb" + relation + "tevInputB.rgb) ? tevInputC.rgb : int3(0, 0, 0))";
     return "tevInputD.rgb + ((" + compareOperandText("tevInputA", fields.scale) + relation + compareOperandText("tevInputB", fields.scale) +
@@ -411,7 +468,7 @@ std::string colorCombineText(const CombinerFields& fields)
 
 std::string alphaCombineText(const CombinerFields& fields)
 {
-    if (fields.bias != 3) return regularCombineCall(fields) + ".a";
+    if (fields.bias != 3) return regularCombineText(fields, ".a");
     const std::string relation = fields.operation ? " == " : " > ";
     if (fields.scale == 3) return "tevInputD.a + ((tevInputA.a" + relation + "tevInputB.a) ? tevInputC.a : 0)";
     return "tevInputD.a + ((" + compareOperandText("tevInputA", fields.scale) + relation + compareOperandText("tevInputB", fields.scale) +
@@ -467,7 +524,26 @@ void writePixelInterface(ShaderTextBuilder& text, const PSKey& key, const PixelC
     text.addLine("};");
 }
 
-void writePixelDeclarations(ShaderTextBuilder& text, const PSKey& key, const PixelCounts& counts)
+// The helpers a pixel shader may call, each after the helpers it calls itself (see helpersCalledBy).
+// The two idot forms share a name; the int4 form is asked for by kPixelHelperIntegerDot4.
+const HelperFunction kPixelHelpers[] = {
+    {"pick4", SHARED_PICK4_HLSL, true},
+    {"ipick4", SHARED_IPICK4_HLSL, true},
+    {"ipick3", SHARED_IPICK3_HLSL, true},
+    {"idot", SHARED_IDOT3_HLSL, true},
+    {"idot", SHARED_IDOT4_HLSL, false},
+    {"textureSampleNormalPath", SHARED_SAMPLE_NORMAL_PATH_HLSL, true},
+    {"textureSampleManual", kManualSamplingHLSL, true},
+};
+constexpr uint32_t kPixelHelperIntegerDot4 = 1u << 4;
+
+// The z texture (P16: zTexType's operation field) changes the depth only when some TEV stage ran.
+bool depthTextureApplies(const PSKey& key, uint32_t stageCount)
+{
+    return bitField(key.zTexType, 2, 2) != 0 && stageCount > 0;
+}
+
+void writePixelDeclarations(ShaderTextBuilder& text, const PSKey& key)
 {
     const bool pixelLightingFlag = (key.flags & PSF_PIXEL_LIGHTING) != 0;
     const bool manualSamplingFlag = (key.flags & PSF_MANUAL_SAMPLING) != 0;
@@ -500,10 +576,6 @@ void writePixelDeclarations(ShaderTextBuilder& text, const PSKey& key, const Pix
     text.addLine("Texture2D tex[8] : register(t0);");
     text.addLine("SamplerState samp[8] : register(s0);");
     if (pixelLightingFlag) text.addLine(PixelLightingHLSL());
-    text.addLine(SHARED_PIXEL_HELPERS_HLSL);
-    if (manualSamplingFlag) text.addLine(kManualSamplingHLSL);
-    text.addLine(kRegularCombinerHLSL);
-    writePixelInterface(text, key, counts);
 }
 
 void writeFixedPointCoordinates(ShaderTextBuilder& text, const PixelCounts& counts)
@@ -592,9 +664,24 @@ void writeTevStage(ShaderTextBuilder& text, const PSKey& key, const PixelCounts&
         text.addLine("        tevCoordinate = (tevCoordinate << 8) >> 8;");
     }
 
-    // raster, texture and konst values of the stage
-    text.addLine("        int4 rasterSource = ", rasterSourceText(rasterChannel), ";");
-    text.addLine("        int4 rasterColor = rasterSource", swapTableSwizzle(key, bitField(key.alphaComb[stageIndex], 0, 2)), ";");
+    // raster, texture and konst values of the stage; the raster and konst values only when an input
+    // of the stage reads them (P8, P10), so the compiler is not handed code it would only drop
+    const CombinerFields colorFields = decodeColorCombiner(key.colorComb[stageIndex]);
+    const CombinerFields alphaFields = decodeAlphaCombiner(key.alphaComb[stageIndex]);
+    auto colorInputsRead = [&colorFields](uint32_t firstSelector, uint32_t lastSelector) {
+        for (uint32_t selector : {colorFields.operandA, colorFields.operandB, colorFields.operandC, colorFields.operandD})
+            if (selector >= firstSelector && selector <= lastSelector) return true;
+        return false;
+    };
+    auto alphaInputRead = [&alphaFields](uint32_t wantedSelector) {
+        return alphaFields.operandA == wantedSelector || alphaFields.operandB == wantedSelector || alphaFields.operandC == wantedSelector ||
+               alphaFields.operandD == wantedSelector;
+    };
+    if (colorInputsRead(10, 11) || alphaInputRead(5))
+    {
+        text.addLine("        int4 rasterSource = ", rasterSourceText(rasterChannel), ";");
+        text.addLine("        int4 rasterColor = rasterSource", swapTableSwizzle(key, bitField(key.alphaComb[stageIndex], 0, 2)), ";");
+    }
     if (textureEnable && counts.texgenCount > 0)
     {
         text.addLine("        rawTextureColor = ", sampleFunction, "(", textureMap, "u, tevCoordinate);");
@@ -612,11 +699,10 @@ void writeTevStage(ShaderTextBuilder& text, const PSKey& key, const PixelCounts&
     const bool oddStage = (stageIndex & 1) != 0;
     const uint32_t konstColorSelector = bitField(kselWord, oddStage ? 14 : 4, 5);
     const uint32_t konstAlphaSelector = bitField(kselWord, oddStage ? 19 : 9, 5);
-    text.addLine("        int4 konstValue = int4(", konstColorText(konstColorSelector), ", ", konstAlphaText(konstAlphaSelector), ");");
+    if (colorInputsRead(14, 14) || alphaInputRead(6))
+        text.addLine("        int4 konstValue = int4(", konstColorText(konstColorSelector), ", ", konstAlphaText(konstAlphaSelector), ");");
 
     // operands and the combine
-    const CombinerFields colorFields = decodeColorCombiner(key.colorComb[stageIndex]);
-    const CombinerFields alphaFields = decodeAlphaCombiner(key.alphaComb[stageIndex]);
     writeMaskedOperand(text, "tevInputA", tevColorInputText(colorFields.operandA, true), tevAlphaInputText(alphaFields.operandA));
     writeMaskedOperand(text, "tevInputB", tevColorInputText(colorFields.operandB, true), tevAlphaInputText(alphaFields.operandB));
     writeMaskedOperand(text, "tevInputC", tevColorInputText(colorFields.operandC, false), tevAlphaInputText(alphaFields.operandC));
@@ -660,7 +746,7 @@ void writeDepthValue(ShaderTextBuilder& text, const PSKey& key, uint32_t stageCo
     }
     text.addLine("    depthValue = clamp(depthValue, 0, 16777215);");
     const uint32_t depthTextureOperation = bitField(key.zTexType, 2, 2);
-    if (depthTextureOperation != 0 && stageCount > 0)
+    if (depthTextureApplies(key, stageCount))
     {
         text.addLine("    depthValue = idot(zBias[0], rawTextureColor) + zBias[1].w", depthTextureOperation == 1 ? " + depthValue" : "", ";");
         text.addLine("    depthValue = depthValue & 16777215;");
@@ -752,8 +838,9 @@ std::string GeneratePixelShader(const PSKey& key)
     const bool earlyDepth = (key.flags & PSF_EARLY_Z) != 0 && key.perPixelDepth == 0;
     const char* sampleFunction = (key.flags & PSF_MANUAL_SAMPLING) ? "textureSampleManual" : "textureSampleNormalPath";
 
+    // The shader's own code first (interface and main), so the helpers it calls can be picked from it.
     ShaderTextBuilder text;
-    writePixelDeclarations(text, key, counts);
+    writePixelInterface(text, key, counts);
     if (earlyDepth) text.addLine("[earlydepthstencil]");
     text.addLine("PixelOutput main(PixelInput pixelInput)");
     text.addLine("{");
@@ -783,7 +870,15 @@ std::string GeneratePixelShader(const PSKey& key)
     writeColorOutputs(text, key);
     text.addLine("    return pixelOutput;");
     text.addLine("}");
-    return text.finish();
+    const std::string shaderCode = text.finish();
+
+    // declarations, then only the helpers the code calls, then the code
+    ShaderTextBuilder shader;
+    writePixelDeclarations(shader, key);
+    shader.addLine(helpersCalledBy(shaderCode, kPixelHelpers, std::size(kPixelHelpers),
+                                   depthTextureApplies(key, stageCount) ? kPixelHelperIntegerDot4 : 0u));
+    shader.addText(shaderCode);
+    return shader.finish();
 }
 
 namespace
@@ -826,10 +921,21 @@ void writeVertexInterface(ShaderTextBuilder& text, const VSKey& key, uint32_t te
     text.addLine("};");
 }
 
-void writeVertexDeclarations(ShaderTextBuilder& text, const VSKey& key, uint32_t texgenCount)
+// The helpers a vertex shader may call, each after the helpers it calls itself (see helpersCalledBy).
+const HelperFunction kVertexHelpers[] = {
+    {"nrow", SHARED_NROW_HLSL, true},
+    {"xf3", SHARED_XF3_HLSL, true},
+    {"xrow", SHARED_XROW_HLSL, true},
+    {"xfu", SHARED_XFU_HLSL, true},
+    {"isNaN", SHARED_ISNAN_HLSL, true},
+    {"pick4", SHARED_PICK4_HLSL, true},
+};
+
+// The XF buffer, the helpers `shaderCode` calls and the constant block.
+void writeVertexDeclarations(ShaderTextBuilder& text, const std::string& shaderCode)
 {
     text.addLine("// GX vertex shader, specialised for one transform and lighting state");
-    text.addLine(SHARED_VERTEX_HELPERS_HLSL);
+    text.addLine(SHARED_VERTEX_XF_BUFFER_HLSL, helpersCalledBy(shaderCode, kVertexHelpers, std::size(kVertexHelpers), 0u));
     text.addLine("cbuffer VertexConstants : register(b0)");
     text.addLine("{");
     text.addLine("    row_major float4x4 proj;");
@@ -844,8 +950,6 @@ void writeVertexDeclarations(ShaderTextBuilder& text, const VSKey& key, uint32_t
     text.addLine("    int4 linePtTex;");
     text.addLine("    float4 vertexRound;");
     text.addLine("};");
-    text.addLine(kGxLightingHLSL);
-    writeVertexInterface(text, key, texgenCount);
 }
 
 void writeVertexTransforms(ShaderTextBuilder& text, const VSKey& key)
@@ -871,7 +975,122 @@ void writeVertexTransforms(ShaderTextBuilder& text, const VSKey& key)
     text.addLine("    float3 transformedBinormal = float3(dot(normalRow0, rawBinormal), dot(normalRow1, rawBinormal), dot(normalRow2, rawBinormal));");
 }
 
-void writeChannelColors(ShaderTextBuilder& text, const VSKey& key)
+// One light's contribution to a lighting channel (L3 with L4), written for one register: only the
+// register's attenuation function and diffuse function, with the light's XF words as literals. The
+// operations and their order are those of kGxLightingHLSL's lightFactor and lightColor, so the
+// result has the same bits as the general function gives for this register.
+void writeLightContribution(ShaderTextBuilder& text, const std::string& sumName, uint32_t lightingRegister, uint32_t lightIndex, bool alphaPart)
+{
+    const uint32_t diffuseFunction = bitField(lightingRegister, 7, 2);
+    const uint32_t attenuationFunction = bitField(lightingRegister, 9, 2);
+    const uint32_t lightWord = 0x300 + 16 * lightIndex;   // the light's block in the packed XF buffer (2.6)
+    auto xfWord = [lightWord](uint32_t offset) { return std::to_string(lightWord + offset) + "u"; };
+
+    text.addLine("    {   // light ", lightIndex, alphaPart ? ", alpha" : ", colour");
+    if (attenuationFunction == 1)   // specular
+    {
+        text.addLine("        float3 lightDirection = normalize(xf3(", xfWord(10), ") - viewPosition.xyz);");
+        text.addLine("        float attenuation = (dot(transformedNormal, lightDirection) >= 0.0) ? max(0.0, dot(transformedNormal, xf3(", xfWord(13),
+                     "))) : 0.0;");
+        text.addLine("        float3 cosineTerms = xf3(", xfWord(4), ");");
+        text.addLine("        float3 distanceTerms = ", diffuseFunction == 0 ? "xf3(" + xfWord(7) + ")" : "normalize(xf3(" + xfWord(7) + "))", ";");
+        text.addLine("        attenuation = max(0.0, dot(cosineTerms, float3(1.0, attenuation, attenuation * attenuation))) / "
+                     "dot(distanceTerms, float3(1.0, attenuation, attenuation * attenuation));");
+    }
+    else if (attenuationFunction == 3)   // spot
+    {
+        text.addLine("        float3 lightDirection = xf3(", xfWord(10), ") - viewPosition.xyz;");
+        text.addLine("        float squaredDistance = dot(lightDirection, lightDirection);");
+        text.addLine("        float lightDistance = sqrt(squaredDistance);");
+        text.addLine("        lightDirection = lightDirection / lightDistance;");
+        text.addLine("        float attenuation = max(0.0, dot(lightDirection, xf3(", xfWord(13), ")));");
+        text.addLine("        attenuation = max(0.0, xf[", xfWord(4), "] + xf[", xfWord(5), "] * attenuation + xf[", xfWord(6),
+                     "] * attenuation * attenuation) / dot(xf3(", xfWord(7), "), float3(1.0, lightDistance, squaredDistance));");
+    }
+    else   // none or directional: no attenuation; the direction matters only to a diffuse function
+    {
+        text.addLine("        float attenuation = 1.0;");
+        if (diffuseFunction != 0)
+        {
+            text.addLine("        float3 lightDirection = normalize(xf3(", xfWord(10), ") - viewPosition.xyz);");
+            text.addLine("        if (length(lightDirection) == 0.0) lightDirection = transformedNormal;");
+        }
+    }
+    if (diffuseFunction == 0)
+        text.addLine("        float lightFactor = attenuation;");
+    else if (diffuseFunction == 2)
+        text.addLine("        float lightFactor = attenuation * max(0.0, dot(lightDirection, transformedNormal));");
+    else   // 1, and 3 which acts as 1
+        text.addLine("        float lightFactor = attenuation * dot(lightDirection, transformedNormal);");
+    text.addLine("        uint lightColorWord = xfu(", xfWord(3), ");");
+    text.addLine("        int4 lightColorValue = int4(lightColorWord >> 24, (lightColorWord >> 16) & 255u, (lightColorWord >> 8) & 255u, "
+                 "lightColorWord & 255u);");
+    if (alphaPart)
+        text.addLine("        ", sumName, ".a += int(round(lightFactor * float(lightColorValue.a)));");
+    else
+        text.addLine("        ", sumName, ".rgb += int3(round(lightFactor * float3(lightColorValue.rgb)));");
+    text.addLine("    }");
+}
+
+// The lights a channel register enables: bits 2..5 for lights 0..3, bits 11..14 for lights 4..7.
+uint32_t enabledLights(uint32_t lightingRegister)
+{
+    return bitField(lightingRegister, 2, 4) | (bitField(lightingRegister, 11, 4) << 4);
+}
+
+// One lighting channel (L1-L5) written for the key's colour and alpha registers (C3e addendum 4,
+// A8): the material and ambient sources the registers pick, then only the lights their masks enable.
+// Same steps in the same order as kGxLightingHLSL's lighting(); the result goes to litColor<n>.
+void writeLightingChannel(ShaderTextBuilder& text, uint32_t channelIndex, uint32_t colorRegister, uint32_t alphaRegister)
+{
+    const std::string baseName = indexedName("baseColor", channelIndex);
+    const std::string materialName = indexedName("channelMaterial", channelIndex);
+    const std::string sumName = indexedName("lightSum", channelIndex);
+    const std::string materialConstant = "materials[" + std::to_string(2 + channelIndex) + "]";
+    const std::string ambientConstant = "materials[" + std::to_string(channelIndex) + "]";
+    const std::string baseAsBytes = "int4(round(" + baseName + " * 255.0))";
+    const std::string baseAlphaAsByte = "int(round(" + baseName + ".w * 255.0))";
+    const bool colorMaterialFromVertex = (colorRegister & 1) != 0;
+    const bool alphaMaterialFromVertex = (alphaRegister & 1) != 0;
+    const bool colorLightingOn = (colorRegister & 2) != 0;
+    const bool alphaLightingOn = (alphaRegister & 2) != 0;
+
+    text.addLine("    // lighting channel ", channelIndex, ": colour register ", hexadecimalLiteral(colorRegister), ", alpha register ",
+                 hexadecimalLiteral(alphaRegister));
+    // L1 material and L2 accumulator start
+    text.addLine("    int4 ", materialName, " = ", colorMaterialFromVertex ? baseAsBytes : materialConstant, ";");
+    text.addLine("    int4 ", sumName, " = ",
+                 colorLightingOn ? ((colorRegister & 0x40) ? baseAsBytes : ambientConstant) : std::string("int4(255, 255, 255, 255)"), ";");
+    if (alphaMaterialFromVertex != colorMaterialFromVertex)
+        text.addLine("    ", materialName, ".w = ", alphaMaterialFromVertex ? baseAlphaAsByte : materialConstant + ".w", ";");
+    text.addLine("    ", sumName, ".w = ", alphaLightingOn ? ((alphaRegister & 0x40) ? baseAlphaAsByte : ambientConstant + ".w") : std::string("255"), ";");
+    // L3: the colour register's lights, then the alpha register's
+    for (uint32_t lightIndex = 0; lightIndex < 8; ++lightIndex)
+        if (colorLightingOn && ((enabledLights(colorRegister) >> lightIndex) & 1u))
+            writeLightContribution(text, sumName, colorRegister, lightIndex, false);
+    for (uint32_t lightIndex = 0; lightIndex < 8; ++lightIndex)
+        if (alphaLightingOn && ((enabledLights(alphaRegister) >> lightIndex) & 1u))
+            writeLightContribution(text, sumName, alphaRegister, lightIndex, true);
+    // L5
+    text.addLine("    ", sumName, " = clamp(", sumName, ", 0, 255);");
+    text.addLine("    float4 litColor", channelIndex, " = float4((", materialName, " * (", sumName, " + (", sumName, " >> 7))) >> 8) / 255.0;");
+}
+
+// Which lit channel colours the shader reads: the outputs (unless the pixel shader lights) and the
+// colour texgens (type 2 reads channel 0, types 3 and up channel 1).
+void litChannelsRead(const VSKey& key, uint32_t texgenCount, bool& readsChannel0, bool& readsChannel1)
+{
+    readsChannel0 = !g_pixelLighting && key.numColorChans >= 1;
+    readsChannel1 = !g_pixelLighting && key.numColorChans >= 2;
+    for (uint32_t texgenIndex = 0; texgenIndex < texgenCount; ++texgenIndex)
+    {
+        const uint32_t texgenType = bitField(key.texMtxInfo[texgenIndex], 4, 3);
+        if (texgenType == 2) readsChannel0 = true;
+        if (texgenType >= 3) readsChannel1 = true;
+    }
+}
+
+void writeChannelColors(ShaderTextBuilder& text, const VSKey& key, uint32_t texgenCount)
 {
     const bool hasColor0 = (key.components & VC_COL0) != 0;
     const bool hasColor1 = (key.components & VC_COL1) != 0;
@@ -879,10 +1098,11 @@ void writeChannelColors(ShaderTextBuilder& text, const VSKey& key)
     const char* baseColor1Text = (hasColor0 && hasColor1) ? "vertexInput.vertexColor1" : "missingColor";
     text.addLine("    float4 baseColor0 = ", baseColor0Text, ";");
     text.addLine("    float4 baseColor1 = ", baseColor1Text, ";");
-    text.addLine("    float4 litColor0 = lighting(", hexadecimalLiteral(key.chan[0]), ", ", hexadecimalLiteral(key.chan[2]),
-                 ", materials[2], materials[0], baseColor0, viewPosition.xyz, transformedNormal);");
-    text.addLine("    float4 litColor1 = lighting(", hexadecimalLiteral(key.chan[1]), ", ", hexadecimalLiteral(key.chan[3]),
-                 ", materials[3], materials[1], baseColor1, viewPosition.xyz, transformedNormal);");
+    // a channel nothing reads is left out (the compiler would drop it anyway, after reading it)
+    bool readsChannel0 = false, readsChannel1 = false;
+    litChannelsRead(key, texgenCount, readsChannel0, readsChannel1);
+    if (readsChannel0) writeLightingChannel(text, 0, key.chan[0], key.chan[2]);
+    if (readsChannel1) writeLightingChannel(text, 1, key.chan[1], key.chan[3]);
     if (g_pixelLighting)
     {
         // the pixel shader lights the unlit colours
@@ -1024,18 +1244,24 @@ void writeDepthAndPosition(ShaderTextBuilder& text)
 std::string GenerateVertexShader(const VSKey& key)
 {
     const uint32_t texgenCount = std::min(key.numTexGens, 8u);
+    // The shader's own code first (interface and main), so the helpers it calls can be picked from it.
     ShaderTextBuilder text;
-    writeVertexDeclarations(text, key, texgenCount);
+    writeVertexInterface(text, key, texgenCount);
     text.addLine("VertexOutput main(VertexInput vertexInput)");
     text.addLine("{");
     text.addLine("    VertexOutput vertexOutput;");
     writeVertexTransforms(text, key);
-    writeChannelColors(text, key);
+    writeChannelColors(text, key, texgenCount);
     for (uint32_t texgenIndex = 0; texgenIndex < texgenCount; ++texgenIndex)
         writeTexgen(text, key, texgenIndex);
     writeProjectionAndExpansion(text, texgenCount);
     writeDepthAndPosition(text);
     text.addLine("    return vertexOutput;");
     text.addLine("}");
-    return text.finish();
+    const std::string shaderCode = text.finish();
+
+    ShaderTextBuilder shader;
+    writeVertexDeclarations(shader, shaderCode);
+    shader.addText(shaderCode);
+    return shader.finish();
 }
