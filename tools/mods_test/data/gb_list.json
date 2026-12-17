@@ -1,0 +1,58 @@
+{
+  "_aMetadata": { "_nRecordCount": 3, "_nPerpage": 15, "_bIsComplete": true },
+  "_aRecords": [
+    {
+      "_idRow": 512345,
+      "_sModelName": "Mod",
+      "_sSingularTitle": "Mod",
+      "_sName": "Lantern Knight Recolor",
+      "_sProfileUrl": "https://gamebanana.com/mods/512345",
+      "_bHasFiles": true,
+      "_tsDateAdded": 1765000000,
+      "_tsDateModified": 1765100000,
+      "_tsDateUpdated": 1765200000,
+      "_nViewCount": 4321,
+      "_nLikeCount": 17,
+      "_nPostCount": 3,
+      "_sVersion": "1.2",
+      "_aSubmitter": { "_idRow": 99, "_sName": "Quillsmith", "_sProfileUrl": "https://gamebanana.com/members/99" },
+      "_aRootCategory": { "_sName": "Skins", "_sProfileUrl": "https://gamebanana.com/mods/cats/1" },
+      "_aGame": { "_idRow": 7777, "_sName": "Some Game" },
+      "_aTags": [],
+      "_aPreviewMedia": {
+        "_aImages": [
+          { "_sType": "screenshot", "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+            "_sFile": "lantern_a.jpg", "_sFile220": "220-90_lantern_a.jpg", "_sFile530": "530-90_lantern_a.jpg",
+            "_sFile100": "100-90_lantern_a.jpg" },
+          { "_sType": "screenshot", "_sBaseUrl": "https://images.gamebanana.com/img/ss/mods",
+            "_sFile": "lantern_b.jpg", "_sFile220": "220-90_lantern_b.jpg", "_sFile530": "530-90_lantern_b.jpg",
+            "_sFile100": "100-90_lantern_b.jpg" }
+        ]
+      }
+    },
+    {
+      "_idRow": 600001,
+      "_sModelName": "Tool",
+      "_sName": "Texture Dumper Tool",
+      "_sProfileUrl": "https://gamebanana.com/tools/600001",
+      "_bHasFiles": true,
+      "_tsDateAdded": 1764000000,
+      "_tsDateModified": 1764000000,
+      "_nViewCount": 10,
+      "_aSubmitter": { "_sName": "Toolmaker" },
+      "_aRootCategory": { "_sName": "Tools" }
+    },
+    {
+      "_idRow": 700001,
+      "_sModelName": "Request",
+      "_sName": "Please make a lantern mod",
+      "_sProfileUrl": "https://gamebanana.com/requests/700001",
+      "_bHasFiles": false,
+      "_tsDateAdded": 1763000000,
+      "_tsDateModified": 1763000000,
+      "_nViewCount": 5,
+      "_aSubmitter": { "_sName": "Asker" },
+      "_aRootCategory": { "_sName": "Requests" }
+    }
+  ]
+}
