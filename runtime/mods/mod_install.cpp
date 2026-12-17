@@ -1,972 +1,1478 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Mod installer (see mod_install.h). Rough path of one install: unpack into a private staging
+// folder, turn whole-image patches into game files when a converter is given, sort every file,
+// refuse what cannot work, then move the parts into modsDir and texturesDir and note them in
+// mods/gamebanana.json.
 #include "mod_install.h"
 #include "mods.h"
 #include "patch_apply.h"
+#include "../game.h"
 #include "../game_folder.h"
 #include "../install/file_names.h"
 #include "../log.h"
 #include "../platform/platform.h"
-
 #include <archive.h>
 #include <archive_entry.h>
 #include <nlohmann/json.hpp>
-
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <map>
+#include <optional>
 #include <set>
-#include <tuple>
+#include <system_error>
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
 #endif
 
-namespace fs = std::filesystem;
-using json = nlohmann::json;
-
 namespace
 {
-// archive bombs: a mod for this game is well below these
-constexpr uint64_t kMaxUnpacked = 4ull << 30;
-constexpr size_t kMaxEntries = 100000;
+using Path = std::filesystem::path;
 
-std::string Lower(std::string s)
+constexpr uint64_t maximumEntryCount = 100000;
+constexpr uint64_t maximumUnpackedBytes = 4ull << 30;
+constexpr uint64_t smallPatchSourceLimit = 64ull << 20;
+constexpr size_t maximumSafeNameBytes = 100;
+constexpr int logLevelInfo = 1;
+constexpr int logLevelWarning = 2;
+constexpr size_t fstEntrySize = 12;
+
+const char* const acceptedPatchFormats = ".xdelta .bps .ups .ips";
+const char* const recordsFileName = "gamebanana.json";
+const char* const recordsTemporaryFileName = "gamebanana.json.tmp";
+const char* const legacyRecordsFileName = "gamebanana.ini";
+const char* const legacyRecordsBackupFileName = "gamebanana.ini.bak";
+const char* const stagingFolderName = ".staging";
+
+// lower case, kept sorted
+const std::set<std::string> genericFolderNames = {
+    "content", "data", "disc", "dvd", "extracted", "files", "game", "install",
+    "mod", "mods", "partition", "rene8p", "renj8p", "renp8p", "root",
+};
+const std::set<std::string> gameIdFolderNames = {
+    "ren", "rene", "rene8p", "renj", "renj8p", "renp", "renp8p",
+};
+
+// ---- text ----------------------------------------------------------------------------------
+
+std::string LowerCaseAscii(std::string text)
 {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)tolower(c); });
-    return s;
+    for (char& character : text)
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
+    return text;
 }
 
-// without the long-path prefix (messages, the shell)
-fs::path Plain(const fs::path& p)
+bool EqualIgnoringCase(const std::string& first, const std::string& second)
 {
-#ifndef _WIN32
-    return p;
-#else
-    const std::wstring& w = p.native();
-    if (w.rfind(LR"(\\?\UNC\)", 0) == 0) return fs::path(L"\\\\" + w.substr(8));
-    if (w.rfind(LR"(\\?\)", 0) == 0) return fs::path(w.substr(4));
-    return p;
-#endif
+    return first.size() == second.size() && LowerCaseAscii(first) == LowerCaseAscii(second);
 }
 
-std::string Utf8(const fs::path& p)
+bool ContainsIgnoringCase(const std::string& text, const std::string& lowerCasePart)
 {
-    auto u = Plain(p).u8string();
-    return std::string(u.begin(), u.end());
+    return LowerCaseAscii(text).find(lowerCasePart) != std::string::npos;
 }
 
-// a '/'-separated relative path (long-path folders need backslashes)
-fs::path FromUtf8(const std::string& s)
+bool IsWhitespace(char character)
 {
-    fs::path p(std::u8string(s.begin(), s.end()));
-    p.make_preferred();
-    return p;
+    return character == ' ' || character == '\t' || character == '\r' || character == '\n';
 }
 
-std::string Trim(std::string s)
+std::string TrimWhitespace(const std::string& text)
 {
-    auto ws = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!s.empty() && ws(s.back())) s.pop_back();
-    size_t i = 0;
-    while (i < s.size() && ws(s[i])) i++;
-    return s.substr(i);
+    size_t begin = 0, end = text.size();
+    while (begin < end && IsWhitespace(text[begin])) ++begin;
+    while (end > begin && IsWhitespace(text[end - 1])) --end;
+    return text.substr(begin, end - begin);
 }
 
-std::vector<std::string> Split(const std::string& path)
+// Components of a '/'-separated relative path (empty pieces dropped).
+std::vector<std::string> SplitRelativePath(const std::string& relativePath)
 {
-    std::vector<std::string> parts;
-    std::string cur;
-    for (char c : path + "/")
-        if (c == '/' || c == '\\')
+    std::vector<std::string> components;
+    std::string component;
+    for (char character : relativePath)
+    {
+        if (character == '/')
         {
-            if (!cur.empty()) parts.push_back(cur);
-            cur.clear();
+            if (!component.empty()) components.push_back(component);
+            component.clear();
         }
         else
-            cur += c;
-    return parts;
-}
-
-std::string Join(const std::vector<std::string>& parts, size_t from, size_t to)
-{
-    std::string s;
-    for (size_t i = from; i < to; i++) s += (s.empty() ? "" : "/") + parts[i];
-    return s;
-}
-
-// Windows device names (CON, NUL, COM1, ...): install/file_names.h, shared with the disc installer
-bool IsDeviceName(const std::string& name) { return FileName_IsDevice(name); }
-
-// a name that is safe as one folder name
-std::string SafeName(const std::string& name)
-{
-    std::string s;
-    for (unsigned char c : name)
-        s += c < 32 || c == 127 || strchr("<>:\"/\\|?*", c) ? '_' : (char)c;
-    s = Trim(s);
-    while (!s.empty() && (s.back() == '.' || s.back() == ' ')) s.pop_back();
-    if (s.empty() || s[0] == '.') s = "mod" + s;
-    // (at most 100 bytes, cut at a character's start: a UTF-8 character split in two isn't
-    // a valid name, and the install failed)
-    if (s.size() > 100)
-    {
-        size_t cut = 100;
-        while (cut > 0 && ((unsigned char)s[cut] & 0xC0) == 0x80) cut--;
-        s = s.substr(0, cut);
+            component += character;
     }
-    if (IsDeviceName(s)) s.insert(std::min(s.find('.'), s.size()), "_");
-    return s;
+    if (!component.empty()) components.push_back(component);
+    return components;
 }
 
-// text for one line of mod.ini (text from GameBanana could otherwise add lines)
-std::string OneLine(const std::string& text)
+std::string JoinComponents(const std::vector<std::string>& components, size_t first, size_t last)
 {
-    std::string s;
-    for (unsigned char c : text) s += c < 32 || c == 127 ? ' ' : (char)c;
-    return Trim(s);
+    std::string joined;
+    for (size_t position = first; position < last && position < components.size(); ++position)
+    {
+        if (position > first) joined += '/';
+        joined += components[position];
+    }
+    return joined;
 }
 
-// a folder of a record (a text file anyone can edit): depth safe folder names, so it is
-// right below mods/ (1) or textures/ (2: <game ID>/<name>)
-bool ValidRecordFolder(const std::string& rel, size_t depth)
+std::string LastComponent(const std::string& relativePath)
 {
-    if (rel.find('\\') != std::string::npos) return false;
-    std::vector<std::string> parts = Split(rel);
-    if (parts.size() != depth || Join(parts, 0, parts.size()) != rel) return false;
-    for (auto& p : parts)
-        if (p == "." || p == ".." || p.find(':') != std::string::npos || SafeName(p) != p) return false;
+    const size_t slash = relativePath.rfind('/');
+    return slash == std::string::npos ? relativePath : relativePath.substr(slash + 1);
+}
+
+// Native separators: under a long-path prefix Windows takes '/' literally.
+Path PathFromUtf8(const std::string& text)
+{
+    return Path(std::u8string(text.begin(), text.end())).make_preferred();
+}
+
+// UTF-8 with '/' separators.
+std::string Utf8FromPath(const Path& path)
+{
+    const std::u8string converted = path.generic_u8string();
+    return std::string(converted.begin(), converted.end());
+}
+
+Path WithoutLongPathPrefix(const Path& path)
+{
+#ifdef _WIN32
+    const std::wstring native = path.native();
+    if (native.rfind(L"\\\\?\\UNC\\", 0) == 0) return Path(L"\\\\" + native.substr(8));
+    if (native.rfind(L"\\\\?\\", 0) == 0) return Path(native.substr(4));
+#endif
+    return path;
+}
+
+// A path as it appears in messages: native separators, no extended-length prefix.
+std::string ShownPath(const Path& path)
+{
+    const std::u8string converted = WithoutLongPathPrefix(path).u8string();
+    return std::string(converted.begin(), converted.end());
+}
+
+void WriteLogLine(int level, const std::string& text)
+{
+    Log_Write(level, "mods: " + text);
+}
+
+std::string RecycleBinWording()
+{
+#ifdef _WIN32
+    return "moved to the Recycle Bin";
+#else
+    return "deleted";
+#endif
+}
+
+// ---- names ---------------------------------------------------------------------------------
+
+std::string ExtensionOf(const std::string& relativePath)
+{
+    const std::string name = LastComponent(relativePath);
+    const size_t dot = name.rfind('.');
+    return dot == std::string::npos ? std::string() : LowerCaseAscii(name.substr(dot));
+}
+
+std::string WithoutLastExtension(const std::string& name)
+{
+    const size_t dot = name.rfind('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+std::string SafeName(const std::string& text)
+{
+    static const std::string forbiddenCharacters = "<>:\"/\\|?*";
+    std::string name = text;
+    for (char& character : name)
+    {
+        const unsigned char byte = static_cast<unsigned char>(character);
+        if (byte < 0x20 || byte == 0x7F || forbiddenCharacters.find(character) != std::string::npos)
+            character = '_';
+    }
+    name = TrimWhitespace(name);
+    while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
+    if (name.empty() || name.front() == '.') name.insert(0, "mod");
+    if (name.size() > maximumSafeNameBytes)
+    {
+        size_t cut = maximumSafeNameBytes;
+        // step back while the byte after the cut continues a UTF-8 sequence
+        while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) --cut;
+        name.resize(cut);
+    }
+    if (FileName_IsDevice(name))
+    {
+        const size_t dot = name.find('.');
+        name.insert(dot == std::string::npos ? name.size() : dot, "_");
+    }
+    return name;
+}
+
+std::string SingleLineText(const std::string& text)
+{
+    std::string line = text;
+    for (char& character : line)
+    {
+        const unsigned char byte = static_cast<unsigned char>(character);
+        if (byte < 0x20 || byte == 0x7F) character = ' ';
+    }
+    return TrimWhitespace(line);
+}
+
+bool IsGenericFolderName(const std::string& name)
+{
+    return genericFolderNames.count(LowerCaseAscii(name)) != 0;
+}
+
+bool IsGameIdFolderName(const std::string& name)
+{
+    return gameIdFolderNames.count(LowerCaseAscii(name)) != 0;
+}
+
+// depth 1: a folder of modsDir; depth 2: "<ID folder>/<pack>" of texturesDir.
+bool IsAcceptedRecordFolder(const std::string& text, size_t depth)
+{
+    if (text.find('\\') != std::string::npos) return false;
+    std::vector<std::string> components(1);
+    for (char character : text)
+    {
+        if (character == '/')
+            components.emplace_back();
+        else
+            components.back() += character;
+    }
+    if (components.size() != depth) return false;
+    for (const std::string& component : components)
+    {
+        if (component.empty() || component == "." || component == "..") return false;
+        if (component.find(':') != std::string::npos) return false;
+        if (SafeName(component) != component) return false;
+    }
     return true;
 }
 
-// an archive entry's path as a safe relative path, or empty to skip it
-std::string SafeEntryPath(const archive_entry* e)
+std::string LabelOf(const Path& archivePath, const InstallSource& source)
 {
-    std::string path;
-#ifdef _WIN32
-    if (const wchar_t* w = archive_entry_pathname_w(const_cast<archive_entry*>(e)))
-        path = Utf8(fs::path(w));
-    else
-#endif
-    if (const char* u = archive_entry_pathname_utf8(const_cast<archive_entry*>(e)))
-        path = u;
-    else if (const char* n = archive_entry_pathname(const_cast<archive_entry*>(e)))
-        path = n;
-    std::vector<std::string> parts;
-    for (auto& p : Split(path))
-    {
-        if (p == ".") continue;
-        if (p == ".." || p.find(':') != std::string::npos) return {};   // outside the folder, drive or stream
-        parts.push_back(SafeName(p) == p ? p : SafeName(p));
-    }
-    return Join(parts, 0, parts.size());
+    if (!source.name.empty()) return source.name;
+    return Utf8FromPath(archivePath.filename().stem());
 }
 
-bool Extract(const fs::path& file, const fs::path& dest, std::string& error, std::atomic<bool>* cancel)
+// ---- taking folders away, moving -----------------------------------------------------------
+
+// Absolute, normalised, no long-path prefix, no trailing separator.
+Path ComparablePath(const Path& path)
 {
-    // only the formats mods come in, no compression filters (these formats compress
-    // inside). Not "all": mtree lists files by path, which would read files on the PC.
-    archive* a = archive_read_new();
-    archive_read_support_format_zip(a);
-    archive_read_support_format_7zip(a);
-    archive_read_support_format_rar(a);
-    archive_read_support_format_rar5(a);
+    std::error_code failureCode;
+    Path comparable = std::filesystem::absolute(WithoutLongPathPrefix(path), failureCode).lexically_normal();
+    if (!comparable.has_filename() && comparable.has_relative_path()) comparable = comparable.parent_path();
+    return comparable;
+}
+
+bool IsStrictlyBelow(const Path& folder, const Path& root)
+{
+    const Path relative = ComparablePath(folder).lexically_relative(ComparablePath(root));
+    if (relative.empty() || relative == Path(".")) return false;
+    return *relative.begin() != Path("..");
+}
+
 #ifdef _WIN32
-    if (archive_read_open_filename_w(a, file.c_str(), 1 << 16) != ARCHIVE_OK)
+bool SendToRecycleBin(const Path& folder)
+{
+    // the shell wants a plain path in a list ended by two NULs
+    std::wstring folderList = WithoutLongPathPrefix(folder).make_preferred().wstring();
+    folderList.push_back(L'\0');
+    SHFILEOPSTRUCTW operation{};
+    operation.wFunc = FO_DELETE;
+    operation.pFrom = folderList.c_str();
+    operation.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    const int shellStatus = SHFileOperationW(&operation);
+    return shellStatus == 0 && !operation.fAnyOperationsAborted;
+}
+#endif
+
+bool DeleteOrRecycle(const Path& folder, const Path& root, bool recycle)
+{
+    if (!IsStrictlyBelow(folder, root))
+    {
+        WriteLogLine(logLevelWarning, std::format("will not delete {}: it is not inside {}", ShownPath(folder),
+                                                  ShownPath(root)));
+        return false;
+    }
+    std::error_code failureCode;
+    if (!std::filesystem::exists(folder, failureCode)) return true;
+#ifdef _WIN32
+    if (recycle && SendToRecycleBin(folder) && !std::filesystem::exists(folder, failureCode)) return true;
 #else
-    if (archive_read_open_filename(a, file.c_str(), 1 << 16) != ARCHIVE_OK)
+    (void)recycle;
 #endif
+    std::filesystem::remove_all(folder, failureCode);
+    return !std::filesystem::exists(folder, failureCode);
+}
+
+// Rename when possible, else copy over whatever is there and drop the source.
+std::error_code MoveItem(const Path& source, const Path& destination)
+{
+    std::error_code failureCode;
+    std::filesystem::rename(source, destination, failureCode);
+    if (!failureCode) return {};
+    failureCode.clear();
+    std::filesystem::copy(source, destination,
+                          std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+                          failureCode);
+    if (failureCode) return failureCode;
+    std::error_code ignoredFailure;
+    std::filesystem::remove_all(source, ignoredFailure);
+    return {};
+}
+
+std::string ReadFileText(const Path& file)
+{
+    std::ifstream stream(file, std::ios::binary);
+    if (!stream) return {};
+    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+}
+
+// ---- install records -----------------------------------------------------------------------
+
+uint64_t UnsignedFromJson(const nlohmann::json& value)
+{
+    if (value.is_number_unsigned()) return value.get<uint64_t>();
+    if (value.is_number_integer() && value.get<int64_t>() > 0) return static_cast<uint64_t>(value.get<int64_t>());
+    return 0;
+}
+
+int64_t SignedFromJson(const nlohmann::json& value)
+{
+    return value.is_number_integer() ? value.get<int64_t>() : 0;
+}
+
+std::string TextFromJson(const nlohmann::json& value)
+{
+    return value.is_string() ? value.get<std::string>() : std::string();
+}
+
+std::string JsonForLog(const nlohmann::json& value)
+{
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+// Fills one folder list of a record, skipping what fails the folder check.
+void ReadRecordFolders(const nlohmann::json& element, const char* key, size_t depth, const std::string& shownFile,
+                       uint64_t modId, std::vector<std::string>& folders)
+{
+    const auto found = element.find(key);
+    if (found == element.end()) return;
+    if (!found->is_array())
     {
-        error = std::format("cannot open the archive: {}", archive_error_string(a) ? archive_error_string(a) : "unknown format");
-        archive_read_free(a);
-        return false;
+        WriteLogLine(logLevelWarning, std::format("{}: mod {}: \"{}\" is not a list, ignored: {}", shownFile, modId, key,
+                                                  JsonForLog(*found)));
+        return;
     }
-    bool ok = true;
-    uint64_t total = 0;
-    size_t entries = 0;
-    std::vector<char> buf(1 << 16);
-    archive_entry* e = nullptr;
-    int r;
-    while ((r = archive_read_next_header(a, &e)) == ARCHIVE_OK || r == ARCHIVE_WARN)
+    for (const nlohmann::json& folderValue : *found)
     {
-        if (cancel && *cancel) { error = "canceled"; ok = false; break; }
-        if (++entries > kMaxEntries)
+        if (folderValue.is_string() && IsAcceptedRecordFolder(folderValue.get<std::string>(), depth))
+            folders.push_back(folderValue.get<std::string>());
+        else
+            WriteLogLine(logLevelWarning, std::format("{}: mod {}: \"{}\" entry ignored: {}", shownFile, modId, key,
+                                                      JsonForLog(folderValue)));
+    }
+}
+
+void ReadJsonRecords(const Path& recordsFile, std::vector<InstalledMod>& records)
+{
+    const std::string shownFile = ShownPath(recordsFile);
+    const nlohmann::json document = nlohmann::json::parse(ReadFileText(recordsFile), nullptr, false);
+    if (document.is_discarded() || !document.is_object() || !document.contains("records") ||
+        !document["records"].is_array())
+    {
+        WriteLogLine(logLevelWarning, std::format("{} cannot be read as install records; ignoring it", shownFile));
+        return;
+    }
+    for (const nlohmann::json& element : document["records"])
+    {
+        uint64_t modId = 0;
+        if (element.is_object() && element.contains("id") && element["id"].is_number_integer())
+            modId = UnsignedFromJson(element["id"]);
+        if (modId == 0)
         {
-            error = std::format("the archive has more than {} files", kMaxEntries);
-            ok = false;
-            break;
-        }
-        if (archive_entry_is_encrypted(e))
-        {
-            error = "the archive is password-protected";
-            ok = false;
-            break;
-        }
-        std::string rel = SafeEntryPath(e);
-        if (rel.empty()) continue;
-        fs::path out = dest / FromUtf8(rel);
-        std::error_code ec;
-        if (archive_entry_filetype(e) == AE_IFDIR)
-        {
-            fs::create_directories(out, ec);
+            WriteLogLine(logLevelWarning,
+                         std::format("{}: \"records\" entry without a usable id ignored: {}", shownFile, JsonForLog(element)));
             continue;
         }
-        if (archive_entry_filetype(e) != AE_IFREG) continue;   // links, devices
-        fs::create_directories(out.parent_path(), ec);
-        FILE* f = _wfopen(out.c_str(), L"wb");
-        if (!f)
+        InstalledMod record;
+        record.modId = modId;
+        if (element.contains("file")) record.fileId = UnsignedFromJson(element["file"]);
+        if (element.contains("name")) record.name = TextFromJson(element["name"]);
+        if (element.contains("file_name")) record.fileName = TextFromJson(element["file_name"]);
+        if (element.contains("version")) record.version = TextFromJson(element["version"]);
+        if (element.contains("date")) record.date = TextFromJson(element["date"]);
+        if (element.contains("file_added")) record.fileAdded = SignedFromJson(element["file_added"]);
+        ReadRecordFolders(element, "mods", 1, shownFile, modId, record.mods);
+        ReadRecordFolders(element, "textures", 2, shownFile, modId, record.textures);
+        records.push_back(std::move(record));
+    }
+}
+
+nlohmann::json RecordToJson(const InstalledMod& record)
+{
+    nlohmann::json modFolderList = nlohmann::json::array(), textureFolderList = nlohmann::json::array();
+    for (const std::string& folder : record.mods)
+        if (IsAcceptedRecordFolder(folder, 1)) modFolderList.push_back(folder);
+    for (const std::string& folder : record.textures)
+        if (IsAcceptedRecordFolder(folder, 2)) textureFolderList.push_back(folder);
+    nlohmann::json element = nlohmann::json::object();
+    element["id"] = record.modId;
+    element["file"] = record.fileId;
+    element["name"] = record.name;
+    element["file_name"] = record.fileName;
+    element["version"] = record.version;
+    element["file_added"] = record.fileAdded;
+    element["date"] = record.date;
+    element["mods"] = std::move(modFolderList);
+    element["textures"] = std::move(textureFolderList);
+    return element;
+}
+
+bool WriteRecords(const Path& recordsFolder, const std::vector<InstalledMod>& records)
+{
+    nlohmann::json recordList = nlohmann::json::array();
+    for (const InstalledMod& record : records) recordList.push_back(RecordToJson(record));
+    nlohmann::json document = nlohmann::json::object();
+    document["comment"] = "Mods installed from GameBanana and the folders each one made; the Mods tab uses this "
+                          "to update or remove them.";
+    document["records"] = std::move(recordList);
+    const std::string text = document.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+
+    std::error_code failureCode;
+    std::filesystem::create_directories(recordsFolder, failureCode);
+    const Path temporaryFile = recordsFolder / recordsTemporaryFileName;
+    {
+        std::ofstream stream(temporaryFile, std::ios::binary | std::ios::trunc);
+        if (!stream) return false;
+        stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+        stream.close();
+        if (stream.fail()) return false;
+    }
+    failureCode.clear();
+    std::filesystem::rename(temporaryFile, recordsFolder / recordsFileName, failureCode);
+    return !failureCode;
+}
+
+void ReadLegacyRecords(const Path& recordsFolder, std::vector<InstalledMod>& records)
+{
+    const std::string fileText = ReadFileText(recordsFolder / legacyRecordsFileName);
+    std::optional<size_t> currentRecord;
+    size_t lineStart = 0;
+    while (lineStart <= fileText.size())
+    {
+        size_t lineEnd = fileText.find('\n', lineStart);
+        if (lineEnd == std::string::npos) lineEnd = fileText.size();
+        const std::string lineText = TrimWhitespace(fileText.substr(lineStart, lineEnd - lineStart));
+        lineStart = lineEnd + 1;
+        if (lineText.empty() || lineText[0] == ';' || lineText[0] == '#') continue;
+        if (lineText[0] == '[')
         {
-            error = "cannot write " + Utf8(out);
-            ok = false;
-            break;
-        }
-        la_ssize_t n;
-        while ((n = archive_read_data(a, buf.data(), buf.size())) > 0)
-        {
-            total += (uint64_t)n;
-            if (total > kMaxUnpacked || fwrite(buf.data(), 1, (size_t)n, f) != (size_t)n) { n = -1; break; }
-        }
-        fclose(f);
-        if (n < 0)
-        {
-            error = total > kMaxUnpacked ? std::format("the archive unpacks to more than {} GB", kMaxUnpacked >> 30)
-                                         : std::format("cannot unpack {}: {}", rel, archive_error_string(a) ? archive_error_string(a) : "error");
-            ok = false;
-            break;
-        }
-    }
-    if (ok && r != ARCHIVE_EOF)
-    {
-        error = std::format("cannot read the archive: {}", archive_error_string(a) ? archive_error_string(a) : "error");
-        ok = false;
-    }
-    archive_read_free(a);
-    return ok;
-}
-
-// every file under dir, relative and '/'-separated (UTF-8)
-std::vector<std::string> ListFiles(const fs::path& dir)
-{
-    std::vector<std::string> out;
-    std::error_code ec;
-    fs::path root = Mods_LongPath(dir);
-    for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec);
-         it != fs::recursive_directory_iterator(); it.increment(ec))
-    {
-        if (ec) break;
-        if (!it->is_regular_file(ec)) continue;
-        std::string rel = Utf8(it->path().lexically_relative(root));
-        std::replace(rel.begin(), rel.end(), '\\', '/');
-        out.push_back(rel);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-std::string Ext(const std::string& name)
-{
-    size_t dot = name.rfind('.');
-    size_t slash = name.rfind('/');
-    return dot == std::string::npos || (slash != std::string::npos && dot < slash) ? "" : Lower(name.substr(dot));
-}
-
-// A BPS or UPS patch made for a file smaller than 64 MiB: a main.dol (applied by its
-// checksum at build time), not a whole disc image. Other formats don't say.
-bool PatchedFileIsSmall(const fs::path& patch)
-{
-    std::ifstream f(patch, std::ios::binary);
-    uint8_t head[16] = {};
-    f.read((char*)head, sizeof(head));
-    if (memcmp(head, "BPS1", 4) != 0 && memcmp(head, "UPS1", 4) != 0) return false;
-    uint64_t size = 0, shift = 1;   // the source size: the same number format as the patch's
-    for (int i = 4; i < 16; i++)
-    {
-        size += (uint64_t)(head[i] & 0x7F) * shift;
-        if (head[i] & 0x80) return size < (64ull << 20);
-        shift <<= 7;
-        size += shift;
-    }
-    return false;
-}
-
-std::string FileName(const std::string& rel)
-{
-    size_t slash = rel.rfind('/');
-    return slash == std::string::npos ? rel : rel.substr(slash + 1);
-}
-
-bool IsGenericFolder(const std::string& name)
-{
-    static const std::set<std::string> generic = { "files", "data", "mod", "mods", "extracted", "root", "disc",
-                                                   "dvd", "game", "partition", "content", "install", "rene8p",
-                                                   "renp8p", "renj8p" };
-    return generic.count(Lower(name)) != 0;
-}
-
-bool IsGameIdFolder(const std::string& name)
-{
-    std::string l = Lower(name);
-    for (const char* id : { "rene8p", "renp8p", "renj8p", "rene", "renp", "renj", "ren" })
-        if (l == id) return true;
-    return false;
-}
-
-// moves (or copies, across volumes) src to dst; dst must not exist
-bool MoveTree(const fs::path& src, const fs::path& dst, std::string& error)
-{
-    std::error_code ec;
-    fs::create_directories(dst.parent_path(), ec);
-    fs::rename(src, dst, ec);
-    if (!ec) return true;
-    ec.clear();
-    fs::copy(src, dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-    if (ec)
-    {
-        error = std::format("cannot copy to {}: {}", Utf8(dst), ec.message());
-        return false;
-    }
-    fs::remove_all(src, ec);
-    return true;
-}
-
-// p is below root (not root itself)
-bool Below(const fs::path& p, const fs::path& root)
-{
-    std::error_code ec;
-    fs::path rel = fs::absolute(Plain(p), ec).lexically_normal().lexically_relative(fs::absolute(Plain(root), ec).lexically_normal());
-    return !rel.empty() && rel != "." && *rel.begin() != "..";
-}
-
-// to the Recycle Bin (deleted outright where there is none, and on Linux); only below root
-bool Recycle(const fs::path& p, const fs::path& root, bool recycle = true)
-{
-    std::error_code ec;
-    if (!Below(p, root))
-    {
-        LOG_WARN("mods: not removing {}: not in {}", Utf8(p), Utf8(root));
-        return false;
-    }
-    if (!fs::exists(p, ec)) return true;
-    if (!recycle)
-    {
-        fs::remove_all(p, ec);
-        return !fs::exists(p, ec);
-    }
-#ifdef _WIN32
-    std::wstring from = fs::absolute(Plain(p), ec).wstring();
-    from.push_back(L'\0');   // double-null terminated list
-    SHFILEOPSTRUCTW op{};
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.c_str();
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted && !fs::exists(p, ec)) return true;
-#endif
-    fs::remove_all(p, ec);
-    return !fs::exists(p, ec);
-}
-
-// how the messages describe Recycle
-#ifdef _WIN32
-constexpr const char* kRemovedNote = " (moved to the Recycle Bin)";
-constexpr const char* kReplacedNote = "old files to the Recycle Bin";
-#else
-constexpr const char* kRemovedNote = "";
-constexpr const char* kReplacedNote = "old files deleted";
-#endif
-
-std::string Today()
-{
-    std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    localtime_s(&tm, &t);
-    return std::format("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
-}
-
-// What was installed from GameBanana (for updates and removal). JSON, so text from
-// GameBanana is always escaped; still read as untrusted input (anyone can edit it).
-fs::path RecordsPath(const fs::path& modsDir) { return modsDir / "gamebanana.json"; }
-fs::path LegacyRecordsPath(const fs::path& modsDir) { return modsDir / "gamebanana.ini"; }   // before JSON
-
-bool WriteRecords(const fs::path& modsDir, const std::vector<InstalledMod>& recs)
-{
-    json list = json::array();
-    for (auto& r : recs)
-    {
-        json mods = json::array(), textures = json::array();
-        for (auto& m : r.mods)
-            if (ValidRecordFolder(m, 1)) mods.push_back(m);
-        for (auto& t : r.textures)
-            if (ValidRecordFolder(t, 2)) textures.push_back(t);
-        list.push_back({ { "id", r.modId }, { "file", r.fileId }, { "name", r.name }, { "file_name", r.fileName },
-                         { "version", r.version }, { "file_added", r.fileAdded }, { "date", r.date },
-                         { "mods", mods }, { "textures", textures } });
-    }
-    json doc = { { "comment", "Mods installed from GameBanana by the game's mod browser (for updates and removal)" },
-                 { "records", list } };
-    // invalid UTF-8 in a name becomes U+FFFD instead of failing
-    std::string s = doc.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
-    std::error_code ec;
-    fs::create_directories(modsDir, ec);
-    fs::path tmp = RecordsPath(modsDir);
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f << s;
-        if (!f) return false;
-    }
-    fs::rename(tmp, RecordsPath(modsDir), ec);   // replaces the old file
-    return !ec;
-}
-
-std::vector<InstalledMod> ReadJsonRecords(const fs::path& file)
-{
-    std::vector<InstalledMod> recs;
-    std::error_code ec;
-    if (!fs::exists(file, ec)) return recs;   // nothing installed from GameBanana yet
-    std::ifstream f(file, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    json doc = json::parse(text, nullptr, false);
-    if (doc.is_discarded() || !doc.is_object() || !doc.contains("records") || !doc["records"].is_array())
-    {
-        LOG_WARN("mods: {} is not a valid records file; ignoring it", Utf8(file));
-        return recs;
-    }
-    auto str = [](const json& o, const char* key) { return o.contains(key) && o[key].is_string() ? o[key].get<std::string>() : ""; };
-    auto num = [](const json& o, const char* key) -> int64_t {
-        return o.contains(key) && o[key].is_number_integer() ? o[key].get<int64_t>() : 0;
-    };
-    for (auto& o : doc["records"])
-    {
-        if (!o.is_object() || num(o, "id") <= 0)
-        {
-            LOG_WARN("mods: {}: ignoring a record without a mod id", Utf8(file));
-            continue;
-        }
-        InstalledMod r;
-        r.modId = (uint64_t)num(o, "id");
-        r.fileId = (uint64_t)std::max<int64_t>(0, num(o, "file"));
-        r.name = str(o, "name");
-        r.fileName = str(o, "file_name");
-        r.version = str(o, "version");
-        r.fileAdded = num(o, "file_added");
-        r.date = str(o, "date");
-        for (auto [key, depth, out] : { std::tuple{ "mods", size_t(1), &r.mods }, std::tuple{ "textures", size_t(2), &r.textures } })
-        {
-            if (!o.contains(key)) continue;
-            if (!o[key].is_array()) { LOG_WARN("mods: {}: {} of {} is not a list; ignoring it", Utf8(file), key, r.modId); continue; }
-            // only folders right below mods/ and textures/<game ID>/
-            for (auto& v : o[key])
-                if (v.is_string() && ValidRecordFolder(v.get<std::string>(), depth)) out->push_back(v.get<std::string>());
-                else LOG_WARN("mods: {}: ignoring {} entry {} of {}", Utf8(file), key, v.dump(-1, ' ', false, json::error_handler_t::replace), r.modId);
-        }
-        recs.push_back(r);
-    }
-    return recs;
-}
-
-// gamebanana.ini (the mod browser's first versions): one [<mod id>] section per mod
-std::vector<InstalledMod> ReadLegacyRecords(const fs::path& file)
-{
-    std::vector<InstalledMod> recs;
-    std::ifstream f(file);
-    std::string line;
-    while (std::getline(f, line))
-    {
-        line = Trim(line);
-        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
-        if (line[0] == '[')
-        {
-            InstalledMod r;
-            r.modId = strtoull(line.c_str() + 1, nullptr, 10);
-            if (r.modId) recs.push_back(r);
-            continue;
-        }
-        size_t eq = line.find('=');
-        if (eq == std::string::npos || recs.empty()) continue;
-        std::string key = Lower(Trim(line.substr(0, eq))), val = Trim(line.substr(eq + 1));
-        InstalledMod& r = recs.back();
-        if (key == "name") r.name = val;
-        else if (key == "file") r.fileId = strtoull(val.c_str(), nullptr, 10);
-        else if (key == "file_name") r.fileName = val;
-        else if (key == "version") r.version = val;
-        else if (key == "file_added") r.fileAdded = atoll(val.c_str());
-        else if (key == "date") r.date = val;
-        else if (key == "mod" || key == "texture")
-        {
-            // only folders right below mods/ and textures/<game ID>/
-            if (ValidRecordFolder(val, key == "mod" ? 1 : 2)) (key == "mod" ? r.mods : r.textures).push_back(val);
-            else LOG_WARN("mods: gamebanana.ini: ignoring {} = {}", key, val);
-        }
-    }
-    return recs;
-}
-}   // namespace
-
-std::vector<InstalledMod> ModInstall_Records(const fs::path& modsDir)
-{
-    std::error_code ec;
-    fs::path file = RecordsPath(modsDir), legacy = LegacyRecordsPath(modsDir);
-    if (!fs::exists(file, ec) && fs::exists(legacy, ec))
-    {
-        // once: gamebanana.ini -> gamebanana.json (the old file stays as gamebanana.ini.bak)
-        std::vector<InstalledMod> recs = ReadLegacyRecords(legacy);
-        if (WriteRecords(modsDir, recs))
-        {
-            fs::path bak = legacy;
-            bak += ".bak";
-            fs::rename(legacy, bak, ec);
-            LOG_INFO("mods: moved {} records from gamebanana.ini to gamebanana.json", recs.size());
-        }
-        return recs;
-    }
-    return ReadJsonRecords(file);
-}
-
-fs::path ModInstall_TexturesDir(const std::string& configuredDir)
-{
-    if (!configuredDir.empty()) return FromUtf8(configuredDir);
-    // the hub: the game's own folder (games/<game>/textures)
-    if (GameFolder_PerGame() && Game_Current()) return GameFolder_Current() / "textures";
-    fs::path exe = Platform_UserDir();   // the exe directory on Windows
-    std::error_code ec;
-    for (fs::path p : { exe / "textures", exe / "game" / "textures", exe / ".." / "game" / "textures" })
-        if (fs::is_directory(p, ec)) return fs::weakly_canonical(p, ec);
-    return exe / "textures";
-}
-
-std::vector<std::string> ModInstall_DiscFiles(const fs::path& dataDir)
-{
-    std::vector<std::string> files;
-    std::ifstream f(dataDir / "sys" / "fst.bin", std::ios::binary);
-    std::vector<uint8_t> fst((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    auto be32 = [&](size_t at) { return (uint32_t)fst[at] << 24 | fst[at + 1] << 16 | fst[at + 2] << 8 | fst[at + 3]; };
-    if (fst.size() < 12) return files;
-    uint32_t n = be32(8);
-    if ((uint64_t)n * 12 > fst.size()) return files;
-    const char* strings = (const char*)fst.data() + n * 12;
-    size_t stringsSize = fst.size() - n * 12;
-    std::vector<std::pair<uint32_t, std::string>> dirs = { { n, "" } };
-    for (uint32_t i = 1; i < n; i++)
-    {
-        while (dirs.size() > 1 && i >= dirs.back().first) dirs.pop_back();
-        uint32_t nameOff = be32(i * 12) & 0xFFFFFF;
-        if (nameOff >= stringsSize) break;
-        std::string name(strings + nameOff, strnlen(strings + nameOff, stringsSize - nameOff));
-        std::string rel = dirs.back().second.empty() ? name : dirs.back().second + "/" + name;
-        if (fst[i * 12]) dirs.push_back({ be32(i * 12 + 8), rel });
-        else files.push_back(rel);
-    }
-    return files;
-}
-
-InstallResult ModInstall_Archive(const fs::path& archive, const InstallSource& src, const InstallTargets& targets,
-                                 std::atomic<bool>* cancel)
-{
-    // archives nest deep folders: long paths throughout
-    InstallTargets t = targets;
-    t.modsDir = Mods_LongPath(t.modsDir);
-    t.texturesDir = Mods_LongPath(t.texturesDir);
-    InstallResult res;
-    std::error_code ec;
-    std::string label = src.name.empty() ? Utf8(archive.stem()) : src.name;
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    fs::path staging = t.modsDir / ".staging" / std::format("{}_{}", src.modId, ms);
-    fs::create_directories(staging, ec);
-    struct Cleanup { fs::path p; ~Cleanup() { std::error_code e; fs::remove_all(p, e); fs::remove(p.parent_path(), e); } } cleanup{ staging };
-    std::string error;
-    if (!Extract(archive, staging, error, cancel))
-    {
-        res.message = std::format("{}: {}", label, error);
-        LOG_WARN("mods: install {} failed: {}", label, error);
-        return res;
-    }
-    std::vector<std::string> files = ListFiles(staging);
-    LOG_INFO("mods: {} unpacked: {} files", label, files.size());
-
-    std::set<std::string> disc;
-    for (auto& d : t.discFiles) disc.insert(Lower(d));
-
-    // patches for the whole disc image (an .xdelta/.bps/... of the .iso rather than of one of
-    // its files, main.dol or a module): applied to the user's own image, the game files they
-    // change become this mod, written next to the patch (<its folder>/files/...,
-    // sys/main.dol), and the archive is then sorted like any mod made of files
-    auto forWholeImage = [&](const std::string& rel) {
-        std::string target = Patch_TargetName(rel);
-        if (target.empty()) return false;
-        std::vector<std::string> tp = Split(target);
-        for (size_t k = 0; k < tp.size(); k++)
-            if (disc.count(Lower(Join(tp, k, tp.size())))) return false;   // for one of the game's files
-        return Lower(tp.back()) != "main.dol" && !PatchedFileIsSmall(staging / FromUtf8(rel));
-    };
-    std::vector<std::string> imagePatches;
-    for (auto& rel : files)
-        if (forWholeImage(rel)) imagePatches.push_back(rel);
-    if (!imagePatches.empty() && t.imagePatch)
-    {
-        if (t.discImage.empty())
-        {
-            res.needsImage = true;
-            res.message = std::format("{} is a patch for the whole disc image ({}). The PC version applies it to your "
-                                      "own disc image: choose the image you installed the game from, and the mod is "
-                                      "installed again.",
-                                      label, FileName(imagePatches[0]));
-            return res;
-        }
-        std::vector<ImagePatchJob> jobs;
-        for (auto& rel : imagePatches)
-        {
-            std::vector<std::string> parts = Split(rel);
-            size_t folder = parts.size() - 1;   // the patch's folder (above a patches/ folder)
-            if (folder > 0 && Lower(parts[folder - 1]) == "patches") folder--;
-            fs::path out = staging / FromUtf8(Join(parts, 0, folder));
-            // several patches are variants: a mod folder each, named after its patch
-            if (imagePatches.size() > 1)
-                out /= FromUtf8(SafeName(Utf8(FromUtf8(Patch_TargetName(parts.back())).stem())));
-            jobs.push_back({ staging / FromUtf8(rel), out });
-        }
-        ImagePatchResult converted = t.imagePatch(jobs, cancel, t.status);
-        const std::vector<std::string>& why = converted.why;
-        size_t applied = 0;
-        std::vector<std::string> notes;
-        for (size_t i = 0; i < jobs.size(); i++)
-        {
-            fs::remove(jobs[i].patch, ec);   // the patch itself is not part of the mod
-            if (i < why.size() && why[i].empty()) applied++;
-            else notes.push_back(std::format("{} was not used: {}.", FileName(imagePatches[i]), i < why.size() ? why[i] : "?"));
-        }
-        if (!applied)
-        {
-            res.message = std::format("{}: {} can't be used with your copy of the game: {}.", label,
-                                      FileName(imagePatches[0]), why.empty() ? "?" : why[0]);
-            if (!converted.note.empty()) res.notes.push_back(converted.note);
-            LOG_WARN("mods: {} not installed: {}", label, res.message);
-            return res;
-        }
-        res.notes = notes;
-        if (!converted.note.empty()) res.notes.push_back(converted.note);   // patched through files: slower
-        res.notes.push_back(std::format("Made from a patch for the whole disc image ({}): the game files it changes "
-                                        "were taken from your patched image.",
-                                        FileName(imagePatches[0])));
-        files = ListFiles(staging);
-        LOG_INFO("mods: {}: {} whole-image patch(es) turned into {} files", label, applied, files.size());
-    }
-
-    // what the archive holds
-    std::map<std::string, int> roots;            // game-file mirror root -> files
-    std::map<std::string, std::string> texRoots; // texture pack folder -> game ID folder name ("" if none)
-    std::vector<std::string> code, buildParts, cheats, dolphin, riivolution;
-    // where a code part's mod folder starts: above sys/, patches/ or hooks/, else its folder
-    auto codeRoot = [](const std::vector<std::string>& parts) {
-        for (size_t k = 0; k + 1 < parts.size(); k++)
-        {
-            std::string p = Lower(parts[k]);
-            if (p == "sys" || p == "patches" || p == "hooks") return Join(parts, 0, k);
-        }
-        return Join(parts, 0, parts.size() - 1);
-    };
-    for (auto& rel : files)
-    {
-        std::vector<std::string> parts = Split(rel);
-        std::string name = Lower(parts.back()), ext = Ext(rel);
-        // a patch (runtime/mods/patch_apply.h) named after a disc file: it goes with the
-        // mod's game files (applied when the game loads); one named after main.dol needs a
-        // build; one for nothing the game has is for the whole disc image
-        std::string target = Patch_TargetName(rel);
-        if (!target.empty())
-        {
-            std::vector<std::string> tp = Split(target);
-            bool forFile = false;
-            for (size_t k = 0; k < tp.size() && !forFile; k++)
-                if (disc.count(Lower(Join(tp, k, tp.size()))))
-                {
-                    size_t r = k > 0 && Lower(tp[k - 1]) == "patches" ? k - 1 : k;   // <mod>/patches/<file>.bps
-                    roots[Join(tp, 0, r)]++;
-                    forFile = true;
-                }
-            if (forFile) continue;
-            if (Lower(tp.back()) == "main.dol" || PatchedFileIsSmall(staging / FromUtf8(rel)))
+            const uint64_t modId = std::strtoull(lineText.c_str() + 1, nullptr, 10);
+            if (modId != 0)
             {
-                buildParts.push_back(rel);
-                roots[codeRoot(parts)]++;
+                records.emplace_back();
+                records.back().modId = modId;
+                currentRecord = records.size() - 1;
+            }
+            continue;
+        }
+        const size_t equalsSign = lineText.find('=');
+        if (!currentRecord || equalsSign == std::string::npos) continue;
+        const std::string keyText = LowerCaseAscii(TrimWhitespace(lineText.substr(0, equalsSign)));
+        const std::string valueText = TrimWhitespace(lineText.substr(equalsSign + 1));
+        InstalledMod& record = records[*currentRecord];
+        if (keyText == "name") record.name = valueText;
+        else if (keyText == "file") record.fileId = std::strtoull(valueText.c_str(), nullptr, 10);
+        else if (keyText == "file_name") record.fileName = valueText;
+        else if (keyText == "version") record.version = valueText;
+        else if (keyText == "file_added") record.fileAdded = std::atoll(valueText.c_str());
+        else if (keyText == "date") record.date = valueText;
+        else if (keyText == "mod" || keyText == "texture")
+        {
+            const bool isModFolder = keyText == "mod";
+            if (IsAcceptedRecordFolder(valueText, isModFolder ? 1 : 2))
+                (isModFolder ? record.mods : record.textures).push_back(valueText);
+            else
+                WriteLogLine(logLevelWarning, std::format("old install list: dropped {} = {}", keyText, valueText));
+        }
+    }
+    if (WriteRecords(recordsFolder, records))
+    {
+        std::error_code failureCode;
+        std::filesystem::rename(recordsFolder / legacyRecordsFileName, recordsFolder / legacyRecordsBackupFileName,
+                                failureCode);
+        WriteLogLine(logLevelInfo, std::format("old install list converted to {} ({} records)", recordsFileName,
+                                               records.size()));
+    }
+}
+
+// recordsFolder is modsDir in its long-path form.
+std::vector<InstalledMod> ReadRecords(const Path& recordsFolder)
+{
+    std::vector<InstalledMod> records;
+    std::error_code failureCode;
+    if (std::filesystem::exists(recordsFolder / recordsFileName, failureCode))
+        ReadJsonRecords(recordsFolder / recordsFileName, records);
+    else if (std::filesystem::exists(recordsFolder / legacyRecordsFileName, failureCode))
+        ReadLegacyRecords(recordsFolder, records);
+    return records;
+}
+
+std::string TodayAsDate()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm localParts{};
+    localtime_s(&localParts, &now);
+    return std::format("{:04}-{:02}-{:02}", localParts.tm_year + 1900, localParts.tm_mon + 1, localParts.tm_mday);
+}
+
+// ---- the disc set --------------------------------------------------------------------------
+
+class DiscSet
+{
+public:
+    explicit DiscSet(const std::vector<std::string>& discFiles)
+    {
+        for (const std::string& discFile : discFiles) lowerCasePaths.insert(LowerCaseAscii(discFile));
+    }
+
+    bool Contains(const std::string& relativePath) const
+    {
+        return lowerCasePaths.count(LowerCaseAscii(relativePath)) != 0;
+    }
+
+    // Where the longest tail of the components that names a game file begins;
+    // components.size() when no tail does.
+    size_t LongestTailStart(const std::vector<std::string>& components) const
+    {
+        for (size_t tailStart = 0; tailStart < components.size(); ++tailStart)
+            if (Contains(JoinComponents(components, tailStart, components.size()))) return tailStart;
+        return components.size();
+    }
+
+private:
+    std::set<std::string> lowerCasePaths;
+};
+
+// ---- unpacking -----------------------------------------------------------------------------
+
+// Owns one libarchive reader.
+class ArchiveReader
+{
+public:
+    ArchiveReader() : handle(archive_read_new()) {}
+    ~ArchiveReader()
+    {
+        if (handle) archive_read_free(handle);
+    }
+    ArchiveReader(const ArchiveReader&) = delete;
+    ArchiveReader& operator=(const ArchiveReader&) = delete;
+
+    std::string ErrorText() const
+    {
+        const char* text = handle ? archive_error_string(handle) : nullptr;
+        return text ? std::string(text) : std::string();
+    }
+
+    struct archive* handle;
+};
+
+std::string EntryPathText(struct archive_entry* entry)
+{
+#ifdef _WIN32
+    if (const wchar_t* widePath = archive_entry_pathname_w(entry))
+    {
+        try
+        {
+            const std::u8string converted = Path(widePath).u8string();
+            return std::string(converted.begin(), converted.end());
+        }
+        catch (const std::exception&)
+        {
+            // not convertible: fall back to the narrow forms
+        }
+    }
+#endif
+    if (const char* utf8Path = archive_entry_pathname_utf8(entry)) return utf8Path;
+    if (const char* rawPath = archive_entry_pathname(entry)) return rawPath;
+    return {};
+}
+
+// The entry's path made relative and safe; false when the entry is to be skipped.
+bool CleanEntryPath(const std::string& entryPath, std::string& relativePath)
+{
+    std::vector<std::string> components;
+    std::string component;
+    auto finishComponent = [&]() {
+        if (!component.empty() && component != ".") components.push_back(component);
+        component.clear();
+    };
+    for (char character : entryPath)
+    {
+        if (character == '/' || character == '\\')
+            finishComponent();
+        else
+            component += character;
+    }
+    finishComponent();
+    for (const std::string& piece : components)
+        if (piece == ".." || piece.find(':') != std::string::npos) return false;
+    for (std::string& piece : components) piece = SafeName(piece);
+    relativePath = JoinComponents(components, 0, components.size());
+    return !relativePath.empty();
+}
+
+// Regular files below the staging folder, as sorted relative paths.
+std::vector<std::string> ListUnpackedFiles(const Path& stagingFolder)
+{
+    std::vector<std::string> unpackedFiles;
+    std::error_code failureCode;
+    for (std::filesystem::recursive_directory_iterator walker(stagingFolder, failureCode), finish;
+         !failureCode && walker != finish; walker.increment(failureCode))
+    {
+        std::error_code kindFailure;
+        if (walker->is_regular_file(kindFailure))
+            unpackedFiles.push_back(Utf8FromPath(walker->path().lexically_relative(stagingFolder)));
+    }
+    std::sort(unpackedFiles.begin(), unpackedFiles.end());
+    return unpackedFiles;
+}
+
+// ---- patches -------------------------------------------------------------------------------
+
+std::vector<std::string> PatchTargetComponents(const std::string& relativePath)
+{
+    return SplitRelativePath(Patch_TargetName(relativePath));
+}
+
+// A BPS/UPS patch whose source is under the small-patch limit (one game file, not a disc).
+bool IsSmallPatch(const Path& file)
+{
+    std::ifstream stream(file, std::ios::binary);
+    char header[16] = {};
+    stream.read(header, sizeof(header));
+    const std::streamsize headerLength = stream.gcount();
+    if (headerLength < 4) return false;
+    if (std::memcmp(header, "BPS1", 4) != 0 && std::memcmp(header, "UPS1", 4) != 0) return false;
+    uint64_t sourceSize = 0, multiplier = 1;
+    for (std::streamsize position = 4; position < headerLength; ++position)
+    {
+        const unsigned char byte = static_cast<unsigned char>(header[position]);
+        sourceSize += (byte & 0x7Fu) * multiplier;
+        if (byte & 0x80u) return sourceSize < smallPatchSourceLimit;
+        if (sourceSize >= smallPatchSourceLimit) return false;   // only grows from here
+        multiplier <<= 7;
+        sourceSize += multiplier;
+    }
+    return false;
+}
+
+// ---- sorting -------------------------------------------------------------------------------
+
+struct ContentClassification
+{
+    std::map<std::string, size_t> mirrorRootCounts;
+    std::string firstUnusableFile, firstCodePart, firstCheatCodesFile, firstDolphinSettingsFile;
+    bool hasRiivolutionFile = false;
+    std::map<std::string, std::string> texturePackIdFolders;   // pack folder -> ID folder
+};
+
+std::string CodePartRoot(const std::vector<std::string>& components)
+{
+    for (size_t position = 0; position + 1 < components.size(); ++position)
+    {
+        const std::string folderName = LowerCaseAscii(components[position]);
+        if (folderName == "hooks" || folderName == "patches" || folderName == "sys")
+            return JoinComponents(components, 0, position);
+    }
+    return JoinComponents(components, 0, components.empty() ? 0 : components.size() - 1);
+}
+
+std::string PatchMirrorRoot(const std::vector<std::string>& targetComponents, size_t tailStart)
+{
+    size_t rootEnd = tailStart;
+    if (rootEnd > 0 && EqualIgnoringCase(targetComponents[rootEnd - 1], "patches")) --rootEnd;
+    return JoinComponents(targetComponents, 0, rootEnd);
+}
+
+void TexturePackOf(const std::vector<std::string>& components, std::string& packFolder, std::string& idFolder)
+{
+    for (size_t position = components.size() - 1; position-- > 0;)
+    {
+        if (IsGameIdFolderName(components[position]))
+        {
+            packFolder = JoinComponents(components, 0, position + 1);
+            idFolder = components[position];
+            return;
+        }
+    }
+    packFolder = components.size() > 1 ? components.front() : std::string();
+    idFolder.clear();
+}
+
+struct MirrorRoot
+{
+    std::string rootPath;
+    size_t fileCount = 0;
+};
+
+std::vector<MirrorRoot> OrderMirrorRoots(const std::map<std::string, size_t>& mirrorRootCounts)
+{
+    std::map<std::string, size_t> merged = mirrorRootCounts;
+    for (bool mergedOne = true; mergedOne;)
+    {
+        mergedOne = false;
+        for (auto rootEntry = merged.begin(); rootEntry != merged.end(); ++rootEntry)
+        {
+            const std::vector<std::string> components = SplitRelativePath(rootEntry->first);
+            if (components.empty() || !EqualIgnoringCase(components.back(), "files")) continue;
+            const size_t fileCount = rootEntry->second;
+            merged.erase(rootEntry);
+            merged[JoinComponents(components, 0, components.size() - 1)] += fileCount;
+            mergedOne = true;
+            break;
+        }
+    }
+    std::vector<MirrorRoot> remaining;
+    for (const auto& [rootPath, fileCount] : merged)
+    {
+        bool covered = false;
+        for (const auto& [otherPath, otherCount] : merged)
+        {
+            if (otherPath == rootPath || otherCount < fileCount) continue;
+            if (otherPath.empty() || rootPath.rfind(otherPath + "/", 0) == 0) covered = true;
+        }
+        if (!covered) remaining.push_back({ rootPath, fileCount });
+    }
+    std::stable_sort(remaining.begin(), remaining.end(),
+                     [](const MirrorRoot& first, const MirrorRoot& second) { return first.fileCount > second.fileCount; });
+    return remaining;
+}
+
+std::string NumberedName(const std::string& base, unsigned suffixNumber)
+{
+    return std::format("{} ({})", base, suffixNumber);
+}
+
+void WriteGeneratedModIni(const Path& file, const std::string& nameValue, const InstallSource& source)
+{
+    std::string text = "[Mod]\nname = " + SingleLineText(nameValue) + "\n";
+    if (!source.author.empty()) text += "author = " + SingleLineText(source.author) + "\n";
+    if (!source.version.empty()) text += "version = " + SingleLineText(source.version) + "\n";
+    std::ofstream stream(file, std::ios::binary | std::ios::trunc);
+    stream.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+// Removes the staging folder (and an emptied .staging) when the install returns.
+class StagingFolderGuard
+{
+public:
+    explicit StagingFolderGuard(Path folder) : stagingFolder(std::move(folder)) {}
+    ~StagingFolderGuard()
+    {
+        std::error_code ignoredFailure;
+        std::filesystem::remove_all(stagingFolder, ignoredFailure);
+        const Path stagingParent = stagingFolder.parent_path();
+        if (std::filesystem::is_empty(stagingParent, ignoredFailure) && !ignoredFailure)
+            std::filesystem::remove(stagingParent, ignoredFailure);
+    }
+    StagingFolderGuard(const StagingFolderGuard&) = delete;
+    StagingFolderGuard& operator=(const StagingFolderGuard&) = delete;
+
+private:
+    Path stagingFolder;
+};
+
+// ---- one install ---------------------------------------------------------------------------
+
+class InstallInProgress
+{
+public:
+    InstallInProgress(const Path& archivePath, const InstallSource& source, const InstallTargets& targets,
+                      std::atomic<bool>* cancelFlag)
+        : archivePath(archivePath), source(source), targets(targets), cancelFlag(cancelFlag),
+          label(LabelOf(archivePath, source)), discSet(targets.discFiles)
+    {
+    }
+
+    InstallResult Run();
+
+private:
+    bool Fail(const std::string& message);
+    bool FailUnpack(const std::string& message);
+    bool UnpackArchive();
+    bool WriteEntryData(ArchiveReader& reader, const std::string& relativePath, const Path& destination,
+                        uint64_t& totalBytes);
+    std::vector<std::string> FindWholeImagePatches() const;
+    bool ConvertWholeImagePatches();
+    void ClassifyContent();
+    bool ApplyRefusalsAndNotes();
+    std::string ChooseModFolderName(size_t rootIndex, const MirrorRoot& mirrorRoot,
+                                    const std::vector<std::string>& usedNames) const;
+    bool PlaceModFolder(size_t rootIndex, const MirrorRoot& mirrorRoot, size_t rootTotal,
+                        std::vector<std::string>& usedNames);
+    bool PlaceTexturePacks();
+    void SaveInstallRecord();
+
+    const Path& archivePath;
+    const InstallSource& source;
+    const InstallTargets& targets;
+    std::atomic<bool>* cancelFlag;
+    const std::string label;
+    const DiscSet discSet;
+    Path longModsDir, longTexturesDir, stagingFolder;
+    std::vector<std::string> unpackedFiles;
+    ContentClassification classification;
+    std::vector<InstalledMod> existingRecords;
+    std::optional<InstalledMod> previousInstall;
+    InstallResult result;
+};
+
+bool InstallInProgress::Fail(const std::string& message)
+{
+    result.ok = false;
+    result.message = message;
+    return false;
+}
+
+bool InstallInProgress::FailUnpack(const std::string& message)
+{
+    WriteLogLine(logLevelWarning, message);
+    return Fail(message);
+}
+
+bool InstallInProgress::UnpackArchive()
+{
+    ArchiveReader reader;
+    archive_read_support_format_7zip(reader.handle);
+    archive_read_support_format_rar(reader.handle);
+    archive_read_support_format_rar5(reader.handle);
+    archive_read_support_format_zip(reader.handle);
+#ifdef _WIN32
+    const int openStatus = archive_read_open_filename_w(reader.handle, archivePath.c_str(), 1 << 16);
+#else
+    const int openStatus = archive_read_open_filename(reader.handle, archivePath.c_str(), 1 << 16);
+#endif
+    if (openStatus != ARCHIVE_OK && openStatus != ARCHIVE_WARN)
+    {
+        const std::string reason = reader.ErrorText();
+        return FailUnpack(std::format("{} could not be opened as a mod archive{}", label,
+                                      reason.empty() ? std::string() : ": " + reason));
+    }
+
+    uint64_t entryCount = 0, totalBytes = 0;
+    while (true)
+    {
+        if (cancelFlag && cancelFlag->load()) return FailUnpack(std::format("Install of {} cancelled.", label));
+        struct archive_entry* entry = nullptr;
+        const int headerStatus = archive_read_next_header(reader.handle, &entry);
+        if (headerStatus == ARCHIVE_EOF) break;
+        if (headerStatus != ARCHIVE_OK && headerStatus != ARCHIVE_WARN)
+            return FailUnpack(std::format("{}: the archive could not be read to the end: {}", label, reader.ErrorText()));
+        if (++entryCount > maximumEntryCount)
+            return FailUnpack(std::format("{} has more than {} entries, too many to unpack.", label, maximumEntryCount));
+        if (archive_entry_is_encrypted(entry))
+            return FailUnpack(std::format("{} is password-protected (encrypted); it cannot be unpacked.", label));
+
+        std::string relativePath;
+        if (!CleanEntryPath(EntryPathText(entry), relativePath)) continue;
+        if (archive_entry_hardlink(entry) || archive_entry_symlink(entry)) continue;
+        const Path destination = stagingFolder / PathFromUtf8(relativePath);
+        const auto entryKind = archive_entry_filetype(entry);
+        if (entryKind == AE_IFDIR)
+        {
+            std::error_code ignoredFailure;
+            std::filesystem::create_directories(destination, ignoredFailure);
+            continue;
+        }
+        if (entryKind != AE_IFREG) continue;
+        if (!WriteEntryData(reader, relativePath, destination, totalBytes)) return false;
+    }
+    return true;
+}
+
+bool InstallInProgress::WriteEntryData(ArchiveReader& reader, const std::string& relativePath, const Path& destination,
+                                       uint64_t& totalBytes)
+{
+    std::error_code ignoredFailure;
+    std::filesystem::create_directories(destination.parent_path(), ignoredFailure);
+    std::ofstream stream(destination, std::ios::binary | std::ios::trunc);
+    const std::string writeFailure = std::format("{}: {} could not be written.", label, ShownPath(destination));
+    if (!stream) return FailUnpack(writeFailure);
+    std::vector<char> chunk(1 << 16);
+    while (true)
+    {
+        const la_ssize_t bytesRead = archive_read_data(reader.handle, chunk.data(), chunk.size());
+        if (bytesRead == 0) break;
+        if (bytesRead < 0)
+            return FailUnpack(std::format("{}: reading {} from the archive failed: {}", label, relativePath,
+                                          reader.ErrorText()));
+        if (totalBytes + static_cast<uint64_t>(bytesRead) > maximumUnpackedBytes)
+            return FailUnpack(std::format("{} unpacks to more than 4 GB; that is over the limit.", label));
+        totalBytes += static_cast<uint64_t>(bytesRead);
+        stream.write(chunk.data(), static_cast<std::streamsize>(bytesRead));
+        if (!stream) return FailUnpack(writeFailure);
+    }
+    stream.close();
+    if (stream.fail()) return FailUnpack(writeFailure);
+    return true;
+}
+
+std::vector<std::string> InstallInProgress::FindWholeImagePatches() const
+{
+    std::vector<std::string> wholeImagePatches;
+    for (const std::string& relativePath : unpackedFiles)
+    {
+        const std::vector<std::string> targetComponents = PatchTargetComponents(relativePath);
+        if (targetComponents.empty()) continue;
+        if (discSet.LongestTailStart(targetComponents) < targetComponents.size()) continue;
+        if (EqualIgnoringCase(targetComponents.back(), "main.dol")) continue;
+        if (IsSmallPatch(stagingFolder / PathFromUtf8(relativePath))) continue;
+        wholeImagePatches.push_back(relativePath);
+    }
+    return wholeImagePatches;
+}
+
+bool InstallInProgress::ConvertWholeImagePatches()
+{
+    const std::vector<std::string> wholeImagePatches = FindWholeImagePatches();
+    if (wholeImagePatches.empty() || !targets.imagePatch) return true;
+    const std::string firstPatchName = LastComponent(wholeImagePatches.front());
+    if (targets.discImage.empty())
+    {
+        result.needsImage = true;
+        return Fail(std::format("{} patches the whole disc image ({}); pick your disc image to install it.", label,
+                                firstPatchName));
+    }
+
+    std::vector<ImagePatchJob> jobs;
+    for (const std::string& relativePath : wholeImagePatches)
+    {
+        const std::vector<std::string> components = SplitRelativePath(relativePath);
+        size_t folderEnd = components.size() - 1;
+        if (folderEnd > 0 && EqualIgnoringCase(components[folderEnd - 1], "patches")) --folderEnd;
+        Path outputFolder = stagingFolder;
+        if (folderEnd > 0) outputFolder /= PathFromUtf8(JoinComponents(components, 0, folderEnd));
+        if (wholeImagePatches.size() > 1)
+            outputFolder /= PathFromUtf8(SafeName(WithoutLastExtension(LastComponent(Patch_TargetName(relativePath)))));
+        jobs.push_back(ImagePatchJob{ stagingFolder / PathFromUtf8(relativePath), outputFolder });
+    }
+    const ImagePatchResult conversion = targets.imagePatch(jobs, cancelFlag, targets.status);
+    for (const ImagePatchJob& job : jobs)
+    {
+        std::error_code ignoredFailure;
+        std::filesystem::remove(job.patch, ignoredFailure);
+    }
+
+    auto whyText = [&](size_t jobIndex) {
+        return jobIndex < conversion.why.size() && !conversion.why[jobIndex].empty() ? conversion.why[jobIndex]
+                                                                                     : std::string("?");
+    };
+    size_t appliedCount = 0;
+    for (size_t jobIndex = 0; jobIndex < jobs.size(); ++jobIndex)
+        if (jobIndex < conversion.why.size() && conversion.why[jobIndex].empty()) ++appliedCount;
+
+    if (appliedCount == 0)
+    {
+        result.notes.clear();
+        if (!conversion.note.empty()) result.notes.push_back(conversion.note);
+        WriteLogLine(logLevelWarning, std::format("{} not installed: disc image patch {} unusable ({})", label,
+                                                  firstPatchName, whyText(0)));
+        return Fail(std::format("{}: the disc image patch {} could not be used: {}", label, firstPatchName, whyText(0)));
+    }
+    for (size_t jobIndex = 0; jobIndex < jobs.size(); ++jobIndex)
+    {
+        if (jobIndex < conversion.why.size() && conversion.why[jobIndex].empty()) continue;
+        result.notes.push_back(std::format("{} was left out: {}", LastComponent(wholeImagePatches[jobIndex]),
+                                           whyText(jobIndex)));
+    }
+    if (!conversion.note.empty()) result.notes.push_back(conversion.note);
+    result.notes.push_back(std::format("The mod's game files were made from the disc image patch {}.", firstPatchName));
+    unpackedFiles = ListUnpackedFiles(stagingFolder);
+    WriteLogLine(logLevelInfo, std::format("{}: {} disc image patches applied, {} files to sort", label, appliedCount,
+                                           unpackedFiles.size()));
+    return true;
+}
+
+void InstallInProgress::ClassifyContent()
+{
+    auto noteFirst = [](std::string& firstFile, const std::string& relativePath) {
+        if (firstFile.empty()) firstFile = LastComponent(relativePath);
+    };
+    for (const std::string& relativePath : unpackedFiles)
+    {
+        const std::vector<std::string> components = SplitRelativePath(relativePath);
+        if (components.empty()) continue;
+        const std::string name = LowerCaseAscii(components.back());
+        const std::string extension = ExtensionOf(relativePath);
+        const Path stagedFile = stagingFolder / PathFromUtf8(relativePath);
+
+        const std::vector<std::string> targetComponents = PatchTargetComponents(relativePath);
+        if (!targetComponents.empty())
+        {
+            const size_t tailStart = discSet.LongestTailStart(targetComponents);
+            if (tailStart < targetComponents.size())
+                ++classification.mirrorRootCounts[PatchMirrorRoot(targetComponents, tailStart)];
+            else if (EqualIgnoringCase(targetComponents.back(), "main.dol") || IsSmallPatch(stagedFile))
+            {
+                noteFirst(classification.firstCodePart, relativePath);
+                ++classification.mirrorRootCounts[CodePartRoot(components)];
             }
             else
-                code.push_back(rel);
+                noteFirst(classification.firstUnusableFile, relativePath);
             continue;
         }
-        if (name == "main.dol" || (ext == ".cpp" && parts.size() > 1 && Lower(parts[parts.size() - 2]) == "hooks"))
+        const bool insideHooks = components.size() > 1 && EqualIgnoringCase(components[components.size() - 2], "hooks");
+        if (name == "main.dol" || (extension == ".cpp" && insideHooks))
         {
-            buildParts.push_back(rel);
-            roots[codeRoot(parts)]++;
+            noteFirst(classification.firstCodePart, relativePath);
+            ++classification.mirrorRootCounts[CodePartRoot(components)];
             continue;
         }
-        if (ext == ".dol" || ext == ".elf" || ext == ".ppf")
+        if (extension == ".dol" || extension == ".elf" || extension == ".ppf")
         {
-            code.push_back(rel);
+            noteFirst(classification.firstUnusableFile, relativePath);
             continue;
         }
-        if (ext == ".gct") { cheats.push_back(rel); continue; }
-        if (ext == ".xml" && Lower(rel).find("riivolution") != std::string::npos) { riivolution.push_back(rel); continue; }
-        if (ext == ".ini" && name != "mod.ini")
+        if (extension == ".gct")
         {
-            // Dolphin GameSettings (<game ID>.ini: codes, patches, graphics) and profiles
-            std::ifstream f(staging / FromUtf8(rel));
-            std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            std::string l = Lower(text);
-            if (l.find("[gecko") != std::string::npos || l.find("[actionreplay") != std::string::npos ||
-                l.find("[onframe") != std::string::npos)
-                cheats.push_back(rel);
-            else if (IsGameIdFolder(name.substr(0, name.size() - 4)) || l.find("[profile]") != std::string::npos ||
-                     l.find("[video_") != std::string::npos || l.find("[core]") != std::string::npos ||
-                     l.find("[wiimote") != std::string::npos || l.find("[gcpad") != std::string::npos)
-                dolphin.push_back(rel);
-            // other .ini files are game files or the mod's own notes
-        }
-        if ((ext == ".png" || ext == ".dds") && name.rfind("tex1_", 0) == 0)
-        {
-            // the pack's folder: its (innermost) game ID folder (Dolphin's layout), else its top folder
-            size_t k = parts.size() - 1;
-            for (size_t i = 0; i + 1 < parts.size(); i++)
-                if (IsGameIdFolder(parts[i])) k = i;
-            if (k < parts.size() - 1) texRoots.emplace(Join(parts, 0, k + 1), parts[k]);
-            else texRoots.emplace(parts.size() > 1 ? parts[0] : "", "");
+            noteFirst(classification.firstCheatCodesFile, relativePath);
             continue;
         }
-        // the longest tail of the path that is a disc file: the rest is the mirror's root
-        for (size_t k = 0; k < parts.size(); k++)
-            if (disc.count(Lower(Join(parts, k, parts.size()))))
-            {
-                roots[Join(parts, 0, k)]++;
-                break;
-            }
-    }
-    // "<mod>/files" (its game files) and "<mod>" (its sys/main.dol, hooks/, patches/) are one mod
-    {
-        std::map<std::string, int> merged;
-        for (auto& [root, n] : roots)
+        if (extension == ".xml" && ContainsIgnoringCase(relativePath, "riivolution"))
         {
-            std::vector<std::string> p = Split(root);
-            if (!p.empty() && Lower(p.back()) == "files") p.pop_back();
-            merged[Join(p, 0, p.size())] += n;
+            classification.hasRiivolutionFile = true;
+            continue;
         }
-        roots.swap(merged);
-    }
-    if (!code.empty())
-    {
-        res.message = std::format("{} is a program file or a disc image patch the PC version can't read ({}), so it "
-                                  "can't be used as a mod: it needs the game's files, patches for them, or a patch for "
-                                  "the whole image (.xdelta, .bps, .ups, .ips). It was not installed.",
-                                  label, FileName(code[0]));
-        LOG_WARN("mods: {} not installed: {}", label, code[0]);
-        return res;
-    }
-    if (!buildParts.empty())
-        res.notes.push_back(std::format("This mod changes the game's code ({}): it takes effect once the game is "
-                                        "rebuilt with it (Rebuild in the Mods tab, or tools/build_generated.py --mod "
-                                        "<its folder>); the Mods tab shows when it is built in.",
-                                        FileName(buildParts[0])));
-    if (!riivolution.empty())
-    {
-        res.message = std::format("{} is a Riivolution patch, which the PC version does not support; it was not installed.", label);
-        return res;
-    }
-    if (!cheats.empty())
-        res.notes.push_back(std::format("Skipped cheat/patch codes ({}): not installed as a mod. Gecko codes work when put "
-                                        "in gecko\\<game ID>.ini next to the program (see the README).",
-                                        FileName(cheats[0])));
-    if (!dolphin.empty()) res.notes.push_back(std::format("Skipped Dolphin settings ({}): use the game's own settings instead.", FileName(dolphin[0])));
-
-    // mirror roots nested in another one (an "Additional Files" folder holding an
-    // alternative file) belong to that mod
-    std::vector<std::pair<std::string, int>> mirror;
-    for (auto& [root, count] : roots)
-    {
-        bool nested = false;
-        for (auto& [other, n] : roots)
-            if (other != root && (other.empty() || root.rfind(other + "/", 0) == 0) && n >= count) nested = true;
-        if (!nested) mirror.push_back({ root, count });
-    }
-    std::sort(mirror.begin(), mirror.end(), [](auto& a, auto& b) { return a.second > b.second; });
-
-    // earlier install of this mod: replace it (same folder names keep their place in the load order)
-    std::vector<InstalledMod> recs = ModInstall_Records(t.modsDir);
-    InstalledMod* prev = nullptr;
-    for (auto& r : recs)
-        if (src.modId && r.modId == src.modId) prev = &r;
-
-    std::set<std::string> used;
-    for (size_t i = 0; i < mirror.size(); i++)
-    {
-        std::vector<std::string> parts = Split(mirror[i].first);
-        // keep the folder that holds files/ (with its mod.ini)
-        if (!parts.empty() && Lower(parts.back()) == "files") parts.pop_back();
-        fs::path from = staging / FromUtf8(Join(parts, 0, parts.size()));
-        std::string name;
-        // an update keeps the folder (checked again: the records are a file anyone can edit)
-        if (prev && i < prev->mods.size() && ValidRecordFolder(prev->mods[i], 1)) name = prev->mods[i];
-        else if (!parts.empty() && !IsGenericFolder(parts.back())) name = SafeName(parts.back());
-        else name = SafeName(label);
-        // a folder that is not this mod's earlier install (another mod, one copied by hand)
-        // stays: take another name
-        auto owned = [&](const std::string& n) {
-            return prev && std::any_of(prev->mods.begin(), prev->mods.end(), [&](const std::string& m) { return Lower(m) == Lower(n); });
-        };
-        std::string base = name;
-        for (int n = 2; used.count(Lower(name)) || (fs::exists(t.modsDir / FromUtf8(name), ec) && !owned(name)); n++)
-            name = std::format("{} ({})", base, n);
-        used.insert(Lower(name));
-        fs::path to = t.modsDir / FromUtf8(name);
-        if (fs::exists(to, ec))
+        if (extension == ".ini" && name != "mod.ini")
         {
-            LOG_INFO("mods: replacing {} ({})", Utf8(to), kReplacedNote);
-            if (!Recycle(to, t.modsDir, t.recycle))
-            {
-                res.message = std::format("{}: cannot replace {}", label, Utf8(to));
-                return res;
-            }
+            const std::string fileText = LowerCaseAscii(ReadFileText(stagedFile));
+            auto mentions = [&](const char* part) { return fileText.find(part) != std::string::npos; };
+            if (mentions("[gecko") || mentions("[actionreplay") || mentions("[onframe"))
+                noteFirst(classification.firstCheatCodesFile, relativePath);
+            else if (IsGameIdFolderName(WithoutLastExtension(components.back())) || mentions("[profile]") ||
+                     mentions("[video_") || mentions("[core]") || mentions("[wiimote") || mentions("[gcpad"))
+                noteFirst(classification.firstDolphinSettingsFile, relativePath);
         }
-        if (from == staging)
+        if ((extension == ".png" || extension == ".dds") && name.rfind("tex1_", 0) == 0)
         {
-            // the archive itself is the mirror: move its top level (mod.ini included)
-            fs::create_directories(to, ec);
-            for (auto& e : fs::directory_iterator(staging, ec))
-                if (!MoveTree(e.path(), to / e.path().filename(), error)) { res.message = error; return res; }
+            std::string packFolder, idFolder;
+            TexturePackOf(components, packFolder, idFolder);
+            classification.texturePackIdFolders.emplace(packFolder, idFolder);
+            continue;
         }
-        else if (!MoveTree(from, to, error))
-        {
-            res.message = error;
-            return res;
-        }
-        if (!fs::exists(to / "mod.ini", ec) && !fs::exists(to / "files" / "mod.ini", ec))
-        {
-            std::ofstream ini(to / "mod.ini", std::ios::binary);
-            ini << "[Mod]\nname = " << OneLine(mirror.size() > 1 ? name : label) << "\n";
-            if (!src.author.empty()) ini << "author = " << OneLine(src.author) << "\n";
-            if (!src.version.empty()) ini << "version = " << OneLine(src.version) << "\n";
-        }
-        res.modFolders.push_back(name);
-        LOG_INFO("mods: installed {} ({} game files) to {}", label, mirror[i].second, Utf8(to));
+        const size_t tailStart = discSet.LongestTailStart(components);
+        if (tailStart < components.size()) ++classification.mirrorRootCounts[JoinComponents(components, 0, tailStart)];
     }
-
-    // texture packs: textures/<game ID>/<mod name>/
-    std::map<std::string, std::vector<std::string>> packsById;   // ID folder -> pack folders
-    for (auto& [root, id] : texRoots) packsById[id.empty() ? t.gameId : id].push_back(root);
-    std::string texBase = prev && !prev->textures.empty() && ValidRecordFolder(prev->textures[0], 2)
-                              ? Split(prev->textures[0]).back()
-                              : SafeName(label);
-    for (auto& [id, packRoots] : packsById)
-    {
-        std::string texName = texBase;
-        auto owned = [&](const std::string& rel) {
-            return prev && std::any_of(prev->textures.begin(), prev->textures.end(), [&](const std::string& x) { return Lower(x) == Lower(rel); });
-        };
-        for (int n = 2; fs::exists(t.texturesDir / FromUtf8(id) / FromUtf8(texName), ec) && !owned(id + "/" + texName); n++)
-            texName = std::format("{} ({})", texBase, n);
-        std::string rel = id + "/" + texName;
-        fs::path to = t.texturesDir / FromUtf8(id) / FromUtf8(texName);
-        if (fs::exists(to, ec) && !Recycle(to, t.texturesDir, t.recycle))
-        {
-            res.message = std::format("{}: cannot replace {}", label, Utf8(to));
-            return res;
-        }
-        fs::create_directories(to, ec);
-        size_t count = 0;
-        for (auto& root : packRoots)
-        {
-            fs::path from = staging / FromUtf8(root);
-            for (auto& rel2 : ListFiles(from))
-            {
-                std::string ext = Ext(rel2), name = Lower(FileName(rel2));
-                if ((ext != ".png" && ext != ".dds") || name.rfind("tex1_", 0) != 0) continue;
-                fs::path dst = to / FromUtf8(rel2);
-                fs::create_directories(dst.parent_path(), ec);
-                fs::rename(from / FromUtf8(rel2), dst, ec);
-                if (ec) { ec.clear(); fs::copy_file(from / FromUtf8(rel2), dst, fs::copy_options::overwrite_existing, ec); }
-                count++;
-            }
-        }
-        res.textureFolders.push_back(rel);
-        LOG_INFO("mods: installed {} textures of {} to {}", count, label, Utf8(to));
-    }
-
-    if (res.modFolders.empty() && res.textureFolders.empty())
-    {
-        if (!res.notes.empty())
-            res.message = std::format("{} only has Dolphin settings or codes; there is nothing the PC version can use.", label);
-        else
-            res.message = std::format("{} has no game files or textures of this game that the PC version knows, so it "
-                                      "was not installed. It may need manual steps: see its page.",
-                                      label);
-        LOG_WARN("mods: {} not installed: {}", label, res.message);
-        return res;
-    }
-
-    // GameBanana installs are recorded for updates and removal
-    if (src.modId)
-    {
-        InstalledMod r;
-        r.modId = src.modId;
-        r.fileId = src.fileId;
-        r.name = src.name;
-        r.fileName = src.fileName;
-        r.version = src.version;
-        r.fileAdded = src.fileAdded;
-        r.date = Today();
-        r.mods = res.modFolders;
-        r.textures = res.textureFolders;
-        std::erase_if(recs, [&](const InstalledMod& x) { return x.modId == src.modId; });
-        recs.push_back(r);
-        WriteRecords(t.modsDir, recs);
-    }
-    res.ok = true;
-    std::string what;
-    if (!res.modFolders.empty())
-        what = res.modFolders.size() == 1 ? "as a mod" : std::format("as {} mods (variants; enable the one you want)", res.modFolders.size());
-    if (!res.textureFolders.empty()) what += std::string(what.empty() ? "as" : " and") + " a texture pack";
-    res.message = std::format("Installed {} {}.", label, what);
-    return res;
 }
 
-bool ModInstall_Remove(const InstallTargets& t, uint64_t modId, std::string& message)
+bool InstallInProgress::ApplyRefusalsAndNotes()
 {
-    std::vector<InstalledMod> recs = ModInstall_Records(t.modsDir);
-    auto it = std::find_if(recs.begin(), recs.end(), [&](const InstalledMod& r) { return r.modId == modId; });
-    if (it == recs.end()) { message = "not installed"; return false; }
-    // only folders below mods/ and textures/<game ID>/ (the record is a text file anyone can edit)
-    bool ok = true;
-    for (auto& m : it->mods) ok &= ValidRecordFolder(m, 1) && Recycle(t.modsDir / FromUtf8(m), t.modsDir, t.recycle);
-    for (auto& tx : it->textures)
-        ok &= ValidRecordFolder(tx, 2) && Recycle(t.texturesDir / FromUtf8(tx), t.texturesDir, t.recycle);
-    message = ok ? std::format("Removed {}{}.", it->name, kRemovedNote) : std::format("Could not remove all of {}.", it->name);
-    LOG_INFO("mods: {}", message);
-    recs.erase(it);
-    WriteRecords(t.modsDir, recs);
-    return ok;
+    if (!classification.firstUnusableFile.empty())
+    {
+        WriteLogLine(logLevelWarning, std::format("{} not installed: {} cannot be used", label,
+                                                  classification.firstUnusableFile));
+        return Fail(std::format("{} is not a mod this game can use: {} is not a game file or a patch for one "
+                                "(patches: {}, named after the file they change).",
+                                label, classification.firstUnusableFile, acceptedPatchFormats));
+    }
+    if (!classification.firstCodePart.empty())
+        result.notes.push_back(std::format("{} changes the game's code: it takes effect only after a rebuild with "
+                                           "tools/build_generated.py --mod.",
+                                           classification.firstCodePart));
+    if (classification.hasRiivolutionFile)
+        return Fail(std::format("{} is a Riivolution mod; those are not supported.", label));
+    if (!classification.firstCheatCodesFile.empty())
+        result.notes.push_back(std::format("Cheat codes in {} were not installed; to use them, add them to gecko\\{}.ini.",
+                                           classification.firstCheatCodesFile, targets.gameId));
+    if (!classification.firstDolphinSettingsFile.empty())
+        result.notes.push_back(std::format("{} holds Dolphin settings, which were left out.",
+                                           classification.firstDolphinSettingsFile));
+    return true;
 }
 
-bool ModInstall_RemoveFolder(const InstallTargets& t, const std::string& folder, std::string& message)
+std::string InstallInProgress::ChooseModFolderName(size_t rootIndex, const MirrorRoot& mirrorRoot,
+                                                   const std::vector<std::string>& usedNames) const
+{
+    std::string base;
+    if (previousInstall && rootIndex < previousInstall->mods.size() &&
+        IsAcceptedRecordFolder(previousInstall->mods[rootIndex], 1))
+        base = previousInstall->mods[rootIndex];
+    if (base.empty())
+    {
+        std::vector<std::string> rootComponents = SplitRelativePath(mirrorRoot.rootPath);
+        if (!rootComponents.empty() && EqualIgnoringCase(rootComponents.back(), "files")) rootComponents.pop_back();
+        if (!rootComponents.empty())
+        {
+            const std::string candidate = SafeName(rootComponents.back());
+            if (!IsGenericFolderName(candidate)) base = candidate;
+        }
+    }
+    if (base.empty()) base = SafeName(label);
+
+    auto isTaken = [&](const std::string& candidate) {
+        for (const std::string& usedName : usedNames)
+            if (EqualIgnoringCase(usedName, candidate)) return true;
+        std::error_code ignoredFailure;
+        if (!std::filesystem::exists(longModsDir / PathFromUtf8(candidate), ignoredFailure)) return false;
+        if (previousInstall)
+            for (const std::string& previousName : previousInstall->mods)
+                if (EqualIgnoringCase(previousName, candidate)) return false;
+        return true;
+    };
+    std::string chosen = base;
+    for (unsigned suffixNumber = 2; isTaken(chosen); ++suffixNumber) chosen = NumberedName(base, suffixNumber);
+    return chosen;
+}
+
+bool InstallInProgress::PlaceModFolder(size_t rootIndex, const MirrorRoot& mirrorRoot, size_t rootTotal,
+                                       std::vector<std::string>& usedNames)
+{
+    const std::string folderName = ChooseModFolderName(rootIndex, mirrorRoot, usedNames);
+    usedNames.push_back(folderName);
+    const Path target = longModsDir / PathFromUtf8(folderName);
+    std::error_code failureCode;
+    if (std::filesystem::exists(target, failureCode))
+    {
+        if (!DeleteOrRecycle(target, longModsDir, targets.recycle))
+            return Fail(std::format("{}: the earlier folder {} could not be replaced.", label, ShownPath(target)));
+        WriteLogLine(logLevelInfo, std::format("earlier mod folder {} replaced (old copy {})", ShownPath(target),
+                                               RecycleBinWording()));
+    }
+
+    std::vector<std::string> rootComponents = SplitRelativePath(mirrorRoot.rootPath);
+    if (!rootComponents.empty() && EqualIgnoringCase(rootComponents.back(), "files")) rootComponents.pop_back();
+    if (!rootComponents.empty())
+    {
+        const Path rootFolder = stagingFolder / PathFromUtf8(JoinComponents(rootComponents, 0, rootComponents.size()));
+        failureCode = MoveItem(rootFolder, target);
+        if (failureCode)
+            return Fail(std::format("Moving the mod into {} failed: {}", ShownPath(target), failureCode.message()));
+    }
+    else
+    {
+        std::filesystem::create_directories(target, failureCode);
+        std::vector<Path> stagedItems;
+        for (std::filesystem::directory_iterator walker(stagingFolder, failureCode), finish;
+             !failureCode && walker != finish; walker.increment(failureCode))
+            stagedItems.push_back(walker->path());
+        for (const Path& stagedItem : stagedItems)
+        {
+            const Path destination = target / stagedItem.filename();
+            failureCode = MoveItem(stagedItem, destination);
+            if (failureCode)
+                return Fail(std::format("Moving the mod into {} failed: {}", ShownPath(destination), failureCode.message()));
+        }
+    }
+
+    if (!std::filesystem::exists(target / "mod.ini", failureCode) &&
+        !std::filesystem::exists(target / "files" / "mod.ini", failureCode))
+        WriteGeneratedModIni(target / "mod.ini", rootTotal > 1 ? folderName : label, source);
+    result.modFolders.push_back(folderName);
+    WriteLogLine(logLevelInfo, std::format("{}: mod folder with {} game files placed at {}", label, mirrorRoot.fileCount,
+                                           ShownPath(target)));
+    return true;
+}
+
+bool InstallInProgress::PlaceTexturePacks()
+{
+    if (classification.texturePackIdFolders.empty()) return true;
+    std::map<std::string, std::vector<std::string>> groups;   // ID folder -> its pack folders
+    for (const auto& [packFolder, idFolder] : classification.texturePackIdFolders)
+        groups[idFolder.empty() ? targets.gameId : idFolder].push_back(packFolder);
+
+    std::string base = SafeName(label);
+    if (previousInstall && !previousInstall->textures.empty() && IsAcceptedRecordFolder(previousInstall->textures.front(), 2))
+        base = LastComponent(previousInstall->textures.front());
+
+    for (const auto& [groupIdFolder, packFolders] : groups)
+    {
+        auto isTaken = [&](const std::string& candidate) {
+            std::error_code ignoredFailure;
+            if (!std::filesystem::exists(longTexturesDir / PathFromUtf8(groupIdFolder) / PathFromUtf8(candidate),
+                                         ignoredFailure))
+                return false;
+            if (previousInstall)
+                for (const std::string& previousName : previousInstall->textures)
+                    if (EqualIgnoringCase(previousName, groupIdFolder + "/" + candidate)) return false;
+            return true;
+        };
+        std::string packName = base;
+        for (unsigned suffixNumber = 2; isTaken(packName); ++suffixNumber) packName = NumberedName(base, suffixNumber);
+
+        const Path target = longTexturesDir / PathFromUtf8(groupIdFolder) / PathFromUtf8(packName);
+        std::error_code failureCode;
+        if (std::filesystem::exists(target, failureCode) && !DeleteOrRecycle(target, longTexturesDir, targets.recycle))
+            return Fail(std::format("{}: the earlier folder {} could not be replaced.", label, ShownPath(target)));
+        std::filesystem::create_directories(target, failureCode);
+
+        size_t movedCount = 0;
+        for (const std::string& packFolder : packFolders)
+        {
+            const Path packRoot = packFolder.empty() ? stagingFolder : stagingFolder / PathFromUtf8(packFolder);
+            std::vector<Path> textureFiles;
+            for (std::filesystem::recursive_directory_iterator walker(packRoot, failureCode), finish;
+                 !failureCode && walker != finish; walker.increment(failureCode))
+            {
+                std::error_code kindFailure;
+                if (!walker->is_regular_file(kindFailure)) continue;
+                const std::string fileName = Utf8FromPath(walker->path().filename());
+                const std::string extension = ExtensionOf(fileName);
+                if ((extension == ".png" || extension == ".dds") && LowerCaseAscii(fileName).rfind("tex1_", 0) == 0)
+                    textureFiles.push_back(walker->path());
+            }
+            failureCode.clear();
+            for (const Path& textureFile : textureFiles)
+            {
+                const Path destination = target / textureFile.lexically_relative(packRoot);
+                std::error_code ignoredFailure;
+                std::filesystem::create_directories(destination.parent_path(), ignoredFailure);
+                MoveItem(textureFile, destination);
+                ++movedCount;
+            }
+        }
+        result.textureFolders.push_back(groupIdFolder + "/" + packName);
+        WriteLogLine(logLevelInfo, std::format("{} texture files of {} placed at {}", movedCount, label, ShownPath(target)));
+    }
+    return true;
+}
+
+void InstallInProgress::SaveInstallRecord()
+{
+    if (source.modId == 0) return;
+    std::vector<InstalledMod> records = existingRecords;
+    std::erase_if(records, [&](const InstalledMod& record) { return record.modId == source.modId; });
+    InstalledMod record;
+    record.modId = source.modId;
+    record.fileId = source.fileId;
+    record.name = source.name;
+    record.fileName = source.fileName;
+    record.version = source.version;
+    record.fileAdded = source.fileAdded;
+    record.date = TodayAsDate();
+    record.mods = result.modFolders;
+    record.textures = result.textureFolders;
+    records.push_back(std::move(record));
+    WriteRecords(longModsDir, records);
+}
+
+InstallResult InstallInProgress::Run()
+{
+    longModsDir = Mods_LongPath(targets.modsDir);
+    longTexturesDir = Mods_LongPath(targets.texturesDir);
+    const auto milliseconds =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    stagingFolder = longModsDir / stagingFolderName / std::format("{}_{}", source.modId, milliseconds);
+    const StagingFolderGuard stagingGuard(stagingFolder);
+
+    std::error_code failureCode;
+    std::filesystem::create_directories(stagingFolder, failureCode);
+    if (failureCode)
+    {
+        FailUnpack(std::format("{}: {} could not be written.", label, ShownPath(stagingFolder)));
+        return result;
+    }
+    if (!UnpackArchive()) return result;
+    unpackedFiles = ListUnpackedFiles(stagingFolder);
+    WriteLogLine(logLevelInfo, std::format("{}: {} files unpacked", label, unpackedFiles.size()));
+
+    if (!ConvertWholeImagePatches()) return result;
+    ClassifyContent();
+    if (!ApplyRefusalsAndNotes()) return result;
+
+    existingRecords = ReadRecords(longModsDir);
+    if (source.modId != 0)
+        for (const InstalledMod& record : existingRecords)
+            if (record.modId == source.modId) previousInstall = record;
+
+    const std::vector<MirrorRoot> mirrorRoots = OrderMirrorRoots(classification.mirrorRootCounts);
+    std::vector<std::string> usedNames;
+    for (size_t rootIndex = 0; rootIndex < mirrorRoots.size(); ++rootIndex)
+        if (!PlaceModFolder(rootIndex, mirrorRoots[rootIndex], mirrorRoots.size(), usedNames)) return result;
+    if (!PlaceTexturePacks()) return result;
+
+    if (result.modFolders.empty() && result.textureFolders.empty())
+    {
+        WriteLogLine(logLevelWarning, std::format("{} not installed: nothing usable found", label));
+        Fail(result.notes.empty()
+                 ? std::format("{} holds nothing this game can use; nothing was installed.", label)
+                 : std::format("{} holds only settings or codes; nothing was installed (see the notes).", label));
+        return result;
+    }
+
+    SaveInstallRecord();
+    std::vector<std::string> placedParts;
+    if (result.modFolders.size() == 1)
+        placedParts.push_back("one mod folder");
+    else if (result.modFolders.size() > 1)
+        placedParts.push_back(std::format("{} mod folders to choose from in the Mods tab", result.modFolders.size()));
+    if (!result.textureFolders.empty()) placedParts.push_back("a texture pack");
+    std::string summary;
+    for (size_t partIndex = 0; partIndex < placedParts.size(); ++partIndex)
+        summary += (partIndex == 0 ? "" : " and ") + placedParts[partIndex];
+    result.ok = true;
+    result.message = std::format("{} is installed: {}.", label, summary);
+    return result;
+}
+
+// ---- removal ---------------------------------------------------------------------------------
+
+bool RemoveRecordFolders(const InstallTargets& targets, const InstalledMod& record)
+{
+    const Path longModsDir = Mods_LongPath(targets.modsDir), longTexturesDir = Mods_LongPath(targets.texturesDir);
+    bool allSucceeded = true;
+    for (const std::string& folder : record.mods)
+    {
+        if (!IsAcceptedRecordFolder(folder, 1) || !DeleteOrRecycle(longModsDir / PathFromUtf8(folder), longModsDir, targets.recycle))
+            allSucceeded = false;
+    }
+    for (const std::string& folder : record.textures)
+    {
+        if (!IsAcceptedRecordFolder(folder, 2) ||
+            !DeleteOrRecycle(longTexturesDir / PathFromUtf8(folder), longTexturesDir, targets.recycle))
+            allSucceeded = false;
+    }
+    return allSucceeded;
+}
+
+// ---- disc file table -------------------------------------------------------------------------
+
+uint32_t ReadBigEndianWord(const std::string& bytes, size_t offset)
+{
+    uint32_t word = 0;
+    for (size_t position = offset; position < offset + 4; ++position)
+        word = (word << 8) | static_cast<unsigned char>(bytes[position]);
+    return word;
+}
+
+struct OpenDirectory
+{
+    uint64_t endIndex = 0;
+    std::string name;
+};
+} // namespace
+
+std::vector<std::string> ModInstall_DiscFiles(const std::filesystem::path& dataDir)
+{
+    std::vector<std::string> discFiles;
+    const std::string bytes = ReadFileText(dataDir / "sys" / "fst.bin");
+    if (bytes.size() < fstEntrySize) return discFiles;
+    const uint64_t entryTotal = ReadBigEndianWord(bytes, 8);
+    const uint64_t tableOffset = entryTotal * fstEntrySize;
+    if (tableOffset > bytes.size()) return discFiles;
+    const uint64_t tableSize = bytes.size() - tableOffset;
+
+    std::vector<OpenDirectory> directoryStack;
+    for (uint64_t entryIndex = 1; entryIndex < entryTotal; ++entryIndex)
+    {
+        while (!directoryStack.empty() && directoryStack.back().endIndex <= entryIndex) directoryStack.pop_back();
+        const size_t entryOffset = static_cast<size_t>(entryIndex * fstEntrySize);
+        const bool isDirectory = bytes[entryOffset] != 0;
+        const uint64_t nameOffset = ReadBigEndianWord(bytes, entryOffset) & 0x00FFFFFFu;
+        if (nameOffset >= tableSize) break;
+        const size_t nameStart = static_cast<size_t>(tableOffset + nameOffset);
+        const size_t nameEnd = (std::min)(bytes.find('\0', nameStart), bytes.size());
+        const std::string name = bytes.substr(nameStart, nameEnd - nameStart);
+        if (isDirectory)
+        {
+            directoryStack.push_back({ ReadBigEndianWord(bytes, entryOffset + 8), name });
+            continue;
+        }
+        std::string discPath;
+        for (const OpenDirectory& directory : directoryStack) discPath += directory.name + "/";
+        discFiles.push_back(discPath + name);
+    }
+    return discFiles;
+}
+
+std::filesystem::path ModInstall_TexturesDir(const std::string& configuredDir)
+{
+    if (!configuredDir.empty()) return PathFromUtf8(configuredDir).make_preferred();
+    if (GameFolder_PerGame() && Game_Current()) return GameFolder_Current() / "textures";
+    const Path userDir = Platform_UserDir();
+    for (const Path& candidateFolder : { userDir / "textures", userDir / "game" / "textures", userDir / ".." / "game" / "textures" })
+    {
+        std::error_code failureCode;
+        if (std::filesystem::is_directory(candidateFolder, failureCode))
+        {
+            const Path canonicalFolder = std::filesystem::weakly_canonical(candidateFolder, failureCode);
+            return failureCode ? candidateFolder : canonicalFolder;
+        }
+    }
+    return userDir / "textures";
+}
+
+std::vector<InstalledMod> ModInstall_Records(const std::filesystem::path& modsDir)
+{
+    return ReadRecords(Mods_LongPath(modsDir));
+}
+
+bool ModInstall_Remove(const InstallTargets& targets, uint64_t modId, std::string& message)
+{
+    const Path longModsDir = Mods_LongPath(targets.modsDir);
+    std::vector<InstalledMod> records = ReadRecords(longModsDir);
+    const auto found =
+        std::find_if(records.begin(), records.end(), [&](const InstalledMod& record) { return record.modId == modId; });
+    if (found == records.end())
+    {
+        message = "This mod is not in the install list.";
+        return false;
+    }
+    const bool succeeded = RemoveRecordFolders(targets, *found);
+    message = succeeded ? std::format("{} removed (its folders were {}).", found->name, RecycleBinWording())
+                        : std::format("{} was only partly removed: some of its folders are still there.", found->name);
+    WriteLogLine(logLevelInfo, message);
+    records.erase(found);
+    WriteRecords(longModsDir, records);
+    return succeeded;
+}
+
+bool ModInstall_RemoveFolder(const InstallTargets& targets, const std::string& folder, std::string& message)
 {
     if (folder.empty() || folder == "." || folder == ".." || folder.find_first_of("/\\:") != std::string::npos)
     {
-        message = "not a mod folder: " + folder;
+        message = std::format("\"{}\" is not a mod folder name; nothing was removed.", folder);
         return false;
     }
-    // a GameBanana install: remove all of it
-    for (auto& r : ModInstall_Records(t.modsDir))
-        for (auto& m : r.mods)
-            if (Lower(m) == Lower(folder) && r.mods.size() == 1) return ModInstall_Remove(t, r.modId, message);
-    bool ok = Recycle(t.modsDir / FromUtf8(folder), t.modsDir, t.recycle);
-    message = ok ? std::format("Removed {}{}.", folder, kRemovedNote) : std::format("Could not remove {}.", folder);
-    LOG_INFO("mods: {}", message);
-    if (ok)
+    const Path longModsDir = Mods_LongPath(targets.modsDir);
+    std::vector<InstalledMod> records = ReadRecords(longModsDir);
+    for (const InstalledMod& record : records)
+        if (record.mods.size() == 1 && EqualIgnoringCase(record.mods.front(), folder))
+            return ModInstall_Remove(targets, record.modId, message);
+
+    const bool succeeded = DeleteOrRecycle(longModsDir / PathFromUtf8(folder), longModsDir, targets.recycle);
+    message = succeeded ? std::format("{} removed ({}).", folder, RecycleBinWording())
+                        : std::format("{} could not be removed.", folder);
+    WriteLogLine(logLevelInfo, message);
+    if (succeeded)
     {
-        std::vector<InstalledMod> recs = ModInstall_Records(t.modsDir);
-        for (auto& r : recs) std::erase_if(r.mods, [&](const std::string& m) { return Lower(m) == Lower(folder); });
-        std::erase_if(recs, [](const InstalledMod& r) { return r.mods.empty() && r.textures.empty(); });
-        WriteRecords(t.modsDir, recs);
+        bool recordsChanged = false;
+        for (InstalledMod& record : records)
+            recordsChanged |= std::erase_if(record.mods, [&](const std::string& modFolder) {
+                return EqualIgnoringCase(modFolder, folder);
+            }) != 0;
+        recordsChanged |= std::erase_if(records, [](const InstalledMod& record) {
+            return record.mods.empty() && record.textures.empty();
+        }) != 0;
+        if (recordsChanged) WriteRecords(longModsDir, records);
     }
-    return ok;
+    return succeeded;
+}
+
+InstallResult ModInstall_Archive(const std::filesystem::path& archive, const InstallSource& source,
+                                 const InstallTargets& targets, std::atomic<bool>* cancel)
+{
+    InstallInProgress install(archive, source, targets, cancel);
+    return install.Run();
 }
