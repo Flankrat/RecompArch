@@ -3,7 +3,8 @@
 #   powershell -ExecutionPolicy Bypass -File tools/smoke_test.ps1 [-Fps60] [-Exe path] [-Data dir] [-Nand dir]
 # Without -Exe it plays the one-game build out/RecompArch.exe with the game installed in game/.
 # For a multi-game hub build, -Exe names the hub's RecompArch.exe, -Data the game's data folder
-# (passed on as --data) and -Nand a save folder (passed on as --nand). Every run is muted.
+# (passed on as --data) and -Nand a save folder (passed on as --nand; without it each run makes a
+# new empty one under smoke\). Every run is muted.
 #
 # The run: the TAS script tools/tas/bk_smoke.tas (docs/tas.md) plays the game from the logos
 # through the title, the name dialog, the ADVENTURE menu and the opening film into the first
@@ -39,7 +40,7 @@ param(
     [switch]$Fps60,
     [string]$Exe = "",    # the program to start (default: out\RecompArch.exe)
     [string]$Data = "",   # a hub build: the game's data folder (--data)
-    [string]$Nand = ""    # a hub build: the save folder to use (--nand)
+    [string]$Nand = ""    # the save folder to use (--nand; default: a new empty one under smoke\)
 )
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) { $Exe = Join-Path $root "out\RecompArch.exe" }
@@ -53,6 +54,14 @@ if (-not (Test-Path $script)) { throw "TAS script not found: $script" }
 if ($Data -and -not (Test-Path $Data)) { throw "data folder not found: $Data" }
 if ($Nand -and -not (Test-Path $Nand)) { throw "save folder not found: $Nand" }
 New-Item -ItemType Directory -Force $tasOut | Out-Null
+# The script needs a save with no Black Knight save in it. Without -Nand the program would use its
+# own save folder, which on a PC that has played the game already holds one, so each run gets a new
+# empty folder under smoke\ (named by the start time; old ones are left for the user to clear).
+if (-not $Nand) {
+    $Nand = Join-Path $tasOut ("save-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+    New-Item -ItemType Directory -Force $Nand | Out-Null
+    Write-Host "save folder for this run: $Nand"
+}
 
 $gameArgs = "--nobox --skip-launcher --mute"
 if ($Data) { $gameArgs += " --data `"$([IO.Path]::GetFullPath($Data))`"" }

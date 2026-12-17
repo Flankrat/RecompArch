@@ -96,11 +96,11 @@ with libc++ 17 or newer.
 
 `CMakeLists.txt` fixes a download URL and a SHA-256 hash for everything the first configure
 fetches: the Vulkan and SPIR-V headers from Khronos, nod, vkd3d 2.1, dxvk-native 3.1.1 and
-SDL3 3.4.18. The first build then adds the mod browser's libarchive, zlib and xz from
-`cmake/mod_deps.cmake`, the same way it does on Windows. SDL3 and vkd3d-shader get built from
-source: vkd3d needs bison, flex, libvulkan and the JSON module for Perl, and SDL3 needs the
-headers for audio, X11 and Wayland from the package list. The program links the C++ runtime
-statically.
+SDL3 3.4.18. The mod browser reads archives through libarchive; `cmake/mod_deps.cmake` pulls
+it in on the first build, together with the xz and zlib it depends on (the Windows build
+does the same). SDL3 and vkd3d-shader get built from source: vkd3d needs bison, flex,
+libvulkan and the JSON module for Perl, and SDL3 needs the headers for audio, X11 and Wayland
+from the package list. The program links the C++ runtime statically.
 
 Follow the [Building](../README.md#building) section of the README, using the
 `linux-clang` preset:
