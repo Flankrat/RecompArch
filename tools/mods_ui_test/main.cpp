@@ -1136,6 +1136,16 @@ int main()
     HoverItem("Rescan");
     Check("[H24] T-HELP-2: with the cursor showing on a control its help is given; hovering another gives that one's",
           cursorOnOpen && openHelp && s_frame.help.rfind("Reads the mods folder again", 0) == 0);
+    // Moving the mouse (no click) ends ImGui's hover-by-navigation but leaves the cursor showing, so the
+    // focused control's help must come from the focus test itself.
+    PressKey(ImGuiKey_RightArrow);
+    PressKey(ImGuiKey_LeftArrow);
+    const bool cursorBackOnOpen = FocusedLabel() == "Open folder" && ImGui::GetIO().NavVisible;
+    HoverPoint(emptySpot);
+    Check("[H25] T-HELP-2: with the cursor still showing after the mouse moved away (no click), the focused "
+          "control keeps giving its help",
+          cursorBackOnOpen && ImGui::GetIO().NavVisible && FocusedLabel() == "Open folder" && s_frame.hasHelp &&
+              s_frame.help.rfind("Shows the mods folder", 0) == 0);
     MoveMouseAway();
 
     // ---- I: the catalog and details workers (B1e-38, B1e-39, L1, L2)
