@@ -98,7 +98,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="widescreen">Widescreen</string>
     <string name="widescreen_about">16:9 in games that support it</string>
     <string name="anisotropy">Anisotropic filtering</string>
-    <string name="anisotropy_game">As the game sets it</string>
+    <string name="anisotropy_game">Set by the game (off by default)</string>
     <string name="vsync">V-Sync</string>
     <string name="vsync_about">No tearing; may add a frame of delay</string>
     <string name="show_fps">Show the frame rate</string>
