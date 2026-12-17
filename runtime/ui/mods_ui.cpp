@@ -79,11 +79,6 @@ constexpr const char* kSortChoiceNames[] = { "Recently changed", "Newest", "Most
 // ---------------------------------------------------------------------------------------------
 // Text and value helpers
 
-std::filesystem::path PathFromUtf8Text(const std::string& utf8Text)
-{
-    return std::filesystem::path(std::u8string(utf8Text.begin(), utf8Text.end()));
-}
-
 std::string Utf8TextFromPath(const std::filesystem::path& path)
 {
     const std::u8string utf8Form = path.u8string();
@@ -493,7 +488,8 @@ InstallTargets BuildInstallTargets(const std::shared_ptr<InstallJob>& job)
     targets.gameId = release.gameIdentifier;
     if (!release.dataFolder.empty())
     {
-        const std::filesystem::path dataFolder = PathFromUtf8Text(release.dataFolder);
+        // Taken as the narrow string it is, the same way the launcher reads it; no UTF-8 step.
+        const std::filesystem::path dataFolder(release.dataFolder);
         const std::filesystem::path discImage = ImagePatch_SourceImage(dataFolder);
         const std::filesystem::path workFolder = modsFolder / ".image_patch";
         targets.discFiles = ModInstall_DiscFiles(dataFolder);
@@ -666,6 +662,15 @@ std::string OutcomeTextFrom(const InstallResult& result)
     return combined;
 }
 
+// Puts a new message in the status area. The needs-disc-image flag is deliberately not touched
+// here: only a job starting or a finished job being collected decides it.
+void ReplaceOutcomeMessage(std::string newMessage, bool succeeded)
+{
+    LastOutcome& lastOutcome = TabState().lastOutcome;
+    lastOutcome.message = std::move(newMessage);
+    lastOutcome.succeeded = succeeded;
+}
+
 // Takes the result of a finished job; true when it installed something.
 bool CollectFinishedJob()
 {
@@ -679,8 +684,7 @@ bool CollectFinishedJob()
     }
     tabState.runningJob.reset();
 
-    tabState.lastOutcome.message = OutcomeTextFrom(result);
-    tabState.lastOutcome.succeeded = result.ok;
+    ReplaceOutcomeMessage(OutcomeTextFrom(result), result.ok);
     tabState.lastOutcome.needsDiscImage = result.needsImage;
     if (!result.ok) return false;
 
@@ -729,9 +733,7 @@ void CarryOutRemoval()
     const bool removed = request.isWholeRecord
                              ? ModInstall_Remove(targets, request.recordModId, removalMessage)
                              : ModInstall_RemoveFolder(targets, request.folderName, removalMessage);
-    tabState.lastOutcome.message = removalMessage;
-    tabState.lastOutcome.succeeded = removed;
-    tabState.lastOutcome.needsDiscImage = false;
+    ReplaceOutcomeMessage(removalMessage, removed);
     ScanModsFolder();
     StoreScannedSettings();
     tabState.setupChangedThisFrame = true;
@@ -752,15 +754,15 @@ void PickDiscImage()
     std::filesystem::path chosenImage;
     if (!Dialog_PickDiscImage(chosenImage)) return;
     ModsTabState& tabState = TabState();
-    const std::string refusalReason = ImagePatch_SetSourceImage(PathFromUtf8Text(tabState.release.dataFolder),
-                                                                chosenImage, tabState.release.gameIdentifier);
+    const std::filesystem::path dataFolder(tabState.release.dataFolder);
+    const std::string refusalReason =
+        ImagePatch_SetSourceImage(dataFolder, chosenImage, tabState.release.gameIdentifier);
     if (refusalReason.empty())
     {
         ReinstallAfterDiscImage();
         return;
     }
-    tabState.lastOutcome.message = refusalReason;
-    tabState.lastOutcome.succeeded = false;
+    ReplaceOutcomeMessage(refusalReason, false);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1158,15 +1160,11 @@ void DrawCodeBuildGroup()
         std::string startError;
         if (!currentGame)
         {
-            tabState.lastOutcome.message = "The build could not start: no game is selected.";
-            tabState.lastOutcome.succeeded = false;
-            tabState.lastOutcome.needsDiscImage = false;
+            ReplaceOutcomeMessage("The build could not start: no game is selected.", false);
         }
         else if (!GameBuild_Start(*currentGame, startError, onSet.folderPaths))
         {
-            tabState.lastOutcome.message = "The build could not start: " + startError;
-            tabState.lastOutcome.succeeded = false;
-            tabState.lastOutcome.needsDiscImage = false;
+            ReplaceOutcomeMessage("The build could not start: " + startError, false);
         }
     }
     ImGui::EndDisabled();
