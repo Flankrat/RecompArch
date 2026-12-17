@@ -5,6 +5,8 @@ rem   build.cmd <TREE> <OUT>
 rem TREE: the RecompArch tree (runtime\gx\shadergen.h/.cpp, ubershader.h/.cpp); OUT: output folder.
 rem VKD3D_INCLUDE (optional): folder with the public vkd3d_shader.h and vkd3d_types.h; default
 rem <tests>\..\reference\vkd3d\include. Runs vcvars64 when no Visual Studio environment is set.
+rem Note: cmd keeps trailing spaces in "set": write "set VKD3D_INCLUDE=<dir>&& build.cmd ..." (no space
+rem before &&) or set it on its own line; a trailing space makes vkd3d_shader.h "not found".
 setlocal
 if "%~2"=="" (
   echo usage: build.cmd ^<TREE^> ^<OUT^>
