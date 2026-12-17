@@ -469,7 +469,11 @@ double TasConvertLoose(const std::string& w)
     char* end = nullptr;
     const double v = std::strtod(w.c_str(), &end);
     if (end == w.c_str()) throw TasNumberFault{ "'" + w + "' is not a number" };
-    if (errno == ERANGE && std::isinf(v)) throw TasNumberFault{ "'" + w + "' is out of range for a double" };
+    if (errno == ERANGE)
+    {
+        const char* side = std::isinf(v) ? "too large" : "too small";
+        throw TasNumberFault{ "'" + w + "' is " + side + " to be held in a double" };
+    }
     return v;
 }
 
@@ -479,7 +483,11 @@ float TasConvertAxisValue(const std::string& text)
     char* end = nullptr;
     const float v = std::strtof(text.c_str(), &end);
     if (end == text.c_str()) throw TasNumberFault{ "input value '" + text + "' is not a number" };
-    if (errno == ERANGE && std::isinf(v)) throw TasNumberFault{ "input value '" + text + "' is out of range for a float" };
+    if (errno == ERANGE)
+    {
+        const char* side = std::isinf(v) ? "too large" : "too small";
+        throw TasNumberFault{ "input value '" + text + "' is " + side + " to be held in a float" };
+    }
     return v;
 }
 
@@ -1082,16 +1090,18 @@ bool TasVisit(TasRunState& run, double now, TasFeedPart (&active)[2])
     return false;
 }
 
+// The end check runs once more after the last allowed step, so a script whose final step is the
+// poll's last one still ends in this poll instead of the next.
 void TasAdvance(TasRunState& run, double now, TasFeedPart (&active)[2])
 {
-    for (int steps = 0; steps < kTasStepsPerPoll; ++steps)
+    for (int steps = 0;; ++steps)
     {
         if (run.cursor >= run.actions.size())
         {
-            TasPostMarker(run, "script finished");
+            TasPostMarker(run, "end of script reached");
             TasEndRun(run, 0);
         }
-        if (TasVisit(run, now, active)) return;
+        if (steps == kTasStepsPerPoll || TasVisit(run, now, active)) return;
     }
 }
 
