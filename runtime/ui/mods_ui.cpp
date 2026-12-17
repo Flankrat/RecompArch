@@ -1367,7 +1367,10 @@ std::string DrawBrowserFilters(const GameBananaCatalog& catalog, bool& reloadWan
     OfferHelpForLastItem("Sets the order of the list.");
 
     ImGui::SameLine();
+    // Starts the same catalog load as "Look for updates", so it waits for a running job the same way.
+    ImGui::BeginDisabled(TabState().runningJob != nullptr);
     if (ImGui::Button("Reload")) reloadWanted = true;
+    ImGui::EndDisabled();
     OfferHelpForLastItem("Fetches the mod list from GameBanana again.");
     return browser.categoryChoice == 0 ? std::string() : categories[browser.categoryChoice - 1];
 }
@@ -1641,7 +1644,10 @@ void DrawBrowserView()
         if (catalog->catalogState == CatalogState::Failed)
         {
             ImGui::TextColored(kFailureColour, "The GameBanana list could not be loaded: %s", catalog->lastError.c_str());
+            // Like "Reload" and "Look for updates": no new catalog load while a job runs.
+            ImGui::BeginDisabled(tabState.runningJob != nullptr);
             if (ImGui::Button("Try again")) loadWanted = true;
+            ImGui::EndDisabled();
             OfferHelpForLastItem("Asks GameBanana for the mod list once more.");
         }
         else if (catalog->catalogMods.empty() && catalog->catalogState == CatalogState::Loading)
