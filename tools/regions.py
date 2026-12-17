@@ -1,18 +1,20 @@
-"""The releases of the selected game, and where each release's build inputs live.
+"""Lists the selected game's releases and tells where the build inputs of each one are found.
 
-The game is the one RECOMP_GAME selects (tools/game_config.py); its releases come from its
-recipe.json, the first being the reference release. For each release (Region):
+RECOMP_GAME picks the game (tools/game_config.py), and recipe.json supplies its releases, with
+the reference release coming first. Per release (Region):
 
-* the extracted disc: game/<ID>/ in an install folder (the hub's game folder first, then
-  the checkout's own game/), or game/extracted/DATA when its sys/boot.bin carries the ID;
-* from the disc: sys/main.dol, plus the symbol table and the HOME menu module the recipe
+* where the disc is extracted: game/<ID>/ inside an install folder (first the hub's game
+  folder, after it game/ in the checkout), or game/extracted/DATA if the ID is in its
+  sys/boot.bin;
+* read from the disc: sys/main.dol, and the symbol table and HOME menu module that the recipe
   names;
-* the code modules it links at run time: the recipe's "module" / "modules" entries;
-* memory dumps: out/<ID>/, or out/module_dump/<ID>/ (or the hub's module_dump/<ID>/);
-* the staged main.dol with the enabled patches: out/<ID>/staging/main.dol;
-* everything else made per release: out/<ID>/.
+* modules of code linked while the game runs: the "module" / "modules" entries of the recipe;
+* dumps of memory: out/<ID>/, or out/module_dump/<ID>/ (or module_dump/<ID>/ in the hub);
+* staged main.dol carrying the patches that are turned on: out/<ID>/staging/main.dol;
+* anything else produced for one release: out/<ID>/.
 
-The disc's other programs (Executable) are releases of their own, listed after theirs.
+Each other program on the disc (Executable) counts as a release itself and is listed after
+the release it belongs to.
 """
 import json
 import os
@@ -60,7 +62,7 @@ class Region:
         self.title_id = 0x00010000_00000000 | int.from_bytes(game_id[:4].encode('ascii'), 'big')
 
     def data_dir(self):
-        """The extracted disc of this release, or None when it isn't installed."""
+        """Where this release's disc is extracted; None if the release is not installed."""
         # an install folder named after the game ID
         for root in install_roots():
             path = os.path.join(root, self.game_id)

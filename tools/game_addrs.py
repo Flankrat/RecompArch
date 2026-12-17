@@ -1,15 +1,15 @@
-"""Writes the selected game's game_addrs.inc: every address of its game_addrs.txt, one
-column per release.
+"""Builds game_addrs.inc for the selected game, with a column of addresses for each release.
 
   RECOMP_GAME=<game> python tools/game_addrs.py
 
-game_addrs.txt holds the reference release's addresses (the first release in recipe.json).
-The other releases' addresses are worked out with tools/region_map.py from their
-out/<ID>/functions.json: a function must have a counterpart with the same code, and a code
-address must land on the same instruction, or the script stops with the list of problems.
-A release whose disc or analysis isn't here keeps its column from the existing .inc.
-Routines tools/code_patterns.py finds by their code are added after the listed names.
-Other modules use read_list, load_inc, map_region and release_addrs.
+Every name in game_addrs.txt gets a row. That file gives the addresses of the reference
+release, the first one listed in recipe.json; tools/region_map.py derives everyone else's from
+each release's out/<ID>/functions.json. The script halts and lists the problems unless every
+function pairs with one whose code is identical and every code address maps onto the same
+instruction. When a release's disc or analysis is absent, its column is carried over from the
+current .inc. After the listed names come the routines that tools/code_patterns.py locates by
+their code. release_addrs, map_region, load_inc and read_list are the entry points other
+modules call.
 """
 import json
 import os
@@ -198,7 +198,7 @@ def map_region(m, rows):
     out, errors = {}, []
     for name, kind, addr, _ in rows:
         if kind == 'func':
-            # the paired function, which must have the same code
+            # its counterpart in this release: identical code is required
             b = m.map_func(addr)
             out[name] = b
             if b is None:
@@ -206,7 +206,7 @@ def map_region(m, rows):
             elif addr not in m.exact:
                 errors.append(f'{name}: function {addr:08X} pairs with {b:08X}, but the code is not the same')
         elif kind == 'code':
-            # the corresponding instruction, which must be the same instruction
+            # where this address lands in the release: it has to be an identical instruction
             b = m.map_code(addr)
             out[name] = b
             if b is None or not same_insn(m, addr, b):

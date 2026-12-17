@@ -1,7 +1,8 @@
 """Tests for tools/region_map.py on made-up release pairs (no game data): the data-section shifts
 learned from lis + low-half pairs in functions with the same code (the tenfold "unmoved" rule,
 the 1-in-50 tolerance, unsigned ori/oris, register tracking, same-size sections, small data
-inside the bss range), the low-memory rule of map() and branch masking.
+inside the bss range), the low-memory rule of map() and branch masking, the lined-up runs and pairing of rewritten
+functions, and the summary printout.
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
@@ -11,6 +12,7 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('RECOMP_GAME', 'brawl')   # regions (imported by region_map) needs a game
@@ -383,6 +385,91 @@ class BranchTest(unittest.TestCase):
         m = build([(body + [0x48001002], body + [0x48001000])], A_DATA, B_DATA)
         self.assertEqual(m.exact, {})
         self.assertIsNone(m.map_func(TEXT))
+
+
+def distinct(n, first=0x7C000000):
+    """n different instruction words (opcode 31: the masking leaves them alone)."""
+    return [first + 0x100 * k for k in range(n)]
+
+
+class RewrittenCodeTest(unittest.TestCase):
+    """Functions whose code differs between the releases: the stretches lined up inside them
+    (runs of MIN_RUN or more equal instructions) and which functions are paired by them."""
+
+    def test_run_of_exactly_min_run_is_kept_and_one_shorter_is_not(self):
+        n = region_map.MIN_RUN
+        self.assertEqual(n, 8)
+        same = distinct(n)
+        # n equal words, then a word that differs: one run of n
+        m = build([(same + [0x7C000001], same + [0x7C000002])], A_DATA, B_DATA)
+        self.assertEqual(m.runs, [(TEXT, TEXT + 4 * n, TEXT)])
+        # n - 1 equal words: too short to trust
+        short = distinct(n - 1)
+        m = build([(short + [0x7C000001, 0x7C000003], short + [0x7C000002, 0x7C000004])], A_DATA, B_DATA)
+        self.assertEqual(m.runs, [])
+
+    def test_run_ends_after_its_last_equal_word_and_follows_both_offsets(self):
+        # a: 3 words only it has, 10 equal ones, 2 more; b: 1 word, the same 10, 4 more
+        same = distinct(10, 0x7C100000)
+        wa = [0x7C000001, 0x7C000002, 0x7C000003] + same + [0x7C000004, 0x7C000005]
+        wb = [0x7C000006] + same + [0x7C000007, 0x7C000008, 0x7C000009, 0x7C00000A]
+        self.assertEqual(len(wa), len(wb))
+        m = build([(wa, wb)], A_DATA, B_DATA)
+        self.assertEqual(m.runs, [(TEXT + 12, TEXT + 52, TEXT + 4)])
+        self.assertIsNone(m.map_code(TEXT + 8))        # before the run
+        self.assertEqual(m.map_code(TEXT + 12), TEXT + 4)
+        self.assertEqual(m.map_code(TEXT + 48), TEXT + 40)   # its last instruction
+        self.assertIsNone(m.map_code(TEXT + 52))       # just after it
+        self.assertEqual(m.exact, {})
+
+    def test_changed_function_is_paired_when_its_start_lands_on_a_start_of_the_block(self):
+        wa1, wb1 = distinct(9, 0x7C200000) + [0x7C000001], distinct(9, 0x7C200000) + [0x7C000002]
+        wa2, wb2 = distinct(9, 0x7C300000) + [0x7C000003], distinct(9, 0x7C300000) + [0x7C000004]
+        m = build([(wa1, wb1), (wa2, wb2)], A_DATA, B_DATA)
+        self.assertEqual(m.exact, {})
+        self.assertEqual(m.func_pairs, {TEXT: TEXT, TEXT + 40: TEXT + 40})
+        self.assertEqual(m.map_func(TEXT + 40), TEXT + 40)
+
+    def test_changed_function_landing_inside_a_function_is_not_paired(self):
+        # a's first nine words are b's last nine: its start maps to TEXT + 4, which is no start
+        same = distinct(9, 0x7C400000)
+        m = build([(same + [0x7C000001], [0x7C000002] + same)], A_DATA, B_DATA)
+        self.assertEqual(m.runs, [(TEXT, TEXT + 36, TEXT + 4)])
+        self.assertEqual(m.map_code(TEXT), TEXT + 4)
+        self.assertEqual(m.func_pairs, {})
+
+
+class SummaryTest(unittest.TestCase):
+    """main()'s printout: the order of the data lines and the numbers of the first line."""
+
+    def run_main(self, m, ref_count):
+        region = mock.Mock()
+        with mock.patch.object(region_map, 'by_id', lambda game_id: region), \
+                mock.patch.object(region_map, 'load', lambda r: m), \
+                mock.patch.object(region_map, 'load_funcs', lambda path: [(0, 4)] * ref_count), \
+                mock.patch.object(sys, 'argv', ['region_map.py', 'RXXE01']):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                region_map.main()
+        return out.getvalue()
+
+    def test_shift_order_is_by_the_text_of_the_pair(self):
+        shifts = {8: 0xFFFFFFE0, 7: 0x40, 107: 0x20, 'bss': 0x1C0}
+        self.assertEqual(region_map.shift_order(shifts),
+                         [('bss', 0x1C0), (107, 0x20), (7, 0x40), (8, 0xFFFFFFE0)])
+
+    def test_summary_text(self):
+        wa1, wb1 = distinct(9, 0x7C200000) + [0x7C000001], distinct(9, 0x7C200000) + [0x7C000002]
+        wa2, wb2 = distinct(9, 0x7C300000) + [0x7C000003], distinct(9, 0x7C300000) + [0x7C000004]
+        m = build([(wa1, wb1), (wa2, wb2)], A_DATA, B_DATA)
+        m.shifts = {8: 0xFFFFFFE0, 7: 0x40, 107: 0x20, 'bss': 0x1C0}
+        self.assertEqual(self.run_main(m, 5),
+                         'matched 2 functions out of 5 in the reference release; '
+                         'runs cover 90.00% of its code\n'
+                         '  data bss: shift +0x1c0\n'
+                         '  data 107: shift +0x20\n'
+                         '  data 7: shift +0x40\n'
+                         '  data 8: shift -0x20\n')
 
 
 if __name__ == '__main__':

@@ -1,6 +1,8 @@
 """Tests for tools/dol.py with every one of the 18 header slots in use, and for tools/rso.py's
 choice of data sections from a MEM2 dump (a section ending exactly at the dump's end is kept,
-one byte past it is not). Made-up files only; rso.py's analysis and recipe entry are stubbed.
+one byte past it is not), for each sanity limit of the DOL header reader (just inside and just
+outside), and for the FNV-1a 64 hash against its published values. Made-up files only;
+rso.py's analysis and recipe entry are stubbed.
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
@@ -14,11 +16,12 @@ import sys
 import tempfile
 import types
 import unittest
+import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('RECOMP_GAME', 'brawl')   # (analyze, imported by rso, may need a game)
-from dol import Dol, parse_sections   # noqa: E402
+from dol import Dol, embedded_dol, parse_sections   # noqa: E402
 import rso                            # noqa: E402
 
 
@@ -77,6 +80,130 @@ class AllSlotsTest(unittest.TestCase):
         got = parse_sections(self.raw)
         self.assertEqual([(k, i) for k, i, *_ in got], [('text' if i < 7 else 'data', i) for i in range(18)])
         self.assertEqual(got[17][2:], (self.d.sections[17].offset, 0x80100000 + 17 * 0x1000, 32))
+
+
+def raw_header(slots, length):
+    """A DOL image of `length` bytes whose header lists slots [(slot, offset, address, size)]
+    (the bytes behind the header are zeros)."""
+    offs, addrs, sizes = [0] * 18, [0] * 18, [0] * 18
+    for i, off, addr, size in slots:
+        offs[i], addrs[i], sizes[i] = off, addr, size
+    head = struct.pack('>18I18I18I', *offs, *addrs, *sizes)
+    return (head + b'\0' * max(0, length - len(head)))[:length]
+
+
+class HeaderLimitsTest(unittest.TestCase):
+    """Each sanity limit of parse_sections, one case just inside it and one just outside."""
+
+    TEXT = 0x80003100
+
+    def ok(self, *slots, length=0x200):
+        self.assertIsNotNone(parse_sections(raw_header(list(slots), length)), slots)
+
+    def bad(self, *slots, length=0x200):
+        self.assertIsNone(parse_sections(raw_header(list(slots), length)), slots)
+
+    def test_file_shorter_than_the_header(self):
+        # (0xD8 bytes already hold the three tables: the limit is what turns a short file into None)
+        self.assertIsNone(parse_sections(b'\0' * 0x80))
+        self.assertIsNone(parse_sections(b'\0' * 0xFF))
+        self.ok((0, 0x100, self.TEXT, 4), length=0x104)
+
+    def test_section_data_must_start_behind_the_header(self):
+        self.ok((0, 0x100, self.TEXT, 4))
+        self.bad((0, 0xFC, self.TEXT, 4))
+
+    def test_section_data_must_lie_inside_the_file(self):
+        self.ok((0, 0x1FC, self.TEXT, 4), length=0x200)      # ends exactly at the end
+        self.bad((0, 0x1FD, self.TEXT, 4), length=0x200)     # one byte past it
+        self.ok((0, 0x100, self.TEXT, 0x100), length=0x200)
+        self.bad((0, 0x100, self.TEXT, 0x101), length=0x200)
+
+    def test_address_must_be_word_aligned(self):
+        self.ok((0, 0x100, self.TEXT + 4, 4))
+        for low in (1, 2, 3):
+            self.bad((0, 0x100, self.TEXT + low, 4))
+        self.bad((0, 0x100, self.TEXT, 4), (7, 0x104, 0x80100002, 4))      # a data slot too
+
+    def test_section_must_end_inside_the_address_space(self):
+        self.ok((0, 0x100, 0xFFFFFFFC, 4))                   # ends exactly at 2^32
+        self.bad((0, 0x100, 0xFFFFFFFC, 8))
+        self.bad((0, 0x100, 0xFFFFFFF8, 0x10), length=0x300)
+
+    def test_a_text_section_is_required(self):
+        self.bad((7, 0x100, 0x80100000, 4))                  # data only
+        self.ok((6, 0x100, self.TEXT, 4))                    # any of the seven text slots
+        self.ok((6, 0x100, self.TEXT, 4), (7, 0x104, 0x80100000, 4))
+        self.bad(length=0x200)                               # nothing at all
+
+    def test_sections_may_touch_but_not_overlap(self):
+        self.ok((0, 0x100, self.TEXT, 8), (1, 0x108, self.TEXT + 8, 8))
+        self.bad((0, 0x100, self.TEXT, 8), (1, 0x108, self.TEXT + 4, 8))
+        # (found by address order, whatever order the slots are in)
+        self.ok((3, 0x100, self.TEXT + 8, 8), (1, 0x108, self.TEXT, 8))
+        self.bad((3, 0x100, self.TEXT + 4, 8), (1, 0x108, self.TEXT, 8))
+
+    def test_empty_slots_are_ignored_whatever_they_hold(self):
+        # a slot of size 0 with nonsense offset and address is no section
+        got = parse_sections(raw_header([(0, 0x100, self.TEXT, 4), (8, 0x5, 0x80000001, 0)], 0x200))
+        self.assertEqual([(k, i) for k, i, *_ in got], [('text', 0)])
+
+
+def zlib_dol_blob(inner, csize_delta=0, usize_delta=0):
+    """What embedded_dol reads: compressed size, full size, zlib stream."""
+    stream = zlib.compress(inner)
+    return struct.pack('>II', len(stream) + csize_delta, len(inner) + usize_delta) + stream
+
+
+class EmbeddedLimitsTest(unittest.TestCase):
+    """embedded_dol: the program's sections must lie in [0x10000000, 0x80000000); the packed
+    form's sizes must be the stream's."""
+
+    def inner(self, addr, size=4):
+        return raw_header([(0, 0x100, addr, size)], 0x100 + size)
+
+    def test_sections_must_end_at_or_below_0x80000000(self):
+        for addr, size in ((0x7FFFFFFC, 4), (0x7FFFFFF8, 8), (0x10000000, 4)):
+            blob = self.inner(addr, size)
+            self.assertEqual(embedded_dol(blob), (blob, False), hex(addr))
+        for addr, size in ((0x80000000, 4), (0x7FFFFFFC, 8), (0x7FFFFFF8, 0x10)):
+            self.assertIsNone(embedded_dol(self.inner(addr, size)), hex(addr))
+
+    def test_sections_must_start_at_or_above_0x10000000(self):
+        self.assertIsNone(embedded_dol(self.inner(0x0FFFFFFC)))
+        self.assertIsNone(embedded_dol(self.inner(0x00004000)))
+
+    def test_every_section_is_judged(self):
+        blob = raw_header([(0, 0x100, 0x20000000, 4), (7, 0x104, 0x80100000, 4)], 0x108)
+        self.assertIsNone(embedded_dol(blob))
+
+    def test_packed_program_with_its_exact_sizes(self):
+        inner = self.inner(0x20000000)
+        self.assertEqual(embedded_dol(zlib_dol_blob(inner)), (inner, True))
+
+    def test_packed_program_with_wrong_sizes_is_refused(self):
+        inner = self.inner(0x20000000)
+        self.assertIsNone(embedded_dol(zlib_dol_blob(inner, usize_delta=1)))
+        self.assertIsNone(embedded_dol(zlib_dol_blob(inner, usize_delta=-1)))
+        self.assertIsNone(embedded_dol(zlib_dol_blob(inner, csize_delta=1)))   # beyond the data
+        # a compressed size short of the stream cuts the stream: not decodable
+        self.assertIsNone(embedded_dol(zlib_dol_blob(inner, csize_delta=-1)))
+
+    def test_packed_program_below_the_address_floor_is_refused(self):
+        self.assertIsNone(embedded_dol(zlib_dol_blob(self.inner(0x0FFFFFFC))))
+
+
+class Fnv1aTest(unittest.TestCase):
+    """fnv1a64 against the published FNV-1a 64-bit test values."""
+
+    def test_published_values(self):
+        self.assertEqual(rso.fnv1a64(b''), 0xCBF29CE484222325)
+        self.assertEqual(rso.fnv1a64(b'a'), 0xAF63DC4C8601EC8C)
+        self.assertEqual(rso.fnv1a64(b'foobar'), 0x85944171F73967E8)
+
+    def test_accepts_bytes_like_values(self):
+        self.assertEqual(rso.fnv1a64(bytearray(b'foobar')), 0x85944171F73967E8)
+        self.assertEqual(rso.fnv1a64(memoryview(b'a')), 0xAF63DC4C8601EC8C)
 
 
 # ------------------------------------------------------------------ rso.py main()

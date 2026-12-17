@@ -1,0 +1,101 @@
+# The smoke test's run of Black Knight (tools/smoke_test.ps1). It starts from a save folder that
+# holds no Black Knight save yet (USA release), goes from the logos to the first stage, plays
+# there for about a minute with one trip into the HOME menu, takes pictures on the way and quits.
+# Each step waits for something the game itself does (a disc file being read, the stage timer
+# counting) instead of for a fixed time, so a slow or busy PC only makes the run take longer.
+# When a step's condition is still false at its timeout the run stops with exit code 3, and
+# smoke_test.ps1 names the step from the "# step:" comment above the failing line.
+# Lines that say "log smoke: ..." are markers smoke_test.ps1 looks for in the log.
+
+# step: boot through the logos to the title screen
+until file adv_title mash A timeout 150
+wait 2
+shot smoke_01_title
+log smoke: title screen
+# from here on only disc reads made after the title count for the file conditions
+filemark
+
+# step: leave the title screen for the name dialog
+until file emblem_data mash A+B timeout 45
+wait 3
+tap A
+wait 2
+shot smoke_02_name
+
+# step: keep the offered name and arrive at the ADVENTURE menu
+tap START
+until file adv_world_map timeout 45
+wait 2
+shot smoke_03_adventure
+
+# step: start the story and wait for its opening film
+tap A
+until file movie/e0000 timeout 90
+wait 5
+
+# step: skip the opening film
+until file movie/e0001 mash START timeout 45
+wait 2
+
+# step: skip the scene after it, up to the loading screen
+until file adv_loading mash START timeout 45
+
+# step: load the first stage
+until file stg001 timeout 90
+
+# step: the stage timer starts (it only exists and counts while a stage is played)
+until f32 p0+4 > 0 timeout 60
+log smoke: stage timer running
+wait 2
+shot smoke_04_stage
+
+# run forward the whole time, slash twice every few seconds and jump now and then
+set LY=1.0
+repeat 2
+repeat 3
+tap X 0.3
+tap X 0.3
+wait 2
+end
+tap A 0.3
+wait 2.5
+end
+shot smoke_05_play
+
+# step: the stage timer has counted at least 10 seconds (the stage is running, not frozen)
+until u8 p0+2 >= 10 timeout 20
+log smoke: stage timer past 10 s
+
+# the HOME menu, once, with the stick let go so it does not move the menu's cursor
+set
+wait 1
+tap HOME 0.3
+wait 2
+shot smoke_06_home_open
+log smoke: HOME menu open
+tap HOME 0.3
+wait 2
+shot smoke_07_home_closed
+log smoke: HOME menu closed
+
+# more of the same play after the menu
+set LY=1.0
+repeat 2
+repeat 3
+tap X 0.3
+tap X 0.3
+wait 2
+end
+tap A 0.3
+wait 2.5
+end
+
+# step: back in the stage after the HOME menu, its timer goes on to one full minute
+until u8 p0+1 >= 1 mash X timeout 45
+log smoke: stage timer past one minute
+set
+wait 1
+shot smoke_08_end
+wait 1
+log smoke: done
+quit 0

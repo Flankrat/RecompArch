@@ -113,7 +113,7 @@ def translate_names(region):
     """Gives region's functions the SDK names the reference release's matching functions
     have, pairing functions through the region map (tools/region_map.py)."""
     import region_map
-    # the reference release's names, by function start
+    # names from the reference release, keyed by where each function starts
     with open(REFERENCE.out('functions.json')) as fp:
         ref = {f['start']: f.get('sig') for f in json.load(fp)}
     m = region_map.load(region)
@@ -592,7 +592,7 @@ def main():
                 for n in done if os.path.exists(os.path.join(relmods, n, 'info.json'))}
         files = rel_modules.wanted_files(r)
         not_linked = [f for f, n in zip(files, rel_modules.module_names(files)) if n not in mods]
-        # modules always linked at the same address
+        # modules the game links at one fixed address every time
         fixed = coverage.fixed_modules(os.path.dirname(fj), raw)
         path = r.out('coverage.txt')
         with open(path, 'w') as fp:

@@ -5,11 +5,11 @@ on the timeline of the guest clock, and the run records the game's state as tele
 
 What a run does not do:
 
-* It never changes the game's code or data.
-* Its inputs go in through the normal controller path, like a player's.
-* Telemetry only reads guest memory.
-* The recompiler's probes only copy one register into `g_tasProbe[]`; they do nothing else.
-  The list of probes is `PROBES` in `tools/recomp.py`.
+* Game code and game data are left exactly as they were.
+* Like a player's presses, its inputs travel the regular controller route.
+* Guest memory is read by telemetry, never written.
+* Each probe the recompiler inserts does one single thing: it stores a register in
+  `g_tasProbe[]`. `PROBES` in `tools/recomp.py` lists them all.
 
 While a run is going, physical controllers are ignored and rumble is off. The keyboard is
 read only while the game's window has focus.
@@ -75,29 +75,29 @@ Put `wait 1` between the last `shot` and `quit`.
 
 ## Script language
 
-A script has one command per line, and `#` starts a comment. Commands run one after the
-other; the ones that give input are timed in guest time.
+Comments begin with `#`, and every line of a script holds a single command. They execute in
+sequence, and the input-giving commands are timed against the guest clock.
 
-| Command | What it does |
+| Command | Effect |
 |---|---|
-| `players N` | The number of controllers the game sees (1 or 2). Inputs marked `P2:` go to player 2. |
-| `filemark` | `file` conditions count only the disc reads after this point (by default, from the start). |
-| `wait S` | No input for S seconds. |
-| `hold S INPUT` | Holds INPUT for S seconds. |
-| `tap INPUT [S]` | Holds INPUT for S seconds (default 0.1), then releases it for 0.1 s. |
-| `mash INPUT S [P]` | Presses INPUT again and again for S seconds, once every P seconds (default 0.2). |
-| `set INPUT` / `set` | Adds INPUT to everything that follows (background input) / clears it. |
-| `until COND [and COND] [mash INPUT] [timeout S]` | Waits until every condition holds. The default timeout is 60 s; a timeout ends the run as failed, with exit code 3. |
-| `check COND [msg TEXT]` | Writes PASS or FAIL to the log, without waiting. |
-| `repeat N` ... `end` | A loop. |
-| `log TEXT` | Writes a log line, which is also a marker in the telemetry. |
-| `shot NAME` | Takes a screenshot, `shots/NAME.bmp` (next to the program, or in the folder of `--tas-out`). |
-| `dump NAME` | Writes MEM1 and MEM2 to `out/dumps/NAME.mem1` and `.mem2`. |
-| `calls NAME` / `calls -` | Writes the call counts since the previous `calls` to `out/dumps/NAME.calls` / resets them. Only in a call-counting build. |
-| `watch NAME TYPE EXPR` | Adds a telemetry column, sampled once per presented frame. |
-| `include FILE` | Runs another script; its path is relative to this one. |
-| `option ID on\|off` | Turns the recipe's game option ID on or off from the next frame, as the Game options tab does. It holds for this run only; `config.ini` is not changed. |
-| `quit [CODE]` | Ends the game. |
+| `players N` | Player 2 gets the inputs prefixed with `P2:`. Sets how many controllers (1 or 2) the game detects. |
+| `filemark` | From here on, only new disc reads can satisfy `file` conditions (without a mark, every read since the start counts). |
+| `wait S` | Pauses S seconds with every input released. |
+| `hold S INPUT` | Keeps INPUT pressed for S seconds. |
+| `tap INPUT [S]` | Lets INPUT go for 0.1 s after pressing it for S seconds (S is 0.1 when left out). |
+| `mash INPUT S [P]` | Every P seconds (0.2 if omitted), INPUT is pressed anew, for a total of S seconds. |
+| `set INPUT` / `set` | Keeps INPUT held as background input under all later commands / a bare `set` removes it. |
+| `until COND [and COND] [mash INPUT] [timeout S]` | Blocks until all the conditions are true. Running out of time (60 s unless set) fails the run, and the exit code is 3. |
+| `check COND [msg TEXT]` | Without waiting, notes the outcome in the log as PASS or FAIL. |
+| `repeat N` ... `end` | Plays the enclosed lines N times over. |
+| `log TEXT` | Puts TEXT in the log and marks that moment in the telemetry too. |
+| `shot NAME` | Saves the picture on screen as `shots/NAME.bmp`, under the `--tas-out` folder when one is given and beside the program otherwise. |
+| `dump NAME` | Stores guest memory in `out/dumps/NAME.mem1` (MEM1) and `.mem2` (MEM2). |
+| `calls NAME` / `calls -` | Call-counting builds only: saves how often each function was called since the last `calls` as `out/dumps/NAME.calls` / sets the counts back to zero. |
+| `watch NAME TYPE EXPR` | Samples EXPR on every presented frame into an extra telemetry column. |
+| `include FILE` | Plays FILE, a script located relative to the current one, at this point. |
+| `option ID on\|off` | Like the Game options tab, switches game option ID of the recipe on or off, starting with the next frame. The change lasts for this run alone and leaves `config.ini` untouched. |
+| `quit [CODE]` | Closes the game. |
 
 **INPUT** is made of button names, `A B X Y LB RB START BACK UP DOWN LEFT RIGHT HOME LS RS`,
 joined with `+`. Analog axes are `LX= LY= RX= RY= LT= RT=` with values from -1 to 1, and the
@@ -108,10 +108,10 @@ B, RB guards, and so on.
 
 **COND** is one of:
 
-* `file TEXT`: since the last `filemark`, the game has read a disc file whose path contains
-  TEXT.
-* `TYPE EXPR OP VALUE`, where TYPE is one of `u8 s8 u16 s16 u32 s32 f32` and OP one of
-  `== != < <= > >=`.
+* `file TEXT`: true once a disc file with TEXT somewhere in its path has been read by the
+  game after the latest `filemark`.
+* `TYPE EXPR OP VALUE`, with OP taken from `== != < <= > >=` and TYPE from
+  `u8 s8 u16 s16 u32 s32 f32`.
 
 **EXPR** is a hex address, a game address name or a probe `p0`..`p15`, with offsets added
 by `+` or `-`; `[expr]` follows a pointer, as in `[PlayerObjPtr]+2050`. An address that is
@@ -131,14 +131,14 @@ release, so a script that uses names works on every release.
 | Sonic's position | `f32 [PlayerPtr]+380/+384/+388` (y is up; normal stages) |
 | Buttons the game reads | `u16 KPADState+2` (0x0800 is A) |
 
-The European and Japanese addresses of every name are in
-`recipes/wii/blackknight/game_addrs.inc`.
+For each name, `recipes/wii/blackknight/game_addrs.inc` gives the Japanese and European
+addresses.
 
 ## Other releases
 
-`tas_run.ps1 -Region RENP8P` (or `RENJ8P`, `RENE8P`) runs the release installed in `game/<Region>`
-instead of `game/extracted/DATA`. `-Save none` starts with an empty save folder; the game
-then goes through its own first-start steps (choosing a language, creating the save file).
+To play the release that sits in `game/<Region>` rather than `game/extracted/DATA`, pass
+`tas_run.ps1 -Region RENP8P` (or `RENJ8P`, `RENE8P`). With `-Save none` the save folder begins
+empty, so the game takes its own first-start steps (creating the save file, picking a language).
 
 `tools/tas/bk_first_start.tas` plays an empty save's first start (name, ADVENTURE, first
 stage, HOME menu). It was checked on the USA release only; the European release asks for a
@@ -153,6 +153,6 @@ Japanese releases cannot see them.
 library with a counter in every main.dol function. The `calls` command reads these counters;
 in a normal library there are none, and the command says so.
 
-Compare the counts per second at 30 fps with those at 60 fps. Code that runs once per
-game-logic step has the same rate at both; code that runs once per drawn frame runs twice as
-often at 60 fps.
+Put the per-second counts of a 60 fps run next to those of a 30 fps run. At 60 fps, code
+called for every drawn frame is called twice as often, while code called once per
+game-logic step keeps an equal rate at both.
