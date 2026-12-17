@@ -22,6 +22,7 @@
 #include "ubershader.h"
 #include "vertex_loader.h"
 
+#include <cstddef>
 #include <cstring>
 
 void Uber_FillVS(UberVSParams& u, const VSKey& k)
@@ -347,6 +348,19 @@ VSOut main(VSIn v)
 }
 )";
 
+// The cbuffers kUberVS and kUberPS declare are filled byte for byte from UberVSConstants and
+// UberPSConstants (renderer.cpp), so each must list the same members in the same order with the
+// same array sizes. HLSL gives every int4/uint4/float4 (and each array element) its own 16-byte
+// register, and every C++ member here is a multiple of 16 bytes, so the C++ offsets are the HLSL
+// ones. A member missing on one side moves everything after it (a missing texMode once made the
+// pixel ubershader read its TEV state 128 bytes early and draw nothing). Register counts below:
+// change them only together with the HLSL declarations.
+static_assert(sizeof(VSConstants) == 17 * 16 && offsetof(UberVSConstants, u) == 17 * 16 &&
+              sizeof(UberVSConstants) == 23 * 16, "kUberVS's VSConst must mirror UberVSConstants");
+static_assert(offsetof(PSConstants, texMode) == 45 * 16 && sizeof(PSConstants) == 53 * 16 &&
+              offsetof(UberPSConstants, u) == 53 * 16 && sizeof(UberPSConstants) == 72 * 16,
+              "kUberPS's PSConst must mirror UberPSConstants");
+
 // ---------------------------------------------------------------------- pixel ubershader
 static const char* kUberPS = R"(
 cbuffer PSConst : register(b0)
@@ -369,6 +383,7 @@ cbuffer PSConst : register(b0)
     uint4 lightChan;       // per-pixel lighting (shadergen.h PSConstants)
     int4 lightMat[4];
     uint4 lightMisc;
+    int4 texMode[8];       // manual sampling only; unused here, but it holds the next members' place
     uint4 u_misc0;         // numTevStages, numTexGens, numIndStages, indOrder
     uint4 u_misc1;         // alphaFunc, zTexType, fogType, pixelFormat
     uint4 u_misc2;         // dstAlphaEnable, perPixelDepth, flags (PSF_*)
