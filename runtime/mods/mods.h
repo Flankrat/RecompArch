@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Mod folders: where they are, what each one holds, the order they load in, and the overlay
+// that tells the disc layer which game files a mod replaces or patches.
 #pragma once
 #include <cstdint>
 #include <filesystem>
@@ -6,76 +8,55 @@
 #include <string>
 #include <vector>
 
-// File-replacement mods: each folder in mods/ is a mod whose files mirror the disc's
-// files/ tree (adx/, event/, sound/, *.one, ...), either at the mod's top level or under a
-// files/ subfolder (Storybook Mod Manager mods use the top level). An optional mod.ini
-// names it. When the game opens a file, the first enabled mod in load order that has it
-// wins, otherwise the installed original is read; the installed data is never changed
-// (runtime/ios/disc.cpp builds the overlay).
-
+// One mod folder as a scan found it
 struct ModInfo
 {
-    std::string folder;              // folder name: the mod's key in config.ini
-    std::filesystem::path dir;       // the mod folder
-    std::filesystem::path root;      // where the mirror of files/ starts (dir or dir/files)
-    std::string title, author, version, description;   // mod.ini, title defaults to folder
-    std::vector<std::string> releases;   // mod.ini "releases" (game IDs); empty: all releases
+    std::string folder;               // directory name as UTF-8, matched against saved settings
+    std::filesystem::path dir;        // the folder itself
+    std::filesystem::path root;       // content root; paths below it are read as disc paths
+    std::string title, author, version, description;
+    std::vector<std::string> releases;   // upper case; empty: any release
     bool enabled = true;
-    bool forRelease = true;          // applies to the installed release
-    size_t fileCount = 0;            // files under root (mod.ini and the like included)
+    bool forRelease = true;
+    size_t fileCount = 0;             // regular files below root
 };
 
-// Load order and on/off state as stored in config.ini [Mods]
+// Saved enable flag for one mod, tied to its directory name
 struct ModSetting
 {
     std::string folder;
     bool enabled = true;
 };
 
-// Folders searched for mods: the configured one (config.ini mods_dir, or --mods for one
-// run), else mods/ next to the exe, game/mods and ../game/mods (the repository layout),
-// like the texture pack folders.
-std::vector<std::filesystem::path> Mods_Roots(const std::string& configuredDir);
-void Mods_SetDirOverride(const std::string& dir);
-// The folder the UI opens and the README names (the first existing root, else <exe>/mods).
-std::filesystem::path Mods_MainDir(const std::string& configuredDir);
-
-// Every mod in the roots, in load order: mods listed in the settings first (in that order,
-// with their state), then new ones by folder name, enabled. gameId (may be empty) sets
-// forRelease from mod.ini "releases".
-std::vector<ModInfo> Mods_Scan(const std::vector<std::filesystem::path>& roots, const std::vector<ModSetting>& settings,
-                               const std::string& gameId);
-std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& mods);
-
-// Which mod file replaces which disc file. discFiles are the paths of the disc's files
-// relative to files/ ('/'-separated, as in the FST); the result is keyed by the same
-// strings. Only enabled mods for this release take part; the first in order wins. Logs
-// what every mod replaces, files two mods both replace, and mod files the disc does not
-// have.
-// A mod can also patch a disc file instead of replacing it: <file>.bps, .ups, .ips or
-// .xdelta/.vcdiff (runtime/mods/patch_apply.h) next to where the file would go, or under
-// patches/. Every enabled mod's patches for a file are applied in load order to the file
-// the game would otherwise get (a replacing mod's, else the installed one from
-// discFilesDir); the result is written to the patch cache (Mods_SetCacheDir) and read from
-// there. A patch that doesn't fit is logged and left out.
+// Where the bytes of one replaced or patched disc file come from
 struct ModOverride
 {
     std::filesystem::path host;
     uint64_t size = 0;
-    size_t mod = 0;     // index into mods
+    size_t mod = 0;   // index into the list given to Mods_BuildOverlay
 };
-std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& mods,
-                                                     const std::vector<std::string>& discFiles,
-                                                     const std::filesystem::path& discFilesDir = {});
-// Where patched files are kept (default: the system temp folder's recomparch_mod_cache).
-// A patched file is named by a hash of its inputs, so a change to the file or a patch
-// makes a new one.
-void Mods_SetCacheDir(const std::filesystem::path& dir);
 
-// p as an absolute path with Windows' long-path prefix (\\?\), so files deep inside mod
-// folders and archives open even past 260 characters
-std::filesystem::path Mods_LongPath(const std::filesystem::path& p);
+// Candidate places to look for mods, highest priority first
+std::vector<std::filesystem::path> Mods_Roots(const std::string& configuredDir);
+// The --mods flag; an empty string drops it
+void Mods_SetDirOverride(const std::string& dir);
+// The folder new mods go into
+std::filesystem::path Mods_MainDir(const std::string& configuredDir);
 
-// The mods loaded into the running game (set at start-up, shown by the in-game settings)
+// Lists the mods directly inside the given places, ordered as the saved settings ask (the rest after)
+std::vector<ModInfo> Mods_Scan(const std::vector<std::filesystem::path>& roots, const std::vector<ModSetting>& settings,
+                               const std::string& gameId);
+// The on/off list to store back in config.ini
+std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& mods);
+// The list the game started with
 void Mods_SetLoaded(std::vector<ModInfo> mods);
 const std::vector<ModInfo>& Mods_Loaded();
+
+// Disc path (as given in discFiles) -> the file to read instead
+std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& mods, const std::vector<std::string>& discFiles,
+                                                     const std::filesystem::path& discFilesDir = {});
+// Folder for patched results (default: a folder in the system temp folder)
+void Mods_SetCacheDir(const std::filesystem::path& dir);
+
+// Windows: the extended-length form of p (no 260-character limit); elsewhere p itself
+std::filesystem::path Mods_LongPath(const std::filesystem::path& p);
