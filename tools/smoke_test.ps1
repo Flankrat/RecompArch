@@ -50,7 +50,7 @@ $out = Split-Path -Parent $Exe
 $tasOut = Join-Path $out "smoke"
 
 $script = Join-Path $PSScriptRoot "tas\bk_smoke.tas"
-if (-not (Test-Path $script)) { throw "TAS script not found: $script" }
+if (-not (Test-Path $script)) { throw "bk_smoke.tas is missing: $script" }
 if ($Data -and -not (Test-Path $Data)) { throw "data folder not found: $Data" }
 if ($Nand -and -not (Test-Path $Nand)) { throw "save folder not found: $Nand" }
 New-Item -ItemType Directory -Force $tasOut | Out-Null
