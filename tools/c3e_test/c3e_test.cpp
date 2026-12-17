@@ -13,9 +13,16 @@
 // takes it from %VKD3D_INCLUDE%, else from <tests>\..\reference\vkd3d\include.)
 //
 // Run:
-//   c3e_test.exe --data <dir with vs_keys.bin, ps_keys.bin> [--vkd3d <libvkd3d-shader-1.dll>]
+//   c3e_test.exe --data <dir with vs_keys.bin, ps_keys.bin> [--vkd3d <libvkd3d-shader-1.dll> [--vkd3d-render]]
 //                [--group iface|gen|compile|render|a1|newonly]... [--quick] [--exhaustive] [--jobs N]
 //                [--record <dir> | --check <dir>]
+//   --vkd3d-render (follow-up T3): every render / newonly case is drawn a second time from the DXBC
+//   that vkd3d-shader makes of the same text (the compiler of the Vulkan, OpenGL and Android paths),
+//   on the same WARP device, and compared pixel-exactly with the D3DCompile draw
+//   ("render.vkd3d.equals-d3dcompile"). Off by default (it doubles the render time).
+//   The render group also holds pinned edge cases (V3, V7.2, V11, V12.3-V12.5, P12 mode 2, P19
+//   range centre) and newonly the manual-sampling edges (M2, M3, M5, M7): see "pinned edge cases"
+//   in c3e_render.cpp. They carry their own expectations and need no golden record.
 //   Default: every group except a1 and newonly (both new build only). newonly holds every
 //   compile and render check on the keys of addendum 2 A5, chosen by key property: pixel keys with
 //   PSF_MANUAL_SAMPLING and vertex keys whose texgen 0 is an emboss texgen; their ids start with
@@ -528,14 +535,17 @@ int main(int argc, char** argv)
         else if (a == "--quick") g_opt.quick = true;
         else if (a == "--exhaustive") g_opt.exhaustive = true;
         else if (a == "--vkd3d") g_opt.vkd3dDll = next();
+        else if (a == "--vkd3d-render") g_opt.vkd3dRender = true;
         else if (a == "--data") g_opt.dataDir = next();
         else if (a == "--record") g_opt.recordDir = next();
         else if (a == "--check") g_opt.checkDir = next();
         else if (a == "--jobs") g_opt.jobs = (unsigned)atoi(next().c_str());
         else if (a == "--help" || a == "-h")
         {
-            printf("c3e_test --data <dir> [--vkd3d <dll>] [--group iface|gen|compile|render|a1|newonly]... [--quick] [--exhaustive]\n"
-                   "         [--jobs N] [--record <dir> | --check <dir>]\n");
+            printf("c3e_test --data <dir> [--vkd3d <dll> [--vkd3d-render]] [--group iface|gen|compile|render|a1|newonly]... [--quick]\n"
+                   "         [--exhaustive] [--jobs N] [--record <dir> | --check <dir>]\n"
+                   "  --vkd3d-render: the render and newonly cases are also drawn from vkd3d-shader's DXBC (WARP) and\n"
+                   "                  compared pixel-exactly with the D3DCompile draw (check render.vkd3d.equals-d3dcompile)\n");
             return 0;
         }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }

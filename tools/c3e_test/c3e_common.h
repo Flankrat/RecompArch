@@ -54,6 +54,8 @@ struct Options
     std::string recordDir, checkDir;   // render golden mode
     unsigned jobs = 0;                 // compile threads (0: hardware threads)
     bool exhaustive = false;           // compile group: every key under every single-factor setting
+    bool vkd3dRender = false;          // render / newonly: also draw every case from vkd3d-shader's DXBC
+                                       // and compare it pixel-exactly with the D3DCompile draw (needs --vkd3d)
 };
 extern Options g_opt;
 bool GroupOn(const char* g);
