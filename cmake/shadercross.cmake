@@ -10,6 +10,7 @@
 # program is GPL-2.0-or-later and stays usable under version 2), so it's replaced at
 # download by cmake/glslang/hex_float.h (the little of it glslang uses, written for RecompArch),
 # and bitutils.h, which only that header included, by an empty file (glslang's CMake lists it).
+# Apache-2.0 code stays out of the main program (see CONTRIBUTING.md).
 set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
 set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
 set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)

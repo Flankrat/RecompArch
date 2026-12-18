@@ -8,6 +8,8 @@ was written, what text still matches BlackKnightRecomp and why, where the method
 and where the records are. It states what the project's own records show; it is not a legal
 opinion.
 
+Thank you, yunophilia, for the project RecompArch grew from.
+
 ## Short version
 
 - **Before:** RecompArch's history holds 90 commits from BlackKnightRecomp (10 October to

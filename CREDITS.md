@@ -166,7 +166,8 @@ These games are programs of their own, apart from the GameCube/Wii exe: its laun
 installs them and starts their program (runtime/external.cpp) but never links any of their
 code. ReXGlue's runtime contains Apache-2.0 code (glslang), which is not compatible with
 version 2 of the GPL; the GameCube/Wii program is GPL-2.0-or-later and stays usable under
-version 2, so the two are never built into one executable. RecompArch's own files of the
+version 2, so the two are never built into one executable. Apache-2.0 code stays out of
+the main program so that the version-2 option remains real. RecompArch's own files of the
 Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the MIT licence (the LICENSE
 file in each) instead of the GPL-2.0-or-later licence of the rest of RecompArch.
 `cores/xbox/` is MIT too: its host program (`cores/xbox/host/main.c`) is based on
@@ -184,7 +185,8 @@ descriptions of those formats.
   widescreen, the tournament rule defaults, Salty Runback, Lagless FoD and more, by Fizzi,
   Achilles, UnclePunch, Dan Salvato, tauKhan, Magus, Myougi, mirrorbender, Zauron, Datel,
   donny2112, Jorgasms, strikebowler585, Ptomerty, Cilan and the other Slippi contributors
-  (`recipes/gc/melee/options/`, under the GPL-3.0).
+  (`recipes/gc/melee/options/`, under the GPL-3.0). A build that includes these codes is
+  distributed under GPL-3.0 only, with no version-2 option for that build.
 - **[Melee Unlocked](https://github.com/Hero88go/melee-unlocked)** by Hero88go and its
   contributors (GPL-3.0-or-later): the PAL stock icon codes, and the reference for how to
   recompile Melee with patches as options (each code compiled both ways, switched while

@@ -172,4 +172,5 @@ licence and copyright notice: GPL-2.0-or-later, MIT, BSD, zlib and similar are f
 GPL parts. GPL-2.0-only code can't be accepted there any more: it would tie the whole program
 to version 2 again. GPL-3.0-only and Apache-2.0 code can't be accepted there either (neither
 is compatible with version 2 of the GPL, which the program stays usable under), however good
-it is.
+it is. Apache-2.0 code stays out of the main program so that the version-2 option remains
+real.

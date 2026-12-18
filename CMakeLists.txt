@@ -49,7 +49,8 @@ endif()
 # The program is a separate executable on purpose: the Xbox 360 runtime contains code under
 # the Apache-2.0 licence, which is not compatible with version 2 of the GPL, and this
 # GPL-2.0-or-later program stays usable under version 2, so the two are not built into one
-# executable; two programs where one starts the other is fine.
+# executable; two programs where one starts the other is fine. Apache-2.0 code stays out of
+# this program (see CONTRIBUTING.md).
 set(RECOMP_GAMES "" CACHE STRING "Games to build in (recipe folder names, ;-separated); empty: all of them")
 set(RECOMP_APP_NAME "" CACHE STRING "Name of the exe, log file and data folder (empty: automatic)")
 set(RECOMP_APP_TITLE "" CACHE STRING "Title of the launcher window (empty: automatic)")

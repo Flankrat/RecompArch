@@ -8,7 +8,8 @@
 // Why a separate program and not part of this exe: the Xbox 360 runtime (ReXGlue SDK)
 // contains code under the Apache-2.0 licence, which is not compatible with version 2 of the
 // GPL. This program is GPL-2.0-or-later and stays usable under version 2, so the two are not
-// combined into one executable. Starting one program from another is allowed.
+// combined into one executable. Starting one program from another is allowed. Apache-2.0
+// code stays out of this program (see CONTRIBUTING.md).
 #include <filesystem>
 #include <string>
 #include <vector>

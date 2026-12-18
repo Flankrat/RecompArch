@@ -624,7 +624,8 @@ template; `cores/bridge/` is the layout of the shared memory through which the h
 programs their controllers: plain data, no code of either side). The Xbox 360 runtime
 contains Apache-2.0 code, which is not compatible with version 2 of the GPL; RecompArch stays
 usable under version 2, so Xbox and Xbox 360 games are separate programs that the launcher
-only starts, and their files never take code from the rest of RecompArch.
+only starts, and their files never take code from the rest of RecompArch. Apache-2.0 code
+stays out of the main program, so that the version-2 option remains real.
 
 **Exception: `recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's
 game options are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee
@@ -632,6 +633,8 @@ Unlocked (GPL-3.0-or-later), with their authors' credit. They are data the build
 into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-or-later
 runtime (whose "or later" lets it be used under the GPL-3.0 with them); like every game's
 program it also contains the game's own code, so it is for your own use and is never shared.
+A build that includes those GPL-3.0 codes is distributed under GPL-3.0 only, with no
+version-2 option for that build.
 
 The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
 [nod](https://github.com/encounter/nod) (MIT), [libarchive](https://libarchive.org)
