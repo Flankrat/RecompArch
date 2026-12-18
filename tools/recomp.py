@@ -2570,9 +2570,21 @@ class Release:
         self.bind_addrs = release_addrs(region, native=True)
         # (0: a name this release doesn't have; a release's other program has only the SDK's)
         at = {name: a for name, _, a in self.bind_addrs if a}
-        self.overrides = {at[n]: n for n in overrides if n in at}
-        self.probes = {at[n]: v for n, v in PROBES.items() if n in at}
-        self.patches = {at[n]: v for n, v in PATCHES.items() if n in at}
+        overrides_by_address = {}
+        for override_name in overrides:
+            if override_name in at:
+                overrides_by_address[at[override_name]] = override_name
+        patches_by_address = {}
+        for patch_name, patch_text in PATCHES.items():
+            if patch_name in at:
+                patches_by_address[at[patch_name]] = patch_text
+        probes_by_address = {}
+        for probe_name, probe_value in PROBES.items():
+            if probe_name in at:
+                probes_by_address[at[probe_name]] = probe_value
+        self.overrides = overrides_by_address
+        self.patches = patches_by_address
+        self.probes = probes_by_address
         self.stack_jumps = {at[n] for n in STACK_JUMPS if n in at}
         self.inserts = self.load_inserts()
         # functions that can return past their caller (find_unwinders), but not the ones the
@@ -2584,8 +2596,10 @@ class Release:
         self.unwinders_ft = find_unwinders(self.dol, self.funcs, fall_through=True) - set(self.overrides)
         # the HOME menu module linked at a fixed address: one more text section of the image,
         # its functions after main.dol's
-        self.rso, self.rso_funcs = None, []
-        if os.path.exists(region.out('rso_info.json')):
+        self.rso_funcs = []
+        self.rso = None
+        module_info_path = region.out('rso_info.json')
+        if os.path.exists(module_info_path):
             with open(region.out('rso_info.json'), encoding='utf-8') as info:
                 self.rso = json.load(info)
             with open(region.out('rso_image.bin'), 'rb') as image:
@@ -3295,10 +3309,17 @@ class Generator:
             members = sorted(group_members.items())
             bs = [bodies[position][key] for position, key in members]
             # what wraps the function in each release: runtime override, code mod hooks
-            wraps = {(self.rels[k].overrides.get(a), self.rels[k].hooks.get(a)) for k, a in members}
-            merged = self.merge(members, bs) if len(wraps) == 1 else None
-            if merged is not None:
-                ovr, hk = wraps.pop()
+            wrapping_ways = []
+            for member_position, member_address in members:
+                member_release = self.rels[member_position]
+                member_wrapping = (member_release.hooks.get(member_address),
+                                   member_release.overrides.get(member_address))
+                if member_wrapping not in wrapping_ways:
+                    wrapping_ways.append(member_wrapping)
+            shared_wrapping = wrapping_ways[0] if len(wrapping_ways) == 1 else None
+            merged = None
+            if shared_wrapping is not None and (merged := self.merge(members, bs)) is not None:
+                hk, ovr = shared_wrapping
                 chunk.append(self.func_text(name + ('_impl' if ovr or hk else ''), bs[0].name, *merged) + '\n')
                 add_decl(self.decl(name, ovr, hk))
                 add_conts(name, members, bs[0].name, *merged, per_release=False)

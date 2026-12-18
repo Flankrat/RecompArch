@@ -76,8 +76,11 @@ def _listed(root, rel, kit):
 
 def scan_overrides(root=ROOT):
     """The names the runtime overrides (PPC_OVERRIDE(name) in runtime/), sorted."""
-    pat = re.compile(r'PPC_OVERRIDE\(\s*(\w+)\s*\)')
     found = set()
+    macro_name = 'PPC_OVERRIDE'
+    optional_space = r'\s*'
+    name_group = r'(\w+)'
+    pat = re.compile(macro_name + r'\(' + optional_space + name_group + optional_space + r'\)')
     kit = kit_files(root)
     for d, _, files in os.walk(os.path.join(root, 'runtime')):
         for f in files:
