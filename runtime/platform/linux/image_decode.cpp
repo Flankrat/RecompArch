@@ -280,16 +280,16 @@ bool DecodeJpeg(const void* data, size_t size, uint32_t& w, uint32_t& h, std::ve
 }
 }  // namespace
 
-bool Image_Decode(const void* p0, size_t p1, uint32_t& p2, uint32_t& p3, std::vector<uint8_t>& p4)
+bool Image_Decode(const void* encoded, size_t encodedSize, uint32_t& columns, uint32_t& rows, std::vector<uint8_t>& rgbaBytes)
 {
     static const uint8_t kPngMagic[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    const uint8_t* b = (const uint8_t*)p0;
+    const uint8_t* b = (const uint8_t*)encoded;
     bool ok = false;
     // Pick the decoder by the file's first bytes.
-    if (p0 && p1 >= 8 && memcmp(b, kPngMagic, 8) == 0)
-        ok = DecodePng(p0, p1, p2, p3, p4);
-    else if (p0 && p1 >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
-        ok = DecodeJpeg(p0, p1, p2, p3, p4);
-    if (!ok) p4.clear();
+    if (encoded && encodedSize >= 8 && memcmp(b, kPngMagic, 8) == 0)
+        ok = DecodePng(encoded, encodedSize, columns, rows, rgbaBytes);
+    else if (encoded && encodedSize >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
+        ok = DecodeJpeg(encoded, encodedSize, columns, rows, rgbaBytes);
+    if (!ok) rgbaBytes.clear();
     return ok;
 }

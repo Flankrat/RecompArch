@@ -89,20 +89,20 @@ SDL_Scancode ScancodeFor(int vk)
 }
 }  // namespace
 
-void Input_HandleEvent(const SDL_Event& p0)
+void Input_HandleEvent(const SDL_Event& event)
 {
     // Only connects and disconnects matter here; buttons and sticks are read on demand.
-    if (p0.type == SDL_EVENT_GAMEPAD_ADDED)
-        AddPad(p0.gdevice.which);
-    else if (p0.type == SDL_EVENT_GAMEPAD_REMOVED)
-        RemovePad(p0.gdevice.which);
+    if (event.type == SDL_EVENT_GAMEPAD_ADDED)
+        AddPad(event.gdevice.which);
+    else if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
+        RemovePad(event.gdevice.which);
 }
 
-bool Key_Down(int p0)
+bool Key_Down(int virtualKey)
 {
     // Mouse buttons come from SDL's mouse state.
     SDL_MouseButtonFlags mask = 0;
-    switch (p0)
+    switch (virtualKey)
     {
     case VK_LBUTTON: mask = SDL_BUTTON_LMASK; break;
     case VK_RBUTTON: mask = SDL_BUTTON_RMASK; break;
@@ -113,34 +113,34 @@ bool Key_Down(int p0)
     }
     if (mask) return (SDL_GetMouseState(nullptr, nullptr) & mask) != 0;
     // Keys come from SDL's keyboard state array.
-    SDL_Scancode sc = ScancodeFor(p0);
+    SDL_Scancode sc = ScancodeFor(virtualKey);
     if (sc == SDL_SCANCODE_UNKNOWN) return false;
     int count = 0;
     const bool* keys = SDL_GetKeyboardState(&count);
     return keys && (int)sc < count && keys[sc];
 }
 
-bool Pad_PlayStation(int p0)
+bool Pad_PlayStation(int port)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    return p0 >= 0 && p0 < 4 && s_pads[p0] && SdlGamepad_PlayStation(s_pads[p0]);
+    return port >= 0 && port < 4 && s_pads[port] && SdlGamepad_PlayStation(s_pads[port]);
 }
 
-bool Pad_Read(int p0, PadState& p1)
+bool Pad_Read(int port, PadState& snapshot)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    if (p0 < 0 || p0 >= 4 || !s_pads[p0]) return false;
-    SdlGamepad_Read(s_pads[p0], p1);
+    if (port < 0 || port >= 4 || !s_pads[port]) return false;
+    SdlGamepad_Read(s_pads[port], snapshot);
     return true;
 }
 
-void Pad_SetRumble(int p0, uint16_t p1, uint16_t p2)
+void Pad_SetRumble(int port, uint16_t lowMotor, uint16_t highMotor)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    if (p0 < 0 || p0 >= 4 || !s_pads[p0]) return;
+    if (port < 0 || port >= 4 || !s_pads[port]) return;
     // SDL turns the rumble off by itself once the given duration has passed, but the game
     // switches the motor on and expects it to keep going until it switches it off again. So a
     // running motor gets the longest duration SDL takes (0xFFFF ms), and strength 0 stops it.
-    uint32_t duration = (p1 || p2) ? 0xFFFF : 0;
-    SDL_RumbleGamepad(s_pads[p0], p1, p2, duration);
+    uint32_t duration = (lowMotor || highMotor) ? 0xFFFF : 0;
+    SDL_RumbleGamepad(s_pads[port], lowMotor, highMotor, duration);
 }

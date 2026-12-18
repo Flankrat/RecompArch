@@ -3914,14 +3914,14 @@ static bool DrawEndsBatch(BatchKind drawKind, uint32_t drawComponents)
     return !(sameKind && sameComponents);
 }
 
-void Render_Draw(int p0, int p1, uint32_t p2, const uint8_t* p3, const VertexLayout& p4)
+void Render_Draw(int primitive, int vat, uint32_t vertexCount, const uint8_t* vertexData, const VertexLayout& vertexLayout)
 {
-    // (p0 the GX primitive, p1 the vertex format (not needed: the layout is decoded), p2 the
-    // vertex count, p3 the vertices as the game wrote them, p4 their layout)
-    const int prim = p0;
-    (void)p1;
-    uint32_t count = p2;
-    const VertexLayout& layout = p4;
+    // (primitive the GX primitive, vat the vertex format (not needed: the layout is decoded), vertexCount the
+    // vertex count, vertexData the vertices as the game wrote them, vertexLayout their layout)
+    const int prim = primitive;
+    (void)vat;
+    uint32_t count = vertexCount;
+    const VertexLayout& layout = vertexLayout;
     if (!s_ready) return;
     ApplyEfbPokes();   // (what the CPU poked lies under what is drawn now)
     GxTimer timer(GxStep::Indices);
@@ -3940,7 +3940,7 @@ void Render_Draw(int p0, int p1, uint32_t p2, const uint8_t* p3, const VertexLay
     s_verts.resize((size_t)base + count);
     {
         GxTimer t(GxStep::Decode);
-        VertexLoader_Decode(layout, p3, count, s_verts.data() + base, s_skip);
+        VertexLoader_Decode(layout, vertexData, count, s_verts.data() + base, s_skip);
     }
     // vertices the hardware drops (position index all ones) taken out; the primitive is made of
     // the rest (Dolphin's SkipVertex)
@@ -5280,9 +5280,9 @@ static void RefreshPeeks()
 
 // The CPU reads an EFB pixel (game thread; no GPU access): x in address bits 2-11, y in 12-21,
 // bit 22 depth. From the last frame's snapshot.
-uint32_t EFB_Read32(uint32_t p0)
+uint32_t EFB_Read32(uint32_t effectiveAddress)
 {
-    const uint32_t ea = p0;
+    const uint32_t ea = effectiveAddress;
     gxstats::Count(GxCount::EfbPeeks);
     s_peekIdle.store(0);
     const uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;

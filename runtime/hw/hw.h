@@ -79,7 +79,7 @@ void GX_PipeTake();
 #include <mutex>
 std::unique_lock<std::mutex> GX_SyncGPU();
 void GX_StartThread();
-uint32_t EFB_Read32(uint32_t ea);
+uint32_t EFB_Read32(uint32_t effectiveAddress);
 void EFB_Write32(uint32_t ea, uint32_t v);   // pokes from the game thread are staged, then passed on in batches
 // The game thread's staged pokes handed to the GX thread (gx/renderer.cpp), before it hands the GX
 // thread commands (gx_fifo.cpp Gather): inline, as it runs for every gather pipe write. (Relaxed

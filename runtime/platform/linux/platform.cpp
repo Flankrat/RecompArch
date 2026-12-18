@@ -48,9 +48,9 @@ static std::vector<std::string> s_argv;
 static std::string s_sdlInitError;
 #endif
 
-void Platform_Init(int p0, char** p1)
+void Platform_Init(int count, char** values)
 {
-    s_argv.assign(p1, p1 + p0);
+    s_argv.assign(values, values + count);
 #ifndef __ANDROID__
     // dxvk-native finds its window through SDL3 (unless the user chose otherwise).
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
@@ -515,11 +515,11 @@ std::vector<std::string> Platform_UiFallbackFonts()
     return fonts;
 }
 
-std::string Platform_Utf8(const wchar_t* p0)
+std::string Platform_Utf8(const wchar_t* source)
 {
     // wchar_t holds whole code points (UTF-32) here: encode each as 1 to 4 UTF-8 bytes.
     std::string out;
-    for (const wchar_t* w = p0; w && *w; w++)
+    for (const wchar_t* w = source; w && *w; w++)
     {
         uint32_t c = (uint32_t)*w;
         if (c < 0x80)
@@ -574,11 +574,11 @@ void Platform_SleepMs(uint32_t ms)
     while (nanosleep(&left, &left) != 0 && errno == EINTR) {}
 }
 
-void Thread_SetName(const char* p0)
+void Thread_SetName(const char* label)
 {
     // Linux allows 15 characters plus the terminator.
     char name[16];
-    strncpy(name, p0 ? p0 : "", sizeof(name) - 1);
+    strncpy(name, label ? label : "", sizeof(name) - 1);
     name[sizeof(name) - 1] = 0;
     pthread_setname_np(pthread_self(), name);
 }
@@ -651,14 +651,14 @@ void* Platform_AllocPages(size_t bytes)
     return p == MAP_FAILED ? nullptr : p;
 }
 
-MsgResult Platform_MessageBox(const std::string& p0, const std::string& p1, MsgButtons p2, MsgIcon p3)
+MsgResult Platform_MessageBox(const std::string& heading, const std::string& message, MsgButtons choices, MsgIcon symbol)
 {
 #ifdef __ANDROID__
-    return Android_MessageBox(p0, p1, p2, p3);
+    return Android_MessageBox(heading, message, choices, symbol);
 #else
     // The buttons; each one's id is the MsgResult it stands for.
     std::vector<SDL_MessageBoxButtonData> buttons;
-    switch (p2)
+    switch (choices)
     {
     case MsgButtons::Ok:
         buttons.push_back({SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, (int)MsgResult::Ok, "OK"});
@@ -673,20 +673,20 @@ MsgResult Platform_MessageBox(const std::string& p0, const std::string& p1, MsgB
         buttons.push_back({SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, (int)MsgResult::Cancel, "Cancel"});
         break;
     }
-    SDL_MessageBoxFlags flags = p3 == MsgIcon::Error      ? SDL_MESSAGEBOX_ERROR
-                                : p3 == MsgIcon::Question ? SDL_MESSAGEBOX_WARNING
+    SDL_MessageBoxFlags flags = symbol == MsgIcon::Error      ? SDL_MESSAGEBOX_ERROR
+                                : symbol == MsgIcon::Question ? SDL_MESSAGEBOX_WARNING
                                                           : SDL_MESSAGEBOX_INFORMATION;
     SDL_MessageBoxData data{};
     data.flags = flags;
-    data.title = p0.c_str();
-    data.message = p1.c_str();
+    data.title = heading.c_str();
+    data.message = message.c_str();
     data.numbuttons = (int)buttons.size();
     data.buttons = buttons.data();
     int pressed = -1;
     if (!SDL_ShowMessageBox(&data, &pressed))
     {
-        LOG_WARN("a message box could not be shown ({}); its text was: {}", SDL_GetError(), p1);
-        return p2 == MsgButtons::Ok ? MsgResult::Ok : MsgResult::Cancel;
+        LOG_WARN("a message box could not be shown ({}); its text was: {}", SDL_GetError(), message);
+        return choices == MsgButtons::Ok ? MsgResult::Ok : MsgResult::Cancel;
     }
     if (pressed < 0) return MsgResult::Cancel;   // closed without a button
     return (MsgResult)pressed;

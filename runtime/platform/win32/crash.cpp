@@ -177,13 +177,13 @@ int Crash_GuestCallers(uint32_t* out, int max)
     return k;
 }
 
-void Crash_SetWatch(uint32_t p0)
+void Crash_SetWatch(uint32_t guestAddress)
 {
     // remember the address and make its page read-only: each write to it now faults
-    s_watchAddr = p0;
+    s_watchAddr = guestAddress;
     s_watchOn = true;
     WatchProtect(PAGE_READONLY);
-    LOG_INFO("write watch on {:08X}: its page {:08X} is now read-only, writes to it are logged", p0, p0 & ~0xFFFu);
+    LOG_INFO("write watch on {:08X}: its page {:08X} is now read-only, writes to it are logged", guestAddress, guestAddress & ~0xFFFu);
 }
 
 // The exception codes that mean the program itself crashed; everything else (C++ exceptions,

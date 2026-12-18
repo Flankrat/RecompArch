@@ -90,9 +90,9 @@ static void CreateOnMain(void* userdata)
     p->ok = true;
 }  // CLEANROOM_BRACE(B3l.window.cpp.6)
 
-bool Window_Create(int p0, int p1, bool p2)
+bool Window_Create(int width, int height, bool fullscreen)
 {
-    CreateParams params{p0, p1, p2};
+    CreateParams params{width, height, fullscreen};
     if (!SDL_RunOnMainThread(CreateOnMain, &params, true))
     {
         LOG_ERROR("window: the main thread could not be asked to create it ({})", SDL_GetError());
@@ -247,29 +247,29 @@ static void SetSizeOnMain(void*)
         SDL_SetWindowSize(s_window, s_wantW, s_wantH);
 }
 
-void Window_SetSize(int p0, int p1)
+void Window_SetSize(int width, int height)
 {
-    s_wantW = p0;
-    s_wantH = p1;
+    s_wantW = width;
+    s_wantH = height;
     SDL_RunOnMainThread(SetSizeOnMain, nullptr, false);
 }
 
 bool Window_Focused() { return s_window && s_focused; }
 
-bool Window_Cursor(int& p0, int& p1)
+bool Window_Cursor(int& cursorX, int& cursorY)
 {
     if (!s_window) return false;
-    p0 = s_mouseX;
-    p1 = s_mouseY;
+    cursorX = s_mouseX;
+    cursorY = s_mouseY;
     return true;
 }
 
-bool Window_CursorInClient(int p0, int p1, float& p2, float& p3)
+bool Window_CursorInClient(int cursorX, int cursorY, float& normalizedX, float& normalizedY)
 {
     // Only while the mouse is over the window and the point is inside it.
-    if (!s_mouseInside || p0 < 0 || p1 < 0 || p0 >= s_windowW || p1 >= s_windowH) return false;
-    p2 = (float)p0 / (float)s_windowW;
-    p3 = (float)p1 / (float)s_windowH;
+    if (!s_mouseInside || cursorX < 0 || cursorY < 0 || cursorX >= s_windowW || cursorY >= s_windowH) return false;
+    normalizedX = (float)cursorX / (float)s_windowW;
+    normalizedY = (float)cursorY / (float)s_windowH;
     return true;
 }
 

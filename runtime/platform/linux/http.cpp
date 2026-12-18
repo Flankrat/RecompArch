@@ -181,27 +181,27 @@ static int OnFetchProgress(void* user, curl_off_t dlTotal, curl_off_t, curl_off_
     return st.progress->cancel ? 1 : 0;
 }
 
-bool Http_Fetch(const std::string& p0, const std::function<bool(const uint8_t*, size_t)>& p1, std::string& p2, HttpProgress* p3, uint64_t p4, const std::string& p5)
+bool Http_Fetch(const std::string& location, const std::function<bool(const uint8_t*, size_t)>& consume, std::string& whyFailed, HttpProgress* tracker, uint64_t ceiling, const std::string& byteWindow)
 {
     const CurlApi* c = Curl();
     if (!c)
     {
-        p2 = "The network can't be used: libcurl is not installed on this system";
+        whyFailed = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
     CURL* h = c->easyInit();
     if (!h)
     {
-        p2 = "The network can't be used: libcurl could not start a transfer";
+        whyFailed = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
     char errorBuffer[kErrorBufferSize] = {};
-    FetchState st{c, h, &p1, p3, p4, p5.empty() ? 200L : 206L};
-    c->easySetopt(h, kOptUrl, p0.c_str());
+    FetchState st{c, h, &consume, tracker, ceiling, byteWindow.empty() ? 200L : 206L};
+    c->easySetopt(h, kOptUrl, location.c_str());
     CommonSetup(*c, h, errorBuffer, true);
-    if (!p5.empty()) c->easySetopt(h, kOptRange, p5.c_str());
+    if (!byteWindow.empty()) c->easySetopt(h, kOptRange, byteWindow.c_str());
     // Refuses a too large file by its Content-Length before any of the body arrives.
-    c->easySetopt(h, kOptMaxFileSizeLarge, (curl_off_t)p4);
+    c->easySetopt(h, kOptMaxFileSizeLarge, (curl_off_t)ceiling);
     c->easySetopt(h, kOptFollowLocation, 1L);
     c->easySetopt(h, kOptMaxRedirs, 10L);
     // Gives up when not one byte arrived for 30 seconds.
@@ -216,33 +216,33 @@ bool Http_Fetch(const std::string& p0, const std::function<bool(const uint8_t*, 
     if (st.status == 0) c->easyGetinfo(h, kInfoResponseCode, &st.status);
     c->easyCleanup(h);
 
-    if (p3 && p3->cancel)
+    if (tracker && tracker->cancel)
     {
-        p2 = "cancelled";
+        whyFailed = "cancelled";
         return false;
     }
     if (st.tooLarge || rc == kErrFileSizeExceeded)
     {
-        p2 = std::format("{} is bigger than the {} MB allowed", p0, p4 >> 20);
+        whyFailed = std::format("{} is bigger than the {} MB allowed", location, ceiling >> 20);
         return false;
     }
     if (st.sinkFailed)
     {
-        p2 = std::format("The download from {} could not be saved", p0);
+        whyFailed = std::format("The download from {} could not be saved", location);
         return false;
     }
     if (st.status != 0 && st.status != st.expected)
     {
-        p2 = std::format("{} answered with HTTP status {}", p0, st.status);
+        whyFailed = std::format("{} answered with HTTP status {}", location, st.status);
         return false;
     }
     if (rc != 0)
     {
         std::string why = Reason(*c, rc, errorBuffer);
         if (st.status != 0)
-            p2 = std::format("The download from {} stopped before the end: {}", p0, why);
+            whyFailed = std::format("The download from {} stopped before the end: {}", location, why);
         else
-            p2 = std::format("{} could not be reached: {}", HostOf(p0), why);
+            whyFailed = std::format("{} could not be reached: {}", HostOf(location), why);
         return false;
     }
     return true;
@@ -254,46 +254,46 @@ namespace
 size_t Discard(char*, size_t size, size_t n, void*) { return size * n; }
 }   // namespace
 
-bool Http_Post(const std::string& p0, const std::vector<std::string>& p1, const void* p2, size_t p3, long& p4, std::string& p5)
+bool Http_Post(const std::string& url, const std::vector<std::string>& headers, const void* body, size_t size, long& status, std::string& error)
 {
-    p4 = 0;
+    status = 0;
     const CurlApi* c = Curl();
     if (!c)
     {
-        p5 = "The network can't be used: libcurl is not installed on this system";
+        error = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
     CURL* h = c->easyInit();
     if (!h)
     {
-        p5 = "The network can't be used: libcurl could not start a transfer";
+        error = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
     // The header lines (one that can't be added is left out).
     curl_slist* list = nullptr;
-    for (const std::string& line : p1)
+    for (const std::string& line : headers)
         if (curl_slist* l = c->slistAppend(list, line.c_str())) list = l;
     char errorBuffer[kErrorBufferSize] = {};
-    c->easySetopt(h, kOptUrl, p0.c_str());
+    c->easySetopt(h, kOptUrl, url.c_str());
     CommonSetup(*c, h, errorBuffer, false);   // (no redirects for a POST)
     c->easySetopt(h, kOptTimeout, 60L);       // the whole send
     c->easySetopt(h, kOptPost, 1L);
-    c->easySetopt(h, kOptPostFieldSizeLarge, (curl_off_t)p3);
-    c->easySetopt(h, kOptPostFields, p2);     // not copied: must live until perform returns
+    c->easySetopt(h, kOptPostFieldSizeLarge, (curl_off_t)size);
+    c->easySetopt(h, kOptPostFields, body);     // not copied: must live until perform returns
     if (list) c->easySetopt(h, kOptHttpHeader, list);
     c->easySetopt(h, kOptWriteFunction, &Discard);
     int rc = c->easyPerform(h);
-    c->easyGetinfo(h, kInfoResponseCode, &p4);
+    c->easyGetinfo(h, kInfoResponseCode, &status);
     c->easyCleanup(h);
     if (list) c->slistFreeAll(list);
     if (rc != 0)
     {
-        p5 = std::format("{} could not be reached: {}", HostOf(p0), Reason(*c, rc, errorBuffer));
+        error = std::format("{} could not be reached: {}", HostOf(url), Reason(*c, rc, errorBuffer));
         return false;
     }
-    if (p4 < 200 || p4 > 299)
+    if (status < 200 || status > 299)
     {
-        p5 = std::format("{} answered with HTTP status {}", HostOf(p0), p4);
+        error = std::format("{} answered with HTTP status {}", HostOf(url), status);
         return false;
     }
     return true;
@@ -322,25 +322,25 @@ size_t OnCollect(char* p, size_t size, size_t n, void* user)
 }
 }   // namespace
 
-bool Http_Request(const std::string& p0, const std::vector<std::string>& p1, const std::string& p2, HttpAnswer& p3, std::string& p4, size_t p5)
+bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body, HttpAnswer& answer, std::string& error, size_t maxBytes)
 {
-    p3 = HttpAnswer();
+    answer = HttpAnswer();
     const CurlApi* c = Curl();
     if (!c)
     {
-        p4 = "The network can't be used: libcurl is not installed on this system";
+        error = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
     CURL* h = c->easyInit();
     if (!h)
     {
-        p4 = "The network can't be used: libcurl could not start a transfer";
+        error = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
     // Header lines go into the list, except a User-Agent, which replaces ours.
     curl_slist* list = nullptr;
     std::string agent;
-    for (const std::string& line : p1)
+    for (const std::string& line : headers)
     {
         static const char kAgent[] = "User-Agent:";
         if (strncasecmp(line.c_str(), kAgent, sizeof(kAgent) - 1) == 0)
@@ -352,17 +352,17 @@ bool Http_Request(const std::string& p0, const std::vector<std::string>& p1, con
         if (curl_slist* l = c->slistAppend(list, line.c_str())) list = l;
     }
     char errorBuffer[kErrorBufferSize] = {};
-    Collect collect{&p3.body, p5};
-    c->easySetopt(h, kOptUrl, p0.c_str());
+    Collect collect{&answer.body, maxBytes};
+    c->easySetopt(h, kOptUrl, url.c_str());
     CommonSetup(*c, h, errorBuffer, true);
     if (!agent.empty()) c->easySetopt(h, kOptUserAgent, agent.c_str());
     c->easySetopt(h, kOptTimeout, 60L);
-    if (!p2.empty())
+    if (!body.empty())
     {
         // A POST of the body (its size given, so it may contain zero bytes).
         c->easySetopt(h, kOptPost, 1L);
-        c->easySetopt(h, kOptPostFieldSizeLarge, (curl_off_t)p2.size());
-        c->easySetopt(h, kOptPostFields, p2.data());
+        c->easySetopt(h, kOptPostFieldSizeLarge, (curl_off_t)body.size());
+        c->easySetopt(h, kOptPostFields, body.data());
     }
     else
     {
@@ -374,17 +374,17 @@ bool Http_Request(const std::string& p0, const std::vector<std::string>& p1, con
     c->easySetopt(h, kOptWriteFunction, &OnCollect);
     c->easySetopt(h, kOptWriteData, &collect);
     int rc = c->easyPerform(h);
-    c->easyGetinfo(h, kInfoResponseCode, &p3.status);
+    c->easyGetinfo(h, kInfoResponseCode, &answer.status);
     c->easyCleanup(h);
     if (list) c->slistFreeAll(list);
     if (collect.tooLarge)
     {
-        p4 = std::format("The answer from {} is bigger than {} KB", HostOf(p0), p5 >> 10);
+        error = std::format("The answer from {} is bigger than {} KB", HostOf(url), maxBytes >> 10);
         return false;
     }
     if (rc != 0)
     {
-        p4 = std::format("{} could not be reached: {}", HostOf(p0), Reason(*c, rc, errorBuffer));
+        error = std::format("{} could not be reached: {}", HostOf(url), Reason(*c, rc, errorBuffer));
         return false;
     }
     return true;

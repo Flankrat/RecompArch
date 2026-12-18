@@ -64,6 +64,6 @@ void Window_StandAlone();
 // Whether the window has input focus.
 bool Window_Focused();
 // Cursor position in a fixed coordinate space; false when unavailable.
-bool Window_Cursor(int& x, int& y);
+bool Window_Cursor(int& cursorX, int& cursorY);
 // Maps a cursor position to 0..1 coordinates in the client area; false when outside it.
-bool Window_CursorInClient(int x, int y, float& u, float& v);
+bool Window_CursorInClient(int cursorX, int cursorY, float& normalizedX, float& normalizedY);

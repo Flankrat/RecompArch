@@ -19,11 +19,11 @@
 #include <string>
 #include <vector>
 
-void UiBackend_Init(void* p0)
+void UiBackend_Init(void* nativeWindow)
 {
-    ImGui_ImplSDL3_InitForD3D((SDL_Window*)p0);
+    ImGui_ImplSDL3_InitForD3D((SDL_Window*)nativeWindow);
     // In the game window the game's event loop decides whether the cursor shows.
-    if (p0 && p0 == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    if (nativeWindow && nativeWindow == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 }
 
 void UiBackend_NewFrame() { ImGui_ImplSDL3_NewFrame(); }
@@ -31,17 +31,17 @@ void UiBackend_Shutdown() { ImGui_ImplSDL3_Shutdown(); }
 
 static SDL_Window* s_launcher = nullptr;   // the launcher's window (null when there is none)
 
-void* UiWindow_Create(const char* p0, int p1, int p2)
+void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
 {
     // At most 90 % of the primary display's usable area.
     SDL_Rect usable{};
     if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 0 && usable.h > 0)
     {
-        p1 = std::min(p1, usable.w * 9 / 10);
-        p2 = std::min(p2, usable.h * 9 / 10);
+        pixelsWide = std::min(pixelsWide, usable.w * 9 / 10);
+        pixelsHigh = std::min(pixelsHigh, usable.h * 9 / 10);
     }
     // Hidden until the first frame is drawn (UiWindow_Show).
-    s_launcher = SDL_CreateWindow(p0, p1, p2,
+    s_launcher = SDL_CreateWindow(caption, pixelsWide, pixelsHigh,
                                   SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!s_launcher)
         LOG_WARN("the launcher window could not be created: {}", SDL_GetError());
@@ -59,9 +59,9 @@ void UiWindow_Show()
 // desktop sees a window that answers)
 void UiWindow_KeepResponding() { SDL_PumpEvents(); }
 
-bool UiWindow_Pump(uint32_t& p0, uint32_t& p1)
+bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
 {
-    p0 = p1 = 0;
+    newWidth = newHeight = 0;
     bool open = true;
     SDL_Event e;
     while (SDL_PollEvent(&e))
@@ -77,8 +77,8 @@ bool UiWindow_Pump(uint32_t& p0, uint32_t& p1)
             open = false;
         else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
         {
-            p0 = (uint32_t)std::max(1, (int)e.window.data1);
-            p1 = (uint32_t)std::max(1, (int)e.window.data2);
+            newWidth = (uint32_t)std::max(1, (int)e.window.data1);
+            newHeight = (uint32_t)std::max(1, (int)e.window.data2);
         }
     }
     return open;
@@ -108,10 +108,10 @@ void Shell_OpenUrl(const std::string& url)
     if (!SDL_OpenURL(url.c_str())) LOG_WARN("could not open {}: {}", url, SDL_GetError());
 }
 
-void Shell_OpenFolder(const std::filesystem::path& p0)
+void Shell_OpenFolder(const std::filesystem::path& folder)
 {
     // A file:// address of the absolute path; every byte except A-Z a-z 0-9 / - . _ ~ is %XX.
-    std::string path = std::filesystem::absolute(p0).string();
+    std::string path = std::filesystem::absolute(folder).string();
     std::string url = "file://";
     static const char kHex[] = "0123456789ABCDEF";
     for (unsigned char c : path)
@@ -278,14 +278,14 @@ struct ProgressState
     SDL_FRect button{};   // the Cancel button
 };  // CLEANROOM_BRACE(B3l.ui.cpp.12)
 
-ProgressDialog::ProgressDialog(const std::string& p0, const std::string& p1, const std::string& p2)
+ProgressDialog::ProgressDialog(const std::string& caption, const std::string& upperLine, const std::string& lowerLine)
 {
     ProgressState* st = new ProgressState;
     impl = st;
-    st->line1 = p1;
+    st->line1 = upperLine;
     // A long second line (a path) keeps its end, which says the most.
-    st->line2 = p2.size() > 64 ? "..." + p2.substr(p2.size() - 61) : p2;
-    if (!SDL_CreateWindowAndRenderer(p0.c_str(), kProgressW, kProgressH, 0, &st->window, &st->renderer))
+    st->line2 = lowerLine.size() > 64 ? "..." + lowerLine.substr(lowerLine.size() - 61) : lowerLine;
+    if (!SDL_CreateWindowAndRenderer(caption.c_str(), kProgressW, kProgressH, 0, &st->window, &st->renderer))
         LOG_WARN("the progress window could not be created: {}", SDL_GetError());
     st->button = SDL_FRect{(float)(kProgressW - 110), (float)(kProgressH - 46), 90.0f, 30.0f};
 }
@@ -298,7 +298,7 @@ ProgressDialog::~ProgressDialog()
     delete st;
 }
 
-bool ProgressDialog::Update(uint64_t p0, uint64_t p1)
+bool ProgressDialog::Update(uint64_t completed, uint64_t overall)
 {
     ProgressState* st = (ProgressState*)impl;
     const SDL_WindowID own = st->window ? SDL_GetWindowID(st->window) : 0;
@@ -339,7 +339,7 @@ bool ProgressDialog::Update(uint64_t p0, uint64_t p1)
         SDL_SetRenderDrawColor(r, 60, 60, 64, 255);
         SDL_RenderFillRect(r, &track);
         SDL_FRect fill = track;
-        fill.w = p1 ? (float)((double)track.w * (double)std::min(p0, p1) / (double)p1) : 0.0f;
+        fill.w = overall ? (float)((double)track.w * (double)std::min(completed, overall) / (double)overall) : 0.0f;
         SDL_SetRenderDrawColor(r, 50, 120, 220, 255);
         SDL_RenderFillRect(r, &fill);
         // The Cancel button.

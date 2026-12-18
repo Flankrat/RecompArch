@@ -60,17 +60,17 @@ extern "C" HRESULT WINAPI D3DCreateBlob(SIZE_T size, ID3DBlob** blob)
     return *blob ? S_OK : E_OUTOFMEMORY;
 }
 
-extern "C" HRESULT WINAPI D3DCompile(const void* p0, SIZE_T p1, const char* p2, const D3D_SHADER_MACRO* p3, ID3DInclude* p4, const char* p5, const char* p6, UINT p7, UINT p8, ID3DBlob** p9, ID3DBlob** p10)
+extern "C" HRESULT WINAPI D3DCompile(const void* sourceData, SIZE_T sourceSize, const char* sourceName, const D3D_SHADER_MACRO* defines, ID3DInclude* includeHandler, const char* entryPoint, const char* targetProfile, UINT compileFlags, UINT effectFlags, ID3DBlob** compiledShader, ID3DBlob** errorMessages)
 {
-    (void)p7;   // compile flags: vkd3d-shader has no equivalents we need
-    (void)p8;
-    if (p9) *p9 = nullptr;
-    if (p10) *p10 = nullptr;
-    if (p4) return E_NOTIMPL;   // the renderer never passes an include handler
+    (void)compileFlags;   // compile flags: vkd3d-shader has no equivalents we need
+    (void)effectFlags;
+    if (compiledShader) *compiledShader = nullptr;
+    if (errorMessages) *errorMessages = nullptr;
+    if (includeHandler) return E_NOTIMPL;   // the renderer never passes an include handler
 
     // The macros, up to the terminating entry with no name.
     std::vector<vkd3d_shader_macro> macros;
-    for (const D3D_SHADER_MACRO* m = p3; m && m->Name; m++) macros.push_back({m->Name, m->Definition ? m->Definition : ""});
+    for (const D3D_SHADER_MACRO* m = defines; m && m->Name; m++) macros.push_back({m->Name, m->Definition ? m->Definition : ""});
 
     // compile info -> HLSL source info (entry point, profile) -> preprocessor info (macros)
     vkd3d_shader_preprocess_info preprocess{};
@@ -81,8 +81,8 @@ extern "C" HRESULT WINAPI D3DCompile(const void* p0, SIZE_T p1, const char* p2, 
     vkd3d_shader_hlsl_source_info hlsl{};
     hlsl.type = VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO;
     hlsl.next = &preprocess;
-    hlsl.entry_point = p5;
-    hlsl.profile = p6;
+    hlsl.entry_point = entryPoint;
+    hlsl.profile = targetProfile;
 
     static const vkd3d_shader_compile_option kOptions[] = {
         {VKD3D_SHADER_COMPILE_OPTION_API_VERSION, VKD3D_SHADER_API_VERSION_1_19},
@@ -90,23 +90,23 @@ extern "C" HRESULT WINAPI D3DCompile(const void* p0, SIZE_T p1, const char* p2, 
     vkd3d_shader_compile_info info{};
     info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
     info.next = &hlsl;
-    info.source.code = p0;
-    info.source.size = p1;
+    info.source.code = sourceData;
+    info.source.size = sourceSize;
     info.source_type = VKD3D_SHADER_SOURCE_HLSL;
     info.target_type = VKD3D_SHADER_TARGET_DXBC_TPF;
     info.options = kOptions;
     info.option_count = 1;
     info.log_level = VKD3D_SHADER_LOG_WARNING;
-    info.source_name = p2;
+    info.source_name = sourceName;
 
     vkd3d_shader_code code{};
     char* messages = nullptr;
     int rc = vkd3d_shader_compile(&info, &code, &messages);
     // Warnings and errors go back as text, terminator included, if the caller wants them.
-    if (messages && *messages && p10) *p10 = MakeBlob(messages, strlen(messages) + 1);
+    if (messages && *messages && errorMessages) *errorMessages = MakeBlob(messages, strlen(messages) + 1);
     vkd3d_shader_free_messages(messages);
     if (rc < 0) return E_FAIL;
-    if (p9) *p9 = MakeBlob(code.code, code.size);
+    if (compiledShader) *compiledShader = MakeBlob(code.code, code.size);
     vkd3d_shader_free_shader_code(&code);
     return S_OK;
 }
