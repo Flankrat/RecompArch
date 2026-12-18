@@ -244,6 +244,28 @@ if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "RecompArch builds with clang (clang-cl on Windows), not ${CMAKE_CXX_COMPILER_ID}: "
                         "use a preset of CMakePresets.json (windows-clang, linux-clang)")
 endif()
+# The supported compiler is the LLVM release pinned in tools/fetch_toolchain.py, the one that
+# also builds players' game code (cmake/llvm-toolchain.cmake, the windows-clang and linux-clang
+# presets). The *-system presets take any clang: a different version may work, but only the
+# pin is tested; an older one is warned about here.
+file(STRINGS "${CMAKE_SOURCE_DIR}/tools/fetch_toolchain.py" _pin REGEX "^LLVM_VERSION = '[0-9.]+'")
+string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" RECOMP_PINNED_LLVM_VERSION "${_pin}")
+if(RECOMP_REQUIRE_PINNED_LLVM AND NOT CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL RECOMP_PINNED_LLVM_VERSION)
+    # a preset that uses the pin, on a build folder configured before with another clang (a
+    # toolchain file only counts on a folder's first configure)
+    message(FATAL_ERROR "This build folder (${CMAKE_BINARY_DIR}) was set up with clang "
+                        "${CMAKE_CXX_COMPILER_VERSION} (${CMAKE_CXX_COMPILER}), but the preset now uses the "
+                        "pinned LLVM ${RECOMP_PINNED_LLVM_VERSION}. Move the build folder away (or configure "
+                        "into a new one with -B) and configure again.")
+elseif(NOT ANDROID AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS RECOMP_PINNED_LLVM_VERSION)
+    # (Android keeps the NDK's clang, which comes paired with the NDK's system headers and C++
+    # library: tools/package_android.sh)
+    message(WARNING "clang ${CMAKE_CXX_COMPILER_VERSION} is older than the pinned LLVM "
+                    "${RECOMP_PINNED_LLVM_VERSION} (tools/fetch_toolchain.py) that the project is built and "
+                    "tested with: not supported, at your own risk. The windows-clang / linux-clang presets "
+                    "use the pinned one.")
+endif()
+message(STATUS "Compiler: clang ${CMAKE_CXX_COMPILER_VERSION} (pinned LLVM: ${RECOMP_PINNED_LLVM_VERSION})")
 # MSVC_FRONTEND: clang-cl (MSVC-style flags) rather than clang
 set(MSVC_FRONTEND "${MSVC}")
 set(CLANG ON)

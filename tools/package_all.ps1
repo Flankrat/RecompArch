@@ -17,7 +17,7 @@ For each recipe (recipes\<console>\<game>\recipe.json):
   Xbox 360 / Xbox: needs its program, built by cores\x360 or cores\xbox into
                    out\cores\<console>\; the folder's exe is then that game's launcher.
 the game's standalone program and its game code library are built in build\pkg-<game>\
-(clang-cl, or MSVC's cl without VS's Clang component; RelWithDebInfo; the exe in
+(the pinned LLVM's clang-cl, tools\fetch_toolchain.py --developer; RelWithDebInfo; the exe in
 build\pkg-<game>\out\ and the library in out\game_code\, so the development build's out\
 isn't touched) and tools\package.ps1 -App <program> -LinkGameData -CopySaves -GameCode puts
 them into dist\<program>\: the exe, the game's code library (game_code\), its shader cache
@@ -103,18 +103,19 @@ if (-not $env:VSCMD_VER) {
     Enter-VsDevShell -VsInstallPath $vsDir -SkipAutomaticLocation `
         -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo' | Out-Null
 }
-# The compiler: clang-cl with lld-link (VS's "C++ Clang Compiler for Windows" component) when
-# it is installed: it compiles the generated code about 2.4 times as fast as MSVC's cl (a
-# fresh Brawl build: 4.1 min instead of 9.8) and the game runs the same. Otherwise cl.
-$vsRoot = if ($env:VSINSTALLDIR) { $env:VSINSTALLDIR } else { $vsDir }
-$llvm = if ($vsRoot) { Join-Path $vsRoot 'VC\Tools\Llvm\x64\bin' } else { $null }
-if ($llvm -and (Test-Path (Join-Path $llvm 'clang-cl.exe'))) {
-    $env:PATH = "$llvm;$env:PATH"
-    $compiler = '-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_LINKER=lld-link -DCMAKE_MT=llvm-mt'
-} else {
-    "note: Visual Studio's Clang component isn't installed; building with MSVC's cl (slower)"
-    $compiler = '-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl'
-}
+# The compiler: clang-cl, lld-link and llvm-mt of the LLVM release pinned in
+# tools\fetch_toolchain.py, the same one players' game code is built with (fetched once into
+# the toolchain cache: fetch_toolchain.py --developer). Visual Studio still gives the C++
+# library and the Windows SDK. Named by full path: a build folder made with another compiler
+# before is set up again by CMake on its own (a changed compiler clears its cache).
+& py -3 (Join-Path $PSScriptRoot 'fetch_toolchain.py') --developer
+if ($LASTEXITCODE -ne 0) { "fetching the pinned LLVM failed (tools\fetch_toolchain.py --developer)"; exit 1 }
+$llvm = Join-Path (& py -3 (Join-Path $PSScriptRoot 'fetch_toolchain.py') --print-developer-dir) 'bin'
+$env:PATH = "$llvm;$env:PATH"
+$cl = (Join-Path $llvm 'clang-cl.exe') -replace '\\', '/'
+$compiler = "`"-DCMAKE_C_COMPILER=$cl`" `"-DCMAKE_CXX_COMPILER=$cl`" " +
+            "`"-DCMAKE_LINKER=$((Join-Path $llvm 'lld-link.exe') -replace '\\', '/')`" " +
+            "`"-DCMAKE_MT=$((Join-Path $llvm 'llvm-mt.exe') -replace '\\', '/')`" -DRECOMP_REQUIRE_PINNED_LLVM=ON"
 
 $failed = @()
 foreach ($json in Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | Sort-Object FullName) {

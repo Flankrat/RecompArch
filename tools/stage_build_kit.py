@@ -64,7 +64,7 @@ def main():
     # android: the project files only; the Android app brings its own Python and clang/lld
     # (tools/package_android.sh, tools/build_android_toolchain.sh)
     ap.add_argument('--platform', choices=sorted([*fetch_toolchain.FILES, 'android']), default='windows')
-    ap.add_argument('--cache', default=os.path.join(REPO, 'build', 'toolchain-cache'))
+    ap.add_argument('--cache', default=fetch_toolchain.default_cache())
     a = ap.parse_args()
     files = kit_files()
     for rel in files:
