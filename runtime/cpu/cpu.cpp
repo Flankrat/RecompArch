@@ -2191,8 +2191,8 @@ static void WritePageTableMarker(uint32_t pageTableBase)
     if (FILE* markerFile = fopen(markerPath.string().c_str(), "w"))
     {
         fprintf(markerFile,
-                "This game builds a page table of its own (SDR1 written with %08x).\n"
-                "Its recompiled code therefore has to translate memory accesses when it is built.\n",
+                "This game sets up a page table of its own (SDR1 = %08x): the build makes its code\n"
+                "translate memory accesses through it (tools/recomp.py sets_page_table).\n",
                 pageTableBase);
         fclose(markerFile);
         LOG_WARN("the game's code has to be built again, this time translating memory accesses (see {})",
