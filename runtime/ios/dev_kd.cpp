@@ -25,11 +25,12 @@ constexpr int32_t WC24_ERR_NETWORK = -31;
 constexpr int32_t WC24_ERR_ID_GENERATED = -35;
 constexpr int32_t WC24_ERR_ID_REGISTERED = -36;
 
-// The device writes most answers' result code at the start of the output buffer (Dolphin:
-// WriteReturnValue), and the IPC reply itself is 0
-void PutResult(uint32_t out, uint32_t outSize, int32_t v)
+// The IPC reply of this device is usually 0; the outcome the game checks sits in the first word
+// of its output buffer, written here when there is room for it (Dolphin: WriteReturnValue)
+void PutResult(uint32_t outputAddress, uint32_t outputSize, int32_t value)
 {
-    if (out && outSize >= 4) Write32(0x80000000 | out, (uint32_t)v);
+    if (outputAddress == 0 || outputSize < 4) return;
+    Write32(0x80000000u | outputAddress, static_cast<uint32_t>(value));
 }
 
 class KDRequest : public IOSDevice

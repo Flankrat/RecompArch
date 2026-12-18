@@ -12,28 +12,9 @@
 #include <string>
 #include <vector>
 
-// One buffer of an ioctlv: guest physical address and size
-struct IOVec
-{
-    uint32_t addr = 0;
-    uint32_t size = 0;
-};
-
-// A request as the framework read it from its request block
-struct IOSRequest
-{
-    uint32_t addr = 0;      // the request block (guest physical)
-    uint32_t command = 0;   // IPC command (1 open ... 7 ioctlv)
-    uint32_t fd = 0;
-    uint32_t ioctl = 0;     // ioctl / ioctlv number
-    uint32_t inAddr = 0, inSize = 0;     // ioctl input buffer
-    uint32_t outAddr = 0, outSize = 0;   // ioctl output buffer
-    std::vector<IOVec> in;  // ioctlv: the vectors IOS reads ...
-    std::vector<IOVec> io;  // ... and the ones it may write
-};
-
-// A device's answer: the value written to the request block, after delayTicks timebase ticks.
-// pending: no answer yet; the device answers later with IOS_SendDelayedReply.
+// What a device answers: the result for the block, whether that result comes later instead,
+// and how many timebase ticks pass before the reply. Built positionally: keep this order.
+// A pending request gets its answer later from the device through IOS_SendDelayedReply.
 struct IOSReply
 {
     int32_t value = 0;
@@ -41,72 +22,97 @@ struct IOSReply
     uint64_t delayTicks = 200;
 };
 
-// A device as one open file sees it (one object per open fd). The defaults: open and close
-// succeed; read, write and seek are invalid; an unknown ioctl or ioctlv is logged and invalid.
+// One guest buffer of an ioctlv (physical address, byte count); built positionally too
+struct IOVec
+{
+    uint32_t addr = 0;
+    uint32_t size = 0;
+};
+
+// Result codes, only the ones RecompArch uses (Dolphin's IOS/Device.h ReturnCode lists them all).
+// Generic IPC answers:
+constexpr int32_t IPC_SUCCESS = 0, IPC_EINVAL = -4, IPC_ENOENT = -6, IPC_EACCES = -1, IPC_EEXIST = -2;
+// file system (/dev/fs and NAND files):
+constexpr int32_t FS_ENOENT = -106, FS_ENFILE = -107, FS_EINVAL = -101, FS_EEXIST = -105, FS_EACCESS = -102;
+// titles (/dev/es):
+constexpr int32_t ES_EINVAL = -1017;
+
+struct IOSRequest;
+
+// Base of every device. A descriptor the game opens owns one of these; the framework hands it
+// each request on that descriptor.
 class IOSDevice
 {
 public:
-    explicit IOSDevice(std::string name) : m_name(std::move(name)) {}
+    explicit IOSDevice(const std::string& deviceName) : m_name(deviceName) {}
     virtual ~IOSDevice() = default;
     const std::string& Name() const { return m_name; }
 
-    virtual IOSReply Open(const std::string& path, uint32_t mode);
+    // Request-numbered calls; the base logs a number it doesn't know and answers invalid
+    virtual IOSReply Ioctlv(const IOSRequest& request);
+    virtual IOSReply Ioctl(const IOSRequest& request);
+    // Moving data and the position; invalid in the base
+    virtual IOSReply Write(uint32_t address, uint32_t size);
+    virtual IOSReply Seek(int32_t offset, int32_t origin);
+    virtual IOSReply Read(uint32_t address, uint32_t size);
+    // A descriptor's lifetime; the base accepts both
     virtual IOSReply Close();
-    virtual IOSReply Read(uint32_t addr, uint32_t size);
-    virtual IOSReply Write(uint32_t addr, uint32_t size);
-    virtual IOSReply Seek(int32_t offset, int32_t whence);
-    virtual IOSReply Ioctl(const IOSRequest& r);
-    virtual IOSReply Ioctlv(const IOSRequest& r);
+    virtual IOSReply Open(const std::string& path, uint32_t mode);
 
 protected:
     std::string m_name;
 };
 
-// IOS's own result codes (Dolphin's IOS/Device.h ReturnCode has the full set)
-enum : int32_t
+// One request block as the framework decoded it for a device
+struct IOSRequest
 {
-    IPC_SUCCESS = 0,
-    IPC_EACCES = -1,
-    IPC_EEXIST = -2,
-    IPC_EINVAL = -4,
-    IPC_ENOENT = -6,
-    FS_EINVAL = -101,
-    FS_EACCESS = -102,
-    FS_EEXIST = -105,
-    FS_ENOENT = -106,
-    FS_ENFILE = -107,
-    ES_EINVAL = -1017,
+    uint32_t ioctl = 0;                 // request number (ioctl, ioctlv)
+    std::vector<IOVec> in;              // ioctlv buffers the device only reads
+    std::vector<IOVec> io;              // ioctlv buffers the device may fill
+    uint32_t outAddr = 0, outSize = 0;  // ioctl reply buffer
+    uint32_t inAddr = 0, inSize = 0;    // ioctl argument buffer
+    uint32_t fd = 0;
+    uint32_t addr = 0;                  // where the block itself is (physical)
+    uint32_t command = 0;               // IPC command (1 open ... 7 ioctlv)
 };
 
+using SharedDevicePointer = std::shared_ptr<IOSDevice>;
+
 // ---- the framework (ios.cpp)
-
-// Stores the NAND root (UTF-8) and sets up the request timing; changes nothing on disk. For a
-// Wii disc (Disc_Open first) the game starts with its data partition open in /dev/di.
-void IOS_Init(const std::string& nandRoot);
+// Start-up with the host folder that holds the emulated NAND, and that folder afterwards.
+// IOS_Init keeps the root (UTF-8 text) and sets up the request timing; nothing on disk changes.
+// Call Disc_Open first: for a Wii disc the game then starts with /dev/di holding the data
+// partition open.
+void IOS_Init(const std::string& storageRoot);
 const std::string& IOS_NandRoot();
-// The game rang the IPC doorbell with this request block (hw/hollywood.cpp)
-void IOS_EnqueueRequest(uint32_t addr);
-// The IPC state changed: take one queued request, or deliver one queued reply
+// The game rang the doorbell for the block at this address (hw/hollywood.cpp)
+void IOS_EnqueueRequest(uint32_t requestBlockAddress);
+// Puts the result in the block and lets the game know after delayTicks
+void IOS_SendDelayedReply(uint32_t requestBlockAddress, int32_t value, uint64_t delayTicks = 0);
+// Passes on one waiting request or reply when IPC allows it
 void IOS_UpdateIPC();
-// A device's answer to a request it left pending, delivered delay timebase ticks from now
-void IOS_SendDelayedReply(uint32_t addr, int32_t value, uint64_t delay = 0);
-// ES's IOS reload: true if titleId is an IOS this program can run (then IPC stops until it is up)
-bool IOS_Reload(uint64_t titleId);
-// The guest thread's call chain (saved LRs from its stack frames), for logs
+// Switches to another IOS (ES asks for it); false when this program cannot run that one. On true,
+// IPC stops until the new IOS is up.
+bool IOS_Reload(uint64_t titleIdentifier);
+// Return addresses up the guest's stack frames, for log lines
 std::string IOS_GuestCallChain(int depth = 12);
-// The NUL-terminated text at a guest physical address, at most limit bytes
-std::string ReadGuestString(uint32_t addr, uint32_t limit = 64);
+// NUL-terminated guest text at a physical address, cut off at `limit` bytes
+std::string ReadGuestString(uint32_t physicalAddress, uint32_t limit = 64);
 
-// ---- the devices
-std::shared_ptr<IOSDevice> MakeDIDevice();
-std::shared_ptr<IOSDevice> MakeESDevice();
-std::shared_ptr<IOSDevice> MakeFSDevice();
-std::shared_ptr<IOSDevice> MakeSTMImmediate();
-std::shared_ptr<IOSDevice> MakeSTMEventHook();
-std::shared_ptr<IOSDevice> MakeKDRequest();
-std::shared_ptr<IOSDevice> MakeKDTime();
-std::shared_ptr<IOSDevice> MakeSDIODevice();
-// A NAND file opened through /dev/fs (nullptr with *err set when it can't be opened)
-std::shared_ptr<IOSDevice> MakeNandFile(const std::string& path, uint32_t mode, int32_t* err);
-// A device that answers every ioctl with success (logged)
-std::shared_ptr<IOSDevice> MakeStubDevice(const std::string& name);
+// ---- the devices it can make
+// Storage: the NAND file system, a single NAND file (null with *error set when it can't be
+// opened) and the SD card slot
+SharedDevicePointer MakeFSDevice();
+SharedDevicePointer MakeNandFile(const std::string& path, uint32_t mode, int32_t* error);
+SharedDevicePointer MakeSDIODevice();
+// Titles, tickets and launching (ES); the disc drive (DI)
+SharedDevicePointer MakeESDevice();
+SharedDevicePointer MakeDIDevice();
+// A named placeholder that logs each ioctl and answers success
+SharedDevicePointer MakeStubDevice(const std::string& name);
+// Power and system events (STM)
+SharedDevicePointer MakeSTMImmediate();
+SharedDevicePointer MakeSTMEventHook();
+// WiiConnect24's offline daemon: its clock, then its request channel
+SharedDevicePointer MakeKDTime();
+SharedDevicePointer MakeKDRequest();

@@ -35,20 +35,25 @@ struct Extent
     std::string text;
 };
 
-bool g_isGameCube = false;   // hw/hw.h; set by Disc_Open, which knows first
+// True for a GameCube disc; Disc_Open decides it from the header. Declared in hw/hw.h; it lives
+// here because Disc_Open is the first to know.
+bool g_isGameCube = false;
 
-// The open disc
-static std::vector<Extent> s_extents;              // sorted by offset, none empty
-static std::vector<uint8_t> s_fst;                 // game-visible file table, replacement entries repointed
-static std::map<std::string, fs::path> s_replaced; // lower-case files/ path -> the mod's file
-static std::string s_dataDir;
-static fs::path s_rawPath;                         // the image (or disc/unencrypted.bin); may be empty
-static uint8_t s_header[0x440];
-static uint64_t s_partitionOffset = 0;
-static std::mutex s_lock;                          // reads, the cache and the recent-files list
-// The last disc files read (host paths), newest first: where a program the game loads in
-// main.dol's place came from (runtime/cpu/cpu.cpp, for one the build hasn't recompiled)
-static std::vector<std::filesystem::path> s_recent;
+// Filled in by Disc_Open. The image file is the disc image or disc/unencrypted.bin; the file
+// table has the entries of mod-replaced files repointed.
+static std::string s_dataDir;                       // the installed game folder, as passed in
+static fs::path s_rawPath;                          // image file on the host, or empty when there is none
+static uint8_t s_header[0x440];                     // copy of boot.bin's opening bytes
+static std::vector<uint8_t> s_fst;                  // file table as the game is given it
+static uint64_t s_partitionOffset = 0;              // image offset where the data partition begins
+static std::map<std::string, fs::path> s_replaced;  // lower-cased path under files/ -> mod file on the host
+static std::vector<Extent> s_extents;               // partition pieces in ascending offset order
+
+// Reader side: the mutex covers the reads, the open-file cache and the list after it
+static std::mutex s_lock;
+// The recent list tells runtime/cpu/cpu.cpp where a program the game loads in main.dol's place
+// came from (for one the build hasn't recompiled)
+static std::vector<fs::path> s_recent;              // host files by last use, latest at the front
 
 // Host files kept open between reads, by their text. More than 64 at once: all are closed and the
 // cache starts again (a game that reads many small files keeps going without running out of
@@ -62,65 +67,69 @@ static void CloseAll()
     s_open.clear();
 }
 
-static FILE* OpenCached(const std::string& text, const fs::path& host)
+// The stream for a piece's host file, served from s_open under the piece text when present;
+// null when the file can't be opened (nothing is remembered then, so the next call retries)
+static FILE* OpenCached(const std::string& pieceText, const fs::path& hostPath)
 {
-    const auto it = s_open.find(text);
-    if (it != s_open.end()) return it->second;
+    if (const auto cached = s_open.find(pieceText); cached != s_open.end()) return cached->second;
     if (s_open.size() >= 64) CloseAll();
-    FILE* f = nullptr;
+    FILE* opened = nullptr;
 #ifdef _WIN32
-    // Sharing read, write and delete lets the mod manager overwrite or remove a mod's file during
-    // play; this handle still serves what it opened, and the next game start picks up the new file
-    HANDLE h = CreateFileW(host.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE)
+    // Other processes keep full access meanwhile: a mod manager may overwrite or remove the file,
+    // and this stream goes on reading the version it was given; the next game start reads the new one
+    const HANDLE handle = CreateFileW(hostPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle != INVALID_HANDLE_VALUE)
     {
-        const int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
-        if (fd >= 0) f = _fdopen(fd, "rb");
-        if (!f)
+        const int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDONLY | _O_BINARY);
+        if (descriptor == -1) CloseHandle(handle);
+        else
         {
-            if (fd >= 0) _close(fd);
-            else CloseHandle(h);
+            opened = _fdopen(descriptor, "rb");
+            if (opened == nullptr) _close(descriptor);   // (the descriptor owns the handle now)
         }
     }
 #else
-    f = fopen(host.c_str(), "rb");
+    opened = std::fopen(hostPath.c_str(), "rb");
 #endif
-    if (f) s_open[text] = f;   // (a file that won't open is tried again next time)
-    return f;
+    if (opened != nullptr) s_open.emplace(pieceText, opened);
+    return opened;
 }
 
-// A whole host file; false if it can't be opened
-static bool ReadWhole(const fs::path& p, std::vector<uint8_t>& out)
+// Loads all bytes of a host file into `contents`; false when it won't open or a read fails
+static bool ReadWhole(const fs::path& hostPath, std::vector<uint8_t>& contents)
 {
-    out.clear();
+    contents.clear();
 #ifdef _WIN32
-    FILE* f = _wfopen(p.c_str(), L"rb");
+    FILE* stream = _wfopen(hostPath.c_str(), L"rb");
 #else
-    FILE* f = fopen(p.c_str(), "rb");
+    FILE* stream = std::fopen(hostPath.c_str(), "rb");
 #endif
-    if (!f) return false;
-    uint8_t buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.insert(out.end(), buf, buf + n);
-    const bool ok = !ferror(f);
-    fclose(f);
-    return ok;
+    if (stream == nullptr) return false;
+    std::vector<uint8_t> chunk(0x10000);
+    size_t chunkLength = 0;
+    while ((chunkLength = fread(chunk.data(), 1, chunk.size(), stream)) != 0)
+        contents.insert(contents.end(), chunk.data(), chunk.data() + chunkLength);
+    const bool readWithoutError = ferror(stream) == 0;
+    fclose(stream);
+    return readWithoutError;
 }
 
 static uint32_t Be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
-static void AddExtent(std::vector<Extent>& list, uint64_t offset, uint64_t size, const fs::path& host,
-                      const std::string& text)
+// Puts a piece on the list; an empty one (no bytes) is left out
+static void AddExtent(std::vector<Extent>& pieceList, uint64_t pieceOffset, uint64_t pieceSize, const fs::path& hostPath,
+                      const std::string& pieceText)
 {
-    if (size == 0) return;
-    list.push_back({offset, size, host, text});
+    if (pieceSize == 0) return;
+    pieceList.push_back(Extent{pieceOffset, pieceSize, hostPath, pieceText});
 }
 
-static std::string PathText(const fs::path& p)
+// Forward-slash spelling of a host path, carried as UTF-8 bytes in a plain string
+static std::string PathText(const fs::path& hostPath)
 {
-    const std::u8string u = p.generic_u8string();
-    return std::string(u.begin(), u.end());
+    const std::u8string generic = hostPath.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(generic.data()), generic.size());
 }
 
 // A host path as UTF-8 text in the platform's own form (backslashes on Windows): how a mod's
@@ -194,17 +203,19 @@ static std::string FstNameUtf8(const std::string& raw)
     return out;
 }
 
-// A path below the install folder from UTF-8 text (never through the system's code page)
-static fs::path Utf8Path(const std::string& s)
+// Path whose bytes are taken as UTF-8 as they stand, so the system code page never touches them
+static fs::path Utf8Path(const std::string& text)
 {
-    return fs::path(std::u8string(s.begin(), s.end()));
+    const std::u8string_view utf8Bytes(reinterpret_cast<const char8_t*>(text.data()), text.size());
+    return fs::path(utf8Bytes);
 }
 
-static std::string Lower(std::string s)
+// Only the ASCII letters A-Z get folded; bytes of any other value are kept
+static std::string Lower(std::string text)
 {
-    for (char& c : s)
-        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-    return s;
+    for (char& character : text)
+        if ('A' <= character && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
+    return text;
 }
 
 // The disc's byte order: `value` stored at dst, most significant byte first
@@ -261,9 +272,10 @@ static uint64_t FindDataPartition()
         dataOffset = (uint64_t)Be32(entry) << 2;
         haveData = true;
     }
-    if (haveData) return dataOffset;
-    LOG_WARN("disc: the partition table of {} has no data partition; assuming offset 0", PathText(s_rawPath));
-    return 0;
+    if (!haveData)
+        LOG_WARN("disc: no entry of the data type in the partition table of {}; the partition is taken to start at 0",
+                 PathText(s_rawPath));
+    return haveData ? dataOffset : uint64_t{0};
 }
 
 bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std::vector<ModInfo>& mods)
@@ -283,7 +295,8 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
     std::error_code ec;
     s_rawPath = fs::exists(unencrypted, ec) ? unencrypted : Utf8Path(isoPath);
 
-    std::vector<uint8_t> boot, fst;
+    std::vector<uint8_t> fst;    // sys/fst.bin, loaded below
+    std::vector<uint8_t> boot;   // sys/boot.bin, loaded below
     if (!ReadWhole(sys / "boot.bin", boot) || boot.size() < 0x440)
     {
         LOG_ERROR("disc: {} is missing or too short", PathText(sys / "boot.bin"));
@@ -469,25 +482,27 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t len, uint8_t* out)
             NoteRecent(x.host);
         }
     }
-    if (!touched) LOG_WARN("disc: read of {:#x} bytes at {:#x} hits nothing on the disc", len, offset);
+    if (!touched) LOG_WARN("disc: reading {:#x} bytes from {:#x} hits no piece of the disc", len, offset);
     return true;
 }
 
-bool Disc_ReadRaw(uint64_t offset, uint32_t len, uint8_t* out)
-{
-    std::memset(out, 0, len);
-    std::lock_guard g(s_lock);
-    if (s_rawPath.empty()) return false;
-    FILE* f = OpenCached(PathText(s_rawPath), s_rawPath);
-    if (!f) return false;
-    if (_fseeki64(f, (int64_t)offset, SEEK_SET) == 0) (void)fread(out, 1, len, f);
-    return true;
-}
+uint64_t Disc_PartitionOffset() { return s_partitionOffset; }
 
 const uint8_t* Disc_Header() { return s_header; }
-const std::string& Disc_DataDir() { return s_dataDir; }
-uint64_t Disc_PartitionOffset() { return s_partitionOffset; }
+
 const std::vector<uint8_t>& Disc_Fst() { return s_fst; }
+
+const std::string& Disc_DataDir() { return s_dataDir; }
+
+bool Disc_ReadRaw(uint64_t imageOffset, uint32_t length, uint8_t* destination)
+{
+    std::memset(destination, 0, length);   // (whatever the image does not supply reads as zero)
+    std::lock_guard guard(s_lock);
+    FILE* image = s_rawPath.empty() ? nullptr : OpenCached(PathText(s_rawPath), s_rawPath);
+    if (image != nullptr && _fseeki64(image, static_cast<int64_t>(imageOffset), SEEK_SET) == 0)
+        static_cast<void>(fread(destination, 1, length, image));
+    return image != nullptr;
+}
 
 bool Disc_ReadFileByPath(const std::string& discPath, std::string& out)
 {

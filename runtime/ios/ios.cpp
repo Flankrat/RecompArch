@@ -93,43 +93,54 @@ uint32_t GuestLR()
     return g_curThread ? g_curThread->ctx.lr : 0;
 }
 
-void OnRequest(uint64_t addr, int64_t)
+// Both scheduler events end here: the block address joins its queue and IPC gets another look
+void EnqueueAndUpdate(std::deque<uint32_t>& queue, uint64_t blockAddress)
 {
-    s_requests.push_back((uint32_t)addr);
+    queue.push_back(static_cast<uint32_t>(blockAddress));
     IOS_UpdateIPC();
 }
 
-void OnReply(uint64_t addr, int64_t)
-{
-    s_replies.push_back((uint32_t)addr);
-    IOS_UpdateIPC();
-}
+void OnReply(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_replies, blockAddress); }
+
+void OnRequest(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_requests, blockAddress); }
 
 // ---- opening (IOS.cpp OpenDevice)
-std::shared_ptr<IOSDevice> MakeDevice(const std::string& path, uint32_t mode, int32_t* err)
+// Device nodes served by a device object of their own, with the factory that builds it
+struct DevicePathEntry
 {
-    *err = IPC_SUCCESS;
-    if (path == "/dev/di") return MakeDIDevice();
-    if (path == "/dev/es") return MakeESDevice();
-    if (path == "/dev/fs") return MakeFSDevice();
-    if (path == "/dev/stm/immediate") return MakeSTMImmediate();
-    if (path == "/dev/stm/eventhook") return MakeSTMEventHook();
-    if (path == "/dev/net/kd/request") return MakeKDRequest();
-    if (path == "/dev/net/kd/time") return MakeKDTime();
-    if (path == "/dev/sdio/slot0") return MakeSDIODevice();
-    if (path.rfind("/dev/usb/", 0) == 0)
+    const char* devicePath;
+    std::shared_ptr<IOSDevice> (*factory)();
+};
+const DevicePathEntry kDevicePathTable[] = {
+    // titles and the disc drive
+    {"/dev/es", MakeESDevice},
+    {"/dev/di", MakeDIDevice},
+    // storage: NAND file system and SD slot
+    {"/dev/fs", MakeFSDevice},
+    {"/dev/sdio/slot0", MakeSDIODevice},
+    // WiiConnect24
+    {"/dev/net/kd/time", MakeKDTime},
+    {"/dev/net/kd/request", MakeKDRequest},
+    // power and state events
+    {"/dev/stm/eventhook", MakeSTMEventHook},
+    {"/dev/stm/immediate", MakeSTMImmediate},
+};
+
+std::shared_ptr<IOSDevice> MakeDevice(const std::string& path, uint32_t mode, int32_t* error)
+{
+    *error = IPC_SUCCESS;
+    for (const DevicePathEntry& entry : kDevicePathTable)
+        if (path == entry.devicePath) return entry.factory();
+    if (path.starts_with("/dev/usb/"))
     {
-        auto dev = IOS::HLE::OpenUsbDevice(path, err);
-        if (!dev) *err = IPC_ENOENT;
-        return dev;
+        std::shared_ptr<IOSDevice> usbDevice = IOS::HLE::OpenUsbDevice(path, error);
+        if (usbDevice == nullptr) *error = IPC_ENOENT;
+        return usbDevice;
     }
-    if (path.rfind("/dev/", 0) == 0)
-    {
-        LOG_INFO("IOS: no device {} on this console", path);
-        *err = IPC_ENOENT;
-        return nullptr;
-    }
-    return MakeNandFile(path, mode, err);
+    if (!path.starts_with("/dev/")) return MakeNandFile(path, mode, error);
+    LOG_INFO("IOS: {} names a device this console doesn't have", path);
+    *error = IPC_ENOENT;
+    return nullptr;
 }
 
 IOSReply Open(const std::string& path, uint32_t mode)
@@ -162,71 +173,131 @@ IOSReply Open(const std::string& path, uint32_t mode)
     return r;
 }
 
+// ---- one request (IOS.cpp HandleIPCCommand)
 // a guest buffer a device may touch: in RAM (an empty one always passes)
 bool BufferOk(uint32_t addr, uint32_t size)
 {
     return size == 0 || PhysRangeOk(addr, size);
 }
 
-// ---- one request (IOS.cpp HandleIPCCommand)
-IOSReply Handle(uint32_t addr, std::shared_ptr<IOSDevice>& devOut)
+// Request block commands the framework accepts (1..7)
+enum : uint32_t
 {
-    const uint32_t a = 0x80000000 | addr;
-    IOSRequest r;
-    r.addr = addr;
-    r.command = Read32(a);
-    r.fd = Read32(a + 8);
-    if (r.command < 1 || r.command > 7) return {IPC_EINVAL, false, kBadCommandTicks};
+    kIoctlvCommand = 7,
+    kOpenCommand = 1,
+    kSeekCommand = 5,
+    kCloseCommand = 2,
+    kIoctlCommand = 6,
+    kReadCommand = 3,
+    kWriteCommand = 4,
+};
 
-    if (r.command == 1)
-        return Open(ReadGuestString(Read32(a + 0x0C)), Read32(a + 0x10));
+// `Count` big-endian guest words in a row, starting `byteOffset` past a physical address and
+// fetched through the cached mirror
+template <size_t Count>
+std::array<uint32_t, Count> CachedMirrorWords(uint32_t physicalAddress, uint32_t byteOffset)
+{
+    std::array<uint32_t, Count> words{};
+    const uint32_t mirrored = 0x80000000u | physicalAddress;
+    for (size_t wordIndex = 0; wordIndex < Count; ++wordIndex)
+        words[wordIndex] = Read32(mirrored + byteOffset + static_cast<uint32_t>(wordIndex * 4));
+    return words;
+}
 
-    if (r.fd >= kMaxFds || !s_fds[r.fd]) return {IPC_EINVAL, false, kBadFdTicks};
-    std::shared_ptr<IOSDevice> dev = s_fds[r.fd];
-    devOut = dev;
+// A request member that is a plain copy of one block word, and where in the block that word is
+struct RequestFieldBinding
+{
+    uint32_t IOSRequest::*member;
+    uint32_t byteOffset;
+};
+// taken for any command
+const RequestFieldBinding kEveryRequestFields[] = {{&IOSRequest::fd, 0x08}, {&IOSRequest::command, 0x00}};
+// taken for an ioctl: its buffers, then the request number
+const RequestFieldBinding kIoctlFields[] = {
+    {&IOSRequest::outAddr, 0x18}, {&IOSRequest::inSize, 0x14}, {&IOSRequest::outSize, 0x1C},
+    {&IOSRequest::inAddr, 0x10},  {&IOSRequest::ioctl, 0x0C},
+};
 
-    switch (r.command)
+template <size_t Count>
+void CopyRequestFields(IOSRequest& request, const RequestFieldBinding (&bindings)[Count])
+{
+    for (const RequestFieldBinding& binding : bindings)
+        request.*binding.member = CachedMirrorWords<1>(request.addr, binding.byteOffset)[0];
+}
+
+// RECOMP_IOS_TRACE line for a read or write, with a peek at the buffer's opening two words
+void TraceTransfer(const IOSRequest& request, const IOSDevice& device, uint32_t bufferAddress, uint32_t size)
+{
+    std::array<uint32_t, 2> leadingWords{};
+    for (size_t wordIndex = 0; wordIndex < leadingWords.size(); ++wordIndex)
     {
-    case 2:   // close
-        s_fds[r.fd].reset();
-        return dev->Close();
-    case 3:   // read
-    case 4:   // write
-    {
-        const uint32_t buf = Read32(a + 0x0C), size = Read32(a + 0x10);
-        if (!BufferOk(buf, size)) return {IPC_EINVAL};
-        if (Trace())
-        {
-            const uint32_t w0 = size >= 4 && BufferOk(buf, 4) ? Read32(0x80000000 | buf) : 0;
-            const uint32_t w1 = size >= 8 && BufferOk(buf + 4, 4) ? Read32(0x80000000 | (buf + 4)) : 0;
-            LOG_INFO("IOS: {} fd {} ({}): {:#x} bytes at {:08x} [{:08x} {:08x}], LR {:08x}, calls {}", CommandName(r.command),
-                     r.fd, dev->Name(), size, buf, w0, w1, GuestLR(), IOS_GuestCallChain());
-        }
-        return r.command == 3 ? dev->Read(buf, size) : dev->Write(buf, size);
+        const uint32_t wordOffset = static_cast<uint32_t>(wordIndex * 4);
+        if (size >= wordOffset + 4 && BufferOk(bufferAddress + wordOffset, 4))
+            leadingWords[wordIndex] = CachedMirrorWords<1>(bufferAddress, wordOffset)[0];
     }
-    case 5:   // seek
-        return dev->Seek((int32_t)Read32(a + 0x0C), (int32_t)Read32(a + 0x10));
-    case 6:   // ioctl
-        r.ioctl = Read32(a + 0x0C);
-        r.inAddr = Read32(a + 0x10);
-        r.inSize = Read32(a + 0x14);
-        r.outAddr = Read32(a + 0x18);
-        r.outSize = Read32(a + 0x1C);
-        if (!BufferOk(r.inAddr, r.inSize) || !BufferOk(r.outAddr, r.outSize)) return {IPC_EINVAL};
-        return dev->Ioctl(r);
-    default:  // ioctlv
+    LOG_INFO("IOS: {} for fd {} ({}), {:#x} bytes at {:08x} [{:08x} {:08x}]; guest LR {:08x}, call chain {}",
+             CommandName(request.command), request.fd, device.Name(), size, bufferAddress, leadingWords[0],
+             leadingWords[1], GuestLR(), IOS_GuestCallChain());
+}
+
+IOSReply Handle(uint32_t blockAddress, std::shared_ptr<IOSDevice>& deviceOut)
+{
+    // invalid-argument answer; the delay is the usual one unless a specific one is given
+    const auto invalid = [](uint64_t delayTicks = IOSReply{}.delayTicks) { return IOSReply{IPC_EINVAL, false, delayTicks}; };
+
+    IOSRequest request;
+    request.addr = blockAddress;
+    CopyRequestFields(request, kEveryRequestFields);
+    if (request.command < kOpenCommand || request.command > kIoctlvCommand) return invalid(kBadCommandTicks);
+
+    if (request.command == kOpenCommand)
     {
-        r.ioctl = Read32(a + 0x0C);
-        const uint32_t nIn = Read32(a + 0x10), nIo = Read32(a + 0x14), table = Read32(a + 0x18);
-        if ((uint64_t)nIn + nIo > 64) return {IPC_EINVAL};
-        if (!BufferOk(table, 8 * (nIn + nIo))) return {IPC_EINVAL};
-        for (uint32_t i = 0; i < nIn + nIo; i++)
+        const auto [pathAddress, mode] = CachedMirrorWords<2>(blockAddress, 0x0C);
+        return Open(ReadGuestString(pathAddress), mode);
+    }
+
+    // every other command acts on an open descriptor
+    if (request.fd >= kMaxFds || s_fds[request.fd] == nullptr) return invalid(kBadFdTicks);
+    deviceOut = s_fds[request.fd];
+    IOSDevice& device = *deviceOut;
+
+    switch (request.command)
+    {
+    case kSeekCommand:
+    {
+        const auto [offsetWord, originWord] = CachedMirrorWords<2>(blockAddress, 0x0C);
+        return device.Seek(static_cast<int32_t>(offsetWord), static_cast<int32_t>(originWord));
+    }
+    case kCloseCommand:
+        s_fds[request.fd].reset();   // (deviceOut keeps the object alive for the call below)
+        return device.Close();
+    case kReadCommand:
+    case kWriteCommand:
+    {
+        const auto [bufferAddress, size] = CachedMirrorWords<2>(blockAddress, 0x0C);
+        if (!BufferOk(bufferAddress, size)) return invalid();
+        if (Trace()) TraceTransfer(request, device, bufferAddress, size);
+        return request.command == kWriteCommand ? device.Write(bufferAddress, size) : device.Read(bufferAddress, size);
+    }
+    case kIoctlCommand:
+        CopyRequestFields(request, kIoctlFields);
+        if (!BufferOk(request.inAddr, request.inSize) || !BufferOk(request.outAddr, request.outSize)) return invalid();
+        return device.Ioctl(request);
+    default:   // kIoctlvCommand
+    {
+        const auto [requestNumber, inputCount, inOutCount, vectorTable] = CachedMirrorWords<4>(blockAddress, 0x0C);
+        request.ioctl = requestNumber;
+        const uint64_t vectorCount = uint64_t{inputCount} + inOutCount;
+        if (vectorCount > 64 || !BufferOk(vectorTable, static_cast<uint32_t>(vectorCount * 8))) return invalid();
+        for (uint32_t vectorIndex = 0; vectorIndex < vectorCount; ++vectorIndex)
         {
-            const IOVec v{Read32(0x80000000 | (table + 8 * i)), Read32(0x80000000 | (table + 8 * i + 4))};
-            if (!BufferOk(v.addr, v.size)) return {IPC_EINVAL};
-            (i < nIn ? r.in : r.io).push_back(v);
+            // each table entry: address word, then size word
+            const auto [vectorAddress, vectorSize] = CachedMirrorWords<2>(vectorTable, vectorIndex * 8);
+            if (!BufferOk(vectorAddress, vectorSize)) return invalid();
+            std::vector<IOVec>& destinationList = vectorIndex < inputCount ? request.in : request.io;
+            destinationList.push_back(IOVec{vectorAddress, vectorSize});
         }
-        return dev->Ioctlv(r);
+        return device.Ioctlv(request);
     }
     }
 }
@@ -340,13 +411,18 @@ void IOS_SendDelayedReply(uint32_t addr, int32_t value, uint64_t delay)
         LOG_ERROR("IOS: reply to request block {:08x}, which is not in RAM; dropped", addr);
         return;
     }
-    const uint32_t a = 0x80000000 | addr;
-    const uint32_t command = Read32(a);
-    Write32(a + 4, (uint32_t)value);
-    // IOS writes back the command that was responded to in the FD field.
-    Write32(a + 8, command);
-    // IOS also overwrites the command type with the reply type.
-    Write32(a, 8);
+    // The answered command is fetched before the command word is overwritten with the reply marker
+    const uint32_t block = 0x80000000u | addr;
+    const uint32_t answeredCommand = Read32(block);
+    struct ReplyWord
+    {
+        uint32_t byteOffset;
+        uint32_t word;
+    };
+    // As real IOS does it (Dolphin's IOS.cpp notes both): the fd field (0x08) is given the command
+    // being answered, and the command field (0x00) is given the reply type, 8; the result goes to 0x04
+    const ReplyWord replyWords[] = {{0x08, answeredCommand}, {0x00, 8}, {0x04, static_cast<uint32_t>(value)}};
+    for (const ReplyWord& replyWord : replyWords) Write32(block + replyWord.byteOffset, replyWord.word);
     Sched_ScheduleIn(s_evtReply, delay, addr);
 }
 
