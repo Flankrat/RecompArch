@@ -22,26 +22,26 @@ extern std::atomic<bool> g_pauseRequested;         // cpu/cpu.cpp: the game wait
 extern uint32_t g_captureFrame;                    // the frame to capture (Ctrl+F9, --capture)
 extern uint32_t g_framesPresented;                 // frames shown so far
 
-static SDL_Window* s_window = nullptr;   // the game window (main thread)
+static SDL_Window* s_playWindow = nullptr;   // the game window (main thread)
 static bool s_openGL = false;   // an OpenGL window (Window_UseOpenGL), else a Vulkan one
 // Read from other threads.
 static std::atomic<bool> s_resized{false};     // the size changed since Window_TakeResized
-static std::atomic<bool> s_focused{false};     // has the keyboard focus
-static std::atomic<int> s_pixelW{0}, s_pixelH{0};   // drawable size in pixels
-static std::atomic<int> s_mouseX{-1}, s_mouseY{-1}; // mouse position in window coordinates
-static std::atomic<bool> s_mouseInside{false};
+static std::atomic<bool> s_hasKeyboardFocus{false};     // has the keyboard focus
+static std::atomic<int> s_drawableWidth{0}, s_drawableHeight{0};   // drawable size in pixels
+static std::atomic<int> s_pointerHorizontal{-1}, s_pointerVertical{-1}; // mouse position in window coordinates
+static std::atomic<bool> s_pointerOverWindow{false};
 // Main thread only.
-static int s_windowW = 1, s_windowH = 1;       // window size in window coordinates
+static int s_logicalWidth = 1, s_logicalHeight = 1;       // window size in window coordinates
 static uint64_t s_lastMouseMove = 0;           // SDL_GetTicks() of the last mouse motion
 
 // Reads the window's size in pixels (for the renderer) and in window coordinates (for the mouse).
-static void UpdateSize()
+static void RefreshWindowMeasurements()
 {
     int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(s_window, &w, &h);
-    s_pixelW = w;
-    s_pixelH = h;
-    SDL_GetWindowSize(s_window, &s_windowW, &s_windowH);
+    SDL_GetWindowSizeInPixels(s_playWindow, &w, &h);
+    s_drawableWidth = w;
+    s_drawableHeight = h;
+    SDL_GetWindowSize(s_playWindow, &s_logicalWidth, &s_logicalHeight);
 }
 
 // What Window_Create asks for, and whether the main thread managed it.
@@ -77,22 +77,22 @@ static void CreateWindowOnMainThread(void* userData)
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
     }
-    s_window = SDL_CreateWindow(title.c_str(), p->width, p->height,
+    s_playWindow = SDL_CreateWindow(title.c_str(), p->width, p->height,
                                 SDL_WINDOW_RESIZABLE | (s_openGL ? SDL_WINDOW_OPENGL : SDL_WINDOW_VULKAN) |
                                     SDL_WINDOW_HIGH_PIXEL_DENSITY | (p->fullscreen ? SDL_WINDOW_FULLSCREEN : 0) |
                                     // (a hidden run, config.h g_hiddenRun: never shown)
                                     (g_hiddenRun ? SDL_WINDOW_HIDDEN : 0));
-    if (!s_window)
+    if (!s_playWindow)
     {
         LOG_ERROR("window: could not be created ({})", SDL_GetError());
         return;
     }
-    Sdl_SetAppIcon(s_window);
-    if (g_config.keepOnTop) SDL_SetWindowAlwaysOnTop(s_window, true);
-    UpdateSize();
+    Sdl_SetAppIcon(s_playWindow);
+    if (g_config.keepOnTop) SDL_SetWindowAlwaysOnTop(s_playWindow, true);
+    RefreshWindowMeasurements();
     p->created = true;
-    const SDL_WindowFlags windowFlags = SDL_GetWindowFlags(s_window);
-    s_focused.store((windowFlags & SDL_WINDOW_INPUT_FOCUS) != 0);
+    const SDL_WindowFlags windowFlags = SDL_GetWindowFlags(s_playWindow);
+    s_hasKeyboardFocus.store((windowFlags & SDL_WINDOW_INPUT_FOCUS) != 0);
 }
 
 bool Window_Create(int width, int height, bool fullscreen)
@@ -111,7 +111,7 @@ bool Window_Create(int width, int height, bool fullscreen)
     return false;
 }
 
-void* Window_Handle() { return s_window; }
+void* Window_Handle() { return s_playWindow; }
 
 // SDL hands out the Vulkan entry point; creating the window with SDL_WINDOW_VULKAN already
 // loaded the Vulkan library, so it is available here
@@ -128,7 +128,7 @@ std::vector<const char*> Window_VulkanInstanceExtensions()
 bool Window_VulkanCreateSurface(void* instance, uint64_t* surface)
 {
     VkSurfaceKHR s{};   // (SDL's Vulkan types: no VK_NULL_HANDLE)
-    if (!SDL_Vulkan_CreateSurface(s_window, (VkInstance)instance, nullptr, &s))
+    if (!SDL_Vulkan_CreateSurface(s_playWindow, (VkInstance)instance, nullptr, &s))
     {
         LOG_ERROR("Vulkan: cannot make a surface for the window ({})", SDL_GetError());
         return false;
@@ -142,20 +142,20 @@ void Window_UseOpenGL() { s_openGL = true; }
 
 void* Window_GLCreateContext()
 {
-    SDL_GLContext c = SDL_GL_CreateContext(s_window);
+    SDL_GLContext c = SDL_GL_CreateContext(s_playWindow);
     if (!c) LOG_ERROR("OpenGL: cannot make a 4.5 core context ({})", SDL_GetError());
     return c;
 }
 
 bool Window_GLMakeCurrent(void* context)
 {
-    if (SDL_GL_MakeCurrent(s_window, (SDL_GLContext)context)) return true;
+    if (SDL_GL_MakeCurrent(s_playWindow, (SDL_GLContext)context)) return true;
     LOG_ERROR("OpenGL: SDL_GL_MakeCurrent failed ({})", SDL_GetError());
     return false;
 }
 
 void* Window_GLGetProcAddress(const char* name) { return (void*)SDL_GL_GetProcAddress(name); }
-void Window_GLSwap() { SDL_GL_SwapWindow(s_window); }
+void Window_GLSwap() { SDL_GL_SwapWindow(s_playWindow); }
 void Window_GLSetSwapInterval(int interval) { SDL_GL_SetSwapInterval(interval); }
 
 static void GLProbeOnMain(void* userdata)
@@ -208,8 +208,8 @@ GLProbe Window_GLProbe()
 
 void Window_ClientSize(int& width, int& height)
 {
-    width = s_pixelW;
-    height = s_pixelH;
+    width = s_drawableWidth;
+    height = s_drawableHeight;
 }
 
 bool Window_TakeResized() { return s_resized.exchange(false); }
@@ -217,7 +217,7 @@ bool Window_TakeResized() { return s_resized.exchange(false); }
 // Called on the main thread to switch fullscreen on (non-null userdata) or off.
 static void SetFullscreenOnMain(void* userdata)
 {
-    if (s_window) SDL_SetWindowFullscreen(s_window, userdata != nullptr);
+    if (s_playWindow) SDL_SetWindowFullscreen(s_playWindow, userdata != nullptr);
 }
 
 void Window_SetFullscreen(bool on)
@@ -229,9 +229,9 @@ void Window_SetFullscreen(bool on)
 // Fullscreen on/off, on SDL's main thread (Window_ToggleFullscreen, Alt+Enter); g_config follows
 static void ToggleFullscreenOnMain(void*)
 {
-    if (!s_window) return;
-    bool on = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN) == 0;   // the new state
-    SDL_SetWindowFullscreen(s_window, on);
+    if (!s_playWindow) return;
+    bool on = (SDL_GetWindowFlags(s_playWindow) & SDL_WINDOW_FULLSCREEN) == 0;   // the new state
+    SDL_SetWindowFullscreen(s_playWindow, on);
     g_config.fullscreen = on;
 }
 
@@ -240,7 +240,7 @@ void Window_ToggleFullscreen() { SDL_RunOnMainThread(ToggleFullscreenOnMain, nul
 // Display > Keep window on top (the mouse cursor setting is read by the event loop)
 static void ApplyDisplayOnMain(void*)
 {
-    if (s_window) SDL_SetWindowAlwaysOnTop(s_window, g_config.keepOnTop);
+    if (s_playWindow) SDL_SetWindowAlwaysOnTop(s_playWindow, g_config.keepOnTop);
 }
 
 void Window_ApplyDisplay() { SDL_RunOnMainThread(ApplyDisplayOnMain, nullptr, false); }
@@ -253,8 +253,8 @@ static std::atomic<int> s_wantW{0}, s_wantH{0};
 // while it is fullscreen.
 static void SetSizeOnMain(void*)
 {
-    if (s_window && !(SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN))
-        SDL_SetWindowSize(s_window, s_wantW, s_wantH);
+    if (s_playWindow && !(SDL_GetWindowFlags(s_playWindow) & SDL_WINDOW_FULLSCREEN))
+        SDL_SetWindowSize(s_playWindow, s_wantW, s_wantH);
 }
 
 void Window_SetSize(int width, int height)
@@ -264,22 +264,22 @@ void Window_SetSize(int width, int height)
     SDL_RunOnMainThread(SetSizeOnMain, nullptr, false);
 }
 
-bool Window_Focused() { return s_window && s_focused; }
+bool Window_Focused() { return s_playWindow && s_hasKeyboardFocus; }
 
 bool Window_Cursor(int& cursorX, int& cursorY)
 {
-    if (!s_window) return false;
-    cursorX = s_mouseX;
-    cursorY = s_mouseY;
+    if (!s_playWindow) return false;
+    cursorX = s_pointerHorizontal;
+    cursorY = s_pointerVertical;
     return true;
 }
 
 bool Window_CursorInClient(int cursorX, int cursorY, float& normalizedX, float& normalizedY)
 {
     // Only while the mouse is over the window and the point is inside it.
-    if (!s_mouseInside || cursorX < 0 || cursorY < 0 || cursorX >= s_windowW || cursorY >= s_windowH) return false;
-    normalizedX = (float)cursorX / (float)s_windowW;
-    normalizedY = (float)cursorY / (float)s_windowH;
+    if (!s_pointerOverWindow || cursorX < 0 || cursorY < 0 || cursorX >= s_logicalWidth || cursorY >= s_logicalHeight) return false;
+    normalizedX = (float)cursorX / (float)s_logicalWidth;
+    normalizedY = (float)cursorY / (float)s_logicalHeight;
     return true;
 }
 
@@ -288,7 +288,7 @@ static void HandleEvent(const SDL_Event& e)
 {
     // Window events of other windows (the GL probe's hidden one) are not ours.
     if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
-        (!s_window || e.window.windowID != SDL_GetWindowID(s_window)))
+        (!s_playWindow || e.window.windowID != SDL_GetWindowID(s_playWindow)))
         return;
     Input_HandleEvent(e);   // controllers being plugged in or out
     switch (e.type)
@@ -301,25 +301,25 @@ static void HandleEvent(const SDL_Event& e)
         Platform_Terminate(0);
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-        UpdateSize();
+        RefreshWindowMeasurements();
         s_resized = true;
         break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
     case SDL_EVENT_WINDOW_FOCUS_LOST:
     {
         bool focused = e.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
-        s_focused = focused;
+        s_hasKeyboardFocus = focused;
         if (g_config.pauseOnFocusLoss) g_pauseRequested = !focused;
         break;
     }
     case SDL_EVENT_MOUSE_MOTION:
-        s_mouseX = static_cast<int>(e.motion.x);
-        s_mouseY = static_cast<int>(e.motion.y);
-        s_mouseInside = true;
+        s_pointerHorizontal = static_cast<int>(e.motion.x);
+        s_pointerVertical = static_cast<int>(e.motion.y);
+        s_pointerOverWindow = true;
         s_lastMouseMove = SDL_GetTicks();
         break;
-    case SDL_EVENT_WINDOW_MOUSE_LEAVE: s_mouseInside = false; break;
-    case SDL_EVENT_WINDOW_MOUSE_ENTER: s_mouseInside = true; break;
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: s_pointerOverWindow = false; break;
+    case SDL_EVENT_WINDOW_MOUSE_ENTER: s_pointerOverWindow = true; break;
     case SDL_EVENT_KEY_DOWN:
         if (e.key.repeat) break;
         // Alt+Enter: fullscreen on/off, right here (this is the main thread).
@@ -335,7 +335,7 @@ static void HandleEvent(const SDL_Event& e)
 
 void Window_RunEventLoop()
 {
-    int cursorShown = -1;   // what was last applied: -1 nothing yet, 0 hidden, 1 shown
+    int appliedCursorState = -1;   // what was last applied: -1 nothing yet, 0 hidden, 1 shown
     for (;;)
     {
         SDL_Event e;
@@ -344,17 +344,17 @@ void Window_RunEventLoop()
             HandleEvent(e);
             while (SDL_PollEvent(&e)) HandleEvent(e);
         }
-        if (!s_window) continue;
+        if (!s_playWindow) continue;
         // Display > Mouse cursor: 1 always shown, 0 shown for 3 s after it moved, else hidden.
         bool show = g_config.mouseCursor == 1 ||
                     (g_config.mouseCursor == 0 && SDL_GetTicks() - s_lastMouseMove < 3000);
-        if ((int)show != cursorShown)
+        if ((int)show != appliedCursorState)
         {
             if (show)
                 SDL_ShowCursor();
             else
                 SDL_HideCursor();
-            cursorShown = show;
+            appliedCursorState = show;
         }
     }
 }

@@ -13,7 +13,7 @@
 namespace
 {
 std::mutex s_lock;
-PadState s_pads[4];
+PadState s_controllerSlots[4];
 bool s_connected[4] = {};
 }   // namespace
 
@@ -23,14 +23,14 @@ void Android_SetPad(int index, bool connected, uint16_t buttons, int16_t lx, int
     if (index < 0 || index >= 4) return;
     std::lock_guard lk(s_lock);
     s_connected[index] = connected;
-    s_pads[index] = { buttons, lx, ly, rx, ry, lt, rt };
+    s_controllerSlots[index] = { buttons, lx, ly, rx, ry, lt, rt };
 }
 
 bool Pad_Read(int index, PadState& out)
 {
     if (index < 0 || index >= 4) return false;
     std::lock_guard lk(s_lock);
-    out = s_pads[index];
+    out = s_controllerSlots[index];
     return s_connected[index];
 }
 

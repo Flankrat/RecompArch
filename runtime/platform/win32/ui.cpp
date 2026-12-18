@@ -27,7 +27,7 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 // input.cpp: hands the first non-XInput (SDL) pad to ImGui, once per ImGui frame
-void Pad_FeedImGui();
+void Pad_PushMenuNavigation();
 
 // UTF-8 text as UTF-16 for the Windows calls
 static std::wstring Widen(const std::string& s)
@@ -45,7 +45,7 @@ void UiBackend_Init(void* window) { ImGui_ImplWin32_Init(window); }
 void UiBackend_NewFrame()
 {
     ImGui_ImplWin32_NewFrame();
-    Pad_FeedImGui();   // (after the backend: it only reads XInput pad 0)
+    Pad_PushMenuNavigation();   // (after the backend: it only reads XInput pad 0)
 }
 
 void UiBackend_Shutdown() { ImGui_ImplWin32_Shutdown(); }
@@ -53,15 +53,15 @@ void UiBackend_Shutdown() { ImGui_ImplWin32_Shutdown(); }
 // ---------------------------------------------------------------- the start-up (launcher) window
 namespace
 {
-HWND s_launcher = nullptr;                // the launcher's window (null when there is none)
+HWND s_startupWindow = nullptr;                // the launcher's window (null when there is none)
 HRESULT s_comInit = E_FAIL;               // what CoInitializeEx said in UiWindow_Create
 bool s_quit = false;   // the user closed the launcher window
-uint32_t s_resizeW = 0, s_resizeH = 0;    // new client size not yet handed to UiWindow_Pump
+uint32_t s_pendingWidth = 0, s_pendingHeight = 0;    // new client size not yet handed to UiWindow_Pump
 const std::wstring s_launcherClass = std::wstring(AppInfo::kNameW) + L"Launcher";   // window class name
 
 // The launcher window's messages. ImGui sees each one first; resizing and closing are only
 // noted here and acted on by the hub's loop (UiWindow_Pump).
-LRESULT CALLBACK LauncherProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+LRESULT CALLBACK HandleStartupWindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return TRUE;   // (ImGui used it)
     switch (msg)
@@ -69,8 +69,8 @@ LRESULT CALLBACK LauncherProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE:
         if (wp != SIZE_MINIMIZED)   // (a minimised window keeps its last real size)
         {
-            s_resizeW = LOWORD(lp);
-            s_resizeH = HIWORD(lp);
+            s_pendingWidth = LOWORD(lp);
+            s_pendingHeight = HIWORD(lp);
             return 0;
         }
         break;
@@ -88,7 +88,7 @@ void* UiWindow_Create(const char* title, int width, int height)
     s_comInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
-    wc.lpfnWndProc = LauncherProc;
+    wc.lpfnWndProc = HandleStartupWindowMessage;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));   // (32512: the standard arrow)
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));               // the program's icon (resource 1)
@@ -105,17 +105,17 @@ void* UiWindow_Create(const char* title, int width, int height)
     int x = work.left + std::max(0, (int)(work.right - work.left) - width) / 2;
     int y = work.top + std::max(0, (int)(work.bottom - work.top) - height) / 2;
     // (WS_CLIPCHILDREN: a game may draw in a child window of this one)
-    s_launcher = CreateWindowW(s_launcherClass.c_str(), Widen(title).c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y,
+    s_startupWindow = CreateWindowW(s_launcherClass.c_str(), Widen(title).c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y,
                                width, height, nullptr, nullptr, inst, nullptr);
     s_quit = false;
-    s_resizeW = s_resizeH = 0;
-    return s_launcher;
+    s_pendingWidth = s_pendingHeight = 0;
+    return s_startupWindow;
 }
 
 void UiWindow_Show()
 {
-    ShowWindow(s_launcher, SW_SHOWDEFAULT);
-    UpdateWindow(s_launcher);
+    ShowWindow(s_startupWindow, SW_SHOWDEFAULT);
+    UpdateWindow(s_startupWindow);
 }
 
 // GetTickCount64 of the hub thread's last look at its messages: the "Not responding" watch
@@ -134,9 +134,9 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
         DispatchMessageW(&m);
     }
     // hand out a size change once
-    resizeW = s_resizeW;
-    resizeH = s_resizeH;
-    s_resizeW = s_resizeH = 0;
+    resizeW = s_pendingWidth;
+    resizeH = s_pendingHeight;
+    s_pendingWidth = s_pendingHeight = 0;
     return !s_quit;
 }
 
@@ -160,23 +160,23 @@ WINDOWPLACEMENT s_savedPlacement{ sizeof(WINDOWPLACEMENT) };
 
 void UiWindow_SetFullscreen(bool on)
 {
-    if (!s_launcher || on == s_launcherFullscreen) return;
+    if (!s_startupWindow || on == s_launcherFullscreen) return;
     s_launcherFullscreen = on;
     if (on)
     {
-        GetWindowPlacement(s_launcher, &s_savedPlacement);
+        GetWindowPlacement(s_startupWindow, &s_savedPlacement);
         MONITORINFO mi{ sizeof(mi) };
-        GetMonitorInfoW(MonitorFromWindow(s_launcher, MONITOR_DEFAULTTONEAREST), &mi);
-        SetWindowLongW(s_launcher, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
+        GetMonitorInfoW(MonitorFromWindow(s_startupWindow, MONITOR_DEFAULTTONEAREST), &mi);
+        SetWindowLongW(s_startupWindow, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN);
         const RECT& m = mi.rcMonitor;   // (the whole monitor, taskbar included)
-        SetWindowPos(s_launcher, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
+        SetWindowPos(s_startupWindow, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED);
     }
     else
     {
         // framed again, where and how big it was before
-        SetWindowLongW(s_launcher, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
-        SetWindowPlacement(s_launcher, &s_savedPlacement);
-        SetWindowPos(s_launcher, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        SetWindowLongW(s_startupWindow, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN);
+        SetWindowPlacement(s_startupWindow, &s_savedPlacement);
+        SetWindowPos(s_startupWindow, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     }
 }
 
@@ -185,15 +185,15 @@ bool UiWindow_Fullscreen() { return s_launcherFullscreen; }
 void UiWindow_SetOnTop(bool on)
 {
     // (its dialogs, windows it owns, stay above it, so they come along into the top band)
-    if (s_launcher)
-        SetWindowPos(s_launcher, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (s_startupWindow)
+        SetWindowPos(s_startupWindow, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 void UiWindow_Destroy()
 {
-    if (s_launcher) DestroyWindow(s_launcher);
+    if (s_startupWindow) DestroyWindow(s_startupWindow);
     UnregisterClassW(s_launcherClass.c_str(), GetModuleHandleW(nullptr));
-    s_launcher = nullptr;
+    s_startupWindow = nullptr;
     // undo UiWindow_Create's CoInitializeEx, if it worked
     if (SUCCEEDED(s_comInit)) CoUninitialize();
     s_comInit = E_FAIL;
@@ -216,16 +216,16 @@ namespace
 {
 // COM set up for as long as this object lives (the dialogs also run with no launcher window,
 // which is what normally sets COM up); undone only if this call did it
-struct ComScope
+struct ComInitGuard
 {
     HRESULT result;
-    ComScope() : result(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
-    ~ComScope()
+    ComInitGuard() : result(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)) {}
+    ~ComInitGuard()
     {
         if (SUCCEEDED(result)) CoUninitialize();
     }
-    ComScope(const ComScope&) = delete;
-    ComScope& operator=(const ComScope&) = delete;
+    ComInitGuard(const ComInitGuard&) = delete;
+    ComInitGuard& operator=(const ComInitGuard&) = delete;
 };
 }   // namespace
 
@@ -236,7 +236,7 @@ namespace
 bool PickFile(std::filesystem::path& out, const COMDLG_FILTERSPEC* filters, UINT count, const std::wstring& title,
               bool folder = false)
 {
-    ComScope com;   // (declared first, so it outlives the dialog below)
+    ComInitGuard com;   // (declared first, so it outlives the dialog below)
     IFileOpenDialog* dialog = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return false;
     if (folder)
@@ -323,7 +323,7 @@ bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title,
 // it could not be made; Update then just reports "not cancelled")
 struct ProgressDialogImpl
 {
-    ComScope com;
+    ComInitGuard com;
     IProgressDialog* dialog = nullptr;
 };
 

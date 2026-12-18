@@ -27,11 +27,11 @@ extern bool g_noMessageBox;     // --no-message-box: no dialog after a crash
 void Gamepad_StopRumble();      // input/gamepad.h: all motors off
 
 // The guest thread (the one Crash_SampleGuestPC interrupts), and whether it is known yet.
-static pthread_t s_guestThread;
-static std::atomic<bool> s_guestKnown{false};
+static pthread_t s_samplingTarget;
+static std::atomic<bool> s_samplingTargetSet{false};
 // What the sample handler leaves behind: the interrupted pc, and a flag that it ran.
 static std::atomic<uintptr_t> s_sampledPc{0};
-static std::atomic<bool> s_sampled{false};
+static std::atomic<bool> s_addressStored{false};
 // The real-time signal used to interrupt the guest thread for a sample.
 static int SampleSignal() { return SIGRTMIN + 3; }
 
@@ -45,7 +45,7 @@ static uintptr_t ContextPc(const ucontext_t* uc) { return (uintptr_t)uc->uc_mcon
 #endif
 
 // A readable name for a fatal signal (for the log, stderr and the report).
-static const char* SignalName(int sig)
+static const char* DescribeSignal(int sig)
 {
     switch (sig)
     {
@@ -62,7 +62,7 @@ static const char* SignalName(int sig)
 static constexpr unsigned kCrashSeconds = 10;
 
 // The handler for the fatal signals: logs, writes the report, shows the box, ends the process.
-static void CrashHandler(int sig, siginfo_t* info, void* ucv)
+static void OnFatalSignal(int sig, siginfo_t* info, void* ucv)
 {
     // A fault inside this handler itself: give up at once instead of looping.
     static std::atomic<bool> s_inHandler{false};
@@ -73,7 +73,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
     // the signal's name on stderr (write), and alarm() with SIGALRM's default action, which ends
     // the process if the report isn't done in kCrashSeconds (Dec 5 bug scan).
     {
-        const char* name = SignalName(sig);
+        const char* name = DescribeSignal(sig);
         const char head[] = "\n=== crash: ";
         (void)!write(STDERR_FILENO, head, sizeof(head) - 1);
         (void)!write(STDERR_FILENO, name, strlen(name));
@@ -86,7 +86,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
     // Where it happened, and (for bad memory accesses) the address that was touched.
     uintptr_t rip = ContextPc((const ucontext_t*)ucv);
     uintptr_t addr = (sig == SIGSEGV || sig == SIGBUS) ? (uintptr_t)info->si_addr : 0;
-    LOG_ERROR("CRASH: {} (code {}) at pc {:#x}, fault address {:#x}", SignalName(sig), info->si_code, rip, addr);
+    LOG_ERROR("CRASH: {} (code {}) at pc {:#x}, fault address {:#x}", DescribeSignal(sig), info->si_code, rip, addr);
     // A fault inside the guest's 4 GiB window: say which guest address that is.
     if (g_base && addr >= (uintptr_t)g_base && addr < (uintptr_t)g_base + 0x100000000ull)
         LOG_ERROR("  that is guest address {:08x}", (uint32_t)(addr - (uintptr_t)g_base));
@@ -142,7 +142,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
     // signal handler; it is accepted because the process ends right after.
     CrashReport_SetHostFrames(rip, frames, n);   // (becomes stack.txt, the trace Sentry shows)
     std::filesystem::path report = CrashReport_Write(
-        "crash", std::format("host exception {} {} (fault address {:x})", SignalName(sig), where, addr));
+        "crash", std::format("host exception {} {} (fault address {:x})", DescribeSignal(sig), where, addr));
     CrashReport_SessionEnd();
     alarm(0);   // (report done: the watchdog is off, so the box can stay up while the player reads)
     Gamepad_StopRumble();   // otherwise a rumbling pad keeps shaking behind the message box
@@ -168,10 +168,10 @@ static void UseAltStack()
 }
 
 // Runs on the guest thread when Crash_SampleGuestPC signals it: note where it was.
-static void SampleHandler(int, siginfo_t*, void* ucv)
+static void NoteInterruptedAddress(int, siginfo_t*, void* ucv)
 {
     s_sampledPc.store(ContextPc((const ucontext_t*)ucv), std::memory_order_relaxed);
-    s_sampled.store(true, std::memory_order_release);
+    s_addressStored.store(true, std::memory_order_release);
 }
 
 void Crash_Init()
@@ -183,13 +183,13 @@ void Crash_Init()
     backtrace(warm, 1);
     // The fatal signals, on the alternate stack.
     struct sigaction sa{};
-    sa.sa_sigaction = CrashHandler;
+    sa.sa_sigaction = OnFatalSignal;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &sa, nullptr);
     // The sampling signal.
     struct sigaction ss{};
-    ss.sa_sigaction = SampleHandler;
+    ss.sa_sigaction = NoteInterruptedAddress;
     ss.sa_flags = SA_SIGINFO | SA_RESTART;
     sigemptyset(&ss.sa_mask);
     sigaction(SampleSignal(), &ss, nullptr);
@@ -201,20 +201,20 @@ void Crash_StartSamplers()
     if (getenv("RECOMP_SLOW_SAMPLE") || getenv("RECOMP_IRQ_STALLS"))
         LOG_WARN("RECOMP_SLOW_SAMPLE and RECOMP_IRQ_STALLS only work on Windows; ignored here");
     // The calling thread is the guest thread.
-    s_guestThread = pthread_self();
-    s_guestKnown = true;
+    s_samplingTarget = pthread_self();
+    s_samplingTargetSet = true;
 }
 
-bool Crash_GuestThreadKnown() { return s_guestKnown; }
+bool Crash_GuestThreadKnown() { return s_samplingTargetSet; }
 
 uintptr_t Crash_SampleGuestPC()
 {
-    s_sampled.store(false, std::memory_order_relaxed);
-    if (pthread_kill(s_guestThread, SampleSignal()) != 0) return 0;
+    s_addressStored.store(false, std::memory_order_relaxed);
+    if (pthread_kill(s_samplingTarget, SampleSignal()) != 0) return 0;
     // Wait up to about 50 ms for the handler to answer.
     for (int i = 0; i < 1000; i++)
     {
-        if (s_sampled.load(std::memory_order_acquire)) return s_sampledPc.load(std::memory_order_relaxed);
+        if (s_addressStored.load(std::memory_order_acquire)) return s_sampledPc.load(std::memory_order_relaxed);
         usleep(50);
     }
     return 0;

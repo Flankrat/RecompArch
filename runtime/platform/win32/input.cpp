@@ -30,7 +30,7 @@ XInputSlot s_xinput[4];
 // Reads XInput user `slot` into `state`. Asking XInput about a slot with nothing in it takes
 // a long time, so a slot that was empty last time is asked again only after a second has
 // passed, unless `force` is set. True when a controller answered.
-bool XInputRead(int slot, XINPUT_STATE& state, bool force)
+bool QuerySlotState(int slot, XINPUT_STATE& state, bool force)
 {
     XInputSlot& s = s_xinput[slot];
     ULONGLONG now = GetTickCount64();
@@ -45,10 +45,10 @@ bool XInputRead(int slot, XINPUT_STATE& state, bool force)
 }
 
 // Whether XInput has a controller in `slot` (rate-limited like any non-forced read)
-bool XInputPresent(int slot)
+bool SlotHasController(int slot)
 {
     XINPUT_STATE state;
-    return XInputRead(slot, state, false);
+    return QuerySlotState(slot, state, false);
 }
 
 // ---------------------------------------------------------------- SDL3 (non-XInput pads)
@@ -138,7 +138,7 @@ void SdlScan()
 {
     // which slots XInput has a controller in (those are never given to an SDL pad)
     bool xinputUsed[4];
-    for (int i = 0; i < 4; i++) xinputUsed[i] = XInputPresent(i);
+    for (int i = 0; i < 4; i++) xinputUsed[i] = SlotHasController(i);
 
     // drop pads that are no longer there
     for (int i = 0; i < 4; i++)
@@ -231,9 +231,9 @@ float AxisAmount(Sint16 value, float from, float to)
 // Called once per ImGui frame (from ui.cpp's UiBackend_NewFrame, after ImGui's Win32 backend).
 // That backend only knows XInput user 0; without such a pad the menus follow the first SDL pad
 // instead, fed to ImGui here as gamepad keys.
-void Pad_FeedImGui()
+void Pad_PushMenuNavigation()
 {
-    if (XInputPresent(0)) return;   // (ImGui's backend reads that one itself)
+    if (SlotHasController(0)) return;   // (ImGui's backend reads that one itself)
     std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
     if (!SdlUpdate()) return;
     SDL_Gamepad* pad = SdlPadForUi();
@@ -284,7 +284,7 @@ void Pad_FeedImGui()
 bool Pad_PlayStation(int index)
 {
     // (an XInput pad in that slot is never a PlayStation one)
-    if (index < 0 || index > 3 || XInputPresent(index)) return false;
+    if (index < 0 || index > 3 || SlotHasController(index)) return false;
     std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
     return s_sdlReady && s_sdlSlot[index] && SdlGamepad_PlayStation(s_sdlSlot[index]);
 }
@@ -294,7 +294,7 @@ bool Pad_Read(int index, PadState& out)
     if (static_cast<unsigned>(index) > 3u) return false;   // only slots 0..3 exist (negatives wrap high)
     // XInput first; slot 0 is always asked so player 1's pad is found at once
     XINPUT_STATE state;
-    if (XInputRead(index, state, index == 0))
+    if (QuerySlotState(index, state, index == 0))
     {
         const XINPUT_GAMEPAD& g = state.Gamepad;
         out.buttons = g.wButtons;   // (PAD_* bits use XInput's values)

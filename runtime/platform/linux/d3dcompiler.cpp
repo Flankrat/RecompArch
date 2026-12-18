@@ -29,10 +29,10 @@ public:
         *out = nullptr;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_liveReferences; }
     ULONG STDMETHODCALLTYPE Release() override
     {
-        ULONG left = --m_refs;
+        ULONG left = --m_liveReferences;
         if (left == 0) delete this;
         return left;
     }
@@ -40,12 +40,12 @@ public:
     SIZE_T STDMETHODCALLTYPE GetBufferSize() override { return m_data.size(); }
 
 private:
-    std::atomic<ULONG> m_refs{1};
+    std::atomic<ULONG> m_liveReferences{1};
     std::vector<uint8_t> m_data;
 };
 
 // A new blob of `size` bytes, holding a copy of `data` when it is given; null without memory.
-Blob* MakeBlob(const void* data, size_t size)
+Blob* CreateBlobCopy(const void* data, size_t size)
 {
     Blob* b = new (std::nothrow) Blob(size);
     if (b && data && size) memcpy(b->GetBufferPointer(), data, size);
@@ -56,7 +56,7 @@ Blob* MakeBlob(const void* data, size_t size)
 extern "C" HRESULT WINAPI D3DCreateBlob(SIZE_T size, ID3DBlob** blob)
 {
     if (!blob) return E_INVALIDARG;
-    *blob = MakeBlob(nullptr, size);
+    *blob = CreateBlobCopy(nullptr, size);
     return *blob ? S_OK : E_OUTOFMEMORY;
 }
 
@@ -130,12 +130,12 @@ extern "C" HRESULT WINAPI D3DCompile(const void* sourceData, SIZE_T sourceSize, 
     const bool compiled = vkd3dResult >= 0;
 
     // The shader output comes first: it exists only after a success.
-    if (compiled && compiledShader) *compiledShader = MakeBlob(compiledCode.code, compiledCode.size);
+    if (compiled && compiledShader) *compiledShader = CreateBlobCopy(compiledCode.code, compiledCode.size);
     vkd3d_shader_free_shader_code(&compiledCode);
 
     // Messages exist after a failure as well as after a success.
     if (messageText && messageText[0] && errorMessages)
-        *errorMessages = MakeBlob(messageText, strlen(messageText) + 1);
+        *errorMessages = CreateBlobCopy(messageText, strlen(messageText) + 1);
     vkd3d_shader_free_messages(messageText);
 
     return compiled ? S_OK : E_FAIL;

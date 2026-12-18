@@ -16,8 +16,8 @@
 #include <vector>
 
 // the engine and its output
-static IXAudio2* s_xa = nullptr;
-static IXAudio2MasteringVoice* s_master = nullptr;
+static IXAudio2* s_audioEngine = nullptr;
+static IXAudio2MasteringVoice* s_outputVoice = nullptr;
 
 // the DSP's stream: voice, the rate it was made for, samples not yet handed over, and the
 // handed-over batches XAudio2 may still be reading
@@ -61,7 +61,7 @@ static void MakeDspVoice(uint32_t rate)
     s_dspVoice = nullptr;
     s_dspInFlight.clear();
     WAVEFORMATEX wf = PcmFormat(2, rate);
-    if (FAILED(s_xa->CreateSourceVoice(&s_dspVoice, &wf)))
+    if (FAILED(s_audioEngine->CreateSourceVoice(&s_dspVoice, &wf)))
     {
         LOG_ERROR("audio: no XAudio2 voice for the DSP output at {} Hz", rate);
         s_dspVoice = nullptr;
@@ -97,28 +97,28 @@ void AudioOut_Init()
 {
     // XAudio2 is COM-based
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (FAILED(XAudio2Create(&s_xa, 0, XAUDIO2_DEFAULT_PROCESSOR)))
+    if (FAILED(XAudio2Create(&s_audioEngine, 0, XAUDIO2_DEFAULT_PROCESSOR)))
     {
         LOG_ERROR("audio: XAudio2 could not be started; running without sound");
-        s_xa = nullptr;
+        s_audioEngine = nullptr;
         return;
     }
-    if (FAILED(s_xa->CreateMasteringVoice(&s_master)))
+    if (FAILED(s_audioEngine->CreateMasteringVoice(&s_outputVoice)))
     {
         LOG_ERROR("audio: no audio output device for XAudio2; running without sound");
-        s_master = nullptr;
-        s_xa->Release();
-        s_xa = nullptr;
+        s_outputVoice = nullptr;
+        s_audioEngine->Release();
+        s_audioEngine = nullptr;
         return;
     }
-    if (g_audioMute) s_master->SetVolume(0.0f);
+    if (g_audioMute) s_outputVoice->SetVolume(0.0f);
     // (tools/smoke_test.ps1 looks for this line)
     LOG_INFO("audio: XAudio2 output is up{}", g_audioMute ? ", volume held at zero by --mute" : "");
 }
 
 void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 {
-    if (!s_xa) return;
+    if (!s_audioEngine) return;
     if (!s_dspVoice || s_dspRate != sampleRate) MakeDspVoice(sampleRate);
     if (!s_dspVoice) return;
     // each frame is 4 bytes: right then left, both big-endian; staged as left, right in host order
@@ -171,7 +171,7 @@ static std::deque<std::vector<int16_t>> s_discInFlight;
 
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_xa) return;
+    if (!s_audioEngine) return;
     if (!s_discVoice || s_discRate != sampleRate)
     {
         // a new rate needs a new voice; the old one's queued buffers are gone with it
@@ -179,7 +179,7 @@ void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate
         s_discVoice = nullptr;
         s_discInFlight.clear();
         WAVEFORMATEX wf = PcmFormat(2, sampleRate);
-        if (FAILED(s_xa->CreateSourceVoice(&s_discVoice, &wf)))
+        if (FAILED(s_audioEngine->CreateSourceVoice(&s_discVoice, &wf)))
         {
             s_discVoice = nullptr;   // the next push makes another attempt
             return;
@@ -212,19 +212,19 @@ void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate
 // plus the raw dump file all four share under --dump-audio.
 static constexpr uint32_t kSpeakerRate = 6000;
 static constexpr uint32_t kSpeakerBatch = kSpeakerRate / 50;   // 120 samples
-static IXAudio2SourceVoice* s_spkVoice[4] = {};
-static std::vector<int16_t> s_spkStaging[4];
-static std::deque<std::vector<int16_t>> s_spkInFlight[4];
+static IXAudio2SourceVoice* s_remoteVoice[4] = {};
+static std::vector<int16_t> s_remoteGathered[4];
+static std::deque<std::vector<int16_t>> s_remoteSubmitted[4];
 static FILE* s_spkDump = nullptr;   // speaker_dump.raw
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {
-    if (!s_xa || chan < 0 || chan > 3) return;
-    IXAudio2SourceVoice*& v = s_spkVoice[chan];
+    if (!s_audioEngine || chan < 0 || chan > 3) return;
+    IXAudio2SourceVoice*& v = s_remoteVoice[chan];
     if (!v)
     {
         WAVEFORMATEX wf = PcmFormat(1, kSpeakerRate);   // mono: 2 bytes per frame
-        if (FAILED(s_xa->CreateSourceVoice(&v, &wf)))
+        if (FAILED(s_audioEngine->CreateSourceVoice(&v, &wf)))
         {
             v = nullptr;
             return;
@@ -241,20 +241,20 @@ void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
             fflush(s_spkDump);   // keep the file complete even if the run ends abruptly
         }
     }
-    auto& st = s_spkStaging[chan];
+    auto& st = s_remoteGathered[chan];
     const float scale = g_speakerVolume * g_audioVolume;
     for (uint32_t i = 0; i < samples; i++) st.push_back((int16_t)(pcm[i] * scale));
     if (st.size() < kSpeakerBatch) return;
     XAUDIO2_VOICE_STATE vs;
     v->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    DropPlayed(s_spkInFlight[chan], vs.BuffersQueued);
+    DropPlayed(s_remoteSubmitted[chan], vs.BuffersQueued);
     // more than 120 ms waiting: drop this batch rather than fall further behind
     if (vs.BuffersQueued > 6)
     {
         st.clear();
         return;
     }
-    SubmitStaged(v, st, s_spkInFlight[chan]);
+    SubmitStaged(v, st, s_remoteSubmitted[chan]);
 }
 
 // Extra stereo sources: slots 0-3 are the integrated GBAs, slot 4 the Skylanders portal. Each
@@ -267,7 +267,7 @@ static std::deque<std::vector<int16_t>> s_extraInFlight[kExtraSlots];
 
 static void PushExtra(int index, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (index < 0 || index >= kExtraSlots || sampleRate == 0 || !s_xa) return;
+    if (index < 0 || index >= kExtraSlots || sampleRate == 0 || !s_audioEngine) return;
     IXAudio2SourceVoice*& v = s_extraVoice[index];
     if (!v || s_extraRate[index] != sampleRate)
     {
@@ -275,7 +275,7 @@ static void PushExtra(int index, const int16_t* lr, uint32_t frames, uint32_t sa
         v = nullptr;
         s_extraInFlight[index].clear();
         WAVEFORMATEX wf = PcmFormat(2, sampleRate);
-        if (FAILED(s_xa->CreateSourceVoice(&v, &wf)))
+        if (FAILED(s_audioEngine->CreateSourceVoice(&v, &wf)))
         {
             v = nullptr;   // tried again on the next push
             return;

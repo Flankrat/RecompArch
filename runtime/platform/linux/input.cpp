@@ -15,21 +15,21 @@ namespace
 // The four player slots. Connects and disconnects come in on the main thread, the game reads
 // from its own thread, so every access holds the mutex.
 std::mutex s_padLock;
-SDL_Gamepad* s_pads[4] = {};
+SDL_Gamepad* s_openControllers[4] = {};
 
 // A gamepad was connected: put it in the first free slot (unless it already has one).
-void AddPad(SDL_JoystickID id)
+void OpenIntoFreeSlot(SDL_JoystickID id)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    for (SDL_Gamepad* p : s_pads)
+    for (SDL_Gamepad* p : s_openControllers)
         if (p && SDL_GetGamepadID(p) == id) return;   // already in a slot
     for (int i = 0; i < 4; i++)
     {
-        if (s_pads[i]) continue;
-        s_pads[i] = SDL_OpenGamepad(id);
-        if (s_pads[i])
+        if (s_openControllers[i]) continue;
+        s_openControllers[i] = SDL_OpenGamepad(id);
+        if (s_openControllers[i])
         {
-            const char* name = SDL_GetGamepadName(s_pads[i]);
+            const char* name = SDL_GetGamepadName(s_openControllers[i]);
             LOG_INFO("controller in slot {}: {}", i + 1, name ? name : "?");
         }
         return;
@@ -38,15 +38,15 @@ void AddPad(SDL_JoystickID id)
 }
 
 // A gamepad was disconnected: free every slot that held it.
-void RemovePad(SDL_JoystickID id)
+void CloseAndFreeSlot(SDL_JoystickID id)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
     for (int i = 0; i < 4; i++)
     {
-        if (s_pads[i] && SDL_GetGamepadID(s_pads[i]) == id)
+        if (s_openControllers[i] && SDL_GetGamepadID(s_openControllers[i]) == id)
         {
-            SDL_CloseGamepad(s_pads[i]);
-            s_pads[i] = nullptr;
+            SDL_CloseGamepad(s_openControllers[i]);
+            s_openControllers[i] = nullptr;
             LOG_INFO("controller in slot {} was disconnected", i + 1);
         }
     }
@@ -93,9 +93,9 @@ void Input_HandleEvent(const SDL_Event& event)
 {
     // Only connects and disconnects matter here; buttons and sticks are read on demand.
     if (event.type == SDL_EVENT_GAMEPAD_ADDED)
-        AddPad(event.gdevice.which);
+        OpenIntoFreeSlot(event.gdevice.which);
     else if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
-        RemovePad(event.gdevice.which);
+        CloseAndFreeSlot(event.gdevice.which);
 }
 
 bool Key_Down(int virtualKey)
@@ -123,24 +123,24 @@ bool Key_Down(int virtualKey)
 bool Pad_PlayStation(int port)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    return port >= 0 && port < 4 && s_pads[port] && SdlGamepad_PlayStation(s_pads[port]);
+    return port >= 0 && port < 4 && s_openControllers[port] && SdlGamepad_PlayStation(s_openControllers[port]);
 }
 
 bool Pad_Read(int port, PadState& snapshot)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    if (port < 0 || port >= 4 || !s_pads[port]) return false;
-    SdlGamepad_Read(s_pads[port], snapshot);
+    if (port < 0 || port >= 4 || !s_openControllers[port]) return false;
+    SdlGamepad_Read(s_openControllers[port], snapshot);
     return true;
 }
 
 void Pad_SetRumble(int port, uint16_t lowMotor, uint16_t highMotor)
 {
     std::lock_guard<std::mutex> lock(s_padLock);
-    if (port < 0 || port >= 4 || !s_pads[port]) return;
+    if (port < 0 || port >= 4 || !s_openControllers[port]) return;
     // SDL turns the rumble off by itself once the given duration has passed, but the game
     // switches the motor on and expects it to keep going until it switches it off again. So a
     // running motor gets the longest duration SDL takes (0xFFFF ms), and strength 0 stops it.
     uint32_t duration = (lowMotor || highMotor) ? 0xFFFF : 0;
-    SDL_RumbleGamepad(s_pads[port], lowMotor, highMotor, duration);
+    SDL_RumbleGamepad(s_openControllers[port], lowMotor, highMotor, duration);
 }

@@ -15,12 +15,12 @@
 
 namespace
 {
-constexpr uint32_t kMaxSide = 4096;   // larger pictures are refused before allocating
+constexpr uint32_t kLongestEdgeAllowed = 4096;   // larger pictures are refused before allocating
 
 // ---------------------------------------------------------------- PNG (libpng's simplified API)
 
 // libpng's png_image (png.h, PNG_IMAGE_VERSION 1).
-struct PngImage
+struct SimplifiedApiControlBlock
 {
     void* opaque;
     uint32_t version;
@@ -32,20 +32,20 @@ struct PngImage
     uint32_t warning_or_error;
     char message[64];
 };
-static_assert(sizeof(void*) != 8 || sizeof(PngImage) == 104, "png_image is 104 bytes on LP64");
-static_assert(sizeof(void*) != 8 || offsetof(PngImage, warning_or_error) == 32, "png_image layout");
-static_assert(std::is_standard_layout_v<PngImage>, "png_image must be a plain struct");
+static_assert(sizeof(void*) != 8 || sizeof(SimplifiedApiControlBlock) == 104, "png_image is 104 bytes on LP64");
+static_assert(sizeof(void*) != 8 || offsetof(SimplifiedApiControlBlock, warning_or_error) == 32, "png_image layout");
+static_assert(std::is_standard_layout_v<SimplifiedApiControlBlock>, "png_image must be a plain struct");
 
-constexpr uint32_t kPngImageVersion = 1;   // PNG_IMAGE_VERSION
-constexpr uint32_t kPngFormatRgba = 3;     // PNG_FORMAT_RGBA
-constexpr uint32_t kPngImageError = 2;     // PNG_IMAGE_ERROR (bit in warning_or_error)
+constexpr uint32_t kRequiredStructVersion = 1;   // PNG_IMAGE_VERSION
+constexpr uint32_t kEightBitRgbaFormat = 3;     // PNG_FORMAT_RGBA
+constexpr uint32_t kStatusErrorBit = 2;     // PNG_IMAGE_ERROR (bit in warning_or_error)
 
 // The libpng functions this file uses (null members: the library is missing).
 struct PngLib
 {
-    int (*beginReadFromMemory)(PngImage*, const void*, size_t) = nullptr;
-    int (*finishRead)(PngImage*, const void* background, void* buffer, int32_t rowStride, void* colormap) = nullptr;
-    void (*free)(PngImage*) = nullptr;
+    int (*beginReadFromMemory)(SimplifiedApiControlBlock*, const void*, size_t) = nullptr;
+    int (*finishRead)(SimplifiedApiControlBlock*, const void* background, void* buffer, int32_t rowStride, void* colormap) = nullptr;
+    void (*free)(SimplifiedApiControlBlock*) = nullptr;
     bool ok = false;
 };
 
@@ -66,29 +66,29 @@ const PngLib& Png()
     return lib;
 }
 
-bool DecodePng(const void* data, size_t size, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+bool UnpackPngPicture(const void* data, size_t size, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
 {
     const PngLib& png = Png();
     if (!png.ok) return false;
-    PngImage img;
+    SimplifiedApiControlBlock img;
     memset(&img, 0, sizeof(img));
-    img.version = kPngImageVersion;
+    img.version = kRequiredStructVersion;
     if (!png.beginReadFromMemory(&img, data, size))
     {
         png.free(&img);
         return false;
     }
     // Check the size before any pixel memory is allocated.
-    if (img.width < 1 || img.width > kMaxSide || img.height < 1 || img.height > kMaxSide)
+    if (img.width < 1 || img.width > kLongestEdgeAllowed || img.height < 1 || img.height > kLongestEdgeAllowed)
     {
         png.free(&img);
         return false;
     }
-    img.format = kPngFormatRgba;
+    img.format = kEightBitRgbaFormat;
     rgba.assign((size_t)img.width * img.height * 4, 0);
     // Stride 0: rows packed one after the other; no background, no colour map.
     int ok = png.finishRead(&img, nullptr, rgba.data(), 0, nullptr);
-    bool failed = !ok || (img.warning_or_error & kPngImageError);
+    bool failed = !ok || (img.warning_or_error & kStatusErrorBit);
     png.free(&img);
     if (failed) return false;
     w = img.width;
@@ -115,7 +115,7 @@ constexpr size_t kJEmitMessage = 8;
 constexpr size_t kJOutputMessage = 16;
 // jpeg_memory_mgr: long max_memory_to_use
 constexpr size_t kJMaxMemory = 88;
-constexpr int kJcsExtRgba = 12;           // JCS_EXT_RGBA (libjpeg-turbo)
+constexpr int kRgbaOutputSpace = 12;           // JCS_EXT_RGBA (libjpeg-turbo)
 constexpr int kJpegHeaderOk = 1;          // JPEG_HEADER_OK
 constexpr size_t kJStructBuffer = 1024;   // room for either ABI's jpeg_decompress_struct
 
@@ -205,7 +205,7 @@ void JpegOutputMessage(void*) {}
 
 // Each step below sets its own jump target and holds nothing that needs destroying.
 
-bool JpegCreate(const JpegLib& lib, void* cinfo, JpegErr* err)
+bool SetUpJpegReader(const JpegLib& lib, void* cinfo, JpegErr* err)
 {
     lib.stdError(err->mgr);
     Put<void (*)(void*)>(err->mgr, kJErrorExit, &JpegErrorExit);
@@ -222,20 +222,20 @@ bool JpegCreate(const JpegLib& lib, void* cinfo, JpegErr* err)
     return true;
 }
 
-bool JpegHeader(const JpegLib& lib, void* cinfo, JpegErr* err, const void* data, size_t size, uint32_t& w, uint32_t& h)
+bool ReadJpegDimensions(const JpegLib& lib, void* cinfo, JpegErr* err, const void* data, size_t size, uint32_t& w, uint32_t& h)
 {
     if (setjmp(err->jump)) return false;
     lib.memSrc(cinfo, (const unsigned char*)data, (unsigned long)size);
     if (lib.readHeader(cinfo, 1) != kJpegHeaderOk) return false;
     w = Get<uint32_t>(cinfo, kJImageWidth);
     h = Get<uint32_t>(cinfo, kJImageHeight);
-    return w >= 1 && w <= kMaxSide && h >= 1 && h <= kMaxSide;
+    return w >= 1 && w <= kLongestEdgeAllowed && h >= 1 && h <= kLongestEdgeAllowed;
 }
 
-bool JpegPixels(const JpegLib& lib, void* cinfo, JpegErr* err, uint8_t* out, uint32_t w, uint32_t h)
+bool FillFromJpegRows(const JpegLib& lib, void* cinfo, JpegErr* err, uint8_t* out, uint32_t w, uint32_t h)
 {
     if (setjmp(err->jump)) return false;
-    Put<int>(cinfo, kJOutColorSpace, kJcsExtRgba);
+    Put<int>(cinfo, kJOutColorSpace, kRgbaOutputSpace);
     if (!lib.startDecompress(cinfo)) return false;
     if (Get<uint32_t>(cinfo, kJOutputWidth) != w || Get<uint32_t>(cinfo, kJOutputHeight) != h ||
         Get<int>(cinfo, kJOutputComponents) != 4)
@@ -256,7 +256,7 @@ void JpegDestroy(const JpegLib& lib, void* cinfo, JpegErr* err)
     lib.destroyDecompress(cinfo);
 }
 
-bool DecodeJpeg(const void* data, size_t size, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+bool UnpackJpegPicture(const void* data, size_t size, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
 {
     const JpegLib& lib = Jpeg();
     if (!lib.ok) return false;
@@ -265,12 +265,12 @@ bool DecodeJpeg(const void* data, size_t size, uint32_t& w, uint32_t& h, std::ve
     JpegErr err;
     memset(&err, 0, sizeof(err));
     uint32_t width = 0, height = 0;
-    bool ok = JpegCreate(lib, cinfo, &err) && JpegHeader(lib, cinfo, &err, data, size, width, height);
+    bool ok = SetUpJpegReader(lib, cinfo, &err) && ReadJpegDimensions(lib, cinfo, &err, data, size, width, height);
     if (ok)
     {
         // The size is checked: now the pixels can be allocated.
         rgba.assign((size_t)width * height * 4, 0);
-        ok = JpegPixels(lib, cinfo, &err, rgba.data(), width, height);
+        ok = FillFromJpegRows(lib, cinfo, &err, rgba.data(), width, height);
     }
     JpegDestroy(lib, cinfo, &err);   // (also reached when the decompressor could not be created)
     if (!ok) return false;
@@ -287,9 +287,9 @@ bool Image_Decode(const void* encoded, size_t encodedSize, uint32_t& columns, ui
     bool ok = false;
     // Pick the decoder by the file's first bytes.
     if (encoded && encodedSize >= 8 && memcmp(b, kPngMagic, 8) == 0)
-        ok = DecodePng(encoded, encodedSize, columns, rows, rgbaBytes);
+        ok = UnpackPngPicture(encoded, encodedSize, columns, rows, rgbaBytes);
     else if (encoded && encodedSize >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF)
-        ok = DecodeJpeg(encoded, encodedSize, columns, rows, rgbaBytes);
+        ok = UnpackJpegPicture(encoded, encodedSize, columns, rows, rgbaBytes);
     if (!ok) rgbaBytes.clear();
     return ok;
 }

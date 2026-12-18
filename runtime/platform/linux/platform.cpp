@@ -67,7 +67,7 @@ void Platform_Init(int count, char** values)
 // the window's events (desktop) or waits (Android).
 static void (*s_gameFn)() = nullptr;
 
-static void* GameThread(void*)
+static void* RunGameBody(void*)
 {
     s_gameFn();
     Platform_ExitProcess(0);
@@ -81,7 +81,7 @@ static pthread_t StartGameThread(void (*game)())
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, (size_t)256 << 20);
     pthread_t t;
-    int rc = pthread_create(&t, &attr, GameThread, nullptr);
+    int rc = pthread_create(&t, &attr, RunGameBody, nullptr);
     pthread_attr_destroy(&attr);
     if (rc != 0) FATAL("The game thread could not be started: {}", strerror(rc));
     return t;

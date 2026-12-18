@@ -29,7 +29,7 @@ void UiBackend_Init(void* nativeWindow)
 void UiBackend_NewFrame() { ImGui_ImplSDL3_NewFrame(); }
 void UiBackend_Shutdown() { ImGui_ImplSDL3_Shutdown(); }
 
-static SDL_Window* s_launcher = nullptr;   // the launcher's window (null when there is none)
+static SDL_Window* s_startupWindow = nullptr;   // the launcher's window (null when there is none)
 
 void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
 {
@@ -41,18 +41,18 @@ void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
         pixelsHigh = std::min(pixelsHigh, usable.h * 9 / 10);
     }
     // Hidden until the first frame is drawn (UiWindow_Show).
-    s_launcher = SDL_CreateWindow(caption, pixelsWide, pixelsHigh,
+    s_startupWindow = SDL_CreateWindow(caption, pixelsWide, pixelsHigh,
                                   SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (!s_launcher)
+    if (!s_startupWindow)
         LOG_WARN("the launcher window could not be created: {}", SDL_GetError());
     else
-        Sdl_SetAppIcon(s_launcher);
-    return s_launcher;
+        Sdl_SetAppIcon(s_startupWindow);
+    return s_startupWindow;
 }
 
 void UiWindow_Show()
 {
-    if (s_launcher) SDL_ShowWindow(s_launcher);
+    if (s_startupWindow) SDL_ShowWindow(s_startupWindow);
 }
 
 // (SDL gathers the system's events into its queue, where UiWindow_Pump finds them later: the
@@ -68,8 +68,8 @@ bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
     {
         // Another window's window events (like the GL probe's tiny hidden one) must not
         // resize or close the launcher.
-        if (s_launcher && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
-            e.window.windowID != SDL_GetWindowID(s_launcher))
+        if (s_startupWindow && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
+            e.window.windowID != SDL_GetWindowID(s_startupWindow))
             continue;
         Input_HandleEvent(e);
         if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
@@ -86,21 +86,21 @@ bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
 
 void UiWindow_SetFullscreen(bool on)
 {
-    if (s_launcher) SDL_SetWindowFullscreen(s_launcher, on);
+    if (s_startupWindow) SDL_SetWindowFullscreen(s_startupWindow, on);
 }
 
-bool UiWindow_Fullscreen() { return s_launcher && (SDL_GetWindowFlags(s_launcher) & SDL_WINDOW_FULLSCREEN); }
+bool UiWindow_Fullscreen() { return s_startupWindow && (SDL_GetWindowFlags(s_startupWindow) & SDL_WINDOW_FULLSCREEN); }
 
 void UiWindow_SetOnTop(bool on)
 {
-    if (s_launcher) SDL_SetWindowAlwaysOnTop(s_launcher, on);
+    if (s_startupWindow) SDL_SetWindowAlwaysOnTop(s_startupWindow, on);
 }
 
 void UiWindow_Destroy()
 {
-    if (!s_launcher) return;
-    SDL_DestroyWindow(s_launcher);
-    s_launcher = nullptr;
+    if (!s_startupWindow) return;
+    SDL_DestroyWindow(s_startupWindow);
+    s_startupWindow = nullptr;
 }
 
 void Shell_OpenUrl(const std::string& url)
@@ -170,7 +170,7 @@ bool PickFile(std::filesystem::path& out, const SDL_DialogFileFilter* filters, i
         SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void*)filters);
         SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, count);
     }
-    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, s_launcher);
+    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, s_startupWindow);
     SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title);
     if (const char* home = getenv("HOME")) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, home);
     SDL_ShowFileDialogWithProperties(folder ? SDL_FILEDIALOG_OPENFOLDER : SDL_FILEDIALOG_OPENFILE, OnDialogAnswer, &answer,
@@ -308,10 +308,10 @@ bool ProgressDialog::Update(uint64_t completed, uint64_t overall)
     while (SDL_PollEvent(&pendingEvent))
     {
         // With the launcher open, window events of any other window are dropped untouched.
-        if (s_launcher && pendingEvent.type >= SDL_EVENT_WINDOW_FIRST && pendingEvent.type <= SDL_EVENT_WINDOW_LAST)
+        if (s_startupWindow && pendingEvent.type >= SDL_EVENT_WINDOW_FIRST && pendingEvent.type <= SDL_EVENT_WINDOW_LAST)
         {
             const SDL_WindowID eventWindowId = pendingEvent.window.windowID;
-            if (eventWindowId != SDL_GetWindowID(s_launcher) && eventWindowId != dialogWindowId) continue;
+            if (eventWindowId != SDL_GetWindowID(s_startupWindow) && eventWindowId != dialogWindowId) continue;
         }
 
         Input_HandleEvent(pendingEvent);

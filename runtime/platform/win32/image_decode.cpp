@@ -6,7 +6,7 @@
 // which reads whatever formats are installed on the system (PNG, JPEG, GIF, WebP, ...).
 
 // Largest width or height accepted, checked before any pixel memory is allocated.
-static constexpr UINT kMaxSide = 4096;
+static constexpr UINT kLongestEdgeAllowed = 4096;
 
 bool Image_Decode(const void* data, size_t size, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba)
 {
@@ -37,7 +37,7 @@ bool Image_Decode(const void* data, size_t size, uint32_t& width, uint32_t& heig
     {
         UINT w = 0, h = 0;
         // reject empty or oversized images before allocating for them
-        if (SUCCEEDED(converter->GetSize(&w, &h)) && w >= 1 && h >= 1 && w <= kMaxSide && h <= kMaxSide)
+        if (SUCCEEDED(converter->GetSize(&w, &h)) && w >= 1 && h >= 1 && w <= kLongestEdgeAllowed && h <= kLongestEdgeAllowed)
         {
             rgba.resize((size_t)w * h * 4);
             ok = SUCCEEDED(converter->CopyPixels(nullptr, w * 4, (UINT)rgba.size(), rgba.data()));

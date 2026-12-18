@@ -42,32 +42,32 @@ extern std::atomic<uint64_t> g_lastIrqCheckTb;    // kernel/threads.cpp: time of
 void Gamepad_StopRumble();
 
 // The guest (game) thread: a real handle duplicated by Crash_StartSamplers, null until then
-static std::atomic<HANDLE> s_guestThread{ nullptr };
+static std::atomic<HANDLE> s_gameThreadHandle{ nullptr };
 
 // What the faulting thread hands to the report thread: the exception and the stack it saw
-struct CrashJob
+struct FaultHandoff
 {
     EXCEPTION_POINTERS* ep = nullptr;
     void* frames[62] = {};
     USHORT count = 0;
 };
-static CrashJob s_job;
+static FaultHandoff s_pendingHandoff;
 static std::atomic<DWORD> s_reportThreadId{ 0 };   // the thread writing the report (0: none yet)
 
 static LONG WriteCrashReport(EXCEPTION_POINTERS* ep);
 
-// The report thread's entry: writes the report for the exception stored in s_job
+// The report thread's entry: writes the report for the exception stored in s_pendingHandoff
 static DWORD WINAPI ReportThreadMain(LPVOID)
 {
     s_reportThreadId = GetCurrentThreadId();
-    WriteCrashReport(s_job.ep);
+    WriteCrashReport(s_pendingHandoff.ep);
     return 0;
 }
 
 // --watch: one guest address whose page is kept read-only so every write to it faults and
 // can be logged; each kind of watch line has its own cap of 40
 static std::atomic<bool> s_watchOn{ false };
-static uint32_t s_watchAddr = 0;
+static uint32_t s_watchedGuestAddress = 0;
 static std::atomic<int> s_watchWriteLines{ 0 };   // "write to the watched word" lines so far
 static std::atomic<int> s_watchValueLines{ 0 };   // "odd value in the watched word" lines so far
 // the last writer to the watched page (any write to it, logged or not): a hit by the same
@@ -89,7 +89,7 @@ static thread_local WatchPending t_watchPending;
 // uncached and physical view of the same memory)
 static void WatchProtect(DWORD prot)
 {
-    const uint32_t phys = s_watchAddr & ~0xE0000000u;   // drop the three top bits: the physical address
+    const uint32_t phys = s_watchedGuestAddress & ~0xE0000000u;   // drop the three top bits: the physical address
     for (uint32_t view : { 0x80000000u | phys, 0xC0000000u | phys, phys })
     {
         DWORD old = 0;
@@ -180,7 +180,7 @@ int Crash_GuestCallers(uint32_t* out, int max)
 void Crash_SetWatch(uint32_t guestAddress)
 {
     // remember the address and make its page read-only: each write to it now faults
-    s_watchAddr = guestAddress;
+    s_watchedGuestAddress = guestAddress;
     s_watchOn = true;
     WatchProtect(PAGE_READONLY);
     LOG_INFO("write watch on {:08X}: its page {:08X} is now read-only, writes to it are logged", guestAddress, guestAddress & ~0xFFFu);
@@ -236,15 +236,15 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
             if (g_base && fault >= (uintptr_t)g_base && fault - (uintptr_t)g_base < 0x100000000ull)
             {
                 uint32_t ga = (uint32_t)(fault - (uintptr_t)g_base);
-                if ((ga & 0x1FFFF000) == (s_watchAddr & 0x1FFFF000))
+                if ((ga & 0x1FFFF000) == (s_watchedGuestAddress & 0x1FFFF000))
                 {
                     uint32_t fn = Crash_GuestFunctionForHost((uintptr_t)ep->ContextRecord->Rip);
                     uint32_t lr = (g_curThread != nullptr) ? g_curThread->ctx.lr : 0u;
-                    uint32_t gp = ga & 0x1FFFFFFF, wp = s_watchAddr & 0x1FFFFFFF;
+                    uint32_t gp = ga & 0x1FFFFFFF, wp = s_watchedGuestAddress & 0x1FFFFFFF;
                     // a hit: the write starts at the watched word or 1-3 bytes into it (in the
                     // address form it was given or as a physical address); other writes to the
                     // page are let through without a line
-                    bool hit = InWordAt(ga, s_watchAddr) || InWordAt(gp, wp);
+                    bool hit = InWordAt(ga, s_watchedGuestAddress) || InWordAt(gp, wp);
                     bool newWriter = fn != s_watchLastFn || lr != s_watchLastLr;
                     s_watchLastFn = fn;   // (remembered for every write to the page)
                     s_watchLastLr = lr;
@@ -261,7 +261,7 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
                     // a write of up to 8 bytes starting at most 7 bytes before the watched
                     // word can reach it: check the word after the write has happened
                     if ((int64_t)gp >= (int64_t)wp - 7 && (int64_t)gp <= (int64_t)wp + 3)
-                        t_watchPending = { true, s_watchAddr & ~3u, fn, lr };
+                        t_watchPending = { true, s_watchedGuestAddress & ~3u, fn, lr };
                     // let this one write through: open the page, run one instruction, trap
                     WatchProtect(PAGE_READWRITE);
                     ep->ContextRecord->EFlags |= 0x100;   // the trap flag: single-step
@@ -285,8 +285,8 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
 
     g_crashThreadId = GetCurrentThreadId();
     // the stack as this thread sees it now (cheap, and fine even on an exhausted stack)
-    s_job.ep = ep;
-    s_job.count = RtlCaptureStackBackTrace(0, 62, s_job.frames, nullptr);
+    s_pendingHandoff.ep = ep;
+    s_pendingHandoff.count = RtlCaptureStackBackTrace(0, 62, s_pendingHandoff.frames, nullptr);
     // the report itself runs on a fresh thread with plenty of stack (this one may have none
     // left after a stack overflow)
     DWORD tid = 0;
@@ -326,9 +326,9 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
 
     // the host stack captured by the faulting thread, with names where dbghelp has them
     EnsureSymbols();
-    for (USHORT i = 0; i < s_job.count; i++)
+    for (USHORT i = 0; i < s_pendingHandoff.count; i++)
     {
-        uintptr_t a = (uintptr_t)s_job.frames[i];
+        uintptr_t a = (uintptr_t)s_pendingHandoff.frames[i];
         std::string name = "?";
         uint64_t disp = 0;
         SymbolAt(a, name, disp);
@@ -353,7 +353,7 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
     }
 
     fflush(stdout);
-    CrashReport_SetHostFrames(rip, s_job.frames, s_job.count);
+    CrashReport_SetHostFrames(rip, s_pendingHandoff.frames, s_pendingHandoff.count);
     fs::path report = CrashReport_Write("crash", std::format("exception {:08X} in {} (fault address {:x})", code, where, fault), ep);
     CrashReport_SessionEnd();
 
@@ -435,12 +435,12 @@ void Crash_Init()
 
 // ---------------------------------------------------------------- sampling the guest thread
 
-bool Crash_GuestThreadKnown() { return s_guestThread.load() != nullptr; }
+bool Crash_GuestThreadKnown() { return s_gameThreadHandle.load() != nullptr; }
 
 uintptr_t Crash_SampleGuestPC()
 {
     // stop the guest thread for a moment and read its instruction pointer
-    HANDLE t = s_guestThread.load();
+    HANDLE t = s_gameThreadHandle.load();
     if (!t || SuspendThread(t) == (DWORD)-1) return 0;
     CONTEXT ctx{};
     ctx.ContextFlags = CONTEXT_CONTROL;
@@ -477,7 +477,7 @@ static void LogTopChains(const std::unordered_map<std::string, int>& counts, siz
 
 // RECOMP_IRQ_STALLS: every millisecond, if the guest has gone more than 3 ms without polling
 // for interrupts, records where it is; the most common places go to the log now and then
-static void IrqStallSampler()
+static void PollGapProbe()
 {
     EnsureSymbols();
     timeBeginPeriod(1);   // so Sleep(1) really sleeps about 1 ms
@@ -488,7 +488,7 @@ static void IrqStallSampler()
         Sleep(1);
         uint64_t lastPoll = g_lastIrqCheckTb.load(std::memory_order_relaxed);
         uint64_t now = Timebase_Now();
-        HANDLE t = s_guestThread.load();
+        HANDLE t = s_gameThreadHandle.load();
         if (t && lastPoll && now > lastPoll && now - lastPoll > TB_FREQ * 3 / 1000)
         {
             uintptr_t frames[6];
@@ -508,26 +508,26 @@ static void IrqStallSampler()
 }
 
 // RECOMP_SLOW_SAMPLE: where the guest thread was each time the scheduler sampled it
-static std::mutex s_slowMutex;
+static std::mutex s_lagTableLock;
 static std::unordered_map<std::string, int> s_slowChains;
 
 void Crash_SampleSlowGuest()
 {
-    HANDLE t = s_guestThread.load();
+    HANDLE t = s_gameThreadHandle.load();
     if (!t) return;
     EnsureSymbols();
     uintptr_t frames[10];
     int n = SampleThreadStack(t, frames, 10);
     if (n == 0) return;
     std::string chain = ChainOf(frames, n);   // (named after the thread runs again)
-    std::lock_guard g(s_slowMutex);
+    std::lock_guard g(s_lagTableLock);
     s_slowChains[chain]++;
 }
 
 // Logs the slow-guest samples gathered since the last call and starts a new table
-static void LogSlowGuest()
+static void FlushLagTable()
 {
-    std::lock_guard g(s_slowMutex);
+    std::lock_guard g(s_lagTableLock);
     if (s_slowChains.empty()) return;
     LOG_INFO("guest thread samples since the last table (most frequent first):");
     LogTopChains(s_slowChains, 10);
@@ -542,15 +542,15 @@ void Crash_StartSamplers()
             for (;;)
             {
                 Sleep(30000);
-                LogSlowGuest();
+                FlushLagTable();
             }
         }).detach();
-    if (getenv("RECOMP_IRQ_STALLS")) std::thread(IrqStallSampler).detach();
+    if (getenv("RECOMP_IRQ_STALLS")) std::thread(PollGapProbe).detach();
     // the calling thread is the guest thread: keep a real handle to it (GetCurrentThread is
     // only a stand-in that means "me" to whoever uses it)
     HANDLE self = nullptr;
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &self, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    s_guestThread = self;
+    s_gameThreadHandle = self;
 }
 
 // --profile-gx: main.cpp still sets the flag and the GX thread still registers itself, but

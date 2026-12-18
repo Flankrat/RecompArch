@@ -29,7 +29,7 @@ FILE* g_audioDump = nullptr;    // --dump-audio
 bool g_audioMute = false;       // --mute
 
 // The playback device every stream is bound to (0: no audio).
-static SDL_AudioDeviceID s_device = 0;
+static SDL_AudioDeviceID s_playbackDevice = 0;
 
 // A signed 16-bit stream with `channels` channels at `rate`, bound to the device; null on failure.
 static SDL_AudioStream* MakeStream(int channels, int rate)
@@ -39,7 +39,7 @@ static SDL_AudioStream* MakeStream(int channels, int rate)
     spec.channels = channels;
     spec.freq = rate;
     SDL_AudioStream* st = SDL_CreateAudioStream(&spec, nullptr);
-    if (!st || !SDL_BindAudioStream(s_device, st))
+    if (!st || !SDL_BindAudioStream(s_playbackDevice, st))
     {
         LOG_ERROR("audio: could not set up a {}-channel stream at {} Hz: {}", channels, rate, SDL_GetError());
         if (st) SDL_DestroyAudioStream(st);
@@ -56,8 +56,8 @@ void AudioOut_Init()
         LOG_ERROR("audio: SDL's audio could not start ({}); playing without sound", SDL_GetError());
         return;
     }
-    s_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
-    if (!s_device)
+    s_playbackDevice = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+    if (!s_playbackDevice)
     {
         LOG_ERROR("audio: no playback device could be opened ({}); playing without sound", SDL_GetError());
         return;
@@ -68,12 +68,12 @@ void AudioOut_Init()
              g_audioMute ? "; every stream is silenced by --mute" : "");
 }
 
-// How many whole batches of `batchBytes` the stream still has waiting to play.
-static int Batches(SDL_AudioStream* st, uint32_t batchBytes)
+// How many whole batches of `portionSize` the stream still has waiting to play.
+static int Batches(SDL_AudioStream* st, uint32_t portionSize)
 {
     int queued = SDL_GetAudioStreamQueued(st);
-    if (queued <= 0 || batchBytes == 0) return 0;
-    return queued / (int)batchBytes;
+    if (queued <= 0 || portionSize == 0) return 0;
+    return queued / (int)portionSize;
 }
 
 // ---------------------------------------------------------------- the DSP's output
@@ -83,7 +83,7 @@ static std::vector<int16_t> s_dspStaging;   // interleaved left, right
 
 void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 {
-    if (!s_device) return;
+    if (!s_playbackDevice) return;
     // A new stream when there is none yet or the sample rate changed.
     if (!s_dspStream || s_dspRate != sampleRate)
     {
@@ -138,7 +138,7 @@ static std::vector<int16_t> s_discStaging;   // interleaved left, right
 
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_device) return;
+    if (!s_playbackDevice) return;
     // Make the stream on first use, and again whenever the sample rate moves.
     if (!s_discStream || s_discRate != sampleRate)
     {
@@ -176,7 +176,7 @@ static FILE* s_speakerDump = nullptr;   // speaker_dump.raw, with --dump-audio
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {
-    if (chan < 0 || chan > 3 || !s_device) return;
+    if (chan < 0 || chan > 3 || !s_playbackDevice) return;
     if (!s_speakerStream[chan])
     {
         s_speakerStream[chan] = MakeStream(1, kSpeakerRate);
@@ -215,7 +215,7 @@ static std::vector<int16_t> s_extraStaging[kExtraSlots];   // interleaved left, 
 
 static void PushExtra(int index, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (index < 0 || index >= kExtraSlots || sampleRate == 0 || !s_device) return;
+    if (index < 0 || index >= kExtraSlots || sampleRate == 0 || !s_playbackDevice) return;
     SDL_AudioStream*& st = s_extraStream[index];
     if (!st || s_extraRate[index] != sampleRate)
     {

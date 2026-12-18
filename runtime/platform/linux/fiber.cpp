@@ -33,7 +33,7 @@ struct Fiber
 
 }  // namespace
 // The fiber that is running on this thread (null until Fiber_FromThread is called).
-static thread_local Fiber* t_current = nullptr;
+static thread_local Fiber* t_runningFiber = nullptr;
 
 // recomp_fiber_switch(void** saveSp, void* newSp) and the trampoline recomp_fiber_start.
 //
@@ -271,8 +271,8 @@ void FiberEntry(Fiber* f)
 void* Fiber_FromThread()
 {
     // The thread itself becomes a fiber without a stack of its own; repeat calls reuse it.
-    if (!t_current) t_current = new Fiber();
-    return t_current;
+    if (!t_runningFiber) t_runningFiber = new Fiber();
+    return t_runningFiber;
 }
 
 void* Fiber_Create(size_t stackSize, FiberProc fn, void* arg)
@@ -333,12 +333,12 @@ void* Fiber_Create(size_t stackSize, FiberProc fn, void* arg)
 void Fiber_Switch(void* target)
 {
     Fiber* to = (Fiber*)target;
-    Fiber* self = t_current;
+    Fiber* self = t_runningFiber;
     if (to == self) return;   // already running
-    t_current = to;
+    t_runningFiber = to;
     // Saves our registers into self->sp and continues `to`; returns once someone switches back.
     recomp_fiber_switch(&self->sp, to->sp);
-    t_current = self;
+    t_runningFiber = self;
 }
 
 void Fiber_Delete(void* fiber)

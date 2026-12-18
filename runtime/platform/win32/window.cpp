@@ -25,11 +25,11 @@
 
 static HWND s_hwnd = nullptr;                    // the game window (made by the window thread)
 static std::atomic<bool> s_resized{ false };   // set when the client area got a new size; Window_TakeResized reads and clears it
-static bool s_fullscreen = false;                // our own window covers its monitor (window thread only)
+static bool s_coversMonitor = false;                // our own window covers its monitor (window thread only)
 extern std::atomic<bool> g_pauseRequested;       // cpu/cpu.cpp: the game should pause (Pause on focus loss)
 void Gamepad_StopRumble();                       // input/gamepad.h
 static bool s_openGL = false;   // GL renderer in use (Window_UseOpenGL, before the window exists): class gets CS_OWNDC
-constexpr UINT WM_APP_FULLSCREEN = WM_APP + 1;   // wParam: 1 on, 0 off, 2 toggle
+constexpr UINT WM_APP_COVER_MONITOR = WM_APP + 1;   // wParam: 1 on, 0 off, 2 toggle
 constexpr UINT WM_APP_SIZE = WM_APP + 2;         // wParam: client width, lParam: client height
 constexpr UINT WM_APP_DISPLAY = WM_APP + 3;      // posted by Window_ApplyDisplay: apply display settings on the window thread
 constexpr UINT WM_APP_STANDALONE = WM_APP + 4;   // sent by Window_StandAlone (caller blocks until the window thread handles it)
@@ -85,8 +85,8 @@ static void SetFullscreen(HWND hwnd, bool on)
         Platform_ParentSend(on ? "@@hub fullscreen 1" : "@@hub fullscreen 0");
         return;
     }
-    if (on == s_fullscreen) return;   // (nothing to change)
-    s_fullscreen = on;
+    if (on == s_coversMonitor) return;   // (nothing to change)
+    s_coversMonitor = on;
     if (on)
     {
         // remember the framed position, then cover the whole monitor the window is mostly on
@@ -111,8 +111,8 @@ static void SetFullscreen(HWND hwnd, bool on)
 // this window, and g_config.fullscreen follows it
 static void ToggleFullscreen(HWND hwnd)
 {
-    SetFullscreen(hwnd, Embed_Active() ? !g_config.fullscreen : !s_fullscreen);
-    if (!Embed_Active()) g_config.fullscreen = s_fullscreen;
+    SetFullscreen(hwnd, Embed_Active() ? !g_config.fullscreen : !s_coversMonitor);
+    if (!Embed_Active()) g_config.fullscreen = s_coversMonitor;
 }
 
 // The game window's messages (on the window thread)
@@ -196,13 +196,13 @@ static LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ApplyOnTop(hwnd);
         if (CursorOverClient(hwnd)) ShowCursorNow(CursorWanted());
         return 0;
-    case WM_APP_FULLSCREEN:
+    case WM_APP_COVER_MONITOR:
         if (wp == 2) ToggleFullscreen(hwnd);   // (Window_ToggleFullscreen)
         else SetFullscreen(hwnd, wp != 0);
         return 0;
     case WM_APP_SIZE:
         // a new client size from the settings; only a framed window of our own takes it
-        if (!s_fullscreen && !Embed_Active())
+        if (!s_coversMonitor && !Embed_Active())
         {
             RECT r{ 0, 0, (LONG)wp, (LONG)lp };
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -246,7 +246,7 @@ struct WindowThreadParams
 };
 
 // The window thread: makes the window, then handles its messages for as long as it exists
-static void WindowThread(WindowThreadParams* p)
+static void RunWindowMessageLoop(WindowThreadParams* p)
 {
     // (OpenGL: a device context of its own that keeps its pixel format, as WGL wants)
     WNDCLASSW wc{};
@@ -322,7 +322,7 @@ bool Window_Create(int width, int height, bool fullscreen)
     params.height = height;
     params.fullscreen = fullscreen;
     params.ready = 0;
-    std::thread(WindowThread, &params).detach();
+    std::thread(RunWindowMessageLoop, &params).detach();
     // wait until the window thread has made the window, or failed to
     while (params.ready.load() == 0) Sleep(1);
     if (params.ready.load() < 0)
@@ -558,12 +558,12 @@ bool Window_TakeResized()
 // The changes below are done by the window thread: these only post it a message
 void Window_SetFullscreen(bool on)
 {
-    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, on ? 1 : 0, 0);
+    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_COVER_MONITOR, on ? 1 : 0, 0);
 }
 
 void Window_ToggleFullscreen()
 {
-    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_FULLSCREEN, 2, 0);
+    if (s_hwnd) PostMessageW(s_hwnd, WM_APP_COVER_MONITOR, 2, 0);
 }
 
 void Window_SetSize(int width, int height)
