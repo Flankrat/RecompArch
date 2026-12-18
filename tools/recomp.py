@@ -1,14 +1,14 @@
-"""Static recompiler: PPC (Gekko/Broadway) DOL -> C++, every release in one run.
+"""Static recompiler of a GameCube/Wii game: every function of the selected game's releases
+(the game is the one tools/game_config.py selects) translated from PowerPC into C++ for the
+game's code library.
 
-  python tools/recomp.py GAMEID...   (tools/build_generated.py runs it with the releases here)
+Usage: python tools/recomp.py GAMEID [GAMEID...]
 
-Every guest function becomes void fn_XXXXXXXX(PPCContext& ctx, uint8_t* base) in namespace
-ppc in generated/. The releases (USA RENE8P, Europe RENP8P, Japan RENJ8P) share one body per
-function they have in common (see Generator); each release has its dispatch table in
-generated/<ns>/ppc_func_mapping.cpp. If the runtime overrides a function with
-PPC_OVERRIDE(NAME) (NAME from recipes/<console>/<game>/game_addrs.inc; the list is in out/<id>/overrides.txt),
-the body is emitted as fn_XXXXXXXX_impl, which the runtime calls as PPC_ORIGINAL(NAME), and
-fn_XXXXXXXX forwards to the runtime's ovr_NAME.
+Each GAMEID is a release (or another program on its disc) of that game, tools/regions.py; they
+are generated together in the recipe's order, the first being the reference release, and the
+C++ files go to <WORK>/generated/<game>/. Switches read while generating (any value turns the
+feature off): RECOMP_NO_MMIO_LOWER, RECOMP_NO_STACK_FORWARD; RECOMP_GEN_IGNORE_DOLPHIN=DF_A,DF_B
+generates as if Dolphin's settings did not set those flags.
 """
 import copy
 import hashlib
@@ -31,7 +31,9 @@ from pool import process_pool   # (threads on Android, tools/pool.py)
 # with another game's or the runtime's in a debugger or crash report
 NS = f'ppc_{GAME}'
 
-MMIO_SAFE_BASES = (1, 2, 13)   # r1 stack, r2/r13 small data: never MMIO
+# base registers whose integer accesses go straight to memory: the stack pointer and the two
+# small-data bases, which every known game keeps in MEM1 (R5.2.1)
+FAST_PATH_BASE_REGISTERS = frozenset((1, 2, 13))
 
 # Hardware register accesses lowered to the device (FuncGen.hw_target): the game's own code
 # reaching a register through a base register it just built (lis rX,0xCC00; lwz rD,0x3004(rX))
@@ -137,8 +139,9 @@ def is_call(w):
 HOOK_RE = re.compile(r'RECOMP_HOOK_(BEFORE|AFTER|REPLACE)\s*\(\s*(?:([A-Za-z_][\w.]*)\s*:\s*)?'
                      r'(0[xX][0-9A-Fa-f]+|[A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)')
 
-SPR_LR, SPR_CTR, SPR_XER = 8, 9, 1
-GQR0 = 912
+# special-purpose register numbers the generated code keeps in the context itself
+LINK_REGISTER_SPR, COUNT_REGISTER_SPR, FIXED_POINT_EXCEPTION_REGISTER_SPR = 8, 9, 1
+FIRST_QUANTIZATION_REGISTER_SPR = 912   # GQR0; GQR1-7 follow
 
 
 _DOLPHIN_FLAGS = None
@@ -303,438 +306,392 @@ def h(v):
 
 
 def s32(v):
-    v &= 0xFFFFFFFF
-    return v - (1 << 32) if v & 0x80000000 else v
+    # (shifted by 2^31, the signed range is 0 .. 2^32 - 1: wrap there, then shift back)
+    return ((v + 0x80000000) & 0xFFFFFFFF) - 0x80000000
 
 
-def mask32(mb, me):
-    if mb <= me:
-        m = ((0xFFFFFFFF >> mb) & (0xFFFFFFFF << (31 - me))) & 0xFFFFFFFF
-    else:
-        m = (((0xFFFFFFFF >> mb) | (0xFFFFFFFF << (31 - me))) & 0xFFFFFFFF)
-    return m
+def rotate_mask(mask_begin, mask_end):
+    """MASK(MB, ME): ones from bit mask_begin through bit mask_end, bit 0 the most significant;
+    when mask_begin > mask_end the ones wrap around the word (R6.2.3)."""
+    ones_from_begin = 0xFFFFFFFF >> mask_begin
+    ones_to_end = (0xFFFFFFFF << (31 - mask_end)) & 0xFFFFFFFF
+    if mask_begin <= mask_end:
+        return ones_from_begin & ones_to_end
+    return ones_from_begin | ones_to_end
 
 
-# A function's code in one release: entries[0] counts the call, entries[1..n] are the
-# instructions, entries[n + 1] the tail call into the next function (or empty); labels
-# are the entry indices that have a label before them.
-Body = namedtuple('Body', 'name labels entries')
+# What FuncGen.gen() gives for one function: its display name (or None), the entry indices that
+# get a loc_ label, and the entries (prologue, one per instruction word, the fall-through tail)
+Body = namedtuple('Body', ('name', 'labels', 'entries'))
+
+
+# the exact words some analyses look for: an unconditional blr, an unconditional bctr, and a
+# blrl (a Gecko code's way of finding its own data)
+PLAIN_BLR_WORD = 0x4E800020
+PLAIN_BCTR_WORD = 0x4E800420
+BLRL_WORD = 0x4E800021
+WORD_MASK = 0xFFFFFFFF
+
+# FPSCR: the exception bits mcrfs clears (FX, OX, UX, ZX, XX, the VX* causes) and the reserved
+# bit 20 the mtfs* instructions leave clear (R6.9.9)
+EXCEPTION_BITS_OF_FPSCR = 0x9FF80700
+RESERVED_FPSCR_BIT = 0x800
+
+# one instruction to translate: where it is (as the image has it), its word and decoding,
+# whether it is the game's own (lowering and forwarding may touch it), the inserted code it
+# belongs to (None outside codes) and its linker-filled kind (None when it is not one)
+TranslationSite = namedtuple('TranslationSite',
+                             'address word decoded own_instruction inserted_code linker_filled_kind')
+# a Gecko insert-assembly code placed at an address of the function
+InsertedCode = namedtuple('InsertedCode', 'cave words code_name guard insert_address')
+
+
+def _indented(lines):
+    """The lines one level deeper (inside a C++ block)."""
+    return ['\t' + line for line in lines]
+
+
+def _signed_halfword(value):
+    """The low 16 bits of value as a signed number."""
+    value &= 0xFFFF
+    return value - 0x10000 if value & 0x8000 else value
 
 
 class FuncGen:
-    def __init__(self, rc, f):
-        self.rc = rc
-        self.dol = rc.dol
-        # set FPSCR FPRF after float results (Release.fprf; a module unit has its release's)
-        self.fprf = rc.fprf if hasattr(rc, 'fprf') else rc.rel.fprf
-        # FPSCR ZX on a division by zero (Release.div_zero) and the PowerPC's NaN results
-        # (Release.accurate_nans); only the few games Dolphin's settings name get them
-        src = rc if hasattr(rc, 'fprf') else rc.rel
-        self.div_zero = getattr(src, 'div_zero', False)
-        self.accurate_nans = getattr(src, 'accurate_nans', False)
-        # translate data addresses through the game's page table (Release.mmu, needs_mmu)
-        self.mmu = rc.mmu if hasattr(rc, 'mmu') else rc.rel.mmu
-        # skip dcbz into low MEM1 (Release.low_dcbz, low_dcbz_hack)
-        self.low_dcbz = rc.low_dcbz if hasattr(rc, 'low_dcbz') else getattr(rc.rel, 'low_dcbz', False)
-        self.f = f
-        self.start = f['start']
-        self.end = f['end']
-        self.jt = {int(k): v for k, v in f.get('jt', {}).items()}
-        self.out = []
-        self.labels = set()
-        self.calls = set()
-        self.save_rets = []   # return points of this function's calls to OSSaveContext (gen)
-        # Gecko C2 codes hooking an instruction of this function: {address: [(cave, words,
-        # name, guard), ...]} (Release.inserts). Their PowerPC is recompiled in place of that
-        # instruction; their own branch targets are labels gk_<cave address> inside that
-        # instruction's code.
-        self.ins = {a: v for a, v in getattr(rc, 'inserts', {}).items() if self.start <= a < self.end}
-        self.caves = [(c, c + 4 * len(ws)) for v in self.ins.values() for c, ws, *_ in v]
-        self.cave_words = {c + 4 * k: w for v in self.ins.values() for c, ws, *_ in v for k, w in enumerate(ws)}
-        self.cave_labels = set()
-        self.cave_returns = set()   # return points of calls inside a code (bl to its own routine)
-        # return points of the function's calls to routines of its own (gen: a bl into itself,
-        # or LR set to an address in it before a branch), where its blr goes back to
-        self.local_rets = set()
+    """Translates one guest function of a unit into C++ (gen() gives its Body). The analyses
+    behind the translation are also queries of their own (find_switches, find_lr_jumps,
+    find_table_calls, find_forwards, hw_target), and the static classifiers judge single words
+    or runs of words without a unit."""
+
+    def __init__(self, unit, func):
+        self.unit = unit
+        self.func = func
+        self.start = func['start']
+        self.end = func['end']
+        self.word_count = max(0, (self.end - self.start) // 4)
+        reader = unit.dol.read32
+        self.words = [reader((self.start + 4 * position) & WORD_MASK) for position in range(self.word_count)]
+        self.decoded = [decode(word if word is not None else 0) for word in self.words]
+        # the five settings of section 3 (a module unit takes them from its release):
+        # fprf sets FPSCR FPRF after float results (Release.fprf); div_zero sets FPSCR ZX on a
+        # division by zero (Release.div_zero) and accurate_nans gives the PowerPC's NaN results
+        # (Release.accurate_nans), and only the few games Dolphin's settings name get those two;
+        # mmu translates data addresses through the game's page table (Release.mmu, needs_mmu);
+        # low_dcbz skips a dcbz into low MEM1 (Release.low_dcbz, low_dcbz_hack)
+        self.fprf, self.div_zero, self.accurate_nans, self.mmu, self.low_dcbz = (
+            self._flag(name) for name in ('fprf', 'div_zero', 'accurate_nans', 'mmu', 'low_dcbz'))
+        self.overrides = self._setting('overrides', None) or {}
+        self.probes = self._setting('probes', None) or {}
+        self.patches = self._setting('patches', None) or {}
+        self.linker_filled = self._setting('dyn', None) or {}
+        self.relocation_index = self._setting('reloc_k', None)
+        self.stand_in_range = (self._setting('canon_lo', 0), self._setting('canon_hi', 0))
         # game options' writes into this function: {address: [(new word, option), ...]}
         # (Release.switched), compiled both ways
-        self.sw = {a: v for a, v in getattr(rc, 'switched', {}).items() if self.start <= a < self.end}
-        # instructions the game patches while playing (tools/patch_sites.py): checked at run
-        # time. Not one the linker fills in (its value in memory isn't the built one).
-        self.ps = {a for a in getattr(rc, 'patch_sites', ()) if self.start <= a < self.end
-                   and a not in (getattr(rc, 'dyn', None) or {}) and a not in self.ins}
+        self.switched = {address: list(alternatives)
+                         for address, alternatives in (self._setting('switched', None) or {}).items()
+                         if self._inside_function(address)}
+        self.jump_tables = {int(address): list(targets)
+                            for address, targets in (func.get('jt') or {}).items()}
+        self.analysis_results = {}
 
-    def inside(self, t):
-        return self.start <= t < self.end
+    # ---------------------------------------------------------------- unit and addresses
 
-    def in_cave(self, t):
-        return any(s <= t < e for s, e in self.caves)
+    def _setting(self, name, default):
+        """A unit attribute, or its default when the unit has none (R2.3.1)."""
+        return getattr(self.unit, name, default)
 
-    def same_cave(self, a, b):
-        return any(s <= a < e and s <= b < e for s, e in self.caves)
+    def _flag(self, name):
+        """A section 3 setting: the unit's own, else its release's, else off."""
+        for holder in (self.unit, getattr(self.unit, 'rel', None)):
+            if holder is not None and hasattr(holder, name):
+                return bool(getattr(holder, name))
+        return False
 
-    def cave_ctr_target(self, a):
-        """The constant a Gecko code's bctr at a jumps to, when the three words before it are
-        lis rX,hi / ori rX,rX,lo / mtctr rX (how the codes reach a game address); else None."""
-        if not self.in_cave(a):
-            return None
-        w = [self.cave_words.get(a - 4 * k) for k in (3, 2, 1)]
-        if None in w:
-            return None
-        lis, ori, mtctr = w
-        rx = (mtctr >> 21) & 31
-        if mtctr != (0x7C0903A6 | rx << 21):
-            return None
-        if lis >> 16 != (0x3C00 | rx << 5) or ori >> 16 != (0x6000 | rx << 5 | rx):
-            return None
-        return self.translate(((lis & 0xFFFF) << 16) | (ori & 0xFFFF))
+    def _memo(self, key, builder):
+        """An analysis result, computed the first time it is asked for."""
+        if key not in self.analysis_results:
+            self.analysis_results[key] = builder()
+        return self.analysis_results[key]
 
-    def translate(self, t):
-        """A game address used by a Gecko code's PowerPC, as the recompiled code knows it
-        (a module where the code list expects it: its stand-in address)."""
-        tr = getattr(self.rc, 'translate', None)
-        return tr(t) if tr else t
+    def _inside_function(self, address):
+        return self.start <= address < self.end
 
-    def emit(self, s):
-        self.out.append('\t' + s)
+    def _entry_index(self, address):
+        return 1 + (address - self.start) // 4
 
-    # ---------------------------------------------------------------- helpers
-    def r(self, n):
-        return f'ctx.r[{n}]'
+    def _label(self, address):
+        """The label of an instruction of the function (by its offset, R2.6.5)."""
+        return f'loc_{address - self.start:X}'
 
-    def ra0(self, n):
-        return '0' if n == 0 else f'ctx.r[{n}]'
+    @staticmethod
+    def _gecko_label(address):
+        """The label of a word of an inserted code (by its cave address)."""
+        return f'gecko_{address:X}'
 
-    def fr(self, n):
-        return f'ctx.f[{n}].f64'
+    @staticmethod
+    def _hex(value):
+        """A number in the hex-literal convention merging offsets (R8.3)."""
+        return h(value) + 'u'
 
-    def ps1(self, n):
-        return f'ctx.f[{n}].ps1'
+    def _game_address(self, address):
+        """A code address as the game sees it at run time (R4.15.1): a relocatable module's
+        stand-in addresses move by its g_ppcModDelta entry."""
+        low, high = self.stand_in_range
+        if self.relocation_index is not None and low <= address < high:
+            return f'({self._hex(address)} + g_ppcModDelta[{self.relocation_index}])'
+        return self._hex(address)
 
-    def xa(self, ea_expr, write):
-        """The address a data access uses: through the game's page table for the paging games
-        (needs_mmu: ppc_mmu_ea), as it is otherwise. Only the access is translated: an update
-        form's base register still gets the virtual address."""
-        return f'ppc_mmu_ea(ctx, base, {ea_expr}, {1 if write else 0})' if self.mmu else ea_expr
+    def _word_at(self, address):
+        if self._inside_function(address):
+            return self.words[(address - self.start) // 4]
+        return self.unit.dol.read32(address & WORD_MASK)
 
-    def mem(self, fn, ea_expr, write, val=None):
-        """A float or 64-bit access (fn: ldf32, ld64, stf32, st64, st32): a paging game's
-        through the runtime's ppc_mmu_ helpers, which split one over a page end (ld above)."""
-        args = f'{ea_expr}' + (f', {val}' if val is not None else '')
-        if self.mmu:
-            return f'ppc_mmu_{fn}(ctx, base, {args})'
-        return f'{fn}(base, {args})'
+    def _translate(self, address):
+        translate = getattr(self.unit, 'translate', None)
+        return translate(address) if translate is not None else address
 
-    def psq(self, kind):
-        """psq_l / psq_st: a paging game's split a pair over a page end (ppc_mmu_psq_*)."""
-        return f'ppc_mmu_psq_{kind}' if self.mmu else f'ppc_psq_{kind}'
+    @staticmethod
+    def _branch_target(address, decoded):
+        """Where a b or bc goes (R4.6.1)."""
+        displacement = decoded.li if decoded.op == 'b' else decoded.bd
+        return ((0 if decoded.aa else address) + displacement) & WORD_MASK
 
-    def xa_psq(self, ea_expr, write):
-        # (ppc_mmu_psq_* translate the address themselves)
-        return ea_expr if self.mmu else self.xa(ea_expr, write)
+    # ---------------------------------------------------------------- inserted codes and special words
 
-    def ld(self, size, ea_expr, base_reg, signed=False):
-        safe = base_reg in MMIO_SAFE_BASES
-        fn = {1: 'ld8', 2: 'ld16', 4: 'ld32'}[size]
-        if safe:
-            e = f'{fn}n(base, {ea_expr})'    # (r1/r2/r13: stack and small data, in MEM1)
-        elif self.mmu and size > 1:
-            # a paging game's: one over a page end in translated memory is split
-            # (runtime/cpu/ppc_context.h ppc_mmu_split)
-            e = f'ppc_mmu_{fn}(ctx, base, {ea_expr})'
-        else:
-            e = f'{fn}(base, {self.xa(ea_expr, False)})'
-        if signed and size == 2:
-            e = f'(uint32_t)(int32_t)(int16_t){e}'
-        return e
+    def _inserted_codes(self):
+        """{address inside the function: [InsertedCode, ...]} in list order (R4.12)."""
+        # Gecko C2 codes hooking an instruction of this function (Release.inserts): their
+        # PowerPC is recompiled in place of that instruction, and their own branch targets are
+        # labels inside that instruction's code (_gecko_label: gecko_<cave address>)
+        def build():
+            found = {}
+            for address, codes in sorted((self._setting('inserts', None) or {}).items()):
+                if self._inside_function(address):
+                    found[address] = [InsertedCode(cave, list(words), code_name, guard, address)
+                                      for cave, words, code_name, guard in codes]
+            return found
+        return self._memo('inserted codes', build)
 
-    def st(self, size, ea_expr, val, base_reg):
-        safe = base_reg in MMIO_SAFE_BASES
-        fn = {1: 'st8', 2: 'st16', 4: 'st32'}[size]
-        if safe:
-            fn = fn + 'n'
-        elif self.mmu and size > 1:
-            return f'ppc_mmu_{fn}(ctx, base, {ea_expr}, {val});'   # (see ld)
-        else:
-            ea_expr = self.xa(ea_expr, True)
-        return f'{fn}(base, {ea_expr}, {val});'
+    def _inserted_code_at(self, address):
+        """The inserted code of this function whose cave holds address, or None."""
+        for codes in self._inserted_codes().values():
+            for code in codes:
+                if code.cave <= address < code.cave + 4 * len(code.words):
+                    return code
+        return None
 
-    # ---------------------------------------------------------------- hardware registers
-    def plain_at(self, p):
-        """The instruction at p is the game's own, the same every time it runs: not a Gecko
-        code's (inserted, a cave), not one a game option or patch writes over, not a word the
-        linker fills in (dyn)."""
-        return (self.inside(p) and p not in self.ins and p not in self.sw and p not in self.ps
-                and not self.in_cave(p) and p not in (getattr(self.rc, 'dyn', None) or {}))
+    def _call_target_code(self, target):
+        """(inserted code, target) for a branch made from inside an inserted code: the cave
+        that holds the target as written, else the one holding it once unit.translate has
+        moved it (R4.12.2); the code is None when no cave holds either."""
+        holder = self._inserted_code_at(target)
+        if holder is None:
+            target = self._translate(target)
+            holder = self._inserted_code_at(target)
+        return holder, target
 
-    def successors(self, p, w):
-        """Where control goes after the instruction w at p inside this function (hw_consts):
-        the next one, and a branch's target or a jump table's (self.jt); a call comes back."""
-        op, nxt = w >> 26, p + 4
-        out = list(self.jt.get(p, ()))
-        if op in (16, 18) and not w & 1:   # b / bc (not a call)
-            if op == 18:
-                t = ((w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000
-                always = True
-            else:
-                t = ((w & 0xFFFC) ^ 0x8000) - 0x8000
-                always = (w >> 21) & 0x14 == 0x14   # (BO: branch always)
-            out.append(((0 if w & 2 else p) + t) & 0xFFFFFFFF)
-            if not always:
-                out.append(nxt)
-        elif op == 19 and (w >> 1) & 0x3FF in (16, 528, 50) and not w & 1:   # blr / bctr / rfi
-            if (w >> 1) & 0x3FF != 50 and (w >> 21) & 0x14 != 0x14:
-                out.append(nxt)   # (a conditional return goes on when not taken)
-        else:
-            out.append(nxt)
-        return [t for t in out if self.inside(t)]
+    def _patch_sites(self):
+        """The patch sites checked in this function (R4.14.1)."""
+        # instructions the game patches while playing (tools/patch_sites.py), checked at run
+        # time; not one the linker fills in (its value in memory isn't the built one)
+        def build():
+            inserted = self._inserted_codes()
+            return {address for address in (self._setting('patch_sites', None) or ())
+                    if self._inside_function(address) and address not in self.linker_filled
+                    and address not in inserted}
+        return self._memo('patch sites', build)
 
-    def const_step(self, p, w, s):
-        """The registers' constants (hw_consts: a list of 32, None = not known) after the
-        instruction w at p, from s before it: lis/addis/addi/li/ori/oris and mr from constants,
-        an update form's new base; anything else written is no longer known. A call keeps
-        r1, r2, r13 and r14-r31 (the EABI: is_call); an instruction not followed (gpr_writes
-        None), not the game's own (plain_at) or not one known forgets them all."""
-        if not self.plain_at(p):
-            return [None] * 32
-        if is_call(w):
-            return [v if (r in (1, 2, 13) or r >= 14) else None for r, v in enumerate(s)]
-        wr = gpr_writes(w)
-        if wr is None:
-            return [None] * 32
-        if not wr:
-            return s
-        op, D, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
-        simm = ((w & 0xFFFF) ^ 0x8000) - 0x8000
-        new = None   # (register, value) the instruction builds
-        if op in (14, 15):   # addi / addis (li / lis with rA = 0)
-            b = 0 if A == 0 else s[A]
-            add = simm if op == 14 else (w & 0xFFFF) << 16
-            new = (D, None if b is None else (b + add) & 0xFFFFFFFF)
-        elif op in (24, 25):   # ori / oris rA,rS,imm
-            new = (A, None if s[D] is None else s[D] | ((w & 0xFFFF) << (16 if op == 25 else 0)))
-        elif op == 31 and (w >> 1) & 0x3FF == 444 and D == (w >> 11) & 31:   # mr rA,rS
-            new = (A, s[D])
-        elif op in (33, 35, 37, 39, 41, 43, 45):   # lwzu/stwu/lhzu...: rA becomes the address
-            new = (A, None if s[A] is None else (s[A] + simm) & 0xFFFFFFFF)
-        s = list(s)
-        for r in wr:
-            s[r] = None
-        if new:
-            s[new[0]] = new[1]
-        return s
+    def _stack_jumps(self):
+        return {address for address in (self._setting('stack_jumps', None) or ())
+                if self._inside_function(address)}
 
-    def hw_consts(self):
-        """{address: the registers' constants before the instruction there} for this function,
-        when it builds a hardware register address (lis 0xCC00): a forward pass over its code
-        (successors, const_step), a register known at an instruction only when every way there
-        gives it the same value. The ways in from outside know nothing: the function's start
-        and the labels its own branches don't explain (a return point of a local routine, after
-        a patch site or OSSaveContext...). Not for a function with Gecko inserted code or a task
-        switch (their own ways in): no lowering there. Computed once, after gen's labels."""
-        if getattr(self, '_hwc', None) is not None:
-            return self._hwc
-        self._hwc = {}
-        words = {p: self.dol.read32(p) for p in range(self.start, self.end, 4)}
-        # (lis rX,0xCC00: opcode 15 with rA = 0)
-        lis_hw = any((w & 0xFC1FFFFF) == 0x3C00CC00 for w in words.values())
-        if self.ins or getattr(self, 'switches', None) or not lis_hw:
-            return self._hwc
-        succ = {p: self.successors(p, w) for p, w in words.items()}
-        targets = {t for p, ts in succ.items() for t in ts if t != p + 4}   # (the branches' own)
-        entries = ({self.start} | set(self.local_rets) | set(self.save_rets) | {x + 4 for x in self.ps}
-                   | (self.labels - targets))
-        state = {p: [None] * 32 for p in entries if p in words}
-        work = list(state)
-        while work:
-            p = work.pop()
-            after = self.const_step(p, words[p], state[p])
-            for t in succ[p]:
-                if t in entries:
-                    continue   # (nothing known there: stays all None)
-                old = state.get(t)
-                merged = after if old is None else [a if a == b else None for a, b in zip(old, after)]
-                if merged != old:
-                    state[t] = merged
-                    work.append(t)
-        self._hwc = state
-        return state
+    def _game_own(self, address):
+        """The instruction at address is the game's own word (R5.4.2 rule 4)."""
+        return (self._inside_function(address) and address not in self._inserted_codes()
+                and address not in self.switched and address not in self._patch_sites()
+                and address not in self.linker_filled)
 
-    def hw_target(self, a, op, A, simm):
-        """A D-form load or store at a that reaches a hardware register through a base register
-        built before it (hw_consts; MMIO_LOWER): (block name, address), else None."""
-        if (not MMIO_LOWER or op not in HW_SIZES or A in MMIO_SAFE_BASES or A == 0
-                or not self.plain_at(a)):
-            return None
-        s = self.hw_consts().get(a)
-        b = s[A] if s else None
-        if b is None:
-            return None
-        ea = (b + simm) & 0xFFFFFFFF
-        blk = hw_block(ea)
-        if blk is None or ea & (HW_SIZES[op] - 1):   # (an unaligned one: the generic path's)
-            return None
-        return blk, ea
-
-    # ---------------------------------------------------------------- stack slot forwarding
-    def covering_stores(self, L, off, size):
-        """The stores whose bytes a load of size bytes at r1+off (the instruction at L) reads, as
-        [(address, op, lo, hi)], when they are D-form stores through r1 in the straight run of
-        code just before it: walking back from L, every instruction the game's own (plain_at),
-        none a way in (a label, a local routine's return point...) after the first of those
-        stores, no branch, call or trap (FWD_BARRIERS), r1 not written, and no store that could
-        reach the slot (through another register, an update form, X-form, dcbz...) between
-        them and L. A store to the slot's bytes the later ones cover again doesn't count. None
-        if not."""
-        ways_in = (self.labels | set(self.local_rets) | set(self.save_rets) | {x + 4 for x in self.ps}
-                   | set(getattr(self, 'cave_returns', ())) | set(getattr(self.rc, 'stack_jumps', ())))
-        patches = getattr(self.rc, 'patches', {})
-        need = set(range(off, off + size))   # the load's bytes no store found yet covers
-        found = []
-        q = L
-        while need:
-            if q in ways_in:
-                return None   # (q runs after the stores found: code coming in there skips them)
-            q -= 4
-            if q < self.start or L - q > 4 * FWD_LOOKBACK or not self.plain_at(q) or q in patches:
-                return None
-            w = self.dol.read32(q)
-            op = decode(w).op
-            if op in FWD_BARRIERS or is_call(w):
-                return None
-            wr = gpr_writes(w)
-            if wr is None or 1 in wr:
-                return None   # (r1 written: another slot; or an instruction not followed)
-            rng = stack_store(w, op)
-            if rng is None:
-                continue
-            if rng == 'any':
-                return None   # (it may write the slot: a pointer to it, dcbz...)
-            lo, hi = rng
-            hit = need & set(range(lo, hi))
-            if not hit:
-                continue   # (another slot, or only bytes a later store wrote again)
-            found.append((q, op, lo, hi))
-            need -= hit
-        return found
-
-    def find_forwards(self):
-        """{address: what the code there does for stack slot forwarding (STACK_FORWARD)}:
-        ('st', j, value) for a store whose value a later load takes (kept in fw<j>_, fwk<j>_ =
-        it ran), ('ld', condition, value) for that load. Two kinds (CodeWarrior's int <-> double
-        conversions):
-          lfd fD,off(r1) after stw rH,off(r1) and stw rL,off+4(r1): the double's bits are
-              rH:rL (int to double: the 0x43300000 / 0x80000000 idiom);
-          lwz rD,off(r1) after stfd fS,off(r1) or off-4(r1): one word of fS's bits (double to
-              int: fctiwz, stfd, lwz of the low word).
-        Only where covering_stores proves the stores are the load's (same r1, nothing between
-        that could write the slot, no way in between). The flags fwk<j>_ start false at the
-        function's start, before a continuation's or a hot entry's goto (cont_text): code entered
-        between the stores and the load (a way in this scan couldn't see) reads memory as
-        before; where there is none the compiler folds them away. Not for a function with a
-        task switch (r1 changes under it) or Gecko inserted code (whose jumps into it gen only
-        learns while emitting: goto)."""
-        if not STACK_FORWARD or getattr(self, 'switches', None) or self.ins:
-            return {}
-        out = {}
-        temps = {}   # store address -> its temporary's number
-        for L in range(self.start, self.end, 4):
-            w = self.dol.read32(L)
-            p = w >> 26
-            if p not in (32, 50) or (w >> 16) & 31 != 1 or not self.plain_at(L) or L in getattr(self.rc, 'patches', {}):
-                continue   # (lwz / lfd through r1 only)
-            off = ((w & 0xFFFF) ^ 0x8000) - 0x8000
-            found = self.covering_stores(L, off, 8 if p == 50 else 4)
-            if not found:
-                continue
-            ops = sorted((lo, op) for _, op, lo, _ in found)
-            if p == 50:
-                # lfd: exactly two stw, the high word at off and the low word at off + 4
-                if ops != [(off, 'stw'), (off + 4, 'stw')]:
+    def _local_calls(self):
+        """[(call address, target)] of the local calls (R4.8.1)."""
+        def build():
+            calls = []
+            inserted = self._inserted_codes()
+            for position, decoded in enumerate(self.decoded):
+                address = self.start + 4 * position
+                if decoded.op not in ('b', 'bc') or not decoded.lk or address in inserted:
                     continue
-            elif len(found) != 1 or found[0][1] != 'stfd' or found[0][2] not in (off, off - 4):
-                continue   # lwz: one stfd holding its word (a same-size stw forwards on the host)
-            js = {}
-            for q, op, lo, _ in sorted(found):   # (numbered in code order)
-                if q not in temps:
-                    temps[q] = len(temps)
-                    S = (self.dol.read32(q) >> 21) & 31
-                    out[q] = ('st', temps[q], f'ctx.r[{S}]' if op == 'stw' else f'ctx.f[{S}].u64')
-                js[lo] = temps[q]
-            cond = ' && '.join(f'fwk{j}_' for j in sorted(js.values()))
-            if p == 50:
-                val = f'((uint64_t)(uint32_t)fw{js[off]}_ << 32 | (uint32_t)fw{js[off + 4]}_)'
-            else:
-                lo = next(iter(js))
-                val = f'(uint32_t)(fw{js[lo]}_ >> 32)' if lo == off else f'(uint32_t)fw{js[lo]}_'
-            if self.mmu:
-                # a paging game: the stack stores and loads that don't go through the page table
-                # (st32n/ld32n) see the same bytes as those that do only where its translation
-                # is the address itself (ppc_mmu_ea: MEM1/MEM2's cached 0x8/0x9)
-                cond = f'((ea >> 28) | 1u) == 9u && {cond}'
-            out[L] = ('ld', cond, val)
-        return out
+                target = self._branch_target(address, decoded)
+                if (self._inside_function(target) and target != address + 4
+                        and not self.unit.is_func(target)):
+                    calls.append((address, target))
+            return calls
+        return self._memo('local calls', build)
 
-    def fwd_decls(self):
-        """The forwarding temporaries' declarations for the function's start (find_forwards),
-        or ''. Initialized: a continuation's goto comes after them (cont_text)."""
-        n = len([v for v in self.fwd.values() if v[0] == 'st'])
-        if not n:
-            return ''
-        return ('\n\tuint64_t ' + ', '.join(f'fw{j}_ = 0' for j in range(n)) + ';   // stack slot forwarding'
-                '\n\tbool ' + ', '.join(f'fwk{j}_ = false' for j in range(n)) + ';')
+    def _constant_return_addresses(self):
+        """Addresses inside the function that a constant built for mtlr points at (R4.8.2)."""
+        def build():
+            constants, found = {}, set()
+            for word in self.words:
+                word = word or 0
+                primary, field_d, field_a = word >> 26, (word >> 21) & 31, (word >> 16) & 31
+                immediate = word & 0xFFFF
+                moves_to_lr = primary == 31 and (word >> 1) & 0x3FF == 467 and field_a == 8 \
+                    and (word >> 11) & 31 == 0
+                if primary == 15 and field_a == 0:
+                    constants[field_d] = (immediate << 16) & WORD_MASK
+                elif primary == 14 and field_a == field_d and field_d in constants:
+                    constants[field_d] = (constants[field_d] + _signed_halfword(immediate)) & WORD_MASK
+                elif primary == 24 and field_a == field_d and field_d in constants:
+                    constants[field_d] |= immediate
+                elif moves_to_lr:
+                    value = constants.get(field_d)
+                    if (value is not None and self._inside_function(value) and value != self.start
+                            and self._inserted_code_at(value) is None):
+                        found.add(value)
+                elif primary in (16, 18, 36, 37, 38, 44):
+                    pass
+                else:
+                    constants.pop(field_d, None)
+            return found
+        return self._memo('constant return addresses', build)
 
-    def cr_record(self, val):
-        self.emit(f'PPC_CR0({val});')
+    def _local_return_points(self):
+        return self._memo('local return points', lambda: frozenset(
+            {call + 4 for call, _ in self._local_calls()} | self._constant_return_addresses()))
 
-    def lname(self, t):
-        # by offset: the same in every release's copy of the function
-        return f'loc_{t - self.start:X}'
+    def _save_context_return_points(self):
+        """The instructions after a relative bl to the runtime's OSSaveContext (R4.2.1 item 4)."""
+        def build():
+            points = set()
+            for position, decoded in enumerate(self.decoded):
+                address = self.start + 4 * position
+                if decoded.op == 'b' and decoded.lk and not decoded.aa:
+                    target = self._branch_target(address, decoded)
+                    if self.overrides.get(target) == 'OSSaveContext' and self._inside_function(address + 4):
+                        points.add(address + 4)
+            return frozenset(points)
+        return self._memo('save-context return points', build)
 
-    def call(self, target, ret_addr):
-        self.calls.add(target)
-        if getattr(self.rc, 'overrides', {}).get(target) in ('GameSetjmp', 'GameSetjmp2'):
-            # A game's own setjmp, which its task switch uses (runtime/kernel/threads.cpp):
-            # it returns again, with longjmp's value, when a longjmp names its buffer. Natively
-            # that takes a host setjmp here, in this function's frame (alive until it returns):
-            # ppc_host_setjmp (runtime/cpu/ppc_context.h; the runtime jumps back with
-            # ppc_host_longjmp). The runtime's override gets its buffer through f0 (r0 = "SJMP"
-            # says it is one); both are volatile across a call, and put back after it.
-            j = f'sj_{ret_addr:X}'
-            self.emit(f'PPCHostJmpBuf {j};   // the game\'s setjmp returns here again from a longjmp')
-            self.emit(f'ctx.lr = {self.pc(ret_addr)}; if (ppc_host_setjmp(&{j}) == 0) {{ uint32_t r0_ = ctx.r[0]; '
-                      f'uint64_t f0_ = ctx.f[0].u64; ctx.r[0] = 0x534A4D50u; ctx.f[0].u64 = (uint64_t)(uintptr_t)&{j}; '
-                      f'{self.rc.fname(target)}(ctx, base); ctx.r[0] = r0_; ctx.f[0].u64 = f0_; }}')
-            return
-        self.emit(f'ctx.lr = {self.pc(ret_addr)}; {self.rc.fname(target)}(ctx, base);')
-        if target in getattr(self.rc, 'unwinders', ()):
-            # it can return past this call (find_unwinders): then this returns too
-            self.emit(f'if (ctx.lr != {self.pc(ret_addr)}) [[unlikely]] return;')
-        if getattr(self.rc, 'overrides', {}).get(target) == 'OSLoadContext':
-            # On the hardware OSLoadContext never returns: the thread whose context it loads
-            # goes on where its OSSaveContext returned, now with 1. The runtime's returns when
-            # this thread is resumed and says so (ctx.resumed): go to that OSSaveContext's
-            # return point (the nearest one before here, gen() gave it a label) with r3 = 1.
-            before = [r for r in self.save_rets if r <= ret_addr]
-            to = max(before) if before else min(self.save_rets, default=None)
-            if to is not None:
-                self.emit(f'if (ctx.resumed) {{ ctx.resumed = 0; ctx.r[3] = 1; goto {self.lname(to)}; }}')
+    def _alternative_branch_targets(self):
+        """Targets inside the function of the branches game options and code lists write."""
+        targets = set()
+        for address, alternatives in self.switched.items():
+            for word, _option in alternatives:
+                decoded = decode(word)
+                if decoded.op in ('b', 'bc') and not decoded.lk:
+                    target = self._branch_target(address, decoded)
+                    if self._inside_function(target):
+                        targets.add(target)
+        return targets
 
-    def is_code_jump(self, a, i):
-        """True for a blr that jumps to code just loaded instead of returning: "sync; isync;
-        mtlr rN; blr" with N other than r0 (the SDK's Run(), which hot reset and the DOL
-        loaders use, and Zelda: Collector's Edition's menu starting its exec loader). Its LR is
-        an entry point, not a return address, so it becomes a GameStackJump (the code runs,
-        usually interpreted, on a fresh host fiber) instead of a native return."""
-        if i.op != 'bclr' or i.lk or (i.bo & 0x14) != 0x14:
+    def _code_branch_targets(self):
+        """(function addresses, cave addresses) the inserted codes' words branch or return to."""
+        def build():
+            function_targets, cave_targets = set(), set()
+            for address, codes in self._inserted_codes().items():
+                if self._inside_function(address + 4):
+                    function_targets.add(address + 4)
+                for code in codes:
+                    for position, word in enumerate(code.words[:-1]):
+                        word_address = code.cave + 4 * position
+                        decoded = decode(word)
+                        constant = self._code_constant_count_target(code, position)
+                        if constant is not None and self._inside_function(constant):
+                            function_targets.add(constant)
+                        if decoded.op not in ('b', 'bc'):
+                            continue
+                        target = self._branch_target(word_address, decoded)
+                        # (Addendum 5 F1: a bcl into its own code becomes an indirect call and
+                        # asks for no label, neither at its target nor after it)
+                        conditional_call_within_own_code = (
+                            decoded.op == 'bc' and decoded.lk and target != word_address + 4
+                            and self._call_target_code(target)[0] is code)
+                        if conditional_call_within_own_code:
+                            continue
+                        if self._inserted_code_at(target) is not None:
+                            cave_targets.add(target)
+                            if decoded.lk:
+                                cave_targets.add(word_address + 4)
+                            continue
+                        target = self._translate(target)
+                        if self._inserted_code_at(target) is not None:
+                            cave_targets.add(target)
+                        elif not decoded.lk and self._inside_function(target):
+                            function_targets.add(target)
+            return function_targets, cave_targets
+        return self._memo('code branch targets', build)
+
+    def _label_addresses(self):
+        """Every seen way into the function's code: the addresses that get labels (R4.2.1)."""
+        def build():
+            seen_label_addresses = set()
+            for position, decoded in enumerate(self.decoded):
+                address = self.start + 4 * position
+                if decoded.op in ('b', 'bc') and not decoded.lk:
+                    seen_label_addresses.add(self._branch_target(address, decoded))
+            seen_label_addresses |= self._alternative_branch_targets()
+            for targets in self.jump_tables.values():
+                seen_label_addresses.update(targets)
+            seen_label_addresses.update(site + 4 for site in self._patch_sites())
+            seen_label_addresses |= self._save_context_return_points()
+            seen_label_addresses.update(target for _, target in self._local_calls())
+            seen_label_addresses |= self._local_return_points()
+            seen_label_addresses |= self._code_branch_targets()[0]
+            return frozenset(address for address in seen_label_addresses if self._inside_function(address))
+        return self._memo('label addresses', build)
+
+    # ---------------------------------------------------------------- task switches and code jumps
+
+    def find_switches(self):
+        """{address: 'blr' or 'bctr'} of the function's task switches (R4.10.1)."""
+        def build():
+            switches = {}
+            if self.relocation_index is not None:
+                return switches
+            for position, word in enumerate(self.words):
+                if word not in (PLAIN_BLR_WORD, PLAIN_BCTR_WORD):
+                    continue
+                address = self.start + 4 * position
+                eight_before = [self.unit.dol.read32((address - 4 * back) & WORD_MASK) or 0
+                                for back in range(8, 0, -1)]
+                kind = FuncGen.task_switch_kind(eight_before, word)
+                if kind is None:
+                    own_before = [earlier or 0 for earlier in self.words[max(0, position - 32):position]]
+                    kind = FuncGen.context_return_kind(own_before, word)
+                if kind is not None:
+                    switches[address] = kind
+            return switches
+        return self._memo('task switches', build)
+
+    @staticmethod
+    def _calls_or_returns(word):
+        """bl/bcl, blrl, bctrl, or an unconditional blr/bctr (the code-jump search's stops)."""
+        primary = word >> 26
+        if primary in (16, 18):
+            return bool(word & 1)
+        if primary == 19 and (word >> 1) & 0x3FF in (16, 528):
+            return bool(word & 1) or (word >> 21) & 0x14 == 0x14
+        return False
+
+    @staticmethod
+    def _moved_to_link_register(word):
+        """The register an mtlr word moves to LR, or None."""
+        if word is None:
+            return None
+        decoded = decode(word)
+        return decoded.rs if decoded.op == 'mtspr' and decoded.spr == LINK_REGISTER_SPR else None
+
+    def _code_jump(self, address, judged_as_plain=False):
+        """A blr that jumps to code just loaded (R4.10.2)."""
+        if not judged_as_plain and self._word_at(address) != PLAIN_BLR_WORD:
             return False
-        try:
-            w = [self.dol.read32(a - 4 * k) for k in range(8, 0, -1)]   # the 8 words before it
-        except Exception:
+        register = self._moved_to_link_register(self._word_at(address - 4))
+        if not register:
             return False
-        w = [x if x is not None else 0 for x in w]   # (before the start of a section: none)
-        if (w[5] == 0x7C0004AC and w[6] == 0x4C00012C and (w[7] & 0xFC1FFFFF) == 0x7C0803A6
-                and (w[7] >> 21) & 31 != 0):
+        sync_word, isync_word = self._word_at(address - 12), self._word_at(address - 8)
+        if (sync_word is not None and isync_word is not None and decode(sync_word).op == 'sync'
+                and decode(isync_word).op == 'isync'):
             return True
         # The same with other code between the "sync; isync" and the "mtlr rN": the Ocarina of
         # Time MultiPack disc's exec loader (8130064C, code the game loads itself) syncs, then
@@ -746,1587 +703,1792 @@ class FuncGen:
         # rN" (that would be a saved return address: the same loader's 813001CC is "mflr r31;
         # bl; bl; mtlr r31; blr", a real return), and walking back from the mtlr an adjacent
         # "sync; isync" before any call or return.
-        if (w[7] & 0xFC1FFFFF) != 0x7C0803A6 or (w[7] >> 21) & 31 == 0:
+        window = [self._word_at(probe) for probe in range(max(self.start, address - 96), address, 4)]
+        if not window or any(word is None for word in window):
             return False
-        n = (w[7] >> 21) & 31
-        lo = max(self.start, a - 4 * 24)
-        try:
-            words = [self.dol.read32(x) for x in range(lo, a, 4)]   # (oldest first; the mtlr last)
-        except Exception:
-            return False
-        if any(x is None for x in words):
-            return False
-        if any(x == (0x7C0802A6 | n << 21) for x in words):   # mflr rN
-            return False
-        for k in range(len(words) - 2, 0, -1):
-            x = words[k]
-            if (x >> 26 == 18 and x & 1) or x in (0x4E800021, 0x4E800421, 0x4E800020, 0x4E800420):
-                return False   # (a call or a return in between: rN may hold anything)
-            if words[k - 1] == 0x7C0004AC and x == 0x4C00012C:
+        for word in window:
+            decoded = decode(word)
+            if decoded.op == 'mfspr' and decoded.spr == LINK_REGISTER_SPR and decoded.rd == register:
+                return False
+        for position in range(len(window) - 2, 0, -1):
+            if decode(window[position]).op == 'isync' and decode(window[position - 1]).op == 'sync':
                 return True
+            if self._calls_or_returns(window[position]):
+                return False
         return False
 
-    @staticmethod
-    def gpr_written(w, n):
-        """True if the instruction w may write GPR n. Errs towards True: an instruction it
-        doesn't know counts as a write when its rD/rS or rA field is n (lr_jump_kind then gives
-        up rather than trace a value it can't follow)."""
-        op, d, a = w >> 26, (w >> 21) & 31, (w >> 16) & 31
-        if op in (16, 17, 18, 19, 10, 11, 3, 2, 47) or 48 <= op <= 55 and not op & 1:
-            return False   # branches, sc, cmp(l)i, traps, stmw; FPU loads/stores without update
-        if op in (36, 38, 44):
-            return False   # stw, stb, sth
-        if op in (37, 39, 45) or 48 <= op <= 55 or op in (57, 61):
-            return a == n   # stores / FPU accesses with update write rA only
-        if op in (59, 63, 56, 60):
-            return False   # FPU arithmetic, psq_l, psq_st: no GPR
-        if op == 4:
-            return (w >> 1) & 0x3F in (38, 39) and a == n   # paired singles: only psq_lux/stux write rA
-        if op == 46:
-            return n >= d   # lmw rD..r31
-        if op in (7, 8, 12, 13, 14, 15, 32, 34, 40, 42):
-            return d == n   # mulli, subfic, addic(.), addi, addis, lwz, lbz, lhz, lha
-        if op in (33, 35, 41, 43):
-            return n in (d, a)   # loads with update: rD and rA
-        if op in (20, 21, 23, 24, 25, 26, 27, 28, 29):
-            return a == n   # rlwimi, rlwinm, rlwnm, ori, oris, xori, xoris, andi., andis.
-        if op == 31:
-            xo = (w >> 1) & 0x3FF
-            if xo in (0, 32, 4, 86, 54, 278, 470, 1014, 982, 246, 598, 854, 150, 151, 215, 407, 662, 918, 663, 727,
-                      695, 759, 983, 467, 144, 146, 210, 242, 306, 566, 370):
-                # cmp, cmpl, tw, dcbf, dcbst, dcbt, dcbi, dcbz, icbi, dcbtst, sync, eieio, stwcx.,
-                # stwx, stbx, sthx, stwbrx, sthbrx, stfsx, stfdx, stfsux, stfdux, stfiwx, mtspr,
-                # mtcrf, mtmsr, mtsr, mtsrin, tlbie, tlbsync, tlbia: no GPR (an update writes rA)
-                return xo in (695, 759) and a == n
-            if xo in (183, 247, 439):
-                return a == n   # stwux, stbux, sthux
-            if xo in (597, 533):
-                return True     # lswi, lswx: any number of registers
-            if xo in (28, 60, 444, 412, 124, 316, 284, 476, 24, 536, 792, 824, 26, 922, 954):
-                return a == n   # and, andc, or, orc, nor, xor, eqv, nand, shifts, cntlzw, exts*: into rA
-            if xo & 0x1FF in (266, 10, 138, 202, 234, 40, 8, 136, 200, 232, 104, 235, 75, 11, 491, 459):
-                return d == n   # add/subf/neg/mul/div (with or without OE): into rD
-            if xo in (23, 87, 279, 343, 534, 790, 20, 339, 83, 19, 371, 595, 659):
-                return d == n   # indexed loads, lwarx, mfspr, mfmsr, mfcr, mftb, mfsr(in): into rD
-            if xo in (55, 119, 311, 375):
-                return n in (d, a)   # indexed loads with update
-            return n in (d, a)
-        return n in (d, a)
+    # ---------------------------------------------------------------- LR jumps and table calls
 
-    @staticmethod
-    def lr_jump_kind(read32, start, a, targets=(), skip=()):
-        """What LR holds at the plain blr at a, if the code before it shows it isn't a return
-        address: ('const', value) for an address built with lis/addi/ori (subi), ('entry', n)
-        for rn as the function was entered (an argument), ('load', ra, d) for a word loaded
-        from memory through ra (not r1: a stack slot may be a saved LR), ('computed', word)
-        for anything else that set it. None for a return: LR untouched, or put back from
-        mflr or the stack (lwz r0,k(r1); mtlr r0), or anything this can't follow.
-        Walks back from the blr through one straight run of code: the "mtlr rN" that set LR
-        (no call between: a bl would set it again), then the register's value. It gives up
-        (None) where another path joins the run (an address in targets: a branch target),
-        at a word in skip (code a game option or patch changes), at a jump with no way
-        through (b, blr, bctr, rfi: the code before it isn't what ran), at a call while
-        following a volatile register (r0, r3-r12: the callee may change it), and where r1
-        is loaded through another register (a longjmp or task switch: their own rules).
-        read32: word at an address. start: the function's first address (the walk stops
-        there: 'entry').
-        ('table', ra, rb) is a word loaded with "lwzx rN,ra,rb" from a table: ra a base that
-        isn't made from r1, rb a word index masked into a small range (rlwinm with the low two
-        bits cleared, at most 16 bits: is_table_index). A saved return address is never fetched
-        that way: it is a handler picked from a table, a computed jump (Animal Crossing's NES
-        CPU, 8003B5F4 ksNesInst_load8_abs: "lwzx r9,r29,r26; mtlr r9; blr" into the memory
-        read handler for the address's 8 KB page, which goes on with bctr to the instruction's
-        operation). A conditional blr ("mtlr r0; bltlr", the same NES core's I/O register
-        reads, 8003BE78) gives only this kind (None for every other)."""
-        w0 = read32(a)
-        cond = (w0 is not None and w0 != 0x4E800020 and w0 >> 26 == 19 and (w0 >> 1) & 0x3FF == 16
-                and not w0 & 1 and (w0 >> 21) & 0x04)   # (bclr with a CR condition, no link, no CTR count)
-        if w0 != 0x4E800020 and not cond:
-            return None
-        if cond:
-            # the same walk, as if it were a plain blr; only a table jump is taken from it
-            k = FuncGen.lr_jump_kind(lambda x: 0x4E800020 if x == a else read32(x), start, a, targets, skip)
-            return k if k and k[0] == 'table' else None
-        reg = None          # the register LR came from, once its mtlr is found
-        adds = []           # addi/ori/addis applied to it after its definition (newest first)
-        p = a - 4
-        while p >= start:
-            if p + 4 in targets or p in skip:
-                return None   # another way in: the value may come from somewhere else
-            w = read32(p)
-            if w is None:
-                return None
-            op = w >> 26
-            xo = (w >> 1) & 0x3FF
-            nojump = ((op == 18 and not w & 1) or (op == 16 and (w >> 21) & 0x14 == 0x14 and not w & 1)
-                      or (op == 19 and xo in (16, 528) and (w >> 21) & 0x14 == 0x14 and not w & 1)
-                      or (op == 19 and xo == 50))
-            if nojump:
-                return None   # (b, blr, bctr, rfi: the code before isn't the way here)
-            call = (op in (16, 18) and w & 1) or (op == 19 and xo in (16, 528) and w & 1)
-            if op in (32, 33) and (w >> 21) & 31 == 1 and (w >> 16) & 31 != 1:
-                return None   # lwz r1,d(rA): r1 from somewhere else (longjmp, task switch)
-            if call:
-                # after the mtlr: LR set again by the call. Before it: the callee may change a
-                # volatile register, and its return point is a way in of its own (a longjmp-like
-                # jump resumes there, Cpu_RunFromReturnPoint), so a value isn't followed past one
-                return None
-            if reg is None:
-                if (w & 0xFC1FFFFF) == 0x7C0803A6:   # mtlr rS
-                    reg = (w >> 21) & 31
-                p -= 4
-                continue
-            if (w & 0xFC1FFFFF) == 0x7C0802A6 and (w >> 21) & 31 == reg:
-                return None   # mflr rN: a return address saved earlier
-            if not FuncGen.gpr_written(w, reg):
-                p -= 4
-                continue
-            d, ra, imm = (w >> 21) & 31, (w >> 16) & 31, w & 0xFFFF
-            simm = imm - 0x10000 if imm & 0x8000 else imm
-            if op in (14, 15) and ra == 0:   # li / lis: a constant
-                v = (simm if op == 14 else imm << 16) & 0xFFFFFFFF
-                for kind, x in reversed(adds):   # (oldest first)
-                    v = (v + x) & 0xFFFFFFFF if kind == 'add' else v | x
-                return ('const', v)
-            if op == 14 or op == 15:   # addi / addis rN,rM: from rM plus a constant
-                adds.append(('add', (simm if op == 14 else imm << 16) & 0xFFFFFFFF))
-                reg = ra
-            elif op == 24:   # ori rN,rS,imm: from rS with the low bits set
-                adds.append(('or', imm))
-                reg = d
-            elif op == 31 and xo == 444 and d == (w >> 11) & 31:   # mr rN,rS: from rS
-                reg = d
-            elif (op in (32, 33) or op == 31 and xo in (23, 55)) and d == reg or op == 46:
-                # lwz / lwzu / lmw / lwzx / lwzux into it: a word from memory
-                if op == 31 and ra != 0:
-                    # lwzx / lwzux rN,ra,rb: a handler table's entry when one of the two is a
-                    # small word index and the other, the table, isn't made from r1 (a stack
-                    # slot is never picked with a masked index)
-                    rb = (w >> 11) & 31
-                    for tbl, idx in ((ra, rb), (rb, ra)):
-                        if (tbl not in (0, 1) and FuncGen.is_table_index(read32, start, p, idx, targets, skip)
-                                and not FuncGen.base_from_r1(read32, start, p, tbl, targets, skip)):
-                            return ('table', tbl, idx)
-                # Through r1, or a register made from r1 (a big frame's "lwz r11,0(r1); lwz
-                # r0,4(r11)"), it is a stack slot: this function's saved LR, or one it keeps there
-                if ra == 1 or FuncGen.base_from_r1(read32, start, p, ra, targets, skip):
-                    return None
-                return ('load', ra, simm if op != 31 else None)
-            elif 32 <= op <= 47 and ra == 1:
-                return None   # (another load from the stack)
-            else:
-                return ('computed', w)
-            if reg in (1, 2, 13):
-                return None   # (an address from the stack or a small-data base: not followed)
-            p -= 4
-        # the function's start: the register as it was entered with. Only an argument (r3-r10)
-        # counts: r0 or a saved register there is a value from code before the start (a split
-        # function's tail, "mtlr r0; addi r1,r1,16; blr"), likely a return address
-        if reg is None or adds or not 3 <= reg <= 10:
-            return None
-        return ('entry', reg)
+    def _lr_jump_skip(self):
+        def build():
+            return frozenset(set(self.switched) | set(self._inserted_codes()) | self._patch_sites()
+                             | {address for address in self.linker_filled if self._inside_function(address)})
+        return self._memo('lr jump skip', build)
 
-    @staticmethod
-    def base_from_r1(read32, start, p, base, targets=(), skip=()):
-        """True if register base, as the instruction at p uses it, may hold an address made
-        from r1 (addi/lwz/mr from r1 in the straight run before p), or can't be followed
-        there (another way in, a call changing a volatile register): lr_jump_kind then takes
-        a load through it for a stack slot."""
-        q = p - 4
-        while q >= start:
-            if q + 4 in targets or q in skip:
-                return True
-            w = read32(q)
-            if w is None:
-                return True
-            op, xo = w >> 26, (w >> 1) & 0x3FF
-            if (op == 18 and not w & 1) or (op == 19 and xo in (16, 528, 50) and not w & 1
-                                            and (xo == 50 or (w >> 21) & 0x14 == 0x14)):
-                return True
-            if (op in (16, 18) and w & 1) or (op == 19 and xo in (16, 528) and w & 1):
-                return True   # (a call: not followed past, as in lr_jump_kind)
-            if FuncGen.gpr_written(w, base):
-                ra = (w >> 16) & 31
-                if op in (14, 15) and ra == 0:
-                    return False   # li / lis: a constant address
-                if op in (32, 33) and (w >> 21) & 31 == base:
-                    # lwz rB,d(rA): a pointer from memory; from the stack (the back chain) if rA is r1
-                    return ra == 1 or FuncGen.base_from_r1(read32, start, q, ra, targets, skip)
-                if op == 14:   # addi rB,rA,d
-                    return FuncGen.base_from_r1(read32, start, q, ra, targets, skip)
-                if op == 31 and xo == 444 and (w >> 21) & 31 == (w >> 11) & 31:   # mr rB,rS
-                    return FuncGen.base_from_r1(read32, start, q, (w >> 21) & 31, targets, skip)
-                if op in (24, 25):   # ori / oris rB,rS,imm: "lis; ori", a constant address
-                    return FuncGen.base_from_r1(read32, start, q, (w >> 21) & 31, targets, skip)
-                return True   # (made some other way: not followed)
-            q -= 4
-        return base == 1
-
-    @staticmethod
-    def last_write(read32, start, p, reg, targets=(), skip=()):
-        """(address, word) of the instruction that last set register reg in the straight run
-        before p, or None: not set there (the function's start reached), or the run can't be
-        followed (another way in, a word in skip, a jump or a call before the write)."""
-        q = p - 4
-        while q >= start:
-            if q + 4 in targets or q in skip:
-                return None
-            w = read32(q)
-            if w is None:
-                return None
-            op, xo = w >> 26, (w >> 1) & 0x3FF
-            if (op == 18 or op == 16 and w & 1 or (op == 19 and xo in (16, 528, 50)
-                                                   and (w & 1 or xo == 50 or (w >> 21) & 0x14 == 0x14))):
-                return None   # (b / bl, bcl, an unconditional blr / bctr, a call through one, rfi)
-            if FuncGen.gpr_written(w, reg):
-                return q, w
-            q -= 4
-        return None
-
-    @staticmethod
-    def is_table_index(read32, start, p, reg, targets=(), skip=()):
-        """True if register reg, as the instruction at p uses it, is a word index into a small
-        table: last set, in the straight run before p, by "rlwinm reg,rS,sh,mb,me" with the low
-        two bits cleared (mb <= me <= 29) and a result below 64 KB: mb >= 16 whatever rS held
-        (Animal Crossing's NES core picks its memory handler with "rlwinm r26,r3,21,27,29",
-        the 8 KB page of the address times 4), or sh <= 8 with rS a byte just loaded (lbz /
-        lbzx: the same core's opcode table, "lbzx r12,r7,r17; rlwinm r7,r12,4,0,27", 16 bytes
-        an opcode). False for anything else, or where the run can't be followed: lr_jump_kind
-        then keeps the load an ordinary 'load'."""
-        lw = FuncGen.last_write(read32, start, p, reg, targets, skip)
-        if lw is None:
-            return False
-        q, w = lw
-        sh, mb, me = (w >> 11) & 31, (w >> 6) & 31, (w >> 1) & 31
-        if w >> 26 != 21 or (w >> 16) & 31 != reg or not mb <= me <= 29:
-            return False   # (not an rlwinm into it that clears the low two bits)
-        if mb >= 16:
-            return True
-        if sh > 8:
-            return False
-        src = FuncGen.last_write(read32, start, q, (w >> 21) & 31, targets, skip)
-        if src is None:
-            return False
-        s = src[1]
-        # lbz / lbzu, lbzx / lbzux into rS: 0..255
-        return (s >> 26 in (34, 35) or s >> 26 == 31 and (s >> 1) & 0x3FF in (87, 119)) and (s >> 21) & 31 == (w >> 21) & 31
+    def _lr_jump_targets(self):
+        return self._memo('lr jump targets', lambda: frozenset(
+            self._label_addresses() | self._local_return_points() | set(self._setting('hot_entries', None) or ())))
 
     def find_lr_jumps(self):
-        """{address: (kind, value)} of the blrs in this function that jump instead of
-        returning (lr_jump_kind): LR set to a constant outside the function (a Wii apploader's
-        init/main/close end with "lis r5,0x8133; subi r5,r5,0x80; mtlr r5; blr" into a stub
-        its entry copied to 8132FF80, which pops their frame and returns to their caller), or
-        to an argument the function was given. Not a word loaded from memory: that can be a
-        return address kept off the stack (Batman Begins' profiler hooks, 802C8CF8, pop the
-        caller's LR from a stack of their own and blr to it), except a handler table's entry
-        picked with a small masked index ('table': Animal Crossing's NES CPU, which jumps to
-        its memory and I/O read handlers that way, plain blr and bltlr). Called by gen() once the labels
-        are known (every other way into the code). The blrs an earlier rule takes (stack
-        jumps, is_code_jump, task switches: insn) aren't listed."""
-        out = {}
-        targets, skip = self.lr_walk_sets()
-        for a in range(self.start, self.end, 4):
-            w = self.dol.read32(a)
-            # a blr without link, plain or conditional (lr_jump_kind takes only a table jump
-            # from a conditional one)
-            if w is None or w >> 26 != 19 or (w >> 1) & 0x3FF != 16 or w & 1:
-                continue
-            if a in skip or a in getattr(self.rc, 'stack_jumps', ()):
-                continue
-            if a in (getattr(self, 'switches', None) or {}):
-                continue
-            k = self.lr_jump_kind(self.dol.read32, self.start, a, targets, skip)
-            if not k or (k[0] == 'const' and self.inside(k[1])):
-                continue   # (a constant inside: a routine of its own, find_local_routines)
-            if k[0] not in ('const', 'entry', 'table'):
-                continue   # ('load', 'computed': may be a return address kept somewhere else)
-            if self.is_code_jump(a, decode(0x4E800020)):
-                continue   # (code just loaded: a fresh stack, GameStackJump)
-            out[a] = k
-        return out
-
-    def lr_walk_sets(self):
-        """(targets, skip) for lr_jump_kind in this function: every other way into the code
-        (labels, local routines' return points, hot_entry pieces), and the words that aren't
-        the disc's in some builds or at run time (game options, Gecko inserts, patch sites,
-        linker-filled words of a module)."""
-        targets = self.labels | self.local_rets | set(getattr(self.rc, 'hot_entries', ()))
-        skip = set(self.sw) | set(self.ins) | self.ps | {a for a in (getattr(self.rc, 'dyn', None) or {})
-                                                         if self.inside(a)}
-        return targets, skip
+        """{blr address: kind} of the blrs that hand LR to the runtime (R7.3.4)."""
+        def build():
+            jumps = {}
+            skip, targets = self._lr_jump_skip(), self._lr_jump_targets()
+            stack_jumps, switches = self._stack_jumps(), self.find_switches()
+            for position, decoded in enumerate(self.decoded):
+                address = self.start + 4 * position
+                if decoded.op != 'bclr' or decoded.lk or address in skip:
+                    continue
+                if address in stack_jumps or address in switches:
+                    continue
+                kind = FuncGen.lr_jump_kind(self.unit.dol.read32, self.start, address, targets, skip)
+                if kind is None or kind[0] in ('load', 'computed'):
+                    continue
+                if kind[0] == 'const' and self._inside_function(kind[1]):
+                    continue
+                if self._code_jump(address, judged_as_plain=True):
+                    continue
+                jumps[address] = kind
+            return jumps
+        return self._memo('lr jumps', build)
 
     def find_table_calls(self):
-        """Addresses of the bclrls in this function that call a handler picked from a table
-        (the LR lr_jump_kind would give a blr there is 'table'), when the function can itself
-        return past its caller (find_unwinders with fall_through: rc.unwinders_ft). Animal
-        Crossing's NES main loop (8003ADAC) calls each 6502 instruction's addressing handler
-        from its 16-byte opcode entries ("lbzx r12,r7,r17; rlwinm r7,r12,4,0,27; lwzux
-        r8,r7,r30; mtlr r8; ... blrl"); the handler never returns there: it goes on to the
-        operation, back to the loop's top (8003ADA4) and, at the end of the frame, through the
-        shared epilogue to the emulator's caller. A host call that comes back with another LR
-        has done that: insn then returns too (as after a bctrl, or a call to an unwinder)."""
-        if self.start not in getattr(self.rc, 'unwinders_ft', ()):
-            return set()
-        targets, skip = self.lr_walk_sets()
-        out = set()
-        for a in range(self.start, self.end, 4):
-            w = self.dol.read32(a)
-            if w is None or w >> 26 != 19 or (w >> 1) & 0x3FF != 16 or not w & 1 or a in skip:
-                continue
-            # the same walk as for a plain blr there
-            rd = (lambda x, a=a: 0x4E800020 if x == a else self.dol.read32(x))
-            k = self.lr_jump_kind(rd, self.start, a, targets, skip)
-            if k and k[0] == 'table':
-                out.add(a)
-        return out
+        """The blrl addresses that call through a handler table (R4.9.4, R7.4.1)."""
+        def build():
+            calls = set()
+            if self.start not in (self._setting('unwinders_ft', None) or ()):
+                return calls
+            skip, targets = self._lr_jump_skip(), self._lr_jump_targets()
+            read32 = self.unit.dol.read32
+            for position, decoded in enumerate(self.decoded):
+                address = self.start + 4 * position
+                if decoded.op != 'bclr' or not decoded.lk or address in skip:
+                    continue
+                def read_as_plain(probe, call_address=address):
+                    return PLAIN_BLR_WORD if probe == call_address else read32(probe)
+                kind = FuncGen.lr_jump_kind(read_as_plain, self.start, address, targets, skip)
+                if kind is not None and kind[0] == 'table':
+                    calls.add(address)
+            return calls
+        return self._memo('table calls', build)
 
-    @staticmethod
-    def task_switch_kind(w, word):
-        """'blr' or 'bctr' for a task system's switch to another stack, else None: a plain blr
-        or bctr (word) after r1 was loaded from memory through a register other than r1
-        (lwz r1,d(rA): a task's stack, not this function's caller's), with the jump's register
-        set from a register in the 8 instructions before it (mtlr rN with N other than r0: an
-        epilogue puts LR back through r0; mtctr for a bctr), and nothing after the load setting
-        r1 from itself again. Hot Wheels: World Race starts its tasks with "lwz r1,0(r7); or
-        r1,r31,r1; lwz r5,0(r11); mtlr r5; blr"; Pokemon Colosseum's coroutines switch with a
-        bctr and yield with a blr. w: the 8 words before it. (A longjmp has the same shape; the
-        runtime overrides those, tools/code_patterns.py.)"""
-        if word == 0x4E800020:
-            kind = 'blr'
-        elif word == 0x4E800420:
-            kind = 'bctr'
-        else:
-            return None
-        # (only the straight run of code before it: not past an earlier blr, bctr or b)
-        for k in range(len(w) - 1, -1, -1):
-            if w[k] in (0x4E800020, 0x4E800420) or (w[k] >> 26 == 18 and not w[k] & 1):
-                w = w[k + 1:]
-                break
-        load_r1 = max((k for k, x in enumerate(w) if x >> 26 == 32 and (x >> 21) & 31 == 1 and (x >> 16) & 31 != 1),
-                      default=-1)
-        if load_r1 < 0:
-            return None
-        resets = any((x >> 26 in (14, 32) and (x >> 21) & 31 == 1 and (x >> 16) & 31 == 1) for x in w[load_r1 + 1:])
-        if resets:
-            return None
-        if kind == 'blr':
-            sets = any((x & 0xFC1FFFFF) == 0x7C0803A6 and (x >> 21) & 31 != 0 for x in w)
-        else:
-            sets = any((x & 0xFC1FFFFF) == 0x7C0903A6 for x in w)
-        return kind if sets else None
+    # ---------------------------------------------------------------- constants for lowering (R5.4.3)
 
-    @staticmethod
-    def is_mr_r1(x):
-        """x is "mr r1,rS" (or r1,rS,rS) with S other than r1: r1 set from another register."""
-        return (x >> 26 == 31 and ((x >> 1) & 0x3FF) == 444 and (x >> 16) & 31 == 1
-                and (x >> 21) & 31 == (x >> 11) & 31 and (x >> 21) & 31 != 1)
+    def _lowering_allowed(self):
+        if self._inserted_codes() or self.find_switches():
+            return False
+        return any(word is not None and word >> 26 == 15 and (word >> 16) & 31 == 0 and word & 0xFFFF == 0xCC00
+                   for word in self.words)
 
-    @staticmethod
-    def context_return_kind(w, word):
-        """'blr' for a jump back into a saved context: r1 set from another register (mr r1,rS),
-        then LR loaded from that stack (lwz rN,d(r1); mtlr rN, N other than r0) and a blr, in
-        one straight run of code (bl allowed). A coroutine resumed after its stack was copied
-        back: Call of Duty 2's script threads (fn_800406A0 in its level programs: "mr r1,r30;
-        lwz r14,216(r1) .. lwz r14,220(r1); mtlr r14; lmw; psq_l; addi r1,r1,224; blr" goes
-        back into the script function that waited, not to fn_800406A0's caller). A plain
-        epilogue doesn't match: it puts LR back through r0, or before it sets r1 ("lwz r0,
-        4(r11); mtlr r0; mr r1,r11"). w: up to 32 words before the blr."""
-        if word != 0x4E800020:
+    def _flow_edge_targets(self, address, decoded):
+        """The words control can go to from one word, inside or outside the function."""
+        op = decoded.op
+        leaves = ((op == 'b' and not decoded.lk) or op == 'rfi'
+                  or (op in ('bclr', 'bcctr') and not decoded.lk and decoded.bo & 0x14 == 0x14))
+        edge_targets = [] if leaves else [address + 4]
+        if op in ('b', 'bc'):
+            edge_targets.append(self._branch_target(address, decoded))
+        if op == 'bcctr' and not decoded.lk and address in self.jump_tables:
+            edge_targets.extend(self.jump_tables[address])
+        return edge_targets
+
+    def _constant_step(self, known, address, word, decoded):
+        """The known register values after one word (R5.4.3 transfer)."""
+        if not self._game_own(address):
+            return {}
+        if is_call(word):
+            for register in (0,) + tuple(range(3, 13)):
+                known.pop(register, None)
+            return known
+        written = gpr_writes(word)
+        if written is None:
+            return {}
+        if not written:
+            return known
+        op, computed = decoded.op, None
+        if op in ('addi', 'addis'):
+            source = 0 if decoded.ra == 0 else known.get(decoded.ra)
+            if source is not None:
+                step = decoded.simm if op == 'addi' else decoded.uimm << 16
+                computed = (decoded.rd, source + step)
+        elif op in ('ori', 'oris'):
+            source = known.get(decoded.rs)
+            if source is not None:
+                computed = (decoded.ra, source | (decoded.uimm if op == 'ori' else decoded.uimm << 16))
+        elif op == 'or' and decoded.rs == decoded.rb:
+            source = known.get(decoded.rs)
+            if source is not None:
+                computed = (decoded.ra, source)
+        elif op in ('lwzu', 'lbzu', 'stwu', 'stbu', 'lhzu', 'lhau', 'sthu'):
+            source = known.get(decoded.ra)
+            if source is not None:
+                computed = (decoded.ra, source + decoded.simm)
+        for register in written:
+            known.pop(register, None)
+        if computed is not None:
+            known[computed[0]] = computed[1] & WORD_MASK
+        return known
+
+    def _constants_before(self):
+        """{address: {register: value}} known before each word of a function that may lower
+        hardware accesses; {} for any other function."""
+        def build():
+            if not self._lowering_allowed():
+                return {}
+            assumes_nothing = ({self.start} | self._local_return_points() | self._save_context_return_points()
+                               | {site + 4 for site in self._patch_sites()} | self._alternative_branch_targets())
+            states = [None] * self.word_count
+            pending = []
+            for address in sorted(assumes_nothing):
+                if self._inside_function(address):
+                    states[(address - self.start) // 4] = {}
+                    pending.append((address - self.start) // 4)
+            fixed = set(pending)
+            while pending:
+                position = pending.pop()
+                address = self.start + 4 * position
+                after = self._constant_step(dict(states[position]), address, self.words[position] or 0,
+                                            self.decoded[position])
+                for edge_target in self._flow_edge_targets(address, self.decoded[position]):
+                    if not self._inside_function(edge_target):
+                        continue
+                    edge_target_position = (edge_target - self.start) // 4
+                    if edge_target_position in fixed:
+                        continue
+                    current = states[edge_target_position]
+                    merged = dict(after) if current is None else {
+                        register: value for register, value in current.items() if after.get(register) == value}
+                    if merged != current:
+                        states[edge_target_position] = merged
+                        pending.append(edge_target_position)
+            return {self.start + 4 * position: state for position, state in enumerate(states) if state}
+        return self._memo('constants before', build)
+
+    def hw_target(self, addr, op, base_reg, simm):
+        """(block name, address) when the access at addr is lowered to its hardware block
+        (R5.4.2), else None. op is the plain D form's name (Addendum A1)."""
+        if not MMIO_LOWER or op not in HW_SIZES or base_reg in (0, 1, 2, 13):
             return None
-        for k in range(len(w) - 1, -1, -1):   # (the straight run of code before it)
-            if w[k] in (0x4E800020, 0x4E800420) or (w[k] >> 26 == 18 and not w[k] & 1) or w[k] >> 26 == 16:
-                w = w[k + 1:]
-                break
-        set_r1 = max((k for k, x in enumerate(w) if FuncGen.is_mr_r1(x)), default=-1)
-        if set_r1 < 0:
+        if not self._game_own(addr):
             return None
-        loaded = set()   # registers loaded from the new stack (lwz rN,d(r1)) since then
-        for x in w[set_r1 + 1:]:
-            if x >> 26 == 32 and (x >> 21) & 31 == 1 and (x >> 16) & 31 == 1:
-                return None   # lwz r1,d(r1): a frame popped again, an epilogue
-            if x >> 26 == 32 and (x >> 16) & 31 == 1:
-                loaded.add((x >> 21) & 31)
-            elif (x & 0xFC1FFFFF) == 0x7C0803A6 and (x >> 21) & 31 != 0 and (x >> 21) & 31 in loaded:
-                return 'blr'   # mtlr rN of a word of the new stack
+        base_value = self._constants_before().get(addr, {}).get(base_reg)
+        if base_value is None:
+            return None
+        target = (base_value + simm) & WORD_MASK
+        block = hw_block(target)
+        if block is None or target % HW_SIZES[op]:
+            return None
+        return block, target
+
+    # ---------------------------------------------------------------- stack slot forwarding (R5.5)
+
+    def _forwarding_walk_label_addresses(self):
+        return self._memo('forwarding walk label addresses', lambda: frozenset(
+            self._label_addresses() | self._local_return_points() | self._save_context_return_points()
+            | {site + 4 for site in self._patch_sites()} | {address + 4 for address in self._inserted_codes()}
+            | self._stack_jumps()))
+
+    def _forwarding_candidate(self, position):
+        """(load kind, [(store address, part)]) when the load at position takes its value from
+        the stores just before it, else None."""
+        load_address = self.start + 4 * position
+        load = self.decoded[position]
+        offset, size = load.simm, (8 if load.op == 'lfd' else 4)
+        needed = set(range(offset, offset + size))
+        walk_label_addresses = self._forwarding_walk_label_addresses()
+        if load_address in walk_label_addresses:
+            return None
+        participating = []
+        probe, steps = load_address - 4, 0
+        while needed:
+            if probe < self.start or steps >= FWD_LOOKBACK:
+                return None
+            steps += 1
+            word = self._word_at(probe)
+            if word is None or not self._game_own(probe) or probe in self.patches:
+                return None
+            decoded = decode(word)
+            if decoded.op in FWD_BARRIERS or is_call(word):
+                return None
+            written = gpr_writes(word)
+            if written is None or 1 in written:
+                return None
+            stored = stack_store(word, decoded.op)
+            if stored == 'any':
+                return None
+            if stored is not None:
+                covered = needed & set(range(*stored))
+                if covered:
+                    participating.append((probe, stored[0], decoded.op))
+                    needed -= covered
+            if needed and probe in walk_label_addresses:
+                return None
+            probe -= 4
+        if load.op == 'lfd':
+            shape = sorted((low, op) for _, low, op in participating)
+            if shape != [(offset, 'stw'), (offset + 4, 'stw')]:
+                return None
+            by_low = {low: store for store, low, _ in participating}
+            return 'pair', [(by_low[offset], 'high'), (by_low[offset + 4], 'low')]
+        if len(participating) != 1 or participating[0][2] != 'stfd':
+            return None
+        store, low, _ = participating[0]
+        if low == offset:
+            return 'word', [(store, 'high')]
+        if low == offset - 4:
+            return 'word', [(store, 'low')]
         return None
 
-    def find_switches(self):
-        """{address: 'blr' | 'bctr'} of the task switches in this function (task_switch_kind)."""
-        out = {}
-        if getattr(self.rc, 'reloc_k', None) is not None:
-            return out   # (not in modules recompiled for any load address)
-        for a in range(self.start, self.end, 4):
-            word = self.dol.read32(a)
-            if word not in (0x4E800020, 0x4E800420):
-                continue
-            try:
-                w = [self.dol.read32(a - 4 * k) for k in range(32, 0, -1)]
-            except Exception:
-                continue
-            w = [x if x is not None else 0 for x in w]
-            # (the context return looks at this function's own words only: none from before
-            # its start)
-            k = (self.task_switch_kind(w[-8:], word)
-                 or self.context_return_kind(w[max(0, 32 - (a - self.start) // 4):], word))
-            if k:
-                out[a] = k
-        return out
+    def find_forwards(self):
+        """{address: role}: ('st', slot, store op) for a store whose value is kept, ('ld', kind,
+        parts) for a load that takes kept values (R5.5)."""
+        def build():
+            roles = {}
+            if not STACK_FORWARD or self.find_switches() or self._inserted_codes():
+                return roles
+            slots = {}
+            for position, decoded in enumerate(self.decoded):
+                address = self.start + 4 * position
+                if decoded.op not in ('lwz', 'lfd') or decoded.ra != 1:
+                    continue
+                if not self._game_own(address) or address in self.patches:
+                    continue
+                plan = self._forwarding_candidate(position)
+                if plan is None:
+                    continue
+                kind, stores = plan
+                parts = []
+                for store, part in stores:
+                    slot = slots.setdefault(store, len(slots))
+                    roles[store] = ('st', slot, self.decoded[(store - self.start) // 4].op)
+                    parts.append((slot, part))
+                roles[address] = ('ld', kind, tuple(parts))
+            return roles
+        return self._memo('stack slot forwarding', build)
 
-    def tailcall(self, target):
-        if self.rc.is_func(target):
-            self.calls.add(target)
-            call = f'{self.rc.fname(target)}(ctx, base);'
-        else:
-            call = f'PPC_CALL_INDIRECT({self.pc(target)});'
-        if self.local_rets:
-            # LR may have been set to a return point in this function (find_local_routines:
-            # "mtlr; b" into a routine that is a function of its own): its blr comes back there.
-            # Where it went back to is the LR its blr used, which is still in ctx.lr after the
-            # call (blr leaves LR as it is), not the LR before the call: a routine that sets
-            # its own return (it saved the caller's LR and restores it) goes back to the caller.
-            # Shaun White's protection (fn_80022CE0) branched to its "checksum good" routine
-            # with LR still at a get-PC bl's return point (80022D44); the routine returned to
-            # the real caller, but the LR from before the call sent the code on at 80022D44,
-            # into the data after that bl, and a checksum loop with the caller's r31 as its
-            # length read past the end of RAM (fault at 0x88000000).
-            back = ''.join(f'if (ctx.lr == {self.pc(r)}) goto {self.lname(r)}; ' for r in sorted(self.local_rets))
-            return f'{{ {call} {back}return; }}'
-        return f'{{ {call} return; }}'
+    # ---------------------------------------------------------------- static classifiers (section 7)
 
-    def pc(self, x):
-        """Address x as the game sees it. In a module recompiled for any load address
-        (tools/rel_modules.py) code addresses are stand-ins: the real one adds where the
-        module is (g_ppcModDelta, set by the runtime when it finds the module in memory)."""
-        k = getattr(self.rc, 'reloc_k', None)
-        if k is not None and self.rc.canon_lo <= x < self.rc.canon_hi:
-            return f'({h(x)}u + g_ppcModDelta[{k}])'
-        return h(x)
+    @staticmethod
+    def gpr_written(word, n):
+        """Whether the word can change GPR n (R7.1.1; an over-cautious yes is allowed)."""
+        primary, field_d, field_a = word >> 26, (word >> 21) & 31, (word >> 16) & 31
+        extended, extended_xo = (word >> 1) & 0x3FF, (word >> 1) & 0x1FF
+        if primary in (16, 17, 18, 19, 10, 11, 3, 2, 47, 48, 50, 52, 54, 36, 38, 44, 59, 63, 56, 60):
+            return False
+        if primary in (37, 39, 45, 49, 51, 53, 55, 57, 61):
+            return n == field_a
+        if primary == 4:
+            return n == field_a if (word >> 1) & 0x3F in (38, 39) else False
+        if primary == 46:
+            return n >= field_d
+        if primary in (7, 8, 12, 13, 14, 15, 32, 34, 40, 42):
+            return n == field_d
+        if primary in (33, 35, 41, 43):
+            return n in (field_d, field_a)
+        if primary in (20, 21, 23) or 24 <= primary <= 29:
+            return n == field_a
+        if primary == 31:
+            if extended in (0, 32, 4, 86, 54, 278, 470, 1014, 982, 246, 598, 854, 150, 151, 215, 407,
+                            662, 918, 663, 727, 695, 759, 983, 467, 144, 146, 210, 242, 306, 566, 370):
+                return n == field_a if extended in (695, 759) else False
+            if extended in (183, 247, 439):
+                return n == field_a
+            if extended in (597, 533):
+                return True
+            if extended in (28, 60, 444, 412, 124, 316, 284, 476, 24, 536, 792, 824, 26, 922, 954):
+                return n == field_a
+            if extended_xo in (266, 10, 138, 202, 234, 40, 8, 136, 200, 232, 104, 235, 75, 11, 491, 459):
+                return n == field_d
+            if extended in (23, 87, 279, 343, 534, 790, 20, 339, 83, 19, 371, 595, 659):
+                return n == field_d
+            if extended in (55, 119, 311, 375):
+                return n in (field_d, field_a)
+        return n in (field_d, field_a)
 
-    def dyn_insn(self, a, i, kind):
-        """An instruction of a relocatable module whose value the game's linker fills in when
-        it loads the module (tools/rel_modules.py "dyn"): the value is read from the
-        instruction in memory, so it is right wherever the modules are. Returns like insn()."""
-        e, R = self.emit, self.r
-        where = self.pc(a)
-        if kind == 'rel24':
-            # a branch into another module: its target from the linked branch in memory
-            t = (f'{{ uint32_t pc_ = {where}; uint32_t t_ = pc_ + (uint32_t)((int32_t)((ld32(base, pc_) & 0x03FFFFFC) << 6) >> 6); ')
-            if i.op != 'b' or i.aa:
-                raise ValueError(f'{a:08x}: linker-filled branch is {i.op}')
-            if i.lk:
-                e(t + f'ctx.lr = {self.pc(a + 4)}; PPC_CALL_INDIRECT(t_); }}')
-                return False
-            e(t + 'PPC_CALL_INDIRECT(t_); return; }')
-            return True
-        # the low halfword of the instruction: an address half or an offset
-        m = f'ld16(base, {where} + 2)'
-        s16 = f'(uint32_t)(int32_t)(int16_t){m}'
-        op, d, A, S = i.op, i.rd, i.ra, i.rs
-        if op == 'addi':
-            e(f'{R(d)} = {self.ra0(A)} + {s16};')
-            return False
-        if op == 'addis':
-            e(f'{R(d)} = {self.ra0(A)} + ((uint32_t){m} << 16);')
-            return False
-        if op in ('ori', 'oris', 'xori', 'xoris', 'andi.', 'andis.'):
-            v = f'((uint32_t){m} << 16)' if op in ('oris', 'xoris', 'andis.') else f'(uint32_t){m}'
-            o = {'o': '|', 'x': '^', 'a': '&'}[op[0]]
-            e(f'{R(A)} = {R(S)} {o} {v};')
-            if op.startswith('and'):
-                self.cr_record(R(A))
-            return False
-        if op in ('addic', 'addic.'):
-            e(f'{{ uint64_t t_ = (uint64_t){R(A)} + {s16}; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            if op == 'addic.':
-                self.cr_record(R(d))
-            return False
-        if op == 'subfic':
-            e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + {s16} + 1; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            return False
-        if op == 'mulli':
-            e(f'{R(d)} = (uint32_t)((int32_t){R(A)} * (int32_t){s16});')
-            return False
-        if op == 'cmpi':
-            e(f'PPC_CMPS({i.crfd}, (int32_t){R(A)}, (int32_t){s16});')
-            return False
-        if op == 'cmpli':
-            e(f'PPC_CMPU({i.crfd}, {R(A)}, (uint32_t){m});')
-            return False
-        if op in ('lmw', 'stmw'):
-            e(f'ea = {self.ra0(A)} + {s16};')
-            for k, reg in enumerate(range(d, 32)):
-                e(f'{R(reg)} = {self.ld(4, f"ea + {4 * k}", A)};' if op == 'lmw'
-                  else self.st(4, f'ea + {4 * k}', R(reg), A))
-            return False
-        p = i.w >> 26
-        if 32 <= p <= 45 or 48 <= p <= 55:
-            upd = op.endswith('u')
-            ea = f'{R(A)} + {s16}' if A else s16
-            return self.ldst(op[:-1] if upd else op, upd, d, A, ea)
-        raise ValueError(f'{a:08x}: linker-filled value in {op}, which the recompiler does not handle')
-
-    def cond(self, bo, bi):
-        pre = ''
-        parts = []
-        if not (bo & 4):
-            pre = '--ctx.ctr; '
-            parts.append('ctx.ctr == 0' if (bo & 2) else 'ctx.ctr != 0')
-        if not (bo & 0x10):
-            parts.append(f'ctx.cr[{bi}]' if (bo & 8) else f'!ctx.cr[{bi}]')
-        return pre, (' && '.join(parts) if parts else 'true')
-
-    def goto(self, a, t):
-        """Code for an unconditional jump from a to t (inside or outside)."""
-        if self.in_cave(t):
-            # inside a Gecko C2 code's PowerPC
-            chk = 'PPC_CHECK_IRQ(); ' if t <= a else ''
-            return f'{{ {chk}goto gk_{t:X}; }}'
-        if self.inside(t):
-            self.labels.add(t)
-            chk = 'PPC_CHECK_IRQ(); ' if t <= a else ''
-            return f'{{ {chk}goto {self.lname(t)}; }}'
-        return self.tailcall(t)
-
-    def local_call(self, a, t):
-        """True for a bl / bcl at a into a routine of this function itself (t inside it, not
-        a function start of its own)."""
-        return (t != a + 4 and self.inside(t) and not self.rc.is_func(t) and not self.in_cave(a)
-                and a not in self.ins)
-
-    def find_local_routines(self):
-        """Hand-written code calls routines inside its own function: Rogue Squadron III's
-        vertex code (8003BE88) has "bcl" to a routine that waits for the locked cache's DMA,
-        and also jumps there with "lis/addi r31, <its own address>; mtlr r31; bc", so the
-        routine's blr comes back to that address. Such a blr isn't this function's return: its
-        return points (local_rets) get labels, and every blr here goes back to the one in LR
-        (insn: bclr) before it returns. Called with lr set to them, a routine that is a
-        recompiled label runs in place: as a separate call it would run in the interpreter,
-        and the blr after a plain branch into it returned from the whole function."""
-        consts = {}   # register -> constant set by lis/addis rX,0 and addi/ori
-        for a in range(self.start, self.end, 4):
-            w = self.dol.read32(a)
-            ins = decode(w)
-            if ins.op in ('b', 'bc') and ins.lk:
-                t = ((ins.li if ins.aa else a + ins.li) if ins.op == 'b'
-                     else (ins.bd if ins.aa else a + ins.bd)) & 0xFFFFFFFF
-                if self.local_call(a, t):
-                    self.local_rets.add(a + 4)
-                    self.labels.update((t, a + 4))
-            op, d, A = w >> 26, (w >> 21) & 31, (w >> 16) & 31
-            if op == 15 and A == 0:   # lis
-                consts[d] = (w & 0xFFFF) << 16
-            elif op == 14 and A == d and d in consts:   # addi rD,rD,lo
-                consts[d] = (consts[d] + ((w & 0xFFFF) ^ 0x8000) - 0x8000) & 0xFFFFFFFF
-            elif op == 24 and (w >> 16) & 31 == d and d in consts:   # ori rA,rA,lo (rS = rA)
-                consts[d] |= w & 0xFFFF
-            elif (w & 0xFC1FFFFF) == 0x7C0803A6:   # mtlr rS
-                c = consts.get(d)
-                if c is not None and self.inside(c) and c != self.start and not self.in_cave(c):
-                    self.local_rets.add(c)
-                    self.labels.add(c)
-            elif op not in (16, 18) and d in consts and op not in (36, 38, 44, 37):
-                # anything else writing rD (not a store or branch, which read it) forgets it
-                del consts[d]
-
-    # ---------------------------------------------------------------- main
-    def gen(self):
-        # first pass: labels
-        def branch_target(a, word):
-            ins = decode(word)
-            if ins.op in ('b', 'bc') and not ins.lk:
-                t = (ins.li if ins.aa else a + ins.li) if ins.op == 'b' else (ins.bd if ins.aa else a + ins.bd)
-                return t & 0xFFFFFFFF
+    @staticmethod
+    def _walk_stops(read32, probe, targets, skip):
+        """A straight-run walk ends at probe (a join or a skipped word), or its word when not."""
+        if probe + 4 in targets or probe in skip:
             return None
+        return read32(probe)
 
-        self.find_local_routines()
-        for a in range(self.start, self.end, 4):
-            # the instruction, and the ones game options put there
-            for w in [self.dol.read32(a)] + [w for w, _ in self.sw.get(a, ())]:
-                t = branch_target(a, w)
-                if t is not None and self.inside(t):
-                    self.labels.add(t)
-            for t in self.jt.get(a, ()):
-                if self.inside(t):
-                    self.labels.add(t)
-            # a patch site: the code goes on after it once the patch has run
-            if a in self.ps and self.inside(a + 4):
-                self.labels.add(a + 4)
-            # a call to OSSaveContext: a resumed thread goes on after it again (call())
-            ins = decode(self.dol.read32(a))
-            if (ins.op == 'b' and ins.lk and not ins.aa and self.inside(a + 4) and
-                    getattr(self.rc, 'overrides', {}).get((a + ins.li) & 0xFFFFFFFF) == 'OSSaveContext'):
-                self.save_rets.append(a + 4)
-                self.labels.add(a + 4)
-        for a, codes in self.ins.items():
-            for cave, words, *_ in codes:
-                # the C2 code's branches (all but its last word, the branch back to a + 4)
-                for k, w in enumerate(words[:-1]):
-                    c = cave + 4 * k
-                    ins = decode(w)
-                    if ins.op == 'b' and ins.lk and not ins.aa:
-                        t = (c + ins.li) & 0xFFFFFFFF
-                        if self.in_cave(t) and self.cave_words.get(t) != 0x4E800021:
-                            # a call to a routine of the code itself: it and the return
-                            # point get labels (insn: bl and blr inside a cave)
-                            self.cave_labels.update((t, c + 4))
-                            self.cave_returns.add(c + 4)
-                    t = branch_target(c, w)
-                    if t is None:
-                        continue
-                    if not self.in_cave(t):
-                        t = self.translate(t)   # into a module where the code list expects it
-                    if self.in_cave(t):
-                        self.cave_labels.add(t)
-                    elif self.inside(t):
-                        self.labels.add(t)
-            if self.inside(a + 4):
-                self.labels.add(a + 4)
-        # one entry per instruction, between the call count and the fall-through tail call
-        entries = [f'\tPPC_COUNT_CALL({h(self.start)});']
-        # a task switch in here (find_switches): where this function was entered from, and
-        # r1 just before the stack is switched (PPC_STACK_SWITCH, runtime/cpu/ppc_context.h)
-        self.switches = self.find_switches()
-        if self.switches:
-            entries[0] += '\n\tconst uint32_t sw_lr_ = ctx.lr, sw_sp_ = ctx.r[1]; uint32_t sw_old_ = sw_sp_;'
-        # blrs that jump instead of returning (find_lr_jumps; insn: bclr), now that every
-        # label (another way into the code) is known
-        self.lr_jumps = self.find_lr_jumps()
-        # bclrls through a handler table that may never come back (find_table_calls)
-        self.table_calls = self.find_table_calls()
-        # where the function returns to: a hook at a patch site may return for it, and code
-        # the game wrote over an instruction this function can't run (ppc_illegal) runs in
-        # the interpreter until the function returns (unused, it costs nothing)
-        entries[0] += '\n\tconst uint32_t entry_lr_ = ctx.lr;'
-        # loads from the stack that take their value from the stores just before them
-        # (find_forwards: CodeWarrior's int <-> double conversions), with their temporaries
-        self.fwd = self.find_forwards()
-        entries[0] += self.fwd_decls()
-        last_term = False
-        for a in range(self.start, self.end, 4):
-            self.out = []
-            if a in self.ins:
-                last_term = self.inserted(a)
-            else:
-                last_term = self.plain(a)
-            entries.append('\n'.join(self.out))
-        self.out = []
-        if not last_term:
-            # falls through into the next function
-            self.emit(self.tailcall(self.end))
-        entries.append('\n'.join(self.out))
-        # label positions as entry indices (the label goes before that entry)
-        labels = frozenset(1 + (t - self.start) // 4 for t in self.labels)
-        return Body(display_name(self.f), labels, entries)   # (the name: a comment above the code)
+    @staticmethod
+    def _register_made_from_stack(read32, start, register, address, targets, skip):
+        """'May be made from r1' for register at address (R7.2.1)."""
+        probe = address - 4
+        while probe >= start:
+            word = FuncGen._walk_stops(read32, probe, targets, skip)
+            if word is None:
+                return True
+            decoded = decode(word)
+            op = decoded.op
+            if op in ('b', 'rfi') and not decoded.lk:
+                return True
+            if op in ('bclr', 'bcctr') and not decoded.lk and decoded.bo & 0x14 == 0x14:
+                return True
+            if op in ('b', 'bc', 'bclr', 'bcctr') and decoded.lk:
+                return True
+            if FuncGen.gpr_written(word, register):
+                if op in ('addi', 'addis') and decoded.ra == 0:
+                    return False
+                if op in ('lwz', 'lwzu') and decoded.rd == register:
+                    if decoded.ra == 1:
+                        return True
+                    return FuncGen._register_made_from_stack(read32, start, decoded.ra, probe, targets, skip)
+                if op == 'addi':
+                    return FuncGen._register_made_from_stack(read32, start, decoded.ra, probe, targets, skip)
+                if (op == 'or' and decoded.rs == decoded.rb) or op in ('ori', 'oris'):
+                    return FuncGen._register_made_from_stack(read32, start, decoded.rs, probe, targets, skip)
+                return True
+            probe -= 4
+        return register == 1
 
-    def inserted(self, a):
-        """Emit a Gecko C2 code in place of the instruction at a (the real code handler writes
-        a branch to the code there). The code's PowerPC is recompiled as if it sat at its cave
-        address; its last word, which the handler overwrites with a branch back to a + 4,
-        becomes that jump. Returns True: control always leaves through that jump (or the
-        code's own branches).
+    @staticmethod
+    def _register_last_write(read32, start, register, address, targets, skip):
+        """(address, word) of the last word before address that may write register, or None
+        (R7.2.2)."""
+        probe = address - 4
+        while probe >= start:
+            word = FuncGen._walk_stops(read32, probe, targets, skip)
+            if word is None:
+                return None
+            decoded = decode(word)
+            op = decoded.op
+            if op == 'b' or op == 'rfi' or (op == 'bc' and decoded.lk):
+                return None
+            if op in ('bclr', 'bcctr') and (decoded.lk or decoded.bo & 0x14 == 0x14):
+                return None
+            if FuncGen.gpr_written(word, register):
+                return probe, word
+            probe -= 4
+        return None
 
-        A guarded code is wrapped in if (...) { ... } followed by what runs when it is off: a
-        code inside an if-block of its code list in if (Gecko_HookOn(key)), which the code
-        engine turns on the first time it reaches the code with the if true (as the real
-        handler writes the branch then); a game option's code in if (PPC_OPTION_ON(n)).
-        Several codes at one address: the latest one that is on runs, then an unguarded one,
-        else the original instruction. Returns what the last of those returns."""
-        codes = self.ins[a]
-        # the guarded ones latest first, then the unguarded one (at most one: gecko.py keeps
-        # only the latest code with the same switch)
-        order = [e for e in reversed(codes) if e[3] is not None] + [e for e in codes if e[3] is None]
-        for cave, words, name, guard in order:
-            safe = ''.join(ch if ch.isprintable() and ch not in '*/\\' else '_' for ch in name)
-            # (no 0x literals in the comment: the release merge rewrites those, see LIT)
-            when = {None: '', 'hook': ' once turned on'}.get(guard[0] if guard else None, ' while its option is on')
-            self.emit(f'// Gecko code "{safe}": inserted assembly in place of {self.dol.read32(a):08X} at {a:08X}{when}')
-            if guard is not None:
-                cond = f'Gecko_HookOn({h(guard[1])}u)' if guard[0] == 'hook' else f'PPC_OPTION_ON({guard[1]})'
-                self.emit(f'if ({cond}) {{')
-            for k, w in enumerate(words):
-                c = cave + 4 * k
-                if c in self.cave_labels:
-                    self.out.append(f'gk_{c:X}:')
-                if k == len(words) - 1:
-                    self.emit(self.goto(c, a + 4))      # the branch back
-                else:
-                    self.insn(c, decode(w))
-            if guard is None:
-                return True                             # always runs: nothing after it
-            self.emit('}')
-        return self.plain(a)   # none turned on: the game's own instruction
-
-    def plain(self, a):
-        """Emit the game's instruction at a, or, where game options write a different one
-        (Release.switched), each of them in if (PPC_OPTION_ON(n)) { ... } else ... with the
-        game's own last; the latest option that is on wins, as its write would. Returns True
-        if control never falls through (whichever instruction runs)."""
-        if a in self.ps:
-            # a patch site (tools/patch_sites.py): when the word in memory isn't the one built
-            # here, the interpreter runs it (a hook's branch) and the code goes on after it,
-            # or returns if the patch returned (runtime/cpu/cpu.cpp ppc_patch_site). The word
-            # in decimal: the release merge treats hex literals as addresses (LIT).
-            self.emit(f'if (ld32n(base, {self.pc(a)}) != {self.dol.read32(a)}u) {{   // patch site')
-            self.emit(f'\tif (ppc_patch_site(ctx, base, {self.pc(a)}, entry_lr_)) return;')
-            self.emit('\t' + self.goto(a, a + 4))
-            self.emit('}')
-        orig = decode(self.dol.read32(a))
-        options = self.sw.get(a)
-        if not options:
-            return self.insn(a, orig)
-        term = True
-        for k, (word, opt) in enumerate(reversed(options)):
-            if isinstance(opt, tuple):
-                # a code list's write inside an if-block: on once the code engine makes it
-                cond, what = f'Gecko_HookOn(0x{opt[1]:08X}u)', f'code list write {opt[1]:08X}'
-            else:
-                cond, what = f'PPC_OPTION_ON({opt})', f'game option {opt}'
-            self.emit(f'{"} else " if k else ""}if ({cond}) {{   // {what}: {word:08X}')
-            # the new instruction is the code list's own: no value filled in by the game's linker
-            dyn = getattr(self.rc, 'dyn', None)
-            saved = dyn.pop(a, None) if dyn is not None else None
-            term = self.insn(a, decode(word)) and term
-            if saved is not None:
-                dyn[a] = saved
-        self.emit('} else {')
-        term = self.insn(a, orig) and term
-        self.emit('}')
-        return term
-
-    def insn(self, a, i):
-        """Emit one instruction. Returns True if control never falls through."""
-        if a in self.rc.probes:
-            n, reg = self.rc.probes[a]
-            self.emit(f'g_tasProbe[{n}] = ctx.r[{reg}];   // read-only test probe')
-        if a in self.rc.patches:
-            self.emit(self.rc.patches[a])
+    @staticmethod
+    def _small_table_index(read32, start, register, address, targets, skip):
+        """Whether register holds a small table index at address (R7.2.3)."""
+        last = FuncGen._register_last_write(read32, start, register, address, targets, skip)
+        if last is None:
             return False
-        if a in getattr(self.rc, 'stack_jumps', ()) or self.is_code_jump(a, i):
-            # a game's own task switch (hooks.json "stack_jumps"): r1 and LR were just loaded
-            # with a new task's stack and entry; or a jump to code just loaded (is_code_jump).
-            # A native return can't get there: the runtime runs it on a host fiber of its own
-            # (runtime/kernel/threads.cpp)
-            if i.op != 'bclr' or i.lk or (i.bo & 0x14) != 0x14:
-                raise ValueError(f'{a:08x}: a stack jump must be a plain blr, not {i.op}')
-            self.emit('{ ovr_GameStackJump(ctx, base); return; }   // runs the code at LR on its own stack')
+        write_address, word = last
+        decoded = decode(word)
+        if decoded.op != 'rlwinm' or decoded.ra != register:
+            return False
+        if not decoded.mb <= decoded.me <= 29:
+            return False
+        if decoded.mb >= 16:
             return True
-        switches = getattr(self, 'switches', None)
-        if switches:
-            word = self.dol.read32(a)
-            if (word >> 26 == 32 and (word >> 21) & 31 == 1 and (word >> 16) & 31 != 1) or self.is_mr_r1(word):
-                self.emit('sw_old_ = ctx.r[1];   // (r1 before a task switch loads another stack)')
-            kind = switches.get(a)
-            if kind:
-                # a task switch (find_switches): the runtime parks this host fiber and goes on
-                # on the one of the stack r1 now holds (runtime/kernel/threads.cpp
-                # GameStackSwitch); when one comes back here, this returns (how 1) or goes on
-                # after the bctr (how 0)
-                s = f'sw_{a:X}'
-                if kind == 'blr':
-                    self.emit(f'{{ PPCStackSwitch {s}{{ ctx.lr, sw_old_, 0u, sw_sp_, sw_lr_, 1u, 0u, 0u }}; '
-                              f'PPC_STACK_SWITCH({s}); return; }}   // task switch (blr)')
-                    return True
-                self.emit(f'{{ PPCStackSwitch {s}{{ ctx.ctr, sw_old_, {self.pc(a + 4)}, sw_sp_, sw_lr_, 1u, 0u, 0u }}; '
-                          f'PPC_STACK_SWITCH({s}); if ({s}.how) return; }}   // task switch (bctr)')
-                if self.inside(a + 4):
-                    return False
-                self.emit(self.tailcall(a + 4))
-                return True
-        kind = getattr(self.rc, 'dyn', {}).get(a)
-        if kind:
-            return self.dyn_insn(a, i, kind)
-        op = i.op
-        e = self.emit
-        R = self.r
-        nxt = a + 4
+        if decoded.sh > 8:
+            return False
+        source = FuncGen._register_last_write(read32, start, decoded.rs, write_address, targets, skip)
+        if source is None:
+            return False
+        source_decoded = decode(source[1])
+        return source_decoded.op in ('lbz', 'lbzu', 'lbzx', 'lbzux') and source_decoded.rd == decoded.rs
 
-        # ------------------------------------------------------ branches
-        if op == 'b':
-            t = ((i.li if i.aa else a + i.li) & 0xFFFFFFFF)
-            if self.in_cave(a) and not self.in_cave(t):
-                t = self.translate(t)   # a Gecko code branching into the game's code
-            if i.lk:
-                if t == nxt:
-                    e(f'ctx.lr = {self.pc(nxt)};')
-                    return False
-                if self.in_cave(t) and self.cave_words.get(t) == 0x4E800021:
-                    # a Gecko code finding its own data: "bl X" to a "blrl" at X comes straight
-                    # back with lr = X + 4, the data after it (the program puts the codes'
-                    # words at their cave addresses: PPCRegionCode caves)
-                    e(f'ctx.lr = {h(t + 4)};   // bl to blrl: the address of the code\'s data')
-                    return False
-                if self.in_cave(t):
-                    # a routine of the code itself: its blr comes back here (bclr below)
-                    e(f'ctx.lr = {self.pc(nxt)}; goto gk_{t:X};')
-                    return True
-                if self.local_call(a, t):
-                    # a routine of this function itself (find_local_routines)
-                    e(f'ctx.lr = {self.pc(nxt)}; goto {self.lname(t)};')
-                    return True
-                if self.rc.is_func(t):
-                    self.call(t, nxt)
-                else:
-                    e(f'ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT({self.pc(t)});')
-                return False
-            e(self.goto(a, t))
-            return True
-        if op == 'bc':
-            t = ((i.bd if i.aa else a + i.bd) & 0xFFFFFFFF)
-            if self.in_cave(a) and not self.in_cave(t):
-                t = self.translate(t)
-            pre, c = self.cond(i.bo, i.bi)
-            if i.lk:
-                if self.local_call(a, t):
-                    e(f'{pre}if ({c}) {{ ctx.lr = {self.pc(nxt)}; goto {self.lname(t)}; }}')
-                    return False
-                if self.rc.is_func(t):
-                    self.calls.add(t)
-                    e(f'{pre}if ({c}) {{ ctx.lr = {self.pc(nxt)}; {self.rc.fname(t)}(ctx, base); }}')
-                else:
-                    e(f'{pre}if ({c}) {{ ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT({self.pc(t)}); }}')
-                return False
-            if c == 'true':
-                e(pre + self.goto(a, t))
-                return True
-            e(f'{pre}if ({c}) {self.goto(a, t)}')
-            return False
-        if op == 'bclr':
-            pre, c = self.cond(i.bo, i.bi)
-            if i.lk:
-                if a in getattr(self, 'table_calls', ()):
-                    # a call to a handler from a table in a function that can itself return
-                    # past its caller (find_table_calls: Animal Crossing's NES main loop,
-                    # whose 6502 instruction handlers never come back; they go on to the next
-                    # instruction and, at the end of the frame, to the epilogue). A callee
-                    # that comes back with another LR finished that way: return too, as after
-                    # a bctrl and a call to an unwinder (FuncGen.call)
-                    e(f'{pre}if ({c}) {{ uint32_t t_ = ctx.lr; ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT(t_); '
-                      f'if (ctx.lr != {self.pc(nxt)}) [[unlikely]] return; }}')
-                    return False
-                e(f'{pre}if ({c}) {{ uint32_t t_ = ctx.lr; ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT(t_); }}')
-                return False
-            if a in getattr(self, 'lr_jumps', ()):
-                # LR isn't this function's return address here (find_lr_jumps): the code goes
-                # on there, as the CPU would, until it comes back to the address this function
-                # returns to (runtime/cpu/cpu.cpp ppc_lr_jump); then this returns too
-                kind, v = self.lr_jumps[a][:2]
-                if kind == 'table':
-                    # a handler from a table (lr_jump_kind 'table'), maybe on a condition
-                    # (bltlr): the same jump when the condition holds, else the next instruction
-                    what = f'table r{v} + r{self.lr_jumps[a][2]}'
-                    if c != 'true':
-                        e(f'{pre}if ({c}) {{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
-                        return False
-                    e(f'{pre}{{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
-                    return True
-                what = f'{h(v)}' if kind == 'const' else f'r{v} as entered'
-                e(f'{{ ppc_lr_jump(ctx, base, entry_lr_); return; }}   // blr as a jump (LR = {what})')
-                return True
-            # inside a Gecko code with routines of its own: a return to one of its calls goes
-            # back there (the calls set lr to their next instruction), anything else returns
-            back = ''.join(f'if (ctx.lr == {h(r)}) goto gk_{r:X}; ' for r in sorted(self.cave_returns)
-                           if self.in_cave(a) and self.same_cave(a, r))
-            # back into this function, to a call of a routine of its own (find_local_routines)
-            if not self.in_cave(a):
-                back += ''.join(f'if (ctx.lr == {self.pc(r)}) goto {self.lname(r)}; ' for r in sorted(self.local_rets))
-            if c == 'true':
-                e(pre + (f'{{ {back}return; }}' if back else 'return;'))
-                return True
-            e(f'{pre}if ({c}) {{ {back}return; }}' if back else f'{pre}if ({c}) return;')
-            return False
-        if op == 'bcctr':
-            pre, c = self.cond(i.bo, i.bi)
-            if i.lk:
-                # bctrl used as a jump: a plugin "calls" the rest of a function it hooked,
-                # whose epilogue returns to that function's caller, not here. The lr it
-                # leaves says so: return too (runtime/cpu/cpu.cpp ppc_patch_site)
-                e(f'{pre}if ({c}) {{ ctx.lr = {self.pc(nxt)}; PPC_CALL_INDIRECT(ctx.ctr); '
-                  f'if (ctx.lr != {self.pc(nxt)}) [[unlikely]] return; }}')
-                return False
-            t = self.cave_ctr_target(a)
-            if t is not None and c == 'true' and (self.inside(t) or self.rc.is_func(t)):
-                # a Gecko code jumping back into the game's code by address (lis/ori/mtctr/
-                # bctr): often into the middle of the function it hooks, which only a label
-                # reaches (an indirect jump there would run the interpreter)
-                e(f'ctx.ctr = {self.pc(t)}; ' + self.goto(a, t))
-                return True
-            if a in self.jt:
-                # cases by offset from the function start: the same in every release
-                lines = [f'switch (ctx.ctr - {self.pc(self.start)}) {{']
-                for t in sorted(set(self.jt[a])):
-                    lines.append(f'\tcase {h(t - self.start)}: {self.goto(a, t)}')
-                lines.append(f'\tdefault: {{ PPC_CALL_INDIRECT(ctx.ctr); return; }}')
-                lines.append('\t}')
-                body = '\n\t'.join(lines)
-                if c != 'true':
-                    e(f'{pre}if ({c}) {{\n\t{body}\n\t}}')
-                    return False
-                e(pre + body)
-                return True
-            if c == 'true':
-                e(pre + '{ PPC_CALL_INDIRECT(ctx.ctr); return; }')
-                return True
-            e(f'{pre}if ({c}) {{ PPC_CALL_INDIRECT(ctx.ctr); return; }}')
-            return False
-        if op == 'rfi':
-            e('ppc_rfi(ctx, base); return;')
-            return True
-        if op == 'sc':
-            e(f'ppc_sc(ctx, base, {h(a)});')
-            return False
+    @staticmethod
+    def lr_jump_kind(read32, start, addr, targets=(), skip=()):
+        """What LR holds when the blr at addr runs, judged from the code before it (R7.3)."""
+        word = read32(addr)
+        if word == PLAIN_BLR_WORD:
+            return FuncGen._classify_plain_return(read32, start, addr, set(targets), set(skip))
+        if word is None:
+            return None
+        decoded = decode(word)
+        if decoded.op != 'bclr' or decoded.lk or not decoded.bo & 4:
+            return None
+        def substituted(probe):
+            return PLAIN_BLR_WORD if probe == addr else read32(probe)
+        kind = FuncGen._classify_plain_return(substituted, start, addr, set(targets), set(skip))
+        return kind if kind is not None and kind[0] == 'table' else None
 
-        # ------------------------------------------------------ integer arith
-        d, A, B = i.rd, i.ra, i.rb
-        rc = i.rc
-        if op == 'addi':
-            if A == 0:
-                e(f'{R(d)} = {h(i.simm)};')
+    @staticmethod
+    def _classify_plain_return(read32, start, address, targets, skip):
+        """The walk of R7.3.3 for a plain blr at address."""
+        followed, adjustments = None, []
+        probe = address - 4
+        while probe >= start:
+            word = FuncGen._walk_stops(read32, probe, targets, skip)
+            if word is None:
+                return None
+            decoded = decode(word)
+            op = decoded.op
+            if (op == 'b' and not decoded.lk) or op == 'rfi':
+                return None
+            if op in ('bc', 'bclr', 'bcctr') and not decoded.lk and decoded.bo & 0x14 == 0x14:
+                return None
+            if op in ('lwz', 'lwzu') and decoded.rd == 1 and decoded.ra != 1:
+                return None
+            # after the mtlr: LR set again by the call. Before it: the callee may change a
+            # volatile register, and its return point is a way in of its own (a longjmp-like
+            # jump resumes there, Cpu_RunFromReturnPoint), so a value isn't followed past one
+            if op in ('b', 'bc', 'bclr', 'bcctr') and decoded.lk:
+                return None
+            if followed is None:
+                if op == 'mtspr' and decoded.spr == LINK_REGISTER_SPR:
+                    followed = decoded.rs
+                probe -= 4
+                continue
+            if op == 'mfspr' and decoded.spr == LINK_REGISTER_SPR and decoded.rd == followed:
+                return None
+            if not FuncGen.gpr_written(word, followed):
+                probe -= 4
+                continue
+            source = None
+            if op in ('addi', 'addis') and decoded.ra == 0:
+                value = decoded.simm if op == 'addi' else decoded.uimm << 16
+                for adjust in reversed(adjustments):
+                    value = adjust(value)
+                return 'const', value & WORD_MASK
+            if op in ('addi', 'addis'):
+                step = decoded.simm if op == 'addi' else decoded.uimm << 16
+                adjustments.append(lambda value, step=step: value + step)
+                source = decoded.ra
+            elif op == 'ori':
+                adjustments.append(lambda value, bits=decoded.uimm: value | bits)
+                source = decoded.rs
+            elif op == 'or' and decoded.rs == decoded.rb:
+                source = decoded.rs
+            elif op in ('lwz', 'lwzu', 'lwzx', 'lwzux', 'lmw'):
+                indexed = op in ('lwzx', 'lwzux')
+                if indexed and decoded.ra != 0:
+                    for table, index in ((decoded.ra, decoded.rb), (decoded.rb, decoded.ra)):
+                        if (table not in (0, 1)
+                                and not FuncGen._register_made_from_stack(read32, start, table, probe, targets, skip)
+                                and FuncGen._small_table_index(read32, start, index, probe, targets, skip)):
+                            return 'table', table, index
+                if decoded.ra == 1 or FuncGen._register_made_from_stack(read32, start, decoded.ra, probe,
+                                                                        targets, skip):
+                    return None
+                return 'load', decoded.ra, (None if indexed else decoded.simm)
+            elif decoded.ra == 1 and op in INTEGER_LOAD_FORMS:
+                return None
             else:
-                e(f'{R(d)} = {R(A)} + {h(i.simm)};')
-            return False
-        if op == 'addis':
-            v = (i.simm << 16) & 0xFFFFFFFF
-            if A == 0:
-                e(f'{R(d)} = {h(v)};')
+                return 'computed', word
+            followed = source
+            if followed in (1, 2, 13):
+                return None
+            probe -= 4
+        if followed is not None and 3 <= followed <= 10 and not adjustments:
+            return 'entry', followed
+        return None
+
+    @staticmethod
+    def _kept_words_after(words_before, ends_run):
+        """The words after the last one ends_run accepts."""
+        kept = list(words_before)
+        for position in range(len(kept) - 1, -1, -1):
+            if ends_run(kept[position]):
+                return kept[position + 1:]
+        return kept
+
+    @staticmethod
+    def _ends_flow(word):
+        """An unconditional blr or bctr, or a b without link."""
+        primary = word >> 26
+        if primary == 18:
+            return not word & 1
+        return (primary == 19 and (word >> 1) & 0x3FF in (16, 528) and not word & 1
+                and (word >> 21) & 0x14 == 0x14)
+
+    @staticmethod
+    def task_switch_kind(words_before, word):
+        """'blr' / 'bctr' when the word ends a switch to another stack (R7.5.1), else None."""
+        kinds = {PLAIN_BLR_WORD: 'blr', PLAIN_BCTR_WORD: 'bctr'}
+        if word not in kinds:
+            return None
+        kept = FuncGen._kept_words_after(words_before, FuncGen._ends_flow)
+        stack_loads = [position for position, earlier in enumerate(kept)
+                       if earlier >> 26 == 32 and (earlier >> 21) & 31 == 1 and (earlier >> 16) & 31 != 1]
+        if not stack_loads:
+            return None
+        for later in kept[stack_loads[-1] + 1:]:
+            moves_stack = (later >> 26 in (14, 32) and (later >> 21) & 31 == 1 and (later >> 16) & 31 == 1)
+            if moves_stack:
+                return None
+        wanted_spr = LINK_REGISTER_SPR if word == PLAIN_BLR_WORD else COUNT_REGISTER_SPR
+        for earlier in kept:
+            decoded = decode(earlier)
+            if decoded.op == 'mtspr' and decoded.spr == wanted_spr and (
+                    wanted_spr == COUNT_REGISTER_SPR or decoded.rs != 0):
+                return kinds[word]
+        return None
+
+    @staticmethod
+    def context_return_kind(words_before, word):
+        """'blr' when the blr returns into a context whose stack was just loaded (R7.6.1)."""
+        if word != PLAIN_BLR_WORD:
+            return None
+        kept = FuncGen._kept_words_after(
+            words_before, lambda earlier: FuncGen._ends_flow(earlier) or earlier >> 26 == 16)
+        stack_moves = [position for position, earlier in enumerate(kept)
+                       if decode(earlier).op == 'or' and (earlier >> 16) & 31 == 1
+                       and (earlier >> 21) & 31 == (earlier >> 11) & 31 != 1]
+        if not stack_moves:
+            return None
+        loaded = set()
+        for later in kept[stack_moves[-1] + 1:]:
+            decoded = decode(later)
+            if decoded.op == 'lwz' and decoded.ra == 1:
+                if decoded.rd == 1:
+                    return None
+                loaded.add(decoded.rd)
+            elif decoded.op == 'mtspr' and decoded.spr == LINK_REGISTER_SPR and decoded.rs != 0 \
+                    and decoded.rs in loaded:
+                return 'blr'
+        return None
+
+    # ---------------------------------------------------------------- the body
+
+    def gen(self):
+        """Translates the function: Body(display name, label indices, entries) (R2.8.1)."""
+        for address in sorted(self._stack_jumps()):
+            if self._word_at(address) != PLAIN_BLR_WORD:
+                raise ValueError(f'stack jump at {address:08X} is not a plain blr: '
+                                 f'{decode(self._word_at(address) or 0).op}')
+        entries = [self._prologue_text()]
+        falls_through = True
+        for position in range(self.word_count):
+            lines, falls_through = self._word_entry(position)
+            entries.append(self._entry_text(lines))
+        entries.append(self._entry_text(self._tail_call_lines(self.end) if falls_through else []))
+        labels = frozenset(self._entry_index(address) for address in self._label_addresses())
+        return Body(display_name(self.func), labels, entries)
+
+    @staticmethod
+    def _entry_text(lines):
+        return '\n'.join('\t' + line for line in lines)
+
+    def _prologue_text(self):
+        """The call count first, then every variable later code may need (R4.1.2)."""
+        # where the function returns to (incoming_lr): a hook at a patch site may return for
+        # it, and code the game wrote over an instruction this function can't run (ppc_illegal)
+        # runs in the interpreter until the function returns
+        lines = [f'PPC_COUNT_CALL({self._hex(self.start)});',
+                 '[[maybe_unused]] const uint32_t incoming_lr = ctx.lr;']
+        # a task switch in here (find_switches): r1 on entry, and r1 just before the stack is
+        # switched (PPC_STACK_SWITCH, runtime/cpu/ppc_context.h)
+        if self.find_switches():
+            lines += ['[[maybe_unused]] const uint32_t incoming_r1 = ctx.r[1];',
+                      '[[maybe_unused]] uint32_t r1_before_switch = ctx.r[1];']
+        # the slots of the stack loads that take their value from the stores just before them
+        # (find_forwards: CodeWarrior's int <-> double conversions)
+        slot_count = len({role[1] for role in self.find_forwards().values() if role[0] == 'st'})
+        lines += [f'uint64_t slot_value_{slot} = 0; bool slot_ready_{slot} = false;' for slot in range(slot_count)]
+        return self._entry_text(lines)
+
+    def _word_entry(self, position):
+        """The entry of one word of the function (R4.3.1)."""
+        address = self.start + 4 * position
+        codes = self._inserted_codes().get(address)
+        if codes:
+            return self._inserted_entry_lines(address, codes)
+        lines, falls_through = self._own_word_lines(address)
+        if address in self._patch_sites():
+            lines = self._patch_site_lines(address) + lines
+        return lines, falls_through
+
+    def _own_word_lines(self, address):
+        """The game's word at address, or its alternatives when options write others (R4.13)."""
+        if address in self.switched:
+            return self._alternative_lines(address)
+        return self._instruction_lines(address)
+
+    def _instruction_lines(self, address):
+        """The image's own instruction: probe, patch, then its behaviour (R4.3.1 items 3-8)."""
+        position = (address - self.start) // 4
+        word = self.words[position]
+        site = TranslationSite(address, word if word is not None else 0, self.decoded[position],
+                               self._game_own(address), None, self.linker_filled.get(address))
+        lines = []
+        if address in self.probes:
+            slot, register = self.probes[address]
+            lines.append(f'g_tasProbe[{slot}] = ctx.r[{register}];')
+        if address in self.patches:
+            return lines + [self.patches[address]], True
+        translated, falls_through = self._translate_site(site)
+        return lines + translated, falls_through
+
+    def _patch_site_lines(self, address):
+        """The run-time check of a word plugin loaders patch while playing (R4.14.1)."""
+        # a patch site (tools/patch_sites.py): when the word in memory isn't the one built
+        # here, the interpreter runs it (a hook's branch) and the code goes on after it, or
+        # returns if the patch returned (runtime/cpu/cpu.cpp ppc_patch_site). The word is
+        # written in decimal: the release merge treats hex literals as addresses (LIT).
+        word = self.words[(address - self.start) // 4] or 0
+        here = self._game_address(address)
+        return ([f'if (ld32n(base, {here}) != {word}u) {{',
+                 f'\tif (ppc_patch_site(ctx, base, {here}, incoming_lr)) return;']
+                + _indented(self._jump_to_function_address(address, address + 4)) + ['}'])
+
+    def _guard_condition(self, guard):
+        """The test of a game option or of a code-list condition (R4.12.1, R4.13.1)."""
+        if isinstance(guard, (tuple, list)):
+            if guard[0] == 'hook':
+                return f'Gecko_HookOn({self._hex(guard[1])})'
+            return f'PPC_OPTION_ON({guard[1]})'
+        return f'PPC_OPTION_ON({guard})'
+
+    def _alternative_lines(self, address):
+        """Latest alternative first, each under its guard, then the game's own word (R4.13)."""
+        lines, any_falls = [], False
+        for word, option in reversed(self.switched[address]):
+            opening = 'if' if not lines else '} else if'
+            lines.append(f'{opening} ({self._guard_condition(option)}) {{')
+            site = TranslationSite(address, word, decode(word), False, None, None)
+            alternative, falls_through = self._translate_site(site)
+            lines += _indented(alternative)
+            any_falls = any_falls or falls_through
+        own, falls_through = self._instruction_lines(address)
+        lines += ['} else {'] + _indented(own) + ['}']
+        return lines, any_falls or falls_through
+
+    def _inserted_entry_lines(self, address, codes):
+        """Guarded codes latest first, the unguarded one, else the game's word (R4.12.1)."""
+        lines = []
+        # (at most one unguarded code: tools/gecko.py keeps only the latest code with the same
+        # switch)
+        guarded = [code for code in codes if code.guard is not None]
+        unguarded = [code for code in codes if code.guard is None]
+        for code in reversed(guarded):
+            lines += ([f'if ({self._guard_condition(code.guard)}) {{']
+                      + _indented(self._inserted_code_lines(code)) + ['}'])
+        if unguarded:
+            return lines + self._inserted_code_lines(unguarded[0]), False
+        own, falls_through = self._own_word_lines(address)
+        return lines + own, falls_through
+
+    def _inserted_code_lines(self, code):
+        """One code's words at its cave; its last word goes back to the word after its
+        address (R4.12.2)."""
+        inserted_code_label_addresses = self._code_branch_targets()[1]
+        lines = []
+        for position, word in enumerate(code.words):
+            word_address = code.cave + 4 * position
+            if word_address in inserted_code_label_addresses:
+                lines.append(f'{self._gecko_label(word_address)}: ;')
+            if position == len(code.words) - 1:
+                lines += self._jump_to_function_address(word_address, code.insert_address + 4)
+                break
+            site = TranslationSite(word_address, word, decode(word), False, code, None)
+            lines += self._translate_site(site)[0]
+        return lines
+
+    # ---------------------------------------------------------------- dispatch
+
+    def _translate_site(self, site):
+        """The behaviour of one instruction: (lines, whether control can fall through)."""
+        if site.linker_filled_kind is not None:
+            if site.linker_filled_kind == 'rel24':
+                return self._linker_filled_branch_lines(site)
+            if site.decoded.op not in LINKER_FILLED_IMMEDIATE_FORMS:
+                raise ValueError(f'linker-filled value at {site.address:08X} in {site.decoded.op}, '
+                                 'which cannot read it from memory')
+        translator = INSTRUCTION_TRANSLATORS.get(site.decoded.op)
+        if translator is None:
+            return self._illegal_lines(site)
+        lines, falls_through = translator(self, site)
+        if self.find_switches() and self._sets_stack_from_elsewhere(site.decoded):
+            lines = ['r1_before_switch = ctx.r[1];'] + lines
+        return lines, falls_through
+
+    @staticmethod
+    def _sets_stack_from_elsewhere(decoded):
+        """lwz r1,d(rA) with rA != 1, or mr r1,rS with S != 1 (R4.10.4)."""
+        if decoded.op == 'lwz':
+            return decoded.rd == 1 and decoded.ra != 1
+        return decoded.op == 'or' and decoded.ra == 1 and decoded.rs == decoded.rb and decoded.rs != 1
+
+    def _illegal_lines(self, site):
+        """A word that is not translated: the interpreter runs it (R4.16.1)."""
+        return [f'if (ppc_illegal(ctx, base, {self._game_address(site.address)}, {site.word}u, incoming_lr)) '
+                'return;'], True
+
+    def _linker_filled_branch_lines(self, site):
+        """A b/bl the module's linker fills in: its target read from memory (R4.15.2)."""
+        decoded = site.decoded
+        if decoded.op != 'b' or decoded.aa:
+            raise ValueError(f'linker-filled branch at {site.address:08X} is not a relative b/bl: {decoded.op}')
+        lines = ['{', f'\tconst uint32_t here = {self._game_address(site.address)};',
+                 '\tconst uint32_t word = ld32n(base, here);',
+                 '\tconst uint32_t target = here + (uint32_t)((int32_t)((word & 0x03FFFFFCu) << 6) >> 6);']
+        if decoded.lk:
+            return lines + ['\tctx.lr = here + 4u;', '\tPPC_CALL_INDIRECT(target);', '}'], True
+        return lines + ['\tPPC_CALL_INDIRECT(target);', '\treturn;', '}'], False
+
+    def _immediate_texts(self, site):
+        """The instruction's 16-bit immediate in each form a translator needs; a linker-filled
+        one is read from the instruction in memory at run time (R4.15.2)."""
+        if site.linker_filled_kind is not None:
+            halfword = f'ld16n(base, {self._game_address(site.address)} + 2u)'
+            return {'signed': f'(uint32_t)(int32_t)(int16_t){halfword}', 'unsigned': halfword,
+                    'shifted': f'({halfword} << 16)', 'signed_number': f'(int32_t)(int16_t){halfword}'}
+        decoded = site.decoded
+        return {'signed': self._hex(decoded.simm), 'unsigned': self._hex(decoded.uimm),
+                'shifted': self._hex(decoded.uimm << 16), 'signed_number': str(decoded.simm)}
+
+    # ---------------------------------------------------------------- jumps, calls and returns
+
+    def _jump_to_function_address(self, source, target):
+        """Control goes on at target: its label (an interrupt check first when the jump goes
+        backwards), else a tail call (R4.6.1)."""
+        if self._inside_function(target):
+            check = ['PPC_CHECK_IRQ();'] if target <= source else []
+            return check + [f'goto {self._label(target)};']
+        return self._tail_call_lines(target)
+
+    def _jump_lines(self, site, target):
+        """A branch without link to target, from the function or from an inserted code."""
+        if self._inserted_code_at(target) is None and site.inserted_code is not None:
+            target = self._translate(target)
+        if self._inserted_code_at(target) is not None:
+            check = ['PPC_CHECK_IRQ();'] if target <= site.address else []
+            return check + [f'goto {self._gecko_label(target)};']
+        return self._jump_to_function_address(site.address, target)
+
+    def _tail_call_lines(self, target):
+        """Leaving the function for target; LR may bring control back to a local return point
+        (R4.6.3)."""
+        if self.unit.is_func(target):
+            lines = [f'{self.unit.fname(target)}(ctx, base);']
+        else:
+            lines = [f'PPC_CALL_INDIRECT({self._game_address(target)});']
+        return lines + self._return_point_lines(self._local_return_points(), self._label) + ['return;']
+
+    def _return_point_lines(self, points, label_of):
+        """Goes back to the return point LR names, when it names one (R4.8.3, R4.12.4)."""
+        if not points:
+            return []
+        # Where control went back to is the LR its blr used, which is still in ctx.lr after the
+        # call (blr leaves LR as it is), not the LR before the call: a routine that sets its own
+        # return (it saved the caller's LR and restores it) goes back to the caller. Shaun
+        # White's protection (fn_80022CE0) branched to its "checksum good" routine with LR still
+        # at a get-PC bl's return point (80022D44); the routine returned to the real caller, but
+        # the LR from before the call sent the code on at 80022D44, into the data after that bl,
+        # and a checksum loop with the caller's r31 as its length read past the end of RAM
+        # (fault at 0x88000000).
+        lines = ['{', '\tconst uint32_t back = ctx.lr & ~3u;']
+        lines += [f'\tif (back == {self._game_address(point)}) goto {label_of(point)};' for point in sorted(points)]
+        return lines + ['}']
+
+    def _code_return_points(self, code):
+        """The return points of one inserted code's routine calls (R4.12.4)."""
+        points = set()
+        for position, word in enumerate(code.words[:-1]):
+            decoded = decode(word)
+            if decoded.op == 'b' and decoded.lk:
+                target = self._branch_target(code.cave + 4 * position, decoded)
+                holder = self._inserted_code_at(target)
+                if holder is code and holder.words[(target - code.cave) // 4] != BLRL_WORD:
+                    points.add(code.cave + 4 * position + 4)
+        return points
+
+    def _branch_condition(self, decoded, counts_ctr):
+        """(lines run first, condition or None) of a conditional branch (R4.5.1)."""
+        lines, tests = [], []
+        if counts_ctr and not decoded.bo & 4:
+            lines.append('ctx.ctr -= 1u;')
+            tests.append('ctx.ctr == 0u' if decoded.bo & 2 else 'ctx.ctr != 0u')
+        if not decoded.bo & 16:
+            tests.append(f'ctx.cr[{decoded.bi}]' if decoded.bo & 8 else f'!ctx.cr[{decoded.bi}]')
+        return lines, (' && '.join(tests) if tests else None)
+
+    @staticmethod
+    def _when(condition, lines, falls_when_taken):
+        """lines run only when condition holds (always when it is None)."""
+        if condition is None:
+            return lines, falls_when_taken
+        return [f'if ({condition}) {{'] + _indented(lines) + ['}'], True
+
+    def _call_lines(self, site, target, call_rules):
+        """A call to target with LR = the next word (R4.6.2 rules 2-4, R4.12.3)."""
+        next_address = self._game_address(site.address + 4)
+        if site.inserted_code is not None:
+            holder, target = self._call_target_code(target)
+            # A bcl into its own code is no routine call (Addendum 5 F1): LR gets the next
+            # address and the target is reached through the indirect call, so its blr never
+            # needs to find this site again.
+            conditional_call_within_own_code = holder is site.inserted_code and site.decoded.op == 'bc'
+            if conditional_call_within_own_code:
+                return [f'ctx.lr = {next_address};', f'PPC_CALL_INDIRECT({self._game_address(target)});']
+            if holder is not None:
+                # a Gecko code finding its own data: "bl X" to a "blrl" at X comes straight
+                # back with lr = X + 4, the data after it (the program puts the codes' words
+                # at their cave addresses: PPCRegionCode caves)
+                if holder is site.inserted_code and holder.words[(target - holder.cave) // 4] == BLRL_WORD:
+                    return [f'ctx.lr = {self._hex(target + 4)};']
+                return [f'ctx.lr = {next_address};', f'goto {self._gecko_label(target)};']
+        elif (site.address, target) in self._local_calls():
+            return [f'ctx.lr = {next_address};', f'goto {self._label(target)};']
+        if self.unit.is_func(target):
+            return self._call_by_name_lines(site, target, call_rules)
+        return [f'ctx.lr = {next_address};', f'PPC_CALL_INDIRECT({self._game_address(target)});']
+
+    def _call_by_name_lines(self, site, target, call_rules):
+        """A call by name; a bl gets the call rules of R4.7."""
+        next_address = self._game_address(site.address + 4)
+        override = self.overrides.get(target) if call_rules else None
+        if override in ('GameSetjmp', 'GameSetjmp2'):
+            lines = self._host_setjmp_lines(site.address + 4, next_address, override)
+        else:
+            lines = [f'ctx.lr = {next_address};', f'{self.unit.fname(target)}(ctx, base);']
+        if not call_rules:
+            return lines
+        if target in (self._setting('unwinders', None) or ()):
+            lines.append(f'if (ctx.lr != {next_address}) return;')
+        points = sorted(self._save_context_return_points())
+        # On the hardware OSLoadContext never returns: the thread whose context it loads goes
+        # on where its OSSaveContext returned, now with 1. The runtime's returns when this
+        # thread is resumed and says so (ctx.resumed): go to that OSSaveContext's return point
+        # (the nearest one before here) with r3 = 1.
+        if override == 'OSLoadContext' and points:
+            earlier = [point for point in points if point <= site.address + 4]
+            resume = earlier[-1] if earlier else points[0]
+            lines.append(f'if (ctx.resumed) {{ ctx.resumed = 0; ctx.r[3] = 1; goto {self._label(resume)}; }}')
+        return lines
+
+    def _host_setjmp_lines(self, return_address, next_address, override):
+        """A call of the game's own setjmp through a host setjmp in this frame (R4.7.3)."""
+        # A game's own setjmp, which its task switch uses (runtime/kernel/threads.cpp): it
+        # returns again, with longjmp's value, when a longjmp names its buffer. Natively that
+        # takes a host setjmp here, in this function's frame (alive until it returns):
+        # ppc_host_setjmp (runtime/cpu/ppc_context.h; the runtime jumps back with
+        # ppc_host_longjmp). The runtime's override gets its buffer through f0 (r0 = "SJMP"
+        # says it is one); both are volatile across a call, and put back after it.
+        buffer = f'host_jump_buffer_{return_address:X}'
+        return [f'PPCHostJmpBuf {buffer};', f'ctx.lr = {next_address};',
+                f'if (ppc_host_setjmp(&{buffer}) == 0) {{',
+                '\tconst uint32_t saved_r0 = ctx.r[0];', '\tconst uint64_t saved_f0 = ctx.f[0].u64;',
+                '\tctx.r[0] = 0x534A4D50u;', f'\tctx.f[0].u64 = (uint64_t)(uintptr_t)&{buffer};',
+                f'\tovr_{override}(ctx, base);', '\tctx.r[0] = saved_r0;', '\tctx.f[0].u64 = saved_f0;', '}']
+
+    def _translate_branch(self, site):
+        """b, ba, bl, bla (R4.6.1-2)."""
+        decoded = site.decoded
+        target = self._branch_target(site.address, decoded)
+        if not decoded.lk:
+            return self._jump_lines(site, target), False
+        if target == site.address + 4:
+            return [f'ctx.lr = {self._game_address(target)};'], True
+        return self._call_lines(site, target, call_rules=True), True
+
+    def _translate_branch_conditional(self, site):
+        """bc and bcl (R4.5, R4.6)."""
+        decoded = site.decoded
+        target = self._branch_target(site.address, decoded)
+        first, condition = self._branch_condition(decoded, counts_ctr=True)
+        if decoded.lk:
+            if target == site.address + 4:
+                taken = [f'ctx.lr = {self._game_address(target)};']
             else:
-                e(f'{R(d)} = {R(A)} + {h(v)};')
-            return False
-        if op in ('addic', 'addic.'):
-            e(f'{{ uint64_t t_ = (uint64_t){R(A)} + {h(i.simm)}u; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            if op == 'addic.':
-                self.cr_record(R(d))
-            return False
-        if op == 'subfic':
-            e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + {h(i.simm)}u + 1; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            return False
+                taken = self._call_lines(site, target, call_rules=False)
+            lines, _ = self._when(condition, taken, True)
+            return first + lines, True
+        lines, falls_through = self._when(condition, self._jump_lines(site, target), False)
+        return first + lines, falls_through
+
+    def _return_lines(self, site):
+        """What a blr without link does once taken (R4.9.1)."""
+        address = site.address
+        if site.inserted_code is not None:
+            return self._return_point_lines(self._code_return_points(site.inserted_code),
+                                            self._gecko_label) + ['return;']
+        # a game's own task switch (hooks.json "stack_jumps"): r1 and LR were just loaded with a
+        # new task's stack and entry; or a jump to code just loaded (_code_jump). A native
+        # return can't get there: the runtime runs it on a host fiber of its own
+        # (runtime/kernel/threads.cpp)
+        if address in self._stack_jumps() or self._code_jump(address):
+            return ['ovr_GameStackJump(ctx, base);', 'return;']
+        if self.find_switches().get(address) == 'blr':
+            return self._task_switch_lines(site, 'blr')[0]
+        # LR isn't this function's return address here (find_lr_jumps): the code goes on
+        # there, as the CPU would, until it comes back to the address this function returns to
+        # (runtime/cpu/cpu.cpp ppc_lr_jump); then this returns too
+        if address in self.find_lr_jumps():
+            return ['ppc_lr_jump(ctx, base, incoming_lr);', 'return;']
+        return self._return_point_lines(self._local_return_points(), self._label) + ['return;']
+
+    def _translate_branch_to_link_register(self, site):
+        """bclr and bclrl (R4.9.1, R4.9.4)."""
+        decoded = site.decoded
+        first, condition = self._branch_condition(decoded, counts_ctr=True)
+        if not decoded.lk:
+            lines, falls_through = self._when(condition, self._return_lines(site), False)
+            return first + lines, falls_through
+        next_address = self._game_address(site.address + 4)
+        call = ['{', '\tconst uint32_t target = ctx.lr & ~3u;', f'\tctx.lr = {next_address};',
+                '\tPPC_CALL_INDIRECT(target);']
+        # a call to a handler from a table in a function that can itself return past its
+        # caller (find_table_calls: Animal Crossing's NES main loop, whose 6502 instruction
+        # handlers never come back; they go on to the next instruction and, at the end of the
+        # frame, to the epilogue). A callee that comes back with another LR finished that way:
+        # return too, as after a bctrl and a call to an unwinder
+        if site.inserted_code is None and site.address in self.find_table_calls():
+            call.append(f'\tif (ctx.lr != {next_address}) return;')
+        lines, _ = self._when(condition, call + ['}'], True)
+        return first + lines, True
+
+    def _code_constant_count_target(self, code, position):
+        """The constant an inserted code puts in CTR right before an unconditional bctr at
+        position (lis, ori, mtctr of one register), after translate; else None (R4.9.2)."""
+        if position < 3 or code.words[position] != PLAIN_BCTR_WORD:
+            return None
+        high, low, move = (decode(word) for word in code.words[position - 3:position])
+        if not (high.op == 'addis' and high.ra == 0 and low.op == 'ori' and low.ra == low.rs == high.rd
+                and move.op == 'mtspr' and move.spr == COUNT_REGISTER_SPR and move.rs == high.rd):
+            return None
+        return self._translate(((high.uimm << 16) | low.uimm) & WORD_MASK)
+
+    def _translate_branch_to_count_register(self, site):
+        """bcctr and bcctrl (R4.9.2, R4.9.5, R4.10.4)."""
+        decoded = site.decoded
+        first, condition = self._branch_condition(decoded, counts_ctr=False)
+        next_address = self._game_address(site.address + 4)
+        # bctrl used as a jump: a plugin "calls" the rest of a function it hooked, whose
+        # epilogue returns to that function's caller, not here. The lr it leaves says so:
+        # return too (runtime/cpu/cpu.cpp ppc_patch_site)
+        if decoded.lk:
+            call = ['{', '\tconst uint32_t target = ctx.ctr & ~3u;', f'\tctx.lr = {next_address};',
+                    '\tPPC_CALL_INDIRECT(target);', f'\tif (ctx.lr != {next_address}) return;', '}']
+            lines, _ = self._when(condition, call, True)
+            return first + lines, True
+        code = site.inserted_code
+        if code is not None and condition is None:
+            constant = self._code_constant_count_target(code, (site.address - code.cave) // 4)
+            if constant is not None and (self._inside_function(constant) or self.unit.is_func(constant)):
+                return ([f'ctx.ctr = {self._game_address(constant)};']
+                        + self._jump_to_function_address(site.address, constant)), False
+        if code is None and self.find_switches().get(site.address) == 'bctr':
+            return self._task_switch_lines(site, 'bctr')
+        if code is None and site.address in self.jump_tables:
+            taken = self._jump_table_lines(site)
+        else:
+            taken = ['PPC_CALL_INDIRECT(ctx.ctr & ~3u);', 'return;']
+        lines, falls_through = self._when(condition, taken, False)
+        return first + lines, falls_through
+
+    def _jump_table_lines(self, site):
+        """A switch over CTR's offset from the function start (R4.9.2 item 2)."""
+        lines = [f'switch ((ctx.ctr & ~3u) - {self._game_address(self.start)}) {{']
+        seen = set()
+        for target in self.jump_tables[site.address]:
+            offset = (target - self.start) & WORD_MASK
+            if offset in seen:
+                continue
+            seen.add(offset)
+            reached = self._jump_to_function_address(site.address, target)
+            lines.append(f'case {self._hex(offset)}: ' + ' '.join(reached))
+        return lines + ['default: PPC_CALL_INDIRECT(ctx.ctr & ~3u); return;', '}']
+
+    def _task_switch_lines(self, site, kind):
+        """A switch to another task's stack through the runtime (R4.10.4)."""
+        # the runtime parks this host fiber and goes on on the one of the stack r1 now holds
+        # (runtime/kernel/threads.cpp GameStackSwitch); when one comes back here, this returns
+        # (how 1) or goes on after the bctr (how 0)
+        record = f'task_switch_{site.address:X}'
+        if kind == 'blr':
+            target, resume = 'ctx.lr & ~3u', '0u'
+        else:
+            target, resume = 'ctx.ctr & ~3u', self._game_address(site.address + 4)
+        lines = [f'PPCStackSwitch {record} = {{ {target}, r1_before_switch, {resume}, incoming_r1, incoming_lr, '
+                 '1u, 0u, 0u };', f'PPC_STACK_SWITCH({record});']
+        if kind == 'blr':
+            return ['{'] + _indented(lines + ['return;']) + ['}'], False
+        lines.append(f'if ({record}.how != 0u) return;')
+        lines = ['{'] + _indented(lines) + ['}']
+        if self._inside_function(site.address + 4):
+            return lines, True
+        return lines + self._tail_call_lines(site.address + 4), False
+
+    def _translate_system_call(self, site):
+        return [f'ppc_sc(ctx, base, {self._game_address(site.address)});'], True
+
+    def _translate_return_from_interrupt(self, site):
+        return ['ppc_rfi(ctx, base);', 'return;'], False
+
+    def _translate_trap(self, site):
+        decoded = site.decoded
+        second = (f'ctx.r[{decoded.rb}]' if decoded.op == 'tw' else self._immediate_texts(site)['signed'])
+        return [f'ppc_trap(ctx, base, {self._game_address(site.address)}, {decoded.to}, ctx.r[{decoded.ra}], '
+                f'{second});'], True
+
+    # ---------------------------------------------------------------- integer instructions (6.1-6.5)
+
+    @staticmethod
+    def _record(decoded, register_text):
+        """The CR0 update of an Rc = 1 integer form."""
+        return [f'PPC_CR0({register_text});'] if decoded.rc else []
+
+    def _translate_immediate_arithmetic(self, site):
+        """addi, addis, addic, addic., subfic, mulli (R6.1.1)."""
+        decoded, immediate = site.decoded, self._immediate_texts(site)
+        op, destination, source = decoded.op, f'ctx.r[{decoded.rd}]', f'ctx.r[{decoded.ra}]'
+        if op in ('addi', 'addis'):
+            value = immediate['signed'] if op == 'addi' else immediate['shifted']
+            return [f'{destination} = {source} + {value};' if decoded.ra else f'{destination} = {value};'], True
         if op == 'mulli':
-            # (unsigned: the low 32 bits are the same, and a signed overflow is undefined in C++)
-            e(f'{R(d)} = (uint32_t)({R(A)} * (uint32_t){i.simm});')
-            return False
-        if op in ('cmpi', 'cmpli', 'cmp', 'cmpl'):
-            f_ = i.crfd
-            if op == 'cmpi':
-                e(f'PPC_CMPS({f_}, (int32_t){R(A)}, {i.simm});')
-            elif op == 'cmpli':
-                e(f'PPC_CMPU({f_}, {R(A)}, {h(i.uimm)}u);')
-            elif op == 'cmp':
-                e(f'PPC_CMPS({f_}, (int32_t){R(A)}, (int32_t){R(B)});')
-            else:
-                e(f'PPC_CMPU({f_}, {R(A)}, {R(B)});')
-            return False
+            return [f'{destination} = (uint32_t)((int64_t)(int32_t){source} * {immediate["signed_number"]});'], True
+        left = f'(uint64_t)(uint32_t)~{source} + 1u' if op == 'subfic' else f'(uint64_t){source}'
+        lines = ['{', f'\tconst uint64_t total = {left} + {immediate["signed"]};',
+                 '\tctx.xer_ca = (uint8_t)(total >> 32);', f'\t{destination} = (uint32_t)total;']
+        if op == 'addic.':
+            lines.append(f'\tPPC_CR0({destination});')
+        return lines + ['}'], True
 
-        S = i.rs
-        if op in ('ori', 'oris', 'xori', 'xoris', 'andi.', 'andis.'):
-            v = i.uimm << 16 if op.endswith('is') or op == 'andis.' else i.uimm
-            o = {'ori': '|', 'oris': '|', 'xori': '^', 'xoris': '^', 'andi.': '&', 'andis.': '&'}[op]
-            if o == '|' and v == 0 and S == A:
-                e('PPC_NOP();')
-                return False
-            e(f'{R(A)} = {R(S)} {o} {h(v)};')
-            if op.startswith('and'):
-                self.cr_record(R(A))
-            return False
-        if op in ('rlwinm', 'rlwimi', 'rlwnm'):
-            m = mask32(i.mb, i.me)
-            if op == 'rlwnm':
-                rot = f'ppc_rotl32({R(S)}, {R(B)} & 31)'
-            else:
-                rot = f'ppc_rotl32({R(S)}, {i.sh})' if i.sh else R(S)
-            if op == 'rlwimi':
-                e(f'{R(A)} = ({rot} & {h(m)}) | ({R(A)} & {h(~m & 0xFFFFFFFF)});')
-            else:
-                if m == 0xFFFFFFFF:
-                    e(f'{R(A)} = {rot};')
-                else:
-                    e(f'{R(A)} = {rot} & {h(m)};')
-            if rc:
-                self.cr_record(R(A))
-            return False
+    def _overflow_lines(self, exact_text, result_text):
+        """OE = 1: OV from whether the exact result fits, SO kept set (R6.1.3)."""
+        return [f'\tctx.xer_ov = (uint8_t)({exact_text} != {result_text});', '\tctx.xer_so |= ctx.xer_ov;']
 
-        if op in ('add', 'subf', 'addc', 'subfc', 'adde', 'subfe', 'addze', 'subfze',
-                  'addme', 'subfme', 'neg', 'mullw', 'mulhw', 'mulhwu', 'divw', 'divwu'):
-            if op == 'add':
-                e(f'{R(d)} = {R(A)} + {R(B)};')
-            elif op == 'subf':
-                e(f'{R(d)} = {R(B)} - {R(A)};')
-            elif op == 'addc':
-                e(f'{{ uint64_t t_ = (uint64_t){R(A)} + {R(B)}; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'subfc':
-                e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + {R(B)} + 1; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'adde':
-                e(f'{{ uint64_t t_ = (uint64_t){R(A)} + {R(B)} + ctx.xer_ca; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'subfe':
-                e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + {R(B)} + ctx.xer_ca; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'addze':
-                e(f'{{ uint64_t t_ = (uint64_t){R(A)} + ctx.xer_ca; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'subfze':
-                e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + ctx.xer_ca; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'addme':
-                e(f'{{ uint64_t t_ = (uint64_t){R(A)} + ctx.xer_ca + 0xFFFFFFFFull; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'subfme':
-                e(f'{{ uint64_t t_ = (uint64_t)(uint32_t)~{R(A)} + ctx.xer_ca + 0xFFFFFFFFull; {R(d)} = (uint32_t)t_; ctx.xer_ca = (uint8_t)(t_ >> 32); }}')
-            elif op == 'neg':
-                e(f'{R(d)} = (uint32_t)(0u - {R(A)});')   # (0x80000000 stays itself, no signed overflow)
-            elif op == 'mullw':
-                e(f'{R(d)} = (uint32_t)({R(A)} * {R(B)});')   # (low 32 bits: unsigned, no signed overflow)
-            elif op == 'mulhw':
-                e(f'{R(d)} = (uint32_t)(((int64_t)(int32_t){R(A)} * (int64_t)(int32_t){R(B)}) >> 32);')
-            elif op == 'mulhwu':
-                e(f'{R(d)} = (uint32_t)(((uint64_t){R(A)} * (uint64_t){R(B)}) >> 32);')
-            elif op == 'divw':
-                e(f'{R(d)} = ppc_divw({R(A)}, {R(B)});')
-            elif op == 'divwu':
-                e(f'{R(d)} = ppc_divwu({R(A)}, {R(B)});')
-            if i.oe:
-                e(f'/* OE ignored */')
-            if rc:
-                self.cr_record(R(d))
-            return False
+    def _translate_carrying_arithmetic(self, site):
+        """add, subf, neg and their carrying and extended forms (R6.1.2, R6.1.3)."""
+        decoded = site.decoded
+        left_kind, right_kind, carry_kind, sets_carry = CARRYING_ARITHMETIC_FORMS[decoded.op]
+        left = {'rA': f'ctx.r[{decoded.ra}]', 'not rA': f'~ctx.r[{decoded.ra}]'}[left_kind]
+        right = {'rB': f'ctx.r[{decoded.rb}]', 'all ones': '0xFFFFFFFFu', 'zero': '0u'}[right_kind]
+        carry = {'none': '0u', 'one': '1u', 'carry': '(uint32_t)ctx.xer_ca'}[carry_kind]
+        destination = f'ctx.r[{decoded.rd}]'
+        if not sets_carry and not decoded.oe:
+            simple = {'add': f'{left} + {right}', 'subf': f'{right} - ctx.r[{decoded.ra}]',
+                      'neg': f'0u - ctx.r[{decoded.ra}]'}[decoded.op]
+            return [f'{destination} = {simple};'] + self._record(decoded, destination), True
+        lines = ['{', f'\tconst uint32_t left = {left}, right = {right}, carry_in = {carry};',
+                 '\tconst uint64_t total = (uint64_t)left + right + carry_in;']
+        if sets_carry:
+            lines.append('\tctx.xer_ca = (uint8_t)(total >> 32);')
+        if decoded.oe:
+            lines.append('\tconst int64_t exact = (int64_t)(int32_t)left + (int32_t)right + (int64_t)carry_in;')
+            lines += self._overflow_lines('exact', '(int64_t)(int32_t)(uint32_t)total')
+        lines += [f'\t{destination} = (uint32_t)total;'] + _indented(self._record(decoded, destination))
+        return lines + ['}'], True
 
-        if op in ('and', 'or', 'xor', 'nand', 'nor', 'eqv', 'andc', 'orc', 'slw', 'srw',
-                  'sraw', 'srawi', 'cntlzw', 'extsb', 'extsh'):
-            if op == 'or' and S == B:
-                if S == A:
-                    e('PPC_NOP();')
-                else:
-                    e(f'{R(A)} = {R(S)};')
-            elif op in ('and', 'or', 'xor'):
-                o = {'and': '&', 'or': '|', 'xor': '^'}[op]
-                e(f'{R(A)} = {R(S)} {o} {R(B)};')
-            elif op == 'nand':
-                e(f'{R(A)} = ~({R(S)} & {R(B)});')
-            elif op == 'nor':
-                e(f'{R(A)} = ~({R(S)} | {R(B)});')
-            elif op == 'eqv':
-                e(f'{R(A)} = ~({R(S)} ^ {R(B)});')
-            elif op == 'andc':
-                e(f'{R(A)} = {R(S)} & ~{R(B)};')
-            elif op == 'orc':
-                e(f'{R(A)} = {R(S)} | ~{R(B)};')
-            elif op == 'slw':
-                e(f'{R(A)} = ({R(B)} & 0x20) ? 0 : ({R(S)} << ({R(B)} & 31));')
-            elif op == 'srw':
-                e(f'{R(A)} = ({R(B)} & 0x20) ? 0 : ({R(S)} >> ({R(B)} & 31));')
-            elif op == 'sraw':
-                e(f'{R(A)} = ppc_sraw(ctx, {R(S)}, {R(B)});')
-            elif op == 'srawi':
-                n = i.sh
-                if n == 0:
-                    e(f'{R(A)} = {R(S)}; ctx.xer_ca = 0;')
-                else:
-                    e(f'{{ uint32_t s_ = {R(S)}; ctx.xer_ca = ((int32_t)s_ < 0) && (s_ & {h((1 << n) - 1)}); {R(A)} = (uint32_t)((int32_t)s_ >> {n}); }}')
-            elif op == 'cntlzw':
-                e(f'{R(A)} = ppc_cntlzw({R(S)});')
-            elif op == 'extsb':
-                e(f'{R(A)} = (uint32_t)(int32_t)(int8_t){R(S)};')
-            elif op == 'extsh':
-                e(f'{R(A)} = (uint32_t)(int32_t)(int16_t){R(S)};')
-            if rc:
-                self.cr_record(R(A))
-            return False
+    def _translate_multiply_divide(self, site):
+        """mullw, mulhw, mulhwu, divw, divwu (R6.1.2, R6.1.3)."""
+        decoded = site.decoded
+        op, destination = decoded.op, f'ctx.r[{decoded.rd}]'
+        first, second = f'ctx.r[{decoded.ra}]', f'ctx.r[{decoded.rb}]'
+        if op == 'mulhw':
+            lines = [f'{destination} = (uint32_t)((uint64_t)((int64_t)(int32_t){first} * (int32_t){second}) >> 32);']
+            return lines + self._record(decoded, destination), True
+        if op == 'mulhwu':
+            lines = [f'{destination} = (uint32_t)(((uint64_t){first} * {second}) >> 32);']
+            return lines + self._record(decoded, destination), True
+        if op == 'mullw':
+            lines = ['{', f'\tconst int64_t product = (int64_t)(int32_t){first} * (int32_t){second};']
+            if decoded.oe:
+                lines += self._overflow_lines('product', '(int64_t)(int32_t)product')
+            lines.append(f'\t{destination} = (uint32_t)product;')
+        else:
+            lines = ['{', f'\tconst uint32_t dividend = {first}, divisor = {second};']
+            if decoded.oe:
+                failing = ('divisor == 0u || (dividend == 0x80000000u && divisor == 0xFFFFFFFFu)'
+                           if op == 'divw' else 'divisor == 0u')
+                lines += [f'\tctx.xer_ov = (uint8_t)({failing});', '\tctx.xer_so |= ctx.xer_ov;']
+            lines.append(f'\t{destination} = ppc_{op}(dividend, divisor);')
+        return lines + _indented(self._record(decoded, destination)) + ['}'], True
 
-        # ------------------------------------------------------ loads / stores
-        p = i.w >> 26
-        if 32 <= p <= 45 or 48 <= p <= 55:
-            upd = op.endswith('u')
-            base_op = op[:-1] if upd else op
-            if A == 0:
-                ea = h(i.simm)
-            elif i.simm:
-                ea = f'{R(A)} + {h(i.simm)}'
-            else:
-                ea = R(A)
-            # (a hardware register through a base register built just before: hw_target)
-            return self.ldst(base_op, upd, d, A, ea, hw=self.hw_target(a, base_op, A, i.simm),
-                             fwd=(getattr(self, 'fwd', None) or {}).get(a))
-        if p == 31 and op in X_LDST:
-            base_op, upd = X_LDST[op]
-            ea = f'{R(A)} + {R(B)}' if A else R(B)
-            return self.ldst(base_op, upd, d, A, ea, idx_base=(A if A else B))
-        if op == 'lmw':
-            ea = f'{self.ra0(A)} + {h(i.simm)}'
-            e(f'ea = {ea};')
-            for k, reg in enumerate(range(d, 32)):
-                e(f'{R(reg)} = {self.ld(4, f"ea + {4 * k}", A)};')
-            return False
-        if op == 'stmw':
-            ea = f'{self.ra0(A)} + {h(i.simm)}'
-            e(f'ea = {ea};')
-            for k, reg in enumerate(range(d, 32)):
-                e(self.st(4, f'ea + {4 * k}', R(reg), A))
-            return False
-        if op == 'lswi':
-            e(f'ppc_lswi(ctx, base, {self.xa(self.ra0(A), False)}, {d}, {i.nb});')
-            return False
-        if op == 'stswi':
-            e(f'ppc_stswi(ctx, base, {self.xa(self.ra0(A), True)}, {d}, {i.nb});')
-            return False
-        if op == 'lswx':
-            e(f'ppc_lswx(ctx, base, {self.xa(f"{self.ra0(A)} + {R(B)}", False)}, {d});')
-            return False
-        if op == 'stswx':
-            e(f'ppc_stswx(ctx, base, {self.xa(f"{self.ra0(A)} + {R(B)}", True)}, {d});')
-            return False
-        if op == 'lwarx':
-            e(f'ea = {self.ra0(A)} + {R(B)}; ctx.reserve = 1; ctx.reserve_addr = ea; {R(d)} = {self.ld(4, "ea", -1)};')
-            return False
-        if op == 'stwcx.':
-            e(f'ea = {self.ra0(A)} + {R(B)}; {self.st(4, "ea", R(S), -1)} ctx.cr[0] = 0; ctx.cr[1] = 0; ctx.cr[2] = 1; ctx.cr[3] = ctx.xer_so; ctx.reserve = 0;')
-            return False
+    def _translate_logical_immediate(self, site):
+        """ori, oris, xori, xoris, andi., andis. (R6.2.1)."""
+        decoded, immediate = site.decoded, self._immediate_texts(site)
+        op = decoded.op
+        if (op == 'ori' and decoded.ra == decoded.rs == 0 and decoded.uimm == 0
+                and site.linker_filled_kind is None):
+            return [], True
+        value = immediate['shifted'] if op.rstrip('.').endswith('is') else immediate['unsigned']
+        operator = {'o': '|', 'x': '^', 'a': '&'}[op[0]]
+        destination = f'ctx.r[{decoded.ra}]'
+        lines = [f'{destination} = ctx.r[{decoded.rs}] {operator} {value};']
+        return lines + (self._record(decoded, destination) if op.endswith('.') else []), True
 
-        # paired single loads/stores
-        if op in ('psq_l', 'psq_lu', 'psq_st', 'psq_stu'):
-            ea = f'{self.ra0(A)} + {h(i.ps_d)}' if not (op.endswith('u')) else f'{R(A)} + {h(i.ps_d)}'
-            e(f'ea = {ea};')
-            if op.startswith('psq_l'):
-                e(f'{self.psq("load")}(ctx, base, {self.xa_psq("ea", False)}, {i.ps_w}, {i.ps_i}, {d});')
-            else:
-                e(f'{self.psq("store")}(ctx, base, {self.xa_psq("ea", True)}, {i.ps_w}, {i.ps_i}, {d});')
-            if op.endswith('u'):
-                e(f'{R(A)} = ea;')
-            return False
-        if op in ('psq_lx', 'psq_lux', 'psq_stx', 'psq_stux'):
-            upd = op.endswith('ux')
-            ea = f'{R(A)} + {R(B)}' if (A or upd) else R(B)
-            e(f'ea = {ea};')
-            if op.startswith('psq_l'):
-                e(f'{self.psq("load")}(ctx, base, {self.xa_psq("ea", False)}, {i.psx_w}, {i.psx_i}, {d});')
-            else:
-                e(f'{self.psq("store")}(ctx, base, {self.xa_psq("ea", True)}, {i.psx_w}, {i.psx_i}, {d});')
-            if upd:
-                e(f'{R(A)} = ea;')
-            return False
+    def _translate_logical_register(self, site):
+        """and ... eqv, extsb, extsh, cntlzw; mr (R6.2.1)."""
+        decoded = site.decoded
+        destination = f'ctx.r[{decoded.ra}]'
+        if decoded.op == 'or' and decoded.rs == decoded.rb:
+            value = f'ctx.r[{decoded.rs}]'
+        else:
+            value = LOGICAL_REGISTER_FORMS[decoded.op].format(source=f'ctx.r[{decoded.rs}]',
+                                                              other=f'ctx.r[{decoded.rb}]')
+        return [f'{destination} = {value};'] + self._record(decoded, destination), True
 
-        # ------------------------------------------------------ cache / sync
-        if op == 'icbi':
-            # changed code made live: the runtime looks for a patch (cpu.cpp ppc_icbi)
-            e(f'ppc_icbi(base, {self.ra0(A)} + {R(B)});')
-            return False
-        if op in ('tlbie', 'tlbia') and self.mmu:
-            e(f'ppc_tlbie(ctx); // {op}: the paging game changed its page table')
-            return False
-        if op == 'dcbf' and not self.mmu:
-            # changed code made live, as Dolphin's dcbf drops its JIT blocks there (runtime
-            # ppc_context.h ppc_dcbf: Monster House / Scooby-Doo load code and only dcbf it).
-            # Not for the paging games (needs_mmu): their virtual addresses would have to be
-            # translated, which can page-fault; none of them is known to need it
-            e(f'ppc_dcbf(base, {self.ra0(A)} + {R(B)});')
-            return False
-        if op in ('dcbf', 'dcbst', 'dcbt', 'dcbtst', 'sync', 'isync', 'eieio',
-                  'tlbie', 'tlbsync', 'tlbia', 'eciwx', 'ecowx'):
-            e(f'PPC_NOP(); // {op}')
-            return False
-        if op == 'dcbi':
-            e(f'ppc_dcbi(base, {self.ra0(A)} + {R(B)});')
-            return False
-        if op in ('dcbz', 'dcbz_l'):
-            if self.low_dcbz:
-                # (low_dcbz_hack: not into 0x80000000-0x80007FFF, as Dolphin's interpreter)
-                e(f'{{ uint32_t dz = {self.ra0(A)} + {R(B)}; '
-                  f'if (dz - 0x80000000u >= 0x8000u) ppc_dcbz(base, {self.xa("dz", True)}); }}')
+    def _translate_shift(self, site):
+        """slw, srw, sraw, srawi (R6.2.1)."""
+        decoded = site.decoded
+        op, destination, source = decoded.op, f'ctx.r[{decoded.ra}]', f'ctx.r[{decoded.rs}]'
+        if op == 'sraw':
+            lines = [f'{destination} = ppc_sraw(ctx, {source}, ctx.r[{decoded.rb}]);']
+        elif op == 'srawi':
+            if decoded.sh == 0:
+                lines = ['ctx.xer_ca = 0;', f'{destination} = {source};']
             else:
-                e(f'ppc_dcbz(base, {self.xa(f"{self.ra0(A)} + {R(B)}", True)});')
-            return False
+                lines = ['{', f'\tconst uint32_t value = {source};',
+                         f'\tctx.xer_ca = (uint8_t)((value >> 31) & (uint32_t)((value & '
+                         f'{self._hex((1 << decoded.sh) - 1)}) != 0u));',
+                         f'\t{destination} = (uint32_t)((int32_t)value >> {decoded.sh});', '}']
+        else:
+            direction = '<<' if op == 'slw' else '>>'
+            lines = ['{', f'\tconst uint32_t amount = ctx.r[{decoded.rb}] & 63u;',
+                     f'\t{destination} = amount < 32u ? {source} {direction} amount : 0u;', '}']
+        return lines + self._record(decoded, destination), True
 
-        # ------------------------------------------------------ SPR / MSR / CR
-        if op == 'mfspr':
-            n = i.spr
-            if n == SPR_LR:
-                e(f'{R(d)} = ctx.lr;')
-            elif n == SPR_CTR:
-                e(f'{R(d)} = ctx.ctr;')
-            elif n == SPR_XER:
-                e(f'{R(d)} = ppc_get_xer(ctx);')
-            elif GQR0 <= n < GQR0 + 8:
-                e(f'{R(d)} = ctx.gqr[{n - GQR0}];')
-            else:
-                e(f'{R(d)} = ppc_mfspr(ctx, {n});')
-            return False
-        if op == 'mtspr':
-            n = i.spr
-            if n == SPR_LR:
-                e(f'ctx.lr = {R(S)};')
-            elif n == SPR_CTR:
-                e(f'ctx.ctr = {R(S)};')
-            elif n == SPR_XER:
-                e(f'ppc_set_xer(ctx, {R(S)});')
-            elif GQR0 <= n < GQR0 + 8:
-                e(f'ctx.gqr[{n - GQR0}] = {R(S)};')
-            else:
-                e(f'ppc_mtspr(ctx, base, {n}, {R(S)});')
-            return False
-        if op == 'mftb':
-            e(f'{R(d)} = ppc_mftb(ctx, {i.tbr});')
-            return False
-        if op == 'mfmsr':
-            e(f'{R(d)} = ctx.msr;')
-            return False
-        if op == 'mtmsr':
-            e(f'ppc_mtmsr(ctx, base, {R(S)});')
-            return False
-        # The paging games (needs_mmu) use the CPU's segment registers, shared by every thread
-        # (runtime/cpu/cpu.cpp g_cpuSr), as pseudo SPRs 0x10000 + n: a thread started after
-        # the game set them must translate with them too (TimeSplitters: Future Perfect).
-        # ppc_mtspr also empties the translation cache. Other games keep ctx.sr as before.
-        if self.mmu and op in ('mfsr', 'mfsrin', 'mtsr', 'mtsrin'):
-            n = f'{i.sr}' if op in ('mfsr', 'mtsr') else f'({R(B)} >> 28)'
-            if op.startswith('mf'):
-                e(f'{R(d)} = ppc_mfspr(ctx, 0x10000 + {n});')
-            else:
-                e(f'ppc_mtspr(ctx, base, 0x10000 + {n}, {R(S)});')
-            return False
-        if op == 'mfsr':
-            e(f'{R(d)} = ctx.sr[{i.sr}];')
-            return False
-        if op == 'mtsr':
-            e(f'ctx.sr[{i.sr}] = {R(S)};')
-            return False
-        if op == 'mfsrin':
-            e(f'{R(d)} = ctx.sr[{R(B)} >> 28];')
-            return False
-        if op == 'mtsrin':
-            e(f'ctx.sr[{R(B)} >> 28] = {R(S)};')
-            return False
-        if op == 'mfcr':
-            e(f'{R(d)} = ppc_get_cr(ctx);')
-            return False
-        if op == 'mtcrf':
-            if i.crm == 0xFF:
-                e(f'ppc_set_cr(ctx, {R(S)});')
-            else:
-                e(f'ppc_mtcrf(ctx, {R(S)}, {h(i.crm)});')
-            return False
+    def _translate_rotate(self, site):
+        """rlwinm, rlwnm, rlwimi (R6.2.2)."""
+        decoded = site.decoded
+        mask = rotate_mask(decoded.mb, decoded.me)
+        destination, source = f'ctx.r[{decoded.ra}]', f'ctx.r[{decoded.rs}]'
+        if decoded.op == 'rlwnm':
+            rotated = f'ppc_rotl32({source}, ctx.r[{decoded.rb}] & 31u)'
+        else:
+            rotated = f'ppc_rotl32({source}, {decoded.sh})' if decoded.sh else source
+        if decoded.op == 'rlwimi':
+            value = f'({rotated} & {self._hex(mask)}) | ({destination} & {self._hex(~mask & WORD_MASK)})'
+        elif mask == WORD_MASK:
+            value = rotated
+        else:
+            value = f'{rotated} & {self._hex(mask)}'
+        return [f'{destination} = {value};'] + self._record(decoded, destination), True
+
+    def _translate_compare(self, site):
+        """cmp, cmpi, cmpl, cmpli (R6.3.1)."""
+        decoded = site.decoded
+        signed = decoded.op in ('cmp', 'cmpi')
+        if decoded.op in ('cmp', 'cmpl'):
+            other = f'ctx.r[{decoded.rb}]'
+        else:
+            immediate = self._immediate_texts(site)
+            other = immediate['signed_number'] if signed else immediate['unsigned']
+        macro = 'PPC_CMPS' if signed else 'PPC_CMPU'
+        return [f'{macro}({decoded.crfd}, ctx.r[{decoded.ra}], {other});'], True
+
+    def _translate_condition_register(self, site):
+        """cr* logical, mcrf, mcrxr, mfcr, mtcrf (R6.4.1)."""
+        decoded = site.decoded
+        op = decoded.op
+        if op in CONDITION_REGISTER_LOGICAL_FORMS:
+            value = CONDITION_REGISTER_LOGICAL_FORMS[op].format(first=f'ctx.cr[{decoded.crba}]',
+                                                                second=f'ctx.cr[{decoded.crbb}]')
+            return [f'ctx.cr[{decoded.crbd}] = (uint8_t)({value});'], True
         if op == 'mcrf':
-            df, sf = i.crfd, i.crfs
-            e(f'memcpy(&ctx.cr[{4 * df}], &ctx.cr[{4 * sf}], 4);')
-            return False
+            if decoded.crfd == decoded.crfs:
+                return [], True
+            return [f'memcpy(&ctx.cr[{4 * decoded.crfd}], &ctx.cr[{4 * decoded.crfs}], 4);'], True
         if op == 'mcrxr':
-            df = i.crfd
-            e(f'ctx.cr[{4 * df}] = ctx.xer_so; ctx.cr[{4 * df + 1}] = ctx.xer_ov; ctx.cr[{4 * df + 2}] = ctx.xer_ca; ctx.cr[{4 * df + 3}] = 0; ctx.xer_so = ctx.xer_ov = ctx.xer_ca = 0;')
-            return False
-        if op in ('crand', 'cror', 'crxor', 'crnand', 'crnor', 'creqv', 'crandc', 'crorc'):
-            bd, ba, bb = i.crbd, i.crba, i.crbb
-            ca, cb = f'ctx.cr[{ba}]', f'ctx.cr[{bb}]'
-            expr = {
-                'crand': f'{ca} & {cb}', 'cror': f'{ca} | {cb}', 'crxor': f'{ca} ^ {cb}',
-                'crnand': f'!({ca} & {cb})', 'crnor': f'!({ca} | {cb})',
-                'creqv': f'!({ca} ^ {cb})', 'crandc': f'{ca} & !{cb}', 'crorc': f'{ca} | !{cb}',
-            }[op]
-            if op == 'crxor' and ba == bb:
-                expr = '0'
-            if op == 'creqv' and ba == bb:
-                expr = '1'
-            e(f'ctx.cr[{bd}] = (uint8_t)({expr});')
-            return False
-        if op in ('tw', 'twi'):
-            b_ = R(B) if op == 'tw' else h(i.simm)
-            e(f'ppc_trap(ctx, base, {h(a)}, {i.to}, {R(A)}, {b_});')
-            return False
+            field = 4 * decoded.crfd
+            return [f'ctx.cr[{field}] = ctx.xer_so; ctx.cr[{field + 1}] = ctx.xer_ov; '
+                    f'ctx.cr[{field + 2}] = ctx.xer_ca; ctx.cr[{field + 3}] = 0;',
+                    'ctx.xer_so = 0; ctx.xer_ov = 0; ctx.xer_ca = 0;'], True
+        if op == 'mfcr':
+            return [f'ctx.r[{decoded.rd}] = ppc_get_cr(ctx);'], True
+        if decoded.crm == 0xFF:
+            return [f'ppc_set_cr(ctx, ctx.r[{decoded.rs}]);'], True
+        return [f'ppc_mtcrf(ctx, ctx.r[{decoded.rs}], {self._hex(decoded.crm)});'], True
 
-        # ------------------------------------------------------ floating point
-        if p in (59, 63):
-            return self.fpu(a, i)
-        if p == 4:
-            return self.paired(a, i)
+    def _translate_special_register(self, site):
+        """mfspr, mtspr, mftb, mfmsr, mtmsr (R6.5.1)."""
+        decoded = site.decoded
+        op = decoded.op
+        if op == 'mfmsr':
+            return [f'ctx.r[{decoded.rd}] = ctx.msr;'], True
+        if op == 'mtmsr':
+            return [f'ppc_mtmsr(ctx, base, ctx.r[{decoded.rs}]);'], True
+        if op == 'mftb':
+            return [f'ctx.r[{decoded.rd}] = ppc_mftb(ctx, {decoded.tbr});'], True
+        number = decoded.spr
+        quantization = number - FIRST_QUANTIZATION_REGISTER_SPR
+        held = {LINK_REGISTER_SPR: 'ctx.lr', COUNT_REGISTER_SPR: 'ctx.ctr'}.get(number)
+        if held is None and 0 <= quantization < 8:
+            held = f'ctx.gqr[{quantization}]'
+        if op == 'mfspr':
+            if held is None:
+                held = ('ppc_get_xer(ctx)' if number == FIXED_POINT_EXCEPTION_REGISTER_SPR
+                        else f'ppc_mfspr(ctx, {number})')
+            return [f'ctx.r[{decoded.rd}] = {held};'], True
+        value = f'ctx.r[{decoded.rs}]'
+        if held is not None:
+            return [f'{held} = {value};'], True
+        if number == FIXED_POINT_EXCEPTION_REGISTER_SPR:
+            return [f'ppc_set_xer(ctx, {value});'], True
+        return [f'ppc_mtspr(ctx, base, {number}, {value});'], True
 
-        e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
-        return False
+    def _translate_segment_register(self, site):
+        """mfsr, mtsr, mfsrin, mtsrin: per thread, or shared pseudo SPRs when paging (R6.5.2)."""
+        # The paging games (needs_mmu) use the CPU's segment registers, shared by every thread
+        # (runtime/cpu/cpu.cpp g_cpuSr), as pseudo SPRs 0x10000 + n: a thread started after the
+        # game set them must translate with them too (TimeSplitters: Future Perfect).
+        # ppc_mtspr also empties the translation cache. Other games keep ctx.sr as before.
+        decoded = site.decoded
+        op = decoded.op
+        number = str(decoded.sr) if op in ('mfsr', 'mtsr') else f'(ctx.r[{decoded.rb}] >> 28)'
+        if op.startswith('mf'):
+            value = f'ppc_mfspr(ctx, 0x10000u + {number})' if self.mmu else f'ctx.sr[{number}]'
+            return [f'ctx.r[{decoded.rd}] = {value};'], True
+        if self.mmu:
+            return [f'ppc_mtspr(ctx, base, 0x10000u + {number}, ctx.r[{decoded.rs}]);'], True
+        return [f'ctx.sr[{number}] = ctx.r[{decoded.rs}];'], True
 
-    def hw_ldst(self, op, d, breg, hw):
-        """A load or store of a hardware register (hw_target: block, address): the block's
-        accessor in the runtime, called directly (runtime/cpu/ppc_context.h PPC_HW, hw/mmio.cpp
-        Lowered*). Only while ea is that address: on any way in the scan couldn't see (a jump
-        into the middle of the function, tools/hot_entry.py) the access takes the generic path,
-        so the result is the same either way."""
-        blk, addr = hw
-        size = HW_SIZES[op]
-        acc = f'PPC_HW->{"read" if op[0] == "l" else "write"}{size * 8}[PPC_HW_{blk}]'
-        cond = f'ea == {h(addr)}u'
-        note = f'   // {blk} register, lowered'
-        if op[0] == 'l':
-            v = f'({cond} ? {acc}(ea) : {self.ld(size, "ea", breg)})'
-            if op == 'lha':
-                v = f'(uint32_t)(int32_t)(int16_t){v}'
-            self.emit(f'{self.r(d)} = {v};{note}')
+    # ---------------------------------------------------------------- memory (5, 6.6, 6.7)
+
+    def _effective_address_line(self, site, indexed, updates):
+        """ea = (rA|0) + d or (rA|0) + rB; update forms always use rA (R5.1.1)."""
+        decoded = site.decoded
+        base_text = f'ctx.r[{decoded.ra}] + ' if decoded.ra or updates else ''
+        if indexed:
+            return f'ea = {base_text}ctx.r[{decoded.rb}];'
+        return f'ea = {base_text}{self._immediate_texts(site)["signed"]};'
+
+    def _access_path(self, kind, base_register, updates, generic_only=False):
+        """'fast' (r1/r2/r13 integer access), 'paged' (translated) or 'generic' (R5.2, R5.3)."""
+        if (not generic_only and kind in INTEGER_VALUE_KINDS and base_register in FAST_PATH_BASE_REGISTERS
+                and not (updates and base_register == 0)):
+            return 'fast'
+        return 'paged' if self.mmu else 'generic'
+
+    @staticmethod
+    def _value_bits(kind):
+        return {'u8': 8, 'u16': 16, 's16': 16, 'u16r': 16, 'u32': 32, 'u32r': 32, 'fint': 32}.get(kind)
+
+    def _load_text(self, kind, path, address='ea'):
+        bits = self._value_bits(kind)
+        if path == 'fast':
+            return f'ld{bits}n(base, {address})'
+        if kind in ('f32', 'f64'):
+            name = {'f32': 'f32', 'f64': '64'}[kind]
+            return (f'ppc_mmu_ld{name}(ctx, base, {address})' if path == 'paged'
+                    else f'ld{name}(base, {address})')
+        if path == 'paged':
+            if bits == 8:
+                return f'ld8(base, ppc_mmu_ea(ctx, base, {address}, 0))'
+            # a paging game's: one over a page end in translated memory is split
+            # (runtime/cpu/ppc_context.h ppc_mmu_split)
+            return f'ppc_mmu_ld{bits}(ctx, base, {address})'
+        return f'ld{bits}(base, {address})'
+
+    def _store_line(self, kind, path, value, address='ea'):
+        bits = self._value_bits(kind)
+        if path == 'fast':
+            return f'st{bits}n(base, {address}, {value});'
+        if kind in ('f32', 'f64'):
+            name = {'f32': 'f32', 'f64': '64'}[kind]
+            return (f'ppc_mmu_st{name}(ctx, base, {address}, {value});' if path == 'paged'
+                    else f'st{name}(base, {address}, {value});')
+        if path == 'paged':
+            if bits == 8:
+                return f'st8(base, ppc_mmu_ea(ctx, base, {address}, 1), {value});'
+            return f'ppc_mmu_st{bits}(ctx, base, {address}, {value});'
+        return f'st{bits}(base, {address}, {value});'
+
+    @staticmethod
+    def _load_destination_line(kind, register, value):
+        if kind == 's16':
+            return f'ctx.r[{register}] = (uint32_t)(int32_t)(int16_t){value};'
+        if kind == 'u16r':
+            return f'ctx.r[{register}] = ppc_bswap16((uint16_t){value});'
+        if kind == 'u32r':
+            return f'ctx.r[{register}] = ppc_bswap32({value});'
+        if kind == 'f32':
+            return (f'{{ const double single_value = (double){value}; ctx.f[{register}].f64 = single_value; '
+                    f'ctx.f[{register}].ps1 = single_value; }}')
+        if kind == 'f64':
+            return f'ctx.f[{register}].u64 = {value};'
+        return f'ctx.r[{register}] = {value};'
+
+    @staticmethod
+    def _store_source_text(kind, register):
+        return {'u16r': f'ppc_bswap16((uint16_t)ctx.r[{register}])', 'u32r': f'ppc_bswap32(ctx.r[{register}])',
+                'f32': f'(float)ctx.f[{register}].f64', 'f64': f'ctx.f[{register}].u64',
+                'fint': f'(uint32_t)ctx.f[{register}].u64'}.get(kind, f'ctx.r[{register}]')
+
+    def _translate_memory_access(self, site):
+        """Integer and floating-point loads and stores of every form (R6.6.1-2, R6.6.5)."""
+        decoded = site.decoded
+        op = decoded.op
+        indexed = op in INDEXED_ACCESS_FORMS or op in INDEXED_ONLY_ACCESS_KINDS
+        if op in INDEXED_ONLY_ACCESS_KINDS:
+            plain, updates = op, False
+            kind, direction = INDEXED_ONLY_ACCESS_KINDS[op]
         else:
-            self.emit(f'if ({cond}) {acc}(ea, {self.r(d)}); else {self.st(size, "ea", self.r(d), breg)}{note}')
-
-    def ldst(self, op, upd, d, A, ea, idx_base=None, hw=None, fwd=None):
-        e = self.emit
-        R = self.r
-        breg = A if idx_base is None else idx_base
-        if upd and A == 0:
-            breg = -1
-
-        def loaded(v):
-            # a load whose value the stores just before it hold (find_forwards: ('ld', cond,
-            # value)): taken from them while they ran, from memory otherwise
-            if fwd and fwd[0] == 'ld':
-                return f'({fwd[1]} ? {fwd[2]} : {v})'
-            return v
-        e(f'ea = {ea};')
-        if hw:
-            self.hw_ldst(op, d, breg, hw)
-        elif op == 'lwz':
-            e(f'{R(d)} = {loaded(self.ld(4, "ea", breg))};')
-        elif op == 'lhz':
-            e(f'{R(d)} = {self.ld(2, "ea", breg)};')
-        elif op == 'lha':
-            e(f'{R(d)} = {self.ld(2, "ea", breg, signed=True)};')
-        elif op == 'lbz':
-            e(f'{R(d)} = {self.ld(1, "ea", breg)};')
-        elif op == 'stw':
-            e(self.st(4, 'ea', R(d), breg))
-        elif op == 'sth':
-            e(self.st(2, 'ea', R(d), breg))
-        elif op == 'stb':
-            e(self.st(1, 'ea', R(d), breg))
-        elif op == 'lwbrx':
-            e(f'{R(d)} = ppc_bswap32({self.ld(4, "ea", breg)});')
-        elif op == 'lhbrx':
-            e(f'{R(d)} = ppc_bswap16((uint16_t){self.ld(2, "ea", breg)});')
-        elif op == 'stwbrx':
-            e(self.st(4, 'ea', f'ppc_bswap32({R(d)})', breg))
-        elif op == 'sthbrx':
-            e(self.st(2, 'ea', f'ppc_bswap16((uint16_t){R(d)})', breg))
-        elif op == 'lfs':
-            e(f'{{ double v_ = (double){self.mem("ldf32", "ea", False)}; ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}')
-        elif op == 'lfd':
-            e(f'ctx.f[{d}].u64 = {loaded(self.mem("ld64", "ea", False))};')
-        elif op == 'stfs':
-            e(f'{self.mem("stf32", "ea", True, "(float)ctx.f[" + str(d) + "].f64")};')
-        elif op == 'stfd':
-            e(f'{self.mem("st64", "ea", True, "ctx.f[" + str(d) + "].u64")};')
-        elif op == 'stfiwx':
-            e(f'{self.mem("st32", "ea", True, "(uint32_t)ctx.f[" + str(d) + "].u64")};')
+            plain, updates = INDEXED_ACCESS_FORMS.get(op) or (D_FORM_UPDATE_FORMS.get(op, op), op in D_FORM_UPDATE_FORMS)
+            kind, direction = D_FORM_ACCESS_KINDS[plain]
+        register = decoded.rd
+        if updates or not indexed:
+            base_register = decoded.ra if decoded.ra or updates else None
         else:
-            raise ValueError(op)
-        if fwd and fwd[0] == 'st':
-            # a store a later load takes its value from (find_forwards): the value stored, and
-            # that it ran (the store itself is above: memory stays the same)
-            e(f'fw{fwd[1]}_ = {fwd[2]}; fwk{fwd[1]}_ = true;   // (stack slot forwarding)')
-        if upd:
-            e(f'{R(A)} = ea;')
-        return False
+            base_register = decoded.ra or decoded.rb
+        path = self._access_path(kind, base_register, updates, generic_only=op in ('eciwx', 'ecowx'))
+        lines = [self._effective_address_line(site, indexed, updates)]
+        lowered = None
+        if not indexed and site.own_instruction and plain in LOWERED_ACCESS_FORMS:
+            lowered = self.hw_target(site.address, plain, decoded.ra, decoded.simm)
+        role = self.find_forwards().get(site.address) if site.own_instruction else None
+        if direction == 'load':
+            generic = self._load_destination_line(kind, register, self._load_text(kind, path))
+            if lowered is not None:
+                block, expected = lowered
+                hardware = f'PPC_HW->read{self._value_bits(kind)}[PPC_HW_{block}](ea)'
+                lines += [f'if (ea == {self._hex(expected)}) {self._load_destination_line(kind, register, hardware)}',
+                          f'else {generic}']
+            elif role is not None and role[0] == 'ld':
+                lines += self._forwarded_load_lines(role, kind, register, generic)
+            else:
+                lines.append(generic)
+        else:
+            value = self._store_source_text(kind, register)
+            generic = self._store_line(kind, path, value)
+            if lowered is not None:
+                block, expected = lowered
+                bits = self._value_bits(kind)
+                passed = f'{value} & 0xFFFFu' if bits == 16 else value
+                lines += [f'if (ea == {self._hex(expected)}) PPC_HW->write{bits}[PPC_HW_{block}](ea, {passed});',
+                          f'else {generic}']
+            else:
+                lines.append(generic)
+                if role is not None and role[0] == 'st':
+                    lines.append(f'slot_value_{role[1]} = {value}; slot_ready_{role[1]} = true;')
+        if updates:
+            lines.append(f'ctx.r[{decoded.ra}] = ea;')
+        return lines, True
 
-    def fpu(self, a, i):
-        e = self.emit
-        op = i.op
-        d, A, B, C = i.frd, i.fra, i.frb, i.frc
-        F = self.fr
-        single = (i.w >> 26) == 59
-        # (the operation, its operands in the PowerPC's NaN order, and whether the result is
-        # negated after: fnmadd / fnmsub)
-        arith = {
-            'fadd': (f'{F(A)} + {F(B)}', (A, B), False), 'fsub': (f'{F(A)} - {F(B)}', (A, B), False),
-            'fmul': (f'{F(A)} * {F(C)}', (A, C), False), 'fdiv': (f'{F(A)} / {F(B)}', (A, B), False),
-            'fmadd': (f'{F(A)} * {F(C)} + {F(B)}', (A, B, C), False),
-            'fmsub': (f'{F(A)} * {F(C)} - {F(B)}', (A, B, C), False),
-            'fnmadd': (f'{F(A)} * {F(C)} + {F(B)}', (A, B, C), True),
-            'fnmsub': (f'{F(A)} * {F(C)} - {F(B)}', (A, B, C), True),
-            'fsqrt': (f'sqrt({F(B)})', (B,), False),
-        }
-        base_op = op[:-1] if single else op
+    def _forwarded_load_lines(self, role, kind, register, generic):
+        """A load that takes the values its stores kept, when they all ran (R5.5.4)."""
+        _, shape, parts = role
+        ready = ' && '.join(f'slot_ready_{slot}' for slot, _ in parts)
+        # a paging game: the stack stores and loads that don't go through the page table
+        # (st32n/ld32n) see the same bytes as those that do only where its translation is the
+        # address itself (ppc_mmu_ea: MEM1/MEM2's cached 0x8/0x9)
+        if self.mmu:
+            ready += ' && (ea >> 28 == 8u || ea >> 28 == 9u)'
+        if shape == 'pair':
+            (high, _), (low, _) = parts
+            value = f'(slot_value_{high} << 32) | (uint32_t)slot_value_{low}'
+        else:
+            slot, part = parts[0]
+            value = f'(uint32_t)(slot_value_{slot} >> 32)' if part == 'high' else f'(uint32_t)slot_value_{slot}'
+        return [f'if ({ready}) {self._load_destination_line(kind, register, value)}', f'else {generic}']
+
+    def _translate_multiple_word(self, site):
+        """lmw, stmw: one word per register from rD/rS to r31 (R5.1.2, R6.6.3)."""
+        decoded = site.decoded
+        path = self._access_path('u32', decoded.ra if decoded.ra else None, False)
+        lines = [self._effective_address_line(site, False, False)]
+        for step, register in enumerate(range(decoded.rd, 32)):
+            address = 'ea' if step == 0 else f'ea + {4 * step}u'
+            if decoded.op == 'lmw':
+                lines.append(f'ctx.r[{register}] = {self._load_text("u32", path, address)};')
+            else:
+                lines.append(self._store_line('u32', path, f'ctx.r[{register}]', address))
+        return lines, True
+
+    def _translate_string(self, site):
+        """lswi, lswx, stswi, stswx through the runtime (R6.6.3)."""
+        decoded = site.decoded
+        op = decoded.op
+        base_text = f'ctx.r[{decoded.ra}]' if decoded.ra else '0u'
+        lines = [f'ea = {base_text} + ctx.r[{decoded.rb}];' if op.endswith('x') else f'ea = {base_text};']
+        if self.mmu:
+            lines.append(f'ea = ppc_mmu_ea(ctx, base, ea, {1 if op.startswith("st") else 0});')
+        count = f', {decoded.nb}' if op.endswith('i') else ''
+        lines.append(f'ppc_{op}(ctx, base, ea, {decoded.rd}{count});')
+        return lines, True
+
+    def _translate_reservation(self, site):
+        """lwarx, stwcx. (R6.6.4)."""
+        decoded = site.decoded
+        path = 'paged' if self.mmu else 'generic'
+        lines = [self._effective_address_line(site, True, False)]
+        if decoded.op == 'lwarx':
+            return lines + ['ctx.reserve = 1; ctx.reserve_addr = ea;',
+                            f'ctx.r[{decoded.rd}] = {self._load_text("u32", path)};'], True
+        store = self._store_line('u32', path, f'ctx.r[{decoded.rs}]')
+        return lines + [f'if (ctx.reserve && ctx.reserve_addr == ea) {{ {store} ctx.reserve = 0; ctx.cr[2] = 1; }}',
+                        'else ctx.cr[2] = 0;', 'ctx.cr[0] = 0; ctx.cr[1] = 0; ctx.cr[3] = ctx.xer_so;'], True
+
+    def _translate_paired_access(self, site):
+        """psq_l, psq_st and their update and indexed forms (R6.6.6)."""
+        decoded = site.decoded
+        op = decoded.op
+        indexed, updates = op.endswith('x'), op in ('psq_lu', 'psq_stu', 'psq_lux', 'psq_stux')
+        base_text = f'ctx.r[{decoded.ra}] + ' if decoded.ra or updates else ''
+        if indexed:
+            lines = [f'ea = {base_text}ctx.r[{decoded.rb}];']
+            w_bit, quantization = decoded.psx_w, decoded.psx_i
+        else:
+            lines = [f'ea = {base_text}{self._hex(decoded.ps_d)};']
+            w_bit, quantization = decoded.ps_w, decoded.ps_i
+        # (ppc_mmu_psq_* translate the address themselves)
+        helper = ('ppc_mmu_psq_' if self.mmu else 'ppc_psq_') + ('load' if op.startswith('psq_l') else 'store')
+        lines.append(f'{helper}(ctx, base, ea, {w_bit}, {quantization}, {decoded.rd});')
+        if updates:
+            lines.append(f'ctx.r[{decoded.ra}] = ea;')
+        return lines, True
+
+    def _translate_cache(self, site):
+        """icbi, dcbf, dcbi, dcbz, dcbz_l, tlbie, tlbia and the no-operations (R6.7)."""
+        decoded = site.decoded
+        op = decoded.op
+        if op in NO_OPERATION_FORMS:
+            return [], True
+        if op in ('tlbie', 'tlbia'):
+            return (['ppc_tlbie(ctx);'] if self.mmu else []), True
+        # dcbf makes changed code live, as Dolphin's dcbf drops its JIT blocks there (runtime
+        # ppc_context.h ppc_dcbf: Monster House / Scooby-Doo load code and only dcbf it). Not
+        # for the paging games (needs_mmu): their virtual addresses would have to be
+        # translated, which can page-fault; none of them is known to need it
+        if op == 'dcbf' and self.mmu:
+            return [], True
+        lines = [self._effective_address_line(site, True, False)]
+        if op in ('dcbz', 'dcbz_l'):
+            target = 'ppc_mmu_ea(ctx, base, ea, 1)' if self.mmu else 'ea'
+            clear = f'ppc_dcbz(base, {target});'
+            # (low_dcbz_hack: not into 0x80000000-0x80007FFF, as Dolphin's interpreter)
+            lines.append(f'if (ea - 0x80000000u >= 0x8000u) {clear}' if self.low_dcbz else clear)
+        else:
+            # (icbi: changed code made live, the runtime looks for a patch, cpu.cpp ppc_icbi)
+            lines.append(f'ppc_{op}(base, ea);')
+        return lines, True
+
+    # ---------------------------------------------------------------- floating point (6.9)
+
+    def _floating_result_lines(self, site, operands, expression, nan_operands, single, negate,
+                               zero_divide_test, both_slots, classification):
+        """One scalar floating result: NaN rule, negation, single rounding, the division by
+        zero check, the write, FPRF and CR1 (R6.9.1-R6.9.6, R6.9.10)."""
+        decoded = site.decoded
+        destination = decoded.rd
+        lines = ['{'] + [f'\tconst double {name} = ctx.f[{register}].f64;' for name, register in operands]
+        result = [f'double value = {expression};']
+        nan_rule_applies = bool(nan_operands) and (self.accurate_nans or decoded.op in EVERY_MODE_NAN_RULE_FORMS)
+        if nan_rule_applies:
+            padded = list(nan_operands) + [nan_operands[-1]] * (3 - len(nan_operands))
+            result.append(f'if (value != value) value = ppc_nan_result(value, {", ".join(padded)});')
+        elif decoded.op in PLAIN_VARIANT_NAN_FORMS:
+            result.append(_plain_variant_nan_line('value', nan_operands))
+        if negate:
+            # only the fused forms negate; a NaN result keeps its sign in every mode (Addendum 4 D1)
+            result.append('if (value == value) value = -value;')
+        if single:
+            result.append('value = (double)(float)value;')
+        result.append(f'ctx.f[{destination}].f64 = value;')
+        if both_slots:
+            result.append(f'ctx.f[{destination}].ps1 = value;')
         # FPRF after the result, for games that read it (needs_fprf): single results are
         # classified as floats (a tiny single is subnormal), like Dolphin's UpdateFPRFSingle
-        fprf_s = f'PPC_FPRF_S(ctx.f[{d}].f64);' if self.fprf else ''
-        fprf_d = f'PPC_FPRF_D(ctx.f[{d}].f64);' if self.fprf else ''
+        if self.fprf and classification:
+            result.append(f'PPC_FPRF_{classification}(value);')
         # a division by zero (needs_div_by_zero): FPSCR ZX, and with ZE the result isn't
         # written, as Dolphin's fdivx / fresx / frsqrtex (b zero, a a number other than zero:
         # 0/0 and NaN/0 are invalid operations, not divisions by zero)
-        if base_op in arith or op in ('fres', 'frsqrte'):
-            guard = None
-            if self.div_zero and base_op == 'fdiv':
-                guard = f'{F(B)} != 0.0 || {F(A)} != {F(A)} || {F(A)} == 0.0 || ppc_zero_divide(ctx, base, {self.pc(a)})'
-            elif self.div_zero and op in ('fres', 'frsqrte'):
-                guard = f'{F(B)} != 0.0 || ppc_zero_divide(ctx, base, {self.pc(a)})'
-            if guard:
-                e(f'if ({guard}) {{')
-            if base_op in arith:
-                core, ops, neg = arith[base_op]
-                if self.accurate_nans:
-                    # the PowerPC's NaN result (needs_accurate_nans); a NaN isn't negated after
-                    ops = [F(o) for o in ops] + [F(ops[-1])] * (3 - len(ops))
-                    core = f'ppc_nan_result({core}, {", ".join(ops)})'
-                    ex = f'[](double v) {{ return v == v ? -v : v; }}({core})' if neg else core
-                else:
-                    ex = f'-({core})' if neg else core
-                if single:
-                    e(f'{{ double v_ = (double)(float)({ex}); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
-                else:
-                    e(f'{F(d)} = {ex};{fprf_d}')
-            elif op == 'fres':
-                e(f'{{ double v_ = ppc_fres({F(B)}); ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
-            else:   # frsqrte
-                e(f'{F(d)} = ppc_frsqrte({F(B)});{fprf_d}')
-            if guard:
-                e('}')
-        elif op == 'fsel':
-            e(f'{F(d)} = ({F(A)} >= 0.0) ? {F(C)} : {F(B)};')
-        elif op in ('fcmpu', 'fcmpo'):
-            e(f'PPC_FCMP({i.crfd}, {F(A)}, {F(B)});')
-            return False
-        elif op == 'frsp':
-            e(f'{{ double v_ = (double)(float){F(B)}; ctx.f[{d}].f64 = v_; ctx.f[{d}].ps1 = v_; }}{fprf_s}')
-        elif op == 'fctiw':
-            e(f'ctx.f[{d}].u64 = ppc_fctiw(ctx, {F(B)});')
-        elif op == 'fctiwz':
-            e(f'ctx.f[{d}].u64 = ppc_fctiwz({F(B)});')
-        elif op == 'fmr':
-            e(f'ctx.f[{d}].u64 = ctx.f[{B}].u64;')
-        elif op == 'fneg':
-            e(f'ctx.f[{d}].u64 = ctx.f[{B}].u64 ^ 0x8000000000000000ull;')
-        elif op == 'fabs':
-            e(f'ctx.f[{d}].u64 = ctx.f[{B}].u64 & 0x7FFFFFFFFFFFFFFFull;')
-        elif op == 'fnabs':
-            e(f'ctx.f[{d}].u64 = ctx.f[{B}].u64 | 0x8000000000000000ull;')
-        elif op == 'mffs':
-            e(f'ctx.f[{d}].u64 = 0xFFF8000000000000ull | ctx.fpscr;')
-        elif op == 'mtfsf':
-            e(f'ppc_mtfsf(ctx, {h(i.fm)}, (uint32_t)ctx.f[{B}].u64);')
-        elif op == 'mtfsb0':
-            e(f'ctx.fpscr &= ~(0x80000000u >> {d});')
-        elif op == 'mtfsb1':
-            e(f'ctx.fpscr |= (0x80000000u >> {d});')
-        elif op == 'mtfsfi':
-            imm = (i.w >> 12) & 15
-            sh = 28 - 4 * i.crfd
-            e(f'ctx.fpscr = (ctx.fpscr & ~(0xFu << {sh})) | ({imm}u << {sh});')
-        elif op == 'mcrfs':
-            sf = i.crfs
-            df = i.crfd
-            sh = 28 - 4 * sf
-            e(f'{{ uint32_t v_ = (ctx.fpscr >> {sh}) & 0xF; ctx.cr[{4 * df}] = (v_ >> 3) & 1; ctx.cr[{4 * df + 1}] = (v_ >> 2) & 1; ctx.cr[{4 * df + 2}] = (v_ >> 1) & 1; ctx.cr[{4 * df + 3}] = v_ & 1; }}')
-            return False
+        if self.div_zero and zero_divide_test:
+            result = ([f'if (!({zero_divide_test}) || ppc_zero_divide(ctx, base, '
+                       f'{self._game_address(site.address)})) {{'] + _indented(result) + ['}'])
+        lines += _indented(result)
+        if decoded.rc:
+            lines.append('\tPPC_CR1();')
+        return lines + ['}'], True
+
+    def _translate_scalar_floating(self, site):
+        """The arithmetic of R6.9.2 and the fused forms of R6.9.3."""
+        decoded = site.decoded
+        expression, used, nan_order, single, negate = SCALAR_FLOATING_FORMS[decoded.op]
+        registers = {'first': decoded.fra, 'second': decoded.frb, 'third': decoded.frc}
+        operands = [(name, registers[name]) for name in ('first', 'second', 'third') if name in used]
+        zero_divide_test = None
+        if decoded.op in ('fdiv', 'fdivs'):
+            zero_divide_test = 'second == 0.0 && first == first && first != 0.0'
+        elif decoded.op in ('fres', 'frsqrte'):
+            zero_divide_test = 'second == 0.0'
+        classification = 'D' if decoded.op == 'frsqrte' or not single else 'S'
+        both_slots = single and decoded.op != 'frsqrte'
+        # ppc_fres already gives a single value; rounding it again would lose NaN payload bits (Addendum 4 D3)
+        rounds_to_single = single and decoded.op != 'fres'
+        return self._floating_result_lines(site, operands, expression, nan_order, rounds_to_single, negate,
+                                           zero_divide_test, both_slots, classification)
+
+    def _translate_floating_move(self, site):
+        """fmr, fneg, fabs, fnabs on ps0's bits; fsel (R6.9.1)."""
+        decoded = site.decoded
+        destination = f'ctx.f[{decoded.rd}]'
+        if decoded.op == 'fsel':
+            line = (f'{destination}.f64 = ctx.f[{decoded.fra}].f64 >= 0.0 ? ctx.f[{decoded.frc}].f64 '
+                    f': ctx.f[{decoded.frb}].f64;')
         else:
-            e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
-            return False
-        if i.rc:
-            e('PPC_CR1();')
-        return False
+            change = {'fmr': '', 'fneg': ' ^ 0x8000000000000000ull', 'fabs': ' & 0x7FFFFFFFFFFFFFFFull',
+                      'fnabs': ' | 0x8000000000000000ull'}[decoded.op]
+            line = f'{destination}.u64 = ctx.f[{decoded.frb}].u64{change};'
+        return [line] + (['PPC_CR1();'] if decoded.rc else []), True
 
-    def paired(self, a, i):
-        e = self.emit
-        op = i.op
-        d, A, B, C = i.frd, i.fra, i.frb, i.frc
-        a0, a1 = f'ctx.f[{A}].f64', f'ctx.f[{A}].ps1'
-        b0, b1 = f'ctx.f[{B}].f64', f'ctx.f[{B}].ps1'
-        c0, c1 = f'ctx.f[{C}].f64', f'ctx.f[{C}].ps1'
+    def _translate_floating_conversion(self, site):
+        """fctiw, fctiwz (R6.9.7)."""
+        decoded = site.decoded
+        helper = 'ppc_fctiw(ctx, ' if decoded.op == 'fctiw' else 'ppc_fctiwz('
+        lines = [f'ctx.f[{decoded.rd}].u64 = {helper}ctx.f[{decoded.frb}].f64);']
+        return lines + (['PPC_CR1();'] if decoded.rc else []), True
 
-        # the arithmetic ones set FPRF from the first result, as Dolphin does (needs_fprf)
-        fprf = (f'PPC_FPRF_S(ctx.f[{d}].f64);' if self.fprf and op in (
-            'ps_add', 'ps_sub', 'ps_mul', 'ps_div', 'ps_madd', 'ps_msub', 'ps_nmadd', 'ps_nmsub',
-            'ps_muls0', 'ps_muls1', 'ps_madds0', 'ps_madds1', 'ps_sum0', 'ps_sum1', 'ps_res',
-            'ps_rsqrte') else '')
+    def _translate_floating_compare(self, site):
+        """fcmpu, fcmpo and the paired-single compares (R6.9.8, R6.10.2)."""
+        decoded = site.decoded
+        slot = 'ps1' if decoded.op.endswith('1') else 'f64'
+        return [f'PPC_FCMP({decoded.crfd}, ctx.f[{decoded.fra}].{slot}, ctx.f[{decoded.frb}].{slot});'], True
 
-        def setps(x0, x1, rnd=True):
-            if rnd:
-                e(f'{{ double p0_ = (double)(float)({x0}); double p1_ = (double)(float)({x1}); ctx.f[{d}].f64 = p0_; ctx.f[{d}].ps1 = p1_; }}{fprf}')
+    def _translate_fpscr_move(self, site):
+        """mffs, mtfsf, mtfsfi, mtfsb0, mtfsb1, mcrfs (R6.9.9)."""
+        decoded = site.decoded
+        op = decoded.op
+        if op == 'mcrfs':
+            shift = 28 - 4 * decoded.crfs
+            field = 4 * decoded.crfd
+            lines = ['{', f'\tconst uint32_t copied = (ctx.fpscr >> {shift}) & 15u;']
+            lines += [f'\tctx.cr[{field + bit}] = (uint8_t)((copied >> {3 - bit}) & 1u);' for bit in range(4)]
+            lines += [f'\tctx.fpscr = FloatRules::ExceptionSummary(ctx.fpscr & ~((15u << {shift}) & '
+                      f'{self._hex(EXCEPTION_BITS_OF_FPSCR)}));', '}']
+            return lines, True
+        if op == 'mffs':
+            lines = [f'ctx.f[{decoded.rd}].u64 = 0xFFF8000000000000ull | ctx.fpscr;']
+        elif op == 'mtfsf':
+            lines = [f'ppc_mtfsf(ctx, {self._hex(decoded.fm)}, (uint32_t)ctx.f[{decoded.frb}].u64);',
+                     'ctx.fpscr = FloatRules::ExceptionSummary(ctx.fpscr & ~0x800u);']
+        elif op == 'mtfsfi':
+            shift = 28 - 4 * decoded.crfd
+            value = (site.word >> 12) & 15
+            lines = [f'ctx.fpscr = FloatRules::ExceptionSummary(((ctx.fpscr & ~(15u << {shift})) | '
+                     f'({value}u << {shift})) & ~0x800u);']
+        else:
+            bit = f'(0x80000000u >> {decoded.crbd})'
+            if op == 'mtfsb0':
+                lines = [f'ctx.fpscr = FloatRules::ExceptionSummary(ctx.fpscr & ~({bit} | 0x800u));']
+            elif (0x80000000 >> decoded.crbd) & EXCEPTION_BITS_OF_FPSCR:
+                lines = [f'ctx.fpscr = FloatRules::SetException(ctx.fpscr, {bit}) & ~0x800u;']
             else:
-                e(f'{{ double p0_ = {x0}; double p1_ = {x1}; ctx.f[{d}].f64 = p0_; ctx.f[{d}].ps1 = p1_; }}{fprf}')
+                lines = [f'ctx.fpscr = FloatRules::ExceptionSummary((ctx.fpscr | {bit}) & ~0x800u);']
+        return lines + (['PPC_CR1();'] if decoded.rc else []), True
 
-        def nan(x, *ops, neg=False):
-            """One slot's result: x as it is, or with the PowerPC's NaN result for the games
-            that need it (needs_accurate_nans; operands in its order: frA, frB, frC), negated
-            after when neg (a NaN isn't), as the scalar ones in fpu()"""
-            if not self.accurate_nans:
-                return f'-({x})' if neg else x
-            ops = list(ops) + [ops[-1]] * (3 - len(ops))
-            core = f'ppc_nan_result({x}, {", ".join(ops)})'
-            return f'[](double v) {{ return v == v ? -v : v; }}({core})' if neg else core
+    # ---------------------------------------------------------------- paired singles (6.10)
 
+    def _translate_paired_single(self, site):
+        """Paired-single arithmetic, selects, moves and merges, per slot (R6.10.1, R6.10.3)."""
+        decoded = site.decoded
+        slot0, slot1, nan_orders, rounded, negate, arithmetic = PAIRED_SINGLE_FORMS[decoded.op]
+        registers = {'first': decoded.fra, 'second': decoded.frb, 'third': decoded.frc}
+        text = slot0 + ' ' + slot1 + ' ' + ' '.join(' '.join(order) for order in nan_orders if order)
+        lines = ['{']
+        for name, register in registers.items():
+            for slot, field in (('0', 'f64'), ('1', 'ps1')):
+                if name + slot in text:
+                    lines.append(f'\tconst double {name}{slot} = ctx.f[{register}].{field};')
+        lines += [f'\tdouble slot0 = {slot0};', f'\tdouble slot1 = {slot1};']
+        nan_rule_applies = self.accurate_nans or decoded.op in EVERY_MODE_NAN_RULE_FORMS
+        for slot, order in (('slot0', nan_orders[0]), ('slot1', nan_orders[1])):
+            if nan_rule_applies and order:
+                padded = list(order) + [order[-1]] * (3 - len(order))
+                lines.append(f'\tif ({slot} != {slot}) {slot} = ppc_nan_result({slot}, {", ".join(padded)});')
+            elif order and decoded.op in PLAIN_VARIANT_NAN_FORMS:
+                lines.append('\t' + _plain_variant_nan_line(slot, order))
+            if negate:
+                lines.append(f'\tif ({slot} == {slot}) {slot} = -{slot};')
+            if rounded:
+                lines.append(f'\t{slot} = (double)(float){slot};')
         # a division by zero in either slot (needs_div_by_zero): FPSCR ZX, as Dolphin's ps_div,
         # ps_res and ps_rsqrte (which write their results whatever ZE says)
-        if self.div_zero and op == 'ps_div':
-            e(f'if (({b0} == 0.0 && {a0} == {a0} && {a0} != 0.0) || ({b1} == 0.0 && {a1} == {a1} && {a1} != 0.0)) '
-              f'(void)ppc_zero_divide(ctx, base, {self.pc(a)});')
-        elif self.div_zero and op in ('ps_res', 'ps_rsqrte'):
-            e(f'if ({b0} == 0.0 || {b1} == 0.0) (void)ppc_zero_divide(ctx, base, {self.pc(a)});')
+        if self.div_zero:
+            test = None
+            if decoded.op == 'ps_div':
+                test = ('(second0 == 0.0 && first0 == first0 && first0 != 0.0) || '
+                        '(second1 == 0.0 && first1 == first1 && first1 != 0.0)')
+            elif decoded.op in ('ps_res', 'ps_rsqrte'):
+                test = 'second0 == 0.0 || second1 == 0.0'
+            if test:
+                lines.append(f'\tif ({test}) ppc_zero_divide(ctx, base, {self._game_address(site.address)});')
+        lines += [f'\tctx.f[{decoded.rd}].f64 = slot0;', f'\tctx.f[{decoded.rd}].ps1 = slot1;']
+        # the arithmetic ones set FPRF from the first result, as Dolphin does (needs_fprf)
+        if self.fprf and arithmetic:
+            lines.append('\tPPC_FPRF_S(slot0);')
+        if decoded.rc:
+            lines.append('\tPPC_CR1();')
+        return lines + ['}'], True
 
-        if op == 'ps_add':
-            setps(nan(f'{a0} + {b0}', a0, b0), nan(f'{a1} + {b1}', a1, b1))
-        elif op == 'ps_sub':
-            setps(nan(f'{a0} - {b0}', a0, b0), nan(f'{a1} - {b1}', a1, b1))
-        elif op == 'ps_mul':
-            setps(nan(f'{a0} * {c0}', a0, c0), nan(f'{a1} * {c1}', a1, c1))
-        elif op == 'ps_div':
-            setps(nan(f'{a0} / {b0}', a0, b0), nan(f'{a1} / {b1}', a1, b1))
-        elif op == 'ps_madd':
-            setps(nan(f'{a0} * {c0} + {b0}', a0, b0, c0), nan(f'{a1} * {c1} + {b1}', a1, b1, c1))
-        elif op == 'ps_msub':
-            setps(nan(f'{a0} * {c0} - {b0}', a0, b0, c0), nan(f'{a1} * {c1} - {b1}', a1, b1, c1))
-        elif op == 'ps_nmadd':
-            setps(nan(f'{a0} * {c0} + {b0}', a0, b0, c0, neg=True), nan(f'{a1} * {c1} + {b1}', a1, b1, c1, neg=True))
-        elif op == 'ps_nmsub':
-            setps(nan(f'{a0} * {c0} - {b0}', a0, b0, c0, neg=True), nan(f'{a1} * {c1} - {b1}', a1, b1, c1, neg=True))
-        elif op == 'ps_muls0':
-            setps(nan(f'{a0} * {c0}', a0, c0), nan(f'{a1} * {c0}', a1, c0))
-        elif op == 'ps_muls1':
-            setps(nan(f'{a0} * {c1}', a0, c1), nan(f'{a1} * {c1}', a1, c1))
-        elif op == 'ps_madds0':
-            setps(nan(f'{a0} * {c0} + {b0}', a0, b0, c0), nan(f'{a1} * {c0} + {b1}', a1, b1, c0))
-        elif op == 'ps_madds1':
-            setps(nan(f'{a0} * {c1} + {b0}', a0, b0, c1), nan(f'{a1} * {c1} + {b1}', a1, b1, c1))
-        elif op == 'ps_sum0':
-            setps(nan(f'{a0} + {b1}', a0, b1), c1)
-        elif op == 'ps_sum1':
-            setps(c0, nan(f'{a0} + {b1}', a0, b1))
-        elif op == 'ps_sel':
-            setps(f'({a0} >= 0.0) ? {c0} : {b0}', f'({a1} >= 0.0) ? {c1} : {b1}', rnd=False)
-        elif op == 'ps_res':
-            setps(f'ppc_fres({b0})', f'ppc_fres({b1})', rnd=False)
-        elif op == 'ps_rsqrte':
-            setps(f'(double)(float)ppc_frsqrte({b0})', f'(double)(float)ppc_frsqrte({b1})', rnd=False)
-        elif op == 'ps_mr':
-            setps(b0, b1, rnd=False)
-        elif op == 'ps_neg':
-            setps(f'-{b0}', f'-{b1}', rnd=False)
-        elif op == 'ps_abs':
-            setps(f'fabs({b0})', f'fabs({b1})', rnd=False)
-        elif op == 'ps_nabs':
-            setps(f'-fabs({b0})', f'-fabs({b1})', rnd=False)
-        elif op == 'ps_merge00':
-            setps(a0, b0, rnd=False)
-        elif op == 'ps_merge01':
-            setps(a0, b1, rnd=False)
-        elif op == 'ps_merge10':
-            setps(a1, b0, rnd=False)
-        elif op == 'ps_merge11':
-            setps(a1, b1, rnd=False)
-        elif op in ('ps_cmpu0', 'ps_cmpo0'):
-            e(f'PPC_FCMP({i.crfd}, {a0}, {b0});')
-            return False
-        elif op in ('ps_cmpu1', 'ps_cmpo1'):
-            e(f'PPC_FCMP({i.crfd}, {a1}, {b1});')
-            return False
-        elif op == 'dcbz_l':
-            e(f'ppc_dcbz(base, {self.ra0(A)} + ctx.r[{B}]);')
-            return False
-        else:
-            e(f'if (ppc_illegal(ctx, base, {self.pc(a)}, {i.w}u, entry_lr_)) return;')
-            return False
-        if i.rc:
-            e('PPC_CR1();')
-        return False
+
+# ---------------------------------------------------------------- translation tables
+
+# integer loads (an LR walk stops at one through r1, R7.3.3)
+INTEGER_LOAD_FORMS = frozenset(('lbz', 'lbzu', 'lbzx', 'lbzux', 'lhz', 'lhzu', 'lhzx', 'lhzux', 'lha', 'lhau',
+                                'lhax', 'lhaux', 'lwz', 'lwzu', 'lwzx', 'lwzux', 'lhbrx', 'lwbrx', 'lwarx',
+                                'lmw', 'lswi', 'lswx', 'eciwx'))
+# the D-form loads and stores: (value kind, direction); their update forms by name
+D_FORM_ACCESS_KINDS = {
+    'lbz': ('u8', 'load'), 'lhz': ('u16', 'load'), 'lha': ('s16', 'load'), 'lwz': ('u32', 'load'),
+    'stb': ('u8', 'store'), 'sth': ('u16', 'store'), 'stw': ('u32', 'store'),
+    'lfs': ('f32', 'load'), 'lfd': ('f64', 'load'), 'stfs': ('f32', 'store'), 'stfd': ('f64', 'store'),
+}
+D_FORM_UPDATE_FORMS = {name + 'u': name for name in D_FORM_ACCESS_KINDS}
+# accesses that only have an indexed form
+INDEXED_ONLY_ACCESS_KINDS = {
+    'lhbrx': ('u16r', 'load'), 'lwbrx': ('u32r', 'load'), 'sthbrx': ('u16r', 'store'),
+    'stwbrx': ('u32r', 'store'), 'stfiwx': ('fint', 'store'), 'eciwx': ('u32', 'load'), 'ecowx': ('u32', 'store'),
+}
+INTEGER_VALUE_KINDS = frozenset(('u8', 'u16', 's16', 'u32', 'u16r', 'u32r'))
+# the accesses lowered to a hardware block when their address is known (R5.4.2)
+LOWERED_ACCESS_FORMS = frozenset(('lwz', 'lhz', 'lha', 'stw', 'sth'))
+# instructions a linker-filled immediate may sit in (R4.15.2)
+LINKER_FILLED_IMMEDIATE_FORMS = frozenset(
+    ('addi', 'addis', 'ori', 'xori', 'andi.', 'oris', 'xoris', 'andis.', 'addic', 'addic.', 'subfic', 'mulli',
+     'cmpi', 'cmpli', 'lmw', 'stmw') + tuple(D_FORM_ACCESS_KINDS) + tuple(D_FORM_UPDATE_FORMS))
+# XO arithmetic: (first operand, second operand, carry in, writes CA) (R6.1.2)
+CARRYING_ARITHMETIC_FORMS = {
+    'add': ('rA', 'rB', 'none', False), 'addc': ('rA', 'rB', 'none', True), 'adde': ('rA', 'rB', 'carry', True),
+    'addme': ('rA', 'all ones', 'carry', True), 'addze': ('rA', 'zero', 'carry', True),
+    'subf': ('not rA', 'rB', 'one', False), 'subfc': ('not rA', 'rB', 'one', True),
+    'subfe': ('not rA', 'rB', 'carry', True), 'subfme': ('not rA', 'all ones', 'carry', True),
+    'subfze': ('not rA', 'zero', 'carry', True), 'neg': ('not rA', 'zero', 'one', False),
+}
+LOGICAL_REGISTER_FORMS = {
+    'and': '{source} & {other}', 'andc': '{source} & ~{other}', 'or': '{source} | {other}',
+    'orc': '{source} | ~{other}', 'xor': '{source} ^ {other}', 'nand': '~({source} & {other})',
+    'nor': '~({source} | {other})', 'eqv': '~({source} ^ {other})',
+    'extsb': '(uint32_t)(int32_t)(int8_t){source}', 'extsh': '(uint32_t)(int32_t)(int16_t){source}',
+    'cntlzw': 'ppc_cntlzw({source})',
+}
+CONDITION_REGISTER_LOGICAL_FORMS = {
+    'crand': '{first} & {second}', 'cror': '{first} | {second}', 'crxor': '{first} ^ {second}',
+    'crnand': '({first} & {second}) ^ 1', 'crnor': '({first} | {second}) ^ 1',
+    'creqv': '({first} ^ {second}) ^ 1', 'crandc': '{first} & ({second} ^ 1)', 'crorc': '{first} | ({second} ^ 1)',
+}
+NO_OPERATION_FORMS = frozenset(('dcbst', 'dcbt', 'dcbtst', 'sync', 'isync', 'eieio', 'tlbsync'))
+# forms whose NaN result follows R6.9.6 whatever the game's accurate_nans setting (Addendum 4 D1, D2)
+EVERY_MODE_NAN_RULE_FORMS = frozenset(
+    [prefix + fused + suffix for prefix in ('f', 'fn') for fused in ('madd', 'msub') for suffix in ('', 's')]
+    + [prefix + fused for prefix in ('ps_', 'ps_n') for fused in ('madd', 'msub')]
+    + ['ps_madds0', 'ps_madds1', 'ps_muls0', 'ps_muls1'])
+# add, sub, mul, div and sum forms outside accurate_nans: the same NaN on every machine
+PLAIN_VARIANT_NAN_FORMS = frozenset(
+    [operation + precision_suffix for operation in ('fadd', 'fsub', 'fmul', 'fdiv') for precision_suffix in ('', 's')]
+    + ['ps_' + operation for operation in ('add', 'sub', 'mul', 'div', 'sum0', 'sum1')])
+
+
+def _plain_variant_nan_line(result, operands):
+    """Add, sub, mul, div and sum forms: frA's NaN first, the same NaN everywhere."""
+    preferred_operand, other_operand = operands
+    return f'if ({result} != {result}) {result} = ppc_plain_variant_nan({preferred_operand}, {other_operand});'
+
+
+def _scalar_forms():
+    """{op: (expression, operands used, NaN operand order, single, negated)} (R6.9.2-3, R6.9.6)."""
+    forms = {}
+    for name, expression, used, order in (
+            ('fadd', 'first + second', 'first second', ('first', 'second')),
+            ('fsub', 'first - second', 'first second', ('first', 'second')),
+            ('fmul', 'first * third', 'first third', ('first', 'third')),
+            ('fdiv', 'first / second', 'first second', ('first', 'second'))):
+        forms[name] = (expression, used, order, False, False)
+        forms[name + 's'] = (expression, used, order, True, False)
+    fused = ('first', 'second', 'third')
+    for name, double_expression, single_helper in (('madd', 'fma(first, third, second)', 'ppc_madd_single'),
+                                                   ('msub', 'fma(first, third, -second)', 'ppc_msub_single')):
+        single_expression = f'{single_helper}(first, third, second)'
+        for negate in (False, True):
+            prefix = 'fn' if negate else 'f'
+            forms[prefix + name] = (double_expression, 'first second third', fused, False, negate)
+            forms[prefix + name + 's'] = (single_expression, 'first second third', fused, True, negate)
+    forms['frsp'] = ('second', 'second', ('second',), True, False)
+    forms['fres'] = ('ppc_fres(second)', 'second', (), True, False)
+    forms['frsqrte'] = ('ppc_frsqrte(second)', 'second', (), False, False)
+    return forms
+
+
+SCALAR_FLOATING_FORMS = _scalar_forms()
+
+
+def _paired_forms():
+    """{op: (slot 0, slot 1, (NaN order slot 0, slot 1), rounded, negated, arithmetic)} (R6.10.1)."""
+    forms = {}
+    for name, operator in (('add', '+'), ('sub', '-'), ('div', '/')):
+        forms['ps_' + name] = (f'first0 {operator} second0', f'first1 {operator} second1',
+                               (('first0', 'second0'), ('first1', 'second1')), True, False, True)
+    forms['ps_mul'] = ('first0 * third0', 'first1 * third1',
+                       (('first0', 'third0'), ('first1', 'third1')), True, False, True)
+    for scaled in ('0', '1'):
+        # the NaN choice sees the chosen C slot after its 25-bit rounding (Addendum 4 D2)
+        scaled_operand = f'FloatRules::Force25Bit(third{scaled})'
+        forms['ps_muls' + scaled] = (f'first0 * third{scaled}', f'first1 * third{scaled}',
+                                     (('first0', scaled_operand), ('first1', scaled_operand)), True, False, True)
+        forms['ps_madds' + scaled] = (f'ppc_madd_single(first0, third{scaled}, second0)',
+                                      f'ppc_madd_single(first1, third{scaled}, second1)',
+                                      (('first0', 'second0', f'third{scaled}'),
+                                       ('first1', 'second1', f'third{scaled}')), True, False, True)
+    for name, helper in (('madd', 'ppc_madd_single'), ('msub', 'ppc_msub_single')):
+        for negate in (False, True):
+            forms[('ps_n' if negate else 'ps_') + name] = (
+                f'{helper}(first0, third0, second0)', f'{helper}(first1, third1, second1)',
+                (('first0', 'second0', 'third0'), ('first1', 'second1', 'third1')), True, negate, True)
+    forms['ps_sum0'] = ('first0 + second1', 'third1', (('first0', 'second1'), ()), True, False, True)
+    forms['ps_sum1'] = ('third0', 'first0 + second1', ((), ('first0', 'second1')), True, False, True)
+    forms['ps_sel'] = ('first0 >= 0.0 ? third0 : second0', 'first1 >= 0.0 ? third1 : second1',
+                       ((), ()), False, False, False)
+    forms['ps_res'] = ('ppc_fres(second0)', 'ppc_fres(second1)', ((), ()), False, False, True)
+    forms['ps_rsqrte'] = ('ppc_frsqrte(second0)', 'ppc_frsqrte(second1)', ((), ()), True, False, True)
+    for name, change in (('mr', '{}'), ('neg', '-{}'), ('abs', 'fabs({})'), ('nabs', '-fabs({})')):
+        forms['ps_' + name] = (change.format('second0'), change.format('second1'), ((), ()), False, False, False)
+    for name, first_slot, second_slot in (('00', 'first0', 'second0'), ('01', 'first0', 'second1'),
+                                          ('10', 'first1', 'second0'), ('11', 'first1', 'second1')):
+        forms['ps_merge' + name] = (first_slot, second_slot, ((), ()), False, False, False)
+    return forms
+
+
+PAIRED_SINGLE_FORMS = _paired_forms()
+
+
+def _instruction_translators():
+    """mnemonic -> FuncGen translator, for every instruction section 6 translates."""
+    families = (
+        (FuncGen._translate_branch, ('b',)),
+        (FuncGen._translate_branch_conditional, ('bc',)),
+        (FuncGen._translate_branch_to_link_register, ('bclr',)),
+        (FuncGen._translate_branch_to_count_register, ('bcctr',)),
+        (FuncGen._translate_system_call, ('sc',)),
+        (FuncGen._translate_return_from_interrupt, ('rfi',)),
+        (FuncGen._translate_trap, ('tw', 'twi')),
+        (FuncGen._translate_immediate_arithmetic, ('addi', 'addis', 'addic', 'addic.', 'subfic', 'mulli')),
+        (FuncGen._translate_carrying_arithmetic, tuple(CARRYING_ARITHMETIC_FORMS)),
+        (FuncGen._translate_multiply_divide, ('mullw', 'mulhw', 'mulhwu', 'divw', 'divwu')),
+        (FuncGen._translate_logical_immediate, ('ori', 'oris', 'xori', 'xoris', 'andi.', 'andis.')),
+        (FuncGen._translate_logical_register, tuple(LOGICAL_REGISTER_FORMS)),
+        (FuncGen._translate_shift, ('slw', 'srw', 'sraw', 'srawi')),
+        (FuncGen._translate_rotate, ('rlwinm', 'rlwnm', 'rlwimi')),
+        (FuncGen._translate_compare, ('cmp', 'cmpi', 'cmpl', 'cmpli')),
+        (FuncGen._translate_condition_register,
+         tuple(CONDITION_REGISTER_LOGICAL_FORMS) + ('mcrf', 'mcrxr', 'mfcr', 'mtcrf')),
+        (FuncGen._translate_special_register, ('mfspr', 'mtspr', 'mftb', 'mfmsr', 'mtmsr')),
+        (FuncGen._translate_segment_register, ('mfsr', 'mtsr', 'mfsrin', 'mtsrin')),
+        (FuncGen._translate_memory_access, tuple(D_FORM_ACCESS_KINDS) + tuple(D_FORM_UPDATE_FORMS)
+         + tuple(INDEXED_ACCESS_FORMS) + tuple(INDEXED_ONLY_ACCESS_KINDS)),
+        (FuncGen._translate_multiple_word, ('lmw', 'stmw')),
+        (FuncGen._translate_string, ('lswi', 'lswx', 'stswi', 'stswx')),
+        (FuncGen._translate_reservation, ('lwarx', 'stwcx.')),
+        (FuncGen._translate_paired_access, ('psq_l', 'psq_lu', 'psq_lx', 'psq_lux', 'psq_st', 'psq_stu',
+                                             'psq_stx', 'psq_stux')),
+        (FuncGen._translate_cache, ('icbi', 'dcbf', 'dcbi', 'dcbz', 'dcbz_l', 'tlbie', 'tlbia')
+         + tuple(NO_OPERATION_FORMS)),
+        (FuncGen._translate_scalar_floating, tuple(SCALAR_FLOATING_FORMS)),
+        (FuncGen._translate_floating_move, ('fmr', 'fneg', 'fabs', 'fnabs', 'fsel')),
+        (FuncGen._translate_floating_conversion, ('fctiw', 'fctiwz')),
+        (FuncGen._translate_floating_compare, ('fcmpu', 'fcmpo', 'ps_cmpu0', 'ps_cmpo0', 'ps_cmpu1', 'ps_cmpo1')),
+        (FuncGen._translate_fpscr_move, ('mffs', 'mtfsf', 'mtfsfi', 'mtfsb0', 'mtfsb1', 'mcrfs')),
+        (FuncGen._translate_paired_single, tuple(PAIRED_SINGLE_FORMS)),
+    )
+    return {mnemonic: translator for translator, mnemonics in families for mnemonic in mnemonics}
 
 
 # Read-only test probes and instruction patches of the selected game (recipes/<console>/<game>/hooks.json):
-# probes record a register, usually an object's address, into g_tasProbe[slot] before the
-# instruction runs, for TAS-script telemetry (docs/tas.md), and change no guest state;
+# a probe stores one register in g_tasProbe[slot] (usually the address of an object) before its
+# instruction runs, telemetry that TAS scripts read (see docs/tas.md); it leaves guest state alone;
 # patches replace an instruction with C++ (runtime-configurable tweaks).
 PROBES, PATCHES = load_hooks()
 # "blr"s that start a task on a new stack (hooks.json "stack_jumps"; FuncGen.insn)
 STACK_JUMPS = load_stack_jumps()
 
-X_LDST = {
-    'lwzx': ('lwz', False), 'lwzux': ('lwz', True), 'lbzx': ('lbz', False), 'lbzux': ('lbz', True),
-    'lhzx': ('lhz', False), 'lhzux': ('lhz', True), 'lhax': ('lha', False), 'lhaux': ('lha', True),
-    'stwx': ('stw', False), 'stwux': ('stw', True), 'stbx': ('stb', False), 'stbux': ('stb', True),
-    'sthx': ('sth', False), 'sthux': ('sth', True), 'lwbrx': ('lwbrx', False), 'lhbrx': ('lhbrx', False),
-    'stwbrx': ('stwbrx', False), 'sthbrx': ('sthbrx', False), 'lfsx': ('lfs', False), 'lfsux': ('lfs', True),
-    'lfdx': ('lfd', False), 'lfdux': ('lfd', True), 'stfsx': ('stfs', False), 'stfsux': ('stfs', True),
-    'stfdx': ('stfd', False), 'stfdux': ('stfd', True), 'stfiwx': ('stfiwx', False),
+# the indexed loads and stores: their D-form counterpart and whether they update rA
+INDEXED_ACCESS_FORMS = {
+    indexed: (plain, indexed.endswith('ux'))
+    for plain in ('lbz', 'lhz', 'lha', 'lwz', 'stb', 'sth', 'stw', 'lfs', 'lfd', 'stfs', 'stfd')
+    for indexed in (plain + 'x', plain + 'ux')
 }
+INSTRUCTION_TRANSLATORS = _instruction_translators()
 
 
 def func_names(m, var, funcs):
@@ -2360,38 +2522,46 @@ def c_str(s):
 
 
 def write_if_changed(path, text):
-    try:
-        with open(path, 'r', newline='\n') as fp:
-            if fp.read() == text:
-                return False
-    except FileNotFoundError:
-        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)   # fresh checkout
-    with open(path, 'w', newline='\n') as fp:
-        fp.write(text)
+    """Writes text to path unless the file already holds exactly that text (its timestamp then
+    stays, so the build keeps the compiled object); True when it wrote (R2.5.3)."""
+    if os.path.exists(path):
+        try:
+            with open(path, encoding='utf-8', newline='') as existing:
+                if existing.read() == text:
+                    return False
+        except (OSError, UnicodeDecodeError):
+            pass
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(path, 'w', encoding='utf-8', newline='\n') as target:
+        target.write(text)
     return True
 
 
 class Release:
-    """One release's inputs: main.dol (and the HOME menu module, or the modules that take turns
-    at one place), its functions, game addresses."""
+    """One release of the game as the recompiler sees it: its program image and functions, the
+    runtime's overrides, its modules, Gecko codes, game options and code mods."""
 
     def __init__(self, region):
-        self.region = region
-        self.index = REGIONS.index(region)   # its g_ppcRelease value
-        self.fprf = needs_fprf(region.game_id)
+        self.region, self.index, self.fprf = region, REGIONS.index(region), needs_fprf(region.game_id)
         self.div_zero = needs_div_by_zero(region.game_id)
         self.accurate_nans = needs_accurate_nans(region.game_id)
         self.low_dcbz = low_dcbz_hack(region.game_id)
         self.dol = Dol(region.dol())
         self.mmu = needs_mmu(region.game_id) or sets_page_table(region)
-        self.funcs = json.load(open(region.out('functions.json')))
-        self.main_funcs = [(f['start'], f['end']) for f in self.funcs]
+        with open(region.out('functions.json'), encoding='utf-8') as listing:
+            self.funcs = json.load(listing)
+        self.main_funcs = [(entry['start'], entry['end']) for entry in self.funcs]
         # return points longjmp-like jumps reached while the game was played (tools/
         # build_generated.py: out/<id>/return_points.json): each gets a continuation (write)
         rp_path = region.out('return_points.json')
         self.return_points = set(json.load(open(rp_path))) if os.path.exists(rp_path) else set()
-        ovr_path = region.out('overrides.txt')
-        overrides = open(ovr_path).read().split() if os.path.exists(ovr_path) else []
+        override_list = region.out('overrides.txt')
+        overrides = []
+        if os.path.exists(override_list):
+            with open(override_list, encoding='utf-8') as listing:
+                overrides = listing.read().split()
         # (the recipe's column, with what this release's own SDK search found that it lacks)
         # (the release's game addresses, the runtime's table; with the ready native layers'
         # functions for what is bound by name below: overrides and code mods' hooks, which the
@@ -2412,17 +2582,20 @@ class Release:
         # table in one of these returns too when its callee comes back with another LR
         # (FuncGen.find_table_calls)
         self.unwinders_ft = find_unwinders(self.dol, self.funcs, fall_through=True) - set(self.overrides)
-        # Optional: the linked HOME menu module (see tools/rso.py), appended as an extra
-        # text section; the runtime only uses it after checking the code in memory.
+        # the HOME menu module linked at a fixed address: one more text section of the image,
+        # its functions after main.dol's
         self.rso, self.rso_funcs = None, []
         if os.path.exists(region.out('rso_info.json')):
-            self.rso = json.load(open(region.out('rso_info.json')))
-            img = open(region.out('rso_image.bin'), 'rb').read()
-            self.dol.sections.append(Section('text', 7, 0, self.rso['text'], img))
-            self.dol.text = [x for x in self.dol.sections if x.kind == 'text']
-            self.rso_funcs = json.load(open(region.out('rso_functions.json')))
+            with open(region.out('rso_info.json'), encoding='utf-8') as info:
+                self.rso = json.load(info)
+            with open(region.out('rso_image.bin'), 'rb') as image:
+                home_menu_image = image.read()
+            self.dol.sections = self.dol.sections + [Section('text', 7, 0, self.rso['text'], home_menu_image)]
+            self.dol.text = text_sections(self.dol.sections)
+            with open(region.out('rso_functions.json'), encoding='utf-8') as listing:
+                self.rso_funcs = json.load(listing)
             self.funcs = self.funcs + self.rso_funcs
-        self.starts = {f['start'] for f in self.funcs}
+        self.starts = {entry['start'] for entry in self.funcs}
         # Optional: modules that take turns at one place (recipe "modules", tools/modules.py),
         # each recompiled on its own; their functions are keyed (module index, start)
         self.mods = [ModuleUnit(self, i, m['name']) for i, m in enumerate(region.modules())]
@@ -2432,10 +2605,11 @@ class Release:
         names = json.load(open(idx)) if os.path.exists(idx) else []
         self.relmods = [RelModuleUnit(self, len(self.mods) + k, n, k) for k, n in enumerate(names)]
         self.mods += self.relmods
-        for a, n in self.overrides.items():
-            if a not in self.starts:
-                sys.exit(f'{region.game_id}: override {n} ({a:08X}) is not a function start')
-        self.names = {}   # function start -> the name the generated code calls it by
+        for address, override_name in sorted(self.overrides.items()):
+            if address not in self.starts:
+                sys.exit(f'{region.game_id}: override {override_name} is bound to {address:08X}, '
+                         'which is not the start of a function')
+        self.names = {}
         # code mods (tools/stage.py): their C++ hooks, the changes to main.dol the program
         # applies when it loads it, and which mods (with which content) this build has
         staged = self.staged_info()
@@ -2614,9 +2788,9 @@ class ModuleUnit:
         img = open(os.path.join(d, 'image.bin'), 'rb').read()
         self.dol = copy.copy(rel.dol)
         self.dol.sections = rel.dol.sections + [Section('text', 7, 0, self.info['text'], img)]
-        self.dol.text = [x for x in self.dol.sections if x.kind == 'text']
+        self.dol.text = text_sections(self.dol.sections)
         self.funcs = json.load(open(os.path.join(d, 'functions.json')))
-        self.starts = {f['start'] for f in self.funcs}
+        self.starts = {entry['start'] for entry in self.funcs}
         self.probes, self.patches = {}, {}
         # the name in the generated code: a C identifier
         self.cname = ''.join(c if c.isalnum() else '_' for c in name)
@@ -2640,9 +2814,9 @@ class RelModuleUnit(ModuleUnit):
         img = open(os.path.join(d, 'image.bin'), 'rb').read()
         self.dol = copy.copy(rel.dol)
         self.dol.sections = rel.dol.sections + [Section('text', 7, 0, self.info['text'], img)]
-        self.dol.text = [x for x in self.dol.sections if x.kind == 'text']
+        self.dol.text = text_sections(self.dol.sections)
         self.funcs = json.load(open(os.path.join(d, 'functions.json')))
-        self.starts = {f['start'] for f in self.funcs}
+        self.starts = {entry['start'] for entry in self.funcs}
         self.probes, self.patches = {}, {}
         self.canon_lo, self.canon_hi = self.info['text'], self.info['text'] + self.info['size']
         self.dyn = {int(a, 16): v for a, v in self.info['dyn'].items()}
@@ -2699,20 +2873,42 @@ def display_name(f):
     return f.get('name') or f.get('sym') or (sig[0] if sig else None)
 
 
-def release_bodies(args):
-    """Worker: every function of one release, with the call names worked out beforehand."""
-    game_id, names = args
-    rel = Release(by_id(game_id))
-    rel.names = names
-    return rel.bodies()
+def per_release_worker(release_id_and_call_names):
+    """Run in the process pool: one release's bodies ({function key: Body}), its Release rebuilt
+    from its game ID alone and given the call names pairing chose (R8.11)."""
+    game_id, call_names = release_id_and_call_names
+    release = Release(by_id(game_id))
+    release.names = call_names
+    return release.bodies()
 
 
-# a hex literal of the generated code (h(), optionally unsigned)
-LIT = re.compile(r'(?<![\w])0x[0-9A-F]+(?:ull|u)?')
+def text_sections(sections):
+    """The text sections of an image's section list (dol.Section.kind == 'text')."""
+    return [section for section in sections if section.kind == 'text']
+
+
+def release_symbol_identifier(name):
+    """A display name as a C identifier: every other character becomes '_' (R9.3)."""
+    return re.sub(r'[^A-Za-z0-9_]', '_', name)
+
+
+# a number in the generated code that merge() may offset per release: 0x, uppercase hex digits,
+# an optional u (ull: a 64-bit one, never offset), not part of a longer word
+HEX_LITERAL_CONVENTION = re.compile(r'(?<![A-Za-z0-9_])0x[0-9A-F]+(?:ull|u)?')
+# the text before a literal that labels a switch case (a compile-time constant: never offset)
+SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 # a recompiled function's name in the generated code (every one starts with fn_)
 FN_NAME = re.compile(r'\bfn_\w+')
 # its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
 FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
+# Where one generated file ends is chosen by the functions themselves, not by counting from the
+# start (content-defined chunking). Files were cut by counting lines from the start and numbered
+# (ppc_recomp.0, .1 ...): an edit that changed how many files came before it renumbered every
+# later one, and they all compiled again (one edit in ten changed 37 or more of 135 files in
+# tools/tests/test_chunking.py, up to 130). Now the files after a change get the same boundaries
+# back, so only the file with the change (perhaps a neighbour too: at most 8 in that test) is
+# new, and files are named after their first function, so the others keep their name and their
+# compiled object.
 # a file boundary after about 1 function in CHUNK_SPREAD, once a file is half full
 # (Generator.write); with functions of ~50 lines that closes a file at about per_file
 CHUNK_SPREAD = 64
@@ -2740,70 +2936,76 @@ class Chunker:
         return False
 
 
-# instructions of a shared function that may differ by more than literals (each becomes
-# an if on g_ppcRelease); a function with more is generated per release
-SELECT_LIMIT = 8
+# more entries chosen per release than this and a function is not merged (R8.3 step 4)
+SELECTION_LIMIT = 8
 
 
 class Generator:
-    """The code of several releases, with one body for each function they share.
-
-    Functions are paired with the first release's (tools/region_map.py; the HOME menu
-    module by address). A group of paired functions of the same length gets one body:
-    code that is the same in every member is emitted as it is, hex literals that differ
-    (addresses of data that moved, return addresses, the function's own address) become
-    (literal + g_ppcDelta[k]), the k-th per-release offset, set when the release is
-    selected, and up to SELECT_LIMIT instructions that differ otherwise are picked by
-    g_ppcRelease. Other groups get one body per release (fn_<ref>_<ns>) and a dispatcher.
-    Calls go by group name (fn_<first release's address>, or fn_<ns>_<address> for a
-    function only one release has), so they reach the right release's function."""
+    """Generates a game's releases together: functions they have in common get one body where
+    the releases' copies merge (differing addresses through g_ppcDelta, the rest chosen by
+    g_ppcRelease), and the files of the generated folder are written from the groups."""
 
     def __init__(self, rels):
-        self.rels = rels
-        self.deltas = {}   # per-release offsets (REGIONS order) -> index in g_ppcDelta
-        self.groups = []   # (name, {index in rels: start})
-        self.stats = {'shared': 0, 'per release': 0, 'single': 0, 'delta': 0, 'select': 0}
+        # deltas: offset tuple -> its g_ppcDelta index, in the order they were first needed
+        self.rels, self.deltas, self.groups = rels, {}, []
+        self.stats = dict.fromkeys(('shared', 'per release', 'single', 'delta', 'select'), 0)
+
+    def _pair_with_reference(self, release):
+        """{reference start: later start} for one later release (R8.2)."""
+        # another program on the disc (tools/regions.py): not a version of the first release,
+        # nothing paired; its functions are its own (fn_<ns>_<address>)
+        if isinstance(release.region, Executable):
+            return {}
+        reference = self.rels[0]
+        program_map = region_map.RegionMap(reference.dol, reference.main_funcs, release.dol, release.main_funcs)
+        # (the linked module's pairs come last, so where both name a reference start, theirs stays)
+        candidate_pairs = {**dict(program_map.func_pairs), **self._linked_module_pairs(reference, release)}
+        reference_starts_by_partner = {}
+        for reference_start, partner_start in candidate_pairs.items():
+            reference_starts_by_partner.setdefault(partner_start, []).append(reference_start)
+        # a later function claimed by several reference functions stays with none of them
+        return {reference_starts[0]: partner_start
+                for partner_start, reference_starts in reference_starts_by_partner.items()
+                if len(reference_starts) == 1}
+
+    @staticmethod
+    def _linked_module_pairs(reference, release):
+        """{start: start} for the extra linked module's functions with the same start and end in
+        both releases, when both link that module at the same text address and size (R8.2)."""
+        reference_module, later_module = reference.rso, release.rso
+        if reference_module is None or later_module is None or any(
+                reference_module[field] != later_module[field] for field in ('text', 'size')):
+            return {}
+        reference_ranges, later_ranges = ({(entry['start'], entry['end']) for entry in functions}
+                                          for functions in (reference.rso_funcs, release.rso_funcs))
+        return {start: start for start, _end in reference_ranges & later_ranges}
 
     def pair(self):
-        ref = self.rels[0]
-        pairs = []
-        for rel in self.rels[1:]:
-            if isinstance(rel.region, Executable):
-                # another program on the disc (tools/regions.py): not a version of the first
-                # release, nothing paired; its functions are its own (fn_<ns>_<address>)
-                pairs.append({})
-                continue
-            m = region_map.RegionMap(ref.dol, ref.main_funcs, rel.dol, rel.main_funcs)
-            p = dict(m.func_pairs)
-            if ref.rso and rel.rso and (ref.rso['text'], ref.rso['size']) == (rel.rso['text'], rel.rso['size']):
-                # the same module linked at the same address: functions by address
-                ends = {f['start']: f['end'] for f in rel.rso_funcs}
-                p.update({f['start']: f['start'] for f in ref.rso_funcs if ends.get(f['start']) == f['end']})
-            used = {}
-            for b in p.values():
-                used[b] = used.get(b, 0) + 1
-            pairs.append({a: b for a, b in p.items() if used[b] == 1})
-        taken = [set() for _ in self.rels]
-        for f in ref.funcs:
-            g = {0: f['start']}
-            for k, p in enumerate(pairs, 1):
-                if f['start'] in p:
-                    g[k] = p[f['start']]
-                    taken[k].add(g[k])
-            self.groups.append((f'fn_{f["start"]:08X}', g))
-        for k, rel in enumerate(self.rels[1:], 1):
-            for f in rel.funcs:
-                if f['start'] not in taken[k]:
-                    self.groups.append((f'fn_{rel.region.ns}_{f["start"]:08X}', {k: f['start']}))
-        # modules: one group per function, named after its release and module
-        for k, rel in enumerate(self.rels):
-            for m in rel.mods:
-                for f in m.funcs:
-                    self.groups.append((f'fn_{rel.region.ns}_{m.cname}_{f["start"]:08X}',
-                                        {k: (m.idx, f['start'])}))
-        for name, g in self.groups:
-            for k, a in g.items():
-                self.rels[k].names[a] = name
+        """Groups every function of every release (R8.2) and names each release's members."""
+        partners = [self._pair_with_reference(release) for release in self.rels[1:]]
+        self.groups = list(self._ordered_groups(partners))
+        for release_position, release in enumerate(self.rels):
+            release.names.update({key: group_name for group_name, member_map in self.groups
+                                  for position, key in member_map.items() if position == release_position})
+
+    def _ordered_groups(self, partners):
+        """(group name, member map) in the binding order of R8.2: each reference function with
+        its partners, then each later release's functions no reference function took, then
+        every release's module functions."""
+        reference, *later_releases = self.rels
+        for start in (entry['start'] for entry in reference.funcs):
+            yield f'fn_{start:08X}', dict([(0, start)] + [(position, pairs[start]) for position, pairs
+                                                          in enumerate(partners, 1) if start in pairs])
+        for position, (release, pairs) in enumerate(zip(later_releases, partners), 1):
+            partner_starts = set(pairs.values())
+            unpaired = (entry['start'] for entry in release.funcs if entry['start'] not in partner_starts)
+            yield from ((f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired)
+        for position, release in enumerate(self.rels):
+            for module in release.mods:
+                yield from ((f'fn_{release.region.ns}_{module.cname}_{entry["start"]:08X}',
+                             {position: (module.idx, entry['start'])}) for entry in module.funcs)
+
+
 
     def share_modules(self, bodies):
         """Module functions that are the same in several releases (a module the mod left
@@ -2890,82 +3092,97 @@ class Generator:
                         per[a] = b._replace(entries=[FN_NAME.sub(sub, e) if 'fn_' in e else e for e in b.entries])
         return len(drop)
 
-    # ---------------------------------------------------------------- merging
-    def delta(self, members, vals):
-        key = [0] * len(REGIONS)
-        for (k, _), v in zip(members, vals):
-            key[self.rels[k].index] = (v - vals[0]) & 0xFFFFFFFF
-        return self.deltas.setdefault(tuple(key), len(self.deltas))
+    def delta(self, members, values):
+        """The g_ppcDelta index of the offsets of values from the first member's (R8.4)."""
+        base_value = values[0]
+        offset_by_slot = {self.rels[position].index: (value - base_value) & 0xFFFFFFFF
+                          for (position, _key), value in zip(members, values)}
+        offsets = tuple(offset_by_slot.get(slot, 0) for slot in range(len(REGIONS)))
+        # (a tuple seen before keeps its index; a new one takes the next, its insertion order)
+        return self.deltas.setdefault(offsets, len(self.deltas))
 
     def merge_literals(self, members, texts):
-        """One text for all members, with the literals that differ as offsets, or None."""
-        skel = LIT.sub('#', texts[0])
-        if any(LIT.sub('#', t) != skel for t in texts[1:]):
+        """One text for entries that differ only in hex literals, each differing literal the
+        first member's value plus its g_ppcDelta entry; None when that cannot be (R8.3 step 3)."""
+        split_texts = [(HEX_LITERAL_CONVENTION.split(text), HEX_LITERAL_CONVENTION.findall(text)) for text in texts]
+        first_pieces, first_literals = split_texts[0]
+        if any(pieces != first_pieces or len(literals) != len(first_literals) for pieces, literals in split_texts):
             return None
-        found = [list(LIT.finditer(t)) for t in texts]
-        t0 = texts[0]
-        out, pos = [], 0
-        for j, m0 in enumerate(found[0]):
-            toks = [f[j].group() for f in found]
-            out.append(t0[pos:m0.start()])
-            pos = m0.end()
-            if all(x == toks[0] for x in toks):
-                out.append(toks[0])
-                continue
-            if t0[max(0, m0.start() - 5):m0.start()] == 'case ' or any(x.endswith('ull') for x in toks):
-                return None   # needs a constant, or 64 bits
-            vals = [int(x.rstrip('u'), 16) for x in toks]
-            out.append(f'({h(vals[0])}u + g_ppcDelta[{self.delta(members, vals)}])')
-        out.append(t0[pos:])
-        return ''.join(out)
+        # columns left to right: a column's delta is registered as soon as it is known to be
+        # offsettable, and stays registered if a later column then fails
+        merged_columns = []
+        for column, text_before in zip(zip(*(literals for _pieces, literals in split_texts)), first_pieces):
+            merged_column = self._merged_literal_column(members, column, text_before)
+            if merged_column is None:
+                return None
+            merged_columns.append(merged_column)
+        return first_pieces[0] + ''.join(column_text + piece
+                                         for column_text, piece in zip(merged_columns, first_pieces[1:]))
+
+    def _merged_literal_column(self, members, column, text_before):
+        """One literal column (the i-th literal of every text): as it is when all agree; None for
+        a 64-bit literal or a switch case label; else the first literal plus its g_ppcDelta entry."""
+        if len(set(column)) == 1:
+            return column[0]
+        if column[0].endswith('ull') or SWITCH_CASE_ENDING.search(text_before):
+            return None
+        offset_index = self.delta(members, [int(literal.rstrip('ul'), 16) for literal in column])
+        return f'({column[0]} + g_ppcDelta[{offset_index}])'
 
     def select(self, members, texts):
-        by = {}
-        for (k, _), t in zip(members, texts):
-            by.setdefault(t, []).append(self.rels[k].index)
-        parts = []
-        for j, (t, ids) in enumerate(by.items()):
-            cond = ' || '.join(f'g_ppcRelease == {i}' for i in ids)
-            body = '\t' + t.replace('\n', '\n\t') if t else ''
-            if j == 0:
-                parts.append(f'\tif ({cond}) {{\n{body}\n\t}}')
-            elif j < len(by) - 1:
-                parts.append(f' else if ({cond}) {{\n{body}\n\t}}')
+        """One branch per distinct text on g_ppcRelease, the last an else (R8.3 step 4)."""
+        branch_texts = list(dict.fromkeys(text for _member, text in zip(members, texts)))
+        release_tests = {text: ' || '.join(f'g_ppcRelease == {self.rels[position].index}'
+                                           for (position, _key), member_text in zip(members, texts)
+                                           if member_text == text)
+                         for text in branch_texts}
+        final_branch = len(branch_texts) - 1
+        branch_lines = []
+        for order, text in enumerate(branch_texts):
+            if order == final_branch:
+                opening = '\telse {' if order else '\t{'
             else:
-                parts.append(f' else {{\n{body}\n\t}}')
-        return ''.join(parts)
+                opening = f'\t{"else if" if order else "if"} ({release_tests[text]}) {{'
+            branch_lines.append('\n'.join([opening, *('\t' + line for line in text.split('\n')), '\t}']))
+        return '\n'.join(branch_lines)
+
+    @staticmethod
+    def _prologue_declarations(text):
+        """The names a prologue declares (R8.3 step 5)."""
+        return re.findall(r'\b(?:uint32_t|uint64_t|bool)\s+(\w+)\s*=', text)
 
     def merge(self, members, bodies):
-        """(labels, entries) of one body for all members, or None."""
-        n = len(bodies[0].entries)
-        if any(len(b.entries) != n for b in bodies):
+        """(labels, entries) of one body valid in every member release, or None (R8.3)."""
+        if len({len(body.entries) for body in bodies}) != 1:
             return None
-        labels = frozenset().union(*(b.labels for b in bodies))
-        out, deltas, selects = [], 0, 0
-        for i in range(n):
-            texts = [b.entries[i] for b in bodies]
-            if all(t == texts[0] for t in texts[1:]):
-                out.append(texts[0])
+        labels = frozenset().union(*(body.labels for body in bodies))
+        saved_deltas = dict(self.deltas)
+        entries, offset_count, selected_count = [], 0, 0
+        for position, texts in enumerate(zip(*(body.entries for body in bodies))):
+            if len(set(texts)) == 1:
+                entries.append(texts[0])
                 continue
-            if i == 0 and (len({'entry_lr_' in t for t in texts}) > 1 or len({t.count('fwk') for t in texts}) > 1):
-                # a patch site's entry_lr_ in only some, or a different number of stack slot
-                # forwarding temporaries (find_forwards): a declaration can't go inside a
-                # release's if, so each release gets its own copy
+            merged = self.merge_literals(members, texts)
+            if position == 0 and (merged is None or len({tuple(self._prologue_declarations(text))
+                                                          for text in texts}) != 1):
+                self.deltas = saved_deltas
                 return None
-            t = self.merge_literals(members, texts)
-            if t is None:
-                selects += 1
-                if selects > SELECT_LIMIT:
-                    return None
-                t = self.select(members, texts)
+            if merged is not None:
+                offset_count += 1
+                entries.append(merged)
             else:
-                deltas += 1
-            out.append(t)
-        self.stats['delta'] += deltas
-        self.stats['select'] += selects
-        return labels, out
+                selected_count += 1
+                entries.append(self.select(members, texts))
+        if selected_count > SELECTION_LIMIT:
+            self.deltas = saved_deltas
+            return None
+        self.stats['delta'] += offset_count
+        self.stats['select'] += selected_count
+        return labels, entries
 
-    # ---------------------------------------------------------------- output
+
+
+
     # A function of more instructions than this is compiled without optimization: the
     # optimizer's time grows much faster than a function's size, and Rogue Squadron III has
     # one of 76,000 instructions (300 KB, a table setup that runs once) that kept clang busy
@@ -2974,18 +3191,21 @@ class Generator:
 
     @staticmethod
     def func_text(name, comment, labels, entries):
-        comment = ' '.join(comment.split()) if comment else ''   # (one line: a symbol can hold anything)
-        lines = [(f'// {comment}\n' if comment else '') + f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();']
-        for i, e in enumerate(entries):
-            if i in labels:
-                lines.append(f'loc_{(i - 1) * 4:X}:')
-            if e:
-                lines.append(e)
-        text = '\n'.join(lines) + '\n}\n'
+        """A function definition from its entries; labels are entry indices (R8.6)."""
+        text = []
+        if comment:
+            text.append('// ' + ' '.join(comment.split()) + '\n')
+        text.append(f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();\n')
+        label_indices = frozenset(labels)
+        # per entry one piece: its label line when it has one, then its text when not empty
+        text.extend((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
+                    for index, entry in enumerate(entries))
+        text.append('}\n')
         if len(entries) > Generator.HUGE_FUNCTION:
-            text = ('#if defined(__clang__)\n#pragma clang optimize off\n#endif\n' + text +
-                    '#if defined(__clang__)\n#pragma clang optimize on\n#endif\n')
-        return text
+            # (the optimiser's time grows much faster than the function: compile this one plain)
+            text = (['#if defined(__clang__)\n#pragma clang optimize off\n#endif\n'] + text
+                    + ['#if defined(__clang__)\n#pragma clang optimize on\n#endif\n'])
+        return ''.join(text)
 
     @staticmethod
     def cont_text(name, comment, labels, entries, off):
@@ -3013,15 +3233,15 @@ class Generator:
         return f'PPC_GEN_FUNC({name});\n'
 
     def write(self, bodies, outdir, per_file=6000):
-        written = set()
+        written_paths = set()   # (normalised absolute paths; anything else under outdir is stale)
 
         def out(rel_path, text):
-            path = os.path.join(outdir, rel_path)
-            write_if_changed(path, text)
-            written.add(os.path.normcase(os.path.abspath(path)))
+            file_path = os.path.join(outdir, rel_path)
+            write_if_changed(file_path, text)
+            written_paths.add(os.path.normcase(os.path.abspath(file_path)))
 
-        hosts = [{} for _ in self.rels]   # per release: start -> host function
-        impls = [{} for _ in self.rels]   # per release: overridden start -> recompiled original
+        # per release position: function key -> its host function; overridden key -> its _impl body
+        host_names, body_names = [{} for release in self.rels], [{} for release in self.rels]
         decls, files, chunk = [], [], []
         # function name -> index of the declaration that declares it (decls)
         decl_of = {}
@@ -3068,23 +3288,12 @@ class Generator:
                         add_decl(f'PPC_GEN_FUNC({cname});\n')
                     conts.append((rel.index, rp, cname))
 
-        for name, g in self.groups:
-            # Where one file ends: chosen by the functions themselves, not by counting from
-            # the start (content-defined chunking). A file is closed after a function whose
-            # name hashes to a boundary, once it holds at least half of per_file, or at twice
-            # per_file at the latest. Files were cut by counting lines from the start and
-            # numbered (ppc_recomp.0, .1 ...): an edit that changed how many files came before
-            # it renumbered every later one, and they all compiled again (one edit in ten
-            # changed 37 or more of 135 files in tools/tests/test_chunking.py, up to 130).
-            # Now the files after a change get the same boundaries back, so only the file with
-            # the change (perhaps a neighbour too: at most 8 in that test) is new, and files
-            # are named after their first function, so the others keep their name and their
-            # compiled object.
+        for name, group_members in self.groups:
             base = FN_BASE.match(name).group(1)
             if first is None:
                 first = base
-            members = sorted(g.items())
-            bs = [bodies[k][a] for k, a in members]
+            members = sorted(group_members.items())
+            bs = [bodies[position][key] for position, key in members]
             # what wraps the function in each release: runtime override, code mod hooks
             wraps = {(self.rels[k].overrides.get(a), self.rels[k].hooks.get(a)) for k, a in members}
             merged = self.merge(members, bs) if len(wraps) == 1 else None
@@ -3094,38 +3303,36 @@ class Generator:
                 add_decl(self.decl(name, ovr, hk))
                 add_conts(name, members, bs[0].name, *merged, per_release=False)
                 for k, a in members:
-                    hosts[k][a] = name
+                    host_names[k][a] = name
                     if ovr:
-                        impls[k][a] = name + '_impl'
+                        body_names[k][a] = name + '_impl'
                     if hk and hk[2]:
                         originals.setdefault(hk[2], []).append((self.rels[k].index, name + '_impl'))
-                self.stats['shared' if len(members) > 1 else 'single'] += 1
+                self.stats['single' if len(members) == 1 else 'shared'] += 1
             else:
-                cases = []
+                dispatch_cases = []
                 for (k, a), b in zip(members, bs):
                     rel = self.rels[k]
-                    own = f'{name}_{rel.region.ns}'
-                    ovr, hk = rel.overrides.get(a), rel.hooks.get(a)
+                    own, ovr, hk = f'{name}_{rel.region.ns}', rel.overrides.get(a), rel.hooks.get(a)
                     chunk.append(self.func_text(own + ('_impl' if ovr or hk else ''), b.name, b.labels, b.entries) + '\n')
                     add_decl(self.decl(own, ovr, hk))
                     add_conts(name, [(k, a)], b.name, b.labels, b.entries, per_release=True)
-                    hosts[k][a] = own
+                    host_names[k][a] = own
                     if ovr:
-                        impls[k][a] = own + '_impl'
+                        body_names[k][a] = own + '_impl'
                     if hk and hk[2]:
                         originals.setdefault(hk[2], []).append((rel.index, own + '_impl'))
-                    cases.append(f'\tcase {rel.index}: {own}(ctx, base); return;\n')
-                chunk.append(f'PPC_GEN_FUNC({name}) {{\n\tswitch (g_ppcRelease) {{\n' + ''.join(cases)
-                             + '\tdefault: return;\n\t}\n}\n\n')
+                    dispatch_cases.append(f'\tif (g_ppcRelease == {rel.index}u) {{ {own}(ctx, base); return; }}\n')
+                chunk.append(f'PPC_GEN_FUNC({name}) {{\n' + ''.join(dispatch_cases) + '}\n\n')
                 add_decl(f'PPC_GEN_FUNC({name});\n')
                 self.stats['per release'] += 1
-            if cutter.add(base, len(bs) * len(bs[0].entries) if merged is None else len(bs[0].entries)):
+            entry_size = len(merged[1]) if merged is not None else len(members) * len(bs[0].entries)
+            if cutter.add(base, entry_size):
                 flush()
         flush()
-
-        ids = ', '.join(f'{r.region.game_id} ({r.region.name})' for r in self.rels)
-        hdr = [f'#pragma once\n// Generated by tools/recomp.py: the recompiled code of {ids}\n'
-               '#include "ppc_context.h"\n\n']
+        ids = ', '.join(f'{release.region.game_id} ({release.region.name})' for release in self.rels)
+        hdr = ['#pragma once\n', f'// Generated by tools/recomp.py for {ids}; do not edit\n',
+               '#include "ppc_context.h"\n']
         # the runtime's overrides (PPC_HOST_OVERRIDE: a call through the pointer
         # ppc_regions.cpp keeps, which the program fills in when it loads the library)
         # (GameStackJump in every game: FuncGen.is_code_jump finds the SDK's Run() in all;
@@ -3201,22 +3408,19 @@ class Generator:
                 out(rel_path, f'// Copied from the code mod "{mod}" by tools/recomp.py\n#line 1 "{path}"\n'.replace('\\', '/')
                     + open(path, encoding='utf-8', errors='replace').read())
                 srcs.append(rel_path)
-        for k, rel in enumerate(self.rels):
-            srcs.append(f'{rel.region.ns}/ppc_func_mapping.cpp')
-            self.write_release(rel, hosts[k], impls[k], out)
-
+        for k, release in enumerate(self.rels):
+            srcs.append(f'{release.region.ns}/ppc_func_mapping.cpp')
+            self.write_release(release, host_names[k], body_names[k], out)
         # The library's own parts (runtime/cpu/game_dll_support.cpp hands them to the program
         # when it loads the library): this game's releases, and the runtime's overrides the
         # code calls, each a pointer the program fills in by name. g_ppcRelease and g_ppcDelta
         # say which release runs (set by the program, runtime/region.cpp).
-        nd = len(self.deltas)
-        reg = [f'// Generated by tools/recomp.py: the releases of {GAME} in this build\n#include "ppc_context.h"\n\n',
-               f'static_assert({nd} <= PPC_MAX_DELTAS, "raise PPC_MAX_DELTAS in runtime/cpu/ppc_context.h");\n\n']
-        reg += [f'namespace {r.region.ns} {{ extern const PPCRegionCode Code; }}\n' for r in self.rels]
-        reg.append('\nextern "C" const PPCRegionCode* const g_ppcGameCodes[] = {\n')
-        reg += [f'\t&{r.region.ns}::Code,\n' for r in self.rels]
-        reg.append('\tnullptr\n};\n\n')
-        reg += [f'extern "C" PPCFunc g_ppcOvr_ovr_{n} = nullptr;\n' for n in override_names]
+        reg = [f'// Generated by tools/recomp.py for {ids}; do not edit\n#include "ppc_context.h"\n\n',
+               f'static_assert({len(self.deltas)} <= PPC_MAX_DELTAS, "more release offsets than g_ppcDelta holds");\n\n']
+        reg += [f'namespace {release.region.ns} {{ extern const PPCRegionCode Code; }}\n' for release in self.rels]
+        reg.append('\nextern "C" const PPCRegionCode* const g_ppcGameCodes[] = {\n'
+                   + ''.join(f'\t&{release.region.ns}::Code,\n' for release in self.rels) + '\tnullptr\n};\n\n')
+        reg += [f'extern "C" PPCFunc g_ppcOvr_ovr_{override_name} = nullptr;\n' for override_name in override_names]
         reg.append('extern "C" const PPCHostOverride g_ppcHostOverrides[] = {\n')
         reg += [f'\t{{ "ovr_{n}", &g_ppcOvr_ovr_{n} }},\n' for n in override_names]
         reg.append('\t{ nullptr, nullptr }\n};\n')
@@ -3237,223 +3441,255 @@ class Generator:
         # the files to compile, heaviest first (tools/build_game_dll.py starts those first)
         out('sources.txt', ''.join(f'{n}\n' for n in srcs))
 
-        # files of an earlier layout or of releases no longer here
+        def normalised_absolute_path(path):
+            # (the form out() records the written paths in)
+            return os.path.normcase(os.path.abspath(path))
+
+        outdir_normalised = normalised_absolute_path(outdir)
         # (icon/: the program's icon, tools/game_icon.py writes it, build_generated.py runs it)
         keep = os.path.normcase(os.path.abspath(os.path.join(outdir, 'icon')))
-        for d, _, fs in os.walk(outdir, topdown=False):
+        folders_deepest_first = [(folder_visited, names_of_files) for folder_visited, _subfolders, names_of_files
+                                 in os.walk(outdir, topdown=False)]
+        # stale files, then folders left empty, deepest first; outdir itself always stays
+        for d, file_names in folders_deepest_first:
             if os.path.normcase(os.path.abspath(d)).startswith(keep):
                 continue
-            for f in fs:
-                p = os.path.join(d, f)
-                if os.path.normcase(os.path.abspath(p)) not in written:
-                    os.remove(p)
-            if d != outdir and not os.listdir(d):
+            file_paths = (os.path.join(d, file_name) for file_name in file_names)
+            for stale_file in [path for path in file_paths if normalised_absolute_path(path) not in written_paths]:
+                os.remove(stale_file)
+            if not os.listdir(d) and normalised_absolute_path(d) != outdir_normalised:
                 os.rmdir(d)
         return files
 
-    def write_release(self, rel, hosts, impls, out):
-        ns, gid = rel.region.ns, rel.region.game_id
-        m = [f'#include "../ppc_recomp.h"\n\n// {rel.region.name} release ({gid})\nnamespace {ns} {{\n\n'
-             f'using namespace {NS};\n\nstatic const PPCFuncMapping FuncMappings[] = {{\n']
-        for f in rel.funcs:
-            m.append(f'\t{{ 0x{f["start"]:08X}, {hosts[f["start"]]} }},\n')
-        m.append('\t{ 0, nullptr }\n};\n\n')
-        m.append('// recompiled originals of the functions the runtime overrides, in game_addrs.inc order\n')
-        m.append('static const PPCFunc Originals[] = {\n')
-        for name, _, a in rel.addrs:
-            m.append(f'\t{impls[a]},   // {name}\n' if a in impls else f'\tnullptr,   // {name}\n')
-        m.append('};\n\n')
+    def write_release(self, release, host_names, body_names, out):
+        """Tells the runtime everything it needs about one release: its Code object with every
+        array that object points at, and the SYM_ macros of its named functions (section 9)."""
+        namespace = release.region.ns
+        arrays = []
+
+        def mapping(variable, pairs):
+            arrays.append(f'static const PPCFuncMapping {variable}[] = {{\n'
+                          + ''.join(f'\t{{ 0x{guest:08X}u, {host} }},\n' for guest, host in pairs)
+                          + '\t{ 0, nullptr }\n};\n\n')
+
+        def values(declaration, items, placeholder):
+            arrays.append(f'static const {declaration}[] = {{ {", ".join(items) or placeholder} }};\n\n')
+
+        mapping('FuncMappings', [(entry['start'], host_names[entry['start']]) for entry in release.funcs])
+        values('PPCFunc Originals', [body_names.get(address, 'nullptr') if address else 'nullptr'
+                                     for _name, _kind, address in release.addrs], 'nullptr')
         # the address names and values let the runtime line this game's addresses up with
         # every other game's (runtime/region.cpp): the exe's address list is their union
-        m.append('// this game\'s address names and this release\'s values (game_addrs.inc order)\n')
-        m.append('static const char* const AddrNames[] = {\n')
-        m += [f'\t"{name}",\n' for name, _, _ in rel.addrs] or ['\tnullptr\n']
-        m.append('};\nstatic const uint32_t Addrs[] = {\n')
-        m += [f'\t0x{a:08X},\n' for _, _, a in rel.addrs] or ['\t0\n']
-        m.append('};\n\n')
-        m.append('// this release\'s g_ppcDelta\nstatic const uint32_t Deltas[] = {\n')
-        m += [f'\t0x{key[rel.index]:X},\n' for key in self.deltas] or ['\t0\n']
-        m.append('};\n\n')
-        rso = rel.rso
-        rso_init = (f'0x{rso["text"]:08X}u, 0x{rso["text"] + rso["size"]:08X}u, 0x{rso["hash"]:016X}ull'
-                    if rso else '0, 0, 0')
-        # modules: each one's functions (by their stand-in address for those recompiled for
-        # any load address), then the lists
-        for mod in rel.mods:
-            m.append(f'// module {mod.name}\nstatic const PPCFuncMapping Module_{mod.cname}[] = {{\n')
-            for f in mod.funcs:
-                m.append(f'\t{{ 0x{f["start"]:08X}, {hosts[(mod.idx, f["start"])]} }},\n')
-            m.append('\t{ 0, nullptr }\n};\n\n')
-        # the functions' names (the recipe's symbols), for crash and hang reports
-        # (PPCFuncName): main.dol's, then each module's; "nullptr, 0" where none are known
-        names_init = func_names(m, 'FuncNames', rel.funcs)
-        mod_names = {mod.cname: func_names(m, f'Names_{mod.cname}', mod.funcs) for mod in rel.mods}
-        swap = [mod for mod in rel.mods if not isinstance(mod, RelModuleUnit)]
-        if swap:
-            m.append('// the modules that take turns at one place: name, linked code begin, end, FNV-1a hash, functions\n'
-                     'static const PPCModuleCode Modules[] = {\n')
-            for mod in swap:
-                i = mod.info
-                m.append(f'\t{{ "{mod.name}", 0x{i["text"]:08X}u, 0x{i["text"] + i["size"]:08X}u, '
-                         f'0x{i["hash"]:016X}ull, Module_{mod.cname}, {mod_names[mod.cname]} }},\n')
-            m.append('};\n\n')
-        mods_init = f'Modules, {len(swap)}' if swap else 'nullptr, 0'
-        # modules recompiled for any load address: the code words the game's linker fills in
-        # (left out of the hash), then name, module id, g_ppcModDelta entry, stand-in code
-        # begin/end, hash, those words, functions
-        for mod in rel.relmods:
-            words = [(a - mod.canon_lo) // 4 for a in mod.info['masked']]
-            m.append(f'static const uint32_t Masked_{mod.cname}[] = {{\n')
-            for o in range(0, len(words), 16):
-                m.append('\t' + ','.join(str(w) for w in words[o:o + 16]) + ',\n')
-            m.append('\t0\n};\n')
-        if rel.relmods:
-            m.append('static const PPCRelModule RelModules[] = {\n')
-            for mod in rel.relmods:
-                i = mod.info
-                m.append(f'\t{{ "{mod.name}", {i["module"]}u, {mod.reloc_k}u, 0x{mod.canon_lo:08X}u, 0x{mod.canon_hi:08X}u, '
-                         f'0x{i["masked_hash"]:016X}ull, Masked_{mod.cname}, {len(i["masked"])}u, Module_{mod.cname}, '
-                         f'{mod_names[mod.cname]} }},\n')
-            m.append('};\n\n')
-        relmods_init = f'RelModules, {len(rel.relmods)}' if rel.relmods else 'nullptr, 0'
+        values('char* const AddrNames', [c_str(name) for name, _kind, _address in release.addrs], 'nullptr')
+        values('uint32_t Addrs', [f'0x{address:08X}u' for _name, _kind, address in release.addrs], '0')
+        values('uint32_t Deltas', [f'0x{offsets[release.index]:08X}u' for offsets in self.deltas], '0')
+        home_menu = '0, 0, 0'
+        home_menu_info = release.rso
+        if home_menu_info is not None:
+            begin = home_menu_info['text']
+            home_menu = (f'0x{begin:08X}u, 0x{begin + home_menu_info["size"]:08X}u, '
+                         f'0x{home_menu_info["hash"]:016X}ull')
+        modules, relocatable = self._module_tables(release, host_names, mapping, arrays)
         # how the staged main.dol (code mods, baked Gecko codes) differs from the installed
         # one: the program applies these bytes when it loads main.dol (runtime/kernel/boot.cpp)
-        if rel.dol_patch:
-            m.append('// main.dol changes: the bytes, then (file offset, size, bytes) per run\n'
-                     'static const uint8_t DolPatchData[] = {\n')
-            data = b''.join(d for _, d in rel.dol_patch)
-            for o in range(0, len(data), 32):
-                m.append('\t' + ','.join(f'0x{b:02X}' for b in data[o:o + 32]) + ',\n')
-            m.append('};\nstatic const PPCDolPatch DolPatches[] = {\n')
-            pos = 0
-            for off, d in rel.dol_patch:
-                m.append(f'\t{{ 0x{off:X}u, {len(d)}u, DolPatchData + {pos} }},\n')
-                pos += len(d)
-            m.append('};\n\n')
-        dol_init = (f'DolPatches, {len(rel.dol_patch)}, {rel.dol_size}u' if rel.dol_patch else 'nullptr, 0, 0')
+        patches = 'nullptr, 0, 0'
+        if release.dol_patch:
+            data, entries, position = bytearray(), [], 0
+            for offset, chunk in release.dol_patch:
+                entries.append(f'\t{{ 0x{offset:X}u, {len(chunk)}u, DolPatchData + {position} }},\n')
+                data += chunk
+                position += len(chunk)
+            arrays.append(self._byte_array('DolPatchData', data))
+            arrays.append('static const PPCDolPatch DolPatches[] = {\n' + ''.join(entries) + '};\n\n')
+            patches = f'DolPatches, {len(entries)}u, {release.dol_size}u'
         # the game's options (tools/stage.py load_options): what the settings show, the codes
         # the program's code engine runs while one is on, and main.dol's data it puts back
         # when one is turned off (runtime/gecko/gecko.cpp)
-        if rel.options:
-            for n, o in enumerate(rel.options):
-                rs = [r for r in rel.restores if r['option'] == n]
-                if rs:
-                    m.append(f'static const uint8_t OptionData{n}[] = {{ '
-                             + ','.join(f'0x{b:02X}' for r in rs for b in bytes.fromhex(r['bytes'])) + ' };\n')
-                    m.append(f'static const PPCOptionRestore OptionRestores{n}[] = {{\n')
-                    pos = 0
-                    for r in rs:
-                        size = len(r['bytes']) // 2
-                        m.append(f'\t{{ 0x{int(r["addr"], 16):08X}u, {size}u, OptionData{n} + {pos} }},\n')
-                        pos += size
-                    m.append('};\n')
-            m.append('// id, name, group, about, credit, setting it follows, on by default, Gecko codes,\n'
-                     '// data to put back when turned off\nstatic const PPCGameOption Options[] = {\n')
-            for n, o in enumerate(rel.options):
-                nr = sum(1 for r in rel.restores if r['option'] == n)
-                m.append(f'\t{{ {c_str(o["id"])}, {c_str(o["name"])}, {c_str(o["group"])}, {c_str(o["about"])}, '
-                         f'{c_str(o["credit"])}, {c_str(o["setting"])}, {"true" if o["default"] else "false"},\n'
-                         f'\t  {c_str(o["codes"])},\n'
-                         f'\t  {f"OptionRestores{n}" if nr else "nullptr"}, {nr} }},\n')
-            m.append('};\n\n')
-        opt_init = f'Options, {len(rel.options)}' if rel.options else 'nullptr, 0'
-        # the inserted (C2) codes' words at their cave addresses: some read data from their own
-        # PowerPC ("bl" to a "blrl" just before it), so the program puts them in memory there
-        # (only those in the code handler's area: a code list built into main.dol is in
-        # memory already, where its codes run from)
-        cave_words = {c + 4 * k: w for codes in rel.inserts.values() for c, ws, *_ in codes
-                      for k, w in enumerate(ws) if c < 0x80003000}
-        # and those compiled into code modules from a player's code file: their caves follow
-        # main.dol's in the same area (tools/gecko.py Result.module_caves)
-        for e in rel.staged_info().get('module_inserted', []):
-            c = int(e['cave'], 16)
-            if c < 0x80003000:
-                for k, w in enumerate(e['words']):
-                    cave_words[c + 4 * k] = int(w, 16)
-        if cave_words:
-            first, last = min(cave_words), max(cave_words)
-            m.append('// the inserted Gecko codes\' words, from their first cave address on\n'
-                     'static const uint32_t CaveWords[] = {\n')
-            words = [cave_words.get(x, 0) for x in range(first, last + 4, 4)]
-            for o in range(0, len(words), 8):
-                m.append('\t' + ', '.join(f'0x{w:08X}u' for w in words[o:o + 8]) + ',\n')
-            m.append('};\n\n')
-            opt_init += f', CaveWords, 0x{first:08X}u, {len(words)}'
-        else:
-            opt_init += ', nullptr, 0, 0'
+        options = self._option_tables(release, arrays)
+        caves = self._cave_words(release, arrays)
         # the versions the launcher offers (options.json "presets"): name, what it is, and the
         # options it turns on (indices into Options, comma-separated; the rest go off)
-        if rel.presets:
-            m.append('// presets: id, name, about, the options it turns on\nstatic const PPCGamePreset Presets[] = {\n')
-            for p in rel.presets:
-                m.append(f'\t{{ {c_str(p["id"])}, {c_str(p["name"])}, {c_str(p["about"])}, '
-                         f'"{",".join(str(i) for i in p["options"])}" }},\n')
-            m.append('};\n\n')
-            opt_init += f', Presets, {len(rel.presets)}'
-        else:
-            opt_init += ', nullptr, 0'
-        opt_init += ', ' + relmods_init
-        # the disc's own Gecko code list (a modded disc's main.dol, tools/stage.py): the program's
-        # code engine runs its data writes and ifs every frame (its code writes are compiled in)
-        gct = bytes.fromhex(rel.staged_info().get('builtin_gct', ''))
-        lists = rel.staged_info().get('builtin_lists') or []
-        if lists:
-            # a launcher's lists (tools/stage.py launcher_codes): "RCGL", then per list its
-            # address (big-endian) and size, then its .gct (runtime/gecko/gecko.cpp)
-            gct = b'RCGL' + b''.join(struct.pack('>II', int(e['addr'], 16), len(e['gct']) // 2) + bytes.fromhex(e['gct'])
-                                     for e in lists)
-        if gct:
-            m.append('// the disc\'s own Gecko code list (.gct)\nstatic const uint8_t BuiltinGct[] = {\n')
-            for o in range(0, len(gct), 32):
-                m.append('\t' + ','.join(f'0x{b:02X}' for b in gct[o:o + 32]) + ',\n')
-            m.append('};\n\n')
-            opt_init += f', BuiltinGct, {len(gct)}u'
-        else:
-            opt_init += ', nullptr, 0'
+        presets = 'nullptr, 0'
+        if release.presets:
+            rows = [f'\t{{ {c_str(preset.get("id", ""))}, {c_str(preset.get("name", ""))}, '
+                    f'{c_str(preset.get("about", ""))}, {c_str(",".join(str(index) for index in preset.get("options", [])))} }},\n'
+                    for preset in release.presets]
+            arrays.append('static const PPCGamePreset Presets[] = {\n' + ''.join(rows) + '};\n\n')
+            presets = f'Presets, {len(rows)}'
+        builtin = self._builtin_code_list(release, arrays)
+        # the functions' names (the recipe's symbols), for crash and hang reports (PPCFuncName)
+        names_table = []
+        function_names = func_names(names_table, 'FuncNames', release.funcs)
+        arrays += names_table
         # the patch sites this build checks (tools/patch_sites.py), so the program only tells
         # the player about others
-        opt_init += ', ' + (c_str(rel.patch_text) if rel.patch_text else 'nullptr')
-        opt_init += ', ' + names_init
-        m.append('// rso: the HOME menu module recompiled at its boot-time link address (tools/rso.py),\n'
-                 '// text begin, end and FNV-1a hash; used only once the module in memory matches.\n'
-                 '// Then the modules that take turns at one place, the main.dol changes, and the\n'
-                 '// code mods built in ("folder=fingerprint" lines), the game options.\n'
-                 f'extern const PPCRegionCode Code = {{ "{gid}", {rel.index}, FuncMappings, Originals, '
-                 f'{len(rel.addrs)}, AddrNames, Addrs, Deltas, {len(self.deltas)}, {rso_init}, {mods_init}, '
-                 f'{dol_init}, "{rel.code_mods}", {opt_init} }};\n\n'
-                 f'}}   // namespace {ns}\n')
-        out(f'{ns}/ppc_func_mapping.cpp', ''.join(m))
+        patch_sites = c_str(release.patch_text) if release.patch_text else 'nullptr'
+        code = ',\n\t'.join((
+            f'{c_str(release.region.game_id)}, {release.index}', 'FuncMappings', 'Originals',
+            f'{len(release.addrs)}, AddrNames, Addrs', f'Deltas, {len(self.deltas)}', home_menu, modules,
+            patches, f'"{release.code_mods}"', options, caves, presets, relocatable, builtin, patch_sites,
+            function_names))
+        out(f'{namespace}/ppc_func_mapping.cpp',
+            f'// Generated by tools/recomp.py; holds the translated functions for release '
+            f'{release.region.game_id} ({release.region.name})\n#include "../ppc_recomp.h"\n\nnamespace {namespace} {{\nusing namespace {NS};\n\n'
+            + ''.join(arrays) + f'extern const PPCRegionCode Code = {{\n\t{code}\n}};\n}}   // namespace {namespace}\n')
+        out(f'{namespace}/ppc_symbols.h', self._symbols_header(release))
 
-        sym = ['#pragma once\n// Known symbol addresses\n']
-        seen = set()
-        for f in rel.funcs:
-            n = f.get('name') or f.get('sym')
-            if not n:
-                continue
-            cid = ''.join(c if c.isalnum() or c == '_' else '_' for c in n)
-            if cid in seen:
-                continue
-            seen.add(cid)
-            sym.append(f'#define SYM_{cid} 0x{f["start"]:08X}\n')
-        out(f'{ns}/ppc_symbols.h', ''.join(sym))
+    @staticmethod
+    def _byte_array(variable, data):
+        rows = [', '.join(f'0x{byte:02X}' for byte in data[offset:offset + 16]) for offset in range(0, len(data), 16)]
+        return f'static const uint8_t {variable}[] = {{\n\t' + ',\n\t'.join(rows or ['0']) + '\n};\n\n'
+
+    def _module_tables(self, release, host_names, mapping, arrays):
+        """The Modules and RelModules initialisers (section 9 module tables)."""
+        taking_turns, relocatable = [], []
+        for module in release.mods:
+            mapping(f'Module_{module.cname}', [(entry['start'], host_names[(module.idx, entry['start'])])
+                                               for entry in module.funcs])
+            names_table = []
+            names = func_names(names_table, f'Names_{module.cname}', module.funcs)
+            arrays.extend(names_table)
+            begin = module.info['text']
+            if isinstance(module, RelModuleUnit):
+                masked_addresses = module.info.get('masked') or []
+                masked_word_indices = [
+                    ((int(address, 16) if isinstance(address, str) else address) - module.canon_lo) // 4
+                    for address in masked_addresses]
+                arrays.append(f'static const uint32_t Masked_{module.cname}[] = {{ '
+                              + ''.join(f'{index}u, ' for index in masked_word_indices) + '0 };\n\n')
+                relocatable.append(
+                    f'\t{{ {c_str(module.name)}, 0x{module.info["module"]:X}u, {module.reloc_k}u, '
+                    f'0x{module.canon_lo:08X}u, 0x{module.canon_hi:08X}u, 0x{module.info["masked_hash"]:016X}ull, '
+                    f'Masked_{module.cname}, {len(masked_word_indices)}u, Module_{module.cname}, {names} }},\n')
+            else:
+                taking_turns.append(
+                    f'\t{{ {c_str(module.name)}, 0x{begin:08X}u, 0x{begin + module.info["size"]:08X}u, '
+                    f'0x{module.info["hash"]:016X}ull, Module_{module.cname}, {names} }},\n')
+        tables = []
+        for variable, kind, rows in (('Modules', 'PPCModuleCode', taking_turns),
+                                     ('RelModules', 'PPCRelModule', relocatable)):
+            if rows:
+                arrays.append(f'static const {kind} {variable}[] = {{\n' + ''.join(rows) + '};\n\n')
+                tables.append(f'{variable}, {len(rows)}')
+            else:
+                tables.append('nullptr, 0')
+        return tables[0], tables[1]
+
+    def _option_tables(self, release, arrays):
+        """The Options initialiser with each option's restores (section 9)."""
+        if not release.options:
+            return 'nullptr, 0'
+        rows = []
+        for number, option in enumerate(release.options):
+            restores = [restore for restore in release.restores if restore.get('option') == number]
+            restore_table = 'nullptr, 0'
+            if restores:
+                data, entries = bytearray(), []
+                for restore in restores:
+                    chunk = bytes.fromhex(restore['bytes'])
+                    address = restore['addr']
+                    address = int(address, 16) if isinstance(address, str) else address
+                    entries.append(f'\t{{ 0x{address:08X}u, {len(chunk)}u, OptionData{number} + {len(data)} }},\n')
+                    data += chunk
+                arrays.append(self._byte_array(f'OptionData{number}', data))
+                arrays.append(f'static const PPCOptionRestore OptionRestores{number}[] = {{\n' + ''.join(entries) + '};\n\n')
+                restore_table = f'OptionRestores{number}, {len(entries)}'
+            texts = ', '.join(c_str(str(option.get(field) or '')) for field in
+                              ('id', 'name', 'group', 'about', 'credit', 'setting'))
+            default_on = 'true' if option.get('default') else 'false'
+            rows.append(f'\t{{ {texts}, {default_on}, {c_str(str(option.get("codes") or ""))}, {restore_table} }},\n')
+        arrays.append('static const PPCGameOption Options[] = {\n' + ''.join(rows) + '};\n\n')
+        return f'Options, {len(rows)}'
+
+    def _cave_words(self, release, arrays):
+        """The words of the inserted codes whose caves sit in the code handler's area (R9.2)."""
+        # the inserted (C2) codes' words at their cave addresses: some read data from their own
+        # PowerPC ("bl" to a "blrl" just before it), so the program puts them in memory there
+        # (only those in the code handler's area: a code list built into main.dol is in memory
+        # already, where its codes run from). Those compiled into code modules from a player's
+        # code file have their caves after main.dol's in the same area (tools/gecko.py
+        # Result.module_caves).
+        words = {}
+        units = [release] + [module for module in release.mods if isinstance(module, RelModuleUnit)]
+        for unit in units:
+            for codes in (getattr(unit, 'inserts', None) or {}).values():
+                for cave, code_words, _code_name, _guard in codes:
+                    if cave < 0x80003000:
+                        words.update({cave + 4 * position: word for position, word in enumerate(code_words)})
+        if not words:
+            return 'nullptr, 0, 0'
+        first, last = min(words), max(words)
+        cells = [f'0x{words.get(address, 0):08X}u' for address in range(first, last + 4, 4)]
+        arrays.append('static const uint32_t CaveWords[] = {\n\t' + ',\n\t'.join(cells) + '\n};\n\n')
+        return f'CaveWords, 0x{first:08X}u, {len(cells)}u'
+
+    def _builtin_code_list(self, release, arrays):
+        """The disc's own Gecko code list as .gct bytes, or the RCGL bundle of its lists."""
+        # the disc's own Gecko code list (a modded disc's main.dol, tools/stage.py): the
+        # program's code engine runs its data writes and ifs every frame (its code writes are
+        # compiled in)
+        staged = release.staged_info()
+        data = None
+        # a launcher's lists (tools/stage.py launcher_codes): "RCGL", then per list its address
+        # (big-endian) and size, then its .gct (runtime/gecko/gecko.cpp)
+        if staged.get('builtin_lists'):
+            data = bytearray(b'RCGL')
+            for entry in staged['builtin_lists']:
+                address = entry['addr']
+                address = int(address, 16) if isinstance(address, str) else address
+                chunk = bytes.fromhex(entry['gct'])
+                data += struct.pack('>II', address, len(chunk)) + chunk
+        elif staged.get('builtin_gct'):
+            data = bytes.fromhex(staged['builtin_gct'])
+        if not data:
+            return 'nullptr, 0'
+        arrays.append(self._byte_array('BuiltinGct', data))
+        return f'BuiltinGct, {len(data)}u'
+
+    @staticmethod
+    def _symbols_header(release):
+        """#define SYM_<identifier> per named function (R9.3)."""
+        symbol_names = ((entry.get('name') or entry.get('sym'), entry) for entry in release.funcs)
+        first_start_by_identifier = {}
+        for identifier, entry in ((release_symbol_identifier(symbol_name), entry)
+                                  for symbol_name, entry in symbol_names if symbol_name):
+            first_start_by_identifier.setdefault(identifier, entry['start'])
+        return '#pragma once\n' + ''.join(f'#define SYM_{identifier} 0x{start:08X}\n'
+                                          for identifier, start in first_start_by_identifier.items())
+
+
+
+
+def _run_summary_line(generator, source_file_count, shared_copies):
+    """What a finished run reports (R2.1.5): the releases, the files, how the functions were
+    shared, the offset and selected instructions, and the module copies shared."""
+    counts = generator.stats
+    release_ids = ', '.join(release.region.game_id for release in generator.rels)
+    parts = (f'{release_ids}: {source_file_count} source files',
+             'functions ' + ', '.join(f'{kind} {counts[kind]}' for kind in ('shared', 'per release', 'single')),
+             f'{counts["delta"]} instructions use release offsets ({len(generator.deltas)} distinct), '
+             f'{counts["select"]} picked per release',
+             f'{shared_copies} module function copies shared')
+    return '; '.join(parts)
 
 
 def main():
-    regions = sorted({by_id(x) for x in sys.argv[1:]}, key=REGIONS.index)
-    if not regions:
-        sys.exit(__doc__)
-    rels = [Release(r) for r in regions]
-    gen = Generator(rels)
-    gen.pair()
-    with process_pool(len(rels)) as pool:
-        bodies = pool.map(release_bodies, [(r.region.game_id, r.names) for r in rels])
-    saved = gen.share_modules(bodies) if len(rels) > 1 else 0
-    files = gen.write(bodies, os.path.join(WORK, 'generated', GAME))   # one folder per game (recipes.WORK)
-    st = gen.stats
-    print(f'{", ".join(r.region.game_id for r in rels)}: wrote {len(files)} source files; functions: '
-          f'{st["shared"]} shared, {st["per release"]} per release, {st["single"]} in one release; '
-          f'{st["delta"]} instructions with release offsets ({len(gen.deltas)} offsets), '
-          f'{st["select"]} picked by release; {saved} module function copies shared', file=sys.stderr)
+    """Generates the recompiled code of the releases named on the command line (R8.10)."""
+    requested_ids = frozenset(sys.argv[1:])
+    if not requested_ids:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    # every ID is checked (an unknown one stops the run there) before any work starts
+    list(map(by_id, sorted(requested_ids)))
+    generator = Generator([Release(region) for region in REGIONS if region.game_id in requested_ids])
+    generator.pair()   # (the workers need each release's names)
+    release_count = len(generator.rels)
+    with process_pool(release_count) as workers:
+        bodies = workers.map(per_release_worker,
+                             [(release.region.game_id, release.names) for release in generator.rels])
+    shared_copies = generator.share_modules(bodies) if release_count > 1 else 0
+    files = generator.write(bodies, os.path.join(WORK, 'generated', GAME))   # one folder per game (recipes.WORK)
+    print(_run_summary_line(generator, len(files), shared_copies), file=sys.stderr)
 
 
 if __name__ == '__main__':

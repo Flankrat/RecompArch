@@ -134,4 +134,119 @@ inline constexpr u32 SetException(u32 fpscr, u32 mask)
   return ExceptionSummary(fpscr);
 }
 
+// ---------------------------------------------------------------------------------------------
+// The single-precision fused multiply-add rule of the Gekko (fmadds, fmsubs, fnmadds, fnmsubs and
+// the paired-single multiply-adds). Moved unchanged from Dolphin's interpreter (Core/PowerPC/
+// Interpreter/Interpreter_FPUtils.h: Force25Bit and the single-precision path of NI_madd_msub;
+// the reasoning behind the tie correction is documented there) for C1f (2026-12), so the ported
+// interpreter and the recompiled code (runtime/cpu/ppc_context.h ppc_madd_single /
+// ppc_msub_single) use one definition. NaN selection, exception flags and FPSCR updates stay with
+// the callers.
+//
+// The fused multiply-add primitive is FLOATRULES_FMA(x, y, z) = x * y + z rounded once. An
+// includer may define it before including this header (the game's library, which has no C
+// library, maps it to the program's fma through the host table); by default it is the compiler
+// builtin.
+#ifndef FLOATRULES_FMA
+#define FLOATRULES_FMA(x, y, z) __builtin_fma((x), (y), (z))
+#endif
+
+// frC as the Gekko's single-precision multiply sees it: rounded to a 25-bit significand (ties
+// away from zero, whatever the rounding mode), the exponent kept; subnormals are rounded at
+// their own leading bit.
+inline double Force25Bit(double d)
+{
+  using s64 = __INT64_TYPE__;
+  u64 integral = __builtin_bit_cast(u64, d);
+
+  u64 exponent = integral & DOUBLE_EXP;
+  u64 fraction = integral & DOUBLE_FRAC;
+
+  if (exponent == 0 && fraction != 0)
+  {
+    // Subnormals get "normalized" before they're rounded
+    // In the end, this practically just means that the rounding is
+    // at a different bit
+
+    s64 keep_mask = 0xFFFFFFFFF8000000LL;
+    u64 round = 0x8000000;
+
+    // Shift the mask and rounding bit to the right until
+    // the fraction is "normal"
+    // That is to say shifting it until the MSB of the fraction
+    // would escape into the exponent
+    u32 shift = __builtin_clzll(fraction) - (63 - 52);
+    keep_mask >>= shift;
+    round >>= shift;
+
+    // Round using these shifted values
+    integral = (integral & keep_mask) + (integral & round);
+  }
+  else
+  {
+    integral = (integral & 0xFFFFFFFFF8000000ULL) + (integral & 0x8000000);
+  }
+
+  return __builtin_bit_cast(double, integral);
+}
+
+// a * c + b (subtract = false) or a * c - b (subtract = true) as the Gekko's single-precision
+// fused multiply-add computes it: c through Force25Bit, then one fused multiply-add whose result
+// is corrected so that the later rounding to single precision rounds only once. Returns the
+// double that the caller rounds to single. NaN inputs give a NaN (the caller picks which one).
+inline double MaddMsubSingle(double a, double c, double b, bool subtract)
+{
+  double value;
+
+  // For single precision inputs, we never actually cast to a float -- we instead compute the
+  // result using a 64-bit FMA, and if the bits end up being an even tie when converting to
+  // a float, we approximate (for single-precision-only inputs this will be exact) the
+  // amount rounded by the FMA, and use that to manually fix which direction we round!
+  // We of course still properly round `c` first, though.
+  const double c_round = Force25Bit(c);
+
+  // First, we compute the 64-bit FMA forwards
+  const double b_sign = subtract ? -b : b;
+  value = FLOATRULES_FMA(a, c_round, b_sign);
+
+  // We then check if we're currently tying in rounding direction
+  const u64 result_bits = __builtin_bit_cast(u64, value);
+
+  // The mask of the `d` bits as shown in the comments of Dolphin's NI_madd_msub
+  const u64 D_MASK = 0x000000001fffffff;
+  // The mask of `d` which would force a tie to even, which is the only case where there
+  // can be potentially be differences compared to just casting to an f32 directly.
+  const u64 EVEN_TIE = 0x0000000010000000;
+
+  // Because we check this entire mask which includes a 1 bit, we can be sure that
+  // if this result passes, the input is not an infinity that would become a NaN.
+  // If we had only checked for a subset of these bits (e.g. only checking if the last
+  // one was 0), we would have needed to also check if the exponent was all ones.
+  if ((result_bits & D_MASK) == EVEN_TIE)
+  {
+    // Because we have a tie, we now compute any error in the FMA calculation
+    // via an error-free transformation (Ole Møller's 2Sum algorithm), with a * c_round taken
+    // as one operand so an FMA computes it exactly (see Dolphin's NI_madd_msub for the steps
+    // and why the sign of `error` is right).
+    const double a_prime = b_sign - value;
+    const double b_prime = value + a_prime;
+    const double delta_a = FLOATRULES_FMA(a, c_round, a_prime);
+    const double delta_b = b_sign - b_prime;
+    const double error = delta_a + delta_b;
+
+    // This "error" value represents the number such that `value - error == exact_result`.
+    if (error != 0.0)
+    {
+      // Because the error is nonzero here, we actually do need to round a specific direction
+      // and don't want to just tie to even! (The result is not cast to float here: the
+      // instructions do that on their own afterwards.)
+      if ((error > 0.0) == (value > 0.0))
+        value = __builtin_bit_cast(double, result_bits + 1);  // Tie is too small, round up.
+      else
+        value = __builtin_bit_cast(double, result_bits - 1);  // Tie is too large, round down.
+    }
+  }
+  return value;
+}
+
 }  // namespace FloatRules

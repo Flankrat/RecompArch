@@ -11,6 +11,8 @@
 // (C2c, 2026-12: the default NaN and the FPSCR update of SetFPExceptionAlways /
 // UpdateFPExceptionSummary come from FloatRules.h, shared with runtime/cpu/ppc_context.h; the
 // program exception check stays here.)
+// (C1f, 2026-12: Force25Bit's body and NI_madd_msub's single-precision path moved unchanged to
+// FloatRules.h (Force25Bit, MaddMsubSingle), so the recompiled code uses the same rule.)
 
 #pragma once
 
@@ -108,39 +110,10 @@ inline double ForceDouble(const UReg_FPSCR& fpscr, double d)
   return d;
 }
 
+// (C1f, 2026-12: the body moved unchanged to FloatRules.h, shared with the recompiled code)
 inline double Force25Bit(double d)
 {
-  u64 integral = std::bit_cast<u64>(d);
-
-  u64 exponent = integral & Common::DOUBLE_EXP;
-  u64 fraction = integral & Common::DOUBLE_FRAC;
-
-  if (exponent == 0 && fraction != 0)
-  {
-    // Subnormals get "normalized" before they're rounded
-    // In the end, this practically just means that the rounding is
-    // at a different bit
-
-    s64 keep_mask = 0xFFFFFFFFF8000000LL;
-    u64 round = 0x8000000;
-
-    // Shift the mask and rounding bit to the right until
-    // the fraction is "normal"
-    // That is to say shifting it until the MSB of the fraction
-    // would escape into the exponent
-    u32 shift = std::countl_zero(fraction) - (63 - Common::DOUBLE_FRAC_WIDTH);
-    keep_mask >>= shift;
-    round >>= shift;
-
-    // Round using these shifted values
-    integral = (integral & keep_mask) + (integral & round);
-  }
-  else
-  {
-    integral = (integral & 0xFFFFFFFFF8000000ULL) + (integral & 0x8000000);
-  }
-
-  return std::bit_cast<double>(integral);
+  return FloatRules::Force25Bit(d);
 }
 
 // these functions allow globally modify operations behaviour
@@ -424,91 +397,10 @@ inline FPResult NI_madd_msub(PowerPC::PowerPCState& ppc_state, double a, double 
   }
   else
   {
-    // For single precision inputs, we never actually cast to a float -- we instead compute the
-    // result using a 64-bit FMA, and if the bits end up being an even tie when converting to
-    // a float, we approximate (for single-precision-only inputs this will be exact) the
-    // amount rounded by the FMA, and use that to manually fix which direction we round!
-    // We of course still properly round `c` first, though.
-    const double c_round = Force25Bit(c);
-
-    // First, we compute the 64-bit FMA forwards
-    const double b_sign = sub ? -b : b;
-    result.value = std::fma(a, c_round, b_sign);
-
-    // We then check if we're currently tying in rounding direction
-    const u64 result_bits = std::bit_cast<u64>(result.value);
-
-    // The mask of the `d` bits as shown in the above comments
-    const u64 D_MASK = 0x000000001fffffff;
-    // The mask of `d` which would force a tie to even, which is the only case where there
-    // can be potentially be differences compared to just casting to an f32 directly.
-    const u64 EVEN_TIE = 0x0000000010000000;
-
-    // Because we check this entire mask which includes a 1 bit, we can be sure that
-    // if this result passes, the input is not an infinity that would become a NaN.
-    // If we had only checked for a subset of these bits (e.g. only checking if the last
-    // one was 0), we would have needed to also check if the exponent was all ones.
-    if ((result_bits & D_MASK) == EVEN_TIE)
-    {
-      // Because we have a tie, we now compute any error in the FMA calculation
-      // via an error-free transformation (Ole Møller's 2Sum algorithm)
-      // s  := a  + b
-      // a' := s  - b
-      // b' := s  - a'
-      // da := a  - a'
-      // db := b  - b'
-      // t  := da + db
-      // But for these calculations, we assume "a" := a * c_round, allowing the usage of FMA,
-      // both being shorter and allowing for likely necessary increased precision!
-      // We also switch up the signs a bit so we don't introduce an instruction simply to
-      // negate one of the operands of an FMA
-      const double a_prime = b_sign - result.value;
-      const double b_prime = result.value + a_prime;
-      const double delta_a = std::fma(a, c_round, a_prime);
-      const double delta_b = b_sign - b_prime;
-      const double error = delta_a + delta_b;
-
-      // `error` will properly match the direction for rounding *even for 64-bit inputs*.
-      // Thoroughly proving that this works for even all normal values isn't entirely trivial,
-      // nor are the exact details really important, but the basic logic is:
-      // result.value = roundf64(a * c_round + b_sign) = a * c_round + b_sign - e0
-      // a_prime = roundf64(b_sign - a * c_round - b_sign + e0)
-      //         = -a * c_round + e0 - e1
-      // b_prime = roundf64(a * c_round + b_sign - e0 - a * c_round + e0 - e1)
-      //         = b_sign - e1 - e2
-      // delta_a = roundf64(a * c_round - a * c_round + e0 - e1)
-      //         = e0 - e1 - e3
-      // delta_b = roundf64(b_sign - b_sign + e1 + e2)
-      //         = e1 + e2 - e4
-      // error   = roundf64(delta_a + delta_b)
-      //         = roundf64(e0 + e2 - e3 - e4)
-      // Then showing that e2 - e3 - e4 is tiny enough to not change the sign of
-      // e0 (the true error value, as `error` can't capture all of the possible precision),
-      // including that if the true e0 = 0 then e1 = e2 = e3 = e4 = error = 0.
-
-      // This "error" value represents the number such that `result.value - error == exact_result`.
-      if (error != 0.0)
-      {
-        // Because the error is nonzero here, we actually do need to round a specific direction
-        // and don't want to just tie to even!
-
-        // Note that it should never be possible for the error to be NaN if the result isn't either
-        // infinite or NaN itself. It would require:
-        // da == inf, db == -inf
-        // Which expanded out is:
-        // a - ((a + b) - b) == inf, b - ((a + b) - ((a + b) - b)) == -inf, where
-        // a + b isn't infinite. This means (a + b) - b must be infinite on the left,
-        // but this will end up giving the right hand side the same sign of infinity.
-        // All this to say we don't check for `if (!std::isnan(error))` for the `else` statement.
-        // Also note that we do not cast to a float here,
-        // as individual instructions using this function will on their own afterwards.
-
-        if ((error > 0.0) == (result.value > 0.0))
-          result.value = std::bit_cast<double>(result_bits + 1);  // Tie is too small, round up.
-        else
-          result.value = std::bit_cast<double>(result_bits - 1);  // Tie is too large, round down.
-      }
-    }
+    // (C1f, 2026-12: this single-precision path - Force25Bit of c, one fused multiply-add and the
+    // tie correction - moved unchanged to FloatRules.h as MaddMsubSingle, shared with the
+    // recompiled code's ppc_madd_single / ppc_msub_single)
+    result.value = FloatRules::MaddMsubSingle(a, c, b, sub);
   }
 
   if (std::isnan(result.value))

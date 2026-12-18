@@ -108,19 +108,19 @@ class CodeStampTest(unittest.TestCase):
         self.assertEqual(cs.read_gen(gen), cs.gen_part('brawl', self.root))
 
     def test_library_stamp_matches_program(self):
-        # what build_game_dll.py compiles in is what the program's table holds
+        # what build_game_dll.py compiles in is what the program's table holds, then the variant
         gen = os.path.join(self.root, 'generated', 'brawl')
         objs = os.path.join(self.root, 'objs')
         os.makedirs(gen)
         os.makedirs(objs)
         cs.write_gen('brawl', gen, self.root)
-        path = build_game_dll.write_stamp(gen, os.path.join(self.root, 'runtime'), objs)
+        path = build_game_dll.write_stamp(gen, os.path.join(self.root, 'runtime'), objs, 'plain')
         with open(path) as f:
-            self.assertIn(f'"{self.stamp()}"', f.read())
+            self.assertIn(f'"{cs.with_variant(self.stamp(), "plain")}"', f.read())
         # unchanged: not rewritten (it would compile again)
         t = os.path.getmtime(path)
         os.utime(path, (t - 100, t - 100))
-        build_game_dll.write_stamp(gen, os.path.join(self.root, 'runtime'), objs)
+        build_game_dll.write_stamp(gen, os.path.join(self.root, 'runtime'), objs, 'plain')
         self.assertEqual(os.path.getmtime(path), t - 100)
 
 
