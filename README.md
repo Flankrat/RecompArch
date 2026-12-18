@@ -225,20 +225,20 @@ In GameCube and Wii games:
 
 Sonic and the Black Knight's defaults, as an example:
 
-| Controller | Keyboard | Action |
+| Gamepad | Keys | Effect |
 |---|---|---|
-| Left stick | WASD | Move |
-| A | Space | Jump, homing attack |
-| X (hold to repeat) | J or left mouse button | Slash (swing the sword) |
-| Flick the right stick | | Slash in that direction |
-| B, then X | K | Soul Surge |
-| RB | Left Shift or right mouse button | Guard, talk |
-| LB | Q | The Nunchuk's C button |
-| Y | L | Shake the Nunchuk |
-| RT / LT | U / - | Thrust the Remote forward / pull it back |
-| Start | Enter | Pause (the Wii's + button) |
-| View + Start | H | The HOME menu |
-| D-pad | Arrow keys | D-pad |
+| Left stick | WASD | Movement |
+| A | Space | Jump and homing attack |
+| X (repeats while held) | J or left mouse button | Sword slash |
+| Right stick flick | | Slash toward the flicked direction |
+| B followed by X | K | Soul Surge |
+| RB | Left Shift or right mouse button | Guard and talk |
+| LB | Q | Nunchuk C button |
+| Y | L | Nunchuk shake |
+| RT / LT | U / - | Remote thrust forward or pull back |
+| Start button | Enter | Pause (the Wii + button) |
+| View + Start buttons | H | Opens the HOME menu |
+| Directional pad | Arrow keys | Wii D-pad |
 
 Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in progress
 (`recipes/x360/freeriders/hooks/`).

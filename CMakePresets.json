@@ -14,7 +14,7 @@
         {
             "name": "windows-clang",
             "inherits": "clang-base",
-            "displayName": "Windows (clang-cl)",
+            "displayName": "Windows with clang-cl",
             "description": "clang-cl + lld-link with Ninja; the Windows SDK is found automatically",
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang-cl",
@@ -31,7 +31,7 @@
         {
             "name": "linux-clang",
             "inherits": "clang-base",
-            "displayName": "Linux (clang)",
+            "displayName": "Linux with clang",
             "description": "clang + Ninja; see docs/linux.md for the Linux libraries",
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang",

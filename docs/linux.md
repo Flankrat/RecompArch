@@ -13,13 +13,13 @@ three times as much work. Everything that differs from Windows is in
 
 The runtime matches the Windows one in everything outside `runtime/platform/linux`.
 
-| Area | Windows | Linux |
+| Component | Windows | Linux |
 |---|---|---|
 | Window and events | A Win32 window thread | An SDL3 window on the main thread; the game runs on a second thread with a 256 MiB stack |
 | Graphics | Direct3D 11 | Chosen in Graphics > GameCube / Wii > Backend: the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 over Vulkan; what Auto picks), the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, shared with Android) or OpenGL 4.5 (`runtime/gx/gfx_opengl.cpp`). Only D3D11 has the in-game overlay so far |
 | HLSL compiler | `d3dcompiler_47` | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (the compiler of Wine and Proton), linked into the program |
 | Input | XInput and `GetAsyncKeyState` | SDL3 gamepads (Steam Input included), keyboard and mouse, with the same bindings and key names |
-| Audio | XAudio2 | SDL3 audio streams (PipeWire, PulseAudio or ALSA) |
+| Audio | XAudio2 | SDL3 audio streams on top of PipeWire, PulseAudio or ALSA |
 | Launcher and overlay | The ImGui Win32 backend and COM dialogs | The ImGui SDL3 backend, SDL's file dialog (desktop portal or zenity) and SDL message boxes |
 | Mod browser | WinHTTP, WIC and the Recycle Bin | The system's libcurl, libpng and libjpeg, loaded when needed; removed mods are deleted |
 | Guest memory | `VirtualAlloc2` placeholders with `MapViewOfFile3` | `memfd_create` with `mmap(MAP_FIXED)` |

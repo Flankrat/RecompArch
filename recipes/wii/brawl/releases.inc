@@ -16,8 +16,8 @@ constexpr KnownFile kFilesRSBE01[] = {
 const GameRelease Releases[] = {
     { "RSBE01", "USA", TitleId("RSBE"), "USA", "RVL-001(USA)", "LU", "NTSC", "US", 0x31,
       kFilesRSBE01, std::size(kFilesRSBE01), &Info },
-    // Project+: the USA disc plus Project+'s SD card files (tools/mod_release.py); its folder
-    // says which release it is (recomparch_release.txt), its disc is the USA one
+    // Project+ is the USA disc with Project+'s SD card files added (tools/mod_release.py).
+    // The release is recognised by its folder (recomparch_release.txt); the disc is the USA one
     { "RSBEPP", "Project+", TitleId("RSBE"), "USA", "RVL-001(USA)", "LU", "NTSC", "US", 0x31,
       kFilesRSBE01, std::size(kFilesRSBE01), &Info },
 };

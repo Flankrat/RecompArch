@@ -256,13 +256,12 @@ if(MSVC_FRONTEND)
     endif()
 endif()
 
-# ---------------------------------------------------------------- disc image installer
-# The installer reads the disc image with nod (MIT OR Apache-2.0, used under MIT;
-# https://github.com/encounter/nod), as a prebuilt package downloaded at configure time.
-# It comes from our
-# fork, https://github.com/Flankrat/nod (branch user-keys), which is upstream v2.0.0-alpha.12
-# without the Wii common keys built in: the player supplies the key (runtime/install/wii_key.h)
-# and RecompArch ships no console keys.
+# ==== Disc image installer (nod) ====
+# Disc images are read through nod (https://github.com/encounter/nod), which is licensed
+# under both Apache-2.0 and MIT; we use it under MIT. CMake fetches a prebuilt package of it
+# at configure time. The package is built from our fork https://github.com/Flankrat/nod
+# (branch user-keys): nod release 2.0.0-alpha.12 minus the built-in Wii common keys. The
+# player provides the key (runtime/install/wii_key.h); RecompArch includes no console keys.
 include(FetchContent)
 include(cmake/rcheevos.cmake)   # RetroAchievements (the installer hashes discs with it too)
 include(cmake/shadercross.cmake)   # glslang + SPIRV-Cross: Dolphin's post-processing shaders
@@ -577,7 +576,7 @@ elseif(ANDROID)
     include(cmake/mod_deps.cmake)
 endif()
 
-# ---------------------------------------------------------------- SDL3
+# ==== SDL3 ====
 # SDL3 comes from https://libsdl.org (zlib licence), downloaded at configure time. On Linux it
 # is a shared library that gives the program its
 # window, input, audio and dialogs. Windows: linked statically, only its gamepad support, for
@@ -610,17 +609,18 @@ if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(SDL3)
 endif()
 
-# ---------------------------------------------------------------- Linux platform libraries
-# Linux downloads are pinned to a release and hash like nod and ImGui; shared libraries go
-# next to the program in the build folder and into the AppImage bundle via tools/package_linux.sh
+# ==== Linux libraries ====
+# Linux downloads are pinned by release and by hash, the same as nod and ImGui. The shared
+# libraries land beside the program in the build folder, and tools/package_linux.sh bundles
+# them into the AppImage.
 # SDL3 — zlib — declared above
 # dxvk-native — zlib — Direct3D 11 implemented over Vulkan (https://github.com/doitsujin/dxvk)
-#   Steam Runtime build; its bundled MinGW headers are LGPL-2.1+ but only data structure
-#   definitions, see its include/dxvk/README.md
+#   Steam Runtime build. For the MinGW headers it ships, see include/dxvk/README.md in the
+#   package: they are LGPL-2.1+, yet hold nothing except data structure definitions
 # vkd3d-shader — LGPL-2.1+ — HLSL to DXBC for the program, linked statically
 #   (https://gitlab.winehq.org/wine/vkd3d)
-# Vulkan-Headers (Khronos, Apache-2.0/MIT, headers only): the Vulkan backend everywhere, and
-# vkd3d-shader's build on Linux and Android
+# Vulkan-Headers (headers only, from Khronos, under MIT or Apache-2.0 terms): needed by the
+# Vulkan backend on every platform and by the vkd3d-shader build on Linux and Android
 if(WIN32 OR LINUX OR ANDROID)
     FetchContent_Declare(vulkan_headers
         URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
