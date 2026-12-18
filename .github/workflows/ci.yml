@@ -43,18 +43,23 @@ jobs:
       - name: Install build tools and libraries (Linux, as in docs/linux.md)
         if: runner.os == 'Linux'
         run: |
+          # g++-13's libstdc++ (C++20 <format>) comes from the toolchain PPA on 22.04; clang-19
+          # and lld-19 from LLVM's own apt repository (https://apt.llvm.org), as docs/linux.md
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          codename=$(lsb_release -cs)
+          echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-19 main" | sudo tee /etc/apt/sources.list.d/llvm-19.list
           sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
           sudo apt-get update
-          sudo apt-get install -y clang-15 lld-15 g++-13 ninja-build bison flex libjson-perl libvulkan-dev \
+          sudo apt-get install -y clang-19 lld-19 g++-13 ninja-build bison flex libjson-perl libvulkan-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
             libibus-1.0-dev libusb-1.0-0-dev
-          # lld-15 has no plain ld.lld in /usr/bin (only ld.lld-15), so the Python tools'
+          # lld-19 has no plain ld.lld in /usr/bin (only ld.lld-19), so the Python tools'
           # search (tools/build_game_dll.py find_llvm: clang on the PATH, then ld.lld beside
-          # it) would pair /usr/bin/clang with a missing /usr/bin/ld.lld. LLVM 15's own folder
+          # it) would pair /usr/bin/clang with a missing /usr/bin/ld.lld. LLVM 19's own folder
           # has clang and ld.lld together; the stand-in library step below passes it as --llvm.
-          echo "RECOMP_LLVM=/usr/lib/llvm-15/bin" >> "$GITHUB_ENV"
+          echo "RECOMP_LLVM=/usr/lib/llvm-19/bin" >> "$GITHUB_ENV"
 
       # Visual Studio's headers, libraries and Windows SDK for clang-cl
       - name: Visual Studio developer environment (Windows)
@@ -80,7 +85,7 @@ jobs:
       - name: Configure
         run: |
           extra=""
-          if [ "$RUNNER_OS" = Linux ]; then extra="-DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15"; fi
+          if [ "$RUNNER_OS" = Linux ]; then extra="-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19"; fi
           for try in 1 2 3 4; do
             cmake --preset ${{ matrix.preset }} $extra && exit 0
             echo "::warning::configure failed (try $try), retrying in 30 s"
@@ -109,7 +114,7 @@ jobs:
             'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };' > $gen/ppc_regions.cpp
           echo ppc_regions.cpp > $gen/sources.txt
           echo 0123456789abcdef > $gen/stamp.txt
-          if [ "$RUNNER_OS" = Linux ]; then lib=build/ci_stub.so; llvm="--llvm /usr/lib/llvm-15/bin"; else lib=build/ci_stub.dll; llvm=""; fi
+          if [ "$RUNNER_OS" = Linux ]; then lib=build/ci_stub.so; llvm="--llvm /usr/lib/llvm-19/bin"; else lib=build/ci_stub.dll; llvm=""; fi
           python tools/build_game_dll.py --game ci_stub --generated $gen --out $lib $llvm
           python - "$lib" <<'PY'
           import sys
@@ -170,7 +175,7 @@ jobs:
             echo "::group::$game ($app)"
             ok=0
             for try in 1 2 3; do
-              if cmake --preset ${{ matrix.preset }} -DCMAKE_C_COMPILER=clang-15 -DCMAKE_CXX_COMPILER=clang++-15 \
+              if cmake --preset ${{ matrix.preset }} -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
                    -DRECOMP_GAMES=$game && cmake --build --preset ${{ matrix.preset }}; then ok=1; break; fi
               echo "::warning::$game standalone build failed (try $try), retrying in 30 s"
               sleep 30
