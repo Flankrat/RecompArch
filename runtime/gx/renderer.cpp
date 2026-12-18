@@ -2681,11 +2681,12 @@ static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* has
         LOG_INFO("texture {:08x} ({}x{}, {} levels): its mip levels are drawn by hand", addr, w, h, levels);
     }
     if (g_dumpTextures) HiRes_Dump(data, levelSize[0], pal, palLeft, fmt, w, h, mipmapped, decoded[0].data());
+    // a captured frame keeps each uploaded texture's top level as a picture, named by its
+    // address and format
     if (capturing)
     {
-        char path[64];
-        snprintf(path, sizeof(path), "tex_%08x_f%u.bmp", addr, fmt);
-        SaveRGBA32BMP(path, decoded[0].data(), w, h);
+        const std::string pictureName = std::format("tex_{:08x}_f{}.bmp", addr, fmt);
+        SaveRGBA32BMP(pictureName.c_str(), decoded[0].data(), w, h);
     }
     static int uploadsLogged = 0;
     if (uploadsLogged < 40)
@@ -2766,17 +2767,13 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
         for (int i = 0; i < 8; i++) names[i] = withTextures ? &s_texName[i] : nullptr;
         GraphicsMods_Projection(orthographic, names, 8, c.proj);
     }
-    // the viewport's depth: o.pos.z = w * depth.x + z * depth.y (in 24-bit units over 2^24)
-    const float zRange = XFFloat(0x1000 + XF_VIEWPORT + 2), farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
-    c.depth[0] = farZ / 16777216.0f;
-    c.depth[1] = zRange / 16777216.0f;
-    if (s_depthInViewport)
-    {
-        // z / w from -1..0 to the host's 0..1 (o.pos.z = w * depth.x + z * depth.y); the
-        // viewport's depth range then gives GX's depth (Flush, DepthRangeInViewport)
-        c.depth[0] = 1.0f;
-        c.depth[1] = 1.0f;
-    }
+    // depth: the viewport's far value and depth range in units of the 24-bit depth buffer (both 1
+    // when the host viewport applies the range itself), then the x and y mirroring. In that case
+    // the shader only moves z / w from GX's -1..0 into the host's 0..1, and the host viewport's
+    // depth range, set up by Flush when DepthRangeInViewport says so, turns it into GX's depth
+    auto viewportValue = [](uint32_t index) { return XFFloat(0x1000 + XF_VIEWPORT + index); };
+    c.depth[0] = s_depthInViewport ? 1.0f : viewportValue(5) / 16777216.0f;
+    c.depth[1] = s_depthInViewport ? 1.0f : viewportValue(2) / 16777216.0f;
     c.depth[2] = *flipX;
     c.depth[3] = *flipY;
     // ambient 0 / 1 and material 0 / 1 colours, R G B A from the top byte down
@@ -2805,28 +2802,31 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
         c.vertexRound[1] = std::fabs(2.0f * wd);
         c.vertexRound[2] = std::fabs(2.0f * ht);
     }
-    // a vertex without a colour: the game's MissingColorValue (RGBA) in Dolphin's settings
-    uint32_t mc = g_videoConfig.missingColor;
-    c.missingColor[0] = (float)(mc >> 24) / 255.0f;
-    c.missingColor[1] = (float)((mc >> 16) & 0xFF) / 255.0f;
-    c.missingColor[2] = (float)((mc >> 8) & 0xFF) / 255.0f;
-    c.missingColor[3] = (float)(mc & 0xFF) / 255.0f;
-    // lines and points (ExpandLinesPoints): Dolphin's GeometryShaderManager lineptparams /
-    // texoffset. BP 0x22: line width and point size in 1/6 pixels, then the texture offsets'
-    // sizes (Dolphin's LINE_PT_TEX_OFFSETS); BP 0x30 + 2i bits 18 / 19: texcoord i gets them
-    static const int kLinePtTexOffsets[8] = { 0, 16, 8, 4, 2, 1, 1, 1 };
-    uint32_t lp = BP(0x22);
+    // the colour given to vertices that have none: the game's MissingColorValue from Dolphin's
+    // per-game settings (the setting holds R in its top byte, A in its lowest)
+    for (int missingChannel = 0; missingChannel < 4; missingChannel++)
+        c.missingColor[missingChannel] = (float)((g_videoConfig.missingColor >> (24 - 8 * missingChannel)) & 0xFF) / 255.0f;
+    // lines and points (BP 0x22), read by ExpandLinesPoints' shaders; these are the values
+    // Dolphin's GeometryShaderManager keeps as lineptparams and texoffset. The viewport's full
+    // extent, then per shape (0 lines, 1 points) its size in sixths of a pixel, which texture
+    // coordinates it offsets (bit 18 / bit 19 of each coordinate's size register, BP 0x30 + 2i
+    // for coordinate i) and by how much (a 3-bit code each)
+    const uint32_t lineWord = BP(0x22);
     c.linePt[0] = 2.0f * wd;
     c.linePt[1] = -2.0f * ht;
-    c.linePt[2] = (float)(lp & 0xFF) / 6.0f;
-    c.linePt[3] = (float)((lp >> 8) & 0xFF) / 6.0f;
-    for (int i = 0; i < 8; i++)
+    // the offset each 3-bit code stands for (Dolphin's LINE_PT_TEX_OFFSETS), code -> offset:
+    //   0 -> 0, 1 -> 16, 2 -> 8, 3 -> 4, 4 -> 2, 5 -> 1, 6 -> 1, 7 -> 1
+    auto textureOffsetForCode = [](uint32_t code) -> int32_t { return code == 0 ? 0 : 16 >> std::min<uint32_t>(code - 1, 4); };
+    for (int shape = 0; shape < 2; shape++)
     {
-        c.linePtTex[0] |= (int32_t)((BP(0x30 + 2 * i) >> 18) & 1) << i;
-        c.linePtTex[1] |= (int32_t)((BP(0x30 + 2 * i) >> 19) & 1) << i;
+        c.linePt[2 + shape] = (float)((lineWord >> (8 * shape)) & 0xFF) / 6.0f;
+        c.linePtTex[2 + shape] = textureOffsetForCode((lineWord >> (16 + 3 * shape)) & 7);
+        for (int coordinate = 0; coordinate < 8; coordinate++)
+        {
+            const uint32_t sizeRegister = BP(0x30 + 2 * coordinate);
+            c.linePtTex[shape] |= (int32_t)(((sizeRegister >> (18 + shape)) & 1) << coordinate);
+        }
     }
-    c.linePtTex[2] = kLinePtTexOffsets[(lp >> 16) & 7];
-    c.linePtTex[3] = kLinePtTexOffsets[(lp >> 19) & 7];
     for (int i = 0; i < 3; i++)
     {
         c.cachedNormal[i] = s_cachedNormal[i];
@@ -2851,21 +2851,24 @@ static inline float FogFloat(uint32_t v)
 
 extern int32_t g_tevKonst[4][4];   // (below)
 
-// The pixel shaders' constants from the BP registers (Dolphin's PixelShaderManager); texW/texH:
-// each map's texture size
+// The pixel shaders' constants, from the BP registers and the sizes of the textures each map
+// reads (texW/texH, one per map); Dolphin fills the same block in its PixelShaderManager
 static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t* texH)
 {
-    memset(&c, 0, sizeof(c));
-    // TEV colour registers: RA (red 0-10, alpha 12-22) and BG (blue 0-10, green 12-22), signed 11 bits
-    for (int i = 0; i < 4; i++)
-    {
-        const uint32_t ra = BP(0xE0 + 2 * i), bg = BP(0xE1 + 2 * i);
-        c.colors[i][0] = SignExtend(ra, 11);
-        c.colors[i][1] = SignExtend(bg >> 12, 11);
-        c.colors[i][2] = SignExtend(bg, 11);
-        c.colors[i][3] = SignExtend(ra >> 12, 11);
-    }
+    // start from an all-zero block (padding bytes included), then take the konst table whole
+    unsigned char* const constantBytes = reinterpret_cast<unsigned char*>(&c);
+    std::fill_n(constantBytes, sizeof(PSConstants), (unsigned char)0);
     memcpy(c.konst, g_tevKonst, sizeof(c.konst));
+    // TEV colour registers, two per colour: the first holds red and alpha, the second blue and
+    // green, each an 11-bit signed field (low one at bit 0, high one at bit 12); per colour the
+    // array below names the word, already shifted, that feeds each output slot in turn
+    for (uint32_t pair = 0; pair < 4; pair++)
+    {
+        const uint32_t pairRegister = 0xE0 + 2 * pair;
+        const uint32_t redAlpha = BP(pairRegister), blueGreen = BP(pairRegister + 1);
+        const uint32_t channelSources[4] = { redAlpha, blueGreen >> 12, blueGreen, redAlpha >> 12 };
+        for (int channel = 0; channel < 4; channel++) c.colors[pair][channel] = SignExtend(channelSources[channel], 11);
+    }
     // alpha test references, the constant alpha
     const uint32_t ac = BP(0xF3);
     c.alphaRef[0] = (int32_t)(ac & 0xFF);
@@ -2911,56 +2914,68 @@ static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t
     default: c.zBias[0][0] = 65536; c.zBias[0][1] = 256; c.zBias[0][2] = 1; break;      // 24-bit
     }
     c.zBias[1][3] = (int32_t)(BP(0xF4) & 0xFFFFFF);
-    // fog
-    const uint32_t fa = BP(0xEE), fc = BP(0xF1);
-    c.fogF[0] = FogFloat(fa);
-    c.fogF[1] = FogFloat(fc);
-    if (((fa >> 11) & 0xFF) == 255 && ((fc >> 11) & 0xFF) == 255)
+    // fog curve parameters A and C as floats. With both exponents all ones (infinite or NaN) the
+    // curve becomes a step, so the GPU never sees a NaN and fog is all or nothing (Dolphin's
+    // IsNaNCase): A is 0 and C is +infinity when either register's sign bit is set, otherwise
+    // -infinity
+    const uint32_t fogA = BP(0xEE), fogC = BP(0xF1);
+    auto exponentAllOnes = [](uint32_t fogWord) { return ((fogWord >> 11) & 0xFF) == 0xFF; };
+    if (exponentAllOnes(fogA) && exponentAllOnes(fogC))
     {
-        // infinite or NaN: fog all or nothing, never a NaN for the GPU (Dolphin's IsNaNCase)
+        const bool signSet = (((fogA | fogC) >> 19) & 1) != 0;
         c.fogF[0] = 0.0f;
-        const bool negative = ((fa >> 19) & 1) || ((fc >> 19) & 1);
-        c.fogF[1] = negative ? INFINITY : -INFINITY;
-    }
-    c.fogI[1] = (int32_t)(BP(0xEF) & 0xFFFFFF);
-    c.fogI[3] = (int32_t)(BP(0xF0) & 31);
-    const uint32_t fcol = BP(0xF2);
-    c.fogColor[0] = (int32_t)((fcol >> 16) & 0xFF);
-    c.fogColor[1] = (int32_t)((fcol >> 8) & 0xFF);
-    c.fogColor[2] = (int32_t)(fcol & 0xFF);
-    // range fog (Dolphin's SetFogRangeAdjustChanged)
-    const uint32_t range = BP(0xE8);
-    if ((range >> 10) & 1)
-    {
-        const float wv = 2.0f * XFFloat(0x1000 + XF_VIEWPORT + 0);
-        const float centre = (float)((int32_t)(range & 0x3FF) - 342);
-        const float screen = wv != 0.0f ? centre / wv : 0.5f;
-        c.fogF[2] = screen * 2.0f - 1.0f;
-        c.fogF[3] = wv * (float)s_scale;
-        for (int i = 0; i < 5; i++)
-        {
-            const uint32_t r = BP(0xE9 + i);
-            const int k = 2 * i;
-            c.fogRange[k / 4][k % 4] = (float)((r >> 12) & 0xFFF) / 256.0f * 4.0f;
-            c.fogRange[(k + 1) / 4][(k + 1) % 4] = (float)(r & 0xFFF) / 256.0f * 4.0f;
-        }
+        c.fogF[1] = signSet ? INFINITY : -INFINITY;
     }
     else
     {
-        c.fogF[2] = 0.0f;
-        c.fogF[3] = 1.0f;
+        c.fogF[0] = FogFloat(fogA);
+        c.fogF[1] = FogFloat(fogC);
     }
-    c.depthParams[0] = XFFloat(0x1000 + XF_VIEWPORT + 5);
-    c.depthParams[1] = XFFloat(0x1000 + XF_VIEWPORT + 2);
+    c.fogI[1] = (int32_t)(BP(0xEF) & 0xFFFFFF);
+    c.fogI[3] = (int32_t)(BP(0xF0) & 0x1F);
+    const uint32_t fogColour = BP(0xF2);
+    for (int channel = 0; channel < 3; channel++) c.fogColor[channel] = (int32_t)((fogColour >> (16 - 8 * channel)) & 0xFF);
+    // depth row of the pixel side: viewport far value, then its depth range, both unscaled
+    auto viewportValue = [](uint32_t index) { return XFFloat(0x1000 + XF_VIEWPORT + index); };
+    c.depthParams[1] = viewportValue(2);
+    c.depthParams[0] = viewportValue(5);
+    // range fog (BP 0xE8 bit 10; Dolphin's SetFogRangeAdjustChanged): the screen centre column
+    // and the five adjustment words, each giving two entries of the flat range table; while it
+    // is off, the centre term stays 0 and the span term stays 1
+    const uint32_t rangeWord = BP(0xE8);
+    float rangeCentreTerm = 0.0f, rangeSpanTerm = 1.0f;
+    if ((rangeWord >> 10) & 1)
+    {
+        const float viewportSpan = 2.0f * viewportValue(0);
+        const float centre = (float)((int)(rangeWord & 0x3FF) - 342);
+        const float screen = viewportSpan != 0.0f ? centre / viewportSpan : 0.5f;
+        rangeCentreTerm = screen * 2.0f - 1.0f;
+        rangeSpanTerm = viewportSpan * (float)s_scale;
+        float* rangeTable = &c.fogRange[0][0];
+        for (uint32_t adjustment = 0; adjustment < 5; adjustment++)
+        {
+            const uint32_t adjustmentWord = BP(0xE9 + adjustment);
+            rangeTable[2 * adjustment] = (float)((adjustmentWord >> 12) & 0xFFF) / 256.0f * 4.0f;
+            rangeTable[2 * adjustment + 1] = (float)(adjustmentWord & 0xFFF) / 256.0f * 4.0f;
+        }
+    }
+    c.fogF[2] = rangeCentreTerm;
+    c.fogF[3] = rangeSpanTerm;
+    // the z freeze plane, and the size of one EFB pixel in native pixels (1 / the internal
+    // resolution scale)
     memcpy(c.zSlope, s_zSlope, sizeof(s_zSlope));
     c.efbScale[0] = c.efbScale[1] = 1.0f / (float)s_scale;
 }
 
-int32_t g_tevKonst[4][4];          // the TEV konst colours, R G B A per register (0-255; Render_OnBP keeps them)
-uint32_t g_framesPresented = 0;    // frames shown (ShowFrame)
-uint32_t g_captureFrame = 0;       // --capture: the frame whose draws are logged (0: none)
+// TEV konst colours as the BP writes left them: per konst register R, G, B, A (0-255)
+int32_t g_tevKonst[4][4] = {};
 
-// --capture: the draws of one frame logged to capture.txt (and pictures beside it)
+// frames shown so far (every present counts)
+uint32_t g_framesPresented = 0;
+
+// --capture: the frame (counted from 1) whose draws go to capture.txt, 0 when not capturing;
+// the file stays open once written to
+uint32_t g_captureFrame = 0;
 static FILE* s_captureFile = nullptr;
 static bool Capturing()
 {
@@ -3161,16 +3176,19 @@ uint16_t Render_ReadPerfCounter(uint32_t peOffset)
         Render_Flush();   // (the batch not drawn yet)
         PerfCollect(true);
     }
-    const uint32_t zloc = s_perfCount[PerfZCompLoc].load(), z = s_perfCount[PerfZComp].load();
-    uint32_t v = 0;
-    switch ((peOffset - 0x18) / 4)
-    {
-    case 0: case 1: v = zloc; break;     // 0x18, 0x1C: depth test input / output, early test
-    case 2: case 3: v = z; break;        // 0x20, 0x24: depth test input / output, late test
-    case 4: v = zloc + z; break;         // 0x28: blend input
-    default: v = 0; break;               // 0x2C: EFB copy clocks (Dolphin doesn't count them either)
-    }
-    v /= 4;
+    // the two z counters as they stand; the register picks one of them or their sum:
+    //   0x18, 0x1C  depth test input / output, early test   (zloc)
+    //   0x20, 0x24  depth test input / output, late test    (z)
+    //   0x28        blend input                             (zloc + z)
+    //   0x2C        EFB copy clocks: always 0, Dolphin doesn't count them either
+    const uint32_t zloc = s_perfCount[PerfZCompLoc].load();
+    const uint32_t z = s_perfCount[PerfZComp].load();
+    const uint32_t registerIndex = (peOffset - 0x18u) / 4u;
+    uint32_t selectedCount = 0;
+    if (registerIndex < 2) selectedCount = zloc;
+    else if (registerIndex < 4) selectedCount = z;
+    else if (registerIndex == 4) selectedCount = zloc + z;
+    const uint32_t v = selectedCount / 4;
     // the first few reads in the log: shows the game does read them, and what it gets
     static std::atomic<int> s_readsLogged{ 0 };
     if (s_readsLogged.fetch_add(1, std::memory_order_relaxed) < 8)
@@ -3236,11 +3254,16 @@ static void CalculateZSlope(const VSConstants& vc)
 struct ScissorBox { int x0, y0, x1, y1, xoff, yoff; };
 static bool ScissorBest(float vpX0, float vpX1, float vpY0, float vpY1, ScissorBox& best)
 {
-    uint32_t tl = BP(0x20), br = BP(0x21), so = BP(0x59);
-    int left = (int)((tl >> 12) & 0x7FF), top = (int)(tl & 0x7FF);
-    int right = (int)((br >> 12) & 0x7FF), bottom = (int)(br & 0x7FF);
+    // the box's two corner words hold a column in bits 12-22 and a row in bits 0-10
+    auto columnOf = [](uint32_t cornerWord) { return (int)((cornerWord >> 12) & 0x7FF); };
+    auto rowOf = [](uint32_t cornerWord) { return (int)(cornerWord & 0x7FF); };
+    const uint32_t topLeft = BP(0x20), bottomRight = BP(0x21);
+    const int left = columnOf(topLeft), top = rowOf(topLeft);
+    const int right = columnOf(bottomRight), bottom = rowOf(bottomRight);
     if (left > right || top > bottom) return false;
-    int xo = (int)(so & 0x3FF) * 2, yo = (int)((so >> 10) & 0x3FF) * 2;
+    // the offset, stored in units of two pixels: x in bits 0-9, y in bits 10-19
+    const uint32_t offsetWord = BP(0x59);
+    const int xo = (int)(offsetWord & 0x3FF) * 2, yo = (int)((offsetWord >> 10) & 0x3FF) * 2;
     struct Range { int off, a, b; };
     auto ranges = [](int start, int end, int offset, int dim, Range* out) {
         int n = 0;
@@ -3577,19 +3600,17 @@ static void Flush()
         width = std::round(width);
         height = std::round(height);
     }
+    // a mirrored viewport (negative extent) is drawn as its positive rectangle, the mirroring
+    // left to the vertex shader through the flips
     float flipX = 1.0f, flipY = 1.0f;
-    if (width < 0.0f)
-    {
-        left += width;
-        width = -width;
-        flipX = -1.0f;
-    }
-    if (height < 0.0f)
-    {
-        top += height;
-        height = -height;
-        flipY = -1.0f;
-    }
+    auto straightenAxis = [](float& start, float& extent, float& flip) {
+        if (!(extent < 0.0f)) return;   // (NaN too stays as it is)
+        start += extent;
+        extent = -extent;
+        flip = -1.0f;
+    };
+    straightenAxis(left, width, flipX);
+    straightenAxis(top, height, flipY);
     static int viewportLogs = 0;
     if (viewportLogs < 6)
     {
@@ -3618,11 +3639,12 @@ static void Flush()
     uint32_t used = 0;
     if (pk.numTexGens)
     {
-        // each TEV stage's order (12 bits, odd stages in the upper half): map in bits 0-2, on with bit 6
-        for (uint32_t st = 0; st < pk.numTevStages; st++)
+        // the maps the TEV stages sample: per stage a 12-bit order field (odd stages in the upper
+        // half of the word), its bit 6 turning the map in bits 0-2 on
+        for (uint32_t stage = 0; stage < pk.numTevStages; stage++)
         {
-            const uint32_t order = (pk.tevOrder[st / 2] >> ((st & 1) ? 12 : 0)) & 0xFFF;
-            if ((order >> 6) & 1) used |= 1u << (order & 7);
+            const uint32_t orderField = (pk.tevOrder[stage / 2] >> ((stage & 1) * 12)) & 0xFFF;
+            if (orderField & 0x40) used |= 1u << (orderField & 7);
         }
         // each indirect stage's map: 6-bit fields of the indirect order
         for (uint32_t st = 0; st < pk.numIndStages; st++) used |= 1u << ((pk.indOrder >> (6 * st)) & 7);
@@ -3654,27 +3676,38 @@ static void Flush()
     for (int m = 0; m < 8; m++) names[m] = &s_texName[m];
     if (GraphicsMods_SkipDraw(names, used ? 8 : 0)) return;
 
-    // pixel constants
+    // pixel constants; a captured frame also logs the ones its draws depend on most
     PSConstants pc;
     FillPSConstants(pc, texW, texH);
     const bool capturing = Capturing();
     if (capturing)
-        CaptureLog(std::format("ps consts: fog f {} {} {} {} i {} {} {} {}, depth {} {}, range0 {} {} {} {}, konst {} {} {} {} / {} {} {} {} / "
-                               "{} {} {} {} / {} {} {} {}, alpha refs {} {} {} (cmp {:06x}), color1 {} {} {} {}, ztex {:06x} {:06x} "
-                               "pe {:06x}, z weights {} {} {} {}",
-                               pc.fogF[0], pc.fogF[1], pc.fogF[2], pc.fogF[3], pc.fogI[0], pc.fogI[1], pc.fogI[2], pc.fogI[3],
-                               pc.depthParams[0], pc.depthParams[1], pc.fogRange[0][0], pc.fogRange[0][1], pc.fogRange[0][2],
-                               pc.fogRange[0][3], pc.konst[0][0], pc.konst[0][1], pc.konst[0][2], pc.konst[0][3], pc.konst[1][0],
-                               pc.konst[1][1], pc.konst[1][2], pc.konst[1][3], pc.konst[2][0], pc.konst[2][1], pc.konst[2][2],
-                               pc.konst[2][3], pc.konst[3][0], pc.konst[3][1], pc.konst[3][2], pc.konst[3][3], pc.alphaRef[0],
-                               pc.alphaRef[1], pc.alphaRef[2], BP(0xF3), pc.colors[1][0], pc.colors[1][1], pc.colors[1][2],
-                               pc.colors[1][3], BP(0xF4), BP(0xF5), BP(0x43), pc.zBias[0][0], pc.zBias[0][1], pc.zBias[0][2],
-                               pc.zBias[0][3]));
-
-    // the draw's fixed state
+    {
+        const float* fogFloats = pc.fogF;
+        const int32_t* fogIntegers = pc.fogI;
+        const float* depthValues = pc.depthParams;
+        const float* firstRange = pc.fogRange[0];
+        const int32_t (*konstRows)[4] = pc.konst;
+        const int32_t* alphaRefs = pc.alphaRef;
+        const int32_t* colourOne = pc.colors[1];
+        const int32_t* zWeights = pc.zBias[0];
+        const uint32_t alphaCompare = BP(0xF3), zTextureBias = BP(0xF4), zTextureMode = BP(0xF5);
+        const uint32_t pixelEngineControl = BP(0x43);
+        CaptureLog(std::format(
+            "ps consts: fog f {} {} {} {} i {} {} {} {}, depth {} {}, range0 {} {} {} {}, konst {} {} {} {} / {} {} {} {} /"
+            " {} {} {} {} / {} {} {} {}, alpha refs {} {} {} (cmp {:06x}), color1 {} {} {} {}, ztex {:06x} {:06x} pe {:06x},"
+            " z weights {} {} {} {}",
+            fogFloats[0], fogFloats[1], fogFloats[2], fogFloats[3], fogIntegers[0], fogIntegers[1], fogIntegers[2],
+            fogIntegers[3], depthValues[0], depthValues[1], firstRange[0], firstRange[1], firstRange[2], firstRange[3],
+            konstRows[0][0], konstRows[0][1], konstRows[0][2], konstRows[0][3], konstRows[1][0], konstRows[1][1],
+            konstRows[1][2], konstRows[1][3], konstRows[2][0], konstRows[2][1], konstRows[2][2], konstRows[2][3],
+            konstRows[3][0], konstRows[3][1], konstRows[3][2], konstRows[3][3], alphaRefs[0], alphaRefs[1], alphaRefs[2],
+            alphaCompare, colourOne[0], colourOne[1], colourOne[2], colourOne[3], zTextureBias, zTextureMode,
+            pixelEngineControl, zWeights[0], zWeights[1], zWeights[2], zWeights[3]));
+    }
+    // the shaders chosen above, and always a triangle list (lines and points were made into quads)
     draw.vs = vs;
     draw.ps = ps;
-    draw.topology = GfxTopology::Triangles;   // (lines and points come as quads)
+    draw.topology = GfxTopology::Triangles;
     draw.blend = BuildBlend();
     draw.depth = BuildDepth();
     draw.clipDistances = g_gxClipDistance ? 1 : 0;
@@ -3815,16 +3848,21 @@ static void Flush()
 // drawn one pixel wide whatever the game set.
 static void ExpandLinesPoints(int prim, uint32_t base, uint32_t count)
 {
-    std::vector<BatchVertex> src(s_verts.begin() + base, s_verts.begin() + base + count);
+    // the primitive's own vertices are copied out and dropped from the batch: their quads replace them
+    const auto firstVertex = s_verts.begin() + base;
+    std::vector<BatchVertex> src(firstVertex, firstVertex + count);
     s_verts.resize(base);
+    // the draw's vertex constants, for placing the ends on screen: their projection and viewport
+    // size are what is used (the flips are not needed here)
+    float unusedFlipX = 1.0f, unusedFlipY = 1.0f;
     VSConstants vc;
-    float fx = 1.0f, fy = 1.0f;
-    FillVSConstants(vc, &fx, &fy);   // (its projection and viewport size)
-    auto ndc = [&](const HostVertex& v, float n[2]) {
-        float c[4];
-        ToClipSpace(v, vc, c);
-        n[0] = c[0] / c[3];
-        n[1] = c[1] / c[3];
+    FillVSConstants(vc, &unusedFlipX, &unusedFlipY);
+    // a vertex's x and y after the perspective divide
+    auto ndc = [&vc](const HostVertex& vertex, float out[2]) {
+        float clip[4];
+        ToClipSpace(vertex, vc, clip);
+        out[0] = clip[0] / clip[3];
+        out[1] = clip[1] / clip[3];
     };
     auto quad = [&](const BatchVertex& top, const BatchVertex& bottom, uint32_t kind) {
         uint32_t q = (uint32_t)s_verts.size();
@@ -3938,56 +3976,56 @@ void Render_Draw(int p0, int p1, uint32_t p2, const uint8_t* p3, const VertexLay
         return;
     }
 
-    // triangle lists (Dolphin's IndexGenerator), written into room made for the worst case
-    const size_t had = s_indices.size();
-    s_indices.resize(had + (size_t)count * 3 + 3);
-    uint32_t* const start = s_indices.data() + had;
-    uint32_t* o = start;
-    auto tri = [&](uint32_t a, uint32_t b, uint32_t c) {
-        o[0] = base + a;
-        o[1] = base + b;
-        o[2] = base + c;
-        o += 3;
+    // the primitive as a triangle list (as Dolphin's IndexGenerator does): three batch indices
+    // per triangle, relative to base
+    auto appendTriangle = [base](uint32_t first, uint32_t second, uint32_t third) {
+        const uint32_t corners[3] = { base + first, base + second, base + third };
+        s_indices.insert(s_indices.end(), corners, corners + 3);
     };
-    switch (prim)
+    if (prim == 0 || prim == 1)   // quads: two triangles around each quad's first corner
     {
-    case 0:
-    case 1:   // quads
-        for (uint32_t i = 0; i + 3 < count; i += 4)
+        for (uint32_t quadStart = 0; quadStart + 3 < count; quadStart += 4)
         {
-            tri(i, i + 1, i + 2);
-            tri(i, i + 2, i + 3);
+            appendTriangle(quadStart, quadStart + 1, quadStart + 2);
+            appendTriangle(quadStart, quadStart + 2, quadStart + 3);
         }
-        break;
-    case 2:   // triangles
-        for (uint32_t i = 0; i + 2 < count; i += 3) tri(i, i + 1, i + 2);
-        break;
-    case 3:   // strip (every other triangle turned round, so culling sees one winding)
-        for (uint32_t i = 0; i + 2 < count; i++)
-        {
-            if (i & 1) tri(i + 1, i, i + 2);
-            else tri(i, i + 1, i + 2);
-        }
-        break;
-    case 4:   // fan
-        for (uint32_t i = 1; i + 1 < count; i++) tri(0, i, i + 1);
-        break;
-    default: break;
     }
-    s_indices.resize(had + (size_t)(o - start));
+    else if (prim == 2)   // separate triangles
+    {
+        for (uint32_t triangleStart = 0; triangleStart + 2 < count; triangleStart += 3)
+            appendTriangle(triangleStart, triangleStart + 1, triangleStart + 2);
+    }
+    else if (prim == 3)   // strip: odd triangles get their first two corners swapped, one winding for culling
+    {
+        for (uint32_t stripIndex = 0; stripIndex + 2 < count; stripIndex++)
+        {
+            const uint32_t odd = stripIndex & 1;
+            appendTriangle(stripIndex + odd, stripIndex + 1 - odd, stripIndex + 2);
+        }
+    }
+    else if (prim == 4)   // fan: every triangle shares vertex 0
+    {
+        for (uint32_t spoke = 1; spoke + 1 < count; spoke++) appendTriangle(0, spoke, spoke + 1);
+    }
+    // a big batch is drawn now rather than grown further
     if (s_verts.size() > 60000) Flush();
 }
 
+// Draws whatever the batch holds now (for callers outside this file)
 void Render_Flush()
 {
     Flush();
 }
 
-void Render_OnXF(uint32_t addr, uint32_t count)
+// XF memory written: the shaders' copy is marked for upload when the words land in one of the
+// two parts they read (0x000-0x0FF, 0x400-0x67F; the packed copy is gfx.h's kXfPackedWords)
+void Render_OnXF(uint32_t firstAddress, uint32_t wordCount)
 {
-    // (only the parts the shaders read: 0x000-0x0FF and 0x400-0x67F, gfx.h kXfPackedWords)
-    uint32_t end = addr + count;
-    if (count && ((addr < 0x100) || (addr < 0x680 && end > 0x400))) s_xfDirty = true;
+    if (wordCount == 0) return;
+    const uint32_t endAddress = firstAddress + wordCount;
+    const bool reachesLowBlock = firstAddress < 0x100;
+    const bool reachesHighBlock = firstAddress < 0x680 && endAddress > 0x400;
+    if (reachesLowBlock || reachesHighBlock) s_xfDirty = true;
 }
 
 // A CP register written: the matrix index registers (0x30-0x4F) change what the batch's
@@ -4077,26 +4115,21 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
         tmem::InvalidateAll();   // (as Dolphin's BPMEM_LOADTLUT1)
         return;
     }
-    if (reg >= 0xE0 && reg <= 0xE7)
+    // TEV colour registers 0xE0-0xE7 (Dolphin's BPMEM_TEV_COLOR_RA / _BG) with bit 23 set: the
+    // value lands in a konst colour instead, so the register's stored word is restored first.
+    // This is the handler's last case, so every other write (bit 23 clear included) simply
+    // falls out of the function here.
+    const bool tevColourRegister = reg >= 0xE0 && reg <= 0xE7;
+    const bool konstWrite = tevColourRegister && ((newValue >> 23) & 1) != 0;
+    if (konstWrite)
     {
-        // TEV colour registers (Dolphin's BPMEM_TEV_COLOR_RA / _BG): with bit 23 set the write
-        // is to a konst colour, and the colour register keeps its value
-        if ((newValue >> 23) & 1)
-        {
-            const uint32_t k = (reg - 0xE0) / 2;
-            if (!(reg & 1))
-            {
-                g_tevKonst[k][0] = (int32_t)(newValue & 0xFF);           // RA: red
-                g_tevKonst[k][3] = (int32_t)((newValue >> 12) & 0xFF);   // alpha
-            }
-            else
-            {
-                g_tevKonst[k][2] = (int32_t)(newValue & 0xFF);           // BG: blue
-                g_tevKonst[k][1] = (int32_t)((newValue >> 12) & 0xFF);   // green
-            }
-            g_gx.bp[reg] = oldValue;
-        }
-        return;
+        g_gx.bp[reg] = oldValue;
+        // even register: red (low) and alpha (high); odd register: blue (low) and green (high)
+        const bool isBlueGreen = (reg & 1) != 0;
+        const int lowSlot = isBlueGreen ? 2 : 0, highSlot = isBlueGreen ? 1 : 3;
+        int32_t* konstRow = g_tevKonst[(reg - 0xE0) / 2];
+        konstRow[highSlot] = (int32_t)((newValue >> 12) & 0xFF);
+        konstRow[lowSlot] = (int32_t)(newValue & 0xFF);
     }
 }
 
@@ -4219,38 +4252,41 @@ static void ReinterpretEFB(uint32_t pf)
 // depth the blend and z modes let it write, with the clear registers' values
 static void ClearEFB(int x0, int y0, int x1, int y1)
 {
-    const bool colorUpd = (BP(0x41) >> 3) & 1;
-    const bool alphaUpd = ((BP(0x41) >> 4) & 1) && PixelFormat() == 1;
+    const uint32_t pixelFormat = PixelFormat();
+    // what the clear may write: colour and alpha by the blend mode (alpha only where the format
+    // keeps it), depth by the z mode
+    const bool colourWrite = (BP(0x41) >> 3) & 1;
+    const bool alphaWrite = ((BP(0x41) >> 4) & 1) && pixelFormat == 1;
     const bool zUpd = (BP(0x40) >> 4) & 1;
-    const uint32_t ar = BP(0x4F), gb = BP(0x50);   // the clear colour: alpha red, green blue
-    // ARGB; the EFB keeps only what its format holds, so the clear value loses the rest, as
-    // Dolphin's ClearScreen: RGBA6 keeps 6 bits a channel, RGB565 5/6/5 bits and a 16-bit depth
-    uint32_t col = ((ar & 0xFFFF) << 16) | (gb & 0xFFFF), z = BP(0x51) & 0xFFFFFF;
-    if (PixelFormat() == 1)
+    // the clear values (ARGB from two 16-bit halves: BP 0x4F alpha and red, 0x50 green and blue;
+    // 24-bit depth), cut to the EFB format's precision, as Dolphin's ClearScreen does, since the
+    // EFB can only hold what its format keeps: RGBA6 6 bits per channel, RGB565 5/6/5 bits with
+    // a 16-bit depth
+    uint32_t clearColour = ((BP(0x4F) & 0xFFFFu) << 16) | (BP(0x50) & 0xFFFFu);
+    uint32_t clearDepth = BP(0x51) & 0xFFFFFFu;
+    if (pixelFormat == 1)   // RGBA6
     {
-        col &= 0xFCFCFCFC;
-        col |= (col >> 6) & 0x03030303;
+        clearColour &= 0xFCFCFCFCu;
+        clearColour |= (clearColour >> 6) & 0x03030303u;
     }
-    else if (PixelFormat() == 2)
+    else if (pixelFormat == 2)   // RGB565
     {
-        col &= 0xF8FCF8;
-        col |= (col >> 5) & 0x070007;
-        col |= (col >> 6) & 0x000300;
-        z = (z & 0xFFFF00) | (z >> 16);
+        clearColour &= 0x00F8FCF8u;
+        clearColour |= (clearColour >> 5) & 0x00070007u;
+        clearColour |= (clearColour >> 6) & 0x00000300u;
+        clearDepth = (clearDepth & 0xFFFF00u) | (clearDepth >> 16);
     }
     UtilCB cb{};
-    cb.color[0] = ((col >> 16) & 0xFF) / 255.0f;
-    cb.color[1] = ((col >> 8) & 0xFF) / 255.0f;
-    cb.color[2] = (col & 0xFF) / 255.0f;
-    cb.color[3] = (col >> 24) / 255.0f;
-    if (PixelFormat() != 1) cb.color[3] = 1.0f;   // (no alpha: it reads as opaque)
-    cb.params[0] = (float)z / 16777216.0f;   // the clear depth
-    cb.rect[0] = -1.0f;
-    cb.rect[1] = 1.0f;
-    cb.rect[2] = 1.0f;
-    cb.rect[3] = -1.0f;
-    uint8_t mask = (colorUpd ? GfxWrite_RGB : 0) | (alphaUpd ? GfxWrite_A : 0);
-    if (PixelFormat() != 1 && colorUpd) mask |= GfxWrite_A;   // keep alpha at 1 in formats without alpha
+    for (int channel = 0; channel < 3; channel++)
+        cb.color[channel] = (float)((clearColour >> (16 - 8 * channel)) & 0xFF) / 255.0f;
+    cb.color[3] = pixelFormat == 1 ? (float)(clearColour >> 24) / 255.0f : 1.0f;   // (opaque without alpha)
+    cb.params[0] = (float)clearDepth / 16777216.0f;
+    const float fullScreen[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+    memcpy(cb.rect, fullScreen, sizeof(cb.rect));
+    // formats without alpha get alpha written along with the colour, so it stays at 1
+    uint8_t mask = 0;
+    if (colourWrite) mask |= GfxWrite_RGB;
+    if (alphaWrite || (colourWrite && pixelFormat != 1)) mask |= GfxWrite_A;
     // (stereoscopic 3D: each eye's EFB)
     ForEachEye([&](int) {
         SetEFBTarget();
@@ -4346,12 +4382,12 @@ static void SaveTextureBMP(GfxTexture* tex, const char* path)
     {
         uint8_t* dst = file.data() + 54 + (size_t)(h - 1 - y) * row;   // (the bottom row first)
         const uint8_t* src = data.data() + (size_t)(2 * y) * pitch;
-        for (uint32_t x = 0; x < w; x++)
+        // each output pixel from every second texel of the row; the RGBA bytes stored reversed as B G R
+        for (uint32_t column = 0; column < w; column++)
         {
-            const uint8_t* p = src + (size_t)(2 * x) * 4;   // R G B A
-            dst[x * 3 + 0] = p[2];
-            dst[x * 3 + 1] = p[1];
-            dst[x * 3 + 2] = p[0];
+            const uint8_t* texel = src + (size_t)column * 2 * 4;
+            uint8_t* pixel = dst + (size_t)column * 3;
+            for (int channel = 0; channel < 3; channel++) pixel[channel] = texel[2 - channel];
         }
     }
     fwrite(file.data(), 1, file.size(), f);
@@ -4389,9 +4425,13 @@ static void ShowFrame(GfxTexture* left, GfxTexture* right)
     ScreenshotIfAsked(s_shownTex);
     HubLink_OnFrame();
     ApplyLiveSettings();
+    // a statistics line in the log every 300 frames shown
     if (g_framesPresented % 300 == 0)
-        LOG_INFO("frame {}: {} shaders ({} vertex, {} pixel), {} textures cached", g_framesPresented, s_vsCache.size() + s_psCache.size(),
-                 s_vsCache.size(), s_psCache.size(), s_texCache.size());
+    {
+        const size_t vertexShaders = s_vsCache.size(), pixelShaders = s_psCache.size();
+        LOG_INFO("renderer: frame {} | shader cache {} (vertex {}, pixel {}) | texture cache {}", g_framesPresented,
+                 vertexShaders + pixelShaders, vertexShaders, pixelShaders, s_texCache.size());
+    }
 }
 
 // ---- Frames shown as the VI scans them out (Dolphin's default: "Immediate XFB" off)
@@ -4546,20 +4586,24 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     static std::vector<uint32_t> rgba;
     rgba.resize((size_t)w * h);
     const uint8_t* p = PhysPtr(addr);
-    auto clamp8 = [](int v) { return (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
-    for (uint32_t y = 0; y < h; y++)
-        for (uint32_t x = 0; x < w; x += 2)
+    // YUYV to RGBA with BT.601's integer studio-range formulas: each 4-byte group gives two
+    // pixels sharing its colour differences
+    auto limitToByte = [](int value) { return (uint32_t)std::clamp(value, 0, 255); };
+    auto pixelFrom = [&limitToByte](int luma, int blueDifference, int redDifference) {
+        const int scaledLuma = 298 * (luma - 16);
+        const uint32_t red = limitToByte((scaledLuma + 409 * redDifference + 128) >> 8);
+        const uint32_t green = limitToByte((scaledLuma - 100 * blueDifference - 208 * redDifference + 128) >> 8);
+        const uint32_t blue = limitToByte((scaledLuma + 516 * blueDifference + 128) >> 8);
+        return 0xFF000000u | (blue << 16) | (green << 8) | red;
+    };
+    for (uint32_t row = 0; row < h; row++)
+        for (uint32_t column = 0; column < w; column += 2)
         {
-            const uint8_t* q = p + ((size_t)y * w + x) * 2;
-            int u = q[1] - 128, v = q[3] - 128;
-            for (int k = 0; k < 2; k++)
-            {
-                int c = 298 * ((k ? q[2] : q[0]) - 16);
-                uint32_t r = clamp8((c + 409 * v + 128) >> 8);
-                uint32_t g = clamp8((c - 100 * u - 208 * v + 128) >> 8);
-                uint32_t b = clamp8((c + 516 * u + 128) >> 8);
-                rgba[(size_t)y * w + x + k] = r | (g << 8) | (b << 16) | 0xFF000000u;
-            }
+            const uint8_t* yuyvPair = p + ((size_t)row * w + column) * 2;
+            const int blueDifference = (int)yuyvPair[1] - 128, redDifference = (int)yuyvPair[3] - 128;
+            uint32_t* output = rgba.data() + (size_t)row * w + column;
+            output[0] = pixelFrom(yuyvPair[0], blueDifference, redDifference);
+            output[1] = pixelFrom(yuyvPair[2], blueDifference, redDifference);
         }
     if (!s_ramXfbTex || s_ramXfbTex->w != w || s_ramXfbTex->h != h)
     {
@@ -4769,18 +4813,25 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint
 // into RAM gets the filter itself (Dolphin's RAM coefficients), as the CPU may read it.
 static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
 {
-    uint32_t f0 = BP(0x53), f1 = BP(0x54);
-    uint32_t w[7] = { f0 & 63, (f0 >> 6) & 63, (f0 >> 12) & 63, (f0 >> 18) & 63, f1 & 63, (f1 >> 6) & 63, (f1 >> 12) & 63 };
-    uint32_t above = w[0] + w[1], mid = w[2] + w[3] + w[4], below = w[5] + w[6];
+    // seven 6-bit weights, four packed in BP 0x53 and three in BP 0x54, summed per source row
+    uint32_t weights[7];
+    for (uint32_t weightIndex = 0; weightIndex < 7; weightIndex++)
+    {
+        const uint32_t filterWord = BP(weightIndex < 4 ? 0x53 : 0x54);
+        weights[weightIndex] = (filterWord >> (6 * (weightIndex % 4))) & 0x3F;
+    }
+    uint32_t above = weights[0] + weights[1];
+    uint32_t middle = weights[2] + weights[3] + weights[4];
+    uint32_t below = weights[5] + weights[6];
     if (!forRam)
     {
-        mid += above + below;
+        // kept on the GPU: no blur, the whole sum on the copy's own row
+        middle += above + below;
         above = below = 0;
     }
-    cb.filt[0] = above;
-    cb.filt[1] = mid;
-    cb.filt[2] = below;
-    cb.filt[3] = PixelFormat() == 1 ? 1 : 0;   // the EFB has alpha (RGBA6); else it reads as 255
+    const uint32_t rowSums[3] = { above, middle, below };
+    memcpy(cb.filt, rowSums, sizeof(rowSums));
+    cb.filt[3] = PixelFormat() == 1 ? 1u : 0u;
     // the rows the filter may read: the copy's own top and bottom when it clamps there (copy
     // control bits 0, 1), else the EFB's (the hardware reads the bus past them)
     float rows = (float)(EFB_H * s_scale);
@@ -4798,12 +4849,16 @@ static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
 // a display copy (to the XFB, shown) or a copy to a texture, and the clear that may go with it
 static void DoEFBCopy()
 {
-    // test aid RECOMP_TEST_EFB_POKE=1: a 64x64 magenta square poked at (32,32) before every
-    // display copy, as a game's CPU would (no game in the test hub pokes the EFB); it must show
-    static const bool testPoke = getenv("RECOMP_TEST_EFB_POKE") != nullptr;
-    if (testPoke && ((BP(0x52) >> 14) & 1))
-        for (uint32_t y = 32; y < 96; y++)
-            for (uint32_t x = 32; x < 96; x++) EfbPokeLocked(0xC8000000u | (y << 12) | (x << 2), 0xFFFF00FFu);   // (this is the GX thread: not the game thread's staging)
+    // test aid (RECOMP_TEST_EFB_POKE set to anything): before a display copy, a 64 x 64 magenta
+    // block is poked into the EFB at native (32, 32), the way a game's CPU would poke it. It
+    // exists because no game in the test hub pokes the EFB, so this is the only way to see that
+    // pokes reach the screen: the square must show. The poke is the locked one because this
+    // runs on the GX thread, not through the game thread's staging.
+    static const bool pokeSquareTest = std::getenv("RECOMP_TEST_EFB_POKE") != nullptr;
+    if (pokeSquareTest && ((BP(0x52) >> 14) & 1))
+        for (uint32_t row = 32; row < 96; row++)
+            for (uint32_t column = 32; column < 96; column++)
+                EfbPokeLocked(0xC8000000u | (row << 12) | (column << 2), 0xFFFF00FFu);
     ApplyEfbPokes();   // (a copy reads what the CPU poked: Avatar's videos)
     GxTimer copyTimer(GxStep::EfbCopy);
     gxstats::Count(GxCount::EfbCopies);
@@ -4846,14 +4901,18 @@ static void DoEFBCopy()
         else EFBColorForReading();
     }
 
-    // the source rectangle over the EFB, 0..1
-    const float u0 = (float)sx / EFB_W, v0 = (float)sy / EFB_H;
-    const float u1 = (float)(sx + sw) / EFB_W, v1 = (float)(sy + sh) / EFB_H;
+    // under --capture, one line describing this copy and the registers it depends on
     if (Capturing())
-        CaptureLog(std::format("efb copy ctl={:06x} src=({},{} {}x{}) dest={:08x} xfb={} clear={} format={} blend={:06x} zmode={:06x} "
-                               "clearcol={:04x}{:04x} clearz={:06x}",
-                               ctl, sx, sy, sw, sh, destAddr, toXFB, clear, PixelFormat(), BP(0x41), BP(0x40), BP(0x4F) & 0xFFFF,
-                               BP(0x50) & 0xFFFF, BP(0x51) & 0xFFFFFF));
+        CaptureLog(std::format("copy from the frame buffer: source {}x{} at {},{}; target {:08x}; display {}; clear {};"
+                               " pixel format {}; control {:06x}; blend {:06x}; depth mode {:06x}; clear colour {:04x}{:04x};"
+                               " clear depth {:06x}",
+                               sw, sh, sx, sy, destAddr, toXFB, clear, PixelFormat(), ctl, BP(0x41), BP(0x40),
+                               BP(0x4F) & 0xFFFFu, BP(0x50) & 0xFFFFu, BP(0x51) & 0xFFFFFFu));
+    // the copy shader samples the source rectangle given as fractions of the EFB: an integer
+    // edge position (start, or start plus size) over the EFB's width or height
+    auto efbFraction = [](auto edgePosition, auto efbExtent) { return (float)edgePosition / efbExtent; };
+    const float u1 = efbFraction(sx + sw, EFB_W), u0 = efbFraction(sx, EFB_W);
+    const float v1 = efbFraction(sy + sh, EFB_H), v0 = efbFraction(sy, EFB_H);
     if (copies && toXFB)
     {
         // The display copy: through the copy shader (its filter, gamma, alpha made opaque),
@@ -4929,27 +4988,19 @@ static void DoEFBCopy()
             shownField = field;
         }
         if (!atVI && !capped) ShowFrame(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
+        // one more frame: spare pooled textures tidied, and every 300 frames the texture cache and
+        // the GPU-side copies lose whatever no draw touched in the last 600
         s_frame++;
         PoolCleanup();
-        // every 300 frames, what went unused for 600 let go (memory stays bounded)
         if (s_frame % 300 == 0)
         {
-            for (auto it = s_texCache.begin(); it != s_texCache.end();)
-                if (s_frame - it->second.lastUsed > 600)
-                {
-                    ReleaseTex(it->second);
-                    it = s_texCache.erase(it);
-                }
-                else
-                    ++it;
-            for (auto it = s_efbCopies.begin(); it != s_efbCopies.end();)
-                if (s_frame - it->second.lastUsed > 600)
-                {
-                    ReleaseTex(it->second);
-                    it = s_efbCopies.erase(it);
-                }
-                else
-                    ++it;
+            auto staleReleased = [](auto& cacheItem) {
+                if (s_frame - cacheItem.second.lastUsed <= 600) return false;
+                ReleaseTex(cacheItem.second);
+                return true;
+            };
+            std::erase_if(s_texCache, staleReleased);
+            std::erase_if(s_efbCopies, staleReleased);
         }
     }
     else if (copies)
@@ -4978,34 +5029,36 @@ static void DoEFBCopy()
         }
         else if (rw > 0 && rh > 0)
         {
+            // the copy shader's constants: full-target quad, the source rectangle as uv, one EFB
+            // pixel's uv step, and the copy's format, intensity, depth and half-size switches. The
+            // intensity switch turns on the YUV conversion only for an intensity format with
+            // automatic conversion (copy control bit 16), as Dolphin decides it
+            // (is_intensity_format = intensity_fmt && auto_conv)
             UtilCB cb{};
-            cb.rect[0] = -1.0f;
-            cb.rect[1] = 1.0f;
-            cb.rect[2] = 1.0f;
-            cb.rect[3] = -1.0f;
-            cb.uv[0] = u0;
-            cb.uv[1] = v0;
-            cb.uv[2] = u1;
-            cb.uv[3] = v1;
-            cb.params[2] = 1.0f / EFB_W;   // one native pixel in uv
+            const float wholeTarget[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+            const float sourceRect[4] = { u0, v0, u1, v1 };
+            memcpy(cb.rect, wholeTarget, sizeof(cb.rect));
+            memcpy(cb.uv, sourceRect, sizeof(cb.uv));
+            cb.params[2] = 1.0f / EFB_W;
             cb.params[3] = 1.0f / EFB_H;
-            cb.iparams[0] = (int32_t)fmt;
-            // the YUV conversion: intensity formats with automatic conversion (control bit 16), as
-            // Dolphin (is_intensity_format = intensity_fmt && auto_conv)
-            cb.iparams[1] = intensity && ((ctl >> 16) & 1) ? 1 : 0;
-            cb.iparams[2] = depthSrc ? 1 : 0;
-            cb.iparams[3] = half ? 1 : 0;
+            const int32_t copyKind[4] = { (int32_t)fmt, (intensity && ((ctl >> 16) & 1)) ? 1 : 0, depthSrc ? 1 : 0,
+                                          half ? 1 : 0 };
+            memcpy(cb.iparams, copyKind, sizeof(cb.iparams));
+            // into RAM as well when asked, with the filter a RAM copy gets (EFBCopyToRam queues
+            // the work)
             if (g_videoConfig.efbCopiesToRam)
             {
-                // into RAM as well (EFBCopyToRam: queued, with the RAM copy filter)
-                UtilCB rcb = cb;
-                SetCopyParams(rcb, ctl, sy, sh, true);
-                EFBCopyToRam(destAddr, rcb, fmt, tw, th);
+                UtilCB ramConstants = cb;
+                SetCopyParams(ramConstants, ctl, sy, sh, true);
+                EFBCopyToRam(destAddr, ramConstants, fmt, tw, th);
             }
             SetCopyParams(cb, ctl, sy, sh, false);
-            // the copy's texture, kept by its destination address (a render target from the pool)
+            // the GPU-side copy for this address (made on first use, a render target taken from
+            // the pool); an existing render target of exactly this copy's size is reused,
+            // anything else is dropped and built anew
             TexEntry& e = s_efbCopies[destAddr];
-            if (!e.tex || e.w != rw || e.h != rh)
+            const bool targetFits = e.tex != nullptr && e.w == rw && e.h == rh;
+            if (!targetFits)
             {
                 ReleaseTex(e);
                 CreateTexture(e, rw, rh, 1, nullptr, true);
@@ -5069,9 +5122,17 @@ static void DoEFBCopy()
                             Gfx_Release(outR);
                         }
                 }
-            // the RAM the copy covers: bits per texel of each copy format
-            static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
-            e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
+            // Bits per texel of the 16 copy formats, kept as 2-bit codes in one word (format n at
+            // bits 2n..2n+1; code k stands for 4 << k bits). The word decodes to, format -> bits:
+            //   0 -> 4, 1 -> 8, 2 -> 8, 3 -> 16, 4 -> 16, 5 -> 16, 6 -> 32, 7 -> 8,
+            //   8 -> 8, 9 -> 8, 10 -> 8, 11 -> 16, 12 -> 16, 13 -> 16, 14 -> 16, 15 -> 16
+            struct CopyTexelBits
+            {
+                uint32_t operator[](uint32_t format) const { return 4u << ((0xAA957A94u >> (2 * format)) & 3u); }
+            };
+            static constexpr CopyTexelBits bppTable{};
+            // the RAM the copy stands for (at least one 32-byte line)
+            e.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15] / 8u);
             // The RAM under the copy is filled with the clear byte (EFBToTextureClearByte: 0 unless
             // Dolphin's settings for the game give another), as Dolphin's UninitializeEFBMemory
             // does for every copy kept on the GPU. The hardware writes the copy there, so a game
@@ -5115,22 +5176,23 @@ static void DoEFBCopy()
             e.copySY = (float)rh / (float)th;
         }
     }
-    // the clear that goes with the copy, over the source rectangle
+    // a copy that also clears wipes the rectangle it read; either way the EFB takes the draws again
     if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);
     SetEFBTarget();
 }
 
 // ------------------------------------------------------------------ EFB peeks
-// The CPU's EFB reads (occlusion tests: ~1,000 a frame in some games) read a snapshot of the
-// last frame, read back without waiting. Waited for the GPU at each peek, peeks once made
-// interrupts and sound late.
-static std::mutex s_peekMutex;                    // the snapshots (the game thread reads them)
-static std::vector<uint32_t> s_peekColor;         // 640 x 528 RGBA words (R low; empty: none yet)
-static std::vector<uint32_t> s_peekDepth;         // 640 x 528 24-bit depths
-static std::atomic<int> s_peekIdle{ 1000 };       // frames since the game last peeked
-static GfxReadback* s_peekStage[2][2] = {};       // two slots of [colour, depth] read backs
-static bool s_peekPending[2] = { false, false };  // a slot's read back started, not yet read
-static int s_peekSlot = 0;                        // the slot started this frame
+// The game's reads of EFB pixels are answered from a per-frame picture the GPU sends back:
+// two read-back slots used in turn, so the GX thread never waits on the newest one. The reads
+// are mostly occlusion tests, about 1,000 a frame in some games; when each one waited for the
+// GPU, interrupts and sound ran late, which is why they now read last frame's picture.
+static std::vector<uint32_t> s_peekColor;    // one RGBA word per native pixel; empty until a picture arrived
+static std::vector<uint32_t> s_peekDepth;    // one 24-bit depth per native pixel; likewise
+static std::mutex s_peekMutex;               // held while either picture is written or read
+static GfxReadback* s_peekStage[2][2] = {};  // per slot: the colour and the depth read back
+static bool s_peekPending[2] = {};           // a slot's read back started and not yet taken in
+static int s_peekSlot = 0;                   // the slot the next frame end starts
+static std::atomic<int> s_peekIdle{ 1000 };  // frame ends since the game's last peek
 
 // A slot's read backs into the snapshots, if the GPU has done them (no waiting)
 static bool ReadPeekSlot(int slot)
@@ -5227,12 +5289,13 @@ uint32_t EFB_Read32(uint32_t p0)
     if (x >= (uint32_t)EFB_W || y >= (uint32_t)EFB_H) return 0;
     const bool depth = (ea >> 22) & 1;
     std::lock_guard<std::mutex> lk(s_peekMutex);
-    if (depth) return s_peekDepth.empty() ? 0x00FFFFFFu : s_peekDepth[(size_t)y * EFB_W + x] & 0xFFFFFF;
-    if (s_peekColor.empty()) return 0xFF000000u;   // (opaque black)
-    const uint32_t c = s_peekColor[(size_t)y * EFB_W + x];   // R G B A bytes, R low
-    const uint32_t r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF;
-    const uint32_t a = PixelFormat() == 1 ? c >> 24 : 0xFF;   // (alpha only where the EFB has it)
-    return (a << 24) | (r << 16) | (g << 8) | b;
+    const size_t pixelIndex = (size_t)y * EFB_W + x;
+    if (depth) return s_peekDepth.empty() ? 0x00FFFFFFu : (s_peekDepth[pixelIndex] & 0xFFFFFFu);
+    if (s_peekColor.empty()) return 0xFF000000u;
+    // the snapshot keeps R, G, B, A from the low byte up; the game gets A R G B from the top
+    const uint32_t texel = s_peekColor[pixelIndex];
+    const uint32_t alpha = PixelFormat() == 1 ? (texel >> 24) : 0xFFu;
+    return (alpha << 24) | ((texel & 0xFFu) << 16) | (texel & 0xFF00u) | ((texel >> 16) & 0xFFu);
 }
 
 // CPU EFB pokes: writes through the EFB's address range (0xC8000000: x in bits 2-11, y in
