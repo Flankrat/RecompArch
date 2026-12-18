@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Game titles by disc ID, as Dolphin's Core/TitleDatabase: GameTDB's lists (data/titles/
 // wiitdb-<language>.txt, the files Dolphin ships in Data/Sys, built into the program by

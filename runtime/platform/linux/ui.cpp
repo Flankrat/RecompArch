@@ -1,80 +1,84 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Launcher window and installer dialogs on Linux: SDL3 windows, ImGui's
-// SDL3 backend, SDL's file dialog (desktop portal or zenity) and a small progress window.
-#include "../ui.h"
-#include "app_info.h"
-#include "../platform.h"
-#include "../window.h"
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The launcher's window, file dialogs and the progress window on desktop Linux, all through
+// SDL3 (ImGui draws the launcher through its SDL3 backend). File dialogs go through SDL's
+// portal or zenity support; without either the program's own picker (file_picker.h) is used.
 #include "sdl.h"
-#include "file_picker.h"
+#include "../ui.h"
+#include "../window.h"
+#include "../platform.h"
 #include "../../log.h"
-#include "../../install/releases.h"
+#include "app_info.h"
+#include "file_picker.h"
 
-#include <imgui.h>
-#include <imgui_impl_sdl3.h>
+#include "imgui.h"
+#include "imgui_impl_sdl3.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cstring>
-#include <format>
-#include <mutex>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
-// ---------------------------------------------------------------- ImGui platform backend
-void UiBackend_Init(void* window)
+void UiBackend_Init(void* nativeWindow)
 {
-    ImGui_ImplSDL3_InitForD3D((SDL_Window*)window);
-    // in game the event loop shows and hides the cursor (platform/linux/window.cpp)
-    if (window == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    ImGui_ImplSDL3_InitForD3D((SDL_Window*)nativeWindow);
+    // In the game window the game's event loop decides whether the cursor shows.
+    if (nativeWindow && nativeWindow == Window_Handle()) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
 }
 
 void UiBackend_NewFrame() { ImGui_ImplSDL3_NewFrame(); }
 void UiBackend_Shutdown() { ImGui_ImplSDL3_Shutdown(); }
 
-// ---------------------------------------------------------------- launcher window
-static SDL_Window* s_launcher = nullptr;
+static SDL_Window* s_startupWindow = nullptr;   // the launcher's window (null when there is none)
 
-void* UiWindow_Create(const char* title, int w, int h)
+void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh)
 {
-    SDL_Rect usable;
-    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable))
+    // At most 90 % of the primary display's usable area.
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) && usable.w > 0 && usable.h > 0)
     {
-        w = std::min(w, usable.w * 9 / 10);
-        h = std::min(h, usable.h * 9 / 10);
+        pixelsWide = std::min(pixelsWide, usable.w * 9 / 10);
+        pixelsHigh = std::min(pixelsHigh, usable.h * 9 / 10);
     }
-    s_launcher = SDL_CreateWindow(title, w, h, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (!s_launcher) LOG_WARN("launcher: SDL_CreateWindow failed ({})", SDL_GetError());
-    else Sdl_SetAppIcon(s_launcher);
-    return s_launcher;
+    // Hidden until the first frame is drawn (UiWindow_Show).
+    s_startupWindow = SDL_CreateWindow(caption, pixelsWide, pixelsHigh,
+                                  SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!s_startupWindow)
+        LOG_WARN("the launcher window could not be created: {}", SDL_GetError());
+    else
+        Sdl_SetAppIcon(s_startupWindow);
+    return s_startupWindow;
 }
 
-void UiWindow_Show() { SDL_ShowWindow(s_launcher); }
+void UiWindow_Show()
+{
+    if (s_startupWindow) SDL_ShowWindow(s_startupWindow);
+}
 
 // (SDL gathers the system's events into its queue, where UiWindow_Pump finds them later: the
 // desktop sees a window that answers)
 void UiWindow_KeepResponding() { SDL_PumpEvents(); }
 
-bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
+bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight)
 {
-    resizeW = resizeH = 0;
+    newWidth = newHeight = 0;
     bool open = true;
     SDL_Event e;
     while (SDL_PollEvent(&e))
     {
-        // another window's events aren't the hub's: SDL sends every window's to this one queue,
-        // and the OpenGL check (Graphics > Backend, Window_GLProbe) makes a hidden 16x16 window,
-        // whose size the hub took for its own (its picture drawn 16x16 and stretched)
-        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && s_launcher &&
-            e.window.windowID != SDL_GetWindowID(s_launcher))
+        // Another window's window events (like the GL probe's tiny hidden one) must not
+        // resize or close the launcher.
+        if (s_startupWindow && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
+            e.window.windowID != SDL_GetWindowID(s_startupWindow))
             continue;
         Input_HandleEvent(e);
         if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
-        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) open = false;
-        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
+        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+            open = false;
+        else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
         {
-            resizeW = (uint32_t)std::max(1, e.window.data1);
-            resizeH = (uint32_t)std::max(1, e.window.data2);
+            newWidth = (uint32_t)std::max(1, (int)e.window.data1);
+            newHeight = (uint32_t)std::max(1, (int)e.window.data2);
         }
     }
     return open;
@@ -82,118 +86,142 @@ bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH)
 
 void UiWindow_SetFullscreen(bool on)
 {
-    if (s_launcher) SDL_SetWindowFullscreen(s_launcher, on);
+    if (s_startupWindow) SDL_SetWindowFullscreen(s_startupWindow, on);
 }
 
-bool UiWindow_Fullscreen() { return s_launcher && (SDL_GetWindowFlags(s_launcher) & SDL_WINDOW_FULLSCREEN); }
+bool UiWindow_Fullscreen() { return s_startupWindow && (SDL_GetWindowFlags(s_startupWindow) & SDL_WINDOW_FULLSCREEN); }
 
 void UiWindow_SetOnTop(bool on)
 {
-    if (s_launcher) SDL_SetWindowAlwaysOnTop(s_launcher, on);
+    if (s_startupWindow) SDL_SetWindowAlwaysOnTop(s_startupWindow, on);
 }
 
 void UiWindow_Destroy()
 {
-    if (s_launcher) SDL_DestroyWindow(s_launcher);
-    s_launcher = nullptr;
+    if (!s_startupWindow) return;
+    SDL_DestroyWindow(s_startupWindow);
+    s_startupWindow = nullptr;
 }
 
-// ---------------------------------------------------------------- the desktop
-// SDL_OpenURL runs xdg-open (or the desktop portal)
 void Shell_OpenUrl(const std::string& url)
 {
-    if (!SDL_OpenURL(url.c_str())) LOG_WARN("cannot open {} ({})", url, SDL_GetError());
+    if (!SDL_OpenURL(url.c_str())) LOG_WARN("could not open {}: {}", url, SDL_GetError());
 }
 
-void Shell_OpenFolder(const std::filesystem::path& dir)
+void Shell_OpenFolder(const std::filesystem::path& folder)
 {
+    // A file:// address of the absolute path; every byte except A-Z a-z 0-9 / - . _ ~ is %XX.
+    std::string path = std::filesystem::absolute(folder).string();
     std::string url = "file://";
-    for (unsigned char c : std::filesystem::absolute(dir).string())
-        if (isalnum(c) || strchr("/-._~", c)) url += (char)c;
-        else url += std::format("%{:02X}", c);
+    static const char kHex[] = "0123456789ABCDEF";
+    for (unsigned char c : path)
+    {
+        bool plain = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '/' || c == '-' ||
+                     c == '.' || c == '_' || c == '~';
+        if (plain)
+            url += (char)c;
+        else
+        {
+            url += '%';
+            url += kHex[c >> 4];
+            url += kHex[c & 15];
+        }
+    }
     Shell_OpenUrl(url);
 }
 
-// ---------------------------------------------------------------- installer dialogs
 namespace
 {
-struct PickState
+// What a file dialog answered; filled in by the callback (which may run on another thread).
+struct DialogAnswer
 {
-    std::atomic<bool> done{ false };
+    std::atomic<bool> done{false};
     bool ok = false;
-    std::string path, error;
+    std::string path;
+    std::string error;   // set when no dialog could be shown at all
 };
 
-void SDLCALL OnPicked(void* userdata, const char* const* files, int)
+// SDL's answer: null list = error, an empty list = cancelled, else the chosen path first.
+void SDLCALL OnDialogAnswer(void* userdata, const char* const* files, int)
 {
-    PickState* st = (PickState*)userdata;
-    if (!files) st->error = SDL_GetError();
+    DialogAnswer& a = *(DialogAnswer*)userdata;
+    if (!files)
+    {
+        const char* err = SDL_GetError();
+        a.error = err && *err ? err : "no file dialog";
+    }
     else if (files[0])
     {
-        st->path = files[0];
-        st->ok = true;
+        a.path = files[0];
+        a.ok = true;
     }
-    st->done = true;
+    a.done = true;
 }
 
-// The desktop's file-open dialog with these file types and title. fallback: what the player
-// can do instead when there is no dialog at all.
-// (folder: pick a folder instead of a file; no filters then)
-bool PickFile(std::filesystem::path& out, const SDL_DialogFileFilter* filters, int filterCount, const char* title,
+// Shows SDL's file (or folder) dialog and waits for it; without one, the built-in picker.
+// fallback: what the player can do instead, if no dialog at all can be shown.
+bool PickFile(std::filesystem::path& out, const SDL_DialogFileFilter* filters, int count, const char* title,
               const std::string& fallback, bool folder = false)
 {
-    PickState st;
+    DialogAnswer answer;
     SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void*)filters);
-    SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, filterCount);
-    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, s_launcher);
+    if (filters && count > 0)
+    {
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, (void*)filters);
+        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, count);
+    }
+    SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, s_startupWindow);
     SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title);
     if (const char* home = getenv("HOME")) SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, home);
-    SDL_ShowFileDialogWithProperties(folder ? SDL_FILEDIALOG_OPENFOLDER : SDL_FILEDIALOG_OPENFILE, OnPicked, &st, props);
-    // the dialog answers from the event loop (desktop portal) or a helper thread (zenity)
-    while (!st.done)
+    SDL_ShowFileDialogWithProperties(folder ? SDL_FILEDIALOG_OPENFOLDER : SDL_FILEDIALOG_OPENFILE, OnDialogAnswer, &answer,
+                                     props);
+    // The portal answers through the event loop and zenity from a thread: keep events moving.
+    while (!answer.done)
     {
         SDL_Event e;
         if (SDL_WaitEventTimeout(&e, 50)) Input_HandleEvent(e);
     }
     SDL_DestroyProperties(props);
-    if (!st.error.empty())
+    if (!answer.error.empty())
     {
-        // no desktop file dialog (no xdg-desktop-portal, no zenity): the program's own picker,
-        // listing the first filter's extensions
-        LOG_INFO("file dialog: {}; using the built-in picker", st.error);
+        // Neither a desktop portal nor zenity: our own picker, with the first filter's extensions.
+        LOG_INFO("no system file dialog ({}); using the built-in picker", answer.error);
         std::vector<std::string> exts;
-        if (filterCount > 0)
-            for (std::string p = filters[0].pattern; !p.empty();)
+        if (filters && count > 0)
+        {
+            std::string pattern = filters[0].pattern;
+            for (size_t at = 0; at <= pattern.size();)
             {
-                size_t semi = p.find(';');
-                exts.push_back(p.substr(0, semi));
-                p = semi == std::string::npos ? "" : p.substr(semi + 1);
+                size_t end = pattern.find(';', at);
+                if (end == std::string::npos) end = pattern.size();
+                if (end > at) exts.push_back(pattern.substr(at, end - at));
+                at = end + 1;
             }
+        }
         bool noWindow = false;
         if (FilePicker_Run(out, title, exts, folder, noWindow)) return true;
-        if (noWindow)   // not even a window of its own: what the player can do instead
-            Platform_MessageBox(AppInfo::kTitle, "No file dialog could be shown.\n\n" + fallback, MsgButtons::Ok,
-                                MsgIcon::Error);
+        if (noWindow)
+            Platform_MessageBox(AppInfo::kTitle, "No file dialog could be opened on this desktop.\n\n" + fallback,
+                                MsgButtons::Ok, MsgIcon::Error);
         return false;
     }
-    if (st.ok) out = st.path;
-    return st.ok;
+    if (answer.ok) out = answer.path;
+    return answer.ok;
 }
-}   // namespace
+}  // namespace
 
 bool Dialog_PickDiscImage(std::filesystem::path& out)
 {
     // (Xbox game folders only in a build with those cores)
-    static const SDL_DialogFileFilter filters[] = {
-        { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? "Disc images and Xbox game folders" : "GameCube and Wii disc images",
+    static const SDL_DialogFileFilter filters[] =
+    {
+        { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? "Game images or unpacked Xbox games" : "Image files of GameCube/Wii discs",
           "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe" },
         { "All files", "*" },
     };
     return PickFile(out, filters, 2, "Select your disc image",
-                    "Put your disc image in " + (Platform_UserDir() / "game").string() +
-                        ", or set iso = <path of the image> in " + (Platform_UserDir() / "config.ini").string() +
-                        ", and start the game again.");
+                    "Put the disc image into " + (Platform_UserDir() / "game").string() + ", or write iso = <path to it> into " +
+                        (Platform_UserDir() / "config.ini").string() + ", then start the program again.");
 }
 
 bool Dialog_PickZip(std::filesystem::path& out, const std::string& title)
@@ -232,85 +260,116 @@ bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title,
 {
     static const SDL_DialogFileFilter sky[] = { { "Skylander files", "sky;bin;dmp;dump" }, { "All files", "*" } };
     static const SDL_DialogFileFilter inf[] = { { "Infinity figure files", "bin" }, { "All files", "*" } };
-    return PickFile(out, infinity ? inf : sky, 2, title.c_str(), "Copy the figure file into the skylanders / infinity folder instead.");
+    return PickFile(out, infinity ? inf : sky, 2, title.c_str(),
+                    infinity ? "Copy the figure file into the infinity folder instead."
+                             : "Copy the figure file into the skylanders folder instead.");
 }
 
-// A small window with two lines of text, a progress bar and a Cancel button.
-namespace
-{
-struct Progress
+// The progress window's size.
+static constexpr int kProgressW = 560, kProgressH = 170;
+
+// What ProgressDialog::impl points at.
+struct ProgressState
 {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     std::string line1, line2;
     bool cancel = false;
-    SDL_FRect button{};
+    SDL_FRect button{};   // the Cancel button
 };
-constexpr int kW = 560, kH = 170;
-}   // namespace
 
-ProgressDialog::ProgressDialog(const std::string& title, const std::string& line1, const std::string& line2) : impl(new Progress())
+ProgressDialog::ProgressDialog(const std::string& caption, const std::string& upperLine, const std::string& lowerLine)
 {
-    Progress* p = (Progress*)impl;
-    p->line1 = line1;
-    p->line2 = line2.size() > 64 ? "..." + line2.substr(line2.size() - 61) : line2;
-    if (!SDL_CreateWindowAndRenderer(title.c_str(), kW, kH, 0, &p->window, &p->renderer))
-        LOG_WARN("progress window: {}", SDL_GetError());
-    p->button = { kW - 110.0f, kH - 46.0f, 90.0f, 30.0f };
+    ProgressState* st = new ProgressState;
+    impl = st;
+    st->line1 = upperLine;
+    // A long second line (a path) keeps its end, which says the most.
+    st->line2 = lowerLine.size() > 64 ? "..." + lowerLine.substr(lowerLine.size() - 61) : lowerLine;
+    if (!SDL_CreateWindowAndRenderer(caption.c_str(), kProgressW, kProgressH, 0, &st->window, &st->renderer))
+        LOG_WARN("the progress window could not be created: {}", SDL_GetError());
+    st->button = SDL_FRect{(float)(kProgressW - 110), (float)(kProgressH - 46), 90.0f, 30.0f};
 }
 
 ProgressDialog::~ProgressDialog()
 {
-    Progress* p = (Progress*)impl;
-    if (p->renderer) SDL_DestroyRenderer(p->renderer);
-    if (p->window) SDL_DestroyWindow(p->window);
-    delete p;
+    ProgressState* st = (ProgressState*)impl;
+    if (st->renderer) SDL_DestroyRenderer(st->renderer);
+    if (st->window) SDL_DestroyWindow(st->window);
+    delete st;
 }
 
-bool ProgressDialog::Update(uint64_t done, uint64_t total)
+bool ProgressDialog::Update(uint64_t completed, uint64_t overall)
 {
-    Progress* p = (Progress*)impl;
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
+    ProgressState& dialogState = *(ProgressState*)impl;
+    const SDL_WindowID dialogWindowId = dialogState.window ? SDL_GetWindowID(dialogState.window) : 0;
+
+    // Take every waiting event off the queue.
+    SDL_Event pendingEvent;
+    while (SDL_PollEvent(&pendingEvent))
     {
-        // another window's events aren't the hub's: SDL sends every window's to this one queue,
-        // and the OpenGL check (Graphics > Backend, Window_GLProbe) makes a hidden 16x16 window,
-        // whose size the hub took for its own (its picture drawn 16x16 and stretched)
-        if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST && s_launcher &&
-            e.window.windowID != SDL_GetWindowID(s_launcher))
-            continue;
-        Input_HandleEvent(e);
-        if (!p->window || SDL_GetWindowFromEvent(&e) != p->window) continue;
-        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) p->cancel = true;
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) p->cancel = true;
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+        // With the launcher open, window events of any other window are dropped untouched.
+        if (s_startupWindow && pendingEvent.type >= SDL_EVENT_WINDOW_FIRST && pendingEvent.type <= SDL_EVENT_WINDOW_LAST)
         {
-            SDL_FPoint pt{ e.button.x, e.button.y };
-            if (SDL_PointInRectFloat(&pt, &p->button)) p->cancel = true;
+            const SDL_WindowID eventWindowId = pendingEvent.window.windowID;
+            if (eventWindowId != SDL_GetWindowID(s_startupWindow) && eventWindowId != dialogWindowId) continue;
+        }
+
+        Input_HandleEvent(pendingEvent);
+        if (!dialogState.window) continue;
+
+        if (pendingEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+        {
+            const SDL_FPoint clickPoint{pendingEvent.button.x, pendingEvent.button.y};
+            if (pendingEvent.button.windowID == dialogWindowId && SDL_PointInRectFloat(&clickPoint, &dialogState.button))
+                dialogState.cancel = true;
+        }
+        else if (pendingEvent.type == SDL_EVENT_KEY_DOWN)
+        {
+            if (pendingEvent.key.windowID == dialogWindowId && pendingEvent.key.key == SDLK_ESCAPE) dialogState.cancel = true;
+        }
+        else if (pendingEvent.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+        {
+            if (pendingEvent.window.windowID == dialogWindowId) dialogState.cancel = true;
         }
     }
-    if (p->renderer)
+
+    SDL_Renderer* drawTarget = dialogState.renderer;
+    if (drawTarget)
     {
-        SDL_Renderer* r = p->renderer;
-        SDL_SetRenderDrawColor(r, 16, 16, 14, 255);
-        SDL_RenderClear(r);
-        SDL_SetRenderScale(r, 1.5f, 1.5f);
-        SDL_SetRenderDrawColor(r, 230, 230, 225, 255);
-        SDL_RenderDebugText(r, 14, 14, p->line1.c_str());
-        SDL_SetRenderDrawColor(r, 150, 150, 145, 255);
-        SDL_RenderDebugText(r, 14, 30, p->line2.c_str());
-        SDL_SetRenderScale(r, 1.0f, 1.0f);
-        SDL_FRect bar{ 20, 76, kW - 40.0f, 22 };
-        SDL_SetRenderDrawColor(r, 60, 60, 58, 255);
-        SDL_RenderFillRect(r, &bar);
-        bar.w *= total ? (float)((double)done / total) : 0.0f;
-        SDL_SetRenderDrawColor(r, 40, 110, 230, 255);
-        SDL_RenderFillRect(r, &bar);
-        SDL_SetRenderDrawColor(r, 80, 80, 78, 255);
-        SDL_RenderFillRect(r, &p->button);
-        SDL_SetRenderDrawColor(r, 230, 230, 225, 255);
-        SDL_RenderDebugText(r, p->button.x + 21, p->button.y + 11, p->cancel ? "...." : "Cancel");
-        SDL_RenderPresent(r);
+        // Text is drawn at 1.5 times the size, so its positions are given divided by that.
+        constexpr float kLineScale = 1.5f;
+        constexpr float kLineLeft = 21.0f / kLineScale;
+        constexpr float kFirstLineTop = 21.0f / kLineScale;
+        constexpr float kSecondLineTop = 45.0f / kLineScale;
+
+        SDL_SetRenderDrawColor(drawTarget, 18, 18, 20, 255);
+        SDL_RenderClear(drawTarget);
+
+        const SDL_FRect trackRect{20.0f, 76.0f, (float)(kProgressW - 40), 22.0f};
+        SDL_SetRenderDrawColor(drawTarget, 60, 60, 64, 255);
+        SDL_RenderFillRect(drawTarget, &trackRect);
+
+        float doneWidth = 0.0f;
+        if (overall != 0)
+            doneWidth = (float)((double)trackRect.w * (double)std::min(completed, overall) / (double)overall);
+        const SDL_FRect doneRect{trackRect.x, trackRect.y, doneWidth, trackRect.h};
+        SDL_SetRenderDrawColor(drawTarget, 50, 120, 220, 255);
+        SDL_RenderFillRect(drawTarget, &doneRect);
+
+        SDL_SetRenderScale(drawTarget, kLineScale, kLineScale);
+        SDL_SetRenderDrawColor(drawTarget, 220, 220, 220, 255);
+        SDL_RenderDebugText(drawTarget, kLineLeft, kFirstLineTop, dialogState.line1.c_str());
+        SDL_SetRenderDrawColor(drawTarget, 150, 150, 150, 255);
+        SDL_RenderDebugText(drawTarget, kLineLeft, kSecondLineTop, dialogState.line2.c_str());
+        SDL_SetRenderScale(drawTarget, 1.0f, 1.0f);
+
+        SDL_SetRenderDrawColor(drawTarget, 90, 90, 96, 255);
+        SDL_RenderFillRect(drawTarget, &dialogState.button);
+        SDL_SetRenderDrawColor(drawTarget, 235, 235, 235, 255);
+        SDL_RenderDebugText(drawTarget, dialogState.button.x + 21.0f, dialogState.button.y + 11.0f,
+                            dialogState.cancel ? "...." : "Cancel");
+
+        SDL_RenderPresent(drawTarget);
     }
-    return p->cancel;
+    return dialogState.cancel;
 }

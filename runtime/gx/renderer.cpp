@@ -1,5 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GX -> GPU renderer, drawing through gfx.h (the D3D11 backend, gfx_d3d11.cpp; Vulkan next).
+// The logic-op blend table (kApprox, in the blend state) is Dolphin's logic-op approximation
+// (VideoCommon/RenderState.cpp BlendingState::ApproximateLogicOpWithBlending, commit 44f6a70,
+// GPL-2.0-or-later).
 #include "../notices.h"
 #include "gx_state.h"
 #include "gx_stats.h"
@@ -46,8 +49,10 @@
 #include <unordered_map>
 #include <vector>
 
-// ------------------------------------------------------------------ constants / helpers
-static constexpr int EFB_W = 640, EFB_H = 528;
+// ------------------------------------------------------------------ file scope
+// The embedded frame buffer's native size in pixels (YAGCD: 640 x 528)
+static constexpr int EFB_W = 640;
+static constexpr int EFB_H = 528;
 
 // A memory address in a BP register (texture, TLUT load, EFB copy): 24 bits counting
 // 32-byte blocks. A GameCube ignores the upper bits (it has 24 MiB; Dolphin does the
@@ -59,129 +64,172 @@ static inline uint32_t GxRamAddr(uint32_t field)
     return g_isGameCube ? a & 0x01FFFFFF : a;
 }
 
-static uint64_t Hash64(const void* data, size_t n, uint64_t seed = 0x9E3779B97F4A7C15ull)
+// A fast 64-bit hash for change detection (textures, RAM ranges, shader sources), not for
+// security. Four independent lanes take 32 bytes per step, so the multiplies overlap; each lane
+// step is a bijection of the lane for a fixed word and of the word for a fixed lane, so a
+// change in one word always reaches the result. The finalizer is the SplitMix64 one (public
+// domain). Words are copied out with memcpy: any alignment works.
+static inline uint64_t HashRotl(uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
+static inline uint64_t HashMix(uint64_t x)
 {
-    // 4 independent multiply/xorshift lanes over 32-byte blocks, then a scalar tail
-    const uint8_t* p = (const uint8_t*)data;
-    const uint64_t M = 0x9FB21C651E98DF25ull;
-    uint64_t h0 = seed ^ (n * 0xff51afd7ed558ccdull), h1 = h0 ^ 0x2545F4914F6CDD1Dull, h2 = h0 ^ 0x632BE59BD9B4E019ull, h3 = h0 ^ 0x85EBCA77C2B2AE63ull;
-    size_t i = 0;
-    for (; i + 32 <= n; i += 32)
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ull;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+static inline uint64_t HashLane(uint64_t acc, uint64_t w)
+{
+    acc = (acc ^ w) * 0x9FB21C651E98DF25ull;   // (odd: bijective)
+    return acc ^ (acc >> 29);
+}
+// Seeds: the usual one, and one kept apart for naming compiled shader files on disk
+static constexpr uint64_t kDefaultHashSeed = 0x6A09E667F3BCC909ull;
+static constexpr uint64_t kShaderSourceHashSeed = 0x5348414445524341ull;
+static uint64_t Hash64(const void* bytes, size_t n, uint64_t seed = kDefaultHashSeed)
+{
+    const uint8_t* p = static_cast<const uint8_t*>(bytes);
+    // lanes start from the seed, each differently
+    uint64_t a = HashMix(seed + 0x9E3779B97F4A7C15ull), b = HashMix(seed + 0x3C6EF372FE94F82Aull);
+    uint64_t c = HashMix(seed + 0xDAA66D2C7DDF743Full), d = HashMix(seed + 0x78DDE6E5FD29F054ull);
+    size_t left = n;
+    while (left >= 32)
     {
-        uint64_t v0, v1, v2, v3;
-        memcpy(&v0, p + i, 8);
-        memcpy(&v1, p + i + 8, 8);
-        memcpy(&v2, p + i + 16, 8);
-        memcpy(&v3, p + i + 24, 8);
-        h0 = (h0 ^ v0) * M; h0 ^= h0 >> 29;
-        h1 = (h1 ^ v1) * M; h1 ^= h1 >> 29;
-        h2 = (h2 ^ v2) * M; h2 ^= h2 >> 29;
-        h3 = (h3 ^ v3) * M; h3 ^= h3 >> 29;
+        uint64_t w[4];
+        memcpy(w, p, 32);
+        a = HashLane(a, w[0]);
+        b = HashLane(b, w[1]);
+        c = HashLane(c, w[2]);
+        d = HashLane(d, w[3]);
+        p += 32;
+        left -= 32;
     }
-    uint64_t h = h0 ^ (h1 * 3) ^ (h2 * 5) ^ (h3 * 7);
-    for (; i + 8 <= n; i += 8)
+    // the lanes and the length into one value
+    uint64_t h = HashMix(seed ^ ((uint64_t)n * 0x9E3779B97F4A7C15ull));
+    h = HashMix(h ^ a);
+    h = HashMix(h ^ HashRotl(b, 17));
+    h = HashMix(h ^ HashRotl(c, 31));
+    h = HashMix(h ^ HashRotl(d, 47));
+    // up to three more whole words, then the last 0-7 bytes
+    while (left >= 8)
     {
-        uint64_t v;
-        memcpy(&v, p + i, 8);
-        h = (h ^ v) * M;
-        h ^= h >> 29;
+        uint64_t w;
+        memcpy(&w, p, 8);
+        h = HashMix(h ^ w);
+        p += 8;
+        left -= 8;
     }
-    for (; i < n; i++)
-        h = (h ^ p[i]) * 0x100000001B3ull;
-    h ^= h >> 32;
-    h *= M;
-    h ^= h >> 29;
+    if (left)
+    {
+        uint64_t w = 0;
+        memcpy(&w, p, left);
+        h = HashMix(h ^ w ^ ((uint64_t)left << 56));
+    }
     return h;
 }
 
-template <typename K>
+// How many generated shaders the compiler has turned down so far (the logger below counts)
+static std::atomic<int> s_brokenShaderTotal{ 0 };
+// Where --precompile-shaders puts its output (Renderer_PrecompileShaders); empty means the
+// user's own folder
+static std::filesystem::path s_cacheDirOverride;
+
+// Lets a shader key sit in an unordered container: every byte of the key goes into the hash
+template <typename KeyType>
 struct KeyHash
 {
-    size_t operator()(const K& k) const { return (size_t)Hash64(&k, sizeof(K)); }
+    size_t operator()(const KeyType& key) const
+    {
+        return static_cast<size_t>(Hash64(&key, sizeof(KeyType)));
+    }
 };
 
-// Compiled shaders are cached on disk (shadercache/ in the user directory, which is next
-// to the exe on Windows), keyed by a hash of the generated source, so areas seen before do
-// not stutter on compilation.
-static std::filesystem::path s_shaderCacheDir;   // --precompile-shaders <dir>
-
+// The folder compiled shaders and key lists live in, worked out (and made) on first use
 static std::filesystem::path ShaderCacheDir()
 {
-    static std::filesystem::path dir;
-    if (dir.empty())
-    {
-        if (!s_shaderCacheDir.empty()) dir = s_shaderCacheDir;
-        else dir = Platform_UserDir() / "shadercache";
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-    }
-    return dir;
+    static const std::filesystem::path chosenFolder = [] {
+        std::filesystem::path folder = s_cacheDirOverride;
+        if (folder.empty()) folder = Platform_UserDir() / "shadercache";
+        std::error_code ignoredError;
+        std::filesystem::create_directories(folder, ignoredError);   // (a failure shows up as files that don't open)
+        return folder;
+    }();
+    return chosenFolder;
 }
 
-// The cache that ships with the game, when it is somewhere else (read-only, next to the
-// executable in the Linux AppImage); empty when it is the one above. On Android: the
-// app's shipped-shadercache folder, unpacked from the APK with its build kit
-// (tools/package_android.sh, BuildKit.kt). Its compiled code saves the phone the HLSL compile of
-// every shader it has (~17 ms each on a OnePlus 13, while the game waits for a new effect).
+// Read-only compiled shaders installed next to the program; empty when there are none to use
 static const std::filesystem::path& ShippedShaderCacheDir()
 {
-    static std::filesystem::path dir = [] {
+    static const std::filesystem::path shippedFolder = []() -> std::filesystem::path {
+        if (!s_cacheDirOverride.empty()) return {};
+        const std::filesystem::path besideProgram = Platform_ExeDir() /
 #ifdef __ANDROID__
-        std::filesystem::path d = Platform_ExeDir() / "shipped-shadercache";
+            "shipped-shadercache";
 #else
-        std::filesystem::path d = Platform_ExeDir() / "shadercache";
+            "shadercache";
 #endif
-        std::error_code ec;
-        bool same = !s_shaderCacheDir.empty() || std::filesystem::equivalent(d, ShaderCacheDir(), ec) || !std::filesystem::is_directory(d, ec);
-        return same ? std::filesystem::path() : d;
+        std::error_code probeError;
+        if (!std::filesystem::is_directory(besideProgram, probeError)) return {};
+        if (std::filesystem::equivalent(besideProgram, ShaderCacheDir(), probeError)) return {};
+        return besideProgram;
     }();
-    return dir;
+    return shippedFolder;
 }
 
-// Opens a cache file for reading: the user's cache, else the shipped one (*shipped: which)
-static FILE* OpenCacheFile(const std::filesystem::path& path, bool* shipped = nullptr)
+// Binary read handle for one cache file. The user's folder wins; failing that, a file of equal
+// name under the shipped folder is tried, and *fromShipped records that it was used
+static FILE* OpenCacheFile(const std::filesystem::path& userFile, bool* fromShipped = nullptr)
 {
-    if (shipped) *shipped = false;
-    if (FILE* f = _wfopen(path.c_str(), L"rb")) return f;
-    if (ShippedShaderCacheDir().empty()) return nullptr;
-    FILE* f = _wfopen((ShippedShaderCacheDir() / path.filename()).c_str(), L"rb");
-    if (f && shipped) *shipped = true;
-    return f;
+    if (fromShipped) *fromShipped = false;
+    if (FILE* userCopy = _wfopen(userFile.c_str(), L"rb")) return userCopy;
+    const std::filesystem::path& shippedFolder = ShippedShaderCacheDir();
+    if (shippedFolder.empty()) return nullptr;
+    FILE* shippedCopy = _wfopen((shippedFolder / userFile.filename()).c_str(), L"rb");
+    if (shippedCopy && fromShipped) *fromShipped = true;
+    return shippedCopy;
 }
 
-static std::filesystem::path ShaderCachePath(const std::string& src, const char* target)
+// Where a compiled shader lives: the user's cache folder, under a name built from the stage
+// tag, a digest of the whole source and its byte length
+static std::filesystem::path ShaderCachePath(const std::string& source, const char* stageTag)
 {
-    uint64_t h = Hash64(src.data(), src.size(), 0x5ADE0001ull);
-    return ShaderCacheDir() / std::format("{}_{:016x}_{:x}.cso", target, h, src.size());
+    const size_t sourceLength = source.size();
+    const uint64_t sourceDigest = Hash64(source.data(), sourceLength, kShaderSourceHashSeed);
+    const std::string fileName = std::format("{}_{:016x}_{:x}.cso", stageTag, sourceDigest, sourceLength);
+    std::filesystem::path compiledShaderFile = ShaderCacheDir();
+    compiledShaderFile /= fileName;
+    return compiledShaderFile;
 }
 
-// The first few compile failures are logged with their source, later ones by message.
-// Under Wine/Proton D3DCompile is a reimplementation (vkd3d-shader), which has rejected
-// generated shaders before: every draw was skipped, a black screen with audio playing.
-static std::atomic<int> s_shaderFailures{ 0 };
+// A generated shader the HLSL compiler rejected: the first few with their source, then a
+// shorter line, then nothing (a broken compiler would otherwise fill the log)
 static void LogShaderFailure(const char* target, const std::string& error, const std::string& src)
 {
-    int n = ++s_shaderFailures;
+    const int n = s_brokenShaderTotal.fetch_add(1) + 1;
     if (n == 1)
-        LOG_ERROR("shader compilation failed: draws that need the shader are skipped (missing graphics or a black screen)");
+        LOG_ERROR("shader compilation failed: draws that need the failed shaders are left out "
+                  "(missing graphics or a black screen); the compiler's messages follow");
     if (n <= 3)
-        LOG_ERROR("HLSL compile error ({}):\n{}\n---- source ----\n{}", target, error, src);
+        LOG_ERROR("shader {} not compiled: {}\n--- source ---\n{}", target, error, src);
     else if (n <= 100)
-        LOG_ERROR("HLSL compile error ({}, failure {}): {}", target, n, error);
+        LOG_ERROR("shader {} not compiled (failure {}): {}", target, n, error);
 }
 
-// Writes a cache file whole or not at all: to <file>.tmp, then renamed over <file>.
-static void WriteCacheFile(const std::filesystem::path& path, const std::vector<uint8_t>& code)
+// A cache file written whole or not at all: into <path>.tmp first, then renamed over path only
+// when every byte went out and the file closed cleanly (a cut-off file was once loaded as a
+// broken shader). Any thread: each shader name has its own temporary file.
+static void WriteCacheFile(const std::filesystem::path& target, const std::vector<uint8_t>& code)
 {
-    std::filesystem::path tmp = path;
-    tmp += L".tmp";
-    if (FILE* f = _wfopen(tmp.c_str(), L"wb"))
-    {
-        bool ok = fwrite(code.data(), 1, code.size(), f) == code.size();
-        ok = fclose(f) == 0 && ok;
-        std::error_code ec;
-        if (ok) std::filesystem::rename(tmp, path, ec);
-    }
+    std::filesystem::path staging = target;
+    staging += ".tmp";
+    FILE* output = _wfopen(staging.c_str(), L"wb");
+    if (!output) return;
+    const bool everyByteWritten = code.empty() || fwrite(code.data(), 1, code.size(), output) == code.size();
+    const bool closedCleanly = fclose(output) == 0;
+    // a partial temporary file stays where it is; the real name is only ever whole
+    if (!everyByteWritten || !closedCleanly) return;
+    std::error_code renameError;
+    std::filesystem::rename(staging, target, renameError);
 }
 
 // A shader's code from the cache (the user's, else the shipped one), if it is there and whole
@@ -197,8 +245,9 @@ static bool LoadCachedCode(const std::string& src, GfxStage stage, std::vector<u
     if (ColdShaders()) return false;
     if (FILE* f = OpenCacheFile(ShaderCachePath(src, Gfx_ShaderTag(stage)), shipped))
     {
-        fseek(f, 0, SEEK_END);
-        long n = ftell(f);
+        // its length: the end's position
+        long n = 0;
+        if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);
         fseek(f, 0, SEEK_SET);
         if (n > 0)
         {
@@ -226,27 +275,33 @@ static bool CompileHLSL(const std::string& src, GfxStage stage, std::vector<uint
     return true;
 }
 
-static inline float AsFloat(uint32_t u)
+// A register's 32 bits taken as an IEEE single, bit for bit
+static inline float AsFloat(uint32_t registerBits)
 {
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
+    float asFloat;
+    memcpy(&asFloat, &registerBits, sizeof(asFloat));
+    return asFloat;
 }
 
-// ------------------------------------------------------------------ device objects
+// set once start-up is complete; entry points return early before that
 static bool s_ready = false;
-static GfxTexture* s_efbColor = nullptr;       // the EFB (internal resolution)
-static GfxTexture* s_efbDepth = nullptr;
-static GfxTexture* s_efbColorCopy = nullptr;   // a snapshot of the EFB, for redrawing the EFB from itself (format changes)
-static GfxTexture* s_efbDepthCopy = nullptr;   // (the second texture those draws pass; not read)
+// Frame-buffer colour: drawn into, its one-sample-per-pixel average, the snapshot that
+// self-redraws read from, and whether drawing happened after the average was taken
+static GfxTexture* s_efbColor = nullptr;
+static GfxTexture* s_efbColorResolved = nullptr;
+static GfxTexture* s_frameBufferColorSnapshot = nullptr;
+static bool s_efbColorStale = true;
+// Frame-buffer depth, the same set (its snapshot only fills the second binding of such redraws;
+// the resolved one keeps the farthest sample)
+static GfxTexture* s_frameBufferDepthTarget = nullptr;
+static GfxTexture* s_efbDepthResolved = nullptr;
+static GfxTexture* s_frameBufferDepthSnapshot = nullptr;
+static bool s_efbDepthStale = true;
 // Anti-aliasing (Dolphin's FramebufferManager with MSAA / SSAA): the EFB's colour and depth
 // have s_efbSamples samples per pixel. What reads the EFB as one value per pixel (EFB copies,
-// peeks, captures) reads these resolved copies instead, made again when the EFB was drawn
+// peeks, captures) reads the resolved copies above instead, made again when the EFB was drawn
 // into since (Dolphin's ResolveEFBColorTexture / ResolveEFBDepthTexture).
 static uint32_t s_efbSamples = 1;
-static GfxTexture* s_efbColorResolved = nullptr;   // RGBA8, the samples averaged
-static GfxTexture* s_efbDepthResolved = nullptr;   // R32F, the farthest sample
-static bool s_efbColorStale = true, s_efbDepthStale = true;   // drawn into since they were made
 static GfxShader* s_reinterpMSPS = nullptr;     // the format change, once per sample
 static GfxShader* s_resolveDepthPS = nullptr;
 
@@ -292,9 +347,9 @@ static bool MakeEFB(uint32_t w, uint32_t h, uint32_t samples, EfbTargets& t)
 static void UseEFB(const EfbTargets& t)
 {
     s_efbColor = t.color;
-    s_efbColorCopy = t.colorCopy;
-    s_efbDepth = t.depth;
-    s_efbDepthCopy = t.depthCopy;
+    s_frameBufferColorSnapshot = t.colorCopy;
+    s_frameBufferDepthTarget = t.depth;
+    s_frameBufferDepthSnapshot = t.depthCopy;
     s_efbColorResolved = t.colorResolved;
     s_efbDepthResolved = t.depthResolved;
     s_efbColorStale = s_efbDepthStale = true;
@@ -324,7 +379,7 @@ static bool s_otherStale[2] = { true, true };
 static void SelectEye(int eye)
 {
     if (eye == s_eye || !s_otherEFB.color) return;
-    EfbTargets cur{ s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy, s_efbColorResolved, s_efbDepthResolved };
+    EfbTargets cur{ s_efbColor, s_frameBufferColorSnapshot, s_frameBufferDepthTarget, s_frameBufferDepthSnapshot, s_efbColorResolved, s_efbDepthResolved };
     bool stale[2] = { s_efbColorStale, s_efbDepthStale };
     UseEFB(s_otherEFB);
     s_efbColorStale = s_otherStale[0];
@@ -358,16 +413,16 @@ static void StereoParams(int eye, bool perspective, float& offset, float& conver
     convergence = (float)conv * 100.0f * 0.01f;
 }
 
-static GfxShader* s_quadVS = nullptr;
-static GfxShader* s_clearPS = nullptr;
+static GfxShader* s_fullScreenVertexShader = nullptr;
+static GfxShader* s_fillClearPixelShader = nullptr;
 static void ApplyEfbPokes();   // the CPU's EFB pokes into the EFB (below, by EFB_Write32)
 static void EfbTimingLog();    // (RECOMP_EFB_TIMING, below)
 void EFB_Write32(uint32_t ea, uint32_t v);
 static void EfbPokeLocked(uint32_t ea, uint32_t v);   // (a poke from the GX thread: its test aid)
-static GfxShader* s_copyPS = nullptr;
-static GfxShader* s_blitPS = nullptr;
+static GfxShader* s_textureCopyPixelShader = nullptr;
+static GfxShader* s_presentPixelShader = nullptr;
 static GfxShader* s_reinterpPS = nullptr;
-static int s_scale = 3;
+static int s_scale = 3;   // the EFB's size over 640 x 528 (the internal resolution)
 // Vertex rounding (Dolphin's VertexRounding, which its settings turn on for 25 games whose 2D
 // pictures are pieced together and show seams or lines at a higher internal resolution): only
 // above the native resolution, where it is needed (Dolphin's VideoConfig::UseVertexRounding)
@@ -378,21 +433,27 @@ static bool UseVertexRounding()
 // settings that change while the game plays, applied between frames (end of this file)
 static void ApplyLiveSettings();
 static void ApplyStereo(bool remake = false);
-static bool s_packOn = false;     // the texture pack setting the renderer has applied
+// The texture pack choice as it was last put into effect, and the folder it named
 static std::string s_packDir;
-
-// The game being played (Renderer_SetGame); its shader keys and pipelines are kept per game
+static bool s_packOn = false;
+// Id of the running game (empty when none is known; set by Renderer_SetGame). Its shader keys
+// and pipelines are kept per game
 static std::string s_gameId;
-static std::unordered_map<VSKey, GfxShader*, KeyHash<VSKey>> s_vsCache;
+// Generated shaders looked up by key; a null value is a compile in flight or one that failed
 static std::unordered_map<PSKey, GfxShader*, KeyHash<PSKey>> s_psCache;
-extern bool g_asyncShaders;
+static std::unordered_map<VSKey, GfxShader*, KeyHash<VSKey>> s_vsCache;
+// shared with other files; the definitions come further down
 extern int g_shaderMode;
-static void StartShaderWorkers();
-static void StartUbershaders();
-static void PreloadShaders();
+extern bool g_asyncShaders;
+// start-up steps defined further down
 static void StartPipelinesAhead();
+static void PreloadShaders();
+static void StartUbershaders();
+static void StartCompileWorkers();
 
-// ------------------------------------------------------------------ TMEM (palettes)
+// ------------------------------------------------------------------ TMEM
+// The texture memory as the renderer keeps it (TLUT loads, preloaded textures); its size is
+// part of the FIFO recordings' format (Render_TMEM)
 static uint8_t s_tmem[1024 * 1024];
 // TMEM for FIFO recordings (fifo_record.h): saved with the GP's state, put back on playback
 uint8_t* Render_TMEM(size_t& size)
@@ -401,73 +462,93 @@ uint8_t* Render_TMEM(size_t& size)
     return s_tmem;
 }
 
-// ------------------------------------------------------------------ batch
-enum class Topo { Tri, Line, Point };
-// default constructor leaves the vertex uninitialised so resize() does not zero it
-struct BatchVertex : HostVertex { BatchVertex() {} };
-static_assert(sizeof(BatchVertex) == sizeof(HostVertex));   // (PackVertices steps by HostVertex)
+// ------------------------------------------------------------------ the batch
+// What the batch's primitives are (lines and points are expanded to quads, ExpandLinesPoints)
+enum class BatchKind : uint8_t { Triangles, Lines, Points };
+
+// A batch vertex: a HostVertex whose default constructor leaves it as it is, so growing the
+// batch doesn't zero what the vertex loader writes over at once
+struct BatchVertex : HostVertex
+{
+    BatchVertex() {}
+};
+// (the packer walks the batch in HostVertex steps, so the two must match in size)
+static_assert(sizeof(BatchVertex) == sizeof(HostVertex), "BatchVertex must not add bytes to HostVertex");
+// What the batch is made of, and which vertex loader components its vertices carry
+// (VertexLoader_Components: VC_*)
+static BatchKind s_batchKind = BatchKind::Triangles;
+static uint32_t s_batchVertexFields = 0;
+// Its storage: vertices, the triangle list over them, and the loader's per-vertex drop marks
+// (the "dropped" flags VertexLoader_Decode writes)
 static std::vector<BatchVertex> s_verts;
 static std::vector<uint32_t> s_indices;
-static Topo s_topo = Topo::Tri;
-static VertexLayout s_batchLayout;
-static uint32_t s_batchComponents = 0;
-static bool s_xfDirty = true;
 static std::vector<uint8_t> s_skip;
-// The last normal, tangent and binormal loaded (zero before the first), for vertices without
-// them: the hardware keeps them (Dolphin: VertexLoaderManager normal_cache / tangent_cache /
-// binormal_cache, VertexShaderManager cached_normal ...)
-static float s_cachedNormal[3], s_cachedTangent[3], s_cachedBinormal[3];
-// z freeze (GenMode bit 19): the depth plane of the last triangle drawn without it, in EFB
-// pixels (Dolphin: VertexManagerBase::CalculateZSlope); the frozen draws take their depth from it
-static float s_zSlope[3] = { 0, 0, 0 };
+// transform memory needs uploading again
+static bool s_xfDirty = true;
+// Attributes the hardware holds on to for vertices that leave them out: the last normal,
+// tangent and binormal loaded, zero before the first (Dolphin: VertexLoaderManager normal_cache /
+// tangent_cache / binormal_cache, VertexShaderManager cached_normal ...)
+static float s_cachedNormal[3] = {}, s_cachedTangent[3] = {}, s_cachedBinormal[3] = {};
+// z freeze (GenMode bit 19): depth plane (in frame-buffer pixels) of the latest triangle drawn
+// while depth was not frozen (Dolphin: VertexManagerBase::CalculateZSlope); the frozen draws
+// take their depth from it
+static float s_zSlope[3] = {};
 
-// ------------------------------------------------------------------ textures
+// One cached texture, or one frame-buffer copy living on the GPU
 struct TexEntry
 {
-    GfxTexture* tex = nullptr;   // (one reference)
+    // GPU objects (each holds one reference)
+    GfxTexture* tex = nullptr;
+    GfxTexture* padTex = nullptr;    // the copy sitting in the corner of a larger texture (see PaddedCopy)
+    GfxTexture* texR = nullptr;      // right-eye copy (stereoscopic 3D)
+    GfxTexture* padTexR = nullptr;   // right-eye larger texture
+    bool pooled = false;             // tex is returned to the pool, not destroyed
+    // sizes of tex and of the larger texture
     uint32_t w = 0, h = 0;
-    uint64_t hash = 0;
-    uint32_t lastFrame = 0;
-    bool efbCopy = false;
-    uint64_t ramHash = 0;    // RAM content hash when an EFB copy was made
-    uint32_t hashedFrame = ~0u;   // frame in which `hash` was last verified
-    uint64_t sampleHash = 0;      // SampleHash of its RAM when last verified
-    uint32_t ramSize = 0;
-    uint64_t dataHash = 0;        // CI textures: hash of the index data alone
-    uint32_t dataHashFrame = ~0u;
-    uint64_t dataSample = 0;      // SampleHash of the index data when dataHash was taken
-    // EFB copies read as a bigger texture than the copy (see PaddedCopy)
-    uint32_t copySeq = 0;                 // which EFB copy wrote this entry last
-    GfxTexture* padTex = nullptr;         // the copy in the top-left corner of the bigger size
-    uint32_t padW = 0, padH = 0, padSeq = 0;
-    bool pooled = false;                  // tex was made by CreateTexture: back to the pool when done
-    bool arbitraryMips = false;           // its mip levels aren't shrunk copies of the top (ArbitraryMipmaps)
-    // an EFB copy: the scale it was made at, across and down (its size is native x these): the
-    // internal resolution's, 1, or a graphics mod's (graphics_mods.h scale)
+    uint32_t padW = 0, padH = 0;
+    // frame-buffer copy bookkeeping
+    bool isEfbCopy = false;
+    uint32_t copySeq = 0;            // the copy that last wrote this entry
+    uint32_t padSeq = 0, padSeqR = 0;   // copy numbers the larger textures were refreshed from
+    // horizontal and vertical scale against native size: the internal resolution's, 1, or a
+    // graphics mod's (graphics_mods.h scale)
     float copySX = 1.0f, copySY = 1.0f;
-    std::string modName;                  // its name for graphics mods (only while one wants names)
-    // stereoscopic 3D: an EFB copy's right-eye copy (left: tex), and its texture-size view
-    GfxTexture* texR = nullptr;
-    GfxTexture* padTexR = nullptr;
-    uint32_t padSeqR = 0;
+    uint64_t ramHash = 0;            // memory under the copy, hashed when made or last checked
+    uint32_t ramSize = 0;            // bytes of memory the copy spans
+    // content checks
+    uint64_t hash = 0;               // the data (and the palette, for palette formats)
+    uint32_t hashedFrame = 0xFFFFFFFFu;   // s_frame at the newest check that agreed with hash
+    uint64_t sampleHash = 0;         // sparse hash of the memory at the last verification
+    uint64_t dataHash = 0;           // palette formats: the index data on its own
+    uint32_t dataHashFrame = 0xFFFFFFFFu;
+    uint64_t dataSample = 0;         // spot-check digest of the palette indices, kept with dataHash
+    uint32_t lastUsed = 0;           // frame counter at the most recent draw using it
+    bool arbitraryMips = false;      // mip levels drawn by hand, not reduced from the top (DetectArbitraryMips)
+    std::string modName;             // name handed to graphics mods (only when one asks)
 };
-// The names of the textures the draw being set up uses, by map (GetTexture; empty: none or not
-// worked out), for graphics mods' texture targets (graphics_mods.h)
-static std::string s_texName[8];
-// ... and, for an EFB copy made in stereo, its right eye's (nullptr: the same for both eyes)
-static GfxTexture* s_texRight[8];
-static std::unordered_map<uint64_t, TexEntry> s_texCache;   // key: addr | fmt | w | h (| palette slot for CI)
-static std::unordered_map<uint32_t, TexEntry> s_efbCopies;   // key: dest address
+// Frames finished by a display copy: texture checks and eviction count in these
 static uint32_t s_frame = 0;
-static std::vector<uint32_t> s_decodeBuf;
+// Textures keyed by address, format, size and palette slot (the slot only for CI formats; the
+// bits are packed by GetTexture's keyOf); frame-buffer copies by destination
+static std::unordered_map<uint64_t, TexEntry> s_texCache;
+static std::unordered_map<uint32_t, TexEntry> s_efbCopies;
+// For each texture map of the draw being prepared: its texture's name (empty: none or not worked
+// out; GetTexture) for graphics mods' texture targets (graphics_mods.h), and a separate
+// right-eye texture (null: both eyes share one)
+static std::string s_texName[8];
+static GfxTexture* s_texRight[8] = {};
 
-// Settings with an "auto" choice that follows Dolphin's settings for the game
-// (g_videoConfig.dolphinFlags), worked out on each use so a change applies at once.
-// EFB copies at the internal resolution (Graphics > Scaled EFB copies; Dolphin's EFBScaledCopy)
+// Settings with an "auto" choice follow Dolphin's settings for the game
+// (g_videoConfig.dolphinFlags), read again on each use so a change applies at once.
+// Frame-buffer copies at the internal resolution (Graphics > Scaled EFB copies; Dolphin's
+// EFBScaledCopy): setting 1 forces them, 0 follows the game's Dolphin flags, anything else
+// turns them off
 static bool ScaledEfbCopies()
 {
-    int c = g_config.scaledEfbCopies;
-    return c == 1 || (c == 0 && !(g_videoConfig.dolphinFlags & DF_NO_SCALED_EFB_COPY));
+    const int setting = g_config.scaledEfbCopies;
+    if (setting == 1) return true;
+    if (setting != 0) return false;
+    return (g_videoConfig.dolphinFlags & DF_NO_SCALED_EFB_COPY) == 0;
 }
 // Hand-drawn mipmaps keep their 1x distance (Graphics > Arbitrary mipmap detection)
 static bool ArbitraryMipmapsOn()
@@ -483,47 +564,63 @@ static bool ArbitraryMipmapsOn()
 // compared with the next level, as the root mean square difference per channel scaled to 0..100;
 // the average over the levels above 14 (Dolphin's ArbitraryMipmapDetectionThreshold default)
 // means hand-drawn. levels: the decoded levels (32 bits a texel), level i of size w >> i, h >> i.
-static bool DetectArbitraryMips(const std::vector<std::vector<uint32_t>>& lv, uint32_t w, uint32_t h)
+static bool DetectArbitraryMips(const std::vector<std::vector<uint32_t>>& levels, uint32_t width, uint32_t height)
 {
-    if (lv.size() < 2) return false;
-    std::vector<uint32_t> prev, down;
-    float total = 0.0f;
-    uint32_t pw = w, ph = h;
-    for (size_t i = 0; i + 1 < lv.size(); i++)
+    const size_t levelCount = levels.size();
+    if (levelCount < 2) return false;
+    // The picture being reduced: level 0 first, then each step's own result, so reductions stack
+    std::vector<uint32_t> shrunkTexels, previousShrunk;
+    const uint32_t* currentTexels = levels[0].data();
+    uint32_t currentWidth = width, currentHeight = height;
+    float scoreTotal = 0.0f;
+    for (size_t level = 0; level + 1 < levelCount; ++level)
     {
-        const uint32_t* src = i ? prev.data() : lv[i].data();
-        uint32_t mw = std::max(1u, pw / 2), mh = std::max(1u, ph / 2);
-        down.assign((size_t)mw * mh, 0);
-        for (uint32_t y = 0; y < mh; y++)
-            for (uint32_t x = 0; x < mw; x++)
+        const uint32_t shrunkWidth = std::max(1u, currentWidth / 2);
+        const uint32_t shrunkHeight = std::max(1u, currentHeight / 2);
+        // averages a 2x2 block (edges repeat), each byte lane on its own with rounding
+        auto shrinkTexel = [&](uint32_t column, uint32_t row) {
+            const uint32_t leftColumn = std::min(2 * column, currentWidth - 1);
+            const uint32_t rightColumn = std::min(2 * column + 1, currentWidth - 1);
+            const uint32_t upperRow = std::min(2 * row, currentHeight - 1);
+            const uint32_t lowerRow = std::min(2 * row + 1, currentHeight - 1);
+            const uint32_t corners[4] = {
+                currentTexels[(size_t)upperRow * currentWidth + leftColumn],
+                currentTexels[(size_t)upperRow * currentWidth + rightColumn],
+                currentTexels[(size_t)lowerRow * currentWidth + leftColumn],
+                currentTexels[(size_t)lowerRow * currentWidth + rightColumn],
+            };
+            uint32_t averaged = 0;
+            for (uint32_t channelShift = 0; channelShift < 32; channelShift += 8)
             {
-                // the 2x2 texels this one covers (kept inside the level at its edges)
-                uint32_t x0 = std::min(x * 2, pw - 1), x1 = std::min(x * 2 + 1, pw - 1);
-                uint32_t y0 = std::min(y * 2, ph - 1), y1 = std::min(y * 2 + 1, ph - 1);
-                uint32_t s[4] = { src[y0 * pw + x0], src[y0 * pw + x1], src[y1 * pw + x0], src[y1 * pw + x1] };
-                uint32_t out = 0;
-                for (int c = 0; c < 32; c += 8)
-                {
-                    uint32_t sum = ((s[0] >> c) & 255) + ((s[1] >> c) & 255) + ((s[2] >> c) & 255) + ((s[3] >> c) & 255);
-                    out |= ((sum + 2) / 4) << c;
-                }
-                down[y * mw + x] = out;
+                uint32_t laneSum = 2;
+                for (uint32_t corner : corners) laneSum += (corner >> channelShift) & 0xFFu;
+                averaged |= (laneSum / 4) << channelShift;
             }
-        // the root mean square difference from the real next level, per channel, as 0..100
-        uint64_t sum = 0;
-        const std::vector<uint32_t>& next = lv[i + 1];
-        for (size_t p = 0; p < down.size() && p < next.size(); p++)
-            for (int c = 0; c < 32; c += 8)
+            return averaged;
+        };
+        shrunkTexels.resize((size_t)shrunkWidth * shrunkHeight);
+        for (uint32_t row = 0; row < shrunkHeight; ++row)
+            for (uint32_t column = 0; column < shrunkWidth; ++column)
+                shrunkTexels[(size_t)row * shrunkWidth + column] = shrinkTexel(column, row);
+        // squared per-lane error against the level the game supplied
+        const std::vector<uint32_t>& realNext = levels[level + 1];
+        const size_t shrunkCount = shrunkTexels.size();
+        const size_t comparedCount = std::min(shrunkCount, realNext.size());
+        uint64_t squaredSum = 0;
+        for (size_t texel = 0; texel < comparedCount; ++texel)
+            for (uint32_t channelShift = 0; channelShift < 32; channelShift += 8)
             {
-                int d = (int)((down[p] >> c) & 255) - (int)((next[p] >> c) & 255);
-                sum += (uint64_t)(d * d);
+                const int difference = (int)((shrunkTexels[texel] >> channelShift) & 0xFFu) - (int)((realNext[texel] >> channelShift) & 0xFFu);
+                squaredSum += (uint64_t)(difference * difference);
             }
-        total += std::sqrt((float)sum / (float)(down.size() * 4)) / 2.56f;
-        prev.swap(down);
-        pw = mw;
-        ph = mh;
+        scoreTotal += std::sqrt((float)squaredSum / (float)(shrunkCount * 4)) / 2.56f;
+        // this result is what the next step reduces
+        previousShrunk.swap(shrunkTexels);
+        currentTexels = previousShrunk.data();
+        currentWidth = shrunkWidth;
+        currentHeight = shrunkHeight;
     }
-    return total / (float)(lv.size() - 1) > 14.0f;
+    return scoreTotal / (float)(levelCount - 1) > 14.0f;
 }
 
 // The texture pool (Dolphin: TextureCacheBase's m_texture_pool, AllocateTexture /
@@ -542,9 +639,14 @@ struct PooledTex
 };
 static std::unordered_multimap<uint64_t, PooledTex> s_texPool;   // key: PoolKey
 
-static uint64_t PoolKey(uint32_t w, uint32_t h, uint32_t levels, uint32_t flags)
+// The pool's key: width, height, level count and flags laid side by side in one 64-bit word
+static uint64_t PoolKey(uint32_t width, uint32_t height, uint32_t levelCount, uint32_t flags)
 {
-    return (uint64_t)w | ((uint64_t)h << 16) | ((uint64_t)levels << 32) | ((uint64_t)flags << 40);
+    const uint64_t fieldValues[4] = { width, height, levelCount, flags };
+    static constexpr unsigned fieldShifts[4] = { 0, 16, 32, 40 };
+    uint64_t poolKey = 0;
+    for (unsigned field = 0; field < 4; ++field) poolKey |= fieldValues[field] << fieldShifts[field];
+    return poolKey;
 }
 
 static GfxTexture* PoolTake(uint32_t w, uint32_t h, uint32_t levels, uint32_t flags)
@@ -576,44 +678,53 @@ static void PoolCleanup()
         else ++it;
 }
 
+// Destroys everything the pool is holding and leaves it empty
 static void PoolClear()
 {
-    for (auto& [k, p] : s_texPool) Gfx_Release(p.tex);
+    for (auto& slot : s_texPool) Gfx_Release(slot.second.tex);
     s_texPool.clear();
 }
 
-static void ReleaseTex(TexEntry& e)
+// Lets go of one texture reference and forgets the pointer
+static void DropTexture(GfxTexture*& texture)
 {
-    if (e.pooled) PoolPut(e.tex);
-    else Gfx_Release(e.tex);
-    e.tex = nullptr;
-    e.pooled = false;
-    Gfx_Release(e.padTex);
-    e.padTex = nullptr;
-    e.padW = e.padH = 0;
-    Gfx_Release(e.texR);
-    Gfx_Release(e.padTexR);
-    e.texR = e.padTexR = nullptr;
+    Gfx_Release(texture);
+    texture = nullptr;
 }
 
-static void CreateTexture(TexEntry& e, uint32_t w, uint32_t h, uint32_t levels, const uint32_t* const* data, bool renderTarget)
+// An entry's GPU textures given up: the main one to the pool if it came from there
+static void ReleaseTex(TexEntry& entry)
 {
-    uint32_t flags = renderTarget ? GfxTex_RenderTarget : 0;
-    // one from the pool, filled (a render target's contents are drawn over whole by its EFB copy)
-    e.tex = PoolTake(w, h, levels, flags);
-    if (e.tex)
+    if (entry.pooled) PoolPut(entry.tex);
+    else Gfx_Release(entry.tex);
+    entry.tex = nullptr;
+    entry.pooled = false;
+    for (GfxTexture** extraTexture : { &entry.padTex, &entry.texR, &entry.padTexR }) DropTexture(*extraTexture);
+    entry.padW = entry.padH = 0;
+}
+
+// An entry's texture, reusing a pooled one of the same shape when there is one
+static void CreateTexture(TexEntry& entry, uint32_t width, uint32_t height, uint32_t levelCount, const uint32_t* const* levelData,
+                          bool renderTarget)
+{
+    const uint32_t textureFlags = renderTarget ? (uint32_t)GfxTex_RenderTarget : 0u;
+    const void* const* uploadData = reinterpret_cast<const void* const*>(levelData);
+    GfxTexture* texture = PoolTake(width, height, levelCount, textureFlags);
+    if (texture != nullptr)
     {
         gxstats::Count(GxCount::TexturesReused);
-        if (data) Gfx_UploadLevels(e.tex, (const void* const*)data, levels);
+        // filled when there is data; without it (a render target) its EFB copy draws over all of it
+        if (levelData) Gfx_UploadLevels(texture, uploadData, levelCount);
     }
     else
     {
         gxstats::Count(GxCount::TexturesCreated);
-        e.tex = Gfx_CreateTexture(w, h, levels, GfxFormat::RGBA8, flags, (const void* const*)data);
+        texture = Gfx_CreateTexture(width, height, levelCount, GfxFormat::RGBA8, textureFlags, uploadData);
     }
-    e.pooled = e.tex != nullptr;
-    e.w = w;
-    e.h = h;
+    entry.tex = texture;
+    entry.pooled = texture != nullptr;
+    entry.w = width;
+    entry.h = height;
 }
 
 static uint32_t s_copySeq = 0;   // counts EFB copies to textures
@@ -657,55 +768,101 @@ static GfxTexture* PaddedCopy(TexEntry& e, uint32_t w, uint32_t h, bool right = 
     return pad;
 }
 
-// ------------------------------------------------------------------ init
+// ------------------------------------------------------------------ utility shaders
+// The full-target quad and what is drawn with it: clears, EFB copies, blits, EFB pokes. HLSL
+// for every backend (shader model 5 only). The constant buffer is UtilCB's layout (below).
+// QuadShader puts kQuadHLSL + kReinterpHLSL + kQuadHLSL2 together.
 static const char* kQuadHLSL = R"(
-cbuffer U : register(b0) { float4 rect; float4 uv; float4 color; float4 params; int4 iparams; uint4 filt; float4 copyp; };
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-V vsmain(uint id : SV_VertexID)
+cbuffer QuadConstants : register(b0)
 {
-    float2 t = float2(id & 1, id >> 1);
-    V o;
-    o.pos = float4(lerp(rect.x, rect.z, t.x), lerp(rect.y, rect.w, t.y), params.x, 1);
-    o.uv = lerp(uv.xy, uv.zw, t);
+    float4 rect;     // the quad in clip space: left, top, right, bottom
+    float4 uv;       // its texture coordinates, the same way
+    float4 color;    // clears: the colour
+    float4 params;   // x clear depth, y EFB scale (pokes), zw one native pixel in uv
+    int4 iparams;    // x copy format (16: display copy), y YUV, z depth source, w half size
+    uint4 filt;      // copy filter weights: row above, this row, row below; w the EFB has alpha
+    float4 copyp;    // x/y the top and bottom rows the filter reads, z one row, w 1/gamma
+};
+
+struct QuadOut
+{
+    float4 pos : SV_Position;
+    float2 tc : TEXCOORD0;
+};
+
+// four vertices from the vertex index: bit 0 right, bit 1 bottom
+QuadOut vsmain(uint id : SV_VertexID)
+{
+    float fx = (id & 1) ? 1.0 : 0.0;
+    float fy = (id & 2) ? 1.0 : 0.0;
+    QuadOut o;
+    o.pos = float4(lerp(rect.x, rect.z, fx), lerp(rect.y, rect.w, fy), params.x, 1.0);
+    o.tc = float2(lerp(uv.x, uv.z, fx), lerp(uv.y, uv.w, fy));
     return o;
 }
-float4 psclear(V i) : SV_Target { return color; }
-Texture2D src : register(t0);
-Texture2D<float> srcDepth : register(t1);
-SamplerState smp : register(s0);
-// One row of the copy's source, as 8-bit values: the EFB colour at uv moved by yOff rows, the
-// row kept inside copyp.xy (the copy's clamp_top / clamp_bottom, else the EFB's edges).
-// iparams.w: the half-size box filter (the average of the 2x2 pixels the texel covers).
-uint4 SampleEFB(float2 tc, float yOff)
+
+float4 psclear(QuadOut i) : SV_Target
 {
-    tc.y = clamp(tc.y + yOff * copyp.z, copyp.x, copyp.y);
-    float4 c = src.SampleLevel(smp, tc, 0);
+    return color;
+}
+
+// inputs every back end binds: colour source, depth source, and the one sampler
+Texture2D<float4> src : register(t0);
+Texture2D<float> srcDepth : register(t1);
+SamplerState samp : register(s0);
+
+// The frame-buffer row rowOffset rows from texCoord's, for the copy filter, as 0-255 integers
+int4 CopyRow(float2 texCoord, int rowOffset)
+{
+    float rowCoordinate = clamp(texCoord.y + float(rowOffset) * copyp.z, copyp.x, copyp.y);
+    float4 colour;
     if (iparams.w != 0)
     {
-        float2 d = params.zw * 0.25;
-        c = (src.SampleLevel(smp, tc + float2(-d.x, -d.y), 0) + src.SampleLevel(smp, tc + float2(d.x, -d.y), 0) +
-             src.SampleLevel(smp, tc + float2(-d.x, d.y), 0) + src.SampleLevel(smp, tc + float2(d.x, d.y), 0)) * 0.25;
+        // half-size copy: box of four reads a quarter native pixel around the point
+        float2 halfStep = params.zw * 0.25;
+        colour = src.SampleLevel(samp, float2(texCoord.x - halfStep.x, rowCoordinate - halfStep.y), 0);
+        colour = colour + src.SampleLevel(samp, float2(texCoord.x + halfStep.x, rowCoordinate - halfStep.y), 0);
+        colour = colour + src.SampleLevel(samp, float2(texCoord.x - halfStep.x, rowCoordinate + halfStep.y), 0);
+        colour = colour + src.SampleLevel(samp, float2(texCoord.x + halfStep.x, rowCoordinate + halfStep.y), 0);
+        colour = colour * 0.25;
     }
-    return uint4(c * 255.0 + 0.5);
+    else
+    {
+        colour = src.SampleLevel(samp, float2(texCoord.x, rowCoordinate), 0);
+    }
+    return int4(colour * 255.0 + 0.5);
 }
-// EFB pokes (ApplyEfbPokes): the CPU's writes into the EFB, drawn from native-size textures
-// over the whole EFB; pixels that weren't poked are discarded. params.y: the EFB's scale.
-// pspokecolor: src = the poked colours, srcDepth = 1 where a colour was poked.
-float4 pspokecolor(V i) : SV_Target
+
+// EFB pokes: the native pixel under this one
+int2 PokePixel(float4 pos)
 {
-    int3 p = int3(int2(i.pos.xy / params.y), 0);
-    if (srcDepth.Load(p) < 0.5) discard;
-    return src.Load(p);
+    return int2(pos.xy / params.y);
 }
-// pspokedepth: src = the poked depths (rgb: the 24-bit value, a: 1 where poked), written as
-// the clears write theirs (value / 2^24)
-float4 pspokedepth(V i, out float depth : SV_Depth) : SV_Target
+
+// colour pokes: where the mask (t1) is set
+float4 pspokecolor(QuadOut i) : SV_Target
 {
-    float4 t = src.Load(int3(int2(i.pos.xy / params.y), 0));
-    if (t.a < 0.5) discard;
-    uint3 b = uint3(t.rgb * 255.0 + 0.5);
-    depth = (float)(b.r * 65536u + b.g * 256u + b.b) / 16777216.0;
-    return float4(0, 0, 0, 0);
+    int2 p = PokePixel(i.pos);
+    if (srcDepth.Load(int3(p, 0)) < 0.5) discard;
+    return src.Load(int3(p, 0));
+}
+
+// depth pokes: the 24-bit depth in r (high), g, b; a marks a poked pixel
+struct PokeDepthOut
+{
+    float4 col : SV_Target;
+    float depth : SV_Depth;
+};
+PokeDepthOut pspokedepth(QuadOut i)
+{
+    int2 p = PokePixel(i.pos);
+    float4 c = src.Load(int3(p, 0));
+    if (c.a < 0.5) discard;
+    uint r = (uint)round(c.r * 255.0), g = (uint)round(c.g * 255.0), b = (uint)round(c.b * 255.0);
+    PokeDepthOut o;
+    o.col = float4(0.0, 0.0, 0.0, 0.0);
+    o.depth = (float)((r << 16) | (g << 8) | b) / 16777216.0;
+    return o;
 }
 )";
 // The EFB's pixels read as another format when the game changes it (Dolphin's
@@ -730,69 +887,99 @@ float4 ReinterpColor(float4 v)
     return v;
 }
 )";
+// After kReinterpHLSL: the blit, the format change and the EFB copy (Dolphin's
+// TextureConverterShaderGen: the copy filter, gamma, YUV and each copy format's precision)
 static const char* kQuadHLSL2 = R"(
-// a texture drawn as it is, filtered (stereoscopic 3D: an eye's picture into its half)
-float4 psblit(V i) : SV_Target { return src.Sample(smp, i.uv); }
-float4 psreinterp(V i) : SV_Target { return ReinterpColor(src.Load(int3(i.pos.xy, 0))); }
-float4 pscopy(V i) : SV_Target
+// a texture drawn as it is (stereo halves, the GBA screens)
+float4 psblit(QuadOut i) : SV_Target
 {
-    // iparams.x: format (16: the XFB), iparams.y: intensity (YUV), iparams.z: depth source,
-    // filt.xyz: the copy filter's rows (above, this, below; 64 = unchanged), filt.w: 1 when the
-    // EFB has alpha, copyp.w: 1 / gamma. As Dolphin's TextureConverterShaderGen.
-    float4 c;
+    return src.Sample(samp, i.tc);
+}
+
+// the EFB read as another pixel format
+float4 psreinterp(QuadOut i) : SV_Target
+{
+    return ReinterpColor(src.Load(int3(int2(i.pos.xy), 0)));
+}
+
+// An EFB copy (iparams.x the copy format, 16 the display copy)
+float4 pscopy(QuadOut i) : SV_Target
+{
+    int fmt = iparams.x;
     if (iparams.z != 0)
     {
-        float d = srcDepth.SampleLevel(smp, i.uv, 0);
-        uint z = (uint)(saturate(d) * 16777215.0);
-        float h = ((z >> 16) & 0xFF) / 255.0, m = ((z >> 8) & 0xFF) / 255.0, l = (z & 0xFF) / 255.0;
-        c = float4(h, m, l, h);
-        switch (iparams.x)
-        {
-        case 0: case 1: case 8: c = float4(h, h, h, h); break;          // Z4 / Z8 (high)
-        case 9: c = float4(m, m, m, m); break;                           // Z8M
-        case 10: c = float4(l, l, l, l); break;                          // Z8L
-        case 3: c = float4(m, m, m, h); break;                           // Z16 (RA8 layout)
-        case 11: case 12: c = float4(m, l, l, m); break;                 // Z16L
-        default: c = float4(h, m, l, 1.0); break;                        // Z24X8
-        }
-        return c;
+        // depth: 24 bits split into bytes
+        float d = saturate(srcDepth.SampleLevel(samp, i.tc, 0));
+        uint z = (uint)(d * 16777215.0);
+        float hi = (float)((z >> 16) & 255) / 255.0;
+        float mid = (float)((z >> 8) & 255) / 255.0;
+        float lo = (float)(z & 255) / 255.0;
+        if (fmt == 0 || fmt == 1 || fmt == 8) return float4(hi, hi, hi, hi);
+        if (fmt == 9) return float4(mid, mid, mid, mid);
+        if (fmt == 10) return float4(lo, lo, lo, lo);
+        if (fmt == 3) return float4(mid, mid, mid, hi);
+        if (fmt == 11 || fmt == 12) return float4(mid, lo, lo, mid);
+        return float4(hi, mid, lo, 1.0);
     }
-    uint4 cur = SampleEFB(i.uv, 0.0);
-    uint3 rows = cur.rgb * filt.y;
+    // the copy filter: this row, and the rows above and below when they count
+    int4 cur = CopyRow(i.tc, 0);
+    int r = cur.r * (int)filt.y, g = cur.g * (int)filt.y, b = cur.b * (int)filt.y;
     if (filt.x != 0 || filt.z != 0)
-        rows += SampleEFB(i.uv, -1.0).rgb * filt.x + SampleEFB(i.uv, 1.0).rgb * filt.z;
-    // the coefficients sum to 64 for no change in brightness
-    uint4 t = uint4(rows >> 6, filt.w != 0 ? cur.a : 255u);
-    if (filt.x + filt.y + filt.z >= 128) t &= 0x1FFu;   // (the hardware's clamp wraps past 511)
-    t = min(t, uint4(255, 255, 255, 255));
+    {
+        int4 up = CopyRow(i.tc, -1), down = CopyRow(i.tc, 1);
+        r += up.r * (int)filt.x + down.r * (int)filt.z;
+        g += up.g * (int)filt.x + down.g * (int)filt.z;
+        b += up.b * (int)filt.x + down.b * (int)filt.z;
+    }
+    r >>= 6;
+    g >>= 6;
+    b >>= 6;
+    int a = filt.w != 0 ? cur.a : 255;
+    // weights of 128 or more: the hardware's clamp wraps above 511
+    if (filt.x + filt.y + filt.z >= 128)
+    {
+        r &= 511;
+        g &= 511;
+        b &= 511;
+    }
+    r = min(r, 255);
+    g = min(g, 255);
+    b = min(b, 255);
+    // gamma
     if (copyp.w != 1.0)
-        t = uint4(round(pow(abs(float4(t) / 255.0), float4(copyp.w, copyp.w, copyp.w, 1.0)) * 255.0));
+    {
+        r = (int)round(255.0 * pow((float)r / 255.0, copyp.w));
+        g = (int)round(255.0 * pow((float)g / 255.0, copyp.w));
+        b = (int)round(255.0 * pow((float)b / 255.0, copyp.w));
+    }
+    // YUV (the hardware's integer constants, rounding half up)
     if (iparams.y != 0)
     {
-        // RGB -> YUV, the hardware's constants (Dolphin's hardware tests); rounded from x/256
-        const float4 yk = float4(66, 129, 25, 16), uk = float4(-38, -74, 112, 128), vk = float4(112, -94, -18, 128);
-        float4 f = float4(t.rgb, 256);
-        uint3 yuv = uint3(int3(dot(yk, f), dot(uk, f), dot(vk, f)));
-        t.rgb = (yuv >> 8) + ((yuv >> 7) & 1u);
+        int y = 66 * r + 129 * g + 25 * b + 16 * 256;
+        int u = -38 * r - 74 * g + 112 * b + 128 * 256;
+        int v = 112 * r - 94 * g - 18 * b + 128 * 256;
+        r = (y >> 8) + ((y >> 7) & 1);
+        g = (u >> 8) + ((u >> 7) & 1);
+        b = (v >> 8) + ((v >> 7) & 1);
     }
-    float4 o = float4(t) / 255.0;
-    switch (iparams.x)
-    {
-    case 0: { float r = (float)(t.r & 0xF0u) / 240.0; o = float4(r, r, r, r); break; }                 // R4
-    case 1: case 8: o = o.rrrr; break;                                                                // R8
-    case 2: { float2 ra = float2(t.ra & 0xF0u) / 240.0; o = ra.xxxy; break; }                         // RA4
-    case 3: o = o.rrra; break;                                                                        // RA8
-    case 4: o = float4(float2(t.rb & 0xF8u) / 248.0, (float)(t.g & 0xFCu) / 252.0, 1.0).xzyw; break;  // RGB565
-    case 5: o = float4(float3(t.rgb & 0xF8u) / 248.0, (float)(t.a & 0xE0u) / 224.0); break;           // RGB5A3
-    case 7: o = o.aaaa; break;                                                                        // A8
-    case 9: o = o.gggg; break;                                                                        // G8
-    case 10: o = o.bbbb; break;                                                                       // B8
-    case 11: o = o.rrrg; break;                                                                       // RG8
-    case 12: o = o.gggb; break;                                                                       // GB8
-    case 16: o.a = 1.0; break;                                                                        // the XFB
-    default: break;                                                                                   // RGBA8
-    }
-    return o;
+    // what the copy format keeps of each channel
+    float fr = (float)r / 255.0, fg = (float)g / 255.0, fb = (float)b / 255.0, fa = (float)a / 255.0;
+    float r4 = (float)(r & 0xF0) / 240.0, a4 = (float)(a & 0xF0) / 240.0;
+    if (fmt == 0) return float4(r4, r4, r4, r4);                     // R4
+    if (fmt == 1 || fmt == 8) return float4(fr, fr, fr, fr);         // R8
+    if (fmt == 2) return float4(r4, r4, r4, a4);                     // RA4
+    if (fmt == 3) return float4(fr, fr, fr, fa);                     // RA8
+    if (fmt == 4)                                                    // RGB565
+        return float4((float)(r & 0xF8) / 248.0, (float)(g & 0xFC) / 252.0, (float)(b & 0xF8) / 248.0, 1.0);
+    if (fmt == 5)                                                    // RGB5A3
+        return float4((float)(r & 0xF8) / 248.0, (float)(g & 0xF8) / 248.0, (float)(b & 0xF8) / 248.0, (float)(a & 0xE0) / 224.0);
+    if (fmt == 7) return float4(fa, fa, fa, fa);                     // A8
+    if (fmt == 9) return float4(fg, fg, fg, fg);                     // G8
+    if (fmt == 10) return float4(fb, fb, fb, fb);                    // B8
+    if (fmt == 11) return float4(fr, fr, fr, fg);                    // RG8
+    if (fmt == 12) return float4(fg, fg, fg, fb);                    // GB8
+    if (fmt == 16) return float4(fr, fg, fb, 1.0);                   // the display copy
+    return float4(fr, fg, fb, fa);                                   // RGBA8 and the rest
 }
 )";
 
@@ -805,17 +992,35 @@ float4 pscopy(V i) : SV_Target
 // its samples (Dolphin's GenerateResolveDepthPixelShader takes the minimum, on its reversed
 // depth, where far is small; here far is 1).
 static const char* kQuadMSHLSL = R"(
-cbuffer U : register(b0) { float4 rect; float4 uv; float4 color; float4 params; int4 iparams; uint4 filt; float4 copyp; };
-struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
-#ifdef REINTERP
-Texture2DMS<float4> srcMS : register(t0);
-float4 psreinterpms(V i, uint s : SV_SampleIndex) : SV_Target { return ReinterpColor(srcMS.Load(int2(i.pos.xy), s)); }
-#else
-Texture2DMS<float> depthMS : register(t0);
-float psresolvedepth(V i) : SV_Target
+cbuffer QuadConstants : register(b0)
 {
-    float d = depthMS.Load(int2(i.pos.xy), 0);
-    [unroll] for (int s = 1; s < SAMPLES; s++) d = max(d, depthMS.Load(int2(i.pos.xy), s));
+    float4 rect;
+    float4 uv;
+    float4 color;
+    float4 params;
+    int4 iparams;
+    uint4 filt;
+    float4 copyp;
+};
+
+struct QuadOut
+{
+    float4 pos : SV_Position;
+    float2 tc : TEXCOORD0;
+};
+
+#ifdef REINTERP
+Texture2DMS<float4, SAMPLES> srcMS : register(t0);
+float4 psreinterpms(QuadOut i, uint s : SV_SampleIndex) : SV_Target
+{
+    return ReinterpColor(srcMS.Load(int2(i.pos.xy), s));
+}
+#else
+Texture2DMS<float, SAMPLES> depthMS : register(t0);
+float psresolvedepth(QuadOut i) : SV_Target
+{
+    float d = 0.0;
+    for (int s = 0; s < SAMPLES; s++) d = max(d, depthMS.Load(int2(i.pos.xy), s));
     return d;
 }
 #endif
@@ -847,10 +1052,11 @@ static GfxShader* QuadShader(GfxStage stage, const char* entry, uint32_t samples
     return Gfx_CreateShader(stage, code);
 }
 
+// The backend, the EFB and the utility shaders (main thread, at start)
 static bool InitDevice()
 {
     if (!Gfx_Init()) return false;
-    s_scale = g_videoConfig.internalScale;
+    s_scale = g_videoConfig.internalScale;   // internal resolution from the video settings
     uint32_t w = EFB_W * s_scale, h = EFB_H * s_scale;
     // anti-aliasing (Graphics > Anti-aliasing; Dolphin's MSAA / SSAA): the EFB with this many
     // samples per pixel, as many as the backend can (test aid: RECOMP_MSAA=n)
@@ -876,10 +1082,10 @@ static bool InitDevice()
     else if (!t.color) return false;
     UseEFB(t);
 
-    s_quadVS = QuadShader(GfxStage::Vertex, "vsmain");
-    s_clearPS = QuadShader(GfxStage::Pixel, "psclear");
-    s_copyPS = QuadShader(GfxStage::Pixel, "pscopy");
-    s_blitPS = QuadShader(GfxStage::Pixel, "psblit");
+    s_fullScreenVertexShader = QuadShader(GfxStage::Vertex, "vsmain");
+    s_fillClearPixelShader = QuadShader(GfxStage::Pixel, "psclear");
+    s_textureCopyPixelShader = QuadShader(GfxStage::Pixel, "pscopy");
+    s_presentPixelShader = QuadShader(GfxStage::Pixel, "psblit");
     s_reinterpPS = QuadShader(GfxStage::Pixel, "psreinterp");
     if (s_efbSamples > 1)
     {
@@ -887,7 +1093,7 @@ static bool InitDevice()
         s_resolveDepthPS = QuadShader(GfxStage::Pixel, "psresolvedepth", s_efbSamples);
         if (!s_reinterpMSPS || !s_resolveDepthPS) return false;
     }
-    if (!s_quadVS || !s_clearPS || !s_copyPS) return false;
+    if (!s_fullScreenVertexShader || !s_fillClearPixelShader || !s_textureCopyPixelShader) return false;
     return true;
 }
 
@@ -895,9 +1101,13 @@ void Renderer_Init()
 {
     // (with the backend's reason when it gave one: a player on an unsupported phone GPU got
     // only "video init failed" for every game, Sentry RECOMPARCH-X)
-    if (!Video_Init()) FATAL("video init failed{}", g_videoFailReason.empty() ? "" : ": " + g_videoFailReason);
-    if (!InitDevice()) FATAL("renderer init failed");
-    if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);
+    if (!Video_Init())
+    {
+        if (g_videoFailReason.empty()) FATAL("The video output could not be started");
+        FATAL("The video output could not be started: {}", g_videoFailReason);
+    }
+    if (!InitDevice()) FATAL("The renderer could not be started on this graphics device");
+    if (g_config.texturePack) HiRes_Init(g_config.texturePackDir);   // high-resolution replacements
     // (test aid: RECOMP_GRAPHICS_MODS=1 turns the setting on for this run)
     if (getenv("RECOMP_GRAPHICS_MODS")) g_config.graphicsMods = true;
     GraphicsMods_Load(g_config.graphicsMods);   // (graphics_mods.h; again when they change: ApplyLiveSettings)
@@ -961,75 +1171,109 @@ void Renderer_Init()
         }
     }
     if (s_efbSamples > 1) LOG_INFO("GX: {}x {}", s_efbSamples, ssaa ? "SSAA" : "MSAA");
-    StartShaderWorkers();
+    StartCompileWorkers();
     StartUbershaders();
     s_ready = true;
     StartPipelinesAhead();   // the game's shaders and pipelines (when the game is known already: Renderer_SetGame)
 }
 
-// ------------------------------------------------------------------ state -> keys
-static uint32_t BP(uint32_t r) { return g_gx.bp[r]; }
-
-static void BuildVSKey(VSKey& k)
+// ------------------------------------------------------------------ registers
+// A BP register's value as the GP last wrote it
+static inline uint32_t BP(uint32_t reg)
 {
-    memset(&k, 0, sizeof(k));
-    k.components = s_batchComponents;
-    k.numTexGens = BP(0x00) & 15;
-    k.numColorChans = (BP(0x00) >> 4) & 7;
-    k.dualTex = g_gx.xfregs[XF_DUALTEX] & 1;
-    for (uint32_t i = 0; i < k.numTexGens && i < 8; i++)
-    {
-        k.texMtxInfo[i] = g_gx.xfregs[XF_TEXMTXINFO + i] & 0x3FFFE;
-        if (k.dualTex) k.postMtxInfo[i] = g_gx.xfregs[XF_POSTMTXINFO + i] & 0x13F;
-    }
-    for (int c = 0; c < 4; c++) k.chan[c] = g_gx.xfregs[XF_COLOR0CNTRL + (c >> 1) + (c & 1) * 2] & 0x7FFF;
-    // order: color0, color1, alpha0, alpha1
-    k.chan[0] = g_gx.xfregs[XF_COLOR0CNTRL] & 0x7FFF;
-    k.chan[1] = g_gx.xfregs[XF_COLOR1CNTRL] & 0x7FFF;
-    k.chan[2] = g_gx.xfregs[XF_ALPHA0CNTRL] & 0x7FFF;
-    k.chan[3] = g_gx.xfregs[XF_ALPHA1CNTRL] & 0x7FFF;
-    // lighting details only matter when lighting is enabled
-    for (int c = 0; c < 4; c++)
-        if (!(k.chan[c] & 2)) k.chan[c] &= 0x41;
+    return g_gx.bp[reg & 0xFF];
 }
 
-static uint32_t PixelFormat() { return BP(0x43) & 7; }
+// ------------------------------------------------------------------ shader keys
+// The keys pick the generated shaders and are stored in the key lists and pipeline records, so
+// each field holds exactly these register bits (YAGCD; Dolphin's XFMemory.h / BPMemory.h).
 
-static GfxBlend BuildBlend();   // (below: the draw's blend state, which BuildPSKey asks about a logic op)
+// The vertex shader's key from the XF registers and the batch's vertex components
+// fieldWidth bits of a register value starting at lowBit, moved down to bit 0
+static constexpr uint32_t RegisterField(uint32_t value, uint32_t lowBit, uint32_t fieldWidth)
+{
+    return (value >> lowBit) & ((1u << fieldWidth) - 1u);
+}
+
+static void BuildVSKey(VSKey& key)
+{
+    memset(&key, 0, sizeof(key));   // whole-byte comparisons need the gaps zeroed too
+    const uint32_t genMode = BP(0x00);
+    key.components = s_batchVertexFields;
+    key.numColorChans = RegisterField(genMode, 4, 3);
+    key.numTexGens = RegisterField(genMode, 0, 4);
+    key.dualTex = RegisterField(g_gx.xfregs[XF_DUALTEX], 0, 1);
+    // lighting controls in key order; when lighting is off for a channel (bit 1 clear) only bits 0 and 6 stay
+    static constexpr uint32_t kLightingChannelRegisters[4] = { XF_COLOR0CNTRL, XF_COLOR1CNTRL, XF_ALPHA0CNTRL, XF_ALPHA1CNTRL };
+    for (uint32_t channel = 0; channel < 4; ++channel)
+    {
+        const uint32_t control = g_gx.xfregs[kLightingChannelRegisters[channel]] & 0x7FFFu;
+        key.chan[channel] = RegisterField(control, 1, 1) ? control : (control & 0x41u);
+    }
+    // per generated coordinate: its matrix setup, and the second matrix setup with dual texturing
+    const uint32_t generatedCount = std::min<uint32_t>(key.numTexGens, 8);
+    for (uint32_t coordinate = 0; coordinate < generatedCount; ++coordinate)
+    {
+        // projection, input form, type, source row, emboss source and light (bits 1-17)
+        key.texMtxInfo[coordinate] = g_gx.xfregs[XF_TEXMTXINFO + coordinate] & 0x3FFFEu;
+        // the post matrix index and normalize
+        if (key.dualTex) key.postMtxInfo[coordinate] = g_gx.xfregs[XF_POSTMTXINFO + coordinate] & 0x13Fu;
+    }
+}
+
+// The EFB's pixel format (PE control, BP 0x43 bits 0-2)
+static uint32_t PixelFormat()
+{
+    return BP(0x43) & 7;
+}
+
+static GfxBlend BuildBlend();
+
+// The pixel shader's key from the BP registers
 static void BuildPSKey(PSKey& k)
 {
-    memset(&k, 0, sizeof(k));
-    uint32_t gen = BP(0x00);
-    k.numTexGens = gen & 15;
-    k.numTevStages = ((gen >> 10) & 15) + 1;
-    k.numIndStages = (gen >> 16) & 7;
-    for (uint32_t i = 0; i < k.numTevStages; i++)
+    memset(&k, 0, sizeof(k));   // compared and hashed byte for byte
+    constexpr uint32_t kLow24Bits = 0xFFFFFFu;
+    const uint32_t genMode = BP(0x00);
+    k.numTexGens = RegisterField(genMode, 0, 4);
+    k.numTevStages = RegisterField(genMode, 10, 4) + 1;
+    k.numIndStages = RegisterField(genMode, 16, 3);
+    bool zfreeze = RegisterField(genMode, 19, 1) != 0;
+    bool zEnable = RegisterField(BP(0x40), 0, 1) != 0;
+    // combiner pair and indirect setup of each stage in use
+    for (uint32_t stage = 0; stage < k.numTevStages; ++stage)
     {
-        k.colorComb[i] = BP(0xC0 + 2 * i) & 0xFFFFFF;
-        k.alphaComb[i] = BP(0xC1 + 2 * i) & 0xFFFFFF;
-        k.tevInd[i] = BP(0x10 + i) & 0x1FFFFF;
+        k.tevInd[stage] = BP(0x10 + stage) & 0x1FFFFFu;
+        k.colorComb[stage] = BP(0xC0 + 2 * stage) & kLow24Bits;
+        k.alphaComb[stage] = BP(0xC1 + 2 * stage) & kLow24Bits;
     }
-    for (uint32_t i = 0; i < 8; i++)
+    // eight registers each: swap tables always, stage orders only for pairs that are in use (a
+    // TEV order register holds stages 2i and 2i + 1)
+    for (uint32_t pair = 0; pair < 8; ++pair)
     {
-        k.tevOrder[i] = (i * 2 < k.numTevStages) ? BP(0x28 + i) & 0xFFFFFF : 0;
-        k.ksel[i] = BP(0xF6 + i) & 0xFFFFFF;
+        k.ksel[pair] = BP(0xF6 + pair) & kLow24Bits;
+        if (2 * pair < k.numTevStages) k.tevOrder[pair] = BP(0x28 + pair) & kLow24Bits;
     }
-    k.indOrder = k.numIndStages ? BP(0x27) & 0xFFFFFF : 0;
-    uint32_t af = BP(0xF3);
-    k.alphaFunc = ((af >> 16) & 7) | (((af >> 19) & 7) << 3) | (((af >> 22) & 3) << 6);
-    k.zTexType = (BP(0xF5) & 3) | (((BP(0xF5) >> 2) & 3) << 2);
-    uint32_t fogc = BP(0xF1);
-    uint32_t fsel = (fogc >> 21) & 7;
-    k.fogType = fsel | (((fogc >> 20) & 1) << 3) | (((BP(0xE8) >> 10) & 1) << 4);
+    if (k.numIndStages != 0) k.indOrder = BP(0x27) & kLow24Bits;
+    // alpha test: three register fields (3, 3 and 2 bits wide) packed next to each other
+    const uint32_t alphaTest = BP(0xF3);
+    k.alphaFunc = RegisterField(alphaTest, 16, 3) + 8 * RegisterField(alphaTest, 19, 3) + 64 * RegisterField(alphaTest, 22, 2);
+    // z texture: type (bits 0-1) and operation (bits 2-3)
+    k.zTexType = RegisterField(BP(0xF5), 0, 4);
+    // fog: the 3-bit kind with two single bits stacked above it; kinds below 2 (or fog disabled) give 0
     // (Graphics > Disable fog: as fog off, Dolphin's bDisableFog in PixelShaderManager)
-    if (fsel < 2 || g_config.disableFog) k.fogType = 0;
+    const uint32_t fogRegister = BP(0xF1);
+    const uint32_t fogShape = RegisterField(fogRegister, 21, 3);
+    if (fogShape >= 2 && !g_config.disableFog)
+        k.fogType = fogShape + 8 * RegisterField(fogRegister, 20, 1) + 16 * RegisterField(BP(0xE8), 10, 1);
     k.pixelFormat = PixelFormat();
+    // constant alpha and dithering apply only to the frame-buffer format that stores alpha
+    const bool hasAlphaChannel = k.pixelFormat == 1;
+    const uint32_t blendMode = BP(0x41);
     // constant alpha only where alpha is written (Dolphin: pixel_shader_uid_data::useDstAlpha)
-    k.dstAlphaEnable = ((BP(0x42) >> 8) & 1) && ((BP(0x41) >> 4) & 1) && k.pixelFormat == 1;
-    bool zEnable = BP(0x40) & 1;
-    bool zfreeze = (gen >> 19) & 1;
+    k.dstAlphaEnable = (hasAlphaChannel && RegisterField(BP(0x42), 8, 1) && RegisterField(blendMode, 4, 1)) ? 1u : 0u;
     // dithering: RGBA6 only (Dolphin: uid_data->dither)
-    if (((BP(0x41) >> 2) & 1) && k.pixelFormat == 1) k.flags |= PSF_DITHER;
+    if (hasAlphaChannel && RegisterField(blendMode, 2, 1)) k.flags |= PSF_DITHER;
     // A z texture changes the depth only when the depth test comes after texturing (PE
     // control bit 6, "z compare before texture", off). With the early test the hardware has
     // already tested and written the polygon's own depth (Dolphin: UseLateDepthTest). Thousand-
@@ -1066,10 +1310,8 @@ static void BuildPSKey(PSKey& k)
 }
 
 // ------------------------------------------------------------------ shader cache
-// New shaders compile on worker threads; until one is ready, draws that need it are
-// skipped (as Dolphin's asynchronous mode does) instead of stalling the GX thread for
-// tens of milliseconds per shader, which hitched the game and its audio when entering
-// new areas. Shaders already on disk load synchronously (fast), and every key a game has
+// A new shader is compiled on a worker thread; until it is there its draws are skipped or drawn
+// with the ubershaders (g_shaderMode). The key of every shader a game has
 // used is remembered so its whole set is created when it starts.
 // The key lists are per game, as Dolphin's UID caches ("<game id>.uidcache"):
 // shadercache/vs_keys_<game id>.bin and ps_keys_<game id>.bin. One list for every game made each
@@ -1082,63 +1324,93 @@ static std::string KeyFile(const char* kind)
     return s_gameId.empty() ? std::format("{}_keys.bin", kind) : std::format("{}_keys_{}.bin", kind, s_gameId);
 }
 
-template <typename K>
-static void RememberKey(const char* kind, const K& k)
+// Adds one key to the end of this game's list for its stage ("vs" or "ps")
+template <typename KeyType>
+static void RememberKey(const char* kind, const KeyType& key)
 {
-    std::filesystem::path p = ShaderCacheDir() / KeyFile(kind);
-    if (FILE* f = _wfopen(p.c_str(), L"ab")) { fwrite(&k, sizeof(K), 1, f); fclose(f); }
+    const std::filesystem::path listFile = ShaderCacheDir() / KeyFile(kind);
+    FILE* listHandle = _wfopen(listFile.c_str(), L"ab");
+    if (!listHandle) return;
+    fwrite(&key, sizeof(KeyType), 1, listHandle);
+    fclose(listHandle);
 }
 
 struct CompileJob { GfxStage stage; std::string src; std::vector<uint8_t> key; };
-struct CompileDone { GfxStage stage; std::vector<uint8_t> key; GfxShader* shader; };
-static std::mutex s_compileMutex;
-static std::condition_variable s_compileCv;
-static std::deque<CompileJob> s_compileJobs;
-static std::vector<CompileDone> s_compileDone;
-static std::atomic<int> s_compilePending{ 0 };
-bool g_asyncShaders = true;
+// A finished compile, handed back to the GX thread (shader null: it failed)
+struct CompileResult
+{
+    GfxStage stage;
+    std::vector<uint8_t> key;
+    GfxShader* shader;
+};
+// The compile queue: jobs in, results out, both under the one lock
+static std::mutex s_buildQueueLock;
+static std::condition_variable s_compileWake;
+static std::deque<CompileJob> s_buildRequests;
+static std::vector<CompileResult> s_builtShaders;
+static std::atomic<int> s_outstandingBuilds{ 0 };   // queued and not yet collected
+bool g_asyncShaders = true;   // new shaders compiled in the background (false: on the spot, the game waiting)
 int g_shaderMode = 2;   // config.h shaderMode: 0 specialized, 1 skip drawing, 2 hybrid, 3 exclusive ubershaders
 
-static void CompileWorker()
+// Blocks until the queue has work, then takes the job that has waited longest
+static CompileJob WaitForCompileJob()
+{
+    std::unique_lock<std::mutex> guard(s_buildQueueLock);
+    s_compileWake.wait(guard, [] { return !s_buildRequests.empty(); });
+    CompileJob job = std::move(s_buildRequests.front());
+    s_buildRequests.pop_front();
+    return job;
+}
+
+// Body of each compile thread: never returns
+static void ShaderBuildThread()
 {
     Thread_SetPriority(ThreadPriority::BelowNormal);
+    std::vector<uint8_t> codeBuffer;   // one buffer for every job this thread handles
     for (;;)
     {
-        CompileJob j;
-        {
-            std::unique_lock lk(s_compileMutex);
-            s_compileCv.wait(lk, [] { return !s_compileJobs.empty(); });
-            j = std::move(s_compileJobs.front());
-            s_compileJobs.pop_front();
-        }
-        GfxShader* sh = nullptr;
-        std::vector<uint8_t> code;
-        if (CompileHLSL(j.src, j.stage, code)) sh = Gfx_CreateShader(j.stage, code);
-        std::lock_guard lk(s_compileMutex);
-        s_compileDone.push_back({ j.stage, std::move(j.key), sh });
+        CompileJob job = WaitForCompileJob();
+        GfxShader* shader = nullptr;
+        if (CompileHLSL(job.src, job.stage, codeBuffer)) shader = Gfx_CreateShader(job.stage, codeBuffer);
+        std::lock_guard<std::mutex> guard(s_buildQueueLock);
+        s_builtShaders.push_back(CompileResult{ job.stage, std::move(job.key), shader });
     }
 }
 
-static void CollectCompiledShaders()
+// Puts a finished shader into its map under the key rebuilt from the result's bytes
+template <typename KeyType>
+static void StoreCompiledShader(const CompileResult& result, std::unordered_map<KeyType, GfxShader*, KeyHash<KeyType>>& cache)
 {
-    if (s_compilePending.load() == 0) return;
-    std::vector<CompileDone> done;
-    {
-        std::lock_guard lk(s_compileMutex);
-        done.swap(s_compileDone);
-    }
-    for (auto& d : done)
-    {
-        if (d.stage == GfxStage::Vertex) { VSKey k; memcpy(&k, d.key.data(), sizeof(k)); s_vsCache[k] = d.shader; }
-        else { PSKey k; memcpy(&k, d.key.data(), sizeof(k)); s_psCache[k] = d.shader; }
-        s_compilePending--;
-    }
+    KeyType key;
+    memcpy(&key, result.key.data(), sizeof(KeyType));
+    cache.insert_or_assign(key, result.shader);
 }
 
-static void StartShaderWorkers()
+// Moves what the workers finished into the shader maps (graphics thread; nearly free when idle).
+// A failed one stays null: its draws stay skipped and it isn't tried again.
+static void CollectCompiled()
 {
-    unsigned n = std::clamp<unsigned>(std::thread::hardware_concurrency() / 2, 1, 6);
-    for (unsigned i = 0; i < n; i++) std::thread(CompileWorker).detach();
+    if (s_outstandingBuilds.load(std::memory_order_acquire) == 0) return;
+    static std::vector<CompileResult> arrivals;   // capacity survives between calls
+    {
+        std::lock_guard<std::mutex> guard(s_buildQueueLock);
+        arrivals.swap(s_builtShaders);
+    }
+    for (const CompileResult& result : arrivals)
+    {
+        const size_t keyBytes = result.key.size();
+        if (result.stage == GfxStage::Vertex && keyBytes == sizeof(VSKey)) StoreCompiledShader(result, s_vsCache);
+        else if (result.stage == GfxStage::Pixel && keyBytes == sizeof(PSKey)) StoreCompiledShader(result, s_psCache);
+        s_outstandingBuilds.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    arrivals.clear();
+}
+
+// Half the hardware threads, at least one and at most six, each running ShaderBuildThread detached
+static void StartCompileWorkers()
+{
+    const unsigned workerCount = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
+    for (unsigned worker = 0; worker < workerCount; ++worker) std::thread(ShaderBuildThread).detach();
 }
 
 // The ubershaders (ubershader.h): made once on a worker thread at start (several seconds the
@@ -1163,16 +1435,19 @@ static void StartUbershaders()
     }).detach();
 }
 
+// A shader for the compile workers (counted pending before it is queued, so a collect never
+// sees more done than pending)
 template <typename K>
 static void QueueCompile(GfxStage stage, std::string src, const K& k)
 {
-    CompileJob j{ stage, std::move(src), std::vector<uint8_t>((const uint8_t*)&k, (const uint8_t*)&k + sizeof(K)) };
-    s_compilePending++;
+    const uint8_t* bytes = (const uint8_t*)&k;
+    CompileJob job{ stage, std::move(src), std::vector<uint8_t>(bytes, bytes + sizeof(K)) };
+    s_outstandingBuilds.fetch_add(1, std::memory_order_acq_rel);
     {
-        std::lock_guard lk(s_compileMutex);
-        s_compileJobs.push_back(std::move(j));
+        std::lock_guard<std::mutex> lk(s_buildQueueLock);
+        s_buildRequests.push_back(std::move(job));
     }
-    s_compileCv.notify_one();
+    s_compileWake.notify_one();
 }
 
 // A key recorded on another backend that this one can't use: a pixel shader writing integers
@@ -1187,54 +1462,69 @@ static bool KeyUsableHere(const PSKey& k)
     return (!(k.flags & PSF_UINT_OUT) || Gfx_Caps().logicOpUintTarget) && ((k.flags & PSF_PIXEL_LIGHTING) != 0) == g_pixelLighting;
 }
 
-// Creates every shader the game's list has (KeyFile). Keys whose code is missing
-// (the generator changed, or a fresh key list) are compiled in the background.
+// A key list's bytes written back whole (keys in `first`, then those in `second`)
+template <typename K, typename A, typename B>
+static void WriteKeyList(const std::filesystem::path& file, const A& first, const B& second)
+{
+    std::vector<uint8_t> bytes;
+    bytes.reserve((first.size() + second.size()) * sizeof(K));
+    auto add = [&](const K& k) {
+        const uint8_t* p = (const uint8_t*)&k;
+        bytes.insert(bytes.end(), p, p + sizeof(K));
+    };
+    for (const auto& k : first) add(k);
+    for (const auto& k : second) add(k);
+    WriteCacheFile(file, bytes);
+}
+
+// The game's shaders of one stage made ahead from its key list ("vs" / "ps"; main thread, as a
+// game starts): those with compiled code made now (counted), the others queued (or, compiling
+// on the spot, left to their first draw). The list is written back without duplicates, keys this
+// run can't use kept at its end for another run.
 template <typename K>
 static int PreloadKind(const char* kind, std::unordered_map<K, GfxShader*, KeyHash<K>>& cache, std::string (*gen)(const K&),
                        GfxStage stage)
 {
-    // the game's own list (the shipped one and other games' aren't created ahead: a shader of
-    // theirs this game draws is made when drawn, from its compiled code on disk if it's there)
-    std::filesystem::path p = ShaderCacheDir() / KeyFile(kind);
-    std::vector<K> keys, unusable;
-    FILE* f = _wfopen(p.c_str(), L"rb");
+    const std::filesystem::path file = ShaderCacheDir() / KeyFile(kind);
+    FILE* f = _wfopen(file.c_str(), L"rb");
     if (!f) return 0;
+    std::vector<K> listed, unusable;
+    std::unordered_set<K, KeyHash<K>> unusableSeen;
+    K k;
+    while (fread(&k, sizeof(K), 1, f) == 1)
     {
-        K k;
-        while (fread(&k, sizeof(K), 1, f) == 1)
+        if (!KeyUsableHere(k))
         {
-            if (!KeyUsableHere(k))
-            {
-                // kept in the list for a run that can use them (another backend, the other
-                // per-pixel lighting setting)
-                if (std::find(unusable.begin(), unusable.end(), k) == unusable.end()) unusable.push_back(k);
-            }
-            else if (!cache.count(k)) { cache[k] = nullptr; keys.push_back(k); }
+            if (unusableSeen.insert(k).second) unusable.push_back(k);
         }
-        fclose(f);
+        else if (cache.emplace(k, nullptr).second)
+            listed.push_back(k);
     }
-    int n = 0, queued = 0;
+    fclose(f);
+    int made = 0, queued = 0;
     std::vector<uint8_t> code;
-    for (auto& key : keys)
+    for (const K& key : listed)
     {
         std::string src = gen(key);
-        if (!LoadCachedCode(src, stage, code))
+        if (LoadCachedCode(src, stage, code))
         {
-            if (g_asyncShaders) { QueueCompile(stage, std::move(src), key); queued++; }
-            else cache.erase(key);   // compiled on first use
-            continue;
+            cache[key] = Gfx_CreateShader(stage, code);
+            made++;
         }
-        cache[key] = Gfx_CreateShader(stage, code);
-        n++;
+        else if (g_asyncShaders)
+        {
+            QueueCompile(stage, std::move(src), key);
+            queued++;
+        }
+        else
+            cache.erase(key);   // (compiled when first drawn)
     }
-    if (queued) LOG_INFO("shader cache: compiling {} {} shaders without cached code in the background", queued, Gfx_ShaderTag(stage));
-    if (FILE* o = _wfopen(p.c_str(), L"wb"))   // rewrite without duplicates
-    {
-        for (auto& kv : cache) fwrite(&kv.first, sizeof(K), 1, o);
-        for (auto& k : unusable) fwrite(&k, sizeof(K), 1, o);
-        fclose(o);
-    }
-    return n;
+    if (queued) LOG_INFO("shader cache: {} {} shaders have no compiled code yet: compiling them in the background", queued, Gfx_ShaderTag(stage));
+    std::vector<K> present;
+    present.reserve(cache.size());
+    for (const auto& entry : cache) present.push_back(entry.first);
+    WriteKeyList<K>(file, present, unusable);
+    return made;
 }
 
 static void PreloadShaders()
@@ -1445,12 +1735,17 @@ static const uint8_t* PackVertices(uint32_t mask, uint32_t& stride)
     static uint32_t wordsFor = ~0u;
     static uint8_t words[sizeof(HostVertex) / 4];   // for each word of the packed vertex: its word in HostVertex
     static uint32_t numWords = 0;
+    // rebuilt only when a different set of parts is asked for
     if (wordsFor != mask)
     {
         numWords = 0;
-        for (uint32_t e = 0; e < GfxVtx_Elements; e++)
-            if (mask & (1u << e))
-                for (uint32_t w = 0; w < Gfx_VertexElementSize(e) / 4; w++) words[numWords++] = (uint8_t)(Gfx_VertexOffset(GfxVtx_All, e) / 4 + w);
+        for (uint32_t element = 0; element < GfxVtx_Elements; ++element)
+        {
+            if ((mask & (1u << element)) == 0) continue;
+            const uint32_t firstWord = Gfx_VertexOffset(GfxVtx_All, element) / 4;
+            const uint32_t wordCount = Gfx_VertexElementSize(element) / 4;
+            for (uint32_t word = 0; word < wordCount; ++word) words[numWords++] = (uint8_t)(firstWord + word);
+        }
         wordsFor = mask;
     }
     static std::vector<uint32_t> packed;
@@ -1475,76 +1770,96 @@ static void RememberPipeline(const VSKey& vk, const PSKey& pk, const GfxDraw& dr
     r.depth = draw.depth;
     r.cull = (uint8_t)draw.cull;
     if (!s_pipelinesSeen.insert(HashBytes(&r, sizeof(r))).second) return;
-    bool fresh = !std::filesystem::exists(s_pipelineFile);
-    if (FILE* f = _wfopen(s_pipelineFile.c_str(), L"ab"))
+    // a file that is only now being made starts with the header
+    const bool freshFile = !std::filesystem::exists(s_pipelineFile);
+    if (FILE* recordFile = _wfopen(s_pipelineFile.c_str(), L"ab"))
     {
-        if (fresh) fwrite(&kPipelineHeader, sizeof(kPipelineHeader), 1, f);
-        fwrite(&r, sizeof(r), 1, f);
-        fclose(f);
+        // each piece goes out as a single item of its own size
+        const auto appendPiece = [recordFile](const void* piece, size_t pieceBytes) {
+            fwrite(piece, pieceBytes, 1, recordFile);
+        };
+        if (freshFile) appendPiece(&kPipelineHeader, sizeof(kPipelineHeader));
+        appendPiece(&r, sizeof(r));
+        fclose(recordFile);
     }
 }
 
-// --precompile-shaders <dir>: compiles every key in <dir>/*_keys.bin that has no code yet,
-// with no window or device. Packages ship this cache, so players never depend on the
-// system's HLSL compiler for the shaders it covers (Wine's differs from Microsoft's).
+// Turns one key into the text of its shader
 template <typename K>
-static int PrecompileKind(const char* file, std::string (*gen)(const K&), GfxStage stage, int& compiled)
+using ShaderSourceGenerator = std::string (*)(const K&);
+
+// --precompile-shaders, one key list: every distinct shader it names is compiled into the cache
+// (unless already there) and the list is rewritten without repeats; successes are added to
+// `compiled`, failures returned
+template <typename K>
+static int PrecompileKind(const char* file, ShaderSourceGenerator<K> gen, GfxStage stage, int& compiled)
 {
-    std::filesystem::path p = ShaderCacheDir() / file;
     std::vector<K> keys;
-    if (FILE* f = _wfopen(p.c_str(), L"rb"))
+    std::unordered_set<K, KeyHash<K>> alreadyListed;
+    const std::filesystem::path path = ShaderCacheDir() / file;
+    FILE* listHandle = _wfopen(path.c_str(), L"rb");
+    if (!listHandle)
     {
-        std::unordered_map<K, int, KeyHash<K>> seen;
-        K k;
-        while (fread(&k, sizeof(K), 1, f) == 1)
-            if (KeyUsableHere(k) && seen.emplace(k, 0).second) keys.push_back(k);
-        fclose(f);
+        LOG_INFO("precompile: no {} in {}", file, ShaderCacheDir().string());
+        return 0;
     }
-    // many keys generate the same source (fields the generator ignores)
+    // keys this device can use, each only the first time it appears
+    for (K candidate; fread(&candidate, sizeof(K), 1, listHandle) == 1;)
+        if (KeyUsableHere(candidate) && alreadyListed.insert(candidate).second) keys.push_back(candidate);
+    fclose(listHandle);
+    // many keys give the same source: each source once
     std::vector<std::string> sources;
+    std::unordered_set<std::string> seenSrc;
+    for (const K& key : keys)
     {
-        std::unordered_map<std::string, int> seen;
-        for (auto& k : keys)
-            if (std::string src = gen(k); seen.emplace(src, 0).second) sources.push_back(std::move(src));
+        std::string s = gen(key);
+        if (seenSrc.insert(s).second) sources.push_back(std::move(s));
     }
     std::atomic<size_t> next{ 0 };
-    std::atomic<int> done{ 0 }, failed{ 0 };
-    auto work = [&] {
-        std::vector<uint8_t> code;
-        for (size_t i; (i = next++) < sources.size();)
-        {
-            if (LoadCachedCode(sources[i], stage, code)) continue;
-            if (CompileHLSL(sources[i], stage, code)) done++;
-            else failed++;
-        }
-    };
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++) pool.emplace_back(work);
-    for (auto& t : pool) t.join();
-    LOG_INFO("{}: {} keys, {} shaders, {} compiled, {} failed", file, keys.size(), sources.size(), done.load(), failed.load());
-    if (FILE* o = _wfopen(p.c_str(), L"wb"))   // rewrite without duplicates
-    {
-        fwrite(keys.data(), sizeof(K), keys.size(), o);
-        fclose(o);
-    }
-    compiled += done;
-    return failed;
+    std::atomic<int> ok{ 0 }, bad{ 0 };
+    const unsigned n = std::max(1u, std::thread::hardware_concurrency());
+    std::vector<std::thread> threads;
+    for (unsigned t = 0; t < n; t++)
+        threads.emplace_back([&] {
+            std::vector<uint8_t> code;
+            for (size_t i; (i = next.fetch_add(1)) < sources.size();)
+            {
+                if (LoadCachedCode(sources[i], stage, code)) continue;   // (compiled already)
+                if (CompileHLSL(sources[i], stage, code)) ok++;
+                else bad++;
+            }
+        });
+    for (std::thread& t : threads) t.join();
+    LOG_INFO("precompile: {}: {} keys, {} distinct shaders, {} compiled, {} failed", file, keys.size(), sources.size(), ok.load(),
+             bad.load());
+    WriteKeyList<K>(path, keys, std::vector<K>{});   // deduplicated list back on disk
+    compiled += ok.load();
+    return bad.load();
 }
 
-int Renderer_PrecompileShaders(const std::string& dir)
+// --precompile-shaders <folder> (no window, no device): both key lists in that folder, then the
+// two ubershaders; the return value counts what failed
+int Renderer_PrecompileShaders(const std::string& folder)
 {
-    s_shaderCacheDir = dir;
-    int compiled = 0;
-    int failed = PrecompileKind<VSKey>("vs_keys.bin", &GenerateVertexShader, GfxStage::Vertex, compiled) +
-                 PrecompileKind<PSKey>("ps_keys.bin", &GeneratePixelShader, GfxStage::Pixel, compiled);
-    // the ubershaders too: a published program then has them ready at its first start
-    std::vector<uint8_t> code;
-    for (auto [stage, src] : { std::pair{ GfxStage::Vertex, GenerateUberVertexShader() }, std::pair{ GfxStage::Pixel, GenerateUberPixelShader() } })
+    s_cacheDirOverride = folder;
+    int succeeded = 0;
+    int failed = PrecompileKind<VSKey>("vs_keys.bin", &GenerateVertexShader, GfxStage::Vertex, succeeded);
+    failed += PrecompileKind<PSKey>("ps_keys.bin", &GeneratePixelShader, GfxStage::Pixel, succeeded);
+    // ubershaders, vertex before pixel, sharing one code buffer (precompiled too, so a published
+    // program has them ready at its first start)
+    struct UberStep
     {
-        if (CompileHLSL(src, stage, code)) compiled++;
-        else failed++;
+        std::string (*generate)();
+        GfxStage stage;
+    };
+    static constexpr UberStep kUberSteps[2] = { { &GenerateUberVertexShader, GfxStage::Vertex }, { &GenerateUberPixelShader, GfxStage::Pixel } };
+    std::vector<uint8_t> uberCode;
+    for (const UberStep& step : kUberSteps)
+    {
+        if (CompileHLSL(step.generate(), step.stage, uberCode)) ++succeeded;
+        else ++failed;
     }
-    LOG_INFO("shader cache {}: {} shaders compiled, {} failed", ShaderCacheDir().string(), compiled, failed);
+    LOG_INFO("precompile: shader cache {}: {} compiled, {} failed", ShaderCacheDir().string(), succeeded, failed);
     return failed;
 }
 
@@ -1552,8 +1867,9 @@ template <typename K>
 static GfxShader* GetShader(const K& k, std::unordered_map<K, GfxShader*, KeyHash<K>>& cache, std::string (*gen)(const K&),
                             GfxStage stage, const char* kind)
 {
-    auto it = cache.find(k);
-    if (it != cache.end()) return it->second;   // nullptr while compiling (or failed)
+    // known: its shader, or null while it compiles or after it failed
+    auto known = cache.find(k);
+    if (known != cache.end()) return known->second;
     // (each step of making a new shader timed into the log: where the hitch of a new effect goes)
     using Clock = std::chrono::steady_clock;
     auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
@@ -1605,96 +1921,88 @@ static GfxShader* GetShader(const K& k, std::unordered_map<K, GfxShader*, KeyHas
         logTimes("(compiled, the game waiting)", t3, Clock::now());
         return cache[k] = sh;
     }
-    cache[k] = nullptr;   // pending
+    // background compile: a null entry marks the key as in progress until the worker reports back
+    cache[k] = nullptr;
     QueueCompile(stage, std::move(src), k);
     return nullptr;
 }
 
-static GfxShader* GetVS(const VSKey& k)
+// Shader lookup that short-cuts repeats: back-to-back draws usually ask for the same key, so the
+// last key that produced a shader (and that shader) are kept, one pair per key type
+template <typename K>
+static GfxShader* ShaderRememberingLastKey(const K& key, std::unordered_map<K, GfxShader*, KeyHash<K>>& cache,
+                                           std::string (*gen)(const K&), GfxStage stage, const char* kind)
 {
-    // consecutive draws usually share state: check the previous key before hashing
-    static VSKey lastKey;
-    static GfxShader* lastVS = nullptr;
-    if (lastVS && memcmp(&k, &lastKey, sizeof(k)) == 0) return lastVS;
-    CollectCompiledShaders();
-    GfxShader* vs = GetShader(k, s_vsCache, &GenerateVertexShader, GfxStage::Vertex, "vs");
-    if (vs) { lastKey = k; lastVS = vs; }
-    return vs;
+    static K previousKey{};
+    static GfxShader* previousShader = nullptr;
+    if (previousShader != nullptr && memcmp(&previousKey, &key, sizeof(K)) == 0) return previousShader;
+    CollectCompiled();
+    GfxShader* found = GetShader(key, cache, gen, stage, kind);
+    if (found != nullptr)
+    {
+        memcpy(&previousKey, &key, sizeof(K));
+        previousShader = found;
+    }
+    return found;
 }
 
-static GfxShader* GetPS(const PSKey& k)
+static GfxShader* VertexShaderFor(const VSKey& key)
 {
-    static PSKey lastKey;
-    static GfxShader* lastPS = nullptr;
-    if (lastPS && memcmp(&k, &lastKey, sizeof(k)) == 0) return lastPS;
-    CollectCompiledShaders();
-    GfxShader* ps = GetShader(k, s_psCache, &GeneratePixelShader, GfxStage::Pixel, "ps");
-    if (ps) { lastKey = k; lastPS = ps; }
-    return ps;
+    return ShaderRememberingLastKey(key, s_vsCache, &GenerateVertexShader, GfxStage::Vertex, "vs");
 }
 
-// ------------------------------------------------------------------ fixed function state
+static GfxShader* PixelShaderFor(const PSKey& key)
+{
+    return ShaderRememberingLastKey(key, s_psCache, &GeneratePixelShader, GfxStage::Pixel, "ps");
+}
+
 // GX's blend mode (BP 0x41) as a backend-neutral blend state
 static GfxBlend BuildBlend()
 {
-    uint32_t bm = BP(0x41);
-    {
-        static std::unordered_map<uint32_t, int> seen;
-        if (seen.size() < 20 && !seen.count(bm)) { seen[bm] = 1; LOG_DEBUG("blend mode {:06x} zmode {:02x} pe {:x}", bm, BP(0x40), BP(0x43)); }
-    }
     using F = GfxBlendFactor;
-    uint32_t fmt = PixelFormat();
-    bool hasAlpha = fmt == 1;   // RGBA6_Z24
+    const uint32_t bm = BP(0x41);
+    // (the first blend modes a game uses, once each, in the debug log)
+    static uint32_t seenModes[20];
+    static int numSeen = 0;
+    if (numSeen < 20 && std::find(seenModes, seenModes + numSeen, bm) == seenModes + numSeen)
+    {
+        seenModes[numSeen++] = bm;
+        LOG_DEBUG("GX blend mode {:06x} (z mode {:06x}, PE control {:06x})", bm, BP(0x40), BP(0x43));
+    }
+    const uint32_t pf = PixelFormat();
+    const bool hasAlpha = pf == 1;   // RGBA6_Z24
     GfxBlend b;
-    bool enable = bm & 1;
-    bool logic = (bm >> 1) & 1;
-    uint32_t dstF = (bm >> 5) & 7, srcF = (bm >> 8) & 7;
-    bool sub = (bm >> 11) & 1;
-    uint32_t logicMode = (bm >> 12) & 15;
+    const bool enable = bm & 1;
+    const bool logic = (bm >> 1) & 1;
+    const uint32_t dstF = (bm >> 5) & 7;
+    const uint32_t srcF = (bm >> 8) & 7;
+    const bool sub = (bm >> 11) & 1;
+    const uint32_t logicMode = (bm >> 12) & 15;
     // An alpha test that can never pass writes no colour or alpha (only the depth, when the depth
     // test comes first): Dolphin's BlendingState::Generate (alpha_test_may_succeed)
     bool alphaMaySucceed = AlphaTestPretest(((BP(0xF3) >> 16) & 7) | (((BP(0xF3) >> 19) & 7) << 3) | (((BP(0xF3) >> 22) & 3) << 6)) != 0;
-    bool colorUpd = ((bm >> 3) & 1) && alphaMaySucceed;
-    bool alphaUpd = ((bm >> 4) & 1) && hasAlpha && alphaMaySucceed;
-    bool dstAlpha = ((BP(0x42) >> 8) & 1) && alphaUpd;
+    bool writesColorChannels = ((bm >> 3) & 1) && alphaMaySucceed;
+    bool writesAlphaChannel = ((bm >> 4) & 1) && hasAlpha && alphaMaySucceed;
+    bool dstAlpha = ((BP(0x42) >> 8) & 1) && writesAlphaChannel;
     b.writeMask = 0;
-    if (colorUpd) b.writeMask |= GfxWrite_RGB;
-    if (alphaUpd) b.writeMask |= GfxWrite_A;
-    auto srcColor = [&](uint32_t f) -> F {
-        switch (f)
-        {
-        case 0: return F::Zero;
-        case 1: return F::One;
-        case 2: return F::DstColor;
-        case 3: return F::InvDstColor;
-        case 4: return F::Src1Alpha;
-        case 5: return F::InvSrc1Alpha;
-        case 6: return hasAlpha ? F::DstAlpha : F::One;
-        default: return hasAlpha ? F::InvDstAlpha : F::Zero;
-        }
-    };
-    auto dstColor = [&](uint32_t f) -> F {
-        switch (f)
-        {
-        case 0: return F::Zero;
-        case 1: return F::One;
-        case 2: return F::SrcColor;
-        case 3: return F::InvSrcColor;
-        case 4: return F::Src1Alpha;
-        case 5: return F::InvSrc1Alpha;
-        case 6: return hasAlpha ? F::DstAlpha : F::One;
-        default: return hasAlpha ? F::InvDstAlpha : F::Zero;
-        }
-    };
-    auto toAlpha = [](F f) -> F {
-        switch (f)
-        {
-        case F::SrcColor: return F::SrcAlpha;
-        case F::InvSrcColor: return F::InvSrcAlpha;
-        case F::DstColor: return F::DstAlpha;
-        case F::InvDstColor: return F::InvDstAlpha;
-        default: return f;
-        }
+    if (writesColorChannels) b.writeMask |= GfxWrite_RGB;
+    if (writesAlphaChannel) b.writeMask |= GfxWrite_A;
+    // GX factor codes 0-7 per side; codes 6 and 7 read the frame buffer's alpha, which only
+    // exists in the format that has one (otherwise they act as one and zero)
+    const F alphaOrOne = hasAlpha ? F::DstAlpha : F::One;
+    const F inverseAlphaOrZero = hasAlpha ? F::InvDstAlpha : F::Zero;
+    const F sourceColumn[8] = { F::Zero, F::One, F::DstColor, F::InvDstColor, F::Src1Alpha, F::InvSrc1Alpha, alphaOrOne, inverseAlphaOrZero };
+    const F destinationColumn[8] = { F::Zero, F::One, F::SrcColor, F::InvSrcColor, F::Src1Alpha, F::InvSrc1Alpha, alphaOrOne, inverseAlphaOrZero };
+    auto srcColor = [&sourceColumn](uint32_t code) { return sourceColumn[std::min<uint32_t>(code, 7)]; };
+    auto dstColor = [&destinationColumn](uint32_t code) { return destinationColumn[std::min<uint32_t>(code, 7)]; };
+    // colour factors that have an alpha counterpart; everything else passes through
+    auto alphaEquivalentOf = [](F factor) {
+        static constexpr std::pair<F, F> kColorToAlphaPairs[4] = {
+            { F::SrcColor, F::SrcAlpha }, { F::InvSrcColor, F::InvSrcAlpha }, { F::DstColor, F::DstAlpha }, { F::InvDstColor, F::InvDstAlpha },
+        };
+        for (const auto& pairing : kColorToAlphaPairs)
+            if (pairing.first == factor) return pairing.second;
+        return factor;
     };
     if (enable)
     {
@@ -1710,8 +2018,8 @@ static GfxBlend BuildBlend()
             b.dstColor = dstColor(dstF);
             b.colorOp = GfxBlendOp::Add;
         }
-        b.srcAlpha = toAlpha(b.srcColor);
-        b.dstAlpha = toAlpha(b.dstColor);
+        b.srcAlpha = alphaEquivalentOf(b.srcColor);
+        b.dstAlpha = alphaEquivalentOf(b.dstColor);
         b.alphaOp = b.colorOp;
     }
     else if (logic && logicMode == 5)
@@ -1752,16 +2060,17 @@ static GfxBlend BuildBlend()
             { true, false, F::InvDstColor, F::InvSrcColor },   // nand
             { false, false, F::One, F::Zero },                 // set
         };
-        const Approx& ap = kApprox[logicMode];
-        if (ap.enable)
+        const Approx& approximation = kApprox[logicMode];
+        if (approximation.enable)
         {
+            // the colour equation from the table; alpha follows it with the alpha forms
             b.enable = 1;
-            b.srcColor = ap.src;
-            b.dstColor = ap.dst;
-            b.colorOp = ap.sub ? GfxBlendOp::RevSubtract : GfxBlendOp::Add;
-            b.srcAlpha = toAlpha(ap.src);
-            b.dstAlpha = toAlpha(ap.dst);
+            b.srcColor = approximation.src;
+            b.dstColor = approximation.dst;
+            b.colorOp = approximation.sub ? GfxBlendOp::RevSubtract : GfxBlendOp::Add;
             b.alphaOp = b.colorOp;
+            b.srcAlpha = alphaEquivalentOf(approximation.src);
+            b.dstAlpha = alphaEquivalentOf(approximation.dst);
         }
     }
     // Constant alpha (BP 0x42 "dst alpha": the pixel shader writes its value as the EFB's
@@ -1778,41 +2087,45 @@ static GfxBlend BuildBlend()
     }
     return b;
 }
-
+// debug aids (main.cpp --dbg-nodepth, --dbg-nocull): no depth test, no culling
 int g_dbgNoDepth = 0, g_dbgNoCull = 0;
+
+// GX's z mode (BP 0x40) as a depth state: bit 0 test on, bits 1-3 the comparison (GX's order,
+// which GfxDepth takes as is), bit 4 write
 static GfxDepth BuildDepth()
 {
-    uint32_t zm = BP(0x40) & 0x1F;
+    uint32_t zm = BP(0x40) & 31;
     if (g_dbgNoDepth) zm &= ~1u;
-    GfxDepth z;
+    GfxDepth d;
     if (zm & 1)
     {
-        z.test = 1;
-        z.func = (zm >> 1) & 7;
-        z.write = (zm & 0x10) ? 1 : 0;
+        d.test = 1;
+        d.func = (uint8_t)((zm >> 1) & 7);
+        d.write = (zm >> 4) & 1;
     }
-    return z;   // (off: no test, no write)
+    return d;
 }
 
 // GX cull mode: 1 = cull back (clockwise front), 2 = cull front
 static GfxCull ToCull(uint32_t cull) { return cull == 1 ? GfxCull::Back : cull == 2 ? GfxCull::Front : GfxCull::None; }
 
 // Settings changed (anisotropy): samplers pick it up on their next use. Render thread only.
-void Renderer_ResetSamplers() {}
+void Renderer_SamplerResetStub() {}
 
 // (arbitraryMips: the texture's mip levels were drawn by hand, DetectArbitraryMips)
-static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, bool arbitraryMips)
+static GfxSampler BuildSampler(uint32_t samplerStateWord, uint32_t lodClampWord, bool hasMips, bool arbitraryMips)
 {
-    // (wrap mode 3 behaves as clamp on hardware: Dolphin SamplerState::Generate)
-    static const GfxAddress wrap[4] = { GfxAddress::Clamp, GfxAddress::Wrap, GfxAddress::Mirror, GfxAddress::Clamp };
+    // texture mode 0 wrap codes; code 3 behaves like code 0 (clamp) on the hardware (Dolphin:
+    // SamplerState::Generate)
+    static constexpr GfxAddress kWrapModes[4] = { GfxAddress::Clamp, GfxAddress::Wrap, GfxAddress::Mirror, GfxAddress::Clamp };
     GfxSampler d;
-    d.u = wrap[mode0 & 3];
-    d.v = wrap[(mode0 >> 2) & 3];
-    d.magLinear = (mode0 >> 4) & 1;
-    uint32_t minF = (mode0 >> 5) & 7;
-    d.minLinear = minF >= 4;
-    d.mipLinear = (minF & 3) == 2;
-    bool useMips = hasMips && (minF & 3) != 0;
+    d.u = kWrapModes[RegisterField(samplerStateWord, 0, 2)];
+    d.v = kWrapModes[RegisterField(samplerStateWord, 2, 2)];
+    d.magLinear = (uint8_t)RegisterField(samplerStateWord, 4, 1);
+    const uint32_t minificationFilterCode = RegisterField(samplerStateWord, 5, 3);   // minification filter code
+    d.minLinear = minificationFilterCode >= 4 ? 1 : 0;
+    d.mipLinear = (minificationFilterCode & 3) == 2 ? 1 : 0;
+    const bool samplesMipLevels = hasMips && (minificationFilterCode & 3) != 0;
     // Graphics > Texture filtering, as Dolphin's TextureCacheBase::GetSamplerState: force nearest
     // (min, mag and between mip levels), or force linear (between mip levels only where the game
     // uses mipmaps at all)
@@ -1824,27 +2137,27 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, boo
     else if (filter == 2)
     {
         d.minLinear = d.magLinear = 1;
-        d.mipLinear = (minF & 3) != 0;
+        d.mipLinear = (minificationFilterCode & 3) != 0;
     }
     // the game's own anisotropy: 1, 2 or 4 (the fourth setting is none, as Dolphin reads it)
-    uint32_t gameAniso = (mode0 >> 19) & 3;
+    uint32_t gameAniso = (samplerStateWord >> 19) & 3;
     uint32_t aniso = gameAniso == 1 ? 2 : gameAniso == 2 ? 4 : 1;
     // user override, except for a game Dolphin's settings keep at its own (MaxAnisotropy = -1:
     // Spider-Man: Shattered Dimensions)
     if (!g_videoConfig.gameAnisotropy) aniso = std::max<uint32_t>(aniso, (uint32_t)g_config.anisotropy);
     d.anisotropy = (uint8_t)std::min(16u, aniso);
-    d.lodBias = (float)(int8_t)((mode0 >> 9) & 0xFF) / 32.0f;
+    d.lodBias = (float)(int8_t)((samplerStateWord >> 9) & 0xFF) / 32.0f;
     // (the maximum is checked first: a minimum above it is the maximum, as Dolphin reads them)
-    float maxLod = (float)((mode1 >> 8) & 0xFF) / 16.0f;
-    d.minLod = useMips ? std::min((float)(mode1 & 0xFF) / 16.0f, maxLod) : 0.0f;
-    d.maxLod = useMips ? maxLod : 0.0f;
-    if (!useMips) d.lodBias = 0.0f;
+    float maxLod = (float)((lodClampWord >> 8) & 0xFF) / 16.0f;
+    d.minLod = samplesMipLevels ? std::min((float)(lodClampWord & 0xFF) / 16.0f, maxLod) : 0.0f;
+    d.maxLod = samplesMipLevels ? maxLod : 0.0f;
+    if (!samplesMipLevels) d.lodBias = 0.0f;
     // Hand-drawn mip levels switch at the distance they do at 1x (Graphics > Arbitrary mipmap
     // detection; Dolphin's GetSamplerState): at a higher internal resolution the GPU would pick
     // finer levels (more pixels per texel), pushing such an effect (fog, water, sky) farther
     // away, so the bias adds log2 of the scale back; anisotropic filtering would push them away
     // too, so it is off for these textures
-    if (useMips && arbitraryMips && ArbitraryMipmapsOn())
+    if (samplesMipLevels && arbitraryMips && ArbitraryMipmapsOn())
     {
         d.lodBias += std::log2((float)s_scale);
         d.anisotropy = 1;
@@ -1856,20 +2169,32 @@ static GfxSampler BuildSampler(uint32_t mode0, uint32_t mode1, bool hasMips, boo
 // the sampler made for it (BuildSampler: the game's filters, after the Texture filtering
 // setting, and its LODs): what Dolphin's PixelShaderGen reads from its SamplerState
 static int32_t s_texMode[8][4];
-static void ManualSamplerMode(int m, const GfxSampler& d, uint32_t mode0)
+static void ManualSamplerMode(int m, const GfxSampler& sampler, uint32_t samplerStateWord)
 {
-    auto wrap = [](GfxAddress a) { return a == GfxAddress::Wrap ? 1 : a == GfxAddress::Mirror ? 2 : 0; };
-    s_texMode[m][0] = wrap(d.u) | wrap(d.v) << 2 | d.magLinear << 4 | d.mipLinear << 5 | d.minLinear << 6 |
-                      (int)((mode0 >> 8) & 1) << 7;
-    s_texMode[m][1] = (int)std::lround(d.lodBias * 16.0f);
-    s_texMode[m][2] = (int)std::lround(d.minLod * 16.0f);
-    s_texMode[m][3] = (int)std::lround(d.maxLod * 16.0f);
+    // wrap 1, mirror 2, any other addressing 0
+    auto wrapCodeBits = [](GfxAddress address) -> int32_t {
+        if (address == GfxAddress::Wrap) return 1;
+        if (address == GfxAddress::Mirror) return 2;
+        return 0;
+    };
+    int32_t* row = s_texMode[m];
+    int32_t description = wrapCodeBits(sampler.u) | (wrapCodeBits(sampler.v) << 2);
+    description |= (sampler.magLinear != 0 ? 1 : 0) << 4;
+    description |= (sampler.mipLinear != 0 ? 1 : 0) << 5;
+    description |= (sampler.minLinear != 0 ? 1 : 0) << 6;
+    description |= (int32_t)RegisterField(samplerStateWord, 8, 1) << 7;
+    row[0] = description;
+    // level-of-detail values in sixteenths, nearest integer (halves away from zero)
+    const float lodValues[3] = { sampler.lodBias, sampler.minLod, sampler.maxLod };
+    for (int lodSlot = 0; lodSlot < 3; ++lodSlot) row[1 + lodSlot] = (int32_t)std::lround(lodValues[lodSlot] * 16.0f);
 }
 
-// ------------------------------------------------------------------ texture lookup
-static uint32_t TexReg(int map, uint32_t base03, uint32_t base47)
+// ------------------------------------------------------------------ texture map registers
+// A per-map register: maps 0-3 sit in the first bank, maps 4-7 in the second. For example
+// TexReg(m, 0x88, 0xA8) is map m's image 0 register
+static uint32_t TexReg(int map, uint32_t firstBankMapZero, uint32_t secondBankMapFour)
 {
-    return map < 4 ? BP(base03 + map) : BP(base47 + (map - 4));
+    return map < 4 ? BP(firstBankMapZero + map) : BP(secondBankMapFour + (map - 4));
 }
 
 // ------------------------------------------------------------------ TMEM texture reuse
@@ -1905,17 +2230,19 @@ struct Unit
         return even.Overlaps(o.even) || even.Overlaps(o.odd) || odd.Overlaps(o.even) || odd.Overlaps(o.odd);
     }
 };
-static Unit s_unit[8];
-// the texture each unit was last loaded with, and what GetTexture said of it (holds a reference)
+// What a unit was last loaded with and what the texture lookup (GetTexture) reported for it
+// (one reference held). Members stay in the sequence LoadTexture's brace assignment fills them in.
 struct Bound
 {
     GfxTexture* tex = nullptr;
-    GfxTexture* right = nullptr;   // (stereoscopic 3D: an EFB copy's right-eye copy)
+    GfxTexture* right = nullptr;   // separate right-eye texture of a stereo copy
     uint32_t w = 1, h = 1;
     bool mips = false, arbitrary = false;
     std::string name;
 };
 static Bound s_bound[8];
+// TMEM bookkeeping for each of the eight texture maps
+static Unit s_unit[8];
 
 static void InvalidateAll()
 {
@@ -2032,302 +2359,348 @@ static uint64_t SampleHash(const uint8_t* p, uint32_t n)
 }
 
 static bool Capturing();
+extern uint32_t g_framesPresented;   // (below)
 static void SaveTextureBMP(GfxTexture* tex, const char* path);
 static void ScreenshotIfAsked(GfxTexture* tex);
-// The texture a map reads (no reference for the caller: the cache keeps it)
-// (*arbitraryMips: its mip levels were drawn by hand, DetectArbitraryMips)
-static GfxTexture* GetTexture(int map, uint32_t* outW, uint32_t* outH, bool* hasMips, bool* arbitraryMips)
+
+// A BMP file's two headers (Microsoft's BITMAPFILEHEADER and BITMAPINFOHEADER, 54 bytes,
+// little-endian): w x h, bottom-up rows, uncompressed, `bpp` bits a pixel, imageSize bytes of
+// pixels after them
+static void PutBmpHeaders(uint8_t out[54], uint32_t w, uint32_t h, uint16_t bpp, uint32_t imageSize)
+{
+    auto put16 = [&](int at, uint32_t v) {
+        out[at] = (uint8_t)v;
+        out[at + 1] = (uint8_t)(v >> 8);
+    };
+    auto storeWordLittleEndian = [&](int at, uint32_t v) {
+        put16(at, v & 0xFFFF);
+        put16(at + 2, v >> 16);
+    };
+    memset(out, 0, 54);
+    out[0] = 'B';
+    out[1] = 'M';
+    storeWordLittleEndian(2, 54 + imageSize);   // the file's size
+    storeWordLittleEndian(10, 54);              // where the pixels start
+    storeWordLittleEndian(14, 40);              // the info header's size
+    storeWordLittleEndian(18, w);
+    storeWordLittleEndian(22, h);               // positive: rows from the bottom up
+    put16(26, 1);               // planes
+    put16(28, bpp);
+    storeWordLittleEndian(30, 0);               // BI_RGB
+    storeWordLittleEndian(34, imageSize);
+    // (resolutions, colours used and important colours stay 0)
+}
+
+// A decoded texture level (R, G, B, A bytes) as a 32-bit BMP: pixels B, G, R, A, no row padding
+static void SaveRGBA32BMP(const char* path, const uint32_t* rgba, uint32_t w, uint32_t h)
+{
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    std::vector<uint8_t> file(54 + (size_t)w * h * 4);
+    PutBmpHeaders(file.data(), w, h, 32, w * h * 4);
+    uint8_t* px = file.data() + 54;
+    for (uint32_t y = 0; y < h; y++)
+    {
+        const uint8_t* src = (const uint8_t*)(rgba + (size_t)(h - 1 - y) * w);   // (bottom row first)
+        for (uint32_t x = 0; x < w; x++, px += 4, src += 4)
+        {
+            px[0] = src[2];
+            px[1] = src[1];
+            px[2] = src[0];
+            px[3] = src[3];
+        }
+    }
+    fwrite(file.data(), 1, file.size(), f);
+    fclose(f);
+}
+
+// The texture a texture map reads (Dolphin's TextureCacheBase::GetTexture / LoadImpl /
+// TextureInfo): an EFB copy at its address, else decoded from RAM (or TMEM, preloaded) and
+// cached by address, format, size and palette slot, hashed to see whether it changed. The cache
+// keeps the reference. Sets the size read, whether it has mip levels and whether those were
+// drawn by hand. Null: nothing to read.
+static GfxTexture* GetTexture(int map, uint32_t* widthDestination, uint32_t* heightDestination, bool* hasMips, bool* arbitraryMips)
 {
     *arbitraryMips = false;
-    uint32_t img0 = TexReg(map, 0x88, 0xA8);
-    uint32_t img3 = TexReg(map, 0x94, 0xB4);
-    uint32_t mode1 = TexReg(map, 0x84, 0xA4);
-    uint32_t tlutReg = TexReg(map, 0x98, 0xB8);
-    uint32_t w = (img0 & 0x3FF) + 1;
-    uint32_t h = ((img0 >> 10) & 0x3FF) + 1;
-    uint32_t fmt = (img0 >> 20) & 15;
-    uint32_t addr = GxRamAddr(img3);
-    *outW = w;
-    *outH = h;
     *hasMips = false;
+    const uint32_t imageSizeFormatWord = TexReg(map, 0x88, 0xA8);
+    const uint32_t w = (imageSizeFormatWord & 0x3FF) + 1, h = ((imageSizeFormatWord >> 10) & 0x3FF) + 1, fmt = (imageSizeFormatWord >> 20) & 15;
+    *widthDestination = w;
+    *heightDestination = h;
     s_texName[map].clear();
     s_texRight[map] = nullptr;
-    // RECOMP_TEX_LOG=<frame>,<n>: the first n textures drawn with from that frame shown on (where
-    // in RAM, size, format, and whether an EFB copy is there), for a picture that comes out wrong
+    const uint32_t addr = GxRamAddr(TexReg(map, 0x94, 0xB4));
+    const uint32_t samplerStateWord = TexReg(map, 0x80, 0xA0), lodClampWord = TexReg(map, 0x84, 0xA4);
+    const uint32_t tlut = TexReg(map, 0x98, 0xB8);
+    const uint32_t img1 = TexReg(map, 0x8C, 0xAC), img2 = TexReg(map, 0x90, 0xB0);
+    const bool capturing = Capturing();
+
+    // test aid RECOMP_TEX_LOG=<frame>,<n>: the first n lookups from that frame on
+    static int texLogFrame = -1, texLogLeft = 0;
+    static const bool texLogOn = [] {
+        const char* e = getenv("RECOMP_TEX_LOG");
+        return e && sscanf(e, "%d,%d", &texLogFrame, &texLogLeft) == 2 && texLogFrame >= 0;
+    }();
+    if (texLogOn && texLogLeft > 0 && g_framesPresented >= (uint32_t)texLogFrame)
     {
-        extern uint32_t g_framesPresented;   // (the frames shown: defined further down)
-        static uint32_t logFrom = 0;
-        static int logLeft = [] {
-            const char* e = getenv("RECOMP_TEX_LOG");
-            if (!e) return 0;
-            int n = 0;
-            if (sscanf(e, "%u,%d", &logFrom, &n) != 2) return 0;
-            return n;
-        }();
-        if (logLeft > 0 && g_framesPresented >= logFrom)
-        {
-            logLeft--;
-            LOG_INFO("GX: frame {} texture {:08x} {}x{} format {}{}", g_framesPresented, addr, w, h, fmt,
-                     s_efbCopies.count(addr) ? " (an EFB copy)" : "");
-        }
+        texLogLeft--;
+        LOG_INFO("tex lookup: frame {} addr {:08x} {}x{} format {} efb copy {}", g_framesPresented, addr, w, h, fmt,
+                 s_efbCopies.count(addr) ? "yes" : "no");
     }
 
-    // EFB copy at this address?
-    auto ec = s_efbCopies.find(addr);
-    if (ec != s_efbCopies.end())
+    if (auto found = s_efbCopies.find(addr); found != s_efbCopies.end())
     {
-        TexEntry& e = ec->second;
-        if (e.hashedFrame == s_frame || (PhysRangeOk(addr, e.ramSize) && e.ramHash == Hash64(PhysPtr(addr), e.ramSize)))
+        TexEntry& copy = found->second;
+        // trusted when already checked this frame, otherwise when the memory under it is unchanged
+        const bool stillValid = copy.tex != nullptr &&
+                                (copy.hashedFrame == s_frame ||
+                                 (PhysRangeOk(addr, copy.ramSize) && Hash64(PhysPtr(addr), copy.ramSize) == copy.ramHash));
+        if (stillValid)
         {
-            e.lastFrame = s_frame;
-            e.hashedFrame = s_frame;
-            // read as the size it was copied at, or as part of a bigger texture (stereoscopic 3D:
-            // the right eye's copy too, for the right eye's draw)
-            const bool whole = (uint32_t)((float)w * e.copySX) == e.w && (uint32_t)((float)h * e.copySY) == e.h;
-            GfxTexture* left = whole ? e.tex : PaddedCopy(e, w, h);   // (first: it sets the view's size)
-            if (e.texR) s_texRight[map] = whole ? e.texR : PaddedCopy(e, w, h, true);
-            return left;
+            copy.lastUsed = s_frame;
+            copy.hashedFrame = s_frame;
+            // read at the size it was copied at (after scaling), or placed in a texture of the size read
+            const bool sameSize = (uint32_t)((float)w * copy.copySX) == copy.w && (uint32_t)((float)h * copy.copySY) == copy.h;
+            GfxTexture* leftEye = sameSize ? copy.tex : PaddedCopy(copy, w, h);
+            if (copy.texR != nullptr) s_texRight[map] = sameSize ? copy.texR : PaddedCopy(copy, w, h, true);
+            return leftEye;
         }
-        ReleaseTex(e);
-        s_efbCopies.erase(ec);
+        // the game has put something else at this address: forget the copy and decode normally
+        ReleaseTex(copy);
+        s_efbCopies.erase(found);
     }
 
-    // the mip levels: max LOD (4.4 fixed point) rounded up, as Dolphin's TextureInfo
-    // ((max_lod + 0xF) / 0x10; this rounded down, so a max LOD of 1.5 lost a level), no more
-    // than down to 1x1
-    uint32_t maxLod = (((mode1 >> 8) & 0xFF) + 15) >> 4;
+    // mip levels: the maximum LOD (4.4 fixed point) rounded up, while a level is above 1x1
+    const bool mipmapped = ((samplerStateWord >> 5) & 3) != 0;
+    constexpr uint32_t kMaxLevels = 16;
     uint32_t levels = 1;
-    uint32_t mode0 = TexReg(map, 0x80, 0xA0);
-    if (((mode0 >> 5) & 3) != 0 && maxLod > 0)
+    uint32_t levelW[kMaxLevels], levelH[kMaxLevels], levelOff[kMaxLevels], levelSize[kMaxLevels];
+    levelW[0] = w;
+    levelH[0] = h;
+    if (mipmapped)
     {
-        uint32_t lw = w, lh = h;
-        while (levels <= maxLod && (lw > 1 || lh > 1))
+        const uint32_t maxLevel = (((lodClampWord >> 8) & 0xFF) + 15) / 16;
+        while (levels <= maxLevel && levels < kMaxLevels && (levelW[levels - 1] > 1 || levelH[levels - 1] > 1))
         {
-            lw = std::max(1u, lw / 2);
-            lh = std::max(1u, lh / 2);
+            levelW[levels] = std::max(1u, levelW[levels - 1] / 2);
+            levelH[levels] = std::max(1u, levelH[levels - 1] / 2);
             levels++;
         }
     }
-    // total encoded size
     uint32_t total = 0;
+    for (uint32_t l = 0; l < levels; l++)
     {
-        uint32_t lw = w, lh = h;
-        for (uint32_t i = 0; i < levels; i++)
-        {
-            total += GXTex_Size(fmt, lw, lh);
-            lw = std::max(1u, lw / 2);
-            lh = std::max(1u, lh / 2);
-        }
+        levelOff[l] = total;
+        levelSize[l] = GXTex_Size(fmt, levelW[l], levelH[l]);
+        total += levelSize[l];
     }
-    // A texture the game preloaded into TMEM itself (GXPreLoadEntireTexture: image 1 bit 21,
-    // "cache manually managed") is read from there, not from RAM, as Dolphin's TextureInfo:
-    // the even LODs one after another from the even bank's line (image 1), the odd ones from
-    // the odd bank's (image 2). RGBA8's top level keeps its AR halves in the even bank and its
-    // GB halves in the odd one (Render_OnBP 0x63); it is put back together as in RAM.
-    const uint8_t* src;
-    static std::vector<uint8_t> tmemTex;
-    const bool fromTmem = (TexReg(map, 0x8C, 0xAC) >> 21) & 1;
-    if (fromTmem)
+
+    // where the data is: TMEM for a preloaded texture (GXPreLoadEntireTexture), else RAM
+    const bool preloaded = (img1 >> 21) & 1;
+    const uint8_t* data = nullptr;
+    uint32_t keyAddr = addr;
+    if (preloaded)
     {
-        uint32_t even = (TexReg(map, 0x8C, 0xAC) & 0x7FFF) * 32, odd = (TexReg(map, 0x90, 0xB0) & 0x7FFF) * 32;
-        tmemTex.assign(total, 0);
-        auto bank = [](uint32_t a, uint8_t* dst, uint32_t n) {
-            if (a < sizeof(s_tmem)) memcpy(dst, s_tmem + a, std::min<uint32_t>(n, (uint32_t)sizeof(s_tmem) - a));
+        static std::vector<uint8_t> scratch;
+        scratch.assign(total, 0);
+        // (reads stop at TMEM's end: the rest stays zero)
+        auto fromTmem = [](uint8_t* dst, uint32_t pos, uint32_t n) {
+            if (pos >= sizeof(s_tmem)) return;
+            memcpy(dst, s_tmem + pos, std::min<uint32_t>(n, (uint32_t)sizeof(s_tmem) - pos));
         };
-        uint32_t lw = w, lh = h, off = 0, pos[2] = { even, odd };
-        for (uint32_t i = 0; i < levels; i++)
+        uint32_t even = (img1 & 0x7FFF) * 32, odd = (img2 & 0x7FFF) * 32;
+        for (uint32_t l = 0; l < levels; l++)
         {
-            uint32_t n = GXTex_Size(fmt, lw, lh);
-            if (i == 0 && fmt == TF_RGBA8)
-                for (uint32_t b = 0; b * 64 < n; b++)
+            uint8_t* dst = scratch.data() + levelOff[l];
+            if (l == 0 && fmt == TF_RGBA8)
+            {
+                // RGBA8: each 64-byte block is 32 bytes of AR from the even bank, 32 of GB from the odd
+                for (uint32_t b = 0; b + 64 <= levelSize[0]; b += 64)
                 {
-                    bank(even + b * 32, tmemTex.data() + b * 64, 32);
-                    bank(odd + b * 32, tmemTex.data() + b * 64 + 32, 32);
+                    fromTmem(dst + b, even + b / 2, 32);
+                    fromTmem(dst + b + 32, odd + b / 2, 32);
                 }
+                even += levelSize[0];   // (the even bank's position moves by the whole level, as Dolphin)
+            }
+            else if (l & 1)
+            {
+                fromTmem(dst, odd, levelSize[l]);
+                odd += levelSize[l];
+            }
             else
-                bank(pos[i & 1], tmemTex.data() + off, n);
-            pos[i & 1] += n;   // (RGBA8's top level too, as Dolphin: by the level's whole size)
-            off += n;
-            lw = std::max(1u, lw / 2);
-            lh = std::max(1u, lh / 2);
+            {
+                fromTmem(dst, even, levelSize[l]);
+                even += levelSize[l];
+            }
         }
-        src = tmemTex.data();
-        addr = 0xF0000000u | even;   // (its cache key: not a RAM address)
+        data = scratch.data();
+        keyAddr = 0xF0000000u | ((img1 & 0x7FFF) * 32);
     }
     else
     {
-        // a texture outside RAM (a corrupt address) has nothing to read: no texture
-        if (!PhysRangeOk(addr, total)) return nullptr;
-        src = PhysPtr(addr);
+        if (!PhysRangeOk(addr, total)) return nullptr;   // (a corrupt address)
+        data = PhysPtr(addr);
     }
-    bool isCI = fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2;
-    uint64_t key0 = (uint64_t)addr | ((uint64_t)fmt << 32) | ((uint64_t)w << 36) | ((uint64_t)h << 47) | ((uint64_t)(levels > 1) << 58) | ((uint64_t)isCI << 59);
-    if (!isCI && !fromTmem && !Capturing())   // (TMEM can be reloaded within a frame)
+
+    const bool isPal = fmt == TF_C4 || fmt == TF_C8 || fmt == TF_C14X2;
+    const uint32_t palFmt = (tlut >> 10) & 3;
+    // the cache key: address 0-31, format 32-35, width 36-46, height 47-57, mipmapped 58,
+    // "is a palette format" 59 (the texture's own format is C4, C8 or C14X2, whatever the TLUT
+    // format; the TLUT format is told apart by the content hash), palette slot 60-62
+    // (WriteRamCopy decodes the first four)
+    auto keyOf = [&](uint32_t slot) {
+        return (uint64_t)keyAddr | ((uint64_t)fmt << 32) | ((uint64_t)(w & 0x7FF) << 36) | ((uint64_t)(h & 0x7FF) << 47) |
+               ((uint64_t)(levels > 1) << 58) | ((uint64_t)(isPal ? 1 : 0) << 59) | ((uint64_t)(slot & 7) << 60);
+    };
+
+    // checked this frame already and its sample unchanged: as it was
+    if (!isPal && !preloaded && !capturing)
     {
-        // (verified this frame already: a sampled look at its RAM still, so a texture the game
-        // rewrites between two draws of one frame is seen; Metroid Prime and Castlevania do,
-        // as Dolphin's notes on its texture cache say)
-        auto fast = s_texCache.find(key0);
-        if (fast != s_texCache.end() && fast->second.tex && fast->second.hashedFrame == s_frame &&
-            fast->second.sampleHash == SampleHash(src, total))
+        auto it = s_texCache.find(keyOf(0));
+        if (it != s_texCache.end() && it->second.tex && it->second.hashedFrame == s_frame &&
+            it->second.sampleHash == SampleHash(data, total))
         {
+            TexEntry& e = it->second;
+            e.lastUsed = s_frame;
             *hasMips = levels > 1;
-            *arbitraryMips = fast->second.arbitraryMips;
-            s_texName[map] = fast->second.modName;
-            return fast->second.tex;
+            *arbitraryMips = e.arbitraryMips;
+            s_texName[map] = e.modName;
+            return e.tex;
         }
     }
-    uint32_t tlutOff = (tlutReg & 0x3FF) << 9;
-    uint32_t tlutFmt = (tlutReg >> 10) & 3;
-    uint32_t palSize = fmt == TF_C4 ? 32 : fmt == TF_C8 ? 512 : 0x8000;
-    const uint8_t* pal = s_tmem + (tlutOff & (sizeof(s_tmem) - 1));
-    TexEntry& first = s_texCache[key0];
-    // the index data is verified once per frame; the palette (small) on every use
+
+    // the palette, in TMEM
+    const uint8_t* pal = nullptr;
+    uint32_t palLeft = 0, palLen = 0;
+    if (isPal)
+    {
+        const uint32_t off = ((tlut & 0x3FF) * 512) % (uint32_t)sizeof(s_tmem);
+        pal = s_tmem + off;
+        palLeft = (uint32_t)sizeof(s_tmem) - off;
+        palLen = std::min<uint32_t>(fmt == TF_C4 ? 32 : fmt == TF_C8 ? 512 : 32768, palLeft);
+    }
+
+    // what it is made of: the data, and for palette formats the palette too (the index data's
+    // hash taken once a frame, kept in the slot-0 entry)
+    TexEntry& first = s_texCache[keyOf(0)];
+    const uint64_t sample = SampleHash(data, total);
     uint64_t dataHash;
-    // (and its later loads in the frame a sampled look, as the fast path above)
-    const uint64_t ciSample = isCI ? SampleHash(src, total) : 0;
-    if (isCI && first.dataHashFrame == s_frame && first.dataSample == ciSample && !Capturing())
+    if (isPal && !capturing && first.dataHashFrame == s_frame && first.dataSample == sample)
         dataHash = first.dataHash;
     else
     {
-        dataHash = Hash64(src, total);
-        if (isCI)
+        dataHash = Hash64(data, total);
+        if (isPal)
         {
             first.dataHash = dataHash;
             first.dataHashFrame = s_frame;
-            first.dataSample = ciSample;
+            first.dataSample = sample;
         }
     }
-    uint64_t hash = dataHash;
-    if (isCI) hash = Hash64(pal, std::min<uint32_t>(palSize, (uint32_t)sizeof(s_tmem) - (tlutOff & (sizeof(s_tmem) - 1))), hash) ^ tlutFmt;
-    // A palette texture drawn with more than one palette gets an entry per palette, as in
-    // Dolphin's texture cache (TextureCacheBase::GetTexture keeps every entry at an address and
-    // takes the one whose palette hash matches). With one entry per address, Excite Truck's
-    // menu (one 512x512 C4 picture drawn with two palettes, again and again) decoded and
-    // uploaded it at every draw: ~130 ms a frame, 6 fps. Up to kPalSlots palettes per address
-    // (key bits 60-62; the address, format and size bits stay as they are for the EFB copy
-    // invalidation); past that the one used longest ago is replaced.
-    TexEntry* ep = &first;
-    if (isCI)
+    const uint64_t contentHash = isPal ? Hash64(pal, palLen, dataHash) ^ palFmt : dataHash;
+
+    // palette formats: one entry per palette, up to 8 (the one with this content, else a free
+    // slot, else the one unused longest)
+    TexEntry* ent = &first;
+    if (isPal)
     {
-        constexpr uint64_t kPalSlots = 8;
-        TexEntry* oldest = nullptr;
-        TexEntry* empty = nullptr;
-        ep = nullptr;
-        for (uint64_t slot = 0; slot < kPalSlots && !ep; slot++)
+        int match = -1, freeSlot = -1, oldest = -1;
+        uint32_t oldestUsed = 0;
+        for (uint32_t slot = 0; slot < 8 && match < 0; slot++)
         {
-            auto it = s_texCache.find(key0 | (slot << 60));
+            auto it = s_texCache.find(keyOf(slot));
             if (it == s_texCache.end() || !it->second.tex)
             {
-                if (!empty) empty = it == s_texCache.end() ? &s_texCache[key0 | (slot << 60)] : &it->second;
-                continue;
+                if (freeSlot < 0) freeSlot = (int)slot;
             }
-            if (it->second.hash == hash) ep = &it->second;
-            else if (!oldest || it->second.lastFrame < oldest->lastFrame) oldest = &it->second;
+            else if (it->second.hash == contentHash)
+                match = (int)slot;
+            else if (oldest < 0 || it->second.lastUsed < oldestUsed)
+            {
+                oldest = (int)slot;
+                oldestUsed = it->second.lastUsed;
+            }
         }
-        if (!ep) ep = empty ? empty : oldest;
+        const int slot = match >= 0 ? match : freeSlot >= 0 ? freeSlot : oldest;
+        ent = &s_texCache[keyOf((uint32_t)slot)];
     }
-    TexEntry& e = *ep;
-    e.sampleHash = SampleHash(src, total);   // (for the frame's later loads: the fast path above)
-
+    TexEntry& e = *ent;
+    e.sampleHash = sample;
     *hasMips = levels > 1;
-    if (e.tex && e.hash == hash && !Capturing())
+
+    // made from the same: as it is
+    if (e.tex && e.hash == contentHash && !capturing)
     {
-        e.lastFrame = s_frame;
+        e.lastUsed = s_frame;
         e.hashedFrame = s_frame;
         *arbitraryMips = e.arbitraryMips;
         s_texName[map] = e.modName;
         return e.tex;
     }
+
+    // made again
     ReleaseTex(e);
-    e.arbitraryMips = false;   // (an HD texture's own levels are taken as they are)
-    // its name, as Dolphin's texture cache works it out for graphics mods (TextureCacheBase::Load:
-    // texture_info_name, and their OnTextureLoad), only while a mod acts on textures by name
+    e.arbitraryMips = false;
     e.modName.clear();
     if (GraphicsMods_WantTextureNames())
     {
-        uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
-        e.modName = HiRes_TextureName(src, GXTex_Size(fmt, w, h), s_tmem + tOff, (uint32_t)sizeof(s_tmem) - tOff, fmt, w, h,
-                                      ((mode0 >> 5) & 3) != 0);
+        e.modName = HiRes_TextureName(data, levelSize[0], pal, palLeft, fmt, w, h, mipmapped);
         GraphicsMods_TextureLoaded(e.modName);
+        s_texName[map] = e.modName;
     }
-    s_texName[map] = e.modName;
-    if (HiRes_Enabled() && !Capturing())
-    {
-        uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
-        if (GfxTexture* hd = HiRes_Find(src, GXTex_Size(fmt, w, h), s_tmem + tOff, (uint32_t)sizeof(s_tmem) - tOff, fmt, w, h,
-                                        ((mode0 >> 5) & 3) != 0))
+    // a texture pack's replacement
+    if (HiRes_Enabled() && !capturing)
+        if (GfxTexture* hd = HiRes_Find(data, levelSize[0], pal, palLeft, fmt, w, h, mipmapped))
         {
-            e.tex = hd;   // (HiRes_Find's reference)
+            e.tex = hd;
+            e.pooled = false;
             e.w = w;
             e.h = h;
-            e.hash = hash;
-            e.lastFrame = s_frame;
+            e.hash = contentHash;
+            e.lastUsed = s_frame;
             e.hashedFrame = s_frame;
-            return e.tex;
+            return hd;
         }
-    }
-    std::vector<std::vector<uint32_t>> lv(levels);
-    std::vector<const uint32_t*> ptrs(levels);
-    uint32_t lw = w, lh = h, off = 0;
-    for (uint32_t i = 0; i < levels; i++)
+    // decoded, every level (the buffers keep their size between calls)
+    static std::vector<std::vector<uint32_t>> decoded;
+    decoded.resize(levels);
+    const uint32_t* levelData[kMaxLevels];
+    for (uint32_t l = 0; l < levels; l++)
     {
-        lv[i].resize(lw * lh);
-        GXTex_Decode(lv[i].data(), src + off, lw, lh, fmt, pal, tlutFmt);
-        ptrs[i] = lv[i].data();
-        off += GXTex_Size(fmt, lw, lh);
-        lw = std::max(1u, lw / 2);
-        lh = std::max(1u, lh / 2);
+        decoded[l].resize((size_t)levelW[l] * levelH[l]);
+        GXTex_Decode(decoded[l].data(), data + levelOff[l], levelW[l], levelH[l], fmt, pal, palFmt);
+        levelData[l] = decoded[l].data();
     }
-    CreateTexture(e, w, h, levels, ptrs.data(), false);
+    CreateTexture(e, w, h, levels, levelData, false);
     gxstats::Count(GxCount::TexturesUploaded);
-    // hand-drawn mip levels (worked out whatever the setting, so turning it on applies at once)
-    e.arbitraryMips = DetectArbitraryMips(lv, w, h);
-    *arbitraryMips = e.arbitraryMips;
-    if (e.arbitraryMips)
+    e.arbitraryMips = DetectArbitraryMips(decoded, w, h);
+    static int arbitraryLogged = 0;
+    if (e.arbitraryMips && arbitraryLogged < 8)
     {
-        static int logged = 0;
-        if (logged++ < 8) LOG_INFO("GX: texture {:08x} ({}x{}, {} levels) has hand-drawn mipmaps", addr, w, h, levels);
+        arbitraryLogged++;
+        LOG_INFO("texture {:08x} ({}x{}, {} levels): its mip levels are drawn by hand", addr, w, h, levels);
     }
-    if (g_dumpTextures)
+    if (g_dumpTextures) HiRes_Dump(data, levelSize[0], pal, palLeft, fmt, w, h, mipmapped, decoded[0].data());
+    // a captured frame keeps each uploaded texture's top level as a picture, named by its
+    // address and format
+    if (capturing)
     {
-        uint32_t tOff = tlutOff & (sizeof(s_tmem) - 1);
-        HiRes_Dump(src, GXTex_Size(fmt, w, h), s_tmem + tOff, (uint32_t)sizeof(s_tmem) - tOff, fmt, w, h, ((mode0 >> 5) & 3) != 0, lv[0].data());
+        const std::string pictureName = std::format("tex_{:08x}_f{}.bmp", addr, fmt);
+        SaveRGBA32BMP(pictureName.c_str(), decoded[0].data(), w, h);
     }
-    if (Capturing())
+    static int uploadsLogged = 0;
+    if (uploadsLogged < 40)
     {
-        char path[64];
-        snprintf(path, sizeof(path), "tex_%08x_f%u.bmp", addr, fmt);
-        FILE* f = fopen(path, "wb");
-        if (f)
-        {
-            uint32_t rowBytes = w * 4, img = rowBytes * h;
-            uint8_t hdr[54] = { 'B', 'M' };
-            auto put32 = [&](int o, uint32_t v) { memcpy(hdr + o, &v, 4); };
-            put32(2, 54 + img); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
-            hdr[26] = 1; hdr[28] = 32; put32(34, img);
-            fwrite(hdr, 1, 54, f);
-            for (int y = (int)h - 1; y >= 0; y--)
-                for (uint32_t x = 0; x < w; x++)
-                {
-                    uint32_t c = lv[0][y * w + x];
-                    uint8_t px[4] = { (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c, (uint8_t)(c >> 24) };
-                    fwrite(px, 1, 4, f);
-                }
-            fclose(f);
-        }
+        uploadsLogged++;
+        LOG_DEBUG("texture upload: map {} addr {:08x} {}x{} format {} levels {} palette format {}", map, addr, w, h, fmt, levels, palFmt);
     }
-    {
-        static int n = 0;
-        if (n++ < 40) LOG_DEBUG("tex map{} addr={:08x} {}x{} fmt={} levels={} tlutfmt={}", map, addr, w, h, fmt, levels, tlutFmt);
-    }
-    e.hash = hash;
-    e.lastFrame = s_frame;
+    e.hash = contentHash;
+    e.lastUsed = s_frame;
     e.hashedFrame = s_frame;
+    *arbitraryMips = e.arbitraryMips;
     return e.tex;
 }
 
-// ------------------------------------------------------------------ constants
 // Whether GX's depth range can be the viewport's (the host then clips to it, as GX does), as
 // Dolphin's VertexShaderManager::UseVertexDepthRange in reverse: not when it is bigger than the
 // depth buffer, inverted (zRange < 0, or above farZ: the backends here don't all take a
@@ -2347,9 +2720,13 @@ static bool DepthRangeInViewport(const PSKey& pk)
 static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool withTextures = false)
 {
     memset(&c, 0, sizeof(c));
-    const uint32_t* p = &g_gx.xfregs[XF_PROJECTION];
-    float p0 = AsFloat(p[0]), p1 = AsFloat(p[1]), p2 = AsFloat(p[2]), p3 = AsFloat(p[3]), p4 = AsFloat(p[4]), p5 = AsFloat(p[5]);
-    if (p[6] == 0)   // perspective
+    // the projection (YAGCD; Dolphin's VertexShaderManager::SetProjectionMatrix): six values and
+    // its type (0 perspective)
+    float p0 = AsFloat(g_gx.xfregs[XF_PROJECTION + 0]), p1 = AsFloat(g_gx.xfregs[XF_PROJECTION + 1]);
+    float p2 = AsFloat(g_gx.xfregs[XF_PROJECTION + 2]), p3 = AsFloat(g_gx.xfregs[XF_PROJECTION + 3]);
+    float p4 = AsFloat(g_gx.xfregs[XF_PROJECTION + 4]), p5 = AsFloat(g_gx.xfregs[XF_PROJECTION + 5]);
+    const bool orthographic = g_gx.xfregs[XF_PROJECTION + 6] != 0;
+    if (!orthographic)
     {
         // Graphics > Widescreen hack: the 3D scene widened to the shape the picture is shown at
         // (as Dolphin's VertexShaderManager::LoadProjectionMatrix with fAspectRatioHackW/H; 2D,
@@ -2364,13 +2741,23 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
         p1 *= hx * fx;
         p2 *= hy * fy;
         p3 *= hy * fy;
-        float m[4][4] = { { p0, 0, p1, 0 }, { 0, p2, p3, 0 }, { 0, 0, p4, p5 }, { 0, 0, -1, 0 } };
+        float m[4][4] = {
+            { p0, 0.0f, p1, 0.0f },
+            { 0.0f, p2, p3, 0.0f },
+            { 0.0f, 0.0f, p4, p5 },
+            { 0.0f, 0.0f, -1.0f, 0.0f },
+        };
         FreeLook_ApplyView(m);
         memcpy(c.proj, m, sizeof(m));
     }
     else
     {
-        float m[4][4] = { { p0, 0, 0, p1 }, { 0, p2, 0, p3 }, { 0, 0, p4, p5 }, { 0, 0, 0, 1 } };
+        const float m[4][4] = {
+            { p0, 0.0f, 0.0f, p1 },
+            { 0.0f, p2, 0.0f, p3 },
+            { 0.0f, 0.0f, p4, p5 },
+            { 0.0f, 0.0f, 0.0f, 1.0f },
+        };
         memcpy(c.proj, m, sizeof(m));
     }
     // graphics mods' move and scale (graphics_mods.h), on the projection as it is now (Dolphin:
@@ -2378,26 +2765,27 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
     {
         const std::string* names[8];
         for (int i = 0; i < 8; i++) names[i] = withTextures ? &s_texName[i] : nullptr;
-        GraphicsMods_Projection(p[6] != 0, names, 8, c.proj);
+        GraphicsMods_Projection(orthographic, names, 8, c.proj);
     }
-    float zRange = XFFloat(0x1000 + XF_VIEWPORT + 2);
-    float farZ = XFFloat(0x1000 + XF_VIEWPORT + 5);
-    c.depth[0] = farZ / 16777216.0f;
-    c.depth[1] = zRange / 16777216.0f;
-    if (s_depthInViewport)
-    {
-        // z / w from -1..0 to the host's 0..1 (o.pos.z = w * depth.x + z * depth.y); the
-        // viewport's depth range then gives GX's depth (Flush, DepthRangeInViewport)
-        c.depth[0] = 1.0f;
-        c.depth[1] = 1.0f;
-    }
+    // depth: the viewport's far value and depth range in units of the 24-bit depth buffer (both 1
+    // when the host viewport applies the range itself), then the x and y mirroring. In that case
+    // the shader only moves z / w from GX's -1..0 into the host's 0..1, and the host viewport's
+    // depth range, set up by Flush when DepthRangeInViewport says so, turns it into GX's depth
+    auto viewportValue = [](uint32_t index) { return XFFloat(0x1000 + XF_VIEWPORT + index); };
+    c.depth[0] = s_depthInViewport ? 1.0f : viewportValue(5) / 16777216.0f;
+    c.depth[1] = s_depthInViewport ? 1.0f : viewportValue(2) / 16777216.0f;
     c.depth[2] = *flipX;
     c.depth[3] = *flipY;
-    auto col = [](uint32_t v, int32_t* o) { o[0] = v >> 24; o[1] = (v >> 16) & 0xFF; o[2] = (v >> 8) & 0xFF; o[3] = v & 0xFF; };
-    col(g_gx.xfregs[XF_AMBIENT0], c.materials[0]);
-    col(g_gx.xfregs[XF_AMBIENT1], c.materials[1]);
-    col(g_gx.xfregs[XF_MATERIAL0], c.materials[2]);
-    col(g_gx.xfregs[XF_MATERIAL1], c.materials[3]);
+    // ambient 0 / 1 and material 0 / 1 colours, R G B A from the top byte down
+    static const uint32_t matRegs[4] = { XF_AMBIENT0, XF_AMBIENT1, XF_MATERIAL0, XF_MATERIAL1 };
+    for (int i = 0; i < 4; i++)
+    {
+        const uint32_t v = g_gx.xfregs[matRegs[i]];
+        c.materials[i][0] = (int32_t)(v >> 24);
+        c.materials[i][1] = (int32_t)((v >> 16) & 0xFF);
+        c.materials[i][2] = (int32_t)((v >> 8) & 0xFF);
+        c.materials[i][3] = (int32_t)(v & 0xFF);
+    }
     // The console samples a pixel at 7/12 of it, the host at 1/2: the geometry moves by the
     // difference, 1/12 of a render target pixel (Dolphin: VertexShaderManager's
     // pixelcentercorrection, subtracted in VertexShaderGen; its signs follow the viewport's)
@@ -2414,28 +2802,31 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
         c.vertexRound[1] = std::fabs(2.0f * wd);
         c.vertexRound[2] = std::fabs(2.0f * ht);
     }
-    // a vertex without a colour: the game's MissingColorValue (RGBA) in Dolphin's settings
-    uint32_t mc = g_videoConfig.missingColor;
-    c.missingColor[0] = (float)(mc >> 24) / 255.0f;
-    c.missingColor[1] = (float)((mc >> 16) & 0xFF) / 255.0f;
-    c.missingColor[2] = (float)((mc >> 8) & 0xFF) / 255.0f;
-    c.missingColor[3] = (float)(mc & 0xFF) / 255.0f;
-    // lines and points (ExpandLinesPoints): Dolphin's GeometryShaderManager lineptparams /
-    // texoffset. BP 0x22: line width and point size in 1/6 pixels, then the texture offsets'
-    // sizes (Dolphin's LINE_PT_TEX_OFFSETS); BP 0x30 + 2i bits 18 / 19: texcoord i gets them
-    static const int kLinePtTexOffsets[8] = { 0, 16, 8, 4, 2, 1, 1, 1 };
-    uint32_t lp = BP(0x22);
+    // the colour given to vertices that have none: the game's MissingColorValue from Dolphin's
+    // per-game settings (the setting holds R in its top byte, A in its lowest)
+    for (int missingChannel = 0; missingChannel < 4; missingChannel++)
+        c.missingColor[missingChannel] = (float)((g_videoConfig.missingColor >> (24 - 8 * missingChannel)) & 0xFF) / 255.0f;
+    // lines and points (BP 0x22), read by ExpandLinesPoints' shaders; these are the values
+    // Dolphin's GeometryShaderManager keeps as lineptparams and texoffset. The viewport's full
+    // extent, then per shape (0 lines, 1 points) its size in sixths of a pixel, which texture
+    // coordinates it offsets (bit 18 / bit 19 of each coordinate's size register, BP 0x30 + 2i
+    // for coordinate i) and by how much (a 3-bit code each)
+    const uint32_t lineWord = BP(0x22);
     c.linePt[0] = 2.0f * wd;
     c.linePt[1] = -2.0f * ht;
-    c.linePt[2] = (float)(lp & 0xFF) / 6.0f;
-    c.linePt[3] = (float)((lp >> 8) & 0xFF) / 6.0f;
-    for (int i = 0; i < 8; i++)
+    // the offset each 3-bit code stands for (Dolphin's LINE_PT_TEX_OFFSETS), code -> offset:
+    //   0 -> 0, 1 -> 16, 2 -> 8, 3 -> 4, 4 -> 2, 5 -> 1, 6 -> 1, 7 -> 1
+    auto textureOffsetForCode = [](uint32_t code) -> int32_t { return code == 0 ? 0 : 16 >> std::min<uint32_t>(code - 1, 4); };
+    for (int shape = 0; shape < 2; shape++)
     {
-        c.linePtTex[0] |= (int32_t)((BP(0x30 + 2 * i) >> 18) & 1) << i;
-        c.linePtTex[1] |= (int32_t)((BP(0x30 + 2 * i) >> 19) & 1) << i;
+        c.linePt[2 + shape] = (float)((lineWord >> (8 * shape)) & 0xFF) / 6.0f;
+        c.linePtTex[2 + shape] = textureOffsetForCode((lineWord >> (16 + 3 * shape)) & 7);
+        for (int coordinate = 0; coordinate < 8; coordinate++)
+        {
+            const uint32_t sizeRegister = BP(0x30 + 2 * coordinate);
+            c.linePtTex[shape] |= (int32_t)(((sizeRegister >> (18 + shape)) & 1) << coordinate);
+        }
     }
-    c.linePtTex[2] = kLinePtTexOffsets[(lp >> 16) & 7];
-    c.linePtTex[3] = kLinePtTexOffsets[(lp >> 19) & 7];
     for (int i = 0; i < 3; i++)
     {
         c.cachedNormal[i] = s_cachedNormal[i];
@@ -2444,135 +2835,166 @@ static void FillVSConstants(VSConstants& c, float* flipX, float* flipY, bool wit
     }
 }
 
+// An n-bit two's-complement field as a signed int
+static inline int32_t SignExtend(uint32_t v, int bits)
+{
+    const uint32_t m = 1u << (bits - 1);
+    v &= (1u << bits) - 1;
+    return (int32_t)(v ^ m) - (int32_t)m;
+}
+
+// A fog register's 20-bit float (mantissa bits 0-10, exponent 11-18, sign 19) as a 32-bit one
+static inline float FogFloat(uint32_t v)
+{
+    return AsFloat(((v & 0x7FF) << 12) | (((v >> 11) & 0xFF) << 23) | (((v >> 19) & 1) << 31));
+}
+
+extern int32_t g_tevKonst[4][4];   // (below)
+
+// The pixel shaders' constants, from the BP registers and the sizes of the textures each map
+// reads (texW/texH, one per map); Dolphin fills the same block in its PixelShaderManager
 static void FillPSConstants(PSConstants& c, const uint32_t* texW, const uint32_t* texH)
 {
-    memset(&c, 0, sizeof(c));
-    for (int i = 0; i < 4; i++)
-    {
-        uint32_t lo = BP(0xE0 + 2 * i), hi = BP(0xE1 + 2 * i);
-        auto s11 = [](uint32_t v) { return (int32_t)(v << 21) >> 21; };
-        c.colors[i][0] = s11(lo & 0x7FF);
-        c.colors[i][3] = s11((lo >> 12) & 0x7FF);
-        c.colors[i][2] = s11(hi & 0x7FF);
-        c.colors[i][1] = s11((hi >> 12) & 0x7FF);
-    }
-    extern int32_t g_tevKonst[4][4];
+    // start from an all-zero block (padding bytes included), then take the konst table whole
+    unsigned char* const constantBytes = reinterpret_cast<unsigned char*>(&c);
+    std::fill_n(constantBytes, sizeof(PSConstants), (unsigned char)0);
     memcpy(c.konst, g_tevKonst, sizeof(c.konst));
-    uint32_t af = BP(0xF3);
-    c.alphaRef[0] = af & 0xFF;
-    c.alphaRef[1] = (af >> 8) & 0xFF;
-    c.alphaRef[2] = BP(0x42) & 0xFF;
+    // TEV colour registers, two per colour: the first holds red and alpha, the second blue and
+    // green, each an 11-bit signed field (low one at bit 0, high one at bit 12); per colour the
+    // array below names the word, already shifted, that feeds each output slot in turn
+    for (uint32_t pair = 0; pair < 4; pair++)
+    {
+        const uint32_t pairRegister = 0xE0 + 2 * pair;
+        const uint32_t redAlpha = BP(pairRegister), blueGreen = BP(pairRegister + 1);
+        const uint32_t channelSources[4] = { redAlpha, blueGreen >> 12, blueGreen, redAlpha >> 12 };
+        for (int channel = 0; channel < 4; channel++) c.colors[pair][channel] = SignExtend(channelSources[channel], 11);
+    }
+    // alpha test references, the constant alpha
+    const uint32_t ac = BP(0xF3);
+    c.alphaRef[0] = (int32_t)(ac & 0xFF);
+    c.alphaRef[1] = (int32_t)((ac >> 8) & 0xFF);
+    c.alphaRef[2] = (int32_t)(BP(0x42) & 0xFF);
+    // texture sizes, and the texture coordinates' scales (SU_SSIZE / SU_TSIZE)
     for (int i = 0; i < 8; i++)
     {
-        c.texDim[i][0] = texW[i];
-        c.texDim[i][1] = texH[i];
-        // texture coordinate i's rasterizer scale: SU_SSIZE / SU_TSIZE (BP 0x30 + 2i, 0x31 + 2i),
-        // size - 1 in the low 16 bits (Dolphin: BPMemory TCInfo scale_minus_1,
-        // PixelShaderManager::SetTexCoordChanged -> texdims[n].zw)
-        c.texDim[i][2] = (int)(BP(0x30 + 2 * i) & 0xFFFF) + 1;
-        c.texDim[i][3] = (int)(BP(0x31 + 2 * i) & 0xFFFF) + 1;
+        c.texDim[i][0] = (int32_t)texW[i];
+        c.texDim[i][1] = (int32_t)texH[i];
+        c.texDim[i][2] = (int32_t)(BP(0x30 + 2 * i) & 0xFFFF) + 1;
+        c.texDim[i][3] = (int32_t)(BP(0x31 + 2 * i) & 0xFFFF) + 1;
     }
-    memcpy(c.texMode, s_texMode, sizeof(c.texMode));   // (manual texture sampling's samplers)
+    memcpy(c.texMode, s_texMode, sizeof(c.texMode));
+    // indirect texture scales: two stages per register, 8 bits each (s, t)
     for (int i = 0; i < 4; i++)
     {
-        uint32_t ss = BP(0x25 + (i >> 1));
-        uint32_t v = (i & 1) ? (ss >> 8) : ss;
-        c.indTexScale[i][0] = v & 15;
-        c.indTexScale[i][1] = (v >> 4) & 15;
+        const uint32_t v = BP(i < 2 ? 0x25 : 0x26) >> ((i & 1) ? 8 : 0);
+        c.indTexScale[i][0] = (int32_t)(v & 15);
+        c.indTexScale[i][1] = (int32_t)((v >> 4) & 15);
     }
+    // indirect matrices: six signed 11-bit elements and a scale exponent spread over three registers
     for (int m = 0; m < 3; m++)
     {
-        uint32_t ra = BP(0x06 + 3 * m), rb = BP(0x07 + 3 * m), rc = BP(0x08 + 3 * m);
-        auto s11 = [](uint32_t v) { return (int32_t)(v << 21) >> 21; };
-        int32_t ma = s11(ra & 0x7FF), mb = s11((ra >> 11) & 0x7FF);
-        int32_t mc = s11(rb & 0x7FF), md = s11((rb >> 11) & 0x7FF);
-        int32_t me = s11(rc & 0x7FF), mf = s11((rc >> 11) & 0x7FF);
-        int32_t scale = (int32_t)(((ra >> 22) & 3) | (((rb >> 22) & 3) << 2) | (((rc >> 22) & 3) << 4)) - 17;
-        // rows: [ma mc me], [mb md mf]
-        c.indTexMtx[2 * m][0] = ma; c.indTexMtx[2 * m][1] = mc; c.indTexMtx[2 * m][2] = me; c.indTexMtx[2 * m][3] = -scale;
-        c.indTexMtx[2 * m + 1][0] = mb; c.indTexMtx[2 * m + 1][1] = md; c.indTexMtx[2 * m + 1][2] = mf; c.indTexMtx[2 * m + 1][3] = -scale;
+        const uint32_t a = BP(0x06 + 3 * m), b = BP(0x07 + 3 * m), cc = BP(0x08 + 3 * m);
+        const int32_t scale = (int32_t)(((a >> 22) & 3) | (((b >> 22) & 3) << 2) | (((cc >> 22) & 3) << 4)) - 17;
+        int32_t* r0 = c.indTexMtx[2 * m];
+        int32_t* r1 = c.indTexMtx[2 * m + 1];
+        r0[0] = SignExtend(a, 11);
+        r1[0] = SignExtend(a >> 11, 11);
+        r0[1] = SignExtend(b, 11);
+        r1[1] = SignExtend(b >> 11, 11);
+        r0[2] = SignExtend(cc, 11);
+        r1[2] = SignExtend(cc >> 11, 11);
+        r0[3] = -scale;
+        r1[3] = -scale;
     }
-    // z texture
-    uint32_t ztype = BP(0xF5) & 3;
-    static const int32_t zw[3][4] = { { 0, 0, 0, 1 }, { 1, 256, 0, 0 }, { 1, 256, 65536, 0 } };
-    // component weights on (r,g,b,a) of the texture: u8 uses alpha? (hardware uses specific channels)
-    // The weights of the texture's (unswapped) R, G, B, A: as Dolphin's
-    // PixelShaderManager::SetZTextureTypeChanged. U16 is R + A * 256: an IA8 texel decodes to
-    // (low byte, ..., high byte) (this had R * 256 + A, the bytes the wrong way round).
-    if (ztype == 0) { c.zBias[0][0] = 0; c.zBias[0][1] = 0; c.zBias[0][2] = 0; c.zBias[0][3] = 1; }
-    else if (ztype == 1) { c.zBias[0][0] = 1; c.zBias[0][1] = 0; c.zBias[0][2] = 0; c.zBias[0][3] = 256; }
-    else { c.zBias[0][0] = 65536; c.zBias[0][1] = 256; c.zBias[0][2] = 1; c.zBias[0][3] = 0; }
-    (void)zw;
-    c.zBias[1][3] = BP(0xF4) & 0xFFFFFF;
-    // fog
-    uint32_t fa = BP(0xEE), fbm = BP(0xEF), fbs = BP(0xF0), fc = BP(0xF1);
-    auto fogFloat = [](uint32_t v) {
-        // 11-bit mantissa, 8-bit exponent, sign (s e8 m11) in 20 bits
-        uint32_t m = v & 0x7FF, e = (v >> 11) & 0xFF, s = (v >> 19) & 1;
-        uint32_t bits = (s << 31) | (e << 23) | (m << 12);
-        float f;
-        memcpy(&f, &bits, 4);
-        return f;
-    };
-    c.fogF[0] = fogFloat(fa);
-    c.fogF[1] = fogFloat(fc);
-    // A and C both infinite or NaN: the hardware fogs fully or not at all (Dolphin
-    // FogParams::IsNaNCase / GetA / GetC), without handing the GPU a NaN
-    if (((fa >> 11) & 0xFF) == 255 && ((fc >> 11) & 0xFF) == 255)
+    // z texture: the weights of the texel's R, G, B, A, and the bias
+    switch (BP(0xF5) & 3)
     {
-        bool aNeg = (fa >> 19) & 1, cNeg = (fc >> 19) & 1;
+    case 0: c.zBias[0][3] = 1; break;                                                    // 8-bit
+    case 1: c.zBias[0][0] = 1; c.zBias[0][3] = 256; break;                               // 16-bit (R low, A high)
+    default: c.zBias[0][0] = 65536; c.zBias[0][1] = 256; c.zBias[0][2] = 1; break;      // 24-bit
+    }
+    c.zBias[1][3] = (int32_t)(BP(0xF4) & 0xFFFFFF);
+    // fog curve parameters A and C as floats. With both exponents all ones (infinite or NaN) the
+    // curve becomes a step, so the GPU never sees a NaN and fog is all or nothing (Dolphin's
+    // IsNaNCase): A is 0 and C is +infinity when either register's sign bit is set, otherwise
+    // -infinity
+    const uint32_t fogA = BP(0xEE), fogC = BP(0xF1);
+    auto exponentAllOnes = [](uint32_t fogWord) { return ((fogWord >> 11) & 0xFF) == 0xFF; };
+    if (exponentAllOnes(fogA) && exponentAllOnes(fogC))
+    {
+        const bool signSet = (((fogA | fogC) >> 19) & 1) != 0;
         c.fogF[0] = 0.0f;
-        c.fogF[1] = !aNeg && !cNeg ? -INFINITY : INFINITY;
-    }
-    c.fogI[1] = fbm & 0xFFFFFF;
-    c.fogI[3] = fbs & 31;
-    uint32_t fcol = BP(0xF2);
-    c.fogColor[0] = (fcol >> 16) & 0xFF;
-    c.fogColor[1] = (fcol >> 8) & 0xFF;
-    c.fogColor[2] = fcol & 0xFF;
-    uint32_t rangeBase = BP(0xE8);
-    float vpw = 2.0f * XFFloat(0x1000 + XF_VIEWPORT);
-    if ((rangeBase >> 10) & 1)
-    {
-        int center = (int)(rangeBase & 0x3FF) - 342;
-        float ssc = vpw != 0.0f ? center / vpw : 0.5f;
-        c.fogF[2] = ssc * 2.0f - 1.0f;
-        c.fogF[3] = vpw * (float)s_scale;
-        for (int i = 0; i < 5; i++)
-        {
-            uint32_t r = BP(0xE9 + i);
-            c.fogRange[(2 * i) / 4][(2 * i) % 4] = (float)((r >> 12) & 0xFFF) / 256.0f * 4.0f;           // LO
-            c.fogRange[(2 * i + 1) / 4][(2 * i + 1) % 4] = (float)(r & 0xFFF) / 256.0f * 4.0f;           // HI
-        }
+        c.fogF[1] = signSet ? INFINITY : -INFINITY;
     }
     else
     {
-        c.fogF[2] = 0.0f;
-        c.fogF[3] = 1.0f;
+        c.fogF[0] = FogFloat(fogA);
+        c.fogF[1] = FogFloat(fogC);
     }
-    c.depthParams[0] = XFFloat(0x1000 + XF_VIEWPORT + 5);
-    c.depthParams[1] = XFFloat(0x1000 + XF_VIEWPORT + 2);
-    c.zSlope[0] = s_zSlope[0];
-    c.zSlope[1] = s_zSlope[1];
-    c.zSlope[2] = s_zSlope[2];
+    c.fogI[1] = (int32_t)(BP(0xEF) & 0xFFFFFF);
+    c.fogI[3] = (int32_t)(BP(0xF0) & 0x1F);
+    const uint32_t fogColour = BP(0xF2);
+    for (int channel = 0; channel < 3; channel++) c.fogColor[channel] = (int32_t)((fogColour >> (16 - 8 * channel)) & 0xFF);
+    // depth row of the pixel side: viewport far value, then its depth range, both unscaled
+    auto viewportValue = [](uint32_t index) { return XFFloat(0x1000 + XF_VIEWPORT + index); };
+    c.depthParams[1] = viewportValue(2);
+    c.depthParams[0] = viewportValue(5);
+    // range fog (BP 0xE8 bit 10; Dolphin's SetFogRangeAdjustChanged): the screen centre column
+    // and the five adjustment words, each giving two entries of the flat range table; while it
+    // is off, the centre term stays 0 and the span term stays 1
+    const uint32_t rangeWord = BP(0xE8);
+    float rangeCentreTerm = 0.0f, rangeSpanTerm = 1.0f;
+    if ((rangeWord >> 10) & 1)
+    {
+        const float viewportSpan = 2.0f * viewportValue(0);
+        const float centre = (float)((int)(rangeWord & 0x3FF) - 342);
+        const float screen = viewportSpan != 0.0f ? centre / viewportSpan : 0.5f;
+        rangeCentreTerm = screen * 2.0f - 1.0f;
+        rangeSpanTerm = viewportSpan * (float)s_scale;
+        float* rangeTable = &c.fogRange[0][0];
+        for (uint32_t adjustment = 0; adjustment < 5; adjustment++)
+        {
+            const uint32_t adjustmentWord = BP(0xE9 + adjustment);
+            rangeTable[2 * adjustment] = (float)((adjustmentWord >> 12) & 0xFFF) / 256.0f * 4.0f;
+            rangeTable[2 * adjustment + 1] = (float)(adjustmentWord & 0xFFF) / 256.0f * 4.0f;
+        }
+    }
+    c.fogF[2] = rangeCentreTerm;
+    c.fogF[3] = rangeSpanTerm;
+    // the z freeze plane, and the size of one EFB pixel in native pixels (1 / the internal
+    // resolution scale)
+    memcpy(c.zSlope, s_zSlope, sizeof(s_zSlope));
     c.efbScale[0] = c.efbScale[1] = 1.0f / (float)s_scale;
 }
 
-int32_t g_tevKonst[4][4];
+// TEV konst colours as the BP writes left them: per konst register R, G, B, A (0-255)
+int32_t g_tevKonst[4][4] = {};
+
+// frames shown so far (every present counts)
 uint32_t g_framesPresented = 0;
-uint32_t g_captureFrame = 0;     // frame number to log every draw of (0 = off)
-static FILE* s_capture = nullptr;
-static bool Capturing() { return g_captureFrame && g_framesPresented + 1 == g_captureFrame; }
+
+// --capture: the frame (counted from 1) whose draws go to capture.txt, 0 when not capturing;
+// the file stays open once written to
+uint32_t g_captureFrame = 0;
+static FILE* s_captureFile = nullptr;
+static bool Capturing()
+{
+    return g_captureFrame != 0 && g_framesPresented + 1 == g_captureFrame;
+}
 static void CaptureLog(const std::string& line)
 {
-    if (!s_capture) s_capture = fopen("capture.txt", "w");
-    if (s_capture) { fputs(line.c_str(), s_capture); fputc(10, s_capture); fflush(s_capture); }
+    if (!s_captureFile) s_captureFile = fopen("capture.txt", "w");
+    if (!s_captureFile) return;
+    fputs(line.c_str(), s_captureFile);
+    fputc('\n', s_captureFile);
+    fflush(s_captureFile);   // (a crash keeps what was written)
 }
 
 static bool s_targetIsEFB = false;   // draws go into the EFB (its resolved copies then go stale)
+// draws into the EFB
 static void SetEFBTarget()
 {
-    Gfx_SetRenderTarget(s_efbColor, s_efbDepth);
+    Gfx_SetRenderTarget(s_efbColor, s_frameBufferDepthTarget);
     s_targetIsEFB = true;
 }
 // any other target (EFB copies, the XFB, the resolved EFB)
@@ -2586,8 +3008,8 @@ static inline void DrawingIntoEFB()
     if (s_targetIsEFB) s_efbColorStale = s_efbDepthStale = true;
 }
 
-// ------------------------------------------------------------------ flush
-static uint32_t s_drawCalls = 0;
+// ------------------------------------------------------------------ draw counting
+static uint32_t s_drawCount = 0;   // batches drawn (Flush)
 
 // ------------------------------------------------------------------ bounding box
 // The pixel engine keeps a rectangle around every pixel drawn since the game last reset it
@@ -2616,9 +3038,9 @@ static void BBoxGrow(int& v, int x, bool isMax)
 
 // widens the rectangle by the batch in s_verts (screen = viewport math of GX:
 // xOrig - offset + ndc * wd, yOrig - offset + ndc * ht), clipped to the scissor box
-static void BBoxAddBatch(float xOrig, float yOrig, float wd, float ht, float xoff, float yoff, int sx0, int sy0, int sx1, int sy1)
+static void BBoxAddBatch(float xOrig, float yOrig, float wd, float ht, float xoff, float yoff, int scissorLeft, int scissorTop, int scissorRight, int scissorBottom)
 {
-    const uint32_t* pp = &g_gx.xfregs[XF_PROJECTION];
+    const uint32_t* pp = &g_gx.xfregs[XF_PROJECTION];   // the projection's registers
     bool ortho = g_gx.xfregs[XF_PROJECTION + 6] != 0;
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     bool behind = false;
@@ -2635,10 +3057,10 @@ static void BBoxAddBatch(float xOrig, float yOrig, float wd, float ht, float xof
         float sx = xOrig - xoff + cx / w * wd, sy = yOrig - yoff + cy / w * ht;
         x0 = std::min(x0, sx); x1 = std::max(x1, sx); y0 = std::min(y0, sy); y1 = std::max(y1, sy);
     }
-    if (behind) { x0 = (float)sx0; y0 = (float)sy0; x1 = (float)sx1; y1 = (float)sy1; }
+    if (behind) { x0 = (float)scissorLeft; y0 = (float)scissorTop; x1 = (float)scissorRight; y1 = (float)scissorBottom; }
     if (x0 > x1 || y0 > y1) return;
-    int l = std::max(sx0, (int)std::floor(x0)), r = std::min(sx1 - 1, (int)std::ceil(x1));
-    int t = std::max(sy0, (int)std::floor(y0)), b = std::min(sy1 - 1, (int)std::ceil(y1));
+    int l = std::max(scissorLeft, (int)std::floor(x0)), r = std::min(scissorRight - 1, (int)std::ceil(x1));
+    int t = std::max(scissorTop, (int)std::floor(y0)), b = std::min(scissorBottom - 1, (int)std::ceil(y1));
     if (l > r || t > b) return;   // nothing inside the scissor box
     int cur[4] = { s_bbox[0], s_bbox[1], s_bbox[2], s_bbox[3] };
     BBoxGrow(cur[0], l, false); BBoxGrow(cur[1], r, true); BBoxGrow(cur[2], t, false); BBoxGrow(cur[3], b, true);
@@ -2754,16 +3176,19 @@ uint16_t Render_ReadPerfCounter(uint32_t peOffset)
         Render_Flush();   // (the batch not drawn yet)
         PerfCollect(true);
     }
-    const uint32_t zloc = s_perfCount[PerfZCompLoc].load(), z = s_perfCount[PerfZComp].load();
-    uint32_t v = 0;
-    switch ((peOffset - 0x18) / 4)
-    {
-    case 0: case 1: v = zloc; break;     // 0x18, 0x1C: depth test input / output, early test
-    case 2: case 3: v = z; break;        // 0x20, 0x24: depth test input / output, late test
-    case 4: v = zloc + z; break;         // 0x28: blend input
-    default: v = 0; break;               // 0x2C: EFB copy clocks (Dolphin doesn't count them either)
-    }
-    v /= 4;
+    // the two z counters as they stand; the register picks one of them or their sum:
+    //   0x18, 0x1C  depth test input / output, early test   (zloc)
+    //   0x20, 0x24  depth test input / output, late test    (z)
+    //   0x28        blend input                             (zloc + z)
+    //   0x2C        EFB copy clocks: always 0, Dolphin doesn't count them either
+    const uint32_t zloc = s_perfCount[PerfZCompLoc].load();
+    const uint32_t z = s_perfCount[PerfZComp].load();
+    const uint32_t registerIndex = (peOffset - 0x18u) / 4u;
+    uint32_t selectedCount = 0;
+    if (registerIndex < 2) selectedCount = zloc;
+    else if (registerIndex < 4) selectedCount = z;
+    else if (registerIndex == 4) selectedCount = zloc + z;
+    const uint32_t v = selectedCount / 4;
     // the first few reads in the log: shows the game does read them, and what it gets
     static std::atomic<int> s_readsLogged{ 0 };
     if (s_readsLogged.fetch_add(1, std::memory_order_relaxed) < 8)
@@ -2829,11 +3254,16 @@ static void CalculateZSlope(const VSConstants& vc)
 struct ScissorBox { int x0, y0, x1, y1, xoff, yoff; };
 static bool ScissorBest(float vpX0, float vpX1, float vpY0, float vpY1, ScissorBox& best)
 {
-    uint32_t tl = BP(0x20), br = BP(0x21), so = BP(0x59);
-    int left = (int)((tl >> 12) & 0x7FF), top = (int)(tl & 0x7FF);
-    int right = (int)((br >> 12) & 0x7FF), bottom = (int)(br & 0x7FF);
+    // the box's two corner words hold a column in bits 12-22 and a row in bits 0-10
+    auto columnOf = [](uint32_t cornerWord) { return (int)((cornerWord >> 12) & 0x7FF); };
+    auto rowOf = [](uint32_t cornerWord) { return (int)(cornerWord & 0x7FF); };
+    const uint32_t topLeft = BP(0x20), bottomRight = BP(0x21);
+    const int left = columnOf(topLeft), top = rowOf(topLeft);
+    const int right = columnOf(bottomRight), bottom = rowOf(bottomRight);
     if (left > right || top > bottom) return false;
-    int xo = (int)(so & 0x3FF) * 2, yo = (int)((so >> 10) & 0x3FF) * 2;
+    // the offset, stored in units of two pixels: x in bits 0-9, y in bits 10-19
+    const uint32_t offsetWord = BP(0x59);
+    const int xo = (int)(offsetWord & 0x3FF) * 2, yo = (int)((offsetWord >> 10) & 0x3FF) * 2;
     struct Range { int off, a, b; };
     auto ranges = [](int start, int end, int offset, int dim, Range* out) {
         int n = 0;
@@ -2906,276 +3336,429 @@ static GfxTexture* LoadTexture(int m, uint32_t* w, uint32_t* h, bool* mips, bool
 }
 
 static void OnBatchDrawn();
+
+// ------------------------------------------------------------------ drawing a batch
+// The textures a draw binds, each with a reference of its own until the draw is over: a later
+// map's lookup can let go of an earlier map's texture (another palette at the same address, an
+// EFB copy read at two sizes), and a draw that bound a freed view crashed NVIDIA's driver
+struct DrawTextureHold
+{
+    GfxTexture* tex[8] = {};
+    GfxTexture* right[8] = {};
+    void Hold(int m, GfxTexture* t, GfxTexture* r)
+    {
+        Gfx_AddRef(t);
+        Gfx_AddRef(r);
+        tex[m] = t;
+        right[m] = r;
+    }
+    ~DrawTextureHold()
+    {
+        for (int m = 0; m < 8; m++)
+        {
+            Gfx_Release(tex[m]);
+            Gfx_Release(right[m]);
+        }
+    }
+};
+
+static uint32_t s_capturedDraws = 0;   // draws logged in the captured frame
+
+// --capture: the draw about to be made, in capture.txt (and its shaders' sources)
+static void CaptureDraw(const VSKey& vk, const PSKey& pk, const GfxDraw& draw, const VSConstants& vc, uint32_t used,
+                        const uint32_t* texW, const uint32_t* texH, const float rect[4], bool uber)
+{
+    const uint32_t* xf = g_gx.xfregs;
+    auto xff = [](uint32_t i) { return XFFloat(i); };
+    std::string s = std::format("draw {}: {} indices, kind {}, components {:08x}, tev {} texgen {} ind {}, blend {:06x} zmode {:06x} "
+                                "cull {}, fog {:x}, alpha func {:02x}, pixel format {}",
+                                s_capturedDraws, s_indices.size(), (int)s_batchKind, vk.components, pk.numTevStages, pk.numTexGens,
+                                pk.numIndStages, BP(0x41), BP(0x40), (int)draw.cull, pk.fogType, pk.alphaFunc, pk.pixelFormat);
+    s += std::format("\n  color comb {:06x} {:06x} alpha comb {:06x} {:06x}", pk.colorComb[0], pk.colorComb[1], pk.alphaComb[0],
+                     pk.alphaComb[1]);
+    s += std::format("\n  viewport ({:.1f}, {:.1f}) {:.1f} x {:.1f}, projection type {}", rect[0], rect[1], rect[2], rect[3],
+                     xf[XF_PROJECTION + 6]);
+    s += std::format("\n  chan {:04x} {:04x} {:04x} {:04x}, mat0 {:08x} amb0 {:08x}, color0 ctl {:08x} alpha0 ctl {:08x}", vk.chan[0],
+                     vk.chan[1], vk.chan[2], vk.chan[3], xf[XF_MATERIAL0], xf[XF_AMBIENT0], xf[XF_COLOR0CNTRL], xf[XF_ALPHA0CNTRL]);
+    for (int m = 0; m < 8; m++)
+        if (used & (1u << m))
+        {
+            const uint32_t imageSizeFormatWord = TexReg(m, 0x88, 0xA8);
+            s += std::format("\n  map {}: addr {:08x} {}x{} format {}", m, GxRamAddr(TexReg(m, 0x94, 0xB4)), texW[m], texH[m],
+                             (imageSizeFormatWord >> 20) & 15);
+        }
+    // texture generator 0, its matrix and post matrix
+    const uint32_t tmi = s_verts.empty() ? 0 : (s_verts[0].mtx[0] >> 8) & 0xFF;
+    const uint32_t post = xf[XF_POSTMTXINFO] & 0x3F;
+    s += std::format("\n  texgen0 info {:08x} post {:08x} matrix {} (", xf[XF_TEXMTXINFO], xf[XF_POSTMTXINFO], tmi);
+    for (uint32_t i = 0; i < 8; i++) s += std::format("{}{:.4f}", i ? " " : "", xff((tmi * 4 + i) & 0xFFF));
+    s += ") post matrix (";
+    for (uint32_t i = 0; i < 8; i++) s += std::format("{}{:.4f}", i ? " " : "", xff(0x500 + ((post * 4 + i) & 0xFF)));
+    s += std::format(") map0 mode0 {:06x} mode1 {:06x} dualtex {}", BP(0x80), BP(0x84), xf[XF_DUALTEX]);
+    s += "\n  projection";
+    for (int i = 0; i < 6; i++) s += std::format(" {:.5f}", AsFloat(xf[XF_PROJECTION + i]));
+    s += std::format(", depth range {:.1f} far {:.1f}", xff(0x1000 + XF_VIEWPORT + 2), xff(0x1000 + XF_VIEWPORT + 5));
+    if (!s_verts.empty())
+    {
+        const uint32_t pm = (s_verts[0].mtx[0] & 0x3F) * 4;
+        s += "\n  vertex 0 position matrix";
+        for (uint32_t i = 0; i < 12; i++) s += std::format(" {:.4f}", xff(pm + i));
+    }
+    // the shaders' sources, for draws with a texture
+    if (used)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories("capture_shaders", ec);
+        char path[64];
+        snprintf(path, sizeof(path), "capture_shaders/%03u_ps.hlsl", s_capturedDraws);
+        if (FILE* f = fopen(path, "w"))
+        {
+            const std::string src = GeneratePixelShader(pk);
+            fwrite(src.data(), 1, src.size(), f);
+            fclose(f);
+        }
+        snprintf(path, sizeof(path), "capture_shaders/%03u_vs.hlsl", s_capturedDraws);
+        if (FILE* f = fopen(path, "w"))
+        {
+            const std::string src = GenerateVertexShader(vk);
+            fwrite(src.data(), 1, src.size(), f);
+            fclose(f);
+        }
+        s += std::format("\n  shaders: capture_shaders/{:03}_ps.hlsl / _vs.hlsl", s_capturedDraws);
+    }
+    s += "\n  tev order";
+    for (uint32_t i = 0; i < 8; i++) s += std::format(" {:06x}", BP(0x28 + i));
+    s += std::format(", xf colors {} texgens {}, gen mode {:06x}, fog {:06x} range {:06x}, ksel", xf[XF_NUMCOLORS], xf[XF_NUMTEXGENS],
+                     BP(0x00), BP(0xF1), BP(0xE8));
+    for (uint32_t i = 0; i < 8; i++) s += std::format(" {:06x}", BP(0xF6 + i));
+    // the batch's bounds after its transforms
+    float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f, z0 = 1e30f, z1 = -1e30f, wMin = 1e30f;
+    for (const BatchVertex& v : s_verts)
+    {
+        float c[4];
+        ToClipSpace(v, vc, c);
+        wMin = std::min(wMin, c[3]);
+        if (c[3] == 0.0f) continue;
+        x0 = std::min(x0, c[0] / c[3]);
+        x1 = std::max(x1, c[0] / c[3]);
+        y0 = std::min(y0, c[1] / c[3]);
+        y1 = std::max(y1, c[1] / c[3]);
+        z0 = std::min(z0, c[2] / c[3]);
+        z1 = std::max(z1, c[2] / c[3]);
+    }
+    s += std::format("\n  ndc x {:.3f}..{:.3f} y {:.3f}..{:.3f} z {:.4f}..{:.4f}, smallest w {:.4f}", x0, x1, y0, y1, z0, z1, wMin);
+    if (!s_verts.empty())
+    {
+        const BatchVertex& v = s_verts[0];
+        s += std::format("\n  vertex 0: color {:08x} tex0 ({:.4f}, {:.4f}) pos ({:.4f}, {:.4f}, {:.4f})", v.col[0], v.tex[0][0], v.tex[0][1],
+                         v.pos[0], v.pos[1], v.pos[2]);
+    }
+    s += std::format("\n  ps flags {:x}, uint target {}, logic op {}, ubershaders {}", pk.flags, draw.uintTarget, (BP(0x41) >> 12) & 15,
+                     uber ? "yes" : "no");
+    CaptureLog(s);
+}
+
+// --capture: after the draw, the EFB's depth at its centre, and pictures of the EFB
+static void CaptureAfterDraw()
+{
+    std::vector<uint8_t> px;
+    uint32_t pitch = 0;
+    GfxTexture* depth = EFBDepthForReading();
+    if (depth && Gfx_ReadTexture(depth, px, pitch) && depth->w && depth->h)
+    {
+        float d;
+        memcpy(&d, px.data() + (size_t)(depth->h / 2) * pitch + (size_t)(depth->w / 2) * 4, 4);
+        CaptureLog(std::format("  efb depth at the centre {:.6f}", d));
+    }
+    char path[64];
+    if (s_capturedDraws < 12)
+    {
+        snprintf(path, sizeof(path), "efbstep_%02u.bmp", s_capturedDraws);
+        SaveTextureBMP(EFBColorForReading(), path);
+    }
+    // test aid RECOMP_CAPTURE_EFB=<first>-<last>: the EFB's colour and alpha after those draws
+    static int first = -1, last = -1;
+    static bool parsed = false;
+    if (!parsed)
+    {
+        parsed = true;
+        if (const char* e = getenv("RECOMP_CAPTURE_EFB"))
+            if (sscanf(e, "%d-%d", &first, &last) != 2) first = last = -1;
+    }
+    if (first < 0) return;
+    CaptureLog(std::format("  draw number {}", s_capturedDraws));
+    if ((int)s_capturedDraws < first || (int)s_capturedDraws > last) return;
+    GfxTexture* color = EFBColorForReading();
+    snprintf(path, sizeof(path), "efbdraw_%04u_rgb.bmp", s_capturedDraws);
+    SaveTextureBMP(color, path);
+    if (!color || !Gfx_ReadTexture(color, px, pitch)) return;
+    // alpha as grey, through a texture of its own
+    std::vector<uint32_t> grey((size_t)color->w * color->h);
+    for (uint32_t y = 0; y < color->h; y++)
+        for (uint32_t x = 0; x < color->w; x++)
+        {
+            const uint32_t a = px[(size_t)y * pitch + x * 4 + 3];
+            grey[(size_t)y * color->w + x] = a | (a << 8) | (a << 16) | 0xFF000000u;
+        }
+    const void* level = grey.data();
+    if (GfxTexture* t = Gfx_CreateTexture(color->w, color->h, 1, GfxFormat::RGBA8, 0, &level))
+    {
+        snprintf(path, sizeof(path), "efbdraw_%04u_a.bmp", s_capturedDraws);
+        SaveTextureBMP(t, path);
+        Gfx_Release(t);
+    }
+}
+
+// The batch drawn (Dolphin's VertexManagerBase::Flush): its shaders, state, textures and
+// constants from the registers as they are now. Every way out leaves the batch empty.
 static void Flush()
 {
-    GxTimer stateTimer(GxStep::State);   // (the parts below with their own step are taken out)
-    if (s_indices.empty() || !s_ready)
+    GxTimer stateTimer(GxStep::State);
+    struct EmptyBatch
     {
-        s_verts.clear();
-        s_indices.clear();
-        return;
-    }
-    uint32_t cull = (BP(0x00) >> 14) & 3;
-    if (cull == 3 && s_topo == Topo::Tri)
+        ~EmptyBatch()
+        {
+            s_verts.clear();
+            s_indices.clear();
+        }
+    } emptyBatch;
+    if (s_indices.empty() || !s_ready) return;
+    const uint32_t gen = BP(0x00);
+    const uint32_t cullMode = (gen >> 14) & 3;
+    const bool zfreeze = (gen >> 19) & 1;
+    const bool triangles = s_batchKind == BatchKind::Triangles;
+    // cull all: nothing drawn, but the depth plane for z freeze still follows it (as Dolphin)
+    if (cullMode == 3 && triangles)
     {
-        // nothing is drawn, but the triangles still set the depth plane for z freeze (Dolphin
-        // loads cull-all geometry for this alone)
-        if (!((BP(0x00) >> 19) & 1))
+        if (!zfreeze)
         {
             VSConstants vc;
-            float fx = 1.0f, fy = 1.0f;
-            FillVSConstants(vc, &fx, &fy);
+            float one = 1.0f;
+            FillVSConstants(vc, &one, &one);
             CalculateZSlope(vc);
         }
-        s_verts.clear();
-        s_indices.clear();
         return;
     }
 
+    // shaders: specialized, or the ubershaders (exclusive mode, or standing in for missing ones)
     VSKey vk;
     PSKey pk;
-    // the shaders: the specialized ones for this state, or the ubershaders (hybrid: while those
-    // are compiling; exclusive: always), as Dolphin's ShaderCache / Hybrid Ubershaders
-    bool uber = g_shaderMode == 3 && s_uberPS.load();
-    GfxShader* vs;
-    GfxShader* ps;
+    GfxShader* vs = nullptr;
+    GfxShader* ps = nullptr;
+    bool uber = false;          // drawn with the ubershaders
+    bool uberOutright = false;  // ... chosen here, not standing in for a pipeline being made
     {
         GxTimer t(GxStep::Shaders);
         BuildVSKey(vk);
         BuildPSKey(pk);
-        vs = uber ? nullptr : GetVS(vk);
-        ps = uber ? nullptr : GetPS(pk);
+        GfxShader* uvs = s_uberVS.load(std::memory_order_acquire);
+        GfxShader* ups = s_uberPS.load(std::memory_order_acquire);
+        if (g_shaderMode == 3 && uvs && ups)
+        {
+            vs = uvs;
+            ps = ups;
+            uber = uberOutright = true;
+        }
+        else
+        {
+            vs = VertexShaderFor(vk);
+            ps = PixelShaderFor(pk);
+            if ((!vs || !ps) && g_shaderMode >= 2 && uvs && ups)
+            {
+                vs = uvs;
+                ps = ups;
+                uber = uberOutright = true;
+            }
+        }
     }
-    if ((!vs || !ps) && g_shaderMode >= 2 && s_uberPS.load())
-    {
-        uber = true;
-        vs = s_uberVS.load();
-        ps = s_uberPS.load();
-    }
-    if (!vs || !ps)
-    {
-        s_verts.clear();
-        s_indices.clear();
-        return;
-    }
+    if (!vs || !ps) return;   // (left out until its shaders are there, as Dolphin's asynchronous mode)
 
-    // XF memory
+    // XF memory, only when it changed: 0x000-0x0FF then 0x400-0x67F (gfx.h kXfPackedWords)
     if (s_xfDirty)
     {
         GxTimer t(GxStep::XFUpload);
         gxstats::Count(GxCount::XFUploads);
-        // packed (gfx.h kXfPackedWords): XF 0x000-0x0FF, then 0x400-0x67F; the hole between
-        // holds nothing the hardware uses
         static uint32_t packed[kXfPackedWords];
+        static_assert(kXfPackedWords == 0x100 + 0x280);
         memcpy(packed, g_gx.xfmem, 0x100 * 4);
         memcpy(packed + 0x100, g_gx.xfmem + 0x400, 0x280 * 4);
         Gfx_SetXFMemory(packed, sizeof(packed));
         s_xfDirty = false;
     }
 
-    // viewport
-    float wd = XFFloat(0x1000 + XF_VIEWPORT + 0);
-    float ht = XFFloat(0x1000 + XF_VIEWPORT + 1);
-    float xOrig = XFFloat(0x1000 + XF_VIEWPORT + 3);
-    float yOrig = XFFloat(0x1000 + XF_VIEWPORT + 4);
-    // the scissor box first: the offset it picks moves the viewport too
-    ScissorBox sc;
-    if (!ScissorBest(xOrig - wd, xOrig + wd, yOrig - ht, yOrig + ht, sc))
-    {
-        s_verts.clear();
-        s_indices.clear();
-        return;
-    }
-    float xoff = (float)sc.xoff;
-    float yoff = (float)sc.yoff;
-    float vx = xOrig - wd - xoff;
-    float vy = yOrig + ht - yoff;
-    float vw = 2.0f * wd;
-    float vh = -2.0f * ht;
+    // the viewport, after the scissor box that goes with it (BPFunctions SetViewport / SetScissor)
+    const float wd = XFFloat(0x1000 + XF_VIEWPORT + 0), ht = XFFloat(0x1000 + XF_VIEWPORT + 1);
+    const float xOrig = XFFloat(0x1000 + XF_VIEWPORT + 3), yOrig = XFFloat(0x1000 + XF_VIEWPORT + 4);
+    ScissorBox box;
+    if (!ScissorBest(xOrig - wd, xOrig + wd, yOrig - ht, yOrig + ht, box)) return;
+    float left = xOrig - wd - (float)box.xoff, top = yOrig + ht - (float)box.yoff;
+    float width = 2.0f * wd, height = -2.0f * ht;
     if (UseVertexRounding())
     {
-        // the viewport on whole native pixels too (Dolphin's BPFunctions SetViewport: this
-        // takes a line out of Wii Sports Resort's archery at 3x and higher)
-        vx = std::round(vx);
-        vy = std::round(vy);
-        vw = std::round(vw);
-        vh = std::round(vh);
+        left = std::round(left);
+        top = std::round(top);
+        width = std::round(width);
+        height = std::round(height);
     }
+    // a mirrored viewport (negative extent) is drawn as its positive rectangle, the mirroring
+    // left to the vertex shader through the flips
     float flipX = 1.0f, flipY = 1.0f;
-    if (vw < 0) { vx += vw; vw = -vw; flipX = -1.0f; }
-    if (vh < 0) { vy += vh; vh = -vh; flipY = -1.0f; }
+    auto straightenAxis = [](float& start, float& extent, float& flip) {
+        if (!(extent < 0.0f)) return;   // (NaN too stays as it is)
+        start += extent;
+        extent = -extent;
+        flip = -1.0f;
+    };
+    straightenAxis(left, width, flipX);
+    straightenAxis(top, height, flipY);
+    static int viewportLogs = 0;
+    if (viewportLogs < 6)
     {
-        static int logged = 0;
-        if (logged < 6)
-        {
-            logged++;
-            const uint32_t* pp = &g_gx.xfregs[XF_PROJECTION];
-            LOG_DEBUG("GX vp: wd={} ht={} xo={} yo={} off=({},{}) -> ({},{},{},{}) proj type={} p={} {} {} {} {} {}", wd, ht, xOrig, yOrig, xoff, yoff, vx, vy, vw, vh, pp[6],
-                     AsFloat(pp[0]), AsFloat(pp[1]), AsFloat(pp[2]), AsFloat(pp[3]), AsFloat(pp[4]), AsFloat(pp[5]));
-        }
+        viewportLogs++;
+        LOG_DEBUG("GX viewport: wd {} ht {} orig ({}, {}) offset ({}, {}) -> ({}, {}) {} x {}, projection {} ({} {} {} {} {} {})", wd, ht,
+                  xOrig, yOrig, box.xoff, box.yoff, left, top, width, height, g_gx.xfregs[XF_PROJECTION + 6],
+                  AsFloat(g_gx.xfregs[XF_PROJECTION + 0]), AsFloat(g_gx.xfregs[XF_PROJECTION + 1]),
+                  AsFloat(g_gx.xfregs[XF_PROJECTION + 2]), AsFloat(g_gx.xfregs[XF_PROJECTION + 3]),
+                  AsFloat(g_gx.xfregs[XF_PROJECTION + 4]), AsFloat(g_gx.xfregs[XF_PROJECTION + 5]));
     }
-    Gfx_SetViewport(vx * s_scale, vy * s_scale, vw * s_scale, vh * s_scale);
+    const float sc = (float)s_scale;
+    Gfx_SetViewport(left * sc, top * sc, width * sc, height * sc);
+    Gfx_SetScissor(box.x0 * s_scale, box.y0 * s_scale, box.x1 * s_scale, box.y1 * s_scale);
+    if (s_bboxActive) BBoxAddBatch(xOrig, yOrig, wd, ht, (float)box.xoff, (float)box.yoff, box.x0, box.y0, box.x1, box.y1);
 
-    // scissor (ScissorBest: already cut to the EFB)
-    Gfx_SetScissor(sc.x0 * s_scale, sc.y0 * s_scale, sc.x1 * s_scale, sc.y1 * s_scale);
-    if (s_bboxActive)   // the game is measuring what it draws (GXClearBoundingBox)
-        BBoxAddBatch(xOrig, yOrig, wd, ht, xoff, yoff, sc.x0, sc.y0, sc.x1, sc.y1);
-
-    // textures (looked up before the constants: graphics mods' projection targets name them)
-    uint32_t texW[8] = { 1, 1, 1, 1, 1, 1, 1, 1 }, texH[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
-    for (std::string& n : s_texName) n.clear();   // (a map this draw doesn't use has no name)
+    // textures (before the constants: graphics mods' projection targets name them)
     GfxDraw draw;
-    // Holds a reference on each texture until the draw has bound them (the backend then keeps
-    // its own). A later map's GetTexture can release one an earlier map got: the same address
-    // read with another palette (one cache entry) remakes the entry, and an EFB copy read at
-    // two sizes remakes its padded texture.
-    // The draw then bound a freed view, and the NVIDIA driver crashed on it in a worker thread
-    // (Dragon Ball Z: Sagas, NFS Carbon, Teen Titans, Star Fox Assault).
-    struct TexHold
-    {
-        GfxTexture* p[8] = {};
-        void Keep(int i, GfxTexture* v) { Gfx_AddRef(v); Gfx_Release(p[i]); p[i] = v; }
-        ~TexHold() { for (auto* v : p) Gfx_Release(v); }
-    } texHold;
-    uint32_t usedMaps = 0;
-    for (uint32_t st = 0; st < pk.numTevStages; st++)
-    {
-        uint32_t ord = (pk.tevOrder[st / 2] >> ((st & 1) * 12)) & 0xFFF;
-        if ((ord >> 6) & 1) usedMaps |= 1 << (ord & 7);
-    }
-    for (uint32_t is = 0; is < pk.numIndStages; is++)
-        usedMaps |= 1 << ((pk.indOrder >> (6 * is)) & 7);
-    if (pk.numTexGens == 0) usedMaps = 0;
-    draw.numTextures = 8;
+    uint32_t texW[8], texH[8];
     for (int m = 0; m < 8; m++)
     {
-        if (!(usedMaps & (1 << m))) continue;   // (unbound: the backend's white texture)
+        texW[m] = texH[m] = 1;
+        s_texName[m].clear();
+        s_texRight[m] = nullptr;
+    }
+    DrawTextureHold held;
+    uint32_t used = 0;
+    if (pk.numTexGens)
+    {
+        // the maps the TEV stages sample: per stage a 12-bit order field (odd stages in the upper
+        // half of the word), its bit 6 turning the map in bits 0-2 on
+        for (uint32_t stage = 0; stage < pk.numTevStages; stage++)
+        {
+            const uint32_t orderField = (pk.tevOrder[stage / 2] >> ((stage & 1) * 12)) & 0xFFF;
+            if (orderField & 0x40) used |= 1u << (orderField & 7);
+        }
+        // each indirect stage's map: 6-bit fields of the indirect order
+        for (uint32_t st = 0; st < pk.numIndStages; st++) used |= 1u << ((pk.indOrder >> (6 * st)) & 7);
+    }
+    const bool manualSampling = pk.flags & PSF_MANUAL_SAMPLING;
+    for (int m = 0; m < 8; m++)
+    {
+        if (!(used & (1u << m))) continue;
         GxTimer t(GxStep::Textures);
         bool mips = false, arbitrary = false;
-        draw.textures[m] = LoadTexture(m, &texW[m], &texH[m], &mips, &arbitrary);
-        texHold.Keep(m, draw.textures[m]);
-        draw.samplers[m] = BuildSampler(TexReg(m, 0x80, 0xA0), TexReg(m, 0x84, 0xA4), mips, arbitrary);
-        if (pk.flags & PSF_MANUAL_SAMPLING) ManualSamplerMode(m, draw.samplers[m], TexReg(m, 0x80, 0xA0));
+        GfxTexture* tex = LoadTexture(m, &texW[m], &texH[m], &mips, &arbitrary);
+        held.Hold(m, tex, s_texRight[m]);
+        draw.textures[m] = tex;
+        const uint32_t samplerStateWord = TexReg(m, 0x80, 0xA0);
+        draw.samplers[m] = BuildSampler(samplerStateWord, TexReg(m, 0x84, 0xA4), mips, arbitrary);
+        if (manualSampling) ManualSamplerMode(m, draw.samplers[m], samplerStateWord);
     }
-    tmem::FinalizeBinds(usedMaps);   // (units sharing TMEM space aren't taken as cached)
+    draw.numTextures = 8;   // (unused maps stay unbound)
+    tmem::FinalizeBinds(used);
 
-    VSConstants vc;
+    // vertex constants (and the z freeze plane)
     s_depthInViewport = DepthRangeInViewport(pk);
+    VSConstants vc;
     FillVSConstants(vc, &flipX, &flipY, true);
-    // the depth slope of this batch's last triangle, for a later draw with z freeze on
-    if (!((BP(0x00) >> 19) & 1) && s_topo == Topo::Tri)
-        CalculateZSlope(vc);
-    // graphics mods (graphics_mods.h; Dolphin's OnDrawStarted): a draw with a texture a mod
-    // skips isn't drawn (what it did to the state above, the depth slope and the bounding box,
-    // still happens, as Dolphin's "emulated state should still be impacted")
-    {
-        const std::string* names[8];
-        for (int i = 0; i < 8; i++) names[i] = &s_texName[i];
-        if (GraphicsMods_SkipDraw(names, (usedMaps ? 8 : 0)))
-        {
-            s_verts.clear();
-            s_indices.clear();
-            return;
-        }
-    }
+    if (!zfreeze && triangles) CalculateZSlope(vc);
 
+    // graphics mods may leave the draw out (the state above is set all the same, as Dolphin's)
+    const std::string* names[8];
+    for (int m = 0; m < 8; m++) names[m] = &s_texName[m];
+    if (GraphicsMods_SkipDraw(names, used ? 8 : 0)) return;
 
+    // pixel constants; a captured frame also logs the ones its draws depend on most
     PSConstants pc;
     FillPSConstants(pc, texW, texH);
-    if (Capturing())
-        CaptureLog(std::format("  psconst fogF=({},{},{},{}) fogI=({},{},{},{}) depth=({},{}) range0=({},{},{},{})", pc.fogF[0], pc.fogF[1], pc.fogF[2], pc.fogF[3],
-                               pc.fogI[0], pc.fogI[1], pc.fogI[2], pc.fogI[3], pc.depthParams[0], pc.depthParams[1], pc.fogRange[0][0], pc.fogRange[0][1],
-                               pc.fogRange[0][2], pc.fogRange[0][3]) +
-                   std::format(" konst=({},{},{},{})({},{},{},{})({},{},{},{})({},{},{},{}) aref=({},{}) afunc={:06x} c0=({},{},{},{}) ztex=({:06x},{:06x}) pe={:06x} zw=({},{},{},{})",
-                               pc.konst[0][0], pc.konst[0][1], pc.konst[0][2], pc.konst[0][3], pc.konst[1][0], pc.konst[1][1], pc.konst[1][2], pc.konst[1][3],
-                               pc.konst[2][0], pc.konst[2][1], pc.konst[2][2], pc.konst[2][3], pc.konst[3][0], pc.konst[3][1], pc.konst[3][2], pc.konst[3][3],
-                               pc.alphaRef[0], pc.alphaRef[1], BP(0xF3), pc.colors[1][0], pc.colors[1][1], pc.colors[1][2], pc.colors[1][3],
-                               BP(0xF4), BP(0xF5), BP(0x43), pc.zBias[0][0], pc.zBias[0][1], pc.zBias[0][2], pc.zBias[0][3]));
-
+    const bool capturing = Capturing();
+    if (capturing)
+    {
+        const float* fogFloats = pc.fogF;
+        const int32_t* fogIntegers = pc.fogI;
+        const float* depthValues = pc.depthParams;
+        const float* firstRange = pc.fogRange[0];
+        const int32_t (*konstRows)[4] = pc.konst;
+        const int32_t* alphaRefs = pc.alphaRef;
+        const int32_t* colourOne = pc.colors[1];
+        const int32_t* zWeights = pc.zBias[0];
+        const uint32_t alphaCompare = BP(0xF3), zTextureBias = BP(0xF4), zTextureMode = BP(0xF5);
+        const uint32_t pixelEngineControl = BP(0x43);
+        CaptureLog(std::format(
+            "ps consts: fog f {} {} {} {} i {} {} {} {}, depth {} {}, range0 {} {} {} {}, konst {} {} {} {} / {} {} {} {} /"
+            " {} {} {} {} / {} {} {} {}, alpha refs {} {} {} (cmp {:06x}), color1 {} {} {} {}, ztex {:06x} {:06x} pe {:06x},"
+            " z weights {} {} {} {}",
+            fogFloats[0], fogFloats[1], fogFloats[2], fogFloats[3], fogIntegers[0], fogIntegers[1], fogIntegers[2],
+            fogIntegers[3], depthValues[0], depthValues[1], firstRange[0], firstRange[1], firstRange[2], firstRange[3],
+            konstRows[0][0], konstRows[0][1], konstRows[0][2], konstRows[0][3], konstRows[1][0], konstRows[1][1],
+            konstRows[1][2], konstRows[1][3], konstRows[2][0], konstRows[2][1], konstRows[2][2], konstRows[2][3],
+            konstRows[3][0], konstRows[3][1], konstRows[3][2], konstRows[3][3], alphaRefs[0], alphaRefs[1], alphaRefs[2],
+            alphaCompare, colourOne[0], colourOne[1], colourOne[2], colourOne[3], zTextureBias, zTextureMode,
+            pixelEngineControl, zWeights[0], zWeights[1], zWeights[2], zWeights[3]));
+    }
+    // the shaders chosen above, and always a triangle list (lines and points were made into quads)
     draw.vs = vs;
     draw.ps = ps;
-    draw.topology = GfxTopology::Triangles;   // (lines and points are quads: ExpandLinesPoints)
+    draw.topology = GfxTopology::Triangles;
     draw.blend = BuildBlend();
     draw.depth = BuildDepth();
-    // GX clips to its depth range (-w <= z <= 0). Where that range fits the host's, the
-    // viewport's depth range does the GX depth mapping and the host clips as GX does; else
-    // (DepthRangeInViewport false) the vertex shader maps it and the depth is clamped, and the
-    // vertex shader's clip distances clip it as GX does (shadergen.h g_gxClipDistance; Dolphin's
-    // VertexShaderManager::UseVertexDepthRange cases with its clipDist0/1)
     draw.clipDistances = g_gxClipDistance ? 1 : 0;
     if (s_depthInViewport)
     {
+        const float farZ = XFFloat(0x1000 + XF_VIEWPORT + 5), zRange = XFFloat(0x1000 + XF_VIEWPORT + 2);
         draw.depth.clip = 1;
-        draw.depthMin = (XFFloat(0x1000 + XF_VIEWPORT + 5) - XFFloat(0x1000 + XF_VIEWPORT + 2)) / 16777216.0f;
-        draw.depthMax = XFFloat(0x1000 + XF_VIEWPORT + 5) / 16777216.0f;
+        draw.depthMin = (farZ - zRange) / 16777216.0f;
+        draw.depthMax = farZ / 16777216.0f;
     }
-    draw.cull = ToCull(s_topo == Topo::Tri && !g_dbgNoCull ? cull : 0);
-    // A specialized draw whose Vulkan pipeline isn't made yet (the driver's compile, 23-40 ms on
-    // a phone, was the main part of a new effect's hitch) doesn't wait for it: it is made on a
-    // worker thread (Gfx_PipelineReady) and meanwhile, as Dolphin's hybrid ubershaders, the draw
-    // uses the ubershaders' pipeline for the same state (made ahead at start for every state the
-    // game used before: StartPipelinesAhead); "skip drawing" skips it. If the ubershaders'
-    // pipeline isn't made either, the draw is skipped while its own is made; only before the
-    // ubershaders themselves are there does it wait for its own, as before.
-    bool waitedOut = false;   // (drawn with the ubershaders while its own pipeline is made)
-    if (!uber && (g_shaderMode == 1 || g_shaderMode == 2))
+    draw.cull = triangles && !g_dbgNoCull ? ToCull(cullMode) : GfxCull::None;
+
+    // its pipeline not made yet (skip drawing / hybrid, specialized shaders only)
+    if (!uber && (g_shaderMode == 1 || g_shaderMode == 2) && !Gfx_PipelineReady(PipelineDescOf(draw, VertexMaskOf(vk.components))))
     {
-        GfxPipelineDesc pd = PipelineDescOf(draw, VertexMaskOf(vk.components));
-        if (!Gfx_PipelineReady(pd))
+        if (g_shaderMode == 1) return;
+        GfxShader* uvs = s_uberVS.load(std::memory_order_acquire);
+        GfxShader* ups = s_uberPS.load(std::memory_order_acquire);
+        if (uvs && ups)
         {
-            if (g_shaderMode == 1)
+            GfxDraw u = draw;
+            u.vs = uvs;
+            u.ps = ups;
+            if (Gfx_PipelineReady(PipelineDescOf(u, GfxVtx_All), GfxReady::Later))
             {
-                s_verts.clear();
-                s_indices.clear();
-                return;
-            }
-            GfxShader* uvs = s_uberVS.load();
-            GfxShader* ups = s_uberPS.load();
-            GfxDraw ud = draw;
-            ud.vs = uvs;
-            ud.ps = ups;
-            if (uvs && ups && Gfx_PipelineReady(PipelineDescOf(ud, GfxVtx_All), GfxReady::Later))
-            {
-                uber = waitedOut = true;
-                draw.vs = vs = uvs;
-                draw.ps = ps = ups;
+                draw = u;
+                uber = true;   // (standing in: the pipeline is still remembered below)
                 gxstats::Count(GxCount::UberDraws);
             }
-            else if (uvs && ups)
+            else
             {
-                // no ubershader pipeline for this state (one this game hasn't drawn with before: they
-                // are made ahead at start): its own is being made, and the draw is left out for
-                // those frames (a few: 23-40 ms on a phone), as "skip drawing", instead of the game
-                // stopping for the driver. (Dolphin makes a missing ubershader pipeline on the spot,
-                // ShaderCache::GetUberPipelineForUid; on a phone that is as long a wait as the draw's
-                // own.) The ubershaders' pipeline for the state is queued too, behind the draws'
-                // own (GfxReady::Later), so the state's next new effect can use it.
+                // left out for the few frames the driver needs, instead of the game stopping
                 gxstats::Count(GxCount::SkippedDraws);
-                s_verts.clear();
-                s_indices.clear();
                 RememberPipeline(vk, pk, draw);
                 return;
             }
         }
+        // (no ubershaders yet: drawn with its own, the backend waiting for its pipeline)
     }
-    // the parts of a vertex sent: the ones this vertex format has, which its vertex shader declares
-    // (shadergen.cpp); the ubershader reads all of them
-    draw.vertexMask = uber ? GfxVtx_All : VertexMaskOf(vk.components);
-    // a logic op through the target's integer view (D3D11.1): its own shader writes integers
-    // (PSF_UINT_OUT); the ubershader writes floats, so a draw it stands in for keeps the usual
-    // view (the logic op is then the driver's guess there, as before, until its own is ready)
+
+    const uint32_t mask = uber ? GfxVtx_All : VertexMaskOf(vk.components);
+    draw.vertexMask = mask;
     draw.uintTarget = !uber && (pk.flags & PSF_UINT_OUT) ? 1 : 0;
-    // per-pixel lighting's constants: what the vertex shader's lighting has (its key's channel
-    // registers, its constants' material and ambient colours)
+
+    // per-pixel lighting's constants
     memcpy(pc.lightChan, vk.chan, sizeof(pc.lightChan));
     memcpy(pc.lightMat, vc.materials, sizeof(pc.lightMat));
     pc.lightMisc[0] = vk.numColorChans;
     pc.lightMisc[1] = pc.lightMisc[2] = pc.lightMisc[3] = 0;
-    draw.vsConstants = &vc;
-    draw.vsConstantsSize = sizeof(vc);
-    draw.psConstants = &pc;
-    draw.psConstantsSize = sizeof(pc);
-    // the ubershaders: the usual constants, then the state the specialized shaders have built in
+
+    // constant buffers (the ubershaders' carry the state after the usual constants)
     UberVSConstants uvc;
     UberPSConstants upc;
     if (uber)
@@ -3189,200 +3772,69 @@ static void Flush()
         draw.psConstants = &upc;
         draw.psConstantsSize = sizeof(upc);
     }
-    SetEFBTarget();
-    if (Capturing())
+    else
     {
-        std::string t;
-        for (int m = 0; m < 8; m++)
-            if (usedMaps & (1 << m))
-            {
-                uint32_t img0 = TexReg(m, 0x88, 0xA8), img3 = TexReg(m, 0x94, 0xB4);
-                t += std::format(" t{}={:08x}:{}x{}f{}", m, (img3 & 0xFFFFFF) << 5, (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1, (img0 >> 20) & 15);
-            }
-        {
-            uint32_t matA = g_gx.xfregs[XF_MATINDEX_A];
-            uint32_t ti = (matA >> 6) & 63;
-            t += std::format(" texgen0={:08x} post0={:08x} tm0idx={} row=", g_gx.xfregs[0x40], g_gx.xfregs[0x50], ti);
-            for (int r = 0; r < 8; r++) t += std::format("{:.3f},", XFFloat(ti * 4 + r));
-            t += " post=";
-            uint32_t pb = 0x500 + (g_gx.xfregs[0x50] & 0x3F) * 4;
-            for (int r = 0; r < 12; r++) t += std::format("{:.3f},", XFFloat(pb + r));
-            t += std::format(" mode0={:06x} mode1={:06x} dual={}", TexReg(0, 0x80, 0xA0), TexReg(0, 0x84, 0xA4), g_gx.xfregs[0x12]);
-        }
-        {
-            const uint32_t* pp = &g_gx.xfregs[XF_PROJECTION];
-            t += std::format(" projv={:.4f},{:.4f},{:.4f},{:.4f},{:.6f},{:.6f} vpz={:.1f},{:.1f}", AsFloat(pp[0]), AsFloat(pp[1]), AsFloat(pp[2]), AsFloat(pp[3]), AsFloat(pp[4]), AsFloat(pp[5]),
-                             XFFloat(0x1000 + XF_VIEWPORT + 2), XFFloat(0x1000 + XF_VIEWPORT + 5));
-            if (!s_verts.empty())
-            {
-                uint32_t pidx = s_verts[0].mtx[0] & 0xFF;
-                t += std::format(" pmtx{}=", pidx);
-                for (int r = 0; r < 12; r++) t += std::format("{:.3f},", XFFloat(pidx * 4 + r));
-            }
-        }
-        {
-            // the shaders of every draw of the frame with a texture (capture_shaders/<draw>_ps.hlsl
-            // and _vs.hlsl), to compare a draw that looks wrong against its state
-            static int drawNo = 0;
-            if (usedMaps)
-            {
-                std::error_code ec;
-                std::filesystem::create_directories("capture_shaders", ec);
-                if (FILE* f = fopen(std::format("capture_shaders/{:03}_ps.hlsl", drawNo).c_str(), "w")) { fputs(GeneratePixelShader(pk).c_str(), f); fclose(f); }
-                if (FILE* f = fopen(std::format("capture_shaders/{:03}_vs.hlsl", drawNo).c_str(), "w")) { fputs(GenerateVertexShader(vk).c_str(), f); fclose(f); }
-                t += std::format(" shaders={:03}", drawNo);
-            }
-            drawNo++;
-            t += std::format(" tref={:06x},{:06x} xfchans={} xftex={} genmode={:06x}", BP(0x28), BP(0x29), g_gx.xfregs[0x09], g_gx.xfregs[0x3F], BP(0x00));
-        }
-        t += std::format(" fogregs={:06x},{:06x},{:06x},{:06x},{:06x} range={:06x},{:06x},{:06x},{:06x},{:06x},{:06x}", BP(0xEE), BP(0xEF), BP(0xF0), BP(0xF1), BP(0xF2),
-                         BP(0xE8), BP(0xE9), BP(0xEA), BP(0xEB), BP(0xEC), BP(0xED));
-        t += std::format(" ksel={:06x},{:06x},{:06x},{:06x},{:06x},{:06x},{:06x},{:06x}", BP(0xF6), BP(0xF7), BP(0xF8), BP(0xF9), BP(0xFA), BP(0xFB), BP(0xFC), BP(0xFD));
-        // where the batch lands: bounds of every vertex after its position matrix and the
-        // projection (normalized device x/y, -1..1 on screen; w <= 0: behind the eye)
-        if (!s_verts.empty())
-        {
-            const uint32_t* pp = &g_gx.xfregs[XF_PROJECTION];
-            bool ortho = g_gx.xfregs[XF_PROJECTION + 6] != 0;
-            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, w0 = 1e9f, d0 = 1e9f, d1 = -1e9f;
-            float far24 = XFFloat(0x1000 + XF_VIEWPORT + 5) / 16777216.0f, range24 = XFFloat(0x1000 + XF_VIEWPORT + 2) / 16777216.0f;
-            for (auto& v : s_verts)
-            {
-                uint32_t m = (v.mtx[0] & 0xFF) * 4;
-                float e[3];
-                for (int r = 0; r < 3; r++)
-                    e[r] = XFFloat(m + r * 4) * v.pos[0] + XFFloat(m + r * 4 + 1) * v.pos[1] + XFFloat(m + r * 4 + 2) * v.pos[2] + XFFloat(m + r * 4 + 3);
-                float w = ortho ? 1.0f : -e[2];
-                float cx = AsFloat(pp[0]) * e[0] + (ortho ? AsFloat(pp[1]) : AsFloat(pp[1]) * e[2]);
-                float cy = AsFloat(pp[2]) * e[1] + (ortho ? AsFloat(pp[3]) : AsFloat(pp[3]) * e[2]);
-                float cz = AsFloat(pp[4]) * e[2] + AsFloat(pp[5]);
-                if (w != 0)
-                {
-                    x0 = std::min(x0, cx / w); x1 = std::max(x1, cx / w); y0 = std::min(y0, cy / w); y1 = std::max(y1, cy / w);
-                    float dz = far24 + range24 * cz / w;   // the depth the vertex should get (0 near .. 1 far)
-                    d0 = std::min(d0, dz); d1 = std::max(d1, dz);
-                }
-                w0 = std::min(w0, w);
-            }
-            t += std::format(" ndc=x[{:.2f},{:.2f}] y[{:.2f},{:.2f}] minw={:.2f} depth=[{:.7f},{:.7f}]", x0, x1, y0, y1, w0, d0, d1);
-        }
-        if (!s_verts.empty()) t += std::format(" v0col={:08x} v0uv=({:.3f},{:.3f}) v0pos=({:.1f},{:.1f},{:.1f})", s_verts[0].col[0], s_verts[0].tex[0][0], s_verts[0].tex[0][1],
-                                               s_verts[0].pos[0], s_verts[0].pos[1], s_verts[0].pos[2]);
-        // (psflags: the pixel shader key's PSF_* flags; uint: drawn through the target's integer
-        // view; logic: a native logic op; uber: drawn with the ubershaders)
-        t += std::format(" psflags={:x} uint={} logic={} uber={}", pk.flags, draw.uintTarget, draw.blend.logicEnable, uber);
-        // (mat0/amb0: channel 0's material and ambient colours, RGBA; ctl: its colour/alpha
-        // control registers, which say whether they or the vertex colour are used)
-        CaptureLog(std::format("draw idx={} topo={} vc={:x} tev={} gens={} ind={} blend={:06x} z={:02x} cull={} fog={:x} af={:x} pf={} cc0={:06x} ac0={:06x} cc1={:06x} ac1={:06x} vp=({},{},{},{}) proj={} chan={:x}/{:x} mat0={:08x} amb0={:08x} ctl={:x}/{:x}{}",
-            s_indices.size(), (int)s_topo, s_batchComponents, pk.numTevStages, pk.numTexGens, pk.numIndStages, BP(0x41) & 0xFFFF, BP(0x40) & 0x1F, cull,
-            pk.fogType, pk.alphaFunc, pk.pixelFormat, pk.colorComb[0], pk.alphaComb[0], pk.colorComb[1], pk.alphaComb[1], vx, vy, vw, vh,
-            g_gx.xfregs[XF_PROJECTION + 6], vk.chan[0], vk.chan[2], g_gx.xfregs[XF_MATERIAL0], g_gx.xfregs[XF_AMBIENT0],
-            g_gx.xfregs[XF_COLOR0CNTRL], g_gx.xfregs[XF_ALPHA0CNTRL], t));
+        draw.vsConstants = &vc;
+        draw.vsConstantsSize = sizeof(vc);
+        draw.psConstants = &pc;
+        draw.psConstantsSize = sizeof(pc);
     }
+    VSConstants& vcInUse = uber ? uvc.base : vc;
+
+    SetEFBTarget();
+    if (capturing)
+    {
+        const float rect[4] = { left, top, width, height };
+        CaptureDraw(vk, pk, draw, vc, used, texW, texH, rect, uber);
+    }
+
+    // submitted
     {
         GxTimer t(GxStep::Submit);
-        uint32_t stride;
-        const uint8_t* vdata = PackVertices(draw.vertexMask, stride);
-        uint32_t vbytes = (uint32_t)(s_verts.size() * stride);
+        uint32_t stride = 0;
+        const uint8_t* verts = PackVertices(mask, stride);
+        const uint32_t vertexBytes = (uint32_t)s_verts.size() * stride;
+        const uint32_t indexCount = (uint32_t)s_indices.size();
         gxstats::Count(GxCount::Batches);
-        gxstats::Count(GxCount::VertexBytes, vbytes);
-        gxstats::Count(GxCount::IndexBytes, s_indices.size() * 4);
+        gxstats::Count(GxCount::VertexBytes, vertexBytes);
+        gxstats::Count(GxCount::IndexBytes, (uint64_t)indexCount * 4);
         if (s_otherEFB.color)
         {
-            // stereoscopic 3D (above: SelectEye): the batch into each eye's EFB, with that eye's
-            // offset (perspective projections only) and that eye's EFB copies as textures
+            // stereoscopic 3D: each eye's EFB with its offset, the right eye with its own EFB copies
             const bool perspective = g_gx.xfregs[XF_PROJECTION + 6] == 0;
-            VSConstants& eyeVC = uber ? uvc.base : vc;
             GfxTexture* leftTex[8];
             memcpy(leftTex, draw.textures, sizeof(leftTex));
             ForEachEye([&](int eye) {
-                StereoParams(eye, perspective, eyeVC.pixelOffset[2], eyeVC.pixelOffset[3]);
-                for (int m = 0; m < 8; m++) draw.textures[m] = eye && s_texRight[m] ? s_texRight[m] : leftTex[m];
+                StereoParams(eye, perspective, vcInUse.pixelOffset[2], vcInUse.pixelOffset[3]);
+                for (int m = 0; m < 8; m++)
+                    draw.textures[m] = eye == 1 && (used & (1u << m)) && s_texRight[m] ? s_texRight[m] : leftTex[m];
                 SetEFBTarget();
                 DrawingIntoEFB();
-                // (the performance counters count the left eye's pixels: one picture's, as the
-                // console's; what the CPU reads is the left eye's)
                 draw.query = eye == 0 ? PerfQueryForDraw() : nullptr;
-                Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
+                Gfx_DrawIndexed(draw, verts, vertexBytes, stride, s_indices.data(), indexCount);
+                draw.query = nullptr;
             });
-            draw.query = nullptr;
             memcpy(draw.textures, leftTex, sizeof(leftTex));
             SetEFBTarget();
         }
         else
         {
             DrawingIntoEFB();
-            draw.query = PerfQueryForDraw();   // (counted for the PE performance counters, if the game reads them)
-            Gfx_DrawIndexed(draw, vdata, vbytes, stride, s_indices.data(), (uint32_t)s_indices.size());
+            draw.query = PerfQueryForDraw();
+            Gfx_DrawIndexed(draw, verts, vertexBytes, stride, s_indices.data(), indexCount);
             draw.query = nullptr;
         }
     }
-    if (!uber || waitedOut) RememberPipeline(vk, pk, draw);   // (its own pipeline, for next time)
-    s_drawCalls++;
+    if (!uberOutright) RememberPipeline(vk, pk, draw);
+    s_drawCount++;
     OnBatchDrawn();
-    if (Capturing())
+    if (capturing)
     {
-        // the depth at the EFB's center after the draw (0 near .. 1 far), to see what a
-        // draw left in the depth buffer
-        std::vector<uint8_t> px;
-        uint32_t pitch = 0;
-        if (Gfx_ReadTexture(EFBDepthForReading(), px, pitch))
-        {
-            size_t cx = EFB_W / 2 * s_scale, cy = EFB_H / 2 * s_scale;
-            float d;
-            memcpy(&d, px.data() + cy * pitch + cx * 4, 4);
-            CaptureLog(std::format("  depth@center={:.7f}", d));
-        }
-        static int step = 0;
-        if (step < 12)
-        {
-            char path[64];
-            snprintf(path, sizeof(path), "efbstep_%02d.bmp", step++);
-            SaveTextureBMP(EFBColorForReading(), path);
-        }
-        // (test aid: RECOMP_CAPTURE_EFB=<first>-<last> saves the EFB's colour and, as grey, its
-        // alpha after those draws of the captured frame, counted from 0: efbdraw_<n>_rgb/_a.bmp;
-        // the draw's number is in capture.txt as "#<n>")
-        static int drawNo = 0;
-        static int dumpLo = -1, dumpHi = -2;
-        if (drawNo == 0)
-            if (const char* r = getenv("RECOMP_CAPTURE_EFB")) sscanf(r, "%d-%d", &dumpLo, &dumpHi);
-        CaptureLog(std::format("  #{}", drawNo));
-        if (drawNo >= dumpLo && drawNo <= dumpHi)
-        {
-            char path[64];
-            snprintf(path, sizeof(path), "efbdraw_%04d_rgb.bmp", drawNo);
-            SaveTextureBMP(EFBColorForReading(), path);
-            std::vector<uint8_t> c;
-            uint32_t cp = 0;
-            if (Gfx_ReadTexture(EFBColorForReading(), c, cp))
-            {
-                uint32_t w = s_efbColor->w, h = s_efbColor->h;
-                for (uint32_t y = 0; y < h; y++)
-                    for (uint32_t x = 0; x < w; x++)
-                    {
-                        uint8_t* p = &c[y * cp + x * 4];
-                        p[0] = p[1] = p[2] = p[3];
-                        p[3] = 255;
-                    }
-                GfxTexture* t = Gfx_CreateTexture(w, h, 1, GfxFormat::RGBA8, 0);
-                if (t)
-                {
-                    Gfx_UpdateTexture(t, c.data(), cp);
-                    snprintf(path, sizeof(path), "efbdraw_%04d_a.bmp", drawNo);
-                    SaveTextureBMP(t, path);
-                    Gfx_Release(t);
-                }
-            }
-        }
-        drawNo++;
+        CaptureAfterDraw();
+        s_capturedDraws++;
     }
-
-    s_verts.clear();
-    s_indices.clear();
 }
 
-// ------------------------------------------------------------------ GX callbacks
 // Lines and points as quads, the GX way (Dolphin's VS expansion: IndexGenerator
 // AddLines_VSExpand / AddPoints_VSExpand and ShaderGenCommon.cpp's line and point offsets):
 // each line becomes four vertices, its first vertex at the top two corners and its second at
@@ -3396,16 +3848,21 @@ static void Flush()
 // drawn one pixel wide whatever the game set.
 static void ExpandLinesPoints(int prim, uint32_t base, uint32_t count)
 {
-    std::vector<BatchVertex> src(s_verts.begin() + base, s_verts.begin() + base + count);
+    // the primitive's own vertices are copied out and dropped from the batch: their quads replace them
+    const auto firstVertex = s_verts.begin() + base;
+    std::vector<BatchVertex> src(firstVertex, firstVertex + count);
     s_verts.resize(base);
+    // the draw's vertex constants, for placing the ends on screen: their projection and viewport
+    // size are what is used (the flips are not needed here)
+    float unusedFlipX = 1.0f, unusedFlipY = 1.0f;
     VSConstants vc;
-    float fx = 1.0f, fy = 1.0f;
-    FillVSConstants(vc, &fx, &fy);   // (its projection and viewport size)
-    auto ndc = [&](const HostVertex& v, float n[2]) {
-        float c[4];
-        ToClipSpace(v, vc, c);
-        n[0] = c[0] / c[3];
-        n[1] = c[1] / c[3];
+    FillVSConstants(vc, &unusedFlipX, &unusedFlipY);
+    // a vertex's x and y after the perspective divide
+    auto ndc = [&vc](const HostVertex& vertex, float out[2]) {
+        float clip[4];
+        ToClipSpace(vertex, vc, clip);
+        out[0] = clip[0] / clip[3];
+        out[1] = clip[1] / clip[3];
     };
     auto quad = [&](const BatchVertex& top, const BatchVertex& bottom, uint32_t kind) {
         uint32_t q = (uint32_t)s_verts.size();
@@ -3433,114 +3890,157 @@ static void ExpandLinesPoints(int prim, uint32_t base, uint32_t count)
     }
 }
 
-void Render_Draw(int prim, int vat, uint32_t count, const uint8_t* data, const VertexLayout& layout)
+// the batch kind a GX primitive is drawn as
+static BatchKind KindOfPrimitive(int gxPrim)
 {
+    switch (gxPrim)
+    {
+    case 5:   // lines
+    case 6:   // line strip
+        return BatchKind::Lines;
+    case 7:   // points
+        return BatchKind::Points;
+    default:   // quads, triangles, strips, fans
+        return BatchKind::Triangles;
+    }
+}
+
+// whether the open batch must be drawn before this draw
+static bool DrawEndsBatch(BatchKind drawKind, uint32_t drawComponents)
+{
+    if (s_indices.empty()) return false;
+    const bool sameKind = drawKind == s_batchKind;
+    const bool sameComponents = drawComponents == s_batchVertexFields;
+    return !(sameKind && sameComponents);
+}
+
+void Render_Draw(int primitive, int vat, uint32_t vertexCount, const uint8_t* vertexData, const VertexLayout& vertexLayout)
+{
+    // (primitive the GX primitive, vat the vertex format (not needed: the layout is decoded), vertexCount the
+    // vertex count, vertexData the vertices as the game wrote them, vertexLayout their layout)
+    const int prim = primitive;
+    (void)vat;
+    uint32_t count = vertexCount;
+    const VertexLayout& layout = vertexLayout;
     if (!s_ready) return;
-    ApplyEfbPokes();   // (what the CPU poked into the EFB is under what's drawn now)
-    GxTimer drawTimer(GxStep::Indices);
+    ApplyEfbPokes();   // (what the CPU poked lies under what is drawn now)
+    GxTimer timer(GxStep::Indices);
     gxstats::Count(GxCount::Draws);
     gxstats::Count(GxCount::Vertices, count);
-    uint32_t comps = VertexLoader_Components(layout);
-    Topo topo = prim == 5 || prim == 6 ? Topo::Line : prim == 7 ? Topo::Point : Topo::Tri;
-    if (!s_indices.empty() && (topo != s_topo || comps != s_batchComponents))
-        Flush();
-    s_topo = topo;
-    s_batchComponents = comps;
 
-    uint32_t base = (uint32_t)s_verts.size();
-    s_verts.resize(base + count);
+    // the batch takes one kind of primitive and one vertex format at a time
+    const BatchKind kind = KindOfPrimitive(prim);
+    const uint32_t components = VertexLoader_Components(layout);
+    if (DrawEndsBatch(kind, components)) Flush();
+    s_batchVertexFields = components;
+    s_batchKind = kind;
+
+    // the vertices, decoded at the batch's end
+    const uint32_t base = (uint32_t)s_verts.size();
+    s_verts.resize((size_t)base + count);
     {
         GxTimer t(GxStep::Decode);
-        VertexLoader_Decode(layout, data, count, s_verts.data() + base, s_skip);
+        VertexLoader_Decode(layout, vertexData, count, s_verts.data() + base, s_skip);
     }
-    // A vertex whose position index is all ones (0xFF / 0xFFFF) is dropped from the stream, and
-    // the primitive is made from the vertices that are left, as Dolphin's vertex loader
-    // (SkipVertex; this used to drop only the triangles that touched it)
+    // vertices the hardware drops (position index all ones) taken out; the primitive is made of
+    // the rest (Dolphin's SkipVertex)
     if (!s_skip.empty())
     {
         uint32_t kept = 0;
         for (uint32_t i = 0; i < count; i++)
-            if (!s_skip[i]) s_verts[base + kept++] = s_verts[base + i];
+            if (!s_skip[i])
+            {
+                if (kept != i) s_verts[base + kept] = s_verts[base + i];
+                kept++;
+            }
         count = kept;
-        s_verts.resize(base + count);
+        s_verts.resize((size_t)base + count);
     }
-    // A later draw whose vertices have no normal (or binormal / tangent) uses the last one
-    // loaded (Dolphin: VertexLoaderManager's normal_cache / tangent_cache / binormal_cache)
+    // the last normal, tangent and binormal, for later vertices without them
     if (count)
     {
-        const HostVertex& last = s_verts[base + count - 1];
-        if (comps & VC_NRM) memcpy(s_cachedNormal, last.nrm, sizeof(s_cachedNormal));
-        if (comps & VC_NBT)
+        const BatchVertex& last = s_verts[base + count - 1];
+        if (components & VC_NRM) memcpy(s_cachedNormal, last.nrm, sizeof(s_cachedNormal));
+        if (components & VC_NBT)
         {
             memcpy(s_cachedTangent, last.tan, sizeof(s_cachedTangent));
             memcpy(s_cachedBinormal, last.bin, sizeof(s_cachedBinormal));
         }
     }
-    if (topo != Topo::Tri)
+
+    // lines and points: quads of their own
+    if (kind != BatchKind::Triangles)
     {
         ExpandLinesPoints(prim, base, count);
-        if (s_verts.size() > 60000)
-            Flush();
+        if (s_verts.size() > 60000) Flush();
         return;
     }
-    // reserve the worst case and write indices through a pointer
-    size_t start = s_indices.size();
-    s_indices.resize(start + (size_t)count * 3 + 3);   // strips/fans: 3 * (count - 2) at most
-    uint32_t* out = s_indices.data() + start;
-    auto tri = [&](uint32_t a, uint32_t b, uint32_t c) {
-        out[0] = base + a;
-        out[1] = base + b;
-        out[2] = base + c;
-        out += 3;
+
+    // the primitive as a triangle list (as Dolphin's IndexGenerator does): three batch indices
+    // per triangle, relative to base
+    auto appendTriangle = [base](uint32_t first, uint32_t second, uint32_t third) {
+        const uint32_t corners[3] = { base + first, base + second, base + third };
+        s_indices.insert(s_indices.end(), corners, corners + 3);
     };
-    switch (prim)
+    if (prim == 0 || prim == 1)   // quads: two triangles around each quad's first corner
     {
-    case 0: case 1:   // quads
-        for (uint32_t i = 0; i + 3 < count; i += 4)
+        for (uint32_t quadStart = 0; quadStart + 3 < count; quadStart += 4)
         {
-            tri(i, i + 1, i + 2);
-            tri(i, i + 2, i + 3);
+            appendTriangle(quadStart, quadStart + 1, quadStart + 2);
+            appendTriangle(quadStart, quadStart + 2, quadStart + 3);
         }
-        break;
-    case 2:   // triangles
-        for (uint32_t i = 0; i + 2 < count; i += 3) tri(i, i + 1, i + 2);
-        break;
-    case 3:   // strip
-        for (uint32_t i = 0; i + 2 < count; i++)
-        {
-            if (i & 1) tri(i + 1, i, i + 2);
-            else tri(i, i + 1, i + 2);
-        }
-        break;
-    case 4:   // fan
-        for (uint32_t i = 1; i + 1 < count; i++) tri(0, i, i + 1);
-        break;
     }
-    s_indices.resize(out - s_indices.data());
-    if (s_verts.size() > 60000)
-        Flush();
+    else if (prim == 2)   // separate triangles
+    {
+        for (uint32_t triangleStart = 0; triangleStart + 2 < count; triangleStart += 3)
+            appendTriangle(triangleStart, triangleStart + 1, triangleStart + 2);
+    }
+    else if (prim == 3)   // strip: odd triangles get their first two corners swapped, one winding for culling
+    {
+        for (uint32_t stripIndex = 0; stripIndex + 2 < count; stripIndex++)
+        {
+            const uint32_t odd = stripIndex & 1;
+            appendTriangle(stripIndex + odd, stripIndex + 1 - odd, stripIndex + 2);
+        }
+    }
+    else if (prim == 4)   // fan: every triangle shares vertex 0
+    {
+        for (uint32_t spoke = 1; spoke + 1 < count; spoke++) appendTriangle(0, spoke, spoke + 1);
+    }
+    // a big batch is drawn now rather than grown further
+    if (s_verts.size() > 60000) Flush();
 }
 
-void Render_Flush() { Flush(); }
-
-void Render_OnXF(uint32_t addr, uint32_t count)
+// Draws whatever the batch holds now (for callers outside this file)
+void Render_Flush()
 {
-    // (only the parts the shaders read: 0x000-0x0FF and 0x400-0x67F, gfx.h kXfPackedWords)
-    uint32_t end = addr + count;
-    if ((addr < 0x100 && end > 0) || (addr < 0x680 && end > 0x400)) s_xfDirty = true;
+    Flush();
 }
 
+// XF memory written: the shaders' copy is marked for upload when the words land in one of the
+// two parts they read (0x000-0x0FF, 0x400-0x67F; the packed copy is gfx.h's kXfPackedWords)
+void Render_OnXF(uint32_t firstAddress, uint32_t wordCount)
+{
+    if (wordCount == 0) return;
+    const uint32_t endAddress = firstAddress + wordCount;
+    const bool reachesLowBlock = firstAddress < 0x100;
+    const bool reachesHighBlock = firstAddress < 0x680 && endAddress > 0x400;
+    if (reachesLowBlock || reachesHighBlock) s_xfDirty = true;
+}
+
+// A CP register written: the matrix index registers (0x30-0x4F) change what the batch's
+// vertices were loaded with, so the batch is drawn first (a vertex format is decoded per draw)
 void Render_OnCP(uint32_t reg)
 {
-    // vertex format changes only affect future draws (layout is decoded per draw)
-    if (reg >= 0x30 && reg < 0x50) Flush();
+    if (reg >= 0x30 && reg <= 0x4F) Flush();
 }
 
 static void DoEFBCopy();
-static void EFBPeek_FrameEnd();
+static void RefreshPeeks();
 
 static void ReinterpretEFB(uint32_t pixelFormat);
 
+// A BP register written (every one but the mask register), with its old and new value
 void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
 {
     // TMEM state (tmem above), as Dolphin's BPWritten: a texture unit register written with a
@@ -3561,7 +4061,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
         ReinterpretEFB(newValue & 7);
         return;
     }
-    if (reg == 0x52)
+    if (reg == 0x52)   // EFB copy (and clear)
     {
         DoEFBCopy();
         return;
@@ -3581,7 +4081,7 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
         // TMEM preload (GXPreLoadEntireTexture), as Dolphin's BPMEM_PRELOAD_MODE: `count`
         // 32-byte lines from RAM (BP 0x60) to the even bank's line (0x61); RGBA8 tiles (type 3)
         // go 32 bytes to the even bank (AR) and the next 32 to the odd one (GB, line 0x62)
-        uint32_t ramAddr = GxRamAddr(BP(0x60));
+        uint32_t guestMemoryAddress = GxRamAddr(BP(0x60));
         uint32_t even = BP(0x61) * 32, odd = BP(0x62) * 32;
         uint32_t count = newValue & 0x7FFF, type = (newValue >> 15) & 3;
         if (type != 3)
@@ -3589,57 +4089,63 @@ void Render_OnBP(uint32_t reg, uint32_t oldValue, uint32_t newValue)
             if (even < sizeof(s_tmem))
             {
                 uint32_t n = std::min<uint32_t>(count * 32, (uint32_t)sizeof(s_tmem) - even);
-                if (PhysRangeOk(ramAddr, n)) memcpy(s_tmem + even, PhysPtr(ramAddr), n);
+                if (PhysRangeOk(guestMemoryAddress, n)) memcpy(s_tmem + even, PhysPtr(guestMemoryAddress), n);
             }
         }
         else
             for (uint32_t i = 0; i < count && even + 32 <= sizeof(s_tmem) && odd + 32 <= sizeof(s_tmem); i++)
             {
-                if (!PhysRangeOk(ramAddr + i * 64, 64)) break;
-                memcpy(s_tmem + even, PhysPtr(ramAddr + i * 64), 32);
-                memcpy(s_tmem + odd, PhysPtr(ramAddr + i * 64 + 32), 32);
+                if (!PhysRangeOk(guestMemoryAddress + i * 64, 64)) break;
+                memcpy(s_tmem + even, PhysPtr(guestMemoryAddress + i * 64), 32);
+                memcpy(s_tmem + odd, PhysPtr(guestMemoryAddress + i * 64 + 32), 32);
                 even += 32;
                 odd += 32;
             }
         tmem::InvalidateAll();   // (as Dolphin's BPMEM_PRELOAD_MODE)
         return;
     }
-    if (reg == 0x65)   // TLUT load
+    if (reg == 0x65)
     {
-        uint32_t ramAddr = GxRamAddr(g_gx.bp[0x64]);
-        uint32_t tmemAddr = (newValue & 0x3FF) << 9;
-        uint32_t count = ((newValue >> 10) & 0x7FF) * 32;
-        if (tmemAddr + count <= sizeof(s_tmem) && PhysRangeOk(ramAddr, count))   // (outside RAM: nothing)
-            memcpy(s_tmem + tmemAddr, PhysPtr(ramAddr), count);
+        // TLUT load (Dolphin's BPMEM_LOADTLUT1): from RAM (BP 0x64) to TMEM at bits 0-9 x 512,
+        // bits 10-20 x 32 bytes
+        const uint32_t guestMemoryAddress = GxRamAddr(BP(0x64));
+        const uint32_t textureMemoryOffset = (newValue & 0x3FF) * 512;
+        const uint32_t bytes = ((newValue >> 10) & 0x7FF) * 32;
+        if (textureMemoryOffset + bytes <= sizeof(s_tmem) && PhysRangeOk(guestMemoryAddress, bytes)) memcpy(s_tmem + textureMemoryOffset, PhysPtr(guestMemoryAddress), bytes);
         tmem::InvalidateAll();   // (as Dolphin's BPMEM_LOADTLUT1)
         return;
     }
-    if (reg >= 0xE0 && reg <= 0xE7)
+    // TEV colour registers 0xE0-0xE7 (Dolphin's BPMEM_TEV_COLOR_RA / _BG) with bit 23 set: the
+    // value lands in a konst colour instead, so the register's stored word is restored first.
+    // This is the handler's last case, so every other write (bit 23 clear included) simply
+    // falls out of the function here.
+    const bool tevColourRegister = reg >= 0xE0 && reg <= 0xE7;
+    const bool konstWrite = tevColourRegister && ((newValue >> 23) & 1) != 0;
+    if (konstWrite)
     {
-        // TEV color/konst registers: type bit 23 selects konst
-        uint32_t idx = (reg - 0xE0) >> 1;
-        bool isKonst = (newValue >> 23) & 1;
-        if (isKonst)
-        {
-            if ((reg & 1) == 0)
-            {
-                g_tevKonst[idx][0] = newValue & 0xFF;
-                g_tevKonst[idx][3] = (newValue >> 12) & 0xFF;
-            }
-            else
-            {
-                g_tevKonst[idx][2] = newValue & 0xFF;
-                g_tevKonst[idx][1] = (newValue >> 12) & 0xFF;
-            }
-            // konst writes do not change the color register itself
-            g_gx.bp[reg] = oldValue;
-        }
-        return;
+        g_gx.bp[reg] = oldValue;
+        // even register: red (low) and alpha (high); odd register: blue (low) and green (high)
+        const bool isBlueGreen = (reg & 1) != 0;
+        const int lowSlot = isBlueGreen ? 2 : 0, highSlot = isBlueGreen ? 1 : 3;
+        int32_t* konstRow = g_tevKonst[(reg - 0xE0) / 2];
+        konstRow[highSlot] = (int32_t)((newValue >> 12) & 0xFF);
+        konstRow[lowSlot] = (int32_t)(newValue & 0xFF);
     }
 }
 
-// ------------------------------------------------------------------ EFB copy / clear / present
-struct UtilCB { float rect[4]; float uv[4]; float color[4]; float params[4]; int32_t iparams[4]; uint32_t filt[4]; float copyp[4]; };
+// ------------------------------------------------------------------ utility quad constants
+// The utility shaders' constant buffer (kQuadHLSL's QuadConstants, the same layout)
+struct UtilCB
+{
+    float rect[4];       // the quad in clip space: left, top, right, bottom
+    float uv[4];         // its texture coordinates
+    float color[4];      // a clear's colour
+    float params[4];     // x clear depth, y EFB scale, zw one native pixel in uv
+    int32_t iparams[4];  // copy format, YUV, depth source, half size
+    uint32_t filt[4];    // copy filter weights (above, this row, below) and "the EFB has alpha"
+    float copyp[4];      // the rows the filter may read, one row, 1/gamma
+};
+static_assert(sizeof(UtilCB) == 112);
 
 // The utility quad (clears, EFB copies) with these constants, color writes and depth
 // writes; srcs: the textures it samples (t0, t1) with a linear sampler
@@ -3647,7 +4153,7 @@ static void DrawQuad(GfxShader* ps, const UtilCB& cb, uint8_t writeMask, bool de
                      GfxTexture* src1 = nullptr)
 {
     GfxDraw d;
-    d.vs = s_quadVS;
+    d.vs = s_fullScreenVertexShader;
     d.ps = ps;
     d.topology = GfxTopology::QuadStrip;
     d.blend.writeMask = writeMask;
@@ -3683,16 +4189,19 @@ static GfxTexture* EFBColorForReading()
 }
 static GfxTexture* EFBDepthForReading()
 {
-    if (s_efbSamples == 1) return s_efbDepth;
+    if (s_efbSamples == 1) return s_frameBufferDepthTarget;
     if (s_efbDepthStale)
     {
-        bool wasEFB = s_targetIsEFB;
+        const bool wasEFB = s_targetIsEFB;   // (put back below)
         UtilCB cb{};
-        cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+        cb.rect[0] = -1.0f;
+        cb.rect[1] = 1.0f;
+        cb.rect[2] = 1.0f;
+        cb.rect[3] = -1.0f;
         SetTarget(s_efbDepthResolved, nullptr);
         Gfx_SetViewport(0, 0, (float)s_efbDepthResolved->w, (float)s_efbDepthResolved->h);
         Gfx_SetScissor(0, 0, (int)s_efbDepthResolved->w, (int)s_efbDepthResolved->h);
-        DrawQuad(s_resolveDepthPS, cb, GfxWrite_All, false, s_efbDepth, nullptr);
+        DrawQuad(s_resolveDepthPS, cb, GfxWrite_All, false, s_frameBufferDepthTarget, nullptr);
         s_efbDepthStale = false;
         if (wasEFB) SetEFBTarget();   // (the caller's target back; its viewport and scissor are set per draw)
     }
@@ -3701,7 +4210,7 @@ static GfxTexture* EFBDepthForReading()
 // The same textures as they are (resolved already by the caller when it reads them): what the
 // copy shader binds as t0 / t1, single-sampled whichever of them it reads
 static GfxTexture* EFBColorTex() { return s_efbSamples > 1 ? s_efbColorResolved : s_efbColor; }
-static GfxTexture* EFBDepthTex() { return s_efbSamples > 1 ? s_efbDepthResolved : s_efbDepth; }
+static GfxTexture* EFBDepthTex() { return s_efbSamples > 1 ? s_efbDepthResolved : s_frameBufferDepthTarget; }
 
 // A change of the EFB's pixel format leaves its bits as they are, so they read as the new
 // format: games that depend on it (Dolphin's EFBEmulateFormatChanges setting: what we follow,
@@ -3718,61 +4227,72 @@ static void ReinterpretEFB(uint32_t pf)
     int type;
     if (rgb8(old) && pf == 1) type = 0;
     else if (old == 1 && rgb8((int)pf)) type = 1;
-    else return;
+    else return;   // (no bits move: nothing to do)
     UtilCB cb{};
-    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
+    cb.rect[0] = -1.0f;
+    cb.rect[1] = 1.0f;
+    cb.rect[2] = 1.0f;
+    cb.rect[3] = -1.0f;
     cb.iparams[0] = type;
     // (stereoscopic 3D: each eye's EFB)
     ForEachEye([&](int) {
         SetTarget(nullptr, nullptr);
-        Gfx_CopyTexture(s_efbColorCopy, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
+        Gfx_CopyTexture(s_frameBufferColorSnapshot, 0, 0, s_efbColor, 0, 0, s_efbColor->w, s_efbColor->h);
         SetEFBTarget();
         Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
         Gfx_SetScissor(0, 0, EFB_W * s_scale, EFB_H * s_scale);
         // (anti-aliasing: once per sample, from the multisampled snapshot)
-        if (s_efbSamples > 1) DrawQuad(s_reinterpMSPS, cb, GfxWrite_All, false, s_efbColorCopy, nullptr);
-        else DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_efbColorCopy, s_efbDepthCopy);
+        if (s_efbSamples > 1) DrawQuad(s_reinterpMSPS, cb, GfxWrite_All, false, s_frameBufferColorSnapshot, nullptr);
+        else DrawQuad(s_reinterpPS, cb, GfxWrite_All, false, s_frameBufferColorSnapshot, s_frameBufferDepthSnapshot);
     });
     SetEFBTarget();
 }
 
+// An EFB copy's clear of the rectangle x0..x1, y0..y1 (native pixels): the colour, alpha and
+// depth the blend and z modes let it write, with the clear registers' values
 static void ClearEFB(int x0, int y0, int x1, int y1)
 {
-    bool colorUpd = (BP(0x41) >> 3) & 1;
-    bool alphaUpd = ((BP(0x41) >> 4) & 1) && PixelFormat() == 1;
-    bool zUpd = (BP(0x40) >> 4) & 1;
-    uint32_t ar = BP(0x4F), gb = BP(0x50);
-    // ARGB; the EFB keeps only what its format holds, so the clear value loses the rest, as
-    // Dolphin's ClearScreen: RGBA6 keeps 6 bits a channel, RGB565 5/6/5 bits and a 16-bit depth
-    uint32_t col = ((ar & 0xFFFF) << 16) | (gb & 0xFFFF), z = BP(0x51) & 0xFFFFFF;
-    if (PixelFormat() == 1)
+    const uint32_t pixelFormat = PixelFormat();
+    // what the clear may write: colour and alpha by the blend mode (alpha only where the format
+    // keeps it), depth by the z mode
+    const bool colourWrite = (BP(0x41) >> 3) & 1;
+    const bool alphaWrite = ((BP(0x41) >> 4) & 1) && pixelFormat == 1;
+    const bool writesDepth = (BP(0x40) >> 4) & 1;
+    // the clear values (ARGB from two 16-bit halves: BP 0x4F alpha and red, 0x50 green and blue;
+    // 24-bit depth), cut to the EFB format's precision, as Dolphin's ClearScreen does, since the
+    // EFB can only hold what its format keeps: RGBA6 6 bits per channel, RGB565 5/6/5 bits with
+    // a 16-bit depth
+    uint32_t clearColour = ((BP(0x4F) & 0xFFFFu) << 16) | (BP(0x50) & 0xFFFFu);
+    uint32_t clearDepth = BP(0x51) & 0xFFFFFFu;
+    if (pixelFormat == 1)   // RGBA6
     {
-        col &= 0xFCFCFCFC;
-        col |= (col >> 6) & 0x03030303;
+        clearColour &= 0xFCFCFCFCu;
+        clearColour |= (clearColour >> 6) & 0x03030303u;
     }
-    else if (PixelFormat() == 2)
+    else if (pixelFormat == 2)   // RGB565
     {
-        col &= 0xF8FCF8;
-        col |= (col >> 5) & 0x070007;
-        col |= (col >> 6) & 0x000300;
-        z = (z & 0xFFFF00) | (z >> 16);
+        clearColour &= 0x00F8FCF8u;
+        clearColour |= (clearColour >> 5) & 0x00070007u;
+        clearColour |= (clearColour >> 6) & 0x00000300u;
+        clearDepth = (clearDepth & 0xFFFF00u) | (clearDepth >> 16);
     }
     UtilCB cb{};
-    cb.color[0] = ((col >> 16) & 0xFF) / 255.0f;
-    cb.color[1] = ((col >> 8) & 0xFF) / 255.0f;
-    cb.color[2] = (col & 0xFF) / 255.0f;
-    cb.color[3] = (col >> 24) / 255.0f;
-    if (PixelFormat() != 1) cb.color[3] = 1.0f;   // (no alpha: it reads as opaque)
-    cb.params[0] = (float)z / 16777216.0f;
-    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-    uint8_t mask = (colorUpd ? GfxWrite_RGB : 0) | (alphaUpd ? GfxWrite_A : 0);
-    if (PixelFormat() != 1 && colorUpd) mask |= GfxWrite_A;   // keep alpha at 1 in formats without alpha
+    for (int channel = 0; channel < 3; channel++)
+        cb.color[channel] = (float)((clearColour >> (16 - 8 * channel)) & 0xFF) / 255.0f;
+    cb.color[3] = pixelFormat == 1 ? (float)(clearColour >> 24) / 255.0f : 1.0f;   // (opaque without alpha)
+    cb.params[0] = (float)clearDepth / 16777216.0f;
+    const float fullScreen[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+    memcpy(cb.rect, fullScreen, sizeof(cb.rect));
+    // formats without alpha get alpha written along with the colour, so it stays at 1
+    uint8_t mask = 0;
+    if (colourWrite) mask |= GfxWrite_RGB;
+    if (alphaWrite || (colourWrite && pixelFormat != 1)) mask |= GfxWrite_A;
     // (stereoscopic 3D: each eye's EFB)
     ForEachEye([&](int) {
         SetEFBTarget();
         Gfx_SetViewport(0, 0, (float)EFB_W * s_scale, (float)EFB_H * s_scale);
         Gfx_SetScissor(x0 * s_scale, y0 * s_scale, x1 * s_scale, y1 * s_scale);
-        DrawQuad(s_clearPS, cb, mask, zUpd);
+        DrawQuad(s_fillClearPixelShader, cb, mask, writesDepth);
     });
     SetEFBTarget();
 }
@@ -3799,12 +4319,12 @@ static void CountShown()
     }
 }
 
-static GfxTexture* s_xfbTex = nullptr;
+static GfxTexture* s_displayedPictureTexture = nullptr;
 static GfxTexture* s_xfbTexR = nullptr;   // stereoscopic 3D: the right eye's
 static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right);
 static GfxTexture* GbaOverlay(GfxTexture* shown);
-int g_screenshotEvery = 0;   // frames between automatic screenshots (0 = off)
-uint32_t g_screenshotStart = 0;
+int g_screenshotEvery = 0;       // --shots: frames between automatic screenshots (0: none)
+uint32_t g_screenshotStart = 0;  // --shots-start: the first frame that may be one
 
 // The screenshot hotkey (input/hotkeys.h): the frame just presented, at the internal
 // resolution, as a PNG in the game's screenshots folder (as Dolphin's Take Screenshot)
@@ -3843,33 +4363,34 @@ static void ScreenshotIfAsked(GfxTexture* tex)
     }
 }
 
+// A texture as a 24-bit BMP at half its size (pixel (x, y) is the texture's (2x, 2y), no
+// filtering: tools/regress.py's baselines depend on it). Rows bottom-up, B G R, each padded to
+// 4 bytes. Nothing when the texture can't be read or the file can't be made.
 static void SaveTextureBMP(GfxTexture* tex, const char* path)
 {
+    if (!tex) return;
     std::vector<uint8_t> data;
     uint32_t pitch = 0;
-    if (!tex || !Gfx_ReadTexture(tex, data, pitch)) return;
-    // downscale 2x for smaller files
-    uint32_t w = tex->w / 2, h = tex->h / 2;
+    if (!Gfx_ReadTexture(tex, data, pitch)) return;
     FILE* f = fopen(path, "wb");
     if (!f) return;
-    uint32_t rowBytes = w * 3, pad = (4 - rowBytes % 4) % 4, img = (rowBytes + pad) * h;
-    uint8_t hdr[54] = { 'B', 'M' };
-    auto put32 = [&](int o, uint32_t v) { memcpy(hdr + o, &v, 4); };
-    put32(2, 54 + img); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
-    hdr[26] = 1; hdr[28] = 24; put32(34, img);
-    fwrite(hdr, 1, 54, f);
-    std::vector<uint8_t> row(rowBytes + pad);
-    for (int y = (int)h - 1; y >= 0; y--)
+    const uint32_t w = tex->w / 2, h = tex->h / 2;
+    const uint32_t row = (w * 3 + 3) & ~3u;   // (rows padded to whole 4-byte words)
+    std::vector<uint8_t> file(54 + (size_t)row * h, 0);
+    PutBmpHeaders(file.data(), w, h, 24, row * h);
+    for (uint32_t y = 0; y < h; y++)
     {
-        const uint8_t* src = data.data() + (size_t)(y * 2) * pitch;
-        for (uint32_t x = 0; x < w; x++)
+        uint8_t* dst = file.data() + 54 + (size_t)(h - 1 - y) * row;   // (the bottom row first)
+        const uint8_t* src = data.data() + (size_t)(2 * y) * pitch;
+        // each output pixel from every second texel of the row; the RGBA bytes stored reversed as B G R
+        for (uint32_t column = 0; column < w; column++)
         {
-            row[x * 3 + 0] = src[x * 8 + 2];
-            row[x * 3 + 1] = src[x * 8 + 1];
-            row[x * 3 + 2] = src[x * 8 + 0];
+            const uint8_t* texel = src + (size_t)column * 2 * 4;
+            uint8_t* pixel = dst + (size_t)column * 3;
+            for (int channel = 0; channel < 3; channel++) pixel[channel] = texel[2 - channel];
         }
-        fwrite(row.data(), 1, row.size(), f);
     }
+    fwrite(file.data(), 1, file.size(), f);
     fclose(f);
 }
 
@@ -3884,31 +4405,33 @@ static GfxTexture* s_ramXfbTex = nullptr;
 static GfxTexture* s_shownTex = nullptr;
 std::unique_lock<std::mutex> GX_SyncGPU();
 
-// A frame to the screen: the post-processing shader and colour correction (postprocess.h) on
-// what is shown and in every kind of screenshot, as Dolphin's; in stereo the two eyes'
-// pictures put together first (StereoPresent). Then what happens once per frame shown: the
-// counts, Free Look, the screenshots (automatic, TAS, the hotkey), the hub link and the live
-// settings. The display copy (shown at once) and the VI (Render_PresentVIXFB) come here.
+// A frame to the screen (a display copy shown at once, or the frame the VI shows)
 static void ShowFrame(GfxTexture* left, GfxTexture* right)
 {
+    // post-processing and stereo first, then the GBA screens over it
     s_shownTex = GbaOverlay(StereoPresent(left, right));
-    Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);   // (at the internal resolution)
+    Gfx_Present(s_shownTex, 0, 0, 1, 1, s_scale);
     g_framesPresented++;
     CountShown();
-    FreeLook_Update();   // (the Free Look camera's controls: once per frame shown)
-    if (g_screenshotEvery && g_framesPresented >= g_screenshotStart && (g_framesPresented % g_screenshotEvery) == 0)
+    FreeLook_Update();
+    // --shots: every n-th frame as shot_NNNN.bmp (the FIFO suites' pictures)
+    if (g_screenshotEvery > 0 && g_framesPresented >= g_screenshotStart && g_framesPresented % (uint32_t)g_screenshotEvery == 0)
     {
-        char path[64];
-        snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / g_screenshotEvery);
+        char path[32];
+        snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / (uint32_t)g_screenshotEvery);
         SaveTextureBMP(s_shownTex, path);
     }
-    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
+    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });   // (the TAS shot lines)
     ScreenshotIfAsked(s_shownTex);
     HubLink_OnFrame();
     ApplyLiveSettings();
-    if ((g_framesPresented % 300) == 0)
-        LOG_INFO("GX: {} frames, {} shaders (vs {} / ps {}), {} textures", g_framesPresented, s_vsCache.size() + s_psCache.size(),
-                 s_vsCache.size(), s_psCache.size(), s_texCache.size());
+    // a statistics line in the log every 300 frames shown
+    if (g_framesPresented % 300 == 0)
+    {
+        const size_t vertexShaders = s_vsCache.size(), pixelShaders = s_psCache.size();
+        LOG_INFO("renderer: frame {} | shader cache {} (vertex {}, pixel {}) | texture cache {}", g_framesPresented,
+                 vertexShaders + pixelShaders, vertexShaders, pixelShaders, s_texCache.size());
+    }
 }
 
 // ---- Frames shown as the VI scans them out (Dolphin's default: "Immediate XFB" off)
@@ -4063,20 +4586,24 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     static std::vector<uint32_t> rgba;
     rgba.resize((size_t)w * h);
     const uint8_t* p = PhysPtr(addr);
-    auto clamp8 = [](int v) { return (uint32_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
-    for (uint32_t y = 0; y < h; y++)
-        for (uint32_t x = 0; x < w; x += 2)
+    // YUYV to RGBA with BT.601's integer studio-range formulas: each 4-byte group gives two
+    // pixels sharing its colour differences
+    auto limitToByte = [](int value) { return (uint32_t)std::clamp(value, 0, 255); };
+    auto pixelFrom = [&limitToByte](int luma, int blueDifference, int redDifference) {
+        const int scaledLuma = 298 * (luma - 16);
+        const uint32_t red = limitToByte((scaledLuma + 409 * redDifference + 128) >> 8);
+        const uint32_t green = limitToByte((scaledLuma - 100 * blueDifference - 208 * redDifference + 128) >> 8);
+        const uint32_t blue = limitToByte((scaledLuma + 516 * blueDifference + 128) >> 8);
+        return 0xFF000000u | (blue << 16) | (green << 8) | red;
+    };
+    for (uint32_t row = 0; row < h; row++)
+        for (uint32_t column = 0; column < w; column += 2)
         {
-            const uint8_t* q = p + ((size_t)y * w + x) * 2;
-            int u = q[1] - 128, v = q[3] - 128;
-            for (int k = 0; k < 2; k++)
-            {
-                int c = 298 * ((k ? q[2] : q[0]) - 16);
-                uint32_t r = clamp8((c + 409 * v + 128) >> 8);
-                uint32_t g = clamp8((c - 100 * u - 208 * v + 128) >> 8);
-                uint32_t b = clamp8((c + 516 * u + 128) >> 8);
-                rgba[(size_t)y * w + x + k] = r | (g << 8) | (b << 16) | 0xFF000000u;
-            }
+            const uint8_t* yuyvPair = p + ((size_t)row * w + column) * 2;
+            const int blueDifference = (int)yuyvPair[1] - 128, redDifference = (int)yuyvPair[3] - 128;
+            uint32_t* output = rgba.data() + (size_t)row * w + column;
+            output[0] = pixelFrom(yuyvPair[0], blueDifference, redDifference);
+            output[1] = pixelFrom(yuyvPair[2], blueDifference, redDifference);
         }
     if (!s_ramXfbTex || s_ramXfbTex->w != w || s_ramXfbTex->h != h)
     {
@@ -4187,8 +4714,8 @@ static void WriteRamCopy(PendingRamCopy& pc)
         // The XFB: two pixels in four bytes, Y0 U Y1 V (U and V from the pair's average), rows
         // `stride` bytes apart, as Dolphin's XFB encoder (TextureConversionShader
         // WriteXFBEncoder: its constants from hardware tests, on colours 0..1, /256)
-        const uint32_t rowBytes = pc.tw * 2;
-        const uint64_t bytes = (uint64_t)(pc.th - 1) * pc.stride + rowBytes;
+        const uint32_t bytesPerPictureRow = pc.tw * 2;
+        const uint64_t bytes = (uint64_t)(pc.th - 1) * pc.stride + bytesPerPictureRow;
         if (pc.th && PhysRangeOk(pc.destAddr, (uint32_t)std::min<uint64_t>(bytes, 0xFFFFFFFFu)))
         {
             uint8_t* ram = PhysPtr(pc.destAddr);
@@ -4215,8 +4742,8 @@ static void WriteRamCopy(PendingRamCopy& pc)
         // (an EFB without alpha reads as opaque: the copy shader sees to it, SetCopyParams)
         // where it goes: rows of blocks `stride` bytes apart (BP 0x4D, in 32-byte units)
         uint32_t bh = GXTex_BlockH(texFmt);
-        uint32_t rows = (pc.th + bh - 1) / bh, rowBytes = GXTex_Size(texFmt, pc.tw, bh);
-        uint64_t bytes = (uint64_t)(rows - 1) * pc.stride + rowBytes;
+        uint32_t rows = (pc.th + bh - 1) / bh, bytesPerPictureRow = GXTex_Size(texFmt, pc.tw, bh);
+        uint64_t bytes = (uint64_t)(rows - 1) * pc.stride + bytesPerPictureRow;
         if (PhysRangeOk(pc.destAddr, (uint32_t)std::min<uint64_t>(bytes, 0xFFFFFFFFu)))
         {
             GXTex_EncodeCopy(PhysPtr(pc.destAddr), (uint32_t)bytes, pc.stride, data, pitch, pc.tw, pc.th, pc.fmt);
@@ -4271,7 +4798,7 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint
     SetTarget(t.tex, nullptr);
     Gfx_SetViewport(0, 0, (float)tw, (float)th);
     Gfx_SetScissor(0, 0, (int)tw, (int)th);
-    DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());   // (the EFB itself, as DoEFBCopy's)
+    DrawQuad(s_textureCopyPixelShader, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());   // (the EFB itself, as DoEFBCopy's)
     Gfx_StartReadback(t.rb, t.tex);
     s_pendingRamCopies.push_back({ t, destAddr, tw, th, fmt, (BP(0x4D) & 0x3FF) * 32 });
     if (g_videoConfig.efbCopiesNoDefer) FlushRamCopies();
@@ -4286,18 +4813,25 @@ static void EFBCopyToRam(uint32_t destAddr, const UtilCB& cb, uint32_t fmt, uint
 // into RAM gets the filter itself (Dolphin's RAM coefficients), as the CPU may read it.
 static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
 {
-    uint32_t f0 = BP(0x53), f1 = BP(0x54);
-    uint32_t w[7] = { f0 & 63, (f0 >> 6) & 63, (f0 >> 12) & 63, (f0 >> 18) & 63, f1 & 63, (f1 >> 6) & 63, (f1 >> 12) & 63 };
-    uint32_t above = w[0] + w[1], mid = w[2] + w[3] + w[4], below = w[5] + w[6];
+    // seven 6-bit weights, four packed in BP 0x53 and three in BP 0x54, summed per source row
+    uint32_t weights[7];
+    for (uint32_t weightIndex = 0; weightIndex < 7; weightIndex++)
+    {
+        const uint32_t filterWord = BP(weightIndex < 4 ? 0x53 : 0x54);
+        weights[weightIndex] = (filterWord >> (6 * (weightIndex % 4))) & 0x3F;
+    }
+    uint32_t above = weights[0] + weights[1];
+    uint32_t middle = weights[2] + weights[3] + weights[4];
+    uint32_t below = weights[5] + weights[6];
     if (!forRam)
     {
-        mid += above + below;
+        // kept on the GPU: no blur, the whole sum on the copy's own row
+        middle += above + below;
         above = below = 0;
     }
-    cb.filt[0] = above;
-    cb.filt[1] = mid;
-    cb.filt[2] = below;
-    cb.filt[3] = PixelFormat() == 1 ? 1 : 0;   // the EFB has alpha (RGBA6); else it reads as 255
+    const uint32_t rowSums[3] = { above, middle, below };
+    memcpy(cb.filt, rowSums, sizeof(rowSums));
+    cb.filt[3] = PixelFormat() == 1 ? 1u : 0u;
     // the rows the filter may read: the copy's own top and bottom when it clamps there (copy
     // control bits 0, 1), else the EFB's (the hardware reads the bus past them)
     float rows = (float)(EFB_H * s_scale);
@@ -4310,25 +4844,32 @@ static void SetCopyParams(UtilCB& cb, uint32_t ctl, int sy, int sh, bool forRam)
     cb.copyp[3] = 1.0f / kGamma[(ctl >> 7) & 3];
 }
 
+// ------------------------------------------------------------------ EFB copies
+// BP 0x52 (Dolphin's BPStructs BPMEM_TRIGGER_EFB_COPY, TextureCacheBase::CopyRenderTargetToTexture):
+// a display copy (to the XFB, shown) or a copy to a texture, and the clear that may go with it
 static void DoEFBCopy()
 {
-    // test aid RECOMP_TEST_EFB_POKE=1: a 64x64 magenta square poked at (32,32) before every
-    // display copy, as a game's CPU would (no game in the test hub pokes the EFB); it must show
-    static const bool testPoke = getenv("RECOMP_TEST_EFB_POKE") != nullptr;
-    if (testPoke && ((BP(0x52) >> 14) & 1))
-        for (uint32_t y = 32; y < 96; y++)
-            for (uint32_t x = 32; x < 96; x++) EfbPokeLocked(0xC8000000u | (y << 12) | (x << 2), 0xFFFF00FFu);   // (this is the GX thread: not the game thread's staging)
+    // test aid (RECOMP_TEST_EFB_POKE set to anything): before a display copy, a 64 x 64 magenta
+    // block is poked into the EFB at native (32, 32), the way a game's CPU would poke it. It
+    // exists because no game in the test hub pokes the EFB, so this is the only way to see that
+    // pokes reach the screen: the square must show. The poke is the locked one because this
+    // runs on the GX thread, not through the game thread's staging.
+    static const bool pokeSquareTest = std::getenv("RECOMP_TEST_EFB_POKE") != nullptr;
+    if (pokeSquareTest && ((BP(0x52) >> 14) & 1))
+        for (uint32_t row = 32; row < 96; row++)
+            for (uint32_t column = 32; column < 96; column++)
+                EfbPokeLocked(0xC8000000u | (row << 12) | (column << 2), 0xFFFF00FFu);
     ApplyEfbPokes();   // (a copy reads what the CPU poked: Avatar's videos)
     GxTimer copyTimer(GxStep::EfbCopy);
     gxstats::Count(GxCount::EfbCopies);
-    uint32_t ctl = BP(0x52);
-    uint32_t src = BP(0x49), size = BP(0x4A);
-    int sx = src & 0x3FF, sy = (src >> 10) & 0x3FF;
-    int sw = (size & 0x3FF) + 1, sh = ((size >> 10) & 0x3FF) + 1;
-    bool toXFB = (ctl >> 14) & 1;
-    bool clear = (ctl >> 11) & 1;
-    bool half = (ctl >> 9) & 1;
-    uint32_t destAddr = GxRamAddr(BP(0x4B));
+    const uint32_t ctl = BP(0x52);                       // copy control
+    const uint32_t srcReg = BP(0x49), sizeReg = BP(0x4A);
+    int sx = (int)(srcReg & 0x3FF), sy = (int)((srcReg >> 10) & 0x3FF);
+    int sw = (int)(sizeReg & 0x3FF) + 1, sh = (int)((sizeReg >> 10) & 0x3FF) + 1;
+    const bool toXFB = (ctl >> 14) & 1;                  // display copy
+    const bool clear = (ctl >> 11) & 1;
+    const bool half = (ctl >> 9) & 1;                    // half size (2x2 box)
+    const uint32_t destAddr = GxRamAddr(BP(0x4B));
     // A display copy ends the bounding box's measuring, as Dolphin's (BPStructs,
     // BPMEM_TRIGGER_EFB_COPY: an XFB copy disables it, and so does one it drops for starting
     // outside the EFB, "to match the side effects of the non-failure path")
@@ -4360,13 +4901,18 @@ static void DoEFBCopy()
         else EFBColorForReading();
     }
 
-    float u0 = (float)sx / EFB_W, v0 = (float)sy / EFB_H, u1 = (float)(sx + sw) / EFB_W, v1 = (float)(sy + sh) / EFB_H;
-
+    // under --capture, one line describing this copy and the registers it depends on
     if (Capturing())
-        CaptureLog(std::format("efbcopy ctl={:06x} src=({},{} {}x{}) dest={:08x} xfb={} clear={} pf={} blend={:06x} zmode={:06x} "
-                               "clearcol={:04x}{:04x} clearz={:06x}",
-                               ctl, sx, sy, sw, sh, destAddr, toXFB, clear, PixelFormat(), BP(0x41), BP(0x40), BP(0x4F) & 0xFFFF,
-                               BP(0x50) & 0xFFFF, BP(0x51) & 0xFFFFFF));
+        CaptureLog(std::format("copy from the frame buffer: source {}x{} at {},{}; target {:08x}; display {}; clear {};"
+                               " pixel format {}; control {:06x}; blend {:06x}; depth mode {:06x}; clear colour {:04x}{:04x};"
+                               " clear depth {:06x}",
+                               sw, sh, sx, sy, destAddr, toXFB, clear, PixelFormat(), ctl, BP(0x41), BP(0x40),
+                               BP(0x4F) & 0xFFFFu, BP(0x50) & 0xFFFFu, BP(0x51) & 0xFFFFFFu));
+    // the copy shader samples the source rectangle given as fractions of the EFB: an integer
+    // edge position (start, or start plus size) over the EFB's width or height
+    auto efbFraction = [](auto edgePosition, auto efbExtent) { return (float)edgePosition / efbExtent; };
+    const float u1 = efbFraction(sx + sw, EFB_W), u0 = efbFraction(sx, EFB_W);
+    const float v1 = efbFraction(sy + sh, EFB_H), v0 = efbFraction(sy, EFB_H);
     if (copies && toXFB)
     {
         // The display copy: through the copy shader (its filter, gamma, alpha made opaque),
@@ -4383,10 +4929,10 @@ static void DoEFBCopy()
         if (xfbLogLeft > 0 && xfbLogLeft--)
             LOG_INFO("GX: display copy src=({},{} {}x{}) -> {:08x}, {} lines, stride {} bytes, y scale {:03x}, ctl {:06x}",
                      sx, sy, sw, sh, destAddr, lines, (BP(0x4D) & 0x3FF) * 32, ys, ctl);
-        // shown at once (s_xfbTex), or kept by its address until the VI shows that XFB
+        // shown at once (s_displayedPictureTexture), or kept by its address until the VI shows that XFB
         // (Render_PresentsAtVI: XfbCopySlot)
         const bool atVI = Render_PresentsAtVI();
-        GfxTexture*& xfb = atVI ? XfbCopySlot(destAddr, (BP(0x4D) & 0x3FF) * 32, sw, lines) : s_xfbTex;
+        GfxTexture*& xfb = atVI ? XfbCopySlot(destAddr, (BP(0x4D) & 0x3FF) * 32, sw, lines) : s_displayedPictureTexture;
         if (!xfb || xfb->w != w || xfb->h != h)
         {
             Gfx_Release(xfb);
@@ -4400,7 +4946,7 @@ static void DoEFBCopy()
         SetTarget(xfb, nullptr);
         Gfx_SetViewport(0, 0, (float)w, (float)h);
         Gfx_SetScissor(0, 0, (int)w, (int)h);
-        DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+        DrawQuad(s_textureCopyPixelShader, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
         // into RAM too, as YUYV, at the game's own size and with the copy filter (a game that
         // reads its XFB: Dolphin's "Store XFB Copies to Texture Only" off, DF_XFB_TO_RAM;
         // written with the other copies into RAM, at the end of this frame: FlushRamCopies)
@@ -4425,10 +4971,10 @@ static void DoEFBCopy()
             SetTarget(s_xfbTexR, nullptr);
             Gfx_SetViewport(0, 0, (float)w, (float)h);
             Gfx_SetScissor(0, 0, (int)w, (int)h);
-            DrawQuad(s_copyPS, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+            DrawQuad(s_textureCopyPixelShader, xcb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
             SelectEye(0);
         }
-        EFBPeek_FrameEnd();
+        RefreshPeeks();   // (the frame's end: peeks get it before the clear)
         FlushRamCopies();   // (the end of a frame: as Dolphin's OnFrameEnd)
         // shown at once; for a game Dolphin's settings cap (CapImmediateXFB: Lost Kingdoms II,
         // Xenoblade Chronicles) only the first copy of a VI field, as its Presenter::ImmediateSwap
@@ -4441,35 +4987,30 @@ static void DoEFBCopy()
             capped = field == shownField;
             shownField = field;
         }
-        if (!atVI && !capped) ShowFrame(s_xfbTex, s_otherEFB.color ? s_xfbTexR : nullptr);
+        if (!atVI && !capped) ShowFrame(s_displayedPictureTexture, s_otherEFB.color ? s_xfbTexR : nullptr);
+        // one more frame: spare pooled textures tidied, and every 300 frames the texture cache and
+        // the GPU-side copies lose whatever no draw touched in the last 600
         s_frame++;
         PoolCleanup();
-        // evict textures and EFB copies unused for ~600 frames so VRAM stays bounded
-        if ((s_frame % 300) == 0)
+        if (s_frame % 300 == 0)
         {
-            for (auto* cache : { &s_texCache })
-                for (auto it = cache->begin(); it != cache->end();)
-                {
-                    if (s_frame - it->second.lastFrame > 600) { ReleaseTex(it->second); it = cache->erase(it); }
-                    else ++it;
-                }
-            for (auto it = s_efbCopies.begin(); it != s_efbCopies.end();)
-            {
-                if (s_frame - it->second.lastFrame > 600) { ReleaseTex(it->second); it = s_efbCopies.erase(it); }
-                else ++it;
-            }
+            auto staleReleased = [](auto& cacheItem) {
+                if (s_frame - cacheItem.second.lastUsed <= 600) return false;
+                ReleaseTex(cacheItem.second);
+                return true;
+            };
+            std::erase_if(s_texCache, staleReleased);
+            std::erase_if(s_efbCopies, staleReleased);
         }
     }
     else if (copies)
     {
         // copy to texture: the format is control bits 3-6 with its lowest bit moved to the top
-        uint32_t tp = (ctl >> 3) & 0xF;
-        uint32_t fmt;
-        fmt = (tp >> 1) | ((tp & 1) << 3);
-        bool intensity = (ctl >> 15) & 1;
-        bool depthSrc = PixelFormat() == 3;
-        uint32_t tw = half ? std::max(1, sw / 2) : sw;
-        uint32_t th = half ? std::max(1, sh / 2) : sh;
+        const uint32_t fmt = ((ctl >> 4) & 7) | (((ctl >> 3) & 1) << 3);
+        const bool intensity = (ctl >> 15) & 1;
+        const bool depthSrc = PixelFormat() == 3;   // Z24: the depth is copied
+        const uint32_t tw = half ? (uint32_t)std::max(1, sw / 2) : (uint32_t)sw;
+        const uint32_t th = half ? (uint32_t)std::max(1, sh / 2) : (uint32_t)sh;
         // at the internal resolution, or the console's own (Graphics > Scaled EFB copies: off, each
         // copy texel is read from the middle of the EFB pixels it covers, as Dolphin's copy at 1x)
         const uint32_t copyScale = ScaledEfbCopies() ? (uint32_t)s_scale : 1u;
@@ -4488,28 +5029,36 @@ static void DoEFBCopy()
         }
         else if (rw > 0 && rh > 0)
         {
+            // the copy shader's constants: full-target quad, the source rectangle as uv, one EFB
+            // pixel's uv step, and the copy's format, intensity, depth and half-size switches. The
+            // intensity switch turns on the YUV conversion only for an intensity format with
+            // automatic conversion (copy control bit 16), as Dolphin decides it
+            // (is_intensity_format = intensity_fmt && auto_conv)
             UtilCB cb{};
-            cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-            cb.uv[0] = u0; cb.uv[1] = v0; cb.uv[2] = u1; cb.uv[3] = v1;
+            const float wholeTarget[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+            const float sourceRect[4] = { u0, v0, u1, v1 };
+            memcpy(cb.rect, wholeTarget, sizeof(cb.rect));
+            memcpy(cb.uv, sourceRect, sizeof(cb.uv));
             cb.params[2] = 1.0f / EFB_W;
             cb.params[3] = 1.0f / EFB_H;
-            cb.iparams[0] = fmt;
-            // the YUV conversion: intensity formats with automatic conversion (control bit 16), as
-            // Dolphin (is_intensity_format = intensity_fmt && auto_conv)
-            cb.iparams[1] = intensity && ((ctl >> 16) & 1) ? 1 : 0;
-            cb.iparams[2] = depthSrc ? 1 : 0;
-            cb.iparams[3] = half ? 1 : 0;
+            const int32_t copyKind[4] = { (int32_t)fmt, (intensity && ((ctl >> 16) & 1)) ? 1 : 0, depthSrc ? 1 : 0,
+                                          half ? 1 : 0 };
+            memcpy(cb.iparams, copyKind, sizeof(cb.iparams));
+            // into RAM as well when asked, with the filter a RAM copy gets (EFBCopyToRam queues
+            // the work)
             if (g_videoConfig.efbCopiesToRam)
             {
-                // into RAM as well (EFBCopyToRam: queued, with the RAM copy filter)
-                UtilCB rcb = cb;
-                SetCopyParams(rcb, ctl, sy, sh, true);
-                EFBCopyToRam(destAddr, rcb, fmt, tw, th);
+                UtilCB ramConstants = cb;
+                SetCopyParams(ramConstants, ctl, sy, sh, true);
+                EFBCopyToRam(destAddr, ramConstants, fmt, tw, th);
             }
             SetCopyParams(cb, ctl, sy, sh, false);
-
+            // the GPU-side copy for this address (made on first use, a render target taken from
+            // the pool); an existing render target of exactly this copy's size is reused,
+            // anything else is dropped and built anew
             TexEntry& e = s_efbCopies[destAddr];
-            if (!e.tex || e.w != rw || e.h != rh)
+            const bool targetFits = e.tex != nullptr && e.w == rw && e.h == rh;
+            if (!targetFits)
             {
                 ReleaseTex(e);
                 CreateTexture(e, rw, rh, 1, nullptr, true);
@@ -4517,7 +5066,7 @@ static void DoEFBCopy()
             SetTarget(e.tex, nullptr);
             Gfx_SetViewport(0, 0, (float)rw, (float)rh);
             Gfx_SetScissor(0, 0, (int)rw, (int)rh);
-            DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+            DrawQuad(s_textureCopyPixelShader, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
             // stereoscopic 3D: the right eye's copy from its EFB too (as Dolphin's layered copy);
             // a depth copy of a game Dolphin's settings give "mono depth" (StereoEFBMonoDepth:
             // Luigi's Mansion) is the left eye's for both, as its TextureConverterShaderGen
@@ -4538,7 +5087,7 @@ static void DoEFBCopy()
                 SetTarget(e.texR, nullptr);
                 Gfx_SetViewport(0, 0, (float)rw, (float)rh);
                 Gfx_SetScissor(0, 0, (int)rw, (int)rh);
-                DrawQuad(s_copyPS, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
+                DrawQuad(s_textureCopyPixelShader, cb, GfxWrite_All, false, EFBColorTex(), EFBDepthTex());
                 SelectEye(0);
             }
             else if (e.texR)
@@ -4573,9 +5122,17 @@ static void DoEFBCopy()
                             Gfx_Release(outR);
                         }
                 }
-            // remember the RAM content so later CPU-side uploads invalidate the copy
-            static const uint32_t bppTable[16] = { 4, 8, 8, 16, 16, 16, 32, 8, 8, 8, 8, 16, 16, 16, 16, 16 };
-            e.ramSize = std::max<uint32_t>(32, tw * th * bppTable[fmt & 15] / 8);
+            // Bits per texel of the 16 copy formats, kept as 2-bit codes in one word (format n at
+            // bits 2n..2n+1; code k stands for 4 << k bits). The word decodes to, format -> bits:
+            //   0 -> 4, 1 -> 8, 2 -> 8, 3 -> 16, 4 -> 16, 5 -> 16, 6 -> 32, 7 -> 8,
+            //   8 -> 8, 9 -> 8, 10 -> 8, 11 -> 16, 12 -> 16, 13 -> 16, 14 -> 16, 15 -> 16
+            struct CopyTexelBits
+            {
+                uint32_t operator[](uint32_t format) const { return 4u << ((0xAA957A94u >> (2 * format)) & 3u); }
+            };
+            static constexpr CopyTexelBits bppTable{};
+            // the RAM the copy stands for (at least one 32-byte line)
+            e.ramSize = std::max<uint32_t>(32u, tw * th * bppTable[fmt & 15] / 8u);
             // The RAM under the copy is filled with the clear byte (EFBToTextureClearByte: 0 unless
             // Dolphin's settings for the game give another), as Dolphin's UninitializeEFBMemory
             // does for every copy kept on the GPU. The hardware writes the copy there, so a game
@@ -4593,18 +5150,18 @@ static void DoEFBCopy()
             {
                 const uint32_t blockH = bppTable[fmt & 15] == 4 ? 8 : 4;
                 const uint32_t rows = std::max(1u, (th + blockH - 1) / blockH);
-                const uint32_t rowBytes = e.ramSize / rows, stride = (BP(0x4D) & 0x3FF) * 32;
+                const uint32_t bytesPerPictureRow = e.ramSize / rows, stride = (BP(0x4D) & 0x3FF) * 32;
                 for (uint32_t r = 0; r < rows; r++)
                 {
-                    const uint32_t at = destAddr + r * (stride ? stride : rowBytes);
-                    if (PhysRangeOk(at, rowBytes)) memset(PhysPtr(at), g_videoConfig.efbClearByte, rowBytes);
+                    const uint32_t at = destAddr + r * (stride ? stride : bytesPerPictureRow);
+                    if (PhysRangeOk(at, bytesPerPictureRow)) memset(PhysPtr(at), g_videoConfig.efbClearByte, bytesPerPictureRow);
                 }
             }
             e.ramHash = PhysRangeOk(destAddr, e.ramSize) ? Hash64(PhysPtr(destAddr), e.ramSize) : 0;
-            e.hashedFrame = s_frame;
-            e.efbCopy = true;
+            e.hashedFrame = s_frame;   // (checked: RAM holds what the copy left)
             e.copySeq = ++s_copySeq;   // a texture-size view of it (PaddedCopy) needs refreshing
-            e.lastFrame = s_frame;
+            e.isEfbCopy = true;
+            e.lastUsed = s_frame;
             if (Capturing())
             {
                 // (numbered in copy order: a game can copy to the same address twice in a frame)
@@ -4613,56 +5170,64 @@ static void DoEFBCopy()
                 snprintf(path, sizeof(path), "efb_%02u_%08x_f%u.bmp", copyNo++, destAddr, fmt);
                 SaveTextureBMP(e.tex, path);
             }
-            // also report actual texel dimensions (unscaled) through w/h used for texDim
-            e.w = rw;
+            e.w = rw;   // (the texture's real size)
             e.h = rh;
             e.copySX = (float)rw / (float)tw;
             e.copySY = (float)rh / (float)th;
         }
     }
-
-    if (clear)
-        ClearEFB(sx, sy, sx + sw, sy + sh);
+    // a copy that also clears wipes the rectangle it read; either way the EFB takes the draws again
+    if (clear) ClearEFB(sx, sy, sx + sw, sy + sh);
     SetEFBTarget();
 }
 
-// CPU EFB peeks (occlusion tests for flares and particles). Reading the EFB back on
-// demand blocks the game thread until the GPU has finished the frame (several ms during
-// effect-heavy scenes), which delayed interrupts and made the audio stutter. Instead,
-// the end of each frame starts an asynchronous copy into staging textures; a frame
-// later it is mapped without waiting and kept as a native-resolution snapshot. Peeks
-// read the latest snapshot (one frame old) and never touch the GPU.
-static std::mutex s_peekMutex;
-static std::vector<uint32_t> s_peekDepth, s_peekColor;
-static std::atomic<int> s_peekIdleFrames{ 1000 };   // frames since the last peek
-static GfxReadback* s_peekStage[2][2];              // [slot][0 color, 1 depth]
-static bool s_peekPending[2];
-static int s_peekSlot = 0;
+// ------------------------------------------------------------------ EFB peeks
+// The game's reads of EFB pixels are answered from a per-frame picture the GPU sends back:
+// two read-back slots used in turn, so the GX thread never waits on the newest one. The reads
+// are mostly occlusion tests, about 1,000 a frame in some games; when each one waited for the
+// GPU, interrupts and sound ran late, which is why they now read last frame's picture.
+static std::vector<uint32_t> s_readbackColors;    // one RGBA word per native pixel; empty until a picture arrived
+static std::vector<uint32_t> s_readbackDepths;    // one 24-bit depth per native pixel; likewise
+static std::mutex s_peekMutex;               // held while either picture is written or read
+static GfxReadback* s_peekStage[2][2] = {};  // per slot: the colour and the depth read back
+static bool s_peekPending[2] = {};           // a slot's read back started and not yet taken in
+static int s_readbackNextSlot = 0;                   // the slot the next frame end starts
+static std::atomic<int> s_peekIdle{ 1000 };  // frame ends since the game's last peek
 
-static bool PeekReadback(int slot)
+// A slot's read backs into the snapshots, if the GPU has done them (no waiting)
+static bool ReadPeekSlot(int slot)
 {
-    const uint8_t *cdata, *ddata;
-    uint32_t cpitch, dpitch;
-    if (!Gfx_MapReadback(s_peekStage[slot][0], cdata, cpitch)) return false;
-    if (!Gfx_MapReadback(s_peekStage[slot][1], ddata, dpitch))
+    const uint8_t* color = nullptr;
+    const uint8_t* depth = nullptr;
+    uint32_t colorPitch = 0, depthPitch = 0;
+    if (!Gfx_MapReadback(s_peekStage[slot][0], color, colorPitch)) return false;
+    if (!Gfx_MapReadback(s_peekStage[slot][1], depth, depthPitch))
     {
         Gfx_UnmapReadback(s_peekStage[slot][0]);
         return false;
     }
     {
-        std::lock_guard lk(s_peekMutex);
-        s_peekDepth.resize(EFB_W * EFB_H);
-        s_peekColor.resize(EFB_W * EFB_H);
-        for (uint32_t y = 0; y < EFB_H; y++)
+        std::lock_guard<std::mutex> lk(s_peekMutex);
+        s_readbackColors.resize((size_t)EFB_W * EFB_H);
+        s_readbackDepths.resize((size_t)EFB_W * EFB_H);
+        // each native pixel from the middle of the pixels it covers at the internal resolution
+        const uint32_t sc = (uint32_t)s_scale, mid = sc / 2;
+        for (uint32_t y = 0; y < (uint32_t)EFB_H; y++)
         {
-            size_t sy = (size_t)(y * s_scale + s_scale / 2);
-            const uint32_t* crow = (const uint32_t*)(cdata + sy * cpitch);
-            const float* drow = (const float*)(ddata + sy * dpitch);
-            for (uint32_t x = 0; x < EFB_W; x++)
+            const uint8_t* crow = color + (size_t)(y * sc + mid) * colorPitch;
+            const uint8_t* drow = depth + (size_t)(y * sc + mid) * depthPitch;
+            for (uint32_t x = 0; x < (uint32_t)EFB_W; x++)
             {
-                uint32_t sx = x * s_scale + s_scale / 2;
-                s_peekColor[y * EFB_W + x] = crow[sx];
-                s_peekDepth[y * EFB_W + x] = (uint32_t)std::clamp(drow[sx] * 16777216.0f, 0.0f, 16777215.0f);
+                const size_t at = (size_t)(x * sc + mid) * 4;
+                uint32_t c;
+                float d;
+                memcpy(&c, crow + at, 4);
+                memcpy(&d, drow + at, 4);
+                double z = (double)d * 16777216.0;
+                if (!(z >= 0.0)) z = 0.0;   // (NaN too)
+                if (z > 16777215.0) z = 16777215.0;
+                s_readbackColors[(size_t)y * EFB_W + x] = c;
+                s_readbackDepths[(size_t)y * EFB_W + x] = (uint32_t)z;
             }
         }
     }
@@ -4671,46 +5236,66 @@ static bool PeekReadback(int slot)
     return true;
 }
 
-// GX thread, at the end of a frame (before the XFB copy clears the EFB).
-static void EFBPeek_FrameEnd()
+static void CollectPeekSlot(int slot)
 {
-    ApplyEfbPokes();   // (the frame's pokes are in the EFB its peeks read)
-    EfbTimingLog();    // (RECOMP_EFB_TIMING: about once a second)
-    if (s_peekIdleFrames.fetch_add(1) > 120) return;   // the game is not peeking: no cost
-    if (!s_peekStage[0][0])
-        for (int i = 0; i < 2; i++)
-        {
-            s_peekStage[i][0] = Gfx_CreateReadback(GfxFormat::RGBA8, EFB_W * s_scale, EFB_H * s_scale);
-            // (with anti-aliasing from the resolved depth, an R32F texture: the same float per pixel)
-            s_peekStage[i][1] = Gfx_CreateReadback(s_efbSamples > 1 ? GfxFormat::R32F : GfxFormat::Depth32, EFB_W * s_scale, EFB_H * s_scale);
-        }
-    Flush();
-    int prev = s_peekSlot ^ 1;
-    if (s_peekPending[prev] && PeekReadback(prev)) s_peekPending[prev] = false;
-    if (!s_peekPending[s_peekSlot])
-    {
-        Gfx_StartReadback(s_peekStage[s_peekSlot][0], EFBColorForReading());
-        Gfx_StartReadback(s_peekStage[s_peekSlot][1], EFBDepthForReading());
-        s_peekPending[s_peekSlot] = true;
-    }
-    s_peekSlot ^= 1;
+    if (!s_peekPending[slot]) return;
+    if (!ReadPeekSlot(slot)) return;   // (still pending: tried again two frame ends later)
+    s_peekPending[slot] = false;
 }
 
-// Game thread (MMIO); no GPU access.
-uint32_t EFB_Read32(uint32_t ea)
+// this slot's colour and depth read backs begin unless still pending
+static void LaunchPeekSlot(int slot)
 {
+    if (s_peekPending[slot]) return;
+    s_peekPending[slot] = true;
+    GfxReadback* const* pair = s_peekStage[slot];
+    Gfx_StartReadback(pair[0], EFBColorForReading());
+    Gfx_StartReadback(pair[1], EFBDepthForReading());
+}
+
+// The end of a frame (before the display copy's clear): last frame's read back taken in if it
+// is done, this frame's started. Nothing while the game doesn't peek.
+static void RefreshPeeks()
+{
+    ApplyEfbPokes();   // (the frame's pokes are part of what peeks read)
+    EfbTimingLog();
+    if (s_peekIdle.fetch_add(1) > 120) return;
+    if (!s_peekStage[0][0] || !s_peekStage[0][1] || !s_peekStage[1][0] || !s_peekStage[1][1])
+    {
+        const uint32_t w = EFB_W * (uint32_t)s_scale, h = EFB_H * (uint32_t)s_scale;
+        // (the depth: the resolved float texture when multisampled, else the depth target)
+        const GfxFormat depthFormat = s_efbSamples > 1 ? GfxFormat::R32F : GfxFormat::Depth32;
+        for (int slot = 0; slot < 2; slot++)
+        {
+            if (!s_peekStage[slot][0]) s_peekStage[slot][0] = Gfx_CreateReadback(GfxFormat::RGBA8, w, h);
+            if (!s_peekStage[slot][1]) s_peekStage[slot][1] = Gfx_CreateReadback(depthFormat, w, h);
+        }
+        if (!s_peekStage[0][0] || !s_peekStage[0][1] || !s_peekStage[1][0] || !s_peekStage[1][1]) return;
+    }
+    Flush();   // (the batch belongs in the snapshot)
+    CollectPeekSlot(s_readbackNextSlot ^ 1);
+    LaunchPeekSlot(s_readbackNextSlot);
+    s_readbackNextSlot ^= 1;
+}
+
+// The CPU reads an EFB pixel (game thread; no GPU access): x in address bits 2-11, y in 12-21,
+// bit 22 depth. From the last frame's snapshot.
+uint32_t EFB_Read32(uint32_t effectiveAddress)
+{
+    const uint32_t ea = effectiveAddress;
     gxstats::Count(GxCount::EfbPeeks);
-    s_peekIdleFrames = 0;
-    uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
-    if (x >= EFB_W || y >= EFB_H) return 0;
-    bool depth = (ea & 0x00400000) != 0;
-    std::lock_guard lk(s_peekMutex);
-    if (s_peekDepth.empty()) return depth ? 0x00FFFFFF : 0xFF000000;   // no snapshot yet
-    if (depth) return s_peekDepth[y * EFB_W + x];
-    uint32_t c = s_peekColor[y * EFB_W + x];   // R,G,B,A bytes
-    uint32_t r = c & 0xFF, g = (c >> 8) & 0xFF, b = (c >> 16) & 0xFF, a = c >> 24;
-    if (PixelFormat() != 1) a = 0xFF;
-    return (a << 24) | (r << 16) | (g << 8) | b;
+    s_peekIdle.store(0);
+    const uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
+    if (x >= (uint32_t)EFB_W || y >= (uint32_t)EFB_H) return 0;
+    const bool depth = (ea >> 22) & 1;
+    std::lock_guard<std::mutex> lk(s_peekMutex);
+    const size_t pixelIndex = (size_t)y * EFB_W + x;
+    if (depth) return s_readbackDepths.empty() ? 0x00FFFFFFu : (s_readbackDepths[pixelIndex] & 0xFFFFFFu);
+    if (s_readbackColors.empty()) return 0xFF000000u;
+    // the snapshot keeps R, G, B, A from the low byte up; the game gets A R G B from the top
+    const uint32_t texel = s_readbackColors[pixelIndex];
+    const uint32_t alpha = PixelFormat() == 1 ? (texel >> 24) : 0xFFu;
+    return (alpha << 24) | ((texel & 0xFFu) << 16) | (texel & 0xFF00u) | ((texel >> 16) & 0xFFu);
 }
 
 // CPU EFB pokes: writes through the EFB's address range (0xC8000000: x in bits 2-11, y in
@@ -4762,8 +5347,8 @@ static GfxShader *s_pokeColorPS, *s_pokeDepthPS;
 // One poke into a buffer (its lock held, or the GX thread's own). fmt: the EFB's pixel format
 static void PokeInto(PokeBuffer& b, uint32_t ea, uint32_t v, uint32_t fmt)
 {
-    uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
-    if (x >= EFB_W || y >= EFB_H) return;
+    const uint32_t x = (ea >> 2) & 0x3FF, y = (ea >> 12) & 0x3FF;
+    if (x >= (uint32_t)EFB_W || y >= (uint32_t)EFB_H) return;   // (outside the EFB: ignored)
     if (ea & 0x00800000) return;   // Z + colour at once: unimplemented in Dolphin too (logged there)
     size_t i = (size_t)y * EFB_W + x;
     b.minY = std::min(b.minY, y);   // (the rows Clear has to wipe)
@@ -4946,8 +5531,11 @@ static void ApplyEfbPokes()
     Flush();   // (what was drawn before the pokes stays under them)
     const bool anyColor = b.anyColor, anyDepth = b.anyDepth;   // (kept by PokeInto: no scan of the picture)
     UtilCB cb{};
-    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-    cb.params[1] = (float)s_scale;
+    cb.rect[0] = -1.0f;
+    cb.rect[1] = 1.0f;
+    cb.rect[2] = 1.0f;
+    cb.rect[3] = -1.0f;
+    cb.params[1] = (float)s_scale;   // (the poke shaders' native pixel)
     if (anyColor)
     {
         Gfx_UpdateTexture(s_pokeColorTex, b.color.data(), EFB_W * 4);
@@ -4976,7 +5564,7 @@ static void ApplyEfbPokes()
 static GfxTexture* s_stereoOut = nullptr;
 static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right)
 {
-    if (!right || !s_blitPS) return PostProcess_Apply(left);
+    if (!right || !s_presentPixelShader) return PostProcess_Apply(left);
     if (s_stereoMode == 3 || s_stereoMode == 4) return PostProcess_Apply(left, right);
     if (!s_stereoOut || s_stereoOut->w != left->w || s_stereoOut->h != left->h)
     {
@@ -4990,11 +5578,15 @@ static GfxTexture* StereoPresent(GfxTexture* left, GfxTexture* right)
     for (int eye = 0; eye < 2; eye++)
     {
         UtilCB cb{};
-        cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-        cb.uv[0] = 0; cb.uv[1] = 0; cb.uv[2] = 1; cb.uv[3] = 1;
+        cb.rect[0] = -1.0f;
+        cb.rect[1] = 1.0f;
+        cb.rect[2] = 1.0f;
+        cb.rect[3] = -1.0f;
+        cb.uv[2] = 1.0f;   // (the whole picture: 0,0 to 1,1)
+        cb.uv[3] = 1.0f;
         if (s_stereoMode == 2) Gfx_SetViewport(0, eye * h / 2, w, h / 2);   // (top-and-bottom: left on top)
         else Gfx_SetViewport(eye * w / 2, 0, w / 2, h);
-        DrawQuad(s_blitPS, cb, GfxWrite_All, false, eye ? right : left, nullptr);
+        DrawQuad(s_presentPixelShader, cb, GfxWrite_All, false, eye ? right : left, nullptr);
     }
     return PostProcess_Apply(s_stereoOut);
 }
@@ -5009,7 +5601,7 @@ static uint64_t s_gbaSerial[4] = {};
 static GfxTexture* GbaOverlay(GfxTexture* shown)
 {
     static std::vector<GbaCores::Frame> frames;
-    if (!shown || !s_blitPS || !GbaCores::Frames(frames)) return shown;
+    if (!shown || !s_presentPixelShader || !GbaCores::Frames(frames)) return shown;
     if (!s_gbaOut || s_gbaOut->w != shown->w || s_gbaOut->h != shown->h)
     {
         Gfx_Release(s_gbaOut);
@@ -5018,13 +5610,17 @@ static GfxTexture* GbaOverlay(GfxTexture* shown)
     }
     const float w = (float)shown->w, h = (float)shown->h;
     UtilCB cb{};
-    cb.rect[0] = -1; cb.rect[1] = 1; cb.rect[2] = 1; cb.rect[3] = -1;
-    cb.uv[0] = 0; cb.uv[1] = 0; cb.uv[2] = 1; cb.uv[3] = 1;
+    cb.rect[0] = -1.0f;
+    cb.rect[1] = 1.0f;
+    cb.rect[2] = 1.0f;
+    cb.rect[3] = -1.0f;
+    cb.uv[2] = 1.0f;   // (the whole texture)
+    cb.uv[3] = 1.0f;
     // (the picture first: the GBAs go over a copy of it, so the XFB itself is left alone)
     SetTarget(s_gbaOut, nullptr);
     Gfx_SetViewport(0, 0, w, h);
     Gfx_SetScissor(0, 0, (int)w, (int)h);
-    DrawQuad(s_blitPS, cb, GfxWrite_All, false, shown, nullptr);
+    DrawQuad(s_presentPixelShader, cb, GfxWrite_All, false, shown, nullptr);
     const float margin = std::max(4.0f, h / 100);
     const int n = (int)frames.size();
     for (int i = 0; i < n; i++)
@@ -5054,7 +5650,7 @@ static GfxTexture* GbaOverlay(GfxTexture* shown)
             gh = gw / aspect;
         }
         Gfx_SetViewport(margin + i * (gw + margin), h - margin - gh, gw, gh);
-        DrawQuad(s_blitPS, cb, GfxWrite_All, false, t, nullptr);
+        DrawQuad(s_presentPixelShader, cb, GfxWrite_All, false, t, nullptr);
     }
     return s_gbaOut;
 }
@@ -5112,7 +5708,7 @@ static void ResizeEFB(int scale)
         return;
     }
     SelectEye(0);
-    for (GfxTexture* o : { s_efbColor, s_efbColorCopy, s_efbDepth, s_efbDepthCopy, s_efbColorResolved, s_efbDepthResolved }) Gfx_Release(o);
+    for (GfxTexture* o : { s_efbColor, s_frameBufferColorSnapshot, s_frameBufferDepthTarget, s_frameBufferDepthSnapshot, s_efbColorResolved, s_efbDepthResolved }) Gfx_Release(o);
     UseEFB(t);
     if (s_stereoMode) ApplyStereo(true);   // (the right eye's EFB at the new size too)
     for (auto& [addr, e] : s_efbCopies) ReleaseTex(e);

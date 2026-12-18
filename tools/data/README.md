@@ -26,5 +26,5 @@ the addresses the runtime needs, including on a player's PC for an experimental 
   `b4b80e1be97781ceb5f7581abd854588252e867c` (unchanged there since November 2017):
   https://github.com/dolphin-emu/dolphin/blob/b4b80e1be97781ceb5f7581abd854588252e867c/Data/Sys/totaldb.dsy
 - SHA-256: `09fb4a167946dbdfee5890c0f027e40b3eacbb6cc5ee9184adeb9d1a81c2c0aa`
-- Licence: Dolphin is GPL-2.0-or-later, so this file is used here under GPL-2.0, this
+- Licence: Dolphin is GPL-2.0-or-later, and this file is used here under GPL-2.0-or-later, this
   project's licence (`LICENSE`). Copyright the Dolphin Emulator Project.

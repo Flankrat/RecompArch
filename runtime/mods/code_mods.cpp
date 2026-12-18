@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Code parts of a mod and whether the program was built with them (see code_mods.h; the
 // same rules as tools/code_mods.py, which the build uses).
 #include "code_mods.h"
@@ -24,22 +24,28 @@ namespace fs = std::filesystem;
 
 namespace
 {
-std::string Lower(std::string s)
+// Copy with A-Z mapped to a-z, other bytes as they are
+std::string Lower(std::string text)
 {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)tolower(c); });
-    return s;
+    for (char& character : text)
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
+    return text;
 }
 
+// UTF-8 text of a path with '/' between components
 std::string Utf8(const fs::path& p)
 {
-    auto u = p.generic_u8string();
+    const std::u8string u = p.generic_u8string();
     return std::string(u.begin(), u.end());
 }
 
+// Every byte of a file; empty when it cannot be opened
 std::vector<uint8_t> ReadAll(const fs::path& p)
 {
-    std::ifstream f(p, std::ios::binary);
-    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> fileBytes;
+    std::ifstream fileStream(p, std::ios::binary);
+    if (fileStream) fileBytes.assign(std::istreambuf_iterator<char>(fileStream), std::istreambuf_iterator<char>());
+    return fileBytes;
 }
 
 bool In(const std::string& s, std::initializer_list<const char*> list)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """One piece of a game's code compiled while it plays: the function that holds an address, entered
 at that address, as a small library of its own (runtime/cpu/hot_code.cpp asks for it and loads it).
 
@@ -32,7 +33,7 @@ calls to the module's own functions go through the lookup too: a stand-in addres
 module's g_ppcModDelta entry (where the game linked it), as the module's own code computes it.
 --module rso: the release's one module recompiled at its link address (out/<ID>/rso_*: Black
 Knight's HOME menu .rso, Zero Gravity's _MAIN.REL, Super Paper Mario's rel.bin; the runtime's
-s_rsoTable): --addr is its real address; the build analyses it with the release itself, so the
+s_moduleFunctions): --addr is its real address; the build analyses it with the release itself, so the
 piece is made from the release (calls to its functions go through the lookup like main.dol's).
 
 --image/--image-base: code the game loaded its own way into RAM (not main.dol's, not a module the

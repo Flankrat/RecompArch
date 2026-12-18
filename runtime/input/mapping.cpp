@@ -1,15 +1,17 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Controller mappings: keeping, loading, saving and reading them (mapping.h).
 #include "mapping.h"
 #include "devices.h"
 #include "gamepad.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 #include "../config.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -30,12 +32,13 @@ std::map<std::string, Mapping> s_inUse;
 fs::path PortFile(const ControllerKind& k, int port) { return Platform_UserDir() / "controllers" / std::format("{}{}.ini", k.id, port + 1); }
 fs::path ProfileDir(const ControllerKind& k) { return Platform_UserDir() / "profiles" / k.id; }
 
+// The text without blanks around it (and without a line's trailing carriage return)
 std::string Trim(std::string s)
 {
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
-    size_t i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) i++;
-    return s.substr(i);
+    size_t first = 0;
+    while (first < s.size() && (s[first] == ' ' || s[first] == '\t')) first++;
+    return s.substr(first);
 }
 
 // "A | Keyboard:SPACE" <-> the list of alternatives
@@ -73,34 +76,43 @@ std::string Text(const ControllerKind& k, const Mapping& m, const std::string& t
     return s;
 }
 
+// Reads a mapping file's "key = value" lines into m (false: the file can't be opened)
 bool Parse(const ControllerKind& k, const fs::path& file, Mapping& m)
 {
-    std::ifstream f(file);
-    if (!f) return false;
+    std::ifstream in(file);
+    if (!in) return false;
     std::string line;
-    while (std::getline(f, line))
+    while (std::getline(in, line))
     {
         line = Trim(line);
         if (line.empty() || line[0] == ';') continue;
         size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
-        std::string key = Trim(line.substr(0, eq)), val = Trim(line.substr(eq + 1));
-        if (key == "custom") { m.custom = val == "true" || val == "1"; continue; }
-        if (key == "device") { m.device = val; continue; }
-        bool done = false;
+        std::string key = Trim(line.substr(0, eq));
+        std::string value = Trim(line.substr(eq + 1));
+        if (key == "custom") { m.custom = value == "true" || value == "1"; continue; }
+        if (key == "device") { m.device = value; continue; }
+        // a number setting (kept inside its range), else the controls with this key
+        bool isSetting = false;
         for (const MapSetting& st : k.settings)
-            if (key == st.key)
-            {
-                m.setting[key] = std::clamp(atoi(val.c_str()), st.min, st.max);
-                done = true;
-            }
-        if (done) continue;
+        {
+            if (key != st.key) continue;
+            m.setting[st.key] = std::clamp(atoi(value.c_str()), st.min, st.max);
+            isSetting = true;
+        }
+        if (isSetting) continue;
         for (size_t i = 0; i < k.controls.size(); i++)
-            if (key == k.controls[i].key) m.bind[i] = SplitBinds(val);
+            if (key == k.controls[i].key)
+            {
+                if (m.bind.size() <= i) m.bind.resize(k.controls.size());
+                m.bind[i] = SplitBinds(value);
+            }
     }
     return true;
 }
 
+// Saves text as a file: written to "<file>.tmp" first, then renamed over the file, so a crash
+// halfway never leaves a cut-off mapping
 bool Write(const fs::path& file, const std::string& text)
 {
     std::error_code ec;
@@ -108,13 +120,17 @@ bool Write(const fs::path& file, const std::string& text)
     fs::path tmp = file;
     tmp += ".tmp";
     {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f << text;
-        if (!f) return false;
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out.write(text.data(), (std::streamsize)text.size());
+        if (!out) return false;
     }
-    fs::rename(tmp, file, ec);   // (replaces the old file)
-    if (ec) LOG_WARN("controllers: cannot save {}: {}", file.string(), ec.message());
-    return !ec;
+    fs::rename(tmp, file, ec);
+    if (ec)
+    {
+        LOG_WARN("controllers: could not save {}: {}", PathToUtf8(file), ec.message());
+        return false;
+    }
+    return true;
 }
 
 // a profile's file name: the name with characters a file name can't have left out

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/gecko.py's handling of a code list built into a disc's main.dol (a
 Gecko-patched disc) and of codes into code modules (ModulePlace), on made-up data.
 

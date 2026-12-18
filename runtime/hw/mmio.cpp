@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Memory-mapped I/O dispatch for 0xC8000000-0xCDFFFFFF.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Hardware register dispatch for 0xC8000000-0xCDFFFFFF: every access goes to its block's handler.
 #include <atomic>
 #include "hw.h"
 #include "../cpu/ppc_context.h"
@@ -15,7 +15,26 @@
 #include <string>
 #include <unordered_map>
 
-enum class Block { CP, PE, VI, PI, MI, DSP, DI, SI, EXI, AI, GXFIFO, HLW, HLW_DI, EFB, UNKNOWN };
+// The register blocks. The first ten follow PPC_HW_* (cpu/ppc_context.h), and GXFIFO's index is
+// PPC_HW_BLOCKS: the lowered accessors' table is indexed by this order.
+enum class Block : uint32_t
+{
+    CP,        // command processor (0xCC000000)
+    PE,        // pixel engine (0xCC001000)
+    VI,        // video interface (0xCC002000)
+    PI,        // processor interface (0xCC003000)
+    MI,        // memory interface (0xCC004000)
+    DSP,       // DSP interface (0xCC005000)
+    DI,        // disc interface (0xCC006000)
+    SI,        // serial interface (0xCC006400)
+    EXI,       // expansion interface (0xCC006800)
+    AI,        // audio streaming interface (0xCC006C00)
+    GXFIFO,    // the GPU command port (0xCC008000)
+    HLW,       // Hollywood (0xCD000000, Wii)
+    HLW_DI,    // the Wii's mirror of the disc interface (0xCD006000)
+    EFB,       // the EFB peek/poke window (0xC8000000)
+    UNKNOWN,
+};
 
 // A register's offset in its block of the GameCube register space 0xCC00xxxx (Classify; the
 // lowered accesses, which know their block at compile time): DI/SI/EXI/AI share a 4 KB page in
@@ -25,7 +44,8 @@ static constexpr uint32_t BlockOff(Block b, uint32_t ea)
     return (b == Block::DI || b == Block::SI || b == Block::EXI || b == Block::AI) ? (ea & 0x3FF) : (ea & 0xFFF);
 }
 
-static Block Classify(uint32_t ea, uint32_t& off)
+// The block an address belongs to, and the offset its handler takes
+static inline Block Classify(uint32_t ea, uint32_t& off)
 {
     if (ea < 0xCC000000)
     {
@@ -34,18 +54,14 @@ static Block Classify(uint32_t ea, uint32_t& off)
     }
     if ((ea >> 24) == 0xCD)
     {
-        uint32_t o = ea & 0xFFFFFF;
+        // Wii: the 0xCC006xxx page is mirrored at 0xCD006xxx, the command port at 0xCD008xxx,
+        // and everything else is Hollywood's
+        const uint32_t o = ea & 0xFFFFFF;
         if (o >= 0x6000 && o < 0x7000)
         {
-            // Wii mirrors of DI/SI/EXI/AI
+            static constexpr Block kMirror[4] = { Block::HLW_DI, Block::SI, Block::EXI, Block::AI };
             off = o & 0x3FF;
-            switch ((o >> 10) & 3)
-            {
-            case 0: return Block::HLW_DI;
-            case 1: return Block::SI;
-            case 2: return Block::EXI;
-            default: return Block::AI;
-            }
+            return kMirror[(o >> 10) & 3];
         }
         if (o >= 0x8000 && o < 0x9000)
         {
@@ -55,26 +71,27 @@ static Block Classify(uint32_t ea, uint32_t& off)
         off = o & 0x3FF;
         return Block::HLW;
     }
-    uint32_t o = ea & 0xFFFFFF;
     Block b;
-    switch (o >> 12)
+    switch ((ea & 0xFFFFFF) >> 12)
     {
-    case 0x0: b = Block::CP; break;
-    case 0x1: b = Block::PE; break;
-    case 0x2: b = Block::VI; break;
-    case 0x3: b = Block::PI; break;
-    case 0x4: b = Block::MI; break;
-    case 0x5: b = Block::DSP; break;
-    case 0x6:
+    case 0: b = Block::CP; break;
+    case 1: b = Block::PE; break;
+    case 2: b = Block::VI; break;
+    case 3: b = Block::PI; break;
+    case 4: b = Block::MI; break;
+    case 5: b = Block::DSP; break;
+    case 6:
     {
-        static constexpr Block k6[4] = { Block::DI, Block::SI, Block::EXI, Block::AI };
-        b = k6[(o >> 10) & 3];
+        static constexpr Block kPage6[4] = { Block::DI, Block::SI, Block::EXI, Block::AI };
+        b = kPage6[(ea >> 10) & 3];
         break;
     }
-    case 0x8: b = Block::GXFIFO; break;
-    default: off = o; return Block::UNKNOWN;
+    case 8: b = Block::GXFIFO; break;
+    default:
+        off = ea & 0xFFFFFF;
+        return Block::UNKNOWN;
     }
-    off = BlockOff(b, ea);   // (the lowered accesses, which know their block, use the same)
+    off = BlockOff(b, ea);
     return b;
 }
 
@@ -131,7 +148,8 @@ static void TraceReg(uint32_t ea, bool write)
                  k > 1 ? fns[1] : 0, n, g_curThread ? g_curThread->ctx.lr : 0);
 }
 
-static uint32_t Read16Block(Block b, uint32_t off, bool low = false)
+// A register of a 16-bit block read (the DSP's counted and traced first)
+static inline uint32_t Read16Block(Block b, uint32_t off, bool low = false)
 {
     switch (b)
     {
@@ -139,12 +157,16 @@ static uint32_t Read16Block(Block b, uint32_t off, bool low = false)
     case Block::PE: return PE_Read16(off);
     case Block::VI: return VI_Read16(off);
     case Block::MI: return MI_Read16(off);
-    case Block::DSP: NativeReport_DspReg(off, false, InIrq(), low); TraceDspReg(off, false); return DSP_Read16(off);
+    case Block::DSP:
+        NativeReport_DspReg(off, false, InIrq(), low);
+        TraceDspReg(off, false);
+        return DSP_Read16(off);
     default: return 0;
     }
 }
 
-static void Write16Block(Block b, uint32_t off, uint16_t v, bool low = false)
+// ... and written
+static inline void Write16Block(Block b, uint32_t off, uint16_t v, bool low = false)
 {
     switch (b)
     {
@@ -152,11 +174,16 @@ static void Write16Block(Block b, uint32_t off, uint16_t v, bool low = false)
     case Block::PE: PE_Write16(off, v); break;
     case Block::VI: VI_Write16(off, v); break;
     case Block::MI: MI_Write16(off, v); break;
-    case Block::DSP: NativeReport_DspReg(off, true, InIrq(), low); TraceDspReg(off, true); DSP_Write16(off, v); break;
+    case Block::DSP:
+        NativeReport_DspReg(off, true, InIrq(), low);
+        TraceDspReg(off, true);
+        DSP_Write16(off, v);
+        break;
     default: break;
     }
 }
 
+// the blocks made of 16-bit registers
 static constexpr bool Is16(Block b)
 {
     return b == Block::CP || b == Block::PE || b == Block::VI || b == Block::MI || b == Block::DSP;
@@ -188,42 +215,54 @@ static void UnmappedRead(uint32_t ea, int bits)
     if (ctxDump && n == 1 && g_curThread) Crash_DumpContext(g_curThread->ctx);
 }
 
-static uint32_t Read32Block(Block b, uint32_t off, uint32_t ea, bool low = false)
+// A register of a 32-bit block read. (The DSP case is not reached through the access functions,
+// the DSP being a 16-bit block; it stays for DSP_Read32's sake, as the old dispatcher had it,
+// reported but not traced.)
+static inline uint32_t Read32Block(Block b, uint32_t off, uint32_t ea, bool low = false)
 {
     switch (b)
     {
     case Block::PI: return PI_Read32(off);
     case Block::SI: return SI_Read32(off);
     case Block::EXI: return EXI_Read32(off);
-    case Block::AI: NativeReport_AiReg(off, false); return AI_Read32(off);
     case Block::DI: return DI_Read32(off);
     case Block::HLW: return HLW_Read32(off);
+    case Block::AI:
+        NativeReport_AiReg(off, false);
+        return AI_Read32(off);
     case Block::HLW_DI: return DI_Read32(off);
-    case Block::EFB: return EFB_Read32(ea);   // served from a snapshot, no GPU sync
-    case Block::DSP: NativeReport_DspReg(off, false, InIrq(), low); return DSP_Read32(off);
+    case Block::EFB: return EFB_Read32(ea);   // (from the GX thread's snapshot: no GPU sync)
+    case Block::DSP:
+        NativeReport_DspReg(off, false, InIrq(), low);
+        return DSP_Read32(off);
     default:
         UnmappedRead(ea, 32);
         return 0;
     }
 }
 
-static void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea, bool low = false)
+// ... and written
+static inline void Write32Block(Block b, uint32_t off, uint32_t v, uint32_t ea, bool low = false)
 {
     switch (b)
     {
     case Block::PI: PI_Write32(off, v); break;
     case Block::SI: SI_Write32(off, v); break;
     case Block::EXI: EXI_Write32(off, v); break;
-    case Block::AI: NativeReport_AiReg(off, true); AI_Write32(off, v); break;
     case Block::DI: DI_Write32(off, v); break;
     case Block::HLW: HLW_Write32(off, v); break;
+    case Block::AI:
+        NativeReport_AiReg(off, true);
+        AI_Write32(off, v);
+        break;
     case Block::HLW_DI: DI_Write32(off, v); break;
     case Block::EFB: EFB_Write32(ea, v); break;
-    case Block::DSP: NativeReport_DspReg(off, true, InIrq(), low); DSP_Write32(off, v); break;
-    case Block::GXFIFO: GPFifo_Write32(v); break;
-    default:
-        LOG_WARN("MMIO write32 to unmapped {:08x} = {:08x}", ea, v);
+    case Block::DSP:
+        NativeReport_DspReg(off, true, InIrq(), low);
+        DSP_Write32(off, v);
         break;
+    case Block::GXFIFO: GPFifo_Write32(v); break;
+    default: LOG_WARN("MMIO: write of {:08x} to unmapped {:08x}", v, ea); break;
     }
 }
 
@@ -275,8 +314,12 @@ static inline uint32_t AccessRead32(Block b, uint32_t off, uint32_t ea, bool low
     PipeTakeForMmio();
     TraceReg(ea, false);
     CountAccess(b, false, low);
-    if (Is16(b))
-        return (Read16Block(b, off, low) << 16) | Read16Block(b, off + 2, low);
+    if (Is16(b))   // (two 16-bit registers, the high half at the lower address)
+    {
+        // the high half is read first: reading a mailbox's low half takes the mail
+        const uint32_t high = Read16Block(b, off, low);
+        return (high << 16) | Read16Block(b, off + 2, low);
+    }
     return Read32Block(b, off, ea, low);
 }
 
@@ -288,7 +331,7 @@ static inline uint32_t AccessRead16(Block b, uint32_t off, uint32_t ea, bool low
     if (Is16(b))
         return Read16Block(b, off, low);
     uint32_t v = Read32Block(b, off & ~3u, ea & ~3u, low);
-    return (off & 2) ? (v & 0xFFFF) : (v >> 16);
+    return (off & 2) ? (v & 0xFFFF) : (v >> 16);   // (the half the address names)
 }
 
 static inline void AccessWrite32(Block b, uint32_t off, uint32_t v, uint32_t ea, bool low)
@@ -313,7 +356,7 @@ static inline void AccessWrite16(Block b, uint32_t off, uint32_t v, uint32_t ea,
     PipeTakeForMmio();
     TraceReg(ea, true);
     CountAccess(b, true, low);
-    if (b != Block::EFB) EFB_FlushPokes();   // (as AccessWrite32)
+    if (b != Block::EFB) EFB_FlushPokes();
     if (b == Block::GXFIFO)
     {
         GPFifo_Write16((uint16_t)v);
@@ -324,11 +367,10 @@ static inline void AccessWrite16(Block b, uint32_t off, uint32_t v, uint32_t ea,
         Write16Block(b, off, (uint16_t)v, low);
         return;
     }
-    // 16-bit write into a 32-bit register: read-modify-write
-    uint32_t cur = Read32Block(b, off & ~3u, ea & ~3u, low);
-    if (off & 2) cur = (cur & 0xFFFF0000) | (v & 0xFFFF);
-    else cur = (cur & 0xFFFF) | (v << 16);
-    Write32Block(b, off & ~3u, cur, ea & ~3u, low);
+    // half of a 32-bit register: the other half as it reads now
+    const uint32_t old = Read32Block(b, off & ~3u, ea & ~3u, low);
+    const uint32_t merged = (off & 2) ? ((old & 0xFFFF0000) | (v & 0xFFFF)) : ((old & 0xFFFF) | ((v & 0xFFFF) << 16));
+    Write32Block(b, off & ~3u, merged, ea & ~3u, low);
 }
 
 // ------------------------------------------------------------------ the generic path
@@ -351,10 +393,10 @@ extern "C" uint32_t mmio_read16(uint32_t ea)
 extern "C" uint32_t mmio_read8(uint32_t ea)
 {
     TraceReg(ea, false);
-    uint32_t v = mmio_read16(ea & ~1u);
-    return (ea & 1) ? (v & 0xFF) : (v >> 8);
+    // the byte of its halfword: the high one at the even address
+    const uint32_t h = mmio_read16(ea & ~1u);
+    return (ea & 1) ? (h & 0xFF) : (h >> 8);
 }
-
 
 extern "C" void mmio_write32(uint32_t ea, uint32_t v)
 {
@@ -375,18 +417,19 @@ extern "C" void mmio_write8(uint32_t ea, uint32_t v)
     PipeTakeForMmio();
     TraceReg(ea, true);
     uint32_t off;
-    Block b = Classify(ea, off);
+    const Block b = Classify(ea, off);
     NativeReport_Mmio((int)b, true);
     if (b == Block::GXFIFO)
     {
         GPFifo_Write8((uint8_t)v);
         return;
     }
-    LOG_WARN("MMIO write8 {:08x} = {:02x}", ea, v);
-    uint32_t cur = mmio_read16(ea & ~1u);
-    if (ea & 1) cur = (cur & 0xFF00) | (v & 0xFF);
-    else cur = (cur & 0xFF) | ((v & 0xFF) << 8);
-    mmio_write16(ea & ~1u, cur);
+    // registers aren't normally written a byte at a time: the halfword around it is read,
+    // the byte replaced (the low one at the odd address), and written back
+    LOG_WARN("MMIO: byte write of {:02x} to {:08x}", v & 0xFF, ea);
+    const uint32_t h = mmio_read16(ea & ~1u);
+    const uint32_t merged = (ea & 1) ? ((h & 0xFF00) | (v & 0xFF)) : ((h & 0x00FF) | ((v & 0xFF) << 8));
+    mmio_write16(ea & ~1u, merged);
 }
 
 // ------------------------------------------------------------------ lowered accesses
@@ -423,77 +466,102 @@ static void HwAccessGeneric()
         g_ppcHw.write16[i] = mmio_write16;
         g_ppcHw.write32[i] = mmio_write32;
     }
-    LOG_INFO("RECOMP_NO_MMIO_LOWER: the game's lowered hardware register accesses take the generic path");
+    LOG_INFO("MMIO: RECOMP_NO_MMIO_LOWER is set: the lowered register accesses take the generic path");
 }
 
-// ------------------------------------------------------------------ PI
-static std::atomic<uint32_t> s_piCause{ INT_CAUSE_RST_BUTTON };   // also set by the GX thread
-static uint32_t s_piMask = 0;
-static uint32_t s_piFifoBase, s_piFifoEnd, s_piFifoWptr;
-static uint32_t s_piResetCode = 0;
+// ------------------------------------------------------------------ PI: the processor interface
+// The interrupt cause register (the GX thread raises causes too, hence atomic). The reset button
+// bit reads 1 while the button isn't held. Every access is sequentially consistent (the default
+// order): a cause raised on the GX thread comes with the data its handler reads, and a weaker
+// order lets ARM64 see the cause before that data
+static std::atomic<uint32_t> s_interruptCauseReg{ INT_CAUSE_RST_BUTTON };
+static uint32_t s_interruptMaskReg = 0;
+static uint32_t s_fifoBase = 0, s_fifoEnd = 0, s_fifoWptr = 0;   // the CPU's GX FIFO
+static uint32_t s_resetCode = 0;
 
+// an unmasked cause is pending (the reset button's state bit never interrupts)
 bool HW_PIInterruptPending()
 {
-    return (s_piCause & s_piMask & 0xFFFF) != 0;
+    return (s_interruptCauseReg.load() & s_interruptMaskReg & 0xFFFF) != 0;
 }
 
 void PI_SetInterrupt(uint32_t cause, bool set)
 {
-    if (set) s_piCause.fetch_or(cause);
-    else s_piCause.fetch_and(~cause);
+    if (set) s_interruptCauseReg.fetch_or(cause);
+    else s_interruptCauseReg.fetch_and(~cause);
     Irq_Update();
 }
 
-uint32_t PI_GetFifoWptr() { return s_piFifoWptr; }
-void PI_SetFifoWptr(uint32_t v) { s_piFifoWptr = v; }
-uint32_t PI_GetFifoBase() { return s_piFifoBase; }
-uint32_t PI_GetFifoEnd() { return s_piFifoEnd; }
+// (gx/gx_fifo.cpp: the CPU's FIFO as the PI has it)
+uint32_t PI_GetFifoWptr() { return s_fifoWptr; }
+void PI_SetFifoWptr(uint32_t v) { s_fifoWptr = v; }
+uint32_t PI_GetFifoBase() { return s_fifoBase; }
+uint32_t PI_GetFifoEnd() { return s_fifoEnd; }
 
 uint32_t PI_Read32(uint32_t off)
 {
-    GX_PipeTake();   // (the write pointer: the GX natives read it directly)
+    GX_PipeTake();   // (the write pointer below must include what the game staged)
     switch (off)
     {
-    case 0x00: return s_piCause;
-    case 0x04: return s_piMask;
-    case 0x0C: return s_piFifoBase;
-    case 0x10: return s_piFifoEnd;
-    case 0x14: return s_piFifoWptr;
-    case 0x24: return s_piResetCode;
-    case 0x2C: return 0x246500B1;   // Flipper/Hollywood revision
+    case 0x00: return s_interruptCauseReg.load();
+    case 0x04: return s_interruptMaskReg;
+    case 0x0C: return s_fifoBase;
+    case 0x10: return s_fifoEnd;
+    case 0x14: return s_fifoWptr;
+    case 0x24: return s_resetCode;
+    case 0x2C: return 0x246500B1;   // the Flipper/Hollywood revision, the same on both consoles
     default:
-        LOG_WARN("PI read {:02x}", off);
+        LOG_WARN("PI: read of unknown register {:#x}", off);
         return 0;
     }
 }
+
+void GX_ResetFifo();   // (gx/gx_fifo.cpp)
 
 void PI_Write32(uint32_t off, uint32_t v)
 {
     GX_PipeTake();
     switch (off)
     {
-    case 0x00: s_piCause.fetch_and(~(v & 0xFFFF & ~INT_CAUSE_WII_IPC)); Irq_Update(); break;
-    case 0x04: s_piMask = v; Irq_Update(); break;
-    case 0x0C: s_piFifoBase = v & 0x1FFFFFE0; break;
-    case 0x10: s_piFifoEnd = v & 0x1FFFFFE0; break;
-    case 0x14: s_piFifoWptr = v & 0x1FFFFFE0; break;
-    case 0x18:   // FIFO reset (gx/gx_fifo.cpp)
-    {
-        void GX_ResetFifo();
+    case 0x00:
+        // write 1 to clear, the low 16 bits only; the IPC cause follows Hollywood's flags alone
+        // (cleared here, a pending IOS reply would be lost)
+        s_interruptCauseReg.fetch_and(~(v & 0xFFFF & ~INT_CAUSE_WII_IPC));
+        Irq_Update();
+        break;
+    case 0x04:
+        s_interruptMaskReg = v;
+        Irq_Update();
+        break;
+    case 0x0C: s_fifoBase = v & 0x1FFFFFE0; break;
+    case 0x10: s_fifoEnd = v & 0x1FFFFFE0; break;
+    case 0x14: s_fifoWptr = v & 0x1FFFFFE0; break;
+    case 0x18:
         if (v & 1) GX_ResetFifo();
         break;
-    }
-    case 0x24: s_piResetCode = v; LOG_INFO("PI reset code {:08x}", v); break;
+    case 0x24:
+        s_resetCode = v;
+        LOG_INFO("PI: the game wrote reset code {:08x}", v);
+        break;
     default:
-        LOG_WARN("PI write {:02x} = {:08x}", off, v);
+        LOG_WARN("PI: write of {:08x} to unknown register {:#x}", v, off);
         break;
     }
 }
 
-// ------------------------------------------------------------------ MI (memory protection; stub)
-static uint16_t s_mi[0x80];
-uint16_t MI_Read16(uint32_t off) { return off < 0x100 ? s_mi[off / 2] : 0; }
-void MI_Write16(uint32_t off, uint16_t v) { if (off < 0x100) s_mi[off / 2] = v; }
+// ------------------------------------------------------------------ MI: the memory interface
+// Only stored: the native layers write and read back a pair of its registers (0x1C/0x1E)
+static uint16_t s_miMemRegs[0x80];
+
+uint16_t MI_Read16(uint32_t off)
+{
+    return off < 0x100 ? s_miMemRegs[off / 2] : 0;
+}
+
+void MI_Write16(uint32_t off, uint16_t v)
+{
+    if (off < 0x100) s_miMemRegs[off / 2] = v;
+}
 
 void HW_Init()
 {

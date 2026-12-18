@@ -1,426 +1,747 @@
 // Copyright 2008 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from
-// Dolphin's Source/Core/Core/HW/DSPHLE/UCodes/AX.cpp and AXVoice.h, adapted to
-// RecompArch's DSP and audio output.
-//
-// AX (GameCube) DSP microcode HLE. Ported from Dolphin's AXUCode (AX.cpp) and AXVoice
-// (GPL-2.0-or-later). The GameCube version mixes 5 ms (160 samples at 32 kHz) per command
-// list in 1 ms steps, has fewer mix buses than the Wii's (no AUX C, no Wii Remote speakers),
-// its own parameter block (PB) layout and command numbers, and reads samples from ARAM.
-// What both versions share is in ax_voice.h.
-#include "ax.h"
-#include "ax_voice.h"
-#include "../log.h"
+// From Dolphin (https://github.com/dolphin-emu/dolphin), Source/Core/Core/HW/DSPHLE/UCodes/AX.cpp
+// at commit 44f6a703cbf2c49cbb31264126afc28a0debd827, GPL-2.0-or-later: the AX microcode of
+// GameCube games. The Wii version (AXWiiUCode) and the entry points hw/dsp.cpp calls are in
+// ax.cpp.
+// RecompArch changes:
+// - the mail handling (HandleMail, SignalWorkEnd, Update) and save states are left out
+//   (hw/dsp.cpp keeps the mailbox); ProcessCommandList is what HandleMail does with a command
+//   list's address;
+// - the resampling coefficients: a dsp_coef.bin in the program's or the game's folder, else
+//   Dolphin's free table (Data/Sys/GC/dsp_coef.bin, built in: dsp_lle/dsp_roms.inc);
+// - guards Dolphin doesn't have, for lists a game would never send: a command list longer than
+//   the buffer is not run (Dolphin runs the previous one again), the command loop stops at the
+//   end of the buffer and after 4096 commands, and a PB list after 1024 PBs (Dolphin would
+//   loop on a PB that links to itself);
+// - guest memory through ax_hle_compat.h; Dolphin's analytics and its assertion are left out.
 
+#include "ax_ucode.h"
+
+#include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <string>
 
-namespace
+#include "ax_hle_compat.h"
+#include "ax_structs.h"
+#include "dsp_lle/Common/Hash.h"
+
+#define AX_GC
+#include "ax_voice.h"
+
+// Dolphin's free DSP ROMs; AX uses the coefficient table (kDspCoef)
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-const-variable"
+#endif
+#include "dsp_lle/dsp_roms.inc"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
+
+namespace DSP::HLE
 {
-using namespace axv;
-
-// ---------------------------------------------------------------- GameCube structures (host order)
-struct PBMixer
+AXUCode::AXUCode(u32 crc, bool dummy) : m_crc(crc)
 {
-    VolumeData main_left, main_right, auxA_left, auxA_right, auxB_left, auxB_right;
-    // this order lets the ucode mix (auxB_s, main_s) and (main_s, auxA_s) as pairs
-    VolumeData auxB_surround, main_surround, auxA_surround;
-};
-struct PBUpdates { uint16_t num_updates[5]; uint16_t data_hi, data_lo; };   // one count per ms
-struct PBDpop { int16_t main_left, auxA_left, auxB_left, main_right, auxA_right, auxB_right, main_surround, auxA_surround, auxB_surround; };
-struct PBUnknown2 { uint16_t unknown_reserved[3]; };
-
-struct AXPB
-{
-    uint16_t next_pb_hi, next_pb_lo, this_pb_hi, this_pb_lo;
-    uint16_t src_type, coef_select, mixer_control;
-    uint16_t running, is_stream;
-    PBMixer mixer;
-    PBInitialTimeDelay itd;
-    PBUpdates updates;
-    PBDpop dpop;
-    PBVolumeEnvelope vol_env;
-    PBUnknown2 unknown3;
-    PBAudioAddr audio_addr;
-    PBADPCMInfo adpcm;
-    PBSampleRateConverter src;
-    PBADPCMLoopInfo adpcm_loop_info;
-    PBLowPassFilter lpf;   // not in the PBs of the oldest ucode (0x4E8A8B21)
-    uint16_t loop_counter;
-    uint16_t padding[24];
-};
-static_assert(sizeof(AXPB) == 122 * 2, "a GameCube PB is 122 words (with the lpf field)");
-
-constexpr uint32_t kOldUCode = 0x4E8A8B21;   // the first AX: other mixer bits, no low-pass filter
-constexpr int kMillis = 5;                   // per command list
-constexpr int kSpms = 32;                    // samples per ms (AX always runs at 32 kHz)
-constexpr int kFrame = kMillis * kSpms;
-
-// ---------------------------------------------------------------- state
-int s_mainL[kFrame], s_mainR[kFrame], s_mainS[kFrame];
-int s_auxAL[kFrame], s_auxAR[kFrame], s_auxAS[kFrame];
-int s_auxBL[kFrame], s_auxBR[kFrame], s_auxBS[kFrame];
-uint16_t s_compressorPos = 0;
-uint32_t s_crc = 0;
-Accelerator<AXPB> s_acc;
-uint16_t s_cmdlist[512];
-
-bool HasLpf() { return s_crc != kOldUCode; }
-
-// ---------------------------------------------------------------- PB load/store
-void ReadPB(uint32_t addr, AXPB& pb)
-{
-    char* dst = (char*)&pb;
-    if (HasLpf())
-    {
-        CopyFromEmuSwapped16((uint16_t*)dst, addr, sizeof(pb));
-        return;
-    }
-    // the oldest ucode's PBs have no lpf field: everything after it moves up
-    constexpr size_t lpfOff = offsetof(AXPB, lpf), lcOff = offsetof(AXPB, loop_counter);
-    CopyFromEmuSwapped16((uint16_t*)dst, addr, lpfOff);
-    memset(dst + lpfOff, 0, lcOff - lpfOff);
-    CopyFromEmuSwapped16((uint16_t*)(dst + lcOff), addr + (uint32_t)lpfOff, sizeof(pb) - lcOff);
 }
 
-void WritePB(uint32_t addr, const AXPB& pb)
+AXUCode::AXUCode(u32 crc) : AXUCode(crc, false)
 {
-    const char* src = (const char*)&pb;
-    if (HasLpf())
-    {
-        CopyToEmuSwapped16(addr, (const uint16_t*)src, sizeof(pb));
-        return;
-    }
-    constexpr size_t lpfOff = offsetof(AXPB, lpf), lcOff = offsetof(AXPB, loop_counter);
-    CopyToEmuSwapped16(addr, (const uint16_t*)src, lpfOff);
-    CopyToEmuSwapped16(addr + (uint32_t)lpfOff, (const uint16_t*)(src + lcOff), sizeof(pb) - lcOff);
+  INFO_LOG_FMT(DSPHLE, "Instantiating AXUCode: crc={:08x}", crc);
+
+  m_accelerator = std::make_unique<HLEAccelerator>();
+  InitializeShared();
 }
 
-// ---------------------------------------------------------------- voice processing
-uint32_t ConvertMixerControl(uint32_t mc)
+AXUCode::~AXUCode() = default;
+
+void AXUCode::InitializeShared()
 {
-    uint32_t r = 0;
-    if (s_crc == kOldUCode)
-    {
-        r |= MIX_MAIN_L | MIX_MAIN_R;
-        if (mc & 0x0010)
-        {
-            // Dolby Pro Logic II mixing
-            if ((mc & 0x0006) == 0) r |= MIX_AUXB_L | MIX_AUXB_R;
-            if ((mc & 0x0007) == 1) r |= MIX_AUXA_L | MIX_AUXA_R | MIX_AUXA_S;
-        }
-        else
-        {
-            if (mc & 0x0001) r |= MIX_AUXA_L | MIX_AUXA_R;
-            if (mc & 0x0002) r |= MIX_AUXB_L | MIX_AUXB_R;
-            if (mc & 0x0004)
-            {
-                r |= MIX_MAIN_S;
-                if (r & MIX_AUXA_L) r |= MIX_AUXA_S;
-                if (r & MIX_AUXB_L) r |= MIX_AUXB_S;
-            }
-        }
-        if (mc & 0x0008) r |= 0xAAAAAA;   // all ramps
-        return r;
-    }
-    if (mc & 0x0001) r |= MIX_MAIN_L;
-    if (mc & 0x0002) r |= MIX_MAIN_R;
-    if (mc & 0x0004) r |= MIX_MAIN_S;
-    if (mc & 0x0008) r |= MIX_MAIN_L_RAMP | MIX_MAIN_R_RAMP | MIX_MAIN_S_RAMP;
-    if (mc & 0x0010) r |= MIX_AUXA_L;
-    if (mc & 0x0020) r |= MIX_AUXA_R;
-    if (mc & 0x0040) r |= MIX_AUXA_L_RAMP | MIX_AUXA_R_RAMP;
-    if (mc & 0x0080) r |= MIX_AUXA_S;
-    if (mc & 0x0100) r |= MIX_AUXA_S_RAMP;
-    if (mc & 0x0200) r |= MIX_AUXB_L;
-    if (mc & 0x0400) r |= MIX_AUXB_R;
-    if (mc & 0x0800) r |= MIX_AUXB_L_RAMP | MIX_AUXB_R_RAMP;
-    if (mc & 0x1000) r |= MIX_AUXB_S;
-    if (mc & 0x2000) r |= MIX_AUXB_S_RAMP;
-    return r;
+  // (RecompArch: the DSP_INIT mail is sent by hw/dsp.cpp)
+  LoadResamplingCoefficients(false, 0);
 }
 
-// the 9 mix buses, 1 ms (32 samples) further on for each step
-struct Buffers { int* p[9]; };
-
-// plays 1 ms of one voice and mixes it into the buses
-void ProcessVoice(AXPB& pb, const Buffers& b, uint32_t mctrl, const int16_t* coeffs)
+bool AXUCode::LoadResamplingCoefficients(bool require_same_checksum, u32 desired_checksum)
 {
-    if (pb.running != 1) return;
-    int16_t samples[kSpms];
+  constexpr size_t raw_coeffs_size = 0x800 * 2;
+  m_coeffs_checksum = std::nullopt;
 
-    Accelerator<AXPB>& acc = s_acc;
-    acc.pb = &pb;
-    acc.SetStart(HILO(pb.audio_addr.loop_addr_hi, pb.audio_addr.loop_addr_lo));
-    acc.SetEnd(HILO(pb.audio_addr.end_addr_hi, pb.audio_addr.end_addr_lo));
-    acc.SetCur(HILO(pb.audio_addr.cur_addr_hi, pb.audio_addr.cur_addr_lo));
-    acc.format = pb.audio_addr.sample_format;
-    acc.yn1 = pb.adpcm.yn1;
-    acc.SetYn2(pb.adpcm.yn2);
-    acc.gain = (int16_t)pb.adpcm.gain;
-    acc.SetPred(pb.adpcm.pred_scale);
-    // (the game's value picks one of the 4 coefficient tables: masked, so a bad one can't
-    // read past them)
-    const int16_t* c = coeffs ? coeffs + (pb.coef_select & 3) * 0x200 : nullptr;
-    uint32_t pos = Resample([&](uint32_t) { return (int16_t)acc.ReadSample(pb.adpcm.coefs); }, samples, kSpms,
-                            pb.src.last_samples, pb.src.cur_addr_frac, HILO(pb.src.ratio_hi, pb.src.ratio_lo), pb.src_type, c);
-    pb.src.cur_addr_frac = (uint16_t)(pos & 0xFFFF);
-    pb.audio_addr.cur_addr_hi = (uint16_t)(acc.cur >> 16);
-    pb.audio_addr.cur_addr_lo = (uint16_t)acc.cur;
-    pb.adpcm.yn1 = acc.yn1;
-    pb.adpcm.yn2 = acc.yn2;
-    pb.adpcm.pred_scale = acc.predScale;
+  // RecompArch: a dsp_coef.bin (for example from a dump of a console's DSP ROM) next to the
+  // program or in the game's folder; else the built-in table, Dolphin's own free one (its
+  // Sys/GC/dsp_coef.bin). Dolphin looks in its user and Sys folders.
+  const std::array<std::string, 4> filenames{
+      "dsp_coef.bin",
+      "game/dsp_coef.bin",
+      "../game/dsp_coef.bin",
+      "",  // the built-in table
+  };
 
-    // volume envelope (signed on GameCube, unsigned on Wii)
-    for (int i = 0; i < kSpms; ++i)
+  for (const std::string& filename : filenames)
+  {
+    std::array<u8, raw_coeffs_size> raw_coeffs;
+    if (filename.empty())
     {
-        int32_t vol = (int16_t)pb.vol_env.cur_volume;
-        samples[i] = ClampS16(((int32_t)samples[i] * vol) >> 15);
-        pb.vol_env.cur_volume += pb.vol_env.cur_volume_delta;
+      static_assert(sizeof(kDspCoef) == raw_coeffs_size);
+      std::memcpy(raw_coeffs.data(), kDspCoef, raw_coeffs_size);
     }
-    if (pb.lpf.on) LowPass(samples, kSpms, pb.lpf);
-
-#define MIXON(f, i, vol, ramp) if (mctrl & (f)) MixAdd(b.p[i], samples, kSpms, &pb.mixer.vol, &pb.dpop.vol, (mctrl & (ramp)) != 0)
-    MIXON(MIX_MAIN_L, 0, main_left, MIX_MAIN_L_RAMP);
-    MIXON(MIX_MAIN_R, 1, main_right, MIX_MAIN_R_RAMP);
-    MIXON(MIX_MAIN_S, 2, main_surround, MIX_MAIN_S_RAMP);
-    MIXON(MIX_AUXA_L, 3, auxA_left, MIX_AUXA_L_RAMP);
-    MIXON(MIX_AUXA_R, 4, auxA_right, MIX_AUXA_R_RAMP);
-    MIXON(MIX_AUXA_S, 5, auxA_surround, MIX_AUXA_S_RAMP);
-    MIXON(MIX_AUXB_L, 6, auxB_left, MIX_AUXB_L_RAMP);
-    MIXON(MIX_AUXB_R, 7, auxB_right, MIX_AUXB_R_RAMP);
-    MIXON(MIX_AUXB_S, 8, auxB_surround, MIX_AUXB_S_RAMP);
-#undef MIXON
-    // pb.itd (initial time delay, a 3D phase shift) is not emulated, as in Dolphin
-}
-
-void ProcessPBList(uint32_t pbAddr)
-{
-    AXPB pb;
-    const int16_t* coeffs = AX_Coeffs();
-    for (int guard = 0; pbAddr && guard < 1024; guard++)
-    {
-        Buffers b{ { s_mainL, s_mainR, s_mainS, s_auxAL, s_auxAR, s_auxAS, s_auxBL, s_auxBR, s_auxBS } };
-        ReadPB(pbAddr, pb);
-        // parameter updates the game queued for each of the 5 ms: (PB word offset, value)
-        uint16_t upd[64] = {};   // at most 32 updates
-        uint32_t updAddr = HILO(pb.updates.data_hi, pb.updates.data_lo);
-        if (updAddr) CopyFromEmuSwapped16(upd, updAddr, sizeof(upd));
-        uint32_t startIdx = 0;
-        for (int ms = 0; ms < kMillis; ++ms)
-        {
-            uint16_t count = pb.updates.num_updates[ms];
-            for (uint32_t i = startIdx; i < startIdx + count && i < 32; i++)
-            {
-                uint16_t off = upd[2 * i], val = upd[2 * i + 1];
-                if (off < sizeof(pb) / 2) ((uint16_t*)&pb)[off] = val;
-            }
-            startIdx += count;
-            ProcessVoice(pb, b, ConvertMixerControl(pb.mixer_control), coeffs);
-            for (auto& p : b.p) p += kSpms;
-        }
-        WritePB(pbAddr, pb);
-        pbAddr = HILO(pb.next_pb_hi, pb.next_pb_lo);
-    }
-}
-
-// ---------------------------------------------------------------- mixing commands
-// fills the buses from the game's initial values: (32-bit start, 16-bit step) per bus
-void SetupProcessing(uint32_t initAddr)
-{
-    int* bufs[9] = { s_mainL, s_mainR, s_mainS, s_auxAL, s_auxAR, s_auxAS, s_auxBL, s_auxBR, s_auxBS };
-    uint16_t init[27];
-    CopyFromEmuSwapped16(init, initAddr, sizeof(init));
-    for (int i = 0; i < 9; i++)
-    {
-        int32_t value = (int32_t)(((uint32_t)init[3 * i] << 16) | init[3 * i + 1]);
-        int16_t delta = (int16_t)init[3 * i + 2];
-        if (value == 0) memset(bufs[i], 0, kFrame * sizeof(int));
-        else for (int j = 0; j < kFrame; ++j) bufs[i][j] = value + j * delta;
-    }
-}
-
-// adds three LRS sets from memory to main, AUX A and AUX B with a volume each
-void DownloadAndMixWithVolume(uint32_t addr, uint16_t volMain, uint16_t volAuxA, uint16_t volAuxB)
-{
-    int* bufs[3][3] = { { s_mainL, s_mainR, s_mainS }, { s_auxAL, s_auxAR, s_auxAS }, { s_auxBL, s_auxBR, s_auxBS } };
-    uint16_t vols[3] = { volMain, volAuxA, volAuxB };
-    static int in[3 * kFrame];
-    for (int i = 0; i < 3; ++i)
-    {
-        // as in Dolphin, every bus set reads the same block
-        CopyFromEmuSwapped32(in, addr, sizeof(in));
-        for (int j = 0; j < 3; ++j)
-            for (int k = 0; k < kFrame; ++k)
-                bufs[i][j][k] += (int32_t)(((int64_t)in[j * kFrame + k] * vols[i]) >> 15);
-    }
-}
-
-// AUX effects: hands an AUX bus set to the game (writeAddr, 0 = don't) and adds what the
-// game's effect made of it (readAddr) to main
-void MixAUXSamples(int auxId, uint32_t writeAddr, uint32_t readAddr)
-{
-    int* aux[3] = { auxId ? s_auxBL : s_auxAL, auxId ? s_auxBR : s_auxAR, auxId ? s_auxBS : s_auxAS };
-    if (writeAddr)
-        for (auto* b : aux)
-        {
-            CopyToEmuSwapped32(writeAddr, b, kFrame * sizeof(int));
-            writeAddr += kFrame * sizeof(int);
-        }
-    static int in[3 * kFrame];
-    CopyFromEmuSwapped32(in, readAddr, sizeof(in));
-    int* mains[3] = { s_mainL, s_mainR, s_mainS };
-    for (int m = 0; m < 3; m++)
-        for (int j = 0; j < kFrame; ++j) mains[m][j] += in[m * kFrame + j];
-}
-
-void UploadLRS(uint32_t dst)
-{
-    for (int* b : { s_mainL, s_mainR, s_mainS })
-    {
-        CopyToEmuSwapped32(dst, b, kFrame * sizeof(int));
-        dst += kFrame * sizeof(int);
-    }
-}
-
-void SetMainLR(uint32_t src, bool opposite)
-{
-    static int in[kFrame];
-    CopyFromEmuSwapped32(in, src, sizeof(in));
-    for (int i = 0; i < kFrame; ++i)
-    {
-        s_mainL[i] = opposite ? -in[i] : in[i];
-        s_mainR[i] = in[i];
-        s_mainS[i] = 0;
-    }
-}
-
-void RunCompressor(uint16_t threshold, uint16_t releaseFrames, uint32_t table, uint32_t millis)
-{
-    bool triggered = false;
-    for (uint32_t i = 0; i < kSpms * millis; ++i)
-        if (std::abs(s_mainL[i]) > (int)threshold || std::abs(s_mainR[i]) > (int)threshold) { triggered = true; break; }
-    uint32_t frameBytes = kSpms * millis * 2, off;
-    if (triggered)
-    {
-        off = s_compressorPos * frameBytes;   // one attack frame
-        s_compressorPos = releaseFrames;
-    }
-    else if (s_compressorPos)
-        off = (11 + --s_compressorPos) * frameBytes;   // release ramps follow the 11 attack ramps
     else
-        return;
-    uint16_t ramp[kFrame];
-    CopyFromEmuSwapped16(ramp, table + off, kSpms * millis * 2);
-    for (uint32_t i = 0; i < kSpms * millis; ++i)
     {
-        s_mainL[i] = (int)(((int64_t)s_mainL[i] * ramp[i]) >> 15);
-        s_mainR[i] = (int)(((int64_t)s_mainR[i] * ramp[i]) >> 15);
+      FILE* fp = nullptr;
+      if (fopen_s(&fp, filename.c_str(), "rb") != 0 || !fp)
+        continue;
+      const size_t read = fread(raw_coeffs.data(), 1, raw_coeffs_size, fp);
+      // (Dolphin: only a file of exactly this size)
+      const bool more = fgetc(fp) != EOF;
+      fclose(fp);
+      if (read != raw_coeffs_size || more)
+        continue;
     }
+
+    u32 checksum = Common::HashAdler32(raw_coeffs.data(), raw_coeffs_size);
+    if (require_same_checksum && checksum != desired_checksum)
+      continue;
+
+    std::memcpy(m_coeffs.data(), raw_coeffs.data(), raw_coeffs_size);
+    for (auto& coef : m_coeffs)
+      coef = Common::swap16(coef);
+
+    if (!filename.empty())
+      INFO_LOG_FMT(DSPHLE, "Using polyphase resampling coeffs from {}", filename);
+    m_coeffs_checksum = checksum;
+    return true;
+  }
+
+  return false;
 }
 
-// the result: surround to surroundAddr, L/R as 16-bit stereo (right first) to lrAddr,
-// which the game then plays through the audio interface
-void OutputSamples(uint32_t lrAddr, uint32_t surroundAddr)
+void AXUCode::HandleCommandList()
 {
-    CopyToEmuSwapped32(surroundAddr, s_mainS, kFrame * sizeof(int));
-    uint16_t buf[kFrame * 2];
-    for (int i = 0; i < kFrame; ++i)
+  // Temp variables for addresses computation
+  u16 addr_hi, addr_lo;
+  u16 addr2_hi, addr2_lo;
+  u16 size;
+
+  u32 pb_addr = 0;
+
+  u32 curr_idx = 0;
+  bool end = false;
+  // (RecompArch: stops at the end of the buffer, and after 4096 commands: a CMD_MORE that
+  // links back to its own list would never end)
+  u32 command_count = 0;
+  while (!end && curr_idx < CMDLIST_WORDS && command_count++ < 4096)
+  {
+    u16 cmd = m_cmdlist[curr_idx++];
+
+    switch (cmd)
     {
-        buf[2 * i] = (uint16_t)ClampS16(s_mainR[i]);
-        buf[2 * i + 1] = (uint16_t)ClampS16(s_mainL[i]);
-    }
-    CopyToEmuSwapped16(lrAddr, buf, sizeof(buf));
-}
+      // Some of these commands are unknown, or unused in this AX HLE.
+      // We still need to skip their arguments using "curr_idx += N".
 
-void MixAUXBLR(uint32_t ulAddr, uint32_t dlAddr)
-{
-    CopyToEmuSwapped32(ulAddr, s_auxBL, sizeof(s_auxBL));
-    CopyToEmuSwapped32(ulAddr + sizeof(s_auxBL), s_auxBR, sizeof(s_auxBR));
-    static int in[2 * kFrame];
-    CopyFromEmuSwapped32(in, dlAddr, sizeof(in));
-    for (int i = 0; i < kFrame; ++i)
+    case CMD_SETUP:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      SetupProcessing(HILO_TO_32(addr));
+      break;
+
+    case CMD_DL_AND_VOL_MIX:
     {
-        s_auxBL[i] = in[i];
-        s_mainL[i] += in[i];
-        s_auxBR[i] = in[kFrame + i];
-        s_mainR[i] -= in[kFrame + i];
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      u16 vol_main = m_cmdlist[curr_idx++];
+      u16 vol_auxa = m_cmdlist[curr_idx++];
+      u16 vol_auxb = m_cmdlist[curr_idx++];
+      DownloadAndMixWithVolume(HILO_TO_32(addr), vol_main, vol_auxa, vol_auxb);
+      break;
     }
-}
 
-void SendAUXAndMix(uint32_t auxaUp, uint32_t auxbSUp, const uint32_t dl[4])
-{
-    CopyToEmuSwapped32(auxaUp, s_auxAL, kFrame * sizeof(int));
-    CopyToEmuSwapped32(auxaUp + kFrame * sizeof(int), s_auxAR, kFrame * sizeof(int));
-    CopyToEmuSwapped32(auxaUp + 2 * kFrame * sizeof(int), s_auxAS, kFrame * sizeof(int));
-    CopyToEmuSwapped32(auxbSUp, s_auxBS, sizeof(s_auxBS));
-    int* dst[4] = { s_mainL, s_mainR, s_auxBL, s_auxBR };
-    static int in[kFrame];
-    for (int i = 0; i < 4; ++i)
+    case CMD_PB_ADDR:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      pb_addr = HILO_TO_32(addr);
+      break;
+
+    case CMD_PROCESS:
+      ProcessPBList(pb_addr);
+      break;
+
+    case CMD_MIX_AUXA:
+    case CMD_MIX_AUXB:
+      // These two commands are handled almost the same internally.
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      addr2_hi = m_cmdlist[curr_idx++];
+      addr2_lo = m_cmdlist[curr_idx++];
+      MixAUXSamples(cmd - CMD_MIX_AUXA, HILO_TO_32(addr), HILO_TO_32(addr2));
+      break;
+
+    case CMD_UPLOAD_LRS:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      UploadLRS(HILO_TO_32(addr));
+      break;
+
+    case CMD_SET_LR:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      SetMainLR(HILO_TO_32(addr));
+      break;
+
+    case CMD_UNK_08:
+      AX_REPORT_GAME_QUIRK(UsesUnimplementedAXCommand);
+      curr_idx += 10;
+      break;  // TODO: check
+
+    case CMD_MIX_AUXB_NOWRITE:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      MixAUXSamples(1, 0, HILO_TO_32(addr));
+      break;
+
+    case CMD_UNK_0A:
+    case CMD_UNK_0B:
+    case CMD_UNK_0C:
+      // nop in all 6 known ucodes we handle here
+      break;
+
+    case CMD_MORE:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      size = m_cmdlist[curr_idx++];
+
+      // (RecompArch: a list too long for the buffer ends the frame; Dolphin goes on from the
+      // start of the list it already has)
+      if (!CopyCmdList(HILO_TO_32(addr), size))
+      {
+        end = true;
+        break;
+      }
+      curr_idx = 0;
+      break;
+
+    case CMD_OUTPUT:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      addr2_hi = m_cmdlist[curr_idx++];
+      addr2_lo = m_cmdlist[curr_idx++];
+      OutputSamples(HILO_TO_32(addr2), HILO_TO_32(addr));
+      break;
+
+    case CMD_END:
+      end = true;
+      break;
+
+    case CMD_MIX_AUXB_LR:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      addr2_hi = m_cmdlist[curr_idx++];
+      addr2_lo = m_cmdlist[curr_idx++];
+      MixAUXBLR(HILO_TO_32(addr), HILO_TO_32(addr2));
+      break;
+
+    case CMD_SET_OPPOSITE_LR:
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      SetOppositeLR(HILO_TO_32(addr));
+      break;
+
+    case CMD_COMPRESSOR:
     {
-        CopyFromEmuSwapped32(in, dl[i], sizeof(in));
-        for (int j = 0; j < kFrame; ++j) dst[i][j] += in[j];
+      // 0x4e8a8b21 doesn't have this command, but it doesn't range-check
+      // the value properly and ends up jumping into a mixer function
+      u16 threshold = m_cmdlist[curr_idx++];
+      u16 frames = m_cmdlist[curr_idx++];
+      addr_hi = m_cmdlist[curr_idx++];
+      addr_lo = m_cmdlist[curr_idx++];
+      RunCompressor(threshold, frames, HILO_TO_32(addr), 5);
+      break;
     }
-}
-}   // namespace
 
-void AXGC_Reset() { s_compressorPos = 0; }
-
-void AXGC_SetUCodeCRC(uint32_t crc)
-{
-    s_crc = crc;
-    LOG_INFO("AX (GameCube): ucode crc {:08x}{}", crc, crc == kOldUCode ? " (first version: no low-pass filter)" : "");
-}
-
-void AXGC_ProcessCommandList(uint32_t addr, uint16_t size)
-{
-    if (size >= 512) { LOG_ERROR("AX: command list too large ({})", size); return; }
-    CopyFromEmuSwapped16(s_cmdlist, addr, size * 2);
-    uint32_t i = 0;
-    auto nxt = [&]() -> uint16_t { return i < 512 ? s_cmdlist[i++] : 0; };
-    auto nxt32 = [&]() -> uint32_t { uint32_t hi = nxt(); return (hi << 16) | nxt(); };
-    uint32_t pbAddr = 0;
-    for (int guard = 0; guard < 1024; guard++)
+    // Send the contents of AUXA LRS and AUXB S to RAM, and
+    // mix data to MAIN LR and AUXB LR.
+    case CMD_SEND_AUX_AND_MIX:
     {
-        uint16_t cmd = nxt();
-        switch (cmd)
-        {
-        case 0x00: SetupProcessing(nxt32()); break;
-        case 0x01: { uint32_t a = nxt32(); uint16_t m = nxt(), va = nxt(), vb = nxt(); DownloadAndMixWithVolume(a, m, va, vb); break; }
-        case 0x02: pbAddr = nxt32(); break;
-        case 0x03: ProcessPBList(pbAddr); break;
-        case 0x04: case 0x05: { uint32_t w = nxt32(); uint32_t r = nxt32(); MixAUXSamples(cmd - 0x04, w, r); break; }
-        case 0x06: UploadLRS(nxt32()); break;
-        case 0x07: SetMainLR(nxt32(), false); break;
-        case 0x08: i += 10; break;   // unknown, unused by known games
-        case 0x09: MixAUXSamples(1, 0, nxt32()); break;
-        case 0x0A: case 0x0B: case 0x0C: break;   // no-ops
-        case 0x0D:
-        {
-            // more commands: continue with another list
-            uint32_t a = nxt32();
-            uint16_t n = nxt();
-            if (n >= 512) { LOG_ERROR("AX: command list too large ({})", n); return; }
-            CopyFromEmuSwapped16(s_cmdlist, a, n * 2);
-            i = 0;
-            break;
-        }
-        case 0x0E: { uint32_t s = nxt32(); uint32_t lr = nxt32(); OutputSamples(lr, s); break; }
-        case 0x0F: return;
-        case 0x10: { uint32_t u = nxt32(); uint32_t d = nxt32(); MixAUXBLR(u, d); break; }
-        case 0x11: SetMainLR(nxt32(), true); break;
-        case 0x12: { uint16_t th = nxt(), fr = nxt(); RunCompressor(th, fr, nxt32(), kMillis); break; }
-        case 0x13:
-        {
-            uint32_t auxaUp = nxt32(), auxbSUp = nxt32();
-            uint32_t dl[4];
-            for (auto& d : dl) d = nxt32();
-            SendAUXAndMix(auxaUp, auxbSUp, dl);
-            break;
-        }
-        default: LOG_WARN("AX (GameCube): unknown command {:x}", cmd); return;
-        }
+      // Address for AUXA LRS upload
+      u16 auxa_lrs_up_hi = m_cmdlist[curr_idx++];
+      u16 auxa_lrs_up_lo = m_cmdlist[curr_idx++];
+
+      // Address for AUXB S upload
+      u16 auxb_s_up_hi = m_cmdlist[curr_idx++];
+      u16 auxb_s_up_lo = m_cmdlist[curr_idx++];
+
+      // Address to read data for Main L
+      u16 main_l_dl_hi = m_cmdlist[curr_idx++];
+      u16 main_l_dl_lo = m_cmdlist[curr_idx++];
+
+      // Address to read data for Main R
+      u16 main_r_dl_hi = m_cmdlist[curr_idx++];
+      u16 main_r_dl_lo = m_cmdlist[curr_idx++];
+
+      // Address to read data for AUXB L
+      u16 auxb_l_dl_hi = m_cmdlist[curr_idx++];
+      u16 auxb_l_dl_lo = m_cmdlist[curr_idx++];
+
+      // Address to read data for AUXB R
+      u16 auxb_r_dl_hi = m_cmdlist[curr_idx++];
+      u16 auxb_r_dl_lo = m_cmdlist[curr_idx++];
+
+      SendAUXAndMix(HILO_TO_32(auxa_lrs_up), HILO_TO_32(auxb_s_up), HILO_TO_32(main_l_dl),
+                    HILO_TO_32(main_r_dl), HILO_TO_32(auxb_l_dl), HILO_TO_32(auxb_r_dl));
+      break;
     }
+
+    default:
+      ERROR_LOG_FMT(DSPHLE, "Unknown command in AX command list: {:04x}", cmd);
+      end = true;
+      break;
+    }
+  }
 }
+
+AXMixControl AXUCode::ConvertMixerControl(u32 mixer_control)
+{
+  u32 ret = 0;
+
+  // TODO: find other UCode versions with different mixer_control values
+  if (m_crc == 0x4e8a8b21)
+  {
+    if (mixer_control & 0x0010)
+    {
+      // DPL2 mixing
+      ret |= MIX_MAIN_L | MIX_MAIN_R;
+      if ((mixer_control & 0x0006) == 0)
+        ret |= MIX_AUXB_L | MIX_AUXB_R;
+      if ((mixer_control & 0x0007) == 1)
+        ret |= MIX_AUXA_L | MIX_AUXA_R | MIX_AUXA_S;
+    }
+    else
+    {
+      // non-DPL2 mixing
+      ret |= MIX_MAIN_L | MIX_MAIN_R;
+      if (mixer_control & 0x0001)
+        ret |= MIX_AUXA_L | MIX_AUXA_R;
+      if (mixer_control & 0x0002)
+        ret |= MIX_AUXB_L | MIX_AUXB_R;
+      if (mixer_control & 0x0004)
+      {
+        ret |= MIX_MAIN_S;
+        if (ret & MIX_AUXA_L)
+          ret |= MIX_AUXA_S;
+        if (ret & MIX_AUXB_L)
+          ret |= MIX_AUXB_S;
+      }
+    }
+    if (mixer_control & 0x0008)
+      ret |= MIX_ALL_RAMPS;
+  }
+  else
+  {
+    // newer GameCube ucodes
+    if (mixer_control & 0x0001)
+      ret |= MIX_MAIN_L;
+    if (mixer_control & 0x0002)
+      ret |= MIX_MAIN_R;
+    if (mixer_control & 0x0004)
+      ret |= MIX_MAIN_S;
+    if (mixer_control & 0x0008)
+      ret |= MIX_MAIN_L_RAMP | MIX_MAIN_R_RAMP | MIX_MAIN_S_RAMP;
+
+    if (mixer_control & 0x0010)
+      ret |= MIX_AUXA_L;
+    if (mixer_control & 0x0020)
+      ret |= MIX_AUXA_R;
+    if (mixer_control & 0x0040)
+      ret |= MIX_AUXA_L_RAMP | MIX_AUXA_R_RAMP;
+    if (mixer_control & 0x0080)
+      ret |= MIX_AUXA_S;
+    if (mixer_control & 0x0100)
+      ret |= MIX_AUXA_S_RAMP;
+
+    if (mixer_control & 0x0200)
+      ret |= MIX_AUXB_L;
+    if (mixer_control & 0x0400)
+      ret |= MIX_AUXB_R;
+    if (mixer_control & 0x0800)
+      ret |= MIX_AUXB_L_RAMP | MIX_AUXB_R_RAMP;
+    if (mixer_control & 0x1000)
+      ret |= MIX_AUXB_S;
+    if (mixer_control & 0x2000)
+      ret |= MIX_AUXB_S_RAMP;
+
+    // TODO: 0x4000 is used for Dolby Pro 2 sound mixing
+    // It selects the input surround channel for all AUXB mixing channels.
+    // This will only matter once we have ITD support.
+  }
+
+  return (AXMixControl)ret;
+}
+
+void AXUCode::SetupProcessing(u32 init_addr)
+{
+  const std::array<BufferDesc, 9> buffers = {{
+      {m_samples_main_left, 32},
+      {m_samples_main_right, 32},
+      {m_samples_main_surround, 32},
+      {m_samples_auxA_left, 32},
+      {m_samples_auxA_right, 32},
+      {m_samples_auxA_surround, 32},
+      {m_samples_auxB_left, 32},
+      {m_samples_auxB_right, 32},
+      {m_samples_auxB_surround, 32},
+  }};
+  InitMixingBuffers<5 /*ms*/>(init_addr, buffers);
+}
+
+void AXUCode::DownloadAndMixWithVolume(u32 addr, u16 vol_main, u16 vol_auxa, u16 vol_auxb)
+{
+  int* buffers_main[3] = {m_samples_main_left, m_samples_main_right, m_samples_main_surround};
+  int* buffers_auxa[3] = {m_samples_auxA_left, m_samples_auxA_right, m_samples_auxA_surround};
+  int* buffers_auxb[3] = {m_samples_auxB_left, m_samples_auxB_right, m_samples_auxB_surround};
+  int** buffers[3] = {buffers_main, buffers_auxa, buffers_auxb};
+  u16 volumes[3] = {vol_main, vol_auxa, vol_auxb};
+
+  auto& memory = Memory::GetMemory();
+  for (u32 i = 0; i < 3; ++i)
+  {
+    int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(addr, 3 * 5 * 32 * sizeof(int)));
+    u16 volume = volumes[i];
+    for (u32 j = 0; j < 3; ++j)
+    {
+      int* buffer = buffers[i][j];
+      for (u32 k = 0; k < 5 * 32; ++k)
+      {
+        s64 sample = (s64)(s32)Common::swap32(*ptr++);
+        sample *= volume;
+        buffer[k] += (s32)(sample >> 15);
+      }
+    }
+  }
+}
+
+// Determines if this version of the UCode has a PBLowPassFilter in its AXPB layout.
+static bool HasLpf(u32 crc)
+{
+  return crc != 0x4E8A8B21;
+}
+
+// Read a PB from MRAM/ARAM
+void AXUCode::ReadPB(Memory::MemoryManager& memory, u32 addr, AXPB& pb)
+{
+  if (HasLpf(m_crc))
+  {
+    u16* dst = (u16*)&pb;
+    memory.CopyFromEmuSwapped<u16>(dst, addr, sizeof(pb));
+  }
+  else
+  {
+    // Skip lpf field.
+
+    char* dst = (char*)&pb;
+
+    constexpr size_t lpf_off = offsetof(AXPB, lpf);
+    constexpr size_t lc_off = offsetof(AXPB, loop_counter);
+
+    memory.CopyFromEmuSwapped<u16>((u16*)dst, addr, lpf_off);
+    memset(dst + lpf_off, 0, lc_off - lpf_off);
+    memory.CopyFromEmuSwapped<u16>((u16*)(dst + lc_off), addr + lpf_off, sizeof(pb) - lc_off);
+  }
+}
+
+// Write a PB back to MRAM/ARAM
+void AXUCode::WritePB(Memory::MemoryManager& memory, u32 addr, const AXPB& pb)
+{
+  if (HasLpf(m_crc))
+  {
+    const u16* src = (const u16*)&pb;
+    memory.CopyToEmuSwapped<u16>(addr, src, sizeof(pb));
+  }
+  else
+  {
+    // We skip lpf in this layout.
+
+    const char* src = (const char*)&pb;
+    constexpr size_t lpf_off = offsetof(AXPB, lpf);
+    constexpr size_t lc_off = offsetof(AXPB, loop_counter);
+
+    memory.CopyToEmuSwapped<u16>(addr, (const u16*)src, lpf_off);
+    memory.CopyToEmuSwapped<u16>(addr + lpf_off, (const u16*)(src + lc_off), sizeof(pb) - lc_off);
+  }
+}
+
+void AXUCode::ProcessPBList(u32 pb_addr)
+{
+  // Samples per millisecond. In theory DSP sampling rate can be changed from
+  // 32KHz to 48KHz, but AX always process at 32KHz.
+  constexpr u32 spms = 32;
+
+  AXPB pb;
+
+  auto& memory = Memory::GetMemory();
+  // (RecompArch: at most 1024 PBs, so a PB that links to itself can't hang the game)
+  u32 pb_count = 0;
+  while (pb_addr && pb_count++ < 1024)
+  {
+    AXBuffers buffers = {{m_samples_main_left, m_samples_main_right, m_samples_main_surround,
+                          m_samples_auxA_left, m_samples_auxA_right, m_samples_auxA_surround,
+                          m_samples_auxB_left, m_samples_auxB_right, m_samples_auxB_surround}};
+
+    ReadPB(memory, pb_addr, pb);
+
+    PBUpdateData updates = LoadPBUpdates(memory, pb);
+
+    for (int curr_ms = 0; curr_ms < 5; ++curr_ms)
+    {
+      ApplyUpdatesForMs(curr_ms, pb, pb.updates.num_updates, updates);
+
+      ProcessVoice(static_cast<HLEAccelerator*>(m_accelerator.get()), pb, buffers, spms,
+                   ConvertMixerControl(pb.mixer_control),
+                   m_coeffs_checksum ? m_coeffs.data() : nullptr, false);
+
+      // Forward the buffers
+      for (auto& ptr : buffers.ptrs)
+        ptr += spms;
+    }
+
+    WritePB(memory, pb_addr, pb);
+    pb_addr = HILO_TO_32(pb.next_pb);
+  }
+}
+
+void AXUCode::MixAUXSamples(int aux_id, u32 write_addr, u32 read_addr)
+{
+  int* buffers[3] = {nullptr};
+
+  switch (aux_id)
+  {
+  case 0:
+    buffers[0] = m_samples_auxA_left;
+    buffers[1] = m_samples_auxA_right;
+    buffers[2] = m_samples_auxA_surround;
+    break;
+
+  case 1:
+    buffers[0] = m_samples_auxB_left;
+    buffers[1] = m_samples_auxB_right;
+    buffers[2] = m_samples_auxB_surround;
+    break;
+  }
+
+  // First, we need to send the contents of our AUX buffers to the CPU.
+  auto& memory = Memory::GetMemory();
+  if (write_addr)
+  {
+    for (auto& buffer : buffers)
+    {
+      memory.CopyToEmuSwapped(write_addr, buffer, 5 * 32 * sizeof(int));
+      write_addr += 5 * 32 * sizeof(int);
+    }
+  }
+
+  // Then, we read the new temp from the CPU and add to our current
+  // temp.
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(
+      read_addr, sizeof(m_samples_main_left) + sizeof(m_samples_main_right) +
+                     sizeof(m_samples_main_surround)));
+
+  for (auto& sample : m_samples_main_left)
+    sample += (int)Common::swap32(*ptr++);
+  for (auto& sample : m_samples_main_right)
+    sample += (int)Common::swap32(*ptr++);
+  for (auto& sample : m_samples_main_surround)
+    sample += (int)Common::swap32(*ptr++);
+}
+
+void AXUCode::UploadLRS(u32 dst_addr)
+{
+  auto& memory = Memory::GetMemory();
+
+  for (const auto& samples : {m_samples_main_left, m_samples_main_right, m_samples_main_surround})
+  {
+    memory.CopyToEmuSwapped(dst_addr, samples, 5 * 32 * sizeof(int));
+    dst_addr += 5 * 32 * sizeof(int);
+  }
+}
+
+void AXUCode::SetMainLR(u32 src_addr)
+{
+  auto& memory = Memory::GetMemory();
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(src_addr, 5 * 32 * sizeof(int)));
+  for (u32 i = 0; i < 5 * 32; ++i)
+  {
+    int samp = (int)Common::swap32(*ptr++);
+    m_samples_main_left[i] = samp;
+    m_samples_main_right[i] = samp;
+    m_samples_main_surround[i] = 0;
+  }
+}
+
+void AXUCode::RunCompressor(u16 threshold, u16 release_frames, u32 table_addr, u32 millis)
+{
+  // check for L/R samples exceeding the threshold
+  bool triggered = false;
+  for (u32 i = 0; i < 32 * millis; ++i)
+  {
+    if (std::abs(m_samples_main_left[i]) > int(threshold) ||
+        std::abs(m_samples_main_right[i]) > int(threshold))
+    {
+      triggered = true;
+      break;
+    }
+  }
+
+  const u32 frame_byte_size = 32 * millis * sizeof(s16);
+  u32 table_offset = 0;
+  if (triggered)
+  {
+    // one attack frame based on previous frame
+    table_offset = m_compressor_pos * frame_byte_size;
+    // next frame will start release
+    m_compressor_pos = release_frames;
+  }
+  else if (m_compressor_pos)
+  {
+    // release
+    --m_compressor_pos;
+    // the release ramps are located after the attack ramps
+    constexpr u32 ATTACK_ENTRY_COUNT = 11;
+    table_offset = (ATTACK_ENTRY_COUNT + m_compressor_pos) * frame_byte_size;
+  }
+  else
+  {
+    return;
+  }
+
+  // apply the selected ramp
+  auto& memory = Memory::GetMemory();
+  u16* ramp = reinterpret_cast<u16*>(
+      memory.GetPointerForRange(table_addr + table_offset, 32 * millis * sizeof(u16)));
+  for (u32 i = 0; i < 32 * millis; ++i)
+  {
+    u16 coef = Common::swap16(*ramp++);
+    m_samples_main_left[i] = (s64(m_samples_main_left[i]) * coef) >> 15;
+    m_samples_main_right[i] = (s64(m_samples_main_right[i]) * coef) >> 15;
+  }
+}
+
+void AXUCode::OutputSamples(u32 lr_addr, u32 surround_addr)
+{
+  auto& memory = Memory::GetMemory();
+  memory.CopyToEmuSwapped(surround_addr, m_samples_main_surround, 5 * 32 * sizeof(int));
+
+  // 32 samples per ms, 5 ms, 2 channels
+  short buffer[5 * 32 * 2];
+
+  // Output samples clamped to 16 bits and interlaced RLRLRLRLRL...
+  for (u32 i = 0; i < 5 * 32; ++i)
+  {
+    s16 left = ClampS16(m_samples_main_left[i]);
+    s16 right = ClampS16(m_samples_main_right[i]);
+
+    buffer[2 * i + 0] = Common::swap16(right);
+    buffer[2 * i + 1] = Common::swap16(left);
+  }
+
+  memory.CopyToEmu(lr_addr, buffer, sizeof(buffer));
+}
+
+void AXUCode::MixAUXBLR(u32 ul_addr, u32 dl_addr)
+{
+  // Upload AUXB L/R
+  auto& memory = Memory::GetMemory();
+  memory.CopyToEmuSwapped(ul_addr, m_samples_auxB_left, sizeof(m_samples_auxB_left));
+  memory.CopyToEmuSwapped(ul_addr + sizeof(m_samples_auxB_left), m_samples_auxB_right,
+                          sizeof(m_samples_auxB_right));
+
+  // Mix AUXB L/R to MAIN L/R, and replace AUXB L/R
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(dl_addr, 2 * 5 * 32 * sizeof(int)));
+  for (u32 i = 0; i < 5 * 32; ++i)
+  {
+    int samp = Common::swap32(*ptr++);
+    m_samples_auxB_left[i] = samp;
+    m_samples_main_left[i] += samp;
+  }
+  for (u32 i = 0; i < 5 * 32; ++i)
+  {
+    int samp = Common::swap32(*ptr++);
+    m_samples_auxB_right[i] = samp;
+    m_samples_main_right[i] -= samp;
+  }
+}
+
+void AXUCode::SetOppositeLR(u32 src_addr)
+{
+  auto& memory = Memory::GetMemory();
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(src_addr, 5 * 32 * sizeof(int)));
+  for (u32 i = 0; i < 5 * 32; ++i)
+  {
+    int inp = Common::swap32(*ptr++);
+    m_samples_main_left[i] = -inp;
+    m_samples_main_right[i] = inp;
+    m_samples_main_surround[i] = 0;
+  }
+}
+
+void AXUCode::SendAUXAndMix(u32 auxa_lrs_up, u32 auxb_s_up, u32 main_l_dl, u32 main_r_dl,
+                            u32 auxb_l_dl, u32 auxb_r_dl)
+{
+  // Upload AUXA LRS
+  auto& memory = Memory::GetMemory();
+  memory.CopyToEmuSwapped(auxa_lrs_up, m_samples_auxA_left, 32 * 5 * sizeof(int));
+  memory.CopyToEmuSwapped(auxa_lrs_up + 32 * 5 * sizeof(int), m_samples_auxA_right,
+                          32 * 5 * sizeof(int));
+  memory.CopyToEmuSwapped(auxa_lrs_up + 2 * 32 * 5 * sizeof(int), m_samples_auxA_surround,
+                          32 * 5 * sizeof(int));
+
+  // Upload AUXB S
+  memory.CopyToEmuSwapped(auxb_s_up, m_samples_auxB_surround, sizeof(m_samples_auxB_surround));
+
+  // Download buffers and addresses
+  const std::array<int*, 4> dl_buffers{
+      m_samples_main_left,
+      m_samples_main_right,
+      m_samples_auxB_left,
+      m_samples_auxB_right,
+  };
+  const std::array<u32, 4> dl_addrs{
+      main_l_dl,
+      main_r_dl,
+      auxb_l_dl,
+      auxb_r_dl,
+  };
+
+  // Download and mix
+  for (size_t i = 0; i < dl_buffers.size(); ++i)
+  {
+    const int* dl_src =
+        reinterpret_cast<int*>(memory.GetPointerForRange(dl_addrs[i], 32 * 5 * sizeof(int)));
+    for (size_t j = 0; j < 32 * 5; ++j)
+      dl_buffers[i][j] += (int)Common::swap32(*dl_src++);
+  }
+}
+
+void AXUCode::ProcessCommandList(u32 addr, u16 size)
+{
+  // (Dolphin's HandleMail, on the command list's address mail)
+  if (!CopyCmdList(addr, size))
+    return;
+  HandleCommandList();
+  m_cmdlist_size = 0;
+}
+
+bool AXUCode::CopyCmdList(u32 addr, u16 size)
+{
+  if (size >= CMDLIST_WORDS)
+  {
+    ERROR_LOG_FMT(DSPHLE, "Command list at {:08x} is too large: size={}", addr, size);
+    return false;
+  }
+
+  auto& memory = Memory::GetMemory();
+  memory.CopyFromEmuSwapped(m_cmdlist, addr, size * sizeof(u16));
+  return true;
+}
+
+}  // namespace DSP::HLE

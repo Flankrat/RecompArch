@@ -1,8 +1,14 @@
-"""Tests for tools/recomp.py's lowered hardware register accesses (hw_target, hw_consts,
-hw_ldst): a load or store through a base register the function built with lis 0xCC00 calls the
-block's accessor directly (PPC_HW->read32[PPC_HW_PI]...), only where every way to it gives the
-register that value, and still checks the address at run time; everything else (the Wii's 0xCD
-space, the EFB, the command port, an address not proven) stays on the generic path.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for tools/recomp.py's lowered hardware register accesses (FuncGen.hw_target and the
+register constants it is built on): a load or store through a base register the function
+built with lis 0xCC00 calls the block's accessor directly (PPC_HW->read32[PPC_HW_PI]...),
+only where every way to it gives the register that value, and still checks the address at
+run time; everything else (the Wii's 0xCD space, the EFB, the command port, an address not
+proven) stays on the generic path.
+
+These tests check which accesses the analysis lowers. What the lowered code does (the same
+host call, value and register updates as the generic path) is checked by running recompiled
+code, not by comparing the generated text.
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
@@ -16,7 +22,6 @@ sys.path.insert(0, TOOLS)
 os.environ.setdefault('RECOMP_GAME', 'brawl')
 import recomp                  # noqa: E402
 from recomp import FuncGen     # noqa: E402
-from ppc import decode         # noqa: E402
 
 START = 0x80001000
 
@@ -77,41 +82,40 @@ def bne(frm, to):   # bc 4,2,to
 BLR = 0x4E800020
 
 
+def ori(a, s, imm):
+    return dform(24, s, a, imm)
+
+
+def mtlr(s):
+    return 0x7C0803A6 | (s << 21)
+
+
 class FakeDol:
     def __init__(self, words):
         self.words = words
 
     def read32(self, a):
-        return self.words[a]
+        return self.words.get(a)   # (None outside the words: no code there)
 
 
-def func(words, labels=(), **extra):
-    """A FuncGen over words at START with the labels gen would find (its branch targets),
-    ready for hw_target / insn (only what those paths read)."""
-    g = FuncGen.__new__(FuncGen)
-    g.dol = FakeDol({START + 4 * k: w for k, w in enumerate(words)})
-    g.start, g.end = START, START + 4 * len(words)
-    g.labels = set(labels)
-    g.ins, g.sw, g.ps, g.caves, g.jt = {}, {}, set(), [], {}
-    g.local_rets, g.save_rets = set(), []
-    g.mmu = False
-    g.out = []
-    g.rc = types.SimpleNamespace(probes={}, patches={}, stack_jumps=(), dyn={})
-    g.is_code_jump = lambda a, i: False
-    for k, v in extra.items():
-        setattr(g, k, v)
-    return g
+def func(words, **settings):
+    """A FuncGen over words at START, built the way the generator builds one: a unit (the
+    image, is_func, and its settings: switched = game options' words, patch_sites, ...) and
+    the function's entry. Every way into the code (its labels) comes from the words
+    themselves, as in a real build."""
+    unit = types.SimpleNamespace(dol=FakeDol({START + 4 * k: w for k, w in enumerate(words)}),
+                                 is_func=lambda a: False, fname=lambda a: f'fn_{a:08X}', **settings)
+    return FuncGen(unit, {'start': START, 'end': START + 4 * len(words)})
 
 
 def at(k):
     return START + 4 * k
 
 
-def emit(g, k):
-    """The C++ for the instruction at index k."""
-    g.out = []
-    g.insn(at(k), decode(g.dol.read32(at(k))))
-    return '\n'.join(s.strip() for s in g.out)
+def return_point_at(k, reg=5):
+    """lis/ori/mtlr rN with rN = at(k): makes at(k) a local routine's return point (a way in
+    from outside the function's own branches: R4.8.2's constant return addresses)."""
+    return [lis(reg, at(k) >> 16), ori(reg, reg, at(k) & 0xFFFF), mtlr(reg)]
 
 
 class Blocks(unittest.TestCase):
@@ -149,20 +153,22 @@ class Scan(unittest.TestCase):
     def test_polling_loop(self):
         # lis r3,0xCC00; L: lhz r0,0x500A(r3); andi. r0,r0,0x20; bne L: the label's only other
         # way in is the loop, which keeps r3
-        g = func([lis(3, 0xCC00), lhz(0, 0x500A, 3), andi_(0, 0, 0x20), bne(at(3), at(1)), BLR], labels=[at(1)])
+        g = func([lis(3, 0xCC00), lhz(0, 0x500A, 3), andi_(0, 0, 0x20), bne(at(3), at(1)), BLR])
         self.assertEqual(g.hw_target(at(1), 'lhz', 3, 0x500A), ('DSP', 0xCC00500A))
 
     def test_ways_that_disagree(self):
         # one way builds 0xCC00, the other 0xCD00: not known at the join
-        g = func([bne(at(0), at(3)), lis(3, 0xCC00), b(at(2), at(4)), lis(3, 0xCD00), lwz(0, 0x3004, 3), BLR],
-                 labels=[at(3), at(4)])
+        g = func([bne(at(0), at(3)), lis(3, 0xCC00), b(at(2), at(4)), lis(3, 0xCD00), lwz(0, 0x3004, 3), BLR])
         self.assertIsNone(g.hw_target(at(4), 'lwz', 3, 0x3004))
 
     def test_label_from_outside(self):
         # a label the function's own branches don't explain (a local routine's return point):
         # nothing known there
-        g = func([lis(3, 0xCC00), lwz(0, 0x3004, 3), BLR], labels=[at(1)], local_rets={at(1)})
-        self.assertIsNone(g.hw_target(at(1), 'lwz', 3, 0x3004))
+        g = func([lis(3, 0xCC00)] + return_point_at(4) + [lwz(0, 0x3004, 3), BLR])
+        self.assertIsNone(g.hw_target(at(4), 'lwz', 3, 0x3004))
+        # (the same code with the return point elsewhere, at the blr: lowered)
+        g = func([lis(3, 0xCC00)] + return_point_at(5) + [lwz(0, 0x3004, 3), BLR])
+        self.assertEqual(g.hw_target(at(4), 'lwz', 3, 0x3004), ('PI', 0xCC003004))
 
     def test_calls(self):
         # a call loses r3 (volatile) but keeps r31 (the EABI)
@@ -190,8 +196,10 @@ class Scan(unittest.TestCase):
 
     def test_game_option_or_patch_site(self):
         words = [lis(3, 0xCC00), lwz(0, 0x3004, 3), BLR]
-        self.assertIsNone(func(words, sw={at(1): [(0, 0)]}).hw_target(at(1), 'lwz', 3, 0x3004))
-        self.assertIsNone(func(words, ps={at(0)}, labels=[at(1)]).hw_target(at(1), 'lwz', 3, 0x3004))
+        self.assertIsNone(func(words, switched={at(1): [(0, 0)]}).hw_target(at(1), 'lwz', 3, 0x3004))
+        # (a patch site's next word is a way in: the patched code may come back there)
+        self.assertIsNone(func(words, patch_sites={at(0)}).hw_target(at(1), 'lwz', 3, 0x3004))
+        self.assertEqual(func(words).hw_target(at(1), 'lwz', 3, 0x3004), ('PI', 0xCC003004))
 
     def test_switch_off(self):
         g = func([lis(3, 0xCC00), lwz(0, 0x3004, 3), BLR])
@@ -200,29 +208,6 @@ class Scan(unittest.TestCase):
             self.assertIsNone(g.hw_target(at(1), 'lwz', 3, 0x3004))
         finally:
             recomp.MMIO_LOWER = old
-
-
-class Emitted(unittest.TestCase):
-    def test_load_and_store(self):
-        g = func([lis(3, 0xCC00), lwz(31, 0x3004, 3), stw(31, 0x3004, 3), lha(5, 0x500A, 3), sth(5, 0x500A, 3),
-                  lwz(6, 0x3004, 4), BLR])
-        self.assertIn('ctx.r[31] = (ea == 0xCC003004u ? PPC_HW->read32[PPC_HW_PI](ea) : ld32(base, ea));', emit(g, 1))
-        self.assertIn('if (ea == 0xCC003004u) PPC_HW->write32[PPC_HW_PI](ea, ctx.r[31]); else st32(base, ea, ctx.r[31]);',
-                      emit(g, 2))
-        self.assertIn('ctx.r[5] = (uint32_t)(int32_t)(int16_t)(ea == 0xCC00500Au ? PPC_HW->read16[PPC_HW_DSP](ea) : '
-                      'ld16(base, ea));', emit(g, 3))
-        self.assertIn('PPC_HW->write16[PPC_HW_DSP](ea, ctx.r[5]); else st16(base, ea, ctx.r[5]);', emit(g, 4))
-        # (a base register not built here: as before)
-        self.assertEqual(emit(g, 5), 'ea = ctx.r[4] + 0x3004;\nctx.r[6] = ld32(base, ea);')
-
-    def test_paging_games_fall_back_through_the_mmu(self):
-        g = func([lis(3, 0xCC00), lwz(0, 0x3004, 3), BLR], mmu=True)
-        self.assertIn('? PPC_HW->read32[PPC_HW_PI](ea) : ppc_mmu_ld32(ctx, base, ea));', emit(g, 1))
-
-    def test_update_form_still_updates(self):
-        g = func([lis(3, 0xCC00), lhzu(4, 0x2034, 3), BLR])
-        self.assertIn('PPC_HW->read16[PPC_HW_VI](ea)', emit(g, 1))
-        self.assertTrue(emit(g, 1).endswith('ctx.r[3] = ea;'))
 
 
 if __name__ == '__main__':

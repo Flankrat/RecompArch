@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests of tools/rel_link.py on a made-up .rel (no game data): section placement, the .bss,
 and each relocation kind against the module itself and against main.dol (module 0).
 

@@ -16,7 +16,7 @@ constexpr KnownFile kFilesRENJ8P[] = {
 };
 }   // namespace
 
-//  game ID, name, title ID, then the system settings of a console of that region
+//  game ID, name, title ID, then console region settings for the release's own market
 //  (area, model, code, video, game, country), the file manifest and the game
 const GameRelease Releases[] = {
     { "RENE8P", "USA", TitleId("RENE"), "USA", "RVL-001(USA)", "LU", "NTSC", "US", 0x31,

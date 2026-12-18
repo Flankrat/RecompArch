@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """tools/sdk_libs.py: library functions named by their exact code (EXACT), for the ones whose
 masked code ("same code") another library function shares, and by their place in a named
 caller's calls (_by_calls)."""

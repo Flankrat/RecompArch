@@ -1,29 +1,46 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <cstdint>
 #include <string>
 #include <vector>
 
-// Host controller state (XInput layout, see platform/input.h), polled once per guest input read.
+// One player's controller as the rest of the program sees it, after bindings, dead zones,
+// keyboard and scripted input have been folded in.
 struct GamepadState
 {
     bool connected = false;
-    uint16_t buttons = 0;      // XINPUT_GAMEPAD_* bits
-    float lx = 0, ly = 0;      // left stick  -1..1
-    float rx = 0, ry = 0;      // right stick -1..1
-    float lt = 0, rt = 0;      // triggers 0..1
-    float px = -1, py = -1;    // absolute pointer override 0..1 (input scripts), -1 = none
+    uint16_t buttons = 0;           // logical PAD_* bits below
+    float lx = 0, ly = 0;           // left stick, -1..1 each, up positive
+    float rx = 0, ry = 0;           // right stick, same range
+    float lt = 0, rt = 0;           // triggers, 0..1
+    float px = -1, py = -1;         // absolute pointer 0..1 set by an input script; -1 when unset
 };
 
+// Logical buttons. The bit values follow XInput's XINPUT_GAMEPAD_* layout so a raw pad
+// reading can be used as is before the bindings are applied.
 enum : uint16_t
 {
-    PAD_DPAD_UP = 0x0001, PAD_DPAD_DOWN = 0x0002, PAD_DPAD_LEFT = 0x0004, PAD_DPAD_RIGHT = 0x0008,
-    PAD_START = 0x0010, PAD_BACK = 0x0020, PAD_LTHUMB = 0x0040, PAD_RTHUMB = 0x0080,
-    PAD_LB = 0x0100, PAD_RB = 0x0200, PAD_HOME = 0x0400,   // 0x0400: Back+Start, H, or the PS/Home button (SDL)
-    PAD_A = 0x1000, PAD_B = 0x2000, PAD_X = 0x4000, PAD_Y = 0x8000,
+    PAD_DPAD_UP = 0x0001,
+    PAD_DPAD_DOWN = 0x0002,
+    PAD_DPAD_LEFT = 0x0004,
+    PAD_DPAD_RIGHT = 0x0008,
+    PAD_START = 0x0010,
+    PAD_BACK = 0x0020,
+    PAD_LTHUMB = 0x0040,
+    PAD_RTHUMB = 0x0080,
+    PAD_LB = 0x0100,
+    PAD_RB = 0x0200,
+    PAD_HOME = 0x0400,              // Back and Start together, a key bound to it, or the pad's guide button
+    PAD_A = 0x1000,
+    PAD_B = 0x2000,
+    PAD_X = 0x4000,
+    PAD_Y = 0x8000,
 };
 
+// Reads player `index` (0-3) this moment: TAS or script input if any, else the PC controller
+// with the bindings, plus keyboard and mouse for player 1.
 void Gamepad_Poll(int index, GamepadState& out);
+// Whether player `index` has a controller (player 1 always does: the keyboard stands in).
 bool Gamepad_IsConnected(int index);
 
 // What controller `index` (player 1-4 = 0-3) is to the game, with "auto" resolved:
@@ -39,16 +56,27 @@ PadType Gamepad_Type(int index);
 // (input/gc_adapter.h): set to it (config controllerN = gc_adapter), or Auto on a game played
 // with a GameCube controller while the adapter has one in that port. Never under a TAS.
 bool Gamepad_FromAdapter(int index);
-bool Gamepad_RumbleAllowed();   // a person is playing: no input script, window focused
-void Gamepad_StopRumble();      // all motors off
-void Gamepad_ReloadBindings();  // config.ini bindings changed (settings UI)
+// Whether the motors may run now: no scripted input, and the game window exists and is focused.
+bool Gamepad_RumbleAllowed();
+// Turns off the motors of all four controller slots.
+void Gamepad_StopRumble();
+// Asks for g_config.bind and g_config.keys to be parsed again before the next poll.
+void Gamepad_ReloadBindings();
 // The hub's new bindings into g_config.bind / keys, under the lock the input thread reads
 // them with, then a reload (hub_link.cpp: it runs on another thread than the game's input)
 void Gamepad_SetBindings(const std::string (&bind)[12], const std::string (&keys)[21]);
-bool Gamepad_Scripted();        // automated input (TAS, input script, --autopress): real controllers unused
-
-// Keyboard and mouse binding names (config.ini [Keyboard])
-int Gamepad_KeyCode(const std::string& name);            // virtual-key code, 0 if unknown
-std::string Gamepad_KeyName(int vk);                     // canonical name, "NONE" if not bindable
+// True while input comes from a script, --autopress or a TAS rather than from the player.
+bool Gamepad_Scripted();
+// Looks up a key name the way it is written in the [Keyboard] section of config.ini and gives
+// its Windows virtual-key code, or 0 for a name it doesn't know. Upper/lower case and spaces in
+// the name are ignored.
+int Gamepad_KeyCode(const std::string& name);
+// The config.ini name of a virtual-key code; "NONE" if it has none.
+std::string Gamepad_KeyName(int vk);
+// Splits a config value of comma-separated key names and returns the code of each one; names
+// that aren't recognised are left out.
 std::vector<int> Gamepad_ParseKeys(const std::string& list);
-int Gamepad_HeldKey();                                   // a bindable key/button held now, or 0
+// The code of a bindable keyboard key or mouse button that is pressed right now, or 0 if none
+// is. When more than one is pressed, the first one found wins; letters are checked first, then
+// digits, then the keys that have names.
+int Gamepad_HeldKey();

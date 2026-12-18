@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Banner pictures for the hub's game list (game_art.h).
 #include "game_art.h"
 #include "../install/install.h"

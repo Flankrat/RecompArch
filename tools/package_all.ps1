@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 <#
 .SYNOPSIS
 Builds and packages every game as its own self-contained folder, dist\<program>\, with the
@@ -76,13 +77,31 @@ $Games = @($Games | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $publishDir = if ($OutDir) { [IO.Path]::GetFullPath($OutDir) } else { Join-Path $root 'dist\publish' }
 
 # the MSVC x64 developer environment (cl, link, Windows SDK, VS's CMake and Ninja)
+# Asks the Visual Studio Installer's vswhere.exe for the newest Visual Studio 17 (2022) or later
+# that has the x64 C++ tools, of any edition or product; returns its folder, or nothing
+function Find-VsWithCpp {
+    $query = @('-latest', '-products', '*', '-version', '[17.0,',
+               '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+               '-property', 'installationPath')
+    $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not [IO.File]::Exists($locator)) { return $null }
+    $found = & $locator @query
+    $first = @($found | Where-Object { $_ }) | Select-Object -First 1
+    if ($first) { return $first.Trim() }
+    return $null
+}
+# Already inside a developer prompt (VSCMD_VER set): its environment is used as it is. Otherwise
+# that installation's DevShell module sets it up here, x64 compiler for an x64 host, keeping the
+# current folder; the banner and the rest of what it prints are thrown away.
 if (-not $env:VSCMD_VER) {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    $vsDir = & $vswhere -latest -products * -version '[17.0,)' `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
-    if (-not $vsDir) { Write-Host 'Visual Studio 2022 or newer with the C++ workload is required'; exit 1 }
+    $vsDir = Find-VsWithCpp
+    if (-not $vsDir) {
+        Write-Host "No installed Visual Studio (2022 or newer) has the Desktop development with C++ workload"
+        exit 1
+    }
     Import-Module (Join-Path $vsDir 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-    Enter-VsDevShell -VsInstallPath $vsDir -SkipAutomaticLocation -Arch amd64 -HostArch amd64 -DevCmdArguments '-no_logo' | Out-Null
+    Enter-VsDevShell -VsInstallPath $vsDir -SkipAutomaticLocation `
+        -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo' | Out-Null
 }
 # The compiler: clang-cl with lld-link (VS's "C++ Clang Compiler for Windows" component) when
 # it is installed: it compiles the generated code about 2.4 times as fast as MSVC's cl (a

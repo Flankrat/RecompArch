@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // High-level replacement for the GameCube controller library (PAD), for games that read
 // GameCube controllers (Sonic Riders: Zero Gravity). When the recipe lists these functions,
 // they are replaced: a controller is reported for every connected host gamepad, with its
@@ -191,15 +191,30 @@ PPC_OVERRIDE(PADRead)
     ctx.r[3] = answered;
 }
 
-// BOOL PADReset(u32 mask) / BOOL PADRecalibrate(u32 mask): nothing to reset
-PPC_OVERRIDE(PADReset) { ctx.r[3] = 1; }
-PPC_OVERRIDE(PADRecalibrate) { ctx.r[3] = 1; }
+// the BOOL the SDK hands back on success
+constexpr uint32_t kBoolSuccess = 1;
 
-// void PADControlMotor(s32 chan, u32 command): 0 stop, 1 rumble, 2 hard stop
+// BOOL PADReset(u32 mask): the host pads need no reset, so it simply succeeds
+// (PADReset and PADRecalibrate: nothing to reset)
+PPC_OVERRIDE(PADReset)
+{
+    ctx.r[3] = kBoolSuccess;
+}
+
+// BOOL PADRecalibrate(u32 mask): nothing to calibrate on a host pad; succeeds as well
+PPC_OVERRIDE(PADRecalibrate)
+{
+    ctx.r[3] = kBoolSuccess;
+}
+
+// void PADControlMotor(s32 chan, u32 command): ports 0..3 only; command 1 starts the motor
+// (commands: 0 stop, 1 rumble, 2 hard stop)
 PPC_OVERRIDE(PADControlMotor)
 {
-    int chan = (int)ctx.r[3];
-    if (chan < 0 || chan > 3) return;
+    const uint32_t rawChannel = ctx.r[3];
+    const int chan = static_cast<int>(rawChannel);
+    const bool channelInRange = chan >= 0 && chan <= 3;
+    if (!channelInRange) return;
     bool on = ctx.r[4] == 1 && g_config.rumble && Gamepad_RumbleAllowed();
     if (s_motor[chan] != on)
     {

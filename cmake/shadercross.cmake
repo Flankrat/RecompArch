@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Post-processing shaders (runtime/gx/postprocess.cpp) are written in Dolphin's GLSL format, and
 # are compiled the way Dolphin compiles shaders for its Vulkan and D3D backends: GLSL to SPIR-V
 # with glslang, then SPIR-V to HLSL with SPIRV-Cross (runtime/gx/glsl_hlsl.cpp), which every
@@ -5,9 +6,11 @@
 #
 # glslang (https://github.com/KhronosGroup/glslang, BSD-3-Clause and friends): the GLSL front end
 # and SPIR-V generator only (no HLSL input, no spirv-opt, no tools). Its SPIRV/hex_float.h is
-# SPIRV-Tools' header under Apache-2.0, which GPL-2.0-only code can't link, so it's replaced at
+# SPIRV-Tools' header under Apache-2.0, which is not compatible with version 2 of the GPL (this
+# program is GPL-2.0-or-later and stays usable under version 2), so it's replaced at
 # download by cmake/glslang/hex_float.h (the little of it glslang uses, written for RecompArch),
 # and bitutils.h, which only that header included, by an empty file (glslang's CMake lists it).
+# Apache-2.0 code stays out of the main program (see CONTRIBUTING.md).
 set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
 set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
 set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)

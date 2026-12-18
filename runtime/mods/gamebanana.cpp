@@ -1,237 +1,496 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
+// GameBanana client (public API v11): request addresses, tolerant JSON field readers, the
+// listing/profile readers and the description HTML-to-text converter.
 #include "gamebanana.h"
 #include "../log.h"
 #include "../net/http.h"
-
 #include <nlohmann/json.hpp>
-
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
 #include <format>
-
-using json = nlohmann::json;
+#include <limits>
+#include <string_view>
 
 namespace
 {
-const char* const kApi = "https://gamebanana.com/apiv11";
+using Json = nlohmann::json;
 
-std::string Str(const json& j, const char* key)
+constexpr const char* ApiBaseAddress = "https://gamebanana.com/apiv11";
+constexpr int MaximumListPages = 20;
+constexpr const char* DefaultModelName = "Mod";
+constexpr const char* AnswerNotUnderstoodMessage =
+    "GameBanana sent back something that is not a readable answer; try again later.";
+
+// ---------------------------------------------------------------- JSON values
+
+// True when the text is a JSON object; the parsed object is left in answerObject.
+bool ParseAnswerObject(const std::string& answerText, Json& answerObject)
 {
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null()) return {};
-    if (it->is_string()) return it->get<std::string>();
-    if (it->is_number()) return std::to_string(it->get<int64_t>());
-    return {};
+    answerObject = Json::parse(answerText, nullptr, false);
+    return answerObject.is_object();
 }
 
-int64_t Num(const json& j, const char* key)
+int64_t WholeNumberOf(const Json& fieldValue)
 {
-    auto it = j.find(key);
-    if (it == j.end()) return 0;
-    if (it->is_number()) return it->get<int64_t>();
-    if (it->is_string()) return atoll(it->get<std::string>().c_str());
+    if (fieldValue.is_number_unsigned())
+        return static_cast<int64_t>(fieldValue.get<uint64_t>());
+    if (fieldValue.is_number_integer())
+        return fieldValue.get<int64_t>();
+    const double floatingValue = std::trunc(fieldValue.get<double>());
+    if (std::isnan(floatingValue))
+        return 0;
+    // keep out-of-range values at the ends instead of overflowing
+    if (floatingValue >= 9223372036854775807.0)
+        return std::numeric_limits<int64_t>::max();
+    if (floatingValue <= -9223372036854775808.0)
+        return std::numeric_limits<int64_t>::min();
+    return static_cast<int64_t>(floatingValue);
+}
+
+int64_t NumberFieldValue(const Json& ownerObject, const char* fieldName)
+{
+    if (!ownerObject.is_object())
+        return 0;
+    const auto fieldEntry = ownerObject.find(fieldName);
+    if (fieldEntry == ownerObject.end())
+        return 0;
+    const Json& fieldValue = *fieldEntry;
+    if (fieldValue.is_number())
+        return WholeNumberOf(fieldValue);
+    if (fieldValue.is_string())
+        return std::atoll(fieldValue.get_ref<const std::string&>().c_str());
     return 0;
 }
 
-bool Bool(const json& j, const char* key)
+std::string StringFieldValue(const Json& ownerObject, const char* fieldName)
 {
-    auto it = j.find(key);
-    return it != j.end() && it->is_boolean() && it->get<bool>();
+    if (!ownerObject.is_object())
+        return {};
+    const auto fieldEntry = ownerObject.find(fieldName);
+    if (fieldEntry == ownerObject.end())
+        return {};
+    const Json& fieldValue = *fieldEntry;
+    if (fieldValue.is_string())
+        return fieldValue.get<std::string>();
+    // numbers are printed from their signed 64-bit reading, so a value past
+    // the signed maximum shows up negative here just as in a number field
+    if (fieldValue.is_number())
+        return std::to_string(WholeNumberOf(fieldValue));
+    return {};
 }
 
-// preview media: _aImages[{_sBaseUrl, _sFile, _sFile220, _sFile530, ...}]
-std::string Image(const json& img, const char* sizeKey)
+bool BooleanFieldValue(const Json& ownerObject, const char* fieldName)
 {
-    std::string base = Str(img, "_sBaseUrl"), file = Str(img, sizeKey);
-    if (file.empty()) file = Str(img, "_sFile");
-    return base.empty() || file.empty() ? std::string() : base + "/" + file;
+    if (!ownerObject.is_object())
+        return false;
+    const auto fieldEntry = ownerObject.find(fieldName);
+    return fieldEntry != ownerObject.end() && fieldEntry->is_boolean() && fieldEntry->get<bool>();
 }
 
-void ReadCommon(const json& r, GbMod& m)
+// ---------------------------------------------------------------- HTML to text
+
+// UTF-8 bit pattern for any 32-bit value; no range check on purpose.
+std::string EncodeCodePointAsUtf8(uint32_t codePoint)
 {
-    m.id = (uint64_t)Num(r, "_idRow");
-    m.model = Str(r, "_sModelName");
-    m.name = Str(r, "_sName");
-    m.url = Str(r, "_sProfileUrl");
-    m.version = Str(r, "_sVersion");
-    m.added = Num(r, "_tsDateAdded");
-    m.modified = Num(r, "_tsDateModified");
-    if (int64_t u = Num(r, "_tsDateUpdated")) m.modified = std::max(m.modified, u);
-    m.views = (uint32_t)Num(r, "_nViewCount");
-    if (r.contains("_nLikeCount")) m.likes = (uint32_t)Num(r, "_nLikeCount");
-    if (r.contains("_nDownloadCount")) m.downloads = (uint32_t)Num(r, "_nDownloadCount");
-    if (auto s = r.find("_aSubmitter"); s != r.end() && s->is_object()) m.author = Str(*s, "_sName");
-    for (const char* key : { "_aCategory", "_aRootCategory" })
-        if (auto c = r.find(key); c != r.end() && c->is_object() && m.category.empty()) m.category = Str(*c, "_sName");
-    if (auto p = r.find("_aPreviewMedia"); p != r.end() && p->is_object())
-        if (auto imgs = p->find("_aImages"); imgs != p->end() && imgs->is_array() && !imgs->empty())
+    static constexpr std::array<unsigned, 5> LeadByteMarks = { 0x00, 0x00, 0xC0, 0xE0, 0xF0 };
+    const int byteCount = codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+    std::string encodedBytes(static_cast<size_t>(byteCount), '\0');
+    uint32_t remainingBits = codePoint;
+    for (int bytePosition = byteCount - 1; bytePosition > 0; --bytePosition)
+    {
+        encodedBytes[static_cast<size_t>(bytePosition)] = static_cast<char>(0x80 | (remainingBits & 0x3F));
+        remainingBits >>= 6;
+    }
+    encodedBytes[0] = static_cast<char>((LeadByteMarks[static_cast<size_t>(byteCount)] | remainingBits) & 0xFF);
+    return encodedBytes;
+}
+
+struct NamedEntity
+{
+    std::string_view entityName;
+    std::string_view replacementText;
+};
+
+// the HTML entity names we decode, in no particular order; looked up by scanning one entry at a time
+constexpr std::array<NamedEntity, 6> NamedEntities = { {
+    { "amp", "&" },
+    { "apos", "'" },
+    { "gt", ">" },
+    { "lt", "<" },
+    { "nbsp", " " },
+    { "quot", "\"" },
+} };
+
+constexpr size_t MaximumEntityLength = 10;
+
+struct EntityDecoding
+{
+    size_t consumedLength = 0;   // 0: not an entity, the '&' stands for itself
+    std::string contribution;
+};
+
+EntityDecoding DecodeEntity(const std::string& html, size_t ampersandPosition)
+{
+    EntityDecoding entityDecoding;
+    const size_t semicolonPosition = html.find(';', ampersandPosition + 1);
+    if (semicolonPosition == std::string::npos || semicolonPosition - ampersandPosition > MaximumEntityLength)
+        return entityDecoding;
+    const std::string entityBody = html.substr(ampersandPosition + 1, semicolonPosition - ampersandPosition - 1);
+
+    if (!entityBody.empty() && entityBody.front() == '#')
+    {
+        const bool hexadecimalNumber = entityBody.size() > 1 && (entityBody[1] == 'x' || entityBody[1] == 'X');
+        const std::string numberDigits = entityBody.substr(hexadecimalNumber ? 2 : 1);
+        const auto numericValue =
+            static_cast<uint32_t>(std::strtoul(numberDigits.c_str(), nullptr, hexadecimalNumber ? 16 : 10));
+        if (numericValue == 0)
+            return entityDecoding;
+        entityDecoding.contribution = EncodeCodePointAsUtf8(numericValue);
+    }
+    else
+    {
+        const auto namedEntity = std::find_if(NamedEntities.begin(), NamedEntities.end(),
+                                              [&](const NamedEntity& candidate) { return candidate.entityName == entityBody; });
+        if (namedEntity == NamedEntities.end())
+            return entityDecoding;
+        entityDecoding.contribution = std::string(namedEntity->replacementText);
+    }
+    entityDecoding.consumedLength = semicolonPosition - ampersandPosition + 1;
+    return entityDecoding;
+}
+
+constexpr char LowerCaseOffset = 'a' - 'A';
+
+std::string TagNameOf(const std::string& tagText)
+{
+    const size_t cutPosition = tagText.find_first_of(" \t\n/", 1);
+    std::string tagName = tagText.substr(0, cutPosition);
+    for (char& nameCharacter : tagName)
+        if (nameCharacter >= 'A' && nameCharacter <= 'Z')
+            nameCharacter = static_cast<char>(nameCharacter + LowerCaseOffset);
+    return tagName;
+}
+
+// byte order, so binary search works
+constexpr std::array<std::string_view, 9> LineBreakTagNames = { "/div", "/h1", "/h2", "/h3", "/ol",
+                                                                 "/p",   "/ul", "br",  "hr" };
+constexpr std::string_view ListItemTagName = "li";
+
+bool IsLineBreakTag(const std::string& tagName)
+{
+    return std::binary_search(LineBreakTagNames.begin(), LineBreakTagNames.end(), std::string_view(tagName));
+}
+
+// Collects contributions and keeps the result tidy as it goes: spaces only between kept bytes
+// on one line, runs of breaks squeezed to two, nothing leading or trailing.
+class PlainTextBuilder
+{
+public:
+    void AddLineBreak()
+    {
+        pendingSpace = false;
+        ++pendingLineBreakCount;
+    }
+
+    void AddSpace()
+    {
+        if (anyByteKept && pendingLineBreakCount == 0)
+            pendingSpace = true;
+    }
+
+    void AddByte(char contributedByte)
+    {
+        if (contributedByte == ' ')
+            return AddSpace();
+        if (contributedByte == '\n')
+            return AddLineBreak();
+        if (pendingLineBreakCount > 0)
         {
-            m.thumb = Image((*imgs)[0], "_sFile220");
-            m.images.clear();
-            for (auto& img : *imgs) m.images.push_back(Image(img, "_sFile530"));
+            const int keptLineBreakCount = std::min(pendingLineBreakCount, 2);
+            if (anyByteKept)
+                resultText.append(static_cast<size_t>(keptLineBreakCount), '\n');
+            pendingLineBreakCount = 0;
         }
+        else if (pendingSpace)
+        {
+            resultText.push_back(' ');
+        }
+        pendingSpace = false;
+        resultText.push_back(contributedByte);
+        anyByteKept = true;
+    }
+
+    void AddBytes(std::string_view contributedBytes)
+    {
+        for (const char contributedByte : contributedBytes)
+            AddByte(contributedByte);
+    }
+
+    std::string FinishedText() const { return resultText; }
+
+private:
+    std::string resultText;
+    int pendingLineBreakCount = 0;
+    bool pendingSpace = false;
+    bool anyByteKept = false;
+};
+
+// ---------------------------------------------------------------- records
+
+constexpr const char* ThumbSizeKey = "_sFile220";
+constexpr const char* ImageSizeKey = "_sFile530";
+
+std::string PreviewImageUrl(const Json& previewImage, const char* previewVariant)
+{
+    const std::string baseUrl = StringFieldValue(previewImage, "_sBaseUrl");
+    std::string imageFile = StringFieldValue(previewImage, previewVariant);
+    if (imageFile.empty())
+        imageFile = StringFieldValue(previewImage, "_sFile");
+    if (baseUrl.empty() || imageFile.empty())
+        return {};
+    return baseUrl + "/" + imageFile;
 }
 
-bool Parse(const std::string& text, json& j)
+// Fields shared by listing records and profile answers; record is a JSON object.
+void ReadCommonFields(const Json& record, GbMod& mod)
 {
-    j = json::parse(text, nullptr, false);
-    return !j.is_discarded() && j.is_object();
+    mod.id = static_cast<uint64_t>(NumberFieldValue(record, "_idRow"));
+    mod.model = StringFieldValue(record, "_sModelName");
+    mod.name = StringFieldValue(record, "_sName");
+    mod.url = StringFieldValue(record, "_sProfileUrl");
+    mod.version = StringFieldValue(record, "_sVersion");
+    mod.added = NumberFieldValue(record, "_tsDateAdded");
+
+    mod.modified = NumberFieldValue(record, "_tsDateModified");
+    const int64_t updatedTime = NumberFieldValue(record, "_tsDateUpdated");
+    if (updatedTime != 0)
+        mod.modified = std::max(mod.modified, updatedTime);
+
+    mod.views = static_cast<uint32_t>(NumberFieldValue(record, "_nViewCount"));
+    if (record.contains("_nLikeCount"))
+        mod.likes = static_cast<uint32_t>(NumberFieldValue(record, "_nLikeCount"));
+    if (record.contains("_nDownloadCount"))
+        mod.downloads = static_cast<uint32_t>(NumberFieldValue(record, "_nDownloadCount"));
+
+    const auto submitter = record.find("_aSubmitter");
+    if (submitter != record.end() && submitter->is_object())
+        mod.author = StringFieldValue(*submitter, "_sName");
+
+    for (const char* categoryKey : { "_aCategory", "_aRootCategory" })
+    {
+        const auto categoryObject = record.find(categoryKey);
+        if (mod.category.empty() && categoryObject != record.end() && categoryObject->is_object())
+            mod.category = StringFieldValue(*categoryObject, "_sName");
+    }
+
+    const auto previewMedia = record.find("_aPreviewMedia");
+    if (previewMedia == record.end() || !previewMedia->is_object())
+        return;
+    const auto previewImages = previewMedia->find("_aImages");
+    if (previewImages == previewMedia->end() || !previewImages->is_array() || previewImages->empty())
+        return;
+    mod.thumb = PreviewImageUrl(previewImages->front(), ThumbSizeKey);
+    mod.images.clear();
+    for (const Json& previewImage : *previewImages)
+        mod.images.push_back(PreviewImageUrl(previewImage, ImageSizeKey));
 }
-}   // namespace
+
+GbFile ReadFileEntry(const Json& fileEntry)
+{
+    GbFile fileRecord;
+    fileRecord.id = static_cast<uint64_t>(NumberFieldValue(fileEntry, "_idRow"));
+    fileRecord.name = StringFieldValue(fileEntry, "_sFile");
+    fileRecord.url = StringFieldValue(fileEntry, "_sDownloadUrl");
+    fileRecord.md5 = StringFieldValue(fileEntry, "_sMd5Checksum");
+    fileRecord.version = StringFieldValue(fileEntry, "_sVersion");
+    fileRecord.description = StringFieldValue(fileEntry, "_sDescription");
+    fileRecord.size = static_cast<uint64_t>(NumberFieldValue(fileEntry, "_nFilesize"));
+    fileRecord.added = NumberFieldValue(fileEntry, "_tsDateAdded");
+    fileRecord.archived = BooleanFieldValue(fileEntry, "_bIsArchived");
+    const std::string analysisResult = StringFieldValue(fileEntry, "_sAnalysisResult");
+    const std::string antivirusResult = StringFieldValue(fileEntry, "_sAvResult");
+    fileRecord.clean = (analysisResult.empty() || analysisResult == "ok") &&
+                       (antivirusResult.empty() || antivirusResult == "clean");
+    return fileRecord;
+}
+
+// Current files before archived ones, each group newest upload first.
+bool FileComesFirst(const GbFile& firstFile, const GbFile& secondFile)
+{
+    if (firstFile.archived != secondFile.archived)
+        return secondFile.archived;
+    return firstFile.added > secondFile.added;
+}
+
+bool NewerModFirst(const GbMod& firstMod, const GbMod& secondMod)
+{
+    return firstMod.modified > secondMod.modified;
+}
+
+bool IsListedModel(const std::string& modelName)
+{
+    return modelName == "Mod" || modelName == "Sound";
+}
+
+// ---------------------------------------------------------------- requests
+
+std::string SubfeedPageAddress(int pageNumber)
+{
+    return std::format("{}/Game/{}/Subfeed?_nPage={}&_sSort=default", ApiBaseAddress, GameBanana_GameId(), pageNumber);
+}
+
+std::string ProfilePageAddress(const GbMod& mod)
+{
+    const std::string requestedModel = mod.model.empty() ? std::string(DefaultModelName) : mod.model;
+    return std::format("{}/{}/{}/ProfilePage", ApiBaseAddress, requestedModel, mod.id);
+}
+} // namespace
+
+// ---------------------------------------------------------------- retained interface
 
 std::string Gb_HtmlToText(const std::string& html)
 {
-    std::string out;
-    for (size_t i = 0; i < html.size();)
+    PlainTextBuilder textBuilder;
+    size_t readPosition = 0;
+    while (readPosition < html.size())
     {
-        char c = html[i];
-        if (c == '<')
+        const char currentByte = html[readPosition];
+        switch (currentByte)
         {
-            size_t end = html.find('>', i);
-            if (end == std::string::npos) break;
-            std::string tag = html.substr(i + 1, end - i - 1);
-            std::transform(tag.begin(), tag.end(), tag.begin(), [](unsigned char ch) { return (char)tolower(ch); });
-            std::string name = tag.substr(0, tag.find_first_of(" /\t\n", 1));   // "/p", "br/"
-            if (name == "br" || name == "/p" || name == "/div" || name == "/h1" || name == "/h2" || name == "/h3" ||
-                name == "/ul" || name == "/ol" || name == "hr")
-                out += '\n';
-            else if (name == "li")
-                out += "\n- ";
-            i = end + 1;
-        }
-        else if (c == '&')
+        case '<':
         {
-            size_t end = html.find(';', i);
-            std::string ent = end == std::string::npos || end - i > 10 ? "" : html.substr(i + 1, end - i - 1);
-            uint32_t cp = 0;
-            if (ent == "amp") cp = '&';
-            else if (ent == "lt") cp = '<';
-            else if (ent == "gt") cp = '>';
-            else if (ent == "quot") cp = '"';
-            else if (ent == "apos") cp = '\'';
-            else if (ent == "nbsp") cp = ' ';
-            else if (ent.size() > 1 && ent[0] == '#')
-                cp = (uint32_t)(ent[1] == 'x' || ent[1] == 'X' ? strtoul(ent.c_str() + 2, nullptr, 16) : strtoul(ent.c_str() + 1, nullptr, 10));
-            if (!cp)
+            const size_t closingPosition = html.find('>', readPosition + 1);
+            if (closingPosition == std::string::npos)
+                return textBuilder.FinishedText();   // an unclosed tag ends the text
+            const std::string tagName = TagNameOf(html.substr(readPosition + 1, closingPosition - readPosition - 1));
+            if (tagName == ListItemTagName)
             {
-                out += c;
-                i++;
-                continue;
+                textBuilder.AddLineBreak();
+                textBuilder.AddBytes("- ");
             }
-            // UTF-8
-            if (cp < 0x80) out += (char)cp;
-            else if (cp < 0x800) { out += (char)(0xC0 | cp >> 6); out += (char)(0x80 | (cp & 0x3F)); }
-            else if (cp < 0x10000) { out += (char)(0xE0 | cp >> 12); out += (char)(0x80 | (cp >> 6 & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
-            else { out += (char)(0xF0 | cp >> 18); out += (char)(0x80 | (cp >> 12 & 0x3F)); out += (char)(0x80 | (cp >> 6 & 0x3F)); out += (char)(0x80 | (cp & 0x3F)); }
-            i = end + 1;
+            else if (IsLineBreakTag(tagName))
+            {
+                textBuilder.AddLineBreak();
+            }
+            readPosition = closingPosition + 1;
+            break;
         }
-        else
+        case '&':
         {
-            out += c == '\r' || c == '\n' ? ' ' : c;
-            i++;
+            const EntityDecoding entityDecoding = DecodeEntity(html, readPosition);
+            if (entityDecoding.consumedLength == 0)
+            {
+                textBuilder.AddByte('&');
+                ++readPosition;
+            }
+            else
+            {
+                textBuilder.AddBytes(entityDecoding.contribution);
+                readPosition += entityDecoding.consumedLength;
+            }
+            break;
+        }
+        case '\r':
+        case '\n':
+            textBuilder.AddSpace();
+            ++readPosition;
+            break;
+        default:
+            textBuilder.AddByte(currentByte);
+            ++readPosition;
+            break;
         }
     }
-    // collapse blank runs: at most one empty line, no spaces at line starts
-    std::string tidy;
-    int newlines = 0;
-    for (char c : out)
-    {
-        if (c == '\n')
-        {
-            while (!tidy.empty() && tidy.back() == ' ') tidy.pop_back();
-            if (++newlines <= 2 && !tidy.empty()) tidy += '\n';
-            continue;
-        }
-        if (c == ' ' && (tidy.empty() || tidy.back() == '\n' || tidy.back() == ' ')) continue;
-        newlines = 0;
-        tidy += c;
-    }
-    while (!tidy.empty() && (tidy.back() == '\n' || tidy.back() == ' ')) tidy.pop_back();
-    return tidy;
+    return textBuilder.FinishedText();
 }
 
-bool Gb_ParseList(const std::string& text, std::vector<GbMod>& out, bool& complete)
+bool Gb_ParseList(const std::string& json, std::vector<GbMod>& out, bool& complete)
 {
-    json j;
-    if (!Parse(text, j) || !j.contains("_aRecords") || !j["_aRecords"].is_array()) return false;
-    complete = true;
-    if (auto md = j.find("_aMetadata"); md != j.end() && md->is_object()) complete = Bool(*md, "_bIsComplete");
-    for (auto& r : j["_aRecords"])
+    Json answerObject;
+    if (!ParseAnswerObject(json, answerObject))
+        return false;
+    const auto recordsArray = answerObject.find("_aRecords");
+    if (recordsArray == answerObject.end() || !recordsArray->is_array())
+        return false;
+
+    const auto metadataObject = answerObject.find("_aMetadata");
+    complete = metadataObject == answerObject.end() || !metadataObject->is_object() ||
+               BooleanFieldValue(*metadataObject, "_bIsComplete");
+
+    for (const Json& record : *recordsArray)
     {
-        if (!r.is_object() || !Bool(r, "_bHasFiles")) continue;
-        std::string model = Str(r, "_sModelName");
-        if (model != "Mod" && model != "Sound") continue;   // not tools, requests, questions, tutorials
-        GbMod m;
-        ReadCommon(r, m);
-        if (m.id) out.push_back(std::move(m));
+        if (!record.is_object() || !BooleanFieldValue(record, "_bHasFiles"))
+            continue;
+        if (!IsListedModel(StringFieldValue(record, "_sModelName")) || NumberFieldValue(record, "_idRow") == 0)
+            continue;
+        GbMod modRecord;
+        ReadCommonFields(record, modRecord);
+        out.push_back(std::move(modRecord));
     }
     return true;
 }
 
-bool Gb_ParseDetails(const std::string& text, GbMod& m)
+bool Gb_ParseDetails(const std::string& json, GbMod& mod)
 {
-    json j;
-    if (!Parse(text, j) || Num(j, "_idRow") == 0) return false;
-    std::string model = m.model;
-    ReadCommon(j, m);
-    if (m.model.empty()) m.model = model;
-    m.summary = Str(j, "_sDescription");
-    m.text = Gb_HtmlToText(Str(j, "_sText"));
-    m.files.clear();
-    if (auto fs = j.find("_aFiles"); fs != j.end() && fs->is_array())
-        for (auto& f : *fs)
+    Json answerObject;
+    if (!ParseAnswerObject(json, answerObject) || NumberFieldValue(answerObject, "_idRow") == 0)
+        return false;
+
+    const std::string previousModel = mod.model;
+    ReadCommonFields(answerObject, mod);
+    if (mod.model.empty())
+        mod.model = previousModel;
+    mod.summary = StringFieldValue(answerObject, "_sDescription");
+    mod.text = Gb_HtmlToText(StringFieldValue(answerObject, "_sText"));
+
+    mod.files.clear();
+    const auto filesArray = answerObject.find("_aFiles");
+    if (filesArray != answerObject.end() && filesArray->is_array())
+    {
+        for (const Json& fileEntry : *filesArray)
         {
-            GbFile g;
-            g.id = (uint64_t)Num(f, "_idRow");
-            g.name = Str(f, "_sFile");
-            g.url = Str(f, "_sDownloadUrl");
-            g.md5 = Str(f, "_sMd5Checksum");
-            g.version = Str(f, "_sVersion");
-            g.description = Str(f, "_sDescription");
-            g.size = (uint64_t)Num(f, "_nFilesize");
-            g.added = Num(f, "_tsDateAdded");
-            g.archived = Bool(f, "_bIsArchived");
-            std::string analysis = Str(f, "_sAnalysisResult"), av = Str(f, "_sAvResult");
-            g.clean = (analysis.empty() || analysis == "ok") && (av.empty() || av == "clean");
-            if (g.id && !g.url.empty()) m.files.push_back(std::move(g));
+            GbFile fileRecord = ReadFileEntry(fileEntry);
+            if (fileRecord.id != 0 && !fileRecord.url.empty())
+                mod.files.push_back(std::move(fileRecord));
         }
-    // newest file first, older (archived) ones last
-    std::stable_sort(m.files.begin(), m.files.end(), [](const GbFile& a, const GbFile& b) {
-        if (a.archived != b.archived) return !a.archived;
-        return a.added > b.added;
-    });
-    m.details = true;
+    }
+    std::stable_sort(mod.files.begin(), mod.files.end(), FileComesFirst);
+    mod.details = true;
     return true;
 }
 
 bool Gb_FetchList(std::vector<GbMod>& out, std::string& error)
 {
     out.clear();
-    for (int page = 1; page <= 20; page++)
+    for (int pageNumber = 1; pageNumber <= MaximumListPages; ++pageNumber)
     {
-        std::string body;
-        std::string url = std::format("{}/Game/{}/Subfeed?_nPage={}&_sSort=default", kApi, GameBanana_GameId(), page);
-        if (!Http_Get(url, body, error)) return false;
-        bool complete = true;
-        if (!Gb_ParseList(body, out, complete))
+        std::string answerBody;
+        if (!Http_Get(SubfeedPageAddress(pageNumber), answerBody, error))
+            return false;
+        bool pageComplete = false;
+        if (!Gb_ParseList(answerBody, out, pageComplete))
         {
-            error = "GameBanana sent an answer this version does not understand";
+            error = AnswerNotUnderstoodMessage;
             return false;
         }
-        if (complete) break;
+        if (pageComplete)
+            break;
     }
-    std::stable_sort(out.begin(), out.end(), [](const GbMod& a, const GbMod& b) { return a.modified > b.modified; });
-    LOG_INFO("mods: GameBanana lists {} mods", out.size());
+    std::stable_sort(out.begin(), out.end(), NewerModFirst);
+    LOG_INFO("mods: GameBanana listing read, {} mods offered", out.size());
     return true;
 }
 
-bool Gb_FetchDetails(GbMod& m, std::string& error)
+bool Gb_FetchDetails(GbMod& mod, std::string& error)
 {
-    std::string body;
-    std::string model = m.model.empty() ? "Mod" : m.model;
-    if (!Http_Get(std::format("{}/{}/{}/ProfilePage", kApi, model, m.id), body, error)) return false;
-    if (!Gb_ParseDetails(body, m))
+    std::string answerBody;
+    if (!Http_Get(ProfilePageAddress(mod), answerBody, error))
+        return false;
+    if (!Gb_ParseDetails(answerBody, mod))
     {
-        error = "GameBanana sent an answer this version does not understand";
+        error = AnswerNotUnderstoodMessage;
         return false;
     }
     return true;

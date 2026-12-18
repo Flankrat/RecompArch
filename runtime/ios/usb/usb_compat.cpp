@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// usb_compat.h: Dolphin's IOS framework pieces the USB code uses, on RecompArch's IOS; the USB
-// device list (usb_scanner.h); which USB devices exist for a path (OpenUsbDevice).
+// SPDX-License-Identifier: GPL-2.0-or-later
+// usb_compat.h: the parts of Dolphin's framework only the USB code uses (the Core::System
+// accessors of the USB device list, its settings); the USB device list (usb_scanner.h); which USB
+// devices exist for a path (OpenUsbDevice). The rest of the framework is ../device.cpp.
 #include "usb_compat.h"
 #include "usb_scanner.h"
 #include "usb_host.h"
@@ -35,14 +36,6 @@
 #include <thread>
 
 // ---------------------------------------------------------------- the system
-
-u32 SystemTimers::SystemTimersManager::GetTicksPerSecond() const { return (u32)TB_FREQ; }
-
-Core::System& Core::System::GetInstance()
-{
-    static System s;
-    return s;
-}
 
 // (kept for the program's life, never destroyed: the USB hosts take themselves off the list
 // as they go, whenever that is at exit)
@@ -90,98 +83,15 @@ const Info<bool> MAIN_USB_PASSTHROUGH_DISGUISE_PLAYSTATION_AS_WII{ [](int) { ret
 
 namespace IOS::HLE
 {
-// ---------------------------------------------------------------- requests
-
-Request::Request(Core::System&, u32 addr) : address(addr)
-{
-    command = Read32(0x80000000 | addr);
-    fd = Read32(0x80000000 | (addr + 8));
-}
-
-OpenRequest::OpenRequest(Core::System& s, u32 addr) : Request(s, addr)
-{
-    path = ReadGuestString(Read32(0x80000000 | (addr + 0x0C)));
-    flags = Read32(0x80000000 | (addr + 0x10));
-}
-
-IOCtlRequest::IOCtlRequest(Core::System& s, u32 addr) : Request(s, addr)
-{
-    const u32 a = 0x80000000 | addr;
-    request = Read32(a + 0x0C);
-    buffer_in = Read32(a + 0x10);
-    buffer_in_size = Read32(a + 0x14);
-    buffer_out = Read32(a + 0x18);
-    buffer_out_size = Read32(a + 0x1C);
-}
-
-void IOCtlRequest::DumpUnknown(Core::System&, const std::string& description, Common::Log::LogType,
-                               Common::Log::LogLevel) const
-{
-    LOG_WARN("IOS: {} unknown ioctl {:x} (in {:x}/{:x} out {:x}/{:x})", description, request, buffer_in, buffer_in_size,
-             buffer_out, buffer_out_size);
-}
-
-IOCtlVRequest::IOCtlVRequest(Core::System& s, u32 addr) : Request(s, addr)
-{
-    const u32 a = 0x80000000 | addr;
-    request = Read32(a + 0x0C);
-    const u32 nIn = Read32(a + 0x10), nIo = Read32(a + 0x14), vec = Read32(a + 0x18);
-    if ((u64)nIn + nIo > 64 || !PhysRangeOk(vec, 8 * (nIn + nIo))) return;
-    for (u32 i = 0; i < nIn + nIo; i++)
-    {
-        IOVector v{ Read32(0x80000000 | (vec + 8 * i)), Read32(0x80000000 | (vec + 8 * i + 4)) };
-        (i < nIn ? in_vectors : io_vectors).push_back(v);
-    }
-}
-
-const IOCtlVRequest::IOVector* IOCtlVRequest::GetVector(size_t index) const
-{
-    if (index < in_vectors.size()) return &in_vectors[index];
-    index -= in_vectors.size();
-    return index < io_vectors.size() ? &io_vectors[index] : nullptr;
-}
-
-bool IOCtlVRequest::HasNumberOfValidVectors(size_t in_count, size_t io_count) const
-{
-    if (in_vectors.size() != in_count || io_vectors.size() != io_count) return false;
-    auto ok = [](const IOVector& v) { return v.size == 0 || (v.address != 0 && PhysRangeOk(v.address, v.size)); };
-    for (const IOVector& v : in_vectors)
-        if (!ok(v)) return false;
-    for (const IOVector& v : io_vectors)
-        if (!ok(v)) return false;
-    return true;
-}
-
-void IOCtlVRequest::DumpUnknown(Core::System&, const std::string& description, Common::Log::LogType,
-                                Common::Log::LogLevel) const
-{
-    LOG_WARN("IOS: {} unknown ioctlv {:x} ({} in, {} io)", description, request, in_vectors.size(), io_vectors.size());
-}
-
-// ---------------------------------------------------------------- replies
+// ---------------------------------------------------------------- the device list, polled
 
 namespace
 {
-// Replies sent from other threads (Dolphin's FromThread::ANY / NON_CPU) go to the game's thread
-// through this queue, taken by the scheduler's poll hook (IOS_SendDelayedReply is the game's
-// thread's)
-struct QueuedReply { u32 addr; s32 value; u64 delay; };
-std::mutex s_replyLock;
-std::deque<QueuedReply> s_replies;
-std::thread::id s_guestThread;
 bool s_hooked = false;
 
+// the device list, a few times a second (settings turned on or off while playing)
 void PollHook()
 {
-    {
-        std::deque<QueuedReply> q;
-        {
-            std::lock_guard g(s_replyLock);
-            q.swap(s_replies);
-        }
-        for (const QueuedReply& r : q) IOS_SendDelayedReply(r.addr, r.value, r.delay);
-    }
-    // the device list, a few times a second (settings turned on or off while playing)
     static u64 next = 0;
     const u64 now = Timebase_Now();
     if (now >= next)
@@ -195,31 +105,10 @@ void Hook()
 {
     if (s_hooked) return;
     s_hooked = true;
-    s_guestThread = std::this_thread::get_id();
+    EmulationKernel::Get().BindGuestThread();   // (replies from the USB threads come to this one)
     Sched_AddPollHook(PollHook);
 }
 }   // namespace
-
-EmulationKernel& EmulationKernel::Get()
-{
-    static EmulationKernel k;
-    return k;
-}
-
-void EmulationKernel::EnqueueIPCReply(const Request& request, s32 return_value, s64 cycles_in_future,
-                                      CoreTiming::FromThread)
-{
-    const u64 delay = cycles_in_future > 0 ? (u64)cycles_in_future : 0;
-    if (std::this_thread::get_id() == s_guestThread)
-    {
-        IOS_SendDelayedReply(request.address, return_value, delay);
-        return;
-    }
-    std::lock_guard g(s_replyLock);
-    s_replies.push_back({ request.address, return_value, delay });
-}
-
-u32 EmulationKernel::GetVersion() const { return Read32(0x80003140) >> 16; }
 
 // ---------------------------------------------------------------- the USB devices of IOS
 
@@ -273,40 +162,7 @@ std::shared_ptr<IOSDevice> OpenUsbDevice(const std::string& path, int32_t* err)
         dev = k.GetDeviceByName(path);
     if (!dev) return nullptr;
     *err = IPC_SUCCESS;
-    return std::make_shared<UsbIosDevice>(dev, path);
-}
-
-IOSReply UsbIosDevice::ToReply(const std::optional<IPCReply>& r)
-{
-    IOSReply out;
-    if (!r)
-    {
-        out.pending = true;   // (the device replies later: EnqueueIPCReply)
-        return out;
-    }
-    out.value = r->return_value;
-    out.delayTicks = r->reply_delay_ticks ? r->reply_delay_ticks : 200;
-    return out;
-}
-
-IOSReply UsbIosDevice::Open(const std::string&, uint32_t)
-{
-    // (the request block is the open request being handled: ios.cpp passes its fields, so the
-    // Dolphin device gets an OpenRequest made from them)
-    OpenRequest req(Name());
-    return ToReply(m_dev->Open(req));
-}
-
-IOSReply UsbIosDevice::Close() { return ToReply(m_dev->Close(0)); }
-
-IOSReply UsbIosDevice::Ioctl(const IOSRequest& r)
-{
-    return ToReply(m_dev->IOCtl(IOCtlRequest(Core::System::GetInstance(), r.addr)));
-}
-
-IOSReply UsbIosDevice::Ioctlv(const IOSRequest& r)
-{
-    return ToReply(m_dev->IOCtlV(IOCtlVRequest(Core::System::GetInstance(), r.addr)));
+    return std::make_shared<HleDeviceFile>(dev, path);
 }
 
 // ---------------------------------------------------------------- the device list

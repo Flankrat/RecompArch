@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Pieces of the game's code compiled while it plays (hot_code.h).
 #include "hot_code.h"
 #include "game_build.h"

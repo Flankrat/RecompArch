@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/build_game_code.py's marking of the memory dumps a build used (the hub's
 module_dump/<ID>/pending.txt -> included.txt), with a made-up hub.
 

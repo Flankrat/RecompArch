@@ -1,54 +1,110 @@
-#!/bin/bash
-# Linux version of tas_run.ps1: runs a TAS script (docs/tas.md) on a fresh copy of a test
-# save folder and collects the log, telemetry and screenshots in out/tas/<tag>.*. Low
-# impact by default (muted, 1x internal resolution, nice 10); scripted input never rumbles.
-#   tools/tas_run.sh -s tools/tas/x.tas [-6] [-S base|full|none] [-t tag] [-T seconds] [-F] [-x scale] [-e exe] [-a "more args"]
-# For a headless machine, start an X server first and export DISPLAY (docs/linux.md).
-set -u
-root=$(cd "$(dirname "$0")/.." && pwd)
-out=$root/out
-script="" fps60=0 save=base tag="" secs=600 full=0 scale=1 exe="$out/RecompArch" extra=""
-while getopts "s:6S:t:T:Fx:e:a:" o; do
-    case $o in
-    s) script=$OPTARG ;; 6) fps60=1 ;; S) save=$OPTARG ;; t) tag=$OPTARG ;; T) secs=$OPTARG ;;
-    F) full=1 ;; x) scale=$OPTARG ;; e) exe=$OPTARG ;; a) extra=$OPTARG ;;
-    *) exit 2 ;;
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Plays one scripted-input file (docs/tas.md) against a private throwaway duplicate of a test save,
+# so runs never change each other's saves; the Linux counterpart of tools/tas_run.ps1.
+#   tools/tas_run.sh -s tools/tas/<script>.tas [-6] [-S base|full|none|<folder>] [-t tag]
+#                    [-T seconds] [-F] [-x scale] [-e exe] [-a "more args"]
+# A machine without a screen needs an X server running and DISPLAY set first (docs/linux.md).
+# Collects into out/tas: <tag>.log, <tag>.csv (telemetry) and shots/<tag>/; prints
+# "<tag> : OK", "<tag> : TIMEOUT" or "<tag> : FAILED (exit N)" and the first failure lines.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+script=""
+fps60=0
+save="base"
+tag=""
+seconds=600
+full=0
+scale=1
+exe="$root/out/RecompArch"
+extra=""
+while getopts "s:6S:t:T:Fx:e:a:" opt; do
+    case "$opt" in
+        s) script="$OPTARG" ;;
+        6) fps60=1 ;;
+        S) save="$OPTARG" ;;
+        t) tag="$OPTARG" ;;
+        T) seconds="$OPTARG" ;;
+        F) full=1 ;;
+        x) scale="$OPTARG" ;;
+        e) exe="$OPTARG" ;;
+        a) extra="$OPTARG" ;;
+        *) exit 2 ;;
     esac
 done
-[ -f "$script" ] || { echo "TAS script not found: $script"; exit 2; }
-[ -n "$tag" ] || tag="$(basename "$script" .tas)_$([ $fps60 = 1 ] && echo 60 || echo 30)"
-exedir=$(cd "$(dirname "$exe")" && pwd)
-mkdir -p "$out/tas"
-nand="$out/tasnand/run_$tag"
+
+if [ -z "$script" ] || [ ! -f "$script" ]; then
+    echo "No such script: $script"
+    exit 2
+fi
+script="$(cd "$(dirname "$script")" && pwd)/$(basename "$script")"
+exe="$(cd "$(dirname "$exe")" && pwd)/$(basename "$exe")"
+exedir="$(dirname "$exe")"
+
+if [ -z "$tag" ]; then
+    tag="$(basename "$script")"
+    tag="${tag%.*}"
+    if [ "$fps60" = 1 ]; then tag="${tag}_60"; else tag="${tag}_30"; fi
+fi
+
+# every run starts from an untouched copy of the save, so runs don't affect each other
+tasdir="$root/out/tas"
+mkdir -p "$tasdir"
+nand="$root/out/tasnand/run_$tag"
 rm -rf "$nand"
-if [ "$save" = none ]; then mkdir -p "$nand"
+if [ "$save" = none ]; then
+    mkdir -p "$nand"
 else
-    [ -d "$out/tasnand/$save" ] || { echo "missing test save folder $out/tasnand/$save"; exit 2; }
-    cp -r "$out/tasnand/$save" "$nand"
+    if [ ! -d "$root/out/tasnand/$save" ]; then
+        echo "save folder not found: $root/out/tasnand/$save"
+        exit 2
+    fi
+    cp -r "$root/out/tasnand/$save" "$nand"
 fi
-csv="$out/tas/$tag.csv"
-args=(--nobox --skip-launcher --tas "$(realpath "$script")" --telemetry "$csv" --nand "$nand")
-[ $fps60 = 1 ] && args+=(--60fps)
-[ $full = 0 ] && args+=(--mute --scale "$scale")
-# shellcheck disable=SC2206
-[ -n "$extra" ] && args+=($extra)
-start=$(date +%s)
-cd "$exedir"
-if [ $full = 0 ]; then nice -n 10 timeout -k 5 "$secs" "$exe" "${args[@]}" > /dev/null 2>&1
-else timeout -k 5 "$secs" "$exe" "${args[@]}" > /dev/null 2>&1
+csv="$tasdir/$tag.csv"
+
+args=(--nobox --skip-launcher --tas "$script" --telemetry "$csv" --nand "$nand")
+[ "$fps60" = 1 ] && args+=(--60fps)
+# low impact unless -F, so the machine stays usable while it runs
+run=()
+if [ "$full" = 0 ]; then
+    args+=(--mute --scale "$scale")
+    run=(nice -n 10)
 fi
-code=$?
-cp "$exedir/RecompArch.log" "$out/tas/$tag.log"
-# this run's screenshots (scripts use the same names at 30 and 60 fps)
-if [ -d "$exedir/shots" ]; then
-    dst="$out/tas/shots/$tag"
-    mkdir -p "$dst"
-    find "$exedir/shots" -maxdepth 1 -name '*.bmp' -newermt "@$start" -exec mv {} "$dst/" \;
+if [ -n "$extra" ]; then
+    read -r -a more <<< "$extra"
+    args+=("${more[@]}")
 fi
-fails=$(grep -E "TAS: FAIL|\[E\]" "$out/tas/$tag.log" | head -5)
-if [ $code = 0 ] && [ -z "$fails" ]; then echo "$tag : OK"
-elif [ $code = 124 ] || [ $code = 137 ]; then echo "$tag : TIMEOUT"
-else echo "$tag : FAILED (exit $code)"
+
+marker="$(mktemp)"   # its time is the start time: shots newer than it are this run's
+(cd "$exedir" && "${run[@]}" timeout -k 5 "$seconds" "$exe" "${args[@]}" >/dev/null 2>&1)
+status=$?
+sleep 0.3
+
+log="$tasdir/$tag.log"
+[ -f "$exedir/RecompArch.log" ] && cp -f "$exedir/RecompArch.log" "$log"
+
+# shot names repeat between frame rates, so each run keeps its own
+if test -d "$exedir/shots"; then
+    shots=()
+    while IFS= read -r -d '' f; do shots+=("$f"); done \
+        < <(find "$exedir/shots" -maxdepth 1 -type f -name '*.bmp' -newer "$marker" -print0)
+    if [ "${#shots[@]}" -gt 0 ]; then
+        mkdir -p "$tasdir/shots/$tag"
+        mv -f "${shots[@]}" "$tasdir/shots/$tag/"
+    fi
 fi
-[ -n "$fails" ] && echo "$fails"
+rm -f "$marker"
+
+fails=""
+[ -f "$log" ] && fails="$(grep -F -e 'TAS: FAIL' -e '[E]' "$log")"
+if [ "$status" = 0 ] && [ -z "$fails" ]; then
+    result="OK"
+elif [ "$status" = 124 ] || [ "$status" = 137 ]; then
+    result="TIMEOUT"
+else
+    result="FAILED (exit $status)"
+fi
+echo "$tag : $result"
+[ -n "$fails" ] && printf '%s\n' "$fails" | head -n 5
 exit 0

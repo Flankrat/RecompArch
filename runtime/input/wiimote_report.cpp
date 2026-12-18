@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Wii Remote report decoding and building. See wiimote_report.h.
 #include "wiimote_report.h"
 

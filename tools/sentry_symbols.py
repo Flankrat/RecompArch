@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 r"""Uploads a release's debug files to the project's Sentry, so the crash reports players send
 show the program's own functions and source lines instead of bare addresses.
 

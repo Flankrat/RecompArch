@@ -1,607 +1,705 @@
 // Copyright 2008 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from
-// Dolphin's Source/Core/Core/HW/DSPHLE/UCodes/AXWii.cpp, AXVoice.h, AXStructs.h and
-// Source/Core/Core/DSP/DSPAccelerator.cpp, adapted to RecompArch's DSP and audio output.
-//
-// AX (Wii) DSP microcode HLE. Ported from Dolphin's AXWii/AXVoice/DSPAccelerator
-// (GPL-2.0-or-later). The parts shared with the GameCube version (ax_gc.cpp) are in
-// ax_voice.h; a GameCube game's command lists go to ax_gc.cpp.
+// From Dolphin (https://github.com/dolphin-emu/dolphin), Source/Core/Core/HW/DSPHLE/UCodes/
+// AXWii.cpp at commit 44f6a703cbf2c49cbb31264126afc28a0debd827, GPL-2.0-or-later: the AX
+// microcode of Wii games. The GameCube version (AXUCode) is in ax_gc.cpp. At the end, the
+// entry points hw/dsp.cpp calls (RecompArch's, see ax.h).
+// RecompArch changes:
+// - save states are left out; the class takes the ucode's CRC instead of Dolphin's DSPHLE;
+// - ReadPB/WritePB: a CRC Dolphin doesn't list reads the newest layout (Dolphin leaves the PB
+//   unread);
+// - the command loop stops at the end of the buffer and after 4096 commands, and a PB list
+//   after 1024 PBs (guards for lists a game would never send);
+// - guest memory and the mailbox through ax_hle_compat.h.
+#define AX_WII  // Used in AXVoice.
+
 #include "ax.h"
-#include "ax_voice.h"
-#include "../hw/dsp.h"
-#include "dsp_coef.h"
-#include "../log.h"
+#include "ax_ucode.h"
 
 #include <array>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <functional>
-#include <string>
+#include <memory>
 
-namespace
+#include "ax_hle_compat.h"
+#include "ax_structs.h"
+#include "ax_voice.h"
+
+namespace DSP::HLE
 {
-using namespace axv;
-
-// ---------------------------------------------------------------- Wii structures (host order)
-struct PBMixerWii
+AXWiiUCode::AXWiiUCode(u32 crc) : AXUCode(crc, false), m_last_main_volume(0x8000)
 {
-    VolumeData main_left, main_right, auxA_left, auxA_right, auxB_left, auxB_right, auxC_left, auxC_right;
-    VolumeData main_surround, auxA_surround, auxB_surround, auxC_surround;
-};
-struct PBMixerWM { VolumeData main0, aux0, main1, aux1, main2, aux2, main3, aux3; };
-struct PBUpdatesWii { uint16_t num_updates[3]; uint16_t data_hi, data_lo; };
-struct PBDpopWii
-{
-    int16_t main_left, auxA_left, auxB_left, auxC_left, main_right, auxA_right, auxB_right, auxC_right;
-    int16_t main_surround, auxA_surround, auxB_surround, auxC_surround;
-};
-struct PBDpopWM { int16_t main0, main1, main2, main3, aux0, aux1, aux2, aux3; };
-struct PBSampleRateConverterWM { uint16_t cur_addr_frac; int16_t last_samples[4]; };
-struct PBHighPassFilter { uint16_t on; uint16_t unk[3]; };
-struct PBBiquadFilter { uint16_t on; int16_t xn1, xn2, yn1, yn2, b0, b1, b2, a1, a2; };
-union PBInfImpulseResponseWM { uint16_t on; PBLowPassFilter lpf; PBBiquadFilter biquad; };
+  INFO_LOG_FMT(DSPHLE, "Instantiating AXWiiUCode: crc={:08x}", crc);
 
-struct AXPBWii
-{
-    uint16_t next_pb_hi, next_pb_lo, this_pb_hi, this_pb_lo;
-    uint16_t src_type, coef_select, mixer_control_hi, mixer_control_lo;
-    uint16_t running, is_stream;
-    PBMixerWii mixer;
-    PBInitialTimeDelay initial_time_delay;
-    PBDpopWii dpop;
-    PBUpdatesWii updates;
-    PBVolumeEnvelope vol_env;
-    PBAudioAddr audio_addr;
-    PBADPCMInfo adpcm;
-    PBSampleRateConverter src;
-    PBADPCMLoopInfo adpcm_loop_info;
-    PBLowPassFilter lpf;
-    union
-    {
-        PBHighPassFilter hpf;
-        PBBiquadFilter biquad;
-    };
-    uint16_t remote, remote_mixer_control;
-    PBMixerWM remote_mixer;
-    PBDpopWM remote_dpop;
-    PBSampleRateConverterWM remote_src;
-    PBInfImpulseResponseWM remote_iir;
-    uint16_t pad[2];
-};
-static_assert(sizeof(AXPBWii) % 2 == 0, "PB must be u16 array");
+  for (u16& volume : m_last_aux_volumes)
+    volume = 0x8000;
 
+  m_old_axwii = crc == 0xfa450138 || crc == 0x7699af32;
+  m_new_filter = crc == 0x347112ba || crc == 0x4cc52064;
 
-// ---------------------------------------------------------------- state
-int s_mainL[96], s_mainR[96], s_mainS[96];
-int s_auxAL[96], s_auxAR[96], s_auxAS[96];
-int s_auxBL[96], s_auxBR[96], s_auxBS[96];
-int s_auxCL[96], s_auxCR[96], s_auxCS[96];
-int s_wm[4][18], s_wmAux[4][18];
-uint16_t s_lastMainVolume = 0x8000;
-uint16_t s_lastAuxVolumes[3] = { 0x8000, 0x8000, 0x8000 };
-uint32_t s_compressorPos = 0;
-std::array<int16_t, 0x800> s_coeffs;
-bool s_haveCoeffs = false;
-uint32_t s_crc = 0;
-int s_pbLayout = 2;     // 0 = full (with updates, hpf gap), 1 = no updates + hpf gap, 2 = no updates (biquad)
-bool s_oldAXWii = false;
-bool s_newFilter = true;
-Accelerator<AXPBWii> s_acc;
-uint16_t s_cmdlist[512];
-
-void LoadCoeffs()
-{
-    // An optional dsp_coef.bin (e.g. from a DSP ROM dump) overrides the built-in table
-    static const char* paths[] = { "dsp_coef.bin", "game/dsp_coef.bin", "../game/dsp_coef.bin" };
-    for (const char* p : paths)
-    {
-        FILE* f = nullptr;
-        if (fopen_s(&f, p, "rb") || !f) continue;
-        uint8_t raw[0x1000];
-        size_t n = fread(raw, 1, sizeof(raw), f);
-        fclose(f);
-        if (n != sizeof(raw)) continue;
-        for (int i = 0; i < 0x800; i++) s_coeffs[i] = (int16_t)((raw[2 * i] << 8) | raw[2 * i + 1]);
-        s_haveCoeffs = true;
-        LOG_INFO("AX: using polyphase coefficients from {}", p);
-        return;
-    }
-    // Dolphin's free DSP ROM coefficient table, generated
-    DSP_GenerateCoefs(s_coeffs.data());
-    s_haveCoeffs = true;
+  m_accelerator = std::make_unique<HLEAccelerator>();
+  InitializeShared();
 }
 
-// ---------------------------------------------------------------- PB load/store
-void ReadPB(uint32_t addr, AXPBWii& pb)
+void AXWiiUCode::HandleCommandList()
 {
-    char* dst = (char*)&pb;
-    constexpr size_t ub = offsetof(AXPBWii, updates);
-    constexpr size_t ue = ub + sizeof(PBUpdatesWii);
-    constexpr size_t gb = offsetof(AXPBWii, hpf) + sizeof(PBHighPassFilter);
-    constexpr size_t ge = offsetof(AXPBWii, biquad) + sizeof(PBBiquadFilter);
-    memset(&pb, 0, sizeof(pb));
-    switch (s_pbLayout)
+  // Temp variables for addresses computation
+  u16 addr_hi, addr_lo;
+  u16 addr2_hi, addr2_lo;
+  u16 volume;
+
+  u32 pb_addr = 0;
+
+  u32 curr_idx = 0;
+  bool end = false;
+  // (RecompArch: stops at the end of the buffer, and after 4096 commands)
+  u32 command_count = 0;
+  while (!end && curr_idx < CMDLIST_WORDS && command_count++ < 4096)
+  {
+    u16 cmd = m_cmdlist[curr_idx++];
+
+    if (m_old_axwii)
     {
-    case 0:
-        CopyFromEmuSwapped16((uint16_t*)dst, addr, gb);
-        CopyFromEmuSwapped16((uint16_t*)(dst + ge), addr + (uint32_t)gb, sizeof(pb) - ge);
+      switch (cmd)
+      {
+        // Some of these commands are unknown, or unused in this AX HLE.
+        // We still need to skip their arguments using "curr_idx += N".
+
+      case CMD_SETUP_OLD:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        SetupProcessing(HILO_TO_32(addr));
         break;
-    case 1:
-        CopyFromEmuSwapped16((uint16_t*)dst, addr, ub);
-        CopyFromEmuSwapped16((uint16_t*)(dst + ue), addr + (uint32_t)ub, gb - ue);
-        CopyFromEmuSwapped16((uint16_t*)(dst + ge), addr + (uint32_t)gb, sizeof(pb) - ge);
+
+      case CMD_ADD_ADD_1_TO_LR_OLD:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        AddAdd1ToLR(HILO_TO_32(addr));
         break;
-    default:
-        CopyFromEmuSwapped16((uint16_t*)dst, addr, ub);
-        CopyFromEmuSwapped16((uint16_t*)(dst + ue), addr + (uint32_t)ub, sizeof(pb) - ue);
+
+      case CMD_SUB_ADD_1_TO_LR_OLD:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        SubAdd1ToLR(HILO_TO_32(addr));
         break;
-    }
-}
 
-void WritePB(uint32_t addr, const AXPBWii& pb)
-{
-    const char* src = (const char*)&pb;
-    constexpr size_t ub = offsetof(AXPBWii, updates);
-    constexpr size_t ue = ub + sizeof(PBUpdatesWii);
-    constexpr size_t gb = offsetof(AXPBWii, hpf) + sizeof(PBHighPassFilter);
-    constexpr size_t ge = offsetof(AXPBWii, biquad) + sizeof(PBBiquadFilter);
-    switch (s_pbLayout)
-    {
-    case 0:
-        CopyToEmuSwapped16(addr, (const uint16_t*)src, gb);
-        CopyToEmuSwapped16(addr + (uint32_t)gb, (const uint16_t*)(src + ge), sizeof(pb) - ge);
+      case CMD_ADD_SUB_2_TO_LR_OLD:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        AddSub2ToLR(HILO_TO_32(addr));
         break;
-    case 1:
-        CopyToEmuSwapped16(addr, (const uint16_t*)src, ub);
-        CopyToEmuSwapped16(addr + (uint32_t)ub, (const uint16_t*)(src + ue), gb - ue);
-        CopyToEmuSwapped16(addr + (uint32_t)gb, (const uint16_t*)(src + ge), sizeof(pb) - ge);
+
+      case CMD_PB_ADDR_OLD:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        pb_addr = HILO_TO_32(addr);
         break;
-    default:
-        CopyToEmuSwapped16(addr, (const uint16_t*)src, ub);
-        CopyToEmuSwapped16(addr + (uint32_t)ub, (const uint16_t*)(src + ue), sizeof(pb) - ue);
+
+      case CMD_PROCESS_OLD:
+        ProcessPBList(pb_addr);
         break;
-    }
-}
 
-// ---------------------------------------------------------------- voice processing
+      case CMD_MIX_AUXA_OLD:
+      case CMD_MIX_AUXB_OLD:
+      case CMD_MIX_AUXC_OLD:
+        volume = m_cmdlist[curr_idx++];
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        addr2_hi = m_cmdlist[curr_idx++];
+        addr2_lo = m_cmdlist[curr_idx++];
+        MixAUXSamples(cmd - CMD_MIX_AUXA_OLD, HILO_TO_32(addr), HILO_TO_32(addr2), volume);
+        break;
 
-void Biquad(int16_t* s, uint32_t count, PBBiquadFilter& f)
-{
-    for (uint32_t i = 0; i < count; ++i)
-    {
-        int16_t xn0 = s[i];
-        int64_t t = 0;
-        t += f.b0 * (int32_t)xn0;
-        t += f.b1 * (int32_t)f.xn1;
-        t += f.b2 * (int32_t)f.xn2;
-        t += f.a1 * (int32_t)f.yn1;
-        t += f.a2 * (int32_t)f.yn2;
-        t <<= 2;
-        if (t & 0x10000) t += 0x8000;
-        else t += 0x7FFF;
-        t >>= 16;
-        int16_t yn0 = ClampS16(t);
-        f.xn2 = f.xn1; f.yn2 = f.yn1; f.xn1 = xn0; f.yn1 = yn0;
-        s[i] = yn0;
-    }
-}
+      case CMD_UPL_AUXA_MIX_LRSC_OLD:
+      case CMD_UPL_AUXB_MIX_LRSC_OLD:
+      {
+        volume = m_cmdlist[curr_idx++];
+        u32 addresses[6] = {
+            (u32)(m_cmdlist[curr_idx + 0] << 16) | m_cmdlist[curr_idx + 1],
+            (u32)(m_cmdlist[curr_idx + 2] << 16) | m_cmdlist[curr_idx + 3],
+            (u32)(m_cmdlist[curr_idx + 4] << 16) | m_cmdlist[curr_idx + 5],
+            (u32)(m_cmdlist[curr_idx + 6] << 16) | m_cmdlist[curr_idx + 7],
+            (u32)(m_cmdlist[curr_idx + 8] << 16) | m_cmdlist[curr_idx + 9],
+            (u32)(m_cmdlist[curr_idx + 10] << 16) | m_cmdlist[curr_idx + 11],
+        };
+        curr_idx += 12;
+        UploadAUXMixLRSC(cmd == CMD_UPL_AUXB_MIX_LRSC_OLD, addresses, volume);
+        break;
+      }
 
-uint32_t ConvertMixerControl(uint32_t mc)
-{
-    uint32_t r = 0;
-    if (mc & 0x00000001) r |= MIX_MAIN_L;
-    if (mc & 0x00000002) r |= MIX_MAIN_R;
-    if (mc & 0x00000004) r |= MIX_MAIN_L | MIX_MAIN_R | MIX_MAIN_L_RAMP | MIX_MAIN_R_RAMP;
-    if (mc & 0x00000008) r |= MIX_MAIN_S;
-    if (mc & 0x00000010) r |= MIX_MAIN_S | MIX_MAIN_S_RAMP;
-    if (mc & 0x00010000) r |= MIX_AUXA_L;
-    if (mc & 0x00020000) r |= MIX_AUXA_R;
-    if (mc & 0x00040000) r |= MIX_AUXA_L | MIX_AUXA_R | MIX_AUXA_L_RAMP | MIX_AUXA_R_RAMP;
-    if (mc & 0x00080000) r |= MIX_AUXA_S;
-    if (mc & 0x00100000) r |= MIX_AUXA_S | MIX_AUXA_S_RAMP;
-    if (mc & 0x00200000) r |= MIX_AUXB_L;
-    if (mc & 0x00400000) r |= MIX_AUXB_R;
-    if (mc & 0x00800000) r |= MIX_AUXB_L | MIX_AUXB_R | MIX_AUXB_L_RAMP | MIX_AUXB_R_RAMP;
-    if (mc & 0x01000000) r |= MIX_AUXB_S;
-    if (mc & 0x02000000) r |= MIX_AUXB_S | MIX_AUXB_S_RAMP;
-    if (mc & 0x04000000) r |= MIX_AUXC_L;
-    if (mc & 0x08000000) r |= MIX_AUXC_R;
-    if (mc & 0x10000000) r |= MIX_AUXC_L | MIX_AUXC_R | MIX_AUXC_L_RAMP | MIX_AUXC_R_RAMP;
-    if (mc & 0x20000000) r |= MIX_AUXC_S;
-    if (mc & 0x40000000) r |= MIX_AUXC_S | MIX_AUXC_S_RAMP;
-    return r;
-}
+      case CMD_COMPRESSOR_OLD:
+      {
+        u16 threshold = m_cmdlist[curr_idx++];
+        u16 frames = m_cmdlist[curr_idx++];
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        RunCompressor(threshold, frames, HILO_TO_32(addr), 3);
+        break;
+      }
 
-struct Buffers
-{
-    int* regular[12];   // mainL mainR mainS, auxA LRS, auxB LRS, auxC LRS
-    int* wm[8];         // main0 aux0 main1 aux1 main2 aux2 main3 aux3
-};
+      case CMD_OUTPUT_OLD:
+      case CMD_OUTPUT_DPL2_OLD:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        addr2_hi = m_cmdlist[curr_idx++];
+        addr2_lo = m_cmdlist[curr_idx++];
+        OutputSamples(HILO_TO_32(addr2), HILO_TO_32(addr), 0x8000, cmd == CMD_OUTPUT_DPL2_OLD);
+        break;
 
-void ProcessVoice(AXPBWii& pb, const Buffers& b, uint16_t count, uint32_t mctrl, const int16_t* coeffs)
-{
-    if (pb.running != 1) return;
-    int16_t samples[96];
+      case CMD_WM_OUTPUT_OLD:
+      {
+        u32 addresses[4] = {
+            (u32)(m_cmdlist[curr_idx + 0] << 16) | m_cmdlist[curr_idx + 1],
+            (u32)(m_cmdlist[curr_idx + 2] << 16) | m_cmdlist[curr_idx + 3],
+            (u32)(m_cmdlist[curr_idx + 4] << 16) | m_cmdlist[curr_idx + 5],
+            (u32)(m_cmdlist[curr_idx + 6] << 16) | m_cmdlist[curr_idx + 7],
+        };
+        curr_idx += 8;
+        OutputWMSamples(addresses);
+        break;
+      }
 
-    // input + SRC
-    Accelerator<AXPBWii>& acc = s_acc;
-    acc.pb = &pb;
-    acc.SetStart(HILO(pb.audio_addr.loop_addr_hi, pb.audio_addr.loop_addr_lo));
-    acc.SetEnd(HILO(pb.audio_addr.end_addr_hi, pb.audio_addr.end_addr_lo));
-    acc.SetCur(HILO(pb.audio_addr.cur_addr_hi, pb.audio_addr.cur_addr_lo));
-    acc.format = pb.audio_addr.sample_format;
-    acc.yn1 = pb.adpcm.yn1;
-    acc.SetYn2(pb.adpcm.yn2);
-    acc.gain = (int16_t)pb.adpcm.gain;
-    acc.SetPred(pb.adpcm.pred_scale);
-    // (the game's value picks one of the 4 coefficient tables: masked, so a bad one can't
-    // read past them)
-    const int16_t* c = coeffs ? coeffs + (pb.coef_select & 3) * 0x200 : nullptr;
-    uint32_t pos = Resample([&](uint32_t) { return (int16_t)acc.ReadSample(pb.adpcm.coefs); }, samples, count, pb.src.last_samples,
-                            pb.src.cur_addr_frac, HILO(pb.src.ratio_hi, pb.src.ratio_lo), pb.src_type, c);
-    pb.src.cur_addr_frac = (uint16_t)(pos & 0xFFFF);
-    pb.audio_addr.cur_addr_hi = (uint16_t)(acc.cur >> 16);
-    pb.audio_addr.cur_addr_lo = (uint16_t)acc.cur;
-    pb.adpcm.yn1 = acc.yn1;
-    pb.adpcm.yn2 = acc.yn2;
-    pb.adpcm.pred_scale = acc.predScale;
-
-    for (uint32_t i = 0; i < count; ++i)
-    {
-        int32_t vol = (uint16_t)pb.vol_env.cur_volume;
-        samples[i] = ClampS16(((int32_t)samples[i] * vol) >> 15);
-        pb.vol_env.cur_volume += pb.vol_env.cur_volume_delta;
-    }
-    if (pb.lpf.on) LowPass(samples, count, pb.lpf);
-    if (s_newFilter && pb.biquad.on) Biquad(samples, count, pb.biquad);
-
-#define MIXON(f, buf, vol, dp, ramp) if (mctrl & (f)) MixAdd(buf, samples, count, &pb.mixer.vol, &pb.dpop.dp, (mctrl & (ramp)) != 0)
-    MIXON(MIX_MAIN_L, b.regular[0], main_left, main_left, MIX_MAIN_L_RAMP);
-    MIXON(MIX_MAIN_R, b.regular[1], main_right, main_right, MIX_MAIN_R_RAMP);
-    MIXON(MIX_MAIN_S, b.regular[2], main_surround, main_surround, MIX_MAIN_S_RAMP);
-    MIXON(MIX_AUXA_L, b.regular[3], auxA_left, auxA_left, MIX_AUXA_L_RAMP);
-    MIXON(MIX_AUXA_R, b.regular[4], auxA_right, auxA_right, MIX_AUXA_R_RAMP);
-    MIXON(MIX_AUXA_S, b.regular[5], auxA_surround, auxA_surround, MIX_AUXA_S_RAMP);
-    MIXON(MIX_AUXB_L, b.regular[6], auxB_left, auxB_left, MIX_AUXB_L_RAMP);
-    MIXON(MIX_AUXB_R, b.regular[7], auxB_right, auxB_right, MIX_AUXB_R_RAMP);
-    MIXON(MIX_AUXB_S, b.regular[8], auxB_surround, auxB_surround, MIX_AUXB_S_RAMP);
-    MIXON(MIX_AUXC_L, b.regular[9], auxC_left, auxC_left, MIX_AUXC_L_RAMP);
-    MIXON(MIX_AUXC_R, b.regular[10], auxC_right, auxC_right, MIX_AUXC_R_RAMP);
-    MIXON(MIX_AUXC_S, b.regular[11], auxC_surround, auxC_surround, MIX_AUXC_S_RAMP);
-#undef MIXON
-
-    if (pb.remote)
-    {
-        if (s_newFilter && pb.remote_iir.on)
-        {
-            if (pb.remote_iir.on == 2) Biquad(samples, count, pb.remote_iir.biquad);
-            else LowPass(samples, count, pb.remote_iir.lpf);
-        }
-        uint16_t wmCount = count == 96 ? 18 : 6;
-        int16_t wmSamples[18];
-        uint32_t p2 = Resample([&](uint32_t i) { return samples[i]; }, wmSamples, wmCount, pb.remote_src.last_samples,
-                               pb.remote_src.cur_addr_frac, 0x55555, SRCTYPE_POLYPHASE, coeffs);
-        pb.remote_src.cur_addr_frac = (uint16_t)(p2 & 0xFFFF);
-        VolumeData* vols[8] = { &pb.remote_mixer.main0, &pb.remote_mixer.aux0, &pb.remote_mixer.main1, &pb.remote_mixer.aux1,
-                                &pb.remote_mixer.main2, &pb.remote_mixer.aux2, &pb.remote_mixer.main3, &pb.remote_mixer.aux3 };
-        int16_t* dps[8] = { &pb.remote_dpop.main0, &pb.remote_dpop.aux0, &pb.remote_dpop.main1, &pb.remote_dpop.aux1,
-                            &pb.remote_dpop.main2, &pb.remote_dpop.aux2, &pb.remote_dpop.main3, &pb.remote_dpop.aux3 };
-        for (int n = 0; n < 8; n++)
-            if ((pb.remote_mixer_control >> (2 * n)) & 3)
-                MixAdd(b.wm[n], wmSamples, wmCount, vols[n], dps[n], ((pb.remote_mixer_control >> (2 * n)) & 2) != 0);
-    }
-}
-
-Buffers MakeBuffers()
-{
-    Buffers b{ { s_mainL, s_mainR, s_mainS, s_auxAL, s_auxAR, s_auxAS, s_auxBL, s_auxBR, s_auxBS, s_auxCL, s_auxCR, s_auxCS },
-               { s_wm[0], s_wmAux[0], s_wm[1], s_wmAux[1], s_wm[2], s_wmAux[2], s_wm[3], s_wmAux[3] } };
-    return b;
-}
-
-void ProcessPBList(uint32_t pbAddr)
-{
-    AXPBWii pb;
-    const int16_t* coeffs = s_haveCoeffs ? s_coeffs.data() : nullptr;
-    int guard = 0;
-    while (pbAddr && guard++ < 1024)
-    {
-        Buffers b = MakeBuffers();
-        ReadPB(pbAddr, pb);
-        uint32_t mc = ConvertMixerControl(HILO(pb.mixer_control_hi, pb.mixer_control_lo));
-        if (s_oldAXWii && (pb.updates.num_updates[0] | pb.updates.num_updates[1] | pb.updates.num_updates[2]))
-        {
-            uint16_t upd[64];
-            CopyFromEmuSwapped16(upd, HILO(pb.updates.data_hi, pb.updates.data_lo), sizeof(upd));
-            uint32_t startIdx = 0;
-            for (int ms = 0; ms < 3; ++ms)
-            {
-                for (uint32_t i = startIdx; i < startIdx + pb.updates.num_updates[ms] && i < 32; i++)
-                {
-                    uint16_t off = upd[2 * i], val = upd[2 * i + 1];
-                    if (off < sizeof(pb) / 2) ((uint16_t*)&pb)[off] = val;
-                }
-                startIdx += pb.updates.num_updates[ms];
-                ProcessVoice(pb, b, 32, mc, coeffs);
-                for (auto& p : b.regular) p += 32;
-                for (auto& p : b.wm) p += 6;
-            }
-        }
-        else
-        {
-            ProcessVoice(pb, b, 96, mc, coeffs);
-        }
-        WritePB(pbAddr, pb);
-        pbAddr = HILO(pb.next_pb_hi, pb.next_pb_lo);
-    }
-}
-
-void GenerateVolumeRamp(uint16_t* out, uint16_t v1, uint16_t v2, size_t n)
-{
-    float cur = v1;
-    for (size_t i = 0; i < n; ++i)
-    {
-        cur += (v2 - v1) / (float)n;
-        out[i] = (uint16_t)cur;
-    }
-}
-
-void SetupProcessing(uint32_t initAddr)
-{
-    struct BD { int* p; int spm; };
-    BD bufs[20] = {
-        { s_mainL, 32 }, { s_mainR, 32 }, { s_mainS, 32 }, { s_auxAL, 32 }, { s_auxAR, 32 }, { s_auxAS, 32 },
-        { s_auxBL, 32 }, { s_auxBR, 32 }, { s_auxBS, 32 }, { s_auxCL, 32 }, { s_auxCR, 32 }, { s_auxCS, 32 },
-        { s_wm[0], 6 }, { s_wmAux[0], 6 }, { s_wm[1], 6 }, { s_wmAux[1], 6 }, { s_wm[2], 6 }, { s_wmAux[2], 6 }, { s_wm[3], 6 }, { s_wmAux[3], 6 },
-    };
-    uint16_t init[60];
-    CopyFromEmuSwapped16(init, initAddr, sizeof(init));
-    for (int i = 0; i < 20; i++)
-    {
-        int32_t value = (int32_t)(((uint32_t)init[3 * i] << 16) | init[3 * i + 1]);
-        int16_t delta = (int16_t)init[3 * i + 2];
-        int n = 3 * bufs[i].spm;
-        if (value == 0) memset(bufs[i].p, 0, n * sizeof(int));
-        else for (int j = 0; j < n; ++j) bufs[i].p[j] = value + j * delta;
-    }
-}
-
-void AddToLR(uint32_t addr, bool neg)
-{
-    int v[96];
-    CopyFromEmuSwapped32(v, addr, sizeof(v));
-    for (int i = 0; i < 96; ++i)
-    {
-        int val = neg ? -v[i] : v[i];
-        s_mainL[i] += val;
-        s_mainR[i] += val;
-    }
-}
-
-void AddSubToLR(uint32_t addr)
-{
-    int v[192];
-    CopyFromEmuSwapped32(v, addr, sizeof(v));
-    for (int i = 0; i < 96; ++i) s_mainL[i] += v[i];
-    for (int i = 0; i < 96; ++i) s_mainR[i] -= v[96 + i];
-}
-
-void MixAUXSamples(int auxId, uint32_t writeAddr, uint32_t readAddr, uint16_t volume)
-{
-    uint16_t ramp[96];
-    GenerateVolumeRamp(ramp, s_lastAuxVolumes[auxId], volume, 96);
-    s_lastAuxVolumes[auxId] = volume;
-    int* mains[3] = { s_mainL, s_mainR, s_mainS };
-    int* aux[3];
-    switch (auxId)
-    {
-    case 0: aux[0] = s_auxAL; aux[1] = s_auxAR; aux[2] = s_auxAS; break;
-    case 1: aux[0] = s_auxBL; aux[1] = s_auxBR; aux[2] = s_auxBS; break;
-    default: aux[0] = s_auxCL; aux[1] = s_auxCR; aux[2] = s_auxCS; break;
-    }
-    if (writeAddr)
-    {
-        for (auto* b : aux)
-        {
-            CopyToEmuSwapped32(writeAddr, b, 96 * sizeof(int));
-            writeAddr += 96 * sizeof(int);
-        }
-    }
-    int in[3 * 96];
-    CopyFromEmuSwapped32(in, readAddr, sizeof(in));
-    for (int m = 0; m < 3; m++)
-        for (int j = 0; j < 96; ++j)
-        {
-            int64_t s = (int64_t)in[m * 96 + j];
-            s *= ramp[j];
-            mains[m][j] += (int32_t)(s >> 15);
-        }
-}
-
-void UploadAUXMixLRSC(int auxId, const uint32_t* a, uint16_t volume)
-{
-    int* l = auxId ? s_auxBL : s_auxAL;
-    int* r = auxId ? s_auxBR : s_auxAR;
-    int* s = auxId ? s_auxBS : s_auxAS;
-    int* c = auxId ? s_auxCS : s_auxCR;
-    CopyToEmuSwapped32(a[0], l, 96 * sizeof(int));
-    CopyToEmuSwapped32(a[0] + 96 * sizeof(int), r, 96 * sizeof(int));
-    CopyToEmuSwapped32(a[0] + 2 * 96 * sizeof(int), s, 96 * sizeof(int));
-    CopyToEmuSwapped32(a[1], c, 96 * sizeof(int));
-    uint16_t ramp[96];
-    GenerateVolumeRamp(ramp, s_lastAuxVolumes[auxId], volume, 96);
-    s_lastAuxVolumes[auxId] = volume;
-    int* dest[4] = { s_mainL, s_mainR, s_mainS, s_auxCL };
-    for (int m = 0; m < 4; ++m)
-    {
-        CopyFromEmuSwapped32(l, a[2 + m], 96 * sizeof(int));
-        for (int i = 0; i < 96; ++i)
-        {
-            int64_t smp = (int64_t)l[i];
-            smp *= ramp[i];
-            dest[m][i] += (int32_t)(smp >> 15);
-        }
-    }
-}
-
-void RunCompressor(uint16_t threshold, uint16_t releaseFrames, uint32_t table, uint32_t millis)
-{
-    bool triggered = false;
-    for (uint32_t i = 0; i < 32 * millis; ++i)
-        if (std::abs(s_mainL[i]) > (int)threshold || std::abs(s_mainR[i]) > (int)threshold) { triggered = true; break; }
-    uint32_t frameBytes = 32 * millis * 2;
-    uint32_t off;
-    if (triggered)
-    {
-        off = s_compressorPos * frameBytes;
-        s_compressorPos = releaseFrames;
-    }
-    else if (s_compressorPos)
-    {
-        --s_compressorPos;
-        off = (11 + s_compressorPos) * frameBytes;
+      case CMD_END_OLD:
+        end = true;
+        break;
+      }
     }
     else
-        return;
-    uint16_t rampv[96];
-    CopyFromEmuSwapped16(rampv, table + off, 32 * millis * 2);
-    for (uint32_t i = 0; i < 32 * millis; ++i)
     {
-        s_mainL[i] = (int)(((int64_t)s_mainL[i] * rampv[i]) >> 15);
-        s_mainR[i] = (int)(((int64_t)s_mainR[i] * rampv[i]) >> 15);
+      switch (cmd)
+      {
+        // Some of these commands are unknown, or unused in this AX HLE.
+        // We still need to skip their arguments using "curr_idx += N".
+
+      case CMD_SETUP:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        SetupProcessing(HILO_TO_32(addr));
+        break;
+
+      case CMD_ADD_ADD_1_TO_LR:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        AddAdd1ToLR(HILO_TO_32(addr));
+        break;
+
+      case CMD_SUB_ADD_1_TO_LR:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        SubAdd1ToLR(HILO_TO_32(addr));
+        break;
+
+      case CMD_ADD_SUB_2_TO_LR:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        AddSub2ToLR(HILO_TO_32(addr));
+        break;
+
+      case CMD_PROCESS:
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        ProcessPBList(HILO_TO_32(addr));
+        break;
+
+      case CMD_MIX_AUXA:
+      case CMD_MIX_AUXB:
+      case CMD_MIX_AUXC:
+        volume = m_cmdlist[curr_idx++];
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        addr2_hi = m_cmdlist[curr_idx++];
+        addr2_lo = m_cmdlist[curr_idx++];
+        MixAUXSamples(cmd - CMD_MIX_AUXA, HILO_TO_32(addr), HILO_TO_32(addr2), volume);
+        break;
+
+      case CMD_UPL_AUXA_MIX_LRSC:
+      case CMD_UPL_AUXB_MIX_LRSC:
+      {
+        volume = m_cmdlist[curr_idx++];
+        u32 addresses[6] = {
+            (u32)(m_cmdlist[curr_idx + 0] << 16) | m_cmdlist[curr_idx + 1],
+            (u32)(m_cmdlist[curr_idx + 2] << 16) | m_cmdlist[curr_idx + 3],
+            (u32)(m_cmdlist[curr_idx + 4] << 16) | m_cmdlist[curr_idx + 5],
+            (u32)(m_cmdlist[curr_idx + 6] << 16) | m_cmdlist[curr_idx + 7],
+            (u32)(m_cmdlist[curr_idx + 8] << 16) | m_cmdlist[curr_idx + 9],
+            (u32)(m_cmdlist[curr_idx + 10] << 16) | m_cmdlist[curr_idx + 11],
+        };
+        curr_idx += 12;
+        UploadAUXMixLRSC(cmd == CMD_UPL_AUXB_MIX_LRSC, addresses, volume);
+        break;
+      }
+
+      case CMD_COMPRESSOR:
+      {
+        u16 threshold = m_cmdlist[curr_idx++];
+        u16 frames = m_cmdlist[curr_idx++];
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        RunCompressor(threshold, frames, HILO_TO_32(addr), 3);
+        break;
+      }
+
+      case CMD_OUTPUT:
+      case CMD_OUTPUT_DPL2:
+        volume = m_crc == 0xd9c4bf34 ? 0x8000 : m_cmdlist[curr_idx++];
+        addr_hi = m_cmdlist[curr_idx++];
+        addr_lo = m_cmdlist[curr_idx++];
+        addr2_hi = m_cmdlist[curr_idx++];
+        addr2_lo = m_cmdlist[curr_idx++];
+        OutputSamples(HILO_TO_32(addr2), HILO_TO_32(addr), volume, cmd == CMD_OUTPUT_DPL2);
+        break;
+
+      case CMD_WM_OUTPUT:
+      {
+        u32 addresses[4] = {
+            (u32)(m_cmdlist[curr_idx + 0] << 16) | m_cmdlist[curr_idx + 1],
+            (u32)(m_cmdlist[curr_idx + 2] << 16) | m_cmdlist[curr_idx + 3],
+            (u32)(m_cmdlist[curr_idx + 4] << 16) | m_cmdlist[curr_idx + 5],
+            (u32)(m_cmdlist[curr_idx + 6] << 16) | m_cmdlist[curr_idx + 7],
+        };
+        curr_idx += 8;
+        OutputWMSamples(addresses);
+        break;
+      }
+
+      case CMD_END:
+        end = true;
+        break;
+      }
     }
+  }
 }
 
-void OutputSamples(uint32_t lrAddr, uint32_t surroundAddr, uint16_t volume, bool uploadAuxC)
+void AXWiiUCode::SetupProcessing(u32 init_addr)
 {
-    uint16_t ramp[96];
-    GenerateVolumeRamp(ramp, s_lastMainVolume, volume, 96);
-    s_lastMainVolume = volume;
-    CopyToEmuSwapped32(surroundAddr, s_mainS, 96 * sizeof(int));
-    if (uploadAuxC) CopyToEmuSwapped32(surroundAddr + 96 * sizeof(int), s_auxCL, 96 * sizeof(int));
-    for (int i = 0; i < 96; ++i)
-    {
-        int64_t l = ((int64_t)s_mainL[i] * ramp[i]) >> 15;
-        int64_t r = ((int64_t)s_mainR[i] * ramp[i]) >> 15;
-        s_mainL[i] = ClampS16(l);
-        s_mainR[i] = ClampS16(r);
-    }
-    uint16_t buf[192];
-    for (int i = 0; i < 96; ++i)
-    {
-        buf[2 * i] = (uint16_t)(int16_t)s_mainR[i];
-        buf[2 * i + 1] = (uint16_t)(int16_t)s_mainL[i];
-    }
-    CopyToEmuSwapped16(lrAddr, buf, sizeof(buf));
-    // DSP_SYNC; not in a frame that ends without the task manager (hw/dsp.cpp: the game's answer,
-    // AX's request callback, is empty)
-    if (!DSP_InDirectAxFrame()) DSP_PushMail(0xDCD10004, true, 0);
+  const std::array<BufferDesc, 20> buffers = {{
+      {m_samples_main_left, 32}, {m_samples_main_right, 32}, {m_samples_main_surround, 32},
+      {m_samples_auxA_left, 32}, {m_samples_auxA_right, 32}, {m_samples_auxA_surround, 32},
+      {m_samples_auxB_left, 32}, {m_samples_auxB_right, 32}, {m_samples_auxB_surround, 32},
+      {m_samples_auxC_left, 32}, {m_samples_auxC_right, 32}, {m_samples_auxC_surround, 32},
+
+      {m_samples_wm0, 6},        {m_samples_aux0, 6},        {m_samples_wm1, 6},
+      {m_samples_aux1, 6},       {m_samples_wm2, 6},         {m_samples_aux2, 6},
+      {m_samples_wm3, 6},        {m_samples_aux3, 6},
+  }};
+  InitMixingBuffers<3 /*ms*/>(init_addr, buffers);
 }
 
-void OutputWMSamples(const uint32_t* a)
+void AXWiiUCode::AddAdd1ToLR(u32 val_addr)
 {
-    for (int i = 0; i < 4; ++i)
-    {
-        uint16_t out[18];
-        for (int j = 0; j < 18; ++j) out[j] = (uint16_t)ClampS16(s_wm[i][j]);
-        CopyToEmuSwapped16(a[i], out, sizeof(out));
-    }
-}
-}   // namespace
+  auto& memory = Memory::GetMemory();
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(val_addr, 32 * 3 * sizeof(int)));
+  for (int i = 0; i < 32 * 3; ++i)
+  {
+    int val = (int)Common::swap32(*ptr++);
 
-// the polyphase resampling coefficients (also used by ax_gc.cpp), nullptr if there are none
-const int16_t* AX_Coeffs() { return s_haveCoeffs ? s_coeffs.data() : nullptr; }
+    m_samples_main_left[i] += val;
+    m_samples_main_right[i] += val;
+  }
+}
+
+void AXWiiUCode::SubAdd1ToLR(u32 val_addr)
+{
+  auto& memory = Memory::GetMemory();
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(val_addr, 32 * 3 * sizeof(int)));
+  for (int i = 0; i < 32 * 3; ++i)
+  {
+    int val = (int)Common::swap32(*ptr++);
+
+    m_samples_main_left[i] -= val;
+    m_samples_main_right[i] += val;
+  }
+}
+
+void AXWiiUCode::AddSub2ToLR(u32 val_addr)
+{
+  auto& memory = Memory::GetMemory();
+  int* ptr = reinterpret_cast<int*>(memory.GetPointerForRange(val_addr, 2 * 32 * 3 * sizeof(int)));
+  for (int i = 0; i < 32 * 3; ++i)
+  {
+    int val = (int)Common::swap32(*ptr++);
+    m_samples_main_left[i] += val;
+  }
+  for (int i = 0; i < 32 * 3; ++i)
+  {
+    int val = (int)Common::swap32(*ptr++);
+    m_samples_main_right[i] -= val;
+  }
+}
+
+AXMixControl AXWiiUCode::ConvertMixerControl(u32 mixer_control)
+{
+  u32 ret = 0;
+
+  if (mixer_control & 0x00000001)
+    ret |= MIX_MAIN_L;
+  if (mixer_control & 0x00000002)
+    ret |= MIX_MAIN_R;
+  if (mixer_control & 0x00000004)
+    ret |= MIX_MAIN_L | MIX_MAIN_R | MIX_MAIN_L_RAMP | MIX_MAIN_R_RAMP;
+  if (mixer_control & 0x00000008)
+    ret |= MIX_MAIN_S;
+  if (mixer_control & 0x00000010)
+    ret |= MIX_MAIN_S | MIX_MAIN_S_RAMP;
+  if (mixer_control & 0x00010000)
+    ret |= MIX_AUXA_L;
+  if (mixer_control & 0x00020000)
+    ret |= MIX_AUXA_R;
+  if (mixer_control & 0x00040000)
+    ret |= MIX_AUXA_L | MIX_AUXA_R | MIX_AUXA_L_RAMP | MIX_AUXA_R_RAMP;
+  if (mixer_control & 0x00080000)
+    ret |= MIX_AUXA_S;
+  if (mixer_control & 0x00100000)
+    ret |= MIX_AUXA_S | MIX_AUXA_S_RAMP;
+  if (mixer_control & 0x00200000)
+    ret |= MIX_AUXB_L;
+  if (mixer_control & 0x00400000)
+    ret |= MIX_AUXB_R;
+  if (mixer_control & 0x00800000)
+    ret |= MIX_AUXB_L | MIX_AUXB_R | MIX_AUXB_L_RAMP | MIX_AUXB_R_RAMP;
+  if (mixer_control & 0x01000000)
+    ret |= MIX_AUXB_S;
+  if (mixer_control & 0x02000000)
+    ret |= MIX_AUXB_S | MIX_AUXB_S_RAMP;
+  if (mixer_control & 0x04000000)
+    ret |= MIX_AUXC_L;
+  if (mixer_control & 0x08000000)
+    ret |= MIX_AUXC_R;
+  if (mixer_control & 0x10000000)
+    ret |= MIX_AUXC_L | MIX_AUXC_R | MIX_AUXC_L_RAMP | MIX_AUXC_R_RAMP;
+  if (mixer_control & 0x20000000)
+    ret |= MIX_AUXC_S;
+  if (mixer_control & 0x40000000)
+    ret |= MIX_AUXC_S | MIX_AUXC_S_RAMP;
+
+  return (AXMixControl)ret;
+}
+
+void AXWiiUCode::GenerateVolumeRamp(u16* output, u16 vol1, u16 vol2, size_t nvals)
+{
+  float curr = vol1;
+  for (size_t i = 0; i < nvals; ++i)
+  {
+    curr += (vol2 - vol1) / (float)nvals;
+    output[i] = (u16)curr;
+  }
+}
+
+void AXWiiUCode::ReadPB(Memory::MemoryManager& memory, u32 addr, AXPBWii& pb)
+{
+  // The Wii PB memory layout changed twice.
+  // For HLE, we use the largest struct version.
+  char* dst = (char*)&pb;
+  constexpr size_t updates_begin = offsetof(AXPBWii, updates);
+  constexpr size_t updates_end = offsetof(AXPBWii, updates) + sizeof(PBUpdatesWii);
+  constexpr size_t gap_begin = offsetof(AXPBWii, hpf) + sizeof(PBHighPassFilter);
+  constexpr size_t gap_end = offsetof(AXPBWii, biquad) + sizeof(PBBiquadFilter);
+  switch (m_crc)
+  {
+  case 0x7699af32:
+  case 0xfa450138:
+    // The hpf field is a bit smaller than the biquad. Skip the difference.
+    memory.CopyFromEmuSwapped<u16>((u16*)dst, addr, gap_begin);
+    memset(dst + gap_begin, 0, gap_end - gap_begin);
+    memory.CopyFromEmuSwapped<u16>((u16*)(dst + gap_end), addr + gap_begin, sizeof(pb) - gap_end);
+    break;
+  case 0xd9c4bf34:
+  case 0xadbc06bd:
+    // Skip updates field and skip gap after hpf.
+    memory.CopyFromEmuSwapped<u16>((u16*)dst, addr, updates_begin);
+    memset(dst + updates_begin, 0, sizeof(PBUpdatesWii));
+    memory.CopyFromEmuSwapped<u16>((u16*)(dst + updates_end), addr + updates_begin,
+                                   gap_begin - updates_end);
+    memset(dst + gap_begin, 0, gap_end - gap_begin);
+    memory.CopyFromEmuSwapped<u16>((u16*)(dst + gap_end), addr + gap_begin, sizeof(pb) - gap_end);
+    break;
+  case 0x347112ba:
+  case 0x4cc52064:
+  default:  // (RecompArch: a CRC not listed here reads this, the newest layout)
+    // Just skip updates field.
+    memory.CopyFromEmuSwapped<u16>((u16*)dst, addr, updates_begin);
+    memset(dst + updates_begin, 0, sizeof(PBUpdatesWii));
+    memory.CopyFromEmuSwapped<u16>((u16*)(dst + updates_end), addr + updates_begin,
+                                   sizeof(pb) - updates_end);
+    break;
+  }
+}
+
+void AXWiiUCode::WritePB(Memory::MemoryManager& memory, u32 addr, const AXPBWii& pb)
+{
+  const char* src = (const char*)&pb;
+  constexpr size_t updates_begin = offsetof(AXPBWii, updates);
+  constexpr size_t updates_end = offsetof(AXPBWii, updates) + sizeof(PBUpdatesWii);
+  constexpr size_t gap_begin = offsetof(AXPBWii, hpf) + sizeof(PBHighPassFilter);
+  constexpr size_t gap_end = offsetof(AXPBWii, biquad) + sizeof(PBBiquadFilter);
+  switch (m_crc)
+  {
+  case 0x7699af32:
+  case 0xfa450138:
+    memory.CopyToEmuSwapped<u16>(addr, (const u16*)src, gap_begin);
+    memory.CopyToEmuSwapped<u16>(addr + gap_begin, (const u16*)(src + gap_end),
+                                 sizeof(pb) - gap_end);
+    break;
+  case 0xd9c4bf34:
+  case 0xadbc06bd:
+    memory.CopyToEmuSwapped<u16>(addr, (const u16*)src, updates_begin);
+    memory.CopyToEmuSwapped<u16>(addr + updates_begin, (const u16*)(src + updates_end),
+                                 gap_begin - updates_end);
+    memory.CopyToEmuSwapped<u16>(addr + gap_begin, (const u16*)(src + gap_end),
+                                 sizeof(pb) - gap_end);
+    break;
+  case 0x347112ba:
+  case 0x4cc52064:
+  default:
+    memory.CopyToEmuSwapped<u16>(addr, (const u16*)src, updates_begin);
+    memory.CopyToEmuSwapped<u16>(addr + updates_begin, (const u16*)(src + updates_end),
+                                 sizeof(pb) - updates_end);
+    break;
+  }
+}
+
+void AXWiiUCode::ProcessPBList(u32 pb_addr)
+{
+  // Samples per millisecond. In theory DSP sampling rate can be changed from
+  // 32KHz to 48KHz, but AX always process at 32KHz.
+  constexpr u32 spms = 32;
+
+  AXPBWii pb;
+
+  auto& memory = Memory::GetMemory();
+  // (RecompArch: at most 1024 PBs, so a PB that links to itself can't hang the game)
+  u32 pb_count = 0;
+  while (pb_addr && pb_count++ < 1024)
+  {
+    AXBuffers buffers = {{m_samples_main_left, m_samples_main_right, m_samples_main_surround,
+                          m_samples_auxA_left, m_samples_auxA_right, m_samples_auxA_surround,
+                          m_samples_auxB_left, m_samples_auxB_right, m_samples_auxB_surround,
+                          m_samples_auxC_left, m_samples_auxC_right, m_samples_auxC_surround,
+                          m_samples_wm0,       m_samples_aux0,       m_samples_wm1,
+                          m_samples_aux1,      m_samples_wm2,        m_samples_aux2,
+                          m_samples_wm3,       m_samples_aux3}};
+
+    ReadPB(memory, pb_addr, pb);
+
+    if (m_old_axwii &&
+        (pb.updates.num_updates[0] | pb.updates.num_updates[1] | pb.updates.num_updates[2]))
+    {
+      PBUpdateData updates = LoadPBUpdates(memory, pb);
+      for (int curr_ms = 0; curr_ms < 3; ++curr_ms)
+      {
+        ApplyUpdatesForMs(curr_ms, pb, pb.updates.num_updates, updates);
+        ProcessVoice(static_cast<HLEAccelerator*>(m_accelerator.get()), pb, buffers, spms,
+                     ConvertMixerControl(HILO_TO_32(pb.mixer_control)),
+                     m_coeffs_checksum ? m_coeffs.data() : nullptr, m_new_filter);
+
+        // Forward the buffers
+        for (auto& ptr : buffers.regular_ptrs)
+          ptr += spms;
+        for (auto& ptr : buffers.wiimote_ptrs)
+          ptr += 6;
+      }
+    }
+    else
+    {
+      ProcessVoice(static_cast<HLEAccelerator*>(m_accelerator.get()), pb, buffers, 96,
+                   ConvertMixerControl(HILO_TO_32(pb.mixer_control)),
+                   m_coeffs_checksum ? m_coeffs.data() : nullptr, m_new_filter);
+    }
+
+    WritePB(memory, pb_addr, pb);
+    pb_addr = HILO_TO_32(pb.next_pb);
+  }
+}
+
+void AXWiiUCode::MixAUXSamples(int aux_id, u32 write_addr, u32 read_addr, u16 volume)
+{
+  std::array<u16, 96> volume_ramp;
+  GenerateVolumeRamp(volume_ramp.data(), m_last_aux_volumes[aux_id], volume, volume_ramp.size());
+  m_last_aux_volumes[aux_id] = volume;
+
+  std::array<int*, 3> main_buffers{
+      m_samples_main_left,
+      m_samples_main_right,
+      m_samples_main_surround,
+  };
+
+  std::array<const int*, 3> buffers{};
+  switch (aux_id)
+  {
+  case 0:
+    buffers = {
+        m_samples_auxA_left,
+        m_samples_auxA_right,
+        m_samples_auxA_surround,
+    };
+    break;
+
+  case 1:
+    buffers = {
+        m_samples_auxB_left,
+        m_samples_auxB_right,
+        m_samples_auxB_surround,
+    };
+    break;
+
+  case 2:
+    buffers = {
+        m_samples_auxC_left,
+        m_samples_auxC_right,
+        m_samples_auxC_surround,
+    };
+    break;
+  }
+
+  // Send the content of AUX buffers to the CPU
+  auto& memory = Memory::GetMemory();
+  if (write_addr)
+  {
+    for (const auto& buffer : buffers)
+    {
+      memory.CopyToEmuSwapped(write_addr, buffer, 3 * 32 * sizeof(int));
+      write_addr += 3 * 32 * sizeof(int);
+    }
+  }
+
+  // Then read the buffers from the CPU and add to our main buffers.
+  const int* ptr = reinterpret_cast<int*>(
+      memory.GetPointerForRange(read_addr, main_buffers.size() * 3 * 32 * sizeof(int)));
+  for (auto& main_buffer : main_buffers)
+  {
+    for (u32 j = 0; j < 3 * 32; ++j)
+    {
+      s64 sample = (s64)(s32)Common::swap32(*ptr++);
+      sample *= volume_ramp[j];
+      main_buffer[j] += (s32)(sample >> 15);
+    }
+  }
+}
+
+void AXWiiUCode::UploadAUXMixLRSC(int aux_id, u32* addresses, u16 volume)
+{
+  int* aux_left = aux_id ? m_samples_auxB_left : m_samples_auxA_left;
+  int* aux_right = aux_id ? m_samples_auxB_right : m_samples_auxA_right;
+  int* aux_surround = aux_id ? m_samples_auxB_surround : m_samples_auxA_surround;
+  int* auxc_buffer = aux_id ? m_samples_auxC_surround : m_samples_auxC_right;
+
+  auto& memory = Memory::GetMemory();
+  memory.CopyToEmuSwapped(addresses[0], aux_left, 96 * sizeof(int));
+  memory.CopyToEmuSwapped(addresses[0] + 96 * sizeof(int), aux_right, 96 * sizeof(int));
+  memory.CopyToEmuSwapped(addresses[0] + 2 * 96 * sizeof(int), aux_surround, 96 * sizeof(int));
+
+  memory.CopyToEmuSwapped(addresses[1], auxc_buffer, 96 * sizeof(int));
+
+  u16 volume_ramp[96];
+  GenerateVolumeRamp(volume_ramp, m_last_aux_volumes[aux_id], volume, 96);
+  m_last_aux_volumes[aux_id] = volume;
+
+  int* mix_dest[4] = {m_samples_main_left, m_samples_main_right, m_samples_main_surround,
+                      m_samples_auxC_left};
+  for (u32 mix_i = 0; mix_i < 4; ++mix_i)
+  {
+    memory.CopyFromEmuSwapped(aux_left, addresses[2 + mix_i], 96 * sizeof(int));
+
+    for (u32 i = 0; i < 96; ++i)
+    {
+      s64 sample = (s64)(s32)aux_left[i];
+      sample *= volume_ramp[i];
+      mix_dest[mix_i][i] += (s32)(sample >> 15);
+    }
+  }
+}
+
+void AXWiiUCode::OutputSamples(u32 lr_addr, u32 surround_addr, u16 volume, bool upload_auxc)
+{
+  std::array<u16, 96> volume_ramp;
+  GenerateVolumeRamp(volume_ramp.data(), m_last_main_volume, volume, volume_ramp.size());
+  m_last_main_volume = volume;
+
+  auto& memory = Memory::GetMemory();
+  memory.CopyToEmuSwapped(surround_addr, m_samples_main_surround, 3 * 32 * sizeof(int));
+
+  if (upload_auxc)
+  {
+    memory.CopyToEmuSwapped(surround_addr + 3 * 32 * sizeof(int), m_samples_auxC_left,
+                            3 * 32 * sizeof(int));
+  }
+
+  // Clamp internal buffers to 16 bits.
+  for (size_t i = 0; i < volume_ramp.size(); ++i)
+  {
+    // Cast to s64 to avoid overflow.
+    s64 left = m_samples_main_left[i];
+    s64 right = m_samples_main_right[i];
+
+    // Apply global volume.
+    left = (left * volume_ramp[i]) >> 15;
+    right = (right * volume_ramp[i]) >> 15;
+
+    m_samples_main_left[i] = ClampS16(left);
+    m_samples_main_right[i] = ClampS16(right);
+  }
+
+  std::array<s16, 3 * 32 * 2> buffer;
+  for (size_t i = 0; i < 3 * 32; ++i)
+  {
+    buffer[2 * i] = Common::swap16(m_samples_main_right[i]);
+    buffer[2 * i + 1] = Common::swap16(m_samples_main_left[i]);
+  }
+
+  memory.CopyToEmu(lr_addr, buffer.data(), sizeof(buffer));
+  m_mail_handler.PushMail(DSP_SYNC, true);
+}
+
+void AXWiiUCode::OutputWMSamples(u32* addresses)
+{
+  int* buffers[] = {m_samples_wm0, m_samples_wm1, m_samples_wm2, m_samples_wm3};
+
+  auto& memory = Memory::GetMemory();
+  for (u32 i = 0; i < 4; ++i)
+  {
+    int* in = buffers[i];
+    u16* out = reinterpret_cast<u16*>(memory.GetPointerForRange(addresses[i], 3 * 6 * sizeof(s16)));
+    for (u32 j = 0; j < 3 * 6; ++j)
+    {
+      s16 sample = ClampS16(in[j]);
+      out[j] = Common::swap16((u16)sample);
+    }
+  }
+}
+
+}  // namespace DSP::HLE
+
+// ---------------------------------------------------------------- RecompArch's entry points
+// hw/dsp.cpp boots AX with AX_SetUCodeCRC (the CRC of the uploaded microcode) and AX_Reset, and
+// hands it each command list. As Dolphin makes a new ucode object at each boot, both make a
+// fresh one: AXUCode for a GameCube game, AXWiiUCode for a Wii game.
+namespace
+{
+u32 s_microcodeDigest = 0;
+std::unique_ptr<DSP::HLE::AXUCode> s_ucode;
+
+void CreateUCode()
+{
+  if (g_isGameCube)
+    s_ucode = std::make_unique<DSP::HLE::AXUCode>(s_microcodeDigest);
+  else
+    s_ucode = std::make_unique<DSP::HLE::AXWiiUCode>(s_microcodeDigest);
+}
+}  // namespace
 
 void AX_Reset()
 {
-    AXGC_Reset();
-    s_lastMainVolume = 0x8000;
-    for (auto& v : s_lastAuxVolumes) v = 0x8000;
-    s_compressorPos = 0;
-    static bool loaded = false;
-    if (!loaded)
-    {
-        LoadCoeffs();
-        loaded = true;
-    }
+  CreateUCode();
 }
 
 void AX_SetUCodeCRC(uint32_t crc)
 {
-    if (g_isGameCube)
-    {
-        AXGC_SetUCodeCRC(crc);
-        return;
-    }
-    s_crc = crc;
-    s_oldAXWii = crc == 0xfa450138 || crc == 0x7699af32;
-    s_newFilter = crc == 0x347112ba || crc == 0x4cc52064;
-    if (crc == 0x7699af32 || crc == 0xfa450138) s_pbLayout = 0;
-    else if (crc == 0xd9c4bf34 || crc == 0xadbc06bd) s_pbLayout = 1;
-    else s_pbLayout = 2;
-    LOG_INFO("AX: ucode crc {:08x} -> layout {} old={} newFilter={}", crc, s_pbLayout, s_oldAXWii, s_newFilter);
+  s_microcodeDigest = crc;
+  CreateUCode();
 }
 
-void AX_ProcessCommandList(uint32_t addr, uint16_t size)
+void AX_ProcessCommandList(uint32_t addr, uint16_t sizeWords)
 {
-    if (g_isGameCube)
-    {
-        AXGC_ProcessCommandList(addr, size);
-        return;
-    }
-    if (size >= 512) { LOG_ERROR("AX: command list too large ({})", size); return; }
-    CopyFromEmuSwapped16(s_cmdlist, addr, size * 2);
-    uint32_t i = 0;
-    auto nxt = [&]() -> uint16_t { return i < 512 ? s_cmdlist[i++] : 0; };
-    auto nxt32 = [&]() -> uint32_t { uint32_t hi = nxt(); return (hi << 16) | nxt(); };
-    uint32_t pbAddr = 0;
-    for (int guard = 0; guard < 256; guard++)
-    {
-        uint16_t cmd = nxt();
-        if (s_oldAXWii)
-        {
-            switch (cmd)
-            {
-            case 0x00: SetupProcessing(nxt32()); break;
-            case 0x01: case 0x02: AddToLR(nxt32(), cmd == 0x02); break;
-            case 0x03: AddSubToLR(nxt32()); break;
-            case 0x04: pbAddr = nxt32(); break;
-            case 0x05: ProcessPBList(pbAddr); break;
-            case 0x06: case 0x07: case 0x08: { uint16_t vol = nxt(); uint32_t a = nxt32(); uint32_t b = nxt32(); MixAUXSamples(cmd - 0x06, a, b, vol); break; }
-            case 0x09: case 0x0A: { uint16_t vol = nxt(); uint32_t a[6]; for (auto& x : a) x = nxt32(); UploadAUXMixLRSC(cmd == 0x0A, a, vol); break; }
-            case 0x0B: { uint16_t th = nxt(), fr = nxt(); RunCompressor(th, fr, nxt32(), 3); break; }
-            case 0x0C: case 0x0D: { uint32_t a = nxt32(); uint32_t b = nxt32(); OutputSamples(b, a, 0x8000, cmd == 0x0D); break; }
-            case 0x0E: { uint32_t a[4]; for (auto& x : a) x = nxt32(); OutputWMSamples(a); break; }
-            case 0x0F: return;
-            default: LOG_WARN("AX(old): unknown command {:x}", cmd); return;
-            }
-        }
-        else
-        {
-            switch (cmd)
-            {
-            case 0x00: SetupProcessing(nxt32()); break;
-            case 0x01: case 0x02: AddToLR(nxt32(), cmd == 0x02); break;
-            case 0x03: AddSubToLR(nxt32()); break;
-            case 0x04: ProcessPBList(nxt32()); break;
-            case 0x05: case 0x06: case 0x07: { uint16_t vol = nxt(); uint32_t a = nxt32(); uint32_t b = nxt32(); MixAUXSamples(cmd - 0x05, a, b, vol); break; }
-            case 0x08: case 0x09: { uint16_t vol = nxt(); uint32_t a[6]; for (auto& x : a) x = nxt32(); UploadAUXMixLRSC(cmd == 0x09, a, vol); break; }
-            case 0x0A: { uint16_t th = nxt(), fr = nxt(); RunCompressor(th, fr, nxt32(), 3); break; }
-            case 0x0B: case 0x0C:
-            {
-                uint16_t vol = s_crc == 0xd9c4bf34 ? 0x8000 : nxt();
-                uint32_t a = nxt32();
-                uint32_t b = nxt32();
-                OutputSamples(b, a, vol, cmd == 0x0C);
-                break;
-            }
-            case 0x0D: { uint32_t a[4]; for (auto& x : a) x = nxt32(); OutputWMSamples(a); break; }
-            case 0x0E: return;
-            default: LOG_WARN("AX: unknown command {:x}", cmd); return;
-            }
-        }
-    }
+  if (!s_ucode)
+    CreateUCode();
+  s_ucode->ProcessCommandList(addr, sizeWords);
 }

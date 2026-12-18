@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The toy figures on the emulated USB devices (ios/usb/emulated/): Skylanders on the portal of
 // power, Disney Infinity figures and discs on the base. The game's side puts them on and takes
 // them off for the hub's Tools > Skylanders Portal / Infinity Base windows (ui/figures_ui.cpp),

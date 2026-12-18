@@ -1,4 +1,12 @@
+// Copyright 2008 Dolphin Emulator Project
+// Copyright 2004 Duddie & Tratax
+// Copyright 2026 Flankrat
 // SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Modified for RecompArch: the stack and memory-map methods follow Dolphin's
+// Source/Core/Core/DSP/DSPStacks.cpp and DSPMemoryMap.cpp, reduced to what the instruction
+// handlers use and reaching the hardware registers through an Aot::View.
+//
 // aot/dll_shim: Core/DSP/DSPCore.h for the DSP's instruction handlers built into a game's library
 // (tools/dsp_recomp.py --freestanding). SDSP and DSPCore here have only what the handlers use
 // (Interpreter/*.inl), working on the program's DSP state through an Aot::View

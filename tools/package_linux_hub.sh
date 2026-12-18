@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The Linux release of the hub: a portable folder RecompArch/ packed as
 # dist/publish-linux/RecompArch-<version>-linux-x86_64.tar.xz, the Linux twin of the Windows
 # zip (tools/package_all.ps1 -Publish -Hub), plus the updater's two files beside it:
@@ -71,7 +72,8 @@ cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon 
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one
 cp "$out"/licenses/* "$dist/licenses/"
 cp "$root/data/linux/licenses/dxvk.txt" "$dist/licenses/dxvk-LICENSE.txt"
-cp "$bin/vkd3d_build-prefix/src/vkd3d_build/LICENSE" "$dist/licenses/vkd3d-shader-LICENSE.txt"
+# vkd3d-2.1 is the PREFIX of ExternalProject_Add(vkd3d_build ...) in CMakeLists.txt: change both together
+cp "$bin/vkd3d-2.1/src/vkd3d_build/LICENSE" "$dist/licenses/vkd3d-shader-LICENSE.txt"
 
 # what builds the game's code on the player's PC
 "$python" "$root/tools/stage_build_kit.py" --dest "$dist" --app RecompArch --platform linux

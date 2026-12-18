@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_patch: applies (or makes) the binary patches mods bring, with the same code the
 // program uses (runtime/mods/patch_apply.cpp). tools/patches.py runs it for xdelta patches
 // it can't read itself.

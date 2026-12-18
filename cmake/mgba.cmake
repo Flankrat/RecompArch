@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # ---------------------------------------------------------------- mGBA
 # https://mgba.io (MPL-2.0), downloaded at configure time: the Game Boy Advance core of the
 # integrated GBA (runtime/hw/gba_core.cpp), Dolphin's "GBA (Integrated)" controller port device.

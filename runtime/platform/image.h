@@ -1,18 +1,23 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-// PNG files for texture packs and texture dumps (Windows: WIC; Linux: SDL3), and the mod
-// browser's web images (Windows: WIC; Linux: the system's libpng and libjpeg).
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <vector>
 
-// Prepares the codecs; the other calls fail until it has been called.
+// -- Pictures already in memory --
+// Turns PNG or JPEG bytes (Windows may take further formats) into RGBA, 8 bits per channel. Sides above
+// 4096 pixels are turned down before any pixel buffer is made; damaged bytes or an absent system
+// library give false. Safe from any thread and independent of Image_Init.
+bool Image_Decode(const void* encoded, size_t encodedSize, uint32_t& columns, uint32_t& rows,
+                  std::vector<uint8_t>& rgbaBytes);
+
+// -- PNG files on disk --
+// Readies the codecs; the two file calls below report failure until this has run.
 void Image_Init();
-// RGBA8 pixels, rows top to bottom.
-bool Image_LoadPNG(const std::filesystem::path& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
-bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgba);
-// A PNG or JPEG file in memory (Windows also GIF, WebP and others) as RGBA8, at most
-// 4096 x 4096, checked before the pixels are allocated; false for anything else, a damaged
-// file or (Linux) missing libraries. Usable from any thread, without Image_Init.
-bool Image_Decode(const void* data, size_t size, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
+// Encodes columns x rows 32-bit pixels into a PNG file.
+bool Image_SavePNG(const std::filesystem::path& destinationFile, uint32_t columns, uint32_t rows,
+                   const uint32_t* colorWords);
+// Reads a PNG file as RGBA, 8 bits per channel, topmost row first.
+bool Image_LoadPNG(const std::filesystem::path& sourceFile, uint32_t& columns, uint32_t& rows,
+                   std::vector<uint8_t>& rgbaBytes);

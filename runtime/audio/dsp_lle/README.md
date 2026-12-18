@@ -11,7 +11,7 @@ on (or off) for any game, as a test aid.
 Everything under `Core/DSP/` is the Dolphin Emulator's DSP core and interpreter
 (<https://github.com/dolphin-emu/dolphin>, `Source/Core/Core/DSP`, commit 44f6a70),
 GPL-2.0-or-later, copyright the Dolphin Emulator Project and, for parts, Duddie & Tratax. Used here
-under the GPL, version 2, as the rest of RecompArch. The files keep their copyright lines. Thanks
+under GPL-2.0-or-later, as the rest of RecompArch. The files keep their copyright lines. Thanks
 to the Dolphin team.
 
 `dsp_roms.inc` holds Dolphin's free DSP ROMs (`Data/Sys/GC/dsp_rom.bin`, `dsp_coef.bin`, the

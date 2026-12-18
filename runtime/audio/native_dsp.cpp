@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // (the native layer's state about the game's code is kept per program: game_addrs.h)
 #define PPC_OVERRIDE_MODE PER_PROGRAM
 // The native sound layer, step 2 (docs/fully-native.md 2b): the Nintendo SDK's DSP library mail
@@ -24,7 +24,7 @@
 #include <format>
 
 // Calls a game function from the runtime with one argument, the game's registers kept (as
-// input/wpad_hle.cpp's CallGuest): its own stack frame below the caller's
+// input/wpad_hle.cpp's RunRecompiledCallback): its own stack frame below the caller's
 static void CallGame(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t r3)
 {
     PPCContext saved = ctx;

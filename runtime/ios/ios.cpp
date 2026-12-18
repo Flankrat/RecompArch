@@ -1,330 +1,495 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// IOS kernel HLE: IPC request queue and device dispatch.
+// Copyright 2017 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// RecompArch's IOS request framework (ios.h). The request handling follows Dolphin
+// (https://github.com/dolphin-emu/dolphin) at commit 44f6a70, GPL-2.0-or-later,
+// Source/Core/Core/IOS/IOS.cpp: EmulationKernel::EnqueueIPCRequest (the 500-tick acknowledgement
+// delay), EnqueueIPCReply (what a reply writes into the request block), HandleIPCEvent and
+// UpdateIPC (one queued request, else one queued reply, while IPC is ready and no IOS reload
+// runs), ExecuteIPCCommand (replies kept in order), HandleIPCCommand and OpenDevice (the fd table,
+// the reply times of their errors), BootIOS / FinishIOSBoot / GetIOSBootTicks (an IOS reload).
+// RecompArch changes:
+// - RecompArch's devices are ios.h IOSDevices, one object per open fd; the Dolphin-style devices
+//   are reached through device.h HleDeviceFile;
+// - 32 fds; with none free, an open answers FS_ENFILE (-107) (Dolphin: 24 fds and IPC_EMAX);
+// - every guest buffer a device will touch is checked once here (read/write buffer, ioctl buffers,
+//   the ioctlv vector table and its vectors, at most 64 vectors): one outside RAM answers
+//   IPC_EINVAL without calling the device; a request block outside RAM is ignored;
+// - opens are routed by name (/dev/di, /dev/es, /dev/fs, /dev/stm/*, /dev/net/kd/*,
+//   /dev/sdio/slot0, /dev/usb/*); another /dev/ name does not exist; any other path is a NAND
+//   file opened through /dev/fs;
+// - an IOS reload is only for IOSes this program can run (version_info.cpp, IOS30 and newer);
+//   it closes every fd, drops STM's pending event hook unanswered, drops the queued requests,
+//   and when the new IOS is up writes its version to 0x80003140, starts /dev/fs (/tmp cleared)
+//   and /dev/di afresh, and sends the second acknowledgement;
+// - leaving the game (ES launching another title, STM power off) ends the program, a hot reset
+//   restarts it;
+// - IOS_Init leaves the state Dolphin's emulated Wii boot leaves (Source/Core/Core/Boot/
+//   Boot_BS2Emu.cpp, EmulatedBS2_Wii): /dev/di with the disc's data partition open;
+// - RECOMP_IOS_TRACE logs every request and reply; all log text is RecompArch's own.
 #include "ios.h"
+
+#include "device.h"
+#include "di_backend.h"
+#include "disc.h"
+#include "nand_host.h"
+#include "version_info.h"
+
+#include "../cpu/cpu.h"
 #include "../hw/hw.h"
+#include "../input/gamepad.h"
 #include "../kernel/memory.h"
 #include "../kernel/scheduler.h"
-#include "../log.h"
 #include "../kernel/threads.h"
-#include "usb/usb_compat.h"
-#include "../cpu/cpu.h"
+#include "../log.h"
+#include "../platform/platform.h"
 
+#include <array>
+#include <cstdlib>
 #include <deque>
 #include <format>
-#include <map>
 
-static std::string s_nandRoot;
-static std::shared_ptr<IOSDevice> s_fds[32];
-static std::deque<uint32_t> s_requestQueue;
-static std::deque<uint32_t> s_replyQueue;
-static int s_evtEnqueue = -1;
-static int s_evtReply = -1;
-static int s_evtReloadDone = -1;
-static bool s_reloading = false;   // (IOS_Reload: no requests taken until the new IOS is up)
-
+// hw/hollywood.cpp
 bool IPC_IsReady();
 void IPC_ClearX1();
 
-const std::string& IOS_NandRoot() { return s_nandRoot; }
-
-std::string ReadGuestString(uint32_t phys, uint32_t maxLen)
+namespace IOS::HLE
 {
-    const char* p = (const char*)PhysPtr(phys);
-    size_t n = strnlen(p, maxLen);
-    return std::string(p, n);
+std::shared_ptr<IOSDevice> OpenUsbDevice(const std::string& path, int32_t* err);
 }
 
-IOSReply IOSDevice::Ioctl(const IOSRequest& r)
+namespace
 {
-    LOG_WARN("IOS: {} unhandled ioctl {:x} (in {:x}/{:x} out {:x}/{:x})", m_name, r.ioctl, r.inAddr, r.inSize, r.outAddr, r.outSize);
-    return { IPC_EINVAL };
+constexpr size_t kMaxFds = 32;
+// timebase ticks (IOS.cpp)
+constexpr uint64_t kAckTicks = 500;             // a request is taken this long after the doorbell
+constexpr uint64_t kBadCommandTicks = 978;      // an unknown command
+constexpr uint64_t kBadFdTicks = 550;           // a command for an fd that isn't open
+constexpr uint64_t kNoFreeFdTicks = 5000;       // an open with every fd in use
+constexpr uint64_t kNoDeviceTicks = 3700;       // an open of a device that doesn't exist
+
+std::string s_internalStorageDir;
+int s_evtRequest = -1, s_replyEventId = -1, s_evtBoot = -1;
+std::deque<uint32_t> s_requests;   // ppc -> arm
+std::deque<uint32_t> s_replies;    // arm -> ppc
+uint64_t s_lastReplyTime = 0;
+bool s_ipcPaused = false;
+std::array<std::shared_ptr<IOSDevice>, kMaxFds> s_openDevices;
+
+bool Trace()
+{
+    static const bool on = std::getenv("RECOMP_IOS_TRACE") != nullptr;
+    return on;
 }
 
-IOSReply IOSDevice::Ioctlv(const IOSRequest& r)
+const char* CommandName(uint32_t c)
 {
-    LOG_WARN("IOS: {} unhandled ioctlv {:x} ({} in, {} io)", m_name, r.ioctl, r.in.size(), r.io.size());
-    return { IPC_EINVAL };
+    static const char* const names[] = {"?", "open", "close", "read", "write", "seek", "ioctl", "ioctlv", "reply"};
+    return c < 9 ? names[c] : "?";
 }
 
-// ------------------------------------------------------------------ stub device
-class StubDevice : public IOSDevice
+uint32_t GuestLR()
 {
-public:
-    using IOSDevice::IOSDevice;
-    IOSReply Ioctl(const IOSRequest& r) override
-    {
-        LOG_INFO("IOS: stub {} ioctl {:x}", m_name, r.ioctl);
-        return { IPC_SUCCESS };
-    }
-    IOSReply Ioctlv(const IOSRequest& r) override
-    {
-        LOG_INFO("IOS: stub {} ioctlv {:x}", m_name, r.ioctl);
-        return { IPC_SUCCESS };
-    }
+    return g_curThread ? g_curThread->ctx.lr : 0;
+}
+
+// Both scheduler events end here: the block address joins its queue and IPC gets another look
+void EnqueueAndUpdate(std::deque<uint32_t>& queue, uint64_t blockAddress)
+{
+    queue.push_back(static_cast<uint32_t>(blockAddress));
+    IOS_UpdateIPC();
+}
+
+void DeliverReply(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_replies, blockAddress); }
+
+void OnRequest(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_requests, blockAddress); }
+
+// ---- opening (IOS.cpp OpenDevice)
+// Device nodes served by a device object of their own, with the factory that builds it
+struct DevicePathEntry
+{
+    const char* devicePath;
+    std::shared_ptr<IOSDevice> (*factory)();
 };
-std::shared_ptr<IOSDevice> MakeStubDevice(const std::string& name) { return std::make_shared<StubDevice>(name); }
+const DevicePathEntry kDevicePathTable[] = {
+    // titles and the disc drive
+    {"/dev/es", MakeESDevice},
+    {"/dev/di", MakeDIDevice},
+    // storage: NAND file system and SD slot
+    {"/dev/fs", MakeFSDevice},
+    {"/dev/sdio/slot0", MakeSDIODevice},
+    // WiiConnect24
+    {"/dev/net/kd/time", MakeKDTime},
+    {"/dev/net/kd/request", MakeKDRequest},
+    // power and state events
+    {"/dev/stm/eventhook", MakeSTMEventHook},
+    {"/dev/stm/immediate", MakeSTMImmediate},
+};
 
-// ------------------------------------------------------------------ open
-static std::shared_ptr<IOSDevice> OpenDevice(const std::string& path, uint32_t mode, int32_t* err)
+std::shared_ptr<IOSDevice> MakeDevice(const std::string& path, uint32_t mode, int32_t* error)
 {
-    *err = IPC_SUCCESS;
-    if (path == "/dev/di") return MakeDIDevice();
-    if (path == "/dev/es") return MakeESDevice();
-    if (path == "/dev/fs") return MakeFSDevice();
-    if (path == "/dev/stm/immediate") return MakeSTMImmediate();
-    if (path == "/dev/stm/eventhook") return MakeSTMEventHook();
-    if (path == "/dev/net/kd/request") return MakeKDRequest();
-    if (path == "/dev/net/kd/time") return MakeKDTime();
-    if (path == "/dev/sdio/slot0")
+    *error = IPC_SUCCESS;
+    for (const DevicePathEntry& entry : kDevicePathTable)
+        if (path == entry.devicePath) return entry.factory();
+    if (path.starts_with("/dev/usb/"))
     {
-        // the SD card slot: a card image in the game's data folder, else empty (dev_sdio.cpp)
-        std::shared_ptr<IOSDevice> MakeSDIODevice();
-        return MakeSDIODevice();
+        std::shared_ptr<IOSDevice> usbDevice = IOS::HLE::OpenUsbDevice(path, error);
+        if (usbDevice == nullptr) *error = IPC_ENOENT;
+        return usbDevice;
     }
-    if (path.rfind("/dev/usb/", 0) == 0)
-    {
-        // USB (ios/usb/: Dolphin's /dev/usb/hid, /dev/usb/ven, /dev/usb/oh0 and the emulated
-        // devices plugged into them); absent when this IOS hasn't the module
-        if (auto d = IOS::HLE::OpenUsbDevice(path, err)) return d;
-        LOG_INFO("IOS: open {} -> ENOENT", path);
-        return nullptr;
-    }
-    if (path.rfind("/dev/", 0) == 0)
-    {
-        // Devices we do not provide (Bluetooth, the rest of the network...): report absent.
-        LOG_INFO("IOS: open {} -> ENOENT", path);
-        *err = IPC_ENOENT;
-        return nullptr;
-    }
-    // NAND file
-    return MakeNandFile(path, mode, err);
+    if (!path.starts_with("/dev/")) return MakeNandFile(path, mode, error);
+    LOG_INFO("IOS: {} names a device this console doesn't have", path);
+    *error = IPC_ENOENT;
+    return nullptr;
 }
 
-// ------------------------------------------------------------------ request handling
-// A buffer the game hands a device: in RAM, or empty. The devices copy to and from it with
-// the game's address and size as they are; one outside RAM would read or write past the
-// game's memory on the PC (a crash, or worse). Checked here once for every device.
-static bool BufferOk(uint32_t addr, uint32_t size) { return size == 0 || PhysRangeOk(addr, size); }
-
-static void ExecuteRequest(uint32_t addr)
+IOSReply Open(const std::string& path, uint32_t mode)
 {
-    // (the request block itself: in RAM, or there is nothing to read or answer)
+    size_t fd = 0;
+    while (fd < kMaxFds && s_openDevices[fd]) fd++;
+    if (fd == kMaxFds)
+    {
+        LOG_WARN("IOS: every fd is in use; {} not opened", path);
+        return {FS_ENFILE, false, kNoFreeFdTicks};
+    }
+    int32_t err = IPC_SUCCESS;
+    std::shared_ptr<IOSDevice> dev = MakeDevice(path, mode, &err);
+    if (!dev)
+    {
+        if (Trace()) LOG_INFO("IOS: open {} (mode {}) -> {}", path, mode, err);
+        return {err, false, err == IPC_ENOENT ? kNoDeviceTicks : IOSReply{}.delayTicks};
+    }
+    IOSReply r = dev->Open(path, mode);
+    if (!r.pending && r.value >= IPC_SUCCESS)
+    {
+        s_openDevices[fd] = dev;
+        r.value = (int32_t)fd;
+        LOG_INFO("IOS: {} opened (mode {}) as fd {}", path, mode, fd);
+    }
+    else if (Trace())
+    {
+        LOG_INFO("IOS: open {} (mode {}) -> {}", path, mode, r.value);
+    }
+    return r;
+}
+
+// ---- one request (IOS.cpp HandleIPCCommand)
+// a guest buffer a device may touch: in RAM (an empty one always passes)
+bool BufferOk(uint32_t addr, uint32_t size)
+{
+    return size == 0 || PhysRangeOk(addr, size);
+}
+
+// Request block commands the framework accepts (1..7)
+enum : uint32_t
+{
+    kIoctlvCommand = 7,
+    kOpenCommand = 1,
+    kSeekCommand = 5,
+    kCloseCommand = 2,
+    kIoctlCommand = 6,
+    kReadCommand = 3,
+    kWriteCommand = 4,
+};
+
+// `Count` big-endian guest words in a row, starting `byteOffset` past a physical address and
+// fetched through the cached mirror
+template <size_t Count>
+std::array<uint32_t, Count> CachedMirrorWords(uint32_t physicalAddress, uint32_t byteOffset)
+{
+    std::array<uint32_t, Count> words{};
+    const uint32_t mirrored = 0x80000000u | physicalAddress;
+    for (size_t wordIndex = 0; wordIndex < Count; ++wordIndex)
+        words[wordIndex] = Read32(mirrored + byteOffset + static_cast<uint32_t>(wordIndex * 4));
+    return words;
+}
+
+// A request member that is a plain copy of one block word, and where in the block that word is
+struct RequestFieldBinding
+{
+    uint32_t IOSRequest::*member;
+    uint32_t byteOffset;
+};
+// taken for any command
+const RequestFieldBinding kEveryRequestFields[] = {{&IOSRequest::fd, 0x08}, {&IOSRequest::command, 0x00}};
+// taken for an ioctl: its buffers, then the request number
+const RequestFieldBinding kIoctlFields[] = {
+    {&IOSRequest::outAddr, 0x18}, {&IOSRequest::inSize, 0x14}, {&IOSRequest::outSize, 0x1C},
+    {&IOSRequest::inAddr, 0x10},  {&IOSRequest::ioctl, 0x0C},
+};
+
+template <size_t Count>
+void CopyRequestFields(IOSRequest& request, const RequestFieldBinding (&bindings)[Count])
+{
+    for (const RequestFieldBinding& binding : bindings)
+        request.*binding.member = CachedMirrorWords<1>(request.addr, binding.byteOffset)[0];
+}
+
+// RECOMP_IOS_TRACE line for a read or write, with a peek at the buffer's opening two words
+void TraceTransfer(const IOSRequest& request, const IOSDevice& device, uint32_t bufferAddress, uint32_t size)
+{
+    std::array<uint32_t, 2> leadingWords{};
+    for (size_t wordIndex = 0; wordIndex < leadingWords.size(); ++wordIndex)
+    {
+        const uint32_t wordOffset = static_cast<uint32_t>(wordIndex * 4);
+        if (size >= wordOffset + 4 && BufferOk(bufferAddress + wordOffset, 4))
+            leadingWords[wordIndex] = CachedMirrorWords<1>(bufferAddress, wordOffset)[0];
+    }
+    LOG_INFO("IOS: {} for fd {} ({}), {:#x} bytes at {:08x} [{:08x} {:08x}]; guest LR {:08x}, call chain {}",
+             CommandName(request.command), request.fd, device.Name(), size, bufferAddress, leadingWords[0],
+             leadingWords[1], GuestLR(), IOS_GuestCallChain());
+}
+
+IOSReply Handle(uint32_t blockAddress, std::shared_ptr<IOSDevice>& deviceOut)
+{
+    // invalid-argument answer; the delay is the usual one unless a specific one is given
+    const auto invalid = [](uint64_t delayTicks = IOSReply{}.delayTicks) { return IOSReply{IPC_EINVAL, false, delayTicks}; };
+
+    IOSRequest request;
+    request.addr = blockAddress;
+    CopyRequestFields(request, kEveryRequestFields);
+    if (request.command < kOpenCommand || request.command > kIoctlvCommand) return invalid(kBadCommandTicks);
+
+    if (request.command == kOpenCommand)
+    {
+        const auto [pathAddress, mode] = CachedMirrorWords<2>(blockAddress, 0x0C);
+        return Open(ReadGuestString(pathAddress), mode);
+    }
+
+    // every other command acts on an open descriptor
+    if (request.fd >= kMaxFds || s_openDevices[request.fd] == nullptr) return invalid(kBadFdTicks);
+    deviceOut = s_openDevices[request.fd];
+    IOSDevice& device = *deviceOut;
+
+    switch (request.command)
+    {
+    case kSeekCommand:
+    {
+        const auto [offsetWord, originWord] = CachedMirrorWords<2>(blockAddress, 0x0C);
+        return device.Seek(static_cast<int32_t>(offsetWord), static_cast<int32_t>(originWord));
+    }
+    case kCloseCommand:
+        s_openDevices[request.fd].reset();   // (deviceOut keeps the object alive for the call below)
+        return device.Close();
+    case kReadCommand:
+    case kWriteCommand:
+    {
+        const auto [bufferAddress, size] = CachedMirrorWords<2>(blockAddress, 0x0C);
+        if (!BufferOk(bufferAddress, size)) return invalid();
+        if (Trace()) TraceTransfer(request, device, bufferAddress, size);
+        return request.command == kWriteCommand ? device.Write(bufferAddress, size) : device.Read(bufferAddress, size);
+    }
+    case kIoctlCommand:
+        CopyRequestFields(request, kIoctlFields);
+        if (!BufferOk(request.inAddr, request.inSize) || !BufferOk(request.outAddr, request.outSize)) return invalid();
+        return device.Ioctl(request);
+    default:   // kIoctlvCommand
+    {
+        const auto [requestNumber, inputCount, inOutCount, vectorTable] = CachedMirrorWords<4>(blockAddress, 0x0C);
+        request.ioctl = requestNumber;
+        const uint64_t vectorCount = uint64_t{inputCount} + inOutCount;
+        if (vectorCount > 64 || !BufferOk(vectorTable, static_cast<uint32_t>(vectorCount * 8))) return invalid();
+        for (uint32_t vectorIndex = 0; vectorIndex < vectorCount; ++vectorIndex)
+        {
+            // each table entry: address word, then size word
+            const auto [vectorAddress, vectorSize] = CachedMirrorWords<2>(vectorTable, vectorIndex * 8);
+            if (!BufferOk(vectorAddress, vectorSize)) return invalid();
+            std::vector<IOVec>& destinationList = vectorIndex < inputCount ? request.in : request.io;
+            destinationList.push_back(IOVec{vectorAddress, vectorSize});
+        }
+        return device.Ioctlv(request);
+    }
+    }
+}
+
+// (IOS.cpp ExecuteIPCCommand)
+void Execute(uint32_t addr)
+{
+    IOS::HLE::EmulationKernel::Get().BindGuestThread();
     if (!PhysRangeOk(addr, 0x40))
     {
-        LOG_ERROR("IOS: request at {:08x} is outside RAM; ignored", addr);
+        LOG_ERROR("IOS: request block {:08x} is not in RAM; ignored", addr);
         return;
     }
-    IOSRequest r{};
-    r.addr = addr;
-    r.cmd = Read32(0x80000000 | addr);
-    r.fd = (int32_t)Read32(0x80000000 | (addr + 8));
-    uint32_t a = 0x80000000 | addr;
-    IOSReply reply;
-    std::shared_ptr<IOSDevice> dev = (r.fd >= 0 && r.fd < 32) ? s_fds[r.fd] : nullptr;
+    std::shared_ptr<IOSDevice> dev;
+    const uint32_t command = Read32(0x80000000 | addr);
+    IOSReply r = Handle(addr, dev);
+    if (Trace() && command != 1)
+    {
+        const uint32_t a = 0x80000000 | addr;
+        const std::string what = command == 6 || command == 7 ? std::format("ioctl {:#x}", Read32(a + 0x0C))
+                                 : command == 3 || command == 4 ? std::format("{:#x} bytes", Read32(a + 0x10))
+                                                                : std::string();
+        LOG_INFO("IOS: {} fd {} ({}) {} -> {}", CommandName(command), Read32(a + 8), dev ? dev->Name() : "none", what,
+                 r.pending ? std::string("answered later") : std::to_string(r.value));
+    }
+    if (r.pending) return;
 
-    switch (r.cmd)
+    // Ensure replies happen in order
+    const uint64_t now = Timebase_Now();
+    uint64_t delay = r.delayTicks;
+    if (s_lastReplyTime > now) delay += s_lastReplyTime - now;
+    s_lastReplyTime = now + delay;
+    IOS_SendDelayedReply(addr, r.value, delay);
+}
+
+// The new IOS is up (IOS.cpp FinishIOSBoot)
+void OnBoot(uint64_t version, int64_t)
+{
+    Write32(0x80003140, (uint32_t)version);
+    LOG_INFO("IOS: IOS{} is running", (uint32_t)version >> 16);
+    IOS::HLE::EmulationKernel::Get().ResetFSCore();   // (/dev/fs starts again: /tmp cleared)
+    IOS::HLE::ResetDIDevice();
+    s_ipcPaused = false;
+    IPC_GenerateAck();   // (the new IOS's acknowledgement)
+    IOS_UpdateIPC();
+}
+}   // namespace
+
+// ---------------------------------------------------------------- ios.h
+
+std::shared_ptr<IOSDevice> MakeStubDevice(const std::string& name)
+{
+    using namespace IOS::HLE;
+    return std::make_shared<HleDeviceFile>(std::make_shared<DeviceStub>(EmulationKernel::Get(), name), name);
+}
+
+void IOS_Init(const std::string& storageFolder)
+{
+    s_internalStorageDir = storageFolder;
+    if (s_evtRequest < 0)
     {
-    case IPC_CMD_OPEN:
+        s_evtRequest = Sched_RegisterEvent("IOSRequest", OnRequest);
+        s_replyEventId = Sched_RegisterEvent("IOSReply", DeliverReply);
+        s_evtBoot = Sched_RegisterEvent("IOSBoot", OnBoot);
+    }
+    DIBackend_Init();
+    // (Boot_BS2Emu.cpp EmulatedBS2_Wii) a Wii game starts with its disc's data partition open in
+    // /dev/di; main.cpp opened the disc before this
+    if (!g_isGameCube) IOS::HLE::BootDIWithPartition(Disc_PartitionOffset());
+    // (the NAND is only read or changed from the first request on; nothing on disk changes here)
+    IOS::HLE::EmulationKernel::Get().SetFS(std::make_shared<IOS::HLE::FS::NandHostFileSystem>(storageFolder));
+}
+
+const std::string& IOS_NandRoot() { return s_internalStorageDir; }
+
+// (IOS.cpp EnqueueIPCRequest) IOS takes between 5 and 10 us to acknowledge a request
+void IOS_EnqueueRequest(uint32_t addr)
+{
+    if (Trace()) LOG_INFO("IOS: request {:08x} queued at {}", addr, Timebase_Now());
+    Sched_ScheduleIn(s_evtRequest, kAckTicks, addr);
+}
+
+// (IOS.cpp UpdateIPC)
+void IOS_UpdateIPC()
+{
+    if (s_ipcPaused || !IPC_IsReady()) return;
+
+    if (!s_requests.empty())
     {
-        std::string path = ReadGuestString(Read32(a + 0x0C));
-        uint32_t mode = Read32(a + 0x10);
-        int fd = -1;
-        for (int i = 0; i < 32; i++)
-            if (!s_fds[i]) { fd = i; break; }
-        if (fd < 0) { reply.value = FS_ENFILE; break; }
-        int32_t err;
-        auto d = OpenDevice(path, mode, &err);
-        if (!d) { reply.value = err; LOG_INFO("IOS: open {} failed ({})", path, err); break; }
-        IOSReply o = d->Open(path, mode);
-        if (o.value < 0) { reply = o; break; }
-        s_fds[fd] = d;
-        reply.value = fd;
-        LOG_INFO("IOS: open {} (mode {}) -> fd {}", path, mode, fd);
-        break;
+        IPC_ClearX1();
+        IPC_GenerateAck();
+        const uint32_t addr = s_requests.front();
+        s_requests.pop_front();
+        Execute(addr);
+        return;
     }
-    case IPC_CMD_CLOSE:
-        if (!dev) { reply.value = IPC_EINVAL; break; }
-        reply = dev->Close();
-        s_fds[r.fd].reset();
-        break;
-    case IPC_CMD_READ:
-        if (!dev || !BufferOk(Read32(a + 0x0C), Read32(a + 0x10))) { reply.value = IPC_EINVAL; break; }
-        reply = dev->Read(Read32(a + 0x0C), Read32(a + 0x10));
-        break;
-    case IPC_CMD_WRITE:
-        if (!dev || !BufferOk(Read32(a + 0x0C), Read32(a + 0x10))) { reply.value = IPC_EINVAL; break; }
-        reply = dev->Write(Read32(a + 0x0C), Read32(a + 0x10));
-        break;
-    case IPC_CMD_SEEK:
-        if (!dev) { reply.value = IPC_EINVAL; break; }
-        reply = dev->Seek((int32_t)Read32(a + 0x0C), Read32(a + 0x10));
-        break;
-    case IPC_CMD_IOCTL:
-        if (!dev) { reply.value = IPC_EINVAL; break; }
-        r.ioctl = Read32(a + 0x0C);
-        r.inAddr = Read32(a + 0x10);
-        r.inSize = Read32(a + 0x14);
-        r.outAddr = Read32(a + 0x18);
-        r.outSize = Read32(a + 0x1C);
-        if (!BufferOk(r.inAddr, r.inSize) || !BufferOk(r.outAddr, r.outSize)) { reply.value = IPC_EINVAL; break; }
-        reply = dev->Ioctl(r);
-        break;
-    case IPC_CMD_IOCTLV:
+
+    if (!s_replies.empty())
     {
-        if (!dev) { reply.value = IPC_EINVAL; break; }
-        r.ioctl = Read32(a + 0x0C);
-        uint32_t nIn = Read32(a + 0x10);
-        uint32_t nIo = Read32(a + 0x14);
-        uint32_t vec = Read32(a + 0x18);
-        // (the game's counts: real requests have a few vectors; billions would run out of
-        // memory building the list)
-        if ((uint64_t)nIn + nIo > 64 || !BufferOk(vec, 8 * (nIn + nIo))) { reply.value = IPC_EINVAL; break; }
-        bool ok = true;
-        for (uint32_t i = 0; i < nIn + nIo; i++)
-        {
-            IOVec v{ Read32(0x80000000 | (vec + 8 * i)), Read32(0x80000000 | (vec + 8 * i + 4)) };
-            ok &= BufferOk(v.addr, v.size);
-            (i < nIn ? r.in : r.io).push_back(v);
-        }
-        if (!ok) { reply.value = IPC_EINVAL; break; }
-        reply = dev->Ioctlv(r);
-        break;
+        if (Trace()) LOG_INFO("IOS: reply to {:08x} delivered at {}", s_replies.front(), Timebase_Now());
+        IPC_GenerateReply(s_replies.front());
+        s_replies.pop_front();
     }
-    default:
-        LOG_ERROR("IOS: unknown IPC command {} at {:08x}", r.cmd, addr);
-        reply.value = IPC_EINVAL;
-        break;
-    }
-    // RECOMP_IOS_TRACE=1: every request and its answer (which call of a game's save code fails)
-    static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
-    if (trace && r.cmd != IPC_CMD_OPEN)
+}
+
+// (IOS.cpp EnqueueIPCReply)
+void IOS_SendDelayedReply(uint32_t addr, int32_t value, uint64_t delay)
+{
+    if (!PhysRangeOk(addr, 0x40))
     {
-        static const char* kCmd[] = { "?", "open", "close", "read", "write", "seek", "ioctl", "ioctlv" };
-        LOG_INFO("IOS trace: {:08x} {} {} ({}) {:x} -> {}{}", addr, r.cmd < 8 ? kCmd[r.cmd] : "?", r.fd, dev ? dev->Name() : std::string("-"),
-                 r.cmd == IPC_CMD_IOCTL || r.cmd == IPC_CMD_IOCTLV ? r.ioctl : (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE ? Read32(a + 0x10) : 0),
-                 reply.value, reply.pending ? " (later)" : "");
-        if (r.cmd == IPC_CMD_READ || r.cmd == IPC_CMD_WRITE)   // (the buffer: where, and how it starts)
-            LOG_INFO("IOS trace:   buffer {:08x}: {:08x} {:08x}; lr {:08x}, chain: {}", Read32(a + 0x0C), Read32(0x80000000 | Read32(a + 0x0C)),
-                     Read32(0x80000000 | (Read32(a + 0x0C) + 4)), g_curThread ? g_curThread->ctx.lr : 0, IOS_GuestCallChain());
+        LOG_ERROR("IOS: reply to request block {:08x}, which is not in RAM; dropped", addr);
+        return;
     }
-    if (!reply.pending)
-        IOS_SendDelayedReply(addr, reply.value, reply.delayTicks);
+    // The answered command is fetched before the command word is overwritten with the reply marker
+    const uint32_t block = 0x80000000u | addr;
+    const uint32_t answeredCommand = Read32(block);
+    struct ReplyWord
+    {
+        uint32_t byteOffset;
+        uint32_t word;
+    };
+    // As real IOS does it (Dolphin's IOS.cpp notes both): the fd field (0x08) is given the command
+    // being answered, and the command field (0x00) is given the reply type, 8; the result goes to 0x04
+    const ReplyWord replyWords[] = {{0x08, answeredCommand}, {0x00, 8}, {0x04, static_cast<uint32_t>(value)}};
+    for (const ReplyWord& replyWord : replyWords) Write32(block + replyWord.byteOffset, replyWord.word);
+    Sched_ScheduleIn(s_replyEventId, delay, addr);
+}
+
+// (IOS.cpp BootIOS, GetIOSBootTicks; VersionInfo.cpp)
+bool IOS_Reload(uint64_t titleId)
+{
+    if ((titleId >> 32) != 1) return false;
+    const uint32_t number = (uint32_t)titleId;
+    uint32_t version = 0;
+    for (const IOS::HLE::MemoryValues& v : IOS::HLE::GetMemoryValues())
+        if (v.ios_number == number && number >= 30) version = v.ios_version;
+    if (!version) return false;
+
+    LOG_INFO("IOS: the game reloads IOS, now IOS{}", number);
+    for (std::shared_ptr<IOSDevice>& dev : s_openDevices)
+    {
+        if (dev) dev->Close();
+        dev.reset();
+    }
+    // (the old IOS's devices are gone: STM's pending event hook is dropped, never answered)
+    IOS::HLE::ResetSTMDevices();
+    s_requests.clear();
+    // IOS suspends regular PPC<->ARM IPC before loading a new IOS.
+    s_ipcPaused = true;
+    Sched_ScheduleIn(s_evtBoot, 2'600'000, version);
+    return true;
 }
 
 std::string IOS_GuestCallChain(int depth)
 {
-    std::string bt;
-    if (!g_curThread) return bt;
-    uint32_t fp = g_curThread->ctx.r[1];
-    for (int i = 0; i < depth && fp >= 0x80000000 && fp < 0x93600000; i++)
+    if (!g_curThread) return {};
+    std::string out;
+    auto inRange = [](uint32_t a) { return a >= 0x80000000 && a <= 0x935FFFFF - 8; };
+    uint32_t frame = g_curThread->ctx.r[1];
+    if (!inRange(frame)) return {};
+    frame = Read32(frame);   // (the caller's frame: where this function saved its LR)
+    for (int i = 0; i < depth && inRange(frame); i++)
     {
-        uint32_t nx = Read32(fp);   // the back chain: the caller's frame
-        if (nx < 0x80000000 || nx >= 0x93600000) break;
-        bt += std::format("{:08x} ", Read32(nx + 4));   // its saved LR: where the call returns to
-        fp = nx;
+        out += std::format("{:08x} ", Read32(frame + 4));
+        frame = Read32(frame);
     }
-    return bt;
+    return out;
 }
 
-void IOS_SendDelayedReply(uint32_t addr, int32_t value, uint64_t delayTicks)
+std::string ReadGuestString(uint32_t addr, uint32_t limit)
 {
-    uint32_t a = 0x80000000 | addr;
-    uint32_t cmd = Read32(a);
-    Write32(a + 4, (uint32_t)value);
-    Write32(a + 8, cmd);
-    Write32(a, IPC_REPLY);
-    Sched_ScheduleIn(s_evtReply, delayTicks, addr);
-}
-
-static void OnEnqueue(uint64_t addr, int64_t)
-{
-    s_requestQueue.push_back((uint32_t)addr);
-    IOS_UpdateIPC();
-}
-
-static void OnReply(uint64_t addr, int64_t)
-{
-    s_replyQueue.push_back((uint32_t)addr);
-    IOS_UpdateIPC();
-}
-
-void IOS_EnqueueRequest(uint32_t addr)
-{
-    static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
-    if (trace) LOG_INFO("IOS trace: request {:08x} at tb {}", addr, Timebase_Now());
-    Sched_ScheduleIn(s_evtEnqueue, 500, addr);
-}
-
-void IOS_UpdateIPC()
-{
-    if (s_reloading || !IPC_IsReady())
-        return;
-    if (!s_requestQueue.empty())
+    std::string s;
+    for (uint32_t i = 0; i < limit && PhysRangeOk(addr + i, 1); i++)
     {
-        uint32_t addr = s_requestQueue.front();
-        s_requestQueue.pop_front();
-        IPC_ClearX1();
-        IPC_GenerateAck();
-        ExecuteRequest(addr);
-        return;
+        const char c = (char)*PhysPtr(addr + i);
+        if (!c) break;
+        s += c;
     }
-    if (!s_replyQueue.empty())
-    {
-        uint32_t addr = s_replyQueue.front();
-        s_replyQueue.pop_front();
-        static const bool trace = getenv("RECOMP_IOS_TRACE") != nullptr;
-        if (trace) LOG_INFO("IOS trace: reply to {:08x} ({}) at tb {}", addr, (int32_t)Read32(0x80000000 | (addr + 4)), Timebase_Now());
-        IPC_GenerateReply(addr);
-    }
+    return s;
 }
 
-// IOS reload, as Dolphin (IOS/ES/ES.cpp ESDevice::Launch -> LaunchIOS, IOS/IOS.cpp BootIOS and
-// FinishIOSBoot): the request that asked for it gets no reply (IOS restarts), only the
-// acknowledgement it already had and, once the new IOS is up (2.6 million timebase ticks for
-// IOS28 and newer, GetIOSBootTicks), a second one; the new IOS writes its version to 0x3140
-// (SetupMemory, MemorySetupType::IOSReload; the memory ranges of IOS30 and newer are the same as
-// the IOS55 ones boot.cpp writes). Versions from Dolphin's IOS/VersionInfo.cpp.
-static uint32_t IOSVersionWord(uint16_t ios)
+// ---------------------------------------------------------------- leaving the game
+
+void IOS::HLE::IOS_LeaveGame(const std::string& what)
 {
-    static const std::pair<uint16_t, uint32_t> kVersions[] = {
-        { 30, 0x1e0a10 }, { 31, 0x1f0e18 }, { 33, 0x210e18 }, { 34, 0x220e18 }, { 35, 0x230e18 },
-        { 36, 0x240e18 }, { 37, 0x25161f }, { 38, 0x26101c }, { 40, 0x280911 }, { 41, 0x290e17 },
-        { 43, 0x2b0e17 }, { 45, 0x2d0e17 }, { 46, 0x2e0e17 }, { 48, 0x30101c }, { 50, 0x321319 },
-        { 51, 0x331219 }, { 52, 0x34161d }, { 53, 0x35161f }, { 55, 0x37161f }, { 56, 0x38161e },
-        { 57, 0x39171f }, { 58, 0x3a1820 }, { 59, 0x3b2421 }, { 60, 0x3c181e }, { 61, 0x3d161e },
-        { 62, 0x3e191e }, { 70, 0x461a1f }, { 80, 0x501b20 },
-    };
-    for (auto& [n, v] : kVersions)
-        if (n == ios) return v;
-    return 0;
+    LOG_INFO("IOS: the game asked to exit ({}); LR {:08x}, calls {}", what, GuestLR(), IOS_GuestCallChain());
+    Gamepad_StopRumble();
+    Platform_ExitProcess(0);
 }
 
-static void OnReloadDone(uint64_t titleId, int64_t)
+void IOS::HLE::IOS_HotReset()
 {
-    Write32(0x80003140, IOSVersionWord((uint16_t)titleId));
-    s_reloading = false;
-    LOG_INFO("IOS: IOS{} is up", (uint32_t)titleId & 0xFFFF);
-    IPC_GenerateAck();
-    IOS_UpdateIPC();
-}
-
-bool IOS_Reload(uint64_t iosTitleId)
-{
-    uint16_t ios = (uint16_t)iosTitleId;
-    if ((iosTitleId >> 32) != 1 || !IOSVersionWord(ios))
-        return false;
-    LOG_INFO("IOS: reloading to IOS{} (the game asked for it)", ios);
-    for (auto& f : s_fds) f.reset();   // (the new IOS has none of the old one's files open)
-    s_requestQueue.clear();
-    s_reloading = true;
-    Sched_ScheduleIn(s_evtReloadDone, 2'600'000, iosTitleId);
-    return true;
-}
-
-void IOS_Init(const std::string& nandRoot)
-{
-    s_nandRoot = nandRoot;
-    s_evtEnqueue = Sched_RegisterEvent("IOSEnqueue", OnEnqueue);
-    s_evtReply = Sched_RegisterEvent("IOSReply", OnReply);
-    s_evtReloadDone = Sched_RegisterEvent("IOSReloadDone", OnReloadDone);
+    LOG_INFO("IOS: the game asked for a reset; starting it again");
+    Platform_Restart(false, false);
 }

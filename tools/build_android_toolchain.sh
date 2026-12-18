@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The Android app's build kit's compiler: clang and lld built for ARM64 Android from LLVM's
 # source with the NDK, so the app can build a game's code on the phone from the player's own
 # disc, as the desktop hub does on the PC (tools/build_game_dll.py --target android). The same

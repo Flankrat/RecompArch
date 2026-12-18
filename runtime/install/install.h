@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -6,40 +6,43 @@
 #include <string>
 #include <vector>
 
-// Installs the game data from the user's disc image (ISO, RVZ, WIA, WBFS, CISO, GCZ, ...)
-// using nod. The output is the layout DolphinTool's "extract -g" produces, which the
-// runtime reads:
-//   <dest>/sys/{boot.bin,bi2.bin,apploader.img,main.dol,fst.bin}
-//   <dest>/files/...                      (the data partition's file system)
-//   <dest>/{ticket,tmd,cert,h3}.bin
-//   <dest>/disc/{header,region}.bin
-//   <dest>/disc/unencrypted.bin           (first 0x50000 bytes of the disc, for raw reads)
-//   <dest>/disc/source_image.txt          (the image's path, for whole-image patch mods)
-// so the disc image is not needed afterwards.
-// Xbox and Xbox 360 games (cores/xbox, cores/x360) are installed by xbox_disc.cpp instead:
-// the disc's files as they are (default.xex or default.xbe at the top), plus
-// recomparch_release.txt (kReleaseMarker) with the release ID. Everything is written to <dest>.partial
-// first and renamed at the end; it is removed again if the install fails or is canceled.
+// Installing a game from its disc. For GameCube and Wii, the image (in any format nod can
+// read) is turned into an ordinary folder that the game loads its data from while running;
+// once that is done the image itself is no longer used. The folder holds:
+//   <dest>/sys/       boot.bin, bi2.bin, apploader.img, main.dol, fst.bin - the headers of the
+//                     data partition
+//   <dest>/           ticket.bin, tmd.bin, cert.bin, h3.bin - Wii discs only, as nod returns them
+//   <dest>/files/     every file of the partition, in its folder structure
+//   <dest>/disc/      header.bin, region.bin, unencrypted.bin - the start of the disc that is
+//                     not encrypted; ra_hash.txt - the disc's RetroAchievements hash;
+//                     source_image.txt - where the image was, for mods that patch whole images
+// Xbox and Xbox 360 discs (cores/xbox, cores/x360) go through xbox_disc.cpp: their files are
+// copied unchanged (default.xex or default.xbe in the top folder) and a kReleaseMarker file
+// (releases.h) records the release ID and the disc's title ID.
+// Either way the output goes to "<dest>.partial" beside dest first. Only a finished copy takes
+// dest's place (a previous install is first renamed out of the way, then deleted), so an
+// install that fails or is cancelled can never leave a partly written game in dest.
 
 struct InstallProgress
 {
-    std::atomic<uint64_t> done{ 0 };     // bytes written
-    std::atomic<uint64_t> total{ 0 };    // known once the file system has been read
-    std::atomic<bool> cancel{ false };
+    std::atomic<uint64_t> done{ 0 };      // bytes written so far
+    std::atomic<uint64_t> total{ 0 };     // bytes to write, set once the file table was read
+    std::atomic<bool> cancel{ false };    // set by the caller to stop the install
 };
 
 enum class InstallResult
 {
     Ok,
-    OpenFailed,       // not a readable disc image
-    WrongGame,        // not one of the supported releases (RENE8P, RENP8P, RENJ8P)
-    WrongVersion,     // a supported game ID, but main.dol differs from the one this build was made from
-    WriteFailed,
-    Canceled,
+    OpenFailed,      // the file isn't a disc image that can be read
+    NotSupported,    // a disc of a game this build has no recipe for
+    WrongVersion,    // known game ID; main.dol is from another disc edition, not the compiled-for one
+    WriteFailed,     // the destination couldn't be written
+    Canceled,        // InstallProgress::cancel was set
 };
 
-// Game ID of the image (for an Xbox / Xbox 360 game: its release ID, or the title ID in hex
-// when it is no supported game), or an empty string if it cannot be opened
+// The game ID of a disc image. For GameCube and Wii it is the six-character code at the start of
+// the disc header. For Xbox it is the ID of the release that matches the image; a game that no
+// release covers gets its title ID in hexadecimal instead. "" if the image can't be opened.
 std::string Install_GameId(const std::filesystem::path& image);
 // Why a GameCube/Wii image can't be opened (nod's error), or "" when it can
 std::string Install_OpenError(const std::filesystem::path& image);
@@ -59,11 +62,12 @@ bool Install_ReadDiscFile(const std::filesystem::path& image, const std::string&
 // one) is refused (WrongVersion), except with anyGame in the hub: it is installed as a game of
 // its own instead of dest, in LocalGames_VariantDir (install/local_games.h). installedTo:
 // where it was installed (dest, or that).
-InstallResult Install_Run(const std::filesystem::path& image, const std::filesystem::path& dest,
-                          InstallProgress& progress, std::string& error, bool anyGame = false,
+InstallResult Install_Run(const std::filesystem::path& image, const std::filesystem::path& dest, InstallProgress& progress,
+                          std::string& error, bool anyGame = false,
                           std::filesystem::path* installedTo = nullptr);
 
-// File dialog filter description of the supported image types
+// The file patterns the installer accepts, separated by ';' (the Windows file dialog's filter,
+// and the hub's library scan): the disc image formats, and an Xbox game's executable
 extern const wchar_t* const kInstallImageFilter;
 
 // The image a GameCube/Wii game was installed from (Install_Run writes its path to
@@ -78,8 +82,16 @@ bool Install_SetSourceImage(const std::filesystem::path& installDir, const std::
 
 // A GameCube/Wii image (any format nod reads: ISO, RVZ, WBFS, ...) as the plain ISO a patch
 // for the whole image is made for (Wii partitions encrypted, as on the disc).
+// outOfMemory (may be null): set to true only when the buffer for the whole image could not be
+// allocated, so a caller can retry in a way that needs less memory (image_patch.cpp goes
+// through files on disk then); false for success and for every other failure. Callers decide
+// on this flag, never on the wording of error.
 bool Install_ReadIso(const std::filesystem::path& image, std::vector<uint8_t>& out, std::string& error,
-                     std::atomic<bool>* cancel = nullptr);
+                     std::atomic<bool>* cancel = nullptr, bool* outOfMemory = nullptr);
+// Test only: the next Install_ReadIso call that gets as far as allocating its buffer acts as if
+// that allocation threw std::bad_alloc (one call; the flag then clears itself). Nothing in the
+// program calls it; when it isn't called, Install_ReadIso pays one relaxed atomic load.
+void Install_TestFailNextAlloc();
 // The same into size bytes at out (Install_DiscSize of the image: a mapped file, say).
 bool Install_ReadIsoInto(const std::filesystem::path& image, uint8_t* out, uint64_t size, std::string& error,
                          std::atomic<bool>* cancel = nullptr);

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The stamp of what a game's code library is made from, so the program can tell a library
 built from older inputs and the launcher can offer to build it again (runtime/cpu/game_dll.cpp
 GameDll_Outdated).
 
-A stamp is "gen:<hash> lib:<hash>":
+A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>.<hash>" after them
+(VARIANTS):
   gen  what tools/build_generated.py makes the C++ from, besides the disc: the scripts it
        uses (itself and every tools/*.py it imports or runs, followed through their own
        imports: generator_scripts), the data files they read (GEN_DATA), the game's recipe
@@ -11,9 +13,13 @@ A stamp is "gen:<hash> lib:<hash>":
        program calls its own code). It writes this part to generated/<game>/stamp.txt after
        generating. Scripts the generator never uses (the updater's, packaging, Sentry) don't
        count, so changing them doesn't ask every player to build every game again.
-  lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h and
+  lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h, the
+       floating-point rules it includes, runtime/cpu/interp/FloatRules.h, and
        game_dll_support.cpp). It adds this part and compiles the whole stamp into the
        library (PPCGameModule::codeStamp).
+  cpu  how the library computes fused multiply-adds (fma3, plain or arm64), which
+       build_game_dll.py picks for the PC that builds it, and a hash of the compile options
+       that variant stands for. Only the library's stamp has it.
 The program's own build makes the same stamp for every game (--cpp, run by CMake), so a
 program and a library made from the same sources agree. The published program's build kit
 holds the same files (tools/stage_build_kit.py), so a player's build matches too. Files are
@@ -32,7 +38,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/game_dll_support.cpp')
+LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/interp/FloatRules.h', 'runtime/cpu/game_dll_support.cpp')
 # Files besides the scripts that the generator reads and that change the code it makes:
 #   tools/data/dolphin_patches.json   Dolphin's default-on game patches, put into main.dol
 #                                     (tools/stage.py; Kirby's MetaFortress bypass)
@@ -71,8 +77,11 @@ def _listed(root, rel, kit):
 
 def scan_overrides(root=ROOT):
     """The names the runtime overrides (PPC_OVERRIDE(name) in runtime/), sorted."""
-    pat = re.compile(r'PPC_OVERRIDE\(\s*(\w+)\s*\)')
     found = set()
+    macro_name = 'PPC_OVERRIDE'
+    optional_space = r'\s*'
+    name_group = r'(\w+)'
+    pat = re.compile(macro_name + r'\(' + optional_space + name_group + optional_space + r'\)')
     kit = kit_files(root)
     for d, _, files in os.walk(os.path.join(root, 'runtime')):
         for f in files:
@@ -196,6 +205,64 @@ def lib_part(root=ROOT):
 
 def combine(gen, lib):
     return f'gen:{gen} lib:{lib}'
+
+
+# A library's variant: which of ppc_context.h's ways to fuse a multiply and an add it was
+# compiled with, and the compile options that pick it (tools/build_game_dll.py takes them from
+# here). It is the stamp's last part, "cpu:<variant>.<8 hex digits of its options>"
+# (with_variant):
+#   fma3   x86-64, the processor's FMA3 instruction: built on a PC whose processor has it; the
+#          program won't load it on one without (runtime/cpu/cpu_fma3.h, game_dll.cpp).
+#          -ffp-contract=off keeps every other multiply and add rounded on its own
+#   plain  x86-64, no FMA3: runs on any x86-64 processor (also any library from before the
+#          variant was stamped)
+#   arm64  the Android target, whose fused instruction always exists (no choice to make)
+# The program's own table (--cpp) has no variant part: which one a library gets depends on the
+# PC that builds it, and either one is up to date (game_dll.cpp checks that the library's
+# stamp holds the table's, which a variant part after it doesn't change).
+VARIANTS = {
+    'fma3': ['-mfma', '-ffp-contract=off', '-DPPC_GAME_DLL_FMA3'],
+    'plain': [],
+    'arm64': [],
+}
+VARIANT_TAG = ' cpu:'
+UNSTAMPED_VARIANT = 'plain'   # a stamp without the part
+
+
+def variant_flags_hash(variant):
+    """8 hex digits of sha1 over the variant's compile options (one per line; none: empty)."""
+    return hashlib.sha1('\n'.join(VARIANTS[variant]).encode()).hexdigest()[:8]
+
+
+def variant_part(variant):
+    """The stamp's variant part without its tag: "<variant>.<hash of its options>", so a change
+    to the options a variant stands for changes the stamp too."""
+    if variant not in VARIANTS:
+        raise ValueError(f'unknown code variant {variant!r}')
+    return f'{variant}.{variant_flags_hash(variant)}'
+
+
+def with_variant(stamp, variant):
+    """A stamp with its variant part added (VARIANTS): "... cpu:<variant>.<8 hex>"."""
+    return stamp + VARIANT_TAG + variant_part(variant)
+
+
+def _variant_word(stamp):
+    at = stamp.rfind(VARIANT_TAG)
+    word = stamp[at + len(VARIANT_TAG):].split() if at >= 0 else []
+    return word[0] if word else None
+
+
+def variant_of(stamp):
+    """The variant a stamp names, without its options' hash (plain when it names none)."""
+    word = _variant_word(stamp)
+    return word.split('.')[0] if word else UNSTAMPED_VARIANT
+
+
+def same_variant(a, b):
+    """Whether two stamps name the same variant built with the same options. A stamp without
+    the part is a plain library from before variants, whose options were plain's (none)."""
+    return (_variant_word(a) or variant_part(UNSTAMPED_VARIANT)) == (_variant_word(b) or variant_part(UNSTAMPED_VARIANT))
 
 
 def stamp(game, root=ROOT):

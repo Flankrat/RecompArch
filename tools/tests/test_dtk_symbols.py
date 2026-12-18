@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/dtk_symbols.py: reading a decomp-toolkit symbols.txt (made-up lines).
 
   python -m unittest discover -s tools/tests      (from the repo root)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for Dolphin's default-on game patches: tools/dolphin_flags.py reading them from a
 GameSettings .ini and tools/stage.py turning them into Gecko writes (no game data needed).
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Gecko codes in the running game: gecko/<game ID>.ini, .txt or .gct next to the program
 // (the user folder), run at the start of every frame (runtime/hw/vi.cpp), like the code
 // handler on a console. The engine itself is gecko_engine.cpp.

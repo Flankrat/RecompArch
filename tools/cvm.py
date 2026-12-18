@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Reads files out of CRI .cvm archives (CRI ROFS: an ISO9660 volume behind a "CVMH" header).
 
   python tools/cvm.py <file.cvm> [<name>]      lists the files, or prints one file's size/offset

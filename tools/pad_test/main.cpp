@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_pad_test: checks the GameCube controller status the PAD HLE hands the game
 // (runtime/input/pad_status.cpp), byte by byte, for a few host gamepad states.
 //   recomparch_pad_test        prints PASS/FAIL per check; exit code 1 if any failed

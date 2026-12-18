@@ -1,700 +1,759 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The settings and their config.ini file (config.h).
 #include "config.h"
 #include "app_info.h"
 #include "log.h"
-#include "platform/platform.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <cstdio>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <sstream>
+#include <cstdlib>
 #include <cstring>
-#include <vector>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <utility>
+
+namespace fs = std::filesystem;
+
+bool Platform_ReplaceFile(const std::string& from, const std::string& to);   // platform/platform.h
 
 Config g_config;
 bool g_hiddenRun = false;
-static std::string s_path;
-// layered settings (Config_UseLayered): the global settings and their file
-static bool s_layered = false;
-static Config s_global;
-static std::string s_globalPath;
-// the first line of a game's file written as differences only (older ones are full copies)
-static const char kLayeredMark[] = "; game settings: only what differs from the global settings";
 
-// Paths in [Paths] that lie inside the folder of config.ini (the exe's folder, or the data
-// folder of an AppImage) are written relative to it ("game/RENE8P"), so a copied or moved
-// program folder keeps finding its own game data instead of the original folder's. Paths
-// elsewhere (a disc image in Downloads) stay absolute.
-static std::string ToStored(const std::string& p)
-{
-    if (p.empty() || s_path.empty()) return p;
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    fs::path dir = fs::weakly_canonical(fs::path(s_path).parent_path(), ec);
-    fs::path abs = fs::weakly_canonical(fs::path(p), ec);
-    if (ec) return p;
-    fs::path rel = abs.lexically_relative(dir);
-    if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") return p;   // outside the folder
-    return rel.generic_string();
-}
-
-// The other direction: a relative path from config.ini is relative to config.ini's folder
-// (not to the current directory, which depends on how the program was started).
-static std::string FromStored(const std::string& v)
-{
-    if (v.empty() || s_path.empty()) return v;
-    namespace fs = std::filesystem;
-    fs::path p(v);
-    if (p.is_absolute()) return v;
-    return (fs::path(s_path).parent_path() / p).lexically_normal().string();
-}
-
-const char* const kShaderModes[4] = { "specialized", "skip", "hybrid", "ubershaders" };
-// order matches Config::efbCopies
-const char* const kEfbCopyModes[3] = { "auto", "ram", "gpu" };
-
-// order matches Config::bind
-const char* const kControllerTypes[8] = { "auto", "gamecube", "wiiremote", "realwiiremote", "none", "gc_adapter", "gba",
-                                          "gba_emu" };
+const char* const kControllerTypes[8] = { "auto", "gamecube", "wiiremote", "realwiiremote",
+                                          "none", "gc_adapter", "gba", "gba_emu" };
 const char* const kBindActions[12] = { "jump", "slash", "wii_b", "shake_nunchuk", "guard", "nunchuk_c",
                                        "plus", "minus", "button_1", "button_2", "thrust", "pull_back" };
+const char* const kShaderModes[4] = { "specialized", "skip", "hybrid", "ubershaders" };
+const char* const kEfbCopyModes[3] = { "auto", "ram", "gpu" };
+const char* const kKeyActions[21] = { "jump", "slash", "wii_b", "shake_nunchuk", "guard", "nunchuk_c",
+                                      "plus", "minus", "button_1", "button_2", "thrust", "pull_back",
+                                      "home", "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+                                      "move_up", "move_down", "move_left", "move_right" };
 
-// order matches Config::keys
-const char* const kKeyActions[21] = { "jump", "slash", "wii_b", "shake_nunchuk", "guard", "nunchuk_c", "plus", "minus",
-                                      "button_1", "button_2", "thrust", "pull_back", "home", "dpad_up", "dpad_down",
-                                      "dpad_left", "dpad_right", "move_up", "move_down", "move_left", "move_right" };
-
-static const char* const kLanguages[] = { "japanese", "english", "german", "french", "spanish", "italian", "dutch" };
-
-static const char* Bool(bool b) { return b ? "true" : "false"; }
-
-// config.ini names of Config::mouseCursor and Config::aspectRatio
-static const char* const kMouseCursors[] = { "movement", "always", "never" };
-static const char* const kAspectRatios[] = { "auto", "16:9", "4:3", "stretch", "custom" };
-static const char* const kTextureFilters[] = { "default", "nearest", "linear" };   // Config::textureFilter
-static const char* const kAutoOnOff[] = { "auto", "on", "off" };   // Config::arbitraryMipmaps, scaledEfbCopies
-static const char* const kColorSpaces[] = { "ntsc-m", "ntsc-j", "pal" };   // Config::gameColorSpace
-static const char* const kFreeLookControls[] = { "six-axis", "first-person", "orbital" };   // Config::freeLookControl
-static const char* const kSlotDevices[] = { "nothing", "memory-card", "microphone" };   // Config::gcSlotA/B
-static const char* const kStereoModes[] = { "off", "side-by-side", "top-and-bottom", "anaglyph", "passive" };   // Config::stereoMode
-static int ParseName(const std::string& val, const char* const* names, int count, int fallback)
+namespace
 {
-    std::string v = val;
-    for (char& ch : v) ch = (char)tolower((unsigned char)ch);
-    for (int i = 0; i < count; i++)
-        if (v == names[i]) return i;
-    return fallback;
+// first line of a game's own file in layered mode; existing files are recognised by it
+const char kLayeredMarker[] = "; game settings: only what differs from the global settings";
+
+// value names of the settings stored as a number
+const char* const kMouseCursor[] = { "movement", "always", "never" };
+const char* const kAspectRatio[] = { "auto", "16:9", "4:3", "stretch", "custom" };
+const char* const kTextureFilter[] = { "default", "nearest", "linear" };
+const char* const kColorSpace[] = { "ntsc-m", "ntsc-j", "pal" };
+const char* const kFreeLookControl[] = { "six-axis", "first-person", "orbital" };
+const char* const kStereoMode[] = { "off", "side-by-side", "top-and-bottom", "anaglyph", "passive" };
+const char* const kAutoOnOff[] = { "auto", "on", "off" };
+const char* const kLanguage[] = { "japanese", "english", "german", "french", "spanish", "italian", "dutch" };
+const char* const kSlotDevice[] = { "nothing", "memory-card", "microphone" };
+
+std::string s_settingsFile;          // the file in use (Config_Path)
+bool s_layered = false;      // game file on top of global settings
+Config s_global;             // the global settings, while layered
+std::string s_globalPath;    // the file they came from
+
+// ---- small text helpers
+
+std::string Trim(const std::string& s)
+{
+    const char* ws = " \t\r\n";
+    size_t a = s.find_first_not_of(ws);
+    if (a == std::string::npos) return {};
+    size_t b = s.find_last_not_of(ws);
+    return s.substr(a, b - a + 1);
 }
 
-// The whole file, with comments, for the given settings (written on first run and
-// whenever the launcher or the in-game settings change something).
-std::string Config_Text(const Config& c)
+std::string Lower(std::string s)
 {
-    std::string s;
-    s += std::string("; ") + AppInfo::kName + " settings (also editable in the launcher and in game: View button / F1)\n\n";
-    s += "[Video]\n";
-    s += "; 30 = original speed and pacing, 60 = doubled frame rate\n";
-    s += std::format("frame_rate = {}\n", c.frameRate);
-    s += "; internal resolution multiplier (1 = 640x528, 3 = 1920x1584)\n";
-    s += std::format("internal_scale = {}\n", c.internalScale);
-    s += "; Xbox 360 games: internal resolution multiplier (1 = 1280x720, 2 = 2560x1440, 3 = 3840x2160)\n";
-    s += std::format("xbox_scale = {}\n", c.xboxScale);
-    s += std::format("window_width = {}\nwindow_height = {}\n", c.windowWidth, c.windowHeight);
-    s += "; F11 or Alt+Enter toggles fullscreen at runtime\n";
-    s += std::format("fullscreen = {}\nvsync = {}\nwidescreen = {}\n", Bool(c.fullscreen), Bool(c.vsync), Bool(c.widescreen));
-    s += "; the hub plays the game inside its own window (false: the game opens a window of its own)\n";
-    s += std::format("render_to_main_window = {}\n", Bool(c.renderToMain));
-    s += "; keep the game's window (or the hub's, with the game in it) above other windows\n";
-    s += std::format("keep_window_on_top = {}\n", Bool(c.keepOnTop));
-    s += "; mouse cursor over the game: movement (shown while it moves), always, never\n";
-    s += std::format("mouse_cursor = {}\n", kMouseCursors[std::clamp(c.mouseCursor, 0, 2)]);
-    s += "; GameCube / Wii picture shape: auto (the game's widescreen setting), 16:9, 4:3, stretch,\n";
-    s += "; custom (custom_aspect_ratio, width:height)\n";
-    s += std::format("aspect_ratio = {}\n", kAspectRatios[std::clamp(c.aspectRatio, 0, 4)]);
-    s += std::format("custom_aspect_ratio = {}:{}\n", c.customAspectW, c.customAspectH);
-    s += "; the game's own window takes the picture's size at the internal resolution\n";
-    s += std::format("auto_adjust_window_size = {}\n", Bool(c.autoAdjustWindow));
-    s += "; the frame rate in the picture's top left corner\n";
-    s += std::format("show_fps = {}\n", Bool(c.showFps));
-    s += "; under it: how long the graphics thread works per frame and waits for the graphics card\n";
-    s += std::format("show_graphics_stats = {}\n", Bool(c.showGxStats));
-    s += "; GameCube / Wii: cut the game's own pixels off the picture's edges (left, right, top, bottom)\n";
-    s += std::format("crop = {}\ncrop_pixels = {}, {}, {}, {}\n", Bool(c.cropCustom), c.crop[0], c.crop[1], c.crop[2], c.crop[3]);
-    s += "; force anisotropic texture filtering: 1 (off), 2, 4, 8, 16\n";
-    s += std::format("anisotropy = {}\n", c.anisotropy);
-    s += "; texture filtering: default (as the game sets it), nearest (sharp pixels), linear (smooth)\n";
-    s += std::format("texture_filtering = {}\n", kTextureFilters[std::clamp(c.textureFilter, 0, 2)]);
-    s += "; no fog (can break effects some games build on fog)\n";
-    s += std::format("disable_fog = {}\n", Bool(c.disableFog));
-    s += "; lighting for each pixel instead of each vertex: smoother lights on low-polygon models (needs a restart)\n";
-    s += std::format("per_pixel_lighting = {}\n", Bool(c.perPixelLighting));
-    s += "; anti-aliasing: samples per pixel 1 (off), 2, 4, 8; ssaa: shaded per sample too (smoother, slower) (needs a restart)\n";
-    s += std::format("msaa = {}\nssaa = {}\n", c.msaa, Bool(c.ssaa));
-    s += "; post-processing shader over the picture: the name of one of Dolphin's (e.g. FXAA, crt_lottes_fast) or of a\n";
-    s += "; Dolphin-format .glsl in the shaders folder; empty: none (its options: postprocess.ini)\n";
-    s += std::format("post_processing_shader = {}\n", c.postProcessingShader);
-    s += "; colour correction: the game's colour space (ntsc-m, ntsc-j, pal) converted to the screen's, and the game's\n";
-    s += "; gamma (2.35, a CRT TV's) to the screen's (sRGB, or sdr_display_custom_gamma with sdr_display_gamma_srgb = false)\n";
-    s += std::format("correct_color_space = {}\ngame_color_space = {}\n", Bool(c.correctColorSpace),
-                     kColorSpaces[std::clamp(c.gameColorSpace, 0, 2)]);
-    s += std::format("correct_gamma = {}\ngame_gamma = {}\n", Bool(c.correctGamma), c.gameGamma);
-    s += std::format("sdr_display_gamma_srgb = {}\nsdr_display_custom_gamma = {}\n", Bool(c.sdrDisplayGammaSRGB),
-                     c.sdrDisplayCustomGamma);
-    s += "; free look: a camera of your own moved with the Free Look controls (Shift + W/A/S/D/Q/E, right mouse drag);\n";
-    s += "; its type: six-axis (moves and turns relative to itself), first-person, orbital (turns the world round its centre)\n";
-    s += std::format("free_look = {}\nfree_look_control = {}\n", Bool(c.freeLook),
-                     kFreeLookControls[std::clamp(c.freeLookControl, 0, 2)]);
-    s += "; graphics mods (Dolphin's): the ones turned on in the game's Properties > Graphics Mods act (graphic_mods.json)\n";
-    s += std::format("graphics_mods = {}\n", Bool(c.graphicsMods));
-    s += "; stereoscopic 3D: off, side-by-side, top-and-bottom, anaglyph (red/cyan glasses), passive (alternate rows);\n";
-    s += "; depth 0-100, convergence 0-1000 (as Dolphin's), swap eyes\n";
-    s += std::format("stereo_mode = {}\nstereo_depth = {}\nstereo_convergence = {}\nstereo_swap_eyes = {}\n",
-                     kStereoModes[std::clamp(c.stereoMode, 0, 4)], c.stereoDepth, c.stereoConvergence, Bool(c.stereoSwapEyes));
-    s += "; 3D widened to the picture's shape (with aspect ratio 16:9, stretch or custom) instead of stretched\n";
-    s += std::format("widescreen_hack = {}\n", Bool(c.widescreenHack));
-    s += "; mipmaps a game drew by hand (distance effects) switch at the same distance at any resolution:\n";
-    s += "; auto (the games Dolphin's settings turn it on for), on, off\n";
-    s += std::format("arbitrary_mipmap_detection = {}\n", kAutoOnOff[std::clamp(c.arbitraryMipmaps, 0, 2)]);
-    s += "; EFB copies (reflections, blur, bloom) at the internal resolution: auto (yes, but for the games\n";
-    s += "; Dolphin's settings say no), on, off (the console's own resolution)\n";
-    s += std::format("scaled_efb_copies = {}\n", kAutoOnOff[std::clamp(c.scaledEfbCopies, 0, 2)]);
-    s += "; process graphics on a second CPU core (like Dolphin's dual core)\n";
-    s += std::format("gpu_thread = {}\n", Bool(c.gpuThread));
-    s += "; new shaders: specialized (the default, as Dolphin: the game waits for each), skip (made in the background, what needs one\n";
-    s += "; isn't drawn meanwhile), hybrid (made in the background, drawn with ubershaders meanwhile),\n";
-    s += "; ubershaders (always the ubershaders: no compiling while playing, slower on the GPU)\n";
-    s += std::format("shader_mode = {}\n", kShaderModes[std::clamp(c.shaderMode, 0, 3)]);
-    s += "; EFB copies also written to RAM, for games whose CPU reads them: auto (the games Dolphin's\n";
-    s += "; settings mark), ram (every game: slower, most accurate), gpu (never: fastest, can break effects)\n";
-    s += std::format("efb_copies = {}\n", kEfbCopyModes[std::clamp(c.efbCopies, 0, 2)]);
-    s += "; graphics backend for GameCube / Wii games: auto (the first one this computer can use), d3d11,\n";
-    s += "; vulkan, opengl (Linux has all three, Windows d3d11, Android vulkan)\n";
-    s += std::format("backend = {}\n", c.gfxBackend.empty() ? "auto" : c.gfxBackend);
-    s += "; Dolphin-format HD texture packs: <dir>/<game ID>/**/tex1_*.png|dds. Empty dir searches\n";
-    s += "; textures/ next to the exe, game/textures and Documents/Dolphin Emulator/Load/Textures\n";
-    s += std::format("texture_pack = {}\ntexture_pack_dir = {}\n\n", Bool(c.texturePack), c.texturePackDir);
-    s += "[System]\n";
-    s += "; english, german, french, spanish, italian, dutch, japanese\n";
-    s += std::format("language = {}\n", kLanguages[std::clamp(c.language, 0, 6)]);
-    s += "; freeze the game while its window is in the background\n";
-    s += std::format("pause_on_focus_loss = {}\n", Bool(c.pauseOnFocusLoss));
-    s += "; experimental: the game's code only recompiled, never interpreted (tools/build_game_code.py --native)\n";
-    s += std::format("fully_native = {}\n", Bool(c.fullyNative));
-    s += "; game speed in percent of the console's (10-1000; VSync only at 100), and the speed the Fast Forward hotkey switches to\n";
-    s += std::format("emulation_speed = {}\nfast_forward_speed = {}\n", c.emulationSpeed, c.fastForwardSpeed);
-    s += "; a GameCube game's memory card slots: nothing, memory-card, microphone (a card alone in slot B keeps\n";
-    s += "; using Card A's saves; with cards in both, slot B's are in Card B; the microphone records from the computer's)\n";
-    s += std::format("gc_slot_a = {}\ngc_slot_b = {}\n", kSlotDevices[std::clamp(c.gcSlotA, 0, 2)],
-                     kSlotDevices[std::clamp(c.gcSlotB, 0, 2)]);
-    s += "; emulated USB devices for Wii games: a Skylanders portal of power, a Disney Infinity base\n";
-    s += std::format("emulate_skylander_portal = {}\nemulate_infinity_base = {}\n", Bool(c.usbSkylanderPortal),
-                     Bool(c.usbInfinityBase));
-    s += "; emulated USB microphones for Wii games (they record from the computer's microphone): Wii Speak, and up to\n";
-    s += "; four Logitech USB Microphones (SingStar, Rock Band...); each with mute and volume (dB added, -50 to 50)\n";
-    s += std::format("emulate_wii_speak = {}\nwii_speak_muted = {}\nwii_speak_volume = {}\n", Bool(c.usbWiiSpeak),
-                     Bool(c.wiiSpeakMuted), c.wiiSpeakVolume);
-    for (int i = 0; i < 4; i++)
-        s += std::format("emulate_logitech_mic{} = {}\nlogitech_mic{}_muted = {}\nlogitech_mic{}_volume = {}\n", i + 1,
-                         Bool(c.usbLogitechMic[i]), i + 1, Bool(c.logitechMicMuted[i]), i + 1, c.logitechMicVolume[i]);
-    s += "; real USB devices given to Wii games (Windows and Linux), \"vid:pid\" in hex, comma-separated; a device given\n";
-    s += "; to a game is taken from the computer while the game runs. Disguise: PlayStation 3 Rock Band instruments are\n";
-    s += "; shown to the game as the Wii versions\n";
-    s += std::format("usb_passthrough_devices = {}\nusb_passthrough_disguise_playstation = {}\n", c.usbPassthroughDevices,
-                     Bool(c.usbDisguisePlayStation));
-    s += "; sound volume, 0-100\n";
-    s += std::format("volume = {}\n", c.volume);
-    s += "; write every texture the game uses as a PNG (dump/textures/<game ID>/), named as texture packs name them\n";
-    s += std::format("dump_textures = {}\n", Bool(c.dumpTextures));
-    s += "; the hub looks for a newer RecompArch on GitHub when it starts (Help > Check for updates)\n";
-    s += std::format("check_updates = {}\n", Bool(c.checkUpdates));
-    s += "; the hub's game list shows box art, downloaded once from art.gametdb.com (View > Box art)\n";
-    s += std::format("game_covers = {}\n", Bool(c.gameCovers));
-    s += "; (the program's own: which settings changes this file has had)\n";
-    s += std::format("settings_version = {}\n\n", c.settingsVersion);
-    s += "[Input]\n";
-    s += std::format("rumble = {}\n", Bool(c.rumble));
-    s += "; play sounds the game sends to the Wii Remote speaker\n";
-    s += std::format("remote_speaker = {}\n", Bool(c.remoteSpeaker));
-    s += "; keep looking for real Wii Remotes in pairing mode while a player set to one has none\n";
-    s += std::format("wiimote_scan = {}\n", Bool(c.wiimoteScan));
-    s += "; DSU (cemuhook) motion: listen to these servers, host:port with ; between\n";
-    s += std::format("dsu_enabled = {}\ndsu_servers = {}\n", Bool(c.dsuEnabled), c.dsuServers);
-    s += "; each player's GameCube controller port: auto (the game decides), gamecube (made from\n";
-    s += "; this player's PC controller), gc_adapter (the real controller in this port of a\n";
-    s += "; GameCube Controller Adapter for Wii U), gba, gba_emu, or none\n";
-    for (int i = 0; i < 4; i++)
-        s += std::format("controller{} = {}\n", i + 1, kControllerTypes[std::clamp(c.controllerType[i], 0, 7)]);
-    s += "; each player's Wii Remote in Wii games: auto (the game decides), wiiremote (a Wii Remote\n";
-    s += "; + Nunchuk emulated from this player's PC controller), realwiiremote (a real one:\n";
-    s += "; Bluetooth or DolphinBar), or none\n";
-    for (int i = 0; i < 4; i++)
-        s += std::format("wiimote{} = {}\n", i + 1, kControllerTypes[std::clamp(c.wiimoteType[i], 0, 7)]);
-    s += "; a controller profile (Options > Controllers) each player uses in a game instead of the\n";
-    s += "; port's own mapping (set in the game's Properties; empty: the port's mapping)\n";
-    for (int i = 0; i < 4; i++) s += std::format("gcpad_profile{} = {}\n", i + 1, c.padProfile[i]);
-    for (int i = 0; i < 4; i++) s += std::format("wiimote_profile{} = {}\n", i + 1, c.wiimoteProfile[i]);
-    for (int i = 0; i < 4; i++) s += std::format("xbox_profile{} = {}\n", i + 1, c.xboxProfile[i]);
-    s += "; controller bindings: A B X Y LB RB LT RT START BACK LS RS UP DOWN LEFT RIGHT NONE\n";
-    s += "; (Back+Start together is HOME;\n";
-    s += ";  the right stick also flicks slashes)\n";
-    for (int i = 0; i < 12; i++) s += std::format("{} = {}\n", kBindActions[i], c.bind[i]);
-    s += "\n[Keyboard]\n";
-    s += "; keyboard and mouse bindings, comma-separated: A-Z 0-9 F1-F12 SPACE ENTER BACKSPACE TAB\n";
-    s += "; LSHIFT RSHIFT LCTRL RCTRL LALT RALT UP DOWN LEFT RIGHT INSERT DELETE HOME_KEY END PAGEUP\n";
-    s += "; PAGEDOWN NUMPAD0-NUMPAD9 MOUSE1 (left) MOUSE2 (right) MOUSE3 (middle) MOUSE4 MOUSE5 NONE\n";
-    s += "; (the hotkeys, F11 fullscreen etc., are in Hotkey Settings; the mouse also moves the pointer)\n";
-    for (int i = 0; i < 21; i++) s += std::format("{} = {}\n", kKeyActions[i], c.keys[i]);
-    s += "\n[Mods]\n";
-    s += "; mod folders in load order, one per line: on = <folder> loads it, off = <folder> skips it.\n";
-    s += "; When two enabled mods replace the same file, the one listed first wins. Mods not listed\n";
-    s += "; here load after these, enabled. Also editable in the Mods tab.\n";
-    for (auto& m : c.mods) s += std::format("{} = {}\n", m.enabled ? "on" : "off", m.folder);
-    s += "\n[Options]\n";
-    s += "; the game's options (Game options tab), <game ID>.<option> = on/off; options not\n";
-    s += "; listed keep their default\n";
-    for (auto& [k, v] : c.gameOptions) s += std::format("{} = {}\n", k, v ? "on" : "off");
-    s += "\n[Paths]\n";
-    s += "; leave empty to search next to the executable (game/extracted/DATA, game/*.iso;\n";
-    s += "; mods: mods/ next to the executable and game/mods). Relative paths are relative to\n";
-    s += "; this file's folder, so a copied or moved program folder keeps working.\n";
-    s += std::format("data = {}\niso = {}\nmods = {}\n", ToStored(c.dataDir), ToStored(c.isoPath), ToStored(c.modsDir));
-    s += "\n[GBA]\n";
-    s += "; the integrated GBA (a controller port set to gba_emu): the GBA BIOS (empty: gba/gba_bios.bin next to this\n";
-    s += "; file), and each port's cartridge ROM (empty: none; the GBA boots to its BIOS and takes what the game sends)\n";
-    s += std::format("bios = {}\n", ToStored(c.gbaBios));
-    for (int i = 0; i < 4; i++) s += std::format("rom{} = {}\n", i + 1, ToStored(c.gbaRom[i]));
+    for (char& ch : s) ch = (char)std::tolower((unsigned char)ch);
     return s;
 }
 
-const std::string& Config_Path() { return s_path; }
-
-void Config_Switch(const std::string& path)
-{
-    if (path == s_path && !s_layered) return;
-    s_layered = false;
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec))
-    {
-        // a new file starts as a copy of the settings in use
-        s_path = path;
-        Config_Save();
-        return;
-    }
-    g_config = Config{};   // (loading only sets what the file has, and adds to the mod list)
-    Config_Load(path);
-}
-
-bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
-{
-    // load that file aside (as one plain file), change its data line, put the settings in use back
-    Config inUse = g_config;
-    std::string inUsePath = s_path;
-    bool inUseLayered = s_layered;
-    s_layered = false;
-    g_config = Config{};
-    Config_Load(path);
-    g_config.dataDir = dataDir;
-    bool ok = Config_Save();
-    if (path == s_globalPath && inUseLayered) s_global.dataDir = dataDir;
-    g_config = inUse;
-    s_path = inUsePath;
-    s_layered = inUseLayered;
-    return ok;
-}
-
-// The lines of a game's file: the settings that differ from the global ones, by section (the
-// [Mods] and [Options] sections are the game's own and are always written whole). Comparing
-// the two files' "key = value" lines keeps this in step with Config_Text by itself.
-static std::string LayeredText(const Config& game, const Config& global)
-{
-    auto lines = [](const std::string& text) {
-        std::vector<std::pair<std::string, std::string>> out;   // (section, line)
-        std::string section, line;
-        std::stringstream ss(text);
-        while (std::getline(ss, line))
-        {
-            if (line.empty() || line[0] == ';') continue;
-            if (line[0] == '[') { section = line; continue; }
-            out.push_back({ section, line });
-        }
-        return out;
-    };
-    auto gameLines = lines(Config_Text(game)), globalLines = lines(Config_Text(global));
-    std::string out = std::string(kLayeredMark) + "\n; (the global settings are in the hub's config.ini; delete a line to "
-                                                   "use the global setting again)\n";
-    std::string section;
-    for (auto& [sec, line] : gameLines)
-    {
-        bool own = sec == "[Mods]" || sec == "[Options]";
-        bool same = std::find(globalLines.begin(), globalLines.end(), std::make_pair(sec, line)) != globalLines.end();
-        if (!own && same) continue;
-        if (sec != section)
-        {
-            out += "\n" + sec + "\n";
-            section = sec;
-        }
-        out += line + "\n";
-    }
-    return out;
-}
-
-bool Config_Save()
-{
-    // (a hidden run changed settings for itself only: Config_Load)
-    if (s_path.empty() || g_hiddenRun) return false;
-    // write-then-rename so a crash never leaves a truncated file
-    std::string tmp = s_path + ".tmp";
-    FILE* f = fopen(tmp.c_str(), "wb");
-    if (!f) { LOG_WARN("config: cannot write {}", tmp); return false; }
-    std::string text = s_layered ? LayeredText(g_config, s_global) : Config_Text(g_config);
-    bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
-    ok = fclose(f) == 0 && ok;
-    if (ok) ok = Platform_ReplaceFile(tmp, s_path);
-    if (!ok) LOG_WARN("config: cannot save {}", s_path);
-    return ok;
-}
-
-static std::string Trim(std::string s)
-{
-    auto ws = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!s.empty() && ws(s.back())) s.pop_back();
-    size_t i = 0;
-    while (i < s.size() && ws(s[i])) i++;
-    return s.substr(i);
-}
-
-static std::string Lower(std::string s)
-{
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)tolower(c); });
-    return s;
-}
-
-static bool ParseBool(const std::string& v)
+// true for 1/true/yes/on in any case, false for everything else
+bool ReadBool(const std::string& v)
 {
     std::string l = Lower(v);
     return l == "1" || l == "true" || l == "yes" || l == "on";
 }
 
-static int ParseLanguage(const std::string& v)
+int ReadInt(const std::string& v) { return std::atoi(v.c_str()); }
+int ReadInt(const std::string& v, int lo, int hi) { return std::clamp(ReadInt(v), lo, hi); }
+float ReadFloat(const std::string& v, float lo, float hi) { return std::clamp(std::strtof(v.c_str(), nullptr), lo, hi); }
+
+// index of v (any case) in names, or fallback
+template <size_t N>
+int ReadName(const std::string& v, const char* const (&names)[N], int fallback)
 {
     std::string l = Lower(v);
-    for (int i = 0; i < 7; i++)
-        if (l == kLanguages[i]) return i;
-    if (!l.empty() && isdigit((unsigned char)l[0])) return std::clamp(atoi(l.c_str()), 0, 6);
-    LOG_WARN("config: unknown language '{}', using english", v);
-    return 1;
+    for (size_t i = 0; i < N; i++)
+        if (l == names[i]) return (int)i;
+    return fallback;
 }
 
-// Reads a settings file's lines into c (only the settings it has)
-static void ParseFile(const std::string& path, Config& c);
-
-// Changes to settings older files hold. Version 2 (Dec 2026): the shader compilation default
-// went from hybrid ubershaders to specialized (Dolphin's default; config.h shaderMode). A file
-// from before saved the old default like any value, so hybrid there becomes specialized once;
-// someone who wants hybrid sets it again and it stays. A game's own settings file (only what
-// differs from the global ones) is left alone: a hybrid there was chosen for that game.
-// Version 3 (Dec 2026): on Android the default went back to hybrid ubershaders (config.h
-// shaderMode: the ubershaders run at full speed on phones since they loop over the TEV stages
-// instead of being unrolled 16 times), so a phone's specialized (the old default) becomes hybrid
-// once, the same way. PCs keep what they have.
-static bool MigrateSettings(Config& c, bool gameOnly)
+// the name for value, after pulling value into the table's range
+template <size_t N>
+const char* NameOf(const char* const (&names)[N], int value)
 {
-    if (c.settingsVersion >= 3) return false;
-    if (c.settingsVersion < 2 && !gameOnly && c.shaderMode == 2)
+    return names[std::clamp(value, 0, (int)N - 1)];
+}
+
+const char* BoolText(bool b) { return b ? "true" : "false"; }
+
+// ---- paths: relative to the folder of the file in use, so a copied program folder finds its own data
+
+// a path read from base's file, made absolute against base's folder
+std::string ReadPath(const std::string& v, const std::string& base)
+{
+    if (v.empty() || base.empty()) return v;
+    fs::path p(v);
+    if (p.is_absolute()) return v;
+    return (fs::path(base).parent_path() / p).lexically_normal().string();
+}
+
+// a path as written into the file in use: relative when it lies inside that file's folder
+std::string WritePath(const std::string& stored)
+{
+    if (stored.empty() || s_settingsFile.empty()) return stored;
+    std::error_code ec;
+    fs::path dir = fs::path(s_settingsFile).parent_path();
+    if (dir.empty()) dir = ".";
+    fs::path folder = fs::weakly_canonical(dir, ec);
+    if (ec) return stored;
+    fs::path target = fs::weakly_canonical(fs::path(stored), ec);
+    if (ec) return stored;
+    // a path-wise comparison: "ProgramA2" never counts as inside "ProgramA"
+    fs::path rel = target.lexically_relative(folder);
+    if (rel.empty() || rel.is_absolute() || *rel.begin() == "..") return stored;
+    return rel.generic_string();
+}
+
+// ---- reading
+
+// One "key = value" line of a section into c. base is the file the text came from (for paths).
+void ReadSetting(const std::string& section, const std::string& rawKey, const std::string& v, Config& c,
+                 const std::string& base)
+{
+    const std::string key = Lower(rawKey);
+    // helpers for the numbered keys (controller1, rom3, ...)
+    auto numbered = [&](const char* fmtPrefix, const char* suffix, int& index) {
+        for (int i = 0; i < 4; i++)
+            if (key == std::string(fmtPrefix) + std::to_string(i + 1) + suffix) { index = i; return true; }
+        return false;
+    };
+    int n = 0;
+
+    if (section == "video")
     {
-        c.shaderMode = 0;
-        LOG_INFO("settings: shader compilation is now specialized, Dolphin's default (was hybrid ubershaders)");
+        if (key == "frame_rate") c.frameRate = ReadInt(v) >= 60 ? 60 : 30;
+        else if (key == "internal_scale") c.internalScale = ReadInt(v, 1, 8);
+        else if (key == "xbox_scale") c.xboxScale = ReadInt(v, 1, 4);
+        else if (key == "window_width") c.windowWidth = std::max(ReadInt(v), 320);
+        else if (key == "window_height") c.windowHeight = std::max(ReadInt(v), 240);
+        else if (key == "fullscreen") c.fullscreen = ReadBool(v);
+        else if (key == "vsync") c.vsync = ReadBool(v);
+        else if (key == "widescreen") c.widescreen = ReadBool(v);
+        else if (key == "render_to_main_window") c.renderToMain = ReadBool(v);
+        else if (key == "keep_window_on_top") c.keepOnTop = ReadBool(v);
+        else if (key == "mouse_cursor") c.mouseCursor = ReadName(v, kMouseCursor, 0);
+        else if (key == "aspect_ratio") c.aspectRatio = ReadName(v, kAspectRatio, 0);
+        else if (key == "custom_aspect_ratio")
+        {
+            int w = 0, h = 0;
+            if (std::sscanf(v.c_str(), "%d:%d", &w, &h) == 2 && w > 0 && h > 0)
+            {
+                c.customAspectW = std::min(w, 1000);
+                c.customAspectH = std::min(h, 1000);
+            }
+        }
+        else if (key == "auto_adjust_window_size") c.autoAdjustWindow = ReadBool(v);
+        else if (key == "show_fps") c.showFps = ReadBool(v);
+        else if (key == "show_graphics_stats") c.showGxStats = ReadBool(v);
+        else if (key == "crop") c.cropCustom = ReadBool(v);
+        else if (key == "crop_pixels")
+        {
+            int e[4];
+            if (std::sscanf(v.c_str(), "%d , %d , %d , %d", &e[0], &e[1], &e[2], &e[3]) == 4)
+                for (int i = 0; i < 4; i++) c.crop[i] = std::clamp(e[i], 0, 200);
+        }
+        else if (key == "anisotropy") c.anisotropy = ReadInt(v, 1, 16);
+        else if (key == "texture_filtering") c.textureFilter = ReadName(v, kTextureFilter, 0);
+        else if (key == "disable_fog") c.disableFog = ReadBool(v);
+        else if (key == "per_pixel_lighting") c.perPixelLighting = ReadBool(v);
+        else if (key == "msaa")
+        {
+            int m = ReadInt(v);
+            c.msaa = m >= 8 ? 8 : m >= 4 ? 4 : m >= 2 ? 2 : 1;
+        }
+        else if (key == "ssaa") c.ssaa = ReadBool(v);
+        else if (key == "post_processing_shader") c.postProcessingShader = v;
+        else if (key == "correct_color_space") c.correctColorSpace = ReadBool(v);
+        else if (key == "game_color_space") c.gameColorSpace = ReadName(v, kColorSpace, 0);
+        else if (key == "correct_gamma") c.correctGamma = ReadBool(v);
+        else if (key == "game_gamma") c.gameGamma = ReadFloat(v, 1.0f, 4.0f);
+        else if (key == "sdr_display_gamma_srgb") c.sdrDisplayGammaSRGB = ReadBool(v);
+        else if (key == "sdr_display_custom_gamma") c.sdrDisplayCustomGamma = ReadFloat(v, 1.0f, 4.0f);
+        else if (key == "free_look") c.freeLook = ReadBool(v);
+        else if (key == "free_look_control") c.freeLookControl = ReadName(v, kFreeLookControl, 0);
+        else if (key == "graphics_mods") c.graphicsMods = ReadBool(v);
+        else if (key == "stereo_mode") c.stereoMode = ReadName(v, kStereoMode, 0);
+        else if (key == "stereo_depth") c.stereoDepth = ReadInt(v, 0, 100);
+        else if (key == "stereo_convergence") c.stereoConvergence = ReadInt(v, 0, 1000);
+        else if (key == "stereo_swap_eyes") c.stereoSwapEyes = ReadBool(v);
+        else if (key == "widescreen_hack") c.widescreenHack = ReadBool(v);
+        else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ReadName(v, kAutoOnOff, 0);
+        else if (key == "scaled_efb_copies") c.scaledEfbCopies = ReadName(v, kAutoOnOff, 0);
+        else if (key == "gpu_thread") c.gpuThread = ReadBool(v);
+        else if (key == "shader_mode")
+        {
+            // exact names only; anything else leaves the mode as it was
+            for (int i = 0; i < 4; i++)
+                if (v == kShaderModes[i]) c.shaderMode = i;
+        }
+        else if (key == "async_shaders")
+        {
+            // an older key: turning it off meant the specialized mode
+            if (!ReadBool(v)) c.shaderMode = 0;
+        }
+        else if (key == "efb_copies") c.efbCopies = ReadName(v, kEfbCopyModes, 0);
+        else if (key == "backend") c.gfxBackend = v.empty() ? "auto" : Lower(v);
+        else if (key == "texture_pack") c.texturePack = ReadBool(v);
+        else if (key == "texture_pack_dir") c.texturePackDir = v;
     }
-#ifdef __ANDROID__
-    if (!gameOnly && c.shaderMode == 0)
+    else if (section == "system")
     {
-        c.shaderMode = 2;
-        LOG_INFO("settings: shader compilation is now hybrid ubershaders, the default on Android (was specialized)");
+        if (key == "language")
+        {
+            int l = ReadName(v, kLanguage, -1);
+            if (l >= 0) c.language = l;
+            else if (!v.empty() && std::isdigit((unsigned char)v[0])) c.language = ReadInt(v, 0, 6);
+            else
+            {
+                LOG_WARN("config.ini: language \"{}\" is not known, using english", v);
+                c.language = 1;
+            }
+        }
+        else if (key == "pause_on_focus_loss") c.pauseOnFocusLoss = ReadBool(v);
+        else if (key == "fully_native") c.fullyNative = ReadBool(v);
+        else if (key == "emulation_speed") c.emulationSpeed = ReadInt(v, 10, 1000);
+        else if (key == "fast_forward_speed") c.fastForwardSpeed = ReadInt(v, 10, 1000);
+        else if (key == "gc_slot_a") c.gcSlotA = ReadName(v, kSlotDevice, 1);
+        else if (key == "gc_slot_b") c.gcSlotB = ReadName(v, kSlotDevice, 0);
+        else if (key == "emulate_skylander_portal") c.usbSkylanderPortal = ReadBool(v);
+        else if (key == "emulate_infinity_base") c.usbInfinityBase = ReadBool(v);
+        else if (key == "emulate_wii_speak") c.usbWiiSpeak = ReadBool(v);
+        else if (key == "wii_speak_muted") c.wiiSpeakMuted = ReadBool(v);
+        else if (key == "wii_speak_volume") c.wiiSpeakVolume = ReadInt(v, -50, 50);
+        else if (numbered("emulate_logitech_mic", "", n)) c.usbLogitechMic[n] = ReadBool(v);
+        else if (numbered("logitech_mic", "_muted", n)) c.logitechMicMuted[n] = ReadBool(v);
+        else if (numbered("logitech_mic", "_volume", n)) c.logitechMicVolume[n] = ReadInt(v, -50, 50);
+        else if (key == "usb_passthrough_devices") c.usbPassthroughDevices = v;
+        else if (key == "usb_passthrough_disguise_playstation") c.usbDisguisePlayStation = ReadBool(v);
+        else if (key == "volume") c.volume = ReadInt(v, 0, 100);
+        else if (key == "dump_textures") c.dumpTextures = ReadBool(v);
+        else if (key == "check_updates") c.checkUpdates = ReadBool(v);
+        else if (key == "game_covers") c.gameCovers = ReadBool(v);
+        else if (key == "settings_version") c.settingsVersion = ReadInt(v);
+        // (recompiled_sound: an older key with no effect any more, ignored like any unknown key)
     }
-#endif
-    c.settingsVersion = 3;
-    return !gameOnly;
+    else if (section == "input")
+    {
+        if (key == "rumble") c.rumble = ReadBool(v);
+        else if (key == "remote_speaker") c.remoteSpeaker = ReadBool(v);
+        else if (key == "wiimote_scan") c.wiimoteScan = ReadBool(v);
+        else if (key == "dsu_enabled") c.dsuEnabled = ReadBool(v);
+        else if (key == "dsu_servers") c.dsuServers = v;
+        else if (numbered("controller", "", n))
+        {
+            // exact names only; an unknown name keeps the old value
+            for (int t = 0; t < 8; t++)
+            {
+                if (v != kControllerTypes[t]) continue;
+                if (t == 2 || t == 3)
+                {
+                    // files from before Wii Remotes had settings of their own put them here
+                    c.wiimoteType[n] = t;
+                    c.controllerType[n] = 0;
+                }
+                else
+                    c.controllerType[n] = t;
+            }
+        }
+        else if (numbered("wiimote", "", n))
+        {
+            // only the kinds that make sense for a Wii Remote: auto, wiiremote, realwiiremote, none
+            for (int t : { 0, 2, 3, 4 })
+                if (v == kControllerTypes[t]) c.wiimoteType[n] = t;
+        }
+        else if (numbered("gcpad_profile", "", n)) c.padProfile[n] = v;
+        else if (numbered("wiimote_profile", "", n)) c.wiimoteProfile[n] = v;
+        else if (numbered("xbox_profile", "", n)) c.xboxProfile[n] = v;
+        else
+            for (int i = 0; i < 12; i++)
+                if (key == kBindActions[i]) c.bind[i] = v;
+    }
+    else if (section == "keyboard")
+    {
+        for (int i = 0; i < 21; i++)
+            if (key == kKeyActions[i]) c.keys[i] = v;
+    }
+    else if (section == "mods")
+    {
+        // each line adds one mod to the list
+        if ((key == "on" || key == "off") && !v.empty()) c.mods.push_back({ v, key == "on" });
+    }
+    else if (section == "options")
+    {
+        // game IDs are upper case: the key is used as written
+        const std::string optKey = Trim(rawKey);
+        if (!optKey.empty()) c.gameOptions[optKey] = ReadBool(v);
+    }
+    else if (section == "paths")
+    {
+        if (key == "data") c.dataDir = ReadPath(v, base);
+        else if (key == "iso") c.isoPath = ReadPath(v, base);
+        else if (key == "mods") c.modsDir = ReadPath(v, base);
+    }
+    else if (section == "gba")
+    {
+        if (key == "bios") c.gbaBios = ReadPath(v, base);
+        else if (numbered("rom", "", n)) c.gbaRom[n] = ReadPath(v, base);
+    }
+}
+
+// Reads config.ini text into c (only what it holds); relative paths are taken from base's folder
+void ParseInto(const std::string& text, Config& c, const std::string& base)
+{
+    std::string section;   // lower-cased; empty before the first header
+    size_t pos = 0;
+    while (pos <= text.size())
+    {
+        size_t end = text.find('\n', pos);
+        if (end == std::string::npos) end = text.size();
+        const std::string line = Trim(text.substr(pos, end - pos));
+        pos = end + 1;
+
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line[0] == '[')
+        {
+            size_t close = line.find(']');
+            section = Lower(Trim(line.substr(1, close == std::string::npos ? std::string::npos : close - 1)));
+            continue;
+        }
+        size_t eq = line.find('=');
+        if (eq == std::string::npos || section.empty()) continue;
+        ReadSetting(section, Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)), c, base);
+    }
+}
+
+// whole file as text; false when it can't be opened
+bool ReadFile(const std::string& path, std::string& text)
+{
+    std::ifstream f(fs::path(path), std::ios::binary);
+    if (!f) return false;
+    text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool StartsWithMarker(const std::string& text)
+{
+    return text.compare(0, sizeof(kLayeredMarker) - 1, kLayeredMarker) == 0;
+}
+
+// ---- writing
+
+// Builds the file text line by line
+struct Writer
+{
+    std::string out;
+    void Comment(const std::string& text) { out += "; " + text + "\n"; }
+    void Set(const std::string& key, const std::string& value) { out += key + " = " + value + "\n"; }
+    void Section(const char* header)
+    {
+        if (!out.empty()) out += "\n";
+        out += header;
+        out += "\n";
+    }
+};
+
+// The layered game file: the marker, then only the game's lines that differ from the global ones
+std::string LayeredText()
+{
+    using Pair = std::pair<std::string, std::string>;   // (section header, setting line)
+    auto pairs = [](const std::string& text) {
+        std::vector<Pair> list;
+        std::string section;
+        size_t pos = 0;
+        while (pos < text.size())
+        {
+            size_t end = text.find('\n', pos);
+            if (end == std::string::npos) end = text.size();
+            std::string line = text.substr(pos, end - pos);
+            pos = end + 1;
+            if (line.empty() || line[0] == ';') continue;
+            if (line[0] == '[') section = line;
+            else list.emplace_back(section, line);
+        }
+        return list;
+    };
+    const std::vector<Pair> game = pairs(Config_Text(g_config));
+    const std::vector<Pair> global = pairs(Config_Text(s_global));
+    const std::set<Pair> globalSet(global.begin(), global.end());
+
+    std::string out = std::string(kLayeredMarker) + "\n";
+    out += "; Everything else comes from the global config.ini of the launcher (hub). Remove a line here to\n";
+    out += "; use the global value again.\n";
+    std::string current;   // section whose header was written last
+    for (const Pair& p : game)
+    {
+        // a game's mod list and options are always its own; other lines only when they differ
+        bool own = p.first == "[Mods]" || p.first == "[Options]";
+        if (!own && globalSet.count(p)) continue;
+        if (p.first != current)
+        {
+            out += "\n" + p.first + "\n";
+            current = p.first;
+        }
+        out += p.second + "\n";
+    }
+    return out;
+}
+
+// whether [p, p + size) lies inside g_config; its offset goes to offset
+bool InsideConfig(const void* p, size_t size, size_t& offset)
+{
+    const uintptr_t base = (uintptr_t)&g_config, at = (uintptr_t)p;
+    if (at < base || at + size > base + sizeof(Config)) return false;
+    offset = at - base;
+    return true;
+}
+}  // namespace
+
+std::string Config_Text(const Config& c)
+{
+    Writer w;
+    w.Comment(std::format("{}: its settings file. Most entries can also be changed in the program itself, in the launcher before a game starts or in the overlay menu while one is running.",
+                          AppInfo::kName));
+
+    w.Section("[Video]");
+    w.Comment("frames per second the game runs at: 30 or 60");
+    w.Set("frame_rate", std::to_string(c.frameRate));
+    w.Comment("rendering resolution as a multiple of the console's: 1 to 8 (Xbox games: 1 to 4)");
+    w.Set("internal_scale", std::to_string(c.internalScale));
+    w.Set("xbox_scale", std::to_string(c.xboxScale));
+    w.Comment("window size in pixels (at least 320 x 240)");
+    w.Set("window_width", std::to_string(c.windowWidth));
+    w.Set("window_height", std::to_string(c.windowHeight));
+    w.Comment("on/off switches: true or false");
+    w.Set("fullscreen", BoolText(c.fullscreen));
+    w.Set("vsync", BoolText(c.vsync));
+    w.Set("widescreen", BoolText(c.widescreen));
+    w.Set("render_to_main_window", BoolText(c.renderToMain));
+    w.Set("keep_window_on_top", BoolText(c.keepOnTop));
+    w.Comment("mouse pointer over the game: movement (shown while it moves), always, never");
+    w.Set("mouse_cursor", NameOf(kMouseCursor, c.mouseCursor));
+    w.Comment("picture shape: auto, 16:9, 4:3, stretch, custom (custom uses custom_aspect_ratio, W:H)");
+    w.Set("aspect_ratio", NameOf(kAspectRatio, c.aspectRatio));
+    w.Set("custom_aspect_ratio", std::format("{}:{}", c.customAspectW, c.customAspectH));
+    w.Comment("resize the window to fit the picture; counters on screen");
+    w.Set("auto_adjust_window_size", BoolText(c.autoAdjustWindow));
+    w.Set("show_fps", BoolText(c.showFps));
+    w.Set("show_graphics_stats", BoolText(c.showGxStats));
+    w.Comment("cut pixels off the edges when crop is true: left, right, top, bottom (0 to 200 each)");
+    w.Set("crop", BoolText(c.cropCustom));
+    w.Set("crop_pixels", std::format("{}, {}, {}, {}", c.crop[0], c.crop[1], c.crop[2], c.crop[3]));
+    w.Comment("anisotropic filtering: 1 to 16");
+    w.Set("anisotropy", std::to_string(c.anisotropy));
+    w.Comment("texture filtering: default (as the game asks), nearest, linear");
+    w.Set("texture_filtering", NameOf(kTextureFilter, c.textureFilter));
+    w.Set("disable_fog", BoolText(c.disableFog));
+    w.Comment("per-pixel lighting and anti-aliasing take effect after a restart");
+    w.Set("per_pixel_lighting", BoolText(c.perPixelLighting));
+    w.Comment("anti-aliasing samples: 1, 2, 4 or 8; ssaa = true supersamples instead");
+    w.Set("msaa", std::to_string(c.msaa));
+    w.Set("ssaa", BoolText(c.ssaa));
+    w.Comment("post-processing shader by name; leave empty for none");
+    w.Set("post_processing_shader", c.postProcessingShader);
+    w.Comment("colour correction: the TV colour space the game was made for (ntsc-m, ntsc-j, pal),");
+    w.Comment("its gamma (1.0 to 4.0), and the display's gamma (sRGB, or a custom value 1.0 to 4.0)");
+    w.Set("correct_color_space", BoolText(c.correctColorSpace));
+    w.Set("game_color_space", NameOf(kColorSpace, c.gameColorSpace));
+    w.Set("correct_gamma", BoolText(c.correctGamma));
+    w.Set("game_gamma", std::format("{}", c.gameGamma));
+    w.Set("sdr_display_gamma_srgb", BoolText(c.sdrDisplayGammaSRGB));
+    w.Set("sdr_display_custom_gamma", std::format("{}", c.sdrDisplayCustomGamma));
+    w.Comment("free camera; its controls: six-axis, first-person, orbital");
+    w.Set("free_look", BoolText(c.freeLook));
+    w.Set("free_look_control", NameOf(kFreeLookControl, c.freeLookControl));
+    w.Set("graphics_mods", BoolText(c.graphicsMods));
+    w.Comment("3D: off, side-by-side, top-and-bottom, anaglyph, passive; depth 0 to 100, convergence 0 to 1000");
+    w.Set("stereo_mode", NameOf(kStereoMode, c.stereoMode));
+    w.Set("stereo_depth", std::to_string(c.stereoDepth));
+    w.Set("stereo_convergence", std::to_string(c.stereoConvergence));
+    w.Set("stereo_swap_eyes", BoolText(c.stereoSwapEyes));
+    w.Set("widescreen_hack", BoolText(c.widescreenHack));
+    w.Comment("auto, on or off");
+    w.Set("arbitrary_mipmap_detection", NameOf(kAutoOnOff, c.arbitraryMipmaps));
+    w.Set("scaled_efb_copies", NameOf(kAutoOnOff, c.scaledEfbCopies));
+    w.Comment("run graphics on a thread of their own");
+    w.Set("gpu_thread", BoolText(c.gpuThread));
+    w.Comment("how shaders are compiled: specialized, skip, hybrid, ubershaders");
+    w.Set("shader_mode", NameOf(kShaderModes, c.shaderMode));
+    w.Comment("where EFB copies go: auto (as Dolphin does for the game), ram, gpu");
+    w.Set("efb_copies", NameOf(kEfbCopyModes, c.efbCopies));
+    w.Comment("graphics API, or auto to pick one");
+    w.Set("backend", c.gfxBackend.empty() ? "auto" : c.gfxBackend);
+    w.Comment("texture packs, and the folder they are in (empty: the usual folder)");
+    w.Set("texture_pack", BoolText(c.texturePack));
+    w.Set("texture_pack_dir", c.texturePackDir);
+
+    w.Section("[System]");
+    w.Comment("console language: japanese, english, german, french, spanish, italian, dutch");
+    w.Set("language", NameOf(kLanguage, c.language));
+    w.Set("pause_on_focus_loss", BoolText(c.pauseOnFocusLoss));
+    w.Set("fully_native", BoolText(c.fullyNative));
+    w.Comment("speed in percent, 10 to 1000 (normal and fast-forward)");
+    w.Set("emulation_speed", std::to_string(c.emulationSpeed));
+    w.Set("fast_forward_speed", std::to_string(c.fastForwardSpeed));
+    w.Comment("GameCube slots A and B: nothing, memory-card, microphone");
+    w.Set("gc_slot_a", NameOf(kSlotDevice, c.gcSlotA));
+    w.Set("gc_slot_b", NameOf(kSlotDevice, c.gcSlotB));
+    w.Comment("emulated USB devices; microphone volumes -50 to 50");
+    w.Set("emulate_skylander_portal", BoolText(c.usbSkylanderPortal));
+    w.Set("emulate_infinity_base", BoolText(c.usbInfinityBase));
+    w.Set("emulate_wii_speak", BoolText(c.usbWiiSpeak));
+    w.Set("wii_speak_muted", BoolText(c.wiiSpeakMuted));
+    w.Set("wii_speak_volume", std::to_string(c.wiiSpeakVolume));
+    for (int i = 0; i < 4; i++)
+    {
+        w.Set(std::format("emulate_logitech_mic{}", i + 1), BoolText(c.usbLogitechMic[i]));
+        w.Set(std::format("logitech_mic{}_muted", i + 1), BoolText(c.logitechMicMuted[i]));
+        w.Set(std::format("logitech_mic{}_volume", i + 1), std::to_string(c.logitechMicVolume[i]));
+    }
+    w.Comment("real USB devices passed to the game (vendor:product, separated by commas)");
+    w.Set("usb_passthrough_devices", c.usbPassthroughDevices);
+    w.Set("usb_passthrough_disguise_playstation", BoolText(c.usbDisguisePlayStation));
+    w.Comment("sound volume: 0 to 100");
+    w.Set("volume", std::to_string(c.volume));
+    w.Set("dump_textures", BoolText(c.dumpTextures));
+    w.Set("check_updates", BoolText(c.checkUpdates));
+    w.Set("game_covers", BoolText(c.gameCovers));
+    w.Comment("kept by the program itself to know which setting changes it has applied; leave it alone");
+    w.Set("settings_version", std::to_string(c.settingsVersion));
+
+    w.Section("[Input]");
+    w.Set("rumble", BoolText(c.rumble));
+    w.Set("remote_speaker", BoolText(c.remoteSpeaker));
+    w.Set("wiimote_scan", BoolText(c.wiimoteScan));
+    w.Comment("motion from DSU servers: host:port entries");
+    w.Set("dsu_enabled", BoolText(c.dsuEnabled));
+    w.Set("dsu_servers", c.dsuServers);
+    w.Comment("GameCube ports 1-4: auto, gamecube, none, gc_adapter, gba, gba_emu");
+    for (int i = 0; i < 4; i++) w.Set(std::format("controller{}", i + 1), NameOf(kControllerTypes, c.controllerType[i]));
+    w.Comment("Wii Remotes 1-4: auto, wiiremote (emulated), realwiiremote, none");
+    for (int i = 0; i < 4; i++) w.Set(std::format("wiimote{}", i + 1), NameOf(kControllerTypes, c.wiimoteType[i]));
+    w.Comment("controller profiles per port, by name (empty: the default mapping)");
+    for (int i = 0; i < 4; i++) w.Set(std::format("gcpad_profile{}", i + 1), c.padProfile[i]);
+    for (int i = 0; i < 4; i++) w.Set(std::format("wiimote_profile{}", i + 1), c.wiimoteProfile[i]);
+    for (int i = 0; i < 4; i++) w.Set(std::format("xbox_profile{}", i + 1), c.xboxProfile[i]);
+    w.Comment("controller button for each action. Buttons: A B X Y LB RB LT RT LS RS START BACK,");
+    w.Comment("and the d-pad as UP DOWN LEFT RIGHT");
+    for (int i = 0; i < 12; i++) w.Set(kBindActions[i], c.bind[i]);
+
+    w.Section("[Keyboard]");
+    w.Comment("keys for each action; list several separated by commas, NONE for no key.");
+    w.Comment("Keys: A-Z, 0-9, F1-F12, NUMPAD0-NUMPAD9, SPACE, ENTER, BACKSPACE, TAB, LSHIFT, RSHIFT,");
+    w.Comment("LCTRL, RCTRL, LALT, RALT, UP, DOWN, LEFT, RIGHT, INSERT, DELETE, HOME_KEY, END, PAGEUP,");
+    w.Comment("PAGEDOWN; mouse buttons MOUSE1-MOUSE5");
+    for (int i = 0; i < 21; i++) w.Set(kKeyActions[i], c.keys[i]);
+
+    w.Section("[Mods]");
+    w.Comment("one line per mod folder, in load order: on = <folder> or off = <folder>");
+    for (const ModSetting& m : c.mods) w.Set(m.enabled ? "on" : "off", m.folder);
+
+    w.Section("[Options]");
+    w.Comment("game options: <game ID>.<option> = on or off");
+    for (const auto& [key, on] : c.gameOptions) w.Set(key, on ? "on" : "off");
+
+    w.Section("[Paths]");
+    w.Comment("game data folder, disc image, mods folder. Empty: look next to the program.");
+    w.Comment("Relative paths start from the folder this file is in.");
+    w.Set("data", WritePath(c.dataDir));
+    w.Set("iso", WritePath(c.isoPath));
+    w.Set("mods", WritePath(c.modsDir));
+
+    w.Section("[GBA]");
+    w.Comment("Game Boy Advance BIOS file and a game file per port (paths as in [Paths])");
+    w.Set("bios", WritePath(c.gbaBios));
+    for (int i = 0; i < 4; i++) w.Set(std::format("rom{}", i + 1), WritePath(c.gbaRom[i]));
+    return w.out;
+}
+
+void Config_ParseText(const std::string& text, Config& c)
+{
+    ParseInto(text, c, s_settingsFile);
+}
+
+const std::string& Config_Path() { return s_settingsFile; }
+
+bool Config_Save()
+{
+    if (s_settingsFile.empty() || g_hiddenRun) return false;
+    const std::string text = s_layered ? LayeredText() : Config_Text(g_config);
+    // The text goes to "<path>.tmp" first and is then renamed over config.ini, so if the program dies or
+    // the power fails during a save, config.ini is either the complete old file or the complete new one.
+    const std::string tmp = s_settingsFile + ".tmp";
+    std::ofstream f(fs::path(tmp), std::ios::binary | std::ios::trunc);
+    if (!f)
+    {
+        LOG_WARN("settings not saved: the temporary file {} could not be made", tmp);
+        return false;
+    }
+    f.write(text.data(), (std::streamsize)text.size());
+    f.close();
+    bool ok = !f.fail() && Platform_ReplaceFile(tmp, s_settingsFile);
+    if (!ok)
+    {
+        LOG_WARN("saving the settings to {} failed", s_settingsFile);
+        std::error_code ec;
+        fs::remove(fs::path(tmp), ec);
+    }
+    return ok;
 }
 
 void Config_Load(const std::string& path)
 {
-    s_path = path;
-    std::ifstream f(path);
-    if (!f)
+    s_settingsFile = path;
+    std::string text;
+    if (!ReadFile(path, text))
     {
-        Config_Save();   // first run: write the defaults
+        // first start (or the file is gone): write what is in memory
+        Config_Save();
         return;
     }
-    std::string first;
-    std::getline(f, first);
-    bool gameOnly = first.rfind(kLayeredMark, 0) == 0;
-    f.close();
-    // (a game's own file has no version line of its own: it has the global file's)
-    int version = g_config.settingsVersion;
+    const bool gameOnly = StartsWithMarker(text);
+
+    // the version line tells which migrations the file has had; none means "before any"
+    const int previousVersion = g_config.settingsVersion;
     g_config.settingsVersion = 0;
-    ParseFile(path, g_config);
-    if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = version;
-    if (MigrateSettings(g_config, gameOnly)) Config_Save();
+    ParseInto(text, g_config, s_settingsFile);
+    if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = previousVersion;
+
+    if (g_config.settingsVersion < 3)
+    {
+        // version 2: hybrid stopped being the default; files that only saved the old default go to specialized
+        if (g_config.settingsVersion < 2 && !gameOnly && g_config.shaderMode == 2)
+        {
+            g_config.shaderMode = 0;
+            LOG_INFO("settings: shader mode moved from hybrid to the new default, specialized");
+        }
+#ifdef __ANDROID__
+        // version 3: phones use hybrid by default again
+        if (!gameOnly && g_config.shaderMode == 0)
+        {
+            g_config.shaderMode = 2;
+            LOG_INFO("settings: shader mode set back to hybrid, the default on Android");
+        }
+#endif
+        g_config.settingsVersion = 3;
+        if (!gameOnly) Config_Save();
+    }
+
     if (g_hiddenRun)
     {
-        // a hidden run: every port left to the game (its script plays it), nothing real
-        // connected or looked for, no window above others, not fullscreen (never written back:
-        // Config_Save)
+        // a hidden run uses no real devices and opens no visible window state (never saved)
         for (int i = 0; i < 4; i++) g_config.controllerType[i] = g_config.wiimoteType[i] = 0;
-        g_config.wiimoteScan = false;
-        g_config.dsuEnabled = false;
-        g_config.fullscreen = false;
-        g_config.keepOnTop = false;
+        g_config.wiimoteScan = g_config.dsuEnabled = g_config.fullscreen = g_config.keepOnTop = false;
     }
 }
 
 bool Config_ReadInUse(Config& out)
 {
-    if (s_path.empty()) return false;
+    const bool settingsPathKnown = !s_settingsFile.empty();
+    if (!settingsPathKnown) return false;
     out = Config{};
-    if (s_layered) ParseFile(s_globalPath, out);
-    ParseFile(s_path, out);
+    std::string text;
+    if (s_layered && ReadFile(s_globalPath, text)) ParseInto(text, out, s_globalPath);
+    if (ReadFile(s_settingsFile, text)) ParseInto(text, out, s_settingsFile);
     return true;
 }
 
-static void ParseStream(std::istream& f, Config& c);
-
-static void ParseFile(const std::string& path, Config& c)
+void Config_Switch(const std::string& path)
 {
-    std::ifstream f(path);
-    if (f) ParseStream(f, c);
-}
-
-void Config_ParseText(const std::string& text, Config& c)
-{
-    std::istringstream f(text);
-    ParseStream(f, c);
-}
-
-static void ParseStream(std::istream& f, Config& c)
-{
-    std::string line, section;
-    while (std::getline(f, line))
+    if (path == s_settingsFile && !s_layered) return;
+    s_layered = false;
+    std::error_code ec;
+    if (!fs::exists(fs::path(path), ec))
     {
-        line = Trim(line);
-        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
-        if (line[0] == '[')
-        {
-            section = Lower(Trim(line.substr(1, line.find(']') - 1)));
-            continue;
-        }
-        size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        std::string key = Lower(Trim(line.substr(0, eq)));
-        std::string val = Trim(line.substr(eq + 1));
-        if (section == "video")
-        {
-            if (key == "frame_rate") c.frameRate = atoi(val.c_str()) >= 60 ? 60 : 30;
-            else if (key == "internal_scale") c.internalScale = std::clamp(atoi(val.c_str()), 1, 8);
-            else if (key == "xbox_scale") c.xboxScale = std::clamp(atoi(val.c_str()), 1, 4);
-            else if (key == "window_width") c.windowWidth = std::max(320, atoi(val.c_str()));
-            else if (key == "window_height") c.windowHeight = std::max(240, atoi(val.c_str()));
-            else if (key == "fullscreen") c.fullscreen = ParseBool(val);
-            else if (key == "render_to_main_window") c.renderToMain = ParseBool(val);
-            else if (key == "vsync") c.vsync = ParseBool(val);
-            else if (key == "keep_window_on_top") c.keepOnTop = ParseBool(val);
-            else if (key == "mouse_cursor") c.mouseCursor = ParseName(val, kMouseCursors, 3, 0);
-            else if (key == "aspect_ratio") c.aspectRatio = ParseName(val, kAspectRatios, 5, 0);
-            else if (key == "custom_aspect_ratio")
-            {
-                int w = 0, h = 0;
-                if (sscanf(val.c_str(), "%d:%d", &w, &h) == 2 && w > 0 && h > 0)
-                {
-                    c.customAspectW = std::min(w, 1000);
-                    c.customAspectH = std::min(h, 1000);
-                }
-            }
-            else if (key == "auto_adjust_window_size") c.autoAdjustWindow = ParseBool(val);
-            else if (key == "show_fps") c.showFps = ParseBool(val);
-            else if (key == "show_graphics_stats") c.showGxStats = ParseBool(val);
-            else if (key == "crop") c.cropCustom = ParseBool(val);
-            else if (key == "crop_pixels")
-            {
-                int v[4] = {};
-                if (sscanf(val.c_str(), "%d , %d , %d , %d", &v[0], &v[1], &v[2], &v[3]) == 4)
-                    for (int i = 0; i < 4; i++) c.crop[i] = std::clamp(v[i], 0, 200);
-            }
-            else if (key == "widescreen") c.widescreen = ParseBool(val);
-            else if (key == "texture_pack") c.texturePack = ParseBool(val);
-            else if (key == "gpu_thread") c.gpuThread = ParseBool(val);
-            else if (key == "shader_mode")
-            {
-                for (int i = 0; i < 4; i++)
-                    if (val == kShaderModes[i]) c.shaderMode = i;
-            }
-            // (before shader_mode: off = specialized; on stays the new default, hybrid)
-            else if (key == "async_shaders") { if (!ParseBool(val)) c.shaderMode = 0; }
-            else if (key == "efb_copies") c.efbCopies = ParseName(val, kEfbCopyModes, 3, 0);
-            else if (key == "anisotropy") c.anisotropy = std::clamp(atoi(val.c_str()), 1, 16);
-            else if (key == "texture_filtering") c.textureFilter = ParseName(val, kTextureFilters, 3, 0);
-            else if (key == "disable_fog") c.disableFog = ParseBool(val);
-            else if (key == "per_pixel_lighting") c.perPixelLighting = ParseBool(val);
-            else if (key == "msaa")
-            {
-                int n = atoi(val.c_str());
-                c.msaa = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
-            }
-            else if (key == "ssaa") c.ssaa = ParseBool(val);
-            else if (key == "post_processing_shader") c.postProcessingShader = val;
-            else if (key == "correct_color_space") c.correctColorSpace = ParseBool(val);
-            else if (key == "game_color_space") c.gameColorSpace = ParseName(val, kColorSpaces, 3, 0);
-            else if (key == "correct_gamma") c.correctGamma = ParseBool(val);
-            // (the settings' sliders go 2.2-2.8; a hand-edited value only has to be sane)
-            else if (key == "game_gamma") c.gameGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
-            else if (key == "sdr_display_gamma_srgb") c.sdrDisplayGammaSRGB = ParseBool(val);
-            else if (key == "sdr_display_custom_gamma") c.sdrDisplayCustomGamma = std::clamp(strtof(val.c_str(), nullptr), 1.0f, 4.0f);
-            else if (key == "free_look") c.freeLook = ParseBool(val);
-            else if (key == "graphics_mods") c.graphicsMods = ParseBool(val);
-            else if (key == "stereo_mode") c.stereoMode = ParseName(val, kStereoModes, 5, 0);
-            else if (key == "stereo_depth") c.stereoDepth = std::clamp(atoi(val.c_str()), 0, 100);
-            else if (key == "stereo_convergence") c.stereoConvergence = std::clamp(atoi(val.c_str()), 0, 1000);
-            else if (key == "stereo_swap_eyes") c.stereoSwapEyes = ParseBool(val);
-            else if (key == "free_look_control") c.freeLookControl = ParseName(val, kFreeLookControls, 3, 0);
-            else if (key == "widescreen_hack") c.widescreenHack = ParseBool(val);
-            else if (key == "arbitrary_mipmap_detection") c.arbitraryMipmaps = ParseName(val, kAutoOnOff, 3, 0);
-            else if (key == "scaled_efb_copies") c.scaledEfbCopies = ParseName(val, kAutoOnOff, 3, 0);
-            else if (key == "texture_pack_dir") c.texturePackDir = val;
-            else if (key == "backend") c.gfxBackend = val.empty() ? "auto" : Lower(val);
-        }
-        else if (section == "system")
-        {
-            if (key == "language") c.language = ParseLanguage(val);
-            else if (key == "pause_on_focus_loss") c.pauseOnFocusLoss = ParseBool(val);
-            else if (key == "fully_native") c.fullyNative = ParseBool(val);
-            else if (key == "recompiled_sound") {}   // (the old setting, Dec 11 2026: always as "on" now)
-            else if (key == "check_updates") c.checkUpdates = ParseBool(val);
-            else if (key == "game_covers") c.gameCovers = ParseBool(val);
-            else if (key == "emulation_speed") c.emulationSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
-            else if (key == "fast_forward_speed") c.fastForwardSpeed = std::clamp(atoi(val.c_str()), 10, 1000);
-            else if (key == "volume") c.volume = std::clamp(atoi(val.c_str()), 0, 100);
-            else if (key == "dump_textures") c.dumpTextures = ParseBool(val);
-            else if (key == "gc_slot_a") c.gcSlotA = ParseName(val, kSlotDevices, 3, 1);
-            else if (key == "gc_slot_b") c.gcSlotB = ParseName(val, kSlotDevices, 3, 0);
-            else if (key == "emulate_skylander_portal") c.usbSkylanderPortal = ParseBool(val);
-            else if (key == "emulate_infinity_base") c.usbInfinityBase = ParseBool(val);
-            else if (key == "emulate_wii_speak") c.usbWiiSpeak = ParseBool(val);
-            else if (key == "usb_passthrough_devices") c.usbPassthroughDevices = val;
-            else if (key == "usb_passthrough_disguise_playstation") c.usbDisguisePlayStation = ParseBool(val);
-            else if (key == "wii_speak_muted") c.wiiSpeakMuted = ParseBool(val);
-            else if (key == "wii_speak_volume") c.wiiSpeakVolume = std::clamp(atoi(val.c_str()), -50, 50);
-            for (int i = 0; i < 4; i++)
-            {
-                if (key == std::format("emulate_logitech_mic{}", i + 1)) c.usbLogitechMic[i] = ParseBool(val);
-                else if (key == std::format("logitech_mic{}_muted", i + 1)) c.logitechMicMuted[i] = ParseBool(val);
-                else if (key == std::format("logitech_mic{}_volume", i + 1)) c.logitechMicVolume[i] = std::clamp(atoi(val.c_str()), -50, 50);
-            }
-            if (key == "settings_version") c.settingsVersion = atoi(val.c_str());
-        }
-        else if (section == "input")
-        {
-            if (key == "rumble") c.rumble = ParseBool(val);
-            if (key == "remote_speaker") c.remoteSpeaker = ParseBool(val);
-            if (key == "wiimote_scan") c.wiimoteScan = ParseBool(val);
-            if (key == "dsu_enabled") c.dsuEnabled = ParseBool(val);
-            if (key == "dsu_servers") c.dsuServers = val;
-            for (int i = 0; i < 4; i++)
-            {
-                if (key == std::format("controller{}", i + 1))
-                    for (int t = 0; t < 8; t++)
-                        if (val == kControllerTypes[t])
-                        {
-                            // a Wii Remote here is from before the GameCube ports and the Wii
-                            // Remotes were apart: it's the player's Wii Remote, and the port
-                            // goes back to auto (a GameCube game had no controller there)
-                            if (t == 2 || t == 3) c.wiimoteType[i] = t, c.controllerType[i] = 0;
-                            else c.controllerType[i] = t;
-                        }
-                // (only the Wii Remote kinds: auto, wiiremote, realwiiremote, none)
-                if (key == std::format("wiimote{}", i + 1))
-                    for (int t : { 0, 2, 3, 4 })
-                        if (val == kControllerTypes[t]) c.wiimoteType[i] = t;
-            }
-            for (int i = 0; i < 4; i++)
-            {
-                if (key == std::format("gcpad_profile{}", i + 1)) c.padProfile[i] = val;
-                if (key == std::format("wiimote_profile{}", i + 1)) c.wiimoteProfile[i] = val;
-                if (key == std::format("xbox_profile{}", i + 1)) c.xboxProfile[i] = val;
-            }
-            for (int i = 0; i < 12; i++)
-                if (key == kBindActions[i]) c.bind[i] = val;
-        }
-        else if (section == "keyboard")
-        {
-            for (int i = 0; i < 21; i++)
-                if (key == kKeyActions[i]) c.keys[i] = val;
-        }
-        else if (section == "mods")
-        {
-            if (!val.empty() && (key == "on" || key == "off")) c.mods.push_back({ val, key == "on" });
-        }
-        else if (section == "options")
-        {
-            // the key as written (not lower-cased like the others): game IDs are upper case
-            std::string raw = Trim(line.substr(0, eq));
-            if (!raw.empty()) c.gameOptions[raw] = ParseBool(val);
-        }
-        else if (section == "paths")
-        {
-            if (key == "data") c.dataDir = FromStored(val);
-            else if (key == "iso") c.isoPath = FromStored(val);
-            else if (key == "mods") c.modsDir = FromStored(val);
-        }
-        else if (section == "gba")
-        {
-            if (key == "bios") c.gbaBios = FromStored(val);
-            for (int i = 0; i < 4; i++)
-                if (key == std::format("rom{}", i + 1)) c.gbaRom[i] = FromStored(val);
-        }
+        // a new file starts as a copy of the settings in use
+        s_settingsFile = path;
+        Config_Save();
+        return;
     }
+    g_config = Config{};
+    Config_Load(path);
 }
 
-void Config_UseLayered(const std::string& globalPath, const std::string& gamePath)
+bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
 {
-    if (s_layered && s_path == gamePath && s_globalPath == globalPath) return;
-    // the global settings (written with the defaults if there are none yet)
+    // keep everything about the settings in use, to put it back afterwards
+    const Config keep = g_config;
+    const std::string keepPath = s_settingsFile;
+    const bool keepLayered = s_layered;
+
     s_layered = false;
     g_config = Config{};
-    Config_Load(globalPath);
+    Config_Load(path);
+    g_config.dataDir = dataDir;
+    const bool ok = Config_Save();
+    if (keepLayered && path == s_globalPath) s_global.dataDir = dataDir;
+
+    g_config = keep;
+    s_settingsFile = keepPath;
+    s_layered = keepLayered;
+    return ok;
+}
+
+void Config_UseLayered(const std::string& hubFile, const std::string& gameFile)
+{
+    if (s_layered && s_globalPath == hubFile && s_settingsFile == gameFile) return;
+
+    // the global settings first
+    s_layered = false;
+    g_config = Config{};
+    Config_Load(hubFile);
     s_global = g_config;
-    s_globalPath = globalPath;
-    // the game's own settings on top (only what its file has)
-    std::error_code ec;
-    bool exists = std::filesystem::exists(gamePath, ec);
-    bool layeredFile = false;
+    s_globalPath = hubFile;
+
+    // then the game's own on top
+    std::string text;
+    const bool exists = ReadFile(gameFile, text);
+    const bool marked = exists && StartsWithMarker(text);
     if (exists)
     {
-        std::ifstream f(gamePath);
-        std::string first;
-        std::getline(f, first);
-        layeredFile = first.rfind(kLayeredMark, 0) == 0;
-        f.close();
-        Config_Load(gamePath);
-        // a game's mods are its own, not the global list's too (Config_Load adds to the list)
+        Config_Load(gameFile);
+        // loading added the game's [Mods] lines to the global list: keep the game's own entries
         if (!s_global.mods.empty())
         {
             std::vector<ModSetting> own;
-            for (auto& m : g_config.mods)
+            for (const ModSetting& m : g_config.mods)
             {
                 bool inGlobal = std::any_of(s_global.mods.begin(), s_global.mods.end(),
-                                            [&](const ModSetting& x) { return x.folder == m.folder; });
+                                            [&](const ModSetting& g) { return g.folder == m.folder; });
                 if (!inGlobal) own.push_back(m);
             }
-            if (!own.empty()) g_config.mods = own;
+            if (!own.empty()) g_config.mods = std::move(own);
         }
     }
-    s_path = gamePath;
+    s_settingsFile = gameFile;
     s_layered = true;
-    // a game file from before (a full copy of the settings then): cut down to what differs
-    if (exists && !layeredFile)
+
+    if (exists && !marked)
     {
-        LOG_INFO("settings: {} now holds only what differs from the global settings", gamePath);
+        // an older full copy of the settings: from now on it keeps only the game's differences
+        LOG_INFO("{}: now holds only this game's differences from the global settings", gameFile);
         Config_Save();
     }
 }
@@ -703,41 +762,32 @@ bool Config_Layered() { return s_layered; }
 
 const Config& Config_Global() { return s_layered ? s_global : g_config; }
 
-static bool MemberOffset(const void* member, size_t size, size_t& off)
-{
-    const char* p = (const char*)member;
-    const char* base = (const char*)&g_config;
-    if (p < base || p + size > base + sizeof(Config)) return false;
-    off = (size_t)(p - base);
-    return true;
-}
-
 bool Config_IsGameOverride(const void* member, size_t size)
 {
-    size_t off;
-    if (!s_layered || !MemberOffset(member, size, off)) return false;
-    return memcmp((const char*)&g_config + off, (const char*)&s_global + off, size) != 0;
+    size_t offset;
+    if (!s_layered || !InsideConfig(member, size, offset)) return false;
+    return std::memcmp(member, (const char*)&s_global + offset, size) != 0;
 }
 
 void Config_ResetToGlobal(void* member, size_t size)
 {
-    size_t off;
-    if (!s_layered || !MemberOffset(member, size, off)) return;
-    memcpy((char*)&g_config + off, (const char*)&s_global + off, size);
+    size_t offset;
+    if (!s_layered || !InsideConfig(member, size, offset)) return;
+    std::memcpy(member, (const char*)&s_global + offset, size);
     Config_Save();
 }
 
 bool Config_IsGameOverride(const std::string* member)
 {
-    size_t off;
-    if (!s_layered || !MemberOffset(member, sizeof(std::string), off)) return false;
-    return *member != *(const std::string*)((const char*)&s_global + off);
+    size_t offset;
+    if (!s_layered || !InsideConfig(member, sizeof(std::string), offset)) return false;
+    return *member != *(const std::string*)((const char*)&s_global + offset);
 }
 
 void Config_ResetToGlobal(std::string* member)
 {
-    size_t off;
-    if (!s_layered || !MemberOffset(member, sizeof(std::string), off)) return;
-    *member = *(const std::string*)((const char*)&s_global + off);
+    size_t offset;
+    if (!s_layered || !InsideConfig(member, sizeof(std::string), offset)) return;
+    *member = *(const std::string*)((const char*)&s_global + offset);
     Config_Save();
 }

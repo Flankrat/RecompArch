@@ -1,7 +1,9 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Launcher shown on every start: game data status (install / repair from the disc image,
-// full file check), settings, and Play. Its own small window and D3D11 device; both are
-// gone before the game creates its window.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The launcher: the window that opens on every start, before any game is running. It covers:
+// - for a single game: whether its data is present and undamaged, installing or repairing it from an
+//   image file, a complete hash check, the settings, and the Play button
+// - in the hub build: a library of games, each with its own Properties view
+// - Device: the D3D11 device and the window belong to this file only, and are released before a game's window is created
 #include "achievements_ui.h"
 #include "settings_ui.h"
 #include "app_info.h"
@@ -45,8 +47,8 @@
 
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
-
 #include <atomic>
+#include <cfloat>
 #include <d3d11.h>
 #include <dxgi.h>
 #ifdef _WIN32
@@ -66,69 +68,84 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 
 namespace fs = std::filesystem;
 
-bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const std::string& damage, fs::path& installedTo,
+bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                      bool newInstall, fs::path* needsKey, const fs::path& useImage);
 
 namespace
 {
-// test aid: RECOMP_UI_SHOT_KEYS=<ImGui key names, comma-separated> (e.g. "DownArrow,Space" or
-// "GamepadDpadDown,GamepadFaceDown") presses those keys one after the other before the
-// screenshot (from RECOMP_UI_SHOT_KEYS_DELAY seconds, default 1), to check keyboard and
-// controller navigation; "Click@<x>:<y>" clicks the left mouse button there (window pixels)
-void ShotKeys()
+// Test aid for UI screenshots (only with RECOMP_UI_SHOT): presses the keys listed in
+// RECOMP_UI_SHOT_KEYS, comma-separated, starting RECOMP_UI_SHOT_KEYS_DELAY seconds (default 1)
+// after the first frame. "Click@x:y" is a left click at that spot; anything else is the name
+// ImGui gives a key (ImGui::GetKeyName: "Enter", "GamepadR1", ...). Each is held 50 ms, the
+// next one follows 150 ms after the release. Called once per frame, after the backends'
+// NewFrame.
+void PressShotKeys()
 {
-    static std::vector<ImGuiKey> keys;
-    static std::vector<ImVec2> clicks;   // (by index: keys[i] == ImGuiKey_MouseLeft)
-    static uint64_t start = 0;
-    if (!start)
+    if (!getenv("RECOMP_UI_SHOT")) return;
+    struct Press
     {
+        ImGuiKey key = ImGuiKey_None;
+        bool click = false;
+        float x = 0, y = 0;
+    };
+    static std::vector<Press> presses;
+    static size_t next = 0;
+    static bool held = false;
+    static uint64_t due = 0;
+    static bool parsed = false;
+    if (!parsed)
+    {
+        parsed = true;
         const char* delay = getenv("RECOMP_UI_SHOT_KEYS_DELAY");
-        start = Platform_TickMs() + (delay ? atoi(delay) : 1) * 1000ull;
-        if (const char* list = getenv("RECOMP_UI_SHOT_KEYS"))
+        due = Platform_TickMs() + (uint64_t)((delay ? atof(delay) : 1.0) * 1000);
+        std::string list = getenv("RECOMP_UI_SHOT_KEYS") ? getenv("RECOMP_UI_SHOT_KEYS") : "";
+        for (size_t at = 0; at < list.size();)
         {
-            std::string name;
-            for (const char* c = list;; c++)
+            size_t end = list.find(',', at);
+            if (end == std::string::npos) end = list.size();
+            std::string item = list.substr(at, end - at);
+            at = end + 1;
+            Press p;
+            if (item.rfind("Click@", 0) == 0)
             {
-                if (*c && *c != ',') { name += *c; continue; }
-                if (name.rfind("Click@", 0) == 0)
-                {
-                    float x = 0, y = 0;
-                    sscanf(name.c_str() + 6, "%f:%f", &x, &y);
-                    clicks.resize(keys.size() + 1);
-                    clicks[keys.size()] = ImVec2(x, y);
-                    keys.push_back(ImGuiKey_MouseLeft);
-                }
-                for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; k++)
-                    if (name == ImGui::GetKeyName((ImGuiKey)k)) keys.push_back((ImGuiKey)k);
-                name.clear();
-                if (!*c) break;
+                p.click = true;
+                sscanf(item.c_str() + 6, "%f:%f", &p.x, &p.y);
             }
+            else
+                for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; k++)
+                    if (item == ImGui::GetKeyName((ImGuiKey)k)) p.key = (ImGuiKey)k;
+            if (p.click || p.key != ImGuiKey_None) presses.push_back(p);
+            else LOG_WARN("ui shot: no key is called \"{}\"", item);
         }
     }
+    if (next >= presses.size() || Platform_TickMs() < due) return;
     ImGuiIO& io = ImGui::GetIO();
-    if (keys.empty() || Platform_TickMs() < start) return;
-    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-    // one key every 200 ms, held for 50 ms
-    static size_t next = 0;
-    static bool down = false;
-    static ULONGLONG at = 0;
-    ULONGLONG now = Platform_TickMs();
-    if (next >= keys.size() || now < at) return;
-    if (keys[next] == ImGuiKey_MouseLeft)
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;   // (so gamepad keys drive the navigation)
+    const Press& p = presses[next];
+    if (p.click) io.AddMousePosEvent(p.x, p.y);
+    if (!held)
     {
-        io.AddMousePosEvent(clicks[next].x, clicks[next].y);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, !down);
+        // press it, and let go 50 ms later
+        if (p.click) io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        else io.AddKeyEvent(p.key, true);
+        held = true;
+        due = Platform_TickMs() + 50;
     }
     else
-        io.AddKeyEvent(keys[next], !down);
-    if (down) next++;
-    at = now + (down ? 150 : 50);
-    down = !down;
+    {
+        // let go, and the next one 150 ms later
+        if (p.click) io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        else io.AddKeyEvent(p.key, false);
+        held = false;
+        next++;
+        due = Platform_TickMs() + 150;
+    }
 }
 
-ID3D11Device* s_dev = nullptr;
-ID3D11DeviceContext* s_ctx = nullptr;
-IDXGISwapChain* s_swap = nullptr;
+// the launcher's own Direct3D 11 device, its immediate context and the window's swap chain
+ID3D11Device* s_graphicsDevice = nullptr;
+ID3D11DeviceContext* s_deviceContext = nullptr;
+IDXGISwapChain* s_windowSwapChain = nullptr;
 // Windows: signalled when the swap chain can take another frame (a frame latency waitable swap
 // chain, as Dolphin's D3D11 one): the hub waits on it with a limit before drawing, instead of
 // Present blocking with nobody answering the window (below)
@@ -137,8 +154,8 @@ UINT s_swapFlags = 0;
 // presenting without VSync may tear (DXGI_PRESENT_ALLOW_TEARING): a game drawn in this window
 // with VSync off is shown at once (ui/embed_view.h), as its own swap chain did
 bool s_tearing = false;
-ID3D11RenderTargetView* s_rtv = nullptr;
-bool s_quit = false;
+ID3D11RenderTargetView* s_backBufferRTV = nullptr;   // the back buffer, as a render target
+bool s_quit = false;                       // leave the launcher's loop
 bool s_quitAtStart = false;   // (test aid: RECOMP_UI_UPDATE=install, after the update)
 
 // Waits up to ms for the handle (or just the time, with none), and on Windows also wakes for
@@ -159,17 +176,19 @@ bool UiWait(HANDLE handle, uint32_t ms)
 #endif
 }
 
-void CreateRTV()
+// The render target view of the swap chain's back buffer (again after each resize)
+void MakeTargetView()
 {
-    ID3D11Texture2D* bb = nullptr;
-    s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
-    s_dev->CreateRenderTargetView(bb, nullptr, &s_rtv);
-    bb->Release();
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(s_windowSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return;
+    s_graphicsDevice->CreateRenderTargetView(back, nullptr, &s_backBufferRTV);
+    back->Release();   // (the view holds on to it)
 }
 
+// Everything the launcher shows and remembers between frames
 struct State
 {
-    fs::path gameDir;               // where installs go: gameDir/<game ID>/
+    fs::path gameDir;               // where new installs go
     std::vector<fs::path> installs; // every installed game (Release_FindInstalls)
     std::vector<std::string> installIds;   // their release IDs (Rescan; read once, not every frame)
     std::vector<GameListEntry> list;       // what the hub's game list shows of them (game_list.h)
@@ -178,8 +197,8 @@ struct State
     bool foldersOpen = false;              // the "Game folders" window is to be opened
     bool welcomeOpen = false;              // the hub's first start: the welcome window is to be opened
     bool updateOpen = false;               // the update window is to be opened (Help > Check for updates)
-    bool updateManual = false;
-    std::string updateError;               // RecompArch-Updater couldn't be started             // ... because the player asked (it then also says "up to date")
+    bool updateManual = false;             // ... because the player asked (it then also says "up to date")
+    std::string updateError;               // RecompArch-Updater couldn't be started
     bool propsOpen = false;                // the chosen game's Properties window is open (the hub)
     bool reportsOpen = false;              // the Reports window is open (the hub: Help > Reports)
     // Tools > Build all games (cpu/build_queue.h): the games that need building, found on a
@@ -204,11 +223,11 @@ struct State
     char filter[64] = {};                  // the list's search box
     int showTab = -1;                      // a tab of the chosen game to open next frame (0 Play, 1 Settings, 2 Mods)
     fs::path data;                  // the chosen one (gameDir itself while nothing is installed)
-    DataStatus status = DataStatus::Missing;
-    std::string problem;
-    std::string release;            // "USA (RENE8P)" once installed
-    std::string releaseError;       // this build cannot play the installed release
-    bool promptInstall = false;     // ask for the disc image after the window is shown
+    DataStatus status = DataStatus::Missing;   // what the quick check found there
+    std::string problem;            // what is wrong with it, when something is
+    std::string release;            // the installed release, e.g. "USA (RENE8P)"
+    std::string unplayableReason;       // why that release can't be played (yet), if so
+    bool promptInstall = false;   // true when nothing usable is installed: the disc image picker opens once the window shows
     // a Wii disc that needs the Wii common key, asked for when installing it (DrawWiiKeyPrompt)
     fs::path wiiKeyImage;           // the disc image waiting for the key
     bool wiiKeyNewInstall = false;  // ... and how it was being installed (RunInstall)
@@ -223,10 +242,11 @@ struct State
     std::vector<int> saveMgrCounts;
     std::vector<std::pair<size_t, fs::path>> saveMgrDolphin[2];
     std::string saveMgrResult;
-    std::thread verifyThread;
-    VerifyProgress verify;
-    std::atomic<bool> verifying{ false };
-    std::string verifyResult;
+    // the full file check (StartVerify): its thread, how far it is, whether it runs, what it found
+    std::thread fullCheckThread;
+    VerifyProgress verifyProgress;
+    std::atomic_bool verifying = false;
+    std::string fileCheckOutcome;
     // the check's answer for status/problem, which only the UI thread changes: the thread
     // fills these, then clears verifying; DrawHome takes them over (two threads writing one
     // std::string at once can corrupt the heap)
@@ -261,14 +281,16 @@ struct State
     // when a sent report's "Report sent" leaves the status bar (PollReportSend)
     std::chrono::steady_clock::time_point sentNoticeUntil{};
     std::string sendOutcome;
-    fs::path sentDir;
+    fs::path sentDir;               // the report folder the send thread sends
 };
 
+// Looks at the chosen install again: whether it is there and intact, which release it is and
+// whether this program can play it
 void Check(State& st)
 {
     st.status = Install_QuickCheck(st.data, st.problem);
     st.release.clear();
-    st.releaseError.clear();
+    st.unplayableReason.clear();
     st.canBuild = false;
     st.outdated = false;
     st.moduleDump = false;
@@ -276,7 +298,7 @@ void Check(State& st)
     st.cacheBytes = 0;
     if (st.status == DataStatus::Ok)
     {
-        std::string id = Release_InstalledId(st.data);
+        const std::string id = Release_InstalledId(st.data);
         const GameRelease* r = Release_Find(id);
         if (r) st.release = std::string(r->name) + " (" + id + ")";
         // the hub: the settings tab shows and changes this game's own settings
@@ -286,23 +308,24 @@ void Check(State& st)
             // another core's game: no recompiled code or mods here, Play starts its program
             Game_SetCurrent(r->gameInfo);
             if (!External_ProgramBuilt(*r->gameInfo))
-                st.releaseError = "Its program is not built yet: " + External_ProgramPath(*r->gameInfo).string() + " is missing.";
+                st.unplayableReason = "Its program is not built yet: " + External_ProgramPath(*r->gameInfo).string() + " is missing.";
         }
         else
         {
-            Region_Select(id, st.releaseError);
+            // load its code (why not, into the release error) and point the settings and mods at it
+            Region_Select(id, st.unplayableReason);
             SettingsUI_SetRelease(id, st.data.string());
             // a known release this program can't play yet: building the game's code fixes it
-            st.canBuild = r && !st.releaseError.empty();
+            st.canBuild = r && !st.unplayableReason.empty();
             // it plays, but this program was made from newer scripts, recipes or headers
             // (an experimental game: its recipe was made by an older SDK search, which a build
             // remakes, GameBuild_RecipeOutdated)
-            st.outdated = r && st.releaseError.empty() &&
+            st.outdated = r && st.unplayableReason.empty() &&
                           (GameDll_Outdated(*r->gameInfo) || GameBuild_RecipeOutdated(*r->gameInfo));
             // it played code it loads while running that isn't built in yet: the program kept
             // what a build needs (cpu.cpp SaveModuleDump); building again includes it
             std::error_code ec;
-            st.moduleDump = r && st.releaseError.empty() &&
+            st.moduleDump = r && st.unplayableReason.empty() &&
                             fs::exists(Platform_UserDir() / "module_dump" / id / "pending.txt", ec);
             st.cacheGame = r ? r->gameInfo : nullptr;
             st.cacheBytes = r ? GameBuild_CacheSize(*r->gameInfo) : 0;
@@ -316,7 +339,7 @@ void Check(State& st)
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
             else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
-            else if (!st.releaseError.empty()) { e.status = "Can't play"; e.ready = false; }
+            else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
                      !Game_IsExternal(Release_Find(Release_InstalledId(st.data))->gameInfo))
@@ -330,10 +353,10 @@ void Check(State& st)
                 e.status = own ? "Playable" : e.experimental ? "Experimental" : "Functional";
             }
         }
-    LOG_INFO("launcher: game data {} {}", st.data.string(),
-             st.status == DataStatus::Ok        ? "ok"
-             : st.status == DataStatus::Missing ? "not installed"
-             : st.status == DataStatus::OtherVersion ? "another version: " + st.problem
+    LOG_INFO("launcher: game data at {} is {}", st.data.string(),
+             st.status == DataStatus::Ok             ? std::string("fine")
+             : st.status == DataStatus::Missing      ? std::string("not there (nothing installed)")
+             : st.status == DataStatus::OtherVersion ? "an unsupported version: " + st.problem
                                                      : "damaged: " + st.problem);
 }
 
@@ -370,26 +393,38 @@ void RunInstall(State& st, const std::string& isoPath, bool newInstall, const fs
     Rescan(st);
 }
 
+// Starts the Game menu's "Verify game files": hashes every installed file on a background thread.
+// That thread writes the verify* fields and sets verifying to false as its very last step;
+// the UI thread reads the fields only after it has seen that.
 void StartVerify(State& st)
 {
     if (st.verifying) return;
-    if (st.verifyThread.joinable()) st.verifyThread.join();
-    st.verify.cancel = false;
+    if (st.fullCheckThread.joinable()) st.fullCheckThread.join();   // (the last check's, finished)
+    st.verifyProgress.cancel = false;
+    st.verifyProgress.done = 0;
+    st.verifyProgress.total = 0;
     st.verifying = true;
-    st.verifyResult.clear();
-    st.verifyThread = std::thread([&st] {
+    st.fileCheckOutcome.clear();
+    const fs::path data = st.data;
+    st.fullCheckThread = std::thread([&st, data] {
         std::string problem;
-        DataStatus r = Install_FullCheck(st.data, st.verify, problem);
-        if (st.verify.cancel) st.verifyResult = "Check canceled.";
-        else if (r == DataStatus::Ok) st.verifyResult = "All game files are intact.";
+        DataStatus found = Install_FullCheck(data, st.verifyProgress, problem);
+        // a cancelled check only says so, whatever it found before it stopped: the status, the
+        // problem and verifyApply stay as they were
+        if (st.verifyProgress.cancel)
+            st.fileCheckOutcome = "The check was cancelled.";
+        else if (found == DataStatus::Ok)
+            st.fileCheckOutcome = "Every file is intact.";
         else
         {
-            st.verifyResult = (r == DataStatus::OtherVersion ? "Another version: " : "Damaged: ") + problem;
-            st.verifyStatus = r;
+            st.fileCheckOutcome = found == DataStatus::OtherVersion ? "Different disc revision: " + problem
+                                                                : "Damaged files: " + problem;
+            // the status and problem shown are the UI thread's: it takes these over (DrawHome)
+            st.verifyStatus = found;
             st.verifyProblem = problem;
             st.verifyApply = true;
         }
-        st.verifying = false;   // (after the fields: the UI thread reads them once it sees this)
+        st.verifying = false;
     });
 }
 
@@ -588,7 +623,7 @@ void PollBuild(State& st)
             if (b.ok && fs::equivalent(p, b.installed, ec))
             {
                 st.data = p;   // (the path as the list spells it, so Rescan keeps it)
-                st.verifyResult.clear();
+                st.fileCheckOutcome.clear();
             }
         Rescan(st);
     }
@@ -673,7 +708,7 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
                            "minutes; nothing is downloaded). If anything goes wrong while you play, the crash "
                            "report it makes helps us fix it.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else if (int revision = 0; rel && rel->gameInfo->experimental && LocalGames_VariantBase(*rel->gameInfo, &revision))
     {
@@ -686,7 +721,7 @@ void DrawBuild(State& st)
                            "know about the supported version is used wherever the code is the same (several minutes; "
                            "nothing is downloaded). It may not build or may not run right; if so, the report it makes "
                            "helps us add this version properly.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else if (const TestedGame* tested = rel && rel->gameInfo->experimental ? TestedGames_Find(rel->gameId) : nullptr)
     {
@@ -699,7 +734,7 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
                            "minutes; nothing is downloaded). If anything goes wrong, the crash report it makes "
                            "helps us fix it.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else if (rel && rel->gameInfo->experimental)
     {
@@ -709,14 +744,15 @@ void DrawBuild(State& st)
                            "having checked it (several minutes; nothing is downloaded). It may not build, may not "
                            "start, or may crash or look wrong while playing. If it does, the crash report it makes "
                            "helps us add the game properly.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else
     {
         ImGui::TextColored(amber, "The game's code needs to be built on this PC first.");
-        ImGui::TextWrapped("It is made from your own installed disc, once (a few minutes; again only after "
-                           "an update, or when another version of the game is installed). Nothing is downloaded.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code. "
+                           "This happens once and takes a few minutes, and nothing is downloaded. "
+                           "It is redone only when the program is updated or another game release replaces the installed one.");
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     if (!building)
     {
@@ -759,7 +795,7 @@ void DrawModSetup(State& st)
 {
     if (st.status != DataStatus::Ok) return;
     const ImVec4 green(0.45f, 0.80f, 0.40f, 1), red(0.90f, 0.40f, 0.30f, 1);
-    std::string id = Release_InstalledId(st.data);
+    const std::string id = Release_InstalledId(st.data);
     const GameBuildState& b = st.build;
     bool setting = b.running && b.kind == GameBuildState::Kind::ModSetup;
     for (size_t i = 0; i < kModReleaseCount; i++)
@@ -1187,110 +1223,129 @@ int ReportForPicked(const State& st)
     return -1;
 }
 
-// The reports: in Help > Reports (all) every waiting report, newest first; in a game's details
-// (picked) only the reports about that game
+// The reports panel: in Help > Reports every waiting report (the newest shown), in a game's
+// details only the reports about that game (picked). What a report holds and where it goes are
+// shown before anything is sent, and nothing is sent unless the player presses Send.
 void DrawReports(State& st, bool picked)
 {
-    const ImVec4 amber(0.95f, 0.75f, 0.30f, 1), green(0.45f, 0.80f, 0.40f, 1), red(0.90f, 0.40f, 0.30f, 1);
+    const ImVec4 amber(0.95f, 0.75f, 0.30f, 1), red(0.90f, 0.40f, 0.30f, 1), green(0.45f, 0.80f, 0.40f, 1);
     if (!st.reportsRead)
     {
         st.reports = ReportSend_Pending();
         st.reportsRead = true;
     }
     PollReportSend(st);
-    ImGui::Spacing();
+    // the chosen game, when it is installed and one this program plays itself
+    const GameRelease* rel = st.status == DataStatus::Ok ? Release_Find(Release_InstalledId(st.data)) : nullptr;
+    const bool ownGame = rel && rel->gameInfo && !Game_IsExternal(rel->gameInfo);
+    const int shown = picked ? ReportForPicked(st) : (st.reports.empty() ? -1 : 0);
     ImGui::SeparatorText("Reports");
     ImGui::PushTextWrapPos(0);
-    std::string why;
-    bool canSend = ReportSend_Available(why);
-    int shown = picked ? ReportForPicked(st) : st.reports.empty() ? -1 : 0;
+    std::string whyNot;
+    const bool canSend = ReportSend_Available(whyNot);
     if (shown >= 0)
     {
-        const PendingReport& r = st.reports[shown];
-        const char* what = r.kind == "crash"     ? "The program crashed"
-                           : r.kind == "fatal"   ? "The game stopped with an error"
-                           : r.kind == "hang"    ? "The game stopped responding"
-                           : r.kind == "build"   ? "Building the game's code didn't work"
-                           : r.kind == "version" ? "The details of your version of the game are ready"
-                           : r.kind == "report"  ? "Your report is ready"
-                                                 : "The last session didn't end normally";
-        ImGui::TextColored(amber, "%s%s%s.", what, r.when.empty() ? "" : " on ", r.when.c_str());
-        if (!r.game.empty()) ImGui::TextDisabled("Game: %s", r.game.c_str());
-        if (!r.what.empty() && r.kind != "report") ImGui::TextDisabled("%s", r.what.c_str());
-        ImGui::TextWrapped("Sending this report to the developers helps them %s. Just press Send; it contains:",
-                           r.kind == "version" ? "add your version of the game"
-                           : r.game.find("recipe x") != std::string::npos ? "fix it and add the game properly"
-                                                                          : "fix it");
+        // (a copy: Don't send takes it off the list below)
+        const PendingReport r = st.reports[shown];
+        // 1. what happened, and when
+        const char* headline = r.kind == "crash"     ? "The program crashed"
+                               : r.kind == "fatal"   ? "The game stopped with an error"
+                               : r.kind == "hang"    ? "The game stopped responding"
+                               : r.kind == "build"   ? "Building the game's code failed"
+                               : r.kind == "version" ? "The details of your game version are ready to send"
+                               : r.kind == "report"  ? "Your report about this game is ready to send"
+                                                     : "The last session didn't end normally";
+        ImGui::TextColored(amber, "%s%s", headline, r.when.empty() ? "" : (" on " + r.when).c_str());
+        // 2. which game, and what the report says went wrong
+        if (!r.game.empty()) ImGui::Text("Game: %s", r.game.c_str());
+        if (r.kind != "report" && !r.what.empty()) ImGui::Text("What happened: %s", r.what.c_str());
+        // 3. why it is worth sending, and what goes with it
+        // (an experimental game's report names its recipe: "recipe x")
+        const bool experimental = r.game.find("recipe x") != std::string::npos;
+        const char* purpose = r.kind == "version" ? "Sending it lets the developers add support for your version of the game."
+                              : experimental      ? "Sending it helps the developers fix this and support the game properly."
+                                                  : "Sending it helps the developers fix this.";
+        ImGui::Text("%s It includes:", purpose);
         for (const std::string& f : r.files) ImGui::BulletText("%s", f.c_str());
-        ImGui::TextDisabled("No game data: the game's files themselves are never sent, only facts about them (sizes, "
-                            "checksums, addresses). Paths under your user folder are shown as ~, except in a "
-                            "minidump's list of the program's files. It goes to the project's crash reporting "
-                            "service (Sentry).");
+        // 4. what is (not) in it, and where it goes
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("None of the game's files are sent, only facts about them (sizes, checksums, code addresses). "
+                           "Paths inside your user folder appear as ~, except in the module list of a minidump. The "
+                           "report goes to the project's crash reporting service, Sentry.");
+        ImGui::PopStyleColor();
+        // 5. the player's own words, if any
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24);
         ImGui::InputTextWithHint("##reportnote", "What were you doing? (optional)", st.reportNote, sizeof(st.reportNote));
+        // 6. send it, drop it, or look at it first
         ImGui::BeginDisabled(st.sending || !canSend);
         if (ImGui::Button(st.sending ? "Sending..." : "Send"))
         {
-            st.sending = true;
+            if (st.sendThread.joinable()) st.sendThread.join();
+            st.sentDir = r.dir;
             st.sendResult.clear();
-            fs::path dir = r.dir;
-            std::string note = st.reportNote;
-            st.sentDir = dir;
+            st.sendDone = false;
+            st.sending = true;
+            const fs::path dir = r.dir;
+            const std::string note = st.reportNote;
             st.sendThread = std::thread([&st, dir, note] {
-                std::string result;
-                st.sentOk = ReportSend_Send(dir, note, result);
-                st.sendOutcome = result;
+                std::string outcome;
+                const bool ok = ReportSend_Send(dir, note, outcome);
+                st.sentOk = ok;
+                st.sendOutcome = outcome;
                 st.sendDone = true;
-                st.sending = false;   // (after the fields: DrawReports reads them once it sees this)
+                st.sending = false;   // last: PollReportSend reads the fields above once it sees this
             });
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
+        ImGui::BeginDisabled(st.sending);
         if (ImGui::Button("Don't send"))
         {
             ReportSend_Decline(r.dir);
-            st.reports.erase(st.reports.begin() + shown);
+            std::erase_if(st.reports, [&](const PendingReport& x) { return x.dir == r.dir; });
             st.reportNote[0] = 0;
             st.sendResult.clear();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Open the folder")) Shell_OpenFolder(r.dir);
-        if (!canSend) ImGui::TextColored(red, "It can't be sent from here: %s.", why.c_str());
+        if (!canSend) ImGui::TextColored(red, "Reports can't be sent from here: %s", whyNot.c_str());
         if (!picked && st.reports.size() > 1)
-            ImGui::TextDisabled("(%d more older reports; they are in crash_reports/)", (int)st.reports.size() - 1);
-        // (sent: taken off the list at the top of this function, by its folder)
+            ImGui::TextDisabled("%d older report%s waiting as well (in crash_reports/).", (int)st.reports.size() - 1,
+                                st.reports.size() == 2 ? " is" : "s are");
     }
-    if (!st.sending && !st.sendResult.empty())
-        ImGui::TextColored(st.sendResult.rfind("Sent", 0) == 0 ? green : red, "%s", st.sendResult.c_str());
-    // the game picked: a report about it, with the player's note (an experimental game's
-    // includes its recipe)
-    const GameRelease* rel = st.status == DataStatus::Ok ? Release_Find(Release_InstalledId(st.data)) : nullptr;
-    shown = picked ? ReportForPicked(st) : st.reports.empty() ? -1 : 0;   // (one may have gone)
-    if (rel && !Game_IsExternal(rel->gameInfo) && (shown < 0 || st.reports[shown].kind != "report"))
+    else if (!picked)
+        ImGui::TextDisabled("No reports are waiting to be sent.");
+    // 7. how the last send went (report_send's words)
+    if (!st.sendResult.empty())
+        ImGui::TextColored(st.sendResult.starts_with("Sent") ? green : red, "%s", st.sendResult.c_str());
+    // 8. a report of the chosen game, written now. (Which report is shown is looked up again:
+    // Don't send above may have taken it, or the last one, off the list.)
+    const int still = picked ? ReportForPicked(st) : (st.reports.empty() ? -1 : 0);
+    if (ownGame && (still < 0 || st.reports[still].kind != "report"))
     {
-        ImGui::BeginDisabled(st.sending || BuildingShown(st));
+        ImGui::BeginDisabled(st.sending || Building(st));
         if (ImGui::Button("Report a problem with this game..."))
         {
             fs::path dir = ReportSend_MakeGameReport(*rel, st.data.string());
-            if (!dir.empty())
+            if (dir.empty())
+                st.sendResult = "The report couldn't be written.";
+            else
             {
                 st.reports.insert(st.reports.begin(), ReportSend_Read(dir));
                 st.sendResult.clear();
             }
-            else st.sendResult = "The report couldn't be written.";
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::TextDisabled(rel->gameInfo->experimental ? "(it isn't supported yet: this tells us how it went)"
-                                                        : "(shows what it contains before anything is sent)");
+        ImGui::TextDisabled(rel->gameInfo->experimental ? "(tells the developers how this experimental game went for you)"
+                                                        : "(you see everything it holds before anything is sent)");
     }
-    // credit for the service the reports go to: Sentry sponsors the project (CREDITS.md),
-    // and asked for a link in the program. Opens their site in the browser.
-    ImGui::Spacing();
-    ImGui::TextDisabled("Crash reports powered by");
+    // 9. who carries the reports
+    ImGui::TextDisabled("Crash reporting by Sentry");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Sentry")) Shell_OpenUrl("https://sentry.io");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("sentry.io, who sponsor RecompArch's crash reporting");
+    if (ImGui::SmallButton("sentry.io")) Shell_OpenUrl("https://sentry.io");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sentry sponsors this project's crash reporting.");
     ImGui::PopTextWrapPos();
 }
 
@@ -1329,138 +1384,138 @@ void DrawGameFacts(State& st)
     ImGui::Spacing();
 }
 
+// The chosen game's first tab (Play in a one-game program, Info in the hub): its state, what
+// can be done about it, the game data tools and its reports
 void DrawHome(State& st, bool& play, const std::string& isoPath)
 {
-    // a finished file check's answer (StartVerify's thread left it for this thread)
-    if (!st.verifying && st.verifyApply)
+    const ImVec4 green(0.45f, 0.80f, 0.40f, 1), amber(0.95f, 0.75f, 0.30f, 1), red(0.90f, 0.40f, 0.30f, 1);
+    const float em = ImGui::GetFontSize();
+    // 1. a full check that has finished: its findings become the status shown
+    if (st.verifyApply && !st.verifying)
     {
         st.verifyApply = false;
         st.status = st.verifyStatus;
         st.problem = st.verifyProblem;
     }
-    ImGui::Spacing();
-    if (kGameCount > 1) DrawGameFacts(st);
-    // a crash report waiting for the player's answer (DrawReports, further down)
-    if (int r = st.reportsRead ? ReportForPicked(st) : -1; r >= 0 && st.reports[r].kind != "report")
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.30f, 1), "This game had a problem: see Reports below.");
-    const ImVec4 green(0.45f, 0.80f, 0.40f, 1), red(0.90f, 0.40f, 0.30f, 1);
+    const bool hub = kGameCount > 1;
+    const bool external = UiExternal();
+    const bool missing = st.status == DataStatus::Missing;
+    const bool busy = st.verifying || Building(st);
+    const GameRelease* rel = missing ? nullptr : Release_Find(Release_InstalledId(st.data));
+    // 2. the hub: the game's facts first, and a pointer to a waiting report about it
+    if (hub)
+    {
+        DrawGameFacts(st);
+        if (int r = st.reportsRead ? ReportForPicked(st) : -1; r >= 0 && st.reports[r].kind != "report")
+            ImGui::TextColored(amber, "Something went wrong with this game last time: see Reports below.");
+    }
+    ImGui::PushTextWrapPos(0);
+    // 3. what state the game data is in
     switch (st.status)
     {
-    case DataStatus::Ok: ImGui::TextColored(green, "Game data installed: %s", st.release.c_str()); break;
-    case DataStatus::Missing: ImGui::TextColored(red, "Game data not installed"); break;
-    case DataStatus::Corrupt: ImGui::TextColored(red, "Game data damaged: %s", st.problem.c_str()); break;
+    case DataStatus::Ok: ImGui::TextColored(green, "Installed: %s", st.release.c_str()); break;
+    case DataStatus::Missing: ImGui::TextColored(red, "Not installed yet."); break;
+    case DataStatus::Corrupt: ImGui::TextColored(red, "The installed data is damaged: %s", st.problem.c_str()); break;
     case DataStatus::OtherVersion:
-        // (a different revision of a supported disc: its code isn't the recipe's; reinstalling won't help)
-        ImGui::TextColored(red, "Unsupported version: %s.", st.problem.c_str());
-        ImGui::TextWrapped("Its code differs from the version RecompArch was made for, so it can't be built yet. "
-                           "Sending us its details helps add it: where this version keeps its code, worked out "
-                           "on this PC (addresses and checksums; the game's files themselves are never sent).");
+    {
+        ImGui::TextColored(red, "Unrecognised game copy: %s", st.problem.c_str());
+        ImGui::TextWrapped("Its code isn't the same as the supported version's, so it can't be built yet. Sending its "
+                           "details helps get it added: they are worked out here on your PC and hold only code "
+                           "addresses and checksums.");
         if (st.build.running && st.build.kind == GameBuildState::Kind::Layout)
         {
-            ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), ImVec2(ImGui::GetFontSize() * 24, 0), "");
-            ImGui::TextDisabled("%s (about a minute)...", st.build.text.c_str());
+            // no count while it works: a moving bar
+            ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), ImVec2(em * 24, 0), "");
+            ImGui::TextDisabled("Working out the details (about a minute)...");
         }
-        else if (const GameRelease* vr = Release_Find(Release_InstalledId(st.data)); vr && vr->gameInfo)
+        else
         {
             std::string why;
-            ImGui::BeginDisabled(st.build.running || st.sending || !GameBuild_Available(why));
+            const bool can = GameBuild_Available(why);
+            ImGui::BeginDisabled(!rel || !rel->gameInfo || Building(st) || st.sending || !can);
             if (ImGui::Button("Send the details of my version..."))
             {
                 std::string error;
-                if (!GameBuild_StartLayout(*vr->gameInfo, error))
-                    OfferReport(st, ReportSend_MakeVersionReport(*vr, st.data.string(), st.problem));   // (without the layout)
+                if (!GameBuild_StartLayout(*rel->gameInfo, error))
+                {
+                    // the layout couldn't be worked out: a report without it
+                    LOG_WARN("launcher: version details not worked out ({}); offering the report without them", error);
+                    OfferReport(st, ReportSend_MakeVersionReport(*rel, st.data.string(), st.problem));
+                }
             }
             ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::TextDisabled("(shows what it contains before anything is sent)");
+            ImGui::TextDisabled("You see what the report holds before it is sent.");
         }
         break;
     }
-    // (and while a build started from "Build its code again" below runs: its progress)
-    // (a build of this game in progress; Build all's builds show in its own window)
-    if (st.canBuild || st.outdated || st.moduleDump || (BuildingShown(st) && st.build.kind == GameBuildState::Kind::Code))
-        DrawBuild(st);
-    else if (!st.releaseError.empty()) ImGui::TextColored(red, "%s", st.releaseError.c_str());
-    // the files the last build kept (about 1 GB for Brawl): a rebuild (code mods, an update)
-    // takes seconds with them, a few minutes without; the player may want the space back
-    if (st.cacheGame && st.cacheBytes >= (256ull << 20) && !Building(st))
+    }
+    // 4. building the game's code, when it can or has to be done; else why it can't play
+    const bool codeBuildShown = BuildingShown(st) && st.build.kind == GameBuildState::Kind::Code;
+    const bool buildPrompt = st.canBuild || st.outdated || st.moduleDump || codeBuildShown;
+    if (buildPrompt) DrawBuild(st);
+    else if (!st.unplayableReason.empty()) ImGui::TextColored(red, "%s", st.unplayableReason.c_str());
+    // 5. files a build kept for quicker rebuilds, when they take a lot of room
+    static std::string cacheError;
+    if (st.cacheGame && st.cacheBytes >= (256ull << 20) && !st.build.running)
     {
-        ImGui::TextDisabled("%.1f GB of build files kept so rebuilding the game's code is quick.",
-                            st.cacheBytes / 1073741824.0);
+        ImGui::TextDisabled("Kept for quicker rebuilds: %.1f GB of build files.", st.cacheBytes / (1024.0 * 1024.0 * 1024.0));
         ImGui::SameLine();
-        static std::string clearError;
         if (ImGui::SmallButton("Remove them"))
         {
-            clearError.clear();
-            if (GameBuild_ClearCache(*st.cacheGame, clearError)) st.cacheBytes = 0;
+            if (GameBuild_ClearCache(*st.cacheGame, cacheError))
+            {
+                st.cacheBytes = 0;
+                cacheError.clear();
+            }
         }
-        if (!clearError.empty()) ImGui::TextColored(red, "They couldn't all be removed: %s", clearError.c_str());
     }
-    if (kGameCount <= 1) ImGui::TextDisabled("%s", st.data.string().c_str());   // (the hub: in the facts above)
-    const GameInfo* cur = Game_Current();
-    bool external = st.status == DataStatus::Ok && UiExternal();
-    if (external)
-    {
-        ImGui::TextDisabled(UiXbox360() ? "Runs in its own program (%s), started with the settings from here."
-                                        : "Runs in its own program (%s).",
-                            cur->program);
-    }
+    if (!cacheError.empty()) ImGui::TextColored(red, "The build files couldn't be removed: %s", cacheError.c_str());
+    // 6. where the data is (the hub shows it in the facts)
+    if (!hub) ImGui::TextDisabled("Game data: %s", PathUtf8(st.data).c_str());
+    // 7. what it plays with
+    if (st.status == DataStatus::Ok && external)
+        ImGui::TextWrapped(UiXbox360() ? "This game runs in a program of its own, which is started with these settings."
+                                       : "This game runs in a program of its own.");
     else if (st.status == DataStatus::Ok)
     {
-        // mods load on top of the installed files; the file checks only look at the latter
         std::vector<std::string> mods = SettingsUI_ActiveMods();
-        std::string list;
-        for (auto& m : mods) list += (list.empty() ? "" : ", ") + m;
-        if (mods.empty()) ImGui::TextDisabled("Mods: none (see the Mods tab)");
-        else ImGui::TextWrapped("Mods active (%d): %s", (int)mods.size(), list.c_str());
-        // a game with versions (presets: Melee's Original or Slippi): which one Play starts
-        if (st.releaseError.empty() && GameOptions_PresetCount())
+        if (mods.empty())
+            ImGui::TextDisabled("Mods: none (the Mods tab adds them)");
+        else
         {
-            ImGui::Spacing();
-            SettingsUI_DrawVersionPicker();
+            ImGui::Text("Mods switched on: %d", (int)mods.size());
+            for (const std::string& m : mods) ImGui::BulletText("%s", m.c_str());
         }
-        // (code it loads while running that isn't built yet: DrawBuild offers to build again,
-        // Check's moduleDump)
+        if (st.unplayableReason.empty() && GameOptions_PresetCount()) SettingsUI_DrawVersionPicker();
     }
-    ImGui::Spacing();
-
-    // (not while building or setting up: closing the launcher for the game would stop it)
-    bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying && !Building(st);
-    // (the hub plays from its list and toolbar; this is its Properties window, as in Dolphin)
-    if (kGameCount <= 1)
+    // 8. a one-game program's Play button (it has the keyboard when the window opens)
+    if (!hub)
     {
+        const bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
+        ImGui::Spacing();
         ImGui::BeginDisabled(!ready);
-        if (ImGui::Button("  Play  ", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFontSize() * 2.4f))) play = true;
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button("Play", ImVec2(em * 10, em * 2.4f))) play = true;
         ImGui::EndDisabled();
     }
-    // (a one-game program: Play has the keyboard/controller cursor; the hub's starts in the list)
-    if (kGameCount <= 1 && ready && !ImGui::IsAnyItemActive() && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(-1);
-
-    // mods that are a release of their own (Project+): set up from the player's download
+    // 9. mod releases made from this disc
     if (!external) DrawModSetup(st);
-
-    ImGui::Spacing();
+    // 10. installing, checking and rebuilding
     ImGui::SeparatorText("Game data");
-    ImGui::BeginDisabled(st.verifying || Building(st));
-    if (ImGui::Button(st.status == DataStatus::Missing ? "Install from disc image..." : "Reinstall from disc image..."))
-        RunInstall(st, isoPath, st.status == DataStatus::Missing);
-    // (another game: the hub's toolbar and File menu, "Install a game...")
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button(missing ? "Install from a disc image..." : "Reinstall from a disc image...")) RunInstall(st, isoPath, missing);
     ImGui::SameLine();
-    ImGui::BeginDisabled(st.status == DataStatus::Missing);
-    if (ImGui::Button("Check all game files")) StartVerify(st);
+    ImGui::BeginDisabled(missing);
+    if (ImGui::Button("Verify game files")) StartVerify(st);
     ImGui::EndDisabled();
-    // building the game's code again whenever it is installed, not only when the program
-    // says the build is outdated: the "Build it again" button above shows only then, so a
-    // game whose build the program took for up to date (an experimental one, whose stamp it
-    // couldn't check before) had no way to be built again here (the user)
-    if (const GameRelease* rel = st.status == DataStatus::Ok ? Release_Find(Release_InstalledId(st.data)) : nullptr;
-        rel && rel->gameInfo && !Game_IsExternal(rel->gameInfo) && !(st.canBuild || st.outdated || st.moduleDump))
+    if (st.status == DataStatus::Ok && !external && rel && rel->gameInfo && !buildPrompt)
     {
-        ImGui::SameLine();
         std::string why;
-        bool can = GameBuild_Available(why) && !BuildQueue_Active();
+        const bool available = GameBuild_Available(why);
+        const bool can = available && !BuildQueue_Active();
+        ImGui::SameLine();
         ImGui::BeginDisabled(!can);
-        if (ImGui::Button("Build its code again"))
+        if (ImGui::Button("Build the code again"))
         {
             std::string error;
             if (GameBuild_Start(*rel->gameInfo, error, ModsUI_CodeMods())) st.buildResult.clear();
@@ -1468,47 +1523,55 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip(can ? "Builds the game's code from your installed disc again (a few minutes; nothing is downloaded)."
-                                  : BuildQueue_Active() ? "Build all games is running." : why.c_str());
+        {
+            if (can) ImGui::SetTooltip("Builds the game's code again from the installed disc. Takes a few minutes; nothing is downloaded.");
+            else if (!available) ImGui::SetTooltip("It can't be built here: %s", why.c_str());
+            else ImGui::SetTooltip("Build all games is running.");
+        }
     }
     ImGui::EndDisabled();
-    if (!st.buildResult.empty() && !(st.canBuild || st.outdated || st.moduleDump))
-        ImGui::TextColored(ImVec4(0.90f, 0.40f, 0.30f, 1), "The build didn't work: %s", st.buildResult.c_str());
+    if (!buildPrompt && !st.buildResult.empty()) ImGui::TextColored(red, "The build failed: %s", st.buildResult.c_str());
     if (st.verifying)
     {
-        uint64_t total = st.verify.total ? st.verify.total.load() : 1;
-        ImGui::ProgressBar((float)((double)st.verify.done / total), ImVec2(ImGui::GetFontSize() * 20, 0), "Checking...");
+        // how far the check is, in MB, and a way to stop it
+        const uint64_t done = st.verifyProgress.done, total = st.verifyProgress.total;
+        std::string label = std::format("{} / {} MB", done >> 20, total >> 20);
+        ImGui::ProgressBar(total ? (float)done / (float)total : 0.0f, ImVec2(em * 24, 0), label.c_str());
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) st.verify.cancel = true;
+        if (ImGui::Button("Cancel##check")) st.verifyProgress.cancel = true;
     }
-    else if (!st.verifyResult.empty())
-        ImGui::TextWrapped("%s", st.verifyResult.c_str());
-    // the disc image formats of the consoles this build has games for (WBFS is Wii only)
-    std::string formats = AppInfo::kHasWii ? "ISO, RVZ, WIA, WBFS" : AppInfo::kHasGameCube ? "ISO, RVZ, WIA" : "ISO";
-    if constexpr (AppInfo::kHasXbox360 || AppInfo::kHasXbox)
-        ImGui::TextDisabled("Install reads your own disc image (%s; Xbox games: ISO or the game folder's default.%s); "
-                            "it is not needed afterwards.",
-                            formats.c_str(), AppInfo::kHasXbox360 && AppInfo::kHasXbox ? "xex / default.xbe"
-                                             : AppInfo::kHasXbox360               ? "xex"
-                                                                                  : "xbe");
-    else
-        ImGui::TextDisabled("Install reads your own disc image (%s); it is not needed afterwards.", formats.c_str());
-    if (!external) ImGui::TextDisabled("The checks look at the installed files only; mods are loaded on top of them.");
+    else if (!st.fileCheckOutcome.empty())
+        ImGui::Text("%s", st.fileCheckOutcome.c_str());
+    // 11. what it installs from, and what the checks cover
+    {
+        std::string formats = AppInfo::kHasWii ? "ISO, WBFS, RVZ, WIA" : AppInfo::kHasGameCube ? "ISO, RVZ, WIA" : "ISO";
+        if (AppInfo::kHasXbox360 || AppInfo::kHasXbox)
+            formats += std::string(", or the folder of an extracted Xbox disc (its ") +
+                       (AppInfo::kHasXbox360 && AppInfo::kHasXbox ? "default.xex or default.xbe"
+                        : AppInfo::kHasXbox360                    ? "default.xex"
+                                                                  : "default.xbe") +
+                       ")";
+        std::string text = "Disc images it installs from: " + formats + ". The image isn't needed once the game is installed.";
+        if (!external) text += " The file checks cover only the installed game files; mods are layered over them while the game runs, so they are not checked.";
+        ImGui::TextDisabled("%s", text.c_str());
+    }
+    // 12. the Wii common key, asked for when a Wii disc needs it (the hub asks from its own window)
     if constexpr (AppInfo::kHasWii)
-        if (kGameCount <= 1) DrawWiiKeyPrompt(st, isoPath);   // (the hub draws it in its main window)
-
+        if (!hub) DrawWiiKeyPrompt(st, isoPath);
+    // 13. reports about this game
     DrawReports(st, true);
-
-    ImGui::Spacing();
+    // 14. how it is played
     ImGui::SeparatorText("Controls");
-    if (external && UiXbox360())
-        ImGui::TextDisabled("In game: F4 opens the game's own settings (controls, more graphics options).");
+    if (UiXbox360())
+        ImGui::TextDisabled("In the game, F4 opens the game's own settings.");
     else if (external)
-        ImGui::TextDisabled("Controllers work like an Xbox controller.");
+        ImGui::TextDisabled("Your controllers work as Xbox controllers in this game.");
     else if (UiWii())
-        ImGui::TextDisabled("The game plays in its own window; this one stays open for its settings. View + Start is the Wii HOME button.");
+        ImGui::TextDisabled("The game plays in a window of its own; this one stays open for its settings. "
+                            "On an Xbox-style controller, holding View and Start together gives the Wii Remote's HOME button.");
     else
-        ImGui::TextDisabled("The game plays in its own window; this one stays open for its settings.");
+        ImGui::TextDisabled("The game plays in a window of its own; this one stays open for its settings.");
+    ImGui::PopTextWrapPos();
 }
 void OpenConfiguration(State& st);   // (Options > Configuration, further down)
 
@@ -1526,10 +1589,12 @@ void ToggleGameFullscreen()
         HubGame_Send("fullscreen");
 }
 
-// A game drawn in this window through shared textures (ui/embed_view.h): whether it has the
-// keyboard (a click on its picture gives it, a click anywhere else in the hub takes it; it has
-// it when it starts), and whether it had it last frame (the hub's keyboard navigation is off
-// then: this window has the keyboard focus, and Space or Enter would press its buttons)
+// For a game shown inside the hub's window through shared textures (ui/embed_view.h).
+// s_gameKeys: whether that game gets the keyboard. Clicking the game's picture hands it over, clicking
+// elsewhere in the hub takes it back; it starts out true when the game starts.
+// s_gameHadKeys: the value of the previous frame. While the game holds the keyboard, ImGui's keyboard
+// navigation in the hub is switched off: this window has the OS keyboard focus, so Space or Enter
+// would otherwise press hub buttons.
 bool s_gameKeys = true;
 bool s_gameHadKeys = false;
 ImVec2 s_gameAt, s_gameSize;   // where the game's picture is (screen pixels; the hub test's "cursor:" step)
@@ -1622,7 +1687,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
     bool busy = st.verifying || Building(st);
     if (Menu("File"))
     {
-        if (ImGui::MenuItem(hub ? "Install a game..." : "Install from disc image...", nullptr, false, !busy))
+        if (ImGui::MenuItem(hub ? "Install a game..." : st.status == DataStatus::Missing ? "Install from a disc image..." : "Reinstall from a disc image...", nullptr, false, !busy))
             RunInstall(st, isoPath, hub || st.status == DataStatus::Missing);
         if (hub && ImGui::MenuItem("Game folders...")) st.foldersOpen = true;
         if (hub && ImGui::MenuItem("Refresh game list", "F5", false, !busy))
@@ -1652,9 +1717,9 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             st.propsOpen = hub;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Reinstall from disc image...", nullptr, false, !busy && st.status != DataStatus::Missing))
+        if (ImGui::MenuItem("Reinstall from a disc image...", nullptr, false, !busy && st.status != DataStatus::Missing))
             RunInstall(st, isoPath, false);
-        if (ImGui::MenuItem("Check all game files", nullptr, false, !busy && st.status != DataStatus::Missing)) StartVerify(st);
+        if (ImGui::MenuItem("Verify game files", nullptr, false, !busy && st.status != DataStatus::Missing)) StartVerify(st);
         if (ImGui::MenuItem("Open game folder", nullptr, false, st.status != DataStatus::Missing)) Shell_OpenFolder(st.data);
         // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; every
         // game's saves and importing are in Tools > Save Manager)
@@ -1674,7 +1739,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
         }
         // (not in Dolphin; Steam ROM Manager and the Heroic and Lutris launchers do the same)
-        if (hub && ImGui::MenuItem("Add to Steam", nullptr, false, st.status == DataStatus::Ok && st.releaseError.empty()))
+        if (hub && ImGui::MenuItem("Add to Steam", nullptr, false, st.status == DataStatus::Ok && st.unplayableReason.empty()))
             AddToSteam(st);
         ImGui::EndMenu();
     }
@@ -1756,7 +1821,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 void DrawToolbar(State& st, bool& play, const std::string& isoPath)
 {
     bool busy = st.verifying || Building(st);
-    bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !busy;
+    bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
     if (!st.chosenImage.empty())
     {
         // a game folder's game that isn't installed yet: the first button installs it (not an
@@ -1843,7 +1908,7 @@ void DrawLibrary(State& st, bool& play)
             if (e.data != st.data)
             {
                 st.data = e.data;
-                st.verifyResult.clear();
+                st.fileCheckOutcome.clear();
                 Check(st);
             }
         }
@@ -1870,7 +1935,7 @@ void DrawLibrary(State& st, bool& play)
     if (act.activated >= 0 && st.list[act.activated].data == st.data)
     {
         // plays if it can; otherwise its Properties say why (and offer the build)
-        if (st.status == DataStatus::Ok && st.releaseError.empty() && !building) play = true;
+        if (st.status == DataStatus::Ok && st.unplayableReason.empty() && !building) play = true;
         else
         {
             st.propsOpen = true;
@@ -1896,8 +1961,8 @@ void DrawWelcome(State& st, const std::string& isoPath)
                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35);
-    ImGui::TextWrapped("RecompArch plays your own GameCube and Wii games. It needs your disc images "
-                       "(ISO, RVZ, WIA, WBFS, CISO or GCZ) and doesn't come with any games.");
+    ImGui::TextWrapped("RecompArch runs the GameCube and Wii games you own. You provide the disc images "
+                       "(GCZ, CISO, WBFS, WIA, RVZ or ISO); no games are included.");
     ImGui::Spacing();
     ImGui::TextWrapped("Choose the folder your disc images are in: every game in it (and in its subfolders) "
                        "shows up in the list, and you install one by picking it there. Your images are only "
@@ -1993,6 +2058,7 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     for (const GameListEntry& x : st.list)
         if (x.data.empty() && x.image == st.chosenImage) e = &x;
     if (!e) { st.chosenImage.clear(); return; }
+    // the title, larger and in the accent colour
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
     ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", e->title.c_str());
     ImGui::PopFont();
@@ -2002,8 +2068,9 @@ void DrawNotInstalled(State& st, const std::string& isoPath)
     ImGui::TextWrapped("Not installed. Found in your game folders: %s", e->image.string().c_str());
     if (e->unplayable)
     {
-        // an Xbox disc without a recipe: no program plays it, so there is nothing to install
-        // (Install used to fail with "not one of the supported games" and the whole list)
+        // An Xbox disc with no recipe: no program variant can run it, so installing would be pointless.
+        // A notice listing the supported Xbox games (Game_XboxList()) is shown instead. Before, the Install
+        // button failed on such a disc with an error that listed all supported games.
         std::string xbox = Game_XboxList();
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.75f, 0.30f, 1));
         ImGui::TextWrapped("RecompArch can't play this Xbox game: unlike GameCube and Wii games, an Xbox game can't be "
@@ -2116,7 +2183,7 @@ void DrawGraphicsMods(State& st)
 }
 
 // The chosen game: its title, then the Play / Settings / Mods tabs
-void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* shotTab, int frames)
+void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* screenshotTabName, int frames)
 {
     if (!st.chosenImage.empty())
     {
@@ -2127,6 +2194,8 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
     const GameListEntry* entry = nullptr;
     for (const GameListEntry& e : st.list)
         if (e.data == st.data) entry = &e;
+    // the title, larger and in the accent colour: the list's name for it, else the game's own,
+    // else the program's
     const char* title = entry ? entry->title.c_str() : Game_Current() ? Game_Current()->title : AppInfo::kTitle;
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
     ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_CheckMark), "%s", title);
@@ -2134,10 +2203,10 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
     if (entry && kGameCount > 1)
         ImGui::TextDisabled("%s  |  %s  |  %s", entry->console.c_str(), entry->region.c_str(), entry->id.c_str());
     else
-        ImGui::TextDisabled("Recompiled for PC");
-    if (ImGui::BeginTabBar("launcherTabs"))
+        ImGui::TextDisabled("Recompiled to run natively on PC");
+    static int selected = 0;   // the tab open last frame (for the controller's L1 / R1)
+    if (ImGui::BeginTabBar("details"))
     {
-        static int selected = 0;
         // mods: GameCube and Wii games only (another core's program has no mods yet)
         bool mods = UiGcWii() && !UiExternal();
         if (!mods && selected >= 2) selected = 0;
@@ -2152,7 +2221,8 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
             DrawHome(st, play, isoPath);
             ImGui::EndTabItem();
         }
-        if (SettingsUI_TabItem("Settings", 1, pick, frames < 2 && shotTab && !strcmp(shotTab, "settings")))
+        // (test aid: RECOMP_UI_SHOT_TAB=settings opens this one in the first frames)
+        if (SettingsUI_TabItem("Settings", 1, pick, frames < 2 && screenshotTabName && !strcmp(screenshotTabName, "settings")))
         {
             selected = 1;
             if (kGameCount > 1)
@@ -2165,14 +2235,15 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
             SettingsUI_Draw(HostFor(st, false));
             ImGui::EndTabItem();
         }
-        if (mods && SettingsUI_TabItem("Mods", 2, pick, frames < 2 && shotTab && !strcmp(shotTab, "mods")))
+        // (test aid: RECOMP_UI_SHOT_TAB=mods)
+        if (mods && SettingsUI_TabItem("Mods", 2, pick, frames < 2 && screenshotTabName && !strcmp(screenshotTabName, "mods")))
         {
             selected = 2;
             SettingsUI_DrawMods(HostFor(st, false));
             ImGui::EndTabItem();
         }
         // (Dolphin's game Properties > Graphics Mods)
-        if (mods && SettingsUI_TabItem("Graphics Mods", 3, pick, frames < 2 && shotTab && !strcmp(shotTab, "graphicsmods")))
+        if (mods && SettingsUI_TabItem("Graphics Mods", 3, pick, frames < 2 && screenshotTabName && !strcmp(screenshotTabName, "graphicsmods")))
         {
             selected = 3;
             DrawGraphicsMods(st);
@@ -2195,6 +2266,7 @@ void OpenConfiguration(State& st)
 void DrawConfiguration(State& st)
 {
     if (!st.configOpen) return;
+    // (sized from the main viewport the first time it opens)
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowSize(ImVec2(vp->Size.x * 0.72f, vp->Size.y * 0.85f), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
@@ -2227,7 +2299,7 @@ void DrawConfiguration(State& st)
 
 // The chosen game's Properties window (the hub), like Dolphin's: everything about it that the
 // list's status line doesn't show (build, mods, its settings, file checks, reports)
-void DrawProperties(State& st, bool& play, const std::string& isoPath, const char* shotTab, int frames)
+void DrawProperties(State& st, bool& play, const std::string& isoPath, const char* screenshotTabName, int frames)
 {
     if (!st.propsOpen) return;
     if (st.configOpen)
@@ -2252,93 +2324,92 @@ void DrawProperties(State& st, bool& play, const std::string& isoPath, const cha
             title = e.title + " - Properties###props";
     ImGui::SetNextWindowBgAlpha(1.0f);   // (opaque: the list behind it doesn't show through)
     if (ImGui::Begin(title.c_str(), &st.propsOpen, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
-        DrawDetails(st, play, isoPath, shotTab, frames);
+        DrawDetails(st, play, isoPath, screenshotTabName, frames);
     ImGui::End();
 }
 
-// The update window: what the newer release is, its notes, and installing it (updater.h)
+// The update window (Help > Check for updates, or the status bar's Update... button): what the
+// updater found, and installing it
 void DrawUpdate(State& st)
 {
-    UpdateState us = Updater_State();
+    const ImVec4 green(0.45f, 0.80f, 0.40f, 1), amber(0.95f, 0.75f, 0.30f, 1), red(0.90f, 0.40f, 0.30f, 1);
+    const char* kId = "Update###update";
     if (st.updateOpen)
     {
-        ImGui::OpenPopup("Update");
+        ImGui::OpenPopup(kId);
         st.updateOpen = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(620, 0), ImGuiCond_Always);   // (height: fits what it says now)
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));   // (centred as it grows)
-    if (!ImGui::BeginPopupModal("Update", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
-    UpdateInfo u = Updater_Info();
+    // 620 pixels wide, as tall as what it shows, in the middle of the window
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSizeConstraints(ImVec2(620, 0), ImVec2(620, FLT_MAX));
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f), ImGuiCond_Appearing,
+                            ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(kId, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) return;
+    const UpdateState us = Updater_State();
+    const UpdateInfo u = Updater_Info();
+    ImGui::PushTextWrapPos(0);
     switch (us)
     {
-        case UpdateState::Idle:
-        case UpdateState::Checking:
-            ImGui::Text("Looking for a newer release on GitHub...");
-            break;
-        case UpdateState::UpToDate:
-            ImGui::Text("You have the newest release (%s).", g_version);
-            break;
-        case UpdateState::Failed:
-            ImGui::TextWrapped("%s", u.version.empty() ? "Couldn't check for updates:" : "The update didn't work:");
-            ImGui::TextColored(ImVec4(1, 0.55f, 0.45f, 1), "%s", Updater_Error().c_str());
-            break;
-        default:
+    case UpdateState::Idle:
+    case UpdateState::Checking: ImGui::TextUnformatted("Looking for a newer release on GitHub..."); break;
+    case UpdateState::UpToDate: ImGui::TextColored(green, "You have the newest version (%s).", g_version); break;
+    case UpdateState::Failed:
+        ImGui::TextUnformatted(u.version.empty() ? "Couldn't find out whether there is a newer version." : "The update didn't work.");
+        ImGui::TextColored(red, "%s", Updater_Error().c_str());
+        break;
+    default:
+    {
+        // what the release is
+        if (u.sameVersion) ImGui::Text("Your version (%s) was built again with fixes.", g_version);
+        else ImGui::Text("%s is out; you have %s.", u.version.c_str(), g_version);
+        if (!u.title.empty() || !u.published.empty())
+            ImGui::TextDisabled("%s%s%s", u.title.c_str(), u.published.empty() ? "" : ", released ", u.published.c_str());
+        // its notes (Markdown, shown as it is written)
+        if (ImGui::BeginChild("notes", ImVec2(0, 220), ImGuiChildFlags_Borders))
+            ImGui::TextWrapped("%s", u.notes.empty() ? "(no notes)" : u.notes.c_str());
+        ImGui::EndChild();
+        // how it would be installed, and how far that is
+        if (u.filesUrl.empty())
+            ImGui::TextColored(amber, "This release can only be downloaded from its page.");
+        else if (us == UpdateState::Available)
+            ImGui::TextDisabled("Only the files that changed are downloaded: %.1f MB at most.", u.zipSize / (1024.0 * 1024.0));
+        else if (us == UpdateState::Downloading)
         {
-            if (u.sameVersion)
-                ImGui::TextWrapped("An updated build of %s is out (the release was rebuilt with fixes).", u.version.c_str());
-            else
-                ImGui::Text("%s is out. You have %s.", u.version.c_str(), g_version);
-            ImGui::TextDisabled("%s  |  published %s", u.title.c_str(), u.published.c_str());
-            ImGui::Spacing();
-            // the release's notes as text (Markdown left as it is)
-            std::string notes = u.notes.empty() ? "(no notes)" : u.notes;
-            ImGui::BeginChild("notes", ImVec2(0, 220), ImGuiChildFlags_Borders);
-            ImGui::TextWrapped("%s", notes.c_str());
-            ImGui::EndChild();
-            if (u.filesUrl.empty())
-                ImGui::TextWrapped("This release can't be installed from here: download it from its page.");
-            else if (us == UpdateState::Available)
-                ImGui::TextDisabled("Only the files that changed are downloaded (at most %.1f MB).", u.zipSize / 1048576.0);
-            if (us == UpdateState::Downloading)
-            {
-                ImGui::Text("Downloading %d changed file%s (%.1f MB)...", u.changedFiles, u.changedFiles == 1 ? "" : "s",
-                            u.downloadBytes / 1048576.0);
-                float p = Updater_Progress();
-                ImGui::ProgressBar(p < 0 ? -1.0f * (float)ImGui::GetTime() : p, ImVec2(-1, 0), p < 0 ? "Downloading..." : nullptr);
-            }
-            else if (us == UpdateState::Preparing)
-                ImGui::Text("Comparing your files with the release's...");
-            else if (us == UpdateState::Ready)
-                ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "Downloaded. Restart to finish installing it (a few seconds).");
-            break;
+            ImGui::Text("Downloading %d changed file%s (%.1f MB)", u.changedFiles, u.changedFiles == 1 ? "" : "s",
+                        u.downloadBytes / (1024.0 * 1024.0));
+            const float p = Updater_Progress();
+            ImGui::ProgressBar(p < 0 ? -1.0f * (float)ImGui::GetTime() : p, ImVec2(-1, 0), p < 0 ? "" : nullptr);
         }
+        else if (us == UpdateState::Preparing)
+            ImGui::TextUnformatted("Comparing files...");
+        else if (us == UpdateState::Ready)
+            ImGui::TextColored(green, "Downloaded. Restart to finish updating.");
+        break;
     }
-    ImGui::Separator();
-    bool busy = HubGame_Running() || Building(st) || st.verifying;
+    }
+    ImGui::Spacing();
+    // what can be done now
     if (us == UpdateState::Available)
     {
-        // (a game playing uses the program's files; a build writes the game's code)
-        ImGui::BeginDisabled(busy);
-        ImGui::BeginDisabled(u.filesUrl.empty());
+        const bool busy = HubGame_Running() || Building(st) || st.verifying;
+        ImGui::BeginDisabled(busy || u.filesUrl.empty());
         if (ImGui::Button("Download and install")) Updater_StartInstall();
         ImGui::EndDisabled();
-        ImGui::EndDisabled();
         if (busy && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Stop the game (or wait for the build) first.");
+            ImGui::SetTooltip("Stop the game first, or wait until the build or file check is done.");
         ImGui::SameLine();
     }
-    if (us == UpdateState::Downloading)
+    else if (us == UpdateState::Downloading)
     {
         if (ImGui::Button("Cancel")) Updater_Cancel();
         ImGui::SameLine();
     }
-    if (us == UpdateState::Ready)
+    else if (us == UpdateState::Ready)
     {
         ImGui::BeginDisabled(HubGame_Running());
         if (ImGui::Button("Restart now"))
         {
-            // RecompArch-Updater replaces the files once this program has ended, then starts it
-            LOG_INFO("launcher: restarting into the update");
+            LOG_INFO("launcher: restarting to finish the update");
             RememberChosen(st.data);
             std::string error;
             if (!Updater_FinishAndRestart(error)) st.updateError = error;
@@ -2348,7 +2419,7 @@ void DrawUpdate(State& st)
     }
     if (!u.pageUrl.empty() && us != UpdateState::UpToDate && us != UpdateState::Checking)
     {
-        // (a web page only: the address comes from GitHub's answer, as mods_ui.cpp OpenUrl)
+        // (only a web page: nothing else is handed to the system to open)
         if (ImGui::Button("Release page") && u.pageUrl.rfind("https://", 0) == 0) Shell_OpenUrl(u.pageUrl);
         ImGui::SameLine();
     }
@@ -2357,11 +2428,11 @@ void DrawUpdate(State& st)
         if (ImGui::Button("Check again")) Updater_StartCheck(true);
         ImGui::SameLine();
     }
-    if (!st.updateError.empty()) ImGui::TextColored(ImVec4(1, 0.55f, 0.45f, 1), "%s", st.updateError.c_str());
-    bool working = us == UpdateState::Downloading || us == UpdateState::Preparing;
-    ImGui::BeginDisabled(working);
+    ImGui::BeginDisabled(us == UpdateState::Downloading || us == UpdateState::Preparing);
     if (ImGui::Button(us == UpdateState::Available ? "Later" : "Close")) ImGui::CloseCurrentPopup();
     ImGui::EndDisabled();
+    if (!st.updateError.empty()) ImGui::TextColored(red, "%s", st.updateError.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::EndPopup();
 }
 
@@ -2764,7 +2835,8 @@ void DrawStatusBar(State& st)
 }
 }   // namespace
 
-// Returns true to start the game, with dataDir set to the installed data.
+// Launcher_Run (main.cpp) shows the launcher until the player leaves it. True means: start the
+// game now, from the install dataDir names; false: the player quit.
 // --play (with --data <install>): the hub starts that game as soon as it opens and closes when
 // the game ends, so a shortcut to it plays one game (Add to Steam, Game > Add to Steam; a
 // desktop shortcut), as Dolphin's `-b -e <game>` does. A game that can't play yet (not built,
@@ -2775,17 +2847,17 @@ static bool s_quitWhenGameEnds = false;
 
 bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::path& installDest)
 {
-    // room for the mod browser (within the screen), and in the hub for the game list beside
     // the chosen game's details
     HWND hwnd = (HWND)UiWindow_Create(AppInfo::kTitle, kGameCount > 1 ? 1360 : 1060, kGameCount > 1 ? 820 : 740);
     // "Not responding": where this thread is stuck goes to the log and a report (crash.h)
-    if (hwnd) Crash_WatchWindowThread(hwnd, "hub");
     if (!hwnd)
     {
-        LOG_WARN("launcher: no window, starting the game directly");
+        LOG_WARN("launcher: its window couldn't be made; going straight to the game");
         return true;
     }
-    DXGI_SWAP_CHAIN_DESC sd{};
+    Crash_WatchWindowThread(hwnd, "hub");
+    // two back buffers in the flip model, drawn to as render targets
+    DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 2;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -2804,20 +2876,27 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             s_tearing = allow != FALSE;
         if (f5) f5->Release();
     }
-    sd.Flags = s_swapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+    // a frame latency waitable swap chain, which may tear when allowed (the same flags again
+    // whenever the buffers are resized)
+    s_swapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (s_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
 #endif
-    if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd,
-                                             &s_swap, &s_dev, nullptr, &s_ctx)))
+    sd.Flags = s_swapFlags;
+    // no list of feature levels: the runtime's default one (11_0, 10_1, 10_0, 9_3, 9_2, 9_1), so
+    // older GPUs still get the launcher
+    D3D_FEATURE_LEVEL level;
+    HRESULT made = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                                 &sd, &s_windowSwapChain, &s_graphicsDevice, &level, &s_deviceContext);
+    if (FAILED(made))
     {
-        LOG_WARN("launcher: no D3D11 device, starting the game directly");
+        LOG_WARN("launcher: no Direct3D 11 device for its window ({:08x}); going straight to the game", (uint32_t)made);
         UiWindow_Destroy();
         return true;
     }
-    CreateRTV();
+    MakeTargetView();
 #ifdef _WIN32
     // one frame queued at most, and its waitable object (the flag above)
     IDXGISwapChain2* swap2 = nullptr;
-    if (SUCCEEDED(s_swap->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&swap2)))
+    if (SUCCEEDED(s_windowSwapChain->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&swap2)))
     {
         swap2->SetMaximumFrameLatency(1);
         s_frameWait = swap2->GetFrameLatencyWaitableObject();
@@ -2825,24 +2904,23 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     }
 #endif
     UiWindow_Show();
-
-    IMGUI_CHECKVERSION();
-    ImGuiContext* imgui = ImGui::CreateContext();
+    IMGUI_CHECKVERSION();   // (debug builds: the ImGui headers match the compiled library)
+    ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
+    io.IniFilename = nullptr;   // window places aren't kept between runs
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     // multi-viewports (ImGui's docking build): while a game renders inside this window, the
     // hub's dialogs, menus and pop-ups open as windows of their own over it (as Dolphin's
     // dialogs); otherwise they stay inside it as before. Not for the screenshot test aid,
     // which captures this window alone.
     if (!getenv("RECOMP_UI_SHOT")) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
-    io.ConfigViewportsNoTaskBarIcon = true;
-    std::string font = Platform_UiFont();
-    if (!font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
+    io.ConfigViewportsNoTaskBarIcon = true;   // (the dialogs aren't programs of their own)
+    // the system's UI font when it has one, the CJK fallbacks, the look, then both backends
+    if (std::string font = Platform_UiFont(); !font.empty()) io.Fonts->AddFontFromFileTTF(font.c_str(), 18.0f);
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(hwnd);
-    ImGui_ImplDX11_Init(s_dev, s_ctx);
+    ImGui_ImplDX11_Init(s_graphicsDevice, s_deviceContext);
     // the windows of their own get flip-model swap chains, as this window's. ImGui's default
     // for them is the old blit model (DXGI_SWAP_EFFECT_DISCARD), and on Windows 11 its
     // frames never reached the screen: the dialogs drew correctly (read back, they were all
@@ -2858,8 +2936,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         vsd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         ImGui_ImplDX11_SetSwapChainDescs(&vsd, 1);
     }
-    UiImage_SetDevice(s_dev);
-
+    UiImage_SetDevice(s_graphicsDevice);   // (thumbnails and covers become textures of this device)
     State st;
     st.gameDir = installDest;
     st.data = dataDir.empty() ? installDest : fs::path(dataDir);   // --data / last game played, if any
@@ -2898,13 +2975,17 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // crash reports waiting for an answer: the hub's status bar says so (Help > Reports)
     st.reports = ReportSend_Pending();
     st.reportsRead = true;
-    // test aid: RECOMP_UI_SHOT=<file.bmp> saves the launcher (RECOMP_UI_SHOT_TAB=settings or mods:
-    // that tab) and quits, without asking for a disc image; RECOMP_UI_SHOT_WAIT=<seconds>
-    // waits that long first (downloads in the Mods tab)
+    // Test aid: RECOMP_UI_SHOT=<file.bmp> saves a picture of the launcher window to that file and exits.
+    // RECOMP_UI_SHOT_TAB=settings or mods opens that tab first. This mode never asks for a disc image.
+    // RECOMP_UI_SHOT_WAIT=<seconds> delays the capture.
     const char* shot = getenv("RECOMP_UI_SHOT");
-    const char* shotWait = getenv("RECOMP_UI_SHOT_WAIT");
-    ULONGLONG shotAt = Platform_TickMs() + (shotWait ? atoi(shotWait) : 0) * 1000ull;
-    const char* shotTab = getenv("RECOMP_UI_SHOT_TAB");
+    uint64_t shotDeadlineMs = 0;   // when the shot may be taken
+    if (shot)
+    {
+        const char* wait = getenv("RECOMP_UI_SHOT_WAIT");
+        shotDeadlineMs = Platform_TickMs() + (uint64_t)((wait ? atof(wait) : 0.0) * 1000);
+    }
+    const char* screenshotTabName = getenv("RECOMP_UI_SHOT_TAB");
     // test aid: RECOMP_UI_VIEW=grid starts the hub's game list as a grid
     if (const char* v = getenv("RECOMP_UI_VIEW"); v && !strcmp(v, "grid")) st.view = GameListView::Grid;
     // test aid: RECOMP_UI_PROPS=1 opens the chosen game's Properties window
@@ -2960,9 +3041,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     int hubShots = 0;
     bool hubShotNow = false;
 
-    bool play = false;
+    bool play = false;   // Play was pressed this frame
     s_quit = s_quitAtStart;
-    int frames = 0;
+    int frames = 0;      // frames drawn so far
     bool gameWasOn = false;                  // (a game the hub plays just ended: its report)
     auto gameStarted = std::chrono::system_clock::now();
     while (!s_quit)
@@ -2986,7 +3067,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (g_hubPlay && !gameOn)
         {
             g_hubPlay = false;
-            if (st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying && !Building(st))
+            if (st.status == DataStatus::Ok && st.unplayableReason.empty() && !st.verifying && !Building(st))
             {
                 LOG_INFO("hub: --play: starting {}", st.data.string());
                 play = true;
@@ -2994,21 +3075,26 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
             else
                 LOG_WARN("hub: --play: {} can't be played yet ({}); the hub stays open at it", st.data.string(),
-                         st.releaseError.empty() ? "not installed or damaged" : st.releaseError);
+                         st.unplayableReason.empty() ? "not installed or damaged" : st.unplayableReason);
         }
         gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
         // (a game drawn here with the keyboard: its keys aren't the hub's, DrawSharedGame)
         if (HubGame_Embedded() && s_gameHadKeys) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
         if (gameOn && io.AppFocusLost) UiWait(nullptr, 100);
-        uint32_t resizeW, resizeH;
-        if (!UiWindow_Pump(resizeW, resizeH)) s_quit = true;
+        // the window's messages (closed: quit); a new size gets back buffers to match
+        uint32_t newW = 0, newH = 0;
+        if (!UiWindow_Pump(newW, newH)) s_quit = true;
         if (s_quit) break;
-        if (resizeW)
+        if (newW && newH)
         {
-            if (s_rtv) { s_rtv->Release(); s_rtv = nullptr; }
-            s_swap->ResizeBuffers(0, resizeW, resizeH, DXGI_FORMAT_UNKNOWN, s_swapFlags);   // (the same flags)
-            CreateRTV();
+            if (s_backBufferRTV)
+            {
+                s_backBufferRTV->Release();
+                s_backBufferRTV = nullptr;
+            }
+            s_windowSwapChain->ResizeBuffers(0, newW, newH, DXGI_FORMAT_UNKNOWN, s_swapFlags);
+            MakeTargetView();
         }
         // Never wait long to show a frame: a hub stuck in Present stops answering its window
         // ("Not responding"). That happened with a menu open and the player tabbing away: the
@@ -3025,7 +3111,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         static bool occluded = false;
         if (occluded && !HubGame_Embedded())
         {
-            if (s_swap->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
+            if (s_windowSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
             {
                 UiWait(nullptr, 50);
                 continue;
@@ -3066,10 +3152,10 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (static const char* th = getenv("RECOMP_UI_TEST_HANG"); th && *th)
         {
             static int testFrames = 0;
-            if (++testFrames == 60) Platform_SleepMs(atoi(th) * 1000);
+            if (++testFrames == 60) Platform_SleepMs((uint32_t)(atof(th) * 1000));
         }
-        // first start, deleted or damaged data: ask for the disc image once the window is up
-        if (st.promptInstall && frames++ > 2)
+        // With no usable data, the disc image picker opens once a few frames have been rendered.
+        if (st.promptInstall && frames > 2)
         {
             st.promptInstall = false;
             RunInstall(st, isoPath, st.status == DataStatus::Missing);
@@ -3127,19 +3213,20 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (HubGame_OnTop() != onTop) UiWindow_SetOnTop(onTop = HubGame_OnTop());
         ImGui_ImplDX11_NewFrame();
         UiBackend_NewFrame();
-        if (shot) ShotKeys();
         if (shot)
         {
-            // screenshots run minimized (no client area): lay out for the back buffer
-            DXGI_SWAP_CHAIN_DESC d;
-            s_swap->GetDesc(&d);
-            io.DisplaySize = ImVec2((float)d.BufferDesc.Width, (float)d.BufferDesc.Height);
+            PressShotKeys();
+            // Lay out by the back buffer's size, not the client area: a test may run with the window minimised.
+            DXGI_SWAP_CHAIN_DESC now;
+            if (SUCCEEDED(s_windowSwapChain->GetDesc(&now)))
+                io.DisplaySize = ImVec2((float)now.BufferDesc.Width, (float)now.BufferDesc.Height);
         }
         ImGui::NewFrame();
-        const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(vp->Pos);
-        ImGui::SetNextWindowSize(vp->Size);
-        ImGui::SetNextWindowViewport(vp->ID);   // (the main window's own content, never a window of its own)
+        // the launcher's main window fills the whole main viewport
+        const ImGuiViewport* mainVp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(mainVp->Pos);
+        ImGui::SetNextWindowSize(mainVp->Size);
+        ImGui::SetNextWindowViewport(mainVp->ID);
         bool hub = kGameCount > 1;
         // the game in this window, fullscreen: the game fills the window, nothing of the hub
         // around it (as Dolphin's main window when it renders there)
@@ -3172,7 +3259,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         else
         {
             ImGui::BeginChild("details", ImVec2(0, -bottom), ImGuiChildFlags_NavFlattened);
-            DrawDetails(st, play, isoPath, shotTab, frames);
+            DrawDetails(st, play, isoPath, screenshotTabName, frames);
             ImGui::EndChild();
         }
         if (!gameFull) DrawStatusBar(st);
@@ -3190,7 +3277,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         ImGui::End();
         if (hub)
         {
-            DrawProperties(st, play, isoPath, shotTab, frames);
+            DrawProperties(st, play, isoPath, screenshotTabName, frames);
             DrawReportsWindow(st);
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
@@ -3213,32 +3300,36 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             FiguresUI_Draw(&st.skylandersOpen, &st.infinityOpen);
         }
 
+        // draw: the back buffer cleared to near black, then the UI over it
         ImGui::Render();
-        const float clear[4] = { 0.06f, 0.06f, 0.05f, 1 };
-        s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
-        s_ctx->ClearRenderTargetView(s_rtv, clear);
+        const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
+        s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
+        s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         // the windows of their own (multi-viewports): their own swap chains, drawn here
         if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
         {
             ImGui::UpdatePlatformWindows();
             ImGui::RenderPlatformWindowsDefault();
-            s_ctx->OMSetRenderTargets(1, &s_rtv, nullptr);
+            s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);   // (they bound their own targets)
         }
         if (hubShotNow)
         {
             hubShotNow = false;
             const char* base = getenv("RECOMP_UI_HUBTEST_SHOT");
-            if (base) UI_SaveBoundTarget(s_dev, s_ctx, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
+            if (base) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
         }
-        if (shot && ++frames > 5 && Platform_TickMs() >= shotAt)
+        frames++;
+        // test aid: the screenshot, once a few frames are drawn and the wait is over; then quit
+        if (shot && frames > 5 && Platform_TickMs() >= shotDeadlineMs)
         {
-            UI_SaveBoundTarget(s_dev, s_ctx, shot);
+            bool saved = UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, shot);
+            LOG_INFO("launcher: screenshot {} {}", shot, saved ? "saved" : "could not be saved");
             s_quit = true;
         }
         // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
         int vsync = HubGame_Embedded() ? EmbedView_VSync() : 1;
-        HRESULT presented = s_swap->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        HRESULT presented = s_windowSwapChain->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         if (HubGame_Embedded()) EmbedView_Presented();
         occluded = presented == DXGI_STATUS_OCCLUDED;   // (above)
         // (each other answer than S_OK, once: what Present said when the hub stalls)
@@ -3262,7 +3353,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
 #ifdef _WIN32
                 if (hub && g_config.renderToMain)
                 {
-                    embed = EmbedView_Begin(s_dev, s_ctx);
+                    embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
                     if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
                 }
 #endif
@@ -3270,7 +3361,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
                 if (!HubGame_Start(st.data, error, embed))
                 {
                     EmbedView_End();
-                    Platform_ErrorBox(AppInfo::kTitle, "Cannot start the game: " + error);
+                    Platform_ErrorBox(AppInfo::kTitle, "The game failed to launch. Reason: " + error);
                 }
             }
         }
@@ -3317,24 +3408,29 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     }
     HubGame_Stop();   // (closing the hub stops the game it plays, as Dolphin's does)
 
-    st.verify.cancel = true;
+    st.verifyProgress.cancel = true;   // (a file check still running stops early)
     Library_Stop();
-    if (st.verifyThread.joinable()) st.verifyThread.join();
+    if (st.fullCheckThread.joinable()) st.fullCheckThread.join();
     if (st.sendThread.joinable()) st.sendThread.join();   // a report being sent finishes first
     if (st.buildAllFind.joinable()) st.buildAllFind.join();
     BuildQueue_Cancel();   // (Build all: the build under way stops with the hub)
+    // tear down in the reverse order: textures, ImGui's backends and context, then D3D11
     UiImage_SetDevice(nullptr);
     ImGui_ImplDX11_Shutdown();
     UiBackend_Shutdown();
-    ImGui::DestroyContext(imgui);
-    if (s_rtv) s_rtv->Release();
+    ImGui::DestroyContext();
+    if (s_backBufferRTV) s_backBufferRTV->Release();
 #ifdef _WIN32
     if (s_frameWait) CloseHandle(s_frameWait);
+    s_frameWait = nullptr;
 #endif
-    s_swap->Release();
-    s_ctx->Release();
-    s_dev->Release();
-    s_rtv = nullptr;
+    if (s_windowSwapChain) s_windowSwapChain->Release();
+    if (s_deviceContext) s_deviceContext->Release();
+    if (s_graphicsDevice) s_graphicsDevice->Release();
+    s_windowSwapChain = nullptr;
+    s_deviceContext = nullptr;
+    s_graphicsDevice = nullptr;
+    s_backBufferRTV = nullptr;
     UiWindow_Destroy();
     (void)dataDir;   // (the games play in their own process now: this one never becomes a game)
     LOG_INFO("launcher: quit");

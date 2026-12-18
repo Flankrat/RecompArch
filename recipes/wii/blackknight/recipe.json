@@ -12,9 +12,9 @@
     "icon": [ { "texture": "icon_logo_sonic_J.tpl", "band": 0 },
               { "texture": "icon_logo_EFIG.tpl", "band": 3, "regions": "EP" },
               { "texture": "icon_logo_sonic_J.tpl", "band": 1, "regions": "J" } ],
-    "input_actions": [ "Jump / homing attack (Wii A)", "Slash (swing the Remote)", "Soul Surge (Wii B)",
-                       "Shake Nunchuk", "Guard / talk (Z)", "Nunchuk C", "Pause (Wii +)",
-                       "Wii - (unused by the game)", "Wii 1", "Wii 2", "Thrust Remote forward", "Pull Remote back" ],
+    "input_actions": [ "Jump and homing attack (Wii A)", "Sword slash (swing the Remote)", "Soul Surge (Wii B)",
+                       "Nunchuk shake", "Guard and talk (Z)", "Nunchuk C button", "Pause (Wii +)",
+                       "Wii - (this game ignores it)", "Wii 1", "Wii 2", "Remote thrust forward", "Remote pull back" ],
     "symbol_file": "files/BLACKKNIGHT.sel",
     "home_menu_rso": "files/hbm_part.rso",
     "releases": [

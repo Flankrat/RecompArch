@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <resources>
     <string name="app_name">RecompArch</string>
     <string name="install_disc">Install a game from a disc image</string>
@@ -98,7 +99,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="widescreen">Widescreen</string>
     <string name="widescreen_about">16:9 in games that support it</string>
     <string name="anisotropy">Anisotropic filtering</string>
-    <string name="anisotropy_game">As the game sets it</string>
+    <string name="anisotropy_game">Set by the game (off by default)</string>
     <string name="vsync">V-Sync</string>
     <string name="vsync_about">No tearing; may add a frame of delay</string>
     <string name="show_fps">Show the frame rate</string>
@@ -110,7 +111,7 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="texture_pack_about">Dolphin-format texture packs in the app\'s textures folder</string>
     <!-- Texture filtering (config.ini texture_filtering; Dolphin's Texture Filtering) -->
     <string name="texture_filtering">Texture filtering</string>
-    <string name="texture_filtering_default">Default (as the game sets it)</string>
+    <string name="texture_filtering_default">Set by the game (default)</string>
     <string name="texture_filtering_nearest">Force nearest (sharp pixels)</string>
     <string name="texture_filtering_linear">Force linear (smooth)</string>
     <!-- Disable fog (config.ini disable_fog; Dolphin's Disable Fog) -->

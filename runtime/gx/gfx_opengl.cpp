@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The OpenGL backend of gfx.h (RECOMP_GFX=opengl: Linux, for machines without Vulkan), with
 // the context (video.h's Video_Init) and presentation. As Dolphin's VideoBackends/OGL, the
 // renderer's draws go straight to an OpenGL 4.5 core context; unlike Dolphin's, which writes
@@ -1642,7 +1642,9 @@ bool Video_Init()
     using namespace glb;
     Platform_LogHost();
     Window_UseOpenGL();
-    if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
+    const bool windowCreated =
+        Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen);
+    if (!windowCreated) return false;
     if (!CreateContext()) return false;
 #ifdef RECOMP_HAS_OVERLAY
     // in-game notices (ui/overlay.h): ImGui's OpenGL renderer, GLSL 4.10 core (this context

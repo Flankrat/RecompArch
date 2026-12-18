@@ -1,268 +1,341 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Controllers, keyboard and mouse on Windows. Xbox controllers are read with XInput;
-// PlayStation, Switch Pro and other controllers through SDL3's gamepad API (HIDAPI
-// drivers for USB and Bluetooth, DirectInput for the rest). SDL's own XInput driver stays
-// on so that DirectInput skips XInput devices, but the controllers it reports are
-// ignored: no controller is seen twice.
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "../input.h"
 #include "../sdl_gamepad.h"
 #include "../../input/gamepad.h"
 #include "../../log.h"
-
 #include <cstdlib>
 #include <imgui.h>
 #include <mutex>
 #include <vector>
 #include <windows.h>
 #include <Xinput.h>
+// Controllers on Windows. XInput is asked first for each of the four player slots (Xbox
+// pads and anything else that presents itself as one); every other controller (PlayStation,
+// Switch, generic HID pads) is opened through SDL3 and put in a free slot. The keyboard is
+// read with GetAsyncKeyState.
 
 namespace
 {
 // ---------------------------------------------------------------- XInput
-// Querying an empty XInput slot is slow: absent ones are re-checked at most once a second
-// (always: `force`).
-ULONGLONG s_xLastCheck[4];
-bool s_xConnected[4];
 
-bool XInputRead(int i, XINPUT_STATE& st, bool force)
+// What we last learned about one XInput user slot
+struct XInputSlot
 {
+    ULONGLONG checkedAt = 0;   // GetTickCount64 of the last XInputGetState call
+    bool connected = false;    // that call found a controller
+    bool checked = false;      // the slot has been asked at least once
+};
+XInputSlot s_xinput[4];
+
+// Reads XInput user `slot` into `state`. Asking XInput about a slot with nothing in it takes
+// a long time, so a slot that was empty last time is asked again only after a second has
+// passed, unless `force` is set. True when a controller answered.
+bool QuerySlotState(int slot, XINPUT_STATE& state, bool force)
+{
+    XInputSlot& s = s_xinput[slot];
     ULONGLONG now = GetTickCount64();
-    if (!force && !s_xConnected[i] && s_xLastCheck[i] && now - s_xLastCheck[i] < 1000) return false;
-    s_xConnected[i] = XInputGetState(i, &st) == ERROR_SUCCESS;
-    s_xLastCheck[i] = now;
-    return s_xConnected[i];
+    // (empty last time and asked less than 1000 ms ago: assume it is still empty)
+    if (!force && s.checked && !s.connected && now - s.checkedAt < 1000) return false;
+    ZeroMemory(&state, sizeof(state));
+    bool connected = XInputGetState((DWORD)slot, &state) == ERROR_SUCCESS;
+    s.connected = connected;
+    s.checkedAt = now;
+    s.checked = true;
+    return connected;
 }
 
-bool XInputPresent(int i)
+// Whether XInput has a controller in `slot` (rate-limited like any non-forced read)
+bool SlotHasController(int slot)
 {
-    XINPUT_STATE st{};
-    return XInputRead(i, st, false);
+    XINPUT_STATE state;
+    return QuerySlotState(slot, state, false);
 }
 
-// ---------------------------------------------------------------- SDL
-// Player slots: an XInput controller keeps its XInput number, the others take the free
-// slots (and move when an XInput controller is plugged in with their number).
-std::recursive_mutex s_mutex;
-bool s_init = false, s_failed = false;
-SDL_Gamepad* s_slot[4];
-std::vector<SDL_Gamepad*> s_waiting;   // connected, no free slot (four controllers already)
-ULONGLONG s_lastUpdate = 0, s_lastScan = 0;
+// ---------------------------------------------------------------- SDL3 (non-XInput pads)
 
-bool Init()
+std::recursive_mutex s_sdlLock;              // guards everything below
+bool s_sdlReady = false;                     // SDL's gamepad subsystem is running
+bool s_sdlFailed = false;                    // starting it failed (or is not wanted): don't retry
+SDL_Gamepad* s_sdlSlot[4] = {};              // the SDL pad given to each player slot
+std::vector<SDL_Gamepad*> s_sdlWaiting;      // opened pads that have no slot yet (all were taken)
+ULONGLONG s_sdlUpdatedAt = 0;                // last SDL_UpdateGamepads
+ULONGLONG s_sdlScannedAt = 0;   // when we last looked for pads being plugged in or out
+bool s_sdlScannedOnce = false;
+
+// Starts SDL's gamepad support the first time it is needed. A failure is remembered so it is
+// not tried again on every read.
+bool SdlStart()
 {
-    if (s_init) return true;
-    if (s_failed) return false;
-    // scripted and screenshot runs use no real controller (and must not touch it: SDL
-    // sets the light bar and player LEDs when it opens a PlayStation controller)
-    if (Gamepad_Scripted() || getenv("RECOMP_UI_SHOT"))
+    if (s_sdlReady) return true;
+    if (s_sdlFailed) return false;
+    // Automated runs (scripted input, UI screenshots) leave real controllers alone: just
+    // opening a PlayStation pad through SDL changes the colour of its light bar.
+    if (Gamepad_Scripted() || std::getenv("RECOMP_UI_SHOT"))
     {
-        s_failed = true;
+        s_sdlFailed = true;
         return false;
     }
+    // keep reading the pads even while some other window has the focus
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    // Xbox controllers belong to XInput: keep them away from SDL's other drivers
+    // Xbox pads are XInput's; SDL must not open them a second time
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "0");
-    // real Wii Remotes are driven by the engine itself (input/wiimote_real.cpp); SDL's own
-    // Wii driver would open them too and change their report mode
+    // real Wii Remotes have their own driver (input/wiimote_real.cpp)
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "0");
-    // so is the GameCube Controller Adapter for Wii U (input/gc_adapter.cpp): SDL's driver would
-    // make its controllers PC controllers too, players twice over
+    // the GameCube controller adapter has its own driver (input/gc_adapter.cpp)
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "0");
+    // no Raw Input, Windows.Gaming.Input or GameInput back ends: they would show XInput pads again
     SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
     SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "0");
     SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT, "0");
     if (!SDL_Init(SDL_INIT_GAMEPAD))
     {
-        LOG_WARN("SDL gamepad support unavailable: {}", SDL_GetError());
-        s_failed = true;
+        LOG_WARN("SDL could not start its controller support, only XInput controllers will work: {}", SDL_GetError());
+        s_sdlFailed = true;
         return false;
     }
-    // polled with SDL_UpdateGamepads; no event queue to drain
+    // pads are read by polling (SDL_UpdateGamepads), so no event queue is filled
     SDL_SetGamepadEventsEnabled(false);
     SDL_SetJoystickEventsEnabled(false);
-    s_init = true;
+    s_sdlReady = true;
     return true;
 }
 
-bool IsXInput(SDL_JoystickID id)
+// SDL's own XInput driver marks its pads with an 'x' in byte 14 of the GUID. Those are left
+// to XInput (we read them there) and never opened through SDL.
+bool SdlIsXInputPad(SDL_JoystickID id)
 {
-    SDL_GUID g = SDL_GetGamepadGUIDForID(id);
-    return g.data[14] == 'x';   // SDL's XInput driver
+    SDL_GUID guid = SDL_GetGamepadGUIDForID(id);
+    return guid.data[14] == 'x';
 }
 
-bool IsOpen(SDL_JoystickID id)
+// Whether the pad with this instance id is already open (in a slot or waiting for one)
+bool SdlAlreadyOpen(SDL_JoystickID id)
 {
-    for (SDL_Gamepad* p : s_slot)
+    for (SDL_Gamepad* p : s_sdlSlot)
         if (p && SDL_GetGamepadID(p) == id) return true;
-    for (SDL_Gamepad* p : s_waiting)
+    for (SDL_Gamepad* p : s_sdlWaiting)
         if (SDL_GetGamepadID(p) == id) return true;
     return false;
 }
 
-const char* Name(SDL_Gamepad* p)
+// A pad's name for the log
+const char* SdlName(SDL_Gamepad* pad)
 {
-    const char* n = SDL_GetGamepadName(p);
-    return n ? n : "?";
+    const char* name = SDL_GetGamepadName(pad);
+    return name ? name : "?";
 }
 
-void Close(SDL_Gamepad* p, int slot)
+// Closes a pad; one that had a player slot (slot >= 0) is logged as gone
+void SdlClose(SDL_Gamepad* pad, int slot)
 {
-    if (slot >= 0) LOG_INFO("controller {} disconnected: {}", slot + 1, Name(p));
-    SDL_CloseGamepad(p);
+    if (slot >= 0) LOG_INFO("Controller {} removed: {}", slot + 1, SdlName(pad));
+    SDL_CloseGamepad(pad);
 }
 
-void Scan()
+// Looks for pads that were plugged in or pulled out, and gives the player slots that XInput
+// doesn't use to SDL pads.
+void SdlScan()
 {
-    bool xinput[4];
-    for (int i = 0; i < 4; i++) xinput[i] = XInputPresent(i);
-    // gone
+    // which slots XInput has a controller in (those are never given to an SDL pad)
+    bool xinputUsed[4];
+    for (int i = 0; i < 4; i++) xinputUsed[i] = SlotHasController(i);
+
+    // drop pads that are no longer there
     for (int i = 0; i < 4; i++)
-        if (s_slot[i] && !SDL_GamepadConnected(s_slot[i]))
+        if (s_sdlSlot[i] && !SDL_GamepadConnected(s_sdlSlot[i]))
         {
-            Close(s_slot[i], i);
-            s_slot[i] = nullptr;
+            SdlClose(s_sdlSlot[i], i);
+            s_sdlSlot[i] = nullptr;
         }
-    for (size_t i = 0; i < s_waiting.size();)
-        if (!SDL_GamepadConnected(s_waiting[i]))
+    for (size_t k = 0; k < s_sdlWaiting.size();)
+    {
+        if (!SDL_GamepadConnected(s_sdlWaiting[k]))
         {
-            Close(s_waiting[i], -1);
-            s_waiting.erase(s_waiting.begin() + i);
+            SdlClose(s_sdlWaiting[k], -1);   // (it never had a slot: nothing to log)
+            s_sdlWaiting.erase(s_sdlWaiting.begin() + (std::ptrdiff_t)k);
         }
         else
-            i++;
-    // new
-    int n = 0;
-    if (SDL_JoystickID* ids = SDL_GetGamepads(&n))
+            k++;
+    }
+
+    // open new pads (not XInput's, not open yet); they wait at the back of the list
+    int count = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&count))
     {
-        for (int i = 0; i < n; i++)
-            if (!IsXInput(ids[i]) && !IsOpen(ids[i]))
-                if (SDL_Gamepad* p = SDL_OpenGamepad(ids[i])) s_waiting.push_back(p);
+        for (int k = 0; k < count; k++)
+        {
+            if (SdlIsXInputPad(ids[k]) || SdlAlreadyOpen(ids[k])) continue;
+            if (SDL_Gamepad* pad = SDL_OpenGamepad(ids[k])) s_sdlWaiting.push_back(pad);
+        }
         SDL_free(ids);
     }
-    // an XInput controller takes back its slot from an SDL one
+
+    // a slot that XInput now uses hands its SDL pad back; it goes first in line for the next
+    // free slot (walked from slot 0 upwards, each one pushed to the front, so the pad that sat
+    // in the highest slot leads the list)
     for (int i = 0; i < 4; i++)
-        if (s_slot[i] && xinput[i])
+        if (s_sdlSlot[i] && xinputUsed[i])
         {
-            s_waiting.insert(s_waiting.begin(), s_slot[i]);
-            s_slot[i] = nullptr;
+            s_sdlWaiting.insert(s_sdlWaiting.begin(), s_sdlSlot[i]);
+            s_sdlSlot[i] = nullptr;
         }
-    // free slots, lowest first
-    for (int i = 0; i < 4 && !s_waiting.empty(); i++)
-        if (!s_slot[i] && !xinput[i])
-        {
-            s_slot[i] = s_waiting.front();
-            s_waiting.erase(s_waiting.begin());
-            SDL_SetGamepadPlayerIndex(s_slot[i], i);   // player LEDs on PlayStation controllers
-            LOG_INFO("controller {} connected: {} (SDL)", i + 1, Name(s_slot[i]));
-        }
+
+    // fill the free slots, lowest first, from the front of the waiting list
+    for (int i = 0; i < 4 && !s_sdlWaiting.empty(); i++)
+    {
+        if (s_sdlSlot[i] || xinputUsed[i]) continue;
+        SDL_Gamepad* pad = s_sdlWaiting.front();
+        s_sdlWaiting.erase(s_sdlWaiting.begin());
+        s_sdlSlot[i] = pad;
+        SDL_SetGamepadPlayerIndex(pad, i);   // (lights the matching player LED, where the pad has them)
+        LOG_INFO("Controller {} connected through SDL: {}", i + 1, SdlName(pad));
+    }
 }
 
-// Polls SDL's controllers (at most every 2 ms) and looks for new and removed ones (every
-// 250 ms). Called with s_mutex held; false when SDL is not used.
-bool Update()
+// Brings SDL's pad state up to date (caller holds s_sdlLock): reads the pads at most every
+// 2 ms and looks for added/removed pads at most every 250 ms. False when SDL isn't available.
+bool SdlUpdate()
 {
-    if (!Init()) return false;
+    if (!SdlStart()) return false;
     ULONGLONG now = GetTickCount64();
-    if (now - s_lastUpdate >= 2)
+    if (now - s_sdlUpdatedAt >= 2)
     {
         SDL_UpdateGamepads();
-        s_lastUpdate = now;
+        s_sdlUpdatedAt = now;
     }
-    if (now - s_lastScan >= 250)
+    if (!s_sdlScannedOnce || now - s_sdlScannedAt >= 250)
     {
-        Scan();
-        s_lastScan = now;
+        SdlScan();
+        s_sdlScannedAt = now;
+        s_sdlScannedOnce = true;
     }
     return true;
 }
+
+// The SDL pad ImGui should follow: the one in the lowest slot, else the first waiting one
+SDL_Gamepad* SdlPadForUi()
+{
+    for (SDL_Gamepad* p : s_sdlSlot)
+        if (p) return p;
+    return s_sdlWaiting.empty() ? nullptr : s_sdlWaiting.front();
+}
+
+// 0..1 for how far an axis value has moved from `from` towards `to` (either direction)
+float AxisAmount(Sint16 value, float from, float to)
+{
+    float v = ((float)value - from) / (to - from);
+    return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
 }   // namespace
+
+// Called once per ImGui frame (from ui.cpp's UiBackend_NewFrame, after ImGui's Win32 backend).
+// That backend only knows XInput user 0; without such a pad the menus follow the first SDL pad
+// instead, fed to ImGui here as gamepad keys.
+void Pad_PushMenuNavigation()
+{
+    if (SlotHasController(0)) return;   // (ImGui's backend reads that one itself)
+    std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
+    if (!SdlUpdate()) return;
+    SDL_Gamepad* pad = SdlPadForUi();
+    if (!pad) return;
+    ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+
+    // buttons: on or off
+    static const struct { ImGuiKey key; SDL_GamepadButton button; } kDigital[] = {
+        { ImGuiKey_GamepadStart, SDL_GAMEPAD_BUTTON_START },
+        { ImGuiKey_GamepadBack, SDL_GAMEPAD_BUTTON_BACK },
+        { ImGuiKey_GamepadFaceDown, SDL_GAMEPAD_BUTTON_SOUTH },
+        { ImGuiKey_GamepadFaceRight, SDL_GAMEPAD_BUTTON_EAST },
+        { ImGuiKey_GamepadFaceLeft, SDL_GAMEPAD_BUTTON_WEST },
+        { ImGuiKey_GamepadFaceUp, SDL_GAMEPAD_BUTTON_NORTH },
+        { ImGuiKey_GamepadDpadLeft, SDL_GAMEPAD_BUTTON_DPAD_LEFT },
+        { ImGuiKey_GamepadDpadRight, SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
+        { ImGuiKey_GamepadDpadUp, SDL_GAMEPAD_BUTTON_DPAD_UP },
+        { ImGuiKey_GamepadDpadDown, SDL_GAMEPAD_BUTTON_DPAD_DOWN },
+        { ImGuiKey_GamepadL1, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER },
+        { ImGuiKey_GamepadR1, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
+        { ImGuiKey_GamepadL3, SDL_GAMEPAD_BUTTON_LEFT_STICK },
+        { ImGuiKey_GamepadR3, SDL_GAMEPAD_BUTTON_RIGHT_STICK },
+    };
+    for (const auto& d : kDigital) io.AddKeyEvent(d.key, SDL_GetGamepadButton(pad, d.button));
+
+    // triggers and stick directions: an amount 0..1 between a starting value (dead zone) and
+    // the end of the axis; SDL's axes are positive to the right and downwards
+    static const struct { ImGuiKey key; SDL_GamepadAxis axis; float from, to; } kAnalog[] = {
+        { ImGuiKey_GamepadL2, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 3900.0f, 32767.0f },
+        { ImGuiKey_GamepadR2, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 3900.0f, 32767.0f },
+        { ImGuiKey_GamepadLStickLeft, SDL_GAMEPAD_AXIS_LEFTX, -7849.0f, -32768.0f },
+        { ImGuiKey_GamepadLStickRight, SDL_GAMEPAD_AXIS_LEFTX, 7849.0f, 32767.0f },
+        { ImGuiKey_GamepadLStickUp, SDL_GAMEPAD_AXIS_LEFTY, -7849.0f, -32768.0f },
+        { ImGuiKey_GamepadLStickDown, SDL_GAMEPAD_AXIS_LEFTY, 7849.0f, 32767.0f },
+        { ImGuiKey_GamepadRStickLeft, SDL_GAMEPAD_AXIS_RIGHTX, -7849.0f, -32768.0f },
+        { ImGuiKey_GamepadRStickRight, SDL_GAMEPAD_AXIS_RIGHTX, 7849.0f, 32767.0f },
+        { ImGuiKey_GamepadRStickUp, SDL_GAMEPAD_AXIS_RIGHTY, -7849.0f, -32768.0f },
+        { ImGuiKey_GamepadRStickDown, SDL_GAMEPAD_AXIS_RIGHTY, 7849.0f, 32767.0f },
+    };
+    for (const auto& a : kAnalog)
+    {
+        float v = AxisAmount(SDL_GetGamepadAxis(pad, a.axis), a.from, a.to);
+        io.AddKeyAnalogEvent(a.key, v > 0.1f, v);
+    }
+}
+
+bool Pad_PlayStation(int index)
+{
+    // (an XInput pad in that slot is never a PlayStation one)
+    if (index < 0 || index > 3 || SlotHasController(index)) return false;
+    std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
+    return s_sdlReady && s_sdlSlot[index] && SdlGamepad_PlayStation(s_sdlSlot[index]);
+}
 
 bool Pad_Read(int index, PadState& out)
 {
-    if (index < 0 || index > 3) return false;
-    // XInput first, as before SDL was added (player 1's slot is always queried)
-    XINPUT_STATE st{};
-    if (XInputRead(index, st, index == 0))
+    if (static_cast<unsigned>(index) > 3u) return false;   // only slots 0..3 exist (negatives wrap high)
+    // XInput first; slot 0 is always asked so player 1's pad is found at once
+    XINPUT_STATE state;
+    if (QuerySlotState(index, state, index == 0))
     {
-        out.buttons = st.Gamepad.wButtons;
-        out.lx = st.Gamepad.sThumbLX;
-        out.ly = st.Gamepad.sThumbLY;
-        out.rx = st.Gamepad.sThumbRX;
-        out.ry = st.Gamepad.sThumbRY;
-        out.lt = st.Gamepad.bLeftTrigger;
-        out.rt = st.Gamepad.bRightTrigger;
+        const XINPUT_GAMEPAD& g = state.Gamepad;
+        out.buttons = g.wButtons;   // (PAD_* bits use XInput's values)
+        out.lx = g.sThumbLX;
+        out.ly = g.sThumbLY;
+        out.rx = g.sThumbRX;
+        out.ry = g.sThumbRY;
+        out.lt = g.bLeftTrigger;
+        out.rt = g.bRightTrigger;
         return true;
     }
-    std::lock_guard lk(s_mutex);
-    if (!Update() || !s_slot[index]) return false;
-    SdlGamepad_Read(s_slot[index], out);
+    // else an SDL pad that has this slot
+    std::lock_guard<std::recursive_mutex> lock(s_sdlLock);
+    if (!SdlUpdate() || !s_sdlSlot[index]) return false;
+    SdlGamepad_Read(s_sdlSlot[index], out);
     return true;
 }
 
 void Pad_SetRumble(int index, uint16_t low, uint16_t high)
 {
-    if (index < 0 || index > 3) return;
-    XINPUT_VIBRATION v{};
-    v.wLeftMotorSpeed = low;
-    v.wRightMotorSpeed = high;
-    XInputSetState(index, &v);   // harmless when no XInput controller has this number
-    if (s_xConnected[index]) return;
-    // stopping also happens in the crash handler: never wait for the lock there
-    std::unique_lock lk(s_mutex, std::defer_lock);
-    if (low || high) lk.lock();
-    else if (!lk.try_lock()) return;
-    // XInput motors run until changed; SDL's stop after a duration (at most ~65 s)
-    if (s_init && s_slot[index]) SDL_RumbleGamepad(s_slot[index], low, high, low || high ? 0xFFFF : 0);
+    if (static_cast<unsigned>(index) > 3u) return;   // no such slot
+    // XInput is always told (it does nothing when no pad is in the slot)
+    XINPUT_VIBRATION vibration{ low, high };
+    if (XInputSetState((DWORD)index, &vibration) == ERROR_SUCCESS) return;   // an XInput pad took it
+
+    // An SDL pad. Turning the motors off is also done by the crash handler, which must never
+    // block on the lock (another thread may hold it forever): then only try it.
+    std::unique_lock<std::recursive_mutex> lock(s_sdlLock, std::defer_lock);
+    bool stopping = low == 0 && high == 0;
+    if (stopping)
+    {
+        if (!lock.try_lock()) return;
+    }
+    else
+        lock.lock();
+    if (s_sdlReady && s_sdlSlot[index])
+        SDL_RumbleGamepad(s_sdlSlot[index], low, high, stopping ? 0 : 0xFFFF);   // (runs until changed again)
 }
 
-bool Pad_PlayStation(int index)
+bool Key_Down(int vk)
 {
-    if (index < 0 || index > 3 || s_xConnected[index]) return false;
-    std::lock_guard lk(s_mutex);
-    return s_init && s_slot[index] && SdlGamepad_PlayStation(s_slot[index]);
+    // (the high bit: the key is down right now)
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
-
-// ImGui's Win32 backend reads XInput user 0 only: without one, the launcher and the
-// settings are driven by the first SDL controller (ui.cpp, every frame).
-void Pad_FeedImGui()
-{
-    if (XInputPresent(0)) return;   // two sources would fight
-    std::lock_guard lk(s_mutex);
-    if (!Update()) return;
-    SDL_Gamepad* p = nullptr;
-    for (SDL_Gamepad* s : s_slot)
-        if (s && !p) p = s;
-    if (!p && !s_waiting.empty()) p = s_waiting.front();
-    if (!p) return;
-    ImGuiIO& io = ImGui::GetIO();
-    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-    static const struct { ImGuiKey k; SDL_GamepadButton b; } kButtons[] = {
-        { ImGuiKey_GamepadStart, SDL_GAMEPAD_BUTTON_START }, { ImGuiKey_GamepadBack, SDL_GAMEPAD_BUTTON_BACK },
-        { ImGuiKey_GamepadFaceDown, SDL_GAMEPAD_BUTTON_SOUTH }, { ImGuiKey_GamepadFaceRight, SDL_GAMEPAD_BUTTON_EAST },
-        { ImGuiKey_GamepadFaceLeft, SDL_GAMEPAD_BUTTON_WEST }, { ImGuiKey_GamepadFaceUp, SDL_GAMEPAD_BUTTON_NORTH },
-        { ImGuiKey_GamepadDpadLeft, SDL_GAMEPAD_BUTTON_DPAD_LEFT }, { ImGuiKey_GamepadDpadRight, SDL_GAMEPAD_BUTTON_DPAD_RIGHT },
-        { ImGuiKey_GamepadDpadUp, SDL_GAMEPAD_BUTTON_DPAD_UP }, { ImGuiKey_GamepadDpadDown, SDL_GAMEPAD_BUTTON_DPAD_DOWN },
-        { ImGuiKey_GamepadL1, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER }, { ImGuiKey_GamepadR1, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER },
-        { ImGuiKey_GamepadL3, SDL_GAMEPAD_BUTTON_LEFT_STICK }, { ImGuiKey_GamepadR3, SDL_GAMEPAD_BUTTON_RIGHT_STICK },
-    };
-    for (auto& k : kButtons) io.AddKeyEvent(k.k, SDL_GetGamepadButton(p, k.b));
-    // analog: the same thresholds as the Win32 backend uses for XInput
-    auto analog = [&](ImGuiKey key, SDL_GamepadAxis a, float lo, float hi) {
-        float v = (SDL_GetGamepadAxis(p, a) - lo) / (hi - lo);
-        v = v < 0 ? 0 : v > 1 ? 1 : v;
-        io.AddKeyAnalogEvent(key, v > 0.1f, v);
-    };
-    analog(ImGuiKey_GamepadL2, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 3900, 32767);
-    analog(ImGuiKey_GamepadR2, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 3900, 32767);
-    // SDL: down and right positive
-    analog(ImGuiKey_GamepadLStickLeft, SDL_GAMEPAD_AXIS_LEFTX, -7849, -32768);
-    analog(ImGuiKey_GamepadLStickRight, SDL_GAMEPAD_AXIS_LEFTX, 7849, 32767);
-    analog(ImGuiKey_GamepadLStickUp, SDL_GAMEPAD_AXIS_LEFTY, -7849, -32768);
-    analog(ImGuiKey_GamepadLStickDown, SDL_GAMEPAD_AXIS_LEFTY, 7849, 32767);
-    analog(ImGuiKey_GamepadRStickLeft, SDL_GAMEPAD_AXIS_RIGHTX, -7849, -32768);
-    analog(ImGuiKey_GamepadRStickRight, SDL_GAMEPAD_AXIS_RIGHTX, 7849, 32767);
-    analog(ImGuiKey_GamepadRStickUp, SDL_GAMEPAD_AXIS_RIGHTY, -7849, -32768);
-    analog(ImGuiKey_GamepadRStickDown, SDL_GAMEPAD_AXIS_RIGHTY, 7849, 32767);
-}
-
-bool Key_Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }

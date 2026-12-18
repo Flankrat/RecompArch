@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """LZX decompression: the Microsoft LZX of CAB files and of compressed Xbox 360 executables.
 
   import lzx
@@ -32,7 +33,8 @@ PRETREE_NUM, LENGTH_NUM, ALIGNED_NUM = 20, 249, 8
 VERBATIM, ALIGNED, UNCOMPRESSED = 1, 2, 3
 FAST = 10                       # Huffman codes up to this long are decoded with one table lookup
 
-# extra bits and base offset of each position slot (libmspack's tables)
+# extra bits and base offset of each position slot (libmspack's tables). These tables are
+# LZX format constants: any implementation must reproduce them to read the format.
 EXTRA_BITS, POSITION_BASE = [], []
 _j = 0
 for _i in range(0, 52, 2):

@@ -1,10 +1,9 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// D3DCompile and D3DCreateBlob for dxvk-native, on vkd3d-shader (HLSL -> DXBC, the
-// compiler Wine and Proton use). The renderer's generated shaders, its utility shaders and
-// ImGui's compile through this unless the shader cache has them.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// D3DCompile and D3DCreateBlob for the Direct3D 11 renderer on Linux (dxvk-native): the
+// renderer's HLSL is compiled to DXBC by vkd3d-shader, which is linked in, instead of
+// Microsoft's d3dcompiler_47. Only what the renderer uses is supported (no include handler).
 #include <d3dcompiler.h>
 #include <vkd3d_shader.h>
-
 #include <atomic>
 #include <cstring>
 #include <new>
@@ -12,10 +11,11 @@
 
 namespace
 {
+// An ID3DBlob: a reference-counted byte buffer.
 class Blob final : public ID3D10Blob
 {
 public:
-    explicit Blob(size_t n) : m_data(n) {}
+    explicit Blob(size_t size) : m_data(size, 0) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override
     {
@@ -29,82 +29,114 @@ public:
         *out = nullptr;
         return E_NOINTERFACE;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refs; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_liveReferences; }
     ULONG STDMETHODCALLTYPE Release() override
     {
-        ULONG n = --m_refs;
-        if (!n) delete this;
-        return n;
+        ULONG left = --m_liveReferences;
+        if (left == 0) delete this;
+        return left;
     }
-    LPVOID STDMETHODCALLTYPE GetBufferPointer() override { return m_data.data(); }
+    void* STDMETHODCALLTYPE GetBufferPointer() override { return m_data.data(); }
     SIZE_T STDMETHODCALLTYPE GetBufferSize() override { return m_data.size(); }
 
 private:
-    std::atomic<ULONG> m_refs{ 1 };
+    std::atomic<ULONG> m_liveReferences{1};
     std::vector<uint8_t> m_data;
 };
 
-ID3DBlob* MakeBlob(const void* data, size_t n)
+// A new blob of `size` bytes, holding a copy of `data` when it is given; null without memory.
+Blob* CreateBlobCopy(const void* data, size_t size)
 {
-    Blob* b = new (std::nothrow) Blob(n);
-    if (b && data && n) memcpy(b->GetBufferPointer(), data, n);
+    Blob* b = new (std::nothrow) Blob(size);
+    if (b && data && size) memcpy(b->GetBufferPointer(), data, size);
     return b;
 }
-}   // namespace
+}  // namespace
 
 extern "C" HRESULT WINAPI D3DCreateBlob(SIZE_T size, ID3DBlob** blob)
 {
     if (!blob) return E_INVALIDARG;
-    *blob = MakeBlob(nullptr, size);
+    *blob = CreateBlobCopy(nullptr, size);
     return *blob ? S_OK : E_OUTOFMEMORY;
 }
 
-extern "C" HRESULT WINAPI D3DCompile(const void* data, SIZE_T size, const char* filename, const D3D_SHADER_MACRO* defines,
-                                     ID3DInclude* include, const char* entry, const char* target, UINT flags1, UINT flags2,
-                                     ID3DBlob** shader, ID3DBlob** errors)
+extern "C" HRESULT WINAPI D3DCompile(const void* sourceData, SIZE_T sourceSize, const char* sourceName, const D3D_SHADER_MACRO* defines, ID3DInclude* includeHandler, const char* entryPoint, const char* targetProfile, UINT compileFlags, UINT effectFlags, ID3DBlob** compiledShader, ID3DBlob** errorMessages)
 {
-    (void)flags1;
-    (void)flags2;
-    if (shader) *shader = nullptr;
-    if (errors) *errors = nullptr;
-    if (include) return E_NOTIMPL;   // not used by the runtime
-
-    std::vector<vkd3d_shader_macro> macros;
-    for (const D3D_SHADER_MACRO* d = defines; d && d->Name; d++) macros.push_back({ d->Name, d->Definition ? d->Definition : "" });
-
-    vkd3d_shader_preprocess_info pp{};
-    pp.type = VKD3D_SHADER_STRUCTURE_TYPE_PREPROCESS_INFO;
-    pp.macros = macros.data();
-    pp.macro_count = (unsigned)macros.size();
-
-    vkd3d_shader_hlsl_source_info hlsl{};
-    hlsl.type = VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO;
-    hlsl.next = &pp;
-    hlsl.entry_point = entry;
-    hlsl.profile = target;
-
-    vkd3d_shader_compile_option options[] = {
-        { VKD3D_SHADER_COMPILE_OPTION_API_VERSION, VKD3D_SHADER_API_VERSION_1_19 },
+    // Hands an output back empty; a caller that passed no output is simply skipped.
+    auto giveBackNull = [](ID3DBlob** output)
+    {
+        if (output != nullptr) *output = nullptr;
     };
-    vkd3d_shader_compile_info info{};
-    info.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
-    info.next = &hlsl;
-    info.source.code = data;
-    info.source.size = size;
-    info.source_type = VKD3D_SHADER_SOURCE_HLSL;
-    info.target_type = VKD3D_SHADER_TARGET_DXBC_TPF;
-    info.options = options;
-    info.option_count = sizeof(options) / sizeof(options[0]);
-    info.log_level = VKD3D_SHADER_LOG_WARNING;
-    info.source_name = filename;
 
-    vkd3d_shader_code out{};
-    char* messages = nullptr;
-    int ret = vkd3d_shader_compile(&info, &out, &messages);
-    if (messages && *messages && errors) *errors = MakeBlob(messages, strlen(messages) + 1);
-    vkd3d_shader_free_messages(messages);
-    if (ret < 0) return E_FAIL;
-    if (shader) *shader = MakeBlob(out.code, out.size);
-    vkd3d_shader_free_shader_code(&out);
-    return S_OK;
+    // Include handlers are not supported, so refuse before any work is done.
+    if (includeHandler != nullptr)
+    {
+        giveBackNull(errorMessages);
+        giveBackNull(compiledShader);
+        return E_NOTIMPL;
+    }
+
+    // The macros, as vkd3d wants them (a missing value becomes an empty text).
+    std::vector<vkd3d_shader_macro> macroList;
+    for (const D3D_SHADER_MACRO* macroEntry = defines; macroEntry && macroEntry->Name; ++macroEntry)
+    {
+        vkd3d_shader_macro macro{};
+        macro.name = macroEntry->Name;
+        macro.value = macroEntry->Definition ? macroEntry->Definition : "";
+        macroList.push_back(macro);
+    }
+
+    // These two flag sets have no counterpart in vkd3d and are ignored.
+    static_cast<void>(compileFlags);
+    static_cast<void>(effectFlags);
+
+    // From here on an output is either a fresh blob or null.
+    giveBackNull(compiledShader);
+    giveBackNull(errorMessages);
+
+    // Built innermost first, since each description points at the next; the members of each are
+    // assigned from the last one back to the first.
+    vkd3d_shader_preprocess_info preprocessInfo{};
+    preprocessInfo.macro_count = (unsigned int)macroList.size();
+    preprocessInfo.macros = macroList.data();
+    preprocessInfo.next = nullptr;
+    preprocessInfo.type = VKD3D_SHADER_STRUCTURE_TYPE_PREPROCESS_INFO;
+
+    vkd3d_shader_hlsl_source_info hlslInfo{};
+    hlslInfo.entry_point = entryPoint;
+    hlslInfo.profile = targetProfile;
+    hlslInfo.next = &preprocessInfo;
+    hlslInfo.type = VKD3D_SHADER_STRUCTURE_TYPE_HLSL_SOURCE_INFO;
+
+    vkd3d_shader_compile_option apiVersionOption{};
+    apiVersionOption.value = VKD3D_SHADER_API_VERSION_1_19;
+    apiVersionOption.name = VKD3D_SHADER_COMPILE_OPTION_API_VERSION;
+
+    vkd3d_shader_compile_info compileInfo{};
+    compileInfo.source_name = sourceName;
+    compileInfo.log_level = VKD3D_SHADER_LOG_WARNING;
+    compileInfo.option_count = 1;
+    compileInfo.options = &apiVersionOption;
+    compileInfo.target_type = VKD3D_SHADER_TARGET_DXBC_TPF;
+    compileInfo.source_type = VKD3D_SHADER_SOURCE_HLSL;
+    compileInfo.source.size = sourceSize;
+    compileInfo.source.code = sourceData;
+    compileInfo.next = &hlslInfo;
+    compileInfo.type = VKD3D_SHADER_STRUCTURE_TYPE_COMPILE_INFO;
+
+    vkd3d_shader_code compiledCode{};
+    char* messageText = nullptr;
+    const int vkd3dResult = vkd3d_shader_compile(&compileInfo, &compiledCode, &messageText);
+    const bool compiled = vkd3dResult >= 0;
+
+    // The shader output comes first: it exists only after a success.
+    if (compiled && compiledShader) *compiledShader = CreateBlobCopy(compiledCode.code, compiledCode.size);
+    vkd3d_shader_free_shader_code(&compiledCode);
+
+    // Messages exist after a failure as well as after a success.
+    if (messageText && messageText[0] && errorMessages)
+        *errorMessages = CreateBlobCopy(messageText, strlen(messageText) + 1);
+    vkd3d_shader_free_messages(messageText);
+
+    return compiled ? S_OK : E_FAIL;
 }

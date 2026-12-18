@@ -1,34 +1,41 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// PNG through SDL3's built-in loader and writer (web images: image_decode.cpp).
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Reading and writing PNG files on Linux, for texture packs and texture dumps, using the PNG
+// support built into SDL3.
 #include "../image.h"
-
 #include <SDL3/SDL.h>
-
 #include <cstring>
 
-void Image_Init() {}
-
-bool Image_LoadPNG(const std::filesystem::path& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba)
+void Image_Init()
 {
-    SDL_Surface* s = SDL_LoadPNG(path.c_str());
-    if (!s) return false;
-    // ABGR8888 is R, G, B, A in memory
-    SDL_Surface* c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_ABGR8888);
-    SDL_DestroySurface(s);
-    if (!c) return false;
-    width = (uint32_t)c->w;
-    height = (uint32_t)c->h;
-    rgba.resize((size_t)width * height * 4);
-    for (uint32_t y = 0; y < height; y++) memcpy(rgba.data() + (size_t)y * width * 4, (uint8_t*)c->pixels + (size_t)y * c->pitch, width * 4);
-    SDL_DestroySurface(c);
-    return width && height;
+    // SDL needs no setup for its PNG reader and writer.
 }
 
-bool Image_SavePNG(const std::filesystem::path& path, uint32_t w, uint32_t h, const uint32_t* rgba)
+bool Image_LoadPNG(const std::filesystem::path& sourceFile, uint32_t& columns, uint32_t& rows, std::vector<uint8_t>& rgbaBytes)
 {
-    SDL_Surface* s = SDL_CreateSurfaceFrom((int)w, (int)h, SDL_PIXELFORMAT_ABGR8888, (void*)rgba, (int)w * 4);
+    SDL_Surface* loaded = SDL_LoadPNG(sourceFile.c_str());
+    if (!loaded) return false;
+    // Callers expect RGBA8. On a little-endian CPU this SDL format lays each pixel out in
+    // memory as red, green, blue, then alpha, one byte each.
+    SDL_Surface* rgba = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ABGR8888);
+    SDL_DestroySurface(loaded);
+    if (!rgba) return false;
+    const uint32_t w = (uint32_t)rgba->w, h = (uint32_t)rgba->h;
+    rgbaBytes.resize((size_t)w * h * 4);
+    // Copy row by row: the surface's rows may be padded (pitch).
+    for (uint32_t y = 0; y < h; y++)
+        memcpy(rgbaBytes.data() + (size_t)y * w * 4, (const uint8_t*)rgba->pixels + (size_t)y * rgba->pitch, (size_t)w * 4);
+    SDL_DestroySurface(rgba);
+    columns = w;
+    rows = h;
+    return w != 0 && h != 0;
+}
+
+bool Image_SavePNG(const std::filesystem::path& destinationFile, uint32_t columns, uint32_t rows, const uint32_t* colorWords)
+{
+    // A surface that only points at the caller's pixels (no copy).
+    SDL_Surface* s = SDL_CreateSurfaceFrom((int)columns, (int)rows, SDL_PIXELFORMAT_ABGR8888, (void*)colorWords, (int)(columns * 4));
     if (!s) return false;
-    bool ok = SDL_SavePNG(s, path.c_str());
+    bool ok = SDL_SavePNG(s, destinationFile.c_str());
     SDL_DestroySurface(s);
     return ok;
 }

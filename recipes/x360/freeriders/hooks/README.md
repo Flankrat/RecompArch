@@ -5,4 +5,4 @@ is dumped (no symbols: traced from the Kinect/NUI calls).
 
 Licence: MIT, like all of recipes/x360/ and cores/x360/ (their LICENSE files). The program
 links the ReXGlue runtime, parts of which are Apache-2.0, so nothing from RecompArch's
-GPL-2.0-only code (runtime/, tools/) may be copied into these files.
+GPL code (runtime/, tools/; GPL-2.0-or-later) may be copied into these files.

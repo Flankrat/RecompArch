@@ -1,0 +1,11 @@
+{
+  "_aMetadata": { "_nRecordCount": 40, "_nPerpage": 15, "_bIsComplete": false },
+  "_aRecords": [
+    { "_idRow": 512346, "_sModelName": "Sound", "_sName": "Bell Sounds", "_bHasFiles": true,
+      "_tsDateAdded": 1765000000, "_tsDateModified": 1765000000, "_nViewCount": "77 views",
+      "_aSubmitter": { "_sName": "Chime" } },
+    { "_idRow": 0, "_sModelName": "Mod", "_sName": "No id", "_bHasFiles": true },
+    { "_idRow": 512347, "_sModelName": "mod", "_sName": "Lower-case model", "_bHasFiles": true },
+    "not an object"
+  ]
+}

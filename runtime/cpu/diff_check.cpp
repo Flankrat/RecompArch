@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // A debugging aid for code the recompiler got wrong: RECOMP_DIFF=<address>[-<end>][,<count>]
 // with a game library built by tools/build_game_dll.py --diff-check. (",interp" after the
 // count: the watched functions run in the interpreter every time instead, nothing compared, for

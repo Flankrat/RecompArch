@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Writes the tested-games list the program ships with: what we saw of each GameCube / Wii disc
 without a recipe that we tried (runtime/install/tested_games.inc, which the hub and the Android app
 show next to such a game before it is built, and docs/tested-games.md).

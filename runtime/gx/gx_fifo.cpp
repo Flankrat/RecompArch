@@ -1,5 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// GX command processor: CP/PE registers, write-gather pipe and opcode decoding.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// GX_ComputeLayout follows Dolphin's VertexLoaderBase::GetVertexSize and the vertex loaders'
+// GetSize tables (Copyright 2008-2014 Dolphin Emulator Project, GPL-2.0-or-later; commit 44f6a70).
+// RunCommands is ported from Dolphin's OpcodeDecoding.h / .cpp (Copyright 2008 Dolphin Emulator
+// Project, GPL-2.0-or-later; commit 44f6a70): see the note above it for what was changed.
 #include "gx_state.h"
 #include "gx_stats.h"
 #include "fifo_record.h"
@@ -12,37 +15,48 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
+#include <concepts>
 #include <deque>
+#include <format>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <cstdlib>
 #include <vector>
 
 GXState g_gx;
 
-uint32_t PI_GetFifoWptr();
-void PI_SetFifoWptr(uint32_t v);
+// The PI's CPU FIFO registers (hw/mmio.cpp)
 uint32_t PI_GetFifoBase();
 uint32_t PI_GetFifoEnd();
+uint32_t PI_GetFifoWptr();
+void PI_SetFifoWptr(uint32_t v);
 
-// ------------------------------------------------------------------ vertex layout
 // formats 5-7 aren't defined; the hardware reads them as floats (Dolphin's InvalidFloat5-7),
 // so they take 4 bytes each: 0 made a draw shorter than the game wrote it and the command
 // stream went out of step after it
-static const uint8_t kCompSize[8] = { 1, 1, 2, 2, 4, 4, 4, 4 };
-static const uint8_t kColorSize[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
+static const uint8_t kVertexComponentBytes[8] = { 1, 1, 2, 2, 4, 4, 4, 4 };
+static const uint8_t kVertexColorBytes[8] = { 2, 3, 4, 2, 3, 4, 0, 0 };
 
+// The vertex format of VAT slot vat with the current vertex descriptor, and the size of one
+// vertex in the command stream (Dolphin: VertexLoaderBase::GetVertexSize with the GetSize
+// tables of VertexLoader_Position / _Normal / _Color / _TextCoord.h; fields from CPMemory.h's
+// TVtxDesc and UVAT_group0-2). Counts are stored as numbers of components: posCnt 2 or 3,
+// nrmCnt 1 (N) or 3 (NBT), texCnt 1 or 2; colCnt is the VAT's RGB / RGBA bit (unused: the
+// colour format alone decides what is read, as in Dolphin).
 void GX_ComputeLayout(int vat, VertexLayout& l)
 {
-    uint32_t lo = g_gx.cp[CP_VCD_LO];
-    uint32_t hi = g_gx.cp[CP_VCD_HI];
-    uint32_t a = g_gx.cp[CP_VAT_A + vat];
-    uint32_t b = g_gx.cp[CP_VAT_B + vat];
-    uint32_t c = g_gx.cp[CP_VAT_C + vat];
+    const uint32_t lo = g_gx.cp[CP_VCD_LO], hi = g_gx.cp[CP_VCD_HI];
+    const uint32_t g0 = g_gx.cp[CP_VAT_A + vat], g1 = g_gx.cp[CP_VAT_B + vat], g2 = g_gx.cp[CP_VAT_C + vat];
+    l = {};
 
+    // TVtxDesc low: PosMatIdx bit 0, Tex0-7MatIdx bits 1-8, Position 9-10, Normal 11-12,
+    // Color0 13-14, Color1 15-16; high: TexCoord i at bits 2i (NotPresent / Direct / Index8 / Index16)
     l.posMtxIdx = lo & 1;
     for (int i = 0; i < 8; i++) l.texMtxIdx[i] = (lo >> (1 + i)) & 1;
     l.pos = (lo >> 9) & 3;
@@ -51,69 +65,79 @@ void GX_ComputeLayout(int vat, VertexLayout& l)
     l.col[1] = (lo >> 15) & 3;
     for (int i = 0; i < 8; i++) l.tex[i] = (hi >> (2 * i)) & 3;
 
-    l.posCnt = a & 1;
-    l.posFmt = (a >> 1) & 7;
-    l.posShift = (a >> 4) & 31;
-    l.nrmCnt = (a >> 9) & 1;
-    l.nrmFmt = (a >> 10) & 7;
-    l.colCnt[0] = (a >> 13) & 1;
-    l.colFmt[0] = (a >> 14) & 7;
-    l.colCnt[1] = (a >> 17) & 1;
-    l.colFmt[1] = (a >> 18) & 7;
-    l.texCnt[0] = (a >> 21) & 1;
-    l.texFmt[0] = (a >> 22) & 7;
-    l.texShift[0] = (a >> 25) & 31;
-    l.byteDequant = (a >> 30) & 1;
-    l.nrmIndex3 = (a >> 31) & 1;
-    l.texCnt[1] = b & 1; l.texFmt[1] = (b >> 1) & 7; l.texShift[1] = (b >> 4) & 31;
-    l.texCnt[2] = (b >> 9) & 1; l.texFmt[2] = (b >> 10) & 7; l.texShift[2] = (b >> 13) & 31;
-    l.texCnt[3] = (b >> 18) & 1; l.texFmt[3] = (b >> 19) & 7; l.texShift[3] = (b >> 22) & 31;
-    l.texCnt[4] = (b >> 27) & 1; l.texFmt[4] = (b >> 28) & 7; l.texShift[4] = c & 31;
-    l.texCnt[5] = (c >> 5) & 1; l.texFmt[5] = (c >> 6) & 7; l.texShift[5] = (c >> 9) & 31;
-    l.texCnt[6] = (c >> 14) & 1; l.texFmt[6] = (c >> 15) & 7; l.texShift[6] = (c >> 18) & 31;
-    l.texCnt[7] = (c >> 23) & 1; l.texFmt[7] = (c >> 24) & 7; l.texShift[7] = (c >> 27) & 31;
-
-    uint32_t size = 0;
-    size += l.posMtxIdx;
-    for (int i = 0; i < 8; i++) size += l.texMtxIdx[i];
-    auto attrSize = [](uint8_t type, uint32_t direct) -> uint32_t {
-        switch (type)
-        {
-        case 1: return direct;
-        case 2: return 1;
-        case 3: return 2;
-        default: return 0;
-        }
+    // UVAT_group0: PosElements bit 0, PosFormat 1-3, PosFrac 4-8, NormalElements 9,
+    // NormalFormat 10-12, Color0Elements 13, Color0Comp 14-16, Color1Elements 17,
+    // Color1Comp 18-20, Tex0 elements 21 / format 22-24 / frac 25-29, ByteDequant 30,
+    // NormalIndex3 31
+    l.posCnt = (g0 & 1) ? 3 : 2;
+    l.posFmt = (g0 >> 1) & 7;
+    l.posShift = (g0 >> 4) & 0x1F;
+    l.nrmCnt = ((g0 >> 9) & 1) ? 3 : 1;
+    l.nrmFmt = (g0 >> 10) & 7;
+    l.colCnt[0] = (g0 >> 13) & 1;
+    l.colFmt[0] = (g0 >> 14) & 7;
+    l.colCnt[1] = (g0 >> 17) & 1;
+    l.colFmt[1] = (g0 >> 18) & 7;
+    l.byteDequant = (g0 >> 30) & 1;
+    l.nrmIndex3 = (g0 >> 31) & 1;
+    // texture coordinates: elements bit, 3 format bits, 5 frac bits each (VAT::GetTexFormat,
+    // GetTexElements, GetTexFrac); Tex4's frac is the first field of group 2
+    auto tex = [&](int i, uint32_t g, int bit, uint32_t frac) {
+        l.texCnt[i] = ((g >> bit) & 1) ? 2 : 1;
+        l.texFmt[i] = (g >> (bit + 1)) & 7;
+        l.texShift[i] = frac & 0x1F;
     };
-    size += attrSize(l.pos, kCompSize[l.posFmt] * (l.posCnt ? 3 : 2));
-    if (l.nrm)
+    tex(0, g0, 21, g0 >> 25);
+    tex(1, g1, 0, g1 >> 4);
+    tex(2, g1, 9, g1 >> 13);
+    tex(3, g1, 18, g1 >> 22);
+    tex(4, g1, 27, g2);
+    tex(5, g2, 5, g2 >> 9);
+    tex(6, g2, 14, g2 >> 18);
+    tex(7, g2, 23, g2 >> 27);
+
+    // GetVertexSize: one byte for each matrix index, then each attribute: its data when
+    // direct, else its index (1 or 2 bytes; three of them for NBT normals with NormalIndex3)
+    auto indexSize = [](uint8_t type) -> uint32_t { return type == 2 ? 1 : 2; };
+    uint32_t size = (uint32_t)std::popcount(lo & 0x1FFu);
+    if (l.pos == 1) size += kVertexComponentBytes[l.posFmt] * l.posCnt;
+    else if (l.pos) size += indexSize(l.pos);
+    if (l.nrm == 1) size += kVertexComponentBytes[l.nrmFmt] * 3 * l.nrmCnt;
+    else if (l.nrm) size += indexSize(l.nrm) * (l.nrmCnt == 3 && l.nrmIndex3 ? 3 : 1);
+    for (int i = 0; i < 2; i++)
     {
-        uint32_t n = l.nrmCnt ? 9 : 3;
-        if (l.nrm == 1)
-            size += kCompSize[l.nrmFmt] * n;
-        else
-            size += (l.nrm == 2 ? 1 : 2) * ((l.nrmCnt && l.nrmIndex3) ? 3 : 1);
+        if (l.colFmt[i] > 5) continue;   // undefined colour formats take 0 bytes (Dolphin's GetSize)
+        if (l.col[i] == 1) size += kVertexColorBytes[l.colFmt[i]];
+        else if (l.col[i]) size += indexSize(l.col[i]);
     }
-    for (int i = 0; i < 2; i++) size += attrSize(l.col[i], kColorSize[l.colFmt[i]]);
-    for (int i = 0; i < 8; i++) size += attrSize(l.tex[i], kCompSize[l.texFmt[i]] * (l.texCnt[i] ? 2 : 1));
+    for (int i = 0; i < 8; i++)
+    {
+        if (l.tex[i] == 1) size += kVertexComponentBytes[l.texFmt[i]] * l.texCnt[i];
+        else if (l.tex[i]) size += indexSize(l.tex[i]);
+    }
     l.size = size;
 }
 
-// ------------------------------------------------------------------ PE registers
-static uint16_t s_peRegs[0x40];
-static uint16_t s_peToken = 0;
-static bool s_peTokenInt = false, s_peFinishInt = false;
-static uint16_t s_peIntCtrl = 0;   // bit0 token enable, bit1 finish enable
-// PE flags are set by the GPU thread and acknowledged by the CPU thread
-static std::recursive_mutex s_peMutex;
+// ------------------------------------------------------------------ PE (pixel engine) registers
+// Register file, the token and the two PE interrupts. The GX thread raises the interrupts
+// (token and draw-done commands), the CPU thread acknowledges them: one lock for all of it.
+static uint16_t s_pixelEngineRegisters[64];
+static uint16_t s_lastStreamToken = 0;          // last token the command stream set
+static bool s_tokenInterruptPending = false;       // token interrupt pending
+static bool s_drawDoneInterruptPending = false;      // draw-done interrupt pending
+static uint16_t s_pixelEngineInterruptEnables = 0;        // bit 0: token interrupt on, bit 1: draw-done interrupt on
+// guards all of the above; a thread already holding it may take it again
+using PixelEngineLock = std::recursive_mutex;
+static PixelEngineLock s_pixelEngineLock;
 // draw-done (finish) interrupts raised and acknowledged, for GX_DebugState
-static std::atomic<uint32_t> s_peFinishCount{ 0 }, s_peFinishAcks{ 0 };
+static std::atomic<uint64_t> s_peFinishCount{ 0 }, s_peFinishAcks{ 0 };
 
+// Each PI line is up while its interrupt is pending and enabled
 static void PE_UpdateInterrupts()
 {
-    std::lock_guard lk(s_peMutex);
-    PI_SetInterrupt(INT_CAUSE_PE_TOKEN, s_peTokenInt && (s_peIntCtrl & 1));
-    PI_SetInterrupt(INT_CAUSE_PE_FINISH, s_peFinishInt && (s_peIntCtrl & 2));
+    std::lock_guard lk(s_pixelEngineLock);
+    PI_SetInterrupt(INT_CAUSE_PE_TOKEN, s_tokenInterruptPending && (s_pixelEngineInterruptEnables & 1));
+    PI_SetInterrupt(INT_CAUSE_PE_FINISH, s_drawDoneInterruptPending && (s_pixelEngineInterruptEnables & 2));
 }
 
 uint16_t PE_Read16(uint32_t off)
@@ -121,15 +145,17 @@ uint16_t PE_Read16(uint32_t off)
     GX_PipeTake();   // (what the game has staged comes before this, as it wrote it: hw/mmio.cpp)
     switch (off)
     {
-    case 0x0A:
+    case 0x0A:   // interrupt control
+    {
         // Bits 2 and 3 (token / draw-done interrupt) only acknowledge when written and read
         // as 0 (Dolphin does the same). Handlers update this register by read-modify-write:
         // Brawl's SDK reads it, sets its own bit and writes it back. Read back as set, a
         // pending draw-done went out with the token handler's write and was acknowledged
         // unseen, and the game waited for it forever (in GXDrawDone).
-        return s_peIntCtrl & 3;
-    case 0x0E:
-        return s_peToken;
+        return s_pixelEngineInterruptEnables & 3;
+    }
+    case 0x0E:   // token
+        return s_lastStreamToken;
     case 0x10: case 0x12: case 0x14: case 0x16:   // bounding box left/right/top/bottom
     {
         extern uint16_t Render_ReadBBox(uint32_t peOffset);
@@ -141,7 +167,7 @@ uint16_t PE_Read16(uint32_t off)
             extern uint16_t Render_ReadPerfCounter(uint32_t peOffset);
             return Render_ReadPerfCounter(off);
         }
-        return s_peRegs[(off / 2) & 0x3F];
+        return s_pixelEngineRegisters[(off >> 1) & 63];
     }
 }
 
@@ -150,33 +176,42 @@ void PE_Write16(uint32_t off, uint16_t v)
     GX_PipeTake();
     switch (off)
     {
-    case 0x0A:
+    case 0x0A:   // interrupt control: enables, and acknowledges in bits 2 (token) and 3 (draw-done)
     {
-        std::lock_guard lk(s_peMutex);
-        s_peIntCtrl = v & 3;
-        if (v & 4) s_peTokenInt = false;
+        std::lock_guard lk(s_pixelEngineLock);
+        s_pixelEngineInterruptEnables = v & 3;
+        if (v & 4) s_tokenInterruptPending = false;
         if (v & 8)
         {
-            s_peFinishInt = false;
+            s_drawDoneInterruptPending = false;
             s_peFinishAcks++;
         }
         PE_UpdateInterrupts();
         break;
     }
     case 0x0E:
-        s_peToken = v;
+    {
+        std::lock_guard lk(s_pixelEngineLock);
+        s_lastStreamToken = v;
         break;
+    }
     default:
-        s_peRegs[(off / 2) & 0x3F] = v;
+        s_pixelEngineRegisters[(off >> 1) & 63] = v;
         break;
     }
 }
 
-// ------------------------------------------------------------------ CP registers (memory-mapped)
-static uint16_t s_cpRegs[0x40];
-static uint32_t s_cpFifoBase, s_cpFifoEnd, s_cpHiWM, s_cpLoWM, s_cpRWDist, s_cpWptr, s_cpRptr, s_cpBreak;
+// ------------------------------------------------------------------ CP (command processor) registers
+// 16-bit register file (entry 1: control, entry 3: performance select) and the GP FIFO's
+// 32-bit registers as the game set them
+static uint16_t s_commandProcessorRegisters[64];
+static uint32_t s_cmdFifoStartAddress = 0, s_cmdFifoEndAddress = 0;
+static uint32_t s_cmdFifoHighMark = 0, s_cmdFifoLowMark = 0;    // high / low watermark
+static uint32_t s_cmdFifoGameSpan = 0;                // read/write distance as written
+static uint32_t s_cmdFifoWritePosition = 0, s_cmdFifoReadPosition = 0;
+static uint32_t s_cmdFifoBreakAddress = 0;                 // breakpoint address
 
-std::unique_lock<std::mutex> GX_SyncGPU();
+std::unique_lock<std::mutex> GX_SyncGPU();   // (the GX thread section)
 std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why);   // (the same; the game thread's wait counted as `why`)
 
 // ---- FIFO breakpoint (CP control bit 1 = breakpoint on, bit 5 = its interrupt on; status
@@ -215,7 +250,7 @@ static bool s_cpRptrWritten = false;   // ... since the GP was last handed a FIF
 static void GX_KickGPU();   // the GP may read on: process what it holds (GPU thread section)
 static bool FeedGPFifo();   // the GP's FIFO is one the CPU filled in RAM: hand its commands over (true if any)
 static std::recursive_mutex s_breakMutex;
-static uint32_t s_gatherCount = 0;                // bytes in the current 32-byte burst
+static uint32_t s_burstBytesCollected = 0;                // bytes in the current 32-byte burst
 
 // The last FIFO breakpoint events, for the hang watchdog's report (GX_DebugState): kept in
 // memory, so a game's frame sync can be seen where it stopped without RECOMP_GX_BREAK_LOG,
@@ -231,7 +266,7 @@ static void BreakEventAdd(char kind, uint32_t a, uint32_t b, int64_t pos)
 {
     std::lock_guard lk(s_breakMutex);   // (the GPU thread adds hits)
     s_breakEvents[s_breakEventCount++ % std::size(s_breakEvents)] =
-        { kind, a, b, pos, s_streamW.load() - (int64_t)s_gatherCount, s_streamDone.load() };
+        { kind, a, b, pos, s_streamW.load() - (int64_t)s_burstBytesCollected, s_streamDone.load() };
 }
 // Bytes the GP was sent that never reached the FIFO in RAM: the start of a burst still in the
 // gather pipe when the CPU redirected it (GXRedirectWriteGatherPipe, a display list). Ours
@@ -270,9 +305,9 @@ static const FifoStreamPos* FifoStreamPosOf(uint32_t base)
 static int64_t HeldDistance()
 {
     int64_t stop = s_gpStopAt.load();
-    if (!s_breakHit.load() || stop < 0 || !(s_cpRegs[1] & 2)) return 0;
-    if ((s_cpFifoBase & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return 0;
-    return std::max<int64_t>(0, s_streamW.load() - (int64_t)s_gatherCount - stop);
+    if (!s_breakHit.load() || stop < 0 || !(s_commandProcessorRegisters[1] & 2)) return 0;
+    if ((s_cmdFifoStartAddress & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return 0;
+    return std::max<int64_t>(0, s_streamW.load() - (int64_t)s_burstBytesCollected - stop);
 }
 
 // The FIFO's fill against its watermarks (CP status bits 0 and 1). On the hardware a CPU
@@ -286,17 +321,17 @@ static int64_t HeldDistance()
 // read/write distance).
 static bool CP_OverHighWatermark()
 {
-    return s_cpHiWM && HeldDistance() > (int64_t)s_cpHiWM;
+    return s_cmdFifoHighMark && HeldDistance() > (int64_t)s_cmdFifoHighMark;
 }
 static bool CP_UnderLowWatermark()
 {
-    return HeldDistance() < (int64_t)s_cpLoWM;
+    return HeldDistance() < (int64_t)s_cmdFifoLowMark;
 }
 
 static void CP_UpdateInterrupts()
 {
     std::lock_guard lk(s_breakMutex);
-    uint16_t ctrl = s_cpRegs[1];
+    uint16_t ctrl = s_commandProcessorRegisters[1];
     bool bp = s_breakHit.load() && (ctrl & 0x22) == 0x22;
     // (the watermark interrupts only with GP reads on, as in Dolphin)
     bool over = (ctrl & 5) == 5 && CP_OverHighWatermark();
@@ -307,7 +342,7 @@ static void CP_UpdateInterrupts()
 // The CPU wrote more while the GP is held: the watermarks may have been crossed
 static inline void CP_CheckWatermarks()
 {
-    if (s_gpStopAt.load(std::memory_order_relaxed) >= 0 && (s_cpRegs[1] & 0xC)) CP_UpdateInterrupts();
+    if (s_gpStopAt.load(std::memory_order_relaxed) >= 0 && (s_commandProcessorRegisters[1] & 0xC)) CP_UpdateInterrupts();
 }
 
 // The GP has executed up to s_streamDone: hit an armed breakpoint it has reached.
@@ -324,7 +359,7 @@ static void CP_CheckBreakpoint()
     CP_UpdateInterrupts();
 }
 
-// (Re)arm the breakpoint at the address in s_cpBreak: how far behind the GP's FIFO write
+// (Re)arm the breakpoint at the address in s_cmdFifoBreakAddress: how far behind the GP's FIFO write
 // pointer it is (the FIFO wraps between its base and end) gives its stream position. The GP's
 // FIFO is the CPU's (PI registers) unless the CPU writes another one (s_fifoStreamPos).
 // The breakpoint went off while GP reads were off: the GP stays put until reads come back on
@@ -350,12 +385,12 @@ static void CP_ArmBreakpoint()
         std::lock_guard lk(s_breakMutex);
         s_releaseDeferred = false;   // (still stopped where it was: the new address decides)
         uint32_t base = PI_GetFifoBase(), end = PI_GetFifoEnd();
-        uint32_t wptr = PI_GetFifoWptr() & 0x1FFFFFFF, brk = s_cpBreak & 0x1FFFFFE0;
+        uint32_t wptr = PI_GetFifoWptr() & 0x1FFFFFFF, brk = s_cmdFifoBreakAddress & 0x1FFFFFE0;
         // the PI write pointer only moves in whole bursts: the partial one is after it
-        int64_t wptrPos = s_streamW.load() - s_gatherCount;
+        int64_t wptrPos = s_streamW.load() - s_burstBytesCollected;
         // the GP reads a FIFO of its own (the CPU writes another): the breakpoint is in that one
         // (also when it is the CPU's again by now: its commands are still in RAM, not sent)
-        if (GPFifoPending(s_cpFifoBase & 0x1FFFFFE0))
+        if (GPFifoPending(s_cmdFifoStartAddress & 0x1FFFFFE0))
         {
             // in a FIFO the CPU filled that the GP hasn't been given yet: where it is in the
             // stream is known once it is handed over (FeedGPFifo, then armed again)
@@ -364,11 +399,11 @@ static void CP_ArmBreakpoint()
             CP_UpdateInterrupts();
             return;
         }
-        const FifoStreamPos* gp = RecordingToRAM() ? FifoStreamPosOf(s_cpFifoBase & 0x1FFFFFE0) : nullptr;
+        const FifoStreamPos* gp = RecordingToRAM() ? FifoStreamPosOf(s_cmdFifoStartAddress & 0x1FFFFFE0) : nullptr;
         if (gp)
         {
-            base = s_cpFifoBase & 0x1FFFFFE0;
-            end = s_cpFifoEnd & 0x1FFFFFE0;
+            base = s_cmdFifoStartAddress & 0x1FFFFFE0;
+            end = s_cmdFifoEndAddress & 0x1FFFFFE0;
             wptr = gp->wptr;
             wptrPos = gp->pos;
         }
@@ -442,7 +477,7 @@ static void CP_ArmBreakpoint()
         bool rereads = false;
         if (s_cpRptrSet && size)
         {
-            uint32_t r = s_cpRptr & 0x1FFFFFE0, w = s_cpWptr & 0x1FFFFFE0;
+            uint32_t r = s_cmdFifoReadPosition & 0x1FFFFFE0, w = s_cmdFifoWritePosition & 0x1FFFFFE0;
             uint32_t toBrk = brk >= r ? brk - r : brk + size - r, toW = w >= r ? w - r : w + size - r;
             rereads = toBrk > 0 && toBrk <= toW;
         }
@@ -511,9 +546,9 @@ static void PublishToGp();
 static int64_t GpLag()
 {
     if (!GpThreadRunning()) return 0;
-    if ((s_cpFifoBase & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return -1;
+    if ((s_cmdFifoStartAddress & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return -1;
     PublishToGp();   // (what the CPU wrote is the GP's to read: a game polling these reads must see it move)
-    int64_t behind = s_streamW.load() - (int64_t)s_gatherCount - s_streamDone.load();
+    int64_t behind = s_streamW.load() - (int64_t)s_burstBytesCollected - s_streamDone.load();
     return std::max<int64_t>(0, behind - HeldDistance());
 }
 // Commands sent that the graphics thread hasn't run yet (or it can't be told), and no
@@ -524,12 +559,12 @@ bool GX_GpBehind() { return s_gpStopAt.load() < 0 && GpLag() != 0; }
 // The read pointer `lag` bytes back from the write pointer, wrapped inside the FIFO
 static uint32_t GpReadPointer(int64_t lag)
 {
-    if (!lag) return s_cpWptr;
-    int64_t base = s_cpFifoBase & 0x1FFFFFE0, end = s_cpFifoEnd & 0x1FFFFFE0;
+    if (!lag) return s_cmdFifoWritePosition;
+    int64_t base = s_cmdFifoStartAddress & 0x1FFFFFE0, end = s_cmdFifoEndAddress & 0x1FFFFFE0;
     int64_t size = end - base + 32;   // (the end address is the FIFO's last 32-byte line)
-    int64_t r = (int64_t)(s_cpWptr & 0x1FFFFFE0) - lag;
+    int64_t r = (int64_t)(s_cmdFifoWritePosition & 0x1FFFFFE0) - lag;
     if (size > 0) while (r < base) r += size;
-    return (uint32_t)r | (s_cpWptr & 0xE0000000);
+    return (uint32_t)r | (s_cmdFifoWritePosition & 0xE0000000);
 }
 
 uint16_t CP_Read16(uint32_t off)
@@ -563,6 +598,8 @@ uint16_t CP_Read16(uint32_t off)
         else if (lag > 0)
             std::this_thread::yield();
     }
+    auto lo16 = [](uint32_t r) { return (uint16_t)(r & 0xFFFF); };
+    auto hi16 = [](uint32_t r) { return (uint16_t)(r >> 16); };
     switch (off)
     {
     case 0x00:
@@ -600,77 +637,88 @@ uint16_t CP_Read16(uint32_t off)
             return (CP_OverHighWatermark() ? 0x0001 : 0) | (CP_UnderLowWatermark() ? 0x0002 : 0) |
                    (held || lag ? 0 : 0x0004) | (lag ? 0 : 0x0008) | (s_breakHit.load() ? 0x0010 : 0);
         }
-    case 0x02: return s_cpRegs[1];
-    case 0x20: return (uint16_t)s_cpFifoBase;
-    case 0x22: return (uint16_t)(s_cpFifoBase >> 16);
-    case 0x24: return (uint16_t)s_cpFifoEnd;
-    case 0x26: return (uint16_t)(s_cpFifoEnd >> 16);
-    case 0x28: return (uint16_t)s_cpHiWM;
-    case 0x2A: return (uint16_t)(s_cpHiWM >> 16);
-    case 0x2C: return (uint16_t)s_cpLoWM;
-    case 0x2E: return (uint16_t)(s_cpLoWM >> 16);
-    case 0x30: return (uint16_t)lag;   // RW distance: what the graphics thread hasn't read yet
-    case 0x32: return (uint16_t)(lag >> 16);
-    case 0x34: return (uint16_t)s_cpWptr;
-    case 0x36: return (uint16_t)(s_cpWptr >> 16);
-    case 0x38: return (uint16_t)GpReadPointer(lag);   // where the graphics thread has read to
-    case 0x3A: return (uint16_t)(GpReadPointer(lag) >> 16);
-    case 0x3C: return (uint16_t)s_cpBreak;
-    case 0x3E: return (uint16_t)(s_cpBreak >> 16);
-    default:
-        return s_cpRegs[(off / 2) & 0x3F];
+    case 0x02: return s_commandProcessorRegisters[1];   // control
+    case 0x20: return lo16(s_cmdFifoStartAddress);
+    case 0x22: return hi16(s_cmdFifoStartAddress);
+    case 0x24: return lo16(s_cmdFifoEndAddress);
+    case 0x26: return hi16(s_cmdFifoEndAddress);
+    case 0x28: return lo16(s_cmdFifoHighMark);
+    case 0x2A: return hi16(s_cmdFifoHighMark);
+    case 0x2C: return lo16(s_cmdFifoLowMark);
+    case 0x2E: return hi16(s_cmdFifoLowMark);
+    // read/write distance and read pointer: where the GX thread has got to (lag, above)
+    case 0x30: return lo16((uint32_t)lag);
+    case 0x32: return hi16((uint32_t)lag);
+    case 0x34: return lo16(s_cmdFifoWritePosition);
+    case 0x36: return hi16(s_cmdFifoWritePosition);
+    case 0x38: return lo16(GpReadPointer(lag));
+    case 0x3A: return hi16(GpReadPointer(lag));
+    case 0x3C: return lo16(s_cmdFifoBreakAddress);
+    case 0x3E: return hi16(s_cmdFifoBreakAddress);
+    default: return s_commandProcessorRegisters[(off >> 1) & 63];
     }
 }
 
 void CP_Write16(uint32_t off, uint16_t v)
 {
     GX_PipeTake();
-    auto lo = [&](uint32_t& r) { r = (r & 0xFFFF0000) | v; };
-    auto hi = [&](uint32_t& r) { r = (r & 0xFFFF) | ((uint32_t)v << 16); };
+    // the low half of a 32-bit register at the even offset, the high half at +2
+    auto lo = [v](uint32_t& r) { r = (r & 0xFFFF0000u) | v; };
+    auto hi = [v](uint32_t& r) { r = (r & 0x0000FFFFu) | ((uint32_t)v << 16); };
     switch (off)
     {
-    case 0x20: lo(s_cpFifoBase); break;
-    case 0x22: hi(s_cpFifoBase); break;
-    case 0x24: lo(s_cpFifoEnd); break;
-    case 0x26: hi(s_cpFifoEnd); break;
-    case 0x28: lo(s_cpHiWM); break;
-    case 0x2A: hi(s_cpHiWM); break;
-    case 0x2C: lo(s_cpLoWM); break;
-    case 0x2E: hi(s_cpLoWM); break;
-    case 0x30: lo(s_cpRWDist); break;
-    case 0x32: hi(s_cpRWDist); break;
-    case 0x34: lo(s_cpWptr); break;
-    case 0x36: hi(s_cpWptr); break;
-    case 0x38: lo(s_cpRptr); break;
+    case 0x20: lo(s_cmdFifoStartAddress); break;
+    case 0x22: hi(s_cmdFifoStartAddress); break;
+    case 0x24: lo(s_cmdFifoEndAddress); break;
+    case 0x26: hi(s_cmdFifoEndAddress); break;
+    case 0x28: lo(s_cmdFifoHighMark); break;
+    case 0x2A: hi(s_cmdFifoHighMark); break;
+    case 0x2C: lo(s_cmdFifoLowMark); break;
+    case 0x2E: hi(s_cmdFifoLowMark); break;
+    case 0x30: lo(s_cmdFifoGameSpan); break;
+    case 0x32: hi(s_cmdFifoGameSpan); break;
+    case 0x34: lo(s_cmdFifoWritePosition); break;
+    case 0x36: hi(s_cmdFifoWritePosition); break;
+    case 0x38: lo(s_cmdFifoReadPosition); break;
     case 0x3A:
-        hi(s_cpRptr);
+        hi(s_cmdFifoReadPosition);
+    {
         s_cpRptrSet = s_cpRptrWritten = true;   // (GXSetGPFifo: CP_ArmBreakpoint, FeedGPFifo)
         // the GP's FIFO set empty (read = write pointer; GXSetGPFifo writes the read pointer
         // last): from here on it has read nothing older (s_gpFreshFloor)
-        if ((s_cpRptr & 0x1FFFFFE0) == (s_cpWptr & 0x1FFFFFE0))
+        if ((s_cmdFifoReadPosition & 0x1FFFFFE0) == (s_cmdFifoWritePosition & 0x1FFFFFE0))
         {
-            s_gpFreshFloor = s_streamW.load() - (int64_t)s_gatherCount;
-            BreakEventAdd('F', s_cpFifoBase, s_cpWptr, s_gpFreshFloor);
-            s_gpFreshBase = s_cpFifoBase & 0x1FFFFFE0;
-            s_gpFreshWptr = s_cpWptr;
+            s_gpFreshFloor = s_streamW.load() - (int64_t)s_burstBytesCollected;
+            BreakEventAdd('F', s_cmdFifoStartAddress, s_cmdFifoWritePosition, s_gpFreshFloor);
+            s_gpFreshBase = s_cmdFifoStartAddress & 0x1FFFFFE0;
+            s_gpFreshWptr = s_cmdFifoWritePosition;
         }
         break;
+    }
     // the SDK writes the low half, then the high half: re-arm once the address is whole
-    case 0x3C: lo(s_cpBreak); break;
-    case 0x3E: hi(s_cpBreak); if (s_cpRegs[1] & 2) CP_ArmBreakpoint(); break;
+    case 0x3C:   // stop address, bits 0-15
+        lo(s_cmdFifoBreakAddress);
+        break;
+    case 0x3E:   // stop address, bits 16-31: sent last, so the address is complete here
+    {
+        hi(s_cmdFifoBreakAddress);
+        constexpr uint16_t breakpointEnable = 0x0002;
+        if ((s_commandProcessorRegisters[1] & breakpointEnable) != 0) CP_ArmBreakpoint();
+        break;
+    }
     case 0x02:
     {
         // control: turning the breakpoint on arms it; off clears a hit (the SDK's CP
         // interrupt handler turns it off before calling the game's callback)
-        uint16_t old = s_cpRegs[1];
-        s_cpRegs[1] = v;
+        uint16_t old = s_commandProcessorRegisters[1];
+        s_commandProcessorRegisters[1] = v;
         if ((v ^ old) & 0x23) BreakEventAdd('C', old, v, s_gpStopAt.load());   // (reads / breakpoint / its interrupt)
         // (RECOMP_GX_BREAK_LOG: reads / breakpoint / its interrupt switched, with where the GP is)
         if (s_breakLogMax > 6 && ((v ^ old) & 0x23) && s_breakLogs < s_breakLogMax)
         {
             s_breakLogs++;
             LOG_INFO("GX: CP control {:04x} -> {:04x} (stop {}, hit {}, sent {}, read {})", old, v, s_gpStopAt.load(),
-                     s_breakHit.load(), s_streamW.load() - (int64_t)s_gatherCount, s_streamDone.load());
+                     s_breakHit.load(), s_streamW.load() - (int64_t)s_burstBytesCollected, s_streamDone.load());
         }
         // GP reads switched on (GXSetGPFifo ends with it)
         if ((v & 1) && !(old & 1))
@@ -679,7 +727,7 @@ void CP_Write16(uint32_t off, uint16_t v)
             // the read pointer with the address. Its stream position kept the GP stopped for
             // good: TimeSplitters: Future Perfect switched FIFOs with one armed, then waited
             // for a draw-done after it
-            uint32_t brk = s_cpBreak & 0x1FFFFFE0, base = s_cpFifoBase & 0x1FFFFFE0, end = s_cpFifoEnd & 0x1FFFFFE0;
+            uint32_t brk = s_cmdFifoBreakAddress & 0x1FFFFFE0, base = s_cmdFifoStartAddress & 0x1FFFFFE0, end = s_cmdFifoEndAddress & 0x1FFFFFE0;
             if (s_gpStopAt.load() >= 0 && brk && (brk < base || (end > base && brk > end)))
             {
                 std::lock_guard lk(s_breakMutex);
@@ -728,26 +776,39 @@ void CP_Write16(uint32_t off, uint16_t v)
     case 0x06:
         // PERF_SELECT (GXSetGPMetric; Nicktoons MLB reads it back): kept and read back, three
         // bits of it, as Dolphin's CommandProcessor (a write mask of 0x0007)
-        s_cpRegs[3] = v & 7;
+        s_commandProcessorRegisters[3] = v & 7;
         break;
     default:
-        s_cpRegs[(off / 2) & 0x3F] = v;
+        s_commandProcessorRegisters[(off >> 1) & 63] = v;
         break;
     }
 }
 
-// ------------------------------------------------------------------ opcode decoder
-static std::vector<uint8_t> s_fifo;    // pending bytes from the gather pipe
-static size_t s_fifoPos = 0;
-static int64_t s_fifoAppended = 0;     // bytes ever appended to s_fifo (GPU side)
+// ------------------------------------------------------------------ the GP's command buffer
+// Command bytes the GP holds and has not run yet start at s_unparsedBytes[s_parseOffset] (GX thread, or
+// the CPU thread without one)
+static std::vector<uint8_t> s_unparsedBytes;
+static size_t s_parseOffset = 0;
+static int64_t s_fifoAppended = 0;     // bytes ever appended to s_unparsedBytes
 static int64_t s_runBase = 0;          // stream position of the commands RunCommands has (diagnostics)
 // the last draw parsed (opcode, vertices, vertex size, where it ended), for the unknown-
 // opcode error: a vertex size that differs from the game's shows up right after a draw
-static struct { uint8_t op; uint32_t count, size, end; } s_lastDraw{};
+static struct
+{
+    uint8_t op;      // the draw's opcode
+    uint16_t count;  // vertices
+    uint32_t size;   // bytes per vertex
+    uint32_t end;    // where it ended (stream byte, or offset in a display list)
+} s_lastDraw{};
 
+// big-endian reads from the command stream
 static inline uint16_t BE16(const uint8_t* p) { return (uint16_t)((p[0] << 8) | p[1]); }
-static inline uint32_t BE32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static inline uint32_t BE32(const uint8_t* p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
 
+// A CP register load from the command stream (vertex formats, array bases and strides)
 static void LoadCPReg(uint8_t reg, uint32_t v)
 {
     // The CP decodes only part of the address, as Dolphin does (CPMemory.cpp): any of
@@ -766,131 +827,140 @@ static void LoadCPReg(uint8_t reg, uint32_t v)
     Render_OnCP(reg);
 }
 
+// renderer.cpp: draw the batch built so far; write EFB copies still waiting for RAM
 void Render_Flush();
 void Render_FlushRamCopies();
 
-static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
+// Where an XF word lives: memory below 0x1000, registers at 0x1000-0x10FF, nothing above
+static uint32_t* XFSlot(uint32_t addr)
 {
-    GxTimer t(GxStep::XFLoad);
-    gxstats::Count(GxCount::XFLoads);
-    // Only a change ends the batch, as for the indexed loads below: games send an object's
-    // matrices, lights and colour registers before each draw, mostly the same values again
-    // (TTYD's Rogueport: about 5,800 such loads a frame, each one cutting the batch and sending
-    // the transform memory to the GPU again). Same values, same state: nothing to draw
-    // differently, so nothing is flushed or uploaded
-    bool changed = false;
-    for (uint32_t i = 0; i < count && !changed; i++)
-    {
-        uint32_t a = addr + i;
-        uint32_t v = BE32(data + 4 * i);
-        changed = a < 0x1000 ? g_gx.xfmem[a] != v : a < 0x1100 && g_gx.xfregs[a - 0x1000] != v;
-    }
-    if (!changed) return;
-    Render_Flush();
-    for (uint32_t i = 0; i < count; i++)
-    {
-        uint32_t a = addr + i;
-        uint32_t v = BE32(data + 4 * i);
-        if (a < 0x1000) g_gx.xfmem[a] = v;
-        else if (a < 0x1100) g_gx.xfregs[a - 0x1000] = v;
-    }
-    Render_OnXF(addr, count);
+    if (addr < 0x1000) return &g_gx.xfmem[addr];
+    if (addr < 0x1100) return &g_gx.xfregs[addr - 0x1000];
+    return nullptr;
 }
 
-static void LoadIndexedXF(int array, uint32_t word)
+// XF load from the command stream: `count` big-endian words from `addr` on. Loads that change
+// nothing are skipped without ending the batch: TTYD (Rogueport) sends about 5,800 XF loads a
+// frame, mostly repeating what is there, and a flush for each cost a GPU upload per load.
+// Shared by both transform loads: nothing happens unless some incoming word is new; then the
+// pending batch is drawn, every word with a home is written, and the renderer hears the range
+template <typename SlotLookup>
+static void ApplyTransformWords(uint32_t firstAddress, uint32_t wordCount, const uint8_t* bigEndianWords,
+                                SlotLookup slotLookup)
 {
-    uint32_t index = word >> 16;
-    uint32_t size = ((word >> 12) & 0xF) + 1;
-    uint32_t addr = word & 0xFFF;
-    uint32_t base = g_gx.cp[CP_ARRAY_BASE + array];
-    uint32_t stride = g_gx.cp[CP_ARRAY_STRIDE + array];
-    if (!PhysRangeOk(base + index * stride, 4 * size)) return;   // outside RAM: nothing to load
-    const uint8_t* src = PhysPtr(base + index * stride);
-    GxTimer t(GxStep::XFLoad);
-    gxstats::Count(GxCount::XFLoads);
-    // only a change ends the batch: games load an object's matrices before each of its draws,
-    // often the same ones again (Dolphin, XFStructs.cpp LoadIndexedXF: compared word by word,
-    // XFMemWritten and the copy only if one differs)
-    bool changed = false;
-    for (uint32_t i = 0; i < size && !changed; i++)
-        changed = g_gx.xfmem[(addr + i) & 0xFFF] != BE32(src + 4 * i);
-    if (!changed) return;
+    bool anyWordDiffers = false;
+    for (uint32_t wordIndex = 0; !anyWordDiffers && wordIndex < wordCount; ++wordIndex)
+    {
+        const uint32_t* slot = slotLookup(firstAddress + wordIndex);
+        anyWordDiffers = slot != nullptr && *slot != BE32(bigEndianWords + 4 * wordIndex);
+    }
+    if (!anyWordDiffers) return;
     Render_Flush();
-    for (uint32_t i = 0; i < size; i++)
-        g_gx.xfmem[(addr + i) & 0xFFF] = BE32(src + 4 * i);
-    Render_OnXF(addr, size);
+    for (uint32_t wordIndex = 0; wordIndex < wordCount; ++wordIndex)
+    {
+        if (uint32_t* slot = slotLookup(firstAddress + wordIndex); slot != nullptr)
+            *slot = BE32(bigEndianWords + 4 * wordIndex);
+    }
+    Render_OnXF(firstAddress, wordCount);
 }
 
-void GX_PE_Finish()
+static void LoadXF(uint16_t transformAddress, uint8_t wordCount, const uint8_t* bigEndianWords)
+{
+    GxTimer transformLoadTimer(GxStep::XFLoad);
+    gxstats::Count(GxCount::XFLoads);
+    ApplyTransformWords(transformAddress, wordCount, bigEndianWords, XFSlot);
+}
+
+// Indexed XF load (arrays 12-15): words from guest RAM at the array's base + index * stride.
+// word: index in bits 16-31, word count - 1 in bits 12-15, XF address in bits 0-11.
+static void LoadIndexedXF(int arrayNumber, uint32_t commandWord)
+{
+    static constexpr uint32_t transformAddressField = 0xFFF;
+    const uint32_t arrayIndex = commandWord >> 16;
+    const uint32_t wordCount = 1 + ((commandWord >> 12) & 0xF);
+    const uint32_t transformAddress = commandWord & transformAddressField;
+    const uint32_t arrayBase = g_gx.cp[CP_ARRAY_BASE + arrayNumber];
+    const uint32_t arrayStride = g_gx.cp[CP_ARRAY_STRIDE + arrayNumber];
+    const uint32_t sourceAddress = arrayBase + arrayIndex * arrayStride;
+    // words that would come from outside guest RAM: the whole load is dropped, untimed
+    if (!PhysRangeOk(sourceAddress, wordCount * 4)) return;   // not all of it in RAM: nothing loaded (nor counted or timed)
+    GxTimer transformLoadTimer(GxStep::XFLoad);
+    gxstats::Count(GxCount::XFLoads);
+    auto wrappedTransformSlot = [](uint32_t address) -> uint32_t* {
+        return g_gx.xfmem + (address & transformAddressField);
+    };
+    ApplyTransformWords(transformAddress, wordCount, PhysPtr(sourceAddress), wrappedTransformSlot);
+}
+
+// The command stream's draw-done (BP 0x45): the draw-done interrupt goes pending
+static void GX_PE_Finish()
 {
     gxstats::Count(GxCount::DrawDones);
-    std::lock_guard lk(s_peMutex);
+    std::lock_guard lk(s_pixelEngineLock);
     s_peFinishCount++;
-    s_peFinishInt = true;
+    s_drawDoneInterruptPending = true;
     PE_UpdateInterrupts();
 }
 
-void GX_PE_Token(uint16_t token, bool interrupt)
+// The command stream's token (BP 0x47 without, 0x48 with the token interrupt)
+static void GX_StoreTokenAndNotify(uint16_t token, bool raise)
 {
     gxstats::Count(GxCount::Tokens);
-    std::lock_guard lk(s_peMutex);
-    s_peToken = token;
-    if (interrupt)
+    std::lock_guard lk(s_pixelEngineLock);
+    s_lastStreamToken = token;
+    if (raise)
     {
-        s_peTokenInt = true;
+        s_tokenInterruptPending = true;
         PE_UpdateInterrupts();
     }
 }
 
+// BP load from the command stream: register in the top byte, value in the low 24 bits
 static void LoadBP(uint32_t word)
 {
     GxTimer t(GxStep::BP);
     gxstats::Count(GxCount::BPLoads);
-    uint32_t reg = word >> 24;
-    uint32_t val = word & 0xFFFFFF;
-    uint32_t mask = g_gx.bpMaskValue;
+    const uint32_t reg = word >> 24, value = word & 0xFFFFFF;
+    // a mask applies to the one write that follows it
+    const uint32_t mask = g_gx.bpMaskValue;
     g_gx.bpMaskValue = 0xFFFFFF;
     if (reg == 0xFE)
     {
-        g_gx.bpMaskValue = val;
+        g_gx.bpMaskValue = value;
         return;
     }
-    uint32_t old = g_gx.bp[reg];
-    uint32_t nv = (old & ~mask) | (val & mask);
-    // pending geometry must be drawn with the state it was submitted under
-    // (0x55/0x56 reset the bounding box, 0x57 the performance counters: geometry drawn before
-    // must not count toward the new ones)
-    if (nv != old || reg == 0x52 || reg == 0x55 || reg == 0x56 || reg == 0x57 || reg == 0x65 || (reg >= 0xE0 && reg <= 0xE7))
-        Render_Flush();
-    g_gx.bp[reg] = nv;
-    // the game waits on these before it reads what the GPU made: EFB copies queued for RAM
-    // are written first (gx/renderer.cpp FlushRamCopies, as Dolphin's FlushEFBCopies here)
-    if ((reg == 0x45 && (nv & 2)) || reg == 0x47 || reg == 0x48) Render_FlushRamCopies();
-    switch (reg)
-    {
-    case 0x45:   // PE_DONE (draw done)
-        if (nv & 2) GX_PE_Finish();
-        break;
-    case 0x47:   // PE token
-        GX_PE_Token((uint16_t)nv, false);
-        break;
-    case 0x48:   // PE token + interrupt
-        GX_PE_Token((uint16_t)nv, true);
-        break;
-    default:
-        break;
-    }
-    Render_OnBP(reg, old, nv);
+    const uint32_t oldValue = g_gx.bp[reg];
+    const uint32_t newValue = (oldValue & ~mask & 0xFFFFFF) | (value & mask);
+    // Draw what is pending first when the register changes, and always for registers whose
+    // write starts something: EFB copy (0x52), bounding box resets (0x55, 0x56: earlier draws
+    // must not count toward the new box), performance counter reset (0x57, the same), TLUT
+    // load (0x65), and the TEV colour registers (0xE0-0xE7: each address holds a colour and a
+    // konst register, picked by a bit of the value, so an equal value can still change one)
+    const bool always = reg == 0x52 || reg == 0x55 || reg == 0x56 || reg == 0x57 || reg == 0x65 ||
+                        (reg >= 0xE0 && reg <= 0xE7);
+    if (always || newValue != oldValue) Render_Flush();
+    g_gx.bp[reg] = newValue;
+    // draw-done (0x45 with bit 1) and tokens (0x47, 0x48): EFB copies bound for RAM are written
+    // first, so the game finds them there once it sees the interrupt or the token
+    const bool drawDone = reg == 0x45 && (newValue & 2);
+    if (drawDone || reg == 0x47 || reg == 0x48) Render_FlushRamCopies();
+    if (drawDone) GX_PE_Finish();
+    else if (reg == 0x47) GX_StoreTokenAndNotify((uint16_t)newValue, false);
+    else if (reg == 0x48) GX_StoreTokenAndNotify((uint16_t)newValue, true);
+    Render_OnBP(reg, oldValue, newValue);
 }
 
-static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList);
+static size_t RunCommands(const uint8_t* p, size_t n, bool fromDisplayList);
 
-static uint32_t s_curDL = 0, s_curDLSize = 0;   // for diagnostics
+// the display list running, for diagnostics
+static uint32_t s_runningListAddress = 0, s_runningListLength = 0;
+
+// A display list call: its commands run from guest RAM
 static void CallDisplayList(uint32_t addr, uint32_t size)
 {
     gxstats::Count(GxCount::DisplayLists);
-    s_curDL = addr;
-    s_curDLSize = size;
+    s_runningListAddress = addr;
+    s_runningListLength = size;
     // a display list outside RAM (a corrupt command stream: NFS Hot Pursuit 2 called one at
     // 01C008E0, past the 24 MiB) has nothing to run; reading it crashed the program
     if (!PhysRangeOk(addr, size))
@@ -899,204 +969,476 @@ static void CallDisplayList(uint32_t addr, uint32_t size)
         if (warned++ < 4) LOG_WARN("GX: display list at {:08x} ({:x} bytes) is outside RAM: skipped", addr, size);
         return;
     }
-    const uint8_t* p = PhysPtr(addr);
-    RunCommands(p, size, true);
+    // (a command cut off at the list's end has no more bytes to come: dropped)
+    RunCommands(PhysPtr(addr), size, true);
 }
 
-// Returns number of bytes consumed (only complete commands are consumed).
-static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
+// ------------------------------------------------------------------ command decoding (RunCommands)
+// Copyright 2008 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Ported from Dolphin, commit 44f6a70: Source/Core/VideoCommon/OpcodeDecoding.h (Opcode,
+// Primitive, the Callback interface, detail::RunCommand, RunCommand, Run) and
+// OpcodeDecoding.cpp (RunCallback). Changes for RecompArch:
+// - one callback, FifoCallback, that calls this file's LoadCPReg / LoadXF / LoadIndexedXF /
+//   LoadBP / CallDisplayList and Render_Draw; no preprocess pass, no cycle counts, no
+//   asserts, no OPCODE_CALLBACK macros. Statistics are counted in those handlers; FIFO
+//   recording is done where the bytes enter the stream (ToStream), so OnCommand does nothing.
+// - OnIndexedLoad takes the CP array (12-15) and the raw command word (LoadIndexedXF decodes
+//   it); OnBP's value is handed on as one BP word.
+// - unknown opcodes: 0x01-0x07, 0x3F, 0x44, 0x48 take one byte; any other ends the burst (all
+//   bytes given are consumed). A display list's address also has its top three bits cleared.
+// - GetVertexSize uses GX_ComputeLayout, cached per VAT slot; a draw of 0 vertices calls nothing.
+// - OnPrimitiveIncomplete hook, and diagnostics for hang reports (s_lastDraw, logs).
+namespace OpcodeDecoder
 {
-    size_t pos = 0;
-    VertexLayout layout;
-    while (pos < n)
-    {
-        const uint8_t* c = p + pos;
-        size_t left = n - pos;
-        uint8_t op = c[0];
-        size_t need;
-        switch (op)
-        {
-        case 0x00:   // NOP
-            pos += 1;
-            continue;
-        case 0x08:
-            need = 6;
-            if (left < need) return pos;
-            LoadCPReg(c[1], BE32(c + 2));
-            pos += need;
-            continue;
-        case 0x10:
-        {
-            if (left < 5) return pos;
-            uint32_t w = BE32(c + 1);
-            uint32_t count = ((w >> 16) & 0xF) + 1;
-            need = 5 + 4 * (size_t)count;
-            if (left < need) return pos;
-            LoadXF(w & 0xFFFF, count, c + 5);
-            pos += need;
-            continue;
-        }
-        case 0x20: case 0x28: case 0x30: case 0x38:
-            need = 5;
-            if (left < need) return pos;
-            LoadIndexedXF(12 + ((op >> 3) & 3), BE32(c + 1));
-            pos += need;
-            continue;
-        case 0x40:
-            need = 9;
-            if (left < need) return pos;
-            if (inDisplayList)
-                LOG_WARN("GX: nested display list call ignored");
-            else
-                CallDisplayList(BE32(c + 1) & 0x1FFFFFE0, BE32(c + 5) & ~31u);   // both 32-byte aligned (as Dolphin)
-            pos += need;
-            continue;
-        case 0x44:   // unknown metrics
-            pos += 1;
-            continue;
-        case 0x48:   // invalidate vertex cache
-            pos += 1;
-            continue;
-        case 0x61:
-            need = 5;
-            if (left < need) return pos;
-            LoadBP(BE32(c + 1));
-            pos += need;
-            continue;
-        default:
-            // draws are 0x80-0xBF only (Dolphin's GX_PRIMITIVE_START/END); 0xC0-0xFF are
-            // unknown opcodes. Read as draws, a stray byte there took the next two as a
-            // vertex count and waited for that many vertices forever (Beyond Good & Evil)
-            if (op >= 0x80 && op <= 0xBF)
-            {
-                if (left < 3) return pos;
-                int vat = op & 7;
-                int prim = (op >> 3) & 7;
-                uint32_t count = BE16(c + 1);
-                {
-                    // layouts only change with VCD/VAT writes; cache per VAT slot
-                    struct Cached { uint32_t lo, hi, a, b, c; bool valid; VertexLayout l; };
-                    static Cached cache[8];
-                    Cached& ce = cache[vat];
-                    uint32_t lo = g_gx.cp[CP_VCD_LO], hi = g_gx.cp[CP_VCD_HI];
-                    uint32_t va = g_gx.cp[CP_VAT_A + vat], vb = g_gx.cp[CP_VAT_B + vat], vc = g_gx.cp[CP_VAT_C + vat];
-                    if (!ce.valid || ce.lo != lo || ce.hi != hi || ce.a != va || ce.b != vb || ce.c != vc)
-                    {
-                        GX_ComputeLayout(vat, ce.l);
-                        ce = { lo, hi, va, vb, vc, true, ce.l };
-                    }
-                    layout = ce.l;
-                }
-                need = 3 + (size_t)count * layout.size;
-                if (count && layout.size == 0)
-                {
-                    static int warned = 0;
-                    if (warned++ < 5)
-                        LOG_WARN("GX: draw op {:02x} count {} with empty vertex layout (VCD {:08x}/{:08x} VAT{} {:08x} {:08x} {:08x}) in {}", op, count,
-                                 g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], vat, g_gx.cp[CP_VAT_A + vat], g_gx.cp[CP_VAT_B + vat], g_gx.cp[CP_VAT_C + vat],
-                                 inDisplayList ? "DL" : "FIFO");
-                }
-                if (left < need)
-                {
-                    // a draw bigger than any FIFO a game makes (256 KiB+) is almost always a
-                    // stream out of step: the byte taken for its opcode was data. It waits for
-                    // bytes that never complete it, and every command after it (draw-done,
-                    // tokens) is swallowed. Logged with what came before, to find the cause
-                    if (need > 0x40000 && !inDisplayList)
-                    {
-                        static int logged = 0;
-                        if (logged < 5)
-                        {
-                            logged++;
-                            std::string before;
-                            for (size_t i = pos >= 48 ? pos - 48 : 0; i < pos; i++) before += std::format("{:02x} ", p[i]);
-                            LOG_ERROR("GX: draw {:02x} of {} vertices x {} bytes waits for {} bytes (the stream is likely out of "
-                                      "step); the 48 bytes before: {}", op, count, layout.size, need, before);
-                            int v = s_lastDraw.op & 7;
-                            LOG_ERROR("GX:   last draw {:02x} x{} of {} bytes ending at +{} (this one at +{}); now VCD {:08x}/{:08x} "
-                                      "VAT{} {:08x} {:08x} {:08x}; stream byte {}", s_lastDraw.op, s_lastDraw.count, s_lastDraw.size, s_lastDraw.end,
-                                      pos, g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], v, g_gx.cp[CP_VAT_A + v],
-                                      g_gx.cp[CP_VAT_B + v], g_gx.cp[CP_VAT_C + v], s_runBase + (int64_t)pos);
-                            std::string from;
-                            size_t s0 = s_lastDraw.end > 160 ? s_lastDraw.end - 160 : 0;
-                            for (size_t i = s0; i < pos && i < s0 + 200; i++) from += std::format("{:02x}{}", p[i], (i + 1) % 4 ? "" : " ");
-                            LOG_ERROR("GX:   bytes from 160 before the last draw's end: {}", from);
-                        }
-                    }
-                    return pos;
-                }
-                if (count)
-                    Render_Draw(prim, vat, count, c + 3, layout);
-                pos += need;
-                // the last draw, for the unknown-opcode error below (a wrong vertex size
-                // shows as an unknown opcode right after a draw)
-                s_lastDraw = { op, count, layout.size, (uint32_t)pos };
-                continue;
-            }
-            if (op <= 0x07 || op == 0x3F)
-            {
-                // opcodes hardware tests show do nothing (Dolphin's HandleUnknownOpcode): Datel's
-                // discs send 0x01, Mario Party 5's Wiggler capsule 0x01-0x03 (four vertices too
-                // many), Prince of Persia: Rival Swords 0x3F (the float 1.0 read as an opcode, if
-                // the HOME menu opens in its intro). One byte, then on, as Dolphin
-                static int noted = 0;
-                if (noted < 5) { noted++; LOG_WARN("GX: opcode {:02x} skipped (does nothing on the console)", op); }
-                pos += 1;
-                continue;
-            }
-            {
-                static int logged = 0;
-                if (logged < 20)
-                {
-                    logged++;
-                    std::string bytes;
-                    for (size_t i = 0; i < std::min<size_t>(left, 24); i++) bytes += std::format("{:02x} ", c[i]);
-                    LOG_ERROR("GX: unknown opcode {:02x} (in {} {:08x}/{} at +{}), dropping {} bytes: {}", op, inDisplayList ? "DL" : "FIFO",
-                              inDisplayList ? s_curDL : 0, inDisplayList ? s_curDLSize : 0, pos, left, bytes);
-                    std::string before;
-                    for (size_t i = pos >= 48 ? pos - 48 : 0; i < pos; i++) before += std::format("{:02x} ", p[i]);
-                    LOG_ERROR("GX:   the 48 bytes before: {}", before);
-                    int v = s_lastDraw.op & 7;
-                    LOG_ERROR("GX:   last draw {:02x} x{} of {} bytes ending at +{}; now VCD {:08x}/{:08x} VAT{} {:08x} {:08x} {:08x}",
-                              s_lastDraw.op, s_lastDraw.count, s_lastDraw.size, s_lastDraw.end, g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], v,
-                              g_gx.cp[CP_VAT_A + v], g_gx.cp[CP_VAT_B + v], g_gx.cp[CP_VAT_C + v]);
-                }
-                else if (logged == 20)
-                {
-                    logged++;
-                    LOG_ERROR("GX: further unknown-opcode errors suppressed");
-                }
-            }
-            return n;
-        }
-    }
-    return pos;
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+
+static inline u32 BE24(const u8* p) { return ((u32)p[0] << 16) | ((u32)p[1] << 8) | p[2]; }
+
+enum class Opcode
+{
+  GX_NOP = 0x00,
+
+  GX_LOAD_BP_REG = 0x61,
+  GX_LOAD_CP_REG = 0x08,
+  GX_LOAD_XF_REG = 0x10,
+  GX_LOAD_INDX_A = 0x20,
+  GX_LOAD_INDX_B = 0x28,
+  GX_LOAD_INDX_C = 0x30,
+  GX_LOAD_INDX_D = 0x38,
+
+  GX_CMD_CALL_DL = 0x40,
+  GX_CMD_UNKNOWN_METRICS = 0x44,
+  GX_CMD_INVL_VC = 0x48,
+
+  GX_PRIMITIVE_START = 0x80,
+  GX_PRIMITIVE_END = 0xbf,
+};
+
+constexpr u8 GX_PRIMITIVE_MASK = 0x78;
+constexpr u32 GX_PRIMITIVE_SHIFT = 3;
+constexpr u8 GX_VAT_MASK = 0x07;
+
+// These values are the values extracted using GX_PRIMITIVE_MASK
+// and GX_PRIMITIVE_SHIFT.
+// GX_DRAW_QUADS_2 behaves the same way as GX_DRAW_QUADS.
+enum class Primitive : u8
+{
+  GX_DRAW_QUADS = 0x0,           // 0x80
+  GX_DRAW_QUADS_2 = 0x1,         // 0x88
+  GX_DRAW_TRIANGLES = 0x2,       // 0x90
+  GX_DRAW_TRIANGLE_STRIP = 0x3,  // 0x98
+  GX_DRAW_TRIANGLE_FAN = 0x4,    // 0xA0
+  GX_DRAW_LINES = 0x5,           // 0xA8
+  GX_DRAW_LINE_STRIP = 0x6,      // 0xB0
+  GX_DRAW_POINTS = 0x7           // 0xB8
+};
+
+// RecompArch: unknown bytes that take one byte and decoding goes on (the rest end the burst)
+static constexpr bool IsOneByteUnknown(u8 opcode)
+{
+  return (opcode >= 0x01 && opcode <= 0x07) || opcode == 0x3F ||
+         opcode == static_cast<u8>(Opcode::GX_CMD_UNKNOWN_METRICS) ||
+         opcode == static_cast<u8>(Opcode::GX_CMD_INVL_VC);
 }
 
+// Interface for the Run and RunCommand functions below.
+class Callback
+{
+public:
+  virtual ~Callback() = default;
+
+  // Called on any XF command.
+  virtual void OnXF(u16 address, u8 count, const u8* data) = 0;
+  // Called on any CP command.
+  virtual void OnCP(u8 command, u32 value) = 0;
+  // Called on any BP command.
+  virtual void OnBP(u8 command, u32 value) = 0;
+  // Called on any indexed XF load command (array 12-15, the command's word).
+  virtual void OnIndexedLoad(int array, u32 value) = 0;
+  // Called on any primitive command.
+  virtual void OnPrimitiveCommand(OpcodeDecoder::Primitive primitive, u8 vat, u32 vertex_size,
+                                  u16 num_vertices, const u8* vertex_data) = 0;
+  // RecompArch: a primitive command whose vertices are not all there yet (data[0] is opcode).
+  virtual void OnPrimitiveIncomplete(const u8* data, u8 vat, u32 vertex_size, u16 num_vertices) = 0;
+  // Called on a display list.
+  virtual void OnDisplayList(u32 address, u32 size) = 0;
+  // Called on any NOP commands (which are all merged into a single call).
+  virtual void OnNop(u32 count) = 0;
+  // Called on an unknown opcode, or an opcode that is known but not implemented.
+  // data[0] is opcode.
+  virtual void OnUnknown(u8 opcode, const u8* data) = 0;
+
+  // Called on ANY command.  The first byte of data is the opcode.  Size will be at least 1.
+  // This function is called after one of the above functions is called.
+  virtual void OnCommand(const u8* data, u32 size) = 0;
+
+  // Size of one vertex in the command stream for this VAT slot.
+  virtual u32 GetVertexSize(u8 vat) = 0;
+};
+
+namespace detail
+{
+// Main logic; split so that the main RunCommand can call OnCommand with the returned size.
+static inline u32 RunCommand(const u8* data, u32 available,
+                             std::derived_from<Callback> auto& callback)
+{
+  if (available < 1)
+    return 0;
+
+  const Opcode cmd = static_cast<Opcode>(data[0]);
+
+  switch (cmd)
+  {
+  case Opcode::GX_NOP:
+  {
+    u32 count = 1;
+    while (count < available && static_cast<Opcode>(data[count]) == Opcode::GX_NOP)
+      count++;
+    callback.OnNop(count);
+    return count;
+  }
+
+  case Opcode::GX_LOAD_CP_REG:
+  {
+    if (available < 6)
+      return 0;
+
+    const u8 cmd2 = data[1];
+    const u32 value = BE32(&data[2]);
+
+    callback.OnCP(cmd2, value);
+
+    return 6;
+  }
+
+  case Opcode::GX_LOAD_XF_REG:
+  {
+    if (available < 5)
+      return 0;
+
+    const u32 cmd2 = BE32(&data[1]);
+    const u16 base_address = cmd2 & 0xffff;
+
+    const u16 stream_size_temp = cmd2 >> 16;
+    const u8 stream_size = (stream_size_temp & 0xf) + 1;
+
+    if (available < u32(5 + stream_size * 4))
+      return 0;
+
+    callback.OnXF(base_address, stream_size, &data[5]);
+
+    return 5 + stream_size * 4;
+  }
+
+  case Opcode::GX_LOAD_INDX_A:  // Used for position matrices
+  case Opcode::GX_LOAD_INDX_B:  // Used for normal matrices
+  case Opcode::GX_LOAD_INDX_C:  // Used for postmatrices
+  case Opcode::GX_LOAD_INDX_D:  // Used for lights
+  {
+    if (available < 5)
+      return 0;
+
+    const u32 value = BE32(&data[1]);
+
+    // Map the command byte to its ref array.
+    // GX_LOAD_INDX_A (32 = 8*4) . CPArray::XF_A (4+8 = 12)
+    // GX_LOAD_INDX_B (40 = 8*5) . CPArray::XF_B (5+8 = 13)
+    // GX_LOAD_INDX_C (48 = 8*6) . CPArray::XF_C (6+8 = 14)
+    // GX_LOAD_INDX_D (56 = 8*7) . CPArray::XF_D (7+8 = 15)
+    const int ref_array = (static_cast<u8>(cmd) / 8) + 8;
+
+    callback.OnIndexedLoad(ref_array, value);
+    return 5;
+  }
+
+  case Opcode::GX_CMD_CALL_DL:
+  {
+    if (available < 9)
+      return 0;
+
+    const u32 address = BE32(&data[1]);
+    const u32 size = BE32(&data[5]);
+
+    // Force 32-byte alignment for both the address and the size.
+    // (RecompArch: the address's top three bits are dropped too: a physical address)
+    callback.OnDisplayList(address & 0x1FFFFFE0, size & ~31u);
+    return 9;
+  }
+
+  case Opcode::GX_LOAD_BP_REG:
+  {
+    if (available < 5)
+      return 0;
+
+    const u8 cmd2 = data[1];
+    const u32 value = BE24(&data[2]);
+
+    callback.OnBP(cmd2, value);
+
+    return 5;
+  }
+
+  default:
+    if (cmd >= Opcode::GX_PRIMITIVE_START && cmd <= Opcode::GX_PRIMITIVE_END)
+    {
+      if (available < 3)
+        return 0;
+
+      const u8 cmdbyte = static_cast<u8>(cmd);
+      const OpcodeDecoder::Primitive primitive = static_cast<OpcodeDecoder::Primitive>(
+          (cmdbyte & OpcodeDecoder::GX_PRIMITIVE_MASK) >> OpcodeDecoder::GX_PRIMITIVE_SHIFT);
+      const u8 vat = cmdbyte & OpcodeDecoder::GX_VAT_MASK;
+
+      const u32 vertex_size = callback.GetVertexSize(vat);
+      const u16 num_vertices = BE16(&data[1]);
+
+      if (available < 3 + num_vertices * vertex_size)
+      {
+        callback.OnPrimitiveIncomplete(data, vat, vertex_size, num_vertices);
+        return 0;
+      }
+
+      callback.OnPrimitiveCommand(primitive, vat, vertex_size, num_vertices, &data[3]);
+
+      return 3 + num_vertices * vertex_size;
+    }
+  }
+
+  callback.OnUnknown(static_cast<u8>(cmd), data);
+  // RecompArch: a byte that is no command at all means the stream is out of step; what
+  // follows can't be decoded, so the rest of what was given is dropped
+  return IsOneByteUnknown(static_cast<u8>(cmd)) ? 1 : available;
+}
+}  // namespace detail
+
+static inline u32 RunCommand(const u8* data, u32 available,
+                             std::derived_from<Callback> auto& callback)
+{
+  const u32 size = detail::RunCommand(data, available, callback);
+  if (size > 0)
+  {
+    callback.OnCommand(data, size);
+  }
+  return size;
+}
+
+static inline u32 Run(const u8* data, u32 available, std::derived_from<Callback> auto& callback)
+{
+  u32 size = 0;
+  while (size < available)
+  {
+    const u32 command_size = RunCommand(&data[size], available - size, callback);
+    if (command_size == 0)
+      break;
+    size += command_size;
+  }
+  return size;
+}
+
+// ---- RecompArch's side: the vertex layout cache, the log limits and the callback
+
+// The layout of each VAT slot and the registers it came from (vertex descriptor, the slot's
+// three VAT words): computed again only when one of them differs
+struct CachedLayout
+{
+  bool valid = false;
+  u32 vcdLo = 0, vcdHi = 0, vatA = 0, vatB = 0, vatC = 0;
+  VertexLayout layout{};
+};
+static CachedLayout s_layouts[8];
+
+static const VertexLayout& LayoutFor(u8 vat)
+{
+  CachedLayout& c = s_layouts[vat & 7];
+  const u32 lo = g_gx.cp[CP_VCD_LO], hi = g_gx.cp[CP_VCD_HI];
+  const u32 a = g_gx.cp[CP_VAT_A + vat], b = g_gx.cp[CP_VAT_B + vat], cc = g_gx.cp[CP_VAT_C + vat];
+  if (!c.valid || c.vcdLo != lo || c.vcdHi != hi || c.vatA != a || c.vatB != b || c.vatC != cc)
+  {
+    GX_ComputeLayout(vat, c.layout);
+    c.valid = true;
+    c.vcdLo = lo, c.vcdHi = hi, c.vatA = a, c.vatB = b, c.vatC = cc;
+  }
+  return c.layout;
+}
+
+// how many of each message have been logged
+static int s_unknownLogs = 0, s_strayLogs = 0, s_zeroSizeLogs = 0, s_bigDrawLogs = 0, s_nestedDLLogs = 0;
+constexpr int kUnknownLogMax = 20;
+
+static std::string HexBytes(const u8* p, size_t n)
+{
+  std::string s;
+  for (size_t i = 0; i < n; i++) s += std::format("{}{:02x}", i ? " " : "", p[i]);
+  return s;
+}
+
+static std::string LastDrawText()
+{
+  return std::format("last draw {:02x} x{} of {} bytes ending at {}", s_lastDraw.op, s_lastDraw.count,
+                     s_lastDraw.size, s_lastDraw.end);
+}
+
+static std::string VertexRegsText(u8 vat)
+{
+  return std::format("VCD {:08x} {:08x}, VAT{} {:08x} {:08x} {:08x}", g_gx.cp[CP_VCD_LO], g_gx.cp[CP_VCD_HI], vat,
+                     g_gx.cp[CP_VAT_A + vat], g_gx.cp[CP_VAT_B + vat], g_gx.cp[CP_VAT_C + vat]);
+}
+
+class FifoCallback final : public Callback
+{
+public:
+  FifoCallback(const u8* start, u32 size, bool in_display_list)
+      : m_start(start), m_size(size), m_in_display_list(in_display_list)
+  {
+  }
+
+  void OnXF(u16 address, u8 count, const u8* data) override { LoadXF(address, count, data); }
+  void OnCP(u8 command, u32 value) override { LoadCPReg(command, value); }
+  void OnBP(u8 command, u32 value) override { LoadBP(((u32)command << 24) | value); }
+  void OnIndexedLoad(int array, u32 value) override { LoadIndexedXF(array, value); }
+
+  void OnPrimitiveCommand(OpcodeDecoder::Primitive primitive, u8 vat, u32 vertex_size, u16 num_vertices,
+                          const u8* vertex_data) override
+  {
+    const u8 op = (u8)(0x80 | ((u8)primitive << GX_PRIMITIVE_SHIFT) | vat);
+    s_lastDraw = { op, num_vertices, vertex_size, Position(vertex_data + num_vertices * vertex_size) };
+    if (num_vertices == 0)
+      return;
+    if (vertex_size == 0 && s_zeroSizeLogs < 5)
+    {
+      s_zeroSizeLogs++;
+      LOG_WARN("GX: draw {:02x} of {} vertices has a vertex size of 0 ({}; {})", op, num_vertices,
+               VertexRegsText(vat), m_in_display_list ? "in a display list" : "in the FIFO");
+    }
+    Render_Draw((int)primitive, vat, num_vertices, vertex_data, LayoutFor(vat));
+  }
+
+  void OnPrimitiveIncomplete(const u8* data, u8 vat, u32 vertex_size, u16 num_vertices) override
+  {
+    // a FIFO draw this big that is still waiting for its vertices is likely a misread command
+    // (the caller waits for more bytes as usual; this only says so for a hang report)
+    const size_t need = 3 + (size_t)num_vertices * vertex_size;
+    if (m_in_display_list || need <= 256 * 1024 || s_bigDrawLogs >= 5)
+      return;
+    s_bigDrawLogs++;
+    const size_t off = (size_t)(data - m_start), before = std::min<size_t>(off, 48);
+    LOG_ERROR("GX: draw {:02x} x{} needs {} bytes, {} here, at stream byte {}; before it: {}; {}; {}", data[0],
+              num_vertices, need, m_size - off, Position(data), HexBytes(data - before, before), LastDrawText(),
+              VertexRegsText(vat));
+  }
+
+  void OnDisplayList(u32 address, u32 size) override
+  {
+    if (m_in_display_list)
+    {
+      // the hardware doesn't call a display list from one: skipped
+      if (s_nestedDLLogs < 5)
+      {
+        s_nestedDLLogs++;
+        LOG_WARN("GX: display list {:08x} ({:x} bytes) called inside display list {:08x}: ignored", address,
+                 size, s_runningListAddress);
+      }
+    }
+    else
+    {
+      CallDisplayList(address, size);
+    }
+  }
+
+  void OnNop(u32) override {}
+
+  void OnUnknown(u8 opcode, const u8* data) override
+  {
+    if (opcode == static_cast<u8>(Opcode::GX_CMD_UNKNOWN_METRICS) ||
+        opcode == static_cast<u8>(Opcode::GX_CMD_INVL_VC))
+      return;   // (metrics / vertex cache invalidate: nothing to do)
+    if (IsOneByteUnknown(opcode))
+    {
+      // stray bytes some games send (Datel discs, Mario Party 5, Prince of Persia): skipped
+      if (s_strayLogs < 5)
+      {
+        s_strayLogs++;
+        LOG_WARN("GX: stray byte {:02x} in the command stream: skipped", opcode);
+      }
+      return;
+    }
+    if (s_unknownLogs > kUnknownLogMax)
+      return;
+    if (s_unknownLogs++ == kUnknownLogMax)
+    {
+      LOG_ERROR("GX: further unknown opcodes are not logged (suppressed)");
+      return;
+    }
+    const size_t off = (size_t)(data - m_start), before = std::min<size_t>(off, 48);
+    const size_t at = std::min<size_t>(m_size - off, 24);
+    std::string where = m_in_display_list ?
+        std::format("offset {} of display list {:08x} ({:x} bytes)", off, s_runningListAddress, s_runningListLength) :
+        std::format("stream byte {}", Position(data));
+    LOG_ERROR("GX: unknown opcode {:02x} at {}; the rest of the {} bytes dropped; before: {}; at: {}; {}", opcode,
+              where, m_size, HexBytes(data - before, before), HexBytes(data, at), LastDrawText());
+  }
+
+  // (FIFO recordings take the bytes in ToStream, display lists from RAM: nothing to do here)
+  void OnCommand(const u8*, u32) override {}
+
+  u32 GetVertexSize(u8 vat) override { return LayoutFor(vat).size; }
+
+private:
+  // where p is: an offset in the display list, or the FIFO stream's byte position (low 32 bits)
+  u32 Position(const u8* p) const
+  {
+    const u32 off = (u32)(p - m_start);
+    return m_in_display_list ? off : (u32)(s_runBase + off);
+  }
+
+  const u8* m_start;
+  u32 m_size;
+  bool m_in_display_list;
+};
+}  // namespace OpcodeDecoder
+
+// Decodes the commands in p[0..n) and returns how many bytes were used: whole commands only;
+// a command whose bytes are not all here yet is left for the next call with more
+static size_t RunCommands(const uint8_t* p, size_t n, bool fromDisplayList)
+{
+    const uint32_t size = (uint32_t)std::min<size_t>(n, UINT32_MAX);
+    OpcodeDecoder::FifoCallback callback(p, size, fromDisplayList);
+    return OpcodeDecoder::Run(p, size, callback);
+}
+
+// Runs the whole commands the GP holds; a command still missing bytes stays for the next run
 static void ProcessFifo()
 {
-    size_t avail = s_fifo.size() - s_fifoPos;
+    const size_t bufferedBytes = s_unparsedBytes.size();
+    size_t avail = bufferedBytes - s_parseOffset;   // held but not yet run
     // stopped at the FIFO breakpoint: execute nothing past it (commands that cross it wait)
     int64_t stop = s_gpStopAt.load();
     if (stop >= 0)
     {
-        int64_t pos = s_fifoAppended - (int64_t)avail;   // stream position of s_fifo[s_fifoPos]
+        int64_t pos = s_fifoAppended - (int64_t)avail;   // stream position of s_unparsedBytes[s_parseOffset]
         avail = stop <= pos ? 0 : (size_t)std::min<int64_t>((int64_t)avail, stop - pos);
     }
-    s_runBase = s_fifoAppended - (int64_t)(s_fifo.size() - s_fifoPos);
-    size_t used = RunCommands(s_fifo.data() + s_fifoPos, avail, false);
-    s_fifoPos += used;
+    s_runBase = s_fifoAppended - (int64_t)(s_unparsedBytes.size() - s_parseOffset);
+    const size_t used = avail ? RunCommands(s_unparsedBytes.data() + s_parseOffset, avail, false) : 0;
+    s_parseOffset += used;
     gxstats::Count(GxCount::CommandBytes, used);
     gxstats::Count(GxCount::FifoRuns);
     GxTimer t(GxStep::FifoEnd);
     // everything appended has been read: executed, or waiting for the rest of a command
     s_streamDone.store(s_fifoAppended);
     CP_CheckBreakpoint();
-    if (s_fifoPos > 1 << 20 || s_fifoPos == s_fifo.size())
-    {
-        s_fifo.erase(s_fifo.begin(), s_fifo.begin() + s_fifoPos);
-        s_fifoPos = 0;
-    }
+    // drop what has run from the front: when all of it has, or once over 1 MiB has
+    if (s_parseOffset == s_unparsedBytes.size())
+        s_unparsedBytes.clear();
+    else if (s_parseOffset > (1u << 20))
+        s_unparsedBytes.erase(s_unparsedBytes.begin(), s_unparsedBytes.begin() + (ptrdiff_t)s_parseOffset);
+    else
+        return;
+    s_parseOffset = 0;
 }
 
 // Where the gather pipe's byte `off` bytes past the write pointer goes in the CPU FIFO. The
@@ -1111,60 +1453,75 @@ static inline uint32_t FifoAddr(uint32_t off)
     return a;
 }
 
-static inline void AdvanceWptr(uint32_t bytes)
+// The CPU's gather pipe sent `bytes` (whole 32-byte bursts) on: the PI write pointer follows
+static void AdvanceWptr(uint32_t bytes)
 {
-    // Keep PI write pointer moving through the CPU FIFO so the SDK sees progress (a line at
-    // a time, wrapping after the line at the end address: FifoAddr)
+    // Move WPTR on by 32-byte rows, wrapping as FifoAddr
     uint32_t w = PI_GetFifoWptr();
     uint32_t end = PI_GetFifoEnd(), base = PI_GetFifoBase();
     for (uint32_t i = 0; i < bytes; i += 32)
-        w = (end && w >= end) ? base : w + 32;
+    {
+        if (end > base && (w & ~31u) >= (end & ~31u)) w = base;
+        else w += 32;
+    }
     PI_SetFifoWptr(w);
 }
 
-// ------------------------------------------------------------------ GPU thread
-// Like Dolphin's dual-core mode: the CPU thread only appends write-gather bytes to
-// a lock-free ring; a separate thread parses them and renders. The CPU waits for
-// the GPU only when it reads GPU state (CP status, EFB peeks) or the ring is full.
-// PE draw-done/token interrupts are raised from the GPU thread as on hardware.
-bool g_gpuThread = true;
-static constexpr size_t RING_SIZE = 32u << 20;
-static uint8_t* s_ring;
-static size_t s_localW = 0;                     // CPU: bytes written
-static std::atomic<size_t> s_ringW{ 0 };        // published to the GPU
-static std::atomic<size_t> s_ringR{ 0 };        // consumed by the GPU
-static std::atomic<bool> s_gpuSleeping{ false };
-static std::atomic<int> s_cpuWaiting{ 0 };      // CPU blocked on s_cpuWake
-static PlatformEvent* s_gpuWake;
-static PlatformEvent* s_cpuWake;
-static std::mutex s_gpuLock;                    // held while the GPU executes commands
-static bool s_threadStarted = false;
+// ------------------------------------------------------------------ the GX (GPU) thread
+// As Dolphin's dual-core mode (Fifo.cpp RunGpuLoop): the CPU thread only appends command
+// bytes to a ring with one producer; the GX thread moves them into s_unparsedBytes and runs them. The
+// CPU waits for it only to read GP state or when the ring is full. PE interrupts are raised
+// from the GX thread.
+bool g_gpuThread = true;   // (the settings turn it off)
 
-static std::atomic<bool> s_gpKick{ false };   // the FIFO breakpoint let the GP read on
+// The ring: the CPU thread writes, the GX thread reads; positions only grow (taken modulo the size)
+static constexpr size_t HANDOFF_BUFFER_BYTES = size_t{ 32 } * 1024 * 1024;
+static uint8_t* s_handoffBuffer{};
+static size_t s_producerBytesWritten{};               // CPU side: written so far, published or not
+static std::atomic_size_t s_consumableLimit{};    // what the GX thread may take
+static std::atomic_size_t s_consumedCount{};    // what the GX thread has taken
+// Sleeping and waking on both sides
+static std::atomic_bool s_renderThreadDozing{};   // the GX thread is going to sleep, or asleep
+static std::atomic_int s_gameThreadWaiters{};     // how many CPU waits on the GX thread are under way
+static PlatformEvent *s_renderThreadWakeEvent{}, *s_gameThreadWakeEvent{};   // wakes the GX thread; wakes a CPU wait
+static std::mutex s_renderThreadBusyLock{};           // the GX thread owns it while commands run
+static bool s_renderThreadLaunched{};
+static std::atomic_bool s_gpKick{};     // set when a breakpoint lets the GP read further
+
+// Bytes that skip the ring: straight into the GP's buffer, both stream counters moved on
+static void AppendToCommandBuffer(const uint8_t* commandBytes, size_t byteCount)
+{
+    const auto signedByteCount = static_cast<int64_t>(byteCount);
+    s_unparsedBytes.insert(s_unparsedBytes.end(), commandBytes, commandBytes + byteCount);
+    s_fifoAppended += signedByteCount;
+    s_streamW.fetch_add(signedByteCount);
+}
 
 static void GX_KickGPU()
 {
-    if (!s_threadStarted)
+    if (!s_renderThreadLaunched)
     {
         ProcessFifo();
         return;
     }
     s_gpKick.store(true);
-    s_gpuWake->Set();
+    s_renderThreadWakeEvent->Set();
 }
 
 // the GP for the GX thread (timed: the CPU thread holds it while it reads GP state)
 static std::unique_lock<std::mutex> LockGP()
 {
-    GxTimer t(GxStep::Lock);
-    return std::unique_lock<std::mutex>(s_gpuLock);
+    GxTimer lockStepTimer(GxStep::Lock);   // charged while this thread waits for the lock
+    std::unique_lock<std::mutex> graphicsProcessorLock(s_renderThreadBusyLock);
+    return graphicsProcessorLock;
 }
 
-static void GpuThread()
+static void RenderThreadLoop()
 {
     Thread_SetName("GX");
     gxstats::t_gx = true;   // (RECOMP_GX_STATS times this thread's steps)
-    { void Crash_SetGxThread(); Crash_SetGxThread(); }
+    void Crash_SetGxThread();   // (kernel/crash.h)
+    Crash_SetGxThread();
     // Idle, it spins a moment for the next commands only right after it ran some: a burst of
     // commands usually comes in pieces. Woken from its sleep with nothing new (the safety
     // timeout), it goes straight back to sleep. It used to spin again after every 2 ms wake:
@@ -1181,74 +1538,106 @@ static void GpuThread()
             auto lk = LockGP();
             ProcessFifo();
         }
-        size_t r = s_ringR.load(std::memory_order_relaxed);
-        size_t w = s_ringW.load(std::memory_order_acquire);
+        const size_t r = s_consumedCount.load(std::memory_order_relaxed);
+        const size_t w = s_consumableLimit.load(std::memory_order_acquire);
         if (w == r)
         {
             GxTimer idle(GxStep::Spin);
             gxstats::Count(GxCount::Idles);
-            if (s_cpuWaiting.load()) s_cpuWake->Set();
+            if (s_gameThreadWaiters.load()) s_gameThreadWakeEvent->Set();   // a CPU wait sees it caught up
             Gfx_ThreadDone(true);   // (idle: OpenGL's context to a thread that waits for it)
-            // brief spin before sleeping (only just after work, above): commands usually arrive in quick bursts
+            // Hold off sleep until 2000 yields pass (batch just done)
             if (justWorked)
-                for (int i = 0; i < 2000 && s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load(); i++)
+                for (int i = 0; i < 2000 && s_consumableLimit.load(std::memory_order_acquire) == r && !s_gpKick.load(); i++)
                     YieldProcessor();
             justWorked = false;
-            if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load())
+            if (s_consumableLimit.load(std::memory_order_acquire) == r && !s_gpKick.load())
             {
                 GxTimer asleep(GxStep::Sleep);
                 // (sleeping, then the ring checked again; Publish stores the ring, then reads
                 // this: both with full fences, so one of them sees the other and no wake is
                 // missed. The timeout is only a safety net now, no longer how it noticed
                 // commands that came while it fell asleep: 2 ms before)
-                s_gpuSleeping.store(true);
+                s_renderThreadDozing.store(true);
                 std::atomic_thread_fence(std::memory_order_seq_cst);
-                if (s_ringW.load(std::memory_order_acquire) == r && !s_gpKick.load()) s_gpuWake->Wait(50);
-                s_gpuSleeping.store(false);
+                if (s_consumableLimit.load(std::memory_order_acquire) == r && !s_gpKick.load()) s_renderThreadWakeEvent->Wait(50);
+                s_renderThreadDozing.store(false);
             }
             continue;
         }
         auto lk = LockGP();
-        size_t n = w - r;
-        size_t off = r % RING_SIZE;
-        size_t first = std::min(n, RING_SIZE - off);
+        const size_t n = w - r;
         {
+            // the new bytes onto the end of the command buffer (in two pieces if they wrap)
             GxTimer copy(GxStep::Copy);
-            s_fifo.insert(s_fifo.end(), s_ring + off, s_ring + off + first);
-            if (first < n) s_fifo.insert(s_fifo.end(), s_ring, s_ring + (n - first));
+            const size_t at = r % HANDOFF_BUFFER_BYTES, first = std::min(n, HANDOFF_BUFFER_BYTES - at);
+            s_unparsedBytes.insert(s_unparsedBytes.end(), s_handoffBuffer + at, s_handoffBuffer + at + first);
+            s_unparsedBytes.insert(s_unparsedBytes.end(), s_handoffBuffer, s_handoffBuffer + (n - first));
         }
         s_fifoAppended += (int64_t)n;
-        s_ringR.store(w, std::memory_order_release);
+        std::atomic_store_explicit(&s_consumedCount, w, std::memory_order::release);   // the CPU may reuse it now
         ProcessFifo();
         justWorked = true;
     }
 }
 
-static inline void Publish()
+// What the CPU wrote is the GX thread's to take; wakes it if it sleeps
+static void Publish()
 {
-    s_ringW.store(s_localW, std::memory_order_release);
-    std::atomic_thread_fence(std::memory_order_seq_cst);   // (with the GX thread's: GpuThread)
-    if (s_gpuSleeping.load()) s_gpuWake->Set();
+    std::atomic_store_explicit(&s_consumableLimit, s_producerBytesWritten, std::memory_order::release);
+    // full fence, matched by the one the GX thread takes after raising its sleeping flag (RenderThreadLoop):
+    // either it sees the new position or this sees it asleep
+    std::atomic_thread_fence(std::memory_order::seq_cst);
+    const bool consumerAsleep = s_renderThreadDozing.load();
+    if (consumerAsleep) s_renderThreadWakeEvent->Set();
 }
-static bool GpThreadRunning() { return s_threadStarted; }
-static void PublishToGp() { Publish(); }
 
-// Blocks until the GPU thread has executed everything written so far. The returned
-// lock keeps it idle, so the caller may touch renderer state (EFB peeks).
+// The CPU, held up by a full ring: everything handed over, the GX thread nudged whether it
+// sleeps or not, then a wait of up to 1 ms, counted while it lasts
+static void WaitForRingSpace()
+{
+    Publish();
+    s_renderThreadWakeEvent->Set();
+    s_gameThreadWaiters.fetch_add(1);
+    s_gameThreadWakeEvent->Wait(1);
+    s_gameThreadWaiters.fetch_sub(1);
+}
+
+// What was written goes to the GP: through the ring when its thread runs, else run right here
+static void HandOverCommands()
+{
+    if (!s_renderThreadLaunched)
+    {
+        ProcessFifo();
+        return;
+    }
+    Publish();
+}
+static bool GpThreadRunning() { return s_renderThreadLaunched; }
+static void PublishToGp() { if (GpThreadRunning()) Publish(); }
+
+// Waits until the GX thread has run everything the CPU wrote; the lock returned keeps it idle
+// while the caller looks at GP or renderer state (EFB peeks). The wait is counted as `why`.
 std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why)
 {
-    GX_PipeTake();   // (everything written so far: what is staged too, from the game's thread)
-    if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
+    GX_PipeTake();
+    if (!s_renderThreadLaunched) return std::unique_lock{ s_renderThreadBusyLock };   // nothing to wait for: just the lock
     Publish();
-    GameWaitTimer waiting(why);   // (Show graphics statistics: the game thread's wait, by reason)
-    s_cpuWaiting++;
-    while (s_ringR.load(std::memory_order_acquire) != s_localW)
+    std::unique_lock<std::mutex> lk;
     {
-        s_gpuWake->Set();
-        s_cpuWake->Wait(1);
+        GameWaitTimer waiting(why);
+        s_gameThreadWaiters++;
+        while (s_consumedCount.load(std::memory_order_acquire) != s_producerBytesWritten)
+        {
+            s_renderThreadWakeEvent->Set();
+            s_gameThreadWakeEvent->Wait(1);
+        }
+        s_gameThreadWaiters--;
+        // (taken once the GX thread has finished running what it took last; inside the
+        // timer, so the time spent getting it is the game's wait, counted as `why`)
+        lk = std::unique_lock<std::mutex>(s_renderThreadBusyLock);
     }
-    s_cpuWaiting--;
-    return std::unique_lock<std::mutex>(s_gpuLock);
+    return lk;
 }
 std::unique_lock<std::mutex> GX_SyncGPU() { return GX_SyncGPUFor(GameWait::Graphics); }
 
@@ -1265,24 +1654,24 @@ std::unique_lock<std::mutex> GX_SyncGPU() { return GX_SyncGPUFor(GameWait::Graph
 // isn't waited for again.)
 void GX_CatchUpToBreakpoint()
 {
-    if (!s_threadStarted) return;   // (GX on the CPU thread: it has run everything already)
+    if (!s_renderThreadLaunched) return;   // (GX on the CPU thread: it has run everything already)
     static int64_t s_gaveUpOn = -1;
     int64_t at = s_breakAt.load();
     if (at < 0 || at == s_gaveUpOn) return;
-    if (s_streamW.load() - (int64_t)s_gatherCount < at) return;   // its frame isn't all sent yet
+    if (s_streamW.load() - (int64_t)s_burstBytesCollected < at) return;   // its frame isn't all sent yet
     int64_t stop = s_gpStopAt.load();
     if (stop >= 0 && stop != at) return;   // the GP is held at an earlier one
-    if ((s_cpFifoBase & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return;
+    if ((s_cmdFifoStartAddress & 0x1FFFFFE0) != (PI_GetFifoBase() & 0x1FFFFFE0) || RecordingToRAM()) return;
     Publish();
     GameWaitTimer waiting(GameWait::Graphics);
-    s_cpuWaiting++;
+    s_gameThreadWaiters++;
     auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
     while (s_breakAt.load() == at && std::chrono::steady_clock::now() < until)
     {
-        s_gpuWake->Set();
-        s_cpuWake->Wait(1);
+        s_renderThreadWakeEvent->Set();
+        s_gameThreadWakeEvent->Wait(1);
     }
-    s_cpuWaiting--;
+    s_gameThreadWaiters--;
     if (s_breakAt.load() == at) s_gaveUpOn = at;
 }
 
@@ -1291,27 +1680,24 @@ void GX_CatchUpToBreakpoint()
 // the GPU synced (GX_SyncGPU's lock held), when a recording starts: its first commands.
 void GX_PendingCommands(std::vector<uint8_t>& out)
 {
-    out.assign(s_fifo.begin() + (ptrdiff_t)s_fifoPos, s_fifo.end());
+    out.assign(s_unparsedBytes.begin() + (ptrdiff_t)s_parseOffset, s_unparsedBytes.end());
 }
 
 // Playback: commands straight to the GP (no GPU thread, no CPU FIFO), run at once
 void GX_PlayCommands(const uint8_t* b, size_t n)
 {
-    s_fifo.insert(s_fifo.end(), b, b + n);
-    s_fifoAppended += (int64_t)n;
-    s_streamW += (int64_t)n;
+    AppendToCommandBuffer(b, n);
     ProcessFifo();
 }
 
-// Display list recording: GXBeginDisplayList points the CPU FIFO (PI registers) at a
-// RAM buffer while the GP keeps reading its own FIFO (CP registers). Gather-pipe data
-// then belongs in RAM, not in the command stream. GXRedirectWriteGatherPipe does the same
+// True while the gather pipe fills RAM instead of the FIFO the GP reads: a game redirects it
 // with a PI base of 0 (end 0x04000000, the write pointer at the caller's buffer): Metroid
 // Prime builds data that way, and it went to the GP as commands (unknown opcodes after
 // the redirect's 32 bytes of padding).
 static inline bool RecordingToRAM()
 {
-    uint32_t piBase = PI_GetFifoBase();
+    constexpr uint32_t alignedPhysicalMask = 0x1FFFFFE0;   // 32-byte lines, physical address bits
+    const uint32_t processorInterfaceBase = PI_GetFifoBase() & alignedPhysicalMask;
     // The CPU's writes reach the GP only while the two are linked (CP control bit 4, GP link
     // enable: GXSetCPUFifo of the GP's FIFO turns it on). Unlinked, the CPU only fills RAM,
     // even the GP's own FIFO, and the GP reads up to the write pointer the game gives it
@@ -1320,32 +1706,32 @@ static inline bool RecordingToRAM()
     // GXSetGPFifo. Taken as linked whenever the bases matched, its commands went straight to
     // the GP, past the breakpoint at a frame's end, and its breakpoint callback (which waits
     // for the GP to read idle at the breakpoint) waited forever.
-    return s_cpFifoBase && (piBase != (s_cpFifoBase & 0x1FFFFFE0) || !(s_cpRegs[1] & 0x10));
+    if (s_cmdFifoStartAddress == 0) return false;   // the GP has no FIFO yet
+    constexpr uint16_t linkEnable = 0x0010;
+    const bool basesDiffer = (s_cmdFifoStartAddress & alignedPhysicalMask) != processorInterfaceBase;
+    const bool linkEnabled = (s_commandProcessorRegisters[1] & linkEnable) != 0;
+    return basesDiffer || !linkEnabled;
 }
 
 // Bytes for the GP's command stream (the CPU thread; in order with the gather pipe's).
 static void ToStream(const uint8_t* b, size_t n)
 {
     if (g_fifoRecording) FifoRec_OnCommands(b, n);   // (a FIFO recording: fifo_record.h)
-    if (s_threadStarted)
+    if (s_renderThreadLaunched)
     {
         // (in pieces: a FIFO handed over from RAM can be bigger than the ring)
         while (n)
         {
-            size_t part = std::min<size_t>(n, RING_SIZE / 2);
-            while (s_localW + part - s_ringR.load(std::memory_order_acquire) > RING_SIZE)
+            size_t part = std::min<size_t>(n, HANDOFF_BUFFER_BYTES / 2);
+            while (s_producerBytesWritten + part - s_consumedCount.load(std::memory_order_acquire) > HANDOFF_BUFFER_BYTES)
             {
                 GameWaitTimer waiting(GameWait::GfxRing);
-                Publish();
-                s_gpuWake->Set();
-                s_cpuWaiting++;
-                s_cpuWake->Wait(1);
-                s_cpuWaiting--;
+                WaitForRingSpace();   // the ring is full: let the GX thread take some
             }
-            size_t off = s_localW % RING_SIZE;
-            if (off + part <= RING_SIZE) memcpy(s_ring + off, b, part);
-            else for (size_t i = 0; i < part; i++) s_ring[(s_localW + i) % RING_SIZE] = b[i];
-            s_localW += part;
+            const size_t at = s_producerBytesWritten % HANDOFF_BUFFER_BYTES;
+            if (at + part <= HANDOFF_BUFFER_BYTES) std::memcpy(s_handoffBuffer + at, b, part);
+            else for (size_t i = 0; i < part; i++) s_handoffBuffer[(s_producerBytesWritten + i) % HANDOFF_BUFFER_BYTES] = b[i];
+            s_producerBytesWritten += part;
             b += part;
             n -= part;
             s_streamW += (int64_t)part;   // stream position, for the FIFO breakpoint
@@ -1354,9 +1740,7 @@ static void ToStream(const uint8_t* b, size_t n)
     }
     else
     {
-        s_fifo.insert(s_fifo.end(), b, b + n);
-        s_fifoAppended += (int64_t)n;
-        s_streamW += (int64_t)n;
+        AppendToCommandBuffer(b, n);   // no GX thread: the GP's buffer takes them as they are
         CP_CheckWatermarks();
     }
 }
@@ -1372,8 +1756,8 @@ static bool GPFifoPending(uint32_t base) { return s_writtenFifos.count(base) != 
 
 static bool FeedGPFifo()
 {
-    uint32_t base = s_cpFifoBase & 0x1FFFFFE0;
-    uint32_t end = s_cpFifoEnd & 0x1FFFFFE0, r = s_cpRptr & 0x1FFFFFE0, w = s_cpWptr & 0x1FFFFFE0;
+    uint32_t base = s_cmdFifoStartAddress & 0x1FFFFFE0;
+    uint32_t end = s_cmdFifoEndAddress & 0x1FFFFFE0, r = s_cmdFifoReadPosition & 0x1FFFFFE0, w = s_cmdFifoWritePosition & 0x1FFFFFE0;
     bool written = s_writtenFifos.erase(base) != 0;
     // A FIFO the GP never had anything from (never fed, never written straight to it) with
     // commands between its read and write pointers: the game put them in RAM itself, not
@@ -1412,10 +1796,9 @@ static bool FeedGPFifo()
     };
     if (r <= w) feed(r, w);
     else { feed(r, end + 32); feed(base, w); }   // wrapped at the end (its last 32 bytes included)
-    s_cpRptr = s_cpWptr;
+    s_cmdFifoReadPosition = s_cmdFifoWritePosition;
     s_fifoStreamPos[base] = { w, s_streamW.load() };   // its write pointer: the stream's end now
-    if (s_threadStarted) Publish();
-    else ProcessFifo();
+    HandOverCommands();
     return r != w;
 }
 
@@ -1423,14 +1806,14 @@ static bool FeedGPFifo()
 // list, GXRedirectWriteGatherPipe): they reach RAM only as a whole 32-byte burst, as on the
 // hardware (Dolphin, HW/GPFifo.cpp UpdateGatherPipe: bursts of 32 to the write pointer).
 static uint8_t s_gatherBuf[32];
-static bool s_gatherToRAM = false;   // the bytes counted by s_gatherCount are in s_gatherBuf
+static bool s_gatherToRAM = false;   // the bytes counted by s_burstBytesCollected are in s_gatherBuf
 
 // From the GP's FIFO with part of a burst already sent on: those bytes never reach the FIFO
 // in RAM (s_orphans, for the breakpoint's stream distances)
 static void OrphanPartialBurst()
 {
-    if (s_gatherToRAM || !s_gatherCount) return;
-    s_orphans.push_back({ s_streamW.load(), (int64_t)s_gatherCount });
+    if (s_gatherToRAM || !s_burstBytesCollected) return;
+    s_orphans.push_back({ s_streamW.load(), (int64_t)s_burstBytesCollected });
     if (s_orphans.size() > 4096) s_orphans.pop_front();
 }
 
@@ -1446,25 +1829,27 @@ void GX_ResetGatherPipe()
 {
     GX_PipeTake();   // (staged bytes are in the hardware's pipe too: dropped with it below, as before)
     OrphanPartialBurst();
-    s_gatherCount = 0;
+    s_burstBytesCollected = 0;
 }
 
+// The CPU's writes to the gather pipe: to the GP's command stream, or into RAM a burst at a
+// time while the CPU's FIFO is not the GP's (RecordingToRAM)
 static inline void Gather(const uint8_t* b, int n)
 {
     // (the CPU's EFB pokes made before these commands reach the GX thread first: a draw or copy
     // after them sees them. renderer.cpp keeps them a batch at a time; one check when none)
     EFB_FlushPokes();
-    // Our gather bytes for the GP are forwarded immediately, so a FIFO switch starts with an
-    // empty pipe: reset the 32-byte burst offset whenever the destination changes.
-    static uint32_t lastDest = 0;
-    bool rec = RecordingToRAM();
-    uint32_t dest = rec ? PI_GetFifoBase() | 1 : 0;   // (| 1: a redirect's base 0 is a destination too)
-    if (dest != lastDest)
+    // where the bytes go: the PI FIFO in RAM (bit 0 set, so a redirect to base 0 counts as one
+    // too), or 0 for the GP's stream
+    static uint32_t s_lastDest = 0;
+    const bool rec = RecordingToRAM();
+    const uint32_t dest = rec ? (PI_GetFifoBase() | 1u) : 0;
+    if (dest != s_lastDest)
     {
         OrphanPartialBurst();   // (a burst bound for RAM that never filled is just dropped)
-        lastDest = dest;
-        s_gatherCount = 0;
-        if (rec) LOG_DEBUG("GX: recording display list at {:08x}", dest);
+        s_lastDest = dest;
+        s_burstBytesCollected = 0;
+        if (rec) LOG_DEBUG("GX: gather pipe writes into RAM, FIFO at {:08x}", dest & ~1u);
     }
     s_gatherToRAM = rec;
     if (rec)
@@ -1472,8 +1857,8 @@ static inline void Gather(const uint8_t* b, int n)
         if (dest & 0x1FFFFFE0) s_writtenFifos.insert(dest & 0x1FFFFFE0);   // (not a redirect: no FIFO)
         for (int i = 0; i < n; i++)
         {
-            s_gatherBuf[s_gatherCount++] = b[i];
-            if (s_gatherCount < 32) continue;
+            s_gatherBuf[s_burstBytesCollected++] = b[i];
+            if (s_burstBytesCollected < 32) continue;
             // a whole burst: to the write pointer (byte by byte: it can cross the FIFO's end
             // and wrap to its base; a display list buffer outside RAM has nothing to write to)
             for (uint32_t j = 0; j < 32; j++)
@@ -1482,41 +1867,57 @@ static inline void Gather(const uint8_t* b, int n)
                 if (PhysRangeOk(a, 1)) *PhysPtr(a) = s_gatherBuf[j];
             }
             AdvanceWptr(32);
-            s_gatherCount = 0;
+            s_burstBytesCollected = 0;
         }
         return;
     }
     ToStream(b, (size_t)n);
-    s_gatherCount += n;
-    if (s_gatherCount >= 32)
+    s_burstBytesCollected += (uint32_t)n;
+    if (s_burstBytesCollected >= 32)
     {
-        AdvanceWptr(s_gatherCount & ~31u);
-        s_gatherCount &= 31;
+        // whole bursts move the write pointer; a partial one stays counted
+        constexpr uint32_t burstBytes = 32;
+        const uint32_t wholeBurstBytes = s_burstBytesCollected / burstBytes * burstBytes;
+        AdvanceWptr(wholeBurstBytes);
+        s_burstBytesCollected -= wholeBurstBytes;   // what is left belongs to the burst still filling
         // The GP reads this FIFO (it is the CPU's too) and has these bytes already: its
         // write and read pointers follow the CPU's, as the hardware's do when the FIFOs are
         // attached. Left where GXSetGPFifo put them, a game that saves the FIFO
         // (GXSaveGPFifo reads them back) and makes it the GP's again later would have
         // FeedGPFifo hand over everything from that old read pointer: bytes that went
         // straight to the GP and were never written to RAM
-        s_cpWptr = s_cpRptr = PI_GetFifoWptr();
+        s_cmdFifoWritePosition = s_cmdFifoReadPosition = PI_GetFifoWptr();
         // where this FIFO's write pointer is in the stream, for a breakpoint armed in it once
         // the CPU has moved on to another FIFO (CP_ArmBreakpoint). Every burst: kept in plain
         // variables, filed by base only when the FIFO changes
-        uint32_t piBase = PI_GetFifoBase() & 0x1FFFFFE0;
-        if (piBase != s_attachedBase)
+        uint32_t alignedInterfaceFifoStart = PI_GetFifoBase() & 0x1FFFFFE0;
+        if (alignedInterfaceFifoStart != s_attachedBase)
         {
             if (s_attachedBase) s_fifoStreamPos[s_attachedBase] = s_attachedPos;
-            s_attachedBase = piBase;
+            s_attachedBase = alignedInterfaceFifoStart;
         }
-        s_attachedPos = { s_cpWptr & 0x1FFFFFE0, s_streamW.load() - s_gatherCount, true };
-        if (s_threadStarted) Publish();
+        s_attachedPos = { PI_GetFifoWptr() & 0x1FFFFFE0, s_streamW.load() - (int64_t)s_burstBytesCollected, true };
+        // the GP gets the gather pipe's data a whole burst at a time: only now is it handed
+        // over. The bytes of a partial burst wait for the burst that completes them (or for
+        // the explicit flush and frame-end paths)
+        if (s_renderThreadLaunched) Publish();
         else ProcessFifo();
     }
 }
 
+// Values written to the gather pipe, most significant byte first
 void GPFifo_Write8(uint8_t v) { Gather(&v, 1); }
-void GPFifo_Write16(uint16_t v) { uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v }; Gather(b, 2); }
-void GPFifo_Write32(uint32_t v) { uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v }; Gather(b, 4); }
+void GPFifo_Write16(uint16_t v)
+{
+    const uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v };
+    Gather(b, 2);
+}
+void GPFifo_Write32(uint32_t v)
+{
+    const uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
+    Gather(b, 4);
+}
+
 // The command port's staged bytes (hw/mmio.cpp gx_pipe_flush): Gather takes any number of bytes
 // as it took them one store at a time (a burst completed or crossed is the same), so the stream,
 // the write pointer and what reaches RAM are as before
@@ -1532,24 +1933,23 @@ void GPFifo_WriteBytes(const uint8_t* b, uint32_t n)
 // by it would otherwise take the first bytes the game sends afterwards as its rest.
 void GX_ResetFifo()
 {
-    auto lk = GX_SyncGPU();   // everything handed to the GPU thread is in s_fifo now
-    size_t dropped = s_fifo.size() - s_fifoPos;
-    s_fifo.clear();
-    s_fifoPos = 0;
-    s_gatherCount = 0;
+    auto lk = GX_SyncGPU();   // everything handed to the GPU thread is in s_unparsedBytes now
+    size_t dropped = s_unparsedBytes.size() - s_parseOffset;
+    s_unparsedBytes.clear();
+    s_parseOffset = 0;
+    s_burstBytesCollected = 0;
     lk.unlock();   // (the breakpoint's lock is taken before the GPU's elsewhere: never the other way)
     BreakEventAdd('X', (uint32_t)dropped, 0, -1);
     static int logs = 0;
     if (dropped && logs < 4) { logs++; LOG_INFO("GX: FIFO reset: {} unread command bytes dropped", dropped); }
 }
 
-// Called when the game explicitly flushes (e.g. GXFlush pads with 32 bytes); also useful before
-// presenting.
-void GX_FlushPipe()
+// Hands everything written so far to the GP: for when the game flushes (GXFlush pads with 32
+// bytes) and before a frame is shown. (No callers at present.)
+void GX_PublishPendingBytes()
 {
     GX_PipeTake();
-    if (s_threadStarted) Publish();
-    else ProcessFifo();
+    HandOverCommands();
 }
 
 // For the hang watchdog (kernel/crash.cpp): how far the GPU thread got, what waits in its
@@ -1557,19 +1957,19 @@ void GX_FlushPipe()
 // bytes) and the PE interrupt state.
 std::string GX_DebugState()
 {
-    std::string s = std::format("thread={} ringW={} ringR={} cpuLocal={} gather={} sleeping={}", s_threadStarted,
-                                s_ringW.load(), s_ringR.load(), s_localW, s_gatherCount, s_gpuSleeping.load());
+    std::string s = std::format("thread={} ringW={} ringR={} cpuLocal={} gather={} sleeping={}", s_renderThreadLaunched,
+                                s_consumableLimit.load(), s_consumedCount.load(), s_producerBytesWritten, s_burstBytesCollected, s_renderThreadDozing.load());
     // where gather-pipe writes go now: the GP's FIFO, or RAM (a display list being recorded)
     s += std::format(" | PI fifo base={:08x} wptr={:08x}, CP fifo base={:08x}, recording={}", PI_GetFifoBase(),
-                     PI_GetFifoWptr(), s_cpFifoBase, RecordingToRAM());
-    s += std::format(" | pe: ctrl={:x} finish={} ({} raised, {} acknowledged) token={} tokenValue={:04x}", s_peIntCtrl,
-                     s_peFinishInt, s_peFinishCount.load(), s_peFinishAcks.load(), s_peTokenInt, s_peToken);
+                     PI_GetFifoWptr(), s_cmdFifoStartAddress, RecordingToRAM());
+    s += std::format(" | pe: ctrl={:x} finish={} ({} raised, {} acknowledged) token={} tokenValue={:04x}", s_pixelEngineInterruptEnables,
+                     s_drawDoneInterruptPending, s_peFinishCount.load(), s_peFinishAcks.load(), s_tokenInterruptPending, s_lastStreamToken);
     // the FIFO breakpoint: where the GP stops (stream positions), and how far it has read
     s += std::format(" | cp: ctrl={:04x} break={:08x} breakAt={} stopAt={} hit={} released={} streamW={} read={}",
-                     s_cpRegs[1], s_cpBreak, s_breakAt.load(), s_gpStopAt.load(), s_breakHit.load(), s_releasedAt,
+                     s_commandProcessorRegisters[1], s_cmdFifoBreakAddress, s_breakAt.load(), s_gpStopAt.load(), s_breakHit.load(), s_releasedAt,
                      s_streamW.load(), s_streamDone.load());
     // the GP's FIFO registers as the game set them (base-end, read and write pointers)
-    s += std::format(" | gp fifo: {:08x}-{:08x} r={:08x} w={:08x}", s_cpFifoBase, s_cpFifoEnd, s_cpRptr, s_cpWptr);
+    s += std::format(" | gp fifo: {:08x}-{:08x} r={:08x} w={:08x}", s_cmdFifoStartAddress, s_cmdFifoEndAddress, s_cmdFifoReadPosition, s_cmdFifoWritePosition);
     // the last breakpoint events, oldest first (BreakEvent): kind a b pos sent read
     // (only if its lock is free: the stuck thread may hold it, and the report must not hang too)
     if (std::unique_lock lk(s_breakMutex, std::try_to_lock); lk.owns_lock())
@@ -1582,54 +1982,64 @@ std::string GX_DebugState()
             s += std::format(" [{} {:x} {:x} {} {} {}]", e.kind, e.a, e.b, e.pos, e.sent, e.read);
         }
     }
-    // unparsed bytes, under the GPU's lock: the GPU thread grows and trims s_fifo while it
+    // unparsed bytes, under the GPU's lock: the GPU thread grows and trims s_unparsedBytes while it
     // works, and reading it meanwhile read freed memory (it could crash the hang report itself;
     // Dec 5 bug scan). Not waited for: the thread holding it may be the one that's stuck, so
     // tried for up to 100 ms, else left out. Only with the GPU thread: without it (single core,
-    // FIFO playback) the game's own thread appends to s_fifo without that lock, so nothing
+    // FIFO playback) the game's own thread appends to s_unparsedBytes without that lock, so nothing
     // here makes reading it safe.
-    std::unique_lock<std::mutex> gp(s_gpuLock, std::defer_lock);
-    for (int i = 0; s_threadStarted && i < 100 && !gp.try_lock(); i++)
+    std::unique_lock<std::mutex> gp(s_renderThreadBusyLock, std::defer_lock);
+    for (int i = 0; s_renderThreadLaunched && i < 100 && !gp.try_lock(); i++)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (!s_threadStarted)
+    if (!s_renderThreadLaunched)
         s += " | unparsed: not read (single core: the game's thread writes it)";
     else if (gp.owns_lock())
     {
-        size_t left = s_fifo.size() > s_fifoPos ? s_fifo.size() - s_fifoPos : 0;
+        size_t left = s_unparsedBytes.size() > s_parseOffset ? s_unparsedBytes.size() - s_parseOffset : 0;
         s += std::format(" | unparsed={}:", left);
-        for (size_t i = 0; i < std::min<size_t>(left, 24); i++) s += std::format(" {:02x}", s_fifo[s_fifoPos + i]);
+        for (size_t i = 0; i < std::min<size_t>(left, 24); i++) s += std::format(" {:02x}", s_unparsedBytes[s_parseOffset + i]);
         gp.unlock();
     }
     else
         s += " | unparsed: not read (the GPU thread holds its lock)";
     // written by the CPU but not handed over yet (a partial 32-byte burst), with the 32 bytes
     // before them
-    if (s_threadStarted)
+    if (s_renderThreadLaunched)
     {
-        size_t w = s_ringW.load(), from = w >= 32 ? w - 32 : 0;
-        s += std::format(" | last handed over + not yet ({} bytes):", s_localW - w);
-        for (size_t i = from; i < s_localW && i < from + 64; i++)
-            s += std::format("{}{:02x}", i == w ? " ||" : " ", s_ring[i % RING_SIZE]);
+        size_t w = s_consumableLimit.load(), from = w >= 32 ? w - 32 : 0;
+        s += std::format(" | last handed over + not yet ({} bytes):", s_producerBytesWritten - w);
+        for (size_t i = from; i < s_producerBytesWritten && i < from + 64; i++)
+            s += std::format("{}{:02x}", i == w ? " ||" : " ", s_handoffBuffer[i % HANDOFF_BUFFER_BYTES]);
     }
     return s;
 }
 
-// Starts the GPU thread (after the renderer is initialised).
+// Moves command processing to its own thread (after the renderer is set up)
 void GX_StartThread()
 {
-    if (!g_gpuThread || s_threadStarted) return;
-    s_ring = (uint8_t*)Platform_AllocPages(RING_SIZE);
-    s_gpuWake = new PlatformEvent();
-    s_cpuWake = new PlatformEvent();
-    s_threadStarted = true;
-    Gfx_ThreadDone(false);   // (the renderer started on this thread; OpenGL's context goes to the GPU thread)
-    std::thread(GpuThread).detach();
-    LOG_INFO("GX: running on a separate thread");
+    const bool threadWanted = g_gpuThread && !s_renderThreadLaunched;
+    if (!threadWanted) return;
+    void* ringPages = Platform_AllocPages(HANDOFF_BUFFER_BYTES);
+    s_handoffBuffer = static_cast<uint8_t*>(ringPages);
+    if (!s_handoffBuffer)
+    {
+        LOG_ERROR("GX: no memory for the command ring: commands run on the game's thread");
+        return;
+    }
+    for (PlatformEvent** wakeEvent : { &s_renderThreadWakeEvent, &s_gameThreadWakeEvent }) *wakeEvent = new PlatformEvent;
+    s_renderThreadLaunched = s_renderThreadWakeEvent != nullptr && s_gameThreadWakeEvent != nullptr;   // (both exist: true)
+    // the renderer was set up on this thread: its context (OpenGL's) moves over to the
+    // command thread
+    const bool onlyWhenWanted = false;
+    Gfx_ThreadDone(onlyWhenWanted);
+    std::thread commandThread(RenderThreadLoop);
+    commandThread.detach();
+    LOG_INFO("GX: the GP runs on its own thread ({} MiB command ring)", HANDOFF_BUFFER_BYTES >> 20);
 }
 
 void GX_Init()
 {
-    memset(&g_gx, 0, sizeof(g_gx));
+    std::memset(&g_gx, 0, sizeof g_gx);
     g_gx.bpMaskValue = 0xFFFFFF;
-    s_fifo.reserve(1 << 20);
+    s_unparsedBytes.reserve(1u << 20);
 }

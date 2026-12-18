@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """DOL executable loader.
 
 Some games carry a second program inside main.dol: a whole DOL stored in one of main.dol's
@@ -14,22 +15,29 @@ import zlib
 
 
 class Section:
+    """One loaded piece of a program: its kind ('text' for code, 'data' otherwise), its
+    number, where its bytes sit in the file (None when they were stored compressed), the
+    address it loads at and the bytes themselves."""
+
     def __init__(self, kind, index, offset, addr, data, embedded=False):
-        self.kind = kind          # 'text' or 'data'
+        self.kind = kind
         self.index = index
-        self.offset = offset      # where its bytes are in the file (None: compressed there)
+        self.offset = offset
         self.addr = addr
         self.data = data
         self.size = len(data)
-        self.embedded = embedded  # a section of a program stored inside main.dol (embedded_dol)
-        self.container = False    # holds such a program (so it isn't the game's code itself)
+        # True for a section of a program found inside another section (embedded_dol)
+        self.embedded = embedded
+        # set by Dol on the section that carries such a program
+        self.container = False
 
     @property
     def end(self):
+        """First address past the section."""
         return self.addr + self.size
 
     def __repr__(self):
-        return f'<{self.kind}{self.index} {self.addr:08x}-{self.end:08x}>'
+        return f'<Section {self.kind} #{self.index} {self.addr:08x}-{self.end:08x}>'
 
 
 def parse_sections(d):
@@ -38,9 +46,10 @@ def parse_sections(d):
     word-aligned addresses, none overlapping another, and at least one text section."""
     if len(d) < 0x100:
         return None
-    offs = struct.unpack_from('>18I', d, 0)
-    addrs = struct.unpack_from('>18I', d, 72)
-    sizes = struct.unpack_from('>18I', d, 144)
+    # the header's three tables of 18 words each: file offsets, load addresses, sizes
+    offs = struct.unpack_from('>18I', d, 0x00)
+    addrs = struct.unpack_from('>18I', d, 0x48)
+    sizes = struct.unpack_from('>18I', d, 0x90)
     out = []
     for i in range(18):
         if not sizes[i]:
@@ -80,54 +89,63 @@ def embedded_dol(data):
 
 
 class Dol:
+    """A DOL file's sections and header fields. path: a file name, or the file's contents
+    (bytes or bytearray, e.g. a patched copy)."""
+
     def __init__(self, path):
-        # a file name, or the DOL's bytes (a patched copy not written anywhere yet)
         if isinstance(path, (bytes, bytearray)):
-            d = bytes(path)
+            raw = bytes(path)
         else:
-            with open(path, 'rb') as fp:   # closed right away (no ResourceWarning)
-                d = fp.read()
-        self.raw = d
-        offs = struct.unpack_from('>18I', d, 0)
-        addrs = struct.unpack_from('>18I', d, 72)
-        sizes = struct.unpack_from('>18I', d, 144)
-        self.bss_addr, self.bss_size, self.entry = struct.unpack_from('>3I', d, 216)
+            with open(path, 'rb') as fp:
+                raw = fp.read()
+        self.raw = raw
+        # the three header tables: 7 text slots then 11 data slots
+        offs = struct.unpack_from('>18I', raw, 0x00)
+        addrs = struct.unpack_from('>18I', raw, 0x48)
+        sizes = struct.unpack_from('>18I', raw, 0x90)
+        # .bss start and size, and the entry point
+        self.bss_addr, self.bss_size, self.entry = struct.unpack_from('>3I', raw, 0xD8)
         self.sections = []
         for i in range(18):
-            if sizes[i]:
-                kind = 'text' if i < 7 else 'data'
-                self.sections.append(Section(kind, i, offs[i], addrs[i], d[offs[i]:offs[i] + sizes[i]]))
-        # a program stored inside a section: its sections too (numbered from 100), and the
-        # section that holds it is data
+            if not sizes[i]:
+                continue   # an unused slot
+            kind = 'text' if i < 7 else 'data'
+            self.sections.append(Section(kind, i, offs[i], addrs[i], raw[offs[i]:offs[i] + sizes[i]]))
+        # programs stored inside a section: their sections are added after main.dol's own,
+        # numbered from 100, and the section holding them is treated as data
         for outer in list(self.sections):
             found = embedded_dol(outer.data)
             if not found:
                 continue
             inner, packed = found
-            outer.kind, outer.container = 'data', True
+            outer.kind = 'data'
+            outer.container = True
             for kind, i, off, addr, size in parse_sections(inner):
-                self.sections.append(Section(kind, 100 + i, None if packed else outer.offset + off, addr,
-                                             inner[off:off + size], embedded=True))
+                # a compressed program has no place in the file to point at
+                where = None if packed else outer.offset + off
+                self.sections.append(Section(kind, 100 + i, where, addr, inner[off:off + size], embedded=True))
         self.text = [s for s in self.sections if s.kind == 'text']
         self.data = [s for s in self.sections if s.kind == 'data']
 
     def section_at(self, addr):
+        """The first section that holds addr, or None."""
         for s in self.sections:
             if s.addr <= addr < s.end:
                 return s
         return None
 
     def is_text(self, addr):
+        """Whether addr lies in a code section."""
         s = self.section_at(addr)
         return s is not None and s.kind == 'text'
 
     def read32(self, addr):
+        """The big-endian word at addr, or None when no section holds addr."""
         s = self.section_at(addr)
         if s is None:
             return None
-        o = addr - s.addr
-        return struct.unpack_from('>I', s.data, o)[0]
+        return struct.unpack_from('>I', s.data, addr - s.addr)[0]
 
     def words(self, sec):
-        n = sec.size // 4
-        return struct.unpack(f'>{n}I', sec.data[:n * 4])
+        """Every whole big-endian word of sec's data, from its start, as a tuple."""
+        return struct.unpack_from(f'>{sec.size // 4}I', sec.data, 0)

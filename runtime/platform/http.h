@@ -1,44 +1,43 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-// HTTPS GET for the mod browser (Windows: WinHTTP; Linux: the system's libcurl, loaded when
-// first needed). runtime/net/http.h builds its downloads on it. On Linux also a POST, which
-// sends the reports a player chooses to send (report_send.cpp; Windows sends those with
-// Sentry's own WinHTTP transport).
+// HTTPS requests, implemented per platform (WinHTTP on Windows, libcurl elsewhere).
 #include "../net/http.h"
-
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
-
-// GET url (redirects followed, never from https to http), passing the body to sink in
-// pieces; false with a message on failure, a non-200 status, a body over maxBytes (by its
-// Content-Length or while reading), a sink that returned false or progress->cancel.
-// range: "first-last" (bytes, both included) asks for that part of the file only, which must
-// come back as one (status 206); progress->total is then left to the caller.
-bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*, size_t)>& sink, std::string& error,
-                HttpProgress* progress, uint64_t maxBytes, const std::string& range = {});
-
 #include <vector>
 
-// One request with its whole answer (RetroAchievements' server calls: achievements/
-// achievements.cpp). A POST of body when it isn't empty, else a GET, to an https address with
-// these header lines ("Name: value"); the program's User-Agent unless one is among them. No
-// redirects for a POST. The answer's status (0 when none came) and body (at most maxBytes).
-// False with a message only when no answer came (or a bigger one); a non-2xx status is an
-// answer like any other, for the caller to read.
+// Streams one download: the reply body is passed to consume piece after piece as it comes in, and
+// consume answering false ends the transfer. Redirects are followed, but never from https to plain
+// http. The call returns false with a reason in whyFailed when the connection fails, the status is
+// not 200 (206 when byteWindow is set), the body exceeds ceiling (tested against the announced size
+// before reading and again on the bytes counted while reading), consume stopped it, or
+// tracker->cancel became true. byteWindow, when not empty, is "first-last" with both offsets
+// included and must come back as one 206 part; the caller fills tracker->total itself then.
+bool Http_Fetch(const std::string& location,
+                const std::function<bool(const uint8_t*, size_t)>& consume,
+                std::string& whyFailed,
+                HttpProgress* tracker,
+                uint64_t ceiling,
+                const std::string& byteWindow = {});
+
+// Result of Http_Request.
 struct HttpAnswer
 {
-    long status = 0;
-    std::string body;
+    long status = 0;    // HTTP status, 0 when none arrived
+    std::string body;   // reply body, at most maxBytes
 };
+// One request/response to an https address: POST when body is non-empty, otherwise GET.
+// headers are complete "Name: value" lines; the program's User-Agent is added unless a line
+// already sets one. A POST does not follow redirects. Returns false (with error) only when no
+// reply arrived or it exceeded maxBytes; 4xx/5xx statuses are still a successful call.
 bool Http_Request(const std::string& url, const std::vector<std::string>& headers, const std::string& body,
                   HttpAnswer& answer, std::string& error, size_t maxBytes = 4u << 20);
 
 #ifndef _WIN32
-// POST body (size bytes) to an https url with the given header lines ("Name: value");
-// status is the server's HTTP status (0 if none came). True for a 2xx answer; false with a
-// message otherwise. The answer's body is ignored.
+// POSTs size bytes of body with the given header lines (used by the report sender). status is the
+// HTTP status (0 if none); returns true only for a 2xx status. The reply body is discarded.
 bool Http_Post(const std::string& url, const std::vector<std::string>& headers, const void* body, size_t size,
                long& status, std::string& error);
 #endif

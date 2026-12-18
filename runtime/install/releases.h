@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -8,33 +8,36 @@
 
 struct GameInfo;
 
-// The releases of every game in this exe (recipes/<console>/<game>/releases.inc, collected by CMake into
-// game_registry.cpp). One exe plays all of them: the installed disc's game ID picks the
-// release, its game and its recompiled code (runtime/region.cpp).
+// The known releases of every game compiled into this executable. Each game describes its own
+// releases in recipes/<console>/<game>/releases.inc, and CMake collects all of those files into
+// game_registry.cpp. One executable therefore runs all of these games: Release_Find looks up the
+// game ID of the installed disc, and the release it returns tells which game to start, which
+// region settings to use and which file manifest to check the data against.
 
 struct KnownFile
 {
-    const char* path;
-    uint64_t size;
-    const char* sha1;   // hex
+    const char* path;   // relative to the install folder, '/' separated ("sys/main.dol")
+    uint64_t size;      // size in bytes
+    const char* sha1;   // SHA-1 of the contents, lowercase hex
 };
 
 struct GameRelease
 {
-    const char* gameId;     // RENE8P
-    const char* name;       // USA
-    uint64_t titleId;       // 00010000 + the first four characters of the game ID
-    // system settings of a console of that region (setting.txt, SYSCONF IPL.SADR)
+    const char* gameId;         // the disc's game ID, e.g. RENE8P
+    const char* name;           // which release this is, e.g. USA
+    uint64_t titleId;           // title ID: an Xbox / Xbox 360 disc's, or for a Wii game its Wii
+                                // title ID (the save path is built from it, and ES hands it to
+                                // the game); 0 when there is none or it is not known yet
+    // the region settings the game is run with
     const char* area;
     const char* model;
     const char* code;
     const char* video;
     const char* game;
     uint8_t country;
-    // every installed file (tools/gen_file_manifest.py): path, size, SHA-1
-    const KnownFile* files;
-    size_t fileCount;
-    const GameInfo* gameInfo;   // the game this is a release of
+    const KnownFile* files;     // the file manifest of a correct install
+    size_t fileCount;           // its length (0: no manifest yet)
+    const GameInfo* gameInfo;   // the game this release belongs to
 };
 
 extern const GameRelease* const kReleases[];   // every release of every built-in game
@@ -58,13 +61,15 @@ struct ModRelease
 extern const ModRelease kModReleases[];
 extern const size_t kModReleaseCount;
 
+// The release with this game ID (built-in or experimental), or null
 const GameRelease* Release_Find(const std::string& gameId);
 // The release of an Xbox or Xbox 360 game (core "core_xbox" / "core_x360") with this title
 // ID. A release whose title ID isn't known yet (0 in recipe.json: the game is being added)
 // stands for any title of its core, so its first disc can be installed.
 const GameRelease* Release_FindTitle(const char* core, uint32_t titleId);
-// Game ID of installed game data (sys/boot.bin; for games of other cores the release ID in
-// kReleaseMarker, written by the installer), or an empty string
+// Works out which release a folder of installed game data belongs to. For GameCube and Wii
+// data the ID comes from sys/boot.bin; for Xbox and Xbox 360 data it is the release ID the
+// installer stored in the kReleaseMarker file. Returns "" when the folder has neither.
 std::string Release_InstalledId(const std::filesystem::path& data);
 // file in installed data of another core's game that holds its release ID
 inline constexpr const char* kReleaseMarker = "recomparch_release.txt";

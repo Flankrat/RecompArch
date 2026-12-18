@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The hub's game folders, scanned in the background (library.h).
 #include "library.h"
 #include "../install/install.h"
@@ -6,6 +6,7 @@
 #include "../crash_report.h"
 #include "../log.h"
 #include "../platform/platform.h"
+#include "../platform/utf8_path.h"
 
 #include <algorithm>
 #include <atomic>
@@ -38,12 +39,8 @@ constexpr const char* kCrashed = "!crashed";
 std::vector<fs::path> s_crashed;   // files skipped for that, for the hub to tell the player (s_mutex)
 
 // paths are kept as UTF-8 in the text files
-std::string ToUtf8(const fs::path& p)
-{
-    std::u8string u = p.u8string();
-    return std::string(u.begin(), u.end());
-}
-fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+std::string ToUtf8(const fs::path& p) { return PathToUtf8(p); }
+fs::path FromUtf8(const std::string& s) { return PathFromUtf8(s); }
 
 // The files the installer takes (install.cpp kInstallImageFilter): disc images, and an Xbox
 // game's executable in its folder
@@ -201,17 +198,17 @@ void Scan(std::vector<fs::path> folders, bool subfolders)
 
 std::vector<fs::path> Library_Folders()
 {
-    std::vector<fs::path> out;
+    // one folder per line (UTF-8), besides the "subfolders=" setting line
+    std::vector<fs::path> folders;
     std::ifstream f(ListFile(), std::ios::binary);
     std::string line;
-    // "subfolders=true" / "subfolders=false", then one folder per line
     while (std::getline(f, line))
     {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line.rfind("subfolders=", 0) == 0) continue;
-        out.push_back(FromUtf8(line));
+        folders.push_back(FromUtf8(line));
     }
-    return out;
+    return folders;
 }
 
 bool Library_Subfolders()

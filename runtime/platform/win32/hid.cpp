@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Raw HID on Windows: SetupAPI finds the devices, overlapped ReadFile/WriteFile talk to
 // them (as Dolphin's real Wii Remote code does). See platform/hid.h.
 #include "../hid.h"

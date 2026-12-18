@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """tools/recomp.py Chunker: where the generated code's files end. A change in one place must
 leave the other files as they were (same functions, same name), so a build after it compiles
 only the file with the change."""

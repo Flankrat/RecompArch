@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Static recompiler for the GameCube/Wii audio DSP's code (its ROM and the games' microcode).
 
   python tools/dsp_recomp.py <code.bin> --base <hex address> --name <C++ name> --out <file.cpp>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The app's Controllers screen (ControllersActivity, the app's main process): the same
 // controller mappings as the desktop hub's Options > Controllers (input/mapping.h): the
 // GameCube controllers, the Wii Remotes with their Classic Controllers, and the hotkeys, each

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "region.h"
 #include "game.h"
 #include "game_addrs.h"
@@ -24,8 +24,8 @@ static_assert(std::size(kAddrNames) == (size_t)GA::Count);
 uint32_t s_addrs[(size_t)GA::Count];
 PPCFunc s_originals[(size_t)GA::Count];
 
-const GameRelease* s_release = nullptr;
-const PPCRegionCode* s_code = nullptr;
+const GameRelease* s_release = nullptr;             // the release picked by Region_Select
+const PPCRegionCode* s_code = nullptr;               // the code in use now (main or another program)
 const PPCRegionCode* s_mainCode = nullptr;           // the release's main.dol code
 std::vector<const PPCRegionCode*> s_executables;     // its other programs ("<id>~<name>")
 
@@ -44,10 +44,10 @@ bool LineUpAddresses(const PPCRegionCode* code, bool experimental, std::string& 
         {
             if (experimental)
             {
-                LOG_WARN("game address {} is not used by this program; left out", code->addrNames[j]);
+                LOG_WARN("skipping game address {}: nothing in this program needs it", code->addrNames[j]);
                 continue;
             }
-            error = std::format("the recompiled code is out of date (unknown game address {}): run tools/build_generated.py",
+            error = std::format("game address {} is missing from this program's address list, which is newer than the recompiled code; regenerate the code with tools/build_generated.py",
                                 code->addrNames[j]);
             return false;
         }
@@ -56,32 +56,36 @@ bool LineUpAddresses(const PPCRegionCode* code, bool experimental, std::string& 
     }
     return true;
 }
-}   // namespace
+}  // namespace
 
 const uint32_t* g_gameAddrs = nullptr;
 const PPCFunc* g_ppcOriginals = nullptr;
 
 bool Region_Select(const std::string& gameId, std::string& error)
 {
+    // the release this game ID belongs to; none means this program can't play the disc
     const GameRelease* rel = Release_Find(gameId);
     if (!rel)
     {
-        error = std::format("the installed game ({}) is not one of the supported games: {}", gameId, Game_SupportedList());
+        error = std::format("This program does not support the installed game (ID {}). Games it supports: {}",
+                            gameId, Game_SupportedList());
         return false;
     }
     // the release's code, in its game's library (built on this PC, cpu/game_dll.cpp)
     // (the build with the code mods that are on for this release, if there is one)
     const PPCRegionCode* const* codes = GameDll_Load(*rel->gameInfo, gameId, error);
     if (!codes) return false;
-    const PPCRegionCode* code = nullptr;
-    std::string built;
+    const PPCRegionCode* code = nullptr;   // the code for exactly this game ID
+    std::string built;                     // every ID the library has code for, for the error below
     s_executables.clear();
     for (const PPCRegionCode* const* c = codes; *c; c++)
     {
         if (gameId == (*c)->gameId) code = *c;
         // the release's other programs (tools/regions.py Executable)
         else if (std::string_view((*c)->gameId).starts_with(gameId + "~")) s_executables.push_back(*c);
-        built += std::string(built.empty() ? "" : ", ") + (*c)->gameId;
+        // collect the IDs for the error text
+        if (!built.empty()) built += ", ";
+        built += (*c)->gameId;
     }
     if (!code)
     {
@@ -128,5 +132,7 @@ bool Region_Selected() { return s_code != nullptr; }
 
 std::string Region_TitleDataDir()
 {
-    return std::format("/title/{:08x}/{:08x}/data", (uint32_t)(s_release->titleId >> 32), (uint32_t)s_release->titleId);
+    // the title ID's two 32-bit halves, as the NAND names its folders
+    uint64_t id = s_release->titleId;
+    return std::format("/title/{:08x}/{:08x}/data", (uint32_t)(id >> 32), (uint32_t)id);
 }

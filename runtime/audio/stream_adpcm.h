@@ -1,7 +1,7 @@
 // Copyright 2008 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from Dolphin's
+// Modified for RecompArch (used here under GPL-2.0-or-later; see CREDITS.md): ported from Dolphin's
 // Source/Core/Core/HW/StreamADPCM.h, without the save-state code.
 //
 // The GameCube disc drive's streaming audio (DTK, "disc track"): music a game plays straight

@@ -1,21 +1,23 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+// The Mods page: mod folders and their load order, GameBanana downloads, code-mod builds and
+// the Gecko codes view (mods_ui.cpp). Everything here runs on the UI thread.
 #include "settings_ui.h"
-
 #include <filesystem>
 #include <string>
 #include <vector>
 
-// The Mods tab (launcher and in game): the installed mods (on/off, load
-// order, updates, removal) and a browser of the game's mods on GameBanana that downloads
-// and installs them (mods/mod_install.h).
-
-// Draws the tab. True when the mod setup changed (config.ini [Mods] or the installed
-// mods): the caller saves the settings and, in game, offers to restart. help is set to the
-// description of the hovered item.
-bool ModsUI_Draw(SettingsHost host, const char*& help);
-void ModsUI_SetRelease(const std::string& gameId, const std::string& dataDir);
+// Display titles of the mods that are on and meant for the current release, in load order.
 std::vector<std::string> ModsUI_ActiveMods();
-// The folders of the code mods that are on for this release, in load order: every build of
-// the game's code includes them (the launcher's and the Mods tab's)
+
+// Load-ordered folder paths of switched-on code mods that apply to the current release;
+// a game-code build always uses exactly this list.
 std::vector<std::filesystem::path> ModsUI_CodeMods();
+
+// One frame of the tab. Returns true if the mod setup changed during it, with g_config.mods
+// written beforehand; help is set to the explanation of the item under the mouse, or of the focused
+// item while the keyboard/controller cursor shows, else nullptr.
+bool ModsUI_Draw(SettingsHost host, const char*& help);
+
+// The release the page works for (either may be empty); rescans the mods folder.
+void ModsUI_SetRelease(const std::string& gameId, const std::string& dataDir);

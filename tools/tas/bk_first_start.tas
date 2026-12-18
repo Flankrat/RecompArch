@@ -1,0 +1,64 @@
+# Plays an empty save's first start in Black Knight: name, ADVENTURE, first stage, HOME menu.
+
+# logos to title
+until file adv_title mash A timeout 120
+wait 2
+log title screen
+shot bk_title
+
+# title to name dialog
+until file emblem_data mash A+B timeout 30
+wait 3
+log name dialog
+
+# name keyboard
+tap A
+wait 2
+shot bk_keyboard
+log name keyboard
+
+# keep default name
+tap START
+until file adv_world_map timeout 30
+wait 2
+shot bk_adventure
+log ADVENTURE menu
+
+# story start
+tap A
+until file movie/e0000 timeout 90
+wait 5
+
+# skip film and scene
+until file movie/e0001 mash START timeout 30
+wait 2
+until file adv_loading mash START timeout 30
+
+# first stage loading
+until file stg001 timeout 60
+wait 12
+shot bk_stage
+log first stage
+
+# run and slash
+set LY=1.0
+repeat 8
+tap X
+wait 1
+end
+set
+
+# HOME menu
+tap HOME 0.3
+wait 2
+shot bk_home_open
+log HOME menu open
+tap HOME 0.3
+wait 2
+shot bk_home_closed
+log HOME menu closed
+
+# still in the stage
+until f32 p0+4 > 0 timeout 5
+wait 1
+quit 0

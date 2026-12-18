@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GameCube memory card saves kept as a folder of .gci files (Dolphin's "GCI Folder" layout:
 // <saves>/memcard/<USA|EUR|JAP>/Card A/<maker>-<gamecode>-<filename>.gci).
 //

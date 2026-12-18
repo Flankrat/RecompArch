@@ -1,7 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Process, paths, time, threads and dialogs on Linux (POSIX; SDL3 for message boxes), and on
-// Android (the same POSIX code; the app's folder, its dialogs and its threads come from the
-// Kotlin app instead of SDL: platform/android/android.h).
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Linux implementation of the platform layer (platform.h): the process, file paths, time,
+// threads and dialogs, built on POSIX calls, with SDL3 showing the message boxes. Android
+// builds use this file too; there the app's folder, the dialogs and the threads are provided
+// by the Kotlin side of the app instead (platform/android/android.h).
 #include "../platform.h"
 #include "app_info.h"
 #include "../../log.h"
@@ -25,100 +26,116 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <thread>
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <fstream>
 #include <sys/prctl.h>
 #include <sys/resource.h>
-#include <time.h>
 #include <unistd.h>
-#include <vector>
 
 namespace fs = std::filesystem;
 
-void Gamepad_StopRumble();
-void Window_RunEventLoop();   // platform/linux/window.cpp
+void Gamepad_StopRumble();   // input/gamepad.h: all motors off
+void Window_RunEventLoop();  // window.cpp: the main thread's SDL event loop (never returns)
 
-static std::vector<std::string> s_args;
-static std::string s_sdlError;   // SDL_Init failed (logged once the log is open)
+// The command line as the program got it (Platform_Restart starts it again with it).
+static std::vector<std::string> s_argv;
+#ifndef __ANDROID__
+// Why SDL_Init failed, kept until the log is open (Platform_LogHost); empty when it worked.
+static std::string s_sdlInitError;
+#endif
 
-// ---------------------------------------------------------------- process
-void Platform_Init(int argc, char** argv)
+void Platform_Init(int count, char** values)
 {
-    s_args.assign(argv, argv + argc);
-#ifndef __ANDROID__   // (Android: no SDL; the Kotlin app has the window and the input)
-    // dxvk-native presents through SDL3 windows
+    s_argv.assign(values, values + count);
+#ifndef __ANDROID__
+    // dxvk-native finds its window through SDL3 (unless the user chose otherwise).
     setenv("DXVK_WSI_DRIVER", "SDL3", 0);
-    // SDL on the main thread: windows and their events stay here (Platform_RunGame)
     SDL_SetAppMetadata(AppInfo::kTitle, nullptr, AppInfo::kName);
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   // controllers read while unfocused, as XInput
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) s_sdlError = SDL_GetError();
+    // Keep controllers readable while another window is in front, the way XInput behaves on
+    // Windows.
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    // Video and gamepads start on this, the main thread; the log is not open yet.
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) s_sdlInitError = SDL_GetError();
 #endif
 }
 
-static void (*s_game)() = nullptr;
+// The game runs on a thread of its own with a big stack (256 MiB); the main thread keeps
+// the window's events (desktop) or waits (Android).
+static void (*s_gameFn)() = nullptr;
 
-static void* GameThread(void*)
+static void* RunGameBody(void*)
 {
-    s_game();
+    s_gameFn();
     Platform_ExitProcess(0);
+}
+
+// Starts the game thread; returns its handle.
+static pthread_t StartGameThread(void (*game)())
+{
+    s_gameFn = game;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)256 << 20);
+    pthread_t t;
+    int rc = pthread_create(&t, &attr, RunGameBody, nullptr);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) FATAL("The game thread could not be started: {}", strerror(rc));
+    return t;
 }
 
 void Platform_RunGame(void (*game)())
 {
+    pthread_t t = StartGameThread(game);
 #ifdef __ANDROID__
-    // the game's own thread with a big stack; this one (NativeLibrary.runGame's) waits for it.
-    // The Android window's events are the app's (Kotlin), not ours.
-    s_game = game;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 256u << 20);
-    pthread_t t;
-    if (pthread_create(&t, &attr, GameThread, nullptr) != 0) FATAL("cannot start the game thread");
-    pthread_attr_destroy(&attr);
+    // The app's window and its events belong to the Kotlin side: just wait for the game.
     pthread_join(t, nullptr);
-    Platform_Terminate(0);
 #else
-    // Guest code runs on a thread with a 256 MiB stack, as the main thread has on Windows
-    // (the main guest thread uses the host stack). This thread pumps the window events.
-    s_game = game;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 256u << 20);
-    pthread_t t;
-    if (pthread_create(&t, &attr, GameThread, nullptr) != 0) FATAL("cannot start the game thread");
-    pthread_attr_destroy(&attr);
-    Window_RunEventLoop();
-    Platform_Terminate(0);
+    (void)t;
+    Window_RunEventLoop();   // (does not return in practice)
 #endif
+    Platform_Terminate(0);
 }
 
 void Platform_LogHost()
 {
 #ifdef __ANDROID__
-    char model[PROP_VALUE_MAX] = {}, maker[PROP_VALUE_MAX] = {}, release[PROP_VALUE_MAX] = {}, sdk[PROP_VALUE_MAX] = {},
-         soc[PROP_VALUE_MAX] = {};
-    __system_property_get("ro.product.model", model);
-    __system_property_get("ro.product.manufacturer", maker);
-    __system_property_get("ro.build.version.release", release);
-    __system_property_get("ro.build.version.sdk", sdk);
-    __system_property_get("ro.soc.model", soc);
-    LOG_INFO("running on Android {} (API {}), {} {} ({})", release, sdk, maker, model, soc);
-    return;
+    // Reads one Android system property ("" when it is not set).
+    auto prop = [](const char* name) {
+        char value[PROP_VALUE_MAX] = {};
+        __system_property_get(name, value);
+        return std::string(value);
+    };
+    LOG_INFO("system: Android {} (API {}), {} {}, SoC {}", prop("ro.build.version.release"), prop("ro.build.version.sdk"),
+             prop("ro.product.manufacturer"), prop("ro.product.model"), prop("ro.soc.model"));
 #else
-    if (FILE* f = fopen("/etc/os-release", "r"))
+    // How the program was started: from an AppImage or not.
+    if (const char* appImagePath = getenv("APPIMAGE")) LOG_INFO("started from the AppImage {}", appImagePath);
+
+    // The distribution's own name for itself: the first PRETTY_NAME line decides.
+    static const std::string kPrettyNamePrefix = "PRETTY_NAME=";
+    std::ifstream osReleaseFile("/etc/os-release");
+    std::string osReleaseLine;
+    while (std::getline(osReleaseFile, osReleaseLine))
     {
-        char line[256];
-        while (fgets(line, sizeof(line), f))
-            if (!strncmp(line, "PRETTY_NAME=", 12))
-            {
-                std::string v = line + 12;
-                v.erase(std::remove_if(v.begin(), v.end(), [](char c) { return c == '"' || c == '\n'; }), v.end());
-                LOG_INFO("running on {}", v);
-            }
-        fclose(f);
+        if (osReleaseLine.rfind(kPrettyNamePrefix, 0) != 0) continue;
+        std::string distributionName = osReleaseLine.substr(kPrettyNamePrefix.size());
+        std::erase_if(distributionName, [](char letter) { return letter == '"' || letter == '\n' || letter == '\r'; });
+        LOG_INFO("system: {}", distributionName);
+        break;
     }
-    if (const char* appimage = getenv("APPIMAGE")) LOG_INFO("AppImage: {}", appimage);
-    if (!s_sdlError.empty()) LOG_ERROR("SDL_Init failed: {}", s_sdlError);
-    LOG_INFO("SDL {}.{}.{}, video driver {}", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()), SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
-             SDL_VERSIONNUM_MICRO(SDL_GetVersion()), SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)");
+
+    // Which SDL is running and what it draws with.
+    const int versionNumber = SDL_GetVersion();
+    const char* videoDriverName = SDL_GetCurrentVideoDriver();
+    LOG_INFO("using SDL version {}.{}.{} with the {} video backend", SDL_VERSIONNUM_MAJOR(versionNumber),
+             SDL_VERSIONNUM_MINOR(versionNumber), SDL_VERSIONNUM_MICRO(versionNumber),
+             videoDriverName ? videoDriverName : "(none in use)");
+
+    if (!s_sdlInitError.empty()) LOG_ERROR("SDL could not start: {}", s_sdlInitError);
 #endif
 }
 
@@ -140,19 +157,24 @@ void Platform_Restart(bool skipLauncher, bool)
 {
 #ifdef __ANDROID__
     (void)skipLauncher;
-    Platform_Terminate(0);   // (the app starts the game again: it runs in a process of its own)
+    Platform_Terminate(0);   // the app starts the game again
 #else
-    // Replace the process image (same PID): a child would outlive us, and an AppImage is
-    // unmounted when its first process exits.
-    std::vector<std::string> args = s_args;
-    if (skipLauncher && std::find(args.begin(), args.end(), "--skip-launcher") == args.end()) args.push_back("--skip-launcher");
+    // Same command line as this run (program name first), in the same order.
+    std::vector<std::string> args = s_argv;
+    if (skipLauncher && std::find(args.begin(), args.end(), "--skip-launcher") == args.end())
+        args.push_back("--skip-launcher");   // go straight to the game next time
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
+    argv.push_back(nullptr);   // execv wants a null-terminated list
+
+    // Swap this process's image for a fresh one rather than spawning a child: a child would
+    // keep running after we exit, and when started from an AppImage its mounted files vanish
+    // as soon as the AppImage's first process (this one) is gone.
     Gamepad_StopRumble();
     fflush(stdout);
     execv("/proc/self/exe", argv.data());
-    LOG_WARN("restart failed ({})", strerror(errno));
+    // execv only comes back on failure
+    LOG_WARN("could not restart the program: {}", strerror(errno));
     Platform_Terminate(0);
 #endif
 }
@@ -369,18 +391,19 @@ fs::path Platform_FindProgram(const std::string& name)
     return {};
 }
 
-// ---------------------------------------------------------------- paths and files
 fs::path Platform_ExeDir()
 {
 #ifdef __ANDROID__
-    return Android_AppDir();   // (the process is the app's app_process: its folder means nothing)
-#endif
-    static fs::path dir = [] {
+    return Android_AppDir();
+#else
+    // The folder of the running program (the current folder if that can't be found).
+    static const fs::path dir = [] {
         std::error_code ec;
         fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-        return ec ? fs::current_path() : exe.parent_path();
+        return ec ? fs::current_path(ec) : exe.parent_path();
     }();
     return dir;
+#endif
 }
 
 fs::path Platform_ExePath()
@@ -393,10 +416,11 @@ fs::path Platform_ExePath()
     return ec ? fs::path() : exe;
 }
 
+// An XDG base directory: the variable when it holds an absolute path, else $HOME/<fallback>.
 static fs::path XdgDir(const char* var, const char* fallback)
 {
     const char* v = getenv(var);
-    if (v && *v == '/') return v;
+    if (v && v[0] == '/') return v;
     const char* home = getenv("HOME");
     return fs::path(home ? home : "/tmp") / fallback;
 }
@@ -405,32 +429,40 @@ fs::path Platform_UserDir()
 {
 #ifdef __ANDROID__
     return Android_AppDir();
-#endif
-    static fs::path dir = [] {
-        fs::path exe = Platform_ExeDir();
-        if (!getenv("APPIMAGE") && access(exe.c_str(), W_OK) == 0) return exe;
+#else
+    // Next to the program when that is writable and it is no AppImage (which is read-only);
+    // else the user's data folder.
+    static const fs::path dir = [] {
+        fs::path exeDir = Platform_ExeDir();
+        if (!getenv("APPIMAGE") && access(exeDir.c_str(), W_OK) == 0) return exeDir;
         fs::path d = XdgDir("XDG_DATA_HOME", ".local/share") / AppInfo::kName;
         std::error_code ec;
         fs::create_directories(d, ec);
         return d;
     }();
     return dir;
+#endif
 }
 
-// The first that exists of Dolphin's data folder ($XDG_DATA_HOME/dolphin-emu), its old one
-// (~/.dolphin-emu) and the Flatpak's; else the first (Android: Dolphin's folder is its app's own,
-// which no other app can read)
 fs::path Platform_DolphinUserDir()
 {
-    const char* home = getenv("HOME");
-    fs::path candidates[] = {
+    // Where Dolphin keeps its user folder: native install, the old location, Flatpak. The
+    // first one sits in the user's XDG data folder, found the same way as ours (XdgDir: an
+    // absolute XDG_DATA_HOME, else .local/share under HOME, or under /tmp without HOME).
+    // The other two hang off HOME; without HOME they get no prefix, so they are looked up
+    // from the current folder. The first that exists wins, else the first one.
+    const char* homeEnv = getenv("HOME");
+    const fs::path home = homeEnv ? fs::path(homeEnv) : fs::path();
+    const fs::path candidates[] = {
         XdgDir("XDG_DATA_HOME", ".local/share") / "dolphin-emu",
-        fs::path(home ? home : "") / ".dolphin-emu",
-        fs::path(home ? home : "") / ".var" / "app" / "org.DolphinEmu.dolphin-emu" / "data" / "dolphin-emu",
+        home / ".dolphin-emu",
+        home / ".var/app/org.DolphinEmu.dolphin-emu/data/dolphin-emu",
     };
-    std::error_code ec;
-    for (auto& c : candidates)
+    for (const fs::path& c : candidates)
+    {
+        std::error_code ec;
         if (fs::is_directory(c, ec)) return c;
+    }
     return candidates[0];
 }
 
@@ -438,15 +470,24 @@ fs::path Platform_DolphinTextureDir() { return Platform_DolphinUserDir() / "Load
 
 bool Platform_ReplaceFile(const std::string& from, const std::string& to) { return rename(from.c_str(), to.c_str()) == 0; }
 
+// The first file of the list that can be read ("" if none).
+static std::string FirstReadable(std::initializer_list<const char*> paths)
+{
+    for (const char* p : paths)
+        if (access(p, R_OK) == 0) return p;
+    return {};
+}
+
 std::string Platform_UiFont()
 {
 #ifdef __ANDROID__
-    return {};   // (no ImGui window on Android: the app's own UI)
-#endif
-    static const char* const kFonts[] = {
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",   // Debian, Ubuntu
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",            // Arch, SteamOS
-        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",     // Fedora
+    return {};
+#else
+    // Noto Sans, else DejaVu Sans, else Liberation Sans, in the folders distributions use.
+    return FirstReadable({
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -454,180 +495,208 @@ std::string Platform_UiFont()
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-    };
-    for (const char* f : kFonts)
-        if (access(f, R_OK) == 0) return f;
-    return {};
+    });
+#endif
 }
 
 std::vector<std::string> Platform_UiFallbackFonts()
 {
-    // the first Noto CJK collection found (all four scripts), then symbols
-    static const char* const kCjk[] = {
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",                 // Debian, Ubuntu
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",                      // Arch, SteamOS
-        "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",      // Fedora
+    std::vector<std::string> fonts;
+    // A font with the CJK characters first.
+    std::string cjk = FirstReadable({
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    };
-    static const char* const kSymbols[] = {
+    });
+    if (!cjk.empty()) fonts.push_back(cjk);
+    // Then DejaVu Sans for symbols.
+    std::string symbols = FirstReadable({
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    };
-    std::vector<std::string> fonts;
-    auto first = [&](const auto& list) {
-        for (const char* f : list)
-            if (access(f, R_OK) == 0)
-            {
-                fonts.push_back(f);
-                return;
-            }
-    };
-    first(kCjk);
-    first(kSymbols);
+    });
+    if (!symbols.empty()) fonts.push_back(symbols);
     return fonts;
 }
 
-std::string Platform_Utf8(const wchar_t* s)
+std::string Platform_Utf8(const wchar_t* source)
 {
+    // wchar_t holds whole code points (UTF-32) here: encode each as 1 to 4 UTF-8 bytes.
     std::string out;
-    for (; *s; s++)
+    for (const wchar_t* w = source; w && *w; w++)
     {
-        uint32_t c = (uint32_t)*s;
-        if (c < 0x80) out += (char)c;
-        else if (c < 0x800) { out += (char)(0xC0 | c >> 6); out += (char)(0x80 | (c & 0x3F)); }
-        else if (c < 0x10000) { out += (char)(0xE0 | c >> 12); out += (char)(0x80 | (c >> 6 & 0x3F)); out += (char)(0x80 | (c & 0x3F)); }
-        else { out += (char)(0xF0 | c >> 18); out += (char)(0x80 | (c >> 12 & 0x3F)); out += (char)(0x80 | (c >> 6 & 0x3F)); out += (char)(0x80 | (c & 0x3F)); }
+        uint32_t c = (uint32_t)*w;
+        if (c < 0x80)
+            out += (char)c;
+        else if (c < 0x800)
+        {
+            out += (char)(0xC0 | (c >> 6));
+            out += (char)(0x80 | (c & 0x3F));
+        }
+        else if (c < 0x10000)
+        {
+            out += (char)(0xE0 | (c >> 12));
+            out += (char)(0x80 | ((c >> 6) & 0x3F));
+            out += (char)(0x80 | (c & 0x3F));
+        }
+        else
+        {
+            out += (char)(0xF0 | (c >> 18));
+            out += (char)(0x80 | ((c >> 12) & 0x3F));
+            out += (char)(0x80 | ((c >> 6) & 0x3F));
+            out += (char)(0x80 | (c & 0x3F));
+        }
     }
     return out;
 }
 
-// ---------------------------------------------------------------- time
-static uint64_t NowNs()
+// Nanoseconds on the monotonic clock (never jumps with the wall clock).
+static uint64_t MonotonicNs()
 {
-    timespec ts;
+    timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-uint64_t Platform_TickMs() { return NowNs() / 1000000; }
-uint64_t Platform_PerfCounter() { return NowNs(); }
+uint64_t Platform_TickMs() { return MonotonicNs() / 1000000; }
+uint64_t Platform_PerfCounter() { return MonotonicNs(); }
+
+// CPU time this thread has used.
 uint64_t Platform_ThreadCpuNs()
 {
     timespec ts{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
-uint64_t Platform_PerfFrequency() { return 1000000000ull; }
+
+uint64_t Platform_PerfFrequency() { return 1000000000ull; }   // the counter is in nanoseconds
 
 void Platform_SleepMs(uint32_t ms)
 {
-    timespec ts{ (time_t)(ms / 1000), (long)(ms % 1000) * 1000000 };
-    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+    timespec left{(time_t)(ms / 1000), (long)(ms % 1000) * 1000000L};
+    // A signal cuts the sleep short: go on sleeping for what is left.
+    while (nanosleep(&left, &left) != 0 && errno == EINTR) {}
 }
 
-// ---------------------------------------------------------------- threads
-void Thread_SetName(const char* name)
+void Thread_SetName(const char* label)
 {
-    char n[16];
-    snprintf(n, sizeof(n), "%s", name);
-    pthread_setname_np(pthread_self(), n);
+    // Linux allows 15 characters plus the terminator.
+    char name[16];
+    strncpy(name, label ? label : "", sizeof(name) - 1);
+    name[sizeof(name) - 1] = 0;
+    pthread_setname_np(pthread_self(), name);
 }
 
 void Thread_SetPriority(ThreadPriority p)
 {
-    // raising priority needs privileges (fails quietly without them)
+    // A nice value for this thread only; raising it needs privileges and otherwise just fails.
     setpriority(PRIO_PROCESS, (id_t)gettid(), p == ThreadPriority::TimeCritical ? -10 : 5);
 }
 
-namespace
-{
-struct Event
+// What PlatformEvent::impl points at: an auto-reset event.
+struct EventState
 {
     std::mutex m;
     std::condition_variable cv;
     bool set = false;
 };
-}   // namespace
 
-PlatformEvent::PlatformEvent() : impl(new Event()) {}
-PlatformEvent::~PlatformEvent() { delete (Event*)impl; }
+PlatformEvent::PlatformEvent() : impl(new EventState) {}
+PlatformEvent::~PlatformEvent() { delete (EventState*)impl; }
 
 void PlatformEvent::Set()
 {
-    Event* e = (Event*)impl;
+    EventState* e = (EventState*)impl;
     {
-        std::lock_guard lk(e->m);
+        std::lock_guard<std::mutex> lock(e->m);
         e->set = true;
     }
-    e->cv.notify_one();
+    e->cv.notify_one();   // (outside the lock, so the waiter can take it at once)
 }
 
-static void WaitNs(Event* e, uint64_t ns, bool infinite)
+// Waits until the event is set or `ns` have passed (forever when `infinite`), then resets it.
+static void WaitEvent(EventState* e, uint64_t ns, bool infinite)
 {
-    std::unique_lock lk(e->m);
-    if (infinite) e->cv.wait(lk, [&] { return e->set; });
-    else e->cv.wait_for(lk, std::chrono::nanoseconds(ns), [&] { return e->set; });
-    e->set = false;
+    std::unique_lock<std::mutex> lock(e->m);
+    if (infinite)
+        e->cv.wait(lock, [e] { return e->set; });
+    else
+        e->cv.wait_for(lock, std::chrono::nanoseconds(ns), [e] { return e->set; });
+    e->set = false;   // auto-reset, also after a timeout
 }
 
-void PlatformEvent::Wait(uint32_t ms) { WaitNs((Event*)impl, (uint64_t)ms * 1000000, ms == 0xFFFFFFFFu); }
+void PlatformEvent::Wait(uint32_t ms)
+{
+    // 0xFFFFFFFF is INFINITE, as on Windows.
+    if (ms == 0xFFFFFFFFu)
+        WaitEvent((EventState*)impl, 0, true);
+    else
+        WaitEvent((EventState*)impl, (uint64_t)ms * 1000000ull, false);
+}
 
 void Platform_TimerThreadSetup()
 {
     Thread_SetPriority(ThreadPriority::TimeCritical);
-    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);   // wake up on time (the default slack is 50 us)
+    // 1 ns of timer slack instead of the default 50 us, so timed waits wake on time.
+    prctl(PR_SET_TIMERSLACK, 1UL, 0UL, 0UL, 0UL);
 }
 
 void Platform_TimerWait(PlatformEvent& wake, uint64_t hns)
 {
-    // at most a second at a time (no deadline at all shows up as a huge value)
-    WaitNs((Event*)wake.impl, std::clamp<uint64_t>(hns, 10, 10000000) * 100, false);
+    // hns is in 100 ns units; at most one second per call ("no deadline" comes as a huge value).
+    uint64_t units = std::clamp<uint64_t>(hns, 10, 10000000);
+    WaitEvent((EventState*)wake.impl, units * 100, false);
 }
 
-// ---------------------------------------------------------------- memory
 void* Platform_AllocPages(size_t bytes)
 {
+    // Fresh anonymous pages come zeroed.
     void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? nullptr : p;
 }
 
-// ---------------------------------------------------------------- dialogs
-MsgResult Platform_MessageBox(const std::string& title, const std::string& text, MsgButtons buttons, MsgIcon icon)
+MsgResult Platform_MessageBox(const std::string& heading, const std::string& message, MsgButtons choices, MsgIcon symbol)
 {
 #ifdef __ANDROID__
-    return Android_MessageBox(title, text, buttons, icon);
+    return Android_MessageBox(heading, message, choices, symbol);
 #else
-    std::vector<SDL_MessageBoxButtonData> b;
-    auto add = [&](MsgResult r, const char* label, SDL_MessageBoxButtonFlags flags) { b.push_back({ flags, (int)r, label }); };
-    switch (buttons)
+    // The buttons; each one's id is the MsgResult it stands for.
+    std::vector<SDL_MessageBoxButtonData> buttons;
+    switch (choices)
     {
-    case MsgButtons::Ok: add(MsgResult::Ok, "OK", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT); break;
+    case MsgButtons::Ok:
+        buttons.push_back({SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, (int)MsgResult::Ok, "OK"});
+        break;
     case MsgButtons::OkCancel:
-        add(MsgResult::Ok, "OK", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT);
-        add(MsgResult::Cancel, "Cancel", SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT);
+        buttons.push_back({SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, (int)MsgResult::Ok, "OK"});
+        buttons.push_back({SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, (int)MsgResult::Cancel, "Cancel"});
         break;
     case MsgButtons::YesNoCancel:
-        add(MsgResult::Yes, "Yes", SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT);
-        add(MsgResult::No, "No", 0);
-        add(MsgResult::Cancel, "Cancel", SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT);
+        buttons.push_back({SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, (int)MsgResult::Yes, "Yes"});
+        buttons.push_back({0, (int)MsgResult::No, "No"});
+        buttons.push_back({SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, (int)MsgResult::Cancel, "Cancel"});
         break;
     }
-    SDL_MessageBoxData d{};
-    d.flags = icon == MsgIcon::Error ? SDL_MESSAGEBOX_ERROR : icon == MsgIcon::Question ? SDL_MESSAGEBOX_WARNING : SDL_MESSAGEBOX_INFORMATION;
-    d.title = title.c_str();
-    d.message = text.c_str();
-    d.numbuttons = (int)b.size();
-    d.buttons = b.data();
-    int pressed = (int)MsgResult::Cancel;
-    if (!SDL_ShowMessageBox(&d, &pressed))
+    SDL_MessageBoxFlags flags = symbol == MsgIcon::Error      ? SDL_MESSAGEBOX_ERROR
+                                : symbol == MsgIcon::Question ? SDL_MESSAGEBOX_WARNING
+                                                          : SDL_MESSAGEBOX_INFORMATION;
+    SDL_MessageBoxData data{};
+    data.flags = flags;
+    data.title = heading.c_str();
+    data.message = message.c_str();
+    data.numbuttons = (int)buttons.size();
+    data.buttons = buttons.data();
+    int pressed = -1;
+    if (!SDL_ShowMessageBox(&data, &pressed))
     {
-        LOG_WARN("cannot show a message box ({}): {}", SDL_GetError(), text);
-        return buttons == MsgButtons::Ok ? MsgResult::Ok : MsgResult::Cancel;
+        LOG_WARN("a message box could not be shown ({}); its text was: {}", SDL_GetError(), message);
+        return choices == MsgButtons::Ok ? MsgResult::Ok : MsgResult::Cancel;
     }
-    return pressed < 0 ? MsgResult::Cancel : (MsgResult)pressed;
+    if (pressed < 0) return MsgResult::Cancel;   // closed without a button
+    return (MsgResult)pressed;
 #endif
 }
 
@@ -636,6 +705,7 @@ void Platform_ErrorBox(const std::string& title, const std::string& text)
 #ifdef __ANDROID__
     Android_MessageBox(title, text, MsgButtons::Ok, MsgIcon::Error);
 #else
+    // If even SDL can't show it, the terminal gets the text.
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr))
         fprintf(stderr, "%s: %s\n", title.c_str(), text.c_str());
 #endif
@@ -644,8 +714,9 @@ void Platform_ErrorBox(const std::string& title, const std::string& text)
 bool Platform_ChildInFront(PlatformChild*) { return false; }
 void Platform_ChildClose(PlatformChild* child) { kill(-child->pid, SIGTERM); }
 
-// WinUSB devices (platform/usb.h): a Windows driver; on Linux the GameCube adapter is read
-// through hidraw (platform/hid.h), so there is nothing to find here
+// Direct USB access is done with WinUSB, which only exists on Windows. On Linux the GameCube
+// controller adapter is reached through hidraw instead (platform/hid.h), so these stubs find
+// no devices.
 #include "../usb.h"
 std::vector<UsbDeviceInfo> Usb_Enumerate(uint16_t, uint16_t) { return {}; }
 UsbDevice* Usb_Open(const std::string&) { return nullptr; }

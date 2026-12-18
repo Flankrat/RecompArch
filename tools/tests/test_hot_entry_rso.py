@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/hot_entry.py code_unit: which unit a piece compiled while playing is made from.
 The release's one module recompiled at its link address (out/<ID>/rso_*: Black Knight's HOME
 menu .rso, Zero Gravity's _MAIN.REL; runtime/cpu/cpu.cpp Cpu_ModuleAt reports it as "rso") is

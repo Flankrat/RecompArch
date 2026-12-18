@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Finds where a game links its .rel module, from a memory dump: the values for the recipe.
 
   RECOMP_GAME=<game> python tools/rel_dump.py GAMEID      (tools/build_generated.py runs it
@@ -20,17 +21,20 @@ also still writes the recompiler's input from the dump, for trying a module out:
 The SDK keeps every linked module in a list starting at 0x800030C8 (first) / 0x800030CC
 (last); each entry is the module's own header (OSModuleInfo: id, next, prev, numSections,
 sectionInfo, ...), whose section table OSLink has turned into absolute addresses (bit 0 =
-executable). This walks that list, takes the executable sections of the module (they must
-be contiguous; one code range is supported), runs the normal function analysis over them
-and writes, to out/<id>/, the same files tools/rso.py writes (tools/recomp.py reads them):
+executable). The script follows that list and collects the module's executable sections
+(one code range only, so they have to be adjacent), analyses the functions in them the usual
+way, and produces the files tools/rso.py also produces, under out/<id>/ (tools/recomp.py
+consumes them):
 
-  rso_image.bin       the linked code
-  rso_info.json       {"text": addr, "size": n, "hash": fnv1a64, "data": [[addr, size], ...]}
-  rso_functions.json  function list (same format as functions.json)
+  rso_image.bin       code of the linked module
+  rso_info.json       JSON object: "text" (load address), "size" (bytes), "hash" (FNV-1a 64 of
+                      the code) and "data" (list of [addr, size] pairs)
+  rso_functions.json  list of functions, laid out like functions.json
 
-At run time the recompiled module is only used after the code in memory hashes the same
-(runtime/cpu/cpu.cpp); otherwise it keeps running in the interpreter. So a game that links
-the module at another address (different load order, other memory use) stays correct.
+The recompiled module is used at run time only when the code found in memory produces the same
+hash (runtime/cpu/cpu.cpp); if it does not, the interpreter keeps executing it. A game that
+places the module elsewhere (another load order, different memory use) therefore still behaves
+correctly.
 """
 import json
 import os

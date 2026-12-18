@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The textures a game draws into for the hub (platform/embed.h "the shared textures"): made by
 // whichever backend draws, Direct3D 11 on its own device, Vulkan and OpenGL through a small
 // Direct3D 11 device of this module's own on the hub's card (Vulkan imports the textures;
@@ -74,72 +74,81 @@ bool Embed_MakeTextures(ID3D11Device* device, uint32_t w, uint32_t h)
     Embed_ReleaseTextures();
     EmbedShared* b = Embed_Block();
     if (!b) return false;
+
+    // a w x h RGBA texture that can be drawn into and read from
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = w;
+    desc.Height = h;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
     if (!device)
     {
-        // Vulkan / OpenGL: a device on the hub's card only to make the textures (shared
-        // textures open only on the card that made them)
+        // Vulkan and OpenGL: this module's own device on the hub's card, made the first time
         if (!s_ownDevice)
         {
-            IDXGIAdapter* onCard = Embed_HubAdapter();
-            D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
-            HRESULT hr = D3D11CreateDevice(onCard, onCard ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &fl,
-                                           1, D3D11_SDK_VERSION, &s_ownDevice, nullptr, nullptr);
-            if (onCard) onCard->Release();
-            if (FAILED(hr))
+            IDXGIAdapter* adapter = Embed_HubAdapter();
+            const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+            HRESULT r = D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                                          &level, 1, D3D11_SDK_VERSION, &s_ownDevice, nullptr, nullptr);
+            if (adapter) adapter->Release();
+            if (FAILED(r))
             {
-                LOG_ERROR("embed: no Direct3D 11 device to make the shared textures ({:08x})", (uint32_t)hr);
+                s_ownDevice = nullptr;
+                LOG_ERROR("embed: could not make a Direct3D 11 device for the shared textures (0x{:08x})", (uint32_t)r);
                 return false;
             }
             s_ownDevice->GetImmediateContext(&s_ownContext);
         }
         device = s_ownDevice;
-        // (OpenGL's: a plain texture, the same size and format, not shared)
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = w;
-        td.Height = h;
-        td.MipLevels = td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(device->CreateTexture2D(&td, nullptr, &s_interop))) s_interop = nullptr;
+        // OpenGL's plain texture to draw into (no harm when Vulkan doesn't use it)
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &s_interop))) s_interop = nullptr;
     }
+
     uint32_t gen = b->generation + 1;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
     for (int i = 0; i < kEmbedBuffers; i++)
     {
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = w;
-        td.Height = h;
-        td.MipLevels = td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        td.SampleDesc.Count = 1;
-        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
-        EmbedTexture& t = s_tex[i];
-        HRESULT hr = device->CreateTexture2D(&td, nullptr, &t.tex);
-        IDXGIResource1* res = nullptr;
-        if (SUCCEEDED(hr)) hr = t.tex->QueryInterface(__uuidof(IDXGIResource1), (void**)&res);
         std::string name = Embed_TextureName(Embed_Name(), gen, i);
-        std::wstring wname(name.begin(), name.end());
-        HANDLE handle = nullptr;
-        if (SUCCEEDED(hr)) hr = res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, wname.c_str(), &handle);
-        t.handle = handle;
-        if (res) res->Release();
-        if (SUCCEEDED(hr)) hr = t.tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&t.mutex);
-        if (FAILED(hr))
+        std::wstring wname(name.begin(), name.end());   // (the names are plain ASCII)
+        EmbedTexture& t = s_tex[i];
+        HRESULT r = device->CreateTexture2D(&desc, nullptr, &t.tex);
+        if (SUCCEEDED(r))
         {
-            LOG_ERROR("embed: cannot make the shared texture {} ({}x{}): {:08x}", name, w, h, (uint32_t)hr);
+            IDXGIResource1* res = nullptr;
+            r = t.tex->QueryInterface(__uuidof(IDXGIResource1), (void**)&res);
+            if (SUCCEEDED(r))
+            {
+                HANDLE handle = nullptr;
+                r = res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, wname.c_str(), &handle);
+                if (SUCCEEDED(r)) t.handle = handle;
+                res->Release();
+            }
+        }
+        else
+            t.tex = nullptr;
+        if (SUCCEEDED(r)) r = t.tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&t.mutex);
+        if (FAILED(r))
+        {
+            LOG_ERROR("embed: could not make the shared texture {} ({}x{}): 0x{:08x}", name, w, h, (uint32_t)r);
             Embed_ReleaseTextures();
             return false;
         }
     }
+
     s_w = w;
     s_h = h;
     s_gen = gen;
     b->texW = w;
     b->texH = h;
     b->latest = 0;
-    b->generation = gen;   // (last: the hub opens them once it sees the new generation)
-    LOG_INFO("embed: shared textures {}x{} (generation {})", w, h, gen);
+    // last: a new generation is what makes the hub open the textures, so all else must be set
+    b->generation = gen;
+    LOG_INFO("embed: shared textures {}x{} made (generation {})", w, h, gen);
     return true;
 }
 

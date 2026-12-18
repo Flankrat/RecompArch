@@ -1,49 +1,43 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+// The settings pages (Display, Input, Audio, System, Game options) and the Mods page, drawn
+// with Dear ImGui inside the launcher / hub window.
 #include <string>
 #include <vector>
 
-// Settings panel of the launcher / hub (Dear ImGui). Every change is written to config.ini
-// at once. While the hub plays a game with these settings (host InGame), the game takes over
-// what can change while playing (hub_link.h) and the others ask whether to restart it.
+// Who shows the settings: the launcher before a game runs, or the hub while it plays a game
+// (InGame: the settings belong to the game being played, so changes reach it at once and
+// the ones that need a restart offer one).
 enum class SettingsHost
 {
     Launcher,
-    InGame,   // the hub, with the settings of the game it plays (hub_game.h)
+    InGame,
 };
 
+// The settings tabs and the help line under them.
 void SettingsUI_Draw(SettingsHost host);
-// The Mods section (its own tab next to the settings in the launcher and in game).
+// The Mods page alone, with the same help line.
 void SettingsUI_DrawMods(SettingsHost host);
-// Controller tab switching: LB/RB step through the top tabs (outer), LT/RT through the tabs
-// inside a page. Call before the tab bar with the tab selected last frame; returns the tab
-// to select now, or -1.
+// A gamepad shortcut for switching tabs: the new index, or -1 when no button was pressed.
+// outer: the shoulder buttons (an outer tab bar), else the triggers (an inner one).
 int SettingsUI_PadTab(int selected, int count, bool outer);
-// BeginTabItem that selects the tab when index == pick (from SettingsUI_PadTab, or a test
-// aid when select is set) and then moves the controller/keyboard focus onto it. A tab the
-// D-pad/arrow keys move onto is selected as well.
+// A tab item that can also be selected from code (index == pick, or select). True while open;
+// the caller then ends it with ImGui::EndTabItem().
 bool SettingsUI_TabItem(const char* name, int index, int pick, bool select = false);
-// The player confirmed "Restart the game?" (the hub starts the game again: hub_game.h).
+// Whether the player asked to restart the game for a setting (cleared by the call).
 bool SettingsUI_TakeRestartRequest();
-// The hub: called after every saved change (it passes them to the game it plays, hub_game.h)
+// Called after every saved change (the hub passes the settings on to the game it plays).
 void SettingsUI_SetLiveHook(void (*hook)());
-
-// The installed release (game ID and data folder) the Mods section checks mods against
-// (mod.ini "releases", the disc's files for installs); rescans the mods folder.
+// The installed release the Mods page and game options are for.
 void SettingsUI_SetRelease(const std::string& gameId, const std::string& dataDir);
-// Titles of the mods that load with the current settings, in load order.
+// The mods switched on for that release, in load order.
 std::vector<std::string> SettingsUI_ActiveMods();
-
-// The game's version picker (its presets, gecko.h: Melee's Original or Slippi), with what
-// the chosen one is; "Custom" once single options differ. Drawn by the launcher's Play tab
-// and the Game options tab; nothing for a game without presets.
+// A combo picking one of the game's version presets (nothing when it has none).
 void SettingsUI_DrawVersionPicker();
-
-// The build version, right-aligned on the current line (the bottom button row).
+// Draws the program's version text, aligned to the right end of the current ImGui line.
 void SettingsUI_DrawVersion();
-
-// Fallback fonts for text the main font lacks (CJK mod names); call after adding it.
+// Adds ImGui's own font when none was added, then merges the system's fallback fonts into
+// it (Chinese, Japanese, Korean text in mod names).
 void SettingsUI_AddFallbackFonts();
-
-// Dark theme with Sonic-blue accents.
+// The UI's colours, rounding and spacing.
 void SettingsUI_ApplyStyle();

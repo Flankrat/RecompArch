@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_wiimote_test: checks the Wii Remote report decoding and building
 // (runtime/input/wiimote_report.cpp) against hand-made reports, so real-remote support
 // is tested without a remote. Prints each check; exits 1 if any failed.

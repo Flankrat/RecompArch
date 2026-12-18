@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Build check: Windows (clang-cl, as releases are built) and Linux (clang). The program holds
 # no game code, so it builds as it is; a stand-in game code library (no game data on the
 # runners) checks tools/build_game_dll.py and the freestanding library build. Also runs the
@@ -116,6 +117,9 @@ jobs:
       - name: recomparch_mods_test
         run: out/recomparch_mods_test
 
+      - name: recomparch_mods_ui_test
+        run: out/recomparch_mods_ui_test
+
       - name: recomparch_pad_test
         run: out/recomparch_pad_test
 
@@ -130,6 +134,18 @@ jobs:
 
       - name: recomparch_gci_test
         run: out/recomparch_gci_test
+
+      - name: recomparch_nand_test
+        run: out/recomparch_nand_test
+
+      - name: recomparch_ios_test
+        run: out/recomparch_ios_test
+
+      - name: recomparch_kernel_test
+        run: out/recomparch_kernel_test
+
+      - name: recomparch_hw_test
+        run: out/recomparch_hw_test
 
       - name: recomparch_steam_test
         run: out/recomparch_steam_test

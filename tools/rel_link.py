@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Links a GameCube/Wii .rel module at build time, the way the game's OSLink does at run time.
 
   python tools/rel_link.py <module.rel> <base hex> <bss hex> [<main.dol>] [--verify <dump.bin>]

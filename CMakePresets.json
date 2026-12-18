@@ -2,7 +2,7 @@
     "version": 3,
     "configurePresets": [
         {
-            "name": "base",
+            "name": "clang-base",
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
@@ -13,28 +13,45 @@
         },
         {
             "name": "windows-clang",
-            "displayName": "Windows (clang-cl)",
-            "description": "clang-cl + lld-link; finds Visual Studio's headers and the Windows SDK by itself",
-            "inherits": "base",
+            "inherits": "clang-base",
+            "displayName": "Windows with clang-cl",
+            "description": "clang-cl + lld-link with Ninja; the Windows SDK is found automatically",
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang-cl",
                 "CMAKE_CXX_COMPILER": "clang-cl",
                 "CMAKE_LINKER": "lld-link",
                 "CMAKE_MT": "llvm-mt"
             },
-            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
         },
         {
             "name": "linux-clang",
-            "displayName": "Linux (clang)",
-            "description": "clang; SDL3, dxvk-native and vkd3d-shader are downloaded (docs/linux.md)",
-            "inherits": "base",
-            "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" },
-            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+            "inherits": "clang-base",
+            "displayName": "Linux with clang",
+            "description": "clang + Ninja; see docs/linux.md for the Linux libraries",
+            "cacheVariables": {
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
         }
     ],
     "buildPresets": [
-        { "name": "windows-clang", "configurePreset": "windows-clang" },
-        { "name": "linux-clang", "configurePreset": "linux-clang" }
+        {
+            "name": "windows-clang",
+            "configurePreset": "windows-clang"
+        },
+        {
+            "name": "linux-clang",
+            "configurePreset": "linux-clang"
+        }
     ]
 }

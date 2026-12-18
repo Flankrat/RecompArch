@@ -28,7 +28,8 @@ after it.
 
 RecompArch started as a fork of
 [yunophilia's BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp) and is
-now its own project; see [CREDITS.md](CREDITS.md).
+now its own project; see [CREDITS.md](CREDITS.md) and the
+[licence history](docs/licence-history.md).
 
 **You must own the games.** This repository contains no game code or data, and neither does
 a program built from it: the game's code is made on your PC from your own disc image (for
@@ -44,8 +45,6 @@ The hub's game list shows each game's status:
   played it through yet.
 * **Experimental**: a GameCube or Wii disc nobody has tried yet (see below).
 * **In progress**: the Xbox 360 and Xbox games, still being brought up.
-
-`docs/progress.md` has the details for Sonic and the Black Knight, the first game.
 
 **Any other GameCube or Wii game can be tried (experimental).** RecompArch installs any
 GameCube or Wii disc image. A game without a recipe here gets its own folder
@@ -119,7 +118,7 @@ came from (`save_backups/memcard_USA_Card A/<date>/` holds what `nand/memcard/US
 held).
 
 1. Start `RecompArch.exe`. On the first start its launcher asks for your disc image; pick it
-   wherever it is, nothing needs copying (to add another game later: **Install from disc
+   wherever it is, nothing needs copying (to add another game later: **Install from a disc
    image...**):
    * GameCube and Wii: ISO, RVZ, WIA, WBFS, CISO or GCZ. Wii discs are encrypted: Wii games
      need the Wii common key to decrypt them: the first time you install one, the launcher asks
@@ -177,7 +176,7 @@ set RECOMP_GAME=brawl
 python\python.exe tools\mod_release.py RSBEPP <the Project+ Wii .zip you downloaded>
 ```
 
-### Linux and Steam Deck
+### The Steam Deck and Linux
 
 The Linux release (`RecompArch-<version>-linux-x86_64.tar.xz`) is the same hub as a native
 Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with its own build
@@ -227,20 +226,20 @@ In GameCube and Wii games:
 
 Sonic and the Black Knight's defaults, as an example:
 
-| Controller | Keyboard | Action |
+| Gamepad | Keys | Effect |
 |---|---|---|
-| Left stick | WASD | Move |
-| A | Space | Jump / homing attack |
-| X (hold to repeat) | J / left click | Slash (sword swing) |
-| Right stick flick | | Directional slash |
-| B, then X | K | Soul Surge |
-| RB | Left Shift / right click | Guard / talk |
-| LB | Q | Nunchuk C |
-| Y | L | Shake Nunchuk |
-| RT / LT | U / - | Thrust Remote forward / pull back |
-| Start | Enter | Pause (+) |
-| View + Start | H | HOME menu |
-| D-pad | Arrow keys | D-pad |
+| Left stick | WASD | Movement |
+| A | Space | Jump and homing attack |
+| X (repeats while held) | J or left mouse button | Sword slash |
+| Right stick flick | | Slash toward the flicked direction |
+| B followed by X | K | Soul Surge |
+| RB | Left Shift or right mouse button | Guard and talk |
+| LB | Q | Nunchuk C button |
+| Y | L | Nunchuk shake |
+| RT / LT | U / - | Remote thrust forward or pull back |
+| Start button | Enter | Pause (the Wii + button) |
+| View + Start buttons | H | Opens the HOME menu |
+| Directional pad | Arrow keys | Wii D-pad |
 
 Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in progress
 (`recipes/x360/freeriders/hooks/`).
@@ -249,7 +248,7 @@ Sonic Free Riders is Kinect-only on the Xbox 360; gamepad controls for it are in
 
 The launcher opens on every start with the tabs **Play** (game data status, install and
 file checks), **Settings** and, for GameCube and Wii games, **Mods**. Each start checks that every installed file is
-there with the right size; "Check all game files" compares the hash of every file
+there with the right size; "Verify game files" compares the hash of every file
 (`recomparch_install --verify <folder>` does the same from the command line). It asks for a
 disc image only when nothing is installed or the files are damaged.
 
@@ -276,7 +275,7 @@ internal resolution and rumble; it passes them to the game's program on every st
 * `texture_pack`, `texture_pack_dir`: Dolphin-format HD texture packs (PNG and DDS) in
   `textures/<game ID>/` next to the exe, `game/textures/`, or Dolphin's `Load/Textures`.
   `--dump-textures` writes the game's textures under Dolphin's names.
-* `gpu_thread`, `async_shaders`: graphics on a second core, background shader compiles.
+* `gpu_thread` ("GPU on its own thread" in the settings), `async_shaders`: graphics on a second core, background shader compiles.
 * `language`, `pause_on_focus_loss`, `rumble`, `remote_speaker`, `emulation_speed`,
   `fast_forward_speed`.
 * `recompiled_sound` (on): the game's own sound program (the DSP microcode), recompiled with
@@ -401,9 +400,10 @@ the command line, for testing.)
   launcher opens again with the new code. Each set of code mods gets a library of its own
   (`game_code/<game>-<12 hex digits>.dll`, named after the mods that are on, their order and
   their code), and the game's own build stays: turning code mods off, or back to a set that
-  was built before, needs no rebuild (the Mods tab's **Use the build with these code mods**
-  restarts the launcher with it). The builds kept for other sets are listed there with
-  **Remove them**. A code mod can
+  was built before, needs no rebuild (when such a build is already there, the Mods tab offers
+  **Restart with that build**, or **Restart with the plain game's build** when no code mod is
+  on). The tab also says how much space the builds kept for other sets take, with a
+  **Delete them** button to free it. A code mod can
   have a replacement `sys/main.dol` (or `main.dol`), patches for it (`main.dol.bps|ups|ips|xdelta`, or an unnamed `.bps`/`.ups`
   matched by its checksum, at the top or in `patches/`), replacements or patches for the
   code modules the game loads (`.rel`/`.rso` files, e.g. `rel/aaa.rel.xdelta`: the build
@@ -419,17 +419,18 @@ the command line, for testing.)
 
 ### Requirements
 
-* Windows 10 or later. Linux: see [docs/linux.md](docs/linux.md).
-* Visual Studio 2026 (2022 or newer; the free Build Tools are enough) with "Desktop
-  development with C++" and the "C++ Clang Compiler for Windows" component (the Xbox 360
-  core needs Clang 20 or newer).
-* CMake 3.21+ and Ninja (both come with Visual Studio), Python 3.10+.
-* An internet connection for the first configure (it downloads nod, SDL3, ImGui and the
-  other libraries).
-* Optional, for the Vulkan and OpenGL backends: `libvkd3d-shader-1.dll`, which MSVC can't
-  build. Make it with MinGW-w64 on Linux or in WSL (`bash tools/build_vkd3d_windows.sh
-  <folder>`) and configure with `-DRECOMP_VKD3D_DLL=<folder>/libvkd3d-shader-1.dll`; the
-  build copies it next to the program. Without it the program draws with Direct3D 11.
+* A PC with Windows 10 or later (Linux builds: see [docs/linux.md](docs/linux.md)).
+* The C++ tools of Visual Studio 2026 (any version from 2022 on works, and the free Build
+  Tools suffice), with the "Desktop development with C++" workload plus the "C++ Clang
+  Compiler for Windows" component. Clang 20 or later is required by the Xbox 360 core.
+* Python 3.10+, plus CMake 3.21+ and Ninja, which Visual Studio installs along with itself.
+* Network access the first time you configure, which fetches the libraries (nod, SDL3, ImGui
+  and others).
+* Optional: `libvkd3d-shader-1.dll`, needed for Vulkan and OpenGL rendering. MSVC cannot
+  compile it, so build it with MinGW-w64 in WSL or on Linux
+  (`bash tools/build_vkd3d_windows.sh <folder>`), then pass
+  `-DRECOMP_VKD3D_DLL=<folder>/libvkd3d-shader-1.dll` when configuring; the build places it
+  beside the program. If it is missing, drawing uses Direct3D 11 only.
 
 Run the commands from a "Developer PowerShell for VS", or use `tools/dev_build.ps1`, which
 sets that up from any PowerShell window.
@@ -554,8 +555,8 @@ in [docs/adding-a-game.md](docs/adding-a-game.md).
 * **Hardware** (`runtime/hw`): VI, PI, CP/PE, DSP/AI, DI, EXI (RTC, SRAM, memory cards), SI and
   the Wii's IPC, modelled on Dolphin's behaviour.
 * **IOS** (`runtime/ios`): `/dev/di` served from the installed files, `/dev/fs` (NAND in
-  `nand/`), `/dev/es`, `/dev/stm`.
-* **Graphics** (`runtime/gx`): the GX command stream is decoded on its own thread and drawn
+  `nand/`), `/dev/es` and `/dev/stm`.
+* **Graphics** (`runtime/gx`): the GX commands are decoded on a thread of their own and drawn
   with Direct3D 11 (on Linux through dxvk-native, on Vulkan), Vulkan or OpenGL 4.5, chosen
   as in Dolphin (Graphics > Backend; Vulkan and OpenGL compile the shaders to SPIR-V with
   vkd3d-shader; inside the hub's window all three draw into the same shared Direct3D 11
@@ -608,29 +609,34 @@ pipeline and runtime (kernel, Direct3D 8 on Direct3D 11, DirectSound, input).
 
 ## Licence
 
-RecompArch is licensed under the GNU General Public License, version 2 only
-(GPL-2.0-only); see [LICENSE](LICENSE). It is based on yunophilia's BlackKnightRecomp (also
-GPL-2.0-only). Parts of the GameCube/Wii runtime are ported from or closely follow the
-[Dolphin emulator](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later), notably the
-AX audio HLE, the TEV/lighting/fog shader formulas, VI timing and DSP/IOS behaviour.
-Thanks to the Dolphin team.
+RecompArch is licensed under the GNU General Public License, version 2 or (at your option)
+any later version (GPL-2.0-or-later); see [LICENSE](LICENSE). The project began from
+yunophilia's BlackKnightRecomp (GPL-2.0-only); that code has since been replaced by
+clean-room rewrites, as the [licence history](docs/licence-history.md) describes.
+Some parts of the GameCube/Wii runtime are ported from the
+[Dolphin emulator](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later) or follow it
+closely: the AX audio HLE, the formulas of the TEV, lighting and fog shaders, VI timing, and
+the behaviour of the DSP and of IOS. Our thanks go to the Dolphin team.
 
 **Exception: `cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the
 MIT licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
 template; `cores/bridge/` is the layout of the shared memory through which the hub hands those
-programs their controllers: plain data, no code of either side). The Xbox 360 runtime contains Apache-2.0 code, which can't be
-combined with GPL-2.0-only code in one program, so Xbox and Xbox 360 games are separate
-programs that the launcher only starts, and their files never take code from the rest of
-RecompArch.
+programs their controllers: plain data, no code of either side). The Xbox 360 runtime
+contains Apache-2.0 code, which is not compatible with version 2 of the GPL; RecompArch stays
+usable under version 2, so Xbox and Xbox 360 games are separate programs that the launcher
+only starts, and their files never take code from the rest of RecompArch. Apache-2.0 code
+stays out of the main program, so that the version-2 option remains real.
 
 **Exception: `recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's
 game options are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee
 Unlocked (GPL-3.0-or-later), with their authors' credit. They are data the build compiles
-into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-only runtime;
-like every game's program it also contains the game's own code, so it is for your own use
-and is never shared.
+into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-or-later
+runtime (whose "or later" lets it be used under the GPL-3.0 with them); like every game's
+program it also contains the game's own code, so it is for your own use and is never shared.
+A build that includes those GPL-3.0 codes is distributed under GPL-3.0 only, with no
+version-2 option for that build.
 
-The programs also contain [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
+The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
 [nod](https://github.com/encounter/nod) (MIT), [libarchive](https://libarchive.org)
 (BSD-2-Clause), [zlib](https://zlib.net), liblzma from [XZ Utils](https://tukaani.org/xz/)
 (0BSD), [nlohmann/json](https://github.com/nlohmann/json) (MIT) and

@@ -6,28 +6,29 @@ Why it renders through DXVK: the Direct3D 11 renderer is kept and runs on Vulkan
 dxvk-native, with the generated HLSL compiled by vkd3d-shader (the compiler Wine and Proton
 use). That reuses the one renderer for both platforms; the other routes (SDL3's GPU API or
 plain Vulkan) would have meant rewriting the renderer and generating SPIR-V shaders, about
-three times the work. Everything else that differs is in `runtime/platform/linux`.
+three times as much work. Everything that differs from Windows is in
+`runtime/platform/linux`.
 
-## How it is put together
+## How the Linux build is made up
 
-The runtime is the same as on Windows except for `runtime/platform/linux`:
+The runtime matches the Windows one in everything outside `runtime/platform/linux`.
 
-| Area | Windows | Linux |
+| Component | Windows | Linux |
 |---|---|---|
-| Window, events | Win32 window thread | SDL3 window on the main thread (the game runs on a second thread with a 256 MiB stack) |
-| Graphics | Direct3D 11 | chosen in Graphics > GameCube / Wii > Backend: the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 on Vulkan; Auto's pick), the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, Android's too) or OpenGL 4.5 (`runtime/gx/gfx_opengl.cpp`); only D3D11 has the in-game overlay yet |
-| HLSL compiler | `d3dcompiler_47` | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Wine's and Proton's compiler), linked in |
-| Input | XInput, `GetAsyncKeyState` | SDL3 gamepads (Steam Input's too), keyboard and mouse; the same bindings and key names |
-| Audio | XAudio2 | SDL3 audio streams (PipeWire, PulseAudio or ALSA) |
-| Launcher, overlay | ImGui Win32 backend, COM dialogs | ImGui SDL3 backend, SDL file dialog (desktop portal or zenity), SDL message boxes |
-| Mod browser | WinHTTP, WIC, Recycle Bin | the system's libcurl, libpng and libjpeg (loaded when needed), removed mods are deleted |
-| Guest memory | `VirtualAlloc2` placeholders + `MapViewOfFile3` | `memfd_create` + `mmap(MAP_FIXED)` |
-| Guest threads | Windows fibers | a small x86-64 context switch |
-| Crash reports | vectored exception handler, dbghelp | `SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE` handler with `backtrace()` |
-| Writable data | next to the exe | next to the exe for a plain build; `$XDG_DATA_HOME/BlackKnightRecomp` (default `~/.local/share/BlackKnightRecomp`) for the AppImage or a read-only directory |
+| Window and events | A Win32 window thread | An SDL3 window on the main thread; the game runs on a second thread with a 256 MiB stack |
+| Graphics | Direct3D 11 | Chosen in Graphics > GameCube / Wii > Backend: the same D3D11 renderer on [dxvk-native](https://github.com/doitsujin/dxvk) (D3D11 over Vulkan; what Auto picks), the renderer's own Vulkan backend (`runtime/gx/gfx_vulkan.cpp`, shared with Android) or OpenGL 4.5 (`runtime/gx/gfx_opengl.cpp`). Only D3D11 has the in-game overlay so far |
+| HLSL compiler | `d3dcompiler_47` | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (the compiler of Wine and Proton), linked into the program |
+| Input | XInput and `GetAsyncKeyState` | SDL3 gamepads (Steam Input included), keyboard and mouse, with the same bindings and key names |
+| Audio | XAudio2 | SDL3 audio streams on top of PipeWire, PulseAudio or ALSA |
+| Launcher and overlay | The ImGui Win32 backend and COM dialogs | The ImGui SDL3 backend, SDL's file dialog (desktop portal or zenity) and SDL message boxes |
+| Mod browser | WinHTTP, WIC and the Recycle Bin | The system's libcurl, libpng and libjpeg, loaded when needed; removed mods are deleted |
+| Guest memory | `VirtualAlloc2` placeholders with `MapViewOfFile3` | `memfd_create` with `mmap(MAP_FIXED)` |
+| Guest threads | Windows fibers | A small x86-64 context switch |
+| Crash reports | A vectored exception handler and dbghelp | A handler for `SIGSEGV`, `SIGBUS`, `SIGILL` and `SIGFPE` that uses `backtrace()` |
+| Writable data | Next to the exe | Next to the exe for a plain build; for the AppImage, or when the program's folder is read-only, `$XDG_DATA_HOME/BlackKnightRecomp` (by default `~/.local/share/BlackKnightRecomp`) |
 
-The Windows-only debugging aids `--watch`, `--profile`, `RECOMP_SLOW_SAMPLE` and
-`RECOMP_IRQ_STALLS` are not available on Linux.
+Linux lacks a few debugging aids that Windows has: `RECOMP_IRQ_STALLS`,
+`RECOMP_SLOW_SAMPLE`, `--profile` and `--watch`.
 
 ## Playing
 
@@ -42,17 +43,18 @@ portable like the Windows one. It is a folder and not an AppImage because the hu
 next to itself (an AppImage is read-only).
 
 If the desktop has no file dialog (no xdg-desktop-portal or zenity, for example a bare
-window manager or WSL), the hub shows a simple picker of its own.
+window manager, or WSL), the hub offers a simple picker of its own instead.
 
-The mod browser needs libcurl (`libcurl.so.4`, installed on practically every desktop
-distribution and on SteamOS); without it the rest works and the browser says it cannot use
-the network. Sending a crash report uses it too. Previews (PNG and JPEG, which is what
-GameBanana serves) are decoded by the system's libpng16 and libjpeg (`libjpeg.so.8` or
-`.62`); without them the browser shows no preview. Removing a mod deletes its folder
-instead of moving it to the trash.
+Nearly all desktop distributions, SteamOS included, ship libcurl (`libcurl.so.4`), which the
+mod browser opens from the system. If it is absent, the browser reports that it cannot reach
+the network and crash reports cannot be sent, but the rest of the program is unaffected.
+GameBanana's previews are PNG or JPEG pictures. To decode them the program loads libpng16 and
+libjpeg (`.so.8` or `.so.62`) as installed by the distribution; where they are not installed,
+the previews remain blank. A removed mod's folder is deleted outright rather than moved to the
+trash.
 
-Requirements: x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, current
-SteamOS 3 or later) and a Vulkan driver (Mesa or NVIDIA).
+Requirements: a 64-bit x86 processor, a Vulkan driver (NVIDIA's or Mesa's) and glibc 2.35 or
+newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.
 
 ### Steam Deck
 
@@ -66,34 +68,42 @@ SteamOS 3 or later) and a Vulkan driver (Mesa or NVIDIA).
    game in your library with its name and box art (when the hub has its cover), and starting
    it plays it at once; the hub closes with it.
    Or the hub as one entry: in Steam, *Games > Add a Non-Steam Game to My Library*, choose
-   `RecompArch` in that folder. Either way, do not set a Proton version for it (it is a
-   native program).
-4. From then on it starts from Game Mode. The Deck's controls act as a controller (View =
-   the button left of the screen, Start = the menu button right of it). A game that needs
-   building again (after an update) opens the hub at it instead of playing.
+   `RecompArch` in that folder. Either way, do not set a Proton version: the program is
+   native.
+4. From then on it starts from Game Mode. The Deck's controls work as a controller (View is
+   the button to the left of the screen, Start the menu button to its right). A game whose
+   code must be built again, for example after an update, opens the hub at that game instead
+   of starting.
 
 ## Building
 
-Built and tested on Ubuntu 22.04 (clang 15 with libstdc++ 13 from the
-`ppa:ubuntu-toolchain-r/test` PPA, as the release workflow does) and 26.04 (clang 21).
-Packages (Debian/Ubuntu names):
+Known to work: Ubuntu 26.04 with clang 21, and Ubuntu 22.04 with clang 15 and libstdc++ 13
+from the `ppa:ubuntu-toolchain-r/test` PPA (the release workflow uses the latter).
+
+The packages, with their Debian/Ubuntu names:
 
 ```
-sudo apt-get install clang ninja-build cmake python3 bison flex libjson-perl libvulkan-dev \
-  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
-  libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
-  libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
-  libibus-1.0-dev libusb-1.0-0-dev
+sudo apt-get install bison clang cmake flex libjson-perl ninja-build python3 \
+    libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl-dev libgbm-dev \
+    libgl-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
+    libusb-1.0-0-dev libvulkan-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev \
+    libxfixes-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxss-dev \
+    libxtst-dev wayland-protocols
 ```
 
-The compiler needs C++20 with `<format>` (clang 15+ with libstdc++ 13+, or libc++ 17+).
-The first configure downloads SDL3 3.4.18, dxvk-native 3.1.1, vkd3d 2.1, the Khronos
-Vulkan and SPIR-V headers and nod, each pinned by URL and SHA-256 in
-`CMakeLists.txt`, and the first build the mod browser's libarchive, zlib and xz
-(`cmake/mod_deps.cmake`, as on Windows); SDL3 and vkd3d-shader are built from source (SDL3 needs the X11/Wayland/audio headers above,
-vkd3d bison, flex, Perl's JSON module and libvulkan). The C++ runtime is linked statically.
+The compiler needs C++20 with `<format>`: clang 15 or newer with libstdc++ 13 or newer, or
+with libc++ 17 or newer.
 
-The steps are those of the README's Building section with the `linux-clang` preset:
+`CMakeLists.txt` fixes a download URL and a SHA-256 hash for everything the first configure
+fetches: the Vulkan and SPIR-V headers from Khronos, nod, vkd3d 2.1, dxvk-native 3.1.1 and
+SDL3 3.4.18. The mod browser reads archives through libarchive; `cmake/mod_deps.cmake` pulls
+it in on the first build, together with the xz and zlib it depends on (the Windows build
+does the same). SDL3 and vkd3d-shader get built from source: vkd3d needs bison, flex,
+libvulkan and the JSON module for Perl, and SDL3 needs the headers for audio, X11 and Wayland
+from the package list. The program links the C++ runtime statically.
+
+Follow the [Building](../README.md#building) section of the README, using the
+`linux-clang` preset:
 
 ```
 cmake --preset linux-clang
@@ -103,7 +113,7 @@ python3 tools/build_generated.py
 cmake --build --preset linux-clang
 ```
 
-`out/` then has the program with `libSDL3.so.0` and the two dxvk libraries next to it
+After the build, the two dxvk libraries and `libSDL3.so.0` are in `out/` next to the program
 (found through `$ORIGIN`). The program has all three game renderers; pick one in Graphics
 settings, or for one run with `RECOMP_GFX_BACKEND=d3d11|vulkan|opengl` (Vulkan needs 1.3 with
 push descriptors, `RECOMP_VK_VALIDATION=1` turns on Khronos's validation layer when it is
@@ -115,55 +125,64 @@ GameCube/Wii recipe and no game code, adds the build kit
 python-build-standalone's CPython), the shader cache (`-c`: the Windows package's), and
 packs `dist/publish-linux/RecompArch-<version>-linux-x86_64.tar.xz`. Staging the kit needs
 Python 3.14 or newer (`-p`), as it reads LLVM's `.tar.zst`. `tools/package_linux.sh` still
-makes an AppImage of a one-game program.
+builds an AppImage of a program for a single game.
 
-## Testing without a GPU or display
+## Tests on a machine with no display or GPU
 
-Scripted runs work with Mesa's software Vulkan driver (lavapipe, package
-`mesa-vulkan-drivers`) on a virtual X display:
+For scripted runs, a virtual X server (Xvfb) and lavapipe, Mesa's Vulkan driver that runs on
+the CPU (Debian/Ubuntu package `mesa-vulkan-drivers`), are enough:
 
 ```
 Xvfb :97 -screen 0 1280x720x24 &
 DISPLAY=:97 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json SDL_AUDIODRIVER=dummy \
-  tools/tas_run.sh -s tools/tas/missions/knights_clock.tas -S full
+    tools/tas_run.sh -s tools/tas/<script>.tas -S full
 ```
 
-`tools/tas_run.sh` is the Linux version of `tools/tas_run.ps1` (docs/tas.md): the same
-scripts, test saves (`out/tasnand/`) and outputs (`out/tas/<tag>.log`, `.csv`, `shots/`).
-With lavapipe the game runs at full speed through menus and at about 10 fps in 3D stages;
-TAS scripts follow guest time, so they reach the same places.
+The shell twin of `tools/tas_run.ps1` ([tas.md](tas.md)) is `tools/tas_run.sh`: it takes
+identical scripts and test saves (`out/tasnand/`) and leaves identical results under
+`out/tas/` (`shots/`, the CSV and the log). On lavapipe, 3D stages crawl at roughly 10 fps
+while menus keep full speed. Because scripts follow guest time, a slow run still ends up at
+the same spots.
 
 ## Checklist for testers
 
-The scripted tests (docs/tas.md) pass on a laptop with NVIDIA and Intel graphics under
-GNOME on Wayland and X11, from the build directory and from the AppImage. On such a laptop,
-dxvk picks the NVIDIA GPU by itself; `DXVK_FILTER_DEVICE_NAME=Intel` selects the other.
-What a test on other hardware should cover, in about 20 minutes:
+So far [tas.md](tas.md)'s scripted tests pass on one laptop, from the AppImage as well
+as from the build folder, under GNOME on both Wayland and X11; that laptop has an Intel and an
+NVIDIA GPU. There dxvk chooses the NVIDIA one on its own, and
+`DXVK_FILTER_DEVICE_NAME=Intel` switches it to the Intel GPU.
 
-1. Start the AppImage from a terminal (`./BlackKnightRecomp-*.AppImage`) so its messages
-   are visible. The launcher should open; install from your disc image (the file dialog
-   should appear; if not, note the desktop environment).
-2. Play: the window opens, the intro plays with sound. Check that the log says
-   `D3D11 adapter: <your GPU>` and not `llvmpipe`.
-3. Controller: menus with the stick and A, View opens the settings overlay, View + Start
-   opens the HOME menu, rumble works when you take damage (Settings > Input > Rumble).
-4. Keyboard and mouse: WASD/Space/J, the mouse moves the Wii Remote pointer in menus, F1
-   opens the settings, F11 toggles fullscreen.
-5. Play one mission to its end; note the frame rate (the log prints a `status:` line every
-   3 seconds) and any stutter, wrong colours or missing objects.
-6. Mods: in Settings > Mods, browse GameBanana (previews load), install a mod, check that it
-   is used after the restart, then remove it; "Open mods folder" should open the file manager.
-7. Settings: change the internal resolution (the game restarts by itself) and the window
-   size; quit with the overlay's "Quit game" and with the window's close button.
-8. Steam Deck only: add the AppImage to Steam (see above), start it from Game Mode, check
-   the controls, the sound, sleep/resume, and that the frame rate holds 30 (or 60 with
-   the 60 fps setting).
+Checking other hardware this way needs roughly 20 minutes:
 
-Please report: distribution or SteamOS version, GPU and driver, X11 or Wayland (Desktop or
-Game Mode on the Deck), what worked and what didn't, and `BlackKnightRecomp.log`.
+1. Run the AppImage (`./BlackKnightRecomp-*.AppImage`) in a terminal, to watch its output.
+   Once the launcher is up, pick a disc image and install a game from it; a file dialog has
+   to show up (when none does, write down which desktop environment you use).
+2. Play: with sound, the intro runs in its window. The log must name your GPU in
+   `D3D11 adapter: <your GPU>`, rather than `llvmpipe`.
+3. Controller: the stick and A drive the menus; the settings overlay comes up with View, and
+   the HOME menu with View + Start; the controller rumbles when you take damage (the Rumble
+   option under Settings > Input).
+4. Mouse and keyboard: WASD, Space and J respond; F1 brings up the settings and F11 toggles
+   fullscreen; in menus the mouse steers the Wii Remote's pointer.
+5. Finish a whole mission. Write down the frame rate (every 3 seconds the log gets a
+   `status:` line) and anything odd: stutter, missing objects, colours that are wrong.
+6. Mods: browse GameBanana from Settings > Mods and see that previews show up; install a mod,
+   confirm the game uses it once restarted, and remove it again. The "Open mods folder"
+   button should bring up a file manager window.
+7. Settings: resize the window, and pick another internal resolution (which makes the game
+   restart on its own); quit once with the overlay's "Quit game" entry and once by closing the
+   window.
+8. On a Steam Deck: put the AppImage in Steam the way the section above explains, then
+   launch it in Game Mode. Look at the sound, the controls, suspend and resume, and whether
+   30 fps holds steady (or 60 once the 60 fps option is on).
+
+In the report, give the distribution (or the SteamOS release), the GPU and its driver,
+whether you used X11 or Wayland (on the Deck: Desktop or Game Mode), the results, and the
+log file `BlackKnightRecomp.log`.
 
 ## Reporting problems
 
-Attach `BlackKnightRecomp.log` (in `~/.local/share/BlackKnightRecomp/` for the AppImage). It
-names the distribution, the SDL video driver (x11 or wayland) and the Vulkan device dxvk
-uses. dxvk's own messages go to the terminal; `DXVK_LOG_LEVEL=info` shows more.
+Attach `BlackKnightRecomp.log` to the report (for the AppImage it is in
+`~/.local/share/BlackKnightRecomp/`).
+It shows the distribution, whether SDL runs on x11 or wayland, and which Vulkan device dxvk
+chose. dxvk prints its own messages to the terminal instead; set `DXVK_LOG_LEVEL=info` to
+see more of them.

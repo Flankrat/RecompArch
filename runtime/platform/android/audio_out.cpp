@@ -1,18 +1,14 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Audio output on Android through AAudio (audio/audio_out.h). One 48 kHz stereo output
-// stream; each source (the DSP's output, the disc's streamed audio, the Wii Remote speakers)
-// is converted to 48 kHz (linear interpolation) into a queue of its own, and AAudio's callback
-// mixes the queues. The same latency limits as the other platforms: a 30 ms cushion after a
-// queue runs dry, and audio dropped beyond 80 ms queued.
-// Android can disconnect the stream (the app leaving the screen, headphones or Bluetooth coming
-// or going, another app taking the output): it is then dead for good, and AAudio's docs say to
-// close it and open a new one, from another thread than its error callback. That is done here
-// (Reopen), so the sound comes back instead of the game staying silent.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Android sound output. Every audio producer (the DSP, the disc stream, the Wii Remote
+// speakers, the integrated GBAs, the Skylanders portal) pushes PCM into its own queue, which is
+// resampled to 48 kHz on the way in; one AAudio stream's data callback mixes the queues.
+// Android can take the output stream away at any time (headphones plugged in, the app sent to
+// the background, another app grabbing the device). A lost stream must be closed and a new one
+// opened, but never from inside AAudio's own callback, so a separate reopen thread does that,
+// and a once-a-second check from the DSP push restarts it if the stream has stopped playing.
 #include "../../audio/audio_out.h"
 #include "../../log.h"
-
 #include <aaudio/AAudio.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -22,252 +18,348 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
+// ---- globals shared with the rest of the emulator ----
 float g_audioVolume = 1.0f;
-int g_audioPeak = 0;                           // max |sample| since last status line
-int g_audioUnderruns = 0, g_audioDrops = 0;   // since last status line
-uint64_t g_audioFrames = 0;                    // stereo frames produced (total)
-int g_audioRepeats = 0;                        // AI blocks identical to the previous one
-FILE* g_audioDump = nullptr;                   // --dump-audio
-bool g_audioMute = false;                      // --mute
-float g_speakerVolume = 0.6f;                  // the remote speaker is quieter than the TV
+float g_speakerVolume = 0.6f;
+int g_audioPeak = 0;
+int g_audioUnderruns = 0;
+int g_audioDrops = 0;
+uint64_t g_audioFrames = 0;
+int g_audioRepeats = 0; // incremented by hw/dsp.cpp only
+FILE* g_audioDump = nullptr;
+bool g_audioMute = false;
 
-namespace
-{
-constexpr uint32_t kRate = 48000;
-constexpr size_t kCushion = kRate * 30 / 1000;   // frames
-constexpr size_t kMaxQueued = kRate * 80 / 1000;
+namespace {
+
+// ---------------------------------------------------------------------------
+// Source queues (no AAudio in this part)
+// ---------------------------------------------------------------------------
+constexpr int kOutRate = 48000;
+constexpr int kNumSources = 11;
+constexpr int kSrcDsp = 0;
+constexpr int kSrcDisc = 1;
+constexpr int kSrcSpeaker0 = 2;
+constexpr int kSrcGba0 = 6;
+constexpr int kSrcPortal = 10;
+constexpr size_t kCushionFrames = kOutRate * 30 / 1000; // 1440
+constexpr size_t kMaxQueuedFrames = kOutRate * 80 / 1000; // 3840
+constexpr uint32_t kSpeakerRate = 6000;
+constexpr int kReopenTries = 50; // 50 tries, each failed one followed by a wait: about 10 s
+constexpr int kReopenGapMs = 200;
+constexpr int64_t kHealthIntervalMs = 1000;
 
 struct Source
 {
-    std::deque<int16_t> queue;   // interleaved stereo at kRate
-    bool primed = false;         // the cushion is there (after running dry)
-    double phase = 0;            // resampler position between the last two input frames
-    int16_t prev[2] = {};
-    uint32_t inRate = 0;
+    std::deque<int16_t> q; // interleaved L,R at 48 kHz
+    bool primed = false;
+    uint32_t inRate = 0; // 0 = never received data
+    double pos = 0.0; // position between the previous and the next input frame
+    double prevL = 0.0, prevR = 0.0;
 };
 
-std::mutex s_lock;
-Source s_sources[11];   // 0 DSP, 1 disc stream, 2-5 Wii Remote speakers, 6-9 integrated GBAs, 10 Skylanders portal
-std::atomic<AAudioStream*> s_stream{ nullptr };   // null while it is being reopened
-bool s_enabled = false;                           // the first open worked: sources are queued
-std::mutex s_openLock;                            // opening / closing the stream
-std::atomic<bool> s_reopening{ false };
+Source g_sources[kNumSources];
+std::mutex g_queueLock;
 
-// Adds frames (channels 1 or 2, at rate) to a source at kRate
-void Push(Source& src, const int16_t* pcm, uint32_t frames, int channels, uint32_t rate, float gain)
+// One output sample: the interpolated value is formed in double, narrowed to float, scaled by
+// the gain as a float product, clamped as a float and then truncated toward zero.
+int16_t MakeSample(double prev, double cur, double pos, float gain)
 {
-    std::lock_guard lk(s_lock);
-    if (src.inRate != rate)
+    const float interp = static_cast<float>(prev + (cur - prev) * pos);
+    const float v = interp * gain;
+    if (v > 32767.0f) return 32767;
+    if (v < -32768.0f) return -32768;
+    return static_cast<int16_t>(v); // truncates toward zero
+}
+
+// `in` holds `frames` frames of `channels` (1 or 2) samples at `rate`.
+void PushToSource(int idx, const int16_t* in, uint32_t frames, int channels, uint32_t rate, float gain)
+{
+    if (rate == 0 || frames == 0) return;
+    std::lock_guard<std::mutex> lk(g_queueLock);
+    Source& s = g_sources[idx];
+    if (s.inRate != rate)
     {
-        src.inRate = rate;
-        src.phase = 0;
+        s.inRate = rate;
+        s.pos = 0.0;
     }
-    if (src.queue.size() / 2 > kMaxQueued)
+    if (s.q.size() / 2 > kMaxQueuedFrames)
     {
-        g_audioDrops++;   // too much latency: this batch goes
+        ++g_audioDrops;
         return;
     }
-    double step = (double)rate / kRate;
-    for (uint32_t i = 0; i < frames; i++)
+    const double step = static_cast<double>(rate) / kOutRate;
+    for (uint32_t i = 0; i < frames; ++i)
     {
-        int16_t cur[2] = { pcm[i * channels], pcm[i * channels + (channels - 1)] };
-        // the output frames that fall between the previous input frame and this one
-        while (src.phase < 1.0)
+        double curL, curR;
+        if (channels == 1)
+            curL = curR = in[i];
+        else
         {
-            for (int c = 0; c < 2; c++)
-            {
-                float v = (float)(src.prev[c] + (cur[c] - src.prev[c]) * src.phase) * gain;
-                src.queue.push_back((int16_t)std::clamp(v, -32768.0f, 32767.0f));
-            }
-            src.phase += step;
+            curL = in[i * 2];
+            curR = in[i * 2 + 1];
         }
-        src.phase -= 1.0;
-        src.prev[0] = cur[0];
-        src.prev[1] = cur[1];
+        while (s.pos < 1.0)
+        {
+            s.q.push_back(MakeSample(s.prevL, curL, s.pos, gain));
+            s.q.push_back(MakeSample(s.prevR, curR, s.pos, gain));
+            s.pos += step;
+        }
+        s.pos -= 1.0;
+        s.prevL = curL;
+        s.prevR = curR;
     }
 }
 
-aaudio_data_callback_result_t OnAudio(AAudioStream*, void*, void* data, int32_t frames)
+void UnprimeAll()
 {
-    int16_t* out = (int16_t*)data;
-    static std::vector<int32_t> mix;   // (the callback thread only: no allocation after the first)
-    mix.assign((size_t)frames * 2, 0);
+    std::lock_guard<std::mutex> lk(g_queueLock);
+    for (Source& s : g_sources) s.primed = false;
+}
+
+// Fills `out` (`frames` stereo frames) with the mix of all sources. `scratch` is the caller's
+// reusable 32-bit accumulator.
+void MixSources(int16_t* out, int32_t frames, std::vector<int32_t>& scratch)
+{
+    const size_t n = static_cast<size_t>(frames) * 2;
+    if (scratch.size() < n) scratch.resize(n);
+    std::fill(scratch.begin(), scratch.begin() + n, 0);
     {
-        std::lock_guard lk(s_lock);
-        for (Source& s : s_sources)
+        std::lock_guard<std::mutex> lk(g_queueLock);
+        for (int idx = 0; idx < kNumSources; ++idx)
         {
+            Source& s = g_sources[idx];
             if (!s.primed)
             {
-                if (s.queue.size() / 2 < kCushion) continue;   // building the cushion
+                if (s.q.size() / 2 < kCushionFrames) continue;
                 s.primed = true;
             }
-            size_t take = std::min(s.queue.size(), mix.size());
-            for (size_t i = 0; i < take; i++) mix[i] += s.queue[i];
-            s.queue.erase(s.queue.begin(), s.queue.begin() + (long)take);
-            if (take < mix.size() && s.inRate)
+            const size_t take = std::min(s.q.size(), n);
+            for (size_t i = 0; i < take; ++i) scratch[i] += s.q[i];
+            s.q.erase(s.q.begin(), s.q.begin() + take);
+            if (take < n)
             {
-                s.primed = false;   // ran dry
-                if (&s == &s_sources[0]) g_audioUnderruns++;
+                s.primed = false;
+                if (s.inRate != 0 && idx == kSrcDsp) ++g_audioUnderruns;
             }
         }
     }
-    for (size_t i = 0; i < mix.size(); i++) out[i] = g_audioMute ? 0 : (int16_t)std::clamp(mix[i], -32768, 32767);
+    if (g_audioMute)
+    {
+        std::fill(out, out + n, int16_t(0));
+        return;
+    }
+    for (size_t i = 0; i < n; ++i) out[i] = static_cast<int16_t>(std::clamp<int32_t>(scratch[i], -32768, 32767));
+}
+
+// ---------------------------------------------------------------------------
+// AAudio stream
+// ---------------------------------------------------------------------------
+std::atomic<AAudioStream*> g_stream{nullptr};
+std::mutex g_streamLock; // open/close lock
+std::atomic<bool> g_enabled{false};
+std::atomic<bool> g_reopenRunning{false};
+std::atomic<int64_t> g_lastHealthMs{0};
+
+// Clock used by the health check and the reopen's waits. Normally the steady clock and a real
+// sleep; kept as two plain function pointers so a host test can drive time by hand.
+int64_t SteadyNowMs()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+void RealSleepMs(int ms)
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+struct TimeSource
+{
+    int64_t (*nowMs)();
+    void (*sleepMs)(int);
+};
+TimeSource g_time{SteadyNowMs, RealSleepMs};
+
+aaudio_data_callback_result_t DataCallback(AAudioStream*, void*, void* audio, int32_t numFrames)
+{
+    static std::vector<int32_t> scratch; // only touched from the audio thread
+    MixSources(static_cast<int16_t*>(audio), numFrames, scratch);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
 void StartReopen();
 
-void OnError(AAudioStream*, void*, aaudio_result_t error)
+void ErrorCallback(AAudioStream*, void*, aaudio_result_t error)
 {
-    LOG_WARN("AAudio: the stream stopped ({}); opening a new one", AAudio_convertResultToText(error));
-    StartReopen();   // (not here: AAudio forbids closing a stream from its own callback)
+    LOG_WARN("audio: stream lost ({}), will reopen", AAudio_convertResultToText(error));
+    StartReopen();
 }
 
-// Opens and starts the output stream; null if Android refuses
-AAudioStream* OpenStream(aaudio_result_t& r)
+// Opens and starts a stream. Returns AAUDIO_OK and the stream, or an error code.
+aaudio_result_t OpenStream(AAudioStream** outStream)
 {
+    *outStream = nullptr;
     AAudioStreamBuilder* b = nullptr;
-    r = AAudio_createStreamBuilder(&b);
-    if (r != AAUDIO_OK) return nullptr;
+    aaudio_result_t r = AAudio_createStreamBuilder(&b);
+    if (r != AAUDIO_OK) return r;
+    AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_OUTPUT);
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
     AAudioStreamBuilder_setChannelCount(b, 2);
-    AAudioStreamBuilder_setSampleRate(b, kRate);   // (AAudio converts to the device's rate)
+    AAudioStreamBuilder_setSampleRate(b, kOutRate);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
-    AAudioStreamBuilder_setDataCallback(b, OnAudio, nullptr);
-    AAudioStreamBuilder_setErrorCallback(b, OnError, nullptr);
+    AAudioStreamBuilder_setDataCallback(b, DataCallback, nullptr);
+    AAudioStreamBuilder_setErrorCallback(b, ErrorCallback, nullptr);
     AAudioStream* st = nullptr;
     r = AAudioStreamBuilder_openStream(b, &st);
     AAudioStreamBuilder_delete(b);
-    if (r != AAUDIO_OK) return nullptr;
+    if (r != AAUDIO_OK) return r;
     r = AAudioStream_requestStart(st);
     if (r != AAUDIO_OK)
     {
         AAudioStream_close(st);
-        return nullptr;
+        return r;
     }
-    return st;
+    *outStream = st;
+    return AAUDIO_OK;
 }
 
-// Closes the dead stream and opens a new one, on a thread of its own. Android may need a moment
-// (the output is changing, or the app is still off screen): it tries for about ten seconds.
-// The sources keep their queues meanwhile; each builds its cushion again before playing.
-void Reopen()
+void ReopenWorker()
 {
     {
-        std::lock_guard lk(s_openLock);
-        if (AAudioStream* old = s_stream.exchange(nullptr))
+        std::lock_guard<std::mutex> lk(g_streamLock);
+        if (AAudioStream* old = g_stream.exchange(nullptr))
         {
             AAudioStream_requestStop(old);
             AAudioStream_close(old);
         }
+        UnprimeAll();
+        aaudio_result_t r = AAUDIO_ERROR_UNAVAILABLE;
+        bool ok = false;
+        for (int attempt = 0; attempt < kReopenTries && !ok; ++attempt)
         {
-            std::lock_guard q(s_lock);
-            for (Source& src : s_sources) src.primed = false;
-        }
-        aaudio_result_t r = AAUDIO_OK;
-        for (int i = 0; i < 50; i++)
-        {
-            if (AAudioStream* st = OpenStream(r))
+            AAudioStream* st = nullptr;
+            r = OpenStream(&st);
+            if (r == AAUDIO_OK)
             {
-                s_stream = st;
-                LOG_INFO("AAudio: output open again ({} Hz)", AAudioStream_getSampleRate(st));
-                break;
+                g_stream.store(st);
+                LOG_INFO("audio: output restored, device rate {} Hz", AAudioStream_getSampleRate(st));
+                ok = true;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            else
+            {
+                g_time.sleepMs(kReopenGapMs); // every failed try is followed by a wait, the last one too
+            }
         }
-        if (!s_stream) LOG_ERROR("AAudio: cannot open the output again ({})", AAudio_convertResultToText(r));
+        if (!ok) LOG_ERROR("audio: could not reopen output: {}", AAudio_convertResultToText(r));
     }
-    s_reopening = false;
+    g_reopenRunning.store(false);
 }
 
 void StartReopen()
 {
-    if (s_reopening.exchange(true)) return;   // (one at a time)
-    std::thread(Reopen).detach();
+    if (g_reopenRunning.exchange(true)) return;
+    try
+    {
+        std::thread(ReopenWorker).detach();
+    }
+    catch (...)
+    {
+        // No thread could be made: drop the "running" mark so a later request can try again.
+        g_reopenRunning.store(false);
+    }
 }
 
-// The game's audio thread, now and then: a stream that is no longer playing (disconnected
-// without its error callback, or stopped by the system) is reopened too. And a failed reopen
-// is tried again.
-void CheckStream()
+void HealthCheck()
 {
-    using Clock = std::chrono::steady_clock;
-    static Clock::time_point next;
-    Clock::time_point now = Clock::now();
-    if (now < next) return;
-    next = now + std::chrono::seconds(1);
-    if (s_reopening) return;
-    std::unique_lock lk(s_openLock, std::try_to_lock);
+    const int64_t now = g_time.nowMs();
+    if (now - g_lastHealthMs.load() < kHealthIntervalMs) return;
+    g_lastHealthMs.store(now);
+    if (g_reopenRunning.load()) return;
+    std::unique_lock<std::mutex> lk(g_streamLock, std::try_to_lock);
     if (!lk.owns_lock()) return;
-    AAudioStream* st = s_stream;
-    aaudio_stream_state_t state = st ? AAudioStream_getState(st) : AAUDIO_STREAM_STATE_DISCONNECTED;
-    if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) return;
+    AAudioStream* st = g_stream.load();
+    aaudio_stream_state_t state = AAUDIO_STREAM_STATE_DISCONNECTED;
+    if (st)
+    {
+        state = AAudioStream_getState(st);
+        if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) return;
+    }
     lk.unlock();
-    LOG_WARN("AAudio: the output is no longer playing ({}); opening a new one", AAudio_convertStreamStateToText(state));
+    LOG_WARN("audio: output stream is {}, trying to reopen", AAudio_convertStreamStateToText(state));
     StartReopen();
 }
-}   // namespace
 
+void UpdatePeak(int v)
+{
+    if (v < 0) v = -v;
+    if (v > g_audioPeak) g_audioPeak = v;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Public interface
+// ---------------------------------------------------------------------------
 void AudioOut_Init()
 {
-    std::lock_guard lk(s_openLock);
-    aaudio_result_t r;
-    AAudioStream* st = OpenStream(r);
-    if (!st)
+    std::lock_guard<std::mutex> lk(g_streamLock);
+    AAudioStream* st = nullptr;
+    aaudio_result_t r = OpenStream(&st);
+    if (r != AAUDIO_OK)
     {
-        LOG_ERROR("AAudio: cannot start the output ({}); audio disabled", AAudio_convertResultToText(r));
+        LOG_ERROR("audio: cannot open output ({}), sound is off", AAudio_convertResultToText(r));
         return;
     }
-    s_stream = st;
-    s_enabled = true;
-    LOG_INFO("AAudio: {} Hz output, {} frames per burst{}", AAudioStream_getSampleRate(st),
-             AAudioStream_getFramesPerBurst(st), g_audioMute ? " (muted)" : "");
+    g_stream.store(st);
+    g_enabled.store(true);
+    LOG_INFO("audio: output open, {} Hz, {} frames per burst{}", AAudioStream_getSampleRate(st),
+             AAudioStream_getFramesPerBurst(st), g_audioMute ? ", muted" : "");
 }
 
 void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
 {
-    if (!s_enabled) return;
-    uint32_t frames = bytes / 4;
+    if (!g_enabled.load()) return;
+    const uint32_t frames = bytes / 4;
     g_audioFrames += frames;
-    // DMA data is big-endian, right channel first
-    std::vector<int16_t> lr(frames * 2);
-    for (uint32_t i = 0; i < frames; i++)
+    static thread_local std::vector<int16_t> lr;
+    lr.resize(static_cast<size_t>(frames) * 2);
+    for (uint32_t i = 0; i < frames; ++i)
     {
-        int16_t r = (int16_t)((data[4 * i] << 8) | data[4 * i + 1]);
-        int16_t l = (int16_t)((data[4 * i + 2] << 8) | data[4 * i + 3]);
-        g_audioPeak = std::max(g_audioPeak, std::max(std::abs((int)l), std::abs((int)r)));
-        lr[2 * i] = l;
-        lr[2 * i + 1] = r;
+        const uint8_t* p = data + i * 4;
+        const int16_t right = static_cast<int16_t>((p[0] << 8) | p[1]);
+        const int16_t left = static_cast<int16_t>((p[2] << 8) | p[3]);
+        lr[i * 2] = left;
+        lr[i * 2 + 1] = right;
+        UpdatePeak(left);
+        UpdatePeak(right);
     }
-    if (g_audioDump) fwrite(lr.data(), 2, lr.size(), g_audioDump);
-    CheckStream();
-    Push(s_sources[0], lr.data(), frames, 2, sampleRate, g_audioVolume);
+    if (g_audioDump) fwrite(lr.data(), sizeof(int16_t), lr.size(), g_audioDump);
+    HealthCheck();
+    PushToSource(kSrcDsp, lr.data(), frames, 2, sampleRate, g_audioVolume);
 }
 
 void AudioOut_PushStream(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_enabled) return;
-    for (uint32_t i = 0; i < frames * 2; i++) g_audioPeak = std::max(g_audioPeak, std::abs((int)lr[i]));
-    Push(s_sources[1], lr, frames, 2, sampleRate, g_audioVolume);
+    if (!g_enabled.load()) return;
+    for (uint32_t i = 0; i < frames * 2; ++i) UpdatePeak(lr[i]);
+    PushToSource(kSrcDisc, lr, frames, 2, sampleRate, g_audioVolume);
 }
 
 void AudioOut_PushSpeaker(int chan, const int16_t* pcm, uint32_t samples)
 {
-    if (!s_enabled || chan < 0 || chan > 3) return;
-    // (the SDK sets the speaker to 4-bit ADPCM at 6000 Hz)
-    Push(s_sources[2 + chan], pcm, samples, 1, 6000, g_speakerVolume * g_audioVolume);
+    if (!g_enabled.load() || chan < 0 || chan > 3) return;
+    PushToSource(kSrcSpeaker0 + chan, pcm, samples, 1, kSpeakerRate, g_speakerVolume * g_audioVolume);
 }
 
 void AudioOut_PushGBA(int port, const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_enabled || port < 0 || port > 3 || sampleRate == 0) return;
-    Push(s_sources[6 + port], lr, frames, 2, sampleRate, g_audioVolume);
+    if (!g_enabled.load() || port < 0 || port > 3 || sampleRate == 0) return;
+    PushToSource(kSrcGba0 + port, lr, frames, 2, sampleRate, g_audioVolume);
 }
 
 void AudioOut_PushPortal(const int16_t* lr, uint32_t frames, uint32_t sampleRate)
 {
-    if (!s_enabled || sampleRate == 0) return;
-    Push(s_sources[10], lr, frames, 2, sampleRate, g_audioVolume);
+    if (!g_enabled.load() || sampleRate == 0) return;
+    PushToSource(kSrcPortal, lr, frames, 2, sampleRate, g_audioVolume);
 }

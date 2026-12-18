@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The shared block and frame event between the hub and the game it draws (platform/embed.h):
 // a named file mapping and a named auto-reset event in this session's namespace ("Local\").
 #include "../embed.h"

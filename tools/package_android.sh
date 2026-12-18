@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The Android app: builds the core library (librecomparch.so, arm64-v8a) with the NDK, puts it
 # in the app (android/app/src/main/jniLibs/arm64-v8a/) and builds the APK with Gradle, into
 # dist/publish-android/RecompArch-<version>-android-arm64.apk. No game code and no game data are
@@ -120,8 +121,7 @@ if [ -x "$toolchain/llvm" ]; then
         "$host" --precompile-shaders "$kit/shipped-shadercache" > "$build/precompile.log" 2>&1 ||
             echo "Warning: some shaders didn't compile ($build/precompile.log)" >&2
         rm -f "$kit/shipped-shadercache"/*_keys.bin   # (only the code is read on the phone)
-        # each game's pipelines seen in testing: made ahead at a game's first start
-        cp "$root"/data/shadercache/pipelines_*.bin "$kit/shipped-shadercache/" 2>/dev/null || true
+        # (no pipeline lists are shipped: each game records its own on first play)
         echo "shipped shader cache: $(ls "$kit/shipped-shadercache" | wc -l) compiled shaders (with $host)"
     else
         echo "Warning: no Linux build to compile the shipped shader cache with: none in the APK" >&2

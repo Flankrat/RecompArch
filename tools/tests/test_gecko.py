@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/gecko.py on a small made-up DOL (no game data needed).
 
   python -m unittest discover -s tools/tests      (from the repo root)

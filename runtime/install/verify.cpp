@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "verify.h"
 #include "game.h"
 #include "releases.h"
@@ -17,57 +17,82 @@ namespace fs = std::filesystem;
 
 namespace
 {
-std::string Hex(const uint8_t* d, size_t n)
+// n bytes as lowercase hex
+std::string Hex(const uint8_t* bytes, size_t n)
 {
-    static const char* digits = "0123456789abcdef";
+    static const char kDigits[] = "0123456789abcdef";
     std::string s;
-    for (size_t i = 0; i < n; i++) { s += digits[d[i] >> 4]; s += digits[d[i] & 15]; }
+    s.reserve(n * 2);
+    for (size_t i = 0; i < n; i++)
+    {
+        s += kDigits[bytes[i] >> 4];
+        s += kDigits[bytes[i] & 15];
+    }
     return s;
 }
 
-// SHA-1 of a file; false if it cannot be read (or the check was canceled)
-bool HashFile(const fs::path& p, std::string& hex, VerifyProgress* progress)
+// SHA-1 of a file as hex. With a progress object the bytes read are counted, and a cancel
+// stops the reading: the result is then false. False too if the file can't be opened (hex
+// is left as it was).
+bool FileDigestWithProgress(const fs::path& path, std::string& hex, VerifyProgress* progress)
 {
-    FILE* f = _wfopen(p.c_str(), L"rb");
+    FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return false;
-    Sha1 h;
-    if (!h.Ok()) { fclose(f); return false; }
-    std::vector<uint8_t> buf(1 << 20);
-    bool ok = true;
-    for (;;)
+    Sha1 sha;
+    if (!sha.Ok())
     {
-        size_t n = fread(buf.data(), 1, buf.size(), f);
-        if (n == 0) break;
-        h.Update(buf.data(), n);
+        fclose(f);
+        return false;
+    }
+    bool ok = true;
+    std::vector<uint8_t> buf(1 << 20);   // read 1 MiB at a time
+    for (size_t n; (n = fread(buf.data(), 1, buf.size(), f)) > 0;)
+    {
+        sha.Update(buf.data(), n);
         if (progress)
         {
             progress->done += n;
-            if (progress->cancel) { ok = false; break; }
+            if (progress->cancel)
+            {
+                ok = false;   // stopped by the caller
+                break;
+            }
         }
     }
-    uint8_t out[20];
-    h.Final(out);
+    uint8_t digest[20];
+    sha.Final(digest);
     fclose(f);
-    hex = Hex(out, 20);
+    hex = Hex(digest, sizeof(digest));
     return ok;
 }
 
-const KnownFile* Find(const GameRelease& rel, const char* path)
+// the manifest entry of a release for this path, or null
+const KnownFile* Find(const GameRelease& edition, const char* soughtName)
 {
-    for (auto& k : std::span(rel.files, rel.fileCount))
-        if (strcmp(k.path, path) == 0) return &k;
-    return nullptr;
+    const std::span<const KnownFile> manifestEntries(edition.files, edition.fileCount);
+    const auto matchingEntry = std::find_if(manifestEntries.begin(), manifestEntries.end(),
+                                            [soughtName](const KnownFile& entry) { return std::strcmp(entry.path, soughtName) == 0; });
+    if (matchingEntry == manifestEntries.end()) return nullptr;
+    return &*matchingEntry;
 }
 
-// the release installed in data, or null with the reason
-const GameRelease* Installed(const fs::path& data, std::string& problem)
+// a manifest path ('/' separated, UTF-8) below the install folder
+fs::path InstalledPath(const fs::path& data, const char* path)
+{
+    return data / fs::path(std::u8string((const char8_t*)path));
+}
+
+// Which supported release is installed in the data folder. Gives null when it holds none, and
+// in that case fills in problem with the reason.
+const GameRelease* InstalledRelease(const fs::path& data, std::string& problem)
 {
     std::string id = Release_InstalledId(data);
-    const GameRelease* rel = Release_Find(id);
-    if (!rel)
-        problem = id.empty() ? "sys/boot.bin is missing"
-                             : "the installed game (" + id + ") is not one of the supported games: " + Game_SupportedList();
-    return rel;
+    if (const GameRelease* rel = Release_Find(id)) return rel;
+    if (id.empty())
+        problem = "there is no sys/boot.bin";
+    else
+        problem = "this build does not support the installed game " + id + " (it supports: " + Game_SupportedList() + ")";
+    return nullptr;
 }
 }   // namespace
 
@@ -84,17 +109,17 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
         // (not installed, for every core: an Xbox game's folder without its executable used to
         // read as damaged, so picking an Xbox game that wasn't installed yet offered a
         // "reinstall" with the old one-game program's message box first)
-        problem = "the game data is not installed";
+        problem = "this folder has no installed game data in it; the game has to be installed first";
         return DataStatus::Missing;
     }
-    const GameRelease* rel = Installed(data, problem);
+    const GameRelease* rel = InstalledRelease(data, problem);
     if (!rel) return DataStatus::Corrupt;
     // another revision of the disc: the same game ID, a different sys/boot.bin (it holds the
     // revision, byte 7). Told apart first, so its other file sizes don't read as damage.
     if (const KnownFile* boot = Find(*rel, "sys/boot.bin"))
     {
         std::string hex;
-        if (HashFile(data / "sys" / "boot.bin", hex, nullptr) && hex != boot->sha1)
+        if (FileDigestWithProgress(data / "sys" / "boot.bin", hex, nullptr) && hex != boot->sha1)
         {
             int revision = -1;
             if (FILE* f = _wfopen((data / "sys" / "boot.bin").c_str(), L"rb"))
@@ -103,30 +128,33 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
                 if (fread(b, 1, 8, f) == 8) revision = b[7];
                 fclose(f);
             }
-            problem = "this is " + (revision >= 0 ? "revision " + std::to_string(revision) : std::string("another version")) +
-                      " of the " + rel->name + " disc (" + rel->gameId + "); RecompArch supports another revision of it so far";
+            problem = std::string("the installed ") + rel->name + " disc (" + rel->gameId + ") is " +
+                      (revision >= 0 ? "revision " + std::to_string(revision) : std::string("a different version")) +
+                      ", and RecompArch so far supports only a different revision";
             return DataStatus::OtherVersion;
         }
     }
-    int bad = 0;
-    for (auto& k : std::span(rel->files, rel->fileCount))
+    // every file of the manifest must be there with its size (cheap: no reading)
+    size_t bad = 0;
+    for (const KnownFile& k : std::span(rel->files, rel->fileCount))
     {
-        uint64_t size = fs::file_size(data / fs::path(std::u8string((const char8_t*)k.path)), ec);
-        if (ec || size != k.size)
-        {
-            if (bad++ == 0) problem = std::string(k.path) + (ec ? " is missing" : " has the wrong size");
-        }
+        std::error_code sizeError;
+        uintmax_t size = fs::file_size(InstalledPath(data, k.path), sizeError);
+        if (!sizeError && size == k.size) continue;
+        if (bad++ == 0) problem = std::string(k.path) + (sizeError ? " is not there" : " does not have the expected size");
     }
-    if (bad > 1) problem += " (and " + std::to_string(bad - 1) + " more)";
+    if (bad > 1) problem += std::format(", plus {} other file(s)", bad - 1);
     if (bad) return DataStatus::Corrupt;
     // a release without a file manifest yet (a game being added) can't be checked further
     if (rel->fileCount == 0) return DataStatus::Ok;
-    // the recompiled code only matches this exact executable
+    // The executable has to hash to exactly the value in the manifest. The recompiled code was
+    // generated from that single file, so a different build or revision of it won't match it.
     std::string hex;
     const KnownFile* dol = Find(*rel, exe);
-    if (!HashFile(data / exe, hex, nullptr) || !dol || hex != dol->sha1)
+    if (!FileDigestWithProgress(data / exe, hex, nullptr) || !dol || hex != dol->sha1)
     {
-        problem = std::string(exe) + " does not match the supported " + rel->name + " release";
+        problem = std::string(exe) + " is not the file the " + rel->name +
+                  " release expects, so the recompiled program cannot run with it";
         return DataStatus::Corrupt;
     }
     return DataStatus::Ok;
@@ -134,26 +162,28 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
 
 DataStatus Install_FullCheck(const fs::path& data, VerifyProgress& progress, std::string& problem)
 {
+    // the quick check first: nothing to hash if it already failed
     DataStatus quick = Install_QuickCheck(data, problem);
     if (quick != DataStatus::Ok) return quick;
-    const GameRelease* rel = Installed(data, problem);
-    auto files = std::span(rel->files, rel->fileCount);
+    const GameRelease* rel = InstalledRelease(data, problem);
+    if (!rel) return DataStatus::Corrupt;
+    std::span<const KnownFile> files(rel->files, rel->fileCount);
     uint64_t total = 0;
-    for (auto& k : files) total += k.size;
+    for (const KnownFile& k : files) total += k.size;
     progress.total = total;
     progress.done = 0;
-    int bad = 0;
-    for (auto& k : files)
+    // hash every file and compare it with the manifest
+    size_t bad = 0;
+    for (const KnownFile& k : files)
     {
         std::string hex;
-        if (!HashFile(data / fs::path(std::u8string((const char8_t*)k.path)), hex, &progress))
-        {
-            if (progress.cancel) break;
-            hex.clear();
-        }
-        if (hex != k.sha1 && bad++ == 0) problem = std::string(k.path) + " is damaged";
+        bool hashed = FileDigestWithProgress(InstalledPath(data, k.path), hex, &progress);
+        if (!hashed && progress.cancel) break;   // stopped: report what was found so far
+        if (!hashed) hex.clear();                // unreadable: counts as wrong
+        if (hex == k.sha1) continue;
+        if (bad++ == 0) problem = std::string(k.path) + " has unexpected contents";
     }
-    if (bad > 1) problem += " (and " + std::to_string(bad - 1) + " more)";
+    if (bad > 1) problem += std::format(", plus {} other file(s)", bad - 1);
     return bad ? DataStatus::Corrupt : DataStatus::Ok;
 }
 
@@ -190,22 +220,22 @@ std::string Install_Fingerprint(const fs::path& data)
     std::string title((const char*)boot + 0x20, strnlen((const char*)boot + 0x20, 0x40));
     for (char& c : title)
         if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7e) c = '?';
-    out += std::format("Game ID:   {}\nDisc:      {}\nRevision:  {}\nTitle:     {}\n", id, boot[6] + 1, boot[7], title);
-    const GameRelease* rel = Release_Find(id);
+    out += std::format("Game ID       {}\nDisc number   {}\nRevision      {}\nName          {}\n", id, boot[6] + 1, boot[7], title);
+    const GameRelease* rel = Release_Find(id);   // the supported release with that game ID, if any
     std::map<std::string, const KnownFile*> known;
     if (rel)
         for (auto& k : std::span(rel->files, rel->fileCount)) known[k.path] = &k;
     if (!rel)
-        out += "Supported: no (not one of the supported games)\n";
+        out += "Supported     no - this game is not on the supported list\n";
     else if (known.empty())
-        out += std::format("Supported: unknown ({} {} has no file list to compare with yet)\n", rel->gameId, rel->name);
+        out += std::format("Supported     cannot tell - there is no file list for {} {} yet\n", rel->gameId, rel->name);
     else
     {
         std::string hex;
         const KnownFile* b = Find(*rel, "sys/boot.bin");
-        bool same = b && HashFile(data / "sys" / "boot.bin", hex, nullptr) && hex == b->sha1;
-        out += std::format("Supported: {} (the supported {} release{})\n", same ? "yes" : "no, another version",
-                           rel->name, same ? "" : "'s boot.bin is another revision");
+        bool same = b && FileDigestWithProgress(data / "sys" / "boot.bin", hex, nullptr) && hex == b->sha1;
+        out += same ? std::format("Supported     yes - matches the {} release\n", rel->name)
+                    : std::format("Supported     no - boot.bin is from a different revision than the {} release\n", rel->name);
     }
 
     // every installed file (paths relative to the install, '/'), for the code files and the
@@ -217,20 +247,20 @@ std::string Install_Fingerprint(const fs::path& data)
         auto u = fs::relative(it->path(), data, ec).generic_u8string();
         installed[std::string(u.begin(), u.end())] = it->file_size(ec);
     }
-    out += "\nCode files: size, SHA-1 (and the supported release's, where it differs):\n";
+    out += "\nCode files with size and SHA-1 (the supported release's values follow where they differ):\n";
     for (auto& [path, size] : installed)
     {
         if (!IsCodeFile(path)) continue;
-        std::string hex = "(over 64 MB: not hashed)";
-        if (size <= (64u << 20) && !HashFile(data / fs::path(std::u8string((const char8_t*)path.c_str())), hex, nullptr))
-            hex = "(couldn't be read)";
+        std::string hex = "(larger than 64 MB, no hash taken)";
+        if (size <= (64u << 20) && !FileDigestWithProgress(data / fs::path(std::u8string((const char8_t*)path.c_str())), hex, nullptr))
+            hex = "(unreadable)";
         auto k = known.find(path);
         std::string vs = known.empty() ? ""
                          : k == known.end()
-                             ? "   not in the supported release"
+                             ? "   absent from the supported release"
                              : (k->second->size == size && hex == k->second->sha1)
-                                   ? "   same"
-                                   : std::format("   supported: {} {}", k->second->size, k->second->sha1);
+                                   ? "   matches"
+                                   : std::format("   expected {} {}", k->second->size, k->second->sha1);
         out += std::format("  {}  {}  {}{}\n", path, size, hex, vs);
     }
     if (!known.empty())
@@ -248,17 +278,17 @@ std::string Install_Fingerprint(const fs::path& data)
         for (auto& [path, size] : installed)
             // (the installer's own notes about the disc image, disc/, aren't the game's)
             if (!known.count(path) && path != kReleaseMarker && path.rfind("disc/", 0) != 0) extra.push_back(std::format("{} ({})", path, size));
-        out += std::format("\nAll files against the supported release's list, by size: {} the same, {} of another size, "
-                           "{} missing, {} not in it\n", same, differ.size(), missing.size(), extra.size());
+        out += std::format("\nSize comparison of every file with the supported release's list: {} match, {} differ, "
+                           "{} absent, {} extra\n", same, differ.size(), missing.size(), extra.size());
         auto list = [&](const char* what, const std::vector<std::string>& v) {
             if (v.empty()) return;
             out += std::format("  {}:\n", what);
             for (size_t i = 0; i < v.size() && i < 100; i++) out += "    " + v[i] + "\n";
-            if (v.size() > 100) out += std::format("    (and {} more)\n", v.size() - 100);
+            if (v.size() > 100) out += std::format("    ... {} not shown\n", v.size() - 100);
         };
-        list("of another size (supported -> installed)", differ);
-        list("missing", missing);
-        list("not in the supported release", extra);
+        list("size differs (expected -> installed)", differ);
+        list("absent", missing);
+        list("extra, unknown to the supported release", extra);
     }
     return out;
 }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Post-processing, as Dolphin's VideoCommon/PostProcessing.cpp does it: a shader in Dolphin's
 // GLSL format run over the finished picture (Config::postProcessingShader), and Dolphin's

@@ -1,19 +1,26 @@
 # Credits
 
-RecompArch is licensed under GPL-2.0-only (see [LICENSE](LICENSE)). It builds on the work
-below; the licence texts of everything linked into the program are copied to `licenses/`
-next to the exe when it is built. Source files say their licence in an SPDX line
-(`SPDX-License-Identifier: GPL-2.0-only`); files ported from Dolphin keep Dolphin's copyright
+RecompArch is licensed under GPL-2.0-or-later: version 2 of the GNU General Public License or,
+at your option, any later version (see [LICENSE](LICENSE)). It builds on the work below; the
+licence texts of everything linked into the program are copied to `licenses/` next to the
+exe when it is built. Source files say their licence in an SPDX line
+(`SPDX-License-Identifier: GPL-2.0-or-later`); files ported from Dolphin keep Dolphin's copyright
 and licence header instead.
 
 ## Foundation
 
 - **[BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp)** by yunophilia
-  (GPL-2.0-only): the GameCube/Wii static recompiler, runtime, Sonic and the Black Knight
-  support and test system that RecompArch started from. Its files keep their original
-  copyright and licence; RecompArch's changes are under the same licence.
+  (GPL-2.0-only): RecompArch began as a fork of it. It gave the project its start: the
+  GameCube/Wii static recompiler, the runtime and the Sonic and the Black Knight support and
+  test system that the first versions of RecompArch were built on. In December 2026 the code
+  that came from it was replaced by clean-room rewrites and by ports from other sources, so
+  that RecompArch could move to GPL-2.0-or-later. Text that still matches it is kept only
+  where an interface, an API, a file format or a fact about the games dictates it, or where it
+  is a common idiom; [docs/licence-history.md](docs/licence-history.md) describes how the
+  rewrite was done and what was kept, and why. Thank you, yunophilia, for the project
+  RecompArch grew from.
 - **[Dolphin](https://github.com/dolphin-emu/dolphin)** by the Dolphin Emulator Project
-  (GPL-2.0-or-later, used here under GPL-2.0-only): parts of the runtime are ported from or
+  (GPL-2.0-or-later, as is RecompArch): parts of the runtime are ported from or
   closely follow Dolphin; the SDK function names come from Dolphin's signature database. The
   Dolphin wiki and source are also the main hardware reference (VI, DSP, IOS, EXI, SI).
   Files ported from Dolphin keep its copyright and licence header, with a note of what was
@@ -22,30 +29,44 @@ and licence header instead.
 
   | RecompArch | From Dolphin (`Source/Core/...`) | How |
   |---|---|---|
-  | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_voice.h` | `Core/HW/DSPHLE/UCodes/AX.cpp`, `AXWii.cpp`, `AXVoice.h`, `AXStructs.h`, `Core/DSP/DSPAccelerator.cpp` | ported (AX audio HLE, Wii and GameCube) |
+  | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_ucode.h`, `ax_voice.h`, `ax_structs.h` | `Core/HW/DSPHLE/UCodes/AXWii.cpp`, `AX.cpp`, `AX.h` + `AXWii.h`, `AXVoice.h`, `AXStructs.h` (commit 44f6a70) | ported (AX audio HLE, Wii and GameCube), kept close to Dolphin's text; the sample accelerator is Dolphin's `Core/DSP/DSPAccelerator.cpp` in `runtime/audio/dsp_lle`, and the resampling table its free `dsp_coef.bin` (`dsp_lle/dsp_roms.inc`); `ax_hle_compat.h` supplies the parts of Dolphin's framework they use. Each file lists its changes |
+  | `tools/sigdb.py` | `Core/PowerPC/SignatureDB/SignatureDB.cpp` (`HashSignatureDB::ComputeCodeChecksum`, `Apply`), `DSYSignatureDB.cpp` (`Load`) (commit 44f6a70) | ported (the signature checksum and the `.dsy` reader, which name the SDK functions); keeps Dolphin's header and lists its changes |
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
-  | `runtime/audio/dsp_coef.cpp` | `docs/DSP/free_dsp_rom/generate_coefs.py` | the same formula; makes Dolphin's free DSP ROM resampling table bit for bit |
+  | `runtime/audio/dsp_lle/Core/DSP/` (the DSP at the instruction level, for games Dolphin runs with DSP LLE) | `Core/DSP/` (the DSP core, interpreter, tables, analyzer, accelerator, stacks, memory map) (commit 44f6a70); `dsp_lle/dsp_roms.inc` holds Dolphin's free DSP ROMs (`Data/Sys/GC/dsp_rom.bin`, `dsp_coef.bin`) | ported: the emulation is Dolphin's; only what it takes to build without the rest of Dolphin is changed, and `runtime/audio/dsp_lle/README.md` lists every change. The files keep Dolphin's (and Duddie & Tratax's) copyright lines |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |
   | `runtime/save_export.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp` (`ImportFile`, `Format`), `Core/HW/EXI/EXI_DeviceMemoryCard.cpp`, `Core/Config/MainSettings.cpp` (card paths), `Common/NandPaths.cpp` (`GetTitleDataPath`) | follows: writes Dolphin's own files (GCI folder, its default 2043-block `MemoryCardA.<region>.raw`, NAND title folders) the way Dolphin lays them out |
-  | `runtime/hw/dsp.cpp` | `Core/HW/DSPHLE/MailHandler.cpp`, `DSPHLE.cpp` | follows: mailbox and control-register behaviour |
+  | `runtime/hw/dsp.cpp` | `Core/HW/DSP.cpp` (control register, `UpdateInterrupts`, `GenerateDSPInterrupt`, ARAM and audio DMA registers, `Do_ARAM_DMA` timing), `Core/HW/DSPHLE/MailHandler.cpp`, `DSPHLE.cpp` (control register and mailbox halves, `SetUCode`), `DSPHLE/UCodes/ROM.cpp`, `INIT.cpp`, `AX.cpp` (`HandleMail`, `InitializeShared`, `SignalWorkEnd`), `Common/Hash.cpp` (`HashEctor`) (commit 44f6a70) | ported into RecompArch's register entry points and scheduler; the file header lists what was adapted and what stays as RecompArch had it |
   | `runtime/gx/shadergen.cpp` | `VideoCommon/PixelShaderGen.cpp`, `VertexShaderGen.cpp`, `LightingShaderGen.cpp` | follows: TEV, lighting and fog formulas |
+  | `runtime/gx/vertex_loader.cpp`, `GX_ComputeLayout` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/VertexLoader.cpp`, `VertexLoader_Position.cpp`, `VertexLoader_Normal.cpp`, `VertexLoader_Color.cpp`, `VertexLoader_TextCoord.cpp`, `VertexLoaderUtils.h`, `VertexLoaderBase.cpp` (`GetVertexSize`, `GetVertexComponents`), `CPMemory.h` (commit 44f6a70) | ported (the software vertex loader: every attribute, format and index width), kept close to Dolphin's text; no JIT loaders or loader cache, and one fixed host vertex. The file lists its changes |
+  | `RunCommands` in `runtime/gx/gx_fifo.cpp` | `VideoCommon/OpcodeDecoding.h` (`Callback`, `detail::RunCommand`, `RunCommand`, `Run`), `OpcodeDecoding.cpp` (`RunCallback`) (commit 44f6a70) | ported (the command decode loop with a callback class), kept close to Dolphin's text; the callback feeds RecompArch's register loads, display lists and draws, a command split across two bursts is left for the next one, and unknown opcodes end the burst. The file lists its changes |
   | `runtime/gx/ubershader.cpp` | `VideoCommon/UberShaderPixel.cpp`, `UberShaderVertex.cpp`, `UberShaderCommon.cpp`; `ShaderCache.cpp` (hybrid mode) | follows: ubershaders reading the GX state from constants, and drawing with them while specialized shaders compile (Dolphin's Hybrid / Exclusive Ubershaders) |
   | `runtime/gx/fifo_record.cpp` | `Core/FifoPlayer/FifoRecorder.cpp`, `FifoPlayer.cpp` (`LoadRegisters`) | follows: recording the command stream with the GP state and the RAM it reads, and putting the registers back through the GP (but the ones that start something) before playing it; the file format is RecompArch's own |
   | `tools/regress.py` | [FifoCI](https://github.com/dolphin-emu/fifoci) | idea only: replaying recordings with each build and showing the frames that changed (run locally here; no code from it) |
   | `runtime/gx/renderer.cpp` (texture coordinate scale) | `VideoCommon/PixelShaderManager.cpp` (`SetTexCoordChanged`), `BPMemory.h` (`TCInfo`) | follows: the SU_SSIZE/SU_TSIZE scale per texture coordinate |
-  | `runtime/hw/vi.cpp` | `Core/HW/VideoInterface.cpp` | follows: beam timing and display interrupts |
+  | `runtime/hw/vi.cpp` | `Core/HW/VideoInterface.cpp` (`Preset`, the register write semantics, `UpdateInterrupts`, `GetXFBAddressTop`, the field half-line counts, `GetTicksPerSample`, `Update`'s interrupt matching) (commit 44f6a70) | ported onto RecompArch's beam worked out from guest time; the file header lists what was adapted |
+  | `runtime/hw/exi.cpp` (IPL device, SRAM) | `Core/HW/EXI/EXI_DeviceIPL.cpp` (byte transfer, chip select, the RTC update), `Core/HW/Sram.cpp` (`sram_dump`, `FixSRAMChecksums`) (commit 44f6a70) | ported; the channel registers around it are RecompArch's own (`EXI_Channel.cpp` as a reference only) |
+  | `runtime/hw/hollywood.cpp` | `Core/HW/WII_IPC.cpp` (commit 44f6a70) | ported (IPC control register, Broadway/Starlet flags, GPIO); the file header lists what was adapted |
+  | `runtime/hw/mmio.cpp` (PI), `runtime/hw/si.cpp` (registers), `runtime/hw/exi.cpp` (channels) | `Core/HW/ProcessorInterface.cpp`, `Core/HW/SI/SI.cpp`, `Core/HW/EXI/EXI_Channel.cpp` | reference only: register layouts and behaviour, RecompArch's own code |
   | `runtime/audio/stream_adpcm.cpp`, `.h` | `Core/HW/StreamADPCM.cpp`, `StreamADPCM.h` | ported (the disc-streamed audio's ADPCM decoder) |
+  | `runtime/kernel/hle_os.cpp` (`GuestFormat`) | `Core/HLE/HLE_OS.cpp` (`GetStringVA`), `Core/HLE/HLE_VarArgs.h` (`VAList`) (commit 44f6a70) | ported (the printf formatting of the game's OSReport and OSPanic text, its arguments read as the PowerPC EABI passes them), adapted to `PPCContext` and guest memory; the function's header lists its changes |
   | `runtime/hw/di.cpp` (streamed audio) | `Core/HW/DVD/DVDInterface.cpp` (`AudioStream`, `RequestAudioStatus`, `AdvanceDTK`, `DTKStreamingCallback`) | follows: track queueing, status replies, block pacing |
-  | `runtime/hw/dsp.cpp` (AI) | `Core/HW/AudioInterface.cpp` | follows: the AI interrupt at AIIT, the streaming volume |
-  | `runtime/ios/dev_di.cpp` (BCA read, invalid commands, ioctl answers) | `Core/HW/DVD/DVDInterface.cpp` (`DICommand::ReadBCA`, `ReadDVD`/`ReadDVDConfig`/`StopLaser`/`Offset`/`RequestDiscStatus`/`RequestRetryNumber`/`SetMaximumRotation`/`SerMeasControl` `DriveError::InvalidCommand`), `Core/IOS/DI/DI.cpp` (`DVDLowGetLength`, `DVDLowSetSpinupFlag`, `DVDLowEnableDvdVideo`, the partition commands as ioctls, `DVDLowUnencryptedRead`'s ranges, unknown ioctls) | follows: the BCA answer New Super Mario Bros. Wii checks (0x33 zero bytes, then 1); which commands a retail drive and IOS refuse, and how |
+  | `runtime/hw/dsp.cpp` (AI) | `Core/HW/AudioInterface.cpp` | reference only: the AI interrupt at AIIT, the streaming volume (RecompArch's own code) |
+  | `runtime/gx/texture_decode.cpp`, `.h` | `VideoCommon/TextureDecoder_Generic.cpp`, `TextureDecoder_Common.cpp`, `TextureDecoder_Util.h`, `LookUpTables.h` (commit 44f6a70); `VideoCommon/TextureConversionShader.cpp` (the EFB copy tile encoders) | ported (the generic texture decoder for every GX format, CMPR and the block-size helpers, kept close to Dolphin's text; odd sizes are decoded as whole blocks and cropped); the EFB copy encoder follows Dolphin's tile encoder shaders on the CPU |
   | `runtime/gx/renderer.cpp` (palette textures) | `VideoCommon/TextureCacheBase.cpp` (`GetTexture`: entries per address, matched by palette hash) | follows: a cache entry per palette for a palette texture |
-  | `runtime/ios/dev_fs.cpp` | `Core/IOS/FS/FileSystemProxy.cpp` | follows: `/dev/fs` requests and replies (e.g. GetUsage) |
-  | `runtime/ios/dev_fs.cpp` (WiiConnect24 files) | `Core/WiiRoot.cpp` (`CopySysmenuFilesToFS`) | follows: the Wii Menu's files put into the NAND when missing, never over existing ones |
+  | `runtime/ios/device.h`, `device.cpp` | `Core/IOS/Device.h`, `Device.cpp`, `DeviceStub.h`, `DeviceStub.cpp`; from `Core/IOS/IOS.h` the reply type (`IPCReply`, `Ticks`, `MakeIPCReply`) and the IPC command numbers (commit 44f6a70) | ported (requests, return codes, the device base class), with RecompArch's kernel stand-in and `HleDeviceFile` (a Dolphin-style device as one open file of RecompArch's framework); `dolphin_compat.h` supplies the parts of Dolphin's framework every IOS port uses, once (the USB port's `usb_compat.h` builds on it). Each file lists its changes |
+  | `runtime/ios/ios.cpp` | `Core/IOS/IOS.cpp` (`EnqueueIPCRequest`, `EnqueueIPCReply`, `HandleIPCEvent`, `UpdateIPC`, `ExecuteIPCCommand`, `HandleIPCCommand`, `OpenDevice`, `BootIOS`, `FinishIOSBoot`, `GetIOSBootTicks`) | follows: request and reply timing and order, the reply written into the request block, the fd table, an IOS reload; the device routing, buffer checks and leaving the game are RecompArch's |
+  | `runtime/ios/fs_proxy.h`, `fs_proxy.cpp`, `fs_filesystem.h`, `fs_common.cpp`, `fs_timing.h` | `Core/IOS/FS/FileSystemProxy.h`, `FileSystemProxy.cpp`, `FileSystem.h`, `FileSystemCommon.cpp` | ported (`/dev/fs`: its ioctls, handles, reply timing, the backend interface); the NAND behind it is RecompArch's own host folder, `runtime/ios/nand_host.cpp` (Dolphin's `FS/HostBackend` only as the reference for result codes: no name escaping, no `fst.bin`, so players' NAND folders open unchanged) |
+  | `runtime/ios/nand_init.cpp` (WiiConnect24 files) | `Core/WiiRoot.cpp` (`CopySysmenuFilesToFS`) | follows: the Wii Menu's files put into the NAND when missing, never over existing ones |
+  | `runtime/ios/sysconf.h`, `sysconf.cpp` | `Core/SysConf.h`, `SysConf.cpp` | ported (the SYSCONF file and its defaults); RecompArch's own settings are set on top in `nand_init.cpp` |
+  | `runtime/ios/settings_handler.h`, `settings_handler.cpp` | `Common/SettingsHandler.h`, `SettingsHandler.cpp` | ported (`setting.txt`'s encryption) |
+  | `runtime/ios/es.cpp` | `Core/IOS/ES/ES.cpp`, `ES/Views.cpp`, `ES/TitleInformation.cpp`, the TMD and ticket views of `ES/Formats.cpp`, `IOS/IOSC.cpp` (the device ID) | ported: the `/dev/es` queries games make, over the installed disc's TMD and ticket |
+  | `runtime/ios/version_info.h`, `version_info.cpp` | `Core/IOS/VersionInfo.h`, `VersionInfo.cpp` | ported (the IOS versions and their features; IOS reloads and the USB modules use them) |
+  | `runtime/ios/stm.cpp` | `Core/IOS/STM/STM.h`, `STM.cpp` | ported (`/dev/stm/immediate`, `/dev/stm/eventhook`); power off and reset end or restart the program |
+  | `runtime/ios/di.cpp` | `Core/IOS/DI/DI.h`, `DI.cpp`; the drive's answers in `Core/HW/DVD/DVDInterface.cpp`, `.h` (`ExecuteCommand`: inquiry, disc ID, BCA, request error, the commands a retail drive refuses) | ported (`/dev/di`'s commands, their checks and answers; the BCA answer New Super Mario Bros. Wii checks: 0x33 zero bytes, then 1); how reads are done and replies timed is RecompArch's own, `runtime/ios/di_backend.cpp` |
   | `runtime/ios/wc24_seed.inc` | `Data/Sys/Wii/shared2/wc24` | Dolphin's WiiConnect24 seed files (settings, download and friend lists, mailboxes), stored as their non-zero runs; restored bit for bit |
   | `runtime/ios/dev_kd.cpp` | `Core/IOS/Network/KD/NetKDRequest.cpp`, `NetKDTime.cpp`, `NWC24Config.h` | follows: `/dev/net/kd/request` and `/dev/net/kd/time` answers and result codes, without the network side |
   | `runtime/input/wiimote_report.h` | `Core/HW/WiimoteEmu` (with WiiBrew's Wiimote pages) | follows: report layouts |
-  | `runtime/gx/hires.cpp` | `VideoCommon/HiresTextures.cpp` | follows: HD texture pack names and folders |
-  | `runtime/gx/hires.cpp` (`ParseDDS`) | `VideoCommon/Assets/CustomTextureData.cpp` (`ParseDDSHeader`, `LoadDDSTexture`), `Assets/TextureAssetUtils.cpp` | follows: a .dds file's cube map faces and array layers (graphics mods' material textures) |
+  | `runtime/gx/hires.cpp`, `.h` | `VideoCommon/HiresTextures.cpp` (`HiresTexture::Update`, `Clear`, `Search`, `GetNameArbPair`, `GetTextureDirectoriesWithGameId`), `TextureInfo.cpp` (`CalculateTextureName`), `Assets/CustomTextureData.cpp` (`ParseDDSHeader`, `LoadDDSTexture`, with Microsoft's `DDS.h` structures), `TextureUtils.cpp` (`TextureDumper`) (commit 44f6a70) | ported (HD texture pack names, folders and lookup, .dds reading, texture dumps), kept close to Dolphin's text; XXH64 written from the public algorithm; several pack folders and other releases' game IDs, case-insensitive names, .dds read from memory with cube maps and arrays as layers for graphics mods. The file lists its changes |
   | `runtime/dolphin_game_flags.inc`, `dolphin_game_values.inc` | `Data/Sys/GameSettings` | generated by `tools/dolphin_flags.py`: which games need EFB copies, MMU, bounding box, vertex rounding, no forced texture filtering, the low dcbz hack, no progressive scan, exact depth or texture sampling, ...; their missing colour, memory card size, suggested aspect ratio and stereo convergence |
   | `tools/data/dolphin_patches.json` (applied by `tools/stage.py`) | `Data/Sys/GameSettings` `[OnFrame]` patches | generated by `tools/dolphin_flags.py`: the patches Dolphin turns on by default, plus the ones RecompArch also turns on (`ALSO_ON`): Kirby's Return to Dream Land's "Bypass Metafortress" (by crediar; JP port by container12345, PAL port by RedStoneMatt) |
   | `runtime/gx/renderer.cpp`, `shadergen.cpp` (vertex rounding) | `VideoCommon/VertexShaderGen.cpp`, `VertexShaderManager.cpp` (pixel centre at native size), `BPFunctions.cpp` (`SetViewport` rounding), `VideoConfig.h` (`UseVertexRounding`) | follows: 2D vertices and the viewport on whole native pixels above 1x |
@@ -54,6 +75,7 @@ and licence header instead.
   | `runtime/gx/video.cpp` (`GameWide`) | `VideoCommon/Widescreen.cpp` (`GetWidescreenOverride`) | follows: a game's suggested 4:3 overrides the widescreen setting |
   | `runtime/gx/gx_fifo.cpp` (opcodes that do nothing) | `VideoCommon/CommandProcessor.cpp` (`HandleUnknownOpcode`) | follows: 0x01-0x07 and 0x3F skipped one byte at a time |
   | `runtime/cpu/interpreter.cpp` (dcbf, low dcbz), `tools/recomp.py` (`low_dcbz_hack`) | `Core/PowerPC/Interpreter/Interpreter_LoadStore.cpp` (`dcbf`, `dcbz`) | follows: dcbf drops the line from the interpreter's instruction cache; dcbz skips 0x80000000-0x80007FFF for LowDCBZHack games |
+  | `runtime/cpu/interp/` (CPU interpreter: `Interpreter_Integer.cpp`, `Interpreter_FloatingPoint.cpp`, `Interpreter_Paired.cpp`, `Interpreter_LoadStore.cpp`, `Interpreter_LoadStorePaired.cpp`, `Interpreter_Branch.cpp`, `Interpreter_SystemRegisters.cpp`, `Interpreter_FPUtils.h`, `Interpreter.h`, `ExceptionUtils.h`, `FloatUtils.cpp`/`.h`, `FloatRules.h`, `interp_state.h`) | `Core/PowerPC/Interpreter/` (the same files; `Interpreter_Tables.cpp` for which handler serves which opcode), `Common/FloatUtils.cpp`/`.h`, `Core/PowerPC/Gekko.h`, `ConditionRegister.h`, `PowerPC.h`, `PowerPC.cpp` (the register definitions, FPRF update and paired-single accessors in `interp_state.h`), `Common/BitField.h` (its deleted copy assignment) (commit 44f6a70) | ported (GPL-2.0-or-later, Dolphin Emulator Project): the instruction handlers, kept close to Dolphin's text, run on RecompArch's thread context through `interp_state.h`; `FloatUtils` also gives `runtime/cpu/cpu.cpp` its reciprocal estimates (`ppc_fres`, `ppc_frsqrte`); `FloatRules.h` holds the FPRF classification, NaN quieting, default NaN and FPSCR exception update moved out of `FloatUtils.h`/`Interpreter_FPUtils.h`, shared with `runtime/cpu/ppc_context.h`. Each file lists its changes |
   | `runtime/hw/exi.cpp` (memory card size) | `Core/HW/EXI/EXI.cpp` (`MemoryCardSize` override) | follows: 4 Mbit << the game's value |
   | `runtime/input/motion.cpp` (Nunchuk shake) | `Core/HW/WiimoteEmu/Extension/Nunchuk.cpp` (Shake intensity -1) | follows: the Nunchuk's shake opposite the remote's |
   | `runtime/gx/freelook.cpp` | `VideoCommon/FreeLookCamera.cpp`, `Core/FreeLookManager.cpp` | follows: the camera types, their controls and defaults |
@@ -61,11 +83,28 @@ and licence header instead.
   | `runtime/gx/postprocess.cpp` (graphics mods' materials) | `VideoCommon/Resources/ShaderResource.cpp` (`GeneratePostProcessingVertexShader` / `PixelShader`), `TextureCacheBase.cpp` (`ApplyMaterialToCacheEntry`), `Resources/InvalidTextures.cpp` | follows: the shaders around a material's code, its uniforms and samplers (`HAS_SAMPLER_<n>`, `samp_<name>`), the passes over an EFB copy, the magenta texture for a sampler with none (2D, array and cube map kinds) |
   | `data/graphic_mods` | `Data/Sys/Load/GraphicMods` | Dolphin's graphics mods and their shaders, as they are |
   | `runtime/gx/renderer.cpp` (stereoscopic 3D), `data/shaders/postprocess/Anaglyph`, `Passive` | `VideoCommon/VideoConfig.cpp`, `Data/Sys/Shaders/Anaglyph`, `Passive` | follows: the stereo modes, depth and convergence; Dolphin's shaders as they are |
+  | `kApprox` in `runtime/gx/renderer.cpp` (blending when the backend has no logic ops) | `VideoCommon/RenderState.cpp` (`BlendingState::ApproximateLogicOpWithBlending`) (commit 44f6a70) | ported: the owner's table of a blend equation for each of the 16 logic ops, entry for entry as Dolphin's (GPL-2.0-or-later) |
   | `runtime/hw/exi.cpp` (microphone, slots) | `Core/HW/EXI/EXI_DeviceMic.cpp` | follows: the GameCube Microphone's commands and status |
   | `runtime/hw/si.cpp` (GBA), `runtime/hw/gba_core.cpp` | `Core/HW/SI/SI_DeviceGBA.cpp`, `SI_DeviceGBAEmu.cpp`, `Core/HW/GBACore.cpp` | follows: the GBA link over TCP and the integrated GBA (mGBA) |
-  | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows | ported (kept close to Dolphin's through `usb_compat.h`) |
+  | `runtime/ios/usb/` | `Core/IOS/USB/` (HID v4/v5, VEN, OH0, emulated Skylanders portal, Infinity base, Wii Speak, Logitech mic, `LibusbDevice`), `Core/LibusbUtils.cpp`, `Core/USBUtils.cpp`, `AudioCommon/Microphone.cpp`, `DolphinQt` portal / base windows | ported (kept close to Dolphin's through `usb_compat.h`, on the framework shared by the IOS ports: `runtime/ios/dolphin_compat.h`, `device.h`) |
   | `runtime/install/title_db.cpp`, `data/titles/` | `Core/TitleDatabase.cpp`, `Data/Sys/wiitdb-*.txt` (GameTDB's) | follows: the lists, the player's `Load/wiitdb.txt`, and which language's list is read |
   | `runtime/ui/covers.cpp`, `runtime/ui/game_list.cpp` (box art) | `UICommon/GameFile.cpp`, `Core/ConfigManager.cpp` (`GetGameTDBImageRegionCode`) | follows: the cover's ID, region and custom covers |
+- **[powerpc-rs](https://github.com/encounter/powerpc-rs)** (formerly ppc750cl) by Luke Street
+  (MIT OR Apache-2.0, used here under MIT): the recompiler's PowerPC instruction tables,
+  `tools/ppc_isa.py`, are generated from its `isa.yaml` (commit 4643ee0: the base set, the
+  Gekko/Broadway paired singles, and fsqrt/fsqrts from its 64-bit set) by
+  `tools/gen_ppc_isa.py`; the file keeps its MIT notice. `tools/ppc.py` decodes with them
+  (tlbia, which isa.yaml doesn't have, comes from the PowerPC Programming Environments Manual).
+- **[Aurora](https://github.com/encounter/aurora)** by Luke Street (MIT): the Wii Remote
+  replacement `runtime/input/wpad_hle.cpp` keeps these parts of the WPAD code in its
+  `lib/revolution/wpad/wpad.cpp` (commit f77492f): the layout of the per-channel record,
+  setters that hand back the callback they replace, the accept-connection flag (always on
+  here), the status value 3, and reporting a connection before an extension change. Two
+  things do not come from Aurora but keep the behaviour this program had before its rewrite:
+  when completions run (a request made from inside a callback finishes in the same pass) and
+  what probing a bad channel answers (-1, with device type 253). It runs behind an adapter to
+  the game's own WPAD functions (guest registers, guest memory and guest callbacks); the file
+  keeps Aurora's MIT notice and lists what was changed.
 
 ## Online services
 
@@ -98,11 +137,13 @@ and licence header instead.
 | liblzma from [XZ Utils](https://tukaani.org/xz/) | compression (libarchive) | 0BSD |
 | [nlohmann/json](https://github.com/nlohmann/json) | JSON (mods, settings) | MIT |
 | [rcheevos](https://github.com/RetroAchievements/rcheevos) by RetroAchievements.org | RetroAchievements: login, achievement sets, unlocks, disc hashes | MIT |
+| MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
+| SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
 | [sentry-native](https://github.com/getsentry/sentry-native) | sending crash reports the player chose to send (no crash backend, no automatic sessions) | MIT |
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
 | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 1.19 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
-| [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later, used here under GPL-2.0-only |
+| [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |
 | [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games | LGPL-2.1-or-later |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
@@ -123,12 +164,14 @@ The Android app (`android/`) also has these, from Google's Maven repository:
 
 These games are programs of their own, apart from the GameCube/Wii exe: its launcher
 installs them and starts their program (runtime/external.cpp) but never links any of their
-code. ReXGlue's runtime contains Apache-2.0 code (glslang), which can't be combined with
-GPL-2.0-only code in one executable. RecompArch's own files of the Xbox 360 core,
-`cores/x360/` and `recipes/x360/`, are under the MIT licence (the LICENSE file in each)
-instead of the GPL-2.0-only licence of the rest of RecompArch. `cores/xbox/` is MIT too:
-its host program (`cores/xbox/host/main.c`) is based on xboxrecomp's MIT-licensed
-`templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
+code. ReXGlue's runtime contains Apache-2.0 code (glslang), which is not compatible with
+version 2 of the GPL; the GameCube/Wii program is GPL-2.0-or-later and stays usable under
+version 2, so the two are never built into one executable. Apache-2.0 code stays out of
+the main program so that the version-2 option remains real. RecompArch's own files of the
+Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the MIT licence (the LICENSE
+file in each) instead of the GPL-2.0-or-later licence of the rest of RecompArch.
+`cores/xbox/` is MIT too: its host program (`cores/xbox/host/main.c`) is based on
+xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public
@@ -142,7 +185,8 @@ descriptions of those formats.
   widescreen, the tournament rule defaults, Salty Runback, Lagless FoD and more, by Fizzi,
   Achilles, UnclePunch, Dan Salvato, tauKhan, Magus, Myougi, mirrorbender, Zauron, Datel,
   donny2112, Jorgasms, strikebowler585, Ptomerty, Cilan and the other Slippi contributors
-  (`recipes/gc/melee/options/`, under the GPL-3.0).
+  (`recipes/gc/melee/options/`, under the GPL-3.0). A build that includes these codes is
+  distributed under GPL-3.0 only, with no version-2 option for that build.
 - **[Melee Unlocked](https://github.com/Hero88go/melee-unlocked)** by Hero88go and its
   contributors (GPL-3.0-or-later): the PAL stock icon codes, and the reference for how to
   recompile Melee with patches as options (each code compiled both ways, switched while

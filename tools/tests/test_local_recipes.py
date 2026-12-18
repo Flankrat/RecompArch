@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for experimental games' recipes made on a player's PC (tools/recipes.py
 local_recipe_dirs, tools/new_game.py --local, tools/code_stamp.py): a made-up hub with one.
 

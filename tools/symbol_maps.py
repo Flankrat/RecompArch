@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Function names and starts for main.dol from symbol map files (CodeWarrior / Dolphin .map).
 
   python tools/symbol_maps.py check <file.map> <main.dol>    what the build would take from it

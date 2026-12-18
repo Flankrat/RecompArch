@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Game titles by disc ID (title_db.h), as Dolphin's Core/TitleDatabase.cpp.
 #include "title_db.h"
 

@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// First-run installer: asks for the disc image and installs the game data from it
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The installer shown on first run (or when the installed data is damaged): asks for the
+// player's disc image, copies the game data out of it with a progress window, and tells the
+// player what went wrong when it can't.
 #include "install/install.h"
 #include "app_info.h"
 #include "game.h"
@@ -20,136 +22,140 @@ namespace fs = std::filesystem;
 
 namespace
 {
-constexpr const char* kTitle = AppInfo::kTitle;
+// every box of the installer carries the program's name
+const char* const kBoxTitle = AppInfo::kTitle;
 
+// A path as UTF-8 text (for messages and the log; path::string() would use the ANSI code page
+// on Windows)
 std::string Utf8(const fs::path& p)
 {
     std::u8string u = p.u8string();
     return std::string(u.begin(), u.end());
 }
 
-InstallResult RunWithProgress(const fs::path& image, const fs::path& dest, std::string& error, fs::path& installedTo)
+// Runs the install on a worker thread while a progress window shows how far it is. The
+// window's own thread keeps taking its messages meanwhile, so it never looks frozen; the
+// progress window's Cancel asks the install to stop. installedTo: where it really went.
+InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, std::string& error, fs::path& installedTo)
 {
     InstallProgress progress;
-    InstallResult result = InstallResult::Canceled;
-    ProgressDialog dlg(kTitle, "Installing the game data from your disc image...", Utf8(image));
-    std::atomic<bool> finished{ false };
+    std::atomic_bool finished(false);
+    InstallResult result = InstallResult::OpenFailed;
     std::thread worker([&] {
-        // the hub installs any GameCube or Wii disc: one without a recipe here becomes an
-        // experimental game (install/local_games.h)
-        // (another revision of a supported disc goes to a folder of its own: installedTo)
         result = Install_Run(image, dest, progress, error, GameFolder_PerGame(), &installedTo);
         finished = true;
     });
-    for (;;)
     {
-        // (the hub's window keeps taking its messages meanwhile: an install takes a minute,
-        // and a window that doesn't answer for 5 s is "Not responding", which the hang
-        // watchdog reported as a freeze)
-        for (int i = 0; i < 10 && !finished; i++)
+        ProgressDialog dialog(kBoxTitle, "Copying the game's data out of the disc image...", Utf8(image));
+        uint64_t lastShown = 0;
+        while (!finished)
         {
+            // answer the window every 10 ms, refresh the bar about ten times a second
             UiWindow_KeepResponding();
             Platform_SleepMs(10);
+            uint64_t now = Platform_TickMs();
+            if (now - lastShown < 100) continue;
+            lastShown = now;
+            uint64_t total = progress.total.load();
+            if (dialog.Update(progress.done.load(), total ? total : 1)) progress.cancel = true;
         }
-        if (finished) break;
-        if (dlg.Update(progress.done, progress.total ? progress.total.load() : 1)) progress.cancel = true;
     }
     worker.join();
     return result;
 }
 }   // namespace
 
-// Returns true once the data is installed; installedTo is set to where. newInstall: dest is
-// the game folder and the data goes to dest/<game ID of the chosen image>, one folder per
-// release, so several games can be installed side by side; otherwise dest is an existing
-// install to replace (damage says why if it is damaged). foundImage: a disc image found
-// next to the game, offered first.
-// needsKey: when given, a Wii disc that can't be read without the Wii common key isn't an
-// error here: its path is put there and false returned, so the launcher can ask for the key
-// and call again with useImage set to it (installed from that image with no questions).
-bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const std::string& damage, fs::path& installedTo,
+bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                      bool newInstall, fs::path* needsKey, const fs::path& useImage)
 {
-    std::string why = damage.empty() ? "The game data is not installed yet."
-                                     : "The installed game data is damaged (" + damage + ") and needs reinstalling.";
+    // why the installer is up at all
+    const std::string why = damage.empty() ? "The game data isn't installed yet."
+                                           : std::string("The installed game files failed the check (") + damage +
+                                                         "). Installing again from the disc image fixes this.";
+    fs::path image;
+    if (!useImage.empty())
+        image = useImage;   // the caller already chose the image: no questions
+    else if (!discCandidate.empty() && Release_Find(Install_GameId(discCandidate)))
+    {
+        // a known game's image found next to the program: offer it first
+        MsgResult r = Platform_MessageBox(kBoxTitle,
+                                          why + "\n\nA disc image of a supported game was found:\n" + discCandidate +
+                                              "\n\nInstall from it? (No: choose another image.)",
+                                          MsgButtons::YesNoCancel, MsgIcon::Question);
+        if (r == MsgResult::Cancel) return false;
+        if (MsgResult::Yes == r)
+        {
+            image = discCandidate;
+        }
+    }
+    else if (!GameFolder_PerGame())
+    {
+        // a one-game program: say what is needed before the file dialog opens
+        std::string formats = "CISO, GCZ, ISO, RVZ, WBFS or WIA";
+        if (AppInfo::kHasXbox360 || AppInfo::kHasXbox)
+        {
+            std::string files = AppInfo::kHasXbox360 && AppInfo::kHasXbox ? "default.xex or default.xbe"
+                                : AppInfo::kHasXbox360                    ? "default.xex"
+                                                                          : "default.xbe";
+            formats += "; for an Xbox game an ISO, or the " + files + " in the folder the disc was extracted to";
+        }
+        std::string text = why + "\n\nChoose your disc image of " + (damage.empty() ? Game_SupportedList() : std::string("the game")) +
+                           ".\n\nImages it reads: " + formats +
+                           ".\n\nInstalling takes about a minute and a few GB of space. The image isn't needed afterwards.";
+        if (Platform_MessageBox(kBoxTitle, text, MsgButtons::OkCancel, MsgIcon::Info) != MsgResult::Ok) return false;
+    }
+    // (in the hub: straight to the file dialog)
+
     bool installed = false;
-    fs::path image = useImage;
-    if (!image.empty()) {}   // given: no questions
-    else if (!foundImage.empty() && Release_Find(Install_GameId(foundImage)))
-    {
-        std::string msg = why + " Install it from\n\n" + foundImage + "?\n\nChoose No to select a different disc image.";
-        MsgResult r = Platform_MessageBox(kTitle, msg, MsgButtons::YesNoCancel, MsgIcon::Question);
-        if (r == MsgResult::Yes) image = foundImage;
-        else if (r == MsgResult::Cancel) return false;
-    }
-    else if (GameFolder_PerGame())
-    {
-        // the hub: straight to the file dialog, as Dolphin's, for a new install and a reinstall
-        // alike (any disc installs; the game list and the game's details already say what is
-        // installed and what is damaged, so a box here would only repeat it or go out of date)
-    }
-    else
-    {
-        // a one-game program, or an install to repair: say which games and images it takes
-        // (Xbox / Xbox 360 only in a build that has those cores)
-        constexpr bool xbox = AppInfo::kHasXbox360 || AppInfo::kHasXbox;
-        MsgResult r = Platform_MessageBox(kTitle,
-                                          why + "\n\nSelect your own disc image of " +
-                                              (damage.empty() ? std::string("one of these games to install it: ") + Game_SupportedList()
-                                                              : std::string("the game to install it again")) +
-                                              ". ISO, RVZ, WIA, WBFS, CISO and GCZ images work" +
-                                              (xbox ? "; for an Xbox or Xbox 360 game, an ISO of the disc or the "
-                                                      "default.xex / default.xbe of its extracted folder"
-                                                    : "") +
-                                              ". This takes a minute and a few GB of disk space; the image is not needed afterwards.",
-                                          MsgButtons::OkCancel, MsgIcon::Info);
-        if (r != MsgResult::Ok) return false;
-    }
     for (;;)
     {
-        if (image.empty() && !Dialog_PickDiscImage(image)) break;
-        // a new install goes to its own folder, named by the disc's game ID (in the hub inside
-        // its game's folder, games/<game>/game/<ID>, game_folder.h)
-        std::string id = Install_GameId(image);
-        fs::path to = newInstall && !id.empty() ? GameFolder_InstallDir(id, dest, Install_GameTitle(image)) : dest;
-        LOG_INFO("installing game data from {} to {}", image.string(), to.string());
+        if (image.empty() && !Dialog_PickDiscImage(image)) break;   // the player closed the dialog
+        // a new install of a known game goes to that game's own folder
+        fs::path target = dest;
+        if (newInstall)
+            if (std::string id = Install_GameId(image); !id.empty())
+                target = GameFolder_InstallDir(id, dest, Install_GameTitle(image));
+        LOG_INFO("installer: installing {} into {}", Utf8(image), Utf8(target));
         std::string error;
-        fs::path wentTo = to;
-        InstallResult r = RunWithProgress(image, to, error, wentTo);
-        to = wentTo;
+        fs::path wentTo = target;
+        InstallResult r = InstallWithProgress(image, target, error, wentTo);
+        if (wentTo.empty()) wentTo = target;
         if (r == InstallResult::Ok)
         {
-            LOG_INFO("game data installed to {}", to.string());
-            LocalGames_Rescan();   // an experimental game is found from its install
+            LOG_INFO("installer: done, game data in {}", Utf8(wentTo));
+            LocalGames_Rescan();
+            installedTo = wentTo;
             installed = true;
-            installedTo = to;
             break;
         }
         if (r == InstallResult::Canceled) break;
-        LOG_ERROR("install failed: {}", error);
-        if (WiiKey_IsMissingError(error) && needsKey)
+        LOG_ERROR("installer: install from {} failed: {}", Utf8(image), error);
+        const bool noKey = WiiKey_IsMissingError(error);
+        if (noKey && needsKey)
         {
-            *needsKey = image;   // the launcher asks for the key, then installs it
+            // the launcher asks for the Wii common key, then calls again with this image
+            *needsKey = image;
             break;
         }
-        std::string msg = "Could not install the game data:\n\n" + error;
-        if (WiiKey_IsMissingError(error))
-            msg = "This is a Wii disc: Wii games need the Wii common key to decrypt them. Start the program "
-                  "normally and install it from the launcher, which asks for the key.";
+        std::string message = noKey ? "This is a Wii disc, and Wii discs need the Wii common key to be read.\n\n"
+                                      "Start the program normally and install the game from its launcher, which asks for the key."
+                                    : "The game couldn't be installed:\n\n" + error;
         if (r == InstallResult::WriteFailed)
         {
-            Platform_MessageBox(kTitle, msg, MsgButtons::Ok, MsgIcon::Error);
+            // nothing another image would fix (no space, no write access)
+            Platform_MessageBox(kBoxTitle, message, MsgButtons::Ok, MsgIcon::Error);
             break;
         }
-        msg += "\n\nSelect a different disc image?";
-        if (Platform_MessageBox(kTitle, msg, MsgButtons::OkCancel, MsgIcon::Error) != MsgResult::Ok) break;
+        if (Platform_MessageBox(kBoxTitle, message + "\n\nChoose another disc image?", MsgButtons::OkCancel, MsgIcon::Error) !=
+            MsgResult::Ok)
+            break;
         image.clear();
     }
     return installed;
 }
 
-bool InstallUI_Run(const fs::path& dest, const std::string& foundImage, const std::string& damage, fs::path& installedTo,
+bool InstallUI_Run(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                    bool newInstall)
 {
-    return InstallUI_RunEx(dest, foundImage, damage, installedTo, newInstall, nullptr, {});
+    return InstallUI_RunEx(dest, discCandidate, damage, installedTo, newInstall, nullptr, {});
 }

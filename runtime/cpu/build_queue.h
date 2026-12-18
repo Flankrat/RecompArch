@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // "Build all": the code of every installed game that needs it, built one after another
 // (cpu/game_build.h runs one build at a time), as the player's version of the toolbox's

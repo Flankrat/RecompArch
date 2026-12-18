@@ -1,10 +1,17 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// GX shader generators (unit C3e): the shader keys, the constant blocks every specialised shader
+// reads at register b0, the process-wide generator switches, the generator entry points, and the
+// HLSL helper text shared with the ubershaders. That text is kept as string-literal macros so the
+// ubershader raw strings can splice it in at compile time.
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <string>
 
-// Everything that changes the generated vertex shader.
+// ------------------------------------------------------------------------------------ keys
+
+// Vertex shader key. Compared, hashed and stored as raw bytes; callers zero it before filling.
 struct VSKey
 {
     uint32_t components;
@@ -12,12 +19,14 @@ struct VSKey
     uint32_t dualTex;
     uint32_t texMtxInfo[8];
     uint32_t postMtxInfo[8];
-    uint32_t chan[4];          // color0, color1, alpha0, alpha1 control registers
+    uint32_t chan[4];
     uint32_t numColorChans;
-    bool operator==(const VSKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
-};
 
-// Everything that changes the generated pixel shader.
+    bool operator==(const VSKey& other) const { return std::memcmp(this, &other, sizeof(VSKey)) == 0; }
+};
+static_assert(sizeof(VSKey) == 96, "VSKey is stored raw in the key lists");
+
+// Pixel shader key, handled as raw bytes like VSKey.
 struct PSKey
 {
     uint32_t numTevStages;
@@ -29,123 +38,176 @@ struct PSKey
     uint32_t tevInd[16];
     uint32_t ksel[8];
     uint32_t indOrder;
-    uint32_t alphaFunc;        // comp0/comp1/logic (refs are constants)
-    uint32_t zTexType;         // type | op << 2
-    uint32_t fogType;          // fsel | proj << 3 | range << 4
+    uint32_t alphaFunc;
+    uint32_t zTexType;
+    uint32_t fogType;
     uint32_t pixelFormat;
     uint32_t dstAlphaEnable;
-    uint32_t perPixelDepth;    // the shader writes the depth: a z texture (late z) or z freeze
-    uint32_t flags;            // PSF_* below (0 in keys recorded before them: none of these)
-    bool operator==(const PSKey& o) const { return memcmp(this, &o, sizeof(*this)) == 0; }
-};
+    uint32_t perPixelDepth;
+    uint32_t flags;
 
-// PSKey::flags. (The field used to be an unused, always-zero one, so the key lists recorded in
-// shadercache/ and data/shadercache/ before these existed stay valid: their states had none.)
+    bool operator==(const PSKey& other) const { return std::memcmp(this, &other, sizeof(PSKey)) == 0; }
+};
+static_assert(sizeof(PSKey) == 300, "PSKey is stored raw in the key lists");
+
+// PSKey::flags bits. Key files on disk hold these values: never renumber.
 enum : uint32_t
 {
-    PSF_DITHER = 1u << 0,        // RGBA6 EFB with dithering on (BP 0x41 bit 2): the 2x2 Bayer dither
-    PSF_EARLY_Z = 1u << 1,       // depth test before texturing (PE z compare location): early tests
-    PSF_ZFREEZE = 1u << 2,       // z freeze (GenMode bit 19): depth from the last triangle's slope
-    PSF_LOGIC_HELP = 1u << 3,    // a logic op blending can only approximate: the shader's part of it
-    PSF_LOGIC_SHIFT = 4,         // ... with the logic op in bits 4-7
-    // a native logic op through an integer target (GfxCaps::logicOpUintTarget, D3D11.1): the
-    // colour is written as the EFB's bytes, 0-255, so the logic op works on its bits (Dolphin's
-    // uint_output)
+    PSF_DITHER = 1u << 0,
+    PSF_EARLY_Z = 1u << 1,
+    PSF_ZFREEZE = 1u << 2,
+    PSF_LOGIC_HELP = 1u << 3,
+    PSF_LOGIC_SHIFT = 4,
     PSF_UINT_OUT = 1u << 8,
-    // per-pixel lighting (Dolphin's EnablePixelLighting, g_pixelLighting): the pixel shader lights
-    // each pixel from the interpolated normal and position instead of the vertex colours being lit
     PSF_PIXEL_LIGHTING = 1u << 9,
-    // manual texture sampling (Dolphin's FastTextureSampling off, for the games its settings
-    // give it: the Just Dance series' videos): the shader reads the texels and filters them the
-    // console's way (PSConstants::texMode), not with the host GPU's sampler
     PSF_MANUAL_SAMPLING = 1u << 10,
 };
 
-// Per-pixel lighting on (config.h perPixelLighting), set once before any shader is made: the
-// vertex shaders then pass the unlit vertex colours, the normal and the position to the pixel
-// shaders (which have PSF_PIXEL_LIGHTING), as Dolphin's VertexShaderGen does with
-// bEnablePixelLighting. A restart applies a change (the ubershaders are made once, at start).
-extern bool g_pixelLighting;
-// GX's depth clipping with clip distances (GfxCaps::clipDistance; set once, before any shader is
-// made, by Renderer_Init): every vertex shader writes SV_ClipDistance0 as (z + w, -z) of GX's
-// clip-space position, so a vertex outside GX's depth range (-w <= z <= 0) is clipped whatever
-// the host does with depth. The host clips by the viewport's depth range only when GX's fits
-// it (renderer.cpp DepthRangeInViewport); otherwise depth is clamped, and without these, geometry
-// GX clips (beyond its near or far plane) was drawn squashed onto the plane. As Dolphin's
-// VertexShaderGen with backend_depth_clamp (o.clipDist0/1). Needs vkd3d-shader 2.0+ for the
-// Vulkan/OpenGL backends (1.19's HLSL compiler rejected the semantic).
-extern bool g_gxClipDistance;
-// The TEV stages' inputs masked to 8 bits one value at a time ("int4(c & 255, a & 255)")
-// instead of with one vector AND ("int4(c, a) & int4(255,255,255,255)"): ARM Mali's shader
-// compiler gets an AND of two integer vectors wrong when one isn't constant (the result is
-// the constant vector, so every TEV input read 255). Set from GfxCaps::brokenVectorBitwiseAnd,
-// as Dolphin's BUG_BROKEN_VECTOR_BITWISE_AND (PixelShaderGen WriteStage); the same in the
-// ubershader (SCALAR_TEV_MASK). The source text differs, so its own cache entries.
-extern bool g_gxScalarTevMask;
-// Anti-aliasing's interpolation of the pixel shaders' inputs, as Dolphin's
-// GetInterpolationQualifier: "" without it, "centroid " with MSAA (the values from inside the
-// triangle, not a sample point outside it at its edge), "sample " with SSAA (the pixel shader
-// runs once per sample). Set once at start, before any shader is made (renderer.cpp).
-extern const char* g_interpModifier;
+// ----------------------------------------------------------------------- constant blocks
 
-// The GX lighting functions in HLSL (lightColor, lightFactor, lighting), shared by the
-// ubershaders and the per-pixel lighting pixel shaders. They read the XF memory through xf,
-// xf3() and xfu(), which the shader declares before them.
-extern const char* const kGxLightingHLSL;
-// A pixel shader's per-pixel lighting: the XF memory (t8), kGxLightingHLSL and
-// PixelLighting(col0, col1, normal, viewPos), which lights the colours. The shader's PSConst
-// has PSConstants' lightChan, lightMat and lightMisc.
-std::string PixelLightingHLSL();
-
-// The alpha test's result from its functions alone (PSKey::alphaFunc): 1 always passes, 0
-// always fails, -1 depends on the alpha (Dolphin's AlphaTest::TestResult)
-int AlphaTestPretest(uint32_t alphaFunc);
-
-std::string GenerateVertexShader(const VSKey& key);
-std::string GeneratePixelShader(const PSKey& key);
-
-// Constant buffer layouts shared with the generator
+// Vertex constants (b0). Each member is a whole number of 16-byte registers.
 struct alignas(16) VSConstants
 {
     float proj[4][4];
-    float depth[4];            // x = farZ/2^24, y = zRange/2^24, z = flip x sign, w = flip y sign
-    int32_t materials[4][4];   // amb0, amb1, mat0, mat1 (0..255)
-    float pixelOffset[4];      // xy: the pixel centre correction (7/12 on the console), in clip units
-    float missingColor[4];     // the colour of a vertex without one (Dolphin's MissingColorValue)
-    float cachedNormal[4];     // the last normal, tangent and binormal loaded, for vertices
-    float cachedTangent[4];    // without them (Dolphin: VertexLoaderManager's normal_cache)
+    float depth[4];
+    int32_t materials[4][4];
+    float pixelOffset[4];
+    float missingColor[4];
+    float cachedNormal[4];
+    float cachedTangent[4];
     float cachedBinormal[4];
-    float linePt[4];           // lines and points: viewport width (2 wd), height (-2 ht), line width, point size (pixels)
-    int32_t linePtTex[4];      // texcoords offset on lines (bit i), on points, line and point offset divisors (0: none)
-    // vertex rounding (Dolphin's VertexRounding, for the games its settings give it): x 1 when on,
-    // yz the viewport's size in native pixels (2 wd, 2 ht)
+    float linePt[4];
+    int32_t linePtTex[4];
     float vertexRound[4];
 };
+static_assert(sizeof(VSConstants) == 272, "VSConstants mirrors the HLSL constant buffer");
 
+// Pixel constants (b0).
 struct alignas(16) PSConstants
 {
-    int32_t colors[4][4];      // prev/c0/c1/c2 initial register values
+    int32_t colors[4][4];
     int32_t konst[4][4];
-    int32_t alphaRef[4];       // ref0, ref1, dstAlpha value
-    int32_t texDim[8][4];      // w, h, 0, 0
-    int32_t indTexScale[4][4]; // per ind stage: shift s, shift t
-    int32_t indTexMtx[6][4];   // 3 matrices x 2 rows: m0, m1, m2, scale shift
-    int32_t zBias[2][4];       // ztexture: [0] = component weights, [1].w = bias
-    float fogF[4];             // a, c, center, viewport width
-    int32_t fogI[4];           // 0, b_mag, 0, b_shift
+    int32_t alphaRef[4];
+    int32_t texDim[8][4];
+    int32_t indTexScale[4][4];
+    int32_t indTexMtx[6][4];
+    int32_t zBias[2][4];
+    float fogF[4];
+    int32_t fogI[4];
     int32_t fogColor[4];
     float fogRange[3][4];
-    float depthParams[4];      // x = farZ, y = zRange (24-bit units)
-    int32_t zero[4];           // always 0: a uniform zero for the Adreno workaround (shadergen.cpp)
-    float zSlope[4];           // z freeze: depth = z + x * dx + y * dy (x dx, y dy, z, 0), EFB pixels
-    float efbScale[4];         // 1 / internal resolution (EFB pixels per render target pixel)
-    // per-pixel lighting (PSF_PIXEL_LIGHTING): what the vertex shader's lighting has built in or
-    // in its constants (VSKey::chan, VSConstants::materials), for the pixel shader's
-    uint32_t lightChan[4];     // color0, color1, alpha0, alpha1 control registers
-    int32_t lightMat[4][4];    // amb0, amb1, mat0, mat1 (0..255)
-    uint32_t lightMisc[4];     // numColorChans, 0, 0, 0
-    // manual texture sampling (PSF_MANUAL_SAMPLING), per texture map: x wrap s | wrap t << 2 |
-    // mag linear << 4 | mip linear << 5 | min linear << 6 | diagonal LOD << 7, y the LOD bias,
-    // z the least LOD, w the greatest (LODs in 1/16 levels; renderer.cpp ManualSamplerMode)
+    float depthParams[4];
+    int32_t zero[4];
+    float zSlope[4];
+    float efbScale[4];
+    uint32_t lightChan[4];
+    int32_t lightMat[4][4];
+    uint32_t lightMisc[4];
     int32_t texMode[8][4];
 };
+static_assert(sizeof(PSConstants) == 848, "PSConstants mirrors the HLSL constant buffer");
+
+// ------------------------------------------------------------------- switches and entry points
+
+extern bool g_pixelLighting;
+extern bool g_gxClipDistance;
+extern bool g_gxScalarTevMask;
+extern const char* g_interpModifier;
+
+// GX channel lighting text (defined with the ubershaders in ubershader.cpp).
+extern const char* const kGxLightingHLSL;
+
+std::string PixelLightingHLSL();
+int AlphaTestPretest(uint32_t alphaFunc);
+std::string GenerateVertexShader(const VSKey& key);
+std::string GeneratePixelShader(const PSKey& key);
+
+// ------------------------------------------------------------------- shared HLSL helper text
+//
+// Each helper function has its own macro, so a specialised shader can take only the helpers it
+// calls (C3e addendum 4, A7: less text for the compiler to read). The group macros below join
+// them into the full sets the ubershaders splice in; their text is the same as before the split.
+
+// Picks one word of a uint4 by a run-time index, without indexing the vector.
+#define SHARED_PICK4_HLSL \
+    "uint pick4(uint4 words, uint componentIndex)\n" \
+    "{\n" \
+    "    if (componentIndex == 0u) return words.x;\n" \
+    "    if (componentIndex == 1u) return words.y;\n" \
+    "    return componentIndex == 2u ? words.z : words.w;\n" \
+    "}\n"
+#define SHARED_COMPONENT_PICK_HLSL SHARED_PICK4_HLSL
+
+// Reads of the packed XF buffer. The including text declares `xf` (its register depends on the stage).
+// xf3 and xrow call nrow, so nrow must come first.
+#define SHARED_NROW_HLSL \
+    "float3 nrow(uint firstWord)\n" \
+    "{\n" \
+    "    return float3(xf[firstWord], xf[firstWord + 1u], xf[firstWord + 2u]);\n" \
+    "}\n"
+#define SHARED_XF3_HLSL "float3 xf3(uint firstWord) { return nrow(firstWord); }\n"
+#define SHARED_XROW_HLSL \
+    "float4 xrow(uint rowIndex)\n" \
+    "{\n" \
+    "    uint firstWord = rowIndex * 4u;\n" \
+    "    return float4(nrow(firstWord), xf[firstWord + 3u]);\n" \
+    "}\n"
+#define SHARED_XFU_HLSL "uint xfu(uint wordIndex) { return asuint(xf[wordIndex]); }\n"
+#define SHARED_XF_READ_HELPERS_HLSL SHARED_NROW_HLSL SHARED_XF3_HLSL SHARED_XROW_HLSL SHARED_XFU_HLSL
+
+// The vertex stage's XF buffer declaration, and the NaN test on the bit pattern.
+#define SHARED_VERTEX_XF_BUFFER_HLSL "Buffer<float> xf : register(t0);\n"
+#define SHARED_ISNAN_HLSL "bool isNaN(float value) { return (asuint(value) & 0x7FFFFFFFu) > 0x7F800000u; }\n"
+
+// Vertex-stage helpers: the XF buffer at t0, its reads, the NaN bit test and the word pick.
+#define SHARED_VERTEX_HELPERS_HLSL \
+    SHARED_VERTEX_XF_BUFFER_HLSL \
+    SHARED_XF_READ_HELPERS_HLSL \
+    SHARED_ISNAN_HLSL \
+    SHARED_COMPONENT_PICK_HLSL
+
+// Pixel-stage helpers, one macro each: picks, the integer dot products (the int4 form calls the
+// int3 form) and the normal-path texture sample (needs `tex`, `samp` and `texDim` declared first).
+#define SHARED_IPICK4_HLSL \
+    "int ipick4(int4 values, uint componentIndex)\n" \
+    "{\n" \
+    "    if (componentIndex == 0u) return values.x;\n" \
+    "    if (componentIndex == 1u) return values.y;\n" \
+    "    return componentIndex == 2u ? values.z : values.w;\n" \
+    "}\n"
+#define SHARED_IPICK3_HLSL \
+    "int ipick3(int3 values, uint componentIndex)\n" \
+    "{\n" \
+    "    if (componentIndex == 0u) return values.x;\n" \
+    "    return componentIndex == 1u ? values.y : values.z;\n" \
+    "}\n"
+#define SHARED_IDOT3_HLSL "int idot(int3 left, int3 right) { return left.x * right.x + left.y * right.y + left.z * right.z; }\n"
+#define SHARED_IDOT4_HLSL "int idot(int4 left, int4 right) { return idot(left.xyz, right.xyz) + left.w * right.w; }\n"
+#define SHARED_SAMPLE_NORMAL_PATH_HLSL \
+    "int4 textureSampleNormalPath(uint textureMap, int2 fixedPointCoordinate)\n" \
+    "{\n" \
+    "    float2 samplePoint = (float2(fixedPointCoordinate) + 0.5) / (float2(texDim[textureMap].xy) * 128.0);\n" \
+    "    float4 sampledValue;\n" \
+    "    switch (textureMap)\n" \
+    "    {\n" \
+    "    case 0u: sampledValue = tex[0].Sample(samp[0], samplePoint); break;\n" \
+    "    case 1u: sampledValue = tex[1].Sample(samp[1], samplePoint); break;\n" \
+    "    case 2u: sampledValue = tex[2].Sample(samp[2], samplePoint); break;\n" \
+    "    case 3u: sampledValue = tex[3].Sample(samp[3], samplePoint); break;\n" \
+    "    case 4u: sampledValue = tex[4].Sample(samp[4], samplePoint); break;\n" \
+    "    case 5u: sampledValue = tex[5].Sample(samp[5], samplePoint); break;\n" \
+    "    case 6u: sampledValue = tex[6].Sample(samp[6], samplePoint); break;\n" \
+    "    default: sampledValue = tex[7].Sample(samp[7], samplePoint); break;\n" \
+    "    }\n" \
+    "    return int4(round(sampledValue * 255.0));\n" \
+    "}\n"
+
+// Pixel-stage helpers as one set (what the pixel ubershader splices in). Declares nothing the
+// per-pixel lighting block declares.
+#define SHARED_PIXEL_HELPERS_HLSL \
+    SHARED_COMPONENT_PICK_HLSL \
+    SHARED_IPICK4_HLSL \
+    SHARED_IPICK3_HLSL \
+    SHARED_IDOT3_HLSL \
+    SHARED_IDOT4_HLSL \
+    SHARED_SAMPLE_NORMAL_PATH_HLSL

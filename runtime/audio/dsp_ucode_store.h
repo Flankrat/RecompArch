@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The DSP microcode a game uploads, saved for the build: the fully native mode recompiles each one
 // into the game's code library (tools/dsp_recomp.py --freestanding, tools/build_generated.py), as

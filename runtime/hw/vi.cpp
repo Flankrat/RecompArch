@@ -1,5 +1,16 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Video Interface: beam timing and display interrupts (DI0-DI3).
+// Copyright 2008 Dolphin Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The video interface: beam timing, display interrupts and the field events that drive frame
+// output, controller polls and per-frame work.
+// The register semantics (presets, write side effects, interrupt matching, beam position, the
+// field half-line counts, the sample clock and the XFB address) are ported from Dolphin's
+// Core/HW/VideoInterface.cpp (GPL-2.0-or-later). Modified for RecompArch: switch-style
+// VI_Read16/VI_Write16 entry points instead of MMIO tables; the beam is worked out from guest
+// time since a time origin instead of being stepped half-line by half-line, with one scheduler
+// event on the half-lines where something happens; a timing register write restarts the count
+// at half-line 0; the clock select starts at 27 MHz;
+// the DTV NTSC-J bit stays 0.
 #include "hw.h"
 #include "../cpu/cpu.h"
 #include "../kernel/scheduler.h"
@@ -9,29 +20,45 @@
 #include "../dolphin_flags.h"
 #include "../gx/video.h"
 
-static uint16_t s_regs[0x80];   // 0x100 bytes of 16-bit registers
-static uint64_t s_t0;           // timebase at half-line 0 of the current timing config
+#include <algorithm>
+#include <cstdint>
+
+static uint16_t s_viRegBlock[0x80];   // the block's 0x100 bytes as 16-bit registers
+static uint64_t s_t0 = 0;       // the guest time of half-line 0 under the current timing
 static int s_evt = -1;
-uint32_t g_viFieldCount = 0;
+uint32_t g_viFieldCount = 0;    // fields shown so far
 
-static uint16_t& R(uint32_t off) { return s_regs[(off & 0xFF) / 2]; }
+// the 16-bit register at a byte offset
+static uint16_t& R(uint32_t off) { return s_viRegBlock[(off & 0xFF) / 2]; }
 
+// Vertical timing (0x00) and the odd/even field blanking (0x0C/0x0E, 0x10/0x12)
 static uint32_t EQU() { return R(0x00) & 0xF; }
 static uint32_t ACV() { return (R(0x00) >> 4) & 0x3FF; }
 static uint32_t PRB_ODD() { return R(0x0E) & 0x3FF; }
 static uint32_t PSB_ODD() { return R(0x0C) & 0x3FF; }
 static uint32_t PRB_EVEN() { return R(0x12) & 0x3FF; }
 static uint32_t PSB_EVEN() { return R(0x10) & 0x3FF; }
-
-static uint32_t HalfLinesOdd() { return 3 * EQU() + PRB_ODD() + 2 * ACV() + PSB_ODD(); }
+static uint32_t OddFieldLength() { return 3 * EQU() + PRB_ODD() + 2 * ACV() + PSB_ODD(); }
 static uint32_t HalfLinesEven() { return 3 * EQU() + PRB_EVEN() + 2 * ACV() + PSB_EVEN(); }
 
+// half-lines in a whole frame (both fields)
 static uint32_t TotalHalfLines()
 {
     // (from the game's timing registers: before it sets them, or with odd values, fewer
     // than 2 would make total / 2 zero, and the schedulers divide by it)
-    uint32_t t = HalfLinesOdd() + HalfLinesEven();
+    const uint32_t t = OddFieldLength() + HalfLinesEven();
     return t >= 2 ? t : 1050;
+}
+
+// The half-line of the frame where the even field starts: right after the odd field's own
+// half-lines (Dolphin's VideoInterfaceManager::Update). The same as half the frame when the
+// two fields are equal, as in every standard timing; with an odd total the fields differ by
+// one half-line. Half the frame is used in three cases: the fallback frame of TotalHalfLines,
+// an empty odd field, and an empty even field (the odd field's count equal to the whole frame).
+static uint32_t EvenFieldStart()
+{
+    const uint32_t odd = OddFieldLength(), total = TotalHalfLines();
+    return odd > 0 && odd < total ? odd : total / 2;
 }
 
 // A half-line lasts HLW video samples. Samples run at 13.5 MHz with the 27 MHz video clock
@@ -40,12 +67,19 @@ static uint32_t TotalHalfLines()
 // = 59.94 fields/s; PAL: HLW 432, 1250 half-lines = 50 fields/s; 480p: 2100 half-lines at
 // 54 MHz = 59.94. (This used to guess the frame rate from the half-line count alone,
 // 1200 or more meaning PAL, which made 60 Hz progressive modes run at 50 Hz.)
+// HLW, the half-line's width in samples (register 0x06 bits 0-8); unset reads as NTSC's 429
+static uint32_t HalfLineWidth()
+{
+    constexpr uint32_t defaultHalfLineWidth = 429;
+    const uint32_t widthField = R(0x06) & 0x1FFu;   // half-line width in video samples
+    return widthField != 0 ? widthField : defaultHalfLineWidth;
+}
+
 static double TicksPerHalfLine()
 {
-    uint32_t hlw = R(0x06) & 0x1FF;
-    if (hlw == 0) hlw = 429;
-    double sampleRate = (R(0x6C) & 1) ? 27000000.0 : 13500000.0;
-    return (double)TB_FREQ * hlw / sampleRate;
+    const double halfLineWidth = static_cast<double>(HalfLineWidth());
+    const double sampleRate = (R(0x6C) & 1u) != 0 ? 27.0e6 : 13.5e6;   // samples per second
+    return static_cast<double>(TB_FREQ) * halfLineWidth / sampleRate;
 }
 
 // Logs the field rate when the timing the game set up changes (once per change).
@@ -56,37 +90,37 @@ static void LogTiming()
     if (total == lastTotal && hlw == lastHlw && clk == lastClk) return;
     lastTotal = total; lastHlw = hlw; lastClk = clk;
     double fields = 2.0 * (double)TB_FREQ / (TicksPerHalfLine() * total);
-    LOG_INFO("VI: {} half-lines per frame, HLW {}, {} MHz clock -> {:.2f} fields/s", total, hlw, clk ? 54 : 27, fields);
+    LOG_INFO("VI: {} half-lines a frame, half-line width {}, {} MHz clock: {:.2f} fields a second",
+             total, hlw, clk ? 54 : 27, fields);
 }
 
-static uint32_t CurrentHalfLine(uint64_t now)
+// the half-line within the frame at a guest time
+static uint32_t HalfLineAt(uint64_t tb)
 {
-    double hl = (double)(now - s_t0) / TicksPerHalfLine();
-    return (uint32_t)((uint64_t)hl % TotalHalfLines());
+    const uint64_t elapsed = tb > s_t0 ? tb - s_t0 : 0;
+    return (uint32_t)((uint64_t)(elapsed / TicksPerHalfLine()) % TotalHalfLines());
 }
 
+// the VI's interrupt line: any display interrupt with both its status and enable bits set
 static void UpdateInterrupts()
 {
     bool any = false;
     for (int i = 0; i < 4; i++)
-    {
-        uint16_t hi = R(0x30 + 4 * i);
-        if ((hi & 0x8000) && (hi & 0x1000))
-            any = true;
-    }
+        if ((R(0x30 + 4 * i) & 0x9000) == 0x9000) any = true;
     PI_SetInterrupt(INT_CAUSE_VI, any);
 }
 
-static uint32_t TargetHalfLine(int i)
+// The half-line display interrupt i fires on: line VCT's first half, or its second when HCT
+// lies past the half-line width. VCT 0 never matches (all ones).
+static uint32_t TargetHalfLine(int interruptIndex)
 {
-    uint16_t hi = R(0x30 + 4 * i);
-    uint16_t lo = R(0x32 + 4 * i);
-    uint32_t vct = hi & 0x7FF;
-    uint32_t hct = lo & 0x7FF;
-    uint32_t hlw = R(0x06) & 0x1FF;
-    if (hlw == 0) hlw = 429;
-    if (vct == 0) return ~0u;
-    return (vct - 1) * 2 + (hct > hlw ? 1 : 0);
+    constexpr uint32_t neverMatches = 0xFFFFFFFFu;
+    const uint32_t registerOffset = 4u * static_cast<uint32_t>(interruptIndex);
+    const uint32_t verticalCount = R(0x30 + registerOffset) & 0x7FFu;
+    const uint32_t horizontalCount = R(0x32 + registerOffset) & 0x7FFu;
+    if (verticalCount == 0) return neverMatches;
+    const uint32_t secondHalf = horizontalCount > HalfLineWidth() ? 1u : 0u;
+    return (verticalCount - 1) * 2 + secondHalf;
 }
 
 // Each field's last active half-line, as Dolphin's VideoInterfaceManager::UpdateParameters
@@ -111,39 +145,38 @@ static bool LateOutput() { return Render_PresentsAtVI() && Render_LateXfbOutput(
 // VI register write meanwhile mustn't move the event past it (that interrupt would be lost)
 static int s_deferred = 0;
 
+// The field event goes on the next half-line where something happens: an enabled display
+// interrupt's half-line, a field's start, or (with late output) a field's last active half-line
 static void ScheduleNext()
 {
-    if (s_evt < 0 || s_deferred) return;
+    if (s_evt < 0 || s_deferred) return;   // (a held-back interrupt's retry is the next event)
     Sched_Cancel(s_evt);
-    uint64_t now = Timebase_Now();
-    double tphl = TicksPerHalfLine();
-    uint32_t total = TotalHalfLines();
-    uint64_t absHl = (uint64_t)((double)(now - s_t0) / tphl);
+    const double ticksPerHalfLineNow = TicksPerHalfLine();
+    const uint64_t now = Timebase_Now();
+    const uint64_t absNow = now > s_t0 ? (uint64_t)((now - s_t0) / ticksPerHalfLineNow) : 0;
+    const uint32_t total = TotalHalfLines();
+    const uint64_t frameBaseHalfLine = absNow - absNow % total;
     uint64_t best = ~0ull;
+    // a half-line of the frame, in this frame or the next, whichever comes first after now
+    auto consider = [&](uint64_t inFrame) {
+        for (uint64_t base : { frameBaseHalfLine, frameBaseHalfLine + total })
+            if (base + inFrame > absNow && base + inFrame < best) best = base + inFrame;
+    };
     for (int i = 0; i < 4; i++)
     {
-        if (!(R(0x30 + 4 * i) & 0x1000)) continue;   // masked
-        uint32_t t = TargetHalfLine(i);
-        if (t >= total) continue;
-        uint64_t frameStart = absHl - (absHl % total);
-        uint64_t cand = frameStart + t;
-        if (cand <= absHl) cand += total;
-        if (cand < best) best = cand;
+        const uint32_t target = TargetHalfLine(i);
+        if ((R(0x30 + 4 * i) & 0x1000) && target < total) consider(target);
     }
-    // also tick once per field so field counters advance even without DIs
-    uint64_t nextField = absHl + (total / 2) - (absHl % (total / 2));
-    if (nextField < best) best = nextField;
-    // and at the end of each field's active lines, for a game whose fields are shown there
+    // the two field starts (the frame's start and the even field's)
+    consider(0);
+    consider(EvenFieldStart());
     uint32_t oddLast = 0, evenLast = 0;
     if (LateOutput() && FieldLastHalfLines(oddLast, evenLast))
-        for (uint32_t t : { oddLast, evenLast })
-        {
-            if (t >= total) continue;
-            uint64_t cand = absHl - (absHl % total) + t;
-            if (cand <= absHl) cand += total;
-            if (cand < best) best = cand;
-        }
-    Sched_ScheduleAt(s_evt, s_t0 + (uint64_t)((double)best * tphl) + 1, best);
+    {
+        if (oddLast < total) consider(oddLast);
+        if (evenLast < total) consider(evenLast);
+    }
+    Sched_ScheduleAt(s_evt, s_t0 + (uint64_t)(best * ticksPerHalfLineNow) + 1, best);
 }
 
 // A frame the CPU wrote into the XFB itself (a movie player decoding into RAM) never comes
@@ -241,15 +274,16 @@ static void OutputField(bool odd)
     // The lines a TV shows (480 NTSC, 574 PAL): a game that makes the VI scan fewer, Rogue
     // Squadron II's opening crawl in 304, letterboxes the picture, as the TV shows black
     // above and below them; shown as tall as the screen it was stretched
-    uint32_t total = TotalHalfLines();
+    const uint32_t total = TotalHalfLines();
     uint32_t screen = std::max<uint32_t>(h, total >= 1200 && total < 1300 ? 574 : 480);
     if (addr) Render_PresentVIXFB(addr, w, stride, h, screen);
 }
 
+// The field event, on the half-line ScheduleNext chose (userdata: its count since s_t0)
 static void OnEvent(uint64_t absHl, int64_t)
 {
-    uint32_t total = TotalHalfLines();
-    uint32_t hl = (uint32_t)(absHl % total);
+    const uint32_t total = TotalHalfLines();
+    const uint32_t hl = (uint32_t)(absHl % total);
     // A display interrupt is due: a frame the GP is finishing gets its CP interrupt in first
     // (gx/gx_fifo.cpp GX_CatchUpToBreakpoint says why), and while that one waits for the
     // CPU, this event comes again a moment later (20 us, up to 64 times: 1.3 ms), so the OS
@@ -271,7 +305,8 @@ static void OnEvent(uint64_t absHl, int64_t)
         }
     }
     s_deferred = 0;
-    if (hl == 0 || hl == total / 2)
+    // a field starts: the odd one at half-line 0, the even one after the odd field's half-lines
+    if (hl == 0 || hl == EvenFieldStart())
     {
         g_viFieldCount++;
         SI_Poll();   // controllers answer their poll command once a field (hw/si.cpp)
@@ -293,11 +328,9 @@ static void OnEvent(uint64_t absHl, int64_t)
         { extern void FifoRec_OnFrame(); FifoRec_OnFrame(); }   // FIFO recordings (gx/fifo_record.h)
         CheckRamXFB();
     }
+    // display interrupts on this half-line: the status is set whether or not it is enabled
     for (int i = 0; i < 4; i++)
-    {
-        if (TargetHalfLine(i) == hl)
-            R(0x30 + 4 * i) |= 0x8000;
-    }
+        if (TargetHalfLine(i) == hl) R(0x30 + 4 * i) |= 0x8000;
     UpdateInterrupts();
     ScheduleNext();
 }
@@ -307,24 +340,22 @@ uint16_t VI_Read16(uint32_t off)
     off &= 0xFF;
     switch (off)
     {
-    case 0x2C:   // vertical beam position
-        return (uint16_t)(1 + CurrentHalfLine(Timebase_Now()) / 2);
-    case 0x2E:   // horizontal beam position
+    case 0x2C:   // vertical beam position: the line (1-based) of the current half-line
+        return (uint16_t)(1 + HalfLineAt(Timebase_Now()) / 2);
+    case 0x2E:   // horizontal beam position: samples into the current line
     {
-        double tphl = TicksPerHalfLine();
-        double hl = (double)(Timebase_Now() - s_t0) / tphl;
-        double frac = hl - (double)(uint64_t)hl;
-        uint32_t hlw = R(0x06) & 0x1FF;
-        if (!hlw) hlw = 429;
-        uint32_t odd = ((uint64_t)hl) & 1;
-        return (uint16_t)(1 + (odd + frac) * hlw);
+        // (the half-line's parity counts within the frame, as Dolphin's count does: it
+        // restarts at 0 with each frame, so with an odd total the frame's last half-line and
+        // its first are both a line's first half)
+        const uint64_t now = Timebase_Now();
+        const double pos = now > s_t0 ? (now - s_t0) / TicksPerHalfLine() : 0.0;
+        const uint64_t abs = (uint64_t)pos;
+        const uint32_t hl = (uint32_t)(abs % TotalHalfLines());
+        const uint32_t hlw = HalfLineWidth();   // samples per half-line
+        const uint32_t v = 1 + (uint32_t)(((hl & 1) + (pos - (double)abs)) * hlw);
+        return (uint16_t)std::clamp<uint32_t>(v, 1, 2 * hlw);
     }
-    case 0x6C:   // VI clock select (27 MHz)
-        return R(off);
-    case 0x6E:   // VI DTV status: component cable not connected
-        return R(off) | 0;
-    default:
-        return R(off);
+    default: return R(off);
     }
 }
 
@@ -333,34 +364,44 @@ void VI_Write16(uint32_t off, uint16_t v)
     off &= 0xFF;
     switch (off)
     {
-    case 0x30: case 0x34: case 0x38: case 0x3C:
+    case 0x30: case 0x34: case 0x38: case 0x3C:   // display interrupt: VCT, enable, status
         R(off) = v;
         UpdateInterrupts();
         ScheduleNext();
         break;
-    case 0x32: case 0x36: case 0x3A: case 0x3E:
+    case 0x32: case 0x36: case 0x3A: case 0x3E:   // display interrupt: HCT
         R(off) = v;
         ScheduleNext();
         break;
-    case 0x00: case 0x0C: case 0x0E: case 0x10: case 0x12: case 0x06:
-    case 0x6C:   // VICLK: 27 or 54 MHz video clock changes the half-line length
+    case 0x00: case 0x06: case 0x0C: case 0x0E: case 0x10: case 0x12: case 0x6C:
+        // the frame's timing changed: the beam starts again at half-line 0 from now
         R(off) = v;
         s_t0 = Timebase_Now();
         LogTiming();
         ScheduleNext();
         break;
     case 0x02:
-        R(off) = v;
-        if (v & 2)   // reset
+    {
+        // display control: ENB, NIN, DLR, LE0, LE1 and FMT are stored; the reset bit is an action
+        // that clears every display interrupt register
+        R(0x02) = (uint16_t)((R(0x02) & ~0x03FFu) | (v & 0x03FDu));
+        if (v & 2)
         {
-            for (int i = 0; i < 4; i++) R(0x30 + 4 * i) = 0;
+            for (uint32_t o = 0x30; o < 0x40; o += 2) R(o) = 0;
             UpdateInterrupts();
         }
         ScheduleNext();
         break;
-    default:
+    }
+    case 0x1C: case 0x20: case 0x24: case 0x28:
+        // an XFB address's high word: any of bits 13-15 written clears POFF
         R(off) = v;
+        if (v & 0xE000) R(off) &= ~0x1000;
         break;
+    case 0x2C: case 0x2E:
+        LOG_DEBUG("VI: write of {:04x} to the beam position {:#x} ignored", v, off);
+        break;
+    default: R(off) = v; break;
     }
 }
 
@@ -372,29 +413,37 @@ uint32_t VI_GetXFBAddrTop()
     return (R(0x1C) & 0x1000) ? (fbb << 5) & 0x1FFFFFFF : fbb;
 }
 
+// a 32-bit register as its two 16-bit halves, high word first
+static void Set32(uint32_t off, uint32_t v)
+{
+    R(off) = (uint16_t)(v >> 16);
+    R(off + 2) = (uint16_t)v;
+}
+
 void VI_Init()
 {
-    // State left behind by the system menu (Dolphin's VideoInterface::Preset).
-    R(0x00) = 6;                                   // EQU=6, ACV=0
-    R(0x02) = 0x0001 | (1 << 8);                   // ENB, FMT=PAL
-    R(0x04) = (uint16_t)(105 | (71 << 8));         // HCE, HCS
-    R(0x06) = 429;                                 // HLW
-    {
-        uint32_t htr1 = 64 | (162u << 7) | (373u << 17);
-        R(0x08) = (uint16_t)(htr1 >> 16);
-        R(0x0A) = (uint16_t)htr1;
-    }
-    R(0x0C) = 5;   R(0x0E) = 502;                  // odd field PSB/PRB
-    R(0x10) = 4;   R(0x12) = 503;                  // even field PSB/PRB
-    R(0x30) = 0x1000 | 263; R(0x32) = 430;         // DI0: retrace, enabled
-    R(0x34) = 0x1000 | 1;   R(0x36) = 1;           // DI1: enabled
-    R(0x6C) = 0;                                   // 27 MHz clock (PAL)
-    // component cable plugged (progressive capable), except for games Dolphin runs with
-    // progressive scan off because they break with it (ProgressiveScan = False: BMX XXX), as
-    // Dolphin's VideoInterface takes it from its progressive scan setting
+    // the state the VI is in before the game sets its own mode
+    for (uint16_t& r : s_viRegBlock) r = 0;
+    constexpr uint16_t equalisation = 6, activeVideoLines = 0;
+    R(0x00) = static_cast<uint16_t>((activeVideoLines << 4) | equalisation);   // EQU 6, ACV 0
+    R(0x02) = (1u << 8) | 1u;                   // ENB = 1, FMT = 1 [VI_SetBootFormat]
+    Set32(0x04, (71u << 24) | (105u << 16) | 429u);              // HCS = 71, HCE = 105, HLW = 429
+    Set32(0x08, (373u << 17) | (162u << 7) | 64u);               // HBS640 = 373, HBE640 = 162, HSY = 64
+    Set32(0x0C, (5u << 16) | 502u);                              // odd: PSB = 5, PRB = 502
+    Set32(0x10, (4u << 16) | 503u);                              // even: PSB = 4, PRB = 503
+    Set32(0x14, (520u << 21) | (12u << 16) | (520u << 5) | 12u); // burst blanking, odd
+    Set32(0x18, (519u << 21) | (13u << 16) | (519u << 5) | 13u); // burst blanking, even
+    Set32(0x30, (1u << 28) | (263u << 16) | 430u);               // DI0: ENB = 1, VCT = 263, HCT = 430
+    Set32(0x34, (1u << 28) | (1u << 16) | 1u);                   // DI1: ENB = 1, VCT = 1, HCT = 1
+    R(0x48) = (40u << 8) | 40u;                 // picture configuration: WPL 40, STD 40
+    R(0x6C) = 0;                                // 27 MHz clock on every disc
+    // component cable plugged (progressive scan offered), unless the game is known to break
     R(0x6E) = (g_videoConfig.dolphinFlags & DF_NO_PROGRESSIVE) ? 0 : 1;
-    s_t0 = Timebase_Now();
-    s_evt = Sched_RegisterEvent("VI", OnEvent);
+    const uint64_t fieldOrigin = Timebase_Now();
+    s_t0 = fieldOrigin;   // half-line 0 is now
+    const int fieldEvent = Sched_RegisterEvent("VI", OnEvent, false);
+    s_evt = fieldEvent;
+    LogTiming();
     ScheduleNext();
 }
 

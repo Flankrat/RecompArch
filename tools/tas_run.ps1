@@ -1,67 +1,103 @@
-# Runs a TAS script (docs/tas.md) on a fresh copy of a test save folder and collects the
-# log and telemetry in out/tas/<Tag>.log / .csv. The window starts minimized; scripted
-# input never rumbles the controller.
-#   powershell -ExecutionPolicy Bypass -File tools/tas_run.ps1 -Script tools/tas/x.tas [-Fps60] [-Save base] [-Tag name] [-Seconds 600] [-Region RENP8P]
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Plays one scripted-input file (docs/tas.md) against a private throwaway duplicate of a test save, so runs never change each other's saves.
+#   powershell -ExecutionPolicy Bypass -File tools/tas_run.ps1 -Script tools/tas/x.tas [-Fps60] [-Save base|full|none] [-Full] [-Scale N]
+# Collects into out/tas: the run's log (<tag>.log), its telemetry (<tag>.csv) and the
+# screenshots the script took (shots/<tag>/). Prints "<tag> : OK", "<tag> : TIMEOUT" or
+# "<tag> : FAILED (exit N)", then the first failure lines of the log.
 param(
-    [Parameter(Mandatory)][string]$Script,
-    [switch]$Fps60,
-    [string]$Save = "base",           # out/tasnand/<Save> is copied for each run; "none": empty save folder
-    [string]$Region = "",             # play the release in game/<Region> (default: game/extracted/DATA)
-    [string]$Tag = "",
-    [int]$Seconds = 600,
-    [switch]$Full,
-    [int]$Scale = 1,                 # internal resolution for low-impact runs                    # real settings; default is low impact (muted, 1x, below-normal priority)
-    [string]$Exe = "",
-    [string]$ExtraArgs = ""           # more game options, e.g. "--watch 80753efc"
+    [Parameter(Mandatory = $true)][string]$Script,   # the .tas file to play
+    [switch]$Fps60,                                   # run the game at 60 fps
+    [string]$Save = "base",                           # test save folder in out/tasnand; none: an empty one
+    [string]$Region = "",                             # release folder game/<Region> to play
+    [string]$Tag = "",                                # name of this run's files (default: script name and rate)
+    [int]$Seconds = 600,                              # time limit
+    [switch]$Full,                                    # the player's real settings: sound, full size, normal priority
+    [int]$Scale = 1,                                  # render scale when not -Full
+    [string]$Exe = "",                                # the program (default out\RecompArch.exe)
+    [string]$ExtraArgs = ""                           # more options for the game, as given
 )
-$root = Split-Path $PSScriptRoot
-$out = Join-Path $root "out"
-if (-not $Exe) { $Exe = Join-Path $out "RecompArch.exe" }
-if (-not $Tag) { $Tag = [IO.Path]::GetFileNameWithoutExtension($Script) + $(if ($Fps60) { "_60" } else { "_30" }) }
-$tasDir = Join-Path $out "tas"
-New-Item -ItemType Directory -Force $tasDir | Out-Null
-$nand = Join-Path $out "tasnand\run_$Tag"
-if (Test-Path $nand) { Remove-Item -Recurse -Force $nand }
-if ($Save -eq "none") { New-Item -ItemType Directory -Force $nand | Out-Null }
-else {
-    $saveSrc = Join-Path $out "tasnand\$Save"
-    if (-not (Test-Path $saveSrc)) { throw "missing test save folder $saveSrc" }
-    Copy-Item -Recurse $saveSrc $nand
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+if (-not $Exe) { $Exe = Join-Path $root "out\RecompArch.exe" }
+$Exe = [IO.Path]::GetFullPath($Exe)
+$exeDir = Split-Path -Parent $Exe
+
+if (-not $Tag) {
+    $Tag = [IO.Path]::GetFileNameWithoutExtension($Script) + $(if ($Fps60) { "_60" } else { "_30" })
 }
+
+# every run starts from an untouched copy of the save, so runs don't affect each other
+$tasDir = Join-Path $root "out\tas"
+New-Item -ItemType Directory -Force $tasDir | Out-Null
+$nand = Join-Path $root "out\tasnand\run_$Tag"
+if (Test-Path $nand) { Remove-Item $nand -Recurse -Force }
+if ($Save -eq "none") {
+    New-Item -ItemType Directory -Force $nand | Out-Null
+} else {
+    $saveSrc = Join-Path $root "out\tasnand\$Save"
+    if (-not (Test-Path $saveSrc)) { throw "save folder not found: $saveSrc" }
+    Copy-Item $saveSrc $nand -Recurse
+}
+
 $csv = Join-Path $tasDir "$Tag.csv"
-if (-not (Test-Path $Script)) { throw "TAS script not found: $Script" }
+if (-not (Test-Path $Script)) { throw "No such script: $Script" }
 $scriptPath = (Resolve-Path $Script).Path
+
 $gameArgs = "--nobox --skip-launcher --tas `"$scriptPath`" --telemetry `"$csv`" --nand `"$nand`""
 if ($Region) {
     $data = Join-Path $root "game\$Region"
-    if (-not (Test-Path (Join-Path $data "sys\main.dol"))) { throw "no game data in $data" }
+    if (-not (Test-Path (Join-Path $data "sys\main.dol"))) { throw "no installed release in $data (sys/main.dol missing)" }
     $gameArgs += " --data `"$data`""
 }
 if ($Fps60) { $gameArgs += " --60fps" }
+# low impact unless -Full, so the PC stays usable while it runs
 if (-not $Full) { $gameArgs += " --mute --scale $Scale" }
 if ($ExtraArgs) { $gameArgs += " $ExtraArgs" }
 
-Get-Process RecompArch* -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path $Exe).Path } | Stop-Process -Force
-$runStart = Get-Date
-$p = Start-Process -FilePath $Exe -ArgumentList $gameArgs -WorkingDirectory (Split-Path $Exe) -PassThru -WindowStyle Minimized
-if (-not $Full) { try { $p.PriorityClass = "BelowNormal" } catch {} }
-$code = $null
-if ($p.WaitForExit($Seconds * 1000)) { $code = $p.ExitCode } else { Stop-Process -Id $p.Id -Force }
-Get-Process RecompArch* -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Resolve-Path $Exe).Path } | Stop-Process -Force
+# only copies started from this very exe: other builds elsewhere keep running
+function Stop-ThisExe {
+    Get-Process -Name "RecompArch*" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $Exe } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+Stop-ThisExe
+$start = Get-Date
+$proc = Start-Process -FilePath $Exe -ArgumentList $gameArgs -WorkingDirectory $exeDir -WindowStyle Minimized -PassThru
+$null = $proc.Handle   # (kept open, or ExitCode reads empty once it has ended)
+if (-not $Full) {
+    try { $proc.PriorityClass = 'BelowNormal' } catch { }
+}
+$exitCode = $null
+if ($proc.WaitForExit($Seconds * 1000)) {
+    $exitCode = $proc.ExitCode
+} else {
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+}
+Stop-ThisExe
 Start-Sleep -Milliseconds 300
-Copy-Item (Join-Path (Split-Path $Exe) "RecompArch.log") (Join-Path $tasDir "$Tag.log") -Force
-# keep this run's screenshots apart (scripts use the same names at 30 and 60 fps)
-$shotDir = Join-Path (Split-Path $Exe) "shots"   # the game writes next to its exe
-if (Test-Path $shotDir) {
-    $mine = Get-ChildItem $shotDir -Filter *.bmp | Where-Object { $_.LastWriteTime -ge $runStart }
-    if ($mine) {
-        $dst = Join-Path $tasDir "shots\$Tag"
-        New-Item -ItemType Directory -Force $dst | Out-Null
-        $mine | Move-Item -Destination $dst -Force
+
+$logCopy = Join-Path $tasDir "$Tag.log"
+$gameLog = Join-Path $exeDir "RecompArch.log"
+if (Test-Path $gameLog) { Copy-Item $gameLog $logCopy -Force }
+
+# shot names repeat between frame rates, so each run keeps its own
+$shotSrc = Join-Path $exeDir "shots"
+if (Test-Path $shotSrc) {
+    $newShots = @(Get-ChildItem $shotSrc -Filter *.bmp | Where-Object { $_.LastWriteTime -ge $start })
+    if ($newShots.Count -gt 0) {
+        $shotDst = Join-Path $tasDir "shots\$Tag"
+        New-Item -ItemType Directory -Force $shotDst | Out-Null
+        $newShots | Move-Item -Destination $shotDst -Force
     }
 }
-$log = Get-Content (Join-Path $tasDir "$Tag.log")
-$fails = $log | Where-Object { $_ -match "TAS: FAIL|\[E\]" }
-$result = if ($code -eq 0 -and -not $fails) { "OK" } elseif ($code -eq $null) { "TIMEOUT" } else { "FAILED (exit $code)" }
+
+$fails = @()
+if (Test-Path $logCopy) {
+    $fails = @(Select-String -Path $logCopy -Pattern 'TAS: FAIL', '[E]' -SimpleMatch | ForEach-Object { $_.Line })
+}
+if ($null -eq $exitCode) { $result = "TIMEOUT" }
+elseif ($exitCode -eq 0 -and $fails.Count -eq 0) { $result = "OK" }
+else { $result = "FAILED (exit $exitCode)" }
 "$Tag : $result"
 $fails | Select-Object -First 5

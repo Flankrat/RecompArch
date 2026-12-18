@@ -364,7 +364,8 @@ the result like any main.dol. The data parts the patches changed are also needed
 time (the game reads its data from the DOL loaded into memory), so the build writes the
 changed byte runs into the generated code (`DolPatches` in `ppc_func_mapping.cpp`) and
 `runtime/kernel/boot.cpp` applies them after loading the installed main.dol; the log says
-"main.dol: N changes from the build applied". The install itself is never changed.
+"boot: patched main.dol in memory with N edits from the game build (code mods and Gecko
+codes)". The install itself is never changed.
 
 **Hooks.** A hook file includes `recomp_hooks.h` (`runtime/cpu/`) and names a function of
 main.dol by its start address or by its name (from the function list or `game_addrs`):
@@ -754,7 +755,7 @@ uses the `windows-clang` preset's clang-cl.
 
 1. Get the SDK: the release zip from the ReXGlue releases page (win-amd64), unpacked; or its
    source (`REXSDK_DIR`). Version 0.12.0 is the one this was set up with.
-2. Install the game from the launcher (Install from disc image..., or Install another game...)
+2. Install the game from the launcher (Install from a disc image..., or Install a game... in the hub)
    or with `out/recomparch_install <image> game/<release id>`. Either takes an ISO of the
    disc (a full dump or an XISO) or the `default.xex` of an already extracted game folder,
    reads the title ID from `default.xex` and finds the recipe's release with that
@@ -785,10 +786,11 @@ uses the `windows-clang` preset's clang-cl.
 
 Why a separate program instead of building the game into the launcher's exe: ReXGlue's
 runtime includes code under the Apache-2.0 licence (glslang), which is incompatible with
-GPL-2.0-only, the licence of RecompArch's runtime. One executable combining both could not
-be distributed; two programs, where one starts the other with a command line, are separate
-works. For the same reason `cores/x360/` and `recipes/x360/` are under the MIT licence (their
-LICENSE files) and must never take code from `runtime/` or `tools/`.
+version 2 of the GPL. RecompArch's runtime is GPL-2.0-or-later and stays usable under
+version 2, so the two are never built into one executable; two programs, where one starts
+the other with a command line, are separate works. For the same reason `cores/x360/` and
+`recipes/x360/` are under the MIT licence (their LICENSE files) and must never take code
+from `runtime/` or `tools/`.
 
 ## Original Xbox games (`cores/xbox`)
 
@@ -867,7 +869,7 @@ opt-in, and a value already in the environment wins):
 - GameCube controllers: the PAD library is replaced (`runtime/input/pad_hle.cpp`) for games
   whose `game_addrs.txt` lists `PADInit`/`PADRead`/...; the SI ports themselves still
   report no controllers, so a game that talks to SI directly would see none.
-- `tools/tas/missions/`: the TAS mission scripts are Black Knight's (other games' TAS
-  scripts live outside the repository).
+- `tools/tas/missions/`: Black Knight's mission-start scripts go here; the folder is absent
+  until they are written again (other games' TAS scripts live outside the repository).
 - The README's detailed sections still describe Black Knight first. (The release
   workflow, which needed the upstream's private build-input repository, was removed.)

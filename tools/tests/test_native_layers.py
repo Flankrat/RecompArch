@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/native_layers.py's SN Systems debug kernel finder (sn_kernel) and the
 debugger libraries' bounded gap (between_named), on made-up DOLs.
 

@@ -1,6 +1,8 @@
-# every text file is checked out with LF, on every platform
+# Line endings: git normalises text files and checks them out with LF line ends on Windows too.
 * text=auto eol=lf
+
+# Never touch these: test fixtures and other binary data.
 *.bin binary
-*.rar binary
-*.png binary
 *.jpg binary
+*.png binary
+*.rar binary

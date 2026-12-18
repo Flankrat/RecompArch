@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The program's log and the fatal-error exit (log.h).
 #include "log.h"
 #include "app_info.h"
 #include "crash_report.h"
@@ -11,47 +12,60 @@
 #include <android/log.h>
 #endif
 
-static std::mutex s_logMutex;
-static FILE* s_logFile = nullptr;
-int g_logLevel = 1;
-bool g_noMessageBox = false;
+// in input: silences every controller's rumble motors
+void Gamepad_StopRumble();
+
+namespace
+{
+std::mutex s_logWriteLock;         // one writer at a time, so lines never mix
+FILE* s_logStream = nullptr;     // the log file, or null before Log_Open (or when it failed)
+}
+
+int g_logLevel = 1;            // lowest level that gets written (0 = everything)
+bool g_noMessageBox = false;   // true: errors are only logged, no dialog is shown
 
 void Log_Open(const char* path)
 {
-    // shared so the log can be read while the game is running
-    s_logFile = _fsopen(path, "w", _SH_DENYWR);
+    std::lock_guard<std::mutex> lock(s_logWriteLock);
+    if (s_logStream) fclose(s_logStream);
+    // share mode: other programs may read the log while the game runs, but not write it
+    s_logStream = _fsopen(path, "w", _SH_DENYWR);
 }
 
-void Log_Write(int level, const std::string& s)
+void Log_Write(int level, const std::string& text)
 {
-    if (level < g_logLevel)
-        return;
-    static const char* kTag[] = { "D", "I", "W", "E" };
-    std::lock_guard<std::mutex> lk(s_logMutex);
+    if (level < g_logLevel) return;
+    const int idx = level & 3;   // levels outside 0-3 fold onto the four letters
+    static const char kLetters[4] = { 'D', 'I', 'W', 'E' };
+    std::lock_guard<std::mutex> lock(s_logWriteLock);
 #ifdef __ANDROID__
-    // (logcat: an app's stdout goes nowhere)
-    static const int kPrio[] = { ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR };
-    __android_log_write(kPrio[level & 3], AppInfo::kName, s.c_str());
+    static const int kPriorities[4] = { ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR };
+    __android_log_write(kPriorities[idx], AppInfo::kName, text.c_str());
 #else
-    fprintf(stdout, "[%s] %s\n", kTag[level & 3], s.c_str());
+    std::printf("[%c] %s\n", kLetters[idx], text.c_str());
 #endif
-    if (s_logFile)
+    if (s_logStream)
     {
-        fprintf(s_logFile, "[%s] %s\n", kTag[level & 3], s.c_str());
-        fflush(s_logFile);
+        std::fprintf(s_logStream, "[%c] %s\n", kLetters[idx], text.c_str());
+        std::fflush(s_logStream);   // keep the file complete even if the process dies next
     }
 }
 
-void Fatal(const std::string& s)
+void Fatal(const std::string& text)
 {
-    Log_Write(3, "FATAL: " + s);
-    fflush(stdout);
-    // the crash report (crash_report.h): the error, the computer, the settings and the log
-    std::filesystem::path report = CrashReport_Write("fatal", s);
+    Log_Write(3, "FATAL: " + text);
+    std::fflush(stdout);
+    // the crash report folder (empty path when none could be written)
+    const std::filesystem::path report = CrashReport_Write("fatal", text);
     CrashReport_SessionEnd();
-    std::string where = report.empty() ? "" : "\n\nA crash report was saved in " + report.string() +
-                                                  " (nothing in it is game data, so it can be shared).";
-    if (!g_noMessageBox) Platform_ErrorBox(std::string(AppInfo::kName) + " - fatal error", s + where);
-    { void Gamepad_StopRumble(); Gamepad_StopRumble(); }
+    if (!g_noMessageBox)
+    {
+        std::string body = text;
+        if (!report.empty())
+            body += std::format("\n\nA report about this error was saved in {}. It contains no game data, "
+                                "so it is safe to share.", report.string());
+        Platform_ErrorBox(std::string(AppInfo::kName) + ": cannot continue", body);
+    }
+    Gamepad_StopRumble();
     Platform_ExitProcess(1);
 }

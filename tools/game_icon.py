@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The program's icon from the game itself: its disc banner (GameCube) or channel icon (Wii).
 
   python tools/game_icon.py INSTALL OUT_DIR       writes OUT_DIR/icon.ico and icon.png

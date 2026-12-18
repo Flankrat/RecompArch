@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "mods.h"
 #include "../game.h"
 #include "../install/releases.h"
@@ -11,153 +11,473 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <array>
+#include <optional>
 #include <set>
+#include <sstream>
+#include <string_view>
 
 namespace fs = std::filesystem;
 
 namespace
 {
-std::vector<ModInfo> s_loaded;
-std::string s_dirOverride;
-fs::path s_cacheDir;   // patched files (Mods_SetCacheDir)
 
-std::string Lower(std::string s)
+std::vector<ModInfo> s_loadedMods;
+std::string s_modsDirOverride;
+fs::path s_cacheDir;
+
+// Section 0 case rules: only A-Z and a-z are touched
+std::string FoldCase(std::string text)
 {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)tolower(c); });
-    return s;
+    for (char& character : text)
+        if (character >= 'A' && character <= 'Z') character = static_cast<char>(character + ('a' - 'A'));
+    return text;
 }
 
-std::string Trim(std::string s)
+std::string UpperCase(std::string text)
 {
-    auto ws = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    while (!s.empty() && ws(s.back())) s.pop_back();
-    size_t i = 0;
-    while (i < s.size() && ws(s[i])) i++;
-    return s.substr(i);
+    for (char& character : text)
+        if (character >= 'a' && character <= 'z') character = static_cast<char>(character - ('a' - 'A'));
+    return text;
 }
 
-std::string Utf8(const fs::path& p)
+bool EqualIgnoringCase(const std::string& left, const std::string& right)
 {
-    auto u = p.u8string();
-    return std::string(u.begin(), u.end());
+    return left.size() == right.size() && FoldCase(left) == FoldCase(right);
 }
 
-// mod.ini: "key = value" lines in any section. Storybook Mod Manager writes [Mod] with
-// Name/Author/Version; title and description are accepted as well.
-void ReadIni(const fs::path& path, ModInfo& m)
+bool StartsWithIgnoringCase(const std::string& text, std::string_view prefix)
 {
-    std::ifstream f(path);
-    std::string line;
-    bool first = true;
-    while (std::getline(f, line))
+    return text.size() >= prefix.size() && FoldCase(text.substr(0, prefix.size())) == prefix;
+}
+
+std::string Utf8(const fs::path& path)
+{
+    const std::u8string nativeUtf8Text = path.u8string();
+    return std::string(nativeUtf8Text.begin(), nativeUtf8Text.end());
+}
+
+constexpr std::string_view byteOrderMark = "\xEF\xBB\xBF";
+constexpr std::string_view releaseSeparators = " ,;";
+
+std::string TrimWhitespace(const std::string& text)
+{
+    constexpr std::string_view whitespace = " \t\r\n";
+    const size_t first = text.find_first_not_of(whitespace);
+    if (first == std::string::npos) return std::string();
+    const size_t last = text.find_last_not_of(whitespace);
+    return text.substr(first, last - first + 1);
+}
+
+std::string RemoveEnclosingQuotes(const std::string& value)
+{
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') return value.substr(1, value.size() - 2);
+    return value;
+}
+
+void AppendReleaseTokens(const std::string& value, std::vector<std::string>& releases)
+{
+    size_t tokenStart = 0;
+    while (tokenStart < value.size())
     {
-        if (first && line.size() >= 3 && (unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB &&
-            (unsigned char)line[2] == 0xBF)
-            line = line.substr(3);
-        first = false;
-        line = Trim(line);
-        if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
-        size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        std::string key = Lower(Trim(line.substr(0, eq)));
-        std::string val = Trim(line.substr(eq + 1));
-        if (val.size() >= 2 && val.front() == '"' && val.back() == '"') val = val.substr(1, val.size() - 2);
-        if (val.empty()) continue;
-        if (key == "title" || key == "name") m.title = val;
-        else if (key == "author") m.author = val;
-        else if (key == "version") m.version = val;
-        else if (key == "description") m.description = val;
-        else if (key == "releases")
-        {
-            // game IDs or region names, separated by commas or spaces
-            std::string id;
-            for (char c : val + ",")
-                if (c == ',' || c == ' ' || c == ';')
-                {
-                    if (!id.empty()) m.releases.push_back(id);
-                    id.clear();
-                }
-                else
-                    id += (char)toupper((unsigned char)c);
-        }
+        size_t tokenEnd = value.find_first_of(releaseSeparators, tokenStart);
+        if (tokenEnd == std::string::npos) tokenEnd = value.size();
+        if (tokenEnd > tokenStart) releases.push_back(UpperCase(value.substr(tokenStart, tokenEnd - tokenStart)));
+        tokenStart = tokenEnd + 1;
     }
 }
 
-bool ReleaseMatches(const std::vector<std::string>& releases, const std::string& gameId)
+// One recognised key of mod.ini lands in its field; anything else is dropped
+void ApplyModIniKey(const std::string& key, const std::string& value, ModInfo& modInfo)
 {
-    if (releases.empty() || gameId.empty()) return true;
-    // region names -> game IDs, from the installed release's game (recipes/<console>/<game>/mod_regions.inc)
-    const GameRelease* rel = Release_Find(gameId);
-    for (auto& r : releases)
+    if (key == "author") modInfo.author = value;
+    else if (key == "description") modInfo.description = value;
+    else if (key == "name" || key == "title") modInfo.title = value;
+    else if (key == "releases") AppendReleaseTokens(value, modInfo.releases);
+    else if (key == "version") modInfo.version = value;
+}
+
+void ReadModIniKeys(const fs::path& iniPath, ModInfo& modInfo)
+{
+    // Ordinary path and text mode on purpose: an unopenable path simply yields no keys, and on Windows
+    // the C runtime stops the text at a 0x1A byte.
+    std::ifstream iniStream(iniPath);
+    if (!iniStream) return;
+    std::string iniText((std::istreambuf_iterator<char>(iniStream)), std::istreambuf_iterator<char>());
+    if (iniText.starts_with(byteOrderMark)) iniText.erase(0, byteOrderMark.size());
+    std::istringstream lineSource(iniText);
+    std::string iniLine;
+    while (std::getline(lineSource, iniLine))
     {
-        if (r == gameId) return true;
-        if (!rel) continue;
-        for (size_t k = 0; k < rel->gameInfo->modRegionCount; k++)
-            if (r == rel->gameInfo->modRegions[k].first && gameId == rel->gameInfo->modRegions[k].second) return true;
+        const std::string lineText = TrimWhitespace(iniLine);
+        if (lineText.empty() || lineText.front() == ';' || lineText.front() == '#' || lineText.front() == '[') continue;
+        const size_t equalsPosition = lineText.find('=');
+        if (equalsPosition == std::string::npos) continue;
+        const std::string key = FoldCase(TrimWhitespace(lineText.substr(0, equalsPosition)));
+        const std::string value = RemoveEnclosingQuotes(TrimWhitespace(lineText.substr(equalsPosition + 1)));
+        if (!value.empty()) ApplyModIniKey(key, value, modInfo);
+    }
+}
+
+constexpr int contentRootLookLimit = 3;
+
+bool HasFilesSubfolder(const fs::path& folder)
+{
+    std::error_code statusError;
+    return fs::is_directory(folder / "files", statusError);
+}
+
+bool HasModIni(const fs::path& folder)
+{
+    std::error_code statusError;
+    return fs::exists(folder / "mod.ini", statusError);
+}
+
+// The one entry of a folder, when there is exactly one and it is a folder that looks like a mod
+std::optional<fs::path> SoleInnerModFolder(const fs::path& folder)
+{
+    std::error_code iterationError;
+    fs::directory_iterator entry(folder, iterationError);
+    if (iterationError || entry == fs::directory_iterator()) return std::nullopt;
+    const fs::path soleEntry = entry->path();
+    entry.increment(iterationError);
+    if (iterationError || entry != fs::directory_iterator()) return std::nullopt;
+    std::error_code statusError;
+    if (!fs::is_directory(soleEntry, statusError)) return std::nullopt;
+    if (!HasFilesSubfolder(soleEntry) && !HasModIni(soleEntry)) return std::nullopt;
+    return soleEntry;
+}
+
+fs::path FindContentRoot(const fs::path& modFolder)
+{
+    fs::path examinedFolder = modFolder;
+    for (int lookCount = 0; lookCount < contentRootLookLimit; ++lookCount)
+    {
+        if (HasFilesSubfolder(examinedFolder)) return examinedFolder / "files";
+        if (HasModIni(examinedFolder)) return examinedFolder;
+        const std::optional<fs::path> innerFolder = SoleInnerModFolder(examinedFolder);
+        if (!innerFolder) return examinedFolder;
+        examinedFolder = *innerFolder;
+    }
+    return examinedFolder;   // reached by the last descent: taken as it is
+}
+
+struct FileOfFolder
+{
+    std::string relativePath;   // '/'-separated, UTF-8
+    fs::path ownPath;           // long-path form on Windows
+};
+
+std::vector<FileOfFolder> FilesOfFolder(const fs::path& folder)
+{
+    std::vector<FileOfFolder> files;
+    const fs::path listedFolder = Mods_LongPath(folder);
+    std::error_code iterationError;
+    fs::recursive_directory_iterator entry(listedFolder, fs::directory_options::skip_permission_denied, iterationError);
+    for (; !iterationError && entry != fs::recursive_directory_iterator(); entry.increment(iterationError))
+    {
+        std::error_code statusError;
+        if (!entry->is_regular_file(statusError)) continue;
+        const std::u8string relativeText = entry->path().lexically_relative(listedFolder).generic_u8string();
+        files.push_back({ std::string(relativeText.begin(), relativeText.end()), entry->path() });
+        // A backslash always counts as a folder separator, also inside a Linux file name
+        std::replace(files.back().relativePath.begin(), files.back().relativePath.end(), '\\', '/');
+    }
+    std::sort(files.begin(), files.end(),
+              [](const FileOfFolder& left, const FileOfFolder& right)
+              {
+                  if (left.relativePath != right.relativePath) return left.relativePath < right.relativePath;
+                  return left.ownPath < right.ownPath;   // same relative path: the real nested file sorts first
+              });
+    return files;
+}
+
+// A token naming a region of the release's game whose paired ID is gameId
+bool IsRegionNameOfRelease(const std::string& token, const std::string& gameId, const GameRelease* release)
+{
+    if (!release || !release->gameInfo || !release->gameInfo->modRegions) return false;
+    for (size_t regionIndex = 0; regionIndex < release->gameInfo->modRegionCount; ++regionIndex)
+    {
+        const auto& regionPair = release->gameInfo->modRegions[regionIndex];
+        if (regionPair.first && regionPair.second && token == regionPair.first && gameId == regionPair.second) return true;
     }
     return false;
 }
 
-// Where the mirror of files/ starts: <mod>/files if there is one, else the mod folder.
-// A folder holding just one folder that has a mod.ini or files/ (an archive extracted
-// with an extra level) is looked through.
-fs::path ContentRoot(const fs::path& dir)
+bool IsForRelease(const std::vector<std::string>& releases, const std::string& gameId)
 {
-    std::error_code ec;
-    fs::path d = dir;
-    for (int depth = 0; depth < 3; depth++)
-    {
-        if (fs::is_directory(d / "files", ec)) return d / "files";
-        if (fs::exists(d / "mod.ini", ec)) return d;
-        fs::path only;
-        int dirs = 0, files = 0;
-        for (auto& e : fs::directory_iterator(d, ec))
-        {
-            if (e.is_directory(ec)) { dirs++; only = e.path(); }
-            else files++;
-        }
-        if (dirs == 1 && files == 0 &&
-            (fs::is_directory(only / "files", ec) || fs::exists(only / "mod.ini", ec)))
-        {
-            d = only;
-            continue;
-        }
-        return d;
-    }
-    return d;
+    if (releases.empty() || gameId.empty()) return true;
+    const GameRelease* release = Release_Find(gameId);
+    return std::any_of(releases.begin(), releases.end(), [&](const std::string& token) {
+        return token == gameId || IsRegionNameOfRelease(token, gameId, release);
+    });
 }
 
-// files under root, relative and '/'-separated
-std::vector<std::pair<std::string, fs::path>> ListFiles(const fs::path& root)
+fs::path FindModIniFile(const ModInfo& modInfo)
 {
-    std::vector<std::pair<std::string, fs::path>> out;
-    std::error_code ec;
-    fs::path longRoot = Mods_LongPath(root);
-    for (auto it = fs::recursive_directory_iterator(longRoot, fs::directory_options::skip_permission_denied, ec);
-         it != fs::recursive_directory_iterator(); it.increment(ec))
+    const std::array<fs::path, 3> candidates = { modInfo.dir / "mod.ini", modInfo.root / "mod.ini",
+                                                 modInfo.root.parent_path() / "mod.ini" };
+    for (const fs::path& candidate : candidates)
     {
-        if (ec) break;
-        if (!it->is_regular_file(ec)) continue;
-        std::string rel = Utf8(it->path().lexically_relative(longRoot));
-        std::replace(rel.begin(), rel.end(), '\\', '/');
-        out.push_back({ rel, it->path() });
+        std::error_code statusError;
+        if (fs::exists(candidate, statusError)) return candidate;
     }
-    std::sort(out.begin(), out.end());
-    return out;
+    return fs::path();
 }
 
-// files a mod may carry besides game files (not reported as unknown)
-bool IsModMetadata(const std::string& rel)
+ModInfo DescribeModFolder(const fs::path& modFolder, const std::string& gameId)
 {
-    std::string l = Lower(rel);
-    size_t slash = l.rfind('/');
-    std::string name = slash == std::string::npos ? l : l.substr(slash + 1);
-    std::string ext = name.find('.') == std::string::npos ? "" : name.substr(name.rfind('.'));
-    // a code mod's parts (code_mods.h) aren't game files either: they go into the build
-    bool code = l.rfind("hooks/", 0) == 0 || l.rfind("gecko/", 0) == 0 || l.rfind("patches/", 0) == 0 ||
-                Patch_FormatOf(name) != PatchFormat::None || ext == ".gct" || l == "main.dol" || l == "sys/main.dol";
-    return code || name == "mod.ini" || name == "packed_files.bin" || ext == ".json" || ext == ".md" || ext == ".png" ||
-           ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || name.rfind("readme", 0) == 0;
+    ModInfo modInfo;
+    const std::u8string folderName = modFolder.filename().u8string();
+    modInfo.folder.assign(folderName.begin(), folderName.end());
+    modInfo.dir = modFolder;
+    modInfo.root = FindContentRoot(modFolder);
+    const fs::path iniPath = FindModIniFile(modInfo);
+    if (!iniPath.empty()) ReadModIniKeys(iniPath, modInfo);
+    if (modInfo.title.empty()) modInfo.title = modInfo.folder;
+    modInfo.forRelease = IsForRelease(modInfo.releases, gameId);
+    modInfo.fileCount = FilesOfFolder(modInfo.root).size();
+    return modInfo;
+}
+
+// Sub-folders of the roots that count as mods, first spelling of a name wins
+std::vector<fs::path> DiscoverModFolders(const std::vector<fs::path>& roots)
+{
+    std::vector<fs::path> discovered;
+    std::set<std::string> takenNames;
+    for (const fs::path& root : roots)
+    {
+        std::error_code statusError;
+        if (!fs::is_directory(root, statusError)) continue;
+        std::vector<fs::path> subfolders;
+        std::error_code iterationError;
+        for (fs::directory_iterator entry(root, iterationError); !iterationError && entry != fs::directory_iterator();
+             entry.increment(iterationError))
+        {
+            std::error_code entryError;
+            if (entry->is_directory(entryError)) subfolders.push_back(entry->path());
+        }
+        std::sort(subfolders.begin(), subfolders.end());
+        for (const fs::path& subfolder : subfolders)
+        {
+            const std::u8string folderName = subfolder.filename().u8string();
+            if (folderName.empty() || folderName.front() == u8'.') continue;
+            if (takenNames.insert(FoldCase(std::string(folderName.begin(), folderName.end()))).second)
+                discovered.push_back(subfolder);
+        }
+    }
+    return discovered;
+}
+
+std::vector<ModInfo> ApplyLoadOrder(std::vector<ModInfo> discovered, const std::vector<ModSetting>& settings)
+{
+    std::vector<ModInfo> ordered;
+    std::vector<bool> alreadyOrdered(discovered.size(), false);
+    for (const ModSetting& setting : settings)
+    {
+        for (size_t position = 0; position < discovered.size(); ++position)
+        {
+            if (alreadyOrdered[position] || !EqualIgnoringCase(discovered[position].folder, setting.folder)) continue;
+            alreadyOrdered[position] = true;
+            discovered[position].enabled = setting.enabled;
+            ordered.push_back(std::move(discovered[position]));
+            break;
+        }
+    }
+    for (size_t position = 0; position < discovered.size(); ++position)
+        if (!alreadyOrdered[position]) ordered.push_back(std::move(discovered[position]));
+    return ordered;
+}
+
+// Folded disc path -> its spelling in the caller's list (the first one given)
+using DiscPathIndex = std::map<std::string, std::string>;
+
+DiscPathIndex BuildDiscPathIndex(const std::vector<std::string>& discFiles)
+{
+    DiscPathIndex discPathIndex;
+    for (const std::string& discPathSpelling : discFiles) discPathIndex.emplace(FoldCase(discPathSpelling), discPathSpelling);
+    return discPathIndex;
+}
+
+bool LookUpDiscPath(const DiscPathIndex& discPathIndex, const std::string& relativePath, std::string& discPath)
+{
+    const auto found = discPathIndex.find(FoldCase(relativePath));
+    if (found == discPathIndex.end()) return false;
+    discPath = found->second;
+    return true;
+}
+
+constexpr std::string_view patchesPrefix = "patches/";
+constexpr std::array<std::string_view, 8> metadataExtensions = { ".gct", ".gif", ".jpeg", ".jpg", ".json", ".md", ".png", ".webp" };
+constexpr std::array<std::string_view, 2> metadataNames = { "mod.ini", "packed_files.bin" };
+constexpr std::array<std::string_view, 2> metadataPaths = { "main.dol", "sys/main.dol" };
+constexpr std::array<std::string_view, 3> metadataPrefixes = { "gecko/", "hooks/", "patches/" };
+
+std::string LastComponent(const std::string& relativePath)
+{
+    const size_t slashPosition = relativePath.rfind('/');
+    return slashPosition == std::string::npos ? relativePath : relativePath.substr(slashPosition + 1);
+}
+
+std::string ExtensionOf(const std::string& name)
+{
+    const size_t dotPosition = name.rfind('.');
+    return dotPosition == std::string::npos ? std::string() : name.substr(dotPosition);
+}
+
+bool IsMetadata(const std::string& relativePath)
+{
+    const std::string lowerPath = FoldCase(relativePath);
+    const std::string name = LastComponent(lowerPath);
+    const std::string extension = ExtensionOf(name);
+    const auto listed = [](const auto& table, const std::string& text) {
+        return std::find(table.begin(), table.end(), text) != table.end();
+    };
+    if (listed(metadataExtensions, extension) || listed(metadataNames, name) || listed(metadataPaths, lowerPath)) return true;
+    if (std::any_of(metadataPrefixes.begin(), metadataPrefixes.end(),
+                    [&](std::string_view prefix) { return lowerPath.starts_with(prefix); }))
+        return true;
+    return name.starts_with("readme") || Patch_FormatOf(name) != PatchFormat::None;
+}
+
+enum class OfferedFileKind { Replacement, Patch, Metadata, Unknown };
+
+struct OfferedFileClassification
+{
+    OfferedFileKind kind = OfferedFileKind::Unknown;
+    std::string discPath;   // for replacements and patches
+};
+
+OfferedFileClassification ClassifyOfferedFile(const std::string& relativePath, const DiscPathIndex& discPathIndex)
+{
+    OfferedFileClassification classification;
+    if (LookUpDiscPath(discPathIndex, relativePath, classification.discPath))
+    {
+        classification.kind = OfferedFileKind::Replacement;
+        return classification;
+    }
+    std::string target = Patch_TargetName(relativePath);
+    if (!target.empty())
+    {
+        if (StartsWithIgnoringCase(target, patchesPrefix)) target.erase(0, patchesPrefix.size());
+        if (LookUpDiscPath(discPathIndex, target, classification.discPath))
+        {
+            classification.kind = OfferedFileKind::Patch;
+            return classification;
+        }
+    }
+    classification.kind = IsMetadata(relativePath) ? OfferedFileKind::Metadata : OfferedFileKind::Unknown;
+    return classification;
+}
+
+constexpr uint64_t maximumReplacementSize = 0xFFFFFFFFull;
+constexpr size_t unknownListLimit = 5;
+
+struct ReplacementOffer
+{
+    std::string discPath;
+    fs::path ownPath;
+    uint64_t size = 0;
+    bool usable = true;   // false: size unreadable or past the limit (warned about, never used)
+};
+
+struct PatchOffer
+{
+    std::string discPath;
+    fs::path ownPath;
+    std::string relativePath;   // as offered; names the patch format
+};
+
+struct ModOffers
+{
+    std::vector<ReplacementOffer> replacements;   // in offer order, unusable ones included
+    std::vector<PatchOffer> patches;
+    std::vector<std::string> unknownRelativePaths;
+};
+
+// Sorts what one participating mod brings; replacements keep their order and a usability mark
+ModOffers OffersOfMod(const ModInfo& modInfo, const DiscPathIndex& discPathIndex)
+{
+    std::vector<FileOfFolder> offeredFiles = FilesOfFolder(modInfo.root);
+    if (modInfo.root != modInfo.dir)
+    {
+        const fs::path extraPatchesFolder = modInfo.dir / "patches";
+        std::error_code statusError;
+        if (fs::is_directory(extraPatchesFolder, statusError))
+            for (FileOfFolder& patchFile : FilesOfFolder(extraPatchesFolder))
+                offeredFiles.push_back({ std::string(patchesPrefix) + patchFile.relativePath, std::move(patchFile.ownPath) });
+    }
+    ModOffers offers;
+    for (const FileOfFolder& offeredFile : offeredFiles)
+    {
+        const OfferedFileClassification classification = ClassifyOfferedFile(offeredFile.relativePath, discPathIndex);
+        switch (classification.kind)
+        {
+        case OfferedFileKind::Replacement:
+        {
+            std::error_code sizeError;
+            const uint64_t replacementSize = fs::file_size(offeredFile.ownPath, sizeError);
+            const bool usable = !sizeError && replacementSize <= maximumReplacementSize;
+            offers.replacements.push_back({ classification.discPath, offeredFile.ownPath, usable ? replacementSize : 0, usable });
+            break;
+        }
+        case OfferedFileKind::Patch:
+            offers.patches.push_back({ classification.discPath, offeredFile.ownPath, offeredFile.relativePath });
+            break;
+        case OfferedFileKind::Unknown:
+            offers.unknownRelativePaths.push_back(offeredFile.relativePath);
+            break;
+        case OfferedFileKind::Metadata:
+            break;
+        }
+    }
+    return offers;
+}
+
+std::string JoinWithCommas(const std::vector<std::string>& items)
+{
+    std::string joined;
+    for (const std::string& item : items)
+    {
+        if (!joined.empty()) joined += ", ";
+        joined += item;
+    }
+    return joined;
+}
+
+std::string SummariseUnknownFiles(const std::vector<std::string>& unknownPaths)
+{
+    const size_t shownCount = std::min(unknownPaths.size(), unknownListLimit);
+    std::string summary = JoinWithCommas(std::vector<std::string>(unknownPaths.begin(), unknownPaths.begin() + shownCount));
+    if (unknownPaths.size() > shownCount) summary += ", ...";
+    return summary;
+}
+
+fs::path PathFromUtf8(const std::string& text)
+{
+    return fs::path(std::u8string(text.begin(), text.end()));
+}
+
+// Drops cache files that no overlay entry points at (only for a cache folder set by the caller)
+void PruneCache(const std::map<std::string, ModOverride>& overlay)
+{
+    if (s_cacheDir.empty()) return;
+    std::set<fs::path> hostNames;
+    for (const auto& overlayEntry : overlay) hostNames.insert(overlayEntry.second.host.filename());
+    std::vector<fs::path> unusedFiles;
+    std::error_code iterationError;
+    for (fs::directory_iterator cacheEntry(s_cacheDir, iterationError); !iterationError && cacheEntry != fs::directory_iterator();
+         cacheEntry.increment(iterationError))
+    {
+        std::error_code statusError;
+        if (cacheEntry->is_regular_file(statusError) && !hostNames.count(cacheEntry->path().filename()))
+            unusedFiles.push_back(cacheEntry->path());
+    }
+    for (const fs::path& unusedFile : unusedFiles)
+    {
+        std::error_code removeError;
+        fs::remove(unusedFile, removeError);
+    }
 }
 
 bool ReadAll(const fs::path& p, std::vector<uint8_t>& out)
@@ -247,206 +567,176 @@ bool PatchFile(const std::vector<ModInfo>& mods, const std::string& discPath, co
     return true;
 }
 
-}   // namespace
+}
 
 void Mods_SetCacheDir(const fs::path& dir) { s_cacheDir = dir; }
 
-void Mods_SetDirOverride(const std::string& dir) { s_dirOverride = dir; }
+void Mods_SetDirOverride(const std::string& dir)
+{
+    s_modsDirOverride = dir;
+}
 
 std::vector<fs::path> Mods_Roots(const std::string& configuredDir)
 {
-    if (!s_dirOverride.empty()) return { fs::path(s_dirOverride) };
+    if (!s_modsDirOverride.empty()) return { fs::path(s_modsDirOverride) };
     if (!configuredDir.empty()) return { fs::path(configuredDir) };
-    fs::path exe = Platform_UserDir();   // the exe directory on Windows
-    std::vector<fs::path> roots = { exe / "mods", exe / "game" / "mods", exe / ".." / "game" / "mods" };
-    // the hub: the game's own folder first (games/<game>/mods, where new mods go); the shared
-    // folders still count (mods are per release anyway)
-    if (GameFolder_PerGame() && Game_Current()) roots.insert(roots.begin(), GameFolder_Current() / "mods");
+    std::vector<fs::path> roots;
+    if (GameFolder_PerGame() && Game_Current()) roots.push_back(GameFolder_Current() / "mods");
+    const fs::path userDir = Platform_UserDir();
+    roots.push_back(userDir / "mods");
+    roots.push_back(userDir / "game" / "mods");
+    roots.push_back(userDir / ".." / "game" / "mods");
     return roots;
 }
 
 fs::path Mods_MainDir(const std::string& configuredDir)
 {
-    std::error_code ec;
-    if (GameFolder_PerGame() && Game_Current() && configuredDir.empty() && s_dirOverride.empty())
+    if (s_modsDirOverride.empty() && configuredDir.empty() && GameFolder_PerGame() && Game_Current())
         return GameFolder_Current() / "mods";
-    for (auto& r : Mods_Roots(configuredDir))
-        if (fs::is_directory(r, ec)) return fs::weakly_canonical(r, ec);
-    return Mods_Roots(configuredDir).front();
+    const std::vector<fs::path> roots = Mods_Roots(configuredDir);
+    for (const fs::path& mainCandidate : roots)
+    {
+        std::error_code existenceError;
+        if (!fs::is_directory(mainCandidate, existenceError)) continue;
+        std::error_code canonicalError;
+        const fs::path canonicalFolder = fs::weakly_canonical(mainCandidate, canonicalError);
+        return canonicalError ? fs::path() : canonicalFolder;
+    }
+    return roots.front();
 }
 
-std::vector<ModInfo> Mods_Scan(const std::vector<fs::path>& roots, const std::vector<ModSetting>& settings,
-                               const std::string& gameId)
+std::vector<ModInfo> Mods_Scan(const std::vector<fs::path>& roots, const std::vector<ModSetting>& settings, const std::string& gameId)
 {
-    std::vector<ModInfo> found;
-    std::set<std::string> seen;   // folder names, lower case: the first root wins
-    std::error_code ec;
-    for (auto& root : roots)
-    {
-        if (!fs::is_directory(root, ec)) continue;
-        std::vector<fs::path> dirs;
-        for (auto& e : fs::directory_iterator(root, ec))
-            if (e.is_directory(ec)) dirs.push_back(e.path());
-        std::sort(dirs.begin(), dirs.end());
-        for (auto& d : dirs)
-        {
-            ModInfo m;
-            m.folder = Utf8(d.filename());
-            if (m.folder.empty() || m.folder[0] == '.' || !seen.insert(Lower(m.folder)).second) continue;
-            m.dir = d;
-            m.root = ContentRoot(d);
-            for (fs::path ini : { d / "mod.ini", m.root / "mod.ini", m.root.parent_path() / "mod.ini" })
-                if (fs::exists(ini, ec))
-                {
-                    ReadIni(ini, m);
-                    break;
-                }
-            if (m.title.empty()) m.title = m.folder;
-            m.forRelease = ReleaseMatches(m.releases, gameId);
-            m.fileCount = ListFiles(m.root).size();
-            found.push_back(std::move(m));
-        }
-    }
-    // load order: the configured mods first, then the new ones (already sorted by name)
-    std::vector<ModInfo> mods;
-    std::vector<bool> used(found.size());
-    for (auto& s : settings)
-        for (size_t i = 0; i < found.size(); i++)
-            if (!used[i] && Lower(found[i].folder) == Lower(s.folder))
-            {
-                used[i] = true;
-                found[i].enabled = s.enabled;
-                mods.push_back(found[i]);
-                break;
-            }
-    for (size_t i = 0; i < found.size(); i++)
-        if (!used[i]) mods.push_back(found[i]);
-    return mods;
+    std::vector<ModInfo> discovered;
+    for (const fs::path& modFolder : DiscoverModFolders(roots)) discovered.push_back(DescribeModFolder(modFolder, gameId));
+    return ApplyLoadOrder(std::move(discovered), settings);
 }
 
 std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& mods)
 {
-    std::vector<ModSetting> s;
-    for (auto& m : mods) s.push_back({ m.folder, m.enabled });
-    return s;
+    std::vector<ModSetting> settings;
+    settings.reserve(mods.size());
+    for (const ModInfo& modInfo : mods) settings.push_back({ modInfo.folder, modInfo.enabled });
+    return settings;
 }
 
-std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& mods,
-                                                     const std::vector<std::string>& discFiles,
-                                                     const fs::path& discFilesDir)
+void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::vector<std::string>& variantFolders)
 {
-    // disc paths by lower case (Windows file names and the mods' are case-insensitive)
-    std::map<std::string, std::string> disc;
-    for (auto& f : discFiles) disc.emplace(Lower(f), f);
+    if (variantFolders.size() < 2) return;
+    // A folder missing from the settings would be placed after every listed one by the next scan,
+    // so behind its own switched-off siblings; listing the first variant here keeps it ahead of
+    // them. One already listed keeps its place and its on/off choice: the siblings go after it anyway.
+    const std::string& firstVariant = variantFolders.front();
+    const bool firstAlreadyListed = std::any_of(settings.begin(), settings.end(), [&](const ModSetting& setting) {
+        return EqualIgnoringCase(setting.folder, firstVariant);
+    });
+    if (!firstAlreadyListed) settings.push_back(ModSetting{ firstVariant, true });
+    for (size_t variantIndex = 1; variantIndex < variantFolders.size(); ++variantIndex)
+    {
+        const std::string& variantFolder = variantFolders[variantIndex];
+        std::erase_if(settings, [&](const ModSetting& setting) { return EqualIgnoringCase(setting.folder, variantFolder); });
+        settings.push_back(ModSetting{ variantFolder, false });
+    }
+}
 
-    std::map<std::string, ModOverride> result;
-    std::map<std::string, std::vector<size_t>> claimed;   // disc path -> mods that have it
-    std::map<std::string, std::vector<FilePatch>> patches;   // disc path -> patches for it, load order
-    for (size_t i = 0; i < mods.size(); i++)
+std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& modList, const std::vector<std::string>& gameFilePaths, const fs::path& installedFilesDir)
+{
+    std::map<std::string, ModOverride> overlay;
+    const DiscPathIndex discPathIndex = BuildDiscPathIndex(gameFilePaths);
+    std::map<std::string, std::vector<size_t>> contenders;   // disc path -> mod of each usable replacement offer
+    std::map<std::string, std::vector<FilePatch>> patchQueues;
+
+    // Per mod: offers, winners (first mod in list order), summary lines
+    for (size_t modPosition = 0; modPosition < modList.size(); ++modPosition)
     {
-        const ModInfo& m = mods[i];
-        if (!m.enabled) continue;
-        if (!m.forRelease)
+        const ModInfo& modInfo = modList[modPosition];
+        if (!modInfo.enabled) continue;
+        if (!modInfo.forRelease)
         {
-            LOG_INFO("mods: {} is not for this release (mod.ini releases), not loaded", m.title);
+            LOG_INFO("mods: {} is made for another release; left out", modInfo.title);
             continue;
         }
-        int replaced = 0, patched = 0;
-        std::vector<std::string> unknown;
-        std::vector<std::pair<std::string, fs::path>> modFiles = ListFiles(m.root);
-        // a mod laid out as <mod>/files/...: its patches/ folder sits next to files/
-        std::error_code pec;
-        if (m.root != m.dir && fs::is_directory(m.dir / "patches", pec))
-            for (auto& [rel, host] : ListFiles(m.dir / "patches")) modFiles.push_back({ "patches/" + rel, host });
-        for (auto& [rel, host] : modFiles)
+        const ModOffers offers = OffersOfMod(modInfo, discPathIndex);
+        size_t usableCount = 0;
+        size_t winningCount = 0;
+        for (const ReplacementOffer& replacement : offers.replacements)   // L19 and L15 in offer order
         {
-            auto d = disc.find(Lower(rel));
-            if (d == disc.end())
+            if (!replacement.usable)
             {
-                // a patch named after a disc file (<file>.bps, ...), here or under patches/
-                std::string target = Patch_TargetName(rel);
-                if (Lower(target).rfind("patches/", 0) == 0) target = target.substr(8);
-                auto t = target.empty() ? disc.end() : disc.find(Lower(target));
-                if (t != disc.end())
-                {
-                    patches[t->second].push_back({ i, host, rel });
-                    patched++;
-                }
-                else if (!IsModMetadata(rel))
-                    unknown.push_back(rel);
+                LOG_WARN("mods: {}: ignoring {}, its size is unreadable or over 4 GiB", modInfo.title, Utf8(replacement.ownPath));
                 continue;
             }
-            std::error_code ec;
-            uint64_t size = fs::file_size(host, ec);
-            if (ec || size > 0xFFFFFFFFull)
-            {
-                LOG_WARN("mods: {}: cannot use {}", m.title, Utf8(host));
+            ++usableCount;
+            contenders[replacement.discPath].push_back(modPosition);   // one entry per offered spelling
+            if (!overlay.emplace(replacement.discPath, ModOverride{ replacement.ownPath, replacement.size, modPosition }).second)
                 continue;
-            }
-            replaced++;
-            claimed[d->second].push_back(i);
-            if (result.emplace(d->second, ModOverride{ host, size, i }).second)
-                LOG_INFO("mods: {} replaces {} ({} bytes)", m.title, d->second, size);
+            ++winningCount;
+            LOG_INFO("mods: {} supplies {} ({} bytes)", modInfo.title, replacement.discPath, replacement.size);
         }
-        if (patched) LOG_INFO("mods: {} ({}) loaded: {} game files, {} patches", m.title, Utf8(m.root), replaced, patched);
-        else LOG_INFO("mods: {} ({}) loaded: {} game files", m.title, Utf8(m.root), replaced);
-        if (!unknown.empty())
-        {
-            std::string list;
-            for (size_t k = 0; k < unknown.size() && k < 5; k++) list += (k ? ", " : "") + unknown[k];
-            if (unknown.size() > 5) list += ", ...";
-            LOG_INFO("mods: {}: {} files are not game files (ignored): {}", m.title, unknown.size(), list);
-        }
+        for (const PatchOffer& patch : offers.patches)
+            patchQueues[patch.discPath].push_back(FilePatch{ modPosition, patch.ownPath, patch.relativePath });
+        const std::string patchCount = offers.patches.empty() ? std::string() : std::format(", {} patch file(s)", offers.patches.size());
+        LOG_INFO("mods: {} (content in {}): {} game file(s) offered, {} in use{}", modInfo.title, Utf8(modInfo.root),
+                 usableCount, winningCount, patchCount);
+        if (!offers.unknownRelativePaths.empty())
+            LOG_INFO("mods: {} holds {} file(s) the game never reads: {}", modInfo.title, offers.unknownRelativePaths.size(),
+                     SummariseUnknownFiles(offers.unknownRelativePaths));
     }
-    for (auto& [path, who] : claimed)
-        if (who.size() > 1)
-        {
-            std::string others;
-            for (size_t k = 1; k < who.size(); k++) others += (k > 1 ? ", " : "") + mods[who[k]].title;
-            LOG_WARN("mods: {} is replaced by more than one mod; {} wins (load order) over {}", path,
-                     mods[who[0]].title, others);
-        }
-    // patches: onto the file the game would get otherwise (a replacing mod's or the install's)
-    for (auto& [path, list] : patches)
+
+    // Disc paths several mods replace, in byte order
+    for (const auto& [discPath, offeringMods] : contenders)
     {
-        auto r = result.find(path);
-        fs::path base = r != result.end() ? r->second.host : discFilesDir / fs::path(std::u8string(path.begin(), path.end()));
-        if (r == result.end() && discFilesDir.empty())
+        if (offeringMods.size() < 2) continue;
+        std::vector<std::string> contenderTitles;
+        for (size_t position = 1; position < offeringMods.size(); ++position) contenderTitles.push_back(modList[offeringMods[position]].title);
+        LOG_WARN("mods: {} comes from several mods; {} is used, not {}", discPath, modList[offeringMods.front()].title,
+                 JoinWithCommas(contenderTitles));
+    }
+
+    // Patch queues on top of the winning replacement or the installed file
+    for (const auto& [discPath, queue] : patchQueues)
+    {
+        fs::path base;
+        const auto replaced = overlay.find(discPath);
+        if (replaced != overlay.end()) base = replaced->second.host;
+        else if (!installedFilesDir.empty()) base = installedFilesDir / PathFromUtf8(discPath);
+        else
         {
-            LOG_WARN("mods: {} has patches but the installed file isn't known here; not patched", path);
+            LOG_WARN("mods: patches for {} skipped: the installed game files are not known", discPath);
             continue;
         }
-        ModOverride o;
-        if (PatchFile(mods, path, base, list, o)) result[path] = o;
+        ModOverride patchedOverride;
+        if (PatchFile(modList, discPath, base, queue, patchedOverride)) overlay[discPath] = patchedOverride;
     }
-    // the cache is the program's own: patched files no mod makes any more (made from an
-    // older patch or file, or by a mod now turned off) are removed
-    if (!s_cacheDir.empty())
-    {
-        std::set<fs::path> used;
-        for (auto& [path, o] : result) used.insert(o.host.filename());
-        std::error_code ec;
-        for (auto& e : fs::directory_iterator(s_cacheDir, ec))
-            if (e.is_regular_file(ec) && !used.count(e.path().filename())) fs::remove(e.path(), ec);
-    }
-    return result;
+
+    PruneCache(overlay);
+    return overlay;
 }
 
 fs::path Mods_LongPath(const fs::path& p)
 {
-#ifndef _WIN32
-    return p;   // no MAX_PATH limit
+#ifdef _WIN32
+    static const std::wstring extendedPrefix = L"\\\\?\\";
+    static const std::wstring uncPrefix = L"\\\\?\\UNC\\";
+    if (p.native().starts_with(extendedPrefix)) return p;
+    std::error_code absoluteError;
+    fs::path absolutePath = fs::absolute(p, absoluteError);
+    // A failed absolute() leaves nothing usable: carry on with an empty path, which yields the bare prefix.
+    if (absoluteError) absolutePath.clear();
+    const std::wstring normalisedText = absolutePath.lexically_normal().make_preferred().native();
+    if (normalisedText.starts_with(L"\\\\")) return fs::path(uncPrefix + normalisedText.substr(2));
+    return fs::path(extendedPrefix + normalisedText);
 #else
-    const std::wstring prefix = LR"(\\?\)";
-    if (p.native().rfind(prefix, 0) == 0) return p;
-    std::error_code ec;
-    fs::path abs = fs::absolute(p, ec).lexically_normal();
-    abs.make_preferred();
-    const std::wstring& w = abs.native();
-    if (w.rfind(LR"(\\)", 0) == 0) return fs::path(prefix + L"UNC\\" + w.substr(2));   // \\server\share
-    return fs::path(prefix + w);
+    return p;
 #endif
 }
 
-void Mods_SetLoaded(std::vector<ModInfo> mods) { s_loaded = std::move(mods); }
-const std::vector<ModInfo>& Mods_Loaded() { return s_loaded; }
+void Mods_SetLoaded(std::vector<ModInfo> mods)
+{
+    s_loadedMods = std::move(mods);
+}
+
+const std::vector<ModInfo>& Mods_Loaded()
+{
+    return s_loadedMods;
+}

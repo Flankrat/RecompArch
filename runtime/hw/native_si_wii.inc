@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The Wii SDK's SI library (SIBios.c) as games link it, word for word, for native_si.cpp's checks:
 // { word, mask }. Masked: the bl targets (kBl), the library's blocks' addresses (a lis and the
 // loads, stores and addi that use it) and the small-data offsets (r13). Two builds:

@@ -1,139 +1,223 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// DXBC container fixups for bytecode from Wine's d3dcompiler (see dxbc_fixup.h).
+// SPDX-License-Identifier: GPL-2.0-or-later
+// DXBC container helpers (dxbc_fixup.h): the container checksum and the pixel shader
+// declaration-order fix for DXVK 2.6.2.
+//
+// Container layout (little-endian): "DXBC", 16-byte checksum, version (1.0), total size, chunk
+// count, then one offset per chunk; a chunk is a 4-character tag, its data size, its data. The
+// program is in the "SHDR" (SM4) or "SHEX" (SM5) chunk as 32-bit tokens.
 #include "dxbc_fixup.h"
-
+#include <cmath>
 #include <cstring>
 #include <vector>
 
-// ---------------------------------------------------------------------- checksum
-static uint32_t Rol(uint32_t x, int c) { return (x << c) | (x >> (32 - c)); }
-
-static void Md5Block(uint32_t s[4], const uint32_t m[16])
+namespace
 {
-    static const uint32_t K[64] = {
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391 };
-    static const int R[16] = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 };
-    uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
-    for (int i = 0; i < 64; i++)
-    {
-        uint32_t f;
-        int g;
-        if (i < 16) { f = (b & c) | (~b & d); g = i; }
-        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
-        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
-        else { f = c ^ (b | ~d); g = (7 * i) & 15; }
-        uint32_t t = d;
-        d = c;
-        c = b;
-        b = b + Rol(a + f + K[i] + m[g], R[(i / 16) * 4 + (i & 3)]);
-        a = t;
-    }
-    s[0] += a; s[1] += b; s[2] += c; s[3] += d;
+// little-endian 32-bit read / write at any alignment
+uint32_t Load32(const uint8_t* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-// MD5 over the container after the checksum field, with DXBC's own final block layout:
-// the bit count goes first in the last block and (bytes * 2 + 1) last, instead of MD5's
-// 64-bit length at the end.
+void Store32(uint8_t* p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+// RFC 1321 section 3.4, table T: entry k holds floor(2^32 * |sin(k + 1)|), k + 1 in radians.
+// Built by the constructor of a function-local static, which C++ runs exactly once even when
+// several shader threads arrive together.
+struct Md5AdditiveConstants
+{
+    uint32_t entries[64];
+    Md5AdditiveConstants()
+    {
+        for (int index = 0; index < 64; ++index)
+        {
+            const double magnitude = std::abs(std::sin(static_cast<double>(index + 1)));
+            entries[index] = static_cast<uint32_t>(magnitude * 4294967296.0);   // truncation is the floor here
+        }
+    }
+};
+
+const Md5AdditiveConstants& AdditiveConstants()
+{
+    static const Md5AdditiveConstants table;
+    return table;
+}
+
+uint32_t RotateWordLeft(uint32_t word, unsigned distance)
+{
+    return (word << distance) | (word >> (32u - distance));   // distance is 4..23 here, never 0
+}
+
+// One 64-byte block of RFC 1321 section 3.4 folded into state (A, B, C, D).
+void Md5Block(uint32_t state[4], const uint8_t* block)
+{
+    // shift for each step position (step mod 4), one row per round
+    static constexpr unsigned kRotationAmounts[4][4] = { { 7, 12, 17, 22 }, { 5, 9, 14, 20 }, { 4, 11, 16, 23 }, { 6, 10, 15, 21 } };
+    // which message word a step reads: (start + stride * position) mod 16 within each round
+    static constexpr unsigned kMessageWordStart[4] = { 0, 1, 5, 0 };
+    static constexpr unsigned kMessageWordStride[4] = { 1, 5, 3, 7 };
+
+    uint32_t message[16];
+    for (unsigned wordIndex = 0; wordIndex < 16; ++wordIndex) message[wordIndex] = Load32(block + wordIndex * 4);
+
+    const uint32_t* additive = AdditiveConstants().entries;
+    uint32_t working[4] = { state[0], state[1], state[2], state[3] };
+    for (unsigned step = 0; step < 64; ++step)
+    {
+        const unsigned roundIndex = step / 16;
+        const unsigned position = step % 16;
+        // instead of renaming the four words after each step, the updated slot walks back by one
+        const unsigned target = (4 - step % 4) % 4;
+        const uint32_t second = working[(target + 1) % 4];
+        const uint32_t third = working[(target + 2) % 4];
+        const uint32_t fourth = working[(target + 3) % 4];
+        uint32_t mixed;
+        switch (roundIndex)
+        {
+        case 0: mixed = (second & third) | (~second & fourth); break;   // F
+        case 1: mixed = (second & fourth) | (third & ~fourth); break;   // G
+        case 2: mixed = second ^ third ^ fourth; break;                 // H
+        default: mixed = third ^ (second | ~fourth); break;             // I
+        }
+        const unsigned wordIndex = (kMessageWordStart[roundIndex] + kMessageWordStride[roundIndex] * position) % 16;
+        const uint32_t sum = working[target] + mixed + message[wordIndex] + additive[step];
+        working[target] = second + RotateWordLeft(sum, kRotationAmounts[roundIndex][step % 4]);
+    }
+    for (unsigned lane = 0; lane < 4; ++lane) state[lane] += working[lane];
+}
+
+// ------------------------------------------------------------ program tokens
+constexpr uint32_t kOpCustomData = 0x35;   // its length is the next token, not bits 24-30
+
+bool IsInputDecl(uint32_t op) { return op >= 0x5F && op <= 0x64; }    // dcl_input .. dcl_input_ps_siv
+bool IsOutputDecl(uint32_t op) { return op >= 0x65 && op <= 0x67; }   // dcl_output .. dcl_output_siv
+
+bool IsProgramTag(const uint8_t* tag) { return memcmp(tag, "SHDR", 4) == 0 || memcmp(tag, "SHEX", 4) == 0; }
+
+// Reorders the declarations of one pixel shader program (tokens of the SHDR/SHEX chunk, in the
+// container's byte order) in place. False, with nothing written, when there is nothing to do
+// or the program doesn't walk cleanly.
+bool ReorderProgram(uint8_t* prog, uint32_t chunkBytes)
+{
+    const uint32_t version = Load32(prog);
+    if ((version >> 16) != 0) return false;   // pixel shaders only
+    const uint32_t length = Load32(prog + 4);   // in tokens, the two header tokens included
+    if (length > chunkBytes / 4) return false;
+
+    struct Instr
+    {
+        uint32_t start, len;
+        bool output;
+    };
+    std::vector<Instr> instrs;
+    int latestDeclarationSlot = -1;
+    for (uint32_t pos = 2; pos < length;)
+    {
+        const uint32_t token = Load32(prog + (size_t)pos * 4);
+        const uint32_t op = token & 0x7FF;
+        uint32_t len;
+        if (op == kOpCustomData)
+        {
+            if (pos + 1 >= length) return false;
+            len = Load32(prog + (size_t)(pos + 1) * 4);
+        }
+        else
+            len = (token >> 24) & 0x7F;
+        if (len == 0 || len > length - pos) return false;   // the walk would lose its place
+        if (IsInputDecl(op)) latestDeclarationSlot = (int)instrs.size();
+        instrs.push_back({ pos, len, IsOutputDecl(op) });
+        pos += len;
+    }
+    if (latestDeclarationSlot < 0) return false;
+
+    // the new order of instructions 0..latestDeclarationSlot: everything else as it was, then the outputs
+    std::vector<int> order;
+    std::vector<int> outputs;
+    for (int i = 0; i <= latestDeclarationSlot; i++) (instrs[i].output ? outputs : order).push_back(i);
+    if (outputs.empty()) return false;
+    order.insert(order.end(), outputs.begin(), outputs.end());
+
+    // copy the affected range out, then write it back in the new order (same total size)
+    const uint32_t rangeStart = instrs[0].start;
+    const uint32_t rangeEnd = instrs[latestDeclarationSlot].start + instrs[latestDeclarationSlot].len;
+    std::vector<uint8_t> old(prog + (size_t)rangeStart * 4, prog + (size_t)rangeEnd * 4);
+    uint8_t* out = prog + (size_t)rangeStart * 4;
+    for (int i : order)
+    {
+        const size_t bytes = (size_t)instrs[i].len * 4;
+        memcpy(out, old.data() + (size_t)(instrs[i].start - rangeStart) * 4, bytes);
+        out += bytes;
+    }
+    return true;
+}
+}   // namespace
+
 void DxbcChecksum(const void* data, size_t size, uint32_t out[4])
 {
-    const uint8_t* p = (const uint8_t*)data + 20;
-    uint32_t n = size > 20 ? (uint32_t)(size - 20) : 0;
-    uint32_t s[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
-    uint32_t m[16];
-    uint32_t full = n & ~63u;
-    for (uint32_t i = 0; i < full; i += 64)
-    {
-        memcpy(m, p + i, 64);
-        Md5Block(s, m);
-    }
-    uint32_t rest = n - full;
-    uint8_t blk[64] = {};
+    // RFC 1321 section 3.3 starting words A, B, C, D
+    uint32_t state[4] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u };
+    // "DXBC" and the stored checksum itself are not hashed
+    constexpr size_t kHashedRangeStart = 20;
+    const uint8_t* p = static_cast<const uint8_t*>(data) + kHashedRangeStart;
+    const size_t n = size > kHashedRangeStart ? size - kHashedRangeStart : 0;
+    const size_t whole = n - n % 64;   // bytes in complete 64-byte blocks
+    for (size_t blockStart = 0; blockStart < whole; blockStart += 64) Md5Block(state, p + blockStart);
+
+    // the tail, padded the container's way (not RFC 1321's): the bit count goes at the front of
+    // the last block and 2n + 1 at its end
+    const size_t rest = n - whole;
+    const uint32_t bits = (uint32_t)(n * 8);
+    const uint32_t tailWord = (uint32_t)(n * 2 + 1);
+    uint8_t block[64];
+    memset(block, 0, sizeof(block));
     if (rest < 56)
     {
-        uint32_t bits = n * 8;
-        memcpy(blk, &bits, 4);
-        memcpy(blk + 4, p + full, rest);
-        blk[4 + rest] = 0x80;
+        Store32(block, bits);
+        if (rest) memcpy(block + 4, p + whole, rest);
+        block[4 + rest] = 0x80;
+        Store32(block + 60, tailWord);
+        Md5Block(state, block);
     }
     else
     {
-        memcpy(blk, p + full, rest);
-        blk[rest] = 0x80;
-        memcpy(m, blk, 64);
-        Md5Block(s, m);
-        memset(blk, 0, 64);
-        uint32_t bits = n * 8;
-        memcpy(blk, &bits, 4);
+        memcpy(block, p + whole, rest);
+        block[rest] = 0x80;
+        Md5Block(state, block);
+        memset(block, 0, sizeof(block));
+        Store32(block, bits);
+        Store32(block + 60, tailWord);
+        Md5Block(state, block);
     }
-    uint32_t tail = n * 2 + 1;
-    memcpy(blk + 60, &tail, 4);
-    memcpy(m, blk, 64);
-    Md5Block(s, m);
-    memcpy(out, s, 16);
+    for (int i = 0; i < 4; i++) out[i] = state[i];
 }
-
-// ---------------------------------------------------------------------- declaration order
-static uint32_t Rd(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 bool FixDxbcDeclarationOrder(void* data, size_t size)
 {
-    uint8_t* d = (uint8_t*)data;
-    if (size < 32 || memcmp(d, "DXBC", 4) != 0 || Rd(d + 24) > size) return false;
-    uint32_t chunks = Rd(d + 28);
-    if (chunks > (size - 32) / 4) return false;
-    for (uint32_t c = 0; c < chunks; c++)
+    uint8_t* blob = (uint8_t*)data;
+    if (!blob || size < 32 || memcmp(blob, "DXBC", 4) != 0) return false;
+    const uint32_t total = Load32(blob + 24);
+    if (total > size) return false;
+    const uint32_t chunks = Load32(blob + 28);
+    if (32 + (uint64_t)chunks * 4 > size) return false;
+
+    for (uint32_t tableEntry = 0; tableEntry < chunks; ++tableEntry)
     {
-        uint32_t off = Rd(d + 32 + c * 4);
-        if (off > size - 8) return false;
-        if (memcmp(d + off, "SHDR", 4) != 0 && memcmp(d + off, "SHEX", 4) != 0) continue;
-        uint32_t bytes = Rd(d + off + 4);
-        if (bytes > size - off - 8 || bytes < 8) return false;
-        uint8_t* code = d + off + 8;
-        if ((Rd(code) >> 16) != 0) return false;   // program type 0: pixel shader
-        uint32_t count = Rd(code + 4);
-        if (count > bytes / 4) return false;
-
-        // instruction boundaries (dword index of each instruction)
-        std::vector<uint32_t> start;
-        uint32_t lastInput = ~0u;
-        for (uint32_t i = 2; i < count;)
-        {
-            uint32_t tok = Rd(code + i * 4);
-            uint32_t op = tok & 0x7FF;
-            uint32_t len = op == 0x35 ? (i + 1 < count ? Rd(code + i * 4 + 4) : 0) : (tok >> 24) & 0x7F;
-            if (len == 0 || len > count - i) return false;
-            if (op >= 0x5F && op <= 0x64) lastInput = (uint32_t)start.size();   // dcl_input*
-            start.push_back(i);
-            i += len;
-        }
-        if (lastInput == ~0u) return false;
-        start.push_back(count);
-
-        // dcl_output* that come before the last input move to just after it
-        std::vector<uint32_t> before, moved;
-        for (uint32_t k = 0; k <= lastInput; k++)
-        {
-            uint32_t op = Rd(code + start[k] * 4) & 0x7FF;
-            (op >= 0x65 && op <= 0x67 ? moved : before).push_back(k);
-        }
-        if (moved.empty()) return false;
-        std::vector<uint8_t> out;
-        out.reserve((start[lastInput + 1] - 2) * 4);
-        for (auto* list : { &before, &moved })
-            for (uint32_t k : *list)
-                out.insert(out.end(), code + start[k] * 4, code + start[k + 1] * 4);
-        memcpy(code + 8, out.data(), out.size());
-
+        const uint32_t off = Load32(blob + 32 + static_cast<size_t>(tableEntry) * 4);
+        if (static_cast<uint64_t>(off) + 8 > size) return false;   // tag and length must fit
+        if (!IsProgramTag(blob + off)) continue;
+        // the first program chunk decides; later ones are never looked at
+        const uint32_t bytes = Load32(blob + off + 4);
+        if (bytes < 8 || (uint64_t)off + 8 + bytes > size) return false;
+        if (!ReorderProgram(blob + off + 8, bytes)) return false;
+        // new checksum over the container's own size (bytes 24-27)
         uint32_t sum[4];
-        DxbcChecksum(d, Rd(d + 24), sum);
-        memcpy(d + 4, sum, 16);
+        DxbcChecksum(blob, total, sum);
+        for (int i = 0; i < 4; i++) Store32(blob + 4 + i * 4, sum[i]);
         return true;
     }
     return false;

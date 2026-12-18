@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "ui_image.h"
 #include "../log.h"
 #include "../net/http.h"
@@ -20,22 +20,26 @@
 
 namespace
 {
-struct Image
+// One picture: where it is in loading, its decoded pixels until they become a texture, and
+// the texture's view once made
+enum class Load { Pending, Loading, Decoded, Ready, Failed };
+struct Entry
 {
-    enum State { Queued, Loading, Decoded, Ready, Failed } state = Queued;
-    std::vector<uint8_t> rgba;
-    int w = 0, h = 0;
-    ID3D11ShaderResourceView* srv = nullptr;
+    Load state = Load::Pending;
+    std::vector<uint8_t> rgba;   // RGBA8 rows, kept only between decoding and upload
+    uint32_t w = 0, h = 0;
+    ID3D11ShaderResourceView* view = nullptr;
 };
 
-std::mutex s_mutex;
-// never destroyed: the detached worker can still be waiting on it when the process exits
-// (glibc's destructor would wait for it)
-std::condition_variable& s_cv = *new std::condition_variable;
-std::map<std::string, std::shared_ptr<Image>> s_images;
-std::deque<std::string> s_queue;
-bool s_worker = false;
-ID3D11Device* s_device = nullptr;   // UI thread only
+// Everything below is shared with the worker thread and guarded by s_lock (s_textureDevice excepted)
+std::mutex s_lock;
+// Signals the worker thread that a request was queued. Allocated with new and never deleted on purpose:
+// that thread is detached and may still be blocked on it while the process exits.
+std::condition_variable& s_wake = *new std::condition_variable;
+std::map<std::string, std::shared_ptr<Entry>> s_entries;   // by URL
+std::deque<std::string> s_pendingUrls;                           // URLs waiting to be loaded
+bool s_workerRunning = false;
+ID3D11Device* s_textureDevice = nullptr;   // textures are made on this one (UI thread only)
 
 // Cuts the fully (nearly) transparent rows and columns around a picture's content
 void TrimTransparent(uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
@@ -57,25 +61,28 @@ void TrimTransparent(uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
     rgba = std::move(out);
 }
 
+// The loader thread: reads and decodes one requested picture at a time
 void Worker()
 {
     for (;;)
     {
         std::string url;
-        std::shared_ptr<Image> img;
+        std::shared_ptr<Entry> entry;
         {
-            std::unique_lock lk(s_mutex);
-            s_cv.wait(lk, [] { return !s_queue.empty(); });
-            url = s_queue.back();   // the newest request first: what is on screen now
-            s_queue.pop_back();
-            auto it = s_images.find(url);
-            if (it == s_images.end()) continue;   // dropped with its device
-            img = it->second;
-            img->state = Image::Loading;
+            std::unique_lock lock(s_lock);
+            s_wake.wait(lock, [] { return !s_pendingUrls.empty(); });
+            // the newest request first: that is what is on screen right now
+            url = std::move(s_pendingUrls.back());
+            s_pendingUrls.pop_back();
+            auto it = s_entries.find(url);
+            if (it == s_entries.end()) continue;   // dropped meanwhile (device changed)
+            entry = it->second;
+            entry->state = Load::Loading;
         }
-        std::string body, error;
-        std::vector<uint8_t> rgba;
+        // filled in by the reading and decoding below
         uint32_t w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+        std::string body, error;
         // "file:<path>": a picture on this PC (the game list's game icons), else a web address
         bool got, raw = false;
         if (url.rfind("file:", 0) == 0 && url.size() > 5 && url.ends_with(".rgba"))
@@ -106,73 +113,84 @@ void Worker()
         // a picture on this PC (the game list's): fully transparent borders cut off, so it fills
         // its box (tools/game_icon.py centres banners in a square with transparent sides)
         if (ok && url.rfind("file:", 0) == 0) TrimTransparent(w, h, rgba);
-        if (!ok) LOG_DEBUG("ui image {}: {}", url, error.empty() ? "cannot decode" : error);
-        std::lock_guard lk(s_mutex);
-        img->rgba = std::move(rgba);
-        img->w = (int)w;
-        img->h = (int)h;
-        img->state = ok ? Image::Decoded : Image::Failed;
+        if (!ok) LOG_DEBUG("ui image: {} not loaded: {}", url, error.empty() ? std::string("not a picture it can decode") : error);
+        // hand the result to the UI thread
+        std::lock_guard lock(s_lock);
+        if (ok)
+        {
+            entry->rgba = std::move(rgba);
+            entry->w = w;
+            entry->h = h;
+            entry->state = Load::Decoded;
+        }
+        else
+            entry->state = Load::Failed;
     }
 }
 }   // namespace
 
 void UiImage_SetDevice(ID3D11Device* device)
 {
-    std::lock_guard lk(s_mutex);
-    if (device == s_device) return;
-    for (auto& [url, img] : s_images)
-        if (img->srv)
+    std::lock_guard lock(s_lock);
+    if (device == s_textureDevice) return;
+    // textures belong to the old device: let them go, and forget those pictures so they are
+    // loaded again for the new one
+    for (auto& [url, e] : s_entries)
+        if (e->view)
         {
-            img->srv->Release();
-            img->srv = nullptr;
-            img->state = Image::Failed;
+            e->view->Release();
+            e->view = nullptr;
+            e->state = Load::Failed;
         }
-    // dropped textures load again for the next device
-    for (auto it = s_images.begin(); it != s_images.end();)
-        it = it->second->state == Image::Failed ? s_images.erase(it) : std::next(it);
-    s_device = device;
+    std::erase_if(s_entries, [](const auto& kv) { return kv.second->state == Load::Failed; });
+    s_textureDevice = device;
 }
 
 ImTextureID UiImage_Get(const std::string& url, ImVec2* size)
 {
-    if (url.empty() || !s_device) return ImTextureID{};
-    std::lock_guard lk(s_mutex);
-    auto& img = s_images[url];
-    if (!img)
+    if (url.empty() || !s_textureDevice) return ImTextureID{};
+    std::lock_guard lock(s_lock);
+    auto it = s_entries.find(url);
+    if (it == s_entries.end())
     {
-        img = std::make_shared<Image>();
-        s_queue.push_back(url);
-        if (!s_worker)
+        // first time asked: queue it, starting the loader thread the first time
+        s_entries[url] = std::make_shared<Entry>();
+        s_pendingUrls.push_back(url);
+        if (!s_workerRunning)
         {
-            s_worker = true;
+            s_workerRunning = true;
             std::thread(Worker).detach();
         }
-        s_cv.notify_one();
+        s_wake.notify_one();
         return ImTextureID{};
     }
-    if (img->state == Image::Decoded)
+    Entry& e = *it->second;
+    if (e.state == Load::Decoded)
     {
-        D3D11_TEXTURE2D_DESC td{};
-        td.Width = img->w;
-        td.Height = img->h;
+        // decoded pixels waiting: make them a texture of the UI's device (once)
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = e.w;
+        td.Height = e.h;
         td.MipLevels = 1;
         td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_IMMUTABLE;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA sd{ img->rgba.data(), (UINT)img->w * 4, 0 };
+        D3D11_SUBRESOURCE_DATA init = {};
+        init.pSysMem = e.rgba.data();
+        init.SysMemPitch = e.w * 4;
         ID3D11Texture2D* tex = nullptr;
-        if (SUCCEEDED(s_device->CreateTexture2D(&td, &sd, &tex)))
+        if (SUCCEEDED(s_textureDevice->CreateTexture2D(&td, &init, &tex)) && tex)
         {
-            s_device->CreateShaderResourceView(tex, nullptr, &img->srv);
-            tex->Release();
+            s_textureDevice->CreateShaderResourceView(tex, nullptr, &e.view);
+            tex->Release();   // (the view keeps the texture alive)
         }
-        img->rgba.clear();
-        img->rgba.shrink_to_fit();
-        img->state = img->srv ? Image::Ready : Image::Failed;
+        e.rgba.clear();
+        e.rgba.shrink_to_fit();
+        e.state = e.view ? Load::Ready : Load::Failed;
     }
-    if (img->state != Image::Ready) return ImTextureID{};
-    if (size) *size = ImVec2((float)img->w, (float)img->h);
-    return (ImTextureID)(intptr_t)img->srv;
+    if (e.state != Load::Ready) return ImTextureID{};
+    if (size) *size = ImVec2((float)e.w, (float)e.h);
+    return (ImTextureID)(intptr_t)e.view;
 }

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/dol.py's search for a program stored inside a main.dol section
 (embedded_dol: Rogue Squadron II keeps one as it is, Rogue Squadron III zlib-compressed), on
 made-up DOLs.

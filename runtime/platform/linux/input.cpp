@@ -1,124 +1,146 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Controllers (SDL3 gamepads, Steam Input's virtual pads included), keyboard and mouse
-// on Linux, translated to XInput's layout and Windows key codes.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Input on Linux: controllers, the keyboard and the mouse are all read through SDL3. Controllers
+// use SDL's gamepad API, so the virtual controllers that Steam Input sets up work as well. Each
+// newly connected controller gets the lowest player slot that is still free. Key bindings are
+// stored as Windows virtual-key codes, and this file translates them to SDL scancodes.
 #include "../input.h"
 #include "sdl.h"
 #include "../sdl_gamepad.h"
 #include "../../input/gamepad.h"
 #include "../../log.h"
-
 #include <mutex>
 
 namespace
 {
-std::mutex s_padMutex;
-SDL_Gamepad* s_pads[4];   // player slots, in the order the controllers were connected
+// The four player slots. Connects and disconnects come in on the main thread, the game reads
+// from its own thread, so every access holds the mutex.
+std::mutex s_padLock;
+SDL_Gamepad* s_openControllers[4] = {};
 
-void AddPad(SDL_JoystickID id)
+// A gamepad was connected: put it in the first free slot (unless it already has one).
+void OpenIntoFreeSlot(SDL_JoystickID id)
 {
-    std::lock_guard lk(s_padMutex);
-    for (SDL_Gamepad* p : s_pads)
-        if (p && SDL_GetGamepadID(p) == id) return;
+    std::lock_guard<std::mutex> lock(s_padLock);
+    for (SDL_Gamepad* p : s_openControllers)
+        if (p && SDL_GetGamepadID(p) == id) return;   // already in a slot
     for (int i = 0; i < 4; i++)
-        if (!s_pads[i])
+    {
+        if (s_openControllers[i]) continue;
+        s_openControllers[i] = SDL_OpenGamepad(id);
+        if (s_openControllers[i])
         {
-            s_pads[i] = SDL_OpenGamepad(id);
-            if (s_pads[i]) LOG_INFO("controller {} connected: {}", i + 1, SDL_GetGamepadName(s_pads[i]) ? SDL_GetGamepadName(s_pads[i]) : "?");
-            return;
+            const char* name = SDL_GetGamepadName(s_openControllers[i]);
+            LOG_INFO("controller in slot {}: {}", i + 1, name ? name : "?");
         }
+        return;
+    }
+    // all four slots are taken: this one is not used
 }
 
-void RemovePad(SDL_JoystickID id)
+// A gamepad was disconnected: free every slot that held it.
+void CloseAndFreeSlot(SDL_JoystickID id)
 {
-    std::lock_guard lk(s_padMutex);
+    std::lock_guard<std::mutex> lock(s_padLock);
     for (int i = 0; i < 4; i++)
-        if (s_pads[i] && SDL_GetGamepadID(s_pads[i]) == id)
+    {
+        if (s_openControllers[i] && SDL_GetGamepadID(s_openControllers[i]) == id)
         {
-            LOG_INFO("controller {} disconnected", i + 1);
-            SDL_CloseGamepad(s_pads[i]);
-            s_pads[i] = nullptr;
+            SDL_CloseGamepad(s_openControllers[i]);
+            s_openControllers[i] = nullptr;
+            LOG_INFO("controller in slot {} was disconnected", i + 1);
         }
-}
-}   // namespace
-
-void Input_HandleEvent(const SDL_Event& e)
-{
-    if (e.type == SDL_EVENT_GAMEPAD_ADDED) AddPad(e.gdevice.which);
-    else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
+    }
 }
 
-bool Pad_Read(int index, PadState& out)
+// The SDL scancode for a Windows virtual-key code (SDL_SCANCODE_UNKNOWN if none).
+SDL_Scancode ScancodeFor(int vk)
 {
-    std::lock_guard lk(s_padMutex);
-    SDL_Gamepad* p = index >= 0 && index < 4 ? s_pads[index] : nullptr;
-    if (!p) return false;
-    SdlGamepad_Read(p, out);
+    if (vk >= 'A' && vk <= 'Z') return (SDL_Scancode)(SDL_SCANCODE_A + (vk - 'A'));
+    if (vk >= '1' && vk <= '9') return (SDL_Scancode)(SDL_SCANCODE_1 + (vk - '1'));
+    if (vk == '0') return SDL_SCANCODE_0;
+    if (vk >= VK_F1 && vk <= VK_F12) return (SDL_Scancode)(SDL_SCANCODE_F1 + (vk - VK_F1));
+    if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return (SDL_Scancode)(SDL_SCANCODE_KP_1 + (vk - VK_NUMPAD1));
+    switch (vk)
+    {
+    case VK_NUMPAD0: return SDL_SCANCODE_KP_0;
+    case VK_SPACE: return SDL_SCANCODE_SPACE;
+    case VK_RETURN: return SDL_SCANCODE_RETURN;
+    case VK_BACK: return SDL_SCANCODE_BACKSPACE;
+    case VK_TAB: return SDL_SCANCODE_TAB;
+    case VK_ESCAPE: return SDL_SCANCODE_ESCAPE;
+    case VK_LSHIFT: return SDL_SCANCODE_LSHIFT;
+    case VK_RSHIFT: return SDL_SCANCODE_RSHIFT;
+    case VK_LCONTROL: return SDL_SCANCODE_LCTRL;
+    case VK_RCONTROL: return SDL_SCANCODE_RCTRL;
+    case VK_LMENU: return SDL_SCANCODE_LALT;
+    case VK_RMENU: return SDL_SCANCODE_RALT;
+    case VK_UP: return SDL_SCANCODE_UP;
+    case VK_DOWN: return SDL_SCANCODE_DOWN;
+    case VK_LEFT: return SDL_SCANCODE_LEFT;
+    case VK_RIGHT: return SDL_SCANCODE_RIGHT;
+    case VK_INSERT: return SDL_SCANCODE_INSERT;
+    case VK_DELETE: return SDL_SCANCODE_DELETE;
+    case VK_HOME: return SDL_SCANCODE_HOME;
+    case VK_END: return SDL_SCANCODE_END;
+    case VK_PRIOR: return SDL_SCANCODE_PAGEUP;
+    case VK_NEXT: return SDL_SCANCODE_PAGEDOWN;
+    default: return SDL_SCANCODE_UNKNOWN;
+    }
+}
+}  // namespace
+
+void Input_HandleEvent(const SDL_Event& event)
+{
+    // Only connects and disconnects matter here; buttons and sticks are read on demand.
+    if (event.type == SDL_EVENT_GAMEPAD_ADDED)
+        OpenIntoFreeSlot(event.gdevice.which);
+    else if (event.type == SDL_EVENT_GAMEPAD_REMOVED)
+        CloseAndFreeSlot(event.gdevice.which);
+}
+
+bool Key_Down(int virtualKey)
+{
+    // Mouse buttons come from SDL's mouse state.
+    SDL_MouseButtonFlags mask = 0;
+    switch (virtualKey)
+    {
+    case VK_LBUTTON: mask = SDL_BUTTON_LMASK; break;
+    case VK_RBUTTON: mask = SDL_BUTTON_RMASK; break;
+    case VK_MBUTTON: mask = SDL_BUTTON_MMASK; break;
+    case VK_XBUTTON1: mask = SDL_BUTTON_X1MASK; break;
+    case VK_XBUTTON2: mask = SDL_BUTTON_X2MASK; break;
+    default: break;
+    }
+    if (mask) return (SDL_GetMouseState(nullptr, nullptr) & mask) != 0;
+    // Keys come from SDL's keyboard state array.
+    SDL_Scancode sc = ScancodeFor(virtualKey);
+    if (sc == SDL_SCANCODE_UNKNOWN) return false;
+    int count = 0;
+    const bool* keys = SDL_GetKeyboardState(&count);
+    return keys && (int)sc < count && keys[sc];
+}
+
+bool Pad_PlayStation(int port)
+{
+    std::lock_guard<std::mutex> lock(s_padLock);
+    return port >= 0 && port < 4 && s_openControllers[port] && SdlGamepad_PlayStation(s_openControllers[port]);
+}
+
+bool Pad_Read(int port, PadState& snapshot)
+{
+    std::lock_guard<std::mutex> lock(s_padLock);
+    if (port < 0 || port >= 4 || !s_openControllers[port]) return false;
+    SdlGamepad_Read(s_openControllers[port], snapshot);
     return true;
 }
 
-void Pad_SetRumble(int index, uint16_t low, uint16_t high)
+void Pad_SetRumble(int port, uint16_t lowMotor, uint16_t highMotor)
 {
-    std::lock_guard lk(s_padMutex);
-    SDL_Gamepad* p = index >= 0 && index < 4 ? s_pads[index] : nullptr;
-    // XInput motors run until changed; SDL's stop after a duration (at most ~65 s)
-    if (p) SDL_RumbleGamepad(p, low, high, low || high ? 0xFFFF : 0);
-}
-
-bool Pad_PlayStation(int index)
-{
-    std::lock_guard lk(s_padMutex);
-    SDL_Gamepad* p = index >= 0 && index < 4 ? s_pads[index] : nullptr;
-    return p && SdlGamepad_PlayStation(p);
-}
-
-bool Key_Down(int vk)
-{
-    if (vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2)
-    {
-        SDL_MouseButtonFlags b = SDL_GetMouseState(nullptr, nullptr);
-        switch (vk)
-        {
-        case VK_LBUTTON: return b & SDL_BUTTON_LMASK;
-        case VK_RBUTTON: return b & SDL_BUTTON_RMASK;
-        case VK_MBUTTON: return b & SDL_BUTTON_MMASK;
-        case VK_XBUTTON1: return b & SDL_BUTTON_X1MASK;
-        default: return b & SDL_BUTTON_X2MASK;
-        }
-    }
-    SDL_Scancode sc = SDL_SCANCODE_UNKNOWN;
-    if (vk >= 'A' && vk <= 'Z') sc = (SDL_Scancode)(SDL_SCANCODE_A + (vk - 'A'));
-    else if (vk >= '1' && vk <= '9') sc = (SDL_Scancode)(SDL_SCANCODE_1 + (vk - '1'));
-    else if (vk == '0') sc = SDL_SCANCODE_0;
-    else if (vk >= VK_F1 && vk <= VK_F12) sc = (SDL_Scancode)(SDL_SCANCODE_F1 + (vk - VK_F1));
-    else if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) sc = (SDL_Scancode)(SDL_SCANCODE_KP_1 + (vk - VK_NUMPAD1));
-    else
-        switch (vk)
-        {
-        case VK_NUMPAD0: sc = SDL_SCANCODE_KP_0; break;
-        case VK_SPACE: sc = SDL_SCANCODE_SPACE; break;
-        case VK_RETURN: sc = SDL_SCANCODE_RETURN; break;
-        case VK_BACK: sc = SDL_SCANCODE_BACKSPACE; break;
-        case VK_TAB: sc = SDL_SCANCODE_TAB; break;
-        case VK_ESCAPE: sc = SDL_SCANCODE_ESCAPE; break;
-        case VK_LSHIFT: sc = SDL_SCANCODE_LSHIFT; break;
-        case VK_RSHIFT: sc = SDL_SCANCODE_RSHIFT; break;
-        case VK_LCONTROL: sc = SDL_SCANCODE_LCTRL; break;
-        case VK_RCONTROL: sc = SDL_SCANCODE_RCTRL; break;
-        case VK_LMENU: sc = SDL_SCANCODE_LALT; break;
-        case VK_RMENU: sc = SDL_SCANCODE_RALT; break;
-        case VK_UP: sc = SDL_SCANCODE_UP; break;
-        case VK_DOWN: sc = SDL_SCANCODE_DOWN; break;
-        case VK_LEFT: sc = SDL_SCANCODE_LEFT; break;
-        case VK_RIGHT: sc = SDL_SCANCODE_RIGHT; break;
-        case VK_INSERT: sc = SDL_SCANCODE_INSERT; break;
-        case VK_DELETE: sc = SDL_SCANCODE_DELETE; break;
-        case VK_HOME: sc = SDL_SCANCODE_HOME; break;
-        case VK_END: sc = SDL_SCANCODE_END; break;
-        case VK_PRIOR: sc = SDL_SCANCODE_PAGEUP; break;
-        case VK_NEXT: sc = SDL_SCANCODE_PAGEDOWN; break;
-        }
-    if (sc == SDL_SCANCODE_UNKNOWN) return false;
-    int n = 0;
-    const bool* keys = SDL_GetKeyboardState(&n);
-    return keys && sc < n && keys[sc];
+    std::lock_guard<std::mutex> lock(s_padLock);
+    if (port < 0 || port >= 4 || !s_openControllers[port]) return;
+    // SDL turns the rumble off by itself once the given duration has passed, but the game
+    // switches the motor on and expects it to keep going until it switches it off again. So a
+    // running motor gets the longest duration SDL takes (0xFFFF ms), and strength 0 stops it.
+    uint32_t duration = (lowMotor || highMotor) ? 0xFFFF : 0;
+    SDL_RumbleGamepad(s_openControllers[port], lowMotor, highMotor, duration);
 }

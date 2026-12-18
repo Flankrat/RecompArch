@@ -1,69 +1,78 @@
-"""Prepare the HOME menu module (hbm_part.rso) for static recompilation.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Recompiler inputs for a HOME menu module, taken from a MEM2 memory dump.
 
-The game links the module at boot with OSLink, so its relocated code sits at a fixed
-MEM2 address. hbm_part.rso is the same file in every release, but where it is loaded
-and the main.dol addresses it is linked against are not, so each release needs its own
-MEM2 dump taken after linking: RECOMP_DUMPMEM2=1 writes mem2_dump.bin next to the exe on
-the first call into MEM2 code; copy it to out/<game ID>/mem2_dump.bin. This finds the
-module in it, runs the normal function analysis over its text and writes, to out/<id>/:
+  RECOMP_GAME=<game> python tools/rso.py GAMEID
 
-  rso_image.bin       relocated text section
-  rso_info.json       {"text": addr, "size": n, "hash": fnv1a64, "data": [[addr, size], ...]}
-  rso_functions.json  function list (same format as functions.json)
+A game with a HOME menu module (recipe.json "home_menu_rso", an .rso file) links it into MEM2
+while it runs. Given a dump of MEM2 taken after that link (mem2_dump.bin, see
+regions.Region.dump), this finds the linked code in the dump, runs the function analysis over
+it and writes three files to out/<id>/:
 
-  python tools/rso.py GAMEID      (tools/build_generated.py runs it when there is a dump)
+  rso_image.bin       the linked code exactly as it sits in memory
+  rso_functions.json  the functions found: a JSON list of {"start", "end", ...} objects
+  rso_info.json       {"text": code address, "size": code size, "hash": FNV-1a 64 of the
+                      code (an integer), "data": [[address, size], ...] per data section}
 
-It also prints the release's "module" entry for recipe.json (base, bss, stubs, code_hash):
-with that, every build links the module from the disc itself (tools/modules.py,
-tools/rso_link.py) and the dump is no longer needed.
+It also saves the release's module entry (load base, .bss, jump stubs, code hash), so later
+builds link the module from the disc without a dump. tools/build_generated.py runs this
+when a dump is there and the release has no module entry yet.
 """
 import json
 import os
 import struct
 import sys
 
+# make the sibling tools importable when this file is run from another folder
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from dol import Section          # noqa: E402
-from analyze import Analyzer, cross_targets, data_code_pointers   # noqa: E402
+from dol import Section                                            # noqa: E402
+from analyze import find_functions                                 # noqa: E402
 
+# guest address of the first byte of a MEM2 dump
 DUMP_BASE = 0x90000000
 
 
 def fnv1a64(b):
-    h = 0xCBF29CE484222325
-    for x in b:
-        h = ((h ^ x) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    """64-bit FNV-1a hash of the byte string b, as an int."""
+    h = 0xCBF29CE484222325                                  # offset basis
+    for c in b:
+        # xor in the byte, then multiply by the prime, kept to 64 bits
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
     return h
 
 
 class Image:
-    """Minimal Dol-like view (what Analyzer needs) over the linked module."""
+    """What the analysis needs of a program, for a linked module: one code section (text)
+    and its data sections (data, a list of Section); lookups work as Dol's do."""
 
     def __init__(self, text, data):
-        self.sections = [text] + data
+        self.sections = [text] + list(data)
         self.text = [text]
         self.data = data
+        # the module has no entry point of its own: its code start stands in
         self.entry = text.addr
 
     def section_at(self, addr):
+        """The first section that holds addr, or None."""
         for s in self.sections:
             if s.addr <= addr < s.end:
                 return s
         return None
 
     def is_text(self, addr):
+        """Whether addr lies in the code section."""
         s = self.section_at(addr)
         return s is not None and s.kind == 'text'
 
     def read32(self, addr):
+        """The big-endian word at addr, or None when no section holds addr."""
         s = self.section_at(addr)
         if s is None:
             return None
         return struct.unpack_from('>I', s.data, addr - s.addr)[0]
 
     def words(self, sec):
-        n = sec.size // 4
-        return struct.unpack(f'>{n}I', sec.data[:n * 4])
+        """Every whole big-endian word of sec's data, as a tuple."""
+        return struct.unpack_from(f'>{sec.size // 4}I', sec.data, 0)
 
 
 def print_recipe_entry(region, rso, mem, load_base, img):
@@ -73,11 +82,17 @@ def print_recipe_entry(region, rso, mem, load_base, img):
     def r16(a):
         return struct.unpack_from('>H', mem, a - DUMP_BASE)[0]
 
+    # section count and where the section table starts, from the module header
     nsec, secoff = struct.unpack_from('>II', rso, 8)
     bss_index = next(i for i in range(nsec) if struct.unpack_from('>II', rso, secoff + 8 * i)[0] == 0
                      and struct.unpack_from('>II', rso, secoff + 8 * i)[1])
-    int_off, int_size, ext_off, ext_size = struct.unpack_from('>IIII', rso, 0x30)
-    rels = [struct.unpack_from('>III', rso, int_off + 12 * k) for k in range(int_size // 12)]
+    # relocation table header: the internal table's offset/size, and the external table's
+    # offset/size, which the stub search below walks
+    int_off, int_size = struct.unpack_from('>II', rso, 0x30)
+    ext_off, ext_size = struct.unpack_from('>II', rso, 0x38)
+    rels = []
+    for pos in range(int_off, int_off + int_size - int_size % 12, 12):
+        rels.append(struct.unpack_from('>III', rso, pos))
     # the .bss: a lis/addi (HA/LO) pair pointing into it, read back from memory
     bss = None
     for (at, info, add), (at2, info2, add2) in zip(rels, rels[1:]):
@@ -110,58 +125,63 @@ def print_recipe_entry(region, rso, mem, load_base, img):
 
 
 def main():
-    # (here, not at the top: Image and fnv1a64 are used by tools that run without RECOMP_GAME,
-    # tools/layout_report.py from tools/new_game.py --local)
+    # (regions needs a selected game, so it is imported here and not at the top: Image and
+    # fnv1a64 are used by tools that run without one)
     from regions import by_id
     region = by_id(sys.argv[1])
     if not region.rso():
-        # code in MEM2 from a release with no HOME menu module in its recipe (Metroid Prime 3,
-        # Super Mario Galaxy): nothing to recompile from the dump. The install's .rso files are
-        # recompiled for any load address instead (tools/rel_modules.py rso_files: Metroid
-        # Prime Trilogy's code at 9016f0c4 is RSO_rhbm.rso's prolog, its HOME menu)
-        print(f'{region.game_id}: no HOME menu .rso in the recipe: nothing to recompile from mem2_dump.bin '
-              '(.rso files are recompiled for any load address: tools/rel_modules.py)')
+        print(f'{region.game_id}: the recipe names no HOME menu module, so the dump has nothing to '
+              'recompile here (.rso files are recompiled for any load address by tools/rel_modules.py)')
         return
-    rso = open(region.rso(), 'rb').read()
-    mem = open(region.dump('mem2_dump.bin'), 'rb').read()
+    with open(region.rso(), 'rb') as fp:
+        rso = fp.read()
+    with open(region.dump('mem2_dump.bin'), 'rb') as fp:
+        mem = fp.read()
+
+    # section table: count and offset at byte 8, 8-byte entries (offset, size); 1 is the code
     nsec, secoff = struct.unpack_from('>II', rso, 8)
-    secs = [struct.unpack_from('>II', rso, secoff + 8 * i) for i in range(nsec)]
-    text_off, text_size = secs[1]
-    # locate the linked module: relocations only touch a few words, so match a run
-    probe = rso[text_off + 0x2800:text_off + 0x2820]
+    code_file_offset, text_size = struct.unpack_from('>II', rso, secoff + 8 * 1)
+
+    # find the linked code in the dump by a 32-byte stretch that linking leaves alone
+    probe = rso[code_file_offset + 0x2800:code_file_offset + 0x2800 + 32]
     i = mem.find(probe)
     if i < 0:
-        sys.exit('module text not found in the dump')
-    text_addr = DUMP_BASE + i - 0x2800
-    load_base = text_addr - text_off
-    print(f'module loaded at {load_base:08x}, text {text_addr:08x}+{text_size:x}')
-    img = mem[text_addr - DUMP_BASE:text_addr - DUMP_BASE + text_size]
-    text = Section('text', 1, 0, text_addr, img)
-    data = []
-    for idx, (off, size) in enumerate(secs[2:], start=2):
-        if off and size and load_base + off + size - DUMP_BASE <= len(mem):
-            a = load_base + off
-            data.append(Section('data', idx, 0, a, mem[a - DUMP_BASE:a - DUMP_BASE + size]))
+        sys.exit(f'{region.game_id}: the module\'s code was not found in the MEM2 dump')
+    code_memory_address = DUMP_BASE + i - 0x2800
+    load_base = code_memory_address - code_file_offset
+    print(f'module loaded at {load_base:08X}, code {code_memory_address:08X} size {text_size:X}')
 
-    view = Image(text, data)
-    an = Analyzer(view, [text_addr])
-    funcs = an.run()
-    jt = {t for f in funcs for ts in f.jumptables.values() for t in ts}
-    an.starts |= data_code_pointers(an, jt) - an.starts
-    while True:
-        funcs = an.run()
-        extra = cross_targets(an, funcs) - an.starts
-        if not extra:
-            break
-        an.starts |= extra
-    funcs = [f for f in funcs if text_addr <= f.start < text_addr + text_size]
-    print(f'{len(funcs)} functions')
-    print_recipe_entry(region, rso, mem, load_base, img)
-    open(region.out('rso_image.bin'), 'wb').write(img)
-    json.dump([f.to_json() for f in funcs], open(region.out('rso_functions.json'), 'w'))
-    json.dump({'text': text_addr, 'size': text_size, 'hash': fnv1a64(img),
-               'data': [[s.addr, s.size] for s in data]},
-              open(region.out('rso_info.json'), 'w'))
+    # the linked code as it is in memory
+    image = mem[code_memory_address - DUMP_BASE:code_memory_address - DUMP_BASE + text_size]
+    text = Section('text', 1, 0, code_memory_address, image)
+
+    # data sections that have file contents and lie wholly inside the dump
+    data = []
+    for k in range(2, nsec):
+        off, size = struct.unpack_from('>II', rso, secoff + 8 * k)
+        if not off or not size:
+            continue
+        addr = load_base + off
+        if addr + size - DUMP_BASE > len(mem):
+            continue
+        data.append(Section('data', k, 0, addr, mem[addr - DUMP_BASE:addr - DUMP_BASE + size]))
+
+    # function analysis (first sweep, data pointers, split points) is shared with the other tools
+    _, funcs = find_functions(Image(text, data), [code_memory_address])
+    # keep only functions that start in the module's code
+    funcs = [f for f in funcs if code_memory_address <= f.start < code_memory_address + text_size]
+    print(f'{len(funcs)} functions found')
+
+    print_recipe_entry(region, rso, mem, load_base, image)
+
+    os.makedirs(region.out(), exist_ok=True)
+    with open(region.out('rso_image.bin'), 'wb') as fp:
+        fp.write(image)
+    with open(region.out('rso_functions.json'), 'w') as fp:
+        json.dump([f.to_json() for f in funcs], fp)
+    with open(region.out('rso_info.json'), 'w') as fp:
+        json.dump({'text': code_memory_address, 'size': text_size, 'hash': fnv1a64(image),
+                   'data': [[s.addr, s.size] for s in data]}, fp)
 
 
 if __name__ == '__main__':

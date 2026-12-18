@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The app's Skylanders Portal / Infinity Base screen (FiguresActivity, in the game's process),
 // as the desktop hub's Tools > Skylanders Portal / Infinity Base windows (ui/figures_ui.cpp)
 // and Dolphin's SkylanderPortalWindow / InfinityBaseWindow: the figures Dolphin knows, the

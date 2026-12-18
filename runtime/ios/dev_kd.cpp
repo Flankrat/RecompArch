@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // /dev/net/kd/request and /dev/net/kd/time: WiiConnect24's KD (the background mail/download
 // daemon) as on a Wii that is never online. After Dolphin's NetKDRequest and NetKDTime
 // (Source/Core/Core/IOS/Network/KD), without their network side.
@@ -25,11 +25,12 @@ constexpr int32_t WC24_ERR_NETWORK = -31;
 constexpr int32_t WC24_ERR_ID_GENERATED = -35;
 constexpr int32_t WC24_ERR_ID_REGISTERED = -36;
 
-// The device writes most answers' result code at the start of the output buffer (Dolphin:
-// WriteReturnValue), and the IPC reply itself is 0
-void PutResult(uint32_t out, uint32_t outSize, int32_t v)
+// The IPC reply of this device is usually 0; the outcome the game checks sits in the first word
+// of its output buffer, written here when there is room for it (Dolphin: WriteReturnValue)
+void PutResult(uint32_t outputAddress, uint32_t outputSize, int32_t value)
 {
-    if (out && outSize >= 4) Write32(0x80000000 | out, (uint32_t)v);
+    if (outputAddress == 0 || outputSize < 4) return;
+    Write32(0x80000000u | outputAddress, static_cast<uint32_t>(value));
 }
 
 class KDRequest : public IOSDevice
@@ -72,10 +73,10 @@ public:
             {
                 // the user ID and how far its account got, from WiiConnect24's settings (the NAND's
                 // nwc24msg.cfg: id at 0x08, creation stage at 0x14). As Dolphin: already generated
-                // or registered answers that (the seed file from dev_fs.cpp is registered); with no
+                // or registered answers that (the seed file from nand_init.cpp is registered); with no
                 // usable file, a fatal error (Dolphin makes a new ID there; nothing here needs one)
                 uint8_t cfg[0x18] = {};
-                const std::string& root = IOS_NandRoot();   // (UTF-8, as dev_fs.cpp's HostPath reads it)
+                const std::string& root = IOS_NandRoot();   // (UTF-8, as nand_host.cpp's HostPath reads it)
                 std::ifstream f(std::filesystem::path(std::u8string(root.begin(), root.end())) / "shared2/wc24/nwc24msg.cfg",
                                 std::ios::binary);
                 bool ok = f.read((char*)cfg, sizeof(cfg)) && memcmp(cfg, "WcCf", 4) == 0;

@@ -1,72 +1,22 @@
-"""Tests for the floating-point code Dolphin's per-game settings ask for (tools/recomp.py
-needs_div_by_zero / needs_accurate_nans, runtime/cpu/ppc_context.h ppc_zero_divide /
-ppc_nan_result) and the XFB encoder that writes display copies into RAM
-(runtime/gx/xfb_encode.h): the code generated for other games is unchanged, the flagged code
-calls the helpers with the operands in the PowerPC's order, and the helpers give Dolphin's
-results (the C++ part runs where a C++ compiler is on PATH, else it is skipped).
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for the floating-point helpers Dolphin's per-game settings ask for
+(runtime/cpu/ppc_context.h ppc_zero_divide / ppc_nan_result, used by the code tools/recomp.py
+makes for needs_div_by_zero / needs_accurate_nans games) and the XFB encoder that writes display
+copies into RAM (runtime/gx/xfb_encode.h): the helpers give Dolphin's results (the C++ part runs
+where a C++ compiler is on PATH, else it is skipped). What the recompiled instructions do with
+those settings (and without them) is checked by running recompiled code, not by comparing the
+generated text.
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
-import types
 import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
-sys.path.insert(0, TOOLS)
-os.environ.setdefault('RECOMP_GAME', 'brawl')
-from recomp import FuncGen   # noqa: E402
-
-
-def gen(op, primary, div_zero=False, accurate_nans=False, d=1, a=2, b=3, c=4, paired=False):
-    """The C++ FuncGen makes for one instruction (only what fpu()/paired() read)."""
-    g = FuncGen.__new__(FuncGen)   # (no function to set up: the instruction alone)
-    g.out = []
-    g.fprf = False
-    g.div_zero = div_zero
-    g.accurate_nans = accurate_nans
-    g.rc = types.SimpleNamespace()   # (main.dol code: addresses as they are, FuncGen.pc)
-    i = types.SimpleNamespace(op=op, frd=d, fra=a, frb=b, frc=c, w=primary << 26, rc=False, crfd=0)
-    (g.paired if paired else g.fpu)(0x80001234, i)
-    return '\n'.join(s.strip() for s in g.out)
-
-
-class GeneratedCode(unittest.TestCase):
-    def test_other_games_unchanged(self):
-        # (what these made before the settings existed, word for word)
-        self.assertEqual(gen('fadd', 63), 'ctx.f[1].f64 = ctx.f[2].f64 + ctx.f[3].f64;')
-        self.assertEqual(gen('fdiv', 63), 'ctx.f[1].f64 = ctx.f[2].f64 / ctx.f[3].f64;')
-        self.assertEqual(gen('fnmadd', 63), 'ctx.f[1].f64 = -(ctx.f[2].f64 * ctx.f[4].f64 + ctx.f[3].f64);')
-        self.assertEqual(gen('frsqrte', 63), 'ctx.f[1].f64 = ppc_frsqrte(ctx.f[3].f64);')
-        self.assertNotIn('ppc_zero_divide', gen('ps_div', 4, paired=True))
-        self.assertNotIn('ppc_nan_result', gen('ps_madd', 4, paired=True))
-
-    def test_div_by_zero(self):
-        code = gen('fdiv', 63, div_zero=True)
-        # (b zero and a a number other than zero: the result only when ZE allows it)
-        self.assertTrue(code.startswith('if (ctx.f[3].f64 != 0.0 || ctx.f[2].f64 != ctx.f[2].f64 || '
-                                        'ctx.f[2].f64 == 0.0 || ppc_zero_divide(ctx, base, 0x80001234)) {'))
-        self.assertTrue(code.endswith('}'))
-        self.assertIn('ppc_zero_divide', gen('fres', 59, div_zero=True))
-        self.assertIn('ppc_zero_divide', gen('frsqrte', 63, div_zero=True))
-        # paired: ZX only, the results are written whatever ZE says (Dolphin's ps_div)
-        ps = gen('ps_div', 4, div_zero=True, paired=True)
-        self.assertIn('(void)ppc_zero_divide(ctx, base, 0x80001234);', ps)
-        self.assertNotIn('ppc_zero_divide', gen('fadd', 63, div_zero=True))
-
-    def test_accurate_nans(self):
-        # fmadd computes a * c + b but its NaNs are checked as a, b, c
-        self.assertIn('ppc_nan_result(ctx.f[2].f64 * ctx.f[4].f64 + ctx.f[3].f64, ctx.f[2].f64, ctx.f[3].f64, ctx.f[4].f64)',
-                      gen('fmadd', 63, accurate_nans=True))
-        self.assertIn('ppc_nan_result(ctx.f[2].f64 * ctx.f[4].f64, ctx.f[2].f64, ctx.f[4].f64, ctx.f[4].f64)',
-                      gen('fmul', 63, accurate_nans=True))
-        # negated after, but not a NaN
-        self.assertIn('return v == v ? -v : v;', gen('fnmsubs', 59, accurate_nans=True))
-        self.assertEqual(gen('ps_add', 4, accurate_nans=True, paired=True).count('ppc_nan_result'), 2)
 
 
 CXX = shutil.which('g++') or shutil.which('clang++')

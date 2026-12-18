@@ -1,277 +1,627 @@
 // Copyright 2008 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from
-// Dolphin's Source/Core/Core/HW/DSPHLE/UCodes/AXVoice.h and AXStructs.h and
-// Source/Core/Core/DSP/DSPAccelerator.cpp, adapted to RecompArch's DSP.
+// From Dolphin (https://github.com/dolphin-emu/dolphin), Source/Core/Core/HW/DSPHLE/UCodes/
+// AXVoice.h at commit 44f6a703cbf2c49cbb31264126afc28a0debd827, GPL-2.0-or-later.
+// RecompArch changes:
+// - includes; the sample accelerator is Dolphin's DSP::Accelerator (Core/DSP/DSPAccelerator.cpp
+//   at the same commit, already in runtime/audio/dsp_lle), and HLEAccelerator reads samples
+//   through ax_hle_compat.h's ReadARAM instead of Dolphin's DSPManager;
+// - a PB update is written with memcpy (Dolphin: Common::BitCastPtr);
+// - the coefficient table a voice picks (coef_select) is masked to the table's 4 entries, so a
+//   bad value can't read past it;
+// - Dolphin's analytics calls (game quirks) do nothing.
+
+// This file is UGLY (full of #ifdef) so that it can be used with both GC and
+// Wii version of AX. Maybe it would be better to abstract away the parts that
+// can be made common.
+
 #pragma once
-// Parts of the AX DSP microcode HLE shared by the Wii (ax.cpp) and GameCube (ax_gc.cpp)
-// versions: the voice structures both parameter blocks (PBs) contain, the sample
-// accelerator, sample rate conversion, mixing and the low-pass filter. Ported from
-// Dolphin's AXStructs/AXVoice/DSPAccelerator (GPL-2.0-or-later).
-#include "../hw/dsp.h"
-#include "../hw/hw.h"
-#include "../kernel/memory.h"
+
+#if !defined(AX_GC) && !defined(AX_WII)
+#error AXVoice.h included without specifying version
+#endif
 
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 
-namespace axv
+#include "ax_hle_compat.h"
+#include "ax_structs.h"
+#include "ax_ucode.h"
+#include "dsp_lle/Core/DSP/DSPAccelerator.h"
+
+namespace DSP::HLE
 {
-// ---------------------------------------------------------------- structures (host order)
-struct VolumeData { uint16_t volume, volume_delta; };
-struct PBInitialTimeDelay { uint16_t on, addrMemHigh, addrMemLow, offsetLeft, offsetRight, targetLeft, targetRight; };
-struct PBVolumeEnvelope { int16_t cur_volume, cur_volume_delta; };
-struct PBAudioAddr { uint16_t looping, sample_format, loop_addr_hi, loop_addr_lo, end_addr_hi, end_addr_lo, cur_addr_hi, cur_addr_lo; };
-struct PBADPCMInfo { int16_t coefs[16]; uint16_t gain, pred_scale; int16_t yn1, yn2; };
-struct PBSampleRateConverter { uint16_t ratio_hi, ratio_lo, cur_addr_frac; int16_t last_samples[4]; };
-struct PBADPCMLoopInfo { uint16_t pred_scale, yn1, yn2; };
-struct PBLowPassFilter { uint16_t on; int16_t yn1; uint16_t a0; int16_t b0; };
+#ifdef AX_GC
+#define PB_TYPE AXPB
+#define MAX_SAMPLES_PER_FRAME 32
+#else
+#define PB_TYPE AXPBWii
+#define MAX_SAMPLES_PER_FRAME 96
+#endif
 
-enum { SRCTYPE_POLYPHASE = 0, SRCTYPE_LINEAR = 1, SRCTYPE_NEAREST = 2 };
-
-// what a voice mixes into (both ucodes' mixer_control bits are converted to this)
-enum AXMixControl : uint32_t
+// Use an inline namespace to prevent stupid compilers and debuggers from merging
+// functions from AX GC and AX Wii.
+#ifdef AX_GC
+inline namespace AXGC
+#else
+inline namespace AXWii
+#endif
 {
-    MIX_MAIN_L = 0x000001, MIX_MAIN_L_RAMP = 0x000002, MIX_MAIN_R = 0x000004, MIX_MAIN_R_RAMP = 0x000008,
-    MIX_MAIN_S = 0x000010, MIX_MAIN_S_RAMP = 0x000020, MIX_AUXA_L = 0x000040, MIX_AUXA_L_RAMP = 0x000080,
-    MIX_AUXA_R = 0x000100, MIX_AUXA_R_RAMP = 0x000200, MIX_AUXA_S = 0x000400, MIX_AUXA_S_RAMP = 0x000800,
-    MIX_AUXB_L = 0x001000, MIX_AUXB_L_RAMP = 0x002000, MIX_AUXB_R = 0x004000, MIX_AUXB_R_RAMP = 0x008000,
-    MIX_AUXB_S = 0x010000, MIX_AUXB_S_RAMP = 0x020000, MIX_AUXC_L = 0x040000, MIX_AUXC_L_RAMP = 0x080000,
-    MIX_AUXC_R = 0x100000, MIX_AUXC_R_RAMP = 0x200000, MIX_AUXC_S = 0x400000, MIX_AUXC_S_RAMP = 0x800000,
+namespace
+{
+// Useful macro to convert xxx_hi + xxx_lo to xxx for 32 bits.
+#define HILO_TO_32(name) ((u32(name##_hi) << 16) | name##_lo)
+
+PBUpdateData LoadPBUpdates(Memory::MemoryManager& memory, const PB_TYPE& pb)
+{
+  PBUpdateData updates;
+  u32 updates_addr = HILO_TO_32(pb.updates.data);
+  memory.CopyFromEmuSwapped((u16*)updates.data(), updates_addr, sizeof(updates));
+  return updates;
+}
+
+// Apply updates to a PB.
+void ApplyUpdatesForMs(int curr_ms, PB_TYPE& pb, u16* num_updates, const PBUpdateData& updates)
+{
+  u32 start_idx = 0;
+  for (int i = 0; i < curr_ms; ++i)
+    start_idx += num_updates[i];
+
+  if (start_idx < updates.size())
+  {
+    const u16 count = num_updates[curr_ms];
+    if (count <= updates.size() - start_idx)
+    {
+      const u32 end_idx = start_idx + count;
+      for (u32 i = start_idx; i < end_idx; ++i)
+      {
+        const u16 update_off = updates[i].pb_offset;
+        const u16 update_val = updates[i].new_value;
+
+        if (update_off < (sizeof(pb) / sizeof(u16)))
+          std::memcpy(reinterpret_cast<u8*>(&pb) + update_off * sizeof(u16), &update_val,
+                      sizeof(u16));
+      }
+    }
+  }
+}
+
+// Used to pass a large amount of buffers to the mixing function.
+union AXBuffers
+{
+  struct
+  {
+    int* main_left;
+    int* main_right;
+    int* main_surround;
+
+    int* auxA_left;
+    int* auxA_right;
+    int* auxA_surround;
+
+    int* auxB_left;
+    int* auxB_right;
+    int* auxB_surround;
+
+#ifdef AX_WII
+    int* auxC_left;
+    int* auxC_right;
+    int* auxC_surround;
+
+    int* wm_main0;
+    int* wm_aux0;
+    int* wm_main1;
+    int* wm_aux1;
+    int* wm_main2;
+    int* wm_aux2;
+    int* wm_main3;
+    int* wm_aux3;
+#endif
+  };
+
+#ifdef AX_GC
+  int* ptrs[9];
+#else
+  struct
+  {
+    int* regular_ptrs[12];
+    int* wiimote_ptrs[8];
+  };
+#endif
 };
 
-inline uint32_t HILO(uint16_t hi, uint16_t lo) { return ((uint32_t)hi << 16) | lo; }
-inline int16_t ClampS16(int64_t s) { return (int16_t)std::clamp<int64_t>(s, -0x8000, 0x7FFF); }
+// Simulated accelerator state.
+class HLEAccelerator final : public Accelerator
+{
+public:
+  HLEAccelerator() = default;
+  HLEAccelerator(const HLEAccelerator&) = delete;
+  HLEAccelerator(HLEAccelerator&&) = delete;
+  HLEAccelerator& operator=(const HLEAccelerator&) = delete;
+  HLEAccelerator& operator=(HLEAccelerator&&) = delete;
+  ~HLEAccelerator() override = default;
 
-// Sample data. On a GameCube it is in ARAM (the DSP's own 16 MiB, filled by ARAM DMA,
-// hw/dsp.cpp); a Wii has no ARAM and the addresses are physical main memory.
-inline uint8_t ReadARAM(uint32_t a)
-{
-    if (g_isGameCube) return DSP_ARAM()[a & (kAramSize - 1)];
-    return *PhysPtr(a);
-}
+  PB_TYPE* acc_pb = nullptr;
 
-// guest memory helpers (DSP addresses are physical)
-inline void CopyFromEmuSwapped16(uint16_t* dst, uint32_t addr, size_t bytes)
-{
-    const uint8_t* p = PhysPtr(addr);
-    for (size_t i = 0; i < bytes / 2; i++) dst[i] = (uint16_t)((p[2 * i] << 8) | p[2 * i + 1]);
-}
-inline void CopyToEmuSwapped16(uint32_t addr, const uint16_t* src, size_t bytes)
-{
-    uint8_t* p = PhysPtr(addr);
-    for (size_t i = 0; i < bytes / 2; i++) { p[2 * i] = (uint8_t)(src[i] >> 8); p[2 * i + 1] = (uint8_t)src[i]; }
-}
-inline void CopyToEmuSwapped32(uint32_t addr, const int* src, size_t bytes)
-{
-    uint8_t* p = PhysPtr(addr);
-    for (size_t i = 0; i < bytes / 4; i++)
+protected:
+  void OnRawReadEndException() override {}
+  void OnRawWriteEndException() override {}
+  void OnSampleReadEndException() override
+  {
+    if (acc_pb->audio_addr.looping)
     {
-        uint32_t v = (uint32_t)src[i];
-        p[4 * i] = v >> 24; p[4 * i + 1] = v >> 16; p[4 * i + 2] = v >> 8; p[4 * i + 3] = v;
-    }
-}
-inline void CopyFromEmuSwapped32(int* dst, uint32_t addr, size_t bytes)
-{
-    const uint8_t* p = PhysPtr(addr);
-    for (size_t i = 0; i < bytes / 4; i++)
-        dst[i] = (int)(((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) | ((uint32_t)p[4 * i + 2] << 8) | p[4 * i + 3]);
-}
-
-// ---------------------------------------------------------------- accelerator
-// The DSP's sample reader: decodes ADPCM / PCM8 / PCM16 at the voice's current address and
-// handles the loop or end of the sample.
-template <class PB>
-struct Accelerator
-{
-    uint32_t start = 0, end = 0, cur = 0;
-    uint16_t format = 0;
-    int16_t gain = 0, yn1 = 0, yn2 = 0;
-    uint16_t predScale = 0;
-    bool readsStopped = false;
-    PB* pb = nullptr;   // the voice being played
-
-    void SetStart(uint32_t a) { start = a & 0x3FFFFFFF; }
-    void SetEnd(uint32_t a) { end = a & 0x3FFFFFFF; }
-    void SetCur(uint32_t a) { cur = a & 0xBFFFFFFF; }
-    void SetYn2(int16_t v) { yn2 = v; readsStopped = false; }
-    void SetPred(uint16_t v) { predScale = v & 0x7F; }
-
-    uint16_t GetCurrentSample()
-    {
-        uint16_t val = 0;
-        switch (format & 3)
-        {
-        case 0: val = ReadARAM(cur >> 1); val = (cur & 1) ? (val & 0xF) : (val >> 4); break;
-        case 1: val = ReadARAM(cur); break;
-        case 2: val = (uint16_t)((ReadARAM(cur * 2) << 8) | ReadARAM(cur * 2 + 1)); break;
-        default: break;
-        }
-        return val;
-    }
-
-    void OnSampleReadEnd()
-    {
-        if (pb->audio_addr.looping)
-        {
-            SetPred(pb->adpcm_loop_info.pred_scale);
-            if (pb->is_stream != 1)
-            {
-                yn1 = (int16_t)pb->adpcm_loop_info.yn1;
-                SetYn2((int16_t)pb->adpcm_loop_info.yn2);
-            }
-            else
-            {
-                SetYn2(yn2);
-                // a GameCube voice counts how often a stream looped
-                if constexpr (requires { pb->loop_counter; }) pb->loop_counter++;
-            }
-        }
-        else
-        {
-            pb->running = 0;
-        }
-    }
-
-    uint16_t ReadSample(const int16_t* coefs)
-    {
-        if (readsStopped) return 0;
-        uint16_t val = 0;
-        uint32_t stepSize = 0;
-        uint32_t decode = (format >> 2) & 3;
-        int16_t raw = (int16_t)GetCurrentSample();
-        int coefIdx = (predScale >> 4) & 7;
-        int32_t c1 = coefs[coefIdx * 2], c2 = coefs[coefIdx * 2 + 1];
-        if (decode == 0)
-        {
-            raw &= 0xF;
-            int scale = 1 << (predScale & 0xF);
-            if (raw >= 8) raw -= 16;
-            int32_t v32 = (scale * raw) + ((0x400 + c1 * yn1 + c2 * yn2) >> 11);
-            val = (uint16_t)ClampS16(v32);
-            stepSize = 2;
-            yn2 = yn1;
-            yn1 = (int16_t)val;
-            cur += 1;
-            if ((end & 0xF) == 0 && cur == end)
-                cur = start + 1;
-            else if ((end & 0xF) == 1 && cur == end - 1)
-                cur = start;
-            else if ((cur & 15) == 0)
-            {
-                predScale = ReadARAM((cur & ~15u) >> 1);
-                cur += 2;
-                stepSize += 2;
-            }
-        }
-        else
-        {
-            int gs = 0;
-            switch ((format >> 4) & 3) { case 0: gs = 11; break; case 1: gs = 0; break; case 2: gs = 16; break; }
-            int32_t v32 = (((int32_t)gain * raw) >> gs) + ((c1 * yn1) >> gs) + ((c2 * yn2) >> gs);
-            val = (uint16_t)(int16_t)v32;
-            yn2 = yn1;
-            yn1 = (int16_t)val;
-            stepSize = 2;
-            if (decode != 1) cur += 1;
-        }
-        if (cur == end + stepSize - 1)
-        {
-            cur = start;
-            readsStopped = true;
-            OnSampleReadEnd();
-        }
-        SetCur(cur);
-        return val;
-    }
-};
-
-// ---------------------------------------------------------------- voice processing
-inline uint32_t Resample(const std::function<int16_t(uint32_t)>& input, int16_t* output, uint32_t count, int16_t* last, uint32_t pos, uint32_t ratio, int srctype, const int16_t* coeffs)
-{
-    int readCount = 0;
-    if (coeffs && srctype == SRCTYPE_POLYPHASE)
-    {
-        int16_t temp[4];
-        uint32_t idx = 0;
-        temp[idx++ & 3] = last[0]; temp[idx++ & 3] = last[1]; temp[idx++ & 3] = last[2]; temp[idx++ & 3] = last[3];
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            pos += ratio;
-            while (pos >= 0x10000)
-            {
-                temp[idx++ & 3] = input(readCount++);
-                pos -= 0x10000;
-            }
-            uint16_t frac = ((pos & 0xFFFF) >> 9) << 2;
-            const int16_t* c = &coeffs[frac];
-            int64_t t0 = temp[idx++ & 3], t1 = temp[idx++ & 3], t2 = temp[idx++ & 3], t3 = temp[idx++ & 3];
-            int64_t s = (t0 * c[0] + t1 * c[1] + t2 * c[2] + t3 * c[3]) >> 15;
-            output[i] = ClampS16(s);
-        }
-        last[3] = temp[--idx & 3]; last[2] = temp[--idx & 3]; last[1] = temp[--idx & 3]; last[0] = temp[--idx & 3];
-    }
-    else if (srctype == SRCTYPE_LINEAR || srctype == SRCTYPE_POLYPHASE)
-    {
-        int16_t temp[4];
-        uint32_t idx = 0;
-        temp[idx++ & 3] = last[0]; temp[idx++ & 3] = last[1]; temp[idx++ & 3] = last[2]; temp[idx++ & 3] = last[3];
-        for (uint32_t i = 0; i < count; ++i)
-        {
-            pos += ratio;
-            while (pos >= 0x10000)
-            {
-                temp[idx++ & 3] = input(readCount++);
-                pos -= 0x10000;
-            }
-            uint16_t frac = pos & 0xFFFF;
-            uint16_t inv = (uint16_t)-(int)frac;
-            int16_t s;
-            if (frac)
-            {
-                int32_t s0 = temp[idx++ & 3], s1 = temp[idx++ & 3];
-                s = (int16_t)(((s0 * inv) + (s1 * frac)) >> 16);
-                idx += 2;
-            }
-            else
-            {
-                s = temp[idx++ & 3];
-                idx += 3;
-            }
-            output[i] = s;
-        }
-        last[3] = temp[--idx & 3]; last[2] = temp[--idx & 3]; last[1] = temp[--idx & 3]; last[0] = temp[--idx & 3];
+      // Set the ADPCM info to continue processing at loop_addr.
+      SetPredScale(acc_pb->adpcm_loop_info.pred_scale);
+      if (acc_pb->is_stream != 1)
+      {
+        SetYn1(acc_pb->adpcm_loop_info.yn1);
+        SetYn2(acc_pb->adpcm_loop_info.yn2);
+      }
+      else
+      {
+        // Refresh YN1 and YN2. This indirectly causes the accelerator to resume reads.
+        SetYn1(GetYn1());
+        SetYn2(GetYn2());
+#ifdef AX_GC
+        // If we're streaming, increment the loop counter.
+        acc_pb->loop_counter++;
+#endif
+      }
     }
     else
     {
-        for (uint32_t i = 0; i < count; ++i) output[i] = input(i);
-        memcpy(last, output + count - 4, 4 * sizeof(int16_t));
+      // Non looping voice reached the end -> running = 0.
+      acc_pb->running = 0;
     }
-    return pos;
+  }
+
+  u8 ReadMemory(u32 address) override { return ReadARAM(address); }
+
+  void WriteMemory(u32 address, u8 value) override { WriteARAM(value, address); }
+};
+
+// Sets up the simulated accelerator.
+void AcceleratorSetup(HLEAccelerator* accelerator, PB_TYPE* pb)
+{
+  accelerator->acc_pb = pb;
+  accelerator->SetStartAddress(HILO_TO_32(pb->audio_addr.loop_addr));
+  accelerator->SetEndAddress(HILO_TO_32(pb->audio_addr.end_addr));
+  accelerator->SetCurrentAddress(HILO_TO_32(pb->audio_addr.cur_addr));
+  accelerator->SetSampleFormat(pb->audio_addr.sample_format);
+  accelerator->SetYn1(pb->adpcm.yn1);
+  accelerator->SetYn2(pb->adpcm.yn2);
+  accelerator->SetGain(pb->adpcm.gain);
+  accelerator->SetPredScale(pb->adpcm.pred_scale);
 }
 
-inline void MixAdd(int* out, const int16_t* in, uint32_t count, VolumeData* vd, int16_t* dpop, bool ramp)
+// Reads a sample from the accelerator. Also handles looping and
+// disabling streams that reached the end (this is done by an exception raised
+// by the accelerator on real hardware).
+u16 AcceleratorGetSample(HLEAccelerator* accelerator)
 {
-    uint16_t& volume = vd->volume;
-    uint16_t delta = ramp ? vd->volume_delta : 0;
-    for (uint32_t i = 0; i < count; ++i)
+  return accelerator->ReadSample(accelerator->acc_pb->adpcm.coefs);
+}
+
+// Reads samples from the input callback, resamples them to <count> samples at
+// the wanted sample rate (computed from the ratio, see below).
+//
+// If srctype is SRCTYPE_POLYPHASE, coefficients need to be provided as well
+// (or the srctype will automatically be changed to LINEAR).
+//
+// Returns the current position after resampling (including fractional part).
+//
+// The input to output ratio is set in <ratio>, which is a floating point num
+// stored as a 32b integer:
+//  * Upper 16 bits of the ratio are the integer part
+//  * Lower 16 bits are the decimal part
+//
+// <curr_pos> is a 32b integer structured in the same way as the ratio: the
+// upper 16 bits are the integer part of the current position in the input
+// stream, and the lower 16 bits are the decimal part.
+//
+// We start getting samples not from sample 0, but 0.<curr_pos_frac>. This
+// avoids discontinuities in the audio stream, especially with very low ratios
+// which interpolate a lot of values between two "real" samples.
+u32 ResampleAudio(std::function<s16(u32)> input_callback, s16* output, u32 count, s16* last_samples,
+                  u32 curr_pos, u32 ratio, int srctype, const s16* coeffs)
+{
+  int read_samples_count = 0;
+
+  // If DSP DROM coefficients are available, support polyphase resampling.
+  if (coeffs && srctype == SRCTYPE_POLYPHASE)
+  {
+    s16 temp[4];
+    u32 idx = 0;
+
+    temp[idx++ & 3] = last_samples[0];
+    temp[idx++ & 3] = last_samples[1];
+    temp[idx++ & 3] = last_samples[2];
+    temp[idx++ & 3] = last_samples[3];
+
+    for (u32 i = 0; i < count; ++i)
     {
-        int64_t s = in[i];
-        s *= volume;
-        s >>= 15;
-        int16_t s16 = ClampS16((int32_t)s);
-        out[i] += s16;
-        volume += delta;
-        *dpop = s16;
+      curr_pos += ratio;
+      while (curr_pos >= 0x10000)
+      {
+        temp[idx++ & 3] = input_callback(read_samples_count++);
+        curr_pos -= 0x10000;
+      }
+
+      u16 curr_pos_frac = ((curr_pos & 0xFFFF) >> 9) << 2;
+      const s16* c = &coeffs[curr_pos_frac];
+
+      s64 t0 = temp[idx++ & 3];
+      s64 t1 = temp[idx++ & 3];
+      s64 t2 = temp[idx++ & 3];
+      s64 t3 = temp[idx++ & 3];
+
+      s64 samp = (t0 * c[0] + t1 * c[1] + t2 * c[2] + t3 * c[3]) >> 15;
+
+      output[i] = MathUtil::SaturatingCast<s16>(samp);
     }
+
+    last_samples[3] = temp[--idx & 3];
+    last_samples[2] = temp[--idx & 3];
+    last_samples[1] = temp[--idx & 3];
+    last_samples[0] = temp[--idx & 3];
+  }
+  else if (srctype == SRCTYPE_LINEAR || srctype == SRCTYPE_POLYPHASE)
+  {
+    // This is the circular buffer containing samples to use for the
+    // interpolation. It is initialized with the values from the PB, and it
+    // will be stored back to the PB at the end.
+    s16 temp[4];
+    u32 idx = 0;
+
+    temp[idx++ & 3] = last_samples[0];
+    temp[idx++ & 3] = last_samples[1];
+    temp[idx++ & 3] = last_samples[2];
+    temp[idx++ & 3] = last_samples[3];
+
+    for (u32 i = 0; i < count; ++i)
+    {
+      curr_pos += ratio;
+
+      // While our current position is >= 1.0, push new samples to the
+      // circular buffer.
+      while (curr_pos >= 0x10000)
+      {
+        temp[idx++ & 3] = input_callback(read_samples_count++);
+        curr_pos -= 0x10000;
+      }
+
+      // Get our current fractional position, used to know how much of
+      // curr0 and how much of curr1 the output sample should be.
+      u16 curr_frac = curr_pos & 0xFFFF;
+      u16 inv_curr_frac = -curr_frac;
+
+      // Interpolate! If curr_frac is 0, we can simply take the last
+      // sample without any multiplying.
+      s16 sample;
+      if (curr_frac)
+      {
+        s32 s0 = temp[idx++ & 3];
+        s32 s1 = temp[idx++ & 3];
+
+        sample = ((s0 * inv_curr_frac) + (s1 * curr_frac)) >> 16;
+        idx += 2;
+      }
+      else
+      {
+        sample = temp[idx++ & 3];
+        idx += 3;
+      }
+
+      output[i] = sample;
+    }
+
+    // Update the four last_samples values.
+    last_samples[3] = temp[--idx & 3];
+    last_samples[2] = temp[--idx & 3];
+    last_samples[1] = temp[--idx & 3];
+    last_samples[0] = temp[--idx & 3];
+  }
+  else  // SRCTYPE_NEAREST
+  {
+    // No sample rate conversion here: simply read samples from the
+    // accelerator to the output buffer.
+    for (u32 i = 0; i < count; ++i)
+      output[i] = input_callback(i);
+
+    memcpy(last_samples, output + count - 4, 4 * sizeof(u16));
+  }
+
+  return curr_pos;
 }
 
-inline void LowPass(int16_t* s, uint32_t count, PBLowPassFilter& f)
+// Read <count> input samples from ARAM, decoding and converting rate
+// if required.
+void GetInputSamples(HLEAccelerator* accelerator, PB_TYPE& pb, s16* samples, u16 count,
+                     const s16* coeffs)
 {
-    for (uint32_t i = 0; i < count; ++i)
-        f.yn1 = s[i] = ClampS16((f.a0 * (int32_t)s[i] + f.b0 * (int32_t)f.yn1) >> 15);
+  AcceleratorSetup(accelerator, &pb);
+
+  // (RecompArch: masked to the table's 4 entries)
+  if (coeffs)
+    coeffs += (pb.coef_select & 3) * 0x200;
+  u32 curr_pos = ResampleAudio([accelerator](u32) { return AcceleratorGetSample(accelerator); },
+                               samples, count, pb.src.last_samples, pb.src.cur_addr_frac,
+                               HILO_TO_32(pb.src.ratio), pb.src_type, coeffs);
+  pb.src.cur_addr_frac = (curr_pos & 0xFFFF);
+
+  // Update current position, YN1, YN2 and pred scale in the PB.
+  pb.audio_addr.cur_addr_hi = static_cast<u16>(accelerator->GetCurrentAddress() >> 16);
+  pb.audio_addr.cur_addr_lo = static_cast<u16>(accelerator->GetCurrentAddress());
+  pb.adpcm.yn1 = accelerator->GetYn1();
+  pb.adpcm.yn2 = accelerator->GetYn2();
+  pb.adpcm.pred_scale = accelerator->GetPredScale();
 }
-}   // namespace axv
+
+s16 ClampS16(s64 sample)
+{
+  return std::clamp<s64>(sample, -0x8000, 0x7FFF);
+}
+
+// Add samples to an output buffer, with optional volume ramping.
+void MixAdd(int* out, const s16* input, u32 count, VolumeData* vd, s16* dpop, bool ramp)
+{
+  u16& volume = vd->volume;
+  u16 volume_delta = vd->volume_delta;
+
+  // If volume ramping is disabled, set volume_delta to 0. That way, the
+  // mixing loop can avoid testing if volume ramping is enabled at each step,
+  // and just add volume_delta.
+  if (!ramp)
+    volume_delta = 0;
+
+  for (u32 i = 0; i < count; ++i)
+  {
+    s64 sample = input[i];
+    sample *= volume;
+    sample >>= 15;
+    s16 sample16 = ClampS16((s32)sample);
+
+    out[i] += sample16;
+    volume += volume_delta;
+
+    *dpop = sample16;
+  }
+}
+
+// Execute a low pass filter on the samples using one history value.
+static void LowPassFilter(s16* samples, u32 count, PBLowPassFilter& f)
+{
+  for (u32 i = 0; i < count; ++i)
+    f.yn1 = samples[i] = ClampS16((f.a0 * (s32)samples[i] + f.b0 * (s32)f.yn1) >> 15);
+}
+
+#ifdef AX_WII
+static void BiquadFilter(s16* samples, u32 count, PBBiquadFilter& f)
+{
+  for (u32 i = 0; i < count; ++i)
+  {
+    s16 xn0 = samples[i];
+    s64 tmp = 0;
+    tmp += f.b0 * s32(xn0);
+    tmp += f.b1 * s32(f.xn1);
+    tmp += f.b2 * s32(f.xn2);
+    tmp += f.a1 * s32(f.yn1);
+    tmp += f.a2 * s32(f.yn2);
+    tmp <<= 2;
+    // CLRL
+    if (tmp & 0x10000)
+      tmp += 0x8000;
+    else
+      tmp += 0x7FFF;
+    tmp >>= 16;
+    s16 yn0 = ClampS16(tmp);
+    f.xn2 = f.xn1;
+    f.yn2 = f.yn1;
+    f.xn1 = xn0;
+    f.yn1 = yn0;
+    samples[i] = yn0;
+  }
+}
+#endif
+
+// Process 1ms of audio (for AX GC) or 3ms of audio (for AX Wii) from a PB and
+// mix it to the output buffers.
+void ProcessVoice(HLEAccelerator* accelerator, PB_TYPE& pb, const AXBuffers& buffers, u16 count,
+                  AXMixControl mctrl, const s16* coeffs, bool new_filter)
+{
+  // If the voice is not running, nothing to do.
+  if (pb.running != 1)
+    return;
+
+  // Read input samples, performing sample rate conversion if needed.
+  s16 samples[MAX_SAMPLES_PER_FRAME];
+  GetInputSamples(accelerator, pb, samples, count, coeffs);
+
+  // Apply a global volume ramp using the volume envelope parameters.
+  for (u32 i = 0; i < count; ++i)
+  {
+#ifdef AX_GC
+    // signed on GameCube
+    const s32 volume = (s16)pb.vol_env.cur_volume;
+#else
+    // unsigned on Wii
+    const s32 volume = (u16)pb.vol_env.cur_volume;
+#endif
+    const s32 sample = ((s32)samples[i] * volume) >> 15;
+    samples[i] = ClampS16(sample);
+    pb.vol_env.cur_volume += pb.vol_env.cur_volume_delta;
+  }
+
+  // Optionally, execute a low-pass and/or biquad filter.
+  if (pb.lpf.on != 0)
+  {
+    LowPassFilter(samples, count, pb.lpf);
+  }
+
+#ifdef AX_WII
+  if (new_filter && pb.biquad.on != 0)
+  {
+    BiquadFilter(samples, count, pb.biquad);
+  }
+#endif
+
+#ifdef AX_WII
+  // Some of these will be overwritten during mixing.
+  pb.dpop = {};
+  pb.remote_dpop = {};
+#endif
+
+  // Mix LRS, AUXA and AUXB depending on mixer_control
+  // TODO: Handle DPL2 on AUXB.
+
+#define MIX_ON(C) (0 != (mctrl & MIX_##C))
+#define RAMP_ON(C) (0 != (mctrl & MIX_##C##_RAMP))
+
+  if (MIX_ON(MAIN_L))
+  {
+    MixAdd(buffers.main_left, samples, count, &pb.mixer.main_left, &pb.dpop.main_left,
+           RAMP_ON(MAIN_L));
+  }
+  if (MIX_ON(MAIN_R))
+  {
+    MixAdd(buffers.main_right, samples, count, &pb.mixer.main_right, &pb.dpop.main_right,
+           RAMP_ON(MAIN_R));
+  }
+  if (MIX_ON(MAIN_S))
+  {
+    MixAdd(buffers.main_surround, samples, count, &pb.mixer.main_surround, &pb.dpop.main_surround,
+           RAMP_ON(MAIN_S));
+  }
+
+  if (MIX_ON(AUXA_L))
+  {
+    MixAdd(buffers.auxA_left, samples, count, &pb.mixer.auxA_left, &pb.dpop.auxA_left,
+           RAMP_ON(AUXA_L));
+  }
+  if (MIX_ON(AUXA_R))
+  {
+    MixAdd(buffers.auxA_right, samples, count, &pb.mixer.auxA_right, &pb.dpop.auxA_right,
+           RAMP_ON(AUXA_R));
+  }
+  if (MIX_ON(AUXA_S))
+  {
+    MixAdd(buffers.auxA_surround, samples, count, &pb.mixer.auxA_surround, &pb.dpop.auxA_surround,
+           RAMP_ON(AUXA_S));
+  }
+
+  if (MIX_ON(AUXB_L))
+  {
+    MixAdd(buffers.auxB_left, samples, count, &pb.mixer.auxB_left, &pb.dpop.auxB_left,
+           RAMP_ON(AUXB_L));
+  }
+  if (MIX_ON(AUXB_R))
+  {
+    MixAdd(buffers.auxB_right, samples, count, &pb.mixer.auxB_right, &pb.dpop.auxB_right,
+           RAMP_ON(AUXB_R));
+  }
+  if (MIX_ON(AUXB_S))
+  {
+    MixAdd(buffers.auxB_surround, samples, count, &pb.mixer.auxB_surround, &pb.dpop.auxB_surround,
+           RAMP_ON(AUXB_S));
+  }
+
+#ifdef AX_WII
+  if (MIX_ON(AUXC_L))
+  {
+    MixAdd(buffers.auxC_left, samples, count, &pb.mixer.auxC_left, &pb.dpop.auxC_left,
+           RAMP_ON(AUXC_L));
+  }
+  if (MIX_ON(AUXC_R))
+  {
+    MixAdd(buffers.auxC_right, samples, count, &pb.mixer.auxC_right, &pb.dpop.auxC_right,
+           RAMP_ON(AUXC_R));
+  }
+  if (MIX_ON(AUXC_S))
+  {
+    MixAdd(buffers.auxC_surround, samples, count, &pb.mixer.auxC_surround, &pb.dpop.auxC_surround,
+           RAMP_ON(AUXC_S));
+  }
+#endif
+
+#undef MIX_ON
+#undef RAMP_ON
+
+  // Optionally, phase shift left or right channel to simulate 3D sound.
+  if (pb.itd.on)
+  {
+    // TODO
+    AX_REPORT_GAME_QUIRK(UsesAXInitialTimeDelay);
+  }
+
+#ifdef AX_WII
+  // Wiimote mixing.
+  if (pb.remote)
+  {
+    if (new_filter && pb.remote_iir.on != 0)
+    {
+      // Only one filter at most for Wiimotes.
+      if (pb.remote_iir.on == 2)
+      {
+        AX_REPORT_GAME_QUIRK(UsesAXWiimoteBiquad);
+        BiquadFilter(samples, count, pb.remote_iir.biquad);
+      }
+      else
+      {
+        AX_REPORT_GAME_QUIRK(UsesAXWiimoteLowPass);
+        LowPassFilter(samples, count, pb.remote_iir.lpf);
+      }
+    }
+
+    // Old AXWii versions process ms per ms.
+    u16 wm_count = count == 96 ? 18 : 6;
+
+    // Interpolate at most 18 samples from the 96 samples we read before.
+    s16 wm_samples[18];
+
+    // We use ratio 0x55555 == (5 * 65536 + 21845) / 65536 == 5.3333 which
+    // is the nearest we can get to 96/18
+    u32 curr_pos = ResampleAudio([&samples](u32 i) { return samples[i]; }, wm_samples, wm_count,
+                                 pb.remote_src.last_samples, pb.remote_src.cur_addr_frac, 0x55555,
+                                 SRCTYPE_POLYPHASE, coeffs);
+    pb.remote_src.cur_addr_frac = curr_pos & 0xFFFF;
+
+// Mix to main[0-3] and aux[0-3]
+#define WMCHAN_MIX_ON(n) (0 != ((pb.remote_mixer_control >> (2 * n)) & 3))
+#define WMCHAN_MIX_RAMP(n) (0 != ((pb.remote_mixer_control >> (2 * n)) & 2))
+
+    if (WMCHAN_MIX_ON(0))
+      MixAdd(buffers.wm_main0, wm_samples, wm_count, &pb.remote_mixer.main0, &pb.remote_dpop.main0,
+             WMCHAN_MIX_RAMP(0));
+    if (WMCHAN_MIX_ON(1))
+      MixAdd(buffers.wm_aux0, wm_samples, wm_count, &pb.remote_mixer.aux0, &pb.remote_dpop.aux0,
+             WMCHAN_MIX_RAMP(1));
+    if (WMCHAN_MIX_ON(2))
+      MixAdd(buffers.wm_main1, wm_samples, wm_count, &pb.remote_mixer.main1, &pb.remote_dpop.main1,
+             WMCHAN_MIX_RAMP(2));
+    if (WMCHAN_MIX_ON(3))
+      MixAdd(buffers.wm_aux1, wm_samples, wm_count, &pb.remote_mixer.aux1, &pb.remote_dpop.aux1,
+             WMCHAN_MIX_RAMP(3));
+    if (WMCHAN_MIX_ON(4))
+      MixAdd(buffers.wm_main2, wm_samples, wm_count, &pb.remote_mixer.main2, &pb.remote_dpop.main2,
+             WMCHAN_MIX_RAMP(4));
+    if (WMCHAN_MIX_ON(5))
+      MixAdd(buffers.wm_aux2, wm_samples, wm_count, &pb.remote_mixer.aux2, &pb.remote_dpop.aux2,
+             WMCHAN_MIX_RAMP(5));
+    if (WMCHAN_MIX_ON(6))
+      MixAdd(buffers.wm_main3, wm_samples, wm_count, &pb.remote_mixer.main3, &pb.remote_dpop.main3,
+             WMCHAN_MIX_RAMP(6));
+    if (WMCHAN_MIX_ON(7))
+      MixAdd(buffers.wm_aux3, wm_samples, wm_count, &pb.remote_mixer.aux3, &pb.remote_dpop.aux3,
+             WMCHAN_MIX_RAMP(7));
+  }
+#undef WMCHAN_MIX_RAMP
+#undef WMCHAN_MIX_ON
+#endif
+}
+
+}  // namespace
+}  // inline namespace AXGC/AXWii
+}  // namespace DSP::HLE

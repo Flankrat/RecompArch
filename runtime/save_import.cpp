@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Save import (save_import.h), following Dolphin's GCMemcardManager import (GCMemcardUtils
 // ReadSavefile for the file formats; a save of the same game, maker and file name replaces the
 // one there) and its Wii save import, which copies a title's data folder into the NAND.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // What crash reports (crash_report.cpp) need from Windows: the computer in a few lines,
 // process ids and a small minidump.
 #include "../../log.h"

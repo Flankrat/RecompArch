@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The app: its screens (MainActivity: the game list, installing a disc, the Wii key) and the
 // game's screen (GameActivity, in a process of its own). Kotlin is built in to AGP 9.
 plugins {

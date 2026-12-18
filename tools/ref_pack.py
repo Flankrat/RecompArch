@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Writes the reference pack, tools/data/sdk_refs.json: what tools/sdk_find.py needs of every
 SDK master (recipes/sdk_masters/*.txt, one game per SDK build with its SDK addresses) to find
 the SDK functions in a new game, without the games themselves.

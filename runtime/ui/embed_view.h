@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The hub's side of a game drawn inside its window through shared textures (platform/embed.h):
 // makes the shared block before the game starts, then each hub frame tells the game its area,
 // focus and cursor and takes its newest frame, which the hub draws as an image in its layout.

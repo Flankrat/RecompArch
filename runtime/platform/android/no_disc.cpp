@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Disc images on Android: not yet. The installer (install/install.cpp, wii_key.cpp) reads them
 // with nod, a Rust library built for Windows and Linux x86-64 only so far; until it is built for
 // Android (arm64), games are installed elsewhere and copied over, and these answer "no".
@@ -29,8 +29,10 @@ bool Install_RaHash(const std::filesystem::path&, std::string&, std::string& err
     return false;
 }
 bool Install_SetSourceImage(const std::filesystem::path&, const std::filesystem::path&) { return false; }
-bool Install_ReadIso(const std::filesystem::path&, std::vector<uint8_t>&, std::string& error, std::atomic<bool>*)
+bool Install_ReadIso(const std::filesystem::path&, std::vector<uint8_t>&, std::string& error, std::atomic<bool>*,
+                     bool* outOfMemory)
 {
+    if (outOfMemory) *outOfMemory = false;   // no reader at all, which is not a lack of memory
     error = kNoDisc;
     return false;
 }

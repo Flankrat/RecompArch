@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// Process, paths, time, threads and dialogs on Windows.
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Windows implementation of platform/platform.h: process start and end, restarting, child
+// programs, paths, fonts, text conversion, clocks, threads, events, the scheduler's precise
+// timer, page allocation and message boxes.
 #include "../platform.h"
 #include "../../log.h"
 #include "../../crash_report.h"
@@ -10,46 +12,43 @@
 #include <vector>
 #include <mutex>
 #include <thread>
-#include <timeapi.h>
+#include <timeapi.h>   // timeBeginPeriod (winmm)
 
 namespace fs = std::filesystem;
 
-void Gamepad_StopRumble();
+void Gamepad_StopRumble();   // platform/win32/input.cpp: no pad keeps shaking after we exit
 
-// ---------------------------------------------------------------- process
 void Platform_Init(int, char**)
 {
-    // Keep full timer resolution and CPU speed even when the window is minimized or in
-    // the background (Windows 11 power throttling would coarsen all waits to ~15.6 ms).
-    PROCESS_POWER_THROTTLING_STATE pt{};
-    pt.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    pt.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
-    pt.StateMask = 0;
-    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof(pt));
+    // ask Windows not to slow this process down to save power: neither its execution speed
+    // (efficiency mode) nor its timer resolution (coarse timers while minimised)
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    state.StateMask = 0;   // 0 for both: throttling off
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+    // (the arguments aren't needed: a restart takes the command line from GetCommandLineW)
 }
 
 void Platform_RunGame(void (*game)())
 {
-    // the window has its own thread (gx/video.cpp); the game runs on the main thread,
-    // whose stack is large (/STACK in CMakeLists.txt)
+    // straight on this thread: the main thread gets a big stack from the linker (/STACK in
+    // CMakeLists.txt), and the window has a thread of its own
     game();
     Platform_ExitProcess(0);
 }
 
-// What a bug report needs to tell graphics problems apart: Wine/Proton (its D3D11 is DXVK
-// or wined3d, its HLSL compiler vkd3d-shader) and which d3dcompiler DLL is loaded.
 void Platform_LogHost()
 {
-    using WineVersionFn = const char*(__cdecl*)();
-    if (auto wineVersion = (WineVersionFn)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"))
-        LOG_INFO("running under Wine {}", wineVersion());
-    if (HMODULE dc = GetModuleHandleW(L"d3dcompiler_47.dll"))
+    // Wine's ntdll has an extra export that tells its version
+    if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"))
+        if (FARPROC p = GetProcAddress(ntdll, "wine_get_version"))
+            LOG_INFO("running on Wine {}", reinterpret_cast<const char* (*)()>(reinterpret_cast<void*>(p))());
+    // which HLSL compiler DLL got loaded (the system's or one shipped next to the program)
+    if (HMODULE d3dc = GetModuleHandleW(L"d3dcompiler_47.dll"))
     {
-        wchar_t path[MAX_PATH];
-        char utf8[MAX_PATH * 3];
-        GetModuleFileNameW(dc, path, MAX_PATH);
-        WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, sizeof(utf8), nullptr, nullptr);
-        LOG_INFO("HLSL compiler: {}", utf8);
+        wchar_t path[MAX_PATH * 2];
+        if (GetModuleFileNameW(d3dc, path, MAX_PATH * 2)) LOG_INFO("HLSL compiler loaded from {}", Platform_Utf8(path));
     }
 }
 
@@ -59,8 +58,10 @@ void Platform_Terminate(int code)
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
+    // kill the process outright (no DLL detach, no static destructors); TerminateProcess
+    // returns before the process is gone, so wait here until it is
     TerminateProcess(GetCurrentProcess(), (UINT)code);
-    for (;;) {}
+    for (;;) Sleep(INFINITE);
 }
 
 void Platform_OpenConsole()
@@ -79,24 +80,25 @@ void Platform_ExitProcess(int code)
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
-    ExitProcess((UINT)code);
+    ExitProcess((UINT)code);   // the orderly way out
 }
 
 void Platform_Restart(bool skipLauncher, bool terminate)
 {
+    // the same command line this process got, plus --skip-launcher if asked for and missing
     std::wstring cmd = GetCommandLineW();
     if (skipLauncher && cmd.find(L"--skip-launcher") == std::wstring::npos) cmd += L" --skip-launcher";
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring exe = Platform_ExePath().wstring();
     STARTUPINFOW si{ sizeof(si) };
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
     {
+        // the new process runs on its own; we don't need its handles
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
     else
-        LOG_WARN("restart failed ({})", GetLastError());
+        LOG_WARN("restart: could not start the program again (error {})", GetLastError());
     Gamepad_StopRumble();
     if (terminate) Platform_Terminate(0);
     Platform_ExitProcess(0);
@@ -119,11 +121,14 @@ static std::wstring QuoteArg(const std::wstring& a)
     return q + L"\"";
 }
 
+// UTF-8 text to the UTF-16 that the Win32 "W" functions take
 static std::wstring Wide(const std::string& s)
 {
+    if (s.empty()) return {};
+    // first ask for the length, then convert into a string of that size
     int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-    std::wstring w(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    std::wstring w(n > 0 ? n : 0, L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
     return w;
 }
 
@@ -144,10 +149,11 @@ bool Platform_ExecProgram(const fs::path& exe, const std::vector<std::string>& a
         error = "cannot start " + exe.string() + " (error " + std::to_string(GetLastError()) + ")";
         return false;
     }
+    // it runs on its own now; this process doesn't keep its handles
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     Gamepad_StopRumble();
-    Platform_ExitProcess(0);
+    Platform_ExitProcess(0);   // the other program takes over from here
 }
 
 struct PlatformChild
@@ -278,7 +284,7 @@ PlatformChild* Platform_StartChildPiped(const fs::path& exe, const std::vector<s
         job = nullptr;
     }
     ResumeThread(pi.hThread);
-    CloseHandle(pi.hThread);
+    CloseHandle(pi.hThread);   // only the process handle is kept
     auto* c = new PlatformChild;
     c->process = pi.hProcess;
     c->job = job;
@@ -385,7 +391,7 @@ PlatformChild* Platform_StartProgram(const fs::path& exe, const std::vector<std:
         error = "cannot start " + exe.string() + " (error " + std::to_string(GetLastError()) + ")";
         return nullptr;
     }
-    CloseHandle(pi.hThread);
+    CloseHandle(pi.hThread);   // only the process handle is kept
     auto* c = new PlatformChild;
     c->process = pi.hProcess;
     c->job = nullptr;
@@ -447,25 +453,38 @@ fs::path Platform_FindProgram(const std::string& name)
     std::wstring w = Wide(name);
     wchar_t buf[MAX_PATH];
     DWORD n = SearchPathW(nullptr, w.c_str(), L".exe", MAX_PATH, buf, nullptr);
-    return n && n < MAX_PATH ? fs::path(buf) : fs::path();
+    // 0: not found; MAX_PATH or more: the buffer was too small (n is then the size needed)
+    if (n == 0 || n >= MAX_PATH) return {};
+    return fs::path(buf);
 }
 
-// ---------------------------------------------------------------- paths and files
 fs::path Platform_ExeDir()
 {
-    wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return fs::path(buf).parent_path();
+    return Platform_ExePath().parent_path();
 }
 
 fs::path Platform_ExePath()
 {
-    wchar_t buf[MAX_PATH];
-    GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return fs::path(buf);
+    // GetModuleFileNameW cuts the path short when the buffer is too small: grow it until it fits
+    std::wstring buf(MAX_PATH, L'\0');
+    for (;;)
+    {
+        DWORD n = GetModuleFileNameW(nullptr, buf.data(), (DWORD)buf.size());
+        if (n == 0) return {};
+        if (n < buf.size())
+        {
+            buf.resize(n);
+            return fs::path(buf);
+        }
+        buf.resize(buf.size() * 2);
+    }
 }
 
-fs::path Platform_UserDir() { return Platform_ExeDir(); }
+// on Windows everything the program writes goes next to it
+fs::path Platform_UserDir()
+{
+    return Platform_ExeDir();
+}
 
 // Dolphin's own order (UICommon::SetUserDirectory): the folder set in the registry
 // (HKCU\Software\Dolphin Emulator, UserConfigPath), else Documents\Dolphin Emulator if it exists
@@ -488,59 +507,80 @@ fs::path Platform_DolphinUserDir()
 fs::path Platform_DolphinTextureDir()
 {
     fs::path user = Platform_DolphinUserDir();
-    return user.empty() ? user : user / "Load" / "Textures";
+    // custom textures live in <user folder>\Load\Textures
+    if (user.empty()) return {};
+    return user / "Load" / "Textures";
 }
 
 bool Platform_ReplaceFile(const std::string& from, const std::string& to)
 {
+    // a rename that overwrites the target in one step
     return MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+// The system's font folder (<Windows folder>\Fonts), or empty when Windows won't say
+static fs::path FontsDir()
+{
+    wchar_t win[MAX_PATH];
+    UINT n = GetWindowsDirectoryW(win, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    return fs::path(win) / "Fonts";
 }
 
 std::string Platform_UiFont()
 {
-    char dir[MAX_PATH];
-    UINT n = GetWindowsDirectoryA(dir, MAX_PATH);
-    std::string font = n ? std::string(dir, n) + "\\Fonts\\segoeui.ttf" : std::string();
-    return !font.empty() && GetFileAttributesA(font.c_str()) != INVALID_FILE_ATTRIBUTES ? font : std::string();
+    // Segoe UI, Windows' own interface font, when it is installed
+    fs::path dir = FontsDir();
+    if (dir.empty()) return {};
+    std::error_code ec;
+    fs::path font = dir / "segoeui.ttf";
+    return fs::exists(font, ec) ? Platform_Utf8(font.c_str()) : std::string();
 }
 
 std::vector<std::string> Platform_UiFallbackFonts()
 {
+    // Chinese (simplified, traditional), Japanese, Korean and a symbol font, as far as present
     std::vector<std::string> fonts;
-    char dir[MAX_PATH];
-    UINT n = GetWindowsDirectoryA(dir, MAX_PATH);
-    if (!n) return fonts;
-    for (const char* file : { "msyh.ttc", "msjh.ttc", "YuGothM.ttc", "malgun.ttf", "seguisym.ttf" })
-    {
-        std::string path = std::string(dir, n) + "\\Fonts\\" + file;
-        if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) fonts.push_back(path);
-    }
+    fs::path dir = FontsDir();
+    if (dir.empty()) return fonts;
+    std::error_code ec;
+    for (const char* name : { "msyh.ttc", "msjh.ttc", "YuGothM.ttc", "malgun.ttf", "seguisym.ttf" })
+        if (fs::path f = dir / name; fs::exists(f, ec)) fonts.push_back(Platform_Utf8(f.c_str()));
     return fonts;
 }
 
 std::string Platform_Utf8(const wchar_t* s)
 {
+    if (!s || !*s) return {};
+    // first the length (with the terminating null), then the conversion itself
     int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
-    std::string out(n > 0 ? n - 1 : 0, '\0');
-    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out(n - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);   // (the null lands in the string's own terminator)
     return out;
 }
 
 // ---------------------------------------------------------------- time
-uint64_t Platform_TickMs() { return GetTickCount64(); }
+
+uint64_t Platform_TickMs()
+{
+    return GetTickCount64();
+}
 
 uint64_t Platform_ThreadCpuNs()
 {
     ULONG64 cycles = 0;
     QueryThreadCycleTime(GetCurrentThread(), &cycles);   // (precise, unlike GetThreadTimes' scheduler ticks)
+    // cycles to nanoseconds, taking the processor to run at 3 GHz (an estimate: the real
+    // clock speed isn't known and changes)
     return cycles / 3;
 }
 
 uint64_t Platform_PerfCounter()
 {
-    LARGE_INTEGER q;
-    QueryPerformanceCounter(&q);
-    return (uint64_t)q.QuadPart;
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return (uint64_t)c.QuadPart;
 }
 
 uint64_t Platform_PerfFrequency()
@@ -550,72 +590,102 @@ uint64_t Platform_PerfFrequency()
     return (uint64_t)f.QuadPart;
 }
 
-void Platform_SleepMs(uint32_t ms) { Sleep(ms); }
+void Platform_SleepMs(uint32_t ms)
+{
+    Sleep(ms);
+}
 
 // ---------------------------------------------------------------- threads
+
 void Thread_SetName(const char* name)
 {
-    wchar_t w[64];
-    MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64);
-    SetThreadDescription(GetCurrentThread(), w);
+    // the name debuggers and crash dumps show for this thread (kept to 63 characters)
+    std::wstring w = Wide(name ? name : "");
+    if (w.size() > 63) w.resize(63);
+    SetThreadDescription(GetCurrentThread(), w.c_str());
 }
 
 void Thread_SetPriority(ThreadPriority p)
 {
-    SetThreadPriority(GetCurrentThread(), p == ThreadPriority::TimeCritical ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_BELOW_NORMAL);
+    SetThreadPriority(GetCurrentThread(),
+                      p == ThreadPriority::TimeCritical ? THREAD_PRIORITY_TIME_CRITICAL : THREAD_PRIORITY_BELOW_NORMAL);
 }
 
+// an auto-reset event, not signalled at first: each Set releases one Wait
 PlatformEvent::PlatformEvent() : impl(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
-PlatformEvent::~PlatformEvent() { CloseHandle(impl); }
-void PlatformEvent::Set() { SetEvent(impl); }
-void PlatformEvent::Wait(uint32_t ms) { WaitForSingleObject(impl, ms); }
 
-// Waits use a high-resolution waitable timer: plain Sleep/WaitForSingleObject follow
-// the system tick, which Windows 11 keeps at ~15.6 ms for minimized or throttled
-// processes regardless of timeBeginPeriod. Late events made the game's audio replay
-// stale buffers (stutter) and could delay VI interrupts.
-static HANDLE s_hrTimer = nullptr;
+PlatformEvent::~PlatformEvent()
+{
+    if (impl) CloseHandle((HANDLE)impl);
+}
+
+void PlatformEvent::Set()
+{
+    SetEvent((HANDLE)impl);
+}
+
+void PlatformEvent::Wait(uint32_t ms)
+{
+    WaitForSingleObject((HANDLE)impl, ms);   // (0xFFFFFFFF is INFINITE: no time limit)
+}
+
+// The scheduler's timer thread sleeps on a high-resolution waitable timer instead of an
+// ordinary timed wait. An ordinary wait only ends on a system timer tick, and Windows 11 can
+// stretch that tick to about 15.6 ms when the process is minimised or throttled; waking that
+// late made the audio stutter and the video interrupts arrive late. The high-resolution timer
+// fires on time whatever the tick is.
+static HANDLE s_schedTimer = nullptr;
 
 void Platform_TimerThreadSetup()
 {
     Thread_SetPriority(ThreadPriority::TimeCritical);
-    timeBeginPeriod(1);
-    s_hrTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (!s_hrTimer) LOG_WARN("scheduler: no high-resolution timer, timing may be coarse");
+    timeBeginPeriod(1);   // 1 ms system tick for whatever still waits the ordinary way
+    s_schedTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!s_schedTimer)
+        LOG_WARN("no high-resolution timer on this system (error {}); the scheduler's waits may wake late", GetLastError());
 }
 
 void Platform_TimerWait(PlatformEvent& wake, uint64_t hns)
 {
-    if (s_hrTimer)
+    if (s_schedTimer)
     {
+        // a negative due time is relative to now; it must be below zero (0 would be absolute)
         LARGE_INTEGER due;
-        due.QuadPart = -(LONGLONG)hns;   // relative
+        due.QuadPart = hns > (uint64_t)INT64_MAX ? INT64_MIN + 1 : -(LONGLONG)hns;
         if (due.QuadPart > -1) due.QuadPart = -1;
-        SetWaitableTimerEx(s_hrTimer, &due, 0, nullptr, nullptr, nullptr, 0);
-        HANDLE hs[2] = { wake.impl, s_hrTimer };
-        WaitForMultipleObjects(2, hs, FALSE, INFINITE);
-        CancelWaitableTimer(s_hrTimer);
+        SetWaitableTimerEx(s_schedTimer, &due, 0, nullptr, nullptr, nullptr, 0);
+        // wake up on whichever comes first: the event or the timer
+        HANDLE both[2] = { (HANDLE)wake.impl, s_schedTimer };
+        WaitForMultipleObjects(2, both, FALSE, INFINITE);
+        CancelWaitableTimer(s_schedTimer);
     }
     else
-        WaitForSingleObject(wake.impl, (DWORD)std::max<uint64_t>(1, hns / 10000));
+    {
+        // no precise timer: a timed wait in whole milliseconds, at least 1
+        uint64_t ms = std::max<uint64_t>(1, hns / 10000);
+        WaitForSingleObject((HANDLE)wake.impl, (DWORD)std::min<uint64_t>(ms, INFINITE - 1));
+    }
 }
 
 // ---------------------------------------------------------------- memory
-void* Platform_AllocPages(size_t bytes) { return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+
+void* Platform_AllocPages(size_t bytes)
+{
+    // committed pages come zeroed and page-aligned
+    return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
 
 // ---------------------------------------------------------------- dialogs
-static std::wstring Widen(const std::string& s)
-{
-    std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size());
-    return w;
-}
+// (the text goes through Wide(), above)
 
 MsgResult Platform_MessageBox(const std::string& title, const std::string& text, MsgButtons buttons, MsgIcon icon)
 {
+    // the buttons and the icon asked for
     UINT type = buttons == MsgButtons::YesNoCancel ? MB_YESNOCANCEL : buttons == MsgButtons::OkCancel ? MB_OKCANCEL : MB_OK;
     type |= icon == MsgIcon::Error ? MB_ICONERROR : icon == MsgIcon::Question ? MB_ICONQUESTION : MB_ICONINFORMATION;
-    switch (MessageBoxW(nullptr, Widen(text).c_str(), Widen(title).c_str(), type))
+    int r = MessageBoxW(nullptr, Wide(text).c_str(), Wide(title).c_str(), type);
+    // closing the box any other way counts as Cancel
+    switch (r)
     {
     case IDOK: return MsgResult::Ok;
     case IDYES: return MsgResult::Yes;

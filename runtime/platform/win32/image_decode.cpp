@@ -1,39 +1,55 @@
-// SPDX-License-Identifier: GPL-2.0-only
-// The mod browser's web images through the Windows Imaging Component.
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "../image.h"
-
 #include <windows.h>
 #include <wincodec.h>
-#pragma comment(lib, "windowscodecs.lib")
+// Images from the web (mod browser thumbnails and the like) decoded from memory through WIC,
+// which reads whatever formats are installed on the system (PNG, JPEG, GIF, WebP, ...).
+
+// Largest width or height accepted, checked before any pixel memory is allocated.
+static constexpr UINT kLongestEdgeAllowed = 4096;
 
 bool Image_Decode(const void* data, size_t size, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba)
 {
-    static thread_local IWICImagingFactory* wic = nullptr;
-    if (!wic)
+    // each calling thread gets its own factory (and COM), made the first time it calls
+    thread_local IWICImagingFactory* factory = nullptr;
+    if (!factory)
     {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) return false;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
+        {
+            factory = nullptr;
+            return false;
+        }
     }
     IWICStream* stream = nullptr;
-    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
     IWICBitmapFrameDecode* frame = nullptr;
-    IWICFormatConverter* conv = nullptr;
-    bool ok = SUCCEEDED(wic->CreateStream(&stream)) &&
-              SUCCEEDED(stream->InitializeFromMemory((BYTE*)data, (DWORD)size)) &&
-              SUCCEEDED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &dec)) &&
-              SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
-              SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
-                                         WICBitmapPaletteTypeCustom));
-    UINT uw = 0, uh = 0;
-    if (ok) ok = SUCCEEDED(conv->GetSize(&uw, &uh)) && uw && uh && uw <= 4096 && uh <= 4096;
-    if (ok)
+    IWICFormatConverter* converter = nullptr;
+    bool ok = false;
+    // a stream over the caller's bytes -> a decoder WIC picks from them -> the first frame ->
+    // that frame converted to 8-bit RGBA
+    if (SUCCEEDED(factory->CreateStream(&stream)) &&
+        SUCCEEDED(stream->InitializeFromMemory((BYTE*)data, (DWORD)size)) &&
+        SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+        SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                        WICBitmapPaletteTypeCustom)))
     {
-        rgba.resize((size_t)uw * uh * 4);
-        ok = SUCCEEDED(conv->CopyPixels(nullptr, uw * 4, (UINT)rgba.size(), rgba.data()));
-        width = uw;
-        height = uh;
+        UINT w = 0, h = 0;
+        // reject empty or oversized images before allocating for them
+        if (SUCCEEDED(converter->GetSize(&w, &h)) && w >= 1 && h >= 1 && w <= kLongestEdgeAllowed && h <= kLongestEdgeAllowed)
+        {
+            rgba.resize((size_t)w * h * 4);
+            ok = SUCCEEDED(converter->CopyPixels(nullptr, w * 4, (UINT)rgba.size(), rgba.data()));
+            // the size is reported even when the copy failed (the result says whether rgba is valid)
+            width = w;
+            height = h;
+        }
     }
-    for (IUnknown* u : { (IUnknown*)conv, (IUnknown*)frame, (IUnknown*)dec, (IUnknown*)stream })
-        if (u) u->Release();
+    // (on failure rgba is left as it is; callers go by the result)
+    if (converter) converter->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (stream) stream->Release();
     return ok;
 }

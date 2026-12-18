@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # rcheevos (https://github.com/RetroAchievements/rcheevos, MIT): RetroAchievements' own library
 # for achievements in emulators, as Dolphin, DuckStation and PCSX2 use it. The runtime
 # (rc_client: login, the game's set, testing achievements against memory every frame), the

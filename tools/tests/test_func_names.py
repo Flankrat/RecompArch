@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/recomp.py func_names: the function-name table the program puts in crash
 and hang reports (runtime/cpu/cpu.cpp Cpu_NameLabel, which looks names up by binary search,
 so the table must be sorted and hold only named functions).
@@ -6,6 +7,7 @@ so the table must be sorted and hold only named functions).
 """
 import os
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -61,12 +63,31 @@ class NamesStayOutOfCodeTest(unittest.TestCase):
         self.assertTrue(text.startswith('// a b\nPPC_GEN_FUNC(fn_803FA280) {'))
 
     def test_group_names_carry_no_names(self):
-        # the generator's naming code: every group name is fn_[<ns>_[<module>_]]<address>
-        src = open(recomp.__file__, encoding='utf-8').read()
-        names = [ln.strip() for ln in src.splitlines() if 'self.groups.append((f\'fn_' in ln]
-        self.assertEqual(len(names), 3)
-        for ln in names:
-            self.assertRegex(ln, r"""08X\}',""")
+        # the generator's naming (Generator.pair): every group name is
+        # fn_[<ns>_[<module>_]]<address>, whatever the functions are called. Its three forms:
+        # a reference release's function, another program's (a release of its own: nothing
+        # paired, so named with its ns), and a module function's (with the module's C name)
+        named = {'name': 'OSReport', 'sym': 'memcpy', 'sig': 'VISetBlack \tvi.a vi.o'}
+        reference = types.SimpleNamespace(
+            region=types.SimpleNamespace(ns='rsbe'), names={},
+            funcs=[dict(named, start=0x80003100, end=0x80003140)],
+            mods=[types.SimpleNamespace(cname='sora_melee', idx=1,
+                                        funcs=[dict(named, start=0x80701000, end=0x80701010)])])
+        program = types.SimpleNamespace(
+            region=recomp.Executable(types.SimpleNamespace(game_id='RSBE01', name='Brawl', ns='rsbe'), 'zlj_f'),
+            names={}, funcs=[dict(named, start=0x80004000, end=0x80004040)], mods=[])
+        gen = recomp.Generator([reference, program])
+        gen.pair()
+        ns = program.region.ns
+        self.assertEqual([name for name, _members in gen.groups],
+                         ['fn_80003100', f'fn_{ns}_80004000', 'fn_rsbe_sora_melee_80701000'])
+        self.assertEqual(reference.names, {0x80003100: 'fn_80003100',
+                                           (1, 0x80701000): 'fn_rsbe_sora_melee_80701000'})
+        self.assertEqual(program.names, {0x80004000: f'fn_{ns}_80004000'})
+        for name, _members in gen.groups:
+            self.assertRegex(name, r'^fn_([a-z0-9_]+_)?[0-9A-F]{8}$')
+            for display in named.values():
+                self.assertNotIn(display.split()[0], name)
 
 
 if __name__ == '__main__':

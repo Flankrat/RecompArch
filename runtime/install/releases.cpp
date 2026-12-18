@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "releases.h"
 #include "local_games.h"
 #include "game.h"
@@ -38,19 +38,28 @@ std::string Game_SupportedList()
 
 std::string Game_XboxList()
 {
-    // (an Xbox disc only installs when a recipe knows it: there are no experimental Xbox games)
-    std::string s;
+    // (only built-in games here: Xbox games cannot be experimental, an Xbox disc needs a recipe
+    // that names it before it can be installed)
+    std::string out;
     for (size_t i = 0; i < kGameCount; i++)
-        if (Game_IsExternal(kGames[i]))
-            s += std::string(s.empty() ? "" : "; ") + kGames[i]->title + " (" + kGames[i]->releaseNames + ")";
-    return s;
+    {
+        const GameInfo* g = kGames[i];
+        if (!Game_IsExternal(g)) continue;   // a GameCube/Wii game, not listed here
+        if (!out.empty()) out += "; ";       // separator only between entries
+        out += g->title;
+        out += " (";
+        out += g->releaseNames;
+        out += ")";
+    }
+    return out;   // empty when no built-in game is an Xbox game
 }
 
+// the first release (built-in, then experimental) with this game ID
 const GameRelease* Release_Find(const std::string& gameId)
 {
     for (size_t i = 0, n = Release_Count(); i < n; i++)
         if (gameId == Release_At(i)->gameId) return Release_At(i);
-    return nullptr;
+    return nullptr;   // no game in this exe has that ID
 }
 
 const GameRelease* Release_FindTitle(const char* core, uint32_t titleId)
@@ -80,10 +89,11 @@ std::string Release_InstalledId(const std::filesystem::path& data)
         s = s.substr(0, s.find_first_of("\r\n"));
         if (!s.empty()) return s;
     }
-    FILE* f = _wfopen((data / "sys" / "boot.bin").c_str(), L"rb");
-    if (!f) return {};
-    size_t n = fread(id, 1, 6, f);
-    fclose(f);
+    // otherwise the disc's own game ID: the first six bytes of sys/boot.bin
+    FILE* boot = _wfopen((data / "sys" / "boot.bin").c_str(), L"rb");
+    if (!boot) return {};   // nothing installed there
+    size_t n = fread(id, 1, 6, boot);
+    fclose(boot);
     return n == 6 ? std::string(id, 6) : std::string();
 }
 

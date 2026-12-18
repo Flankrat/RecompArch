@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Pieces of the game's code compiled while it plays (cpu/hot_code.cpp, tools/hot_entry.py).
 //

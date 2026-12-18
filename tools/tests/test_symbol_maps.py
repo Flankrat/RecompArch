@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/symbol_maps.py: reading .map files and checking they fit a main.dol
 (made-up maps and a made-up main.dol, no game data).
 

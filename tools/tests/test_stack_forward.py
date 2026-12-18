@@ -1,8 +1,10 @@
-"""Tests for tools/recomp.py's stack slot forwarding (find_forwards, covering_stores, ldst): a
-load from the stack whose bytes the stores just before it wrote with another size (two stw then
-lfd: CodeWarrior's int to double; stfd then lwz: double to int) takes its value from the stored
-registers, only where the stores provably are the load's; the stores themselves stay. And the
-value composed equals what memory would give, bit for bit (a model of the big-endian stack).
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for tools/recomp.py's stack slot forwarding (FuncGen.find_forwards and the code gen()
+makes from it): a load from the stack whose bytes the stores just before it wrote with another
+size (two stw then lfd: CodeWarrior's int to double; stfd then lwz: double to int) takes its
+value from the stored registers, only where the stores provably are the load's; the stores
+themselves stay. And the value composed equals what memory would give, bit for bit (a model
+of the big-endian stack).
 
   python -m unittest discover -s tools/tests      (from the repo root)
 """
@@ -18,7 +20,6 @@ sys.path.insert(0, TOOLS)
 os.environ.setdefault('RECOMP_GAME', 'brawl')
 import recomp                  # noqa: E402
 from recomp import FuncGen     # noqa: E402
-from ppc import decode         # noqa: E402
 
 START = 0x80001000
 
@@ -79,29 +80,41 @@ STWX = (31 << 26) | (0 << 21) | (3 << 16) | (4 << 11) | (151 << 1)   # stwx r0,r
 BLR = 0x4E800020
 
 
+def ori(a, s, imm):
+    return dform(24, s, a, imm)
+
+
+def mtlr(s):
+    return 0x7C0803A6 | (s << 21)
+
+
+def b(frm, to):
+    return (18 << 26) | ((to - frm) & 0x03FFFFFC)
+
+
 class FakeDol:
     def __init__(self, words):
         self.words = words
 
     def read32(self, a):
-        return self.words[a]
+        return self.words.get(a)   # (None outside the words: no code there)
 
 
-def func(words, labels=(), **extra):
-    """A FuncGen over words at START, with find_forwards run as gen runs it."""
-    g = FuncGen.__new__(FuncGen)
-    g.dol = FakeDol({START + 4 * k: w for k, w in enumerate(words)})
-    g.start, g.end = START, START + 4 * len(words)
-    g.labels = set(labels)
-    g.ins, g.sw, g.ps, g.caves, g.jt = {}, {}, set(), [], {}
-    g.local_rets, g.save_rets, g.cave_returns = set(), [], set()
-    g.mmu = False
-    g.switches = None
-    g.out = []
-    g.rc = types.SimpleNamespace(probes={}, patches={}, stack_jumps=(), dyn={})
-    g.is_code_jump = lambda a, i: False
-    for k, v in extra.items():
-        setattr(g, k, v)
+def func(words, labels=(), return_points=(), **settings):
+    """A FuncGen over words at START, built the way the generator builds one (a unit: the
+    image, is_func and its settings such as switched, patch_sites, mmu; and the function's
+    entry), with g.fwd = its find_forwards(). labels: addresses given another way in, by a
+    "b" to each put after the words; return_points: addresses made a local routine's return
+    point, by "lis/ori/mtlr r5" put after the words (R4.8.2's constant return addresses).
+    The added words come after the last blr, so they never run before the code tested."""
+    words = list(words)
+    for target in labels:
+        words.append(b(at(len(words)), target))
+    for target in return_points:
+        words += [lis(5, target >> 16), ori(5, 5, target & 0xFFFF), mtlr(5)]
+    unit = types.SimpleNamespace(dol=FakeDol({START + 4 * k: w for k, w in enumerate(words)}),
+                                 is_func=lambda a: False, fname=lambda a: f'fn_{a:08X}', **settings)
+    g = FuncGen(unit, {'start': START, 'end': START + 4 * len(words)})
     g.fwd = g.find_forwards()
     return g
 
@@ -111,9 +124,14 @@ def at(k):
 
 
 def emit(g, k):
-    g.out = []
-    g.insn(at(k), decode(g.dol.read32(at(k))))
-    return '\n'.join(s.strip() for s in g.out)
+    """The C++ gen() makes for the instruction at index k (its lines, stripped)."""
+    entry = g.gen().entries[1 + k]
+    return '\n'.join(s.strip() for s in entry.splitlines())
+
+
+def declarations(g):
+    """The prologue's stack slot forwarding variables (gen's first entry)."""
+    return [s.strip() for s in g.gen().entries[0].splitlines() if 'slot_' in s]
 
 
 # the int to double idiom (signed): xoris r0,r3,0x8000; lis r4,0x4330; stw r0,12(r1); stw r4,8(r1);
@@ -137,12 +155,15 @@ class Found(unittest.TestCase):
         self.assertNotIn(at(3), g.fwd)   # (the other slot's store: nothing to keep)
 
     def test_double_to_int(self):
+        # (roles: ('ld', 'word', ((slot, part),)): the load takes one part of slot 0's double)
         g = func(DOUBLE_TO_INT)
         self.assertEqual(g.fwd[at(1)][0], 'st')
-        self.assertEqual(g.fwd[at(2)], ('ld', 'fwk0_', '(uint32_t)fw0_'))
+        self.assertEqual(g.fwd[at(2)], ('ld', 'word', ((0, 'low'),)))   # lwz of the second word
+        self.assertIn('ctx.r[3] = (uint32_t)slot_value_0;', emit(g, 2))
         # the high word (lwz of the double's first word)
         g = func([fctiwz(0, 1), stfd(0, 8), lwz(3, 8), BLR])
-        self.assertEqual(g.fwd[at(2)], ('ld', 'fwk0_', '(uint32_t)(fw0_ >> 32)'))
+        self.assertEqual(g.fwd[at(2)], ('ld', 'word', ((0, 'high'),)))
+        self.assertIn('ctx.r[3] = (uint32_t)(slot_value_0 >> 32);', emit(g, 2))
 
     def test_latest_store_wins(self):
         # an earlier store to the same word, then the stores the load reads
@@ -158,7 +179,8 @@ class NotFound(unittest.TestCase):
     def test_label_between(self):
         self.none(INT_TO_DOUBLE, 4, labels=[at(3)])
         self.none(INT_TO_DOUBLE, 4, labels=[at(4)])        # (the load itself: a way in)
-        self.none(INT_TO_DOUBLE, 4, local_rets={at(3)})
+        self.none(INT_TO_DOUBLE, 4, return_points=[at(3)])   # (a local routine's return point)
+        self.assertIn(at(4), func(INT_TO_DOUBLE, return_points=[at(5)]).fwd)   # (one after it: fine)
 
     def test_label_at_first_store_is_fine(self):
         self.assertIn(at(4), func(INT_TO_DOUBLE, labels=[at(2)]).fwd)
@@ -189,8 +211,8 @@ class NotFound(unittest.TestCase):
         self.none([stw(0, 12, a=31), stw(4, 8, a=31), lfd(1, 8, a=31), BLR], 2)
 
     def test_patch_site_or_option(self):
-        self.none(INT_TO_DOUBLE, 4, sw={at(3): [(0, 0)]})
-        self.none(INT_TO_DOUBLE, 4, ps={at(3)})
+        self.none(INT_TO_DOUBLE, 4, switched={at(3): [(0, 0)]})
+        self.none(INT_TO_DOUBLE, 4, patch_sites={at(3)})
 
     def test_switch_off(self):
         old, recomp.STACK_FORWARD = recomp.STACK_FORWARD, False
@@ -203,31 +225,38 @@ class NotFound(unittest.TestCase):
 class Emitted(unittest.TestCase):
     def test_int_to_double(self):
         g = func(INT_TO_DOUBLE)
-        self.assertEqual(g.fwd_decls(), '\n\tuint64_t fw0_ = 0, fw1_ = 0;   // stack slot forwarding'
-                                        '\n\tbool fwk0_ = false, fwk1_ = false;')
+        # slot 0 is the high word (stw r4,8(r1)), slot 1 the low word (stw r0,12(r1))
+        self.assertEqual(declarations(g), ['uint64_t slot_value_0 = 0; bool slot_ready_0 = false;',
+                                           'uint64_t slot_value_1 = 0; bool slot_ready_1 = false;'])
         # the stores still store, and keep their value
-        self.assertEqual(emit(g, 2), 'ea = ctx.r[1] + 0xC;\nst32n(base, ea, ctx.r[0]);\n'
-                                     'fw0_ = ctx.r[0]; fwk0_ = true;   // (stack slot forwarding)')
-        self.assertEqual(emit(g, 3), 'ea = ctx.r[1] + 0x8;\nst32n(base, ea, ctx.r[4]);\n'
-                                     'fw1_ = ctx.r[4]; fwk1_ = true;   // (stack slot forwarding)')
-        self.assertEqual(emit(g, 4), 'ea = ctx.r[1] + 0x8;\nctx.f[1].u64 = (fwk0_ && fwk1_ ? '
-                                     '((uint64_t)(uint32_t)fw1_ << 32 | (uint32_t)fw0_) : ld64(base, ea));')
+        self.assertEqual(emit(g, 2), 'ea = ctx.r[1] + 0xCu;\nst32n(base, ea, ctx.r[0]);\n'
+                                     'slot_value_1 = ctx.r[0]; slot_ready_1 = true;')
+        self.assertEqual(emit(g, 3), 'ea = ctx.r[1] + 0x8u;\nst32n(base, ea, ctx.r[4]);\n'
+                                     'slot_value_0 = ctx.r[4]; slot_ready_0 = true;')
+        # the load: high word << 32 | low word when both stores ran, else memory
+        self.assertEqual(emit(g, 4), 'ea = ctx.r[1] + 0x8u;\nif (slot_ready_0 && slot_ready_1) ctx.f[1].u64 = '
+                                     '(slot_value_0 << 32) | (uint32_t)slot_value_1;\n'
+                                     'else ctx.f[1].u64 = ld64(base, ea);')
 
     def test_double_to_int(self):
         g = func(DOUBLE_TO_INT)
-        self.assertEqual(emit(g, 1), 'ea = ctx.r[1] + 0x8;\nst64(base, ea, ctx.f[0].u64);\n'
-                                     'fw0_ = ctx.f[0].u64; fwk0_ = true;   // (stack slot forwarding)')
-        self.assertEqual(emit(g, 2), 'ea = ctx.r[1] + 0xC;\nctx.r[3] = (fwk0_ ? (uint32_t)fw0_ : ld32n(base, ea));')
+        self.assertEqual(emit(g, 1), 'ea = ctx.r[1] + 0x8u;\nst64(base, ea, ctx.f[0].u64);\n'
+                                     'slot_value_0 = ctx.f[0].u64; slot_ready_0 = true;')
+        self.assertEqual(emit(g, 2), 'ea = ctx.r[1] + 0xCu;\nif (slot_ready_0) ctx.r[3] = (uint32_t)slot_value_0;\n'
+                                     'else ctx.r[3] = ld32n(base, ea);')
 
     def test_paging_game(self):
+        # only where the stack address is its own translation (MEM1/MEM2 cached: 0x8/0x9),
+        # else the page-table load
         g = func(INT_TO_DOUBLE, mmu=True)
-        self.assertIn('(((ea >> 28) | 1u) == 9u && fwk0_ && fwk1_ ? ', emit(g, 4))
-        self.assertIn(': ppc_mmu_ld64(ctx, base, ea));', emit(g, 4))
+        self.assertIn('if (slot_ready_0 && slot_ready_1 && (ea >> 28 == 8u || ea >> 28 == 9u)) ', emit(g, 4))
+        self.assertIn('else ctx.f[1].u64 = ppc_mmu_ld64(ctx, base, ea);', emit(g, 4))
 
     def test_untouched_elsewhere(self):
         g = func([stw(0, 12, a=31), lfd(1, 8), BLR])
-        self.assertEqual(emit(g, 1), 'ea = ctx.r[1] + 0x8;\nctx.f[1].u64 = ld64(base, ea);')
-        self.assertEqual(func([]).fwd_decls(), '')
+        self.assertEqual(emit(g, 1), 'ea = ctx.r[1] + 0x8u;\nctx.f[1].u64 = ld64(base, ea);')
+        self.assertEqual(declarations(g), [])
+        self.assertEqual(declarations(func([])), [])
 
 
 class Equivalence(unittest.TestCase):
@@ -253,8 +282,9 @@ class Equivalence(unittest.TestCase):
         for x in vals:
             for hi in (0x43300000, rnd.getrandbits(32)):
                 lo = x ^ 0x80000000
-                # (uint64_t)(uint32_t)fwH_ << 32 | (uint32_t)fwL_, the temporaries holding the
-                # registers as uint64_t (upper halves zero: ctx.r is uint32_t)
+                # (slot_value_H << 32) | (uint32_t)slot_value_L, the slots holding the stored
+                # registers as uint64_t (upper halves zero: ctx.r is uint32_t, and a 'pair'
+                # load's slots are always two stw's)
                 composed = ((hi & 0xFFFFFFFF) << 32 | (lo & 0xFFFFFFFF)) & 0xFFFFFFFFFFFFFFFF
                 self.assertEqual(composed, self.memory_lfd(hi, lo))
                 if hi == 0x43300000:
@@ -266,8 +296,8 @@ class Equivalence(unittest.TestCase):
         rnd = random.Random(2)
         for _ in range(2000):
             bits = rnd.getrandbits(64)
-            self.assertEqual(bits & 0xFFFFFFFF, self.memory_lwz(bits, 1))   # (uint32_t)fw_
-            self.assertEqual(bits >> 32, self.memory_lwz(bits, 0))          # (uint32_t)(fw_ >> 32)
+            self.assertEqual(bits & 0xFFFFFFFF, self.memory_lwz(bits, 1))   # (uint32_t)slot_value_N
+            self.assertEqual(bits >> 32, self.memory_lwz(bits, 0))          # (uint32_t)(slot_value_N >> 32)
 
 
 if __name__ == '__main__':
