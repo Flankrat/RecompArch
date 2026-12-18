@@ -257,6 +257,7 @@ static void WatchdogThread()
     for (;;)
     {
         Platform_SleepMs(3000);
+        // nothing to look at until the samplers have found the game thread
         if (!Crash_GuestThreadKnown()) continue;
         const uint64_t ms = Platform_TickMs(), tb = Timebase_Now();
         const double secs = std::max<uint64_t>(ms - lastMs, 1) / 1000.0;
@@ -296,9 +297,14 @@ static void WatchdogThread()
         }
         else
             frameless = 0;
-        lastPresented = g_framesPresented, lastShown = g_framesShown, lastFields = g_viFieldCount;
-        lastAudioFrames = g_audioFrames, lastTb = tb, lastMs = ms;
+        // this look becomes the reference for the next one
         looked = true;
+        lastMs = ms;
+        lastTb = tb;
+        lastAudioFrames = g_audioFrames;
+        lastFields = g_viFieldCount;
+        lastShown = g_framesShown;
+        lastPresented = g_framesPresented;
     }
 }
 
@@ -306,28 +312,36 @@ static void WatchdogThread()
 void Crash_StartWatchdog()
 {
     Crash_StartSamplers();
-    std::thread(WatchdogThread).detach();
-    // RECOMP_TEST_PAUSE=start,end (seconds): holds the game from start to end, to test pausing
-    if (const char* pause = getenv("RECOMP_TEST_PAUSE"))
-    {
-        int start = 0, end = 0;
-        if (sscanf(pause, "%d,%d", &start, &end) == 2 && start >= 0 && end > start)
-            std::thread([start, end] {
-                Platform_SleepMs((uint32_t)start * 1000);
-                g_pauseRequested = true;
-                Platform_SleepMs((uint32_t)(end - start) * 1000);
-                g_pauseRequested = false;
-            }).detach();
-    }
+    std::thread watchdog(WatchdogThread);
+    watchdog.detach();
+    // Test aid: RECOMP_TEST_PAUSE="start,end" holds the game from second start to second end
+    const char* const pauseWindow = getenv("RECOMP_TEST_PAUSE");
+    if (!pauseWindow) return;
+    char* afterStart = nullptr;
+    const long startSecond = strtol(pauseWindow, &afterStart, 10);
+    if (afterStart == pauseWindow || *afterStart != ',') return;
+    char* afterEnd = nullptr;
+    const long endSecond = strtol(afterStart + 1, &afterEnd, 10);
+    if (afterEnd == afterStart + 1 || startSecond < 0 || endSecond <= startSecond) return;
+    std::thread pauser([startSecond, endSecond] {
+        Platform_SleepMs((uint32_t)(startSecond * 1000));
+        g_pauseRequested = true;
+        Platform_SleepMs((uint32_t)((endSecond - startSecond) * 1000));
+        g_pauseRequested = false;
+    });
+    pauser.detach();
 }
 
 void Crash_DumpThreads()
 {
-    // the OS's queue of active threads (OSThread: context at 0, state, priority, the queue it
-    // waits in, the next active one)
-    auto inMem1 = [](uint32_t a) { return a >= 0x80000000u && (uint64_t)a + 8 <= 0x80000000ull + MEM1_SIZE; };
-    uint32_t t = Read32(0x800000DC);
-    for (int n = 0; n < 32 && t && inMem1(t) && inMem1(t + 0x2FC); n++)
+    // a guest address whose 8 bytes from there lie in main memory (cached mirror)
+    auto inMem1 = [](uint32_t address) {
+        return address >= 0x80000000u && (uint64_t)address + 8 <= 0x80000000ull + MEM1_SIZE;
+    };
+    // the OS chains its active threads: the head word, then each thread's link to the next
+    constexpr uint32_t activeThreadChainHead = 0x800000DC, nextLinkOffset = 0x2FC;
+    uint32_t t = Read32(activeThreadChainHead);
+    for (int turn = 0; turn < 32 && t != 0 && inMem1(t) && inMem1(t + nextLinkOffset); turn++)
     {
         std::string chain;
         uint32_t sp = Read32(t + 4);

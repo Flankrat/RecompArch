@@ -36,16 +36,20 @@ inline WatchdogLook Crash_JudgeFramelessLook(bool hadPreviousLook, uint64_t prev
 }
 // The recompiled guest functions on the calling thread's host stack, innermost first
 // (approximate, like a crash report's): for logging where something odd happened.
-int Crash_GuestCallers(uint32_t* out, int max);
-// Platform parts (platform/*/crash.cpp): the guest PC samplers, whether the game thread is
-// known to them, one sample of where it runs (host address), the graphics thread's crash
-// handling, a memory watch (--watch) and the sampling profiler (--profile)
+// Writes at most maximumCount addresses into callers; the result is how many it wrote.
+int Crash_GuestCallers(uint32_t* callers, int maximumCount);
+// Starts the samplers that look at where the game thread's guest code is
 void Crash_StartSamplers();
+// Whether the samplers have learned which host thread is the game's yet
 bool Crash_GuestThreadKnown();
+// Takes one sample: the host code address the game thread is at right now
 uintptr_t Crash_SampleGuestPC();
+// Tells the samplers that the calling thread does the graphics work
 void Crash_SetGxThread();
-void Crash_SetWatch(uint32_t addr);
-void Crash_StartProfiler(int startSec, int durationSec);
+// Puts a memory watch on a guest address
+void Crash_SetWatch(uint32_t guestAddress);
+// Profiles by sampling, beginning startSecond seconds in, for durationSeconds seconds
+void Crash_StartProfiler(int startSecond, int durationSeconds);
 // Watches the calling thread, which owns the window `window` (the hub's, or the game's inside
 // the hub): if it stops answering window messages for 5 seconds ("Not responding"), its
 // stack goes to the log and a "hang" crash report is made, once per run. who: for the log

@@ -18,13 +18,14 @@
 #include <iterator>
 #include <cstring>
 
-GuestThread* g_curThread = nullptr;
-// The thread the program starts on (its fiber is the program's own thread)
-static GuestThread s_mainThread;
-// The guest thread each OSContext belongs to
-static std::unordered_map<uint32_t, GuestThread*> s_byContext;
-// Threads to free: their fibers are deleted at the next switch, from another fiber
-static std::vector<GuestThread*> s_graveyard;
+// Records of threads that have ended; a later switch frees them when their fiber is idle
+static std::vector<GuestThread*> s_graveyard{};
+// Guest context address -> the thread record bound to that context
+static std::unordered_map<uint32_t, GuestThread*> s_byContext{};
+// Record for the program's start thread, which lives on the host thread's own stack
+static GuestThread s_mainThread{};
+// Record of whichever guest thread runs at this moment; stays null until Threads_Init
+GuestThread* g_curThread{};
 
 // Guest thread switches and exceptions taken so far. cpu/diff_check.cpp compares a function's
 // two runs only when neither switched threads or took an exception (the other threads' work
@@ -58,98 +59,156 @@ constexpr uint32_t ADDR_OS_CURRENT_CONTEXT = 0x800000D4;
 // Each guest thread's or task's host stack (reserved; the host commits what is used)
 constexpr size_t FIBER_STACK = 256u << 20;
 
-// Registers from a guest OSContext (its layout: GPRs, CR, LR, CTR, XER, FPRs, FPSCR, SRR0,
-// SRR1, the GQRs and the paired singles' second halves); the MSR is the saved SRR1
-static void LoadCtxFromGuest(PPCContext& ctx, uint32_t oc)
+// The OS's saved-register block, as two tables the load and the save walk
+namespace
 {
-    for (int i = 0; i < 32; i++) ctx.r[i] = Read32(oc + 4 * i);
-    ppc_set_cr(ctx, Read32(oc + 0x80));
-    ctx.lr = Read32(oc + 0x84);
-    ctx.ctr = Read32(oc + 0x88);
-    ppc_set_xer(ctx, Read32(oc + 0x8C));
-    for (int i = 0; i < 32; i++) ctx.f[i].u64 = Read64(oc + 0x90 + 8 * i);
-    ctx.fpscr = Read32(oc + 0x194);
-    ctx.srr0 = Read32(oc + 0x198);
-    ctx.srr1 = Read32(oc + 0x19C);
-    for (int i = 0; i < 8; i++) ctx.gqr[i] = Read32(oc + 0x1A4 + 4 * i);
-    for (int i = 0; i < 32; i++)
-    {
-        const uint64_t bits = Read64(oc + 0x1C8 + 8 * i);
-        memcpy(&ctx.f[i].ps1, &bits, sizeof bits);
-    }
+enum class RegisterBankKind { General, Floating, Quantisation, PairedSecondHalf };
+// a run of same-sized registers: where the first sits, the step to the next, how many
+struct RegisterBank
+{
+    uint32_t blockOffset;
+    uint32_t spacing;
+    uint32_t count;
+    RegisterBankKind kind;
+};
+constexpr RegisterBank registerBanks[] = {
+    { 0x1C8, 8, 32, RegisterBankKind::PairedSecondHalf },
+    { 0x090, 8, 32, RegisterBankKind::Floating },
+    { 0x1A4, 4, 8, RegisterBankKind::Quantisation },
+    { 0x000, 4, 32, RegisterBankKind::General },
+};
+// a lone 32-bit register kept as it is; savedBack: the save stores it too
+struct SingleWordField
+{
+    uint32_t blockOffset;
+    uint32_t PPCContext::*member;
+    bool savedBack;
+};
+constexpr SingleWordField singleWordFields[] = {
+    { 0x19C, &PPCContext::srr1, false },
+    { 0x198, &PPCContext::srr0, false },
+    { 0x194, &PPCContext::fpscr, false },
+    { 0x088, &PPCContext::ctr, true },
+    { 0x084, &PPCContext::lr, true },
+};
+// the two registers that go through whole-word getters and setters, and the saved states the
+// save fills from its own arguments
+constexpr uint32_t conditionRegisterOffset = 0x080, exceptionRegisterOffset = 0x08C;
+constexpr uint32_t resumeAddressOffset = 0x198, machineStateOffset = 0x19C;
+}
+
+// Fills ctx from the OS context at contextAddress
+static void LoadCtxFromGuest(PPCContext& ctx, uint32_t contextAddress)
+{
+    for (const RegisterBank& bank : registerBanks)
+        for (uint32_t index = 0; index < bank.count; index++)
+        {
+            const uint32_t fieldAddress = contextAddress + bank.blockOffset + bank.spacing * index;
+            switch (bank.kind)
+            {
+            case RegisterBankKind::General: ctx.r[index] = Read32(fieldAddress); break;
+            case RegisterBankKind::Quantisation: ctx.gqr[index] = Read32(fieldAddress); break;
+            case RegisterBankKind::Floating: ctx.f[index].u64 = Read64(fieldAddress); break;
+            case RegisterBankKind::PairedSecondHalf:
+            {
+                // (the raw pattern, not a converted value)
+                const uint64_t secondHalfBits = Read64(fieldAddress);
+                memcpy(&ctx.f[index].ps1, &secondHalfBits, sizeof secondHalfBits);
+                break;
+            }
+            }
+        }
+    for (const SingleWordField& field : singleWordFields) ctx.*field.member = Read32(contextAddress + field.blockOffset);
+    ppc_set_cr(ctx, Read32(contextAddress + conditionRegisterOffset));
+    ppc_set_xer(ctx, Read32(contextAddress + exceptionRegisterOffset));
+    // the thread resumes with the machine state it was saved with
     ctx.msr = ctx.srr1;
 }
 
-// The integer state into a guest OSContext, as the OS's exception entry saves it, with srr0
-// the address the thread resumes at (the FPRs are the OS's to save)
-static void SaveCtxToGuest(PPCContext& ctx, uint32_t oc, uint32_t srr0)
+// Stores the integer side of ctx into the OS context; it will resume at resumeAddress. The
+// floating registers are left alone: the OS keeps those itself.
+static void SaveCtxToGuest(PPCContext& ctx, uint32_t contextAddress, uint32_t resumeAddress)
 {
-    for (int i = 0; i < 32; i++) Write32(oc + 4 * i, ctx.r[i]);
-    Write32(oc + 0x80, ppc_get_cr(ctx));
-    Write32(oc + 0x84, ctx.lr);
-    Write32(oc + 0x88, ctx.ctr);
-    Write32(oc + 0x8C, ppc_get_xer(ctx));
-    Write32(oc + 0x198, srr0);
-    Write32(oc + 0x19C, ctx.msr);
+    // saved states 0 and 1 come from the arguments and the machine state, not from a table
+    Write32(contextAddress + machineStateOffset, ctx.msr);
+    Write32(contextAddress + resumeAddressOffset, resumeAddress);
+    Write32(contextAddress + exceptionRegisterOffset, ppc_get_xer(ctx));
+    Write32(contextAddress + conditionRegisterOffset, ppc_get_cr(ctx));
+    for (const RegisterBank& bank : registerBanks)
+        if (bank.kind == RegisterBankKind::General)
+            for (uint32_t index = 0; index < bank.count; index++)
+                Write32(contextAddress + bank.blockOffset + bank.spacing * index, ctx.r[index]);
+    for (const SingleWordField& field : singleWordFields)
+    {
+        if (!field.savedBack) continue;
+        Write32(contextAddress + field.blockOffset, ctx.*field.member);
+    }
 }
 
-extern bool g_irqDeferred;   // an interrupt waited while interrupts were off (ppc_check_irq)
-
-// Switches to guest thread t; returns when something switches back to this one
-static void SwitchTo(GuestThread* t)
+// Gives the host to the fiber of nextThread. Control is back here only after a later switch
+// picks the calling thread once more.
+static void SwitchTo(GuestThread* nextThread)
 {
-    // (interrupts may be on in the thread switched to: an interrupt that was held back is
-    // handed to it when it next checks)
-    if (g_irqDeferred) g_ppcIrqPending = 1;
-    GuestThread* self = g_curThread;
-    g_curThread = t;
-    SwitchFiber(t->fiber);
-    // back on this thread: the threads that ended meanwhile are freed (not this one, whose
-    // stack this is)
-    g_curThread = self;
-    for (GuestThread* g : s_graveyard)
-        if (g != self)
-        {
-            if (g->fiber) Fiber_Delete(g->fiber);
-            delete g;
-        }
-    std::erase_if(s_graveyard, [&](GuestThread* g) { return g != self; });
+    extern bool g_irqDeferred;   // set by ppc_check_irq further down this file
+    GuestThread* const previousThread = g_curThread;
+    // a held-back interrupt is raised again, so the thread taking over checks it
+    if (g_irqDeferred)
+    {
+        g_ppcIrqPending = 1;
+    }
+    g_curThread = nextThread;
+    SwitchFiber(nextThread->fiber);
+    g_curThread = previousThread;
+    // Running again. Ended records are moved behind the ones for this very thread (which must
+    // survive, its fiber is the one executing), released, then cut off the list.
+    const auto firstReleasable = std::stable_partition(s_graveyard.begin(), s_graveyard.end(),
+                                                       [previousThread](const GuestThread* candidate)
+                                                       { return candidate == previousThread; });
+    std::for_each(firstReleasable, s_graveyard.end(),
+                  [](GuestThread* ended)
+                  {
+                      if (ended->fiber != nullptr) Fiber_Delete(ended->fiber);
+                      delete ended;
+                  });
+    s_graveyard.erase(firstReleasable, s_graveyard.end());
 }
 
-// A new guest thread's fiber: runs its entry, then the function its exit LR names
-// (OSExitThread's path); returning past that is an error
-static void ThreadStart(void* param)
+// Where the fiber of a thread made from a context begins
+static void GuestThreadStart(void* record)
 {
-    GuestThread* t = (GuestThread*)param;
-    g_curThread = t;
-    LOG_INFO("guest thread {:08x} starts at {:08x}, stack {:08x}", t->osContext, t->entry, t->ctx.r[1]);
-    t->ctx.lr = t->exitLr;
-    // (through the indirect call: code outside the recompiled image, such as the HOME menu
-    // module, runs in the interpreter)
-    ppc_call_indirect(t->ctx, g_base, t->entry);
-    if (PPCFunc exitFn = t->exitLr ? ppc_lookup(t->exitLr) : nullptr) exitFn(t->ctx, g_base);
-    FATAL("the guest thread of context {:08x} ran off its end: entered at {:08x}, and its exit routine {:08x} came back too",
-          t->osContext, t->entry, t->exitLr);
+    GuestThread* const thread = static_cast<GuestThread*>(record);
+    g_curThread = thread;
+    LOG_INFO("guest thread begins: context {:08x}, entry {:08x}, stack {:08x}", thread->osContext, thread->entry,
+             thread->ctx.r[1]);
+    // its entry returns to the exit address, which is then run as the console would
+    thread->ctx.lr = thread->exitLr;
+    ppc_call_indirect(thread->ctx, g_base, thread->entry);
+    if (thread->exitLr != 0)
+        if (PPCFunc exitFunction = ppc_lookup(thread->exitLr)) exitFunction(thread->ctx, g_base);
+    FATAL("guest thread of context {:08x} (entry {:08x}) went on past its exit at {:08x}", thread->osContext, thread->entry,
+          thread->exitLr);
 }
 
-// A guest thread for a context nobody runs yet: it starts with the context's registers, at
-// its SRR0
-static GuestThread* NewThreadFromContext(uint32_t oc)
+// A thread for an OS context that no thread runs yet: it begins with the registers stored in
+// that context, at the context's resume address (saved state 0)
+static GuestThread* NewThreadFromContext(uint32_t contextAddress)
 {
-    GuestThread* t = new GuestThread();
-    LoadCtxFromGuest(t->ctx, oc);
-    // the segment registers are the CPU's, not a thread's (zero until the game sets them)
-    extern uint32_t g_cpuSr[16];
-    extern bool g_cpuSrSet;
-    if (g_cpuSrSet) memcpy(t->ctx.sr, g_cpuSr, sizeof t->ctx.sr);
-    t->osContext = oc;
-    t->entry = t->ctx.srr0;
-    t->exitLr = t->ctx.lr;
-    snprintf(t->name, sizeof t->name, "thread %08x", oc);
-    t->fiber = Fiber_Create(FIBER_STACK, ThreadStart, t);
-    if (!t->fiber) FATAL("no fiber (own stack) from the host for the guest thread of context {:08x}: the program must stop", oc);
-    s_byContext[oc] = t;
-    return t;
+    extern bool g_cpuSrSet;          // cpu module: the game has loaded the segment registers
+    extern uint32_t g_cpuSr[16];     // cpu module: their values
+    GuestThread* const thread = new GuestThread();
+    LoadCtxFromGuest(thread->ctx, contextAddress);
+    if (g_cpuSrSet) memcpy(thread->ctx.sr, g_cpuSr, sizeof thread->ctx.sr);
+    thread->osContext = contextAddress;
+    thread->entry = thread->ctx.srr0;
+    thread->exitLr = thread->ctx.lr;
+    void* const fiber = Fiber_Create(FIBER_STACK, GuestThreadStart, thread);
+    if (fiber == nullptr)
+        FATAL("the host gave no fiber for the guest thread of context {:08x}; the program cannot go on", contextAddress);
+    thread->fiber = fiber;
+    // label for logs, cut to the 32-byte buffer should it ever be longer
+    snprintf(thread->name, sizeof(thread->name), "thread %08x", contextAddress);
+    s_byContext.insert_or_assign(contextAddress, thread);
+    return thread;
 }
 
 PPC_OVERRIDE(OSSaveContext)
@@ -172,7 +231,7 @@ PPC_OVERRIDE(OSLoadContext)
     // fiber switch to the thread the context belongs to
     const uint32_t oc = ctx.r[3];
     ctx.resumed = 0;
-    GuestThread* self = g_curThread;
+    GuestThread* const self = g_curThread;
     const int depth = self->irqDepth;
     // (a) the end of an exception handler, loading the context it interrupted: back to where the
     // exception was taken. The "saved by exception" state bit is cleared as the OS's own exit
@@ -182,8 +241,9 @@ PPC_OVERRIDE(OSLoadContext)
         Write16(oc + 0x1A2, Read16(oc + 0x1A2) & ~2);
         longjmp(*self->irqJmp[depth - 1], 1);
     }
-    auto it = s_byContext.find(oc);
-    GuestThread* target = it != s_byContext.end() ? it->second : nullptr;
+    // the thread this context belongs to, if any
+    const auto boundEntry = s_byContext.find(oc);
+    GuestThread* target = boundEntry != s_byContext.end() ? boundEntry->second : nullptr;
     const bool inGameVector = depth > 0 && self->irqVecRet[depth - 1] != 0;
     // (b) a game's own vector returning through a context of its own, to the interrupted code:
     // the OS's code does it (its rfi ends the exception)
@@ -237,11 +297,10 @@ PPC_OVERRIDE(OSInitContext)
     // OSInitContext(context): the context starts over for a new thread. The thread that ran in
     // it is finished (unless it is this one, or the main thread, whose stack is the program's)
     const uint32_t oc = ctx.r[3];
-    auto it = s_byContext.find(oc);
-    if (it != s_byContext.end())
+    if (const auto boundEntry = s_byContext.find(oc); boundEntry != s_byContext.end())
     {
-        GuestThread* t = it->second;
-        s_byContext.erase(it);
+        GuestThread* const t = boundEntry->second;
+        s_byContext.erase(boundEntry);
         if (t != g_curThread && t != &s_mainThread)
         {
             // A thread can sit under more than one context (OSSaveContext into a second one,
@@ -754,7 +813,7 @@ PPC_OVERRIDE(GameStackSwitch)
     if (logLeft > 0 && logLeft--)
         LOG_INFO("game stack switch to {:08x} on stack {:08x} (from stack {:08x}, next {:08x}; entered with sp {:08x} lr {:08x})",
                  sw->target, ctx.r[1], sw->oldSp, sw->nextPc, sw->entrySp, sw->entryLr);
-    GuestThread* self = g_curThread;
+    GuestThread* const self = g_curThread;
     // the fiber that goes on there: one parked at (r1, target), or a new one
     void* target = SwitchTarget(ctx, sw->target, ctx.lr, true);
     // this fiber is parked at the two places it can be resumed at
@@ -1099,110 +1158,127 @@ uint32_t Threads_TakeFpException(PPCContext& ctx, uint8_t* base, uint32_t pc)
 
 // An exception the CPU code raises itself (a DSI from the paging games' address
 // translation, cpu/cpu.cpp ppc_mmu_translate): the game's handler runs now, and returns here.
-void Threads_TakeException(PPCContext& ctx, uint8_t* base, uint32_t exc) { TakeException(ctx, base, exc); }
+void Threads_TakeException(PPCContext& ctx, uint8_t* base, uint32_t exceptionNumber)
+{
+    TakeException(ctx, base, exceptionNumber);
+}
 
-// ------------------------------------------------------------- interrupt checks
-// The recompiled code checks for interrupts between calls (PPC_CHECK_IRQ) when the flag is up
-void Cpu_PauseIfRequested();   // cpu/cpu.cpp: waits while the game is paused
-void WPAD_PollConnections(PPCContext& ctx, uint8_t* base);   // input/wpad_hle.cpp
-std::atomic<uint64_t> g_lastIrqCheckTb{ 0 };   // last interrupt poll (RECOMP_IRQ_STALLS diagnostics)
-// an interrupt came while the code had interrupts off: delivered once they are on again
-bool g_irqDeferred = false;
-extern uint32_t g_diffThread;   // cpu/diff_check.cpp: the guest thread whose check is running
+// Interrupt-check state. Raised when an interrupt shows up while the guest has external
+// interrupts masked; and the time-base value at which the latest check began.
+bool g_irqDeferred{ false };
+std::atomic<uint64_t> g_lastIrqCheckTb{};
+// Defined elsewhere: the OS thread a function comparison is running on (0 when none is)
+extern uint32_t g_diffThread;
+// Also elsewhere: the Wii Remote poll for remotes connecting or leaving, and the CPU module's
+// pause point, which holds the game thread for as long as a pause is wanted
+void WPAD_PollConnections(PPCContext& ctx, uint8_t* base);
+void Cpu_PauseIfRequested();
+
+// The guest's interrupt check: runs due events, then delivers the processor interface's
+// interrupt or the decrementer's until neither is left (or interrupts are off).
 extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
 {
-    // (an interrupt waits while that thread runs a check, so both runs see the same; another
-    // thread, which runs when the checked one waits for it, takes interrupts as usual)
-    if (g_diffThread && Read32(ADDR_OS_CURRENT_THREAD) == g_diffThread) return;
-    // The guest's time stands still while the handlers run here: an event that comes due
-    // meanwhile (a disc read finishing while the audio interrupt's handler mixes a frame) waits
-    // for the guest's next check, as it would after the few instructions between the two on a
-    // console. Taken in the same call, its handler ran where the game had not yet done what
-    // comes right after starting it: Call of Duty 2: Big Red One marks a disc read as under way
-    // only after DVDReadAsyncPrio returns, and its completion, taken first, was lost (a freeze at
-    // its intro movies)
-    const uint64_t entryTb = Timebase_Now();
-    g_lastIrqCheckTb.store(entryTb, std::memory_order_relaxed);
-    // (this thread's time in its outermost check is not its own code's: Threads_RunNs. Per
-    // thread, as a handler can switch threads, and the one switched to returns from a check
-    // of its own; RawRunNs only counts the time the thread's own fiber ran)
-    struct CheckScope
+    // a thread under comparison must not be disturbed
+    if (g_diffThread != 0 && g_diffThread == Read32(ADDR_OS_CURRENT_THREAD)) return;
+    // Events are run only up to the time this check began. The guest's time stands still while
+    // the handlers run here, so an event that falls due meanwhile (a disc read finishing while
+    // the audio interrupt's handler mixes a frame) waits for the guest's next check, as it would
+    // after the few instructions between two checks on a console. Taken in the same call, its
+    // handler ran before the game had done what comes right after starting the request: Call of
+    // Duty 2: Big Red One marks a disc read as under way only after DVDReadAsyncPrio returns,
+    // and the completion, taken first, was lost (the game froze at its intro movies).
+    const uint64_t entryTime = Timebase_Now();
+    g_lastIrqCheckTb.store(entryTime, std::memory_order_relaxed);
+
+    // Time spent here is not the thread's own running time: the outermost check of the thread
+    // that was current on entry measures it, whatever thread is current when it leaves
+    struct CheckTimeAccounting
     {
-        GuestThread* t;
-        CheckScope(GuestThread* th) : t(th) { if (t && t->checkDepth++ == 0) t->checkStart = RawRunNs(t); }
-        ~CheckScope() { if (t && --t->checkDepth == 0) t->checkNs += RawRunNs(t) - t->checkStart; }
-    } checkScope(g_curThread);
+        GuestThread* const thread;
+        explicit CheckTimeAccounting(GuestThread* current) : thread(current)
+        {
+            if (thread && thread->checkDepth++ == 0) thread->checkStart = RawRunNs(thread);
+        }
+        ~CheckTimeAccounting()
+        {
+            if (thread && --thread->checkDepth == 0) thread->checkNs += RawRunNs(thread) - thread->checkStart;
+        }
+    } accounting(g_curThread);
+
     Cpu_PauseIfRequested();
-    uint32_t taken = 0;   // interrupts delivered in this call: a stuck one shows as a storm
-    bool delivered = false;   // an exception was taken in this call (the idle loop below)
+
+    static int stormWarnings = 0;
+    static uint64_t decrementerExceptions = 0;
+    static const bool idleLoopSleeps = getenv("RECOMP_NO_IDLE_LOOP_SLEEP") == nullptr;
+    bool delivered = false;
+    uint32_t passes = 0;
     for (;;)
     {
-        if (++taken == 100000)
+        if (++passes == 100000 && stormWarnings < 3)
         {
-            static int storms = 0;
-            if (storms++ < 3)
-                LOG_WARN("interrupt storm: 100000 interrupts in a row; PI cause {:08x} mask {:08x}, DSP control {:04x}, "
-                         "VI DI0 {:04x} DI1 {:04x}, lr {:08x}", PI_Read32(0x00), PI_Read32(0x04), DSP_Read16(0x0A),
-                         VI_Read16(0x30), VI_Read16(0x34), ctx.lr);
+            stormWarnings++;
+            LOG_WARN("interrupt storm: a single check went round 100000 times (processor interface: cause "
+                     "{:08x}, mask {:08x}; audio DSP control {:04x}; video DI0 {:04x}, DI1 {:04x}; caller lr {:08x})",
+                     PI_Read32(0), PI_Read32(4), DSP_Read16(0x0A), VI_Read16(0x30), VI_Read16(0x34), ctx.lr);
         }
         g_ppcIrqPending = 0;
-        // the events due by the time this check began run now
-        // (unless an interrupt is still pending after its handler ran: one that only time
-        // clears, such as the command FIFO's high watermark until the GPU has drained it; Rogue
-        // Squadron III, which draws on its own thread, took it forever otherwise)
-        Sched_RunDue(delivered && HW_PIInterruptPending() ? ~0ull : entryTb);
-        // interrupts off: noted for when they are on again
-        if (!(ctx.msr & MSR_EE))
+        // Normally only what was due when the check began runs. Once this call has delivered an
+        // exception and the processor interface still asks, the whole queue goes (its handler
+        // may be waiting on one of those events). That is an interrupt only time clears, such as
+        // the command FIFO's high watermark until the GPU has drained it: Rogue Squadron III,
+        // which draws on its own thread, took it forever otherwise.
+        uint64_t eventLimit = entryTime;
+        if (delivered && HW_PIInterruptPending()) eventLimit = ~0ull;
+        Sched_RunDue(eventLimit);
+
+        const bool externalEnabled = (ctx.msr & MSR_EE) != 0;
+        if (!externalEnabled)
         {
-            if (Dec_Expired() || HW_PIInterruptPending()) g_irqDeferred = true;
+            // masked: noted so that the next thread switch raises the pending flag again
+            // (g_irqDeferred is cleared only by the mtmsr that turns interrupts on, cpu.cpp.
+            // Interrupts back on through an rfi or a context load leave it set, so the next
+            // thread switch raises a check again: SwitchTo)
+            const bool interruptWaiting = HW_PIInterruptPending() || Dec_Expired();
+            if (interruptWaiting) g_irqDeferred = true;
             return;
         }
-        // (g_irqDeferred stays set here: only the mtmsr that turns interrupts on clears it,
-        // cpu.cpp. Interrupts back on through an rfi or a context load leave it set, so the next
-        // thread switch raises a check again: SwitchTo)
-        // the hardware's interrupt (PI), then the decrementer's
         if (HW_PIInterruptPending())
         {
-            delivered = true;
             TakeException(ctx, base, EXC_EXTERNAL);
+            delivered = true;
             continue;
         }
         if (Dec_Expired())
         {
             Dec_Ack();
-            // a decrementer firing hundreds of thousands of times means the game keeps
-            // setting it to (nearly) now: say what it last wrote and from where
-            static uint64_t decs = 0;
-            if (++decs % 500000 == 0 && decs <= 1500000)
-                LOG_WARN("decrementer: {} exceptions so far; last set to {:08x} from {:08x}", decs, g_lastDecWrite,
-                         g_lastDecWriteLr);
+            decrementerExceptions++;
+            if (decrementerExceptions % 500000 == 0 && decrementerExceptions <= 1500000)
+                LOG_WARN("decrementer exception number {}: last decrementer write {:08x} from lr {:08x}", decrementerExceptions,
+                         g_lastDecWrite, g_lastDecWriteLr);
             TakeException(ctx, base, EXC_DECREMENTER);
             delivered = true;
             continue;
         }
-        // Wii Remote connections reach the game from here, like the Bluetooth stack's alarm
-        // (input/wpad_hle.cpp; nothing to do before WPADInit or on a GameCube)
         WPAD_PollConnections(ctx, base);
-        // The OS's idle loop (no current thread, not inside a handler): SelectThread spins on
-        // "while (RunQueueBits == 0);" with interrupts on, and only an interrupt can make a
-        // thread ready (the game's threads all run on this host thread). OSEnableInterrupts'
-        // override sleeps before that loop, but an interrupt that readies no thread left it
-        // spinning on a host core until the next one that did. With the DSP at the instruction
-        // level its event every 26 us kept bringing it here, and the idle loop took 73% of
-        // the game thread (Super Mario Sunshine, Dec 10 2026): sleep again instead, until
-        // the next interrupt (Sched_IdleWait runs due events and skips idle time as Dolphin)
-        // (the idle loop itself: it calls nothing, so the link register is still where its
-        // OSEnableInterrupts call returned to. Code before the OS has a thread, which also runs
-        // with none current, must go on: Super Mario Sunshine never got past its boot)
-        // An interrupt delivered here may have readied a thread: the loop must see it (it leaves
-        // and SelectThread switches to it), so the game goes on first, and comes straight back
-        // (the flag) to sleep if the loop is still idle.
-        static const bool noIdleSleep = getenv("RECOMP_NO_IDLE_LOOP_SLEEP") != nullptr;   // (test aid)
-        if (!noIdleSleep && Read32(ADDR_OS_CURRENT_THREAD) == 0 && g_curThread->irqDepth == 0 && !g_diffThread && s_idleLr &&
-            ctx.lr == s_idleLr && !s_byContext.empty())
+
+        // The OS's idle loop (no OS thread current, reached from its usual call site): sleep
+        // here until something is due. An interrupt that readies no thread would otherwise send
+        // the guest straight back into that loop and keep a host core spinning.
+        // (SelectThread spins on "while (RunQueueBits == 0);" with interrupts on. With the DSP at
+        // the instruction level its event every 26 us kept bringing it here, and the idle loop
+        // took 73% of the game thread: Super Mario Sunshine, Dec 10 2026. Sched_IdleWait runs due
+        // events and skips idle time as Dolphin does.)
+        // (The lr test: the idle loop calls nothing, so the link register is still where its
+        // OSEnableInterrupts call returned to. Code before the OS has a thread also runs with
+        // none current and must go on: Super Mario Sunshine never got past its boot otherwise.)
+        const bool inOsIdleLoop = idleLoopSleeps && Read32(ADDR_OS_CURRENT_THREAD) == 0 && g_curThread &&
+                                  g_curThread->irqDepth == 0 && g_diffThread == 0 && s_idleLr != 0 && s_idleLr == ctx.lr &&
+                                  !s_byContext.empty();
+        if (inOsIdleLoop)
         {
             if (delivered)
             {
+                // let the game look first: the exception may have readied a thread
                 g_ppcIrqPending = 1;
                 return;
             }
@@ -1210,8 +1286,8 @@ extern "C" void ppc_check_irq(PPCContext& ctx, uint8_t* base)
             Cpu_PauseIfRequested();
             if (g_ppcIrqPending)
             {
-                taken = 0;
-                continue;   // deliver it
+                passes = 0;
+                continue;
             }
         }
         return;

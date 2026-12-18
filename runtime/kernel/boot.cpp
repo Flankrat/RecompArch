@@ -91,22 +91,40 @@ static bool ProgramInside(const uint8_t* p, uint32_t size, std::vector<uint8_t>&
 // EmulatedBS2_GC, YAGCD). A GameCube game's OS reads these instead of the Wii's IOS values.
 static void SetupGameCubeGlobals()
 {
-    constexpr uint32_t L = 0x80000000;   // low memory, through the cached mirror
-    Write32(L | 0x0020, 0x0D15EA5E);   // booted by the IPL
-    Write32(L | 0x0024, 0x00000001);   // boot info version
-    Write32(L | 0x0028, MEM1_SIZE);    // physical memory size
-    Write32(L | 0x002C, 0x00000003);   // console type: retail (production board)
-    // 0x00CC (TV mode) is set by SetBootTvFormat from the release's region.
-    Write32(L | 0x00D0, 0x01000000);   // ARAM size: 16 MiB, no expansion
-    Write32(L | 0x00F0, MEM1_SIZE);    // simulated memory size
-    // Clock speeds: a GameCube's 162 MHz bus and 486 MHz CPU. The game derives its timer rate
-    // from the bus speed (OS_BUS_CLOCK / 4), so the timebase runs at the GameCube's rate too.
-    // The Wii's bus speed with a Wii-rate timebase kept time right as well, but other values
-    // derived from the bus speed were then 1.5x too high: ARInit's ARAM refresh setting went
-    // over its limit and Batman: Vengeance stopped in an assert (OSPanic) at boot.
-    Write32(L | 0x00F8, 162000000);
-    Write32(L | 0x00FC, 486000000);
-    Timebase_SetFrequency(162000000ull / 4);
+    constexpr uint32_t L = 0x80000000;   // cached low-memory base
+    constexpr uint32_t busClockHz = 162000000;
+    struct LowMemoryRow
+    {
+        uint32_t address;
+        uint8_t width;   // bytes: 1, 2 or 4
+        uint32_t value;
+    };
+    // (rows whose value is 0 are absent: low memory was cleared just before)
+    const LowMemoryRow gameCubeBootGlobals[] = {
+        // clocks
+        { L | 0x00FC, 4, 486000000 },
+        { L | 0x00F8, 4, busClockHz },
+        // memory sizes: main memory twice, audio RAM without expansion
+        { L | 0x0028, 4, MEM1_SIZE },
+        { L | 0x00F0, 4, MEM1_SIZE },
+        { L | 0x00D0, 4, 0x01000000 },
+        // how the boot ROM left things: magic, info version, retail board
+        { L | 0x0020, 4, 0x0D15EA5E },
+        { L | 0x0024, 4, 1 },
+        { L | 0x002C, 4, 3 },
+    };
+    for (const LowMemoryRow& row : gameCubeBootGlobals)
+    {
+        if (row.width == 4) Write32(row.address, row.value);
+        else if (row.width == 2) Write16(row.address, (uint16_t)row.value);
+        else Write8(row.address, (uint8_t)row.value);
+    }
+    // Guest timers count at a quarter of the bus clock, so they run at GameCube speed. Left at the
+    // Wii's faster bus, everything derived from it came out 1.5x too high: the audio-RAM refresh
+    // value overflowed and a game hit an OS panic during boot.
+    // (The game: Batman: Vengeance, which stopped in an assert (OSPanic) at boot because ARInit's
+    // ARAM refresh setting went over its limit. A GameCube's bus is 162 MHz, its CPU 486 MHz.)
+    Timebase_SetFrequency((uint64_t)busClockHz / 4);
     Write16(L | 0x30E0, 0);            // no buttons held at boot (PAD, reset handling)
 }
 
@@ -156,72 +174,65 @@ uint32_t Boot_Setup(const std::string& dataDir)
 
     // Wii. First what IOS55 writes when it starts (Dolphin IOS/IOS.cpp SetupMemory with
     // IOS/VersionInfo.cpp's IOS55 entry): the memory layout it gives the PowerPC
-    constexpr uint32_t L = 0x80000000;
-    constexpr uint32_t kPlaceholder = 0xDEADBEEF;
-    Write32(L | 0x3100, MEM1_SIZE);             // MEM1 physical size
-    Write32(L | 0x3104, MEM1_SIZE);             // MEM1 simulated size
-    Write32(L | 0x3108, 0x81800000);            // MEM1 end
-    Write32(L | 0x310C, 0x00000000);            // MEM1 arena start
-    Write32(L | 0x3110, 0x81800000);            // MEM1 arena end
-    Write32(L | 0x3114, kPlaceholder);
-    Write32(L | 0x3118, MEM2_SIZE);             // MEM2 physical size
-    Write32(L | 0x311C, MEM2_SIZE);             // MEM2 simulated size
-    Write32(L | 0x3120, 0x93600000);            // MEM2 end
-    Write32(L | 0x3124, 0x90000800);            // MEM2 arena start
-    Write32(L | 0x3128, 0x935E0000);            // MEM2 arena end
-    Write32(L | 0x312C, kPlaceholder);
-    Write32(L | 0x3130, 0x935E0000);            // IPC buffer start
-    Write32(L | 0x3134, 0x93600000);            // IPC buffer end
-    Write32(L | 0x3138, 0x00000011);            // Hollywood revision
-    Write32(L | 0x313C, kPlaceholder);
-    Write32(L | 0x3140, 0x0037161F);            // IOS version: IOS55, v5663
-    Write32(L | 0x3144, 0x00030110);            // IOS build date
-    Write32(L | 0x3148, 0x93600000);            // IOS reserved range start
-    Write32(L | 0x314C, 0x93620000);            // ... and end
-    Write32(L | 0x3150, kPlaceholder);
-    Write32(L | 0x3154, kPlaceholder);
-    Write32(L | 0x3158, 0x0000FF01);            // RAM vendor
-    Write8(L | 0x315C, 0xDE);                   // boot flag
-    Write8(L | 0x315D, 0xAD);                   // apploader flag
-    Write16(L | 0x315E, 0xBEEF);                // (devkit boot program version, set below)
-    Write32(L | 0x3160, 0x00000000);            // system menu sync
-    Write32(L | 0x0028, MEM1_SIZE);             // the same in the legacy places: memory size,
-    Write32(L | 0x0030, 0x00000000);            // arena low,
-    Write32(L | 0x0034, 0x81800000);            // arena high (set again below)
-    Write32(L | 0x00F0, MEM1_SIZE);             // and simulated size
-
-    // Then what the system menu leaves for the game it starts (Dolphin Boot/Boot_BS2Emu.cpp
-    // SetupWiiMemory and EmulatedBS2_Wii)
-    Write32(L | 0x0020, 0x0D15EA5E);            // booted normally
-    Write32(L | 0x0024, 0x00000001);            // boot info version
-    Write32(L | 0x002C, 0x00000023);            // console type: retail Wii
-    Write32(L | 0x0034, 0x817FEC60);            // arena high below IOS's area (the BI2 later)
-    Write32(L | 0x00E4, 0x8008F7B8);            // (the system menu's thread; OSInit sets its own)
-    Write32(L | 0x00F4, 0x8179B500);            // (BI2 address; the loader sets it)
-    Write32(L | 0x00F8, 0x0E7BE2C0);            // bus speed: 243 MHz
-    Write32(L | 0x00FC, 0x2B73A840);            // CPU speed: 729 MHz
-    Write32(L | 0x30C0, 0x00000000);            // EXI
-    Write32(L | 0x30C4, 0x00000000);
-    Write32(L | 0x30D8, 0xFFFFFFFF);            // (left by any NAND title)
-    Write32(L | 0x30DC, 0x00000000);            // time
-    Write16(L | 0x30E0, 0x0000);                // no buttons held (PADInit)
-    Write16(L | 0x30E6, 0x8201);                // console type flags
-    Write32(L | 0x30F0, 0x00000000);            // apploader
-    Write8(L | 0x315C, 0x80);                   // OSInit
-    Write16(L | 0x315E, 0x0113);                // devkit boot program version 1.13
-    Write32(L | 0x3184, 0x80000000);            // where the game ID is
-    Write32(L | 0x3188, 0x0037161F);            // the IOS version the apploader saw
+    // and what the system menu and the disc loader leave behind it. Words and narrower values are
+    // kept in separate tables; zero values are skipped (low memory was just cleared).
+    // What the system menu leaves for the game it starts follows Dolphin's Boot/Boot_BS2Emu.cpp
+    // (SetupWiiMemory and EmulatedBS2_Wii); 0x800000E4 is the system menu's thread (OSInit sets
+    // its own), and the settings block below is setting.txt as the system menu leaves it in memory.
+    const uint32_t partitionPosition = (uint32_t)(Disc_PartitionOffset() >> 2);
+    struct WiiWordValue
+    {
+        uint32_t address;
+        uint32_t value;
+    };
+    const WiiWordValue wiiBootWords[] = {
+        // the start-up globals the OS reads at their older places
+        { 0x80000020, 0x0D15EA5E }, { 0x80000024, 1 }, { 0x8000002C, 0x00000023 },
+        { 0x80000028, MEM1_SIZE }, { 0x800000F0, MEM1_SIZE },
+        { 0x800000FC, 0x2B73A840 }, { 0x800000F8, 0x0E7BE2C0 },
+        { 0x80000034, 0x817FEC60 }, { 0x800000F4, 0x8179B500 }, { 0x800000E4, 0x8008F7B8 },
+        // main memory: sizes, end, arena end
+        { 0x80003100, MEM1_SIZE }, { 0x80003104, MEM1_SIZE }, { 0x80003108, 0x81800000 }, { 0x80003110, 0x81800000 },
+        // second memory, its arena, the inter-processor buffer and the reserved range after it
+        { 0x80003118, MEM2_SIZE }, { 0x8000311C, MEM2_SIZE }, { 0x80003120, 0x93600000 },
+        { 0x80003124, 0x90000800 }, { 0x80003128, 0x935E0000 },
+        { 0x80003130, 0x935E0000 }, { 0x80003134, 0x93600000 },
+        { 0x80003148, 0x93600000 }, { 0x8000314C, 0x93620000 },
+        // filler words the system software leaves in unused slots
+        { 0x80003114, 0xDEADBEEF }, { 0x8000312C, 0xDEADBEEF }, { 0x8000313C, 0xDEADBEEF },
+        { 0x80003150, 0xDEADBEEF }, { 0x80003154, 0xDEADBEEF },
+        // hardware and system software identity
+        { 0x80003138, 0x00000011 }, { 0x80003158, 0x0000FF01 },
+        { 0x80003140, 0x0037161F }, { 0x80003188, 0x0037161F }, { 0x80003144, 0x00030110 },
+        // what the loader leaves: the storage-start marker, where the game id is, the partition
+        { 0x800030D8, 0xFFFFFFFF }, { 0x80003184, 0x80000000 }, { 0x80003198, partitionPosition },
+    };
+    for (const WiiWordValue& word : wiiBootWords) Write32(word.address, word.value);
+    // the few half-word and byte values (console flags, boot and loader flags, boot program version)
+    struct WiiNarrowValue
+    {
+        uint32_t address;
+        uint16_t value;
+        bool halfWord;
+    };
+    const WiiNarrowValue wiiBootNarrowValues[] = {
+        { 0x800030E6, 0x8201, true }, { 0x8000315E, 0x0113, true },
+        { 0x8000315C, 0x80, false }, { 0x8000315D, 0xAD, false },
+    };
+    for (const WiiNarrowValue& narrow : wiiBootNarrowValues)
+    {
+        if (narrow.halfWord) Write16(narrow.address, narrow.value);
+        else Write8(narrow.address, (uint8_t)narrow.value);
+    }
     SetBootTvFormat();
     SetBootTime();
-    // setting.txt, as the system menu leaves it in memory
-    const std::vector<uint8_t> setting = BuildSettingTxt();
-    memcpy(GuestPtr(L | 0x3800), setting.data(), std::min<size_t>(setting.size(), 0x100));
-    // the game's partition: its type (data) and offset / 4
-    Write32(L | 0x3194, 0);
-    Write32(L | 0x3198, (uint32_t)(Disc_PartitionOffset() >> 2));
-    // the disc ID, and its first 4 bytes kept apart for the OS's check at boot
-    memcpy(GuestPtr(L), header, 0x20);
-    memcpy(GuestPtr(L | 0x3180), header, 4);
+    // the system menu's settings block, up to its 0x100-byte slot
+    const std::vector<uint8_t> settingText = BuildSettingTxt();
+    const size_t settingTextLength = std::min<size_t>(settingText.size(), 0x100);
+    if (settingTextLength) memcpy(GuestPtr(0x80003800), settingText.data(), settingTextLength);
+    // the disc id and the rest of the header's first 0x20 bytes, plus its first word again
+    memcpy(GuestPtr(0x80000000), header, 0x20);
+    memcpy(GuestPtr(0x80003180), header, 4);
     // the FST below IOS's reserved top of MEM1
     return LoadDolAndFst(dataDir, 0x817FEC60);
 }
@@ -299,18 +310,27 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
         LOG_ERROR("main.dol: its BSS ({:08x}, {} bytes) is outside RAM; not cleared", bss, bssSize);
         bssSize = 0;
     }
-    // The BSS is cleared a word at a time, but not where a section lies inside it (a DOL's
-    // small-data sections can be placed in the middle of its BSS range)
-    for (uint64_t a = bss; a < (uint64_t)bss + bssSize; a += 4)
+    // The zero-filled area is cleared word by word, except where a loaded section overlaps it
+    // (those bytes came from the file). The non-empty sections' spans are collected once.
+    struct SectionRange
     {
-        bool covered = false;
-        for (int i = 0; i < 18 && !covered; i++)
-        {
-            const uint64_t at = BE32(dol.data() + 0x48 + i * 4), n = BE32(dol.data() + 0x90 + i * 4);
-            covered = n && a >= at && a < at + n;
-        }
-        if (!covered) Write32(0x80000000u | ((uint32_t)a & 0x1FFFFFFFu), 0);
+        uint64_t start, end;   // [start, end)
+    };
+    SectionRange sectionRanges[18];
+    int sectionCount = 0;
+    for (int section = 0; section < 18; section++)
+    {
+        const uint32_t loadAddress = BE32(dol.data() + 0x48 + section * 4);
+        const uint32_t sectionSize = BE32(dol.data() + 0x90 + section * 4);
+        if (sectionSize != 0) sectionRanges[sectionCount++] = { loadAddress, (uint64_t)loadAddress + sectionSize };
     }
+    auto insideSomeSection = [&](uint64_t address) {
+        return std::any_of(sectionRanges, sectionRanges + sectionCount,
+                           [address](const SectionRange& range) { return address >= range.start && address < range.end; });
+    };
+    const uint64_t zeroAreaEnd = (uint64_t)bss + bssSize;
+    for (uint64_t wordAddress = bss; wordAddress < zeroAreaEnd; wordAddress += 4)
+        if (!insideSomeSection(wordAddress)) Write32(L | ((uint32_t)wordAddress & 0x1FFFFFFFu), 0);
 
     // The FST (as the game sees it, mods included) and BI2. The space kept for the FST is the
     // disc header's maximum (a word count on the Wii), at least the FST itself
@@ -322,17 +342,20 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
     fstMax = std::max<uint64_t>(fstMax, fst.size());
     // (the FST goes below fstTop: one bigger than the memory below it would wrap around)
     if (fstMax > 0x01000000) FATAL("the disc's file table is too big ({} bytes)", fstMax);
-    // the FST at the top (32-byte aligned), BI2 0x2000 bytes below it
-    const uint32_t fstAddr = (uint32_t)(fstTop - fstMax) & ~31u;
+    // file table: just below fstTop with its full room, on a 32-byte boundary
+    const uint32_t fstAddr = (uint32_t)(fstTop - fstMax) & ~0x1Fu;
     if (!fst.empty()) memcpy(GuestPtr(fstAddr), fst.data(), fst.size());
-    Write32(L | 0x0038, fstAddr);
-    Write32(L | 0x003C, (uint32_t)fstMax);
-    const uint32_t bi2Addr = (fstAddr - 0x2000) & ~31u;
-    if (!bi2.empty()) memcpy(GuestPtr(bi2Addr), bi2.data(), std::min<size_t>(bi2.size(), 0x2000));
-    Write32(L | 0x00F4, bi2Addr);
-    // the game's memory ends below BI2 (arena high)
-    Write32(L | 0x0034, bi2Addr);
-    if (!g_isGameCube) Write32(L | 0x3110, bi2Addr);
+    Write32(L | 0x38, fstAddr);
+    Write32(L | 0x3C, (uint32_t)fstMax);
+    // second boot header: an 0x2000-byte slot under the file table, also 32-byte aligned
+    const uint32_t bi2Addr = (fstAddr - 0x2000) & ~0x1Fu;
+    const size_t secondHeaderLength = std::min<size_t>(bi2.size(), 0x2000);
+    if (secondHeaderLength) memcpy(GuestPtr(bi2Addr), bi2.data(), secondHeaderLength);
+    // the low-memory words that point at it (the Wii keeps one more: its arena end)
+    const uint32_t secondHeaderPointerWords[] = { L | 0xF4, L | 0x34, L | 0x3110 };
+    const size_t pointerWordCount = g_isGameCube ? 2 : 3;
+    for (size_t pointerWord = 0; pointerWord < pointerWordCount; pointerWord++)
+        Write32(secondHeaderPointerWords[pointerWord], bi2Addr);
     LOG_INFO("boot: game memory up to {:08x}; file table placed at {:08x} with room for {} bytes; program starts at {:08x}",
              bi2Addr, fstAddr, fstMax, entry);
     return entry;

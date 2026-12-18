@@ -3,17 +3,20 @@
 #include "../cpu/ppc_context.h"
 #include <csetjmp>
 
+// One guest thread as the runtime keeps it
 struct GuestThread
 {
-    void* fiber = nullptr;        // the host fiber it runs on
-    PPCContext ctx{};             // its registers
-    uint32_t osContext = 0;       // the guest OSContext it is bound to (0: none)
-    uint32_t entry = 0;           // a new thread: where it starts
-    uint32_t exitLr = 0;          // ... and where it goes when its entry function returns
-    // Exceptions taken on this thread, innermost last (up to 8 nested)
-    int irqDepth = 0;
-    uint32_t irqCtx[8] = {};      // the OSContext each level saved the interrupted state into
-    jmp_buf* irqJmp[8] = {};      // where each level returns to when its handler is done
+    // Guest addresses. A thread built from a context starts at entry and, should that function
+    // return, carries on at exitLr; osContext is the bound guest context (0 while unbound).
+    uint32_t entry{}, exitLr{}, osContext{};
+    // Nested exceptions, newest at the top, eight deep at most: per level the buffer to jump
+    // back through once its handler finishes, and the guest context it stored into
+    jmp_buf* irqJmp[8]{};
+    uint32_t irqCtx[8]{};
+    int irqDepth{};
+    // Its register state, and the host fiber that executes it (null until one is made)
+    PPCContext ctx{};
+    void* fiber{};
     uint32_t irqVecRet[8] = {};   // a game's own vector: the address its rfi returns to (0: none)
     uint8_t irqExc[8] = {};       // the exception number of each level
     bool dead = false;            // its context was reinitialised: never resumed again

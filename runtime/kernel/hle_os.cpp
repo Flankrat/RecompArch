@@ -363,34 +363,42 @@ std::string GuestFormat(const PPCContext& ctx, uint32_t fmtAddr, uint32_t firstG
             result += FormatOne("%" + options(false, false) + PRIx32, args.Word());
             break;
         default:
-            // not a conversion: its text is copied through
-            result += string.substr(start, i - start + 1);
+            // not a conversion this formatter knows: its text goes out untouched
+            result.append(string, start, i - start + 1);
             break;
         }
     }
     return result;
 }
 
-// Drops the line breaks the game put at the end of its message
-static void TrimLineEnd(std::string& s)
+// Shortens text past any run of trailing CR/LF characters; the logger ends lines itself
+static void TrimLineEnd(std::string& text)
 {
-    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    std::size_t keptLength = text.size();
+    for (; keptLength > 0; --keptLength)
+    {
+        const char lastCharacter = text[keptLength - 1];
+        if (lastCharacter != '\n' && lastCharacter != '\r') break;
+    }
+    text.resize(keptLength);
 }
 
 PPC_OVERRIDE(OSReport)
 {
-    // OSReport(fmt, ...): the game's debug print, into the log
-    std::string text = GuestFormat(ctx, ctx.r[3], 4);
-    TrimLineEnd(text);
-    if (!text.empty()) LOG_INFO("[game report] {}", text);
+    // OSReport(format, ...): debug output of the game, sent to our log when it has any text
+    auto reportText = GuestFormat(ctx, ctx.r[3], 4);
+    TrimLineEnd(reportText);
+    if (reportText.size() != 0) LOG_INFO("[game report] {}", reportText);
 }
 
 PPC_OVERRIDE(OSPanic)
 {
-    // OSPanic(file, line, fmt, ...): the game's assertion failed; it can't go on
-    std::string text = GuestFormat(ctx, ctx.r[5], 6);
-    TrimLineEnd(text);
-    FATAL("the game stopped itself (OSPanic) at {} line {}: {}", GuestString(ctx.r[3], 256), ctx.r[4], text);
+    // OSPanic(file, line, format, ...): the game halts by its own decision; we stop with it
+    const std::string sourceFile = GuestString(ctx.r[3], 256);
+    const auto sourceLine = ctx.r[4];
+    auto panicText = GuestFormat(ctx, ctx.r[5], 6);
+    TrimLineEnd(panicText);
+    FATAL("the game stopped itself through OSPanic ({}, line {}): {}", sourceFile, sourceLine, panicText);
 }
 
 PPC_OVERRIDE(OSFatal)

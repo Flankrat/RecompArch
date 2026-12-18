@@ -14,85 +14,101 @@
 
 void Crash_SampleSlowGuest();   // platform/*/crash.cpp (RECOMP_SLOW_SAMPLE)
 
-// A registered kind of event
-struct EventType
-{
-    const char* name;
-    SchedCallback cb;
-    bool lazy;   // the timer thread doesn't wake the game for it (Sched_RegisterEvent)
-};
-
-// A scheduled occurrence of an event (game thread only)
+// Waiting occurrence: its due time-base value, the value its callback receives, its kind index
 struct Pending
 {
-    int event;           // index into s_types
-    uint64_t tb;         // due at this timebase value
-    uint64_t userdata;   // handed to the callback
+    uint64_t tb;
+    uint64_t userdata;
+    int event;
 };
 
-static std::vector<EventType> s_types;
+// Registered by a hardware model: the callback, the lazy mark (no timer wake-up of the game
+// for it), and a name for diagnostics
+struct EventKind
+{
+    SchedCallback cb;
+    bool lazy;
+    const char* name;
+};
+
+// Null until Sched_MakeWakeEvents creates them: the game's idle-wait event, the timer thread's
+static PlatformEvent *s_idleWake{}, *s_timerWake{};
+
+// Read by the timer thread too; every bit set means nothing is due. s_timerDeadline: soonest
+// occurrence it rouses the game for; s_nextDeadline: soonest occurrence overall
+static std::atomic<uint64_t> s_timerDeadline{ ~uint64_t{ 0 } }, s_nextDeadline{ ~uint64_t{ 0 } };
+
+// Occurrences in scheduling order (ties at one due time go to whichever was queued first),
+// and the registered kinds by index
 static std::vector<Pending> s_pending;
-// The deadlines, read by the timer thread (the decrementer's counts too while it is armed):
-static std::atomic<uint64_t> s_nextDeadline{ ~0ull };   // the next event of any kind
-static std::atomic<uint64_t> s_timerDeadline{ ~0ull };  // the next one the timer thread wakes the game for
-// Wakes the timer thread (a deadline changed) and the game thread's idle wait
-static PlatformEvent* s_timerWake = nullptr;
-static PlatformEvent* s_idleWake = nullptr;
+static std::vector<EventKind> s_types;
 
 int Sched_RegisterEvent(const char* name, SchedCallback cb, bool lazy)
 {
-    s_types.push_back({ name, cb, lazy });
-    return (int)s_types.size() - 1;
+    const int kindIndex = static_cast<int>(s_types.size());
+    s_types.push_back({ cb, lazy, name });
+    return kindIndex;
 }
 
-// Works the two deadlines out again from the pending events and the decrementer, and wakes the
-// timer thread when it has to look at them
+// Publishes the two shared due times from the pending list and the decrementer, and rouses the
+// timer thread when what it is sleeping toward is no longer right
 static void RecomputeDeadlines()
 {
-    uint64_t next = ~0ull, hard = ~0ull;
-    for (const Pending& p : s_pending)
+    constexpr uint64_t never = ~0ull;
+    uint64_t soonestAny = never, soonestHard = never;
+    for (const Pending& occurrence : s_pending)
     {
-        // the earliest of all, and the earliest one the timer thread wakes the game for
-        if (p.tb < next) next = p.tb;
-        if (p.tb < hard && !s_types[p.event].lazy) hard = p.tb;
+        soonestAny = std::min(soonestAny, occurrence.tb);
+        if (!s_types[occurrence.event].lazy) soonestHard = std::min(soonestHard, occurrence.tb);
     }
-    // the decrementer's interrupt counts as both while it is armed
-    bool armed = false;
-    const uint64_t dec = Dec_Deadline(&armed);
-    if (armed && dec < next) next = dec;
-    if (armed && dec < hard) hard = dec;
-    uint64_t oldAny = s_nextDeadline.exchange(next);
-    bool earlierLazy = next < oldAny && next < hard;   // (a lazy event sooner than the timer waits for)
-    // (the timer thread spins only for these: TimerThread)
-    next = hard;
-    uint64_t old = s_timerDeadline.exchange(next);
-    // a changed deadline that is earlier, or replaces the due one consumed (the timer thread
-    // waits for that after raising it, and must look at the next one right away: TimerThread);
-    // or a lazy event became the soonest
-    if ((next != old && (next < old || old <= Timebase_Now())) || earlierLazy)
+    // an armed decrementer is a hard deadline too
+    bool decrementerArmed = false;
+    const uint64_t decrementerDeadline = Dec_Deadline(&decrementerArmed);
+    if (decrementerArmed)
     {
-        if (s_timerWake) s_timerWake->Set();
+        soonestAny = std::min(soonestAny, decrementerDeadline);
+        soonestHard = std::min(soonestHard, decrementerDeadline);
     }
+    const uint64_t previousAny = s_nextDeadline.exchange(soonestAny);
+    const bool lazyBecameSoonest = soonestAny < previousAny && soonestAny < soonestHard;
+    const uint64_t previousHard = s_timerDeadline.exchange(soonestHard);
+    // wake it for an earlier hard deadline, for a changed one after the old one has passed, or
+    // when a lazy occurrence moved to the front (the clock is read only for the middle case)
+    const bool wakeTimer = lazyBecameSoonest ||
+                           (soonestHard != previousHard && (soonestHard < previousHard || previousHard <= Timebase_Now()));
+    if (wakeTimer && s_timerWake != nullptr)
+        s_timerWake->Set();
 }
 
-void Sched_ScheduleAt(int event, uint64_t tb, uint64_t userdata)
+// Relative form: converted to an absolute due time against the clock now
+void Sched_ScheduleIn(int kind, uint64_t ticks, uint64_t userdata)
 {
-    s_pending.push_back({ event, tb, userdata });
+    const uint64_t dueTime = Timebase_Now() + ticks;
+    Sched_ScheduleAt(kind, dueTime, userdata);
+}
+
+void Sched_ScheduleAt(int kind, uint64_t dueTime, uint64_t userdata)
+{
+    s_pending.push_back({ .tb = dueTime, .userdata = userdata, .event = kind });
     RecomputeDeadlines();
 }
 
-void Sched_ScheduleIn(int event, uint64_t ticks, uint64_t userdata) { Sched_ScheduleAt(event, Timebase_Now() + ticks, userdata); }
-
-void Sched_Cancel(int event)
+void Sched_Cancel(int kind)
 {
-    std::erase_if(s_pending, [&](const Pending& p) { return p.event == event; });
+    // the survivors keep their relative order
+    const auto removed = std::ranges::remove(s_pending, kind, &Pending::event);
+    s_pending.erase(removed.begin(), removed.end());
     RecomputeDeadlines();
 }
 
-// The poll hooks: called first whenever due events are processed (game thread), ahead of any
-// event
-static std::vector<void (*)()> s_pollHooks;
-void Sched_AddPollHook(void (*fn)()) { s_pollHooks.push_back(fn); }
+// Sched_RunDue invokes each of these, in the order added, before it looks at the queue
+using PollHook = void (*)();
+static std::vector<PollHook> s_pollHooks;
+
+void Sched_AddPollHook(PollHook hook)
+{
+    s_pollHooks.emplace_back(hook);
+}
 
 void Sched_RunDue(uint64_t upTo)
 {
@@ -196,12 +212,8 @@ uint64_t Sched_TimerWaitHns(uint64_t ticks)
     return std::min(hns, kMaxHns);
 }
 
-// The timer thread's wait: one wait for the whole of `ticks` (host time, timebase units),
-// ended early only by the timer wake (a deadline changed, or guest time resumed)
-static void WaitTicks(uint64_t ticks)
-{
-    Platform_TimerWait(*s_timerWake, Sched_TimerWaitHns(ticks));
-}
+// The timer thread sleeps this many ticks, or less if its wake event is set
+static void WaitTicks(uint64_t ticks) { Platform_TimerWait(*s_timerWake, Sched_TimerWaitHns(ticks)); }
 
 // How long the timer thread sleeps before it looks again (host time, timebase units; no
 // header: the timer thread and the unit test use it). untilNext: the time until the next
@@ -317,5 +329,6 @@ void Sched_MakeWakeEvents()
 void Sched_Init()
 {
     Sched_MakeWakeEvents();
-    std::thread(TimerThread).detach();
+    std::thread timer(TimerThread);
+    timer.detach();
 }

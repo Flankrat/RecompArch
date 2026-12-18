@@ -8,22 +8,21 @@
 // its due time it runs. Always called on the game thread.
 typedef void (*SchedCallback)(uint64_t userdata, int64_t lateTicks);
 
-// Adds an event type and returns its id (for the schedule and cancel calls below).
-
-// lazy: the timer thread doesn't wake the game for it; it runs at the game's next due event,
-// interrupt check or idle wait (idle skipping still counts it). For an event that only has to
-// keep up on average and catches up on what it missed: the DSP's slices at the instruction
-// level, every 26 us, kept the timer thread spinning on a host core (it spins for waits under
-// 1 ms)
+// Adds a kind of event and returns the index the other calls take. A lazy kind never makes
+// the timer thread wake the game: its occurrences run when the game next runs due events
+// anyway (another event, an interrupt check, an idle wait). Meant for models that only need
+// to keep pace on average and make up for lost slices afterwards; the audio processor's
+// 26-microsecond slices used to keep the timer thread busy-waiting.
 int Sched_RegisterEvent(const char* name, SchedCallback cb, bool lazy = false);
-
-// Schedules an event at an absolute timebase value, or a number of ticks from now
-void Sched_ScheduleAt(int event, uint64_t tb, uint64_t userdata = 0);
-void Sched_ScheduleIn(int event, uint64_t ticks, uint64_t userdata = 0);
-// Drops every pending occurrence of the event
-void Sched_Cancel(int event);
-// Starts the timer thread (once, at startup)
+// Queues one occurrence of a kind for an absolute time-base value
+void Sched_ScheduleAt(int kind, uint64_t dueTime, uint64_t userdata = 0);
+// Queues one occurrence a number of ticks after the current time base
+void Sched_ScheduleIn(int kind, uint64_t ticks, uint64_t userdata = 0);
+// Drops every queued occurrence of a kind
+void Sched_Cancel(int kind);
+// Makes the wake events and starts the timer thread; call it a single time
 void Sched_Init();
+
 // Runs the events that are due (game thread).
 // UP_TO: only events due by then (the interrupt check: an event that came due while it ran
 // the handlers of others waits for the guest's next check, kernel/threads.cpp ppc_check_irq)
