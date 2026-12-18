@@ -28,7 +28,9 @@
 #define ceil(x) g_ppcHost.ceil_(x)
 #define floor(x) g_ppcHost.floor_(x)
 // the double fused multiply-adds (fmadd...) round once, as the program's C library fma does:
-// ppc_fused_step below (inline when that is exact, else the program's fma)
+// ppc_fused_step below (ARM64: always the fused builtin; x86-64 with PPC_GAME_DLL_FMA3: the
+// hardware fused instruction; x86-64 without it: inline when the product is exact, else the
+// program's fma)
 #define fma(a, b, c) ppc_fused_step((a), (b), (c))
 #else
 #include <cstdint>
