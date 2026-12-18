@@ -654,18 +654,25 @@ struct PPCGameModule
 extern "C" PPCHostApi g_ppcHost;
 
 // The fused step x * y + z with a single rounding, for fma and FLOATRULES_FMA (bit for bit the
-// C library's fma in every case).
-// - Built with --fma3 (PPC_GAME_DLL_FMA3, tools/build_game_dll.py): the CPU's own fused
-//   multiply-add instruction; such a library runs only on CPUs with FMA3.
-// - Otherwise: when x * y fits in a double without rounding, the plain x * y + z already rounds
-//   just once, so it is used inline. That holds when x keeps at most 24 significant bits (its
-//   low 29 fraction bits are zero), y at most 26 (low 27 zero) and both biased exponents lie in
-//   523..1522: the product then has at most 50 bits and stays a normal double. Every other case
-//   (zeros, subnormals, infinities and NaNs among them) goes to the program's fma.
+// C library's fma in every case). The result never depends on the machine; only how it is
+// reached does, chosen by the machine the library is compiled for:
+// - ARM64: always the compiler's fused multiply-add builtin, one instruction that every ARMv8
+//   CPU has. Nothing else is looked at (PPC_GAME_DLL_FMA3 changes nothing there).
+// - x86-64 with PPC_GAME_DLL_FMA3 (the hardware variant, compiled with the FMA flag): the same
+//   builtin, one FMA3 instruction. The build decides per machine: it gives this variant only
+//   to a library built for a PC whose CPU has FMA3.
+// - x86-64 without it: when x * y fits in a double without rounding, the plain x * y + z already
+//   rounds just once, so it is used inline. That holds when x keeps at most 24 significant bits
+//   (its low 29 fraction bits are zero), y at most 26 (low 27 zero) and both biased exponents lie
+//   in 523..1522: the product then has at most 50 bits and stays a normal double. Every other
+//   case (zeros, subnormals, infinities and NaNs among them) goes to the program's fma.
 //   The test is plain bit arithmetic with no branch of its own.
+#if defined(PPC_GAME_DLL_FMA3) && !defined(__aarch64__) && !defined(__FMA__)
+#error "PPC_GAME_DLL_FMA3 (the hardware fused multiply-add variant) needs the FMA flag (-mfma) on x86-64: without it __builtin_fma would call a library function"
+#endif
 PPC_FORCEINLINE double ppc_fused_step(double x, double y, double z)
 {
-#ifdef PPC_GAME_DLL_FMA3
+#if defined(__aarch64__) || defined(PPC_GAME_DLL_FMA3)
     return __builtin_fma(x, y, z);
 #else
     const uint64_t multiplier_bits = __builtin_bit_cast(uint64_t, x);

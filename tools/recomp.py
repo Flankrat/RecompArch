@@ -306,8 +306,8 @@ def h(v):
 
 
 def s32(v):
-    v &= 0xFFFFFFFF
-    return v - 0x100000000 if v & 0x80000000 else v
+    # (shifted by 2^31, the signed range is 0 .. 2^32 - 1: wrap there, then shift back)
+    return ((v + 0x80000000) & 0xFFFFFFFF) - 0x80000000
 
 
 def rotate_mask(mask_begin, mask_end):
@@ -2778,6 +2778,8 @@ def release_symbol_identifier(name):
 # a number in the generated code that merge() may offset per release: 0x, uppercase hex digits,
 # an optional u (ull: a 64-bit one, never offset), not part of a longer word
 HEX_LITERAL_CONVENTION = re.compile(r'(?<![A-Za-z0-9_])0x[0-9A-F]+(?:ull|u)?')
+# the text before a literal that labels a switch case (a compile-time constant: never offset)
+SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 # a recompiled function's name in the generated code (every one starts with fn_)
 FN_NAME = re.compile(r'\bfn_\w+')
 # its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
@@ -2828,42 +2830,53 @@ class Generator:
         if isinstance(release.region, Executable):
             return {}
         reference = self.rels[0]
-        found = dict(region_map.RegionMap(reference.dol, reference.main_funcs, release.dol,
-                                          release.main_funcs).func_pairs)
-        if reference.rso is not None and release.rso is not None and all(
-                reference.rso[field] == release.rso[field] for field in ('text', 'size')):
-            later_ranges = {(entry['start'], entry['end']) for entry in release.rso_funcs}
-            found.update({entry['start']: entry['start'] for entry in reference.rso_funcs
-                          if (entry['start'], entry['end']) in later_ranges})
-        claims = {}
-        for later in found.values():
-            claims[later] = claims.get(later, 0) + 1
-        return {start: later for start, later in found.items() if claims[later] == 1}
+        program_map = region_map.RegionMap(reference.dol, reference.main_funcs, release.dol, release.main_funcs)
+        # (the linked module's pairs come last, so where both name a reference start, theirs stays)
+        candidate_pairs = {**dict(program_map.func_pairs), **self._linked_module_pairs(reference, release)}
+        reference_starts_by_partner = {}
+        for reference_start, partner_start in candidate_pairs.items():
+            reference_starts_by_partner.setdefault(partner_start, []).append(reference_start)
+        # a later function claimed by several reference functions stays with none of them
+        return {reference_starts[0]: partner_start
+                for partner_start, reference_starts in reference_starts_by_partner.items()
+                if len(reference_starts) == 1}
+
+    @staticmethod
+    def _linked_module_pairs(reference, release):
+        """{start: start} for the extra linked module's functions with the same start and end in
+        both releases, when both link that module at the same text address and size (R8.2)."""
+        reference_module, later_module = reference.rso, release.rso
+        if reference_module is None or later_module is None or any(
+                reference_module[field] != later_module[field] for field in ('text', 'size')):
+            return {}
+        reference_ranges, later_ranges = ({(entry['start'], entry['end']) for entry in functions}
+                                          for functions in (reference.rso_funcs, release.rso_funcs))
+        return {start: start for start, _end in reference_ranges & later_ranges}
 
     def pair(self):
         """Groups every function of every release (R8.2) and names each release's members."""
         partners = [self._pair_with_reference(release) for release in self.rels[1:]]
-        taken = [set(pairs.values()) for pairs in partners]
-        self.groups = []
-        for entry in self.rels[0].funcs:
-            start = entry['start']
-            group = {0: start}
-            for position, pairs in enumerate(partners, 1):
-                if start in pairs:
-                    group[position] = pairs[start]
-            self.groups.append((f'fn_{start:08X}', group))
-        for position, release in enumerate(self.rels[1:], 1):
-            namespace = release.region.ns
-            self.groups += [(f'fn_{namespace}_{entry["start"]:08X}', {position: entry['start']})
-                            for entry in release.funcs if entry['start'] not in taken[position - 1]]
+        self.groups = list(self._ordered_groups(partners))
+        for release_position, release in enumerate(self.rels):
+            release.names.update({key: group_name for group_name, member_map in self.groups
+                                  for position, key in member_map.items() if position == release_position})
+
+    def _ordered_groups(self, partners):
+        """(group name, member map) in the binding order of R8.2: each reference function with
+        its partners, then each later release's functions no reference function took, then
+        every release's module functions."""
+        reference, *later_releases = self.rels
+        for start in (entry['start'] for entry in reference.funcs):
+            yield f'fn_{start:08X}', dict([(0, start)] + [(position, pairs[start]) for position, pairs
+                                                          in enumerate(partners, 1) if start in pairs])
+        for position, (release, pairs) in enumerate(zip(later_releases, partners), 1):
+            partner_starts = set(pairs.values())
+            unpaired = (entry['start'] for entry in release.funcs if entry['start'] not in partner_starts)
+            yield from ((f'fn_{release.region.ns}_{start:08X}', {position: start}) for start in unpaired)
         for position, release in enumerate(self.rels):
             for module in release.mods:
-                prefix = f'fn_{release.region.ns}_{module.cname}_'
-                self.groups += [(f'{prefix}{entry["start"]:08X}', {position: (module.idx, entry['start'])})
-                                for entry in module.funcs]
-        for group_name, group in self.groups:
-            for position, key in group.items():
-                self.rels[position].names[key] = group_name
+                yield from ((f'fn_{release.region.ns}_{module.cname}_{entry["start"]:08X}',
+                             {position: (module.idx, entry['start'])}) for entry in module.funcs)
 
 
 
@@ -2954,48 +2967,57 @@ class Generator:
 
     def delta(self, members, values):
         """The g_ppcDelta index of the offsets of values from the first member's (R8.4)."""
-        offsets = [0] * len(REGIONS)
-        for (position, _key), value in zip(members, values):
-            offsets[self.rels[position].index] = (value - values[0]) & 0xFFFFFFFF
-        offsets = tuple(offsets)
-        if offsets not in self.deltas:
-            self.deltas[offsets] = len(self.deltas)
-        return self.deltas[offsets]
+        base_value = values[0]
+        offset_by_slot = {self.rels[position].index: (value - base_value) & 0xFFFFFFFF
+                          for (position, _key), value in zip(members, values)}
+        offsets = tuple(offset_by_slot.get(slot, 0) for slot in range(len(REGIONS)))
+        # (a tuple seen before keeps its index; a new one takes the next, its insertion order)
+        return self.deltas.setdefault(offsets, len(self.deltas))
 
     def merge_literals(self, members, texts):
         """One text for entries that differ only in hex literals, each differing literal the
         first member's value plus its g_ppcDelta entry; None when that cannot be (R8.3 step 3)."""
-        pieces = [HEX_LITERAL_CONVENTION.split(text) for text in texts]
-        literals = [HEX_LITERAL_CONVENTION.findall(text) for text in texts]
-        if any(piece != pieces[0] for piece in pieces) or any(len(found) != len(literals[0]) for found in literals):
+        split_texts = [(HEX_LITERAL_CONVENTION.split(text), HEX_LITERAL_CONVENTION.findall(text)) for text in texts]
+        first_pieces, first_literals = split_texts[0]
+        if any(pieces != first_pieces or len(literals) != len(first_literals) for pieces, literals in split_texts):
             return None
-        merged = [pieces[0][0]]
-        for position, column in enumerate(zip(*literals)):
-            if len(set(column)) == 1:
-                merged.append(column[0])
-            elif column[0].endswith('ull') or re.search(r'\bcase\s*$', pieces[0][position]):
+        # columns left to right: a column's delta is registered as soon as it is known to be
+        # offsettable, and stays registered if a later column then fails
+        merged_columns = []
+        for column, text_before in zip(zip(*(literals for _pieces, literals in split_texts)), first_pieces):
+            merged_column = self._merged_literal_column(members, column, text_before)
+            if merged_column is None:
                 return None
-            else:
-                values = [int(literal[2:].rstrip('ul'), 16) for literal in column]
-                merged.append(f'({column[0]} + g_ppcDelta[{self.delta(members, values)}])')
-            merged.append(pieces[0][position + 1])
-        return ''.join(merged)
+            merged_columns.append(merged_column)
+        return first_pieces[0] + ''.join(column_text + piece
+                                         for column_text, piece in zip(merged_columns, first_pieces[1:]))
+
+    def _merged_literal_column(self, members, column, text_before):
+        """One literal column (the i-th literal of every text): as it is when all agree; None for
+        a 64-bit literal or a switch case label; else the first literal plus its g_ppcDelta entry."""
+        if len(set(column)) == 1:
+            return column[0]
+        if column[0].endswith('ull') or SWITCH_CASE_ENDING.search(text_before):
+            return None
+        offset_index = self.delta(members, [int(literal.rstrip('ul'), 16) for literal in column])
+        return f'({column[0]} + g_ppcDelta[{offset_index}])'
 
     def select(self, members, texts):
         """One branch per distinct text on g_ppcRelease, the last an else (R8.3 step 4)."""
-        by_text = {}
-        for (position, _key), text in zip(members, texts):
-            by_text.setdefault(text, []).append(self.rels[position].index)
-        branches = list(by_text.items())
-        lines = []
-        for order, (text, releases) in enumerate(branches):
-            if order == len(branches) - 1:
-                lines.append('\telse {' if lines else '\t{')
+        branch_texts = list(dict.fromkeys(text for _member, text in zip(members, texts)))
+        release_tests = {text: ' || '.join(f'g_ppcRelease == {self.rels[position].index}'
+                                           for (position, _key), member_text in zip(members, texts)
+                                           if member_text == text)
+                         for text in branch_texts}
+        final_branch = len(branch_texts) - 1
+        branch_lines = []
+        for order, text in enumerate(branch_texts):
+            if order == final_branch:
+                opening = '\telse {' if order else '\t{'
             else:
-                test = ' || '.join(f'g_ppcRelease == {release}' for release in releases)
-                lines.append(f'\t{"else if" if lines else "if"} ({test}) {{')
-            lines += ['\t' + line for line in text.split('\n')] + ['\t}']
-        return '\n'.join(lines)
+                opening = f'\t{"else if" if order else "if"} ({release_tests[text]}) {{'
+            branch_lines.append('\n'.join([opening, *('\t' + line for line in text.split('\n')), '\t}']))
+        return '\n'.join(branch_lines)
 
     @staticmethod
     def _prologue_declarations(text):
@@ -3047,11 +3069,10 @@ class Generator:
         if comment:
             text.append('// ' + ' '.join(comment.split()) + '\n')
         text.append(f'PPC_GEN_FUNC({name}) {{\n\tPPC_FUNC_PROLOGUE();\n')
-        for index, entry in enumerate(entries):
-            if index in labels:
-                text.append(f'loc_{4 * (index - 1):X}:\n')
-            if entry:
-                text.append(entry + '\n')
+        label_indices = frozenset(labels)
+        # per entry one piece: its label line when it has one, then its text when not empty
+        text.extend((f'loc_{4 * (index - 1):X}:\n' if index in label_indices else '') + (f'{entry}\n' if entry else '')
+                    for index, entry in enumerate(entries))
         text.append('}\n')
         if len(entries) > Generator.HUGE_FUNCTION:
             # (the optimiser's time grows much faster than the function: compile this one plain)
@@ -3289,22 +3310,27 @@ class Generator:
         # the files to compile, heaviest first (tools/build_game_dll.py starts those first)
         out('sources.txt', ''.join(f'{n}\n' for n in srcs))
 
+        def normalised_absolute_path(path):
+            # (the form out() records the written paths in)
+            return os.path.normcase(os.path.abspath(path))
+
+        outdir_normalised = normalised_absolute_path(outdir)
         # (icon/: the program's icon, tools/game_icon.py writes it, build_generated.py runs it)
         keep = os.path.normcase(os.path.abspath(os.path.join(outdir, 'icon')))
-        for d, subfolders, file_names in os.walk(outdir, topdown=False):
+        # stale files, then folders left empty, deepest first; outdir itself always stays
+        for d, _subfolders, file_names in os.walk(outdir, topdown=False):
             if os.path.normcase(os.path.abspath(d)).startswith(keep):
                 continue
-            for file_name in file_names:
-                file_path = os.path.join(d, file_name)
-                if os.path.normcase(os.path.abspath(file_path)) not in written_paths:
-                    os.remove(file_path)
-            if os.path.normcase(os.path.abspath(d)) != os.path.normcase(os.path.abspath(outdir)) and not os.listdir(d):
+            file_paths = (os.path.join(d, file_name) for file_name in file_names)
+            for stale_file in [path for path in file_paths if normalised_absolute_path(path) not in written_paths]:
+                os.remove(stale_file)
+            if not os.listdir(d) and normalised_absolute_path(d) != outdir_normalised:
                 os.rmdir(d)
         return files
 
     def write_release(self, release, host_names, body_names, out):
-        """<ns>/ppc_func_mapping.cpp (the release's Code object and its arrays) and
-        <ns>/ppc_symbols.h (section 9)."""
+        """Tells the runtime everything it needs about one release: its Code object with every
+        array that object points at, and the SYM_ macros of its named functions (section 9)."""
         namespace = release.region.ns
         arrays = []
 
@@ -3467,41 +3493,47 @@ class Generator:
     @staticmethod
     def _symbols_header(release):
         """#define SYM_<identifier> per named function (R9.3)."""
-        lines, seen = ['#pragma once\n'], set()
-        for entry in release.funcs:
-            name = entry.get('name') or entry.get('sym')
-            if not name:
-                continue
-            identifier = release_symbol_identifier(name)
-            if identifier not in seen:
-                seen.add(identifier)
-                lines.append(f'#define SYM_{identifier} 0x{entry["start"]:08X}\n')
-        return ''.join(lines)
+        symbol_names = ((entry.get('name') or entry.get('sym'), entry) for entry in release.funcs)
+        first_start_by_identifier = {}
+        for identifier, entry in ((release_symbol_identifier(symbol_name), entry)
+                                  for symbol_name, entry in symbol_names if symbol_name):
+            first_start_by_identifier.setdefault(identifier, entry['start'])
+        return '#pragma once\n' + ''.join(f'#define SYM_{identifier} 0x{start:08X}\n'
+                                          for identifier, start in first_start_by_identifier.items())
 
 
+
+
+def _run_summary_line(generator, source_file_count, shared_copies):
+    """What a finished run reports (R2.1.5): the releases, the files, how the functions were
+    shared, the offset and selected instructions, and the module copies shared."""
+    counts = generator.stats
+    release_ids = ', '.join(release.region.game_id for release in generator.rels)
+    parts = (f'{release_ids}: {source_file_count} source files',
+             'functions ' + ', '.join(f'{kind} {counts[kind]}' for kind in ('shared', 'per release', 'single')),
+             f'{counts["delta"]} instructions use release offsets ({len(generator.deltas)} distinct), '
+             f'{counts["select"]} picked per release',
+             f'{shared_copies} module function copies shared')
+    return '; '.join(parts)
 
 
 def main():
     """Generates the recompiled code of the releases named on the command line (R8.10)."""
-    requested = set(sys.argv[1:])
-    if not requested:
+    requested_ids = frozenset(sys.argv[1:])
+    if not requested_ids:
         print(__doc__, file=sys.stderr)
         sys.exit(2)
-    for game_id in sorted(requested):
-        by_id(game_id)
-    rels = [Release(region) for region in REGIONS if region.game_id in requested]
-    generator = Generator(rels)
-    generator.pair()
-    with process_pool(len(rels)) as workers:
-        bodies = workers.map(per_release_worker, [(release.region.game_id, release.names) for release in rels])
-    shared_copies = generator.share_modules(bodies) if len(rels) > 1 else 0
+    # every ID is checked (an unknown one stops the run there) before any work starts
+    list(map(by_id, sorted(requested_ids)))
+    generator = Generator([Release(region) for region in REGIONS if region.game_id in requested_ids])
+    generator.pair()   # (the workers need each release's names)
+    release_count = len(generator.rels)
+    with process_pool(release_count) as workers:
+        bodies = workers.map(per_release_worker,
+                             [(release.region.game_id, release.names) for release in generator.rels])
+    shared_copies = generator.share_modules(bodies) if release_count > 1 else 0
     files = generator.write(bodies, os.path.join(WORK, 'generated', GAME))
-    stats = generator.stats
-    print(f'{", ".join(release.region.game_id for release in rels)}: {len(files)} source files; functions '
-          f'shared {stats["shared"]}, per release {stats["per release"]}, single {stats["single"]}; '
-          f'{stats["delta"]} instructions use release offsets ({len(generator.deltas)} distinct), '
-          f'{stats["select"]} picked per release; {shared_copies} module function copies shared',
-          file=sys.stderr)
+    print(_run_summary_line(generator, len(files), shared_copies), file=sys.stderr)
 
 
 if __name__ == '__main__':
