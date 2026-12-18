@@ -31,15 +31,15 @@ struct Entry
     ID3D11ShaderResourceView* view = nullptr;
 };
 
-// Everything below is shared with the worker thread and guarded by s_lock (s_device excepted)
+// Everything below is shared with the worker thread and guarded by s_lock (s_textureDevice excepted)
 std::mutex s_lock;
 // Signals the worker thread that a request was queued. Allocated with new and never deleted on purpose:
 // that thread is detached and may still be blocked on it while the process exits.
 std::condition_variable& s_wake = *new std::condition_variable;
 std::map<std::string, std::shared_ptr<Entry>> s_entries;   // by URL
-std::deque<std::string> s_queue;                           // URLs waiting to be loaded
+std::deque<std::string> s_pendingUrls;                           // URLs waiting to be loaded
 bool s_workerRunning = false;
-ID3D11Device* s_device = nullptr;   // textures are made on this one (UI thread only)
+ID3D11Device* s_textureDevice = nullptr;   // textures are made on this one (UI thread only)
 
 // Cuts the fully (nearly) transparent rows and columns around a picture's content
 void TrimTransparent(uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
@@ -70,10 +70,10 @@ void Worker()
         std::shared_ptr<Entry> entry;
         {
             std::unique_lock lock(s_lock);
-            s_wake.wait(lock, [] { return !s_queue.empty(); });
+            s_wake.wait(lock, [] { return !s_pendingUrls.empty(); });
             // the newest request first: that is what is on screen right now
-            url = std::move(s_queue.back());
-            s_queue.pop_back();
+            url = std::move(s_pendingUrls.back());
+            s_pendingUrls.pop_back();
             auto it = s_entries.find(url);
             if (it == s_entries.end()) continue;   // dropped meanwhile (device changed)
             entry = it->second;
@@ -132,7 +132,7 @@ void Worker()
 void UiImage_SetDevice(ID3D11Device* device)
 {
     std::lock_guard lock(s_lock);
-    if (device == s_device) return;
+    if (device == s_textureDevice) return;
     // textures belong to the old device: let them go, and forget those pictures so they are
     // loaded again for the new one
     for (auto& [url, e] : s_entries)
@@ -143,19 +143,19 @@ void UiImage_SetDevice(ID3D11Device* device)
             e->state = Load::Failed;
         }
     std::erase_if(s_entries, [](const auto& kv) { return kv.second->state == Load::Failed; });
-    s_device = device;
+    s_textureDevice = device;
 }
 
 ImTextureID UiImage_Get(const std::string& url, ImVec2* size)
 {
-    if (url.empty() || !s_device) return ImTextureID{};
+    if (url.empty() || !s_textureDevice) return ImTextureID{};
     std::lock_guard lock(s_lock);
     auto it = s_entries.find(url);
     if (it == s_entries.end())
     {
         // first time asked: queue it, starting the loader thread the first time
         s_entries[url] = std::make_shared<Entry>();
-        s_queue.push_back(url);
+        s_pendingUrls.push_back(url);
         if (!s_workerRunning)
         {
             s_workerRunning = true;
@@ -181,9 +181,9 @@ ImTextureID UiImage_Get(const std::string& url, ImVec2* size)
         init.pSysMem = e.rgba.data();
         init.SysMemPitch = e.w * 4;
         ID3D11Texture2D* tex = nullptr;
-        if (SUCCEEDED(s_device->CreateTexture2D(&td, &init, &tex)) && tex)
+        if (SUCCEEDED(s_textureDevice->CreateTexture2D(&td, &init, &tex)) && tex)
         {
-            s_device->CreateShaderResourceView(tex, nullptr, &e.view);
+            s_textureDevice->CreateShaderResourceView(tex, nullptr, &e.view);
             tex->Release();   // (the view keeps the texture alive)
         }
         e.rgba.clear();

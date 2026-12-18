@@ -53,7 +53,7 @@ int s_keyWait = -1;
 bool s_keyAdd = false;
 bool s_keysReleased = false;
 bool s_openRestartPrompt = false;    // show the "restart the game?" box on the next frame
-const char* s_help = nullptr;   // what the setting under the mouse or keyboard cursor does
+const char* s_hoverHelp = nullptr;   // what the setting under the mouse or keyboard cursor does
 
 void (*s_liveHook)() = nullptr;   // the hub: a playing game takes the saved settings over
 
@@ -85,7 +85,7 @@ void Help(const char* text)
     static std::string kept;
     if (!text || !(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || FocusedByNavigation())) return;
     kept = text;
-    s_help = kept.c_str();
+    s_hoverHelp = kept.c_str();
 }
 
 // A note after the label of a setting the running game only takes when it starts again
@@ -599,10 +599,10 @@ void DisplayGcWii(SettingsHost host)
     ImGui::SeparatorText("Enhancements");
     // each step multiplies the console's 640 x 528 frame buffer
     const int scales[] = { 1, 2, 3, 4, 5, 6 };
-    const char* scaleNames[] = { "1x (640 x 528)",    "2x (1280 x 1056)", "3x (1920 x 1584)",
+    const char* resolutionScaleLabels[] = { "1x (640 x 528)",    "2x (1280 x 1056)", "3x (1920 x 1584)",
                                  "4x (2560 x 2112)", "5x (3200 x 2640)", "6x (3840 x 3168)" };
     // (both change while the game plays: gx/renderer.cpp ApplyLiveSettings)
-    if (Combo(host, "Internal resolution", c.internalScale, scales, scaleNames, 6, false, "The size the game's image is drawn at before it is scaled to the window. Higher is sharper but costs more GPU time."))
+    if (Combo(host, "Internal resolution", c.internalScale, scales, resolutionScaleLabels, 6, false, "The size the game's image is drawn at before it is scaled to the window. Higher is sharper but costs more GPU time."))
         Changed(host, false);
     {
         const int levels[] = { 1, 2, 4, 8, 16 };
@@ -743,17 +743,17 @@ void DisplayXbox360(SettingsHost host)
 }
 
 // The Display tab: General, then a tab for each console whose games are drawn differently
-void VideoTab(SettingsHost host)
+void DrawDisplayPane(SettingsHost host)
 {
     // the consoles this shows: every one the build has in the global settings, else the
     // chosen game's
     bool gcWii = (AppInfo::kHasGameCube || AppInfo::kHasWii) && (g_uiAllConsoles || (UiGcWii() && !ExternalGame()));
     bool x360 = AppInfo::kHasXbox360 && (g_uiAllConsoles || UiXbox360());
     // test aid: RECOMP_UI_SHOT_DISPLAYTAB=<tab name> opens that Display tab first (UI screenshots)
-    static const char* shotTab = getenv("RECOMP_UI_SHOT_DISPLAYTAB");
+    static const char* captureTabName = getenv("RECOMP_UI_SHOT_DISPLAYTAB");
     static int tabShotFrameCount = 0;
-    const bool shot = shotTab && tabShotFrameCount++ < 2;   // (only while the first two frames are drawn)
-    auto pick = [&](const char* name) { return shot && !_stricmp(shotTab, name) ? ImGuiTabItemFlags_SetSelected : 0; };
+    const bool shot = captureTabName && tabShotFrameCount++ < 2;   // (only while the first two frames are drawn)
+    auto pick = [&](const char* name) { return shot && !_stricmp(captureTabName, name) ? ImGuiTabItemFlags_SetSelected : 0; };
     if (ImGui::BeginTabBar("display"))
     {
         if (ImGui::BeginTabItem("General", nullptr, pick("General")))
@@ -841,7 +841,7 @@ void ProfileCombo(SettingsHost host, const char* label, const ControllerKind& k,
 }
 
 // The Input tab: controllers, their button bindings, and the keyboard and mouse
-void InputTab(SettingsHost host)
+void DrawControlsPane(SettingsHost host)
 {
     Config& c = g_config;
     ImGui::SeparatorText("Controller");
@@ -1063,7 +1063,7 @@ void InputTab(SettingsHost host)
 }
 
 // The Audio tab (Wii games): the Wii Remote's own speaker
-void AudioTab(SettingsHost host)
+void DrawSoundPane(SettingsHost host)
 {
     Config& c = g_config;
     ImGui::SeparatorText("Wii Remote speaker");
@@ -1189,7 +1189,7 @@ static void UsbPassthroughSettings(SettingsHost host, Config& c)
 #endif
 
 // The System tab: language, running in the background, speed, volume and console devices
-void SystemTab(SettingsHost host)
+void DrawSystemPane(SettingsHost host)
 {
     Config& c = g_config;
     ImGui::SeparatorText("System");
@@ -1285,7 +1285,7 @@ void OptionsTab(SettingsHost host)
     (void)host;   // options switch at the next frame in game, and apply from the start otherwise
     SettingsUI_DrawVersionPicker();
     AchievementsUI_ModsNote();
-    static std::string help;   // the hovered option's text (s_help points here)
+    static std::string help;   // the hovered option's text (s_hoverHelp points here)
     const char* lastGroup = nullptr;
     for (uint32_t i = 0; i < GameOptions_Count(); i++)
     {
@@ -1303,7 +1303,7 @@ void OptionsTab(SettingsHost host)
         if (ImGui::IsItemHovered() || FocusedByNavigation())
         {
             help = std::string(o.about) + (*o.credit ? std::string(" (by ") + o.credit + ")" : "");
-            s_help = help.c_str();
+            s_hoverHelp = help.c_str();
         }
     }
 }
@@ -1313,7 +1313,7 @@ void ModsPage(SettingsHost host)
 {
     const char* help = nullptr;
     if (ModsUI_Draw(host, help)) Changed(host, true);
-    if (help) s_help = help;
+    if (help) s_hoverHelp = help;
 }
 }   // namespace
 
@@ -1334,7 +1334,7 @@ void SettingsUI_DrawVersionPicker()
         {
             const PPCGamePreset& pr = GameOptions_GetPreset(p);
             if (ImGui::Selectable(pr.name, (int)p == cur) && (int)p != cur) GameOptions_ApplyPreset(p);
-            if (ImGui::IsItemHovered() || FocusedByNavigation()) s_help = pr.about;
+            if (ImGui::IsItemHovered() || FocusedByNavigation()) s_hoverHelp = pr.about;
         }
         ImGui::EndCombo();
     }
@@ -1378,7 +1378,7 @@ void Footer()
 {
     ImGui::Separator();
     ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted(s_help ? s_help : "");
+    ImGui::TextUnformatted(s_hoverHelp ? s_hoverHelp : "");
     ImGui::PopTextWrapPos();
     const char* kAsk = "Restart the game?";
     if (s_openRestartPrompt)
@@ -1408,7 +1408,7 @@ void Footer()
 
 void SettingsUI_Draw(SettingsHost host)
 {
-    s_help = nullptr;
+    s_hoverHelp = nullptr;
     // an original Xbox game's program takes no settings from here yet
     if (UiXbox())
     {
@@ -1425,23 +1425,23 @@ void SettingsUI_Draw(SettingsHost host)
     {
         // another core's game: only what its program takes from here (Video, Input). Audio
         // has only the Wii Remote speaker: Wii games
-        std::vector<Tab> tabs = { { "Display", VideoTab }, { "Input", InputTab } };
+        std::vector<Tab> tabs = { { "Display", DrawDisplayPane }, { "Input", DrawControlsPane } };
         if (!ExternalGame())
         {
-            if (UiWii()) tabs.push_back({ "Audio", AudioTab });
-            tabs.push_back({ "System", SystemTab });
+            if (UiWii()) tabs.push_back({ "Audio", DrawSoundPane });
+            tabs.push_back({ "System", DrawSystemPane });
             // (a game's own options: not in the global settings)
             if (!g_uiAllConsoles && GameOptions_Count()) tabs.push_back({ "Game options", OptionsTab });
         }
         // Test aid for UI screenshots: RECOMP_UI_SHOT_SUBTAB=<tab name> selects that settings tab at the start.
-        static const char* shotTab = getenv("RECOMP_UI_SHOT_SUBTAB");
+        static const char* captureTabName = getenv("RECOMP_UI_SHOT_SUBTAB");
         static int tabShotFrameCount = 0;
         int shotPick = -1;
-        if (shotTab && tabShotFrameCount < 2)
+        if (captureTabName && tabShotFrameCount < 2)
         {
             tabShotFrameCount++;
             for (size_t i = 0; i < tabs.size(); i++)
-                if (!_stricmp(tabs[i].name, shotTab)) shotPick = (int)i;
+                if (!_stricmp(tabs[i].name, captureTabName)) shotPick = (int)i;
         }
         static int selected = 0;   // the tab open last frame (for the controller's L2 / R2)
         if (selected >= (int)tabs.size()) selected = 0;
@@ -1460,7 +1460,7 @@ void SettingsUI_Draw(SettingsHost host)
 
 void SettingsUI_DrawMods(SettingsHost host)
 {
-    s_help = nullptr;
+    s_hoverHelp = nullptr;
     Page(host, ModsPage);
     Footer();
 }

@@ -2109,10 +2109,10 @@ class FuncGen:
         base_text = f'ctx.r[{decoded.ra}] + ' if decoded.ra or updates else ''
         if indexed:
             lines = [f'ea = {base_text}ctx.r[{decoded.rb}];']
-            w_bit, quantization = decoded.psx_w, decoded.psx_i
+            w_bit, quantization = decoded.indexed_pair_width_bit, decoded.indexed_quantizer_index
         else:
-            lines = [f'ea = {base_text}{self._hex(decoded.ps_d)};']
-            w_bit, quantization = decoded.ps_w, decoded.ps_i
+            lines = [f'ea = {base_text}{self._hex(decoded.pair_load_store_displacement)};']
+            w_bit, quantization = decoded.pair_width_bit, decoded.quantizer_index
         # (ppc_mmu_psq_* translate the address themselves)
         helper = ('ppc_mmu_psq_' if self.mmu else 'ppc_psq_') + ('load' if op.startswith('psq_l') else 'store')
         lines.append(f'{helper}(ctx, base, ea, {w_bit}, {quantization}, {decoded.rd});')

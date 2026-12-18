@@ -33,7 +33,7 @@ struct Pending
 };
 
 // A read for the I/O thread
-struct ReadJob
+struct PendingDiscRead
 {
     std::shared_ptr<Pending> pending;
     bool raw = false;
@@ -50,8 +50,8 @@ bool s_hooked = false;
 
 std::mutex s_jobLock;
 std::condition_variable s_jobWake;
-std::deque<ReadJob> s_jobs;
-bool s_threadStarted = false;
+std::deque<PendingDiscRead> s_waitingReads;
+bool s_ioWorkerLaunched = false;
 
 bool Trace()
 {
@@ -64,12 +64,12 @@ void IoThread()
 {
     for (;;)
     {
-        ReadJob job;
+        PendingDiscRead job;
         {
             std::unique_lock g(s_jobLock);
-            s_jobWake.wait(g, [] { return !s_jobs.empty(); });
-            job = std::move(s_jobs.front());
-            s_jobs.pop_front();
+            s_jobWake.wait(g, [] { return !s_waitingReads.empty(); });
+            job = std::move(s_waitingReads.front());
+            s_waitingReads.pop_front();
         }
         if (job.length && PhysRangeOk(job.dest, job.length))
         {
@@ -131,7 +131,7 @@ uint64_t DueAfter(uint64_t delay)
     return due;
 }
 
-void QueueRead(bool raw, uint32_t request, uint64_t offset, uint32_t length, uint32_t dest, int32_t value)
+void HandOffRead(bool raw, uint32_t request, uint64_t offset, uint32_t length, uint32_t dest, int32_t value)
 {
     Hook();
     auto p = std::make_shared<Pending>();
@@ -145,12 +145,12 @@ void QueueRead(bool raw, uint32_t request, uint64_t offset, uint32_t length, uin
                  offset, dest, p->due);
     {
         std::lock_guard g(s_jobLock);
-        if (!s_threadStarted)
+        if (!s_ioWorkerLaunched)
         {
-            s_threadStarted = true;
+            s_ioWorkerLaunched = true;
             std::thread(IoThread).detach();   // (runs for the program's life)
         }
-        s_jobs.push_back({p, raw, offset, length, dest});
+        s_waitingReads.push_back({p, raw, offset, length, dest});
     }
     s_jobWake.notify_one();
 }
@@ -168,12 +168,12 @@ uint64_t DIBackend_ReadTicks(uint32_t length)
 
 void DIBackend_QueuePartitionRead(uint32_t request, uint64_t offset, uint32_t length, uint32_t dest, int32_t value)
 {
-    QueueRead(false, request, offset, length, dest, value);
+    HandOffRead(false, request, offset, length, dest, value);
 }
 
 void DIBackend_QueueRawRead(uint32_t request, uint64_t offset, uint32_t length, uint32_t dest, int32_t value)
 {
-    QueueRead(true, request, offset, length, dest, value);
+    HandOffRead(true, request, offset, length, dest, value);
 }
 
 void DIBackend_QueueReply(uint32_t request, int32_t value, uint64_t delay, uint32_t immAddr, uint32_t immValue)

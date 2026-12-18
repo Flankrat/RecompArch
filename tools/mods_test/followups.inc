@@ -237,7 +237,7 @@ static void TestFollowupSafety()
         const InstallTargets t = fresh("cancel");
         std::string err;
         const fs::path file = arc / "cancel.zip";
-        if (Check("FU-INS-06 cancel archive written", WriteArchive(file, AFmt::Zip, { { "Stop Mod/common.bin", "STOP" } }, err), err))
+        if (Check("FU-INS-06 cancel archive written", SaveArchiveFile(file, AFmt::Zip, { { "Stop Mod/common.bin", "STOP" } }, err), err))
         {
             std::atomic<bool> cancel(true);
             const InstallResult r = ModInstall_Archive(file, MakeSource(906, "Stop Label"), t, &cancel);

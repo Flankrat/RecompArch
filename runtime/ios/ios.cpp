@@ -68,13 +68,13 @@ constexpr uint64_t kBadFdTicks = 550;           // a command for an fd that isn'
 constexpr uint64_t kNoFreeFdTicks = 5000;       // an open with every fd in use
 constexpr uint64_t kNoDeviceTicks = 3700;       // an open of a device that doesn't exist
 
-std::string s_nandRoot;
-int s_evtRequest = -1, s_evtReply = -1, s_evtBoot = -1;
+std::string s_internalStorageDir;
+int s_evtRequest = -1, s_replyEventId = -1, s_evtBoot = -1;
 std::deque<uint32_t> s_requests;   // ppc -> arm
 std::deque<uint32_t> s_replies;    // arm -> ppc
 uint64_t s_lastReplyTime = 0;
 bool s_ipcPaused = false;
-std::array<std::shared_ptr<IOSDevice>, kMaxFds> s_fds;
+std::array<std::shared_ptr<IOSDevice>, kMaxFds> s_openDevices;
 
 bool Trace()
 {
@@ -100,7 +100,7 @@ void EnqueueAndUpdate(std::deque<uint32_t>& queue, uint64_t blockAddress)
     IOS_UpdateIPC();
 }
 
-void OnReply(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_replies, blockAddress); }
+void DeliverReply(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_replies, blockAddress); }
 
 void OnRequest(uint64_t blockAddress, int64_t /*lateness*/) { EnqueueAndUpdate(s_requests, blockAddress); }
 
@@ -146,7 +146,7 @@ std::shared_ptr<IOSDevice> MakeDevice(const std::string& path, uint32_t mode, in
 IOSReply Open(const std::string& path, uint32_t mode)
 {
     size_t fd = 0;
-    while (fd < kMaxFds && s_fds[fd]) fd++;
+    while (fd < kMaxFds && s_openDevices[fd]) fd++;
     if (fd == kMaxFds)
     {
         LOG_WARN("IOS: every fd is in use; {} not opened", path);
@@ -162,7 +162,7 @@ IOSReply Open(const std::string& path, uint32_t mode)
     IOSReply r = dev->Open(path, mode);
     if (!r.pending && r.value >= IPC_SUCCESS)
     {
-        s_fds[fd] = dev;
+        s_openDevices[fd] = dev;
         r.value = (int32_t)fd;
         LOG_INFO("IOS: {} opened (mode {}) as fd {}", path, mode, fd);
     }
@@ -257,8 +257,8 @@ IOSReply Handle(uint32_t blockAddress, std::shared_ptr<IOSDevice>& deviceOut)
     }
 
     // every other command acts on an open descriptor
-    if (request.fd >= kMaxFds || s_fds[request.fd] == nullptr) return invalid(kBadFdTicks);
-    deviceOut = s_fds[request.fd];
+    if (request.fd >= kMaxFds || s_openDevices[request.fd] == nullptr) return invalid(kBadFdTicks);
+    deviceOut = s_openDevices[request.fd];
     IOSDevice& device = *deviceOut;
 
     switch (request.command)
@@ -269,7 +269,7 @@ IOSReply Handle(uint32_t blockAddress, std::shared_ptr<IOSDevice>& deviceOut)
         return device.Seek(static_cast<int32_t>(offsetWord), static_cast<int32_t>(originWord));
     }
     case kCloseCommand:
-        s_fds[request.fd].reset();   // (deviceOut keeps the object alive for the call below)
+        s_openDevices[request.fd].reset();   // (deviceOut keeps the object alive for the call below)
         return device.Close();
     case kReadCommand:
     case kWriteCommand:
@@ -354,13 +354,13 @@ std::shared_ptr<IOSDevice> MakeStubDevice(const std::string& name)
     return std::make_shared<HleDeviceFile>(std::make_shared<DeviceStub>(EmulationKernel::Get(), name), name);
 }
 
-void IOS_Init(const std::string& nandRoot)
+void IOS_Init(const std::string& storageFolder)
 {
-    s_nandRoot = nandRoot;
+    s_internalStorageDir = storageFolder;
     if (s_evtRequest < 0)
     {
         s_evtRequest = Sched_RegisterEvent("IOSRequest", OnRequest);
-        s_evtReply = Sched_RegisterEvent("IOSReply", OnReply);
+        s_replyEventId = Sched_RegisterEvent("IOSReply", DeliverReply);
         s_evtBoot = Sched_RegisterEvent("IOSBoot", OnBoot);
     }
     DIBackend_Init();
@@ -368,10 +368,10 @@ void IOS_Init(const std::string& nandRoot)
     // /dev/di; main.cpp opened the disc before this
     if (!g_isGameCube) IOS::HLE::BootDIWithPartition(Disc_PartitionOffset());
     // (the NAND is only read or changed from the first request on; nothing on disk changes here)
-    IOS::HLE::EmulationKernel::Get().SetFS(std::make_shared<IOS::HLE::FS::NandHostFileSystem>(nandRoot));
+    IOS::HLE::EmulationKernel::Get().SetFS(std::make_shared<IOS::HLE::FS::NandHostFileSystem>(storageFolder));
 }
 
-const std::string& IOS_NandRoot() { return s_nandRoot; }
+const std::string& IOS_NandRoot() { return s_internalStorageDir; }
 
 // (IOS.cpp EnqueueIPCRequest) IOS takes between 5 and 10 us to acknowledge a request
 void IOS_EnqueueRequest(uint32_t addr)
@@ -423,7 +423,7 @@ void IOS_SendDelayedReply(uint32_t addr, int32_t value, uint64_t delay)
     // being answered, and the command field (0x00) is given the reply type, 8; the result goes to 0x04
     const ReplyWord replyWords[] = {{0x08, answeredCommand}, {0x00, 8}, {0x04, static_cast<uint32_t>(value)}};
     for (const ReplyWord& replyWord : replyWords) Write32(block + replyWord.byteOffset, replyWord.word);
-    Sched_ScheduleIn(s_evtReply, delay, addr);
+    Sched_ScheduleIn(s_replyEventId, delay, addr);
 }
 
 // (IOS.cpp BootIOS, GetIOSBootTicks; VersionInfo.cpp)
@@ -437,7 +437,7 @@ bool IOS_Reload(uint64_t titleId)
     if (!version) return false;
 
     LOG_INFO("IOS: the game reloads IOS, now IOS{}", number);
-    for (std::shared_ptr<IOSDevice>& dev : s_fds)
+    for (std::shared_ptr<IOSDevice>& dev : s_openDevices)
     {
         if (dev) dev->Close();
         dev.reset();

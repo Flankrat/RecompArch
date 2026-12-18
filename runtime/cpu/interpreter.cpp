@@ -263,7 +263,7 @@ bool RunInterpreter(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_t sto
 {
   s_base = base;
   const bool own = ret == 0;
-  const uint32_t savedLr = ctx.lr;
+  const uint32_t linkBeforeCall = ctx.lr;
   if (own)
   {
     ctx.lr = kReturnSentinel;
@@ -273,7 +273,7 @@ bool RunInterpreter(PPCContext& ctx, uint8_t* base, uint32_t entry, uint32_t sto
   Run run(ctx, base, entry, stop, ret, sp, kind, plain);
   const bool stopped = run.Go();
   if (own)
-    ctx.lr = savedLr;
+    ctx.lr = linkBeforeCall;
   return stopped;
 }
 }  // namespace

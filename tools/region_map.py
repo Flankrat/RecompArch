@@ -101,7 +101,7 @@ class RegionMap:
         self._exact_len = {}  # exact pair's a start -> its length in bytes (for the shift walk)
         self._a_sections = _sections(a)
         self._align_functions(a_funcs, b_funcs)
-        self._learn_shifts()
+        self._derive_section_moves()
 
     # ------------------------------------------------------------------ code
 
@@ -123,7 +123,7 @@ class RegionMap:
                 # changed code: line it up instruction by instruction over the whole block
                 fa, fb = a_funcs[i1:i2], b_funcs[j1:j2]
                 rewritten.append((fa, fb))
-                self._align_code(fa[0][0], fa[-1][1], fb[0][0], fb[-1][1])
+                self._pair_matching_runs(fa[0][0], fa[-1][1], fb[0][0], fb[-1][1])
             # ('insert' / 'delete': functions only one release has)
         self.runs.sort()
         self._run_starts = [r[0] for r in self.runs]
@@ -136,7 +136,7 @@ class RegionMap:
                 if sb is not None and sb in b_starts:
                     self.func_pairs[sa] = sb
 
-    def _align_code(self, a_start, a_end, b_start, b_end):
+    def _pair_matching_runs(self, a_start, a_end, b_start, b_end):
         """Adds the runs of MIN_RUN or more matching masked instructions between two stretches."""
         wa = _masked_words(self.a, a_start, a_end)
         wb = _masked_words(self.b, b_start, b_end)
@@ -172,12 +172,12 @@ class RegionMap:
                 return key
         return None
 
-    def _learn_shifts(self):
+    def _derive_section_moves(self):
         """Learns how far each data section moved from the addresses built in exact pairs."""
         counts = {}     # section key -> {difference: number of examples}, in first-seen order
         examples = {}   # section key -> [(a address, difference)] in the order seen
         for fa, fb in self.exact.items():
-            hi_a, hi_b = {}, {}   # register -> high half it holds (per release, this function only)
+            upper_first_release, upper_second_release = {}, {}   # register -> high half it holds (per release, this function only)
             for off in range(0, self._exact_len[fa], 4):
                 wa = self.a.read32(fa + off)
                 wb = self.b.read32(fb + off)
@@ -186,17 +186,17 @@ class RegionMap:
                 ra = (wa >> 16) & 31
                 # lis rD, hi: remember the high half in both releases
                 if op == 15 and ra == 0:
-                    hi_a[rd] = (wa & 0xFFFF) << 16
-                    hi_b[rd] = (wb & 0xFFFF) << 16
+                    upper_first_release[rd] = (wa & 0xFFFF) << 16
+                    upper_second_release[rd] = (wb & 0xFFFF) << 16
                     continue
                 # an address formed from a remembered high half and a low 16-bit immediate
-                if op in ADDR_IMM_OPS and ra in hi_a and ra not in FIXED_BASES:
+                if op in ADDR_IMM_OPS and ra in upper_first_release and ra not in FIXED_BASES:
                     lo_a, lo_b = wa & 0xFFFF, wb & 0xFFFF
                     if op not in (24, 25):   # (ori/oris take it unsigned, the rest signed)
                         lo_a = lo_a - 0x10000 if lo_a & 0x8000 else lo_a
                         lo_b = lo_b - 0x10000 if lo_b & 0x8000 else lo_b
-                    addr_a = (hi_a[ra] + lo_a) & MASK32
-                    addr_b = (hi_b[ra] + lo_b) & MASK32
+                    addr_a = (upper_first_release[ra] + lo_a) & MASK32
+                    addr_b = (upper_second_release[ra] + lo_b) & MASK32
                     key = self.section_key(addr_a)
                     if key is not None:
                         diff = (addr_b - addr_a) & MASK32
@@ -205,12 +205,12 @@ class RegionMap:
                         examples.setdefault(key, []).append((addr_a, diff))
                 # a load/store with update writes the address back to rA
                 if 32 <= op <= 55 and op & 1:
-                    hi_a.pop(ra, None)
-                    hi_b.pop(ra, None)
+                    upper_first_release.pop(ra, None)
+                    upper_second_release.pop(ra, None)
                 # anything else that writes rD replaces what it held
-                if rd in hi_a and op not in STORE_OPS and op != 15:
-                    hi_a.pop(rd, None)
-                    hi_b.pop(rd, None)
+                if rd in upper_first_release and op not in STORE_OPS and op != 15:
+                    upper_first_release.pop(rd, None)
+                    upper_second_release.pop(rd, None)
         for key, per in counts.items():
             self.shifts[key] = self._pick_shift(key, per, examples[key])
         # sections no address pointed into: same-sized sections at the same position move

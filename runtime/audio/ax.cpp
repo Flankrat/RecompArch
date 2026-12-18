@@ -674,15 +674,15 @@ void AXWiiUCode::OutputWMSamples(u32* addresses)
 // fresh one: AXUCode for a GameCube game, AXWiiUCode for a Wii game.
 namespace
 {
-u32 s_crc = 0;
+u32 s_microcodeDigest = 0;
 std::unique_ptr<DSP::HLE::AXUCode> s_ucode;
 
 void CreateUCode()
 {
   if (g_isGameCube)
-    s_ucode = std::make_unique<DSP::HLE::AXUCode>(s_crc);
+    s_ucode = std::make_unique<DSP::HLE::AXUCode>(s_microcodeDigest);
   else
-    s_ucode = std::make_unique<DSP::HLE::AXWiiUCode>(s_crc);
+    s_ucode = std::make_unique<DSP::HLE::AXWiiUCode>(s_microcodeDigest);
 }
 }  // namespace
 
@@ -693,7 +693,7 @@ void AX_Reset()
 
 void AX_SetUCodeCRC(uint32_t crc)
 {
-  s_crc = crc;
+  s_microcodeDigest = crc;
   CreateUCode();
 }
 

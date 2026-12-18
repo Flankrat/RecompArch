@@ -242,10 +242,10 @@ private:
 constexpr const char* ThumbSizeKey = "_sFile220";
 constexpr const char* ImageSizeKey = "_sFile530";
 
-std::string PreviewImageUrl(const Json& previewImage, const char* sizeKey)
+std::string PreviewImageUrl(const Json& previewImage, const char* previewVariant)
 {
     const std::string baseUrl = StringFieldValue(previewImage, "_sBaseUrl");
-    std::string imageFile = StringFieldValue(previewImage, sizeKey);
+    std::string imageFile = StringFieldValue(previewImage, previewVariant);
     if (imageFile.empty())
         imageFile = StringFieldValue(previewImage, "_sFile");
     if (baseUrl.empty() || imageFile.empty())

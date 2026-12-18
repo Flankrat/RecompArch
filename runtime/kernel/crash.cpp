@@ -38,26 +38,26 @@ struct ModuleNames
     const PPCFuncName* names;
     uint32_t count;
 };
-static std::vector<HostFunc> s_hostToGuest;
+static std::vector<HostFunc> s_functionByHostAddress;
 static std::vector<ModuleNames> s_modules;
 
 void Crash_BuildMap()
 {
     // (FIFO playback runs no game code: no release is selected)
     if (!Region_Selected()) return;
-    s_hostToGuest.clear();
+    s_functionByHostAddress.clear();
     s_modules.clear();
     const PPCRegionCode& code = Region_Code();
     // main.dol's functions
     for (const PPCFuncMapping* m = code.funcs; m && m->host; m++)
-        s_hostToGuest.push_back({ (uintptr_t)m->host, m->guest, -1 });
+        s_functionByHostAddress.push_back({ (uintptr_t)m->host, m->guest, -1 });
     // each module's, under its index in s_modules
     auto addModule = [&](const char* name, uint32_t textBegin, const PPCFuncName* names, uint32_t count,
                          const PPCFuncMapping* funcs) {
         const int index = (int)s_modules.size();
         s_modules.push_back({ name, textBegin, names, count });
         for (const PPCFuncMapping* m = funcs; m && m->host; m++)
-            s_hostToGuest.push_back({ (uintptr_t)m->host, m->guest, index });
+            s_functionByHostAddress.push_back({ (uintptr_t)m->host, m->guest, index });
     };
     for (uint32_t i = 0; i < code.relModuleCount; i++)
     {
@@ -69,7 +69,7 @@ void Crash_BuildMap()
         const PPCModuleCode& m = code.modules[i];
         addModule(m.name, m.textBegin, m.names, m.nameCount, m.funcs);
     }
-    std::sort(s_hostToGuest.begin(), s_hostToGuest.end());
+    std::sort(s_functionByHostAddress.begin(), s_functionByHostAddress.end());
 }
 
 // the recompiled function whose host code holds rip (the nearest one starting before it)
@@ -77,9 +77,9 @@ void Crash_BuildMap()
 // the last function's code is taken to be under 1 MB)
 static const HostFunc* HostFuncAt(uintptr_t rip)
 {
-    if (s_hostToGuest.empty() || rip > s_hostToGuest.back().host + 0x100000) return nullptr;
-    auto it = std::upper_bound(s_hostToGuest.begin(), s_hostToGuest.end(), HostFunc{ rip, 0xFFFFFFFFu, 0 });
-    if (it == s_hostToGuest.begin()) return nullptr;
+    if (s_functionByHostAddress.empty() || rip > s_functionByHostAddress.back().host + 0x100000) return nullptr;
+    auto it = std::upper_bound(s_functionByHostAddress.begin(), s_functionByHostAddress.end(), HostFunc{ rip, 0xFFFFFFFFu, 0 });
+    if (it == s_functionByHostAddress.begin()) return nullptr;
     return &*--it;
 }
 
@@ -106,8 +106,8 @@ std::string Crash_GuestLabelForHost(uintptr_t rip)
     return name.empty() ? std::format("{}+0x{:x}", m.name, f->guest - m.textBegin) : std::format("{}: {}", m.name, name);
 }
 
-uintptr_t Crash_FirstHostFunction() { return s_hostToGuest.empty() ? 0 : s_hostToGuest[0].host; }
-uintptr_t Crash_LastHostFunction() { return s_hostToGuest.empty() ? 0 : s_hostToGuest.back().host; }
+uintptr_t Crash_FirstHostFunction() { return s_functionByHostAddress.empty() ? 0 : s_functionByHostAddress[0].host; }
+uintptr_t Crash_LastHostFunction() { return s_functionByHostAddress.empty() ? 0 : s_functionByHostAddress.back().host; }
 
 void Crash_DumpContext(const PPCContext& ctx)
 {
@@ -244,10 +244,10 @@ static void DumpMemory()
     if (!g_isGameCube) write("mem2.bin", 0x90000000u, MEM2_SIZE);
 }
 
-static void WatchdogThread()
+static void StallMonitor()
 {
     Thread_SetName("Watchdog");
-    uint32_t lastPresented = g_framesPresented, lastShown = g_framesShown, lastFields = g_viFieldCount;
+    uint32_t lastPresented = g_framesPresented, lastShown = g_framesShown, priorFieldCount = g_viFieldCount;
     uint64_t lastAudioFrames = g_audioFrames, lastTb = 0, lastMs = Platform_TickMs();
     // (no look yet: nothing to compare guest time with, Crash_JudgeFramelessLook)
     bool looked = false;
@@ -265,7 +265,7 @@ static void WatchdogThread()
         {
             // held on purpose: nothing to report, and no hang either
             frameless = 0;
-            lastPresented = g_framesPresented, lastShown = g_framesShown, lastFields = g_viFieldCount;
+            lastPresented = g_framesPresented, lastShown = g_framesShown, priorFieldCount = g_viFieldCount;
             lastAudioFrames = g_audioFrames, lastTb = tb, lastMs = ms;
             looked = true;   // (the guest time to compare the next look with)
             continue;
@@ -275,7 +275,7 @@ static void WatchdogThread()
         // read by the hub (ui/hub_game.cpp) for its frame rate display: keep that part as it is
         LOG_INFO("status: {:.1f} fps; video interface {:.1f} fields/s; audio out {:.0f} frames/s, peak {}, {} underruns, "
                  "{} dropped, {} repeated",
-                 (g_framesShown - lastShown) / secs, (g_viFieldCount - lastFields) / secs,
+                 (g_framesShown - lastShown) / secs, (g_viFieldCount - priorFieldCount) / secs,
                  (g_audioFrames - lastAudioFrames) / secs, g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats);
         g_audioPeak = 0, g_audioUnderruns = 0, g_audioDrops = 0, g_audioRepeats = 0;
         if (++reports % 10 == 0) NativeReport_Write();
@@ -302,7 +302,7 @@ static void WatchdogThread()
         lastMs = ms;
         lastTb = tb;
         lastAudioFrames = g_audioFrames;
-        lastFields = g_viFieldCount;
+        priorFieldCount = g_viFieldCount;
         lastShown = g_framesShown;
         lastPresented = g_framesPresented;
     }
@@ -312,7 +312,7 @@ static void WatchdogThread()
 void Crash_StartWatchdog()
 {
     Crash_StartSamplers();
-    std::thread watchdog(WatchdogThread);
+    std::thread watchdog(StallMonitor);
     watchdog.detach();
     // Test aid: RECOMP_TEST_PAUSE="start,end" holds the game from second start to second end
     const char* const pauseWindow = getenv("RECOMP_TEST_PAUSE");

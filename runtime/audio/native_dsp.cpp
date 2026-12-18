@@ -24,7 +24,7 @@
 #include <format>
 
 // Calls a game function from the runtime with one argument, the game's registers kept (as
-// input/wpad_hle.cpp's CallGuest): its own stack frame below the caller's
+// input/wpad_hle.cpp's RunRecompiledCallback): its own stack frame below the caller's
 static void CallGame(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t r3)
 {
     PPCContext saved = ctx;

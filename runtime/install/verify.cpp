@@ -34,7 +34,7 @@ std::string Hex(const uint8_t* bytes, size_t n)
 // SHA-1 of a file as hex. With a progress object the bytes read are counted, and a cancel
 // stops the reading: the result is then false. False too if the file can't be opened (hex
 // is left as it was).
-bool HashFile(const fs::path& path, std::string& hex, VerifyProgress* progress)
+bool FileDigestWithProgress(const fs::path& path, std::string& hex, VerifyProgress* progress)
 {
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return false;
@@ -119,7 +119,7 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
     if (const KnownFile* boot = Find(*rel, "sys/boot.bin"))
     {
         std::string hex;
-        if (HashFile(data / "sys" / "boot.bin", hex, nullptr) && hex != boot->sha1)
+        if (FileDigestWithProgress(data / "sys" / "boot.bin", hex, nullptr) && hex != boot->sha1)
         {
             int revision = -1;
             if (FILE* f = _wfopen((data / "sys" / "boot.bin").c_str(), L"rb"))
@@ -151,7 +151,7 @@ DataStatus Install_QuickCheck(const fs::path& data, std::string& problem)
     // generated from that single file, so a different build or revision of it won't match it.
     std::string hex;
     const KnownFile* dol = Find(*rel, exe);
-    if (!HashFile(data / exe, hex, nullptr) || !dol || hex != dol->sha1)
+    if (!FileDigestWithProgress(data / exe, hex, nullptr) || !dol || hex != dol->sha1)
     {
         problem = std::string(exe) + " is not the file the " + rel->name +
                   " release expects, so the recompiled program cannot run with it";
@@ -177,7 +177,7 @@ DataStatus Install_FullCheck(const fs::path& data, VerifyProgress& progress, std
     for (const KnownFile& k : files)
     {
         std::string hex;
-        bool hashed = HashFile(InstalledPath(data, k.path), hex, &progress);
+        bool hashed = FileDigestWithProgress(InstalledPath(data, k.path), hex, &progress);
         if (!hashed && progress.cancel) break;   // stopped: report what was found so far
         if (!hashed) hex.clear();                // unreadable: counts as wrong
         if (hex == k.sha1) continue;
@@ -233,7 +233,7 @@ std::string Install_Fingerprint(const fs::path& data)
     {
         std::string hex;
         const KnownFile* b = Find(*rel, "sys/boot.bin");
-        bool same = b && HashFile(data / "sys" / "boot.bin", hex, nullptr) && hex == b->sha1;
+        bool same = b && FileDigestWithProgress(data / "sys" / "boot.bin", hex, nullptr) && hex == b->sha1;
         out += same ? std::format("Supported     yes - matches the {} release\n", rel->name)
                     : std::format("Supported     no - boot.bin is from a different revision than the {} release\n", rel->name);
     }
@@ -252,7 +252,7 @@ std::string Install_Fingerprint(const fs::path& data)
     {
         if (!IsCodeFile(path)) continue;
         std::string hex = "(larger than 64 MB, no hash taken)";
-        if (size <= (64u << 20) && !HashFile(data / fs::path(std::u8string((const char8_t*)path.c_str())), hex, nullptr))
+        if (size <= (64u << 20) && !FileDigestWithProgress(data / fs::path(std::u8string((const char8_t*)path.c_str())), hex, nullptr))
             hex = "(unreadable)";
         auto k = known.find(path);
         std::string vs = known.empty() ? ""

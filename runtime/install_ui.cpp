@@ -65,7 +65,7 @@ InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, s
 }
 }   // namespace
 
-bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const std::string& damage, fs::path& installedTo,
+bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                      bool newInstall, fs::path* needsKey, const fs::path& useImage)
 {
     // why the installer is up at all
@@ -75,17 +75,17 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const 
     fs::path image;
     if (!useImage.empty())
         image = useImage;   // the caller already chose the image: no questions
-    else if (!foundImage.empty() && Release_Find(Install_GameId(foundImage)))
+    else if (!discCandidate.empty() && Release_Find(Install_GameId(discCandidate)))
     {
         // a known game's image found next to the program: offer it first
         MsgResult r = Platform_MessageBox(kBoxTitle,
-                                          why + "\n\nA disc image of a supported game was found:\n" + foundImage +
+                                          why + "\n\nA disc image of a supported game was found:\n" + discCandidate +
                                               "\n\nInstall from it? (No: choose another image.)",
                                           MsgButtons::YesNoCancel, MsgIcon::Question);
         if (r == MsgResult::Cancel) return false;
         if (MsgResult::Yes == r)
         {
-            image = foundImage;
+            image = discCandidate;
         }
     }
     else if (!GameFolder_PerGame())
@@ -154,8 +154,8 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const 
     return installed;
 }
 
-bool InstallUI_Run(const fs::path& dest, const std::string& foundImage, const std::string& damage, fs::path& installedTo,
+bool InstallUI_Run(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                    bool newInstall)
 {
-    return InstallUI_RunEx(dest, foundImage, damage, installedTo, newInstall, nullptr, {});
+    return InstallUI_RunEx(dest, discCandidate, damage, installedTo, newInstall, nullptr, {});
 }

@@ -451,7 +451,7 @@ static const char* AFmtName(AFmt f)
 }
 
 // Writes the entries (regular files) as an archive; false with the reason in err
-static bool WriteArchive(const fs::path& file, AFmt fmt, const std::vector<AEntry>& entries, std::string& err)
+static bool SaveArchiveFile(const fs::path& file, AFmt fmt, const std::vector<AEntry>& entries, std::string& err)
 {
     std::error_code ec;
     if (file.has_parent_path()) fs::create_directories(file.parent_path(), ec);
@@ -525,14 +525,14 @@ static bool WriteArchive(const fs::path& file, AFmt fmt, const std::vector<AEntr
 }
 
 // A disc file for the FST: path below files/, byte offset, size
-struct FstFile
+struct DiscFileSpec
 {
     std::string path;
     uint64_t offset = 0;
     uint32_t size = 0;
 };
 
-static void PutBE32(std::string& s, size_t at, uint32_t v)
+static void StoreBigEndian32(std::string& s, size_t at, uint32_t v)
 {
     s[at] = (char)(v >> 24);
     s[at + 1] = (char)(v >> 16);
@@ -547,18 +547,18 @@ static uint32_t GetBE32(const uint8_t* p)
 
 // GameCube/Wii fst.bin (YAGCD layout) for the files, folders made from their paths in first-seen
 // order; offsets stored >> shift (2 on Wii)
-static std::string BuildFst(const std::vector<FstFile>& files, int shift)
+static std::string BuildFst(const std::vector<DiscFileSpec>& files, int shift)
 {
     struct Node
     {
         std::string name;
         bool dir = false;
-        const FstFile* file = nullptr;
+        const DiscFileSpec* file = nullptr;
         std::vector<Node> kids;
     };
     Node root;
     root.dir = true;
-    for (const FstFile& f : files)
+    for (const DiscFileSpec& f : files)
     {
         Node* at = &root;
         size_t start = 0;
@@ -603,15 +603,15 @@ static std::string BuildFst(const std::vector<FstFile>& files, int shift)
         e[3] = (char)nameOff;
         if (!n.dir)
         {
-            PutBE32(e, 4, (uint32_t)(n.file->offset >> shift));
-            PutBE32(e, 8, n.file->size);
+            StoreBigEndian32(e, 4, (uint32_t)(n.file->offset >> shift));
+            StoreBigEndian32(e, 8, n.file->size);
             entries.push_back(e);
             return;
         }
-        PutBE32(e, 4, parent);
+        StoreBigEndian32(e, 4, parent);
         entries.push_back(e);
         for (const Node& k : n.kids) emit(k, index);
-        PutBE32(entries[index], 8, (uint32_t)entries.size());
+        StoreBigEndian32(entries[index], 8, (uint32_t)entries.size());
     };
     // root: flags 1, name 0, parent 0, entry count
     std::string r(12, '\0');
@@ -619,7 +619,7 @@ static std::string BuildFst(const std::vector<FstFile>& files, int shift)
     entries.push_back(r);
     names.push_back('\0');   // (offset 0: the root's empty name)
     for (const Node& k : root.kids) emit(k, 0);
-    PutBE32(entries[0], 8, (uint32_t)entries.size());
+    StoreBigEndian32(entries[0], 8, (uint32_t)entries.size());
     std::string out;
     for (const std::string& e : entries) out += e;
     return out + names;
@@ -716,7 +716,7 @@ static InstallResult Install(const std::string& id, const fs::path& archive, AFm
                              const InstallSource& src, const InstallTargets& t)
 {
     std::string err;
-    if (!WriteArchive(archive, fmt, entries, err))
+    if (!SaveArchiveFile(archive, fmt, entries, err))
     {
         Check(id + "/archive-written", false, std::string("could not write the test archive (") + AFmtName(fmt) + "): " + err);
         InstallResult r;
@@ -866,9 +866,9 @@ static void TestImages()
     const auto pngSized = [&](uint32_t w, uint32_t h) {
         std::string b = *png;
         if (b.size() < 33 || b.compare(12, 4, "IHDR") != 0) return std::string();
-        PutBE32(b, 16, w);
-        PutBE32(b, 20, h);
-        PutBE32(b, 29, (uint32_t)crc32(0L, (const Bytef*)&b[12], 17));
+        StoreBigEndian32(b, 16, w);
+        StoreBigEndian32(b, 20, h);
+        StoreBigEndian32(b, 29, (uint32_t)crc32(0L, (const Bytef*)&b[12], 17));
         return b;
     };
     {
@@ -917,7 +917,7 @@ static void TestImages()
 // Disc layout (byte offsets; Wii: stored / 4)
 constexpr uint64_t kDolAt = 0x4000, kFstAt = 0x5000;
 constexpr uint32_t kDolSize = 0x800, kApploaderSize = 0x100;
-static const std::vector<FstFile> kDiscFiles = {
+static const std::vector<DiscFileSpec> kDiscFiles = {
     { "top_one.bin", 0x8000, 0x1000 },   // (a) larger, (b) smaller
     { "top_two.bin", 0x9100, 0x300 },    // (c), (d), (e): the "fourth" file
     { "grp/g_one.bin", 0xA000, 0x1000 }, // (a) smaller, named GRP/G_ONE.BIN
@@ -1029,17 +1029,17 @@ static std::string MakeDisc(const fs::path& data)
     const std::string fst = BuildFst(kDiscFiles, 2);
     std::string boot(0x440, '\0');
     std::memcpy(&boot[0], "RENE8P", 6);
-    PutBE32(boot, 0x18, 0x5D1C9EA3);   // Wii magic word
-    PutBE32(boot, 0x420, (uint32_t)(kDolAt >> 2));
-    PutBE32(boot, 0x424, (uint32_t)(kFstAt >> 2));
-    PutBE32(boot, 0x428, (uint32_t)((fst.size() + 3) >> 2));
-    PutBE32(boot, 0x42C, (uint32_t)((fst.size() + 3) >> 2));
+    StoreBigEndian32(boot, 0x18, 0x5D1C9EA3);   // Wii magic word
+    StoreBigEndian32(boot, 0x420, (uint32_t)(kDolAt >> 2));
+    StoreBigEndian32(boot, 0x424, (uint32_t)(kFstAt >> 2));
+    StoreBigEndian32(boot, 0x428, (uint32_t)((fst.size() + 3) >> 2));
+    StoreBigEndian32(boot, 0x42C, (uint32_t)((fst.size() + 3) >> 2));
     WriteBytes(data / "sys" / "boot.bin", boot);
     WriteBytes(data / "sys" / "bi2.bin", Pattern(0x2000, 0x5B));
     WriteBytes(data / "sys" / "apploader.img", Pattern(kApploaderSize, 0x5A));
     WriteBytes(data / "sys" / "main.dol", Pattern(kDolSize, 0x5D));
     WriteBytes(data / "sys" / "fst.bin", fst);
-    for (const FstFile& f : kDiscFiles) WriteBytes(data / "files" / P(f.path), Pattern(f.size, SeedOf(f.path)));
+    for (const DiscFileSpec& f : kDiscFiles) WriteBytes(data / "files" / P(f.path), Pattern(f.size, SeedOf(f.path)));
     return fst;
 }
 
@@ -1781,8 +1781,8 @@ static void TestHostile()
         Check("C-HOST-1 nothing outside mods", sentinelsIntact() && ListNames(g.root) == std::vector<std::string>{ "archives", "mods", "outside", "textures" },
               "root: " + Join(ListNames(g.root)));
     }
-    const fs::path recFile = mods / "gamebanana.json";
-    const std::string goodRecords = ReadOr(recFile);
+    const fs::path recordsPath = mods / "gamebanana.json";
+    const std::string goodRecords = ReadOr(recordsPath);
     // 2. hand-edited records
     {
         nlohmann::json doc = nlohmann::json::parse(goodRecords, nullptr, false);
@@ -1800,7 +1800,7 @@ static void TestHostile()
         doc["records"].push_back({ { "id", 205 }, { "name", "All invalid" }, { "mods", nlohmann::json::array({ "..", "a\\b" }) },
                                    { "textures", nlohmann::json::array({ "x" }) } });
         doc["records"].push_back(42);
-        WriteBytes(recFile, doc.dump(2));
+        WriteBytes(recordsPath, doc.dump(2));
         const size_t mark = LogMark();
         const auto recs = ModInstall_Records(mods);
         std::vector<uint64_t> ids;
@@ -1844,19 +1844,19 @@ static void TestHostile()
     }
     // 5. broken records files
     {
-        const std::string good = ReadOr(recFile);
+        const std::string good = ReadOr(recordsPath);
         int n = 0;
         for (const std::string& bad : { std::string("{\"records\": [ {\"id\": 1"), std::string("[1, 2, 3]"),
                                         std::string("{\"records\": 5, \"comment\": \"x\"}"), std::string("") })
         {
-            WriteBytes(recFile, bad);
+            WriteBytes(recordsPath, bad);
             const size_t mark = LogMark();
             const auto recs = ModInstall_Records(mods);
             Check("C-HOST-5 broken records file #" + std::to_string(++n) + " gives no records", recs.empty(),
                   "file " + Q(bad) + " gave ids " + RecordIds(recs));
             Check("B1b-53 L10 warning for broken records file #" + std::to_string(n), LogHas(mark, 2, { "gamebanana.json" }), LogFacts(mark, { "gamebanana.json" }));
         }
-        WriteBytes(recFile, good);
+        WriteBytes(recordsPath, good);
     }
     // 6. legacy gamebanana.ini in another mods folder
     {
@@ -2221,9 +2221,9 @@ static int RunSelf(const std::vector<std::string>& args, const fs::path& outFile
 // B1b-61 (ModInstall_DiscFiles) and C-CLI: the command-line mode, run as a child process
 // ======================================================================================
 
-static std::vector<FstFile> CliDiscFiles()
+static std::vector<DiscFileSpec> CliDiscFiles()
 {
-    std::vector<FstFile> v;
+    std::vector<DiscFileSpec> v;
     for (int i = 0; i < 13; i++)
     {
         const std::string name = std::format("cli_{:02}.bin", i);
@@ -2236,11 +2236,11 @@ static void TestDiscFilesAndCli()
 {
     TempGroup g("cli");
     const fs::path data = g.root / "data";
-    const std::vector<FstFile> files = CliDiscFiles();
+    const std::vector<DiscFileSpec> files = CliDiscFiles();
     const std::string fst = BuildFst(files, 2);
     WriteBytes(data / "sys" / "fst.bin", fst);
     std::vector<std::string> want;
-    for (const FstFile& f : files) want.push_back(f.path);
+    for (const DiscFileSpec& f : files) want.push_back(f.path);
     const std::vector<std::string> got = ModInstall_DiscFiles(data);
     Check("B1b-61 DiscFiles: every file in table order", got == want, "expected " + Join(want) + ", got " + Join(got));
     Check("B1b-61 DiscFiles: missing fst.bin gives nothing", ModInstall_DiscFiles(g.root / "nothing").empty(), "");
@@ -2260,7 +2260,7 @@ static void TestDiscFilesAndCli()
     fs::create_directories(tex, ec);
     std::string err, out;
     // 1. a local archive; an unrecognised argument first, an option in the last position
-    WriteArchive(arc / "cli_one.zip", AFmt::Zip, { { "Cli Mod/dir/cli_05.bin", "CLI" } }, err);
+    SaveArchiveFile(arc / "cli_one.zip", AFmt::Zip, { { "Cli Mod/dir/cli_05.bin", "CLI" } }, err);
     int code = RunSelf({ "--bogus", "--install", U8(arc / "cli_one.zip"), "--data", U8(data), "--mods", U8(mods), "--textures", U8(tex),
                          "--game" },
                        g.root / "out1.txt", out);
@@ -2274,12 +2274,12 @@ static void TestDiscFilesAndCli()
                    g.root / "out2.txt", out);
     Check("C-CLI-2 empty disc set: exit 2", code == 2, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     // 3. nothing usable: exit 1
-    WriteArchive(arc / "cli_readme.zip", AFmt::Zip, { { "readme.txt", "nothing" } }, err);
+    SaveArchiveFile(arc / "cli_readme.zip", AFmt::Zip, { { "readme.txt", "nothing" } }, err);
     code = RunSelf({ "--install", U8(arc / "cli_readme.zip"), "--data", U8(data), "--mods", U8(mods), "--textures", U8(tex) },
                    g.root / "out3.txt", out);
     Check("C-CLI-3 nothing usable: exit 1", code == 1, "exit " + std::to_string(code) + ", output " + TextFacts(out, { "13", "mods/Cli Mod", "textures/RENP8P/clitex", "PASS ", "FAIL " }));
     // 4. --game, options in another order: a texture pack lands under the given ID, named after the stem
-    WriteArchive(arc / "clitex.zip", AFmt::Zip, { { "tex1_8x8_abcd1234_0.png", "TEXCLI" } }, err);
+    SaveArchiveFile(arc / "clitex.zip", AFmt::Zip, { { "tex1_8x8_abcd1234_0.png", "TEXCLI" } }, err);
     code = RunSelf({ "--data", U8(data), "--game", "RENP8P", "--textures", U8(tex), "--install", U8(arc / "clitex.zip"), "--mods", U8(mods) },
                    g.root / "out4.txt", out);
     Check("C-CLI-4 --game: exit 0, textures/RENP8P/<stem> printed and made",

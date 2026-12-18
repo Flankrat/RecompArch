@@ -68,7 +68,7 @@ void ImGui_ImplDX11_SetSwapChainDescs(const DXGI_SWAP_CHAIN_DESC* desc_templates
 
 namespace fs = std::filesystem;
 
-bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const std::string& damage, fs::path& installedTo,
+bool InstallUI_RunEx(const fs::path& dest, const std::string& discCandidate, const std::string& damage, fs::path& installedTo,
                      bool newInstall, fs::path* needsKey, const fs::path& useImage);
 
 namespace
@@ -143,9 +143,9 @@ void PressShotKeys()
 }
 
 // the launcher's own Direct3D 11 device, its immediate context and the window's swap chain
-ID3D11Device* s_dev = nullptr;
-ID3D11DeviceContext* s_ctx = nullptr;
-IDXGISwapChain* s_swap = nullptr;
+ID3D11Device* s_graphicsDevice = nullptr;
+ID3D11DeviceContext* s_deviceContext = nullptr;
+IDXGISwapChain* s_windowSwapChain = nullptr;
 // Windows: signalled when the swap chain can take another frame (a frame latency waitable swap
 // chain, as Dolphin's D3D11 one): the hub waits on it with a limit before drawing, instead of
 // Present blocking with nobody answering the window (below)
@@ -180,8 +180,8 @@ bool UiWait(HANDLE handle, uint32_t ms)
 void MakeTargetView()
 {
     ID3D11Texture2D* back = nullptr;
-    if (FAILED(s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return;
-    s_dev->CreateRenderTargetView(back, nullptr, &s_backBufferRTV);
+    if (FAILED(s_windowSwapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back)) || !back) return;
+    s_graphicsDevice->CreateRenderTargetView(back, nullptr, &s_backBufferRTV);
     back->Release();   // (the view holds on to it)
 }
 
@@ -226,7 +226,7 @@ struct State
     DataStatus status = DataStatus::Missing;   // what the quick check found there
     std::string problem;            // what is wrong with it, when something is
     std::string release;            // the installed release, e.g. "USA (RENE8P)"
-    std::string releaseError;       // why that release can't be played (yet), if so
+    std::string unplayableReason;       // why that release can't be played (yet), if so
     bool promptInstall = false;   // true when nothing usable is installed: the disc image picker opens once the window shows
     // a Wii disc that needs the Wii common key, asked for when installing it (DrawWiiKeyPrompt)
     fs::path wiiKeyImage;           // the disc image waiting for the key
@@ -246,7 +246,7 @@ struct State
     std::thread fullCheckThread;
     VerifyProgress verifyProgress;
     std::atomic_bool verifying = false;
-    std::string verifyResult;
+    std::string fileCheckOutcome;
     // the check's answer for status/problem, which only the UI thread changes: the thread
     // fills these, then clears verifying; DrawHome takes them over (two threads writing one
     // std::string at once can corrupt the heap)
@@ -290,7 +290,7 @@ void Check(State& st)
 {
     st.status = Install_QuickCheck(st.data, st.problem);
     st.release.clear();
-    st.releaseError.clear();
+    st.unplayableReason.clear();
     st.canBuild = false;
     st.outdated = false;
     st.moduleDump = false;
@@ -308,24 +308,24 @@ void Check(State& st)
             // another core's game: no recompiled code or mods here, Play starts its program
             Game_SetCurrent(r->gameInfo);
             if (!External_ProgramBuilt(*r->gameInfo))
-                st.releaseError = "Its program is not built yet: " + External_ProgramPath(*r->gameInfo).string() + " is missing.";
+                st.unplayableReason = "Its program is not built yet: " + External_ProgramPath(*r->gameInfo).string() + " is missing.";
         }
         else
         {
             // load its code (why not, into the release error) and point the settings and mods at it
-            Region_Select(id, st.releaseError);
+            Region_Select(id, st.unplayableReason);
             SettingsUI_SetRelease(id, st.data.string());
             // a known release this program can't play yet: building the game's code fixes it
-            st.canBuild = r && !st.releaseError.empty();
+            st.canBuild = r && !st.unplayableReason.empty();
             // it plays, but this program was made from newer scripts, recipes or headers
             // (an experimental game: its recipe was made by an older SDK search, which a build
             // remakes, GameBuild_RecipeOutdated)
-            st.outdated = r && st.releaseError.empty() &&
+            st.outdated = r && st.unplayableReason.empty() &&
                           (GameDll_Outdated(*r->gameInfo) || GameBuild_RecipeOutdated(*r->gameInfo));
             // it played code it loads while running that isn't built in yet: the program kept
             // what a build needs (cpu.cpp SaveModuleDump); building again includes it
             std::error_code ec;
-            st.moduleDump = r && st.releaseError.empty() &&
+            st.moduleDump = r && st.unplayableReason.empty() &&
                             fs::exists(Platform_UserDir() / "module_dump" / id / "pending.txt", ec);
             st.cacheGame = r ? r->gameInfo : nullptr;
             st.cacheBytes = r ? GameBuild_CacheSize(*r->gameInfo) : 0;
@@ -339,7 +339,7 @@ void Check(State& st)
             if (st.status == DataStatus::Corrupt) { e.status = "Damaged"; e.ready = false; }
             else if (st.status == DataStatus::OtherVersion) { e.status = "Unsupported version"; e.ready = false; }
             else if (st.canBuild) { e.status = e.ready ? "Rebuild needed" : "Not built yet"; e.ready = false; }
-            else if (!st.releaseError.empty()) { e.status = "Can't play"; e.ready = false; }
+            else if (!st.unplayableReason.empty()) { e.status = "Can't play"; e.ready = false; }
             else if (st.outdated) e.status = "Update available";
             else if (st.status == DataStatus::Ok && Release_Find(Release_InstalledId(st.data)) &&
                      !Game_IsExternal(Release_Find(Release_InstalledId(st.data))->gameInfo))
@@ -404,7 +404,7 @@ void StartVerify(State& st)
     st.verifyProgress.done = 0;
     st.verifyProgress.total = 0;
     st.verifying = true;
-    st.verifyResult.clear();
+    st.fileCheckOutcome.clear();
     const fs::path data = st.data;
     st.fullCheckThread = std::thread([&st, data] {
         std::string problem;
@@ -412,12 +412,12 @@ void StartVerify(State& st)
         // a cancelled check only says so, whatever it found before it stopped: the status, the
         // problem and verifyApply stay as they were
         if (st.verifyProgress.cancel)
-            st.verifyResult = "The check was cancelled.";
+            st.fileCheckOutcome = "The check was cancelled.";
         else if (found == DataStatus::Ok)
-            st.verifyResult = "Every file is intact.";
+            st.fileCheckOutcome = "Every file is intact.";
         else
         {
-            st.verifyResult = found == DataStatus::OtherVersion ? "Different disc revision: " + problem
+            st.fileCheckOutcome = found == DataStatus::OtherVersion ? "Different disc revision: " + problem
                                                                 : "Damaged files: " + problem;
             // the status and problem shown are the UI thread's: it takes these over (DrawHome)
             st.verifyStatus = found;
@@ -623,7 +623,7 @@ void PollBuild(State& st)
             if (b.ok && fs::equivalent(p, b.installed, ec))
             {
                 st.data = p;   // (the path as the list spells it, so Rescan keeps it)
-                st.verifyResult.clear();
+                st.fileCheckOutcome.clear();
             }
         Rescan(st);
     }
@@ -708,7 +708,7 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
                            "minutes; nothing is downloaded). If anything goes wrong while you play, the crash "
                            "report it makes helps us fix it.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else if (int revision = 0; rel && rel->gameInfo->experimental && LocalGames_VariantBase(*rel->gameInfo, &revision))
     {
@@ -721,7 +721,7 @@ void DrawBuild(State& st)
                            "know about the supported version is used wherever the code is the same (several minutes; "
                            "nothing is downloaded). It may not build or may not run right; if so, the report it makes "
                            "helps us add this version properly.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else if (const TestedGame* tested = rel && rel->gameInfo->experimental ? TestedGames_Find(rel->gameId) : nullptr)
     {
@@ -734,7 +734,7 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("Building works out the game's code from your installed disc, on this PC (several "
                            "minutes; nothing is downloaded). If anything goes wrong, the crash report it makes "
                            "helps us fix it.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else if (rel && rel->gameInfo->experimental)
     {
@@ -744,7 +744,7 @@ void DrawBuild(State& st)
                            "having checked it (several minutes; nothing is downloaded). It may not build, may not "
                            "start, or may crash or look wrong while playing. If it does, the crash report it makes "
                            "helps us add the game properly.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else
     {
@@ -752,7 +752,7 @@ void DrawBuild(State& st)
         ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code. "
                            "This happens once and takes a few minutes, and nothing is downloaded. "
                            "It is redone only when the program is updated or another game release replaces the installed one.");
-        ImGui::TextDisabled("(%s)", st.releaseError.c_str());
+        ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     if (!building)
     {
@@ -1453,7 +1453,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     const bool codeBuildShown = BuildingShown(st) && st.build.kind == GameBuildState::Kind::Code;
     const bool buildPrompt = st.canBuild || st.outdated || st.moduleDump || codeBuildShown;
     if (buildPrompt) DrawBuild(st);
-    else if (!st.releaseError.empty()) ImGui::TextColored(red, "%s", st.releaseError.c_str());
+    else if (!st.unplayableReason.empty()) ImGui::TextColored(red, "%s", st.unplayableReason.c_str());
     // 5. files a build kept for quicker rebuilds, when they take a lot of room
     static std::string cacheError;
     if (st.cacheGame && st.cacheBytes >= (256ull << 20) && !st.build.running)
@@ -1486,12 +1486,12 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
             ImGui::Text("Mods switched on: %d", (int)mods.size());
             for (const std::string& m : mods) ImGui::BulletText("%s", m.c_str());
         }
-        if (st.releaseError.empty() && GameOptions_PresetCount()) SettingsUI_DrawVersionPicker();
+        if (st.unplayableReason.empty() && GameOptions_PresetCount()) SettingsUI_DrawVersionPicker();
     }
     // 8. a one-game program's Play button (it has the keyboard when the window opens)
     if (!hub)
     {
-        const bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !busy;
+        const bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
         ImGui::Spacing();
         ImGui::BeginDisabled(!ready);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -1540,8 +1540,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
         ImGui::SameLine();
         if (ImGui::Button("Cancel##check")) st.verifyProgress.cancel = true;
     }
-    else if (!st.verifyResult.empty())
-        ImGui::Text("%s", st.verifyResult.c_str());
+    else if (!st.fileCheckOutcome.empty())
+        ImGui::Text("%s", st.fileCheckOutcome.c_str());
     // 11. what it installs from, and what the checks cover
     {
         std::string formats = AppInfo::kHasWii ? "ISO, WBFS, RVZ, WIA" : AppInfo::kHasGameCube ? "ISO, RVZ, WIA" : "ISO";
@@ -1739,7 +1739,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             }
         }
         // (not in Dolphin; Steam ROM Manager and the Heroic and Lutris launchers do the same)
-        if (hub && ImGui::MenuItem("Add to Steam", nullptr, false, st.status == DataStatus::Ok && st.releaseError.empty()))
+        if (hub && ImGui::MenuItem("Add to Steam", nullptr, false, st.status == DataStatus::Ok && st.unplayableReason.empty()))
             AddToSteam(st);
         ImGui::EndMenu();
     }
@@ -1821,7 +1821,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
 void DrawToolbar(State& st, bool& play, const std::string& isoPath)
 {
     bool busy = st.verifying || Building(st);
-    bool ready = st.status == DataStatus::Ok && st.releaseError.empty() && !busy;
+    bool ready = st.status == DataStatus::Ok && st.unplayableReason.empty() && !busy;
     if (!st.chosenImage.empty())
     {
         // a game folder's game that isn't installed yet: the first button installs it (not an
@@ -1908,7 +1908,7 @@ void DrawLibrary(State& st, bool& play)
             if (e.data != st.data)
             {
                 st.data = e.data;
-                st.verifyResult.clear();
+                st.fileCheckOutcome.clear();
                 Check(st);
             }
         }
@@ -1935,7 +1935,7 @@ void DrawLibrary(State& st, bool& play)
     if (act.activated >= 0 && st.list[act.activated].data == st.data)
     {
         // plays if it can; otherwise its Properties say why (and offer the build)
-        if (st.status == DataStatus::Ok && st.releaseError.empty() && !building) play = true;
+        if (st.status == DataStatus::Ok && st.unplayableReason.empty() && !building) play = true;
         else
         {
             st.propsOpen = true;
@@ -2183,7 +2183,7 @@ void DrawGraphicsMods(State& st)
 }
 
 // The chosen game: its title, then the Play / Settings / Mods tabs
-void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* shotTab, int frames)
+void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* screenshotTabName, int frames)
 {
     if (!st.chosenImage.empty())
     {
@@ -2222,7 +2222,7 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
             ImGui::EndTabItem();
         }
         // (test aid: RECOMP_UI_SHOT_TAB=settings opens this one in the first frames)
-        if (SettingsUI_TabItem("Settings", 1, pick, frames < 2 && shotTab && !strcmp(shotTab, "settings")))
+        if (SettingsUI_TabItem("Settings", 1, pick, frames < 2 && screenshotTabName && !strcmp(screenshotTabName, "settings")))
         {
             selected = 1;
             if (kGameCount > 1)
@@ -2236,14 +2236,14 @@ void DrawDetails(State& st, bool& play, const std::string& isoPath, const char* 
             ImGui::EndTabItem();
         }
         // (test aid: RECOMP_UI_SHOT_TAB=mods)
-        if (mods && SettingsUI_TabItem("Mods", 2, pick, frames < 2 && shotTab && !strcmp(shotTab, "mods")))
+        if (mods && SettingsUI_TabItem("Mods", 2, pick, frames < 2 && screenshotTabName && !strcmp(screenshotTabName, "mods")))
         {
             selected = 2;
             SettingsUI_DrawMods(HostFor(st, false));
             ImGui::EndTabItem();
         }
         // (Dolphin's game Properties > Graphics Mods)
-        if (mods && SettingsUI_TabItem("Graphics Mods", 3, pick, frames < 2 && shotTab && !strcmp(shotTab, "graphicsmods")))
+        if (mods && SettingsUI_TabItem("Graphics Mods", 3, pick, frames < 2 && screenshotTabName && !strcmp(screenshotTabName, "graphicsmods")))
         {
             selected = 3;
             DrawGraphicsMods(st);
@@ -2299,7 +2299,7 @@ void DrawConfiguration(State& st)
 
 // The chosen game's Properties window (the hub), like Dolphin's: everything about it that the
 // list's status line doesn't show (build, mods, its settings, file checks, reports)
-void DrawProperties(State& st, bool& play, const std::string& isoPath, const char* shotTab, int frames)
+void DrawProperties(State& st, bool& play, const std::string& isoPath, const char* screenshotTabName, int frames)
 {
     if (!st.propsOpen) return;
     if (st.configOpen)
@@ -2324,7 +2324,7 @@ void DrawProperties(State& st, bool& play, const std::string& isoPath, const cha
             title = e.title + " - Properties###props";
     ImGui::SetNextWindowBgAlpha(1.0f);   // (opaque: the list behind it doesn't show through)
     if (ImGui::Begin(title.c_str(), &st.propsOpen, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse))
-        DrawDetails(st, play, isoPath, shotTab, frames);
+        DrawDetails(st, play, isoPath, screenshotTabName, frames);
     ImGui::End();
 }
 
@@ -2885,7 +2885,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // older GPUs still get the launcher
     D3D_FEATURE_LEVEL level;
     HRESULT made = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                                                 &sd, &s_swap, &s_dev, &level, &s_ctx);
+                                                 &sd, &s_windowSwapChain, &s_graphicsDevice, &level, &s_deviceContext);
     if (FAILED(made))
     {
         LOG_WARN("launcher: no Direct3D 11 device for its window ({:08x}); going straight to the game", (uint32_t)made);
@@ -2896,7 +2896,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
 #ifdef _WIN32
     // one frame queued at most, and its waitable object (the flag above)
     IDXGISwapChain2* swap2 = nullptr;
-    if (SUCCEEDED(s_swap->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&swap2)))
+    if (SUCCEEDED(s_windowSwapChain->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&swap2)))
     {
         swap2->SetMaximumFrameLatency(1);
         s_frameWait = swap2->GetFrameLatencyWaitableObject();
@@ -2920,7 +2920,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     SettingsUI_AddFallbackFonts();
     SettingsUI_ApplyStyle();
     UiBackend_Init(hwnd);
-    ImGui_ImplDX11_Init(s_dev, s_ctx);
+    ImGui_ImplDX11_Init(s_graphicsDevice, s_deviceContext);
     // the windows of their own get flip-model swap chains, as this window's. ImGui's default
     // for them is the old blit model (DXGI_SWAP_EFFECT_DISCARD), and on Windows 11 its
     // frames never reached the screen: the dialogs drew correctly (read back, they were all
@@ -2936,7 +2936,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         vsd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         ImGui_ImplDX11_SetSwapChainDescs(&vsd, 1);
     }
-    UiImage_SetDevice(s_dev);   // (thumbnails and covers become textures of this device)
+    UiImage_SetDevice(s_graphicsDevice);   // (thumbnails and covers become textures of this device)
     State st;
     st.gameDir = installDest;
     st.data = dataDir.empty() ? installDest : fs::path(dataDir);   // --data / last game played, if any
@@ -2985,7 +2985,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         const char* wait = getenv("RECOMP_UI_SHOT_WAIT");
         shotDeadlineMs = Platform_TickMs() + (uint64_t)((wait ? atof(wait) : 0.0) * 1000);
     }
-    const char* shotTab = getenv("RECOMP_UI_SHOT_TAB");
+    const char* screenshotTabName = getenv("RECOMP_UI_SHOT_TAB");
     // test aid: RECOMP_UI_VIEW=grid starts the hub's game list as a grid
     if (const char* v = getenv("RECOMP_UI_VIEW"); v && !strcmp(v, "grid")) st.view = GameListView::Grid;
     // test aid: RECOMP_UI_PROPS=1 opens the chosen game's Properties window
@@ -3067,7 +3067,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         if (g_hubPlay && !gameOn)
         {
             g_hubPlay = false;
-            if (st.status == DataStatus::Ok && st.releaseError.empty() && !st.verifying && !Building(st))
+            if (st.status == DataStatus::Ok && st.unplayableReason.empty() && !st.verifying && !Building(st))
             {
                 LOG_INFO("hub: --play: starting {}", st.data.string());
                 play = true;
@@ -3075,7 +3075,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
             else
                 LOG_WARN("hub: --play: {} can't be played yet ({}); the hub stays open at it", st.data.string(),
-                         st.releaseError.empty() ? "not installed or damaged" : st.releaseError);
+                         st.unplayableReason.empty() ? "not installed or damaged" : st.unplayableReason);
         }
         gameWasOn = gameOn;
         io.ConfigFlags = gameOn ? (navFlags & ~ImGuiConfigFlags_NavEnableGamepad) : navFlags;
@@ -3093,7 +3093,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
                 s_backBufferRTV->Release();
                 s_backBufferRTV = nullptr;
             }
-            s_swap->ResizeBuffers(0, newW, newH, DXGI_FORMAT_UNKNOWN, s_swapFlags);
+            s_windowSwapChain->ResizeBuffers(0, newW, newH, DXGI_FORMAT_UNKNOWN, s_swapFlags);
             MakeTargetView();
         }
         // Never wait long to show a frame: a hub stuck in Present stops answering its window
@@ -3111,7 +3111,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         static bool occluded = false;
         if (occluded && !HubGame_Embedded())
         {
-            if (s_swap->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
+            if (s_windowSwapChain->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED)
             {
                 UiWait(nullptr, 50);
                 continue;
@@ -3218,7 +3218,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             PressShotKeys();
             // Lay out by the back buffer's size, not the client area: a test may run with the window minimised.
             DXGI_SWAP_CHAIN_DESC now;
-            if (SUCCEEDED(s_swap->GetDesc(&now)))
+            if (SUCCEEDED(s_windowSwapChain->GetDesc(&now)))
                 io.DisplaySize = ImVec2((float)now.BufferDesc.Width, (float)now.BufferDesc.Height);
         }
         ImGui::NewFrame();
@@ -3259,7 +3259,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         else
         {
             ImGui::BeginChild("details", ImVec2(0, -bottom), ImGuiChildFlags_NavFlattened);
-            DrawDetails(st, play, isoPath, shotTab, frames);
+            DrawDetails(st, play, isoPath, screenshotTabName, frames);
             ImGui::EndChild();
         }
         if (!gameFull) DrawStatusBar(st);
@@ -3277,7 +3277,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         ImGui::End();
         if (hub)
         {
-            DrawProperties(st, play, isoPath, shotTab, frames);
+            DrawProperties(st, play, isoPath, screenshotTabName, frames);
             DrawReportsWindow(st);
             DrawBuildAll(st);
             AchievementsUI_Draw(st.achievementsOpen);
@@ -3303,33 +3303,33 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
         // draw: the back buffer cleared to near black, then the UI over it
         ImGui::Render();
         const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };
-        s_ctx->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
-        s_ctx->ClearRenderTargetView(s_backBufferRTV, clear);
+        s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);
+        s_deviceContext->ClearRenderTargetView(s_backBufferRTV, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         // the windows of their own (multi-viewports): their own swap chains, drawn here
         if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
         {
             ImGui::UpdatePlatformWindows();
             ImGui::RenderPlatformWindowsDefault();
-            s_ctx->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);   // (they bound their own targets)
+            s_deviceContext->OMSetRenderTargets(1, &s_backBufferRTV, nullptr);   // (they bound their own targets)
         }
         if (hubShotNow)
         {
             hubShotNow = false;
             const char* base = getenv("RECOMP_UI_HUBTEST_SHOT");
-            if (base) UI_SaveBoundTarget(s_dev, s_ctx, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
+            if (base) UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, (std::string(base) + std::to_string(++hubShots) + ".bmp").c_str());
         }
         frames++;
         // test aid: the screenshot, once a few frames are drawn and the wait is over; then quit
         if (shot && frames > 5 && Platform_TickMs() >= shotDeadlineMs)
         {
-            bool saved = UI_SaveBoundTarget(s_dev, s_ctx, shot);
+            bool saved = UI_SaveBoundTarget(s_graphicsDevice, s_deviceContext, shot);
             LOG_INFO("launcher: screenshot {} {}", shot, saved ? "saved" : "could not be saved");
             s_quit = true;
         }
         // (a game drawn here: its VSync setting, ui/embed_view.h; off shows the frame at once)
         int vsync = HubGame_Embedded() ? EmbedView_VSync() : 1;
-        HRESULT presented = s_swap->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+        HRESULT presented = s_windowSwapChain->Present(vsync ? 1 : 0, !vsync && s_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         if (HubGame_Embedded()) EmbedView_Presented();
         occluded = presented == DXGI_STATUS_OCCLUDED;   // (above)
         // (each other answer than S_OK, once: what Present said when the hub stalls)
@@ -3353,7 +3353,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
 #ifdef _WIN32
                 if (hub && g_config.renderToMain)
                 {
-                    embed = EmbedView_Begin(s_dev, s_ctx);
+                    embed = EmbedView_Begin(s_graphicsDevice, s_deviceContext);
                     if (embed.empty()) LOG_WARN("hub: cannot share the game's picture; it plays in its own window");
                 }
 #endif
@@ -3424,12 +3424,12 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     if (s_frameWait) CloseHandle(s_frameWait);
     s_frameWait = nullptr;
 #endif
-    if (s_swap) s_swap->Release();
-    if (s_ctx) s_ctx->Release();
-    if (s_dev) s_dev->Release();
-    s_swap = nullptr;
-    s_ctx = nullptr;
-    s_dev = nullptr;
+    if (s_windowSwapChain) s_windowSwapChain->Release();
+    if (s_deviceContext) s_deviceContext->Release();
+    if (s_graphicsDevice) s_graphicsDevice->Release();
+    s_windowSwapChain = nullptr;
+    s_deviceContext = nullptr;
+    s_graphicsDevice = nullptr;
     s_backBufferRTV = nullptr;
     UiWindow_Destroy();
     (void)dataDir;   // (the games play in their own process now: this one never becomes a game)

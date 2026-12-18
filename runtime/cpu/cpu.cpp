@@ -29,7 +29,7 @@
 #include <unordered_set>
 #include <vector>
 
-static constexpr uint32_t CODE_BEGIN = 0x80003000;   // GameCube DOLs start at 0x80003100, Wii ones at 0x80004000
+static constexpr uint32_t MAIN_TABLE_BASE = 0x80003000;   // GameCube DOLs start at 0x80003100, Wii ones at 0x80004000
 static constexpr uint32_t CODE_END_MIN = 0x80700000;
 // The end of main.dol's recompiled code, for the function table: past the highest function
 // the game library registers (UseCodeTable), at least CODE_END_MIN. It was the fixed
@@ -37,9 +37,9 @@ static constexpr uint32_t CODE_END_MIN = 0x80700000;
 // line (its sound code among them) was "not recompiled" and ran in the interpreter, however
 // often the build recompiled it.
 static uint32_t s_codeEnd = CODE_END_MIN;
-// main.dol's recompiled functions: one slot per instruction word from CODE_BEGIN up to
-// s_codeEnd; a function at guest address a is in slot (a - CODE_BEGIN) / 4
-static std::vector<PPCFunc> s_table;
+// main.dol's recompiled functions: one slot per instruction word from MAIN_TABLE_BASE up to
+// s_codeEnd; a function at guest address a is in slot (a - MAIN_TABLE_BASE) / 4
+static std::vector<PPCFunc> s_mainFunctions;
 // Code a game runs from its virtual memory, below the RAM mirrors (a program stored inside
 // main.dol that the game copies there: tools/dol.py embedded_dol; Rogue Squadron II's at
 // 0x7FC00000, III's at 0x7F200000). On the hardware the game's pager brings each page in on
@@ -52,7 +52,7 @@ static std::vector<PPCFunc> s_virtTable;
 // code range (both 0 unless this release's module is recompiled), and whether the code in
 // memory is that image (s_rsoState: UseCodeTable resets it to 0, "not looked at yet"; the rest
 // of its meaning is RsoVerified's)
-static std::vector<PPCFunc> s_rsoTable;
+static std::vector<PPCFunc> s_moduleFunctions;
 static uint32_t s_rsoBegin = 0, s_rsoEnd = 0;
 static int s_rsoState = 0;
 // The name Cpu_ModuleAt gives that module (its build files are out/<ID>/rso_*: tools/modules.py
@@ -113,9 +113,9 @@ static bool RsoVerified()
     s_rsoHashedAtMs = Platform_TickMs();   // (the next re-hash is timed from this one)
     // the whole range must lie in MEM1 or MEM2 before it is read
     const uint64_t end = s_rsoEnd;
-    const bool inRam = (s_rsoBegin >= 0x80000000 && end <= 0x80000000ull + MEM1_SIZE) ||
+    const bool withinGuestMemory = (s_rsoBegin >= 0x80000000 && end <= 0x80000000ull + MEM1_SIZE) ||
                        (s_rsoBegin >= 0x90000000 && end <= 0x90000000ull + MEM2_SIZE);
-    if (inRam && s_rsoEnd > s_rsoBegin && LinkedTextHash(s_rsoBegin, s_rsoEnd) == Region_Code().rsoTextHash)
+    if (withinGuestMemory && s_rsoEnd > s_rsoBegin && LinkedTextHash(s_rsoBegin, s_rsoEnd) == Region_Code().rsoTextHash)
     {
         s_rsoState = 1;
         s_modGen++;   // what runs at the module's addresses changes: recompiled code from now on
@@ -804,7 +804,7 @@ static CodeText ReadProgramText(const std::filesystem::path& path)
         for (int i = 0; i < n; i++) v = v << 8 | (o + i < b.size() ? b[o + i] : 0);
         return v;
     };
-    auto inRam = [](uint32_t a, uint32_t s) {
+    auto withinGuestMemory = [](uint32_t a, uint32_t s) {
         return (a >= 0x80000000 && a + (uint64_t)s <= 0x81800000) || (a >= 0x90000000 && a + (uint64_t)s <= 0x94000000);
     };
     std::vector<uint8_t> head = readAt(0, 0x100);
@@ -817,7 +817,7 @@ static CodeText ReadProgramText(const std::filesystem::path& path)
             size_t o = (size_t)i * phentsize;
             uint32_t type = be(ph, o, 4), off = be(ph, o + 4, 4), vaddr = be(ph, o + 8, 4), filesz = be(ph, o + 16, 4),
                      flags = be(ph, o + 24, 4);
-            if (type == 1 && (flags & 1) && filesz && inRam(vaddr, filesz)) text.push_back({ vaddr, readAt(off, filesz) });
+            if (type == 1 && (flags & 1) && filesz && withinGuestMemory(vaddr, filesz)) text.push_back({ vaddr, readAt(off, filesz) });
         }
     }
     else
@@ -828,7 +828,7 @@ static CodeText ReadProgramText(const std::filesystem::path& path)
         {
             uint32_t off = be(head, i * 4, 4), addr = be(head, 0x48 + i * 4, 4), size = be(head, 0x90 + i * 4, 4);
             if (!size) continue;
-            if (off < 0x100 || !inRam(addr, size)) { text.clear(); break; }   // not a DOL
+            if (off < 0x100 || !withinGuestMemory(addr, size)) { text.clear(); break; }   // not a DOL
             text.push_back({ addr, readAt(dol + off, size) });
             if (text.back().second.size() != size) { text.clear(); break; }   // cut off
         }
@@ -1065,7 +1065,7 @@ extern "C" void ppc_icbi(uint8_t* base, uint32_t ea)
     Interp_ICacheInvalidate(line);   // the interpreter's copy of the line (interpreter.cpp)
     if (OriginalAt(line)) s_mainCheck = true;   // main.dol's code may have been replaced
     // (another recompiled program's code may be loaded where the running one has none)
-    else if (s_images.size() > 1 && line >= CODE_BEGIN && line < s_codeEnd) s_mainCheck = true;
+    else if (s_images.size() > 1 && line >= MAIN_TABLE_BASE && line < s_codeEnd) s_mainCheck = true;
     // main.dol: a word that is now a branch somewhere the build didn't put one. Only
     // branches: that's what hooks write, and the code engine's own writes (compiled in
     // already) aren't mistaken for one
@@ -1094,14 +1094,14 @@ extern "C" void ppc_icbi(uint8_t* base, uint32_t ea)
                     // (the nearest function start before it; one already taken out for an
                     // earlier patch is that function, not a reason to look further back)
                     static std::unordered_set<uint32_t> s_unlisted;
-                    for (uint32_t f = a, n = 0; f >= CODE_BEGIN && n < 0x4000; f -= 4, n++)
+                    for (uint32_t f = a, n = 0; f >= MAIN_TABLE_BASE && n < 0x4000; f -= 4, n++)
                     {
                         if (s_unlisted.count(f)) break;
-                        size_t i = (f - CODE_BEGIN) / 4;
-                        if (i < s_table.size() && s_table[i])
+                        size_t i = (f - MAIN_TABLE_BASE) / 4;
+                        if (i < s_mainFunctions.size() && s_mainFunctions[i])
                         {
                             LOG_INFO("recompiled function {:08x} has a patched word at {:08x}: interpreted from now on", f, a);
-                            s_table[i] = nullptr;
+                            s_mainFunctions[i] = nullptr;
                             s_unlisted.insert(f);
                             break;
                         }
@@ -1196,7 +1196,7 @@ bool Cpu_ModuleStandIn(uint32_t addr, const char** name, uint32_t* standIn)
 bool Cpu_ModuleAt(uint32_t addr, const char** name, uint32_t* at)
 {
     // the release's one module recompiled at its link address (Black Knight's HOME menu .rso,
-    // Zero Gravity's _MAIN.REL, Super Paper Mario's rel.bin: s_rsoTable), once its code in memory
+    // Zero Gravity's _MAIN.REL, Super Paper Mario's rel.bin: s_moduleFunctions), once its code in memory
     // is the recompiled image; first, as in ppc_lookup (a code mod's version of it, below, only
     // where it isn't). Its pieces are made from the release's own analysis (hot_entry.py RSO_MODULE).
     if (addr >= s_rsoBegin && addr < s_rsoEnd && RsoVerified())
@@ -1243,7 +1243,7 @@ std::string Cpu_GuestFunctionLabel(uint32_t addr)
     // the selected release's description: its name table labels the main program's range
     const PPCRegionCode& code = Region_Code();
     // main.dol
-    if (addr >= CODE_BEGIN && addr < s_codeEnd)
+    if (addr >= MAIN_TABLE_BASE && addr < s_codeEnd)
         if (std::string s = Cpu_NameLabel(code.funcNames, code.funcNameCount, addr); !s.empty()) return s;
     // a module recompiled for any load address, where the game linked it: its names are by
     // the address it was recompiled at (the stand-in address)
@@ -1369,17 +1369,17 @@ static void UseCodeTable(const PPCRegionCode& code)
     const auto clearToWordSlots = [](std::vector<PPCFunc>& slotTable, uint32_t spanBegin, uint32_t spanEnd) {
         slotTable.assign((spanEnd - spanBegin) / 4, nullptr);
     };
-    clearToWordSlots(s_rsoTable, s_rsoBegin, s_rsoEnd);
+    clearToWordSlots(s_moduleFunctions, s_rsoBegin, s_rsoEnd);
     clearToWordSlots(s_virtTable, s_virtBegin, s_virtEnd);
-    clearToWordSlots(s_table, CODE_BEGIN, s_codeEnd);
+    clearToWordSlots(s_mainFunctions, MAIN_TABLE_BASE, s_codeEnd);
 
     // The slot a function's address claims: the module first, then code under the mirror, then
     // the main span; null for an address none of them covers.
     const auto claimedSlot = [&](uint32_t guestAddress) -> PPCFunc* {
-        if (insideReleaseModule(guestAddress)) return &s_rsoTable[(guestAddress - s_rsoBegin) / 4];
+        if (insideReleaseModule(guestAddress)) return &s_moduleFunctions[(guestAddress - s_rsoBegin) / 4];
         if (guestAddress < cachedMirrorBase) return &s_virtTable[(guestAddress - s_virtBegin) / 4];
-        const bool inMainSpan = guestAddress >= CODE_BEGIN && guestAddress < s_codeEnd;
-        return inMainSpan ? &s_table[(guestAddress - CODE_BEGIN) / 4] : nullptr;
+        const bool inMainSpan = guestAddress >= MAIN_TABLE_BASE && guestAddress < s_codeEnd;
+        return inMainSpan ? &s_mainFunctions[(guestAddress - MAIN_TABLE_BASE) / 4] : nullptr;
     };
 
     // Second walk: place every function; the walk's length is the number of mappings.
@@ -1493,12 +1493,12 @@ extern "C" PPCFunc ppc_lookup(uint32_t addr)
     // (when the code there isn't it, a code mod's version of it may be: tools/stage.py lists
     // modded modules with the ones that take turns, below)
     if (addr >= s_rsoBegin && addr < s_rsoEnd && (addr & 3) == 0 && RsoVerified())
-        return s_rsoTable[(addr - s_rsoBegin) / 4];
+        return s_moduleFunctions[(addr - s_rsoBegin) / 4];
     if (addr >= s_modsLo && addr < s_modsHi && !(addr & 3))
         return SwapModuleLookup(addr);
     if (addr & 3) return nullptr;
     if (addr - s_virtBegin < s_virtEnd - s_virtBegin) return s_virtTable[(addr - s_virtBegin) / 4];
-    if (addr >= CODE_BEGIN && addr < s_codeEnd)
+    if (addr >= MAIN_TABLE_BASE && addr < s_codeEnd)
     {
         if (s_mainCheck)
         {
@@ -1506,7 +1506,7 @@ extern "C" PPCFunc ppc_lookup(uint32_t addr)
             CheckMainReplaced();
         }
         if (!s_mainReplaced)
-            if (PPCFunc f = s_table[(addr - CODE_BEGIN) / 4]) return f;
+            if (PPCFunc f = s_mainFunctions[(addr - MAIN_TABLE_BASE) / 4]) return f;
     }
     // module code (wherever the game linked it): a .rel's (the OS's list), then a .rso's
     // (found by its header)
@@ -1682,9 +1682,9 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
     }
     // RECOMP_DUMPMEM2 set: the first MiB of MEM2 to mem2_dump.bin at the first call there
     // tools/rso.py reads it
-    static const bool dumpMem2 = getenv("RECOMP_DUMPMEM2") != nullptr;
+    static const bool extendedMemoryDumpRequested = getenv("RECOMP_DUMPMEM2") != nullptr;
     static bool mem2Dumped = false;
-    if (dumpMem2 && !mem2Dumped && addr >= 0x90000000)
+    if (extendedMemoryDumpRequested && !mem2Dumped && addr >= 0x90000000)
     {
         mem2Dumped = true;
         if (FILE* f = fopen("mem2_dump.bin", "wb"))
@@ -1810,16 +1810,16 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
 // ==== Guest clock: time base, pausing the game, decrementer ====
 // The host's high-resolution counter: its ticks per second, and its value when the time base
 // started (Timebase_Start)
-static uint64_t s_qpcFreq = 0, s_qpcStart = 0;
+static uint64_t s_counterTicksPerSecond = 0, s_counterAtGuestStart = 0;
 
 // Guest time = host time + this offset, never less than the last value read (s_tbLast). Idle
 // skipping (kernel/scheduler.cpp, Sched_IdleWait) moves it on (Timebase_Skip) and back
 // (Timebase_Repay): moved back, guest time stands still until host time has caught up.
-static std::atomic<uint64_t> s_tbOffset{ 0 };
+static std::atomic<uint64_t> s_guestClockSkew{ 0 };
 static std::atomic<uint64_t> s_tbLast{ 0 };
 static uint64_t s_tbAhead = 0;   // skipped and not paid back yet (guest thread only)
 
-// Host counter ticks to time base ticks as one multiply: TB_FREQ / s_qpcFreq in 32.32 fixed
+// Host counter ticks to time base ticks as one multiply: TB_FREQ / s_counterTicksPerSecond in 32.32 fixed
 // point, and the TB_FREQ it was made for (RealTicks). The game thread reads the clock very
 // often (its idle loop, timers, mftb): the two 64-bit divisions each read took were a good part
 // of its time spent on the clock. Rounded down, it reads at most d / 2^32 ticks low (about
@@ -1827,8 +1827,8 @@ static uint64_t s_tbAhead = 0;   // skipped and not paid back yet (guest thread 
 static std::atomic<uint64_t> s_tbMult{ 0 }, s_tbMultFor{ 0 };
 static void UpdateTbMult()
 {
-    if (!s_qpcFreq) return;
-    s_tbMult.store((TB_FREQ << 32) / s_qpcFreq, std::memory_order_relaxed);
+    if (!s_counterTicksPerSecond) return;
+    s_tbMult.store((TB_FREQ << 32) / s_counterTicksPerSecond, std::memory_order_relaxed);
     s_tbMultFor.store(TB_FREQ, std::memory_order_release);
 }
 
@@ -1836,23 +1836,23 @@ static void UpdateTbMult()
 void Timebase_Start()
 {
     // host counter rate and its reading at this moment, then the matching multiplier
-    s_qpcFreq = Platform_PerfFrequency();
-    s_qpcStart = Platform_PerfCounter();
+    s_counterTicksPerSecond = Platform_PerfFrequency();
+    s_counterAtGuestStart = Platform_PerfCounter();
     UpdateTbMult();
 }
 
 // real time since the start, in time base ticks
 static uint64_t RealTicks()
 {
-    if (!s_qpcFreq) return 0;   // (not started: FIFO playback has no game; the graphics statistics ask anyway)
-    const uint64_t d = Platform_PerfCounter() - s_qpcStart;   // host ticks since the start
+    if (!s_counterTicksPerSecond) return 0;   // (not started: FIFO playback has no game; the graphics statistics ask anyway)
+    const uint64_t d = Platform_PerfCounter() - s_counterAtGuestStart;   // host ticks since the start
 #if defined(__SIZEOF_INT128__)
     if (s_tbMultFor.load(std::memory_order_acquire) == TB_FREQ)
         return (uint64_t)(((unsigned __int128)d * s_tbMult.load(std::memory_order_relaxed)) >> 32);
 #endif
     // (exact, with divisions: a compiler without 128-bit integers, or the moment the rate changes)
-    const uint64_t hi = d / s_qpcFreq, lo = d % s_qpcFreq;   // whole seconds, and the rest
-    return hi * TB_FREQ + lo * TB_FREQ / s_qpcFreq;
+    const uint64_t hi = d / s_counterTicksPerSecond, lo = d % s_counterTicksPerSecond;   // whole seconds, and the rest
+    return hi * TB_FREQ + lo * TB_FREQ / s_counterTicksPerSecond;
 }
 
 // Emulation speed (Dolphin's Emulation Speed and its fast-forward hotkey, Timebase_SetSpeed):
@@ -1893,7 +1893,7 @@ static std::atomic<uint64_t> s_tbFrozenAt{ 0 };
 uint64_t Timebase_Now()
 {
     if (s_tbFreeze.load(std::memory_order_acquire)) return s_tbFrozenAt.load(std::memory_order_relaxed);
-    uint64_t v = HostTicks() + s_tbOffset.load(std::memory_order_relaxed);
+    uint64_t v = HostTicks() + s_guestClockSkew.load(std::memory_order_relaxed);
     // monotonic across threads: a value read once is never followed by a smaller one
     uint64_t last = s_tbLast.load(std::memory_order_relaxed);
     while (v > last && !s_tbLast.compare_exchange_weak(last, v, std::memory_order_relaxed)) {}
@@ -1903,7 +1903,7 @@ uint64_t Timebase_Now()
 void Timebase_Skip(uint64_t ticks)
 {
     if (Timebase_Frozen()) return;   // (frozen time doesn't move, skipped or not)
-    s_tbOffset.fetch_add(ticks, std::memory_order_relaxed);
+    s_guestClockSkew.fetch_add(ticks, std::memory_order_relaxed);
     s_tbAhead += ticks;
 }
 
@@ -1920,7 +1920,7 @@ uint64_t Timebase_HostTicksUntil(uint64_t tb)
         uint64_t f = s_tbFrozenAt.load(std::memory_order_relaxed);
         return (int64_t)(tb - f) > 0 ? std::max<uint64_t>(tb - f, TB_FREQ / 1000) : 0;
     }
-    uint64_t at = HostTicks() + s_tbOffset.load(std::memory_order_relaxed);
+    uint64_t at = HostTicks() + s_guestClockSkew.load(std::memory_order_relaxed);
     // (game ticks to real ones at the emulation speed)
     return (int64_t)(tb - at) > 0 ? (tb - at) * 100 / s_speedPct.load(std::memory_order_relaxed) : 0;
 }
@@ -1948,7 +1948,7 @@ void Timebase_Thaw()
             // continue from the frozen value: host time from now on (any time skipped ahead,
             // s_tbAhead, is inside the frozen value and still paid back later)
             uint64_t f = s_tbFrozenAt.load();
-            s_tbOffset.store(f - HostTicks());
+            s_guestClockSkew.store(f - HostTicks());
             s_tbLast.store(f);
         }
         s_tbFreeze.fetch_sub(1, std::memory_order_release);
@@ -1964,7 +1964,7 @@ void Timebase_Repay()
     if (timeOwed && !Timebase_Frozen())   // (frozen: paid back after the thaw)
     {
         // pull guest time back by the skipped ticks, then the debt is settled
-        s_tbOffset.fetch_sub(s_tbAhead, std::memory_order_relaxed);
+        s_guestClockSkew.fetch_sub(s_tbAhead, std::memory_order_relaxed);
         s_tbAhead = 0;
     }
 }
@@ -1998,7 +1998,7 @@ void Timebase_Set(uint64_t v)
         std::lock_guard<std::mutex> lk(s_tbFreezeLock);
         if (s_tbFreeze.load()) s_tbFrozenAt.store(v);   // (frozen: from v once thawed)
     }
-    s_tbOffset.store(v - HostTicks());
+    s_guestClockSkew.store(v - HostTicks());
     s_tbLast.store(v);
     s_tbAhead = 0;
 }
@@ -2023,35 +2023,35 @@ extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t timeBaseRegister)
 // The decrementer: the time base value it runs out at, and whether it is counting down to it
 // (it isn't once its exception was taken, or after a write with the top bit set). The
 // scheduler's timer thread reads them too.
-static std::atomic<uint64_t> s_decDeadline{ 0 };
-static std::atomic<bool> s_decArmed{ false };
+static std::atomic<uint64_t> s_countdownDueTime{ 0 };
+static std::atomic<bool> s_countdownRunning{ false };
 uint32_t g_lastDecWrite = 0, g_lastDecWriteLr = 0;
 
 uint32_t Dec_Read()
 {
-    return (uint32_t)(s_decDeadline.load(std::memory_order_relaxed) - Timebase_Now());
+    return (uint32_t)(s_countdownDueTime.load(std::memory_order_relaxed) - Timebase_Now());
 }
 
 void Dec_Write(uint32_t v)
 {
     // counts down from v (a signed 32-bit count) from now; a negative value is already past
-    s_decDeadline.store(Timebase_Now() + (uint64_t)(int64_t)(int32_t)v, std::memory_order_relaxed);
-    s_decArmed.store(!(v & 0x80000000u), std::memory_order_release);
+    s_countdownDueTime.store(Timebase_Now() + (uint64_t)(int64_t)(int32_t)v, std::memory_order_relaxed);
+    s_countdownRunning.store(!(v & 0x80000000u), std::memory_order_release);
     Sched_Kick();
 }
 
 bool Dec_Expired()
 {
-    return s_decArmed.load(std::memory_order_acquire) &&
-           (int64_t)(Timebase_Now() - s_decDeadline.load(std::memory_order_relaxed)) >= 0;
+    return s_countdownRunning.load(std::memory_order_acquire) &&
+           (int64_t)(Timebase_Now() - s_countdownDueTime.load(std::memory_order_relaxed)) >= 0;
 }
 
-void Dec_Ack() { s_decArmed.store(false, std::memory_order_release); }
+void Dec_Ack() { s_countdownRunning.store(false, std::memory_order_release); }
 
 uint64_t Dec_Deadline(bool* armed)
 {
-    if (armed) *armed = s_decArmed.load(std::memory_order_acquire);
-    return s_decDeadline.load(std::memory_order_relaxed);
+    if (armed) *armed = s_countdownRunning.load(std::memory_order_acquire);
+    return s_countdownDueTime.load(std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------- special purpose registers

@@ -40,17 +40,17 @@ namespace
 {
 // The start of a disc that is never encrypted (header, partition table, region info); it is
 // kept as disc/unencrypted.bin
-constexpr size_t kUnencryptedSize = 0x50000;
+constexpr size_t kClearPrefixBytes = 0x50000;
 
 // Frees a nod handle (disc, partition or file) when it goes out of scope
-struct NodDeleter
+struct DiscHandleReleaser
 {
     void operator()(NodHandle* h) const { nod_free(h); }
 };
-using NodPtr = std::unique_ptr<NodHandle, NodDeleter>;
+using OwnedDiscHandle = std::unique_ptr<NodHandle, DiscHandleReleaser>;
 
 // nod's message for the last failed call on this thread
-std::string NodError()
+std::string LastDiscLibraryMessage()
 {
     const char* message = nod_error_message();
     return message && *message ? message : "nod did not say why";
@@ -64,7 +64,7 @@ std::string Utf8(const fs::path& p)
 }
 
 // Opens a GameCube/Wii disc image with nod; null with error set if it can't be read
-NodPtr OpenDisc(const fs::path& image, std::string& error)
+OwnedDiscHandle OpenDisc(const fs::path& image, std::string& error)
 {
     WiiKey_Apply();   // the player's Wii common key, if given (a Wii disc can't be read without it)
     NodDiscOptions options{};        // zero: nod's defaults (partitions as stored on the disc)
@@ -98,25 +98,25 @@ NodPtr OpenDisc(const fs::path& image, std::string& error)
         st.close = [](void* u) { close((int)(intptr_t)u); };
         if (nod_disc_open_stream(&st, &options, &h) != NOD_RESULT_OK)
         {
-            error = NodError();
+            error = LastDiscLibraryMessage();
             return nullptr;
         }
-        return NodPtr(h);
+        return OwnedDiscHandle(h);
     }
 #endif
     // an ordinary file: nod takes its path as UTF-8
     std::u8string u = image.u8string();
     if (nod_disc_open(std::string(u.begin(), u.end()).c_str(), &options, &h) != NOD_RESULT_OK)
     {
-        error = NodError();
+        error = LastDiscLibraryMessage();
         return nullptr;
     }
-    return NodPtr(h);
+    return OwnedDiscHandle(h);
 }
 
 // Reads exactly len bytes from a nod handle (nod_read may return less per call); false on an
 // error or the end of the data before len bytes
-bool ReadExact(NodHandle* h, uint8_t* out, size_t len)
+bool FillFromHandle(NodHandle* h, uint8_t* out, size_t len)
 {
     for (size_t got = 0; got < len;)
     {
@@ -178,10 +178,10 @@ bool WriteFile(const fs::path& path, const void* data, size_t len)
 }
 
 // SHA-1 of a block of memory
-bool Sha1Of(const void* data, size_t len, uint8_t out[20]) { return Sha1_Hash(data, len, out); }
+bool DigestMemory(const void* data, size_t len, uint8_t out[20]) { return Sha1_Hash(data, len, out); }
 
 // One node of a partition's file system table (FST), in table order
-struct FstEntry
+struct PartitionNode
 {
     uint32_t index;     // its node index
     bool dir;           // a folder
@@ -192,15 +192,15 @@ struct FstEntry
 // nod_partition_iterate_fst callback: records every node, visiting them all in order
 uint32_t CollectFstEntry(uint32_t index, NodNodeKind kind, const char* name, uint32_t size, void* user)
 {
-    auto& entries = *static_cast<std::vector<FstEntry>*>(user);
+    auto& entries = *static_cast<std::vector<PartitionNode>*>(user);
     entries.push_back({ index, kind == NOD_NODE_KIND_DIRECTORY, size, name ? name : "" });
     return index + 1;   // the next node, so folders are entered rather than skipped
 }
 
 // The whole FST of a partition
-std::vector<FstEntry> ReadFst(NodHandle* partition)
+std::vector<PartitionNode> ReadFst(NodHandle* partition)
 {
-    std::vector<FstEntry> fst;
+    std::vector<PartitionNode> fst;
     nod_partition_iterate_fst(partition, CollectFstEntry, &fst);
     return fst;
 }
@@ -210,9 +210,9 @@ std::vector<FstEntry> ReadFst(NodHandle* partition)
 // whole-disc patch, could otherwise name "..", a separator or a drive and write files
 // anywhere. Real discs never do. Every entry but the root (index 0, no name); false with
 // error naming the first bad one.
-bool FstNamesOk(const std::vector<FstEntry>& fst, std::string& error)
+bool FstNamesOk(const std::vector<PartitionNode>& fst, std::string& error)
 {
-    for (const FstEntry& e : fst)
+    for (const PartitionNode& e : fst)
         if (e.index != 0 && !FileName_IsPlain(e.name))
         {
             error = "a file on the disc image has a name that is not usable on this computer: \"" + e.name + "\"";
@@ -339,7 +339,7 @@ std::string Install_GameId(const fs::path& image)
         return r ? r->gameId : XboxDisc_TitleHex(t.titleId);
     }
     // a GameCube/Wii image: the game ID in its disc header
-    NodPtr disc{ OpenDisc(image, error) };
+    OwnedDiscHandle disc{ OpenDisc(image, error) };
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
     return std::string(h.game_id, 6);
@@ -348,7 +348,7 @@ std::string Install_GameId(const fs::path& image)
 std::string Install_OpenError(const fs::path& image)
 {
     std::string error;
-    NodPtr disc = OpenDisc(image, error);
+    OwnedDiscHandle disc = OpenDisc(image, error);
     return disc ? "" : (error.empty() ? "the image could not be opened" : error);
 }
 
@@ -356,7 +356,7 @@ std::string Install_GameTitle(const fs::path& image)
 {
     if (XboxDisc_Is(image)) return {};
     std::string error;
-    NodPtr disc = OpenDisc(image, error);
+    OwnedDiscHandle disc = OpenDisc(image, error);
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
     // the header stores the name in Latin-1, turned into UTF-8 here; Japanese discs use Shift JIS
@@ -375,25 +375,25 @@ bool Install_ReadDiscFile(const fs::path& image, const std::string& name, std::v
 {
     if (XboxDisc_Is(image)) return false;
     std::string error;
-    NodPtr disc = OpenDisc(image, error);
+    OwnedDiscHandle disc = OpenDisc(image, error);
     if (!disc) return false;
-    NodHandle* partRaw = nullptr;
-    if (nod_disc_open_partition_kind(disc.get(), NOD_PARTITION_KIND_DATA, nullptr, &partRaw) != NOD_RESULT_OK) return false;
-    NodPtr part(partRaw);
-    std::vector<FstEntry> fst = ReadFst(part.get());
+    NodHandle* barePartitionHandle = nullptr;
+    if (nod_disc_open_partition_kind(disc.get(), NOD_PARTITION_KIND_DATA, nullptr, &barePartitionHandle) != NOD_RESULT_OK) return false;
+    OwnedDiscHandle part(barePartitionHandle);
+    std::vector<PartitionNode> fst = ReadFst(part.get());
     // the root folder's files: those before the first folder's end that no folder holds
     uint32_t skipTo = 0;
-    for (const FstEntry& e : fst)
+    for (const PartitionNode& e : fst)
     {
         if (e.index == 0 || e.index < skipTo) continue;   // (the root itself; inside a folder)
         if (e.dir) { skipTo = e.size; continue; }         // a folder: its contents end at index size
         if (e.name != name) continue;
         if (e.size > maxSize) return false;
-        NodHandle* fileRaw = nullptr;
-        if (nod_partition_open_file(part.get(), e.index, &fileRaw) != NOD_RESULT_OK) return false;
-        NodPtr file(fileRaw);
+        NodHandle* bareFileHandle = nullptr;
+        if (nod_partition_open_file(part.get(), e.index, &bareFileHandle) != NOD_RESULT_OK) return false;
+        OwnedDiscHandle file(bareFileHandle);
         out.resize(e.size);
-        return ReadExact(file.get(), out.data(), out.size());
+        return FillFromHandle(file.get(), out.data(), out.size());
     }
     return false;
 }
@@ -407,12 +407,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     if (XboxDisc_Is(image)) return InstallXbox(image, dest, progress, error);
 
     // 2. the disc and its header: which game is it?
-    NodPtr disc = OpenDisc(image, error);
+    OwnedDiscHandle disc = OpenDisc(image, error);
     if (!disc) return InstallResult::OpenFailed;
     NodDiscHeader header;
     if (nod_disc_header(disc.get(), &header) != NOD_RESULT_OK)
     {
-        error = NodError();
+        error = LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
     std::string gameId(header.game_id, 6);
@@ -424,25 +424,25 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     }
 
     // 3. the unencrypted start of the raw disc (header, region info), kept as it is
-    std::vector<uint8_t> raw(kUnencryptedSize);
-    if (nod_seek(disc.get(), 0, SEEK_SET) != 0 || !ReadExact(disc.get(), raw.data(), raw.size()))
+    std::vector<uint8_t> raw(kClearPrefixBytes);
+    if (nod_seek(disc.get(), 0, SEEK_SET) != 0 || !FillFromHandle(disc.get(), raw.data(), raw.size()))
     {
-        error = "reading the start of the disc failed: " + NodError();
+        error = "reading the start of the disc failed: " + LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
 
     // 4. the data partition (the game itself) and its system files
-    NodHandle* partRaw = nullptr;
-    if (nod_disc_open_partition_kind(disc.get(), NOD_PARTITION_KIND_DATA, nullptr, &partRaw) != NOD_RESULT_OK)
+    NodHandle* barePartitionHandle = nullptr;
+    if (nod_disc_open_partition_kind(disc.get(), NOD_PARTITION_KIND_DATA, nullptr, &barePartitionHandle) != NOD_RESULT_OK)
     {
-        error = "the game partition of the disc could not be opened: " + NodError();
+        error = "the game partition of the disc could not be opened: " + LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
-    NodPtr part(partRaw);
+    OwnedDiscHandle part(barePartitionHandle);
     NodPartitionMeta meta{};
     if (nod_partition_meta(part.get(), &meta) != NOD_RESULT_OK)
     {
-        error = "the game partition's system files could not be read: " + NodError();
+        error = "the game partition's system files could not be read: " + LastDiscLibraryMessage();
         return InstallResult::OpenFailed;
     }
     if (!meta.raw_dol.data)
@@ -462,7 +462,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
             }
     std::string dolSha1;
     uint8_t digest[20];
-    if (Sha1Of(meta.raw_dol.data, meta.raw_dol.size, digest))
+    if (DigestMemory(meta.raw_dol.data, meta.raw_dol.size, digest))
         for (uint8_t b : digest) dolSha1 += std::format("{:02x}", b);
     std::string variantGameId;   // set when installing another revision as a game of its own
     int revision = -1;
@@ -493,10 +493,10 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     }
 
     // 6. the file table: every name must be a plain file name, and the total size is known
-    std::vector<FstEntry> fst = ReadFst(part.get());
+    std::vector<PartitionNode> fst = ReadFst(part.get());
     if (!FstNamesOk(fst, error)) return InstallResult::OpenFailed;
     uint64_t total = 0;
-    for (const FstEntry& e : fst)
+    for (const PartitionNode& e : fst)
         if (!e.dir) total += e.size;
     progress.total = total;
     progress.done = 0;
@@ -547,7 +547,7 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
     // index in its size, so a stack of (end index, folder) gives each entry's folder.
     std::vector<std::pair<uint32_t, fs::path>> dirs = { { UINT32_MAX, tmp / "files" } };
     std::vector<uint8_t> buf(1 << 20);   // copied 1 MiB at a time
-    for (const FstEntry& e : fst)
+    for (const PartitionNode& e : fst)
     {
         if (e.index == 0) continue;   // the root: tmp/files itself
         while (e.index >= dirs.back().first) dirs.pop_back();
@@ -559,13 +559,13 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
             continue;
         }
         if (progress.cancel) return InstallResult::Canceled;
-        NodHandle* fileRaw = nullptr;
-        if (nod_partition_open_file(part.get(), e.index, &fileRaw) != NOD_RESULT_OK)
+        NodHandle* bareFileHandle = nullptr;
+        if (nod_partition_open_file(part.get(), e.index, &bareFileHandle) != NOD_RESULT_OK)
         {
-            error = "could not open the disc file " + e.name + ": " + NodError();
+            error = "could not open the disc file " + e.name + ": " + LastDiscLibraryMessage();
             return InstallResult::OpenFailed;
         }
-        NodPtr file(fileRaw);
+        OwnedDiscHandle file(bareFileHandle);
         FILE* out = _wfopen(path.c_str(), L"wb");
         if (!out)
         {
@@ -576,10 +576,10 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
         for (uint64_t left = e.size; left > 0;)
         {
             size_t n = (size_t)std::min<uint64_t>(left, buf.size());
-            if (!ReadExact(file.get(), buf.data(), n))
+            if (!FillFromHandle(file.get(), buf.data(), n))
             {
                 fclose(out);
-                error = "reading the disc file " + e.name + " failed: " + NodError();
+                error = "reading the disc file " + e.name + " failed: " + LastDiscLibraryMessage();
                 return InstallResult::OpenFailed;
             }
             if (fwrite(buf.data(), 1, n, out) != n)
@@ -619,12 +619,12 @@ InstallResult Install_Run(const fs::path& image, const fs::path& destIn, Install
 
 bool Install_RaHash(const fs::path& image, std::string& hash, std::string& error)
 {
-    NodPtr disc = OpenDisc(image, error);
+    OwnedDiscHandle disc = OpenDisc(image, error);
     if (!disc) return false;
     NodDiscHeader header;
     if (nod_disc_header(disc.get(), &header) != NOD_RESULT_OK)
     {
-        error = NodError();
+        error = LastDiscLibraryMessage();
         return false;
     }
     bool wii = BE32(header.wii_magic) == 0x5D1C9EA3;
@@ -672,7 +672,7 @@ bool Install_IsPlainIso(const fs::path& image)
 
 bool Install_ReadIsoInto(const fs::path& image, uint8_t* out, uint64_t size, std::string& error, std::atomic<bool>* cancel)
 {
-    NodPtr disc = OpenDisc(image, error);
+    OwnedDiscHandle disc = OpenDisc(image, error);
     if (!disc) return false;
     if (nod_disc_size(disc.get()) != size)
     {
@@ -681,15 +681,15 @@ bool Install_ReadIsoInto(const fs::path& image, uint8_t* out, uint64_t size, std
     }
     if (nod_seek(disc.get(), 0, 0) != 0)
     {
-        error = NodError();
+        error = LastDiscLibraryMessage();
         return false;
     }
     for (uint64_t at = 0; at < size;)
     {
         size_t n = (size_t)std::min<uint64_t>(size - at, 8 << 20);
-        if (!ReadExact(disc.get(), out + at, n))
+        if (!FillFromHandle(disc.get(), out + at, n))
         {
-            error = "reading the disc image failed: " + NodError();
+            error = "reading the disc image failed: " + LastDiscLibraryMessage();
             return false;
         }
         at += n;
@@ -782,21 +782,21 @@ bool Install_DiffIso(const uint8_t* iso, uint64_t isoSize, const fs::path& insta
     WiiKey_Apply();
     if (nod_disc_open_stream(&stream, nullptr, &h) != NOD_RESULT_OK)
     {
-        error = "the patched file is not a readable disc image: " + NodError();
+        error = "the patched file is not a readable disc image: " + LastDiscLibraryMessage();
         return false;
     }
-    NodPtr disc(h);
-    NodHandle* partRaw = nullptr;
-    if (nod_disc_open_partition_kind(disc.get(), NOD_PARTITION_KIND_DATA, nullptr, &partRaw) != NOD_RESULT_OK)
+    OwnedDiscHandle disc(h);
+    NodHandle* barePartitionHandle = nullptr;
+    if (nod_disc_open_partition_kind(disc.get(), NOD_PARTITION_KIND_DATA, nullptr, &barePartitionHandle) != NOD_RESULT_OK)
     {
-        error = "the patched image's game partition could not be opened: " + NodError();
+        error = "the patched image's game partition could not be opened: " + LastDiscLibraryMessage();
         return false;
     }
-    NodPtr part(partRaw);
+    OwnedDiscHandle part(barePartitionHandle);
     NodPartitionMeta meta{};
     if (nod_partition_meta(part.get(), &meta) != NOD_RESULT_OK)
     {
-        error = "the patched image's system files could not be read: " + NodError();
+        error = "the patched image's system files could not be read: " + LastDiscLibraryMessage();
         return false;
     }
     // writes one changed file below outDir
@@ -819,11 +819,11 @@ bool Install_DiffIso(const uint8_t* iso, uint64_t isoSize, const fs::path& insta
         return false;
 
     // the data partition's files, compared with the install's (the same walk as Install_Run)
-    std::vector<FstEntry> fst = ReadFst(part.get());
+    std::vector<PartitionNode> fst = ReadFst(part.get());
     if (!FstNamesOk(fst, error)) return false;
     std::vector<std::pair<uint32_t, std::string>> dirs = { { UINT32_MAX, "" } };
     std::vector<uint8_t> buf;   // reused for every file
-    for (const FstEntry& e : fst)
+    for (const PartitionNode& e : fst)
     {
         if (e.index == 0) continue;   // the root folder
         while (e.index >= dirs.back().first) dirs.pop_back();
@@ -838,17 +838,17 @@ bool Install_DiffIso(const uint8_t* iso, uint64_t isoSize, const fs::path& insta
             error = "stopped: cancelled by request";
             return false;
         }
-        NodHandle* fileRaw = nullptr;
-        if (nod_partition_open_file(part.get(), e.index, &fileRaw) != NOD_RESULT_OK)
+        NodHandle* bareFileHandle = nullptr;
+        if (nod_partition_open_file(part.get(), e.index, &bareFileHandle) != NOD_RESULT_OK)
         {
-            error = "reading " + rel + " from the patched image failed: " + NodError();
+            error = "reading " + rel + " from the patched image failed: " + LastDiscLibraryMessage();
             return false;
         }
-        NodPtr file(fileRaw);
+        OwnedDiscHandle file(bareFileHandle);
         buf.resize(e.size);
-        if (e.size && !ReadExact(file.get(), buf.data(), e.size))
+        if (e.size && !FillFromHandle(file.get(), buf.data(), e.size))
         {
-            error = "reading " + rel + " from the patched image failed: " + NodError();
+            error = "reading " + rel + " from the patched image failed: " + LastDiscLibraryMessage();
             return false;
         }
         fs::path installed = installDir / "files" / relPath(rel);

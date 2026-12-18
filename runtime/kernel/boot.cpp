@@ -301,14 +301,14 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
         }
     }
     // the BSS (cleared below) and the entry point
-    uint32_t bss = BE32(dol.data() + 0xD8), bssSize = BE32(dol.data() + 0xDC);
+    uint32_t bss = BE32(dol.data() + 0xD8), zeroFillBytes = BE32(dol.data() + 0xDC);
     const uint32_t entry = BE32(dol.data() + 0xE0);
-    // (counted in 64 bits and only within RAM: bss + bssSize could wrap past 0xFFFFFFFF, and
+    // (counted in 64 bits and only within RAM: bss + zeroFillBytes could wrap past 0xFFFFFFFF, and
     // the loop then never ends)
-    if (!PhysRangeOk(bss, bssSize))
+    if (!PhysRangeOk(bss, zeroFillBytes))
     {
-        LOG_ERROR("main.dol: its BSS ({:08x}, {} bytes) is outside RAM; not cleared", bss, bssSize);
-        bssSize = 0;
+        LOG_ERROR("main.dol: its BSS ({:08x}, {} bytes) is outside RAM; not cleared", bss, zeroFillBytes);
+        zeroFillBytes = 0;
     }
     // The zero-filled area is cleared word by word, except where a loaded section overlaps it
     // (those bytes came from the file). The non-empty sections' spans are collected once.
@@ -328,7 +328,7 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
         return std::any_of(sectionRanges, sectionRanges + sectionCount,
                            [address](const SectionRange& range) { return address >= range.start && address < range.end; });
     };
-    const uint64_t zeroAreaEnd = (uint64_t)bss + bssSize;
+    const uint64_t zeroAreaEnd = (uint64_t)bss + zeroFillBytes;
     for (uint64_t wordAddress = bss; wordAddress < zeroAreaEnd; wordAddress += 4)
         if (!insideSomeSection(wordAddress)) Write32(L | ((uint32_t)wordAddress & 0x1FFFFFFFu), 0);
 
@@ -337,26 +337,26 @@ static uint32_t LoadDolAndFst(const std::string& dataDir, uint32_t fstTop)
     const std::vector<uint8_t>& fst = Disc_Fst();
     std::vector<uint8_t> bi2;
     if (!ReadHostFile(dataDir + "/sys/bi2.bin", bi2)) LOG_WARN("sys/bi2.bin is missing: the game's BI2 is left empty");
-    uint64_t fstMax = BE32(Disc_Header() + 0x42C);
-    if (!g_isGameCube) fstMax *= 4;
-    fstMax = std::max<uint64_t>(fstMax, fst.size());
+    uint64_t fileTableCap = BE32(Disc_Header() + 0x42C);
+    if (!g_isGameCube) fileTableCap *= 4;
+    fileTableCap = std::max<uint64_t>(fileTableCap, fst.size());
     // (the FST goes below fstTop: one bigger than the memory below it would wrap around)
-    if (fstMax > 0x01000000) FATAL("the disc's file table is too big ({} bytes)", fstMax);
+    if (fileTableCap > 0x01000000) FATAL("the disc's file table is too big ({} bytes)", fileTableCap);
     // file table: just below fstTop with its full room, on a 32-byte boundary
-    const uint32_t fstAddr = (uint32_t)(fstTop - fstMax) & ~0x1Fu;
-    if (!fst.empty()) memcpy(GuestPtr(fstAddr), fst.data(), fst.size());
-    Write32(L | 0x38, fstAddr);
-    Write32(L | 0x3C, (uint32_t)fstMax);
+    const uint32_t fileTableDest = (uint32_t)(fstTop - fileTableCap) & ~0x1Fu;
+    if (!fst.empty()) memcpy(GuestPtr(fileTableDest), fst.data(), fst.size());
+    Write32(L | 0x38, fileTableDest);
+    Write32(L | 0x3C, (uint32_t)fileTableCap);
     // second boot header: an 0x2000-byte slot under the file table, also 32-byte aligned
-    const uint32_t bi2Addr = (fstAddr - 0x2000) & ~0x1Fu;
+    const uint32_t secondHeaderDest = (fileTableDest - 0x2000) & ~0x1Fu;
     const size_t secondHeaderLength = std::min<size_t>(bi2.size(), 0x2000);
-    if (secondHeaderLength) memcpy(GuestPtr(bi2Addr), bi2.data(), secondHeaderLength);
+    if (secondHeaderLength) memcpy(GuestPtr(secondHeaderDest), bi2.data(), secondHeaderLength);
     // the low-memory words that point at it (the Wii keeps one more: its arena end)
     const uint32_t secondHeaderPointerWords[] = { L | 0xF4, L | 0x34, L | 0x3110 };
     const size_t pointerWordCount = g_isGameCube ? 2 : 3;
     for (size_t pointerWord = 0; pointerWord < pointerWordCount; pointerWord++)
-        Write32(secondHeaderPointerWords[pointerWord], bi2Addr);
+        Write32(secondHeaderPointerWords[pointerWord], secondHeaderDest);
     LOG_INFO("boot: game memory up to {:08x}; file table placed at {:08x} with room for {} bytes; program starts at {:08x}",
-             bi2Addr, fstAddr, fstMax, entry);
+             secondHeaderDest, fileTableDest, fileTableCap, entry);
     return entry;
 }

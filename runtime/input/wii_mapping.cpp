@@ -13,19 +13,19 @@ namespace
 // the Nunchuk's C and Z share the word
 enum : uint16_t
 {
-    WPB_LEFT = 0x0001,
-    WPB_RIGHT = 0x0002,
-    WPB_DOWN = 0x0004,
-    WPB_UP = 0x0008,
-    WPB_PLUS = 0x0010,
-    WPB_TWO = 0x0100,
-    WPB_ONE = 0x0200,
-    WPB_B = 0x0400,
-    WPB_A = 0x0800,
-    WPB_MINUS = 0x1000,
-    WPB_Z = 0x2000,
-    WPB_C = 0x4000,
-    WPB_HOME = 0x8000,
+    REMOTE_DPAD_LEFT = 0x0001,
+    REMOTE_DPAD_RIGHT = 0x0002,
+    REMOTE_DPAD_DOWN = 0x0004,
+    REMOTE_DPAD_UP = 0x0008,
+    REMOTE_PLUS_KEY = 0x0010,
+    REMOTE_TWO_KEY = 0x0100,
+    REMOTE_ONE_KEY = 0x0200,
+    REMOTE_TRIGGER_B = 0x0400,
+    REMOTE_FACE_A = 0x0800,
+    REMOTE_MINUS_KEY = 0x1000,
+    REMOTE_NUNCHUK_Z = 0x2000,
+    REMOTE_NUNCHUK_C = 0x4000,
+    REMOTE_HOME_KEY = 0x8000,
 };
 
 // A PC controller laid out as the built-in controls (motion.cpp: A B, RB = Z, LB = C, Start +,
@@ -170,9 +170,9 @@ bool WiiMapping_Read(int chan, WiiMapped& out)
     out = WiiMapped{};
     struct Btn { const char* key; uint16_t bit; };
     static const Btn kButtons[] = {
-        { "a", WPB_A }, { "b", WPB_B }, { "one", WPB_ONE }, { "two", WPB_TWO }, { "minus", WPB_MINUS },
-        { "plus", WPB_PLUS }, { "home", WPB_HOME }, { "dpad_up", WPB_UP }, { "dpad_down", WPB_DOWN },
-        { "dpad_left", WPB_LEFT }, { "dpad_right", WPB_RIGHT }, { "nun_c", WPB_C }, { "nun_z", WPB_Z },
+        { "a", REMOTE_FACE_A }, { "b", REMOTE_TRIGGER_B }, { "one", REMOTE_ONE_KEY }, { "two", REMOTE_TWO_KEY }, { "minus", REMOTE_MINUS_KEY },
+        { "plus", REMOTE_PLUS_KEY }, { "home", REMOTE_HOME_KEY }, { "dpad_up", REMOTE_DPAD_UP }, { "dpad_down", REMOTE_DPAD_DOWN },
+        { "dpad_left", REMOTE_DPAD_LEFT }, { "dpad_right", REMOTE_DPAD_RIGHT }, { "nun_c", REMOTE_NUNCHUK_C }, { "nun_z", REMOTE_NUNCHUK_Z },
     };
     for (const Btn& b : kButtons)
         if (Mapping_Value(k, m, b.key) > 0.5f) out.buttons |= b.bit;

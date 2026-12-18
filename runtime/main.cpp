@@ -362,7 +362,7 @@ int main(int argc, char** argv)
 
     // ---- the command line
     std::string nandOverride;
-    bool fps60 = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
+    bool sixtyFramesRequested = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
     int internalScaleArg = 0;   // 0: the setting
     for (int i = 1; i < argc; i++)
     {
@@ -372,7 +372,7 @@ int main(int argc, char** argv)
         else if (a == "--data" && left >= 1) dataDir = argv[++i];
         else if (a == "--iso" && left >= 1) isoPath = argv[++i];
         else if (a == "--verbose") g_logLevel = 0;
-        else if (a == "--60fps") fps60 = true;
+        else if (a == "--60fps") sixtyFramesRequested = true;
         else if (a == "--profile" && left >= 2)
         {
             s_start.profileStart = std::atoi(argv[++i]);
@@ -493,7 +493,7 @@ int main(int argc, char** argv)
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
 
-    if (fps60)
+    if (sixtyFramesRequested)
         g_cfgFrameRate = 60;
     else
         g_cfgFrameRate = g_config.frameRate;

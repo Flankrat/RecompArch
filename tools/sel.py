@@ -32,16 +32,16 @@ def parse_sel(path):
     sec_count, sec_table = header[2], header[3]
 
     # Export fields at 0x40: table offset, table size in bytes, name string base.
-    exp_off, exp_size, names_off = _words(data, 0x40, 3)
+    exports_start, exports_bytes, names_off = _words(data, 0x40, 3)
 
     # Section table: (offset, size) pairs, 8 bytes each.
     sections = [_words(data, sec_table + 8 * i, 2) for i in range(sec_count)]
 
     # Export table: 16-byte entries (name offset, value, section, hash).
     symbols = []
-    entry_count = exp_size // 16
+    entry_count = exports_bytes // 16
     for i in range(entry_count):
-        name_rel, value, section, _hash = _words(data, exp_off + 16 * i, 4)
+        name_rel, value, section, _hash = _words(data, exports_start + 16 * i, 4)
         start = names_off + name_rel
         end = data.index(b'\0', start)   # raises ValueError if the NUL is missing
         symbols.append((data[start:end].decode('utf-8'), value, section))

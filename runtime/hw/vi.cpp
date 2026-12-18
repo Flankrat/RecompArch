@@ -38,7 +38,7 @@ static uint32_t PRB_ODD() { return R(0x0E) & 0x3FF; }
 static uint32_t PSB_ODD() { return R(0x0C) & 0x3FF; }
 static uint32_t PRB_EVEN() { return R(0x12) & 0x3FF; }
 static uint32_t PSB_EVEN() { return R(0x10) & 0x3FF; }
-static uint32_t HalfLinesOdd() { return 3 * EQU() + PRB_ODD() + 2 * ACV() + PSB_ODD(); }
+static uint32_t OddFieldLength() { return 3 * EQU() + PRB_ODD() + 2 * ACV() + PSB_ODD(); }
 static uint32_t HalfLinesEven() { return 3 * EQU() + PRB_EVEN() + 2 * ACV() + PSB_EVEN(); }
 
 // half-lines in a whole frame (both fields)
@@ -46,7 +46,7 @@ static uint32_t TotalHalfLines()
 {
     // (from the game's timing registers: before it sets them, or with odd values, fewer
     // than 2 would make total / 2 zero, and the schedulers divide by it)
-    const uint32_t t = HalfLinesOdd() + HalfLinesEven();
+    const uint32_t t = OddFieldLength() + HalfLinesEven();
     return t >= 2 ? t : 1050;
 }
 
@@ -57,7 +57,7 @@ static uint32_t TotalHalfLines()
 // an empty odd field, and an empty even field (the odd field's count equal to the whole frame).
 static uint32_t EvenFieldStart()
 {
-    const uint32_t odd = HalfLinesOdd(), total = TotalHalfLines();
+    const uint32_t odd = OddFieldLength(), total = TotalHalfLines();
     return odd > 0 && odd < total ? odd : total / 2;
 }
 

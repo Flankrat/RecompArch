@@ -24,19 +24,19 @@ namespace
 // The remote's button bits in WPADStatus (the SDK's values; the Nunchuk's C and Z share them).
 enum : uint16_t
 {
-    WPB_LEFT = 0x0001,
-    WPB_RIGHT = 0x0002,
-    WPB_DOWN = 0x0004,
-    WPB_UP = 0x0008,
-    WPB_PLUS = 0x0010,
-    WPB_TWO = 0x0100,
-    WPB_ONE = 0x0200,
-    WPB_B = 0x0400,
-    WPB_A = 0x0800,
-    WPB_MINUS = 0x1000,
-    WPB_Z = 0x2000,
-    WPB_C = 0x4000,
-    WPB_HOME = 0x8000,
+    REMOTE_DPAD_LEFT = 0x0001,
+    REMOTE_DPAD_RIGHT = 0x0002,
+    REMOTE_DPAD_DOWN = 0x0004,
+    REMOTE_DPAD_UP = 0x0008,
+    REMOTE_PLUS_KEY = 0x0010,
+    REMOTE_TWO_KEY = 0x0100,
+    REMOTE_ONE_KEY = 0x0200,
+    REMOTE_TRIGGER_B = 0x0400,
+    REMOTE_FACE_A = 0x0800,
+    REMOTE_MINUS_KEY = 0x1000,
+    REMOTE_NUNCHUK_Z = 0x2000,
+    REMOTE_NUNCHUK_C = 0x4000,
+    REMOTE_HOME_KEY = 0x8000,
 };
 
 // Accelerometer counts for 1 g.
@@ -77,7 +77,7 @@ struct Pulse
 // Everything one player's emulated remote remembers between samples.
 struct Remote
 {
-    GamepadState pad, prevPad;
+    GamepadState pad, padOneUpdateAgo;
     Pulse swing, nunShake;
     float slashDir = 1;            // side the next sword slash or shake goes to (+1 / -1)
     float nunDir = 1;              // side of the next Nunchuk shake
@@ -151,7 +151,7 @@ void StepMapped(Remote& r, float dt)
 void StepSword(Remote& r, float dt)
 {
     const GamepadState& pad = r.pad;
-    const GamepadState& prev = r.prevPad;
+    const GamepadState& prev = r.padOneUpdateAgo;
     bool xNow = pad.buttons & PAD_X;
     bool xNew = xNow && !(prev.buttons & PAD_X);
     bool slash = xNew;
@@ -201,7 +201,7 @@ void Motion_Step(int chan, float dt)
 {
     chan &= 3;
     Remote& r = s_remotes[chan];
-    r.prevPad = r.pad;
+    r.padOneUpdateAgo = r.pad;
     Gamepad_Poll(chan, r.pad);
     r.prevMap = r.map;
     r.mapped = WiiMapping_Read(chan, r.map);
@@ -297,19 +297,19 @@ static uint16_t SidewaysButtons(const GamepadState& p)
     bool up = (p.buttons & PAD_DPAD_UP) || p.ly > 0.5f, down = (p.buttons & PAD_DPAD_DOWN) || p.ly < -0.5f;
     bool left = (p.buttons & PAD_DPAD_LEFT) || p.lx < -0.5f, right = (p.buttons & PAD_DPAD_RIGHT) || p.lx > 0.5f;
     uint16_t b = 0;
-    if (up) b |= WPB_RIGHT;
-    if (down) b |= WPB_LEFT;
-    if (left) b |= WPB_UP;
-    if (right) b |= WPB_DOWN;
-    if (p.buttons & PAD_A) b |= WPB_TWO;
-    if (p.buttons & PAD_X) b |= WPB_ONE;
-    if (p.buttons & PAD_Y) b |= WPB_A;
-    if (p.buttons & PAD_B) b |= WPB_B;
-    if (p.buttons & PAD_START) b |= WPB_PLUS;
-    if (p.buttons & PAD_BACK) b |= WPB_MINUS;
-    if (p.buttons & PAD_HOME) b |= WPB_HOME;
-    if (p.buttons & PAD_LTHUMB) b |= WPB_ONE;
-    if (p.buttons & PAD_RTHUMB) b |= WPB_TWO;
+    if (up) b |= REMOTE_DPAD_RIGHT;
+    if (down) b |= REMOTE_DPAD_LEFT;
+    if (left) b |= REMOTE_DPAD_UP;
+    if (right) b |= REMOTE_DPAD_DOWN;
+    if (p.buttons & PAD_A) b |= REMOTE_TWO_KEY;
+    if (p.buttons & PAD_X) b |= REMOTE_ONE_KEY;
+    if (p.buttons & PAD_Y) b |= REMOTE_FACE_A;
+    if (p.buttons & PAD_B) b |= REMOTE_TRIGGER_B;
+    if (p.buttons & PAD_START) b |= REMOTE_PLUS_KEY;
+    if (p.buttons & PAD_BACK) b |= REMOTE_MINUS_KEY;
+    if (p.buttons & PAD_HOME) b |= REMOTE_HOME_KEY;
+    if (p.buttons & PAD_LTHUMB) b |= REMOTE_ONE_KEY;
+    if (p.buttons & PAD_RTHUMB) b |= REMOTE_TWO_KEY;
     return b;
 }
 
@@ -331,10 +331,10 @@ void Motion_FillStatus(int chan, uint32_t st, bool connected)
     uint16_t buttons = 0;
     struct Pair { uint16_t pad, wpad; };
     static const Pair kPairs[] = {
-        { PAD_A, WPB_A }, { PAD_B, WPB_B }, { PAD_RB, WPB_Z }, { PAD_LB, WPB_C },
-        { PAD_START, WPB_PLUS }, { PAD_BACK, WPB_MINUS }, { PAD_HOME, WPB_HOME },
-        { PAD_LTHUMB, WPB_ONE }, { PAD_RTHUMB, WPB_TWO },
-        { PAD_DPAD_UP, WPB_UP }, { PAD_DPAD_DOWN, WPB_DOWN }, { PAD_DPAD_LEFT, WPB_LEFT }, { PAD_DPAD_RIGHT, WPB_RIGHT },
+        { PAD_A, REMOTE_FACE_A }, { PAD_B, REMOTE_TRIGGER_B }, { PAD_RB, REMOTE_NUNCHUK_Z }, { PAD_LB, REMOTE_NUNCHUK_C },
+        { PAD_START, REMOTE_PLUS_KEY }, { PAD_BACK, REMOTE_MINUS_KEY }, { PAD_HOME, REMOTE_HOME_KEY },
+        { PAD_LTHUMB, REMOTE_ONE_KEY }, { PAD_RTHUMB, REMOTE_TWO_KEY },
+        { PAD_DPAD_UP, REMOTE_DPAD_UP }, { PAD_DPAD_DOWN, REMOTE_DPAD_DOWN }, { PAD_DPAD_LEFT, REMOTE_DPAD_LEFT }, { PAD_DPAD_RIGHT, REMOTE_DPAD_RIGHT },
     };
     for (const Pair& p : kPairs)
         if (pad.buttons & p.pad) buttons |= p.wpad;

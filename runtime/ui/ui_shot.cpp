@@ -96,11 +96,11 @@ bool UI_SaveBoundTarget(ID3D11Device* device, ID3D11DeviceContext* ctx, const ch
     }
     // 4. the BMP: rows bottom-up, B G R per pixel, each row padded to 4 bytes
     const unsigned w = desc.Width, h = desc.Height;
-    const unsigned rowBytes = (w * 3 + 3) & ~3u;
+    const unsigned paddedStride = (w * 3 + 3) & ~3u;
     // (a BGRA target already has blue first; the usual RGBA one has red first)
     const bool bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    std::vector<unsigned char> file = BmpHeader(w, h, rowBytes * h);
-    std::vector<unsigned char> row(rowBytes, 0);
+    std::vector<unsigned char> file = BmpHeader(w, h, paddedStride * h);
+    std::vector<unsigned char> row(paddedStride, 0);
     for (unsigned y = 0; y < h; y++)
     {
         // the bottom row of the picture goes first

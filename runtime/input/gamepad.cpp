@@ -70,7 +70,7 @@ std::string Normalise(const std::string& s)
 // --- bindings -------------------------------------------------------------------------------
 
 // A physical controller input by its config.ini name: the pad bits, or a trigger's extra bit.
-uint32_t PhysicalBit(const std::string& text)
+uint32_t InputMaskForName(const std::string& text)
 {
     struct Phys { const char* name; uint32_t bit; };
     static const Phys kPhys[] = {
@@ -98,7 +98,7 @@ void ReloadIfAsked()
 {
     if (!s_reload.exchange(false)) return;
     std::lock_guard<std::mutex> lock(s_bindLock);
-    for (int i = 0; i < 12; i++) s_bindMask[i] = PhysicalBit(g_config.bind[i]);
+    for (int i = 0; i < 12; i++) s_bindMask[i] = InputMaskForName(g_config.bind[i]);
     for (int i = 0; i < 21; i++) s_keyLists[i] = Gamepad_ParseKeys(g_config.keys[i]);
 }
 
@@ -123,7 +123,7 @@ SlotCache s_slots[4];
 
 // --- input script ---------------------------------------------------------------------------
 
-struct ScriptEvent
+struct TimedInput
 {
     double start = 0, length = 0;   // seconds from the script's load
     uint16_t buttons = 0;
@@ -131,7 +131,7 @@ struct ScriptEvent
     float lx = 0, ly = 0, rx = 0, ry = 0, rt = 0;
     float px = -1, py = -1;         // absolute pointer, -1 = not set by this event
 };
-std::vector<ScriptEvent> s_script;
+std::vector<TimedInput> s_timedInputs;
 bool s_scriptLoaded = false;
 uint64_t s_scriptStartMs = 0;
 
@@ -152,7 +152,7 @@ uint16_t ScriptButton(const std::string& name)
 
 // One token of an event: NAME=value or a button name. Names are compared as written, so only
 // the upper-case spellings count: "a" is no button, and "lx=" is not the LX axis.
-void ScriptToken(const std::string& tok, ScriptEvent& ev)
+void ScriptToken(const std::string& tok, TimedInput& ev)
 {
     if (tok.empty()) return;
     size_t eq = tok.find('=');
@@ -179,7 +179,7 @@ void ScriptToken(const std::string& tok, ScriptEvent& ev)
 void ScriptPoll(GamepadState& out)
 {
     double now = (double)(Platform_TickMs() - s_scriptStartMs) / 1000.0;
-    for (const ScriptEvent& ev : s_script)
+    for (const TimedInput& ev : s_timedInputs)
     {
         if (now < ev.start || now >= ev.start + ev.length) continue;
         out.buttons |= ev.buttons;
@@ -314,14 +314,14 @@ std::string Gamepad_KeyName(int vk)
 void Gamepad_LoadScript(const char* path)
 {
     std::ifstream file(path);
-    s_script.clear();
+    s_timedInputs.clear();
     std::string line;
     while (std::getline(file, line))
     {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
         std::istringstream words(line);
-        ScriptEvent ev;
+        TimedInput ev;
         if (!(words >> ev.start >> ev.length)) continue;
         std::string group;
         while (words >> group)
@@ -336,11 +336,11 @@ void Gamepad_LoadScript(const char* path)
                 from = plus + 1;
             }
         }
-        s_script.push_back(ev);
+        s_timedInputs.push_back(ev);
     }
     // script mode only with at least one event: a missing file or one without event lines
     // leaves normal input (pads, keyboard, mouse and rumble) as it is
-    s_scriptLoaded = !s_script.empty();
+    s_scriptLoaded = !s_timedInputs.empty();
     s_scriptStartMs = Platform_TickMs();
 }
 

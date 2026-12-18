@@ -6,7 +6,7 @@
   ins.op, ins.rd, ins.ra, ins.rb    # -> 'add', 3, 3, 4
 
 An Insn comes back from decode(word). Operand fields become attributes too (rd, ra, rb, simm,
-li, spr, ps_d, ...; see FIELD_ATTRS below); .w holds the word itself and .op the base mnemonic
+li, spr, pair_load_store_displacement, ...; see FIELD_ATTRS below); .w holds the word itself and .op the base mnemonic
 isa.yaml gives it ('illegal' when nothing matches). The Rc bit and the OE bit appear as the
 flags .rc and .oe, which are kept out of .op, apart from record-only mnemonics like 'addic.',
 'andi.' and 'stwcx.', where .rc is always set. The tests, tools/recomp.py, analyze.py and
@@ -55,7 +55,7 @@ FIELD_ATTRS = {
     'me': 'ME',
     'simm': 'simm', 'uimm': 'uimm', 'bd': 'BD', 'li': 'LI',
     'spr': 'spr', 'tbr': 'tbr', 'crm': 'crm', 'fm': 'mtfsf_FM',
-    'ps_d': 'ps_offset', 'ps_w': 'ps_W', 'ps_i': 'ps_I', 'psx_w': 'ps_WX', 'psx_i': 'ps_IX',
+    'pair_load_store_displacement': 'ps_offset', 'pair_width_bit': 'ps_W', 'quantizer_index': 'ps_I', 'indexed_pair_width_bit': 'ps_WX', 'indexed_quantizer_index': 'ps_IX',
 }
 # Single-bit attributes read from isa.yaml's modifier bits
 MODIFIER_ATTRS = {'aa': 'AA', 'lk': 'LK'}
@@ -108,16 +108,16 @@ def _form(name, pattern, mask, modifiers, args, oe_columns):
     if primary not in EXTENDED_PRIMARIES:
         # D, I, B, M, SC forms: only the rotates (M form) carry an Rc bit
         return 0, RC_ALWAYS if record_only else RC_BIT if 'Rc' in modifiers else RC_NEVER
-    xo10 = (pattern >> 1) & 0x3FF
+    extended_opcode_field = (pattern >> 1) & 0x3FF
     if primary == 19:
         return 10, RC_NEVER                      # XL form: bit 31 is LK or reserved
     if (mask >> 1) & 0x3FF == 0x3F:
         return 6, RC_NEVER                       # psq_lx/psq_stx/...: opcode in bits 25-30 only
     rc = RC_ALWAYS if record_only else RC_BIT
-    if primary == 31 and (xo10 & 0x1F) in oe_columns:
+    if primary == 31 and (extended_opcode_field & 0x1F) in oe_columns:
         return 9, rc                             # XO form (incl. mulhw/mulhwu, OE reserved)
     fp_only = bool(args) and all(FIELDS[a][3] == 'FPR' for a in args)
-    if 'frC' in args or (fp_only and (xo10 & 0x1F) >= 18):
+    if 'frC' in args or (fp_only and (extended_opcode_field & 0x1F) >= 18):
         return 5, rc                             # A form: frC named, or reserved for this op
     return 10, rc                                # X, XFX, XFL forms
 

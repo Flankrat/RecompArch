@@ -131,7 +131,7 @@ bool s_updating = false;              // a pass is running (no nesting)
 // WPAD_PollConnections runs at most every 10 ms: the timebase at which the next poll may go
 // ahead. One deadline for the whole run (WPAD_ProgramSwitched leaves it alone).
 uint64_t s_pollDeadline = 0;
-bool s_motorEnabled = true;
+bool s_rumbleAllowed = true;
 bool s_acceptConnection = true;       // (no game we override sets it; kept as Aurora has it)
 bool s_loggedRumbleBlocked = false, s_loggedRingRead = false;
 
@@ -185,7 +185,7 @@ uint32_t DeviceType(int chan)
 
 // Calls a guest callback as recompiled code would, on a stack below the current one, and
 // leaves the caller's registers as they were.
-void CallGuest(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t arg0, uint32_t arg1)
+void RunRecompiledCallback(PPCContext& ctx, uint8_t* base, uint32_t func, uint32_t arg0, uint32_t arg1)
 {
     PPCContext saved = ctx;
     ctx.r[1] -= 0x100;
@@ -213,7 +213,7 @@ void ConnectionsPass(PPCContext& ctx, uint8_t* base)
             c.reportedConnected = present;
             if (!present) c.reportedExtension = 0;
             LOG_INFO("WPAD: remote {} {}", chan + 1, present ? "connected" : "disconnected");
-            CallGuest(ctx, base, c.connect, (uint32_t)chan, present ? (uint32_t)ERR_NONE : (uint32_t)ERR_NO_CONTROLLER);
+            RunRecompiledCallback(ctx, base, c.connect, (uint32_t)chan, present ? (uint32_t)ERR_NONE : (uint32_t)ERR_NO_CONTROLLER);
         }
         if (present && c.extension)
         {
@@ -222,7 +222,7 @@ void ConnectionsPass(PPCContext& ctx, uint8_t* base)
             {
                 c.reportedExtension = type;
                 LOG_INFO("WPAD: remote {} reports extension type {}", chan + 1, type);
-                CallGuest(ctx, base, c.extension, (uint32_t)chan, type);
+                RunRecompiledCallback(ctx, base, c.extension, (uint32_t)chan, type);
             }
         }
     }
@@ -238,7 +238,7 @@ void RunCompletions(PPCContext& ctx, uint8_t* base)
         Completion done = s_completions.front();
         s_completions.pop_front();
         if (done.speaker >= 0) s_channels[done.chan & 3].speaker = done.speaker != 0;
-        if (done.callback) CallGuest(ctx, base, done.callback, done.chan, done.result);
+        if (done.callback) RunRecompiledCallback(ctx, base, done.callback, done.chan, done.result);
     }
 }
 
@@ -492,12 +492,12 @@ PPC_OVERRIDE(WPADControlMotor)
 
 PPC_OVERRIDE(WPADEnableMotor)
 {
-    s_motorEnabled = ctx.r[3] != 0;
+    s_rumbleAllowed = ctx.r[3] != 0;
 }
 
 PPC_OVERRIDE(WPADIsMotorEnabled)
 {
-    ctx.r[3] = s_motorEnabled ? 1 : 0;
+    ctx.r[3] = s_rumbleAllowed ? 1 : 0;
 }
 
 PPC_OVERRIDE(WPADGetInfoAsync)
@@ -725,7 +725,7 @@ void WPAD_Pump(PPCContext& ctx, uint8_t* base)
         for (uint32_t n = 0; n < due; n++)
         {
             if (!IsReal(chan)) Motion_Step(chan, kSampleSeconds);
-            CallGuest(ctx, base, c.sampling, (uint32_t)chan, 0);
+            RunRecompiledCallback(ctx, base, c.sampling, (uint32_t)chan, 0);
         }
     }
     s_updating = nested;

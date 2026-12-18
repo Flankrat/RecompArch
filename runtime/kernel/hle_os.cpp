@@ -87,7 +87,7 @@ namespace
 class GuestArgs
 {
 public:
-    GuestArgs(const PPCContext& ctx, uint32_t firstGpr) : m_ctx(ctx), m_gpr(firstGpr), m_stack(ctx.r[1] + 8) {}
+    GuestArgs(const PPCContext& ctx, uint32_t variadicRegisterStart) : m_ctx(ctx), m_gpr(variadicRegisterStart), m_stack(ctx.r[1] + 8) {}
 
     // a 32-bit integer or pointer
     uint32_t Word()
@@ -180,13 +180,13 @@ std::string Pad(const std::string& s, uint32_t width, bool left)
 // there is reversed and repeats the rest of the string). Kept from Dolphin on purpose: a zero
 // precision on a string (%.0s, %.0ls) reads nothing and takes no argument from the list.
 
-// printf-style formatting of the guest string at fmtAddr, the arguments starting at GPR
-// firstGpr (then the stack) and, for floating-point conversions, at f1
-std::string GuestFormat(const PPCContext& ctx, uint32_t fmtAddr, uint32_t firstGpr);
-std::string GuestFormat(const PPCContext& ctx, uint32_t fmtAddr, uint32_t firstGpr)
+// printf-style formatting of the guest string at controlStringAddress, the arguments starting at GPR
+// variadicRegisterStart (then the stack) and, for floating-point conversions, at f1
+std::string GuestFormat(const PPCContext& ctx, uint32_t controlStringAddress, uint32_t variadicRegisterStart);
+std::string GuestFormat(const PPCContext& ctx, uint32_t controlStringAddress, uint32_t variadicRegisterStart)
 {
-    const std::string string = GuestString(fmtAddr, 4096);   // (the hard stop)
-    GuestArgs args(ctx, firstGpr);
+    const std::string string = GuestString(controlStringAddress, 4096);   // (the hard stop)
+    GuestArgs args(ctx, variadicRegisterStart);
     std::string result;
     for (size_t i = 0; i < string.size(); ++i)
     {

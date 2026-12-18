@@ -140,20 +140,20 @@ def main():
 
     # section table: count and offset at byte 8, 8-byte entries (offset, size); 1 is the code
     nsec, secoff = struct.unpack_from('>II', rso, 8)
-    text_off, text_size = struct.unpack_from('>II', rso, secoff + 8 * 1)
+    code_file_offset, text_size = struct.unpack_from('>II', rso, secoff + 8 * 1)
 
     # find the linked code in the dump by a 32-byte stretch that linking leaves alone
-    probe = rso[text_off + 0x2800:text_off + 0x2800 + 32]
+    probe = rso[code_file_offset + 0x2800:code_file_offset + 0x2800 + 32]
     i = mem.find(probe)
     if i < 0:
         sys.exit(f'{region.game_id}: the module\'s code was not found in the MEM2 dump')
-    text_addr = DUMP_BASE + i - 0x2800
-    load_base = text_addr - text_off
-    print(f'module loaded at {load_base:08X}, code {text_addr:08X} size {text_size:X}')
+    code_memory_address = DUMP_BASE + i - 0x2800
+    load_base = code_memory_address - code_file_offset
+    print(f'module loaded at {load_base:08X}, code {code_memory_address:08X} size {text_size:X}')
 
     # the linked code as it is in memory
-    image = mem[text_addr - DUMP_BASE:text_addr - DUMP_BASE + text_size]
-    text = Section('text', 1, 0, text_addr, image)
+    image = mem[code_memory_address - DUMP_BASE:code_memory_address - DUMP_BASE + text_size]
+    text = Section('text', 1, 0, code_memory_address, image)
 
     # data sections that have file contents and lie wholly inside the dump
     data = []
@@ -167,9 +167,9 @@ def main():
         data.append(Section('data', k, 0, addr, mem[addr - DUMP_BASE:addr - DUMP_BASE + size]))
 
     # function analysis (first sweep, data pointers, split points) is shared with the other tools
-    _, funcs = find_functions(Image(text, data), [text_addr])
+    _, funcs = find_functions(Image(text, data), [code_memory_address])
     # keep only functions that start in the module's code
-    funcs = [f for f in funcs if text_addr <= f.start < text_addr + text_size]
+    funcs = [f for f in funcs if code_memory_address <= f.start < code_memory_address + text_size]
     print(f'{len(funcs)} functions found')
 
     print_recipe_entry(region, rso, mem, load_base, image)
@@ -180,7 +180,7 @@ def main():
     with open(region.out('rso_functions.json'), 'w') as fp:
         json.dump([f.to_json() for f in funcs], fp)
     with open(region.out('rso_info.json'), 'w') as fp:
-        json.dump({'text': text_addr, 'size': text_size, 'hash': fnv1a64(image),
+        json.dump({'text': code_memory_address, 'size': text_size, 'hash': fnv1a64(image),
                    'data': [[s.addr, s.size] for s in data]}, fp)
 
 

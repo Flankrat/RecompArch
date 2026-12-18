@@ -50,7 +50,7 @@ const char* const kAutoOnOff[] = { "auto", "on", "off" };
 const char* const kLanguage[] = { "japanese", "english", "german", "french", "spanish", "italian", "dutch" };
 const char* const kSlotDevice[] = { "nothing", "memory-card", "microphone" };
 
-std::string s_path;          // the file in use (Config_Path)
+std::string s_settingsFile;          // the file in use (Config_Path)
 bool s_layered = false;      // game file on top of global settings
 Config s_global;             // the global settings, while layered
 std::string s_globalPath;    // the file they came from
@@ -116,9 +116,9 @@ std::string ReadPath(const std::string& v, const std::string& base)
 // a path as written into the file in use: relative when it lies inside that file's folder
 std::string WritePath(const std::string& stored)
 {
-    if (stored.empty() || s_path.empty()) return stored;
+    if (stored.empty() || s_settingsFile.empty()) return stored;
     std::error_code ec;
-    fs::path dir = fs::path(s_path).parent_path();
+    fs::path dir = fs::path(s_settingsFile).parent_path();
     if (dir.empty()) dir = ".";
     fs::path folder = fs::weakly_canonical(dir, ec);
     if (ec) return stored;
@@ -593,18 +593,18 @@ std::string Config_Text(const Config& c)
 
 void Config_ParseText(const std::string& text, Config& c)
 {
-    ParseInto(text, c, s_path);
+    ParseInto(text, c, s_settingsFile);
 }
 
-const std::string& Config_Path() { return s_path; }
+const std::string& Config_Path() { return s_settingsFile; }
 
 bool Config_Save()
 {
-    if (s_path.empty() || g_hiddenRun) return false;
+    if (s_settingsFile.empty() || g_hiddenRun) return false;
     const std::string text = s_layered ? LayeredText() : Config_Text(g_config);
     // The text goes to "<path>.tmp" first and is then renamed over config.ini, so if the program dies or
     // the power fails during a save, config.ini is either the complete old file or the complete new one.
-    const std::string tmp = s_path + ".tmp";
+    const std::string tmp = s_settingsFile + ".tmp";
     std::ofstream f(fs::path(tmp), std::ios::binary | std::ios::trunc);
     if (!f)
     {
@@ -613,10 +613,10 @@ bool Config_Save()
     }
     f.write(text.data(), (std::streamsize)text.size());
     f.close();
-    bool ok = !f.fail() && Platform_ReplaceFile(tmp, s_path);
+    bool ok = !f.fail() && Platform_ReplaceFile(tmp, s_settingsFile);
     if (!ok)
     {
-        LOG_WARN("saving the settings to {} failed", s_path);
+        LOG_WARN("saving the settings to {} failed", s_settingsFile);
         std::error_code ec;
         fs::remove(fs::path(tmp), ec);
     }
@@ -625,7 +625,7 @@ bool Config_Save()
 
 void Config_Load(const std::string& path)
 {
-    s_path = path;
+    s_settingsFile = path;
     std::string text;
     if (!ReadFile(path, text))
     {
@@ -638,7 +638,7 @@ void Config_Load(const std::string& path)
     // the version line tells which migrations the file has had; none means "before any"
     const int previousVersion = g_config.settingsVersion;
     g_config.settingsVersion = 0;
-    ParseInto(text, g_config, s_path);
+    ParseInto(text, g_config, s_settingsFile);
     if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = previousVersion;
 
     if (g_config.settingsVersion < 3)
@@ -671,24 +671,24 @@ void Config_Load(const std::string& path)
 
 bool Config_ReadInUse(Config& out)
 {
-    const bool settingsPathKnown = !s_path.empty();
+    const bool settingsPathKnown = !s_settingsFile.empty();
     if (!settingsPathKnown) return false;
     out = Config{};
     std::string text;
     if (s_layered && ReadFile(s_globalPath, text)) ParseInto(text, out, s_globalPath);
-    if (ReadFile(s_path, text)) ParseInto(text, out, s_path);
+    if (ReadFile(s_settingsFile, text)) ParseInto(text, out, s_settingsFile);
     return true;
 }
 
 void Config_Switch(const std::string& path)
 {
-    if (path == s_path && !s_layered) return;
+    if (path == s_settingsFile && !s_layered) return;
     s_layered = false;
     std::error_code ec;
     if (!fs::exists(fs::path(path), ec))
     {
         // a new file starts as a copy of the settings in use
-        s_path = path;
+        s_settingsFile = path;
         Config_Save();
         return;
     }
@@ -700,7 +700,7 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
 {
     // keep everything about the settings in use, to put it back afterwards
     const Config keep = g_config;
-    const std::string keepPath = s_path;
+    const std::string keepPath = s_settingsFile;
     const bool keepLayered = s_layered;
 
     s_layered = false;
@@ -711,14 +711,14 @@ bool Config_SetDataIn(const std::string& path, const std::string& dataDir)
     if (keepLayered && path == s_globalPath) s_global.dataDir = dataDir;
 
     g_config = keep;
-    s_path = keepPath;
+    s_settingsFile = keepPath;
     s_layered = keepLayered;
     return ok;
 }
 
 void Config_UseLayered(const std::string& hubFile, const std::string& gameFile)
 {
-    if (s_layered && s_globalPath == hubFile && s_path == gameFile) return;
+    if (s_layered && s_globalPath == hubFile && s_settingsFile == gameFile) return;
 
     // the global settings first
     s_layered = false;
@@ -747,7 +747,7 @@ void Config_UseLayered(const std::string& hubFile, const std::string& gameFile)
             if (!own.empty()) g_config.mods = std::move(own);
         }
     }
-    s_path = gameFile;
+    s_settingsFile = gameFile;
     s_layered = true;
 
     if (exists && !marked)

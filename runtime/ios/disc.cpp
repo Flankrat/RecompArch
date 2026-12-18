@@ -42,12 +42,12 @@ bool g_isGameCube = false;
 // Filled in by Disc_Open. The image file is the disc image or disc/unencrypted.bin; the file
 // table has the entries of mod-replaced files repointed.
 static std::string s_dataDir;                       // the installed game folder, as passed in
-static fs::path s_rawPath;                          // image file on the host, or empty when there is none
-static uint8_t s_header[0x440];                     // copy of boot.bin's opening bytes
-static std::vector<uint8_t> s_fst;                  // file table as the game is given it
-static uint64_t s_partitionOffset = 0;              // image offset where the data partition begins
+static fs::path s_imageHostFile;                          // image file on the host, or empty when there is none
+static uint8_t s_discHeaderCopy[0x440];                     // copy of boot.bin's opening bytes
+static std::vector<uint8_t> s_presentedFileTable;                  // file table as the game is given it
+static uint64_t s_dataPartitionStart = 0;              // image offset where the data partition begins
 static std::map<std::string, fs::path> s_replaced;  // lower-cased path under files/ -> mod file on the host
-static std::vector<Extent> s_extents;               // partition pieces in ascending offset order
+static std::vector<Extent> s_sortedPieces;               // partition pieces in ascending offset order
 
 // Reader side: the mutex covers the reads, the open-file cache and the list after it
 static std::mutex s_lock;
@@ -97,7 +97,7 @@ static FILE* OpenCached(const std::string& pieceText, const fs::path& hostPath)
 }
 
 // Loads all bytes of a host file into `contents`; false when it won't open or a read fails
-static bool ReadWhole(const fs::path& hostPath, std::vector<uint8_t>& contents)
+static bool HostFileToBuffer(const fs::path& hostPath, std::vector<uint8_t>& contents)
 {
     contents.clear();
 #ifdef _WIN32
@@ -118,7 +118,7 @@ static bool ReadWhole(const fs::path& hostPath, std::vector<uint8_t>& contents)
 static uint32_t Be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
 // Puts a piece on the list; an empty one (no bytes) is left out
-static void AddExtent(std::vector<Extent>& pieceList, uint64_t pieceOffset, uint64_t pieceSize, const fs::path& hostPath,
+static void AppendPiece(std::vector<Extent>& pieceList, uint64_t pieceOffset, uint64_t pieceSize, const fs::path& hostPath,
                       const std::string& pieceText)
 {
     if (pieceSize == 0) return;
@@ -243,7 +243,7 @@ static uint64_t AlignUp32K(uint64_t at)
 // count, then the table's offset >> 2), its entry of type 0 (each: offset >> 2, type)
 static uint64_t FindDataPartition()
 {
-    if (s_rawPath.empty())
+    if (s_imageHostFile.empty())
     {
         LOG_WARN("disc: no disc image to read the partition table from; assuming offset 0");
         return 0;
@@ -251,7 +251,7 @@ static uint64_t FindDataPartition()
     std::vector<uint8_t> head(8);
     if (!Disc_ReadRaw(0x40000, 8, head.data()))
     {
-        LOG_WARN("disc: could not read the partition table of {}; assuming offset 0", PathText(s_rawPath));
+        LOG_WARN("disc: could not read the partition table of {}; assuming offset 0", PathText(s_imageHostFile));
         return 0;
     }
     uint32_t count = std::min<uint32_t>(Be32(&head[0]), 64);
@@ -259,7 +259,7 @@ static uint64_t FindDataPartition()
     std::vector<uint8_t> entries(count * 8u);
     if (count && !Disc_ReadRaw(table, (uint32_t)entries.size(), entries.data())) count = 0;
     // (a short image: only the entries that could be read)
-    const uint64_t rawSize = FileSize(s_rawPath);
+    const uint64_t rawSize = FileSize(s_imageHostFile);
     if (table < rawSize) count = (uint32_t)std::min<uint64_t>(count, (rawSize - table) / 8);
     else count = 0;
     // Walk every entry and keep the last one typed 0 (data); its first word is the offset / 4
@@ -274,7 +274,7 @@ static uint64_t FindDataPartition()
     }
     if (!haveData)
         LOG_WARN("disc: no entry of the data type in the partition table of {}; the partition is taken to start at 0",
-                 PathText(s_rawPath));
+                 PathText(s_imageHostFile));
     return haveData ? dataOffset : uint64_t{0};
 }
 
@@ -282,32 +282,32 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
 {
     std::unique_lock g(s_lock);
     CloseAll();
-    s_extents.clear();
-    s_fst.clear();
+    s_sortedPieces.clear();
+    s_presentedFileTable.clear();
     s_replaced.clear();
     s_recent.clear();
-    std::memset(s_header, 0, sizeof(s_header));
-    s_partitionOffset = 0;
+    std::memset(s_discHeaderCopy, 0, sizeof(s_discHeaderCopy));
+    s_dataPartitionStart = 0;
     s_dataDir = dataDir;
 
     const fs::path dir = Utf8Path(dataDir), sys = dir / "sys", filesDir = dir / "files";
     const fs::path unencrypted = dir / "disc" / "unencrypted.bin";
     std::error_code ec;
-    s_rawPath = fs::exists(unencrypted, ec) ? unencrypted : Utf8Path(isoPath);
+    s_imageHostFile = fs::exists(unencrypted, ec) ? unencrypted : Utf8Path(isoPath);
 
     std::vector<uint8_t> fst;    // sys/fst.bin, loaded below
     std::vector<uint8_t> boot;   // sys/boot.bin, loaded below
-    if (!ReadWhole(sys / "boot.bin", boot) || boot.size() < 0x440)
+    if (!HostFileToBuffer(sys / "boot.bin", boot) || boot.size() < 0x440)
     {
         LOG_ERROR("disc: {} is missing or too short", PathText(sys / "boot.bin"));
         return false;
     }
-    if (!ReadWhole(sys / "fst.bin", fst) || fst.size() < 12)
+    if (!HostFileToBuffer(sys / "fst.bin", fst) || fst.size() < 12)
     {
         LOG_ERROR("disc: {} is missing or too short", PathText(sys / "fst.bin"));
         return false;
     }
-    std::memcpy(s_header, boot.data(), 0x440);
+    std::memcpy(s_discHeaderCopy, boot.data(), 0x440);
 
     // GameCube discs have their magic word at 0x1C; their offsets are bytes, a Wii disc's bytes / 4
     g_isGameCube = Be32(&boot[0x1C]) == 0xC2339F3D;
@@ -331,13 +331,13 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
     {
         const uint8_t* e = &fst[i * 12];
         while (dirs.size() > 1 && i >= dirs.back().end) dirs.pop_back();
-        const uint32_t nameOff = Be32(e) & 0xFFFFFF;
-        if (nameOff >= namesSize || !std::memchr(&fst[namesAt + nameOff], 0, namesSize - nameOff))
+        const uint32_t nameLocation = Be32(e) & 0xFFFFFF;
+        if (nameLocation >= namesSize || !std::memchr(&fst[namesAt + nameLocation], 0, namesSize - nameLocation))
         {
             LOG_ERROR("disc: fst.bin is damaged (entry {} has its name outside the name table)", i);
             return false;
         }
-        const std::string name = FstNameUtf8((const char*)&fst[namesAt + nameOff]);
+        const std::string name = FstNameUtf8((const char*)&fst[namesAt + nameLocation]);
         if (!FileName_IsPlain(name))
         {
             LOG_ERROR("disc: fst.bin has a file name that can't be a file on this computer: \"{}\"", name);
@@ -367,11 +367,11 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
 
     // ---- the system area
     std::vector<Extent> list;
-    AddExtent(list, 0, 0x440, sys / "boot.bin", sysText("boot.bin"));
-    AddExtent(list, 0x440, 0x2000, sys / "bi2.bin", sysText("bi2.bin"));
-    AddExtent(list, 0x2440, FileSize(sys / "apploader.img"), sys / "apploader.img", sysText("apploader.img"));
-    AddExtent(list, dolOffset, FileSize(sys / "main.dol"), sys / "main.dol", sysText("main.dol"));
-    AddExtent(list, fstOffset, fst.size(), {}, "fst");
+    AppendPiece(list, 0, 0x440, sys / "boot.bin", sysText("boot.bin"));
+    AppendPiece(list, 0x440, 0x2000, sys / "bi2.bin", sysText("bi2.bin"));
+    AppendPiece(list, 0x2440, FileSize(sys / "apploader.img"), sys / "apploader.img", sysText("apploader.img"));
+    AppendPiece(list, dolOffset, FileSize(sys / "main.dol"), sys / "main.dol", sysText("main.dol"));
+    AppendPiece(list, fstOffset, fst.size(), {}, "fst");
 
     // ---- the mods' files
     std::vector<std::string> discPaths;
@@ -389,7 +389,7 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         const auto it = overlay.find(f.path);
         if (it == overlay.end())
         {
-            AddExtent(list, f.offset, f.size, filesDir / Utf8Path(f.path), discText(f.path));
+            AppendPiece(list, f.offset, f.size, filesDir / Utf8Path(f.path), discText(f.path));
             continue;
         }
         const ModOverride& m = it->second;
@@ -401,12 +401,12 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
             if ((offset >> shift) > 0xFFFFFFFFull || m.size > 0xFFFFFFFFull)
             {
                 LOG_WARN("disc: {} from a mod does not fit on the disc; the game's own file is used", f.path);
-                AddExtent(list, f.offset, f.size, filesDir / Utf8Path(f.path), discText(f.path));   // (disc form)
+                AppendPiece(list, f.offset, f.size, filesDir / Utf8Path(f.path), discText(f.path));   // (disc form)
                 continue;
             }
             end = AlignUp32K(offset + m.size);
         }
-        AddExtent(list, offset, m.size, m.host, NativeText(m.host));   // (the mod's file, native form)
+        AppendPiece(list, offset, m.size, m.host, NativeText(m.host));   // (the mod's file, native form)
         uint8_t* entry = fst.data() + f.index * 12;   // (the file's FST entry: +4 offset, +8 size)
         StoreBE32(entry + 4, (uint32_t)(offset >> shift));
         StoreBE32(entry + 8, (uint32_t)m.size);
@@ -414,14 +414,14 @@ bool Disc_Open(const std::string& dataDir, const std::string& isoPath, const std
         fromMods++;
     }
     std::sort(list.begin(), list.end(), [](const Extent& a, const Extent& b) { return a.offset < b.offset; });
-    s_extents = std::move(list);
-    s_fst = std::move(fst);
+    s_sortedPieces = std::move(list);
+    s_presentedFileTable = std::move(fst);
 
     // ---- where the data partition is (Wii)
     g.unlock();   // (Disc_ReadRaw takes the lock)
-    if (!g_isGameCube) s_partitionOffset = FindDataPartition();
-    LOG_INFO("disc: {} pieces ({} from mods), game {}, data partition at {:#x}", s_extents.size(), fromMods,
-             std::string((const char*)s_header, 6), s_partitionOffset);
+    if (!g_isGameCube) s_dataPartitionStart = FindDataPartition();
+    LOG_INFO("disc: {} pieces ({} from mods), game {}, data partition at {:#x}", s_sortedPieces.size(), fromMods,
+             std::string((const char*)s_discHeaderCopy, 6), s_dataPartitionStart);
     return true;
 }
 
@@ -450,9 +450,9 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t len, uint8_t* out)
         std::lock_guard g(s_lock);
         // Pieces are sorted and don't overlap, so their ends are sorted too: binary-search the
         // first piece that ends after `offset`, then walk forward while pieces start before `stop`
-        auto it = std::upper_bound(s_extents.begin(), s_extents.end(), offset,
+        auto it = std::upper_bound(s_sortedPieces.begin(), s_sortedPieces.end(), offset,
                                    [](uint64_t at, const Extent& x) { return at < x.offset + x.size; });
-        for (; it != s_extents.end() && it->offset < stop; ++it)
+        for (; it != s_sortedPieces.end() && it->offset < stop; ++it)
         {
             const Extent& x = *it;
             touched = true;
@@ -467,8 +467,8 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t len, uint8_t* out)
             if (x.host.empty())
             {
                 // the in-memory FST; anything past its end stays zero
-                if (inPiece < s_fst.size())
-                    std::memcpy(dst, s_fst.data() + inPiece, std::min<uint64_t>(n, s_fst.size() - inPiece));
+                if (inPiece < s_presentedFileTable.size())
+                    std::memcpy(dst, s_presentedFileTable.data() + inPiece, std::min<uint64_t>(n, s_presentedFileTable.size() - inPiece));
                 continue;
             }
             FILE* f = OpenCached(x.text, x.host);
@@ -486,11 +486,11 @@ bool Disc_ReadPartition(uint64_t offset, uint32_t len, uint8_t* out)
     return true;
 }
 
-uint64_t Disc_PartitionOffset() { return s_partitionOffset; }
+uint64_t Disc_PartitionOffset() { return s_dataPartitionStart; }
 
-const uint8_t* Disc_Header() { return s_header; }
+const uint8_t* Disc_Header() { return s_discHeaderCopy; }
 
-const std::vector<uint8_t>& Disc_Fst() { return s_fst; }
+const std::vector<uint8_t>& Disc_Fst() { return s_presentedFileTable; }
 
 const std::string& Disc_DataDir() { return s_dataDir; }
 
@@ -498,7 +498,7 @@ bool Disc_ReadRaw(uint64_t imageOffset, uint32_t length, uint8_t* destination)
 {
     std::memset(destination, 0, length);   // (whatever the image does not supply reads as zero)
     std::lock_guard guard(s_lock);
-    FILE* image = s_rawPath.empty() ? nullptr : OpenCached(PathText(s_rawPath), s_rawPath);
+    FILE* image = s_imageHostFile.empty() ? nullptr : OpenCached(PathText(s_imageHostFile), s_imageHostFile);
     if (image != nullptr && _fseeki64(image, static_cast<int64_t>(imageOffset), SEEK_SET) == 0)
         static_cast<void>(fread(destination, 1, length, image));
     return image != nullptr;
@@ -513,7 +513,7 @@ bool Disc_ReadFileByPath(const std::string& discPath, std::string& out)
         host = it != s_replaced.end() ? it->second : Utf8Path(s_dataDir) / "files" / Utf8Path(discPath);
     }
     std::vector<uint8_t> bytes;
-    if (!ReadWhole(host, bytes)) return false;
+    if (!HostFileToBuffer(host, bytes)) return false;
     out.assign(bytes.begin(), bytes.end());
     return true;
 }
