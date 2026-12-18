@@ -1,6 +1,6 @@
 # Licence history
 
-RecompArch is licensed under GPL-2.0-or-later. Until December 2026 it was GPL-2.0-only,
+RecompArch is licensed under GPL-2.0-or-later. Until 18 December 2026 it was GPL-2.0-only,
 because it began as a fork of yunophilia's
 [BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp), which is
 GPL-2.0-only. This page records how the project moved: what was replaced, how the new code

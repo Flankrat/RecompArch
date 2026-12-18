@@ -157,7 +157,7 @@ GNU General Public License or, at your option, any later version, the licence of
 the project. By sending a pull request you agree to that for everything in it that you
 wrote. New files carry the `GPL-2.0-or-later` SPDX line (see "Code style").
 
-RecompArch was GPL-2.0-only until December 2026, because the code it started from
+RecompArch was GPL-2.0-only until 18 December 2026, because the code it started from
 (yunophilia's BlackKnightRecomp) is. That code was replaced by clean-room rewrites so the
 project could move to GPL-2.0-or-later, as Dolphin is; the
 [licence history](docs/licence-history.md) describes how. This section already asked for
