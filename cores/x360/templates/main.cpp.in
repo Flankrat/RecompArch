@@ -2,9 +2,41 @@
 // Written by RecompArch (cores/x360/game.cmake) from the recipe; edit the recipe, not this.
 // The program of @RX_TITLE@: ReXGlue's title app with the recompiled code.
 #include <rex/app/title_app.h>
+#include <rex/platform/file.h>
+
+#include <cstdio>
+#include <filesystem>
+#include <system_error>
 
 #include "generated/default/@RX_NAME@_init.h"
 #include "pad_bridge_driver.h"   // (cores/x360/host: controllers from RecompArch's pad bridge)
+
+namespace {
+// A renamed program (FreeRidersRecomp -> RecompArch_FreeRiders, Dec 2026; the recipe's
+// "old_app_names"). ReXGlue keeps the program's files next to it when that folder is
+// writable, else in a per-user folder named after the program (GetUserConfigFolder). Before
+// anything else starts, the renamed program takes over the per-user folder of its old name,
+// with RecompArch's rules (runtime/app_rename.h): only the old one -> renamed (one line on
+// stderr, the program's log); both -> the old one left alone, the new one used; neither ->
+// nothing. Nothing is ever deleted or merged.
+const char* const kOldNames[] = { @RX_OLD_NAMES@ nullptr };
+[[maybe_unused]] const bool kOldFolderTaken = [] {
+  std::error_code ec;
+  const std::filesystem::path target = rex::platform::GetUserConfigFolder("@RX_NAME@");
+  if (target.empty() || std::filesystem::exists(target, ec)) return false;
+  for (const char* const* old = kOldNames; *old; ++old) {
+    const std::filesystem::path from = rex::platform::GetUserConfigFolder(*old);
+    if (from.empty() || from == target || !std::filesystem::is_directory(from, ec)) continue;
+    std::filesystem::rename(from, target, ec);
+    // (paths as UTF-8: string() throws on Windows for a user name the code page can't hold)
+    std::fprintf(stderr, "program renamed from %s to @RX_NAME@: its folder %s %s%s\n", *old,
+                 reinterpret_cast<const char*>(from.u8string().c_str()), ec ? "could not be moved: " : "is now ",
+                 ec ? ec.message().c_str() : reinterpret_cast<const char*>(target.u8string().c_str()));
+    return !ec;
+  }
+  return false;
+}();
+}  // namespace
 
 class RecompArchTitle : public rex::app::TitleApp {
  public:

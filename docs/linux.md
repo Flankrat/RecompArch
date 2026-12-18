@@ -25,7 +25,7 @@ The runtime matches the Windows one in everything outside `runtime/platform/linu
 | Guest memory | `VirtualAlloc2` placeholders with `MapViewOfFile3` | `memfd_create` with `mmap(MAP_FIXED)` |
 | Guest threads | Windows fibers | A small x86-64 context switch |
 | Crash reports | A vectored exception handler and dbghelp | A handler for `SIGSEGV`, `SIGBUS`, `SIGILL` and `SIGFPE` that uses `backtrace()` |
-| Writable data | Next to the exe | Next to the exe for a plain build; for the AppImage, or when the program's folder is read-only, `$XDG_DATA_HOME/BlackKnightRecomp` (by default `~/.local/share/BlackKnightRecomp`) |
+| Writable data | Next to the exe | Next to the exe for a plain build; for the AppImage, or when the program's folder is read-only, `$XDG_DATA_HOME/<program>` (by default `~/.local/share/RecompArch`; a game's standalone program uses its own name, e.g. `~/.local/share/RecompArch_BlackKnight`, and on its first start takes over the folder of its name before December 2026, e.g. `BlackKnightRecomp`) |
 
 Linux lacks a few debugging aids that Windows has: `RECOMP_IRQ_STALLS`,
 `RECOMP_SLOW_SAMPLE`, `--profile` and `--watch`.
@@ -171,7 +171,7 @@ NVIDIA GPU. There dxvk chooses the NVIDIA one on its own, and
 
 Checking other hardware this way needs roughly 20 minutes:
 
-1. Run the AppImage (`./BlackKnightRecomp-*.AppImage`) in a terminal, to watch its output.
+1. Run the AppImage (`./RecompArch-*.AppImage`) in a terminal, to watch its output.
    Once the launcher is up, pick a disc image and install a game from it; a file dialog has
    to show up (when none does, write down which desktop environment you use).
 2. Play: with sound, the intro runs in its window. The log must name your GPU in
@@ -195,12 +195,13 @@ Checking other hardware this way needs roughly 20 minutes:
 
 In the report, give the distribution (or the SteamOS release), the GPU and its driver,
 whether you used X11 or Wayland (on the Deck: Desktop or Game Mode), the results, and the
-log file `BlackKnightRecomp.log`.
+log file (`RecompArch.log`, or `RecompArch-hub.log` for a run that stayed in the launcher).
 
 ## Reporting problems
 
-Attach `BlackKnightRecomp.log` to the report (for the AppImage it is in
-`~/.local/share/BlackKnightRecomp/`).
+Attach the log to the report: `RecompArch.log` (for the AppImage it is in
+`~/.local/share/RecompArch/`; a game's standalone program writes `<its name>.log`, e.g.
+`RecompArch_BlackKnight.log`).
 It shows the distribution, whether SDL runs on x11 or wayland, and which Vulkan device dxvk
 chose. dxvk prints its own messages to the terminal instead; set `DXVK_LOG_LEVEL=info` to
 see more of them.

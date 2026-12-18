@@ -26,12 +26,12 @@ struct GameInfo
     const char* core;
     // a game of another core is its own program, built by that core's project
     // (cores/x360, cores/xbox): its path next to this exe without the extension,
-    // e.g. "cores/x360/FreeRidersRecomp". Empty for the games this exe runs itself.
+    // e.g. "cores/x360/RecompArch_FreeRiders". Empty for the games this exe runs itself.
     const char* program;
     // its console: the recipe's folder (recipes/<console>/<game>): "gc", "wii", "x360", "xbox"
     const char* console;
     // its own folder in the hub, games/<folder>/ (game_folder.h): the recipe's app_name
-    // without "Recomp", e.g. "Brawl"
+    // without "RecompArch_" (an older recipe's without "Recomp"), e.g. "Brawl"
     const char* folder;
     // a game without a recipe built into this exe: a disc the player installed whose recipe
     // is made on their PC when its code is built (local_games.h). The launcher marks it

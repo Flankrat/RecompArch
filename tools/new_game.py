@@ -13,7 +13,7 @@ First install the disc (out/recomparch_install <image> game/<game ID>, or the la
 then writes recipes/<console>/<SHORT>/:
 
   recipe.json      title (the disc banner's, or --title), console, standalone program name
-                   (--app-name; default: the title in CamelCase + "Recomp"), the release, the
+                   (--app-name; default: "RecompArch_" + the title in CamelCase), the release, the
                    disc's symbol table if it has one (files/*.sel)
   releases.inc     the release with the console settings of its region (from the game ID)
   files_<id>.inc   the install's file list (tools/gen_file_manifest.py)
@@ -56,7 +56,7 @@ tools/build_generated.py makes the entry (docs/adding-a-game.md).
 launcher's build (tools/build_game_code.py --new-game) for a disc the program has no recipe
 for, installed in the hub's games/<folder>/game/<ID>/. The recipe goes to games/<folder>/recipe/
 (tools/recipes.py finds it there), named "x" + the game ID's first four characters, program
-name <folder>Recomp. Nothing is downloaded (the signature database is the build kit's,
+name RecompArch_<folder>. Nothing is downloaded (the signature database is the build kit's,
 tools/data/totaldb.dsy, if it has one); the player's other games built in the hub are the
 references; what isn't found is left out instead of stopping the build; no releases.inc or
 file list (the program makes the release from the disc). Another revision of a disc that has
@@ -74,7 +74,7 @@ import urllib.request
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, TOOLS)
-from recipes import HUB_GAMES, ROOT, WORK, display_path, recipe_dirs   # noqa: E402
+from recipes import APP_PREFIX, HUB_GAMES, ROOT, WORK, display_path, recipe_dirs   # noqa: E402
 
 DSY_URL = 'https://raw.githubusercontent.com/dolphin-emu/dolphin/master/Data/Sys/totaldb.dsy'
 WII_MAGIC, GC_MAGIC = 0x5D1C9EA3, 0xC2339F3D
@@ -131,9 +131,11 @@ def short_name(title):
 
 
 def app_name(title):
-    """Program name from the title: CamelCase letters and digits + "Recomp"."""
+    """Program name from the title: "RecompArch_" + its letters and digits in CamelCase (the
+    games' programs carry RecompArch's name since Dec 2026, e.g. RecompArch_BlackKnight; the
+    part after "RecompArch_" is the game's folder in the hub, recipes.hub_folder)."""
     words = re.findall(r'[A-Za-z0-9]+', title)
-    return ''.join(w[:1].upper() + w[1:].lower() if w.isupper() and len(w) > 2 else w[:1].upper() + w[1:] for w in words) + 'Recomp'
+    return APP_PREFIX + ''.join(w[:1].upper() + w[1:].lower() if w.isupper() and len(w) > 2 else w[:1].upper() + w[1:] for w in words)
 
 
 def region_of(gid):
@@ -314,7 +316,7 @@ def make_recipe(args):
     if local:
         folder_dir = os.path.dirname(os.path.dirname(data))
         short = 'x' + gid[:4].lower()
-        app = os.path.basename(folder_dir) + 'Recomp'
+        app = APP_PREFIX + os.path.basename(folder_dir)
         # another revision of a disc that has a recipe (runtime/install/local_games.h): its
         # release is the variant ID its install's recomparch_release.txt names (R8PEV1), and
         # its recipe has the whole ID in its name ("xr8pev1": another revision may be there too)

@@ -120,9 +120,17 @@ foreach(json ${GAME_JSONS})
     string(JSON core GET "${j}" core)
     string(JSON nrel LENGTH "${j}" releases)
     list(APPEND GAME_NAMES "${id}")
-    # its folder in the hub (games/<folder>/, runtime/game_folder.h): app_name without "Recomp"
+    # its folder in the hub (games/<folder>/, runtime/game_folder.h): app_name without its
+    # "RecompArch_" start (RecompArch_BlackKnight: BlackKnight), or, for a name of the older
+    # kind (a player's own recipe made before Dec 2026), without its "Recomp" end
+    # (BlackKnightRecomp: BlackKnight), so a game keeps its folder through the rename
+    # (tools/recipes.py hub_folder does the same)
     string(JSON game_app GET "${j}" app_name)
-    string(REGEX REPLACE "Recomp$" "" folder "${game_app}")
+    if(game_app MATCHES "^RecompArch_(.+)$")
+        set(folder "${CMAKE_MATCH_1}")
+    else()
+        string(REGEX REPLACE "Recomp$" "" folder "${game_app}")
+    endif()
     set(GAME_FOLDER_${id} "${folder}")   # (the game code library goes there in a hub, below)
     if(core IN_LIST RECOMP_EXTERNAL_CORES)
         # another core's game: its program (cores/<console>/<app_name>) and its releases from
@@ -211,6 +219,10 @@ endforeach()
 # the program's name: set explicitly, the standalone game's own, or RecompArch
 set(APP_NAME "${RECOMP_APP_NAME}")
 set(APP_TITLE "${RECOMP_APP_TITLE}")
+# the names the program had before (the recipe's "old_app_names", e.g. BlackKnightRecomp before
+# RecompArch_BlackKnight, Dec 2026): on its first start the renamed program takes over what the
+# old name left (its data folder, log; runtime/app_rename.h). ";"-separated, empty for the hub.
+set(APP_OLD_NAMES "")
 if(GAME_COUNT EQUAL 1)
     file(READ ${GAME_JSONS} j)
     string(JSON game_app_name GET "${j}" app_name)
@@ -220,6 +232,16 @@ if(GAME_COUNT EQUAL 1)
     endif()
     if(NOT APP_TITLE)
         set(APP_TITLE "${game_app_title}")
+    endif()
+    if(APP_NAME STREQUAL game_app_name)
+        string(JSON nold ERROR_VARIABLE old_err LENGTH "${j}" old_app_names)
+        if(NOT old_err AND nold GREATER 0)
+            math(EXPR lastold "${nold} - 1")
+            foreach(k RANGE ${lastold})
+                string(JSON oldname GET "${j}" old_app_names ${k})
+                list(APPEND APP_OLD_NAMES "${oldname}")
+            endforeach()
+        endif()
     endif()
 endif()
 if(NOT APP_NAME)
@@ -520,6 +542,19 @@ if(WIN32 OR LINUX)
     set_target_properties(recomparch_steam_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_app_rename_test: checks that a renamed program takes over what its old name
+    # left (data folder, log, crash markers) on made-up folders (tools/app_rename_test)
+    add_executable(recomparch_app_rename_test tools/app_rename_test/main.cpp runtime/app_rename.cpp)
+    target_include_directories(recomparch_app_rename_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_app_rename_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_app_rename_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_app_rename_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
     # recomparch_patch: applies the patches mods bring (BPS, UPS, IPS, xdelta) with the
     # program's own code; tools/patches.py runs it for xdelta patches (tools/recomparch_patch)
