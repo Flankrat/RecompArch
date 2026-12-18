@@ -8,8 +8,15 @@ launcher) is shared; the CMake cache variable `RECOMP_GAMES` decides what a buil
 
 - **One game** (`-DRECOMP_GAMES=zerogravity`): that game's **standalone program**, the way it
   ships to players. The exe, log, data folder and launcher are named after the game
-  (`app_name` / `app_title` in its recipe.json, e.g. `BlackKnightRecomp`), and the launcher has
-  no game list and no "Install another game".
+  (`app_name` / `app_title` in its recipe.json, e.g. `RecompArch_BlackKnight`), and the launcher has
+  no game list and no "Install another game". `app_name` is `RecompArch_` + the game's name in
+  CamelCase (letters, digits and `_`); the part after `RecompArch_` is the game's folder in the
+  hub, `games/<folder>/`. Names a game's program had before go in `old_app_names` (until
+  December 2026 the programs were named `<Game>Recomp`, e.g. `BlackKnightRecomp`): on its
+  first start the renamed program takes over the data folder, log and crash markers the old
+  name left (`runtime/app_rename.h`; only the old one there: renamed, both there: the old one
+  is left alone). A recipe of the older kind still works: its folder is the name without
+  `Recomp`.
 - **Empty (all games)**: every recipe (`recipes/<console>/<game>/recipe.json`) goes into one exe,
   **RecompArch**, and the installed disc's game ID picks the game at run time. Useful for
   testing the engine against several games. With more than one game installed the launcher
@@ -44,7 +51,7 @@ There is no default single game. Details:
 
 | File | What it holds | Used by |
 |---|---|---|
-| `recipe.json` | Title, console (`gc` or `wii`; the recipe lives in `recipes/<console>/`), core (`core_gc_wii`; recipes for cores this checkout doesn't have are skipped by CMake), standalone program name and title (`app_name`, `app_title`), release names ("USA, Europe or Japan"), GameBanana id, motion profile (`sword` or empty), disc symbol file, HOME menu module, releases (game ID, name, generated-code namespace, and a `module` the release links at run time, or several `modules` that take turns at one place: see "Code modules"; and `executables`, the disc's other programs, see "Other programs on the disc"), optional `input_actions` (the game's names for the 12 Wii Remote button bindings, shown in the settings), optional `gecko` (Gecko code files per game ID, see below), optional `options` (the game options' JSON file, see "Game options") | CMake (the game table, `game_registry.cpp`), `tools/game_config.py`, `tools/regions.py` |
+| `recipe.json` | Title, console (`gc` or `wii`; the recipe lives in `recipes/<console>/`), core (`core_gc_wii`; recipes for cores this checkout doesn't have are skipped by CMake), standalone program name and title (`app_name`, `app_title`; the program's earlier names in `old_app_names`), release names ("USA, Europe or Japan"), GameBanana id, motion profile (`sword` or empty), disc symbol file, HOME menu module, releases (game ID, name, generated-code namespace, and a `module` the release links at run time, or several `modules` that take turns at one place: see "Code modules"; and `executables`, the disc's other programs, see "Other programs on the disc"), optional `input_actions` (the game's names for the 12 Wii Remote button bindings, shown in the settings), optional `gecko` (Gecko code files per game ID, see below), optional `options` (the game options' JSON file, see "Game options") | CMake (the game table, `game_registry.cpp`), `tools/game_config.py`, `tools/regions.py` |
 | `game_addrs.txt` | Game addresses by name, written down for the reference (first) release: the game's own; its SDK addresses are found by every build and kept once per SDK build in `recipes/sdk_masters/` ("SDK masters" below; `tools/recipe_guard.py`) | `tools/game_addrs.py` |
 | `game_addrs.inc` | Generated: every address in every release | runtime (`game_addrs.h`, `region.cpp`, `tas.cpp`), recompiler |
 | `sdk_names.txt` | SDK function names matched against Dolphin's signature database (experimental games; a built-in recipe has none: the build matches against `tools/data/totaldb.dsy` itself, which gives the same names) | `tools/build_generated.py` -> `tools/sigdb.py` |

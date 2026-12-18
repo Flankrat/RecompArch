@@ -44,6 +44,18 @@ function(recomparch_x360_game dir)
     set(proj "${CMAKE_BINARY_DIR}/games/${game}")
     set(RX_NAME "${app_name}")
     set(RX_TITLE "${app_title}")
+    # the program's names before (the recipe's "old_app_names", e.g. FreeRidersRecomp before
+    # RecompArch_FreeRiders, Dec 2026) as C strings, each followed by a comma: main.cpp.in
+    # takes over the per-user folder ReXGlue kept under an old name
+    set(RX_OLD_NAMES "")
+    string(JSON nold ERROR_VARIABLE old_err LENGTH "${j}" old_app_names)
+    if(NOT old_err AND nold GREATER 0)
+        math(EXPR lastold "${nold} - 1")
+        foreach(k RANGE ${lastold})
+            string(JSON oldname GET "${j}" old_app_names ${k})
+            string(APPEND RX_OLD_NAMES "\"${oldname}\", ")
+        endforeach()
+    endif()
     set(RX_XEX "${xex}")
     set(RX_HOOKS_DIR "${dir}/hooks")
     set(RX_OUT_DIR "${RECOMP_X360_OUT_DIR}")

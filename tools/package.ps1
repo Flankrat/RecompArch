@@ -3,7 +3,7 @@
 # included).
 #   powershell -ExecutionPolicy Bypass -File tools/package.ps1 [-App <program name>]
 # -App: the exe in out/ to package without ".exe": RecompArch (all games) or a game's
-# standalone program (its recipe's app_name, e.g. BlackKnightRecomp). Default: the most
+# standalone program (its recipe's app_name, e.g. RecompArch_BlackKnight). Default: the most
 # recently built program in out/.
 # The folder is portable: everything the program writes (installed game data in game/,
 # saves in nand/, config.ini, the log, mods, new shaders) goes next to the exe, and paths in

@@ -32,6 +32,20 @@ WORK = os.environ.get('RECOMP_WORK') or ROOT
 # for a hub somewhere else)
 HUB_GAMES = os.environ.get('RECOMP_HUB_GAMES') or os.path.join(ROOT, 'games')
 
+APP_PREFIX = 'RecompArch_'   # a game's program name: RecompArch_<folder> (new_game.py app_name)
+
+
+def hub_folder(app_name):
+    """A game's folder in the hub, games/<folder>/ (runtime/game_folder.h), from its recipe's
+    app_name: without the "RecompArch_" start (RecompArch_BlackKnight: BlackKnight), or, for a
+    name of the older kind (a player's own recipe made before the Dec 2026 rename), without
+    its "Recomp" end (BlackKnightRecomp: BlackKnight). The same as CMakeLists.txt, so a game
+    keeps its folder through the rename."""
+    if app_name.startswith(APP_PREFIX) and len(app_name) > len(APP_PREFIX):
+        return app_name[len(APP_PREFIX):]
+    return app_name[:-len('Recomp')] if app_name.endswith('Recomp') else app_name
+
+
 def display_path(path):
     """A path for messages and comments: relative to the checkout (or build kit) when it is
     inside it, else as it is. (os.path.relpath raises on Windows for another drive, such as an

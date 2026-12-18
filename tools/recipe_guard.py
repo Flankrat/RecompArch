@@ -133,7 +133,7 @@ def main():
         hub = os.path.abspath(args[i + 1])
         del args[i:i + 2]
     import json
-    from recipes import is_local, recipe_dirs
+    from recipes import hub_folder, is_local, recipe_dirs
     games = []
     for game, d in sorted(recipe_dirs().items()):
         cfg = json.load(open(os.path.join(d, 'recipe.json'), encoding='utf-8'))
@@ -143,9 +143,8 @@ def main():
     failed = []
     for game, cfg in games:
         env = dict(os.environ, RECOMP_GAME=game)
-        if hub:   # (the hub's layout: games/<app_name without "Recomp">/)
-            app = cfg.get('app_name', '')
-            folder = os.path.join(hub, 'games', app[:-len('Recomp')] if app.endswith('Recomp') else app)
+        if hub:   # (the hub's layout: games/<folder>/, recipes.hub_folder)
+            folder = os.path.join(hub, 'games', hub_folder(cfg.get('app_name', '')))
             env.update(RECOMP_HUB_GAMES=os.path.join(hub, 'games'), RECOMP_WORK=os.path.join(folder, 'build'))
         if subprocess.call([sys.executable, os.path.abspath(__file__), '--one'], env=env) != 0:
             failed.append(game)

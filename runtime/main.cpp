@@ -3,6 +3,7 @@
 // goes straight to a game, then runs the game on its own thread through the platform layer.
 #include "log.h"
 #include "app_info.h"
+#include "app_rename.h"
 #include "config.h"
 #include "crash_report.h"
 #include "dolphin_flags.h"
@@ -312,6 +313,11 @@ int main(int argc, char** argv)
         return Renderer_PrecompileShaders(argv[2]) != 0 ? 1 : 0;
 
     const std::string root = Platform_UserDir().string();
+    // a renamed program (BlackKnightRecomp -> RecompArch_BlackKnight, Dec 2026; app_rename.h):
+    // the log and crash markers its old name left in the data folder become its own, before
+    // the crash check below reads them (Platform_UserDir has already taken over the old data
+    // folder where it isn't next to the exe)
+    AppRename_Note(AppRename_MoveFiles(Platform_UserDir(), AppRename_Names(AppInfo::kOldNames), AppInfo::kName));
     // before the log is reopened: a session that ended badly gets its report from the old log
     CrashReport_SessionStart(Platform_UserDir());
 
@@ -323,6 +329,7 @@ int main(int argc, char** argv)
         if (std::strcmp(argv[i], "--log") == 0) logPath = argv[i + 1];
     CrashReport_SetLogPath(logPath);
     Log_Open(logPath.c_str());
+    for (const std::string& line : AppRename_TakeNotes()) LOG_INFO("{}", line);
 #if defined(__linux__) && !defined(__ANDROID__)
     if (!utf8Ctype) LOG_WARN("no UTF-8 locale found (tried C.UTF-8, C.utf8, en_US.UTF-8): files with non-ASCII names in an update or mod archive cannot be read");
 #endif

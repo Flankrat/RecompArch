@@ -7,6 +7,7 @@
 #include "app_info.h"
 #include "../../log.h"
 #include "../../crash_report.h"
+#include "../../app_rename.h"
 
 #ifdef __ANDROID__
 #include "../android/android.h"
@@ -435,7 +436,11 @@ fs::path Platform_UserDir()
     static const fs::path dir = [] {
         fs::path exeDir = Platform_ExeDir();
         if (!getenv("APPIMAGE") && access(exeDir.c_str(), W_OK) == 0) return exeDir;
-        fs::path d = XdgDir("XDG_DATA_HOME", ".local/share") / AppInfo::kName;
+        const fs::path base = XdgDir("XDG_DATA_HOME", ".local/share");
+        // a renamed program (BlackKnightRecomp -> RecompArch_BlackKnight, Dec 2026): the folder
+        // its old name used becomes its own, once (app_rename.h; logged once the log is open)
+        AppRename_Note(AppRename_MoveFolder(base, AppRename_Names(AppInfo::kOldNames), AppInfo::kName));
+        fs::path d = base / AppInfo::kName;
         std::error_code ec;
         fs::create_directories(d, ec);
         return d;

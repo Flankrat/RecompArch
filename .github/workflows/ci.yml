@@ -180,6 +180,9 @@ jobs:
       - name: recomparch_patch_test
         run: out/recomparch_patch_test
 
+      - name: recomparch_app_rename_test
+        run: out/recomparch_app_rename_test
+
       # Each game's standalone program must build on its own too: shared runtime code may name
       # functions only one game lists (Linux only, to keep the Windows job short). Runs after
       # the tests above, which use the all-games build.

@@ -11,7 +11,8 @@
 // next to the shared program, build kit and shader cache. The hub's own config.ini holds
 // the last game played and the settings a game starts from the first time it is picked.
 // A one-game program (a developer's standalone build) keeps all of it next to its exe, as
-// before. <folder> is GameInfo::folder (the recipe's app_name without "Recomp").
+// before. <folder> is GameInfo::folder (the recipe's app_name without "RecompArch_"; an older
+// recipe's without "Recomp": a game keeps its folder through the Dec 2026 rename).
 #include "game.h"
 
 #include <filesystem>

@@ -21,7 +21,7 @@ Only files committed to git are copied: the project's own source (GPL-2.0-or-lat
 local such as game data, generated code or dumps.
 
 Usage:
-  python tools/stage_build_kit.py --dest <app folder> [--app BrawlRecomp] [--platform windows|linux|android]
+  python tools/stage_build_kit.py --dest <app folder> [--app RecompArch_Brawl] [--platform windows|linux|android]
 """
 import argparse
 import os
