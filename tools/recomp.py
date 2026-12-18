@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Static recompiler of a GameCube/Wii game: every function of the selected game's releases
 (the game is the one tools/game_config.py selects) translated from PowerPC into C++ for the
 game's code library.

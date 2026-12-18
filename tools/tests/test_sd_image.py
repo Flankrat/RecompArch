@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/sd_image.py: an image made from a folder reads back the same (made-up
 files: long and short names, empty and multi-cluster files, nested folders).
 

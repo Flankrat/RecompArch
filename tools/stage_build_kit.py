@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Puts what a player's PC needs to build the game's code next to the program (which holds
 none; the launcher builds it from the player's own disc), so nothing has to be installed:
 

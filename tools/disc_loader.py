@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The code a disc runs between its programs (its apploader), compiled ahead of time from the disc.
 
   RECOMP_GAME=<game> python tools/disc_loader.py --list --image-dir <folder> [--work <build folder>]

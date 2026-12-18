@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Plays the tools/tas/missions/<Filter>.tas scripts in turn through tools/tas_run.ps1 on the "full" save.
 # Every script is played once per rate given in -Rates (30 and 60 fps unless told otherwise).
 #   powershell -ExecutionPolicy Bypass -File tools/tas_batch.ps1 [-Filter name*] [-Rates 30,60] [-Resume] [-Full]

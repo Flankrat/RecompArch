@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Plays one scripted-input file (docs/tas.md) against a private throwaway duplicate of a test save, so runs never change each other's saves.
 #   powershell -ExecutionPolicy Bypass -File tools/tas_run.ps1 -Script tools/tas/x.tas [-Fps60] [-Save base|full|none] [-Full] [-Scale N]
 # Collects into out/tas: the run's log (<tag>.log), its telemetry (<tag>.csv) and the

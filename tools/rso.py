@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Recompiler inputs for a HOME menu module, taken from a MEM2 memory dump.
 
   RECOMP_GAME=<game> python tools/rso.py GAMEID

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/patches.py (BPS, UPS, IPS, xdelta) on made-up data. The xdelta vectors
 were made by xdelta3 itself (recomparch_patch make-vcdiff); the DJW test runs when
 recomparch_patch is built.

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The Linux release of the hub: a portable folder RecompArch/ packed as
 # dist/publish-linux/RecompArch-<version>-linux-x86_64.tar.xz, the Linux twin of the Windows
 # zip (tools/package_all.ps1 -Publish -Hub), plus the updater's two files beside it:

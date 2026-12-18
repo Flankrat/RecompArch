@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The layout of an installed disc's code, for telling another version of a game apart from the
 supported one: what a player's report carries instead of the code itself.
 

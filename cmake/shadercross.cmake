@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Post-processing shaders (runtime/gx/postprocess.cpp) are written in Dolphin's GLSL format, and
 # are compiled the way Dolphin compiles shaders for its Vulkan and D3D backends: GLSL to SPIR-V
 # with glslang, then SPIR-V to HLSL with SPIRV-Cross (runtime/gx/glsl_hlsl.cpp), which every

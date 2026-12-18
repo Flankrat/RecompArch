@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Finds the SDK functions and variables the runtime needs (game_addrs.txt) in a game's main.dol.
 
   python tools/sdk_find.py <main.dol> <functions.json> [--console gc|wii] [--exclude GAME ...]

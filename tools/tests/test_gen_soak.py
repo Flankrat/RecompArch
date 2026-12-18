@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/gen_soak.py: the action table (each action's share over a long seeded run,
 each kind's line format and durations, the gaps between actions, stick ranges, move and slash
 lengths), determinism and the copied opening.

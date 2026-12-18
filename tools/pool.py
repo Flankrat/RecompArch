@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """A pool of workers for the build scripts (tools/recomp.py, tools/rel_modules.py):
 multiprocessing's process pool where there is one, else a pool of threads.
 

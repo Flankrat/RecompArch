@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Write a "soak" script of random inputs, for stability runs that last a long time.
 
 Usage:

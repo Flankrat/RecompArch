@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Recompiles the code module a release links at run time, from the recipe (no memory dump).
 
   RECOMP_GAME=<game> python tools/modules.py GAMEID     (tools/build_generated.py runs it)

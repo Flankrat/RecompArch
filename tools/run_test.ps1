@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Starts the program for a timed test run and stops it afterwards: copies of this exe still
 # running are stopped first and the shot_* files next to it are cleared, then it runs minimized
 # for up to -Seconds. Prints the CPU time it used when it had to be stopped, or its exit code

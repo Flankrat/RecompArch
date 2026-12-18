@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/recomp.py Generator.share_modules: module functions identical in several
 releases get one body, a caller is shared only when what it calls is the same function in
 every member, and the other releases' calls are renamed to the shared name.

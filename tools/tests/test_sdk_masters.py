@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for the SDK masters (recipes/sdk_masters/*.txt: one game per SDK build with its SDK
 addresses, tools/sdk_find.py load_masters) that need no game files, so they run in CI:
 

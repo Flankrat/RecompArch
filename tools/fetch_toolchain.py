@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Fetches the compiler and Python that ship with the program, so a player builds the
 game's code from their own disc without installing anything (tools/build_game_dll.py,
 tools/build_generated.py). Only what the build needs is kept:

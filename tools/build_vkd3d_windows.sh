@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
 # build_vkd3d_windows.sh - builds vkd3d-shader for 64-bit Windows (libvkd3d-shader-1.dll) with
 # MinGW-w64, for the Windows Vulkan and OpenGL backends (runtime/gx/vkd3d_util.h: they turn the
 # generated HLSL into SPIR-V with it, as the Linux and Android builds do with a static copy).

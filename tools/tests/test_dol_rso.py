@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/dol.py with every one of the 18 header slots in use, and for tools/rso.py's
 choice of data sections from a MEM2 dump (a section ending exactly at the dump's end is kept,
 one byte past it is not), for each sanity limit of the DOL header reader (just inside and just

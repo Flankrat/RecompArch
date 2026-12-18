@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Sets up a mod release that runs on top of another release's disc, like Project+ (the USA
 Brawl disc plus Project+'s SD card files).
 

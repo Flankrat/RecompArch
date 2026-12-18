@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # recomparch_game_icon(<target> <install dir> <out dir>): gives a game's program the game's own
 # picture as its icon (tools/game_icon.py: the Xbox 360 executable's title picture, the Xbox
 # executable's $$XTIMAGE, a GameCube/Wii banner). Used by the cores' programs (cores/x360,

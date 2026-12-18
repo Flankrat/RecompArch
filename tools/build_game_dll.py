@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Compiles a game's recompiled code (generated/<game>/, from tools/build_generated.py) into
 the library the program loads (runtime/cpu/game_dll.cpp): <game>.dll on Windows, <game>.so on
 Linux and Android (--target android: the Android app's, built on a PC or on the phone). This

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Builds game_addrs.inc for the selected game, with a column of addresses for each release.
 
   RECOMP_GAME=<game> python tools/game_addrs.py

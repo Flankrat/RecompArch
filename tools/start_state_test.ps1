@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 <#
 .SYNOPSIS
     Checks what the program decides at start-up from its command line and environment (B6 gate).

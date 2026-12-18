@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Yaz0 decompression: Nintendo's compression for files on GameCube and Wii discs (the Wind
 Waker demo's .rel modules on Zelda: Collector's Edition, .szs archives).
 

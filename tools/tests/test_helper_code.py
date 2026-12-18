@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for small helpers with made-up files in a temporary folder: game_addrs.all_addr_names
 (listing files), Region.out / repr, Executable.source_file.
 

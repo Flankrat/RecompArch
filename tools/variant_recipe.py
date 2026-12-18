@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """What a supported game's recipe knows, carried over to the experimental recipe of another
 revision of its disc (a "variant", runtime/install/local_games.h).
 

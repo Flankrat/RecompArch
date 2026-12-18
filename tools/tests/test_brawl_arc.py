@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/brawl_arc.py (Brawl .pac archives) and the archive paths in
 tools/rel_modules.py ("<archive>:<index>"), on a made-up archive.
 

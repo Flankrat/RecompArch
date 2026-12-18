@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/region_map.py on made-up release pairs (no game data): the data-section shifts
 learned from lis + low-half pairs in functions with the same code (the tenfold "unmoved" rule,
 the 1-in-50 tolerance, unsigned ori/oris, register tracking, same-size sections, small data

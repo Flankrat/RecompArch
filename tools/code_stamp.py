@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The stamp of what a game's code library is made from, so the program can tell a library
 built from older inputs and the launcher can offer to build it again (runtime/cpu/game_dll.cpp
 GameDll_Outdated).

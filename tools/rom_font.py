@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Makes the GameCube boot ROM's Western (ANSI) font the runtime gives games, from a TrueType
 font: runtime/hw/rom_font_ansi.inc (included by runtime/hw/exi.cpp).
 

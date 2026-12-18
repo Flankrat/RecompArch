@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for the routines found by their code: tools/code_patterns.py (setjmp/longjmp, the
 232-byte fiber switch) and tools/recomp.py FuncGen.task_switch_kind (task switches), on
 made-up code.

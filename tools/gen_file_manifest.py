@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Write the installed-file manifest (files_<game id>.inc) for the selected game.
 
 Usage:

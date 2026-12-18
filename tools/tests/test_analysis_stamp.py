@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for when tools/build_generated.py analyses main.dol again (functions.dol.sha1:
 analysis_stamp / analysis_current) and that an interpreted address inside a function
 (recomp_discovered.txt, given to tools/analyze.py as a start) becomes a function start.

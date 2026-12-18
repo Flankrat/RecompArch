@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Makes the generated C++ code of a game: every step from the installed disc to generated/<game>/.
 
   python tools/build_generated.py [options]

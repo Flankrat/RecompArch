@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Test of the order of 64-bit guest accesses to hardware registers (runtime/cpu/ppc_context.h
 ld64 / st64): on an MMIO address ([0xC8000000, 0xCE000000)) they make two 32-bit accesses, the
 word at ea (the high word) first and the word at ea + 4 second; a 64-bit store to the command

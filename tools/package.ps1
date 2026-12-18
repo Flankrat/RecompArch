@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Collects a playable build into a self-contained folder dist/<program> (no game data is
 # included).
 #   powershell -ExecutionPolicy Bypass -File tools/package.ps1 [-App <program name>]

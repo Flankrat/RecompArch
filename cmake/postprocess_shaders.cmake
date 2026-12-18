@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Dolphin's post-processing shaders (data/shaders/postprocess/*.glsl), built into the program:
 # postprocess_shaders.inc holds each one's name and text as bytes, for runtime/gx/postprocess.cpp
 # ({ "name", bytes, size }, ...). Made at configure time, and again when a shader changes.

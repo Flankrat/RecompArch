@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Read the export table of a Wii static module symbol file (.sel).
 
 A .sel file uses the RSO header layout; only the section table and the export

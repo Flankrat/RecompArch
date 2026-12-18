@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # One-step Windows build through the windows-clang preset from an ordinary PowerShell window: when no
 # Visual Studio developer environment is active it sets one up first (vswhere, Enter-VsDevShell),
 # configures once if build\windows-clang has no cache yet, then builds. The calling shell's

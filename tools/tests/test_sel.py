@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/sel.py on .sel files built here (no game data): the section table, the export
 table (names, values, section numbers), the order the exports come back in (the order of the
 export table on disk, whatever the values or the placing of the names are), the failure of a

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for tools/game_addrs.py with made-up releases (no game data): map_region's report of a
 code row whose mapped instruction differs, and main()'s rule that a routine found by its code
 (tools/code_patterns.py) at an address a listed name already has gets 0 in that release.

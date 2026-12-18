@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_config_test: checks that config.ini keeps the program folder portable
 // (runtime/config.cpp): paths inside the folder are written relative to it and read back
 // relative to the folder config.ini is in, so a copied or moved folder uses its own game

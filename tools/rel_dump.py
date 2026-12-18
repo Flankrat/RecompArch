@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Finds where a game links its .rel module, from a memory dump: the values for the recipe.
 
   RECOMP_GAME=<game> python tools/rel_dump.py GAMEID      (tools/build_generated.py runs it

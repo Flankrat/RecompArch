@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Writes VERSION_OUT, the build's version string: RECOMP_VERSION from the environment (whoever
 # packages a release puts the tag there, e.g. v0.1.5), otherwise git describe, otherwise "dev".
 # Called on every build, but the file is only rewritten when its content changes.

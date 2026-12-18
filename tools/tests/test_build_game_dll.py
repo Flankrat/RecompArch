@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """tools/build_game_dll.py: the source list and the incremental check (clang dependency files)."""
 import os
 import sys

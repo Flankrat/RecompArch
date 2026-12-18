@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // RecompArch-Updater: finishes an update the hub prepared (runtime/ui/updater.h), the way
 // Dolphin's Updater does: it runs while the hub is closed, so no program file is in use.
 //

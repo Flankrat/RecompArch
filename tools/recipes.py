@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Finds the game recipes: recipes/<console>/<game>/recipe.json, and the experimental games'
 recipes made on a player's PC, games/<folder>/recipe/recipe.json (local_recipe_dirs).
 
