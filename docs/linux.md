@@ -77,13 +77,32 @@ newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.
 
 ## Building
 
-Known to work: Ubuntu 26.04 with clang 21, and Ubuntu 22.04 with clang 15 and libstdc++ 13
-from the `ppa:ubuntu-toolchain-r/test` PPA (the release workflow uses the latter).
+Clang 19 or newer is required (CI and the Linux release use clang 19). Known to work: Debian 13
+and Ubuntu 26.04 (clang 19 or newer from the distribution), and Ubuntu 22.04 with clang 19
+from apt.llvm.org and libstdc++ 13 from the `ppa:ubuntu-toolchain-r/test` PPA (CI uses the
+latter).
 
-The packages, with their Debian/Ubuntu names:
+The clang that older releases ship (Ubuntu 22.04 has clang 14, Ubuntu 24.04 has clang 18,
+Debian 12 has clang 14) is too old and is not tested. Get clang 19 and lld 19 from LLVM's own
+apt repository (https://apt.llvm.org; the commands are for Ubuntu and Debian, the repository
+is named after your release):
 
 ```
-sudo apt-get install bison clang cmake flex libjson-perl ninja-build python3 \
+sudo apt-get install -y wget gnupg lsb-release
+wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+echo "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-19 main" | sudo tee /etc/apt/sources.list.d/llvm-19.list
+sudo apt-get update
+sudo apt-get install -y clang-19 lld-19
+```
+
+Then tell CMake to use it: add `-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19` to
+the `cmake --preset` line below, and `export RECOMP_LLVM=/usr/lib/llvm-19/bin` so the tools that
+build the game code find clang and `ld.lld` together.
+
+The other packages, with their Debian/Ubuntu names:
+
+```
+sudo apt-get install bison cmake flex libjson-perl ninja-build python3 \
     libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl-dev libgbm-dev \
     libgl-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
     libusb-1.0-0-dev libvulkan-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev \
@@ -91,7 +110,7 @@ sudo apt-get install bison clang cmake flex libjson-perl ninja-build python3 \
     libxtst-dev wayland-protocols
 ```
 
-The compiler needs C++20 with `<format>`: clang 15 or newer with libstdc++ 13 or newer, or
+The compiler needs C++20 with `<format>`: clang 19 or newer with libstdc++ 13 or newer, or
 with libc++ 17 or newer.
 
 `CMakeLists.txt` fixes a download URL and a SHA-256 hash for everything the first configure
