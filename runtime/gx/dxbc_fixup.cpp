@@ -115,7 +115,7 @@ bool ReorderProgram(uint8_t* prog, uint32_t chunkBytes)
         bool output;
     };
     std::vector<Instr> instrs;
-    int lastInput = -1;
+    int latestDeclarationSlot = -1;
     for (uint32_t pos = 2; pos < length;)
     {
         const uint32_t token = Load32(prog + (size_t)pos * 4);
@@ -129,22 +129,22 @@ bool ReorderProgram(uint8_t* prog, uint32_t chunkBytes)
         else
             len = (token >> 24) & 0x7F;
         if (len == 0 || len > length - pos) return false;   // the walk would lose its place
-        if (IsInputDecl(op)) lastInput = (int)instrs.size();
+        if (IsInputDecl(op)) latestDeclarationSlot = (int)instrs.size();
         instrs.push_back({ pos, len, IsOutputDecl(op) });
         pos += len;
     }
-    if (lastInput < 0) return false;
+    if (latestDeclarationSlot < 0) return false;
 
-    // the new order of instructions 0..lastInput: everything else as it was, then the outputs
+    // the new order of instructions 0..latestDeclarationSlot: everything else as it was, then the outputs
     std::vector<int> order;
     std::vector<int> outputs;
-    for (int i = 0; i <= lastInput; i++) (instrs[i].output ? outputs : order).push_back(i);
+    for (int i = 0; i <= latestDeclarationSlot; i++) (instrs[i].output ? outputs : order).push_back(i);
     if (outputs.empty()) return false;
     order.insert(order.end(), outputs.begin(), outputs.end());
 
     // copy the affected range out, then write it back in the new order (same total size)
     const uint32_t rangeStart = instrs[0].start;
-    const uint32_t rangeEnd = instrs[lastInput].start + instrs[lastInput].len;
+    const uint32_t rangeEnd = instrs[latestDeclarationSlot].start + instrs[latestDeclarationSlot].len;
     std::vector<uint8_t> old(prog + (size_t)rangeStart * 4, prog + (size_t)rangeEnd * 4);
     uint8_t* out = prog + (size_t)rangeStart * 4;
     for (int i : order)

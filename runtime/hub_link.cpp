@@ -29,7 +29,7 @@
 extern std::atomic<bool> g_pauseRequested;   // cpu/cpu.cpp
 extern int g_shaderMode;                     // gx: how new shaders are made (config.h shaderMode)
 extern bool g_asyncShaders;                  // gx: compile shaders in the background
-void Renderer_ResetSamplers();
+void Renderer_SamplerResetStub();
 namespace IOS::HLE
 {
 void USB_SetPassthroughSettings(const std::string& devices, bool disguisePlayStation);   // ios/usb/usb_compat.cpp
@@ -249,5 +249,5 @@ void HubLink_OnFrame()
     g_videoConfig.internalScale = n.internalScale;
     g_config.texturePack = n.texturePack;
     g_config.texturePackDir = n.texturePackDir;
-    Renderer_ResetSamplers();
+    Renderer_SamplerResetStub();
 }

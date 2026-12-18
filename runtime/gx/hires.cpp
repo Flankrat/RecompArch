@@ -19,7 +19,7 @@
 //   textures loaded on first use and kept (no asset library, no reload on change, no
 //   preloading); the _arb marker is only taken out of the name.
 // - Source/Core/VideoCommon/Assets/CustomTextureData.cpp: ParseDDSHeader, LoadDDSTexture,
-//   ReadMipLevel, the DDS structures from Microsoft's DDS.h (ParseDDSHeader, LoadDDS below).
+//   ReadMipLevel, the DDS structures from Microsoft's DDS.h (ParseDDSHeader, ImportDdsTextureBlob below).
 //   Reads from memory; BC1/2/3/7 and 32-bit RGBA (also from a DX10 header), sRGB read as
 //   plain; no 24-bit RGB; rows always packed (the header's pitch isn't used); DX10 cube maps
 //   and arrays read as layers; size, level and layer limits; a truncated plain texture keeps
@@ -793,7 +793,7 @@ bool ParseDDSHeader(const uint8_t* bytes, size_t size, DDSLoadInfo* info)
 
 // LoadDDSTexture, from memory. One layer: the levels that are whole (at least the first);
 // several: every level of every layer must be there.
-bool LoadDDS(const uint8_t* bytes, size_t size, DDSImage* image)
+bool ImportDdsTextureBlob(const uint8_t* bytes, size_t size, DDSImage* image)
 {
     DDSLoadInfo info;
     if (!ParseDDSHeader(bytes, size, &info)) return false;
@@ -887,7 +887,7 @@ GfxTexture* LoadHiresTexture(HiresEntry& entry, bool mipmapped)
         DDSImage image;
         if (!ReadWholeFile(entry.path, bytes))
             problem = "can't open it";
-        else if (!LoadDDS(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &image))
+        else if (!ImportDdsTextureBlob(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &image))
             problem = "not a .dds file RecompArch reads";
         else if (image.format != GfxFormat::RGBA8 && !Gfx_Caps().bcTextures)
             problem = "compressed, and this graphics backend has no BC formats";
@@ -932,7 +932,7 @@ GfxTexture* HiRes_TextureFromBytes(const std::string& bytes)
     if (IsDDS(bytes))
     {
         DDSImage image;
-        if (!LoadDDS(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &image)) return nullptr;
+        if (!ImportDdsTextureBlob(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &image)) return nullptr;
         return TextureFromDDS(image, 0);
     }
     uint32_t width = 0, height = 0;
@@ -952,7 +952,7 @@ GfxTexture* HiRes_LayeredFromBytes(const std::string& bytes, bool cube, std::str
         return nullptr;
     }
     DDSImage image;
-    if (!LoadDDS(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &image))
+    if (!ImportDdsTextureBlob(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &image))
     {
         why = "the .dds file can't be read; RecompArch reads BC1, BC2, BC3, BC7 (in whole 4x4 blocks) and 32-bit RGBA, "
               "and every layer must be complete";
