@@ -67,7 +67,7 @@ strip --strip-debug "$dist/RecompArch" "$dist/RecompArch-Updater"
 # build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
 "$python" "$root/tools/sentry_symbols.py" "$out/RecompArch" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
 cp -L "$out/libSDL3.so.0" "$out/libdxvk_d3d11.so.0" "$out/libdxvk_dxgi.so.0" "$dist/"
-cp "$root/README.md" "$root/LICENSE" "$dist/"
+cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$dist/"   # (README.md links to CREDITS.md)
 cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon (platform/linux/app_icon.cpp)
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one
 cp "$out"/licenses/* "$dist/licenses/"

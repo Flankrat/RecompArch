@@ -58,6 +58,8 @@ if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist 
 Copy-Item (Join-Path $root "README.md") $dist -Force
 # the program's licence has to go with the binary
 Copy-Item (Join-Path $root "LICENSE") $dist -Force
+# who and what the program builds on (Dolphin, BlackKnightRecomp, the libraries); README.md links to it
+Copy-Item (Join-Path $root "CREDITS.md") $dist -Force
 # the libraries' licences, which the build collects in out\licenses
 New-Item -ItemType Directory -Force (Join-Path $dist "licenses") | Out-Null
 Copy-Item (Join-Path $outDir "licenses\*") (Join-Path $dist "licenses") -Recurse -Force

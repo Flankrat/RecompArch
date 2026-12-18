@@ -51,6 +51,9 @@ def kit_files():
     files += [p for p in tracked('runtime') if p.endswith(('.h', '.cpp', '.inc', '.inl'))]
     files += tracked('recipes')
     files += [p for p in tracked('LICENSE', 'COPYING') if '/' not in p]                 # this project's licence
+    # and its credits (Dolphin, BlackKnightRecomp, the libraries): the Android app gets its project
+    # files only through this kit, so this is how CREDITS.md reaches it
+    files += [p for p in tracked('CREDITS.md') if '/' not in p]
     return files
 
 

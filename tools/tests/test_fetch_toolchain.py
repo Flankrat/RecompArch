@@ -87,6 +87,8 @@ class StageBuildKitTest(unittest.TestCase):
         self.assertIn('runtime/cpu/ppc_context.h', files)
         self.assertIn('runtime/cpu/game_dll_support.cpp', files)
         self.assertTrue(any(f.startswith('recipes/') for f in files))
+        self.assertIn('LICENSE', files)
+        self.assertIn('CREDITS.md', files)
         for f in files:
             self.assertFalse(f.startswith(('generated/', 'game/', 'out/', 'build/', 'tools/tests/')), f)
 

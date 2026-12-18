@@ -63,7 +63,7 @@ EOF
     cp "$root/data/icons/recomparch.png" "$appdir/usr/bin/"
 
     # the program's licence and those of everything packed with it
-    cp "$root/LICENSE" "$root/README.md" "$lic/"
+    cp "$root/LICENSE" "$root/README.md" "$root/CREDITS.md" "$lic/"
     cp "$build/_deps/sdl3-src/LICENSE.txt" "$lic/SDL3.txt"
     cp "$build/_deps/imgui-src/LICENSE.txt" "$lic/imgui.txt"
     cp "$build/vkd3d-2.1/src/vkd3d_build/LICENSE" "$lic/vkd3d-shader.txt"   # (PREFIX of vkd3d_build in CMakeLists.txt)
