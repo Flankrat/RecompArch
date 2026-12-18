@@ -639,17 +639,17 @@ void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::v
     }
 }
 
-std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& mods, const std::vector<std::string>& discFiles, const fs::path& discFilesDir)
+std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& modList, const std::vector<std::string>& gameFilePaths, const fs::path& installedFilesDir)
 {
     std::map<std::string, ModOverride> overlay;
-    const DiscPathIndex discPathIndex = BuildDiscPathIndex(discFiles);
+    const DiscPathIndex discPathIndex = BuildDiscPathIndex(gameFilePaths);
     std::map<std::string, std::vector<size_t>> contenders;   // disc path -> mod of each usable replacement offer
     std::map<std::string, std::vector<FilePatch>> patchQueues;
 
     // Per mod: offers, winners (first mod in list order), summary lines
-    for (size_t modPosition = 0; modPosition < mods.size(); ++modPosition)
+    for (size_t modPosition = 0; modPosition < modList.size(); ++modPosition)
     {
-        const ModInfo& modInfo = mods[modPosition];
+        const ModInfo& modInfo = modList[modPosition];
         if (!modInfo.enabled) continue;
         if (!modInfo.forRelease)
         {
@@ -688,8 +688,8 @@ std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>&
     {
         if (offeringMods.size() < 2) continue;
         std::vector<std::string> contenderTitles;
-        for (size_t position = 1; position < offeringMods.size(); ++position) contenderTitles.push_back(mods[offeringMods[position]].title);
-        LOG_WARN("mods: {} comes from several mods; {} is used, not {}", discPath, mods[offeringMods.front()].title,
+        for (size_t position = 1; position < offeringMods.size(); ++position) contenderTitles.push_back(modList[offeringMods[position]].title);
+        LOG_WARN("mods: {} comes from several mods; {} is used, not {}", discPath, modList[offeringMods.front()].title,
                  JoinWithCommas(contenderTitles));
     }
 
@@ -699,14 +699,14 @@ std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>&
         fs::path base;
         const auto replaced = overlay.find(discPath);
         if (replaced != overlay.end()) base = replaced->second.host;
-        else if (!discFilesDir.empty()) base = discFilesDir / PathFromUtf8(discPath);
+        else if (!installedFilesDir.empty()) base = installedFilesDir / PathFromUtf8(discPath);
         else
         {
             LOG_WARN("mods: patches for {} skipped: the installed game files are not known", discPath);
             continue;
         }
         ModOverride patchedOverride;
-        if (PatchFile(mods, discPath, base, queue, patchedOverride)) overlay[discPath] = patchedOverride;
+        if (PatchFile(modList, discPath, base, queue, patchedOverride)) overlay[discPath] = patchedOverride;
     }
 
     PruneCache(overlay);
