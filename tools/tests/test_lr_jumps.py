@@ -1,5 +1,5 @@
 """Tests for tools/recomp.py's blr used as a jump (FuncGen.lr_jump_kind, find_lr_jumps and the
-code insn emits for it): a blr whose LR the code before it set to a constant outside the
+code gen() makes for it): a blr whose LR the code before it set to a constant outside the
 function or to an argument jumps there (ppc_lr_jump) instead of returning; every real return
 (LR put back from the stack or from mflr, a leaf that never touched it, a value the walk can't
 follow) stays a plain return. On made-up code shaped like the games' (Wii apploader, Batman
@@ -18,7 +18,6 @@ TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 os.environ.setdefault('RECOMP_GAME', 'brawl')
 from recomp import FuncGen     # noqa: E402
-from ppc import decode         # noqa: E402
 
 START = 0x80001000
 BLR = 0x4E800020
@@ -85,33 +84,33 @@ class FakeDol:
         return self.words.get(a)
 
 
-def func(words, labels=(), code_jump=False, **rc):
-    """A FuncGen over words at START, with the labels gen would find, ready for find_lr_jumps
-    and insn (only what those paths read)."""
-    g = FuncGen.__new__(FuncGen)
-    g.dol = FakeDol({at(k): w for k, w in enumerate(words)})
-    g.start, g.end = START, at(len(words))
-    g.labels = set(labels)
-    g.ins, g.sw, g.ps, g.caves, g.jt = {}, {}, set(), [], {}
-    g.local_rets, g.save_rets, g.cave_returns = set(), [], set()
-    g.mmu = False
-    g.out = []
-    g.rc = types.SimpleNamespace(probes={}, patches={}, stack_jumps=(), dyn={}, **rc)
-    g.is_code_jump = lambda a, i: code_jump
-    return g
+def b(frm, to):
+    return (18 << 26) | ((to - frm) & 0x03FFFFFC)
+
+
+def func(words, labels=(), **settings):
+    """A FuncGen over words at START, built the way the generator builds one: a unit (the
+    image, is_func and its settings such as hot_entries, unwinders_ft) and the function's
+    entry. labels: addresses given another way in, by a "b" to each put after the words
+    (after the last instruction tested, so it never runs before it)."""
+    words = list(words)
+    for target in labels:
+        words.append(b(at(len(words)), target))
+    unit = types.SimpleNamespace(dol=FakeDol({at(k): w for k, w in enumerate(words)}),
+                                 is_func=lambda a: False, fname=lambda a: f'fn_{a:08X}', **settings)
+    return FuncGen(unit, {'start': START, 'end': at(len(words))})
 
 
 def kind(words, labels=()):
     """lr_jump_kind of the blr that ends words."""
-    g = func(words, labels)
-    return FuncGen.lr_jump_kind(g.dol.read32, START, at(len(words) - 1), set(labels))
+    dol = FakeDol({at(k): w for k, w in enumerate(words)})
+    return FuncGen.lr_jump_kind(dol.read32, START, at(len(words) - 1), set(labels))
 
 
 def emit(g, k):
-    """The C++ for the instruction at index k."""
-    g.out = []
-    g.insn(at(k), decode(g.dol.read32(at(k))))
-    return '\n'.join(s.strip() for s in g.out)
+    """The C++ gen() makes for the instruction at index k (its lines, stripped, joined by
+    spaces)."""
+    return ' '.join(s.strip() for s in g.gen().entries[1 + k].splitlines())
 
 
 class Jumps(unittest.TestCase):
@@ -122,9 +121,9 @@ class Jumps(unittest.TestCase):
                  mtlr(5), BLR]
         self.assertEqual(kind(words), ('const', 0x8132FF80))
         g = func(words)
-        g.lr_jumps = g.find_lr_jumps()
-        self.assertEqual(g.lr_jumps, {at(7): ('const', 0x8132FF80)})
-        self.assertIn('ppc_lr_jump(ctx, base, entry_lr_); return;', emit(g, 7))
+        self.assertEqual(g.find_lr_jumps(), {at(7): ('const', 0x8132FF80)})
+        # (incoming_lr: the LR the function was entered with, where ppc_lr_jump stops)
+        self.assertIn('ppc_lr_jump(ctx, base, incoming_lr); return;', emit(g, 7))
 
     def test_lis_ori(self):
         self.assertEqual(kind([lis(12, 0x8000), ori(12, 12, 0x3100), mtlr(12), BLR]), ('const', 0x80003100))
@@ -134,20 +133,20 @@ class Jumps(unittest.TestCase):
         self.assertEqual(kind([mtlr(3), BLR]), ('entry', 3))
         self.assertEqual(kind([mr(31, 4), addi(3, 0, 0), mtlr(31), BLR]), ('entry', 4))
         g = func([mtlr(3), BLR])
-        g.lr_jumps = g.find_lr_jumps()
-        self.assertIn(at(1), g.lr_jumps)
+        self.assertIn(at(1), g.find_lr_jumps())
 
     def test_code_jump_wins(self):
-        # the SDK's Run() ("sync; isync; mtlr r3; blr"): is_code_jump's GameStackJump, not this
-        g = func([0x7C0004AC, 0x4C00012C, mtlr(3), BLR], code_jump=True)
+        # the SDK's Run() ("sync; isync; mtlr r3; blr"): a code jump's GameStackJump, not this
+        g = func([0x7C0004AC, 0x4C00012C, mtlr(3), BLR])
         self.assertEqual(g.find_lr_jumps(), {})
+        self.assertEqual(emit(g, 3), 'ovr_GameStackJump(ctx, base); return;')
 
 
 class Returns(unittest.TestCase):
     def test_leaf(self):
         self.assertIsNone(kind([addi(3, 0, 1), BLR]))
         g = func([addi(3, 0, 1), BLR])
-        g.lr_jumps = g.find_lr_jumps()
+        self.assertEqual(g.find_lr_jumps(), {})
         self.assertEqual(emit(g, 1), 'return;')
 
     def test_epilogue(self):
@@ -260,29 +259,29 @@ class TableJumps(unittest.TestCase):
     def test_nes_read_handler(self):
         self.assertEqual(kind(NES_LOAD8_ABS), ('table', 29, 26))
         g = func(NES_LOAD8_ABS)
-        g.lr_jumps = g.find_lr_jumps()
-        self.assertEqual(g.lr_jumps, {at(9): ('table', 29, 26)})
-        out = emit(g, 9)
-        self.assertIn('{ ppc_lr_jump(ctx, base, entry_lr_); return; }', out)
-        self.assertIn('LR = table r29 + r26', out)
+        self.assertEqual(g.find_lr_jumps(), {at(9): ('table', 29, 26)})
+        self.assertEqual(emit(g, 9), 'ppc_lr_jump(ctx, base, incoming_lr); return;')
 
     def test_conditional_table_jump(self):
         # bltlr through the I/O handler table: the jump when cr0 LT holds, else on to the next
         g = func(NES_LOAD_IO)
-        self.assertEqual(FuncGen.lr_jump_kind(g.dol.read32, START, at(5)), ('table', 8, 7))
-        g.lr_jumps = g.find_lr_jumps()
-        self.assertEqual(set(g.lr_jumps), {at(5)})
+        self.assertEqual(FuncGen.lr_jump_kind(g.unit.dol.read32, START, at(5)), ('table', 8, 7))
+        self.assertEqual(set(g.find_lr_jumps()), {at(5)})
         out = emit(g, 5)
-        self.assertTrue(out.startswith('if (ctx.cr[0]) { ppc_lr_jump(ctx, base, entry_lr_); return; }'), out)
-        self.assertFalse(g.insn(at(5), decode(BLTLR)))   # (falls through when the condition fails)
+        self.assertTrue(out.startswith('if (ctx.cr[0]) { ppc_lr_jump(ctx, base, incoming_lr); return; }'), out)
+        # (falls through when the condition fails: a function ending with that bltlr goes on
+        # to the next address, where a plain blr's ends)
+        tail = func(NES_LOAD_IO[:6]).gen().entries[-1]
+        self.assertIn(f'PPC_CALL_INDIRECT(0x{at(6):08X}u);', tail)
+        self.assertEqual(func(NES_LOAD8_ABS).gen().entries[-1], '')
 
     def test_conditional_only_takes_tables(self):
         # a conditional blr after a constant or an argument isn't taken (only tables are)
         g = func([lis(5, 0x8133), addi(5, 5, -0x80), mtlr(5), cmpwi(3, 0), BLTLR, BLR])
-        self.assertIsNone(FuncGen.lr_jump_kind(g.dol.read32, START, at(4)))
+        self.assertIsNone(FuncGen.lr_jump_kind(g.unit.dol.read32, START, at(4)))
         g = func([mtlr(3), BLTLR, addi(3, 0, 0)])
         self.assertEqual(g.find_lr_jumps(), {})
-        self.assertEqual(emit(g, 1), 'if (ctx.cr[0]) return;')
+        self.assertEqual(emit(g, 1), 'if (ctx.cr[0]) { return; }')
 
     def test_unmasked_index_is_a_load(self):
         # the index made some other way (an add, a wide rlwinm of a word) or the low bits not
@@ -317,8 +316,7 @@ class TableJumps(unittest.TestCase):
         words = [stwu(1, -16, 1), MFLR_R0, stw(0, 20, 1), bl(at(3), 0x80000000), lwz(0, 20, 1), MTLR_R0,
                  addi(1, 1, 16), BLR]
         g = func(words)
-        g.lr_jumps = g.find_lr_jumps()
-        self.assertEqual(g.lr_jumps, {})
+        self.assertEqual(g.find_lr_jumps(), {})
         self.assertEqual(emit(g, 7), 'return;')
 
 
@@ -328,25 +326,23 @@ class TableCalls(unittest.TestCase):
 
     def test_nes_main_loop(self):
         g = func(NES_MAIN_LOOP, unwinders_ft={START})
-        g.table_calls = g.find_table_calls()
-        self.assertEqual(g.table_calls, {at(6)})
-        nxt = f'0x{at(7):08X}'
-        self.assertEqual(emit(g, 6), f'if (true) {{ uint32_t t_ = ctx.lr; ctx.lr = {nxt}; PPC_CALL_INDIRECT(t_); '
-                         f'if (ctx.lr != {nxt}) [[unlikely]] return; }}')
+        self.assertEqual(g.find_table_calls(), {at(6)})
+        nxt = f'0x{at(7):08X}u'
+        self.assertEqual(emit(g, 6), f'{{ const uint32_t target = ctx.lr & ~3u; ctx.lr = {nxt}; '
+                         f'PPC_CALL_INDIRECT(target); if (ctx.lr != {nxt}) return; }}')
 
     def test_plain_blrl_unchanged(self):
         # the same call in an ordinary function, or an ordinary call (a pointer from an
         # object) in an unwinder: the call as before
-        plain = f'if (true) {{ uint32_t t_ = ctx.lr; ctx.lr = 0x{at(7):08X}; PPC_CALL_INDIRECT(t_); }}'
+        plain = (f'{{ const uint32_t target = ctx.lr & ~3u; ctx.lr = 0x{at(7):08X}u; '
+                 'PPC_CALL_INDIRECT(target); }')
         g = func(NES_MAIN_LOOP)
-        g.table_calls = g.find_table_calls()
-        self.assertEqual(g.table_calls, set())
+        self.assertEqual(g.find_table_calls(), set())
         self.assertEqual(emit(g, 6), plain)
         words = [lwz(12, 8, 22), addi(3, 0, 0), mtlr(12), lwz(4, 0, 13), addi(5, 0, 0), addi(6, 0, 0), BLRL,
                  cmpwi(3, 0)]
         g = func(words, unwinders_ft={START})
-        g.table_calls = g.find_table_calls()
-        self.assertEqual(g.table_calls, set())
+        self.assertEqual(g.find_table_calls(), set())
         self.assertEqual(emit(g, 6), plain)
 
     def test_unwinders_fall_through(self):
