@@ -339,7 +339,7 @@ std::string Install_GameId(const fs::path& image)
         return r ? r->gameId : XboxDisc_TitleHex(t.titleId);
     }
     // a GameCube/Wii image: the game ID in its disc header
-    NodPtr disc = OpenDisc(image, error);
+    NodPtr disc{ OpenDisc(image, error) };
     NodDiscHeader h;
     if (!disc || nod_disc_header(disc.get(), &h) != NOD_RESULT_OK) return {};
     return std::string(h.game_id, 6);
@@ -656,7 +656,7 @@ bool Install_SetSourceImage(const fs::path& installDir, const fs::path& image)
 uint64_t Install_DiscSize(const fs::path& image)
 {
     std::string error;
-    NodPtr disc = OpenDisc(image, error);
+    const auto disc = OpenDisc(image, error);
     return disc ? nod_disc_size(disc.get()) : 0;   // the plain image's size, whatever the format
 }
 

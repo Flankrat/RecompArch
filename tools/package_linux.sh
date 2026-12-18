@@ -96,17 +96,19 @@ cp "$root"/data/shadercache/pipelines_*.bin "$shaders/" 2>/dev/null || true
 # fetched once, checked by SHA-256 and reused on later runs
 tools="$build/appimage-tools"
 mkdir -p "$tools"
-fetch() {   # fetch <url> <sha256> <file>
-    local url="$1" sum="$2" file="$3"
-    if [ -f "$file" ] && echo "$sum  $file" | sha256sum -c --status; then
+fetch() {
+    # keep a cached copy whose hash is right; else download beside it, verify, then put it in place
+    local download_address="$1" wanted_digest="$2" destination="$3"
+    if [ -f "$destination" ] && printf '%s  %s\n' "$wanted_digest" "$destination" | sha256sum -c --status; then
         return 0
     fi
-    curl -fLsS -o "$file.part" "$url"
-    if ! echo "$sum  $file.part" | sha256sum -c --status; then
-        echo "checksum mismatch: $url"
+    local partial_download="$destination.part"
+    curl --fail --location --silent --show-error --output "$partial_download" "$download_address"
+    if ! printf '%s  %s\n' "$wanted_digest" "$partial_download" | sha256sum -c --status; then
+        printf 'checksum mismatch: %s\n' "$download_address"
         exit 1
     fi
-    mv -f "$file.part" "$file"
+    mv -f "$partial_download" "$destination"
 }
 fetch https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
       ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 "$tools/appimagetool"

@@ -23,7 +23,9 @@ import argparse
 import os
 import random
 
-DEFAULT_HEAD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'scripts', 'bk_smoke.txt')
+# Absolute (links left as they are) folder this generator lives in.
+_FOLDER_OF_THIS_SCRIPT = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_HEAD = os.path.join(_FOLDER_OF_THIS_SCRIPT, 'scripts', 'bk_smoke.txt')
 
 # (share in percent, action name); picks are weighted by these shares.
 ACTIONS = [

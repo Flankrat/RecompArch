@@ -371,7 +371,8 @@ def main():
              '//',
              '//        ' + 'name,'.ljust(w + 1) + ' kind, '
              + ''.join((x + ',').ljust(12) for x in ids[:-1]) + ids[-1]]   # (IDs over their columns)
-    for name, kind, _, desc in rows:
+    for row in rows:
+        name, kind, _address, desc = row
         values = ', '.join(f'0x{c[name]:08X}' for c in cols)
         line = f'GAME_ADDR({(name + ",").ljust(w + 1)} {KINDS[kind]}, {values})'
         if desc:

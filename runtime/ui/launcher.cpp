@@ -245,7 +245,7 @@ struct State
     // the full file check (StartVerify): its thread, how far it is, whether it runs, what it found
     std::thread fullCheckThread;
     VerifyProgress verifyProgress;
-    std::atomic<bool> verifying{ false };
+    std::atomic_bool verifying = false;
     std::string verifyResult;
     // the check's answer for status/problem, which only the UI thread changes: the thread
     // fills these, then clears verifying; DrawHome takes them over (two threads writing one

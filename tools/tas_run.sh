@@ -84,7 +84,7 @@ log="$tasdir/$tag.log"
 [ -f "$exedir/RecompArch.log" ] && cp -f "$exedir/RecompArch.log" "$log"
 
 # shot names repeat between frame rates, so each run keeps its own
-if [ -d "$exedir/shots" ]; then
+if test -d "$exedir/shots"; then
     shots=()
     while IFS= read -r -d '' f; do shots+=("$f"); done \
         < <(find "$exedir/shots" -maxdepth 1 -type f -name '*.bmp' -newer "$marker" -print0)

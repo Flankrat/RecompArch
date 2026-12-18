@@ -671,7 +671,8 @@ void Config_Load(const std::string& path)
 
 bool Config_ReadInUse(Config& out)
 {
-    if (s_path.empty()) return false;
+    const bool settingsPathKnown = !s_path.empty();
+    if (!settingsPathKnown) return false;
     out = Config{};
     std::string text;
     if (s_layered && ReadFile(s_globalPath, text)) ParseInto(text, out, s_globalPath);

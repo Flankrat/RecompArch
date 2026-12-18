@@ -1642,7 +1642,9 @@ bool Video_Init()
     using namespace glb;
     Platform_LogHost();
     Window_UseOpenGL();
-    if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
+    const bool windowCreated =
+        Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen);
+    if (!windowCreated) return false;
     if (!CreateContext()) return false;
 #ifdef RECOMP_HAS_OVERLAY
     // in-game notices (ui/overlay.h): ImGui's OpenGL renderer, GLSL 4.10 core (this context

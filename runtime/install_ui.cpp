@@ -39,7 +39,7 @@ std::string Utf8(const fs::path& p)
 InstallResult InstallWithProgress(const fs::path& image, const fs::path& dest, std::string& error, fs::path& installedTo)
 {
     InstallProgress progress;
-    std::atomic<bool> finished{ false };
+    std::atomic_bool finished(false);
     InstallResult result = InstallResult::OpenFailed;
     std::thread worker([&] {
         result = Install_Run(image, dest, progress, error, GameFolder_PerGame(), &installedTo);
@@ -83,7 +83,10 @@ bool InstallUI_RunEx(const fs::path& dest, const std::string& foundImage, const 
                                               "\n\nInstall from it? (No: choose another image.)",
                                           MsgButtons::YesNoCancel, MsgIcon::Question);
         if (r == MsgResult::Cancel) return false;
-        if (r == MsgResult::Yes) image = foundImage;
+        if (MsgResult::Yes == r)
+        {
+            image = foundImage;
+        }
     }
     else if (!GameFolder_PerGame())
     {

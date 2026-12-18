@@ -493,7 +493,10 @@ int main(int argc, char** argv)
     // the game's own settings, before any of them is used below
     if (release && release->gameInfo) GameFolder_UseSettings(*release->gameInfo);
 
-    g_cfgFrameRate = fps60 ? 60 : g_config.frameRate;
+    if (fps60)
+        g_cfgFrameRate = 60;
+    else
+        g_cfgFrameRate = g_config.frameRate;
     g_gpuThread = g_config.gpuThread && !gfxOnCpuThread;
 
     Video_ApplyGameSettings(gameId);
@@ -533,7 +536,8 @@ int main(int argc, char** argv)
     if (!Region_Select(gameId, error)) FATAL("{}", error);
     CrashReport_SetGame(Region_Current(), dataDir);
 
-    Mods_SetLoaded(Mods_Scan(Mods_Roots(g_config.modsDir), g_config.mods, gameId));
+    const auto modFolders = Mods_Roots(g_config.modsDir);
+    Mods_SetLoaded(Mods_Scan(modFolders, g_config.mods, gameId));
     Mods_SetCacheDir(GameFolder_Current() / "mod_cache" / gameId);
 
     Gecko_Init(gameId, dataDir);

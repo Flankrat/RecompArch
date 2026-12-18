@@ -85,10 +85,13 @@ def field_getter(name):
 
 class Insn:
     """One decoded word: w, op, rc, oe, plus a read-only attribute per operand field."""
-    __slots__ = ('w', 'op', 'rc', 'oe')
+    __slots__ = ['w', 'op', 'rc', 'oe']
 
-    def __init__(self, word, mnemonic, rc, oe):
-        self.w, self.op, self.rc, self.oe = word, mnemonic, rc, oe
+    def __init__(self, encoded_value, operation_name, updates_condition_register, updates_summary_overflow):
+        self.w = encoded_value
+        self.op = operation_name
+        self.rc = updates_condition_register
+        self.oe = updates_summary_overflow
 
 
 # The operand attributes, made from the isa.yaml field and modifier definitions

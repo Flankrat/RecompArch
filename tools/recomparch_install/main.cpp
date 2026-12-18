@@ -22,21 +22,31 @@
 
 namespace fs = std::filesystem;
 
-// Starts work on a separate thread and calls report every half second while it runs. Returns
-// after work has finished.
-template <typename Work, typename Report>
-void RunWithReport(Work work, Report report)
+// Starts job on a separate thread and calls heartbeat every half second while it runs. Returns
+// after job has finished.
+template <typename JobCallable, typename HeartbeatCallable>
+void RunWithReport(JobCallable job, HeartbeatCallable heartbeat)
 {
-    std::atomic<bool> finished{ false };
-    std::thread worker([&] {
-        work();
-        finished = true;
+    std::atomic<bool> workFinished{ false };
+    std::thread worker([&job, &workFinished] {
+        job();
+        workFinished.store(true);
     });
-    while (!finished)
+
+    using ReportClock = std::chrono::steady_clock;
+    constexpr auto reportInterval = std::chrono::milliseconds(500);
+    constexpr auto pollStep = std::chrono::milliseconds(10);
+    auto nextReportAt = ReportClock::now() + reportInterval;
+    // short naps so the end of the job is seen quickly; a heartbeat only while it still runs
+    // (10 ms sleeps rather than one half-second wait, so the end of the work is noticed quickly)
+    for (;;)
     {
-        // 50 short sleeps, so the end of the work is noticed quickly
-        for (int i = 0; i < 50 && !finished; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        if (!finished) report();
+        std::this_thread::sleep_for(pollStep);
+        const bool reportDue = ReportClock::now() >= nextReportAt;
+        if (workFinished.load()) break;
+        if (!reportDue) continue;
+        heartbeat();
+        nextReportAt = ReportClock::now() + reportInterval;
     }
     worker.join();
 }
@@ -132,7 +142,8 @@ int main(int argc, char** argv)
     InstallResult result = InstallResult::Canceled;
     RunWithReport([&] { result = Install_Run(image, dest, progress, error, anyGame, &installedTo); },
                   [&] {
-                      uint64_t total = progress.total, done = progress.done;
+                      const auto total = static_cast<uint64_t>(progress.total.load());
+                      const auto done = static_cast<uint64_t>(progress.done.load());
                       if (!total) return;   // the file table isn't read yet
                       fprintf(stderr, "\r%3d%%  %llu of %llu MB", (int)(done * 100 / total), (unsigned long long)(done >> 20),
                              (unsigned long long)(total >> 20));

@@ -60,13 +60,14 @@ void (*s_liveHook)() = nullptr;   // the hub: a playing game takes the saved set
 // Called after a setting was changed: saves the settings. In the hub, a running game takes the saved
 // values (hub_link.h applies the ones that may change during play). A setting that needs a restart
 // brings up the restart question. For host InGame, the edited settings belong to the running game.
-void Changed(SettingsHost host, bool needsRestart)
+void Changed(SettingsHost shownIn, bool relaunchRequired)
 {
     Config_Save();
-    if (s_liveHook) s_liveHook();
-    // (in the game's own window: its speed, volume and texture dumping at once)
-    if (host == SettingsHost::InGame) Hotkeys_ApplySettings();
-    if (host == SettingsHost::InGame && needsRestart) s_openRestartPrompt = true;
+    if (s_liveHook != nullptr) s_liveHook();
+    // the launcher stops here: hotkeys and the restart box belong to a running game
+    if (shownIn != SettingsHost::InGame) return;
+    Hotkeys_ApplySettings();   // (in the game's own window: its speed, volume and texture dumping at once)
+    if (relaunchRequired) s_openRestartPrompt = true;
 }
 
 // True when the last item holds focus and the keyboard/controller cursor is showing. A control
@@ -149,7 +150,10 @@ bool Check(SettingsHost host, const char* label, bool& value, bool needsRestart,
 {
     bool changed = ImGui::Checkbox(Tagged(label, host, needsRestart).c_str(), &value);
     Help(help);
-    if (changed) Changed(host, needsRestart);
+    if (changed)
+    {
+        Changed(host, needsRestart);
+    }
     changed |= GameMark(host, &value, sizeof(value), needsRestart);
     return changed;
 }
@@ -172,7 +176,7 @@ bool Combo(SettingsHost host, const char* label, T& value, const T* values, cons
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
     if (ImGui::BeginCombo(Tagged(label, host, needsRestart).c_str(), count > 0 ? names[shown] : ""))
     {
-        for (int i = 0; i < count; i++)
+        for (int i = 0; count > i; ++i)
         {
             ImGui::PushID(i);
             if (ImGui::Selectable(names[i], i == shown) && i != shown)

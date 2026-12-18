@@ -264,7 +264,17 @@ void SetMotor(int chan, bool on)
     if (IsReal(chan))
         WiimoteReal_SetRumble(chan, on);
     else
-        Pad_SetRumble(chan, on ? 30000 : 0, on ? 20000 : 0);
+    {
+        // no real remote here: the player's PC pad shakes in its place
+        uint16_t lowMotorStrength = 0;
+        uint16_t highMotorStrength = 0;
+        if (on)
+        {
+            lowMotorStrength = 30000;
+            highMotorStrength = 20000;
+        }
+        Pad_SetRumble(chan, lowMotorStrength, highMotorStrength);
+    }
 }
 
 // How many samples are due on a clock that should tick at 200 Hz; moves the clock on by them.

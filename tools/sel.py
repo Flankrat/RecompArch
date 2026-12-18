@@ -38,7 +38,8 @@ def parse_sel(path):
 
     # Export table: 16-byte entries (name offset, value, section, hash).
     symbols = []
-    for i in range(exp_size // 16):
+    entry_count = exp_size // 16
+    for i in range(entry_count):
         name_rel, value, section, _hash = _words(data, exp_off + 16 * i, 4)
         start = names_off + name_rel
         end = data.index(b'\0', start)   # raises ValueError if the NUL is missing

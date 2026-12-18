@@ -113,7 +113,7 @@ if ($CopySaves -and -not ($recipe -and $recipe.core -in @("core_x360", "core_xbo
 # collected in out/shadercache become ready shader binaries on this Windows machine (D3DCompile),
 # so a fresh install skips the first-run compile; Wine and Proton players then need no
 # shader compiler from Wine for them.
-$dstCache = Join-Path $dist "shadercache"
+$dstCache = Join-Path -Path $dist -ChildPath 'shadercache'
 New-Item -ItemType Directory -Force $dstCache | Out-Null
 # (left from an earlier package; they are made again below)
 Remove-Item (Join-Path $dstCache "*.cso") -Force -ErrorAction SilentlyContinue

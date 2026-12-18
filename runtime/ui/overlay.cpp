@@ -23,7 +23,7 @@
 namespace
 {
 // set once the game backend's ImGui renderer is up (Overlay_SetReady); read by the render thread
-std::atomic<bool> s_ready{ false };
+std::atomic_bool s_ready = false;
 // the notices on screen (render thread only): notices.h's, and the interpreter notice
 constexpr uint64_t kNoticeMs = 8000;
 struct Shown

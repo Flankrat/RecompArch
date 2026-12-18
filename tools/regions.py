@@ -318,7 +318,8 @@ REFERENCE = REGIONS[0]   # the release whose addresses are written down
 
 def by_id(game_id):
     """The release (or other program) with this game ID; KeyError when there is none."""
-    for r in REGIONS:
-        if r.game_id == game_id:
-            return r
-    raise KeyError(game_id)
+    matching_entries = (release_entry for release_entry in REGIONS if release_entry.game_id == game_id)
+    first_entry = next(matching_entries, None)
+    if first_entry is None:
+        raise KeyError(game_id)
+    return first_entry

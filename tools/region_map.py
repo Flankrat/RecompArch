@@ -156,7 +156,10 @@ class RegionMap:
 
     def map_func(self, addr):
         """The start in b of the function that starts at addr in a, or None."""
-        return self.func_pairs.get(addr)
+        function_pairs = self.func_pairs
+        if addr not in function_pairs:
+            return None
+        return function_pairs[addr]
 
     # ------------------------------------------------------------------ data
 

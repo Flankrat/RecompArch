@@ -67,11 +67,13 @@ bool HashFile(const fs::path& path, std::string& hex, VerifyProgress* progress)
 }
 
 // the manifest entry of a release for this path, or null
-const KnownFile* Find(const GameRelease& rel, const char* path)
+const KnownFile* Find(const GameRelease& edition, const char* soughtName)
 {
-    for (size_t i = 0; i < rel.fileCount; i++)
-        if (strcmp(rel.files[i].path, path) == 0) return &rel.files[i];
-    return nullptr;
+    const std::span<const KnownFile> manifestEntries(edition.files, edition.fileCount);
+    const auto matchingEntry = std::find_if(manifestEntries.begin(), manifestEntries.end(),
+                                            [soughtName](const KnownFile& entry) { return std::strcmp(entry.path, soughtName) == 0; });
+    if (matchingEntry == manifestEntries.end()) return nullptr;
+    return &*matchingEntry;
 }
 
 // a manifest path ('/' separated, UTF-8) below the install folder
