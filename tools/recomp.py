@@ -3317,8 +3317,10 @@ class Generator:
         outdir_normalised = normalised_absolute_path(outdir)
         # (icon/: the program's icon, tools/game_icon.py writes it, build_generated.py runs it)
         keep = os.path.normcase(os.path.abspath(os.path.join(outdir, 'icon')))
+        folders_deepest_first = [(folder_visited, names_of_files) for folder_visited, _subfolders, names_of_files
+                                 in os.walk(outdir, topdown=False)]
         # stale files, then folders left empty, deepest first; outdir itself always stays
-        for d, _subfolders, file_names in os.walk(outdir, topdown=False):
+        for d, file_names in folders_deepest_first:
             if os.path.normcase(os.path.abspath(d)).startswith(keep):
                 continue
             file_paths = (os.path.join(d, file_name) for file_name in file_names)
