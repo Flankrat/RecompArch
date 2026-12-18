@@ -27,16 +27,24 @@ bool Md5_Hash(const void* data, size_t len, uint8_t out[16])
     return true;
 }
 
-bool Md5_File(const std::filesystem::path& file, uint8_t out[16])
+bool Md5_File(const std::filesystem::path& location, uint8_t fingerprint[16])
 {
-    std::unique_ptr<FILE, int (*)(FILE*)> f(fopen(file.c_str(), "rb"), fclose);
-    if (!f) return false;
-    md5_state_t state;
-    md5_init(&state);
-    std::vector<md5_byte_t> buf(1 << 20);
-    size_t n;
-    while ((n = fread(buf.data(), 1, buf.size(), f.get())) > 0) md5_append(&state, buf.data(), (int)n);
-    const bool ok = !ferror(f.get());   // (the loop also ends on a read error)
-    md5_finish(&state, out);
-    return ok;
+    // the stream is closed by the holder on every return path
+    auto closeFile = [](FILE* stream) { std::fclose(stream); };
+    std::unique_ptr<FILE, decltype(closeFile)> input(std::fopen(location.native().c_str(), "rb"), closeFile);
+    if (!input) return false;
+
+    md5_state_t running;
+    md5_init(&running);
+    constexpr size_t chunkBytes = size_t{ 1 } << 20;
+    std::vector<md5_byte_t> chunk(chunkBytes);
+    for (;;)
+    {
+        const size_t readCount = std::fread(chunk.data(), 1, chunkBytes, input.get());
+        if (readCount != 0) md5_append(&running, chunk.data(), static_cast<int>(readCount));
+        if (readCount < chunkBytes) break;   // end of file or a failed read
+    }
+    const bool readError = std::ferror(input.get()) != 0;
+    md5_finish(&running, fingerprint);   // the digest is written even after a failed read
+    return !readError;
 }

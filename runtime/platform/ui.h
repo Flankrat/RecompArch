@@ -6,34 +6,40 @@
 
 // Launcher-window, desktop-integration and file-dialog functions, implemented per platform.
 
-// ---- ImGui platform backend; window is an HWND or an SDL_Window* ----
-void UiBackend_Init(void* window);
-void UiBackend_NewFrame();
-void UiBackend_Shutdown();
+// ---- Handing things to the desktop ----
+void Shell_OpenFolder(const std::filesystem::path& folder);
+void Shell_OpenUrl(const std::string& link);
 
-// ---- Launcher window ----
-// Creates it hidden and centred on the desktop.
-void* UiWindow_Create(const char* title, int width, int height);
-void UiWindow_Show();
-// Handles pending events; false once the user closed the window. resizeW/resizeH get the new
-// client size if it changed, otherwise 0.
-bool UiWindow_Pump(uint32_t& resizeW, uint32_t& resizeH);
-// Drains window events while the hub thread is busy (e.g. installing) so the OS does not call
-// the window hung and the hang watchdog stays quiet; a resize or close is kept for the next Pump.
-void UiWindow_KeepResponding();
+// ---- The launcher window ----
+// Makes the window, still invisible and centred on the screen, with this caption and client size.
+void* UiWindow_Create(const char* caption, int pixelsWide, int pixelsHigh);
 void UiWindow_Destroy();
-// Borderless fullscreen on or off, and the current state.
-void UiWindow_SetFullscreen(bool on);
+void UiWindow_Show();
+// Holds the window above all others or lets it go (used while a game is shown inside it).
+void UiWindow_SetOnTop(bool pinned);
+// Borderless fullscreen: whether it is on, and switching it.
 bool UiWindow_Fullscreen();
-// Keeps the window above others (a game inside it asked for keep-on-top).
-void UiWindow_SetOnTop(bool on);
+void UiWindow_SetFullscreen(bool enabled);
+// Handles the queued events. Gives false once the user has asked for the window to close. Each of
+// the two outputs gets the client area's new width or height when it changed since the last call,
+// and 0 otherwise.
+bool UiWindow_Pump(uint32_t& newWidth, uint32_t& newHeight);
+// Empties the event queue while the hub thread is busy (e.g. installing), so the system does not flag
+// the window as unresponsive and the hang watchdog says nothing; a resize or close seen here waits for
+// the next Pump.
+void UiWindow_KeepResponding();
 
-// ---- Desktop ----
-void Shell_OpenUrl(const std::string& url);
-void Shell_OpenFolder(const std::filesystem::path& dir);
+// ---- ImGui's platform side ----
+// nativeWindow: the HWND on Windows, the SDL window elsewhere.
+void UiBackend_Init(void* nativeWindow);
+void UiBackend_Shutdown();
+void UiBackend_NewFrame();
 
-// ---- File pickers (false: cancelled; out receives the choice) ----
-bool Dialog_PickDiscImage(std::filesystem::path& out);
+// ---- File pickers ----
+// Every picker gives false when the user backs out; otherwise the picked path is written to its
+// first argument and the result is true.
+// A disc image of a game.
+bool Dialog_PickDiscImage(std::filesystem::path& picked);
 // A .zip (e.g. a mod download).
 bool Dialog_PickZip(std::filesystem::path& out, const std::string& title);
 // A key file (Wii common key, install/wii_key.h).
@@ -44,18 +50,18 @@ bool Dialog_PickFolder(std::filesystem::path& out, const std::string& title);
 bool Dialog_PickSaveFile(std::filesystem::path& out, const std::string& title);
 // A GBA ROM, or the BIOS when bios is true (hw/gba_core.h).
 bool Dialog_PickGbaFile(std::filesystem::path& out, const std::string& title, bool bios);
-// A Skylanders figure file (.sky/.bin/.dmp), or a Disney Infinity one (.bin) when infinity is true (ios/usb/figures.h).
-bool Dialog_PickFigureFile(std::filesystem::path& out, const std::string& title, bool infinity);
+// A Skylanders figure file (.sky/.bin/.dmp), or a Disney Infinity one (.bin) when disneyInfinity is
+// true (ios/usb/figures.h).
+bool Dialog_PickFigureFile(std::filesystem::path& picked, const std::string& caption, bool disneyInfinity);
 
-// Modal-style progress window with two text lines.
+// Shows how far a lengthy task has got, with a bar and a pair of message lines, and lets the user ask to stop.
 class ProgressDialog
 {
-public:
-    ProgressDialog(const std::string& title, const std::string& line1, const std::string& line2);
-    ~ProgressDialog();
-    // Shows done/total; returns true when the user asked to cancel.
-    bool Update(uint64_t done, uint64_t total);
+    void* impl;   // what the platform keeps for the window
 
-private:
-    void* impl;   // platform state
+public:
+    // Moves the bar to completed out of overall; true once the user has asked to cancel.
+    bool Update(uint64_t completed, uint64_t overall);
+    ~ProgressDialog();
+    ProgressDialog(const std::string& caption, const std::string& upperLine, const std::string& lowerLine);
 };

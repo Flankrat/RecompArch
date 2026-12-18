@@ -48,15 +48,23 @@ bool Md5_Hash(const void* data, size_t len, uint8_t out[16])
     return md5.ok && md5.Add(data, len) && md5.Finish(out);
 }
 
-bool Md5_File(const std::filesystem::path& file, uint8_t out[16])
+bool Md5_File(const std::filesystem::path& location, uint8_t fingerprint[16])
 {
-    std::unique_ptr<FILE, int (*)(FILE*)> f(_wfopen(file.c_str(), L"rb"), fclose);
-    if (!f) return false;
-    CngMd5 md5;
-    if (!md5.ok) return false;
-    std::vector<uint8_t> buf(1 << 20);
-    size_t n;
-    while ((n = fread(buf.data(), 1, buf.size(), f.get())) > 0)
-        if (!md5.Add(buf.data(), n)) return false;
-    return !ferror(f.get()) && md5.Finish(out);
+    // the holder closes the stream whichever way the function is left
+    auto closeFile = [](FILE* stream) { std::fclose(stream); };
+    std::unique_ptr<FILE, decltype(closeFile)> input(_wfopen(location.native().c_str(), L"rb"), closeFile);
+    if (!input) return false;
+
+    CngMd5 hasher;
+    if (!hasher.ok) return false;
+    constexpr size_t chunkBytes = size_t{ 1 } << 20;
+    std::vector<uint8_t> chunk(chunkBytes);
+    for (;;)
+    {
+        const size_t readCount = std::fread(chunk.data(), 1, chunkBytes, input.get());
+        if (readCount != 0 && !hasher.Add(chunk.data(), readCount)) return false;
+        if (readCount < chunkBytes) break;   // end of file or a failed read
+    }
+    if (std::ferror(input.get()) != 0) return false;
+    return hasher.Finish(fingerprint);
 }

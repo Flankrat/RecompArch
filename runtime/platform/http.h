@@ -8,16 +8,19 @@
 #include <string>
 #include <vector>
 
-// Downloads url with a GET and hands the body to sink in pieces as it arrives.
-// - Redirects are followed, but never from https to http.
-// - sink returning false stops the download.
-// - Returns false, with a message in error, on a transport failure, a status other than 200
-//   (206 for a range request), a body above maxBytes (checked against Content-Length first and
-//   again while reading), sink returning false, or progress->cancel being set.
-// - range "first-last" (inclusive byte offsets) asks for that slice only; the reply must be one
-//   206 part. With a range the caller, not this function, sets progress->total.
-bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*, size_t)>& sink, std::string& error,
-                HttpProgress* progress, uint64_t maxBytes, const std::string& range = {});
+// Streams one download: the reply body is passed to consume piece after piece as it comes in, and
+// consume answering false ends the transfer. Redirects are followed, but never from https to plain
+// http. The call returns false with a reason in whyFailed when the connection fails, the status is
+// not 200 (206 when byteWindow is set), the body exceeds ceiling (tested against the announced size
+// before reading and again on the bytes counted while reading), consume stopped it, or
+// tracker->cancel became true. byteWindow, when not empty, is "first-last" with both offsets
+// included and must come back as one 206 part; the caller fills tracker->total itself then.
+bool Http_Fetch(const std::string& location,
+                const std::function<bool(const uint8_t*, size_t)>& consume,
+                std::string& whyFailed,
+                HttpProgress* tracker,
+                uint64_t ceiling,
+                const std::string& byteWindow = {});
 
 // Result of Http_Request.
 struct HttpAnswer

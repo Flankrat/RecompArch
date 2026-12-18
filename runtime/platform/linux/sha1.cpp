@@ -221,35 +221,38 @@ void SHA1Final(unsigned char digest[20], SHA1_CTX* context)
 }
 }   // namespace
 
-// ---------------------------------------------------------------- the Sha1 class (RecompArch)
+// ======== RecompArch: the Sha1 class and Sha1_Hash, built on Reid's functions above ========
 
-Sha1::Sha1() : impl(new SHA1_CTX)
+Sha1::Sha1()
 {
-    SHA1Init((SHA1_CTX*)impl);
+    SHA1_CTX* context = new SHA1_CTX;
+    SHA1Init(context);
+    impl = context;
 }
 
-Sha1::~Sha1() { delete (SHA1_CTX*)impl; }
+Sha1::~Sha1() { delete static_cast<SHA1_CTX*>(impl); }
 
-void Sha1::Update(const void* data, size_t len)
+void Sha1::Update(const void* source, size_t length)
 {
-    SHA1_CTX* ctx = (SHA1_CTX*)impl;
-    const unsigned char* p = (const unsigned char*)data;
-    // Reid's routine counts the length in 32 bits: feed it in pieces below 512 MiB
-    while (len > 0)
+    // SHA1Update keeps the bit count of one call in 32 bits, so no single call gets more than 2^29 bytes.
+    constexpr size_t largestPiece = size_t{ 1 } << 29;
+    SHA1_CTX* context = static_cast<SHA1_CTX*>(impl);
+    const unsigned char* cursor = static_cast<const unsigned char*>(source);
+    for (size_t remaining = length; remaining != 0;)
     {
-        const uint32_t n = (uint32_t)std::min<size_t>(len, 1u << 29);
-        SHA1Update(ctx, p, n);
-        p += n;
-        len -= n;
+        const size_t piece = std::min(remaining, largestPiece);
+        SHA1Update(context, cursor, static_cast<uint32_t>(piece));
+        cursor += piece;
+        remaining -= piece;
     }
 }
 
-void Sha1::Final(uint8_t out[20]) { SHA1Final(out, (SHA1_CTX*)impl); }
+void Sha1::Final(uint8_t fingerprint[20]) { SHA1Final(fingerprint, static_cast<SHA1_CTX*>(impl)); }
 
-bool Sha1_Hash(const void* data, size_t len, uint8_t out[20])
+bool Sha1_Hash(const void* source, size_t length, uint8_t fingerprint[20])
 {
-    Sha1 h;
-    h.Update(data, len);
-    h.Final(out);
+    Sha1 hasher;
+    hasher.Update(source, length);
+    hasher.Final(fingerprint);
     return true;
 }

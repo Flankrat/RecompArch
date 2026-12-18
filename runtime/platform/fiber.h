@@ -4,15 +4,18 @@
 
 // Cooperative host fibers; the guest thread scheduler (kernel/threads.cpp) runs guest threads on them.
 
-// Entry point of a fiber; it must never return.
-typedef void (*FiberProc)(void* arg);
+// What a fiber runs: gets the pointer given at creation and never comes back.
+using FiberProc = void (*)(void*);
 
-// Turns the calling thread's current execution into its first fiber and returns its handle.
+// -- Making and releasing fibers --
+// A fresh fiber whose stack is reserveSize bytes; once switched to, it calls start(startArgument).
+void* Fiber_Create(size_t reserveSize, FiberProc start, void* startArgument);
+// Frees a fiber that is parked (not the one running right now).
+void Fiber_Delete(void* parked);
+
+// -- Running on fibers --
+// Resumes the given fiber. Control comes back here when another fiber switches to the caller again,
+// with every register the calling convention keeps across calls (FP rounding/exception modes too) as it was.
+void Fiber_Switch(void* destination);
+// Makes the calling thread a fiber (its first one) and hands back that fiber.
 void* Fiber_FromThread();
-// New fiber with a stack of stackSize bytes (may be committed lazily) that starts in fn(arg).
-void* Fiber_Create(size_t stackSize, FiberProc fn, void* arg);
-// Switches to another fiber; comes back when something switches to the caller again.
-// Callee-saved registers and the floating-point control state are kept across the switch.
-void Fiber_Switch(void* to);
-// Frees a fiber that is not currently running.
-void Fiber_Delete(void* fiber);

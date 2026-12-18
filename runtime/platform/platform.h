@@ -9,31 +9,36 @@
 // Everything the portable runtime needs from the host OS. Implemented in platform/win32,
 // platform/linux and platform/android.
 
-// ---- Process ----
-// First call in main(); keeps the command line for restarts (Windows also opts out of power throttling).
-void Platform_Init(int argc, char** argv);
-// Runs the game entry point. Windows: on the calling thread. Linux: on a new big-stack thread
-// while the main thread runs the window event loop.
-[[noreturn]] void Platform_RunGame(void (*game)());
-// Writes host details useful in a bug report to the log.
-void Platform_LogHost();
-// Ends the process at once, without cleanup.
-[[noreturn]] void Platform_Terminate(int code);
-// --console: makes program output visible in a console (Windows attaches to the parent's console
-// or opens one, since the exe is a GUI program). No-op elsewhere.
+// ---- Other programs, and this one again ----
+// Searches the PATH directories for programName (Windows appends .exe); an empty path when absent.
+std::filesystem::path Platform_FindProgram(const std::string& programName);
+// Swaps this program for target, started in startFolder with argumentList. Linux replaces the
+// process image; Windows starts a new process and then quits this one. Coming back means it failed.
+// Used to launch a game of another core (runtime/external.cpp).
+bool Platform_ExecProgram(const std::filesystem::path& target, const std::vector<std::string>& argumentList,
+                          const std::filesystem::path& startFolder, std::string& reason);
+// Launches a new copy with the original command line (with the skip-launcher option added when
+// bypassLauncher), then leaves: abruptly when hardStop, otherwise through a normal exit.
+[[noreturn]] void Platform_Restart(bool bypassLauncher, bool hardStop);
+
+// ---- This process from start to end ----
+// For --console: lets the output show in a console window (Windows uses the parent's console or makes
+// one); has no effect on other systems.
 void Platform_OpenConsole();
-// Normal process exit.
-[[noreturn]] void Platform_ExitProcess(int code);
-// Starts this program again with the same arguments (plus --skip-launcher if asked), then ends
-// the current process via Terminate or ExitProcess depending on `terminate`.
-[[noreturn]] void Platform_Restart(bool skipLauncher, bool terminate);
-// Replaces this program with another (used to launch a game of another core, runtime/external.cpp).
-// Linux: exec in place (an AppImage stays mounted); Windows: new process, then this one exits.
-// Returns only on failure, with the reason in error.
-bool Platform_ExecProgram(const std::filesystem::path& exe, const std::vector<std::string>& args,
-                          const std::filesystem::path& workDir, std::string& error);
-// Looks a program up on PATH (Windows adds .exe); empty path if not found.
-std::filesystem::path Platform_FindProgram(const std::string& name);
+// Run before anything else in main. Stores argc/argv so Platform_Restart can launch the same command
+// again; on Windows it additionally disables the system's power-saving slowdown for this process.
+void Platform_Init(int count, char** values);
+// Puts details about the machine and system into the log, for bug reports.
+void Platform_LogHost();
+// Hands control to the game's entry. Windows runs it right on this thread; Linux gives it a new thread
+// with a large stack and keeps the main thread for window events.
+[[noreturn]] void Platform_RunGame(void (*startRoutine)());
+
+// ---- Leaving ----
+// Ends the program the ordinary way.
+[[noreturn]] void Platform_ExitProcess(int status);
+// Ends the program on the spot, skipping every cleanup step.
+[[noreturn]] void Platform_Terminate(int status);
 
 // ---- Child processes ----
 // Opaque handle to a started child.
@@ -78,75 +83,79 @@ std::vector<std::string> Platform_ParentLines();
 // Writes one line back to the hub on this program's output, the way log lines go.
 void Platform_ParentSend(const std::string& line);
 
-// ---- Paths and files ----
-// Directory holding the executable.
-std::filesystem::path Platform_ExeDir();
-// The executable file itself (the hub starts it again to run a game, ui/hub_game.h).
-std::filesystem::path Platform_ExePath();
-// Where the program writes its data: the executable's folder normally, or the XDG data
-// directory when running from an AppImage or a read-only location.
-std::filesystem::path Platform_UserDir();
-// Dolphin's per-user folder (GC/, Wii/, Load/ ...), at its default place or where Dolphin was
-// told to use; empty if it cannot be determined.
-std::filesystem::path Platform_DolphinUserDir();
-// Dolphin's custom texture folder.
-std::filesystem::path Platform_DolphinTextureDir();
-// Replaces `to` with `from` atomically.
-bool Platform_ReplaceFile(const std::string& from, const std::string& to);
-// Font file for the UI, and extra fonts for glyphs it lacks.
-std::string Platform_UiFont();
-std::vector<std::string> Platform_UiFallbackFonts();
-// Converts a wide string to UTF-8.
-std::string Platform_Utf8(const wchar_t* s);
+// ---- Dialog boxes ----
+// The numbers are fixed: the Linux side turns them into ints and back.
+enum class MsgIcon { Question = 1, Error = 2, Info = 0 };
+enum class MsgButtons { YesNoCancel = 2, OkCancel = 1, Ok = 0 };
+enum class MsgResult { No = 3, Yes = 2, Cancel = 1, Ok = 0 };
+// The box shown for fatal errors and crashes.
+void Platform_ErrorBox(const std::string& heading, const std::string& message);
+// Asks the user with the chosen set of buttons and symbol; gives back the button picked.
+MsgResult Platform_MessageBox(const std::string& heading, const std::string& message, MsgButtons choices,
+                              MsgIcon symbol);
 
-// ---- Time ----
-// Milliseconds since an arbitrary start.
-uint64_t Platform_TickMs();
-// High-resolution counter and its ticks per second.
-uint64_t Platform_PerfCounter();
+// ---- Memory ----
+// Page-aligned, zero-filled memory that is never given back.
+void* Platform_AllocPages(size_t size);
+
+// ---- Clocks ----
+// Ticks per second of Platform_PerfCounter.
 uint64_t Platform_PerfFrequency();
-// CPU time used so far by the calling thread, in ns (kernel/threads.cpp). It does not advance
-// while the thread waits. Windows estimates it from cycle counts assuming 3 GHz.
+// High-resolution counter for measuring short spans.
+uint64_t Platform_PerfCounter();
+// Nanoseconds of processor time the calling thread has used (kernel/threads.cpp); standing still
+// while it waits. (Windows derives it from cycle counts, taking 3 GHz.)
 uint64_t Platform_ThreadCpuNs();
-// Sleeps the calling thread.
-void Platform_SleepMs(uint32_t ms);
+// Milliseconds on a steady clock.
+uint64_t Platform_TickMs();
+// Blocks the calling thread for duration milliseconds.
+void Platform_SleepMs(uint32_t duration);
 
-// ---- Threads ----
+// ---- Thread settings ----
 enum class ThreadPriority { BelowNormal, TimeCritical };
-// Names the calling thread for debuggers/profilers.
-void Thread_SetName(const char* name);
-void Thread_SetPriority(ThreadPriority p);
+// Labels the calling thread for debuggers and profilers.
+void Thread_SetName(const char* label);
+void Thread_SetPriority(ThreadPriority level);
 
-// Auto-reset event: Set wakes exactly one waiter, or the next thread to wait if nobody is waiting.
+// Signal that clears itself again: one Set releases a single blocked Wait, and if no thread is
+// blocked at that moment the signal stays pending for whichever thread calls Wait next.
 class PlatformEvent
 {
 public:
-    PlatformEvent();
     ~PlatformEvent();
-    PlatformEvent(const PlatformEvent&) = delete;
+    void* impl;   // the platform's own event object
     PlatformEvent& operator=(const PlatformEvent&) = delete;
-    // Signals the event.
     void Set();
-    // Returns when signalled or after ms milliseconds.
-    void Wait(uint32_t ms);
-    // Platform state; the platform sources access it directly.
-    void* impl;
+    PlatformEvent();
+    // Returns once Set has been called or after timeout milliseconds, whichever is first.
+    void Wait(uint32_t timeout);
+    PlatformEvent(const PlatformEvent&) = delete;
 };
 
-// Prepares the scheduler's timer thread: high priority, and sub-millisecond waits even while
-// the window is minimised.
+// ---- Scheduler timer thread ----
+// Waits until alarm is set or delay (in 100 ns units) has gone by.
+void Platform_TimerWait(PlatformEvent& alarm, uint64_t delay);
+// Gives the calling thread (the scheduler's timer) high priority and waits finer than a millisecond,
+// also while the window is minimised.
 void Platform_TimerThreadSetup();
-// Waits until wake is set or hns 100-ns units have elapsed.
-void Platform_TimerWait(PlatformEvent& wake, uint64_t hns);
 
-// ---- Memory ----
-// Zero-filled, page-aligned memory that is never freed.
-void* Platform_AllocPages(size_t bytes);
-
-// ---- Dialogs ----
-enum class MsgButtons { Ok, OkCancel, YesNoCancel };
-enum class MsgIcon { Info, Question, Error };
-enum class MsgResult { Ok, Cancel, Yes, No };
-MsgResult Platform_MessageBox(const std::string& title, const std::string& text, MsgButtons buttons, MsgIcon icon);
-// The box shown for fatal errors and crashes.
-void Platform_ErrorBox(const std::string& title, const std::string& text);
+// ---- Folders, fonts and file helpers ----
+// Where the program keeps its data: next to the executable, or the XDG data folder when running as an
+// AppImage or from a place it cannot write to.
+std::filesystem::path Platform_UserDir();
+// The interface font, then the extra font files tried for characters it lacks.
+std::string Platform_UiFont();
+std::vector<std::string> Platform_UiFallbackFonts();
+// The folder holding the executable, then the executable file itself (the hub starts it again to run
+// a game, ui/hub_game.h).
+std::filesystem::path Platform_ExeDir();
+std::filesystem::path Platform_ExePath();
+// Dolphin's per-user folder (GC/, Wii/, Load/ ...), at its default place or where Dolphin was
+// told to use; empty if it cannot be determined.
+std::filesystem::path Platform_DolphinUserDir();
+// Dolphin's folder for custom textures.
+std::filesystem::path Platform_DolphinTextureDir();
+// Puts newFile in place of oldFile in one atomic step.
+bool Platform_ReplaceFile(const std::string& newFile, const std::string& oldFile);
+// A wide string as UTF-8.
+std::string Platform_Utf8(const wchar_t* source);

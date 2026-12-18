@@ -123,7 +123,7 @@ void AudioOut_PushDSP(const uint8_t* data, uint32_t bytes, uint32_t sampleRate)
     if (!s_dspVoice) return;
     // each frame is 4 bytes: right then left, both big-endian; staged as left, right in host order
     const uint32_t frames = bytes / 4;
-    for (uint32_t i = 0; i < frames; i++)
+    for (uint32_t i = 0; i != frames; ++i)
     {
         const uint8_t* f = data + i * 4;
         int16_t right = (int16_t)((f[0] << 8) | f[1]);

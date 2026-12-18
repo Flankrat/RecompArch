@@ -89,7 +89,7 @@ static thread_local WatchPending t_watchPending;
 // uncached and physical view of the same memory)
 static void WatchProtect(DWORD prot)
 {
-    uint32_t phys = s_watchAddr & 0x1FFFFFFF;
+    const uint32_t phys = s_watchAddr & ~0xE0000000u;   // drop the three top bits: the physical address
     for (uint32_t view : { 0x80000000u | phys, 0xC0000000u | phys, phys })
     {
         DWORD old = 0;
@@ -239,7 +239,7 @@ static LONG CALLBACK OnException(EXCEPTION_POINTERS* ep)
                 if ((ga & 0x1FFFF000) == (s_watchAddr & 0x1FFFF000))
                 {
                     uint32_t fn = Crash_GuestFunctionForHost((uintptr_t)ep->ContextRecord->Rip);
-                    uint32_t lr = g_curThread ? g_curThread->ctx.lr : 0;
+                    uint32_t lr = (g_curThread != nullptr) ? g_curThread->ctx.lr : 0u;
                     uint32_t gp = ga & 0x1FFFFFFF, wp = s_watchAddr & 0x1FFFFFFF;
                     // a hit: the write starts at the watched word or 1-3 bytes into it (in the
                     // address form it was given or as a physical address); other writes to the

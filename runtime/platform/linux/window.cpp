@@ -303,8 +303,8 @@ static void HandleEvent(const SDL_Event& e)
         break;
     }
     case SDL_EVENT_MOUSE_MOTION:
-        s_mouseX = (int)e.motion.x;
-        s_mouseY = (int)e.motion.y;
+        s_mouseX = static_cast<int>(e.motion.x);
+        s_mouseY = static_cast<int>(e.motion.y);
         s_mouseInside = true;
         s_lastMouseMove = SDL_GetTicks();
         break;

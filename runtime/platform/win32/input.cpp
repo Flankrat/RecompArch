@@ -291,7 +291,7 @@ bool Pad_PlayStation(int index)
 
 bool Pad_Read(int index, PadState& out)
 {
-    if (index < 0 || index > 3) return false;
+    if (static_cast<unsigned>(index) > 3u) return false;   // only slots 0..3 exist (negatives wrap high)
     // XInput first; slot 0 is always asked so player 1's pad is found at once
     XINPUT_STATE state;
     if (XInputRead(index, state, index == 0))
@@ -315,7 +315,7 @@ bool Pad_Read(int index, PadState& out)
 
 void Pad_SetRumble(int index, uint16_t low, uint16_t high)
 {
-    if (index < 0 || index > 3) return;
+    if (static_cast<unsigned>(index) > 3u) return;   // no such slot
     // XInput is always told (it does nothing when no pad is in the slot)
     XINPUT_VIBRATION vibration{ low, high };
     if (XInputSetState((DWORD)index, &vibration) == ERROR_SUCCESS) return;   // an XInput pad took it

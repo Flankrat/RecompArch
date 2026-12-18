@@ -5,13 +5,19 @@
 #include <filesystem>
 #include <vector>
 
-// Prepares the image codecs. Image_LoadPNG and Image_SavePNG fail until this has run.
+// -- Pictures already in memory --
+// Turns PNG or JPEG bytes (Windows may take further formats) into RGBA, 8 bits per channel. Sides above
+// 4096 pixels are turned down before any pixel buffer is made; damaged bytes or an absent system
+// library give false. Safe from any thread and independent of Image_Init.
+bool Image_Decode(const void* encoded, size_t encodedSize, uint32_t& columns, uint32_t& rows,
+                  std::vector<uint8_t>& rgbaBytes);
+
+// -- PNG files on disk --
+// Readies the codecs; the two file calls below report failure until this has run.
 void Image_Init();
-// Reads a PNG file into RGBA8 pixels, rows top to bottom.
-bool Image_LoadPNG(const std::filesystem::path& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
-// Writes width*height RGBA8 pixels as a PNG file.
-bool Image_SavePNG(const std::filesystem::path& path, uint32_t width, uint32_t height, const uint32_t* rgba);
-// Decodes a PNG or JPEG held in memory (Windows may take more formats) into RGBA8. Anything larger
-// than 4096 pixels in either direction is refused before pixel memory is allocated; bad data or a
-// missing system library gives false. Safe to call from any thread, no Image_Init needed.
-bool Image_Decode(const void* data, size_t size, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba);
+// Encodes columns x rows 32-bit pixels into a PNG file.
+bool Image_SavePNG(const std::filesystem::path& destinationFile, uint32_t columns, uint32_t rows,
+                   const uint32_t* colorWords);
+// Reads a PNG file as RGBA, 8 bits per channel, topmost row first.
+bool Image_LoadPNG(const std::filesystem::path& sourceFile, uint32_t& columns, uint32_t& rows,
+                   std::vector<uint8_t>& rgbaBytes);
