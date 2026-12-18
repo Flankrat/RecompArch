@@ -99,27 +99,41 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
     else
         LOG_ERROR("  {}", where);
     // The host call chain: module, symbol and offsets for each return address.
-    void* frames[62];
-    int n = backtrace(frames, 62);
-    for (int i = 0; i < n; i++)
+    constexpr int kMaxReturnAddresses = 62;
+    constexpr uintptr_t kGuestSlack = 0x100000;
+    constexpr const char* kNoSymbol = "<no symbol>";
+    constexpr const char* kNoModule = "?";
+    constexpr const char* kGuestSuffixPrefix = "  = ";
+    void* frames[kMaxReturnAddresses];
+    const int n = backtrace(frames, kMaxReturnAddresses);
+    for (int chainPos = 0; chainPos < n; ++chainPos)
     {
-        Dl_info di{};
-        bool ok = dladdr(frames[i], &di) != 0;
-        // module file name without its folder
-        const char* mod = "?";
-        if (ok && di.dli_fname)
+        void* const frame = frames[chainPos];
+        const uintptr_t address = reinterpret_cast<uintptr_t>(frame);
+        Dl_info lookup{};
+        const bool lookupOk = dladdr(frame, &lookup) != 0;
+
+        const char* symbolName = (lookupOk && lookup.dli_sname) ? lookup.dli_sname : kNoSymbol;
+        uintptr_t symbolDistance = 0;
+        if (lookupOk && lookup.dli_saddr)
+            symbolDistance = address - reinterpret_cast<uintptr_t>(lookup.dli_saddr);
+
+        const char* moduleName = kNoModule;
+        if (lookupOk && lookup.dli_fname)
         {
-            const char* slash = strrchr(di.dli_fname, '/');
-            mod = slash ? slash + 1 : di.dli_fname;
+            const char* lastSlash = strrchr(lookup.dli_fname, '/');
+            moduleName = lastSlash ? lastSlash + 1 : lookup.dli_fname;
         }
-        uintptr_t symOff = ok && di.dli_saddr ? (uintptr_t)frames[i] - (uintptr_t)di.dli_saddr : 0;
-        uintptr_t modOff = ok && di.dli_fbase ? (uintptr_t)frames[i] - (uintptr_t)di.dli_fbase : 0;
-        // the game's code library exports nothing: its frames get the guest function instead
-        std::string guest;
-        if ((uintptr_t)frames[i] >= first && (uintptr_t)frames[i] <= last + 0x100000)
-            guest = "  = " + Crash_GuestLabelForHost((uintptr_t)frames[i]);
-        LOG_ERROR("  #{:<2} {} in {} at sym+0x{:x}, {}+0x{:x}{}", i, frames[i], ok && di.dli_sname ? di.dli_sname : "<no symbol>", symOff,
-                  mod, modOff, guest);
+        uintptr_t moduleDistance = 0;
+        if (lookupOk && lookup.dli_fbase)
+            moduleDistance = address - reinterpret_cast<uintptr_t>(lookup.dli_fbase);
+
+        std::string guestSuffix;
+        if (address >= first && address <= last + kGuestSlack)
+            guestSuffix = std::string(kGuestSuffixPrefix) + Crash_GuestLabelForHost(address);
+
+        LOG_ERROR("  #{:<2} {} in {} at sym+0x{:x}, {}+0x{:x}{}", chainPos, frame, symbolName, symbolDistance,
+                  moduleName, moduleDistance, guestSuffix);
     }
     // If a guest thread was on the CPU, dump its registers too.
     if (g_curThread) Crash_DumpContext(g_curThread->ctx);

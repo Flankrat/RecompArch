@@ -45,18 +45,22 @@ static void UpdateSize()
 }
 
 // What Window_Create asks for, and whether the main thread managed it.
-struct CreateParams
+namespace
 {
-    int width, height;
+struct WindowRequest
+{
+    int width;
+    int height;
     bool fullscreen;
-    bool ok = false;
+    bool created;   // stays false unless the main-thread function runs to its end
 };
+}
 
-// Makes the game window. Runs on the main thread.
-static void CreateOnMain(void* userdata)
+static void CreateWindowOnMainThread(void* userData)
 {
-    CreateParams* p = (CreateParams*)userdata;
-    if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO))
+    WindowRequest* p = static_cast<WindowRequest*>(userData);
+    const bool videoRunning = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+    if (!videoRunning && !SDL_InitSubSystem(SDL_INIT_VIDEO))
     {
         LOG_ERROR("window: SDL's video could not start ({})", SDL_GetError());
         return;
@@ -86,19 +90,25 @@ static void CreateOnMain(void* userdata)
     Sdl_SetAppIcon(s_window);
     if (g_config.keepOnTop) SDL_SetWindowAlwaysOnTop(s_window, true);
     UpdateSize();
-    s_focused = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-    p->ok = true;
+    p->created = true;
+    const SDL_WindowFlags windowFlags = SDL_GetWindowFlags(s_window);
+    s_focused.store((windowFlags & SDL_WINDOW_INPUT_FOCUS) != 0);
 }
 
 bool Window_Create(int width, int height, bool fullscreen)
 {
-    CreateParams params{width, height, fullscreen};
-    if (!SDL_RunOnMainThread(CreateOnMain, &params, true))
-    {
-        LOG_ERROR("window: the main thread could not be asked to create it ({})", SDL_GetError());
-        return false;
-    }
-    return params.ok;
+    WindowRequest request;
+    request.created = false;
+    request.fullscreen = fullscreen;
+    request.height = height;
+    request.width = width;
+
+    const bool asked = SDL_RunOnMainThread(CreateWindowOnMainThread, &request, true);
+    if (asked)
+        return request.created;
+
+    LOG_ERROR("window: the main thread could not be asked to create it ({})", SDL_GetError());
+    return false;
 }
 
 void* Window_Handle() { return s_window; }
