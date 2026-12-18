@@ -300,54 +300,76 @@ ProgressDialog::~ProgressDialog()
 
 bool ProgressDialog::Update(uint64_t completed, uint64_t overall)
 {
-    ProgressState* st = (ProgressState*)impl;
-    const SDL_WindowID own = st->window ? SDL_GetWindowID(st->window) : 0;
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
+    ProgressState& dialogState = *(ProgressState*)impl;
+    const SDL_WindowID dialogWindowId = dialogState.window ? SDL_GetWindowID(dialogState.window) : 0;
+
+    // Take every waiting event off the queue.
+    SDL_Event pendingEvent;
+    while (SDL_PollEvent(&pendingEvent))
     {
-        // Other windows' window events stay theirs (as in UiWindow_Pump).
-        if (s_launcher && e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST &&
-            e.window.windowID != SDL_GetWindowID(s_launcher) && e.window.windowID != own)
-            continue;
-        Input_HandleEvent(e);
-        if (!own) continue;
-        // Closing the window, Escape, or a click on the button cancels.
-        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == own)
-            st->cancel = true;
-        else if (e.type == SDL_EVENT_KEY_DOWN && e.key.windowID == own && e.key.key == SDLK_ESCAPE)
-            st->cancel = true;
-        else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.windowID == own)
+        // With the launcher open, window events of any other window are dropped untouched.
+        if (s_launcher && pendingEvent.type >= SDL_EVENT_WINDOW_FIRST && pendingEvent.type <= SDL_EVENT_WINDOW_LAST)
         {
-            SDL_FPoint pt{e.button.x, e.button.y};
-            if (SDL_PointInRectFloat(&pt, &st->button)) st->cancel = true;
+            const SDL_WindowID eventWindowId = pendingEvent.window.windowID;
+            if (eventWindowId != SDL_GetWindowID(s_launcher) && eventWindowId != dialogWindowId) continue;
+        }
+
+        Input_HandleEvent(pendingEvent);
+        if (!dialogState.window) continue;
+
+        if (pendingEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+        {
+            const SDL_FPoint clickPoint{pendingEvent.button.x, pendingEvent.button.y};
+            if (pendingEvent.button.windowID == dialogWindowId && SDL_PointInRectFloat(&clickPoint, &dialogState.button))
+                dialogState.cancel = true;
+        }
+        else if (pendingEvent.type == SDL_EVENT_KEY_DOWN)
+        {
+            if (pendingEvent.key.windowID == dialogWindowId && pendingEvent.key.key == SDLK_ESCAPE) dialogState.cancel = true;
+        }
+        else if (pendingEvent.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+        {
+            if (pendingEvent.window.windowID == dialogWindowId) dialogState.cancel = true;
         }
     }
-    if (st->renderer)
+
+    SDL_Renderer* drawTarget = dialogState.renderer;
+    if (drawTarget)
     {
-        SDL_Renderer* r = st->renderer;
-        SDL_SetRenderDrawColor(r, 18, 18, 20, 255);   // background
-        SDL_RenderClear(r);
-        // both lines use SDL's 8-pixel debug font, drawn larger
-        SDL_SetRenderScale(r, 1.5f, 1.5f);
-        SDL_SetRenderDrawColor(r, 220, 220, 220, 255);
-        SDL_RenderDebugText(r, 14, 14, st->line1.c_str());
-        SDL_SetRenderDrawColor(r, 150, 150, 150, 255);
-        SDL_RenderDebugText(r, 14, 30, st->line2.c_str());
-        SDL_SetRenderScale(r, 1.0f, 1.0f);
-        // The bar: its track, then the part that is done.
-        SDL_FRect track{20.0f, 76.0f, (float)(kProgressW - 40), 22.0f};
-        SDL_SetRenderDrawColor(r, 60, 60, 64, 255);
-        SDL_RenderFillRect(r, &track);
-        SDL_FRect fill = track;
-        fill.w = overall ? (float)((double)track.w * (double)std::min(completed, overall) / (double)overall) : 0.0f;
-        SDL_SetRenderDrawColor(r, 50, 120, 220, 255);
-        SDL_RenderFillRect(r, &fill);
-        // The Cancel button.
-        SDL_SetRenderDrawColor(r, 90, 90, 96, 255);
-        SDL_RenderFillRect(r, &st->button);
-        SDL_SetRenderDrawColor(r, 235, 235, 235, 255);
-        SDL_RenderDebugText(r, st->button.x + 21, st->button.y + 11, st->cancel ? "...." : "Cancel");
-        SDL_RenderPresent(r);
+        // Text is drawn at 1.5 times the size, so its positions are given divided by that.
+        constexpr float kLineScale = 1.5f;
+        constexpr float kLineLeft = 21.0f / kLineScale;
+        constexpr float kFirstLineTop = 21.0f / kLineScale;
+        constexpr float kSecondLineTop = 45.0f / kLineScale;
+
+        SDL_SetRenderDrawColor(drawTarget, 18, 18, 20, 255);
+        SDL_RenderClear(drawTarget);
+
+        const SDL_FRect trackRect{20.0f, 76.0f, (float)(kProgressW - 40), 22.0f};
+        SDL_SetRenderDrawColor(drawTarget, 60, 60, 64, 255);
+        SDL_RenderFillRect(drawTarget, &trackRect);
+
+        float doneWidth = 0.0f;
+        if (overall != 0)
+            doneWidth = (float)((double)trackRect.w * (double)std::min(completed, overall) / (double)overall);
+        const SDL_FRect doneRect{trackRect.x, trackRect.y, doneWidth, trackRect.h};
+        SDL_SetRenderDrawColor(drawTarget, 50, 120, 220, 255);
+        SDL_RenderFillRect(drawTarget, &doneRect);
+
+        SDL_SetRenderScale(drawTarget, kLineScale, kLineScale);
+        SDL_SetRenderDrawColor(drawTarget, 220, 220, 220, 255);
+        SDL_RenderDebugText(drawTarget, kLineLeft, kFirstLineTop, dialogState.line1.c_str());
+        SDL_SetRenderDrawColor(drawTarget, 150, 150, 150, 255);
+        SDL_RenderDebugText(drawTarget, kLineLeft, kSecondLineTop, dialogState.line2.c_str());
+        SDL_SetRenderScale(drawTarget, 1.0f, 1.0f);
+
+        SDL_SetRenderDrawColor(drawTarget, 90, 90, 96, 255);
+        SDL_RenderFillRect(drawTarget, &dialogState.button);
+        SDL_SetRenderDrawColor(drawTarget, 235, 235, 235, 255);
+        SDL_RenderDebugText(drawTarget, dialogState.button.x + 21.0f, dialogState.button.y + 11.0f,
+                            dialogState.cancel ? "...." : "Cancel");
+
+        SDL_RenderPresent(drawTarget);
     }
-    return st->cancel;
+    return dialogState.cancel;
 }

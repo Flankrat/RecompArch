@@ -112,23 +112,30 @@ void Platform_LogHost()
     LOG_INFO("system: Android {} (API {}), {} {}, SoC {}", prop("ro.build.version.release"), prop("ro.build.version.sdk"),
              prop("ro.product.manufacturer"), prop("ro.product.model"), prop("ro.soc.model"));
 #else
-    // The distribution's name from os-release.
-    std::ifstream osRelease("/etc/os-release");
-    for (std::string line; std::getline(osRelease, line);)
+    // How the program was started: from an AppImage or not.
+    if (const char* appImagePath = getenv("APPIMAGE")) LOG_INFO("started from the AppImage {}", appImagePath);
+
+    // The distribution's own name for itself: the first PRETTY_NAME line decides.
+    static const std::string kPrettyNamePrefix = "PRETTY_NAME=";
+    std::ifstream osReleaseFile("/etc/os-release");
+    std::string osReleaseLine;
+    while (std::getline(osReleaseFile, osReleaseLine))
     {
-        if (line.rfind("PRETTY_NAME=", 0) != 0) continue;
-        std::string name = line.substr(12);
-        name.erase(std::remove_if(name.begin(), name.end(), [](char c) { return c == '"' || c == '\n' || c == '\r'; }),
-                   name.end());
-        LOG_INFO("system: {}", name);
+        if (osReleaseLine.rfind(kPrettyNamePrefix, 0) != 0) continue;
+        std::string distributionName = osReleaseLine.substr(kPrettyNamePrefix.size());
+        std::erase_if(distributionName, [](char letter) { return letter == '"' || letter == '\n' || letter == '\r'; });
+        LOG_INFO("system: {}", distributionName);
         break;
     }
-    if (const char* appImage = getenv("APPIMAGE")) LOG_INFO("started from the AppImage {}", appImage);
+
+    // Which SDL is running and what it draws with.
+    const int versionNumber = SDL_GetVersion();
+    const char* videoDriverName = SDL_GetCurrentVideoDriver();
+    LOG_INFO("using SDL version {}.{}.{} with the {} video backend", SDL_VERSIONNUM_MAJOR(versionNumber),
+             SDL_VERSIONNUM_MINOR(versionNumber), SDL_VERSIONNUM_MICRO(versionNumber),
+             videoDriverName ? videoDriverName : "(none in use)");
+
     if (!s_sdlInitError.empty()) LOG_ERROR("SDL could not start: {}", s_sdlInitError);
-    int v = SDL_GetVersion();
-    const char* video = SDL_GetCurrentVideoDriver();
-    LOG_INFO("using SDL version {}.{}.{} with the {} video backend", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v),
-             SDL_VERSIONNUM_MICRO(v), video ? video : "(none in use)");
 #endif
 }
 

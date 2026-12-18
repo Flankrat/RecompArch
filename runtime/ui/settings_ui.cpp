@@ -1534,14 +1534,14 @@ void SettingsUI_ApplyStyle()
 {
     ImGui::StyleColorsDark();
     ImGuiStyle& st = ImGui::GetStyle();
-    // soft corners, roomier spacing than ImGui's defaults
-    st.WindowRounding = 6.0f;
-    st.FrameRounding = 4.0f;
-    st.GrabRounding = 4.0f;
+    // small parts first (tabs, slider grabs, gaps between items), working outward to frames and windows
     st.TabRounding = 4.0f;
-    st.WindowPadding = ImVec2(14, 12);
-    st.FramePadding = ImVec2(10, 6);
-    st.ItemSpacing = ImVec2(10, 8);
+    st.GrabRounding = 4.0f;
+    st.ItemSpacing = ImVec2(10.0f, 8.0f);
+    st.FrameRounding = 4.0f;
+    st.FramePadding = ImVec2(10.0f, 6.0f);
+    st.WindowRounding = 6.0f;
+    st.WindowPadding = ImVec2(14.0f, 12.0f);
     // near-black blue-grey surfaces, one saturated blue for everything active or chosen
     const ImVec4 accent(0.20f, 0.52f, 0.96f, 1.00f);
     const ImVec4 accentHover(0.32f, 0.62f, 1.00f, 1.00f);

@@ -183,69 +183,101 @@ static int OnFetchProgress(void* user, curl_off_t dlTotal, curl_off_t, curl_off_
 
 bool Http_Fetch(const std::string& location, const std::function<bool(const uint8_t*, size_t)>& consume, std::string& whyFailed, HttpProgress* tracker, uint64_t ceiling, const std::string& byteWindow)
 {
-    const CurlApi* c = Curl();
-    if (!c)
+    const CurlApi* curlApi = Curl();
+    if (!curlApi)
     {
         whyFailed = "The network can't be used: libcurl is not installed on this system";
         return false;
     }
-    CURL* h = c->easyInit();
-    if (!h)
+    CURL* transfer = curlApi->easyInit();
+    if (!transfer)
     {
         whyFailed = "The network can't be used: libcurl could not start a transfer";
         return false;
     }
-    char errorBuffer[kErrorBufferSize] = {};
-    FetchState st{c, h, &consume, tracker, ceiling, byteWindow.empty() ? 200L : 206L};
-    c->easySetopt(h, kOptUrl, location.c_str());
-    CommonSetup(*c, h, errorBuffer, true);
-    if (!byteWindow.empty()) c->easySetopt(h, kOptRange, byteWindow.c_str());
-    // Refuses a too large file by its Content-Length before any of the body arrives.
-    c->easySetopt(h, kOptMaxFileSizeLarge, (curl_off_t)ceiling);
-    c->easySetopt(h, kOptFollowLocation, 1L);
-    c->easySetopt(h, kOptMaxRedirs, 10L);
-    // Gives up when not one byte arrived for 30 seconds.
-    c->easySetopt(h, kOptLowSpeedLimit, 1L);
-    c->easySetopt(h, kOptLowSpeedTime, 30L);
-    c->easySetopt(h, kOptWriteFunction, &OnFetchData);
-    c->easySetopt(h, kOptWriteData, &st);
-    c->easySetopt(h, kOptXferInfoFunction, &OnFetchProgress);
-    c->easySetopt(h, kOptXferInfoData, &st);
-    c->easySetopt(h, kOptNoProgress, 0L);
-    int rc = c->easyPerform(h);
-    if (st.status == 0) c->easyGetinfo(h, kInfoResponseCode, &st.status);
-    c->easyCleanup(h);
 
-    if (tracker && tracker->cancel)
+    // Both live until the function returns: libcurl writes into the buffer while it works.
+    char errorBuffer[kErrorBufferSize] = {};
+    FetchState transferState{curlApi, transfer, &consume, tracker, ceiling, byteWindow.empty() ? 200L : 206L};
+
+    // The plain numeric settings, applied from one list.
+    struct NumericOption
     {
+        int option;
+        long value;
+    };
+    const NumericOption numericOptions[] = {
+        {kOptNoProgress, 0L},
+        {kOptLowSpeedLimit, 1L},
+        {kOptLowSpeedTime, 30L},
+        {kOptFollowLocation, 1L},
+        {kOptMaxRedirs, 10L},
+    };
+    for (const NumericOption& numericOption : numericOptions)
+        curlApi->easySetopt(transfer, numericOption.option, numericOption.value);
+
+    // Callbacks get the transfer's state; the size ceiling is refused up front when announced.
+    curlApi->easySetopt(transfer, kOptXferInfoData, &transferState);
+    curlApi->easySetopt(transfer, kOptXferInfoFunction, &OnFetchProgress);
+    curlApi->easySetopt(transfer, kOptWriteData, &transferState);
+    curlApi->easySetopt(transfer, kOptWriteFunction, &OnFetchData);
+    curlApi->easySetopt(transfer, kOptMaxFileSizeLarge, (curl_off_t)ceiling);
+    CommonSetup(*curlApi, transfer, errorBuffer, true);
+
+    // Where to fetch from, and which part of it.
+    curlApi->easySetopt(transfer, kOptUrl, location.c_str());
+    if (!byteWindow.empty()) curlApi->easySetopt(transfer, kOptRange, byteWindow.c_str());
+
+    const int resultCode = curlApi->easyPerform(transfer);
+    if (transferState.status == 0) curlApi->easyGetinfo(transfer, kInfoResponseCode, &transferState.status);
+    curlApi->easyCleanup(transfer);
+
+    // Which kind of failure to report: every kind that holds is listed with its rank, and
+    // the lowest rank among them wins.
+    const bool statusSeen = transferState.status != 0;
+    const bool cancelRequested = tracker && tracker->cancel;
+    struct FailureCandidate
+    {
+        bool holds;
+        int rank;
+    };
+    const FailureCandidate failureCandidates[] = {
+        {resultCode != 0, 5},
+        {statusSeen && transferState.status != transferState.expected, 4},
+        {transferState.tooLarge || resultCode == kErrFileSizeExceeded, 2},
+        {transferState.sinkFailed, 3},
+        {cancelRequested, 1},
+    };
+    int reportedRank = 0;
+    for (const FailureCandidate& failureCandidate : failureCandidates)
+        if (failureCandidate.holds && (reportedRank == 0 || failureCandidate.rank < reportedRank))
+            reportedRank = failureCandidate.rank;
+
+    switch (reportedRank)
+    {
+    case 1:
         whyFailed = "cancelled";
         return false;
-    }
-    if (st.tooLarge || rc == kErrFileSizeExceeded)
-    {
+    case 2:
         whyFailed = std::format("{} is bigger than the {} MB allowed", location, ceiling >> 20);
         return false;
-    }
-    if (st.sinkFailed)
-    {
+    case 3:
         whyFailed = std::format("The download from {} could not be saved", location);
         return false;
-    }
-    if (st.status != 0 && st.status != st.expected)
-    {
-        whyFailed = std::format("{} answered with HTTP status {}", location, st.status);
+    case 4:
+        whyFailed = std::format("{} answered with HTTP status {}", location, transferState.status);
         return false;
-    }
-    if (rc != 0)
-    {
-        std::string why = Reason(*c, rc, errorBuffer);
-        if (st.status != 0)
-            whyFailed = std::format("The download from {} stopped before the end: {}", location, why);
+    case 5:
+        if (statusSeen)
+            whyFailed = std::format("The download from {} stopped before the end: {}", location,
+                                    Reason(*curlApi, resultCode, errorBuffer));
         else
-            whyFailed = std::format("{} could not be reached: {}", HostOf(location), why);
+            whyFailed = std::format("{} could not be reached: {}", HostOf(location),
+                                    Reason(*curlApi, resultCode, errorBuffer));
         return false;
+    default:
+        return true;
     }
-    return true;
 }
 
 namespace
