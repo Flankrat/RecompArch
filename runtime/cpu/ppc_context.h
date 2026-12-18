@@ -655,8 +655,9 @@ struct PPCGameModule
 // plain functions
 extern "C" PPCHostApi g_ppcHost;
 
-// The fused step x * y + z with a single rounding, for fma and FLOATRULES_FMA (bit for bit the
-// C library's fma in every case). The result never depends on the machine; only how it is
+// The fused step x * y + z with a single rounding, for fma and FLOATRULES_FMA (for numbers, bit
+// for bit the C library's fma; a NaN result is replaced afterwards by the generated code's NaN
+// rule). The result never depends on the machine; only how it is
 // reached does, chosen by the machine the library is compiled for:
 // - ARM64: always the compiler's fused multiply-add builtin, one instruction that every ARMv8
 //   CPU has. Nothing else is looked at (PPC_GAME_DLL_FMA3 changes nothing there).

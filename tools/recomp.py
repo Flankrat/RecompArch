@@ -372,7 +372,12 @@ class FuncGen:
         reader = unit.dol.read32
         self.words = [reader((self.start + 4 * position) & WORD_MASK) for position in range(self.word_count)]
         self.decoded = [decode(word if word is not None else 0) for word in self.words]
-        # the five settings of section 3 (a module unit takes them from its release)
+        # the five settings of section 3 (a module unit takes them from its release):
+        # fprf sets FPSCR FPRF after float results (Release.fprf); div_zero sets FPSCR ZX on a
+        # division by zero (Release.div_zero) and accurate_nans gives the PowerPC's NaN results
+        # (Release.accurate_nans), and only the few games Dolphin's settings name get those two;
+        # mmu translates data addresses through the game's page table (Release.mmu, needs_mmu);
+        # low_dcbz skips a dcbz into low MEM1 (Release.low_dcbz, low_dcbz_hack)
         self.fprf, self.div_zero, self.accurate_nans, self.mmu, self.low_dcbz = (
             self._flag(name) for name in ('fprf', 'div_zero', 'accurate_nans', 'mmu', 'low_dcbz'))
         self.overrides = self._setting('overrides', None) or {}
@@ -381,6 +386,8 @@ class FuncGen:
         self.linker_filled = self._setting('dyn', None) or {}
         self.relocation_index = self._setting('reloc_k', None)
         self.stand_in_range = (self._setting('canon_lo', 0), self._setting('canon_hi', 0))
+        # game options' writes into this function: {address: [(new word, option), ...]}
+        # (Release.switched), compiled both ways
         self.switched = {address: list(alternatives)
                          for address, alternatives in (self._setting('switched', None) or {}).items()
                          if self._inside_function(address)}
@@ -454,6 +461,9 @@ class FuncGen:
 
     def _inserted_codes(self):
         """{address inside the function: [InsertedCode, ...]} in list order (R4.12)."""
+        # Gecko C2 codes hooking an instruction of this function (Release.inserts): their
+        # PowerPC is recompiled in place of that instruction, and their own branch targets are
+        # labels inside that instruction's code (_gecko_label: gecko_<cave address>)
         def build():
             found = {}
             for address, codes in sorted((self._setting('inserts', None) or {}).items()):
@@ -483,6 +493,8 @@ class FuncGen:
 
     def _patch_sites(self):
         """The patch sites checked in this function (R4.14.1)."""
+        # instructions the game patches while playing (tools/patch_sites.py), checked at run
+        # time; not one the linker fills in (its value in memory isn't the built one)
         def build():
             inserted = self._inserted_codes()
             return {address for address in (self._setting('patch_sites', None) or ())
@@ -681,6 +693,16 @@ class FuncGen:
         if (sync_word is not None and isync_word is not None and decode(sync_word).op == 'sync'
                 and decode(isync_word).op == 'isync'):
             return True
+        # The same with other code between the "sync; isync" and the "mtlr rN": the Ocarina of
+        # Time MultiPack disc's exec loader (8130064C, code the game loads itself) syncs, then
+        # clears 4 MB from its own load address with a dcbz/dcbf loop (itself, its stack and the
+        # whole loader included) and jumps to the new program with "mtlr r31; blr". Compiled as a
+        # return, that went back into the wiped loader's main loop, which called its next
+        # function, now zeros (an "illegal instruction 00000000" FATAL). So: in the function's
+        # last 24 words before the blr, an "mtlr rN" (N other than r0) right before it, no "mflr
+        # rN" (that would be a saved return address: the same loader's 813001CC is "mflr r31;
+        # bl; bl; mtlr r31; blr", a real return), and walking back from the mtlr an adjacent
+        # "sync; isync" before any call or return.
         window = [self._word_at(probe) for probe in range(max(self.start, address - 96), address, 4)]
         if not window or any(word is None for word in window):
             return False
@@ -1096,6 +1118,9 @@ class FuncGen:
                 return None
             if op in ('lwz', 'lwzu') and decoded.rd == 1 and decoded.ra != 1:
                 return None
+            # after the mtlr: LR set again by the call. Before it: the callee may change a
+            # volatile register, and its return point is a way in of its own (a longjmp-like
+            # jump resumes there, Cpu_RunFromReturnPoint), so a value isn't followed past one
             if op in ('b', 'bc', 'bclr', 'bcctr') and decoded.lk:
                 return None
             if followed is None:
@@ -1235,11 +1260,18 @@ class FuncGen:
 
     def _prologue_text(self):
         """The call count first, then every variable later code may need (R4.1.2)."""
+        # where the function returns to (incoming_lr): a hook at a patch site may return for
+        # it, and code the game wrote over an instruction this function can't run (ppc_illegal)
+        # runs in the interpreter until the function returns
         lines = [f'PPC_COUNT_CALL({self._hex(self.start)});',
                  '[[maybe_unused]] const uint32_t incoming_lr = ctx.lr;']
+        # a task switch in here (find_switches): r1 on entry, and r1 just before the stack is
+        # switched (PPC_STACK_SWITCH, runtime/cpu/ppc_context.h)
         if self.find_switches():
             lines += ['[[maybe_unused]] const uint32_t incoming_r1 = ctx.r[1];',
                       '[[maybe_unused]] uint32_t r1_before_switch = ctx.r[1];']
+        # the slots of the stack loads that take their value from the stores just before them
+        # (find_forwards: CodeWarrior's int <-> double conversions)
         slot_count = len({role[1] for role in self.find_forwards().values() if role[0] == 'st'})
         lines += [f'uint64_t slot_value_{slot} = 0; bool slot_ready_{slot} = false;' for slot in range(slot_count)]
         return self._entry_text(lines)
@@ -1278,6 +1310,10 @@ class FuncGen:
 
     def _patch_site_lines(self, address):
         """The run-time check of a word plugin loaders patch while playing (R4.14.1)."""
+        # a patch site (tools/patch_sites.py): when the word in memory isn't the one built
+        # here, the interpreter runs it (a hook's branch) and the code goes on after it, or
+        # returns if the patch returned (runtime/cpu/cpu.cpp ppc_patch_site). The word is
+        # written in decimal: the release merge treats hex literals as addresses (LIT).
         word = self.words[(address - self.start) // 4] or 0
         here = self._game_address(address)
         return ([f'if (ld32n(base, {here}) != {word}u) {{',
@@ -1309,6 +1345,8 @@ class FuncGen:
     def _inserted_entry_lines(self, address, codes):
         """Guarded codes latest first, the unguarded one, else the game's word (R4.12.1)."""
         lines = []
+        # (at most one unguarded code: tools/gecko.py keeps only the latest code with the same
+        # switch)
         guarded = [code for code in codes if code.guard is not None]
         unguarded = [code for code in codes if code.guard is None]
         for code in reversed(guarded):
@@ -1420,6 +1458,14 @@ class FuncGen:
         """Goes back to the return point LR names, when it names one (R4.8.3, R4.12.4)."""
         if not points:
             return []
+        # Where control went back to is the LR its blr used, which is still in ctx.lr after the
+        # call (blr leaves LR as it is), not the LR before the call: a routine that sets its own
+        # return (it saved the caller's LR and restores it) goes back to the caller. Shaun
+        # White's protection (fn_80022CE0) branched to its "checksum good" routine with LR still
+        # at a get-PC bl's return point (80022D44); the routine returned to the real caller, but
+        # the LR from before the call sent the code on at 80022D44, into the data after that bl,
+        # and a checksum loop with the caller's r31 as its length read past the end of RAM
+        # (fault at 0x88000000).
         lines = ['{', '\tconst uint32_t back = ctx.lr & ~3u;']
         lines += [f'\tif (back == {self._game_address(point)}) goto {label_of(point)};' for point in sorted(points)]
         return lines + ['}']
@@ -1465,6 +1511,9 @@ class FuncGen:
             if conditional_call_within_own_code:
                 return [f'ctx.lr = {next_address};', f'PPC_CALL_INDIRECT({self._game_address(target)});']
             if holder is not None:
+                # a Gecko code finding its own data: "bl X" to a "blrl" at X comes straight
+                # back with lr = X + 4, the data after it (the program puts the codes' words
+                # at their cave addresses: PPCRegionCode caves)
                 if holder is site.inserted_code and holder.words[(target - holder.cave) // 4] == BLRL_WORD:
                     return [f'ctx.lr = {self._hex(target + 4)};']
                 return [f'ctx.lr = {next_address};', f'goto {self._gecko_label(target)};']
@@ -1487,6 +1536,10 @@ class FuncGen:
         if target in (self._setting('unwinders', None) or ()):
             lines.append(f'if (ctx.lr != {next_address}) return;')
         points = sorted(self._save_context_return_points())
+        # On the hardware OSLoadContext never returns: the thread whose context it loads goes
+        # on where its OSSaveContext returned, now with 1. The runtime's returns when this
+        # thread is resumed and says so (ctx.resumed): go to that OSSaveContext's return point
+        # (the nearest one before here) with r3 = 1.
         if override == 'OSLoadContext' and points:
             earlier = [point for point in points if point <= site.address + 4]
             resume = earlier[-1] if earlier else points[0]
@@ -1495,6 +1548,12 @@ class FuncGen:
 
     def _host_setjmp_lines(self, return_address, next_address, override):
         """A call of the game's own setjmp through a host setjmp in this frame (R4.7.3)."""
+        # A game's own setjmp, which its task switch uses (runtime/kernel/threads.cpp): it
+        # returns again, with longjmp's value, when a longjmp names its buffer. Natively that
+        # takes a host setjmp here, in this function's frame (alive until it returns):
+        # ppc_host_setjmp (runtime/cpu/ppc_context.h; the runtime jumps back with
+        # ppc_host_longjmp). The runtime's override gets its buffer through f0 (r0 = "SJMP"
+        # says it is one); both are volatile across a call, and put back after it.
         buffer = f'host_jump_buffer_{return_address:X}'
         return [f'PPCHostJmpBuf {buffer};', f'ctx.lr = {next_address};',
                 f'if (ppc_host_setjmp(&{buffer}) == 0) {{',
@@ -1533,10 +1592,17 @@ class FuncGen:
         if site.inserted_code is not None:
             return self._return_point_lines(self._code_return_points(site.inserted_code),
                                             self._gecko_label) + ['return;']
+        # a game's own task switch (hooks.json "stack_jumps"): r1 and LR were just loaded with a
+        # new task's stack and entry; or a jump to code just loaded (_code_jump). A native
+        # return can't get there: the runtime runs it on a host fiber of its own
+        # (runtime/kernel/threads.cpp)
         if address in self._stack_jumps() or self._code_jump(address):
             return ['ovr_GameStackJump(ctx, base);', 'return;']
         if self.find_switches().get(address) == 'blr':
             return self._task_switch_lines(site, 'blr')[0]
+        # LR isn't this function's return address here (find_lr_jumps): the code goes on
+        # there, as the CPU would, until it comes back to the address this function returns to
+        # (runtime/cpu/cpu.cpp ppc_lr_jump); then this returns too
         if address in self.find_lr_jumps():
             return ['ppc_lr_jump(ctx, base, incoming_lr);', 'return;']
         return self._return_point_lines(self._local_return_points(), self._label) + ['return;']
@@ -1551,6 +1617,11 @@ class FuncGen:
         next_address = self._game_address(site.address + 4)
         call = ['{', '\tconst uint32_t target = ctx.lr & ~3u;', f'\tctx.lr = {next_address};',
                 '\tPPC_CALL_INDIRECT(target);']
+        # a call to a handler from a table in a function that can itself return past its
+        # caller (find_table_calls: Animal Crossing's NES main loop, whose 6502 instruction
+        # handlers never come back; they go on to the next instruction and, at the end of the
+        # frame, to the epilogue). A callee that comes back with another LR finished that way:
+        # return too, as after a bctrl and a call to an unwinder
         if site.inserted_code is None and site.address in self.find_table_calls():
             call.append(f'\tif (ctx.lr != {next_address}) return;')
         lines, _ = self._when(condition, call + ['}'], True)
@@ -1572,6 +1643,9 @@ class FuncGen:
         decoded = site.decoded
         first, condition = self._branch_condition(decoded, counts_ctr=False)
         next_address = self._game_address(site.address + 4)
+        # bctrl used as a jump: a plugin "calls" the rest of a function it hooked, whose
+        # epilogue returns to that function's caller, not here. The lr it leaves says so:
+        # return too (runtime/cpu/cpu.cpp ppc_patch_site)
         if decoded.lk:
             call = ['{', '\tconst uint32_t target = ctx.ctr & ~3u;', f'\tctx.lr = {next_address};',
                     '\tPPC_CALL_INDIRECT(target);', f'\tif (ctx.lr != {next_address}) return;', '}']
@@ -1607,6 +1681,9 @@ class FuncGen:
 
     def _task_switch_lines(self, site, kind):
         """A switch to another task's stack through the runtime (R4.10.4)."""
+        # the runtime parks this host fiber and goes on on the one of the stack r1 now holds
+        # (runtime/kernel/threads.cpp GameStackSwitch); when one comes back here, this returns
+        # (how 1) or goes on after the bctr (how 0)
         record = f'task_switch_{site.address:X}'
         if kind == 'blr':
             target, resume = 'ctx.lr & ~3u', '0u'
@@ -1833,6 +1910,10 @@ class FuncGen:
 
     def _translate_segment_register(self, site):
         """mfsr, mtsr, mfsrin, mtsrin: per thread, or shared pseudo SPRs when paging (R6.5.2)."""
+        # The paging games (needs_mmu) use the CPU's segment registers, shared by every thread
+        # (runtime/cpu/cpu.cpp g_cpuSr), as pseudo SPRs 0x10000 + n: a thread started after the
+        # game set them must translate with them too (TimeSplitters: Future Perfect).
+        # ppc_mtspr also empties the translation cache. Other games keep ctx.sr as before.
         decoded = site.decoded
         op = decoded.op
         number = str(decoded.sr) if op in ('mfsr', 'mtsr') else f'(ctx.r[{decoded.rb}] >> 28)'
@@ -1875,6 +1956,8 @@ class FuncGen:
         if path == 'paged':
             if bits == 8:
                 return f'ld8(base, ppc_mmu_ea(ctx, base, {address}, 0))'
+            # a paging game's: one over a page end in translated memory is split
+            # (runtime/cpu/ppc_context.h ppc_mmu_split)
             return f'ppc_mmu_ld{bits}(ctx, base, {address})'
         return f'ld{bits}(base, {address})'
 
@@ -1967,6 +2050,9 @@ class FuncGen:
         """A load that takes the values its stores kept, when they all ran (R5.5.4)."""
         _, shape, parts = role
         ready = ' && '.join(f'slot_ready_{slot}' for slot, _ in parts)
+        # a paging game: the stack stores and loads that don't go through the page table
+        # (st32n/ld32n) see the same bytes as those that do only where its translation is the
+        # address itself (ppc_mmu_ea: MEM1/MEM2's cached 0x8/0x9)
         if self.mmu:
             ready += ' && (ea >> 28 == 8u || ea >> 28 == 9u)'
         if shape == 'pair':
@@ -2026,6 +2112,7 @@ class FuncGen:
         else:
             lines = [f'ea = {base_text}{self._hex(decoded.ps_d)};']
             w_bit, quantization = decoded.ps_w, decoded.ps_i
+        # (ppc_mmu_psq_* translate the address themselves)
         helper = ('ppc_mmu_psq_' if self.mmu else 'ppc_psq_') + ('load' if op.startswith('psq_l') else 'store')
         lines.append(f'{helper}(ctx, base, ea, {w_bit}, {quantization}, {decoded.rd});')
         if updates:
@@ -2040,14 +2127,20 @@ class FuncGen:
             return [], True
         if op in ('tlbie', 'tlbia'):
             return (['ppc_tlbie(ctx);'] if self.mmu else []), True
+        # dcbf makes changed code live, as Dolphin's dcbf drops its JIT blocks there (runtime
+        # ppc_context.h ppc_dcbf: Monster House / Scooby-Doo load code and only dcbf it). Not
+        # for the paging games (needs_mmu): their virtual addresses would have to be
+        # translated, which can page-fault; none of them is known to need it
         if op == 'dcbf' and self.mmu:
             return [], True
         lines = [self._effective_address_line(site, True, False)]
         if op in ('dcbz', 'dcbz_l'):
             target = 'ppc_mmu_ea(ctx, base, ea, 1)' if self.mmu else 'ea'
             clear = f'ppc_dcbz(base, {target});'
+            # (low_dcbz_hack: not into 0x80000000-0x80007FFF, as Dolphin's interpreter)
             lines.append(f'if (ea - 0x80000000u >= 0x8000u) {clear}' if self.low_dcbz else clear)
         else:
+            # (icbi: changed code made live, the runtime looks for a patch, cpu.cpp ppc_icbi)
             lines.append(f'ppc_{op}(base, ea);')
         return lines, True
 
@@ -2075,8 +2168,13 @@ class FuncGen:
         result.append(f'ctx.f[{destination}].f64 = value;')
         if both_slots:
             result.append(f'ctx.f[{destination}].ps1 = value;')
+        # FPRF after the result, for games that read it (needs_fprf): single results are
+        # classified as floats (a tiny single is subnormal), like Dolphin's UpdateFPRFSingle
         if self.fprf and classification:
             result.append(f'PPC_FPRF_{classification}(value);')
+        # a division by zero (needs_div_by_zero): FPSCR ZX, and with ZE the result isn't
+        # written, as Dolphin's fdivx / fresx / frsqrtex (b zero, a a number other than zero:
+        # 0/0 and NaN/0 are invalid operations, not divisions by zero)
         if self.div_zero and zero_divide_test:
             result = ([f'if (!({zero_divide_test}) || ppc_zero_divide(ctx, base, '
                        f'{self._game_address(site.address)})) {{'] + _indented(result) + ['}'])
@@ -2186,6 +2284,8 @@ class FuncGen:
                 lines.append(f'\tif ({slot} == {slot}) {slot} = -{slot};')
             if rounded:
                 lines.append(f'\t{slot} = (double)(float){slot};')
+        # a division by zero in either slot (needs_div_by_zero): FPSCR ZX, as Dolphin's ps_div,
+        # ps_res and ps_rsqrte (which write their results whatever ZE says)
         if self.div_zero:
             test = None
             if decoded.op == 'ps_div':
@@ -2196,6 +2296,7 @@ class FuncGen:
             if test:
                 lines.append(f'\tif ({test}) ppc_zero_divide(ctx, base, {self._game_address(site.address)});')
         lines += [f'\tctx.f[{decoded.rd}].f64 = slot0;', f'\tctx.f[{decoded.rd}].ps1 = slot1;']
+        # the arithmetic ones set FPRF from the first result, as Dolphin does (needs_fprf)
         if self.fprf and arithmetic:
             lines.append('\tPPC_FPRF_S(slot0);')
         if decoded.rc:
@@ -2374,6 +2475,8 @@ def _instruction_translators():
 
 
 # Read-only test probes and instruction patches of the selected game (recipes/<console>/<game>/hooks.json):
+# a probe stores one register in g_tasProbe[slot] (usually the address of an object) before its
+# instruction runs, telemetry that TAS scripts read (see docs/tas.md); it leaves guest state alone;
 # patches replace an instruction with C++ (runtime-configurable tweaks).
 PROBES, PATCHES = load_hooks()
 # "blr"s that start a task on a new stack (hooks.json "stack_jumps"; FuncGen.insn)
@@ -2798,6 +2901,14 @@ SWITCH_CASE_ENDING = re.compile(r'\bcase\s*$')
 FN_NAME = re.compile(r'\bfn_\w+')
 # its base: up to its address (a release's own body of a function adds _<ns>: fn_80001234_rmge01)
 FN_BASE = re.compile(r'(fn_.*?[0-9A-F]{8})(?:_|$)')
+# Where one generated file ends is chosen by the functions themselves, not by counting from the
+# start (content-defined chunking). Files were cut by counting lines from the start and numbered
+# (ppc_recomp.0, .1 ...): an edit that changed how many files came before it renumbered every
+# later one, and they all compiled again (one edit in ten changed 37 or more of 135 files in
+# tools/tests/test_chunking.py, up to 130). Now the files after a change get the same boundaries
+# back, so only the file with the change (perhaps a neighbour too: at most 8 in that test) is
+# new, and files are named after their first function, so the others keep their name and their
+# compiled object.
 # a file boundary after about 1 function in CHUNK_SPREAD, once a file is half full
 # (Generator.write); with functions of ~50 lines that closes a file at about per_file
 CHUNK_SPREAD = 64
@@ -2841,6 +2952,8 @@ class Generator:
 
     def _pair_with_reference(self, release):
         """{reference start: later start} for one later release (R8.2)."""
+        # another program on the disc (tools/regions.py): not a version of the first release,
+        # nothing paired; its functions are its own (fn_<ns>_<address>)
         if isinstance(release.region, Executable):
             return {}
         reference = self.rels[0]
@@ -3298,6 +3411,10 @@ class Generator:
         for k, release in enumerate(self.rels):
             srcs.append(f'{release.region.ns}/ppc_func_mapping.cpp')
             self.write_release(release, host_names[k], body_names[k], out)
+        # The library's own parts (runtime/cpu/game_dll_support.cpp hands them to the program
+        # when it loads the library): this game's releases, and the runtime's overrides the
+        # code calls, each a pointer the program fills in by name. g_ppcRelease and g_ppcDelta
+        # say which release runs (set by the program, runtime/region.cpp).
         reg = [f'// Generated by tools/recomp.py for {ids}; do not edit\n#include "ppc_context.h"\n\n',
                f'static_assert({len(self.deltas)} <= PPC_MAX_DELTAS, "more release offsets than g_ppcDelta holds");\n\n']
         reg += [f'namespace {release.region.ns} {{ extern const PPCRegionCode Code; }}\n' for release in self.rels]
@@ -3361,6 +3478,8 @@ class Generator:
         mapping('FuncMappings', [(entry['start'], host_names[entry['start']]) for entry in release.funcs])
         values('PPCFunc Originals', [body_names.get(address, 'nullptr') if address else 'nullptr'
                                      for _name, _kind, address in release.addrs], 'nullptr')
+        # the address names and values let the runtime line this game's addresses up with
+        # every other game's (runtime/region.cpp): the exe's address list is their union
         values('char* const AddrNames', [c_str(name) for name, _kind, _address in release.addrs], 'nullptr')
         values('uint32_t Addrs', [f'0x{address:08X}u' for _name, _kind, address in release.addrs], '0')
         values('uint32_t Deltas', [f'0x{offsets[release.index]:08X}u' for offsets in self.deltas], '0')
@@ -3371,6 +3490,8 @@ class Generator:
             home_menu = (f'0x{begin:08X}u, 0x{begin + home_menu_info["size"]:08X}u, '
                          f'0x{home_menu_info["hash"]:016X}ull')
         modules, relocatable = self._module_tables(release, host_names, mapping, arrays)
+        # how the staged main.dol (code mods, baked Gecko codes) differs from the installed
+        # one: the program applies these bytes when it loads main.dol (runtime/kernel/boot.cpp)
         patches = 'nullptr, 0, 0'
         if release.dol_patch:
             data, entries, position = bytearray(), [], 0
@@ -3381,8 +3502,13 @@ class Generator:
             arrays.append(self._byte_array('DolPatchData', data))
             arrays.append('static const PPCDolPatch DolPatches[] = {\n' + ''.join(entries) + '};\n\n')
             patches = f'DolPatches, {len(entries)}u, {release.dol_size}u'
+        # the game's options (tools/stage.py load_options): what the settings show, the codes
+        # the program's code engine runs while one is on, and main.dol's data it puts back
+        # when one is turned off (runtime/gecko/gecko.cpp)
         options = self._option_tables(release, arrays)
         caves = self._cave_words(release, arrays)
+        # the versions the launcher offers (options.json "presets"): name, what it is, and the
+        # options it turns on (indices into Options, comma-separated; the rest go off)
         presets = 'nullptr, 0'
         if release.presets:
             rows = [f'\t{{ {c_str(preset.get("id", ""))}, {c_str(preset.get("name", ""))}, '
@@ -3391,9 +3517,12 @@ class Generator:
             arrays.append('static const PPCGamePreset Presets[] = {\n' + ''.join(rows) + '};\n\n')
             presets = f'Presets, {len(rows)}'
         builtin = self._builtin_code_list(release, arrays)
+        # the functions' names (the recipe's symbols), for crash and hang reports (PPCFuncName)
         names_table = []
         function_names = func_names(names_table, 'FuncNames', release.funcs)
         arrays += names_table
+        # the patch sites this build checks (tools/patch_sites.py), so the program only tells
+        # the player about others
         patch_sites = c_str(release.patch_text) if release.patch_text else 'nullptr'
         code = ',\n\t'.join((
             f'{c_str(release.region.game_id)}, {release.index}', 'FuncMappings', 'Originals',
@@ -3474,6 +3603,12 @@ class Generator:
 
     def _cave_words(self, release, arrays):
         """The words of the inserted codes whose caves sit in the code handler's area (R9.2)."""
+        # the inserted (C2) codes' words at their cave addresses: some read data from their own
+        # PowerPC ("bl" to a "blrl" just before it), so the program puts them in memory there
+        # (only those in the code handler's area: a code list built into main.dol is in memory
+        # already, where its codes run from). Those compiled into code modules from a player's
+        # code file have their caves after main.dol's in the same area (tools/gecko.py
+        # Result.module_caves).
         words = {}
         units = [release] + [module for module in release.mods if isinstance(module, RelModuleUnit)]
         for unit in units:
@@ -3490,8 +3625,13 @@ class Generator:
 
     def _builtin_code_list(self, release, arrays):
         """The disc's own Gecko code list as .gct bytes, or the RCGL bundle of its lists."""
+        # the disc's own Gecko code list (a modded disc's main.dol, tools/stage.py): the
+        # program's code engine runs its data writes and ifs every frame (its code writes are
+        # compiled in)
         staged = release.staged_info()
         data = None
+        # a launcher's lists (tools/stage.py launcher_codes): "RCGL", then per list its address
+        # (big-endian) and size, then its .gct (runtime/gecko/gecko.cpp)
         if staged.get('builtin_lists'):
             data = bytearray(b'RCGL')
             for entry in staged['builtin_lists']:
@@ -3548,7 +3688,7 @@ def main():
         bodies = workers.map(per_release_worker,
                              [(release.region.game_id, release.names) for release in generator.rels])
     shared_copies = generator.share_modules(bodies) if release_count > 1 else 0
-    files = generator.write(bodies, os.path.join(WORK, 'generated', GAME))
+    files = generator.write(bodies, os.path.join(WORK, 'generated', GAME))   # one folder per game (recipes.WORK)
     print(_run_summary_line(generator, len(files), shared_copies), file=sys.stderr)
 
 
