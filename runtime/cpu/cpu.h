@@ -114,18 +114,21 @@ struct GuestTimeFreeze
     GuestTimeFreeze& operator=(const GuestTimeFreeze&) = delete;
 };
 
-// The decrementer's value now (ppc_mfspr of DEC): its deadline minus the time base
+// The decrementer, counted against the time base (cpu.cpp): its current count; the value and
+// link register of the most recent write (for reports); a write that starts a countdown; whether
+// it has run out; acknowledging its exception; and the time-base value it runs out at, with an
+// out flag (may be null) saying whether it is counting at all.
+// Dec_Read is ppc_mfspr's answer for DEC: its deadline minus the time base. Dec_Write is mtdec
+// (kernel/scheduler.cpp writes it too), Dec_Expired is asked by kernel/threads.cpp, and
+// Dec_Deadline (the armed flag through *armedFlag) by kernel/crash.cpp and kernel/scheduler.cpp.
 uint32_t Dec_Read();
 extern uint32_t g_lastDecWrite, g_lastDecWriteLr;   // the last mtdec and where it came from
-// The decrementer: written (mtdec; kernel/scheduler.cpp too), whether it has run out
-// (kernel/threads.cpp), acknowledged once its exception is taken, and its deadline in time
-// base ticks (the armed flag through *armed; kernel/crash.cpp, kernel/scheduler.cpp)
-void Dec_Write(uint32_t v);
+void Dec_Write(uint32_t ticks);
 bool Dec_Expired();
 void Dec_Ack();
-uint64_t Dec_Deadline(bool* armed);
+uint64_t Dec_Deadline(bool* armedFlag);
 
-// interpreter.cpp: runs code from entry as a call of its own (returns when it returns)
-extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);
-// interpreter.cpp: runs the rest of a function from addr until it returns to ret
-void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
+// The interpreter (interpreter.cpp): run guest code from an entry address, or finish a function
+// from an address inside it until it returns to returnAddress
+extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entryAddress);   // a call of its own: returns when it returns
+void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t functionAddress, uint32_t returnAddress);

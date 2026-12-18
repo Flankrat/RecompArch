@@ -98,7 +98,7 @@ static bool RsoRecheckDue()
 // last hash, else the count starts over. Only the first match and the first mismatch are logged.
 static bool RsoVerified()
 {
-    if (s_rsoState > 0) return true;
+    if (s_rsoState > 0) return true;   // already found to be the recompiled image
     if (s_rsoState < -1)
     {
         s_rsoState++;   // clock not due for a look yet: stay cheap
@@ -1240,6 +1240,7 @@ std::string Cpu_NameLabel(const PPCFuncName* names, uint32_t count, uint32_t add
 std::string Cpu_GuestFunctionLabel(uint32_t addr)
 {
     if (!Region_Selected()) return "";
+    // the selected release's description: its name table labels the main program's range
     const PPCRegionCode& code = Region_Code();
     // main.dol
     if (addr >= CODE_BEGIN && addr < s_codeEnd)
@@ -1333,48 +1334,67 @@ extern "C" void Interp_Run(PPCContext& ctx, uint8_t* base, uint32_t entry);   //
 // The program's functions in main.dol's range (and its linked module's, if it has one)
 static void UseCodeTable(const PPCRegionCode& code)
 {
-    // the release's module recompiled at its link address (0-0: none)
+    // the release module's text, as the description gives it (an empty span when it has none)
+    // (its code was built for the address the game links it at; 0-0 = no such module)
     s_rsoBegin = code.rsoTextBegin;
     s_rsoEnd = code.rsoTextEnd;
-    // the table reaches past main.dol's highest function (not a module's), within MEM1
+    const auto insideReleaseModule = [](uint32_t guestAddress) {
+        return guestAddress >= s_rsoBegin && guestAddress < s_rsoEnd;
+    };
+    constexpr uint32_t cachedMirrorBase = 0x80000000u;
+    const uint64_t mainMemoryTop = uint64_t{ cachedMirrorBase } + MEM1_SIZE;
+
+    s_rsoState = 0;   // a new description: its module image is still to be compared
+
+    // First walk: push the main end past every main-memory function outside the module, and
+    // note the span of functions that live under the mirror (virtual memory code). The span's
+    // end stays 0 while no such function was seen (an address under the mirror plus 4 never is 0).
+    // The table reaches past main.dol's highest function (not a module's), within MEM1.
     s_codeEnd = CODE_END_MIN;
-    for (const PPCFuncMapping* m = code.funcs; m->host; m++)
-        if (!(m->guest >= s_rsoBegin && m->guest < s_rsoEnd) && m->guest >= s_codeEnd &&
-            m->guest < 0x80000000u + MEM1_SIZE)
-            s_codeEnd = m->guest + 4;
-    s_table.assign((s_codeEnd - CODE_BEGIN) / 4, nullptr);
-    // the virtual-memory code's range (functions below 0x80000000)
-    s_virtBegin = s_virtEnd = 0;
-    for (const PPCFuncMapping* m = code.funcs; m->host; m++)
-        if (m->guest < 0x80000000u)
-        {
-            s_virtBegin = s_virtEnd ? std::min(s_virtBegin, m->guest) : m->guest;
-            s_virtEnd = std::max(s_virtEnd, m->guest + 4);
-        }
-    s_virtTable.assign((s_virtEnd - s_virtBegin) / 4, nullptr);
-    size_t n = 0;
-    s_rsoState = 0;
-    s_rsoTable.assign((s_rsoEnd - s_rsoBegin) / 4, nullptr);
-    for (const PPCFuncMapping* m = code.funcs; m->host; m++, n++)
+    uint32_t virtualLowest = cachedMirrorBase, virtualPastHighest = 0;
+    for (const PPCFuncMapping* mapping = code.funcs; mapping->host; ++mapping)
     {
-        if (m->guest >= s_rsoBegin && m->guest < s_rsoEnd)
-        {
-            s_rsoTable[(m->guest - s_rsoBegin) / 4] = m->host;
-            continue;
-        }
-        // (a modded disc's Gecko code handler at 80001800 is recompiled too, but never runs:
-        // tools/stage.py unhooks it)
-        if (m->guest < 0x80000000u)
-        {
-            s_virtTable[(m->guest - s_virtBegin) / 4] = m->host;
-            continue;
-        }
-        if (m->guest < CODE_BEGIN || m->guest >= s_codeEnd) continue;
-        s_table[(m->guest - CODE_BEGIN) / 4] = m->host;
+        const uint32_t guestAddress = mapping->guest;
+        const bool belowMirror = guestAddress < cachedMirrorBase;
+        if (belowMirror && guestAddress < virtualLowest) virtualLowest = guestAddress;
+        if (belowMirror && guestAddress + 4 > virtualPastHighest) virtualPastHighest = guestAddress + 4;
+        const bool growsMainEnd = guestAddress >= s_codeEnd && guestAddress < mainMemoryTop;
+        if (growsMainEnd && !insideReleaseModule(guestAddress)) s_codeEnd = guestAddress + 4;
     }
-    LOG_INFO("registered {} recompiled functions ({})", n, code.gameId);
-    if (s_virtEnd)
-        LOG_INFO("recompiled code in the game's virtual memory: {:08x}-{:08x}", s_virtBegin, s_virtEnd);
+    // the virtual-memory code's range (functions below 0x80000000)
+    s_virtEnd = virtualPastHighest;
+    s_virtBegin = virtualPastHighest == 0 ? 0 : virtualLowest;
+
+    // one empty slot per instruction word of a span
+    const auto clearToWordSlots = [](std::vector<PPCFunc>& slotTable, uint32_t spanBegin, uint32_t spanEnd) {
+        slotTable.assign((spanEnd - spanBegin) / 4, nullptr);
+    };
+    clearToWordSlots(s_rsoTable, s_rsoBegin, s_rsoEnd);
+    clearToWordSlots(s_virtTable, s_virtBegin, s_virtEnd);
+    clearToWordSlots(s_table, CODE_BEGIN, s_codeEnd);
+
+    // The slot a function's address claims: the module first, then code under the mirror, then
+    // the main span; null for an address none of them covers.
+    const auto claimedSlot = [&](uint32_t guestAddress) -> PPCFunc* {
+        if (insideReleaseModule(guestAddress)) return &s_rsoTable[(guestAddress - s_rsoBegin) / 4];
+        if (guestAddress < cachedMirrorBase) return &s_virtTable[(guestAddress - s_virtBegin) / 4];
+        const bool inMainSpan = guestAddress >= CODE_BEGIN && guestAddress < s_codeEnd;
+        return inMainSpan ? &s_table[(guestAddress - CODE_BEGIN) / 4] : nullptr;
+    };
+
+    // Second walk: place every function; the walk's length is the number of mappings.
+    // (a modded disc's Gecko code handler at 80001800 is recompiled too, but never runs:
+    // tools/stage.py unhooks it)
+    const PPCFuncMapping* mapping = code.funcs;
+    while (mapping->host)
+    {
+        if (PPCFunc* slot = claimedSlot(mapping->guest)) *slot = mapping->host;
+        ++mapping;
+    }
+    const auto mappingCount = static_cast<size_t>(mapping - code.funcs);
+    LOG_INFO("registered {} recompiled functions ({})", mappingCount, code.gameId);
+    if (s_virtEnd != 0)
+        LOG_INFO("part of it runs in virtual memory: {:08x} up to {:08x}", s_virtBegin, s_virtEnd);
 }
 
 // The code modules of the program in main.dol's place (PPCRegionCode::modules, relModules):
@@ -1441,6 +1461,7 @@ static void UseModules(const PPCRegionCode& code)
 // place, its modules, and the time base (main.cpp, once a release is selected)
 void Cpu_Init()
 {
+    // function tables first, from the description of the release that was picked
     const PPCRegionCode& code = Region_Code();
     UseCodeTable(code);
     // the programs that can be in main.dol's place: main.dol's own (its text is s_origText,
@@ -1456,20 +1477,22 @@ void Cpu_Init()
 
 uint32_t Cpu_CodeAddr(uint32_t a)
 {
+    // virtual-memory code keeps its own addresses; everything else is seen through the cached mirror
     // A game that runs code from its virtual memory (s_virtBegin) returns to addresses there
     // (an exception's return address, an rfi's target): those are kept. Any other address
     // below 0x80000000 is a physical one, which code runs at in the cached mirror.
-    bool virt = s_virtEnd && a >= 0x10000000 && a < 0x80000000;
-    return virt ? a : a | 0x80000000;
+    const bool runsVirtualCode = s_virtEnd != 0 && a >= 0x10000000u && a < 0x80000000u;
+    return runsVirtualCode ? a : (a | 0x80000000u);
 }
 
-// The recompiled function at a guest address, or nullptr: main.dol's, the release's modules',
-// code in the game's virtual memory
+// Guest address -> its recompiled function, or nullptr when there is none to run
+// (main.dol's, the release's modules', code in the game's virtual memory)
 extern "C" PPCFunc ppc_lookup(uint32_t addr)
 {
-    // the release's module; when the code there isn't it, a code mod's version of it may be
-    // (tools/stage.py lists modded modules with the ones that take turns, below)
-    if (addr >= s_rsoBegin && addr < s_rsoEnd && !(addr & 3) && RsoVerified())
+    // the release's own module, once its image in memory is confirmed
+    // (when the code there isn't it, a code mod's version of it may be: tools/stage.py lists
+    // modded modules with the ones that take turns, below)
+    if (addr >= s_rsoBegin && addr < s_rsoEnd && (addr & 3) == 0 && RsoVerified())
         return s_rsoTable[(addr - s_rsoBegin) / 4];
     if (addr >= s_modsLo && addr < s_modsHi && !(addr & 3))
         return SwapModuleLookup(addr);
@@ -1670,20 +1693,33 @@ extern "C" void ppc_call_indirect(PPCContext& ctx, uint8_t* base, uint32_t addr)
             fclose(f);
         }
     }
-    // a module's import trampoline: stw r12,4(r1); lis r12,hi; addi r12,r12,lo; mtctr r12;
-    // lwz r12,4(r1); bctr. Its effect (r12 saved at 4(r1), ctr = the target), then the target
-    // itself when it is recompiled
-    if (ld32n(base, addr) == 0x91810004 && (ld32n(base, addr + 4) >> 16) == 0x3D80 &&
-        (ld32n(base, addr + 8) >> 16) == 0x398C && ld32n(base, addr + 12) == 0x7D8903A6 &&
-        ld32n(base, addr + 16) == 0x81810004 && ld32n(base, addr + 20) == 0x4E800420)
+    // A module's import trampoline (save r12, build the import's address in r12, jump through
+    // CTR): do its work here and call the imported function directly when it is recompiled.
     {
-        const uint32_t hi = ld32n(base, addr + 4) & 0xFFFF, lo = ld32n(base, addr + 8) & 0xFFFF;
-        const uint32_t target = (hi << 16) + (uint32_t)(int32_t)(int16_t)lo;
-        st32(base, ctx.r[1] + 4, ctx.r[12]);
-        ctx.ctr = target;
-        if (ppc_lookup(target))
+        struct ImportStubWord { uint32_t expectedBits, comparedMask; };
+        static constexpr ImportStubWord importStubPattern[6] = {
+            { 0x91810004u, 0xFFFFFFFFu }, { 0x3D800000u, 0xFFFF0000u }, { 0x398C0000u, 0xFFFF0000u },
+            { 0x7D8903A6u, 0xFFFFFFFFu }, { 0x81810004u, 0xFFFFFFFFu }, { 0x4E800420u, 0xFFFFFFFFu },
+        };
+        uint32_t stubWords[6];
+        bool stubMatches = true;
+        for (uint32_t stubWordIndex = 0; stubWordIndex < 6 && stubMatches; ++stubWordIndex)
         {
-            ppc_call_indirect(ctx, base, target);
+            stubWords[stubWordIndex] = ld32n(base, addr + 4 * stubWordIndex);
+            const ImportStubWord& expectedWord = importStubPattern[stubWordIndex];
+            stubMatches = (stubWords[stubWordIndex] & expectedWord.comparedMask) == expectedWord.expectedBits;
+        }
+        // the stub's own effects come first (r12 saved on the stack, CTR loaded), so the
+        // stub's state is the same whichever way the import then runs
+        const uint32_t importTarget = stubMatches
+            ? (stubWords[1] << 16) + static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(stubWords[2] & 0xFFFFu)))
+            : 0u;
+        if (stubMatches) st32(base, ctx.r[1] + 4, ctx.r[12]);
+        if (stubMatches) ctx.ctr = importTarget;
+        const bool importIsRecompiled = stubMatches && ppc_lookup(importTarget) != nullptr;
+        if (importIsRecompiled)
+        {
+            ppc_call_indirect(ctx, base, importTarget);
             return;
         }
     }
@@ -1799,6 +1835,7 @@ static void UpdateTbMult()
 // Starts the time base: from now, on the host's counter (Cpu_Init)
 void Timebase_Start()
 {
+    // host counter rate and its reading at this moment, then the matching multiplier
     s_qpcFreq = Platform_PerfFrequency();
     s_qpcStart = Platform_PerfCounter();
     UpdateTbMult();
@@ -1923,9 +1960,13 @@ bool Timebase_Frozen() { return s_tbFreeze.load(std::memory_order_acquire) != 0;
 
 void Timebase_Repay()
 {
-    if (!s_tbAhead || Timebase_Frozen()) return;   // (frozen: paid back after the thaw)
-    s_tbOffset.fetch_sub(s_tbAhead, std::memory_order_relaxed);
-    s_tbAhead = 0;
+    const bool timeOwed = s_tbAhead != 0;
+    if (timeOwed && !Timebase_Frozen())   // (frozen: paid back after the thaw)
+    {
+        // pull guest time back by the skipped ticks, then the debt is settled
+        s_tbOffset.fetch_sub(s_tbAhead, std::memory_order_relaxed);
+        s_tbAhead = 0;
+    }
 }
 
 // The game is to wait (the window lost focus, the hub's pause): Cpu_PauseIfRequested parks it
@@ -1933,13 +1974,20 @@ std::atomic<bool> g_pauseRequested{ false };
 
 void Cpu_PauseIfRequested()
 {
-    if (!g_pauseRequested.load()) return;
-    // game time stands still while paused: the time base goes on from where it stopped
-    const uint64_t at = Timebase_Now();
-    LOG_INFO("game paused");
-    while (g_pauseRequested.load()) Platform_SleepMs(20);
-    Timebase_Set(at);
-    LOG_INFO("game resumed");
+    const bool pauseAsked = g_pauseRequested.load();
+    if (pauseAsked)
+    {
+        // the guest clock stands still for the whole wait: note it now, put it back afterwards
+        const uint64_t timeBaseAtPause = Timebase_Now();
+        LOG_INFO("pause requested: the game thread waits");
+        for (;;)
+        {
+            if (!g_pauseRequested.load()) break;
+            Platform_SleepMs(20);
+        }
+        Timebase_Set(timeBaseAtPause);
+        LOG_INFO("pause lifted: the game thread carries on");
+    }
 }
 
 // The time base is v from now on (kernel/boot.cpp sets the date; a pause ending)
@@ -1957,18 +2005,19 @@ void Timebase_Set(uint64_t v)
 
 void Timebase_SetFrequency(uint64_t ticksPerSecond)
 {
-    uint64_t now = Timebase_Now();
+    // the game sees no jump: take the current value under the old rate, re-apply it under the new one
+    const uint64_t timeBaseBeforeChange = Timebase_Now();
     TB_FREQ = ticksPerSecond;
-    UpdateTbMult();      // (RealTicks' multiplier for the new rate)
-    Timebase_Set(now);   // continue from the same value at the new rate
+    UpdateTbMult();                       // (RealTicks' multiplier for the new rate)
+    Timebase_Set(timeBaseBeforeChange);   // continue from the same value at the new rate
 }
 
-// mftb: TBU (269) is the upper half of the time base, TBL (268, and anything else) the lower
-extern "C" uint32_t ppc_mftb(PPCContext& ctx, uint32_t tbr)
+// mftb: register 269 is the time base's high word, any other number its low word
+// (TBU is 269, TBL 268)
+extern "C" uint32_t ppc_mftb(PPCContext&, uint32_t timeBaseRegister)
 {
-    (void)ctx;
-    const uint64_t tb = Timebase_Now();
-    return tbr == 269 ? (uint32_t)(tb >> 32) : (uint32_t)tb;
+    const uint64_t timeBaseNow = Timebase_Now();
+    return static_cast<uint32_t>(timeBaseRegister == 269 ? timeBaseNow >> 32 : timeBaseNow);
 }
 
 // The decrementer: the time base value it runs out at, and whether it is counting down to it
@@ -2066,131 +2115,179 @@ static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc);   /
 
 uint32_t Cpu_SegmentReg(const PPCContext& ctx, uint32_t n) { return g_cpuSrSet ? g_cpuSr[n & 15] : ctx.sr[n & 15]; }
 
+// The pseudo numbers generated code uses for mfsr/mtsr: one per segment register
+static bool IsSegmentPseudoNumber(uint32_t registerNumber)
+{
+    return registerNumber >= PPC_SPR_SR && registerNumber < PPC_SPR_SR + 16;
+}
+
+// Instruction and data BAT pairs: 0-3 at 528..543, 4-7 at 560..575
+static bool IsBlockAddressTranslationNumber(uint32_t registerNumber)
+{
+    return (registerNumber >= 528 && registerNumber <= 543) || (registerNumber >= 560 && registerNumber <= 575);
+}
+
+// Where a special register that is simply kept (read back as last written) lives: a field of
+// the running thread's context or of the CPU-wide set. nullptr for every other number.
+static uint32_t* StoredRegisterSlot(PPCContext& ctx, uint32_t registerNumber)
+{
+    if (IsBlockAddressTranslationNumber(registerNumber)) return &s_spr.Bat(registerNumber);
+    if (registerNumber >= 272 && registerNumber <= 275) return &ctx.sprg[registerNumber - 272];
+    if (registerNumber >= 1020 && registerNumber <= 1022) return &ctx.thrm[registerNumber - 1020];
+    switch (registerNumber)
+    {
+    // thread context
+    case 18: return &ctx.dsisr;
+    case 19: return &ctx.dar;
+    case 26: return &ctx.srr0;
+    case 27: return &ctx.srr1;
+    case 282: return &ctx.ear;
+    case 936: case 952: return &ctx.mmcr0;
+    case 956: return &ctx.mmcr1;
+    case 1019: return &ctx.ictc;
+    // one copy for the whole CPU
+    case 25: return &s_spr.sdr1;
+    case 920: return &s_spr.hid2;
+    case 921: return &s_spr.wpar;
+    case 922: return &s_spr.dmaU;
+    case 923: return &s_spr.dmaL;
+    case 1008: return &s_spr.hid0;
+    case 1009: return &s_spr.hid1;
+    case 1011: return &s_spr.hid4;
+    case 1017: return &s_spr.l2cr;
+    default: return nullptr;
+    }
+}
+
 // SPR reads the runtime answers (recompiled code's mfspr, and the interpreter's for every SPR
 // but LR, CTR, XER and the GQRs)
-extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t spr)
+extern "C" uint32_t ppc_mfspr(PPCContext& ctx, uint32_t registerNumber)
 {
-    if (spr - PPC_SPR_SR < 16) return Cpu_SegmentReg(ctx, spr - PPC_SPR_SR);   // mfsr / mfsrin
-    if (spr == PPC_SPR_FP_EXCEPTION) return t_fpRunAgain ? 1u : 0u;
-    switch (spr)
+    if (IsSegmentPseudoNumber(registerNumber)) return Cpu_SegmentReg(ctx, registerNumber - PPC_SPR_SR);   // mfsr / mfsrin
+    if (registerNumber == PPC_SPR_FP_EXCEPTION) return t_fpRunAgain ? 1u : 0u;   // the handler's verdict
+    switch (registerNumber)
     {
-    case 18: return ctx.dsisr;
-    case 19: return ctx.dar;
     case 22: return Dec_Read();
-    case 25: return s_spr.sdr1;
-    case 26: return ctx.srr0;
-    case 27: return ctx.srr1;
-    case 268: case 269: return ppc_mftb(ctx, spr);
-    case 272: case 273: case 274: case 275: return ctx.sprg[spr - 272];
-    case 282: return ctx.ear;
-    case 287: return 0x00087102;   // PVR: Broadway
-    case 920: return s_spr.hid2;
-    case 921: return s_spr.wpar;
-    case 922: return s_spr.dmaU;
-    case 923: return s_spr.dmaL;
-    case 936: case 952: return ctx.mmcr0;
-    case 956: return ctx.mmcr1;
-    case 953: case 954: case 957: case 958: return 0;   // performance counters: not counted
-    case 1008: return s_spr.hid0;
-    case 1009: return s_spr.hid1;
-    case 1011: return s_spr.hid4;
-    case 1017: return s_spr.l2cr;
-    case 1019: return ctx.ictc;
-    case 1020: case 1021: case 1022: return ctx.thrm[spr - 1020];
-    default:
-        if ((spr >= 528 && spr <= 543) || (spr >= 560 && spr <= 575)) return s_spr.Bat(spr);
-        if (WarnSpr(spr)) LOG_WARN("CPU: read of SPR {}, which the runtime doesn't keep: 0 (lr {:08x})", spr, ctx.lr);
-        return 0;
+    case 268: case 269: return ppc_mftb(ctx, registerNumber);
+    case 287: return 0x00087102u;   // processor version register of this console's CPU
+    case 953: case 954: case 957: case 958: return 0;   // performance counters stay at zero
+    default: break;
     }
+    if (const uint32_t* storedValue = StoredRegisterSlot(ctx, registerNumber)) return *storedValue;
+    if (WarnSpr(registerNumber)) LOG_WARN("read of unhandled SPR {} (lr {:08x}): answering 0", registerNumber, ctx.lr);
+    return 0;
+}
+
+// The game set up a page table: leave a note in its data folder so the code build knows to
+// translate memory accesses (only once; an existing note is left alone). The note is
+// recomp_needs_mmu.txt in the installed game's data, read by tools/recomp.py sets_page_table.
+static void WritePageTableMarker(uint32_t pageTableBase)
+{
+    namespace fs = std::filesystem;
+    if (Disc_DataDir().empty()) return;
+    const fs::path markerPath = fs::path(Disc_DataDir()) / "recomp_needs_mmu.txt";
+    std::error_code existsError;
+    if (fs::exists(markerPath, existsError)) return;
+    if (FILE* markerFile = fopen(markerPath.string().c_str(), "w"))
+    {
+        fprintf(markerFile,
+                "This game builds a page table of its own (SDR1 written with %08x).\n"
+                "Its recompiled code therefore has to translate memory accesses when it is built.\n",
+                pageTableBase);
+        fclose(markerFile);
+        LOG_WARN("the game's code has to be built again, this time translating memory accesses (see {})",
+                 markerPath.string());
+    }
+}
+
+// A locked-cache DMA started by a write to the lower DMA register (lowerRegister: the value
+// written). The upper register holds the memory side and the high bits of the line count.
+static void CopyLockedCacheLines(uint8_t* base, uint32_t lowerRegister)
+{
+    const uint32_t memoryAddress = s_spr.dmaU & ~31u;
+    const uint32_t cacheAddress = lowerRegister & ~31u;
+    uint32_t lineCount = ((s_spr.dmaU & 31u) << 2) | ((lowerRegister >> 2) & 3u);
+    if (lineCount == 0) lineCount = 128;   // a zero count stands for the largest transfer
+    const uint32_t transferLength = lineCount * 32;
+    if (lowerRegister & 0x10u)   // load (LD): main memory into the cache area
+    {
+        memmove(base + cacheAddress, base + memoryAddress, transferLength);
+        return;
+    }
+    if ((memoryAddress & 0x1F000000u) == 0x08000000u)
+    {
+        // storing into the frame buffer window: hand the renderer one word at a time
+        // (into the EFB each word is a poke, as in Dolphin's DMA_LCToMemory: "Avatar: The
+        // Last Airbender (GC) uses this for videos", EFB_Write per 4 bytes)
+        for (uint32_t wordOffset = 0; wordOffset < transferLength; wordOffset += 4)
+            EFB_Write32(memoryAddress + wordOffset, ld32n(base, cacheAddress + wordOffset));
+        return;
+    }
+    memmove(base + memoryAddress, base + cacheAddress, transferLength);   // store: cache area to memory
 }
 
 // SPR writes the runtime handles (recompiled code's mtspr, and the interpreter's for every SPR
 // but LR, CTR, XER and the GQRs)
-extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t v)
+extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t registerNumber, uint32_t value)
 {
-    if (spr - PPC_SPR_SR < 16)
+    const bool isFpExceptionNumber = registerNumber == PPC_SPR_FP_EXCEPTION;
+    if (isFpExceptionNumber)
+    {
+        // a floating-point program exception at the instruction at value (ppc_context.h
+        // ppc_fp_program_exception; the answer is read back with ppc_mfspr)
+        t_fpRunAgain = FpProgramException(ctx, base, value);   // value: the faulting instruction
+        return;
+    }
+    if (IsSegmentPseudoNumber(registerNumber))
     {
         // mtsr / mtsrin: the CPU's copy (and this thread's, for code that reads ctx.sr); the
         // cached translations are stale now
-        if (!g_cpuSrSet) memcpy(g_cpuSr, ctx.sr, sizeof g_cpuSr);   // (the rest as they were)
-        g_cpuSrSet = true;
-        g_cpuSr[spr - PPC_SPR_SR] = v;
-        ctx.sr[spr - PPC_SPR_SR] = v;
+        // the first write moves the CPU over from the thread's copy to its own set
+        if (!g_cpuSrSet)
+        {
+            std::copy_n(ctx.sr, 16, g_cpuSr);   // (the rest as they were)
+            g_cpuSrSet = true;
+        }
+        const uint32_t segmentIndex = registerNumber - PPC_SPR_SR;
+        g_cpuSr[segmentIndex] = ctx.sr[segmentIndex] = value;
         TlbFlush();
         return;
     }
-    if (spr == PPC_SPR_FP_EXCEPTION)
+    switch (registerNumber)
     {
-        // a floating-point program exception at the instruction at v (ppc_context.h
-        // ppc_fp_program_exception; the answer is read back with ppc_mfspr)
-        t_fpRunAgain = FpProgramException(ctx, base, v);
-        return;
-    }
-    switch (spr)
-    {
-    case 18: ctx.dsisr = v; break;
-    case 19: ctx.dar = v; break;
     case 22:
         // (kept for the decrementer-storm report, kernel/threads.cpp)
-        g_lastDecWrite = v;
+        g_lastDecWrite = value;
         g_lastDecWriteLr = ctx.lr;
-        Dec_Write(v);
-        break;
-    case 26: ctx.srr0 = v; break;
-    case 27: ctx.srr1 = v; break;
-    case 284: Timebase_Set((Timebase_Now() & 0xFFFFFFFF00000000ull) | v); break;          // TBL
-    case 285: Timebase_Set((Timebase_Now() & 0x00000000FFFFFFFFull) | (uint64_t)v << 32); break;   // TBU
-    case 272: case 273: case 274: case 275: ctx.sprg[spr - 272] = v; break;
-    case 282: ctx.ear = v; break;
-    case 920: s_spr.hid2 = v; break;
-    case 921:
+        Dec_Write(value);
+        return;
+    case 284:
+    case 285:
     {
-        // the gather pipe is reset: an unfinished burst's bytes are dropped (gx_fifo.cpp)
-        s_spr.wpar = v;
-        GX_ResetGatherPipe();
-        break;
+        // swap one 32-bit half of the running time base (284: TBL, 285: TBU)
+        const uint64_t timeBaseNow = Timebase_Now();
+        Timebase_Set(registerNumber == 284 ? (timeBaseNow & 0xFFFFFFFF00000000ull) | value
+                                           : (timeBaseNow & 0x00000000FFFFFFFFull) | (uint64_t{ value } << 32));
+        return;
     }
-    case 922: s_spr.dmaU = v; break;
+    case 921:
+        // the gather pipe is reset: an unfinished burst's bytes are dropped (gx_fifo.cpp)
+        s_spr.wpar = value;
+        GX_ResetGatherPipe();
+        return;
     case 923:
         // the locked cache's DMA (done at once: Dolphin's MMU.cpp DMA_LCToMemory/DMA_MemoryToLC)
-        s_spr.dmaL = v;
-        if (v & 2)   // T: start
-        {
-            uint32_t memAddr = s_spr.dmaU & ~31u;
-            const uint32_t lcAddr = s_spr.dmaL & ~31u;
-            uint32_t lines = ((s_spr.dmaU & 31) << 2) | ((s_spr.dmaL >> 2) & 3);
-            if (lines == 0) lines = 128;
-            const uint32_t len = lines * 32;
-            if (s_spr.dmaL & 0x10)   // LD: memory to the locked cache
-                memmove(base + lcAddr, base + memAddr, len);
-            else if ((memAddr & 0x1F000000) == 0x08000000)
-            {
-                // into the EFB: each word is a poke, as Dolphin's DMA_LCToMemory ("Avatar: The
-                // Last Airbender (GC) uses this for videos": EFB_Write per 4 bytes)
-                for (uint32_t i = 0; i < len; i += 4)
-                    EFB_Write32(memAddr + i, ppc_bswap32(*(const uint32_t*)(base + lcAddr + i)));
-            }
-            else   // the locked cache to memory
-                memmove(base + memAddr, base + lcAddr, len);
-        }
-        s_spr.dmaL &= ~2u;   // (done)
-        break;
-    case 936: case 952: ctx.mmcr0 = v; break;
-    case 956: ctx.mmcr1 = v; break;
-    case 953: case 954: case 957: case 958: break;   // performance counters: not counted
+        if (value & 2u) CopyLockedCacheLines(base, value);   // T: start
+        s_spr.dmaL = value & ~2u;   // the start bit never stays set
+        return;
     case 1008:
-        if (v & 0x00000800)   // ICFI: flash-invalidate the instruction cache
+        if (value & 0x800u)   // ICFI: flash-invalidate the instruction cache
         {
             Interp_ICacheInvalidate(~0u);
             s_mainCheck = true;   // (main.dol's code may have been replaced)
         }
-        s_spr.hid0 = v & ~0x00000800u;                      // (the bit clears itself)
-        break;
-    case 1009: s_spr.hid1 = v; break;
-    case 1011: s_spr.hid4 = v; break;
-    case 1017: s_spr.l2cr = v; break;
-    case 1019: ctx.ictc = v; break;
-    case 1020: case 1021: case 1022: ctx.thrm[spr - 1020] = v; break;
+        s_spr.hid0 = value & ~0x800u;   // (the bit clears itself)
+        return;
     case 25:
         // A game that sets up a page table of its own (F-Zero GX maps data at 0x23800000) has
         // its accesses translated through it, whatever Dolphin's settings say: Dolphin looks
@@ -2198,43 +2295,42 @@ extern "C" void ppc_mtspr(PPCContext& ctx, uint8_t* base, uint32_t spr, uint32_t
         // TranslateAddress). Its recompiled code must do the translating, so the next build
         // is told (recomp_needs_mmu.txt in the installed game's data: tools/recomp.py
         // sets_page_table); the interpreter does it from now on.
-        if (v && !g_mmuGame)
+        if (value != 0 && !g_mmuGame)
         {
             g_mmuGame = true;
-            LOG_INFO("MMU: the game sets up a page table (SDR1 = {:08x}): its accesses are translated through it", v);
-            if (!Disc_DataDir().empty())
-            {
-                std::filesystem::path p = std::filesystem::path(Disc_DataDir()) / "recomp_needs_mmu.txt";
-                std::error_code ec;
-                if (!std::filesystem::exists(p, ec))
-                    if (FILE* f = fopen(p.string().c_str(), "w"))
-                    {
-                        fprintf(f, "This game sets up a page table of its own (SDR1 = %08x): the build makes its code\n"
-                                   "translate memory accesses through it (tools/recomp.py sets_page_table).\n", v);
-                        fclose(f);
-                        LOG_WARN("MMU: the game's code wasn't built to translate its accesses: build the game's code again");
-                    }
-            }
+            LOG_INFO("the game installs a page table (SDR1 {:08x})", value);
+            WritePageTableMarker(value);
         }
-        s_spr.sdr1 = v;
+        s_spr.sdr1 = value;
         TlbFlush();
-        break;
+        return;
+    case 953: case 954: case 957: case 958:
+        return;   // performance counters: not counted, writes dropped
     default:
-        // BAT registers: kept for reads, and for the paging games' translation (ppc_mmu_translate)
-        if ((spr >= 528 && spr <= 543) || (spr >= 560 && spr <= 575))
-        {
-            // a paging game's own BAT layout decides its translation: logged (first few)
-            static int logged = 0;
-            if (g_mmuGame && s_spr.Bat(spr) != v && logged < 24 && ++logged)
-                LOG_INFO("MMU: BAT spr {} = {:08x} (was {:08x}), lr {:08x}", spr, v, s_spr.Bat(spr), ctx.lr);
-            s_spr.Bat(spr) = v;
-            TlbFlush();
-            break;
-        }
-        if (WarnSpr(spr))
-            LOG_WARN("CPU: write of {:08x} to SPR {}, which the runtime doesn't keep: ignored (lr {:08x})", v, spr, ctx.lr);
         break;
     }
+    // BAT registers: kept for reads, and for the paging games' translation (ppc_mmu_translate)
+    if (IsBlockAddressTranslationNumber(registerNumber))
+    {
+        // a paging game's own BAT layout decides its translation: logged (first few)
+        static int blockTranslationLogs = 0;
+        uint32_t& storedBlockValue = s_spr.Bat(registerNumber);
+        if (g_mmuGame && storedBlockValue != value && blockTranslationLogs < 24)
+        {
+            ++blockTranslationLogs;
+            LOG_INFO("BAT SPR {} changed to {:08x} from {:08x} (lr {:08x})", registerNumber, value, storedBlockValue, ctx.lr);
+        }
+        storedBlockValue = value;
+        TlbFlush();
+        return;
+    }
+    if (uint32_t* storedValue = StoredRegisterSlot(ctx, registerNumber))
+    {
+        *storedValue = value;
+        return;
+    }
+    if (WarnSpr(registerNumber))
+        LOG_WARN("write of {:08x} to unhandled SPR {} (lr {:08x}) ignored", value, registerNumber, ctx.lr);
 }
 
 // ---------------------------------------------------------------- MMU (paging games)
@@ -2398,51 +2494,58 @@ static void NoteFpExceptionsOn(uint32_t msr, uint32_t lr)
 uint32_t Threads_TakeFpException(PPCContext& ctx, uint8_t* base, uint32_t pc);   // kernel/threads.cpp
 static bool FpProgramException(PPCContext& ctx, uint8_t* base, uint32_t pc)
 {
-    static int logged = 0;
-    static uint32_t againAt = 0, again = 0;
-    uint32_t back = Threads_TakeFpException(ctx, base, pc);
-    if (logged < 4 && ++logged)
-        LOG_INFO("CPU: floating-point exception at {:08x} (FPSCR {:08x} after the handler), back to {:08x}", pc,
-                 ctx.fpscr, back);
-    back = Cpu_CodeAddr(back);
-    if (back == Cpu_CodeAddr(pc + 4))
+    static int loggedExceptions = 0;
+    static uint32_t repeatAddress = 0, repeatCount = 0;   // the same instruction trapping again and again
+    const uint32_t returnAddress = Threads_TakeFpException(ctx, base, pc);
+    if (loggedExceptions < 4)
     {
-        again = 0;
+        ++loggedExceptions;
+        LOG_INFO("floating-point exception at {:08x}: handler left FPSCR {:08x} and returns to {:08x}", pc, ctx.fpscr,
+                 returnAddress);
+    }
+    const uint32_t normalisedReturn = Cpu_CodeAddr(returnAddress);
+    if (normalisedReturn == Cpu_CodeAddr(pc + 4))   // the handler stepped over the instruction
+    {
+        repeatCount = 0;
         return false;
     }
-    if (back == Cpu_CodeAddr(pc))
-    {
-        again = againAt == pc ? again + 1 : 1;
-        againAt = pc;
-        if (again > 10000)
-            FATAL("the game's floating-point exception handler keeps going back to {:08x}", pc);
-        return true;
-    }
     // (recompiled code can't go on somewhere else from the middle of a function)
-    FATAL("the game's floating-point exception handler at {:08x} goes on at {:08x}, not after the instruction", pc,
-          back);
+    if (normalisedReturn != Cpu_CodeAddr(pc))
+        FATAL("floating-point exception at {:08x}: the handler returns to {:08x}, and recompiled code can only go on "
+              "at the instruction or right after it",
+              pc, normalisedReturn);
+    // back to the same instruction: it runs again, unless that has clearly become an endless loop
+    // (the repeat key is the address exactly as the caller gave it)
+    repeatCount = repeatAddress == pc ? repeatCount + 1 : 1;
+    repeatAddress = pc;
+    if (repeatCount > 10000)
+        FATAL("floating-point exception at {:08x} keeps returning to the same instruction ({} times in a row)", pc,
+              repeatCount);
+    return true;
 }
 
-extern bool g_irqDeferred;   // kernel/threads.cpp; pending interrupt + MSR[EE]=0
-extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t v)
+// set by the thread code (kernel/threads.cpp) when an interrupt had to wait for MSR[EE]
+extern bool g_irqDeferred;
+
+extern "C" void ppc_mtmsr(PPCContext& ctx, uint8_t* base, uint32_t value)
 {
-    const uint32_t old = ctx.msr;
-    ctx.msr = v;
-    NoteFpExceptionsOn(v, ctx.lr);
+    const uint32_t previousState = ctx.msr;
+    ctx.msr = value;
+    NoteFpExceptionsOn(value, ctx.lr);
+    // only the off-to-on change of external interrupts can release a waiting one
+    const bool externalJustEnabled = (previousState & MSR_EE) == 0 && (value & MSR_EE) != 0;
+    if (!externalJustEnabled) return;
     // interrupts turned on with one waiting (or held back while they were off): taken now
-    if (!(old & MSR_EE) && (v & MSR_EE) && (g_ppcIrqPending || g_irqDeferred))
-    {
-        g_irqDeferred = false;
-        ppc_check_irq(ctx, base);
-    }
+    const bool interruptWaiting = g_ppcIrqPending || g_irqDeferred;
+    if (!interruptWaiting) return;
+    g_irqDeferred = false;
+    ppc_check_irq(ctx, base);
 }
 
-// sc in the SDK only flushes caches, host has none
-extern "C" void ppc_sc(PPCContext& ctx, uint8_t* base, uint32_t addr)
+// sc: the recompiled code needs nothing done for it here
+extern "C" void ppc_sc([[maybe_unused]] PPCContext& ctx, [[maybe_unused]] uint8_t* base,
+                       [[maybe_unused]] uint32_t unusedArgument)
 {
-    (void)ctx;
-    (void)base;
-    (void)addr;
 }
 
 // rfi: MSR from SRR1, then on at SRR0
@@ -2450,27 +2553,29 @@ extern "C" void ppc_rfi(PPCContext& ctx, uint8_t* base)
 {
     ctx.msr = ctx.srr1;
     NoteFpExceptionsOn(ctx.msr, ctx.lr);
-    uint32_t t = ctx.srr0;
     // a physical address (real mode) is the cached mirror's; code in the game's virtual
     // memory stays where it is (Cpu_CodeAddr)
-    t = Cpu_CodeAddr(t);
-    Threads_VectorReturn(t);   // the end of a game's own exception vector: doesn't return
-    if (t == ctx.lr) return;   // caller continues at that address itself
-    // code that isn't a recompiled function start (an exception handler's continuation,
+    const uint32_t returnTarget = Cpu_CodeAddr(ctx.srr0);
+    Threads_VectorReturn(returnTarget);   // (does not come back when this ends a game-written vector)
+    // at lr the caller continues at that address itself. Anything else is code that isn't a
+    // recompiled function start (an exception handler's continuation,
     // Dragon Ball Z: Sagas' crash screen): run like an indirect call, which interprets
     // code in RAM and notes it for the next build, and stops on anything else
-    ppc_call_indirect(ctx, base, t);
+    if (returnTarget != ctx.lr) ppc_call_indirect(ctx, base, returnTarget);
 }
 
-// tw / twi: the TO conditions (750CL manual: 16 signed <, 8 signed >, 4 =, 2 unsigned <,
-// 1 unsigned >); a trap that holds is logged. No program exception is taken.
-extern "C" void ppc_trap(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t to, uint32_t a, uint32_t b)
+// tw/twi: no exception is raised; a trap whose condition holds is only reported
+extern "C" void ppc_trap(PPCContext& ctx, uint8_t*, uint32_t trapAddress, uint32_t trapConditions, uint32_t firstOperand,
+                         uint32_t secondOperand)
 {
-    (void)base;
-    const int32_t sa = (int32_t)a, sb = (int32_t)b;
-    const bool holds = ((to & 16) && sa < sb) || ((to & 8) && sa > sb) || ((to & 4) && a == b) ||
-                       ((to & 2) && a < b) || ((to & 1) && a > b);
-    if (holds) LOG_ERROR("CPU: trap at {:08x} (its condition holds; lr {:08x})", addr, ctx.lr);
+    // tw / twi: the TO conditions (750CL manual: 16 signed <, 8 signed >, 4 =, 2 unsigned <,
+    // 1 unsigned >)
+    const int32_t signedFirst = static_cast<int32_t>(firstOperand), signedSecond = static_cast<int32_t>(secondOperand);
+    const uint32_t heldConditions = (signedFirst < signedSecond ? 16u : 0u) | (signedFirst > signedSecond ? 8u : 0u) |
+                                    (firstOperand == secondOperand ? 4u : 0u) | (firstOperand < secondOperand ? 2u : 0u) |
+                                    (firstOperand > secondOperand ? 1u : 0u);
+    if (heldConditions & trapConditions)
+        LOG_ERROR("trap instruction at {:08x} fired (lr {:08x}); ignored", trapAddress, ctx.lr);
 }
 
 void Interp_RunRest(PPCContext& ctx, uint8_t* base, uint32_t addr, uint32_t ret);
@@ -2523,51 +2628,65 @@ extern "C" void ppc_lr_jump(PPCContext& ctx, uint8_t* base, uint32_t ret)
 }
 
 // The string instructions for recompiled code (750CL manual lswi/lswx/stswi/stswx; Dolphin
-// Interpreter_LoadStore.cpp): n bytes from ea into registers from rd on, most significant byte
-// first, each register zeroed when it is begun, r31 followed by r0
-static void LoadString(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t n)
+// Interpreter_LoadStore.cpp).
+// String instructions move byteCount bytes between memory at effectiveAddress and a run of
+// registers starting at firstRegister: four bytes per register, high byte first, the register
+// number wrapping from 31 back to 0. The visitor sees (register index, byte index, bit shift).
+template <typename ByteVisitor>
+static void WalkStringBytes(uint32_t firstRegister, uint32_t byteCount, ByteVisitor byteVisitor)
 {
-    uint32_t r = rd & 31;
-    for (uint32_t i = 0; i < n; i++)
+    for (uint32_t byteIndex = 0; byteIndex < byteCount; ++byteIndex)
     {
-        if ((i & 3) == 0)
-        {
-            if (i) r = (r + 1) & 31;
-            ctx.r[r] = 0;
-        }
-        ctx.r[r] |= ld8(base, ea + i) << (24 - 8 * (i & 3));
+        const uint32_t registerIndex = (firstRegister + byteIndex / 4) & 31u;
+        const uint32_t bitShift = 24 - 8 * (byteIndex % 4);
+        byteVisitor(registerIndex, byteIndex, bitShift);
     }
 }
 
-// n bytes to ea from registers from rs on, most significant byte first
-static void StoreString(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs, uint32_t n)
+static void LoadStringBytes(PPCContext& ctx, uint8_t* base, uint32_t effectiveAddress, uint32_t firstRegister,
+                            uint32_t byteCount)
 {
-    uint32_t r = rs & 31;
-    for (uint32_t i = 0; i < n; i++)
-    {
-        if ((i & 3) == 0 && i) r = (r + 1) & 31;
-        st8(base, ea + i, (ctx.r[r] >> (24 - 8 * (i & 3))) & 0xFF);
-    }
+    WalkStringBytes(firstRegister, byteCount, [&](uint32_t registerIndex, uint32_t byteIndex, uint32_t bitShift) {
+        auto& targetRegister = ctx.r[registerIndex];
+        const uint32_t loadedByte = ld8(base, effectiveAddress + byteIndex) & 0xFFu;
+        // a register's leading byte replaces its whole old value; later bytes fill in below it
+        const uint32_t keptBits = byteIndex % 4 == 0 ? 0u : static_cast<uint32_t>(targetRegister);
+        targetRegister = keptBits | loadedByte << bitShift;
+    });
 }
 
-extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd, uint32_t nb)
+static void StoreStringBytes(PPCContext& ctx, uint8_t* base, uint32_t effectiveAddress, uint32_t firstRegister,
+                             uint32_t byteCount)
 {
-    LoadString(ctx, base, ea, rd, nb ? nb : 32);
+    WalkStringBytes(firstRegister, byteCount, [&](uint32_t registerIndex, uint32_t byteIndex, uint32_t bitShift) {
+        st8(base, effectiveAddress + byteIndex, (ctx.r[registerIndex] >> bitShift) & 0xFFu);
+    });
 }
 
-extern "C" void ppc_stswi(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs, uint32_t nb)
+// the immediate forms encode a count of 32 as 0
+static uint32_t ImmediateByteCount(uint32_t immediateCount) { return immediateCount != 0 ? immediateCount : 32; }
+
+extern "C" void ppc_lswi(PPCContext& ctx, uint8_t* base, uint32_t effectiveAddress, uint32_t firstRegister,
+                         uint32_t immediateCount)
 {
-    StoreString(ctx, base, ea, rs, nb ? nb : 32);
+    LoadStringBytes(ctx, base, effectiveAddress, firstRegister, ImmediateByteCount(immediateCount));
 }
 
-extern "C" void ppc_lswx(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rd)
+extern "C" void ppc_stswi(PPCContext& ctx, uint8_t* base, uint32_t effectiveAddress, uint32_t firstRegister,
+                          uint32_t immediateCount)
 {
-    LoadString(ctx, base, ea, rd, ctx.xer_bc);   // (a count of 0 loads nothing)
+    StoreStringBytes(ctx, base, effectiveAddress, firstRegister, ImmediateByteCount(immediateCount));
 }
 
-extern "C" void ppc_stswx(PPCContext& ctx, uint8_t* base, uint32_t ea, uint32_t rs)
+// indexed forms: the count comes from XER; zero moves nothing
+extern "C" void ppc_lswx(PPCContext& ctx, uint8_t* base, uint32_t effectiveAddress, uint32_t firstRegister)
 {
-    StoreString(ctx, base, ea, rs, ctx.xer_bc);
+    LoadStringBytes(ctx, base, effectiveAddress, firstRegister, ctx.xer_bc);   // (a count of 0 loads nothing)
+}
+
+extern "C" void ppc_stswx(PPCContext& ctx, uint8_t* base, uint32_t effectiveAddress, uint32_t firstRegister)
+{
+    StoreStringBytes(ctx, base, effectiveAddress, firstRegister, ctx.xer_bc);
 }
 
 // The reciprocal estimates recompiled code calls (fres, frsqrte, ps_res, ps_rsqrte): Dolphin's,
