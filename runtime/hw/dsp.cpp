@@ -597,7 +597,7 @@ static void LleMailSlice(bool dspMailbox)
 // ------------------------------------------------------------------ microcode stand-ins (high level)
 // What the high-level DSP is running: its boot ROM, the init microcode, AX, or JAudio's "Zelda"
 enum class UCode { ROM, INIT, AX, ZELDA };
-static UCode s_ucode = UCode::ROM;
+static UCode s_ucode{ UCode::ROM };   // until a microcode is booted, the boot ROM answers
 // the boot ROM's upload parameters: the parameter mail it waits a value for (0: none), then the
 // microcode's place in RAM, its byte length, where it goes in IMEM and where it starts
 static uint32_t s_romNextParameterId = 0;
@@ -715,12 +715,18 @@ static void RomBootUCode()
 // pc boots the upload. Anything else is answered 0xFEEExxxx.
 static void RomHandleMail(uint32_t mail)
 {
-    if (s_romNextParameterId == 0)
+    if (!s_romNextParameterId)
     {
-        if ((mail >> 16) != 0x80F3)
-            DSP_PushMail(0xFEEE0000 | (mail & 0xFFFF), false, 0);
-        else
-            s_romNextParameterId = mail;
+        constexpr uint32_t parameterMailPrefix = 0x80F3;
+        constexpr uint32_t romReplyPrefix = 0xFEEE0000;
+        const uint32_t mailTopHalf = mail >> 16;
+        if (mailTopHalf == parameterMailPrefix)
+        {
+            s_romNextParameterId = mail;   // its value arrives in the next mail
+            return;
+        }
+        const uint32_t replyMail = romReplyPrefix | (mail & 0xFFFFu);
+        DSP_PushMail(replyMail, false, 0);
         return;
     }
     switch (s_romNextParameterId)
@@ -774,7 +780,7 @@ static void AxHandleMail(uint32_t mail)
         s_inDirectAxFrame = false;
         if (direct)
         {
-            s_axState = AXMail::CmdListSize;
+            s_axState = decltype(s_axState)::CmdListSize;   // a new list starts with the next mail
             s_frameDone = true;
             s_directFrames++;
             break;
@@ -853,7 +859,7 @@ static uint32_t s_aiDmaStart = 0;
 static uint16_t s_aiDmaCtrl = 0;
 static uint32_t s_aiDmaBlocksLeft = 0;   // blocks of the buffer playing now
 static uint32_t s_aiCurAddr = 0;         // ... and its address
-static uint32_t s_aiSampleRate = 32000;
+static uint32_t s_aiSampleRate{ 32000 };  // the audio DMA's rate, until AIDFR picks another
 static uint64_t s_aiNextTb = 0;          // when the playing buffer ends
 static uint64_t s_aiBufStartTb = 0;      // when it started
 static int s_evtAidStart = -1;   // the AID interrupt right after the DMA is turned on
@@ -1068,7 +1074,8 @@ static void AIDmaEvent(uint64_t, int64_t)
     s_aiPushedBlocks = 0;   // (the next buffer: none of it sent yet)
     // the next buffer: the address the game wrote last and the length in the control register
     s_aiCurAddr = s_aiDmaStart;
-    s_aiDmaBlocksLeft = s_aiDmaCtrl & 0x7FFF;
+    constexpr uint16_t blockCountField = 0x7FFF;   // control bits 0-14
+    s_aiDmaBlocksLeft = s_aiDmaCtrl & blockCountField;
     if (AIBufferIsLong()) AIClockStart();   // (a long one is sent as it plays)
     // AID: the game can queue the buffer after this one
     s_control |= CTL_AID;
@@ -1076,8 +1083,10 @@ static void AIDmaEvent(uint64_t, int64_t)
     // the next completion: when the buffer starting now (its own length) has played
     // (counted from the last deadline, not from now, so the events' lateness doesn't add up and
     // the game's mixing keeps the output's pace; a stall of over 0.1 s starts again from now)
-    const uint64_t ticks = (uint64_t)s_aiDmaBlocksLeft * 32 / 4 * TB_FREQ / s_aiSampleRate;
-    s_aiNextTb += ticks ? ticks : 1000;
+    constexpr uint64_t blockBytes = 32, stereoFrameBytes = 4, emptyBufferTicks = 1000;
+    const uint64_t bufferFrames = uint64_t{ s_aiDmaBlocksLeft } * blockBytes / stereoFrameBytes;
+    const uint64_t ticks = bufferFrames * TB_FREQ / s_aiSampleRate;
+    s_aiNextTb += ticks != 0 ? ticks : emptyBufferTicks;
     const uint64_t nowTb = Timebase_Now();
     if (s_aiNextTb + TB_FREQ / 10 < nowTb) s_aiNextTb = nowTb + ticks;   // (an empty buffer: now)
     s_aiBufStartTb = s_aiNextTb - (ticks ? ticks : 1000);   // (the new buffer's start: AIBlocksLeft)
@@ -1439,15 +1448,19 @@ void DSP_Write16(uint32_t off, uint16_t v)
             s_aiPushedBlocks = 0;   // (and the buffer counts from here)
             s_aiWaited = 0;         // (AIWaitForGame: a new start owes no wait)
             s_aiCurAddr = s_aiDmaStart;
-            s_aiDmaBlocksLeft = v & 0x7FFF;
+            constexpr uint32_t blockCountField = 0x7FFF;
+            s_aiDmaBlocksLeft = static_cast<uint32_t>(v) & blockCountField;
             if (AIBufferIsLong()) AIClockStart();   // (a long one is sent as it plays)
             // the buffer's play time: 16-bit stereo frames (4 bytes) at the DMA's rate
             const uint32_t len = s_aiDmaBlocksLeft * 32;
             const uint64_t ticks = (uint64_t)len / 4 * TB_FREQ / s_aiSampleRate;
             Sched_Cancel(s_evtAIDma);
-            s_aiBufStartTb = Timebase_Now();
-            s_aiNextTb = s_aiBufStartTb + (ticks ? ticks : 1000);
-            Sched_ScheduleAt(s_evtAIDma, s_aiNextTb);
+            constexpr uint64_t emptyBufferTicks = 1000;
+            const uint64_t bufferStart = Timebase_Now();
+            const uint64_t playTime = ticks == 0 ? emptyBufferTicks : ticks;
+            s_aiBufStartTb = bufferStart;
+            s_aiNextTb = bufferStart + playTime;
+            Sched_ScheduleAt(s_evtAIDma, s_aiNextTb, 0);   // the buffer's end
             // and the AID interrupt 25 timebase ticks from now. A tick is 12 CPU cycles on both
             // consoles (the timebase counts at a quarter of the bus clock, the CPU runs at three
             // times it), so that is 300 cycles; Dolphin uses 200 (HW/DSP.cpp AUDIO_DMA_CONTROL_LEN:
@@ -1592,8 +1605,13 @@ uint32_t AI_Read32(uint32_t off)
     {
     case 0x00: return s_aiInt ? (s_aiControl | 8) : s_aiControl;   // (AIINT from the event)
     case 0x04: return s_aiVolume;
-    case 0x08: return AICounterNow();
-    case 0x0C: return s_aiIntTiming;
+    case 0x08:   // sample counter, brought up to now
+    {
+        const uint32_t sampleCount = AICounterNow();
+        return sampleCount;
+    }
+    case 0x0C:   // interrupt timing (AIIT)
+        return s_aiIntTiming;
     default: return 0;
     }
 }

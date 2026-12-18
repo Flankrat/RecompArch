@@ -102,16 +102,20 @@ void DtkEvent(uint64_t, int64_t)
         if (n > first)
             Disc_ReadPartition(s_curStart, (n - first) * StreamADPCM::ONE_BLOCK_SIZE,
                                adpcm + first * StreamADPCM::ONE_BLOCK_SIZE);
-        // AIVR: left volume in bits 0-7, right in 8-15 (0-255, as Dolphin's mixer scales them)
-        uint32_t vol = AI_StreamVolume(), volL = vol & 0xFF, volR = (vol >> 8) & 0xFF;
-        for (uint32_t b = 0; b < n; b++)
+        // the AI's stream volume: left in the low byte, right in the next, 255 = unchanged
+        const uint32_t streamVolume = AI_StreamVolume();
+        const int leftVolume = static_cast<int>(streamVolume & 0xFFu);
+        const int rightVolume = static_cast<int>((streamVolume >> 8) & 0xFFu);
+        constexpr int samplesInBlock = StreamADPCM::SAMPLES_PER_BLOCK * 2;   // both channels, interleaved
+        for (uint32_t blockIndex = 0; blockIndex < n; ++blockIndex)
         {
-            int16_t* out = pcm + b * StreamADPCM::SAMPLES_PER_BLOCK * 2;
-            s_adpcm.DecodeBlock(out, adpcm + b * StreamADPCM::ONE_BLOCK_SIZE);
-            for (int i = 0; i < StreamADPCM::SAMPLES_PER_BLOCK; i++)
+            int16_t* blockSamples = pcm + blockIndex * samplesInBlock;
+            s_adpcm.DecodeBlock(blockSamples, adpcm + blockIndex * StreamADPCM::ONE_BLOCK_SIZE);
+            for (int sampleIndex = 0; sampleIndex < samplesInBlock; ++sampleIndex)
             {
-                out[2 * i] = (int16_t)(out[2 * i] * (int)volL / 255);
-                out[2 * i + 1] = (int16_t)(out[2 * i + 1] * (int)volR / 255);
+                const int channelVolume = (sampleIndex & 1) != 0 ? rightVolume : leftVolume;
+                const int scaled = blockSamples[sampleIndex] * channelVolume / 255;
+                blockSamples[sampleIndex] = static_cast<int16_t>(scaled);
             }
         }
         if (n) AudioOut_PushStream(pcm, n * StreamADPCM::SAMPLES_PER_BLOCK, rate);
@@ -128,11 +132,15 @@ void StartDtk()
     Sched_ScheduleIn(s_evtDtk, 1);
 }
 
+// The DI's line to the processor interface: up while any raised flag also has its mask set
 void UpdateInterrupt()
 {
-    bool any = ((s_sr & SR_DEINT) && (s_sr & SR_DEINTMASK)) || ((s_sr & SR_TCINT) && (s_sr & SR_TCINTMASK)) ||
-               ((s_sr & SR_BRKINT) && (s_sr & SR_BRKINTMASK)) || ((s_cvr & CVR_INT) && (s_cvr & CVR_INTMASK));
-    PI_SetInterrupt(INT_CAUSE_DI, any);
+    auto pairRaised = [](uint32_t flags, uint32_t flag, uint32_t mask) {
+        return (flags & flag) != 0 && (flags & mask) != 0;
+    };
+    const bool lineUp = pairRaised(s_sr, SR_DEINT, SR_DEINTMASK) || pairRaised(s_sr, SR_TCINT, SR_TCINTMASK) ||
+                        pairRaised(s_sr, SR_BRKINT, SR_BRKINTMASK) || pairRaised(s_cvr, CVR_INT, CVR_INTMASK);
+    PI_SetInterrupt(INT_CAUSE_DI, lineUp);
 }
 
 // The guest thread that started the command (its OSThread = its OSContext), the time it had
@@ -306,26 +314,19 @@ uint32_t DI_Read32(uint32_t off)
 {
     if (!g_isGameCube)
     {
-        // On Wii, IOS owns the drive, so these registers should stay untouched; the one exception
-        // is a single boot-time look at the configuration register (0x24), kept at debug level
-        if (off == 0x24) LOG_DEBUG("DI read {:02x}", off);
-        else LOG_WARN("DI read {:02x}", off);
+        // IOS drives the disc on Wii: only the boot-time look at DICFG (0x24) is expected
+        if (off == 0x24)
+            LOG_DEBUG("DI: IOS-owned register read {:02x}", off);
+        else
+            LOG_WARN("DI: IOS-owned register read {:02x}", off);
         return 0;
     }
-    switch (off)
-    {
-    case 0x00: return s_sr;
-    case 0x04: return s_cvr;
-    case 0x08: return s_cmd[0];
-    case 0x0C: return s_cmd[1];
-    case 0x10: return s_cmd[2];
-    case 0x14: return s_mar;
-    case 0x18: return s_len;
-    case 0x1C: return s_cr;
-    case 0x20: return s_imm;
-    case 0x24: return s_cfg;
-    }
-    return 0;
+    // GameCube: the ten registers, four bytes apart from offset 0
+    const uint32_t* const registersByOffset[] = { &s_sr,  &s_cvr, &s_cmd[0], &s_cmd[1], &s_cmd[2],
+                                                  &s_mar, &s_len, &s_cr,     &s_imm,    &s_cfg };
+    const uint32_t registerSlot = off / 4;
+    if ((off & 3u) != 0 || registerSlot >= std::size(registersByOffset)) return 0;
+    return *registersByOffset[registerSlot];
 }
 
 void DI_Write32(uint32_t off, uint32_t v)

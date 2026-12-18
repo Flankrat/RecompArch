@@ -126,7 +126,9 @@ static uint16_t s_peToken = 0;          // last token the command stream set
 static bool s_peTokenInt = false;       // token interrupt pending
 static bool s_peFinishInt = false;      // draw-done interrupt pending
 static uint16_t s_peIntCtrl = 0;        // bit 0: token interrupt on, bit 1: draw-done interrupt on
-static std::recursive_mutex s_peMutex;
+// guards all of the above; a thread already holding it may take it again
+using PixelEngineLock = std::recursive_mutex;
+static PixelEngineLock s_peMutex;
 // draw-done (finish) interrupts raised and acknowledged, for GX_DebugState
 static std::atomic<uint64_t> s_peFinishCount{ 0 }, s_peFinishAcks{ 0 };
 
@@ -693,9 +695,16 @@ void CP_Write16(uint32_t off, uint16_t v)
         }
         break;
     }
-    // the SDK writes the low half, then the high half: re-arm once the address is whole
-    case 0x3C: lo(s_cpBreak); break;
-    case 0x3E: hi(s_cpBreak); if (s_cpRegs[1] & 2) CP_ArmBreakpoint(); break;
+    case 0x3C:   // stop address, bits 0-15
+        lo(s_cpBreak);
+        break;
+    case 0x3E:   // stop address, bits 16-31: sent last, so the address is complete here
+    {
+        hi(s_cpBreak);
+        constexpr uint16_t breakpointEnable = 0x0002;
+        if ((s_cpRegs[1] & breakpointEnable) != 0) CP_ArmBreakpoint();
+        break;
+    }
     case 0x02:
     {
         // control: turning the breakpoint on arms it; off clears a hit (the SDK's CP
@@ -832,39 +841,54 @@ static uint32_t* XFSlot(uint32_t addr)
 // XF load from the command stream: `count` big-endian words from `addr` on. Loads that change
 // nothing are skipped without ending the batch: TTYD (Rogueport) sends about 5,800 XF loads a
 // frame, mostly repeating what is there, and a flush for each cost a GPU upload per load.
-static void LoadXF(uint32_t addr, uint32_t count, const uint8_t* data)
+// Shared by both transform loads: nothing happens unless some incoming word is new; then the
+// pending batch is drawn, every word with a home is written, and the renderer hears the range
+template <typename SlotLookup>
+static void ApplyTransformWords(uint32_t firstAddress, uint32_t wordCount, const uint8_t* bigEndianWords,
+                                SlotLookup slotLookup)
 {
-    GxTimer t(GxStep::XFLoad);
-    gxstats::Count(GxCount::XFLoads);
-    bool changed = false;
-    for (uint32_t i = 0; i < count && !changed; i++)
+    bool anyWordDiffers = false;
+    for (uint32_t wordIndex = 0; !anyWordDiffers && wordIndex < wordCount; ++wordIndex)
     {
-        const uint32_t* s = XFSlot(addr + i);
-        changed = s && *s != BE32(data + 4 * i);
+        const uint32_t* slot = slotLookup(firstAddress + wordIndex);
+        anyWordDiffers = slot != nullptr && *slot != BE32(bigEndianWords + 4 * wordIndex);
     }
-    if (!changed) return;
+    if (!anyWordDiffers) return;
     Render_Flush();
-    for (uint32_t i = 0; i < count; i++)
-        if (uint32_t* s = XFSlot(addr + i)) *s = BE32(data + 4 * i);
-    Render_OnXF(addr, count);
+    for (uint32_t wordIndex = 0; wordIndex < wordCount; ++wordIndex)
+    {
+        if (uint32_t* slot = slotLookup(firstAddress + wordIndex); slot != nullptr)
+            *slot = BE32(bigEndianWords + 4 * wordIndex);
+    }
+    Render_OnXF(firstAddress, wordCount);
+}
+
+static void LoadXF(uint16_t transformAddress, uint8_t wordCount, const uint8_t* bigEndianWords)
+{
+    GxTimer transformLoadTimer(GxStep::XFLoad);
+    gxstats::Count(GxCount::XFLoads);
+    ApplyTransformWords(transformAddress, wordCount, bigEndianWords, XFSlot);
 }
 
 // Indexed XF load (arrays 12-15): words from guest RAM at the array's base + index * stride.
 // word: index in bits 16-31, word count - 1 in bits 12-15, XF address in bits 0-11.
-static void LoadIndexedXF(int array, uint32_t word)
+static void LoadIndexedXF(int arrayNumber, uint32_t commandWord)
 {
-    const uint32_t index = word >> 16, count = ((word >> 12) & 0xF) + 1, addr = word & 0xFFF;
-    const uint32_t src = g_gx.cp[CP_ARRAY_BASE + array] + index * g_gx.cp[CP_ARRAY_STRIDE + array];
-    if (!PhysRangeOk(src, count * 4)) return;   // not all of it in RAM: nothing loaded (nor counted or timed)
-    GxTimer t(GxStep::XFLoad);
+    static constexpr uint32_t transformAddressField = 0xFFF;
+    const uint32_t arrayIndex = commandWord >> 16;
+    const uint32_t wordCount = 1 + ((commandWord >> 12) & 0xF);
+    const uint32_t transformAddress = commandWord & transformAddressField;
+    const uint32_t arrayBase = g_gx.cp[CP_ARRAY_BASE + arrayNumber];
+    const uint32_t arrayStride = g_gx.cp[CP_ARRAY_STRIDE + arrayNumber];
+    const uint32_t sourceAddress = arrayBase + arrayIndex * arrayStride;
+    // words that would come from outside guest RAM: the whole load is dropped, untimed
+    if (!PhysRangeOk(sourceAddress, wordCount * 4)) return;
+    GxTimer transformLoadTimer(GxStep::XFLoad);
     gxstats::Count(GxCount::XFLoads);
-    const uint8_t* p = PhysPtr(src);
-    bool changed = false;
-    for (uint32_t i = 0; i < count && !changed; i++) changed = g_gx.xfmem[(addr + i) & 0xFFF] != BE32(p + 4 * i);
-    if (!changed) return;
-    Render_Flush();
-    for (uint32_t i = 0; i < count; i++) g_gx.xfmem[(addr + i) & 0xFFF] = BE32(p + 4 * i);
-    Render_OnXF(addr, count);
+    auto wrappedTransformSlot = [](uint32_t address) -> uint32_t* {
+        return g_gx.xfmem + (address & transformAddressField);
+    };
+    ApplyTransformWords(transformAddress, wordCount, PhysPtr(sourceAddress), wrappedTransformSlot);
 }
 
 // The command stream's draw-done (BP 0x45): the draw-done interrupt goes pending
@@ -1388,7 +1412,8 @@ static size_t RunCommands(const uint8_t* p, size_t n, bool inDisplayList)
 // Runs the whole commands the GP holds; a command still missing bytes stays for the next run
 static void ProcessFifo()
 {
-    size_t avail = s_fifo.size() - s_fifoPos;
+    const size_t bufferedBytes = s_fifo.size();
+    size_t avail = bufferedBytes - s_fifoPos;   // held but not yet run
     // stopped at the FIFO breakpoint: execute nothing past it (commands that cross it wait)
     int64_t stop = s_gpStopAt.load();
     if (stop >= 0)
@@ -1448,18 +1473,28 @@ static void AdvanceWptr(uint32_t bytes)
 // from the GX thread.
 bool g_gpuThread = true;   // (the settings turn it off)
 
-static constexpr size_t RING_SIZE = 32u << 20;
-static uint8_t* s_ring = nullptr;
-static size_t s_localW = 0;                     // CPU: bytes written into the ring
-static std::atomic<size_t> s_ringW{ 0 };         // bytes published to the GX thread
-static std::atomic<size_t> s_ringR{ 0 };         // bytes the GX thread has taken
-static std::atomic<bool> s_gpuSleeping{ false }; // the GX thread is going to sleep, or asleep
-static std::atomic<int> s_cpuWaiting{ 0 };       // CPU waits for the GX thread in progress
-static PlatformEvent* s_gpuWake = nullptr;       // wakes the GX thread
-static PlatformEvent* s_cpuWake = nullptr;       // wakes a CPU wait
-static std::mutex s_gpuLock;                     // held by the GX thread while it runs commands
-static bool s_threadStarted = false;
-static std::atomic<bool> s_gpKick{ false };      // the breakpoint let the GP read on
+// The ring: the CPU thread writes, the GX thread reads; positions only grow (taken modulo the size)
+static constexpr size_t RING_SIZE = size_t{ 32 } * 1024 * 1024;
+static uint8_t* s_ring{};
+static size_t s_localW{};               // CPU side: written so far, published or not
+static std::atomic_size_t s_ringW{};    // what the GX thread may take
+static std::atomic_size_t s_ringR{};    // what the GX thread has taken
+// Sleeping and waking on both sides
+static std::atomic_bool s_gpuSleeping{};
+static std::atomic_int s_cpuWaiting{};
+static PlatformEvent *s_gpuWake{}, *s_cpuWake{};
+static std::mutex s_gpuLock{};           // the GX thread owns it while commands run
+static bool s_threadStarted{};
+static std::atomic_bool s_gpKick{};     // set when a breakpoint lets the GP read further
+
+// Bytes that skip the ring: straight into the GP's buffer, both stream counters moved on
+static void AppendToCommandBuffer(const uint8_t* commandBytes, size_t byteCount)
+{
+    const auto signedByteCount = static_cast<int64_t>(byteCount);
+    s_fifo.insert(s_fifo.end(), commandBytes, commandBytes + byteCount);
+    s_fifoAppended += signedByteCount;
+    s_streamW.fetch_add(signedByteCount);
+}
 
 static void GX_KickGPU()
 {
@@ -1475,8 +1510,9 @@ static void GX_KickGPU()
 // the GP for the GX thread (timed: the CPU thread holds it while it reads GP state)
 static std::unique_lock<std::mutex> LockGP()
 {
-    GxTimer t(GxStep::Lock);
-    return std::unique_lock<std::mutex>(s_gpuLock);
+    GxTimer lockStepTimer(GxStep::Lock);   // charged while this thread waits for the lock
+    std::unique_lock<std::mutex> graphicsProcessorLock(s_gpuLock);
+    return graphicsProcessorLock;
 }
 
 static void GpuThread()
@@ -1538,7 +1574,7 @@ static void GpuThread()
             s_fifo.insert(s_fifo.end(), s_ring, s_ring + (n - first));
         }
         s_fifoAppended += (int64_t)n;
-        s_ringR.store(w, std::memory_order_release);
+        std::atomic_store_explicit(&s_ringR, w, std::memory_order::release);   // the CPU may reuse it now
         ProcessFifo();
         justWorked = true;
     }
@@ -1547,9 +1583,34 @@ static void GpuThread()
 // What the CPU wrote is the GX thread's to take; wakes it if it sleeps
 static void Publish()
 {
-    s_ringW.store(s_localW, std::memory_order_release);
-    std::atomic_thread_fence(std::memory_order_seq_cst);   // (with the GX thread's: GpuThread)
-    if (s_gpuSleeping.load()) s_gpuWake->Set();
+    std::atomic_store_explicit(&s_ringW, s_localW, std::memory_order::release);
+    // full fence, matched by the one the GX thread takes after raising its sleeping flag:
+    // either it sees the new position or this sees it asleep
+    std::atomic_thread_fence(std::memory_order::seq_cst);
+    const bool consumerAsleep = s_gpuSleeping.load();
+    if (consumerAsleep) s_gpuWake->Set();
+}
+
+// The CPU, held up by a full ring: everything handed over, the GX thread nudged whether it
+// sleeps or not, then a wait of up to 1 ms, counted while it lasts
+static void WaitForRingSpace()
+{
+    Publish();
+    s_gpuWake->Set();
+    s_cpuWaiting.fetch_add(1);
+    s_cpuWake->Wait(1);
+    s_cpuWaiting.fetch_sub(1);
+}
+
+// What was written goes to the GP: through the ring when its thread runs, else run right here
+static void HandOverCommands()
+{
+    if (!s_threadStarted)
+    {
+        ProcessFifo();
+        return;
+    }
+    Publish();
 }
 static bool GpThreadRunning() { return s_threadStarted; }
 static void PublishToGp() { if (GpThreadRunning()) Publish(); }
@@ -1559,7 +1620,7 @@ static void PublishToGp() { if (GpThreadRunning()) Publish(); }
 std::unique_lock<std::mutex> GX_SyncGPUFor(GameWait why)
 {
     GX_PipeTake();
-    if (!s_threadStarted) return std::unique_lock<std::mutex>(s_gpuLock);
+    if (!s_threadStarted) return std::unique_lock{ s_gpuLock };   // nothing to wait for: just the lock
     Publish();
     std::unique_lock<std::mutex> lk;
     {
@@ -1624,9 +1685,7 @@ void GX_PendingCommands(std::vector<uint8_t>& out)
 // Playback: commands straight to the GP (no GPU thread, no CPU FIFO), run at once
 void GX_PlayCommands(const uint8_t* b, size_t n)
 {
-    s_fifo.insert(s_fifo.end(), b, b + n);
-    s_fifoAppended += (int64_t)n;
-    s_streamW += (int64_t)n;
+    AppendToCommandBuffer(b, n);
     ProcessFifo();
 }
 
@@ -1636,7 +1695,8 @@ void GX_PlayCommands(const uint8_t* b, size_t n)
 // the redirect's 32 bytes of padding).
 static inline bool RecordingToRAM()
 {
-    const uint32_t piBase = PI_GetFifoBase() & 0x1FFFFFE0;
+    constexpr uint32_t alignedPhysicalMask = 0x1FFFFFE0;   // 32-byte lines, physical address bits
+    const uint32_t processorInterfaceBase = PI_GetFifoBase() & alignedPhysicalMask;
     // The CPU's writes reach the GP only while the two are linked (CP control bit 4, GP link
     // enable: GXSetCPUFifo of the GP's FIFO turns it on). Unlinked, the CPU only fills RAM,
     // even the GP's own FIFO, and the GP reads up to the write pointer the game gives it
@@ -1645,7 +1705,11 @@ static inline bool RecordingToRAM()
     // GXSetGPFifo. Taken as linked whenever the bases matched, its commands went straight to
     // the GP, past the breakpoint at a frame's end, and its breakpoint callback (which waits
     // for the GP to read idle at the breakpoint) waited forever.
-    return s_cpFifoBase && (piBase != (s_cpFifoBase & 0x1FFFFFE0) || !(s_cpRegs[1] & 0x10));
+    if (s_cpFifoBase == 0) return false;   // the GP has no FIFO yet
+    constexpr uint16_t linkEnable = 0x0010;
+    const bool basesDiffer = (s_cpFifoBase & alignedPhysicalMask) != processorInterfaceBase;
+    const bool linkEnabled = (s_cpRegs[1] & linkEnable) != 0;
+    return basesDiffer || !linkEnabled;
 }
 
 // Bytes for the GP's command stream (the CPU thread; in order with the gather pipe's).
@@ -1661,12 +1725,7 @@ static void ToStream(const uint8_t* b, size_t n)
             while (s_localW + part - s_ringR.load(std::memory_order_acquire) > RING_SIZE)
             {
                 GameWaitTimer waiting(GameWait::GfxRing);
-                // the ring is full: let the GX thread take some
-                Publish();
-                s_gpuWake->Set();
-                s_cpuWaiting++;
-                s_cpuWake->Wait(1);
-                s_cpuWaiting--;
+                WaitForRingSpace();
             }
             const size_t at = s_localW % RING_SIZE;
             if (at + part <= RING_SIZE) std::memcpy(s_ring + at, b, part);
@@ -1680,9 +1739,7 @@ static void ToStream(const uint8_t* b, size_t n)
     }
     else
     {
-        s_fifo.insert(s_fifo.end(), b, b + n);
-        s_fifoAppended += (int64_t)n;
-        s_streamW += (int64_t)n;
+        AppendToCommandBuffer(b, n);   // no GX thread: the GP's buffer takes them as they are
         CP_CheckWatermarks();
     }
 }
@@ -1740,8 +1797,7 @@ static bool FeedGPFifo()
     else { feed(r, end + 32); feed(base, w); }   // wrapped at the end (its last 32 bytes included)
     s_cpRptr = s_cpWptr;
     s_fifoStreamPos[base] = { w, s_streamW.load() };   // its write pointer: the stream's end now
-    if (s_threadStarted) Publish();
-    else ProcessFifo();
+    HandOverCommands();
     return r != w;
 }
 
@@ -1818,9 +1874,10 @@ static inline void Gather(const uint8_t* b, int n)
     s_gatherCount += (uint32_t)n;
     if (s_gatherCount >= 32)
     {
-        // whole bursts move the write pointer; a partial one stays counted
-        AdvanceWptr(s_gatherCount & ~31u);
-        s_gatherCount &= 31;
+        constexpr uint32_t burstBytes = 32;
+        const uint32_t wholeBurstBytes = s_gatherCount / burstBytes * burstBytes;
+        AdvanceWptr(wholeBurstBytes);
+        s_gatherCount -= wholeBurstBytes;   // what is left belongs to the burst still filling
         // The GP reads this FIFO (it is the CPU's too) and has these bytes already: its
         // write and read pointers follow the CPU's, as the hardware's do when the FIFOs are
         // attached. Left where GXSetGPFifo put them, a game that saves the FIFO
@@ -1890,8 +1947,7 @@ void GX_ResetFifo()
 void GX_FlushPipe()
 {
     GX_PipeTake();
-    if (s_threadStarted) Publish();
-    else ProcessFifo();
+    HandOverCommands();
 }
 
 // For the hang watchdog (kernel/crash.cpp): how far the GPU thread got, what waits in its
@@ -1959,18 +2015,22 @@ std::string GX_DebugState()
 // Moves command processing to its own thread (after the renderer is set up)
 void GX_StartThread()
 {
-    if (!g_gpuThread || s_threadStarted) return;
-    s_ring = (uint8_t*)Platform_AllocPages(RING_SIZE);
+    const bool threadWanted = g_gpuThread && !s_threadStarted;
+    if (!threadWanted) return;
+    void* ringPages = Platform_AllocPages(RING_SIZE);
+    s_ring = static_cast<uint8_t*>(ringPages);
     if (!s_ring)
     {
         LOG_ERROR("GX: no memory for the command ring: commands run on the game's thread");
         return;
     }
-    s_gpuWake = new PlatformEvent();
-    s_cpuWake = new PlatformEvent();
-    s_threadStarted = true;
-    Gfx_ThreadDone(false);   // (the renderer was set up on this thread: OpenGL's context moves over)
-    std::thread(GpuThread).detach();
+    for (PlatformEvent** wakeEvent : { &s_gpuWake, &s_cpuWake }) *wakeEvent = new PlatformEvent;
+    s_threadStarted = s_gpuWake != nullptr && s_cpuWake != nullptr;   // (both exist: true)
+    // the renderer was set up here; its context moves over to the command thread
+    const bool onlyWhenWanted = false;
+    Gfx_ThreadDone(onlyWhenWanted);
+    std::thread commandThread(GpuThread);
+    commandThread.detach();
     LOG_INFO("GX: the GP runs on its own thread ({} MiB command ring)", RING_SIZE >> 20);
 }
 

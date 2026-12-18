@@ -67,12 +67,19 @@ static uint32_t EvenFieldStart()
 // = 59.94 fields/s; PAL: HLW 432, 1250 half-lines = 50 fields/s; 480p: 2100 half-lines at
 // 54 MHz = 59.94. (This used to guess the frame rate from the half-line count alone,
 // 1200 or more meaning PAL, which made 60 Hz progressive modes run at 50 Hz.)
+// HLW, the half-line's width in samples (register 0x06 bits 0-8); unset reads as NTSC's 429
+static uint32_t HalfLineWidth()
+{
+    constexpr uint32_t defaultHalfLineWidth = 429;
+    const uint32_t widthField = R(0x06) & 0x1FFu;
+    return widthField != 0 ? widthField : defaultHalfLineWidth;
+}
+
 static double TicksPerHalfLine()
 {
-    uint32_t hlw = R(0x06) & 0x1FF;   // half-line width in video samples
-    if (!hlw) hlw = 429;
-    double sampleRate = (R(0x6C) & 1) ? 27000000.0 : 13500000.0;
-    return (double)TB_FREQ * hlw / sampleRate;
+    const double halfLineWidth = static_cast<double>(HalfLineWidth());
+    const double sampleRate = (R(0x6C) & 1u) != 0 ? 27.0e6 : 13.5e6;   // samples per second
+    return static_cast<double>(TB_FREQ) * halfLineWidth / sampleRate;
 }
 
 // Logs the field rate when the timing the game set up changes (once per change).
@@ -105,13 +112,15 @@ static void UpdateInterrupts()
 
 // The half-line display interrupt i fires on: line VCT's first half, or its second when HCT
 // lies past the half-line width. VCT 0 never matches (all ones).
-static uint32_t TargetHalfLine(int i)
+static uint32_t TargetHalfLine(int interruptIndex)
 {
-    const uint32_t vct = R(0x30 + 4 * i) & 0x7FF, hct = R(0x32 + 4 * i) & 0x7FF;
-    if (vct == 0) return 0xFFFFFFFFu;
-    uint32_t hlw = R(0x06) & 0x1FF;
-    if (!hlw) hlw = 429;
-    return 2 * (vct - 1) + (hct > hlw ? 1 : 0);
+    constexpr uint32_t neverMatches = 0xFFFFFFFFu;
+    const uint32_t registerOffset = 4u * static_cast<uint32_t>(interruptIndex);
+    const uint32_t verticalCount = R(0x30 + registerOffset) & 0x7FFu;
+    const uint32_t horizontalCount = R(0x32 + registerOffset) & 0x7FFu;
+    if (verticalCount == 0) return neverMatches;
+    const uint32_t secondHalf = horizontalCount > HalfLineWidth() ? 1u : 0u;
+    return (verticalCount - 1) * 2 + secondHalf;
 }
 
 // Each field's last active half-line, as Dolphin's VideoInterfaceManager::UpdateParameters
@@ -342,8 +351,7 @@ uint16_t VI_Read16(uint32_t off)
         const double pos = now > s_t0 ? (now - s_t0) / TicksPerHalfLine() : 0.0;
         const uint64_t abs = (uint64_t)pos;
         const uint32_t hl = (uint32_t)(abs % TotalHalfLines());
-        uint32_t hlw = R(0x06) & 0x1FF;
-        if (!hlw) hlw = 429;
+        const uint32_t hlw = HalfLineWidth();   // samples per half-line
         const uint32_t v = 1 + (uint32_t)(((hl & 1) + (pos - (double)abs)) * hlw);
         return (uint16_t)std::clamp<uint32_t>(v, 1, 2 * hlw);
     }
@@ -416,7 +424,8 @@ void VI_Init()
 {
     // the state the VI is in before the game sets its own mode
     for (uint16_t& r : s_viRegBlock) r = 0;
-    R(0x00) = 6;                                // EQU = 6, ACV = 0
+    constexpr uint16_t equalisation = 6, activeVideoLines = 0;
+    R(0x00) = static_cast<uint16_t>((activeVideoLines << 4) | equalisation);   // EQU 6, ACV 0
     R(0x02) = (1u << 8) | 1u;                   // ENB = 1, FMT = 1 [VI_SetBootFormat]
     Set32(0x04, (71u << 24) | (105u << 16) | 429u);              // HCS = 71, HCE = 105, HLW = 429
     Set32(0x08, (373u << 17) | (162u << 7) | 64u);               // HBS640 = 373, HBE640 = 162, HSY = 64
@@ -430,8 +439,10 @@ void VI_Init()
     R(0x6C) = 0;                                // 27 MHz clock on every disc
     // component cable plugged (progressive scan offered), unless the game is known to break
     R(0x6E) = (g_videoConfig.dolphinFlags & DF_NO_PROGRESSIVE) ? 0 : 1;
-    s_t0 = Timebase_Now();
-    s_evt = Sched_RegisterEvent("VI", OnEvent);
+    const uint64_t fieldOrigin = Timebase_Now();
+    s_t0 = fieldOrigin;   // half-line 0 is now
+    const int fieldEvent = Sched_RegisterEvent("VI", OnEvent, false);
+    s_evt = fieldEvent;
     LogTiming();
     ScheduleNext();
 }

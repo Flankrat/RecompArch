@@ -107,8 +107,11 @@ VideoRect Video_PlacePicture(int texW, int texH, int scale, float& u0, float& v0
     float dw = w, dh = h;
     if (aspect > 0)
     {
-        if (w / h > aspect) dw = h * aspect;
-        else dh = w / aspect;
+        const bool windowWider = w / h > aspect;
+        if (windowWider)
+            dw = h * aspect;   // full height, width cut to the shape
+        else
+            dh = w / aspect;   // full width, height cut to the shape
     }
     // Auto-adjust window size (Dolphin's Presenter::AutoAdjustWindowSize: the picture's size
     // at the internal resolution, the shorter side widened to the shape; asked only when it
