@@ -17,7 +17,7 @@ The layout is the repository's, so the scripts work unchanged: the app folder is
 the disc installs to <app>/game/<id>/ (where the program puts it), the code goes to
 <app>/generated/<game>/ and the library to <app>/game_code/<game>.dll.
 
-Only files committed to git are copied: the project's own source (GPL-2.0), never anything
+Only files committed to git are copied: the project's own source (GPL-2.0-or-later), never anything
 local such as game data, generated code or dumps.
 
 Usage:

@@ -1,7 +1,7 @@
 // Copyright 2008 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from Dolphin's
+// Modified for RecompArch (used here under GPL-2.0-or-later; see CREDITS.md): ported from Dolphin's
 // Source/Core/Core/HW/StreamADPCM.cpp (the decoder unchanged; no save states, our types).
 //
 // Adapted from in_cube by hcs & destop

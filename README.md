@@ -28,7 +28,8 @@ after it.
 
 RecompArch started as a fork of
 [yunophilia's BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp) and is
-now its own project; see [CREDITS.md](CREDITS.md).
+now its own project; see [CREDITS.md](CREDITS.md) and the
+[licence history](docs/licence-history.md).
 
 **You must own the games.** This repository contains no game code or data, and neither does
 a program built from it: the game's code is made on your PC from your own disc image (for
@@ -608,8 +609,10 @@ pipeline and runtime (kernel, Direct3D 8 on Direct3D 11, DirectSound, input).
 
 ## Licence
 
-RecompArch is licensed under the GNU General Public License, version 2 only
-(GPL-2.0-only); see [LICENSE](LICENSE). It is based on yunophilia's BlackKnightRecomp, also GPL-2.0-only.
+RecompArch is licensed under the GNU General Public License, version 2 or (at your option)
+any later version (GPL-2.0-or-later); see [LICENSE](LICENSE). The project began from
+yunophilia's BlackKnightRecomp (GPL-2.0-only); that code has since been replaced by
+clean-room rewrites, as the [licence history](docs/licence-history.md) describes.
 Some parts of the GameCube/Wii runtime are ported from the
 [Dolphin emulator](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later) or follow it
 closely: the AX audio HLE, the formulas of the TEV, lighting and fog shaders, VI timing, and
@@ -618,17 +621,17 @@ the behaviour of the DSP and of IOS. Our thanks go to the Dolphin team.
 **Exception: `cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the
 MIT licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
 template; `cores/bridge/` is the layout of the shared memory through which the hub hands those
-programs their controllers: plain data, no code of either side). The Xbox 360 runtime contains Apache-2.0 code, which can't be
-combined with GPL-2.0-only code in one program, so Xbox and Xbox 360 games are separate
-programs that the launcher only starts, and their files never take code from the rest of
-RecompArch.
+programs their controllers: plain data, no code of either side). The Xbox 360 runtime
+contains Apache-2.0 code, which is not compatible with version 2 of the GPL; RecompArch stays
+usable under version 2, so Xbox and Xbox 360 games are separate programs that the launcher
+only starts, and their files never take code from the rest of RecompArch.
 
 **Exception: `recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's
 game options are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee
 Unlocked (GPL-3.0-or-later), with their authors' credit. They are data the build compiles
-into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-only runtime;
-like every game's program it also contains the game's own code, so it is for your own use
-and is never shared.
+into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-or-later
+runtime (whose "or later" lets it be used under the GPL-3.0 with them); like every game's
+program it also contains the game's own code, so it is for your own use and is never shared.
 
 The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
 [nod](https://github.com/encounter/nod) (MIT), [libarchive](https://libarchive.org)

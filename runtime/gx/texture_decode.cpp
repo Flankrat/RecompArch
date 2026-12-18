@@ -8,7 +8,7 @@
 // output and the palette taken from our callers: see GXTex_Decode). The EFB copy encoder at the
 // end follows the tile encoders of VideoCommon/TextureConversionShader.cpp
 // (GenerateEncodingShader and the Write*Encoder functions) on the CPU. Modified for RecompArch
-// (used here under GPL-2.0-only; see CREDITS.md).
+// (used here under GPL-2.0-or-later; see CREDITS.md).
 #include "texture_decode.h"
 
 #include <algorithm>

@@ -6,7 +6,8 @@
 #
 # glslang (https://github.com/KhronosGroup/glslang, BSD-3-Clause and friends): the GLSL front end
 # and SPIR-V generator only (no HLSL input, no spirv-opt, no tools). Its SPIRV/hex_float.h is
-# SPIRV-Tools' header under Apache-2.0, which GPL-2.0-only code can't link, so it's replaced at
+# SPIRV-Tools' header under Apache-2.0, which is not compatible with version 2 of the GPL (this
+# program is GPL-2.0-or-later and stays usable under version 2), so it's replaced at
 # download by cmake/glslang/hex_float.h (the little of it glslang uses, written for RecompArch),
 # and bitutils.h, which only that header included, by an empty file (glslang's CMake lists it).
 set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)

@@ -786,10 +786,11 @@ uses the `windows-clang` preset's clang-cl.
 
 Why a separate program instead of building the game into the launcher's exe: ReXGlue's
 runtime includes code under the Apache-2.0 licence (glslang), which is incompatible with
-GPL-2.0-only, the licence of RecompArch's runtime. One executable combining both could not
-be distributed; two programs, where one starts the other with a command line, are separate
-works. For the same reason `cores/x360/` and `recipes/x360/` are under the MIT licence (their
-LICENSE files) and must never take code from `runtime/` or `tools/`.
+version 2 of the GPL. RecompArch's runtime is GPL-2.0-or-later and stays usable under
+version 2, so the two are never built into one executable; two programs, where one starts
+the other with a command line, are separate works. For the same reason `cores/x360/` and
+`recipes/x360/` are under the MIT licence (their LICENSE files) and must never take code
+from `runtime/` or `tools/`.
 
 ## Original Xbox games (`cores/xbox`)
 

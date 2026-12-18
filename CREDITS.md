@@ -1,19 +1,26 @@
 # Credits
 
-RecompArch is licensed under GPL-2.0-only (see [LICENSE](LICENSE)). It builds on the work
-below; the licence texts of everything linked into the program are copied to `licenses/`
-next to the exe when it is built. Source files say their licence in an SPDX line
+RecompArch is licensed under GPL-2.0-or-later: version 2 of the GNU General Public License or,
+at your option, any later version (see [LICENSE](LICENSE)). It builds on the work below; the
+licence texts of everything linked into the program are copied to `licenses/` next to the
+exe when it is built. Source files say their licence in an SPDX line
 (`SPDX-License-Identifier: GPL-2.0-or-later`); files ported from Dolphin keep Dolphin's copyright
 and licence header instead.
 
 ## Foundation
 
 - **[BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp)** by yunophilia
-  (GPL-2.0-only): the GameCube/Wii static recompiler, runtime, Sonic and the Black Knight
-  support and test system that RecompArch started from. Its files keep their original
-  copyright and licence; RecompArch's changes are under the same licence.
+  (GPL-2.0-only): RecompArch began as a fork of it. It gave the project its start: the
+  GameCube/Wii static recompiler, the runtime and the Sonic and the Black Knight support and
+  test system that the first versions of RecompArch were built on. In December 2026 the code
+  that came from it was replaced by clean-room rewrites and by ports from other sources, so
+  that RecompArch could move to GPL-2.0-or-later. Text that still matches it is kept only
+  where an interface, an API, a file format or a fact about the games dictates it, or where it
+  is a common idiom; [docs/licence-history.md](docs/licence-history.md) describes how the
+  rewrite was done and what was kept, and why. Thank you, yunophilia, for the project
+  RecompArch grew from.
 - **[Dolphin](https://github.com/dolphin-emu/dolphin)** by the Dolphin Emulator Project
-  (GPL-2.0-or-later, used here under GPL-2.0-only): parts of the runtime are ported from or
+  (GPL-2.0-or-later, as is RecompArch): parts of the runtime are ported from or
   closely follow Dolphin; the SDK function names come from Dolphin's signature database. The
   Dolphin wiki and source are also the main hardware reference (VI, DSP, IOS, EXI, SI).
   Files ported from Dolphin keep its copyright and licence header, with a note of what was
@@ -25,6 +32,7 @@ and licence header instead.
   | `runtime/audio/ax.cpp`, `ax_gc.cpp`, `ax_ucode.h`, `ax_voice.h`, `ax_structs.h` | `Core/HW/DSPHLE/UCodes/AXWii.cpp`, `AX.cpp`, `AX.h` + `AXWii.h`, `AXVoice.h`, `AXStructs.h` (commit 44f6a70) | ported (AX audio HLE, Wii and GameCube), kept close to Dolphin's text; the sample accelerator is Dolphin's `Core/DSP/DSPAccelerator.cpp` in `runtime/audio/dsp_lle`, and the resampling table its free `dsp_coef.bin` (`dsp_lle/dsp_roms.inc`); `ax_hle_compat.h` supplies the parts of Dolphin's framework they use. Each file lists its changes |
   | `tools/sigdb.py` | `Core/PowerPC/SignatureDB/SignatureDB.cpp` (`HashSignatureDB::ComputeCodeChecksum`, `Apply`), `DSYSignatureDB.cpp` (`Load`) (commit 44f6a70) | ported (the signature checksum and the `.dsy` reader, which name the SDK functions); keeps Dolphin's header and lists its changes |
   | `runtime/hw/dsp_zelda.cpp` | `Core/HW/DSPHLE/UCodes/Zelda.cpp` (mail protocol, ZeldaAudioRenderer) | ported, adapted |
+  | `runtime/audio/dsp_lle/Core/DSP/` (the DSP at the instruction level, for games Dolphin runs with DSP LLE) | `Core/DSP/` (the DSP core, interpreter, tables, analyzer, accelerator, stacks, memory map) (commit 44f6a70); `dsp_lle/dsp_roms.inc` holds Dolphin's free DSP ROMs (`Data/Sys/GC/dsp_rom.bin`, `dsp_coef.bin`) | ported: the emulation is Dolphin's; only what it takes to build without the rest of Dolphin is changed, and `runtime/audio/dsp_lle/README.md` lists every change. The files keep Dolphin's (and Duddie & Tratax's) copyright lines |
   | `runtime/hw/gci_folder.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp`, `GCMemcardDirectory.cpp` | card format and GCI folder, adapted |
   | `runtime/save_export.cpp` | `Core/HW/GCMemcard/GCMemcard.cpp` (`ImportFile`, `Format`), `Core/HW/EXI/EXI_DeviceMemoryCard.cpp`, `Core/Config/MainSettings.cpp` (card paths), `Common/NandPaths.cpp` (`GetTitleDataPath`) | follows: writes Dolphin's own files (GCI folder, its default 2043-block `MemoryCardA.<region>.raw`, NAND title folders) the way Dolphin lays them out |
   | `runtime/hw/dsp.cpp` | `Core/HW/DSP.cpp` (control register, `UpdateInterrupts`, `GenerateDSPInterrupt`, ARAM and audio DMA registers, `Do_ARAM_DMA` timing), `Core/HW/DSPHLE/MailHandler.cpp`, `DSPHLE.cpp` (control register and mailbox halves, `SetUCode`), `DSPHLE/UCodes/ROM.cpp`, `INIT.cpp`, `AX.cpp` (`HandleMail`, `InitializeShared`, `SignalWorkEnd`), `Common/Hash.cpp` (`HashEctor`) (commit 44f6a70) | ported into RecompArch's register entry points and scheduler; the file header lists what was adapted and what stays as RecompArch had it |
@@ -135,7 +143,7 @@ and licence header instead.
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
 | [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 1.19 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
-| [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later, used here under GPL-2.0-only |
+| [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |
 | [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games | LGPL-2.1-or-later |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
@@ -156,12 +164,13 @@ The Android app (`android/`) also has these, from Google's Maven repository:
 
 These games are programs of their own, apart from the GameCube/Wii exe: its launcher
 installs them and starts their program (runtime/external.cpp) but never links any of their
-code. ReXGlue's runtime contains Apache-2.0 code (glslang), which can't be combined with
-GPL-2.0-only code in one executable. RecompArch's own files of the Xbox 360 core,
-`cores/x360/` and `recipes/x360/`, are under the MIT licence (the LICENSE file in each)
-instead of the GPL-2.0-only licence of the rest of RecompArch. `cores/xbox/` is MIT too:
-its host program (`cores/xbox/host/main.c`) is based on xboxrecomp's MIT-licensed
-`templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
+code. ReXGlue's runtime contains Apache-2.0 code (glslang), which is not compatible with
+version 2 of the GPL; the GameCube/Wii program is GPL-2.0-or-later and stays usable under
+version 2, so the two are never built into one executable. RecompArch's own files of the
+Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the MIT licence (the LICENSE
+file in each) instead of the GPL-2.0-or-later licence of the rest of RecompArch.
+`cores/xbox/` is MIT too: its host program (`cores/xbox/host/main.c`) is based on
+xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public

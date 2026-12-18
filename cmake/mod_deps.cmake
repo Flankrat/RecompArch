@@ -102,11 +102,12 @@ target_link_libraries(recomp_archive INTERFACE ${RECOMP_ARCHIVE_LIB} ${RECOMP_LZ
 
 # xdelta3 reads xdelta/VCDIFF patches a mod brings (runtime/mods/patch_apply.cpp). Its GPL
 # line (https://github.com/jmacd/xdelta-gpl, GPL-2.0-or-later), not the newer Apache-2.0 one
-# (jmacd/xdelta): Apache-2.0 code can't be combined with this GPL-2.0-only program in one
-# executable. 3.1.0 is the last GPL release (what Debian and openSUSE ship) and the first with
-# XD3_USE_LARGESIZET. Only its one-file library is built (xdelta3.c with
-# XD3_MAIN=0), with all three secondary compressors xdelta3 can write: DJW, FGK and LZMA
-# (the liblzma built above). A 64-bit window size type, so its usize_t is 64 bits everywhere.
+# (jmacd/xdelta): Apache-2.0 code is not compatible with version 2 of the GPL, and this
+# GPL-2.0-or-later program stays usable under version 2. 3.1.0 is the last GPL release (what
+# Debian and openSUSE ship) and the first with XD3_USE_LARGESIZET. Only its one-file library
+# is built (xdelta3.c with XD3_MAIN=0), with all three secondary compressors xdelta3 can
+# write: DJW, FGK and LZMA (the liblzma built above). A 64-bit window size type, so its
+# usize_t is 64 bits everywhere.
 enable_language(C)
 include(CheckTypeSize)
 check_type_size("unsigned long" RECOMP_SIZEOF_ULONG LANGUAGE C)

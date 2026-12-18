@@ -168,7 +168,7 @@ std::string Pad(const std::string& s, uint32_t width, bool left)
 // Copyright 2017 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Modified for RecompArch (used here under GPL-2.0-only; see CREDITS.md): ported from Dolphin's
+// Modified for RecompArch (used here under GPL-2.0-or-later; see CREDITS.md): ported from Dolphin's
 // Source/Core/Core/HLE/HLE_OS.cpp GetStringVA (commit 44f6a70), with the argument reading of
 // Core/HLE/HLE_VarArgs.h VAList. Changes: arguments come from a PPCContext and guest memory
 // (GuestArgs) instead of Dolphin's PPC state and MMU; printf from the C library instead of

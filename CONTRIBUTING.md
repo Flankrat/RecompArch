@@ -149,26 +149,27 @@ tested (boots, menus, gameplay, how long) so the game gets the right status in t
 
 ## Licence of contributions
 
-RecompArch is GPL-2.0-only, except the Xbox core folders (MIT) and
+RecompArch is GPL-2.0-or-later, except the Xbox core folders (MIT) and
 `recipes/gc/melee/options/` (GPL-3.0); see the README's "Licence" and `CREDITS.md`.
 
 **Your own work in the GPL parts is contributed under GPL-2.0-or-later**: version 2 of the
-GNU General Public License or, at the project's option, any later version. By sending a
-pull request you agree to that for everything in it that you wrote.
+GNU General Public License or, at your option, any later version, the licence of the rest of
+the project. By sending a pull request you agree to that for everything in it that you
+wrote. New files carry the `GPL-2.0-or-later` SPDX line (see "Code style").
 
-Why "or later" when the project is "only": RecompArch is GPL-2.0-only today because the
-code it started from is. The project wants to move to GPL-2.0-or-later, as Dolphin is, and
-that takes the agreement of everyone who holds copyright in it. Contributions that are
-"or later" from the start can be used under GPL-2.0-only now and need no second round of
-asking then. Nothing changes for users in the meantime: the program as a whole is still
-distributed under GPL-2.0-only, and file headers keep the SPDX line of the folder they
-are in.
+RecompArch was GPL-2.0-only until December 2026, because the code it started from
+(yunophilia's BlackKnightRecomp) is. That code was replaced by clean-room rewrites so the
+project could move to GPL-2.0-or-later, as Dolphin is; the
+[licence history](docs/licence-history.md) describes how. This section already asked for
+contributions under GPL-2.0-or-later before the move, so they needed no second round of
+asking.
 
 Contributions to the Xbox core folders are under MIT, and to
 `recipes/gc/melee/options/` under GPL-3.0, like the rest of those folders.
 
-Code you bring from elsewhere must be compatible with GPL-2.0-only, and keeps its own
+Code you bring from elsewhere must be compatible with GPL-2.0-or-later, and keeps its own
 licence and copyright notice: GPL-2.0-or-later, MIT, BSD, zlib and similar are fine for the
-GPL parts. GPL-2.0-only code from another project can be used but stays "only", so say
-where it comes from; it is one more piece to replace or get permission for later.
-GPL-3.0-only and Apache-2.0 code can't be accepted there, however good it is.
+GPL parts. GPL-2.0-only code can't be accepted there any more: it would tie the whole program
+to version 2 again. GPL-3.0-only and Apache-2.0 code can't be accepted there either (neither
+is compatible with version 2 of the GPL, which the program stays usable under), however good
+it is.

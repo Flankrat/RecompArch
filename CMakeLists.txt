@@ -47,7 +47,8 @@ endif()
 # launcher still lists them (RECOMP_EXTERNAL_CORES): it installs them from the disc image and
 # starts their program, which lives in cores/<console>/ next to this exe (runtime/external.cpp).
 # The program is a separate executable on purpose: the Xbox 360 runtime contains code under
-# the Apache-2.0 licence, which cannot be combined with this GPL-2.0-only program in one
+# the Apache-2.0 licence, which is not compatible with version 2 of the GPL, and this
+# GPL-2.0-or-later program stays usable under version 2, so the two are not built into one
 # executable; two programs where one starts the other is fine.
 set(RECOMP_GAMES "" CACHE STRING "Games to build in (recipe folder names, ;-separated); empty: all of them")
 set(RECOMP_APP_NAME "" CACHE STRING "Name of the exe, log file and data folder (empty: automatic)")
