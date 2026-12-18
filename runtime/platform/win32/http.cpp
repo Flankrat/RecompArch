@@ -168,7 +168,7 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
         return false;
     }
 
-    auto tooLarge = [&]() {
+    auto rejectOversizeBody = [&]() {
         error = std::format("{} is bigger than the {} MB allowed", url, maxBytes >> 20);
         return false;
     };
@@ -180,7 +180,7 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
                             WINHTTP_NO_HEADER_INDEX))
     {
         length = _wcstoui64(lenText, nullptr, 10);
-        if (length > maxBytes) return tooLarge();
+        if (length > maxBytes) return rejectOversizeBody();
     }
     // for a part, the caller keeps track of the total itself
     if (range.empty() && progress) progress->total = length;
@@ -203,7 +203,7 @@ bool Http_Fetch(const std::string& url, const std::function<bool(const uint8_t*,
         }
         if (got == 0) break;   // end of the body
         received += got;
-        if (received > maxBytes) return tooLarge();
+        if (received > maxBytes) return rejectOversizeBody();
         if (!sink(buf.data(), got))
         {
             error = "the downloaded data could not be stored";

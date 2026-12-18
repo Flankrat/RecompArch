@@ -23,25 +23,39 @@ extern uint32_t g_captureFrame;                    // the frame to capture (Ctrl
 extern uint32_t g_framesPresented;                 // frames shown so far
 
 static SDL_Window* s_playWindow = nullptr;   // the game window (main thread)
-static bool s_openGL = false;   // an OpenGL window (Window_UseOpenGL), else a Vulkan one
-// Read from other threads.
-static std::atomic<bool> s_resized{false};     // the size changed since Window_TakeResized
-static std::atomic<bool> s_hasKeyboardFocus{false};     // has the keyboard focus
-static std::atomic<int> s_drawableWidth{0}, s_drawableHeight{0};   // drawable size in pixels
-static std::atomic<int> s_pointerHorizontal{-1}, s_pointerVertical{-1}; // mouse position in window coordinates
-static std::atomic<bool> s_pointerOverWindow{false};
-// Main thread only.
-static int s_logicalWidth = 1, s_logicalHeight = 1;       // window size in window coordinates
-static uint64_t s_lastMouseMove = 0;           // SDL_GetTicks() of the last mouse motion
 
-// Reads the window's size in pixels (for the renderer) and in window coordinates (for the mouse).
+namespace
+{
+// Written by the main thread while renderer and input threads may be reading.
+std::atomic<bool> s_resized{false};
+std::atomic<bool> s_hasKeyboardFocus{false};
+std::atomic<bool> s_pointerOverWindow{false};
+std::atomic<int> s_pointerVertical{-1};
+std::atomic<int> s_pointerHorizontal{-1};
+std::atomic<int> s_drawableHeight{0};
+std::atomic<int> s_drawableWidth{0};
+
+// Only ever touched on the main thread.
+uint64_t s_lastMouseMove{0};
+int s_logicalHeight{1};
+int s_logicalWidth{1};
+
+// Chosen before the window exists: OpenGL when true, Vulkan otherwise.
+bool s_openGL{false};
+}
+
+// Re-reads both sizes of the game window from SDL and republishes them.
 static void RefreshWindowMeasurements()
 {
-    int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(s_playWindow, &w, &h);
-    s_drawableWidth = w;
-    s_drawableHeight = h;
-    SDL_GetWindowSize(s_playWindow, &s_logicalWidth, &s_logicalHeight);
+    int pixelsAcross = 0, pixelsDown = 0;
+    SDL_GetWindowSizeInPixels(s_playWindow, &pixelsAcross, &pixelsDown);
+    s_drawableWidth.store(pixelsAcross);
+    s_drawableHeight.store(pixelsDown);
+
+    int coordinatesAcross = s_logicalWidth, coordinatesDown = s_logicalHeight;
+    SDL_GetWindowSize(s_playWindow, &coordinatesAcross, &coordinatesDown);
+    s_logicalWidth = coordinatesAcross;
+    s_logicalHeight = coordinatesDown;
 }
 
 // What Window_Create asks for, and whether the main thread managed it.
