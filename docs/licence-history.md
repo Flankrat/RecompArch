@@ -136,7 +136,8 @@ directed by the owner; each role was a separate session.
 
 ## What still matches BlackKnightRecomp, and why
 
-At the last integrated head before the flip (`2e580f3`), git blame still attributes about
+At integration commit `2e580f3`, before the late follow-up batches (R10, N2 and R11, which
+only lowered the count) and the flip, git blame still attributed about
 6,060 substantive lines to BlackKnightRecomp's commits. None is in a blocking run, and each
 one is either declared by content or inside an allowed run. They fall into these kinds:
 
