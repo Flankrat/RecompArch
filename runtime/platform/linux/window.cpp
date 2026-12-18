@@ -54,7 +54,7 @@ struct CreateParams
 
 // Makes the game window. Runs on the main thread.
 static void CreateOnMain(void* userdata)
-{  // CLEANROOM_BRACE(B3l.window.cpp.4)
+{
     CreateParams* p = (CreateParams*)userdata;
     if (!SDL_WasInit(SDL_INIT_VIDEO) && !SDL_InitSubSystem(SDL_INIT_VIDEO))
     {
@@ -88,7 +88,7 @@ static void CreateOnMain(void* userdata)
     UpdateSize();
     s_focused = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     p->ok = true;
-}  // CLEANROOM_BRACE(B3l.window.cpp.6)
+}
 
 bool Window_Create(int width, int height, bool fullscreen)
 {
@@ -194,7 +194,7 @@ GLProbe Window_GLProbe()
     GLProbe r;
     SDL_RunOnMainThread(GLProbeOnMain, &r, true);   // (SDL's windows are made on the main thread)
     return r;
-}  // CLEANROOM_BRACE(B3l.window.cpp.8)
+}
 
 void Window_ClientSize(int& width, int& height)
 {
@@ -223,7 +223,7 @@ static void ToggleFullscreenOnMain(void*)
     bool on = (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN) == 0;   // the new state
     SDL_SetWindowFullscreen(s_window, on);
     g_config.fullscreen = on;
-}  // CLEANROOM_BRACE(B3l.window.cpp.9)
+}
 
 void Window_ToggleFullscreen() { SDL_RunOnMainThread(ToggleFullscreenOnMain, nullptr, false); }
 

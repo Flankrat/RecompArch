@@ -94,7 +94,7 @@ bool UiWindow_Fullscreen() { return s_launcher && (SDL_GetWindowFlags(s_launcher
 void UiWindow_SetOnTop(bool on)
 {
     if (s_launcher) SDL_SetWindowAlwaysOnTop(s_launcher, on);
-}  // CLEANROOM_BRACE(B3l.ui.cpp.6)
+}
 
 void UiWindow_Destroy()
 {
@@ -131,7 +131,7 @@ void Shell_OpenFolder(const std::filesystem::path& folder)
 }
 
 namespace
-{  // CLEANROOM_BRACE(B3l.ui.cpp.7)
+{
 // What a file dialog answered; filled in by the callback (which may run on another thread).
 struct DialogAnswer
 {
@@ -214,7 +214,7 @@ bool Dialog_PickDiscImage(std::filesystem::path& out)
 {
     // (Xbox game folders only in a build with those cores)
     static const SDL_DialogFileFilter filters[] =
-    {  // CLEANROOM_BRACE(B3l.ui.cpp.9)
+    {
         { AppInfo::kHasXbox360 || AppInfo::kHasXbox ? "Game images or unpacked Xbox games" : "Image files of GameCube/Wii discs",
           "iso;rvz;wia;wbfs;ciso;gcz;nfs;xiso;xex;xbe" },
         { "All files", "*" },
@@ -276,7 +276,7 @@ struct ProgressState
     std::string line1, line2;
     bool cancel = false;
     SDL_FRect button{};   // the Cancel button
-};  // CLEANROOM_BRACE(B3l.ui.cpp.12)
+};
 
 ProgressDialog::ProgressDialog(const std::string& caption, const std::string& upperLine, const std::string& lowerLine)
 {

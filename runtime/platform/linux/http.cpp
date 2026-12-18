@@ -29,7 +29,7 @@ typedef int64_t curl_off_t;   // 64-bit sizes
 // curl_easy_setopt option numbers: long options below 10000, pointers from 10000, function
 // pointers from 20000, curl_off_t from 30000.
 enum : int
-{  // CLEANROOM_BRACE(B3l.http.cpp.2)
+{
               kOptUrl = 10002, kOptWriteFunction = 20011, kOptWriteData = 10001, kOptErrorBuffer = 10010,
               kOptUserAgent = 10018, kOptLowSpeedLimit = 19, kOptLowSpeedTime = 20, kOptNoProgress = 43,
               kOptFollowLocation = 52, kOptMaxRedirs = 68, kOptConnectTimeout = 78, kOptTimeout = 13,
@@ -169,7 +169,7 @@ size_t OnFetchData(char* p, size_t size, size_t n, void* user)
     return bytes;
 }
 
-}  // CLEANROOM_BRACE(B3l.http.cpp.4)
+}
 
 // libcurl's progress report for Http_Fetch: notes the total size and stops on cancel.
 static int OnFetchProgress(void* user, curl_off_t dlTotal, curl_off_t, curl_off_t, curl_off_t)

@@ -141,13 +141,13 @@ void Platform_LogHost()
 
 // the program ending on purpose: no crash report for this session (crash_report.h)
 void Platform_Terminate(int code)
-{  // CLEANROOM_BRACE(B3l.platform.cpp.3)
+{
     void NativeReport_Write();
     NativeReport_Write();   // (the session's last native_report.txt, native_report.h)
     CrashReport_SessionEnd();
     fflush(stdout);
     _exit(code);
-}  // CLEANROOM_BRACE(B3l.platform.cpp.4)
+}
 
 void Platform_ExitProcess(int code) { Platform_Terminate(code); }
 
@@ -414,7 +414,7 @@ fs::path Platform_ExePath()
     std::error_code ec;
     fs::path exe = fs::read_symlink("/proc/self/exe", ec);
     return ec ? fs::path() : exe;
-}  // CLEANROOM_BRACE(B3l.platform.cpp.5)
+}
 
 // An XDG base directory: the variable when it holds an absolute path, else $HOME/<fallback>.
 static fs::path XdgDir(const char* var, const char* fallback)
@@ -570,7 +570,7 @@ uint64_t Platform_ThreadCpuNs()
     timespec ts{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}  // CLEANROOM_BRACE(B3l.platform.cpp.8)
+}
 
 uint64_t Platform_PerfFrequency() { return 1000000000ull; }   // the counter is in nanoseconds
 
@@ -598,11 +598,11 @@ void Thread_SetPriority(ThreadPriority p)
 
 // What PlatformEvent::impl points at: an auto-reset event.
 struct EventState
-{  // CLEANROOM_BRACE(B3l.platform.cpp.9)
+{
     std::mutex m;
     std::condition_variable cv;
     bool set = false;
-};  // CLEANROOM_BRACE(B3l.platform.cpp.10)
+};
 
 PlatformEvent::PlatformEvent() : impl(new EventState) {}
 PlatformEvent::~PlatformEvent() { delete (EventState*)impl; }
@@ -701,7 +701,7 @@ MsgResult Platform_MessageBox(const std::string& heading, const std::string& mes
 }
 
 void Platform_ErrorBox(const std::string& title, const std::string& text)
-{  // CLEANROOM_BRACE(B3l.platform.cpp.12)
+{
 #ifdef __ANDROID__
     Android_MessageBox(title, text, MsgButtons::Ok, MsgIcon::Error);
 #else
@@ -709,7 +709,7 @@ void Platform_ErrorBox(const std::string& title, const std::string& text)
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr))
         fprintf(stderr, "%s: %s\n", title.c_str(), text.c_str());
 #endif
-}  // CLEANROOM_BRACE(B3l.platform.cpp.13)
+}
 
 bool Platform_ChildInFront(PlatformChild*) { return false; }
 void Platform_ChildClose(PlatformChild* child) { kill(-child->pid, SIGTERM); }

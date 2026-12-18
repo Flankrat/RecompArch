@@ -20,7 +20,7 @@
 namespace fs = std::filesystem;
 
 namespace
-{  // CLEANROOM_BRACE(B1.mods.cpp.1)
+{
 
 std::vector<ModInfo> s_loadedMods;
 std::string s_modsDirOverride;
@@ -567,7 +567,7 @@ bool PatchFile(const std::vector<ModInfo>& mods, const std::string& discPath, co
     return true;
 }
 
-}  // CLEANROOM_BRACE(B1.mods.cpp.3)
+}
 
 void Mods_SetCacheDir(const fs::path& dir) { s_cacheDir = dir; }
 

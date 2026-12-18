@@ -63,7 +63,7 @@ static constexpr unsigned kCrashSeconds = 10;
 
 // The handler for the fatal signals: logs, writes the report, shows the box, ends the process.
 static void CrashHandler(int sig, siginfo_t* info, void* ucv)
-{  // CLEANROOM_BRACE(B3l.crash.cpp.5)
+{
     // A fault inside this handler itself: give up at once instead of looping.
     static std::atomic<bool> s_inHandler{false};
     if (s_inHandler.exchange(true)) _exit(2);
@@ -102,7 +102,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
     void* frames[62];
     int n = backtrace(frames, 62);
     for (int i = 0; i < n; i++)
-    {  // CLEANROOM_BRACE(B3l.crash.cpp.7)
+    {
         Dl_info di{};
         bool ok = dladdr(frames[i], &di) != 0;
         // module file name without its folder
@@ -120,7 +120,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
             guest = "  = " + Crash_GuestLabelForHost((uintptr_t)frames[i]);
         LOG_ERROR("  #{:<2} {} in {} at sym+0x{:x}, {}+0x{:x}{}", i, frames[i], ok && di.dli_sname ? di.dli_sname : "<no symbol>", symOff,
                   mod, modOff, guest);
-    }  // CLEANROOM_BRACE(B3l.crash.cpp.8)
+    }
     // If a guest thread was on the CPU, dump its registers too.
     if (g_curThread) Crash_DumpContext(g_curThread->ctx);
     fflush(stdout);
@@ -140,7 +140,7 @@ static void CrashHandler(int sig, siginfo_t* info, void* ucv)
                               "The report contains no game files or game data, so it is fine to send it to the developers.",
                               report.string()));
     _exit(2);
-}  // CLEANROOM_BRACE(B3l.crash.cpp.10)
+}
 
 // Gives the calling thread its own 1 MiB signal stack, so a stack overflow can still be reported.
 static void UseAltStack()
@@ -224,7 +224,7 @@ int Crash_GuestCallers(uint32_t* out, int max)
         if ((uintptr_t)frames[i] >= first && (uintptr_t)frames[i] < last)
             if (uint32_t g = Crash_GuestFunctionForHost((uintptr_t)frames[i]); g && (k == 0 || out[k - 1] != g)) out[k++] = g;
     return k;
-}  // CLEANROOM_BRACE(B3l.crash.cpp.14)
+}
 
 void Crash_StartProfiler(int, int)
 {

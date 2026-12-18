@@ -34,14 +34,14 @@ std::string Lower(std::string text)
 
 // UTF-8 text of a path with '/' between components
 std::string Utf8(const fs::path& p)
-{  // CLEANROOM_BRACE(B1.code_mods.cpp.1)
+{
     const std::u8string u = p.generic_u8string();
     return std::string(u.begin(), u.end());
 }
 
 // Every byte of a file; empty when it cannot be opened
 std::vector<uint8_t> ReadAll(const fs::path& p)
-{  // CLEANROOM_BRACE(B1.code_mods.cpp.2)
+{
     std::vector<uint8_t> fileBytes;
     std::ifstream fileStream(p, std::ios::binary);
     if (fileStream) fileBytes.assign(std::istreambuf_iterator<char>(fileStream), std::istreambuf_iterator<char>());
