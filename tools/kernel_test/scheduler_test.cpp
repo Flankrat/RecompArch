@@ -192,6 +192,24 @@ void Ordering()
     CHECK_EQ(s_ran.size(), (size_t)1);
     if (s_ran.size() == 1) CHECK_EQ(s_ran[0].who, 1);
 
+    // ---- cancel keeps the order of the events it leaves: three survivors due at the same
+    // time, with a cancelled event queued between them, run in the order they were scheduled
+    Reset(5000);
+    Sched_ScheduleAt(s_evB, 4100, 1);
+    Sched_ScheduleAt(s_evA, 4100, 2);   // cancelled below
+    Sched_ScheduleAt(s_evB, 4100, 3);
+    Sched_ScheduleAt(s_evA, 4100, 4);   // cancelled below
+    Sched_ScheduleAt(s_evB, 4100, 5);
+    Sched_Cancel(s_evA);
+    Sched_RunDue();
+    CHECK_EQ(s_ran.size(), (size_t)3);
+    if (s_ran.size() == 3)
+    {
+        CHECK_EQ(s_ran[0].userdata, 1u);
+        CHECK_EQ(s_ran[1].userdata, 3u);
+        CHECK_EQ(s_ran[2].userdata, 5u);
+    }
+
     // ---- ScheduleIn is relative to now
     Reset(6000);
     Sched_ScheduleIn(s_evA, 50, 1);
