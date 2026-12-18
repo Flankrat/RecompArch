@@ -127,9 +127,10 @@ bool CpuRunsFma3()
 }
 
 // The variant a library was built as, from the stamp compiled into it as text (tools/
-// build_game_dll.py: "gen:<..> lib:<..> cpu:<variant>", ending in a zero byte), read from the
-// file without loading it. "plain" for a library whose stamp names none (built before
-// variants) and for one without a stamp; "" when the file can't be read.
+// build_game_dll.py: "gen:<..> lib:<..> cpu:<variant>.<hash of its options>", ending in a zero
+// byte), read from the file without loading it: the variant's name, without the hash. "plain"
+// for a library whose stamp names none (built before variants) and for one without a stamp;
+// "" when the file can't be read.
 std::string FileVariant(const std::filesystem::path& file)
 {
     std::ifstream f(file, std::ios::binary);
@@ -152,7 +153,7 @@ std::string FileVariant(const std::filesystem::path& file)
             size_t v = stamp.rfind(" cpu:");
             if (v == std::string::npos) return "plain";
             std::string variant = stamp.substr(v + 5);
-            return variant.substr(0, variant.find(' '));
+            return variant.substr(0, variant.find_first_of(". "));   // (up to its hash)
         }
         if (data.size() > 512) data.erase(0, data.size() - 512);
     }

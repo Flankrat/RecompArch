@@ -265,13 +265,13 @@ def mark_native(out, native):
 def unchanged(plan):
     """Whether a build would make the library that is there (tools/build_game_dll.py
     --plan): nothing to compile, the same flags, and a library built from these objects, of
-    the variant a build would make (tools/code_stamp.py; the variant's own flags tell that too,
-    but the stamps say it whatever the flags)."""
+    the variant a build would make, with the same options (tools/code_stamp.py same_variant;
+    the flags signature tells that too, but the stamps say it whatever the flags)."""
     if plan['compile'] or plan['flags_changed'] or not plan['library_stamp']:
         return False
     sys.path.insert(0, TOOLS)
     import code_stamp
-    return code_stamp.variant_of(plan['library_stamp']) == code_stamp.variant_of(plan['stamp'])
+    return code_stamp.same_variant(plan['library_stamp'], plan['stamp'])
 
 
 def variant_args(a):

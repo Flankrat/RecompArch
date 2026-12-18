@@ -116,7 +116,7 @@ class CodeStampTest(unittest.TestCase):
         cs.write_gen('brawl', gen, self.root)
         path = build_game_dll.write_stamp(gen, os.path.join(self.root, 'runtime'), objs, 'plain')
         with open(path) as f:
-            self.assertIn(f'"{self.stamp()} cpu:plain"', f.read())
+            self.assertIn(f'"{cs.with_variant(self.stamp(), "plain")}"', f.read())
         # unchanged: not rewritten (it would compile again)
         t = os.path.getmtime(path)
         os.utime(path, (t - 100, t - 100))

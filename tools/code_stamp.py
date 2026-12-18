@@ -3,7 +3,8 @@
 built from older inputs and the launcher can offer to build it again (runtime/cpu/game_dll.cpp
 GameDll_Outdated).
 
-A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>" after them (VARIANTS):
+A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>.<hash>" after them
+(VARIANTS):
   gen  what tools/build_generated.py makes the C++ from, besides the disc: the scripts it
        uses (itself and every tools/*.py it imports or runs, followed through their own
        imports: generator_scripts), the data files they read (GEN_DATA), the game's recipe
@@ -16,7 +17,8 @@ A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>" after
        game_dll_support.cpp). It adds this part and compiles the whole stamp into the
        library (PPCGameModule::codeStamp).
   cpu  how the library computes fused multiply-adds (fma3, plain or arm64), which
-       build_game_dll.py picks for the PC that builds it. Only the library's stamp has it.
+       build_game_dll.py picks for the PC that builds it, and a hash of the compile options
+       that variant stands for. Only the library's stamp has it.
 The program's own build makes the same stamp for every game (--cpp, run by CMake), so a
 program and a library made from the same sources agree. The published program's build kit
 holds the same files (tools/stage_build_kit.py), so a player's build matches too. Files are
@@ -203,7 +205,8 @@ def combine(gen, lib):
 
 # A library's variant: which of ppc_context.h's ways to fuse a multiply and an add it was
 # compiled with, and the compile options that pick it (tools/build_game_dll.py takes them from
-# here). It is the stamp's last part, "cpu:<variant>" (with_variant):
+# here). It is the stamp's last part, "cpu:<variant>.<8 hex digits of its options>"
+# (with_variant):
 #   fma3   x86-64, the processor's FMA3 instruction: built on a PC whose processor has it; the
 #          program won't load it on one without (runtime/cpu/cpu_fma3.h, game_dll.cpp).
 #          -ffp-contract=off keeps every other multiply and add rounded on its own
@@ -222,18 +225,40 @@ VARIANT_TAG = ' cpu:'
 UNSTAMPED_VARIANT = 'plain'   # a stamp without the part
 
 
-def with_variant(stamp, variant):
-    """A stamp with its variant part added (VARIANTS)."""
+def variant_flags_hash(variant):
+    """8 hex digits of sha1 over the variant's compile options (one per line; none: empty)."""
+    return hashlib.sha1('\n'.join(VARIANTS[variant]).encode()).hexdigest()[:8]
+
+
+def variant_part(variant):
+    """The stamp's variant part without its tag: "<variant>.<hash of its options>", so a change
+    to the options a variant stands for changes the stamp too."""
     if variant not in VARIANTS:
         raise ValueError(f'unknown code variant {variant!r}')
-    return stamp + VARIANT_TAG + variant
+    return f'{variant}.{variant_flags_hash(variant)}'
+
+
+def with_variant(stamp, variant):
+    """A stamp with its variant part added (VARIANTS): "... cpu:<variant>.<8 hex>"."""
+    return stamp + VARIANT_TAG + variant_part(variant)
+
+
+def _variant_word(stamp):
+    at = stamp.rfind(VARIANT_TAG)
+    word = stamp[at + len(VARIANT_TAG):].split() if at >= 0 else []
+    return word[0] if word else None
 
 
 def variant_of(stamp):
-    """The variant a stamp names (plain when it names none)."""
-    at = stamp.rfind(VARIANT_TAG)
-    word = stamp[at + len(VARIANT_TAG):].split() if at >= 0 else []
-    return word[0] if word else UNSTAMPED_VARIANT
+    """The variant a stamp names, without its options' hash (plain when it names none)."""
+    word = _variant_word(stamp)
+    return word.split('.')[0] if word else UNSTAMPED_VARIANT
+
+
+def same_variant(a, b):
+    """Whether two stamps name the same variant built with the same options. A stamp without
+    the part is a plain library from before variants, whose options were plain's (none)."""
+    return (_variant_word(a) or variant_part(UNSTAMPED_VARIANT)) == (_variant_word(b) or variant_part(UNSTAMPED_VARIANT))
 
 
 def stamp(game, root=ROOT):

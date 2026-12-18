@@ -37,12 +37,30 @@ SWITCHES = (b.FORCE_PLAIN_ENV, b.NO_FMA3_ENV, b.OLD_FMA3_ENV)
 class StampPartTest(unittest.TestCase):
     def test_variant_part_round_trip(self):
         for v in ('fma3', 'plain', 'arm64'):
-            self.assertEqual(cs.with_variant(BASE, v), f'{BASE} cpu:{v}')
-            self.assertEqual(cs.variant_of(cs.with_variant(BASE, v)), v)
+            stamp = cs.with_variant(BASE, v)
+            self.assertRegex(stamp, '^' + BASE + f' cpu:{v}' + r'\.[0-9a-f]{8}$')
+            self.assertEqual(cs.variant_of(stamp), v)
+            self.assertTrue(cs.same_variant(stamp, stamp))
+
+    def test_part_hashes_the_options(self):
+        # "<variant>.<first 8 hex digits of sha1 over its options, one per line>"
+        import hashlib
+        for v in ('fma3', 'plain', 'arm64'):
+            want = hashlib.sha1('\n'.join(cs.VARIANTS[v]).encode()).hexdigest()[:8]
+            self.assertEqual(cs.variant_part(v), f'{v}.{want}')
+        # other options for the same variant: another stamp
+        before = cs.with_variant(BASE, 'fma3')
+        with mock.patch.dict(cs.VARIANTS, {'fma3': ['-mfma', '-mavx2', '-ffp-contract=off', '-DPPC_GAME_DLL_FMA3']}):
+            after = cs.with_variant(BASE, 'fma3')
+        self.assertNotEqual(before, after)
+        self.assertEqual(cs.variant_of(after), 'fma3')
+        self.assertFalse(cs.same_variant(before, after))
 
     def test_unstamped_counts_as_plain(self):
         self.assertEqual(cs.variant_of(BASE), 'plain')
         self.assertEqual(cs.variant_of(''), 'plain')
+        self.assertTrue(cs.same_variant(BASE, cs.with_variant(BASE, 'plain')))
+        self.assertFalse(cs.same_variant(BASE, cs.with_variant(BASE, 'fma3')))
 
     def test_unknown_variant_refused(self):
         with self.assertRaises(ValueError):
@@ -253,6 +271,12 @@ class CheckVariantTest(unittest.TestCase):
     def test_other_variant_changed(self):
         self.assertFalse(build_game_code.unchanged(self.plan(cs.with_variant(BASE, 'fma3'), 'plain')))
         self.assertFalse(build_game_code.unchanged(self.plan(cs.with_variant(BASE, 'plain'), 'fma3')))
+
+    def test_same_variant_other_options_changed(self):
+        # the same variant word, built when its options were different (another hash)
+        old = BASE + ' cpu:fma3.00000000'
+        self.assertEqual(cs.variant_of(old), 'fma3')
+        self.assertFalse(build_game_code.unchanged(self.plan(old, 'fma3')))
 
     def test_library_from_before_variants_is_plain(self):
         self.assertTrue(build_game_code.unchanged(self.plan(BASE, 'plain')))
