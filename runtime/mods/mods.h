@@ -19,7 +19,7 @@ std::filesystem::path Mods_LongPath(const std::filesystem::path& path);
 std::filesystem::path Mods_MainDir(const std::string& userDir);
 // Every folder searched for mods, most preferred first.
 std::vector<std::filesystem::path> Mods_Roots(const std::string& userDir);
-// Mods folder given on the command line; an empty string removes it again.
+// Folder passed with the --mods flag on the command line; an empty string removes it again.
 void Mods_SetDirOverride(const std::string& cmdLineDir);
 
 // ==== One mod on disk, and the list the game runs with ====
@@ -48,7 +48,7 @@ struct ModInfo
 void Mods_SetLoaded(std::vector<ModInfo> modList);
 const std::vector<ModInfo>& Mods_Loaded();
 
-// ==== Saved order and on/off state ====
+// ==== What the user picked for each mod ====
 
 // Stored on/off choice for a single mod folder.
 struct ModSetting
