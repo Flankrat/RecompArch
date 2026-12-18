@@ -95,9 +95,9 @@ void Sched_ScheduleAt(int kind, uint64_t dueTime, uint64_t userdata)
 
 void Sched_Cancel(int kind)
 {
-    // the survivors keep their relative order
-    const auto removed = std::ranges::remove(s_scheduled, kind, &Pending::event);
-    s_scheduled.erase(removed.begin(), removed.end());
+    // the survivors keep their relative order (std::erase_if is stable). Not std::ranges::remove:
+    // clang 15 cannot compile the std::ranges::subrange it returns with libstdc++ 13
+    std::erase_if(s_scheduled, [kind](const Pending& occurrence) { return occurrence.event == kind; });
     RecomputeDeadlines();
 }
 

@@ -343,6 +343,11 @@ class ProbeTest(unittest.TestCase):
                 llvm = b.find_llvm(None)
         except SystemExit:
             self.skipTest('no clang found')
+        # the probe links with lld beside that clang (build_probe); a PC with clang but no lld
+        # there (Ubuntu's lld-15 package: only ld.lld-15) can't build it, which is not the probe's fault
+        linker = 'lld-link' if target == 'windows' else 'ld.lld'
+        if not os.environ.get('RECOMP_LLVM_DRIVER') and not os.path.exists(os.path.join(llvm, b.exe(linker))):
+            self.skipTest(f'no {linker} beside clang in {llvm}')
         objs = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, objs, True)
         runtime = os.path.join(os.path.dirname(TOOLS), 'runtime')
