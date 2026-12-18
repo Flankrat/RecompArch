@@ -1165,6 +1165,12 @@ PPC_FORCEINLINE double ppc_nan_result(double r, double a, double b, double c)
     if (c != c) return ppc_quiet(c);
     return FloatRules::DefaultNaN();
 }
+// add, sub, mul, div and sum forms outside accurate_nans: the same NaN on every machine
+PPC_FORCEINLINE double ppc_plain_variant_nan(double preferred, double other)
+{
+    if (preferred != preferred) return ppc_quiet(preferred);
+    return other != other ? ppc_quiet(other) : __builtin_bit_cast(double, 0xFFF8000000000000ull);
+}
 
 // divw: a signed quotient toward zero; for x/0 and 0x80000000/-1 the Gekko leaves all ones
 // when the dividend is negative, else 0

@@ -2065,6 +2065,8 @@ class FuncGen:
         if nan_rule_applies:
             padded = list(nan_operands) + [nan_operands[-1]] * (3 - len(nan_operands))
             result.append(f'if (value != value) value = ppc_nan_result(value, {", ".join(padded)});')
+        elif decoded.op in PLAIN_VARIANT_NAN_FORMS:
+            result.append(_plain_variant_nan_line('value', nan_operands, decoded.op))
         if negate:
             # only the fused forms negate; a NaN result keeps its sign in every mode (Addendum 4 D1)
             result.append('if (value == value) value = -value;')
@@ -2178,6 +2180,8 @@ class FuncGen:
             if nan_rule_applies and order:
                 padded = list(order) + [order[-1]] * (3 - len(order))
                 lines.append(f'\tif ({slot} != {slot}) {slot} = ppc_nan_result({slot}, {", ".join(padded)});')
+            elif order and decoded.op in PLAIN_VARIANT_NAN_FORMS:
+                lines.append('\t' + _plain_variant_nan_line(slot, order, decoded.op))
             if negate:
                 lines.append(f'\tif ({slot} == {slot}) {slot} = -{slot};')
             if rounded:
@@ -2250,6 +2254,15 @@ EVERY_MODE_NAN_RULE_FORMS = frozenset(
     [prefix + fused + suffix for prefix in ('f', 'fn') for fused in ('madd', 'msub') for suffix in ('', 's')]
     + [prefix + fused for prefix in ('ps_', 'ps_n') for fused in ('madd', 'msub')]
     + ['ps_madds0', 'ps_madds1', 'ps_muls0', 'ps_muls1'])
+# add, sub, mul, div and sum forms outside accurate_nans: the same NaN on every machine
+PLAIN_VARIANT_NAN_FORMS = dict.fromkeys(('fsub', 'fsubs', 'fdiv', 'fdivs', 'ps_sub', 'ps_div'), False)
+PLAIN_VARIANT_NAN_FORMS.update(dict.fromkeys(('fadd', 'fadds', 'fmul', 'fmuls', 'ps_add', 'ps_mul', 'ps_sum0', 'ps_sum1'), True))
+
+
+def _plain_variant_nan_line(result, operands, op):
+    """Add, sub, mul, div and sum forms: the line giving the same NaN everywhere."""
+    preferred_operand, other_operand = operands[::-1] if PLAIN_VARIANT_NAN_FORMS[op] else operands
+    return f'if ({result} != {result}) {result} = ppc_plain_variant_nan({preferred_operand}, {other_operand});'
 
 
 def _scalar_forms():
