@@ -695,6 +695,7 @@ void CP_Write16(uint32_t off, uint16_t v)
         }
         break;
     }
+    // the SDK writes the low half, then the high half: re-arm once the address is whole
     case 0x3C:   // stop address, bits 0-15
         lo(s_cpBreak);
         break;
@@ -882,7 +883,7 @@ static void LoadIndexedXF(int arrayNumber, uint32_t commandWord)
     const uint32_t arrayStride = g_gx.cp[CP_ARRAY_STRIDE + arrayNumber];
     const uint32_t sourceAddress = arrayBase + arrayIndex * arrayStride;
     // words that would come from outside guest RAM: the whole load is dropped, untimed
-    if (!PhysRangeOk(sourceAddress, wordCount * 4)) return;
+    if (!PhysRangeOk(sourceAddress, wordCount * 4)) return;   // not all of it in RAM: nothing loaded (nor counted or timed)
     GxTimer transformLoadTimer(GxStep::XFLoad);
     gxstats::Count(GxCount::XFLoads);
     auto wrappedTransformSlot = [](uint32_t address) -> uint32_t* {
@@ -1480,9 +1481,9 @@ static size_t s_localW{};               // CPU side: written so far, published o
 static std::atomic_size_t s_ringW{};    // what the GX thread may take
 static std::atomic_size_t s_ringR{};    // what the GX thread has taken
 // Sleeping and waking on both sides
-static std::atomic_bool s_gpuSleeping{};
-static std::atomic_int s_cpuWaiting{};
-static PlatformEvent *s_gpuWake{}, *s_cpuWake{};
+static std::atomic_bool s_gpuSleeping{};   // the GX thread is going to sleep, or asleep
+static std::atomic_int s_cpuWaiting{};     // how many CPU waits on the GX thread are under way
+static PlatformEvent *s_gpuWake{}, *s_cpuWake{};   // wakes the GX thread; wakes a CPU wait
 static std::mutex s_gpuLock{};           // the GX thread owns it while commands run
 static bool s_threadStarted{};
 static std::atomic_bool s_gpKick{};     // set when a breakpoint lets the GP read further
@@ -1584,7 +1585,7 @@ static void GpuThread()
 static void Publish()
 {
     std::atomic_store_explicit(&s_ringW, s_localW, std::memory_order::release);
-    // full fence, matched by the one the GX thread takes after raising its sleeping flag:
+    // full fence, matched by the one the GX thread takes after raising its sleeping flag (GpuThread):
     // either it sees the new position or this sees it asleep
     std::atomic_thread_fence(std::memory_order::seq_cst);
     const bool consumerAsleep = s_gpuSleeping.load();
@@ -1725,7 +1726,7 @@ static void ToStream(const uint8_t* b, size_t n)
             while (s_localW + part - s_ringR.load(std::memory_order_acquire) > RING_SIZE)
             {
                 GameWaitTimer waiting(GameWait::GfxRing);
-                WaitForRingSpace();
+                WaitForRingSpace();   // the ring is full: let the GX thread take some
             }
             const size_t at = s_localW % RING_SIZE;
             if (at + part <= RING_SIZE) std::memcpy(s_ring + at, b, part);
@@ -1874,6 +1875,7 @@ static inline void Gather(const uint8_t* b, int n)
     s_gatherCount += (uint32_t)n;
     if (s_gatherCount >= 32)
     {
+        // whole bursts move the write pointer; a partial one stays counted
         constexpr uint32_t burstBytes = 32;
         const uint32_t wholeBurstBytes = s_gatherCount / burstBytes * burstBytes;
         AdvanceWptr(wholeBurstBytes);
@@ -2026,7 +2028,8 @@ void GX_StartThread()
     }
     for (PlatformEvent** wakeEvent : { &s_gpuWake, &s_cpuWake }) *wakeEvent = new PlatformEvent;
     s_threadStarted = s_gpuWake != nullptr && s_cpuWake != nullptr;   // (both exist: true)
-    // the renderer was set up here; its context moves over to the command thread
+    // the renderer was set up on this thread: its context (OpenGL's) moves over to the
+    // command thread
     const bool onlyWhenWanted = false;
     Gfx_ThreadDone(onlyWhenWanted);
     std::thread commandThread(GpuThread);

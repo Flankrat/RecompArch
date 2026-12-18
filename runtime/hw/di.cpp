@@ -103,6 +103,7 @@ void DtkEvent(uint64_t, int64_t)
             Disc_ReadPartition(s_curStart, (n - first) * StreamADPCM::ONE_BLOCK_SIZE,
                                adpcm + first * StreamADPCM::ONE_BLOCK_SIZE);
         // the AI's stream volume: left in the low byte, right in the next, 255 = unchanged
+        // (AIVR: left volume in bits 0-7, right in 8-15, 0-255, as Dolphin's mixer scales them)
         const uint32_t streamVolume = AI_StreamVolume();
         const int leftVolume = static_cast<int>(streamVolume & 0xFFu);
         const int rightVolume = static_cast<int>((streamVolume >> 8) & 0xFFu);
@@ -315,6 +316,8 @@ uint32_t DI_Read32(uint32_t off)
     if (!g_isGameCube)
     {
         // IOS drives the disc on Wii: only the boot-time look at DICFG (0x24) is expected
+        // (on Wii, IOS owns the drive, so these registers should stay untouched; the one
+        // exception, that single look at the configuration register, is kept at debug level)
         if (off == 0x24)
             LOG_DEBUG("DI: IOS-owned register read {:02x}", off);
         else
