@@ -51,10 +51,14 @@ ruled one by one and recorded.
 After the units, a whole-tree pass (17-18 December) looked at every tracked file of the
 integrated tree: upstream-blamed lines no unit had covered went to nine more clean-room
 batches (R1-R9, same method as T2), the rest to paperwork (declarations and allow entries,
-each ruled), and a final wording round. Two follow-up batches came from the final review:
-N1 gave 29 functions descriptive parameter names in place of numbered ones, and O1 rewrote
+each ruled), and a final wording round. Follow-up batches came after the final review:
+N1 gave 29 functions descriptive parameter names in place of numbered ones; O1 rewrote
 five functions whose statement order had stayed the old one (see
-[Limits](#limits-of-the-method)).
+[Limits](#limits-of-the-method)); R10 rewrote three passages that the removal of the
+clean-room brace markers had exposed; N2 (N2a-N2c) renamed internal names still spelled as
+in BlackKnightRecomp (see [How the clean side was kept clean](#how-the-clean-side-was-kept-clean));
+and R11 rewrote the Linux game window's state block and size helper and renamed one more
+local.
 
 ## How the clean side was kept clean
 
@@ -81,6 +85,15 @@ directed by the owner; each role was a separate session.
   the note) discarded the output, and a fresh implementer started again; tainted output was
   never patched up. Runs that were fully explained by names the note dictated went to a
   fix round that reshaped them.
+- **Names.** Names that a unit's behaviour note required (public interfaces, declared data
+  and the names retained code already used) were kept as the note gave them and were not
+  re-derived. After the rewrite batches, a whole-tree scan for internal names (file-local
+  functions, variables, types, constants and locals) still spelled as in BlackKnightRecomp
+  was run, and every one it could not explain was renamed (batches N2a-N2c, the last one in
+  R11), each rename proven to change nothing else. The names it left are: names a note or an
+  interface dictates, the declared game-address labels, generated arrays named after the
+  public disc IDs, and common one-word names in files that never had a BlackKnightRecomp
+  counterpart.
 
 ## The checks
 
@@ -119,7 +132,7 @@ directed by the owner; each role was a separate session.
 | 15-16 Dec | T0, T1 and T2 units merged one at a time, each gated and built |
 | 16-18 Dec | the nine T3 units (in-session agents); the last, the recompiler's function generator, merged on 18 Dec |
 | 17-18 Dec | whole-tree pass: dry run, paperwork, rewrite batches R1-R9, final wording round |
-| 18 Dec | shipped recorded shader pipeline lists removed (owner ruling); C-group Fable review; N1 and O1 follow-ups; licence flip |
+| 18 Dec | shipped recorded shader pipeline lists removed (owner ruling); C-group Fable review; N1 and O1 follow-ups; licence flip; follow-up batches R10, N2 (N2a-N2c) and R11 |
 
 ## What still matches BlackKnightRecomp, and why
 
@@ -164,12 +177,13 @@ one is either declared by content or inside an allowed run. They fall into these
 - **Text that cannot carry a declaration.** 17 Markdown code-fence lines (```` ``` ````) in
   `README.md`, `docs/linux.md` and `docs/tas.md`.
 
-The records behind these numbers: 1,574 allow entries in the gate's allow list (963 idiom,
-267 run, 254 retained-interface, 89 algorithm, 1 file), and the per-unit declaration lists
-(4,051 declared lines in the whole-tree lists at `213d9ed`, plus the declaration lists of
-the T3 units). The whole-tree check on 18 December found 0 blocking runs outside the
-shader-cache files that were then removed, and 0 substantive upstream-blamed lines that are
-neither declared nor inside an allowed run.
+The records behind these numbers: the gate's allow list (1,523 entries at the release head
+`15e2829`, after the last rewrite batch: 919 idiom, 267 run, 245 retained-interface,
+91 algorithm, 1 file), and the per-unit declaration lists (4,051 declared lines in the
+whole-tree lists at `213d9ed`, plus the declaration lists of the T3 units). The whole-tree
+check of the release head `15e2829` (18 December 2026, after batch R11) found 0 blocking
+runs, and 0 substantive upstream-blamed lines that are neither declared nor inside an
+allowed run.
 
 Some allowed runs hold a few statements rather than one: a handful of stretches of 2 to 5
 statements, each inside an allow entry and each fixed by the hardware or by retained names
@@ -195,7 +209,8 @@ blamed lines and 6-word overlaps were reworded).
   stayed the old ones; an order scan of the whole tree then found five such functions, which
   batch O1 rewrote from an outcome-only note (every set by topic or alphabetically, fixed
   orders only as API facts). The others the scan ranked high were judged to keep only orders
-  that the API, the hardware layout or the data flow makes natural.
+  that the API, the hardware layout or the data flow makes natural. The notes of the late
+  batches (O1, R10, R11) gave outcomes only.
 - **The order scan paired functions by name only.** It compared each rewritten function with
   the upstream function of the same name (197 pairs). A rewrite that renamed, split or
   merged a function was not compared, so "no other case" means "none among the named
