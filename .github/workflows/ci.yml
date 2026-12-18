@@ -50,6 +50,11 @@ jobs:
             libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
             libibus-1.0-dev libusb-1.0-0-dev
+          # lld-15 has no plain ld.lld in /usr/bin (only ld.lld-15), so the Python tools'
+          # search (tools/build_game_dll.py find_llvm: clang on the PATH, then ld.lld beside
+          # it) would pair /usr/bin/clang with a missing /usr/bin/ld.lld. LLVM 15's own folder
+          # has clang and ld.lld together; the stand-in library step below passes it as --llvm.
+          echo "RECOMP_LLVM=/usr/lib/llvm-15/bin" >> "$GITHUB_ENV"
 
       # Visual Studio's headers, libraries and Windows SDK for clang-cl
       - name: Visual Studio developer environment (Windows)
@@ -175,7 +180,8 @@ jobs:
             test -x "out/$app"
           done
 
-      # With nothing installed the exe must stop with "Game data not installed" (exit 1)
+      # With nothing installed the exe must stop with "No game data was found" (exit 1;
+      # runtime/main.cpp's message under --nobox)
       # The program is named outright: picking "the first .exe" took RecompArch-Updater.exe once
       # the updater was added ('-' sorts before '.'), and the updater waits forever.
       - name: Start-up smoke test (Windows)
@@ -190,4 +196,4 @@ jobs:
           log="${exe%.exe}.log"
           tail -3 "$log"
           test $code -eq 1
-          grep -q "Game data not installed" "$log"
+          grep -q "No game data was found" "$log"
