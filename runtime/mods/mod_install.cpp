@@ -1234,8 +1234,12 @@ bool InstallInProgress::PlaceTexturePacks()
     if (previousInstall && !previousInstall->textures.empty() && IsAcceptedRecordFolder(previousInstall->textures.front(), 2))
         base = LastComponent(previousInstall->textures.front());
 
-    for (const auto& [groupIdFolder, packFolders] : groups)
+    for (const auto& group : groups)
     {
+        // named references, not a structured binding: the lambda below uses groupIdFolder, and
+        // clang 15 (CI's Linux compiler) cannot capture a structured binding (clang 16 can)
+        const std::string& groupIdFolder = group.first;
+        const std::vector<std::string>& packFolders = group.second;
         auto isTaken = [&](const std::string& candidate) {
             std::error_code ignoredFailure;
             if (!std::filesystem::exists(longTexturesDir / PathFromUtf8(groupIdFolder) / PathFromUtf8(candidate),
