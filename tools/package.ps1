@@ -134,8 +134,7 @@ foreach ($kind in "vs", "ps") {
 # somewhere)
 & $exe --precompile-shaders $dstCache | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "Precompiling the shader cache failed (exit code $LASTEXITCODE)" }
-# each game's pipelines seen in testing: made ahead at a game's first start (renderer.cpp StartPipelinesAhead)
-Copy-Item (Join-Path $root "data\shadercache\pipelines_*.bin") $dstCache -ErrorAction SilentlyContinue
+# (no pipeline lists are shipped: each game records its own on first play, renderer.cpp RememberPipeline)
 # where the player's games go: the hub (no recipe of its own: several games) gives each game a
 # folder, games\<game>\ (runtime/game_folder.h); a one-game program uses game\<game ID>\
 $hub = -not $recipe

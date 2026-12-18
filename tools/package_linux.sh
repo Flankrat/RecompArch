@@ -90,8 +90,7 @@ else
     cp "$root"/data/shadercache/*_keys.bin "$shaders/"
     "$appdir/usr/bin/RecompArch" --precompile-shaders "$shaders"
 fi
-# each game's recorded pipelines, when there are any
-cp "$root"/data/shadercache/pipelines_*.bin "$shaders/" 2>/dev/null || true
+# (no pipeline lists are shipped: each game records its own on first play)
 
 # fetched once, checked by SHA-256 and reused on later runs
 tools="$build/appimage-tools"
