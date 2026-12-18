@@ -28,16 +28,24 @@ namespace gfx_d3d11
 ID3D11Device* g_device = nullptr;
 ID3D11DeviceContext* g_ctx = nullptr;
 
-// presentation: the swap chain, its back buffer's view, and what draws the picture into it
 static IDXGISwapChain1* s_swapChain = nullptr;
-static ID3D11RenderTargetView* s_backbufferRTV = nullptr;
-static ID3D11VertexShader* s_presentVS = nullptr;
-static ID3D11PixelShader* s_presentPS = nullptr;
-static ID3D11SamplerState* s_presentSampler = nullptr;
-static ID3D11Buffer* s_presentCB = nullptr;   // source and destination rectangles
-static ID3D11RasterizerState* s_presentRaster = nullptr;
-static ID3D11BlendState* s_presentBlend = nullptr;
-static ID3D11DepthStencilState* s_presentDepth = nullptr;
+static ID3D11RenderTargetView* s_backbufferRTV = nullptr;   // back buffer 0 as a draw target
+
+namespace
+{
+// What the final pass binds besides the picture and the target; made once by Video_Init
+struct PictureDrawState
+{
+    ID3D11VertexShader* vertexShader = nullptr;
+    ID3D11PixelShader* pixelShader = nullptr;
+    ID3D11SamplerState* sampler = nullptr;
+    ID3D11Buffer* rectanglesBuffer = nullptr;   // source and destination rectangles, 2 x float4
+    ID3D11RasterizerState* rasterizerState = nullptr;
+    ID3D11BlendState* blendState = nullptr;
+    ID3D11DepthStencilState* depthStencilState = nullptr;
+};
+PictureDrawState s_pictureDraw;
+}   // namespace
 
 #ifdef _WIN32
 // Drawn inside the hub's window through shared textures (platform/embed.h, made with this
@@ -134,13 +142,15 @@ static void MakeBackbufferView()
 
 bool Video_Init()
 {
-    Platform_LogHost();
-    if (!Window_Create(g_videoConfig.windowWidth, g_videoConfig.windowHeight, g_videoConfig.fullscreen)) return false;
-    HWND window = (HWND)Window_Handle();
+    const VideoConfig& display = g_videoConfig;
+    Platform_LogHost();   // the host line goes out before any window exists
+    const bool windowMade = Window_Create(display.windowWidth, display.windowHeight, display.fullscreen);
+    if (!windowMade) return false;
+    HWND window = static_cast<HWND>(Window_Handle());
 
-    UINT flags = 0;
+    unsigned flags = 0;   // device-creation flags
 #ifdef _DEBUG
-    flags |= D3D11_CREATE_DEVICE_DEBUG;
+    flags |= D3D11_CREATE_DEVICE_DEBUG;   // validation messages in debug builds
 #endif
     // the driver's own threads off on request: a driver fault then happens on the thread (and in
     // the call) that caused it
@@ -175,11 +185,12 @@ bool Video_Init()
     IDXGIAdapter* adapter = nullptr;
     IDXGIFactory2* factory = nullptr;
     DXGI_ADAPTER_DESC ad{};
-    g_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDevice);
+    // each link is asked for only when the one before it came back
+    g_device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice));
     if (dxgiDevice) dxgiDevice->GetAdapter(&adapter);
     if (adapter)
     {
-        adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&factory);
+        adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&factory));
         adapter->GetDesc(&ad);
     }
     const std::string adapterName = Platform_Utf8(ad.Description);
@@ -211,15 +222,16 @@ bool Video_Init()
     else
 #endif
     {
-        DXGI_SWAP_CHAIN_DESC1 sd{};
-        sd.Width = 0;   // 0 x 0: the window's size
-        sd.Height = 0;
-        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sd.SampleDesc.Count = 1;
-        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.BufferCount = 2;
-        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        hr = factory ? factory->CreateSwapChainForHwnd(g_device, window, &sd, nullptr, nullptr, &s_swapChain) : E_FAIL;
+        // two flip-model buffers sized from the window (width and height left at 0)
+        const DXGI_SWAP_CHAIN_DESC1 swapChainDescription{
+            .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+            .SampleDesc = { .Count = 1 },
+            .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            .BufferCount = 2,
+            .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        };
+        hr = factory ? factory->CreateSwapChainForHwnd(g_device, window, &swapChainDescription, nullptr, nullptr, &s_swapChain)
+                     : E_FAIL;
         if (FAILED(hr))
         {
             LOG_ERROR("Direct3D 11 swap chain creation failed ({:08x})", (uint32_t)hr);
@@ -238,41 +250,48 @@ bool Video_Init()
     if (!presentReady) return false;
 
     // the presentation shaders
-    ID3DBlob* vsCode = CompileHlsl(kPresentHlsl, sizeof(kPresentHlsl) - 1, "PresentVS", "vs_5_0");
-    ID3DBlob* psCode = CompileHlsl(kPresentHlsl, sizeof(kPresentHlsl) - 1, "PresentPS", "ps_5_0");
-    if (!vsCode || !psCode)
+    constexpr size_t presentSourceLength = sizeof(kPresentHlsl) - 1;   // the text without its final '\0'
+    ID3DBlob* vertexBytecode = CompileHlsl(kPresentHlsl, presentSourceLength, "PresentVS", "vs_5_0");
+    ID3DBlob* pixelBytecode = CompileHlsl(kPresentHlsl, presentSourceLength, "PresentPS", "ps_5_0");
+    if (!vertexBytecode || !pixelBytecode)
     {
-        LOG_ERROR("Direct3D 11: the presentation shaders could not be compiled");
-        if (vsCode) vsCode->Release();
-        if (psCode) psCode->Release();
+        LOG_ERROR("Direct3D 11: presentation shaders failed to build");
+        for (ID3DBlob* compiled : { vertexBytecode, pixelBytecode })
+            if (compiled) compiled->Release();
         return false;
     }
-    g_device->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(), nullptr, &s_presentVS);
-    g_device->CreatePixelShader(psCode->GetBufferPointer(), psCode->GetBufferSize(), nullptr, &s_presentPS);
-    vsCode->Release();
-    psCode->Release();
+    g_device->CreateVertexShader(vertexBytecode->GetBufferPointer(), vertexBytecode->GetBufferSize(), nullptr,
+                                 &s_pictureDraw.vertexShader);
+    g_device->CreatePixelShader(pixelBytecode->GetBufferPointer(), pixelBytecode->GetBufferSize(), nullptr,
+                                &s_pictureDraw.pixelShader);
+    vertexBytecode->Release();
+    pixelBytecode->Release();
 
-    // fixed state for presenting (results not checked)
-    D3D11_SAMPLER_DESC samp{};
-    samp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    samp.AddressU = samp.AddressV = samp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    samp.MaxLOD = D3D11_FLOAT32_MAX;
-    g_device->CreateSamplerState(&samp, &s_presentSampler);
-    D3D11_BUFFER_DESC cb{};
-    cb.ByteWidth = 32;   // two float4
-    cb.Usage = D3D11_USAGE_DYNAMIC;
-    cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    cb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_device->CreateBuffer(&cb, nullptr, &s_presentCB);
-    D3D11_RASTERIZER_DESC rs{};
-    rs.FillMode = D3D11_FILL_SOLID;
-    rs.CullMode = D3D11_CULL_NONE;
-    g_device->CreateRasterizerState(&rs, &s_presentRaster);
-    D3D11_BLEND_DESC bs{};
-    bs.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    g_device->CreateBlendState(&bs, &s_presentBlend);
-    D3D11_DEPTH_STENCIL_DESC ds{};   // no depth test or writes, no stencil
-    g_device->CreateDepthStencilState(&ds, &s_presentDepth);
+    // fixed state of the picture pass: no culling, no blending, no depth or stencil work
+    // (results not checked)
+    const D3D11_RASTERIZER_DESC rasterizerDescription{ .FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE };
+    g_device->CreateRasterizerState(&rasterizerDescription, &s_pictureDraw.rasterizerState);
+    D3D11_BLEND_DESC blendDescription{};
+    blendDescription.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    g_device->CreateBlendState(&blendDescription, &s_pictureDraw.blendState);
+    const D3D11_DEPTH_STENCIL_DESC depthStencilDescription{};
+    g_device->CreateDepthStencilState(&depthStencilDescription, &s_pictureDraw.depthStencilState);
+    // bilinear with clamped edges; every mip level allowed
+    const D3D11_SAMPLER_DESC samplerDescription{
+        .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+        .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+        .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+        .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+        .MaxLOD = D3D11_FLOAT32_MAX,
+    };
+    g_device->CreateSamplerState(&samplerDescription, &s_pictureDraw.sampler);
+    const D3D11_BUFFER_DESC rectanglesDescription{
+        .ByteWidth = 2 * 4 * sizeof(float),
+        .Usage = D3D11_USAGE_DYNAMIC,
+        .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+        .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE,
+    };
+    g_device->CreateBuffer(&rectanglesDescription, nullptr, &s_pictureDraw.rectanglesBuffer);
 
     // the overlay (its failure leaves the game running without it)
     if (Overlay_Begin(window) && ImGui_ImplDX11_Init(g_device, g_ctx)) Overlay_SetReady();
@@ -314,7 +333,8 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
     if (!embed)
 #else
     ID3D11RenderTargetView* target = s_backbufferRTV;
-    float w = 0, h = 0;
+    float w = 0.0f;   // the window size is filled in just below
+    float h = 0.0f;
 #endif
     {
     // the window changed size: the back buffers follow it (count and format kept)
@@ -361,37 +381,46 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
             if (res) res->Release();
         }
         VideoRect r = Video_PlacePicture(texW, texH, std::max(1, scale), u0, v0, u1, v1, w, h);
-        // the source region (possibly cropped) and the destination in clip space: x 0..w -> -1..1,
-        // y 0..h -> 1..-1
-        D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(g_ctx->Map(s_presentCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
-        {
-            float* c = (float*)m.pData;
-            c[0] = u0;
-            c[1] = v0;
-            c[2] = u1;
-            c[3] = v1;
-            c[4] = (float)r.x / w * 2.0f - 1.0f;
-            c[5] = 1.0f - (float)r.y / h * 2.0f;
-            c[6] = (float)(r.x + r.w) / w * 2.0f - 1.0f;
-            c[7] = 1.0f - (float)(r.y + r.h) / h * 2.0f;
-            g_ctx->Unmap(s_presentCB, 0);
-        }
-        g_ctx->IASetInputLayout(nullptr);
+        // corners come from the vertex id: nothing in the input assembler but the strip topology
         g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        g_ctx->VSSetShader(s_presentVS, nullptr, 0);
-        g_ctx->VSSetConstantBuffers(0, 1, &s_presentCB);
-        g_ctx->PSSetShader(s_presentPS, nullptr, 0);
-        g_ctx->PSSetShaderResources(0, 1, &srv);
-        g_ctx->PSSetSamplers(0, 1, &s_presentSampler);
-        g_ctx->RSSetState(s_presentRaster);
-        g_ctx->OMSetBlendState(s_presentBlend, nullptr, 0xFFFFFFFF);
-        g_ctx->OMSetDepthStencilState(s_presentDepth, 0);
-        g_ctx->GSSetShader(nullptr, nullptr, 0);
-        g_ctx->Draw(4, 0);
-        // the texture is drawn into again next frame: not left bound for reading
-        ID3D11ShaderResourceView* none = nullptr;
-        g_ctx->PSSetShaderResources(0, 1, &none);
+        g_ctx->IASetInputLayout(nullptr);
+        // the vertex stage reads both rectangles from its constant buffer 0
+        ID3D11Buffer* const rectangleBuffers[1] = { s_pictureDraw.rectanglesBuffer };
+        g_ctx->VSSetConstantBuffers(0, 1, rectangleBuffers);
+        g_ctx->VSSetShader(s_pictureDraw.vertexShader, nullptr, 0);
+        // (the source region, possibly cropped, and the destination in clip space)
+        // writes source u/v then destination edges (x 0..w -> -1..1, y 0..h -> 1..-1) into
+        // the rectangles buffer; a refused map skips the write, and drawing goes ahead anyway
+        const auto uploadRectangles = [&]
+        {
+            D3D11_MAPPED_SUBRESOURCE rectanglesMapping{};
+            if (FAILED(g_ctx->Map(s_pictureDraw.rectanglesBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &rectanglesMapping)))
+                return;
+            // float arithmetic in exactly this order: the picture checks compare pixels bit for bit
+            const float left = r.x / w * 2.0f - 1.0f;
+            const float top = 1.0f - r.y / h * 2.0f;
+            const float right = (r.x + r.w) / w * 2.0f - 1.0f;
+            const float bottom = 1.0f - (r.y + r.h) / h * 2.0f;
+            const float rectangleValues[8] = { u0, v0, u1, v1, left, top, right, bottom };
+            std::copy_n(rectangleValues, 8, static_cast<float*>(rectanglesMapping.pData));
+            g_ctx->Unmap(s_pictureDraw.rectanglesBuffer, 0);
+        };
+        // the pixel stage samples the picture; texture and sampler share slot 0
+        ID3D11ShaderResourceView* const pictureSources[1] = { srv };
+        ID3D11SamplerState* const pictureSamplers[1] = { s_pictureDraw.sampler };
+        g_ctx->PSSetShader(s_pictureDraw.pixelShader, nullptr, 0);
+        g_ctx->PSSetShaderResources(0, 1, pictureSources);
+        uploadRectangles();
+        g_ctx->PSSetSamplers(0, 1, pictureSamplers);
+        g_ctx->GSSetShader(nullptr, nullptr, 0);   // geometry stage left out
+        constexpr UINT everySample = 0xFFFFFFFFu;   // sample mask with no bit cleared
+        g_ctx->OMSetBlendState(s_pictureDraw.blendState, nullptr, everySample);
+        g_ctx->OMSetDepthStencilState(s_pictureDraw.depthStencilState, 0);
+        constexpr UINT pictureVertexCount = 4;   // one strip, two triangles
+        g_ctx->RSSetState(s_pictureDraw.rasterizerState);
+        g_ctx->Draw(pictureVertexCount, 0);
+        ID3D11ShaderResourceView* const noPicture = nullptr;   // the picture becomes a target again next frame
+        g_ctx->PSSetShaderResources(0, 1, &noPicture);
         }
     // in-game notices, frame rate, statistics (ui/overlay.h), drawn over the game
     if (ImDrawData* dd = Overlay_Frame(w, h, ImGui_ImplDX11_NewFrame)) ImGui_ImplDX11_RenderDrawData(dd);
@@ -408,13 +437,18 @@ void Video_Present(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, 
         return;
     }
 #endif
-    HRESULT hr = s_swapChain->Present(g_videoConfig.vsync ? 1 : 0, 0);
+    const UINT syncInterval = g_videoConfig.vsync ? 1u : 0u;
+    const HRESULT hr = s_swapChain->Present(syncInterval, 0);
     if (FAILED(hr))
     {
-        static std::atomic<int> failures{ 0 };
-        if (failures.fetch_add(1) < 5)
-            LOG_ERROR("Direct3D 11 Present failed ({:08x}; device removed reason {:08x})", (uint32_t)hr,
-                      (uint32_t)g_device->GetDeviceRemovedReason());
+        // only the first few failures reach the log
+        static std::atomic<uint32_t> presentFailureCount{ 0 };
+        const uint32_t earlierFailures = presentFailureCount.fetch_add(1, std::memory_order_relaxed);
+        if (earlierFailures < 5)
+        {
+            const uint32_t removedReason = static_cast<uint32_t>(g_device->GetDeviceRemovedReason());
+            LOG_ERROR("Direct3D 11: frame presentation failed hr={:08x} removed={:08x}", static_cast<uint32_t>(hr), removedReason);
+        }
     }
     }
 

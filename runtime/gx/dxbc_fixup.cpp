@@ -6,6 +6,7 @@
 // count, then one offset per chunk; a chunk is a 4-character tag, its data size, its data. The
 // program is in the "SHDR" (SM4) or "SHEX" (SM5) chunk as 32-bit tokens.
 #include "dxbc_fixup.h"
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -25,54 +26,69 @@ void Store32(uint8_t* p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
-uint32_t Rotl(uint32_t x, unsigned n) { return (x << n) | (x >> (32 - n)); }
-
-// ------------------------------------------------------------ MD5 block step (RFC 1321, 3.4)
-// The 64 additive constants: floor(2^32 * |sin(i)|), i = 1..64 (radians)
-constexpr uint32_t kSine[64] = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+// RFC 1321 section 3.4, table T: entry k holds floor(2^32 * |sin(k + 1)|), k + 1 in radians.
+// Built by the constructor of a function-local static, which C++ runs exactly once even when
+// several shader threads arrive together.
+struct Md5AdditiveConstants
+{
+    uint32_t entries[64];
+    Md5AdditiveConstants()
+    {
+        for (int index = 0; index < 64; ++index)
+        {
+            const double magnitude = std::abs(std::sin(static_cast<double>(index + 1)));
+            entries[index] = static_cast<uint32_t>(magnitude * 4294967296.0);   // truncation is the floor here
+        }
+    }
 };
 
-// rotation amounts: four per round, repeated four times within the round
-constexpr unsigned kShift[4][4] = { { 7, 12, 17, 22 }, { 5, 9, 14, 20 }, { 4, 11, 16, 23 }, { 6, 10, 15, 21 } };
-
-// Runs one 64-byte block through the compression function, updating state (A, B, C, D)
-void Md5Block(uint32_t state[4], const uint8_t block[64])
+const Md5AdditiveConstants& AdditiveConstants()
 {
-    uint32_t x[16];
-    for (int i = 0; i < 16; i++) x[i] = Load32(block + i * 4);
-    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
-    for (int i = 0; i < 64; i++)
+    static const Md5AdditiveConstants table;
+    return table;
+}
+
+uint32_t RotateWordLeft(uint32_t word, unsigned distance)
+{
+    return (word << distance) | (word >> (32u - distance));   // distance is 4..23 here, never 0
+}
+
+// One 64-byte block of RFC 1321 section 3.4 folded into state (A, B, C, D).
+void Md5Block(uint32_t state[4], const uint8_t* block)
+{
+    // shift for each step position (step mod 4), one row per round
+    static constexpr unsigned kRotationAmounts[4][4] = { { 7, 12, 17, 22 }, { 5, 9, 14, 20 }, { 4, 11, 16, 23 }, { 6, 10, 15, 21 } };
+    // which message word a step reads: (start + stride * position) mod 16 within each round
+    static constexpr unsigned kMessageWordStart[4] = { 0, 1, 5, 0 };
+    static constexpr unsigned kMessageWordStride[4] = { 1, 5, 3, 7 };
+
+    uint32_t message[16];
+    for (unsigned wordIndex = 0; wordIndex < 16; ++wordIndex) message[wordIndex] = Load32(block + wordIndex * 4);
+
+    const uint32_t* additive = AdditiveConstants().entries;
+    uint32_t working[4] = { state[0], state[1], state[2], state[3] };
+    for (unsigned step = 0; step < 64; ++step)
     {
-        const int round = i / 16;
-        uint32_t f;
-        int k;   // which message word this step adds
-        switch (round)
+        const unsigned roundIndex = step / 16;
+        const unsigned position = step % 16;
+        // instead of renaming the four words after each step, the updated slot walks back by one
+        const unsigned target = (4 - step % 4) % 4;
+        const uint32_t second = working[(target + 1) % 4];
+        const uint32_t third = working[(target + 2) % 4];
+        const uint32_t fourth = working[(target + 3) % 4];
+        uint32_t mixed;
+        switch (roundIndex)
         {
-        case 0: f = (b & c) | (~b & d); k = i; break;                  // F
-        case 1: f = (b & d) | (c & ~d); k = (5 * i + 1) & 15; break;   // G
-        case 2: f = b ^ c ^ d; k = (3 * i + 5) & 15; break;            // H
-        default: f = c ^ (b | ~d); k = (7 * i) & 15; break;            // I
+        case 0: mixed = (second & third) | (~second & fourth); break;   // F
+        case 1: mixed = (second & fourth) | (third & ~fourth); break;   // G
+        case 2: mixed = second ^ third ^ fourth; break;                 // H
+        default: mixed = third ^ (second | ~fourth); break;             // I
         }
-        // a = b + ((a + f + X[k] + T[i]) <<< s), then the words rotate one place
-        const uint32_t sum = a + f + x[k] + kSine[i];
-        const uint32_t next = b + Rotl(sum, kShift[round][i & 3]);
-        a = d;
-        d = c;
-        c = b;
-        b = next;
+        const unsigned wordIndex = (kMessageWordStart[roundIndex] + kMessageWordStride[roundIndex] * position) % 16;
+        const uint32_t sum = working[target] + mixed + message[wordIndex] + additive[step];
+        working[target] = second + RotateWordLeft(sum, kRotationAmounts[roundIndex][step % 4]);
     }
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
+    for (unsigned lane = 0; lane < 4; ++lane) state[lane] += working[lane];
 }
 
 // ------------------------------------------------------------ program tokens
@@ -143,13 +159,14 @@ bool ReorderProgram(uint8_t* prog, uint32_t chunkBytes)
 
 void DxbcChecksum(const void* data, size_t size, uint32_t out[4])
 {
-    // MD5's starting words (RFC 1321, 3.3)
-    uint32_t state[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
-    // everything after the checksum field is hashed
-    const uint8_t* p = (const uint8_t*)data + 20;
-    const size_t n = size > 20 ? size - 20 : 0;
-    const size_t whole = n & ~(size_t)63;
-    for (size_t i = 0; i < whole; i += 64) Md5Block(state, p + i);
+    // RFC 1321 section 3.3 starting words A, B, C, D
+    uint32_t state[4] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u };
+    // "DXBC" and the stored checksum itself are not hashed
+    constexpr size_t kHashedRangeStart = 20;
+    const uint8_t* p = static_cast<const uint8_t*>(data) + kHashedRangeStart;
+    const size_t n = size > kHashedRangeStart ? size - kHashedRangeStart : 0;
+    const size_t whole = n - n % 64;   // bytes in complete 64-byte blocks
+    for (size_t blockStart = 0; blockStart < whole; blockStart += 64) Md5Block(state, p + blockStart);
 
     // the tail, padded the container's way (not RFC 1321's): the bit count goes at the front of
     // the last block and 2n + 1 at its end
@@ -188,10 +205,10 @@ bool FixDxbcDeclarationOrder(void* data, size_t size)
     const uint32_t chunks = Load32(blob + 28);
     if (32 + (uint64_t)chunks * 4 > size) return false;
 
-    for (uint32_t c = 0; c < chunks; c++)
+    for (uint32_t tableEntry = 0; tableEntry < chunks; ++tableEntry)
     {
-        const uint32_t off = Load32(blob + 32 + (size_t)c * 4);
-        if ((uint64_t)off + 8 > size) return false;
+        const uint32_t off = Load32(blob + 32 + static_cast<size_t>(tableEntry) * 4);
+        if (static_cast<uint64_t>(off) + 8 > size) return false;   // tag and length must fit
         if (!IsProgramTag(blob + off)) continue;
         // the first program chunk decides; later ones are never looked at
         const uint32_t bytes = Load32(blob + off + 4);

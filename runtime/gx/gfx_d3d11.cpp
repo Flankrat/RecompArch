@@ -203,14 +203,21 @@ ID3D11RasterizerState* GetRaster(GfxCull cull, bool clip)
 {
     uint64_t key = (uint64_t)cull | ((uint64_t)clip << 8);
     if (auto it = s_rasters.find(key); it != s_rasters.end()) return it->second;
-    D3D11_RASTERIZER_DESC d{};
-    d.FillMode = D3D11_FILL_SOLID;
-    d.CullMode = cull == GfxCull::Back ? D3D11_CULL_BACK : cull == GfxCull::Front ? D3D11_CULL_FRONT : D3D11_CULL_NONE;
-    d.FrontCounterClockwise = FALSE;   // GX's front faces are clockwise on screen
-    d.ScissorEnable = TRUE;            // GX's scissor box (Gfx_SetScissor) applies to every draw
-    d.DepthClipEnable = clip ? TRUE : FALSE;   // (clamped otherwise: GfxDepth::clip)
-    ID3D11RasterizerState* s = nullptr;
-    g_device->CreateRasterizerState(&d, &s);
+    D3D11_CULL_MODE faceCulling = D3D11_CULL_NONE;
+    if (cull == GfxCull::Back) faceCulling = D3D11_CULL_BACK;
+    else if (cull == GfxCull::Front) faceCulling = D3D11_CULL_FRONT;
+    ID3D11RasterizerState* s = nullptr;   // left null when the device refuses the description
+    {   // the description only lives as long as the creation needs it
+        // clockwise winding counts as front; every draw is scissored; clamping replaces clipping when !clip
+        const D3D11_RASTERIZER_DESC rasterizerDescription{
+            .FillMode = D3D11_FILL_SOLID,
+            .CullMode = faceCulling,
+            .FrontCounterClockwise = FALSE,              // GX's front faces are clockwise on screen
+            .DepthClipEnable = clip ? TRUE : FALSE,      // (clamped otherwise: GfxDepth::clip)
+            .ScissorEnable = TRUE,                       // GX's scissor box (Gfx_SetScissor) applies to every draw
+        };
+        g_device->CreateRasterizerState(&rasterizerDescription, &s);
+    }
     s_rasters[key] = s;
     return s;
 }
@@ -491,25 +498,29 @@ bool Gfx_Init()
         { "TEXCOORD", 7, DXGI_FORMAT_R32G32_FLOAT, 0, (UINT)offsetof(HostVertex, tex[7]), D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "BLENDINDICES", 0, DXGI_FORMAT_R32G32B32_UINT, 0, (UINT)offsetof(HostVertex, mtx), D3D11_INPUT_PER_VERTEX_DATA, 0 },
     };
-    if (FAILED(g_device->CreateInputLayout(hostLayout, (UINT)(sizeof(hostLayout) / sizeof(hostLayout[0])), code.data(), code.size(),
-                                           &s_layout)))
+    const UINT hostElementCount = static_cast<UINT>(std::size(hostLayout));
+    const HRESULT layoutResult =
+        g_device->CreateInputLayout(hostLayout, hostElementCount, code.data(), code.size(), &s_layout);
+    if (FAILED(layoutResult))
     {
-        LOG_ERROR("Direct3D 11: the vertex input layout could not be created");
+        LOG_ERROR("Direct3D 11: device refused the host vertex input layout");
         return false;
     }
 
-    // the XF memory, packed (gfx.h kXfPackedWords floats), read by the vertex shaders as t0
-    D3D11_BUFFER_DESC xb{};
-    xb.ByteWidth = kXfPackedWords * 4;
-    xb.Usage = D3D11_USAGE_DEFAULT;   // (updated with UpdateSubresource when it changes)
-    xb.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    g_device->CreateBuffer(&xb, nullptr, &s_xfBuf);
-    D3D11_SHADER_RESOURCE_VIEW_DESC xs{};
-    xs.Format = DXGI_FORMAT_R32_FLOAT;
-    xs.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    xs.Buffer.FirstElement = 0;
-    xs.Buffer.NumElements = kXfPackedWords;
-    g_device->CreateShaderResourceView(s_xfBuf, &xs, &s_xfSRV);
+    // the packed XF words as one float per element; refreshed by UpdateSubresource, so no CPU access
+    // (the XF memory, packed: gfx.h kXfPackedWords floats, read by the vertex shaders as t0)
+    const D3D11_BUFFER_DESC transformMemoryDescription{
+        .ByteWidth = kXfPackedWords * sizeof(float),
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+    };
+    g_device->CreateBuffer(&transformMemoryDescription, nullptr, &s_xfBuf);
+    D3D11_SHADER_RESOURCE_VIEW_DESC transformMemoryViewDescription{
+        .Format = DXGI_FORMAT_R32_FLOAT,
+        .ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
+    };
+    transformMemoryViewDescription.Buffer.NumElements = kXfPackedWords;   // starting at element 0
+    g_device->CreateShaderResourceView(s_xfBuf, &transformMemoryViewDescription, &s_xfSRV);
 
     // a white 1x1 texture for unused slots
     uint32_t white = 0xFFFFFFFF;
@@ -537,18 +548,21 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
     t->format = format;
     t->flags = flags;
     bool genMips = flags & GfxTex_GenerateMips;
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = w;
-    td.Height = h;
-    td.MipLevels = genMips ? 0 : levels;
-    td.ArraySize = 1;
-    td.Format = ToDxgi(format);
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (flags & (GfxTex_RenderTarget | GfxTex_GenerateMips)) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
-    if (flags & GfxTex_DepthTarget) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
-    td.MiscFlags = genMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+    UINT textureBindings = D3D11_BIND_SHADER_RESOURCE;
+    if (flags & (GfxTex_RenderTarget | GfxTex_GenerateMips)) textureBindings |= D3D11_BIND_RENDER_TARGET;   // mip generation draws into it
+    if (flags & GfxTex_DepthTarget) textureBindings |= D3D11_BIND_DEPTH_STENCIL;
+    // a mip count of 0 lets the device allocate the full chain it is about to generate
+    D3D11_TEXTURE2D_DESC td{
+        .Width = w,
+        .Height = h,
+        .MipLevels = genMips ? 0u : levels,
+        .ArraySize = 1,
+        .Format = ToDxgi(format),
+        .SampleDesc = { .Count = 1, .Quality = 0 },
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = textureBindings,
+        .MiscFlags = genMips ? static_cast<UINT>(D3D11_RESOURCE_MISC_GENERATE_MIPS) : 0u,
+    };
     // an RGBA8 render target that may take logic ops: typeless, so it can have a UNORM view
     // (sampling, ordinary drawing) and a UINT one (logic ops) of the same pixels
     const bool uintView = s_dev1 && format == GfxFormat::RGBA8 && (flags & GfxTex_RenderTarget) && !genMips;
@@ -571,38 +585,38 @@ GfxTexture* Gfx_CreateTexture(uint32_t w, uint32_t h, uint32_t levels, GfxFormat
         delete t;
         return nullptr;
     }
+    // views that read the storage as a given format, over the 2D texture just made
+    auto makeShaderResourceView = [t](DXGI_FORMAT viewFormat, UINT mipLevelCount) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC description{ .Format = viewFormat, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D };
+        description.Texture2D.MipLevels = mipLevelCount;   // from the top level down
+        g_device->CreateShaderResourceView(t->tex, &description, &t->srv);
+    };
+    auto makeRenderTargetView = [t](DXGI_FORMAT viewFormat, ID3D11RenderTargetView** destination) {
+        const D3D11_RENDER_TARGET_VIEW_DESC description{ .Format = viewFormat, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D };
+        g_device->CreateRenderTargetView(t->tex, &description, destination);   // level 0 is drawn into
+    };
     if (format == GfxFormat::Depth32)
     {
         // typeless storage: drawn into as D32_FLOAT, sampled as R32_FLOAT
         if (flags & GfxTex_DepthTarget)
         {
-            D3D11_DEPTH_STENCIL_VIEW_DESC dsvd{};
-            dsvd.Format = DXGI_FORMAT_D32_FLOAT;
-            dsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-            g_device->CreateDepthStencilView(t->tex, &dsvd, &t->dsv);
+            const D3D11_DEPTH_STENCIL_VIEW_DESC depthStencilViewDescription{
+                .Format = DXGI_FORMAT_D32_FLOAT,
+                .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D,
+            };
+            g_device->CreateDepthStencilView(t->tex, &depthStencilViewDescription, &t->dsv);
         }
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-        srvd.Format = DXGI_FORMAT_R32_FLOAT;
-        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        srvd.Texture2D.MipLevels = 1;
-        g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv);
+        makeShaderResourceView(DXGI_FORMAT_R32_FLOAT, 1);   // depth is sampled as a single float
     }
     else if (uintView)
     {
-        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-        srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        srvd.Texture2D.MipLevels = levels;
-        g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv);
-        D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
-        rtvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtv);
-        rtvd.Format = DXGI_FORMAT_R8G8B8A8_UINT;
-        g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtvUint);
+        makeShaderResourceView(DXGI_FORMAT_R8G8B8A8_UNORM, levels);
+        makeRenderTargetView(DXGI_FORMAT_R8G8B8A8_UNORM, &t->rtv);
+        makeRenderTargetView(DXGI_FORMAT_R8G8B8A8_UINT, &t->rtvUint);   // logic-op draws land here
     }
     else
     {
+        // the device works the views out from the texture itself
         g_device->CreateShaderResourceView(t->tex, nullptr, &t->srv);
         if (flags & GfxTex_RenderTarget) g_device->CreateRenderTargetView(t->tex, nullptr, &t->rtv);
     }
@@ -712,45 +726,52 @@ GfxTexture* Gfx_CreateMultisampled(uint32_t w, uint32_t h, GfxFormat format, uin
     t->flags = flags;
     t->samples = samples;
     const bool depth = format == GfxFormat::Depth32;
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = w;
-    td.Height = h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    // (typeless: the depth has a D32 view to draw and an R32 one to read; the colour a UNORM and,
-    // with D3D11.1 logic ops, a UINT view, as Gfx_CreateTexture's)
-    td.Format = depth ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS;
-    td.SampleDesc.Count = samples;
-    td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (depth ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET);
-    if (FAILED(g_device->CreateTexture2D(&td, nullptr, &t->tex)))
+    // storage without a fixed type: the sampled view and the target view each choose how to read it
+    // (the depth has a D32 view to draw and an R32 one to read; the colour a UNORM and, with D3D11.1
+    // logic ops, a UINT view, as Gfx_CreateTexture's)
+    const DXGI_FORMAT storageFormat = depth ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    const DXGI_FORMAT sampledFormat = depth ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+    const UINT storageBindings =
+        static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE) | static_cast<UINT>(depth ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET);
+    const D3D11_TEXTURE2D_DESC multisampledDescription{
+        .Width = w,
+        .Height = h,
+        .MipLevels = 1,
+        .ArraySize = 1,
+        .Format = storageFormat,
+        .SampleDesc = { .Count = samples, .Quality = 0 },
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = storageBindings,
+    };
+    if (FAILED(g_device->CreateTexture2D(&multisampledDescription, nullptr, &t->tex)))
     {
-        LOG_ERROR("D3D11: a {}x{} texture with {} samples could not be made", w, h, samples);
+        LOG_ERROR("Direct3D 11: device refused a {}x{} multisampled texture of {} samples", w, h, samples);
         delete t;
         return nullptr;
     }
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-    srvd.Format = depth ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
-    g_device->CreateShaderResourceView(t->tex, &srvd, &t->srv);
+
+    const D3D11_SHADER_RESOURCE_VIEW_DESC shaderResourceViewDescription{
+        .Format = sampledFormat,
+        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS,
+    };
+    g_device->CreateShaderResourceView(t->tex, &shaderResourceViewDescription, &t->srv);
     if (depth)
     {
-        D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
-        dsv.Format = DXGI_FORMAT_D32_FLOAT;
-        dsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
-        g_device->CreateDepthStencilView(t->tex, &dsv, &t->dsv);
+        const D3D11_DEPTH_STENCIL_VIEW_DESC depthStencilViewDescription{
+            .Format = DXGI_FORMAT_D32_FLOAT,
+            .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS,
+        };
+        g_device->CreateDepthStencilView(t->tex, &depthStencilViewDescription, &t->dsv);
     }
     else
     {
-        D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
-        rtvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
-        g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtv);
-        if (s_dev1)
-        {
-            rtvd.Format = DXGI_FORMAT_R8G8B8A8_UINT;
-            g_device->CreateRenderTargetView(t->tex, &rtvd, &t->rtvUint);
-        }
+        auto makeMultisampledTargetView = [t](DXGI_FORMAT viewFormat, ID3D11RenderTargetView** destination) {
+            const D3D11_RENDER_TARGET_VIEW_DESC description{ .Format = viewFormat, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS };
+            g_device->CreateRenderTargetView(t->tex, &description, destination);
+        };
+        makeMultisampledTargetView(DXGI_FORMAT_R8G8B8A8_UNORM, &t->rtv);
+        // the integer twin only matters where Direct3D 11.1 logic ops exist
+        if (s_dev1) makeMultisampledTargetView(DXGI_FORMAT_R8G8B8A8_UINT, &t->rtvUint);
     }
     return t;
 }
@@ -776,15 +797,15 @@ bool Gfx_ReadTexture(GfxTexture* t, std::vector<uint8_t>& out, uint32_t& pitch)
 {
     D3D11_TEXTURE2D_DESC d;
     D3D(t)->tex->GetDesc(&d);
-    D3D11_TEXTURE2D_DESC sd = d;
-    // a CPU-readable copy of level 0
-    sd.MipLevels = 1;
-    sd.Usage = D3D11_USAGE_STAGING;
-    sd.BindFlags = 0;
-    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    sd.MiscFlags = 0;
+    // same shape and format as the source, but a single level the CPU may read and nothing binds
+    D3D11_TEXTURE2D_DESC stagingDescription = d;
+    stagingDescription.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    stagingDescription.Usage = D3D11_USAGE_STAGING;
+    stagingDescription.MiscFlags = 0;
+    stagingDescription.BindFlags = 0;
+    stagingDescription.MipLevels = 1;
     ID3D11Texture2D* st = nullptr;
-    if (FAILED(g_device->CreateTexture2D(&sd, nullptr, &st))) return false;
+    if (FAILED(g_device->CreateTexture2D(&stagingDescription, nullptr, &st))) return false;
     D3D11_BOX box{ 0, 0, 0, d.Width, d.Height, 1 };
     g_ctx->CopySubresourceRegion(st, 0, 0, 0, 0, D3D(t)->tex, 0, &box);
     D3D11_MAPPED_SUBRESOURCE m;
@@ -808,16 +829,17 @@ struct Readback : ::GfxReadback
 GfxReadback* Gfx_CreateReadback(GfxFormat format, uint32_t w, uint32_t h)
 {
     auto* r = new Readback();
-    D3D11_TEXTURE2D_DESC td{};
-    td.Width = w;
-    td.Height = h;
-    td.MipLevels = 1;
-    td.ArraySize = 1;
-    td.SampleDesc.Count = 1;
-    td.Usage = D3D11_USAGE_STAGING;
-    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    td.Format = ToDxgi(format);
-    g_device->CreateTexture2D(&td, nullptr, &r->stage);
+    const D3D11_TEXTURE2D_DESC readbackDescription{
+        .Width = w,
+        .Height = h,
+        .MipLevels = 1,
+        .ArraySize = 1,
+        .Format = ToDxgi(format),
+        .SampleDesc = { .Count = 1 },
+        .Usage = D3D11_USAGE_STAGING,
+        .CPUAccessFlags = D3D11_CPU_ACCESS_READ,
+    };
+    g_device->CreateTexture2D(&readbackDescription, nullptr, &r->stage);   // null on failure; Map checks
     return r;
 }
 
@@ -858,11 +880,12 @@ const char* Gfx_ShaderTag(GfxStage stage) { return stage == GfxStage::Vertex ? "
 
 bool Gfx_CompileShader(GfxStage stage, const std::string& hlsl, const char* entry, std::vector<uint8_t>& code, std::string& error)
 {
+    // these two flags shape the bytecode, and caches key on the HLSL text only: keep them as they are
+    constexpr UINT compileFlags = D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_IEEE_STRICTNESS;
     ID3DBlob* blob = nullptr;
     ID3DBlob* err = nullptr;
-    HRESULT hr = D3DCompile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, entry, gfx_d3d11::Gfx_ShaderTag(stage),
-                            // (these two flags decide the bytes; the shader caches are keyed by the HLSL alone)
-                            D3DCOMPILE_OPTIMIZATION_LEVEL2 | D3DCOMPILE_IEEE_STRICTNESS, 0, &blob, &err);
+    const HRESULT hr = D3DCompile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, entry,
+                                  gfx_d3d11::Gfx_ShaderTag(stage), compileFlags, 0, &blob, &err);
     if (FAILED(hr))
                             {
         error = std::string(err ? (const char*)err->GetBufferPointer() : "(no message)") +
@@ -1009,13 +1032,14 @@ void Gfx_DrawIndexed(const GfxDraw& d, const void* vertices, uint32_t vertexByte
 void Gfx_DrawQuad(const GfxDraw& d)
 {
     // the utility shaders make the corners from the vertex id: no vertex buffer or layout
+    constexpr UINT quadVertexCount = 4;
+    ID3D11ShaderResourceView* unboundSources[2]{};   // t0 and t1, all null: handed over after the draw
     g_ctx->IASetInputLayout(nullptr);
     g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     BindDrawState(d, true);
-    g_ctx->Draw(4, 0);
-    // (the sources of a copy may be drawn into next: unbound)
-    ID3D11ShaderResourceView* none[2] = { nullptr, nullptr };
-    g_ctx->PSSetShaderResources(0, 2, none);
+    g_ctx->Draw(quadVertexCount, 0);
+    // a copy's sources may be the next draw's target: let go of both slots at once
+    g_ctx->PSSetShaderResources(0, static_cast<UINT>(std::size(unboundSources)), unboundSources);
 }
 
 void Gfx_Present(GfxTexture* t, float u0, float v0, float u1, float v1, int scale)
