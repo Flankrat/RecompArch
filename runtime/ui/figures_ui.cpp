@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Tools > Skylanders Portal / Infinity Base (figures_ui.h), after Dolphin's
 // SkylanderPortalWindow and InfinityBaseWindow (DolphinQt, GPL-2.0-or-later): the Emulate
 // switch; slots with Load / Create / Clear; a searchable list of the figures to create.

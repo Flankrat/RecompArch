@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GX -> GPU renderer, drawing through gfx.h (the D3D11 backend, gfx_d3d11.cpp; Vulkan next).
 // The logic-op blend table (kApprox, in the blend state) is Dolphin's logic-op approximation
 // (VideoCommon/RenderState.cpp BlendingState::ApproximateLogicOpWithBlending, commit 44f6a70,

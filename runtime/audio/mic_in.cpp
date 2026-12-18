@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Recording from the microphone (mic_in.h): SDL3 audio recording on Windows and Linux, AAudio
 // on Android.
 #include "mic_in.h"

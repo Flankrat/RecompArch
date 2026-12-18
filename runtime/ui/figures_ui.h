@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Tools > Skylanders Portal and Tools > Infinity Base (the hub), as Dolphin's
 // SkylanderPortalWindow and InfinityBaseWindow: turning the emulated USB device on (it is plugged
 // into the Wii as the game starts), and putting figures on it while a game plays

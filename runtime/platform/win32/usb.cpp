@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // WinUSB devices on Windows (platform/usb.h): SetupAPI finds the device and its driver, the
 // device's registry key gives the interface GUID its driver package registered (Zadig writes
 // DeviceInterfaceGUIDs; without one, the generic USB device interface, as libusb), and

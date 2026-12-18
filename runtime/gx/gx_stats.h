@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Show graphics statistics (Config::showGxStats; RECOMP_GX_STATS=1, or =<file> to also write
 // them there, flushed per line): what the game and graphics threads do each frame, for finding

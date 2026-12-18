@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GameBanana client (public API v11): request addresses, tolerant JSON field readers, the
 // listing/profile readers and the description HTML-to-text converter.
 #include "gamebanana.h"

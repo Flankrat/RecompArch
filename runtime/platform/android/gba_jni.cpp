@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The app's GBA (Integrated) settings (SettingsActivity, Controls): the GBA BIOS and each
 // port's cartridge, as the desktop hub's Controllers window offers them (ui/controllers_ui.cpp,
 // Dolphin's GBA settings). Android hands the app a picked file as a descriptor, so it is copied

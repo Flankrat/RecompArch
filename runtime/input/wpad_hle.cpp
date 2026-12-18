@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // What this file still takes from Aurora's lib/revolution/wpad/wpad.cpp
 // (https://github.com/encounter/aurora, commit f77492f): the layout of the per-channel record,

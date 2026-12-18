@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_install: the disc installer on the command line (install/install.h), for setting
 // up a game without the launcher, for scripts and for the install test harness. It unpacks a
 // disc image into a game folder, checks an installed game, or installs a disc that has no

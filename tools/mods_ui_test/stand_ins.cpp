@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_mods_ui_test: the stand-ins declared in stand_ins.h, and the Dear ImGui test-engine
 // hooks that list the items of each frame. Nothing here reads a disc, the network or the real
 // mods folder; only Http_Download writes a one-byte file where the tab asks for it, so the tab's

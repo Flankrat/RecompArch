@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // D3DCompile and D3DCreateBlob for the Direct3D 11 renderer on Linux (dxvk-native): the
 // renderer's HLSL is compiled to DXBC by vkd3d-shader, which is linked in, instead of
 // Microsoft's d3dcompiler_47. Only what the renderer uses is supported (no include handler).

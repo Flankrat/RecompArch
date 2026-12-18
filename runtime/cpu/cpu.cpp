@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include "hot_code.h"
 #include "ppc_context.h"
 #include "cpu.h"

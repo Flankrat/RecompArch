@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Guest addresses looked up by name. The names are collected over all games
 // (generated/game_addr_names.inc, built from every recipes/<console>/<game>/game_addrs.txt);

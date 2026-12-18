@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Names that come from outside (a disc image's file table, a mod archive, a game's own save
 // paths) and become a file or folder on the PC: one name may only ever be one plain name in

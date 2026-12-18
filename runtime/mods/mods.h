@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Mod folders: where they are, what each one holds, the order they load in, and the overlay
 // that tells the disc layer which game files a mod replaces or patches.
 #pragma once

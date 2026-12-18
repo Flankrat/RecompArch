@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // FIFO recordings (fifo_record.h).
 #include "fifo_record.h"
 #include "gx_state.h"

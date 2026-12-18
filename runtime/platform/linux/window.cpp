@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The game's window on Linux: a single SDL3 window. SDL wants a window to be created and its
 // events pumped on the main thread, so the main thread owns it; any other thread that needs
 // something done to the window asks for it with SDL_RunOnMainThread. The window's size, focus

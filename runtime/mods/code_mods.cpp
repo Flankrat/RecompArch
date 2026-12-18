@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Code parts of a mod and whether the program was built with them (see code_mods.h; the
 // same rules as tools/code_mods.py, which the build uses).
 #include "code_mods.h"

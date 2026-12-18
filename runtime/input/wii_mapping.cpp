@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Wii Remote mappings (wii_mapping.h): the remote's controls, its defaults, and what a
 // mapped remote does.
 #include "wii_mapping.h"

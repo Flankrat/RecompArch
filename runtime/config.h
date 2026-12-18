@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The settings: the values in use (g_config) and the config.ini file they are kept in, with
 // the option of a game's own file holding only what differs from the global settings

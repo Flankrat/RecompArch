@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // usb_compat.h's files, random bytes and hashes for the emulated figures (Skylanders and Disney
 // Infinity figure files are AES-128 encrypted with keys made from MD5 / SHA-1 hashes): MD5 and
 // SHA-1 from platform/md5.h and platform/sha1.h, and a small self-contained AES (FIPS-197).

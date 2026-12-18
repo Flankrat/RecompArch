@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // RecompArch's ubershaders (ubershader.h), ported from Dolphin's (VideoCommon/UberShaderVertex.cpp,
 // UberShaderPixel.cpp, UberShaderCommon.cpp for the shared parts): one vertex and one pixel shader

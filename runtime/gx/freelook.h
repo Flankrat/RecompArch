@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Free Look, as Dolphin's (VideoCommon/FreeLookCamera.cpp, Core/FreeLookManager.cpp): a camera
 // of the player's own, moved and turned with its controls (the "FreeLook" controller kind,
 // Controllers > Free Look), multiplied into every 3D scene's projection so the game's world is

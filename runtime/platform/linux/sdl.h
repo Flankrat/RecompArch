@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // What the Linux platform files share about SDL3: the SDL header and two small hooks.
 #include <SDL3/SDL.h>

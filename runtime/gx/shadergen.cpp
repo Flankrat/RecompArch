@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // GX shader generators (unit C3e, written from the C3e specification). Every register field of a
 // key is decoded here in C++, so the HLSL a generator writes already has each per-key choice made:

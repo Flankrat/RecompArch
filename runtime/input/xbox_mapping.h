@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Xbox controller mappings, for the games of the other cores (Xbox 360 and Xbox, which run in
 // their own programs: runtime/external.h). As the GameCube controller's (gc_mapping.h), as
 // Dolphin's emulated controllers: for each of the four ports, which device inputs drive each

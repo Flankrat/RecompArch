@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GX_ComputeLayout follows Dolphin's VertexLoaderBase::GetVertexSize and the vertex loaders'
 // GetSize tables (Copyright 2008-2014 Dolphin Emulator Project, GPL-2.0-or-later; commit 44f6a70).
 // RunCommands is ported from Dolphin's OpcodeDecoding.h / .cpp (Copyright 2008 Dolphin Emulator

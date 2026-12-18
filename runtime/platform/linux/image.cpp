@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Reading and writing PNG files on Linux, for texture packs and texture dumps, using the PNG
 // support built into SDL3.
 #include "../image.h"

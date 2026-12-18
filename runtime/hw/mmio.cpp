@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Hardware register dispatch for 0xC8000000-0xCDFFFFFF: every access goes to its block's handler.
 #include <atomic>
 #include "hw.h"

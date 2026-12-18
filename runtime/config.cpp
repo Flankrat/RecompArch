@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The settings and their config.ini file (config.h).
 #include "config.h"
 #include "app_info.h"

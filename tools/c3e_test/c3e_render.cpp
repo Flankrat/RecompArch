@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // C3e acceptance tests: Direct3D 11 (WARP) rendering. Adapted from the project's harness
 // renderer (reference/h6/shader_render.cpp): a 16 x 16 quad grid over a 32 x 32 target, fixed
 // deterministic inputs (fixed seeds only). Groups: render (specialised vs ubershader, semantic

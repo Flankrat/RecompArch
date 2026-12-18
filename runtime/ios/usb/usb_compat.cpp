@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // usb_compat.h: the parts of Dolphin's framework only the USB code uses (the Core::System
 // accessors of the USB device list, its settings); the USB device list (usb_scanner.h); which USB
 // devices exist for a path (OpenUsbDevice). The rest of the framework is ../device.cpp.

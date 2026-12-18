@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // (the native layer's state about the game's code is kept per program: game_addrs.h)
 #define PPC_OVERRIDE_MODE PER_PROGRAM
 // The disc layer's low level, natively (docs/fully-native.md: the disc / DVD layer).

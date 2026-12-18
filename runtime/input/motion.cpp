@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The emulated Wii Remote (motion.h): a PC controller, a Wii Remote mapping or the phone's
 // sensors turned into the remote's tilt, swings, shakes and pointer, and written out as the
 // WPADStatus sample games read.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // ppc_context.h: guest CPU state, memory access, compares, integer and floating-point helpers, paired singles
 

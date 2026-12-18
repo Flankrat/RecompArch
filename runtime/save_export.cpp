@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Saves out to Dolphin's layouts (save_export.h). The memory card file is written as Dolphin's
 // Memory Card Manager writes a card after an import (GCMemcard: the saves read from the card's
 // directory and allocation table, put back one after another on a freshly formatted card with

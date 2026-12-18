@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // UI screenshot test aid (ui_shot.h): reads the bound render target back through a staging
 // texture and writes it as an uncompressed 24-bit BMP.
 #include "ui_shot.h"

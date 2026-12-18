@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Updates from GitHub releases (updater.h).
 #include "updater.h"
 #include "../log.h"

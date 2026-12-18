@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Gecko code parsing and the per-frame code engine (see gecko_engine.h).
 #include "gecko_engine.h"
 

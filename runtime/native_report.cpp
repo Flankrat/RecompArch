@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // native_report.h: what a game still uses of the console's hardware while it plays.
 #include "native_report.h"
 #include "ios/disc.h"

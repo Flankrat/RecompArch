@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Windows side of the user interface: the launcher window and the installer's dialogs. They
 // are drawn with ImGui on its Win32 backend inside a plain Win32 window; picking a file and
 // showing install progress use the shell's own COM dialogs (IFileOpenDialog, IProgressDialog).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // HTTPS on Linux through the system's libcurl, opened with dlopen the first time it is needed:
 // the program starts and runs without it (only the network features are then unavailable),
 // and no curl headers are needed to build it. Only https addresses are allowed.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // "Add to Steam": a game of the hub as a non-Steam game in Steam's library, so it starts
 // from Steam (Big Picture, the Steam Deck's Game Mode) with Steam Input. Steam keeps a

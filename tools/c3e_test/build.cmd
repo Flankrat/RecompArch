@@ -1,5 +1,5 @@
 @echo off
-rem SPDX-License-Identifier: GPL-2.0-only
+rem SPDX-License-Identifier: GPL-2.0-or-later
 rem C3e acceptance tests: build c3e_test.exe against a tree's generators.
 rem   build.cmd <TREE> <OUT>
 rem TREE: the RecompArch tree (runtime\gx\shadergen.h/.cpp, ubershader.h/.cpp); OUT: output folder.

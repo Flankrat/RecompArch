@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Android sound output. Every audio producer (the DSP, the disc stream, the Wii Remote
 // speakers, the integrated GBAs, the Skylanders portal) pushes PCM into its own queue, which is
 // resampled to 48 kHz on the way in; one AAudio stream's data callback mixes the queues.

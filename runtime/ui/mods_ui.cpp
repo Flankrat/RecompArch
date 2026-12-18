@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The Mods page of the launcher and the in-game hub (declared in mods_ui.h).
 #include "mods_ui.h"
 #include "achievements_ui.h"

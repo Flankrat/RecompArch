@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The Mods page: mod folders and their load order, GameBanana downloads, code-mod builds and
 // the Gecko codes view (mods_ui.cpp). Everything here runs on the UI thread.

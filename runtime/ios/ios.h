@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // RecompArch's IOS: the Wii's I/O processor as the game sees it through IPC. The game writes a
 // request block (open, close, read, write, seek, ioctl, ioctlv) and rings the IPC doorbell
 // (hw/hollywood.cpp); IOS hands the request to the device the fd belongs to and writes the

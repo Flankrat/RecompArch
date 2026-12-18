@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The hub's Tools > RetroAchievements window: Enable RetroAchievements, log in / log out
 // (achievements/achievements.h). Drawn every frame while open; closing it clears open.

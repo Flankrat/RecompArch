@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Binary patches for game files (see patch_apply.h).
 #include "patch_apply.h"
 

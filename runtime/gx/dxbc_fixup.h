@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Helpers for DXBC shader containers (the bytecode D3DCompile returns), used by the Direct3D 11
 // backend (gfx_d3d11.cpp) when it makes a shader.

@@ -115,7 +115,7 @@ Follow the code around you. The main points:
 * **Comments say why.** Each file opens with a short description of what it is for;
   non-obvious code gets a comment explaining the reason, the hardware behaviour or the
   game that needs it. Keep them plain and short.
-* **Licence line first.** New files start with `// SPDX-License-Identifier: GPL-2.0-only`
+* **Licence line first.** New files start with `// SPDX-License-Identifier: GPL-2.0-or-later`
   (`MIT` inside the Xbox core folders; Dolphin's own header for files ported from it).
 * **Platform code goes in `runtime/platform/`**, one implementation per platform, behind
   the shared headers there. No `#ifdef _WIN32` blocks scattered through the runtime where

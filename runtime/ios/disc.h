@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The game's disc, as the installed game folder holds it (the "data dir"): its files under
 // files/, its system area under sys/ (boot.bin, bi2.bin, apploader.img, main.dol, fst.bin), and
 // optionally tmd.bin, ticket.bin and disc/unencrypted.bin. Reads of the disc (DI, /dev/di) are

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Nintendo's GameCube Controller Adapter for Wii U (WUP-028, also Mayflash's in Wii U mode),
 // as Dolphin's "GameCube Adapter for Wii U" port device (Source/Core/InputCommon/GCAdapter.cpp):

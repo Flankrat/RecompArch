@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The app's own screens' calls (NativeLibrary, the app's main process; the game runs in its
 // ":game" process, jni.cpp): the installed games, installing one from a disc image with nod, the
 // Wii common key, and a game's code library. The same functions the desktop hub uses, on the

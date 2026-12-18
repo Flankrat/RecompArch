@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The launcher's window, file dialogs and the progress window on desktop Linux, all through
 // SDL3 (ImGui draws the launcher through its SDL3 backend). File dialogs go through SDL's
 // portal or zenity support; without either the program's own picker (file_picker.h) is used.

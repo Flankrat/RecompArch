@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // C3e acceptance tests: compilers (D3DCompile, vkd3d-shader loaded at run time), DXBC and
 // reflection inspection, and the compile group (2.1 - 2.7, V11, P23, U1.4, U2, U8.2).
 // Compiler messages are never read: the blobs / strings are released unread.

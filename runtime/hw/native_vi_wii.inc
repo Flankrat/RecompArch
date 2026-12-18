@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The Wii SDK's __VIRetraceHandler in its three builds, word for word, for native_vi.cpp: { word,
 // mask }, the bl targets (kBl), the library's block, its jump table and its dimming state's
 // address (lis/addi pairs) and the small-data offsets masked. 3: Brawl, Super Paper Mario,

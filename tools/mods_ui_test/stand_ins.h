@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // recomparch_mods_ui_test: stand-ins for every function outside runtime/ui/mods_ui.cpp that the
 // Mods tab calls (mods folder scan, install records, GameBanana, download, installer, disc image,

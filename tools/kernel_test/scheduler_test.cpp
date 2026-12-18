@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The guest-time scheduler (runtime/kernel/scheduler.cpp): events run earliest first (the
 // first scheduled of equal ones), only those due by min(now, upTo), each told how late it is
 // from that capped time (read once per Sched_RunDue); lazy and non-lazy events; cancelling; an

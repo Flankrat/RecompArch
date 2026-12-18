@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Input on Linux: controllers, the keyboard and the mouse are all read through SDL3. Controllers
 // use SDL's gamepad API, so the virtual controllers that Steam Input sets up work as well. Each
 // newly connected controller gets the lowest player slot that is still free. Key bindings are

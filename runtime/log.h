@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The program's log: one line per message on standard output (logcat on Android) and in the
 // log file once Log_Open has run, plus the fatal-error exit.

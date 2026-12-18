@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Whether this x86-64 processor can run a game library of the "fma3" variant (tools/
 // build_game_dll.py builds one on a PC whose processor has FMA3: -mfma, which lets the compiler

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The Wii's USB modules (/dev/usb/hid, /dev/usb/ven, /dev/usb/oh0) and the emulated USB devices
 // (Skylanders portal, Infinity base) are Dolphin's (Core/IOS/USB, GPL-2.0-or-later), kept close
 // to Dolphin's code so fixes there can be carried over. Dolphin's IOS framework they expect

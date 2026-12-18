@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Decoding of the preview pictures the mod browser downloads, which must be treated as
 // untrusted input. PNG goes through the system's libpng16 and JPEG through the system's
 // libjpeg (or libjpeg-turbo); each library is opened with dlopen the first time it is needed.

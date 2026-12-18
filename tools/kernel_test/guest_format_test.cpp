@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GuestFormat (runtime/kernel/hle_os.cpp, ported from Dolphin's GetStringVA): guest printf
 // formats with arguments in GPRs, FPRs and the stack, against what Dolphin's GetStringVA gives
 // for them (the host printf for ordinary conversions, which fmt::sprintf matches, and the

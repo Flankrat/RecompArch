@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The settings pages (Display, Input, Audio, System, Game options) and the Mods page, drawn
 // with Dear ImGui inside the launcher / hub window.

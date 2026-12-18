@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // recomparch_mods_test: black-box checks of the mods subsystem (installer runtime/mods/mod_install.*,
 // scan and disc overlay runtime/mods/mods.* with ios/disc.cpp, GameBanana answers
 // runtime/mods/gamebanana.*) plus the helpers they rely on (file names, preview images, the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Box art for the hub's game list (covers.h).
 #include "covers.h"
 #include "../config.h"

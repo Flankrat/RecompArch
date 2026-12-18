@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // UDP and TCP sockets on Windows: Winsock (platform/net.h).
 #include "../net.h"
 

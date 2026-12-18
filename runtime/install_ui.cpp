@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The installer shown on first run (or when the installed data is damaged): asks for the
 // player's disc image, copies the game data out of it with a progress window, and tells the
 // player what went wrong when it can't.

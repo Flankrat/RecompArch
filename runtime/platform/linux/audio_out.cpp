@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Sound output on Linux through SDL3. Every sound source gets its own SDL audio stream: the
 // DSP, streamed disc audio, each Wii Remote's speaker, linked GBAs on GameCube ports and the
 // Skylanders portal. All of these streams are bound to one playback device, and SDL mixes

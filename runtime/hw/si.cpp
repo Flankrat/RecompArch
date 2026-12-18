@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Serial Interface: the four GameCube controller ports, with a standard GameCube controller
 // in each port whose host gamepad is set to (or defaults to) GameCube. Modelled on Dolphin's
 // SI.cpp and SI_DeviceGCController.cpp.

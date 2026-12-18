@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The program's entry: reads the command line and the settings, shows the launcher (hub) or
 // goes straight to a game, then runs the game on its own thread through the platform layer.
 #include "log.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Crash and hang diagnostics: host code to guest function mapping, register and thread
 // dumps, and the watchdog that reports a game that stopped making frames.
 #pragma once

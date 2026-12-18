@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // C3e acceptance tests: the GX shader generators (shadergen.h / shadergen.cpp) and the
 // ubershader holes U1-U14 of ubershader.cpp, written from C3e-SPEC.md v2 + addenda 1 and 2 only.
 //

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // GLSL to SPIR-V with glslang, SPIR-V to HLSL with SPIRV-Cross (glsl_hlsl.h). The glslang part
 // follows Dolphin's VideoCommon/Spirv.cpp (CompileShaderToSPV): GLSL 4.50 core, Vulkan rules,
 // one shader linked into a program of its own to get its SPIR-V.

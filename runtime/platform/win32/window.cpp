@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The game's window on Windows, built on the bare Win32 API. Its messages are handled by a
 // thread of its own, so the window keeps answering even while the game thread is busy; other
 // threads ask it for changes by posting it our private WM_APP messages. Creating the Vulkan

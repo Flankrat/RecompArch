@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Crash handling for Windows (the interface is kernel/crash.h). A vectored exception handler
 // turns hardware faults into crash reports, and abort() calls and C++ exceptions that no one
 // caught end up in a report too. The file also samples where the guest thread currently is,

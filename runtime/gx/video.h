@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // The game's picture in its window: the Display settings it follows and where in the window it
 // goes (video.cpp), and the backend's device and swap chain (video_d3d11.cpp for Direct3D 11,

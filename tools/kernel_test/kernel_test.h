@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Shared by the suites of recomparch_kernel_test (tools/kernel_test/main.cpp): a check that
 // prints both values when they differ, and the suites' entry points.
 #pragma once

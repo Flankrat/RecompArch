@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 // Checks an installed game against the file manifest of its release (releases.h): a quick
 // check (sizes and the executable's hash) when the launcher starts, and a full check that

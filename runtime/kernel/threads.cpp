@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // Every guest thread runs on a host fiber of its own. Here: saving and loading the OS's
 // contexts, entering exceptions and interrupts, and the task switching some games do themselves.
 #include "threads.h"

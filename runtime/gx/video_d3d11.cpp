@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 // The Direct3D 11 device and presentation (video_d3d11.h; the window itself is the platform's,
 // platform/window.h; where the picture goes in it: video.cpp).
 #include "video_d3d11.h"
