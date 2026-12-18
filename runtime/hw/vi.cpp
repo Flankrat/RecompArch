@@ -71,7 +71,7 @@ static uint32_t EvenFieldStart()
 static uint32_t HalfLineWidth()
 {
     constexpr uint32_t defaultHalfLineWidth = 429;
-    const uint32_t widthField = R(0x06) & 0x1FFu;
+    const uint32_t widthField = R(0x06) & 0x1FFu;   // half-line width in video samples
     return widthField != 0 ? widthField : defaultHalfLineWidth;
 }
 
