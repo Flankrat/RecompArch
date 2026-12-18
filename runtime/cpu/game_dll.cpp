@@ -9,8 +9,10 @@
 #include "../log.h"
 #include "../audio/dsp_lle/dsp_lle.h"
 #include "cpu.h"
+#include "cpu_fma3.h"
 #include "../platform/platform.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +20,7 @@
 #include <fstream>
 #include <map>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -101,6 +104,61 @@ double Ceil(double x) { return std::ceil(x); }
 double Floor(double x) { return std::floor(x); }
 // and its fused multiply-add (the double fmadd family, the shared single-precision rule)
 double FusedMultiplyAdd(double x, double y, double z) { return std::fma(x, y, z); }
+
+#if defined(__x86_64__) || defined(_M_X64)
+// Whether this processor runs "fma3" libraries (cpu_fma3.h, asked once), unless the test
+// override says it doesn't (RECOMP_TEST_NO_FMA3, as tools/build_game_dll.py reads it)
+bool CpuRunsFma3()
+{
+    static const bool runs = [] {
+        if (const char* e = getenv("RECOMP_TEST_NO_FMA3"))
+        {
+            std::string v = e;
+            for (char& c : v) c = (char)std::tolower((unsigned char)c);
+            if (v == "1" || v == "true" || v == "yes" || v == "on")
+            {
+                LOG_INFO("game code: RECOMP_TEST_NO_FMA3 is set: this processor counts as one without FMA3");
+                return false;
+            }
+        }
+        return GameDll_CpuHasFma3();
+    }();
+    return runs;
+}
+
+// The variant a library was built as, from the stamp compiled into it as text (tools/
+// build_game_dll.py: "gen:<..> lib:<..> cpu:<variant>", ending in a zero byte), read from the
+// file without loading it. "plain" for a library whose stamp names none (built before
+// variants) and for one without a stamp; "" when the file can't be read.
+std::string FileVariant(const std::filesystem::path& file)
+{
+    std::ifstream f(file, std::ios::binary);
+    if (!f) return "";
+    std::vector<char> buf(1 << 20);
+    std::string data;   // the end of the block before (a stamp may straddle two), then this one
+    while (f)
+    {
+        f.read(buf.data(), (std::streamsize)buf.size());
+        std::streamsize n = f.gcount();
+        if (n <= 0) break;
+        data.append(buf.data(), (size_t)n);
+        for (size_t at = data.find("gen:"); at != std::string::npos; at = data.find("gen:", at + 1))
+        {
+            size_t end = at;
+            while (end < data.size() && end - at < 256 && data[end] >= 0x20 && data[end] < 0x7F) end++;
+            if (end >= data.size() || data[end] != '\0') continue;   // (not the stamp, or cut off: next block)
+            std::string stamp = data.substr(at, end - at);
+            if (stamp.find(" lib:") == std::string::npos) continue;
+            size_t v = stamp.rfind(" cpu:");
+            if (v == std::string::npos) return "plain";
+            std::string variant = stamp.substr(v + 5);
+            return variant.substr(0, variant.find(' '));
+        }
+        if (data.size() > 512) data.erase(0, data.size() - 512);
+    }
+    return "plain";
+}
+#endif
 
 // what the program hands every library
 PPCHostApi MakeApi()
@@ -234,6 +292,21 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
         error = std::format("the game's code is not built yet ({})", path.string());
         return nullptr;
     }
+#if defined(__x86_64__) || defined(_M_X64)
+    // A library of the "fma3" variant may use AVX and FMA instructions anywhere, even in what
+    // runs while it loads, so on a processor without them it isn't loaded at all: its variant is
+    // read from the stamp in the file instead. The launcher then builds it again, plain on this
+    // PC (tools/build_game_dll.py). The file is only read on such a processor.
+    // RECOMP_TEST_NO_FMA3=1 (tests only, players never set it) makes this processor count as
+    // one without FMA3, here and in the build scripts.
+    if (!CpuRunsFma3() && FileVariant(path) == "fma3")
+    {
+        error = std::format("the game's code ({}) was built for a processor with FMA3 instructions, which this "
+                            "PC's processor lacks; build it again", path.string());
+        LOG_WARN("game code: {}", error);
+        return nullptr;
+    }
+#endif
     // load it and find its entry point
     using InitFn = const PPCGameModule* (*)(const PPCHostApi*);
 #ifdef _WIN32

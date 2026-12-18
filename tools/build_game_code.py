@@ -18,7 +18,7 @@ writes only that (the hub's "Send the details of my version" for a disc that isn
 Usage:
   python tools/build_game_code.py --game <recipe folder> --out <library path>
       [--progress <file>] [--status <file>] [--mod <mod folder>]... [--jobs N] [--work <folder>]
-      [--new-game <install> [--probe-exe <program>]] [--native]
+      [--new-game <install> [--probe-exe <program>]] [--native] [--force-plain]
   python tools/build_game_code.py --game <recipe folder> --out <library path> --layout-only
       [--progress <file>] [--status <file>] [--work <folder>]
 
@@ -60,6 +60,14 @@ the same, so <library>.verified notes that this library stands for the new sourc
 then the stamp they give: runtime/cpu/game_dll.cpp GameDll_Verified) and the status is
 "ok unchanged <message>"; else "ok changed <files to compile> <message>". --if-changed: the
 same, but a changed game is then compiled as usual (only the files that changed).
+
+The library is built for the processor of the PC that builds it (tools/build_game_dll.py: the
+"fma3" variant where it has FMA3, else "plain"), and its stamp says which, so --check also calls
+a library of the other variant "changed". --force-plain (passed on to build_game_dll.py; also
+RECOMP_GAME_DLL_PLAIN=1) builds plain whatever the processor: anything that ships game code
+built here to other PCs must use it, since an fma3 library won't load on a processor without
+FMA3 (the program then asks for a new build). RECOMP_TEST_NO_FMA3=1, for tests only, makes this
+PC's processor count as one without FMA3, here and in the program.
 """
 import argparse
 import os
@@ -130,6 +138,9 @@ def main():
     ap.add_argument('--native', action='store_true',
                     help='the experimental fully native build: stop if any of the game\'s code is left out '
                          '(tools/coverage.py)')
+    ap.add_argument('--force-plain', action='store_true',
+                    help="build the plain variant even on a processor with FMA3 (tools/build_game_dll.py "
+                         "--force-plain): for testing, and for game code shipped to other PCs (see the top)")
     a = ap.parse_args()
     t0 = time.time()
     # a layout report from an earlier failed build is about that build only
@@ -253,8 +264,19 @@ def mark_native(out, native):
 
 def unchanged(plan):
     """Whether a build would make the library that is there (tools/build_game_dll.py
-    --plan): nothing to compile, the same flags, and a library built from these objects."""
-    return not plan['compile'] and not plan['flags_changed'] and bool(plan['library_stamp'])
+    --plan): nothing to compile, the same flags, and a library built from these objects, of
+    the variant a build would make (tools/code_stamp.py; the variant's own flags tell that too,
+    but the stamps say it whatever the flags)."""
+    if plan['compile'] or plan['flags_changed'] or not plan['library_stamp']:
+        return False
+    sys.path.insert(0, TOOLS)
+    import code_stamp
+    return code_stamp.variant_of(plan['library_stamp']) == code_stamp.variant_of(plan['stamp'])
+
+
+def variant_args(a):
+    """build_game_dll.py's options for the variant (the plan and the build pass the same)."""
+    return ['--force-plain'] if a.force_plain else []
 
 
 def write_verified(out, plan):
@@ -352,6 +374,7 @@ class Build:
             args += ['--jobs', str(a.jobs)]
         if a.work:
             args += ['--objs', os.path.join(os.path.abspath(a.work), 'objs')]   # (default: next to the library)
+        args += variant_args(a)
         p = subprocess.Popen(args, cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              encoding='utf-8', errors='replace')
         for line in p.stdout:
@@ -540,6 +563,7 @@ class Build:
                 '--plan', path]
         if a.work:
             args += ['--objs', os.path.join(os.path.abspath(a.work), 'objs')]
+        args += variant_args(a)   # (the stamp it reports is the variant a build would make)
         if not self.run(args, "comparing the game's code"):
             return None
         import json

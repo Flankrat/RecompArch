@@ -19,14 +19,27 @@ Usage:
       [--generated generated/brawl] [--runtime runtime] [--objs <folder>]
       [--llvm <folder with clang and lld>] [--jobs N] [--target windows|linux|android]
       [--call-counts]   (counts calls to every function, for the TAS "calls" command)
-      [--fma3]          (x86-64 only, also RECOMP_GAME_DLL_FMA3=1: fused multiply-adds as one FMA3
-                         instruction; same results, faster, but the library then needs a CPU
-                         with FMA3)
+      [--force-plain]   (also RECOMP_GAME_DLL_PLAIN=1: the plain variant even on a processor
+                         with FMA3; see below)
       [--diff-check]    (RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled
                          and in the interpreter and logs what differs: runtime/cpu/diff_check.cpp)
       [--plan <file.json>]  (compiles nothing: writes which files a build would compile, the stamp
                          it would have and the stamp of the library there now; tools/
                          build_game_code.py --check uses it to tell whether the code changed)
+
+The variant (tools/code_stamp.py VARIANTS; the stamp's "cpu:" part) follows the PC that builds:
+an x86-64 library built for this PC's own system on a processor with FMA3 computes fused
+multiply-adds with that instruction (fma3: same results, faster); otherwise, and for any other
+target, it is plain (arm64 for Android). The scripts ask the processor through a tiny probe
+library compiled once with the same clang into the objects folder (cpu_probe-*.dll / .so) and
+loaded here; if that fails the build is plain and says why. The program refuses an fma3
+library on a processor without FMA3 before running any of it, and the launcher then builds it
+again, plain. The build log's "code variant:" line says which one was built and why.
+  --force-plain, RECOMP_GAME_DLL_PLAIN=1   plain whatever the processor: for testing, and for
+                         anything that ships game code built here to other PCs
+  RECOMP_TEST_NO_FMA3=1  tests only: this processor counts as one without FMA3, here and in
+                         the program (runtime/cpu/game_dll.cpp)
+The former --fma3 and RECOMP_GAME_DLL_FMA3 are gone: the choice is automatic now.
 
 <library>.verified: written by tools/build_game_code.py --check when newer scripts make exactly
 the code the library was built from (the library's stamp, then the stamp it stands for). The
@@ -37,6 +50,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -70,11 +84,8 @@ TARGET = {
     'android': ['--target=aarch64-linux-android33', '-fPIC', '-fvisibility=hidden', '-ffp-contract=off',
                 '-fsigned-char'],
 }
-# --fma3 (x86-64 targets only, off by default): the CPU's FMA3 instructions are allowed and
-# ppc_context.h makes its fused step (fmadd and the like) the compiler's fused multiply-add
-# builtin. -ffp-contract=off keeps every other multiply and add rounded on its own, as without
-# FMA3. The results stay the same; the library then runs only on CPUs with FMA3.
-FMA3_FLAGS = ['-mfma', '-ffp-contract=off', '-DPPC_GAME_DLL_FMA3']
+# The variant's own compile options (fma3: ppc_context.h's fused step as the compiler's fused
+# multiply-add builtin) are in tools/code_stamp.py VARIANTS, next to the stamp part naming it.
 # linker options of the ELF targets. Android: pages up to 16 KB (devices with 16 KB pages load
 # only libraries aligned for them) and both symbol hash tables (its loader wants one of them)
 LINK = {
@@ -163,12 +174,128 @@ def stale(src, obj, depfile):
 
 VERIFIED = '.verified'   # <library>.verified (see the top)
 
+# the switches of the variant choice (see the top)
+FORCE_PLAIN_ENV = 'RECOMP_GAME_DLL_PLAIN'
+NO_FMA3_ENV = 'RECOMP_TEST_NO_FMA3'     # (runtime/cpu/game_dll.cpp reads it too)
+OLD_FMA3_ENV = 'RECOMP_GAME_DLL_FMA3'   # (no longer read; a note says so)
 
-def new_stamp(gen, runtime):
+
+def env_on(name):
+    """Whether an on/off environment variable is on ("1", "true", "yes", "on")."""
+    return os.environ.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def own_target():
+    """The target that is this PC's own when it is an x86-64 one ('windows' or 'linux'), else
+    None (an ARM64 PC, Android): only there can the build ask the processor."""
+    if platform.machine().lower() not in ('amd64', 'x86_64', 'x64'):
+        return None
+    if os.name == 'nt':
+        return 'windows'
+    if sys.platform.startswith('linux') and sys.platform != 'android':
+        return 'linux'
+    return None
+
+
+def choose_variant(target, force_plain, ask_cpu):
+    """(variant, why) for a library of this target (tools/code_stamp.py VARIANTS). force_plain:
+    the reason it is forced plain, or None. ask_cpu() runs the processor rule on this PC:
+    (True or False, None) or (None, why it couldn't)."""
+    if target == 'android':
+        return 'arm64', 'ARM64 target (its fused multiply-add always exists)'
+    if force_plain:
+        return 'plain', f'forced plain ({force_plain})'
+    if target != own_target():
+        return 'plain', f'built for {target}, not for this PC'
+    if env_on(NO_FMA3_ENV):
+        return 'plain', f'this processor lacks FMA3 ({NO_FMA3_ENV} set)'
+    has, why = ask_cpu()
+    if has is None:
+        return 'plain', f'the processor probe failed: {why}'
+    return ('fma3', 'this processor has FMA3') if has else ('plain', 'this processor lacks FMA3')
+
+
+# The probe: runtime/cpu/cpu_fma3.h's rule (the one the program uses before loading a library)
+# in a library of its own with one function, compiled like the game's library (freestanding,
+# nothing imported) and called through ctypes. Kept in the objects folder under a name made
+# from what it is built from, so it is compiled once (well under a second) and then only
+# loaded; the answer itself is not kept, so a work folder moved to another PC asks again.
+PROBE_SOURCE = '''// written by tools/build_game_dll.py: the processor rule for the scripts
+#include "cpu_fma3.h"
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int RecompProbe_Fma3() { return GameDll_CpuHasFma3() ? 1 : 0; }
+#else
+extern "C" __attribute__((visibility("default"))) int RecompProbe_Fma3() { return GameDll_CpuHasFma3() ? 1 : 0; }
+#endif
+'''
+
+
+def probe_cpu(llvm, target, runtime, objs):
+    """Runs the processor rule on this PC: (True/False, None), or (None, why) when the probe
+    couldn't be built or run. target must be this PC's own (own_target)."""
+    cpu = os.path.join(runtime, 'cpu')
+    try:
+        with open(os.path.join(cpu, 'cpu_fma3.h'), 'rb') as f:
+            rule = f.read()
+    except OSError:
+        return None, f'{os.path.join(cpu, "cpu_fma3.h")} is missing'
+    clang_cmd, clang = tool(llvm, 'clang++')
+    if not os.path.exists(clang):
+        clang_cmd, clang = tool(llvm, 'clang')
+    key = hashlib.sha1('\0'.join([PROBE_SOURCE, rule.decode('utf-8', 'replace'), clang, target]).encode())
+    lib = os.path.join(objs, f'cpu_probe-{key.hexdigest()[:12]}' + ('.dll' if target == 'windows' else '.so'))
+    if not os.path.exists(lib):
+        why = build_probe(clang_cmd, clang, llvm, target, cpu, lib)
+        if why:
+            return None, why
+    try:
+        import ctypes
+        fn = ctypes.CDLL(os.path.abspath(lib)).RecompProbe_Fma3
+        fn.restype = ctypes.c_int
+        fn.argtypes = []
+        return fn() == 1, None
+    except (OSError, AttributeError) as e:
+        return None, f'loading {os.path.basename(lib)} failed ({e})'
+
+
+def build_probe(clang_cmd, clang, llvm, target, cpu, lib):
+    """Compiles and links the probe library (probe_cpu) to lib; None, or why it failed."""
+    base = f'{lib}.{os.getpid()}'
+    src, obj, tmp = base + '.cpp', base + '.o', base + '.tmp'
+    with open(src, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(PROBE_SOURCE)
+    try:
+        r = subprocess.run([*clang_cmd, *COMMON, *TARGET[target], '-I' + cpu, '-c', src, '-o', obj],
+                           executable=clang, capture_output=True, text=True)
+        if r.returncode:
+            return f'compiling it failed: {(r.stdout + r.stderr).strip()[:300]}'
+        if target == 'windows':
+            cmd, linker = tool(llvm, 'lld-link')
+            cmd += ['/dll', '/noentry', '/nodefaultlib', '/noimplib', '/out:' + tmp, obj]
+        else:
+            cmd, linker = tool(llvm, 'ld.lld')
+            cmd += ['-shared', '-z', 'defs', '-z', 'now', '-o', tmp, obj]
+        r = subprocess.run(cmd, executable=linker, capture_output=True, text=True)
+        if r.returncode:
+            return f'linking it failed: {(r.stdout + r.stderr).strip()[:300]}'
+        try:
+            os.replace(tmp, lib)
+        except PermissionError:
+            pass   # (another build of this game just put the same probe there and has it loaded)
+        return None
+    except OSError as e:
+        return f'running {e.filename or "clang"} failed ({e.strerror})'
+    finally:
+        for p in (src, obj, tmp):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def new_stamp(gen, runtime, variant):
     """The stamp a library built now has (tools/code_stamp.py: the generator's part from
-    generated/<game>/stamp.txt, plus the runtime files it is compiled against)."""
+    generated/<game>/stamp.txt, the runtime files it is compiled against and its variant)."""
     root = os.path.dirname(os.path.abspath(runtime))
-    return code_stamp.combine(code_stamp.read_gen(gen), code_stamp.lib_part(root))
+    return code_stamp.with_variant(code_stamp.combine(code_stamp.read_gen(gen), code_stamp.lib_part(root)), variant)
 
 
 def stamp_source(stamp):
@@ -194,12 +321,12 @@ def file_has(path, text):
         return False
 
 
-def write_stamp(gen, runtime, objs):
+def write_stamp(gen, runtime, objs, variant):
     """objs/code_stamp.cpp: what this library is made from (new_stamp), which the program
     compares with its own. Rewritten only when it changes, so it doesn't make itself compile
     again."""
     path = os.path.join(objs, 'code_stamp.cpp')
-    text = stamp_source(new_stamp(gen, runtime))
+    text = stamp_source(new_stamp(gen, runtime, variant))
     try:
         with open(path, encoding='utf-8') as f:
             if f.read() == text:
@@ -245,17 +372,20 @@ def main():
     ap.add_argument('--diff-check', action='store_true',
                     help='debugging: RECOMP_DIFF=<address>[-<end>][,<count>] runs those functions recompiled and in '
                          'the interpreter from the same start and logs what differs (runtime/cpu/diff_check.cpp)')
-    ap.add_argument('--fma3', action='store_true',
-                    help='x86-64 targets (windows, linux): compute fused multiply-adds with the FMA3 '
-                         'instruction (also turned on by RECOMP_GAME_DLL_FMA3=1). Same results, faster; '
-                         'a library built with it needs a CPU with FMA3')
+    ap.add_argument('--force-plain', action='store_true',
+                    help=f'build the plain variant even on a processor with FMA3 (also {FORCE_PLAIN_ENV}=1): for '
+                         'testing, and for game code that goes to other PCs. Otherwise the variant follows this '
+                         f'PC\'s processor ({NO_FMA3_ENV}=1, for tests only, makes it count as one without FMA3)')
+    # (the former --fma3: refused before anything else, whatever else is missing)
+    if '--fma3' in sys.argv[1:]:
+        ap.error('--fma3 is gone: a build now uses FMA3 by itself when this PC\'s processor has it '
+                 '(--force-plain builds without)')
     a = ap.parse_args()
     if a.call_counts and a.diff_check:
         ap.error('--call-counts and --diff-check use the same hook: pick one')
-    if a.fma3 and a.target == 'android':
-        ap.error('--fma3 is for the x86-64 targets (windows, linux) only')
-    # (the environment variable is ignored for the ARM64 target, where FMA3 does not exist)
-    fma3 = a.target != 'android' and (a.fma3 or os.environ.get('RECOMP_GAME_DLL_FMA3') == '1')
+    if os.environ.get(OLD_FMA3_ENV):
+        print(f'note: {OLD_FMA3_ENV} is no longer read (the variant follows the processor; --force-plain '
+              'or RECOMP_GAME_DLL_PLAIN=1 builds plain)', flush=True)
 
     t0 = time.time()
     # the generated code: --generated, else <work>/generated/<game> (RECOMP_WORK: a hub game's
@@ -277,10 +407,14 @@ def main():
         flags.append('-DRECOMP_CALL_COUNTS')
     if a.diff_check:
         flags.append('-DRECOMP_DIFF_CHECK')
-    if fma3:   # (part of the flags signature too)
-        flags += FMA3_FLAGS
+    # the variant: every object of the library gets its options, and they are part of the flags
+    # signature, so a library of the other variant is compiled again whole
+    forced = ('--force-plain' if a.force_plain else f'{FORCE_PLAIN_ENV}=1' if env_on(FORCE_PLAIN_ENV) else None)
+    variant, why = choose_variant(a.target, forced, lambda: probe_cpu(llvm, a.target, a.runtime, objs))
+    print(f'code variant: {variant} ({why})', flush=True)
+    flags += code_stamp.VARIANTS[variant]
     # (--plan: the stamp file isn't written, it would make itself look changed)
-    stamp_path = os.path.join(objs, 'code_stamp.cpp') if a.plan else write_stamp(gen, a.runtime, objs)
+    stamp_path = os.path.join(objs, 'code_stamp.cpp') if a.plan else write_stamp(gen, a.runtime, objs, variant)
     srcs = sources(gen) + [os.path.join(cpu, 'game_dll_support.cpp'), stamp_path]
 
     # flags changed (another compiler, another runtime folder): everything again
@@ -294,7 +428,7 @@ def main():
 
     todo = [s for s in srcs if not same_flags or stale(s, obj_of(s), obj_of(s) + '.d')]
     if a.plan:
-        write_plan(a.plan, a.out, gen, objs, srcs, todo, stamp_path, same_flags, new_stamp(gen, a.runtime))
+        write_plan(a.plan, a.out, gen, objs, srcs, todo, stamp_path, same_flags, new_stamp(gen, a.runtime, variant))
         return
 
     def compile_one(src):

@@ -3,7 +3,7 @@
 built from older inputs and the launcher can offer to build it again (runtime/cpu/game_dll.cpp
 GameDll_Outdated).
 
-A stamp is "gen:<hash> lib:<hash>":
+A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>" after them (VARIANTS):
   gen  what tools/build_generated.py makes the C++ from, besides the disc: the scripts it
        uses (itself and every tools/*.py it imports or runs, followed through their own
        imports: generator_scripts), the data files they read (GEN_DATA), the game's recipe
@@ -15,6 +15,8 @@ A stamp is "gen:<hash> lib:<hash>":
        floating-point rules it includes, runtime/cpu/interp/FloatRules.h, and
        game_dll_support.cpp). It adds this part and compiles the whole stamp into the
        library (PPCGameModule::codeStamp).
+  cpu  how the library computes fused multiply-adds (fma3, plain or arm64), which
+       build_game_dll.py picks for the PC that builds it. Only the library's stamp has it.
 The program's own build makes the same stamp for every game (--cpp, run by CMake), so a
 program and a library made from the same sources agree. The published program's build kit
 holds the same files (tools/stage_build_kit.py), so a player's build matches too. Files are
@@ -197,6 +199,41 @@ def lib_part(root=ROOT):
 
 def combine(gen, lib):
     return f'gen:{gen} lib:{lib}'
+
+
+# A library's variant: which of ppc_context.h's ways to fuse a multiply and an add it was
+# compiled with, and the compile options that pick it (tools/build_game_dll.py takes them from
+# here). It is the stamp's last part, "cpu:<variant>" (with_variant):
+#   fma3   x86-64, the processor's FMA3 instruction: built on a PC whose processor has it; the
+#          program won't load it on one without (runtime/cpu/cpu_fma3.h, game_dll.cpp).
+#          -ffp-contract=off keeps every other multiply and add rounded on its own
+#   plain  x86-64, no FMA3: runs on any x86-64 processor (also any library from before the
+#          variant was stamped)
+#   arm64  the Android target, whose fused instruction always exists (no choice to make)
+# The program's own table (--cpp) has no variant part: which one a library gets depends on the
+# PC that builds it, and either one is up to date (game_dll.cpp checks that the library's
+# stamp holds the table's, which a variant part after it doesn't change).
+VARIANTS = {
+    'fma3': ['-mfma', '-ffp-contract=off', '-DPPC_GAME_DLL_FMA3'],
+    'plain': [],
+    'arm64': [],
+}
+VARIANT_TAG = ' cpu:'
+UNSTAMPED_VARIANT = 'plain'   # a stamp without the part
+
+
+def with_variant(stamp, variant):
+    """A stamp with its variant part added (VARIANTS)."""
+    if variant not in VARIANTS:
+        raise ValueError(f'unknown code variant {variant!r}')
+    return stamp + VARIANT_TAG + variant
+
+
+def variant_of(stamp):
+    """The variant a stamp names (plain when it names none)."""
+    at = stamp.rfind(VARIANT_TAG)
+    word = stamp[at + len(VARIANT_TAG):].split() if at >= 0 else []
+    return word[0] if word else UNSTAMPED_VARIANT
 
 
 def stamp(game, root=ROOT):
