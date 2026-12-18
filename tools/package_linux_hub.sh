@@ -48,9 +48,15 @@ print(';'.join(sorted(p.parent.name for p in root.glob('recipes/*/*/recipe.json'
                       if json.loads(p.read_text(encoding='utf-8')).get('core') == 'core_gc_wii')))
 EOF
 )
+    # the compiler: the LLVM release pinned in tools/fetch_toolchain.py (the one players' game
+    # code is built with), fetched once into the toolchain cache. Named by full path: a build
+    # folder made with another compiler before is set up again by CMake on its own.
+    "$python" "$root/tools/fetch_toolchain.py" --developer --platform linux
+    llvm=$("$python" "$root/tools/fetch_toolchain.py" --print-developer-dir --platform linux)/bin
     echo "== hub ($games) -> $bin"
-    cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang \
-        -DCMAKE_CXX_COMPILER=clang++ -DRECOMP_BUILD_GAME_CODE=OFF "-DRECOMP_GAMES=$games" \
+    cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo "-DCMAKE_C_COMPILER=$llvm/clang" \
+        "-DCMAKE_CXX_COMPILER=$llvm/clang++" "-DCMAKE_AR=$llvm/llvm-ar" "-DCMAKE_RANLIB=$llvm/llvm-ranlib" \
+        -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF "-DRECOMP_GAMES=$games" \
         -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1
     cmake --build "$bin" >> "$bin.log" 2>&1 || { echo "build failed (log: $bin.log)"; exit 1; }
 fi

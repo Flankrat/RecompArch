@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # One-step Windows build through the windows-clang preset from an ordinary PowerShell window: when no
 # Visual Studio developer environment is active it sets one up first (vswhere, Enter-VsDevShell),
+# fetches the pinned LLVM (tools\fetch_toolchain.py --developer) if it isn't there yet,
 # configures once if build\windows-clang has no cache yet, then builds. The calling shell's
 # folder and environment are left as they were.
 #   powershell -ExecutionPolicy Bypass -File tools/dev_build.ps1      (or pwsh, from any folder)
@@ -46,10 +47,12 @@ try {
     if ($vsCMake) {
         $env:PATH = "$vsCMake\CMake\bin;$vsCMake\Ninja;$env:PATH"
     }
-    # a standalone LLVM is preferred over the clang bundled with Visual Studio
-    $llvm = Join-Path $env:ProgramFiles "LLVM\bin"
-    if (Test-Path (Join-Path $llvm "clang-cl.exe")) {
-        $env:PATH = "$llvm;$env:PATH"
+    # the preset's compiler: the LLVM release pinned in tools\fetch_toolchain.py, fetched once
+    # into the toolchain cache (needs Python 3.14+ as py -3; quick when it is already there)
+    & py -3 (Join-Path $root "tools\fetch_toolchain.py") --developer
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Fetching the pinned LLVM failed (py -3 tools\fetch_toolchain.py --developer)."
+        exit 1
     }
 
     New-Item -ItemType Directory -Force (Join-Path $root "out") | Out-Null
@@ -57,7 +60,10 @@ try {
     $buildLog = Join-Path $root "out\build.log"
 
     # through cmd: PowerShell 5.1's redirection writes UTF-16 and turns stderr lines into errors
-    if (-not (Test-Path (Join-Path $root "build\windows-clang\CMakeCache.txt"))) {
+    # (again when the folder was set up before the preset used the pinned LLVM: the configure
+    # then says to move the old folder away)
+    $cache = Join-Path $root "build\windows-clang\CMakeCache.txt"
+    if (-not (Test-Path $cache) -or -not (Select-String -Path $cache -Pattern '^RECOMP_REQUIRE_PINNED_LLVM' -Quiet)) {
         cmd /c "cmake --preset windows-clang > `"$configureLog`" 2>&1"
         if ($LASTEXITCODE -ne 0) {
             Get-Content $configureLog | Write-Host

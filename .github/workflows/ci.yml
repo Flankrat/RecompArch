@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Build check: Windows (clang-cl, as releases are built) and Linux (clang). The program holds
+# Build check: Windows (clang-cl) and Linux (clang), both the LLVM release pinned in
+# tools/fetch_toolchain.py, as releases and players' game code are built. The program holds
 # no game code, so it builds as it is; a stand-in game code library (no game data on the
 # runners) checks tools/build_game_dll.py and the freestanding library build. Also runs the
 # C++ tests, and on Windows a start-up smoke test.
@@ -37,44 +38,61 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # where tools/fetch_toolchain.py keeps the pinned LLVM (the presets' toolchain file and
+      # tools/build_game_dll.py read it too)
+      RECOMP_TOOLCHAIN_CACHE: ${{ github.workspace }}/../llvm-cache
     steps:
       - uses: actions/checkout@v4
+
+      # Python 3.14+: tools/fetch_toolchain.py reads LLVM's .tar.zst with compression.zstd
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
 
       - name: Install build tools and libraries (Linux, as in docs/linux.md)
         if: runner.os == 'Linux'
         run: |
-          # g++-13's libstdc++ (C++20 <format>) comes from the toolchain PPA on 22.04; clang-19
-          # and lld-19 from LLVM's own apt repository (https://apt.llvm.org), as docs/linux.md
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
-          codename=$(lsb_release -cs)
-          echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-19 main" | sudo tee /etc/apt/sources.list.d/llvm-19.list
+          # g++-13's libstdc++ (C++20 <format>) comes from the toolchain PPA on 22.04 (the
+          # pinned clang uses the system's libstdc++ and linker)
           sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
           sudo apt-get update
-          sudo apt-get install -y clang-19 lld-19 g++-13 ninja-build bison flex libjson-perl libvulkan-dev \
+          sudo apt-get install -y g++-13 ninja-build bison flex libjson-perl libvulkan-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
             libibus-1.0-dev libusb-1.0-0-dev
-          # lld-19 has no plain ld.lld in /usr/bin (only ld.lld-19), so the Python tools'
-          # search (tools/build_game_dll.py find_llvm: clang on the PATH, then ld.lld beside
-          # it) would pair /usr/bin/clang with a missing /usr/bin/ld.lld. LLVM 19's own folder
-          # has clang and ld.lld together; the stand-in library step below passes it as --llvm.
-          echo "RECOMP_LLVM=/usr/lib/llvm-19/bin" >> "$GITHUB_ENV"
 
-      # Visual Studio's headers, libraries and Windows SDK for clang-cl
+      # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
+      # builds the program on developers' PCs and in releases, and players' game code. Its
+      # developer folder is cached per pin (version + the archive's SHA-256), so a new pin
+      # fetches once.
+      - name: Pinned LLVM (key)
+        id: llvm
+        run: |
+          plat=$([ "$RUNNER_OS" = Windows ] && echo windows || echo linux)
+          key=$(python -c "import sys; sys.path.insert(0, 'tools'); import fetch_toolchain as f; print(f'{f.LLVM_VERSION}-{f.FILES[sys.argv[1]][\"llvm\"][1][:16]}')" $plat)
+          dir=$(python tools/fetch_toolchain.py --print-developer-dir | tr '\\' '/')
+          echo "key=llvm-dev-$plat-$key" >> "$GITHUB_OUTPUT"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "LLVM_BIN=$dir/bin" >> "$GITHUB_ENV"
+          echo "$key -> $dir"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.llvm.outputs.dir }}
+          key: ${{ steps.llvm.outputs.key }}
+
+      - name: Pinned LLVM (fetch)
+        run: |
+          python tools/fetch_toolchain.py --developer
+          "$LLVM_BIN/clang" --version
+
+      # Visual Studio's headers, libraries and Windows SDK for clang-cl (the compiler itself
+      # is the pinned LLVM's)
       - name: Visual Studio developer environment (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
-
-      # Visual Studio's own clang-cl first on the PATH: its C++ library needs the clang it
-      # ships with (STL1000 "expected Clang 22 or newer" with the runner's older LLVM)
-      - name: Visual Studio's clang (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          llvm="${VSINSTALLDIR}VC\\Tools\\Llvm\\x64\\bin"
-          if [ ! -f "$llvm/clang-cl.exe" ]; then echo "::error::no clang-cl in $llvm"; exit 1; fi
-          echo "$llvm" >> "$GITHUB_PATH"
-          "$llvm/clang-cl.exe" --version
 
       # Unit tests of the Python tools (tools/tests: Gecko code handling on a made-up DOL)
       - name: Python tool tests
@@ -84,10 +102,8 @@ jobs:
       # sometimes fail on the runners (HTTP 618). Each try only redoes what failed.
       - name: Configure
         run: |
-          extra=""
-          if [ "$RUNNER_OS" = Linux ]; then extra="-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19"; fi
           for try in 1 2 3 4; do
-            cmake --preset ${{ matrix.preset }} $extra && exit 0
+            cmake --preset ${{ matrix.preset }} && exit 0
             echo "::warning::configure failed (try $try), retrying in 30 s"
             sleep 30
           done
@@ -104,7 +120,8 @@ jobs:
 
       # A game code library from a stand-in generated folder (no releases, no overrides): the
       # freestanding compile of ppc_context.h and game_dll_support.cpp, the link without a C
-      # library, the exported entry point and the compiled-in stamp (tools/code_stamp.py)
+      # library, the exported entry point and the compiled-in stamp (tools/code_stamp.py), with
+      # the pinned LLVM's clang and lld, as the build kit players get has them
       - name: Stand-in game code library
         run: |
           gen=build/ci_stub_generated
@@ -114,8 +131,8 @@ jobs:
             'extern "C" const PPCHostOverride g_ppcHostOverrides[] = { { nullptr, nullptr } };' > $gen/ppc_regions.cpp
           echo ppc_regions.cpp > $gen/sources.txt
           echo 0123456789abcdef > $gen/stamp.txt
-          if [ "$RUNNER_OS" = Linux ]; then lib=build/ci_stub.so; llvm="--llvm /usr/lib/llvm-19/bin"; else lib=build/ci_stub.dll; llvm=""; fi
-          python tools/build_game_dll.py --game ci_stub --generated $gen --out $lib $llvm
+          if [ "$RUNNER_OS" = Linux ]; then lib=build/ci_stub.so; else lib=build/ci_stub.dll; fi
+          python tools/build_game_dll.py --game ci_stub --generated $gen --out $lib --llvm "$LLVM_BIN"
           python - "$lib" <<'PY'
           import sys
           data = open(sys.argv[1], 'rb').read()
@@ -175,8 +192,8 @@ jobs:
             echo "::group::$game ($app)"
             ok=0
             for try in 1 2 3; do
-              if cmake --preset ${{ matrix.preset }} -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 \
-                   -DRECOMP_GAMES=$game && cmake --build --preset ${{ matrix.preset }}; then ok=1; break; fi
+              if cmake --preset ${{ matrix.preset }} -DRECOMP_GAMES=$game && \
+                   cmake --build --preset ${{ matrix.preset }}; then ok=1; break; fi
               echo "::warning::$game standalone build failed (try $try), retrying in 30 s"
               sleep 30
             done

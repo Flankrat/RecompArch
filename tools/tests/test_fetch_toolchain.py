@@ -52,6 +52,76 @@ class FetchToolchainTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ft.extract_llvm(tar, os.path.join(self.dir, 'app'), 'windows')
 
+    def dev_tar(self, files, links=()):
+        """A release-like .tar.zst with files and (name, target) symbolic links."""
+        path = os.path.join(self.dir, 'LLVM-x.tar.zst')
+        with tarfile.open(path, 'w:zst') as t:
+            for n in files:
+                data = n.encode()
+                info = tarfile.TarInfo(f'LLVM-x/{n}')
+                info.size = len(data)
+                t.addfile(info, io.BytesIO(data))
+            for n, target in links:
+                info = tarfile.TarInfo(f'LLVM-x/{n}')
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                t.addfile(info)
+        return path
+
+    def listing(self, top):
+        return sorted(os.path.relpath(os.path.join(d, f), top).replace(os.sep, '/')
+                      for d, _, fs in os.walk(top) for f in fs)
+
+    @unittest.skipIf(sys.version_info < (3, 14), 'needs compression.zstd')
+    def test_developer_set_windows(self):
+        res = f'lib/clang/{ft.LLVM_MAJOR}/'
+        tar = self.dev_tar(['bin/clang.exe', 'bin/clang-cl.exe', 'bin/lld.exe', 'bin/llvm-ar.exe', 'bin/llvm-mt.exe',
+                            'bin/clang-scan-deps.exe', 'bin/clang-tidy.exe', 'bin/lldb.exe', res + 'include/stdint.h',
+                            res + 'lib/windows/clang_rt.builtins-x86_64.lib', 'lib/LLVMCore.lib', 'include/llvm/x.h'])
+        out = os.path.join(self.dir, 'dev')
+        ft.extract_llvm_developer(tar, out, 'windows', 'f' * 64)
+        got = self.listing(out)
+        for want in ('bin/clang.exe', 'bin/clang-cl.exe', 'bin/clang++.exe', 'bin/lld-link.exe', 'bin/ld.lld.exe',
+                     'bin/llvm-lib.exe', 'bin/llvm-ranlib.exe', 'bin/llvm-mt.exe', 'bin/clang-scan-deps.exe',
+                     res + 'include/stdint.h', res + 'lib/windows/clang_rt.builtins-x86_64.lib', ft.DEV_MARK):
+            self.assertIn(want, got)
+        for not_want in ('bin/clang-tidy.exe', 'bin/lldb.exe', 'lib/LLVMCore.lib', 'include/llvm/x.h'):
+            self.assertNotIn(not_want, got)
+        # clang-cl is clang under another name (the driver mode comes from the name)
+        self.assertEqual(open(os.path.join(out, 'bin', 'clang-cl.exe')).read(), 'bin/clang.exe')
+        # again: kept as it is (complete, same archive)
+        ft.extract_llvm_developer(tar, out, 'windows', 'f' * 64)
+        self.assertEqual(self.listing(out), got)
+        # a folder of another archive is not overwritten
+        with self.assertRaises(SystemExit):
+            ft.extract_llvm_developer(tar, out, 'windows', 'e' * 64)
+
+    @unittest.skipIf(sys.version_info < (3, 14), 'needs compression.zstd')
+    def test_developer_set_linux_follows_links(self):
+        major = ft.LLVM_MAJOR
+        tar = self.dev_tar([f'bin/clang-{major}', 'bin/lld', 'bin/llvm-ar', 'bin/clang-scan-deps',
+                            f'lib/clang/{major}/include/stdint.h'],
+                           [('bin/clang', f'clang-{major}'), ('bin/clang++', 'clang'), ('bin/ld.lld', 'lld'),
+                            ('bin/llvm-ranlib', 'llvm-ar')])
+        out = os.path.join(self.dir, 'dev')
+        ft.extract_llvm_developer(tar, out, 'linux', 'f' * 64)
+        got = self.listing(out)
+        for want in ('bin/clang', 'bin/clang++', 'bin/ld.lld', 'bin/llvm-ar', 'bin/llvm-ranlib'):
+            self.assertIn(want, got)
+        self.assertNotIn(f'bin/clang-{major}', got)
+        self.assertEqual(open(os.path.join(out, 'bin', 'clang++')).read(), f'bin/clang-{major}')
+
+    @unittest.skipIf(sys.version_info < (3, 14), 'needs compression.zstd')
+    def test_developer_set_needs_the_manifest_tool_on_windows(self):
+        tar = self.dev_tar(['bin/clang.exe', 'bin/lld.exe', 'bin/llvm-ar.exe', 'bin/clang-scan-deps.exe',
+                            f'lib/clang/{ft.LLVM_MAJOR}/include/stdint.h'])
+        with self.assertRaises(SystemExit):
+            ft.extract_llvm_developer(tar, os.path.join(self.dir, 'dev'), 'windows', 'f' * 64)
+
+    def test_developer_dir_follows_the_pin(self):
+        d = ft.developer_dir(self.dir, 'linux')
+        self.assertEqual(os.path.basename(d), f'llvm-{ft.LLVM_VERSION}-linux-dev')
+
     def test_python_finds_the_build_scripts(self):
         z = os.path.join(self.dir, 'python-embed.zip')
         with zipfile.ZipFile(z, 'w') as f:

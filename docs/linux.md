@@ -77,41 +77,40 @@ newer, for example Fedora 36, Debian 12, Ubuntu 22.04 or a current SteamOS 3.
 
 ## Building
 
-Clang 19 or newer is required (CI and the Linux release use clang 19). Known to work: Debian 13
-and Ubuntu 26.04 (clang 19 or newer from the distribution), and Ubuntu 22.04 with clang 19
-from apt.llvm.org and libstdc++ 13 from the `ppa:ubuntu-toolchain-r/test` PPA (CI uses the
-latter).
-
-The clang that older releases ship (Ubuntu 22.04 has clang 14, Ubuntu 24.04 has clang 18,
-Debian 12 has clang 14) is too old and is not tested. Get clang 19 and lld 19 from LLVM's own
-apt repository (https://apt.llvm.org; the commands are for Ubuntu and Debian, the repository
-is named after your release):
+The compiler is the LLVM release pinned in `tools/fetch_toolchain.py` (`LLVM_VERSION`, by
+version and SHA-256): the same clang builds the program, the Windows program, CI, the releases
+and the game code players build. Fetch it once (LLVM's official Linux x86-64 release, about
+1.2 GB to download, unpacked to a few hundred MB; LLVM's `.tar.zst` is read by Python 3.14 or
+newer, or with an older Python by the `zstd` command, package `zstd`):
 
 ```
-sudo apt-get install -y wget gnupg lsb-release
-wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
-echo "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-19 main" | sudo tee /etc/apt/sources.list.d/llvm-19.list
-sudo apt-get update
-sudo apt-get install -y clang-19 lld-19
+python3 tools/fetch_toolchain.py --developer
 ```
 
-Then tell CMake to use it: add `-DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19` to
-the `cmake --preset` line below, and `export RECOMP_LLVM=/usr/lib/llvm-19/bin` so the tools that
-build the game code find clang and `ld.lld` together.
+It goes into `build/toolchain-cache/llvm-<version>-linux-dev/` (or `$RECOMP_TOOLCHAIN_CACHE`,
+to share one copy between checkouts), where the `linux-clang` preset
+(`cmake/llvm-toolchain.cmake`) and `tools/build_game_dll.py` find it. When the pin moves to
+a new version, fetch again and configure into a new build folder (the configure says so).
 
-The other packages, with their Debian/Ubuntu names:
+The rest comes from your distribution: the C++ library is the system's libstdc++, which needs
+C++20 with `<format>`: libstdc++ 13 or newer (Debian 13 and Ubuntu 24.04 have 14 and 13;
+Ubuntu 22.04 gets 13 from the `ppa:ubuntu-toolchain-r/test` PPA, `g++-13`, as CI does).
+
+To use a clang of your own instead, use the `linux-clang-system` preset (clang and clang++ on
+the PATH, or `-DCMAKE_C_COMPILER=... -DCMAKE_CXX_COMPILER=...`). It is not supported: only the
+pinned version is built and tested, and the configure warns when yours is older.
+
+The other packages, with their Debian/Ubuntu names (`g++` brings libstdc++ and the system
+linker that clang uses):
 
 ```
-sudo apt-get install bison cmake flex libjson-perl ninja-build python3 \
+sudo apt-get install bison cmake flex g++ libjson-perl ninja-build python3 \
     libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl-dev libgbm-dev \
     libgl-dev libibus-1.0-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
     libusb-1.0-0-dev libvulkan-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev \
     libxfixes-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxss-dev \
     libxtst-dev wayland-protocols
 ```
-
-The compiler needs C++20 with `<format>`: clang 19 or newer with libstdc++ 13 or newer, or
-with libc++ 17 or newer.
 
 `CMakeLists.txt` fixes a download URL and a SHA-256 hash for everything the first configure
 fetches: the Vulkan and SPIR-V headers from Khronos, nod, vkd3d 2.1, dxvk-native 3.1.1 and

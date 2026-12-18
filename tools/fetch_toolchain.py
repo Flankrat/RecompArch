@@ -18,11 +18,25 @@ beside this GPL program's without combining with it. Every download is pinned by
 and SHA-256 and kept in a cache (default build/toolchain-cache), so packaging is repeatable
 and offline after the first time.
 
+The same pinned LLVM release also builds the program itself (one compiler everywhere: bump
+LLVM_VERSION and its SHA-256s below and the program, CI, releases and players' game code all
+move together). --developer unpacks the full compiler set the program's build needs (clang,
+clang-cl, clang++, lld-link / ld.lld, llvm-mt, llvm-rc, llvm-lib / llvm-ar, clang-scan-deps
+..., with clang's headers and runtime libraries) from the same release archive into
+<cache>/llvm-<version>-<platform>-dev/, which cmake/llvm-toolchain.cmake (the windows-clang
+and linux-clang presets) uses.
+
 Usage:
   python tools/fetch_toolchain.py --dest <folder> [--cache build/toolchain-cache]
       [--platform windows|linux]
+  python tools/fetch_toolchain.py --developer [--cache ...] [--platform windows|linux]
+  python tools/fetch_toolchain.py --print-developer-dir [--cache ...] [--platform ...]
+
+The cache defaults to $RECOMP_TOOLCHAIN_CACHE when set (several checkouts can share one
+download), else build/toolchain-cache in this checkout.
 """
 import argparse
+import contextlib
 import hashlib
 import os
 import shutil
@@ -111,6 +125,147 @@ LLVM_KEEP = {
     'windows': {'bin/clang.exe': 'bin/clang.exe', 'bin/lld-link.exe': 'bin/lld-link.exe'},
     'linux': {f'bin/clang-{LLVM_MAJOR}': 'bin/clang', 'bin/lld': 'bin/ld.lld'},
 }
+
+# --developer: the programs the program's own build uses, by the name each is started as, with
+# the other names it answers to. Each is one program that picks what it does by the name it
+# was started as (clang: clang++ / clang-cl drivers; lld: lld-link = COFF, ld.lld = ELF;
+# llvm-ar: ranlib / lib / dlltool; ...), so the other names are hard links to it (copies where
+# the file system has none). Required ones must be in the release; the rest are taken if there.
+# On Windows the release has them as separate identical files, on Linux as symbolic links.
+DEV_TOOLS = {   # program: (other names, required on windows, required on linux)
+    'clang': (('clang++', 'clang-cl', 'clang-cpp'), True, True),
+    'lld': (('lld-link', 'ld.lld'), True, True),
+    'llvm-ar': (('llvm-ranlib', 'llvm-lib', 'llvm-dlltool'), True, True),
+    'llvm-mt': ((), True, False),          # the Windows manifest tool (CMAKE_MT)
+    'llvm-rc': ((), False, False),         # resource compilers (the build uses the SDK's rc.exe)
+    'llvm-cvtres': ((), False, False),
+    'clang-scan-deps': ((), True, True),   # CMake's C++20 module scan
+    'llvm-nm': ((), False, False),
+    'llvm-objcopy': (('llvm-strip',), False, False),
+    'llvm-objdump': ((), False, False),
+    'llvm-readobj': (('llvm-readelf',), False, False),
+    'llvm-symbolizer': (('llvm-addr2line',), False, False),   # sanitizer stack traces
+}
+DEV_MARK = 'fetched-from.txt'   # written last: the folder is complete (archive name and SHA-256)
+
+
+@contextlib.contextmanager
+def open_release(archive):
+    """The release archive as a tarfile read front to back. LLVM compresses with zstd's long
+    window (zstd --long): Python 3.14's compression.zstd reads it; an older Python (Debian 13
+    has 3.13) uses the zstd command instead, when installed."""
+    if not archive.endswith('.zst'):
+        with tarfile.open(archive, 'r:*') as t:
+            yield t
+        return
+    try:
+        from compression.zstd import DecompressionParameter
+    except ImportError:
+        tool = shutil.which('zstd')
+        if not tool:
+            sys.exit('fetch_toolchain: reading LLVM\'s .tar.zst needs Python 3.14 or newer, or the zstd command')
+        p = subprocess.Popen([tool, '-d', '-c', '--long=31', archive], stdout=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=p.stdout, mode='r|') as t:
+                yield t
+        finally:
+            p.stdout.close()
+            if p.wait() not in (0, -13, 141):   # (stopped early: broken pipe)
+                sys.exit(f'fetch_toolchain: zstd failed on {archive}')
+        return
+    kw = {'options': {DecompressionParameter.window_log_max: 31}}
+    with tarfile.open(archive, 'r:zst', **kw) as t:
+        yield t
+
+
+def default_cache():
+    """$RECOMP_TOOLCHAIN_CACHE, else build/toolchain-cache in this checkout."""
+    return os.environ.get('RECOMP_TOOLCHAIN_CACHE') or os.path.join(REPO, 'build', 'toolchain-cache')
+
+
+def host_platform():
+    return 'windows' if os.name == 'nt' else 'linux'
+
+
+def developer_dir(cache, platform):
+    """Where --developer puts the compiler set of this pin: changing LLVM_VERSION moves it."""
+    return os.path.join(os.path.abspath(cache), f'llvm-{LLVM_VERSION}-{platform}-dev')
+
+
+def extract_llvm_developer(archive, out, platform, want_sha):
+    """The compiler set the program's build uses (DEV_TOOLS) and lib/clang/<major>/ (clang's
+    headers and runtime libraries) out of the release archive into out/. Unpacked into
+    out.part first, renamed when complete; an existing complete folder of the same archive
+    is kept as it is."""
+    mark = os.path.join(out, DEV_MARK)
+    stamp = f'{os.path.basename(archive)} {want_sha}\n'
+    if os.path.exists(mark) and open(mark, encoding='utf-8').read() == stamp:
+        print(f'LLVM {LLVM_VERSION} developer tools: {out} (already there)')
+        return out
+    if os.path.exists(out):
+        sys.exit(f'fetch_toolchain: {out} exists but is not a complete copy of {os.path.basename(archive)}: '
+                 'move it away and run again')
+    ext = '.exe' if platform == 'windows' else ''
+    res = f'lib/clang/{LLVM_MAJOR}/'
+    tmp = out + '.part'
+    if os.path.exists(tmp):
+        sys.exit(f'fetch_toolchain: {tmp} is left from an interrupted run: move it away and run again')
+    # pass 1: names and links (the Linux release's bin/clang is a link to clang-<major>)
+    with open_release(archive) as t:
+        members = {}
+        for m in t:
+            rel = m.name.split('/', 1)[1] if '/' in m.name else m.name
+            members[rel] = (m.issym(), m.linkname)
+
+    def resolve(rel):
+        for _ in range(8):
+            sym, link = members.get(rel, (False, ''))
+            if not sym:
+                return rel if rel in members else None
+            rel = os.path.normpath(os.path.join(os.path.dirname(rel), link)).replace(os.sep, '/')
+        return None
+    wanted = {}   # archive path of the file -> the program's name in bin/
+    for prog, (_, req_win, req_linux) in DEV_TOOLS.items():
+        src = resolve(f'bin/{prog}{ext}')
+        if src:
+            wanted[src] = prog
+        elif req_win if platform == 'windows' else req_linux:
+            sys.exit(f'fetch_toolchain: the LLVM release lacks bin/{prog}{ext}')
+    # pass 2: the files
+    copied = 0
+    with open_release(archive) as t:
+        for m in t:
+            if not m.isfile():
+                continue
+            rel = m.name.split('/', 1)[1] if '/' in m.name else m.name
+            if rel in wanted:
+                target = os.path.join(tmp, 'bin', wanted[rel] + ext)
+            elif rel.startswith(res):
+                target = os.path.join(tmp, *rel.split('/'))
+            else:
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with t.extractfile(m) as src, open(target, 'wb') as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            if platform == 'linux' and rel.startswith('bin/'):
+                os.chmod(target, 0o755)
+            copied += 1
+    if not os.path.isdir(os.path.join(tmp, *res.split('/'), 'include')):
+        sys.exit('fetch_toolchain: the LLVM release lacks clang headers')
+    # the other names of each program
+    for prog in wanted.values():
+        first = os.path.join(tmp, 'bin', prog + ext)
+        for alias in DEV_TOOLS[prog][0]:
+            other = os.path.join(tmp, 'bin', alias + ext)
+            try:
+                os.link(first, other)
+            except OSError:
+                shutil.copy2(first, other)
+    with open(os.path.join(tmp, DEV_MARK), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(stamp)
+    os.replace(tmp, out)
+    print(f'LLVM {LLVM_VERSION} developer tools: {copied} files in {out}')
+    return out
 
 
 def sha256(path):
@@ -240,11 +395,36 @@ def extract_python(archive, dest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--dest', required=True, help='the folder the toolchain goes into')
-    ap.add_argument('--cache', default=os.path.join(REPO, 'build', 'toolchain-cache'))
-    ap.add_argument('--platform', choices=sorted(FILES), default='windows')
+    ap.add_argument('--dest', help='the folder the toolchain goes into (the build kit)')
+    ap.add_argument('--developer', action='store_true',
+                    help="the full compiler set for building the program itself, into the cache's "
+                         "llvm-<version>-<platform>-dev folder (no --dest, no Python)")
+    ap.add_argument('--print-developer-dir', action='store_true',
+                    help='print where --developer puts it and stop (nothing downloaded)')
+    ap.add_argument('--cache', default=default_cache(),
+                    help='download cache (default: $RECOMP_TOOLCHAIN_CACHE, else build/toolchain-cache)')
+    ap.add_argument('--platform', choices=sorted(FILES),
+                    help='default: windows for the build kit, this computer for --developer')
     ap.add_argument('--app', default='the program', help='its name, for licenses/README-tools.txt')
     a = ap.parse_args()
+    if a.developer or a.print_developer_dir:
+        platform = a.platform or host_platform()
+        out = developer_dir(a.cache, platform)
+        if a.print_developer_dir:
+            print(out)
+            return
+        url, want = FILES[platform]['llvm']
+        mark = os.path.join(out, DEV_MARK)
+        name = urllib.parse.unquote(url.rsplit('/', 1)[1])
+        if os.path.exists(mark) and open(mark, encoding='utf-8').read() == f'{name} {want}\n':
+            # complete already: the archive itself isn't needed (CI caches only this folder)
+            print(f'LLVM {LLVM_VERSION} developer tools: {out} (already there)')
+            return
+        extract_llvm_developer(fetch(url, want, a.cache), out, platform, want)
+        return
+    if not a.dest:
+        ap.error('--dest is required (or --developer)')
+    a.platform = a.platform or 'windows'
     if sys.version_info < (3, 14):
         sys.exit('fetch_toolchain: needs Python 3.14 or newer (it reads .tar.zst)')
     files = FILES[a.platform]

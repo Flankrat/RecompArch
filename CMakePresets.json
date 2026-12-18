@@ -14,8 +14,38 @@
         {
             "name": "windows-clang",
             "inherits": "clang-base",
-            "displayName": "Windows with clang-cl",
-            "description": "clang-cl + lld-link with Ninja; the Windows SDK is found automatically",
+            "displayName": "Windows with the pinned LLVM's clang-cl",
+            "description": "clang-cl + lld-link + llvm-mt of the LLVM release pinned in tools/fetch_toolchain.py (python tools/fetch_toolchain.py --developer once), from a Visual Studio developer environment (its C++ library and the Windows SDK)",
+            "toolchainFile": "${sourceDir}/cmake/llvm-toolchain.cmake",
+            "cacheVariables": {
+                "RECOMP_REQUIRE_PINNED_LLVM": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows"
+            }
+        },
+        {
+            "name": "linux-clang",
+            "inherits": "clang-base",
+            "displayName": "Linux with the pinned LLVM's clang",
+            "description": "clang of the LLVM release pinned in tools/fetch_toolchain.py (python3 tools/fetch_toolchain.py --developer once) + Ninja; see docs/linux.md for the Linux libraries",
+            "toolchainFile": "${sourceDir}/cmake/llvm-toolchain.cmake",
+            "cacheVariables": {
+                "RECOMP_REQUIRE_PINNED_LLVM": "ON"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "windows-clang-system",
+            "inherits": "clang-base",
+            "displayName": "Windows with your own clang-cl (unsupported if older than the pin)",
+            "description": "clang-cl + lld-link + llvm-mt found on the PATH (e.g. Visual Studio's own); only the pinned LLVM is tested",
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang-cl",
                 "CMAKE_CXX_COMPILER": "clang-cl",
@@ -29,10 +59,10 @@
             }
         },
         {
-            "name": "linux-clang",
+            "name": "linux-clang-system",
             "inherits": "clang-base",
-            "displayName": "Linux with clang",
-            "description": "clang + Ninja; see docs/linux.md for the Linux libraries",
+            "displayName": "Linux with your own clang (unsupported if older than the pin)",
+            "description": "clang found on the PATH; only the pinned LLVM is tested",
             "cacheVariables": {
                 "CMAKE_C_COMPILER": "clang",
                 "CMAKE_CXX_COMPILER": "clang++"
@@ -52,6 +82,14 @@
         {
             "name": "linux-clang",
             "configurePreset": "linux-clang"
+        },
+        {
+            "name": "windows-clang-system",
+            "configurePreset": "windows-clang-system"
+        },
+        {
+            "name": "linux-clang-system",
+            "configurePreset": "linux-clang-system"
         }
     ]
 }

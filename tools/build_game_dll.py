@@ -113,8 +113,16 @@ def tool(llvm, name):
 
 def find_llvm(given):
     """The folder with clang and lld: --llvm, $RECOMP_LLVM, the copy shipped next to the
-    program (tools/llvm/bin), Visual Studio's LLVM, or PATH."""
+    program (tools/llvm/bin), in a source checkout the pinned LLVM's developer copy (the one the
+    program itself is built with: tools/fetch_toolchain.py --developer), Visual Studio's LLVM,
+    or PATH."""
     cands = [given, os.environ.get('RECOMP_LLVM'), os.path.join(REPO, 'tools', 'llvm', 'bin')]
+    try:
+        import fetch_toolchain
+        cands.append(os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(),
+                                                                fetch_toolchain.host_platform()), 'bin'))
+    except (ImportError, AttributeError):
+        pass   # an older kit without it
     if os.name == 'nt':
         vswhere = os.path.expandvars(r'%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe')
         if os.path.exists(vswhere):

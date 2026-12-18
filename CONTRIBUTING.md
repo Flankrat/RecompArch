@@ -52,8 +52,11 @@ These apply to every change.
 4. **Generic fixes before per-game ones.** If a game misbehaves, fix the runtime or the
    tools so every game benefits. A change in one game's recipe is for what really is
    specific to that game (a 60 fps patch, button names, a game's own bug).
-5. **Clang only.** RecompArch builds with clang (clang-cl on Windows). Microsoft's `cl`
-   and GCC are not supported, so don't add workarounds for them.
+5. **Clang only, one version.** RecompArch builds with clang (clang-cl on Windows): the LLVM
+   release pinned in `tools/fetch_toolchain.py`, the same everywhere (Windows, Linux, CI,
+   releases, players' game code; Android's app uses the NDK's clang). Microsoft's `cl` and
+   GCC are not supported, so don't add workarounds for them. To move to a new LLVM, change
+   the pin (version and SHA-256s) and fix what the new compiler reports.
 6. **The Xbox cores stay separate.** `cores/x360/`, `recipes/x360/` and `cores/xbox/` are
    MIT-licensed programs of their own that the launcher only starts. They never share
    code with the GPL parts, in either direction (README, "Licence"). The one thing both
@@ -67,12 +70,14 @@ The full steps are in the README's [Building](README.md#building) section and, f
 in [docs/linux.md](docs/linux.md). In short:
 
 ```
+python tools/fetch_toolchain.py --developer   # once: the pinned LLVM
 cmake --preset windows-clang        # or linux-clang
 cmake --build --preset windows-clang
 ```
 
-On Windows, `tools/dev_build.ps1` sets up the Visual Studio environment and builds from
-any PowerShell window. The first configure downloads the libraries (each pinned by hash).
+On Windows, `tools/dev_build.ps1` fetches the pinned LLVM, sets up the Visual Studio
+environment and builds from any PowerShell window. The first configure downloads the
+libraries (each pinned by hash).
 
 The program builds without any game. To run one, install your own disc and build its
 code, either with the launcher's buttons or with `out/recomparch_install` and

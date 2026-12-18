@@ -421,9 +421,18 @@ the command line, for testing.)
 
 * A PC with Windows 10 or later (Linux builds: see [docs/linux.md](docs/linux.md)).
 * The C++ tools of Visual Studio 2026 (any version from 2022 on works, and the free Build
-  Tools suffice), with the "Desktop development with C++" workload plus the "C++ Clang
-  Compiler for Windows" component. Clang 20 or later is required by the Xbox 360 core.
-* Python 3.10+, plus CMake 3.21+ and Ninja, which Visual Studio installs along with itself.
+  Tools suffice), with the "Desktop development with C++" workload: its C++ library and the
+  Windows SDK. (The Xbox 360 core also needs the "C++ Clang Compiler for Windows" component,
+  clang 20 or later.)
+* The compiler: the LLVM release pinned in `tools/fetch_toolchain.py` (`LLVM_VERSION`), the
+  same one that builds the game code players make, on Linux and in CI. Fetch it once with
+  `py -3 tools/fetch_toolchain.py --developer` (LLVM's official Windows x64 release, about
+  280 MB to download; into `build/toolchain-cache/llvm-<version>-windows-dev/`, or
+  `$env:RECOMP_TOOLCHAIN_CACHE` to share it between checkouts). `tools/dev_build.ps1` does
+  that for you. The `windows-clang-system` preset uses a clang-cl of your own from the PATH
+  instead (e.g. Visual Studio's): not supported, as only the pinned version is tested.
+* Python 3.14+ (for the fetch: it reads LLVM's `.tar.zst`), plus CMake 3.21+ and Ninja, which
+  Visual Studio installs along with itself.
 * Network access the first time you configure, which fetches the libraries (nod, SDL3, ImGui
   and others).
 * Optional: `libvkd3d-shader-1.dll`, needed for Vulkan and OpenGL rendering. MSVC cannot
@@ -462,8 +471,8 @@ sets that up from any PowerShell window.
    cmake --build --preset windows-clang
    ```
    Each game whose code was generated is compiled into its own library,
-   `out/game_code/<game>.dll`, which the program loads (`tools/build_game_dll.py`, with
-   Visual Studio's clang; only changed files are compiled again). Instead of steps 3 and 4,
+   `out/game_code/<game>.dll`, which the program loads (`tools/build_game_dll.py`, with the
+   pinned LLVM's clang; only changed files are compiled again). Instead of steps 3 and 4,
    the launcher's **Build the game's code** button does the same for the selected game.
    Configure with `-DRECOMP_GAMES=<game>` for one game's standalone program (named from its
    recipe, e.g. `ZeroGravityRecomp.exe`). The other preset is `linux-clang`. RecompArch
