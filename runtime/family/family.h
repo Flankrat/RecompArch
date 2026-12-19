@@ -1,0 +1,484 @@
+/* SPDX-License-Identifier: MIT (the licence text is at the end of this file) */
+/* family.h: the contract between RecompArch's hub child and a "console family".
+ *
+ * WHAT THIS IS, IN PLAIN WORDS
+ * ----------------------------
+ * When the player presses Play, the hub starts a second copy of RecompArch.exe (the "hub
+ * child", the HOST below) that plays one game. The host owns everything the player sees and
+ * touches: the window (or the picture inside the hub's window), the sound output with its
+ * volume, mute and level meter, the controllers and their mappings, the settings, the in-game
+ * overlay, the logs and the crash handler.
+ *
+ * A CONSOLE FAMILY is the code that runs one kind of console's games: "gc_wii" (GameCube and
+ * Wii, the runtime/ code that exists today), later "xbox" and "x360", and later still others.
+ * A family does not open windows, sound devices or controllers itself: it asks the host for
+ * them through the RaHost table below, and the host drives it through the RaFamily table.
+ *
+ * This is NOT a menu or a settings screen. The hub's settings pages are already split by
+ * console; this file is the internal plug the code of each console fits into, so every
+ * console gets the same window, sound, controllers, settings storage, overlay and crash
+ * handling without each one rebuilding them. A family can be compiled into the exe (gc_wii is)
+ * or, later, live in a DLL / .so next to it (owner decision D2, Dec 18 2026).
+ *
+ * WHY IT IS PLAIN C
+ * -----------------
+ * A family DLL may be built with another C runtime or other compiler settings than the exe
+ * (ReXGlue's DLLs use the DLL C runtime, RecompArch.exe the static one). C++ objects such as
+ * std::string must never cross between them; plain C structs, numbers and char pointers can.
+ * So: no C++ types here, every text is UTF-8 and zero-terminated, and the side that made a
+ * piece of memory is the side that frees it.
+ *
+ * WHY THIS FILE IS MIT AND NOT GPL-3.0-or-later LIKE THE REST OF runtime/
+ * ----------------------------------------------------------------------
+ * The Xbox cores' own code in cores/ is MIT and stays MIT (owner decision D4, Dec 18 2026).
+ * From batch 6 on that MIT code (cores/xbox/host, later cores/x360) implements this interface,
+ * so it has to include this header. A GPL header would make those MIT files GPL-only in
+ * practice; an MIT header keeps them MIT. The header holds only declarations (no RecompArch
+ * code), so nothing of the GPL program leaks through it, and the program as a whole is still
+ * GPL-3.0-or-later. The host's side (the .cpp files in runtime/family) is GPL-3.0-or-later as usual.
+ *
+ * VERSIONING
+ * ----------
+ * RA_FAMILY_ABI is the contract's version. It goes up only when something already here
+ * changes meaning or place; then the host refuses a family built for another version (with a
+ * log line saying so) instead of crashing. New things are only ever ADDED AT THE END of a
+ * struct; each struct starts with its own size (struct_size), so either side can tell whether
+ * the other one is new enough to have a field before using it (RA_HAS_FIELD below).
+ *
+ * WHAT WORKS IN THIS VERSION (batch 4, Dec 2026)
+ * ---------------------------------------------
+ * Batch 4 defines the whole contract and puts the GameCube/Wii runtime behind it with no
+ * change in behaviour. The host's functions marked "[later]" exist (so a family can be
+ * written against them) but answer RA_ERR_UNSUPPORTED until the batch that needs them:
+ * picture handover from another renderer (batch 6, the original Xbox), body tracking for
+ * Kinect (batch 9; a real sensor after it), settings rows stored per game (batch 8).
+ */
+#ifndef RECOMPARCH_FAMILY_H
+#define RECOMPARCH_FAMILY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---------------------------------------------------------------------------------------- */
+/* Versions, results, small helpers                                                          */
+/* ---------------------------------------------------------------------------------------- */
+
+#define RA_FAMILY_ABI 1
+
+/* What most calls return. Below zero: it didn't happen. */
+#define RA_OK 0
+#define RA_ERR_UNSUPPORTED (-1) /* this host/family doesn't do that (yet): not an error to log loudly */
+#define RA_ERR_FAILED (-2)      /* it was tried and failed; the log says why */
+#define RA_ERR_ARGS (-3)        /* a bad argument (a null pointer, a port out of range, a too-small buffer) */
+
+/* Whether a struct the other side gave you is new enough to hold a field:
+ *   if (RA_HAS_FIELD(RaFrame, frame, done_us)) ... */
+#define RA_HAS_FIELD(type, ptr, field) ((ptr)->struct_size >= offsetof(type, field) + sizeof((ptr)->field))
+
+/* How a family DLL marks its one exported function (RA_FAMILY_GET_NAME at the end). */
+#if defined(_WIN32)
+#define RA_FAMILY_EXPORT __declspec(dllexport)
+#else
+#define RA_FAMILY_EXPORT __attribute__((visibility("default")))
+#endif
+
+typedef struct RaHost RaHost;     /* what the host gives a family (filled in by the host) */
+typedef struct RaFamily RaFamily; /* what a family gives the host (a constant table)      */
+typedef struct RaGame RaGame;     /* one running game; only the family knows what's inside */
+
+/* ---------------------------------------------------------------------------------------- */
+/* The game the host wants played                                                            */
+/* ---------------------------------------------------------------------------------------- */
+
+/* Handed to probe() and open(). Every path is a folder or file on this machine, UTF-8. */
+typedef struct RaGameInfo
+{
+    uint32_t struct_size;
+    const char* game_id;       /* the release's ID, e.g. "RBXE01" ("" if unknown)                 */
+    const char* console;       /* the recipe's console folder: "gc", "wii", "x360", "xbox"; "" unknown */
+    const char* core;          /* the recipe's core: "core_gc_wii", "core_x360", "core_xbox"; "" none */
+    const char* install_dir;   /* the installed game data (games\<Name>\game\<ID>\)               */
+    const char* disc_image;    /* a disc image to read instead, or ""                               */
+    const char* game_code_lib; /* the game's code library built on this PC, or "" (gc_wii finds its own) */
+    /* Options from the command line that only this family understands (test aids, the
+     * crash-watch address...). The host passes them through untouched; NULL: none. Only a
+     * family compiled into the exe may use it (its layout is that family's own business). */
+    const void* family_options;
+} RaGameInfo;
+
+/* ---------------------------------------------------------------------------------------- */
+/* Pictures (the frame contract)                                                             */
+/* ---------------------------------------------------------------------------------------- */
+/* The host owns where the picture goes: its own window, or the shared textures the hub shows
+ * in its main window (runtime/platform/embed.h). Every finished frame of the game reaches the
+ * player in one of two ways:
+ *
+ *  1. The family draws with the HOST'S renderer (gc_wii does: its renderer IS the host's
+ *     Direct3D 11 / Vulkan / OpenGL backend). It then never calls present(); the host's
+ *     renderer already publishes the frame. Nothing to copy.
+ *  2. The family renders on its own (a software rasteriser's image in memory, or a texture of
+ *     its own GPU device) and hands each finished frame to present() as an RaFrame. The host
+ *     scales it to the game area keeping its shape (letterbox), draws the overlay on top and
+ *     shows it. [later: batch 6 for RA_FRAME_CPU_BGRA8, batch 7/7b for the GPU kinds]
+ *
+ * Size and shape: frame_target() tells the family how big the place it will be shown in is
+ * (so it can choose an internal resolution) and whether it has keyboard focus. The family's
+ * frame keeps its own size; `aspect` says what shape the picture should have on screen (4:3 or
+ * 16:9 even if the image is 640x480), and the host letterboxes to that.
+ *
+ * Pacing: the family runs the game at the console's own speed and calls present() once per
+ * finished frame from its own thread. present() never waits longer than the host's display
+ * needs (VSync on: up to one refresh; off: it doesn't wait); if the host is still showing the
+ * previous frame, the newer one replaces it (frames are dropped, never queued), so a slow
+ * display never slows the game down. The host counts shown frames for the
+ * "status: <fps> fps" line the hub shows. */
+
+typedef enum RaFrameKind
+{
+    RA_FRAME_CPU_BGRA8 = 1,      /* pixels in memory, 4 bytes each: blue, green, red, alpha (ignored) */
+    RA_FRAME_D3D11_NT = 2,       /* a Direct3D 11 texture shared by an NT handle (Windows)          */
+    RA_FRAME_D3D12_FENCED = 3,   /* a Direct3D 12 resource + a shared fence to wait on (Windows)    */
+    RA_FRAME_VULKAN_EXPORTED = 4 /* Vulkan image memory + semaphore exported as handles/fds (any OS) */
+} RaFrameKind;
+
+typedef struct RaFrame
+{
+    uint32_t struct_size;
+    RaFrameKind kind;
+    uint32_t width, height; /* the image's own size in pixels                                    */
+    float aspect;           /* the shape it should have on screen (width / height); 0: width / height */
+    /* RA_FRAME_CPU_BGRA8: the rows, top first; pitch = bytes from one row to the next. Only
+     * read during the present() call: the family may reuse the memory as soon as it returns. */
+    const void* pixels;
+    uint32_t pitch;
+    /* The GPU kinds: the shared handle of the image, and the fence/semaphore that is signalled
+     * with fence_value when the image is finished (the host waits for it before reading). */
+    void* shared_handle;
+    void* fence_handle;
+    uint64_t fence_value;
+    uint64_t done_us; /* when the frame was finished (any steady microsecond clock; for latency logs) */
+} RaFrame;
+
+/* Where the picture will be shown, for the family's choices. */
+typedef struct RaFrameTarget
+{
+    uint32_t struct_size;
+    uint32_t width, height; /* the game area (in the hub) or the window's inside, in pixels; 0 unknown yet */
+    uint32_t focused;       /* 1: the game has keyboard focus                                 */
+    uint32_t vsync;         /* 1: the player wants VSync (present waits for the display)      */
+    uint32_t refresh_mhz;   /* the display's refresh rate in millihertz (60000 = 60 Hz), 0 unknown */
+} RaFrameTarget;
+
+/* ---------------------------------------------------------------------------------------- */
+/* Sound                                                                                     */
+/* ---------------------------------------------------------------------------------------- */
+/* The family hands its FINAL mix (everything the console would send to the TV) to the host.
+ * The host owns the output device. It measures the loudest sample BEFORE it applies the
+ * player's volume and mute, so a muted run (--mute, RECOMP_MUTE=1, every PC test run) still
+ * reports real levels on the status line ("audio out ... frames/s, peak N"), the same way the
+ * GameCube/Wii games do. Mute only silences the speakers; the mixing never stops.
+ *
+ * Push (audio_push): the family calls it from its own audio thread whenever a block is ready,
+ * at the game's own pace. The host resamples to the device and keeps a short queue; if the
+ * family is too fast the oldest sound is dropped, if too slow the host fills silence (both
+ * are counted on the status line as "dropped" / "underruns").
+ * Pull (RaFamily.audio_pull, optional): for a family that would rather be asked for sound by
+ * the output's clock. [later: the host doesn't call it yet; families push] */
+
+typedef enum RaSampleFormat
+{
+    RA_SAMPLES_S16 = 1, /* signed 16-bit integers      */
+    RA_SAMPLES_F32 = 2  /* 32-bit floats, -1.0 to 1.0  */
+} RaSampleFormat;
+
+typedef struct RaAudioBlock
+{
+    uint32_t struct_size;
+    RaSampleFormat format;
+    const void* samples; /* interleaved: frame 0's channels, then frame 1's...                  */
+    uint32_t frames;     /* how many frames (one frame = one sample for every channel)          */
+    uint32_t channels;   /* 1 (mono), 2 (left, right) or 6 (5.1: L R C LFE SL SR); the host mixes down */
+    uint32_t rate;       /* frames per second, e.g. 48000                                       */
+} RaAudioBlock;
+
+/* ---------------------------------------------------------------------------------------- */
+/* Controllers and other input                                                               */
+/* ---------------------------------------------------------------------------------------- */
+/* The host owns every input device and the player's mappings (Options > Controllers,
+ * profiles, hotkeys, the GameCube adapter, real Wii Remotes...). A family never opens a
+ * device: it asks for the finished state of a port. */
+
+/* A pad in the Xbox 360 controller's layout and ranges (XInput's): what every family that
+ * expects a modern pad gets. Button bits are XInput's (0x1000 A, 0x2000 B, 0x0010 Start...). */
+typedef struct RaPad
+{
+    uint32_t struct_size;
+    uint32_t connected; /* 0: nothing plugged into this port          */
+    uint16_t buttons;
+    uint8_t lt, rt;     /* triggers, 0..255                            */
+    int16_t lx, ly;     /* left stick, -32768..32767, up is positive   */
+    int16_t rx, ry;     /* right stick                                 */
+} RaPad;
+
+/* A pointer on the game's picture (a Wii Remote's aim, a mouse, a touch, a light gun). */
+typedef struct RaPointer
+{
+    uint32_t struct_size;
+    uint32_t valid;   /* 0: pointing off the picture, or nothing to point with           */
+    float x, y;       /* -1..1 across the picture, (0,0) the centre, y up                */
+    uint32_t buttons; /* bit 0 primary (left / trigger), bit 1 secondary, bit 2 middle   */
+} RaPointer;
+
+/* BODY input, for Kinect games: where a player's joints are. Declared now so families and
+ * games can be written against it; the host fills it from either source in a later batch:
+ *  - POSED: built from the player's normal controls (a stick leans the body, a button
+ *    jumps...) through the mapping window, for players without a sensor (batch 9);
+ *  - SENSOR: from a real Kinect through an open driver (libfreenect / libfreenect2) or a
+ *    separate helper program, never by linking Microsoft's proprietary Kinect runtime into
+ *    the GPL program (owner decision D7; its own batch after batch 9).
+ * Joints follow the Kinect for Xbox 360 skeleton (20 joints, metres, the sensor at 0,0,0,
+ * looking along +z). The depth image is optional (some games read the player's outline). */
+#define RA_BODY_JOINTS 20
+#define RA_BODY_MAX 6
+
+typedef enum RaBodySource
+{
+    RA_BODY_NONE = 0,
+    RA_BODY_POSED = 1, /* made from the player's controls */
+    RA_BODY_SENSOR = 2 /* a real sensor                    */
+} RaBodySource;
+
+typedef struct RaJoint
+{
+    float x, y, z;  /* metres                                          */
+    uint32_t state; /* 0 not tracked, 1 guessed (inferred), 2 tracked  */
+} RaJoint;
+
+typedef struct RaBody
+{
+    uint32_t tracked; /* 0: this slot is empty */
+    RaJoint joint[RA_BODY_JOINTS];
+} RaBody;
+
+typedef struct RaBodyFrame
+{
+    uint32_t struct_size;
+    RaBodySource source;
+    uint64_t time_us;            /* when it was captured or made                              */
+    uint32_t count;              /* bodies in use in body[]                                   */
+    RaBody body[RA_BODY_MAX];
+    const uint16_t* depth;       /* millimetres per pixel, rows top first, or NULL            */
+    uint32_t depth_w, depth_h;   /* (depth and player_index stay valid until the next body() call) */
+    const uint8_t* player_index; /* which body each depth pixel belongs to (0 none), or NULL  */
+} RaBodyFrame;
+
+/* ---------------------------------------------------------------------------------------- */
+/* Settings                                                                                  */
+/* ---------------------------------------------------------------------------------------- */
+/* A family lists its settings as rows. The hub shows them on that console's own pages
+ * (Graphics, Controllers, Audio, System: the menus already split by console) next to the
+ * rows every console shares (fullscreen, VSync, volume...), and stores them in the same
+ * config.ini files: the hub's, with the game's own config.ini on top holding only what differs
+ * for that game. The family reads the value in use with RaHost.setting(). [later: batch 8
+ * shows and stores family rows; until then setting() gives the row's default]
+ *
+ * gc_wii lists none: its settings are the hub's built-in rows, unchanged. */
+
+typedef enum RaSettingType
+{
+    RA_SETTING_BOOL = 1,   /* "0" or "1"                                  */
+    RA_SETTING_INT = 2,    /* a whole number between min and max          */
+    RA_SETTING_FLOAT = 3,  /* a number between min and max                */
+    RA_SETTING_CHOICE = 4, /* one of `choices` ("Off|Bilinear|Nearest")   */
+    RA_SETTING_TEXT = 5    /* free text (a path, a server name)           */
+} RaSettingType;
+
+typedef struct RaSetting
+{
+    const char* key;     /* without the family's id: "resolution_scale" (stored as x360.resolution_scale) */
+    const char* label;   /* what the row says                                                   */
+    const char* help;    /* the tooltip: what it does, in plain words                           */
+    const char* page;    /* "graphics", "controllers", "audio" or "system"                      */
+    RaSettingType type;
+    const char* def;     /* the default, as text                                                */
+    const char* choices; /* RA_SETTING_CHOICE: the choices separated by '|'; else NULL          */
+    double min, max;     /* RA_SETTING_INT / FLOAT                                              */
+    uint32_t live;       /* 1: apply_settings() takes it while playing; 0: "needs a restart"    */
+} RaSetting;
+
+/* ---------------------------------------------------------------------------------------- */
+/* Folders, logs, crashes, notices, state                                                    */
+/* ---------------------------------------------------------------------------------------- */
+
+typedef enum RaPathKind
+{
+    RA_PATH_GAME = 1,        /* the game's own folder (games\<Name>\)                  */
+    RA_PATH_SAVES = 2,       /* where its saves go (the family may make subfolders)    */
+    RA_PATH_CACHE = 3,       /* things that can be made again (shader caches...)       */
+    RA_PATH_LOGS = 4,        /* where logs and dumps go                                */
+    RA_PATH_SCREENSHOTS = 5  /* where screenshots go                                   */
+    /* (the installed game data: RaGameInfo.install_dir) */
+} RaPathKind;
+
+typedef enum RaLogLevel
+{
+    RA_LOG_DEBUG = 0,
+    RA_LOG_INFO = 1,
+    RA_LOG_WARN = 2,
+    RA_LOG_ERROR = 3
+} RaLogLevel;
+
+typedef enum RaNoticeKind
+{
+    RA_NOTICE_INFO = 0,        /* blue border                                      */
+    RA_NOTICE_ACHIEVEMENT = 1, /* gold border                                      */
+    RA_NOTICE_WARNING = 2      /* amber border: something the player should know   */
+} RaNoticeKind;
+
+/* Whether the game is running or held (the hub shows it; Pause / Resume switch it). */
+typedef enum RaRunState
+{
+    RA_STATE_STARTING = 0,
+    RA_STATE_RUNNING = 1,
+    RA_STATE_PAUSED = 2,
+    RA_STATE_STOPPING = 3
+} RaRunState;
+
+/* ---------------------------------------------------------------------------------------- */
+/* What the host gives a family                                                              */
+/* ---------------------------------------------------------------------------------------- */
+/* Every function may be called from any thread unless it says otherwise. `host` is the
+ * table itself (pass it back). Strings the host returns stay valid as each call says. */
+struct RaHost
+{
+    uint32_t struct_size;
+    uint32_t abi; /* RA_FAMILY_ABI the host was built with */
+
+    /* Folders: writes the folder for `kind` into out (zero-terminated). The folder exists
+     * when this returns. */
+    int (*path)(const RaHost* host, RaPathKind kind, char* out, size_t out_size);
+
+    /* Settings: the value in use, as text, for one of this family's rows ("x360.vsync") or
+     * one of the settings every console shares (their config.ini names: "vsync",
+     * "fullscreen", "volume", "rumble", "internal_scale"...). On/off values are "1" / "0".
+     * NULL: no such key. The text stays valid until the next apply_settings() call. */
+    const char* (*setting)(const RaHost* host, const char* key);
+
+    /* Pictures (see "Pictures" above). present: once per finished frame; frame_target: any
+     * time (cheap). present returns RA_ERR_UNSUPPORTED for a kind this host can't show yet. */
+    int (*present)(const RaHost* host, const RaFrame* frame); /* [later: batch 6 / 7] */
+    int (*frame_target)(const RaHost* host, RaFrameTarget* out);
+
+    /* Sound (see "Sound" above): the final mix, pushed. */
+    int (*audio_push)(const RaHost* host, const RaAudioBlock* block);
+
+    /* Input: a port's pad after the player's mappings (port 0-3); the game's rumble back to the
+     * device mapped to that port (0..65535 per motor, 0 0 = off; only with Rumble on); the
+     * pointer; the body frame (RA_OK: one was written; RA_ERR_UNSUPPORTED: no body source); a
+     * named game action from the recipe's input_actions (0..1, e.g. "lean_left"). Read them at
+     * the console's polling rate; they are cheap. */
+    int (*pad)(const RaHost* host, uint32_t port, RaPad* out);
+    int (*rumble)(const RaHost* host, uint32_t port, uint16_t low, uint16_t high);
+    int (*pointer)(const RaHost* host, uint32_t port, RaPointer* out); /* [later]          */
+    int (*body)(const RaHost* host, RaBodyFrame* out);                 /* [later: batch 9] */
+    float (*action)(const RaHost* host, const char* name);             /* [later: batch 9] */
+
+    /* Logging: one line into the game's log, which the hub shows and every crash report
+     * carries. category: a short word ("gpu", "apu") put in front, or NULL. */
+    void (*log)(const RaHost* host, RaLogLevel level, const char* category, const char* text);
+
+    /* Crash context: a fact a crash report should carry ("title_update" = "3"). The host's
+     * crash handler catches every crash in the process and writes the report; a family that
+     * installs a crash/fault handler of its own (e.g. for memory-mapped hardware) must pass
+     * on everything that isn't its own, so the host's handler still sees real crashes. */
+    void (*crash_note)(const RaHost* host, const char* key, const char* value);
+
+    /* Overlay notice: a short message over the game for a few seconds (a toast on Android;
+     * always a log line too). */
+    void (*notice)(const RaHost* host, RaNoticeKind kind, const char* title, const char* text);
+};
+
+/* ---------------------------------------------------------------------------------------- */
+/* What a family gives the host                                                              */
+/* ---------------------------------------------------------------------------------------- */
+/* The life of one game, in the order the host calls things:
+ *
+ *   probe   "is this game yours?"            cheap, no side effects, may be asked about any game
+ *   open    load everything, ready to run    the game doesn't run yet; errors go into err
+ *   start   run                              may never return on desktops: the main thread
+ *                                            becomes the window's loop and the process ends
+ *                                            with the game
+ *   pause   hold / let go (1 / 0)            from the hub's Pause, the Android game menu
+ *   state   running or paused?               polled twice a second for the hub
+ *   reset   back to the console's power-on   optional (NULL: the hub restarts the child)
+ *   apply_settings  the hub saved settings   take what can change while playing
+ *   stop    the player pressed Stop          save what must be saved, quickly; the host ends
+ *                                            the process right after (forcibly after 5 s)
+ *
+ * One game per process: there is never a second open() in the same process. pause, state,
+ * apply_settings and stop may come from the host's pipe thread while the game runs. */
+struct RaFamily
+{
+    uint32_t struct_size;
+    uint32_t abi;              /* RA_FAMILY_ABI the family was built with                 */
+    const char* id;            /* "gc_wii", "xbox", "x360": also its settings' prefix     */
+    const char* name;          /* for logs and the hub: "GameCube / Wii"                  */
+    const RaSetting* settings; /* its settings rows (see "Settings"), or NULL             */
+    uint32_t setting_count;
+
+    int (*probe)(const RaHost* host, const RaGameInfo* game); /* 1 yours, 0 not */
+    RaGame* (*open)(const RaHost* host, const RaGameInfo* game, char* err, size_t err_size);
+    int (*start)(RaGame* game);
+    int (*pause)(RaGame* game, int paused);
+    RaRunState (*state)(RaGame* game);
+    int (*reset)(RaGame* game);          /* optional (NULL)                                 */
+    int (*apply_settings)(RaGame* game); /* optional                                        */
+    int (*stop)(RaGame* game);
+    /* Optional: one extra part for the hub's status line (e.g. "GPU 3.1 ms"), into out. The
+     * host writes the fps and audio parts itself. RA_ERR_UNSUPPORTED: nothing to add. */
+    int (*status)(RaGame* game, char* out, size_t out_size);
+    /* Optional: sound by the output's clock instead of audio_push. [later] */
+    int (*audio_pull)(RaGame* game, RaAudioBlock* out, uint32_t frames_wanted);
+    /* Optional: called by the host's crash handler before it writes a report, to flush a log
+     * or note what the console was doing. Must not allocate or take locks: the process is
+     * already broken. [later: the host calls it from batch 6] */
+    void (*on_crash)(RaGame* game);
+};
+
+/* A family in a DLL / .so exports one function with this shape under this name (the host
+ * looks it up). host_abi: the host's RA_FAMILY_ABI; a family that can't serve that version
+ * returns NULL. A family compiled into the exe has a function of the same shape under its
+ * own name (gc_wii: GcWii_Family). */
+typedef const RaFamily* (*RaFamilyGetFn)(uint32_t host_abi);
+#define RA_FAMILY_GET_NAME "ra_family_get"
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RECOMPARCH_FAMILY_H */
+
+/* MIT License
+ *
+ * Copyright (c) 2026 Flankrat and the RecompArch contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this
+ * software and associated documentation files (the "Software"), to deal in the Software
+ * without restriction, including without limitation the rights to use, copy, modify, merge,
+ * publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+ * to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or
+ * substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+ * PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+ * FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ * OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */

@@ -568,6 +568,19 @@ if(WIN32 OR LINUX)
                                                     RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                     RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_family_test: the console-family plumbing (runtime/family/family_core.cpp) driven
+    # by a made-up family: table checks, picking, launch order, the hub's commands (tools/family_test)
+    add_executable(recomparch_family_test tools/family_test/main.cpp runtime/family/family_core.cpp)
+    target_include_directories(recomparch_family_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_family_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_family_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_family_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_patch: applies the patches mods bring (BPS, UPS, IPS, xdelta) with the
     # program's own code; tools/patches.py runs it for xdelta patches (tools/recomparch_patch)
     # recomparch_patch_test: checks that code on made-up data (tools/patch_test)

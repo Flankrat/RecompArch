@@ -644,6 +644,12 @@ launcher starts; that is how they were built, not a licence requirement any more
 can move into the main program. While those folders stay MIT, they don't take code from the
 GPL parts.
 
+**`runtime/family/family.h` is under the MIT licence too** (the text is in the file): it is
+the plain-C interface between the program and each console's code (a "console family"), and
+the MIT cores above will include it when they move into the program, so it must not make them
+GPL-only. It holds declarations only; the program's side of it (`runtime/family/*.cpp`) is
+GPL-3.0-or-later like the rest of `runtime/`.
+
 **`recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's game options
 are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee Unlocked
 (GPL-3.0-or-later), with their authors' credit. They are data the build compiles into Melee's

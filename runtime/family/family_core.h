@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The host's side of family.h that needs nothing else of the runtime: checking a family's
+// table before trusting it, picking the family for a game, starting it in the right order, and
+// passing the hub's lifecycle commands (pause, resume, stop, reload-config) to whichever family
+// is playing. Kept apart from family_host.cpp (which uses the rest of the runtime: log, audio,
+// controllers) so recomparch_family_test can drive it with a made-up family and host.
+#pragma once
+
+#include "family/family.h"
+
+#include <cstddef>
+#include <string>
+
+// Whether a family's table can be used by this host: the same RA_FAMILY_ABI, a table at least
+// as big as version 1's, a name, every required function (probe, open, start, pause, state,
+// stop), and settings rows that make sense (Family_CheckSettings). Empty: fine; else why not,
+// in words for the log.
+std::string Family_Check(const RaFamily* family);
+// A family's settings rows: each has a key (unique, letters/digits/_ only), a label, a known
+// page, a known type, a default; a choice row has choices and its default among them; a
+// number row has min <= default <= max. Empty: fine; else the first problem.
+std::string Family_CheckSettings(const RaFamily* family);
+
+// The first family in `list` that passes Family_Check and whose probe says the game is its
+// own; nullptr if none. Families that fail the check are skipped, with the reason in *why
+// (when given), one line each.
+const RaFamily* Family_Pick(const RaFamily* const* list, size_t count, const RaHost* host,
+                            const RaGameInfo* game, std::string* why = nullptr);
+
+// Opens the game with the family, makes it the one the hub's commands go to, calls
+// `beforeStart` (the host starts its own services there: the hub's pipe, hotkeys...), then
+// starts it. Returns only if open or start failed (error set) or start returned (a family
+// that runs the game on another thread and gives the main thread back).
+bool Family_Launch(const RaFamily* family, const RaHost* host, const RaGameInfo* game,
+                   void (*beforeStart)(void* ctx), void* ctx, std::string& error);
+
+// The family playing now and its game. Until a game is open, `fallback` (set once by the
+// program: the GameCube/Wii family, the only one there was before family.h) takes the
+// commands, so a command that arrives early behaves as it did before.
+void Family_SetFallback(const RaFamily* family);
+void Family_SetActive(const RaFamily* family, RaGame* game);
+const RaFamily* Family_Active();
+RaGame* Family_ActiveGame();
+
+// The hub's lifecycle commands, for the family playing now
+void Family_Pause(bool paused);
+void Family_TogglePause();
+bool Family_Paused();
+// Stop: the family saves what it must; the caller ends the process afterwards
+void Family_Stop();
+// The hub saved settings: the family takes what can change while playing
+void Family_ApplySettings();
+// Reset to power-on: false if the family can't (the hub then restarts the game)
+bool Family_Reset();
