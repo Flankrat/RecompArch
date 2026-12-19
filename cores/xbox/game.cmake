@@ -34,12 +34,14 @@ function(recomparch_xbox_game dir)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host/main.c"
         # controllers from RecompArch's pad bridge (its XInputGetState / XInputSetState)
         "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host/pad_bridge.c"
+        # the picture inside RecompArch's window (cores/bridge/recomparch_embed.h, patches/0006)
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host/embed_present.c"
         # xboxrecomp's generic overrides table and diagnostics (unchanged template)
         "${XBOXRECOMP_DIR}/templates/new-game/src/recomp_manual.c"
         ${gen_sources} ${hook_sources})
     target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
     target_include_directories(${app_name} PRIVATE "${gen}" "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/cores/bridge")
-    target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid xinput winmm dbghelp)
+    target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
     if(MSVC)
         target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)
         target_compile_options(${app_name} PRIVATE $<$<COMPILE_LANGUAGE:C>:/bigobj>)   # not for the icon's .rc

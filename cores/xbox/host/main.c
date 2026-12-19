@@ -5,8 +5,9 @@
 // Based on xboxrecomp's templates/new-game/src/main.c (github.com/sp00nznet/xboxrecomp,
 // v0.18.0, Copyright (c) 2026 sp00nz, MIT licence). RecompArch's changes, under the same
 // licence (cores/xbox/LICENSE): the game folder comes from the command line instead of
-// constants, output goes to a log file next to the program, and the window title is the
-// recipe's (RX_TITLE, set by cores/xbox/game.cmake).
+// constants, output goes to a log file next to the program, the window title is the
+// recipe's (RX_TITLE, set by cores/xbox/game.cmake), and the picture can be drawn inside
+// RecompArch's own window instead (embed_present.c).
 //
 //   <program> [--game <folder with default.xbe>]
 // Without --game: the current folder if it holds default.xbe (RecompArch's launcher starts
@@ -26,6 +27,7 @@
 
 /* xboxrecomp runtime headers */
 #include <xbox/xboxrecomp.h>
+#include "embed_present.h"   /* the picture inside RecompArch's window */
 
 /*
  * If xboxrecomp.h is not an umbrella header in your setup, include
@@ -590,6 +592,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     g_xbox_mem_offset = xbox_GetMemoryOffset();
     printf("Xbox memory mapped. Offset: 0x%llX\n", (unsigned long long)g_xbox_mem_offset);
+    /* Display > Render to the main window (RecompArch's bridge set RECOMP_EMBED): the picture
+     * goes into the hub's window (embed_present.c). Only now, after the guest's fixed addresses
+     * are reserved: the Direct3D 11 device loads the graphics driver's DLLs, which must not land
+     * where the guest's memory goes. */
+    ra_xbox_embed_start();
     /* (guest memory is there now: follow the D3D device's GPU semaphore, found above) */
     if (s_d3d_device_ptr && getenv("RECOMP_PB_EXEC"))
         CloseHandle(CreateThread(NULL, 0, follow_d3d_semaphore, NULL, 0, NULL));
