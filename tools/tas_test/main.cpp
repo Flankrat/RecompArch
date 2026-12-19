@@ -2186,14 +2186,14 @@ static void CaseShotsWideFolder()
     const fs::path odd = home / fs::path(std::u16string(u"\u6F22\u5B57_\u03A9\u2603"));
     fs::create_directories(odd);
     fs::current_path(odd);
-    Tas_SetOutDir("out");
+    Tas_SetOutDir("out");   // (the out folder is made absolute here, inside the odd folder)
+    fs::current_path(home);
     Script("w.tas", "shot wide\nwait 1\n");
     Load("w.tas");
     At(0);
     size_t m = LogCount();
     Poll();
     Tas_OnPresent(ShotPathCb);
-    fs::current_path(home);
     Check("callback_called", s_shotPaths.size() == 1, "the picture writer was called " + std::to_string(s_shotPaths.size()) + " times (expected 1); " + Recent(m));
     if (s_shotPaths.size() == 1)
     {
