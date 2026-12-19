@@ -1525,10 +1525,10 @@ void DrawBrowserDetails(const std::shared_ptr<GameBananaCatalog>& catalog)
     const bool entryAwaitingDetails = catalog->pendingDetailIds.count(modEntry->id) != 0;
     if (!modEntry->details && !entryAwaitingDetails)
         RequestDetailsWhileLocked(catalog, { modEntry->id });
-    // Checked again after the request: a fetch started this frame counts as loading, and so does the
-    // wait before a failed fetch is tried again (the loading line stays until the next attempt).
-    const bool detailsFetchUnderway = catalog->pendingDetailIds.count(modEntry->id) != 0 ||
-                                      DetailsRetryWaitingWhileLocked(*catalog, modEntry->id);
+    // Checked again after the request: a fetch started this frame counts as loading. The wait before
+    // a failed fetch is tried again does not: it shows the failure, as a mod whose fetch always
+    // fails would otherwise read "Fetching..." for good.
+    const bool detailsFetchUnderway = catalog->pendingDetailIds.count(modEntry->id) != 0;
 
     ImGui::Spacing();
     if (!modEntry->details)

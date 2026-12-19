@@ -625,7 +625,7 @@ void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::v
     if (variantFolders.size() < 2) return;
     // A folder missing from the settings would be placed after every listed one by the next scan,
     // so behind its own switched-off siblings; listing the first variant here keeps it ahead of
-    // them. One already listed keeps its place and its on/off choice: the siblings go after it anyway.
+    // them. One already listed keeps its place: the siblings go after it anyway.
     const std::string& firstVariant = variantFolders.front();
     const bool firstAlreadyListed = std::any_of(settings.begin(), settings.end(), [&](const ModSetting& setting) {
         return EqualIgnoringCase(setting.folder, firstVariant);
@@ -637,6 +637,11 @@ void Mods_PlaceInstalledVariants(std::vector<ModSetting>& settings, const std::v
         std::erase_if(settings, [&](const ModSetting& setting) { return EqualIgnoringCase(setting.folder, variantFolder); });
         settings.push_back(ModSetting{ variantFolder, false });
     }
+    // Every later variant is off now, so a first variant that an earlier install left switched off
+    // (an update of a mod whose variants were all off) would leave no variant on at all: switch it
+    // on, so the updated mod works again.
+    for (ModSetting& setting : settings)
+        if (EqualIgnoringCase(setting.folder, firstVariant)) setting.enabled = true;
 }
 
 std::map<std::string, ModOverride> Mods_BuildOverlay(const std::vector<ModInfo>& modList, const std::vector<std::string>& gameFilePaths, const fs::path& installedFilesDir)

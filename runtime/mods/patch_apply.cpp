@@ -284,7 +284,16 @@ bool ApplyIps(const std::vector<uint8_t>& patch, const uint8_t* source, uint64_t
         }
     }
     if (pos + 3 <= patch.size())   // the truncation extension: the file's new size
-        out.Resize((patch[pos] << 16) | (patch[pos + 1] << 8) | patch[pos + 2]);
+    {
+        // (a failed Resize used to be ignored here: the patch then counted as applied with the
+        // file left at its longer size)
+        const uint32_t newSize = (patch[pos] << 16) | (patch[pos + 1] << 8) | patch[pos + 2];
+        if (!out.Resize(newSize) && newSize)
+        {
+            error = kPatchNoRoom;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -313,7 +322,13 @@ bool ApplyVcdiff(const std::vector<uint8_t>& patch, const uint8_t* source, uint6
                                   cap, 0);
         if (r == 0)
         {
-            out.Resize(got);
+            // cut the output to what xdelta3 wrote; if that fails the file would keep its
+            // zero tail, so the patch has not been applied
+            if (!out.Resize(got) && got)
+            {
+                error = kPatchNoRoom;
+                return false;
+            }
             return true;
         }
         if (r == ENOSPC && cap < (1ull << 35))

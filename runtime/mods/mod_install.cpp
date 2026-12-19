@@ -1489,6 +1489,22 @@ bool ModInstall_RemoveFolder(const InstallTargets& targets, const std::string& f
         if (record.mods.size() == 1 && EqualIgnoringCase(record.mods.front(), folder))
             return ModInstall_Remove(targets, record.modId, message);
 
+    // A folder that is not there, and that no record lists, was not removed by this call: say so
+    // instead of "removed" (the delete helper counts a missing folder as done, which is right for
+    // a record's folders but not for a person asking to remove one folder by name). A folder a
+    // record still lists goes on to be dropped from the record below.
+    std::error_code existenceError;
+    const bool listedInRecord = std::any_of(records.begin(), records.end(), [&](const InstalledMod& record) {
+        return std::any_of(record.mods.begin(), record.mods.end(),
+                           [&](const std::string& modFolder) { return EqualIgnoringCase(modFolder, folder); });
+    });
+    if (!listedInRecord && !std::filesystem::exists(longModsDir / PathFromUtf8(folder), existenceError) && !existenceError)
+    {
+        message = std::format("{} is not in the mods folder; nothing was removed.", folder);
+        WriteLogLine(logLevelInfo, message);
+        return false;
+    }
+
     const bool succeeded = DeleteOrRecycle(longModsDir / PathFromUtf8(folder), longModsDir, targets.recycle);
     message = succeeded ? std::format("{} removed ({}).", folder, RecycleBinWording())
                         : std::format("{} could not be removed.", folder);
