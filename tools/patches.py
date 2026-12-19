@@ -332,7 +332,9 @@ def _vc_window(seg, tgt_len, data, inst, addr):
 def find_tool():
     """recomparch_patch built with the project (out/ or a build folder's out/), or None."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    names = ['recomparch_patch.exe', 'recomparch_patch']
+    # (the Windows program only where this Python runs on Windows: under WSL a checkout on
+    # /mnt/c holds both builds, and the .exe is not what a Linux process should run)
+    names = ['recomparch_patch.exe', 'recomparch_patch'] if os.name == 'nt' else ['recomparch_patch']
     for d in [os.path.join(root, 'out')] + sorted(glob.glob(os.path.join(root, 'build', '*', 'out'))):
         for n in names:
             if os.path.isfile(os.path.join(d, n)):

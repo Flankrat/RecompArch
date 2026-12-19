@@ -10,16 +10,19 @@ generated text.
   python -m unittest discover -s tools/tests      (from the repo root)
 """
 import os
-import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TOOLS)
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cxx_compiler import find_cxx   # noqa: E402
 
-CXX = shutil.which('g++') or shutil.which('clang++')
+
+CXX = find_cxx()
 
 PROGRAM = r'''
 #include "runtime/cpu/ppc_context.h"
@@ -86,7 +89,7 @@ class Helpers(unittest.TestCase):
             src, exe = os.path.join(tmp, 't.cpp'), os.path.join(tmp, 't.exe')
             with open(src, 'w') as f:
                 f.write(PROGRAM)
-            subprocess.run([CXX, '-std=c++20', '-I', ROOT, '-o', exe, src], check=True)
+            subprocess.run([*CXX, '-std=c++20', '-I', ROOT, '-o', exe, src], check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.split('\n')
         # (MSR FE0/FE1 off: the bits only, no exception)
         self.assertEqual(out[0], '1 84000000 0 c4000010 0')

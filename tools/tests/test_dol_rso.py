@@ -231,10 +231,12 @@ def make_module():
 
 
 seen_images = []
+seen_seeds = []   # the seed list of each call, as find_functions got it
 
 
 def fake_find_functions(image, seeds=(), log=None):
     seen_images.append(image)
+    seen_seeds.append(list(seeds))
     return None, []
 
 
@@ -246,6 +248,7 @@ class RsoDumpEndTest(unittest.TestCase):
         with open(os.path.join(self.dir, 'home.rso'), 'wb') as fp:
             fp.write(self.module)
         del seen_images[:]
+        del seen_seeds[:]
 
     def run_main(self, dump):
         with open(os.path.join(self.dir, 'mem2_dump.bin'), 'wb') as fp:
@@ -274,6 +277,8 @@ class RsoDumpEndTest(unittest.TestCase):
         self.assertEqual(info['data'], [[base + DATA_OFF, DATA_SIZE], [base + RODATA_OFF, RODATA_SIZE]])
         self.assertEqual(info['hash'], rso.fnv1a64(self.module[TEXT_OFF:TEXT_OFF + TEXT_SIZE]))
         img = seen_images[0]
+        # the one seed is the module's first code address (rso.py passes [code_memory_address])
+        self.assertEqual(seen_seeds, [[info['text']]])
         self.assertEqual(img.data[0].data, self.module[DATA_OFF:])
         self.assertEqual([s.index for s in img.data], [2, 3])
 

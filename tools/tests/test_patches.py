@@ -9,6 +9,7 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import patches   # noqa: E402
@@ -185,6 +186,23 @@ VCDIFF_LZMA = [   # 1170 bytes
     '4d44015434018105240153240126240145440113640824015524017d340e650138641024112412640413926022fd377a585a000000ff12d9',
     '41020021010c0000008f98419c01002100811f7f0f491181136f8110863586741782142d825d815564208721825281118b5c',
 ]
+
+
+class FindToolTest(unittest.TestCase):
+    """find_tool lists the Windows program only where Python runs on Windows: a checkout on
+    /mnt/c seen from WSL holds recomparch_patch.exe too, which a Linux process can't run."""
+
+    def find(self, os_name):
+        with mock.patch.object(patches.os, 'name', os_name), \
+                mock.patch.object(patches.os.path, 'isfile', lambda path: True), \
+                mock.patch.object(patches.glob, 'glob', lambda pattern: []):
+            return patches.find_tool()
+
+    def test_windows_prefers_the_exe(self):
+        self.assertEqual(os.path.basename(self.find('nt')), 'recomparch_patch.exe')
+
+    def test_elsewhere_skips_the_exe(self):
+        self.assertEqual(os.path.basename(self.find('posix')), 'recomparch_patch')
 
 
 if __name__ == '__main__':
