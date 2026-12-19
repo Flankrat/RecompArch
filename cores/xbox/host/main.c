@@ -480,7 +480,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     for (int a = 1; a < __argc; a++)
         if (strcmp(__argv[a], "--mute") == 0) _putenv("RECOMP_MUTE=1");
     if (getenv("RECOMP_MUTE") && getenv("RECOMP_MUTE")[0] == '1') {
-        /* The toolkit's APU opens no audio device at all under RECOMP_MUTE=1 (patches/0004);
+        /* The toolkit's APU opens no audio device at all under RECOMP_MUTE=1 (patches/0004) but
+         * still mixes, and logs the mix's loudest sample every 3 s (patches/0005);
          * this stays as a second belt for anything else that plays. */
         waveOutSetVolume(NULL, 0);
         printf("[host] muted (RECOMP_MUTE)\n");   /* (stdout: the log's start; stderr appends) */
