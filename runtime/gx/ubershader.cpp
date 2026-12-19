@@ -15,8 +15,12 @@
 // its derivatives. (Unrolled 16 times over, with eight texture cases per sample, the shader was
 // so big that the Adreno 830's driver lost the GPU device on its first frames.) The vertex
 // shader's short loops stay unrolled. The state's choices are plain branches on constants, and
-// values picked by a state field go through small if-chains instead of indexing arrays or
-// vectors at run time.
+// values picked by a state field go through small select chains (?:) instead of indexing arrays
+// or vectors at run time. The helper functions written here do not return early: each ends in
+// one return, because NVIDIA's OpenGL driver mishandled the "returned" flag an early return
+// compiles to (the comment above konstColor in the pixel ubershader). The shared pick helpers'
+// (shadergen.h) one-line early returns compile to plain selects, with no flag; neither compiled
+// ubershader has a flag left (W3, Dec 18 2026, checked on the DXBC).
 #include "ubershader.h"
 #include "vertex_loader.h"
 
@@ -76,12 +80,14 @@ cbuffer VSConst : register(b0)
     uint4 u_postMtx[2];
     uint4 u_chan;
 };
+// (VertexRound and LinePtOffset end in one select, with no early return: an early return becomes a
+// "returned" flag that NVIDIA's OpenGL driver does not always honour; see konstColor in the
+// pixel ubershader for the whole story. Both sides are computed; the unused one is thrown away.)
 float2 VertexRound(float4 p)
 {
-    if (vertexRound.x == 0.0 || p.w != 1.0) return p.xy;
     float2 half_ = vertexRound.yz * 0.5;
-    float2 ss = round((p.xy + 1.0) * half_);
-    return ss / half_ - 1.0;
+    float2 rounded = round((p.xy + 1.0) * half_) / half_ - 1.0;
+    return (vertexRound.x == 0.0 || p.w != 1.0) ? p.xy : rounded;
 }
 // Lines and points are drawn as quads (renderer.cpp ExpandLinesPoints): each corner moved out
 // by half the line width / point size, as Dolphin's VS expansion (ShaderGenCommon.cpp
@@ -90,10 +96,10 @@ float2 VertexRound(float4 p)
 float2 LinePtOffset(uint ex)
 {
     float sx = (ex & 1u) != 0 ? 1.0 : -1.0;
-    if ((ex & 4u) != 0)
-        return (ex & 16u) != 0 ? float2(sx * linePt.z / linePt.x, 0.0) : float2(0.0, sx * -linePt.z / linePt.y);
+    float2 lineOffset = (ex & 16u) != 0 ? float2(sx * linePt.z / linePt.x, 0.0) : float2(0.0, sx * -linePt.z / linePt.y);
     float2 sgn = float2(sx, (ex & 2u) != 0 ? -1.0 : 1.0);
-    return sgn * linePt.ww / linePt.xy;
+    float2 pointOffset = sgn * linePt.ww / linePt.xy;
+    return (ex & 4u) != 0 ? lineOffset : pointOffset;
 }
 float3 LinePtTex(uint ex, uint i, float3 t)
 {
@@ -204,8 +210,7 @@ float lightFactor(uint reg, uint light, float3 pos, float3 n)
         attn = 1.0;
         if (length(ldir) == 0.0) ldir = n;
     }
-    if (diffuse == 0) return attn;
-    return diffuse == 2 ? attn * max(0.0, dot(ldir, n)) : attn * dot(ldir, n);
+    return diffuse == 0 ? attn : diffuse == 2 ? attn * max(0.0, dot(ldir, n)) : attn * dot(ldir, n);
 }
 
 // one lighting channel's result; c and a are its colour and alpha control registers
@@ -409,45 +414,49 @@ int4 swapped(int4 v, uint table)
     uint ba = pick4(u_ksel[(table * 2u + 1u) >> 2], (table * 2u + 1u) & 3u);
     return int4(ipick4(v, rg & 3), ipick4(v, (rg >> 2) & 3), ipick4(v, ba & 3), ipick4(v, (ba >> 2) & 3));
 }
+// The helpers below that pick a value by a state field (a selector from the constants) each end in
+// ONE return of one select expression, never an early "if (...) return" followed by more code.
+// Why: a return in the middle of a function is compiled (the HLSL is inlined into DXBC, which has
+// no functions) into a "returned" flag: the first block sets the result and the flag, and the
+// code after it runs inside an if on the flag being clear. NVIDIA's OpenGL driver (RTX 4070,
+// 621.47, the SPIR-V path) runs that second block even when the flag is set, so the later code
+// overwrites the result. In colorIn that made every constant input (ONE, HALF, KONST, ZERO:
+// selectors 12-15) read the rasterized colour instead, and Black Knight's movie frames, which
+// multiply the texture by the vertex colour with ZERO as input A and D, came out white (W3,
+// Dec 18 2026: checked value by value with debug outputs on the same FIFO frame; Vulkan on the
+// same card, and OpenGL with specialized shaders, where the selectors are constants and no flag
+// exists, were right). A select expression compiles to plain conditional moves (movc), with
+// no flag and no branch, so every driver computes it the same way.
 // the constant colours a KSEL selection picks: 0-7 the fractions 8/8 .. 1/8, then the konst
 // registers' channels
 int konstFrac(uint s) { return s == 0 ? 255 : s == 1 ? 223 : s == 2 ? 191 : s == 3 ? 159 : s == 4 ? 128 : s == 5 ? 96 : s == 6 ? 64 : 32; }
 int4 konstReg(uint s) { uint idx = s & 3; return idx == 0 ? konst[0] : idx == 1 ? konst[1] : idx == 2 ? konst[2] : konst[3]; }
 int3 konstColor(uint s)
 {
-    if (s < 8) { int v = konstFrac(s); return int3(v, v, v); }
-    if (s < 12) return int3(0, 0, 0);
+    int f = konstFrac(s);
     int4 kk = konstReg(s);
-    if (s < 16) return kk.rgb;
-    if (s < 20) return kk.rrr;
-    if (s < 24) return kk.ggg;
-    if (s < 28) return kk.bbb;
-    return kk.aaa;
+    return s < 8 ? int3(f, f, f) : s < 12 ? int3(0, 0, 0) : s < 16 ? kk.rgb : s < 20 ? kk.rrr : s < 24 ? kk.ggg : s < 28 ? kk.bbb : kk.aaa;
 }
 int konstAlpha(uint s)
 {
-    if (s < 8) return konstFrac(s);
-    if (s < 16) return 0;
     int4 kk = konstReg(s);
-    if (s < 20) return kk.r;
-    if (s < 24) return kk.g;
-    if (s < 28) return kk.b;
-    return kk.a;
+    return s < 8 ? konstFrac(s) : s < 16 ? 0 : s < 20 ? kk.r : s < 24 ? kk.g : s < 28 ? kk.b : kk.a;
 }
 struct Regs { int4 prev, c0, c1, c2, textemp, rastemp, konsttemp; };
 int4 regOut(Regs g, uint i) { return i == 0 ? g.prev : i == 1 ? g.c0 : i == 2 ? g.c1 : g.c2; }
-// a TEV stage's colour and alpha inputs by their selector values; the zero input comes from a
-// uniform (the `zero` constant) instead of a literal, to work around an Adreno driver problem
+// a TEV stage's colour and alpha inputs by their selector values: 0-7 the four colour registers
+// (colour, then alpha replicated), 8-9 the texture, 10-11 the rasterized colour, 12 ONE, 13 HALF,
+// 14 KONST, 15 ZERO; the zero input comes from a uniform (the `zero` constant) instead of a
+// literal, to work around an Adreno driver problem
 int3 colorIn(Regs g, uint s)
 {
-    if (s >= 12) return s == 12 ? int3(255, 255, 255) : s == 13 ? int3(128, 128, 128) : s == 14 ? g.konsttemp.rgb : zero.rgb;
     int4 r = s < 8 ? regOut(g, s >> 1) : s < 10 ? g.textemp : g.rastemp;
-    return (s & 1) ? r.aaa : r.rgb;
+    int3 picked = (s & 1) ? r.aaa : r.rgb;
+    return s < 12 ? picked : s == 12 ? int3(255, 255, 255) : s == 13 ? int3(128, 128, 128) : s == 14 ? g.konsttemp.rgb : zero.rgb;
 }
 int alphaIn(Regs g, uint s)
 {
-    if (s < 4) return regOut(g, s).a;
-    return s == 4 ? g.textemp.a : s == 5 ? g.rastemp.a : s == 6 ? g.konsttemp.a : 0;
+    return s < 4 ? regOut(g, s).a : s == 4 ? g.textemp.a : s == 5 ? g.rastemp.a : s == 6 ? g.konsttemp.a : 0;
 }
 // a TEV stage's regular (lerp) combiner, one component at a time
 int tevRegular(int a, int b, int c, int d, uint bias, uint op, uint scale)
@@ -506,12 +515,13 @@ float3 texIn(PSIn i, uint t)
 {
     return t == 0 ? i.tex0 : t == 1 ? i.tex1 : t == 2 ? i.tex2 : t == 3 ? i.tex3 : t == 4 ? i.tex4 : t == 5 ? i.tex5 : t == 6 ? i.tex6 : i.tex7;
 }
+// (one select at the end, no early return: see konstColor's comment above)
 int2 fixUV(PSIn i, uint t, uint ntex)
 {
-    if (t >= ntex) return int2(0, 0);
     float3 tc = texIn(i, t);
     float2 uvf = (tc.z == 0.0) ? tc.xy : tc.xy / tc.z;
-    return int2(uvf * float2(texDim[t].zw) * 128.0);
+    int2 fixedCoordinate = int2(uvf * float2(texDim[t].zw) * 128.0);
+    return t < ntex ? fixedCoordinate : int2(0, 0);
 }
 
 PSOut main(PSIn i)
