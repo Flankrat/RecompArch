@@ -17,3 +17,7 @@ void AudioOut_PushSpeaker(int channel, const int16_t* samples, uint32_t sampleCo
 void AudioOut_PushGBA(int port, const int16_t* frames, uint32_t frameCount, uint32_t sampleRate);
 // Stereo s16 from the emulated Skylanders portal's speaker (ios/usb/emulated/skylander.cpp)
 void AudioOut_PushPortal(const int16_t* lr, uint32_t frames, uint32_t sampleRate);
+// A console family's final mix (family/family.h audio_push), 16-bit stereo in host order: its
+// level and frame count go to the status line even when no output device is open (a muted
+// family run opens none), then it plays like the disc stream (audio/audio_family.cpp)
+void AudioOut_PushFamily(const int16_t* lr, uint32_t frames, uint32_t sampleRate);

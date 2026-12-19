@@ -1,0 +1,64 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT; its APU library
+is from xemu, LGPL-2.1-or-later), applied by cores/xbox/CMakeLists.txt after 0006. A host can
+play the APU's final mix itself: xbox_ApuSetMixSink(sink), called before the APU starts, hands
+every 256-sample period (stereo, 16-bit, 48000 Hz: exactly what the audio device would be given,
+after 0005's meter has read it) to the host's function, and no audio device (XAudio2 or waveOut)
+is opened by the APU at all. The host clock paces the APU, as it does without a device. RecompArch
+uses it when the game runs inside RecompArch's own program (cores/xbox/host/family.c, the "xbox"
+console family): the mix goes into RecompArch's sound output, which applies the player's volume
+and mute and measures the level for its status line. Nothing changes until a host sets a sink.
+diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+index 98ecef1..5a3c184 100644
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -514,6 +514,18 @@ typedef struct {
+ 
+ static WaveOutState g_waveout = { 0 };
+ 
++/* A host that plays the final mix itself (xbox_ApuSetMixSink): every 256-sample
++ * period, exactly what the device would be given (stereo, 16-bit, 48000 Hz),
++ * goes to the host's function instead, and no audio device is opened here.
++ * Set before the APU starts (mcpx_apu_init_standalone); read only after. */
++typedef void (*xbox_ApuMixSink)(const int16_t *lr, int frames, int rate);
++static xbox_ApuMixSink s_mix_sink;
++
++void xbox_ApuSetMixSink(xbox_ApuMixSink sink)
++{
++    s_mix_sink = sink;
++}
++
+ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
+ {
+     (void)errp;
+@@ -521,6 +533,19 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
+     d->monitor.queued_bytes_low = 1024;
+     d->monitor.queued_bytes_high = 3072;
+ 
++    /* The host plays the mix (xbox_ApuSetMixSink): no device here; the host
++     * clock paces the APU as without a device, and the host's own output
++     * keeps its queue short (it drops rather than delays). (The WAV dump
++     * below is opened here too: this returns before it.) */
++    if (s_mix_sink) {
++        const char *wav = getenv("RECOMP_AUDIO_WAV");
++        const char *secs = getenv("RECOMP_AUDIO_WAV_SECS");
++        if (wav && *wav)
++            apu_wav_open(wav, secs ? atof(secs) : 0.0);
++        fprintf(stderr, "[APU] the final mix goes to the host's sound output: no audio device is opened here\n");
++        return;
++    }
++
+     /* RECOMP_AUDIO_WAV=<path>: dump exactly what the device is given,
+      * capped at RECOMP_AUDIO_WAV_SECS seconds when that is set. */
+     {
+@@ -985,6 +1010,11 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+     if (!(xa2_is_active() && d->pace_stalled))
+         apu_wav_write((const int16_t *)period, MIXER_FRAME_SAMPLES);
+ 
++    if (s_mix_sink) {
++        s_mix_sink((const int16_t *)period, MIXER_FRAME_SAMPLES, 48000);
++        return;
++    }
++
+     if (xa2_is_active()) {
+         if (!d->pace_stalled) {
+             int q = hs_poll();

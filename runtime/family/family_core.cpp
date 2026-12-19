@@ -182,6 +182,12 @@ void Family_ApplySettings()
     if (f && f->apply_settings) f->apply_settings(s_game);
 }
 
+void Family_OnCrash()
+{
+    const RaFamily* f = s_active.load();   // (only a family playing a game: no fallback here)
+    if (f && f->on_crash) f->on_crash(s_game);
+}
+
 bool Family_Reset()
 {
     const RaFamily* f = Target();

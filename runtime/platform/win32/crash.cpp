@@ -6,6 +6,7 @@
 // and notices when a window's thread stops responding.
 #include "../../kernel/crash.h"
 #include "../../crash_report.h"
+#include "../../family/family_core.h"
 #include "app_info.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/memory.h"
@@ -308,6 +309,9 @@ static LONG WriteCrashReport(EXCEPTION_POINTERS* ep)
     if (!ep || !IsCrashCode(ep->ExceptionRecord->ExceptionCode)) return EXCEPTION_CONTINUE_SEARCH;
     static std::atomic<bool> s_busy{ false };
     if (s_busy.exchange(true)) return 0;
+    // a console family playing in a library of its own (family/family.h on_crash): its log
+    // lines up to the crash reach the log before the report is written from it
+    Family_OnCrash();
 
     const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
     DWORD code = rec->ExceptionCode;

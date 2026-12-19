@@ -140,7 +140,9 @@ void Command(const std::string& cmd)
     else if (cmd == "toggle-pause") Family_TogglePause();
     else if (cmd == "stop")
     {
+        const uint64_t asked = Platform_TickMs();
         Family_Stop();   // (the family saves what it must; then the host ends the process)
+        LOG_INFO("hub: stop: the game is ready to end ({} ms)", Platform_TickMs() - asked);
         Gamepad_StopRumble();
         Platform_Terminate(0);
     }

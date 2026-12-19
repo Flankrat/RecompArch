@@ -17,8 +17,10 @@
 #
 # recomparch_xbox_check is always built (the toolkit's libraries build and link here,
 # without any game). Every recipe with "core": "core_xbox" whose recompiled code exists
-# (cores/xbox/generate.py <game>) gets its program (cores/xbox/game.cmake), built into
-# out/cores/xbox/ where RecompArch's launcher starts it.
+# (cores/xbox/generate.py <game>) gets its program and its console family library
+# (cores/xbox/game.cmake), built into out/cores/xbox/: RecompArch's hub child loads the library
+# (out/cores/xbox/<program>/recomparch_xbox.dll) and plays the game in its own process, or
+# starts the program when the library isn't there (or RECOMP_XBOX_FAMILY=0).
 cmake_minimum_required(VERSION 3.20)
 project(RecompArchXbox C CXX)
 
@@ -87,6 +89,14 @@ add_executable(recomparch_xbox_check selftest/main.c host/pad_bridge.c)
 target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
 target_include_directories(recomparch_xbox_check PRIVATE "${RECOMPARCH_ROOT}/cores/bridge"
                            "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+# The console family library's own code and the boot compiled without any game too (CI has no
+# game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
+# linked: the boot needs a game's recompiled code.)
+add_library(recomparch_xbox_family_compile OBJECT host/family.c host/boot.c)
+target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
+target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
+                           "${CMAKE_CURRENT_SOURCE_DIR}/host" "${XBOXRECOMP_DIR}/include")
+target_link_libraries(recomparch_xbox_family_compile PRIVATE xboxrecomp)
 
 include(game.cmake)
 # the programs' icons from their games (RecompArch's cmake/game_icon.cmake); the resource

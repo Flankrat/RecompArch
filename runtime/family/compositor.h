@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The compositor: the host's side of RaHost.present() (family/family.h). A console family that
+// renders on its own (the original Xbox's software rasteriser, later the Xbox 360's Direct3D 12
+// or Vulkan renderer) hands each finished frame to present(); the compositor shows it where the
+// player looks: inside the hub's window through the shared textures (platform/embed.h, the same
+// path a GameCube/Wii game's renderer uses), or in this process's own window when the game isn't
+// drawn inside the hub (Display > Render to the main window off, or the shared textures can't be
+// made on this computer). The picture is scaled to fit and keeps its shape (black bars), and
+// the newest frame always wins: present() only copies the frame and returns, a thread of the
+// compositor draws whatever is newest when the display is ready, and a frame that is replaced
+// before it was drawn is dropped, never queued. So a slow display never slows the game down.
+//
+// What it shows today (Windows, Direct3D 11):
+//   RA_FRAME_CPU_BGRA8      pixels in memory (copied during present())
+//   RA_FRAME_D3D11_NT       a Direct3D 11 texture shared by an NT handle (opened on the
+//                           compositor's device; its keyed mutex is taken when it has one)
+// Answered RA_ERR_UNSUPPORTED for now, with their place ready: RA_FRAME_D3D12_FENCED (batch 7:
+// the Xbox 360 on Direct3D 12) and RA_FRAME_VULKAN_EXPORTED (batch 7b: the Xbox 360 on Vulkan,
+// needed for Linux and Android). Linux and Android have no compositor yet (batches 11/12): every
+// kind is RA_ERR_UNSUPPORTED there.
+#pragma once
+
+#include "family/family.h"
+
+#include <cstdint>
+
+// Starts it, once, before the family starts its game: the window (hidden when drawing inside
+// the hub), the device, the shared textures and the drawing thread. False: it can't show
+// pictures on this computer (logged); present() then answers RA_ERR_UNSUPPORTED.
+bool Compositor_Start();
+bool Compositor_Started();
+// RaHost.present(): see family.h "Pictures"
+int Compositor_Present(const RaFrame* frame);
+// Frames drawn so far (for the status line's fps)
+uint64_t Compositor_FramesShown();

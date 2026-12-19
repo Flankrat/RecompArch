@@ -52,3 +52,6 @@ void Family_Stop();
 void Family_ApplySettings();
 // Reset to power-on: false if the family can't (the hub then restarts the game)
 bool Family_Reset();
+// The crash handler is about to write its report: the playing family's on_crash (if it has
+// one) flushes its log or notes what the console was doing (family.h: no allocations, no locks)
+void Family_OnCrash();

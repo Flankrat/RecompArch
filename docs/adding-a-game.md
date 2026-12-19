@@ -836,13 +836,23 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    (`python tools/fetch_cores.py --print-dir xboxrecomp`). The program, `out/cores/xbox/<app_name>.exe`, is the game's host
    (`cores/xbox/host/main.c`, xboxrecomp's template with the game folder from `--game
    <folder>`) linked with the generated code and the toolkit's libraries; it logs to
-   `<app_name>.log` next to itself (`RECOMP_CONSOLE=1` shows a console instead).
-5. Start it from the launcher (Play passes `--game <install>`), or directly. Bringing a
+   `<app_name>.log` next to itself (`RECOMP_CONSOLE=1` shows a console instead). The same
+   objects also make the game's console family library,
+   `out/cores/xbox/<app_name>/recomparch_xbox.dll` (`cores/xbox/host/family.c`, the "xbox"
+   family of `runtime/family/family.h`): the launcher's Play loads it into the game's hub
+   child, so the game plays inside RecompArch's own process, drawn by its compositor, heard
+   through its sound output (mute and level meter included), with its controller mappings and
+   its log (the program's lines appear there with `xbox:` in front). Without the library, or
+   with `RECOMP_XBOX_FAMILY=0`, Play starts the program through the pad bridge as before (the
+   fallback until the bridge is retired). The library keeps the game's saves in
+   `games\<Name>\saves\` (copied once from `%LOCALAPPDATA%\xboxrecomp`, where the program keeps
+   them).
+5. Start it from the launcher (Play), or the program directly (`--game <install>`). Bringing a
    game up is iterative from here: xboxrecomp's `docs/GETTING_STARTED.md` (steps 7 to 9)
    describes reading the log and adding overrides.
 
-What the host sets up by itself (`cores/xbox/host/main.c`; xboxrecomp's switches are all
-opt-in, and a value already in the environment wins):
+What the host sets up by itself (`cores/xbox/host/boot.c`, shared by the program and the
+library; xboxrecomp's switches are all opt-in, and a value already in the environment wins):
 
 - One CPU, as on the Xbox: the title's threads run on one host core (`RECOMP_GUEST_CPUS`;
   core 2 when the PC has more than two). Titles rely on one processor's ordering: Sonic

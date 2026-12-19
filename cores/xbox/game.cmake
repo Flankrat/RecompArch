@@ -1,5 +1,12 @@
 # SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
-# recomparch_xbox_game(<recipe folder>): one original Xbox game's program.
+# recomparch_xbox_game(<recipe folder>): one original Xbox game, built twice from one set of objects:
+#   <app_name>.exe                         its own program (the pad bridge's fallback until batch 8)
+#   <app_name>/recomparch_xbox.dll         its console family library: RecompArch's hub child loads
+#                                          it and plays the game in its own process (host/family.c,
+#                                          runtime/family/family.h; batch 6 of the Xbox cores plan)
+# The library is per game: it holds the game's recompiled code together with xboxrecomp's
+# runtime, because the guest's registers are the runtime's thread-local variables, which the
+# generated code reads directly and which can't be shared between two libraries on Windows.
 #
 # The recipe (recipes/xbox/<game>/):
 #   recipe.json   title, app_name (the program's name: letters, digits, _), app_title, the
@@ -26,21 +33,36 @@ function(recomparch_xbox_game dir)
         message(STATUS "Xbox game ${game}: no recompiled code (run: python cores/xbox/generate.py ${game}), skipped")
         return()
     endif()
-    message(STATUS "Xbox game ${game}: program ${app_name}")
+    message(STATUS "Xbox game ${game}: program ${app_name}, console family library ${app_name}/recomparch_xbox.dll")
 
     file(GLOB gen_sources CONFIGURE_DEPENDS "${gen}/*.c")
     file(GLOB hook_sources CONFIGURE_DEPENDS "${dir}/hooks/*.c")
-    add_executable(${app_name} WIN32
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host/main.c"
-        # controllers from RecompArch's pad bridge (its XInputGetState / XInputSetState)
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host/pad_bridge.c"
-        # the picture inside RecompArch's window (cores/bridge/recomparch_embed.h, patches/0006)
-        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host/embed_present.c"
+    set(host "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host")
+
+    # the game's code and the boot, compiled once for both
+    add_library(${app_name}_code OBJECT
+        "${host}/boot.c"
         # xboxrecomp's generic overrides table and diagnostics (unchanged template)
         "${XBOXRECOMP_DIR}/templates/new-game/src/recomp_manual.c"
         ${gen_sources} ${hook_sources})
+    target_compile_definitions(${app_name}_code PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
+    target_include_directories(${app_name}_code PRIVATE "${gen}" "${XBOXRECOMP_DIR}/include" "${host}")
+    # (xboxrecomp's include folders and definitions; nothing is linked into an object library)
+    target_link_libraries(${app_name}_code PRIVATE xboxrecomp)
+    if(MSVC)
+        target_compile_options(${app_name}_code PRIVATE /bigobj)
+    endif()
+
+    # ---- the program
+    add_executable(${app_name} WIN32
+        "${host}/main.c"
+        # controllers from RecompArch's pad bridge (its XInputGetState / XInputSetState)
+        "${host}/pad_bridge.c"
+        # the picture inside RecompArch's window (cores/bridge/recomparch_embed.h, patches/0006)
+        "${host}/embed_present.c"
+        $<TARGET_OBJECTS:${app_name}_code>)
     target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
-    target_include_directories(${app_name} PRIVATE "${gen}" "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/cores/bridge")
+    target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/cores/bridge" "${host}")
     target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
     if(MSVC)
         target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)
@@ -51,4 +73,18 @@ function(recomparch_xbox_game dir)
     set_target_properties(${app_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}$<0:>")
     # the program's icon: the title picture in the game's own default.xbe
     recomparch_game_icon(${app_name} "${RECOMPARCH_ROOT}/game/${release}" "${CMAKE_BINARY_DIR}/icons/${game}")
+
+    # ---- the console family library (RecompArch's hub child loads it: runtime/external.h)
+    add_library(${app_name}_family SHARED
+        "${host}/family.c"
+        $<TARGET_OBJECTS:${app_name}_code>)
+    target_compile_definitions(${app_name}_family PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
+    # (family.h: RecompArch's family interface, MIT like this core)
+    target_include_directories(${app_name}_family PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/runtime/family" "${host}")
+    target_link_libraries(${app_name}_family PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
+    set_target_properties(${app_name}_family PROPERTIES
+        OUTPUT_NAME recomparch_xbox
+        RUNTIME_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}/${app_name}$<0:>"
+        # (its import library stays in the build folder: nothing links against it)
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/family-lib/${app_name}$<0:>")
 endfunction()
