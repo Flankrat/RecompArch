@@ -641,23 +641,23 @@ void Config_Load(const std::string& path)
     ParseInto(text, g_config, s_settingsFile);
     if (gameOnly && g_config.settingsVersion == 0) g_config.settingsVersion = previousVersion;
 
-    if (g_config.settingsVersion < 3)
+    if (g_config.settingsVersion < 4)
     {
-        // version 2: hybrid stopped being the default; files that only saved the old default go to specialized
-        if (g_config.settingsVersion < 2 && !gameOnly && g_config.shaderMode == 2)
-        {
-            g_config.shaderMode = 0;
-            LOG_INFO("settings: shader mode moved from hybrid to the new default, specialized");
-        }
-#ifdef __ANDROID__
-        // version 3: phones use hybrid by default again
+        // version 4: hybrid is the default on every platform (it was specialized on PCs). A saved
+        // settings file always lists shader_mode, so a file cannot tell "never chosen" from
+        // "chose specialized" -- the same as the old phone-only version 3 move. A file from before
+        // version 4 that holds specialized is taken as the old default and moves to hybrid once;
+        // skip and the exclusive ubershaders were always a choice and stay; hybrid stays. After
+        // the move the file is version 4, so specialized chosen again later is kept. (Older
+        // versions' hybrid -> specialized move is gone: a file from before version 2 that holds
+        // hybrid ends on hybrid either way.) A game's own settings file is not moved: whatever
+        // it lists is its own choice.
         if (!gameOnly && g_config.shaderMode == 0)
         {
             g_config.shaderMode = 2;
-            LOG_INFO("settings: shader mode set back to hybrid, the default on Android");
+            LOG_INFO("settings: shader mode moved from specialized to the new default, hybrid");
         }
-#endif
-        g_config.settingsVersion = 3;
+        g_config.settingsVersion = 4;
         if (!gameOnly) Config_Save();
     }
 
