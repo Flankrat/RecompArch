@@ -5,12 +5,11 @@
 # backend then compiles like any other shader (Gfx_CompileShader).
 #
 # glslang (https://github.com/KhronosGroup/glslang, BSD-3-Clause and friends): the GLSL front end
-# and SPIR-V generator only (no HLSL input, no spirv-opt, no tools). Its SPIRV/hex_float.h is
-# SPIRV-Tools' header under Apache-2.0, which is not compatible with version 2 of the GPL (this
-# program is GPL-2.0-or-later and stays usable under version 2), so it's replaced at
-# download by cmake/glslang/hex_float.h (the little of it glslang uses, written for RecompArch),
-# and bitutils.h, which only that header included, by an empty file (glslang's CMake lists it).
-# Apache-2.0 code stays out of the main program (see CONTRIBUTING.md).
+# and SPIR-V generator only (no HLSL input, no spirv-opt, no tools), built as released. Its
+# SPIRV/hex_float.h and bitutils.h are SPIRV-Tools' headers under Apache-2.0, which fits this
+# GPL-3.0-or-later program (glslang's LICENSE.txt, shipped in licenses/, has that text too).
+# (While RecompArch was GPL-2.0-or-later those two were replaced at download by RecompArch's own
+# versions, since Apache-2.0 doesn't fit version 2 of the GPL; that replacement is gone.)
 set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
 set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
 set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
@@ -22,9 +21,7 @@ set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(glslang
     URL https://github.com/KhronosGroup/glslang/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz
     URL_HASH SHA256=18cdf7d40a39001dde842c6a1338b2c9321ac5e487139b9d52b4b9c666da3c86
-    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
-    PATCH_COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_LIST_DIR}/glslang/hex_float.h SPIRV/hex_float.h
-          COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_LIST_DIR}/glslang/bitutils.h SPIRV/bitutils.h)
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 #
 # SPIRV-Cross (https://github.com/KhronosGroup/SPIRV-Cross, Apache-2.0 OR MIT, used under MIT):
 # its core and the GLSL and HLSL writers only, static.
