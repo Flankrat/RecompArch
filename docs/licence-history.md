@@ -3,7 +3,7 @@
 RecompArch is licensed under GPL-3.0-or-later. Until 18 December 2026 it was GPL-2.0-only,
 because it began as a fork of yunophilia's
 [BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp), which is
-GPL-2.0-only; it then moved to GPL-2.0-or-later, and on @@GPL3DATE@@ to GPL-3.0-or-later
+GPL-2.0-only; it then moved to GPL-2.0-or-later, and later that day to GPL-3.0-or-later
 (see [The second move](#the-second-move-gpl-30-or-later)). This page records how the
 project moved: what was replaced, how the new code was written, what text still matches
 BlackKnightRecomp and why, where the method has limits, and where the records are. It
@@ -12,7 +12,7 @@ states what the project's own records show; it is not a legal opinion.
 | Licence | Until | Last commit (tag) |
 |---|---|---|
 | GPL-2.0-only | 18 December 2026 | `last-gpl2-only` |
-| GPL-2.0-or-later | @@GPL3DATE@@ | `last-gpl2-or-later` |
+| GPL-2.0-or-later | 18 December 2026 (the same day) | `last-gpl2-or-later` |
 | GPL-3.0-or-later | now | |
 
 Thank you, yunophilia, for the project RecompArch grew from.
@@ -141,7 +141,7 @@ directed by the owner; each role was a separate session.
 | 17-18 Dec | whole-tree pass: dry run, paperwork, rewrite batches R1-R9, final wording round |
 | 18 Dec | shipped recorded shader pipeline lists removed (owner ruling); C-group Fable review; N1 and O1 follow-ups; licence flip; follow-up batches R10, N2 (N2a-N2c) and R11 |
 | 18 Dec | licence audit for GPL-3.0-or-later (every component linked, bundled or fetched) |
-| @@GPL3SHORT@@ | second move: GPL-2.0-or-later to GPL-3.0-or-later (tag `last-gpl2-or-later` on the last commit before it) |
+| 18 Dec | second move: GPL-2.0-or-later to GPL-3.0-or-later (tag `last-gpl2-or-later` on the last commit before it) |
 
 ## What still matches BlackKnightRecomp, and why
 
@@ -246,18 +246,18 @@ blamed lines and 6-word overlaps were reworded).
 
 ## The second move: GPL-3.0-or-later
 
-On @@GPL3DATE@@ RecompArch moved from GPL-2.0-or-later to GPL-3.0-or-later. The last commit
-under GPL-2.0-or-later is tagged `last-gpl2-or-later`; everything up to it stays available
-under GPL-2.0-or-later.
+On 18 December 2026, the same day as the first move, RecompArch moved from GPL-2.0-or-later to
+GPL-3.0-or-later. The last commit under GPL-2.0-or-later is tagged `last-gpl2-or-later`;
+everything up to it stays available under GPL-2.0-or-later.
 
 **Why.** RecompArch is meant to become one program for several console families, not a
-GameCube/Wii program with other consoles' games as separate programs beside it. The code such a
-program needs is not all compatible with version 2 of the GPL: Apache-2.0 code above all (the Xbox 360
-core's glslang and Vulkan-Headers inside ReXGlue, and later cores' libraries), which the GPL
-version 3 accepts and version 2 does not. Under GPL-2.0-or-later the project kept Apache-2.0
-code out of the main program and ran the Xbox cores as separate programs so that the version-2
-option stayed real; under GPL-3.0-or-later that rule is no longer needed, and the cores can
-move into the main program.
+GameCube/Wii program with other consoles' games as separate programs beside it. The code such
+a program needs is not all compatible with version 2 of the GPL: Apache-2.0 code above all
+(the Xbox 360 core's glslang and Vulkan-Headers inside ReXGlue, and later cores' libraries),
+which the GPL version 3 accepts and version 2 does not. Under GPL-2.0-or-later the project
+kept Apache-2.0 code out of the main program and ran the Xbox cores as separate programs so
+that the version-2 option stayed real; under GPL-3.0-or-later that rule is no longer needed,
+and the cores can move into the main program.
 
 **What was checked first.** A licence audit on 18 December 2026 (an engineering reading of
 licence texts and build files, not legal advice) went through every component linked into,

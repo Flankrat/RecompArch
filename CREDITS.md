@@ -5,9 +5,10 @@ at your option, any later version (see [LICENSE](LICENSE)). It builds on the wor
 licence texts of everything linked into the program are copied to `licenses/` next to the
 exe when it is built. Source files say their licence in an SPDX line
 (`SPDX-License-Identifier: GPL-3.0-or-later`); files ported from Dolphin keep Dolphin's copyright
-and licence header (`GPL-2.0-or-later`) instead. RecompArch was GPL-2.0-or-later from 18 to
-@@GPL3DATE@@ (its last commit under that licence is tagged `last-gpl2-or-later`); see
-[docs/licence-history.md](docs/licence-history.md) for why it moved.
+and licence header (`GPL-2.0-or-later`) instead. On 18 December 2026 RecompArch moved from
+GPL-2.0-only to GPL-2.0-or-later and, later that day, to GPL-3.0-or-later (the last commit
+under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
+[docs/licence-history.md](docs/licence-history.md) for why.
 
 ## Foundation
 

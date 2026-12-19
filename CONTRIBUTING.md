@@ -169,7 +169,7 @@ wrote. New files carry the `GPL-3.0-or-later` SPDX line (see "Code style").
 
 RecompArch was GPL-2.0-only until 18 December 2026, because the code it started from
 (yunophilia's BlackKnightRecomp) is. That code was replaced by clean-room rewrites so the
-project could move to GPL-2.0-or-later, as Dolphin is, and then, on @@GPL3DATE@@, to
+project could move to GPL-2.0-or-later, as Dolphin is, and then, later the same day, to
 GPL-3.0-or-later, so that one program can hold several console families and the Apache-2.0
 code they need; the [licence history](docs/licence-history.md) describes both moves. This
 section asked for contributions under GPL-2.0-or-later before the second move; the "or later"
