@@ -805,7 +805,7 @@ int main()
     ScanModsFolder();
 
     // T-DET (B1-fu3 item 2): after a failed details fetch the mod waits 5000 ms (fake clock) before
-    // the next one, for every caller; other mods are not held up; the loading line stays meanwhile.
+    // the next one, for every caller; other mods are not held up; meanwhile the failure line shows.
     {
         std::lock_guard<std::mutex> guard(g_standIns.lock);
         g_standIns.detailsFailFor = { 3 };
@@ -814,16 +814,22 @@ int main()
     const uint64_t firstFailure = 10000;   // the worker stamps the clock as it is while it runs
     g_standIns.tickMs = firstFailure;
     SelectBrowserMod(3);
-    bool alwaysLoading = true;
+    // Follow-up 146: the wait for the next try shows the failure; it used to read "Fetching..." all
+    // through the wait, so a mod that always fails never showed that it had.
     auto loadingLineOnly = [] { return Shows("Fetching the details...") && !Shows("could not be fetched"); };
+    auto failureLineOnly = [] { return Shows("The details could not be fetched.") && !Shows("Fetching the details..."); };
+    bool failureShownInWait = true, firstFrameLoading = false;
     for (int frame = 0; frame < 60; ++frame)   // 60 frames within one second
     {
         DrawFrameAndWait();
-        alwaysLoading = alwaysLoading && loadingLineOnly();
+        if (frame == 0) firstFrameLoading = loadingLineOnly();   // the frame that starts the fetch
+        else failureShownInWait = failureShownInWait && failureLineOnly();
         if (frame < 59) g_standIns.tickMs += 16;
     }
-    Check("[G2] T-DET-1: a failed details fetch is not tried again on every frame; the loading line stays",
-          alwaysLoading && DetailsRequestedFor(3) == requestsBefore + 1);
+    Check("[G2] T-DET-1: a failed details fetch is not tried again on every frame",
+          DetailsRequestedFor(3) == requestsBefore + 1);
+    Check("[G2e] follow-up 146: once the fetch has failed, the wait for the next try shows \"could not be fetched\"",
+          firstFrameLoading && failureShownInWait);
     // Next attempts: not before 5000 ms after the last failure, then at once.
     bool spaced = true;
     uint64_t lastFailure = firstFailure;
@@ -831,7 +837,7 @@ int main()
     {
         g_standIns.tickMs = lastFailure + 4999;
         DrawFrameAndWait();
-        spaced = spaced && loadingLineOnly() && DetailsRequestedFor(3) == requestsBefore + attempt - 1;
+        spaced = spaced && failureLineOnly() && DetailsRequestedFor(3) == requestsBefore + attempt - 1;
         g_standIns.tickMs = lastFailure + 5000;
         DrawFrameAndWait();
         spaced = spaced && loadingLineOnly() && DetailsRequestedFor(3) == requestsBefore + attempt;
@@ -853,7 +859,7 @@ int main()
     SelectBrowserMod(3);
     g_standIns.tickMs = lastFailure + 4999;
     DrawFrameAndWait();
-    const bool waitedAfterLast = DetailsRequestedFor(3) == requestsBefore + 3 && loadingLineOnly();
+    const bool waitedAfterLast = DetailsRequestedFor(3) == requestsBefore + 3 && failureLineOnly();
     g_standIns.tickMs = lastFailure + 5000;
     DrawFrameAndWait();
     DrawFrame();

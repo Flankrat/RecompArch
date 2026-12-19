@@ -598,9 +598,31 @@ static void TestFollowupInstaller()
         // a first variant the settings already list keeps its place and its off choice
         std::vector<ModSetting> again{ { r.ok ? r.modFolders[0] : std::string("Alpha One"), false }, { "Other Mod", true } };
         Mods_PlaceInstalledVariants(again, r.modFolders);
-        Check("FU-INS-33 an already listed first variant keeps its place and on/off choice; the others follow it, off",
-              again.size() == 4 && !again[0].enabled && again[1].folder == "Other Mod" && !again[2].enabled && !again[3].enabled,
+        // (follow-up 147: it used to keep its off choice, so after an update no variant was on at all)
+        Check("FU-INS-33 an already listed first variant keeps its place; the others follow it, off, and it ends up on",
+              again.size() == 4 && again[0].enabled && again[0].folder == r.modFolders[0] && again[1].folder == "Other Mod" &&
+                  !again[2].enabled && !again[3].enabled,
               "settings " + std::to_string(again.size()) + (again.empty() ? std::string() : " first on=" + std::to_string(again[0].enabled)));
+        // follow-up 147: an update whose first variant (and the siblings) were all switched off: one is on afterwards
+        {
+            std::vector<ModSetting> allOff;
+            for (const std::string& folder : r.modFolders) allOff.push_back({ folder, false });
+            Mods_PlaceInstalledVariants(allOff, r.modFolders);
+            size_t on = 0;
+            for (const ModSetting& s : allOff) on += s.enabled;
+            Check("FU-INS-147 variants all switched off before an update: afterwards exactly the first is on",
+                  allOff.size() == 3 && on == 1 && allOff[0].enabled && allOff[0].folder == r.modFolders[0],
+                  "settings " + std::to_string(allOff.size()) + ", on " + std::to_string(on));
+        }
+        // follow-up 145: removing a folder that is not there reports that nothing was removed
+        {
+            std::string missingMessage;
+            const bool removed = ModInstall_RemoveFolder(t, "No Such Folder", missingMessage);
+            Check("FU-INS-145 RemoveFolder of a folder that does not exist fails and says nothing was removed",
+                  !removed && Contains(missingMessage, "nothing was removed") && Contains(missingMessage, "No Such Folder") &&
+                      Exists(t.modsDir / "Other Mod"),
+                  "result " + std::to_string(removed) + " message " + TextFacts(missingMessage, { "No Such Folder" }));
+        }
         std::vector<ModSetting> single{ { "Other Mod", true } };
         Mods_PlaceInstalledVariants(single, { "Only One" });
         Check("FU-INS-33 one folder: the settings are left alone", single.size() == 1 && single[0].folder == "Other Mod",

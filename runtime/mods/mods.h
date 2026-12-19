@@ -60,8 +60,9 @@ struct ModSetting
 // Builds the config.ini entries for a mod list.
 std::vector<ModSetting> Mods_Settings(const std::vector<ModInfo>& modList);
 // For an install that yielded two or more variant folders (installer order): the first is put in the
-// saved order ahead of the others and switched on, unless already known to the settings; the rest are
-// appended switched off. Fewer than two folders: no change.
+// saved order ahead of the others, unless already known to the settings (then it keeps its place),
+// and is always left switched on, since the rest are appended switched off and one variant has to be
+// on. Fewer than two folders: no change.
 void Mods_PlaceInstalledVariants(std::vector<ModSetting>& saved, const std::vector<std::string>& newFolders);
 // Lists mods sitting directly inside each search folder, in saved order first, unknown ones after.
 std::vector<ModInfo> Mods_Scan(const std::vector<std::filesystem::path>& searchDirs, const std::vector<ModSetting>& saved,

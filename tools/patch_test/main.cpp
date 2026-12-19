@@ -117,6 +117,21 @@ static bool Apply(PatchFormat f, const Bytes& patch, const Bytes& src, Bytes& ou
     return ok;
 }
 
+// A memory output whose Resize refuses to go smaller unless canShrink is set
+struct FailingShrinkOutput : PatchOutput
+{
+    Bytes v;
+    bool canShrink = false;
+    uint8_t* Resize(uint64_t n) override
+    {
+        if (n < v.size() && !canShrink) return nullptr;
+        v.resize((size_t)n);
+        return v.data();
+    }
+    uint8_t* Data() override { return v.data(); }
+    uint64_t Size() const override { return v.size(); }
+};
+
 int main()
 {
     const Bytes src = B("ABCDEFGHIJ"), dst = B("ABCxyzABCABCABC");
@@ -159,6 +174,30 @@ int main()
     Enc(huge, 0);
     Footer(huge, src, B(""));
     CHECK(!Apply(PatchFormat::Bps, huge, src, out, err) && err == kPatchNoRoom);
+
+    // An output that cannot shrink (a mapped file whose disk is full, say): Resize to a smaller
+    // size returns null. The IPS truncation record and the end of an xdelta decode both shrink
+    // the output, and used to ignore that failing: the patch then counted as applied with the
+    // file left at its longer size.
+    {
+        FailingShrinkOutput stuck;
+        CHECK(!Patch_Apply(PatchFormat::Ips, cut, src.data(), src.size(), stuck, err) && err == kPatchNoRoom);
+        FailingShrinkOutput fine;
+        fine.canShrink = true;
+        CHECK(Patch_Apply(PatchFormat::Ips, cut, src.data(), src.size(), fine, err) && fine.v == B("ABCD"));
+
+        Bytes vsrc, vdst;
+        for (int i = 0; i < 5000; i++) vsrc.push_back((uint8_t)((i * 7) ^ (i >> 3)));
+        vdst = vsrc;
+        vdst[100] = 0xEE;
+        Bytes vcd;
+        CHECK(Patch_MakeVcdiff(vsrc, vdst, "none", vcd, err));
+        FailingShrinkOutput stuck2;
+        CHECK(!Patch_Apply(PatchFormat::Vcdiff, vcd, vsrc.data(), vsrc.size(), stuck2, err) && err == kPatchNoRoom);
+        FailingShrinkOutput fine2;
+        fine2.canShrink = true;
+        CHECK(Patch_Apply(PatchFormat::Vcdiff, vcd, vsrc.data(), vsrc.size(), fine2, err) && fine2.v == vdst);
+    }
 
     // UPS: growing and shrinking files, and the checks
     Bytes ups = Ups(src, dst);
