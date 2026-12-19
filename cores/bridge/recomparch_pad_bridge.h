@@ -185,6 +185,26 @@ static inline uint32_t ra_bridge_take_command(RaBridge* b)
     MemoryBarrier();
     return b->command;
 }
+#elif !defined(RA_BRIDGE_DATA_ONLY)
+/* Elsewhere (Linux, later Android) there is no bridge yet: the same calls, which find none, so
+ * a program built there reads its controllers itself, as when it wasn't started by RecompArch
+ * (Dec 19 2026: lets the Xbox 360 core build on Linux). */
+#include <stddef.h>
+static inline RaBridge* ra_bridge_open(void) { return NULL; }
+static inline int ra_bridge_read(RaBridge* b, unsigned port, RaBridgePadState* out)
+{
+    (void)b; (void)port; (void)out;
+    return 0;
+}
+static inline void ra_bridge_rumble(RaBridge* b, unsigned port, uint16_t low, uint16_t high)
+{
+    (void)b; (void)port; (void)low; (void)high;
+}
+static inline uint32_t ra_bridge_take_command(RaBridge* b)
+{
+    (void)b;
+    return RA_CMD_NONE;
+}
 #endif /* _WIN32 && !RA_BRIDGE_DATA_ONLY */
 
 #endif /* RECOMPARCH_PAD_BRIDGE_H */

@@ -4,13 +4,16 @@
 # Built on xboxrecomp (github.com/sp00nznet/xboxrecomp, MIT; its APU library is from xemu,
 # LGPL-2.1-or-later): its Python pipeline turns a game's default.xbe (x86) into C, and its
 # runtime libraries supply the Xbox kernel, D3D8 on D3D11, DirectSound, the APU and input.
-# Its own CMake project, like cores/x360; it builds with clang-cl (MSVC's cl works but can be
-# very slow on the generated code).
+# Its own CMake project, like cores/x360, which the main build builds with the pinned LLVM's
+# clang-cl (cmake/cores.cmake, -DRECOMP_BUILD_CORES=ON; MSVC's cl works but can be very slow on
+# the generated code):
 #
-#   python cores/xbox/generate.py <game> --toolkit <xboxrecomp clone>
-#   cmake -S cores/xbox -B cores/xbox/out/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-#         -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DXBOXRECOMP_DIR=<xboxrecomp clone>
-#   cmake --build cores/xbox/out/build
+#   python tools/fetch_cores.py xboxrecomp      (the pinned toolkit, patches/ applied)
+#   python cores/xbox/generate.py <game> --toolkit <that folder: fetch_cores.py --print-dir xboxrecomp>
+#   cmake --preset windows-clang -DRECOMP_BUILD_CORES=ON && cmake --build --preset windows-clang --target cores
+#
+# By hand: cmake -S cores/xbox -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release
+#          -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DXBOXRECOMP_DIR=<xboxrecomp clone>
 #
 # recomparch_xbox_check is always built (the toolkit's libraries build and link here,
 # without any game). Every recipe with "core": "core_xbox" whose recompiled code exists

@@ -756,12 +756,15 @@ controllers through PAD (`PADRead` etc. in `game_addrs.txt`). Its main.dol start
 Built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) (BSD-3-Clause, derived
 from Xenia): its codegen turns a title's `default.xex` into C++ and its runtime supplies the
 360 kernel, XAM, the Xenos GPU (D3D12/Vulkan), XMA audio and input. `cores/x360` is its own
-CMake project, because ReXGlue needs Clang 20 or newer (on Windows: Visual Studio's "C++
-Clang Compiler for Windows", built from a Developer PowerShell) while the GameCube/Wii build
-uses the `windows-clang` preset's clang-cl.
+CMake project (ReXGlue's packages use clang's GNU-style driver, C++23 and the DLL C runtime,
+the launcher clang-cl and the static one), which the main build builds as an external
+project with the same pinned LLVM (`cmake/cores.cmake`, `-DRECOMP_BUILD_CORES=ON`).
 
-1. Get the SDK: the release zip from the ReXGlue releases page (win-amd64), unpacked; or its
-   source (`REXSDK_DIR`). Version 0.12.0 is the one this was set up with.
+1. Get the SDK's source: `python tools/fetch_cores.py rexglue` clones ReXGlue 0.15.0 from its
+   official repository at the pinned commit and applies `cores/x360/patches/rexglue/`; the
+   main build then builds and installs the SDK into `build/<preset>/cores/rexglue-install`.
+   (By hand, `cores/x360` also builds against any installed 0.15 SDK, `REXSDK_PREFIX`, or its
+   source, `REXSDK_DIR`.)
 2. Install the game from the launcher (Install from a disc image..., or Install a game... in the hub)
    or with `out/recomparch_install <image> game/<release id>`. Either takes an ISO of the
    disc (a full dump or an XISO) or the `default.xex` of an already extracted game folder,
@@ -777,8 +780,8 @@ uses the `windows-clang` preset's clang-cl.
    optional `manifest.toml` (what codegen needs beyond its defaults:
    `[entrypoint.functions]` for functions it can't find, jump tables; see ReXGlue's Project
    Manifest reference) and optional `hooks/*.cpp` (the game's own code).
-4. `cmake --preset win-amd64 -S cores/x360 -DREXSDK_PREFIX=<SDK folder>`, then build.
-   `cores/x360/game.cmake` writes a ReXGlue project for every installed game into the build
+4. `cmake --preset windows-clang -DRECOMP_BUILD_CORES=ON` (`linux-clang` on Linux), then
+   build (`--target cores` builds only the cores). `cores/x360/game.cmake` writes a ReXGlue project for every installed game into the build
    folder and adds it; codegen runs as part of the build. The first run usually stops in
    codegen with unresolved calls: add those functions to the recipe's `manifest.toml` and
    build again. `recomparch_x360_check` is always built and shows the compiler and SDK work.
@@ -819,15 +822,18 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    recompiler) and writes the C to `out/xbox/<game>/gen/`. It is the game's own code, so it
    never goes into the repo. Sonic Riders: 7,244 functions, 1.2 million lines, under two
    minutes.
-4. Build with clang-cl (MSVC's optimizer ran for over 25 minutes on one generated file
-   without finishing; clang-cl compiles it in seconds):
+4. Build it with the main build (clang-cl of the pinned LLVM, as the launcher; MSVC's cl
+   ran for over 25 minutes on one generated file without finishing, clang-cl compiles it in
+   seconds):
 
    ```
-   cmake -S cores/xbox -B cores/xbox/out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DXBOXRECOMP_DIR=<xboxrecomp clone>
-   cmake --build cores/xbox/out/build
+   python tools/fetch_cores.py xboxrecomp      (xboxrecomp 0.18.0 at its pinned commit + cores/xbox/patches)
+   cmake --preset windows-clang -DRECOMP_BUILD_CORES=ON
+   cmake --build --preset windows-clang --target cores
    ```
-   (from a Developer PowerShell; clang-cl is Visual Studio's "C++ Clang Compiler for
-   Windows"). The program, `out/cores/xbox/<app_name>.exe`, is the game's host
+   (from a Developer PowerShell; `cmake/cores.cmake` builds `cores/xbox` as an external
+   project). The generate step above takes the same folder as `--toolkit`
+   (`python tools/fetch_cores.py --print-dir xboxrecomp`). The program, `out/cores/xbox/<app_name>.exe`, is the game's host
    (`cores/xbox/host/main.c`, xboxrecomp's template with the game folder from `--game
    <folder>`) linked with the generated code and the toolkit's libraries; it logs to
    `<app_name>.log` next to itself (`RECOMP_CONSOLE=1` shows a console instead).

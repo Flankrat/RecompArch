@@ -65,7 +65,7 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         a.push_back("--gpu.resolution_scale_y=" + std::to_string(scale));
         a.push_back(std::string("--hid.vibration=") + b(c.rumble));
         // what the game itself needs (recipe.json "program_settings", e.g. Free Riders'
-        // xenos.allow_invalid_fetch_constants=true, as Xenia runs it)
+        // gpu.xenos.allow_invalid_fetch_constants=true, as Xenia runs it)
         for (const char* s = game.programSettings; s && *s;)
         {
             const char* e = strchr(s, '\n');
@@ -75,11 +75,20 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         }
         // controllers from this program's pad bridge (cores/x360/host/pad_bridge_driver.h)
         // instead of ReXGlue's own SDL3 driver, which would see the same controllers twice
-        if (bridged) a.push_back("--hid.drivers=recomparch");
-        // a muted hub (--mute, --hidden or RECOMP_MUTE=1): the program is silent. Its own
-        // start-up maps RECOMP_MUTE=1 (which External_Run sets) to SDL's dummy audio driver; never
-        // apu.driver=none, without a driver the program's APU refuses to start (error dialog)
-        if (g_audioMute) a.push_back("--apu.mute=true");
+        // ReXGlue 0.14+ reads pads as neutral while its window doesn't have focus unless
+        // hid.background_input is on; the bridge already decides what reaches the game (this
+        // program's mappings, the hub's focus rules), so the game takes what the bridge sends
+        if (bridged)
+        {
+            a.push_back("--hid.drivers=recomparch");
+            a.push_back("--hid.background_input=true");
+        }
+        // a muted hub (--mute, --hidden or RECOMP_MUTE=1): the program is silent through
+        // RECOMP_MUTE=1, which External_Run sets and its own start-up turns into RecompArch's
+        // audio meter driver (no audio device; the "audio out ... peak" lines,
+        // cores/x360/host/audio_meter_driver.h). No apu.mute here: it zeroes the mix before the
+        // meter reads it (every muted run would show peak 0). Never apu.driver=none either:
+        // without a driver the program's APU refuses to start (error dialog).
         // saves, logs and its config next to this program's own files when those aren't next
         // to the exe (Linux AppImage: the exe's folder is read-only)
         fs::path user = Platform_UserDir(), exeDir = Platform_ExeDir();

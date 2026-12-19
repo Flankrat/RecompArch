@@ -141,19 +141,12 @@ class PadBridgeDriver final : public rex::hid::IInputDriver {
 };
 
 // The module ReXGlue finds the driver in: named rexhid-<driver>, as its own driver modules
-// (rexhid-sdl3, rexhid-xinput) are
-class PadBridgeModule final : public rex::IModule, public rex::IDriverModule {
+// (rexhid-sdl3, rexhid-xinput) are. (ReXGlue 0.15: a rex::Module that declares its name and
+// what it serves in its class body; Connect/Init/... default to doing nothing.)
+class PadBridgeModule final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
-
-  std::string_view GetName() const override { return "rexhid-recomparch"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
+  REX_MODULE_NAME("rexhid-recomparch")
+  REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override {
     static const rex::DriverRegistration kDrivers[] = {
