@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fetches the source of the toolkits the Xbox 360 and original Xbox cores build on, pinned by
+commit, with RecompArch's patches applied, for the main build's cores (cmake/cores.cmake,
+-DRECOMP_BUILD_CORES=ON):
+
+  ReXGlue SDK  (Xbox 360 core, cores/x360)   https://github.com/rexglue/rexglue-sdk
+               BSD-3-Clause (Xenia-derived); its submodules are pinned by its own commit
+               + cores/x360/patches/rexglue/*.patch (BSD-3-Clause, ReXGlue's licence)
+  xboxrecomp   (original Xbox core, cores/xbox) https://github.com/sp00nznet/xboxrecomp
+               MIT; its APU is from xemu (LGPL-2.1-or-later)
+               + cores/xbox/patches/*.patch (applied here; cores/xbox/CMakeLists.txt sees
+               them as already applied and leaves the tree alone)
+
+Only the official repositories are used, at the tag below; the clone must land exactly on the
+pinned commit (a git commit id is a checksum of the whole tree, and of every submodule's
+pinned commit), or the fetch stops. Each toolkit goes into its own folder of the cache, named
+after the version and the patches (a change to any patch makes a new folder, so a tree is
+never patched twice and two checkouts with different patches never share one):
+
+  <cache>/rexglue-sdk-0.15.0-<patches>/    <cache>/xboxrecomp-0.18.0-<patches>/
+
+with a .recomparch-source file that records the commit and each patch's SHA-256. The cache
+is $RECOMP_TOOLCHAIN_CACHE when set (the pinned LLVM's cache too), else build/toolchain-cache
+in this checkout.
+
+Usage:
+  python tools/fetch_cores.py [--cache DIR] [rexglue] [xboxrecomp]    (default: both)
+  python tools/fetch_cores.py --print-dir rexglue|xboxrecomp [--cache DIR]
+  python tools/fetch_cores.py --check [rexglue] [xboxrecomp]   (exit 1 when not fetched)
+
+Needs git (network the first time). The clones are shallow (the tag's commit only, and each
+submodule's pinned commit only).
+"""
+import argparse
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The pins. "commit" is what the tag pointed at when it was pinned; the fetch refuses any other.
+# "release_sha256" records the official release package's digest (GitHub's asset digest) for
+# the record only: the cores build from source.
+TOOLKITS = {
+    'rexglue': {
+        'name': 'rexglue-sdk',
+        'version': '0.15.0',
+        'url': 'https://github.com/rexglue/rexglue-sdk.git',
+        'tag': 'v0.15.0',
+        'commit': '0a5135fadf3befbf7782a7417cef68c730c5b443',   # "Release v0.15.0", Dec 13 2026
+        'submodules': True,
+        'patches': 'cores/x360/patches/rexglue',
+        'release_sha256': {
+            'rexglue-sdk-0.15.0-win-amd64.zip': '4e0677a3057a93f0f83dfd71ca0a084daa671329bef5b97e3e9d013215d277c0',
+        },
+    },
+    'xboxrecomp': {
+        'name': 'xboxrecomp',
+        'version': '0.18.0',
+        'url': 'https://github.com/sp00nznet/xboxrecomp.git',
+        'tag': 'v0.18.0',
+        'commit': '37b61d589168adee3680fabd51805ee81427bf07',
+        'submodules': False,
+        'patches': 'cores/xbox/patches',
+        'release_sha256': {},
+    },
+}
+
+STAMP = '.recomparch-source'
+
+
+def default_cache():
+    """$RECOMP_TOOLCHAIN_CACHE, else build/toolchain-cache in this checkout."""
+    return os.environ.get('RECOMP_TOOLCHAIN_CACHE') or os.path.join(REPO, 'build', 'toolchain-cache')
+
+
+def patch_files(kit):
+    """The toolkit's patches in this checkout, in the order they apply (by file name)."""
+    folder = os.path.join(REPO, *kit['patches'].split('/'))
+    if not os.path.isdir(folder):
+        return []
+    return [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith('.patch')]
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def stamp_text(kit):
+    """What the folder's stamp file holds: the pin and every patch's SHA-256."""
+    lines = [f"{kit['name']} {kit['version']} {kit['url']} tag {kit['tag']} commit {kit['commit']}"]
+    for p in patch_files(kit):
+        lines.append(f'patch {os.path.basename(p)} sha256 {file_sha256(p)}')
+    return '\n'.join(lines) + '\n'
+
+
+def source_dir(kit, cache):
+    """<cache>/<name>-<version>-<first 10 hex of the stamp's SHA-256> (or -nopatch)."""
+    digest = hashlib.sha256(stamp_text(kit).encode()).hexdigest()[:10]
+    return os.path.join(cache, f"{kit['name']}-{kit['version']}-{digest}")
+
+
+def is_fetched(kit, cache):
+    stamp = os.path.join(source_dir(kit, cache), STAMP)
+    if not os.path.isfile(stamp):
+        return False
+    with open(stamp, encoding='utf-8') as f:
+        return f.read() == stamp_text(kit)
+
+
+def git(*args, cwd=None):
+    # (core.autocrlf off: the patches are LF, and so must the files be that they apply to)
+    cmd = ['git', '-c', 'core.autocrlf=false', '-c', 'advice.detachedHead=false', *args]
+    print('>', ' '.join(cmd), flush=True)
+    subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def fetch(key, cache):
+    kit = TOOLKITS[key]
+    out = source_dir(kit, cache)
+    if is_fetched(kit, cache):
+        print(f'{key}: {out} (already fetched)')
+        return out
+    if os.path.exists(out):
+        # a fetch that stopped half way: start over in a fresh folder (the old one is moved
+        # aside, never deleted)
+        aside = out + '.incomplete'
+        n = 1
+        while os.path.exists(f'{aside}{n}'):
+            n += 1
+        os.rename(out, f'{aside}{n}')
+        print(f'{key}: an unfinished fetch was moved to {aside}{n}')
+    os.makedirs(cache, exist_ok=True)
+    tmp = out + '.tmp'
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp)   # (only ever this script's own half-made clone)
+    clone = ['clone', '--depth', '1', '--branch', kit['tag']]
+    if kit['submodules']:
+        clone += ['--recurse-submodules', '--shallow-submodules']
+    git(*clone, kit['url'], tmp)
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=tmp, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    if head != kit['commit']:
+        sys.exit(f"{key}: tag {kit['tag']} is commit {head}, not the pinned {kit['commit']}; "
+                 'the tag moved upstream. Check the release and update the pin in tools/fetch_cores.py.')
+    for p in patch_files(kit):
+        git('apply', '--whitespace=nowarn', p, cwd=tmp)
+    with open(os.path.join(tmp, STAMP), 'w', encoding='utf-8', newline='\n') as f:
+        f.write(stamp_text(kit))
+    os.rename(tmp, out)
+    print(f'{key}: {out}')
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument('kits', nargs='*', default=[], help='rexglue and/or xboxrecomp (default: both)')
+    ap.add_argument('--cache', default=None,
+                    help='cache folder (default: $RECOMP_TOOLCHAIN_CACHE, else build/toolchain-cache)')
+    ap.add_argument('--print-dir', choices=list(TOOLKITS), help="print the toolkit's folder and exit")
+    ap.add_argument('--check', action='store_true', help='exit 1 when a toolkit is not fetched')
+    args = ap.parse_args()
+    cache = os.path.abspath(args.cache or default_cache())
+    if args.print_dir:
+        print(source_dir(TOOLKITS[args.print_dir], cache))
+        return 0
+    keys = args.kits or list(TOOLKITS)
+    unknown = [k for k in keys if k not in TOOLKITS]
+    if unknown:
+        ap.error(f"unknown toolkit {', '.join(unknown)} (known: {', '.join(TOOLKITS)})")
+    if args.check:
+        missing = [k for k in keys if not is_fetched(TOOLKITS[k], cache)]
+        for k in missing:
+            print(f'{k}: not fetched ({source_dir(TOOLKITS[k], cache)})')
+        return 1 if missing else 0
+    for k in keys:
+        fetch(k, cache)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

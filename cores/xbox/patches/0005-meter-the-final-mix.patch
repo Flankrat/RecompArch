@@ -8,6 +8,8 @@ RecompArch's GameCube/Wii status line, so the same tools read it:
 The mix was already produced and mixed while muted (0004 only skips opening the device);
 this only reads the period, so the samples, the pacing and the game's timing are unchanged.
 Without RECOMP_MUTE=1 the line is the same minus the "(muted ...)" tail.
+peak never goes above 32767: the period is 16-bit, and the one value whose size is 32768
+(-32768) counts as 32767 (Dec 19 2026; before, a full-scale negative sample read 32768).
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
 index fec33ba..a7c6e19 100644
 --- a/src/apu/apu_core.c
@@ -36,8 +38,8 @@ index fec33ba..a7c6e19 100644
 +
 +    for (i = 0; i < MIXER_FRAME_SAMPLES; i++) {
 +        int l = period[i][0], r = period[i][1];
-+        l = l < 0 ? -l : l;
-+        r = r < 0 ? -r : r;
++        l = l < 0 ? (l < -32767 ? 32767 : -l) : l;   /* (-32768 counts as 32767) */
++        r = r < 0 ? (r < -32767 ? 32767 : -r) : r;
 +        if (l > peak) peak = l;
 +        if (r > peak) peak = r;
 +    }

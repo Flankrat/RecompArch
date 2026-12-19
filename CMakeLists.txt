@@ -1305,3 +1305,7 @@ if(LINUX)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_SONAME_FILE:SDL3-shared> ${DXVK_LIBS} $<TARGET_FILE_DIR:RecompArch>
         VERBATIM)
 endif()
+
+# The Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM, when
+# -DRECOMP_BUILD_CORES=ON (cmake/cores.cmake; their toolkits: python tools/fetch_cores.py)
+include(cmake/cores.cmake)

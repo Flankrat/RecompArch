@@ -1,0 +1,671 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Fri, 18 Dec 2026 23:06:13 -0500
+Subject: [PATCH] gpu: frame export, hand each title frame to the host program
+ as a shared GPU image
+
+A program that embeds ReXGlue (a front end that draws the game inside its own window, a
+streamer, a recorder) can now take the title's frames without hooking the swap chain and with or
+without a window of ReXGlue's own.
+
+New public header rex/gpu/frame_export.h: the host sets a frame sink (rex::gpu::SetFrameSink, or
+the C entry rexgpu_set_frame_sink for a host that loads rexgpu at run time). Each time the title
+presents (the guest swap), right after the command processor refreshed the guest output (gamma
+applied, guest resolution, not scaled to a window), the presenter copies it on the same queue
+into one of three images it shares with the host, signals a shared fence and calls the sink with:
+size, display aspect, format, ring slot, a generation number (the images are made again when the
+guest output changes size), NT handles of the image, the fence and a release fence, the fence
+value, frame and skipped-frame counters, the submit time and the adapter LUID.
+
+Flow control without the title ever waiting: the host signals the release fence with the frame's
+value once its reading work is queued; an image the host still holds is never written, that
+frame is skipped for the sink instead (counted).
+
+Without a window (a UI driver whose GetNativeWindow gives none) the Xenos driver base now makes
+a presenter with no surface at AttachTitle when a sink is set, so the guest output is still
+refreshed and exported (headless path).
+
+Direct3D 12 only in this patch: committed textures on a D3D12_HEAP_FLAG_SHARED heap
+(R10G10B10A2_UNORM, the guest output format), ID3D12Fence with D3D12_FENCE_FLAG_SHARED.
+Direct3D 11 opens them with OpenSharedResource1 / OpenSharedFence. The Vulkan presenter keeps the
+default (no export); its implementation (exportable memory and timeline semaphores,
+VK_KHR_external_memory_win32/_fd, VK_KHR_external_semaphore_win32/_fd) is the next step and needs
+no change to the public header.
+
+Files: include/rex/gpu/frame_export.h, src/gpu/frame_export.cpp (the process-wide sink, in
+rexgpu so every driver library sees the same one), Presenter::DriverExportGuestOutput (virtual,
+default no-op) called from Presenter::RefreshGuestOutput, D3D12Presenter's implementation,
+XenosGraphicsDriverBase's headless presenter.
+
+Tested with Sonic Free Riders (title 5345084D) in RecompArch's Xbox 360 core: every frame
+reached a Direct3D 11 device in the same process at 1280x720 with the right colours, 0 frames
+skipped, the sink taking about 55 us per frame on ReXGlue's thread, with the window on screen,
+moved off screen, minimized, and with no window at all.
+
+Applies to v0.15.0 (tag commit 0a5135fadf3befbf7782a7417cef68c730c5b443); made on v0.12.0 and carried over with a cherry-pick (one context line differed).
+
+Licence: BSD-3-Clause, as ReXGlue (offered upstream).
+---
+ include/rex/gpu/frame_export.h               | 104 ++++++++
+ src/gpu/CMakeLists.txt                       |   2 +-
+ src/gpu/frame_export.cpp                     |  44 ++++
+ src/gpu/xenos/host/d3d12/d3d12_presenter.cpp | 240 +++++++++++++++++++
+ src/gpu/xenos/host/d3d12/d3d12_presenter.h   |  39 +++
+ src/gpu/xenos/host/presenter.cpp             |   8 +
+ src/gpu/xenos/host/presenter.h               |  16 ++
+ src/gpu/xenos/xenos_graphics_driver_base.cpp |  16 ++
+ src/gpu/xenos/xenos_graphics_driver_base.h   |   7 +-
+ 9 files changed, 474 insertions(+), 2 deletions(-)
+ create mode 100644 include/rex/gpu/frame_export.h
+ create mode 100644 src/gpu/frame_export.cpp
+
+diff --git a/include/rex/gpu/frame_export.h b/include/rex/gpu/frame_export.h
+new file mode 100644
+index 00000000..7d8bf9d9
+--- /dev/null
++++ b/include/rex/gpu/frame_export.h
+@@ -0,0 +1,104 @@
++/**
++ * @file        rex/gpu/frame_export.h
++ * @brief       Hands each finished title frame to the host program as a GPU image
++ *
++ * @copyright   Copyright (c) 2026 RecompArch contributors
++ *              Contributed to ReXGlue under its license.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ *
++ * A program that embeds ReXGlue (an emulator front end, a launcher that draws the game inside
++ * its own window, a streamer or a recorder) registers a frame sink before the title starts.
++ * Each time the title presents a frame (the guest swap), the Xenos graphics driver copies its
++ * finished guest output (gamma applied, at the guest's own resolution, not scaled to a window)
++ * into one of a small ring of images it shares with the host, signals a shared fence, and calls
++ * the sink. The sink is called with or without a window, so a program can run the title with no
++ * window of its own and draw the frames wherever it wants.
++ *
++ *   Direct3D 12:  the images are committed textures on a shared heap and the fence is an
++ *                 ID3D12Fence made with D3D12_FENCE_FLAG_SHARED. Both come as NT handles, so
++ *                 Direct3D 11 (ID3D11Device1::OpenSharedResource1, ID3D11Device5::OpenSharedFence),
++ *                 Direct3D 12 or Vulkan (VK_KHR_external_memory_win32) can open them, in this
++ *                 process or, after DuplicateHandle, in another.
++ *
++ * Rules for the sink:
++ *   - It runs on the graphics driver's guest output thread: keep it short (queue a GPU wait and
++ *     a copy, never block on the GPU).
++ *   - Before reading an image, make the reading queue wait until `fence_handle` reaches
++ *     `fence_value`.
++ *   - After the reading work is queued, signal `release_fence_handle` to `fence_value` from
++ *     the reading queue. The driver never writes an image again before the release fence has
++ *     passed the value of its last use; when it has not, that frame is skipped for the sink
++ *     (counted in `frames_skipped`), the title never waits for the host.
++ *   - Handles stay owned by ReXGlue and valid until `generation` changes (the images are made
++ *     again when the guest output changes size) or the sink is cleared. Open them again when
++ *     `generation` changes; duplicate a handle to keep it longer.
++ */
++
++#pragma once
++
++#include <rex/platform.h>
++#include <rex/types.h>
++
++namespace rex::gpu {
++
++enum class FrameExportApi : u32 {
++  kNone = 0,
++  kD3D12 = 1,
++  kVulkan = 2,
++};
++
++struct ExportedFrame {
++  /** sizeof(ExportedFrame) of the ReXGlue that filled it, for adding fields later. */
++  u32 struct_size = sizeof(ExportedFrame);
++  FrameExportApi api = FrameExportApi::kNone;
++  /** The image's size in pixels: the guest output, before any scaling to a window. */
++  u32 width = 0;
++  u32 height = 0;
++  /** The shape the title meant the picture to be shown at, such as 16:9 or 1280:720. */
++  u32 display_aspect_x = 0;
++  u32 display_aspect_y = 0;
++  /** DXGI_FORMAT for kD3D12 (DXGI_FORMAT_R10G10B10A2_UNORM), VkFormat for kVulkan. */
++  u32 format = 0;
++  /** Which image of the ring holds this frame, and how many there are. */
++  u32 slot = 0;
++  u32 slot_count = 0;
++  /** Changes when the images are made again. Open the handles again when it changes. */
++  u64 generation = 0;
++  /** The image (Windows: NT handle). */
++  void* image_handle = nullptr;
++  /** Signaled by the driver: wait for fence_value on it before reading the image. */
++  void* fence_handle = nullptr;
++  /** Signaled by the host: fence_value once its reading work is queued. */
++  void* release_fence_handle = nullptr;
++  u64 fence_value = 0;
++  /** Frames given to the sink so far, this one included. */
++  u64 frame_number = 0;
++  /** Frames not given to the sink because the host had not released their image yet. */
++  u64 frames_skipped = 0;
++  /** When the copy was queued, in nanoseconds of the steady clock (QueryPerformanceCounter). */
++  u64 submit_time_ns = 0;
++  /** The GPU (Windows: the adapter LUID), so the host opens the handles on the same one. */
++  u8 adapter_luid[8] = {};
++};
++
++/** Called once per exported frame on the guest output thread. */
++using FrameSinkCallback = void (*)(const ExportedFrame& frame, void* user);
++
++/**
++ * Sets the sink, or clears it with nullptr. Set it before the title starts; a driver checks it
++ * at each frame, so setting it later also works, from the next frame.
++ */
++REX_GPU_API void SetFrameSink(FrameSinkCallback callback, void* user);
++
++/** The current sink, or false when none is set. */
++REX_GPU_API bool GetFrameSink(FrameSinkCallback& callback_out, void*& user_out);
++
++}  // namespace rex::gpu
++
++/**
++ * The same as rex::gpu::SetFrameSink, with a plain C name, for a host that loads rexgpu at run
++ * time (GetProcAddress / dlsym "rexgpu_set_frame_sink") or does not link the rexgpu library.
++ */
++extern "C" REX_GPU_API void rexgpu_set_frame_sink(rex::gpu::FrameSinkCallback callback, void* user);
+diff --git a/src/gpu/CMakeLists.txt b/src/gpu/CMakeLists.txt
+index ce26b833..65292233 100644
+--- a/src/gpu/CMakeLists.txt
++++ b/src/gpu/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_library(rexgpu SHARED graphics_module.cpp graphics_system.cpp present_thread.cpp)
++add_library(rexgpu SHARED frame_export.cpp graphics_module.cpp graphics_system.cpp present_thread.cpp)
+ set(REX_GPU_SCOPE PUBLIC)
+ add_library(rex::gpu ALIAS rexgpu)
+ rex_target_headers(rexgpu DIRS gpu)
+diff --git a/src/gpu/frame_export.cpp b/src/gpu/frame_export.cpp
+new file mode 100644
+index 00000000..c45b565f
+--- /dev/null
++++ b/src/gpu/frame_export.cpp
+@@ -0,0 +1,44 @@
++/**
++ * @file        gpu/frame_export.cpp
++ * @brief       The process wide frame sink of rex/gpu/frame_export.h
++ *
++ * @copyright   Copyright (c) 2026 RecompArch contributors
++ *              Contributed to ReXGlue under its license.
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ */
++
++#include <rex/gpu/frame_export.h>
++
++#include <mutex>
++
++namespace rex::gpu {
++
++namespace {
++
++// In rexgpu, the one library every graphics driver links, so all of them see the same sink.
++std::mutex sink_mutex;
++FrameSinkCallback sink_callback = nullptr;
++void* sink_user = nullptr;
++
++}  // namespace
++
++void SetFrameSink(FrameSinkCallback callback, void* user) {
++  std::lock_guard lock(sink_mutex);
++  sink_callback = callback;
++  sink_user = callback ? user : nullptr;
++}
++
++bool GetFrameSink(FrameSinkCallback& callback_out, void*& user_out) {
++  std::lock_guard lock(sink_mutex);
++  callback_out = sink_callback;
++  user_out = sink_user;
++  return sink_callback != nullptr;
++}
++
++}  // namespace rex::gpu
++
++extern "C" void rexgpu_set_frame_sink(rex::gpu::FrameSinkCallback callback, void* user) {
++  rex::gpu::SetFrameSink(callback, user);
++}
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+index 7be20116..8143beb7 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.cpp
+@@ -12,6 +12,7 @@
+ #include <algorithm>
+ #include <climits>
+ #include <cmath>
++#include <cstring>
+ #include <memory>
+ #include <utility>
+ 
+@@ -31,6 +32,8 @@
+ #include <rex/platform/perf.h>
+ #endif
+ 
++#include <rex/gpu/frame_export.h>
++
+ namespace rex::gpu::d3d12 {
+ 
+ namespace shaders {
+@@ -762,4 +765,241 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
+   return InitializeCommonSurfaceIndependent();
+ }
+ 
++// ---------------------------------------------------------------------------------------------
++// Frame export (rex/gpu/frame_export.h), added for embedding programs (RecompArch, 2026).
++// After the command processor has refreshed a guest output image (and submitted that work to the
++// direct queue), the image is copied on the same queue into one of three textures on a shared
++// heap, a shared fence is signaled, and the host's sink is called with NT handles to both. The
++// host signals the release fence when it no longer reads an image; an image the host still holds
++// is never written: the frame is skipped for the sink instead, so the title never waits.
++
++D3D12Presenter::FrameExport::~FrameExport() {
++  if (fence && fence->GetCompletedValue() < fence_value) {
++    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++    if (event && SUCCEEDED(fence->SetEventOnCompletion(fence_value, event))) {
++      WaitForSingleObject(event, INFINITE);
++    }
++    if (event) {
++      CloseHandle(event);
++    }
++  }
++  ReleaseImages();
++  for (void** handle : {&fence_handle, &release_fence_handle}) {
++    if (*handle) {
++      CloseHandle(static_cast<HANDLE>(*handle));
++      *handle = nullptr;
++    }
++  }
++}
++
++void D3D12Presenter::FrameExport::ReleaseImages() {
++  for (u32 i = 0; i < kSlotCount; ++i) {
++    if (image_handles[i]) {
++      CloseHandle(static_cast<HANDLE>(image_handles[i]));
++      image_handles[i] = nullptr;
++    }
++    images[i].Reset();
++  }
++  width = 0;
++  height = 0;
++}
++
++bool D3D12Presenter::InitializeFrameExport() {
++  FrameExport& fe = frame_export_;
++  ID3D12Device* device = provider_.GetDevice();
++  for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
++                                              IID_PPV_ARGS(&fe.command_allocators[i])))) {
++      REXUI_ERROR("D3D12Presenter: frame export: failed to create a command allocator");
++      return false;
++    }
++  }
++  if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
++                                       fe.command_allocators[0].Get(), nullptr,
++                                       IID_PPV_ARGS(&fe.command_list)))) {
++    REXUI_ERROR("D3D12Presenter: frame export: failed to create the command list");
++    return false;
++  }
++  fe.command_list->Close();
++  if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fe.fence))) ||
++      FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fe.release_fence)))) {
++    REXUI_ERROR("D3D12Presenter: frame export: failed to create the shared fences");
++    return false;
++  }
++  HANDLE fence_handle = nullptr;
++  HANDLE release_fence_handle = nullptr;
++  if (FAILED(device->CreateSharedHandle(fe.fence.Get(), nullptr, GENERIC_ALL, nullptr,
++                                        &fence_handle)) ||
++      FAILED(device->CreateSharedHandle(fe.release_fence.Get(), nullptr, GENERIC_ALL, nullptr,
++                                        &release_fence_handle))) {
++    if (fence_handle) {
++      CloseHandle(fence_handle);
++    }
++    REXUI_ERROR("D3D12Presenter: frame export: failed to share the fences");
++    return false;
++  }
++  fe.fence_handle = fence_handle;
++  fe.release_fence_handle = release_fence_handle;
++  LUID luid = device->GetAdapterLuid();
++  std::memcpy(fe.adapter_luid, &luid, sizeof(fe.adapter_luid));
++  REXUI_INFO("D3D12Presenter: frame export on");
++  return true;
++}
++
++bool D3D12Presenter::MakeFrameExportImages(u32 width, u32 height) {
++  FrameExport& fe = frame_export_;
++  // The host may still read the old images through its own references, which keep them alive;
++  // only the driver's copies into them must be finished.
++  if (fe.fence->GetCompletedValue() < fe.fence_value) {
++    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++    if (!event || FAILED(fe.fence->SetEventOnCompletion(fe.fence_value, event))) {
++      if (event) {
++        CloseHandle(event);
++      }
++      return false;
++    }
++    WaitForSingleObject(event, INFINITE);
++    CloseHandle(event);
++  }
++  fe.ReleaseImages();
++  ID3D12Device* device = provider_.GetDevice();
++  D3D12_RESOURCE_DESC desc = {};
++  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++  desc.Width = width;
++  desc.Height = height;
++  desc.DepthOrArraySize = 1;
++  desc.MipLevels = 1;
++  desc.Format = kGuestOutputFormat;
++  desc.SampleDesc.Count = 1;
++  desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++  // A render target flag lets Direct3D 11 open it as a texture it can also draw into.
++  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++  for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++    HANDLE handle = nullptr;
++    if (FAILED(device->CreateCommittedResource(&objects::kHeapPropertiesDefault,
++                                               D3D12_HEAP_FLAG_SHARED, &desc,
++                                               D3D12_RESOURCE_STATE_COMMON, nullptr,
++                                               IID_PPV_ARGS(&fe.images[i]))) ||
++        FAILED(device->CreateSharedHandle(fe.images[i].Get(), nullptr, GENERIC_ALL, nullptr,
++                                          &handle))) {
++      REXUI_ERROR("D3D12Presenter: frame export: failed to create a shared {}x{} image", width,
++                  height);
++      fe.ReleaseImages();
++      return false;
++    }
++    fe.image_handles[i] = handle;
++  }
++  fe.width = width;
++  fe.height = height;
++  ++fe.generation;
++  fe.next_slot = 0;
++  return true;
++}
++
++bool D3D12Presenter::DriverExportGuestOutput(u32 mailbox_index,
++                                             const GuestOutputProperties& properties) {
++  FrameExport& fe = frame_export_;
++  FrameSinkCallback sink_callback;
++  void* sink_user;
++  if (fe.failed || !GetFrameSink(sink_callback, sink_user)) {
++    return false;
++  }
++  ID3D12Resource* source = guest_output_resources_[mailbox_index].second.Get();
++  if (!source) {
++    return false;
++  }
++  if (!fe.initialized) {
++    fe.initialized = true;
++    if (!InitializeFrameExport()) {
++      fe.failed = true;
++      return false;
++    }
++  }
++  const u32 width = properties.frontbuffer_width;
++  const u32 height = properties.frontbuffer_height;
++  if (fe.width != width || fe.height != height) {
++    if (!MakeFrameExportImages(width, height)) {
++      fe.failed = true;
++      return false;
++    }
++  }
++
++  // The image and the command allocator of this slot must be free: the host released the image
++  // (release fence) and the GPU finished the copy that last used the allocator (fence). Neither
++  // is waited for.
++  const u32 slot = fe.next_slot;
++  if (fe.release_fence->GetCompletedValue() < fe.slot_values[slot] ||
++      fe.fence->GetCompletedValue() < fe.slot_values[slot]) {
++    ++fe.frames_skipped;
++    return false;
++  }
++
++  ID3D12CommandAllocator* allocator = fe.command_allocators[slot].Get();
++  ID3D12GraphicsCommandList* list = fe.command_list.Get();
++  if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator, nullptr))) {
++    ++fe.frames_skipped;
++    return false;
++  }
++  ID3D12Resource* image = fe.images[slot].Get();
++  D3D12_RESOURCE_BARRIER barriers[2];
++  barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++  barriers[0].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
++  barriers[0].Transition.pResource = source;
++  barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++  barriers[0].Transition.StateBefore = kGuestOutputInternalState;
++  barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
++  barriers[1] = barriers[0];
++  barriers[1].Transition.pResource = image;
++  barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
++  barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
++  list->ResourceBarrier(2, barriers);
++  list->CopyResource(image, source);
++  // Back to the guest output's own state, and the shared image to COMMON for the other API.
++  std::swap(barriers[0].Transition.StateBefore, barriers[0].Transition.StateAfter);
++  std::swap(barriers[1].Transition.StateBefore, barriers[1].Transition.StateAfter);
++  list->ResourceBarrier(2, barriers);
++  if (FAILED(list->Close())) {
++    ++fe.frames_skipped;
++    return false;
++  }
++  ID3D12CommandQueue* queue = provider_.GetDirectQueue();
++  ID3D12CommandList* lists[] = {list};
++  // The refresher's work was submitted to this queue before, so the copy follows it.
++  queue->ExecuteCommandLists(1, lists);
++  ++fe.fence_value;
++  if (FAILED(queue->Signal(fe.fence.Get(), fe.fence_value))) {
++    fe.failed = true;
++    return false;
++  }
++  fe.slot_values[slot] = fe.fence_value;
++  fe.next_slot = (slot + 1) % FrameExport::kSlotCount;
++  ++fe.frame_number;
++
++  LARGE_INTEGER qpc;
++  LARGE_INTEGER qpf;
++  QueryPerformanceCounter(&qpc);
++  QueryPerformanceFrequency(&qpf);
++  ExportedFrame frame;
++  frame.api = FrameExportApi::kD3D12;
++  frame.width = width;
++  frame.height = height;
++  frame.display_aspect_x = properties.display_aspect_ratio_x;
++  frame.display_aspect_y = properties.display_aspect_ratio_y;
++  frame.format = static_cast<u32>(kGuestOutputFormat);
++  frame.slot = slot;
++  frame.slot_count = FrameExport::kSlotCount;
++  frame.generation = fe.generation;
++  frame.image_handle = fe.image_handles[slot];
++  frame.fence_handle = fe.fence_handle;
++  frame.release_fence_handle = fe.release_fence_handle;
++  frame.fence_value = fe.fence_value;
++  frame.frame_number = fe.frame_number;
++  frame.frames_skipped = fe.frames_skipped;
++  frame.submit_time_ns = static_cast<u64>(static_cast<double>(qpc.QuadPart) * 1e9 /
++                                          static_cast<double>(qpf.QuadPart));
++  std::memcpy(frame.adapter_luid, fe.adapter_luid, sizeof(frame.adapter_luid));
++  sink_callback(frame, sink_user);
++  return true;
++}
++
+ }  // namespace rex::gpu::d3d12
+diff --git a/src/gpu/xenos/host/d3d12/d3d12_presenter.h b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
+index f6953799..1e39866a 100644
+--- a/src/gpu/xenos/host/d3d12/d3d12_presenter.h
++++ b/src/gpu/xenos/host/d3d12/d3d12_presenter.h
+@@ -112,7 +112,43 @@ class D3D12Presenter final : public Presenter {
+ 
+   PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
+ 
++  bool DriverExportGuestOutput(u32 mailbox_index, const GuestOutputProperties& properties) override;
++
+  private:
++  /**
++   * The images, fences and command list of the frame export (rex/gpu/frame_export.h). Used only
++   * by the guest output refreshing thread, and destroyed after awaiting its GPU work.
++   */
++  struct FrameExport : public rex::NonCopyable {
++    static constexpr u32 kSlotCount = 3;
++    ~FrameExport();
++    void ReleaseImages();
++    bool initialized = false;
++    bool failed = false;
++    u32 width = 0;
++    u32 height = 0;
++    u64 generation = 0;
++    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSlotCount> images;
++    std::array<void*, kSlotCount> image_handles = {};
++    /** Value of fence after the last copy into each image, which the host releases. */
++    std::array<UINT64, kSlotCount> slot_values = {};
++    std::array<Microsoft::WRL::ComPtr<ID3D12CommandAllocator>, kSlotCount> command_allocators;
++    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list;
++    /** Signaled by the driver after each copy; shared with the host. */
++    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
++    void* fence_handle = nullptr;
++    /** Signaled by the host when it no longer reads an image; shared with the host. */
++    Microsoft::WRL::ComPtr<ID3D12Fence> release_fence;
++    void* release_fence_handle = nullptr;
++    UINT64 fence_value = 0;
++    u32 next_slot = 0;
++    u64 frame_number = 0;
++    u64 frames_skipped = 0;
++    u8 adapter_luid[8] = {};
++  };
++  bool InitializeFrameExport();
++  bool MakeFrameExportImages(u32 width, u32 height);
++
+   struct GuestOutputPaintRectangleConstants {
+     union {
+       struct {
+@@ -240,6 +276,9 @@ class D3D12Presenter final : public Presenter {
+    * shuts down the presenter.
+    */
+   PaintContext paint_context_;
++
++  /** The guest output refreshing thread only. Declared last to be destroyed first. */
++  FrameExport frame_export_;
+ };
+ 
+ }  // namespace rex::gpu::d3d12
+diff --git a/src/gpu/xenos/host/presenter.cpp b/src/gpu/xenos/host/presenter.cpp
+index bbe01cfc..5e4625c2 100644
+--- a/src/gpu/xenos/host/presenter.cpp
++++ b/src/gpu/xenos/host/presenter.cpp
+@@ -25,6 +25,8 @@
+ #include "gpu/xenos/host/present_policy.h"
+ #include "gpu/xenos/host/presenter.h"
+ 
++#include <rex/gpu/frame_export.h>
++
+ #include "gpu/xenos/xenos_graphics_driver_base.h"
+ 
+ namespace {
+@@ -237,6 +239,12 @@ bool Presenter::RefreshGuestOutput(
+       return false;
+     }
+     guest_output_active_last_refresh_ = true;
++    // The host program's frame sink (rex/gpu/frame_export.h), with or without a window.
++    FrameSinkCallback sink_callback;
++    void* sink_user;
++    if (GetFrameSink(sink_callback, sink_user)) {
++      DriverExportGuestOutput(guest_output_mailbox_writable_, writable_properties);
++    }
+   } else {
+     if (!guest_output_active_last_refresh_) {
+       return false;
+diff --git a/src/gpu/xenos/host/presenter.h b/src/gpu/xenos/host/presenter.h
+index b7474260..c5f78e4d 100644
+--- a/src/gpu/xenos/host/presenter.h
++++ b/src/gpu/xenos/host/presenter.h
+@@ -357,6 +357,22 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+    */
+   virtual PaintResult DriverPaintAndPresent(bool execute_ui_drawers) = 0;
+ 
++  /**
++   * Copies a freshly refreshed guest output into the host's frame export images and calls the
++   * frame sink (rex/gpu/frame_export.h). Runs on the refreshing thread right after a successful
++   * DriverRefreshGuestOutput, only while a sink is set. Must not wait for the host: when the
++   * host still holds the image to write, the frame is skipped for the sink.
++   *
++   * @param mailbox_index Mailbox slot just written.
++   * @param properties Its size and display aspect.
++   * @return True when the sink was called.
++   */
++  virtual bool DriverExportGuestOutput(u32 mailbox_index, const GuestOutputProperties& properties) {
++    (void)mailbox_index;
++    (void)properties;
++    return false;
++  }
++
+   /** Executes the UI drawers on behalf of the painting implementations. */
+   void ExecuteOverlayLayersFromUIThread(gpu::OverlayDrawContext& ui_draw_context);
+ 
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+index 0a70a47c..b3ef4c92 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -27,6 +27,7 @@
+ #include <rex/assert.h>
+ #include <rex/chrono.h>
+ #include <rex/logging/log_category.h>
++#include <rex/gpu/frame_export.h>
+ #include <rex/gpu/graphics_driver.h>
+ #include <rex/gpu/graphics_system.h>
+ #include <rex/path_settings.h>
+@@ -145,6 +146,20 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
+   if (!provider_) {
+     CreateProvider(false);
+   }
++  // No window, but the host program takes the frames (rex/gpu/frame_export.h): a presenter
++  // without a surface keeps the guest output for the frame sink.
++  FrameSinkCallback sink_callback;
++  void* sink_user;
++  if (!presentation_ && !headless_presenter_ && provider_ &&
++      GetFrameSink(sink_callback, sink_user)) {
++    headless_presenter_ = provider_->CreatePresenter(
++        *this, [this](bool is_responsible, [[maybe_unused]] bool statically_from_ui_thread) {
++          OnHostGPULossFromAnyThread(is_responsible);
++        });
++    if (!headless_presenter_) {
++      REXGPU_ERROR("Unable to create the presenter for the frame sink");
++    }
++  }
+ 
+   command_processor_ = CreateCommandProcessor();
+   if (!command_processor_->Initialize()) {
+@@ -215,6 +230,7 @@ void XenosGraphicsDriverBase::Shutdown() {
+   DetachTitle();
+ 
+   presentation_.reset();
++  headless_presenter_.reset();
+   provider_.reset();
+   if (settings_ != nullptr) {
+     graphics_settings_ = nullptr;
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.h b/src/gpu/xenos/xenos_graphics_driver_base.h
+index 4892b3eb..dd83ba14 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.h
++++ b/src/gpu/xenos/xenos_graphics_driver_base.h
+@@ -86,7 +86,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+   void WriteRegister(u32 index, u32 value) override;
+ 
+   ::rex::gpu::Presenter* GetHostPresenter() const {
+-    return presentation_ ? presentation_->GetPresenter() : nullptr;
++    return presentation_ ? presentation_->GetPresenter() : headless_presenter_.get();
+   }
+   ::rex::gpu::GraphicsProvider* GetProvider() const { return provider_.get(); }
+ 
+@@ -179,6 +179,11 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
+ 
+  private:
+   std::unique_ptr<XenosPresentation> presentation_;
++  /**
++   * A presenter with no window, made at AttachTitle when the app has no window but a frame sink
++   * is set (rex/gpu/frame_export.h): it keeps the guest output that the sink receives.
++   */
++  std::unique_ptr<Presenter> headless_presenter_;
+ 
+   std::atomic_flag host_gpu_loss_reported_;
+   bool shader_storage_opened_ = false;

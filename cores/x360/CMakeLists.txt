@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: MIT (cores/x360/LICENSE)
 # RecompArch: the Xbox 360 core (recipes whose "core" is core_x360).
 #
-# Built on the ReXGlue SDK (github.com/rexglue/rexglue-sdk, BSD-3-Clause, derived from Xenia):
-# its codegen turns a title's default.xex into C++, and its runtime supplies the 360 kernel,
-# XAM, the Xenos GPU (D3D12 / Vulkan), XMA audio and input. This is its own CMake project,
-# separate from the GameCube/Wii build, because ReXGlue needs Clang 20 or newer while the
-# GameCube/Wii build uses MSVC.
+# Built on the ReXGlue SDK 0.15 (github.com/rexglue/rexglue-sdk, BSD-3-Clause, derived from
+# Xenia): its codegen turns a title's default.xex into C++, and its runtime supplies the 360
+# kernel, XAM, the Xenos GPU (D3D12 / Vulkan), XMA audio and input. It stays a CMake project of
+# its own (ReXGlue's packages use clang's GNU-style driver, C++23 and the DLL C runtime, while
+# the program uses clang-cl and the static one), but the main build builds it, and the SDK from
+# its pinned source with RecompArch's patches (patches/rexglue), with the pinned LLVM:
 #
-#   cmake --preset win-amd64 -S cores/x360 [-DREXSDK_PREFIX=<installed SDK>] [-DRECOMP_GAMES=<game>]
-#   cmake --build cores/x360/out/build/win-amd64 --config Release
+#   python tools/fetch_cores.py rexglue            (the pinned ReXGlue source, patched)
+#   cmake --preset windows-clang -DRECOMP_BUILD_CORES=ON && cmake --build --preset windows-clang --target cores
 #
-# The SDK: an installed one (find_package; REXSDK_PREFIX points at its folder, e.g. the
-# unpacked release zip's win-amd64 folder), or its source with REXSDK_DIR.
+# (cmake/cores.cmake). By hand, against an installed SDK:
+#   cmake -S cores/x360 -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang
+#         -DCMAKE_CXX_COMPILER=clang++ -DREXSDK_PREFIX=<installed SDK> [-DRECOMP_GAMES=<game>]
+#
+# The SDK: an installed one (find_package; REXSDK_PREFIX points at its folder, e.g. what the
+# main build installs, or an unpacked release zip's win-amd64 folder), or its source with
+# REXSDK_DIR.
 #
 # Every recipe recipes/<console>/<game>/recipe.json with "core": "core_x360" whose game is
 # installed (game/<release id>/default.xex) gets a program: cores/x360/game.cmake writes a
@@ -38,7 +44,7 @@ else()
     if(REXSDK_PREFIX)
         list(PREPEND CMAKE_PREFIX_PATH "${REXSDK_PREFIX}")
     endif()
-    find_package(rexglue 0.12 REQUIRED CONFIG)
+    find_package(rexglue 0.15 REQUIRED CONFIG)
 endif()
 
 # the licences the games' programs need next to them (the SDK's third-party ones, ReXGlue's

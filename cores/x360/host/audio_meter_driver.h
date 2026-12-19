@@ -24,6 +24,12 @@
 // peak = the loudest sample of the final mix since the last line, on 16-bit scale (0..32767;
 // the mix is float, -1..1); underruns = periods in which a stream had nothing queued (ReXGlue's
 // own counter); dropped/repeated are there for the same columns (always 0 here).
+// ReXGlue clamps the final mix to -1..1 before any driver gets it (src/apu/mix.cpp, MixSurround /
+// MixStereo: the sum of the game's streams times the gain), so peak can't go above 32767, and
+// 32767 means the mix REACHED full scale: the streams added up to 1.0 or more and were clipped,
+// as a real device would clip them. To tell a loud mix from a clipping one, the line ends with
+// how many samples sat at full scale since the last line (Dec 19 2026):
+//   ... 0 repeated (muted, no audio device opened, 0 samples at full scale)
 //
 // Use: return &RecompArchAudioModule() from the title app's OnRegisterModules (templates/main.cpp.in).
 #pragma once
@@ -87,6 +93,7 @@ class AudioMeterDriver final : public rex::apu::IAudioDriver {
     auto lastLine = due;
     uint64_t frames = 0, lastUnderruns = 0;
     float peak = 0.0f;                       // loudest |sample| since the last line
+    uint64_t fullScale = 0;                  // samples at full scale (clipped by the mix) since then
     bool haveUnderruns = false;
     while (run_) {
       std::fill(buffer.begin(), buffer.end(), 0.0f);
@@ -94,6 +101,7 @@ class AudioMeterDriver final : public rex::apu::IAudioDriver {
       for (const rex::f32 s : buffer) {
         const rex::f32 a = std::fabs(s);
         if (a > peak) peak = a;               // (NaN never wins the comparison; the mix already turns it to silence)
+        if (a >= 1.0f) fullScale++;
       }
       frames += kPeriodFrames;
       due += period;
@@ -104,11 +112,13 @@ class AudioMeterDriver final : public rex::apu::IAudioDriver {
         if (auto* audio = REX_INTERFACE(rex::apu::IAudioSystem)) underruns = audio->GetStats().underruns;
         if (!haveUnderruns) { lastUnderruns = 0; haveUnderruns = true; }
         const int peak16 = (int)std::min(32767.0, std::ceil(peak * 32767.0));
-        REXAPU_INFO("audio out {:.0f} frames/s, peak {}, {} underruns, 0 dropped, 0 repeated (muted, no audio device opened)",
-                    double(frames) / secs, peak16, underruns - lastUnderruns);
+        REXAPU_INFO("audio out {:.0f} frames/s, peak {}, {} underruns, 0 dropped, 0 repeated (muted, no audio device opened, "
+                    "{} samples at full scale)",
+                    double(frames) / secs, peak16, underruns - lastUnderruns, fullScale);
         lastUnderruns = underruns;
         frames = 0;
         peak = 0.0f;
+        fullScale = 0;
         lastLine = now;
         lineAt = now + std::chrono::seconds(3);
       }
@@ -123,19 +133,12 @@ class AudioMeterDriver final : public rex::apu::IAudioDriver {
   std::atomic<bool> run_{false};
 };
 
-// The module ReXGlue finds the driver in: named rexapu-<driver>, as its own rexapu-sdl3 is
-class AudioMeterModule final : public rex::IModule, public rex::IDriverModule {
+// The module ReXGlue finds the driver in: named rexapu-<driver>, as its own rexapu-sdl3 is.
+// (ReXGlue 0.15: a rex::Module that declares its name and what it serves in its class body.)
+class AudioMeterModule final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
-
-  std::string_view GetName() const override { return "rexapu-recomparch"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
+  REX_MODULE_NAME("rexapu-recomparch")
+  REX_SERVES(rex::IDriverModule)
 
   std::span<const rex::DriverRegistration> GetDrivers() const override {
     static const rex::DriverRegistration kDrivers[] = {

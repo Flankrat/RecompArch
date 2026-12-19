@@ -515,34 +515,28 @@ licences, the Xbox program for those games, and, on the developer's PC, the game
 linked from the repo's `game/<id>/` (an NTFS junction, no second copy) and the saves from
 `out/nand`. `tools/package.ps1 -App <program>` packages one program.
 
-### Xbox 360 games (`cores/x360`)
+### Xbox 360 and original Xbox games (`cores/x360`, `cores/xbox`)
 
-Needs the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk/releases) (0.12.0, the
-win-amd64 release unpacked). With the game installed in `game/<release id>/`:
-
-```
-cmake --preset win-amd64 -S cores/x360 -DREXSDK_PREFIX=<SDK folder>
-cmake --build cores/x360/out/build/win-amd64 --config Release
-```
-
-ReXGlue's code generator runs as part of the build. The game's program lands in
-`out/cores/x360/`, where the launcher starts it.
-
-### Original Xbox games (`cores/xbox`)
-
-Needs an [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) clone (v0.18.0) and Python
-with `capstone`. With the game installed in `game/<release id>/`, from a Developer
-PowerShell:
+The main build builds both cores with the same pinned LLVM, when asked to
+(`cmake/cores.cmake`): the Xbox 360 core on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk)
+0.15.0, built from its source with RecompArch's patches (`cores/x360/patches/rexglue`), and the
+original Xbox core on [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) 0.18.0 with its
+patches (`cores/xbox/patches`). Both toolkits are fetched once from their official repositories
+at pinned commits:
 
 ```
-python cores/xbox/generate.py <game> --toolkit <xboxrecomp clone>
-cmake -S cores/xbox -B cores/xbox/out/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DXBOXRECOMP_DIR=<xboxrecomp clone>
-cmake --build cores/xbox/out/build
+python tools/fetch_cores.py
+cmake --preset windows-clang -DRECOMP_BUILD_CORES=ON
+cmake --build --preset windows-clang
 ```
 
-(clang-cl, because MSVC's optimizer can take very long on the generated code.)
-
-The program lands in `out/cores/xbox/`. Details for every core, and how to add a game, are
+With a game installed in `game/<release id>/` its program is built too (an original Xbox game
+also needs its recompiled code first: `python cores/xbox/generate.py <game> --toolkit <xboxrecomp
+folder>`, Python with `capstone`); the programs land in `out/cores/x360/` and `out/cores/xbox/`,
+where the launcher starts them. `-DRECOMP_CORE_GAMES=<game>` builds only that one. Without any
+game the build makes the cores' self-tests (`recomparch_x360_check`, `recomparch_xbox_check` in
+`build/<preset>/cores/`), which CI runs. On Linux the Xbox 360 core builds too (the original
+Xbox core's programs are Windows programs). Details for every core, and how to add a game, are
 in [docs/adding-a-game.md](docs/adding-a-game.md).
 
 ## How it works (GameCube and Wii)

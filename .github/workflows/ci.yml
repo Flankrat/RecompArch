@@ -3,7 +3,9 @@
 # tools/fetch_toolchain.py, as releases and players' game code are built. The program holds
 # no game code, so it builds as it is; a stand-in game code library (no game data on the
 # runners) checks tools/build_game_dll.py and the freestanding library build. Also runs the
-# C++ tests, and on Windows a start-up smoke test.
+# C++ tests, and on Windows a start-up smoke test. The Xbox cores build in the same run with
+# the same compiler (-DRECOMP_BUILD_CORES=ON: ReXGlue 0.15 from source and cores/x360 on both,
+# xboxrecomp and cores/xbox on Windows) and their self-tests run.
 # Not run on every push: commits land faster than a run takes, so pushes kept cancelling each
 # other's runs. It runs on pull requests and by hand (Actions tab, or
 # `gh workflow run ci.yml -R Flankrat/RecompArch`): before every release, and after changes to
@@ -62,6 +64,9 @@ jobs:
             libxfixes-dev libxinerama-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev \
             libdrm-dev libgbm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
             libibus-1.0-dev libusb-1.0-0-dev
+          # the Xbox 360 core's ReXGlue SDK on Linux (its getting-started list: GTK 3, X11-XCB,
+          # the Wayland scanner) on top of the above
+          sudo apt-get install -y libgtk-3-dev libx11-xcb-dev libwayland-bin
 
       # The compiler: the LLVM release pinned in tools/fetch_toolchain.py, the same one that
       # builds the program on developers' PCs and in releases, and players' game code. Its
@@ -88,6 +93,31 @@ jobs:
           python tools/fetch_toolchain.py --developer
           "$LLVM_BIN/clang" --version
 
+      # The Xbox cores' toolkits (tools/fetch_cores.py): ReXGlue SDK 0.15.0 (Xbox 360) and, on
+      # Windows, xboxrecomp 0.18.0 (original Xbox), from their official repositories at pinned
+      # commits with RecompArch's patches applied. Each folder's name holds the version and a
+      # hash of the patches, so the cache key is the folder names: a new pin or patch fetches once.
+      - name: Xbox cores' toolkits (key)
+        id: cores
+        run: |
+          kits=rexglue
+          [ "$RUNNER_OS" = Windows ] && kits="rexglue xboxrecomp"
+          dirs=""
+          for k in $kits; do dirs="$dirs $(python tools/fetch_cores.py --print-dir $k | tr '\\' '/')"; done
+          key=$(for d in $dirs; do basename "$d"; done | tr '\n' '+')
+          echo "kits=$kits" >> "$GITHUB_OUTPUT"
+          echo "key=cores-src-$RUNNER_OS-$key" >> "$GITHUB_OUTPUT"
+          { echo 'dirs<<EOF'; for d in $dirs; do echo "$d"; done; echo EOF; } >> "$GITHUB_OUTPUT"
+          echo "$key"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.cores.outputs.dirs }}
+          key: ${{ steps.cores.outputs.key }}
+
+      - name: Xbox cores' toolkits (fetch)
+        run: python tools/fetch_cores.py ${{ steps.cores.outputs.kits }}
+
       # Visual Studio's headers, libraries and Windows SDK for clang-cl (the compiler itself
       # is the pinned LLVM's)
       - name: Visual Studio developer environment (Windows)
@@ -100,10 +130,12 @@ jobs:
 
       # Configure and build download their dependencies from GitHub release pages, which
       # sometimes fail on the runners (HTTP 618). Each try only redoes what failed.
+      # (RECOMP_BUILD_CORES: the Xbox cores too, cmake/cores.cmake; no game data on the runners,
+      # so they build their self-tests and toolkits only)
       - name: Configure
         run: |
           for try in 1 2 3 4; do
-            cmake --preset ${{ matrix.preset }} && exit 0
+            cmake --preset ${{ matrix.preset }} -DRECOMP_BUILD_CORES=ON && exit 0
             echo "::warning::configure failed (try $try), retrying in 30 s"
             sleep 30
           done
@@ -185,6 +217,20 @@ jobs:
 
       - name: recomparch_gamedll_test
         run: out/recomparch_gamedll_test
+
+      # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
+      # prints the ReXGlue SDK version and checks that RecompArch's driver modules (pad bridge,
+      # audio meter, headless UI) build against it and offer their drivers; the original Xbox
+      # core's links xboxrecomp's libraries (Windows only: its programs are Windows programs)
+      - name: recomparch_x360_check
+        run: |
+          out=$(build/${{ matrix.preset }}/cores/x360-build/recomparch_x360_check)
+          echo "$out"
+          echo "$out" | grep -q "ReXGlue SDK 0.15.0"
+
+      - name: recomparch_xbox_check (Windows)
+        if: runner.os == 'Windows'
+        run: build/${{ matrix.preset }}/cores/xbox-build/recomparch_xbox_check
 
       # Each game's standalone program must build on its own too: shared runtime code may name
       # functions only one game lists (Linux only, to keep the Windows job short). Runs after

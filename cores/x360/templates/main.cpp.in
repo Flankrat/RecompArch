@@ -12,6 +12,7 @@
 #include "generated/default/@RX_NAME@_init.h"
 #include "pad_bridge_driver.h"   // (cores/x360/host: controllers from RecompArch's pad bridge)
 #include "audio_meter_driver.h"  // (cores/x360/host: the muted run's audio driver, with level meter)
+#include "headless_ui_driver.h"  // (cores/x360/host: a UI driver with no window, for the frame export)
 
 namespace {
 // RECOMP_MUTE=1 (the project's switch for test runs; the hub sets it for a muted hub, see
@@ -66,13 +67,17 @@ const char* const kOldNames[] = { @RX_OLD_NAMES@ nullptr };
 
 class RecompArchTitle : public rex::app::TitleApp {
  public:
-  RecompArchTitle() : TitleApp("@RX_NAME@", kPPCImageConfig) {}
+  // (ReXGlue 0.15: the recompiled code is a module, GetRecompiledModule() of the codegen's init
+  // header; 0.12 took the image description kPPCImageConfig)
+  RecompArchTitle() : TitleApp("@RX_NAME@", GetRecompiledModule()) {}
 
   // the "recomparch" input driver's module, which --hid.drivers=recomparch selects
   void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
     TitleApp::OnRegisterModules(modules);
     modules.push_back(&recomparch::RecompArchPadModule());
     modules.push_back(&recomparch::RecompArchAudioModule());   // (used only when muted)
+    // (used only with --ui.driver=recomparch-headless: no window, frames through the export)
+    modules.push_back(&recomparch::RecompArchHeadlessUIModule());
   }
 };
 
