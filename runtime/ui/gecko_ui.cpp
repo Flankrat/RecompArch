@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Mods > Gecko codes tab: the game's codes from gecko/<game ID>.ini next to the program
 // (runtime/gecko/gecko_list.h), a checkbox per code, and a button that downloads every code
 // the Gecko code database has for the game, like Dolphin's "Download Codes".

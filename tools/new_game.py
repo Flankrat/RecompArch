@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Makes the recipe for a GameCube or Wii game from its installed disc.
 
   python tools/new_game.py game/<game ID> [--name SHORT] [--title "TITLE"] [--app-name NAME]

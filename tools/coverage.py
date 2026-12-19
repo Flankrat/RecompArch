@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Coverage of a game's recompiled code: is every piece of its code recompiled?
 
   python tools/coverage.py <main.dol> <functions.json> [--discovered <recomp_discovered.txt>]

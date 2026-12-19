@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Function-boundary analysis for GameCube/Wii programs.
 
 Given a program object (a DOL, a linked-module image or an apploader), this works out where

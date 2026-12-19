@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The integrated GBA's buttons (Dolphin's "GBA (Integrated)" controller, GBAPadEmu): for a
 // controller port holding a GBA (hw/si.cpp, hw/gba_core.h), which device inputs press its
 // B / A / L / R / Select / Start and D-Pad. A port without its own mapping is played on its PC

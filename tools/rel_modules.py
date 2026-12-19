@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Recompiles code modules (.rel) wherever the game happens to load them.
 
   RECOMP_GAME=<game> python tools/rel_modules.py GAMEID     (tools/build_generated.py runs it)

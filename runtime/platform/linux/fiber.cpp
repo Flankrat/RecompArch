@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Cooperative fibers for Linux and Android on x86-64 and AArch64 (the interface is ../fiber.h).
 // The guest thread scheduler switches between fibers very often, so the switch is a few lines of

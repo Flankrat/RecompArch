@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Experimental games: GameCube and Wii games without a recipe built into this exe.
 //

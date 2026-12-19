@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What crash reports (crash_report.cpp) need from Linux: the computer in a few lines and
 // process ids. No minidump here (the log has the host backtrace).
 #include "../../log.h"

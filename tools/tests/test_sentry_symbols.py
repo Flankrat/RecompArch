@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """tools/sentry_symbols.py: finding a usable, signed-in Sentry CLI, and --require for releases.
 
 v0.1.38 went out without its debug files: packaging ran in a shell opened before SENTRY_CLI was

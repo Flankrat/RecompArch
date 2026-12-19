@@ -1,5 +1,5 @@
 // Copyright 2026 Flankrat
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The fully native mode's freestanding build of the DSP's instruction handlers (aot/dll_shim, in
 // a game's library: no C++ library): Common/CommonTypes.h from clang's own headers.
 #pragma once

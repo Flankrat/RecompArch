@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """AES-128 decryption (FIPS-197), for the Xbox 360 executable's encrypted data
 (tools/game_icon.py reads the title's picture from it). Pure Python (slow) unless the
 cryptography package is installed, which decrypt_cbc then uses.

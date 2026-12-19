@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* The Android app's Python program (its build kit, tools/package_android.sh): CPython's own
  * main, as the "python3" program does on a PC. It goes into the app as libpython_exe.so in its
  * native library folder, the only place an app may run programs from, beside libpython3.x.so

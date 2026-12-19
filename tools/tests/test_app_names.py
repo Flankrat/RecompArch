@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for the games' program names (Dec 2026: BlackKnightRecomp became RecompArch_BlackKnight,
 and so on for every game): recipes.hub_folder, new_game.app_name, and every recipe's app_name
 and old_app_names (each game keeps its folder in the hub through the rename, so a player's

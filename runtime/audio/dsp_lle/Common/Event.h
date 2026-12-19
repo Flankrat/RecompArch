@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: Dolphin's Common::Event (Common/Event.h), which its DSP core keeps for its
 // debugger's single stepping. Never waited on here (the DSP always runs), but kept working.
 #pragma once

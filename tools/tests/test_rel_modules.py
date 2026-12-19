@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of tools/rel_modules.py on the made-up .rel of test_rel_link.py (no game data): the
 stand-in link, which instructions read their value from memory, and that the checked hash is
 the same wherever the game links the module.

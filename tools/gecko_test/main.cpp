@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_gecko_test: runs the Gecko code engine (runtime/gecko/gecko_engine.cpp) on a
 // made-up memory (MEM1 only, big-endian like the console) and checks the results.
 //   recomparch_gecko_test     prints PASS/FAIL per check; exit code 1 if any failed

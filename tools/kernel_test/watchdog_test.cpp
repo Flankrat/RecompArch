@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The hang watchdog's verdict on a look with no new frame (runtime/kernel/crash.h
 // Crash_JudgeFramelessLook): "guest time stood still" (the game waits for the host on purpose)
 // only when a previous look exists and guest time moved less than 0.1 s since it; otherwise a

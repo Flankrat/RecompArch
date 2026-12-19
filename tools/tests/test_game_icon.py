@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/game_icon.py (the program's icon from the game's banner) on made-up data:
 texture decoding, U8 archives, TPL files, picking and stacking pictures, the .ico file.
 

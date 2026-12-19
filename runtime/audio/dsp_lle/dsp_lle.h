@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The DSP emulated at the instruction level ("LLE"), with Dolphin's DSP interpreter (the files
 // under Core/DSP here, see README.md): its boot ROM and the game's own microcode run as they are,
 // instead of our high-level AX/Zelda code (hw/dsp.cpp). For the games Dolphin runs with

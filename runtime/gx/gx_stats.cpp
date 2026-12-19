@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Show graphics statistics (gx_stats.h): the graphics thread's time per step, the game thread's
 // waits, frame times, speed and Dolphin's per-frame counters, put together every 60 shown frames
 // (300 for the log) by the graphics thread (Tick).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Builds a game's code on the player's PC: what the launcher's "Build the game's code" runs
 (runtime/cpu/game_build.cpp) with the Python shipped next to the program.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The OS overrides of runtime/kernel/hle_os.cpp that decide something: OSFatal (is r5 a
 // message, or is this some other function the recipe took for OSFatal?) and
 // VIGetRetraceCount (when does a game polling the field counter wait idle?).

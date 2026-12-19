@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Wii's NAND as a plain folder on the PC: what /dev/fs (fs_proxy.cpp, Dolphin's proxy)
 // reads and writes. A NAND path is the same path below the NAND root, its bytes taken as UTF-8;
 // names are kept as they are (no escaping) and there is no metadata file, so a player's NAND

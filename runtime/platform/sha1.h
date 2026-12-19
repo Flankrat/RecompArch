@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // SHA-1 checks an installed game's files: Windows asks the system crypto provider, Linux runs portable code.
 #include <cstddef>

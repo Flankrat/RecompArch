@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/lzx.py (LZX decompression, for compressed Xbox 360 executables):
 a CAB made by Windows' makecab (verbatim blocks, E8 translation) and hand-made uncompressed
 blocks (padding, odd lengths, frames, the limit).

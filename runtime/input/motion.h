@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The emulated Wii Remote of a player driven by a PC controller: its motion (tilt, swings,
 // shakes, pointer) and the WPAD sample the game reads.
 #pragma once

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // How long /dev/fs takes to answer, in timebase ticks: every figure the FS proxy (fs_proxy.cpp)
 // uses, in one place. These are Dolphin's (IOS/FS/FileSystemProxy.cpp at commit 44f6a70,
 // measured on consoles: a superblock flush per change to the file table, a cluster read or

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Vulkan backend of gfx.h (RECOMP_GFX=vulkan: Android, and Linux without DXVK), with the
 // device and swap chain (video.h's Video_Init) and presentation. Modelled on Dolphin's
 // VideoBackends/Vulkan (VKGfx.cpp, CommandBufferManager.cpp, StateTracker.cpp, VKTexture.cpp):

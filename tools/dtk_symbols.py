@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Symbols from a decompilation project (decomp-toolkit "dtk" config) for a recipe, and their use.
 
   python tools/dtk_symbols.py import <dtk config folder> <recipe symbols folder> <install folder>

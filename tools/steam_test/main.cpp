@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_steam_test: checks "Add to Steam" (runtime/steam_shortcuts.cpp) on made-up Steam
 // folders in a temporary folder of its own: Steam's binary VDF read and written back byte for
 // byte, a shortcut added once and updated (not added again) the next time, its app id, the

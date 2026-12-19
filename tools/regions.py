@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Lists the selected game's releases and tells where the build inputs of each one are found.
 
 RECOMP_GAME picks the game (tools/game_config.py), and recipe.json supplies its releases, with

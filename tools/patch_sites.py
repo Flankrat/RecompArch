@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Instructions a game patches while it plays, which the recompiled code checks at run time.
 
   RECOMP_GAME=<game> python tools/patch_sites.py <game id>   lists the release's sites

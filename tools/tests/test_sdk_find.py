@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/sdk_find.py's KPADReadCore rule (find_kpad_read) and the bl decoding it
 uses (Game.calls), on made-up function lists shaped like the real KPAD libraries.
 

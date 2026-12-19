@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reads RARC archives: Nintendo's GameCube archive format (.arc; The Wind Waker keeps most of
 its .rel modules in RELS.arc, also in its demo on Zelda: Collector's Edition), and U8 archives,
 the Wii's (.arc too: Skyward Sword keeps its actors' .rel modules in files/rels.arc). A

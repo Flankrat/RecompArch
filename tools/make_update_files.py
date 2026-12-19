@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The files the hub's updater works from (runtime/ui/updater.h), made from a packaged
 program folder (RecompArch/, as tools/package_all.ps1 -Publish -Hub or
 tools/package_linux_hub.sh leave it):

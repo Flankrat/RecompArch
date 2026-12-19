@@ -1,11 +1,14 @@
 # Credits
 
-RecompArch is licensed under GPL-2.0-or-later: version 2 of the GNU General Public License or,
+RecompArch is licensed under GPL-3.0-or-later: version 3 of the GNU General Public License or,
 at your option, any later version (see [LICENSE](LICENSE)). It builds on the work below; the
 licence texts of everything linked into the program are copied to `licenses/` next to the
 exe when it is built. Source files say their licence in an SPDX line
-(`SPDX-License-Identifier: GPL-2.0-or-later`); files ported from Dolphin keep Dolphin's copyright
-and licence header instead.
+(`SPDX-License-Identifier: GPL-3.0-or-later`); files ported from Dolphin keep Dolphin's copyright
+and licence header (`GPL-2.0-or-later`) instead. On 18 December 2026 RecompArch moved from
+GPL-2.0-only to GPL-2.0-or-later and, later that day, to GPL-3.0-or-later (the last commit
+under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
+[docs/licence-history.md](docs/licence-history.md) for why.
 
 ## Foundation
 
@@ -14,13 +17,13 @@ and licence header instead.
   GameCube/Wii static recompiler, the runtime and the Sonic and the Black Knight support and
   test system that the first versions of RecompArch were built on. In December 2026 the code
   that came from it was replaced by clean-room rewrites and by ports from other sources, so
-  that RecompArch could move to GPL-2.0-or-later. Text that still matches it is kept only
-  where an interface, an API, a file format or a fact about the games dictates it, or where it
-  is a common idiom; [docs/licence-history.md](docs/licence-history.md) describes how the
-  rewrite was done and what was kept, and why. Thank you, yunophilia, for the project
-  RecompArch grew from.
+  that RecompArch could move to GPL-2.0-or-later, and from there to GPL-3.0-or-later. Text
+  that still matches it is kept only where an interface, an API, a file format or a fact
+  about the games dictates it, or where it is a common idiom;
+  [docs/licence-history.md](docs/licence-history.md) describes how the rewrite was done and
+  what was kept, and why. Thank you, yunophilia, for the project RecompArch grew from.
 - **[Dolphin](https://github.com/dolphin-emu/dolphin)** by the Dolphin Emulator Project
-  (GPL-2.0-or-later, as is RecompArch): parts of the runtime are ported from or
+  (GPL-2.0-or-later, used here under GPL-3.0-or-later): parts of the runtime are ported from or
   closely follow Dolphin; the SDK function names come from Dolphin's signature database. The
   Dolphin wiki and source are also the main hardware reference (VI, DSP, IOS, EXI, SI).
   Files ported from Dolphin keep its copyright and licence header, with a note of what was
@@ -140,12 +143,18 @@ and licence header instead.
 | MD5 from [rcheevos](https://github.com/RetroAchievements/rcheevos) (`src/rhash/md5.c`, v12.5.0), by L. Peter Deutsch (Aladdin Enterprises) | MD5 of mod downloads and of the USB figures' keys, on Linux and Android (Windows uses its own CNG) | zlib-style permissive licence (its notice is in the source file) |
 | SHA-1 by Steve Reid, [clibs/sha1](https://github.com/clibs/sha1) `sha1.c` at commit d651812 | SHA-1 of installed game files, mods and the USB figures' keys, on Linux and Android (Windows uses its own CNG) | public domain |
 | [sentry-native](https://github.com/getsentry/sentry-native) | sending crash reports the player chose to send (no crash backend, no automatic sessions) | MIT |
+| [mpack](https://github.com/ludocode/mpack) by Nicholas Fraser (inside sentry-native) | the crash reports' MessagePack encoding | MIT |
+| [libunwindstack-ndk](https://github.com/getsentry/libunwindstack-ndk) (inside sentry-native, Android only; from the Android Open Source Project) | stack traces for crash reports on Android (sentry-native always builds it in on Android) | Apache-2.0 |
+| [libunwind](https://github.com/libunwind/libunwind) (sentry-native's copy, Linux only) | stack traces for crash reports on Linux | MIT |
+| nod's Rust crate dependencies (built into nod's static library) | what nod uses inside: decompression, hashing, encryption and the like | each crate's own licence (MIT, Apache-2.0, BSD, zlib, ...); the list and texts ship as `licenses/nod-crates.txt` |
 | [SDL3](https://libsdl.org) (Linux) | window, input, audio | zlib |
 | [dxvk-native](https://github.com/doitsujin/dxvk) (Linux) | Direct3D 11 on Vulkan | zlib |
-| [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 1.19 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
+| [vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (Linux: linked; Windows: libvkd3d-shader-1.dll, built unchanged from its 2.1 release with `tools/build_vkd3d_windows.sh`) | shader compilation for the Vulkan and OpenGL backends | LGPL-2.1-or-later |
 | [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |
 | [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games | LGPL-2.1-or-later |
+| [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
+| [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |
 
 The Android app (`android/`) also has these, from Google's Maven repository:
@@ -154,22 +163,25 @@ The Android app (`android/`) also has these, from Google's Maven repository:
 |---|---|---|
 | [AndroidX](https://developer.android.com/jetpack/androidx) Core KTX, AppCompat and Preference | the app's screens and settings | Apache-2.0 |
 | [Material Components for Android](https://github.com/material-components/material-components-android) | the app's look (buttons, dialogs, cards) | Apache-2.0 |
+| [Kotlin standard library](https://github.com/JetBrains/kotlin) (pulled in by the Kotlin code and Core KTX) | the app's Kotlin code | Apache-2.0 |
+
+Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-LICENSE.txt`).
 
 ## Other cores (their own builds)
 
 | Toolkit | Used for | Licence |
 |---|---|---|
-| [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later) |
+| [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, D3D8, DirectSound, input) | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later |
 
 These games are programs of their own, apart from the GameCube/Wii exe: its launcher
 installs them and starts their program (runtime/external.cpp) but never links any of their
-code. ReXGlue's runtime contains Apache-2.0 code (glslang), which is not compatible with
-version 2 of the GPL; the GameCube/Wii program is GPL-2.0-or-later and stays usable under
-version 2, so the two are never built into one executable. Apache-2.0 code stays out of
-the main program so that the version-2 option remains real. RecompArch's own files of the
-Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the MIT licence (the LICENSE
-file in each) instead of the GPL-2.0-or-later licence of the rest of RecompArch.
+code. That separation dates from when RecompArch was GPL-2.0-or-later and ReXGlue's
+Apache-2.0 parts could not be combined with version 2 of the GPL. Under GPL-3.0-or-later they
+can, so the cores may move into the main program; today they are still separate programs.
+RecompArch's own files of the Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the
+MIT licence (the LICENSE file in each), which fits inside the GPL-3.0-or-later rest of
+RecompArch.
 `cores/xbox/` is MIT too: its host program (`cores/xbox/host/main.c`) is based on
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
@@ -188,8 +200,8 @@ descriptions of those formats.
   widescreen, the tournament rule defaults, Salty Runback, Lagless FoD and more, by Fizzi,
   Achilles, UnclePunch, Dan Salvato, tauKhan, Magus, Myougi, mirrorbender, Zauron, Datel,
   donny2112, Jorgasms, strikebowler585, Ptomerty, Cilan and the other Slippi contributors
-  (`recipes/gc/melee/options/`, under the GPL-3.0). A build that includes these codes is
-  distributed under GPL-3.0 only, with no version-2 option for that build.
+  (`recipes/gc/melee/options/`, under the GPL-3.0). Slippi states no "or later", so a build
+  that includes these codes is distributed under GPL-3.0 only.
 - **[Melee Unlocked](https://github.com/Hero88go/melee-unlocked)** by Hero88go and its
   contributors (GPL-3.0-or-later): the PAL stock icon codes, and the reference for how to
   recompile Melee with patches as options (each code compiled both ways, switched while

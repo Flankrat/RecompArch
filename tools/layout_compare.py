@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compares two code layouts (tools/layout_report.py): what moved where, and what changed,
 between the supported version of a game and another one a player has.
 

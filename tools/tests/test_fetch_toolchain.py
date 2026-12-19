@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """tools/fetch_toolchain.py and tools/stage_build_kit.py, without the network: what is kept
 from an LLVM release, the embeddable Python's search path, the hash check and the kit's file
 list (only the project's own committed files)."""

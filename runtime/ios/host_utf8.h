@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A host path or file name as UTF-8 text, by a conversion that can't throw, for log lines and
 // for names handed to the game. (path::string() goes through the Windows code page and throws
 // for a name it can't hold, and u8string() may throw for a name with a lone UTF-16 surrogate.)

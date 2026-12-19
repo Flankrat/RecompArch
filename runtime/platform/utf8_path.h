@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Converting between filesystem paths and UTF-8 text, the same way on every system.
 #pragma once
 

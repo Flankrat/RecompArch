@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_kernel_test: checks parts of the guest kernel (runtime/kernel) that run without
 // the rest of the program, on made-up guest memory and a made-up clock:
 //  * GuestFormat (hle_os.cpp, Dolphin's GetStringVA ported): printf formats with their

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Post-processing (postprocess.h), following Dolphin's VideoCommon/PostProcessing.cpp: the same
 // shader header, uniform block, built-in values, option format and passes (the colour
 // correction pass into an intermediate texture, then the user's shader), so Dolphin's shaders

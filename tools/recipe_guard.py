@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Checks that each built-in recipe's game_addrs.txt writes down only what is its own.
 
   python tools/recipe_guard.py [GAME ...] [--hub <program folder>]

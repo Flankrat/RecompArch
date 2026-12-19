@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Nintendo LZ77 decompression: the "LZ10" format (header byte 0x10) and "LZ11" (0x11), each
 followed by the unpacked size in 3 bytes little-endian (0: in the next 4 bytes, LZ11).
 

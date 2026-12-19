@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for the floating-point helpers Dolphin's per-game settings ask for
 (runtime/cpu/ppc_context.h ppc_zero_divide / ppc_nan_result, used by the code tools/recomp.py
 makes for needs_div_by_zero / needs_accurate_nans games) and the XFB encoder that writes display

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Sending a report the player chose to send (report_send.h).
 #include "report_send.h"
 #include "app_info.h"

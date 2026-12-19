@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Wii Remote connections with the Windows Bluetooth API (platform/bluetooth.h), as
 // Dolphin's Source/Core/Core/HW/WiimoteReal/IOWin.cpp (ProcessWiimotes, ForgetWiimote,
 // AttachWiimote). Pairing for good with the red sync button follows WiiBrew's

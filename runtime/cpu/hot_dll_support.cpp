@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A piece of the game's code compiled while it plays (PPC_HOT_DLL; tools/hot_entry.py makes it,
 // runtime/cpu/hot_code.cpp loads it): what such a small library needs besides its one
 // function. Like game_dll_support.cpp for the game's library, but it shares the game's

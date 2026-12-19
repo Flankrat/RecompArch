@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Graphics mods, as Dolphin's (VideoCommon/GraphicsModSystem): small JSON mods that pick out
 // things the game draws (a texture drawn with, an EFB copy of a size and format, 2D or 3D
 // projections) and do something to them: skip drawing them, move or scale them, make an EFB

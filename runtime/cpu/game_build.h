@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The launcher's "Build the game's code": runs tools/build_game_code.py
 // with the Python shipped next to the program (the build kit, tools/stage_build_kit.py), which

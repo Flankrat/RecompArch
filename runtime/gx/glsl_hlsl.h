@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // GLSL (Vulkan GLSL 4.50, as Dolphin writes its shaders) to HLSL (shader model 5), the way
 // Dolphin's D3D backends compile its GLSL shaders (VideoCommon/Spirv.cpp,

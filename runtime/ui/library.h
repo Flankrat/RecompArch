@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The hub's game folders: folders of the player's disc images, scanned in the background so the
 // game list shows every game in them, installed or not (like Dolphin's game list paths).
 // Installing still copies the game's files into the hub (install.h); the images are only read.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: the two hashes Dolphin's DSP code uses (Common/Hash.cpp): Adler-32, for the DSP
 // ROMs' known-good list (DSPCore.cpp VerifyRoms), and Ector's CRC, which names a microcode by
 // its instruction RAM (the same hash our high-level AX/Zelda code picks a microcode by).

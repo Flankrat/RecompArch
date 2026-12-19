@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Graphics mods (graphics_mods.h), following Dolphin's VideoCommon/GraphicsModSystem: its mod
 // and group files (Config/GraphicsMod.cpp, GraphicsModGroup.cpp, GraphicsTarget.cpp), its
 // manager that ties each feature's action to its group's targets (Runtime/GraphicsModManager.cpp)

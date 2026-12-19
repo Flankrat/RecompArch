@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The integrated GBA (gba_core.h): Dolphin's HW::GBA::Core (Core/HW/GBACore.cpp,
 // GPL-2.0-or-later) on mGBA, without what RecompArch has no use for yet (save states, NetPlay,
 // the Game Boy Player, e-Reader cards, ROMs inside archives).

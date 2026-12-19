@@ -8,8 +8,8 @@
 // The DSP microcode Nintendo's own games use (JAudio's "DAC" ucode; Dolphin calls it Zelda):
 // Animal Crossing, Pikmin 1/2, Luigi's Mansion, Super Mario Sunshine, Wind Waker, Twilight
 // Princess, Four Swords Adventures, Mario Kart: Double Dash, Super Mario Galaxy... The
-// mail protocol follows Dolphin's DSPHLE/UCodes/Zelda.cpp (GPL-2.0-or-later, as is
-// RecompArch): commands arrive as mails, each acknowledged; rendering is synchronised
+// mail protocol follows Dolphin's DSPHLE/UCodes/Zelda.cpp (GPL-2.0-or-later; RecompArch is
+// GPL-3.0-or-later): commands arrive as mails, each acknowledged; rendering is synchronised
 // with the CPU frame by frame (and, in the standard protocol, 16 voices at a time).
 //
 // Before this every ucode was answered as AX, so these games waited forever for replies

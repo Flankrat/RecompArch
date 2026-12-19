@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Scripted input runs (--tas): the script player's entry points.
 // Include this before cpu/ppc_context.h, which turns g_tasProbe into a macro.
 #pragma once

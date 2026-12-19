@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Maps addresses from one release of a game's main.dol onto another release of it.
 
   python tools/region_map.py <game ID>            summary: paired functions, text covered, data shifts

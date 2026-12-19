@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The Android app: builds the core library (librecomparch.so, arm64-v8a) with the NDK, puts it
 # in the app (android/app/src/main/jniLibs/arm64-v8a/) and builds the APK with Gradle, into
 # dist/publish-android/RecompArch-<version>-android-arm64.apk. No game code and no game data are
@@ -106,6 +106,9 @@ if [ -x "$toolchain/llvm" ]; then
     # as the PC programs ship them), next to the tools' own in the app's licenses folder
     mkdir -p "$kit/licenses"
     [ -d "$build/out/licenses" ] && cp "$build/out/licenses/"* "$kit/licenses/"
+    # and the app's own Apache-2.0 libraries (AndroidX, Material Components, the Kotlin standard
+    # library), compiled into the APK by Gradle
+    cp "$root/data/android/licenses/"* "$kit/licenses/"
     # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
     # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
     # The code is DXBC, the same on every device; compiled here by a Linux build of the program

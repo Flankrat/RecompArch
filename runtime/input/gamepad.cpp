@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The PC side of every player's controller (gamepad.h): XInput-style pads with the
 // config.ini bindings, keyboard and mouse for player 1, input scripts, --autopress and TAS.
 #include "gamepad.h"

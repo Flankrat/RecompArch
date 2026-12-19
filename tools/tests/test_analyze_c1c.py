@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Behaviour tests for tools/analyze.py (unit C1c), written from SPEC-C1c.md (v2) alone.
 
 Run in the repo:  python -m unittest discover -s tools/tests -v   (whole suite, as CI does)

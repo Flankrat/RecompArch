@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // SHA-1 on Windows: the system's CNG (bcrypt) provider. impl holds the BCRYPT_HASH_HANDLE
 // (null if the provider failed: Ok() is false).
 #include "../sha1.h"

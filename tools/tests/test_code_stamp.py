@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """tools/code_stamp.py: what a game code library's stamp covers (and what it doesn't), on a
 made-up source tree; and build_game_dll.py's stamp file."""
 import os

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_hw_test: drives the hardware register blocks (runtime/hw/dsp.cpp, vi.cpp, exi.cpp,
 // hollywood.cpp, mmio.cpp, si.cpp) through register sequences, with a made-up scheduler, guest
 // memory and stand-ins for everything around them (GX, the disc, IOS, audio output, the native

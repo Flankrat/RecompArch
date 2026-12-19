@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // DSU client ("cemuhook" protocol), as Dolphin's Alternate Input Sources > DSU Client
 // (Source/Core/InputCommon/ControllerInterface/DualShockUDPClient): motion (accelerometer and

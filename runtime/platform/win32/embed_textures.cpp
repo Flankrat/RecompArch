@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The textures a game draws into for the hub (platform/embed.h "the shared textures"): made by
 // whichever backend draws, Direct3D 11 on its own device, Vulkan and OpenGL through a small
 // Direct3D 11 device of this module's own on the hub's card (Vulkan imports the textures;

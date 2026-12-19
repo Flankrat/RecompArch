@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of tools/lz.py (Nintendo LZ77 / LZ10) on hand-made streams.
 
   python -m unittest discover -s tools/tests -v

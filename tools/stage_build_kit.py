@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Puts what a player's PC needs to build the game's code next to the program (which holds
 none; the launcher builds it from the player's own disc), so nothing has to be installed:
 
@@ -17,7 +17,7 @@ The layout is the repository's, so the scripts work unchanged: the app folder is
 the disc installs to <app>/game/<id>/ (where the program puts it), the code goes to
 <app>/generated/<game>/ and the library to <app>/game_code/<game>.dll.
 
-Only files committed to git are copied: the project's own source (GPL-2.0-or-later), never anything
+Only files committed to git are copied: the project's own source (GPL-3.0-or-later), never anything
 local such as game data, generated code or dumps.
 
 Usage:

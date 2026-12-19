@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Raw USB access to devices bound to Microsoft's WinUSB driver: what Zadig installs, and what
 // Dolphin's guide tells players to install for the GameCube Controller Adapter for Wii U. Such

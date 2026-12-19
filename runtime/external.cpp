@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Starting the program of another core's game (external.h)
 #include "external.h"
 #include "config.h"

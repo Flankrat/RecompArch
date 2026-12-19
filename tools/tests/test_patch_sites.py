@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/patch_sites.py: sites from a recipe and from the program's
 recomp_discovered.txt (main.dol and module ones; other lines ignored), and the list the
 program gets.

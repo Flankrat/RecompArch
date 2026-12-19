@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Which of a game's console layers could be native: its SDK libraries vs the hardware it touches.
 
   python tools/native_layers.py <main.dol> <functions.json> <sdk_libs.txt> [--report <native_report.txt>]

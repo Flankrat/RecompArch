@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The game library's variant (fma3 / plain / arm64): its part of the stamp (tools/code_stamp.py),
 how tools/build_game_dll.py picks it (the processor's answer mocked), what --plan reports, the
 former --fma3 refused, and tools/build_game_code.py passing --force-plain on and telling a

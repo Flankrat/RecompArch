@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Bringing saves in from elsewhere (Dolphin's Memory Card Manager import and its Wii save
 // import), into a game's own saves: <game folder>/nand/.

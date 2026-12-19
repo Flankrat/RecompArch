@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Gecko code lists: reading them, sorting each code, and baking the static ones into a DOL.
 
   python tools/gecko.py CODES [CODES ...] --dol main.dol [--out patched.dol]

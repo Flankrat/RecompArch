@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Mod archive support: the libraries behind the mod browser/installer (runtime/mods).
 # libarchive (BSD-2-Clause, https://libarchive.org): zip, rar and 7z
 # zlib (zlib licence): zip
@@ -102,10 +102,9 @@ target_link_libraries(recomp_archive INTERFACE ${RECOMP_ARCHIVE_LIB} ${RECOMP_LZ
 
 # xdelta3 reads xdelta/VCDIFF patches a mod brings (runtime/mods/patch_apply.cpp). Its GPL
 # line (https://github.com/jmacd/xdelta-gpl, GPL-2.0-or-later), not the newer Apache-2.0 one
-# (jmacd/xdelta): Apache-2.0 code is not compatible with version 2 of the GPL, and this
-# GPL-2.0-or-later program stays usable under version 2 (Apache-2.0 code stays out of it, see
-# CONTRIBUTING.md). 3.1.0 is the last GPL release (what
-# Debian and openSUSE ship) and the first with XD3_USE_LARGESIZET. Only its one-file library
+# (jmacd/xdelta): chosen while RecompArch was GPL-2.0-or-later, which Apache-2.0 code didn't
+# fit; under GPL-3.0-or-later either line would do, and this one works. 3.1.0 is the last GPL
+# release (what Debian and openSUSE ship) and the first with XD3_USE_LARGESIZET. Only its one-file library
 # is built (xdelta3.c with XD3_MAIN=0), with all three secondary compressors xdelta3 can
 # write: DJW, FGK and LZMA (the liblzma built above). A 64-bit window size type, so its
 # usize_t is 64 bits everywhere.

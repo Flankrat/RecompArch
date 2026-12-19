@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // GX shader generators (unit C3e): the shader keys, the constant blocks every specialised shader
 // reads at register b0, the process-wide generator switches, the generator entry points, and the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The USB devices plugged into the emulated Wii (Dolphin's USBScanner, Core/IOS/USB/USBScanner,
 // GPL-2.0-or-later): the emulated ones the settings turn on (config.h usbSkylanderPortal /
 // usbInfinityBase), each made once and kept, and the PC's own USB devices the settings hand to the

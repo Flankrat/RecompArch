@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The hub's game list: a sortable table or a grid of tiles (game_list.h).
 #include "game_list.h"
 #include "game.h"

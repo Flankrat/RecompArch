@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/recomp.py's stack slot forwarding (FuncGen.find_forwards and the code gen()
 makes from it): a load from the stack whose bytes the stores just before it wrote with another
 size (two stw then lfd: CodeWarrior's int to double; stfd then lwz: double to int) takes its

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_tas_test: black-box checks of the TAS script runtime (runtime/tas/tas.cpp) from its
 // behaviour specification (B7a spec: script language 2.x, behaviours B1-B42, messages 4.x).
 //

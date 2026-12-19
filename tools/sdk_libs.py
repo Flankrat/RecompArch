@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Names a game's Nintendo SDK library functions (GX, AX, DSP, DVD, CARD, OS, ...) by their code.
 
   python tools/sdk_libs.py find <main.dol> <functions.json> [--out <file>]

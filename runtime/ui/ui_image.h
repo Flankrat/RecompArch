@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Pictures for the UI: mod browser thumbnails fetched from the web, and pictures on this PC
 // given as "file:<path>". Each is read and decoded on a background thread, then turned into a

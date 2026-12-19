@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // MD5 (RFC 1321) for Linux and Android: L. Peter Deutsch's md5.c, which rcheevos already carries
 // (src/rhash/md5.c in the rcheevos commit pinned by cmake/rcheevos.cmake, v12.5.0) and the
 // build links as recomp_rcheevos. This file only feeds it; it holds no MD5 code of its own.

@@ -1,5 +1,5 @@
 // Copyright 2026 Flankrat
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The small parts of Dolphin's framework that its AX microcode HLE (ported in ax_structs.h,
 // ax_ucode.h, ax_voice.h, ax_gc.cpp and ax.cpp) expects, mapped onto RecompArch's DSP and guest

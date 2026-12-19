@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Simple HTTP(S) downloads on top of Http_Fetch (platform/http.h): a whole body into memory,
 // a byte range of a file, or a file on disk. Every function blocks until it is done, so

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Code mods: the parts of a mod folder that change the game's code, so they only work when
 the game is built with them.
 

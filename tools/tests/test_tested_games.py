@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/tested_games.py: reading all-games pass results, the hand notes over them,
 and the C++ table it writes (sorted by game ID, for the program's binary search).
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Makes the single-file Linux release: dist/RecompArch-<version>-linux-x86_64.AppImage, with no game files in it.
 #   tools/package_linux.sh [-b build folder] [-c shader cache folder] [-v version] [-S] [-A AppDir]
 # -b  the CMake build folder (default build/linux-clang): the libraries' licences come from it
@@ -74,6 +74,9 @@ EOF
     cp "$build/deps/xz/src/recomp_lzma/COPYING.0BSD" "$lic/liblzma.txt"
     cp "$build/licenses/nlohmann-json-LICENSE.MIT.txt" "$lic/nlohmann-json.txt"
     cp "$build/_deps/mgba-src/LICENSE" "$lic/mGBA.txt"
+    # and everything else the build collects in out/licenses (sentry-native with mpack and
+    # libunwind, nod's Rust crates, rcheevos, glslang, SPIRV-Cross, xdelta3, libusb, ...)
+    cp "$root/out/licenses/"* "$lic/"
 
     if [ "$stage_only" = 1 ]; then
         echo "AppDir staged: $appdir"

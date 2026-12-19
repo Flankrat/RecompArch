@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/regress.py: its BMP reading/writing, the picture comparison, and whole runs
 against a stand-in program (a small Python script that writes the shots a real run would).
 

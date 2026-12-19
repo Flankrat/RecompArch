@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # ---------------------------------------------------------------- libusb
 # https://libusb.info (LGPL-2.1), downloaded at configure time: talks to real USB devices for
 # Wii USB passthrough (runtime/ios/usb/libusb_device.cpp), Dolphin's "Whitelisted USB

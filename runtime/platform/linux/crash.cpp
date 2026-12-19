@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Linux/Android crash handling: a signal handler that logs where the program faulted, walks
 // the host stack, writes a crash report and tells the player; plus the guest-pc sampler the
 // watchdog uses (a real-time signal sent to the guest thread).

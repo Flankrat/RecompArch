@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // UDP and TCP sockets on Linux and Android: BSD sockets (platform/net.h).
 #include "../net.h"
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RetroAchievements (achievements.h).
 #include "achievements.h"
 #include "../cpu/ppc_context.h"

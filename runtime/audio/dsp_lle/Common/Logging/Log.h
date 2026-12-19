@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: Dolphin's log macros (Common/Logging/Log.h) for its DSP code, onto our log.
 // The first argument (DSPLLE, DSPHLE...) is Dolphin's log category: not used here. Errors
 // and warnings go to our log as warnings, notices as info; Dolphin's info/debug lines (the

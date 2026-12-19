@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reads a program on a disc as a DOL: a .dol as it is, the DOL inside a .tgc file (the disc
 image inside a disc that Nintendo's collection discs use for each game: Zelda: Collector's
 Edition, the Ocarina of Time multi-pack; a small GameCube disc with its own header, file

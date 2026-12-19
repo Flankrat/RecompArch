@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Taking saves out to other programs (the other way round from save_import.h): Dolphin, and
 // anything that reads Dolphin's files. RecompArch already keeps saves in Dolphin's own layouts

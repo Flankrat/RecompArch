@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Checks a short scripted play of Black Knight's first mission end to end and exits with 1 if
 # anything looks wrong.
 #   powershell -ExecutionPolicy Bypass -File tools/smoke_test.ps1 [-Fps60] [-Exe path] [-Data dir] [-Nand dir]

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: the integer names Dolphin's DSP code uses (Dolphin's Common/CommonTypes.h).
 // The DSP LLE sources under runtime/audio/dsp_lle/Core/DSP are Dolphin's (see README.md
 // there); the headers in Common/ stand in for the few Dolphin "Common" pieces they include.

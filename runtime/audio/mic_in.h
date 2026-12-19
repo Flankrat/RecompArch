@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Recording from the computer's (or phone's) microphone, for the emulated GameCube Microphone
 // (hw/exi.cpp; Dolphin's AudioCommon/Microphone with cubeb). The default recording device, mono,
 // 16-bit, at the rate the game asks for (the system converts). Windows and Linux: SDL3's audio

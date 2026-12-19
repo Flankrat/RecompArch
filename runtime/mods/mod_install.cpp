@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Mod installer (see mod_install.h). Rough path of one install: unpack into a private staging
 // folder, turn whole-image patches into game files when a converter is given, sort every file,
 // refuse what cannot work, then move the parts into modsDir and texturesDir and note them in

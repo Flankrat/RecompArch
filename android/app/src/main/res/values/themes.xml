@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <style name="Theme.RecompArch" parent="Theme.Material3.DynamicColors.DayNight.NoActionBar">
         <!-- every progress bar in the app: without Material 3's end-of-track dot -->

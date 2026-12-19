@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: a small stand-in for Dolphin's BitField (Common/BitField.h), which its DSP
 // accelerator uses for one register (the sample format). Dolphin's needs the fmt library; this
 // does what that register needs: a field of `bits` bits at `position` inside the union's

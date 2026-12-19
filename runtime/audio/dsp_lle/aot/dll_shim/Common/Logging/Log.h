@@ -1,5 +1,5 @@
 // Copyright 2026 Flankrat
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // aot/dll_shim: no logging in a game's library (the program's DSP interpreter logs the same
 // cases when it runs them).
 #pragma once

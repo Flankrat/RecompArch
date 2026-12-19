@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Free Look (freelook.h): Dolphin's camera controllers (VideoCommon/FreeLookCamera.cpp) and the
 // input that drives them (Core/FreeLookManager.cpp FreeLookController::UpdateInput), with the
 // little matrix and quaternion maths they use (Common/Matrix.cpp) written out here.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One piece of a game's code compiled while it plays: the function that holds an address, entered
 at that address, as a small library of its own (runtime/cpu/hot_code.cpp asks for it and loads it).
 

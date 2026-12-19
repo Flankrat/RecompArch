@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Writes tools/ppc_isa.py, the PowerPC instruction tables tools/ppc.py decodes with, from isa.yaml.
 
   python tools/gen_ppc_isa.py --isa PATH/TO/powerpc-rs/isa.yaml [--commit SHA] [--out tools/ppc_isa.py]

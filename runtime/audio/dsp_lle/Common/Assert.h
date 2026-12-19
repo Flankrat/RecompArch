@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: Dolphin's assertion macros (Common/Assert.h) for its DSP code: a failed one is
 // logged once per place, and the emulation goes on (as Dolphin's release builds do after the
 // user dismisses the message).

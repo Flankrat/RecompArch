@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The program's log and the fatal-error exit (log.h).
 #include "log.h"
 #include "app_info.h"

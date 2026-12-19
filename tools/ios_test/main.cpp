@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_ios_test: checks RecompArch's IOS request framework (runtime/ios/ios.cpp) and the
 // devices behind it that no other test reaches (/dev/es, /dev/stm/*, the DI reply timing), with
 // a made-up scheduler, IPC and guest memory, on a temporary NAND folder:

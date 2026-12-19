@@ -618,40 +618,60 @@ pipeline and runtime (kernel, Direct3D 8 on Direct3D 11, DirectSound, input).
 
 ## Licence
 
-RecompArch is licensed under the GNU General Public License, version 2 or (at your option)
-any later version (GPL-2.0-or-later); see [LICENSE](LICENSE). The project began from
+RecompArch is licensed under the GNU General Public License, version 3 or (at your option)
+any later version (GPL-3.0-or-later); see [LICENSE](LICENSE). The project began from
 yunophilia's BlackKnightRecomp (GPL-2.0-only); that code has since been replaced by
-clean-room rewrites, as the [licence history](docs/licence-history.md) describes.
+clean-room rewrites, which let RecompArch move to GPL-2.0-or-later on 18 December 2026 and
+then to GPL-3.0-or-later, as the [licence history](docs/licence-history.md) describes.
+The last commit under GPL-2.0-or-later is tagged `last-gpl2-or-later`.
+
+Why version 3: RecompArch is meant to become one program for several console families, and
+the code it needs for that is not all compatible with version 2 of the GPL. Apache-2.0 code
+is the main case: the Xbox 360 core's glslang and Vulkan-Headers, the Android app's AndroidX,
+Material and Kotlin libraries, and the stack unwinder (libunwindstack) that sentry-native
+builds into the Android program. Apache-2.0 is compatible with the GPL version 3, not with
+version 2.
+
 Some parts of the GameCube/Wii runtime are ported from the
 [Dolphin emulator](https://github.com/dolphin-emu/dolphin) (GPL-2.0-or-later) or follow it
 closely: the AX audio HLE, the formulas of the TEV, lighting and fog shaders, VI timing, and
-the behaviour of the DSP and of IOS. Our thanks go to the Dolphin team.
+the behaviour of the DSP and of IOS. Those files keep Dolphin's copyright notice and its
+`GPL-2.0-or-later` licence line; Dolphin's "or later" is what lets them be part of this
+GPL-3.0-or-later program. Our thanks go to the Dolphin team.
 
-**Exception: `cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the
-MIT licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
+**`cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the MIT
+licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
 template; `cores/bridge/` is the layout of the shared memory through which the hub hands those
-programs their controllers: plain data, no code of either side). The Xbox 360 runtime
-contains Apache-2.0 code, which is not compatible with version 2 of the GPL; RecompArch stays
-usable under version 2, so Xbox and Xbox 360 games are separate programs that the launcher
-only starts, and their files never take code from the rest of RecompArch. Apache-2.0 code
-stays out of the main program, so that the version-2 option remains real.
+programs their controllers: plain data, no code of either side). MIT code fits inside a
+GPL-3.0-or-later program. Today Xbox and Xbox 360 games are still separate programs that the
+launcher starts; that is how they were built, not a licence requirement any more, so the cores
+can move into the main program. While those folders stay MIT, they don't take code from the
+GPL parts.
 
-**Exception: `recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's
-game options are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee
-Unlocked (GPL-3.0-or-later), with their authors' credit. They are data the build compiles
-into Melee's program, so that program combines GPL-3.0 code with this GPL-2.0-or-later
-runtime (whose "or later" lets it be used under the GPL-3.0 with them); like every game's
-program it also contains the game's own code, so it is for your own use and is never shared.
-A build that includes those GPL-3.0 codes is distributed under GPL-3.0 only, with no
-version-2 option for that build.
+**`recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's game options
+are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee Unlocked
+(GPL-3.0-or-later), with their authors' credit. They are data the build compiles into Melee's
+program. Slippi states no "or later", so a Melee build that includes its codes is under
+GPL-3.0 only; like every game's program it also contains the game's own code, so it is for
+your own use and is never shared.
 
 The programs contain third-party code: [Dear ImGui](https://github.com/ocornut/imgui) (MIT),
-[nod](https://github.com/encounter/nod) (MIT), [libarchive](https://libarchive.org)
-(BSD-2-Clause), [zlib](https://zlib.net), liblzma from [XZ Utils](https://tukaani.org/xz/)
-(0BSD), [nlohmann/json](https://github.com/nlohmann/json) (MIT) and
-[SDL3](https://libsdl.org) (zlib); the Xbox 360 programs the ReXGlue SDK (BSD-3-Clause), and
-the Xbox programs xboxrecomp (MIT, with an LGPL-2.1-or-later APU library from xemu). The
-licences ship in `licenses/` next to the exe; [CREDITS.md](CREDITS.md) lists everyone
-whose work RecompArch builds on.
+[nod](https://github.com/encounter/nod) (MIT, with its Rust crates' licences),
+[libarchive](https://libarchive.org) (BSD-2-Clause), [zlib](https://zlib.net), liblzma from
+[XZ Utils](https://tukaani.org/xz/) (0BSD), [nlohmann/json](https://github.com/nlohmann/json)
+(MIT), [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT),
+[sentry-native](https://github.com/getsentry/sentry-native) (MIT, with mpack (MIT) and, on
+Android, libunwindstack (Apache-2.0)), [mGBA](https://mgba.io) (MPL-2.0),
+[xdelta3](https://github.com/jmacd/xdelta-gpl) (GPL-2.0-or-later),
+[libusb](https://libusb.info) (LGPL-2.1-or-later),
+[glslang](https://github.com/KhronosGroup/glslang) (BSD/MIT and others),
+[SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (MIT),
+[vkd3d-shader](https://gitlab.winehq.org/wine/vkd3d) (LGPL-2.1-or-later),
+[SDL3](https://libsdl.org) (zlib) and, on Linux, [DXVK](https://github.com/doitsujin/dxvk)
+(zlib); the Android app also AndroidX, Material Components and the Kotlin standard library
+(Apache-2.0); the Xbox 360 programs the ReXGlue SDK (BSD-3-Clause; its glslang and
+Vulkan-Headers include Apache-2.0 code), and the Xbox programs xboxrecomp (MIT, with an
+LGPL-2.1-or-later APU library from xemu). The licences ship in `licenses/` next to the exe;
+[CREDITS.md](CREDITS.md) lists everyone whose work RecompArch builds on.
 
 No game code or data is included; you need your own copy of each game.

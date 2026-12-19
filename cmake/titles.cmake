@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # GameTDB's game titles (data/titles/wiitdb-<language>.txt, as Dolphin ships them in Data/Sys),
 # built into the program: titles.inc holds each file's text as a raw string, for
 # runtime/install/title_db.cpp ({ "en", text }, ...). Made at configure time, and again when a

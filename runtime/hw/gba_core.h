@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The integrated GBA: a Game Boy Advance emulated with mGBA (cmake/mgba.cmake) in a controller
 // port, linked to the GameCube over the link cable (hw/si.cpp), as Dolphin's HW::GBA::Core
 // (Core/HW/GBACore.cpp, GPL-2.0-or-later). Each GBA runs on a thread of its own, but only ever

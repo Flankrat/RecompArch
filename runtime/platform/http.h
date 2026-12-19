@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // HTTPS requests, implemented per platform (WinHTTP on Windows, libcurl elsewhere).
 #include "../net/http.h"

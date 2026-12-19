@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Binary patch files a code mod brings for main.dol or a code module: BPS, UPS, IPS, xdelta.
 
   python tools/patches.py PATCH SOURCE [--out TARGET]

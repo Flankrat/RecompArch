@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // interp_types.h: Dolphin's integer type names (Common/CommonTypes.h), for the ported
 // interpreter files and FloatUtils (which cpu.cpp includes without the rest of the adapter).
 #pragma once

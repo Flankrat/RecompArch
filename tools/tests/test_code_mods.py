@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/code_mods.py (what counts as a code mod, the fingerprint) and the mod part
 of tools/stage.py (replacement main.dol, patches per release) on made-up mod folders.
 

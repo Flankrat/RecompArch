@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // A UDP socket, for the DSU motion client (input/dsu_client.cpp), and TCP for the GBA link
 // cable (hw/si.cpp). Windows: Winsock (platform/win32/net.cpp); Linux and Android: BSD sockets

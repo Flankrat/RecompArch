@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Force-included into every non-MSVC translation unit of the runtime (see CMakeLists.txt) so
 // shared code can keep using a handful of Microsoft CRT names on every platform.
 #pragma once

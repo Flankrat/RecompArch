@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A tiny test harness for console test programs that link runtime files.
 // Include it from exactly one .cpp: it defines Log_Write (the runtime's logging hook) and keeps
 // its state in plain inline variables.

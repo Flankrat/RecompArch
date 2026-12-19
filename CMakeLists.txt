@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.21)   # presets version 3 (CMakePresets.json) need 3.21
 
 # Build with the presets in CMakePresets.json: clang-cl + Ninja on Windows, clang + Ninja on
@@ -46,11 +46,9 @@ endif()
 # Xbox recipes (core_xbox) cores/xbox (xboxrecomp): each such game is its own program. The
 # launcher still lists them (RECOMP_EXTERNAL_CORES): it installs them from the disc image and
 # starts their program, which lives in cores/<console>/ next to this exe (runtime/external.cpp).
-# The program is a separate executable on purpose: the Xbox 360 runtime contains code under
-# the Apache-2.0 licence, which is not compatible with version 2 of the GPL, and this
-# GPL-2.0-or-later program stays usable under version 2, so the two are not built into one
-# executable; two programs where one starts the other is fine. Apache-2.0 code stays out of
-# this program (see CONTRIBUTING.md).
+# They are separate executables because that is how the cores were first built (when
+# RecompArch was GPL-2.0-or-later and the Xbox 360 runtime's Apache-2.0 code could not join
+# it); under GPL-3.0-or-later no licence keeps them apart, so they can move into this program.
 set(RECOMP_GAMES "" CACHE STRING "Games to build in (recipe folder names, ;-separated); empty: all of them")
 set(RECOMP_APP_NAME "" CACHE STRING "Name of the exe, log file and data folder (empty: automatic)")
 set(RECOMP_APP_TITLE "" CACHE STRING "Title of the launcher window (empty: automatic)")
@@ -1189,9 +1187,39 @@ if(NOT ANDROID)   # (not in the Android library)
     add_custom_command(TARGET RecompArch POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy ${sdl3_SOURCE_DIR}/LICENSE.txt ${RECOMP_OUT_DIR}/licenses/SDL3-LICENSE.txt
         COMMAND ${CMAKE_COMMAND} -E copy ${imgui_SOURCE_DIR}/LICENSE.txt ${RECOMP_OUT_DIR}/licenses/imgui-LICENSE.txt
-        COMMAND ${CMAKE_COMMAND} -E copy ${sentry_SOURCE_DIR}/LICENSE ${RECOMP_OUT_DIR}/licenses/sentry-native-LICENSE.txt
         VERBATIM)
 endif()
+# sentry-native (MIT) on every platform, with what it builds into the program: mpack (MIT; its
+# notice is the head of sentry's vendor/mpack.h, written out here as a file of its own) and its
+# stack unwinder: on Linux its copy of libunwind (MIT), on Android libunwindstack-ndk (Apache-2.0,
+# from the Android Open Source Project; sentry always builds it in on Android)
+if(sentry_SOURCE_DIR)
+    file(READ ${sentry_SOURCE_DIR}/vendor/mpack.h _recomp_mpack_head LIMIT 4000)
+    string(FIND "${_recomp_mpack_head}" "*/" _recomp_mpack_end)
+    string(SUBSTRING "${_recomp_mpack_head}" 0 ${_recomp_mpack_end} _recomp_mpack_notice)
+    file(WRITE ${RECOMP_LICENSES}/sentry-mpack-LICENSE.txt
+         "mpack, as sentry-native 0.17.7 includes it (vendor/mpack.h, vendor/mpack.c):\n\n${_recomp_mpack_notice}*/\n")
+    set(_recomp_sentry_unwinder "")
+    if(ANDROID)
+        set(_recomp_sentry_unwinder COMMAND ${CMAKE_COMMAND} -E copy
+            ${sentry_SOURCE_DIR}/external/libunwindstack-ndk/LICENSE ${RECOMP_OUT_DIR}/licenses/libunwindstack-LICENSE.txt)
+    elseif(LINUX)
+        set(_recomp_sentry_unwinder COMMAND ${CMAKE_COMMAND} -E copy
+            ${sentry_SOURCE_DIR}/vendor/libunwind/COPYING ${RECOMP_OUT_DIR}/licenses/libunwind-COPYING.txt)
+    endif()
+    add_custom_command(TARGET RecompArch POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+        COMMAND ${CMAKE_COMMAND} -E copy ${sentry_SOURCE_DIR}/LICENSE ${RECOMP_OUT_DIR}/licenses/sentry-native-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy ${RECOMP_LICENSES}/sentry-mpack-LICENSE.txt ${RECOMP_OUT_DIR}/licenses/
+        ${_recomp_sentry_unwinder}
+        VERBATIM)
+endif()
+# nod's Rust crates (built into nod's library): their list and licence texts, made from nod's
+# Cargo.lock for the features its CMake build uses (data/licenses/nod-crates.txt, see its head)
+add_custom_command(TARGET RecompArch POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${RECOMP_OUT_DIR}/licenses
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/data/licenses/nod-crates.txt ${RECOMP_OUT_DIR}/licenses/nod-crates.txt
+    VERBATIM)
 # a built-in game's options under their own licence (recipes/<console>/<game>/options/LICENSE,
 # e.g. Melee's Slippi codes, GPL-3.0): shipped next to the others as <game>-options-LICENSE.txt
 foreach(json ${GAME_JSONS})

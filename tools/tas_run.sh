@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Plays one scripted-input file (docs/tas.md) against a private throwaway duplicate of a test save,
 # so runs never change each other's saves; the Linux counterpart of tools/tas_run.ps1.
 #   tools/tas_run.sh -s tools/tas/<script>.tas [-6] [-S base|full|none|<folder>] [-t tag]
