@@ -23,6 +23,11 @@ std::filesystem::path GameDll_PathFor(const GameInfo& game, const std::string& p
 // returns its releases' code tables (null-terminated); nullptr with a message if it is
 // missing or unusable. A library stays loaded once loaded (another one: after a restart).
 const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string& releaseId, std::string& error);
+// Whether GameDll_Load refuses this library file on this PC without loading it: a library of
+// the "fma3" variant (game_dll_stamp.h GameDll_FileVariant) on a processor without FMA3 (or
+// with RECOMP_TEST_NO_FMA3 set). A build makes it again, plain. Reads the whole file on such a
+// processor (blocking, a second or so for a big library), nothing on any other.
+bool GameDll_RefusedHere(const std::filesystem::path& lib);
 // The library in use (empty before one is loaded)
 std::filesystem::path GameDll_LoadedPath();
 // The game's builds for other sets of code mods (<game id>-<profile>.dll, not the one in use),

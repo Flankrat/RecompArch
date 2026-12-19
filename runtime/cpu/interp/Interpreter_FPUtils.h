@@ -13,12 +13,21 @@
 // program exception check stays here.)
 // (C1f, 2026-12: Force25Bit's body and NI_madd_msub's single-precision path moved unchanged to
 // FloatRules.h (Force25Bit, MaddMsubSingle), so the recompiled code uses the same rule.)
+// (FU batch 2, 2026-12: the double path's std::fma is the program's Recomp_FusedMultiplyAdd
+// (runtime/cpu/host_fma.h), as FloatRules.h's FLOATRULES_FMA in the program: on a PC without
+// FMA3, Windows' software fma gave +0 where every other build gives -0.)
 
 #pragma once
 
 #include <bit>
 #include <cmath>
 #include <limits>
+
+// (the program's build includes host_fma.h first in every file, CMakeLists.txt: the fused
+// multiply-add here and in FloatRules.h is then the program's own)
+#ifndef RECOMP_HOST_FMA_H
+#error "runtime/cpu/host_fma.h must be included first (CMakeLists.txt: /FI or -include for the RecompArch target)"
+#endif
 
 #include "ExceptionUtils.h"
 #include "FloatRules.h"
@@ -393,7 +402,7 @@ inline FPResult NI_madd_msub(PowerPC::PowerPCState& ppc_state, double a, double 
   // In double precision, just doing the normal operation will be exact with no issues.
   if (!single)
   {
-    result.value = std::fma(a, c, sub ? -b : b);
+    result.value = Recomp_FusedMultiplyAdd(a, c, sub ? -b : b);
   }
   else
   {

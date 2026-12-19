@@ -10,6 +10,8 @@
 #include "../audio/dsp_lle/dsp_lle.h"
 #include "cpu.h"
 #include "cpu_fma3.h"
+#include "game_dll_stamp.h"
+#include "host_fma.h"
 #include "../platform/platform.h"
 
 #include <cctype>
@@ -102,8 +104,10 @@ double Nearbyint(double x) { return std::nearbyint(x); }
 double Trunc(double x) { return std::trunc(x); }
 double Ceil(double x) { return std::ceil(x); }
 double Floor(double x) { return std::floor(x); }
-// and its fused multiply-add (the double fmadd family, the shared single-precision rule)
-double FusedMultiplyAdd(double x, double y, double z) { return std::fma(x, y, z); }
+// and its fused multiply-add (the double fmadd family, the shared single-precision rule): the
+// program's own (host_fma.h), which gives the same bits on every machine, also where the C
+// library's fma is a software routine (a PC without FMA3)
+double FusedMultiplyAdd(double x, double y, double z) { return Recomp_FusedMultiplyAdd(x, y, z); }
 
 #if defined(__x86_64__) || defined(_M_X64)
 // Whether this processor runs "fma3" libraries (cpu_fma3.h, asked once), unless the test
@@ -124,40 +128,6 @@ bool CpuRunsFma3()
         return GameDll_CpuHasFma3();
     }();
     return runs;
-}
-
-// The variant a library was built as, from the stamp compiled into it as text (tools/
-// build_game_dll.py: "gen:<..> lib:<..> cpu:<variant>.<hash of its options>", ending in a zero
-// byte), read from the file without loading it: the variant's name, without the hash. "plain"
-// for a library whose stamp names none (built before variants) and for one without a stamp;
-// "" when the file can't be read.
-std::string FileVariant(const std::filesystem::path& file)
-{
-    std::ifstream f(file, std::ios::binary);
-    if (!f) return "";
-    std::vector<char> buf(1 << 20);
-    std::string data;   // the end of the block before (a stamp may straddle two), then this one
-    while (f)
-    {
-        f.read(buf.data(), (std::streamsize)buf.size());
-        std::streamsize n = f.gcount();
-        if (n <= 0) break;
-        data.append(buf.data(), (size_t)n);
-        for (size_t at = data.find("gen:"); at != std::string::npos; at = data.find("gen:", at + 1))
-        {
-            size_t end = at;
-            while (end < data.size() && end - at < 256 && data[end] >= 0x20 && data[end] < 0x7F) end++;
-            if (end >= data.size() || data[end] != '\0') continue;   // (not the stamp, or cut off: next block)
-            std::string stamp = data.substr(at, end - at);
-            if (stamp.find(" lib:") == std::string::npos) continue;
-            size_t v = stamp.rfind(" cpu:");
-            if (v == std::string::npos) return "plain";
-            std::string variant = stamp.substr(v + 5);
-            return variant.substr(0, variant.find_first_of(". "));   // (up to its hash)
-        }
-        if (data.size() > 512) data.erase(0, data.size() - 512);
-    }
-    return "plain";
 }
 #endif
 
@@ -190,6 +160,17 @@ void UseVars(const PPCGuestVars& vars)
     g_ppcGuest = vars;
 }
 }   // namespace
+
+bool GameDll_RefusedHere(const std::filesystem::path& lib)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    // (the file is read only on a processor without FMA3: GameDll_FileVariant, game_dll_stamp.h)
+    return !CpuRunsFma3() && GameDll_FileVariant(lib) == "fma3";
+#else
+    (void)lib;
+    return false;   // (ARM64: one variant, which every processor runs)
+#endif
+}
 
 // in PPC_GUEST_VARS order
 extern "C" PPCGuestVars g_ppcGuest = {s_irqPending, s_tasProbe, s_options, s_release,
@@ -300,7 +281,7 @@ const PPCRegionCode* const* GameDll_Load(const GameInfo& game, const std::string
     // PC (tools/build_game_dll.py). The file is only read on such a processor.
     // RECOMP_TEST_NO_FMA3=1 (tests only, players never set it) makes this processor count as
     // one without FMA3, here and in the build scripts.
-    if (!CpuRunsFma3() && FileVariant(path) == "fma3")
+    if (GameDll_RefusedHere(path))
     {
         error = std::format("the game's code ({}) was built for a processor with FMA3 instructions, which this "
                             "PC's processor lacks; build it again", path.string());

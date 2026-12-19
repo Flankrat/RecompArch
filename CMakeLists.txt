@@ -554,6 +554,20 @@ if(WIN32 OR LINUX)
                                                        RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                        RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_gamedll_test: the stamp reader the load check and "Build all" read a game
+    # library's variant with (fma3 or plain), on made-up files, and the program's fused
+    # multiply-add (on Windows also with the C library's software fma forced) (tools/gamedll_test)
+    add_executable(recomparch_gamedll_test tools/gamedll_test/main.cpp runtime/cpu/game_dll_stamp.cpp)
+    target_include_directories(recomparch_gamedll_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_gamedll_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_gamedll_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_gamedll_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_patch: applies the patches mods bring (BPS, UPS, IPS, xdelta) with the
     # program's own code; tools/patches.py runs it for xdelta patches (tools/recomparch_patch)
     # recomparch_patch_test: checks that code on made-up data (tools/patch_test)
@@ -1005,6 +1019,16 @@ foreach(gfx ${RECOMP_GFX_BACKENDS})
 endforeach()
 if(NOT ANDROID)
     target_compile_definitions(RecompArch PRIVATE RECOMP_HAS_OVERLAY)   # (ui/overlay.h)
+endif()
+# runtime/cpu/host_fma.h first in every C++ file of the program: the program's own fused
+# multiply-add (the same bits on every machine, also where the C library's fma is a software
+# routine) is then the one the interpreter and FloatRules.h's shared single-precision rule
+# compile with, in every file alike (FLOATRULES_FMA). Joined forms (/FI<file>, -include<file>):
+# CMake drops a repeated separate "-include", and Linux has one for compat.h already.
+if(MSVC_FRONTEND)
+    target_compile_options(RecompArch PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h>)
+else()
+    target_compile_options(RecompArch PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_SOURCE_DIR}/runtime/cpu/host_fma.h>)
 endif()
 target_include_directories(RecompArch SYSTEM PRIVATE ${vulkan_headers_SOURCE_DIR}/include)
 if(WIN32)
