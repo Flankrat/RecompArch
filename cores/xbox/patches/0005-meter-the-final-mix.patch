@@ -1,0 +1,78 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT; its APU library
+is from xemu, LGPL-2.1-or-later), applied by cores/xbox/CMakeLists.txt after 0004. The APU
+meters its final mix: the loudest sample of every 256-sample period (what the device is given,
+or, with RECOMP_MUTE=1 where no device is opened, would be given) is read just before the period
+is submitted or dropped, and a line goes to stderr (the program's log) every 3 s in the words of
+RecompArch's GameCube/Wii status line, so the same tools read it:
+  [APU] audio out 47995 frames/s, peak 8123, 0 underruns, 0 dropped, 0 repeated (muted, no audio device opened)
+The mix was already produced and mixed while muted (0004 only skips opening the device);
+this only reads the period, so the samples, the pacing and the game's timing are unchanged.
+Without RECOMP_MUTE=1 the line is the same minus the "(muted ...)" tail.
+diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+index fec33ba..a7c6e19 100644
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -887,6 +887,54 @@ static void waveout_submit(MCPXAPUState *d, const int16_t period[][2])
+     fill = 0;
+ }
+ 
++/* RecompArch audio meter: the loudest sample of the final mix (what the device is
++ * given, or would be given: with RECOMP_MUTE=1 there is no device), logged every
++ * 3 s in the words of RecompArch's GameCube/Wii status line so the same tools read it:
++ *   [APU] audio out 47995 frames/s, peak 8123, 0 underruns, 0 dropped, 0 repeated (muted, no audio device opened)
++ * peak is on 16-bit scale since the last line; frames/s is the mix's rate on the host
++ * clock (the game runs slower than the console on this host, so it can be far below 48000);
++ * underruns are the output queue's (none without a device); dropped are periods held
++ * back while pacing is stalled. Only reads the period: nothing about the mix or its
++ * timing changes. */
++static void apu_meter(const int16_t period[][2], int dropped)
++{
++    static int peak, dropped_n;
++    static unsigned long frames;
++    static unsigned underruns_seen;
++    static uint64_t last_ns;
++    uint64_t now;
++    int i;
++
++    for (i = 0; i < MIXER_FRAME_SAMPLES; i++) {
++        int l = period[i][0], r = period[i][1];
++        l = l < 0 ? -l : l;
++        r = r < 0 ? -r : r;
++        if (l > peak) peak = l;
++        if (r > peak) peak = r;
++    }
++    frames += MIXER_FRAME_SAMPLES;
++    dropped_n += dropped;
++
++    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    if (!last_ns) {
++        last_ns = now;
++        return;
++    }
++    if (now - last_ns >= 3000000000ull) {
++        const char *mute = getenv("RECOMP_MUTE");
++        unsigned u = xa2_is_active() ? (unsigned)xa2_underruns() : 0;
++        fprintf(stderr, "[APU] audio out %.0f frames/s, peak %d, %u underruns, %d dropped, 0 repeated%s\n",
++                (double)frames * 1e9 / (double)(now - last_ns), peak, u - underruns_seen,
++                dropped_n,
++                (mute && mute[0] == '1') ? " (muted, no audio device opened)" : "");
++        underruns_seen = u;
++        peak = 0;
++        dropped_n = 0;
++        frames = 0;
++        last_ns = now;
++    }
++}
++
+ /* Called once per 32-sample frame; acts on the last frame of each EP period
+  * (8 frames, 256 samples, 5.33 ms).
+  *
+@@ -930,6 +978,8 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
+         mix_into(period, (const int16_t (*)[2])extra, MIXER_FRAME_SAMPLES);
+     }
+ 
++    apu_meter((const int16_t (*)[2])period, xa2_is_active() && d->pace_stalled);
++
+     /* A period dropped while pacing is stalled never reaches the device,
+      * so it stays out of the dump too. */
+     if (!(xa2_is_active() && d->pace_stalled))

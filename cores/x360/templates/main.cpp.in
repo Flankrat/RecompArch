@@ -11,25 +11,30 @@
 
 #include "generated/default/@RX_NAME@_init.h"
 #include "pad_bridge_driver.h"   // (cores/x360/host: controllers from RecompArch's pad bridge)
+#include "audio_meter_driver.h"  // (cores/x360/host: the muted run's audio driver, with level meter)
 
 namespace {
 // RECOMP_MUTE=1 (the project's switch for test runs; the hub sets it for a muted hub, see
-// runtime/external.cpp): no sound at all, and the game still runs normally. ReXGlue has no
-// such switch, but (1) it reads settings from REX_<SCOPE>_<NAME> environment variables when
-// its settings start, which is after static initialisation, so this runs in time, and (2) its
-// audio driver is SDL3, which takes SDL's "dummy" audio driver from SDL_AUDIO_DRIVER: a device
-// that accepts samples at real-time pace and throws them away, so the game's timing is the
-// same as with sound, no real audio device or Windows audio session is ever opened, and
-// ReXGlue's APU starts as usual. (apu.driver=none is NOT an option: the APU module then
-// refuses to start and ReXGlue shows an error dialog, "no audio driver is available".)
-// apu.mute=1 is the second belt. Nothing changes when RECOMP_MUTE isn't 1.
+// runtime/external.cpp): no sound reaches any speaker, and the game still runs normally with
+// its audio running, like the GameCube/Wii games (their output volume is zero, the mix and
+// its "peak" in the status line are still there). ReXGlue has no such switch, but it reads
+// settings from REX_<SCOPE>_<NAME> environment variables when its settings start, which is
+// after static initialisation, so this runs in time. apu.driver=recomparch selects our own
+// audio driver (host/audio_meter_driver.h, module "rexapu-recomparch"): it opens no audio
+// device or Windows audio session, pulls the final mix at real-time pace (so the game's timing
+// is the same as with sound, as SDL's "dummy" driver did before), logs the mix's loudest
+// sample every 3 s ("audio out N frames/s, peak P, ...") and throws the samples away. apu.mute
+// is NOT set (it would zero the mix before the meter sees it) and apu.driver=none is NOT an
+// option (the APU module then refuses to start and ReXGlue shows an error dialog). SDL's dummy
+// audio driver stays set as a belt for anything else that opens SDL audio.
+// Nothing changes when RECOMP_MUTE isn't 1.
 [[maybe_unused]] const bool kMuted = [] {
   const auto mute = rex::platform::GetEnvironmentValue("RECOMP_MUTE");
   if (!mute || mute->empty() || (*mute)[0] != '1') return false;
   rex::platform::SetEnvironmentValue("SDL_AUDIO_DRIVER", "dummy");
   rex::platform::SetEnvironmentValue("SDL_AUDIODRIVER", "dummy");   // (SDL's older name)
-  rex::platform::SetEnvironmentValue("REX_APU_MUTE", "1");
-  std::fprintf(stderr, "muted (RECOMP_MUTE=1): SDL dummy audio driver, apu.mute=1, no audio device is opened\n");
+  rex::platform::SetEnvironmentValue("REX_APU_DRIVER", "recomparch");
+  std::fprintf(stderr, "muted (RECOMP_MUTE=1): RecompArch audio meter driver, no audio device is opened\n");
   return true;
 }();
 
@@ -67,6 +72,7 @@ class RecompArchTitle : public rex::app::TitleApp {
   void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
     TitleApp::OnRegisterModules(modules);
     modules.push_back(&recomparch::RecompArchPadModule());
+    modules.push_back(&recomparch::RecompArchAudioModule());   // (used only when muted)
   }
 };
 
