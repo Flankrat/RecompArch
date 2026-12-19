@@ -25,6 +25,8 @@
 
 namespace fs = std::filesystem;
 
+extern bool g_audioMute;   // --mute, --hidden or RECOMP_MUTE=1 (platform/*/audio_out.cpp)
+
 fs::path External_ProgramPath(const GameInfo& game)
 {
     fs::path p = Platform_ExeDir() / fs::path(std::u8string((const char8_t*)game.program));
@@ -73,6 +75,10 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         // controllers from this program's pad bridge (cores/x360/host/pad_bridge_driver.h)
         // instead of ReXGlue's own SDL3 driver, which would see the same controllers twice
         if (bridged) a.push_back("--hid.drivers=recomparch");
+        // a muted hub (--mute, --hidden or RECOMP_MUTE=1): the program is silent. Its own
+        // start-up maps RECOMP_MUTE=1 (which External_Run sets) to SDL's dummy audio driver; never
+        // apu.driver=none, without a driver the program's APU refuses to start (error dialog)
+        if (g_audioMute) a.push_back("--apu.mute=true");
         // saves, logs and its config next to this program's own files when those aren't next
         // to the exe (Linux AppImage: the exe's folder is read-only)
         fs::path user = Platform_UserDir(), exeDir = Platform_ExeDir();
@@ -88,6 +94,7 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         // no settings on its command line
         a.push_back("--game");
         a.push_back(dataDir);
+        if (g_audioMute) a.push_back("--mute");   // (the same as RECOMP_MUTE=1 there)
     }
     return a;
 }
@@ -318,6 +325,16 @@ bool External_Run(const GameRelease& release, const fs::path& data, bool hubChil
 #else
     bool bridged = false;
 #endif
+    // the program inherits the environment: a muted hub makes RECOMP_MUTE=1 certain for it too
+    // (a program started by the hub with --mute has no such variable otherwise)
+    if (g_audioMute)
+    {
+#ifdef _WIN32
+        _putenv_s("RECOMP_MUTE", "1");
+#else
+        setenv("RECOMP_MUTE", "1", 1);
+#endif
+    }
     std::vector<std::string> args = External_Args(game, data, bridged);
     std::string line;
     for (auto& s : args) line += " " + s;

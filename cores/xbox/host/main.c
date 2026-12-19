@@ -476,7 +476,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* RECOMP_MUTE=1: silent, for test runs. Since Windows Vista, waveOutSetVolume on no
      * particular device sets this program's audio session volume, which the APU's XAudio2
      * (or waveOut) output plays through, so the whole program is muted from here on. */
+    /* (--mute on the command line is the same: a muted hub passes it, runtime/external.cpp) */
+    for (int a = 1; a < __argc; a++)
+        if (strcmp(__argv[a], "--mute") == 0) _putenv("RECOMP_MUTE=1");
     if (getenv("RECOMP_MUTE") && getenv("RECOMP_MUTE")[0] == '1') {
+        /* The toolkit's APU opens no audio device at all under RECOMP_MUTE=1 (patches/0004);
+         * this stays as a second belt for anything else that plays. */
         waveOutSetVolume(NULL, 0);
         printf("[host] muted (RECOMP_MUTE)\n");   /* (stdout: the log's start; stderr appends) */
     }

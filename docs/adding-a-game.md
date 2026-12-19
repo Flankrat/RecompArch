@@ -866,7 +866,9 @@ opt-in, and a value already in the environment wins):
   into the game's folder, and the next `generate.py` merges them into
   `out/xbox/<game>/icall_targets.json` / `icall_sites.json` and seeds the function search
   with them, so calls into code the static sweep missed become recompiled functions.
-- `RECOMP_MUTE=1` plays no sound (test runs).
+- `RECOMP_MUTE=1` plays no sound (test runs). The hub passes its own `--mute` / `--hidden`
+  on to the program it starts; the Xbox 360 programs then run with `apu.driver=none` (no audio
+  device at all), the Xbox programs open no XAudio2 / waveOut device.
 
 
 ## Still Black Knight-specific (not yet per-game)

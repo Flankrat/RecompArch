@@ -3,6 +3,7 @@
 // The program of @RX_TITLE@: ReXGlue's title app with the recompiled code.
 #include <rex/app/title_app.h>
 #include <rex/platform/file.h>
+#include <rex/platform/process.h>
 
 #include <cstdio>
 #include <filesystem>
@@ -12,6 +13,26 @@
 #include "pad_bridge_driver.h"   // (cores/x360/host: controllers from RecompArch's pad bridge)
 
 namespace {
+// RECOMP_MUTE=1 (the project's switch for test runs; the hub sets it for a muted hub, see
+// runtime/external.cpp): no sound at all, and the game still runs normally. ReXGlue has no
+// such switch, but (1) it reads settings from REX_<SCOPE>_<NAME> environment variables when
+// its settings start, which is after static initialisation, so this runs in time, and (2) its
+// audio driver is SDL3, which takes SDL's "dummy" audio driver from SDL_AUDIO_DRIVER: a device
+// that accepts samples at real-time pace and throws them away, so the game's timing is the
+// same as with sound, no real audio device or Windows audio session is ever opened, and
+// ReXGlue's APU starts as usual. (apu.driver=none is NOT an option: the APU module then
+// refuses to start and ReXGlue shows an error dialog, "no audio driver is available".)
+// apu.mute=1 is the second belt. Nothing changes when RECOMP_MUTE isn't 1.
+[[maybe_unused]] const bool kMuted = [] {
+  const auto mute = rex::platform::GetEnvironmentValue("RECOMP_MUTE");
+  if (!mute || mute->empty() || (*mute)[0] != '1') return false;
+  rex::platform::SetEnvironmentValue("SDL_AUDIO_DRIVER", "dummy");
+  rex::platform::SetEnvironmentValue("SDL_AUDIODRIVER", "dummy");   // (SDL's older name)
+  rex::platform::SetEnvironmentValue("REX_APU_MUTE", "1");
+  std::fprintf(stderr, "muted (RECOMP_MUTE=1): SDL dummy audio driver, apu.mute=1, no audio device is opened\n");
+  return true;
+}();
+
 // A renamed program (FreeRidersRecomp -> RecompArch_FreeRiders, Dec 2026; the recipe's
 // "old_app_names"). ReXGlue keeps the program's files next to it when that folder is
 // writable, else in a per-user folder named after the program (GetUserConfigFolder). Before
