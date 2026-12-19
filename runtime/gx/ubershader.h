@@ -24,7 +24,7 @@ struct alignas(16) UberPSParams
 {
     uint32_t misc0[4];         // numTevStages, numTexGens, numIndStages, indOrder
     uint32_t misc1[4];         // alphaFunc, zTexType, fogType, pixelFormat
-    uint32_t misc2[4];         // dstAlphaEnable, perPixelDepth
+    uint32_t misc2[4];         // dstAlphaEnable, perPixelDepth, flags (dither, z freeze, logic-op help), unused
     uint32_t colorComb[16];
     uint32_t alphaComb[16];
     uint32_t tevInd[16];

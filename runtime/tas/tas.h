@@ -3,6 +3,7 @@
 // Include this before cpu/ppc_context.h, which turns g_tasProbe into a macro.
 #pragma once
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 struct GamepadState;
@@ -23,6 +24,8 @@ bool Tas_Poll(int index, GamepadState& state);
 // Number of controllers the script declares (1 or 2).
 int Tas_Players();
 // Called after each presented frame; `saveShot` writes that frame as a BMP at a path.
-void Tas_OnPresent(void (*saveShot)(const char* path));
+// The path is handed over as a path (wide on Windows), never as narrow text, so a folder name
+// outside the code page still works.
+void Tas_OnPresent(void (*saveShot)(const std::filesystem::path& path));
 // Called when a disc read begins at the start of a file.
 void Tas_OnFileRead(const std::string& hostPath);

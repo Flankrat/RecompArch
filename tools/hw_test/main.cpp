@@ -38,6 +38,7 @@
 #include "cpu/ppc_context.h"
 #include "dolphin_flags.h"
 #include "gx/video.h"
+#include "gx/xfb_yuyv.h"
 #include "kernel/memory.h"
 #include "kernel/scheduler.h"
 #include "kernel/threads.h"
@@ -1488,6 +1489,34 @@ static void TestSi()
     g_config.controllerType[1] = typeBefore;
 }
 
+// ================================================================== XFB YUYV (follow-up 156)
+// A frame the CPU wrote into the XFB, turned to RGBA: even and odd widths. The output sits in a
+// buffer of exactly w * h words with a guard word after it; an odd width must not write past the
+// last row (it used to write one word past the buffer).
+static void TestXfbYuyv()
+{
+    std::printf("XFB YUYV: edges\n");
+    for (uint32_t w : { 4u, 3u, 1u, 5u })
+    {
+        const uint32_t h = 2;
+        std::vector<uint8_t> src((size_t)w * h * 2 + 8, 0);   // (a spare group: the last odd pixel reads its pair's second half)
+        for (size_t i = 0; i < src.size(); i++) src[i] = (uint8_t)(16 + 7 * i);
+        const uint32_t guard = 0xDEADBEEFu;
+        std::vector<uint32_t> out((size_t)w * h + 1, guard);
+        XfbYuyvToRgba(src.data(), w, h, out.data());
+        CHECK(out[(size_t)w * h] == guard);   // nothing past the last pixel
+        bool allWritten = true;
+        for (size_t i = 0; i < (size_t)w * h; i++)
+            if ((out[i] >> 24) != 0xFF) allWritten = false;
+        CHECK(allWritten);   // every pixel of the frame, including the last odd one
+        // a known pixel: Y 235 U 128 V 128 is white, Y 16 is black
+        std::vector<uint8_t> white = { 235, 128, 235, 128, 235, 128, 235, 128 };
+        std::vector<uint32_t> two((size_t)(w | 1) + 1, guard);
+        XfbYuyvToRgba(white.data(), 1, 1, two.data());
+        CHECK(two[0] == 0xFFFFFFFFu && two[1] == guard);
+    }
+}
+
 int main()
 {
     // guest memory: MEM1 and MEM2 in a 4 GiB reservation, as the program has it
@@ -1526,5 +1555,6 @@ int main()
     TestHollywood();
     TestMmio();
     TestSi();
+    TestXfbYuyv();
     return TestSummary();
 }

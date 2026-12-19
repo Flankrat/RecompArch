@@ -526,7 +526,7 @@ static void ExpectCheckLine(const std::string& tag, bool pass, const std::string
 
 // ---- shots
 static std::vector<std::string> s_shots;
-static void ShotCb(const char* path) { s_shots.push_back(path ? path : "(null)"); }
+static void ShotCb(const std::filesystem::path& path) { s_shots.push_back(path.string()); }
 
 // ---- checks every case makes on the runtime's log lines (spec 4.1, 4.2)
 static bool s_skipMessageChecks = false;
@@ -1685,7 +1685,13 @@ static void CaseDumps()
     Check("mem2_start", ReadAt(m2, 0, 4) == Bytes({ 0x99, 0xAA, 0xBB, 0xCC }), "d1.mem2 first bytes " + Hex(ReadAt(m2, 0, 4)));
     Check("mem2_end", ReadAt(m2, MEM2_SIZE - 4, 4) == Bytes({ 0xDD, 0xEE, 0xFF, 0x01 }), "d1.mem2 last bytes " + Hex(ReadAt(m2, MEM2_SIZE - 4, 4)));
     Check("dump_logged", FindLog("d1", m, 1) >= 0, "expected an info line naming d1; " + Recent(m));
-    Check("skipped_files_still_logged", FindLog("d2", m, 1) >= 0, "expected an info line naming d2 although its files could not be opened; " + Recent(m));
+    // follow-up 88: a dump whose files could not be opened is a warning, never "saved as"
+    int d2Said = -1;
+    for (size_t i = m; i < LogCount(); i++)
+        if (Contains(LogAt((int)i).text, "saved as d2")) d2Said = (int)i;
+    Check("no_saved_line_for_unopenable", d2Said < 0, "\"saved as d2\" was logged although d2's files could not be opened; " + Recent(m));
+    int d2Warn = FindLog("d2", m, 2);
+    Check("unopenable_warns", d2Warn >= 0, "expected a warning naming d2 (its files could not be opened); " + Recent(m));
     Check("blocked_left_alone", fs::is_directory(d / "d2.mem1") && fs::is_directory(d / "d2.mem2"), "the folders in the way were changed");
     At(1);
     Poll();
@@ -2147,6 +2153,59 @@ static void CaseDumpsBlocked()
     Poll();
 }
 
+// ---- follow-up 88: `calls` into a file that cannot be opened logs a warning, not "saved as"
+static void CaseCallsUnopenable()
+{
+    Tas_SetOutDir("o");
+    fs::path d = s_caseDir / "o" / "dumps";
+    fs::create_directories(d / "k1.calls");   // a folder in the way: the file cannot be opened
+    static std::vector<uint32_t> counts(PPC_CALL_COUNTS, 0);
+    s_callCounts = counts.data();
+    Script("k.tas", "calls k1\nwait 1\n");
+    Load("k.tas");
+    At(0);
+    size_t m = LogCount();
+    Poll();
+    int saidSaved = -1;
+    for (size_t i = m; i < LogCount(); i++)
+        if (Contains(LogAt((int)i).text, "saved as k1")) saidSaved = (int)i;
+    Check("no_saved_line", saidSaved < 0, "\"saved as k1\" was logged although k1.calls could not be opened; " + Recent(m));
+    Check("warned", FindLog("k1", m, 2) >= 0, "expected a warning naming k1; " + Recent(m));
+    Check("blocker_kept", fs::is_directory(d / "k1.calls"), "the folder in the way was changed");
+    At(1);
+    Poll();
+}
+
+// ---- follow-up 125: a screenshot into an out folder whose name has characters outside the ANSI
+// code page reaches the picture writer as a path (it used to be skipped with a warning on Windows)
+static std::vector<fs::path> s_shotPaths;
+static void ShotPathCb(const fs::path& path) { s_shotPaths.push_back(path); }
+static void CaseShotsWideFolder()
+{
+    const fs::path home = fs::current_path();
+    const fs::path odd = home / fs::path(std::u16string(u"\u6F22\u5B57_\u03A9\u2603"));
+    fs::create_directories(odd);
+    fs::current_path(odd);
+    Tas_SetOutDir("out");
+    Script("w.tas", "shot wide\nwait 1\n");
+    Load("w.tas");
+    At(0);
+    size_t m = LogCount();
+    Poll();
+    Tas_OnPresent(ShotPathCb);
+    fs::current_path(home);
+    Check("callback_called", s_shotPaths.size() == 1, "the picture writer was called " + std::to_string(s_shotPaths.size()) + " times (expected 1); " + Recent(m));
+    if (s_shotPaths.size() == 1)
+    {
+        Check("path_kept_wide", s_shotPaths[0].parent_path().parent_path().parent_path().filename() == odd.filename() &&
+                                    s_shotPaths[0].filename() == "wide.bmp",
+              "the path handed over lost the folder name or the file name (expected <odd folder>/out/shots/wide.bmp)");
+    }
+    Check("no_skip_warning", FindLog("skipped", m, 2) < 0, "a skip warning was logged; " + Recent(m));
+    At(1);
+    Poll();
+}
+
 // ---- 4.1: `check` with a bare `msg` (last word) and with `msg` followed only by spaces
 static void CaseCheckBareMsg()
 {
@@ -2286,6 +2345,8 @@ static void RegisterCases()
     Add("load_folder", End::Fatal, 1, CaseLoadFolder);
     Add("shots_blocked", End::Terminate, 0, CaseShotsBlocked);
     Add("dumps_blocked", End::Terminate, 0, CaseDumpsBlocked);
+    Add("calls_unopenable", End::Terminate, 0, CaseCallsUnopenable);
+    Add("shots_wide_folder", End::Terminate, 0, CaseShotsWideFolder);
     Add("check_bare_msg", End::Terminate, 0, CaseCheckBareMsg);
     Add("end_at_step_limit", End::Terminate, 0, CaseEndAtStepLimit);
     Add("cond_edges", End::Terminate, 0, CaseCondEdges);
