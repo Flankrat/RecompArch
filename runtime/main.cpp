@@ -23,6 +23,9 @@
 #include "gecko/gecko.h"
 #include "region.h"
 #include "external.h"
+#include "family/family_core.h"
+#include "family/family_host.h"
+#include "family/gc_wii_family.h"
 #include "game.h"
 #include "game_folder.h"
 #include "install/local_games.h"
@@ -47,11 +50,8 @@ namespace fs = std::filesystem;
 
 // ---- defined elsewhere in the runtime (no header of their own here)
 void Log_Open(const char* path);
-void NAND_InitSystemFiles();
 void Renderer_Init();
-void AudioOut_Init();
 void Crash_Init();
-void Crash_StartWatchdog();
 extern bool g_noMessageBox;
 extern int g_logLevel;
 extern bool g_audioMute;
@@ -76,9 +76,6 @@ bool Tas_Active();
 bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::path& installDest);
 bool InstallUI_Run(const fs::path& dest, const std::string& image, const std::string& damage, fs::path& installedTo,
                    bool firstStart);
-void Crash_SetWatch(uint32_t addr);
-void Crash_StartProfiler(int startSec, int durationSec);
-void SettingsUI_SetRelease(const std::string& gameId, const std::string& dataDir);
 void Hotkeys_Start(const std::string& gameId);
 void HubLink_Start();
 #ifdef __ANDROID__
@@ -93,39 +90,24 @@ bool g_hubPlay = false;
 
 namespace
 {
-// Everything the game thread receives. It is a struct because Platform_RunGame
-// only accepts a plain function pointer.
-struct GameStart
+// What only the GameCube/Wii family takes from the command line (family/gc_wii_family.h);
+// handed to it through RaGameInfo.family_options
+GcWiiOptions s_gcWii;
+
+// --fifo-play: a static because Platform_RunGame only accepts a plain function pointer
+struct FifoPlayStart
 {
-    std::string dataDir;
-    std::string isoPath;
-    std::string nandDir;
-    uint32_t crashWatchAddress = 0;     // 0: no watch
-    int profileStart = -1;      // below 0: no profiler
-    int profileDuration = 0;
-    bool testCrash = false;
-    int testCrashAfter = 0;     // seconds; 0: off
-    // --fifo-play
-    std::string fifoFile;
-    int fifoLoops = 0;          // 0: until the window is closed
-    bool fifoFast = false;
-    // for the RECOMP_START_STATE test aid
-    std::string gameId;
-    std::string logPath;
+    std::string file;
+    int loops = 0;          // 0: until the window is closed
+    bool fast = false;
 };
-GameStart s_start;
+FifoPlayStart s_fifo;
 
 bool HasArg(int argc, char** argv, const char* flag)
 {
     for (int i = 1; i < argc; i++)
         if (std::strcmp(argv[i], flag) == 0) return true;
     return false;
-}
-
-// a real access violation, so the crash handler runs exactly as it would for a real crash
-void CrashOnPurpose()
-{
-    *(volatile int*)(uintptr_t)8 = 0;
 }
 
 // Thread body for --fifo-play: only RAM and the renderer, then the recording
@@ -135,96 +117,27 @@ void FifoPlayThread()
     Crash_Init();
     g_config.texturePack = false;   // show the recording as it was captured
     Renderer_Init();
-    FifoPlay_Run(s_start.fifoFile, s_start.fifoLoops, s_start.fifoFast);
+    FifoPlay_Run(s_fifo.file, s_fifo.loops, s_fifo.fast);
 }
 
-// Test aid (only with RECOMP_START_STATE=<file>): writes what main() decided from the command
-// line and the environment to <file>, seven key=value lines, then ends the run. watchSet/watched:
-// whether Crash_SetWatch was called, and with which address.
-void WriteStartState(const char* file, bool watchSet, uint32_t watched)
+// The host's own services for the game, started between the family's open and start (they
+// were started at this point before family.h too): hotkeys, the hub's pipe, the GameCube
+// adapter, DSU motion
+struct HostServicesStart
 {
-    std::string text;
-    text += std::format("game={}\n", s_start.gameId);
-    text += std::format("log={}\n", s_start.logPath);
-    text += std::format("mute={}\n", g_audioMute ? 1 : 0);
-    text += std::format("frame_rate={}\n", (uint32_t)g_cfgFrameRate);
-    text += watchSet ? std::format("watch={:08x}\n", watched) : std::string("watch=none\n");
-    text += std::format("dsp_lle={}\n", g_dspLleWanted ? 1 : 0);
-    text += std::format("efb_clear_byte={}\n", g_videoConfig.efbClearByte);
-    std::ofstream out(fs::path(file), std::ios::binary | std::ios::trunc);
-    if (out) out.write(text.data(), (std::streamsize)text.size());
-    if (out) out.close();
-    const bool ok = out.good();
-    if (!ok) LOG_WARN("start state test aid: could not write {}", file);
-    CrashReport_SessionEnd();   // a deliberate end, not a crash: the next start must not report it
-    Platform_ExitProcess(ok ? 0 : 1);
-}
-
-// Thread body of a game
-void GameThread()
+    std::string gameId;
+    bool hubChild = false;
+};
+void StartHostServices(void* ctx)
 {
-    if (!Memory_Init()) FATAL("Could not reserve the console's memory");
-    Crash_Init();
-
-    // saves the player imported before this game was installed
-    if (!s_start.nandDir.empty())
-    {
-        std::string discId;
-        bool wii = false;
-        if (SaveImport_DiscId(s_start.dataDir, discId, wii)) SaveImport_TakeWaiting(discId, s_start.nandDir);
-    }
-
-    Cpu_Init();
-    Sched_Init();
-    Threads_Init();
-    HW_Init();
-    Renderer_Init();
-    AudioOut_Init();
-    if (g_gpuThread) GX_StartThread();
-
-    if (!Disc_Open(s_start.dataDir, s_start.isoPath, Mods_Loaded()))
-        FATAL("Could not open the game data in {}", s_start.dataDir);
-
-    std::error_code ec;
-    fs::create_directories(s_start.nandDir, ec);
-    IOS_Init(s_start.nandDir);
-    NAND_InitSystemFiles();
-
-    const uint32_t entry = Boot_Setup(s_start.dataDir);
-    if (entry) Achievements_StartGame(Region_Selected() ? Region_Current().gameId : "", s_start.dataDir);
-    bool watchSet = false;
-    uint32_t watched = 0;
-    if (s_start.crashWatchAddress)
-    {
-        watched = s_start.crashWatchAddress;
-        Crash_SetWatch(watched);
-        watchSet = true;
-    }
-    if (!entry) FATAL("The game could not be booted from {}", s_start.dataDir);
-
-    // test aid: report the start-up state and stop here (see WriteStartState)
-    if (const char* stateFile = std::getenv("RECOMP_START_STATE"); stateFile && *stateFile)
-        WriteStartState(stateFile, watchSet, watched);
-
-    Crash_StartWatchdog();
-    if (s_start.profileStart >= 0) Crash_StartProfiler(s_start.profileStart, s_start.profileDuration);
-
-    if (s_start.testCrash)
-    {
-        LOG_INFO("--test-crash: crashing on purpose now to test the crash handler");
-        CrashOnPurpose();
-    }
-    if (s_start.testCrashAfter > 0)
-    {
-        const int secs = s_start.testCrashAfter;
-        std::thread([secs] {
-            Platform_SleepMs((uint32_t)secs * 1000);
-            LOG_INFO("--test-crash-after: crashing on purpose now, {} seconds in", secs);
-            CrashOnPurpose();
-        }).detach();
-    }
-
-    Threads_RunMain(entry);
+    const HostServicesStart& s = *static_cast<const HostServicesStart*>(ctx);
+    if (!g_hiddenRun) Hotkeys_Start(s.gameId);
+    if (s.hubChild) HubLink_Start();
+#ifdef __ANDROID__
+    HubLink_Init();
+#endif
+    if (!g_hiddenRun) GcAdapter_Start();
+    DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
 }
 
 // The first .iso / .ISO in dir, or empty
@@ -296,6 +209,9 @@ int main(int argc, char** argv)
         if ((utf8Ctype = std::setlocale(LC_CTYPE, name))) break;
 #endif
     Platform_Init(argc, argv);
+    // the hub's commands (hub_link.cpp) reach the console family that plays the game; until one
+    // is open they go to GameCube/Wii's, as they did before there were families
+    Family_SetFallback(GcWii_Family(RA_FAMILY_ABI));
 
     // flags that matter before anything else
     if (HasArg(argc, argv, "--console")) Platform_OpenConsole();
@@ -368,7 +284,6 @@ int main(int argc, char** argv)
     }
 
     // ---- the command line
-    std::string nandOverride;
     bool sixtyFramesRequested = false, gfxOnCpuThread = false, skipLauncher = false, hubChild = false;
     int internalScaleArg = 0;   // 0: the setting
     for (int i = 1; i < argc; i++)
@@ -382,19 +297,19 @@ int main(int argc, char** argv)
         else if (a == "--60fps") sixtyFramesRequested = true;
         else if (a == "--profile" && left >= 2)
         {
-            s_start.profileStart = std::atoi(argv[++i]);
-            s_start.profileDuration = std::atoi(argv[++i]);
+            s_gcWii.profileStart = std::atoi(argv[++i]);
+            s_gcWii.profileDuration = std::atoi(argv[++i]);
         }
         else if (a == "--dump-audio") g_audioDump = std::fopen("audio_dump.raw", "wb");
         else if (a == "--shots-start" && left >= 1) g_screenshotStart = (uint32_t)std::atoi(argv[++i]);
         else if (a == "--dbg-nodepth") g_dbgNoDepth = 1;
         else if (a == "--dbg-nocull") g_dbgNoCull = 1;
         else if (a == "--watch" && left >= 1)
-            s_start.crashWatchAddress = (uint32_t)std::strtoul(argv[++i], nullptr, 16);   // ("0x" is optional)
+            s_gcWii.crashWatchAddress = (uint32_t)std::strtoul(argv[++i], nullptr, 16);   // ("0x" is optional)
         else if (a == "--capture" && left >= 1) g_captureFrame = (uint32_t)std::atoi(argv[++i]);
         else if (a == "--nobox") g_noMessageBox = true;
-        else if (a == "--test-crash") s_start.testCrash = true;
-        else if (a == "--test-crash-after" && left >= 1) s_start.testCrashAfter = std::atoi(argv[++i]);
+        else if (a == "--test-crash") s_gcWii.testCrash = true;
+        else if (a == "--test-crash-after" && left >= 1) s_gcWii.testCrashAfter = std::atoi(argv[++i]);
         else if (a == "--profile-gx") g_profileGX = true;
         else if (a == "--single-core") gfxOnCpuThread = true;
         else if (a == "--skip-launcher") skipLauncher = true;
@@ -417,7 +332,7 @@ int main(int argc, char** argv)
         else if (a == "--tas" && left >= 1) Tas_Load(argv[++i]);
         else if (a == "--telemetry" && left >= 1) Tas_SetTelemetry(argv[++i]);
         else if (a == "--tas-out" && left >= 1) Tas_SetOutDir(argv[++i]);
-        else if (a == "--nand" && left >= 1) nandOverride = argv[++i];
+        else if (a == "--nand" && left >= 1) s_gcWii.nandDir = argv[++i];
         else if (a == "--mods" && left >= 1) Mods_SetDirOverride(argv[++i]);
         else if (a == "--mute") g_audioMute = true;
         else if (a == "--scale" && left >= 1) internalScaleArg = std::clamp(std::atoi(argv[++i]), 1, 8);
@@ -429,16 +344,16 @@ int main(int argc, char** argv)
             const int frames = std::atoi(argv[++i]);
             FifoRec_StartAt(file, start, std::max(1, frames));
         }
-        else if (a == "--fifo-play" && left >= 1) s_start.fifoFile = argv[++i];
-        else if (a == "--fifo-loops" && left >= 1) s_start.fifoLoops = std::atoi(argv[++i]);
-        else if (a == "--fifo-fast") s_start.fifoFast = true;
+        else if (a == "--fifo-play" && left >= 1) s_fifo.file = argv[++i];
+        else if (a == "--fifo-loops" && left >= 1) s_fifo.loops = std::atoi(argv[++i]);
+        else if (a == "--fifo-fast") s_fifo.fast = true;
         // (--console, --hidden, --precompile-shaders and --send-report were handled above;
         // anything unknown is skipped)
     }
     const int scale = internalScaleArg ? internalScaleArg : g_config.internalScale;
 
     // ---- a FIFO recording instead of a game
-    if (!s_start.fifoFile.empty())
+    if (!s_fifo.file.empty())
     {
         g_videoConfig.internalScale = scale;
         g_videoConfig.windowWidth = g_config.windowWidth;
@@ -539,31 +454,37 @@ int main(int argc, char** argv)
         FATAL("This game runs on a different core, and launching it failed: {}", error);
     }
 
+    // ---- the console family that plays it (family/family.h), through the same plug every
+    // console will use: asked "is this game yours?", opened, then the host's own services
+    // (hotkeys, the hub's pipe, controllers), then started. Today the list holds GameCube/Wii
+    // only (the Xbox games above still run as their own programs until batches 6 and 7).
+    s_gcWii.logPath = logPath;
+    const GameInfo* info = release ? release->gameInfo : nullptr;
+    RaGameInfo game = {};
+    game.struct_size = sizeof(game);
+    game.game_id = gameId.c_str();
+    game.console = info && info->console ? info->console : "";
+    game.core = info && info->core ? info->core : "";
+    game.install_dir = dataDir.c_str();
+    game.disc_image = isoPath.c_str();
+    game.game_code_lib = "";
+    game.family_options = &s_gcWii;   // (read only by the GameCube/Wii family)
+
+    size_t familyCount = 0;
+    const RaFamily* const* families = FamilyHost_List(familyCount);
+    std::string skipped;
+    const RaFamily* family = Family_Pick(families, familyCount, FamilyHost_Get(), &game, &skipped);
+    if (!skipped.empty()) LOG_WARN("{}", skipped);
+    if (!family) FATAL("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
+                       *game.console ? game.console : "unknown console");
+    LOG_INFO("console family: {}", family->name);
+
+    HostServicesStart services;
+    services.gameId = gameId;
+    services.hubChild = hubChild;
     std::string error;
-    if (!Region_Select(gameId, error)) FATAL("{}", error);
-    CrashReport_SetGame(Region_Current(), dataDir);
-
-    const auto modFolders = Mods_Roots(g_config.modsDir);
-    Mods_SetLoaded(Mods_Scan(modFolders, g_config.mods, gameId));
-    Mods_SetCacheDir(GameFolder_Current() / "mod_cache" / gameId);
-
-    Gecko_Init(gameId, dataDir);
-    SettingsUI_SetRelease(gameId, dataDir);
-
-    // what the game thread starts from
-    s_start.dataDir = dataDir;
-    s_start.isoPath = isoPath;
-    s_start.gameId = gameId;
-    s_start.logPath = logPath;
-    s_start.nandDir = nandOverride.empty() ? (GameFolder_Current() / "nand").string() : nandOverride;
-
-    if (!g_hiddenRun) Hotkeys_Start(gameId);
-    if (hubChild) HubLink_Start();
-#ifdef __ANDROID__
-    HubLink_Init();
-#endif
-    if (!g_hiddenRun) GcAdapter_Start();
-    DsuClient_Configure(g_config.dsuEnabled, g_config.dsuServers);
-
-    Platform_RunGame(GameThread);
+    if (!Family_Launch(family, FamilyHost_Get(), &game, StartHostServices, &services, error)) FATAL("{}", error);
+    // (a family whose start returns has run its game to the end)
+    CrashReport_SessionEnd();
+    Platform_ExitProcess(0);
 }

@@ -4,6 +4,8 @@
 #include "config.h"
 #include "log.h"
 #include "cpu/cpu.h"
+#include "family/family_core.h"
+#include "family/family_host.h"
 #include "gx/postprocess.h"
 #include "gx/video.h"
 #include "input/gamepad.h"
@@ -26,7 +28,6 @@
 #include <string>
 #include <thread>
 
-extern std::atomic<bool> g_pauseRequested;   // cpu/cpu.cpp
 extern int g_shaderMode;                     // gx: how new shaders are made (config.h shaderMode)
 extern bool g_asyncShaders;                  // gx: compile shaders in the background
 void Renderer_SamplerResetStub();
@@ -132,11 +133,14 @@ void ReloadConfig()
 void Command(const std::string& cmd)
 {
     LOG_INFO("hub: {}", cmd);
-    if (cmd == "pause") g_pauseRequested = true;
-    else if (cmd == "resume") g_pauseRequested = false;
-    else if (cmd == "toggle-pause") g_pauseRequested = !g_pauseRequested.load();
+    // pause, resume, stop and reload-config go to the console family playing the game
+    // (family/family_core.h; GameCube/Wii's holds its game thread as before)
+    if (cmd == "pause") Family_Pause(true);
+    else if (cmd == "resume") Family_Pause(false);
+    else if (cmd == "toggle-pause") Family_TogglePause();
     else if (cmd == "stop")
     {
+        Family_Stop();   // (the family saves what it must; then the host ends the process)
         Gamepad_StopRumble();
         Platform_Terminate(0);
     }
@@ -148,7 +152,12 @@ void Command(const std::string& cmd)
     else if (cmd == "fifo-record") Hotkeys_ToggleFifoRecording();
     else if (cmd == "toggle-fast-forward") Hotkeys_ToggleFastForward();
     else if (cmd == "frame-advance") Hotkeys_FrameAdvance();
-    else if (cmd == "reload-config") ReloadConfig();
+    else if (cmd == "reload-config")
+    {
+        ReloadConfig();   // (the host's own settings: window, picture, sound, controllers)
+        FamilyHost_SettingsChanged();
+        Family_ApplySettings();
+    }
     else if (cmd == "reload-controllers") Mapping_ReloadAll();
     else if (cmd.rfind("wiimote-scan ", 0) == 0) WiimoteReal_Scan(cmd.back() == '1');
     else if (cmd.rfind("fullscreen-is ", 0) == 0) g_config.fullscreen = cmd.back() == '1';
@@ -167,7 +176,7 @@ void Thread()
         if (now >= nextState)
         {
             nextState = now + milliseconds(500);
-            Platform_ParentSend(std::string("@@hub state ") + (g_pauseRequested ? "paused" : "running"));
+            Platform_ParentSend(std::string("@@hub state ") + (Family_Paused() ? "paused" : "running"));
             std::string scan = WiimoteReal_ScanMessage();
             if (scan != lastScan)
             {
