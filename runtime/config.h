@@ -56,12 +56,9 @@ struct Config
     int arbitraryMipmaps = 0;            // arbitrary mipmap detection: 0 auto, 1 on, 2 off
     int scaledEfbCopies = 0;             // EFB copies at the render resolution: 0 auto, 1 on, 2 off
     bool gpuThread = true;               // graphics on a thread of their own
-    // index into kShaderModes: specialized on PCs, hybrid on Android
-#ifdef __ANDROID__
+    // index into kShaderModes: hybrid everywhere (draw with ubershaders while the specialized
+    // shaders compile, so a new effect never makes the game wait)
     int shaderMode = 2;
-#else
-    int shaderMode = 0;
-#endif
     int efbCopies = 0;                   // index into kEfbCopyModes: 0 auto, 1 to RAM, 2 on the GPU
     std::string gfxBackend = "auto";     // graphics API name (lower case), or "auto"
     bool texturePack = true;             // use texture packs
@@ -89,7 +86,7 @@ struct Config
     bool dumpTextures = false;           // write the game's textures to disk
     bool checkUpdates = true;            // look for program updates
     bool gameCovers = true;              // download cover pictures for the launcher
-    int settingsVersion = 3;             // the program's own record of setting migrations
+    int settingsVersion = 4;             // the program's own record of setting migrations
 
     // ---- [Input]
     bool rumble = true;                  // controller vibration

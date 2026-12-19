@@ -109,7 +109,7 @@ static Config Unusual()
     c.scaledEfbCopies = 1; c.shaderMode = 3; c.gfxBackend = "vulkan"; c.gpuThread = false; c.efbCopies = 2;
     c.texturePack = false; c.texturePackDir = "D:/packs"; c.language = 6; c.pauseOnFocusLoss = true;
     c.fullyNative = true; c.emulationSpeed = 250; c.fastForwardSpeed = 1000; c.volume = 0; c.dumpTextures = true;
-    c.settingsVersion = 3; c.checkUpdates = false; c.gameCovers = false; c.rumble = false; c.remoteSpeaker = false;
+    c.settingsVersion = 5; c.checkUpdates = false; c.gameCovers = false; c.rumble = false; c.remoteSpeaker = false;
     c.wiimoteScan = true; c.dsuEnabled = true; c.dsuServers = "10.0.0.2:26760;10.0.0.3:26761";
     const int pads[4] = { 1, 5, 6, 7 }, remotes[4] = { 2, 3, 4, 0 };
     for (int i = 0; i < 4; i++)
@@ -424,18 +424,42 @@ static void UnpinnedRules(const fs::path& tmp)
     }
     // a '#' line is a comment in every section, also when it holds '=' ([Options] keeps any key)
     CHECK(Parsed("[Options]\n# GALE01.x = on\n").gameOptions.empty());
-    // settings_version 2 already had the hybrid -> specialized move: a chosen hybrid stays, and the
-    // file is brought to version 3
+    // settings_version 4 (hybrid is the default): a file from before it that holds hybrid stays
+    // hybrid and is brought to version 4
     {
         fs::path dir = tmp / "Version2";
         fs::create_directories(dir);
         std::ofstream(dir / "config.ini") << "[Video]\nshader_mode = hybrid\n[System]\nsettings_version = 2\n";
         g_config = Config{};
         Config_Switch((dir / "config.ini").string());
-        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 3);
+        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 4);
         std::ifstream f(dir / "config.ini");
         std::string text((std::istreambuf_iterator<char>(f)), {});
-        CHECK(text.find("settings_version = 3") != std::string::npos);
+        CHECK(text.find("settings_version = 4") != std::string::npos);
+    }
+    // the other modes were always a choice: skip and exclusive ubershaders stay, at any old version
+    for (int version : { 0, 2, 3 })
+        for (const char* mode : { "skip", "ubershaders" })
+        {
+            fs::path dir = tmp / (std::string("Keep") + mode + std::to_string(version));
+            fs::create_directories(dir);
+            std::ofstream(dir / "config.ini") << "[Video]\nshader_mode = " << mode
+                                              << "\n[System]\nsettings_version = " << version << "\n";
+            g_config = Config{};
+            Config_Switch((dir / "config.ini").string());
+            CHECK(g_config.shaderMode == (std::string(mode) == "skip" ? 1 : 3) && g_config.settingsVersion == 4);
+        }
+    // a fresh start (no file) is hybrid at the current version, and the file written says so
+    {
+        fs::path dir = tmp / "FreshStart";
+        fs::create_directories(dir);
+        g_config = Config{};
+        Config_Switch((dir / "config.ini").string());
+        CHECK(g_config.shaderMode == 2 && g_config.settingsVersion == 4);
+        std::ifstream f(dir / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        CHECK(text.find("shader_mode = hybrid") != std::string::npos);
+        CHECK(text.find("settings_version = 4") != std::string::npos);
     }
     // layered settings
     {
@@ -498,7 +522,7 @@ static void GoldenDefaults()
         "graphics_mods = false\n" "stereo_mode = off\n" "stereo_depth = 20\n"
         "stereo_convergence = 20\n" "stereo_swap_eyes = false\n" "widescreen_hack = false\n"
         "arbitrary_mipmap_detection = auto\n" "scaled_efb_copies = auto\n" "gpu_thread = true\n"
-        "shader_mode = specialized\n" "efb_copies = auto\n" "backend = auto\n" "texture_pack = true\n"
+        "shader_mode = hybrid\n" "efb_copies = auto\n" "backend = auto\n" "texture_pack = true\n"
         "texture_pack_dir =\n" "[System]\n" "language = english\n" "pause_on_focus_loss = false\n"
         "fully_native = false\n" "emulation_speed = 100\n" "fast_forward_speed = 300\n"
         "gc_slot_a = memory-card\n" "gc_slot_b = nothing\n" "emulate_skylander_portal = false\n"
@@ -509,7 +533,7 @@ static void GoldenDefaults()
         "logitech_mic3_volume = 0\n" "emulate_logitech_mic4 = false\n" "logitech_mic4_muted = false\n"
         "logitech_mic4_volume = 0\n" "usb_passthrough_devices =\n"
         "usb_passthrough_disguise_playstation = true\n" "volume = 100\n" "dump_textures = false\n"
-        "check_updates = true\n" "game_covers = true\n" "settings_version = 3\n" "[Input]\n"
+        "check_updates = true\n" "game_covers = true\n" "settings_version = 4\n" "[Input]\n"
         "rumble = true\n" "remote_speaker = true\n" "wiimote_scan = false\n" "dsu_enabled = false\n"
         "dsu_servers = 127.0.0.1:26760\n" "controller1 = auto\n" "controller2 = auto\n"
         "controller3 = auto\n" "controller4 = auto\n" "wiimote1 = auto\n" "wiimote2 = auto\n"
@@ -671,38 +695,43 @@ int main()
         Config_Switch((hub / "config.ini").string());
     }
 
-    // settings_version 2: a file from before it (no version line) that saved the old shader
-    // default, hybrid, gets specialized once; a game's own hybrid stays; saved files keep it.
-    // (Version 3, specialized becoming hybrid once, is Android's only: on this PC build the file
-    // just gets the new version number.)
+    // settings_version 4: hybrid is the default everywhere. A file from before it (no version
+    // line, or 2 or 3) that saved the old PC default, specialized, gets hybrid once (a saved file
+    // cannot tell the default from a choice of specialized); saved files keep a later choice;
+    // a game's own settings file is never moved.
+    int migrateRun = 0;
+    for (const char* oldVersion : { "", "[System]\nsettings_version = 2\n", "[System]\nsettings_version = 3\n" })
     {
-        fs::path hub = tmp / "MigrateHub", game = hub / "games" / "Sunshine";
+        fs::path hub = tmp / (std::string("MigrateHub") + std::to_string(migrateRun++)),
+                 game = hub / "games" / "Sunshine";
         fs::create_directories(game);
-        std::ofstream(hub / "config.ini") << "[Video]\nshader_mode = hybrid\nvsync = true\n";
+        std::ofstream(hub / "config.ini") << "[Video]\nshader_mode = specialized\nvsync = true\n" << oldVersion;
         Config_Switch((hub / "config.ini").string());
-        CHECK(g_config.shaderMode == 0 && g_config.vsync && g_config.settingsVersion == 3);
+        CHECK(g_config.shaderMode == 2 && g_config.vsync && g_config.settingsVersion == 4);
         std::ifstream f(hub / "config.ini");
         std::string text((std::istreambuf_iterator<char>(f)), {});
         f.close();
-        CHECK(text.find("shader_mode = specialized") != std::string::npos);
-        CHECK(text.find("settings_version = 3") != std::string::npos);
-        // chosen again after the change: it stays
-        g_config.shaderMode = 2;
+        CHECK(text.find("shader_mode = hybrid") != std::string::npos);
+        CHECK(text.find("settings_version = 4") != std::string::npos);
+        // specialized chosen again after the change: it stays
+        g_config.shaderMode = 0;
         CHECK(Config_Save());
         g_config = Config{};
         Config_Switch((game / "x.ini").string());   // (switch away and back: loads the file again)
         Config_Switch((hub / "config.ini").string());
-        CHECK(g_config.shaderMode == 2);
-        g_config.shaderMode = 0;
+        CHECK(g_config.shaderMode == 0 && g_config.settingsVersion == 4);
+        g_config.shaderMode = 2;
         CHECK(Config_Save());
-        // a game's own settings file asking for hybrid keeps it
-        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[Video]\nshader_mode = hybrid\n";
+        // a game's own settings file asking for specialized keeps it
+        std::ofstream(game / "config.ini") << "; game settings: only what differs from the global settings\n[Video]\nshader_mode = specialized\n";
         Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
-        CHECK(g_config.shaderMode == 2 && Config_Global().shaderMode == 0);
+        CHECK(g_config.shaderMode == 0 && Config_Global().shaderMode == 2);
         Config_Switch((hub / "config.ini").string());
-        // a new file starts with the new default
+    }
+    // a new Config starts with the new default
+    {
         g_config = Config{};
-        CHECK(g_config.shaderMode == 0);
+        CHECK(g_config.shaderMode == 2);
     }
 
     RoundTrips(tmp);
