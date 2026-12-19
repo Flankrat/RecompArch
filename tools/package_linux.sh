@@ -74,6 +74,9 @@ EOF
     cp "$build/deps/xz/src/recomp_lzma/COPYING.0BSD" "$lic/liblzma.txt"
     cp "$build/licenses/nlohmann-json-LICENSE.MIT.txt" "$lic/nlohmann-json.txt"
     cp "$build/_deps/mgba-src/LICENSE" "$lic/mGBA.txt"
+    # and everything else the build collects in out/licenses (sentry-native with mpack and
+    # libunwind, nod's Rust crates, rcheevos, glslang, SPIRV-Cross, xdelta3, libusb, ...)
+    cp "$root/out/licenses/"* "$lic/"
 
     if [ "$stage_only" = 1 ]; then
         echo "AppDir staged: $appdir"

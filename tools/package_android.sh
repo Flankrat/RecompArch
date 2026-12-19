@@ -106,6 +106,9 @@ if [ -x "$toolchain/llvm" ]; then
     # as the PC programs ship them), next to the tools' own in the app's licenses folder
     mkdir -p "$kit/licenses"
     [ -d "$build/out/licenses" ] && cp "$build/out/licenses/"* "$kit/licenses/"
+    # and the app's own Apache-2.0 libraries (AndroidX, Material Components, the Kotlin standard
+    # library), compiled into the APK by Gradle
+    cp "$root/data/android/licenses/"* "$kit/licenses/"
     # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
     # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
     # The code is DXBC, the same on every device; compiled here by a Linux build of the program
