@@ -10,6 +10,7 @@
 #include "input/mapping.h"
 #include "input/xbox_mapping.h"
 #include "install/releases.h"
+#include "platform/embed.h"
 #include "platform/platform.h"
 #define RA_BRIDGE_DATA_ONLY   // (only the block's layout: this side writes it)
 #include "../cores/bridge/recomparch_pad_bridge.h"
@@ -334,6 +335,28 @@ bool External_Run(const GameRelease& release, const fs::path& data, bool hubChil
 #else
         setenv("RECOMP_MUTE", "1", 1);
 #endif
+    }
+    // the original Xbox program shows its picture only in xboxrecomp's framebuffer window
+    // (src/video/fb_present.c), which opens only with RECOMP_FB_WINDOW set: without it the game
+    // ran with no window at all (it played, but nothing of it could be seen, and Stop could only
+    // end it by force: "asking it to close" goes to its windows, and it had none)
+    if (strcmp(game.core, "core_xbox") == 0 && !getenv("RECOMP_FB_WINDOW"))
+    {
+#ifdef _WIN32
+        _putenv_s("RECOMP_FB_WINDOW", "1");
+#else
+        setenv("RECOMP_FB_WINDOW", "1", 1);
+#endif
+    }
+    // Display > Render to the main window: the hub started this process with --embed and shows
+    // "Starting the game..." in its game area until a frame comes through the shared textures.
+    // The Xbox programs draw in a window of their own and never fill those textures, so tell the
+    // hub now (Embed_Leave: "@@hub embed 0"); it then lets go of its side and says the game plays
+    // in its own window, instead of waiting for a picture that never comes.
+    if (Embed_Active())
+    {
+        LOG_INFO("{}: its program draws in a window of its own, not inside the hub's", game.title);
+        Embed_Leave();
     }
     std::vector<std::string> args = External_Args(game, data, bridged);
     std::string line;
