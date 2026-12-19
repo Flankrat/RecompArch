@@ -237,6 +237,19 @@ void BuildQueue_CheckStamps(std::vector<BuildQueueItem>& items)
 {
     std::erase_if(items, [](BuildQueueItem& it) {
         if (it.stampFile.empty()) return false;
+        // a library this PC refuses to load (an "fma3" library on a processor without FMA3: one
+        // built on another PC, or a work folder moved to an older PC) needs building again,
+        // plain here, whatever its stamp says: its gen: and lib: parts can match this program
+        // exactly, which alone would count it as up to date. Before, "Build all" then said there
+        // was nothing to build while the game's own page said "Rebuild needed" (C1f review F3).
+        // A whole build, not IfChanged: its code is the same, only the variant changes.
+        if (GameDll_RefusedHere(it.stampFile))
+        {
+            it.reason = "Built for a processor with FMA3, which this PC's processor lacks";
+            it.mode = GameBuildMode::Build;
+            LOG_INFO("build all: {}: {} (the load check refuses {})", it.title, it.reason, it.stampFile.string());
+            return false;
+        }
         // (built from this program's scripts: every part of the stamp is in the file)
         bool all = true;
         size_t from = 0;

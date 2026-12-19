@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// recomparch_gamedll_test: checks two things the program does for game code libraries, on
+// made-up files in a temporary folder of its own and on chosen numbers:
+//   stamp reader  runtime/cpu/game_dll_stamp.cpp GameDll_FileVariant, what the load check and
+//                 "Build all" read a library's variant with (fma3 or plain) without loading it:
+//                 one stamp (fma3, plain, no cpu: part), none, text that is not a stamp (no zero
+//                 byte, no " lib:", too long), a stamp across the 1 MB block edge, two
+//                 stamp-shaped strings in both orders (any naming fma3 wins), a stamp in a later
+//                 block, a file that can't be opened
+//   fused step    runtime/cpu/host_fma.h Recomp_FusedMultiplyAdd, the program's fma: the signs of
+//                 zero results (a negative product too small for a double plus +0 is -0, as on
+//                 the FMA3 instruction), on Windows also with the C library forced onto its
+//                 software fma (_set_FMA3_enable(0), what a PC without FMA3 gets), plus ordinary
+//                 results that must stay exactly the C library's
+// Usage: recomparch_gamedll_test   (exit code 0 when every check passes)
+#include "cpu/host_fma.h"
+#include "cpu/game_dll_stamp.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <string>
+
+#ifdef _WIN32
+extern "C" int __cdecl _set_FMA3_enable(int);
+#endif
+
+namespace fs = std::filesystem;
+
+static int s_failed = 0, s_checks = 0;
+#define CHECK(cond)                                                                   \
+    do {                                                                              \
+        s_checks++;                                                                   \
+        if (!(cond)) { s_failed++; printf("FAILED line %d: %s\n", __LINE__, #cond); } \
+    } while (0)
+
+// a made-up library: filler bytes (0x90, not text), with these strings put at these offsets
+struct Put { size_t at; std::string text; };
+static fs::path s_base;
+static int s_files = 0;
+static fs::path Lib(size_t size, std::initializer_list<Put> puts)
+{
+    std::string data(size, '\x90');
+    for (const Put& p : puts)
+    {
+        if (data.size() < p.at + p.text.size()) data.resize(p.at + p.text.size(), '\x90');
+        std::memcpy(&data[p.at], p.text.data(), p.text.size());
+    }
+    fs::path file = s_base / ("lib" + std::to_string(++s_files) + ".dll");
+    std::ofstream(file, std::ios::binary).write(data.data(), (std::streamsize)data.size());
+    return file;
+}
+// a stamp as build_game_dll.py compiles it in: the text and its zero byte
+static std::string Stamp(const std::string& cpu)
+{
+    std::string s = "gen:0123456789abcdef lib:fedcba9876543210";
+    if (!cpu.empty()) s += " cpu:" + cpu;
+    return s + std::string(1, '\0');
+}
+
+static uint64_t Bits(double d) { uint64_t u; std::memcpy(&u, &d, 8); return u; }
+static double Dbl(uint64_t u) { double d; std::memcpy(&d, &u, 8); return d; }
+// through volatile pointers, so the compiler can't work the results out itself
+static double (*volatile s_fma)(double, double, double) = Recomp_FusedMultiplyAdd;
+static double (*volatile s_libFma)(double, double, double) = static_cast<double (*)(double, double, double)>(std::fma);
+static uint64_t F(uint64_t x, uint64_t y, uint64_t z) { return Bits(s_fma(Dbl(x), Dbl(y), Dbl(z))); }
+
+static void FusedStep(const char* path)
+{
+    const uint64_t P0 = 0, N0 = 0x8000000000000000ull;
+    const uint64_t ONE = 0x3FF0000000000000ull, MONE = 0xBFF0000000000000ull;
+    const uint64_t TINY = 0x0000000000000001ull;          // the smallest double, 2^-1074
+    const uint64_t SMALL = 0x2000000000000000ull;         // 2^-511: SMALL * SMALL = 2^-1022 (normal)
+    const int before = s_failed;
+    // the C1f review's case: a negative product far below the smallest double, plus +0
+    CHECK(F(0x9ac31c243e48d37aull, 0x21436169651980b8ull, P0) == N0);
+    // the same with other signs: the result's sign is the product's
+    CHECK(F(0x1ac31c243e48d37aull, 0x21436169651980b8ull, P0) == P0);
+    CHECK(F(0x9ac31c243e48d37aull, 0xa1436169651980b8ull, P0) == P0);
+    CHECK(F(0x9ac31c243e48d37aull, 0x21436169651980b8ull, N0) == N0);
+    CHECK(F(0x1ac31c243e48d37aull, 0x21436169651980b8ull, N0) == P0);
+    // the smallest double times one half: a tie, rounds to even (zero), keeping the sign
+    CHECK(F(TINY | N0, 0x3FE0000000000000ull, P0) == N0);
+    CHECK(F(TINY, 0x3FE0000000000000ull, P0) == P0);
+    // ... times three quarters: rounds up to the smallest double, not to zero
+    CHECK(F(TINY | N0, 0x3FE8000000000000ull, P0) == (TINY | N0));
+    // a zero multiplied: the sum of two zeros (+0 unless both are -0)
+    CHECK(F(P0, MONE, P0) == P0);
+    CHECK(F(N0, ONE, N0) == N0);
+    CHECK(F(N0, ONE, P0) == P0);
+    CHECK(F(P0, ONE, N0) == P0);
+    // exact cancellation: +0
+    CHECK(F(ONE, ONE, MONE) == P0);
+    CHECK(F(MONE, ONE, ONE) == P0);
+    // ordinary results: one rounding ((1 + 2^-30)^2 - 1 = 2^-29 + 2^-60 exactly; a separate
+    // multiply would lose the 2^-60), and exactly the C library's
+    CHECK(F(SMALL, SMALL, P0) == 0x0010000000000000ull);
+    CHECK(F(0x3FF0000000400000ull, 0x3FF0000000400000ull, MONE) == 0x3E20000000200000ull);
+    CHECK(F(ONE, ONE, ONE) == 0x4000000000000000ull);
+    uint64_t s = 0x9E3779B97F4A7C15ull;
+    auto next = [&s] { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; };
+    for (int i = 0; i < 100000; i++)
+    {
+        double x = Dbl(next()), y = Dbl(next()), z = Dbl(next());
+        double r = s_fma(x, y, z), l = s_libFma(x, y, z);
+        if (std::isnan(r) && std::isnan(l)) continue;
+        if (Bits(r) != Bits(l) && !(r == 0.0 && l == 0.0)) { CHECK(Bits(r) == Bits(l)); break; }
+    }
+    printf("fused step (%s): %s\n", path, s_failed == before ? "ok" : "FAILED");
+}
+
+int main()
+{
+    s_base = fs::temp_directory_path() /
+             ("recomparch_gamedll_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(s_base);
+    const size_t B = GAME_DLL_STAMP_BLOCK;
+
+    // one stamp
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.7a0a5745") } })) == "fma3");
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("plain.da39a3ee") } })) == "plain");
+    CHECK(GameDll_FileVariant(Lib(4096, { { 0, Stamp("fma3.7a0a5745") } })) == "fma3");
+    // no cpu: part (built before variants: never with FMA3)
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("") } })) == "plain");
+    // no stamp at all; text that is not a stamp
+    CHECK(GameDll_FileVariant(Lib(4096, {})) == "plain");
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, "gen:0 lib:0 cpu:fma3.1" } })) == "plain");   // (no zero byte: 0x90 follows)
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, std::string("gen:0 cpu:fma3.1") + '\0' } })) == "plain");   // (no " lib:")
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, "gen:0 lib:0 cpu:fma3." + std::string(300, 'a') + '\0' } })) == "plain");   // (too long)
+    // a stamp at the very end of the file, its zero byte the file's last byte
+    CHECK(GameDll_FileVariant(Lib(0, { { 5000, Stamp("fma3.7a0a5745") } })) == "fma3");
+    // across the block edge: from a few bytes before it to wholly before it (60 = its length)
+    for (size_t back : { size_t(1), size_t(4), size_t(20), size_t(40), size_t(60) })
+    {
+        CHECK(GameDll_FileVariant(Lib(B + 4096, { { B - back, Stamp("fma3.7a0a5745") } })) == "fma3");
+        CHECK(GameDll_FileVariant(Lib(B + 4096, { { B - back, Stamp("plain.da39a3ee") } })) == "plain");
+    }
+    CHECK(GameDll_FileVariant(Lib(B + 4096, { { B, Stamp("fma3.7a0a5745") } })) == "fma3");
+    // in a later block (the third)
+    CHECK(GameDll_FileVariant(Lib(3 * B, { { 2 * B + 77, Stamp("fma3.7a0a5745") } })) == "fma3");
+    // two stamp-shaped strings: any that names fma3 wins, in either order, in one block or two
+    CHECK(GameDll_FileVariant(Lib(8192, { { 100, Stamp("plain.0") }, { 5000, Stamp("fma3.7a0a5745") } })) == "fma3");
+    CHECK(GameDll_FileVariant(Lib(8192, { { 100, Stamp("fma3.7a0a5745") }, { 5000, Stamp("plain.0") } })) == "fma3");
+    CHECK(GameDll_FileVariant(Lib(2 * B, { { 100, Stamp("plain.0") }, { B - 10, Stamp("fma3.7a0a5745") } })) == "fma3");
+    CHECK(GameDll_FileVariant(Lib(2 * B, { { 100, Stamp("") }, { B + 10, Stamp("fma3.7a0a5745") } })) == "fma3");
+    CHECK(GameDll_FileVariant(Lib(8192, { { 100, Stamp("plain.0") }, { 5000, Stamp("") } })) == "plain");
+    // one stamp-shaped string naming two variants
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("plain.0 cpu:fma3.1") } })) == "fma3");
+    CHECK(GameDll_FileVariant(Lib(4096, { { 1000, Stamp("fma3.1 cpu:plain.0") } })) == "fma3");
+    // a file that can't be opened
+    CHECK(GameDll_FileVariant(s_base / "missing.dll") == "");
+
+    // the program's fused multiply-add
+    FusedStep("the C library as it starts");
+#ifdef _WIN32
+    const int was = _set_FMA3_enable(0);   // (Windows' C library: its software fma from now on)
+    printf("_set_FMA3_enable(0) returned %d\n", was);
+    FusedStep("the C library's software fma");
+#endif
+
+    std::error_code ec;
+    fs::remove_all(s_base, ec);   // (its own temporary folder)
+    printf("game library loading: %d of %d checks passed\n", s_checks - s_failed, s_checks);
+    return s_failed ? 1 : 0;
+}
