@@ -148,7 +148,9 @@ installed game and the launcher's settings. Its own settings overlay (F4 in an X
 game) has everything else. On Windows the hub keeps reading the controllers for it: each
 player's PC controller is that player's Xbox controller, and Options > Controllers > Xbox
 Controllers maps a port to any controller or the keyboard, with profiles per game; the
-hotkeys for fullscreen and stop work too.
+hotkeys for fullscreen and stop work too. With Display > Render to the main window on (the
+default), an original Xbox game is drawn inside the hub's window like a GameCube or Wii game
+(Windows); an Xbox 360 game still plays in a window of its own for now.
 
 (Developers: a build from source puts the same hub in `out/` and builds games' code next to
 it, see [Building](#building).)

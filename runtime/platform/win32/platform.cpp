@@ -400,14 +400,19 @@ PlatformChild* Platform_StartProgram(const fs::path& exe, const std::vector<std:
 
 namespace
 {
-// EnumWindows: the visible top-level windows of one process
-struct ProcessWindows { DWORD pid; std::vector<HWND> found; };
+// EnumWindows: the visible top-level windows of one process (hidden: its hidden ones with a
+// caption instead, the kind a program's main window is; not the helper windows Windows and
+// libraries make, e.g. for the IME)
+struct ProcessWindows { DWORD pid; std::vector<HWND> found; bool hidden = false; };
 BOOL CALLBACK CollectWindow(HWND w, LPARAM p)
 {
     auto* pw = (ProcessWindows*)p;
     DWORD pid = 0;
     GetWindowThreadProcessId(w, &pid);
-    if (pid == pw->pid && IsWindowVisible(w)) pw->found.push_back(w);
+    if (pid != pw->pid) return TRUE;
+    bool visible = IsWindowVisible(w) != FALSE;
+    bool captioned = (GetWindowLongPtrW(w, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+    if (pw->hidden ? !visible && captioned : visible) pw->found.push_back(w);
     return TRUE;
 }
 }   // namespace
@@ -424,6 +429,13 @@ void Platform_ChildClose(PlatformChild* child)
 {
     ProcessWindows pw{ GetProcessId(child->process), {} };
     EnumWindows(CollectWindow, (LPARAM)&pw);
+    // none shown: it draws inside the hub's window (an Xbox program's framebuffer window is
+    // kept hidden then, cores/xbox/host/embed_present.c) and its close button is that window's
+    if (pw.found.empty())
+    {
+        pw.hidden = true;
+        EnumWindows(CollectWindow, (LPARAM)&pw);
+    }
     for (HWND w : pw.found) PostMessageW(w, WM_CLOSE, 0, 0);
 }
 

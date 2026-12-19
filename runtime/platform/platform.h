@@ -71,7 +71,9 @@ PlatformChild* Platform_StartProgram(const std::filesystem::path& exe, const std
                                      const std::string& envValue, bool inheritOutput, std::string& error);
 // True if one of the child's windows is the foreground window.
 bool Platform_ChildInFront(PlatformChild* child);
-// Asks the child to close, like its close button (Windows: WM_CLOSE to each window).
+// Asks the child to close, like its close button (Windows: WM_CLOSE to each window; a program
+// with no visible window, one that draws inside the hub's window, gets it at its hidden
+// captioned windows instead).
 void Platform_ChildClose(PlatformChild* child);
 // Creates a zeroed block of named shared memory another program can open; kept until exit.
 // nullptr plus error on failure. Windows only for now.

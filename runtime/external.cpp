@@ -171,8 +171,13 @@ bool TestPad(int port, XboxPadState& s)
 // (input/xbox_mapping.h) about every 3 ms, passes its rumble to the controllers, and acts on the
 // hotkeys and the hub's commands that apply to it. Ends this process with the program's exit
 // code when it ends. Returns only when the program couldn't be started (error says why).
+// embedded: the program was asked to draw inside the hub's window (RECOMP_EMBED, External_Run);
+// the keyboard then counts while the hub gives the game area the keys, F11 is the hub's
+// fullscreen, and a program that never makes the shared textures (an older build of it, or
+// one whose Direct3D 11 failed: it then shows its own window) is given up on after a while,
+// so the hub doesn't wait for its picture for ever.
 bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std::string>& args, const fs::path& work,
-                bool hubChild, std::string& error)
+                bool hubChild, bool embedded, std::string& error)
 {
     std::string name;
     auto* b = (RaBridge*)Platform_SharedMemoryCreate(sizeof(RaBridge), name, error);
@@ -204,6 +209,17 @@ bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std
         if (closeAsked == std::chrono::steady_clock::time_point{}) closeAsked = std::chrono::steady_clock::now();
     };
 
+    // inside the hub's window: F11 makes the hub's window fullscreen (the hub says which it is,
+    // "fullscreen-is"), as a GameCube/Wii game's does (platform/win32/window.cpp)
+    bool hubFullscreen = g_config.fullscreen, embedSeen = false;
+    auto fullscreen = [&] {
+        if (embedded && Embed_Active())
+            Platform_ParentSend(!hubFullscreen ? "@@hub fullscreen 1" : "@@hub fullscreen 0");
+        else
+            command(RA_CMD_FULLSCREEN);
+    };
+    const auto started = std::chrono::steady_clock::now();
+
     PlatformEvent wake;
     Platform_TimerThreadSetup();   // (waits of a few ms that are kept, also while minimized)
     for (;;)
@@ -215,8 +231,27 @@ bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std
             LOG_INFO("{} ended (exit code {})", game.title, code);
             Platform_ExitProcess(code);
         }
-        // the keyboard counts while the game's window is in front (this process has none)
-        Devices_SetOtherProgramFocused(Platform_ChildInFront(child));
+        // inside the hub's window: the program made its shared textures (said once), or, after
+        // 20 s without them, it isn't going to: the hub is told it plays in a window of its own
+        if (embedded && Embed_Active())
+        {
+            if (Embed_Block()->generation != 0)
+            {
+                if (!embedSeen) LOG_INFO("{}: drawing inside the hub's window", game.title);
+                embedSeen = true;
+            }
+            else if (std::chrono::steady_clock::now() - started > std::chrono::seconds(20))
+            {
+                LOG_WARN("{}: its program didn't start drawing into the hub's window (an older build of it, "
+                         "or Direct3D 11 failed there); it plays in a window of its own",
+                         game.title);
+                Embed_Leave();
+            }
+        }
+        // the keyboard counts while the game has it: inside the hub's window, when the hub gives
+        // the game area the keys; else while the game's window is in front (this process has none)
+        Devices_SetOtherProgramFocused(embedded && Embed_Active() ? Embed_Block()->focused != 0
+                                                                  : Platform_ChildInFront(child));
 
         for (int port = 0; port < RA_BRIDGE_PORTS; port++)
         {
@@ -265,7 +300,7 @@ bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std
                 held[i] = on;
                 if (!pressed) continue;
                 std::string key = hk.controls[i].key;
-                if (key == "fullscreen") command(RA_CMD_FULLSCREEN);
+                if (key == "fullscreen") fullscreen();
                 else if (key == "stop") close();
                 else if (told.insert(key).second)
                     LOG_INFO("hotkey {}: not available in {} (its own program)", key, game.title);
@@ -277,7 +312,8 @@ bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std
             {
                 LOG_INFO("hub: {}", cmd);
                 if (cmd == "stop") close();
-                else if (cmd == "fullscreen") command(RA_CMD_FULLSCREEN);
+                else if (cmd == "fullscreen") fullscreen();
+                else if (cmd.rfind("fullscreen-is ", 0) == 0) hubFullscreen = cmd.back() == '1';
                 else if (cmd == "reload-controllers") Mapping_ReloadAll();
                 else if (cmd == "reload-config")
                 {
@@ -349,14 +385,32 @@ bool External_Run(const GameRelease& release, const fs::path& data, bool hubChil
 #endif
     }
     // Display > Render to the main window: the hub started this process with --embed and shows
-    // "Starting the game..." in its game area until a frame comes through the shared textures.
-    // The Xbox programs draw in a window of their own and never fill those textures, so tell the
-    // hub now (Embed_Leave: "@@hub embed 0"); it then lets go of its side and says the game plays
-    // in its own window, instead of waiting for a picture that never comes.
+    // "Starting the game..." in its game area until a frame comes through the shared textures
+    // (platform/embed.h).
+    // - An original Xbox game draws there itself: its program gets the block's name
+    //   (RECOMP_EMBED, cores/bridge/recomparch_embed.h), makes the shared textures and puts each
+    //   frame of its software renderer into them, with its own window hidden
+    //   (cores/xbox/host/embed_present.c). RunBridged watches that it does.
+    // - An Xbox 360 game can't yet (its renderer presents to a window of its own; the design's
+    //   batch 3), and neither can a program without the bridge (this process is replaced by it
+    //   below and can't speak for it to the hub): the hub is told now (Embed_Leave: "@@hub embed
+    //   0"); it lets go of its side and says the game plays in its own window, instead of
+    //   waiting for a picture that never comes.
+    bool embedded = false;
     if (Embed_Active())
     {
-        LOG_INFO("{}: its program draws in a window of its own, not inside the hub's", game.title);
-        Embed_Leave();
+        if (strcmp(game.core, "core_xbox") == 0 && bridged)
+        {
+            embedded = true;
+#ifdef _WIN32
+            _putenv_s("RECOMP_EMBED", Embed_Name().c_str());
+#endif
+        }
+        else
+        {
+            LOG_INFO("{}: its program draws in a window of its own, not inside the hub's", game.title);
+            Embed_Leave();
+        }
     }
     std::vector<std::string> args = External_Args(game, data, bridged);
     std::string line;
@@ -365,9 +419,18 @@ bool External_Run(const GameRelease& release, const fs::path& data, bool hubChil
     fs::path work = strcmp(game.core, "core_xbox") == 0 ? data : exe.parent_path();
     if (bridged)
     {
-        if (RunBridged(game, exe, args, work, hubChild, error)) return true;   // (never: it ends the process)
+        if (RunBridged(game, exe, args, work, hubChild, embedded, error)) return true;   // (never: it ends the process)
         LOG_WARN("{}: no pad bridge ({}); the game reads its controllers itself", game.title, error);
         args = External_Args(game, data, false);
+    }
+    // (replaced by the program: it draws in its own window, see above)
+    if (embedded)
+    {
+#ifdef _WIN32
+        _putenv_s("RECOMP_EMBED", "");
+#endif
+        LOG_INFO("{}: its program draws in a window of its own, not inside the hub's", game.title);
+        Embed_Leave();
     }
     return Platform_ExecProgram(exe, args, work, error);
 }

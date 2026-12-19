@@ -6,9 +6,40 @@
 #include "../window.h"
 #include "../../log.h"
 
+#include <cstddef>
 #include <format>
 #include <new>
 #include <windows.h>
+
+// The programs of other cores (cores/xbox) draw for the hub through the same block, described for
+// them in C by cores/bridge/recomparch_embed.h (MIT: they can't use this GPL code). Both must
+// describe the same bytes: checked here, field by field, whenever this file is built.
+#define RA_EMBED_DATA_ONLY
+#include "../../../cores/bridge/recomparch_embed.h"
+static_assert(RA_EMBED_MAGIC == kEmbedMagic && RA_EMBED_VERSION == kEmbedVersion && RA_EMBED_BUFFERS == kEmbedBuffers);
+static_assert(sizeof(RaEmbedShared) == sizeof(EmbedShared));
+#define RA_SAME_FIELD(c, cpp) static_assert(offsetof(RaEmbedShared, c) == offsetof(EmbedShared, cpp) && \
+                                            sizeof(RaEmbedShared::c) == sizeof(EmbedShared::cpp))
+RA_SAME_FIELD(magic, magic);
+RA_SAME_FIELD(version, version);
+RA_SAME_FIELD(adapterLow, adapterLow);
+RA_SAME_FIELD(adapterHigh, adapterHigh);
+RA_SAME_FIELD(areaW, areaW);
+RA_SAME_FIELD(areaH, areaH);
+RA_SAME_FIELD(focused, focused);
+RA_SAME_FIELD(cursorIn, cursorIn);
+RA_SAME_FIELD(cursorU, cursorU);
+RA_SAME_FIELD(cursorV, cursorV);
+RA_SAME_FIELD(cursorX, cursorX);
+RA_SAME_FIELD(cursorY, cursorY);
+RA_SAME_FIELD(generation, generation);
+RA_SAME_FIELD(texW, texW);
+RA_SAME_FIELD(texH, texH);
+RA_SAME_FIELD(latest, latest);
+RA_SAME_FIELD(frames, frames);
+RA_SAME_FIELD(vsync, vsync);
+RA_SAME_FIELD(frameQpc, frameQpc);
+#undef RA_SAME_FIELD
 
 namespace
 {
