@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The C++ compiler the tests that build a small program use (test_mmio_order.py, test_fp_flags.py).
 
 find_cxx() returns the command as a list, or None when there is none (the tests skip then). The

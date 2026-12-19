@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of four small rules in tools/recomp.py and tools/code_stamp.py that no other test reaches,
 because each sits inside a method that needs a whole analysed game:
 
