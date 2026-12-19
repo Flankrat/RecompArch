@@ -9,6 +9,7 @@
 #include "gfx.h"
 #include "shadergen.h"
 #include "ubershader.h"
+#include "xfb_yuyv.h"
 #include "texture_decode.h"
 #include "xfb_encode.h"   // (display copies into RAM as YUYV: WriteRamCopy)
 #include "vertex_loader.h"
@@ -2360,7 +2361,7 @@ static uint64_t SampleHash(const uint8_t* p, uint32_t n)
 
 static bool Capturing();
 extern uint32_t g_framesPresented;   // (below)
-static void SaveTextureBMP(GfxTexture* tex, const char* path);
+static void SaveTextureBMP(GfxTexture* tex, const std::filesystem::path& path);
 static void ScreenshotIfAsked(GfxTexture* tex);
 
 // A BMP file's two headers (Microsoft's BITMAPFILEHEADER and BITMAPINFOHEADER, 54 bytes,
@@ -2391,10 +2392,21 @@ static void PutBmpHeaders(uint8_t out[54], uint32_t w, uint32_t h, uint16_t bpp,
     // (resolutions, colours used and important colours stay 0)
 }
 
-// A decoded texture level (R, G, B, A bytes) as a 32-bit BMP: pixels B, G, R, A, no row padding
-static void SaveRGBA32BMP(const char* path, const uint32_t* rgba, uint32_t w, uint32_t h)
+// A picture file opened for writing through the path itself (wide on Windows), never through a
+// narrow text form of it, so a folder name outside the ANSI code page works. Null: can't be made.
+static FILE* OpenPictureFile(const std::filesystem::path& path)
 {
-    FILE* f = fopen(path, "wb");
+#ifdef _WIN32
+    return _wfopen(path.c_str(), L"wb");
+#else
+    return fopen(path.c_str(), "wb");
+#endif
+}
+
+// A decoded texture level (R, G, B, A bytes) as a 32-bit BMP: pixels B, G, R, A, no row padding
+static void SaveRGBA32BMP(const std::filesystem::path& path, const uint32_t* rgba, uint32_t w, uint32_t h)
+{
+    FILE* f = OpenPictureFile(path);
     if (!f) return;
     std::vector<uint8_t> file(54 + (size_t)w * h * 4);
     PutBmpHeaders(file.data(), w, h, 32, w * h * 4);
@@ -2686,7 +2698,7 @@ static GfxTexture* GetTexture(int map, uint32_t* widthDestination, uint32_t* hei
     if (capturing)
     {
         const std::string pictureName = std::format("tex_{:08x}_f{}.bmp", addr, fmt);
-        SaveRGBA32BMP(pictureName.c_str(), decoded[0].data(), w, h);
+        SaveRGBA32BMP(pictureName, decoded[0].data(), w, h);
     }
     static int uploadsLogged = 0;
     if (uploadsLogged < 40)
@@ -4366,13 +4378,13 @@ static void ScreenshotIfAsked(GfxTexture* tex)
 // A texture as a 24-bit BMP at half its size (pixel (x, y) is the texture's (2x, 2y), no
 // filtering: tools/regress.py's baselines depend on it). Rows bottom-up, B G R, each padded to
 // 4 bytes. Nothing when the texture can't be read or the file can't be made.
-static void SaveTextureBMP(GfxTexture* tex, const char* path)
+static void SaveTextureBMP(GfxTexture* tex, const std::filesystem::path& path)
 {
     if (!tex) return;
     std::vector<uint8_t> data;
     uint32_t pitch = 0;
     if (!Gfx_ReadTexture(tex, data, pitch)) return;
-    FILE* f = fopen(path, "wb");
+    FILE* f = OpenPictureFile(path);
     if (!f) return;
     const uint32_t w = tex->w / 2, h = tex->h / 2;
     const uint32_t row = (w * 3 + 3) & ~3u;   // (rows padded to whole 4-byte words)
@@ -4421,7 +4433,7 @@ static void ShowFrame(GfxTexture* left, GfxTexture* right)
         snprintf(path, sizeof(path), "shot_%04u.bmp", g_framesPresented / (uint32_t)g_screenshotEvery);
         SaveTextureBMP(s_shownTex, path);
     }
-    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });   // (the TAS shot lines)
+    Tas_OnPresent([](const std::filesystem::path& path) { SaveTextureBMP(s_shownTex, path); });   // (the TAS shot lines)
     ScreenshotIfAsked(s_shownTex);
     HubLink_OnFrame();
     ApplyLiveSettings();
@@ -4586,25 +4598,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     static std::vector<uint32_t> rgba;
     rgba.resize((size_t)w * h);
     const uint8_t* p = PhysPtr(addr);
-    // YUYV to RGBA with BT.601's integer studio-range formulas: each 4-byte group gives two
-    // pixels sharing its colour differences
-    auto limitToByte = [](int value) { return (uint32_t)std::clamp(value, 0, 255); };
-    auto pixelFrom = [&limitToByte](int luma, int blueDifference, int redDifference) {
-        const int scaledLuma = 298 * (luma - 16);
-        const uint32_t red = limitToByte((scaledLuma + 409 * redDifference + 128) >> 8);
-        const uint32_t green = limitToByte((scaledLuma - 100 * blueDifference - 208 * redDifference + 128) >> 8);
-        const uint32_t blue = limitToByte((scaledLuma + 516 * blueDifference + 128) >> 8);
-        return 0xFF000000u | (blue << 16) | (green << 8) | red;
-    };
-    for (uint32_t row = 0; row < h; row++)
-        for (uint32_t column = 0; column < w; column += 2)
-        {
-            const uint8_t* yuyvPair = p + ((size_t)row * w + column) * 2;
-            const int blueDifference = (int)yuyvPair[1] - 128, redDifference = (int)yuyvPair[3] - 128;
-            uint32_t* output = rgba.data() + (size_t)row * w + column;
-            output[0] = pixelFrom(yuyvPair[0], blueDifference, redDifference);
-            output[1] = pixelFrom(yuyvPair[2], blueDifference, redDifference);
-        }
+    XfbYuyvToRgba(p, w, h, rgba.data());   // (xfb_yuyv.h: BT.601 studio range; an odd width is bounded there)
     if (!s_ramXfbTex || s_ramXfbTex->w != w || s_ramXfbTex->h != h)
     {
         Gfx_Release(s_ramXfbTex);
@@ -4620,7 +4614,7 @@ void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
     g_framesPresented++;
     CountShown();
     FreeLook_Update();   // (the Free Look camera's controls: once per frame shown)
-    Tas_OnPresent([](const char* path) { SaveTextureBMP(s_shownTex, path); });
+    Tas_OnPresent([](const std::filesystem::path& path) { SaveTextureBMP(s_shownTex, path); });
     ScreenshotIfAsked(s_shownTex);
     HubLink_OnFrame();
     ApplyLiveSettings();

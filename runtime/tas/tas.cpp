@@ -955,12 +955,20 @@ std::optional<std::filesystem::path> TasFileIn(const std::filesystem::path& fold
 
 // Files are opened through the wide (Windows) or native path itself, never through a narrow
 // text form of it, so a folder name outside the code page needs no conversion here.
-void TasWriteBytes(const std::filesystem::path& target, const void* data, size_t bytes)
+// True when the file was opened and every byte written; false (after a warning naming the file)
+// when it could not be opened or written, so the caller never reports a file that is not there.
+bool TasWriteBytes(const std::filesystem::path& target, const void* data, size_t bytes)
 {
     FILE* f = _wfopen(target.c_str(), L"wb");
-    if (!f) return;
-    std::fwrite(data, 1, bytes, f);
-    std::fclose(f);
+    if (!f)
+    {
+        LOG_WARN("TAS: cannot open {} for writing", TasShowPath(target));
+        return false;
+    }
+    const bool written = std::fwrite(data, 1, bytes, f) == bytes;
+    const bool closed = std::fclose(f) == 0;
+    if (!written || !closed) LOG_WARN("TAS: writing {} failed", TasShowPath(target));
+    return written && closed;
 }
 
 void TasDumpGuestMemory(TasRunState& run, const std::string& name)
@@ -971,9 +979,12 @@ void TasDumpGuestMemory(TasRunState& run, const std::string& name)
     if (!low) return;
     const std::optional<std::filesystem::path> high = TasFileIn(folder, name, ".mem2");
     if (!high) return;
-    TasWriteBytes(*low, GuestPtr(0x80000000u), MEM1_SIZE);
-    TasWriteBytes(*high, GuestPtr(0x90000000u), MEM2_SIZE);
-    LOG_INFO("TAS: guest memory saved as {}", name);
+    const bool lowOk = TasWriteBytes(*low, GuestPtr(0x80000000u), MEM1_SIZE);
+    const bool highOk = TasWriteBytes(*high, GuestPtr(0x90000000u), MEM2_SIZE);
+    if (lowOk && highOk)
+        LOG_INFO("TAS: guest memory saved as {}", name);
+    else
+        LOG_WARN("TAS: guest memory dump {} was not saved completely", name);
 }
 
 void TasSnapshotCallCounts(TasRunState& run, const std::string& name)
@@ -997,11 +1008,16 @@ void TasSnapshotCallCounts(TasRunState& run, const std::string& name)
             FILE* f = _wfopen(target->c_str(), L"wb");
             if (f)
             {
-                std::fwrite(&interval, sizeof interval, 1, f);
-                std::fwrite(counters, sizeof(uint32_t), PPC_CALL_COUNTS, f);
-                std::fclose(f);
+                const bool written = std::fwrite(&interval, sizeof interval, 1, f) == 1 &&
+                                     std::fwrite(counters, sizeof(uint32_t), PPC_CALL_COUNTS, f) == PPC_CALL_COUNTS;
+                const bool closed = std::fclose(f) == 0;
+                if (written && closed)
+                    LOG_INFO("TAS: call counts saved as {} covering {:.2f} s", name, interval);
+                else
+                    LOG_WARN("TAS: call counts {} were not saved: writing {} failed", name, TasShowPath(*target));
             }
-            LOG_INFO("TAS: call counts saved as {} covering {:.2f} s", name, interval);
+            else
+                LOG_WARN("TAS: call counts {} were not saved: cannot open {} for writing", name, TasShowPath(*target));
         }
     }
     std::memset(counters, 0, sizeof(uint32_t) * PPC_CALL_COUNTS);
@@ -1159,28 +1175,16 @@ void TasAdvance(TasRunState& run, double now, TasFeedPart (&active)[2])
     }
 }
 
-// Render thread. The renderer's BMP writer takes the path as narrow text, which is the one place
-// a path has to be turned into text; on Windows that throws when the out folder (the exe's
-// folder by default) has characters the code page lacks. That picture is then skipped with a
-// warning, like an unmakeable shots folder (B24a), and nothing escapes onto the render thread.
-void TasTakePicture(TasRunState& run, const std::string& name, void (*saveShot)(const char* path))
+// Render thread. The renderer's BMP writer takes the path itself (wide on Windows), so an out
+// folder (the exe's folder by default) with characters outside the code page works like any
+// other. An unmakeable shots folder is skipped with a warning (B24a).
+void TasTakePicture(TasRunState& run, const std::string& name, void (*saveShot)(const std::filesystem::path& path))
 {
     const std::filesystem::path folder = run.outRoot / "shots";
     if (!TasEnsureFolder(folder)) return;
     const std::optional<std::filesystem::path> target = TasFileIn(folder, name, ".bmp");
     if (!target) return;
-    std::string text;
-    try
-    {
-        text = target->string();
-    }
-    catch (const std::exception&)
-    {
-        LOG_WARN("TAS: screenshot {} skipped: its path {} cannot be passed to the picture writer as text",
-                 name, TasShowPath(*target));
-        return;
-    }
-    if (saveShot) saveShot(text.c_str());
+    if (saveShot) saveShot(*target);
 }
 
 void TasAppendTelemetryRow(TasRunState& run)
@@ -1342,7 +1346,7 @@ bool Tas_Poll(int index, GamepadState& state)
     return true;
 }
 
-void Tas_OnPresent(void (*saveShot)(const char* path))
+void Tas_OnPresent(void (*saveShot)(const std::filesystem::path& path))
 {
     TasRunState& run = TasRun();
     if (!run.live.load()) return;
