@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The XFB's YUYV pixels as RGBA, for a frame the CPU wrote straight into RAM (Render_PresentRamXFB).
 // Kept in a header of its own so tools/hw_test can check the edges (an odd width) without the renderer.
 #pragma once
