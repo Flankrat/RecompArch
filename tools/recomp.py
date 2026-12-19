@@ -3469,7 +3469,12 @@ class Generator:
 
         outdir_normalised = normalised_absolute_path(outdir)
         # (icon/: the program's icon, tools/game_icon.py writes it, build_generated.py runs it)
-        keep = os.path.normcase(os.path.abspath(os.path.join(outdir, 'icon')))
+        # (dsp/: the recompiled DSP microcode, tools/build_generated.py dsp_microcode writes it after
+        # this; sweeping it made every build rewrite it, so build_game_code --check always counted
+        # its files as changed)
+        keep = tuple(os.path.normcase(os.path.abspath(os.path.join(outdir, name))) for name in ('icon', 'dsp'))
+        # (game_addrs.inc: tools/game_addrs.py's table of this build, written before this)
+        keep_files = {normalised_absolute_path(os.path.join(outdir, 'game_addrs.inc'))}
         folders_deepest_first = [(folder_visited, names_of_files) for folder_visited, _subfolders, names_of_files
                                  in os.walk(outdir, topdown=False)]
         # stale files, then folders left empty, deepest first; outdir itself always stays
@@ -3477,7 +3482,8 @@ class Generator:
             if os.path.normcase(os.path.abspath(d)).startswith(keep):
                 continue
             file_paths = (os.path.join(d, file_name) for file_name in file_names)
-            for stale_file in [path for path in file_paths if normalised_absolute_path(path) not in written_paths]:
+            for stale_file in [path for path in file_paths if normalised_absolute_path(path) not in written_paths
+                               and normalised_absolute_path(path) not in keep_files]:
                 os.remove(stale_file)
             if not os.listdir(d) and normalised_absolute_path(d) != outdir_normalised:
                 os.rmdir(d)

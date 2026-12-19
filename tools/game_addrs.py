@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Builds game_addrs.inc for the selected game, with a column of addresses for each release.
 
-  RECOMP_GAME=<game> python tools/game_addrs.py
+  RECOMP_GAME=<game> python tools/game_addrs.py [--update-source]
+
+The table goes into the build's generated folder (generated/<game>/game_addrs.inc), not the
+recipe's folder; the recipe's committed copy is only what columns are carried over from until
+the build has its own. --update-source (or RECOMP_ADDRS_IN_SOURCE=1) writes the recipe's copy
+instead: for a maintainer who added a release and commits the result.
 
 Every name in game_addrs.txt gets a row. That file gives the addresses of the reference
 release, the first one listed in recipe.json; tools/region_map.py derives everyone else's from
@@ -21,10 +26,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (tools/ impor
 import region_map                                          # noqa: E402
 from regions import REFERENCE, REGIONS, ROOT, Executable   # noqa: E402
 from game_config import CONFIG, GAME, game_file            # noqa: E402
-from recipes import all_games, display_path, recipe_dir   # noqa: E402
+from recipes import WORK, all_games, display_path, recipe_dir   # noqa: E402
 
 SRC = game_file('game_addrs.txt')   # written-down addresses of the selected game
-OUT = game_file('game_addrs.inc')   # generated, included by runtime/game_addrs.h and region.cpp
+# The table of every release's addresses. A build writes it into the build's own generated
+# folder (generated/<game>/, a hub game's build folder in a hub), never into the source tree: it
+# used to rewrite recipes/<game>/game_addrs.inc in place, so a checkout changed under the program
+# built from it, whose gen stamp hashes that folder (tools/code_stamp.py), and the program then
+# asked for the library to be built again. The recipe's own game_addrs.inc stays as committed: it
+# is where a column is read from until a build has made its own (SEED), and what a maintainer
+# refreshes with --update-source (or RECOMP_ADDRS_IN_SOURCE=1) after adding a release.
+SEED = game_file('game_addrs.inc')
+OUT = os.path.join(WORK, 'generated', GAME, 'game_addrs.inc')
+UPDATE_SOURCE = '--update-source' in sys.argv[1:] or os.environ.get('RECOMP_ADDRS_IN_SOURCE') == '1'
+if UPDATE_SOURCE:
+    OUT = SEED
 REL_DIR = display_path(game_file()).replace(os.sep, '/')   # e.g. recipes/wii/blackknight
 # the kinds of game_addrs.txt -> the kind argument of the GAME_ADDR macro
 KINDS = {'func': 'FUNC', 'code': 'CODE', 'data': 'DATA'}
@@ -58,10 +74,11 @@ def read_list():
 
 def load_inc():
     """The existing game_addrs.inc as [(name, kind, {game ID: address})], in file order;
-    [] when it hasn't been written yet."""
-    if not os.path.exists(OUT):
+    the recipe's committed one when this build hasn't written its own yet; [] when neither exists."""
+    path = OUT if os.path.exists(OUT) else SEED
+    if not os.path.exists(path):
         return []
-    with open(OUT, encoding='utf-8') as fp:
+    with open(path, encoding='utf-8') as fp:
         text = fp.read()
     ids = [r.game_id for r in REGIONS]
     out = []
@@ -387,6 +404,7 @@ def main():
         with open(OUT, encoding='utf-8', newline='') as fp:
             old = fp.read()
     if old != text:
+        os.makedirs(os.path.dirname(OUT), exist_ok=True)
         with open(OUT, 'w', encoding='utf-8', newline='') as fp:
             fp.write(text)
         print(f'wrote {display_path(OUT)}')

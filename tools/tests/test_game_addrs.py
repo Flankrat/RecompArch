@@ -206,5 +206,57 @@ class IncFileBytesTest(unittest.TestCase):
         self.assertIn(b'GAME_ADDR(OSReport, FUNC, 0x80001004, 0x80005000)', self.read_bytes())
 
 
+class TableLocationTest(unittest.TestCase):
+    """The build's table goes into its generated folder, never into the recipe's folder; the
+    recipe's committed copy is only read, until the build has written its own."""
+
+    ROW = 'GAME_ADDR(Foo, FUNC, 0x80001000, 0x80005000)\n'
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.seed = os.path.join(self.dir, 'recipe', 'game_addrs.inc')
+        self.out = os.path.join(self.dir, 'work', 'generated', 'game', 'game_addrs.inc')
+        os.makedirs(os.path.dirname(self.seed))
+        refs = [FakeRelease('RXXE01', True), FakeRelease('RXXP01', False)]
+        patcher = mock.patch.multiple(game_addrs, SEED=self.seed, OUT=self.out, REGIONS=refs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_default_places(self):
+        # (the module's own paths, not the mocked ones)
+        mock.patch.stopall()
+        self.assertEqual(os.path.basename(game_addrs.OUT), 'game_addrs.inc')
+        if not game_addrs.UPDATE_SOURCE:
+            self.assertNotEqual(os.path.dirname(game_addrs.OUT), os.path.dirname(game_addrs.SEED))
+            self.assertEqual(os.path.basename(os.path.dirname(game_addrs.OUT)), game_addrs.GAME)
+            self.assertEqual(os.path.basename(os.path.dirname(os.path.dirname(game_addrs.OUT))), 'generated')
+
+    def test_read_from_the_recipe_until_the_build_has_its_own(self):
+        with open(self.seed, 'w', encoding='utf-8') as fp:
+            fp.write(self.ROW)
+        self.assertEqual(game_addrs.load_inc(), [('Foo', 'func', {'RXXE01': 0x80001000, 'RXXP01': 0x80005000})])
+        os.makedirs(os.path.dirname(self.out))
+        with open(self.out, 'w', encoding='utf-8') as fp:
+            fp.write(self.ROW.replace('0x80005000', '0x80006000'))
+        self.assertEqual(game_addrs.load_inc()[0][2]['RXXP01'], 0x80006000)
+
+    def test_main_writes_the_generated_folder_and_leaves_the_recipe_alone(self):
+        with open(self.seed, 'w', encoding='utf-8', newline='') as fp:
+            fp.write(self.ROW)
+        rows = [('Foo', 'func', 0x80001000, '')]
+        with mock.patch.multiple(game_addrs, REFERENCE=game_addrs.REGIONS[0], REL_DIR='recipes/test/game',
+                                 read_list=lambda: list(rows),
+                                 pattern_column=lambda r: {}), \
+                mock.patch.object(sys, 'argv', ['game_addrs.py']), \
+                contextlib.redirect_stdout(io.StringIO()):
+            game_addrs.main()
+        with open(self.seed, encoding='utf-8', newline='') as fp:
+            self.assertEqual(fp.read(), self.ROW)   # (as committed)
+        with open(self.out, encoding='utf-8') as fp:
+            self.assertIn('GAME_ADDR(Foo,', fp.read())
+        self.assertEqual(game_addrs.load_inc()[0][2]['RXXP01'], 0x80005000)   # (carried over from the recipe's)
+
+
 if __name__ == '__main__':
     unittest.main()
