@@ -40,7 +40,10 @@ fs::path External_ProgramPath(const GameInfo& game)
 bool External_ProgramBuilt(const GameInfo& game)
 {
     std::error_code ec;
-    return Game_IsExternal(&game) && fs::is_regular_file(External_ProgramPath(game), ec);
+    if (!Game_IsExternal(&game)) return false;
+    // (an original Xbox game plays from its console family's library when that is there)
+    return fs::is_regular_file(External_ProgramPath(game), ec) ||
+           (External_FamilyWanted(game) && fs::is_regular_file(External_FamilyPath(game), ec));
 }
 
 std::vector<std::string> External_Args(const GameInfo& game, const fs::path& data, bool bridged)
@@ -351,6 +354,29 @@ bool RunBridged(const GameInfo& game, const fs::path& exe, const std::vector<std
     }
 }
 }   // namespace
+
+bool External_TestPad(int port, XboxPadState& state) { return TestPad(port, state); }
+
+fs::path External_FamilyPath(const GameInfo& game)
+{
+    // <program's folder>/<program's name>/recomparch_xbox.dll: the program's name keeps one
+    // game's library apart from another's (each holds its own game's code, family.c)
+    const fs::path program = External_ProgramPath(game);
+    fs::path p = program.parent_path() / program.stem() / "recomparch_xbox";
+#ifdef _WIN32
+    p += ".dll";
+#else
+    p += ".so";
+#endif
+    return p.make_preferred();
+}
+
+bool External_FamilyWanted(const GameInfo& game)
+{
+    if (!game.core || strcmp(game.core, "core_xbox") != 0) return false;
+    const char* e = getenv("RECOMP_XBOX_FAMILY");
+    return !(e && e[0] == '0');
+}
 
 bool External_Run(const GameRelease& release, const fs::path& data, bool hubChild, std::string& error)
 {

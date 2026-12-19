@@ -28,6 +28,7 @@
 #include "family/gc_wii_family.h"
 #include "game.h"
 #include "game_folder.h"
+#include "input/xbox_mapping.h"
 #include "install/local_games.h"
 #include "install/releases.h"
 #include "platform/platform.h"
@@ -445,8 +446,21 @@ int main(int argc, char** argv)
     LOG_INFO("{}: data {}, disc image {}, {} fps, scale {}x", AppInfo::kName, dataDir,
              isoPath.empty() ? "(none)" : isoPath, (uint32_t)g_cfgFrameRate, scale);
 
+    // An original Xbox game plays inside this process when its console family's library is
+    // there (external.h External_FamilyPath; RECOMP_XBOX_FAMILY=0 turns it off): the library is
+    // loaded, the host's services started (crash handler, sound, compositor, status line), then
+    // the family opens and starts the game like any family below. If the library is missing or
+    // can't be used, the game plays as its own program through the pad bridge, as before.
+    const RaFamily* libraryFamily = nullptr;
+    if (release && release->gameInfo && External_FamilyWanted(*release->gameInfo))
+    {
+        std::string why;
+        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(*release->gameInfo), why);
+        if (!libraryFamily) LOG_INFO("{}: no console family library ({}); it plays as its own program", release->gameInfo->title, why);
+    }
+
     // a game of another core runs as its own program
-    if (release && Game_IsExternal(release->gameInfo))
+    if (release && Game_IsExternal(release->gameInfo) && !libraryFamily)
     {
         CrashReport_SessionEnd();
         std::string error;
@@ -456,8 +470,9 @@ int main(int argc, char** argv)
 
     // ---- the console family that plays it (family/family.h), through the same plug every
     // console will use: asked "is this game yours?", opened, then the host's own services
-    // (hotkeys, the hub's pipe, controllers), then started. Today the list holds GameCube/Wii
-    // only (the Xbox games above still run as their own programs until batches 6 and 7).
+    // (hotkeys, the hub's pipe, controllers), then started. The list holds GameCube/Wii; an
+    // original Xbox game brings its family in a library (above); Xbox 360 games still run as
+    // their own programs until batch 7.
     s_gcWii.logPath = logPath;
     const GameInfo* info = release ? release->gameInfo : nullptr;
     RaGameInfo game = {};
@@ -467,17 +482,28 @@ int main(int argc, char** argv)
     game.core = info && info->core ? info->core : "";
     game.install_dir = dataDir.c_str();
     game.disc_image = isoPath.c_str();
-    game.game_code_lib = "";
-    game.family_options = &s_gcWii;   // (read only by the GameCube/Wii family)
+    const std::string libraryPath = libraryFamily ? External_FamilyPath(*release->gameInfo).string() : std::string();
+    game.game_code_lib = libraryPath.c_str();   // (a library family holds its game's code)
+    game.family_options = libraryFamily ? nullptr : &s_gcWii;   // (read only by the GameCube/Wii family)
 
     size_t familyCount = 0;
-    const RaFamily* const* families = FamilyHost_List(familyCount);
+    const RaFamily* const* families = libraryFamily ? &libraryFamily : FamilyHost_List(familyCount);
+    if (libraryFamily) familyCount = 1;
     std::string skipped;
     const RaFamily* family = Family_Pick(families, familyCount, FamilyHost_Get(), &game, &skipped);
     if (!skipped.empty()) LOG_WARN("{}", skipped);
     if (!family) FATAL("No console family in this program plays {} ({})", gameId.empty() ? dataDir : gameId,
                        *game.console ? game.console : "unknown console");
     LOG_INFO("console family: {}", family->name);
+    if (libraryFamily)
+    {
+        // the host's services such a family uses (family_host.h), before it opens the game; its
+        // folders are the game's own (games\<Name>\)
+        if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
+        if (!FamilyHost_StartServices(family)) LOG_WARN("{}: its pictures can't be shown on this computer", family->name);
+        XboxPadState primed;
+        External_TestPad(0, primed);   // (a test script's timeline starts now, as with the pad bridge)
+    }
 
     HostServicesStart services;
     services.gameId = gameId;

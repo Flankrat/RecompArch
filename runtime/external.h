@@ -28,3 +28,20 @@ std::vector<std::string> External_Args(const GameInfo& game, const std::filesyst
 // Elsewhere (or RECOMP_NO_PAD_BRIDGE=1) the program takes this process's place and reads the
 // controllers itself. Returns only on failure, with error set.
 bool External_Run(const GameRelease& release, const std::filesystem::path& data, bool hubChild, std::string& error);
+
+// ---- an original Xbox game inside this program (batch 6 of the Xbox cores plan, Dec 2026)
+// Its console family "xbox" (cores/xbox/host/family.c, family/family.h) is a library built per
+// game next to its program: <program's folder>/<program's name>/recomparch_xbox.dll (.so
+// elsewhere). The hub child loads it and plays the game in its own process: no pad bridge and
+// no separate program, the picture through the compositor, the sound through this program's
+// output, the controllers from its mappings (main.cpp).
+std::filesystem::path External_FamilyPath(const GameInfo& game);
+// Whether the game should play that way: an original Xbox game, and the switch is on
+// (RECOMP_XBOX_FAMILY, on unless set to 0; 0 plays it as its own program through the pad bridge,
+// the fallback kept until batch 8 retires it). The library must also be there (main.cpp falls
+// back to the program when it isn't, or doesn't load).
+bool External_FamilyWanted(const GameInfo& game);
+// Test runs: the pad RECOMP_BRIDGE_SCRIPT (a timeline for port 1) or RECOMP_BRIDGE_TEST (a fixed
+// port 1) gives for a port instead of the controllers; false when neither is set
+struct XboxPadState;
+bool External_TestPad(int port, XboxPadState& state);

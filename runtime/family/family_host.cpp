@@ -6,9 +6,12 @@
 // gc_wii itself doesn't need these doors (it is the same code); they are here, working, for the
 // families that come next, and recomparch_family_test checks the parts that need no window.
 #include "family/family_host.h"
+#include "family/compositor.h"
+#include "family/family_core.h"
 #include "family/gc_wii_family.h"
 #include "audio/audio_out.h"
 #include "config.h"
+#include "external.h"
 #include "game_folder.h"
 #include "log.h"
 #include "notices.h"
@@ -17,29 +20,55 @@
 #include "platform/window.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 namespace fs = std::filesystem;
 
+// ---- the rest of the runtime (no header of their own here)
+void Crash_Init();                                         // platform/*/crash.cpp
+void AudioOut_Init();                                      // platform/*/audio_out.cpp
+extern bool g_audioMute;                                   // --mute, --hidden, RECOMP_MUTE=1
+extern int g_audioPeak, g_audioUnderruns, g_audioDrops, g_audioRepeats;   // the status line's sound part
+extern uint64_t g_audioFrames;
+
 namespace
 {
+fs::path s_gameFolder;   // FamilyHost_SetGameFolder (empty: GameFolder_Current)
+
+fs::path GameDir() { return s_gameFolder.empty() ? GameFolder_Current() : s_gameFolder; }
+
 int Path(const RaHost*, RaPathKind kind, char* out, size_t outSize)
 {
     if (!out || !outSize) return RA_ERR_ARGS;
     fs::path p;
     switch (kind)
     {
-    case RA_PATH_GAME: p = GameFolder_Current(); break;
-    case RA_PATH_SAVES: p = GameFolder_Current() / "saves"; break;
-    case RA_PATH_CACHE: p = GameFolder_Current() / "cache"; break;
+    case RA_PATH_GAME: p = GameDir(); break;
+    case RA_PATH_SAVES: p = GameDir() / "saves"; break;
+    case RA_PATH_CACHE: p = GameDir() / "cache"; break;
     case RA_PATH_LOGS: p = Platform_UserDir(); break;   // (where the game's log is)
-    case RA_PATH_SCREENSHOTS: p = GameFolder_Current() / "screenshots"; break;   // (as input/hotkeys.cpp)
+    case RA_PATH_SCREENSHOTS: p = GameDir() / "screenshots"; break;   // (as input/hotkeys.cpp)
     default: return RA_ERR_ARGS;
     }
     std::error_code ec;
@@ -86,9 +115,11 @@ bool FamilySetting(const std::string& key, std::string& value)
     if (dot == std::string::npos) return false;
     size_t count = 0;
     const RaFamily* const* list = FamilyHost_List(count);
-    for (size_t i = 0; i < count; i++)
+    // (the compiled-in families, and the one playing: it may come from a library)
+    for (size_t i = 0; i <= count; i++)
     {
-        const RaFamily* f = list[i];
+        const RaFamily* f = i < count ? list[i] : Family_Active();
+        if (!f) continue;
         if (key.compare(0, dot, f->id) != 0 || std::strlen(f->id) != dot) continue;
         for (uint32_t s = 0; s < f->setting_count; s++)
             if (key.compare(dot + 1, std::string::npos, f->settings[s].key) == 0)
@@ -110,11 +141,9 @@ const char* Setting(const RaHost*, const char* key)
     return s_settingTexts.emplace(key, std::move(value)).first->second.c_str();
 }
 
-int Present(const RaHost*, const RaFrame* frame)
-{
-    // [later: batch 6 composites RA_FRAME_CPU_BGRA8 frames; batch 7 / 7b the GPU kinds]
-    return frame ? RA_ERR_UNSUPPORTED : RA_ERR_ARGS;
-}
+// (the compositor, family/compositor.h: CPU and Direct3D 11 frames now; the other GPU kinds in
+// batches 7 / 7b)
+int Present(const RaHost*, const RaFrame* frame) { return Compositor_Present(frame); }
 
 int FrameTarget(const RaHost*, RaFrameTarget* out)
 {
@@ -161,17 +190,19 @@ int AudioPush(const RaHost*, const RaAudioBlock* b)
         lr[(size_t)f * 2] = ToS16(l);
         lr[(size_t)f * 2 + 1] = ToS16(r);
     }
-    // The output measures the peak before its volume and mute (the status line's "peak"), so
-    // a muted run still shows the level. [batch 6 gives families a voice of their own; until
-    // then this is the voice the GameCube's disc streams use, which gc_wii keeps to itself]
-    AudioOut_PushStream(lr.data(), b->frames, b->rate);
+    // The level is measured before the volume and mute, also with no device open (a muted run
+    // opens none), so the status line's "peak" shows the real sound (audio/audio_family.cpp)
+    AudioOut_PushFamily(lr.data(), b->frames, b->rate);
     return RA_OK;
 }
 
 int Pad(const RaHost*, uint32_t port, RaPad* out)
 {
     if (port >= 4 || !out || out->struct_size < sizeof(RaPad)) return RA_ERR_ARGS;
-    const XboxPadState s = XboxMapping_Read((int)port);
+    // (test runs: a scripted or fixed pad instead of the controllers, RECOMP_BRIDGE_SCRIPT /
+    // RECOMP_BRIDGE_TEST, as the pad bridge gives them: external.h)
+    XboxPadState s;
+    if (!External_TestPad((int)port, s)) s = XboxMapping_Read((int)port);
     out->connected = s.connected ? 1 : 0;
     out->buttons = s.buttons;
     out->lt = s.lt, out->rt = s.rt;
@@ -182,6 +213,14 @@ int Pad(const RaHost*, uint32_t port, RaPad* out)
 int Rumble(const RaHost*, uint32_t port, uint16_t low, uint16_t high)
 {
     if (port >= 4) return RA_ERR_ARGS;
+    // (a test pad has no motors: the rumble is logged instead, as the pad bridge does)
+    if (std::getenv("RECOMP_BRIDGE_TEST"))
+    {
+        static uint16_t last[4][2] = {};
+        if (last[port][0] != low || last[port][1] != high) LOG_INFO("bridge test: port {} rumble {} {}", port + 1, low, high);
+        last[port][0] = low, last[port][1] = high;
+        return RA_OK;
+    }
     XboxMapping_Rumble((int)port, low, high);
     return RA_OK;
 }
@@ -230,4 +269,102 @@ void FamilyHost_SettingsChanged()
 {
     std::lock_guard g(s_settingsLock);
     s_settingTexts.clear();
+}
+
+void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
+
+const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
+{
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec))
+    {
+        error = file.string() + " is not there";
+        return nullptr;
+    }
+    void* get = nullptr;
+#ifdef _WIN32
+    // (its own folder first for the DLLs it needs: LOAD_WITH_ALTERED_SEARCH_PATH)
+    HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!m)
+    {
+        error = file.string() + " could not be loaded (Windows error " + std::to_string(GetLastError()) + ")";
+        return nullptr;
+    }
+    get = (void*)GetProcAddress(m, RA_FAMILY_GET_NAME);
+#else
+    void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!m)
+    {
+        const char* why = dlerror();
+        error = file.string() + " could not be loaded (" + (why ? why : "?") + ")";
+        return nullptr;
+    }
+    get = dlsym(m, RA_FAMILY_GET_NAME);
+#endif
+    if (!get)
+    {
+        error = file.string() + " has no " RA_FAMILY_GET_NAME;
+        return nullptr;
+    }
+    const RaFamily* f = reinterpret_cast<RaFamilyGetFn>(get)(RA_FAMILY_ABI);
+    if (!f)
+    {
+        error = file.string() + " can't serve this program's family interface (version " + std::to_string(RA_FAMILY_ABI) + ")";
+        return nullptr;
+    }
+    if (std::string problem = Family_Check(f); !problem.empty())
+    {
+        error = file.string() + ": " + problem;
+        return nullptr;
+    }
+    LOG_INFO("console family {} ({}) loaded from {}", f->name, f->id, file.string());
+    return f;
+}
+
+namespace
+{
+// Every 3 s while the game runs (not while it is held): the status line the hub reads, as the
+// GameCube/Wii watchdog writes it (kernel/crash.cpp; its start "status: <rate> fps" is the
+// hub's frame rate display), with the family's own part at the end
+void StatusThread()
+{
+    uint64_t lastShown = Compositor_FramesShown(), lastFrames = g_audioFrames;
+    auto last = std::chrono::steady_clock::now();
+    for (;;)
+    {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        const auto now = std::chrono::steady_clock::now();
+        const double secs = std::max(std::chrono::duration<double>(now - last).count(), 0.001);
+        const uint64_t shown = Compositor_FramesShown(), frames = g_audioFrames;
+        if (!Family_Paused())
+        {
+            std::string extra;
+            const RaFamily* f = Family_Active();
+            char part[256] = {};
+            if (f && f->status && f->status(Family_ActiveGame(), part, sizeof(part)) == RA_OK && part[0])
+                extra = std::string("; ") + part;
+            LOG_INFO("status: {:.1f} fps; audio out {:.0f} frames/s, peak {}, {} underruns, {} dropped, {} repeated{}",
+                     (shown - lastShown) / secs, (frames - lastFrames) / secs, g_audioPeak, g_audioUnderruns, g_audioDrops,
+                     g_audioRepeats, extra);
+        }
+        g_audioPeak = 0, g_audioUnderruns = 0, g_audioDrops = 0, g_audioRepeats = 0;
+        lastShown = shown, lastFrames = frames, last = now;
+    }
+}
+}  // namespace
+
+bool FamilyHost_StartServices(const RaFamily* family)
+{
+    // the crash handler first: a family's own fault handler (installed later) then runs before
+    // it and passes on every fault that isn't its own (family.h crash_note)
+    Crash_Init();
+    // sound: none at all in a muted run (no device, no audio session); the level is still
+    // measured (audio/audio_family.cpp). Unmuted: the output as for GameCube/Wii games.
+    if (g_audioMute) LOG_INFO("audio: muted: no audio device is opened for {}", family->name);
+    else AudioOut_Init();
+    // pictures (family/compositor.h): the window, the device, the shared textures and the
+    // drawing thread, all before the game starts
+    const bool pictures = Compositor_Start();
+    std::thread(StatusThread).detach();
+    return pictures;
 }

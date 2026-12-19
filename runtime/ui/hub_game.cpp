@@ -140,6 +140,7 @@ void HubGame_Stop()
     }
     if (s_child)
     {
+        LOG_INFO("hub: the game didn't end within 2 s of Stop; ending it");
         Platform_ChildStop(s_child);
         for (int i = 0; i < 40 && s_child; i++)
         {

@@ -3,13 +3,16 @@
 // with RecompArch's own log, folders, settings, sound output, controller mappings and overlay
 // notices, and the list of families this program has.
 //
-// Today the list holds one family, GameCube / Wii (family/gc_wii_family.h), compiled in. The
-// Xbox families join it from batches 6 and 7 (as DLLs next to the exe, owner decision D2).
+// The list holds the families compiled in: GameCube / Wii (family/gc_wii_family.h). Families in
+// a library of their own (a DLL / .so, owner decision D2: the original Xbox from batch 6, the
+// Xbox 360 from batch 7) are loaded with FamilyHost_LoadLibrary for the game that needs them.
 #pragma once
 
 #include "family/family.h"
 
 #include <cstddef>
+#include <filesystem>
+#include <string>
 
 // The host table (one per process; it never changes)
 const RaHost* FamilyHost_Get();
@@ -18,3 +21,17 @@ const RaFamily* const* FamilyHost_List(size_t& count);
 // The hub saved settings (hub_link's reload-config): the texts setting() handed out before
 // are dropped (family.h: valid until the next apply_settings); call before Family_ApplySettings
 void FamilyHost_SettingsChanged();
+
+// A family in a library of its own: loads it, asks its ra_family_get for this program's
+// interface version and checks the table (Family_Check). nullptr: it can't be used, error says
+// why (the caller then plays the game the old way, if there is one).
+const RaFamily* FamilyHost_LoadLibrary(const std::filesystem::path& file, std::string& error);
+// The host services a family that doesn't share the GameCube/Wii runtime needs before it opens
+// its game: the crash handler (first, so the family's own fault handler runs before it), the
+// sound output (none at all when muted), the compositor (family/compositor.h: window, device,
+// shared textures) and the status line every 3 s. false: no pictures can be shown here (logged).
+bool FamilyHost_StartServices(const RaFamily* family);
+// The game's folder (games\<Name>\ in the hub) for path(), when the game isn't one the
+// GameCube/Wii code picks itself (Game_Current is set by its region choice): another console's
+// game, whose folder main.cpp knows from its recipe
+void FamilyHost_SetGameFolder(const std::filesystem::path& folder);
