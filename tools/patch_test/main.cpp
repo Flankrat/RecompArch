@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_patch_test: checks runtime/mods/patch_apply.cpp (BPS, UPS, IPS, xdelta) on
 // made-up data. The BPS and IPS cases are the same as tools/tests/test_patches.py's.
 #include "mods/file_map.h"

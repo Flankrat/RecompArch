@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // C3e acceptance tests: declarations shared by the test program's files (see c3e_test.cpp).
 #pragma once
 #include "shadergen.h"

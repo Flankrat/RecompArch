@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: Dolphin's save-state writer (Common/ChunkFile.h PointerWrap), which its DSP code's
 // DoState functions take. We have no save states of the DSP, so this one does nothing; it only
 // lets those functions compile unchanged.

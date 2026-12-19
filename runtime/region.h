@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Picks the release that is running from the game ID of the installed disc, together with
 // its recompiled code, its guest addresses and the identity the system emulation reports.

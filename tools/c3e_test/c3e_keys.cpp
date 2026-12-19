@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // C3e acceptance tests: the key lists on disk and the synthetic keys (one or more per row of the
 // spec's coverage table, section 14, and per behaviour a key bit switches). Synthetic key names
 // carry the spec item they cover: "syn.<item>.<variant>".

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: the one piece of Dolphin's Common/MathUtil.h its DSP code uses: SaturatingCast,
 // an integer converted to a narrower type, clamped to that type's range (the accelerator's
 // gain-scaled PCM samples, DSPAccelerator.cpp).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // interp_exec.h: executes one PowerPC instruction with the ported Dolphin handlers
 // (Interpreter_*.cpp) and says what happened. Where execution goes after a branch, an rfi
 // or a bad word is the run loop's business (runtime/cpu/interpreter.cpp).

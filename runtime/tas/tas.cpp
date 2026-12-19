@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Script player for --tas runs. The whole script is read and checked when it is loaded; while the
 // game runs, controller polls advance it, presented frames take pictures and telemetry rows, and
 // disc reads are recorded for `file` conditions.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The game's code as its own library (PPC_GAME_DLL): what the library needs besides the
 // recompiled code. It is built on the player's PC with only the bundled clang and lld
 // (tools/build_game_dll.py), with no C library: the variables the recompiled code shares

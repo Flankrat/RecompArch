@@ -1,5 +1,5 @@
 // Copyright 2026 Flankrat
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // What recompiled DSP code in a game's library (tools/dsp_recomp.py --freestanding) gets from
 // the program: the DSP's state where the program keeps it (its SDSP, Core/DSP/DSPCore.h) and the

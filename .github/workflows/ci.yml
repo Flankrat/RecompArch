@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build check: Windows (clang-cl) and Linux (clang), both the LLVM release pinned in
 # tools/fetch_toolchain.py, as releases and players' game code are built. The program holds
 # no game code, so it builds as it is; a stand-in game code library (no game data on the

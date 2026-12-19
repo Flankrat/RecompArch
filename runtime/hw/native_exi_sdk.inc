@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The GameCube SDK's EXI transfer functions (EXIBios.c) as games link them, word for word, for
 // native_exi.cpp's checks: { word, mask }. Masked: the bl targets (kBl) and Ecb's address (a lis
 // and the addi after it), which differ per game. The builds ("shapes", toolbox fn_shapes.py):

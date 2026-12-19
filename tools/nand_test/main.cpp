@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_nand_test: checks the Wii NAND as a folder on the PC (runtime/ios/nand_host.cpp,
 // behind Dolphin's /dev/fs proxy, runtime/ios/fs_proxy.cpp) and what the NAND holds at boot
 // (runtime/ios/nand_init.cpp), in a temporary NAND folder of its own:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Mod installer: unpacks a mod archive (a GameBanana download or a file the player picked),
 // sorts what it holds into mod folders and texture packs, and keeps a record of what each

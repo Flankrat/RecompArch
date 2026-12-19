@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // HTTPS for the Android core (platform/http.h): the app does the requests
 // (NativeLibrary.httpRequest, Java's HttpsURLConnection: Android's own TLS and certificates),
 // as the core has no libcurl there. Used to send the reports a player chooses to send

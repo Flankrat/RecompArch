@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A game drawn inside the hub's window through shared textures (platform/embed.h): Windows
 // only so far; here a game always has a window of its own.
 #include "../embed.h"

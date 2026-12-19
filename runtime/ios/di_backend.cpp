@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // /dev/di's reads and replies (di_backend.h).
 #include "di_backend.h"
 

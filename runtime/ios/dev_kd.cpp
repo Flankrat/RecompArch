@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // /dev/net/kd/request and /dev/net/kd/time: WiiConnect24's KD (the background mail/download
 // daemon) as on a Wii that is never online. After Dolphin's NetKDRequest and NetKDTime
 // (Source/Core/Core/IOS/Network/KD), without their network side.

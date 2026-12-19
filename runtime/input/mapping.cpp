@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Controller mappings: keeping, loading, saving and reading them (mapping.h).
 #include "mapping.h"
 #include "devices.h"

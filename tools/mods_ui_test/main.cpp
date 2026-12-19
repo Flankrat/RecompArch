@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // recomparch_mods_ui_test: checks the Mods tab (runtime/ui/mods_ui.cpp) against its behaviour
 // specification (B1e spec with addenda 1-4, and the B1 follow-up batch 3 changes, checks T-*):
 // the status line and outcome of jobs, load-order moves and switches, installs, updates and

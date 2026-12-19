@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Xbox and Xbox 360 game discs: reads the title ID of a disc image (or of a game folder)
 // and extracts its files, for the installer (install.cpp). Written for RecompArch from the

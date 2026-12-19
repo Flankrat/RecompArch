@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: Dolphin's message boxes (Common/MsgHandler.h) for its DSP code. There is nobody
 // to ask in the middle of a game: a question is logged and answered "no" (go on), a panic is
 // logged.

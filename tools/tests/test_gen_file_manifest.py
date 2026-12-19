@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/gen_file_manifest.py on a made-up install folder: only the disc/ folder is
 left out (a root file whose name starts with "disc" is listed), a file larger than the 1 MiB
 read size gets the right size and SHA-1, and the written lines' exact form and order.

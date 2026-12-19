@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/recomp.py func_names: the function-name table the program puts in crash
 and hang reports (runtime/cpu/cpu.cpp Cpu_NameLabel, which looks names up by binary search,
 so the table must be sorted and hold only named functions).

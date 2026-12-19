@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GameCube controller mappings (gc_mapping.h): the controller's controls, its defaults, and
 // its PADStatus from a mapping.
 #include "gc_mapping.h"

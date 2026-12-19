@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // interpreter.cpp: the interpreter's run loop and its entry points. Each instruction is
 // executed by the ported Dolphin handlers (interp/interp_exec.h); this file decides where
 // execution goes: into recompiled code when a call or jump reaches a function the build has,

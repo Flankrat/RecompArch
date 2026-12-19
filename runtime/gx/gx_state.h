@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The GP's register state as the command stream left it (BP, CP, XF), the vertex layout of a
 // draw, the register numbers the renderer reads by name, and the calls between the command

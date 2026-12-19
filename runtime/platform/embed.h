@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A game drawn inside the hub's window through shared textures (Windows): what the two
 // processes share, and how each side opens it.
 //

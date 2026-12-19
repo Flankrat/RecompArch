@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/disc_loader.py: the disc's apploader (its body at 0x81200000 and its trailer DOL)
 read from a made-up apploader.img shaped like Call of Duty 2's and Metroid Prime Trilogy's, the
 stub its functions jump to (copied below the trailer), the functions found in it, and the names

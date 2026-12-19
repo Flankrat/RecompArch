@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Save backups: before a play session first changes a save folder (a GameCube memory card's
 // .gci folder, hw/exi.cpp; a Wii title's save data, ios/nand_host.cpp), that folder is copied

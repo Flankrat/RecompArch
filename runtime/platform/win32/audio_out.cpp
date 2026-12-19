@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Sound output on Windows through XAudio2. Every stream (the DSP's output, the disc stream,
 // each Wii Remote speaker, the integrated GBAs and the Skylanders portal) has a source voice of
 // its own; XAudio2 mixes them into the one mastering voice. Samples are collected in a staging

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """DOL executable loader.
 
 Some games carry a second program inside main.dol: a whole DOL stored in one of main.dol's

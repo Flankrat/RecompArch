@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What the NAND holds before the game starts (main.cpp calls NAND_InitSystemFiles after
 // IOS_Init): the folders a console always has, the system settings (SYSCONF, written each boot so
 // config.ini changes apply), the system menu's setting.txt, and WiiConnect24's files. Nothing a

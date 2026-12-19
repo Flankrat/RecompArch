@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Mod archive support: the libraries behind the mod browser/installer (runtime/mods).
 # libarchive (BSD-2-Clause, https://libarchive.org): zip, rar and 7z
 # zlib (zlib licence): zip

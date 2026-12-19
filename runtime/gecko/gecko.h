@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Gecko codes in the running game (gecko.cpp): loaded from gecko/<game ID>.ini, .txt or
 // .gct next to the program, run at the start of every frame.

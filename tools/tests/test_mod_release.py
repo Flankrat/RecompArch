@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/mod_release.py (what the launcher's "Set up Project+" runs): Brawl's
 Project+ release made from a made-up USA install and a made-up Project+ zip.
 

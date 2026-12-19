@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # One-step Windows build through the windows-clang preset from an ordinary PowerShell window: when no
 # Visual Studio developer environment is active it sets one up first (vswhere, Enter-VsDevShell),
 # fetches the pinned LLVM (tools\fetch_toolchain.py --developer) if it isn't there yet,

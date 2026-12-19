@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "../fiber.h"
 #include <windows.h>
 // Guest threads as Win32 fibers. Every fiber is made with FIBER_FLAG_FLOAT_SWITCH, so Windows

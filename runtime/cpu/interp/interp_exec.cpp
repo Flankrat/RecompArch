@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // interp_exec.cpp: one instruction on its own through the ported Dolphin handlers (the
 // dispatch itself is inline, in interp_exec.h, for the run loop).
 #include "interp_exec.h"

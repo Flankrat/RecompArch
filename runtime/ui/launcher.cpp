@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The launcher: the window that opens on every start, before any game is running. It covers:
 // - for a single game: whether its data is present and undamaged, installing or repairing it from an
 //   image file, a complete hash check, the settings, and the Play button

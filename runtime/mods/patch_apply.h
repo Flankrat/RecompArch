@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Binary patches a mod brings for a game file (tools/patches.py is the build's twin):
 //   .bps   byuu's BPS: checksummed (source, target, patch CRC32), so it refuses another file

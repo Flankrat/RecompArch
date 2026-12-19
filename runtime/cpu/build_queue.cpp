@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // "Build all" (build_queue.h).
 #include "build_queue.h"
 #include "game_build.h"

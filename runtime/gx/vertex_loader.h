@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The vertex loader's interface. vertex_loader.cpp is ported from Dolphin's
 // VideoCommon/VertexLoader*.cpp (commit 44f6a70); in place of Dolphin's per-format
 // PortableVertexDeclaration every vertex is one fixed HostVertex, and the VC_* bits stand for

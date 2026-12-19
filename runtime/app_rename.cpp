@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A renamed program takes over what its old name left behind (app_rename.h).
 #include "app_rename.h"
 

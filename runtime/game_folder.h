@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "config.h"
 // Where each game's own things live. The hub (a program with several games, RecompArch.exe)

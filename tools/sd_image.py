@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Builds an SD card image (FAT32, no partition table) from a folder, for the program's
 emulated SD card (runtime/ios/dev_sdio.cpp).
 

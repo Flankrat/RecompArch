@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // A replacement for glslang's SPIRV/hex_float.h (CMakeLists.txt copies it over that file when
 // glslang is fetched). glslang's own copy comes from SPIRV-Tools under the Apache License 2.0,
 // which is not compatible with version 2 of the GPL (RecompArch is GPL-2.0-or-later and stays

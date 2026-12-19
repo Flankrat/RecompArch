@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Makes the single-file Linux release: dist/RecompArch-<version>-linux-x86_64.AppImage, with no game files in it.
 #   tools/package_linux.sh [-b build folder] [-c shader cache folder] [-v version] [-S] [-A AppDir]
 # -b  the CMake build folder (default build/linux-clang): the libraries' licences come from it

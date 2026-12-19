@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "../gx/gx_stats.h"
 // Guest-time events and the timer thread that tells the game thread when one is due.
 #include "scheduler.h"

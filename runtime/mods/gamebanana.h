@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GameBanana client: reads the public v11 API for the current game's mod listing and a mod's
 // profile page. The fetch functions block on the network; call them from worker threads.
 #pragma once

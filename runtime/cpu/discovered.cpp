@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Records code that ran in the interpreter (see discovered.h) and makes the player's notice.
 #include "discovered.h"
 #include "cpu.h"

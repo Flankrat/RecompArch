@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Finds a game's own low-level routines that the runtime has to take over, by their code,
 so a game needs no recipe entry for them:
 

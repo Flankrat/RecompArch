@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of tools/rso_link.py on a made-up .rso (no game data): internal relocations against
 the .bss, imports found by name, and branches to imports going through the jump stubs.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The Classic Controller (classic_mapping.h).
 //
 // WPAD_CL button bits: the Classic Controller's two button bytes (WiiBrew, "Classic

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The Android app: builds the core library (librecomparch.so, arm64-v8a) with the NDK, puts it
 # in the app (android/app/src/main/jniLibs/arm64-v8a/) and builds the APK with Gradle, into
 # dist/publish-android/RecompArch-<version>-android-arm64.apk. No game code and no game data are

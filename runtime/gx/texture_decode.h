@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // GX texture formats: their sizes, decoding to RGBA, and the encoding of EFB copies
 // (texture_decode.cpp).
 #pragma once

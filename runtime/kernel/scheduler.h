@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Guest-time events: hardware models schedule callbacks at a timebase value, and the game
 // thread runs them once they are due (a timer thread tells it when).
 #pragma once

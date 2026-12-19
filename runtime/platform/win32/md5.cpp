@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // MD5 on Windows: the system's CNG (bcrypt) provider.
 #include "../md5.h"
 

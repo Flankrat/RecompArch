@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // One row of a picture (RGBA8) into the GameCube/Wii XFB's YUYV: two pixels in four bytes, Y0 U
 // Y1 V, U and V from the pair's average, as Dolphin's XFB encoder (VideoCommon

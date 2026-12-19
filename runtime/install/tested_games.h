@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The tested-games list the program ships with: what we saw of each GameCube / Wii disc without
 // a recipe that we tried (tested_games.inc, made by tools/tested_games.py from the all-games
 // pass and tools/data/tested_games.json; docs/tested-games.md). The hub's game list and game

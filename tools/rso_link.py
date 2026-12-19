@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Links a Wii .rso module at build time, the way the SDK's RSO linker does at run time.
 
   python tools/rso_link.py <module.rso> <base> <bss> <stubs> <static.sel> <main.dol> [--verify <mem2_dump.bin>]

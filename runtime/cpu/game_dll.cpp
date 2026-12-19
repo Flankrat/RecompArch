@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The game's recompiled code as a library of its own (game_dll.h). The program hands the
 // library its functions (PPCHostApi) and gets the releases' code and the addresses of the
 // variables the code shares with the runtime (PPCGameModule).

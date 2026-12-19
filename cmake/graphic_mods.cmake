@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Dolphin's graphics mods (data/graphic_mods: each mod's metadata.json and <game ID>.txt files,
 # and the custom_pipeline mods' assets: .rastershader / .rastermaterial JSON and .glsl shaders),
 # built into the program: graphic_mods.inc holds each file's path (relative to data/graphic_mods,

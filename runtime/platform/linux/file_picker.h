@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The program's own file and folder picker on Linux (file_picker.cpp), for a desktop without
 // a file dialog SDL can use (no xdg-desktop-portal, no zenity).

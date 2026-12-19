@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The NAND as a plain folder on the PC (nand_host.h).
 #include "nand_host.h"
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Xbox controller mappings (xbox_mapping.h): the controller's controls, its defaults, and its
 // state from a mapping.
 #include "xbox_mapping.h"

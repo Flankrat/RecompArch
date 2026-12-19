@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/tgc.py (a disc's programs as DOLs: .dol, .tgc, .elf; telling copies apart)
 on made-up programs.
 

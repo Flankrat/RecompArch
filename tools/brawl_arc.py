@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Brawl's ".pac" archives (the "ARC" format; the file may be LZ10-compressed, tools/lz.py).
 
   python tools/brawl_arc.py <file.pac>           lists the entries (index, type, size, REL id)

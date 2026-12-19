@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // What the backends that take their shaders from vkd3d-shader share (Vulkan: gfx_vulkan.cpp,
 // OpenGL: gfx_opengl.cpp): vkd3d-shader itself, the generated HLSL compiled to DXBC, as

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/recomp.py's blr used as a jump (FuncGen.lr_jump_kind, find_lr_jumps and the
 code gen() makes for it): a blr whose LR the code before it set to a constant outside the
 function or to an argument jumps there (ppc_lr_jump) instead of returning; every real return

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Box art (case covers) for the hub's game list, as Dolphin's "Download Game Covers from
 // GameTDB.com": GameCube and Wii cover scans from art.gametdb.com, downloaded once on a

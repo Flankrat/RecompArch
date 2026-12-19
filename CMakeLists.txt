@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.21)   # presets version 3 (CMakePresets.json) need 3.21
 
 # Build with the presets in CMakePresets.json: clang-cl + Ninja on Windows, clang + Ninja on

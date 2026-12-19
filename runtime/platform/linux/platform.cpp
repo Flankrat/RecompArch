@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Linux implementation of the platform layer (platform.h): the process, file paths, time,
 // threads and dialogs, built on POSIX calls, with SDL3 showing the message boxes. Android
 // builds use this file too; there the app's folder, the dialogs and the threads are provided

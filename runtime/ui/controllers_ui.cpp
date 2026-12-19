@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Options > Controllers and the controller mapping windows (controllers_ui.h). One window
 // draws any kind of controller (input/mapping.h): its groups in the kind's columns, a row per
 // control, a stick view for groups that are sticks and the kind's settings in their groups.

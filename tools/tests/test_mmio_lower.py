@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for tools/recomp.py's lowered hardware register accesses (FuncGen.hw_target and the
 register constants it is built on): a load or store through a base register the function
 built with lis 0xCC00 calls the block's accessor directly (PPC_HW->read32[PPC_HW_PI]...),

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // "Add to Steam" (steam_shortcuts.h): Steam's shortcuts.vdf read, changed and written back.
 // The format as Steam writes it (and as Steam ROM Manager, Heroic and Lutris write it too):
 //   0x00 key 0x00 ...children... 0x08      an object

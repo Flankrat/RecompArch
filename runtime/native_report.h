@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // How much of the console's hardware a game still uses while it plays (docs/fully-native.md):
 // the hardware register accesses per part of the console (hw/mmio.cpp counts them), the game
 // code the interpreter ran, and how its sound and graphics were made. Written while playing to

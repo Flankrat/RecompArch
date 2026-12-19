@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Controllers on Android (platform/input.h): the app reads them (Android's InputDevice
 // gamepads, and its on-screen controls) and gives their state to NativeLibrary.setPad; the
 // game's input code (input/gamepad.cpp) reads it here as on the other platforms.

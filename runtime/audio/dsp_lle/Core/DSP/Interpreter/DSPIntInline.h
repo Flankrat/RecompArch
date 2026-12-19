@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // RecompArch: the DSP interpreter's instruction handlers and their helpers as inline definitions
 // (Dolphin's code, unchanged except marked inline: the .inl files), for every file that uses them:
 // the interpreter itself, its tables (which take their addresses) and the DSP code recompiled

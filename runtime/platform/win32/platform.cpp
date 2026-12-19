@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Windows implementation of platform/platform.h: process start and end, restarting, child
 // programs, paths, fonts, text conversion, clocks, threads, events, the scheduler's precise
 // timer, page allocation and message boxes.

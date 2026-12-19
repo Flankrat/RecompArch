@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // DXBC container helpers (dxbc_fixup.h): the container checksum and the pixel shader
 // declaration-order fix for DXVK 2.6.2.
 //

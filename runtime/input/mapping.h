@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Controller mappings, as Dolphin's emulated controller configurations: for each port of a
 // kind of controller (GameCube controller, Wii Remote, ...), which device inputs (devices.h)
 // drive each of its controls. The kinds are described by tables (gc_mapping.cpp,

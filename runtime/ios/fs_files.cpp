@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // /dev/fs and the NAND files opened through it, as RecompArch's request framework (ios.cpp)
 // makes them: each open file is an HleDeviceFile over the one FSDevice (Dolphin's proxy,
 // fs_proxy.cpp), known to it by its own handle number.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Keys and mouse buttons are identified by Windows virtual-key codes everywhere.
 #ifdef _WIN32

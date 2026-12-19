@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // (the native layer's state about the game's code is kept per program: game_addrs.h)
 #define PPC_OVERRIDE_MODE PER_PROGRAM
 // The native sound layer's step 5 (docs/fully-native.md 2b): the interrupts natively.

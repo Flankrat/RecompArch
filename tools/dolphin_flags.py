@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Makes the table of what each GameCube/Wii game needs beyond the defaults, from Dolphin's
 per-game settings: runtime/dolphin_game_flags.inc (included by runtime/dolphin_flags.cpp).
 

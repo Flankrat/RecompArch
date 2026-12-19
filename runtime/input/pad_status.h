@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // GameCube controller status as the game's PAD library returns it (PADRead), built from the
 // host gamepad. Kept free of the rest of the runtime so tools/pad_test can test it.

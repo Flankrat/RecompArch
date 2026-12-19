@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for a release's recipe "main_entries" (tools/regions.py) and how
 tools/build_generated.py's discovered_main adds them to the main.dol function starts, next
 to the program's recomp_discovered.txt lines.

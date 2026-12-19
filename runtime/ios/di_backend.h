@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // How /dev/di's commands are served and answered (di.cpp decides what each command does):
 //  * disc reads run in order on one background thread that writes straight into guest memory,
 //    so the game's thread never waits on the PC's disk (that made the audio stutter);

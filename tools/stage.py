@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stages each release's main.dol for recompiling: out/<id>/staging/main.dol.
 
   RECOMP_GAME=<game> python tools/stage.py [--gecko <game ID>=<file> ...]

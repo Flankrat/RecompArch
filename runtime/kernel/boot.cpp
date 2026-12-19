@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Sets up directly what a console leaves in memory by the time a game starts (IOS's memory
 // layout, the boot ROM's work, the apploader's results), for Wii and GameCube games alike.
 #include "boot.h"

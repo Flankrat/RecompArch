@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The game this checkout builds, and where its per-game files are.
 
   RECOMP_GAME=<game> python tools/game_config.py    prints the game, its folder and releases

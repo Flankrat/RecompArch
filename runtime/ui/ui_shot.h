@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // Test aid for UI screenshots: writes whatever render target is currently bound on a D3D11
 // context to an image file, so scripts can capture the launcher without a screen grabber

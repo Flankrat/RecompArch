@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Guest memory: the host address of every guest address, and big-endian accessors.
 #pragma once
 #include <cstdint>

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """LZX decompression: the Microsoft LZX of CAB files and of compressed Xbox 360 executables.
 
   import lzx
