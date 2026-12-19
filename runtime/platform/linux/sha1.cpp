@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SHA-1 for the Sha1 class and Sha1_Hash (sha1.h). Incorporates Steve Reid's public-domain
-// "SHA-1 in C" (public domain code can be relicensed; this file is GPL-2.0-or-later).
+// "SHA-1 in C" (public domain code can be relicensed; this file is GPL-3.0-or-later).
 //
 // Source: https://github.com/clibs/sha1, sha1.c at commit d65181228274bca116b64bc740d371214abfe124
 // ("Drop stdio.h include (#15)"). Original notice, kept as the source has it:

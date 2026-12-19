@@ -5,11 +5,9 @@
 // installs these games like any other and Play starts their program in place of this one,
 // with the installed data and the launcher's settings on its command line.
 //
-// Why a separate program and not part of this exe: the Xbox 360 runtime (ReXGlue SDK)
-// contains code under the Apache-2.0 licence, which is not compatible with version 2 of the
-// GPL. This program is GPL-2.0-or-later and stays usable under version 2, so the two are not
-// combined into one executable. Starting one program from another is allowed. Apache-2.0
-// code stays out of this program (see CONTRIBUTING.md).
+// Why a separate program: that is how the cores were first built, when RecompArch was
+// GPL-2.0-or-later and the Xbox 360 runtime's (ReXGlue SDK) Apache-2.0 code could not be
+// combined with it. Under GPL-3.0-or-later it can, so the cores may move into this exe.
 #include <filesystem>
 #include <string>
 #include <vector>

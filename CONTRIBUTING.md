@@ -57,9 +57,12 @@ These apply to every change.
    releases, players' game code; Android's app uses the NDK's clang). Microsoft's `cl` and
    GCC are not supported, so don't add workarounds for them. To move to a new LLVM, change
    the pin (version and SHA-256s) and fix what the new compiler reports.
-6. **The Xbox cores stay separate.** `cores/x360/`, `recipes/x360/` and `cores/xbox/` are
-   MIT-licensed programs of their own that the launcher only starts. They never share
-   code with the GPL parts, in either direction (README, "Licence"). The one thing both
+6. **The Xbox cores are separate programs, for now.** `cores/x360/`, `recipes/x360/` and
+   `cores/xbox/` are MIT-licensed programs of their own that the launcher only starts. Since
+   the move to GPL-3.0-or-later no licence keeps them apart any more (README, "Licence"), so
+   they can be brought into the main program; until that is done, and while those folders
+   stay MIT, they don't take code from the GPL parts (MIT code can go into the GPL parts,
+   not the other way round). The one thing both
    sides include is `cores/bridge/recomparch_pad_bridge.h` (MIT): the layout of the shared
    memory through which the launcher hands those programs their controllers. Keep it plain
    data and small inline readers; mapping logic belongs on the GPL side.
@@ -120,8 +123,9 @@ Follow the code around you. The main points:
 * **Comments say why.** Each file opens with a short description of what it is for;
   non-obvious code gets a comment explaining the reason, the hardware behaviour or the
   game that needs it. Keep them plain and short.
-* **Licence line first.** New files start with `// SPDX-License-Identifier: GPL-2.0-or-later`
-  (`MIT` inside the Xbox core folders; Dolphin's own header for files ported from it).
+* **Licence line first.** New files start with `// SPDX-License-Identifier: GPL-3.0-or-later`
+  (`MIT` inside the Xbox core folders; Dolphin's own header, with its `GPL-2.0-or-later`,
+  for files ported from it).
 * **Platform code goes in `runtime/platform/`**, one implementation per platform, behind
   the shared headers there. No `#ifdef _WIN32` blocks scattered through the runtime where
   a platform function would do.
@@ -146,7 +150,7 @@ tested (boots, menus, gameplay, how long) so the game gets the right status in t
   the change.
 * Update the docs your change makes wrong (README, `docs/`, `CREDITS.md`).
 * If an AI tool wrote part of it, say so. That is no mark against it here.
-* Say in the description that your work in it is under GPL-2.0-or-later (see
+* Say in the description that your work in it is under GPL-3.0-or-later (see
   [Licence of contributions](#licence-of-contributions)), and name anything in it that
   comes from another project.
 * A pull request that fails CI won't be merged; ask in the pull request if you can't tell
@@ -154,28 +158,32 @@ tested (boots, menus, gameplay, how long) so the game gets the right status in t
 
 ## Licence of contributions
 
-RecompArch is GPL-2.0-or-later, except the Xbox core folders (MIT) and
-`recipes/gc/melee/options/` (GPL-3.0); see the README's "Licence" and `CREDITS.md`.
+RecompArch is GPL-3.0-or-later, except the Xbox core folders (MIT),
+`recipes/gc/melee/options/` (GPL-3.0) and the files ported from Dolphin, which keep Dolphin's
+GPL-2.0-or-later notice; see the README's "Licence" and `CREDITS.md`.
 
-**Your own work in the GPL parts is contributed under GPL-2.0-or-later**: version 2 of the
+**Your own work in the GPL parts is contributed under GPL-3.0-or-later**: version 3 of the
 GNU General Public License or, at your option, any later version, the licence of the rest of
 the project. By sending a pull request you agree to that for everything in it that you
-wrote. New files carry the `GPL-2.0-or-later` SPDX line (see "Code style").
+wrote. New files carry the `GPL-3.0-or-later` SPDX line (see "Code style").
 
 RecompArch was GPL-2.0-only until 18 December 2026, because the code it started from
 (yunophilia's BlackKnightRecomp) is. That code was replaced by clean-room rewrites so the
-project could move to GPL-2.0-or-later, as Dolphin is; the
-[licence history](docs/licence-history.md) describes how. This section already asked for
-contributions under GPL-2.0-or-later before the move, so they needed no second round of
-asking.
+project could move to GPL-2.0-or-later, as Dolphin is, and then, on @@GPL3DATE@@, to
+GPL-3.0-or-later, so that one program can hold several console families and the Apache-2.0
+code they need; the [licence history](docs/licence-history.md) describes both moves. This
+section asked for contributions under GPL-2.0-or-later before the second move; the "or later"
+in those contributions is what lets them be distributed under GPL-3.0-or-later now, so they
+needed no second round of asking.
 
 Contributions to the Xbox core folders are under MIT, and to
 `recipes/gc/melee/options/` under GPL-3.0, like the rest of those folders.
 
-Code you bring from elsewhere must be compatible with GPL-2.0-or-later, and keeps its own
-licence and copyright notice: GPL-2.0-or-later, MIT, BSD, zlib and similar are fine for the
-GPL parts. GPL-2.0-only code can't be accepted there any more: it would tie the whole program
-to version 2 again. GPL-3.0-only and Apache-2.0 code can't be accepted there either (neither
-is compatible with version 2 of the GPL, which the program stays usable under), however good
-it is. Apache-2.0 code stays out of the main program so that the version-2 option remains
-real.
+Code you bring from elsewhere must be compatible with GPL-3.0-or-later, and keeps its own
+licence and copyright notice. Fine for the GPL parts: GPL-3.0-or-later, GPL-2.0-or-later,
+LGPL-2.1 and LGPL-3.0, MIT, BSD, zlib, Apache-2.0, MPL-2.0 (without the "Incompatible With
+Secondary Licenses" notice) and similar. Not accepted: GPL-2.0-only code (it can't be combined
+with version 3 at all), licences that forbid commercial use or changes, and proprietary SDKs
+that are not part of the operating system. GPL-3.0-only code can be combined, but it would
+make the whole program GPL-3.0-only (as Slippi's codes already do for a Melee build); ask in
+the pull request first.

@@ -791,13 +791,12 @@ uses the `windows-clang` preset's clang-cl.
    else (key bindings, more graphics options) is in the program's own overlay (F4). The
    program also runs on its own: `<app_name> --title.game_root=game/<release id>`.
 
-Why a separate program instead of building the game into the launcher's exe: ReXGlue's
-runtime includes code under the Apache-2.0 licence (glslang), which is incompatible with
-version 2 of the GPL. RecompArch's runtime is GPL-2.0-or-later and stays usable under
-version 2, so the two are never built into one executable; two programs, where one starts
-the other with a command line, are separate works. For the same reason `cores/x360/` and
-`recipes/x360/` are under the MIT licence (their LICENSE files) and must never take code
-from `runtime/` or `tools/`.
+Why a separate program instead of building the game into the launcher's exe: that is how
+the core was first built, while RecompArch was GPL-2.0-or-later and ReXGlue's Apache-2.0
+code (glslang, Vulkan-Headers) could not be combined with it. RecompArch is now
+GPL-3.0-or-later, which Apache-2.0 code fits, so the core can move into the launcher's exe.
+`cores/x360/` and `recipes/x360/` are under the MIT licence (their LICENSE files); while they
+stay MIT they don't take code from `runtime/` or `tools/` (GPL).
 
 ## Original Xbox games (`cores/xbox`)
 

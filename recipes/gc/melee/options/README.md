@@ -47,7 +47,7 @@ slippi-ssbm-asm; Hero88go and the Melee Unlocked contributors.
 ## Licence
 
 This folder is under the GPL-3.0 (`LICENSE`), the licence of slippi-ssbm-asm and Melee
-Unlocked, unlike the rest of RecompArch (GPL-2.0-or-later). The build compiles these codes into
-Melee's program, so that program combines both (the rest of RecompArch's "or later" lets it be
-used under the GPL-3.0 with them); like every game's program it also contains the game's own
-code, so it is built from your own disc for your own use and never shared.
+Unlocked; the rest of RecompArch is GPL-3.0-or-later. The build compiles these codes into
+Melee's program, so that program combines both. Slippi states no "or later", so a Melee build
+with these codes is under the GPL-3.0 only. Like every game's program it also contains the
+game's own code, so it is built from your own disc for your own use and never shared.

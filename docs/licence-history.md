@@ -1,12 +1,19 @@
 # Licence history
 
-RecompArch is licensed under GPL-2.0-or-later. Until 18 December 2026 it was GPL-2.0-only,
+RecompArch is licensed under GPL-3.0-or-later. Until 18 December 2026 it was GPL-2.0-only,
 because it began as a fork of yunophilia's
 [BlackKnightRecomp](https://github.com/yunophilia/BlackKnightRecomp), which is
-GPL-2.0-only. This page records how the project moved: what was replaced, how the new code
-was written, what text still matches BlackKnightRecomp and why, where the method has limits,
-and where the records are. It states what the project's own records show; it is not a legal
-opinion.
+GPL-2.0-only; it then moved to GPL-2.0-or-later, and on @@GPL3DATE@@ to GPL-3.0-or-later
+(see [The second move](#the-second-move-gpl-30-or-later)). This page records how the
+project moved: what was replaced, how the new code was written, what text still matches
+BlackKnightRecomp and why, where the method has limits, and where the records are. It
+states what the project's own records show; it is not a legal opinion.
+
+| Licence | Until | Last commit (tag) |
+|---|---|---|
+| GPL-2.0-only | 18 December 2026 | `last-gpl2-only` |
+| GPL-2.0-or-later | @@GPL3DATE@@ | `last-gpl2-or-later` |
+| GPL-3.0-or-later | now | |
 
 Thank you, yunophilia, for the project RecompArch grew from.
 
@@ -133,6 +140,8 @@ directed by the owner; each role was a separate session.
 | 16-18 Dec | the nine T3 units (in-session agents); the last, the recompiler's function generator, merged on 18 Dec |
 | 17-18 Dec | whole-tree pass: dry run, paperwork, rewrite batches R1-R9, final wording round |
 | 18 Dec | shipped recorded shader pipeline lists removed (owner ruling); C-group Fable review; N1 and O1 follow-ups; licence flip; follow-up batches R10, N2 (N2a-N2c) and R11 |
+| 18 Dec | licence audit for GPL-3.0-or-later (every component linked, bundled or fetched) |
+| @@GPL3SHORT@@ | second move: GPL-2.0-or-later to GPL-3.0-or-later (tag `last-gpl2-or-later` on the last commit before it) |
 
 ## What still matches BlackKnightRecomp, and why
 
@@ -235,6 +244,70 @@ blamed lines and 6-word overlaps were reworded).
   are open as follow-ups; the old-against-new picture proofs used Wii recordings, and a
   GameCube recording is to be added.
 
+## The second move: GPL-3.0-or-later
+
+On @@GPL3DATE@@ RecompArch moved from GPL-2.0-or-later to GPL-3.0-or-later. The last commit
+under GPL-2.0-or-later is tagged `last-gpl2-or-later`; everything up to it stays available
+under GPL-2.0-or-later.
+
+**Why.** RecompArch is meant to become one program for several console families, not a
+GameCube/Wii program with other consoles' games as separate programs beside it. The code such a
+program needs is not all compatible with version 2 of the GPL: Apache-2.0 code above all (the Xbox 360
+core's glslang and Vulkan-Headers inside ReXGlue, and later cores' libraries), which the GPL
+version 3 accepts and version 2 does not. Under GPL-2.0-or-later the project kept Apache-2.0
+code out of the main program and ran the Xbox cores as separate programs so that the version-2
+option stayed real; under GPL-3.0-or-later that rule is no longer needed, and the cores can
+move into the main program.
+
+**What was checked first.** A licence audit on 18 December 2026 (an engineering reading of
+licence texts and build files, not legal advice) went through every component linked into,
+bundled with or fetched for each shipped program: the Windows and Linux programs, the Android
+app and its core, the build kit and toolchain, both Xbox cores and their SDKs, and the game
+patches in the recipes. It found:
+
+- **Nothing that is GPL-2.0-only or otherwise incompatible with GPL-3.0.** Every Dolphin file
+  RecompArch ports is GPL-2.0-or-later upstream (checked file by file against Dolphin's
+  source at the ported commit); the other libraries are MIT, BSD, zlib, 0BSD, public domain,
+  MPL-2.0 (mGBA, without the "Incompatible With Secondary Licenses" notice), LGPL-2.1 (libusb,
+  vkd3d-shader, ReXGlue's FFmpeg and libmspack, xboxrecomp's parts from xemu),
+  GPL-2.0-or-later (xdelta3) or Apache-2.0. No Steamworks or other proprietary SDK is linked;
+  the operating systems' own libraries fall under the GPL's system library exception.
+- **Apache-2.0 code was already in the Android releases.** The Android app compiles AndroidX,
+  Material Components and the Kotlin standard library (Apache-2.0) into the same APK as
+  RecompArch's GPL code, and sentry-native always builds libunwindstack (Apache-2.0, from the
+  Android Open Source Project) into the Android program `librecomparch.so`. Under
+  GPL-2.0-or-later that was a conflict in the Android releases published before this move
+  (v0.1.51 among them), because Apache-2.0 is not compatible with version 2 of the GPL. Under
+  GPL-3.0-or-later it is allowed, so this move resolves it; the missing licence notices
+  (libunwindstack, sentry's mpack, nod's Rust crates) were added to the shipped `licenses/`
+  folder with the move.
+- **Nobody else needed asking.** The GPL-2.0-or-later code is the owner's (his commits and the
+  commits made for him), Dolphin's (whose "or later" allows GPL-3.0), and other projects'
+  compatible code under its own licence; BlackKnightRecomp's code had already been replaced.
+  RecompArch has had no outside contributors, and contributions were already asked for under
+  GPL-2.0-or-later, which can be distributed under GPL-3.0-or-later.
+
+**What changed.** The LICENSE file is now the GPL version 3 text. The owner's files' SPDX
+lines say `GPL-3.0-or-later`. Files ported from Dolphin keep Dolphin's copyright notice and
+its `GPL-2.0-or-later` line, as Dolphin wrote them; they are used inside the GPL-3.0-or-later
+program under Dolphin's "or later". MIT, Apache-2.0 and GPL-3.0 files (the Xbox core folders,
+the Gradle wrapper, Melee's Slippi options) keep their own licences. Slippi's Gecko codes are
+GPL-3.0 with no "or later", so a Melee build that includes them is GPL-3.0-only.
+
+**What this move rests on.** The move to GPL-2.0-or-later already depended on the clean-room
+rewrite of BlackKnightRecomp's code (GPL-2.0-only) described above, and this move depends on
+it in the same way, with higher stakes. Under GPL-2.0-or-later, a leftover that was judged
+to be BlackKnightRecomp's protected expression would at worst have left the program usable
+only under version 2. Under GPL-3.0-or-later the same leftover would be GPL-2.0-only code in a
+GPL-3.0 program, which the GPL does not allow. The [Limits](#limits-of-the-method) above
+apply here with that weight. Nothing the rewrite kept rests on version 2 itself: everything in
+[What still matches](#what-still-matches-blackknightrecomp-and-why) is kept because it is an
+interface, an API, a hardware or format fact, a fact about the games, a common idiom or
+someone else's compatible code, and those reasons hold the same under version 3.
+
+**What is given up.** Code written after the move is no longer GPL-2 compatible: it can't go
+into Dolphin or a GPL-2.0-only project unless its author licenses it to them separately.
+
 ## Where the records are
 
 The working records are kept by the maintainer outside this repository, in the relicense
@@ -249,7 +322,10 @@ work folder, and can be published or shown on request:
   tree;
 - the whole-tree dry runs and final counts, the order scan and its rulings, the C-group Fable
   review;
-- the list of deliberate behaviour differences (intended changes) and the follow-up list.
+- the list of deliberate behaviour differences (intended changes) and the follow-up list;
+- the GPL-3.0-or-later licence audit (18 December 2026) and the record of the second move
+  (which files were relabelled and which kept their licence line, with the check that only
+  licence lines changed).
 
 The check tools (similarity gate, scans, harnesses) are kept in the maintainer's toolbox and
 are not part of this repository either.
