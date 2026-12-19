@@ -172,6 +172,9 @@ Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the MIT licence (the
 file in each) instead of the GPL-2.0-or-later licence of the rest of RecompArch.
 `cores/xbox/` is MIT too: its host program (`cores/xbox/host/main.c`) is based on
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
+The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
+licences; `0004-mute-opens-no-audio-device.patch` changes `src/apu/apu_core.c`, which comes
+from xemu, so that patch is under LGPL-2.1-or-later like the file it changes.
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public

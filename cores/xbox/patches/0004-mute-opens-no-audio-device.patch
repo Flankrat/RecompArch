@@ -1,0 +1,29 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. RECOMP_MUTE=1 opens no audio device: the APU's start-up skips
+both XAudio2 and the waveOut fallback, so no sound can reach the speakers and the program has
+no audio session at all (before, the host only turned its session volume down with
+waveOutSetVolume, which does not reliably reach an XAudio2 output). Nothing is submitted;
+the APU is paced by the host clock exactly as when a device has stopped consuming. Without
+RECOMP_MUTE=1 nothing changes.diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
+index 8ae9b20..fec33ba 100644
+--- a/src/apu/apu_core.c
++++ b/src/apu/apu_core.c
+@@ -530,6 +530,17 @@ void mcpx_apu_monitor_init(MCPXAPUState *d, Error **errp)
+             apu_wav_open(wav, secs ? atof(secs) : 0.0);
+     }
+ 
++    /* RECOMP_MUTE=1: no audio device at all (neither XAudio2 nor waveOut is opened), so no
++     * sound can reach the speakers and no audio session exists. Nothing is submitted; the
++     * host clock paces the APU as it does when the device has stopped consuming. */
++    {
++        const char *mute = getenv("RECOMP_MUTE");
++        if (mute && mute[0] == '1') {
++            fprintf(stderr, "[APU] muted (RECOMP_MUTE=1): no audio device is opened\n");
++            return;
++        }
++    }
++
+     /* Try XAudio2 first (lower latency) */
+     if (xa2_init()) {
+         /* Pacing marks in samples (xa2_pacing_marks): high is all the
+
