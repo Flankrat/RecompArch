@@ -47,6 +47,15 @@ option(RECOMP_CORE_PLAYER_BUILD "Build only the games' console family libraries 
 option(RECOMP_CORE_NO_GAMES "Build no game, even one with recompiled code" OFF)
 
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+# XInput's import library: the Windows SDK's xinput.lib is XInput 1.4 (xinput1_4.dll, part of
+# Windows 8 and later); MinGW-w64's libxinput.a is XInput 1.3 (xinput1_3.dll, only from the old
+# DirectX redistributable, missing on a clean Windows), so the MinGW build (a player's kit,
+# cmake/llvm-mingw-toolchain.cmake) names 1.4 itself
+if(MINGW)
+    set(RECOMP_XINPUT_LIB xinput1_4)
+else()
+    set(RECOMP_XINPUT_LIB xinput)
+endif()
 # The generated C is best compiled with clang-cl (Visual Studio's "C++ Clang Compiler for
 # Windows"): MSVC's optimizer can run for half an hour or more on a single generated file
 # (it did on Sonic Riders' DirectSound code), which clang-cl compiles in seconds.
@@ -107,7 +116,7 @@ if(NOT RECOMP_CORE_PLAYER_BUILD)
     add_executable(recomparch_xbox_check selftest/main.c)
     # (xboxrecomp's input layer too, as a game's program links it)
     if(WIN32)
-        target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
+        target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input ${RECOMP_XINPUT_LIB})
     else()
         # Linux (batch 11 of the Xbox cores plan): every runtime library, as a game links them
         # (xboxrecomp's umbrella target: SDL2, OpenGL, OpenSSL), so CI shows they build and
