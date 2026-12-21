@@ -24,7 +24,12 @@
 //    partition offset for images with two data partitions, none, a count the file cannot hold or a
 //    table past the end, raw reads in range / at the end / past it, the header, FST and data folder
 //    accessors, an image named by a non-ASCII UTF-8 path, no image or a missing one, a failed open
-//    that is retried, and by-path reads with a mod overlay and different letter case.
+//    that is retried, and by-path reads with a mod overlay and different letter case;
+//  * the disc layer on discs made for the rest (DiscInitialStateTests, DiscFixtureTests): its state before
+//    the first Disc_Open, a capital Z in a mod-replaced file's name found by any letter case, a file of no
+//    bytes, a Shift JIS name from the FST, a non-ASCII data folder, an image whose path text is a disc
+//    file's text plus a letter, a file replaced on the host while the game holds it open (the share mode on
+//    Windows), the open-file cache (at most 64 open files; a file read repeatedly opened once).
 // Usage: recomparch_nand_test (no arguments). Prints each failed check; exits non-zero if any failed.
 #include "ios/device.h"
 #include "ios/disc.h"
@@ -648,14 +653,15 @@ static void PushBigEndian32(std::vector<uint8_t>& bytes, uint32_t value)
 // disc (bytes, not yet divided by 4), how long it is and the byte it is filled with
 struct FixtureDiscFile
 {
-    const char* fstPath;
+    std::string fstPath;    // as stored in fst.bin (raw bytes: may be Shift JIS)
     uint64_t discOffset;
     uint32_t length;
     char fill;
+    std::string hostPath;   // the same file's path under files/ as UTF-8 when it differs from fstPath
 };
 
 // the disc's files, in FST order (a folder's entry is made before its first file)
-static const FixtureDiscFile kFixtureFiles[] = {
+static const std::vector<FixtureDiscFile> kFixtureFiles = {
     {"dir/a.bin", 0x10000, 0x10, 'A'},
     {"b.bin", 0x10100, 0x10, 'B'},
     {"c.bin", 0x3FFFFF000ull, 0x10, 'C'},   // (high up: a bigger mod file has no room above it)
@@ -668,7 +674,7 @@ constexpr uint64_t kFixtureFstAt = 0x5000;
 // builds fst.bin from kFixtureFiles: 12-byte entries (the root first), then the name table.
 // A folder entry: flag 1 | name offset, its parent's index, the index just past its contents.
 // A file entry: flag 0 | name offset, disc offset / 4, length.
-static std::vector<uint8_t> BuildFixtureFst()
+static std::vector<uint8_t> BuildFixtureFst(const std::vector<FixtureDiscFile>& discFiles = kFixtureFiles)
 {
     struct Node
     {
@@ -692,7 +698,7 @@ static std::vector<uint8_t> BuildFixtureFst()
         return at;
     };
 
-    for (const FixtureDiscFile& file : kFixtureFiles)
+    for (const FixtureDiscFile& file : discFiles)
     {
         // split the path into its folders and its file name
         std::vector<std::string> parts;
@@ -732,7 +738,7 @@ static std::vector<uint8_t> BuildFixtureFst()
 
 // writes the whole synthetic disc under `dir`: sys/ (boot.bin, bi2.bin, apploader.img, main.dol,
 // fst.bin) and files/ (one host file per kFixtureFiles row)
-static void WriteFixtureDisc(const fs::path& dir)
+static void WriteFixtureDisc(const fs::path& dir, const std::vector<FixtureDiscFile>& discFiles = kFixtureFiles)
 {
     // boot.bin: the game ID, then (a Wii disc) main.dol's and the FST's offsets / 4 at 0x420
     std::vector<uint8_t> boot{'R', 'T', 'S', 'T', '0', '1'};
@@ -740,7 +746,7 @@ static void WriteFixtureDisc(const fs::path& dir)
     PushBigEndian32(boot, (uint32_t)(kFixtureDolAt >> 2));
     PushBigEndian32(boot, (uint32_t)(kFixtureFstAt >> 2));
     boot.resize(0x440, 0);
-    const std::vector<uint8_t> fst = BuildFixtureFst();
+    const std::vector<uint8_t> fst = BuildFixtureFst(discFiles);
 
     // the system files: name under sys/ and contents
     const std::pair<const char*, std::string> systemFiles[] = {
@@ -752,8 +758,9 @@ static void WriteFixtureDisc(const fs::path& dir)
     };
     for (const auto& [name, contents] : systemFiles)
         WriteHostFile(dir / "sys" / name, contents);
-    for (const FixtureDiscFile& file : kFixtureFiles)
-        WriteHostFile(dir / "files" / U8(file.fstPath), std::string(file.length, file.fill));
+    for (const FixtureDiscFile& file : discFiles)
+        WriteHostFile(dir / "files" / U8((file.hostPath.empty() ? file.fstPath : file.hostPath).c_str()),
+                      std::string(file.length, file.fill));
 }
 
 // ---- the file texts disc.cpp reports to the TAS runtime:
@@ -1051,6 +1058,175 @@ static void DiscLayerTests(const fs::path& root)
     CheckGoldenLines("disc layer", want, got);   // (63 lines; 62 off Windows)
 }
 
+// ---- the disc layer on discs made for the cases the golden lines above cannot reach (R4 mutants
+// D01-D04, D16-D20). Every disc is synthetic and written under the test's own folder; no game data.
+
+// the disc's state before the first Disc_Open (R4 mutants D19, D20: the file table and the partition
+// offset start empty / 0). Must run first in main(): any Disc_Open resets the state to what this checks.
+static void DiscInitialStateTests()
+{
+    CHECK(Disc_Fst().empty());
+    CHECK(Disc_PartitionOffset() == 0);
+    CHECK(Disc_DataDir().empty());
+    CHECK(Disc_RecentFiles().empty());
+    const uint8_t* header = Disc_Header();
+    CHECK(header != nullptr && std::all_of(header, header + 0x440, [](uint8_t b) { return b == 0; }));
+    // reads with no disc open: raw reads say so and give zeros, partition reads give zeros
+    std::vector<uint8_t> raw(8, 0xEE), part(8, 0xEE);
+    CHECK(!Disc_ReadRaw(0, 8, raw.data()) && raw == std::vector<uint8_t>(8, 0));
+    CHECK(Disc_ReadPartition(0, 8, part.data()) && part == std::vector<uint8_t>(8, 0));
+}
+
+// the number of handles (Windows) or file descriptors (Linux) this process holds; -1 where not known
+static long OpenHandleCount()
+{
+#ifdef _WIN32
+    DWORD count = 0;
+    return GetProcessHandleCount(GetCurrentProcess(), &count) ? static_cast<long>(count) : -1;
+#else
+    std::error_code ec;
+    long count = 0;
+    for (fs::directory_iterator it("/proc/self/fd", ec), end; !ec && it != end; it.increment(ec)) count++;
+    return ec ? -1 : count;
+#endif
+}
+
+static std::string GenericUtf8(const fs::path& p)
+{
+    const std::u8string u = p.generic_u8string();
+    return std::string(u.begin(), u.end());
+}
+
+static void DiscFixtureTests(const fs::path& root)
+{
+    using Texts = std::vector<std::string>;
+    // fullwidth "stg" as the disc stores it (Shift JIS) and as the installer names the host file (UTF-8)
+    const std::string sjisName = "\x82\x93\x82\x94\x82\x87", sjisHost = "\xEF\xBD\x93\xEF\xBD\x94\xEF\xBD\x87";
+    const std::vector<FixtureDiscFile> extras = {
+        {"ZDir/Zed.BIN", 0x10000, 0x10, 'Z', ""},   // a capital Z in a folder and in a file name (D01)
+        {"e.bin", 0x10080, 0, 'E', ""},             // a file of no bytes (D04)
+        {sjisName, 0x10100, 0x10, 'S', sjisHost},   // a name in the disc's Shift JIS (D03)
+    };
+    // the data folder's name is not ASCII (D03: on Windows its text must not go through the code page)
+    const fs::path dir = root / U8("d\xC3\xA4ta \xE6\x97\xA5");
+    WriteFixtureDisc(dir, extras);
+    const std::string dataDir = GenericUtf8(dir);   // (forward slashes: the texts below are built from it)
+    const fs::path zHost = dir / "files" / "ZDir" / "Zed.BIN";
+    std::vector<uint8_t> buf;
+    const auto readPart = [&](uint64_t offset, uint32_t len) {
+        s_tasFiles.clear();
+        buf.assign(len, 0xEE);
+        Disc_ReadPartition(offset, len, buf.data());
+        return s_tasFiles;
+    };
+
+    // an empty file is not a piece: a read across its place reports the files around it and not it
+    s_overlay.clear();
+    CHECK(Disc_Open(dataDir, "", {}));
+    CHECK(Disc_DataDir() == dataDir);
+    CHECK(readPart(0x10000, 0x200) == (Texts{dataDir + "/files/ZDir/Zed.BIN", dataDir + "/files/" + sjisHost}));
+    CHECK(buf[0] == 'Z' && buf[0x0F] == 'Z' && buf[0x10] == 0 && buf[0x80] == 0 && buf[0x100] == 'S' && buf[0x10F] == 'S');
+    // the Shift JIS name reached the host as UTF-8 (the file was found: its bytes were read) and the
+    // disc's FST still holds the Shift JIS bytes
+    const std::vector<uint8_t> sjisBytes(sjisName.begin(), sjisName.end());   // (unsigned, to compare with the FST)
+    CHECK(std::search(Disc_Fst().begin(), Disc_Fst().end(), sjisBytes.begin(), sjisBytes.end()) != Disc_Fst().end());
+
+    // letter case of by-path reads: the overlay is keyed by the disc's own spelling (a name with capitals
+    // and a Z) and found by the same name in any case, 'Z' included (D01)
+    const fs::path modZ = root / "mods" / "z.bin";
+    WriteHostFile(modZ, std::string(0x10, 'W'));
+    s_overlay = {{"ZDir/Zed.BIN", {modZ, 0x10, 0}}};
+    CHECK(Disc_Open(dataDir, "", {}));
+    for (const char* path : {"zdir/zed.bin", "ZDIR/ZED.BIN", "ZDir/Zed.BIN", "zDIR/zED.bin"})
+    {
+        std::string out;
+        CHECK(Disc_ReadFileByPath(path, out) && out == std::string(0x10, 'W'));
+    }
+    {
+        std::string out;
+        CHECK(!Disc_ReadFileByPath("zdir/zed.bin.x", out));   // (not a prefix match)
+        CHECK(Disc_ReadFileByPath(sjisHost, out) && out == std::string(0x10, 'S'));   // (not in the overlay: the disc folder's file)
+    }
+    s_overlay.clear();
+
+    // the image's cache key is its path text. This image is named like a disc file's text plus one
+    // letter, so a key that lost its last byte (D02) would be the disc file's key: the image and the
+    // file would share one stream
+    {
+        const fs::path imagePath = dir / "files" / "ZDir" / "Zed.BIN1";
+        const size_t size = 0x41000;
+        WriteHostFile(imagePath, ProbeImage({{0x1230000, 0}}, 1, 0x40020, size));
+        CHECK(Disc_Open(dataDir, GenericUtf8(imagePath), {}));
+        CHECK(Disc_PartitionOffset() == 0x1230000);
+        readPart(0x10000, 0x10);   // (the file's own bytes, not the image's)
+        CHECK(buf == std::vector<uint8_t>(0x10, 'Z'));
+        std::vector<uint8_t> head(16, 0xEE);
+        CHECK(Disc_ReadRaw(0, 16, head.data()));
+        CHECK(head[0] == 0x10 && head[15] == 0x1F);   // (the image's first bytes, from ProbeImage)
+        readPart(0x10000, 0x10);
+        CHECK(buf == std::vector<uint8_t>(0x10, 'Z'));
+    }
+
+    // a host file replaced while the game runs (a mod manager): the stream the game holds goes on
+    // reading the file it opened, and the next start reads the new one. On Windows this needs the file
+    // opened with every share mode (D18); elsewhere it holds anyway
+    CHECK(Disc_Open(dataDir, "", {}));
+    readPart(0x10000, 0x10);
+    CHECK(buf == std::vector<uint8_t>(0x10, 'Z'));
+    {
+        std::ofstream append(zHost, std::ios::binary | std::ios::app);   // (a writer while the game has it open)
+        CHECK(append.is_open());
+        append << "XX";
+        append.close();
+        CHECK(!append.fail());
+    }
+    std::error_code ec;
+    fs::rename(zHost, dir / "files" / "ZDir" / "Zed.away", ec);
+    CHECK(!ec);
+    WriteHostFile(zHost, std::string(0x10, 'N'));
+    readPart(0x10000, 0x10);
+    CHECK(buf == std::vector<uint8_t>(0x10, 'Z'));   // (the opened file, not the new one)
+    CHECK(Disc_Open(dataDir, "", {}));
+    readPart(0x10000, 0x10);
+    CHECK(buf == std::vector<uint8_t>(0x10, 'N'));   // (a new start: the new file)
+
+    // the open-file cache: 150 files, one read each. The cache holds at most 64 open files and starts
+    // again when it is full (D16: never flushed would hold all 150); a file read again and again is
+    // opened once (D17: opened for every read, each stream left open)
+    std::vector<FixtureDiscFile> many;
+    for (int i = 0; i < 150; i++)
+    {
+        char name[32];
+        snprintf(name, sizeof name, "m/f%03d.bin", i);
+        many.push_back({name, 0x20000u + static_cast<uint64_t>(i) * 0x40, 4, static_cast<char>('a' + i % 26), ""});
+    }
+    const fs::path manyDir = root / "many";
+    WriteFixtureDisc(manyDir, many);
+    CHECK(Disc_Open(Utf8(manyDir), "", {}));
+    const auto readMany = [&](int i) {
+        readPart(0x20000u + static_cast<uint64_t>(i) * 0x40, 4);
+        return buf == std::vector<uint8_t>(4, static_cast<uint8_t>('a' + i % 26));
+    };
+    CHECK(readMany(0));   // (the first open may start things up: count from here)
+    const long beforeMany = OpenHandleCount();
+    bool allRead = true;
+    for (int i = 1; i < 150; i++) allRead = readMany(i) && allRead;
+    CHECK(allRead);
+    const long afterMany = OpenHandleCount();
+    if (beforeMany >= 0 && afterMany >= 0)
+    {
+        // (150 files with a flush each time 64 are held leave 22 open; none or all 150 would be wrong)
+        CHECK(afterMany - beforeMany >= 10 && afterMany - beforeMany <= 64);
+    }
+    CHECK(readMany(0));   // (flushed meanwhile: opened again)
+    const long beforeAgain = OpenHandleCount();
+    bool againOk = true;
+    for (int n = 0; n < 100; n++) againOk = readMany(0) && againOk;
+    CHECK(againOk);
+    const long afterAgain = OpenHandleCount();
+    if (beforeAgain >= 0 && afterAgain >= 0) CHECK(afterAgain - beforeAgain <= 2);
+}
+
 int main()
 {
 #ifndef _WIN32
@@ -1068,6 +1244,7 @@ int main()
     VirtualAlloc(g_base + 0x80000000u, 0x01800000, MEM_COMMIT, PAGE_READWRITE);
 #endif
 
+    DiscInitialStateTests();   // (first: before any Disc_Open)
     const fs::path base = FreshTestRoot("recomparch_nand_test");
     std::error_code ec;
     s_root = Utf8(base / "host");
@@ -1082,6 +1259,7 @@ int main()
     DIBootTests();
     DiscTextTests(base / "disctext");
     DiscLayerTests(base / "discprobe");
+    DiscFixtureTests(base / "discfix");
     EmulationKernel::Get().SetFS(nullptr);
     fs::remove_all(base, ec);
 
