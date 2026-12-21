@@ -22,16 +22,17 @@
 #endif
 
 /* key                  ReXGlue setting
- * gpu_driver           gpu.driver (Vulkan joins once the compositor takes Vulkan frames, batch 7b)
+ * graphics_api         gpu.driver (auto: Direct3D 12 on Windows, Vulkan elsewhere; the same row
+ *                      batch 7b adds, so its "vulkan" choice joins here when the compositor takes
+ *                      Vulkan frames)
  * anisotropy           gpu.anisotropic_override
  * antialiasing         gpu.xenos.swap_post_effect
  * readback_resolve     gpu.xenos.readback_resolve
  * language             kernel.user_language */
 static const RaSetting kRaX360Settings[] = {
-    { "gpu_driver", "Graphics API",
-      "What draws the game's pictures. Direct3D 12 is the one the hub can show today; Vulkan comes with a later "
-      "update.",
-      "graphics", RA_SETTING_CHOICE, "d3d12", "d3d12=Direct3D 12", 0, 0, 0 },
+    { "graphics_api", "Graphics API",
+      "What Xbox 360 games draw with. Automatic: Direct3D 12 on Windows. Takes effect when a game starts.",
+      "graphics", RA_SETTING_CHOICE, "auto", "auto=Automatic|d3d12=Direct3D 12", 0, 0, 0 },
     { "anisotropy", "Anisotropic filtering",
       "Keeps textures sharp on surfaces seen at a slant (roads, floors). Higher costs a little speed. As the game "
       "asks: the game's own choice.",

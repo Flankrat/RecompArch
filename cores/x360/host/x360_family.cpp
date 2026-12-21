@@ -816,7 +816,7 @@ struct RexRow {
   const char* rex;
 };
 const RexRow kRexRows[] = {
-    {"gpu_driver", "gpu.driver"},
+    {"graphics_api", "gpu.driver"},
     {"anisotropy", "gpu.anisotropic_override"},
     {"antialiasing", "gpu.xenos.swap_post_effect"},
     {"readback_resolve", "gpu.xenos.readback_resolve"},
@@ -829,11 +829,20 @@ const RaSetting* RowOf(const char* key) {
   return nullptr;
 }
 
-// A row's value in use (the hub's), else its default
+// A row's value in use (the hub's), else its default; graphics_api's "auto" becomes the driver it
+// means on this system (ReXGlue's gpu.driver knows no "auto")
 std::string RowValue(const RaSetting& row) {
   const std::string key = std::string("x360.") + row.key;
   const char* v = g_host ? g_host->setting(g_host, key.c_str()) : nullptr;
-  return v ? v : row.def;
+  std::string value = v ? v : row.def;
+  if (std::strcmp(row.key, "graphics_api") == 0 && value == "auto") {
+#ifdef _WIN32
+    value = "d3d12";
+#else
+    value = "vulkan";
+#endif
+  }
+  return value;
 }
 
 // The rows into ReXGlue's registry at the command line's layer (above its own config file and

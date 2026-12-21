@@ -557,7 +557,7 @@ static void GoldenDefaults()
     // lines above, every console's and GameCube/Wii's, are unchanged)
     std::string want = kGolden;
     if (AppInfo::kHasXbox360)
-        want += "[x360]\n" "gpu_driver = d3d12\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
+        want += "[x360]\n" "graphics_api = auto\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
                 "language = 1\n";
     if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
@@ -600,7 +600,7 @@ static void FamilyRowsCases(const fs::path& tmp)
     CHECK(Config_Family(c, "x360.anisotropy") == "5");
     CHECK(Config_Family(c, "x360.language") == "1" && !c.familySettings.count("x360.language"));
     CHECK(Config_Family(c, "x360.future_key") == "some text");
-    CHECK(Config_Family(c, "x360.gpu_driver") == "d3d12");   // (not in the text: its default)
+    CHECK(Config_Family(c, "x360.graphics_api") == "auto");   // (not in the text: its default)
     CHECK(Config_Family(c, "xbox.widescreen") == "1");
     CHECK(Config_Family(c, "xbox.raster_threads") == "64");
     CHECK(Config_Family(c, "xbox.hrtf") == "0");
@@ -619,7 +619,7 @@ static void FamilyRowsCases(const fs::path& tmp)
         CHECK(TextValue(t, "[Video]", "anisotropy") == "1");
         Config back = Parsed(t);
         bool same = true;
-        for (const char* k : { "x360.anisotropy", "x360.language", "x360.future_key", "x360.gpu_driver", "xbox.widescreen",
+        for (const char* k : { "x360.anisotropy", "x360.language", "x360.future_key", "x360.graphics_api", "xbox.widescreen",
                                "xbox.raster_threads", "xbox.hrtf", "xbox.texture_filter" })
             same &= Config_Family(back, k) == Config_Family(c, k);
         CHECK(same);
