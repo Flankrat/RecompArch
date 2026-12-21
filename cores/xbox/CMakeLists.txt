@@ -35,6 +35,16 @@ endif()
 
 set(RECOMP_GAMES "" CACHE STRING "Xbox games to build (recipe folder names, ;-separated); empty: every one with recompiled code")
 set(RECOMP_XBOX_OUT_DIR "${RECOMPARCH_ROOT}/out/cores/xbox" CACHE PATH "Folder the games' programs are built into")
+# Where generate.py put each game's recompiled C (<this>/<game>/gen/), and where the installed
+# games are (<release id>/default.xbe; the program's icon only). A player's hub keeps both in
+# the game's own folder (tools/build_xbox_code.py, batch 10).
+set(RECOMP_XBOX_GEN_ROOT "${RECOMPARCH_ROOT}/out/xbox" CACHE PATH "Folder holding <game>/gen/ (cores/xbox/generate.py)")
+set(RECOMP_GAME_INSTALL_DIR "${RECOMPARCH_ROOT}/game" CACHE PATH "Folder holding the installed games' <release id> folders")
+# A player's build (tools/build_xbox_code.py, from the build kit next to RecompArch.exe): only the
+# listed game's console family library, no program, self-test or icon
+option(RECOMP_CORE_PLAYER_BUILD "Build only the games' console family libraries (a player's build kit)" OFF)
+# No game at all (a release's own build: cmake/cores.cmake sets it when RECOMP_BUILD_GAME_CODE is off)
+option(RECOMP_CORE_NO_GAMES "Build no game, even one with recompiled code" OFF)
 
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 # The generated C is best compiled with clang-cl (Visual Studio's "C++ Clang Compiler for
@@ -61,9 +71,17 @@ add_compile_definitions(RECOMP_ICALL_FEEDBACK)
 # fixes and why) until upstream has them. Each is applied to the clone once with git: one that
 # is already in (it reverses cleanly) is left alone, and one that applies neither way stops
 # the configure, so a build never mixes a patched and an unpatched toolkit by surprise.
-find_package(Git QUIET)
 file(GLOB RECOMP_XBOX_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
 list(SORT RECOMP_XBOX_PATCHES)
+# A toolkit fetched by tools/fetch_cores.py has every patch in already (its .recomparch-source
+# names them, and its folder name is a hash of them): nothing to apply, and no git needed (a
+# player's build kit has none; batch 10)
+if(EXISTS "${XBOXRECOMP_DIR}/.recomparch-source")
+    set(RECOMP_XBOX_PATCHES "")
+    message(STATUS "cores/xbox: the toolkit was fetched with its patches (${XBOXRECOMP_DIR}/.recomparch-source)")
+else()
+    find_package(Git QUIET)
+endif()
 foreach(p IN LISTS RECOMP_XBOX_PATCHES)
     get_filename_component(pname "${p}" NAME)
     if(NOT GIT_FOUND)
@@ -83,23 +101,26 @@ foreach(p IN LISTS RECOMP_XBOX_PATCHES)
 endforeach()
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
-# No game needed: the toolkit's libraries build and link with this project
-add_executable(recomparch_xbox_check selftest/main.c)
-# (xboxrecomp's input layer too, as a game's program links it)
-if(WIN32)
-    target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
-else()
-    # Linux (batch 11 of the Xbox cores plan): every runtime library, as a game links them
-    # (xboxrecomp's umbrella target: SDL2, OpenGL, OpenSSL), so CI shows they build and
-    # link here with the pinned clang
-    target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+if(NOT RECOMP_CORE_PLAYER_BUILD)
+    # No game needed: the toolkit's libraries build and link with this project (a player's build
+    # makes only its game's library: none of these checks)
+    add_executable(recomparch_xbox_check selftest/main.c)
+    # (xboxrecomp's input layer too, as a game's program links it)
+    if(WIN32)
+        target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
+    else()
+        # Linux (batch 11 of the Xbox cores plan): every runtime library, as a game links them
+        # (xboxrecomp's umbrella target: SDL2, OpenGL, OpenSSL), so CI shows they build and
+        # link here with the pinned clang
+        target_link_libraries(recomparch_xbox_check PRIVATE xboxrecomp)
+    endif()
+    target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 endif()
-target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
 # linked: the boot needs a game's recompiled code.) Windows only: both are Win32 code for now
-# (Linux: cores/xbox/game.cmake lists what they need).
-if(WIN32)
+# (Linux: cores/xbox/game.cmake lists what they need). Not in a player's build.
+if(WIN32 AND NOT RECOMP_CORE_PLAYER_BUILD)
     add_library(recomparch_xbox_family_compile OBJECT host/family.c host/boot.c)
     target_compile_definitions(recomparch_xbox_family_compile PRIVATE RX_TITLE="compile check" RX_RELEASE="none")
     target_include_directories(recomparch_xbox_family_compile PRIVATE "${RECOMPARCH_ROOT}/runtime/family"
@@ -109,10 +130,13 @@ endif()
 
 include(game.cmake)
 # the programs' icons from their games (RecompArch's cmake/game_icon.cmake); the resource
-# compiler for them on Windows (not allowed inside the function)
-include("${RECOMPARCH_ROOT}/cmake/game_icon.cmake")
-if(WIN32)
-    enable_language(RC)
+# compiler for them on Windows (not allowed inside the function). A player's build makes no
+# program, so it needs neither.
+if(NOT RECOMP_CORE_PLAYER_BUILD)
+    include("${RECOMPARCH_ROOT}/cmake/game_icon.cmake")
+    if(WIN32)
+        enable_language(RC)
+    endif()
 endif()
 
 # the recipes of this core
@@ -125,7 +149,7 @@ foreach(json ${recipes})
     endif()
     get_filename_component(dir "${json}" DIRECTORY)
     get_filename_component(game "${dir}" NAME)
-    if(RECOMP_GAMES AND NOT game IN_LIST RECOMP_GAMES)
+    if(RECOMP_CORE_NO_GAMES OR (RECOMP_GAMES AND NOT game IN_LIST RECOMP_GAMES))
         continue()
     endif()
     recomparch_xbox_game("${dir}")

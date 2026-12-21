@@ -116,6 +116,11 @@ def main():
     # without --require a missing CLI or sign-in is a note and exit code 0 (a developer's
     # package isn't held up by it); with it, an error
     skipped = 2 if a.require else 0
+    # a test package nobody will run but its maker (the toolbox's release check, a lane's player
+    # test) has no crash reports to match: RECOMP_NO_SYMBOLS=1 leaves Sentry alone
+    if os.environ.get('RECOMP_NO_SYMBOLS') == '1':
+        print('sentry_symbols: RECOMP_NO_SYMBOLS=1: the debug files were not uploaded')
+        return skipped
     clis = find_clis()
     if not clis:
         print('sentry_symbols: Sentry\'s CLI not found ("sentry" or "sentry-cli" on the PATH, or SENTRY_CLI): '

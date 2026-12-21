@@ -27,8 +27,12 @@
 #                  (tools/stage_build_kit.py; needs Python 3.14+ here)
 #   -DistDir       the folder the program's folder goes into (default dist), e.g.
 #                  dist\publish, so it never mixes with a folder that holds game data
+#   -CoresBuild    with -Kit: the program's build folder, built with -DRECOMP_BUILD_CORES=ON: the
+#                  kit also gets what an Xbox / Xbox 360 game's library is built with on the
+#                  player's PC, and the cores' runtime (ReXGlue's DLLs) the game plays with
+#                  (tools/stage_build_kit.py --cores-build; batch 10)
 param([string]$App = "", [switch]$LinkGameData, [switch]$CopySaves, [string]$From = "", [switch]$Kit, [string]$DistDir = "",
-      [switch]$GameCode)
+      [switch]$GameCode, [string]$CoresBuild = "")
 if ($Kit -and $GameCode) { throw "-Kit (a folder to publish) and -GameCode (the game's code) don't go together" }
 $root = Split-Path -Parent $PSScriptRoot
 $outDir = if ($From) { (Resolve-Path $From).Path } else { Join-Path $root "out" }
@@ -92,9 +96,11 @@ if ($recipe -and $recipe.core -in @("core_x360", "core_xbox")) {
     "  + cores\$console\$App.exe"
 }
 if ($Kit) {
-    & py -3 (Join-Path $PSScriptRoot "stage_build_kit.py") --dest $dist --app $App
+    $coresArgs = @()
+    if ($CoresBuild) { $coresArgs = @('--cores-build', $CoresBuild) }
+    & py -3 (Join-Path $PSScriptRoot "stage_build_kit.py") --dest $dist --app $App @coresArgs
     if ($LASTEXITCODE -ne 0) { throw "staging the build kit failed" }
-    "  + build kit (tools, runtime, recipes, clang, lld, Python)"
+    "  + build kit (tools, runtime, recipes, clang, lld, Python$(if ($CoresBuild) { '; the Xbox and Xbox 360 cores' }))"
 }
 if ($LinkGameData -and $recipe) {
     New-Item -ItemType Directory -Force (Join-Path $dist "game") | Out-Null

@@ -153,36 +153,54 @@ foreach ($json in Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | So
     }
     if ($LASTEXITCODE -ne 0) { "   packaging FAILED"; $failed += $game }
 }
-# the hub: every GameCube / Wii game in one program (RECOMP_GAMES as a ;-list), no game code
+# the hub: every game in one program (RECOMP_GAMES as a ;-list), no game code. The Xbox and
+# Xbox 360 games too (owner decision D6, Dec 18 2026: the console families are always in the
+# package; batch 10): the program is built with their cores (-DRECOMP_BUILD_CORES=ON; no game of
+# theirs is built either, cmake/cores.cmake), and its kit gets what their libraries are built
+# with on the player's PC and the cores' runtime (package.ps1 -CoresBuild).
 if ($Publish -and $Hub) {
     $hubGames = @(Get-ChildItem (Join-Path $root 'recipes\*\*\recipe.json') | Sort-Object FullName | Where-Object {
-        (Get-Content $_.FullName -Raw | ConvertFrom-Json).core -eq 'core_gc_wii' -and
+        (Get-Content $_.FullName -Raw | ConvertFrom-Json).core -in @('core_gc_wii', 'core_x360', 'core_xbox') -and
         (-not $Games.Count -or $_.Directory.Name -in $Games) } | ForEach-Object { $_.Directory.Name })
     $bin = Join-Path $root 'build\pub-hub'
     "== hub ($($hubGames -join ', ')) -> $publishDir\RecompArch"
     New-Item -ItemType Directory -Force $bin | Out-Null
     $log = Join-Path $bin 'package.log'
-    cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler -DRECOMP_BUILD_GAME_CODE=OFF `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg > `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
-    if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
-    else {
-        & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'package.ps1') -App RecompArch -From (Join-Path $bin 'out') -Kit -DistDir $publishDir
+    # the cores' toolkits at their pinned commits with RecompArch's patches (once; then from the cache)
+    # (cmd does the redirection: under 'Stop' a native program's stderr would be an error here)
+    foreach ($key in 'rexglue', 'xboxrecomp') {
+        cmd /d /c "py -3 `"$(Join-Path $PSScriptRoot 'fetch_cores.py')`" $key >> `"$log`" 2>&1"
+        if ($LASTEXITCODE -ne 0) { "   fetching $key FAILED (log: $log)"; $failed += 'hub' }
+    }
+    if ($failed -notcontains 'hub') {
+        cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+        if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
+    }
+    if ($failed -notcontains 'hub') {
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'package.ps1') -App RecompArch -From (Join-Path $bin 'out') -Kit -DistDir $publishDir -CoresBuild $bin
         if ($LASTEXITCODE -ne 0) { "   packaging FAILED"; $failed += 'hub' }
         else {
-            # the program's debug files to Sentry, for the crash reports players send of this build
-            # (tools\sentry_symbols.py; skipped without sentry-cli and a token, not an error,
-            # except for a release: --require, and the packaging fails without them)
-            $symArgs = @((Join-Path $PSScriptRoot 'sentry_symbols.py'), (Join-Path $bin 'out\RecompArch.exe'), (Join-Path $bin 'out\RecompArch.pdb'))
-            if ($Release) { $symArgs += '--require' }
-            & py -3 @symArgs
-            if ($Release -and $LASTEXITCODE -ne 0) { "   debug files NOT uploaded to Sentry: a release needs them (sentry auth status)"; $failed += 'hub' }
+            # never any game's code in a folder to publish: no console family library of a game
+            # (those are made from the player's disc) and no game's own program
+            $gameCode = @(Get-ChildItem (Join-Path $publishDir 'RecompArch') -Recurse -File -Include 'recomparch_x360.dll', 'recomparch_xbox.dll', 'RecompArch_*.exe' -ErrorAction SilentlyContinue)
+            if ($gameCode.Count) { "   game code in the package: $($gameCode.FullName -join ', ')"; $failed += 'hub' }
         }
-        if ($Release -and $failed -notcontains 'hub') {
-            # the release's files: the zip players download (each file stored on its own, so the
-            # updater can take single files out of it) and the list of files
-            $base = Join-Path $publishDir "RecompArch-$Release-windows-x64"
-            & py -3 (Join-Path $PSScriptRoot 'make_update_files.py') --dir (Join-Path $publishDir 'RecompArch') --version $Release --zip "$base.zip" --manifest "$base-files.json"
-            if ($LASTEXITCODE -ne 0) { "   release files FAILED"; $failed += 'hub' }
-        }
+    }
+    if ($failed -notcontains 'hub') {
+        # the program's debug files to Sentry, for the crash reports players send of this build
+        # (tools\sentry_symbols.py; skipped without sentry-cli and a token, not an error,
+        # except for a release: --require, and the packaging fails without them)
+        $symArgs = @((Join-Path $PSScriptRoot 'sentry_symbols.py'), (Join-Path $bin 'out\RecompArch.exe'), (Join-Path $bin 'out\RecompArch.pdb'))
+        if ($Release) { $symArgs += '--require' }
+        & py -3 @symArgs
+        if ($Release -and $LASTEXITCODE -ne 0) { "   debug files NOT uploaded to Sentry: a release needs them (sentry auth status)"; $failed += 'hub' }
+    }
+    if ($Release -and $failed -notcontains 'hub') {
+        # the release's files: the zip players download (each file stored on its own, so the
+        # updater can take single files out of it) and the list of files
+        $base = Join-Path $publishDir "RecompArch-$Release-windows-x64"
+        & py -3 (Join-Path $PSScriptRoot 'make_update_files.py') --dir (Join-Path $publishDir 'RecompArch') --version $Release --zip "$base.zip" --manifest "$base-files.json"
+        if ($LASTEXITCODE -ne 0) { "   release files FAILED"; $failed += 'hub' }
     }
 }
 if ($failed.Count) { "failed: $($failed -join ', ')"; exit 1 }

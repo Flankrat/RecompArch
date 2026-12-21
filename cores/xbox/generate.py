@@ -55,6 +55,8 @@ def main():
     ap.add_argument('game')
     ap.add_argument('--toolkit', default=os.environ.get('XBOXRECOMP_DIR'), help='xboxrecomp clone')
     ap.add_argument('--xbe', help='default.xbe to use instead of the installed one')
+    ap.add_argument('--out-root', help='the folder <game>/gen/ goes into instead of out/xbox/ in the repo '
+                                       "(a player's hub: the game's own build folder, tools/build_xbox_code.py)")
     a = ap.parse_args()
     if not a.toolkit or not os.path.exists(os.path.join(a.toolkit, 'tools', 'recomp')):
         sys.exit('the xboxrecomp toolkit is needed: --toolkit <clone> or XBOXRECOMP_DIR')
@@ -64,7 +66,7 @@ def main():
         sys.exit(f'{xbe} is missing: install the game first (RecompArch launcher or out/recomparch_install)')
 
     # work folder: a copy of the XBE with the parser's analysis next to it (disasm finds it there)
-    out = os.path.join(ROOT, 'out', 'xbox', a.game)
+    out = os.path.join(os.path.abspath(a.out_root) if a.out_root else os.path.join(ROOT, 'out', 'xbox'), a.game)
     gen = os.path.join(out, 'gen')
     os.makedirs(out, exist_ok=True)
     work_xbe = os.path.join(out, 'default.xbe')

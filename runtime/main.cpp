@@ -483,9 +483,9 @@ int main(int argc, char** argv)
             FATAL("{}", error);
         }
         std::string why;
-        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), why);
+        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), External_CoreDir(info), why);
         if (!libraryFamily)
-            FATAL("{} can't be played: its game library {}. Build the game again (Build all games in the hub, or "
+            FATAL("{} can't be played: its game library {}. Build the game again (Build in the hub's game list, or "
                   "cores/{} in docs/adding-a-game.md).",
                   info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
         // its log goes into its own game's folder (games\<Name>\RecompArch.log), so games played

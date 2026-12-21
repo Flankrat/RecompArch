@@ -28,8 +28,11 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 
 // A family in a library of its own: loads it, asks its ra_family_get for this program's
 // interface version and checks the table (Family_Check). nullptr: it can't be used, error says
-// why (the caller then plays the game the old way, if there is one).
-const RaFamily* FamilyHost_LoadLibrary(const std::filesystem::path& file, std::string& error);
+// why (the caller then plays the game the old way, if there is one). coreDir: the folder of the
+// libraries it needs itself (Windows: kept as the DLL folder for the process; external.h
+// External_CoreDir)
+const RaFamily* FamilyHost_LoadLibrary(const std::filesystem::path& file, const std::filesystem::path& coreDir,
+                                       std::string& error);
 // Whether this process plays a game of a family from a library (FamilyHost_LoadLibrary worked):
 // the Android app's game menu asks (pause state, frame count, stop, reset in place)
 bool FamilyHost_LibraryFamily();

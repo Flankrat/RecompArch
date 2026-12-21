@@ -3,6 +3,7 @@
 #include "build_queue.h"
 #include "game_build.h"
 #include "game_dll.h"
+#include "../external.h"
 #include "../game_folder.h"
 #include "../install/install.h"
 #include "../install/local_games.h"
@@ -184,8 +185,28 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
     {
         std::string id = Release_InstalledId(data);
         const GameRelease* r = Release_Find(id);
-        if (!r || !r->gameInfo || Game_IsExternal(r->gameInfo)) continue;   // (another core's program: not built here)
+        if (!r || !r->gameInfo) continue;
         const GameInfo& game = *r->gameInfo;
+        if (Game_IsExternal(&game))
+        {
+            // an Xbox / Xbox 360 game: its console family's library, from the build kit
+            // (tools/build_xbox_code.py; batch 10), when it isn't there or another kit made it
+            // (external.h External_Outdated). Not with the developer option (its own program).
+            if (External_DevProgram(game)) continue;
+            bool seen = false;
+            for (auto& o : out) seen |= o.game == &game;
+            if (seen) continue;
+            BuildQueueItem item;
+            item.game = &game;
+            item.releaseId = id;
+            item.title = game.title;
+            item.data = data;
+            if (!External_Built(game)) item.reason = "Not built yet";
+            else if (External_Outdated(game)) item.reason = "Built by an older version";
+            else continue;
+            out.push_back(item);
+            continue;
+        }
         // the same game installed twice (two releases share one library): once
         bool seen = false;
         for (auto& o : out) seen |= o.game == &game;
@@ -332,7 +353,8 @@ BuildQueueState BuildQueue_Poll(GameBuildState* build)
                 LocalGames_Rescan();   // (an experimental game is found from its install)
                 std::string id = Release_InstalledId(s_installedTo);
                 r = Release_Find(id);
-                if (r && r->gameInfo && !Game_IsExternal(r->gameInfo))
+                // (an Xbox / Xbox 360 game too: its library is built next, like any game's code)
+                if (r && r->gameInfo && !(Game_IsExternal(r->gameInfo) && External_DevProgram(*r->gameInfo)))
                 {
                     it.releaseId = id;
                     it.data = s_installedTo;

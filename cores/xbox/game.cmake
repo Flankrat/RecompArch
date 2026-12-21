@@ -42,7 +42,7 @@ function(recomparch_xbox_game dir)
     if(NOT app_name MATCHES "^[A-Za-z][A-Za-z0-9_]*$")
         message(FATAL_ERROR "${game}: app_name '${app_name}' must start with a letter and hold only letters, digits and _")
     endif()
-    set(gen "${RECOMPARCH_ROOT}/out/xbox/${game}/gen")
+    set(gen "${RECOMP_XBOX_GEN_ROOT}/${game}/gen")
     if(NOT EXISTS "${gen}/recomp_funcs.h")
         message(STATUS "Xbox game ${game}: no recompiled code (run: python cores/xbox/generate.py ${game}), skipped")
         return()
@@ -67,23 +67,25 @@ function(recomparch_xbox_game dir)
         target_compile_options(${app_name}_code PRIVATE /bigobj)
     endif()
 
-    # ---- the program
-    # (xboxrecomp's own window and controllers: XInput, as xboxrecomp reads them)
-    add_executable(${app_name} WIN32
-        "${host}/main.c"
-        $<TARGET_OBJECTS:${app_name}_code>)
-    target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
-    target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${host}")
-    target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
-    if(MSVC)
-        target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)
-        target_compile_options(${app_name} PRIVATE $<$<COMPILE_LANGUAGE:C>:/bigobj>)   # not for the icon's .rc
+    # ---- the program (not in a player's build: the hub plays the library below; batch 10)
+    if(NOT RECOMP_CORE_PLAYER_BUILD)
+        # (xboxrecomp's own window and controllers: XInput, as xboxrecomp reads them)
+        add_executable(${app_name} WIN32
+            "${host}/main.c"
+            $<TARGET_OBJECTS:${app_name}_code>)
+        target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
+        target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${host}")
+        target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
+        if(MSVC)
+            target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)
+            target_compile_options(${app_name} PRIVATE $<$<COMPILE_LANGUAGE:C>:/bigobj>)   # not for the icon's .rc
+        endif()
+        # next to RecompArch's launcher (out/cores/xbox/), where it starts the program from;
+        # $<0:> keeps a multi-config generator from adding Release/ or Debug/
+        set_target_properties(${app_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}$<0:>")
+        # the program's icon: the title picture in the game's own default.xbe
+        recomparch_game_icon(${app_name} "${RECOMP_GAME_INSTALL_DIR}/${release}" "${CMAKE_BINARY_DIR}/icons/${game}")
     endif()
-    # next to RecompArch's launcher (out/cores/xbox/), where it starts the program from;
-    # $<0:> keeps a multi-config generator from adding Release/ or Debug/
-    set_target_properties(${app_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}$<0:>")
-    # the program's icon: the title picture in the game's own default.xbe
-    recomparch_game_icon(${app_name} "${RECOMPARCH_ROOT}/game/${release}" "${CMAKE_BINARY_DIR}/icons/${game}")
 
     # ---- the console family library (RecompArch's hub child loads it: runtime/external.h)
     add_library(${app_name}_family SHARED

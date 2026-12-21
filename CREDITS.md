@@ -187,25 +187,33 @@ The Android app (`android/`) also has these, from Google's Maven repository:
 
 Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-LICENSE.txt`).
 
-## Other cores (their own builds)
+## Other cores (console families)
 
 | Toolkit | Used for | Licence |
 |---|---|---|
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, D3D8, DirectSound, input) | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later |
+| [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
 
-These games are programs of their own, apart from the GameCube/Wii exe: its launcher
-installs them and starts their program (runtime/external.cpp) but never links any of their
-code. That separation dates from when RecompArch was GPL-2.0-or-later and ReXGlue's
-Apache-2.0 parts could not be combined with version 2 of the GPL. Under GPL-3.0-or-later they
-can, so the cores may move into the main program; today they are still separate programs.
+An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
+game's library (the game's recompiled code with its core's runtime, built on the player's PC
+from their disc) is loaded by the process that plays it, behind the plain-C interface
+`runtime/family/family.h`. Until December 2026 these games were programs of their own, apart
+from the GameCube/Wii exe, because ReXGlue's Apache-2.0 parts could not be combined with version
+2 of the GPL; under GPL-3.0-or-later they can. The Windows release carries ReXGlue's SDK (its
+DLLs, headers, libraries and codegen tool, built from its source with the patches below),
+xboxrecomp's source with its patches, capstone and the cores' CMake projects, so the player's PC
+builds each game's library (`tools/build_xbox_code.py`); their licences are in the release's
+`licenses/` folder (`rexglue/`, `xboxrecomp-*`, `capstone-LICENSE.txt`, `RecompArch-cores-*`).
 RecompArch's own files of the Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the
 MIT licence (the LICENSE file in each), which fits inside the GPL-3.0-or-later rest of
 RecompArch.
 `cores/xbox/` is MIT too: its host program (`cores/xbox/host/main.c`) is based on
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
-licences; `0004-mute-opens-no-audio-device.patch` and `0005-meter-the-final-mix.patch` change
+licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
+`0006-present-hook` and `0008-kernel-log-path` change xboxrecomp's own files (MIT);
+`0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change.
 The patches in `cores/x360/patches/rexglue/` are changes to ReXGlue's files and stay under
@@ -214,7 +222,12 @@ ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors and offere
 title frame handed to the host program as a shared Direct3D 12 image),
 `0002-gpu-frame-export-vulkan-frames-and-the-host-s-graphics.patch` (the same for Vulkan, into
 images the host provides or exports of the driver's own, and the host's graphics card chosen
-for both drivers),
+for both drivers), `0010-android-build-the-SDK-for-Android-arm64-with-the-NDK.patch` (the
+SDK built for Android arm64: AArch64 fibers, Bionic's gaps, the Android shared memory),
+`0011-memory-one-Android-build-for-4-KiB-and-16-KiB-pages-never-map-over.patch` (guest memory
+on phones with 4 KiB or 16 KiB pages, never mapped over the app's own memory),
+`0020-gpu-command-processor-forget-the-old-write-pointer-w.patch` (the GPU command processor
+forgets the old write pointer),
 `0030-gpu-frame-export-frames-through-memory-when-the-vulkan-device-can-t-share.patch` (frames
 copied through memory when the Vulkan device can share neither images nor semaphores) and
 `0040-gpu-frame-export-AHardwareBuffer-targets-on-Android.patch` (images the host provides as

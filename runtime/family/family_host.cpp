@@ -419,7 +419,7 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 
 void FamilyHost_SetGameFolder(const fs::path& folder) { s_gameFolder = folder; }
 
-const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
+const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, const fs::path& coreDir, std::string& error)
 {
     std::error_code ec;
     if (!fs::is_regular_file(file, ec))
@@ -430,13 +430,13 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
     void* get = nullptr;
 #ifdef _WIN32
     // Where Windows looks for the DLLs it needs: its own folder first (LOAD_WITH_ALTERED_SEARCH_PATH),
-    // and the folder above it, its core's folder (cores\x360\: ReXGlue's DLLs and SDL3 sit
-    // next to the games' programs, the library in cores\x360\<program>\). SetDllDirectory keeps
+    // and its core's folder next to this exe (cores\x360\: ReXGlue's DLLs and SDL3; external.h
+    // External_CoreDir), wherever the library itself is (a developer's build puts it in
+    // cores\x360\<program>\, a player's hub in games\<Name>\game_code\). SetDllDirectory keeps
     // that folder for the rest of the process, because ReXGlue loads more of its own DLLs by
     // their full path later (its driver modules), and those find their own dependencies only
     // through it. (This process plays only this game, so nothing else is affected.)
-    const fs::path coreDir = fs::absolute(file, ec).parent_path().parent_path();
-    SetDllDirectoryW(coreDir.wstring().c_str());
+    SetDllDirectoryW(fs::absolute(coreDir, ec).wstring().c_str());
     HMODULE m = LoadLibraryExW(fs::absolute(file, ec).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m)
     {
@@ -445,6 +445,8 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
     }
     get = (void*)GetProcAddress(m, RA_FAMILY_GET_NAME);
 #else
+    // (the library's own run path finds its core's libraries: batches 11 / 12)
+    (void)coreDir;
 #if defined(__linux__) && !defined(__ANDROID__)
     // Linux: into the global scope, as if this program had been started with the library. One
     // operator new / delete must serve every C++ library of the process. This program has its C++
