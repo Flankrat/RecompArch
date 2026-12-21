@@ -16,6 +16,7 @@
 #include "input/gc_mapping.h"
 #include "input/wii_mapping.h"
 #include "input/wiimote_real.h"
+#include "input/xbox_mapping.h"
 #include "ios/usb/figures.h"
 #include "platform/platform.h"
 #include "platform/window.h"
@@ -81,6 +82,11 @@ void ReloadConfig()
     }
     c.rumble = n.rumble;
     c.remoteSpeaker = n.remoteSpeaker;
+    // the console families' own rows (config.h familySettings): the family takes what it can
+    // while playing in its apply_settings (Command below), the rest at the next start
+    FamilyHost_TakeFamilySettings(n.familySettings);   // (under the lock RaHost.setting reads them with)
+    c.xboxScale = n.xboxScale;
+    for (int i = 0; i < 4; i++) Mapping_SetGameProfile(XboxPad_Kind(), i, n.xboxProfile[i]);
     c.pauseOnFocusLoss = n.pauseOnFocusLoss;
     c.wiimoteScan = n.wiimoteScan;
     // the emulated USB devices: plugged in or out at once (ios/usb/usb_scanner.h polls these)
@@ -138,6 +144,12 @@ void Command(const std::string& cmd)
     if (cmd == "pause") Family_Pause(true);
     else if (cmd == "resume") Family_Pause(false);
     else if (cmd == "toggle-pause") Family_TogglePause();
+    // back to power-on without a new process, where the family can (the hub sends it only
+    // after "@@hub reset-in-place 1", below); if it can't after all, the hub restarts the game
+    else if (cmd == "reset")
+    {
+        if (!Family_Reset()) Platform_ParentSend("@@hub reset-failed");
+    }
     else if (cmd == "stop")
     {
         const uint64_t asked = Platform_TickMs();
@@ -171,6 +183,7 @@ void Thread()
     using namespace std::chrono;
     auto nextState = steady_clock::now(), nextRemotes = steady_clock::now();
     std::string lastScan;
+    bool toldReset = false;
     for (;;)
     {
         for (const std::string& cmd : Platform_ParentLines()) Command(cmd);
@@ -178,6 +191,13 @@ void Thread()
         if (now >= nextState)
         {
             nextState = now + milliseconds(500);
+            // the playing family resets in place (family.h RaFamily.reset): said once, so the
+            // hub's Reset sends "reset" instead of starting a new process
+            if (!toldReset && Family_Active() && Family_Active()->reset)
+            {
+                Platform_ParentSend("@@hub reset-in-place 1");
+                toldReset = true;
+            }
             Platform_ParentSend(std::string("@@hub state ") + (Family_Paused() ? "paused" : "running"));
             std::string scan = WiimoteReal_ScanMessage();
             if (scan != lastScan)

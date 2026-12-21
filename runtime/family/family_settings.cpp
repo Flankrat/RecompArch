@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The library families' settings rows (family_settings.h).
+#include "family/family_settings.h"
+
+// (MIT headers holding only the rows: nothing of the families' code)
+#include "../../cores/x360/host/x360_settings.h"
+#include "../../cores/xbox/host/xbox_settings.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+
+namespace
+{
+const FamilySettingsTable kTables[] = {
+    { "x360", "x360", "Xbox 360", kRaX360Settings, RA_X360_SETTING_COUNT },
+    { "xbox", "xbox", "Xbox", kRaXboxSettings, RA_XBOX_SETTING_COUNT },
+};
+
+std::string Lower(std::string s)
+{
+    for (char& ch : s) ch = (char)std::tolower((unsigned char)ch);
+    return s;
+}
+
+// The whole text as a number
+bool Number(const std::string& text, double& out)
+{
+    if (text.empty()) return false;
+    char* end = nullptr;
+    out = std::strtod(text.c_str(), &end);
+    return end && *end == '\0' && std::isfinite(out);
+}
+}  // namespace
+
+const FamilySettingsTable* FamilySettings_Tables(size_t& count)
+{
+    count = sizeof(kTables) / sizeof(kTables[0]);
+    return kTables;
+}
+
+const FamilySettingsTable* FamilySettings_ForId(const std::string& id)
+{
+    for (const FamilySettingsTable& t : kTables)
+        if (id == t.id) return &t;
+    return nullptr;
+}
+
+const FamilySettingsTable* FamilySettings_ForConsole(const char* console)
+{
+    if (!console) return nullptr;
+    for (const FamilySettingsTable& t : kTables)
+        if (std::strcmp(console, t.console) == 0) return &t;
+    return nullptr;
+}
+
+const RaSetting* FamilySettings_Row(const std::string& fullKey)
+{
+    const size_t dot = fullKey.find('.');
+    if (dot == std::string::npos) return nullptr;
+    const FamilySettingsTable* t = FamilySettings_ForId(fullKey.substr(0, dot));
+    if (!t) return nullptr;
+    const std::string key = fullKey.substr(dot + 1);
+    for (uint32_t i = 0; i < t->count; i++)
+        if (key == t->rows[i].key) return &t->rows[i];
+    return nullptr;
+}
+
+std::vector<std::pair<std::string, std::string>> FamilySettings_Choices(const RaSetting& row)
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    if (!row.choices) return out;
+    for (const char* p = row.choices;;)
+    {
+        const char* bar = std::strchr(p, '|');
+        std::string item = bar ? std::string(p, bar) : std::string(p);
+        const size_t eq = item.find('=');
+        if (eq == std::string::npos) out.emplace_back(item, item);
+        else out.emplace_back(item.substr(0, eq), item.substr(eq + 1));
+        if (!bar) break;
+        p = bar + 1;
+    }
+    return out;
+}
+
+bool FamilySettings_Normalise(const RaSetting& row, std::string& value)
+{
+    double v = 0;
+    switch (row.type)
+    {
+    case RA_SETTING_BOOL:
+    {
+        const std::string l = Lower(value);
+        if (l == "1" || l == "true" || l == "on" || l == "yes") value = "1";
+        else if (l == "0" || l == "false" || l == "off" || l == "no") value = "0";
+        else return false;
+        return true;
+    }
+    case RA_SETTING_INT:
+        if (!Number(value, v)) return false;
+        value = std::to_string((long long)std::llround(std::clamp(v, row.min, row.max)));
+        return true;
+    case RA_SETTING_FLOAT:
+        if (!Number(value, v)) return false;
+        value = std::format("{}", std::clamp(v, row.min, row.max));
+        return true;
+    case RA_SETTING_CHOICE:
+        for (const auto& [choice, label] : FamilySettings_Choices(row))
+            if (choice == value) return true;
+        return false;
+    case RA_SETTING_TEXT: return true;
+    default: return false;
+    }
+}
+
+std::string FamilySettings_Value(const std::map<std::string, std::string>& stored, const std::string& fullKey)
+{
+    const RaSetting* row = FamilySettings_Row(fullKey);
+    auto it = stored.find(fullKey);
+    if (!row) return it != stored.end() ? it->second : std::string();
+    if (it != stored.end())
+    {
+        std::string v = it->second;
+        if (FamilySettings_Normalise(*row, v)) return v;
+    }
+    return row->def ? row->def : "";
+}

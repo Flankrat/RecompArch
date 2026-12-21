@@ -80,7 +80,7 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${RECOMP_X360_OUT_DIR}/lic
 # No game needed: the compiler and the SDK work
 add_executable(recomparch_x360_check selftest/main.cpp)
 target_link_libraries(recomparch_x360_check PRIVATE rex::sdk)
-target_include_directories(recomparch_x360_check PRIVATE host "${RECOMPARCH_ROOT}/cores/bridge")
+target_include_directories(recomparch_x360_check PRIVATE host)
 rexglue_configure_target(recomparch_x360_check)
 # No game needed either: the console family's shared code (host/x360_family.cpp, batch 7)
 # compiles against this SDK and family.h, also where no game is installed (CI). Each game's

@@ -190,10 +190,10 @@ std::vector<GameListEntry> GameList_Build(const std::vector<fs::path>& installs,
             e.status = "Unknown release";
         else if (Game_IsExternal(g))
         {
-            // another core's game: plays once its program is built
+            // another core's game: plays once its game library is built (external.h)
             // (the Xbox and Xbox 360 games are still being brought up: README.md, Games)
-            e.ready = External_ProgramBuilt(*g);
-            e.status = e.ready ? "In progress" : "Program not built";
+            e.ready = External_Built(*g);
+            e.status = e.ready ? "In progress" : "Not built yet";
         }
         else
         {

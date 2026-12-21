@@ -8,13 +8,15 @@
 #include "family/family_host.h"
 #include "family/compositor.h"
 #include "family/family_core.h"
+#include "family/family_settings.h"
 #include "family/gc_wii_family.h"
 #include "audio/audio_out.h"
 #include "config.h"
-#include "external.h"
 #include "game_folder.h"
 #include "log.h"
 #include "notices.h"
+#include "input/mapping.h"
+#include "input/test_pad.h"
 #include "input/xbox_mapping.h"
 #include "motion/motion_service.h"
 #include "platform/platform.h"
@@ -69,7 +71,14 @@ int Path(const RaHost*, RaPathKind kind, char* out, size_t outSize)
     case RA_PATH_GAME: p = GameDir(); break;
     case RA_PATH_SAVES: p = GameDir() / "saves"; break;
     case RA_PATH_CACHE: p = GameDir() / "cache"; break;
-    case RA_PATH_LOGS: p = Platform_UserDir(); break;   // (where the game's log is)
+    case RA_PATH_LOGS:
+    {
+        // where the game's log is: a library family's game moves it into its game's folder
+        // (main.cpp), so runs of different hubs or games never write the same files
+        const std::string log = Log_Path();
+        p = log.empty() ? Platform_UserDir() : fs::path(log).parent_path();   // (Log_Open's narrow path)
+        break;
+    }
     case RA_PATH_SCREENSHOTS: p = GameDir() / "screenshots"; break;   // (as input/hotkeys.cpp)
     default: return RA_ERR_ARGS;
     }
@@ -110,11 +119,18 @@ bool SharedSetting(const std::string& key, std::string& value)
     return false;
 }
 
-// A family row's value: its default until batch 8 stores family rows ("<id>.<key>")
+// A family row's value ("<id>.<key>"): the one in the settings in use (the hub's, with the
+// game's own on top: config.h Config_Family), for every row the hub knows
+// (family/family_settings.h); a row only the family's own table has gives its default
 bool FamilySetting(const std::string& key, std::string& value)
 {
     const size_t dot = key.find('.');
     if (dot == std::string::npos) return false;
+    if (FamilySettings_Row(key))
+    {
+        value = Config_Family(g_config, key);
+        return true;
+    }
     size_t count = 0;
     const RaFamily* const* list = FamilyHost_List(count);
     // (the compiled-in families, and the one playing: it may come from a library)
@@ -211,10 +227,22 @@ int AudioPush(const RaHost*, const RaAudioBlock* b)
 int Pad(const RaHost*, uint32_t port, RaPad* out)
 {
     if (port >= 4 || !out || out->struct_size < sizeof(RaPad)) return RA_ERR_ARGS;
-    // (test runs: a scripted or fixed pad instead of the controllers, RECOMP_BRIDGE_SCRIPT /
-    // RECOMP_BRIDGE_TEST, as the pad bridge gives them: external.h)
+    // which mapping the port reads, said in the log whenever it changes (a game's controller
+    // profile from the hub's settings: config.h xboxProfile, set again on reload-config)
+    {
+        static std::mutex lock;
+        static std::string seen[4];
+        const std::string profile = Mapping_GameProfile(XboxPad_Kind(), (int)port);
+        std::lock_guard g(lock);
+        if (profile != seen[port])
+        {
+            seen[port] = profile;
+            LOG_INFO("pad: port {} reads {}", port + 1, profile.empty() ? std::string("its own mapping") : "the profile '" + profile + "'");
+        }
+    }
+    // (test runs: a scripted or fixed pad instead of the controllers, input/test_pad.h)
     XboxPadState s;
-    if (!External_TestPad((int)port, s)) s = XboxMapping_Read((int)port);
+    if (!TestPad_Read((int)port, s)) s = XboxMapping_Read((int)port);
     out->connected = s.connected ? 1 : 0;
     out->buttons = s.buttons;
     out->lt = s.lt, out->rt = s.rt;
@@ -225,11 +253,11 @@ int Pad(const RaHost*, uint32_t port, RaPad* out)
 int Rumble(const RaHost*, uint32_t port, uint16_t low, uint16_t high)
 {
     if (port >= 4) return RA_ERR_ARGS;
-    // (a test pad has no motors: the rumble is logged instead, as the pad bridge does)
-    if (std::getenv("RECOMP_BRIDGE_TEST"))
+    // (a fixed test pad has no motors: the rumble is logged instead, input/test_pad.h)
+    if (TestPad_Fixed())
     {
         static uint16_t last[4][2] = {};
-        if (last[port][0] != low || last[port][1] != high) LOG_INFO("bridge test: port {} rumble {} {}", port + 1, low, high);
+        if (last[port][0] != low || last[port][1] != high) LOG_INFO("test pad: port {} rumble {} {}", port + 1, low, high);
         last[port][0] = low, last[port][1] = high;
         return RA_OK;
     }
@@ -339,6 +367,13 @@ const RaFamily* const* FamilyHost_List(size_t& count)
 void FamilyHost_SettingsChanged()
 {
     std::lock_guard g(s_settingsLock);
+    s_settingTexts.clear();
+}
+
+void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows)
+{
+    std::lock_guard g(s_settingsLock);
+    g_config.familySettings = rows;
     s_settingTexts.clear();
 }
 

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT (cores/x360/LICENSE)
 // The Xbox 360 as a console family of RecompArch (runtime/family/family.h, MIT): the game's
 // library recomparch_x360.dll, which RecompArch's hub child loads and runs in its own process
-// (batch 7 of the Xbox cores plan, Dec 2026). The game's own program and the pad bridge are not
-// used then. The parts every game shares are in x360_family.cpp; each game's library adds only
-// its title app (templates/family.cpp.in: ReXGlue's TitleApp with the game's recompiled code),
-// which calls the functions below from its hooks.
+// (batch 7 of the Xbox cores plan, Dec 2026; the only way players play since batch 8). The
+// parts every game shares are in x360_family.cpp; each game's library adds only its title app
+// (templates/family.cpp.in: ReXGlue's TitleApp with the game's recompiled code), which calls
+// the functions below from its hooks.
 #pragma once
 
 #include <rex/app/app.h>
 #include <rex/cli.h>
 #include <rex/module.h>
 #include <rex/platform/process.h>
+#include <rex/settings_registry.h>
 
 #include <cstdint>
 #include <vector>
@@ -40,6 +41,9 @@ const RaFamily* Family(uint32_t host_abi, const GameDescription& game, RunTitle 
 void RegisterModules(std::vector<rex::IModule*>& modules);
 // OnInit, after ReXGlue's modules started and before the title launches: the frame export's sink
 void OnInit();
+// OnConfigure, before ReXGlue reads its config file: the hub's settings (its [x360] rows,
+// x360_settings.h, and the shared internal resolution and rumble) into ReXGlue's registry
+void OnConfigure(rex::SettingsRegistry& settings);
 // OnTitleExit: the game ended by itself (the hub child then ends too)
 void OnTitleExit(int reason);
 // GetCrashOptions: never a dialog (RecompArch's crash handler writes the report)

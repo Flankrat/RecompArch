@@ -22,16 +22,25 @@
 //   logs         ReXGlue's log lines go to host->log() as "x360: <category>: <text>" (a sink of
 //                ReXGlue's logger), and anything printed to this library's C runtime's stdout /
 //                stderr (SDL, our own lines) goes there too, line by line; ReXGlue's own log file
-//                is still written as before
+//                is still written, in games\<Name>\logs
 //   crashes      ReXGlue's exception handler takes only its own faults (guest memory, GPU
 //                registers) and passes the rest on, so RecompArch's crash handler reports real
 //                crashes; ReXGlue's own crash reporter shows no dialog; on_crash flushes the log
 //   pause        the guest's threads are suspended through ReXGlue's kernel (KernelThread::
 //                Suspend, which stops a thread only inside recompiled code or at its next kernel
 //                call, never inside a host lock), and the title's audio is paused
-//   folders      the game keeps the files it had as its own program (its config, saves and logs
-//                in the program's folder, ReXGlue's app.root), so the fallback program (pad
-//                bridge, RECOMP_X360_FAMILY=0) and the library share them
+//   folders      the game's saves (ReXGlue's app.user_root) are in the host's saves folder
+//                (games\<Name>\saves), its shader caches in the host's cache folder and
+//                ReXGlue's own log in games\<Name>\logs; saves the game's own program kept in its
+//                folder (<program>\user) are moved there once (batch 8). ReXGlue's app.root stays
+//                the program's folder (its config file)
+//   settings     the hub's [x360] rows (x360_settings.h) and its shared ones (internal
+//                resolution, rumble) are read with host->setting() and written into ReXGlue's
+//                settings registry in OnConfigure (rows that can change while playing again in
+//                apply_settings); the hub's pages are their only home (ReXGlue's settings overlay
+//                never opens: this family has no window for it)
+//   reset        in place: ReXGlue unloads the title and launches it again in this process
+//                (rex::app::RequestTitleRestart), no new hub child
 //
 // Kinect (Free Riders) is not part of this file: batch 9 brings body input through the host.
 #ifdef _WIN32
@@ -40,6 +49,7 @@
 #include "x360_family.h"
 
 #include "audio_meter_driver.h"
+#include "x360_settings.h"
 
 #include <rex/app/app.h>
 #include <rex/driver_context.h>
@@ -54,6 +64,8 @@
 #include <rex/module.h>
 #include <rex/platform/file.h>
 #include <rex/result.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
 #include <rex/ui/ui_driver.h>
 
 #include <algorithm>
@@ -406,7 +418,7 @@ bool MakeVulkanTargets(const rex::gpu::FrameTargetRequest& r, rex::gpu::FrameTar
 #endif
 
 // The graphics driver ReXGlue runs the game with: the family's row "x360.graphics_api" (auto,
-// d3d12 or vulkan; shown by the hub's settings pages from batch 8, its default until then), or
+// d3d12 or vulkan; x360_settings.h, on the hub's Display > Xbox 360 page), or
 // the test aid RECOMP_X360_GPU. auto: Direct3D 12 on Windows (the most tested), Vulkan elsewhere.
 std::string GraphicsDriver() {
   std::string v;
@@ -443,8 +455,8 @@ bool ReadPad(unsigned port, RaPad& p) {
 }
 
 // The four ports of the host's Xbox controller mappings (Options > Controllers > Xbox
-// Controllers), and its test pads (RECOMP_BRIDGE_SCRIPT / RECOMP_BRIDGE_TEST), as ReXGlue's
-// input driver "recomparch" (the program's pad bridge driver has the same name and shape)
+// Controllers), and its test pads (runtime/input/test_pad.h), as ReXGlue's
+// input driver "recomparch" (the name the pad bridge's driver had until batch 8)
 class HostPadDriver final : public rex::hid::IInputDriver {
  public:
   std::string_view GetName() const override { return "recomparch"; }
@@ -730,21 +742,130 @@ fs::path ThisLibraryFolder() {
 #endif
 }
 
-// ReXGlue's app.root: where the game's program keeps its files, so both share them.
-// The program (cores/x360/<program>.exe) uses its own folder when it can write there, else a
-// per-user folder named after it (ReXGlue's GetAppRoot); started by RecompArch where the
-// user's folder isn't the exe's (a Linux AppImage), <user folder>/cores/x360 (runtime/
-// external.cpp External_Args). This library lies in cores/x360/<program>/, one folder down.
+// ReXGlue's app.root: where the game's program keeps its files (its config file; until batch 8
+// also its saves, logs and caches). The program (cores/x360/<program>.exe) uses its own folder
+// when it can write there, else a per-user folder named after it (ReXGlue's GetAppRoot). This
+// library lies in cores/x360/<program>/, one folder down.
 fs::path AppRoot() {
   const fs::path programDir = ThisLibraryFolder().parent_path();
-  char user[4096] = {};
-  std::error_code ec;
-  if (g_host->path(g_host, RA_PATH_LOGS, user, sizeof(user)) == RA_OK &&
-      fs::weakly_canonical(fs::path(reinterpret_cast<const char8_t*>(user)), ec) !=
-          fs::weakly_canonical(rex::platform::GetExecutableFolder(), ec))
-    return fs::path(reinterpret_cast<const char8_t*>(user)) / "cores" / programDir.filename();
   if (rex::platform::IsDirectoryWritable(programDir)) return programDir;
   return rex::platform::GetUserConfigFolder(g_game.app_name);
+}
+
+// One of the host's folders (family.h RaPathKind); empty when the host can't give it
+fs::path HostPath(RaPathKind kind) {
+  char p[4096] = {};
+  if (!g_host || g_host->path(g_host, kind, p, sizeof(p)) != RA_OK) return {};
+  return fs::path(reinterpret_cast<const char8_t*>(p));
+}
+
+bool EmptyOrMissing(const fs::path& dir) {
+  std::error_code ec;
+  return !fs::exists(dir, ec) || fs::is_empty(dir, ec);
+}
+
+// Moves one file or folder; when that can't be done in one step (another drive), copies it and
+// leaves the old one where it was (nothing is ever deleted). Returns what happened, for the log.
+std::string MoveOrCopy(const fs::path& from, const fs::path& to) {
+  std::error_code ec;
+  fs::create_directories(to.parent_path(), ec);
+  fs::rename(from, to, ec);
+  if (!ec) return "moved";
+  const std::string why = ec.message();
+  ec.clear();
+  fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::skip_existing, ec);
+  return ec ? "NOT moved (" + why + "; copying failed too: " + ec.message() + ")" : "copied (" + why + "; the old one is kept)";
+}
+
+std::string U8(const fs::path& p) { return std::string(reinterpret_cast<const char*>(p.u8string().c_str())); }
+
+// The saves the game's own program kept (ReXGlue's default app.user_root, <app.root>/user: saves,
+// content packages, profiles, and the shader cache in user/cache) go to the host's folders once:
+// everything but the cache into games\<Name>\saves, the cache into games\<Name>\cache. Only while
+// the new folder is still empty, so nothing the family already saved is ever touched; the old
+// folder is left in place (empty after a move).
+void MoveOldSaves(const fs::path& root, const fs::path& saves, const fs::path& cache) {
+  std::error_code ec;
+  const fs::path old = root / "user";
+  if (saves.empty() || !fs::is_directory(old, ec) || fs::is_empty(old, ec) || !EmptyOrMissing(saves)) return;
+  int n = 0;
+  std::vector<std::pair<fs::path, fs::path>> moves;   // (listed first: nothing moves while the folder is read)
+  for (const fs::directory_entry& e : fs::directory_iterator(old, ec)) {
+    if (e.path().filename() != "cache") {
+      moves.emplace_back(e.path(), saves / e.path().filename());
+      continue;
+    }
+    // the cache's entries into the host's cache folder, which exists already (the host makes the
+    // folders it names): a folder can't be renamed onto an existing one, its entries can
+    if (cache.empty() || !EmptyOrMissing(cache)) continue;
+    std::error_code ec2;
+    for (const fs::directory_entry& c : fs::directory_iterator(e.path(), ec2)) moves.emplace_back(c.path(), cache / c.path().filename());
+  }
+  for (const auto& [from, to] : moves) {
+    Log(RA_LOG_INFO, "saves: " + U8(from) + " " + MoveOrCopy(from, to) + " to " + U8(to));
+    n++;
+  }
+  Log(RA_LOG_INFO, "saves: the game's own program kept " + std::to_string(n) + " entries in " + U8(old) +
+                       "; they are in " + U8(saves) + " from now on");
+}
+
+// ---------------------------------------------------------------- settings
+// The hub's [x360] rows (x360_settings.h) and the ReXGlue setting each one is
+struct RexRow {
+  const char* key;
+  const char* rex;
+};
+const RexRow kRexRows[] = {
+    {"graphics_api", "gpu.driver"},
+    {"anisotropy", "gpu.anisotropic_override"},
+    {"antialiasing", "gpu.xenos.swap_post_effect"},
+    {"readback_resolve", "gpu.xenos.readback_resolve"},
+    {"language", "kernel.user_language"},
+};
+
+const RaSetting* RowOf(const char* key) {
+  for (const RaSetting& s : kRaX360Settings)
+    if (std::strcmp(s.key, key) == 0) return &s;
+  return nullptr;
+}
+
+// A row's value in use (the hub's), else its default. graphics_api: the driver FamilyStart chose
+// from it (GraphicsDriver: "auto" made concrete, the test aid RECOMP_X360_GPU), so ReXGlue's
+// gpu.driver is always the one OnInit set the frame export up for
+std::string RowValue(const RaSetting& row) {
+  if (std::strcmp(row.key, "graphics_api") == 0) return g_gpuDriver;
+  const std::string key = std::string("x360.") + row.key;
+  const char* v = g_host ? g_host->setting(g_host, key.c_str()) : nullptr;
+  return v ? v : row.def;
+}
+
+// The rows into ReXGlue's registry at the command line's layer (above its own config file and
+// the environment, as the program's command line was): every row, or (while playing) the ones
+// that can change then
+void ApplyRows(rex::ISettingsRegistry& registry, bool liveOnly) {
+  for (const RexRow& r : kRexRows) {
+    const RaSetting* row = RowOf(r.key);
+    if (!row || (liveOnly && !row->live)) continue;
+    const std::string value = RowValue(*row);
+    auto set = registry.SetText(rex::SettingLayer::kCommandLine, r.rex, value);
+    if (set) Log(RA_LOG_INFO, std::string("settings: ") + r.rex + " = " + value + " (x360." + r.key + ")");
+    else Log(RA_LOG_WARN, std::string("settings: ") + r.rex + " = " + value + " refused: " + set.error().GetDescription());
+  }
+}
+
+// The rows' ReXGlue settings as its registry holds them now, read back, with the layer each value
+// came from ("command line": the hub's; "file": ReXGlue's own config file...), for the log
+void LogSettingsInUse() {
+  static const char* const kLayers[] = {"default", "title", "file", "environment", "command line", "runtime", "lock"};
+  std::string line = "settings in use:";
+  for (const RexRow& r : kRexRows) {
+    auto found = REX_SETTINGS().Find(r.rex);
+    if (!found || !*found) continue;
+    const rex::SettingEntry e = (*found)->GetEntry();
+    const size_t layer = static_cast<size_t>(e.layer);
+    line += std::string(" ") + r.rex + "=" + e.text + " (" + (layer < 7 ? kLayers[layer] : "?") + ")";
+  }
+  Log(RA_LOG_INFO, line);
 }
 
 // A renamed program's per-user folder (the recipe's old_app_names), taken over once, with the
@@ -805,32 +926,38 @@ RaGame* FamilyOpen(const RaHost* host, const RaGameInfo* game, char* err, size_t
 }
 
 int FamilyStart(RaGame*) {
-  // ReXGlue's settings, as the program gets them on its command line from RecompArch
-  // (runtime/external.cpp External_Args), with the drivers that talk to the host
+  // ReXGlue's start-up: where its files go and the drivers that talk to the host (the wiring of
+  // this family: fixed, ReXGlue's start-up list); the player's settings come from the hub's pages
+  // through host->setting() into ReXGlue's settings registry (OnConfigure below)
   const fs::path root = AppRoot();
   TakeOverOldFolder(root);
+  // the driver (row x360.graphics_api or RECOMP_X360_GPU): OnInit picks the frame export by it,
+  // OnConfigure hands the same value to ReXGlue's gpu.driver
   g_gpuDriver = GraphicsDriver();
-  const bool on = [](const std::string& v) { return v == "1" || v == "true"; }(Setting("rumble", "1"));
-  const int scale = std::clamp(std::atoi(Setting("xbox_scale", "1").c_str()), 1, 4);
+  const fs::path saves = HostPath(RA_PATH_SAVES), cache = HostPath(RA_PATH_CACHE), game = HostPath(RA_PATH_GAME);
+  MoveOldSaves(root, saves, cache);
   std::vector<std::string> args = {
       "--title.game_root=" + g_install,
-      "--app.root=" + std::string(reinterpret_cast<const char*>(root.u8string().c_str())),
+      "--app.root=" + U8(root),
       "--ui.driver=recomparch-host",   // no window: the hub shows the pictures
       "--ui.fullscreen=false",
       "--hid.drivers=recomparch",      // the host's controllers
       "--hid.background_input=true",   // (the game never has a focused window of its own)
       "--apu.driver=recomparch",       // the final mix to the host (never "none": ReXGlue's APU then refuses to start)
-      "--gpu.driver=" + g_gpuDriver,   // d3d12 or vulkan (GraphicsDriver: the row x360.graphics_api)
+      // the driver OnInit set the frame export up for (the row x360.graphics_api; OnConfigure puts
+      // the same value at the same layer): wiring, so it is fixed before anything reads it
+      "--gpu.driver=" + g_gpuDriver,
       // ReXGlue's gpu.vsync paces the console's vertical blank, i.e. the game's own speed: with no
       // window of ReXGlue's there is no swap chain to wait for, and off, the title ran as fast as
       // it could (first run, Dec 21: ~900 guest swaps a second). The player's VSync is the hub's
       // display's (the compositor / the hub present with it); the console always gets its 60 Hz.
       "--gpu.vsync=true",
-      "--gpu.resolution_scale_x=" + std::to_string(scale),
-      "--gpu.resolution_scale_y=" + std::to_string(scale),
-      std::string("--hid.vibration=") + (on ? "true" : "false"),
       "--log.console=false",           // (the host's log has every line; the console is the hub's pipe)
   };
+  // the game's folders (games\<Name>\): saves, content and profiles; shader caches; ReXGlue's log
+  if (!saves.empty()) args.push_back("--app.user_root=" + U8(saves));
+  if (!cache.empty()) args.push_back("--app.cache_root=" + U8(cache));
+  if (!game.empty()) args.push_back("--app.log_root=" + U8(game / "logs"));
   for (const char* const* s = g_game.program_settings; s && *s; ++s) args.push_back(std::string("--") + *s);
   // test aid: more ReXGlue settings, separated by spaces (RECOMP_X360_ARGS="--log.level=debug")
   if (const char* extra = std::getenv("RECOMP_X360_ARGS")) {
@@ -880,20 +1007,35 @@ void FamilyOnCrash(RaGame*) {
   LogDrain();
 }
 
-// Its settings rows (the hub's settings pages show them from batch 8; until then setting() gives
-// the default)
-const RaSetting kSettings[] = {
-    {"graphics_api", "Graphics API",
-     "What Xbox 360 games draw with. Auto: Direct3D 12 on Windows, Vulkan on Linux. Takes effect when a game starts.",
-     "graphics", RA_SETTING_CHOICE, "auto", "auto|d3d12|vulkan", 0, 0, 0},
-};
+// The hub saved its settings while the game plays: the rows that can change now (x360_settings.h
+// "live"; the others wait for the next start, which the hub's page says)
+int FamilyApplySettings(RaGame*) {
+  if (!rex::kernel::GetProcessRuntime()) return RA_ERR_UNSUPPORTED;   // (before the title runs: OnConfigure takes them)
+  ApplyRows(REX_SETTINGS(), true);
+  LogSettingsInUse();
+  return RA_OK;
+}
+
+// Back to power-on in this process: ReXGlue unloads the title and launches it again on its UI
+// thread (rex::app::RequestTitleRestart; OnTitleExit does not run for it). A held game is let go
+// first, so the unload finds no thread suspended. False when ReXGlue can't (no title yet, a
+// restart already queued, shutting down): the hub then starts the game again itself.
+int FamilyReset(RaGame*) {
+  if (g_paused) FamilyPause(nullptr, 0);
+  if (!rex::app::RequestTitleRestart()) {
+    Log(RA_LOG_WARN, "reset: ReXGlue can't restart the title now");
+    return RA_ERR_FAILED;
+  }
+  Log(RA_LOG_INFO, "reset: the title restarts in this process");
+  return RA_OK;
+}
 
 const RaFamily kFamily = {
     sizeof(RaFamily), RA_FAMILY_ABI, "x360", "Xbox 360",
-    kSettings, (uint32_t)(sizeof(kSettings) / sizeof(kSettings[0])),
+    kRaX360Settings, RA_X360_SETTING_COUNT,   // (x360_settings.h: the hub draws the same rows)
     FamilyProbe, FamilyOpen, FamilyStart, FamilyPause, FamilyState,
-    nullptr,          // reset: the hub starts the game again (ReXGlue 0.15's RequestTitleRestart could do it in place later)
-    nullptr,          // apply_settings: nothing it can change while playing yet (batch 8)
+    FamilyReset,
+    FamilyApplySettings,
     FamilyStop,
     FamilyStatus,
     nullptr,          // audio_pull: it pushes
@@ -964,6 +1106,24 @@ void OnInit() {
 #endif
   set(FrameSink, nullptr);
   Log(RA_LOG_INFO, "frame export on (" + g_gpuDriver + "): every title frame goes to the hub's compositor");
+  // what ReXGlue took from the hub's settings, after its config file, environment and command
+  // line all applied
+  LogSettingsInUse();
+}
+
+void OnConfigure(rex::SettingsRegistry& registry) {
+  // the hub's rows (x360_settings.h), then the settings every console shares that ReXGlue has:
+  // the internal resolution (the hub's "xbox_scale") and whether the controller may rumble
+  ApplyRows(registry, false);
+  const std::string scale = std::to_string(std::clamp(std::atoi(Setting("xbox_scale", "1").c_str()), 1, 4));
+  const std::string rumble = Setting("rumble", "1") == "0" ? "false" : "true";
+  const std::pair<const char*, std::string> shared[] = {
+      {"gpu.resolution_scale_x", scale}, {"gpu.resolution_scale_y", scale}, {"hid.vibration", rumble}};
+  for (const auto& [name, value] : shared) {
+    auto set = registry.SetText(rex::SettingLayer::kCommandLine, name, value);
+    if (set) Log(RA_LOG_INFO, std::string("settings: ") + name + " = " + value);
+    else Log(RA_LOG_WARN, std::string("settings: ") + name + " = " + value + " refused: " + set.error().GetDescription());
+  }
 }
 
 void OnTitleExit(int code) {

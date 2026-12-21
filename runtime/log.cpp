@@ -19,6 +19,7 @@ namespace
 {
 std::mutex s_logWriteLock;         // one writer at a time, so lines never mix
 FILE* s_logStream = nullptr;     // the log file, or null before Log_Open (or when it failed)
+std::string s_logPath;           // its path (Log_Path)
 }
 
 int g_logLevel = 1;            // lowest level that gets written (0 = everything)
@@ -30,6 +31,41 @@ void Log_Open(const char* path)
     if (s_logStream) fclose(s_logStream);
     // share mode: other programs may read the log while the game runs, but not write it
     s_logStream = _fsopen(path, "w", _SH_DENYWR);
+    s_logPath = path;
+}
+
+std::string Log_Path()
+{
+    std::lock_guard<std::mutex> lock(s_logWriteLock);
+    return s_logPath;
+}
+
+bool Log_MoveTo(const std::string& path)
+{
+    std::lock_guard<std::mutex> lock(s_logWriteLock);
+    if (path == s_logPath) return true;
+    FILE* to = _fsopen(path.c_str(), "w", _SH_DENYWR);
+    if (!to) return false;
+    // what the old file holds so far, then the rest in the new one; the old one ends with a
+    // line saying where the log went (a tool or a person reading it follows it there)
+    if (s_logStream)
+    {
+        std::fflush(s_logStream);
+        if (FILE* from = std::fopen(s_logPath.c_str(), "rb"))
+        {
+            char buf[16384];
+            size_t n;
+            while ((n = std::fread(buf, 1, sizeof(buf), from)) > 0) std::fwrite(buf, 1, n, to);
+            std::fclose(from);
+        }
+        std::fprintf(s_logStream, "[I] log: continues in %s\n", path.c_str());
+        std::fclose(s_logStream);
+    }
+    std::fprintf(to, "[I] log: moved here from %s\n", s_logPath.c_str());
+    std::fflush(to);
+    s_logStream = to;
+    s_logPath = path;
+    return true;
 }
 
 void Log_Write(int level, const std::string& text)

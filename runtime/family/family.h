@@ -559,8 +559,15 @@ typedef struct RaMotionDepth
  * (Graphics, Controllers, Audio, System: the menus already split by console) next to the
  * rows every console shares (fullscreen, VSync, volume...), and stores them in the same
  * config.ini files: the hub's, with the game's own config.ini on top holding only what differs
- * for that game. The family reads the value in use with RaHost.setting(). [later: batch 8
- * shows and stores family rows; until then setting() gives the row's default]
+ * for that game. The family reads the value in use with RaHost.setting(). [since batch 8:
+ * the hub shows and stores the rows of the families it knows (Xbox 360, Xbox) in config.ini
+ * sections named after the family's id, [x360] / [xbox]; a row it doesn't know gives its
+ * default]
+ *
+ * The hub has to draw the rows before any game's library is loaded, so a family that wants its
+ * rows shown keeps them in a header of their own that the hub includes too (the Xbox families:
+ * cores/x360/host/x360_settings.h, cores/xbox/host/xbox_settings.h), and points `settings`
+ * at the same array.
  *
  * gc_wii lists none: its settings are the hub's built-in rows, unchanged. */
 
@@ -581,7 +588,9 @@ typedef struct RaSetting
     const char* page;    /* "graphics", "controllers", "audio" or "system"                      */
     RaSettingType type;
     const char* def;     /* the default, as text                                                */
-    const char* choices; /* RA_SETTING_CHOICE: the choices separated by '|'; else NULL          */
+    const char* choices; /* RA_SETTING_CHOICE: the choices separated by '|'; else NULL. Each is
+                          * "value" or "value=Label" (batch 8): the value is stored and is what
+                          * setting() answers, the label is what the hub shows; def is a value */
     double min, max;     /* RA_SETTING_INT / FLOAT                                              */
     uint32_t live;       /* 1: apply_settings() takes it while playing; 0: "needs a restart"    */
 } RaSetting;

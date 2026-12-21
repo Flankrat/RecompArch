@@ -3,6 +3,7 @@
 #include "config.h"
 #include "app_info.h"
 #include "log.h"
+#include "family/family_settings.h"
 
 #include <algorithm>
 #include <cctype>
@@ -321,6 +322,16 @@ void ReadSetting(const std::string& section, const std::string& rawKey, const st
         if (key == "bios") c.gbaBios = ReadPath(v, base);
         else if (numbered("rom", "", n)) c.gbaRom[n] = ReadPath(v, base);
     }
+    else if (FamilySettings_ForId(section))
+    {
+        // a console family's row ([x360], [xbox]): kept when its row can hold the value, else
+        // the row keeps its default; a key no row has (a newer program's) is kept as it is
+        const std::string full = section + "." + key;
+        std::string value = v;
+        const RaSetting* row = FamilySettings_Row(full);
+        if (!row || FamilySettings_Normalise(*row, value)) c.familySettings[full] = value;
+        else LOG_WARN("settings: [{}] {} = {} is not a value it can have; its default is used", section, key, v);
+    }
 }
 
 // Reads config.ini text into c (only what it holds); relative paths are taken from base's folder
@@ -588,7 +599,70 @@ std::string Config_Text(const Config& c)
     w.Comment("Game Boy Advance BIOS file and a game file per port (paths as in [Paths])");
     w.Set("bios", WritePath(c.gbaBios));
     for (int i = 0; i < 4; i++) w.Set(std::format("rom{}", i + 1), WritePath(c.gbaRom[i]));
+
+    // The console families' own rows (family/family_settings.h): a section for each family whose
+    // console this build has, or that the settings already hold rows of; every row with the
+    // value in use (so a game's file can tell its own from the global ones line by line), then
+    // any key no row has, as it was read
+    size_t tableCount = 0;
+    const FamilySettingsTable* tables = FamilySettings_Tables(tableCount);
+    for (size_t t = 0; t < tableCount; t++)
+    {
+        const FamilySettingsTable& table = tables[t];
+        const std::string prefix = std::string(table.id) + ".";
+        const bool consoleBuilt = (std::strcmp(table.console, "x360") == 0 && AppInfo::kHasXbox360) ||
+                                  (std::strcmp(table.console, "xbox") == 0 && AppInfo::kHasXbox);
+        auto held = c.familySettings.lower_bound(prefix);
+        const bool holds = held != c.familySettings.end() && held->first.compare(0, prefix.size(), prefix) == 0;
+        if (!consoleBuilt && !holds) continue;
+        w.Section(std::format("[{}]", table.id).c_str());
+        w.Comment(std::format("{} games: their own settings (the hub's settings pages for {} games)", table.name, table.name));
+        for (uint32_t i = 0; i < table.count; i++)
+        {
+            const RaSetting& row = table.rows[i];
+            std::string what = row.label;
+            if (row.type == RA_SETTING_BOOL) what += ": true or false";
+            else if (row.type == RA_SETTING_CHOICE)
+            {
+                what += ":";
+                for (const auto& [value, label] : FamilySettings_Choices(row))
+                    what += " " + value + (value == label ? "" : " (" + label + ")") + ",";
+                what.pop_back();
+            }
+            else if (row.type == RA_SETTING_INT || row.type == RA_SETTING_FLOAT)
+                what += std::format(": {} to {}", row.min, row.max);
+            w.Comment(what);
+            std::string value = Config_Family(c, prefix + row.key);
+            if (row.type == RA_SETTING_BOOL) value = value == "1" ? "true" : "false";
+            w.Set(row.key, value);
+        }
+        for (auto it = held; it != c.familySettings.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it)
+            if (!FamilySettings_Row(it->first)) w.Set(it->first.substr(prefix.size()), it->second);
+    }
     return w.out;
+}
+
+std::string Config_Family(const Config& c, const std::string& key) { return FamilySettings_Value(c.familySettings, key); }
+
+bool Config_SetFamily(const std::string& key, const std::string& value)
+{
+    const RaSetting* row = FamilySettings_Row(key);
+    std::string v = value;
+    if (!row || !FamilySettings_Normalise(*row, v)) return false;
+    g_config.familySettings[key] = v;
+    return true;
+}
+
+bool Config_FamilyIsGameOverride(const std::string& key)
+{
+    return s_layered && Config_Family(g_config, key) != Config_Family(s_global, key);
+}
+
+void Config_FamilyResetToGlobal(const std::string& key)
+{
+    if (!s_layered) return;
+    g_config.familySettings[key] = Config_Family(s_global, key);
+    Config_Save();
 }
 
 void Config_ParseText(const std::string& text, Config& c)

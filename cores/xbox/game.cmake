@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
 # recomparch_xbox_game(<recipe folder>): one original Xbox game, built twice from one set of objects:
-#   <app_name>.exe                         its own program (the pad bridge's fallback until batch 8)
 #   <app_name>/recomparch_xbox.dll         its console family library: RecompArch's hub child loads
 #                                          it and plays the game in its own process (host/family.c,
 #                                          runtime/family/family.h; batch 6 of the Xbox cores plan)
+#   <app_name>.exe                         its own program: the core's standalone entry, a
+#                                          developer's tool since batch 8 retired the pad bridge
+#                                          (runtime/external.h RECOMP_DEV_OWN_PROGRAM)
 # The library is per game: it holds the game's recompiled code together with xboxrecomp's
 # runtime, because the guest's registers are the runtime's thread-local variables, which the
 # generated code reads directly and which can't be shared between two libraries on Windows.
@@ -54,15 +56,12 @@ function(recomparch_xbox_game dir)
     endif()
 
     # ---- the program
+    # (xboxrecomp's own window and controllers: XInput, as xboxrecomp reads them)
     add_executable(${app_name} WIN32
         "${host}/main.c"
-        # controllers from RecompArch's pad bridge (its XInputGetState / XInputSetState)
-        "${host}/pad_bridge.c"
-        # the picture inside RecompArch's window (cores/bridge/recomparch_embed.h, patches/0006)
-        "${host}/embed_present.c"
         $<TARGET_OBJECTS:${app_name}_code>)
     target_compile_definitions(${app_name} PRIVATE RX_TITLE="${app_title}" RX_RELEASE="${release}")
-    target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/cores/bridge" "${host}")
+    target_include_directories(${app_name} PRIVATE "${XBOXRECOMP_DIR}/include" "${host}")
     target_link_libraries(${app_name} PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
     if(MSVC)
         target_link_options(${app_name} PRIVATE /LARGEADDRESSAWARE)

@@ -23,6 +23,8 @@ int s_fullscreenRequest = -1;
 bool s_leftEmbed = false;     // the game said it plays in its own window after all (HubGame_TakeLeftEmbed)
 bool s_onTop = false;         // the game's Keep window on top (inside the hub: the hub's window)
 int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller (-1: no adapter open)
+bool s_resetInPlace = false;  // the game can go back to power-on without a new process ("@@hub reset-in-place 1")
+bool s_restartAsked = false;  // the game said its reset failed ("@@hub reset-failed"): HubGame_Poll restarts it
 std::string s_status, s_scan, s_lastEnd;
 
 // One line the game wrote: its status lines, and the log's frame rate line
@@ -37,6 +39,9 @@ void Handle(const std::string& line)
         else if (rest.rfind("scan ", 0) == 0) s_scan = rest.substr(5);
         else if (rest == "fullscreen 1" || rest == "fullscreen 0") s_fullscreenRequest = rest.back() == '1';
         else if (rest == "ontop 1" || rest == "ontop 0") s_onTop = rest.back() == '1';
+        // its console family resets in place (family.h RaFamily.reset; the Xbox 360's, batch 8)
+        else if (rest == "reset-in-place 1") s_resetInPlace = true;
+        else if (rest == "reset-failed") s_restartAsked = true;
         // the game draws with a backend that can't draw into this window (platform/embed.h
         // Embed_Leave): it plays in a window of its own
         else if (rest == "embed 0" && !s_embed.empty())
@@ -87,6 +92,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
     s_fullscreenRequest = -1;
     s_onTop = false;
     s_adapterPorts = -1;
+    s_resetInPlace = s_restartAsked = false;
     // the real Wii Remotes the hub holds go to the game (it opens them itself)
     WiimoteReal_HubRelease(true);
     s_child = Platform_StartChildPiped(Platform_ExePath(), args, Platform_ExeDir(), error);
@@ -110,6 +116,12 @@ void HubGame_Poll()
 {
     if (!s_child) return;
     for (const std::string& l : Platform_ChildLines(s_child)) Handle(l);
+    if (std::exchange(s_restartAsked, false))
+    {
+        LOG_INFO("hub: the game couldn't reset in place; starting it again");
+        HubGame_Restart();
+        return;
+    }
     int code = 0;
     if (Platform_ChildDone(s_child, code))
     {
@@ -151,6 +163,20 @@ void HubGame_Stop()
 }
 
 void HubGame_Reset()
+{
+    if (!s_child) return;
+    // in place when the game's console family can (no new process: quicker, and the window and
+    // sound stay as they are); it says so if it fails, and HubGame_Poll starts it again then
+    if (s_resetInPlace)
+    {
+        LOG_INFO("hub: resetting the game in place");
+        Platform_ChildSend(s_child, "reset");
+        return;
+    }
+    HubGame_Restart();
+}
+
+void HubGame_Restart()
 {
     if (!s_child) return;
     std::filesystem::path data = s_data;

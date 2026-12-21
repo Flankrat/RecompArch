@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <string>
 
 // The host table (one per process; it never changes)
@@ -21,6 +22,9 @@ const RaFamily* const* FamilyHost_List(size_t& count);
 // The hub saved settings (hub_link's reload-config): the texts setting() handed out before
 // are dropped (family.h: valid until the next apply_settings); call before Family_ApplySettings
 void FamilyHost_SettingsChanged();
+// The console families' rows as the hub saved them (config.h Config::familySettings) become the
+// ones in use, under the lock setting() reads them with
+void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows);
 
 // A family in a library of its own: loads it, asks its ra_family_get for this program's
 // interface version and checks the table (Family_Check). nullptr: it can't be used, error says

@@ -6,6 +6,8 @@
 // reload-config commands reaching the family that plays (and the fallback before one does).
 // No window, no game. Exit code 0: every check passed.
 #include "family/family_core.h"
+#include "../../cores/x360/host/x360_settings.h"
+#include "../../cores/xbox/host/xbox_settings.h"
 
 #include <cstdio>
 #include <cstring>
@@ -162,6 +164,28 @@ void TestChecks()
     dup.settings = twice;
     dup.setting_count = 2;
     Check(Family_CheckSettings(&dup).find("twice") != std::string::npos, "a key used twice is refused");
+
+    // "value=Label" choices (batch 8): the default is a value, never a label
+    Check(RowProblem({ "k", "L", "", "graphics", RA_SETTING_CHOICE, "b", "a=Alpha|b=Beta", 0, 0, 0 }).empty(),
+          "a value of value=Label choices as the default is fine");
+    Check(RowProblem({ "k", "L", "", "graphics", RA_SETTING_CHOICE, "-1", "-1=As the game asks|0=Off", 0, 0, 0 }).empty(),
+          "the first value of value=Label choices as the default is fine");
+    Check(RowProblem({ "k", "L", "", "graphics", RA_SETTING_CHOICE, "Beta", "a=Alpha|b=Beta", 0, 0, 0 }).find("choices") != std::string::npos,
+          "a label is not a value");
+
+    // the Xbox families' real rows (cores/*/host/*_settings.h, which the hub's pages draw) pass
+    RaFamily x360 = Fake();
+    x360.settings = kRaX360Settings;
+    x360.setting_count = RA_X360_SETTING_COUNT;
+    const std::string x360Problem = Family_CheckSettings(&x360);
+    Check(x360Problem.empty(), "the Xbox 360 family's rows pass the check");
+    if (!x360Problem.empty()) std::printf("  %s\n", x360Problem.c_str());
+    RaFamily xbox = Fake();
+    xbox.settings = kRaXboxSettings;
+    xbox.setting_count = RA_XBOX_SETTING_COUNT;
+    const std::string xboxProblem = Family_CheckSettings(&xbox);
+    Check(xboxProblem.empty(), "the Xbox family's rows pass the check");
+    if (!xboxProblem.empty()) std::printf("  %s\n", xboxProblem.c_str());
 }
 
 void TestPick()

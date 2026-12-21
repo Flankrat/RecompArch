@@ -44,6 +44,7 @@
 #include "covers.h"
 #include "../input/mapping.h"
 #include "../input/wiimote_real.h"
+#include "../input/xbox_mapping.h"
 
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
@@ -305,10 +306,11 @@ void Check(State& st)
         if (r && r->gameInfo) GameFolder_UseSettings(*r->gameInfo);
         if (r && Game_IsExternal(r->gameInfo))
         {
-            // another core's game: no recompiled code or mods here, Play starts its program
+            // another core's game: its code is its console family's library (external.h), built
+            // by its core's project; no mods here
             Game_SetCurrent(r->gameInfo);
-            if (!External_ProgramBuilt(*r->gameInfo))
-                st.unplayableReason = "Its program is not built yet: " + External_ProgramPath(*r->gameInfo).string() + " is missing.";
+            if (!External_Built(*r->gameInfo))
+                st.unplayableReason = "Its game library is not built yet: " + External_BuiltPath(*r->gameInfo).string() + " is missing.";
         }
         else
         {
@@ -1474,8 +1476,8 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     if (!hub) ImGui::TextDisabled("Game data: %s", PathUtf8(st.data).c_str());
     // 7. what it plays with
     if (st.status == DataStatus::Ok && external)
-        ImGui::TextWrapped(UiXbox360() ? "This game runs in a program of its own, which is started with these settings."
-                                       : "This game runs in a program of its own.");
+        ImGui::TextWrapped("Its settings are on the Settings tab (graphics, controllers, sound and the console's own "
+                           "options); its saves are in its game folder's saves folder.");
     else if (st.status == DataStatus::Ok)
     {
         std::vector<std::string> mods = SettingsUI_ActiveMods();
@@ -1562,10 +1564,9 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     DrawReports(st, true);
     // 14. how it is played
     ImGui::SeparatorText("Controls");
-    if (UiXbox360())
-        ImGui::TextDisabled("In the game, F4 opens the game's own settings.");
-    else if (external)
-        ImGui::TextDisabled("Your controllers work as Xbox controllers in this game.");
+    if (external)
+        ImGui::TextDisabled("Your controllers work as Xbox controllers in this game; a port can have its own mapping "
+                            "in Options > Controllers > Xbox Controllers.");
     else if (UiWii())
         ImGui::TextDisabled("The game plays in a window of its own; this one stays open for its settings. "
                             "On an Xbox-style controller, holding View and Start together gives the Wii Remote's HOME button.");
@@ -1723,7 +1724,7 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
         if (ImGui::MenuItem("Open game folder", nullptr, false, st.status != DataStatus::Missing)) Shell_OpenFolder(st.data);
         // (Dolphin's game menu "Open GameCube Save Folder" / "Open Wii Save Folder"; every
         // game's saves and importing are in Tools > Save Manager)
-        if (hub && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii() && !UiExternal()))
+        if (hub && !UiExternal() && ImGui::MenuItem("Open save folder", nullptr, false, st.status == DataStatus::Ok && UiGcWii()))
         {
             std::vector<SaveImportGame> games = SaveImport_Games(
                 { st.data }, nullptr, [](const fs::path& install) -> fs::path {
@@ -1734,6 +1735,18 @@ void DrawMenuBar(State& st, bool& play, const std::string& isoPath, bool hub)
             {
                 std::error_code ec;
                 fs::path dir = SaveImport_SaveFolder(games[0]);
+                fs::create_directories(dir, ec);   // (a game not played yet has no saves folder)
+                Shell_OpenFolder(dir);
+            }
+        }
+        // an Xbox or Xbox 360 game's saves: its console family keeps them in games\<Name>\saves
+        // (family/family.h RA_PATH_SAVES)
+        if (hub && UiExternal() && ImGui::MenuItem("Open save folder##xbox", nullptr, false, st.status == DataStatus::Ok))
+        {
+            if (const GameRelease* r = Release_Find(Release_InstalledId(st.data)); r && r->gameInfo)
+            {
+                std::error_code ec;
+                const fs::path dir = GameFolder_Of(*r->gameInfo) / "saves";
                 fs::create_directories(dir, ec);   // (a game not played yet has no saves folder)
                 Shell_OpenFolder(dir);
             }
@@ -3020,7 +3033,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
     // config / controllers / close-dialogs (the hub's windows), add-to-steam (Game > Add to
     // Steam for the chosen game, its result in the log only), menu:<name> (a click on that
     // menu's title in the menu bar: menu:Options), cursor:<u>,<v> (the mouse to that point of
-    // a game drawn here, 0..1 across its picture: cursor:0.25;0.5), and shot (the hub's window to
+    // a game drawn here, 0..1 across its picture: cursor:0.25;0.5), set:<key>=<value> (a
+    // setting of the chosen game, as its settings row sets it: set:x360.anisotropy=2,
+    // set:xbox_profile1=<profile>), and shot (the hub's window to
     // RECOMP_UI_HUBTEST_SHOT<n>.bmp); seconds from the start
     struct HubStep { uint64_t at; std::string what; };
     std::vector<HubStep> hubSteps;
@@ -3366,7 +3381,7 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             }
         }
         // a setting that needs the game restarted, and the player said so
-        if (SettingsUI_TakeRestartRequest()) HubGame_Reset();
+        if (SettingsUI_TakeRestartRequest()) HubGame_Restart();   // (a new process: every setting is read again)
         if (!hubSteps.empty() && Platform_TickMs() >= hubSteps.front().at)
         {
             std::string w = hubSteps.front().what;
@@ -3382,6 +3397,24 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             else if (w == "controllers") st.controllersOpen = true;
             else if (w == "close-dialogs") { st.configOpen = false; st.controllersOpen = false; }
             else if (w == "add-to-steam") AddToSteam(st, false);   // (Game > Add to Steam, no boxes)
+            else if (w.rfind("set:", 0) == 0)
+            {
+                // a setting of the chosen game changed as its settings row changes it (saved into
+                // the settings in use, then the playing game is told, as the settings pages do):
+                // set:x360.anisotropy=2 (a console family's row), set:xbox_profile1=<profile>
+                const std::string kv = w.substr(4);
+                const size_t eq = kv.find('=');
+                const std::string k = kv.substr(0, eq), v = eq == std::string::npos ? "" : kv.substr(eq + 1);
+                bool ok = false;
+                if (k.size() == 13 && k.rfind("xbox_profile", 0) == 0 && k[12] >= '1' && k[12] <= '4')
+                {
+                    Mapping_SetGameProfile(XboxPad_Kind(), k[12] - '1', v);
+                    ok = true;
+                }
+                else ok = Config_SetFamily(k, v);
+                LOG_INFO("hub test: set {} = {} {}", k, v, ok ? "(saved, the game told)" : "(refused)");
+                if (ok && Config_Save()) HubGame_SettingsChanged();
+            }
 #ifdef _WIN32
             else if (w.rfind("cursor:", 0) == 0)
             {

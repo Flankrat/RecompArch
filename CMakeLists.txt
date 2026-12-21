@@ -389,7 +389,7 @@ if(WIN32 OR LINUX)
 
     # recomparch_config_test: checks that config.ini paths keep the program folder portable
     # (relative inside the folder, tools/config_test)
-    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp)
+    add_executable(recomparch_config_test tools/config_test/main.cpp runtime/config.cpp runtime/family/family_settings.cpp)
     target_include_directories(recomparch_config_test PRIVATE runtime)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_config_test PRIVATE /EHsc /utf-8 /std:c++latest)
@@ -628,7 +628,7 @@ if(WIN32 OR LINUX)
                                  runtime/install/releases.cpp runtime/install/local_games.cpp runtime/install/title_db.cpp
                                  runtime/install/verify.cpp
                                  ${GAME_REGISTRY}
-                                 runtime/game_folder.cpp runtime/config.cpp
+                                 runtime/game_folder.cpp runtime/config.cpp runtime/family/family_settings.cpp
                                  runtime/mods/mod_install.cpp runtime/mods/gamebanana.cpp runtime/net/http.cpp
                                  runtime/mods/patch_apply.cpp runtime/mods/image_patch.cpp runtime/mods/file_map.cpp
                                  runtime/install/install.cpp runtime/install/xbox_disc.cpp runtime/install/wii_key.cpp
@@ -1030,7 +1030,7 @@ else()
                    "or run tools/build_generated.py and build again")
 endif()
 if(EXTERNAL_GAMES)
-    message(STATUS "Games run by their own program (cores/x360, cores/xbox): ${EXTERNAL_GAMES}")
+    message(STATUS "Games played from their console family library (cores/x360, cores/xbox): ${EXTERNAL_GAMES}")
 endif()
 
 if(NOT WIN32 AND NOT LINUX AND NOT ANDROID)

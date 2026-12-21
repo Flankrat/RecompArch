@@ -57,15 +57,15 @@ These apply to every change.
    releases, players' game code; Android's app uses the NDK's clang). Microsoft's `cl` and
    GCC are not supported, so don't add workarounds for them. To move to a new LLVM, change
    the pin (version and SHA-256s) and fix what the new compiler reports.
-6. **The Xbox cores are separate programs, for now.** `cores/x360/`, `recipes/x360/` and
-   `cores/xbox/` are MIT-licensed programs of their own that the launcher only starts. Since
-   the move to GPL-3.0-or-later no licence keeps them apart any more (README, "Licence"), so
-   they can be brought into the main program; until that is done, and while those folders
-   stay MIT, they don't take code from the GPL parts (MIT code can go into the GPL parts,
-   not the other way round). The one thing both
-   sides include is `cores/bridge/recomparch_pad_bridge.h` (MIT): the layout of the shared
-   memory through which the launcher hands those programs their controllers. Keep it plain
-   data and small inline readers; mapping logic belongs on the GPL side.
+6. **The Xbox cores stay MIT.** `cores/x360/`, `recipes/x360/` and `cores/xbox/` are
+   MIT-licensed and run inside the main program as console families (libraries the hub child
+   loads). While those folders stay MIT, they don't take code from the GPL parts (MIT code
+   can go into the GPL parts, not the other way round). What both sides include is
+   `runtime/family/family.h` (MIT, the console-family contract; the cores run inside the
+   main program through it since the pad bridge was retired in Dec 2026) and the cores'
+   settings rows (`cores/x360/host/x360_settings.h`, `cores/xbox/host/xbox_settings.h`, MIT,
+   which the hub's settings pages draw). Keep them plain declarations and data; logic
+   belongs on the GPL side.
 
 ## Building
 
