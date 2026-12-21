@@ -72,8 +72,12 @@ COMMON = ['-ffreestanding', '-nostdlibinc', '-fno-math-errno', '-fno-strict-alia
           '-fasynchronous-unwind-tables', '-fno-stack-protector', '-fno-exceptions', '-fno-rtti',
           '-O2', '-std=c++20', '-DPPC_GAME_DLL', '-w']
 TARGET = {
-    # no __chkstk calls (it lives in the C library): the program's threads have committed stacks
-    'windows': ['--target=x86_64-pc-windows-msvc', '-mno-stack-arg-probe'],
+    # stack probes on (the compiler's default): a function whose frame is over a page calls
+    # __chkstk first, which the library has itself (runtime/cpu/game_dll_stack_probe.h: no C
+    # library here). The stacks are committed only as they grow, a page at a time past a guard
+    # page; without the probe a big frame (an unoptimized huge function's) jumped past it and
+    # the game ended (Metroid Prime Trilogy entering Metroid Prime 1)
+    'windows': ['--target=x86_64-pc-windows-msvc'],
     'linux': ['--target=x86_64-unknown-linux-gnu', '-fPIC', '-fvisibility=hidden'],
     # the Android app (arm64-v8a, Android 13+): the same freestanding library for ARM64. Any
     # clang 17+ can make it (the NDK's, or the build kit's on the phone): nothing from the NDK's

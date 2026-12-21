@@ -88,7 +88,7 @@ class StampPartTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         for rel, text in (('tools/recomp.py', 'x\n'), ('runtime/cpu/ppc_context.h', '\n'),
                           ('runtime/cpu/interp/FloatRules.h', '\n'), ('runtime/cpu/game_dll_support.cpp', '\n'),
-                          ('recipes/gc/melee/recipe.json', '{}\n')):
+                          ('runtime/cpu/game_dll_stack_probe.h', '\n'), ('recipes/gc/melee/recipe.json', '{}\n')):
             p = os.path.join(root, *rel.split('/'))
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, 'w') as f:
