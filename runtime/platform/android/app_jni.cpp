@@ -8,6 +8,7 @@
 #include "../../achievements/achievements.h"
 #include "../../config.h"
 #include "../../crash_report.h"
+#include "../../external.h"
 #include "../../cpu/build_queue.h"
 #include "../../cpu/game_build.h"
 #include "../../cpu/game_dll.h"
@@ -33,6 +34,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <map>
@@ -69,7 +71,9 @@ fs::path P(const std::string& s) { return fs::path(std::u8string(s.begin(), s.en
 // \t code library path \t 1 if the code library is there \t 1 if experimental \t 1 if code mods
 // are on whose build isn't there yet (the plain game still plays) \t for an experimental game
 // we have tried, what we saw: plays / runs / problem, else "" \t that in a sentence or two
-// (install/tested_games.h)"
+// (install/tested_games.h) \t the console family that plays it: "" (GameCube/Wii, this
+// library), or "x360" / "xbox", a family in a library of its own (external.h: its "code library"
+// is that library, built on a PC and imported, as the app can't build it yet)"
 NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
 {
     LocalGames_SetHubDir(Android_AppDir());   // (experimental games: games/ in the app's folder)
@@ -80,6 +84,18 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
         std::string id = Release_InstalledId(data);
         const GameRelease* r = Release_Find(id);
         if (!r || !r->gameInfo) continue;
+        if (Game_IsExternal(r->gameInfo))
+        {
+            // another console's game (the Xbox 360, batch 12): its family library
+            // (<app>/cores/x360/<program's name>/recomparch_x360.so) is its code
+            const fs::path family = External_FamilyPath(*r->gameInfo);
+            std::error_code fec;
+            const std::string console = r->gameInfo->core && std::strcmp(r->gameInfo->core, "core_x360") == 0 ? "x360" : "xbox";
+            rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
+                                       r->gameInfo->folder ? r->gameInfo->folder : "", id, r->gameInfo->title, r->name,
+                                       U8(family), fs::is_regular_file(family, fec) ? 1 : 0, 0, 0, "", "", console));
+            continue;
+        }
         fs::path code = GameDll_PathFor(*r->gameInfo, "");
         std::error_code ec;
         // the code mods that are on (the game's own settings and mods folder): their build

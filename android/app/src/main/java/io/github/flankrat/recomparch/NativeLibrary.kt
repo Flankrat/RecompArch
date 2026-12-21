@@ -41,6 +41,12 @@ object NativeLibrary {
     /** One of the desktop hub's commands to its game (hub_link.h): pause, resume, screenshot, reload-config, reload-controllers. */
     @JvmStatic external fun gameCommand(cmd: String)
     @JvmStatic external fun gamePaused(): Boolean
+    /** Quit: a game of a family from a library (the Xbox 360) is stopped first (true; it saves and
+     *  flushes its log); false for every other game. The app ends the process after it either way. */
+    @JvmStatic external fun gameStop(): Boolean
+    /** Reset in this process where the game's family can (the Xbox 360): true when done; false:
+     *  the app starts the game again in a new process, as before. */
+    @JvmStatic external fun gameResetInPlace(): Boolean
 
     // The emulated Skylanders portal / Infinity base (FiguresActivity, in the game's process;
     // figures_jni.cpp): plugged in or not, what each slot holds, Dolphin's figure list, the figure

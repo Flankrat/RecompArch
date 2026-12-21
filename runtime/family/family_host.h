@@ -30,6 +30,9 @@ void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& row
 // interface version and checks the table (Family_Check). nullptr: it can't be used, error says
 // why (the caller then plays the game the old way, if there is one).
 const RaFamily* FamilyHost_LoadLibrary(const std::filesystem::path& file, std::string& error);
+// Whether this process plays a game of a family from a library (FamilyHost_LoadLibrary worked):
+// the Android app's game menu asks (pause state, frame count, stop, reset in place)
+bool FamilyHost_LibraryFamily();
 // The host services a family that doesn't share the GameCube/Wii runtime needs before it opens
 // its game: the crash handler (first, so the family's own fault handler runs before it), the
 // sound output (none at all when muted), the compositor (family/compositor.h: window, device,

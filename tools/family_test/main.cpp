@@ -311,6 +311,21 @@ void TestHeader()
           "batch 7b's frame fields are at the end");
     Check(RA_HANDLE_D3D_SHARED == 1 && RA_HANDLE_OPAQUE_WIN32 == 2 && RA_HANDLE_OPAQUE_FD == 3,
           "the handle kinds keep ReXGlue's frame export numbers (rex::gpu::FrameHandleType)");
+    // revision 4 (batch 12): the host-made images; AHardwareBuffer is ReXGlue's kAHardwareBuffer
+    // (patch 0040), 4 stays ReXGlue's kHostMemory (never a RaFrame handle kind)
+    Check(RA_HANDLE_AHARDWAREBUFFER == 5, "AHardwareBuffer targets keep ReXGlue's number (kAHardwareBuffer = 5)");
+    Check(RA_FAMILY_REVISION >= 4 && RA_FRAME_TARGETS_MAX == 4, "revision 4: up to 4 host-made images (ReXGlue's kMaxImages)");
+    RaHost host = {};
+    host.struct_size = (uint32_t)(offsetof(RaHost, motion_depth) + sizeof(host.motion_depth));   // (a revision 2/3 host)
+    Check(RA_HAS_FIELD(RaHost, &host, motion_depth) && !RA_HAS_FIELD(RaHost, &host, frame_targets),
+          "a host from before revision 4 has no frame_targets (the family then makes its own images)");
+    host.struct_size = sizeof(host);
+    Check(RA_HAS_FIELD(RaHost, &host, frame_targets) && offsetof(RaHost, frame_targets) > offsetof(RaHost, motion_depth),
+          "revision 4's frame_targets is at the end of RaHost");
+    RaFrameTargets targets = {};
+    targets.struct_size = sizeof(targets);
+    Check(offsetof(RaFrameTargets, images) % sizeof(void*) == 0 && sizeof(targets.images) / sizeof(targets.images[0]) == RA_FRAME_TARGETS_MAX,
+          "RaFrameTargets: the image pointers aligned, RA_FRAME_TARGETS_MAX of them");
 
     // the codes callers compare with
     Check(RA_OK == 0 && RA_ERR_UNSUPPORTED < 0 && RA_ERR_FAILED < 0 && RA_ERR_ARGS < 0, "result codes: 0 ok, below 0 not");

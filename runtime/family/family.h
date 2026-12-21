@@ -73,6 +73,13 @@
  * REVISION 3 (batch 7b, Dec 2026): Vulkan frames. RaFrame gains handle_type, format,
  * memory_size, device_uuid and driver_uuid at its end (RaHandleType says what the handles
  * are), and RaHost.setting answers the host key "adapter_luid". RA_FAMILY_ABI stays 1.
+ *
+ * REVISION 4 (batch 12, Dec 2026): pictures on Android. RaHost gains frame_targets at its end:
+ * the host makes the images a family's GPU device draws into, as the family does for the
+ * compositor on Windows (there with Direct3D 11), so the images are of the kind the host's own
+ * graphics can always read: on Android AHardwareBuffers (RA_HANDLE_AHARDWAREBUFFER) with two
+ * timeline semaphores. RA_FAMILY_ABI stays 1; a host without it (or one that answers
+ * RA_ERR_UNSUPPORTED) leaves the family to make and export its images itself, as before.
  */
 #ifndef RECOMPARCH_FAMILY_H
 #define RECOMPARCH_FAMILY_H
@@ -98,8 +105,10 @@ extern "C" {
  *   2  batch 7: RaFrame.release_fence_handle and generation (Direct3D 12 frames);
  *      batch 9 prep: the motion service (RaHost.motion_tick, motion_depth)
  *   3  batch 7b: RaFrame.handle_type, format, memory_size, device_uuid, driver_uuid (Vulkan
- *      frames, RaHandleType); the host setting "adapter_luid"                      */
-#define RA_FAMILY_REVISION 3
+ *      frames, RaHandleType); the host setting "adapter_luid"
+ *   4  batch 12: RaHost.frame_targets (RaFrameTargetRequest, RaFrameTargets) and
+ *      RA_HANDLE_AHARDWAREBUFFER (Android)                                         */
+#define RA_FAMILY_REVISION 4
 
 /* What most calls return. Below zero: it didn't happen. */
 #define RA_OK 0
@@ -236,8 +245,45 @@ typedef enum RaHandleType
      * level and layer, dedicated, memory_size bytes; left in VK_IMAGE_LAYOUT_GENERAL and released
      * to VK_QUEUE_FAMILY_EXTERNAL) and timeline semaphores. They stay the family's: the host
      * imports a dup() of each, once per generation. */
-    RA_HANDLE_OPAQUE_FD = 3
+    RA_HANDLE_OPAQUE_FD = 3,
+    /* (4 is ReXGlue's "frames through memory", which a family hands on as RA_FRAME_CPU_BGRA8.) */
+    /* Android (revision 4): images the HOST made with RaHost.frame_targets: shared_handle is an
+     * AHardwareBuffer* (the host's; a family that keeps it acquires its own reference), the
+     * fences the host's two timeline semaphores as opaque file descriptors (as
+     * RA_HANDLE_OPAQUE_FD's). The family's device leaves each image in VK_IMAGE_LAYOUT_GENERAL,
+     * released to VK_QUEUE_FAMILY_EXTERNAL, as with RA_HANDLE_OPAQUE_FD. */
+    RA_HANDLE_AHARDWAREBUFFER = 5
 } RaHandleType;
+
+/* Revision 4: the images a family's GPU device should draw its frames into, made by the host
+ * (RaHost.frame_targets). The family asks before its first frame and whenever the size changes;
+ * the host then lets go of the images it gave before (after its own last use of them), so the
+ * family must not use the old ones once it asks again. */
+typedef struct RaFrameTargetRequest
+{
+    uint32_t struct_size;
+    uint32_t width, height;
+    uint32_t vk_format;   /* the images' VkFormat (the Xbox 360: VK_FORMAT_A2B10G10R10_UNORM_PACK32) */
+    uint32_t image_count; /* how many (at most RA_FRAME_TARGETS_MAX)                                  */
+    uint32_t vk_usage;    /* the VkImageUsageFlags the family's device needs on them                  */
+} RaFrameTargetRequest;
+
+#define RA_FRAME_TARGETS_MAX 4
+
+typedef struct RaFrameTargets
+{
+    uint32_t struct_size;
+    uint32_t handle_type; /* RaHandleType of everything below (Android: RA_HANDLE_AHARDWAREBUFFER) */
+    uint32_t image_count;
+    uint32_t reserved;
+    void* images[RA_FRAME_TARGETS_MAX]; /* the host's; valid until the next frame_targets call      */
+    /* the two timeline semaphores, starting at 0 (file descriptors as (intptr_t); the host's: the
+     * family imports a dup()): fence_handle the family signals when an image is written,
+     * release_fence_handle the host signals when it no longer reads it (family.h's RaFrame rules) */
+    void* fence_handle;
+    void* release_fence_handle;
+    uint64_t generation; /* the host's number for this set (the frames carry the family's own) */
+} RaFrameTargets;
 
 /* Where the picture will be shown, for the family's choices. */
 typedef struct RaFrameTarget
@@ -699,6 +745,18 @@ struct RaHost
     int (*motion_tick)(const RaHost* host, const RaMotionTick* tick, RaMotionOut* out);
     /* The depth picture of the last motion_tick (RA_ERR_ARGS for another size). */
     int (*motion_depth)(const RaHost* host, RaMotionDepth* io);
+
+    /* ---- revision 4 (check with RA_HAS_FIELD(RaHost, host, frame_targets)) ---- */
+
+    /* Pictures from a family's own GPU device: the host makes the images (and fences) it draws
+     * its frames into (RaFrameTargets above); the frames then go to present() as
+     * RA_FRAME_VULKAN_EXPORTED with out->handle_type. Called on the family's rendering thread,
+     * rarely (a new size); it may take a few milliseconds. RA_ERR_UNSUPPORTED: this host
+     * doesn't (Windows and Linux: the family makes them; an Android graphics driver that can't
+     * share timeline semaphores), so the family makes and exports its own as before. A request
+     * with image_count 0 only asks whether the host would (RA_OK or RA_ERR_UNSUPPORTED; nothing
+     * is made). */
+    int (*frame_targets)(const RaHost* host, const RaFrameTargetRequest* request, RaFrameTargets* out);
 };
 
 /* ---------------------------------------------------------------------------------------- */
