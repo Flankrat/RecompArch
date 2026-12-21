@@ -16,6 +16,7 @@
 #include "log.h"
 #include "notices.h"
 #include "input/xbox_mapping.h"
+#include "motion/motion_service.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 
@@ -226,8 +227,56 @@ int Rumble(const RaHost*, uint32_t port, uint16_t low, uint16_t high)
 }
 
 int Pointer(const RaHost*, uint32_t, RaPointer*) { return RA_ERR_UNSUPPORTED; }   // [later]
-int Body(const RaHost*, RaBodyFrame*) { return RA_ERR_UNSUPPORTED; }              // [later: batch 9]
 float Action(const RaHost*, const char*) { return 0.0f; }                         // [later: batch 9]
+
+// ---- motion (revision 2): Kinect input made from the controls (runtime/motion) ----
+// Made on the first motion_tick, so nothing runs for a game that isn't a Kinect game. The pads
+// are the same mapped pads as pad() (so the test pads of RECOMP_BRIDGE_SCRIPT drive it too).
+std::mutex s_motionLock;
+motion::MotionService* s_motion = nullptr;   // (lives until the process ends, like the host)
+
+motion::MotionService* MotionStarted() { std::lock_guard g(s_motionLock); return s_motion; }
+
+motion::MotionService& MotionStart()
+{
+    std::lock_guard g(s_motionLock);
+    if (!s_motion)
+    {
+        s_motion = new motion::MotionService([](uint32_t port, motion::Pad& out) {
+            RaPad p{};
+            p.struct_size = sizeof(RaPad);
+            if (Pad(nullptr, port, &p) != RA_OK || !p.connected) return false;
+            out.connected = true;
+            out.buttons = p.buttons, out.lt = p.lt, out.rt = p.rt;
+            out.lx = p.lx, out.ly = p.ly, out.rx = p.rx, out.ry = p.ry;
+            return true;
+        });
+        // (unattended test runs steer the menu cursor from the centre, as FRR's tests do)
+        if (const char* c = std::getenv("RECOMP_MOTION_HAND_CENTRED"); c && *c && *c != '0') s_motion->SetStartCentred(true);
+        LOG_INFO("motion: Kinect input made from the controls is on (posed body, at most 2 players; no camera)");
+    }
+    return *s_motion;
+}
+
+int MotionTick(const RaHost*, const RaMotionTick* tick, RaMotionOut* out)
+{
+    if (!tick || !out) return RA_ERR_ARGS;
+    return MotionStart().Tick(*tick, *out);
+}
+
+int MotionDepth(const RaHost*, RaMotionDepth* io)
+{
+    if (!io) return RA_ERR_ARGS;
+    motion::MotionService* m = MotionStarted();
+    return m ? m->Depth(*io) : RA_ERR_UNSUPPORTED;
+}
+
+int Body(const RaHost*, RaBodyFrame* out)
+{
+    if (!out) return RA_ERR_ARGS;
+    motion::MotionService* m = MotionStarted();
+    return m ? m->BodyFrame(*out) : RA_ERR_UNSUPPORTED;   // (a real sensor: batch 13)
+}
 
 void Log(const RaHost*, RaLogLevel level, const char* category, const char* text)
 {
@@ -252,11 +301,22 @@ void PostNotice(const RaHost*, RaNoticeKind kind, const char* title, const char*
 
 const RaHost s_host = {
     sizeof(RaHost), RA_FAMILY_ABI, Path, Setting, Present, FrameTarget, AudioPush, Pad, Rumble, Pointer, Body, Action,
-    Log, CrashNote, PostNotice,
+    Log, CrashNote, PostNotice, MotionTick, MotionDepth,
 };
 }  // namespace
 
 const RaHost* FamilyHost_Get() { return &s_host; }
+
+void FamilyHost_MotionPointer(uint32_t port, bool valid, bool touch, bool down, float x, float y)
+{
+    // (only once a Kinect game started the motion service; before that a pointer means nothing)
+    if (motion::MotionService* m = MotionStarted())
+    {
+        motion::Pointer p;
+        p.valid = valid, p.touch = touch, p.down = down, p.x = x, p.y = y;
+        m->SetPointer(port, p);
+    }
+}
 
 const RaFamily* const* FamilyHost_List(size_t& count)
 {

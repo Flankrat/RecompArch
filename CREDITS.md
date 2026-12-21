@@ -108,6 +108,25 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   what probing a bad channel answers (-1, with device type 253). It runs behind an adapter to
   the game's own WPAD functions (guest registers, guest memory and guest callbacks); the file
   keeps Aurora's MIT notice and lists what was changed.
+- **[Free Riders Recompiled](https://github.com/YuutaTsubasa/Free-Riders-Recompiled)** by
+  YuutaTsubasa, knuckleslee and contributors (GPL-3.0-or-later): Kinect / NUI emulation
+  research for Sonic Free Riders and the pad mapping for every race action that its players
+  tested. RecompArch's Kinect input without a sensor (`runtime/motion/`) copies or adapts these
+  parts of it (commit e2ea76b3); each file says so at the top, with FRR's copyright and licence,
+  and lists what was changed:
+
+  | RecompArch | From Free Riders Recompiled (`src/...`) | How |
+  |---|---|---|
+  | `runtime/motion/motion_race.h`, `motion_race.cpp` | `nui_race.h`, `nui_race.cpp` (`RaceInput`, `race_axis`, `race_reach_bits`, `race_bike_trick_hand`) | adapted: the pad table, spin detection, lean without the negative zero, reach, the bike trick's hand, now as game-neutral race actions; the actions FRR answers in its detector hooks (shake, paddle, wipe, hold hands) and the air-trick window are worked out here |
+  | `runtime/motion/motion_body.h`, `motion_body.cpp` (`MenuHand`, `StandingPose`) | `nui_skeleton.h`, `nui_skeleton.cpp` (`NuiSkeletonEmulation`) | adapted: the menu hand (raise rule, stick, pointer, parking, SKIP), the measured cursor law and the standing pose's numbers; no guest memory. `BodyPoser` (the race poses) is RecompArch's own |
+  | `runtime/motion/motion_smooth.h`, `motion_smooth.cpp` (`MenuHandSteadying`) | `pose_stability.h`, `pose_stability.cpp` (`MenuHandSteadying`) | adapted (the menu hand steadying); `PoseSmoother` is RecompArch's own |
+  | `runtime/motion/motion_slots.h`, `motion_slots.cpp` (`PlayerSlots`, `ExpireBodies`) | `kinect_sensor.h`, `kinect_sensor.cpp` (`KinectPlayerSlots`, `kinect_expire_frame`) | adapted (two player slots, the half-second expiry); the frame writers are RecompArch's own |
+
+  Facts FRR found (the Kinect library's addresses in the game, the skeleton frame's layout,
+  the voice words, the two-skeleton limit) are used in RecompArch's own words elsewhere
+  (`runtime/family/family.h`, `runtime/motion/motion_voice.*`, `motion_depth.*`,
+  `motion_service.*`); no FRR code is in `cores/`, `family.h` or `recipes/`. Nothing comes from
+  the "No Kinect Patch".
 
 ## Online services
 

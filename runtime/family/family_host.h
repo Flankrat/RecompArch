@@ -35,3 +35,7 @@ bool FamilyHost_StartServices(const RaFamily* family);
 // GameCube/Wii code picks itself (Game_Current is set by its region choice): another console's
 // game, whose folder main.cpp knows from its recipe
 void FamilyHost_SetGameFolder(const std::filesystem::path& folder);
+// A mouse or a finger on the game's picture (x, y in the game's 1280x720 picture) for the
+// motion service's menu cursor (runtime/motion; player `port` 0 or 1). Does nothing until a
+// Kinect game started the motion service. [batch 9 wires the window's mouse / touch to it]
+void FamilyHost_MotionPointer(uint32_t port, bool valid, bool touch, bool down, float x, float y);

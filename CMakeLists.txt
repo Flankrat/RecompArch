@@ -581,6 +581,21 @@ if(WIN32 OR LINUX)
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
+    # recomparch_motion_test: Kinect input made from the controls (runtime/motion, batch 9 prep):
+    # the NUI skeleton frame's layout, every race action and its pose, the two-skeleton cap, the
+    # menu hand cursor, voice buttons, smoothing and the depth picture (tools/motion_test)
+    file(GLOB RECOMP_MOTION_SOURCES CONFIGURE_DEPENDS runtime/motion/*.cpp)
+    add_executable(recomparch_motion_test tools/motion_test/main.cpp ${RECOMP_MOTION_SOURCES})
+    target_include_directories(recomparch_motion_test PRIVATE runtime)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_motion_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_motion_test PRIVATE -static-libstdc++ -static-libgcc)
+    endif()
+    set_target_properties(recomparch_motion_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
     # recomparch_patch: applies the patches mods bring (BPS, UPS, IPS, xdelta) with the
     # program's own code; tools/patches.py runs it for xdelta patches (tools/recomparch_patch)
     # recomparch_patch_test: checks that code on made-up data (tools/patch_test)
