@@ -13,7 +13,12 @@ import java.util.zip.ZipInputStream
  */
 object BuildKit {
     // (shipped-shadercache: compiled shaders the renderer reads, renderer.cpp ShippedShaderCacheDir)
-    private val parts = listOf("tools", "runtime", "recipes", "python", "llvm", "shipped-shadercache")
+    // (ndk, cmake and the kit's files in cores/: the Xbox 360 build kit, in an APK built with it,
+    // tools/package_android.sh -x; cores/ itself also holds the imported libraries of a
+    // developer's build, cores/x360/<program's name>/, which stay: only what the kit has there goes)
+    private val parts = listOf("tools", "runtime", "recipes", "python", "llvm", "shipped-shadercache", "ndk", "cmake",
+                               "cores/kit_stamp.txt")
+    private const val KIT_CORES = "cores/x360/"
     private const val STAMP = "kit_version.txt"
 
     /** Whether the APK has a kit at all (one built without clang/lld for Android has none). */
@@ -38,7 +43,14 @@ object BuildKit {
         val dir = context.filesDir
         File(dir, STAMP).delete()
         for (p in parts) File(dir, p).deleteRecursively()
-        val total = ZipInputStream(context.assets.open("kit.zip")).use { z -> generateSequence { z.nextEntry }.count() }
+        // the Xbox 360 core's project and SDK: what the new kit has at the top of cores/x360/
+        // (sdk/, host/, templates/, CMakeLists.txt ...), and what an older kit had there besides
+        // (named in its cores/x360/kit-files.txt)
+        val names = ZipInputStream(context.assets.open("kit.zip")).use { z -> generateSequence { z.nextEntry }.map { it.name }.toList() }
+        val total = names.size
+        val tops = names.filter { it.startsWith(KIT_CORES) }.map { it.removePrefix(KIT_CORES).substringBefore('/') }.toMutableSet()
+        File(dir, KIT_CORES + "kit-files.txt").takeIf { it.isFile }?.readLines()?.filter { it.isNotBlank() }?.let { tops.addAll(it) }
+        for (t in tops) if (t.isNotEmpty() && !t.contains("..")) File(dir, KIT_CORES + t).deleteRecursively()
         var done = 0
         val root = dir.canonicalPath + File.separator
         ZipInputStream(context.assets.open("kit.zip").buffered(1 shl 16)).use { zip ->

@@ -45,9 +45,18 @@ and the kit's stamp over them. No xboxrecomp and no capstone (they are the origi
 player's PC needs CMake, Ninja and a C++ library (the g++ package) for the build, as Windows
 players need the Build Tools (tools/build_xbox_code.py).
 
+--cores-build with --platform android (tools/package_android.sh -x; batch 12 stage 3): the Xbox 360 part
+the phone builds a game's library with (tools/android_cores.py): cores/x360/ with sdk/ (ReXGlue's SDK as the
+Android build made it, without bin/rexglue and lib/*.so: those are in the APK's native library folder,
+listed in sdk/native-libs.txt), cores/x360/kit-files.txt (what the kit has there: the app removes only
+that before it unpacks a newer kit), ndk/ (--ndk: the NDK's CMake toolchain files, its arm64 sysroot
+headers, the Android 13 link stubs, clang's runtime libraries, and the kit clang's headers, in the NDK's
+own layout), cmake/ (--android-toolchain: CMake's modules) and their licences.
+
 Usage:
   python tools/stage_build_kit.py --dest <app folder> [--app RecompArch_Brawl] [--platform windows|linux|android]
       [--cores-build <the program's build folder, with cores/rexglue-install>]
+      [--ndk <NDK> --android-toolchain <tools/build_android_toolchain.sh output>]   (android with --cores-build)
 """
 import argparse
 import glob
@@ -116,9 +125,86 @@ def find_capstone():
     return None
 
 
-def stage_cores(dest, cores_build, platform='windows'):
-    """The Xbox / Xbox 360 part of the kit (see the top; Linux: the Xbox 360's). Returns the
-    number of files."""
+# the NDK's sysroot headers of the other ABIs (the phone builds arm64-v8a only)
+OTHER_ABIS = ('arm-linux-androideabi', 'i686-linux-android', 'x86_64-linux-android', 'riscv64-linux-android')
+
+
+def stage_android_build_tools(dest, ndk, android_toolchain, stamp_parts):
+    """Android (tools/package_android.sh -x): what the phone builds an Xbox 360 game's library with
+    besides the programs in the APK (tools/android_cores.py): the NDK's parts in its own layout in
+    ndk/, and CMake's modules in cmake/. Returns the number of files."""
+    import android_cores
+    if not ndk or not os.path.exists(os.path.join(ndk, 'source.properties')):
+        sys.exit('stage_build_kit: --ndk <the NDK the app was built with> is needed for the Android Xbox 360 kit')
+    if not android_toolchain or not os.path.exists(os.path.join(android_toolchain, 'cmake-root', 'Modules', 'CMake.cmake')):
+        sys.exit('stage_build_kit: --android-toolchain <tools/build_android_toolchain.sh output, with cmake-root/> is needed')
+    n = 0
+    nd = os.path.join(dest, 'ndk')
+    host = os.path.join(ndk, 'toolchains', 'llvm', 'prebuilt', android_cores.HOST_TAG)
+    # the NDK's CMake toolchain file and what it reads, and its notices
+    for rel in ('source.properties', 'NOTICE', 'NOTICE.toolchain'):
+        copy_file(os.path.join(ndk, rel), os.path.join(nd, rel))
+        n += 1
+    stamp_parts.append(('ndk/source.properties', os.path.join(ndk, 'source.properties')))
+    stamp_parts.append(('tools/android_cores.py', os.path.join(TOOLS, 'android_cores.py')))
+    for top in ('build/cmake', 'meta'):
+        for root, dirs, files in os.walk(os.path.join(ndk, *top.split('/'))):
+            for f in files:
+                src = os.path.join(root, f)
+                copy_file(src, os.path.join(nd, os.path.relpath(src, ndk)))
+                n += 1
+    # the sysroot: Bionic's, Linux's and libc++'s headers (arm64's), the link stubs and start files
+    # of the app's Android version (libc++_shared.so itself is the APK's, linked in by the app)
+    sysroot = os.path.join(host, 'sysroot')
+    inc = os.path.join(sysroot, 'usr', 'include')
+    for root, dirs, files in os.walk(inc):
+        if root == inc:
+            dirs[:] = [d for d in dirs if d not in OTHER_ABIS]
+        for f in files:
+            src = os.path.join(root, f)
+            copy_file(src, os.path.join(nd, os.path.relpath(src, ndk)))
+            n += 1
+    lib = os.path.join(sysroot, 'usr', 'lib', 'aarch64-linux-android', str(android_cores.API))
+    for f in os.listdir(lib):
+        copy_file(os.path.join(lib, f), os.path.join(nd, os.path.relpath(os.path.join(lib, f), ndk)))
+        n += 1
+    # clang's runtime libraries the NDK's clang links in (compiler-rt's builtins, libunwind, and
+    # libatomic, which the NDK's CMake flags name), where the kit's clang looks for them:
+    # lib/clang/<its major version>/lib/linux/
+    res = sorted(glob.glob(os.path.join(host, 'lib', 'clang', '*', 'lib', 'linux')))
+    if not res:
+        sys.exit(f'stage_build_kit: no clang runtime libraries in {host}/lib/clang')
+    major = fetch_toolchain.LLVM_VERSION.split('.')[0]
+    to = os.path.join(nd, 'toolchains', 'llvm', 'prebuilt', android_cores.HOST_TAG, 'lib', 'clang', major, 'lib', 'linux')
+    for rel in ('libclang_rt.builtins-aarch64-android.a', 'aarch64/libunwind.a', 'aarch64/libatomic.a'):
+        copy_file(os.path.join(res[-1], *rel.split('/')), os.path.join(to, *rel.split('/')))
+        n += 1
+    # and the kit's clang's own headers beside them (lib/clang/<major>/include; the same files as
+    # the kit's llvm/include, which the GameCube/Wii builds use)
+    hdr = os.path.join(android_toolchain, 'include')
+    for root, dirs, files in os.walk(hdr):
+        for f in files:
+            src = os.path.join(root, f)
+            copy_file(src, os.path.join(os.path.dirname(os.path.dirname(to)), 'include', os.path.relpath(src, hdr)))
+            n += 1
+    # CMake's modules (its CMAKE_ROOT), and CMake's and Ninja's licences
+    croot = os.path.join(android_toolchain, 'cmake-root')
+    for root, dirs, files in os.walk(croot):
+        for f in files:
+            src = os.path.join(root, f)
+            copy_file(src, os.path.join(dest, 'cmake', os.path.relpath(src, croot)))
+            n += 1
+    lic = os.path.join(dest, 'licenses')
+    for f in glob.glob(os.path.join(android_toolchain, 'licenses', '*')):
+        copy_file(f, os.path.join(lic, os.path.basename(f)))
+    copy_file(os.path.join(ndk, 'NOTICE'), os.path.join(lic, 'android-ndk-NOTICE.txt'))
+    copy_file(os.path.join(ndk, 'NOTICE.toolchain'), os.path.join(lic, 'android-ndk-toolchain-NOTICE.txt'))
+    return n
+
+
+def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolchain=None):
+    """The Xbox / Xbox 360 part of the kit (see the top; Linux and Android: the Xbox 360's).
+    Returns the number of files."""
     import build_xbox_code
     windows = platform == 'windows'
     consoles = ('x360', 'xbox') if windows else ('x360',)   # (the original Xbox isn't built on Linux yet)
@@ -139,14 +225,33 @@ def stage_cores(dest, cores_build, platform='windows'):
     if not os.path.exists(os.path.join(sdk, 'lib', 'cmake', 'rexglue', 'rexglueConfig.cmake')):
         sys.exit(f'stage_build_kit: no ReXGlue SDK in {sdk} (build with -DRECOMP_BUILD_CORES=ON first)')
     sdk_dest = os.path.join(dest, 'cores', 'x360', 'sdk')
+    android = platform == 'android'
+    native = []
     for root, dirs, files in os.walk(sdk):
         dirs[:] = [d for d in dirs if d != 'logs']   # (ReXGlue's own log folder, from a run of its tool)
         for f in files:
             if f.endswith('.pdb'):
                 continue
             src = os.path.join(root, f)
-            copy_file(src, os.path.join(sdk_dest, os.path.relpath(src, sdk)))
+            rel = os.path.relpath(src, sdk).replace('\\', '/')
+            # Android: the programs and shared libraries are in the APK's native library folder
+            # (tools/package_android.sh -x); the kit lists them, the app links them into place
+            # before a build (tools/android_cores.py)
+            if android and (rel == 'bin/rexglue' or (rel.startswith('lib/') and rel.endswith('.so'))):
+                if rel.endswith('.so'):
+                    native.append(os.path.basename(rel))
+                continue
+            copy_file(src, os.path.join(sdk_dest, rel))
             n += 1
+    if android:
+        with open(os.path.join(sdk_dest, 'native-libs.txt'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('\n'.join(sorted(native)) + '\n')
+        # what the kit has at the top of cores/x360/ (the app removes these, and only these, before
+        # it unpacks a newer kit: the folder also holds a developer's imported libraries; BuildKit.kt)
+        tops = sorted(set(os.listdir(os.path.join(dest, 'cores', 'x360'))) | {'kit-files.txt'})
+        with open(os.path.join(dest, 'cores', 'x360', 'kit-files.txt'), 'w', encoding='utf-8', newline='\n') as f:
+            f.write('\n'.join(tops) + '\n')
+        n += stage_android_build_tools(dest, ndk, android_toolchain, stamp_parts)
     # the patched toolkits' sources: xboxrecomp's for the build, both stamps for the kit's stamp
     for key in (('rexglue', 'xboxrecomp') if windows else ('rexglue',)):
         d = subprocess.run([sys.executable, os.path.join(TOOLS, 'fetch_cores.py'), '--print-dir', key],
@@ -238,9 +343,10 @@ def main():
     ap.add_argument('--cache', default=fetch_toolchain.default_cache())
     ap.add_argument('--cores-build', help="Windows: the program's build folder (with cores/rexglue-install): "
                                           'also stage the Xbox / Xbox 360 build kit (see the top)')
+    ap.add_argument('--ndk', help='Android with --cores-build: the NDK the app was built with')
+    ap.add_argument('--android-toolchain', help='Android with --cores-build: tools/build_android_toolchain.sh\'s output '
+                                                '(cmake-root/, licenses/)')
     a = ap.parse_args()
-    if a.cores_build and a.platform not in ('windows', 'linux'):
-        sys.exit('stage_build_kit: --cores-build is for the Windows and Linux kits (Android builds the Xbox 360 library in its own app)')
     files = kit_files()
     for rel in files:
         dst = os.path.join(a.dest, *rel.split('/'))
@@ -252,6 +358,9 @@ def main():
         f.write('\n'.join(sorted(files)) + '\n')
     print(f'{len(files)} project files in {a.dest}')
     if a.platform == 'android':
+        # (the Xbox 360 kit only with -x: tools/package_android.sh)
+        if a.cores_build:
+            stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform, a.ndk, a.android_toolchain)
         return
     if a.cores_build:
         stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform)

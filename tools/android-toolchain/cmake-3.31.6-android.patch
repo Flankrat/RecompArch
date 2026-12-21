@@ -1,0 +1,84 @@
+diff -ruN a/Source/cmAffinity.cxx b/Source/cmAffinity.cxx
+--- a/Source/cmAffinity.cxx	2026-12-21 15:39:45.900669009 -0500
++++ b/Source/cmAffinity.cxx	2026-12-21 15:39:45.907283506 -0500
+@@ -50,7 +50,11 @@
+ #  else
+     cm_cpuset_t cpuset;
+     CPU_ZERO(&cpuset); // NOLINT(clang-tidy)
++#    if defined(__ANDROID__)
++    if (sched_getaffinity(0, sizeof(cpuset), &cpuset) == 0) {
++#    else
+     if (pthread_getaffinity_np(pthread_self(), sizeof(cpuset), &cpuset) == 0) {
++#    endif
+       for (int i = 0; i < cpumask_size; ++i) {
+         if (CPU_ISSET(i, &cpuset)) {
+           processorsAvailable.insert(i);
+diff -ruN a/Source/cmSystemTools.cxx b/Source/cmSystemTools.cxx
+--- a/Source/cmSystemTools.cxx	2026-12-21 15:39:45.891676559 -0500
++++ b/Source/cmSystemTools.cxx	2026-12-21 15:39:45.897973246 -0500
+@@ -2651,6 +2651,17 @@
+   // Bootstrap build knows its source.
+   cmSystemToolsCMakeRoot = CMAKE_BOOTSTRAP_SOURCE_DIR;
+ #endif
++#if defined(__ANDROID__) && !defined(CMAKE_BOOTSTRAP)
++  // RecompArch's Android app: Android runs programs only from an app's native library folder,
++  // where this one is libcmake.so with no share/ beside it. RECOMP_CMAKE_ROOT names the folder
++  // its modules were unpacked into, and the program itself is the cmake command build files run.
++  if (char const* root = getenv("RECOMP_CMAKE_ROOT")) {
++    cmSystemToolsCMakeRoot = root;
++    if (!exe.empty()) {
++      cmSystemToolsCMakeCommand = exe;
++    }
++  }
++#endif
+ }
+ 
+ std::string const& cmSystemTools::GetCMakeCommand()
+diff -ruN a/Utilities/cmlibarchive/contrib/android/include/android_lf.h b/Utilities/cmlibarchive/contrib/android/include/android_lf.h
+--- a/Utilities/cmlibarchive/contrib/android/include/android_lf.h	1969-12-31 19:00:00.000000000 -0500
++++ b/Utilities/cmlibarchive/contrib/android/include/android_lf.h	2026-12-21 15:39:45.917958841 -0500
+@@ -0,0 +1,9 @@
++/* RecompArch: libarchive's Android large-file header, which CMake's copy of libarchive leaves out.
++ * Its renames (stat -> stat64 and the like) matter only to 32-bit Android; on arm64, the only
++ * target this build makes, off_t and the plain functions are already 64-bit. */
++#ifndef ARCHIVE_ANDROID_LF_H_INCLUDED
++#define ARCHIVE_ANDROID_LF_H_INCLUDED
++#if !defined(__LP64__)
++#error "RecompArch's CMake for Android is built for 64-bit Android only"
++#endif
++#endif
+diff -ruN a/Utilities/cmlibuv/CMakeLists.txt b/Utilities/cmlibuv/CMakeLists.txt
+--- a/Utilities/cmlibuv/CMakeLists.txt	2026-12-21 15:39:45.909478107 -0500
++++ b/Utilities/cmlibuv/CMakeLists.txt	2026-12-21 15:39:45.915361765 -0500
+@@ -197,8 +197,14 @@
+     )
+ endif()
+ 
+-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+-  list(APPEND uv_libraries dl rt)
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Android")
++  list(APPEND uv_libraries dl)
++  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
++    list(APPEND uv_libraries rt)
++  else()
++    # (libuv's own pthread_sigmask wrapper, as upstream libuv builds it for Android)
++    list(APPEND uv_sources src/unix/pthread-fixes.c)
++  endif()
+   list(APPEND uv_headers
+     include/uv/linux.h
+     )
+diff -ruN a/Utilities/cmlibuv/src/unix/process.c b/Utilities/cmlibuv/src/unix/process.c
+--- a/Utilities/cmlibuv/src/unix/process.c	2026-12-21 15:39:45.901453515 -0500
++++ b/Utilities/cmlibuv/src/unix/process.c	2026-12-21 15:39:45.907366344 -0500
+@@ -423,7 +423,11 @@
+       }
+     }
+ 
++#if defined(__ANDROID__)
++    r = sched_setaffinity(0, sizeof(cpuset), &cpuset) ? -errno : 0;
++#else
+     r = -pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
++#endif
+     if (r != 0) {
+       uv__write_int(error_fd, r);
+       _exit(127);

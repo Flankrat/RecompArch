@@ -30,9 +30,13 @@
 #         dist/android-toolchain): without it the APK has no build kit
 #     -o  where the APK goes (default dist/publish-android)
 #     -s  skip building the core (use build/android as it is)
-#     -x  also the Xbox 360 core's runtime: builds with -DRECOMP_BUILD_CORES=ON and puts ReXGlue's
-#         libraries and the NDK's libc++_shared.so in the app (work in progress, batch 12 of the
-#         Xbox cores plan: the app can't play Xbox 360 games yet; releases leave it out)
+#     -x  also the Xbox 360 core: builds with -DRECOMP_BUILD_CORES=ON and puts ReXGlue's libraries
+#         and the NDK's libc++_shared.so in the app, and with a toolchain (-t) the Xbox 360 build
+#         kit, so the app builds an Xbox 360 game's library on the phone (batch 12 stage 3:
+#         librexglue_codegen.so, libcmake.so, libninja.so in the native library folder; the core's
+#         project, ReXGlue's SDK, the NDK's sysroot and CMake's modules in kit.zip; the toolchain
+#         needs tools/build_android_toolchain.sh's cmake and ninja parts). Work in progress
+#         (batch 12 of the Xbox cores plan: not run on a phone yet; releases leave it out)
 #   tools/package_android.sh -h      this text
 # Needs: ANDROID_HOME (or ~/android-sdk) with the NDK, platform android-36 and build-tools; a JDK
 # 17+; cmake, ninja and curl. Gradle comes from the wrapper (android/gradlew).
@@ -48,7 +52,7 @@ while getopts "v:n:k:t:o:sxh" o; do
         o) outdir=$OPTARG ;;
         s) skipBuild=1 ;;
         x) x360=1 ;;
-        *) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     esac
 done
 [ -n "$version" ] || version=$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//' || echo dev)
@@ -74,13 +78,24 @@ strip="$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
 # the Xbox 360 core's runtime (-x): ReXGlue's libraries (the games' family libraries load them
 # from the app's native library folder) and the shared C++ library they use. Without -x none of
 # them, also none an earlier -x run left in the folder.
-rm -f "$libs"/librex*.so "$libs"/libSDL3.so "$libs"/libTracyClient.so "$libs"/libc++_shared.so
+rm -f "$libs"/librex*.so "$libs"/libSDL3.so "$libs"/libTracyClient.so "$libs"/libc++_shared.so \
+    "$libs"/libcmake.so "$libs"/libninja.so
 if [ $x360 = 1 ]; then
     for f in "$build"/cores/rexglue-install/lib/*.so; do
         "$strip" --strip-debug -o "$libs/$(basename "$f")" "$f"
     done
     "$strip" --strip-debug -o "$libs/libc++_shared.so" \
         "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
+    # the Xbox 360 build kit's programs (with the kit, step 3): ReXGlue's codegen tool (its Android
+    # build, as librexglue_codegen.so, a name next to ReXGlue's librex*.so libraries that isn't one
+    # of them), CMake and Ninja (tools/build_android_toolchain.sh)
+    if [ -x "$toolchain/llvm" ]; then
+        [ -x "$toolchain/cmake" ] && [ -x "$toolchain/ninja" ] && [ -d "$toolchain/cmake-root" ] ||
+            { echo "-x: no CMake / Ninja for Android in $toolchain (tools/build_android_toolchain.sh -p cmake,ninja)" >&2; exit 1; }
+        "$strip" --strip-debug -o "$libs/librexglue_codegen.so" "$build/cores/rexglue-install/bin/rexglue"
+        cp "$toolchain/cmake" "$libs/libcmake.so"
+        cp "$toolchain/ninja" "$libs/libninja.so"
+    fi
 fi
 # the unstripped library's debug info to Sentry, for the crash reports players send of this
 # build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
@@ -112,7 +127,11 @@ if [ -x "$toolchain/llvm" ]; then
     # clang's headers), unpacked by the app into its folder
     kit=$build/kit
     rm -rf "$kit"
-    python3 "$root/tools/stage_build_kit.py" --dest "$kit" --platform android
+    # (-x: and the Xbox 360 build kit: the core's project, ReXGlue's SDK without its programs and
+    # libraries (they are in the native library folder above), the NDK's sysroot and CMake's
+    # modules, their licences, cores/kit_stamp.txt; tools/android_cores.py says how they are used)
+    python3 "$root/tools/stage_build_kit.py" --dest "$kit" --platform android \
+        $([ $x360 = 1 ] && echo "--cores-build $build --ndk $ndk --android-toolchain $toolchain")
     mkdir -p "$kit/python/lib" "$kit/llvm"
     cp -r "$pydir/prefix/lib/python$pymm" "$kit/python/lib/"
     (cd "$kit/python/lib/python$pymm" && rm -rf test idlelib tkinter turtledemo ensurepip pydoc_data lib2to3 \
@@ -125,11 +144,6 @@ if [ -x "$toolchain/llvm" ]; then
     # and the app's own Apache-2.0 libraries (AndroidX, Material Components, the Kotlin standard
     # library), compiled into the APK by Gradle
     cp "$root/data/android/licenses/"* "$kit/licenses/"
-    # (-x) ReXGlue's licence and its third-party libraries' (its install's licenses folder)
-    if [ $x360 = 1 ]; then
-        mkdir -p "$kit/licenses/rexglue"
-        cp -r "$build/cores/rexglue-install/licenses/." "$kit/licenses/rexglue/"
-    fi
     # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
     # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
     # The code is DXBC, the same on every device; compiled here by a Linux build of the program

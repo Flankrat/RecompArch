@@ -73,7 +73,10 @@ fs::path P(const std::string& s) { return fs::path(std::u8string(s.begin(), s.en
 // we have tried, what we saw: plays / runs / problem, else "" \t that in a sentence or two
 // (install/tested_games.h) \t the console family that plays it: "" (GameCube/Wii, this
 // library), or "x360" / "xbox", a family in a library of its own (external.h: its "code library"
-// is that library, built on a PC and imported, as the app can't build it yet)"
+// is that library, built on the phone with the Xbox 360 build kit or built on a PC and imported)
+// \t (another console's game) "1" if this app's kit builds it here (External_KitBuilds) \t "1"
+// if the library there wasn't built by this app's kit (an older kit, or imported:
+// External_Outdated)"
 NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
 {
     LocalGames_SetHubDir(Android_AppDir());   // (experimental games: games/ in the app's folder)
@@ -86,14 +89,16 @@ NATIVE(jobjectArray, listGames)(JNIEnv* env, jclass)
         if (!r || !r->gameInfo) continue;
         if (Game_IsExternal(r->gameInfo))
         {
-            // another console's game (the Xbox 360, batch 12): its family library
-            // (<app>/cores/x360/<program's name>/recomparch_x360.so) is its code
+            // another console's game (the Xbox 360, batch 12): its family library is its code,
+            // games/<Name>/game_code/<game>.so (built here, tools/build_xbox_code.py, or imported),
+            // else a developer's <app>/cores/x360/<program's name>/recomparch_x360.so
             const fs::path family = External_FamilyPath(*r->gameInfo);
             std::error_code fec;
             const std::string console = r->gameInfo->core && std::strcmp(r->gameInfo->core, "core_x360") == 0 ? "x360" : "xbox";
-            rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
+            rows.push_back(std::format("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", U8(data),
                                        r->gameInfo->folder ? r->gameInfo->folder : "", id, r->gameInfo->title, r->name,
-                                       U8(family), fs::is_regular_file(family, fec) ? 1 : 0, 0, 0, "", "", console));
+                                       U8(family), fs::is_regular_file(family, fec) ? 1 : 0, 0, 0, "", "", console,
+                                       External_KitBuilds(*r->gameInfo) ? 1 : 0, External_Outdated(*r->gameInfo) ? 1 : 0));
             continue;
         }
         fs::path code = GameDll_PathFor(*r->gameInfo, "");
@@ -192,6 +197,15 @@ NATIVE(jstring, importGameCode)(JNIEnv* env, jclass, jstring source, jstring cod
     std::error_code ec;
     fs::create_directories(to.parent_path(), ec);
     fs::copy_file(P(Str(env, source)), to, fs::copy_options::overwrite_existing, ec);
+    // an Xbox 360 library built elsewhere over one this app built: not this kit's build any more
+    // (its <library>.stamp goes: external.h External_Imported; Build all offers to build it here)
+    if (!ec)
+    {
+        fs::path stamp = to;
+        stamp += ".stamp";
+        std::error_code sec;
+        fs::remove(stamp, sec);
+    }
     return Android_NewString(env, ec ? ("Couldn't copy it: " + ec.message()).c_str() : "");
 }
 
@@ -494,6 +508,9 @@ NATIVE(void, setBuildEnv)(JNIEnv* env, jclass, jstring nativeDir, jstring cacheD
     setenv("PYTHONUTF8", "1", 1);
     setenv("LD_LIBRARY_PATH", native.c_str(), 1);
     setenv("RECOMP_LLVM_DRIVER", (native + "/libllvm.so").c_str(), 1);
+    // (the Xbox 360 build kit's programs: libcmake.so, libninja.so, librexglue_codegen.so;
+    // tools/android_cores.py)
+    setenv("RECOMP_NATIVE_DIR", native.c_str(), 1);
     setenv("RECOMP_CLANG_RESOURCE_DIR", (app + "/llvm").c_str(), 1);
     setenv("TMPDIR", cache.c_str(), 1);
     setenv("HOME", app.c_str(), 1);

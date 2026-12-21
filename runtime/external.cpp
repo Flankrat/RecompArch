@@ -142,6 +142,28 @@ bool External_Outdated(const GameInfo& game)
     return read(stamp) != kit;
 }
 
+bool External_Imported(const GameInfo& game)
+{
+    std::error_code ec;
+    const fs::path lib = GameDll_Path(game);
+    fs::path stamp = lib;
+    stamp += ".stamp";
+    return Game_IsExternal(&game) && fs::is_regular_file(lib, ec) && !fs::exists(stamp, ec);
+}
+
+bool External_KitBuilds(const GameInfo& game)
+{
+#ifdef __ANDROID__
+    // (the APK's Xbox 360 build kit, tools/package_android.sh -x; the original Xbox's comes with
+    // its own Android batch: a cores/xbox check would go here)
+    std::error_code ec;
+    return IsX360(game) && fs::is_regular_file(Platform_ExeDir() / "cores" / "x360" / "sdk" / "native-libs.txt", ec);
+#else
+    (void)game;
+    return true;
+#endif
+}
+
 std::vector<std::string> External_Args(const GameInfo& game, const fs::path& data)
 {
     std::vector<std::string> a;
