@@ -42,13 +42,15 @@
 //   reset        in place: ReXGlue unloads the title and launches it again in this process
 //                (rex::app::RequestTitleRestart), no new hub child
 //
-// Kinect (Free Riders) is not part of this file: batch 9 brings body input through the host.
+// Kinect (Free Riders) is not part of this file: the game's own hooks reach the host's motion
+// service through game_host.h (batch 9), which FamilyOpen hands the host to.
 #ifdef _WIN32
 #define _CRT_SECURE_NO_WARNINGS   // (getenv / freopen: used as the C standard has them)
 #endif
 #include "x360_family.h"
 
 #include "audio_meter_driver.h"
+#include "game_host.h"
 #include "x360_settings.h"
 
 #include <rex/app/app.h>
@@ -911,6 +913,7 @@ int FamilyProbe(const RaHost*, const RaGameInfo* game) {
 
 RaGame* FamilyOpen(const RaHost* host, const RaGameInfo* game, char* err, size_t errSize) {
   g_host = host;
+  SetGameHost(host);   // (the game's own hooks reach the host from here on: game_host.h)
   if (!LogStart()) Log(RA_LOG_WARN, "its printed lines can't be redirected; they go to standard output");
   // ReXGlue's logger: every line it kept so far, then every new one, to the host
   static auto sinkGuard = REX_LOGGER().AddSink(g_logSink);

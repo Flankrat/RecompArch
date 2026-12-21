@@ -7,9 +7,11 @@ project(@RX_NAME@ LANGUAGES CXX)
 rexglue_project(@RX_NAME@ OUTPUT_DIR generated/default)
 
 # the recipe's hooks and the host's hook file (OBJECT, never STATIC: an archive drops the
-# REX_EXPORT symbols)
-add_library(@RX_NAME@_common OBJECT src/@RX_NAME@_hooks.cpp @RX_HOOK_SOURCES@)
+# REX_EXPORT symbols). game_host.cpp: how the hooks reach RecompArch's host (null in the
+# program, the hub child's host in the family library; host/game_host.h).
+add_library(@RX_NAME@_common OBJECT src/@RX_NAME@_hooks.cpp "@RX_HOST_DIR@/game_host.cpp" @RX_HOOK_SOURCES@)
 rexglue_setup_host_library(@RX_NAME@_common)
+target_include_directories(@RX_NAME@_common PRIVATE "@RX_HOST_DIR@" "@RX_FAMILY_DIR@")
 
 # The program (not on Android: an app there runs no programs of its own, only the family library
 # below in the app's process; batch 12)

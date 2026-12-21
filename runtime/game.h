@@ -48,6 +48,12 @@ struct GameInfo
     // that core's emulator (Xenia, for the Xbox 360 core's ReXGlue) needs for the game.
     // Null: none.
     const char* programSettings = nullptr;
+    // a Kinect game (recipe.json "body_actions"): what each Xbox controller control does in the
+    // game's motion controls, "<control>=<action>" (control: the Xbox controller's names in
+    // Options > Controllers, input/xbox_mapping.cpp), null-ended. The settings' Input tab lists
+    // them, so a player knows which control to map to a key or another controller for each
+    // body action (batch 9). Null: not a Kinect game.
+    const char* const* bodyActions = nullptr;
 };
 
 // A game this exe doesn't run itself: the launcher installs it and starts its program

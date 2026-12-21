@@ -1,5 +1,5 @@
 {
-    "_comment": "Sonic Free Riders (Xbox 360, Kinect). USA/Europe disc (title 5345084D, dumped Dec 1 2026). The release id is the install folder, game/<id>/. The Xbox 360 core builds it (cores/x360, ReXGlue SDK). The controls are Kinect only: the plan is to replace the game's own pose/gesture results (lean, crouch, jump, boost) with a gamepad's, in hooks/.",
+    "_comment": "Sonic Free Riders (Xbox 360, Kinect). USA/Europe disc (title 5345084D, dumped Dec 1 2026). The release id is the install folder, game/<id>/. The Xbox 360 core builds it (cores/x360, ReXGlue SDK). The controls are Kinect only: hooks/ answers the game's Kinect library from RecompArch's motion service (a body posed from the controls, voice words from buttons, race actions from the pad; batch 9, Dec 2026).",
     "title": "Sonic Free Riders",
     "console": "x360",
     "core": "core_x360",
@@ -9,6 +9,25 @@
     "release_names": "USA",
     "_program_settings": "ReXGlue settings the game needs (passed on every start, runtime/external.cpp). allow_invalid_fetch_constants: the game's texture fetch constants have the 'invalid' type in about 75,000 fetches by the title screen; without it ReXGlue (like Xenia) drops those textures and the picture is broken. With it the logo, opening movie and title screen draw right (Dec 10 2026). ReXGlue 0.13+ names it gpu.xenos.allow_invalid_fetch_constants (the old flat name only gives a warning there; Dec 19 2026).",
     "program_settings": ["gpu.xenos.allow_invalid_fetch_constants=true"],
+    "_body_actions": "The Kinect motions each Xbox controller control stands in for (runtime/motion, the host's race and menu mapping; the settings' Input tab lists them so a player knows what to map to keys or another controller). '<control>=<action>', control as named in Options > Controllers > Xbox Controllers.",
+    "body_actions": [
+        "Left Stick=Lean and steer; turn it round for a trick (a spin); push up to lean forward",
+        "A=Crouch (hold), jump (let go); fly with fly gear (hold)",
+        "X=Kick dash (press, let go); paddle (hold)",
+        "B=Brake and grab (hold)",
+        "Y=Switch stance",
+        "LB (Xbox: Black)=Power skill, left",
+        "RB (Xbox: White)=Power skill, right",
+        "RT=Use the item (hold: shake it; with the right stick: wipe the screen)",
+        "Right Stick=Menus: the hand cursor. Races: up raises both hands, left / right reach for side rings",
+        "LT=Hold hands (tag race: both players hold it)",
+        "Start=Voice: start (in a race: pause)",
+        "A (menus)=Voice: ok",
+        "B (menus)=Voice: back",
+        "X (menus)=Voice: next",
+        "D-Pad=Voice: up / down; left / right turn ring menus",
+        "Mouse or touch=Points the menu hand cursor (click or tap: hover there)"
+    ],
     "releases": [
         { "id": "FREERIDERS_USA", "name": "USA", "title_id": "5345084D" }
     ]
