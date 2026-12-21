@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT (cores/x360/LICENSE)
+// Written by RecompArch (cores/x360/game.cmake) from the recipe; edit the recipe, not this.
+// @RX_TITLE@ as RecompArch's Xbox 360 console family: the library recomparch_x360.dll that the
+// hub child loads (runtime/family/family.h). ReXGlue's title app with the game's recompiled code,
+// run by the host; everything else is cores/x360/host/x360_family.cpp.
+#include <rex/app/title_app.h>
+#include <rex/kernel/title_exit.h>
+
+#include "generated/default/@RX_NAME@_init.h"
+#include "x360_family.h"
+
+namespace {
+
+class RecompArchFamilyTitle : public rex::app::TitleApp {
+ public:
+  RecompArchFamilyTitle() : TitleApp("@RX_NAME@", GetRecompiledModule()) {}
+
+ protected:
+  // the drivers that talk to the host: controllers, sound, a "window" that isn't one
+  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
+    TitleApp::OnRegisterModules(modules);
+    recomparch::x360::RegisterModules(modules);
+  }
+  // ReXGlue's modules run, the title not yet: the frame export's sink
+  rex::Result<void> OnInit() override {
+    auto r = TitleApp::OnInit();
+    recomparch::x360::OnInit();
+    return r;
+  }
+  // the title ended by itself: the hub child ends too (ReXGlue would ask the player)
+  void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    using R = rex::kernel::TitleExitReason;
+    recomparch::x360::OnTitleExit(reason == R::kNormalExit || reason == R::kHardExit ? 0 : 1);
+  }
+  // never a dialog: RecompArch's crash handler writes the report
+  rex::platform::CrashReporterOptions GetCrashOptions() override { return recomparch::x360::CrashOptions(); }
+};
+
+// Init, LaunchTitle, Run, Shutdown on the host's main thread, as REX_TITLE_APP does in a program
+int RunTitle(const rex::CLIArgList& args) {
+  RecompArchFamilyTitle app;
+  if (app.Init(args) && app.LaunchTitle()) app.Run();
+  return app.Shutdown();
+}
+
+// from the recipe (recipe.json program_settings / old_app_names)
+const char* const kProgramSettings[] = { @RX_PROGRAM_SETTINGS@ nullptr };
+const char* const kOldNames[] = { @RX_OLD_NAMES@ nullptr };
+
+}  // namespace
+
+extern "C" RA_FAMILY_EXPORT const RaFamily* ra_family_get(uint32_t host_abi) {
+  static const recomparch::x360::GameDescription game = {"@RX_NAME@", "@RX_TITLE@", kProgramSettings, kOldNames};
+  return recomparch::x360::Family(host_abi, game, RunTitle);
+}

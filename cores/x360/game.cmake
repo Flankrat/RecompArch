@@ -8,6 +8,12 @@
 #                     boundaries, jump tables, ...; ReXGlue's manifest sections [entrypoint.*])
 #   hooks/*.cpp       optional: the game's own code (replaced functions, control changes)
 #
+# Built twice from one set of objects (ReXGlue compiles the recompiled code once, as an OBJECT
+# library both link):
+#   <app_name>.exe                          the game's own program (the fallback path, pad bridge)
+#   <app_name>/recomparch_x360.dll          its console family library (Windows): RecompArch's hub
+#                                           child loads it and plays the game in its own process
+#                                           (host/x360_family.cpp, runtime/family/family.h; batch 7)
 # The first release that is installed (game/<id>/default.xex) is built. ReXGlue's project
 # for it is written to <build>/games/<game>/ and added; codegen runs as part of the build
 # and writes the recompiled code there (generated/default/), never into the repo.
@@ -56,11 +62,27 @@ function(recomparch_x360_game dir)
             string(APPEND RX_OLD_NAMES "\"${oldname}\", ")
         endforeach()
     endif()
+    # the recipe's "program_settings" (ReXGlue settings the game needs, "scope.name=value") as C
+    # strings, each followed by a comma: the console family library passes them to ReXGlue on
+    # every start, as RecompArch passes them to the program (runtime/external.cpp)
+    set(RX_PROGRAM_SETTINGS "")
+    string(JSON nset ERROR_VARIABLE set_err LENGTH "${j}" program_settings)
+    if(NOT set_err AND nset GREATER 0)
+        math(EXPR lastset "${nset} - 1")
+        foreach(k RANGE ${lastset})
+            string(JSON setting GET "${j}" program_settings ${k})
+            if(setting MATCHES "[\"\\\\]")
+                message(FATAL_ERROR "${game}: program_settings entry '${setting}' holds a quote or backslash")
+            endif()
+            string(APPEND RX_PROGRAM_SETTINGS "\"${setting}\", ")
+        endforeach()
+    endif()
     set(RX_XEX "${xex}")
     set(RX_HOOKS_DIR "${dir}/hooks")
     set(RX_OUT_DIR "${RECOMP_X360_OUT_DIR}")
     set(RX_HOST_DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host")
     set(RX_BRIDGE_DIR "${RECOMPARCH_ROOT}/cores/bridge")
+    set(RX_FAMILY_DIR "${RECOMPARCH_ROOT}/runtime/family")   # (family.h, MIT)
     set(RX_MANIFEST_EXTRA "")
     if(EXISTS "${dir}/manifest.toml")
         file(READ "${dir}/manifest.toml" RX_MANIFEST_EXTRA)
@@ -71,6 +93,7 @@ function(recomparch_x360_game dir)
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/CMakeLists.txt.in" "${proj}/CMakeLists.txt" @ONLY)
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/main.cpp.in" "${proj}/src/main.cpp" @ONLY)
     configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/hooks.cpp.in" "${proj}/src/${app_name}_hooks.cpp" @ONLY)
+    configure_file("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/family.cpp.in" "${proj}/src/family.cpp" @ONLY)
     add_subdirectory("${proj}" "${CMAKE_BINARY_DIR}/games-build/${game}")
     # the program's icon: the title picture in the game's own default.xex
     get_filename_component(install "${xex}" DIRECTORY)
