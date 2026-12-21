@@ -45,8 +45,14 @@ fs::path External_FamilyPath(const GameInfo& game)
     // recomparch_x360.dll (Xbox 360): the program's name keeps one game's library apart from
     // another's (each holds its own game's code: cores/xbox/host/family.c,
     // cores/x360/host/x360_family.cpp)
+    // (Linux: <program's name>_family/, because the program itself, with no .exe on its name, is
+    // <program's folder>/<program's name>: cores/x360/templates/CMakeLists.txt.in, cores/xbox/game.cmake)
     const fs::path program = External_ProgramPath(game);
+#if defined(__linux__) && !defined(__ANDROID__)
+    fs::path p = program.parent_path() / (program.stem().string() + "_family") / (IsX360(game) ? "recomparch_x360" : "recomparch_xbox");
+#else
     fs::path p = program.parent_path() / program.stem() / (IsX360(game) ? "recomparch_x360" : "recomparch_xbox");
+#endif
 #ifdef _WIN32
     p += ".dll";
 #else

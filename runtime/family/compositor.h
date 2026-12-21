@@ -21,9 +21,15 @@
 //   RA_FRAME_VULKAN_EXPORTED with RA_HANDLE_D3D_SHARED handles (the Xbox 360 on Vulkan, batch
 //                           7b): Direct3D 11 textures and fences the family made on this card and
 //                           the Vulkan driver imported; read exactly as RA_FRAME_D3D12_FENCED
-// Answered RA_ERR_UNSUPPORTED: Vulkan frames with opaque handles (Direct3D 11 can't open them;
-// the Vulkan compositors of Linux and Android take them, batches 11/12). Linux and Android have
-// no compositor yet (batches 11/12): every kind is RA_ERR_UNSUPPORTED there.
+// Answered RA_ERR_UNSUPPORTED on Windows: Vulkan frames with opaque handles (Direct3D 11 can't
+// open them).
+// Linux (compositor_vulkan.cpp, batch 11): Vulkan, in the game's own window (no drawing inside
+// the hub's window on Linux yet), the same rules:
+//   RA_FRAME_CPU_BGRA8      pixels in memory (copied during present())
+//   RA_FRAME_VULKAN_EXPORTED with RA_HANDLE_OPAQUE_FD: images and timeline semaphores another
+//                           Vulkan device on the same graphics card exported as file descriptors
+//                           (the Xbox 360 on Vulkan): imported, waited for, copied, released
+// Android has no compositor yet (batch 12): every kind is RA_ERR_UNSUPPORTED there.
 #pragma once
 
 #include "family/family.h"

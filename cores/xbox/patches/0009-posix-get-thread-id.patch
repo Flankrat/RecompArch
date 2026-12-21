@@ -1,0 +1,44 @@
+RecompArch patch to xboxrecomp 0.18.0 (github.com/sp00nznet/xboxrecomp, MIT), applied by
+cores/xbox/CMakeLists.txt. GetThreadId on POSIX: patch 0002's self-suspend (kernel_thread.c)
+compares a thread handle's thread with the caller through Win32's GetThreadId, which the POSIX
+platform layer (src/platform/win32_compat.c) didn't have, so the kernel didn't compile on Linux.
+It returns the id GetCurrentThreadId gives inside that thread (the one CreateThread handed out),
+the caller's own for the current-thread pseudo handle, and 0 for a handle that isn't a thread's.
+Windows is unchanged (the real GetThreadId).
+
+diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
+index deeb2c2..e18b42a 100644
+--- a/src/platform/win32_compat.c
++++ b/src/platform/win32_compat.c
+@@ -521,6 +521,17 @@ BOOL DeleteFileA(LPCSTR path)
+     return FALSE;
+ }
+ HANDLE GetCurrentThread(void)   { return t_self_obj ? obj_handle(t_self_obj) : PSEUDO_CURRENT_THREAD; }
++
++/* (RecompArch patch: the kernel's self-suspend, kernel_thread.c, compares a
++ * handle's thread with the caller, as on Windows) */
++DWORD GetThreadId(HANDLE h)
++{
++    w32_object *o;
++    if (h == PSEUDO_CURRENT_THREAD)
++        return GetCurrentThreadId();
++    o = obj_from_handle(h);
++    return (o && o->kind == K_THREAD) ? o->tid : 0;
++}
+ HANDLE GetCurrentProcess(void)  { return PSEUDO_CURRENT_PROCESS; }
+ 
+ static w32_object *obj_alloc(w32_kind kind)
+diff --git a/src/platform/win32_compat.h b/src/platform/win32_compat.h
+index 2b7859c..3527dc1 100644
+--- a/src/platform/win32_compat.h
++++ b/src/platform/win32_compat.h
+@@ -168,6 +168,9 @@ DWORD  ResumeThread(HANDLE h);
+ DWORD  SuspendThread(HANDLE h);
+ BOOL   TerminateThread(HANDLE h, DWORD exitCode);
+ DWORD  GetCurrentThreadId(void);
++/* The id GetCurrentThreadId returns inside that thread; 0 for a handle that
++ * isn't a thread's. (RecompArch patch) */
++DWORD  GetThreadId(HANDLE h);
+ HANDLE GetCurrentThread(void);
+ HANDLE GetCurrentProcess(void);
+ DWORD  GetCurrentProcessId(void);

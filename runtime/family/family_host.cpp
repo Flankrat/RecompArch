@@ -435,7 +435,25 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
     }
     get = (void*)GetProcAddress(m, RA_FAMILY_GET_NAME);
 #else
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Linux: into the global scope, as if this program had been started with the library. One
+    // operator new / delete must serve every C++ library of the process. This program has its C++
+    // runtime built in (static, nothing exported); a family's library brings the shared one
+    // (libstdc++.so.6), and ReXGlue's libraries bring operator new / delete forwarders to
+    // ReXGlue's allocator. Loaded RTLD_LOCAL, the family was seen by libstdc++ (loaded through
+    // it) but not by C++ libraries loaded later: Mesa's LLVM, loaded when SDL started the Vulkan
+    // driver for the compositor's window, took memory from libstdc++'s malloc and gave it back
+    // through libstdc++'s internal calls to ReXGlue's delete, which ended the process ("foreign
+    // pointer", batch 11's first Linux run). Global, everything loaded from now on finds
+    // ReXGlue's forwarders first, as in ReXGlue's own program. (Letting libstdc++'s own allocator
+    // win instead, by loading libstdc++ globally first, ended that abort but not the trouble:
+    // Free Riders then crashed at start in about half the runs, reading a guest object that
+    // wasn't filled in yet: ReXGlue expects its own allocator.) Nothing of the C++ runtime was
+    // loaded before this (the program's own is static), so nothing changes allocator midway.
+    void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_GLOBAL);
+#else
     void* m = dlopen(fs::absolute(file, ec).c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!m)
     {
         const char* why = dlerror();

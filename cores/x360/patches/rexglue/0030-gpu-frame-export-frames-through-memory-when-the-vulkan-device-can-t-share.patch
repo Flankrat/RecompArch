@@ -1,0 +1,458 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 08:30:00 -0500
+Subject: [PATCH] gpu: frame export, frames through memory when the Vulkan
+ device can't share
+
+The frame export (rex/gpu/frame_export.h) hands title frames to the host as images it shares
+with the host: Direct3D 12 shared resources, or Vulkan images and timeline semaphores exported as
+opaque handles / file descriptors. A Vulkan device without the external memory and semaphore
+extensions for its platform (VK_KHR_external_memory_fd and VK_KHR_external_semaphore_fd on Linux)
+or without timeline semaphores could not export anything: the title ran, but the host got no
+pictures. Mesa's software driver lavapipe is such a device (it has external memory fds but no
+external semaphore fds), and it is the Vulkan driver of WSL and of CI machines without a GPU.
+
+Such a device now hands its frames over through memory: new FrameHandleType::kHostMemory, and
+ExportedFrame gains `pixels` and `row_pitch` at its end (struct_size tells whether they are there).
+Right after the guest output refresher's work, the guest output image is copied on the same
+queue into one of three host-visible buffers (cached memory preferred; invalidated before
+reading when not coherent), tracked by the refresher's submission tracker so the guest output
+image outlives the copy. At each guest swap the newest copy the GPU has finished goes to the sink
+(the pixels are valid during the sink call only; older finished copies are dropped and counted
+in frames_skipped), then the current frame is copied into a free buffer. Nothing is ever waited
+for: with every buffer still in the GPU's hands the frame is skipped. The pixels are in the guest
+output format (VK_FORMAT_A2B10G10R10_UNORM_PACK32), one frame or two behind the title.
+
+The same path can be chosen on any device with REX_FRAME_EXPORT_READBACK=1 in the environment
+(for testing a host's memory path on a GPU that can share).
+
+Tested with Sonic Free Riders (title 5345084D) in RecompArch's Xbox 360 core on Linux (WSL2,
+Mesa 25.0.7 lavapipe): no window of ReXGlue's, every frame through memory to the host's Vulkan
+compositor.
+
+Files: include/rex/gpu/frame_export.h, src/gpu/xenos/host/vulkan/vulkan_presenter.h/.cpp.
+
+Applies to v0.15.0 (tag commit 0a5135fadf3befbf7782a7417cef68c730c5b443) after 0001, 0002 and
+0010 (and with 0011 / 0020, which touch other files).
+
+Licence: BSD-3-Clause, as ReXGlue (offered upstream with 0001 and 0002).
+---
+ include/rex/gpu/frame_export.h                |  22 ++
+ .../xenos/host/vulkan/vulkan_presenter.cpp    | 280 ++++++++++++++++--
+ src/gpu/xenos/host/vulkan/vulkan_presenter.h  |  20 ++
+ 3 files changed, 301 insertions(+), 21 deletions(-)
+
+diff --git a/include/rex/gpu/frame_export.h b/include/rex/gpu/frame_export.h
+index fcd3cc28..5f04fae5 100644
+--- a/include/rex/gpu/frame_export.h
++++ b/include/rex/gpu/frame_export.h
+@@ -40,6 +40,8 @@
+  *                   layer, a dedicated allocation of `memory_size` bytes; the driver leaves each
+  *                   image in VK_IMAGE_LAYOUT_GENERAL, released to VK_QUEUE_FAMILY_EXTERNAL.
+  *                   OpenGL can take the same (GL_EXT_memory_object_fd / _semaphore_fd).
++ *                 - When the device can share neither (e.g. a software Vulkan driver), the frames
++ *                   come through memory instead: `handle_type` kHostMemory, `pixels`.
+  *
+  * Rules for the sink:
+  *   - It runs on the graphics driver's guest output thread: keep it short (queue a GPU wait and
+@@ -111,6 +113,17 @@ struct ExportedFrame {
+   /** Vulkan: VkPhysicalDeviceIDProperties of the driver's device (an importer must match). */
+   u8 device_uuid[16] = {};
+   u8 driver_uuid[16] = {};
++
++  // Added with the frames through memory (check struct_size before reading them).
++  /**
++   * kHostMemory: the frame's pixels in this process's memory, `row_pitch` bytes a row, in
++   * `format` (Vulkan: VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4 bytes a pixel). Valid only during the
++   * sink call: copy what is needed before returning. The three handles are null then and there
++   * is nothing to wait for or to release.
++   */
++  const void* pixels = nullptr;
++  u32 row_pitch = 0;
++  u32 reserved_2 = 0;
+ };
+ 
+ /** What the handles of an ExportedFrame (or of FrameTargets) are. */
+@@ -127,6 +140,15 @@ enum class FrameHandleType : u32 {
+   kOpaqueWin32 = 2,
+   /** Opaque file descriptors (Linux, Android) as void* (intptr_t): VK_EXTERNAL_*_OPAQUE_FD_BIT. */
+   kOpaqueFd = 3,
++  /**
++   * No handles: the pixels themselves, in memory (`pixels`, `row_pitch`). The Vulkan driver gives
++   * frames this way when its device can't share images and semaphores with another (no
++   * VK_KHR_external_memory_fd / _semaphore_fd or no timeline semaphores, e.g. Mesa's lavapipe),
++   * or when the environment has REX_FRAME_EXPORT_READBACK=1: each frame is copied into a buffer
++   * the CPU can read, and handed to the sink once the GPU has finished that copy (a frame or two
++   * later; never waited for).
++   */
++  kHostMemory = 4,
+ };
+ 
+ /** Called once per exported frame on the guest output thread. */
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index b5ceb5f1..3b0a13d8 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -16,6 +16,7 @@
+ #include <cstdint>
+ #include <cmath>
+ #include <cstring>
++#include <cstdlib>
+ #include <memory>
+ #include <type_traits>
+ #include <utility>
+@@ -1733,16 +1734,24 @@ bool VulkanPresenter::InitializeFrameExport() {
+   const bool platform_extensions =
+       extensions.ext_KHR_external_memory_fd && extensions.ext_KHR_external_semaphore_fd;
+ #endif
+-  if (!extensions.timeline_semaphore || !extensions.ext_1_1_KHR_external_memory ||
+-      !extensions.ext_1_1_KHR_external_semaphore || !platform_extensions) {
+-    REXUI_ERROR(
+-        "VulkanPresenter: frame export: the device has no timeline semaphores or no external "
+-        "memory and semaphores (timeline {}, external memory {}, external semaphore {}, platform "
+-        "handles {})",
+-        extensions.timeline_semaphore, extensions.ext_1_1_KHR_external_memory,
+-        extensions.ext_1_1_KHR_external_semaphore, platform_extensions);
+-    return false;
++  const bool can_share = extensions.timeline_semaphore &&
++                         extensions.ext_1_1_KHR_external_memory &&
++                         extensions.ext_1_1_KHR_external_semaphore && platform_extensions;
++  bool forced = false;
++#if REX_PLATFORM_WIN32
++  {
++    char* value = nullptr;
++    size_t length = 0;
++    if (_dupenv_s(&value, &length, "REX_FRAME_EXPORT_READBACK") == 0 && value) {
++      forced = value[0] == '1';
++      free(value);
++    }
+   }
++#else
++  if (const char* const value = std::getenv("REX_FRAME_EXPORT_READBACK")) {
++    forced = value[0] == '1';
++  }
++#endif
+ 
+   const VulkanInstance* vulkan_instance = vulkan_device_->GetVulkanInstance();
+   const VulkanInstance::Functions& ifn = vulkan_instance->GetFunctions();
+@@ -1755,21 +1764,44 @@ bool VulkanPresenter::InitializeFrameExport() {
+         ifn.vkGetDeviceProcAddr(device, name));
+     functions_loaded &= function != nullptr;
+   };
+-  load(fe.get_semaphore_counter_value, "vkGetSemaphoreCounterValue");
+-  load(fe.cmd_copy_image, "vkCmdCopyImage");
++  if (can_share && !forced) {
++    load(fe.get_semaphore_counter_value, "vkGetSemaphoreCounterValue");
++    load(fe.cmd_copy_image, "vkCmdCopyImage");
+ #if REX_PLATFORM_WIN32
+-  load(fe.get_memory_win32_handle_properties, "vkGetMemoryWin32HandlePropertiesKHR");
+-  load(fe.get_memory_win32_handle, "vkGetMemoryWin32HandleKHR");
+-  load(fe.import_semaphore_win32_handle, "vkImportSemaphoreWin32HandleKHR");
+-  load(fe.get_semaphore_win32_handle, "vkGetSemaphoreWin32HandleKHR");
++    load(fe.get_memory_win32_handle_properties, "vkGetMemoryWin32HandlePropertiesKHR");
++    load(fe.get_memory_win32_handle, "vkGetMemoryWin32HandleKHR");
++    load(fe.import_semaphore_win32_handle, "vkImportSemaphoreWin32HandleKHR");
++    load(fe.get_semaphore_win32_handle, "vkGetSemaphoreWin32HandleKHR");
+ #else
+-  load(fe.get_memory_fd, "vkGetMemoryFdKHR");
+-  load(fe.get_semaphore_fd, "vkGetSemaphoreFdKHR");
+-  load(fe.import_semaphore_fd, "vkImportSemaphoreFdKHR");
++    load(fe.get_memory_fd, "vkGetMemoryFdKHR");
++    load(fe.get_semaphore_fd, "vkGetSemaphoreFdKHR");
++    load(fe.import_semaphore_fd, "vkImportSemaphoreFdKHR");
+ #endif
+-  if (!functions_loaded) {
+-    REXUI_ERROR("VulkanPresenter: frame export: missing external memory / semaphore functions");
+-    return false;
++    if (!functions_loaded) {
++      REXUI_WARN("VulkanPresenter: frame export: missing external memory / semaphore functions");
++    }
++  }
++  fe.readback = !can_share || forced || !functions_loaded;
++  if (fe.readback) {
++    // Frames through memory (rex/gpu/frame_export.h, FrameHandleType::kHostMemory): a copy into
++    // a buffer the CPU reads, no handles, nothing shared between devices.
++    if (!can_share) {
++      REXUI_WARN(
++          "VulkanPresenter: frame export: the device can't share images (timeline {}, external "
++          "memory {}, external semaphore {}, platform handles {}); frames go through memory",
++          extensions.timeline_semaphore, extensions.ext_1_1_KHR_external_memory,
++          extensions.ext_1_1_KHR_external_semaphore, platform_extensions);
++    } else {
++      REXUI_INFO("VulkanPresenter: frame export: frames go through memory{}",
++                 forced ? " (REX_FRAME_EXPORT_READBACK=1)" : "");
++    }
++    functions_loaded = true;
++    load(fe.cmd_copy_image_to_buffer, "vkCmdCopyImageToBuffer");
++    load(fe.invalidate_mapped_memory_ranges, "vkInvalidateMappedMemoryRanges");
++    if (!functions_loaded) {
++      REXUI_ERROR("VulkanPresenter: frame export: missing vkCmdCopyImageToBuffer");
++      return false;
++    }
+   }
+ 
+   VkCommandPoolCreateInfo command_pool_create_info = {};
+@@ -1831,6 +1863,15 @@ void VulkanPresenter::ReleaseFrameExportTargets() {
+   objects::DestroyAndNullHandle(dfn.vkDestroySemaphore, device, fe.release_fence);
+   CloseFrameExportHandle(fe.fence_handle, fe.handles_owned);
+   CloseFrameExportHandle(fe.release_fence_handle, fe.handles_owned);
++  // (frames through memory: the buffers; freeing the memory also unmaps it)
++  for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++    objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, fe.buffers[i]);
++    objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, fe.buffer_memories[i]);
++    fe.buffer_mappings[i] = nullptr;
++  }
++  fe.pending = {};
++  fe.slot_submit_times = {};
++  fe.row_pitch = 0;
+   fe.slot_submissions = {};
+   fe.slot_values = {};
+   fe.fence_value = 0;
+@@ -1842,9 +1883,61 @@ void VulkanPresenter::ReleaseFrameExportTargets() {
+   fe.handles_owned = false;
+ }
+ 
++bool VulkanPresenter::MakeFrameExportReadbackTargets(u32 width, u32 height) {
++  FrameExport& fe = frame_export_;
++  const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++  // 4 bytes a pixel (kGuestOutputFormat), rows packed
++  const VkDeviceSize size = VkDeviceSize(width) * height * 4;
++  for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++    VkBufferCreateInfo buffer_create_info = {};
++    buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
++    buffer_create_info.size = size;
++    buffer_create_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++    buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++    if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &fe.buffers[i]) != VK_SUCCESS) {
++      REXUI_ERROR("VulkanPresenter: frame export: failed to create a {}x{} read-back buffer",
++                  width, height);
++      return false;
++    }
++    VkMemoryRequirements memory_requirements;
++    dfn.vkGetBufferMemoryRequirements(device, fe.buffers[i], &memory_requirements);
++    VkMemoryAllocateInfo memory_allocate_info = {};
++    memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
++    memory_allocate_info.allocationSize = memory_requirements.size;
++    memory_allocate_info.memoryTypeIndex =
++        objects::ChooseHostMemoryType(vulkan_device_->GetMemoryTypes(),
++                                      memory_requirements.memoryTypeBits, true);
++    if (memory_allocate_info.memoryTypeIndex == UINT32_MAX ||
++        dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr, &fe.buffer_memories[i]) !=
++            VK_SUCCESS ||
++        dfn.vkBindBufferMemory(device, fe.buffers[i], fe.buffer_memories[i], 0) != VK_SUCCESS ||
++        dfn.vkMapMemory(device, fe.buffer_memories[i], 0, VK_WHOLE_SIZE, 0,
++                        &fe.buffer_mappings[i]) != VK_SUCCESS) {
++      REXUI_ERROR("VulkanPresenter: frame export: no host memory for a read-back buffer");
++      return false;
++    }
++    fe.buffers_non_coherent =
++        !(vulkan_device_->GetMemoryTypes().host_coherent &
++          (u32(1) << memory_allocate_info.memoryTypeIndex));
++  }
++  fe.handle_type = static_cast<u32>(FrameHandleType::kHostMemory);
++  fe.handles_owned = false;
++  fe.row_pitch = width * 4;
++  fe.width = width;
++  fe.height = height;
++  ++fe.generation;
++  REXUI_INFO("VulkanPresenter: frame export: {}x{} through memory, generation {}", width, height,
++             fe.generation);
++  return true;
++}
++
+ bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
+   FrameExport& fe = frame_export_;
+   ReleaseFrameExportTargets();
++  if (fe.readback) {
++    return MakeFrameExportReadbackTargets(width, height);
++  }
+   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+   const VkDevice device = vulkan_device_->GetDevice();
+ 
+@@ -2144,6 +2237,151 @@ bool VulkanPresenter::DriverExportGuestOutput(u32 mailbox_index,
+   const VkDevice device = vulkan_device_->GetDevice();
+   VulkanSubmissionTracker& tracker = guest_output_image_refresher_submission_tracker_;
+ 
++  if (fe.readback) {
++    // Frames through memory. First the newest copy the GPU has finished goes to the sink (older
++    // finished ones are dropped: the newest frame wins); then this frame is copied into a free
++    // buffer. Nothing is waited for: with every buffer still in the GPU's hands this frame is
++    // skipped.
++    const u64 completed = tracker.UpdateAndGetCompletedSubmission();
++    u32 newest = UINT32_MAX;
++    for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++      if (!fe.pending[i] || fe.slot_submissions[i] > completed) {
++        continue;
++      }
++      if (newest == UINT32_MAX || fe.slot_values[i] > fe.slot_values[newest]) {
++        newest = i;
++      }
++    }
++    if (newest != UINT32_MAX) {
++      for (u32 i = 0; i < FrameExport::kSlotCount; ++i) {
++        if (fe.pending[i] && fe.slot_submissions[i] <= completed &&
++            fe.slot_values[i] < fe.slot_values[newest]) {
++          fe.pending[i] = false;
++          ++fe.frames_skipped;
++        }
++      }
++      if (fe.buffers_non_coherent && fe.invalidate_mapped_memory_ranges) {
++        VkMappedMemoryRange range = {};
++        range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++        range.memory = fe.buffer_memories[newest];
++        range.size = VK_WHOLE_SIZE;
++        fe.invalidate_mapped_memory_ranges(device, 1, &range);
++      }
++      ++fe.frame_number;
++      ExportedFrame frame;
++      frame.api = FrameExportApi::kVulkan;
++      frame.width = fe.width;
++      frame.height = fe.height;
++      frame.display_aspect_x = properties.display_aspect_ratio_x;
++      frame.display_aspect_y = properties.display_aspect_ratio_y;
++      frame.format = static_cast<u32>(kGuestOutputFormat);
++      frame.slot = newest;
++      frame.slot_count = FrameExport::kSlotCount;
++      frame.generation = fe.generation;
++      frame.fence_value = fe.slot_values[newest];
++      frame.frame_number = fe.frame_number;
++      frame.frames_skipped = fe.frames_skipped;
++      frame.submit_time_ns = fe.slot_submit_times[newest];
++      std::memcpy(frame.adapter_luid, fe.adapter_luid, sizeof(frame.adapter_luid));
++      frame.handle_type = fe.handle_type;
++      std::memcpy(frame.device_uuid, fe.device_uuid, sizeof(frame.device_uuid));
++      std::memcpy(frame.driver_uuid, fe.driver_uuid, sizeof(frame.driver_uuid));
++      frame.pixels = fe.buffer_mappings[newest];
++      frame.row_pitch = fe.row_pitch;
++      sink_callback(frame, sink_user);
++      fe.pending[newest] = false;
++    }
++
++    u32 slot = UINT32_MAX;
++    for (u32 n = 0; n < FrameExport::kSlotCount; ++n) {
++      const u32 i = (fe.next_slot + n) % FrameExport::kSlotCount;
++      if (!fe.pending[i] && fe.slot_submissions[i] <= completed) {
++        slot = i;
++        break;
++      }
++    }
++    if (slot == UINT32_MAX) {
++      ++fe.frames_skipped;
++      return newest != UINT32_MAX;
++    }
++    const VkCommandBuffer command_buffer = fe.command_buffers[slot];
++    VkCommandBufferBeginInfo begin_info = {};
++    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++    if (dfn.vkBeginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
++      ++fe.frames_skipped;
++      return newest != UINT32_MAX;
++    }
++    const VkImage source = image_instance.image->GetImage();
++    VkImageMemoryBarrier image_barrier = {};
++    image_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++    image_barrier.srcAccessMask = kGuestOutputInternalAccessMask;
++    image_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++    image_barrier.oldLayout = kGuestOutputInternalLayout;
++    image_barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++    image_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    image_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    image_barrier.image = source;
++    image_barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    image_barrier.subresourceRange.levelCount = 1;
++    image_barrier.subresourceRange.layerCount = 1;
++    dfn.vkCmdPipelineBarrier(command_buffer, kGuestOutputInternalStageMask,
++                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
++                             &image_barrier);
++    VkBufferImageCopy region = {};
++    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
++    region.imageSubresource.layerCount = 1;
++    region.imageExtent = {extent.width, extent.height, 1};
++    fe.cmd_copy_image_to_buffer(command_buffer, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                                fe.buffers[slot], 1, &region);
++    image_barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++    image_barrier.dstAccessMask = kGuestOutputInternalAccessMask;
++    image_barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++    image_barrier.newLayout = kGuestOutputInternalLayout;
++    VkBufferMemoryBarrier buffer_barrier = {};
++    buffer_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
++    buffer_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    buffer_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++    buffer_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    buffer_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    buffer_barrier.buffer = fe.buffers[slot];
++    buffer_barrier.size = VK_WHOLE_SIZE;
++    dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             kGuestOutputInternalStageMask | VK_PIPELINE_STAGE_HOST_BIT, 0, 0,
++                             nullptr, 1, &buffer_barrier, 1, &image_barrier);
++    if (dfn.vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
++      ++fe.frames_skipped;
++      return newest != UINT32_MAX;
++    }
++    VkSubmitInfo submit_info = {};
++    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++    submit_info.commandBufferCount = 1;
++    submit_info.pCommandBuffers = &command_buffer;
++    const u64 submission = tracker.GetCurrentSubmission();
++    {
++      VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
++          tracker.AcquireFenceToAdvanceSubmission());
++      const VulkanDevice::Queue::Acquisition queue_acquisition = vulkan_device_->AcquireQueue(
++          vulkan_device_->GetQueueFamilyGraphicsCompute(), 0);
++      if (dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info,
++                            fence_acquisition.GetFence()) != VK_SUCCESS) {
++        fence_acquisition.SubmissionFailedOrDiscarded();
++        ++fe.frames_skipped;
++        return newest != UINT32_MAX;
++      }
++    }
++    image_instance.last_refresher_submission = submission;
++    fe.slot_values[slot] = ++fe.fence_value;   // (the frames' order)
++    fe.slot_submissions[slot] = submission;
++    fe.slot_submit_times[slot] =
++        static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                             std::chrono::steady_clock::now().time_since_epoch())
++                             .count());
++    fe.pending[slot] = true;
++    fe.next_slot = (slot + 1) % FrameExport::kSlotCount;
++    return true;
++  }
++
+   // The image of this slot must be free (the host released it) and so must its command buffer
+   // (the GPU finished the copy that last used it). Neither is waited for.
+   const u32 slot = fe.next_slot;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+index fde9b153..8659365b 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -224,9 +224,29 @@ class VulkanPresenter final : public Presenter {
+     u8 adapter_luid[8] = {};
+     u8 device_uuid[16] = {};
+     u8 driver_uuid[16] = {};
++
++    /**
++     * Frames through memory (FrameHandleType::kHostMemory): the device can't share images and
++     * semaphores (or REX_FRAME_EXPORT_READBACK=1). Each frame is copied into a buffer the CPU
++     * reads; a slot is "pending" from its copy's submission until the sink got it (or a newer
++     * finished copy replaced it).
++     */
++    bool readback = false;
++    PFN_vkCmdCopyImageToBuffer cmd_copy_image_to_buffer = nullptr;
++    PFN_vkInvalidateMappedMemoryRanges invalidate_mapped_memory_ranges = nullptr;
++    std::array<VkBuffer, kSlotCount> buffers = {};
++    std::array<VkDeviceMemory, kSlotCount> buffer_memories = {};
++    std::array<void*, kSlotCount> buffer_mappings = {};
++    std::array<bool, kSlotCount> pending = {};
++    std::array<u64, kSlotCount> slot_submit_times = {};
++    /** The buffers' memory is not host coherent: invalidated before reading. */
++    bool buffers_non_coherent = false;
++    u32 row_pitch = 0;
+   };
+   bool InitializeFrameExport();
+   bool MakeFrameExportTargets(u32 width, u32 height);
++  /** Frames through memory: the read-back buffers of one generation. */
++  bool MakeFrameExportReadbackTargets(u32 width, u32 height);
+   /** Awaits this side's copies, then destroys the targets (not the command buffers). */
+   void ReleaseFrameExportTargets();
+   void ShutdownFrameExport();

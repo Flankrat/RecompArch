@@ -3,6 +3,9 @@
 # One Xbox 360 game's program, as a ReXGlue project (the SDK is found by the parent project).
 cmake_minimum_required(VERSION 3.25)
 project(@RX_NAME@ LANGUAGES CXX)
+# the recompiled code goes into a shared library too (the console family library below): on
+# Linux everything in it must be position-independent (Windows DLLs and Android builds are)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 rexglue_project(@RX_NAME@ OUTPUT_DIR generated/default)
 
@@ -35,17 +38,23 @@ endif()
 # runtime/family/family.h; batch 7): the same recompiled code and hooks (rexglue_setup_target
 # links the one OBJECT library of recompiled code into both), ReXGlue's title app run by the
 # host. Into <out>/<program's name>/recomparch_x360.dll; NO_COPY: ReXGlue's DLLs are the ones next
-# to the program, one folder up (RecompArch's loader looks there: family_host.cpp). Windows and
-# Android (batch 12: lib<...>.so, ReXGlue's .so files in the app's native library folder) for now;
-# Linux: batches 7b / 11.
-if(WIN32 OR ANDROID)
-    add_library(@RX_NAME@_family SHARED src/family.cpp "@RX_HOST_DIR@/x360_family.cpp")
-    rexglue_setup_target(@RX_NAME@_family NO_COPY)
-    target_include_directories(@RX_NAME@_family PRIVATE "@RX_HOST_DIR@" "@RX_FAMILY_DIR@")
-    target_link_libraries(@RX_NAME@_family PRIVATE @RX_NAME@_common)
-    set_target_properties(@RX_NAME@_family PROPERTIES
-        OUTPUT_NAME recomparch_x360
-        RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
-        LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
-        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/family-lib$<0:>")
+# to the program, one folder up (RecompArch's loader looks there: family_host.cpp). Windows,
+# Android (batch 12: lib<...>.so, ReXGlue's .so files in the app's native library folder) and
+# Linux (batch 11: <out>/<program's name>_family/recomparch_x360.so, the name RecompArch's
+# loader asks for (runtime/external.cpp External_FamilyPath; "_family" because the program itself,
+# with no .exe there, is <out>/<program's name>), finding ReXGlue's .so files one folder up
+# through its run path, $ORIGIN/..).
+add_library(@RX_NAME@_family SHARED src/family.cpp "@RX_HOST_DIR@/x360_family.cpp")
+rexglue_setup_target(@RX_NAME@_family NO_COPY)
+target_include_directories(@RX_NAME@_family PRIVATE "@RX_HOST_DIR@" "@RX_FAMILY_DIR@")
+target_link_libraries(@RX_NAME@_family PRIVATE @RX_NAME@_common)
+set_target_properties(@RX_NAME@_family PROPERTIES
+    OUTPUT_NAME recomparch_x360
+    RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
+    LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/family-lib$<0:>")
+if(UNIX AND NOT ANDROID AND NOT APPLE)
+    # (rexglue_setup_target gave it $ORIGIN, built with that run path)
+    set_target_properties(@RX_NAME@_family PROPERTIES PREFIX "" INSTALL_RPATH "$ORIGIN;$ORIGIN/.."
+        LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@_family$<0:>")
 endif()

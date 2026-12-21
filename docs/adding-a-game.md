@@ -806,6 +806,20 @@ project with the same pinned LLVM (`cmake/cores.cmake`, `-DRECOMP_BUILD_CORES=ON
    controllers and settings overlay (F4), and `RECOMP_DEV_OWN_PROGRAM=1` makes the launcher's
    Play start it instead of the library (runtime/external.h). Players never get it.
 
+Linux (batch 11 of the Xbox cores plan): the same steps with the `linux-clang` preset. The
+game's family library is `out/cores/x360/<app_name>_family/recomparch_x360.so` (`_family`
+because the program is `out/cores/x360/<app_name>` there, with no `.exe`; it finds ReXGlue's
+`.so` files one folder up through its run path). ReXGlue renders with Vulkan (the row
+`x360.graphics_api` has no Direct3D 12 there), and the game is drawn in a window of its own
+(Linux has no drawing inside the hub's window yet) by the compositor's Vulkan path
+(`runtime/family/compositor_vulkan.cpp`): a graphics card that can share images and timeline
+semaphores between two Vulkan devices (VK_KHR_external_memory_fd and _semaphore_fd) hands each
+frame over as file descriptors (ReXGlue patch 0002), one that can't (Mesa's software lavapipe,
+as in WSL) copies each frame through memory (patch 0030). The hub's game process loads the
+library into the global symbol scope (one operator new / delete for every C++ library:
+`runtime/family/family_host.cpp` says why) and plays it on a game thread while the main thread
+keeps the window's events (`runtime/main.cpp`).
+
 Android (work in progress, batch 12 of the Xbox cores plan): the same core builds for the
 Android app (arm64-v8a) with the NDK's clang, as the app's own library does. Configure the app's
 library as `tools/package_android.sh` does (the NDK's toolchain file, `ANDROID_ABI=arm64-v8a`,
@@ -910,6 +924,44 @@ library; xboxrecomp's switches are all opt-in, and a value already in the enviro
 - `RECOMP_MUTE=1` plays no sound (test runs). The hub passes its own `--mute` / `--hidden`
   on to the program it starts; the Xbox 360 programs then run with `apu.driver=none` (no audio
   device at all), the Xbox programs open no XAudio2 / waveOut device.
+
+### Original Xbox on Linux
+
+So far (batch 11 of the Xbox cores plan) xboxrecomp's POSIX runtime builds on Linux with the
+pinned clang (`cmake --preset linux-clang -DRECOMP_BUILD_CORES=ON`; packages: SDL2, OpenGL with
+libepoxy, OpenSSL, as `.github/workflows/ci.yml` installs them), with RecompArch's
+patches (0009 gives the POSIX platform layer `GetThreadId`, which 0002 uses), and
+`recomparch_xbox_check` links it, kernel included; CI runs it. A game's console family library
+is not built there yet (`cores/xbox/game.cmake` skips the games). What it still needs:
+
+- `host/boot.c` on POSIX: xboxrecomp's platform layer instead of `<windows.h>` / dbghelp; a
+  SIGSEGV/SIGBUS handler (SA_SIGINFO) in place of the vectored handler that hands trapped
+  hardware-register accesses to `xbox_PosixMmioFault(ucontext, si_addr)` (APU, AC'97, USB)
+  and passes every other fault on to the handler installed before it (RecompArch's crash
+  handler); `setenv` for `_putenv_s`, `sysconf` for the processor count.
+- `host/family.c` on POSIX (today all Win32): no stdout redirect (one C library for the
+  host and the core: xboxrecomp's printed lines stay on standard output, or a line hook in
+  xboxrecomp); pictures through `xbox_FramebufferSetPresentHook`, which the SDL window
+  (`src/video/fb_present_sdl.c`) ignores today (patch 0006 is Win32 only there): the hook
+  belongs in its `present_copy`, with the guest running on the calling thread instead of
+  `xbox_HostWindowMain`'s window; controllers: POSIX `XInputGetState` / `XInputSetState`
+  live in xboxrecomp's `win32_compat.c` (SDL game controllers), so the family can't define
+  them as it does over `xinput.lib` on Windows: a pad hook there (a patch); pause: POSIX
+  `SuspendThread` only counts (another thread can't be stopped at an arbitrary point), so
+  a cooperative pause (a gate the guest threads pass at kernel calls / vertical blanks);
+  saves: xboxrecomp's POSIX default folder copied once into `games/<Name>/saves`.
+- One process with two SDLs: xboxrecomp uses SDL2, the hub SDL3, and both export
+  `SDL_Init`, `SDL_PushEvent`... with different meanings. The Xbox 360 family is loaded
+  into the global symbol scope (its C++ allocator); the Xbox family must not be, or its
+  SDL2 calls bind to the hub's SDL3: load it `RTLD_LOCAL | RTLD_DEEPBIND`, or make sure the
+  family never calls SDL2 (no window, no SDL audio, no SDL pads: the hooks above).
+- `game.cmake`: the code object library position-independent, the library
+  `<app_name>_family/recomparch_xbox.so` (the program is `<app_name>` there) linked with
+  xboxrecomp's umbrella target; the guest registers stay thread-local in the one library
+  (general-dynamic TLS in a dlopen'ed library: slower than in a program); the program itself
+  needs a POSIX `main.c` (or is left out on Linux, as on Android for the Xbox 360).
+- Generated code: `cores/xbox/generate.py` runs on Linux too (Python + capstone); the C it
+  writes uses SSE intrinsics, fine on x86-64.
 
 
 ## Still Black Knight-specific (not yet per-game)
