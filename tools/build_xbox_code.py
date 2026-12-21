@@ -246,6 +246,28 @@ def write_kit_stamp(dest, parts):
 
 
 # ---------------------------------------------------------------- the build
+def fresh_build_dir(bld, src, compiler):
+    """The build folder of an earlier build is reused (only what changed is compiled again)
+    unless CMake can't take it any more: made for another compiler path (the kit moved, or the
+    compilers' names moved into the work folder) or for another source or build folder (the
+    whole hub folder was moved: it is portable). Then it goes, and the build starts afresh."""
+    cache = os.path.join(bld, 'CMakeCache.txt')
+    if not os.path.exists(cache):
+        return
+    want = {'CMAKE_C_COMPILER': compiler, 'CMAKE_HOME_DIRECTORY': src, 'CMAKE_CACHEFILE_DIR': bld}
+    have = {}
+    with open(cache, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            k, sep, v = line.partition('=')
+            if sep and k.split(':')[0] in want:
+                have[k.split(':')[0]] = v.strip()
+    norm = lambda p: os.path.normcase(os.path.abspath(p.replace('/', os.sep))) if p else ''
+    stale = [k for k, v in want.items() if norm(have.get(k, '')) != norm(v)]
+    if stale:
+        print(f'build_xbox_code: {bld} was set up for another {", ".join(stale)}: building afresh', flush=True)
+        shutil.rmtree(bld, ignore_errors=True)
+
+
 class Build:
     def __init__(self, a):
         self.a = a
@@ -371,6 +393,7 @@ def main(argv=None):
             return b.fail('the kit has no ReXGlue SDK (cores/x360/lib/cmake/rexglue)')
         b.steps = 2
         bld = os.path.join(work, 'x360-build')
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'))
         configure = [cmake, '-S', src, '-B', bld] + common + [
             f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang.exe"))}',
             f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++.exe"))}',
@@ -399,6 +422,7 @@ def main(argv=None):
         if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
             return b.fail('reading the game\'s code failed (see the log)')
         bld = os.path.join(work, 'xbox-build')
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang-cl.exe'))
         cl = fwd(os.path.join(bins, 'clang-cl.exe'))
         configure = [cmake, '-S', src, '-B', bld] + common + [
             f'-DCMAKE_C_COMPILER={cl}', f'-DCMAKE_CXX_COMPILER={cl}'] + (

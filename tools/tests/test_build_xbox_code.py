@@ -65,6 +65,42 @@ class KitStampTest(unittest.TestCase):
         self.assertNotEqual(self.stamp([a, ('c', b[1])]), self.stamp([a, b]))
 
 
+class FreshBuildDirTest(unittest.TestCase):
+    """An earlier build folder stays for a quick rebuild unless CMake can't take it any more."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.bld = os.path.join(self.dir, 'build')
+        self.src = os.path.join(self.dir, 'cores', 'xbox')
+        self.cc = os.path.join(self.dir, 'llvm-bin', 'clang-cl.exe')
+
+    def cache(self, compiler, home, cachedir):
+        os.makedirs(self.bld, exist_ok=True)
+        with open(os.path.join(self.bld, 'CMakeCache.txt'), 'w', encoding='utf-8') as f:
+            f.write(f'CMAKE_C_COMPILER:FILEPATH={compiler.replace(os.sep, "/")}\n'
+                    f'CMAKE_HOME_DIRECTORY:INTERNAL={home.replace(os.sep, "/")}\n'
+                    f'CMAKE_CACHEFILE_DIR:INTERNAL={cachedir.replace(os.sep, "/")}\n')
+        with open(os.path.join(self.bld, 'objects.txt'), 'w') as f:
+            f.write('compiled before')
+
+    def test_same_setup_kept(self):
+        self.cache(self.cc, self.src, self.bld)
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc)
+        self.assertTrue(os.path.exists(os.path.join(self.bld, 'objects.txt')))
+
+    def test_other_compiler_or_moved_folder_afresh(self):
+        for compiler, home, cachedir in ((os.path.join(self.dir, 'kit', 'clang-cl.exe'), self.src, self.bld),
+                                         (self.cc, os.path.join(self.dir, 'old', 'cores', 'xbox'), self.bld),
+                                         (self.cc, self.src, os.path.join(self.dir, 'old', 'build'))):
+            self.cache(compiler, home, cachedir)
+            build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc)
+            self.assertFalse(os.path.exists(self.bld))
+
+    def test_no_build_yet(self):
+        build_xbox_code.fresh_build_dir(self.bld, self.src, self.cc)   # (nothing to do, no error)
+        self.assertFalse(os.path.exists(self.bld))
+
+
 class CheckTest(unittest.TestCase):
     """--check / --if-changed: a library stands while its <library>.stamp equals the kit's."""
     def setUp(self):
