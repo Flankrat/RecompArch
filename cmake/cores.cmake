@@ -166,7 +166,12 @@ if(RECOMP_CORES_MINGW)
     set(_mingw_args -DCMAKE_BUILD_TYPE=Release
                     "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_SOURCE_DIR}/cmake/llvm-mingw-toolchain.cmake"
                     "-DRECOMP_LLVM_DIR=${RECOMP_LLVM_DIR}" "-DRECOMP_MINGW_DIR=${_mingw_dir}")
-    set(_cores_mode "mingw ${_mingw_dir}")
+    # (and the toolchain file's own hash: its flags are taken only when a build folder is first set
+    # up, so a changed file starts the sub-builds afresh too)
+    file(SHA256 "${CMAKE_SOURCE_DIR}/cmake/llvm-mingw-toolchain.cmake" _mingw_tc_hash)
+    string(SUBSTRING "${_mingw_tc_hash}" 0 12 _mingw_tc_hash)
+    set(_cores_mode "mingw ${_mingw_dir} ${_mingw_tc_hash}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/cmake/llvm-mingw-toolchain.cmake")
 else()
     set(_cores_mode "default")
 endif()

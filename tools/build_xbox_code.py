@@ -284,13 +284,39 @@ def fresh_build_dir(bld, src, compiler, toolchain=None):
     """The build folder of an earlier build is reused (only what changed is compiled again)
     unless CMake can't take it any more: made for another compiler path (the kit moved, or the
     compilers' names moved into the work folder) or for another source or build folder (the
-    whole hub folder was moved: it is portable). Then it goes, and the build starts afresh."""
+    whole hub folder was moved: it is portable), or (toolchain: the CMake toolchain file, whose
+    flags CMake takes only when it sets a folder up) with another version of the toolchain file
+    (an update changed it). Then it goes, and the build starts afresh."""
     cache = os.path.join(bld, 'CMakeCache.txt')
+    mark = os.path.join(bld, 'recomparch-toolchain.sha256')
+    want_tc = ''
+    if toolchain and os.path.isfile(toolchain):
+        with open(toolchain, 'rb') as f:
+            want_tc = hashlib.sha256(f.read()).hexdigest()
     if not os.path.exists(cache):
+        if want_tc:
+            os.makedirs(bld, exist_ok=True)
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
         return
+    if want_tc:
+        # (a folder set up before the mark existed, with the same toolchain file path (below),
+        # gets the mark and is kept: a phone's stopped build goes on)
+        if not os.path.exists(mark):
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
+        with open(mark, encoding='utf-8') as f:
+            have_tc = f.read().strip()
+        if have_tc != want_tc:
+            print(f'build_xbox_code: {bld} was set up with another toolchain file: building afresh', flush=True)
+            shutil.rmtree(bld, ignore_errors=True)
+            os.makedirs(bld, exist_ok=True)
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
+            return
     want = {'CMAKE_HOME_DIRECTORY': src, 'CMAKE_CACHEFILE_DIR': bld}
-    # (Android: the NDK's toolchain file names the compiler, which then isn't in the cache: the
-    # toolchain file is compared instead)
+    # (with a toolchain file, which names the compiler (Android's NDK: then it isn't in the cache;
+    # Windows: the MinGW-w64 one), the toolchain file's path is compared instead)
     want.update({'CMAKE_TOOLCHAIN_FILE': toolchain} if toolchain else {'CMAKE_C_COMPILER': compiler})
     have = {}
     with open(cache, encoding='utf-8', errors='replace') as f:
@@ -303,6 +329,10 @@ def fresh_build_dir(bld, src, compiler, toolchain=None):
     if stale:
         print(f'build_xbox_code: {bld} was set up for another {", ".join(stale)}: building afresh', flush=True)
         shutil.rmtree(bld, ignore_errors=True)
+        if want_tc:
+            os.makedirs(bld, exist_ok=True)
+            with open(mark, 'w', encoding='utf-8') as f:
+                f.write(want_tc + '\n')
 
 
 CONFIGURED = 'recomparch-configure.json'   # <build folder>/: the configure command that set it up
@@ -498,6 +528,7 @@ def main(argv=None):
               '-DRECOMP_CORE_PLAYER_BUILD=ON', f'-DRECOMP_GAMES={a.game}',
               f'-DRECOMP_GAME_INSTALL_DIR={fwd(install)}']
     mingw = []
+    toolchain = None
     if WINDOWS:
         # the MinGW-w64 build (cmake/llvm-mingw-toolchain.cmake): the kit's clang under the names
         # it needs in <work>/llvm/bin (compiler_names), clang's resource folder in the kit
@@ -505,7 +536,8 @@ def main(argv=None):
         toolchain = os.path.join(src, '..', '..', 'cmake', 'llvm-mingw-toolchain.cmake')
         if not os.path.exists(toolchain):
             return b.fail(NO_KIT + ' (missing: cmake/llvm-mingw-toolchain.cmake)')
-        mingw = [f'-DCMAKE_TOOLCHAIN_FILE={fwd(os.path.abspath(toolchain))}',
+        toolchain = os.path.abspath(toolchain)
+        mingw = [f'-DCMAKE_TOOLCHAIN_FILE={fwd(toolchain)}',
                  f'-DRECOMP_LLVM_DIR={fwd(os.path.dirname(bins))}',
                  f'-DRECOMP_MINGW_DIR={fwd(tools["MinGW-w64 sysroot"])}'] + (
                  [f'-DRECOMP_CLANG_RESOURCE_DIR={fwd(os.path.abspath(res[-1]))}'] if res else [])
@@ -516,7 +548,7 @@ def main(argv=None):
         b.steps = 2
         bld = os.path.join(work, 'x360-build')
         fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE),
-                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else None)
+                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else toolchain)
         if android:
             # the NDK's toolchain file (clang, lld, the sysroot, its flags) as the PC's cross build
             # uses it, ReXGlue's codegen tool built for Android (tools/android_cores.py)
@@ -582,7 +614,7 @@ def main(argv=None):
         if not b.run(gen, {**os.environ, 'PYTHONUTF8': '1', 'PYTHONIOENCODING': 'utf-8'}, "Reading the game's code"):
             return b.fail('reading the game\'s code failed (see the log)')
         bld = os.path.join(work, 'xbox-build')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'))
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'), toolchain)
         configure = [cmake, '-S', src, '-B', bld] + common + mingw + [
             f'-DXBOXRECOMP_DIR={fwd(toolkit)}', f'-DRECOMP_XBOX_GEN_ROOT={fwd(gen_root)}',
             f'-DRECOMP_XBOX_OUT_DIR={fwd(os.path.join(work, "xbox-out"))}']

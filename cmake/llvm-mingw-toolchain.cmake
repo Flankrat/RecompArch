@@ -108,7 +108,12 @@ set(CMAKE_RC_FLAGS_INIT "--target=pe-x86-64 -I \"${RECOMP_MINGW_DIR}/include\"")
 # each binary's libc++ calls that binary's forwarders, as each binary's own operator new does in
 # the MSVC build. Exceptions still cross DLLs (Windows' SEH unwinder; type_info compares by
 # name), and nothing more has to be shipped.
-set(_rm_link "-fuse-ld=lld -stdlib=libc++ -rtlib=compiler-rt -unwindlib=libunwind -static-libstdc++ -static-libgcc ${_rm_res}")
+set(RECOMP_MINGW_LINK_FLAGS "${RECOMP_MINGW_LINK_FLAGS}" CACHE STRING "More link flags for the MinGW build")
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES RECOMP_MINGW_LINK_FLAGS)
+# --gc-sections: unused COMDAT sections (inline functions and templates nobody calls, most of a
+# static libc++'s) are dropped, as MSVC's release links do (/OPT:REF); about a quarter of each of
+# ReXGlue's DLLs. Other sections (static constructors, exports) are always kept.
+set(_rm_link "-fuse-ld=lld -stdlib=libc++ -rtlib=compiler-rt -unwindlib=libunwind -static-libstdc++ -static-libgcc -Wl,--gc-sections ${_rm_res} ${RECOMP_MINGW_LINK_FLAGS}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${_rm_link}")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${_rm_link}")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "${_rm_link}")
