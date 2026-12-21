@@ -539,7 +539,9 @@ def stage_mingw_kit(dest, cache, app='the program'):
             if info.is_dir() or not info.filename.startswith(top):
                 continue
             rel = info.filename[len(top):]
-            if rel == 'bin/cmake.exe' or rel.startswith(share):
+            # (share/cmake-<v>/Help: the reference pages behind cmake --help-*, 2470 files the
+            # build never reads)
+            if rel == 'bin/cmake.exe' or (rel.startswith(share) and not rel.startswith(share + 'Help/')):
                 dst = os.path.join(tools, 'cmake', *rel.split('/'))
             elif rel.startswith('doc/cmake/') and not rel.startswith('doc/cmake/html/') and not rel.endswith(('.qch', '.html')):
                 dst = os.path.join(lic, 'cmake', *rel[len('doc/cmake/'):].split('/'))

@@ -211,6 +211,7 @@ class MingwKitTest(unittest.TestCase):
         ctop = f'cmake-{ft.CMAKE_VERSION}-windows-x86_64/'
         share = f'share/cmake-{ft.CMAKE_VERSION.rsplit(".", 1)[0]}/'
         cm = self.zip('cmake.zip', [ctop + 'bin/cmake.exe', ctop + 'bin/cmake-gui.exe', ctop + share + 'Modules/X.cmake',
+                                    ctop + share + 'Help/manual/cmake.1.rst',
                                     ctop + 'doc/cmake/LICENSE.rst', ctop + 'doc/cmake/html/index.html',
                                     ctop + 'doc/cmake/CMake.qch'])
         nj = self.zip('ninja.zip', ['ninja.exe'])
@@ -237,6 +238,7 @@ class MingwKitTest(unittest.TestCase):
             self.assertTrue(has('licenses', *lic), lic)
         for gone in (('tools', 'mingw', 'x86_64-w64-mingw32', 'bin'), ('tools', 'mingw', 'aarch64-w64-mingw32'),
                      ('tools', 'mingw', 'bin'), ('tools', 'cmake', 'bin', 'cmake-gui.exe'),
+                     ('tools', 'cmake', *share.split('/'), 'Help'),
                      ('licenses', 'cmake', 'html'), ('licenses', 'cmake', 'CMake.qch'),
                      ('tools', 'mingw', 'licenses'), ('tools', 'mingw', ft.MINGW_MARK)):
             self.assertFalse(has(*gone), gone)
