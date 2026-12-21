@@ -352,6 +352,10 @@ void FifoPlay_Run(const std::filesystem::path& file, int loops, bool fast)
                 // line 0 fps all through a playback
                 extern uint32_t g_viFieldCount;
                 g_viFieldCount++;
+                // and the field shows its XFB, for the games whose copies the VI shows
+                // (gx/renderer.cpp: Dolphin's fake VI update in its FIFO player)
+                void Render_FifoPlayField();
+                Render_FifoPlayField();
                 gxstats::Tick();
                 // the next frame at 60 Hz (behind by more than a frame: from now)
                 if (!fast)
