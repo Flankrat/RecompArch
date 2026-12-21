@@ -59,8 +59,20 @@ void Platform_Init(int count, char** values)
     // Keep controllers readable while another window is in front, the way XInput behaves on
     // Windows.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    // Video and gamepads start on this, the main thread; the log is not open yet.
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) s_sdlInitError = SDL_GetError();
+    // SDL's events, video and gamepads start on this, the main thread, one at a time, so a part
+    // that can't start doesn't take the others down with it; the log is not open yet (the first
+    // error is kept for Platform_LogHost).
+    // Why one at a time: SDL_Init(VIDEO | GAMEPAD) undoes everything when video fails, the event
+    // system included. Then every later SDL start on the game thread (the window's second try at
+    // video, dxvk's own try, the audio output, the GameCube adapter's USB search) created SDL's
+    // event queue, its locks and its device watcher on the game thread, and a failed video start
+    // freed them again, while this thread's event loop (Window_RunEventLoop) was using them. That
+    // race corrupted the heap now and then (W1: "malloc_consolidate(): unaligned fastbin chunk
+    // detected" at the exit after "The video output could not be started"). With the event
+    // system kept up here, those later starts only count SDL's references up and down: nothing
+    // the event loop uses is created or freed under it any more.
+    for (const SDL_InitFlags part : { SDL_INIT_EVENTS, SDL_INIT_VIDEO, SDL_INIT_GAMEPAD })
+        if (!SDL_Init(part) && s_sdlInitError.empty()) s_sdlInitError = SDL_GetError();
 #endif
 }
 
