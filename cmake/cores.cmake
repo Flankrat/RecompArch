@@ -44,6 +44,10 @@ endif()
 include(ExternalProject)
 find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
 
+# (OFF: no original Xbox core at all. The Linux release (tools/package_linux_hub.sh) packages the
+# Xbox 360 core only: the original Xbox's games are not built on Linux yet, so a release build has
+# no use for its runtime libraries (SDL2, OpenGL, OpenSSL, FFmpeg dev packages) either.)
+option(RECOMP_CORE_XBOX "Build the original Xbox core (cores/xbox) too" ON)
 set(RECOMP_CORE_GAMES "" CACHE STRING "Xbox 360 / Xbox games the cores build (recipe folder names, ;-separated); empty: every installed one")
 set(RECOMP_REXGLUE_SRC "" CACHE PATH "ReXGlue SDK source with RecompArch's patches (empty: the one tools/fetch_cores.py fetched)")
 set(RECOMP_XBOXRECOMP_SRC "" CACHE PATH "xboxrecomp source (empty: the one tools/fetch_cores.py fetched)")
@@ -208,12 +212,14 @@ set(_core_targets core_x360)
 # build). Linux (batch 11): clang and lld of the pinned LLVM; xboxrecomp's POSIX runtime libraries
 # (SDL2, OpenGL through libepoxy, OpenSSL) and the self-test build, the games' console family
 # libraries not yet (cores/xbox/game.cmake says what is missing).
-if(RECOMP_XBOXRECOMP_SRC)
+if(NOT RECOMP_CORE_XBOX)
+    message(STATUS "Cores: the original Xbox core is off (RECOMP_CORE_XBOX)")
+elseif(RECOMP_XBOXRECOMP_SRC)
     file(TO_CMAKE_PATH "${RECOMP_XBOXRECOMP_SRC}" _xboxrecomp_src)
 elseif(WIN32 OR (UNIX AND NOT ANDROID AND NOT APPLE))
     _recomp_core_source(xboxrecomp _xboxrecomp_src)
 endif()
-if(UNIX AND NOT ANDROID AND NOT APPLE)
+if(RECOMP_CORE_XBOX AND UNIX AND NOT ANDROID AND NOT APPLE)
     _recomp_core_fresh_build(core_xbox "${_cores}/xbox-build" "${CMAKE_SOURCE_DIR}/cores/xbox"
                              "XBOXRECOMP_DIR=${_xboxrecomp_src}")
     ExternalProject_Add(core_xbox
@@ -236,7 +242,7 @@ if(UNIX AND NOT ANDROID AND NOT APPLE)
         BUILD_ALWAYS ON)
     list(APPEND _core_targets core_xbox)
 endif()
-if(WIN32)
+if(RECOMP_CORE_XBOX AND WIN32)
     _recomp_core_fresh_build(core_xbox "${_cores}/xbox-build" "${CMAKE_SOURCE_DIR}/cores/xbox"
                              "XBOXRECOMP_DIR=${_xboxrecomp_src}")
     ExternalProject_Add(core_xbox

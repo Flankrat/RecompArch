@@ -227,6 +227,12 @@ DLLs, headers, libraries and codegen tool, built from its source with the patche
 xboxrecomp's source with its patches, capstone and the cores' CMake projects, so the player's PC
 builds each game's library (`tools/build_xbox_code.py`); their licences are in the release's
 `licenses/` folder (`rexglue/`, `xboxrecomp-*`, `capstone-LICENSE.txt`, `RecompArch-cores-*`).
+The Linux release carries the Xbox 360 core's part of that: ReXGlue's SDK as the Linux build
+made it (its `.so` files and static libraries, headers and codegen tool, from the same source and
+patches, with the same libraries bundled and the same licence terms) and `cores/x360`, with
+`licenses/rexglue/` (and its `SOURCE.txt`, the corresponding source of the LGPL parts) and
+`licenses/RecompArch-cores-x360-LICENSE.txt`; xboxrecomp and capstone are not in it (the
+original Xbox core is not on Linux yet), and neither are their licence files.
 RecompArch's own files of the Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the
 MIT licence (the LICENSE file in each), which fits inside the GPL-3.0-or-later rest of
 RecompArch.

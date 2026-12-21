@@ -761,10 +761,17 @@ void DrawBuild(State& st)
         // the build kit (tools/build_game_code.py -> tools/build_xbox_code.py; batch 10)
         ImGui::TextColored(amber, st.outdated ? "This program's update changed how the game's library is built."
                                               : "The game's library needs to be built on this PC first.");
+#ifdef _WIN32
         ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code (10 to 30 minutes for an "
                            "Xbox 360 game, a few for an Xbox one; nothing is downloaded). Xbox and Xbox 360 games use "
                            "Microsoft's C++ libraries for it: Visual Studio or its free Build Tools with \"Desktop "
                            "development with C++\" must be installed on this PC.");
+#else
+        // (Linux: only Xbox 360 games; they use the system's C++ library, CMake and Ninja)
+        ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code (10 to 30 minutes for an "
+                           "Xbox 360 game; nothing is downloaded). It uses your system's C++ library, CMake and Ninja: on "
+                           "Debian or Ubuntu, sudo apt install g++ cmake ninja-build.");
+#endif
         if (!st.unplayableReason.empty()) ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else

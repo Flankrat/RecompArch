@@ -38,7 +38,10 @@ anywhere you can write to (for example `~/Games/`); it makes a `RecompArch/` fol
 (ISO, RVZ, WIA, WBFS, CISO or GCZ): every game in it shows in the list, and picking one
 installs it into `games/<game>/`. The first time you play a game, the hub builds its code
 from your disc, with the clang, lld and Python that come in the folder (nothing to
-install). Saves, settings, mods and texture packs stay in the folder too, so it is
+install for GameCube and Wii games; an Xbox 360 game such as Sonic Free Riders is built with the
+same clang and ReXGlue's SDK from the folder's `cores/x360/`, plus your system's C++ library,
+CMake and Ninja: on Debian / Ubuntu `sudo apt install g++ cmake ninja-build`, and the hub says
+so if they are missing; 10 to 30 minutes the first time). Saves, settings, mods and texture packs stay in the folder too, so it is
 portable like the Windows one. It is a folder and not an AppImage because the hub writes
 next to itself (an AppImage is read-only).
 

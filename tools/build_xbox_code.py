@@ -34,6 +34,12 @@ What it builds with:
     found with vswhere). The recompiled C++ uses the C++ standard library ReXGlue was built
     with (Microsoft's), and none of these may be shipped with the program, so they can't be in
     the kit. Without them the build stops with a message saying so.
+  - Linux (Xbox 360 games only; the original Xbox isn't built on Linux yet): the system's own C++
+    library and headers (Debian/Ubuntu package g++), CMake and Ninja, found on the PATH. The kit
+    has the same clang and lld, ReXGlue's SDK (cores/x360/sdk/: lib/ with its .so files, bin/rexglue,
+    include/) and cores/x360. The game's library gets a run path to the kit's SDK relative to where
+    it will sit ($ORIGIN/../../../cores/x360/sdk/lib from games/<Name>/game_code/), so the
+    portable hub folder can still be moved.
 
 --work: the build's own files (games/<Name>/build in the hub); --install: the folder holding the
 installed release's <release id>/ folder (default: <work>/../game, the hub's games/<Name>/game).
@@ -55,9 +61,14 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TOOLS)
 VSWHERE = os.path.join(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
                        'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+WINDOWS = os.name == 'nt'
+EXE = '.exe' if WINDOWS else ''
 NO_VS = ('Xbox and Xbox 360 games are built with Microsoft\'s C++ libraries, which this program can\'t '
          'bring with it: install Visual Studio or its free Build Tools with "Desktop development with '
          'C++" (it includes the C++ CMake tools), then build again')
+NO_LINUX_TOOLS = ('Xbox 360 games are built with your system\'s C++ library, CMake and Ninja, which this program '
+                  'can\'t bring with it: install them (Debian / Ubuntu: sudo apt install g++ cmake ninja-build; '
+                  'Fedora: sudo dnf install gcc-c++ cmake ninja-build), then build again')
 
 
 def replace_text(path, text):
@@ -135,12 +146,12 @@ def find_in_vs(vs, env, name):
 def find_llvm():
     """The folder with clang.exe and lld-link.exe: the kit's, else the developer one."""
     kit = os.path.join(ROOT, 'tools', 'llvm', 'bin')
-    if os.path.exists(os.path.join(kit, 'clang.exe')):
+    if os.path.exists(os.path.join(kit, 'clang' + EXE)):
         return kit
     sys.path.insert(0, TOOLS)
     import fetch_toolchain
-    dev = os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(), 'windows'), 'bin')
-    return dev if os.path.exists(os.path.join(dev, 'clang.exe')) else None
+    dev = os.path.join(fetch_toolchain.developer_dir(fetch_toolchain.default_cache(), 'windows' if WINDOWS else 'linux'), 'bin')
+    return dev if os.path.exists(os.path.join(dev, 'clang' + EXE)) else None
 
 
 def compiler_names(llvm, work):
@@ -152,15 +163,19 @@ def compiler_names(llvm, work):
     its compile commands, and so its "changed" check, for every game. Away from its own folder
     clang doesn't find its headers by itself, so it is told where they are (-resource-dir).
     A developer's LLVM folder (tools/fetch_toolchain.py --developer) has every name already.
+    Linux: clang and clang++ (the kit has bin/clang and bin/ld.lld; clang finds the ld.lld
+    next to itself for -fuse-ld=lld).
     Returns (folder, flags for clang / clang++, flags for clang-cl)."""
-    if all(os.path.exists(os.path.join(llvm, n + '.exe')) for n in ('clang++', 'clang-cl', 'lld-link')) and \
-            not os.path.exists(os.path.join(ROOT, 'tools', 'llvm', 'bin', 'clang.exe')):
+    names = (('clang', 'clang'), ('clang++', 'clang'), ('clang-cl', 'clang'), ('lld-link', 'lld-link')) if WINDOWS else \
+            (('clang', 'clang'), ('clang++', 'clang'), ('ld.lld', 'ld.lld'))
+    if all(os.path.exists(os.path.join(llvm, n + EXE)) for n, _ in names) and \
+            not os.path.exists(os.path.join(ROOT, 'tools', 'llvm', 'bin', 'clang' + EXE)):
         return llvm, [], []
     out = os.path.join(work, 'llvm-bin')
     os.makedirs(out, exist_ok=True)
-    for name, src in (('clang', 'clang'), ('clang++', 'clang'), ('clang-cl', 'clang'), ('lld-link', 'lld-link')):
-        src = os.path.join(llvm, src + '.exe')
-        dst = os.path.join(out, name + '.exe')
+    for name, src in names:
+        src = os.path.join(llvm, src + EXE)
+        dst = os.path.join(out, name + EXE)
         if os.path.exists(dst):
             # (the same file still, or the same size for a copy: an update that replaced the kit's
             # clang left an old one here, which is made again)
@@ -180,6 +195,16 @@ def compiler_names(llvm, work):
     if ' ' in res:
         return out, [f'"-resource-dir={res}"'], [f'"/clang:-resource-dir={res}"']
     return out, [f'-resource-dir={res}'], [f'/clang:-resource-dir={res}']
+
+
+def find_cxx_headers():
+    """Linux: where the system's C++ standard library headers are (the g++ package's
+    /usr/include/c++/<n>/vector), or None. The kit's clang compiles the game's recompiled C++ with
+    them, as ReXGlue's own build does; none are shipped with the program."""
+    for d in sorted(glob.glob('/usr/include/c++/*'), reverse=True):
+        if os.path.exists(os.path.join(d, 'vector')):
+            return d
+    return None
 
 
 def find_rexglue_sdk():
@@ -316,16 +341,27 @@ def main(argv=None):
     t0 = time.time()
     b = Build(a)
 
-    vs = find_vs()
-    env = vs_environment(vs) if vs else None
-    llvm = find_llvm()
-    tools = {'Visual Studio': vs, 'cmake': env and find_in_vs(vs, env, 'cmake'),
-             'ninja': env and find_in_vs(vs, env, 'ninja'), 'llvm': llvm,
-             'ReXGlue SDK': find_rexglue_sdk(), 'xboxrecomp': find_xboxrecomp()}
+    if WINDOWS:
+        vs = find_vs()
+        env = vs_environment(vs) if vs else None
+        llvm = find_llvm()
+        tools = {'Visual Studio': vs, 'cmake': env and find_in_vs(vs, env, 'cmake'),
+                 'ninja': env and find_in_vs(vs, env, 'ninja'), 'llvm': llvm,
+                 'ReXGlue SDK': find_rexglue_sdk(), 'xboxrecomp': find_xboxrecomp()}
+    else:
+        # Linux: no Visual Studio; the system's C++ library, CMake and Ninja (NO_LINUX_TOOLS)
+        vs = None
+        env = dict(os.environ)
+        llvm = find_llvm()
+        tools = {'cmake': shutil.which('cmake'), 'ninja': shutil.which('ninja'),
+                 'C++ library': find_cxx_headers(), 'llvm': llvm,
+                 'ReXGlue SDK': find_rexglue_sdk()}
     if a.find_tools:
         for k, v in tools.items():
             print(f'{k}: {v or "(not found)"}')
         print(f'kit stamp: {kit_stamp() or "(none: not a packaged kit)"}')
+        if not WINDOWS:
+            return 0 if all(tools.values()) else 1
         return 0 if vs and env and tools['cmake'] and tools['ninja'] and llvm else 1
     if not a.game or not a.out:
         ap.error('--game and --out are needed')
@@ -351,14 +387,21 @@ def main(argv=None):
             replace_text(a.status, "ok changed 1 This program's build kit changed: the game's library is built again\n")
             return 0
 
-    if os.name != 'nt':
-        return b.fail('Xbox and Xbox 360 games are built on Windows for now (Linux and Android come with batches 11 and 12)')
-    if not vs or not env:
-        return b.fail(NO_VS + (f' (found {vs}, but its developer prompt could not be read)' if vs else ''))
-    if not tools['cmake'] or not tools['ninja']:
-        return b.fail(NO_VS + f' (found {vs} without its C++ CMake tools: add "C++ CMake tools for Windows" in the Visual Studio Installer)')
+    if WINDOWS:
+        if not vs or not env:
+            return b.fail(NO_VS + (f' (found {vs}, but its developer prompt could not be read)' if vs else ''))
+        if not tools['cmake'] or not tools['ninja']:
+            return b.fail(NO_VS + f' (found {vs} without its C++ CMake tools: add "C++ CMake tools for Windows" in the Visual Studio Installer)')
+    elif sys.platform.startswith('linux'):
+        if not x360:
+            return b.fail("the original Xbox isn't built on Linux yet (only Xbox 360 games are)")
+        missing = [k for k in ('cmake', 'ninja', 'C++ library') if not tools[k]]
+        if missing:
+            return b.fail(NO_LINUX_TOOLS + f' (missing: {", ".join(missing)})')
+    else:
+        return b.fail('Xbox and Xbox 360 games are built on Windows and Linux (Android builds them in its own app)')
     if not llvm:
-        return b.fail('the kit\'s clang is missing (tools/llvm/bin/clang.exe)')
+        return b.fail(f'the kit\'s clang is missing (tools/llvm/bin/clang{EXE})')
     src = core_sources(console)
     if not src:
         return b.fail(f'the kit has no cores/{console}/ sources')
@@ -378,9 +421,10 @@ def main(argv=None):
     env['PATH'] = bins + os.pathsep + env.get('PATH', env.get('Path', ''))
     cmake, ninja = tools['cmake'], tools['ninja']
     app = recipe['app_name']
-    built_dir = os.path.join(work, f'{console}-out', app)
-    built = os.path.join(built_dir, f'recomparch_{console}.dll')
-    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with {vs}, clang from {llvm}, '
+    # (Linux: <program's name>_family/recomparch_x360.so, cores/x360/templates/CMakeLists.txt.in)
+    built_dir = os.path.join(work, f'{console}-out', app if WINDOWS else app + '_family')
+    built = os.path.join(built_dir, f'recomparch_{console}' + ('.dll' if WINDOWS else '.so'))
+    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with {vs or "the system C++ library"}, clang from {llvm}, '
           f'{jobs} jobs; work folder {work}', flush=True)
 
     fwd = lambda p: p.replace('\\', '/')
@@ -393,15 +437,22 @@ def main(argv=None):
             return b.fail('the kit has no ReXGlue SDK (cores/x360/lib/cmake/rexglue)')
         b.steps = 2
         bld = os.path.join(work, 'x360-build')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang.exe'))
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE))
         configure = [cmake, '-S', src, '-B', bld] + common + [
-            f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang.exe"))}',
-            f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++.exe"))}',
+            f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang" + EXE))}',
+            f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++" + EXE))}',
             '-DCMAKE_C_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
             '-DCMAKE_CXX_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
             '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
             '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld',
             f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+        if not WINDOWS:
+            # (ReXGlue looks for ld.lld for its Linux links: the kit's) and the library's run
+            # path to the SDK's .so files, relative to where the hub will have it (games/<Name>/
+            # game_code/ in the program's folder, where cores/x360/sdk/ is): cores/x360 template
+            # CMakeLists.txt.in, RECOMP_X360_FAMILY_RPATH
+            configure += [f'-DREXGLUE_LLD={fwd(os.path.join(bins, "ld.lld"))}',
+                          '-DRECOMP_X360_FAMILY_RPATH=$ORIGIN/' + fwd(os.path.relpath(os.path.join(sdk, 'lib'), os.path.dirname(out)))]
         b.step = 1
         if not b.run(configure, env, 'Setting up the build'):
             return b.fail('setting up the build failed (see the log)')

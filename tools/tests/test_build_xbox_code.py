@@ -148,5 +148,34 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(status.startswith('failed '))
 
 
+@unittest.skipIf(os.name == 'nt', 'the Linux build: the system C++ library, CMake and Ninja')
+class LinuxTest(unittest.TestCase):
+    """Xbox 360 games build on Linux with the kit plus the system's tools; the original Xbox's don't yet."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.status = os.path.join(self.dir, 'status')
+
+    def run_build(self, game, *, tools=True):
+        with mock.patch.object(build_xbox_code, 'kit_stamp', return_value='kit-1'), \
+                mock.patch.object(build_xbox_code, 'find_llvm', return_value=self.dir), \
+                mock.patch.object(build_xbox_code.shutil, 'which', return_value='/usr/bin/x' if tools else None), \
+                mock.patch.object(build_xbox_code, 'find_cxx_headers', return_value='/usr/include/c++/14' if tools else None):
+            code = build_xbox_code.main(['--game', game, '--out', os.path.join(self.dir, 'x.so'), '--status', self.status])
+        with open(self.status, encoding='utf-8') as f:
+            return code, f.read()
+
+    def test_original_xbox_is_not_built_on_linux_yet(self):
+        code, status = self.run_build('sonicriders')
+        self.assertEqual(code, 1)
+        self.assertIn('original Xbox', status)
+
+    def test_missing_tools_are_named(self):
+        code, status = self.run_build('freeriders', tools=False)
+        self.assertEqual(code, 1)
+        self.assertIn('apt install g++ cmake ninja-build', status)
+        self.assertIn('missing: cmake, ninja, C++ library', status)
+
+
 if __name__ == '__main__':
     unittest.main()
