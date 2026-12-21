@@ -4490,6 +4490,13 @@ static std::atomic<uint64_t> s_xfbSeqMade{ 0 };   // s_xfbSeq for the CPU thread
 static uint64_t s_xfbShownSeq = 0;    // the newest copy in the frame last shown
 static uint32_t s_xfbShownAddr = 0;   // the XFB last shown
 static GfxTexture* s_viXfbTex = nullptr;
+// The newest display copy (where in RAM, bytes per line, native width and lines), for FIFO
+// playback, where no VI runs to say which XFB is shown: Render_FifoPlayField
+struct DisplayCopyPlace
+{
+    uint32_t addr = 0, stride = 0, w = 0, lines = 0;
+};
+static DisplayCopyPlace s_lastDisplayCopy;
 
 bool Render_PresentsAtVI()
 {
@@ -4592,6 +4599,21 @@ void Render_PresentVIXFB(uint32_t addr, uint32_t w, uint32_t stride, uint32_t h,
                         (uint32_t)((to - from) * s_scale));
     }
     ShowFrame(s_viXfbTex, nullptr);
+}
+
+// FIFO playback (gx/fifo_record.cpp), once per played frame: a game whose display copies the
+// VI shows (Render_PresentsAtVI: Paper Mario: The Thousand-Year Door and the other games
+// Dolphin runs with "Immediate XFB" off) keeps its copies until a VI field shows their XFB,
+// but no VI runs in playback, so nothing was ever shown (0 frames, no shots). As Dolphin's
+// FIFO player (VideoCommon/BPStructs.cpp: with immediate XFB off, each display copy calls
+// VideoInterfaceManager::FakeVIUpdate, which points the VI at that copy's address with its
+// width, stride and lines): the frame shows the XFB the newest display copy went to, with
+// that copy's size, put together from the copies in it as a real field would be.
+void Render_FifoPlayField()
+{
+    if (!Render_PresentsAtVI() || !s_lastDisplayCopy.addr) return;
+    const DisplayCopyPlace& c = s_lastDisplayCopy;
+    Render_PresentVIXFB(c.addr, c.w, c.stride, c.lines, std::max<uint32_t>(c.lines, 480));
 }
 
 void Render_PresentRamXFB(uint32_t addr, uint32_t w, uint32_t h)
@@ -4931,6 +4953,7 @@ static void DoEFBCopy()
         // shown at once (s_displayedPictureTexture), or kept by its address until the VI shows that XFB
         // (Render_PresentsAtVI: XfbCopySlot)
         const bool atVI = Render_PresentsAtVI();
+        if (atVI) s_lastDisplayCopy = { destAddr, (uint32_t)(BP(0x4D) & 0x3FF) * 32, (uint32_t)sw, lines };   // (FIFO playback: Render_FifoPlayField)
         GfxTexture*& xfb = atVI ? XfbCopySlot(destAddr, (BP(0x4D) & 0x3FF) * 32, sw, lines) : s_displayedPictureTexture;
         if (!xfb || xfb->w != w || xfb->h != h)
         {
