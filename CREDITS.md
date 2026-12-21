@@ -214,9 +214,11 @@ ReXGlue's licence, BSD-3-Clause (written by RecompArch's contributors and offere
 title frame handed to the host program as a shared Direct3D 12 image),
 `0002-gpu-frame-export-vulkan-frames-and-the-host-s-graphics.patch` (the same for Vulkan, into
 images the host provides or exports of the driver's own, and the host's graphics card chosen
-for both drivers) and
+for both drivers),
 `0030-gpu-frame-export-frames-through-memory-when-the-vulkan-device-can-t-share.patch` (frames
-copied through memory when the Vulkan device can share neither images nor semaphores).
+copied through memory when the Vulkan device can share neither images nor semaphores) and
+`0040-gpu-frame-export-AHardwareBuffer-targets-on-Android.patch` (images the host provides as
+Android AHardwareBuffers, and frames through memory when shared images can't be made).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public

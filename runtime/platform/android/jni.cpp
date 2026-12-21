@@ -7,6 +7,9 @@
 #include "../../hub_link.h"
 #include "../../gx/video.h"
 #include "../../gx/gx_stats.h"
+#include "../../family/compositor.h"
+#include "../../family/family_core.h"
+#include "../../family/family_host.h"
 #include "../../log.h"
 
 #include <android/log.h>
@@ -247,19 +250,45 @@ NATIVE(void, gameCommand)(JNIEnv* env, jclass, jstring cmd)
     HubLink_Command(Str(env, cmd));
 }
 
-// Whether the game is paused (the menu's Pause / Resume)
+// Whether the game is paused (the menu's Pause / Resume). A game of a family from a library (the
+// Xbox 360, batch 12) answers through the family (family.h state()), as the desktop hub asks it.
 NATIVE(jboolean, gamePaused)(JNIEnv*, jclass)
 {
+    if (FamilyHost_LibraryFamily()) return Family_Paused();
     return g_pauseRequested.load();
 }
 
 // For the frame rate counter (Settings, Show frame rate): the frames the game has shown so far,
 // or -1 while the setting is off. The desktop draws its counter in the picture (ui/overlay.cpp,
-// not in the app); the app shows the same "FPS: n" over the game (GameActivity.updateFps).
+// not in the app); the app shows the same "FPS: n" over the game (GameActivity.updateFps). A
+// library family's frames are the ones its compositor drew (family/compositor.h).
 NATIVE(jint, gameFrames)(JNIEnv*, jclass)
 {
     extern uint32_t g_framesShown;
-    return g_videoConfig.showFps ? (jint)(g_framesShown & 0x7FFFFFFF) : -1;
+    if (!g_videoConfig.showFps) return -1;
+    if (FamilyHost_LibraryFamily()) return (jint)(Compositor_FramesShown() & 0x7FFFFFFF);
+    return (jint)(g_framesShown & 0x7FFFFFFF);
+}
+
+// The game menu's Quit, for a game of a family from a library (the Xbox 360): the family is told
+// to stop first (it saves what it must and flushes its log, family.h stop()), as the desktop
+// hub's Stop does; true: done, the app ends the process now. False for every other game (the
+// GameCube/Wii runtime: the app ends the process as before).
+NATIVE(jboolean, gameStop)(JNIEnv*, jclass)
+{
+    if (!FamilyHost_LibraryFamily()) return false;
+    LOG_INFO("Android: quit: the family stops");
+    Family_Stop();
+    return true;
+}
+
+// The game menu's Reset for a game whose family resets in place (the Xbox 360: ReXGlue restarts
+// the title in this process, as the desktop hub does it). True: done; false: the app starts the
+// game again in a new process (every other game, or the family couldn't).
+NATIVE(jboolean, gameResetInPlace)(JNIEnv*, jclass)
+{
+    if (!FamilyHost_LibraryFamily() || !Family_Active() || !Family_Active()->reset) return false;
+    return Family_Reset();
 }
 
 // Show graphics statistics: the lines to show under the frame rate ("" while it's off or

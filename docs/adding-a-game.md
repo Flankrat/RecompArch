@@ -826,13 +826,17 @@ library as `tools/package_android.sh` does (the NDK's toolchain file, `ANDROID_A
 `ANDROID_PLATFORM=android-33`) and add `-DRECOMP_BUILD_CORES=ON`: ReXGlue (with patch 0010,
 `cores/x360/patches/rexglue/`, for Android's C library) and its libraries, the self-test and
 the family code build; CI does this in its `android` job. A game's family library
-(`out/cores/x360/<app_name>/librecomparch_x360.so`; Android has no separate programs) also
+(`out/cores/x360/<app_name>/recomparch_x360.so`; Android has no separate programs) also
 needs codegen, which runs on the PC: pass `-DRECOMP_REXGLUE_HOST_TOOL=<rexglue>`, the codegen
 tool of a Windows or Linux build of the same patched SDK (`build/<preset>/cores/rexglue-install/bin/`).
 `tools/package_android.sh -x` builds an APK with ReXGlue's libraries (and the NDK's
-`libc++_shared.so`) in it, for testing on a phone; a game's library goes into the app's files
-folder as `<app_name>/librecomparch_x360.so`. Playing it in the app is not finished yet (the app's
-side of the frame contract).
+`libc++_shared.so`) in it. In the app an installed Xbox 360 game shows "Import game code": pick
+the game's `recomparch_x360.so` copied to the phone, and the app puts it where the game loads it
+(`<app files>/cores/x360/<app_name>/recomparch_x360.so`, runtime/external.h). The app does not
+build an Xbox 360 game's library itself (yet). Pictures reach the app's screen through the same
+compositor as on Linux (`runtime/family/compositor_vulkan.cpp`), in AHardwareBuffer images the
+compositor makes for ReXGlue (patch 0040), or as pixels in memory on a phone whose driver can't
+share timeline semaphores. Not run on a phone yet (batch 12).
 
 `cores/x360/` and `recipes/x360/` are under the MIT licence (their LICENSE files); while they
 stay MIT they don't take code from `runtime/` or `tools/` (GPL).

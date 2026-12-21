@@ -104,6 +104,10 @@
 #include <io.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
 #endif
 
 namespace fs = std::filesystem;
@@ -149,6 +153,39 @@ class HostLogSink final : public rex::log::ILogSink {
 };
 HostLogSink g_logSink;
 
+#if defined(_WIN32) || defined(__ANDROID__)
+// The log pipe (Windows and Android; below): the read side's lines to the host
+std::atomic<long> g_logBusy{0};   // 1 while the reader hands lines on (LogDrain)
+
+void LogLine(char* line) {
+  size_t n = std::strlen(line);
+  while (n && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ')) line[--n] = 0;
+  // (Android: the host's own "@@hub" lines for a desktop hub, which isn't there; platform.cpp's
+  // Platform_ParentSend prints them to stdout, which is this pipe there)
+  if (n && std::strncmp(line, "@@hub", 5) != 0) Log(RA_LOG_INFO, line);
+}
+
+// `have` bytes just read into buf (sizeof buf = size): every whole line to the host; the start of
+// an unfinished one is kept at the front for the next read
+void LogLines(char* buf, size_t size, size_t& have) {
+  buf[have] = 0;
+  char* start = buf;
+  char* nl;
+  while ((nl = std::strchr(start, '\n')) != nullptr) {
+    *nl = 0;
+    LogLine(start);
+    start = nl + 1;
+  }
+  have = (size_t)(buf + have - start);
+  std::memmove(buf, start, have);
+  if (have == size - 1) {   // (a line longer than the buffer: in pieces)
+    buf[have] = 0;
+    LogLine(buf);
+    have = 0;
+  }
+}
+#endif
+
 #ifdef _WIN32
 // Anything printed with printf / fprintf by this library's C runtime (which ReXGlue's DLLs and
 // SDL share: they all use the DLL C runtime) goes to a pipe; a thread hands each line to the
@@ -158,13 +195,6 @@ HostLogSink g_logSink;
 // Xbox's family, cores/xbox/host/family.c, batch 6, incl. its two fixes: the handles protected
 // from close around _dup2, and a drain that never touches the pipe.)
 HANDLE g_logRead = nullptr;
-std::atomic<long> g_logBusy{0};
-
-void LogLine(char* line) {
-  size_t n = std::strlen(line);
-  while (n && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ')) line[--n] = 0;
-  if (n) Log(RA_LOG_INFO, line);
-}
 
 DWORD WINAPI LogThread(LPVOID) {
   static char buf[8192];
@@ -175,21 +205,7 @@ DWORD WINAPI LogThread(LPVOID) {
     if (!ReadFile(g_logRead, buf + have, (DWORD)(sizeof(buf) - 1 - have), &n, nullptr) || !n) return 0;
     g_logBusy = 1;
     have += n;
-    buf[have] = 0;
-    char* start = buf;
-    char* nl;
-    while ((nl = std::strchr(start, '\n')) != nullptr) {
-      *nl = 0;
-      LogLine(start);
-      start = nl + 1;
-    }
-    have = (size_t)(buf + have - start);
-    std::memmove(buf, start, have);
-    if (have == sizeof(buf) - 1) {   // (a line longer than the buffer: in pieces)
-      buf[have] = 0;
-      LogLine(buf);
-      have = 0;
-    }
+    LogLines(buf, sizeof(buf), have);
   }
 }
 
@@ -236,11 +252,58 @@ void LogDrain() {
     Sleep(10);
   }
 }
+#elif defined(__ANDROID__)
+// Android: an app's stdout and stderr go nowhere (/dev/null), and the host writes its log to
+// logcat and its log file, never to stdout. So, as on Windows, what this library, ReXGlue's and
+// SDL print with printf / fprintf (one C library for the whole process here) goes to a pipe, and
+// a thread hands each line to the host's log ("x360: ..."). The host's own "@@hub" lines that
+// arrive there are dropped (LogLine).
+int g_logRead = -1;
+
+void LogThread() {
+  static char buf[8192];
+  size_t have = 0;
+  for (;;) {
+    g_logBusy = 0;
+    const ssize_t n = read(g_logRead, buf + have, sizeof(buf) - 1 - have);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return;
+    g_logBusy = 1;
+    have += (size_t)n;
+    LogLines(buf, sizeof(buf), have);
+  }
+}
+
+bool LogStart() {
+  if (g_logRead >= 0) return true;
+  int fds[2];
+  if (pipe2(fds, O_CLOEXEC) != 0) return false;
+  std::fflush(stdout);
+  std::fflush(stderr);
+  dup2(fds[1], STDOUT_FILENO);
+  dup2(fds[1], STDERR_FILENO);
+  close(fds[1]);
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
+  std::setvbuf(stderr, nullptr, _IONBF, 0);
+  g_logRead = fds[0];
+  std::thread(LogThread).detach();
+  return true;
+}
+
+// Waits (a third of a second at most) until the reader has been seen idle twice, 10 ms apart
+void LogDrain() {
+  if (g_logRead < 0) return;
+  std::fflush(stdout);
+  for (int i = 0, idle = 0; i < 33 && idle < 2; i++) {
+    idle = g_logBusy ? 0 : idle + 1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
 #else
-// Linux, Android: this library, ReXGlue's and the host share ONE C library and so one stdout:
-// pointing it at a pipe would take the host's own log and "@@hub" lines with it. ReXGlue's lines
-// reach the host through the logger's sink above (log.console=false: none are printed); what
-// little else is printed (SDL's own messages) stays on the process's stdout / stderr.
+// Linux: this library, ReXGlue's and the host share ONE C library and so one stdout, and the
+// host's own log and "@@hub" lines go to stdout: pointing it at a pipe would take them with it.
+// ReXGlue's lines reach the host through the logger's sink above (log.console=false: none are
+// printed); what little else is printed (SDL's own messages) stays on the process's stdout.
 bool LogStart() { return true; }
 void LogDrain() {}
 #endif
@@ -295,6 +358,13 @@ void PresentFromMemory(const rex::gpu::ExportedFrame& e) {
     if (said++ < 3) Log(RA_LOG_WARN, "the hub could not take a frame (" + std::to_string(r) + ")");
   }
 }
+
+// (a frame's handle_type goes to the host as it is: family.h's RaHandleType keeps ReXGlue's numbers)
+static_assert((uint32_t)rex::gpu::FrameHandleType::kD3DShared == RA_HANDLE_D3D_SHARED &&
+                  (uint32_t)rex::gpu::FrameHandleType::kOpaqueWin32 == RA_HANDLE_OPAQUE_WIN32 &&
+                  (uint32_t)rex::gpu::FrameHandleType::kOpaqueFd == RA_HANDLE_OPAQUE_FD &&
+                  (uint32_t)rex::gpu::FrameHandleType::kAHardwareBuffer == RA_HANDLE_AHARDWAREBUFFER,
+              "family.h RaHandleType and rex::gpu::FrameHandleType must keep the same numbers");
 
 void FrameSink(const rex::gpu::ExportedFrame& e, void*) {
   if (!g_host) return;
@@ -468,6 +538,56 @@ bool MakeVulkanTargets(const rex::gpu::FrameTargetRequest& r, rex::gpu::FrameTar
   out.release_fence_handle = g_targets.releaseHandle;
   Log(RA_LOG_INFO, "Vulkan frames: " + std::to_string(count) + " shared " + std::to_string(r.width) + "x" +
                        std::to_string(r.height) + " images made for ReXGlue on the host's graphics card");
+  return true;
+}
+#endif
+
+#ifdef __ANDROID__
+// Vulkan frames on Android (family.h revision 4). As on Windows, the images come from the host's
+// side: here the host's compositor makes them itself (host->frame_targets: AHardwareBuffers,
+// Android's own kind of shared image, which every phone's Vulkan driver imports, and two
+// timeline semaphores as file descriptors), and ReXGlue's Vulkan driver imports them (patch
+// 0040, FrameHandleType::kAHardwareBuffer) and copies each frame into one. The frames carry the
+// same handles back (RA_HANDLE_AHARDWAREBUFFER = kAHardwareBuffer's number).
+
+// Whether the host would make them (a request for 0 images only asks; nothing is made)
+bool HostTargetsOffered() {
+  if (!g_host || !RA_HAS_FIELD(RaHost, g_host, frame_targets) || !g_host->frame_targets) return false;
+  RaFrameTargetRequest q{};
+  q.struct_size = sizeof(q);
+  RaFrameTargets t{};
+  t.struct_size = sizeof(t);
+  return g_host->frame_targets(g_host, &q, &t) == RA_OK;
+}
+
+// ReXGlue's Vulkan driver asks for images of the guest output's size (on its guest output thread,
+// before the first frame and when the size changes; it has let go of the old ones). False:
+// ReXGlue then hands its frames through memory (patch 0040), so the host still gets them.
+bool MakeHostTargets(const rex::gpu::FrameTargetRequest& r, rex::gpu::FrameTargets& out, void*) {
+  RaFrameTargetRequest q{};
+  q.struct_size = sizeof(q);
+  q.width = r.width;
+  q.height = r.height;
+  q.vk_format = r.vk_format;
+  q.image_count = std::min<uint32_t>(r.image_count, rex::gpu::FrameTargets::kMaxImages);
+  // (patch 0002's images: copied into, copied from, sampled)
+  q.vk_usage = 0x1 /* TRANSFER_SRC */ | 0x2 /* TRANSFER_DST */ | 0x4 /* SAMPLED */;
+  RaFrameTargets t{};
+  t.struct_size = sizeof(t);
+  const int result = g_host->frame_targets(g_host, &q, &t);
+  const std::string size = std::to_string(r.width) + "x" + std::to_string(r.height);
+  if (result != RA_OK || t.handle_type != RA_HANDLE_AHARDWAREBUFFER || t.image_count < q.image_count) {
+    Log(RA_LOG_WARN, "Vulkan frames: the host made no " + size + " images (" + std::to_string(result) +
+                         "); ReXGlue hands its frames through memory instead");
+    return false;
+  }
+  out.handle_type = (uint32_t)rex::gpu::FrameHandleType::kAHardwareBuffer;
+  for (uint32_t i = 0; i < q.image_count; i++) out.image_handles[i] = t.images[i];
+  out.images_are_d3d12 = 0;
+  out.fence_handle = t.fence_handle;
+  out.release_fence_handle = t.release_fence_handle;
+  Log(RA_LOG_INFO, "Vulkan frames: " + std::to_string(q.image_count) + " " + size +
+                       " AHardwareBuffer images made by the host's compositor for ReXGlue");
   return true;
 }
 #endif
@@ -1182,6 +1302,33 @@ void OnInit() {
     }
     provider(MakeVulkanTargets, nullptr);
   }
+#else
+  // How the frames reach the host (Vulkan; test aid RECOMP_X360_FRAMES):
+  //   host    images the host made (Android: AHardwareBuffers, MakeHostTargets above)
+  //   export  images ReXGlue makes and exports as file descriptors (patch 0002; Linux's way)
+  //   memory  the pixels themselves (patch 0030; for a graphics driver that can't share)
+  //   auto    Android: host when the host's compositor offers it, else memory (an Android host
+  //           that can't share timeline semaphores for its own images can't import ReXGlue's
+  //           either); Linux: export (ReXGlue falls back to memory by itself)
+  // ReXGlue falls back to memory when the shared images can't be made (patch 0040).
+  std::string frames = "auto";
+  if (const char* env = std::getenv("RECOMP_X360_FRAMES"); env && *env) frames = env;
+#ifdef __ANDROID__
+  if (frames == "auto") frames = HostTargetsOffered() ? "host" : "memory";
+  if (frames == "host") {
+    using SetProvider = void (*)(rex::gpu::FrameTargetProvider, void*);
+    if (auto provider = reinterpret_cast<SetProvider>(find("rexgpu_set_frame_target_provider")))
+      provider(MakeHostTargets, nullptr);
+    else
+      frames = "memory";
+  }
+#else
+  if (frames == "auto" || frames == "host") frames = "export";
+#endif
+  if (frames == "memory") setenv("REX_FRAME_EXPORT_READBACK", "1", 1);
+  Log(RA_LOG_INFO, "Vulkan frames: " + frames + (frames == "host"     ? " (images the host makes)"
+                                                 : frames == "memory" ? " (the pixels through memory)"
+                                                                      : " (images ReXGlue exports)"));
 #endif
   set(FrameSink, nullptr);
   Log(RA_LOG_INFO, "frame export on (" + g_gpuDriver + "): every title frame goes to the hub's compositor");

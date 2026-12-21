@@ -25,7 +25,23 @@
 //                               copies (scales) the image into the window's image, then signals
 //                               the release fence
 // Everything is drawn with transfer commands (clear + blit): no shaders, no pipelines.
-// Android keeps the stubs at the end until batch 12 brings its own surface handling.
+//
+// Android (batch 12) uses this same compositor, with three differences (marked __ANDROID__):
+//  - the window is the app's game surface (platform/android/window.cpp): it goes away while the
+//    app is in the background (frames are still released, nothing is shown) and comes back as a
+//    new surface (a new Vulkan surface and swap chain), as the GameCube/Wii renderer handles it
+//    (gx/gfx_vulkan.cpp); the swap chain keeps the identity transform and treats Android's
+//    "suboptimal" on every present as normal (the system's compositor turns the picture);
+//  - RA_FRAME_VULKAN_EXPORTED with RA_HANDLE_AHARDWAREBUFFER: the images the family draws into are
+//    made HERE (Compositor_FrameTargets, family.h revision 4): AHardwareBuffers, Android's own
+//    kind of shared image, which every Vulkan phone driver imports (opaque memory file
+//    descriptors are optional there), and two timeline semaphores this device exports as file
+//    descriptors. This side keeps them, so nothing is imported per frame; a frame is waited for,
+//    copied and released exactly as an exported one. Offered only when this device can export
+//    timeline semaphores (checked at the start); otherwise the family sends its pixels through
+//    memory (RA_FRAME_CPU_BGRA8);
+//  - the images of an older size are freed by the drawing thread once its last drawing that
+//    could use them is done (the family asks for new ones on its own thread).
 #ifndef _WIN32
 #include "family/compositor.h"
 #include "config.h"
@@ -34,9 +50,12 @@
 #include <cstddef>
 #include <cstdint>
 
-#if !defined(__ANDROID__)
 #include "platform/window.h"
 
+#ifdef __ANDROID__
+#define VK_USE_PLATFORM_ANDROID_KHR
+#include <android/hardware_buffer.h>
+#endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
@@ -72,10 +91,19 @@ namespace
     X(vkCreateSemaphore) X(vkDestroySemaphore) X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements)    \
     X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) X(vkCreateBuffer) X(vkDestroyBuffer)                    \
     X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkMapMemory) X(vkDeviceWaitIdle)
+#ifdef __ANDROID__
+// (the images made here for the family: AHardwareBuffers, and timeline semaphores exported)
+#define RA_VK_DEVICE_OPTIONAL(X)                                                                                       \
+    X(vkImportSemaphoreFdKHR) X(vkGetSemaphoreFdKHR) X(vkGetAndroidHardwareBufferPropertiesANDROID)
+#define RA_VK_INSTANCE_OPTIONAL(X) X(vkGetPhysicalDeviceExternalSemaphoreProperties) X(vkGetPhysicalDeviceImageFormatProperties2)
+#else
 #define RA_VK_DEVICE_OPTIONAL(X) X(vkImportSemaphoreFdKHR)
+#define RA_VK_INSTANCE_OPTIONAL(X)
+#endif
 #define RA_VK_DECLARE(name) PFN_##name name = nullptr;
 RA_VK_GLOBAL(RA_VK_DECLARE)
 RA_VK_INSTANCE(RA_VK_DECLARE)
+RA_VK_INSTANCE_OPTIONAL(RA_VK_DECLARE)
 RA_VK_DEVICE(RA_VK_DECLARE)
 RA_VK_DEVICE_OPTIONAL(RA_VK_DECLARE)
 PFN_vkGetInstanceProcAddr s_gipa = nullptr;
@@ -92,6 +120,7 @@ struct Newest
     intptr_t image = -1, fence = -1, release = -1;
     uint64_t value = 0, generation = 0, memorySize = 0;
     uint32_t format = 0;
+    uint32_t handleType = 0;   // RaHandleType (RA_HANDLE_AHARDWAREBUFFER: `image` is the buffer)
 };
 std::mutex s_frameLock;
 std::condition_variable s_wake;
@@ -163,6 +192,35 @@ struct Imported
 };
 Imported s_imported;
 
+#ifdef __ANDROID__
+// Android: the images made here for the family (Compositor_FrameTargets) and both timeline
+// semaphores, one set per size. The current set is read by the drawing thread under s_frameLock;
+// a replaced one waits in s_retired until the drawing thread has finished every drawing that
+// could have used it (DrawThread frees it), then it is freed.
+struct Provided
+{
+    uint64_t generation = 0;   // 0: none
+    uint32_t count = 0;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    AHardwareBuffer* buffers[RA_FRAME_TARGETS_MAX] = {};
+    VkImage images[RA_FRAME_TARGETS_MAX] = {};
+    VkDeviceMemory memories[RA_FRAME_TARGETS_MAX] = {};
+    VkSemaphore fence = VK_NULL_HANDLE, release = VK_NULL_HANDLE;
+    int fenceFd = -1, releaseFd = -1;   // (handed to the family, which imports a dup())
+};
+Provided s_provided;               // (s_frameLock)
+std::vector<Provided> s_retired;   // (s_frameLock)
+std::mutex s_provideLock;          // one frame_targets call at a time
+uint64_t s_providedSets = 0;       // (s_provideLock)
+bool s_canProvide = false;         // AHardwareBuffers + exportable timeline semaphores (CreateDevice)
+
+// The surface the Vulkan surface was made for (window.h Window_SurfaceGeneration), and the
+// surface's transform and size the swap chain was made for (SameSurface)
+int s_surfaceGeneration = -1;
+VkSurfaceTransformFlagBitsKHR s_swapSurfaceTransform{};
+VkExtent2D s_swapSurfaceExtent{};
+#endif
+
 uint32_t MemoryType(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer = 0)
 {
     for (int pass = 0; pass < 2; pass++)
@@ -211,6 +269,10 @@ bool CreateDevice()
     }
 #define RA_VK_LOAD_INSTANCE(name) name = (PFN_##name)s_gipa(s_instance, #name);
     RA_VK_INSTANCE(RA_VK_LOAD_INSTANCE)
+    RA_VK_INSTANCE_OPTIONAL(RA_VK_LOAD_INSTANCE)
+#ifdef __ANDROID__
+    s_surfaceGeneration = Window_SurfaceGeneration();   // (the surface made below is this one's)
+#endif
     uint64_t surface = 0;
     if (!Window_VulkanCreateSurface(s_instance, &surface))
     {
@@ -276,15 +338,68 @@ bool CreateDevice()
         dexts.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
         dexts.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
     }
+#ifdef __ANDROID__
+    // Images made here for the family (Compositor_FrameTargets): AHardwareBuffers (the extension
+    // needs VK_EXT_queue_family_foreign; its other needs are in a 1.1 device's core) and timeline
+    // semaphores this device can export AND import as file descriptors (the family's device
+    // imports them, so the same driver must take them back)
+    s_canProvide = false;
+    if (timeline && fdSemaphore && HasExtension(available, VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) &&
+        HasExtension(available, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) && vkGetPhysicalDeviceExternalSemaphoreProperties &&
+        vkGetPhysicalDeviceImageFormatProperties2)
+    {
+        VkSemaphoreTypeCreateInfo type = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkPhysicalDeviceExternalSemaphoreInfo si = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO };
+        si.pNext = &type;
+        si.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+        VkExternalSemaphoreProperties sp = { VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES };
+        vkGetPhysicalDeviceExternalSemaphoreProperties(s_gpu, &si, &sp);
+        const VkExternalSemaphoreFeatureFlags both =
+            VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+        // the Xbox 360's guest output format as an AHardwareBuffer image this device can import
+        VkPhysicalDeviceExternalImageFormatInfo ei = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO };
+        ei.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+        VkPhysicalDeviceImageFormatInfo2 fi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2 };
+        fi.pNext = &ei;
+        fi.format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        fi.type = VK_IMAGE_TYPE_2D;
+        fi.tiling = VK_IMAGE_TILING_OPTIMAL;
+        fi.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        VkExternalImageFormatProperties ep = { VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES };
+        VkImageFormatProperties2 fp = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2 };
+        fp.pNext = &ep;
+        const bool image = vkGetPhysicalDeviceImageFormatProperties2(s_gpu, &fi, &fp) == VK_SUCCESS &&
+                           (ep.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT);
+        AHardwareBuffer_Desc probe = {};
+        probe.width = 1280, probe.height = 720, probe.layers = 1;
+        probe.format = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
+        probe.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+        const bool buffers = AHardwareBuffer_isSupported(&probe) == 1;
+        s_canProvide = (sp.externalSemaphoreFeatures & both) == both && image && buffers;
+        LOG_INFO("compositor: images for the family here: timeline semaphores as file descriptors {}, "
+                 "AHardwareBuffer images {} (Vulkan) / {} (Android)",
+                 (sp.externalSemaphoreFeatures & both) == both ? "yes" : "no", image ? "yes" : "no", buffers ? "yes" : "no");
+    }
+    if (s_canProvide)
+    {
+        if (!s_canImport) dexts.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+        dexts.push_back(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
+        dexts.push_back(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
+    }
+    const bool timelineUsed = s_canImport || s_canProvide;
+#else
+    const bool timelineUsed = s_canImport;
+#endif
     VkPhysicalDeviceVulkan12Features enable12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
-    enable12.timelineSemaphore = s_canImport ? VK_TRUE : VK_FALSE;
+    enable12.timelineSemaphore = timelineUsed ? VK_TRUE : VK_FALSE;
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo qci = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     qci.queueFamilyIndex = s_queueFamily;
     qci.queueCount = 1;
     qci.pQueuePriorities = &priority;
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
-    dci.pNext = s_canImport ? &enable12 : nullptr;
+    dci.pNext = timelineUsed ? &enable12 : nullptr;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = (uint32_t)dexts.size();
@@ -304,6 +419,9 @@ bool CreateDevice()
         return false;
     }
     if (s_canImport && !vkImportSemaphoreFdKHR) s_canImport = false;
+#ifdef __ANDROID__
+    if (s_canProvide && (!vkGetSemaphoreFdKHR || !vkGetAndroidHardwareBufferPropertiesANDROID)) s_canProvide = false;
+#endif
     if (vkGetPhysicalDeviceProperties2)
     {
         VkPhysicalDeviceIDProperties id = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
@@ -333,6 +451,10 @@ bool CreateDevice()
     LOG_INFO("compositor: Vulkan on {} ({}); frames from another Vulkan device {}", props.deviceName,
              props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? "software" : "hardware",
              s_canImport ? "are imported (file descriptors)" : "can't be imported here (only pictures in memory)");
+#ifdef __ANDROID__
+    LOG_INFO("compositor: images for the family {}", s_canProvide ? "are made here (AHardwareBuffer)"
+                                                                  : "can't be made here (the family's own, or its pictures in memory)");
+#endif
     return true;
 }
 
@@ -347,6 +469,38 @@ void DestroySwapchain()
     s_swap = VK_NULL_HANDLE;
 }
 
+#ifdef __ANDROID__
+// Whether the surface still has the transform and size the swap chain was made for: Android
+// calls a swap chain that isn't pre-rotated "suboptimal" on every present (Swapchain chooses
+// that), which is a reason to make it again only when the surface itself changed
+bool SameSurface()
+{
+    VkSurfaceCapabilitiesKHR caps;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_gpu, s_surface, &caps) != VK_SUCCESS) return false;
+    return caps.currentTransform == s_swapSurfaceTransform && caps.currentExtent.width == s_swapSurfaceExtent.width &&
+           caps.currentExtent.height == s_swapSurfaceExtent.height;
+}
+
+// The app's game surface as it is now: none while the app is in the background (false: nothing
+// is shown, frames are still released), and a new one when it comes back (a new Vulkan surface;
+// the swap chain is made again for it)
+bool SurfaceCurrent()
+{
+    const int generation = Window_SurfaceGeneration();
+    if (generation < 0) return false;
+    if (generation == s_surfaceGeneration && s_surface) return true;
+    DestroySwapchain();
+    if (s_surface) vkDestroySurfaceKHR(s_instance, s_surface, nullptr);
+    s_surface = VK_NULL_HANDLE;
+    uint64_t surface = 0;
+    if (!Window_VulkanCreateSurface(s_instance, &surface)) return false;
+    s_surface = (VkSurfaceKHR)surface;
+    s_surfaceGeneration = generation;
+    LOG_INFO("compositor: a new surface for the game's screen");
+    return true;
+}
+#endif
+
 // The window's swap chain at its current size (made again when the size changed). False: none
 // now (a minimized window has no size)
 bool Swapchain()
@@ -354,6 +508,12 @@ bool Swapchain()
     int cw = 0, ch = 0;
     Window_ClientSize(cw, ch);
     if (cw <= 0 || ch <= 0) return false;
+#ifdef __ANDROID__
+    // (the window's size and the swap chain's can differ here: the surface reports its size
+    // unturned; a changed surface shows at present time (SameSurface) or as a resize)
+    if (Window_TakeResized() && s_swap && !SameSurface()) DestroySwapchain();
+    if (s_swap) return true;
+#endif
     if (s_swap && (uint32_t)cw == s_swapExtent.width && (uint32_t)ch == s_swapExtent.height) return true;
     VkSurfaceCapabilitiesKHR caps = {};
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_gpu, s_surface, &caps) != VK_SUCCESS) return false;
@@ -416,7 +576,18 @@ bool Swapchain()
     sci.imageArrayLayers = 1;
     sci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+#ifdef __ANDROID__
+    // identity wherever the surface allows it, at the size the surface reports, as the
+    // GameCube/Wii renderer (gx/gfx_vulkan.cpp CreateSwapchain, tested on a OnePlus 13): the
+    // system's compositor turns the picture for a phone held sideways. Android then calls every
+    // present "suboptimal" (SameSurface decides when that means a new swap chain).
+    sci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+                                                                                           : caps.currentTransform;
+    s_swapSurfaceTransform = caps.currentTransform;
+    s_swapSurfaceExtent = caps.currentExtent;
+#else
     sci.preTransform = caps.currentTransform;
+#endif
     sci.compositeAlpha = alpha;
     sci.presentMode = mode;
     sci.clipped = VK_TRUE;
@@ -550,6 +721,9 @@ struct Taken
 {
     Newest n;
     int imageFd = -1, fenceFd = -1, releaseFd = -1;
+#ifdef __ANDROID__
+    Provided provided;   // RA_HANDLE_AHARDWAREBUFFER: the images made here, as they were when taken
+#endif
 };
 
 // The exported frame's image and semaphores on this device (imported once per generation). The
@@ -677,10 +851,25 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
     }
     VkImage source = VK_NULL_HANDLE;
     bool exported = false;   // an imported image to wait for and release
+    VkSemaphore fence = VK_NULL_HANDLE, release = VK_NULL_HANDLE;   // (the family's two, on this device)
+#ifdef __ANDROID__
+    if (t.n.gpu && t.n.handleType == RA_HANDLE_AHARDWAREBUFFER)
+    {
+        // one of the images made here: of the set current when the frame was taken, or of an
+        // older size (then the family has let go of it already: nothing to draw or release)
+        for (uint32_t i = 0; i < t.provided.count; i++)
+            if ((intptr_t)t.provided.buffers[i] == t.n.image) source = t.provided.images[i];
+        if (!source) return;
+        exported = true;
+        fence = t.provided.fence, release = t.provided.release;
+    }
+    else
+#endif
     if (t.n.gpu)
     {
         exported = Import(t, source) || (s_imported.fence && s_imported.release);
         if (!s_imported.fence || !s_imported.release) exported = false;
+        fence = s_imported.fence, release = s_imported.release;
     }
     else if (UploadTargets(t.n.w, t.n.h) && pixels.size() >= (size_t)t.n.w * t.n.h * 4)
     {
@@ -691,7 +880,12 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
 
     // the window's next image (none: the frame is still released below)
     uint32_t index = UINT32_MAX;
-    if (source && Swapchain())
+#ifdef __ANDROID__
+    const bool surface = SurfaceCurrent();   // (none while the app is in the background)
+#else
+    const bool surface = true;
+#endif
+    if (source && surface && Swapchain())
     {
         VkResult r = vkAcquireNextImageKHR(s_dev, s_swap, 100'000'000ull, s_acquired, VK_NULL_HANDLE, &index);
         if (r == VK_ERROR_OUT_OF_DATE_KHR)
@@ -775,8 +969,8 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
     if (index != UINT32_MAX) waits[nw] = s_acquired, stages[nw] = VK_PIPELINE_STAGE_TRANSFER_BIT, waitValues[nw++] = 0;
     if (exported)
     {
-        waits[nw] = s_imported.fence, stages[nw] = VK_PIPELINE_STAGE_TRANSFER_BIT, waitValues[nw++] = t.n.value;
-        signalValues[ns] = t.n.value, signals[ns++] = s_imported.release;
+        waits[nw] = fence, stages[nw] = VK_PIPELINE_STAGE_TRANSFER_BIT, waitValues[nw++] = t.n.value;
+        signalValues[ns] = t.n.value, signals[ns++] = release;
     }
     if (index != UINT32_MAX) signalValues[ns] = 0, signals[ns++] = s_drawn[index];
     VkTimelineSemaphoreSubmitInfo tsi = { VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO };
@@ -797,6 +991,9 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
     {
         static int said = 0;
         if (said++ < 3) LOG_ERROR("compositor: a drawing could not be submitted");
+        // (the fence was reset above: signalled again by an empty submission, or the next wait
+        // for it would never end)
+        vkQueueSubmit(s_queue, 0, nullptr, s_done);
         return;
     }
     if (index == UINT32_MAX) return;
@@ -807,9 +1004,54 @@ void Draw(Taken& t, std::vector<uint8_t>& pixels)
     pi.pSwapchains = &s_swap;
     pi.pImageIndices = &index;
     const VkResult r = vkQueuePresentKHR(s_queue, &pi);
+#ifdef __ANDROID__
+    // ("suboptimal" is every present's answer there: only a changed surface means a new swap chain)
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && !SameSurface())) DestroySwapchain();
+#else
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) DestroySwapchain();
+#endif
     s_shown++;
 }
+
+#ifdef __ANDROID__
+// A set of images made for the family, and their semaphores, given back (none of this device's
+// drawings may still use them)
+void FreeProvided(Provided& p)
+{
+    for (uint32_t i = 0; i < p.count; i++)
+    {
+        if (p.images[i]) vkDestroyImage(s_dev, p.images[i], nullptr);
+        if (p.memories[i]) vkFreeMemory(s_dev, p.memories[i], nullptr);
+        if (p.buffers[i]) AHardwareBuffer_release(p.buffers[i]);
+    }
+    if (p.fence) vkDestroySemaphore(s_dev, p.fence, nullptr);
+    if (p.release) vkDestroySemaphore(s_dev, p.release, nullptr);
+    if (p.fenceFd >= 0) close(p.fenceFd);
+    if (p.releaseFd >= 0) close(p.releaseFd);
+    p = Provided{};
+}
+
+// The sets of an older size: freed once the last drawing (which may have used them) is done.
+// Called by the drawing thread before it takes a frame, so no frame it takes afterwards can use
+// them (it takes the current set with it).
+void FreeRetired()
+{
+    std::vector<Provided> retired;
+    {
+        std::lock_guard l(s_frameLock);
+        if (s_retired.empty()) return;
+        retired.swap(s_retired);
+    }
+    // (as Draw: a device that stopped answering is given 2 s; then the sets wait for the next try)
+    if (vkWaitForFences(s_dev, 1, &s_done, VK_TRUE, 2'000'000'000ull) != VK_SUCCESS)
+    {
+        std::lock_guard l(s_frameLock);
+        for (Provided& p : retired) s_retired.push_back(p);
+        return;
+    }
+    for (Provided& p : retired) FreeProvided(p);
+}
+#endif
 
 // The drawing thread: the newest frame, when there is one
 void DrawThread()
@@ -818,6 +1060,9 @@ void DrawThread()
     uint64_t seen = 0;
     for (;;)
     {
+#ifdef __ANDROID__
+        FreeRetired();   // (before a frame is taken: none taken from here on can use them)
+#endif
         Taken t;
         {
             std::unique_lock lock(s_frameLock);
@@ -828,6 +1073,11 @@ void DrawThread()
             t.n.image = s_newest.image, t.n.fence = s_newest.fence, t.n.release = s_newest.release;
             t.n.value = s_newest.value, t.n.generation = s_newest.generation, t.n.memorySize = s_newest.memorySize;
             t.n.format = s_newest.format;
+            t.n.handleType = s_newest.handleType;
+#ifdef __ANDROID__
+            if (t.n.gpu && t.n.handleType == RA_HANDLE_AHARDWAREBUFFER) t.provided = s_provided;   // (handles only)
+            else
+#endif
             if (!t.n.gpu) std::swap(drawn, s_newest.pixels);   // (present() fills the other one next time)
             else if (s_dups.generation == t.n.generation)
             {
@@ -845,8 +1095,30 @@ void DrawThread()
     }
 }
 
+#ifdef __ANDROID__
+// A frame in one of the images made here (RA_HANDLE_AHARDWAREBUFFER): only recorded, as every
+// frame; the drawing thread finds the image (or finds it belongs to an older size: skipped)
+int PresentProvided(const RaFrame* f)
+{
+    if (!f->shared_handle) return RA_ERR_ARGS;
+    {
+        std::lock_guard l(s_frameLock);
+        s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.gpu = true;
+        s_newest.image = (intptr_t)f->shared_handle, s_newest.fence = -1, s_newest.release = -1;
+        s_newest.value = f->fence_value, s_newest.generation = f->generation, s_newest.memorySize = 0;
+        s_newest.format = f->format, s_newest.handleType = RA_HANDLE_AHARDWAREBUFFER;
+        s_newest.seq++;
+    }
+    s_wake.notify_one();
+    return RA_OK;
+}
+#endif
+
 int PresentExported(const RaFrame* f)
 {
+#ifdef __ANDROID__
+    if (RA_HAS_FIELD(RaFrame, f, driver_uuid) && f->handle_type == RA_HANDLE_AHARDWAREBUFFER) return PresentProvided(f);
+#endif
     if (!RA_HAS_FIELD(RaFrame, f, driver_uuid) || f->handle_type != RA_HANDLE_OPAQUE_FD)
     {
         static bool said = false;
@@ -897,12 +1169,70 @@ int PresentExported(const RaFrame* f)
         s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.gpu = true;
         s_newest.image = image, s_newest.fence = fence, s_newest.release = release;
         s_newest.value = f->fence_value, s_newest.generation = f->generation, s_newest.memorySize = f->memory_size;
-        s_newest.format = f->format;
+        s_newest.format = f->format, s_newest.handleType = RA_HANDLE_OPAQUE_FD;
         s_newest.seq++;
     }
     s_wake.notify_one();
     return RA_OK;
 }
+
+#ifdef __ANDROID__
+// One AHardwareBuffer of the family's images, made and imported on this device (for reading)
+bool MakeProvidedImage(Provided& p, uint32_t i, uint32_t w, uint32_t h, uint32_t ahbFormat, VkImageUsageFlags familyUsage)
+{
+    AHardwareBuffer_Desc desc = {};
+    desc.width = w, desc.height = h, desc.layers = 1;
+    desc.format = ahbFormat;
+    desc.usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT;
+    if (AHardwareBuffer_allocate(&desc, &p.buffers[i]) != 0) return false;
+    VkAndroidHardwareBufferPropertiesANDROID props = { VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID };
+    if (vkGetAndroidHardwareBufferPropertiesANDROID(s_dev, p.buffers[i], &props) != VK_SUCCESS) return false;
+    VkExternalMemoryImageCreateInfo emi = { VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO };
+    emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    VkImageCreateInfo ici = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.pNext = &emi;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = p.format;
+    ici.extent = { w, h, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    // (this side only copies from it; the family's usage too, as the same driver sees one image)
+    ici.usage = familyUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(s_dev, &ici, nullptr, &p.images[i]) != VK_SUCCESS) return false;
+    // (an AHardwareBuffer image's memory: the buffer's own size and kinds, dedicated)
+    VkMemoryDedicatedAllocateInfo ded = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
+    ded.image = p.images[i];
+    VkImportAndroidHardwareBufferInfoANDROID imp = { VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID };
+    imp.pNext = &ded;
+    imp.buffer = p.buffers[i];
+    VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.pNext = &imp;
+    mai.allocationSize = props.allocationSize;
+    mai.memoryTypeIndex = MemoryType(props.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    return mai.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(s_dev, &mai, nullptr, &p.memories[i]) == VK_SUCCESS &&
+           vkBindImageMemory(s_dev, p.images[i], p.memories[i], 0) == VK_SUCCESS;
+}
+
+// A timeline semaphore (starting at 0) this device shares as a file descriptor
+bool MakeSharedTimeline(VkSemaphore& s, int& fd)
+{
+    VkSemaphoreTypeCreateInfo type = { VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkExportSemaphoreCreateInfo exp = { VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO };
+    exp.pNext = &type;
+    exp.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+    VkSemaphoreCreateInfo sci = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    sci.pNext = &exp;
+    if (vkCreateSemaphore(s_dev, &sci, nullptr, &s) != VK_SUCCESS) return false;
+    VkSemaphoreGetFdInfoKHR get = { VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR };
+    get.semaphore = s;
+    get.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+    return vkGetSemaphoreFdKHR(s_dev, &get, &fd) == VK_SUCCESS && fd >= 0;
+}
+#endif
 }  // namespace
 
 bool Compositor_Start()
@@ -940,6 +1270,7 @@ int Compositor_Present(const RaFrame* f)
             else
                 for (uint32_t y = 0; y < f->height; y++) std::memcpy(s_newest.pixels.data() + row * y, src + (size_t)f->pitch * y, row);
             s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.gpu = false;
+            s_newest.handleType = 0;
             s_newest.seq++;
         }
         s_wake.notify_one();
@@ -956,17 +1287,58 @@ int Compositor_Present(const RaFrame* f)
 uint64_t Compositor_FramesShown() { return s_shown; }
 bool Compositor_AdapterLuid(uint8_t*) { return false; }   // (LUIDs are Windows')
 
-#else   // ---- Android: no compositor yet (batch 12: the app's surface)
-
-bool Compositor_Start()
+#ifdef __ANDROID__
+// RaHost.frame_targets (family.h revision 4): the family's images made here. On the family's
+// rendering thread; the drawing thread keeps drawing meanwhile (creating Vulkan objects needs no
+// lock; the swap of the current set is under s_frameLock, and the old set is freed by the drawing
+// thread once its drawings that could use it are done)
+int Compositor_FrameTargets(const RaFrameTargetRequest* request, RaFrameTargets* out)
 {
-    LOG_WARN("compositor: not on this system yet; a family's own pictures can't be shown here");
-    return false;
+    if (!s_started || !s_canProvide) return RA_ERR_UNSUPPORTED;
+    if (request->image_count == 0) return RA_OK;   // ("would you?")
+    const uint32_t w = request->width, h = request->height, n = request->image_count;
+    if (!w || !h || w > 16384 || h > 16384 || n > RA_FRAME_TARGETS_MAX) return RA_ERR_ARGS;
+    // the formats an AHardwareBuffer has and this compositor can copy from
+    uint32_t ahbFormat = 0;
+    if (request->vk_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) ahbFormat = AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
+    else if (request->vk_format == VK_FORMAT_R8G8B8A8_UNORM) ahbFormat = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+    else
+    {
+        LOG_WARN("compositor: no images of format {} for the family", request->vk_format);
+        return RA_ERR_UNSUPPORTED;
+    }
+    std::lock_guard pl(s_provideLock);
+    Provided p;
+    p.count = n;
+    p.format = (VkFormat)request->vk_format;
+    bool ok = true;
+    for (uint32_t i = 0; i < n && ok; i++) ok = MakeProvidedImage(p, i, w, h, ahbFormat, request->vk_usage);
+    ok = ok && MakeSharedTimeline(p.fence, p.fenceFd) && MakeSharedTimeline(p.release, p.releaseFd);
+    if (!ok)
+    {
+        LOG_ERROR("compositor: could not make {} {}x{} images for the family", n, w, h);
+        FreeProvided(p);   // (never used by a drawing)
+        return RA_ERR_FAILED;
+    }
+    p.generation = ++s_providedSets;
+    {
+        std::lock_guard l(s_frameLock);
+        if (s_provided.generation) s_retired.push_back(s_provided);
+        s_provided = p;
+    }
+    out->handle_type = RA_HANDLE_AHARDWAREBUFFER;
+    out->image_count = n;
+    for (uint32_t i = 0; i < n; i++) out->images[i] = p.buffers[i];
+    out->fence_handle = (void*)(intptr_t)p.fenceFd;
+    out->release_fence_handle = (void*)(intptr_t)p.releaseFd;
+    out->generation = p.generation;
+    LOG_INFO("compositor: {} {}x{} images (AHardwareBuffer, format {}) made for the family, set {}", n, w, h, request->vk_format,
+             p.generation);
+    return RA_OK;
 }
-bool Compositor_Started() { return false; }
-int Compositor_Present(const RaFrame* f) { return f ? RA_ERR_UNSUPPORTED : RA_ERR_ARGS; }
-uint64_t Compositor_FramesShown() { return 0; }
-bool Compositor_AdapterLuid(uint8_t*) { return false; }
-
+#else
+// (Linux: the family makes and exports its own images)
+int Compositor_FrameTargets(const RaFrameTargetRequest*, RaFrameTargets*) { return RA_ERR_UNSUPPORTED; }
 #endif
+
 #endif

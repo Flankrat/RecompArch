@@ -329,8 +329,13 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     /** Reset: the game starts again from the beginning, in a fresh process (the app's main
-     *  screen starts it once this process has ended, as the desktop hub does). */
+     *  screen starts it once this process has ended, as the desktop hub does); a game whose
+     *  family resets in place (the Xbox 360) does it in this process, as the desktop hub's Reset. */
     private fun restart() {
+        if (NativeLibrary.gameResetInPlace()) {
+            NativeLibrary.gameCommand("resume")
+            return
+        }
         startActivity(Intent(this, MainActivity::class.java)
             .putExtra(MainActivity.EXTRA_RESTART_DATA, intent.getStringExtra(EXTRA_DATA))
             .putExtra(MainActivity.EXTRA_RESTART_RELEASE, intent.getStringExtra(EXTRA_RELEASE))
@@ -345,6 +350,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .setTitle(R.string.quit_title)
             .setMessage(R.string.quit_text)
             .setPositiveButton(R.string.quit) { _, _ ->
+                NativeLibrary.gameStop()   // (the Xbox 360 saves and flushes its log first)
                 finishAndRemoveTask()
                 exitProcess(0)
             }

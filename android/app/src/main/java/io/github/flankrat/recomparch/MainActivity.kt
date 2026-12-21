@@ -49,7 +49,10 @@ class MainActivity : AppCompatActivity() {
                             val release: String, val codePath: String, val hasCode: Boolean, val experimental: Boolean,
                             val modsUnbuilt: Boolean,
                             /** An experimental game we have tried: plays / runs / problem, else "" (and that in words) */
-                            val tested: String = "", val testedText: String = "")
+                            val tested: String = "", val testedText: String = "",
+                            /** "x360" / "xbox": another console's game, whose code is its family library (built
+                             *  on a PC and imported; the app doesn't build it); "" GameCube/Wii */
+                            val console: String = "")
 
     private lateinit var list: LinearLayout
     private val ui = Handler(Looper.getMainLooper())
@@ -272,7 +275,7 @@ class MainActivity : AppCompatActivity() {
     private fun games(): List<Game> = NativeLibrary.listGames().mapNotNull { row ->
         val f = row.split('\t')
         if (f.size < 7) null else Game(f[0], f[1], f[2], f[3], f[4], f[5], f[6] == "1", f.getOrNull(7) == "1", f.getOrNull(8) == "1",
-                                  f.getOrNull(9) ?: "", f.getOrNull(10) ?: "")
+                                  f.getOrNull(9) ?: "", f.getOrNull(10) ?: "", f.getOrNull(11) ?: "")
     }
 
     private var discs: List<Library.Disc> = emptyList()   // the game folders, as last searched
@@ -414,15 +417,16 @@ class MainActivity : AppCompatActivity() {
             }
         fun mainButton(label: Int, click: () -> Unit) =
             MaterialButton(this).apply { text = getString(label); setOnClickListener { click() } }
-        // Mods and Settings
-        row(textButton(R.string.mods) { startActivity(ModsActivity.intent(this@MainActivity, g.id, g.data, "${g.title} (${g.release})")) },
+        // Mods (GameCube/Wii games' mods and cheats) and Settings
+        row(if (g.console.isEmpty()) textButton(R.string.mods) { startActivity(ModsActivity.intent(this@MainActivity, g.id, g.data, "${g.title} (${g.release})")) } else null,
             textButton(R.string.settings) {
                 startActivity(SettingsActivity.intent(this@MainActivity, g.id, "${g.title} (${g.release})").putExtra(SettingsActivity.EXTRA_DATA, g.data))
             })
         if (!g.hasCode) {
-            // the game's code: built here from the installed disc, or (for testing) one built on a PC
+            // the game's code: built here from the installed disc, or (for testing) one built on a PC;
+            // another console's game (Xbox 360): only its family library built on a PC, imported
             row(textButton(R.string.import_code) { importFor = g; pickCode.launch(arrayOf("*/*")) })
-            if (BuildKit.inApk(this)) row(mainButton(R.string.build_code) { build(g) })
+            if (BuildKit.inApk(this) && g.console.isEmpty()) row(mainButton(R.string.build_code) { build(g) })
         } else {
             // code mods that are on and not built in yet: the game's code again, with them
             row(if (g.modsUnbuilt && BuildKit.inApk(this)) textButton(R.string.build_with_mods) { build(g) } else null,

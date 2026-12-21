@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 08:35:34 -0500
+Subject: [PATCH] gpu: frame export, AHardwareBuffer targets on Android, and
+ frames through memory when shared targets fail
+
+Two changes to the frame export (rex/gpu/frame_export.h) for embedding programs on Android.
+
+1. A target provider on Android may hand AHardwareBuffer images: new
+FrameHandleType::kAHardwareBuffer (5). Each image handle is an AHardwareBuffer*; the two fences
+stay timeline semaphores as opaque file descriptors, as with kOpaqueFd. AHardwareBuffer is
+Android's own kind of shared image, which every Vulkan phone driver imports (Android requires
+VK_ANDROID_external_memory_android_hardware_buffer of Vulkan 1.1 devices), where opaque memory file
+descriptors are optional. The device requests VK_ANDROID_external_memory_android_hardware_buffer
+and VK_EXT_queue_family_foreign (its other requirements, sampler YCbCr conversion and dedicated
+allocation, are in a 1.1 device's core) in the frame export block of vulkan_device.cpp, Android
+only. The presenter loads vkGetAndroidHardwareBufferPropertiesANDROID; for such targets it creates
+each image with the AHardwareBuffer external handle type, takes the memory size and types from
+the buffer's own properties (an AHardwareBuffer image's requirements can't be asked before its
+memory is bound) and imports the buffer (VkImportAndroidHardwareBufferInfoANDROID, dedicated; the
+import takes its own reference, the provider keeps its own). Everything else (the copy, the
+layouts, the queue family ownership to and from VK_QUEUE_FAMILY_EXTERNAL, the semaphores and the
+release rule) is as for kOpaqueFd.
+
+2. Shared targets that can't be made (a provider's that can't be imported, or this device's own
+that can't be exported) no longer stop the frame export for good: the presenter switches to frames
+through memory (kHostMemory, the read-back path) and makes those targets instead, so the host
+still gets every frame. SwitchFrameExportToReadback loads vkCmdCopyImageToBuffer and
+vkInvalidateMappedMemoryRanges when the read-back path was not chosen at the start.
+
+Files: include/rex/gpu/frame_export.h, src/gpu/xenos/host/vulkan/vulkan_device.h/.cpp,
+src/gpu/xenos/host/vulkan/vulkan_presenter.h/.cpp.
+
+Applies to v0.15.0 (tag commit 0a5135fadf3befbf7782a7417cef68c730c5b443) after 0001, 0002, 0010
+and 0030 (and with 0011 / 0020, which touch other files).
+
+Not run on a phone yet: the Android build compiles it (NDK r29, android-33, arm64-v8a); the
+Linux build compiles the non-Android part.
+
+Licence: BSD-3-Clause, as ReXGlue.
+---
+ include/rex/gpu/frame_export.h                |  9 ++
+ src/gpu/xenos/host/vulkan/vulkan_device.cpp   |  7 ++
+ src/gpu/xenos/host/vulkan/vulkan_device.h     |  3 +
+ .../xenos/host/vulkan/vulkan_presenter.cpp    | 97 +++++++++++++++++--
+ src/gpu/xenos/host/vulkan/vulkan_presenter.h  | 11 +++
+ 5 files changed, 120 insertions(+), 7 deletions(-)
+
+diff --git a/include/rex/gpu/frame_export.h b/include/rex/gpu/frame_export.h
+index 5f04fae5..f8ea660e 100644
+--- a/include/rex/gpu/frame_export.h
++++ b/include/rex/gpu/frame_export.h
+@@ -149,6 +149,15 @@ enum class FrameHandleType : u32 {
+    * later; never waited for).
+    */
+   kHostMemory = 4,
++  /**
++   * Android, from a target provider only: each image handle is an AHardwareBuffer* (the
++   * provider's; the driver imports it with VK_ANDROID_external_memory_android_hardware_buffer,
++   * which takes its own reference), the two fences timeline semaphores as opaque file
++   * descriptors (as kOpaqueFd's). Android's own kind of shared image: every Vulkan phone driver
++   * imports it, where opaque memory file descriptors are optional. The images are left in
++   * VK_IMAGE_LAYOUT_GENERAL, released to VK_QUEUE_FAMILY_EXTERNAL, as kOpaqueFd's.
++   */
++  kAHardwareBuffer = 5,
+ };
+ 
+ /** Called once per exported frame on the guest output thread. */
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.cpp b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+index ddfdbe2d..ef854b80 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.cpp
+@@ -192,6 +192,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ #else
+     REX_VK_STRUCT_EXTENSION(KHR_external_memory_fd)
+     REX_VK_STRUCT_EXTENSION(KHR_external_semaphore_fd)
++#endif
++#if REX_PLATFORM_ANDROID
++    // AHardwareBuffer images a host's target provider makes (FrameHandleType::kAHardwareBuffer).
++    // The extension needs VK_EXT_queue_family_foreign, and VK_KHR_sampler_ycbcr_conversion and
++    // VK_KHR_dedicated_allocation, which a 1.1 device has in its core.
++    REX_VK_STRUCT_EXTENSION(EXT_queue_family_foreign)
++    REX_VK_STRUCT_EXTENSION(ANDROID_external_memory_android_hardware_buffer)
+ #endif
+   }
+ 
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_device.h b/src/gpu/xenos/host/vulkan/vulkan_device.h
+index 24d4b9f5..1dc155ad 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_device.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_device.h
+@@ -217,6 +217,9 @@ class VulkanDevice : public rex::NonCopyable {
+     bool ext_KHR_external_semaphore_win32 = false;
+     bool ext_KHR_external_memory_fd = false;
+     bool ext_KHR_external_semaphore_fd = false;
++    /** Android: AHardwareBuffer images from a target provider (FrameHandleType::kAHardwareBuffer). */
++    bool ext_ANDROID_external_memory_android_hardware_buffer = false;
++    bool ext_EXT_queue_family_foreign = false;
+     /** The timelineSemaphore feature of Vulkan 1.2, enabled when supported. */
+     bool timeline_semaphore = false;
+   };
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+index 5ac59137..7685fe93 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
+@@ -1790,6 +1790,16 @@ bool VulkanPresenter::InitializeFrameExport() {
+       return false;
+     }
+   }
++#if REX_PLATFORM_ANDROID
++  // A target provider's AHardwareBuffer images (FrameHandleType::kAHardwareBuffer)
++  if (!fe.readback && extensions.ext_ANDROID_external_memory_android_hardware_buffer) {
++    fe.get_android_hardware_buffer_properties =
++        reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
++            ifn.vkGetDeviceProcAddr(device, "vkGetAndroidHardwareBufferPropertiesANDROID"));
++  }
++  REXUI_INFO("VulkanPresenter: frame export: AHardwareBuffer targets {}",
++             fe.get_android_hardware_buffer_properties ? "can be imported" : "can't be imported");
++#endif
+ 
+   VkCommandPoolCreateInfo command_pool_create_info = {};
+   command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+@@ -1919,6 +1929,29 @@ bool VulkanPresenter::MakeFrameExportReadbackTargets(u32 width, u32 height) {
+   return true;
+ }
+ 
++bool VulkanPresenter::SwitchFrameExportToReadback() {
++  FrameExport& fe = frame_export_;
++  ReleaseFrameExportTargets();
++  const VulkanInstance::Functions& ifn = vulkan_device_->GetVulkanInstance()->GetFunctions();
++  const VkDevice device = vulkan_device_->GetDevice();
++  if (!fe.cmd_copy_image_to_buffer) {
++    fe.cmd_copy_image_to_buffer = reinterpret_cast<PFN_vkCmdCopyImageToBuffer>(
++        ifn.vkGetDeviceProcAddr(device, "vkCmdCopyImageToBuffer"));
++  }
++  if (!fe.invalidate_mapped_memory_ranges) {
++    fe.invalidate_mapped_memory_ranges = reinterpret_cast<PFN_vkInvalidateMappedMemoryRanges>(
++        ifn.vkGetDeviceProcAddr(device, "vkInvalidateMappedMemoryRanges"));
++  }
++  if (!fe.cmd_copy_image_to_buffer || !fe.invalidate_mapped_memory_ranges) {
++    return false;
++  }
++  fe.readback = true;
++  REXUI_WARN(
++      "VulkanPresenter: frame export: the shared images could not be made; frames go through "
++      "memory from now on");
++  return true;
++}
++
+ bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
+   FrameExport& fe = frame_export_;
+   ReleaseFrameExportTargets();
+@@ -1956,12 +1989,19 @@ bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
+                                            : VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+     semaphore_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
+ #else
+-    if (targets.handle_type != static_cast<u32>(FrameHandleType::kOpaqueFd)) {
++    memory_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
++#if REX_PLATFORM_ANDROID
++    // Android's own shared images (AHardwareBuffer), with the same timeline semaphores
++    if (targets.handle_type == static_cast<u32>(FrameHandleType::kAHardwareBuffer) &&
++        fe.get_android_hardware_buffer_properties) {
++      memory_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
++    } else
++#endif
++        if (targets.handle_type != static_cast<u32>(FrameHandleType::kOpaqueFd)) {
+       REXUI_ERROR("VulkanPresenter: frame export: targets of handle type {} can't be imported here",
+                   targets.handle_type);
+       return false;
+     }
+-    memory_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+     semaphore_type = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+ #endif
+     fe.handle_type = targets.handle_type;
+@@ -2002,8 +2042,28 @@ bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
+       REXUI_ERROR("VulkanPresenter: frame export: failed to create a {}x{} image", width, height);
+       return false;
+     }
+-    VkMemoryRequirements memory_requirements;
+-    dfn.vkGetImageMemoryRequirements(device, fe.images[i], &memory_requirements);
++    VkMemoryRequirements memory_requirements = {};
++#if REX_PLATFORM_ANDROID
++    // (an AHardwareBuffer image's memory requirements can't be asked before its memory is bound:
++    // the buffer's own properties give them)
++    const bool ahb =
++        memory_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
++    VkAndroidHardwareBufferPropertiesANDROID ahb_properties = {};
++    ahb_properties.sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID;
++    if (ahb) {
++      if (fe.get_android_hardware_buffer_properties(
++              device, static_cast<AHardwareBuffer*>(targets.image_handles[i]), &ahb_properties) !=
++          VK_SUCCESS) {
++        REXUI_ERROR("VulkanPresenter: frame export: the host's image {} can't be imported", i);
++        return false;
++      }
++      memory_requirements.size = ahb_properties.allocationSize;
++      memory_requirements.memoryTypeBits = ahb_properties.memoryTypeBits;
++    } else
++#endif
++    {
++      dfn.vkGetImageMemoryRequirements(device, fe.images[i], &memory_requirements);
++    }
+     u32 memory_type_bits = memory_requirements.memoryTypeBits;
+ 
+     VkMemoryDedicatedAllocateInfo dedicated_allocate_info = {};
+@@ -2022,6 +2082,10 @@ bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
+ #endif
+     VkExportMemoryAllocateInfo export_info = {};
+     export_info.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
++#if REX_PLATFORM_ANDROID
++    VkImportAndroidHardwareBufferInfoANDROID ahb_import_info = {};
++    ahb_import_info.sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID;
++#endif
+     if (provided) {
+       import_info.pNext = &dedicated_allocate_info;
+       import_info.handleType = memory_type;
+@@ -2040,10 +2104,24 @@ bool VulkanPresenter::MakeFrameExportTargets(u32 width, u32 height) {
+         memory_type_bits = handle_properties.memoryTypeBits;
+       }
+ #else
+-      // (importing a file descriptor gives it to the driver: a copy of the host's)
+-      import_info.fd = dup(static_cast<int>(reinterpret_cast<intptr_t>(targets.image_handles[i])));
++#if REX_PLATFORM_ANDROID
++      if (!ahb)
++#endif
++      {
++        // (importing a file descriptor gives it to the driver: a copy of the host's)
++        import_info.fd =
++            dup(static_cast<int>(reinterpret_cast<intptr_t>(targets.image_handles[i])));
++      }
+ #endif
+       memory_allocate_info.pNext = &import_info;
++#if REX_PLATFORM_ANDROID
++      // (the buffer itself: the import takes a reference of its own, the host keeps its own)
++      if (ahb) {
++        ahb_import_info.pNext = &dedicated_allocate_info;
++        ahb_import_info.buffer = static_cast<AHardwareBuffer*>(targets.image_handles[i]);
++        memory_allocate_info.pNext = &ahb_import_info;
++      }
++#endif
+     } else {
+       export_info.pNext = &dedicated_allocate_info;
+       export_info.handleTypes = memory_type;
+@@ -2213,7 +2291,12 @@ bool VulkanPresenter::DriverExportGuestOutput(u32 mailbox_index,
+   }
+   const VkExtent2D extent = image_instance.image->GetExtent();
+   if (fe.width != extent.width || fe.height != extent.height) {
+-    if (!MakeFrameExportTargets(extent.width, extent.height)) {
++    // (shared targets that can't be made: through memory instead, so the host still gets frames)
++    bool made = MakeFrameExportTargets(extent.width, extent.height);
++    if (!made && !fe.readback && SwitchFrameExportToReadback()) {
++      made = MakeFrameExportTargets(extent.width, extent.height);
++    }
++    if (!made) {
+       ReleaseFrameExportTargets();
+       fe.failed = true;
+       return false;
+diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.h b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+index 8659365b..74611d89 100644
+--- a/src/gpu/xenos/host/vulkan/vulkan_presenter.h
++++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.h
+@@ -193,6 +193,11 @@ class VulkanPresenter final : public Presenter {
+     PFN_vkGetSemaphoreFdKHR get_semaphore_fd = nullptr;
+     PFN_vkImportSemaphoreFdKHR import_semaphore_fd = nullptr;
+ #endif
++#if REX_PLATFORM_ANDROID
++    /** A provider's AHardwareBuffer images (FrameHandleType::kAHardwareBuffer); null: none. */
++    PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_android_hardware_buffer_properties =
++        nullptr;
++#endif
+ 
+     VkCommandPool command_pool = VK_NULL_HANDLE;
+     std::array<VkCommandBuffer, kSlotCount> command_buffers = {};
+@@ -247,6 +252,12 @@ class VulkanPresenter final : public Presenter {
+   bool MakeFrameExportTargets(u32 width, u32 height);
+   /** Frames through memory: the read-back buffers of one generation. */
+   bool MakeFrameExportReadbackTargets(u32 width, u32 height);
++  /**
++   * Shared targets that could not be made (a provider's that can't be imported here, or this
++   * device's own that can't be exported): frames go through memory from now on. False: that
++   * isn't possible either.
++   */
++  bool SwitchFrameExportToReadback();
+   /** Awaits this side's copies, then destroys the targets (not the command buffers). */
+   void ReleaseFrameExportTargets();
+   void ShutdownFrameExport();
+-- 
+2.47.3
+

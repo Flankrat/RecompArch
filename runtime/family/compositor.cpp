@@ -598,4 +598,7 @@ bool Compositor_AdapterLuid(uint8_t luid[8])
     return ok;
 }
 
+// (the family makes its images here: x360_family.cpp's Direct3D 11 VulkanTargets)
+int Compositor_FrameTargets(const RaFrameTargetRequest*, RaFrameTargets*) { return RA_ERR_UNSUPPORTED; }
+
 #endif   // (Linux and Android: compositor_vulkan.cpp)

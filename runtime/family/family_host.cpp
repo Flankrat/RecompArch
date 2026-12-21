@@ -24,6 +24,7 @@
 #include "platform/window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -60,6 +61,7 @@ extern uint64_t g_audioFrames;
 namespace
 {
 fs::path s_gameFolder;   // FamilyHost_SetGameFolder (empty: GameFolder_Current)
+std::atomic<bool> s_libraryFamily{ false };   // FamilyHost_LoadLibrary gave a family (FamilyHost_LibraryFamily)
 
 fs::path GameDir() { return s_gameFolder.empty() ? GameFolder_Current() : s_gameFolder; }
 
@@ -173,6 +175,14 @@ const char* Setting(const RaHost*, const char* key)
 // (the compositor, family/compositor.h: CPU and Direct3D 11 frames now; the other GPU kinds in
 // batches 7 / 7b)
 int Present(const RaHost*, const RaFrame* frame) { return Compositor_Present(frame); }
+
+// (revision 4: the compositor makes a family's frame images; Android only, compositor.h)
+int FrameTargets(const RaHost*, const RaFrameTargetRequest* request, RaFrameTargets* out)
+{
+    if (!request || !out || request->struct_size < sizeof(RaFrameTargetRequest) || out->struct_size < sizeof(RaFrameTargets))
+        return RA_ERR_ARGS;
+    return Compositor_FrameTargets(request, out);
+}
 
 int FrameTarget(const RaHost*, RaFrameTarget* out)
 {
@@ -370,7 +380,7 @@ void PostNotice(const RaHost*, RaNoticeKind kind, const char* title, const char*
 
 const RaHost s_host = {
     sizeof(RaHost), RA_FAMILY_ABI, Path, Setting, Present, FrameTarget, AudioPush, Pad, Rumble, Pointer, Body, Action,
-    Log, CrashNote, PostNotice, MotionTick, MotionDepth,
+    Log, CrashNote, PostNotice, MotionTick, MotionDepth, FrameTargets,
 };
 }  // namespace
 
@@ -479,8 +489,11 @@ const RaFamily* FamilyHost_LoadLibrary(const fs::path& file, std::string& error)
         return nullptr;
     }
     LOG_INFO("console family {} ({}) loaded from {}", f->name, f->id, file.string());
+    s_libraryFamily = true;
     return f;
 }
+
+bool FamilyHost_LibraryFamily() { return s_libraryFamily; }
 
 namespace
 {

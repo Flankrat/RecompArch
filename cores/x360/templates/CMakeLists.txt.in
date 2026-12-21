@@ -53,6 +53,12 @@ set_target_properties(@RX_NAME@_family PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
     LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/family-lib$<0:>")
+if(ANDROID)
+    # recomparch_x360.so, the name RecompArch's loader asks for (External_FamilyPath; batch 12:
+    # the app imports it into <app files>/cores/x360/<program's name>/), not CMake's
+    # librecomparch_x360.so
+    set_target_properties(@RX_NAME@_family PROPERTIES PREFIX "")
+endif()
 if(UNIX AND NOT ANDROID AND NOT APPLE)
     # (rexglue_setup_target gave it $ORIGIN, built with that run path)
     set_target_properties(@RX_NAME@_family PROPERTIES PREFIX "" INSTALL_RPATH "$ORIGIN;$ORIGIN/.."

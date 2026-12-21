@@ -3,6 +3,7 @@
 // the host stack, writes a crash report and tells the player; plus the guest-pc sampler the
 // watchdog uses (a real-time signal sent to the guest thread).
 #include "../../crash_report.h"
+#include "../../family/family_core.h"
 #include "app_info.h"
 #include "../../kernel/crash.h"
 #include "../../kernel/memory.h"
@@ -83,6 +84,10 @@ static void OnFatalSignal(int sig, siginfo_t* info, void* ucv)
         sigaction(SIGALRM, &dfl, nullptr);
         alarm(kCrashSeconds);
     }
+    // a console family playing in a library of its own (family/family.h on_crash, the Xbox 360 on
+    // Android and Linux): its log lines up to the crash reach the log before the report is
+    // written from it, as on Windows (win32/crash.cpp)
+    Family_OnCrash();
     // Where it happened, and (for bad memory accesses) the address that was touched.
     uintptr_t rip = ContextPc((const ucontext_t*)ucv);
     uintptr_t addr = (sig == SIGSEGV || sig == SIGBUS) ? (uintptr_t)info->si_addr : 0;
