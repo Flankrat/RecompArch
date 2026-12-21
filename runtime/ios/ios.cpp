@@ -373,6 +373,16 @@ void IOS_Init(const std::string& storageFolder)
 
 const std::string& IOS_NandRoot() { return s_internalStorageDir; }
 
+// IOS's side of the link for the hang watchdog (kernel/crash.cpp), read from its own thread
+// while the game runs: the queue sizes only (a snapshot)
+std::string IOS_DebugState()
+{
+    const uint64_t now = Timebase_Now();
+    return std::format("requests waiting {}, replies waiting {}, last reply due {}{}", s_requests.size(), s_replies.size(),
+                       s_lastReplyTime > now ? std::format("in {} ticks", s_lastReplyTime - now) : std::string("already"),
+                       s_ipcPaused ? "; paused for an IOS reload" : "");
+}
+
 // (IOS.cpp EnqueueIPCRequest) IOS takes between 5 and 10 us to acknowledge a request
 void IOS_EnqueueRequest(uint32_t addr)
 {
