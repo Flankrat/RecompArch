@@ -49,6 +49,14 @@ if [ -z "$appdir" ]; then
     strip --strip-debug "$appdir/usr/bin/RecompArch"
     # (-L: out/ holds symlinks to the versioned files)
     cp -L "$root/out/libSDL3.so.0" "$root/out/libdxvk_d3d11.so.0" "$root/out/libdxvk_dxgi.so.0" "$appdir/usr/bin/"
+    # webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime and the pose models, loaded
+    # only when a game's Kinect input is Webcam; licences in out/licenses (copied below)
+    if [ -f "$root/out/pose/libonnxruntime.so.1" ]; then
+        mkdir -p "$appdir/usr/bin/pose"
+        cp "$root/out/pose/"* "$appdir/usr/bin/pose/"
+    else
+        echo "Warning: no out/pose/libonnxruntime.so.1: no webcam body tracking in the AppImage" >&2
+    fi
 
     cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh

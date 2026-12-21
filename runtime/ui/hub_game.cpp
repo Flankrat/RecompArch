@@ -26,6 +26,8 @@ int s_adapterPorts = -1;      // the GameCube adapter's ports with a controller 
 bool s_resetInPlace = false;  // the game can go back to power-on without a new process ("@@hub reset-in-place 1")
 bool s_restartAsked = false;  // the game said its reset failed ("@@hub reset-failed"): HubGame_Poll restarts it
 std::string s_status, s_scan, s_lastEnd;
+bool s_cameraOn = false;      // the game has a webcam open ("@@hub camera 1 <name>"; motion/camera_gate.h)
+std::string s_cameraName;
 
 // One line the game wrote: its status lines, and the log's frame rate line
 void Handle(const std::string& line)
@@ -42,6 +44,9 @@ void Handle(const std::string& line)
         // its console family resets in place (family.h RaFamily.reset; the Xbox 360's, batch 8)
         else if (rest == "reset-in-place 1") s_resetInPlace = true;
         else if (rest == "reset-failed") s_restartAsked = true;
+        // its webcam (the "Camera on" indicator: ui/camera_ui.h)
+        else if (rest == "camera 0") s_cameraOn = false, s_cameraName.clear();
+        else if (rest.rfind("camera 1", 0) == 0) s_cameraOn = true, s_cameraName = rest.size() > 9 ? rest.substr(9) : "";
         // the game draws with a backend that can't draw into this window (platform/embed.h
         // Embed_Leave): it plays in a window of its own
         else if (rest == "embed 0" && !s_embed.empty())
@@ -93,6 +98,7 @@ bool HubGame_Start(const std::filesystem::path& data, std::string& error, const 
     s_onTop = false;
     s_adapterPorts = -1;
     s_resetInPlace = s_restartAsked = false;
+    s_cameraOn = false, s_cameraName.clear();
     // the real Wii Remotes the hub holds go to the game (it opens them itself)
     WiimoteReal_HubRelease(true);
     s_child = Platform_StartChildPiped(Platform_ExePath(), args, Platform_ExeDir(), error);
@@ -126,6 +132,7 @@ void HubGame_Poll()
     if (Platform_ChildDone(s_child, code))
     {
         s_child = nullptr;
+        s_cameraOn = false, s_cameraName.clear();   // (its camera closed with it)
         s_lastEnd = s_stopping || code == 0 ? "stopped" : std::format("ended with code {}", code);
         FiguresUI_GameEnded();   // (the portal and base went with the game)
         LOG_INFO("hub: the game {}", s_lastEnd);
@@ -196,6 +203,8 @@ bool HubGame_Embedded() { return s_child && !s_embed.empty(); }
 bool HubGame_TakeLeftEmbed() { return std::exchange(s_leftEmbed, false); }
 bool HubGame_OnTop() { return HubGame_Embedded() && s_onTop; }
 int HubGame_AdapterPorts() { return s_child ? s_adapterPorts : -1; }
+bool HubGame_CameraOn() { return s_child && s_cameraOn; }
+const std::string& HubGame_CameraName() { return s_cameraName; }
 
 int HubGame_TakeFullscreenRequest()
 {

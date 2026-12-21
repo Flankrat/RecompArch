@@ -291,6 +291,9 @@ void ReadSetting(const std::string& section, const std::string& rawKey, const st
         else if (numbered("gcpad_profile", "", n)) c.padProfile[n] = v;
         else if (numbered("wiimote_profile", "", n)) c.wiimoteProfile[n] = v;
         else if (numbered("xbox_profile", "", n)) c.xboxProfile[n] = v;
+        else if (key == "body_input") c.bodyInput = v.empty() ? "controller" : v;
+        else if (key == "camera_device") c.cameraDevice = v;
+        else if (key == "camera_mirror") c.cameraMirror = ReadBool(v);
         else
             for (int i = 0; i < 12; i++)
                 if (key == kBindActions[i]) c.bind[i] = v;
@@ -569,6 +572,11 @@ std::string Config_Text(const Config& c)
     for (int i = 0; i < 4; i++) w.Set(std::format("gcpad_profile{}", i + 1), c.padProfile[i]);
     for (int i = 0; i < 4; i++) w.Set(std::format("wiimote_profile{}", i + 1), c.wiimoteProfile[i]);
     for (int i = 0; i < 4; i++) w.Set(std::format("xbox_profile{}", i + 1), c.xboxProfile[i]);
+    w.Comment("a Kinect game's body: controller (made from the controls, no camera) or webcam; set per game.");
+    w.Comment("camera_device: the webcam by name (empty: the first); camera_mirror: it hands over a mirrored picture");
+    w.Set("body_input", c.bodyInput);
+    w.Set("camera_device", c.cameraDevice);
+    w.Set("camera_mirror", BoolText(c.cameraMirror));
     w.Comment("controller button for each action. Buttons: A B X Y LB RB LT RT LS RS START BACK,");
     w.Comment("and the d-pad as UP DOWN LEFT RIGHT");
     for (int i = 0; i < 12; i++) w.Set(kBindActions[i], c.bind[i]);

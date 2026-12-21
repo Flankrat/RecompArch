@@ -5,4 +5,5 @@
 *.bin binary
 *.jpg binary
 *.png binary
+*.ppm binary
 *.rar binary

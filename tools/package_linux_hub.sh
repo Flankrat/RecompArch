@@ -73,6 +73,14 @@ strip --strip-debug "$dist/RecompArch" "$dist/RecompArch-Updater"
 # build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
 "$python" "$root/tools/sentry_symbols.py" "$out/RecompArch" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
 cp -L "$out/libSDL3.so.0" "$out/libdxvk_d3d11.so.0" "$out/libdxvk_dxgi.so.0" "$dist/"
+# webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime and the pose models in pose/,
+# loaded only when a game's Kinect input is Webcam (their licences: out/licenses, below)
+if [ -f "$out/pose/libonnxruntime.so.1" ]; then
+    mkdir -p "$dist/pose"
+    cp "$out/pose/"* "$dist/pose/"
+else
+    echo "Warning: no $out/pose/libonnxruntime.so.1: no webcam body tracking in this package" >&2
+fi
 cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$dist/"   # (README.md links to CREDITS.md)
 cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon (platform/linux/app_icon.cpp)
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one

@@ -158,6 +158,20 @@ else
     echo "Warning: no clang/lld for Android in $toolchain (tools/build_android_toolchain.sh): no build kit in the APK" >&2
 fi
 
+# 3b. webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime in the native library folder
+# and the pose models in assets/pose (the app copies them out when a game's Kinect input is set to
+# Camera: PoseModels.kt). Their licences are in the build's out/licenses (the kit's licenses folder).
+rm -f "$libs/libonnxruntime.so"
+rm -rf "$assets/pose"
+if [ -f "$build/out/libonnxruntime.so" ] && [ -f "$build/out/pose/pose_estimation_mediapipe_2023mar.onnx" ]; then
+    cp "$build/out/libonnxruntime.so" "$libs/"
+    mkdir -p "$assets/pose"
+    cp "$build/out/pose/"*.onnx "$assets/pose/"
+    echo "webcam pose: libonnxruntime.so $(stat -c %s "$libs/libonnxruntime.so") bytes, models $(du -cb "$assets/pose/"*.onnx | tail -1 | cut -f1) bytes"
+else
+    echo "Warning: no ONNX Runtime / pose models in $build/out: the APK has no webcam body tracking" >&2
+fi
+
 # 4. the APK
 export ANDROID_HOME=$sdk
 # the release key's alias and passwords (from <keystore>.properties: to Gradle through the

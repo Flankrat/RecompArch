@@ -21,6 +21,8 @@
 #include "../input/wii_mapping.h"
 #include "mods_ui.h"
 #include "controllers_ui.h"
+#include "camera_ui.h"
+#include "hub_game.h"
 #include "ui_console.h"
 #include "../version.h"
 #include "../platform/input.h"
@@ -1022,9 +1024,56 @@ void DrawControlsPane(SettingsHost host)
         const GameInfo* g = Game_Current();
         if (g && g->bodyActions)
         {
+            // what plays the body (batch 14; batch 13 adds its Kinect sensors to this list):
+            // Controller is the default and opens nothing; Webcam is offered only in a game's own
+            // settings (off by default, per game: FRR-STUDY 5.2) and lists the cameras only once
+            // picked (motion/camera_gate.h)
+            ImGui::SeparatorText("Kinect input");
+            static const std::string kBodyInputs[] = { "controller", "webcam" };
+            static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam" };
+            const bool perGame = Config_Layered() || host == SettingsHost::InGame;
+            if (!perGame)
+                ImGui::TextDisabled("A webcam is chosen in each game's own settings (Properties > Input); off unless picked there.");
+            else
+            {
+                const bool wasWebcam = c.bodyInput == "webcam";
+                if (Combo(host, "Body##bodyinput", c.bodyInput, kBodyInputs, kBodyInputNames, 2, false,
+                          "Controller: the body is made from the Xbox controls below; no camera is used.\n"
+                          "Webcam: a camera in front of you finds your body (ONNX Runtime and the MediaPipe pose model, "
+                          "on this PC only); player 1 plays with the body, a controller takes over while it is touched.\n"
+                          "While the camera is on the hub says \"Camera on\"; one click there (or Ctrl+Shift+C) turns it off."))
+                    Changed(host, false);
+                if (c.bodyInput == "webcam")
+                {
+                    if (!wasWebcam) CameraUI_Devices(true);   // (picked just now: list them now)
+                    const std::vector<std::string>& cams = CameraUI_Devices();
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+                    if (ImGui::BeginCombo("Camera##cameradevice", c.cameraDevice.empty() ? (cams.empty() ? "(none found)" : cams[0].c_str())
+                                                                                         : c.cameraDevice.c_str()))
+                    {
+                        for (const std::string& n : cams)
+                            if (ImGui::Selectable(n.c_str(), n == c.cameraDevice) && n != c.cameraDevice)
+                            {
+                                c.cameraDevice = n;
+                                Changed(host, false);
+                            }
+                        ImGui::EndCombo();
+                    }
+                    Help("The camera by its name (the first one when none is picked).");
+                    GameMarkStr(host, &c.cameraDevice);
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Look again##cameras")) CameraUI_Devices(true);
+                    Check(host, "The camera mirrors its picture", c.cameraMirror, false,
+                          "Some cameras (phone webcam apps) hand over a mirrored picture; nothing in a picture tells, so say so here "
+                          "if your left and right come out swapped.");
+                    CameraUI_Preview(c.cameraDevice, c.cameraMirror, HubGame_Running() && HubGame_CameraOn());
+                    ImGui::TextDisabled("Pictures stay on this PC: none is saved or sent.");
+                }
+            }
             ImGui::SeparatorText("Kinect actions (no sensor needed)");
             ImGui::TextDisabled("This game is played with Kinect. Without a sensor these Xbox controls make the motions; map");
-            ImGui::TextDisabled("them to any keys or controller like any Xbox control. No camera or microphone is used.");
+            ImGui::TextDisabled(c.bodyInput == "webcam" ? "them to any keys or controller like any Xbox control (they take over from the webcam while used)."
+                                                        : "them to any keys or controller like any Xbox control. No camera or microphone is used.");
             if (ImGui::BeginTable("##bodyactions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
             {
                 for (const char* const* a = g->bodyActions; *a; a++)

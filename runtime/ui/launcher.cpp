@@ -37,6 +37,7 @@
 #include "controllers_ui.h"
 #include "figures_ui.h"
 #include "hub_game.h"
+#include "camera_ui.h"
 #include "embed_view.h"
 #include "updater.h"
 #include "../version.h"
@@ -1653,7 +1654,30 @@ void DrawSharedGame(ImVec2 at, ImVec2 size, HWND hwnd)
         ImGui::GetWindowDrawList()->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 200), 6);
         ImGui::GetWindowDrawList()->AddText(ImVec2(p0.x + 12, p0.y + 6), IM_COL32(240, 200, 80, 255), text);
     }
-    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
+    // the game has a webcam open: a small badge in the picture's top-right corner, always; one
+    // click turns the camera off at once (camera_ui.h; Ctrl+Shift+C too)
+    bool badgeClicked = false;
+    if (HubGame_CameraOn())
+    {
+        const char* text = "  Camera on  (click: off)";
+        const ImVec2 ts = ImGui::CalcTextSize(text);
+        const ImVec2 p1(at.x + size.x - 10, at.y + 10), p0(p1.x - ts.x - 12, p1.y + ts.y + 8);
+        const ImVec2 lo(p0.x, p1.y), hi(p1.x, p0.y);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(lo, hi, IM_COL32(0, 0, 0, 190), 5);
+        dl->AddCircleFilled(ImVec2(lo.x + 9, lo.y + (hi.y - lo.y) / 2), 4.0f, IM_COL32(235, 70, 60, 255));
+        dl->AddText(ImVec2(lo.x + 6, lo.y + 4), IM_COL32(245, 245, 245, 255), text);
+        const ImVec2 mouse = io.MousePos;
+        const bool over = mouse.x >= lo.x && mouse.x <= hi.x && mouse.y >= lo.y && mouse.y <= hi.y;
+        if (over) ImGui::SetTooltip("The webcam (%s) plays player 1. Click to turn it off; the controls play on.", HubGame_CameraName().c_str());
+        if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            HubGame_Send("camera-off");
+            badgeClicked = true;
+        }
+    }
+    if (badgeClicked) {}   // (the click was the badge's, not the game's)
+    else if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)))
         s_gameKeys = true;
     else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))
         s_gameKeys = false;
@@ -2871,6 +2895,9 @@ void DrawStatusBar(State& st)
         ImGui::SameLine();
         ImGui::TextDisabled("  |  checking game files...");
     }
+    // a webcam open (the game's or the settings preview): always shown while it is, with its off
+    // button (ui/camera_ui.h; the camera rules, motion/camera_gate.h)
+    CameraUI_StatusBar();
     SettingsUI_DrawVersion();   // (on the same line, at the right)
 }
 }   // namespace
@@ -3305,6 +3332,9 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             ImGui::EndChild();
         }
         if (!gameFull) DrawStatusBar(st);
+        // the camera's off hotkey, Ctrl+Shift+C, whatever has it (the game's or the preview)
+        if (CameraUI_AnyOn() && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C))
+            CameraUI_TurnOff();
         if (hub)
         {
             DrawGameFolders(st);
@@ -3342,6 +3372,8 @@ bool Launcher_Run(std::string& dataDir, const std::string& isoPath, const fs::pa
             FiguresUI_Draw(&st.skylandersOpen, &st.infinityOpen);
         }
 
+        // (the camera preview closes when its settings page wasn't drawn this frame)
+        CameraUI_Frame();
         // draw: the back buffer cleared to near black, then the UI over it
         ImGui::Render();
         const float clear[4] = { 0.035f, 0.04f, 0.05f, 1.0f };

@@ -23,6 +23,15 @@ void MotionService::SetSmoothing(float seconds)
     for (Player& p : m_players) p.smoother.SetTimeConstant(seconds);
 }
 
+void MotionService::SetCamera(std::shared_ptr<CameraPlayer> camera)
+{
+    std::lock_guard g(m_lock);
+    m_camera = std::move(camera);
+    m_cameraRace = CameraRaceInput{};
+    m_cameraSelect = CameraInputSelection{};
+    if (!m_camera) m_cameraDriving = false;
+}
+
 void MotionService::SetPointer(uint32_t port, const Pointer& pointer)
 {
     if (port >= RA_MOTION_PLAYERS) return;
@@ -50,6 +59,7 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
     out.source = RA_BODY_POSED;
 
     m_bodies.clear();
+    bool cameraUsed = false;
     for (uint32_t i = 0; i < RA_MOTION_PLAYERS; i++)
     {
         Player& p = m_players[i];
@@ -97,6 +107,46 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
             continue;
         }
 
+        // player 1 from the webcam (batch 14), when it sees a body and no control was touched
+        if (i == 0 && m_camera)
+        {
+            const CameraBody cam = m_camera->Latest();
+            m_cameraRace.Update(cam.joints, cam.sequence, seconds, racing);
+            if (m_cameraSelect.Update(pad, cam.sequence ? cam.ageMs : -1, double(m_timeUs) / 1e6))
+            {
+                cameraUsed = true;
+                p.smoother.Reset();
+                p.joints = cam.joints;
+                // a menu hand is a cursor: steadied (motion_smooth.h); racing hands pass through
+                p.steadying.Steady(p.joints, !racing, 3);
+                Body b;
+                b.tracking_id = i + 1;
+                b.joints = p.joints;
+                b.states.fill(RA_NUI_TRACKED);
+                b.position = p.joints[joint::hip_center];
+                b.enrollment = p.hand.Enrollment();
+                m_bodies.push_back(b);
+                out.race[i] = m_cameraRace.Actions();
+                RaMotionMenu& m = out.menu[i];
+                const Vec3 h = p.joints[joint::hand_right], e = p.joints[joint::elbow_right], hip = p.joints[joint::hip_center];
+                m.hand_raised = h.y > e.y && h.y > hip.y + 0.2f ? 1 : 0;
+                if (m.hand_raised)
+                {
+                    const auto c = MenuHand::CursorForHand(h.x, h.y);
+                    m.cursor_x = c[0], m.cursor_y = c[1];
+                    const bool still = std::fabs(c[0] - p.lastCursor[0]) < 1.0f && std::fabs(c[1] - p.lastCursor[1]) < 1.0f;
+                    p.stillSeconds = still ? p.stillSeconds + seconds : 0.0f;
+                    p.lastCursor = c;
+                }
+                else p.stillSeconds = 0, p.lastCursor = {-1, -1};
+                m.still_seconds = p.stillSeconds;
+                int32_t ring = 0;
+                out.voice_word[i] = p.voice.Update(pad.connected ? pad.buttons : 0, racing, ring);
+                out.ring_step[i] = ring;
+                continue;
+            }
+        }
+
         // the body: posed, then eased (races) or steadied (a pointed menu hand)
         Joints pose = p.poser.Pose(tick.scene, p.race.Actions(), p.hand, i, seconds);
         if (racing && players == 2)
@@ -140,6 +190,11 @@ int MotionService::Tick(const RaMotionTick& tick, RaMotionOut& out)
         out.voice_word[i] = p.voice.Update(pad.connected ? pad.buttons : 0, racing, ring);
         out.ring_step[i] = ring;
     }
+
+    // a webcam's body (no depth: the race comes from RaMotionRace, as for a posed body; a real
+    // sensor's RA_BODY_SENSOR lets the game's own recognisers decide, batch 13)
+    if (cameraUsed) out.source = RA_BODY_CAMERA;
+    m_cameraDriving = cameraUsed;
 
     // At most two tracked skeletons, whatever happened above (K4).
     m_slots.Retain(m_bodies);

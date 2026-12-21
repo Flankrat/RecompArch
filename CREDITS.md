@@ -122,6 +122,18 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
   | `runtime/motion/motion_body.h`, `motion_body.cpp` (`MenuHand`, `StandingPose`) | `nui_skeleton.h`, `nui_skeleton.cpp` (`NuiSkeletonEmulation`) | adapted: the menu hand (raise rule, stick, pointer, parking, SKIP), the measured cursor law and the standing pose's numbers; no guest memory. `BodyPoser` (the race poses) is RecompArch's own |
   | `runtime/motion/motion_smooth.h`, `motion_smooth.cpp` (`MenuHandSteadying`) | `pose_stability.h`, `pose_stability.cpp` (`MenuHandSteadying`) | adapted (the menu hand steadying); `PoseSmoother` is RecompArch's own |
   | `runtime/motion/motion_slots.h`, `motion_slots.cpp` (`PlayerSlots`, `ExpireBodies`) | `kinect_sensor.h`, `kinect_sensor.cpp` (`KinectPlayerSlots`, `kinect_expire_frame`) | adapted (two player slots, the half-second expiry); the frame writers are RecompArch's own |
+  | `runtime/motion/pose_estimator.h`, `pose_estimator.cpp` | `pose_estimator.h`, `pose_estimator.cpp`, `pose_estimator_none.cpp`, `camera_capture.h` (`CameraFrame`) | adapted: the landmark and picture types, the one pose interface for the webcam and the Kinect |
+  | `runtime/motion/camera_capture.h`, `camera_capture.cpp` | `camera_capture.h`, `camera_capture.cpp` | adapted (webcam, batch 14): YUY2 / NV12 / YUV_420_888 conversion, the upright turn, the camera by name; the camera controls left out |
+  | `runtime/motion/camera_capture_win32.cpp`, `camera_capture_v4l2.cpp`, `camera_capture_android.cpp` | `camera_capture_win32.cpp`, `camera_capture_v4l2.cpp`, `camera_capture_android.cpp` | adapted: Media Foundation loaded at run time, no SDL on Android (the app asks the permission), the camera gate |
+  | `runtime/motion/pose_mediapipe.h`, `pose_mediapipe.cpp` | `pose_mediapipe.h`, `pose_mediapipe.cpp` | adapted: the MediaPipe detector anchors and decode, model inputs, landmark decode |
+  | `runtime/motion/pose_onnx.cpp` | `pose_mediapipe_onnx.cpp`, `pose_estimator_onnx.cpp` | adapted: ONNX Runtime loaded at run time (never linked), only the MediaPipe models |
+  | `runtime/motion/pose_skeleton.h`, `pose_skeleton.cpp` | `pose_skeleton.h`, `pose_skeleton.cpp`, `pose_nui_joints.h` | adapted: the 17 points to the 20 Kinect joints, scale, mirror |
+  | `runtime/motion/pose_filter.h`, `pose_filter.cpp` | `pose_smoothing.h/.cpp`, `pose_stability.h/.cpp` (`PoseStabilizer`) | adapted: the 1-Euro smoothing and the limb stabiliser |
+  | `runtime/motion/camera_race.h`, `camera_race.cpp` | `camera_race_motion.h`, `camera_arm_activity.h`, `camera_leg_activity.h`, `camera_overthrow.h` | adapted: lean, crouch / jump, lean forward, brake, kick and throw from the body; reading the sensor's skeleton and handing out family.h's race actions (`CameraRaceInput`) is RecompArch's own |
+  | `runtime/motion/camera_player.h`, `camera_player.cpp` | `camera_player.h`, `camera_player.cpp`, `camera_input.h` (`CameraInputSelection`) | adapted: the camera's worker thread, the pad taking over; the off switch, preview copy and test hooks are RecompArch's own |
+
+  `runtime/motion/camera_gate.*` (the camera rules) and the hub's camera page
+  (`runtime/ui/camera_ui.*`) are RecompArch's own.
 
   Facts FRR found (the Kinect library's addresses in the game, the skeleton frame's layout,
   the voice words, the two-skeleton limit) are used in RecompArch's own words elsewhere
@@ -173,6 +185,8 @@ under GPL-2.0-or-later is tagged `last-gpl2-or-later`); see
 | [xdelta3](https://github.com/jmacd/xdelta-gpl) by Joshua MacDonald (its GPL line, v3.1.0) | applying the xdelta/VCDIFF patches a mod brings | GPL-2.0-or-later |
 | [mGBA](https://mgba.io) by Vicki Pfau and contributors (the commit Dolphin's submodule pins) | the integrated GBA | MPL-2.0 |
 | [libusb](https://libusb.info) (1.0.29, as Dolphin's) (Windows, Linux) | USB passthrough of real devices to Wii games | LGPL-2.1-or-later |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.30.0 by Microsoft (Windows, Linux, Android; in `pose/`, loaded only when a game's Kinect input is Webcam) | running the webcam's pose models | MIT (+ its ThirdPartyNotices, shipped in `licenses/`) |
+| MediaPipe person detection and pose models (`person_detection_mediapipe_2023mar.onnx`, `pose_estimation_mediapipe_2023mar.onnx`), from Google's [MediaPipe](https://github.com/google-ai-edge/mediapipe), converted by [OpenCV Zoo](https://github.com/opencv/opencv_zoo) (commit 47534e27) | finding the player's body in the webcam's picture | Apache-2.0 |
 | [glslang](https://github.com/KhronosGroup/glslang) (vulkan-sdk-1.4.341.0; the GLSL front end only) | compiling the post-processing shaders (Dolphin's GLSL format) to SPIR-V | BSD-3-Clause, BSD-2-Clause, MIT and Apache-2.0 (SPIRV-Tools' `hex_float.h` / `bitutils.h`), in its `LICENSE.txt`; its generated parser carries Bison's GPL-3.0 notice with Bison's exception, which lets it be used under any licence |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) (vulkan-sdk-1.4.341.0; core, GLSL and HLSL writers) | turning those shaders into HLSL/GLSL for each backend | MIT option of its Apache-2.0 OR MIT licence |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) (build) | headers | MIT option of their dual licence |

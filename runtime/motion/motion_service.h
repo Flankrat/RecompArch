@@ -10,10 +10,12 @@
 //
 // The service does nothing until the first Tick (the host creates it on a family's first
 // motion_tick call): a game that isn't a Kinect game never starts it. It never opens a camera,
-// a sensor or a microphone.
+// a sensor or a microphone itself; in the Webcam mode (batch 14) the host hands it the camera.
 #pragma once
 
 #include "family/family.h"
+#include "motion/camera_player.h"
+#include "motion/camera_race.h"
 #include "motion/motion_body.h"
 #include "motion/motion_race.h"
 #include "motion/motion_slots.h"
@@ -21,7 +23,9 @@
 #include "motion/motion_types.h"
 #include "motion/motion_voice.h"
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -43,6 +47,15 @@ public:
     int Depth(RaMotionDepth& io);
     // The last tick's bodies as RaBodyFrame (RA_ERR_UNSUPPORTED before the first tick).
     int BodyFrame(RaBodyFrame& out);
+
+    // Player 1's body from a webcam (batch 14; null: back to the controls). While the camera has a
+    // body (newer than half a second) and no control was touched for 1.5 s, player 1's skeleton is
+    // the camera's and the race actions are read from it (camera_race.h); otherwise the posed body
+    // as before. The two-skeleton cap holds either way. The service never opens the camera itself:
+    // the host does, only in the Webcam mode (camera_gate.h).
+    void SetCamera(std::shared_ptr<CameraPlayer> camera);
+    // Whether the last tick's player 1 came from the camera.
+    bool CameraDriving() const { return m_cameraDriving.load(); }
 
     // Test runs: an identified player's hand rises to the centre, not the corner.
     void SetStartCentred(bool on);
@@ -81,5 +94,10 @@ private:
     uint32_t m_frameNumber = 0;
     uint64_t m_timeUs = 0;
     bool m_ticked = false;
+    // the webcam (player 1)
+    std::shared_ptr<CameraPlayer> m_camera;
+    CameraInputSelection m_cameraSelect;
+    CameraRaceInput m_cameraRace;
+    std::atomic<bool> m_cameraDriving{false};
 };
 }  // namespace motion

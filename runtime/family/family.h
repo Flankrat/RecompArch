@@ -107,8 +107,9 @@ extern "C" {
  *   3  batch 7b: RaFrame.handle_type, format, memory_size, device_uuid, driver_uuid (Vulkan
  *      frames, RaHandleType); the host setting "adapter_luid"
  *   4  batch 12: RaHost.frame_targets (RaFrameTargetRequest, RaFrameTargets) and
- *      RA_HANDLE_AHARDWAREBUFFER (Android)                                         */
-#define RA_FAMILY_REVISION 4
+ *      RA_HANDLE_AHARDWAREBUFFER (Android)
+ *   5  batch 14: RA_BODY_CAMERA (RaMotionOut.source for a webcam player)            */
+#define RA_FAMILY_REVISION 5
 
 /* What most calls return. Below zero: it didn't happen. */
 #define RA_OK 0
@@ -371,7 +372,11 @@ typedef enum RaBodySource
 {
     RA_BODY_NONE = 0,
     RA_BODY_POSED = 1, /* made from the player's controls */
-    RA_BODY_SENSOR = 2 /* a real sensor                    */
+    RA_BODY_SENSOR = 2, /* a real sensor                    */
+    /* (revision 5) a webcam: the skeleton found in a colour picture. It has no depth, so the
+     * game's own depth-based recognisers can't see the player: a family answers the race from
+     * RaMotionRace (the host reads those actions off the body) as it does for POSED. */
+    RA_BODY_CAMERA = 3
 } RaBodySource;
 
 typedef struct RaJoint

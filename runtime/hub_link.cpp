@@ -18,6 +18,7 @@
 #include "input/wiimote_real.h"
 #include "input/xbox_mapping.h"
 #include "ios/usb/figures.h"
+#include "motion/camera_gate.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 
@@ -108,6 +109,11 @@ void ReloadConfig()
     c.fastForwardSpeed = n.fastForwardSpeed;
     c.volume = n.volume;
     c.dumpTextures = n.dumpTextures;
+    // a Kinect game's body (webcam or controls): the motion service takes it at once
+    // (FamilyHost_SettingsChanged, after this; Controller closes the camera)
+    c.bodyInput = n.bodyInput;
+    c.cameraDevice = n.cameraDevice;
+    c.cameraMirror = n.cameraMirror;
     Hotkeys_ApplySettings();
     DsuClient_Configure(n.dsuEnabled, n.dsuServers);   // (it keeps its own copy)
     for (int i = 0; i < 4; i++)
@@ -173,6 +179,9 @@ void Command(const std::string& cmd)
         Family_ApplySettings();
     }
     else if (cmd == "reload-controllers") Mapping_ReloadAll();
+    // the hub's "Camera on" badge / button / hotkey: the camera closes at once, the game goes on
+    // with the controls (until the game starts again or the setting is picked again)
+    else if (cmd == "camera-off") motion::CameraGate::TurnOff();
     else if (cmd.rfind("wiimote-scan ", 0) == 0) WiimoteReal_Scan(cmd.back() == '1');
     else if (cmd.rfind("fullscreen-is ", 0) == 0) g_config.fullscreen = cmd.back() == '1';
     else Figures_Command(cmd);   // (figures put on the emulated portal / base: ios/usb/figures.h)
@@ -184,6 +193,7 @@ void Thread()
     auto nextState = steady_clock::now(), nextRemotes = steady_clock::now();
     std::string lastScan;
     bool toldReset = false;
+    uint32_t cameraGen = 0;
     for (;;)
     {
         for (const std::string& cmd : Platform_ParentLines()) Command(cmd);
@@ -199,6 +209,14 @@ void Thread()
                 toldReset = true;
             }
             Platform_ParentSend(std::string("@@hub state ") + (Family_Paused() ? "paused" : "running"));
+            // the camera's state for the hub's "Camera on" indicator: on each change, and again
+            // every half second while it is on (a hub that missed a line still shows it)
+            const uint32_t gen = motion::CameraGate::Generation();
+            if (gen != cameraGen || motion::CameraGate::IsOn())
+            {
+                cameraGen = gen;
+                Platform_ParentSend(motion::CameraGate::IsOn() ? "@@hub camera 1 " + motion::CameraGate::OnName() : std::string("@@hub camera 0"));
+            }
             std::string scan = WiimoteReal_ScanMessage();
             if (scan != lastScan)
             {

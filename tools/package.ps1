@@ -60,6 +60,15 @@ else { Write-Warning "no out\libvkd3d-shader-1.dll: this package has no Vulkan o
 $updater = Join-Path $outDir "RecompArch-Updater.exe"
 if ($App -eq 'RecompArch' -and (Test-Path $updater)) { Copy-Item $updater $dist -Force }
 Copy-Item (Join-Path $root "README.md") $dist -Force
+# webcam body tracking (batch 14; cmake/pose.cmake): ONNX Runtime and the MediaPipe pose models in
+# pose\, loaded only when a game's Kinect input is set to Webcam; their licences are in out\licenses
+$pose = Join-Path $outDir "pose"
+if (Test-Path (Join-Path $pose "onnxruntime.dll")) {
+    New-Item -ItemType Directory -Force (Join-Path $dist "pose") | Out-Null
+    Copy-Item (Join-Path $pose "*") (Join-Path $dist "pose") -Force
+    "  + pose\ (ONNX Runtime, the pose models)"
+}
+else { Write-Warning "no out\pose\onnxruntime.dll: this package has no webcam body tracking" }
 # the program's licence has to go with the binary
 Copy-Item (Join-Path $root "LICENSE") $dist -Force
 # who and what the program builds on (Dolphin, BlackKnightRecomp, the libraries); README.md links to it
