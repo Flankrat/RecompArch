@@ -16,7 +16,7 @@
 # The APK is signed with the project's release key (-k; installable by hand, not on a store yet).
 #
 # Usage:
-#   tools/package_android.sh [-v version] [-n nod dir] [-k keystore] [-t toolchain] [-o out dir] [-s]
+#   tools/package_android.sh [-v version] [-n nod dir] [-k keystore] [-t toolchain] [-o out dir] [-s] [-x]
 #     -v  version string (default: $RECOMP_VERSION, else git describe)
 #     -n  libnod built for Android arm64 (its install folder, with lib/cmake/nod): the disc
 #         installer (default $RECOMP_NOD_ANDROID; without it the app can't install games)
@@ -30,13 +30,16 @@
 #         dist/android-toolchain): without it the APK has no build kit
 #     -o  where the APK goes (default dist/publish-android)
 #     -s  skip building the core (use build/android as it is)
+#     -x  also the Xbox 360 core's runtime: builds with -DRECOMP_BUILD_CORES=ON and puts ReXGlue's
+#         libraries and the NDK's libc++_shared.so in the app (work in progress, batch 12 of the
+#         Xbox cores plan: the app can't play Xbox 360 games yet; releases leave it out)
 #   tools/package_android.sh -h      this text
 # Needs: ANDROID_HOME (or ~/android-sdk) with the NDK, platform android-36 and build-tools; a JDK
 # 17+; cmake, ninja and curl. Gradle comes from the wrapper (android/gradlew).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-version="${RECOMP_VERSION:-}" nod="${RECOMP_NOD_ANDROID:-}" key="${RECOMP_KEYSTORE:-}" toolchain=$root/dist/android-toolchain outdir=$root/dist/publish-android skipBuild=0
-while getopts "v:n:k:t:o:sh" o; do
+version="${RECOMP_VERSION:-}" nod="${RECOMP_NOD_ANDROID:-}" key="${RECOMP_KEYSTORE:-}" toolchain=$root/dist/android-toolchain outdir=$root/dist/publish-android skipBuild=0 x360=0
+while getopts "v:n:k:t:o:sxh" o; do
     case $o in
         v) version=$OPTARG ;;
         n) nod=$OPTARG ;;
@@ -44,7 +47,8 @@ while getopts "v:n:k:t:o:sh" o; do
         t) toolchain=$OPTARG ;;
         o) outdir=$OPTARG ;;
         s) skipBuild=1 ;;
-        *) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        x) x360=1 ;;
+        *) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     esac
 done
 [ -n "$version" ] || version=$(git -C "$root" describe --tags --always 2>/dev/null | sed 's/^v//' || echo dev)
@@ -58,14 +62,26 @@ build=$root/build/android
 if [ $skipBuild = 0 ]; then
     cmake -S "$root" -B "$build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-        -DRECOMP_OUT_DIR="$build/out" -DRECOMP_NOD_ANDROID="$nod"
-    RECOMP_VERSION="$version" cmake --build "$build" --target RecompArch
+        -DRECOMP_OUT_DIR="$build/out" -DRECOMP_NOD_ANDROID="$nod" -DRECOMP_BUILD_CORES=$([ $x360 = 1 ] && echo ON || echo OFF)
+    RECOMP_VERSION="$version" cmake --build "$build" --target RecompArch $([ $x360 = 1 ] && echo cores)
 fi
 
 # 2. into the app, without its debug info (stripped here, so Gradle needn't find the NDK)
 libs=$root/android/app/src/main/jniLibs/arm64-v8a
 mkdir -p "$libs"
-"$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-debug -o "$libs/librecomparch.so" "$build/out/librecomparch.so"
+strip="$ndk"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+"$strip" --strip-debug -o "$libs/librecomparch.so" "$build/out/librecomparch.so"
+# the Xbox 360 core's runtime (-x): ReXGlue's libraries (the games' family libraries load them
+# from the app's native library folder) and the shared C++ library they use. Without -x none of
+# them, also none an earlier -x run left in the folder.
+rm -f "$libs"/librex*.so "$libs"/libSDL3.so "$libs"/libTracyClient.so "$libs"/libc++_shared.so
+if [ $x360 = 1 ]; then
+    for f in "$build"/cores/rexglue-install/lib/*.so; do
+        "$strip" --strip-debug -o "$libs/$(basename "$f")" "$f"
+    done
+    "$strip" --strip-debug -o "$libs/libc++_shared.so" \
+        "$ndk"/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
+fi
 # the unstripped library's debug info to Sentry, for the crash reports players send of this
 # build (tools/sentry_symbols.py; skipped without sentry-cli and a token)
 python3 "$root/tools/sentry_symbols.py" "$build/out/librecomparch.so" || echo "Warning: the debug files weren't uploaded to Sentry" >&2
@@ -109,6 +125,11 @@ if [ -x "$toolchain/llvm" ]; then
     # and the app's own Apache-2.0 libraries (AndroidX, Material Components, the Kotlin standard
     # library), compiled into the APK by Gradle
     cp "$root/data/android/licenses/"* "$kit/licenses/"
+    # (-x) ReXGlue's licence and its third-party libraries' (its install's licenses folder)
+    if [ $x360 = 1 ]; then
+        mkdir -p "$kit/licenses/rexglue"
+        cp -r "$build/cores/rexglue-install/licenses/." "$kit/licenses/rexglue/"
+    fi
     # compiled shaders for every key in data/shadercache (the shader states seen in testing, across
     # games): the phone then skips the HLSL compile of those (renderer.cpp ShippedShaderCacheDir).
     # The code is DXBC, the same on every device; compiled here by a Linux build of the program
