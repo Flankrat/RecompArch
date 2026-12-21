@@ -11,27 +11,32 @@ rexglue_project(@RX_NAME@ OUTPUT_DIR generated/default)
 add_library(@RX_NAME@_common OBJECT src/@RX_NAME@_hooks.cpp @RX_HOOK_SOURCES@)
 rexglue_setup_host_library(@RX_NAME@_common)
 
-if(WIN32)
-    add_executable(@RX_NAME@ WIN32 src/main.cpp)
-else()
-    add_executable(@RX_NAME@ src/main.cpp)
+# The program (not on Android: an app there runs no programs of its own, only the family library
+# below in the app's process; batch 12)
+if(NOT ANDROID)
+    if(WIN32)
+        add_executable(@RX_NAME@ WIN32 src/main.cpp)
+    else()
+        add_executable(@RX_NAME@ src/main.cpp)
+    endif()
+    rexglue_setup_target(@RX_NAME@)
+    # RecompArch's pad bridge driver (cores/x360/host) and the bridge's layout (cores/bridge)
+    target_include_directories(@RX_NAME@ PRIVATE "@RX_HOST_DIR@" "@RX_BRIDGE_DIR@")
+    # into the folder RecompArch's launcher starts it from (RECOMP_X360_OUT_DIR); $<0:> keeps a
+    # multi-config generator from adding a Release/ or Debug/ folder. The SDK copies its runtime
+    # libraries next to the program (TARGET_FILE_DIR), so they follow it there.
+    set_target_properties(@RX_NAME@ PROPERTIES RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@$<0:>")
+    target_link_libraries(@RX_NAME@ PRIVATE @RX_NAME@_common)
 endif()
-rexglue_setup_target(@RX_NAME@)
-# RecompArch's pad bridge driver (cores/x360/host) and the bridge's layout (cores/bridge)
-target_include_directories(@RX_NAME@ PRIVATE "@RX_HOST_DIR@" "@RX_BRIDGE_DIR@")
-# into the folder RecompArch's launcher starts it from (RECOMP_X360_OUT_DIR); $<0:> keeps a
-# multi-config generator from adding a Release/ or Debug/ folder. The SDK copies its runtime
-# libraries next to the program (TARGET_FILE_DIR), so they follow it there.
-set_target_properties(@RX_NAME@ PROPERTIES RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@$<0:>")
-target_link_libraries(@RX_NAME@ PRIVATE @RX_NAME@_common)
 
 # The game's console family library for RecompArch's hub child (cores/x360/host/x360_family.cpp,
 # runtime/family/family.h; batch 7): the same recompiled code and hooks (rexglue_setup_target
 # links the one OBJECT library of recompiled code into both), ReXGlue's title app run by the
 # host. Into <out>/<program's name>/recomparch_x360.dll; NO_COPY: ReXGlue's DLLs are the ones next
-# to the program, one folder up (RecompArch's loader looks there: family_host.cpp). Windows only
-# for now: the host's compositor shows Direct3D 12 frames on Windows (Linux: batches 7b / 11).
-if(WIN32)
+# to the program, one folder up (RecompArch's loader looks there: family_host.cpp). Windows and
+# Android (batch 12: lib<...>.so, ReXGlue's .so files in the app's native library folder) for now;
+# Linux: batches 7b / 11.
+if(WIN32 OR ANDROID)
     add_library(@RX_NAME@_family SHARED src/family.cpp "@RX_HOST_DIR@/x360_family.cpp")
     rexglue_setup_target(@RX_NAME@_family NO_COPY)
     target_include_directories(@RX_NAME@_family PRIVATE "@RX_HOST_DIR@" "@RX_FAMILY_DIR@")

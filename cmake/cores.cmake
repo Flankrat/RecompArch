@@ -22,16 +22,23 @@
 # RECOMP_CORE_GAMES picks the cores' games (recipe folder names; empty: every installed one).
 # RECOMP_REXGLUE_SRC / RECOMP_XBOXRECOMP_SRC use another copy of a toolkit's source (it must
 # already hold RecompArch's patches for ReXGlue; cores/xbox applies its own patches).
-# Not on Android (the cores aren't ported there yet: plan batches 11-12).
+#
+# Android (batch 12 of the Xbox cores plan): the Xbox 360 core only, built with the NDK of this
+# build (its toolchain file, ABI and API level are passed on; the Android app's own library uses
+# the NDK's clang too, not the pinned LLVM). ReXGlue is a set of shared libraries there that share
+# C++ objects, so it uses the shared C++ library (libc++_shared.so, shipped with them); the app's
+# own library keeps the static one, and only plain C (family.h) crosses between the two, as with
+# the /MT program and ReXGlue's /MD DLLs on Windows. Each game's console family library
+# (lib.../librecomparch_x360.so) needs codegen, whose tool must run on the build machine:
+# RECOMP_REXGLUE_HOST_TOOL = rexglue from a Windows or Linux build of the same patched SDK
+# (without it only the SDK, the self-test and the family code build, as in CI). The original
+# Xbox core is not ported to Android (its x86 code and Windows memory tricks: DESIGN.md batch 12).
 
 option(RECOMP_BUILD_CORES "Also build the Xbox 360 and original Xbox cores (cores/x360, cores/xbox) with the pinned LLVM" OFF)
 if(NOT RECOMP_BUILD_CORES)
     return()
 endif()
-if(ANDROID)
-    message(FATAL_ERROR "RECOMP_BUILD_CORES: the Xbox cores don't build for Android yet")
-endif()
-if(NOT RECOMP_PINNED_LLVM)
+if(NOT RECOMP_PINNED_LLVM AND NOT ANDROID)
     message(FATAL_ERROR "RECOMP_BUILD_CORES needs the pinned LLVM (the windows-clang / linux-clang presets)")
 endif()
 include(ExternalProject)
@@ -77,21 +84,33 @@ if(RECOMP_REXGLUE_SRC)
 else()
     _recomp_core_source(rexglue _rexglue_src)
 endif()
-set(_x360_args
-    -DCMAKE_BUILD_TYPE=Release
-    "-DCMAKE_C_COMPILER=${_llvm}/clang${_exe}"
-    "-DCMAKE_CXX_COMPILER=${_llvm}/clang++${_exe}"
-    -DCMAKE_C_FLAGS=-march=x86-64-v2
-    -DCMAKE_CXX_FLAGS=-march=x86-64-v2
-    -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
-    -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
-    -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld)
-if(CMAKE_HOST_WIN32)
-    list(APPEND _x360_args "-DCMAKE_RC_COMPILER=${_llvm}/llvm-rc.exe" "-DCMAKE_AR=${_llvm}/llvm-ar.exe")
+if(ANDROID)
+    # the NDK's toolchain file with this build's ABI and API level (clang, lld and the sysroot
+    # come from it), the shared C++ library (see the top of this file)
+    set(RECOMP_REXGLUE_HOST_TOOL "" CACHE FILEPATH "Android: the ReXGlue codegen tool (rexglue) built for this machine, for the games' codegen")
+    set(_x360_args
+        -DCMAKE_BUILD_TYPE=Release
+        "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+        "-DANDROID_ABI=${ANDROID_ABI}"
+        "-DANDROID_PLATFORM=${ANDROID_PLATFORM}"
+        -DANDROID_STL=c++_shared)
 else()
-    # (ReXGlue looks for ld.lld-20 / ld.lld on the PATH for its Linux links: the pinned one)
-    list(APPEND _x360_args "-DCMAKE_AR=${_llvm}/llvm-ar" "-DCMAKE_RANLIB=${_llvm}/llvm-ranlib"
-                           "-DREXGLUE_LLD=${_llvm}/ld.lld")
+    set(_x360_args
+        -DCMAKE_BUILD_TYPE=Release
+        "-DCMAKE_C_COMPILER=${_llvm}/clang${_exe}"
+        "-DCMAKE_CXX_COMPILER=${_llvm}/clang++${_exe}"
+        -DCMAKE_C_FLAGS=-march=x86-64-v2
+        -DCMAKE_CXX_FLAGS=-march=x86-64-v2
+        -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
+        -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld
+        -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld)
+    if(CMAKE_HOST_WIN32)
+        list(APPEND _x360_args "-DCMAKE_RC_COMPILER=${_llvm}/llvm-rc.exe" "-DCMAKE_AR=${_llvm}/llvm-ar.exe")
+    else()
+        # (ReXGlue looks for ld.lld-20 / ld.lld on the PATH for its Linux links: the pinned one)
+        list(APPEND _x360_args "-DCMAKE_AR=${_llvm}/llvm-ar" "-DCMAKE_RANLIB=${_llvm}/llvm-ranlib"
+                               "-DREXGLUE_LLD=${_llvm}/ld.lld")
+    endif()
 endif()
 
 ExternalProject_Add(rexglue_sdk
@@ -113,6 +132,7 @@ ExternalProject_Add(core_x360
         "-DREXSDK_PREFIX=${_cores}/rexglue-install"
         "-DRECOMP_X360_OUT_DIR=${RECOMP_OUT_DIR}/cores/x360"
         "-DRECOMP_GAMES=${_core_games}"
+        "-DRECOMP_REXGLUE_HOST_TOOL=${RECOMP_REXGLUE_HOST_TOOL}"
     LIST_SEPARATOR |
     DEPENDS rexglue_sdk
     BUILD_ALWAYS ON)
@@ -148,4 +168,8 @@ if(WIN32)
 endif()
 
 add_custom_target(cores DEPENDS ${_core_targets})
-message(STATUS "Cores: ${_core_targets} with the pinned LLVM ${RECOMP_LLVM_VERSION} (ReXGlue ${_rexglue_src})")
+if(ANDROID)
+    message(STATUS "Cores: ${_core_targets} for Android ${ANDROID_ABI} with the NDK (ReXGlue ${_rexglue_src})")
+else()
+    message(STATUS "Cores: ${_core_targets} with the pinned LLVM ${RECOMP_LLVM_VERSION} (ReXGlue ${_rexglue_src})")
+endif()

@@ -5,7 +5,8 @@
 # runners) checks tools/build_game_dll.py and the freestanding library build. Also runs the
 # C++ tests, and on Windows a start-up smoke test. The Xbox cores build in the same run with
 # the same compiler (-DRECOMP_BUILD_CORES=ON: ReXGlue 0.15 from source and cores/x360 on both,
-# xboxrecomp and cores/xbox on Windows) and their self-tests run.
+# xboxrecomp and cores/xbox on Windows) and their self-tests run. A third job builds the Android
+# app's library and the Xbox 360 core for Android with the NDK (build check only).
 # Not run on every push: commits land faster than a run takes, so pushes kept cancelling each
 # other's runs. It runs on pull requests and by hand (Actions tab, or
 # `gh workflow run ci.yml -R Flankrat/RecompArch`): before every release, and after changes to
@@ -287,3 +288,95 @@ jobs:
           tail -3 "$log"
           test $code -eq 1
           grep -q "No game data was found" "$log"
+
+  # The Android app's library (librecomparch.so, arm64-v8a, the NDK's clang as in
+  # tools/package_android.sh) and the Xbox 360 core for Android (batch 12 of the Xbox cores plan:
+  # ReXGlue 0.15 from source with RecompArch's patches, its libraries, the core's self-test and
+  # console family code; cmake/cores.cmake). Build check only: nothing runs (no device), no game
+  # code (no game data), no APK (tools/package_android.sh needs the release key and the kit).
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      # the NDK the Android app is built with (tools/package_android.sh takes the newest
+      # installed; this pins the one the project uses)
+      NDK_VERSION: 29.0.14206865
+      RECOMP_TOOLCHAIN_CACHE: ${{ github.workspace }}/../llvm-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      # (vkd3d-shader for Android is built with its autotools: bison, flex, Perl's JSON)
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build bison flex libjson-perl
+
+      # (the Android SDK's command-line tools need Java 17)
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android NDK
+        run: |
+          # (yes ends with SIGPIPE when sdkmanager is done: not a failure; the clang check below is)
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > "$RUNNER_TEMP/sdkmanager.log" 2>&1
+          set -o pipefail
+          tail -5 "$RUNNER_TEMP/sdkmanager.log"
+          echo "NDK=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+
+      # ReXGlue with RecompArch's patches, as in the build job (cached by the patched folder's name)
+      - name: ReXGlue source (key)
+        id: cores
+        run: |
+          dir=$(python tools/fetch_cores.py --print-dir rexglue)
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "key=cores-src-Android-$(basename "$dir")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.cores.outputs.dir }}
+          key: ${{ steps.cores.outputs.key }}
+
+      - name: ReXGlue source (fetch)
+        run: python tools/fetch_cores.py rexglue
+
+      # (no disc installer: libnod for Android is not built here, RECOMP_NOD_ANDROID unset)
+      - name: Configure
+        run: |
+          for try in 1 2 3 4; do
+            cmake -S . -B build/android -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo -DRECOMP_OUT_DIR="$PWD/build/android/out" -DRECOMP_BUILD_CORES=ON && exit 0
+            echo "::warning::configure failed (try $try), retrying in 30 s"
+            sleep 30
+          done
+          exit 1
+
+      - name: Build
+        run: |
+          for try in 1 2 3 4; do
+            cmake --build build/android --target RecompArch cores && exit 0
+            echo "::warning::build failed (try $try), retrying in 30 s"
+            sleep 30
+          done
+          exit 1
+
+      # what was built is for Android arm64: the app's library, ReXGlue's libraries and the core's
+      # self-test (not run: an Android program) and console family code
+      - name: Android outputs
+        run: |
+          file build/android/out/librecomparch.so | grep -q "ARM aarch64"
+          file build/android/cores/rexglue-install/lib/librexkernel.so | grep -q "ARM aarch64"
+          file build/android/cores/x360-build/recomparch_x360_check | grep -q "ARM aarch64"
+          test -f build/android/cores/x360-build/CMakeFiles/recomparch_x360_family_compile.dir/host/x360_family.cpp.o
+          ls -la build/android/out/librecomparch.so build/android/cores/rexglue-install/lib/
