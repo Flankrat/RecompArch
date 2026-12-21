@@ -9,6 +9,7 @@
 #error "built into a piece compiled while the game plays only (tools/hot_entry.py)"
 #endif
 #include "ppc_context.h"
+#include "game_dll_stack_probe.h"   // (__chkstk: functions with frames over a page call it)
 
 #ifdef _WIN32
 #define PPC_EXPORT extern "C" __declspec(dllexport)

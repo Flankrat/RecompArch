@@ -14,8 +14,8 @@ A stamp is "gen:<hash> lib:<hash>", and in a library also " cpu:<variant>.<hash>
        generating. Scripts the generator never uses (the updater's, packaging, Sentry) don't
        count, so changing them doesn't ask every player to build every game again.
   lib  what tools/build_game_dll.py compiles that C++ against (runtime/cpu/ppc_context.h, the
-       floating-point rules it includes, runtime/cpu/interp/FloatRules.h, and
-       game_dll_support.cpp). It adds this part and compiles the whole stamp into the
+       floating-point rules it includes, runtime/cpu/interp/FloatRules.h, game_dll_support.cpp
+       and its __chkstk, game_dll_stack_probe.h). It adds this part and compiles the whole stamp into the
        library (PPCGameModule::codeStamp).
   cpu  how the library computes fused multiply-adds (fma3, plain or arm64), which
        build_game_dll.py picks for the PC that builds it, and a hash of the compile options
@@ -38,7 +38,8 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/interp/FloatRules.h', 'runtime/cpu/game_dll_support.cpp')
+LIB_FILES = ('runtime/cpu/ppc_context.h', 'runtime/cpu/interp/FloatRules.h', 'runtime/cpu/game_dll_support.cpp',
+             'runtime/cpu/game_dll_stack_probe.h')
 # Files besides the scripts that the generator reads and that change the code it makes:
 #   tools/data/dolphin_patches.json   Dolphin's default-on game patches, put into main.dol
 #                                     (tools/stage.py; Kirby's MetaFortress bypass)

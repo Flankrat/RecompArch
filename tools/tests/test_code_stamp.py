@@ -20,6 +20,7 @@ class CodeStampTest(unittest.TestCase):
         self.write('runtime/cpu/ppc_context.h', '// header\n')
         self.write('runtime/cpu/interp/FloatRules.h', '// rules\n')
         self.write('runtime/cpu/game_dll_support.cpp', '// support\n')
+        self.write('runtime/cpu/game_dll_stack_probe.h', '// probe\n')
         self.write('runtime/ui/thing.cpp', 'PPC_OVERRIDE(OSReport) { }\n')
         self.write('recipes/wii/brawl/recipe.json', '{}\n')
         self.write('recipes/wii/brawl/symbols/main.txt', 'a\n')
@@ -73,6 +74,11 @@ class CodeStampTest(unittest.TestCase):
         self.write('runtime/cpu/interp/FloatRules.h', '// rules 2\n')
         self.assertEqual(cs.gen_part('brawl', self.root), gen)
         self.assertNotEqual(cs.lib_part(self.root), lib)
+        # and the library's own __chkstk (a library built without it must be built again)
+        lib = cs.lib_part(self.root)
+        self.write('runtime/cpu/game_dll_stack_probe.h', '// probe 2\n')
+        self.assertEqual(cs.gen_part('brawl', self.root), gen)
+        self.assertNotEqual(cs.lib_part(self.root), lib)
 
     def test_line_endings_dont_matter(self):
         before = self.stamp()
@@ -82,7 +88,7 @@ class CodeStampTest(unittest.TestCase):
     def test_kit_list_ignores_leftovers(self):
         # a kit staged over an older one (an update): files it no longer has stay behind
         listed = ['tools/recomp.py', 'runtime/cpu/ppc_context.h', 'runtime/cpu/interp/FloatRules.h',
-                  'runtime/cpu/game_dll_support.cpp',
+                  'runtime/cpu/game_dll_support.cpp', 'runtime/cpu/game_dll_stack_probe.h',
                   'runtime/ui/thing.cpp', 'recipes/wii/brawl/recipe.json', 'recipes/wii/brawl/symbols/main.txt',
                   'recipes/gc/melee/recipe.json']
         self.write(cs.KIT_LIST, '\n'.join(listed) + '\n')
