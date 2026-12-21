@@ -338,6 +338,7 @@ struct DrawOverride
 {
     ID3D11Buffer* vb = nullptr;
     ID3D11ShaderResourceView* tex0 = nullptr;
+    ID3D11ShaderResourceView* xf = nullptr;   // the packed XF memory in place of the corner mode's copy
 };
 static DrawOverride g_ovr;
 
@@ -387,7 +388,7 @@ static void Draw(const std::vector<uint8_t>& vs, const std::vector<uint8_t>& ps,
     ctx->VSSetConstantBuffers(0, 1, &b);
     b = cp.p;
     ctx->PSSetConstantBuffers(0, 1, &b);
-    ID3D11ShaderResourceView* x = corner == kSemCorner ? g.xfSem.p : g.xf.p;
+    ID3D11ShaderResourceView* x = g_ovr.xf ? g_ovr.xf : corner == kSemCorner ? g.xfSem.p : g.xf.p;
     ctx->VSSetShaderResources(0, 1, &x);
     ID3D11ShaderResourceView* srv[8];
     for (int m = 0; m < 8; m++) srv[m] = g.tex[m];
@@ -1407,9 +1408,102 @@ static void PinP19Range()
     a.Emit();
 }
 
+// L6: a light exactly on a vertex (light position == the vertex's view position, directional or no
+// attenuation, a diffuse function): the direction to the light has length zero and the lighting uses
+// the vertex normal instead (spec L lighting; the follow-up-1 reviewer's mutant l06 removed it and
+// no check noticed). The vertex normal is (0,0,1) everywhere, so the result must equal the one with the
+// light 1e-5 away along +z (direction (0,0,1) at that vertex; the other vertices' directions move by
+// about 1e-4 of a level), within 2 levels. The vacuity guard: the light 1e-5 away along +x gives
+// direction (1,0,0) at that vertex, a clearly different picture.
+static ID3D11ShaderResourceView* NewXfSrv(const std::vector<float>& w, ID3D11Buffer** keep)
+{
+    D3D11_BUFFER_DESC bd{ (UINT)(w.size() * 4), D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0 };
+    D3D11_SUBRESOURCE_DATA xi{ w.data(), 0, 0 };
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format = DXGI_FORMAT_R32_FLOAT;
+    sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sv.Buffer.NumElements = (UINT)w.size();
+    ID3D11ShaderResourceView* v = nullptr;
+    if (FAILED(g_gpu->dev->CreateBuffer(&bd, &xi, keep))) return nullptr;
+    return SUCCEEDED(g_gpu->dev->CreateShaderResourceView(*keep, &sv, &v)) ? v : nullptr;
+}
+static int MaxChanDiff(const Out& a, const Out& b, size_t* count)
+{
+    int m = 0;
+    *count = 0;
+    for (int t = 0; t < 2; t++)
+    {
+        const auto& x = t ? a.rt1 : a.rt0;
+        const auto& y = t ? b.rt1 : b.rt0;
+        for (UINT i = 0; i < S * S * 4; i++)
+        {
+            int d = std::abs((int)x[i] - (int)y[i]);
+            if (d > m) m = d;
+            *count += d > 2;
+        }
+    }
+    return m;
+}
+static void PinL06()
+{
+    Agg a("L6.light-on-vertex");
+    VSKey vk = DisplayVSKey();
+    vk.chan[0] = 2 | 1u << 2 | 2u << 7 | 2u << 9;   // colour 0: register material and ambient, light 0, clamped diffuse, no attenuation
+    vk.chan[1] = vk.chan[2] = vk.chan[3] = 0x41;     // the other channels unlit
+    PSKey pk = DisplayPSKey(TexGensOf(vk));
+    VSConstants vc = BaseVS(false);
+    for (int i = 0; i < 16; i++) vc.materials[i / 4][i % 4] = 100;
+    PSConstants pc = BasePS(vk, vc);
+    std::vector<Vtx> verts = MakeSemVerts();
+    for (auto& x : verts) { x.nrm[0] = 0; x.nrm[1] = 0; x.nrm[2] = 1; }
+    ID3D11Buffer* vb = NewVB(verts);
+    // the vertex at grid (N/2, N/2): pos (0, 0), view position (0, 0, -0.5) in the semantic XF copy
+    const float on[3] = { 0.0f, 0.0f, -0.5f }, nearZ[3] = { 0.0f, 0.0f, -0.5f + 1e-5f }, nearX[3] = { 1e-5f, 0.0f, -0.5f };
+    ID3D11Buffer* xb[3] = {};
+    ID3D11ShaderResourceView* xs[3] = {};
+    const float* at[3] = { on, nearZ, nearX };
+    for (int i = 0; i < 3; i++)
+    {
+        std::vector<float> w = MakeSemXf();
+        float* l = &w[0x300];   // light 0: colour white, no spot or distance terms in use, position
+        uint32_t white = 0xFFFFFFFFu;
+        memcpy(&l[3], &white, 4);
+        memcpy(&l[10], at[i], 12);
+        xs[i] = NewXfSrv(w, &xb[i]);
+    }
+    auto render = [&](int i, PairKind kind) {
+        g_ovr.xf = xs[i];
+        Out o = xs[i] ? RenderVB(vb, kind, vk, pk, kSemCorner, &vc, &pc) : Out();
+        g_ovr.xf = nullptr;
+        return o;
+    };
+    Out rOn = render(0, kSpecSpec), rZ = render(1, kSpecSpec), rX = render(2, kSpecSpec), uOn = render(0, kUberVSSpecPS);
+    size_t n = 0;
+    int m = rOn.status == "ok" && rZ.status == "ok" ? MaxChanDiff(rOn, rZ, &n) : 255;
+    a.Add(rOn.status == "ok" && m <= 2 && n == 0,
+          Fmt("specialised (%s / %s): the light on the vertex differs from the light 1e-5 away along the normal by up to %d levels (%zu values over 2)",
+              rOn.status.c_str(), rZ.status.c_str(), m, n));
+    m = uOn.status == "ok" && rZ.status == "ok" ? MaxChanDiff(uOn, rZ, &n) : 255;
+    a.Add(uOn.status == "ok" && m <= 2 && n == 0,
+          Fmt("ubershader (%s): the light on the vertex differs from the specialised light 1e-5 away along the normal by up to %d levels (%zu values over 2)",
+              uOn.status.c_str(), m, n));
+    std::string d = Diff(rOn, uOn, true, "specialised", "ubershader");
+    a.Add(d.empty(), "light on the vertex: " + d);
+    m = rX.status == "ok" && rZ.status == "ok" ? MaxChanDiff(rX, rZ, &n) : 0;
+    a.Add(m >= 8 && n > 0, Fmt("vacuity: the light 1e-5 away along +x differs from the one along +z by only %d levels (%zu values over 2)", m, n));
+    for (int i = 0; i < 3; i++)
+    {
+        if (xs[i]) xs[i]->Release();
+        if (xb[i]) xb[i]->Release();
+    }
+    if (vb) vb->Release();
+    a.Emit();
+}
+
 static void PinChecks()
 {
     DefaultSetting().Apply();
+    PinL06();
     PinV3();
     PinV72();
     PinV11();

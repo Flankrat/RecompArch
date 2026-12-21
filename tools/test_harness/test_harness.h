@@ -8,8 +8,10 @@
 //   WriteHostFile(path, bytes)         make a file (and its folders) holding exactly `bytes`
 //   ReadHostFile(path)                 a file's bytes, "" when unreadable
 //   FreshTestRoot("name")              an emptied folder under the temp folder
+//   CheckGoldenLines("what", want, got)  compare recorded text with produced text, line by line
 //   return TestSummary();              print totals; 0 when nothing failed, else 1
 #pragma once
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -57,6 +59,33 @@ inline void LogClear() { test_harness_detail::g_logLines.clear(); }
 
 // A statement: counts one check, reports a false condition with its line and text
 #define CHECK(cond) test_harness_detail::Check(static_cast<bool>(cond), __LINE__, #cond)
+
+// Compares recorded text with what a test produced, line by line, ignoring CR (a checkout may have
+// turned the recorded text's line ends into CR LF). Counts one check per line pair, and for each pair
+// that differs prints the line number with both lines, so a failure names the case that changed.
+// `what` names the recording in those messages. A missing line on either side counts as a difference.
+inline void CheckGoldenLines(const char* what, std::string_view want, std::string_view got)
+{
+    auto nextLine = [](std::string_view& rest, std::string& line) {
+        if (rest.empty()) return false;
+        const size_t end = rest.find('\n');
+        line.assign(rest.substr(0, end));
+        rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+        line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+        return true;
+    };
+    std::string w, g;
+    for (int number = 1;; number++)
+    {
+        const bool haveW = nextLine(want, w), haveG = nextLine(got, g);
+        if (!haveW && !haveG) break;
+        if (!haveW) w = "(no more lines)";
+        if (!haveG) g = "(no more lines)";
+        const bool same = w == g;
+        if (!same) std::printf("%s, line %d differs:\n  want: %s\n  got:  %s\n", what, number, w.c_str(), g.c_str());
+        test_harness_detail::Check(same, __LINE__, "recorded line equals the produced line");
+    }
+}
 
 // Prints the totals; the result is the process exit code
 inline int TestSummary()

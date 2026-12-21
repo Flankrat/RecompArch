@@ -206,9 +206,12 @@ float lightFactor(uint reg, uint light, float3 pos, float3 n)
     }
     else
     {
-        ldir = normalize(xf3(b + 10) - pos.xyz);
+        ldir = xf3(b + 10) - pos.xyz;
         attn = 1.0;
-        if (length(ldir) == 0.0) ldir = n;
+        // (a light exactly on the vertex: normalize of the zero vector is NaN, which length(..) == 0.0 never
+        // catches, so the zero test comes first)
+        if (dot(ldir, ldir) == 0.0) ldir = n;
+        else ldir = normalize(ldir);
     }
     return diffuse == 0 ? attn : diffuse == 2 ? attn * max(0.0, dot(ldir, n)) : attn * dot(ldir, n);
 }

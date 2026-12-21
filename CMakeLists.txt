@@ -846,6 +846,71 @@ if(WIN32 OR LINUX)
                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 endif()
 
+# recomparch_platform_test: the platform layer's small pieces (tools/platform_test): sdl_gamepad.h's
+# SDL pad -> PadState mapping through stand-ins for the three SDL calls (only SDL's headers are
+# used), the SHA-1 / MD5 wrappers against known digests and their file edge cases, and on Linux
+# compat.h's stand-ins for MSVC functions and keys.h. Defined here, after SDL3, for its headers.
+# (Linux's md5.cpp uses rcheevos' MD5, so it links recomp_rcheevos.)
+if(WIN32 OR LINUX)
+    if(WIN32)
+        set(RECOMP_PLATFORM_TEST_DIR runtime/platform/win32)
+    else()
+        set(RECOMP_PLATFORM_TEST_DIR runtime/platform/linux)
+    endif()
+    add_executable(recomparch_platform_test tools/platform_test/main.cpp
+                                            ${RECOMP_PLATFORM_TEST_DIR}/sha1.cpp ${RECOMP_PLATFORM_TEST_DIR}/md5.cpp)
+    target_include_directories(recomparch_platform_test PRIVATE runtime tools/platform_test)
+    target_link_libraries(recomparch_platform_test PRIVATE SDL3::Headers recomp_rcheevos)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_platform_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_platform_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(recomparch_platform_test PRIVATE bcrypt)
+    else()
+        target_compile_options(recomparch_platform_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_include_directories(recomparch_platform_test PRIVATE ${rcheevos_SOURCE_DIR}/src)   # (linux/md5.cpp: rhash/md5.h)
+        # (the test makes compat.h's _wfopen show the mode string it passes to fopen: it stands in for fopen)
+        target_link_options(recomparch_platform_test PRIVATE -static-libstdc++ -static-libgcc -Wl,--wrap=fopen)
+    endif()
+    set_target_properties(recomparch_platform_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_cng_test (Windows only): the SHA-1 / MD5 wrappers' failure paths with the CNG hash calls
+# replaced by ones that fail on demand (tools/platform_test/cng_*). The two wrappers are compiled through
+# one-line files that include cng_fault.h first, so the replacement applies to this test's copy only.
+if(WIN32)
+    add_executable(recomparch_cng_test tools/platform_test/cng_test.cpp tools/platform_test/cng_fake.cpp
+                                       tools/platform_test/cng_sha1.cpp tools/platform_test/cng_md5.cpp)
+    target_include_directories(recomparch_cng_test PRIVATE runtime tools/platform_test)
+    target_compile_options(recomparch_cng_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    target_compile_definitions(recomparch_cng_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(recomparch_cng_test PRIVATE bcrypt)
+    set_target_properties(recomparch_cng_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                  RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
+# recomparch_renderer_test: the renderer (runtime/gx/renderer.cpp, #included whole so its file-private
+# state is reachable) against recording stand-ins for the graphics backend, memory, config and the
+# other subsystems it calls (tools/renderer_test): texture lookup incl. EFB copies, EFB peeks, bypass
+# and display paths. Files it writes go to RENDERER_TEST_DIR or the system temp folder.
+if(WIN32 OR LINUX)
+    add_executable(recomparch_renderer_test tools/renderer_test/main.cpp tools/renderer_test/fakes.cpp)
+    target_include_directories(recomparch_renderer_test PRIVATE runtime runtime/gx tools/renderer_test)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_renderer_test PRIVATE /EHsc /utf-8 /std:c++latest)
+        target_compile_definitions(recomparch_renderer_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(recomparch_renderer_test PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/platform/compat.h)
+        target_link_options(recomparch_renderer_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_renderer_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_renderer_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                       RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+endif()
+
 # ---------------------------------------------------------------- Sentry (sending reports)
 # https://github.com/getsentry/sentry-native (MIT), downloaded at configure time. Only sends
 # a report to the developers when the player presses Send (runtime/report_send.cpp: a crash
