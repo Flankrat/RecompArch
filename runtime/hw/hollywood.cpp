@@ -176,3 +176,14 @@ void IPC_ClearX1()
 {
     s_ctrl.X1 = false;
 }
+
+// The IPC link for the hang watchdog (kernel/crash.cpp), read from its own thread while the game
+// runs: a snapshot, enough to tell an acknowledgement or reply the PPC never took from one
+// that never came
+std::string IPC_DebugState()
+{
+    return std::format("control X1 {} X2 {} Y1 {} Y2 {} IY1 {} IY2 {}; PPC message {:08x}, ARM message {:08x}; "
+                       "PPC interrupt flags {:08x}, mask {:08x}",
+                       (int)s_ctrl.X1, (int)s_ctrl.X2, (int)s_ctrl.Y1, (int)s_ctrl.Y2, (int)s_ctrl.IY1, (int)s_ctrl.IY2,
+                       s_ppc_msg, s_arm_msg, s_ppc_irq_flags, s_ppc_irq_masks);
+}

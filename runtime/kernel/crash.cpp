@@ -133,6 +133,8 @@ extern uint64_t g_excCount[16];                // kernel/threads.cpp: exceptions
 extern std::atomic<bool> g_pauseRequested;     // cpu/cpu.cpp: the game is held
 std::string GX_DebugState();                   // gx/gx_fifo.cpp
 std::string DSP_DebugState();                  // hw/dsp.cpp
+std::string IPC_DebugState();                  // hw/hollywood.cpp (Wii)
+std::string IOS_DebugState();                  // ios/ios.cpp (Wii)
 
 // A guest address the watchdog may read: MEM1 or MEM2 in the cached mirror
 static bool WatchReadable(uint32_t a, uint32_t len = 4)
@@ -189,6 +191,7 @@ static void LogStuckState(const std::string& samples)
     LOG_WARN("watchdog: decrementer {}", armed ? std::format("due in {} ticks", (int64_t)(decAt - now)) : std::string("not armed"));
     LOG_WARN("watchdog: graphics {}", GX_DebugState());
     LOG_WARN("watchdog: DSP {}", DSP_DebugState());
+    if (!g_isGameCube) LOG_WARN("watchdog: IPC {}; IOS {}", IPC_DebugState(), IOS_DebugState());
     if (GuestThread* t = g_curThread)
     {
         // its registers (read while it runs: a snapshot, not exact) and its stack's back chain
