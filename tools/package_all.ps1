@@ -172,8 +172,11 @@ if ($Publish -and $Hub) {
         cmd /d /c "py -3 `"$(Join-Path $PSScriptRoot 'fetch_cores.py')`" $key >> `"$log`" 2>&1"
         if ($LASTEXITCODE -ne 0) { "   fetching $key FAILED (log: $log)"; $failed += 'hub' }
     }
+    # (the cores' ExternalProjects take the pinned LLVM's folder from cmake/llvm-toolchain.cmake,
+    # the windows-clang preset's toolchain file: the same compilers as $compiler names)
+    $toolchain = "`"-DCMAKE_TOOLCHAIN_FILE=$((Join-Path $root 'cmake\llvm-toolchain.cmake') -replace '\\', '/')`""
     if ($failed -notcontains 'hub') {
-        cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
+        cmd /d /c "cmake -S `"$root`" -B `"$bin`" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo $toolchain $compiler -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON `"-DRECOMP_GAMES=$($hubGames -join ';')`" -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= `"-DRECOMP_OUT_DIR=$bin\out`" $vkd3dArg >> `"$log`" 2>&1 && cmake --build `"$bin`" >> `"$log`" 2>&1"
         if ($LASTEXITCODE -ne 0) { "   build FAILED (log: $log)"; $failed += 'hub' }
     }
     if ($failed -notcontains 'hub') {
