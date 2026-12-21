@@ -48,6 +48,10 @@ bool HubGame_OnTop();
 // The playing game's GameCube Controller Adapter for Wii U: a bit per port with a controller
 // plugged in (port 1 = bit 0), or -1 when it has no adapter open (or no game plays)
 int HubGame_AdapterPorts();
+// The playing game has a webcam open ("@@hub camera 1 <name>": the "Camera on" indicator,
+// ui/camera_ui.h), and its name; HubGame_Send("camera-off") closes it at once
+bool HubGame_CameraOn();
+const std::string& HubGame_CameraName();
 
 // The hub saved settings / a controller mapping: a playing game takes them over
 void HubGame_SettingsChanged();

@@ -159,6 +159,11 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="scaled_efb_copies_off">Off (the console\'s resolution)</string>
     <string name="language">Language</string>
     <string name="rumble">Rumble</string>
+    <string name="body_input">Kinect input (Kinect games)</string>
+    <string name="body_input_controller">Controller (no camera)</string>
+    <string name="body_input_webcam">Camera (the phone\'s front camera finds your body)</string>
+    <string name="camera_mirror">The camera mirrors its picture</string>
+    <string name="camera_mirror_about">Only if left and right come out swapped. Pictures stay on the phone: none is saved or sent.</string>
     <string name="player_n">Player %1$d</string>
     <string name="player_n_gc">Player %1$d GameCube controller</string>
     <string name="player_n_wiimote">Player %1$d Wii Remote</string>

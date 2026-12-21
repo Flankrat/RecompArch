@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- the GameCube Microphone (Settings > GameCube slots) records from the phone's microphone -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- a Kinect game's body from the phone's camera (Settings > a game > Kinect input: Camera);
+         asked for only when that is picked, never used otherwise; no picture is saved or sent -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <!-- sending a report when the player presses Send, and looking for app updates -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- handing a downloaded update to Android's installer (the player confirms it) -->

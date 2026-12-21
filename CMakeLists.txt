@@ -341,6 +341,7 @@ elseif(LINUX)
 endif()
 # GameTDB's game titles, built in (titles.inc, for install/title_db.cpp; cmake/titles.cmake)
 include(cmake/titles.cmake)
+include(cmake/pose.cmake)   # webcam body tracking: ONNX Runtime and the pose models (batch 14)
 set_source_files_properties(runtime/install/title_db.cpp PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_BINARY_DIR}/install)
 if(WIN32 OR LINUX)
     FetchContent_MakeAvailable(nod_prebuilt)
@@ -602,14 +603,37 @@ if(WIN32 OR LINUX)
     # the NUI skeleton frame's layout, every race action and its pose, the two-skeleton cap, the
     # menu hand cursor, voice buttons, smoothing and the depth picture (tools/motion_test)
     file(GLOB RECOMP_MOTION_SOURCES CONFIGURE_DEPENDS runtime/motion/*.cpp)
+    # (no camera in the tests: the "none" backend; pictures come from files)
+    recomp_motion_sources(RECOMP_MOTION_SOURCES none)
     add_executable(recomparch_motion_test tools/motion_test/main.cpp ${RECOMP_MOTION_SOURCES})
     target_include_directories(recomparch_motion_test PRIVATE runtime)
+    recomp_pose_target(recomparch_motion_test)
     if(MSVC_FRONTEND)
         target_compile_options(recomparch_motion_test PRIVATE /EHsc /utf-8 /std:c++latest)
     else()
         target_link_options(recomparch_motion_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_motion_test PRIVATE pthread)
     endif()
     set_target_properties(recomparch_motion_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
+                                                   RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
+
+    # recomparch_camera_test: webcam body tracking without a webcam (batch 14, tools/camera_test):
+    # the picture converters, the MediaPipe pre/post-processing, the pose model on a recorded
+    # picture (CC0) when ONNX Runtime and the models were downloaded, the skeleton, the filters,
+    # the race actions from a body, the two-skeleton cap with a camera player, and the camera
+    # rules: in Controller mode no camera or model code runs.
+    add_executable(recomparch_camera_test tools/camera_test/main.cpp ${RECOMP_MOTION_SOURCES})
+    target_include_directories(recomparch_camera_test PRIVATE runtime)
+    target_compile_definitions(recomparch_camera_test PRIVATE RECOMP_CAMERA_TEST_DATA="${CMAKE_SOURCE_DIR}/tools/camera_test")
+    recomp_pose_target(recomparch_camera_test)
+    if(MSVC_FRONTEND)
+        target_compile_options(recomparch_camera_test PRIVATE /EHsc /utf-8 /std:c++latest)
+    else()
+        target_link_options(recomparch_camera_test PRIVATE -static-libstdc++ -static-libgcc)
+        target_link_libraries(recomparch_camera_test PRIVATE pthread)
+    endif()
+    set_target_properties(recomparch_camera_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RECOMP_OUT_DIR}
                                                    RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RECOMP_OUT_DIR})
 
@@ -1083,6 +1107,16 @@ list(FILTER PLATFORM_SOURCES EXCLUDE REGEX "/sha1[.]cpp$")
 # linux/md5.cpp includes rcheevos' rhash/md5.h (Deutsch's MD5; Linux and Android): its folder for that file only
 set_source_files_properties(runtime/platform/linux/md5.cpp PROPERTIES INCLUDE_DIRECTORIES ${rcheevos_SOURCE_DIR}/src)
 list(APPEND RUNTIME_SOURCES ${PLATFORM_SOURCES})
+# the webcam's capture backend for this platform (runtime/motion, batch 14)
+if(WIN32)
+    recomp_motion_sources(RUNTIME_SOURCES win32)
+elseif(ANDROID)
+    recomp_motion_sources(RUNTIME_SOURCES android)
+elseif(LINUX)
+    recomp_motion_sources(RUNTIME_SOURCES v4l2)
+else()
+    recomp_motion_sources(RUNTIME_SOURCES none)
+endif()
 # Dolphin's DSP core and interpreter (runtime/audio/dsp_lle, the DSP emulated at the instruction
 # level): their includes are Dolphin's ("Common/...", "Core/DSP/..."), rooted at that folder, for
 # those files only
@@ -1245,12 +1279,16 @@ if(WIN32)
     target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta winhttp windowscodecs bcrypt d3d11 dxgi d3dcompiler xinput SDL3::SDL3-static winmm ole32 uuid shell32 xaudio2 dbghelp hid setupapi bthprops ws2_32 winusb opengl32)
 elseif(ANDROID)
     # log: logcat; android: the app's surface; aaudio: sound (Vulkan is loaded at run time)
-    target_link_libraries(RecompArch PRIVATE recomp_installer recomp_archive recomp_json recomp_xdelta vkd3d_shader log android aaudio dl m)
+    target_link_libraries(RecompArch PRIVATE recomp_installer recomp_archive recomp_json recomp_xdelta vkd3d_shader log android aaudio dl m
+                                         camera2ndk mediandk)   # (the webcam: runtime/motion/camera_capture_android.cpp)
     # every symbol defined (a shared library otherwise links with missing ones)
     target_link_options(RecompArch PRIVATE -Wl,--no-undefined)
 else()
     target_link_libraries(RecompArch PRIVATE recomp_installer imgui recomp_archive recomp_json recomp_xdelta SDL3::SDL3 dxvk vkd3d_shader pthread dl)
 endif()
+# the webcam's pose estimator: ONNX Runtime's headers (its library is loaded at run time, never
+# linked: runtime/motion/pose_onnx.cpp; cmake/pose.cmake)
+recomp_pose_target(RecompArch)
 # sending reports the player chooses to send (runtime/report_send.cpp)
 target_link_libraries(RecompArch PRIVATE sentry::sentry)
 # post-processing shaders, GLSL to HLSL (runtime/gx/glsl_hlsl.cpp)

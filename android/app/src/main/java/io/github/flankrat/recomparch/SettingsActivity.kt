@@ -367,6 +367,23 @@ class SettingsActivity : AppCompatActivity() {
                     arrayOf(none) + gc, arrayOf("") + gc)
                 if (wii.isNotEmpty()) for (i in 1..4) list(input, "input/wiimote_profile$i", getString(R.string.wii_profile_n, i),
                     arrayOf(none) + wii, arrayOf("") + wii)
+                // a Kinect game's body (config.ini body_input; runtime/motion, batch 14): Controller
+                // by default, or the phone's camera. Only a game's own settings offer the camera
+                // (off by default, per game), and the CAMERA permission is asked for only when
+                // Webcam is picked here, never before; the pose models are copied out of the APK
+                // then too (PoseModels).
+                list(input, "input/body_input", R.string.body_input,
+                    arrayOf(getString(R.string.body_input_controller), getString(R.string.body_input_webcam)),
+                    arrayOf("controller", "webcam")).setOnPreferenceChangeListener { _, value ->
+                    if (value == "webcam") {
+                        val app = requireContext().applicationContext
+                        Thread { PoseModels.ensure(app) }.start()   // (17 MB: not on the screen's thread)
+                        if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
+                            requestPermissions(arrayOf(Manifest.permission.CAMERA), 2)
+                    }
+                    true
+                }
+                switch(input, "input/camera_mirror", R.string.camera_mirror, R.string.camera_mirror_about)
             }
             // DSU (cemuhook) motion servers: phone apps and PC tools that send a controller's motion
             switch(input, "input/dsu_enabled", R.string.dsu, R.string.dsu_about)

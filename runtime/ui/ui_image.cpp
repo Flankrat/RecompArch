@@ -129,6 +129,8 @@ void Worker()
 }
 }   // namespace
 
+ID3D11Device* UiImage_Device() { return s_textureDevice; }
+
 void UiImage_SetDevice(ID3D11Device* device)
 {
     std::lock_guard lock(s_lock);

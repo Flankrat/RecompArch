@@ -237,6 +237,13 @@ jobs:
       - name: recomparch_motion_test
         run: out/recomparch_motion_test
 
+      # webcam body tracking without a webcam (batch 14): the camera rules, the pose model on a
+      # recorded picture (the build downloads ONNX Runtime and the models: cmake/pose.cmake)
+      - name: recomparch_camera_test
+        env:
+          RECOMP_CAMERA_TEST_NEED_MODEL: "1"
+        run: out/recomparch_camera_test
+
       # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
       # prints the ReXGlue SDK version and checks that RecompArch's driver modules (audio meter,
       # headless UI) build against it and offer their drivers; the original Xbox

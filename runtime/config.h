@@ -99,6 +99,12 @@ struct Config
     std::string padProfile[4];           // per-port controller profile names
     std::string wiimoteProfile[4];
     std::string xboxProfile[4];
+    // a Kinect game's body (runtime/motion): "controller" (the default: posed from the controls,
+    // no camera), "webcam" (batch 14: a webcam's picture, ONNX Runtime + the pose model); batch 13
+    // adds "kinect1" / "kinect2". Meant per game: the hub offers the camera only in a game's settings.
+    std::string bodyInput = "controller";
+    std::string cameraDevice;            // the webcam by name ("": the first; Android: the front one)
+    bool cameraMirror = false;           // the webcam hands over a mirrored picture
     std::string bind[12] = { "A", "X", "B", "Y", "RB", "LB", "START", "BACK", "LS", "RS", "RT", "LT" };   // per kBindActions
 
     // ---- [Keyboard]: per kKeyActions, comma-separated key names

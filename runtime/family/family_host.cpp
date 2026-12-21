@@ -18,7 +18,15 @@
 #include "input/mapping.h"
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
+#include "motion/camera_gate.h"
+#include "motion/camera_player.h"
 #include "motion/motion_service.h"
+#ifdef RECOMP_HAS_POSE
+#include "motion/pose_onnx.h"
+#endif
+#ifdef __ANDROID__
+#include "platform/android/android.h"
+#endif
 #include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/window.h"
@@ -287,6 +295,64 @@ motion::MotionService* s_motion = nullptr;   // (lives until the process ends, l
 
 motion::MotionService* MotionStarted() { std::lock_guard g(s_motionLock); return s_motion; }
 
+// ---- the body's source (batch 14): the game's [Input] body_input. Controller (the default):
+// nothing camera-related runs at all. Webcam: a camera player (camera, then the pose model, on
+// its own thread) for player 1; the camera rules are motion/camera_gate.h's. Batch 13 adds its
+// Kinect sensors here ("kinect1" / "kinect2").
+std::recursive_mutex s_bodyLock;   // (the settings reload, the game's first tick and the off switch)
+std::shared_ptr<motion::CameraPlayer> s_camera;
+std::string s_bodySource;   // what s_camera was started for: "mode|device|mirror"
+
+void StopCamera(motion::MotionService& m)
+{
+    std::lock_guard g(s_bodyLock);
+    m.SetCamera(nullptr);
+    if (s_camera)
+    {
+        s_camera->Stop();   // (the camera closes before this returns: the light goes off)
+        s_camera.reset();
+        LOG_INFO("motion: the webcam is off; player 1's body comes from the controls");
+    }
+}
+
+void StartBodySource(motion::MotionService& m)
+{
+    std::lock_guard g(s_bodyLock);
+    const Config& c = g_config;
+    const std::string want = c.bodyInput + "|" + c.cameraDevice + "|" + (c.cameraMirror ? "1" : "0");
+    if (want == s_bodySource) return;
+    s_bodySource = want;
+    StopCamera(m);
+    if (!motion::BodyInputUsesWebcam(c.bodyInput)) return;   // (Controller: nothing more)
+    motion::CameraGate::SetLogSink([](const char* line) { LOG_INFO("{}", line); });   // (the camera code's lines into the log)
+#ifdef RECOMP_HAS_POSE
+#ifdef __ANDROID__
+    motion::SetPoseFolder(Android_AppDir() / "pose");   // (the app copies the models there from its APK)
+#else
+    motion::SetPoseFolder(Platform_ExeDir() / "pose");
+#endif
+#endif
+    motion::CameraPlayer::Options o;
+    o.device = c.cameraDevice;
+    o.mirrored = c.cameraMirror;
+    // test runs with no camera: a recorded picture stands in for it (never a device)
+    if (const char* pic = std::getenv("RECOMP_CAMERA_TEST_PICTURE"); pic && *pic)
+    {
+        const std::string path = pic;
+        o.openCapture = [path](std::string& why) { return motion::OpenRecordedPicture(path, why); };
+        LOG_INFO("motion: RECOMP_CAMERA_TEST_PICTURE: the recorded picture {} stands in for the camera", path);
+    }
+    s_camera = motion::StartCameraFor(c.bodyInput, o);
+    m.SetCamera(s_camera);
+    // the hub's "Camera on" badge, button and hotkey ("camera-off", hub_link.cpp): off at once
+    motion::CameraGate::SetOffHandler([&m] {
+        StopCamera(m);
+        Notice_Post(NoticeKind::Info, "Camera off", "The webcam is off for this game session; the controls play player 1.");
+    });
+    LOG_INFO("motion: webcam body tracking for player 1 (camera \"{}\"{}); opening the camera and the pose model",
+             c.cameraDevice.empty() ? "the first" : c.cameraDevice, c.cameraMirror ? ", mirrored" : "");
+}
+
 motion::MotionService& MotionStart()
 {
     std::lock_guard g(s_motionLock);
@@ -303,7 +369,8 @@ motion::MotionService& MotionStart()
         });
         // (unattended test runs steer the menu cursor from the centre, as FRR's tests do)
         if (const char* c = std::getenv("RECOMP_MOTION_HAND_CENTRED"); c && *c && *c != '0') s_motion->SetStartCentred(true);
-        LOG_INFO("motion: Kinect input made from the controls is on (posed body, at most 2 players; no camera)");
+        LOG_INFO("motion: Kinect input made from the controls is on (posed body, at most 2 players)");
+        StartBodySource(*s_motion);
     }
     return *s_motion;
 }
@@ -406,8 +473,12 @@ const RaFamily* const* FamilyHost_List(size_t& count)
 
 void FamilyHost_SettingsChanged()
 {
-    std::lock_guard g(s_settingsLock);
-    s_settingTexts.clear();
+    {
+        std::lock_guard g(s_settingsLock);
+        s_settingTexts.clear();
+    }
+    // the body's source, if a Kinect game started the motion service (Controller: the camera closes)
+    if (motion::MotionService* m = MotionStarted()) StartBodySource(*m);
 }
 
 void FamilyHost_TakeFamilySettings(const std::map<std::string, std::string>& rows)
