@@ -36,6 +36,7 @@ def find_recipe(game):
                 r = json.load(f)
             if r.get('core') != 'core_xbox':
                 sys.exit(f'{game} is not an original Xbox recipe (core {r.get("core")})')
+            r['_dir'] = os.path.dirname(p)
             return r
     sys.exit(f'no recipe recipes/<console>/{game}/recipe.json')
 
@@ -85,8 +86,16 @@ def main():
     # merged into this game's own databases, the targets seed the function detection and the
     # sites let the recompiler call their few targets directly. Cumulative: every run of the
     # program and every build adds to them, so a game reaches more of its code each time.
+    # The recipe carries the databases the developers' runs gathered (recipes/xbox/<game>/
+    # icall_targets.json and icall_sites.json): a player's first build starts from them, so the
+    # game runs from its first start rather than only after a run of its own fed them (Sonic
+    # Riders built without them stopped after 14 s on calls into code the sweep missed).
     targets_db = os.path.join(out, 'icall_targets.json')
     sites_db = os.path.join(out, 'icall_sites.json')
+    for db in (targets_db, sites_db):
+        seed = os.path.join(recipe['_dir'], os.path.basename(db))
+        if not os.path.exists(db) and os.path.exists(seed):
+            shutil.copyfile(seed, db)
     dump = os.path.join(os.path.dirname(xbe), 'icall_targets.dump')
     if os.path.exists(dump):
         run(a.toolkit, ['tools.recomp.icall_feedback', '--db', targets_db, 'merge', dump, '--sites-db', sites_db])
