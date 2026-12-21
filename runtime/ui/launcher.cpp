@@ -761,10 +761,17 @@ void DrawBuild(State& st)
         // the build kit (tools/build_game_code.py -> tools/build_xbox_code.py; batch 10)
         ImGui::TextColored(amber, st.outdated ? "This program's update changed how the game's library is built."
                                               : "The game's library needs to be built on this PC first.");
+#ifdef _WIN32
         ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code (10 to 30 minutes for an "
                            "Xbox 360 game, a few for an Xbox one; nothing is downloaded). Xbox and Xbox 360 games use "
                            "Microsoft's C++ libraries for it: Visual Studio or its free Build Tools with \"Desktop "
                            "development with C++\" must be installed on this PC.");
+#else
+        // (Linux: only Xbox 360 games; they use the system's C++ library, CMake and Ninja)
+        ImGui::TextWrapped("Build step on this machine turns your own disc data into PC code (10 to 30 minutes for an "
+                           "Xbox 360 game; nothing is downloaded). It uses your system's C++ library, CMake and Ninja: on "
+                           "Debian or Ubuntu, sudo apt install g++ cmake ninja-build.");
+#endif
         if (!st.unplayableReason.empty()) ImGui::TextDisabled("(%s)", st.unplayableReason.c_str());
     }
     else
@@ -2644,10 +2651,13 @@ void DrawBuildAll(State& st)
                     std::vector<BuildQueueItem> items;
                     for (size_t i = 0; i < st.buildAllFound.size(); i++)
                         if (st.buildAllPick[i]) items.push_back(st.buildAllFound[i]);
+                    st.buildAllError.clear();
                     if (!items.empty() && !BuildQueue_Start(items, st.buildAllError)) LOG_WARN("build all: {}", st.buildAllError);
                 }
                 ImGui::EndDisabled();
                 if (!why.empty() && !GameBuild_Available(why)) ImGui::TextColored(red, "Games can't be built here: %s.", why.c_str());
+                // the queue couldn't start (BuildQueue_Start said why), as one game's build shows its error
+                if (!st.buildAllError.empty()) ImGui::TextColored(red, "The build didn't start: %s", st.buildAllError.c_str());
             }
         }
         else
@@ -2702,10 +2712,15 @@ void DrawBuildAll(State& st)
                         else ImGui::TextColored(green, "built");
                         break;
                     case BuildQueueItem::State::Failed:
-                        ImGui::TextColored(red, "failed");
-                        if (ImGui::IsItemHovered())
-                            ImGui::SetTooltip("%s%s%s", it.message.c_str(), it.game ? "\nIts log: " : "",
-                                              it.game ? GameBuild_Log(*it.game).string().c_str() : "");
+                        // shown in the window itself, as one game's own build shows its failure
+                        // (the red "The build didn't work" line and "Its log: <path>"): before,
+                        // the reason and the log were only in a tooltip over "failed"
+                        ImGui::PushTextWrapPos(0.0f);   // (long reasons and paths wrap inside the column)
+                        ImGui::PushStyleColor(ImGuiCol_Text, red);
+                        ImGui::TextWrapped("failed: %s", it.message.c_str());
+                        ImGui::PopStyleColor();
+                        if (it.game) ImGui::TextDisabled("Its log: %s", GameBuild_Log(*it.game).string().c_str());
+                        ImGui::PopTextWrapPos();
                         break;
                     case BuildQueueItem::State::Building:
                     {

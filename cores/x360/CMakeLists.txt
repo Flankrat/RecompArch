@@ -44,6 +44,11 @@ set(RECOMP_GAME_INSTALL_DIR "${RECOMPARCH_ROOT}/game" CACHE PATH "Folder holding
 # only the listed game's console family library, no program, self-test or icon. The SDK is the
 # one the release ships (REXSDK_PREFIX).
 option(RECOMP_CORE_PLAYER_BUILD "Build only the games' console family libraries (a player's build kit)" OFF)
+# Linux, a player's build: where the game's library will sit (games/<Name>/game_code/) is not next
+# to ReXGlue's .so files, so its run path also names the kit's SDK, relative to the library
+# ($ORIGIN/../../../cores/x360/sdk/lib; tools/build_xbox_code.py passes it). A developer's build
+# has them one folder up, which the run path has always had.
+set(RECOMP_X360_FAMILY_RPATH "" CACHE STRING "Linux: more run path entries of the games' console family libraries")
 # No game at all (a release's own build: the program holds no game code; cmake/cores.cmake sets
 # it when RECOMP_BUILD_GAME_CODE is off), only the SDK and the self-test
 option(RECOMP_CORE_NO_GAMES "Build no game, even an installed one" OFF)

@@ -142,6 +142,10 @@ held).
    [Visual Studio or its free Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
    with **Desktop development with C++** first (it includes the C++ CMake tools the build uses).
    The launcher says so if they are missing.
+   Xbox 360 games (Linux; the original Xbox's are not built on Linux yet): the same button, with
+   your system's C++ library, CMake and Ninja (Debian / Ubuntu:
+   `sudo apt install g++ cmake ninja-build`; the launcher says so if they are missing); the
+   release brings ReXGlue's SDK in `cores/x360/sdk/`.
 4. Press **Play**.
 
 What the build uses comes with the program, in its folder: `tools/` (the build scripts),
@@ -198,8 +202,9 @@ Linux program (SDL3; Direct3D 11 through dxvk-native, Vulkan or OpenGL), with it
 kit: **Build the game's code** makes the game's `.so` library on Linux itself. Installed
 games, saves and settings stay in its folder, as on Windows. The Windows build also runs
 under Proton or Wine. Requirements, the Steam Deck setup and troubleshooting are in
-[docs/linux.md](docs/linux.md). Xbox 360 games play on Linux too, from a build with the cores
-(below), in a window of their own drawn with Vulkan; the original Xbox core is Windows-only so far.
+[docs/linux.md](docs/linux.md). Xbox 360 games play on Linux too (the release has the core;
+their library is built from your disc, see "Build the game's code" above), in a window of their
+own drawn with Vulkan; the original Xbox core is Windows-only so far.
 
 **Game > Add to Steam** (Windows and Linux) puts the chosen game in your Steam library as a
 non-Steam game, with its box art: starting it from Steam (Big Picture, the Steam Deck's Game

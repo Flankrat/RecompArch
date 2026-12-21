@@ -13,8 +13,11 @@ xbe_parser (section layout), disasm (functions; the recipe's "extra_sections" ar
 the XDK libraries the game links, e.g. D3D and DSOUND), func_id, abi_analysis (calling
 conventions) and recomp (--split 250). The C goes to out/xbox/<game>/gen/ in the repo,
 which cores/xbox's CMake build picks up; it is the game's own code, so it stays out of the
-repo (out/ is ignored). The pipeline keeps its own intermediate files in the toolkit's
-tools/*/output/ folders. Needs Python 3.10+ with capstone (pip install capstone).
+repo (out/ is ignored). The pipeline's intermediate files (functions, identified functions, calling
+conventions, summaries) go to <out>/<game>/pipeline/ next to gen/: every step is told where to read
+and write, so nothing lands in the toolkit's own tools/*/output/ folders, and no Python bytecode is
+written into the toolkit either (a packaged build kit stays read-only; a developer's checkout stays
+clean). Needs Python 3.10+ with capstone (pip install capstone).
 """
 import argparse
 import json
@@ -50,7 +53,9 @@ def run(toolkit, args):
     t = time.time()
     step = ('import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); m = sys.argv.pop(1); '
             'runpy.run_module(m, run_name="__main__", alter_sys=True)')
-    r = subprocess.run([sys.executable, '-c', step, toolkit] + args, cwd=toolkit)
+    # (-B / PYTHONDONTWRITEBYTECODE: no __pycache__ folders written into the toolkit)
+    r = subprocess.run([sys.executable, '-B', '-c', step, toolkit] + args, cwd=toolkit,
+                       env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
     if r.returncode != 0:
         sys.exit(f'step failed: {args[0]} (exit {r.returncode})')
     print(f'  ({time.time() - t:.0f} s)', flush=True)
@@ -96,19 +101,32 @@ def main():
         seed = os.path.join(recipe['_dir'], os.path.basename(db))
         if not os.path.exists(db) and os.path.exists(seed):
             shutil.copyfile(seed, db)
+    # The pipeline's own files (each step's output folder; the toolkit's defaults would be
+    # <toolkit>/tools/<step>/output/, which a packaged kit must not be written to, and which
+    # would also mix two games' files in one place).
+    pipe = os.path.join(out, 'pipeline')
+    d_disasm, d_func_id, d_abi, d_recomp = (os.path.join(pipe, n) for n in ('disasm', 'func_id', 'abi_analysis', 'recomp'))
+    for d in (d_disasm, d_func_id, d_abi, d_recomp):
+        os.makedirs(d, exist_ok=True)
+    functions = os.path.join(d_disasm, 'functions.json')
     dump = os.path.join(os.path.dirname(xbe), 'icall_targets.dump')
     if os.path.exists(dump):
-        run(a.toolkit, ['tools.recomp.icall_feedback', '--db', targets_db, 'merge', dump, '--sites-db', sites_db])
+        # (--functions: the function list of this game's own earlier run, not the toolkit's)
+        run(a.toolkit, ['tools.recomp.icall_feedback', '--db', targets_db, '--functions', functions,
+                        'merge', dump, '--sites-db', sites_db])
 
     run(a.toolkit, ['tools.xbe_parser', work_xbe, '--json', analysis])
-    disasm = ['tools.disasm', work_xbe, '--text-only']
+    disasm = ['tools.disasm', work_xbe, '--text-only', '-o', d_disasm]
     if recipe.get('extra_sections'):
         disasm += ['--extra-sections', ','.join(recipe['extra_sections'])]
     if os.path.exists(targets_db):
         disasm += ['--seed-functions', targets_db]
     run(a.toolkit, disasm)
-    run(a.toolkit, ['tools.func_id', work_xbe])
-    run(a.toolkit, ['tools.abi_analysis', work_xbe])
+    run(a.toolkit, ['tools.func_id', work_xbe, '--functions', functions,
+                    '--strings', os.path.join(d_disasm, 'strings.json'),
+                    '--xrefs', os.path.join(d_disasm, 'xrefs.json'), '-o', d_func_id])
+    run(a.toolkit, ['tools.abi_analysis', work_xbe, '--disasm-dir', d_disasm, '--func-id-dir', d_func_id,
+                    '--output-dir', d_abi])
     # a fresh gen/: chunks of an earlier run must not linger (the build globs every .c),
     # but an edited recomp_types.h is kept (the pipeline never overwrites it)
     if os.path.isdir(gen):
@@ -116,7 +134,8 @@ def main():
             if f.endswith('.c'):
                 os.remove(os.path.join(gen, f))
     os.makedirs(gen, exist_ok=True)
-    recomp = ['tools.recomp', work_xbe, '--all', '--split', '250', '--gen-dir', gen]
+    recomp = ['tools.recomp', work_xbe, '--all', '--split', '250', '--gen-dir', gen, '-o', d_recomp,
+              '--disasm-dir', d_disasm, '--func-id-dir', d_func_id, '--abi-dir', d_abi]
     if os.path.exists(sites_db):
         recomp += ['--icall-sites', sites_db]
     run(a.toolkit, recomp)

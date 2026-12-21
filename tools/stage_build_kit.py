@@ -38,6 +38,13 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
 Microsoft's C++ libraries and Windows SDK, which the build needs too, can't be shipped: the player
 installs Visual Studio or its Build Tools (tools/build_xbox_code.py says so when they are missing).
 
+--cores-build with --platform linux (tools/package_linux_hub.sh): the Xbox 360 part only (the original
+Xbox core isn't built on Linux yet): cores/x360/ with sdk/ (ReXGlue's SDK as the Linux build made
+it: lib/ with its .so files and static libraries, bin/rexglue, include/, licenses/), its licences
+and the kit's stamp over them. No xboxrecomp and no capstone (they are the original Xbox's). The
+player's PC needs CMake, Ninja and a C++ library (the g++ package) for the build, as Windows
+players need the Build Tools (tools/build_xbox_code.py).
+
 Usage:
   python tools/stage_build_kit.py --dest <app folder> [--app RecompArch_Brawl] [--platform windows|linux|android]
       [--cores-build <the program's build folder, with cores/rexglue-install>]
@@ -109,19 +116,22 @@ def find_capstone():
     return None
 
 
-def stage_cores(dest, cores_build):
-    """The Xbox / Xbox 360 part of the kit (see the top). Returns the number of files."""
+def stage_cores(dest, cores_build, platform='windows'):
+    """The Xbox / Xbox 360 part of the kit (see the top; Linux: the Xbox 360's). Returns the
+    number of files."""
     import build_xbox_code
+    windows = platform == 'windows'
+    consoles = ('x360', 'xbox') if windows else ('x360',)   # (the original Xbox isn't built on Linux yet)
     n = 0
     stamp_parts = []
     # the cores' own CMake projects as committed (their sources, templates, patches, licences)
-    for rel in tracked('cores/x360', 'cores/xbox'):
+    for rel in tracked(*(f'cores/{c}' for c in consoles)):
         copy_file(os.path.join(REPO, *rel.split('/')), os.path.join(dest, *rel.split('/')))
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
         n += 1
     # what they build against that the program's own files hold: the family interface (already
     # in the kit's runtime/), the Xbox recipes (already in recipes/), the pinned compiler
-    for rel in tracked('runtime/family/family.h', 'recipes/x360', 'recipes/xbox', 'tools/fetch_toolchain.py',
+    for rel in tracked('runtime/family/family.h', *(f'recipes/{c}' for c in consoles), 'tools/fetch_toolchain.py',
                        'tools/build_xbox_code.py'):
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
     # ReXGlue's SDK as the program's build installed it (the same build its DLLs are from)
@@ -138,7 +148,7 @@ def stage_cores(dest, cores_build):
             copy_file(src, os.path.join(sdk_dest, os.path.relpath(src, sdk)))
             n += 1
     # the patched toolkits' sources: xboxrecomp's for the build, both stamps for the kit's stamp
-    for key in ('rexglue', 'xboxrecomp'):
+    for key in (('rexglue', 'xboxrecomp') if windows else ('rexglue',)):
         d = subprocess.run([sys.executable, os.path.join(TOOLS, 'fetch_cores.py'), '--print-dir', key],
                            capture_output=True, text=True).stdout.strip()
         mark = os.path.join(d, '.recomparch-source')
@@ -181,7 +191,7 @@ def stage_cores(dest, cores_build):
         for f in glob.glob(os.path.join(d, 'LICENSES', '*')):
             copy_file(f, os.path.join(lic, 'xboxrecomp-' + os.path.basename(f)))
     # the cores' own licence (MIT: cores/x360, cores/xbox, family.h) next to the others too
-    for console in ('x360', 'xbox'):
+    for console in consoles:
         copy_file(os.path.join(REPO, 'cores', console, 'LICENSE'),
                   os.path.join(dest, 'licenses', f'RecompArch-cores-{console}-LICENSE.txt'))
     # ReXGlue's licences (its own and its parts') where the package's licences are
@@ -194,6 +204,10 @@ def stage_cores(dest, cores_build):
             copy_file(os.path.join(sdk, 'bin', f), os.path.join(dest, 'licenses', 'rexglue', f))
     if os.path.exists(os.path.join(sdk, 'LICENSE')):
         copy_file(os.path.join(sdk, 'LICENSE'), os.path.join(dest, 'licenses', 'rexglue', 'LICENSE.txt'))
+    if not windows:
+        stamp = build_xbox_code.write_kit_stamp(dest, stamp_parts)
+        print(f'{n} Xbox 360 build kit files in {dest}/cores (kit stamp {stamp})')
+        return n
     # capstone for xboxrecomp's pipeline, in the kit's Python's own folder (its ._pth lists it)
     cap = find_capstone()
     if not cap or not os.path.exists(os.path.join(cap, '__init__.py')):
@@ -225,8 +239,8 @@ def main():
     ap.add_argument('--cores-build', help="Windows: the program's build folder (with cores/rexglue-install): "
                                           'also stage the Xbox / Xbox 360 build kit (see the top)')
     a = ap.parse_args()
-    if a.cores_build and a.platform != 'windows':
-        sys.exit('stage_build_kit: --cores-build is for the Windows kit for now (Linux: batch 11, Android: batch 12)')
+    if a.cores_build and a.platform not in ('windows', 'linux'):
+        sys.exit('stage_build_kit: --cores-build is for the Windows and Linux kits (Android builds the Xbox 360 library in its own app)')
     files = kit_files()
     for rel in files:
         dst = os.path.join(a.dest, *rel.split('/'))
@@ -240,7 +254,7 @@ def main():
     if a.platform == 'android':
         return
     if a.cores_build:
-        stage_cores(a.dest, os.path.abspath(a.cores_build))
+        stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform)
     sys.argv = [sys.argv[0], '--dest', a.dest, '--app', a.app, '--platform', a.platform, '--cache', a.cache]
     fetch_toolchain.main()
 

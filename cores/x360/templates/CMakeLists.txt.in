@@ -62,6 +62,7 @@ if(ANDROID)
 endif()
 if(UNIX AND NOT ANDROID AND NOT APPLE)
     # (rexglue_setup_target gave it $ORIGIN, built with that run path)
-    set_target_properties(@RX_NAME@_family PROPERTIES PREFIX "" INSTALL_RPATH "$ORIGIN;$ORIGIN/.."
+    # (and the kit's SDK when a player's build says where it is, RECOMP_X360_FAMILY_RPATH)
+    set_target_properties(@RX_NAME@_family PROPERTIES PREFIX "" INSTALL_RPATH "@RX_FAMILY_RPATH@"
         LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@_family$<0:>")
 endif()

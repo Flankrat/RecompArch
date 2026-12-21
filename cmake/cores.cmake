@@ -44,6 +44,10 @@ endif()
 include(ExternalProject)
 find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
 
+# (OFF: no original Xbox core at all. The Linux release (tools/package_linux_hub.sh) packages the
+# Xbox 360 core only: the original Xbox's games are not built on Linux yet, so a release build has
+# no use for its runtime libraries (SDL2, OpenGL, OpenSSL, FFmpeg dev packages) either.)
+option(RECOMP_CORE_XBOX "Build the original Xbox core (cores/xbox) too" ON)
 set(RECOMP_CORE_GAMES "" CACHE STRING "Xbox 360 / Xbox games the cores build (recipe folder names, ;-separated); empty: every installed one")
 set(RECOMP_REXGLUE_SRC "" CACHE PATH "ReXGlue SDK source with RecompArch's patches (empty: the one tools/fetch_cores.py fetched)")
 set(RECOMP_XBOXRECOMP_SRC "" CACHE PATH "xboxrecomp source (empty: the one tools/fetch_cores.py fetched)")
@@ -60,6 +64,56 @@ function(_recomp_core_source key out)
     endif()
     file(TO_CMAKE_PATH "${dir}" dir)
     set(${out} "${dir}" PARENT_SCOPE)
+endfunction()
+
+# A sub-build's own build folder remembers the source folder it was set up for (its CMakeCache.txt:
+# CMAKE_HOME_DIRECTORY, and the settings this file passes on). The toolkits' fetched folders are
+# named by a hash of their pinned commit and patches (tools/fetch_cores.py: rexglue-sdk-0.15.0-<hash>),
+# so every new patch moves the source to a new folder, and CMake then refuses the old build folder
+# ("The current CMakeCache.txt directory ... is different than the directory ... where
+# CMakeCache.txt was created" / "source does not match the source used to generate cache"). That
+# stopped every existing build after every ReXGlue patch, and each developer had to move
+# <build>/rexglue_sdk-prefix and <build>/cores/rexglue-build aside by hand (twice in one day in
+# batches 10 and 11). So each configure of this project looks first: a sub-build folder whose
+# cache names another source (or another value of a setting checked below) is removed together
+# with its ExternalProject step stamps, and that sub-build starts fresh. It would be rebuilt in
+# full anyway (every compile command names the old folder); only the refusal is avoided. A
+# folder that matches is left alone, so an unchanged source still builds incrementally.
+#   _recomp_core_fresh_build(<name> <build folder> <the source folder it must be set up for>
+#                            [<CACHE_VARIABLE>=<value it must have> ...])
+function(_recomp_core_fresh_build name bld src)
+    set(cache "${bld}/CMakeCache.txt")
+    if(NOT EXISTS "${cache}")
+        return()
+    endif()
+    set(want "CMAKE_HOME_DIRECTORY=${src}" ${ARGN})
+    set(stale "")
+    foreach(pair IN LISTS want)
+        string(FIND "${pair}" "=" eq)
+        string(SUBSTRING "${pair}" 0 ${eq} key)
+        math(EXPR vstart "${eq} + 1")
+        string(SUBSTRING "${pair}" ${vstart} -1 expected)
+        file(STRINGS "${cache}" line REGEX "^${key}:[A-Z]+=" LIMIT_COUNT 1)
+        if(NOT line)
+            continue()   # (a setting the folder's cache never had: nothing to compare)
+        endif()
+        string(REGEX REPLACE "^[^=]*=" "" have "${line}")
+        # (paths: the same folder spelled with another slash or drive letter case is the same)
+        file(TO_CMAKE_PATH "${have}" have_n)
+        file(TO_CMAKE_PATH "${expected}" expected_n)
+        if(CMAKE_HOST_WIN32)
+            string(TOLOWER "${have_n}" have_n)
+            string(TOLOWER "${expected_n}" expected_n)
+        endif()
+        if(NOT have_n STREQUAL expected_n)
+            list(APPEND stale "${key} (was ${have}, now ${expected})")
+        endif()
+    endforeach()
+    if(stale)
+        string(REPLACE ";" "; " stale_text "${stale}")
+        message(STATUS "Cores: ${name}'s build folder was set up for another ${stale_text}: starting it afresh")
+        file(REMOVE_RECURSE "${bld}" "${CMAKE_BINARY_DIR}/${name}-prefix")
+    endif()
 endfunction()
 
 set(_cores "${CMAKE_BINARY_DIR}/cores")
@@ -124,6 +178,7 @@ else()
     endif()
 endif()
 
+_recomp_core_fresh_build(rexglue_sdk "${_cores}/rexglue-build" "${_rexglue_src}")
 ExternalProject_Add(rexglue_sdk
     SOURCE_DIR "${_rexglue_src}"
     BINARY_DIR "${_cores}/rexglue-build"
@@ -134,6 +189,8 @@ ExternalProject_Add(rexglue_sdk
     # (always asked: Ninja then rebuilds only what changed, so a patched source is picked up)
     BUILD_ALWAYS ON)
 
+_recomp_core_fresh_build(core_x360 "${_cores}/x360-build" "${CMAKE_SOURCE_DIR}/cores/x360"
+                         "REXSDK_PREFIX=${_cores}/rexglue-install")
 ExternalProject_Add(core_x360
     SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/x360"
     BINARY_DIR "${_cores}/x360-build"
@@ -155,12 +212,16 @@ set(_core_targets core_x360)
 # build). Linux (batch 11): clang and lld of the pinned LLVM; xboxrecomp's POSIX runtime libraries
 # (SDL2, OpenGL through libepoxy, OpenSSL) and the self-test build, the games' console family
 # libraries not yet (cores/xbox/game.cmake says what is missing).
-if(RECOMP_XBOXRECOMP_SRC)
+if(NOT RECOMP_CORE_XBOX)
+    message(STATUS "Cores: the original Xbox core is off (RECOMP_CORE_XBOX)")
+elseif(RECOMP_XBOXRECOMP_SRC)
     file(TO_CMAKE_PATH "${RECOMP_XBOXRECOMP_SRC}" _xboxrecomp_src)
 elseif(WIN32 OR (UNIX AND NOT ANDROID AND NOT APPLE))
     _recomp_core_source(xboxrecomp _xboxrecomp_src)
 endif()
-if(UNIX AND NOT ANDROID AND NOT APPLE)
+if(RECOMP_CORE_XBOX AND UNIX AND NOT ANDROID AND NOT APPLE)
+    _recomp_core_fresh_build(core_xbox "${_cores}/xbox-build" "${CMAKE_SOURCE_DIR}/cores/xbox"
+                             "XBOXRECOMP_DIR=${_xboxrecomp_src}")
     ExternalProject_Add(core_xbox
         SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/xbox"
         BINARY_DIR "${_cores}/xbox-build"
@@ -181,7 +242,9 @@ if(UNIX AND NOT ANDROID AND NOT APPLE)
         BUILD_ALWAYS ON)
     list(APPEND _core_targets core_xbox)
 endif()
-if(WIN32)
+if(RECOMP_CORE_XBOX AND WIN32)
+    _recomp_core_fresh_build(core_xbox "${_cores}/xbox-build" "${CMAKE_SOURCE_DIR}/cores/xbox"
+                             "XBOXRECOMP_DIR=${_xboxrecomp_src}")
     ExternalProject_Add(core_xbox
         SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/xbox"
         BINARY_DIR "${_cores}/xbox-build"
