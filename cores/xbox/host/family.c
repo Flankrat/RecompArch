@@ -48,6 +48,8 @@ typedef int (*xbox_FramePresentHook)(const uint32_t *pixels, uint32_t width, uin
 void xbox_FramebufferSetPresentHook(xbox_FramePresentHook hook, int hide_window);
 typedef void (*xbox_ApuMixSink)(const int16_t *lr, int frames, int rate);
 void xbox_ApuSetMixSink(xbox_ApuMixSink sink);
+/* and where the kernel's log file goes (0008, kernel.h) */
+void xbox_KernelSetLogPath(const char *utf8_path);
 
 struct RaGame
 {
@@ -66,11 +68,50 @@ static HANDLE s_log_read;
 static volatile LONG s_log_busy;   /* the reader is handing lines over */
 static DWORD s_log_tid;            /* (never held by a pause) */
 
+/* "[UNIMPL] untranslated instruction REACHED: `cli` at 0x..." comes from the game's own code
+ * (the lifter has no translation for cli and sti, which are no-ops here), once per time the game
+ * runs one, and a game's interrupt-masking code runs them many times a second. The first of a
+ * burst is logged as it is; the rest are only counted, and a summary line ("N cli/sti in the last
+ * 3 s") follows once the 3 s window is over (checked as each next line arrives; the game logs
+ * constantly), so the host's log and the hub's pipe stay small. Only this reader thread touches
+ * these, so no lock; a burst still open when the game stops is not summarised. */
+#define CLI_STI_WINDOW_MS 3000
+static DWORD s_cs_start;      /* tick of the window's first line; 0 = no window open */
+static unsigned s_cs_hidden;  /* lines left out in the window */
+
+static int is_cli_sti_line(const char *line)
+{
+    return strstr(line, "[UNIMPL]") && (strstr(line, "`cli`") || strstr(line, "`sti`"));
+}
+
+/* Ends the window with its summary once it is over */
+static void cli_sti_flush(void)
+{
+    char text[80];
+    if (!s_cs_start || GetTickCount() - s_cs_start < CLI_STI_WINDOW_MS) return;
+    if (s_cs_hidden) {
+        _snprintf(text, sizeof(text), "%u cli/sti in the last %u s (repeated [UNIMPL] lines left out)",
+                  s_cs_hidden, (unsigned)((GetTickCount() - s_cs_start + 500) / 1000));
+        text[sizeof(text) - 1] = 0;
+        s_host->log(s_host, RA_LOG_INFO, "xbox", text);
+    }
+    s_cs_start = 0;
+    s_cs_hidden = 0;
+}
+
 static void log_line(char *line)
 {
     size_t n = strlen(line);
     while (n && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ')) line[--n] = 0;
     if (!n) return;
+    cli_sti_flush();
+    if (is_cli_sti_line(line)) {
+        if (s_cs_start) {   /* inside a window: counted only */
+            s_cs_hidden++;
+            return;
+        }
+        s_cs_start = GetTickCount() | 1;   /* (never 0) */
+    }
     s_host->log(s_host, strstr(line, "[CRASH]") ? RA_LOG_ERROR : RA_LOG_INFO, "xbox", line);
 }
 
@@ -496,6 +537,18 @@ static int family_start(RaGame *game)
     /* every frame to the host's compositor, the window hidden; the final mix to its output */
     xbox_FramebufferSetPresentHook(present_hook, 1);
     xbox_ApuSetMixSink(mix_sink);
+    /* xbox_kernel.log in the game's own folder (games\<Name>\), not the hub's (patch 0008; the
+     * child's current folder is the hub's). Before the boot: the kernel opens it at its start. */
+    {
+        char folder[MAX_PATH * 3], file[MAX_PATH * 3 + 32];
+        if (s_host->path(s_host, RA_PATH_GAME, folder, sizeof(folder)) == RA_OK && folder[0]) {
+            size_t n = strlen(folder);
+            while (n && (folder[n - 1] == '\\' || folder[n - 1] == '/')) folder[--n] = 0;
+            _snprintf(file, sizeof(file), "%s\\xbox_kernel.log", folder);
+            file[sizeof(file) - 1] = 0;
+            xbox_KernelSetLogPath(file);
+        }
+    }
     if (crash && atoi(crash) > 0) CloseHandle(CreateThread(NULL, 0, crash_later, (LPVOID)(uintptr_t)atoi(crash), 0, NULL));
     s_host->log(s_host, RA_LOG_INFO, "xbox", s_save_dir[0] ? s_save_dir : "saves: xboxrecomp's default folder");
     ra_xbox_boot_run(s_save_dir[0] ? s_save_dir : NULL);   /* (the game; normally never returns) */
