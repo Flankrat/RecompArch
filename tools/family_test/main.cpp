@@ -277,6 +277,16 @@ void TestHeader()
     Check(!RA_HAS_FIELD(RaFrame, &frame, pitch), "a field past the given size is not");
     frame.struct_size = sizeof(frame);
     Check(RA_HAS_FIELD(RaFrame, &frame, done_us), "the full size has the last field");
+    // batch 7b's fields come after batch 7's: a family built for batch 7 lacks them (a host then
+    // takes its Direct3D 12 frames as before), and they sit at the very end
+    frame.struct_size = (uint32_t)(offsetof(RaFrame, generation) + sizeof(frame.generation));
+    Check(RA_HAS_FIELD(RaFrame, &frame, generation) && !RA_HAS_FIELD(RaFrame, &frame, handle_type),
+          "a batch 7 family's frame has no handle_type");
+    frame.struct_size = sizeof(frame);
+    Check(RA_HAS_FIELD(RaFrame, &frame, driver_uuid) && offsetof(RaFrame, handle_type) > offsetof(RaFrame, generation),
+          "batch 7b's frame fields are at the end");
+    Check(RA_HANDLE_D3D_SHARED == 1 && RA_HANDLE_OPAQUE_WIN32 == 2 && RA_HANDLE_OPAQUE_FD == 3,
+          "the handle kinds keep ReXGlue's frame export numbers (rex::gpu::FrameHandleType)");
 
     // the codes callers compare with
     Check(RA_OK == 0 && RA_ERR_UNSUPPORTED < 0 && RA_ERR_FAILED < 0 && RA_ERR_ARGS < 0, "result codes: 0 ok, below 0 not");

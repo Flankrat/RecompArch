@@ -18,9 +18,12 @@
 //                           Xbox 360, batch 7): opened on the compositor's device (Direct3D 11.4
 //                           shared fences, Windows 10 1703+), the GPU waits for the family's
 //                           fence, copies, and signals the family's release fence
-// Answered RA_ERR_UNSUPPORTED for now, with its place ready: RA_FRAME_VULKAN_EXPORTED (batch 7b:
-// the Xbox 360 on Vulkan, needed for Linux and Android). Linux and Android have no compositor yet
-// (batches 11/12): every kind is RA_ERR_UNSUPPORTED there.
+//   RA_FRAME_VULKAN_EXPORTED with RA_HANDLE_D3D_SHARED handles (the Xbox 360 on Vulkan, batch
+//                           7b): Direct3D 11 textures and fences the family made on this card and
+//                           the Vulkan driver imported; read exactly as RA_FRAME_D3D12_FENCED
+// Answered RA_ERR_UNSUPPORTED: Vulkan frames with opaque handles (Direct3D 11 can't open them;
+// the Vulkan compositors of Linux and Android take them, batches 11/12). Linux and Android have
+// no compositor yet (batches 11/12): every kind is RA_ERR_UNSUPPORTED there.
 #pragma once
 
 #include "family/family.h"
@@ -36,3 +39,6 @@ bool Compositor_Started();
 int Compositor_Present(const RaFrame* frame);
 // Frames drawn so far (for the status line's fps)
 uint64_t Compositor_FramesShown();
+// The graphics card it draws with (Windows: the adapter's LUID, 8 bytes; RaHost.setting
+// "adapter_luid"). False: not started, or not known on this system.
+bool Compositor_AdapterLuid(uint8_t luid[8]);

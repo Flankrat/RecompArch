@@ -7,9 +7,12 @@
 //
 //   pictures     ReXGlue opens no window at all: the "recomparch-host" UI driver below has no
 //                native window, so ReXGlue's graphics driver makes no swap chain, and ReXGlue's
-//                frame export (patches/rexglue/0001, rex/gpu/frame_export.h) hands every title
-//                frame to host->present() as a Direct3D 12 image with a shared fence; RecompArch's
-//                compositor shows it inside the hub's window (or a window of its own)
+//                frame export (patches/rexglue/0001 and 0002, rex/gpu/frame_export.h) hands every
+//                title frame to host->present() as a shared image with a shared fence: Direct3D 12
+//                (RA_FRAME_D3D12_FENCED) or, with the row x360.graphics_api = vulkan, Vulkan
+//                (RA_FRAME_VULKAN_EXPORTED; on Windows into Direct3D 11 textures made here, see
+//                VulkanTargets); RecompArch's compositor shows it inside the hub's window (or a
+//                window of its own). ReXGlue renders on the host's graphics card ("adapter_luid").
 //   sound        the "recomparch" audio driver (audio_meter_driver.h) pulls the final mix at
 //                real-time pace, as in a muted program, and hands it to host->audio_push(): the
 //                host applies the volume and mute and measures the level ("peak" on the hub's
@@ -55,7 +58,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -78,6 +83,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <d3d11_4.h>
+#include <dxgi1_2.h>
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -220,19 +227,37 @@ void LogDrain() {}
 #endif
 
 // ---------------------------------------------------------------- pictures
-// ReXGlue's frame export: every title frame, on its guest output thread, as a Direct3D 12 image
-// with the fence to wait on and the release fence to signal (rex/gpu/frame_export.h)
+// ReXGlue's frame export: every title frame, on its guest output thread, as an image with the
+// fence to wait on and the release fence to signal (rex/gpu/frame_export.h):
+//   Direct3D 12 (patch 0001)  a Direct3D 12 image and two shared fences -> RA_FRAME_D3D12_FENCED
+//   Vulkan (patch 0002)       on Windows, the Direct3D 11 textures and fences made below
+//                             (VulkanTargets: ReXGlue imports them and copies each frame into one),
+//                             elsewhere images and timeline semaphores ReXGlue exports as file
+//                             descriptors -> RA_FRAME_VULKAN_EXPORTED with the handles' kind
 void FrameSink(const rex::gpu::ExportedFrame& e, void*) {
   if (!g_host) return;
-  if (e.api != rex::gpu::FrameExportApi::kD3D12) {
+  const bool vulkan = e.api == rex::gpu::FrameExportApi::kVulkan;
+  if (e.api != rex::gpu::FrameExportApi::kD3D12 && !vulkan) {
     static bool said = false;
-    if (!said) Log(RA_LOG_WARN, "frames from this graphics driver can't be handed to the hub yet (Vulkan: batch 7b)");
+    if (!said) Log(RA_LOG_WARN, "frames from this graphics driver can't be handed to the hub");
     said = true;
     return;
   }
+  // (the fields a ReXGlue with patch 0002 adds; a 0001-only ReXGlue gives Direct3D 12 frames only)
+  const bool hasHandleType = e.struct_size >= offsetof(rex::gpu::ExportedFrame, driver_uuid) + sizeof(e.driver_uuid);
   RaFrame f{};
   f.struct_size = sizeof(f);
-  f.kind = RA_FRAME_D3D12_FENCED;
+  f.kind = vulkan ? RA_FRAME_VULKAN_EXPORTED : RA_FRAME_D3D12_FENCED;
+  if (hasHandleType) {
+    f.handle_type = e.handle_type;   // (RaHandleType: the same numbers as rex::gpu::FrameHandleType)
+    f.format = e.format;
+    f.memory_size = e.memory_size;
+    std::memcpy(f.device_uuid, e.device_uuid, sizeof(f.device_uuid));
+    std::memcpy(f.driver_uuid, e.driver_uuid, sizeof(f.driver_uuid));
+  } else {
+    f.handle_type = RA_HANDLE_D3D_SHARED;
+    f.format = e.format;
+  }
   f.width = e.width;
   f.height = e.height;
   f.aspect = e.display_aspect_x && e.display_aspect_y ? (float)e.display_aspect_x / (float)e.display_aspect_y : 0.0f;
@@ -248,6 +273,154 @@ void FrameSink(const rex::gpu::ExportedFrame& e, void*) {
     if (said++ < 3) Log(RA_LOG_WARN, "the hub could not take a frame (" + std::to_string(r) + ")");
   }
 }
+
+// The graphics card the host draws with ("adapter_luid", 16 hex digits = the LUID's 8 bytes in
+// memory order; family.h), so ReXGlue renders on the same one and the host can open its images.
+// False: the host didn't say (an older host, or Linux).
+bool HostAdapter(uint8_t luid[8]) {
+  const char* v = g_host ? g_host->setting(g_host, "adapter_luid") : nullptr;
+  if (!v || std::strlen(v) != 16) return false;
+  bool any = false;
+  for (int i = 0; i < 8; i++) {
+    unsigned byte = 0;
+    if (std::sscanf(v + 2 * i, "%2x", &byte) != 1) return false;
+    luid[i] = (uint8_t)byte;
+    any |= byte != 0;
+  }
+  return any;
+}
+
+#ifdef _WIN32
+// Vulkan frames on Windows. The compositor draws with Direct3D 11, which cannot open the memory
+// or semaphores a Vulkan device exports. So it goes the other way round: this library makes the
+// three images and the two fences with Direct3D 11 on the host's graphics card (shared by NT
+// handles), and ReXGlue's Vulkan driver imports them (patch 0002's target provider:
+// VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT, a Direct3D fence as a timeline semaphore) and
+// copies each frame into one of them. The frames then carry these handles back, and the
+// compositor reads them exactly as Direct3D 12 frames (wait on the fence, copy, signal the
+// release fence). Direct3D 11 is loaded at run time (no import library needed).
+struct VulkanTargets {
+  ID3D11Device* dev = nullptr;
+  ID3D11Device5* dev5 = nullptr;
+  ID3D11Texture2D* tex[rex::gpu::FrameTargets::kMaxImages] = {};
+  HANDLE texHandle[rex::gpu::FrameTargets::kMaxImages] = {};
+  ID3D11Fence* fence = nullptr;
+  ID3D11Fence* release = nullptr;
+  HANDLE fenceHandle = nullptr, releaseHandle = nullptr;
+
+  // (the targets of the last size; the compositor keeps its own references to what it opened)
+  void Free() {
+    for (auto& t : tex) if (t) t->Release(), t = nullptr;
+    for (auto& h : texHandle) if (h) CloseHandle(h), h = nullptr;
+    if (fence) fence->Release(), fence = nullptr;
+    if (release) release->Release(), release = nullptr;
+    if (fenceHandle) CloseHandle(fenceHandle), fenceHandle = nullptr;
+    if (releaseHandle) CloseHandle(releaseHandle), releaseHandle = nullptr;
+  }
+};
+VulkanTargets g_targets;
+
+// A Direct3D 11 device on the graphics card with that LUID (all zero: the first hardware one)
+bool TargetsDevice(const uint8_t luid[8]) {
+  if (g_targets.dev5) return true;
+  using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+  HMODULE dxgi = LoadLibraryW(L"dxgi.dll"), d3d11 = LoadLibraryW(L"d3d11.dll");
+  auto createFactory = dxgi ? reinterpret_cast<CreateFactoryFn>(reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1"))) : nullptr;
+  auto createDevice = d3d11 ? reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(d3d11, "D3D11CreateDevice"))) : nullptr;
+  if (!createFactory || !createDevice) return false;
+  IDXGIFactory1* factory = nullptr;
+  IDXGIAdapter1* adapter = nullptr;
+  bool anyLuid = false;
+  for (int i = 0; i < 8; i++) anyLuid |= luid[i] != 0;
+  if (anyLuid && SUCCEEDED(createFactory(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) == S_OK; i++) {
+      DXGI_ADAPTER_DESC1 d{};
+      if (SUCCEEDED(adapter->GetDesc1(&d)) && std::memcmp(&d.AdapterLuid, luid, 8) == 0) break;
+      adapter->Release();
+      adapter = nullptr;
+    }
+  }
+  const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+  HRESULT hr = createDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &level, 1,
+                            D3D11_SDK_VERSION, &g_targets.dev, nullptr, nullptr);
+  if (adapter) adapter->Release();
+  if (factory) factory->Release();
+  if (SUCCEEDED(hr)) hr = g_targets.dev->QueryInterface(__uuidof(ID3D11Device5), reinterpret_cast<void**>(&g_targets.dev5));
+  if (FAILED(hr)) {
+    char why[64];
+    std::snprintf(why, sizeof(why), " (0x%08lx)", (unsigned long)hr);
+    Log(RA_LOG_ERROR, std::string("Vulkan frames: no Direct3D 11.4 device for the shared images") + why);
+    return false;
+  }
+  return true;
+}
+
+// ReXGlue's Vulkan driver asks for images of the guest output's size (patch 0002, on its guest
+// output thread, before the first frame and when the size changes; it has let go of the old ones)
+bool MakeVulkanTargets(const rex::gpu::FrameTargetRequest& r, rex::gpu::FrameTargets& out, void*) {
+  uint8_t luid[8] = {};
+  if (!HostAdapter(luid)) std::memcpy(luid, r.adapter_luid, sizeof(luid));
+  if (!TargetsDevice(luid)) return false;
+  g_targets.Free();
+  const uint32_t count = std::min<uint32_t>(r.image_count, rex::gpu::FrameTargets::kMaxImages);
+  D3D11_TEXTURE2D_DESC td{};
+  td.Width = r.width;
+  td.Height = r.height;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = (DXGI_FORMAT)r.dxgi_format;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+  td.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+  for (uint32_t i = 0; i < count; i++) {
+    IDXGIResource1* res = nullptr;
+    HRESULT hr = g_targets.dev->CreateTexture2D(&td, nullptr, &g_targets.tex[i]);
+    if (SUCCEEDED(hr)) hr = g_targets.tex[i]->QueryInterface(__uuidof(IDXGIResource1), reinterpret_cast<void**>(&res));
+    if (SUCCEEDED(hr)) hr = res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &g_targets.texHandle[i]);
+    if (res) res->Release();
+    if (FAILED(hr)) {
+      Log(RA_LOG_ERROR, "Vulkan frames: could not make a shared " + std::to_string(r.width) + "x" + std::to_string(r.height) + " image");
+      g_targets.Free();
+      return false;
+    }
+    out.image_handles[i] = g_targets.texHandle[i];
+  }
+  for (auto [f, h] : {std::pair{&g_targets.fence, &g_targets.fenceHandle}, std::pair{&g_targets.release, &g_targets.releaseHandle}}) {
+    HRESULT hr = g_targets.dev5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, __uuidof(ID3D11Fence), reinterpret_cast<void**>(f));
+    if (SUCCEEDED(hr)) hr = (*f)->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, h);
+    if (FAILED(hr)) {
+      Log(RA_LOG_ERROR, "Vulkan frames: could not make the shared fences");
+      g_targets.Free();
+      return false;
+    }
+  }
+  out.handle_type = (uint32_t)rex::gpu::FrameHandleType::kD3DShared;
+  out.images_are_d3d12 = 0;
+  out.fence_handle = g_targets.fenceHandle;
+  out.release_fence_handle = g_targets.releaseHandle;
+  Log(RA_LOG_INFO, "Vulkan frames: " + std::to_string(count) + " shared " + std::to_string(r.width) + "x" +
+                       std::to_string(r.height) + " images made for ReXGlue on the host's graphics card");
+  return true;
+}
+#endif
+
+// The graphics driver ReXGlue runs the game with: the family's row "x360.graphics_api" (auto,
+// d3d12 or vulkan; shown by the hub's settings pages from batch 8, its default until then), or
+// the test aid RECOMP_X360_GPU. auto: Direct3D 12 on Windows (the most tested), Vulkan elsewhere.
+std::string GraphicsDriver() {
+  std::string v;
+  if (const char* env = std::getenv("RECOMP_X360_GPU"); env && *env) v = env;
+  else if (const char* s = g_host->setting(g_host, "x360.graphics_api")) v = s;
+  for (char& c : v) c = (char)std::tolower((unsigned char)c);
+#ifdef _WIN32
+  if (v == "vulkan") return "vulkan";
+  return "d3d12";
+#else
+  return "vulkan";   // (ReXGlue has no Direct3D 12 here)
+#endif
+}
+std::string g_gpuDriver = "d3d12";
 
 // ---------------------------------------------------------------- sound
 void MixSink(const float* samples, uint32_t frames, uint32_t channels, uint32_t rate) {
@@ -636,6 +809,7 @@ int FamilyStart(RaGame*) {
   // (runtime/external.cpp External_Args), with the drivers that talk to the host
   const fs::path root = AppRoot();
   TakeOverOldFolder(root);
+  g_gpuDriver = GraphicsDriver();
   const bool on = [](const std::string& v) { return v == "1" || v == "true"; }(Setting("rumble", "1"));
   const int scale = std::clamp(std::atoi(Setting("xbox_scale", "1").c_str()), 1, 4);
   std::vector<std::string> args = {
@@ -646,7 +820,7 @@ int FamilyStart(RaGame*) {
       "--hid.drivers=recomparch",      // the host's controllers
       "--hid.background_input=true",   // (the game never has a focused window of its own)
       "--apu.driver=recomparch",       // the final mix to the host (never "none": ReXGlue's APU then refuses to start)
-      "--gpu.driver=d3d12",            // (the frame export has Direct3D 12 only; Vulkan: batch 7b)
+      "--gpu.driver=" + g_gpuDriver,   // d3d12 or vulkan (GraphicsDriver: the row x360.graphics_api)
       // ReXGlue's gpu.vsync paces the console's vertical blank, i.e. the game's own speed: with no
       // window of ReXGlue's there is no swap chain to wait for, and off, the title ran as fast as
       // it could (first run, Dec 21: ~900 guest swaps a second). The player's VSync is the hub's
@@ -706,9 +880,17 @@ void FamilyOnCrash(RaGame*) {
   LogDrain();
 }
 
+// Its settings rows (the hub's settings pages show them from batch 8; until then setting() gives
+// the default)
+const RaSetting kSettings[] = {
+    {"graphics_api", "Graphics API",
+     "What Xbox 360 games draw with. Auto: Direct3D 12 on Windows, Vulkan on Linux. Takes effect when a game starts.",
+     "graphics", RA_SETTING_CHOICE, "auto", "auto|d3d12|vulkan", 0, 0, 0},
+};
+
 const RaFamily kFamily = {
     sizeof(RaFamily), RA_FAMILY_ABI, "x360", "Xbox 360",
-    nullptr, 0,       // settings rows: batch 8
+    kSettings, (uint32_t)(sizeof(kSettings) / sizeof(kSettings[0])),
     FamilyProbe, FamilyOpen, FamilyStart, FamilyPause, FamilyState,
     nullptr,          // reset: the hub starts the game again (ReXGlue 0.15's RequestTitleRestart could do it in place later)
     nullptr,          // apply_settings: nothing it can change while playing yet (batch 8)
@@ -741,18 +923,47 @@ void OnInit() {
   // rexgpu is one of ReXGlue's module libraries, loaded by now; its C entry is looked up by name
   // (the SDK has no rexgpu link target).
   using SetSink = void (*)(rex::gpu::FrameSinkCallback, void*);
-  SetSink set = nullptr;
+  using SetAdapter = void (*)(const rex::u8*);
 #ifdef _WIN32
-  if (HMODULE gpu = GetModuleHandleW(L"rexgpu.dll")) set = reinterpret_cast<SetSink>(reinterpret_cast<void*>(GetProcAddress(gpu, "rexgpu_set_frame_sink")));
+  HMODULE gpu = GetModuleHandleW(L"rexgpu.dll");
+  const auto find = [gpu](const char* name) { return gpu ? reinterpret_cast<void*>(GetProcAddress(gpu, name)) : nullptr; };
 #else
-  set = reinterpret_cast<SetSink>(dlsym(RTLD_DEFAULT, "rexgpu_set_frame_sink"));
+  const auto find = [](const char* name) { return dlsym(RTLD_DEFAULT, name); };
 #endif
+  auto set = reinterpret_cast<SetSink>(find("rexgpu_set_frame_sink"));
   if (!set) {
     Log(RA_LOG_ERROR, "ReXGlue has no frame export (rexgpu_set_frame_sink): the game's pictures can't reach the hub");
     return;
   }
+  // The host's graphics card (patch 0002): ReXGlue's Direct3D 12 adapter / Vulkan device on
+  // automatic then picks that one, so the shared images can be opened by the compositor also on
+  // a computer with two graphics cards (ReXGlue's own choice is the first hardware adapter).
+  uint8_t luid[8] = {};
+  if (HostAdapter(luid)) {
+    if (auto adapter = reinterpret_cast<SetAdapter>(find("rexgpu_set_frame_export_adapter"))) {
+      adapter(luid);
+      char hex[17] = {};
+      for (int i = 0; i < 8; i++) std::snprintf(hex + 2 * i, 3, "%02x", luid[i]);
+      Log(RA_LOG_INFO, std::string("ReXGlue renders on the host's graphics card (LUID ") + hex + ")");
+    } else {
+      Log(RA_LOG_WARN, "ReXGlue can't be told the host's graphics card (no rexgpu_set_frame_export_adapter)");
+    }
+  }
+#ifdef _WIN32
+  // Vulkan on Windows: the images come from here (MakeVulkanTargets), Direct3D 11 textures the
+  // compositor can open
+  if (g_gpuDriver == "vulkan") {
+    using SetProvider = void (*)(rex::gpu::FrameTargetProvider, void*);
+    auto provider = reinterpret_cast<SetProvider>(find("rexgpu_set_frame_target_provider"));
+    if (!provider) {
+      Log(RA_LOG_ERROR, "ReXGlue has no Vulkan frame export (rexgpu_set_frame_target_provider): the game's pictures can't reach the hub");
+      return;
+    }
+    provider(MakeVulkanTargets, nullptr);
+  }
+#endif
   set(FrameSink, nullptr);
-  Log(RA_LOG_INFO, "frame export on: every title frame goes to the hub's compositor");
+  Log(RA_LOG_INFO, "frame export on (" + g_gpuDriver + "): every title frame goes to the hub's compositor");
 }
 
 void OnTitleExit(int code) {

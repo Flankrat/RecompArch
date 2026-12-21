@@ -45,18 +45,20 @@
  * struct; each struct starts with its own size (struct_size), so either side can tell whether
  * the other one is new enough to have a field before using it (RA_HAS_FIELD below).
  *
- * WHAT WORKS IN THIS VERSION (batches 4, 6 and 7, Dec 2026)
- * ---------------------------------------------------------
+ * WHAT WORKS IN THIS VERSION (batches 4, 6, 7 and 7b, Dec 2026)
+ * -------------------------------------------------------------
  * Batch 4 defines the whole contract and puts the GameCube/Wii runtime behind it with no
  * change in behaviour. Batch 6 adds the first family in a library of its own, the original
  * Xbox (cores/xbox/host/family.c), and with it the host's compositor: present() shows
  * RA_FRAME_CPU_BGRA8 and RA_FRAME_D3D11_NT frames (Windows), and the host calls on_crash.
  * Batch 7 adds the Xbox 360 (cores/x360/host/x360_family.cpp) and RA_FRAME_D3D12_FENCED
- * frames (Windows; two fields added at the end of RaFrame for them).
+ * frames (Windows; two fields added at the end of RaFrame for them). Batch 7b adds
+ * RA_FRAME_VULKAN_EXPORTED (the Xbox 360 on Vulkan; Windows shows RA_HANDLE_D3D_SHARED ones),
+ * RaHandleType with five fields at the end of RaFrame, and the host setting "adapter_luid".
  * The host's functions still marked "[later]" exist (so a family can be written against
- * them) but answer RA_ERR_UNSUPPORTED until the batch that needs them: Vulkan frames
- * (batch 7b), a real Kinect sensor (batch 13) and webcam pose (batch 14), settings rows
- * stored per game (batch 8).
+ * them) but answer RA_ERR_UNSUPPORTED until the batch that needs them: a real Kinect sensor
+ * (batch 13) and webcam pose (batch 14), settings rows stored per game (batch 8), Vulkan
+ * frames with opaque handles (the Linux and Android compositors, batches 11 / 12).
  *
  * REVISION 2 (batches 7 and 9 prep, Dec 2026): batch 7's two RaFrame fields
  * (release_fence_handle, generation), and the batch 9 prep's MOTION service for Kinect games
@@ -67,6 +69,10 @@
  * stays 1 (a family built before them still loads; it just never uses them) and
  * RA_FAMILY_REVISION goes from 1 to 2. A family checks for the motion service with
  * RA_HAS_FIELD(RaHost, host, motion_tick).
+ *
+ * REVISION 3 (batch 7b, Dec 2026): Vulkan frames. RaFrame gains handle_type, format,
+ * memory_size, device_uuid and driver_uuid at its end (RaHandleType says what the handles
+ * are), and RaHost.setting answers the host key "adapter_luid". RA_FAMILY_ABI stays 1.
  */
 #ifndef RECOMPARCH_FAMILY_H
 #define RECOMPARCH_FAMILY_H
@@ -90,8 +96,10 @@ extern "C" {
  * struct_size (RA_HAS_FIELD), never by this number.
  *   1  batches 4 and 6: the contract as first written
  *   2  batch 7: RaFrame.release_fence_handle and generation (Direct3D 12 frames);
- *      batch 9 prep: the motion service (RaHost.motion_tick, motion_depth)          */
-#define RA_FAMILY_REVISION 2
+ *      batch 9 prep: the motion service (RaHost.motion_tick, motion_depth)
+ *   3  batch 7b: RaFrame.handle_type, format, memory_size, device_uuid, driver_uuid (Vulkan
+ *      frames, RaHandleType); the host setting "adapter_luid"                      */
+#define RA_FAMILY_REVISION 3
 
 /* What most calls return. Below zero: it didn't happen. */
 #define RA_OK 0
@@ -148,7 +156,8 @@ typedef struct RaGameInfo
  *     its own GPU device) and hands each finished frame to present() as an RaFrame. The host
  *     scales it to the game area keeping its shape (letterbox), draws the overlay on top and
  *     shows it. [RA_FRAME_CPU_BGRA8 and RA_FRAME_D3D11_NT since batch 6, RA_FRAME_D3D12_FENCED
- *     since batch 7 (Windows); Vulkan: later, batch 7b; Linux and Android: batches 11 / 12]
+ *     since batch 7, RA_FRAME_VULKAN_EXPORTED with RA_HANDLE_D3D_SHARED handles since batch 7b
+ *     (Windows); opaque Vulkan handles and Linux / Android: batches 11 / 12]
  *
  * Size and shape: frame_target() tells the family how big the place it will be shown in is
  * (so it can choose an internal resolution) and whether it has keyboard focus. The family's
@@ -196,7 +205,39 @@ typedef struct RaFrame
      * size); the host opens a handle once per generation and lets go of the old ones. */
     void* release_fence_handle;
     uint64_t generation;
+    /* Added in batch 7b (check with RA_HAS_FIELD before reading them):
+     * handle_type: what shared_handle, fence_handle and release_fence_handle are (RaHandleType;
+     * 0 from an older family: RA_HANDLE_D3D_SHARED for the Direct3D kinds).
+     * format: the image's format: a DXGI_FORMAT for RA_HANDLE_D3D_SHARED, a VkFormat otherwise.
+     * memory_size, device_uuid, driver_uuid: RA_HANDLE_OPAQUE_*: the size of the image's own
+     * (dedicated) memory and the Vulkan device it was made on, which an importer needs. */
+    uint32_t handle_type;
+    uint32_t format;
+    uint64_t memory_size;
+    uint8_t device_uuid[16];
+    uint8_t driver_uuid[16];
 } RaFrame;
+
+/* What the GPU kinds' handles are (RaFrame.handle_type). The fences of RA_FRAME_D3D12_FENCED and
+ * RA_FRAME_VULKAN_EXPORTED count up: the family signals fence_handle with fence_value when the
+ * image is finished, the host signals release_fence_handle with the same value once its copy is
+ * queued; the family writes that image again only after that, and never waits for it. */
+typedef enum RaHandleType
+{
+    /* Windows NT handles of Direct3D objects: a texture shared by an NT handle (Direct3D 11 or
+     * 12) and Direct3D 12 / 11.4 shared fences. The Xbox 360 on Direct3D 12, and on Vulkan on
+     * Windows: there the family makes Direct3D 11 textures and fences on the host's graphics
+     * card and the Vulkan driver imports them, so the host reads them like Direct3D 12 frames. */
+    RA_HANDLE_D3D_SHARED = 1,
+    /* Opaque Vulkan NT handles (Windows): only another Vulkan device can open them. */
+    RA_HANDLE_OPAQUE_WIN32 = 2,
+    /* Opaque file descriptors (Linux, Android), in the pointers as (intptr_t): a Vulkan image's
+     * memory (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT; 2D, `format`, optimal tiling, one
+     * level and layer, dedicated, memory_size bytes; left in VK_IMAGE_LAYOUT_GENERAL and released
+     * to VK_QUEUE_FAMILY_EXTERNAL) and timeline semaphores. They stay the family's: the host
+     * imports a dup() of each, once per generation. */
+    RA_HANDLE_OPAQUE_FD = 3
+} RaHandleType;
 
 /* Where the picture will be shown, for the family's choices. */
 typedef struct RaFrameTarget
@@ -600,12 +641,17 @@ struct RaHost
     /* Settings: the value in use, as text, for one of this family's rows ("x360.vsync") or
      * one of the settings every console shares (their config.ini names: "vsync",
      * "fullscreen", "volume", "rumble", "internal_scale"...). On/off values are "1" / "0".
-     * NULL: no such key. The text stays valid until the next apply_settings() call. */
+     * NULL: no such key. The text stays valid until the next apply_settings() call.
+     * One key describes the host rather than a choice of the player's (batch 7b):
+     * "adapter_luid": the graphics card the host's pictures are drawn on (Windows: the 8 bytes
+     * of its LUID in memory order, as 16 lowercase hex digits; NULL where unknown). A family
+     * that renders with a GPU device of its own uses that card, so present() can open its
+     * images also on a computer with two graphics cards. */
     const char* (*setting)(const RaHost* host, const char* key);
 
     /* Pictures (see "Pictures" above). present: once per finished frame; frame_target: any
      * time (cheap). present returns RA_ERR_UNSUPPORTED for a kind this host can't show yet. */
-    int (*present)(const RaHost* host, const RaFrame* frame); /* [Vulkan: later, batch 7b] */
+    int (*present)(const RaHost* host, const RaFrame* frame);
     int (*frame_target)(const RaHost* host, RaFrameTarget* out);
 
     /* Sound (see "Sound" above): the final mix, pushed. */

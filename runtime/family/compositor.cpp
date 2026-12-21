@@ -387,14 +387,18 @@ int PresentD3D11(const RaFrame* f)
 // it calls present() only for the frames it exported, so the newest one handed over is always
 // released in the end. Releasing nothing for a frame present() gave up on stopped the pictures
 // for good in the first test: the family then exported, and handed over, nothing more.)
-int PresentD3D12(const RaFrame* f)
+// The Xbox 360 on Vulkan (batch 7b, cores/x360/patches/rexglue/0002) comes the same way: on
+// Windows the family makes Direct3D 11 textures and shared fences on this graphics card
+// (RaHost.setting "adapter_luid"), ReXGlue's Vulkan driver imports them and copies each frame
+// into one, and the frame names them with RA_HANDLE_D3D_SHARED; so both kinds share this path.
+int PresentFenced(const RaFrame* f)
 {
     if (!f->shared_handle || !f->fence_handle) return RA_ERR_ARGS;
     if (!s_dev1 || !s_dev5 || !s_ctx4)
     {
         static bool said = false;
-        if (!said) LOG_ERROR("compositor: Direct3D 12 frames need shared fences in Direct3D 11 (Windows 10 1703 or later); "
-                             "the game's pictures can't be shown");
+        if (!said) LOG_ERROR("compositor: Direct3D 12 and Vulkan frames need shared fences in Direct3D 11 (Windows 10 1703 "
+                             "or later); the game's pictures can't be shown");
         said = true;
         return RA_ERR_UNSUPPORTED;
     }
@@ -456,13 +460,13 @@ bool CopyD3D12(const Newest& n)
             s.images.erase(n.image);
             static int said = 0;
             if (said++ < 3)
-                LOG_ERROR("compositor: could not open the family's Direct3D 12 image (is it on another graphics card than the "
+                LOG_ERROR("compositor: could not open the family's shared image (is it on another graphics card than the "
                           "hub's?)");
             return false;
         }
         D3D11_TEXTURE2D_DESC d = {};
         tex->GetDesc(&d);
-        LOG_INFO("compositor: Direct3D 12 image opened: {}x{}, format {}, generation {}", d.Width, d.Height, (int)d.Format,
+        LOG_INFO("compositor: shared image opened: {}x{}, format {}, generation {}", d.Width, d.Height, (int)d.Format,
                  n.generation);
     }
     D3D11_TEXTURE2D_DESC d = {};
@@ -567,15 +571,32 @@ int Compositor_Present(const RaFrame* f)
     }
     case RA_FRAME_D3D11_NT: return PresentD3D11(f);
     // the Xbox 360 on Direct3D 12 (batch 7)
-    case RA_FRAME_D3D12_FENCED: return PresentD3D12(f);
-    // batch 7b: Vulkan (the exported memory imported as a shared D3D11 texture on Windows; the
-    // Linux/Android compositor of batches 11-12 imports it into Vulkan)
-    case RA_FRAME_VULKAN_EXPORTED: return NotYet("Vulkan", "batch 7b");
+    case RA_FRAME_D3D12_FENCED: return PresentFenced(f);
+    // the Xbox 360 on Vulkan (batch 7b): Direct3D textures and fences the Vulkan driver imported
+    // (RA_HANDLE_D3D_SHARED). Opaque Vulkan handles can't be opened by Direct3D 11; the Vulkan
+    // compositors of Linux and Android (batches 11-12) take those.
+    case RA_FRAME_VULKAN_EXPORTED:
+        if (RA_HAS_FIELD(RaFrame, f, handle_type) && f->handle_type == RA_HANDLE_D3D_SHARED) return PresentFenced(f);
+        return NotYet("Vulkan (opaque handles)", "the Vulkan compositors of batches 11-12");
     default: return RA_ERR_ARGS;
     }
 }
 
 uint64_t Compositor_FramesShown() { return s_shown; }
+
+bool Compositor_AdapterLuid(uint8_t luid[8])
+{
+    if (!s_started || !s_dev) return false;
+    IDXGIDevice* dxgi = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    DXGI_ADAPTER_DESC desc = {};
+    const bool ok = SUCCEEDED(s_dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+                    SUCCEEDED(adapter->GetDesc(&desc));
+    Free(adapter);
+    Free(dxgi);
+    if (ok) std::memcpy(luid, &desc.AdapterLuid, 8);
+    return ok;
+}
 
 #else   // ---- Linux, Android: no compositor yet (batches 11 and 12)
 
@@ -587,5 +608,6 @@ bool Compositor_Start()
 bool Compositor_Started() { return false; }
 int Compositor_Present(const RaFrame* f) { return f ? RA_ERR_UNSUPPORTED : RA_ERR_ARGS; }
 uint64_t Compositor_FramesShown() { return 0; }
+bool Compositor_AdapterLuid(uint8_t*) { return false; }
 
 #endif
