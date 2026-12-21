@@ -8,6 +8,7 @@
 #include "platform/embed.h"
 #include "platform/platform.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -86,6 +87,8 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
         // gpu.xenos.allow_invalid_fetch_constants=true, as Xenia runs it). Everything else is the
         // program's own (its settings overlay, F4): a developer's program, not a player's.
         a.push_back("--title.game_root=" + dataDir);
+        // (a window, not ReXGlue's default fullscreen, unless the hub's own setting says fullscreen)
+        a.push_back(std::string("--ui.fullscreen=") + (g_config.fullscreen ? "true" : "false"));
         for (const char* s = game.programSettings; s && *s;)
         {
             const char* e = std::strchr(s, '\n');
@@ -112,7 +115,7 @@ std::vector<std::string> External_Args(const GameInfo& game, const fs::path& dat
     return a;
 }
 
-bool External_RunProgram(const GameRelease& release, const fs::path& data, std::string& error)
+bool External_RunProgram(const GameRelease& release, const fs::path& data, bool hubChild, std::string& error)
 {
     const GameInfo& game = *release.gameInfo;
     const fs::path exe = External_ProgramPath(game);
@@ -137,5 +140,43 @@ bool External_RunProgram(const GameRelease& release, const fs::path& data, std::
              "controllers and settings; the hub's settings pages don't reach it)",
              game.title, exe.string(), release.name, line);
     const fs::path work = IsX360(game) ? exe.parent_path() : data;
+#ifdef _WIN32
+    if (hubChild)
+    {
+        // A hub child lives in the hub's job (ending the child ends what it started): it can't
+        // hand over to the program and end, so it stays as the program's parent, without anything
+        // of the old pad bridge: it ends with the program's exit code, and the hub's Stop closes
+        // the program's windows (ended after 5 s if it doesn't close)
+        PlatformChild* child = Platform_StartProgram(exe, args, work, "RECOMP_DEV_OWN_PROGRAM", "1", false, error);
+        if (!child) return false;
+        Platform_ParentSend("@@hub state running");
+        auto closeAsked = std::chrono::steady_clock::time_point{};
+        for (;;)
+        {
+            int code = 0;
+            if (Platform_ChildDone(child, code))
+            {
+                LOG_INFO("{} ended (exit code {})", game.title, code);
+                Platform_ExitProcess(code);
+            }
+            for (const std::string& cmd : Platform_ParentLines())
+                if (cmd == "stop" && closeAsked == std::chrono::steady_clock::time_point{})
+                {
+                    LOG_INFO("hub: stop: asking {} to close", game.title);
+                    Platform_ChildClose(child);
+                    closeAsked = std::chrono::steady_clock::now();
+                }
+            if (closeAsked != std::chrono::steady_clock::time_point{} &&
+                std::chrono::steady_clock::now() - closeAsked > std::chrono::seconds(5))
+            {
+                Platform_ChildStop(child);
+                closeAsked = std::chrono::steady_clock::now() + std::chrono::hours(24);   // (once)
+            }
+            Platform_SleepMs(50);
+        }
+    }
+#else
+    (void)hubChild;
+#endif
     return Platform_ExecProgram(exe, args, work, error);
 }

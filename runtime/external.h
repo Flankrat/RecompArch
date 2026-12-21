@@ -37,5 +37,8 @@ bool External_DevProgram(const GameInfo& game);
 // The developer option: the program's command line for installed data
 std::vector<std::string> External_Args(const GameInfo& game, const std::filesystem::path& data);
 // The developer option: the game's program takes this process's place, in a window of its own,
-// reading the controllers itself. Returns only on failure, with error set.
-bool External_RunProgram(const GameRelease& release, const std::filesystem::path& data, std::string& error);
+// reading the controllers itself (hubChild, Windows: this process stays as its parent until it
+// ends, because the hub's job would end it with this process; the hub's Stop closes it). Returns
+// only on failure, with error set.
+bool External_RunProgram(const GameRelease& release, const std::filesystem::path& data, bool hubChild,
+                         std::string& error);

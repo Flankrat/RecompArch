@@ -455,7 +455,7 @@ bool ReadPad(unsigned port, RaPad& p) {
 }
 
 // The four ports of the host's Xbox controller mappings (Options > Controllers > Xbox
-// Controllers), and its test pads (RECOMP_BRIDGE_SCRIPT / RECOMP_BRIDGE_TEST), as ReXGlue's
+// Controllers), and its test pads (runtime/input/test_pad.h), as ReXGlue's
 // input driver "recomparch" (the name the pad bridge's driver had until batch 8)
 class HostPadDriver final : public rex::hid::IInputDriver {
  public:
@@ -789,11 +789,20 @@ void MoveOldSaves(const fs::path& root, const fs::path& saves, const fs::path& c
   const fs::path old = root / "user";
   if (saves.empty() || !fs::is_directory(old, ec) || fs::is_empty(old, ec) || !EmptyOrMissing(saves)) return;
   int n = 0;
+  std::vector<std::pair<fs::path, fs::path>> moves;   // (listed first: nothing moves while the folder is read)
   for (const fs::directory_entry& e : fs::directory_iterator(old, ec)) {
-    const bool isCache = e.path().filename() == "cache";
-    if (isCache && (cache.empty() || !EmptyOrMissing(cache))) continue;
-    const fs::path to = isCache ? cache : saves / e.path().filename();
-    Log(RA_LOG_INFO, "saves: " + U8(e.path()) + " " + MoveOrCopy(e.path(), to) + " to " + U8(to));
+    if (e.path().filename() != "cache") {
+      moves.emplace_back(e.path(), saves / e.path().filename());
+      continue;
+    }
+    // the cache's entries into the host's cache folder, which exists already (the host makes the
+    // folders it names): a folder can't be renamed onto an existing one, its entries can
+    if (cache.empty() || !EmptyOrMissing(cache)) continue;
+    std::error_code ec2;
+    for (const fs::directory_entry& c : fs::directory_iterator(e.path(), ec2)) moves.emplace_back(c.path(), cache / c.path().filename());
+  }
+  for (const auto& [from, to] : moves) {
+    Log(RA_LOG_INFO, "saves: " + U8(from) + " " + MoveOrCopy(from, to) + " to " + U8(to));
     n++;
   }
   Log(RA_LOG_INFO, "saves: the game's own program kept " + std::to_string(n) + " entries in " + U8(old) +

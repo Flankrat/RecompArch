@@ -459,7 +459,7 @@ int main(int argc, char** argv)
         {
             CrashReport_SessionEnd();
             std::string error;
-            External_RunProgram(*release, dataDir, error);
+            External_RunProgram(*release, dataDir, hubChild, error);
             FATAL("{}", error);
         }
         std::string why;
