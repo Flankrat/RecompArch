@@ -33,7 +33,8 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            Python on this PC that has it (pip install capstone)
   <app>/cores/kit_stamp.txt  one hash over all of it (tools/build_xbox_code.py write_kit_stamp):
                            a game's library built with another kit is "outdated" in the hub
-  <app>/licenses/          rexglue/, xboxrecomp-LICENSE.txt, xemu-apu-LGPL-2.1.txt, capstone-LICENSE.txt
+  <app>/licenses/          rexglue/ (with SOURCE.txt), xboxrecomp-LICENSE.txt, xboxrecomp-LGPL-2.1.txt (xemu's
+                           APU), capstone-LICENSE.txt, RecompArch-cores-x360/xbox-LICENSE.txt
 Microsoft's C++ libraries and Windows SDK, which the build needs too, can't be shipped: the player
 installs Visual Studio or its Build Tools (tools/build_xbox_code.py says so when they are missing).
 
@@ -44,6 +45,7 @@ Usage:
 import argparse
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -95,9 +97,11 @@ def find_capstone():
     if shutil.which('py'):
         listed = subprocess.run(['py', '-0p'], capture_output=True, text=True).stdout
         for line in listed.splitlines():
-            exe = line.split()[-1] if line.strip() else ''
-            if not exe.lower().endswith('python.exe'):
+            # " -V:3.14          C:\Program Files\Python314\python.exe": the path may hold spaces
+            m = re.search(r'([A-Za-z]:\\.*python\.exe)\s*$', line, re.IGNORECASE)
+            if not m:
                 continue
+            exe = m.group(1)
             r = subprocess.run([exe, '-c', 'import capstone, os; print(os.path.dirname(capstone.__file__))'],
                                capture_output=True, text=True)
             if r.returncode == 0 and r.stdout.strip():
