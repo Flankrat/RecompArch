@@ -11,7 +11,9 @@
 //   unread);
 // - the command loop stops at the end of the buffer and after 4096 commands, and a PB list
 //   after 1024 PBs (guards for lists a game would never send);
-// - guest memory and the mailbox through ax_hle_compat.h.
+// - guest memory and the mailbox through ax_hle_compat.h;
+// - the entry points pick AXUCode or AXWiiUCode by the microcode's CRC, from the lists of
+//   Dolphin's UCodeFactory (DSPHLE/UCodes/UCodes.cpp), and by the console for any other CRC.
 #define AX_WII  // Used in AXVoice.
 
 #include "ax.h"
@@ -671,15 +673,49 @@ void AXWiiUCode::OutputWMSamples(u32* addresses)
 // ---------------------------------------------------------------- RecompArch's entry points
 // hw/dsp.cpp boots AX with AX_SetUCodeCRC (the CRC of the uploaded microcode) and AX_Reset, and
 // hands it each command list. As Dolphin makes a new ucode object at each boot, both make a
-// fresh one: AXUCode for a GameCube game, AXWiiUCode for a Wii game.
+// fresh one, of the version the microcode's CRC names, as Dolphin's UCodeFactory
+// (DSPHLE/UCodes/UCodes.cpp, commit 44f6a70) picks it: the GameCube AX (AXUCode) or the Wii one
+// (AXWiiUCode). The console only decides for a CRC neither list has (no microcode uploaded yet,
+// or one Dolphin doesn't know), as Dolphin's default. A Wii game can run the GameCube AX:
+// Metroid Prime 1 and 2 in Metroid Prime Trilogy (CRC 3389a79e) do. Picked by the console
+// alone, their GameCube command lists were read as the Wii AX's, whose commands are numbered
+// and laid out differently, and a word of some other field was taken as an AUX buffer's
+// address: MixAUXSamples wrote outside RAM and the game crashed entering Metroid Prime 1.
 namespace
 {
 u32 s_microcodeDigest = 0;
 std::unique_ptr<DSP::HLE::AXUCode> s_ucode;
 
+// 1: the GameCube AX, 0: the Wii AX, -1: a CRC Dolphin doesn't list as either
+int IsGameCubeAX(u32 crc)
+{
+  switch (crc)
+  {
+  case 0x3ad3b7ac:  // Naruto 3, Paper Mario: The Thousand-Year Door
+  case 0x3daf59b9:  // Alien Hominid
+  case 0x4e8a8b21:  // Crazy Taxi, Monkey Ball 1/2, Smash Bros. Melee, Star Fox, many more
+  case 0x07f88145:  // F-Zero GX, Ikaruga, Soul Calibur 2, Zelda: OOT, many more
+  case 0xe2136399:  // Billy Hatcher, Mario Party 5, TMNT, 1080 Avalanche
+  case 0x3389a79e:  // Metroid Prime 1 and 2 in Metroid Prime Trilogy (Wii)
+    return 1;
+  case 0x2ea36ce6:  // some Wii demos
+  case 0x5ef56da3:  // AX demo
+  case 0x347112ba:  // Raving Rabbids
+  case 0xfa450138:  // Wii Sports (PAL)
+  case 0xadbc06bd:  // Elebits
+  case 0x4cc52064:  // Bleach: Versus Crusade
+  case 0xd9c4bf34:  // Wii System Menu 1.0
+  case 0x7699af32:  // Wii Startup Menu
+    return 0;
+  default:
+    return -1;
+  }
+}
+
 void CreateUCode()
 {
-  if (g_isGameCube)
+  const int gameCubeAX = IsGameCubeAX(s_microcodeDigest);
+  if (gameCubeAX == 1 || (gameCubeAX < 0 && g_isGameCube))
     s_ucode = std::make_unique<DSP::HLE::AXUCode>(s_microcodeDigest);
   else
     s_ucode = std::make_unique<DSP::HLE::AXWiiUCode>(s_microcodeDigest);
