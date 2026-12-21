@@ -221,6 +221,16 @@ jobs:
       - name: recomparch_family_test
         run: out/recomparch_family_test
 
+      - name: recomparch_platform_test
+        run: out/recomparch_platform_test
+
+      - name: recomparch_cng_test (Windows)
+        if: runner.os == 'Windows'
+        run: out/recomparch_cng_test
+
+      - name: recomparch_renderer_test
+        run: out/recomparch_renderer_test
+
       # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
       # prints the ReXGlue SDK version and checks that RecompArch's driver modules (pad bridge,
       # audio meter, headless UI) build against it and offer their drivers; the original Xbox
