@@ -62,15 +62,18 @@ struct Newest
     uint32_t w = 0, h = 0;
     float aspect = 0;
     bool onGpu = false;            // already in s_frameTex (a Direct3D 11 frame)
+    bool d3d12 = false;            // a Direct3D 12 frame still in the family's image (below)
+    void* image = nullptr;         //   its image, fences, fence value and generation
+    void* fence = nullptr;
+    void* release = nullptr;
+    uint64_t value = 0, generation = 0;
     uint64_t seq = 0;              // +1 for every frame handed over
 };
 std::mutex s_frameLock;
 Newest s_newest;
 
-// the device's immediate context (the drawing thread, present() of GPU frames); timed, so a
-// Direct3D 12 frame's present() can give up after a few milliseconds instead of holding up the
-// family's thread while the drawing thread waits for the hub's texture
-std::timed_mutex s_deviceLock;
+// the device's immediate context (the drawing thread, present() of Direct3D 11 frames)
+std::mutex s_deviceLock;
 HANDLE s_wake = nullptr;   // a frame was handed over
 std::atomic<bool> s_started{ false };
 std::atomic<uint64_t> s_shown{ 0 };
@@ -113,7 +116,6 @@ struct D3D12Shared
     void* releaseHandle = nullptr;
     ID3D11Fence* fence = nullptr;     // the family signals it: the image is finished
     ID3D11Fence* release = nullptr;   // this side signals it: our copy is queued, the image is free again
-    uint64_t skipped = 0;             // frames given up because the device was busy
 };
 D3D12Shared s_d3d12;
 
@@ -292,6 +294,8 @@ void ShowInWindow(float aspect)
     s_shown++;
 }
 
+bool CopyD3D12(const Newest& n);
+
 // The drawing thread: the newest frame, when there is one
 void DrawThread()
 {
@@ -303,16 +307,23 @@ void DrawThread()
         uint32_t w = 0, h = 0;
         float aspect = 0;
         bool onGpu = false;
+        Newest d12;   // (a Direct3D 12 frame: its handles and values)
         {
             std::lock_guard g(s_frameLock);
             if (s_newest.seq == seen) continue;
             seen = s_newest.seq;
             w = s_newest.w, h = s_newest.h, aspect = s_newest.aspect, onGpu = s_newest.onGpu;
+            d12.d3d12 = s_newest.d3d12, d12.image = s_newest.image, d12.fence = s_newest.fence, d12.release = s_newest.release;
+            d12.value = s_newest.value, d12.generation = s_newest.generation;
             // (the two buffers change places: present() fills the other one next time)
-            if (!onGpu) std::swap(drawn, s_newest.pixels);
+            if (!onGpu && !d12.d3d12) std::swap(drawn, s_newest.pixels);
         }
         std::lock_guard g(s_deviceLock);
-        if (!onGpu)
+        if (d12.d3d12)
+        {
+            if (!CopyD3D12(d12)) continue;
+        }
+        else if (!onGpu)
         {
             if (!FrameTexture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) || drawn.size() < (size_t)w * h * 4) continue;
             s_ctx->UpdateSubresource(s_frameTex, 0, nullptr, drawn.data(), w * 4, 0);
@@ -354,7 +365,7 @@ int PresentD3D11(const RaFrame* f)
     }
     {
         std::lock_guard g(s_frameLock);
-        s_newest.w = s_fw, s_newest.h = s_fh, s_newest.aspect = f->aspect, s_newest.onGpu = true;
+        s_newest.w = s_fw, s_newest.h = s_fh, s_newest.aspect = f->aspect, s_newest.onGpu = true, s_newest.d3d12 = false;
         s_newest.seq++;
     }
     SetEvent(s_wake);
@@ -362,29 +373,23 @@ int PresentD3D11(const RaFrame* f)
 }
 
 // A Direct3D 12 image shared by an NT handle with a shared fence (the Xbox 360: ReXGlue's
-// frame export, cores/x360/patches/rexglue/0001), copied into s_frameTex on the GPU:
-//  - the image and both fences are opened once per generation on this Direct3D 11 device;
-//  - the GPU (not this thread) waits until the family's fence reaches fence_value, i.e. until
+// frame export, cores/x360/patches/rexglue/0001).
+// present() (on the family's thread) only records the newest frame and wakes the drawing thread:
+// it never touches the device, so the family's thread is never held up by the display. The
+// drawing thread then, holding the device (CopyD3D12):
+//  - opens the image and both fences once per generation on this Direct3D 11 device;
+//  - lets the GPU (not a CPU thread) wait until the family's fence reaches fence_value, i.e. until
 //    the family's copy into the image is done, then copies it into s_frameTex;
-//  - then signals the release fence with the same value: the family may write that image again.
-// Nothing here waits for the GPU. It runs on the family's thread, so it holds that thread for
-// a few milliseconds at most: if the drawing thread has the device that long (it may wait up to
-// 100 ms for a shared texture the hub holds), this frame is skipped and the next one wins.
-// (A skipped frame leaves its image unreleased; the release fence's next, higher value frees it,
-// because fence values only grow.)
+//  - signals the release fence with the same value: the family may write that image again.
+// A frame replaced by a newer one before the drawing thread got to it is never copied; the newer
+// frame's release value is higher, and fence values only grow, so it frees the older images as
+// well. (The family keeps a ring of 3 images and skips, never waits, while all are unreleased;
+// it calls present() only for the frames it exported, so the newest one handed over is always
+// released in the end. Releasing nothing for a frame present() gave up on stopped the pictures
+// for good in the first test: the family then exported, and handed over, nothing more.)
 int PresentD3D12(const RaFrame* f)
 {
     if (!f->shared_handle || !f->fence_handle) return RA_ERR_ARGS;
-    const bool hasNew = RA_HAS_FIELD(RaFrame, f, generation);
-    void* releaseHandle = hasNew ? f->release_fence_handle : nullptr;
-    const uint64_t generation = hasNew ? f->generation : 0;
-    std::unique_lock g(s_deviceLock, std::defer_lock);
-    if (!g.try_lock_for(std::chrono::milliseconds(4)))
-    {
-        if (s_d3d12.skipped++ % 600 == 0)
-            LOG_INFO("compositor: {} Direct3D 12 frame(s) skipped while the display was busy", s_d3d12.skipped);
-        return RA_OK;
-    }
     if (!s_dev1 || !s_dev5 || !s_ctx4)
     {
         static bool said = false;
@@ -393,71 +398,80 @@ int PresentD3D12(const RaFrame* f)
         said = true;
         return RA_ERR_UNSUPPORTED;
     }
+    const bool hasNew = RA_HAS_FIELD(RaFrame, f, generation);
+    {
+        std::lock_guard l(s_frameLock);
+        s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.onGpu = false;
+        s_newest.d3d12 = true;
+        s_newest.image = f->shared_handle, s_newest.fence = f->fence_handle;
+        s_newest.release = hasNew ? f->release_fence_handle : nullptr;
+        s_newest.value = f->fence_value, s_newest.generation = hasNew ? f->generation : 0;
+        s_newest.seq++;
+    }
+    SetEvent(s_wake);
+    return RA_OK;
+}
+
+// (the drawing thread, holding s_deviceLock) the Direct3D 12 frame n into s_frameTex
+bool CopyD3D12(const Newest& n)
+{
     D3D12Shared& s = s_d3d12;
-    if (generation != s.generation)
+    if (n.generation != s.generation)
     {
         for (auto& [h, tex] : s.images) Free(tex);
         s.images.clear();
         Free(s.fence);
         Free(s.release);
         s.fenceHandle = s.releaseHandle = nullptr;
-        s.generation = generation;
+        s.generation = n.generation;
     }
     // (the fences: also when a handle changes within a generation)
-    if (s.fenceHandle != f->fence_handle)
+    if (s.fenceHandle != n.fence)
     {
         Free(s.fence);
         s.fenceHandle = nullptr;
-        if (FAILED(s_dev5->OpenSharedFence((HANDLE)f->fence_handle, __uuidof(ID3D11Fence), (void**)&s.fence)))
+        if (FAILED(s_dev5->OpenSharedFence((HANDLE)n.fence, __uuidof(ID3D11Fence), (void**)&s.fence)))
         {
             LOG_ERROR("compositor: could not open the family's Direct3D 12 fence");
-            return RA_ERR_FAILED;
+            return false;
         }
-        s.fenceHandle = f->fence_handle;
+        s.fenceHandle = n.fence;
     }
-    if (s.releaseHandle != releaseHandle)
+    if (s.releaseHandle != n.release)
     {
         Free(s.release);
         s.releaseHandle = nullptr;
-        if (releaseHandle && FAILED(s_dev5->OpenSharedFence((HANDLE)releaseHandle, __uuidof(ID3D11Fence), (void**)&s.release)))
+        if (n.release && FAILED(s_dev5->OpenSharedFence((HANDLE)n.release, __uuidof(ID3D11Fence), (void**)&s.release)))
         {
             LOG_ERROR("compositor: could not open the family's release fence");
-            return RA_ERR_FAILED;
+            return false;
         }
-        s.releaseHandle = releaseHandle;
+        s.releaseHandle = n.release;
     }
-    ID3D11Texture2D*& tex = s.images[f->shared_handle];
+    ID3D11Texture2D*& tex = s.images[n.image];
     if (!tex)
     {
-        if (FAILED(s_dev1->OpenSharedResource1((HANDLE)f->shared_handle, __uuidof(ID3D11Texture2D), (void**)&tex)))
+        if (FAILED(s_dev1->OpenSharedResource1((HANDLE)n.image, __uuidof(ID3D11Texture2D), (void**)&tex)))
         {
-            s.images.erase(f->shared_handle);
+            s.images.erase(n.image);
             static int said = 0;
             if (said++ < 3)
                 LOG_ERROR("compositor: could not open the family's Direct3D 12 image (is it on another graphics card than the "
                           "hub's?)");
-            return RA_ERR_FAILED;
+            return false;
         }
         D3D11_TEXTURE2D_DESC d = {};
         tex->GetDesc(&d);
         LOG_INFO("compositor: Direct3D 12 image opened: {}x{}, format {}, generation {}", d.Width, d.Height, (int)d.Format,
-                 generation);
+                 n.generation);
     }
     D3D11_TEXTURE2D_DESC d = {};
     tex->GetDesc(&d);
-    if (!FrameTexture(d.Width, d.Height, d.Format)) return RA_ERR_FAILED;
-    s_ctx4->Wait(s.fence, f->fence_value);          // (on the GPU: the family's copy is done)
+    if (!FrameTexture(d.Width, d.Height, d.Format)) return false;
+    s_ctx4->Wait(s.fence, n.value);             // (on the GPU: the family's copy is done)
     s_ctx->CopyResource(s_frameTex, tex);
-    if (s.release) s_ctx4->Signal(s.release, f->fence_value);   // (on the GPU, after the copy)
-    s_ctx->Flush();
-    g.unlock();
-    {
-        std::lock_guard l(s_frameLock);
-        s_newest.w = s_fw, s_newest.h = s_fh, s_newest.aspect = f->aspect, s_newest.onGpu = true;
-        s_newest.seq++;
-    }
-    SetEvent(s_wake);
-    return RA_OK;
+    if (s.release) s_ctx4->Signal(s.release, n.value);   // (on the GPU, after the copy)
+    return true;
 }
 
 // The GPU kinds of later batches: their place, and a clear answer until then
@@ -545,7 +559,7 @@ int Compositor_Present(const RaFrame* f)
             if (f->pitch == row) std::memcpy(s_newest.pixels.data(), src, row * f->height);
             else
                 for (uint32_t y = 0; y < f->height; y++) std::memcpy(s_newest.pixels.data() + row * y, src + (size_t)f->pitch * y, row);
-            s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.onGpu = false;
+            s_newest.w = f->width, s_newest.h = f->height, s_newest.aspect = f->aspect, s_newest.onGpu = false, s_newest.d3d12 = false;
             s_newest.seq++;
         }
         SetEvent(s_wake);
