@@ -10,7 +10,8 @@
 //
 // The service does nothing until the first Tick (the host creates it on a family's first
 // motion_tick call): a game that isn't a Kinect game never starts it. It never opens a camera,
-// a sensor or a microphone itself; in the Webcam mode (batch 14) the host hands it the camera.
+// a sensor or a microphone itself; in the Webcam mode (batch 14) the host hands it the camera,
+// in a Kinect mode (batch 13) the sensor (SetSensor).
 #pragma once
 
 #include "family/family.h"
@@ -22,6 +23,7 @@
 #include "motion/motion_smooth.h"
 #include "motion/motion_types.h"
 #include "motion/motion_voice.h"
+#include "motion/sensor_kinect.h"
 
 #include <atomic>
 #include <functional>
@@ -62,6 +64,13 @@ public:
     // The body's easing between poses (seconds; 0 off).
     void SetSmoothing(float seconds);
 
+    // A real sensor (batch 13: a Kinect on its open driver, sensor_kinect.h), or null for none.
+    // While one is set, its skeletons (at most two, through the same slots and frame writers) and
+    // its depth picture replace the posed ones, and the frame says RA_BODY_SENSOR, so the game's
+    // own gesture detectors read the real body; the pad still gives the voice-command buttons.
+    void SetSensor(std::shared_ptr<BodySensor> sensor);
+    bool HasSensor();
+
     // Two players stand this far apart in races (metres either side of the middle), so their
     // depth silhouettes and hands don't overlap. [to verify in batch 9 against the game]
     static constexpr float kPlayerSpacing = 0.45f;
@@ -91,6 +100,9 @@ private:
     std::array<Player, RA_MOTION_PLAYERS> m_players;
     PlayerSlots m_slots;
     std::vector<Body> m_bodies;   // the last tick's bodies (at most two)
+    std::shared_ptr<BodySensor> m_sensor;
+    bool m_sensorTick = false;    // the last tick's bodies came from the sensor
+    std::vector<uint16_t> m_sensorDepth;
     uint32_t m_frameNumber = 0;
     uint64_t m_timeUs = 0;
     bool m_ticked = false;

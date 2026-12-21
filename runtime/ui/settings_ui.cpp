@@ -1029,18 +1029,30 @@ void DrawControlsPane(SettingsHost host)
             // settings (off by default, per game: FRR-STUDY 5.2) and lists the cameras only once
             // picked (motion/camera_gate.h)
             ImGui::SeparatorText("Kinect input");
+            // (batch 13: a real Kinect through its open driver, libfreenect / libfreenect2; on
+            // Windows the sensor needs the WinUSB driver, set once with Zadig: docs/kinect.md.
+            // Windows and Linux only: the driver library isn't in the Android app)
+#if defined(__ANDROID__)
             static const std::string kBodyInputs[] = { "controller", "webcam" };
             static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam" };
+#else
+            static const std::string kBodyInputs[] = { "controller", "webcam", "kinect1", "kinect2" };
+            static const char* const kBodyInputNames[] = { "Controller (no camera)", "Webcam", "Kinect (Xbox 360 sensor)",
+                                                           "Kinect (Xbox One sensor)" };
+#endif
+            constexpr int kBodyInputCount = int(sizeof(kBodyInputs) / sizeof(kBodyInputs[0]));
             const bool perGame = Config_Layered() || host == SettingsHost::InGame;
             if (!perGame)
-                ImGui::TextDisabled("A webcam is chosen in each game's own settings (Properties > Input); off unless picked there.");
+                ImGui::TextDisabled("A webcam or a Kinect is chosen in each game's own settings (Properties > Input); off unless picked there.");
             else
             {
                 const bool wasWebcam = c.bodyInput == "webcam";
-                if (Combo(host, "Body##bodyinput", c.bodyInput, kBodyInputs, kBodyInputNames, 2, false,
+                if (Combo(host, "Body##bodyinput", c.bodyInput, kBodyInputs, kBodyInputNames, kBodyInputCount, false,
                           "Controller: the body is made from the Xbox controls below; no camera is used.\n"
                           "Webcam: a camera in front of you finds your body (ONNX Runtime and the MediaPipe pose model, "
                           "on this PC only); player 1 plays with the body, a controller takes over while it is touched.\n"
+                          "Kinect: a real Kinect plays both players, as on a console (its own driver, no Microsoft runtime). "
+                          "On Windows the sensor needs the WinUSB driver, set once with Zadig (docs/kinect.md).\n"
                           "While the camera is on the hub says \"Camera on\"; one click there (or Ctrl+Shift+C) turns it off."))
                     Changed(host, false);
                 if (c.bodyInput == "webcam")

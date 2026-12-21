@@ -30,6 +30,9 @@
 //   On your Gear!   the pre-race body measurements (822B72E0, state +2408: 2..6) are skipped:
 //                   they want poses a posed body has no reason to make.
 // In-game checks (logged): the bike trick's hand (rider +1613: 1 or 2) and the turn that made it.
+// A real Kinect (batch 13: the host's RA_BODY_SENSOR, SensorBody()): none of the above; the
+// game's own detectors, steering filter and body measurements run as on a console (the race
+// actions from the host are empty then).
 #include <rex/ppc/hook.h>
 
 #include <algorithm>
@@ -59,7 +62,8 @@ Mode RaceMode() {
   }();
   return m;
 }
-bool PadMode() { return Emulating() && RaceMode() == Mode::pad; }
+// (a real Kinect's skeletons: the game's own detectors, never the controls; batch 13)
+bool PadMode() { return Emulating() && !SensorBody() && RaceMode() == Mode::pad; }
 
 // The body record a detector's source leads to: [source] is the player's object, whose
 // vtable's second entry returns its record (in the game's race objects simply "return
@@ -196,7 +200,7 @@ REX_HOOK_RAW(sub_822A8AB0) {
 REX_EXTERN(__imp__sub_822C8D88);
 REX_HOOK_RAW(sub_822C8D88) {
   const u32 detector = ctx.r3.u32, results = ctx.r5.u32;
-  if (!Emulating() || !Racing(base)) return __imp__sub_822C8D88(ctx, base);
+  if (!Emulating() || SensorBody() || !Racing(base)) return __imp__sub_822C8D88(ctx, base);
   if (!PadMode()) {
     __imp__sub_822C8D88(ctx, base);
     if (ctx.r3.u32 == 1) return;   // (the posed hands met)
@@ -228,7 +232,7 @@ REX_EXTERN(__imp__sub_822B72E0);
 REX_HOOK_RAW(sub_822B72E0) {
   const u32 race = ctx.r3.u32;
   __imp__sub_822B72E0(ctx, base);
-  if (!Emulating() || !race) return;
+  if (!Emulating() || SensorBody() || !race) return;   // (a real Kinect does the measurements)
   const u32 state = Load32(base, race + 2408);
   if (state >= 2 && state <= 6) {
     Store32(base, race + 2408, 7);

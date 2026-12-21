@@ -81,6 +81,12 @@ if [ -f "$out/pose/libonnxruntime.so.1" ]; then
 else
     echo "Warning: no $out/pose/libonnxruntime.so.1: no webcam body tracking in this package" >&2
 fi
+# the Kinect driver library and its libusb (batch 13, cmake/kinect.cmake): loaded only when a player
+# picks a Kinect for a game; libusb (LGPL-2.1) a library of its own, found through $ORIGIN
+for lib in librecomparch_kinect.so libusb-1.0.so; do
+    if [ -f "$out/$lib" ]; then cp -L "$out/$lib" "$dist/" && strip --strip-debug "$dist/$lib"
+    else echo "Warning: no $out/$lib: this package has no real-Kinect support" >&2; fi
+done
 cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$dist/"   # (README.md links to CREDITS.md)
 cp "$root/data/icons/recomparch.png" "$dist/"               # the window's icon (platform/linux/app_icon.cpp)
 cp "$root/data/linux/recomparch.desktop" "$dist/"           # for a menu entry, if the player wants one

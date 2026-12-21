@@ -244,6 +244,16 @@ jobs:
           RECOMP_CAMERA_TEST_NEED_MODEL: "1"
         run: out/recomparch_camera_test
 
+      # The Kinect driver library (batch 13, cmake/kinect.cmake: libfreenect, libfreenect2) and
+      # its own libusb are built beside the program, with their licences (the motion test above
+      # loads the library and checks its version; no device is opened)
+      - name: Kinect driver library present
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then ls -l out/recomparch_kinect.dll out/libusb-1.0.dll
+          else ls -l out/librecomparch_kinect.so out/libusb-1.0.so; fi
+          ls -l out/licenses/libfreenect-APACHE20.txt out/licenses/libfreenect2-APACHE20.txt out/licenses/stb-LICENSE.txt
+
       # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
       # prints the ReXGlue SDK version and checks that RecompArch's driver modules (audio meter,
       # headless UI) build against it and offer their drivers; the original Xbox

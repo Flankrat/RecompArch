@@ -149,6 +149,12 @@ u32 PlayersInFrame() {
 
 u32 GameFrame() { return g_gameFrame.load(std::memory_order_relaxed); }
 
+namespace {
+std::atomic<bool> g_sensorBody{false};   // the last skeleton frame came from a real sensor
+}
+bool SensorBody() { return g_sensorBody.load(); }
+bool SetSensorBody(bool on) { return g_sensorBody.exchange(on); }
+
 }  // namespace fr
 
 // ---------------------------------------------------------------- the console's kernel, from here
@@ -287,7 +293,8 @@ REX_HOOK_RAW(sub_8276FEE0) {
 }
 
 // NuiTransformSmooth(frame, parameters): the library's own filter needs the library opened by
-// the original NuiInitialize; a posed skeleton needs no smoothing anyway (the host eases it).
+// the original NuiInitialize; a posed skeleton needs no smoothing anyway (the host eases it), and
+// a real Kinect's skeletons are smoothed once by the host with the same filter (batch 13).
 REX_HOOK_RAW(sub_827701A0) {
   if (!Emulating()) return __imp__sub_827701A0(ctx, base);
   ctx.r3.u64 = 0;
@@ -366,6 +373,9 @@ REX_HOOK_RAW(sub_827707B0) {
     return;
   }
   CopyFrame(base, frame, out.frame);
+  const bool sensor = out.source == RA_BODY_SENSOR;
+  if (SetSensorBody(sensor) != sensor)
+    Logf(RA_LOG_INFO, "Free Riders: skeletons from %s", sensor ? "a real Kinect (the game's own detectors decide)" : "the controls");
   PublishRace(out.race, std::min<u32>(out.players ? out.players : 1, RA_MOTION_PLAYERS));
   for (u32 i = 0; i < RA_MOTION_PLAYERS; i++) {
     if (out.voice_word[i] != RA_VOICE_NONE) g_wordPending[i].store(u32(out.voice_word[i]));
