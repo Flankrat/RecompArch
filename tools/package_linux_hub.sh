@@ -63,11 +63,18 @@ EOF
     "$python" "$root/tools/fetch_toolchain.py" --developer --platform linux
     llvm=$("$python" "$root/tools/fetch_toolchain.py" --print-developer-dir --platform linux)/bin
     echo "== hub ($games) -> $bin"
+    # CMake reads a toolchain file only when it first sets a build folder up. A folder made by an
+    # earlier version of this script (named compilers, no toolchain file) never ran cmake/llvm-toolchain.cmake,
+    # so it lacks the "pinned LLVM" mark that RECOMP_BUILD_CORES checks: start that folder afresh.
+    if [ -f "$bin/CMakeCache.txt" ] && ! grep -q '^RECOMP_PINNED_LLVM:' "$bin/CMakeCache.txt"; then
+        echo "(the hub's build folder predates the pinned-LLVM toolchain file: starting it afresh)"
+        rm -rf "$bin"
+    fi
     # -DRECOMP_BUILD_CORES=ON: the program is built with the Xbox 360 core (ReXGlue's SDK from
     # source, which the kit carries; no game of it is built, cmake/cores.cmake), RECOMP_CORE_XBOX=OFF
     # without the original Xbox core
     cmake -S "$root" -B "$bin" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-        "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/llvm-toolchain.cmake" "-DCMAKE_C_COMPILER=$llvm/clang" \
+        "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/llvm-toolchain.cmake" "-DRECOMP_LLVM_DIR=${llvm%/bin}" "-DCMAKE_C_COMPILER=$llvm/clang" \
         "-DCMAKE_CXX_COMPILER=$llvm/clang++" "-DCMAKE_AR=$llvm/llvm-ar" "-DCMAKE_RANLIB=$llvm/llvm-ranlib" \
         -DRECOMP_REQUIRE_PINNED_LLVM=ON -DRECOMP_BUILD_GAME_CODE=OFF -DRECOMP_BUILD_CORES=ON -DRECOMP_CORE_XBOX=OFF "-DRECOMP_GAMES=$games" \
         -DRECOMP_APP_NAME=RecompArch -DRECOMP_APP_TITLE= "-DRECOMP_OUT_DIR=$bin/out" > "$bin.log" 2>&1
