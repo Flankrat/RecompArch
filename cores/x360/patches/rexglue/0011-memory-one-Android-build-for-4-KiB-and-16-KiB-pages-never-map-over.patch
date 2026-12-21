@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 06:59:55 -0500
+Subject: [PATCH] memory: one Android build for 4 KiB and 16 KiB pages; never
+ map the guest views over the process's own memory
+
+Two things the Android port (previous patch) needs from the guest address space.
+
+1. Pages. The 0xE0000000 view reaches physical memory from 0x1000. A host with 4 KiB pages maps
+   that offset; a host with larger pages can't, so its build adds the offset in code
+   (REX_PHYSICAL_OFFSET_IN_CODE). Android phones come with either page size (16 KiB on newer
+   ones) and one app build has to serve both, so the Android build adds the offset in code (the
+   previous patch). GuestAddressSpace::Initialize refused that build on a 4 KiB host ("does not
+   match how this build applies the 0xE0000000 view offset"), and MapViews would have mapped the
+   offset as well (the view's target 0x100001000 masked with the 4 KiB page mask keeps the 0x1000),
+   so the offset would have been applied twice. Now:
+   - Initialize stops only a build without the offset in code on a host with pages above 4 KiB
+     (it can't work there); a build with it runs on any page size.
+   - MapViews, in such a build, maps the 0xE0000000 view without the offset on every page size
+     (the target is masked to 64 KiB; every other view's target is 64 KiB aligned already).
+   A build without the offset in code (Windows, Linux on x86-64, Linux on arm64 with 4 KiB pages)
+   behaves exactly as before. The unit test of the rule follows the new rule.
+
+2. Overlap. On Linux and Android, MapViews mapped each view with MAP_FIXED at the candidate base
+   (2^32, then 2^33, ...), and MAP_FIXED replaces whatever is mapped there already. In a desktop
+   program 2^32 is usually free; in an Android app process (the Java runtime, the app's own
+   libraries and their mappings) there is no such promise, and an overlap would silently replace
+   part of the process's memory. MapViews now first reserves the whole span (the views cover it
+   exactly, 0 .. 0x11FFFFFFF from the base) with MAP_FIXED_NOREPLACE; a base where anything lives
+   is skipped and the next one tried. A kernel without MAP_FIXED_NOREPLACE treats the address as a
+   hint and answers elsewhere, which counts as taken too. The views are then mapped over the
+   reservation as before, and when one fails, the span is released whole.
+
+Tested on x86-64 Linux (4 KiB pages) with ReXGlue's unit tests: the kernel tests, including the
+address alias checks at every heap edge (virtual vs physical through the 0xE0000000 view), pass
+both in the normal build and in a build forced to add the offset in code, as an Android build does
+on a 4 KiB phone; and with a page already mapped at 2^32 the guest space moves to the next base
+and that page is left as it was.
+---
+ src/kernel/memory.cpp                  | 47 +++++++++++++++++++++++---
+ tests/unit/kernel/memory_view_test.cpp |  8 +++--
+ 2 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/src/kernel/memory.cpp b/src/kernel/memory.cpp
+index 28eda19..077dfce 100644
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -45,7 +45,7 @@
+ #include "kernel/physical_heap_observer.h"
+ #include "kernel/settings_access.h"
+ 
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_LINUX
+ #include <sys/mman.h>
+ #endif
+ 
+@@ -279,11 +279,15 @@ bool GuestAddressSpace::Initialize() {
+     REXSYS_ERROR("Unable to allocate the kernel pool page table.");
+     return false;
+   }
+-  if ((system_page_size_ > 0x1000) != rex::memory::detail::kPhysicalOffsetInCode) {
++  // A host with pages above 4 KiB can't map the 0xE0000000 view's 0x1000 offset, so it needs a
++  // build that adds the offset in code. A build that adds it in code also runs on 4 KiB pages:
++  // MapViews then maps that view without the offset too (an Android build serves devices with
++  // either page size).
++  if (system_page_size_ > 0x1000 && !rex::memory::detail::kPhysicalOffsetInCode) {
+     REXSYS_ERROR(
+         "The host page size is 0x{:X}, which does not match how this build applies the 0xE0000000 "
+-        "view offset. Rebuild with the CMake option REX_PHYSICAL_OFFSET_IN_CODE {}.",
+-        system_page_size_, system_page_size_ > 0x1000 ? "ON" : "OFF");
++        "view offset. Rebuild with the CMake option REX_PHYSICAL_OFFSET_IN_CODE ON.",
++        system_page_size_);
+     return false;
+   }
+   rex::memory::RemoveStaleFileMappings(kFileMappingPrefix);
+@@ -497,14 +501,49 @@ int GuestAddressSpace::MapViewsMac() {
+ 
+ int GuestAddressSpace::MapViews(u8* mapping_base) {
+   REX_ASSERT(rex::CountOf(kViewRanges) == rex::CountOf(views_.all_views));
++  // A build that adds the 0xE0000000 view's 0x1000 offset in code maps that view without it, on
++  // any page size (the other views' targets are 64 KiB aligned, so the mask leaves them as they are).
+   u64 page_mask = ~static_cast<u64>(system_page_size_ - 1);
++  if (rex::memory::detail::kPhysicalOffsetInCode) {
++    page_mask &= ~u64{0xFFFF};
++  }
++#if REX_PLATFORM_LINUX
++  // The views are mapped with MAP_FIXED, which replaces whatever is mapped there already. So the
++  // whole span is reserved first with MAP_FIXED_NOREPLACE: a base where anything of the process
++  // lives (likelier in an Android app, with its runtime's mappings) is skipped, never overwritten.
++  // A kernel without MAP_FIXED_NOREPLACE takes the address as a hint and answers elsewhere: the
++  // base counts as taken then too. The views cover the span exactly, so UnmapViews releases it all.
++  const size_t span = static_cast<size_t>(kViewRanges[rex::CountOf(kViewRanges) - 1].virtual_address_end -
++                                          kViewRanges[0].virtual_address_start + 1);
++  u8* const span_start = mapping_base + kViewRanges[0].virtual_address_start;
++#ifndef MAP_FIXED_NOREPLACE
++#define MAP_FIXED_NOREPLACE 0x100000
++#endif
++  void* reserved = mmap(span_start, span, PROT_NONE,
++                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
++  if (reserved == MAP_FAILED) {
++    return 1;
++  }
++  if (reserved != span_start) {
++    munmap(reserved, span);
++    return 1;
++  }
++#endif
+   for (size_t n = 0; n < rex::CountOf(kViewRanges); n++) {
+     views_.all_views[n] = reinterpret_cast<u8*>(rex::memory::MapFileView(
+         mapping_, mapping_base + kViewRanges[n].virtual_address_start,
+         kViewRanges[n].virtual_address_end - kViewRanges[n].virtual_address_start + 1,
+         rex::memory::PageAccess::kReadWrite, kViewRanges[n].target_address & page_mask));
+     if (!views_.all_views[n]) {
++#if REX_PLATFORM_LINUX
++      // (the views mapped so far and the rest of the reservation)
++      munmap(span_start, span);
++      for (auto& view : views_.all_views) {
++        view = nullptr;
++      }
++#else
+       UnmapViews();
++#endif
+       return 1;
+     }
+   }
+diff --git a/tests/unit/kernel/memory_view_test.cpp b/tests/unit/kernel/memory_view_test.cpp
+index 3c75881..a704c10 100644
+--- a/tests/unit/kernel/memory_view_test.cpp
++++ b/tests/unit/kernel/memory_view_test.cpp
+@@ -410,9 +410,11 @@ REX_TEST_CASE("The 0xE0000000 view shows the physical bytes the 0xA0000000 view
+   CHECK(heap->Release(block));
+ }
+ 
+-REX_TEST_CASE("The offset is added in code exactly on hosts with pages above 4 KiB", "[kernel]") {
+-  CHECK(rex::memory::detail::kPhysicalOffsetInCode == (rex::memory::GetPageSize() > 0x1000));
++REX_TEST_CASE("The offset is added in code on hosts with pages above 4 KiB, and by choice on others",
++              "[kernel]") {
++  // (an Android build adds it in code on every device, 4 KiB or 16 KiB pages)
++  CHECK((rex::memory::detail::kPhysicalOffsetInCode || rex::memory::GetPageSize() <= 0x1000));
+   CHECK(rex::memory::detail::PhysicalHostOffset(0xE0000000u) ==
+-        (rex::memory::GetPageSize() > 0x1000 ? 0x1000u : 0u));
++        (rex::memory::detail::kPhysicalOffsetInCode ? 0x1000u : 0u));
+   CHECK(rex::memory::detail::PhysicalHostOffset(0xDFFFFFFFu) == 0u);
+ }
