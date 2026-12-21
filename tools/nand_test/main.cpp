@@ -19,7 +19,12 @@
 //    files, a disc file (none for the FST), a mod's file (native separators) and a mod file that fell back;
 //    a disc file missing from the host folder reads as zeros and is not reported;
 //  * a NAND folder made by an earlier version (plain names with "__" and "*", nested save folders,
-//    no metadata file) opens, lists, reads and is rewritten in place with nothing new beside it.
+//    no metadata file) opens, lists, reads and is rewritten in place with nothing new beside it;
+//  * the disc layer's answers case by case (DiscLayerTests, recorded in disc_golden.inc): the data
+//    partition offset for images with two data partitions, none, a count the file cannot hold or a
+//    table past the end, raw reads in range / at the end / past it, the header, FST and data folder
+//    accessors, an image named by a non-ASCII UTF-8 path, no image or a missing one, a failed open
+//    that is retried, and by-path reads with a mod overlay and different letter case.
 // Usage: recomparch_nand_test (no arguments). Prints each failed check; exits non-zero if any failed.
 #include "ios/device.h"
 #include "ios/disc.h"
@@ -37,6 +42,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdarg>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -892,6 +899,158 @@ static void BootTests(const fs::path& root)
     CHECK(reader.GetValue("SERNO") == "123456789" && reader.GetValue("VIDEO") == "NTSC" && reader.GetValue("GAME") == "US");
 }
 
+// ---- the disc layer (runtime/ios/disc.cpp), case by case
+// DiscLayerTests opens the fixture disc with unencrypted.bin images of several shapes (two data partitions,
+// none, a partition count the file cannot hold, a table past the end, no image, an image named by a
+// non-ASCII UTF-8 path, a missing one), prints after each Disc_Open the partition offset, header, FST,
+// data folder, raw reads (in range, at the end, past the end, prefilled 0xEE) and partition reads as
+// hashes, then a file missing for one read and back for the next, and by-path reads with a mod overlay.
+// The lines are compared with kDiscGolden (disc_golden.inc), the output the disc layer had when they
+// were first recorded (it equals the output of the program's disc layer from before its rewrite). If a
+// change is on purpose, record the new lines with
+//   NAND_TEST_SAVE_GOLDEN=<file> recomparch_nand_test      and copy the file's text into disc_golden.inc.
+static const char kDiscGolden[] =
+#include "disc_golden.inc"
+    ;
+static std::string s_discProbe, s_probeDir;
+static void DP(const char* fmt, ...)
+{
+    char t[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(t, sizeof t, fmt, ap);
+    va_end(ap);
+    s_discProbe += t;
+    s_discProbe += '\n';
+}
+static uint32_t ProbeHash(const uint8_t* p, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+static void PutBe32(std::string& s, size_t at, uint32_t v)
+{
+    s[at] = (char)(v >> 24); s[at + 1] = (char)(v >> 16); s[at + 2] = (char)(v >> 8); s[at + 3] = (char)v;
+}
+static void ProbeState(const char* label, bool opened, uint64_t imageSize)
+{
+    const uint8_t* h = Disc_Header();
+    DP("%s: open=%d partoff=%llx header=%02x%02x%02x%02x%02x%02x fst=%zu/%08x datadir=%s", label, opened,
+       (unsigned long long)Disc_PartitionOffset(), h[0], h[1], h[2], h[3], h[4], h[5], Disc_Fst().size(),
+       ProbeHash(Disc_Fst().data(), Disc_Fst().size()), Disc_DataDir() == s_probeDir ? "same" : Disc_DataDir().c_str());
+    const std::pair<uint64_t, uint32_t> raws[] = {{0, 16}, {0x40000, 8}, {imageSize - 4, 8}, {imageSize + 0x100, 8}, {0x40020, 32}};
+    for (const auto& [off, len] : raws)
+    {
+        std::vector<uint8_t> b(len, 0xEE);
+        const bool ok = Disc_ReadRaw(off, len, b.data());
+        DP("  raw %llx/%x ok=%d %08x", (unsigned long long)off, len, ok, ProbeHash(b.data(), b.size()));
+    }
+    std::vector<uint8_t> part(0x10200, 0xEE);
+    Disc_ReadPartition(0, (uint32_t)part.size(), part.data());
+    DP("  part 0/%zx %08x", part.size(), ProbeHash(part.data(), part.size()));
+    std::vector<uint8_t> tail(0x20, 0xEE);
+    Disc_ReadPartition(0x3FFFFF000ull - 0x10, (uint32_t)tail.size(), tail.data());
+    DP("  part tail %08x", ProbeHash(tail.data(), tail.size()));
+}
+static std::string ProbeImage(std::initializer_list<std::pair<uint32_t, uint32_t>> entries, uint32_t count, uint32_t tableAt,
+                              size_t size)
+{
+    std::string img(size, '\0');
+    for (int i = 0; i < 16; i++) img[i] = (char)(0x10 + i);
+    for (size_t i = 0x100; i < size; i += 0x1000) img[i] = (char)(i >> 12);
+    img[size - 1] = 'E';
+    PutBe32(img, 0x40000, count);
+    PutBe32(img, 0x40004, tableAt >> 2);
+    size_t at = tableAt;
+    for (const auto& [offset, type] : entries)
+    {
+        if (at + 8 > size) break;
+        PutBe32(img, at, offset >> 2);
+        PutBe32(img, at + 4, type);
+        at += 8;
+    }
+    return img;
+}
+static void DiscLayerTests(const fs::path& root)
+{
+    const fs::path dir = (root / "disc").make_preferred();
+    s_probeDir = Utf8(dir);
+    WriteFixtureDisc(dir);
+    s_overlay.clear();
+    const fs::path image = dir / "disc" / "unencrypted.bin";
+    const size_t size = 0x41000;
+
+    WriteHostFile(image, ProbeImage({{0x50000, 1}, {0xF800000, 0}, {0x2000000, 0}, {0x60000, 2}}, 4, 0x40020, size));
+    ProbeState("two-data", Disc_Open(s_probeDir, "", {}), size);
+    WriteHostFile(image, ProbeImage({{0x50000, 1}, {0xF800000, 3}}, 2, 0x40020, size));
+    ProbeState("no-data", Disc_Open(s_probeDir, "", {}), size);
+    WriteHostFile(image, ProbeImage({{0x1230000, 0}, {0x4560000, 0}}, 64, 0x40FF8, size));
+    ProbeState("count-clipped", Disc_Open(s_probeDir, "", {}), size);
+    WriteHostFile(image, ProbeImage({{0x1230000, 0}}, 1, 0x50000, size));
+    ProbeState("table-past-end", Disc_Open(s_probeDir, "", {}), size);
+
+    std::error_code ec;
+    fs::rename(image, dir / "disc" / "unencrypted.bin.away", ec);
+    ProbeState("no-image", Disc_Open(s_probeDir, "", {}), size);
+    const fs::path iso = root / U8("im\xC3\xA4ge \xE6\x97\xA5.iso");
+    WriteHostFile(iso, ProbeImage({{0x7700000, 0}}, 1, 0x40020, size));
+    ProbeState("iso-utf8", Disc_Open(s_probeDir, Utf8(iso), {}), size);
+    ProbeState("iso-missing", Disc_Open(s_probeDir, Utf8(root / "nothing.iso"), {}), size);
+
+    // a file missing for one read, then back: the failed open is not remembered
+    CHECK(Disc_Open(s_probeDir, "", {}));
+    const fs::path a = dir / "files" / "dir" / "a.bin";
+    fs::rename(a, dir / "files" / "dir" / "a.bin.away", ec);
+    std::vector<uint8_t> b(0x10, 0xEE);
+    Disc_ReadPartition(0x10000, 0x10, b.data());
+    DP("missing-a: %08x", ProbeHash(b.data(), b.size()));
+    fs::rename(dir / "files" / "dir" / "a.bin.away", a, ec);
+    b.assign(0x10, 0xEE);
+    Disc_ReadPartition(0x10000, 0x10, b.data());
+    DP("back-a: %08x", ProbeHash(b.data(), b.size()));
+
+    // by path, with a mod overlay (lower-case keys) and without
+    const fs::path modB = root / "mods" / "b.bin";
+    WriteHostFile(modB, std::string(0x10, 'M'));
+    s_overlay = {{"b.bin", {modB, 0x10, 0}}};
+    CHECK(Disc_Open(s_probeDir, "", {}));
+    for (const char* path : {"b.bin", "B.BIN", "dir/a.bin", "DIR/A.BIN", "nothing.bin"})
+    {
+        std::string out;
+        const bool ok = Disc_ReadFileByPath(path, out);
+        DP("bypath %s ok=%d size=%zu %08x", path, ok, out.size(), ProbeHash((const uint8_t*)out.data(), out.size()));
+    }
+    {
+        // an output string that already holds text is replaced, not appended to (R4 mutant D07), whether the
+        // file comes from the overlay or from the disc folder
+        std::string out = "stale";
+        CHECK(Disc_ReadFileByPath("b.bin", out));
+        CHECK(out == std::string(0x10, 'M'));
+        out = "stale";
+        CHECK(Disc_ReadFileByPath("dir/a.bin", out));
+        CHECK(out.size() == 0x10 && out.find("stale") == std::string::npos);
+    }
+    s_overlay.clear();
+    if (const char* save = std::getenv("NAND_TEST_SAVE_GOLDEN"))
+    {
+        std::ofstream f(save, std::ios::binary);
+        f << s_discProbe;
+    }
+    std::string want(kDiscGolden), got = s_discProbe;
+#ifndef _WIN32
+    // "DIR/A.BIN" for the file dir/a.bin is found on Windows only because its file system ignores case
+    // (the line was recorded there); a case-sensitive host does not find it, which is the host's rule
+    // and not the disc layer's, so the line is left out of both sides
+    for (std::string* t : {&want, &got})
+    {
+        const size_t at = t->find("bypath DIR/A.BIN");
+        if (at != std::string::npos) t->erase(at, t->find('\n', at) + 1 - at);
+    }
+#endif
+    CheckGoldenLines("disc layer", want, got);   // (63 lines; 62 off Windows)
+}
+
 int main()
 {
 #ifndef _WIN32
@@ -922,6 +1081,7 @@ int main()
     BootTests(base / "boot");
     DIBootTests();
     DiscTextTests(base / "disctext");
+    DiscLayerTests(base / "discprobe");
     EmulationKernel::Get().SetFS(nullptr);
     fs::remove_all(base, ec);
 

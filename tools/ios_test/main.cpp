@@ -4,6 +4,11 @@
 // a made-up scheduler, IPC and guest memory, on a temporary NAND folder:
 //  * the fd table: 32 fds, the next open answers FS_ENFILE (-107) after 5000 ticks, a close frees
 //    a slot;
+//  * the request framework answer by answer (RequestFrameworkTests, recorded in request_golden.inc): bad
+//    commands and descriptors (answer and delay), read / write / seek / ioctl / ioctlv reaching a device
+//    with the right arguments (ioctl fields, in/io vector split, a 32-bit vector count that wraps),
+//    buffer checks on read, write and ioctl, the three reply words, and what opening /dev/ and
+//    /dev/usb/ paths and a path outside /dev/ answers;
 //  * the buffer checks: an ioctlv with 65 vectors in all, or with a vector outside RAM, answers
 //    IPC_EINVAL (-4) without reaching the device; so does one whose vector table lies outside
 //    RAM or runs past the end of MEM1 or MEM2; a request block outside RAM is ignored;
@@ -34,6 +39,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdarg>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -80,14 +86,53 @@ void Gamepad_StopRumble() {}
 // devices other units make (not checked here). /dev/net/kd/request is a device that counts its
 // ioctlv calls and answers 0, so a test can see whether the framework let a request through.
 static int s_kdIoctlvCalls = 0;
+static std::string s_probeLog;   // (what the recording device saw, for RequestFrameworkTests)
+static void ProbeLog(const char* fmt, ...)
+{
+    char t[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(t, sizeof t, fmt, ap);
+    va_end(ap);
+    s_probeLog += t;
+}
 class CountingDevice : public IOSDevice
 {
 public:
     CountingDevice() : IOSDevice("/dev/net/kd/request") {}
-    IOSReply Ioctlv(const IOSRequest&) override
+    IOSReply Ioctlv(const IOSRequest& r) override
     {
         s_kdIoctlvCalls++;   // (reached the device)
+        ProbeLog(" ioctlv n=%x fd=%u cmd=%u addr=%x in=%zu io=%zu", r.ioctl, r.fd, r.command, r.addr, r.in.size(), r.io.size());
+        for (const IOVec& v : r.in) ProbeLog(" i%x/%x", v.addr, v.size);
+        for (const IOVec& v : r.io) ProbeLog(" o%x/%x", v.addr, v.size);
         return {};
+    }
+    IOSReply Ioctl(const IOSRequest& r) override
+    {
+        ProbeLog(" ioctl n=%x in=%x/%x out=%x/%x fd=%u cmd=%u addr=%x", r.ioctl, r.inAddr, r.inSize, r.outAddr, r.outSize, r.fd,
+                 r.command, r.addr);
+        return {0x1234, false, 777};
+    }
+    IOSReply Read(uint32_t a, uint32_t n) override
+    {
+        ProbeLog(" read %x/%x", a, n);
+        return {0x55, false, 333};
+    }
+    IOSReply Write(uint32_t a, uint32_t n) override
+    {
+        ProbeLog(" write %x/%x", a, n);
+        return {0x66, false, 444};
+    }
+    IOSReply Seek(int32_t o, int32_t w) override
+    {
+        ProbeLog(" seek %d/%d", o, w);
+        return {0x77, false, 555};
+    }
+    IOSReply Close() override
+    {
+        ProbeLog(" close");
+        return {0, false, 999};
     }
 };
 std::shared_ptr<IOSDevice> MakeKDRequest() { return std::make_shared<CountingDevice>(); }
@@ -97,7 +142,7 @@ namespace IOS::HLE
 {
 std::shared_ptr<IOSDevice> OpenUsbDevice(const std::string&, int32_t* err)
 {
-    *err = IPC_ENOENT;
+    *err = IPC_SUCCESS;   // (no device and no error: the framework itself must turn that into ENOENT)
     return nullptr;
 }
 }   // namespace IOS::HLE
@@ -588,6 +633,89 @@ static void DIBackendTests()
     CHECK(ReplyTo(b, n2) == 2);
 }
 
+// ---- the request framework, answer by answer
+// RequestFrameworkTests sends the request blocks the other tests never send and records, one line each,
+// the answer, the three reply words, the reply delay and what the recording device saw. The lines are
+// compared with kRequestGolden (request_golden.inc), the output the framework had when the lines were
+// first recorded (it equals the output of the program's framework from before its rewrite). Any change to
+// an answer, a reply word, a delay or a device argument fails the test and the first differing line
+// is printed. If the change is on purpose, record the new lines with
+//   IOS_TEST_SAVE_GOLDEN=<file> recomparch_ios_test      and copy the file's text into request_golden.inc.
+// (The reply delays are the framework's own tick constants, so changing one of those fails here too.)
+static const char kRequestGolden[] =
+#include "request_golden.inc"
+    ;
+static std::string s_probeOut;
+static void ProbeSend(const char* label, uint32_t b)
+{
+    const size_t n = s_delivered.size();
+    const uint64_t t0 = s_now;
+    s_probeLog.clear();
+    IOS_EnqueueRequest(b);
+    RunFor(100000);
+    long long delay = -1;
+    for (size_t i = n; i < s_delivered.size(); i++)
+        if (s_delivered[i].addr == b) delay = (long long)(s_delivered[i].at - t0);
+    char t[512];
+    snprintf(t, sizeof t, "PROBE %-22s value=%d w0=%x w4=%x w8=%x delay=%lld dev=[%s]\n", label, (int32_t)R32(b + 4), R32(b),
+             R32(b + 4), R32(b + 8), delay, s_probeLog.c_str());
+    s_probeOut += t;
+}
+static void RequestFrameworkTests()
+{
+    const uint32_t b = 0x14000, buf = 0x21000, table = 0x31000;
+    for (uint32_t cmd : {0u, 8u, 9u, 0xFFFFFFFFu})
+    {
+        Block(b, cmd, 0, {buf, 4});
+        char l[32];
+        snprintf(l, sizeof l, "badcmd-%x", cmd);
+        ProbeSend(l, b);
+    }
+    PutString(b + 0x40, "/dev/net/kd/request");
+    Block(b, 1, 0, {b + 0x40, 0});
+    ProbeSend("open-kd", b);
+    const uint32_t fd = R32(b + 4);
+    for (uint32_t badFd : {32u, 1000u, 0xFFFFFFFFu, 30u})
+    {
+        Block(b, 3, badFd, {buf, 4});
+        char l[32];
+        snprintf(l, sizeof l, "badfd-%x", badFd);
+        ProbeSend(l, b);
+    }
+    W32(buf, 0x11223344);
+    W32(buf + 4, 0x55667788);
+    Block(b, 3, fd, {buf, 0x40});              ProbeSend("read", b);
+    Block(b, 4, fd, {buf + 8, 0x10});          ProbeSend("write", b);
+    Block(b, 3, fd, {0x01900000, 4});          ProbeSend("read-outside", b);
+    Block(b, 4, fd, {MEM1_SIZE - 4, 8});       ProbeSend("write-past-end", b);
+    Block(b, 3, fd, {0x01900000, 0});          ProbeSend("read-size0-outside", b);
+    Block(b, 5, fd, {0xFFFFFFFBu, 2});         ProbeSend("seek", b);
+    Block(b, 6, fd, {0x77, buf, 0x20, buf + 0x100, 0x10});        ProbeSend("ioctl", b);
+    Block(b, 6, fd, {0x78, 0x01900000, 4, buf + 0x100, 0x10});    ProbeSend("ioctl-bad-in", b);
+    Block(b, 6, fd, {0x79, buf, 4, 0x01900000, 0x10});            ProbeSend("ioctl-bad-out", b);
+    Block(b, 6, fd, {0x7A, 0x01900000, 0, 0x01900000, 0});        ProbeSend("ioctl-size0", b);
+    IoctlvBlock(b, fd, 0x99, table, {{buf, 4}, {buf + 0x10, 8}}, {{buf + 0x20, 0xC}});
+    ProbeSend("ioctlv-2-1", b);
+    IoctlvBlock(b, fd, 0x9A, table, {}, {{buf + 0x30, 4}, {buf + 0x40, 4}, {buf + 0x50, 4}});
+    ProbeSend("ioctlv-0-3", b);
+    Block(b, 7, fd, {0x9B, 0xFFFFFFFFu, 2, table});            ProbeSend("ioctlv-count-wrap", b);
+    Block(b, 7, fd, {0x9C, 0, 0, 0x01900000});                 ProbeSend("ioctlv-empty-badtable", b);
+    for (const char* path : {"/dev/nothing", "/dev/usb/probe", "/dev/", "/dev/stm", "/devx/file", "/dev/net/kd"})
+    {
+        PutString(b + 0x40, path);
+        Block(b, 1, 0, {b + 0x40, 0});
+        ProbeSend(path, b);
+    }
+    Block(b, 2, fd, {});                       ProbeSend("close-kd", b);
+    Block(b, 3, fd, {buf, 4});                 ProbeSend("read-after-close", b);
+    if (const char* save = std::getenv("IOS_TEST_SAVE_GOLDEN"))
+    {
+        std::ofstream f(save, std::ios::binary);
+        f << s_probeOut;
+    }
+    CheckGoldenLines("request framework", kRequestGolden, s_probeOut);   // (one line per request, 32 in all)
+}
+
 int main()
 {
 #ifndef _WIN32
@@ -616,6 +744,7 @@ int main()
     IOS_Init(Utf8(base / "nand"));
     FdTests();
     BufferTests();
+    RequestFrameworkTests();
     ESTests(base / "nand");
     ReloadTests(base / "nand");
     DIBackendTests();
