@@ -11,6 +11,11 @@ cores/x360/game.cmake): Kinect without a sensor (batch 9 of the Xbox cores plan)
   the default) or left to the game reading the posed body (RECOMP_FR_RACE=body); steering
   without the game's sensor smoothing, reach at any time, tag-race hold hands, the pre-race
   body measurements skipped.
+- startup.cpp: a start-up race in the game's own code closed (a worker thread could read its slot
+  in the worker manager before the main thread filled it: SIGSEGV at guest base + 8 in 8222CD98,
+  about 1 start in 3 on Linux); the worker waits for its slot. Not a Kinect hook: it runs in the
+  game's own program too. RECOMP_FR_STARTUP_WAIT=0 turns the wait off,
+  RECOMP_FR_STARTUP_TRACE=1 logs each worker's slot.
 
 Switches (environment): RECOMP_FR_KINECT=0 (every hook runs the game's original), RECOMP_FR_RACE,
 RECOMP_FR_DEPTH=0 (no depth camera), RECOMP_FR_PLAYERS=1|2 (else a second skeleton while a
