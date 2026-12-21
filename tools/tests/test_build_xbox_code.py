@@ -110,8 +110,9 @@ class CheckTest(unittest.TestCase):
         self.status = os.path.join(self.dir, 'status')
 
     def run_check(self, *flags, kit='kit-1'):
+        # (no MinGW-w64 sysroot: the Windows build stops at once, as with an incomplete kit)
         with mock.patch.object(build_xbox_code, 'kit_stamp', return_value=kit), \
-                mock.patch.object(build_xbox_code, 'find_vs', return_value=None):
+                mock.patch.object(build_xbox_code, 'find_mingw', return_value=None):
             code = build_xbox_code.main(['--game', 'freeriders', '--out', self.out, '--status', self.status, *flags])
         with open(self.status, encoding='utf-8') as f:
             return code, f.read()
@@ -137,14 +138,15 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(self.run_check('--check')[1].startswith('ok changed '))
 
     def test_if_changed_builds_and_says_why_it_cant(self):
-        # another stamp: --if-changed goes on to build, which without Visual Studio stops with the
-        # message the hub shows (the status line)
+        # another stamp: --if-changed goes on to build, which without the kit's MinGW-w64 sysroot
+        # stops with the message the hub shows (the status line); nothing asks for Visual Studio
         self.write(self.out, 'library')
         self.write(self.out + '.stamp', 'kit-0\n')
         code, status = self.run_check('--if-changed')
         self.assertEqual(code, 1)
         if os.name == 'nt':
-            self.assertIn('Build Tools', status)
+            self.assertIn('MinGW-w64 sysroot', status)
+            self.assertNotIn('Visual Studio', status)
         self.assertTrue(status.startswith('failed '))
 
 

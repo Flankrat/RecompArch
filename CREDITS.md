@@ -216,6 +216,10 @@ Their licence ships in the app's `licenses/` folder (`androidx-material-kotlin-L
 | [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) | Xbox 360 core (`cores/x360`): codegen and runtime (kernel, XAM, Xenos GPU, XMA audio, input); derived from [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause (its `rexglue` command-line tool: GPL-2.0-or-later); the libraries it bundles keep their own licences (its `licenses/` folder): among them glslang and Vulkan-Headers with Apache-2.0 code, FFmpeg and libmspack (LGPL-2.1) |
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | original Xbox core (`cores/xbox`): x86-to-C pipeline and runtime (kernel, D3D8, DirectSound, input) | MIT; its APU library comes from [xemu](https://github.com/xemu-project/xemu), LGPL-2.1-or-later |
 | [capstone](https://www.capstone-engine.org) | the disassembler xboxrecomp's pipeline reads an Xbox game's code with (in the Windows build kit's Python) | BSD-3-Clause |
+| [MinGW-w64](https://www.mingw-w64.org), from [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | the Windows headers, start-up code and import libraries the Xbox cores' code is built against (x86_64-w64-mingw32), in the Windows build kit's `tools/mingw` | Zope Public License 2.1, with public-domain and MIT-style parts (`licenses/mingw-w64/`) |
+| LLVM's [libc++, libc++abi, libunwind and compiler-rt](https://llvm.org) (as built by llvm-mingw) | the C++ standard library and run-time support of the Xbox cores' code, linked into ReXGlue's DLLs and each game's library | Apache-2.0 WITH LLVM-exception (`licenses/llvm-mingw-LICENSE.txt`) |
+| [DirectX-Headers](https://github.com/microsoft/DirectX-Headers) | Microsoft's Direct3D 12 / DXGI headers for that build (ReXGlue's Direct3D 12 driver) | MIT |
+| [CMake](https://cmake.org) and [Ninja](https://ninja-build.org) | the build tools of the Xbox cores' CMake projects on a player's PC (Windows build kit's `tools/cmake`, `tools/ninja`) | BSD-3-Clause (with the licences of the libraries CMake contains, `licenses/cmake/`); Apache-2.0 |
 
 An Xbox or Xbox 360 game plays inside RecompArch's own program, as a "console family": its
 game's library (the game's recompiled code with its core's runtime, built on the player's PC
@@ -227,6 +231,11 @@ DLLs, headers, libraries and codegen tool, built from its source with the patche
 xboxrecomp's source with its patches, capstone and the cores' CMake projects, so the player's PC
 builds each game's library (`tools/build_xbox_code.py`); their licences are in the release's
 `licenses/` folder (`rexglue/`, `xboxrecomp-*`, `capstone-LICENSE.txt`, `RecompArch-cores-*`).
+On Windows all of the cores' code (ReXGlue's SDK in the release, and each game's library on the
+player's PC) is built for x86_64-w64-mingw32 with the program's own clang, against MinGW-w64 and
+LLVM's libc++ rather than Microsoft's C++ library and Windows SDK, which may not be shipped; the
+release carries those parts and CMake and Ninja (table above; `licenses/README-build-kit.txt`), so
+players install nothing. The libraries built that way use the C runtime Windows itself carries.
 The Linux release carries the Xbox 360 core's part of that: ReXGlue's SDK as the Linux build
 made it (its `.so` files and static libraries, headers and codegen tool, from the same source and
 patches, with the same libraries bundled and the same licence terms) and `cores/x360`, with
@@ -250,8 +259,9 @@ RecompArch.
 xboxrecomp's MIT-licensed `templates/new-game` (its licence is in `cores/xbox/LICENSE-xboxrecomp`).
 The patches in `cores/xbox/patches/` are changes to xboxrecomp's files and carry those files'
 licences: `0001-raster-depth-plane`, `0002-self-suspend-early-resume`, `0003-raster-stencil`,
-`0006-present-hook`, `0008-kernel-log-path` and `0009-posix-get-thread-id` (the thread ID on
-Linux, batch 11) change xboxrecomp's own files (MIT);
+`0006-present-hook`, `0008-kernel-log-path`, `0009-posix-get-thread-id` (the thread ID on
+Linux, batch 11) and `0010-mingw-xaudio2-default-library` (the MinGW-w64 build's link) change
+xboxrecomp's own files (MIT);
 `0004-mute-opens-no-audio-device`, `0005-meter-the-final-mix` and `0007-apu-mix-sink` change
 `src/apu/apu_core.c`, which comes from xemu, so those patches are under LGPL-2.1-or-later like
 the file they change.
@@ -268,9 +278,11 @@ on phones with 4 KiB or 16 KiB pages, never mapped over the app's own memory),
 `0020-gpu-command-processor-forget-the-old-write-pointer-w.patch` (the GPU command processor
 forgets the old write pointer),
 `0030-gpu-frame-export-frames-through-memory-when-the-vulkan-device-can-t-share.patch` (frames
-copied through memory when the Vulkan device can share neither images nor semaphores) and
+copied through memory when the Vulkan device can share neither images nor semaphores),
 `0040-gpu-frame-export-AHardwareBuffer-targets-on-Android.patch` (images the host provides as
-Android AHardwareBuffers, and frames through memory when shared images can't be made).
+Android AHardwareBuffers, and frames through memory when shared images can't be made) and
+`0050-build-MinGW-w64-clang-for-x86_64-w64-mingw32-with-libc.patch` (the SDK built for
+x86_64-w64-mingw32 with libc++, so it ships without Visual Studio's C++ library).
 
 The launcher's reader of Xbox and Xbox 360 discs (runtime/install/xbox_disc.cpp: the XDVDFS
 file system, XEX2 and XBE headers for the title ID) is written for RecompArch from public

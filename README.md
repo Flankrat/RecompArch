@@ -137,11 +137,9 @@ held).
    **Build it again**; the game still plays meanwhile.
    Xbox and Xbox 360 games (Windows): the same **Build the game's code** makes the game's
    library from the installed disc into `games/<game>/game_code/` (Xbox 360: 10 to 30 minutes;
-   Xbox: a few). These games' code is C++ built against Microsoft's C++ libraries and Windows
-   SDK, which can't come with the program: install
-   [Visual Studio or its free Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-   with **Desktop development with C++** first (it includes the C++ CMake tools the build uses).
-   The launcher says so if they are missing.
+   Xbox: a few). Nothing has to be installed for it either: the program brings what these games'
+   C++ code is built with (its clang, the MinGW-w64 headers and libraries, LLVM's libc++, CMake and
+   Ninja in `tools/`, ReXGlue's SDK in `cores/x360/sdk/`); see `licenses/README-build-kit.txt`.
    Xbox 360 games (Linux; the original Xbox's are not built on Linux yet): the same button, with
    your system's C++ library, CMake and Ninja (Debian / Ubuntu:
    `sudo apt install g++ cmake ninja-build`; the launcher says so if they are missing); the
@@ -445,8 +443,10 @@ the command line, for testing.)
 * A PC with Windows 10 or later (Linux builds: see [docs/linux.md](docs/linux.md)).
 * The C++ tools of Visual Studio 2026 (any version from 2022 on works, and the free Build
   Tools suffice), with the "Desktop development with C++" workload: its C++ library and the
-  Windows SDK. (The Xbox 360 core also needs the "C++ Clang Compiler for Windows" component,
-  clang 20 or later.)
+  Windows SDK, for the program itself. (The Xbox cores, `-DRECOMP_BUILD_CORES=ON`, don't use
+  them: they build for x86_64-w64-mingw32 against the MinGW-w64 sysroot and LLVM's libc++ that
+  `py -3 tools/fetch_toolchain.py --mingw` fetches, as players' PCs do; `-DRECOMP_CORES_MINGW=OFF`
+  builds them against Visual Studio's C++ library instead, for comparison.)
 * The compiler: the LLVM release pinned in `tools/fetch_toolchain.py` (`LLVM_VERSION`), the
   same one that builds the game code players make, on Linux and in CI. Fetch it once with
   `py -3 tools/fetch_toolchain.py --developer` (LLVM's official Windows x64 release, about

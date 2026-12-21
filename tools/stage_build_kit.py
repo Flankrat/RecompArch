@@ -33,17 +33,24 @@ what an Xbox or Xbox 360 game's library is built with on the player's PC (tools/
                            Python on this PC that has it (pip install capstone)
   <app>/cores/kit_stamp.txt  one hash over all of it (tools/build_xbox_code.py write_kit_stamp):
                            a game's library built with another kit is "outdated" in the hub
+  <app>/tools/mingw/, tools/cmake/, tools/ninja/, tools/llvm/bin/llvm-ar.exe, compiler-rt's
+                           builtins in tools/llvm/lib/clang/<v>/lib/windows/, cmake/llvm-mingw-
+                           toolchain.cmake: what the cores' code is built with, for x86_64-w64-mingw32
+                           (MinGW-w64 headers and import libraries, LLVM's libc++ / libunwind,
+                           DirectX-Headers, CMake, Ninja; tools/fetch_toolchain.py stage_mingw_kit).
+                           All of it may be shipped, so the player installs nothing (no Visual Studio:
+                           its C++ library and the Windows SDK may not be shipped, and aren't used)
   <app>/licenses/          rexglue/ (with SOURCE.txt), xboxrecomp-LICENSE.txt, xboxrecomp-LGPL-2.1.txt (xemu's
-                           APU), capstone-LICENSE.txt, RecompArch-cores-x360/xbox-LICENSE.txt
-Microsoft's C++ libraries and Windows SDK, which the build needs too, can't be shipped: the player
-installs Visual Studio or its Build Tools (tools/build_xbox_code.py says so when they are missing).
+                           APU), capstone-LICENSE.txt, RecompArch-cores-x360/xbox-LICENSE.txt, mingw-w64/,
+                           llvm-mingw-LICENSE.txt, DirectX-Headers-LICENSE.txt, cmake/, ninja-LICENSE.txt,
+                           README-build-kit.txt
 
 --cores-build with --platform linux (tools/package_linux_hub.sh): the Xbox 360 part only (the original
 Xbox core isn't built on Linux yet): cores/x360/ with sdk/ (ReXGlue's SDK as the Linux build made
 it: lib/ with its .so files and static libraries, bin/rexglue, include/, licenses/), its licences
 and the kit's stamp over them. No xboxrecomp and no capstone (they are the original Xbox's). The
-player's PC needs CMake, Ninja and a C++ library (the g++ package) for the build, as Windows
-players need the Build Tools (tools/build_xbox_code.py).
+player's PC needs CMake, Ninja and a C++ library (the g++ package) for the build (tools/build_xbox_code.py);
+Windows players need nothing (the kit brings it all, above).
 
 --cores-build with --platform android (tools/package_android.sh -x; batch 12 stage 3): the Xbox 360 part
 the phone builds a game's library with (tools/android_cores.py): cores/x360/ with sdk/ (ReXGlue's SDK as the
@@ -202,9 +209,10 @@ def stage_android_build_tools(dest, ndk, android_toolchain, stamp_parts):
     return n
 
 
-def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolchain=None):
-    """The Xbox / Xbox 360 part of the kit (see the top; Linux and Android: the Xbox 360's).
-    Returns the number of files."""
+def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolchain=None, cache=None,
+                app='the program'):
+    """The Xbox / Xbox 360 part of the kit (see the top; Linux and Android: the Xbox 360's; Windows
+    also the MinGW-w64 toolchain, cache: fetch_toolchain.py's folder). Returns the number of files."""
     import build_xbox_code
     windows = platform == 'windows'
     consoles = ('x360', 'xbox') if windows else ('x360',)   # (the original Xbox isn't built on Linux yet)
@@ -220,6 +228,14 @@ def stage_cores(dest, cores_build, platform='windows', ndk=None, android_toolcha
     for rel in tracked('runtime/family/family.h', *(f'recipes/{c}' for c in consoles), 'tools/fetch_toolchain.py',
                        'tools/build_xbox_code.py'):
         stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
+    if windows:
+        # the MinGW-w64 toolchain file the player's build uses (tools/build_xbox_code.py) and what
+        # it names: the sysroot, CMake, Ninja, llvm-ar and the builtins (pinned in fetch_toolchain.py,
+        # which the stamp holds already)
+        rel = 'cmake/llvm-mingw-toolchain.cmake'
+        copy_file(os.path.join(REPO, *rel.split('/')), os.path.join(dest, *rel.split('/')))
+        stamp_parts.append((rel, os.path.join(REPO, *rel.split('/'))))
+        n += 1 + fetch_toolchain.stage_mingw_kit(dest, cache or fetch_toolchain.default_cache(), app)
     # ReXGlue's SDK as the program's build installed it (the same build its DLLs are from)
     sdk = os.path.join(cores_build, 'cores', 'rexglue-install')
     if not os.path.exists(os.path.join(sdk, 'lib', 'cmake', 'rexglue', 'rexglueConfig.cmake')):
@@ -363,7 +379,7 @@ def main():
             stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform, a.ndk, a.android_toolchain)
         return
     if a.cores_build:
-        stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform)
+        stage_cores(a.dest, os.path.abspath(a.cores_build), a.platform, cache=a.cache, app=a.app)
     sys.argv = [sys.argv[0], '--dest', a.dest, '--app', a.app, '--platform', a.platform, '--cache', a.cache]
     fetch_toolchain.main()
 

@@ -136,6 +136,55 @@ if(CMAKE_HOST_WIN32)
 else()
     set(_exe "")
 endif()
+
+# Windows: the cores' code (ReXGlue's SDK, both cores, the games' libraries) is built for
+# x86_64-w64-mingw32 with the pinned clang, LLVM's libc++ and the MinGW-w64 headers and import
+# libraries (cmake/llvm-mingw-toolchain.cmake), not against Visual Studio's C++ library and the
+# Windows SDK. A player's PC builds each game's library the same way from the build kit, and all
+# of that may be shipped, so players install nothing (tools/build_xbox_code.py). The program
+# itself stays clang-cl / the MSVC ABI: the two meet only through family.h's C interface.
+# OFF: the cores against Visual Studio's C++ library as before (a developer's comparison build).
+# The sysroot comes from tools/fetch_toolchain.py --mingw (fetched once into the toolchain cache
+# that holds the pinned LLVM, which also gets compiler-rt's builtins for the target).
+if(WIN32 AND NOT ANDROID)
+    option(RECOMP_CORES_MINGW "Windows: build the Xbox cores for x86_64-w64-mingw32 (libc++, MinGW-w64), no Visual Studio C++ library" ON)
+else()
+    set(RECOMP_CORES_MINGW OFF)
+endif()
+if(RECOMP_CORES_MINGW)
+    get_filename_component(_mingw_cache "${RECOMP_LLVM_DIR}" DIRECTORY)
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/fetch_toolchain.py" --mingw --cache "${_mingw_cache}"
+                    OUTPUT_VARIABLE _mingw_out RESULT_VARIABLE rc)
+    string(STRIP "${_mingw_out}" _mingw_out)
+    string(REGEX REPLACE ".*\n" "" _mingw_dir "${_mingw_out}")   # (its last line: the folder)
+    if(NOT rc EQUAL 0 OR NOT EXISTS "${_mingw_dir}/include/c++/v1")
+        message(FATAL_ERROR "RECOMP_CORES_MINGW: the MinGW-w64 sysroot isn't there (${_mingw_out}). Fetch it once:\n"
+                            "    python tools/fetch_toolchain.py --mingw --cache ${_mingw_cache}\n"
+                            "then configure again (or -DRECOMP_CORES_MINGW=OFF for Visual Studio's C++ library).")
+    endif()
+    file(TO_CMAKE_PATH "${_mingw_dir}" _mingw_dir)
+    set(_mingw_args -DCMAKE_BUILD_TYPE=Release
+                    "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_SOURCE_DIR}/cmake/llvm-mingw-toolchain.cmake"
+                    "-DRECOMP_LLVM_DIR=${RECOMP_LLVM_DIR}" "-DRECOMP_MINGW_DIR=${_mingw_dir}")
+    set(_cores_mode "mingw ${_mingw_dir}")
+else()
+    set(_cores_mode "default")
+endif()
+# The sub-builds of the other mode can't be reused (another compiler target and C++ library, which
+# CMake fixes when a build folder is first set up): a change of mode starts them afresh.
+if(EXISTS "${_cores}/toolchain.txt")
+    file(READ "${_cores}/toolchain.txt" _cores_was)
+    if(NOT _cores_was STREQUAL _cores_mode)
+        message(STATUS "Cores: the toolchain changed (${_cores_was} -> ${_cores_mode}): starting the cores' builds afresh")
+        foreach(_sub rexglue-build rexglue-install x360-build xbox-build)
+            file(REMOVE_RECURSE "${_cores}/${_sub}")
+        endforeach()
+        foreach(_sub rexglue_sdk core_x360 core_xbox)
+            file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/${_sub}-prefix")
+        endforeach()
+    endif()
+endif()
+file(WRITE "${_cores}/toolchain.txt" "${_cores_mode}")
 # every game's recipe and the patches: a change re-runs this configure (new folder names)
 file(GLOB _core_patches CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/cores/x360/patches/rexglue/*.patch"
                                           "${CMAKE_SOURCE_DIR}/cores/xbox/patches/*.patch")
@@ -159,6 +208,9 @@ if(ANDROID)
         "-DANDROID_ABI=${ANDROID_ABI}"
         "-DANDROID_PLATFORM=${ANDROID_PLATFORM}"
         -DANDROID_STL=c++_shared)
+elseif(RECOMP_CORES_MINGW)
+    # (the toolchain file takes the flags this way: CMAKE_CXX_FLAGS would replace its -stdlib=libc++)
+    set(_x360_args ${_mingw_args} -DRECOMP_MINGW_FLAGS=-march=x86-64-v2)
 else()
     set(_x360_args
         -DCMAKE_BUILD_TYPE=Release
@@ -245,19 +297,25 @@ endif()
 if(RECOMP_CORE_XBOX AND WIN32)
     _recomp_core_fresh_build(core_xbox "${_cores}/xbox-build" "${CMAKE_SOURCE_DIR}/cores/xbox"
                              "XBOXRECOMP_DIR=${_xboxrecomp_src}")
-    ExternalProject_Add(core_xbox
-        SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/xbox"
-        BINARY_DIR "${_cores}/xbox-build"
-        DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND ""
-        CMAKE_GENERATOR Ninja
-        CMAKE_ARGS
+    if(RECOMP_CORES_MINGW)
+        set(_xbox_tools ${_mingw_args})
+    else()
+        set(_xbox_tools
             -DCMAKE_BUILD_TYPE=Release
             "-DCMAKE_C_COMPILER=${_llvm}/clang-cl.exe"
             "-DCMAKE_CXX_COMPILER=${_llvm}/clang-cl.exe"
             "-DCMAKE_LINKER=${_llvm}/lld-link.exe"
             "-DCMAKE_AR=${_llvm}/llvm-lib.exe"
             "-DCMAKE_MT=${_llvm}/llvm-mt.exe"
-            "-DCMAKE_RC_COMPILER=${_llvm}/llvm-rc.exe"
+            "-DCMAKE_RC_COMPILER=${_llvm}/llvm-rc.exe")
+    endif()
+    ExternalProject_Add(core_xbox
+        SOURCE_DIR "${CMAKE_SOURCE_DIR}/cores/xbox"
+        BINARY_DIR "${_cores}/xbox-build"
+        DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND ""
+        CMAKE_GENERATOR Ninja
+        CMAKE_ARGS
+            ${_xbox_tools}
             "-DXBOXRECOMP_DIR=${_xboxrecomp_src}"
             "-DRECOMP_XBOX_OUT_DIR=${RECOMP_OUT_DIR}/cores/xbox"
             "-DRECOMP_GAMES=${_core_games}"

@@ -54,6 +54,11 @@ set_target_properties(@RX_NAME@_family PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
     LIBRARY_OUTPUT_DIRECTORY "@RX_OUT_DIR@/@RX_NAME@$<0:>"
     ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/family-lib$<0:>")
+if(MINGW)
+    # recomparch_x360.dll, not CMake's MinGW name librecomparch_x360.dll (a player's build: the
+    # kit's clang for x86_64-w64-mingw32, cmake/llvm-mingw-toolchain.cmake)
+    set_target_properties(@RX_NAME@_family PROPERTIES PREFIX "")
+endif()
 if(ANDROID)
     # recomparch_x360.so, the name RecompArch's loader asks for (External_FamilyPath; batch 12:
     # the app imports it into <app files>/cores/x360/<program's name>/), not CMake's

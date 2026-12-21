@@ -95,7 +95,10 @@ function(recomparch_xbox_game dir)
     # (family.h: RecompArch's family interface, MIT like this core)
     target_include_directories(${app_name}_family PRIVATE "${XBOXRECOMP_DIR}/include" "${RECOMPARCH_ROOT}/runtime/family" "${host}")
     target_link_libraries(${app_name}_family PRIVATE xboxrecomp d3d11 dxgi dxguid d3dcompiler xinput winmm dbghelp)
+    # (PREFIX "": recomparch_xbox.dll, not the MinGW name librecomparch_xbox.dll, when it is built
+    # with the MinGW toolchain, cmake/llvm-mingw-toolchain.cmake, as a player's kit does)
     set_target_properties(${app_name}_family PROPERTIES
+        PREFIX ""
         OUTPUT_NAME recomparch_xbox
         RUNTIME_OUTPUT_DIRECTORY "${RECOMP_XBOX_OUT_DIR}/${app_name}$<0:>"
         # (its import library stays in the build folder: nothing links against it)
