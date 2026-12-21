@@ -40,6 +40,14 @@ What it builds with:
     include/) and cores/x360. The game's library gets a run path to the kit's SDK relative to where
     it will sit ($ORIGIN/../../../cores/x360/sdk/lib from games/<Name>/game_code/), so the
     portable hub folder can still be moved.
+  - Android (the app; Xbox 360 games only; batch 12 stage 3): everything comes with an APK built with
+    the Xbox 360 build kit (tools/package_android.sh -x): CMake, Ninja, clang/lld and ReXGlue's codegen
+    tool built for Android, the NDK's sysroot (the C++ library ReXGlue's Android libraries were built
+    with), ReXGlue's SDK. tools/android_cores.py says where each is and links them into place. The same
+    project and flags as the PC's Android cross build (cmake/cores.cmake), so the library is the same.
+
+A build folder set up by the same configure command is not set up again (configure_again): Ninja then
+compiles only what changed or was left, so a stopped build goes on where it was.
 
 --work: the build's own files (games/<Name>/build in the hub); --install: the folder holding the
 installed release's <release id>/ folder (default: <work>/../game, the hub's games/<Name>/game).
@@ -271,7 +279,7 @@ def write_kit_stamp(dest, parts):
 
 
 # ---------------------------------------------------------------- the build
-def fresh_build_dir(bld, src, compiler):
+def fresh_build_dir(bld, src, compiler, toolchain=None):
     """The build folder of an earlier build is reused (only what changed is compiled again)
     unless CMake can't take it any more: made for another compiler path (the kit moved, or the
     compilers' names moved into the work folder) or for another source or build folder (the
@@ -279,7 +287,10 @@ def fresh_build_dir(bld, src, compiler):
     cache = os.path.join(bld, 'CMakeCache.txt')
     if not os.path.exists(cache):
         return
-    want = {'CMAKE_C_COMPILER': compiler, 'CMAKE_HOME_DIRECTORY': src, 'CMAKE_CACHEFILE_DIR': bld}
+    want = {'CMAKE_HOME_DIRECTORY': src, 'CMAKE_CACHEFILE_DIR': bld}
+    # (Android: the NDK's toolchain file names the compiler, which then isn't in the cache: the
+    # toolchain file is compared instead)
+    want.update({'CMAKE_TOOLCHAIN_FILE': toolchain} if toolchain else {'CMAKE_C_COMPILER': compiler})
     have = {}
     with open(cache, encoding='utf-8', errors='replace') as f:
         for line in f:
@@ -291,6 +302,31 @@ def fresh_build_dir(bld, src, compiler):
     if stale:
         print(f'build_xbox_code: {bld} was set up for another {", ".join(stale)}: building afresh', flush=True)
         shutil.rmtree(bld, ignore_errors=True)
+
+
+CONFIGURED = 'recomparch-configure.json'   # <build folder>/: the configure command that set it up
+
+
+def configure_again(bld, command):
+    """Whether the build folder needs CMake's configure step: not when the same command already
+    set it up (its CMakeCache.txt and build.ninja are there). Configuring again rewrites the game's
+    project files (cores/x360/game.cmake: configure_file), which touches their folder, which ReXGlue's
+    codegen step lists as an input: the codegen then runs again and rewrites the precompiled
+    header, and every one of the game's sources is compiled again. A build that was stopped (a
+    phone's, above all) would start over instead of going on. `cmake --build` still
+    sets the folder up again by itself when CMake's own inputs changed (an update of the kit)."""
+    try:
+        with open(os.path.join(bld, CONFIGURED), encoding='utf-8') as f:
+            same = json.load(f) == command
+    except (OSError, ValueError):
+        same = False
+    return not (same and os.path.exists(os.path.join(bld, 'CMakeCache.txt')) and
+                os.path.exists(os.path.join(bld, 'build.ninja')))
+
+
+def configured(bld, command):
+    with open(os.path.join(bld, CONFIGURED), 'w', encoding='utf-8') as f:
+        json.dump(command, f)
 
 
 class Build:
@@ -341,7 +377,19 @@ def main(argv=None):
     t0 = time.time()
     b = Build(a)
 
-    if WINDOWS:
+    sys.path.insert(0, TOOLS)
+    import android_cores
+    android = android_cores.is_android()
+    if android:
+        # the Android app (batch 12 stage 3): everything from the APK (tools/android_cores.py)
+        vs = None
+        env = android_cores.environment(ROOT, os.environ)
+        missing = android_cores.prepare(ROOT)
+        llvm = android_cores.program('llvm')
+        tools = {'cmake': android_cores.program('cmake'), 'ninja': android_cores.program('ninja'),
+                 'llvm': llvm, 'codegen': android_cores.program('rexglue'),
+                 'ReXGlue SDK': find_rexglue_sdk(), 'NDK sysroot': android_cores.toolchain_root(ROOT)}
+    elif WINDOWS:
         vs = find_vs()
         env = vs_environment(vs) if vs else None
         llvm = find_llvm()
@@ -360,6 +408,9 @@ def main(argv=None):
         for k, v in tools.items():
             print(f'{k}: {v or "(not found)"}')
         print(f'kit stamp: {kit_stamp() or "(none: not a packaged kit)"}')
+        if android:
+            print('ready' if not missing else 'missing: ' + '; '.join(missing))
+            return 0 if not missing else 1
         if not WINDOWS:
             return 0 if all(tools.values()) else 1
         return 0 if vs and env and tools['cmake'] and tools['ninja'] and llvm else 1
@@ -387,7 +438,16 @@ def main(argv=None):
             replace_text(a.status, "ok changed 1 This program's build kit changed: the game's library is built again\n")
             return 0
 
-    if WINDOWS:
+    if android:
+        if not x360:
+            # (a hook for the original Xbox's Android batch: its generate.py step and cores/xbox
+            # CMake project would run here like the Xbox 360's below, with xboxrecomp's POSIX
+            # runtime; DESIGN.md batch 12 stage 3)
+            return b.fail("the original Xbox isn't built on Android yet (only Xbox 360 games are)")
+        if missing:
+            return b.fail("this app's build kit is incomplete for Xbox 360 games (an APK without the Xbox 360 "
+                          'build kit?): missing ' + '; '.join(missing))
+    elif WINDOWS:
         if not vs or not env:
             return b.fail(NO_VS + (f' (found {vs}, but its developer prompt could not be read)' if vs else ''))
         if not tools['cmake'] or not tools['ninja']:
@@ -415,16 +475,22 @@ def main(argv=None):
     release = next((r for r in recipe.get('releases', []) if os.path.exists(os.path.join(install, r['id'], exe_name))), None)
     if not release:
         return b.fail(f'no installed release of {recipe["title"]} in {install} (<release id>/{exe_name})')
-    jobs = a.jobs or os.cpu_count() or 4
-    bins, gnu_flags, cl_flags = compiler_names(llvm, work)
+    if android:
+        # (a phone: as many compiles at once as its memory allows, android_cores.jobs)
+        jobs = a.jobs or android_cores.jobs()
+        bins, gnu_flags, cl_flags = os.path.join(android_cores.toolchain_root(ROOT), 'bin'), [], []
+    else:
+        jobs = a.jobs or os.cpu_count() or 4
+        bins, gnu_flags, cl_flags = compiler_names(llvm, work)
     env = dict(env)
     env['PATH'] = bins + os.pathsep + env.get('PATH', env.get('Path', ''))
     cmake, ninja = tools['cmake'], tools['ninja']
     app = recipe['app_name']
-    # (Linux: <program's name>_family/recomparch_x360.so, cores/x360/templates/CMakeLists.txt.in)
-    built_dir = os.path.join(work, f'{console}-out', app if WINDOWS else app + '_family')
+    # (Linux: <program's name>_family/recomparch_x360.so, cores/x360/templates/CMakeLists.txt.in;
+    # Android and Windows: <program's name>/)
+    built_dir = os.path.join(work, f'{console}-out', app if WINDOWS or android else app + '_family')
     built = os.path.join(built_dir, f'recomparch_{console}' + ('.dll' if WINDOWS else '.so'))
-    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with {vs or "the system C++ library"}, clang from {llvm}, '
+    print(f'build_xbox_code: {recipe["title"]} ({release["name"]}, {release["id"]}) with {vs or ("the NDK sysroot of the kit" if android else "the system C++ library")}, clang from {llvm}, '
           f'{jobs} jobs; work folder {work}', flush=True)
 
     fwd = lambda p: p.replace('\\', '/')
@@ -437,27 +503,55 @@ def main(argv=None):
             return b.fail('the kit has no ReXGlue SDK (cores/x360/lib/cmake/rexglue)')
         b.steps = 2
         bld = os.path.join(work, 'x360-build')
-        fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE))
-        configure = [cmake, '-S', src, '-B', bld] + common + [
-            f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang" + EXE))}',
-            f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++" + EXE))}',
-            '-DCMAKE_C_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
-            '-DCMAKE_CXX_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
-            '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
-            '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld',
-            f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
-        if not WINDOWS:
+        fresh_build_dir(bld, src, os.path.join(bins, 'clang' + EXE),
+                        android_cores.toolchain_file(ROOT).replace('\\', '/') if android else None)
+        if android:
+            # the NDK's toolchain file (clang, lld, the sysroot, its flags) as the PC's cross build
+            # uses it, ReXGlue's codegen tool built for Android (tools/android_cores.py)
+            configure = [cmake, '-S', src, '-B', bld] + common + android_cores.cmake_args(ROOT) + [
+                f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+        else:
+            configure = [cmake, '-S', src, '-B', bld] + common + [
+                f'-DCMAKE_C_COMPILER={fwd(os.path.join(bins, "clang" + EXE))}',
+                f'-DCMAKE_CXX_COMPILER={fwd(os.path.join(bins, "clang++" + EXE))}',
+                '-DCMAKE_C_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
+                '-DCMAKE_CXX_FLAGS=' + ' '.join(['-march=x86-64-v2'] + gnu_flags),
+                '-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld', '-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld',
+                '-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld',
+                f'-DREXSDK_PREFIX={fwd(sdk)}', f'-DRECOMP_X360_OUT_DIR={fwd(os.path.join(work, "x360-out"))}']
+        if not WINDOWS and not android:
             # (ReXGlue looks for ld.lld for its Linux links: the kit's) and the library's run
             # path to the SDK's .so files, relative to where the hub will have it (games/<Name>/
             # game_code/ in the program's folder, where cores/x360/sdk/ is): cores/x360 template
             # CMakeLists.txt.in, RECOMP_X360_FAMILY_RPATH
             configure += [f'-DREXGLUE_LLD={fwd(os.path.join(bins, "ld.lld"))}',
                           '-DRECOMP_X360_FAMILY_RPATH=$ORIGIN/' + fwd(os.path.relpath(os.path.join(sdk, 'lib'), os.path.dirname(out)))]
+        compile_text = ("Turning the game's code into this phone's code and compiling it" if android else
+                        "Turning the game's code into PC code and compiling it")
         b.step = 1
-        if not b.run(configure, env, 'Setting up the build'):
+        skipped = not configure_again(bld, configure)
+        if skipped:
+            print('build_xbox_code: the build folder is set up as this build asks: not set up again', flush=True)
+        elif not b.run(configure, env, 'Setting up the build'):
             return b.fail('setting up the build failed (see the log)')
+        else:
+            configured(bld, configure)
         b.step = 2
-        if not b.run([cmake, '--build', bld, '-j', str(jobs)], env, "Turning the game's code into PC code and compiling it"):
+        # (a phone build takes a while: Ninja keeps what is compiled, so a build that was stopped,
+        # or ended with the app, goes on from there the next time)
+        ok = b.run([cmake, '--build', bld, '-j', str(jobs)], env, compile_text)
+        if not ok and skipped:
+            # (something in the folder that only the configure step makes went missing: once more
+            # with it, before calling it a failure)
+            print('build_xbox_code: the build failed in a folder not set up again: setting it up and building once more',
+                  flush=True)
+            b.step = 1
+            if not b.run(configure, env, 'Setting up the build'):
+                return b.fail('setting up the build failed (see the log)')
+            configured(bld, configure)
+            b.step = 2
+            ok = b.run([cmake, '--build', bld, '-j', str(jobs)], env, compile_text)
+        if not ok:
             return b.fail('compiling the game\'s code failed (see the log)')
     else:
         toolkit = tools['xboxrecomp']

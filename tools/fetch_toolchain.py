@@ -52,6 +52,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LLVM_VERSION = '23.1.7'
 LLVM_MAJOR = LLVM_VERSION.split('.')[0]
 PYTHON_VERSION = '3.15.2'
+# the Android app's CMake and Ninja (built for the phone from their source with the patches in
+# tools/android-toolchain/, tools/build_android_toolchain.sh): the Xbox 360 build kit's
+ANDROID_CMAKE_VERSION = '3.31.6'
+ANDROID_NINJA_VERSION = '1.12.1'
 
 # what to download per platform: (url, sha256)
 FILES = {

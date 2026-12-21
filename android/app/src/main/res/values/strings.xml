@@ -354,6 +354,10 @@ Install one from your own disc image (ISO, RVZ, WBFS, GCZ, CISO, NFS…) with th
     <string name="gecko_needs_build">Changes the game\'s instructions: only works when the game\'s code is built with it</string>
     <string name="mods_restart_note">Mod and cheat changes load the next time the game starts (game menu, Reset).</string>
     <string name="build_with_mods">Build with code mods</string>
+    <!-- Xbox 360 games built on the phone (batch 12 stage 3) -->
+    <string name="build_again">Build again</string>
+    <string name="build_x360_title">Build an Xbox 360 game here?</string>
+    <string name="build_x360_text">An Xbox 360 game\'s code is far bigger than a GameCube or Wii game\'s: building it takes from about a quarter of an hour on the fastest phones to an hour or more on slower ones, and needs about 400 MB of free space. Keep the phone charging and cool; it builds in the background. If it stops (the phone gets too warm, or you cancel), build again later: it goes on from where it was. Xbox 360 games may run slowly on today\'s phones.</string>
 
     <!-- game folders, builds in the background -->
     <string name="game_folders">Game folders</string>

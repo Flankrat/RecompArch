@@ -1,0 +1,19 @@
+--- a/src/subprocess-posix.cc	2026-12-21 15:39:45.925027016 -0500
++++ b/src/subprocess-posix.cc	2026-12-21 15:39:45.930484339 -0500
+@@ -117,8 +117,14 @@
+   if (err != 0)
+     Fatal("posix_spawnattr_setflags: %s", strerror(err));
+ 
+-  const char* spawned_args[] = { "/bin/sh", "-c", command.c_str(), NULL };
+-  err = posix_spawn(&pid_, "/bin/sh", &action, &attr,
++#ifdef __ANDROID__
++  // (Android's shell is /system/bin/sh: there is no /bin)
++  const char* shell = "/system/bin/sh";
++#else
++  const char* shell = "/bin/sh";
++#endif
++  const char* spawned_args[] = { shell, "-c", command.c_str(), NULL };
++  err = posix_spawn(&pid_, shell, &action, &attr,
+         const_cast<char**>(spawned_args), environ);
+   if (err != 0)
+     Fatal("posix_spawn: %s", strerror(err));

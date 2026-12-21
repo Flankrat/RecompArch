@@ -39,6 +39,14 @@ std::filesystem::path External_IconPath(const GameInfo& game);
 // next to this program (cores/kit_stamp.txt vs <library>.stamp): an update changed the cores,
 // so it is to be built again
 bool External_Outdated(const GameInfo& game);
+// Whether the player's library there was put there, not built by this program's kit (no
+// <library>.stamp: the Android app's "Import game code" of a library built on a PC). It plays;
+// Build all offers to build it here.
+bool External_Imported(const GameInfo& game);
+// Whether this program's build kit builds the game's library: everywhere the kit has its core.
+// The Android app builds Xbox 360 games with the Xbox 360 build kit in its APK (batch 12 stage
+// 3: cores/x360/sdk/native-libs.txt in the unpacked kit), never original Xbox games yet.
+bool External_KitBuilds(const GameInfo& game);
 // The game's own program (the developer option above)
 std::filesystem::path External_ProgramPath(const GameInfo& game);
 // Whether the game can be played: its library is built (with the developer option on: its

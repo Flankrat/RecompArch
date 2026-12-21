@@ -233,6 +233,16 @@ patches, with the same libraries bundled and the same licence terms) and `cores/
 `licenses/rexglue/` (and its `SOURCE.txt`, the corresponding source of the LGPL parts) and
 `licenses/RecompArch-cores-x360-LICENSE.txt`; xboxrecomp and capstone are not in it (the
 original Xbox core is not on Linux yet), and neither are their licence files.
+An Android app built with the Xbox 360 build kit (`tools/package_android.sh -x`; not in releases
+yet) builds an Xbox 360 game's library on the phone and carries, besides ReXGlue's Android
+libraries and codegen tool (as above, `licenses/rexglue/` with `SOURCE.txt`):
+
+| Tool | Used for | Licence |
+|---|---|---|
+| [CMake](https://cmake.org) 3.31.6 by Kitware and contributors, built for Android with the patches in `tools/android-toolchain/` (its modules unchanged) | running the core's CMake project on the phone | BSD-3-Clause; the libraries built into it keep their own licences, all shipped as `licenses/cmake-*`: curl (curl licence), libarchive (BSD-2-Clause), zlib, zstd and bzip2 (BSD-style), liblzma (0BSD / public domain), expat, jsoncpp, libuv and librhash (MIT-style), nghttp2 (MIT), KWSys (BSD-3-Clause) |
+| [Ninja](https://ninja-build.org) 1.12.1, built for Android with the patch in `tools/android-toolchain/` | running the compiles | Apache-2.0 |
+| Parts of the [Android NDK](https://developer.android.com/ndk) r29 (29.0.14206865): its CMake toolchain files, the arm64 sysroot (Bionic's and the Linux kernel's user-space headers, libc++'s headers, the Android 13 link stubs and start files) and clang's runtime libraries (compiler-rt builtins, libunwind, libatomic) | compiling and linking the game's recompiled C++ against the same C++ library ReXGlue was built with | Bionic: BSD-style and others; Linux headers: GPL-2.0 with the Linux syscall note (headers only); libc++, compiler-rt and libunwind: Apache-2.0 WITH LLVM-exception; the NDK's `NOTICE` and `NOTICE.toolchain` ship as `licenses/android-ndk-NOTICE.txt` and `licenses/android-ndk-toolchain-NOTICE.txt` |
+
 RecompArch's own files of the Xbox 360 core, `cores/x360/` and `recipes/x360/`, are under the
 MIT licence (the LICENSE file in each), which fits inside the GPL-3.0-or-later rest of
 RecompArch.

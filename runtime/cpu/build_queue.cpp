@@ -193,6 +193,9 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             // (tools/build_xbox_code.py; batch 10), when it isn't there or another kit made it
             // (external.h External_Outdated). Not with the developer option (its own program).
             if (External_DevProgram(game)) continue;
+            // (Android: only where this app's kit builds that console's games: an Xbox 360 game
+            // with the Xbox 360 build kit in the APK, external.h External_KitBuilds)
+            if (!External_KitBuilds(game)) continue;
             bool seen = false;
             for (auto& o : out) seen |= o.game == &game;
             if (seen) continue;
@@ -202,7 +205,8 @@ std::vector<BuildQueueItem> BuildQueue_Find(const std::vector<fs::path>& install
             item.title = game.title;
             item.data = data;
             if (!External_Built(game)) item.reason = "Not built yet";
-            else if (External_Outdated(game)) item.reason = "Built by an older version";
+            else if (External_Outdated(game))
+                item.reason = External_Imported(game) ? "Not built by this program (imported)" : "Built by an older version";
             else continue;
             out.push_back(item);
             continue;
