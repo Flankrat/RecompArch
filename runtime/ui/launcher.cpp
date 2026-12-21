@@ -1530,7 +1530,7 @@ void DrawHome(State& st, bool& play, const std::string& isoPath)
     ImGui::EndDisabled();
     // (an Xbox / Xbox 360 game's library too, from the player's own build kit, but not while the
     // developer option plays its own program instead)
-    if (st.status == DataStatus::Ok && !(external && External_DevProgram(*rel->gameInfo)) && rel && rel->gameInfo &&
+    if (st.status == DataStatus::Ok && rel && rel->gameInfo && !(external && External_DevProgram(*rel->gameInfo)) &&
         !buildPrompt)
     {
         std::string why;
@@ -2542,8 +2542,8 @@ void DrawBuildAll(State& st)
         }
     }
     // test aid: RECOMP_UI_BUILDALL=<release ID> ticks only that game and starts (several: comma
-    // between them; an Xbox game's ID is its install folder's, or the disc's 8-digit title ID
-    // while it isn't installed; "1" only opens the window)
+    // between them; an Xbox game's ID is its recipe release's, FREERIDERS_USA, installed or not;
+    // "1" only opens the window)
     static const char* startTest = getenv("RECOMP_UI_BUILDALL");
     if (startTest && *startTest && strcmp(startTest, "1") != 0 && !st.buildAllFinding && !q.active && q.items.empty())
     {
