@@ -418,7 +418,7 @@ bool MakeVulkanTargets(const rex::gpu::FrameTargetRequest& r, rex::gpu::FrameTar
 #endif
 
 // The graphics driver ReXGlue runs the game with: the family's row "x360.graphics_api" (auto,
-// d3d12 or vulkan; shown by the hub's settings pages from batch 8, its default until then), or
+// d3d12 or vulkan; x360_settings.h, on the hub's Display > Xbox 360 page), or
 // the test aid RECOMP_X360_GPU. auto: Direct3D 12 on Windows (the most tested), Vulkan elsewhere.
 std::string GraphicsDriver() {
   std::string v;
@@ -829,20 +829,14 @@ const RaSetting* RowOf(const char* key) {
   return nullptr;
 }
 
-// A row's value in use (the hub's), else its default; graphics_api's "auto" becomes the driver it
-// means on this system (ReXGlue's gpu.driver knows no "auto")
+// A row's value in use (the hub's), else its default. graphics_api: the driver FamilyStart chose
+// from it (GraphicsDriver: "auto" made concrete, the test aid RECOMP_X360_GPU), so ReXGlue's
+// gpu.driver is always the one OnInit set the frame export up for
 std::string RowValue(const RaSetting& row) {
+  if (std::strcmp(row.key, "graphics_api") == 0) return g_gpuDriver;
   const std::string key = std::string("x360.") + row.key;
   const char* v = g_host ? g_host->setting(g_host, key.c_str()) : nullptr;
-  std::string value = v ? v : row.def;
-  if (std::strcmp(row.key, "graphics_api") == 0 && value == "auto") {
-#ifdef _WIN32
-    value = "d3d12";
-#else
-    value = "vulkan";
-#endif
-  }
-  return value;
+  return v ? v : row.def;
 }
 
 // The rows into ReXGlue's registry at the command line's layer (above its own config file and
