@@ -97,6 +97,27 @@ jobs:
           python tools/fetch_toolchain.py --developer
           "$LLVM_BIN/clang" --version
 
+      # Windows: the Xbox cores build for x86_64-w64-mingw32 (cmake/llvm-mingw-toolchain.cmake), as
+      # players' PCs build them, against the MinGW-w64 sysroot pinned in tools/fetch_toolchain.py
+      # (llvm-mingw + DirectX-Headers), cached per pin. --mingw also puts compiler-rt's builtins for
+      # the target into the LLVM folder above.
+      - name: MinGW-w64 sysroot (key)
+        if: runner.os == 'Windows'
+        id: mingw
+        run: |
+          echo "dir=$(python tools/fetch_toolchain.py --print-mingw-dir | tr '\\' '/')" >> "$GITHUB_OUTPUT"
+          echo "key=mingw-$(python -c "import sys; sys.path.insert(0, 'tools'); import fetch_toolchain as f; print(f.LLVM_MINGW + '-' + f.DXH_VERSION + '-' + f.MINGW_FILES['llvm-mingw'][1][:16])")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: ${{ steps.mingw.outputs.dir }}
+          key: ${{ steps.mingw.outputs.key }}
+
+      - name: MinGW-w64 sysroot (fetch)
+        if: runner.os == 'Windows'
+        run: python tools/fetch_toolchain.py --mingw
+
       # The Xbox cores' toolkits (tools/fetch_cores.py): ReXGlue SDK 0.15.0 (Xbox 360) and
       # xboxrecomp 0.18.0 (original Xbox), from their official repositories at pinned commits
       # with RecompArch's patches applied. Each folder's name holds the version and a hash of the
