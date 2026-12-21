@@ -803,7 +803,10 @@ the family code build; CI does this in its `android` job. A game's family librar
 (`out/cores/x360/<app_name>/librecomparch_x360.so`; Android has no separate programs) also
 needs codegen, which runs on the PC: pass `-DRECOMP_REXGLUE_HOST_TOOL=<rexglue>`, the codegen
 tool of a Windows or Linux build of the same patched SDK (`build/<preset>/cores/rexglue-install/bin/`).
-Playing it in the app is not finished yet (the app's side of the frame contract).
+`tools/package_android.sh -x` builds an APK with ReXGlue's libraries (and the NDK's
+`libc++_shared.so`) in it, for testing on a phone; a game's library goes into the app's files
+folder as `<app_name>/librecomparch_x360.so`. Playing it in the app is not finished yet (the app's
+side of the frame contract).
 
 Why a separate program instead of building the game into the launcher's exe: that is how
 the core was first built, while RecompArch was GPL-2.0-or-later and ReXGlue's Apache-2.0
