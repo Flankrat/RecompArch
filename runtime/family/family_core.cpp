@@ -25,14 +25,16 @@ bool KeyChars(const char* key)
     return true;
 }
 
-// Whether `def` is one of the '|'-separated `choices`
+// Whether `def` is one of the '|'-separated `choices` (each "value" or "value=Label": the
+// value is what is stored, so the default is compared with it)
 bool AmongChoices(const char* choices, const char* def)
 {
     const size_t n = std::strlen(def);
     for (const char* p = choices;;)
     {
         const char* bar = std::strchr(p, '|');
-        const size_t len = bar ? (size_t)(bar - p) : std::strlen(p);
+        size_t len = bar ? (size_t)(bar - p) : std::strlen(p);
+        if (const void* eq = std::memchr(p, '=', len)) len = (size_t)((const char*)eq - p);
         if (len == n && std::strncmp(p, def, n) == 0) return true;
         if (!bar) return false;
         p = bar + 1;

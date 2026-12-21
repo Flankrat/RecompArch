@@ -93,7 +93,9 @@ RecompArch/
 The whole folder is portable: the installed games, saves, settings and mods all stay inside
 it, so it can be copied or moved. It holds files from your own copy of the games, so keep it
 for yourself. (Developers can still build one game as its own program, which keeps the same
-things directly next to its exe; the Xbox and Xbox 360 games are such programs for now.)
+things directly next to its exe.) Xbox and Xbox 360 games keep their saves in their game's
+`games/<Name>/saves/` like every other game; saves an Xbox 360 game's older separate program
+kept next to it are moved there the first time it plays from the hub.
 
 GameCube saves are kept the way Dolphin's "GCI Folder" memory card keeps them: one `.gci`
 file per save in `nand/memcard/USA/Card A/` (`EUR` or `JAP` for those releases). Copy a
@@ -142,15 +144,15 @@ The build keeps its intermediate files (about 1 GB for Brawl) so that rebuilding
 turning on a code mod, takes seconds; the launcher shows how much that is and can remove
 them.
 
-GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs in a program of
-its own in the folder's `cores/` (see [Licence](#licence)): Play starts it with the
-installed game and the launcher's settings. Its own settings overlay (F4 in an Xbox 360
-game) has everything else. On Windows the hub keeps reading the controllers for it: each
-player's PC controller is that player's Xbox controller, and Options > Controllers > Xbox
-Controllers maps a port to any controller or the keyboard, with profiles per game; the
-hotkeys for fullscreen and stop work too. With Display > Render to the main window on (the
-default), an original Xbox game is drawn inside the hub's window like a GameCube or Wii game
-(Windows); an Xbox 360 game still plays in a window of its own for now.
+GameCube and Wii games run inside that exe. An Xbox or Xbox 360 game runs inside it too
+(Windows for now): its console's code is a library built for the game in the folder's
+`cores/`, which the game's process loads, so it is drawn inside the hub's window, plays its
+sound through the hub's output and is paused, reset and stopped from the hub like any other
+game. Its settings are on the hub's settings pages like any game's (Display > Xbox 360 or
+Xbox, Input, Audio, System; global in Options > Configuration, per game in its Properties),
+kept in `config.ini` under `[x360]` / `[xbox]`. Each player's PC controller is that player's
+Xbox controller, and Options > Controllers > Xbox Controllers maps a port to any controller or
+the keyboard, with profiles per game. Its log is `games/<Name>/RecompArch.log`.
 
 (Developers: a build from source puts the same hub in `out/` and builds games' code next to
 it, see [Building](#building).)
@@ -257,7 +259,7 @@ disc image only when nothing is installed or the files are damaged.
 The launcher, settings and in-game overlay show only what applies to the chosen game's
 console: Wii Remotes, the HOME Menu and the speaker setting for Wii games, GameCube
 controllers for GameCube games (and Wii games that read one), mods and Gecko codes for both,
-the Xbox programs' own settings for Xbox games. A game's own program is built without the
+the Xbox consoles' own settings for Xbox games. A game's own program is built without the
 parts of consoles it isn't (they are left out of the build, not only hidden). Every game's
 program has the game's own picture as its icon (the disc banner, the Wii Menu icon or the
 Xbox title picture; made at build time from your installed game by `tools/game_icon.py`).
@@ -265,8 +267,10 @@ Xbox title picture; made at build time from your installed game by `tools/game_i
 The settings show only what applies to the chosen game and controller. Changes save to
 `config.ini` next to the exe at once; most apply immediately (internal resolution and
 texture packs too, between two frames), and the rest (frame rate, widescreen, language,
-mods, the graphics thread) ask to restart the game. For Xbox 360 games the launcher has fullscreen, VSync, window size,
-internal resolution and rumble; it passes them to the game's program on every start.
+mods, the graphics thread) ask to restart the game. Xbox 360 and Xbox games have their
+consoles' own rows on the same pages (graphics API, filtering, anti-aliasing, readback, the
+console's language; texture filtering, widescreen, 3D sound), each saying whether it needs a
+restart.
 
 `config.ini` keys (it can be edited by hand):
 
@@ -635,20 +639,19 @@ the behaviour of the DSP and of IOS. Those files keep Dolphin's copyright notice
 `GPL-2.0-or-later` licence line; Dolphin's "or later" is what lets them be part of this
 GPL-3.0-or-later program. Our thanks go to the Dolphin team.
 
-**`cores/x360/`, `recipes/x360/`, `cores/xbox/` and `cores/bridge/` are under the MIT
-licence** (their LICENSE files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT
-template; `cores/bridge/` is the layout of the shared memory through which the hub hands those
-programs their controllers: plain data, no code of either side). MIT code fits inside a
-GPL-3.0-or-later program. Today Xbox and Xbox 360 games are still separate programs that the
-launcher starts; that is how they were built, not a licence requirement any more, so the cores
-can move into the main program. While those folders stay MIT, they don't take code from the
+**`cores/x360/`, `recipes/x360/` and `cores/xbox/` are under the MIT licence** (their LICENSE
+files; `cores/xbox/host/main.c` is based on xboxrecomp's MIT template). MIT code fits inside
+a GPL-3.0-or-later program: the cores now run inside it as console families (until Dec 2026
+they were separate programs the launcher started, with a "pad bridge" handing them their
+controllers; that was retired). While those folders stay MIT, they don't take code from the
 GPL parts.
 
 **`runtime/family/family.h` is under the MIT licence too** (the text is in the file): it is
 the plain-C interface between the program and each console's code (a "console family"), and
-the MIT cores above will include it when they move into the program, so it must not make them
-GPL-only. It holds declarations only; the program's side of it (`runtime/family/*.cpp`) is
-GPL-3.0-or-later like the rest of `runtime/`.
+the MIT cores above include it (as do their settings rows, `cores/*/host/*_settings.h`, which
+the program's settings pages include in turn), so it must not make them GPL-only. It holds
+declarations only; the program's side of it (`runtime/family/*.cpp`) is GPL-3.0-or-later like
+the rest of `runtime/`.
 
 **`recipes/gc/melee/options/` is under the GPL-3.0** (its LICENSE file): Melee's game options
 are Gecko codes from Slippi (built from slippi-ssbm-asm, GPL-3.0) and Melee Unlocked

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+// Test pads for the console families' controllers (family/family_host.cpp RaHost.pad): instead
+// of what the controllers do, port 1 holds a fixed state or follows a timeline, so a test run
+// can drive a game through its menus with nobody at the controls. Not for players.
+//
+//   RECOMP_TEST_PAD="<buttons hex>:<lx>:<ly>:<lt>"   port 1 holds this; the other ports are
+//                                                    empty; the rumble the game sends back is
+//                                                    logged ("test pad: port 1 rumble <low> <high>")
+//   RECOMP_TEST_PAD_SCRIPT=<file>                    port 1 follows a timeline: each line
+//                                                    "<ms> <buttons hex> [<lx> <ly> <lt>]" sets it
+//                                                    from that many milliseconds after the game
+//                                                    started until the next line ("0 0" releases
+//                                                    all; blank lines and "#" comments skipped)
+//
+// XInput button bits: 0x10 Start, 0x1000 A, 0x2000 B. The names the pad bridge had before it
+// was retired (RECOMP_BRIDGE_TEST, RECOMP_BRIDGE_SCRIPT; batch 8 of the Xbox cores plan, Dec
+// 2026) are read too, so existing test scripts keep working. (Not RECOMP_PAD_SCRIPT: that name
+// is xboxrecomp's own.)
+#include "input/xbox_mapping.h"
+
+// Port's test state into state; false: no test pad, the controllers count
+bool TestPad_Read(int port, XboxPadState& state);
+// Whether a fixed test pad is in use (its rumble is logged, no motor is driven)
+bool TestPad_Fixed();
+// A script's timeline starts now (called when the game starts; the first read starts it too)
+void TestPad_Start();

@@ -785,14 +785,26 @@ project with the same pinned LLVM (`cmake/cores.cmake`, `-DRECOMP_BUILD_CORES=ON
    folder and adds it; codegen runs as part of the build. The first run usually stops in
    codegen with unresolved calls: add those functions to the recipe's `manifest.toml` and
    build again. `recomparch_x360_check` is always built and shows the compiler and SDK work.
-   The game's program is built into `out/cores/x360/` (`RECOMP_X360_OUT_DIR`), next to the
-   launcher's exe in `out/`.
-5. Start it from the launcher (the main build, which lists every Xbox 360 recipe): Play
-   starts `cores/x360/<app_name>` with `--title.game_root=<install>` and the launcher's
-   settings (fullscreen, VSync, window size, the Xbox 360 internal resolution, rumble) as
-   ReXGlue command-line settings, which outrank the program's own config file. Everything
-   else (key bindings, more graphics options) is in the program's own overlay (F4). The
-   program also runs on its own: `<app_name> --title.game_root=game/<release id>`.
+   The game's console family library is built into
+   `out/cores/x360/<app_name>/recomparch_x360.dll` (`RECOMP_X360_OUT_DIR`), with ReXGlue's
+   DLLs and the game's own program (`<app_name>.exe`) one folder up, next to the launcher's
+   exe in `out/`.
+5. Start it from the launcher (the main build, which lists every Xbox 360 recipe): Play loads
+   the library into the game's hub child (`cores/x360/host/x360_family.cpp`, the "x360"
+   family of `runtime/family/family.h`), so the game plays inside RecompArch's process, drawn
+   by its compositor, heard through its sound output, with its controller mappings and its
+   log. Its settings are the hub's: the shared ones (VSync, the Xbox 360 internal resolution
+   `xbox_scale`, rumble...) and the Xbox 360's own rows (`cores/x360/host/x360_settings.h`,
+   `[x360]` in config.ini), which the family writes into ReXGlue's settings registry before
+   ReXGlue reads its own config file; the rows that can change while playing are applied again
+   when the hub saves them. Its saves, content and profiles are in `games\<Name>\saves\`
+   (ReXGlue's `app.user_root`), its shader caches in `games\<Name>\cache\`, ReXGlue's own log
+   in `games\<Name>\logs\`; saves the game's own program kept in `<app_name>\user\` are moved
+   there the first time. Reset restarts the title in the same process.
+   The program itself is the core's standalone entry, a developer's tool:
+   `<app_name> --title.game_root=game/<release id>` runs it with ReXGlue's own window,
+   controllers and settings overlay (F4), and `RECOMP_DEV_OWN_PROGRAM=1` makes the launcher's
+   Play start it instead of the library (runtime/external.h). Players never get it.
 
 Android (work in progress, batch 12 of the Xbox cores plan): the same core builds for the
 Android app (arm64-v8a) with the NDK's clang, as the app's own library does. Configure the app's
@@ -808,10 +820,6 @@ tool of a Windows or Linux build of the same patched SDK (`build/<preset>/cores/
 folder as `<app_name>/librecomparch_x360.so`. Playing it in the app is not finished yet (the app's
 side of the frame contract).
 
-Why a separate program instead of building the game into the launcher's exe: that is how
-the core was first built, while RecompArch was GPL-2.0-or-later and ReXGlue's Apache-2.0
-code (glslang, Vulkan-Headers) could not be combined with it. RecompArch is now
-GPL-3.0-or-later, which Apache-2.0 code fits, so the core can move into the launcher's exe.
 `cores/x360/` and `recipes/x360/` are under the MIT licence (their LICENSE files); while they
 stay MIT they don't take code from `runtime/` or `tools/` (GPL).
 
@@ -856,11 +864,15 @@ DirectSound, the APU and input. Version 0.18.0 is the one this was set up with.
    family of `runtime/family/family.h`): the launcher's Play loads it into the game's hub
    child, so the game plays inside RecompArch's own process, drawn by its compositor, heard
    through its sound output (mute and level meter included), with its controller mappings and
-   its log (the program's lines appear there with `xbox:` in front). Without the library, or
-   with `RECOMP_XBOX_FAMILY=0`, Play starts the program through the pad bridge as before (the
-   fallback until the bridge is retired). The library keeps the game's saves in
-   `games\<Name>\saves\` (copied once from `%LOCALAPPDATA%\xboxrecomp`, where the program keeps
-   them).
+   its log (the program's lines appear there with `xbox:` in front). Its settings are the
+   hub's: the Xbox's own rows (`cores/xbox/host/xbox_settings.h`, `[xbox]` in config.ini:
+   texture filtering, widescreen, renderer threads, 3D sound) become xboxrecomp's switches
+   before the boot (a switch already in the environment wins). The library keeps the game's
+   saves in `games\<Name>\saves\` (copied once from `%LOCALAPPDATA%\xboxrecomp`, where the
+   program keeps them; copied, not moved, because that folder holds every Xbox game's saves).
+   The program is the core's standalone entry, a developer's tool (`RECOMP_DEV_OWN_PROGRAM=1`
+   makes the launcher's Play start it instead of the library; it reads its controllers with
+   XInput itself).
 5. Start it from the launcher (Play), or the program directly (`--game <install>`). Bringing a
    game up is iterative from here: xboxrecomp's `docs/GETTING_STARTED.md` (steps 7 to 9)
    describes reading the log and adding overrides.

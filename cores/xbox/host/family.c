@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT (cores/xbox/LICENSE)
 /* The original Xbox as a console family of RecompArch (runtime/family/family.h, MIT): the game's
  * library recomparch_xbox.dll, which RecompArch's hub child loads and runs in its own process
- * (batch 6 of the Xbox cores plan, Dec 2026). The game's own program (main.c) and the pad bridge
- * are not used then; everything a player sees, hears and touches goes through the host:
+ * (batch 6 of the Xbox cores plan, Dec 2026; the only way players play since batch 8 retired the
+ * pad bridge and the game's own program, main.c, as a player's path). Everything a player sees,
+ * hears and touches goes through the host:
  *
  *   pictures     xboxrecomp's framebuffer window stays hidden; each frame it would show (patch
  *                0006) is handed to host->present() as a picture in memory, and RecompArch's
@@ -14,6 +15,8 @@
  *                defines them, so they answer from host->pad() (the player's mappings) and send
  *                the rumble to host->rumble()
  *   folders      the game's saves go to the host's saves folder (games\<Name>\saves)
+ *   settings     the hub's [xbox] rows (xbox_settings.h) become xboxrecomp's switches before
+ *                the boot (batch 8)
  *   logs         everything xboxrecomp prints goes into RecompArch's log, line by line
  *   crashes      boot.c's handler takes only the faults that are the emulated hardware's own
  *                (trapped register accesses) and passes every other one on, so RecompArch's
@@ -41,6 +44,7 @@
 
 #include "family.h"
 #include "boot.h"
+#include "xbox_settings.h"
 
 /* xboxrecomp with RecompArch's patches: the framebuffer window's frames (0006, video_player.h)
  * and the APU's final mix (0007, apu_core.c) */
@@ -249,8 +253,8 @@ static void mix_sink(const int16_t *lr, int frames, int rate)
 /* ---------------------------------------------------------------- controllers */
 /* xboxrecomp's input layer (src/input/xinput_device.c, and the emulated USB controller that
  * feeds an XPP title's own XInput from it) calls these two. Defined here, in the library's own
- * objects, they are taken before xinput.lib's (the same way host/pad_bridge.c does it for the
- * program). Ports 0-3 are the host's mapped pads. */
+ * objects, they are taken before xinput.lib's (as the pad bridge's host/pad_bridge.c did for the
+ * program until batch 8). Ports 0-3 are the host's mapped pads. */
 DWORD WINAPI XInputGetState(DWORD dwUserIndex, XINPUT_STATE *pState)
 {
     static DWORD packet[4];
@@ -289,8 +293,9 @@ DWORD WINAPI XInputSetState(DWORD dwUserIndex, XINPUT_VIBRATION *pVibration)
 /* ---------------------------------------------------------------- folders */
 /* The saves went to %LOCALAPPDATA%\xboxrecomp (xboxrecomp's default, shared by every Xbox
  * game) while the game ran as its own program. The first time it plays here, that folder is
- * copied into the game's saves folder (copied, never moved: the program, still the fallback,
- * keeps finding its saves where they were). */
+ * copied into the game's saves folder. Copied, never moved, also since batch 8 retired the
+ * program as a player's path: the folder is xboxrecomp's for every Xbox game at once, so a move
+ * would take the other games' saves too (and the program, a developer's tool now, still uses it). */
 static void copy_tree(const wchar_t *from, const wchar_t *to, int *files)
 {
     wchar_t pattern[MAX_PATH * 3];
@@ -493,6 +498,49 @@ static DWORD WINAPI crash_later(LPVOID secs)
     return 0;
 }
 
+/* ---------------------------------------------------------------- settings */
+/* The hub's [xbox] rows (xbox_settings.h) as the xboxrecomp switches they stand for, set before
+ * the boot: xboxrecomp reads each switch once. A switch already in the environment (a
+ * developer's) wins over the row, and the log says so. */
+static const char *row_value(const char *key, const char *def)
+{
+    char full[64];
+    const char *v;
+    snprintf(full, sizeof(full), "xbox.%s", key);
+    v = s_host->setting(s_host, full);
+    return v ? v : def;
+}
+
+/* value NULL: the switch stays unset (xboxrecomp's default) */
+static void set_switch(const char *name, const char *value, const char *row)
+{
+    char line[320];
+    const char *had = getenv(name);
+    if (had) {
+        snprintf(line, sizeof(line), "settings: %s=%s is set in the environment; it is used instead of xbox.%s", name, had, row);
+        s_host->log(s_host, RA_LOG_INFO, "xbox", line);
+        return;
+    }
+    if (!value) return;
+    _putenv_s(name, value);
+    snprintf(line, sizeof(line), "settings: %s=%s (xbox.%s)", name, value, row);
+    s_host->log(s_host, RA_LOG_INFO, "xbox", line);
+}
+
+static void apply_switches(void)
+{
+    char threads[32];
+    const char *filter = row_value("texture_filter", "nearest");
+    const int bilinear = strcmp(filter, "bilinear") == 0;
+    const char *aniso = strcmp(filter, "aniso8") == 0 ? "8" : strcmp(filter, "aniso16") == 0 ? "16" : NULL;
+    set_switch("RECOMP_TEX_BILINEAR", bilinear ? "1" : NULL, "texture_filter");
+    set_switch("RECOMP_TEX_ANISO", aniso, "texture_filter");   /* (implies bilinear in xboxrecomp) */
+    set_switch("RECOMP_VIDEO_WIDESCREEN", strcmp(row_value("widescreen", "0"), "1") == 0 ? "1" : NULL, "widescreen");
+    snprintf(threads, sizeof(threads), "%d", atoi(row_value("raster_threads", "0")));
+    set_switch("RECOMP_RASTER_THREADS", atoi(threads) > 0 ? threads : NULL, "raster_threads");
+    set_switch("RECOMP_APU_HRTF", strcmp(row_value("hrtf", "1"), "0") == 0 ? "0" : NULL, "hrtf");
+}
+
 /* ---------------------------------------------------------------- the family table */
 
 static int family_probe(const RaHost *host, const RaGameInfo *game)
@@ -515,6 +563,7 @@ static RaGame *family_open(const RaHost *host, const RaGameInfo *game, char *err
         s_lib_hi = s_lib_lo + nt->OptionalHeader.SizeOfImage;
     }
     saves_folder();
+    apply_switches();   /* (the hub's [xbox] rows, before anything of xboxrecomp reads them) */
     /* the framebuffer window's thread is what hands over the frames: it runs only with this */
     _putenv_s("RECOMP_FB_WINDOW", "1");
     booted = ra_xbox_boot_load(game->install_dir, 0);
@@ -575,10 +624,10 @@ static void family_on_crash(RaGame *game)
 
 static const RaFamily s_family = {
     sizeof(RaFamily), RA_FAMILY_ABI, "xbox", "Original Xbox",
-    NULL, 0,          /* settings rows: batch 8 */
+    kRaXboxSettings, RA_XBOX_SETTING_COUNT,   /* (xbox_settings.h: the hub draws the same rows) */
     family_probe, family_open, family_start, family_pause, family_state,
-    NULL,             /* reset: the hub starts the game again */
-    NULL,             /* apply_settings: nothing it can change while playing yet */
+    NULL,             /* reset: the hub starts the game again (xboxrecomp can't start it over in a process) */
+    NULL,             /* apply_settings: every row is read once, at the start */
     family_stop,
     NULL,             /* status: the host's status line says it all */
     NULL,             /* audio_pull: it pushes */

@@ -429,8 +429,8 @@ void Platform_ChildClose(PlatformChild* child)
 {
     ProcessWindows pw{ GetProcessId(child->process), {} };
     EnumWindows(CollectWindow, (LPARAM)&pw);
-    // none shown: it draws inside the hub's window (an Xbox program's framebuffer window is
-    // kept hidden then, cores/xbox/host/embed_present.c) and its close button is that window's
+    // none shown: it draws inside the hub's window (its own window is kept hidden then) and its
+    // close button is that window's
     if (pw.found.empty())
     {
         pw.hidden = true;

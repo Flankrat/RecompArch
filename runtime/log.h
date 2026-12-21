@@ -10,6 +10,13 @@
 // g_logLevel are dropped. Safe to call from any thread.
 void Log_Write(int level, const std::string& text);
 
+// The log file's path ("" before Log_Open)
+std::string Log_Path();
+// Moves the log file to path: what it holds so far is copied there, the old file gets a last
+// line naming the new one, and every line from now on goes to the new one. False (the log
+// stays where it was) when path can't be written.
+bool Log_MoveTo(const std::string& path);
+
 // Reports an unrecoverable error (log line, crash report, a dialog unless g_noMessageBox)
 // and ends the process with exit code 1.
 [[noreturn]] void Fatal(const std::string& text);

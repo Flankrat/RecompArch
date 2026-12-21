@@ -6,6 +6,8 @@
 // a game's own differences on top). Works in a temporary folder; needs no game data.
 //   recomparch_config_test     prints PASS/FAIL per check; exit code 1 if any failed
 #include "config.h"
+#include "app_info.h"
+#include "family/family_settings.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -203,7 +205,8 @@ static void RoundTrips(const fs::path& tmp)
             if (eq == std::string::npos || eq == 0 || line[eq - 1] == ' ' || line.find('=') != eq + 1) shapeOk = false;
         }
         CHECK(shapeOk);
-        CHECK(order == "[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]");
+        CHECK(order == std::string("[Video][System][Input][Keyboard][Mods][Options][Paths][GBA]") +
+                           (AppInfo::kHasXbox360 ? "[x360]" : "") + (AppInfo::kHasXbox ? "[xbox]" : ""));
         CHECK(t.find('\r') == std::string::npos);
         CHECK(TextValue(t, "[Video]", "frame_rate") == "60");
         CHECK(TextValue(t, "[Video]", "custom_aspect_ratio") == "32:10");
@@ -550,9 +553,17 @@ static void GoldenDefaults()
         "move_up = W\n" "move_down = S\n" "move_left = A\n" "move_right = D\n" "[Mods]\n" "[Options]\n"
         "[Paths]\n" "data =\n" "iso =\n" "mods =\n" "[GBA]\n" "bios =\n" "rom1 =\n" "rom2 =\n"
         "rom3 =\n" "rom4 =\n";
+    // (batch 8: the Xbox consoles' own rows follow, in a build that has those consoles; the
+    // lines above, every console's and GameCube/Wii's, are unchanged)
+    std::string want = kGolden;
+    if (AppInfo::kHasXbox360)
+        want += "[x360]\n" "gpu_driver = d3d12\n" "anisotropy = 3\n" "antialiasing = none\n" "readback_resolve = none\n"
+                "language = 1\n";
+    if (AppInfo::kHasXbox) want += "[xbox]\n" "texture_filter = nearest\n" "widescreen = false\n" "raster_threads = 0\n" "hrtf = true\n";
     std::string got = SettingsLines(Config_Text(Config{}));
-    CHECK(got == kGolden);
-    if (got != kGolden) {
+    CHECK(got == want);
+    if (got != want) {
+        const char* kGolden = want.c_str();
         // name the first differing line so a failure says what changed
         std::istringstream g(got), w(kGolden);
         std::string gl, wl;
@@ -563,6 +574,106 @@ static void GoldenDefaults()
             if (!hg || !hw || gl != wl) { printf("  line %d: got \"%s\", want \"%s\"\n", n, hg ? gl.c_str() : "(end)", hw ? wl.c_str() : "(end)"); break; }
             n++;
         }
+    }
+}
+
+// ---- the console families' own rows ([x360], [xbox]; family/family_settings.h, batch 8 of the
+// Xbox cores plan): read with their rows' checks, written back, kept per game in layers
+static void FamilyRowsCases(const fs::path& tmp)
+{
+    // the rows' choices: "value=Label" pairs, the value stored
+    const RaSetting* aniso = FamilySettings_Row("x360.anisotropy");
+    CHECK(aniso && aniso->live == 1);
+    if (aniso)
+    {
+        const auto choices = FamilySettings_Choices(*aniso);
+        CHECK(choices.size() == 7 && choices[0].first == "-1" && choices[0].second == "As the game asks" &&
+              choices[4].first == "3" && choices[4].second == "4x");
+    }
+    CHECK(!FamilySettings_Row("x360.no_such_row") && !FamilySettings_Row("gc_wii.anything") && !FamilySettings_Row("x360"));
+    CHECK(FamilySettings_ForConsole("x360") && FamilySettings_ForConsole("xbox") && !FamilySettings_ForConsole("wii"));
+
+    // reading: a value its row can hold is kept (on/off as 1/0, a number clamped into its range);
+    // one it can't keeps the row's default; a key no row has is kept as written
+    Config c = Parsed("[x360]\nanisotropy = 5\nlanguage = 99\nfuture_key = some text\n"
+                      "[xbox]\nwidescreen = on\nraster_threads = 500\nhrtf = false\n");
+    CHECK(Config_Family(c, "x360.anisotropy") == "5");
+    CHECK(Config_Family(c, "x360.language") == "1" && !c.familySettings.count("x360.language"));
+    CHECK(Config_Family(c, "x360.future_key") == "some text");
+    CHECK(Config_Family(c, "x360.gpu_driver") == "d3d12");   // (not in the text: its default)
+    CHECK(Config_Family(c, "xbox.widescreen") == "1");
+    CHECK(Config_Family(c, "xbox.raster_threads") == "64");
+    CHECK(Config_Family(c, "xbox.hrtf") == "0");
+    CHECK(Config_Family(c, "xbox.texture_filter") == "nearest");
+    // the GameCube/Wii settings are untouched by these sections (same names in [Video] / [System])
+    CHECK(c.anisotropy == Config{}.anisotropy && c.language == Config{}.language);
+
+    // written back: every row with its value, unknown keys kept; read again, the same
+    {
+        const std::string t = Config_Text(c);
+        CHECK(TextValue(t, "[x360]", "anisotropy") == "5");
+        CHECK(TextValue(t, "[x360]", "language") == "1");
+        CHECK(TextValue(t, "[x360]", "future_key") == "some text");
+        CHECK(TextValue(t, "[xbox]", "widescreen") == "true");
+        CHECK(TextValue(t, "[xbox]", "hrtf") == "false");
+        CHECK(TextValue(t, "[Video]", "anisotropy") == "1");
+        Config back = Parsed(t);
+        bool same = true;
+        for (const char* k : { "x360.anisotropy", "x360.language", "x360.future_key", "x360.gpu_driver", "xbox.widescreen",
+                               "xbox.raster_threads", "xbox.hrtf", "xbox.texture_filter" })
+            same &= Config_Family(back, k) == Config_Family(c, k);
+        CHECK(same);
+        CHECK(Config_Text(back) == t);
+    }
+
+    // setting: only a value its row can hold
+    {
+        g_config = Config{};
+        CHECK(Config_SetFamily("x360.readback_resolve", "fast") && Config_Family(g_config, "x360.readback_resolve") == "fast");
+        CHECK(!Config_SetFamily("x360.readback_resolve", "everything") && Config_Family(g_config, "x360.readback_resolve") == "fast");
+        CHECK(!Config_SetFamily("x360.no_such_row", "1"));
+        CHECK(Config_SetFamily("xbox.widescreen", "true") && g_config.familySettings["xbox.widescreen"] == "1");
+    }
+
+    // layers: a game's own value, its mark, written only to the game's file, back to global
+    {
+        fs::path hub = tmp / "FamilyHub", game = hub / "games" / "FreeRiders";
+        fs::create_directories(game);
+        g_config = Config{};
+        Config_Switch((hub / "config.ini").string());
+        CHECK(Config_SetFamily("x360.antialiasing", "fxaa"));   // the global value
+        CHECK(Config_Save());
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        CHECK(Config_Family(g_config, "x360.antialiasing") == "fxaa" && !Config_FamilyIsGameOverride("x360.antialiasing"));
+        CHECK(Config_SetFamily("x360.anisotropy", "5"));
+        CHECK(Config_FamilyIsGameOverride("x360.anisotropy") && !Config_FamilyIsGameOverride("x360.language"));
+        CHECK(Config_Save());
+        std::ifstream f(game / "config.ini");
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        f.close();
+        CHECK(TextValue(text, "[x360]", "anisotropy") == "5");
+        CHECK(TextValue(text, "[x360]", "antialiasing") == "<missing>" && TextValue(text, "[x360]", "language") == "<missing>");
+        // loaded again: the game's own value over the global ones
+        g_config = Config{};
+        Config_Switch((hub / "config.ini").string());
+        Config_UseLayered((hub / "config.ini").string(), (game / "config.ini").string());
+        CHECK(Config_Family(g_config, "x360.anisotropy") == "5" && Config_Family(Config_Global(), "x360.anisotropy") == "3");
+        CHECK(Config_Family(g_config, "x360.antialiasing") == "fxaa");
+        Config_FamilyResetToGlobal("x360.anisotropy");
+        CHECK(!Config_FamilyIsGameOverride("x360.anisotropy") && Config_Family(g_config, "x360.anisotropy") == "3");
+        Config_Switch((hub / "config.ini").string());
+    }
+    // a config.ini from before batch 8 (no [x360] / [xbox]): every row at its default, the version
+    // unchanged (no migration needed: the sections are new)
+    {
+        fs::path hub = tmp / "FamilyOld";
+        fs::create_directories(hub);
+        std::ofstream(hub / "config.ini") << "[Video]\nxbox_scale = 2\n[System]\nsettings_version = 4\n";
+        g_config = Config{};
+        Config_Switch((hub / "config.ini").string());
+        CHECK(g_config.xboxScale == 2 && g_config.settingsVersion == 4 && g_config.familySettings.empty());
+        CHECK(Config_Family(g_config, "x360.anisotropy") == "3" && Config_Family(g_config, "xbox.hrtf") == "1");
+        g_config = Config{};
     }
 }
 
@@ -737,6 +848,7 @@ int main()
     RoundTrips(tmp);
     UnpinnedRules(tmp);
     GoldenDefaults();
+    FamilyRowsCases(tmp);
 
     fs::remove_all(tmp, ec);
     printf(s_failed ? "%d FAILED\n" : "ALL PASSED (0 failed)\n", s_failed);

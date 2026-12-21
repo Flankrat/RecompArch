@@ -84,11 +84,10 @@ endforeach()
 add_subdirectory("${XBOXRECOMP_DIR}" xboxrecomp)
 
 # No game needed: the toolkit's libraries build and link with this project
-add_executable(recomparch_xbox_check selftest/main.c host/pad_bridge.c)
-# (xboxrecomp's input layer too: the self-test reads the pad bridge through it, as a game does)
+add_executable(recomparch_xbox_check selftest/main.c)
+# (xboxrecomp's input layer too, as a game's program links it)
 target_link_libraries(recomparch_xbox_check PRIVATE xbox_kernel xbox_input xinput)
-target_include_directories(recomparch_xbox_check PRIVATE "${RECOMPARCH_ROOT}/cores/bridge"
-                           "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
+target_include_directories(recomparch_xbox_check PRIVATE "${XBOXRECOMP_DIR}/src/input" "${XBOXRECOMP_DIR}/src")
 # The console family library's own code and the boot compiled without any game too (CI has no
 # game): a change that breaks them is caught there, not only on a PC with a game set up. (Not
 # linked: the boot needs a game's recompiled code.)

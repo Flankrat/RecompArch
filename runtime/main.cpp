@@ -28,7 +28,7 @@
 #include "family/gc_wii_family.h"
 #include "game.h"
 #include "game_folder.h"
-#include "input/xbox_mapping.h"
+#include "input/test_pad.h"
 #include "install/local_games.h"
 #include "install/releases.h"
 #include "platform/platform.h"
@@ -446,27 +446,39 @@ int main(int argc, char** argv)
     LOG_INFO("{}: data {}, disc image {}, {} fps, scale {}x", AppInfo::kName, dataDir,
              isoPath.empty() ? "(none)" : isoPath, (uint32_t)g_cfgFrameRate, scale);
 
-    // An Xbox or Xbox 360 game plays inside this process when its console family's library is
-    // there (external.h External_FamilyPath; RECOMP_XBOX_FAMILY=0 / RECOMP_X360_FAMILY=0 turn
-    // it off): the library is
-    // loaded, the host's services started (crash handler, sound, compositor, status line), then
-    // the family opens and starts the game like any family below. If the library is missing or
-    // can't be used, the game plays as its own program through the pad bridge, as before.
+    // An Xbox or Xbox 360 game plays inside this process from its console family's library
+    // (external.h External_FamilyPath): the library is loaded, the host's services started
+    // (crash handler, sound, compositor, status line), then the family opens and starts the game
+    // like any family below. (The pad bridge and the game's own program as a player's path were
+    // retired in batch 8; the program stays only as a hidden developer option.)
     const RaFamily* libraryFamily = nullptr;
-    if (release && release->gameInfo && External_FamilyWanted(*release->gameInfo))
+    if (release && Game_IsExternal(release->gameInfo))
     {
+        const GameInfo& info = *release->gameInfo;
+        if (External_DevProgram(info))
+        {
+            CrashReport_SessionEnd();
+            std::string error;
+            External_RunProgram(*release, dataDir, error);
+            FATAL("{}", error);
+        }
         std::string why;
-        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(*release->gameInfo), why);
-        if (!libraryFamily) LOG_INFO("{}: no console family library ({}); it plays as its own program", release->gameInfo->title, why);
-    }
-
-    // a game of another core runs as its own program
-    if (release && Game_IsExternal(release->gameInfo) && !libraryFamily)
-    {
-        CrashReport_SessionEnd();
-        std::string error;
-        External_Run(*release, dataDir, hubChild, error);
-        FATAL("This game runs on a different core, and launching it failed: {}", error);
+        libraryFamily = FamilyHost_LoadLibrary(External_FamilyPath(info), why);
+        if (!libraryFamily)
+            FATAL("{} can't be played: its game library {}. Build the game again (Build all games in the hub, or "
+                  "cores/{} in docs/adding-a-game.md).",
+                  info.title, why, std::strcmp(info.core, "core_x360") == 0 ? "x360" : "xbox");
+        // its log goes into its own game's folder (games\<Name>\RecompArch.log), so games played
+        // at the same time from one hub folder never write the same log (the hub folder's log
+        // ends with a line naming it)
+        if (GameFolder_PerGame())
+        {
+            const std::string moved = (GameFolder_Of(info) / (std::string(AppInfo::kName) + ".log")).string();
+            std::error_code ec;
+            fs::create_directories(GameFolder_Of(info), ec);
+            if (Log_MoveTo(moved)) CrashReport_SetLogPath(moved);
+            else LOG_WARN("the log could not be moved to {}; it stays in {}", moved, logPath);
+        }
     }
 
     // ---- the console family that plays it (family/family.h), through the same plug every
@@ -501,8 +513,7 @@ int main(int argc, char** argv)
         // folders are the game's own (games\<Name>\)
         if (GameFolder_PerGame()) FamilyHost_SetGameFolder(GameFolder_Of(*release->gameInfo));
         if (!FamilyHost_StartServices(family)) LOG_WARN("{}: its pictures can't be shown on this computer", family->name);
-        XboxPadState primed;
-        External_TestPad(0, primed);   // (a test script's timeline starts now, as with the pad bridge)
+        TestPad_Start();   // (a test script's timeline starts now: input/test_pad.h)
     }
 
     HostServicesStart services;

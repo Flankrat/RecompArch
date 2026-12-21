@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Host program of an original Xbox game (cores/xbox): finds the game's folder, sets up its log,
-// and runs the boot (boot.c) in this program's own process. RecompArch's hub plays the game
-// inside its own program instead when the game's console family library is built (family.c,
-// batch 6 of the Xbox cores plan, Dec 2026); this program is the fallback until batch 8.
+// and runs the boot (boot.c) in this program's own process. Players play the game from
+// RecompArch's hub, inside its own program (the console family library, family.c; batches 6-8
+// of the Xbox cores plan, Dec 2026); this program is the core's standalone entry, a developer's
+// tool (RECOMP_DEV_OWN_PROGRAM=1 in the hub starts it) with xboxrecomp's own window and
+// controllers.
 //
 // Based on xboxrecomp's templates/new-game/src/main.c (github.com/sp00nznet/xboxrecomp,
 // v0.18.0, Copyright (c) 2026 sp00nz, MIT licence). RecompArch's changes, under the same
 // licence (cores/xbox/LICENSE): the game folder comes from the command line instead of
-// constants, output goes to a log file next to the program, the window title is the
-// recipe's (RX_TITLE, set by cores/xbox/game.cmake), and the picture can be drawn inside
-// RecompArch's own window instead (embed_present.c).
+// constants, output goes to a log file next to the program, and the window title is the
+// recipe's (RX_TITLE, set by cores/xbox/game.cmake).
 //
 //   <program> [--game <folder with default.xbe>]
 // Without --game: the current folder if it holds default.xbe (RecompArch's launcher starts
@@ -25,7 +26,6 @@
 #include <string.h>
 
 #include "boot.h"
-#include "embed_present.h"   /* the picture inside RecompArch's window */
 
 /* the game's folder and its executable (find_game_dir) */
 static char s_game_dir[MAX_PATH];
@@ -127,12 +127,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                     RX_TITLE, MB_ICONERROR);
         return 1;
     }
-    /* Display > Render to the main window (RecompArch's bridge set RECOMP_EMBED): the picture
-     * goes into the hub's window (embed_present.c). Only now, after the guest's fixed addresses
-     * are reserved: the Direct3D 11 device loads the graphics driver's DLLs, which must not land
-     * where the guest's memory goes. */
-    ra_xbox_embed_start();
-
     return ra_xbox_boot_run(NULL);
 }
 

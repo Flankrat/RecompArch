@@ -18,8 +18,11 @@ bool HubGame_Running();
 void HubGame_Poll();
 void HubGame_Send(const std::string& command);
 void HubGame_Stop();
-// Stop and start the same game again (Emulation > Reset; a setting that needs a restart)
+// Reset: back to the console's power-on. In place when the game's console family can (the
+// Xbox 360's: batch 8; it announces it with "@@hub reset-in-place 1"), else as HubGame_Restart.
 void HubGame_Reset();
+// Stop and start the same game again (a setting that needs a restart; a reset that failed)
+void HubGame_Restart();
 bool HubGame_Paused();
 // Which install is playing
 const std::filesystem::path& HubGame_Data();

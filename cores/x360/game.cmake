@@ -10,10 +10,12 @@
 #
 # Built twice from one set of objects (ReXGlue compiles the recompiled code once, as an OBJECT
 # library both link):
-#   <app_name>.exe                          the game's own program (the fallback path, pad bridge)
 #   <app_name>/recomparch_x360.dll          its console family library (Windows): RecompArch's hub
 #                                           child loads it and plays the game in its own process
 #                                           (host/x360_family.cpp, runtime/family/family.h; batch 7)
+#   <app_name>.exe                          the game's own program: the core's standalone entry,
+#                                           a developer's tool since batch 8 retired the pad bridge
+#                                           (runtime/external.h RECOMP_DEV_OWN_PROGRAM)
 # The first release that is installed (game/<id>/default.xex) is built. ReXGlue's project
 # for it is written to <build>/games/<game>/ and added; codegen runs as part of the build
 # and writes the recompiled code there (generated/default/), never into the repo.
@@ -81,7 +83,6 @@ function(recomparch_x360_game dir)
     set(RX_HOOKS_DIR "${dir}/hooks")
     set(RX_OUT_DIR "${RECOMP_X360_OUT_DIR}")
     set(RX_HOST_DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/host")
-    set(RX_BRIDGE_DIR "${RECOMPARCH_ROOT}/cores/bridge")
     set(RX_FAMILY_DIR "${RECOMPARCH_ROOT}/runtime/family")   # (family.h, MIT)
     set(RX_MANIFEST_EXTRA "")
     if(EXISTS "${dir}/manifest.toml")

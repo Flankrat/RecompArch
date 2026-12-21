@@ -109,6 +109,9 @@ struct Config
     std::vector<ModSetting> mods;
     // ---- [Options]: "<game ID>.<option id>" -> on/off
     std::map<std::string, bool> gameOptions;
+    // ---- [x360], [xbox]: the console families' own rows (family/family_settings.h), as
+    // "<family id>.<key>" -> the value as text; a row not here has its default
+    std::map<std::string, std::string> familySettings;
 
     // ---- [Paths] (relative to config.ini's folder in the file; absolute in memory)
     std::string dataDir;                 // installed game data
@@ -159,6 +162,15 @@ void Config_ResetToGlobal(void* member, size_t size);
 // the same for a text member of g_config
 bool Config_IsGameOverride(const std::string* member);
 void Config_ResetToGlobal(std::string* member);
+
+// A console family's row ("x360.anisotropy", family/family_settings.h): the value in use in c
+// (its default when c doesn't hold one); setting it in g_config (checked against its row:
+// false, and nothing changed, when the row can't hold it); while layered, whether the game's
+// value differs from the global one, and putting the global one back (saved)
+std::string Config_Family(const Config& c, const std::string& key);
+bool Config_SetFamily(const std::string& key, const std::string& value);
+bool Config_FamilyIsGameOverride(const std::string& key);
+void Config_FamilyResetToGlobal(const std::string& key);
 
 // The whole config.ini text for c
 std::string Config_Text(const Config& c);

@@ -236,8 +236,8 @@ jobs:
         run: out/recomparch_motion_test
 
       # The Xbox cores' self-tests (built above with the pinned LLVM): the Xbox 360 core's
-      # prints the ReXGlue SDK version and checks that RecompArch's driver modules (pad bridge,
-      # audio meter, headless UI) build against it and offer their drivers; the original Xbox
+      # prints the ReXGlue SDK version and checks that RecompArch's driver modules (audio meter,
+      # headless UI) build against it and offer their drivers; the original Xbox
       # core's links xboxrecomp's libraries (Windows only: its programs are Windows programs)
       - name: recomparch_x360_check
         run: |

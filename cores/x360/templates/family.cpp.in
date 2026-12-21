@@ -21,6 +21,12 @@ class RecompArchFamilyTitle : public rex::app::TitleApp {
     TitleApp::OnRegisterModules(modules);
     recomparch::x360::RegisterModules(modules);
   }
+  // before ReXGlue reads its config file: the hub's settings (x360_settings.h) into its registry
+  rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
+    auto r = TitleApp::OnConfigure(settings);
+    if (r) recomparch::x360::OnConfigure(settings);
+    return r;
+  }
   // ReXGlue's modules run, the title not yet: the frame export's sink
   rex::Result<void> OnInit() override {
     auto r = TitleApp::OnInit();

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT (cores/x360/LICENSE)
 // Written by RecompArch (cores/x360/game.cmake) from the recipe; edit the recipe, not this.
-// The program of @RX_TITLE@: ReXGlue's title app with the recompiled code.
+// The program of @RX_TITLE@: ReXGlue's title app with the recompiled code. Players play the
+// game from RecompArch's hub (its console family library, family.cpp.in); this program is the
+// core's standalone entry, a developer's tool (RECOMP_DEV_OWN_PROGRAM=1 in the hub starts it):
+// ReXGlue's own window, controllers (SDL3) and settings (F4).
 #include <rex/app/title_app.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
@@ -10,7 +13,6 @@
 #include <system_error>
 
 #include "generated/default/@RX_NAME@_init.h"
-#include "pad_bridge_driver.h"   // (cores/x360/host: controllers from RecompArch's pad bridge)
 #include "audio_meter_driver.h"  // (cores/x360/host: the muted run's audio driver, with level meter)
 #include "headless_ui_driver.h"  // (cores/x360/host: a UI driver with no window, for the frame export)
 
@@ -71,10 +73,9 @@ class RecompArchTitle : public rex::app::TitleApp {
   // header; 0.12 took the image description kPPCImageConfig)
   RecompArchTitle() : TitleApp("@RX_NAME@", GetRecompiledModule()) {}
 
-  // the "recomparch" input driver's module, which --hid.drivers=recomparch selects
+  // RecompArch's audio meter (muted runs) and headless UI driver modules
   void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
     TitleApp::OnRegisterModules(modules);
-    modules.push_back(&recomparch::RecompArchPadModule());
     modules.push_back(&recomparch::RecompArchAudioModule());   // (used only when muted)
     // (used only with --ui.driver=recomparch-headless: no window, frames through the export)
     modules.push_back(&recomparch::RecompArchHeadlessUIModule());
