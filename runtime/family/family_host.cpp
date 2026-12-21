@@ -19,6 +19,7 @@
 #include "input/test_pad.h"
 #include "input/xbox_mapping.h"
 #include "motion/motion_service.h"
+#include "platform/input.h"
 #include "platform/platform.h"
 #include "platform/window.h"
 
@@ -297,10 +298,39 @@ motion::MotionService& MotionStart()
     return *s_motion;
 }
 
+// The mouse over the game (Windows, Linux: the hub window's cursor in the game area, the left
+// button a click) or a finger on it (Android) points the first player's menu cursor (batch 9).
+// The game's picture is 1280x720 shown letterboxed in the game area (the compositor keeps its
+// shape); a pointer outside the picture is no pointer. Read once a sensor frame, before it.
+void PollPointer()
+{
+    int sx = 0, sy = 0, aw = 0, ah = 0;
+    float u = 0, v = 0;
+    const bool over = Window_Cursor(sx, sy) && Window_CursorInClient(sx, sy, u, v);
+    Window_ClientSize(aw, ah);
+#if defined(__ANDROID__)
+    const bool touch = true, down = over;   // (Android_Pointer: only while a finger is down)
+#else
+    const bool touch = false, down = over && Window_Focused() && Key_Down(VK_LBUTTON);
+#endif
+    float px = -1, py = -1;
+    if (over && aw > 0 && ah > 0)
+    {
+        float pw = (float)aw, ph = pw * 9.0f / 16.0f;
+        if (ph > (float)ah) ph = (float)ah, pw = ph * 16.0f / 9.0f;
+        px = (u * aw - (aw - pw) / 2) / pw;
+        py = (v * ah - (ah - ph) / 2) / ph;
+    }
+    const bool valid = px >= 0 && px <= 1 && py >= 0 && py <= 1;
+    FamilyHost_MotionPointer(0, valid, touch, valid && down, valid ? px * 1280.0f : 0, valid ? py * 720.0f : 0);
+}
+
 int MotionTick(const RaHost*, const RaMotionTick* tick, RaMotionOut* out)
 {
     if (!tick || !out) return RA_ERR_ARGS;
-    return MotionStart().Tick(*tick, *out);
+    motion::MotionService& m = MotionStart();
+    PollPointer();
+    return m.Tick(*tick, *out);
 }
 
 int MotionDepth(const RaHost*, RaMotionDepth* io)

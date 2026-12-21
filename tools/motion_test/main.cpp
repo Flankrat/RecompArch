@@ -605,7 +605,7 @@ void TestVoice()
     Check(v.Update(button::dpad_up, false, ring) == RA_VOICE_UP, "up: up");
     Check(v.Update(button::dpad_down, false, ring) == RA_VOICE_DOWN, "down: down");
     v.Update(0, false, ring);
-    Check(v.Update(button::a, true, ring) == RA_VOICE_NONE, "A in a race is a race action, not a word");
+    Check(v.Update(button::a, true, ring) == RA_VOICE_OK, "A in a race says ok too (a menu over the race listens)");
     Check(v.Update(button::dpad_left, false, ring) == RA_VOICE_NONE && ring == -1, "left: ring step -1");
     Check(v.Update(button::dpad_right, false, ring) == RA_VOICE_NONE && ring == 1, "right: ring step +1");
     Check(std::strcmp(VoiceWordText(RA_VOICE_NEXT), "next") == 0, "word text");

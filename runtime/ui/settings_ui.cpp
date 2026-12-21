@@ -1017,6 +1017,28 @@ void DrawControlsPane(SettingsHost host)
         ImGui::Spacing();
         ImGui::TextDisabled("Each player's PC controller is that player's Xbox controller, as it is. A port can have its");
         ImGui::TextDisabled("own mapping (any controller, the keyboard) in Options > Controllers > Xbox Controllers.");
+        // a Kinect game played without a sensor (batch 9): which Xbox control makes which body
+        // action, so each can be put on any key or controller through those mappings
+        const GameInfo* g = Game_Current();
+        if (g && g->bodyActions)
+        {
+            ImGui::SeparatorText("Kinect actions (no sensor needed)");
+            ImGui::TextDisabled("This game is played with Kinect. Without a sensor these Xbox controls make the motions; map");
+            ImGui::TextDisabled("them to any keys or controller like any Xbox control. No camera or microphone is used.");
+            if (ImGui::BeginTable("##bodyactions", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit))
+            {
+                for (const char* const* a = g->bodyActions; *a; a++)
+                {
+                    const char* eq = std::strchr(*a, '=');
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(*a, eq ? eq : *a + std::strlen(*a));
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(eq ? eq + 1 : "");
+                }
+                ImGui::EndTable();
+            }
+        }
         if (Config_Layered() || host == SettingsHost::InGame)
         {
             ImGui::SeparatorText("Controller profiles for this game");
