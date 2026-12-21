@@ -1,0 +1,506 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: RecompArch contributors <noreply@github.com>
+Date: Mon, 21 Dec 2026 05:49:47 -0500
+Subject: [PATCH] android: build the SDK for Android arm64 with the NDK
+
+ReXGlue 0.15 already runs on AArch64 hosts (simde for the vector code, linux-arm64 and
+mac-arm64 presets), and its POSIX code still carries Xenia's Android branches. This makes the
+whole SDK (every library, SDL3, the codegen tool) build with the Android NDK (r29, clang 21,
+API 33, arm64-v8a, libc++ shared) and fills the gaps the Android C library (Bionic) leaves:
+
+* Fibers (src/base/fiber_posix.cpp, include/rex/platform/thread.h): Bionic has no
+  getcontext / makecontext / swapcontext. On Android a fiber switch is a small AArch64 routine
+  (rex_fiber_switch): it pushes the registers a called function must keep (x19-x30, d8-d15) and
+  FPCR (rounding mode, flush-to-zero: each fiber keeps its own, as with swapcontext) on the
+  current stack, stores the stack pointer in the fiber, loads the other fiber's and pops the same
+  there. A new fiber's stack starts with such a frame (its creator's FPCR) that returns into
+  rex_fiber_start, which calls Fiber::Trampoline. The Fiber object keeps only the stack pointer
+  there (no ucontext_t). Tested on AArch64 under qemu-user: 100000 switches with live
+  callee-saved integer and floating point values, per-fiber rounding modes, a new fiber's
+  inherited mode, 2000-deep recursion on a fiber stack.
+* include/rex/main_android.h (new): rex::GetAndroidAPILevel(), which threading_posix.cpp and
+  memory_posix.cpp use (Xenia's Android port had this file; ReXGlue includes it but did not
+  carry it). It asks the NDK (android_get_device_api_level).
+* Shared memory (src/base/memory_posix.cpp): a build for API 26 or later links
+  ASharedMemory_create directly, so the guest memory's file mapping works without anyone calling
+  AndroidInitialize (nothing in the SDK does). The /dev/ashmem fallback is closed to apps that
+  target API 29 or later, so without this every mapping failed. rexbase links libandroid and
+  liblog instead of pthread / rt (Bionic holds those itself).
+* Threads (src/base/threading_posix.cpp): pthread_getname_np is linked directly from API 26 on,
+  and the pre-26 name store (whose code had not been kept up to date: copy_truncating, an
+  undeclared current_thread) is compiled only below API 26 (REX_ANDROID_PRE_API_26). Bionic has
+  no robust mutexes, so the PTHREAD_MUTEX_ROBUST / EOWNERDEAD path is Linux-only. A user callback
+  (APC) signal is queued for its one thread with rt_tgsigqueueinfo, as glibc's pthread_sigqueue
+  does: sigqueue() with a thread ID signals the whole process, so any thread could have taken it.
+* src/gpu/CMakeLists.txt: no X11 / Wayland on Android (its window is an ANativeWindow); the
+  pkg-config lookup found the build machine's own libraries before.
+* CMakeLists.txt: REX_PLATFORM "android-arm64" (Android is UNIX too: without its own branch it
+  was named linux-arm64 and shared that output folder).
+* cmake/rexglue_physical_offset.cmake: Android always adds the 0x1000 offset of the 0xE0000000
+  view in code (REX_PHYSICAL_OFFSET_IN_CODE), as macOS on arm64 does: Android devices run with
+  4 KiB or 16 KiB pages and one build serves both.
+* memory_posix.cpp: two parameters unused on Android marked [[maybe_unused]], BuildSHMName too
+  (the SDK builds with -Werror).
+
+Not in this patch: presenting on Android (an ANativeWindow surface for the Vulkan presenter) and
+the Vulkan frame export a host app would use; audio and input there come from the host's own
+drivers (a program that embeds the SDK registers them).
+
+Tested by RecompArch (cores/x360, batch 12): the SDK, its codegen tool and Sonic Free Riders'
+recompiled code (title 5345084D, 30,470 functions) build and link for Android arm64; the same
+source still builds for Windows and Linux.
+---
+ CMakeLists.txt                      |   8 +++
+ cmake/rexglue_physical_offset.cmake |   4 ++
+ include/rex/main_android.h          |  28 ++++++++
+ include/rex/platform/thread.h       |   7 ++
+ src/base/CMakeLists.txt             |   3 +
+ src/base/fiber_posix.cpp            | 107 ++++++++++++++++++++++++++++
+ src/base/memory_posix.cpp           |  21 ++++--
+ src/base/threading_posix.cpp        |  48 +++++++++----
+ src/gpu/CMakeLists.txt              |   3 +-
+ 9 files changed, 212 insertions(+), 17 deletions(-)
+ create mode 100644 include/rex/main_android.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7cb5de8..71beddd 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -192,6 +192,14 @@ if (WIN32)
+   else ()
+     message(FATAL_ERROR "Unsupported Windows architecture: ${REX_TARGET_PROCESSOR}")
+   endif ()
++elseif (ANDROID)
++  # (before the Linux branch: Android is UNIX too; its own name keeps an Android build's output
++  # apart from a Linux one's)
++  if (REX_TARGET_PROCESSOR MATCHES "aarch64|ARM64|arm64")
++    set(REX_PLATFORM "android-arm64")
++  else ()
++    message(FATAL_ERROR "Unsupported Android architecture: ${REX_TARGET_PROCESSOR} (arm64-v8a only)")
++  endif ()
+ elseif (UNIX AND NOT APPLE)
+   if (REX_TARGET_PROCESSOR MATCHES "AMD64|x86_64")
+     set(REX_PLATFORM "linux-amd64")
+diff --git a/cmake/rexglue_physical_offset.cmake b/cmake/rexglue_physical_offset.cmake
+index 7ecf016..22a20dc 100644
+--- a/cmake/rexglue_physical_offset.cmake
++++ b/cmake/rexglue_physical_offset.cmake
+@@ -18,6 +18,10 @@ endif ()
+ 
+ if (APPLE AND _rex_offset_arm64)
+   set(REX_PHYSICAL_OFFSET_IN_CODE ON)
++elseif (ANDROID)
++  # Android on arm64 runs with 4 KiB or, on newer devices, 16 KiB pages, and one build serves
++  # both, so it always adds the offset in code (as macOS on arm64).
++  set(REX_PHYSICAL_OFFSET_IN_CODE ON)
+ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _rex_offset_arm64)
+   set(_rex_offset_default OFF)
+   if (NOT CMAKE_CROSSCOMPILING)
+diff --git a/include/rex/main_android.h b/include/rex/main_android.h
+new file mode 100644
+index 0000000..2e353de
+--- /dev/null
++++ b/include/rex/main_android.h
+@@ -0,0 +1,28 @@
++/**
++ * @file        main_android.h
++ * @brief       Android: the device's API level
++ *
++ * @license     BSD 3-Clause License
++ *              See LICENSE file in the project root for full license text.
++ *
++ * @remarks     Added for RecompArch's Android build (cores/x360/patches/rexglue). Xenia's
++ *              Android port had a file of this name; threading_posix.cpp and memory_posix.cpp
++ *              include it for GetAndroidAPILevel, which this file supplies from the NDK.
++ */
++
++#pragma once
++
++#include <rex/platform.h>
++
++#if REX_PLATFORM_ANDROID
++#include <android/api-level.h>
++
++namespace rex {
++
++/** The API level of the Android release the device runs (not the one the build targets). */
++inline int GetAndroidAPILevel() {
++  return android_get_device_api_level();
++}
++
++}  // namespace rex
++#endif  // REX_PLATFORM_ANDROID
+diff --git a/include/rex/platform/thread.h b/include/rex/platform/thread.h
+index efb1da9..371a538 100644
+--- a/include/rex/platform/thread.h
++++ b/include/rex/platform/thread.h
+@@ -351,7 +351,14 @@ struct REX_API Fiber {
+   void* handle_ = nullptr;
+   bool is_thread_fiber_ = false;
+ #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
++#if REX_PLATFORM_ANDROID
++  // Android's C library (Bionic) has no getcontext/makecontext/swapcontext: a switch saves the
++  // callee-saved registers on the fiber's own stack and keeps only the stack pointer here
++  // (fiber_posix.cpp, AArch64).
++  void* stack_pointer_ = nullptr;
++#else
+   ucontext_t context_{};
++#endif
+   std::vector<u8> stack_;
+   void (*entry_)(void*) = nullptr;
+   void* arg_ = nullptr;
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+index 91d0546..b6129e4 100644
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -166,6 +166,9 @@ target_include_directories(
+ 
+ if (APPLE)
+   target_link_libraries(rexbase PRIVATE pthread)
++elseif (ANDROID)
++  # Bionic holds pthread and rt itself; ASharedMemory_create is in libandroid.
++  target_link_libraries(rexbase PRIVATE dl android log)
+ elseif (UNIX)
+   target_link_libraries(rexbase PRIVATE pthread rt dl)
+ endif ()
+diff --git a/src/base/fiber_posix.cpp b/src/base/fiber_posix.cpp
+index 56268eb..aec2a69 100644
+--- a/src/base/fiber_posix.cpp
++++ b/src/base/fiber_posix.cpp
+@@ -15,6 +15,70 @@
+ #include <cassert>
+ #include <memory>
+ 
++#if REX_PLATFORM_ANDROID
++#if !defined(__aarch64__)
++#error Fibers on Android are written for AArch64 only
++#endif
++// Android's C library (Bionic) has no getcontext / makecontext / swapcontext, so fibers switch
++// with this small routine instead (AAPCS64): rex_fiber_switch(&from_sp, to_sp) pushes the
++// registers a called function must keep (x19-x30, d8-d15) and the floating point control
++// register (FPCR: rounding mode, flush-to-zero; each fiber keeps its own, as swapcontext does)
++// onto the current stack, stores the stack pointer in *from_sp, loads to_sp and pops the same
++// from there, and returns into the other fiber. A new fiber's stack starts with such a frame
++// whose x30 is rex_fiber_start, which calls the function in x19 (Fiber::Trampoline) and never
++// returns. Frame (176 bytes, 16-byte aligned): x19..x30 at 0..95, d8..d15 at 96..159, FPCR at 160.
++extern "C" void rex_fiber_switch(void** from_sp, void* to_sp);
++extern "C" void rex_fiber_start();
++__asm__(
++    ".text\n"
++    ".globl rex_fiber_switch\n"
++    ".hidden rex_fiber_switch\n"
++    ".type rex_fiber_switch, %function\n"
++    ".p2align 2\n"
++    "rex_fiber_switch:\n"
++    "  sub sp, sp, #176\n"
++    "  stp x19, x20, [sp, #0]\n"
++    "  stp x21, x22, [sp, #16]\n"
++    "  stp x23, x24, [sp, #32]\n"
++    "  stp x25, x26, [sp, #48]\n"
++    "  stp x27, x28, [sp, #64]\n"
++    "  stp x29, x30, [sp, #80]\n"
++    "  stp d8, d9, [sp, #96]\n"
++    "  stp d10, d11, [sp, #112]\n"
++    "  stp d12, d13, [sp, #128]\n"
++    "  stp d14, d15, [sp, #144]\n"
++    "  mrs x10, fpcr\n"
++    "  str x10, [sp, #160]\n"
++    "  mov x9, sp\n"
++    "  str x9, [x0]\n"
++    "  mov sp, x1\n"
++    "  ldp x19, x20, [sp, #0]\n"
++    "  ldp x21, x22, [sp, #16]\n"
++    "  ldp x23, x24, [sp, #32]\n"
++    "  ldp x25, x26, [sp, #48]\n"
++    "  ldp x27, x28, [sp, #64]\n"
++    "  ldp x29, x30, [sp, #80]\n"
++    "  ldp d8, d9, [sp, #96]\n"
++    "  ldp d10, d11, [sp, #112]\n"
++    "  ldp d12, d13, [sp, #128]\n"
++    "  ldp d14, d15, [sp, #144]\n"
++    "  ldr x10, [sp, #160]\n"
++    "  msr fpcr, x10\n"
++    "  add sp, sp, #176\n"
++    "  ret\n"
++    ".size rex_fiber_switch, .-rex_fiber_switch\n"
++    ".globl rex_fiber_start\n"
++    ".hidden rex_fiber_start\n"
++    ".type rex_fiber_start, %function\n"
++    ".p2align 2\n"
++    "rex_fiber_start:\n"
++    "  mov x29, xzr\n"
++    "  mov x30, xzr\n"
++    "  blr x19\n"
++    "  brk #1\n"
++    ".size rex_fiber_start, .-rex_fiber_start\n");
++#endif  // REX_PLATFORM_ANDROID
++
+ namespace rex::platform {
+ 
+ namespace {
+@@ -25,6 +89,48 @@ Fiber* Fiber::GetCurrent() {
+   return g_current_fiber;
+ }
+ 
++#if REX_PLATFORM_ANDROID
++Fiber* Fiber::ConvertCurrentThread() {
++  // The thread's own stack: its stack pointer is stored by the first switch away from it.
++  auto f = std::make_unique<Fiber>();
++  f->is_thread_fiber_ = true;
++  g_current_fiber = f.get();
++  return f.release();
++}
++
++Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
++  auto f = std::make_unique<Fiber>();
++  f->entry_ = entry;
++  f->arg_ = arg;
++  f->stack_.resize(stack_size);
++  // The first frame at the 16-byte aligned top of the stack: registers zero except x19 (the
++  // function rex_fiber_start calls), x30 (where rex_fiber_switch returns to) and FPCR (the
++  // creating thread's, as a new thread starts with its creator's floating point modes).
++  auto top = reinterpret_cast<uintptr_t>(f->stack_.data() + f->stack_.size()) & ~uintptr_t{15};
++  auto* frame = reinterpret_cast<u64*>(top - 176);
++  for (int i = 0; i < 22; ++i) {
++    frame[i] = 0;
++  }
++  u64 fpcr;
++  __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
++  frame[0] = reinterpret_cast<u64>(&Fiber::Trampoline);  // x19
++  frame[11] = reinterpret_cast<u64>(&rex_fiber_start);   // x30
++  frame[20] = fpcr;                                      // FPCR
++  f->stack_pointer_ = frame;
++  return f.release();
++}
++
++/*static*/ void Fiber::Trampoline() {
++  Fiber* f = g_current_fiber;
++  f->entry_(f->arg_);
++}
++
++void Fiber::SwitchTo(Fiber* target) {
++  Fiber* from = g_current_fiber;
++  g_current_fiber = target;
++  rex_fiber_switch(&from->stack_pointer_, target->stack_pointer_);
++}
++#else
+ Fiber* Fiber::ConvertCurrentThread() {
+   auto f = std::make_unique<Fiber>();
+   if (getcontext(&f->context_) == -1) {
+@@ -61,6 +167,7 @@ void Fiber::SwitchTo(Fiber* target) {
+   g_current_fiber = target;
+   swapcontext(&from->context_, &target->context_);
+ }
++#endif  // REX_PLATFORM_ANDROID
+ 
+ void Fiber::Destroy() {
+   if (is_thread_fiber_) {
+diff --git a/src/base/memory_posix.cpp b/src/base/memory_posix.cpp
+index ab06f5e..388349e 100644
+--- a/src/base/memory_posix.cpp
++++ b/src/base/memory_posix.cpp
+@@ -57,13 +57,18 @@ static_assert(sizeof(off_t) == 8);
+ 
+ #include <linux/ashmem.h>
+ 
++#include <rex/main_android.h>
++#if __ANDROID_API__ >= 26
++#include <android/sharedmem.h>
++#endif
++
+ #endif
+ 
+ namespace rex {
+ namespace memory {
+ 
+ /** Builds a shm_open name from a path, hashing long names on macOS (31 character limit). */
+-static std::string BuildSHMName(const std::filesystem::path& path) {
++[[maybe_unused]] static std::string BuildSHMName(const std::filesystem::path& path) {
+   std::string name = path.string();
+   for (char& c : name) {
+     if (c == '/') {
+@@ -86,8 +91,14 @@ static std::string BuildSHMName(const std::filesystem::path& path) {
+ 
+ #if REX_PLATFORM_ANDROID
+ static void* libandroid_;
+-// Android API 26 and later.
++// Android API 26 and later. A build for API 26 or later (RecompArch's is for 33) links it
++// directly, so shared memory works without AndroidInitialize: /dev/ashmem, the fallback below,
++// is closed to apps that target API 29 or later.
++#if __ANDROID_API__ >= 26
++static int (*android_ASharedMemory_create_)(const char* name, size_t size) = ASharedMemory_create;
++#else
+ static int (*android_ASharedMemory_create_)(const char* name, size_t size);
++#endif
+ 
+ void AndroidInitialize() {
+   if (rex::GetAndroidAPILevel() >= 26) {
+@@ -334,7 +345,8 @@ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
+ }
+ 
+ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, size_t length,
+-                                          PageAccess access, [[maybe_unused]] bool commit) {
++                                          [[maybe_unused]] PageAccess access,
++                                          [[maybe_unused]] bool commit) {
+ #if REX_PLATFORM_ANDROID
+   if (android_ASharedMemory_create_) {
+     int sharedmem_fd = android_ASharedMemory_create_(path.c_str(), length);
+@@ -419,7 +431,8 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
+ #endif
+ }
+ 
+-void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
++void CloseFileMappingHandle(FileMappingHandle handle,
++                            [[maybe_unused]] const std::filesystem::path& path) {
+   close(handle);
+ #if !REX_PLATFORM_ANDROID
+   auto full_path = BuildSHMName(path);
+diff --git a/src/base/threading_posix.cpp b/src/base/threading_posix.cpp
+index a7cbfac..7a9ca1d 100644
+--- a/src/base/threading_posix.cpp
++++ b/src/base/threading_posix.cpp
+@@ -72,6 +72,15 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
+ #include <dlfcn.h>
+ 
+ #include <rex/main_android.h>
++#include <sys/syscall.h>
++#endif
++
++// Android below API 26 has no pthread_getname_np, so a thread's name is kept in its object
++// there. A build for API 26 or later (RecompArch's is for 33) uses the C library as on Linux.
++#if REX_PLATFORM_ANDROID && __ANDROID_API__ < 26
++#define REX_ANDROID_PRE_API_26 1
++#else
++#define REX_ANDROID_PRE_API_26 0
+ #endif
+ 
+ #if REX_PLATFORM_MAC
+@@ -120,8 +129,14 @@ namespace rex::platform {
+ 
+ #if REX_PLATFORM_ANDROID
+ static void* g_android_libc;
+-// Android API 26 and later.
++// Android API 26 and later; a build for API 26 or later links it directly (no AndroidInitialize
++// needed).
++#if __ANDROID_API__ >= 26
++static int (*g_android_pthread_getname_np)(pthread_t pthread, char* buf,
++                                           size_t n) = pthread_getname_np;
++#else
+ static int (*g_android_pthread_getname_np)(pthread_t pthread, char* buf, size_t n);
++#endif
+ 
+ void AndroidInitialize() {
+   if (rex::GetAndroidAPILevel() >= 26) {
+@@ -451,7 +466,7 @@ class WaitRegistration : public NonCopyable {
+ class PosixConditionBase {
+  public:
+   PosixConditionBase() {
+-#if REX_PLATFORM_LINUX
++#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
+     pthread_mutexattr_t attr;
+     if (pthread_mutexattr_init(&attr) == 0) {
+       if (pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST) == 0) {
+@@ -682,7 +697,7 @@ class PosixConditionBase {
+ 
+  private:
+   bool Lock() {
+-#if REX_PLATFORM_LINUX
++#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
+     auto native_mutex = static_cast<pthread_mutex_t*>(mutex_.native_handle());
+     const int result = pthread_mutex_lock(native_mutex);
+     if (result == EOWNERDEAD) {
+@@ -1144,7 +1159,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ #else
+     sem_init(&suspend_sem_, 0, 0);
+ #endif
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+     android_pre_api_26_name_[0] = '\0';
+ #endif
+   }
+@@ -1193,7 +1208,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ #else
+     sem_init(&suspend_sem_, 0, 0);
+ #endif
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+     android_pre_api_26_name_[0] = '\0';
+ #endif
+   }
+@@ -1222,7 +1237,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     auto result = std::array<char, 17>{'\0'};
+     std::unique_lock lock(state_mutex_);
+     if (state_ != State::kUninitialized && state_ != State::kFinished) {
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+       // Below API 26 pthread_getname_np is absent, so the name is stored in this object.
+       if (g_android_pthread_getname_np) {
+         if (g_android_pthread_getname_np(thread_, result.data(), result.size() - 1) != 0) {
+@@ -1253,13 +1268,13 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ #else
+       pthread_setname_np(thread_, std::string(name).c_str());
+ #endif
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+       SetAndroidPreAPI26Name(name);
+ #endif
+     }
+   }
+ 
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+   void SetAndroidPreAPI26Name(const std::string_view name) {
+     if (g_android_pthread_getname_np) {
+       return;
+@@ -1379,8 +1394,17 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     sigval value{};
+     value.sival_ptr = this;
+ #if REX_PLATFORM_ANDROID
+-    int result = sigqueue(pthread_gettid_np(thread_),
+-                          GetSystemSignal(SignalType::kThreadUserCallback), value);
++    // Bionic has no pthread_sigqueue, and sigqueue() with a thread ID signals the whole process
++    // (any of its threads may take it). rt_tgsigqueueinfo queues it for this one thread, as
++    // glibc's pthread_sigqueue does.
++    siginfo_t info{};
++    info.si_signo = GetSystemSignal(SignalType::kThreadUserCallback);
++    info.si_code = SI_QUEUE;
++    info.si_pid = getpid();
++    info.si_uid = getuid();
++    info.si_value = value;
++    int result = static_cast<int>(syscall(SYS_rt_tgsigqueueinfo, getpid(),
++                                          pthread_gettid_np(thread_), info.si_signo, &info));
+ #else
+     int result = pthread_sigqueue(thread_, GetSystemSignal(SignalType::kThreadUserCallback), value);
+ #endif
+@@ -1721,7 +1745,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+   int wake_read_ = -1;
+   std::atomic<int> wake_write_{-1};
+ #endif
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+   mutable std::mutex android_pre_api_26_name_mutex_;
+   char android_pre_api_26_name_[16];
+ #endif
+@@ -2293,7 +2317,7 @@ void SetCurrentThreadName(const std::string_view name) {
+ #else
+   pthread_setname_np(pthread_self(), std::string(name).c_str());
+ #endif
+-#if REX_PLATFORM_ANDROID
++#if REX_ANDROID_PRE_API_26
+   if (!g_android_pthread_getname_np && current_thread) {
+     current_thread->GetCondition().SetAndroidPreAPI26Name(name);
+   }
+diff --git a/src/gpu/CMakeLists.txt b/src/gpu/CMakeLists.txt
+index 6529223..26bb48c 100644
+--- a/src/gpu/CMakeLists.txt
++++ b/src/gpu/CMakeLists.txt
+@@ -16,7 +16,8 @@ target_include_directories(
+ )
+ rexglue_add_version_resource(rexgpu DESCRIPTION "ReXGlue graphics")
+ 
+-if (NOT WIN32 AND NOT APPLE)
++# (not on Android: no X11 or Wayland there; its window is an ANativeWindow)
++if (NOT WIN32 AND NOT APPLE AND NOT ANDROID)
+   find_package(PkgConfig REQUIRED)
+   pkg_check_modules(X11_XCB REQUIRED x11-xcb)
+   pkg_check_modules(WAYLAND REQUIRED wayland-client)

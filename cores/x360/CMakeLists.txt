@@ -44,7 +44,27 @@ else()
     if(REXSDK_PREFIX)
         list(PREPEND CMAKE_PREFIX_PATH "${REXSDK_PREFIX}")
     endif()
+    # (a cross build's toolchain, e.g. the NDK's, looks for packages only inside its sysroot; the
+    # SDK built for the target, and the packages it finds itself, are outside it)
+    if(CMAKE_CROSSCOMPILING)
+        set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+    endif()
     find_package(rexglue 0.15 REQUIRED CONFIG)
+endif()
+
+# Cross builds (Android, batch 12): the SDK's own codegen tool is built for the target and
+# can't run on the build machine, so the games' codegen runs a build of it for this machine
+# instead (RECOMP_REXGLUE_HOST_TOOL: rexglue from a Linux/Windows build of the same patched SDK;
+# the recompiled C++ it writes is the same on every host).
+set(RECOMP_REXGLUE_HOST_TOOL "" CACHE FILEPATH "The ReXGlue codegen tool (rexglue) built for this machine, for cross builds")
+if(RECOMP_REXGLUE_HOST_TOOL)
+    if(NOT EXISTS "${RECOMP_REXGLUE_HOST_TOOL}")
+        message(FATAL_ERROR "RECOMP_REXGLUE_HOST_TOOL: ${RECOMP_REXGLUE_HOST_TOOL} doesn't exist")
+    endif()
+    set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${RECOMP_REXGLUE_HOST_TOOL}"
+        IMPORTED_LOCATION_RELEASE "${RECOMP_REXGLUE_HOST_TOOL}" IMPORTED_LOCATION_RELWITHDEBINFO "${RECOMP_REXGLUE_HOST_TOOL}")
+elseif(CMAKE_CROSSCOMPILING)
+    message(STATUS "Cross build without RECOMP_REXGLUE_HOST_TOOL: games' codegen can't run here (the self-test and the family code still build)")
 endif()
 
 # the licences the games' programs need next to them (the SDK's third-party ones, ReXGlue's
@@ -90,6 +110,10 @@ foreach(json ${recipes})
     endif()
     list(APPEND found_games ${game})
     if(RECOMP_GAMES AND NOT game IN_LIST RECOMP_GAMES)
+        continue()
+    endif()
+    if(CMAKE_CROSSCOMPILING AND NOT RECOMP_REXGLUE_HOST_TOOL)
+        message(STATUS "Xbox 360 game ${game}: skipped (a cross build needs RECOMP_REXGLUE_HOST_TOOL for its codegen)")
         continue()
     endif()
     recomparch_x360_game("${dir}")

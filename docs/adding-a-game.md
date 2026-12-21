@@ -794,6 +794,17 @@ project with the same pinned LLVM (`cmake/cores.cmake`, `-DRECOMP_BUILD_CORES=ON
    else (key bindings, more graphics options) is in the program's own overlay (F4). The
    program also runs on its own: `<app_name> --title.game_root=game/<release id>`.
 
+Android (work in progress, batch 12 of the Xbox cores plan): the same core builds for the
+Android app (arm64-v8a) with the NDK's clang, as the app's own library does. Configure the app's
+library as `tools/package_android.sh` does (the NDK's toolchain file, `ANDROID_ABI=arm64-v8a`,
+`ANDROID_PLATFORM=android-33`) and add `-DRECOMP_BUILD_CORES=ON`: ReXGlue (with patch 0010,
+`cores/x360/patches/rexglue/`, for Android's C library) and its libraries, the self-test and
+the family code build; CI does this in its `android` job. A game's family library
+(`out/cores/x360/<app_name>/librecomparch_x360.so`; Android has no separate programs) also
+needs codegen, which runs on the PC: pass `-DRECOMP_REXGLUE_HOST_TOOL=<rexglue>`, the codegen
+tool of a Windows or Linux build of the same patched SDK (`build/<preset>/cores/rexglue-install/bin/`).
+Playing it in the app is not finished yet (the app's side of the frame contract).
+
 Why a separate program instead of building the game into the launcher's exe: that is how
 the core was first built, while RecompArch was GPL-2.0-or-later and ReXGlue's Apache-2.0
 code (glslang, Vulkan-Headers) could not be combined with it. RecompArch is now
