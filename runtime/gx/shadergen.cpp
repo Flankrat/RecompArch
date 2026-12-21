@@ -1012,8 +1012,11 @@ void writeLightContribution(ShaderTextBuilder& text, const std::string& sumName,
         text.addLine("        float attenuation = 1.0;");
         if (diffuseFunction != 0)
         {
-            text.addLine("        float3 lightDirection = normalize(xf3(", xfWord(10), ") - viewPosition.xyz);");
-            text.addLine("        if (length(lightDirection) == 0.0) lightDirection = transformedNormal;");
+            // (a light exactly on the vertex: the zero vector has no direction, and HLSL's normalize of it is NaN,
+            // which `length(..) == 0.0` never catches, so the zero test comes first)
+            text.addLine("        float3 lightDirection = xf3(", xfWord(10), ") - viewPosition.xyz;");
+            text.addLine("        if (dot(lightDirection, lightDirection) == 0.0) lightDirection = transformedNormal;");
+            text.addLine("        else lightDirection = normalize(lightDirection);");
         }
     }
     if (diffuseFunction == 0)
