@@ -41,10 +41,15 @@ def find_recipe(game):
 
 
 def run(toolkit, args):
-    """One pipeline step, from the toolkit folder (where its tools/ package is)."""
+    """One pipeline step, from the toolkit folder (where its tools/ package is). The toolkit's
+    folder goes on the module path explicitly rather than through `python -m` from it: the
+    Python a player's build kit has (Windows' embeddable package) searches only the folders its
+    ._pth file lists, never the current folder, so `-m tools.<step>` found no `tools` there."""
     print('>', ' '.join(args), flush=True)
     t = time.time()
-    r = subprocess.run([sys.executable, '-m'] + args, cwd=toolkit)
+    step = ('import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); m = sys.argv.pop(1); '
+            'runpy.run_module(m, run_name="__main__", alter_sys=True)')
+    r = subprocess.run([sys.executable, '-c', step, toolkit] + args, cwd=toolkit)
     if r.returncode != 0:
         sys.exit(f'step failed: {args[0]} (exit {r.returncode})')
     print(f'  ({time.time() - t:.0f} s)', flush=True)
